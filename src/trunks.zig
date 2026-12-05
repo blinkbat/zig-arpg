@@ -10,9 +10,9 @@ const tau: f32 = std.math.tau;
 const toByte = @import("calc.zig").toByte;
 const between = @import("calc.zig").between;
 
-// A tilt of `angle` radians toward the compass bearing `toward`, about a foot on the floor.
 pub const bush_scale: f32 = 0.42;
 
+// A tilt of `angle` radians toward the compass bearing `toward`, about a foot on the floor.
 pub const Lean = struct {
     angle: f32 = 0,
     toward: f32 = 0,
@@ -42,6 +42,11 @@ pub const Lean = struct {
         const xz = turn.apply(d.x, d.z);
         return l.apply(v(xz.x, d.y, xz.y));
     }
+
+    // The local x, y and z axes of something `scale` times its size, turned and then leaned.
+    pub fn axes(l: Lean, turn: masonry.Turn, scale: f32) [3]V {
+        return .{ l.afterTurn(turn, v(scale, 0, 0)), l.apply(v(0, scale, 0)), l.afterTurn(turn, v(0, 0, scale)) };
+    }
 };
 
 pub const Tree = struct {
@@ -55,6 +60,8 @@ pub const Tree = struct {
     lean: Lean = .{},
     // Raises the grown tree; `grow` stays on the floor and callers shift by it.
     lift: f32 = 0,
+    // How far the foot sits below the ground it stands on; the walking band reaches that much higher up the trunk.
+    sink: f32 = 0,
     style: ?gen.Style = null,
 
     pub fn radius(t: Tree) f32 {
@@ -63,6 +70,12 @@ pub const Tree = struct {
 
     pub fn footRadius(t: Tree) f32 {
         return t.radius() * (if (t.snag) @as(f32, 1.45) else 1.3);
+    }
+
+    pub fn rimPoint(t: Tree, i: usize) V {
+        const c = rim[i % rim.len];
+        const r = t.footRadius();
+        return v(t.x + c.x * r, 0, t.z + c.z * r);
     }
 
     pub fn upright(t: Tree) bool {
@@ -76,7 +89,7 @@ pub const Tree = struct {
 };
 
 pub const corner: f32 = std.math.sqrt2 - 1;
-pub const apothem_ratio: f32 = @cos(@as(f32, std.math.pi) / rim.len);
+pub const apothem_ratio: f32 = @import("calc.zig").apothem(rim.len);
 pub const rim = [_]V{ v(1, 0, corner), v(corner, 0, 1), v(-corner, 0, 1), v(-1, 0, corner), v(-1, 0, -corner), v(-corner, 0, -1), v(corner, 0, -1), v(1, 0, -corner) };
 pub const diagonal: f32 = 1.0 / std.math.sqrt2;
 
@@ -84,7 +97,7 @@ pub const diagonal: f32 = 1.0 / std.math.sqrt2;
 pub const normals = blk: {
     var out: [rim.len / 2]V = undefined;
     for (&out, rim[0..out.len], rim[1 .. out.len + 1]) |*n, a, b| {
-        const length = @sqrt((b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z));
+        const length = @import("calc.zig").distXZ(a, b);
         n.* = v((b.z - a.z) / length, 0, (a.x - b.x) / length);
     }
     break :blk out;
@@ -124,11 +137,18 @@ pub const Limb = struct {
     }
 };
 
-// The golden-ratio increment that decorrelates derived seeds.
-pub const seed_mix: u64 = 0x9e3779b97f4a7c15;
+const seed_mix = @import("calc.zig").seed_mix;
 
 pub fn heading(azimuth: f32, elevation: f32) V {
     return v(@cos(elevation) * @cos(azimuth), @sin(elevation), @cos(elevation) * @sin(azimuth));
+}
+
+pub fn elevationOf(d: V) f32 {
+    return std.math.asin(std.math.clamp(d.y, -1, 1));
+}
+
+pub fn azimuthOf(d: V) f32 {
+    return std.math.atan2(d.z, d.x);
 }
 
 pub const Growth = struct {
@@ -164,7 +184,7 @@ fn pin(t: Tree, limb: *Limb) void {
     limb.nodes[0].p = v(t.x, masonry.floor_y, t.z);
     limb.nodes[0].r = t.footRadius();
     for (limb.nodes[1..limb.len], limb.nodes[0 .. limb.len - 1]) |*node, prior| {
-        if (prior.p.y >= masonry.body_height) break;
+        if (prior.p.y >= masonry.body_height + t.sink) break;
         const dx = node.p.x - t.x;
         const dz = node.p.z - t.z;
         const reach = gauge(dx, dz);
@@ -266,7 +286,7 @@ fn leafy(t: Tree, r: Random, style: gen.Tree, bearing: *f32) Limb {
     const span = trunk.tip().y - flare;
     const shift: f32 = switch (style.bough_height) { .low => -0.75, .middle => 0, .high => 0.75 };
     for (trunk.nodes[0..trunk.len]) |*node| {
-        const fraction = std.math.clamp((node.p.y - flare) / span, 0, 1);
+        const fraction = @import("calc.zig").ramp(node.p.y - flare, 0, span);
         node.p.y += shift * span * fraction * (1 - fraction);
         const y = node.p.y - base.y;
         switch (style.trunk) {

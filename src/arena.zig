@@ -39,10 +39,9 @@ const brazier_taper = (brazier_radius - brazier_base_radius) / (brazier_lip_y - 
 pub fn brazierRadiusAt(y: f32) f32 {
     return brazier_base_radius + (y - floor_y) * brazier_taper;
 }
-pub const actor_radius: f32 = 0.36;
-pub const touch_eps: f32 = 0.00001;
-// How far a body reaches when testing where it fits; touching a wall still fits.
-pub const body_clearance = actor_radius - touch_eps;
+pub const actor_radius = terrain.actor_radius;
+pub const touch_eps = terrain.touch_eps;
+pub const body_clearance = terrain.body_clearance;
 
 pub const max_gates = 32;
 pub const max_braziers = 32;
@@ -50,7 +49,7 @@ pub const max_drawn_gates = PlacementCap.gates.drawn();
 pub const max_drawn_braziers = PlacementCap.braziers.drawn();
 pub const max_ruins = 128;
 pub const max_blocks = max_gates * Gate.pillar_count + max_ruins * masonry.max_stones + max_chests;
-pub const max_sight_blocks = max_blocks + max_gates;
+pub const max_sight_blocks = max_blocks + max_gates * (Gate.stone_count - Gate.pillar_count);
 pub const max_trees = 1024;
 pub const max_birds = 64;
 pub const max_spawns = 32;
@@ -64,11 +63,11 @@ pub const PlacementCap = enum {
         return switch (kind) {
             .gate => .gates,
             .brazier, .standing_torch, .wall_torch => .braziers,
+            .ramp => .ramps,
+            .ladder => .ladders,
             .arch, .pier, .wall => .ruins,
             .tree, .bush, .snag => .trees,
             .pib, .slime, .bloat, .golem => .spawns,
-            .ramp => .ramps,
-            .ladder => .ladders,
             .grass => null,
             .bird => .birds,
             .cracked_soul => .items,
@@ -112,6 +111,7 @@ pub const Gate = struct {
 
     const pillar_offsets = [_]f32{ -pillar_x, pillar_x };
     pub const pillar_count = pillar_offsets.len;
+    pub const stone_count = pillar_count + 1;
 
     pub fn pillars(g: Gate) [pillar_count]Block {
         var result: [pillar_count]Block = undefined;
@@ -128,13 +128,15 @@ pub const Gate = struct {
         return .{ .x = c.x, .z = c.z, .w = lintel_size.x / 2, .d = lintel_size.z / 2, .top = c.y + lintel_size.y / 2, .bottom = c.y - lintel_size.y / 2 };
     }
 
-    pub fn stones(g: Gate) [pillar_count + 1]Block {
+    pub fn stones(g: Gate) [stone_count]Block {
         return g.pillars() ++ [_]Block{g.lintel()};
     }
 };
 
+pub const FireKind = enum { brazier, standing_torch, wall_torch };
+
 pub const Brazier = struct {
-    kind: @import("world.zig").Kind = .brazier,
+    kind: FireKind = .brazier,
     pos: V,
     foot: V,
     scale: f32,
@@ -146,12 +148,29 @@ pub const Brazier = struct {
     seed: u64,
     fitting: wardrobe.Fitting = .{},
 
+    pub const Fire = struct { light: f32, smoke: f32, flame_width: f32, flame_rise: f32 };
+    const bowl_fire = Fire{ .light = 1, .smoke = 1, .flame_width = 0.83, .flame_rise = 0.59 };
+    const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
+
+    pub fn fire(b: Brazier) Fire {
+        return switch (b.kind) {
+            .brazier => bowl_fire,
+            .standing_torch, .wall_torch => torch_fire,
+        };
+    }
+
     pub fn torchHead(b: Brazier) V {
-        return if (b.kind == .wall_torch) v(0, 1.28, 0.31) else v(0, 1.19, 0);
+        return switch (b.kind) {
+            .wall_torch => v(0, 1.28, 0.31),
+            .brazier, .standing_torch => v(0, 1.19, 0),
+        };
     }
 
     pub fn grounded(b: Brazier) bool {
-        return b.kind != .wall_torch;
+        return switch (b.kind) {
+            .wall_torch => false,
+            .brazier, .standing_torch => true,
+        };
     }
 
     pub fn world(b: Brazier, p: V) V {
@@ -190,8 +209,7 @@ pub fn chestOf(p: world.Placement) Chest {
 
 pub const Layout = struct {
     showers: bool = false,
-    half_x: f32 = world.default_floor / 2,
-    half_z: f32 = world.default_floor / 2,
+    floor: world.Floor = .of(world.default_floor, world.default_floor),
     start: V = v(0, 0, 0),
     start_yaw: f32 = 0,
     gates: std.BoundedArray(Gate, PlacementCap.limit(.gates)) = .{},
@@ -209,12 +227,8 @@ pub const Layout = struct {
     // Chests follow these in `blocks`: they stop bodies and blades but are too low to hide anything.
     opaque_blocks: usize = 0,
 
-    fn floor(c: *const Layout) world.Floor {
-        return .{ .hx = c.half_x, .hz = c.half_z };
-    }
-
     pub fn walkable(c: *const Layout) world.Floor {
-        return c.floor().inset(actor_radius);
+        return terrain.walkableOf(c.floor);
     }
 };
 
@@ -244,8 +258,15 @@ pub fn treeOf(p: world.Placement) Tree {
         .turn = .of(p.yaw),
         .lean = .degrees(p.lean, p.lean_dir),
         .lift = p.lift,
+        .sink = @max(0, -p.lift),
         .style = p.style,
     };
+}
+
+pub fn seatedTree(raw: world.Placement, ground: *const terrain.Ground) Tree {
+    var t = treeOf(raw);
+    t.lift = ground.seat(raw).lift;
+    return t;
 }
 
 // Seated placements carry their ground in `lift`; foes stand on it.
@@ -253,8 +274,13 @@ pub fn foeKind(kind: world.Kind) ?FoeKind {
     return world.sameTag(FoeKind, kind);
 }
 
+// Where a seated placement stands: its lift already includes the ground's rise.
+pub fn standing(p: world.Placement) V {
+    return v(p.x, p.lift, p.z);
+}
+
 pub fn spawnOf(p: world.Placement) Spawn {
-    return .{ .kind = foeKind(p.kind).?, .pos = v(p.x, p.lift, p.z), .yaw = p.yaw };
+    return .{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw };
 }
 
 pub fn fitted(value: anytype, fitting: wardrobe.Fitting) @TypeOf(value) {
@@ -269,15 +295,15 @@ pub fn gateOf(p: world.Placement) Gate {
 
 pub fn brazierOf(p: world.Placement) Brazier {
     const turn = masonry.Turn.of(p.yaw);
-    const lean = wood.Lean.degrees(p.lean, p.lean_dir);
+    const axes = wood.Lean.degrees(p.lean, p.lean_dir).axes(turn, 1);
     var b = Brazier{
-        .kind = p.kind,
+        .kind = world.sameTag(FireKind, p.kind).?,
         .pos = undefined,
         .foot = v(p.x, floor_y + p.lift, p.z),
         .scale = p.scale,
-        .axis_x = lean.afterTurn(turn, v(1, 0, 0)),
-        .axis_y = lean.apply(v(0, 1, 0)),
-        .axis_z = lean.afterTurn(turn, v(0, 0, 1)),
+        .axis_x = axes[0],
+        .axis_y = axes[1],
+        .axis_z = axes[2],
         .contact = undefined,
         .radius = undefined,
         .seed = p.seed,
@@ -415,11 +441,11 @@ pub const Arena = struct {
     }
 
     pub fn halfX(self: *const Arena) f32 {
-        return self.loaded_layout.half_x;
+        return self.loaded_layout.floor.hx;
     }
 
     pub fn halfZ(self: *const Arena) f32 {
-        return self.loaded_layout.half_z;
+        return self.loaded_layout.floor.hz;
     }
 
     pub fn heroStart(self: *const Arena) V {
@@ -440,6 +466,10 @@ pub const Arena = struct {
 
     pub fn floorAt(self: *const Arena, x: f32, z: f32) f32 {
         return floor_y + self.rise(x, z);
+    }
+
+    pub fn grounded(self: *const Arena, p: V) V {
+        return v(p.x, self.rise(p.x, p.z), p.z);
     }
 
     pub fn gates(self: *const Arena) []const Gate {
@@ -501,32 +531,41 @@ pub const Arena = struct {
     }
 
     pub fn load(self: *Arena, w: *const world.World) !void {
-        try self.stage(w);
+        try self.stage(w, null);
         try self.activatePlay();
     }
 
     pub fn loadEditor(self: *Arena, w: *const world.World) !void {
-        try self.stage(w);
+        try self.stage(w, null);
+        self.activate(.{});
+    }
+
+    pub fn loadEditorOn(self: *Arena, w: *const world.World, built: *const terrain.Ground) !void {
+        try self.stage(w, built);
         self.activate(.{});
     }
 
     pub fn loadPlaytest(self: *Arena, w: *const world.World, target: V) !?V {
-        try self.stage(w);
-        const spot = startIn(&self.staging, &self.grounds[1 - self.current_ground], target) orelse return null;
+        try self.stage(w, null);
+        const spot = startIn(&self.staging, self.stagingGround(), target) orelse return null;
         try self.activatePlay();
         return spot;
     }
 
     pub fn validateEditor(self: *Arena, w: *const world.World) !void {
-        try self.stage(w);
+        try self.stage(w, null);
     }
 
-    fn stage(self: *Arena, w: *const world.World) !void {
+    fn stagingGround(self: *Arena) *terrain.Ground {
+        return &self.grounds[1 - self.current_ground];
+    }
+
+    fn stage(self: *Arena, w: *const world.World, built: ?*const terrain.Ground) !void {
         if (w.count(.ladder) > PlacementCap.limit(.ladders)) return error.TooManyLadders;
         if (w.count(.ramp) > PlacementCap.limit(.ramps)) return error.TooManyRamps;
-        const ground = &self.grounds[1 - self.current_ground];
-        ground.buildSurface(w);
-        self.staging = .{ .half_x = w.halfX(), .half_z = w.halfZ(), .start = v(w.start.x, ground.rise(w.start.x, w.start.z), w.start.z), .start_yaw = w.start.yaw, .cuts = self.loaded_layout.cuts };
+        const ground = self.stagingGround();
+        if (built) |surface| ground.* = surface.* else ground.buildSurface(w);
+        self.staging = .{ .floor = ground.floor(), .start = v(w.start.x, ground.rise(w.start.x, w.start.z), w.start.z), .start_yaw = w.start.yaw, .cuts = self.loaded_layout.cuts };
         const next = &self.staging;
         next.showers = w.climate == .showers;
         try next.cuts.sync(w.placements.items);
@@ -540,9 +579,9 @@ pub const Arena = struct {
                     const site = siteOf(p);
                     next.ruins.append(.{ .site = site, .fabric = masonry.Fabric.build(site) }) catch return error.TooManyRuins;
                 },
-                .trees => next.trees.append(treeOf(p)) catch return error.TooManyTrees,
+                .trees => next.trees.append(seatedTree(raw, ground)) catch return error.TooManyTrees,
                 .spawns => next.spawns.append(fitted(spawnOf(p), fitting)) catch return error.TooManySpawns,
-                .items => next.items.append(v(p.x, p.lift, p.z)) catch return error.TooManyItems,
+                .items => next.items.append(standing(p)) catch return error.TooManyItems,
                 .chests => next.chests.append(chestOf(p)) catch return error.TooManyChests,
                 .birds => next.birds.append(p) catch return error.TooManyBirds,
                 .ramps, .ladders => {},
@@ -561,14 +600,11 @@ pub const Arena = struct {
         for (next.chests.constSlice()) |c| next.blocks.append(c.block()) catch return error.TooManyBlocks;
         for (next.braziers.constSlice()) |b| next.solids_front = @max(next.solids_front, b.contact.z + b.radius);
         for (next.blocks.constSlice()) |box| next.solids_front = @max(next.solids_front, box.z + box.extentZ());
-        for (ground.ladders.slice()) |*ladder| {
-            if (!ladder.usable) continue;
-            ladder.usable = clearOfProps(next, ladder.endpoint(.foot)) and clearOfProps(next, ladder.endpoint(.top));
-        }
+        ground.closeLadders(@as(*const Layout, next), clearOfProps);
     }
 
     fn activatePlay(self: *Arena) !void {
-        self.grounds[1 - self.current_ground].prepareRoutes();
+        self.stagingGround().prepareRoutes();
         self.activate(try Routes.build(&self.staging));
     }
 
@@ -604,7 +640,7 @@ pub const Arena = struct {
     }
 
     pub fn floorClearance(self: *const Arena, p: V) f32 {
-        return self.loaded_layout.floor().clearance(p.x, p.z);
+        return self.loaded_layout.floor.clearance(p.x, p.z);
     }
 
     pub fn flightFloor(self: *Arena, p: V) f32 {
@@ -726,8 +762,8 @@ pub const Arena = struct {
             }
             if (!t.slab(start.y, end.y, floor_y, brazier_lip_y)) continue;
             const half_angle: f32 = @as(f32, std.math.pi) / brazier_sides;
-            const ra = brazierRadiusAt(start.y) * @cos(half_angle);
-            const rb = brazierRadiusAt(end.y) * @cos(half_angle);
+            const ra = brazierRadiusAt(start.y) * calc.apothem(brazier_sides);
+            const rb = brazierRadiusAt(end.y) * calc.apothem(brazier_sides);
             for (0..brazier_sides) |i| {
                 const angle = half_angle * @as(f32, @floatFromInt(2 * i));
                 const nx = @cos(angle);
@@ -810,29 +846,14 @@ const gpa = std.heap.page_allocator;
 
 const Recipes = @import("generation.zig").Recipes;
 
-fn avoidCircle(p: *V, cx: f32, cz: f32, radius: f32) bool {
-    const dx = p.x - cx;
-    const dz = p.z - cz;
-    const square = dx * dx + dz * dz;
-    if (square >= radius * radius) return false;
-    if (square < 1e-10) {
-        p.z = cz + radius;
-        return true;
-    }
-    const k = radius / @sqrt(square);
-    p.x = cx + dx * k;
-    p.z = cz + dz * k;
-    return true;
-}
-
 fn treeContact(p: V, tree: Tree) V {
     const r = tree.footRadius();
     if (@abs(p.x - tree.x) >= r + actor_radius or @abs(p.z - tree.z) >= r + actor_radius) return p;
     var foot: [wood.rim.len]terrain.Point = undefined;
     // `polygonContact` takes clockwise points; the rim runs anticlockwise, and its first edge still comes first.
     for (&foot, 0..) |*q, i| {
-        const corner = wood.rim[(wood.rim.len - i) % wood.rim.len];
-        q.* = .{ tree.x + corner.x * r, tree.z + corner.z * r };
+        const corner = tree.rimPoint(wood.rim.len - i);
+        q.* = .{ corner.x, corner.z };
     }
     var out = p;
     _ = terrain.polygonContact(&out.x, &out.z, actor_radius, &foot);
@@ -844,7 +865,7 @@ fn avoidProps(c: *const Layout, point: V) ?V {
     var corrected = false;
     for (c.braziers.constSlice()) |b| {
         if (!b.grounded()) continue;
-        if (avoidCircle(&p, b.contact.x, b.contact.z, actor_radius + b.radius)) corrected = true;
+        if (terrain.pushFrom(&p.x, &p.z, b.contact.x, b.contact.z, actor_radius + b.radius)) corrected = true;
     }
     for (c.trees.constSlice()) |t| {
         const contact = treeContact(p, t);
@@ -920,8 +941,9 @@ fn slide(c: *const Layout, ground: *const terrain.Ground, from: V, next: V) V {
             }
         }
     }
-    if (c.floor().clearance(p.x, p.z) >= actor_radius) return p;
-    c.walkable().clamp(&p.x, &p.z);
+    const walkable = c.walkable();
+    if (walkable.contains(p.x, p.z)) return p;
+    walkable.clamp(&p.x, &p.z);
     if (!ground.fitsBody(p.x, p.z, from.y)) return from;
     if (!clearOfProps(c, p)) return from;
     return p;
@@ -970,12 +992,6 @@ pub const Interval = struct {
     }
 };
 
-pub fn rimEdge(i: usize, r: f32) [2]V {
-    const a = wood.rim[i];
-    const b = wood.rim[(i + 1) % wood.rim.len];
-    return .{ v(a.x * r, 0, a.z * r), v(b.x * r, 0, b.z * r) };
-}
-
 pub fn segmentNear(a: V, b: V, x: f32, z: f32, rx: f32, rz: f32) bool {
     return @min(a.x, b.x) <= x + rx and @max(a.x, b.x) >= x - rx and
         @min(a.z, b.z) <= z + rz and @max(a.z, b.z) >= z - rz;
@@ -1013,6 +1029,10 @@ pub const Climb = struct {
             const lead = spacing / 4;
             const phase = @mod(p.travel + lead + (if (side > 0) spacing else 0), 2 * spacing);
             return floor_y + terrain.Ladder.first_rung + terrain.Ladder.rung_thickness / 2 + lead - phase + 2 * spacing * ease(phase, spacing, 2 * spacing);
+        }
+
+        pub fn rung(p: Pose, side: f32, k: f32) f32 {
+            return k * terrain.Ladder.rung_spacing + p.rungOffset(side);
         }
     };
 
@@ -1116,7 +1136,7 @@ test "a body walks off a ledge into a pit it fits but never wedges into a narrow
     try std.testing.expect(terrain.cell < 2 * actor_radius);
     try scene.load(&w);
     const ground = scene.groundMap();
-    const dt: f32 = 1.0 / 60.0;
+    const dt: f32 = @import("driver.zig").frame_dt;
     for ([_]V{ v(1.2, terrain.step, 0), v(-0.8, terrain.step, 3) }, [_]f32{ terrain.step, 0 }) |start, rest| {
         var pos = start;
         var fall: f32 = 0;
@@ -1134,7 +1154,7 @@ test "on rough ground a walking body always ends its step standing where it fits
     defer scene.destroy();
     var prng = std.Random.DefaultPrng.init(7);
     const rand = prng.random();
-    const dt: f32 = 1.0 / 60.0;
+    const dt: f32 = @import("driver.zig").frame_dt;
     const levels = [_]i8{ -1, 0, 0, 0, 1, 1 };
     for (0..48) |case| {
         var w = world.World{ .floor_w = 8, .floor_d = 8 };
@@ -1246,13 +1266,20 @@ test "flight clears a leaning trunk above its displaced tip" {
 }
 
 fn rimDistance(p: V, t: Tree) f32 {
-    const local = v(p.x - t.x, 0, p.z - t.z);
     var nearest = std.math.inf(f32);
-    for (0..wood.rim.len) |i| {
-        const a, const b = rimEdge(i, t.footRadius());
-        nearest = @min(nearest, distXZ(closestPointXZ(a, b, local, 0, 1), local));
-    }
-    return if (wood.gauge(local.x, local.z) < t.footRadius()) -nearest else nearest;
+    for (0..wood.rim.len) |i| nearest = @min(nearest, distXZ(closestPointXZ(t.rimPoint(i), t.rimPoint(i + 1), p, 0, 1), p));
+    return if (wood.gauge(p.x - t.x, p.z - t.z) < t.footRadius()) -nearest else nearest;
+}
+
+test "a sunk trunk stays inside its foot through the whole walking band above the ground" {
+    for ([_]world.Kind{ .tree, .bush, .snag }) |kind| for (0..24) |seed| {
+        const t = treeOf(.{ .kind = kind, .x = 1, .z = 2, .seed = seed, .lean = 6, .lean_dir = 30, .lift = -world.max_lift });
+        const trunk = wood.grow(t, .{}).trunk;
+        for (trunk.nodes[1..trunk.len], trunk.nodes[0 .. trunk.len - 1]) |node, prior| {
+            if (prior.p.y + t.lift >= masonry.body_height) break;
+            try std.testing.expect(wood.gauge(node.p.x - t.x, node.p.z - t.z) <= t.footRadius() - node.r + 0.0001);
+        }
+    };
 }
 
 test "a body pushed off a trunk clears its octagonal foot by its radius and a clear body stays put" {

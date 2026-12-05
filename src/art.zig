@@ -410,9 +410,9 @@ fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
         b.bob = -0.51 * g.slump();
     } else if (g.action == .roll) {
         const landing = rollLanding(t);
-        const shoulder_contact = melee.window(t, 0.10, 0.20, 0.24, 0.34);
+        const shoulder_contact = calc.window(t, 0.10, 0.20, 0.24, 0.34);
         b.tilt = hero_model.rollPitch(t) + landing * g.motion.runLean();
-        b.bob = 0.28 * melee.arch(t) * (1 - landing) + 0.034 * shoulder_contact + landing * g.motion.bob();
+        b.bob = 0.28 * calc.arch(t) * (1 - landing) + 0.034 * shoulder_contact + landing * g.motion.bob();
     } else if (g.action == .stagger) {
         const recoil = g.staggerArc();
         b.tilt = -0.21 * recoil;
@@ -436,8 +436,7 @@ const Pose = struct {
     stroke: Stroke,
 
     pub fn bounds(p: Pose) paper.Bounds {
-        // Center beside the pitch pivot. The entire hand is within 0.8 m of
-        // it; hilt plus blade add 0.17 m plus reach under any pitch or roll.
+        // Center beside the pitch pivot; the radius covers the hand, hilt and blade under any pitch or roll.
         const b = p.body;
         return .{ .center = height(b.pos, b.pos.y + b.bob + 0.80), .radius = 1.02 + p.stroke.reach };
     }
@@ -463,7 +462,7 @@ fn heroStroke(g: *const game.Game, t: f32) Stroke {
     const attack = switch (g.action) {
         .heavy => melee.heavy(t),
         .swing => melee.light(t, g.cut),
-        else => return ready,
+        .idle, .parry, .roll, .stagger => return ready,
     };
     var posed = attack;
     const entry = 1 - calc.ease(t, 0, 0.12);
@@ -492,16 +491,23 @@ fn slimePose(foe: game.Foe, time: f32) slime.Pose {
             pose.reach = 1 - 0.1 * swell + 0.75 * throw;
         },
         .recover => {
-            const k = foe.recoverProgress();
+            const k = 1 - foe.recoverProgress();
             const settle = k * k;
             pose.stretch = 1 - 0.32 * settle;
             pose.lean = 0.35 * settle;
             pose.reach = 1 + 0.65 * settle;
             pose.jiggle = 0.4 * k;
         },
-        .stagger, .parried => {
+        .stagger => {
             pose.stretch = 0.88;
             pose.jiggle = 1;
+        },
+        .stunned => {
+            const sway = foe.stunSway();
+            pose.stretch = 0.74 + 0.06 * sway * sway;
+            pose.lean = 0.24 * sway;
+            pose.reach = 1.2;
+            pose.jiggle = 0.35;
         },
         .crouch, .dash, .fallen => {},
     }
@@ -526,14 +532,14 @@ fn pibPose(foe: game.Foe, area: *arena.Arena) pib.Pose {
         .windup => {
             const heave = calc.ease(t, 0, 0.55);
             const cock = calc.ease(t, 0.55, 0.84);
-            const slam = melee.plunge(t, 0.84);
+            const slam = calc.plunge(t, 0.84);
             pose.raise = (heave + 0.12 * cock) * (1 - slam);
             pose.chop = slam;
             pose.tilt = -0.2 * heave - 0.06 * cock + 0.32 * slam;
             pose.drop = 0.03 * heave * (1 - slam) + 0.08 * slam;
         },
         .recover => {
-            const lift = calc.ease(1 - foe.recoverProgress(), 0.35, 1);
+            const lift = calc.ease(foe.recoverProgress(), 0.35, 1);
             pose.chop = 1 - lift;
             pose.tilt = 0.06 * (1 - lift);
             pose.drop = 0.08 * (1 - lift);
@@ -555,9 +561,15 @@ fn pibPose(foe: game.Foe, area: *arena.Arena) pib.Pose {
             pose.lunge = 1;
             pose.fall = foe.fallProgress();
         },
-        .stagger, .parried => {
+        .stagger => {
             pose.tilt = -0.32;
             pose.raise = 0.35;
+        },
+        .stunned => {
+            const sway = foe.stunSway();
+            pose.tilt = 0.26 + 0.05 * sway * sway;
+            pose.shiver = 0.16 * sway;
+            pose.drop = 0.07;
         },
         .idle, .chase => {},
     }
@@ -600,7 +612,10 @@ pub const FoePose = union(game.FoeFamily) {
     }
 
     pub fn hasMembrane(p: FoePose) bool {
-        return p == .slime or p == .bloat;
+        return switch (p) {
+            .slime, .bloat => true,
+            .pib, .golem => false,
+        };
     }
 
     pub fn build(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) !void {
@@ -897,7 +912,7 @@ pub fn drawCoals(time: f32, braziers: []const arena.Brazier) void {
             const peak = bowl.world(v(center.x + 0.024 * @cos(angle), center.y + 0.037, center.z));
             for (coal, 0..) |p, j| {
                 const ember = 0.5 + 0.5 * @sin(clock * 2.3 + angle + f(j) * 0.7);
-                tri(p, peak, coal[(j + 1) % coal.len], if (j == i % 5) tint(rgb(0xef6324), 0.7 + 0.3 * ember) else tint(rgb(0x573328), 0.65 + 0.45 * ember));
+                tri(p, peak, coal[(j + 1) % coal.len], if (j == i % coal.len) tint(rgb(0xef6324), 0.7 + 0.3 * ember) else tint(rgb(0x573328), 0.65 + 0.45 * ember));
             }
         }
     }
@@ -985,7 +1000,7 @@ fn fireMotes(bowl: arena.Brazier, time: f32) void {
         const offset = v(0.25 * t * t + 0.08 * @sin(curl), 0.13 + (0.58 + 0.18 * @cos(a)) * t, -0.13 * t + 0.08 * @cos(curl));
         const p = paper.along(bowl.pos, offset, bowl.scale);
         const size = bowl.scale * (0.009 + 0.009 * (1 - t));
-        rl.drawCube(p, size, size * (1.35 + 1.1 * t), size, particleColor(rgb(if (j % 3 == 0) 0xffce62 else 0xff8939), melee.arch(t)));
+        rl.drawCube(p, size, size * (1.35 + 1.1 * t), size, particleColor(rgb(if (j % 3 == 0) 0xffce62 else 0xff8939), calc.arch(t)));
     }
 }
 
@@ -1031,7 +1046,7 @@ fn appendSwoosh(g: *const game.Game, forward: V, layers: *std.ArrayListUnmanaged
             var back_body = heroBody(g, earlier, back);
             if (space == .world) back_body.pos = g.attackRootAt(earlier);
             const tail = f(i) / trail_segments;
-            const opacity = melee.window(t, start, start + 0.025, end - 0.038, end);
+            const opacity = calc.window(t, start, start + 0.025, end - 0.038, end);
             var glint = rgb(0xf5e9ca);
             glint.a = @intFromFloat(145 * (1 - tail) * opacity);
             layers.appendAssumeCapacity(Layer.init(.{ .quad = .{
@@ -1072,7 +1087,7 @@ fn paintLayers(layers: []const Layer, forward: V) void {
         .puff => |puff| {
             const points = blob(2, 5, puff.center, puff.radii, puff.turn);
             rl.gl.rlBegin(rl.gl.rl_triangles);
-            solid(points.len, 5, &points, @splat(layer.color), forward);
+            solid(points.len, points[0].len, &points, @splat(layer.color), forward);
             rl.gl.rlEnd();
         },
         .vapor => |p| {
@@ -1129,7 +1144,7 @@ pub const EffectLayers = struct {
             const age = cloud.age();
             const spread = cloud.radius();
             const settle = 1 / (1 + age * age * 3);
-            const remaining = f(cloud.remaining) * game.tick;
+            const remaining = cloud.timeLeft();
             var prng = std.Random.DefaultPrng.init(cloud.seed);
             const rng = prng.random();
             var density_prng = std.Random.DefaultPrng.init(~cloud.seed);
@@ -1153,9 +1168,9 @@ pub const EffectLayers = struct {
                     1, 3 => 0xb77caa,
                     else => 0xcfa7ba,
                 });
-                const density = std.math.lerp(@as(f32, 0.16), 0.90, densities.float(f32));
+                const density = calc.between(densities, 0.16, 0.90);
                 const opacity = density * (0.84 + 0.16 * @cos(roll)) * (1 - 0.23 * reach);
-                color.a = @intFromFloat(255 * opacity * fade);
+                color.a = calc.toByte(opacity * fade);
                 layers.appendAssumeCapacity(Layer.init(.{ .vapor = .{ rl.math.vector3Add(p, dy), rl.math.vector3Add(p, dx), rl.math.vector3Subtract(p, dy), rl.math.vector3Subtract(p, dx) } }, color, forward));
             }
         }
@@ -1187,8 +1202,8 @@ pub const EffectLayers = struct {
         const clock = fireClock(time, bowl);
         for (0..puffs_per_fire) |j| {
             const seed = (f(j) + 0.55 * rng.float(f32)) / puffs_per_fire;
-            const r = std.math.lerp(0.135, 0.235, rng.float(f32));
-            const shape = v(r, r * std.math.lerp(0.72, 0.98, rng.float(f32)), r * std.math.lerp(0.85, 1.2, rng.float(f32)));
+            const r = calc.between(rng, 0.135, 0.235);
+            const shape = v(r, r * calc.between(rng, 0.72, 0.98), r * calc.between(rng, 0.85, 1.2));
             const source = v(0.1 * (rng.float(f32) * 2 - 1), 0.06 * (rng.float(f32) * 2 - 1), 0.1 * (rng.float(f32) * 2 - 1));
             const turn = rng.float(f32) * tau;
             const life = @mod(clock * smoke_rate + seed, 1);
@@ -1200,10 +1215,9 @@ pub const EffectLayers = struct {
                 source.z * billow + life * life * 0.55 - sway * 0.4,
             );
             var color = if (seed < 0.3) smoke_hot else if (seed < 0.65) smoke_warm else smoke_cold;
-            color.a = @intFromFloat(255 * smoke_opacity * calc.ease(life, 0, 0.1) * (1 - calc.ease(life, 0.22, 0.9)));
+            color.a = calc.toByte(smoke_opacity * calc.ease(life, 0, 0.1) * (1 - calc.ease(life, 0.22, 0.9)));
             if (color.a == 0) continue;
-            const radius_scale: f32 = if (bowl.kind == .brazier) 1 else 0.48;
-            const radii = rl.math.vector3Scale(shape, billow * flame_scale * bowl.scale * radius_scale);
+            const radii = rl.math.vector3Scale(shape, billow * flame_scale * bowl.scale * bowl.fire().smoke);
             layers.appendAssumeCapacity(Layer.init(.{ .puff = .{ .center = flamePoint(bowl, local), .radii = radii, .turn = turn } }, color, forward));
         }
     }
@@ -1214,7 +1228,7 @@ fn drawStains(g: *const game.Game) void {
         if (s.life <= 0) continue;
         const p = s.pos;
         var color = tint(rgb(switch (s.fluid) { .goo => 0x4f8f7a, .ichor => 0x865784, .blood => 0x73332f, .mud => 0x4a3a2b }), 0.77 + 0.23 * s.shade);
-        color.a = @intFromFloat(255 * s.opacity());
+        color.a = calc.toByte(s.opacity());
         for (0..6) |i| {
             const a = tau * f(i) / 6;
             const e = tau * f(i + 1) / 6;
@@ -1243,7 +1257,7 @@ pub fn drawCrackedSoul(center: V, time: f32) void {
     rl.drawSphereEx(core, 0.22, 4, 8, rl.Color.white.fade(0.07));
     for (0..7) |i| {
         const age = @mod(phase * 0.62 + f(i) / 7, 1);
-        const angle = phase * 1.2 + f(i) * 2.4;
+        const angle = phase * 1.2 + f(i) * paper.golden_angle;
         const radius = 0.045 + 0.16 * age;
         const head = v(core.x + radius * @cos(angle), core.y + age * 1.16, core.z + radius * @sin(angle));
         const tail = v(head.x - 0.055 * @sin(angle), @max(core.y, head.y - 0.34), head.z + 0.055 * @cos(angle));
@@ -1257,8 +1271,8 @@ pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier) void {
     for (braziers) |bowl| {
         const vessel = bowl.kind == .brazier;
         const origin = if (vessel) bowl.world(v(0, arena.brazier_lip_y - 0.048, 0)) else bowl.pos;
-        const width: f32 = if (vessel) 0.83 else 0.235;
-        const rise: f32 = if (vessel) 0.59 else 0.38;
+        const width = bowl.fire().flame_width;
+        const rise = bowl.fire().flame_rise;
         rl.gl.rlColor4ub(@truncate(bowl.seed), 255, 255, 255);
         for ([_][2]f32{ .{ -0.12, -0.18 }, .{ 1.12, -0.18 }, .{ 1.12, 1.18 }, .{ -0.12, 1.18 } }) |uv| {
             const side = paper.along(origin, view.right, (uv[0] - 0.5) * width * bowl.scale);
@@ -1284,7 +1298,7 @@ fn drawParticles(g: *const game.Game, area: *arena.Arena) void {
             .ichor => rgb(0xd397c4),
             .membrane => rgb(0xb87da2),
             .mud => rgb(0x6b5641),
-            .spore => if (@mod(p.life * 9 + p.pos.x * 3, 2) < 1) rgb(0xd6a4c6) else rgb(0xc28cae),
+            .spore => if (@mod(p.life * 9 + p.pos.x * 3, 2) < 1) rgb(0xd6a4c6) else rgb(wardrobe.Part.veins.pigment()),
             .bubble => rgb(0x9fe07a),
         };
         const age = p.life / p.max_life;
@@ -1295,7 +1309,7 @@ fn drawParticles(g: *const game.Game, area: *arena.Arena) void {
             .membrane => {
                 const spin = (p.max_life - p.life) * 12 + p.velocity.x;
                 const radial = rl.math.vector3Normalize(v(p.velocity.x, 0, p.velocity.z));
-                const wing = rl.math.vector3Scale(v(-radial.z, 0, radial.x), s);
+                const wing = rl.math.vector3Scale(calc.leftXZ(radial), s);
                 const fold = rl.math.vector3Add(p.pos, rl.math.vector3Scale(radial, 0.46 * s));
                 const tip = v(radial.x * @cos(spin) * s, @sin(spin) * s, radial.z * @cos(spin) * s);
                 const top = rl.math.vector3Add(p.pos, tip);
@@ -1314,7 +1328,7 @@ fn drawParticles(g: *const game.Game, area: *arena.Arena) void {
                 rl.drawCylinderEx(p.pos, end, s * (if (thick) @as(f32, 0.8) else 0.55), 0, if (thick) 5 else 3, color);
             },
             .bubble => rl.drawCube(p.pos, p.size * (1.4 - age), p.size * (1.4 - age), p.size * (1.4 - age), color),
-            else => rl.drawCube(p.pos, s, s * 1.23, s, color),
+            .dust, .ember, .heal, .spore => rl.drawCube(p.pos, s, s * 1.23, s, color),
         }
     }
 }

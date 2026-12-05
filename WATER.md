@@ -10,4 +10,4 @@ Click with **Water** to fill the basin to the highest whole level its rim holds.
 
 The pond, basin floor, brown earth banks, shore foam and movement queries share a faceted shoreline. Adjacent diagonal facets meet across cells. At open corners and tight bends, grid position and available space set their proportions.
 
-Depth sets the water's tint and opacity. The translucent sheet draws after the ground and casts no shadow. Five long ripple trains travel at one eighth of their deep-water speed. Two drifting fields vary their heights, and the glints, foam, shore ridges and caustics follow their timing. The overhead view uses a minimum reflectance to keep the sky visible on the surface. The brightest glints bypass highlight compression.
+Depth sets the water's tint and opacity. The translucent sheet draws after the ground and casts no shadow. Long ripple trains travel well below their deep-water speed. Drifting fields vary their heights, and the glints, foam, shore ridges and caustics follow their timing. The overhead view uses a minimum reflectance to keep the sky visible on the surface. The brightest glints bypass highlight compression.

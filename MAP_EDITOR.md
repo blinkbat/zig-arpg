@@ -18,7 +18,7 @@ at: pib -11.5 2 90
 
 The writer and parser share the kind-specific fields in `world.fieldsOf`. Unknown keys fail to load. Trees and snags can override individual generator rows, such as `crown=weeping`. A chest names its contents with `item=flask`; a chest without one holds a Cracked Soul. A placement can override material traits such as `leaves.red=120` on its model. Unset options and traits inherit the model defaults in `looks.json`. The optional `climate: showers` header enables the weather cycle.
 
-The largest floor is 256 m across. Terrain uses 0.5 m cells, with levels from −4 to 4 and a rise of 2.4 m per level. Rows use runs of `value*count`. Version 2 added `ground:` and `water:` rows, with `_` for dry cells. Version 3 added named `cover:` rows. Version 4 expands the centred grid from 128 to 512 cells per side. Version 5 adds named `border:` rows for the edge style painted on each cell. Omitted border rows inherit the soft terrain blend. Older rows load at their original world coordinates. Omitted rows default to level zero, dry ground and moss, so older maps retain their appearance. Ramps and ladders are placements. Pond containment and drainage follow the [water rules](WATER.md).
+The floor limits live in `world.zig`, the largest set by the grid's extent. The cell size, level range and rise per level live in `terrain.zig`. Rows use runs of `value*count`. Version 2 added `ground:` and `water:` rows, with `_` for dry cells. Version 3 added named `cover:` rows. Version 4 enlarged the centred grid. Version 5 adds named `border:` rows for the edge style painted on each cell. Omitted border rows inherit the soft terrain blend. Older rows load at their original world coordinates. Omitted rows default to level zero, dry ground and moss, so older maps retain their appearance. Ramps and ladders are placements. Pond containment and drainage follow the [water rules](WATER.md).
 
 ## Placement
 
@@ -26,7 +26,7 @@ Leaning a ruin tilts the visible stones. Walking, sight, strikes and flight use 
 
 The ghost shows the exact transform the next click will place. A successful placement rolls the next ghost. A refused click keeps the current roll. Each kind's yaw, lean and scale ranges live in `jitter.bounds`. Ruins take width, thickness and height to keep their stones a consistent size. Foes use yaw alone to preserve combat dimensions.
 
-One existing footprint must cover at least 90% of the candidate's footprint to refuse placement. This test is directional. Grass can sit beneath a canopy or inside an archway when its footprint clears the trunk or posts. A refused drag restores the selection. Shrinking the floor requires every placement origin and the hero start to fit. The editor and loader share per-kind caps and reserve room for every possible slime split.
+One existing footprint must cover most of the candidate's footprint to refuse placement (`jitter.zig`). This test is directional. Grass can sit beneath a canopy or inside an archway when its footprint clears the trunk or posts. A refused drag restores the selection. Shrinking the floor requires every placement origin and the hero start to fit. The editor and loader share per-kind caps and reserve room for every possible slime split.
 
 ## Live edits and baking
 
@@ -34,7 +34,7 @@ Unedited objects draw from world-space batches. When an object changes, the edit
 
 Live trees and snags use separate transforms for trunk segments and crown attachments. The base ring stays horizontal on its collision footprint as the tree turns, leans or scales. The bake uses the same trunk pose.
 
-After 0.25 seconds without another edit and once the gesture ends, a worker rebuilds the batches. The main thread uploads the result. Objects edited while the worker ran stay live across the swap. Moving a baked caster invalidates its old static shadow, and the live object casts into the actor layer. Fixture moves, terrain changes and completed bakes also invalidate static depth. The editor benchmark drags a tree and scrubs its yaw for 360 frames, with a target under 8 ms per frame.
+Once edits settle (`editor_view.bake_delay`) and the gesture ends, a worker rebuilds the batches. The main thread uploads the result. Objects edited while the worker ran stay live across the swap. Moving a baked caster invalidates its old static shadow, and the live object casts into the actor layer. Fixture moves, terrain changes and completed bakes also invalidate static depth. The editor benchmark drags a tree and scrubs its yaw.
 
 Editor loads refresh collision, sight blockers and shader map data. F5 validates the playtest start and builds the pursuit graph. Returning restores the editor selection, camera and undo history.
 

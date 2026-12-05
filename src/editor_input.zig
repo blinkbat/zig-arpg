@@ -7,6 +7,7 @@ pub const Input = struct {
     camera: rl.Camera3D,
     filter: @import("retro.zig").Settings = .{},
     ray: rl.Ray,
+    size: rl.Vector2 = .{ .x = 0, .y = 0 },
     mouse: rl.Vector2 = .{ .x = 0, .y = 0 },
     mouse_delta: rl.Vector2 = .{ .x = 0, .y = 0 },
     over_ui: bool = false,
@@ -21,25 +22,27 @@ pub const Input = struct {
     ctrl: bool = false,
     alt: bool = false,
     pan: rl.Vector2 = .{ .x = 0, .y = 0 },
-    delete: bool = false,
-    duplicate: bool = false,
-    copy: bool = false,
-    paste: bool = false,
-    reroll: bool = false,
-    undo: bool = false,
-    redo: bool = false,
-    save: bool = false,
-    focus: bool = false,
+    keys: std.EnumSet(Key) = .{},
     escape: bool = false,
     enter: bool = false,
     backspace: bool = false,
     typed: std.BoundedArray(u8, typed_capacity) = .{},
-    playtest: bool = false,
-    preview: bool = false,
-    isolate: bool = false,
     dt: f32 = 0,
 
     const typed_capacity = 16;
+
+    pub fn has(in: Input, k: Key) bool {
+        return in.keys.contains(k);
+    }
+
+    fn sampleKeys(ctrl: bool, shift: bool) std.EnumSet(Key) {
+        var pressed = std.EnumSet(Key){};
+        for (std.enums.values(Key)) |k| pressed.setPresent(k, keys.get(k).pressed(ctrl));
+        const undo = pressed.contains(.undo);
+        pressed.setPresent(.undo, undo and !shift);
+        pressed.setPresent(.redo, pressed.contains(.redo) or (shift and undo));
+        return pressed;
+    }
 
     fn sampleTyped() std.BoundedArray(u8, typed_capacity) {
         var typed = std.BoundedArray(u8, typed_capacity){};
@@ -50,50 +53,43 @@ pub const Input = struct {
         return typed;
     }
 
-    pub fn sample(camera: rl.Camera3D, filter: @import("retro.zig").Settings, over_ui: bool, arrows_taken: bool, dt: f32) Input {
-        const mouse = rl.getMousePosition();
+    pub fn sample(camera: rl.Camera3D, filter: @import("retro.zig").Settings, menu: controls.MenuInput, over_ui: bool, arrows_taken: bool, dt: f32) Input {
         const size = @import("render_target.zig").windowPixels();
-        const ctrl = rl.isKeyDown(.left_control) or rl.isKeyDown(.right_control);
-        const shift = rl.isKeyDown(.left_shift) or rl.isKeyDown(.right_shift);
+        const ctrl = controls.ctrlDown();
+        const shift = controls.shiftDown();
         const dirs = controls.direction_keys;
-        const first: usize = if (arrows_taken) 1 else 0;
+        const pan = struct {
+            fn keys(all: []const rl.KeyboardKey, letters_only: bool) []const rl.KeyboardKey {
+                return if (letters_only) dirs.letter(all) else all;
+            }
+        }.keys;
         return .{
             .camera = camera,
             .filter = filter,
-            .ray = rl.getScreenToWorldRay(filter.curvePointer(mouse, size.x, size.y), camera),
-            .mouse = mouse,
+            .ray = filter.cursorRay(camera, size),
+            .size = size,
+            .mouse = rl.getMousePosition(),
             .mouse_delta = rl.getMouseDelta(),
             .over_ui = over_ui,
-            .pressed = rl.isMouseButtonPressed(.left),
-            .down = rl.isMouseButtonDown(.left),
-            .released = rl.isMouseButtonReleased(.left),
+            .pressed = menu.mouse_pressed,
+            .down = menu.mouse_down,
+            .released = menu.mouse_released,
             .look = rl.isMouseButtonDown(.right),
             .look_pressed = rl.isMouseButtonPressed(.right),
             .look_released = rl.isMouseButtonReleased(.right),
             .wheel = rl.getMouseWheelMove(),
             .shift = shift,
             .ctrl = ctrl,
-            .alt = rl.isKeyDown(.left_alt) or rl.isKeyDown(.right_alt),
+            .alt = controls.altDown(),
             .pan = if (ctrl) .{ .x = 0, .y = 0 } else .{
-                .x = controls.keyAxis(dirs.right[first..], dirs.left[first..]),
-                .y = controls.keyAxis(dirs.up[first..], dirs.down[first..]),
+                .x = controls.keyAxis(pan(dirs.right, arrows_taken), pan(dirs.left, arrows_taken)),
+                .y = controls.keyAxis(pan(dirs.up, arrows_taken), pan(dirs.down, arrows_taken)),
             },
-            .delete = keys.delete.pressed(ctrl),
-            .duplicate = keys.duplicate.pressed(ctrl),
-            .copy = keys.copy.pressed(ctrl),
-            .paste = keys.paste.pressed(ctrl),
-            .reroll = keys.reroll.pressed(ctrl),
-            .undo = keys.undo.pressed(ctrl) and !shift,
-            .redo = keys.redo.pressed(ctrl) or (shift and keys.undo.pressed(ctrl)),
-            .save = keys.save.pressed(ctrl),
-            .focus = keys.focus.pressed(ctrl),
-            .escape = rl.isKeyPressed(.escape),
-            .enter = rl.isKeyPressed(.enter),
+            .keys = sampleKeys(ctrl, shift),
+            .escape = rl.isKeyPressed(controls.bindings.pause.key),
+            .enter = rl.isKeyPressed(controls.bindings.confirm.key),
             .backspace = rl.isKeyPressed(.backspace),
             .typed = sampleTyped(),
-            .playtest = keys.playtest.pressed(ctrl),
-            .preview = keys.preview.pressed(ctrl),
-            .isolate = keys.isolate.pressed(ctrl),
             .dt = dt,
         };
     }
@@ -109,16 +105,7 @@ pub const Chord = struct {
     }
 
     pub fn keyName(comptime c: Chord) [:0]const u8 {
-        return comptime switch (c.key) {
-            .delete => "Del",
-            else => blk: {
-                const tag = @tagName(c.key);
-                var upper: [tag.len:0]u8 = undefined;
-                for (tag, 0..) |ch, i| upper[i] = std.ascii.toUpper(ch);
-                const final = upper;
-                break :blk &final;
-            },
-        };
+        return controls.keyLabel(c.key);
     }
 
     pub fn hint(comptime c: Chord) [:0]const u8 {
@@ -126,17 +113,40 @@ pub const Chord = struct {
     }
 };
 
-pub const keys = struct {
-    pub const delete = Chord{ .key = .delete, .ctrl = null };
-    pub const copy = Chord{ .key = .c, .ctrl = true };
-    pub const paste = Chord{ .key = .v, .ctrl = true };
-    pub const duplicate = Chord{ .key = .d, .ctrl = true };
-    pub const reroll = Chord{ .key = .r };
-    pub const undo = Chord{ .key = .z, .ctrl = true };
-    pub const redo = Chord{ .key = .y, .ctrl = true };
-    pub const save = Chord{ .key = .s, .ctrl = true };
-    pub const focus = Chord{ .key = .f };
-    pub const playtest = Chord{ .key = .f5, .ctrl = null };
-    pub const preview = Chord{ .key = .p };
-    pub const isolate = Chord{ .key = .i };
+pub const Key = enum {
+    delete,
+    copy,
+    paste,
+    duplicate,
+    reroll,
+    undo,
+    redo,
+    save,
+    focus,
+    playtest,
+    preview,
+    isolate,
+
+    pub fn keyName(comptime k: Key) [:0]const u8 {
+        return comptime keys.get(k).keyName();
+    }
+
+    pub fn hint(comptime k: Key) [:0]const u8 {
+        return comptime keys.get(k).hint();
+    }
 };
+
+pub const keys = std.EnumArray(Key, Chord).init(.{
+    .delete = .{ .key = .delete, .ctrl = null },
+    .copy = .{ .key = .c, .ctrl = true },
+    .paste = .{ .key = .v, .ctrl = true },
+    .duplicate = .{ .key = .d, .ctrl = true },
+    .reroll = .{ .key = .r },
+    .undo = .{ .key = .z, .ctrl = true },
+    .redo = .{ .key = .y, .ctrl = true },
+    .save = .{ .key = .s, .ctrl = true },
+    .focus = .{ .key = .f },
+    .playtest = .{ .key = .f5, .ctrl = null },
+    .preview = .{ .key = .p },
+    .isolate = .{ .key = .i },
+});

@@ -8,7 +8,6 @@ const v = V.init;
 const Block = arena.Block;
 const Tree = wood.Tree;
 const floor_y = arena.floor_y;
-const max_blocks = arena.max_sight_blocks;
 const max_trees = arena.max_trees;
 const ease = calc.ease;
 
@@ -27,7 +26,7 @@ fn transmission(occlusion: f32) f32 {
 
 // Candidate sight blockers: blocks first, then trees. Only the words covering the loaded layout are touched.
 pub const SightBlocks = struct {
-    const capacity = max_blocks + max_trees;
+    const capacity = arena.max_sight_blocks + max_trees;
     pub const max_words = Bits.wordsFor(capacity);
     masks: [max_words]u64,
 

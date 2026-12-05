@@ -7,11 +7,11 @@ const vision = @import("vision.zig");
 const world = @import("world.zig");
 const arena = @import("arena.zig");
 const editor = @import("editor.zig");
-const editor_view = @import("editor_view.zig");
 const Looks = @import("wardrobe.zig").Looks;
 const EditorSession = @import("editor_session.zig").Session;
-const Driver = @import("driver.zig").Driver;
-const frame_dt = @import("driver.zig").frame_dt;
+const driver = @import("driver.zig");
+const Driver = driver.Driver;
+const frame_dt = driver.frame_dt;
 const play_view = @import("play_view.zig");
 const draw = play_view.draw;
 const playing = play_view.playing;
@@ -19,9 +19,8 @@ const shot = @import("shot.zig");
 const fixtureSpot = shot.fixtureSpot;
 const grove_spot = shot.grove_spot;
 
-const shot_dusk: f32 = 0.49;
 
-extern var glad_glFinish: *const fn () callconv(if (@import("builtin").os.tag == .windows) .winapi else .c) void;
+extern var glad_glFinish: *const fn () callconv(@import("render_target.zig").gl_callconv) void;
 
 fn finishBenchDraw() void {
     rl.gl.rlDrawRenderBatchActive();
@@ -29,14 +28,37 @@ fn finishBenchDraw() void {
 }
 
 // Frame-cost measurement only: scripted inputs exercise each rendering path, not play quality.
-pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, chosen: ?[]const u8) !void {
+    var over = try runMap(renderer, font, looks, area, chosen orelse world.fixture_map, chosen == null);
+    if (chosen == null) {
+        try benchEditor(renderer, viewer, font, looks, area);
+        if (world.startingName()) |name| {
+            var map = try world.loadBundled(name);
+            defer map.deinit();
+            try area.load(&map);
+            area.applyTrunks(looks.generators);
+            var shipped = try lighting.Renderer.init(looks.generators, &map, area);
+            defer shipped.deinit();
+            over = (try runMap(&shipped, font, looks, area, name, false)) or over;
+        }
+    }
+    if (over) return error.OverFrameBudget;
+}
+
+const frame_budget_ms = frame_dt * std.time.ms_per_s;
+
+fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena, name: []const u8, on_fixture: bool) !bool {
+    std.debug.print("{s}\n", .{name});
+    var over = false;
     const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: sim.V, crowd: bool = false };
+    const crowd_spot = if (on_fixture) try fixtureSpot(sim.v(9, 0, -7.5), area) else area.heroStart();
+    const grove = if (on_fixture) try fixtureSpot(grove_spot, area) else area.heroStart();
     const scenarios = [_]Scenario{
-        .{ .name = "night, pibs closing in", .phase = vision.midnight, .walk = false, .start = try fixtureSpot(sim.v(9, 0, -7.5), area), .crowd = true },
-        .{ .name = "day, standing", .phase = editor_view.day_phase, .walk = false, .start = area.heroStart() },
-        .{ .name = "day, walking in the grove", .phase = editor_view.day_phase, .walk = true, .start = try fixtureSpot(grove_spot, area) },
-        .{ .name = "dusk, standing", .phase = shot_dusk, .walk = false, .start = area.heroStart() },
-        .{ .name = "night, walking", .phase = vision.midnight, .walk = true, .start = try fixtureSpot(grove_spot, area) },
+        .{ .name = "night, pibs closing in", .phase = vision.midnight, .walk = false, .start = crowd_spot, .crowd = true },
+        .{ .name = "day, standing", .phase = vision.early_afternoon, .walk = false, .start = area.heroStart() },
+        .{ .name = "day, walking in the grove", .phase = vision.early_afternoon, .walk = true, .start = grove },
+        .{ .name = "dusk, standing", .phase = vision.dusk, .walk = false, .start = area.heroStart() },
+        .{ .name = "night, walking", .phase = vision.midnight, .walk = true, .start = grove },
     };
     const ui = playing(looks);
     for (scenarios) |s| {
@@ -48,7 +70,8 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
                 k += 1;
             };
         }
-        var driver = Driver{};
+        driver.prime(&g, s.phase, area);
+        var stepper = Driver{};
         var phase = s.phase;
         var sim_time = Tally{};
         var draw_time = Tally{};
@@ -56,7 +79,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
             const angle = @as(f32, @floatFromInt(i)) * 0.012;
             const input = sim.Input{ .move = if (s.walk) sim.v(@cos(angle), 0, @sin(angle)) else sim.zero };
             var timer = try std.time.Timer.start();
-            driver.run(&g, &phase, frame_dt, input, false, area);
+            stepper.run(&g, &phase, frame_dt, input, false, area);
             const sim_lap = timer.lap();
             rl.beginDrawing();
             _ = try draw(renderer, font, &g, phase, false, &ui, g.time, .live, area);
@@ -66,9 +89,11 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
             sim_time.add(i, sim_lap);
             draw_time.add(i, draw_lap);
         }
-        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms\n", .{ s.name, sim_time.mean(), draw_time.mean() });
+        const late = sim_time.mean() + draw_time.mean() > frame_budget_ms;
+        over = over or late;
+        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), if (late) "   OVER FRAME BUDGET" else "" });
     }
-    try benchEditor(renderer, viewer, font, looks, area);
+    return over;
 }
 
 const bench_frames = 360;
@@ -93,11 +118,10 @@ fn ms(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
 }
 
-// Drags one tree and scrubs its yaw through the live tier; the target is under 8 ms a frame.
+// Drags one tree and scrubs its yaw through the live tier.
 fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var session = EditorSession{ .editor = editor.Editor.init(null) };
-    defer session.deinit();
-    defer renderer.scene = null;
+    defer session.closeFixture(renderer);
     const tree = try session.openFixture(renderer, looks, .tree, area);
     const e = &session.editor;
     try e.beginGesture();

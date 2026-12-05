@@ -18,7 +18,7 @@ void main() {
     color += vec3(0.17, 0.14, 0.11) * (tooth - 0.84);
     vec3 delta = lanternPos - surface;
     float spill = max(0.0, 1.0 - length(delta) / 0.48);
-    color += vec3(0.24, 0.106, 0.024) * spill * spill * max(0.0, dot(normal, delta * inversesqrt(max(0.0001, dot(delta,delta)))));
+    color += 0.24 * fireColor * spill * spill * max(0.0, dot(normal, delta * inversesqrt(max(0.0001, dot(delta,delta)))));
     int material = bandMaterial(band);
     int part = materialPart(material);
     discardSacBack(part);

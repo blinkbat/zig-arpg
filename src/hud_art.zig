@@ -10,10 +10,15 @@ var small: rl.Texture2D = undefined;
 var large: rl.Texture2D = undefined;
 pub var data: rl.Font = undefined;
 
-fn texture(bytes: []const u8) !rl.Texture2D {
+pub fn texture(bytes: []const u8) !rl.Texture2D {
     const image = try rl.loadImageFromMemory(".png", bytes);
     defer rl.unloadImage(image);
     return rl.loadTextureFromImage(image);
+}
+
+pub fn mipmap(t: *rl.Texture2D) void {
+    rl.genTextureMipmaps(t);
+    rl.setTextureFilter(t.*, .trilinear);
 }
 
 pub fn init() !void {
@@ -26,8 +31,7 @@ pub fn init() !void {
 
 pub fn loadFont(bytes: []const u8) !rl.Font {
     var font = try rl.loadFontFromMemory(".ttf", bytes, 64, null);
-    rl.genTextureMipmaps(&font.texture);
-    rl.setTextureFilter(font.texture, .trilinear);
+    mipmap(&font.texture);
     return font;
 }
 
@@ -47,8 +51,9 @@ pub fn icon(which: Icon, cx: f32, cy: f32, span: f32) void {
         .soul => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
     };
     const step = @max(1, @floor(span / 12));
-    const x = @round(cx - step * 4.5);
-    const y = @round(cy - step * 4.5);
+    const half: f32 = @as(f32, glyph.len) / 2;
+    const x = @round(cx - step * half);
+    const y = @round(cy - step * half);
     const gold = if (which == .spent_flask) bronze else gild;
     for (glyph, 0..) |row, j| {
         for (row, 0..) |pixel, i| {
@@ -69,21 +74,24 @@ pub fn frame(cx: f32, cy: f32, ornate: bool) void {
     rl.drawTextureV(tex, V.init(@round(cx - w / 2), @round(cy - h / 2)), .white);
 }
 
-pub fn shadow(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, color: C, deep: bool) void {
-    const offset = @max(1, @floor(size / 14)) + @as(f32, @floatFromInt(@intFromBool(deep)));
+fn shadow(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, color: C) void {
+    const offset = @max(1, @floor(size / 14)) + 1;
     rl.drawTextEx(font, s, V.init(x + offset, y + offset), size, spacing, C.init(0, 0, 0, @intCast(@as(u16, color.a) * 200 / 255)));
 }
+
+// Engraved glyphs brighten above this fraction of their size and darken below it.
+const highlight_line: f32 = 0.45;
 
 fn ink(color: C, t: f32) C {
     const height = std.math.clamp(t, 0, 1);
     const light = C.init(255, 255, 255, color.a);
     const dark = C.init(0, 0, 0, color.a);
-    return if (height < 0.45) rl.colorLerp(color, light, 0.45 - height) else rl.colorLerp(color, dark, 0.35 * (height - 0.45) / 0.55);
+    return if (height < highlight_line) rl.colorLerp(color, light, highlight_line - height) else rl.colorLerp(color, dark, 0.35 * (height - highlight_line) / (1 - highlight_line));
 }
 
 pub fn engraved(font: rl.Font, s: [:0]const u8, cx: f32, y: f32, size: f32, spacing: f32, color: C) void {
     var x = cx - rl.measureTextEx(font, s, size, spacing).x / 2;
-    shadow(font, s, x, y, size, spacing, color, true);
+    shadow(font, s, x, y, size, spacing, color);
     const scale = size / @as(f32, @floatFromInt(font.baseSize));
     const tw: f32 = @floatFromInt(font.texture.width);
     const th: f32 = @floatFromInt(font.texture.height);
@@ -98,7 +106,7 @@ pub fn engraved(font: rl.Font, s: [:0]const u8, cx: f32, y: f32, size: f32, spac
             const left = x + @as(f32, @floatFromInt(glyph.offsetX)) * scale;
             const top = y + @as(f32, @floatFromInt(glyph.offsetY)) * scale;
             const bottom = top + src.height * scale;
-            const rows = [3]f32{top, std.math.clamp(y + 0.45 * size, top, bottom), bottom};
+            const rows = [3]f32{top, std.math.clamp(y + highlight_line * size, top, bottom), bottom};
             for (rows[0..2], rows[1..]) |a, b| {
                 if (a == b) continue;
                 for ([4]f32{0, 0, 1, 1}, [4]f32{a, b, b, a}) |edge, line| {

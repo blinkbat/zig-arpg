@@ -12,7 +12,7 @@ const v = V.init;
 const vm = rl.math;
 const tau = std.math.tau;
 const along = paper.along;
-const Rotation = melee.Rotation;
+const Rotation = calc.Rotation;
 
 const hip_x: f32 = 0.25;
 const stance_x: f32 = 0.29;
@@ -33,6 +33,8 @@ pub const scale: f32 = 1.34;
 pub const wave_rate: f32 = 3.4;
 const knuckle: f32 = 0.40;
 pub const fist_radius = knuckle * scale;
+pub const drip_drop = fist_radius * 0.65;
+pub const slam_stain = fist_radius * 1.6;
 pub const height = 2.4 * scale;
 pub const marks = paper.Marks{ .bar = 2.75 * scale, .lock = 1.55 * scale };
 
@@ -90,7 +92,7 @@ const step_clearance: f32 = 0.14;
 fn swingLift(phase: f32) f32 {
     const into = @mod(phase - stance.start, 1);
     if (into <= stance.span) return 0;
-    return step_clearance * melee.arch((into - stance.span) / (1 - stance.span));
+    return step_clearance * calc.arch(calc.ramp(into, stance.span, 1));
 }
 
 const weak_side: f32 = 1;
@@ -166,10 +168,12 @@ pub const Pose = struct {
         return p.torso(pillar_socket);
     }
 
+    fn armFrame(p: Pose) calc.Frame {
+        return calc.frame(p.swing - p.pivot, p.rise);
+    }
+
     fn reach(p: Pose) V {
-        const level = @cos(p.rise) * p.length;
-        const relative = p.swing - p.pivot;
-        return v(@sin(relative) * level, @sin(p.rise) * p.length, @cos(relative) * level);
+        return vm.vector3Scale(p.armFrame().forward, p.length);
     }
 
     pub fn fist(p: Pose) V {
@@ -184,8 +188,9 @@ pub const Pose = struct {
     fn aim(p: *Pose, target: V) void {
         const r = vm.vector3Subtract(target, p.shoulder());
         p.length = vm.vector3Length(r);
-        p.swing = p.pivot + std.math.atan2(r.x, r.z);
-        p.rise = std.math.atan2(r.y, calc.lengthXZ(r));
+        const angles = calc.yawPitch(r);
+        p.swing = p.pivot + angles.yaw;
+        p.rise = angles.pitch;
     }
 
     fn world(p: Pose, a: V) V {
@@ -210,6 +215,9 @@ fn mix(a: Pose, b: Pose, u: f32) Pose {
 
 const Blow = game.GolemBlow;
 
+const sweep_edge = std.math.acos(@as(f32, game.golem_blows.get(.sweep).zone.arc));
+const sweep_trail: f32 = 0.1;
+
 fn cocked(base: Pose, blow: Blow) Pose {
     var p = base;
     switch (blow) {
@@ -221,7 +229,7 @@ fn cocked(base: Pose, blow: Blow) Pose {
             p.brace = 0.5;
         },
         .sweep => {
-            p.swing = -2.75;
+            p.swing = -sweep_edge;
             p.rise = -0.5;
             p.length = 2.12;
             p.twist = -0.5;
@@ -262,8 +270,8 @@ fn struck(base: Pose, blow: Blow) Pose {
             p.brace = 0.5;
         },
         .sweep => {
-            p.pivot = 2.65;
-            p.swing = 2.75;
+            p.pivot = sweep_edge - sweep_trail;
+            p.swing = sweep_edge;
             p.rise = -0.55;
             p.length = 2.12;
             p.twist = 0.55;
@@ -291,29 +299,28 @@ pub fn of(foe: game.Foe, time: f32) Pose {
     base.hand.z -= 0.16 * swing;
     base.twist = 0.05 * @sin(tau * base.gait()) * foe.pace;
     const blow = foe.golemBlow().?;
+    const end = if (foe.return_sweep) cocked(base, blow) else struck(base, blow);
     var pose = switch (foe.state) {
         .windup => blk: {
             const t = foe.attackProgress();
             const hold = game.golemCommit(blow);
             const cock: f32 = if (foe.return_sweep) 1 else calc.ease(t, 0, hold - 0.1);
             const set = if (foe.return_sweep) struck(base, blow) else mix(base, cocked(base, blow), cock);
-            const end = if (foe.return_sweep) cocked(base, blow) else struck(base, blow);
-            var impact = mix(set, end, melee.plunge(t, hold));
+            var impact = mix(set, end, calc.plunge(t, hold));
             const flight = game.golemFlight(blow, t);
             impact.hop = game.golem_moves.get(blow).hop * 4 * flight * (1 - flight);
             impact.grit = cock;
             break :blk impact;
         },
         .recover => blk: {
-            const u = 1 - foe.recoverProgress();
-            const end = if (foe.return_sweep) cocked(base, blow) else struck(base, blow);
+            const u = foe.recoverProgress();
             const settle = calc.ease(u, if (blow == .slam) 0.3 else 0.15, 1);
             var p = mix(end, base, settle);
             p.grit = 1 - settle;
             if (blow == .slam) p.aim(vm.vector3Lerp(slamLanding(), base.fist(), calc.ease(u, 0.4, 1)));
             break :blk p;
         },
-        .stagger, .parried => blk: {
+        .stagger => blk: {
             var p = base;
             p.tilt = -0.2;
             p.twist = 0.12;
@@ -321,11 +328,23 @@ pub fn of(foe: game.Foe, time: f32) Pose {
             p.hand = v(0.9, 1.3, -0.05);
             break :blk p;
         },
+        .stunned => blk: {
+            const sway = foe.stunSway();
+            var p = base;
+            p.tilt = 0.3;
+            p.roll = 0.14 * sway;
+            p.twist = 0.08 * sway;
+            p.drop = 0.1;
+            p.rise = -0.9;
+            p.hand = v(0.9, 0.62, 0.12);
+            break :blk p;
+        },
         .idle, .chase, .crouch, .dash, .fallen => base,
     };
     pose.wince = foe.wince();
-    if (pose.fist().y < knuckle + 0.035 and blow != .slam and (foe.state == .windup or foe.state == .recover))
-        pose.rise = std.math.asin(std.math.clamp((knuckle + 0.035 - pose.shoulder().y) / pose.length, -1, 1));
+    const lowest_fist = knuckle + 0.035;
+    if (pose.fist().y < lowest_fist and blow != .slam and (foe.state == .windup or foe.state == .recover))
+        pose.rise = std.math.asin(std.math.clamp((lowest_fist - pose.shoulder().y) / pose.length, -1, 1));
     return pose;
 }
 
@@ -353,11 +372,12 @@ const Map = struct {
     fn torso(m: Map, a: V) V {
         const p = m.pose;
         const band = a.y - hip_y;
-        const weight = std.math.clamp(band / 0.95, 0, 1);
-        const ripple = @sin(p.wave - band * 3.4);
+        const weight = calc.ramp(band, 0, 0.95);
+        const phase = p.wave - band * 3.4;
+        const ripple = @sin(phase);
         const swell = 1 + 0.055 * ripple * weight;
         var soft = v(a.x * swell + 0.048 * ripple * weight, a.y, a.z / swell);
-        soft.y += 0.038 * @cos(p.wave - band * 3.4) * weight;
+        soft.y += 0.038 * @cos(phase) * weight;
         var q = m.roll.rollAbout(m.tilt.pitchAbout(m.twist.yaw(soft), hip_y), hip_y);
         q.x += p.roll * 0.42;
         q.z += p.tilt * 0.48;
@@ -391,8 +411,12 @@ fn lump(d: V, seed: f32) f32 {
 const Frame = paper.Frame;
 
 fn frameAlong(axis: V) Frame {
+    return frameAround(axis, v(1, 0, 0));
+}
+
+fn frameAround(axis: V, side: V) Frame {
     const z = vm.vector3Normalize(axis);
-    const x = paper.orthogonal(v(1, 0, 0), z);
+    const x = paper.orthogonal(side, z);
     return .{ .x = x, .y = vm.vector3CrossProduct(z, x), .z = z };
 }
 
@@ -556,16 +580,21 @@ fn trunk(p: Paper) void {
     dribble(p, vm.vector3Lerp(under[5], mound_center, 0.12), 0.09, 0.028);
 }
 
+const eye_sides = 10;
+const eye_width: f32 = 0.105;
+const eye_depth: f32 = 0.099;
+
 fn face(p: Paper, glare: bool) void {
     const look = vm.vector3Normalize(v(0.15, 0.12, 1));
     const center = onBlob(head_center, level_frame, head_radii, head_seed, look);
     const normal = vm.vector3Normalize(v(look.x / head_radii.x, look.y / head_radii.y, look.z / head_radii.z));
-    const across = vm.vector3Normalize(vm.vector3CrossProduct(v(0, 1, 0), normal));
-    const up = vm.vector3CrossProduct(normal, across);
+    const frame = paper.basis(normal, v(0, 1, 0), null);
+    const across = frame.x;
+    const up = frame.y;
     const flat = p.plain();
     const outer = paper.section(10, along(center, normal, -0.095), across, up, 0.23, 0.205);
     const brow = paper.section(10, along(center, normal, 0.017), across, up, 0.154, 0.147);
-    const white = paper.section(10, along(center, normal, -0.023), across, up, 0.105, 0.099);
+    const white = paper.section(eye_sides, along(center, normal, -0.023), across, up, eye_width, eye_depth);
     p.painted(.mud).join(&outer, &brow, mud);
     flat.join(&brow, &white, mud_dark);
     flat.fan(along(center, normal, -0.008), &white, sclera);
@@ -574,7 +603,7 @@ fn face(p: Paper, glare: bool) void {
     flat.banded(@import("wardrobe.zig").golem_iris_band).fan(along(iris, normal, 0.006), &ring, if (glare) tell_glow else pupil);
     const shine = paper.section(6, along(along(along(iris, normal, 0.01), across, 0.02), up, 0.025), across, up, 0.016, 0.016);
     flat.fan(along(along(along(iris, normal, 0.012), across, 0.02), up, 0.025), &shine, 0xffffff);
-    const lid = paper.lid(10, along(center, normal, 0.016), across, up, 0.105, 0.099, p.map.pose.wince);
+    const lid = paper.lid(eye_sides, along(center, normal, 0.016), across, up, eye_width, eye_depth, p.map.pose.wince);
     flat.fan(lid.center, &lid.edge, mud_light);
     mouth(p);
 }
@@ -582,7 +611,7 @@ fn face(p: Paper, glare: bool) void {
 const frown = [_][2]f32{ .{ 0.0, 1.71 }, .{ 0.02, 1.75 }, .{ 0.08, 1.78 }, .{ 0.15, 1.785 }, .{ 0.23, 1.74 }, .{ 0.3, 1.66 }, .{ 0.33, 1.58 } };
 
 fn sag(i: f32) f32 {
-    return melee.arch(i / (frown.len - 1));
+    return calc.arch(i / (frown.len - 1));
 }
 
 const tooth_lift: f32 = 0.006;
@@ -669,8 +698,9 @@ const Pillar = struct {
 fn pillarShape(pose: Pose) Pillar {
     const root = pose.shoulder();
     const fist = pose.fist();
-    const f = frameAlong(vm.vector3Subtract(fist, root));
-    const stretch = std.math.clamp((pose.length - rest_length) / 2, 0, 1);
+    const arm = vm.vector3Subtract(fist, root);
+    const f = frameAround(arm, pose.armFrame().right);
+    const stretch = calc.ramp(pose.length - rest_length, 0, 2);
     const stations = [_]f32{ 0, 0.19, 0.36, 0.45, 0.55, 0.73, 0.88, 1 };
     const widths = [_]f32{ 0.34, 0.32, 0.26, 0.235, 0.255, 0.32, 0.335, 0.30 };
     const elbow = v(-0.42 + 0.047 * @sin(pose.wave - 2.5), 0.08 + 0.52 * stretch, -0.36);
@@ -699,15 +729,15 @@ pub fn slamImpact(foe: game.Foe, time: f32, target: V, effects: *@import("fx.zig
         const nearest = calc.closestPointXZ(previous, at, target, 0, 1);
         hit = hit or calc.distSquaredXZ(nearest, target) <= radius * radius;
         const side: f32 = if (i % 2 == 0) 1 else -1;
-        const outward = v(foe.face.z * side, 0, -foe.face.x * side);
-        effects.burstScaled(.dust, v(at.x, area.rise(at.x, at.z), at.z), outward, 11, 1.2, 2.4);
+        const outward = rl.math.vector3Scale(calc.leftXZ(foe.face), -side);
+        effects.burstScaled(.dust, area.grounded(at), outward, 11, 1.2, 2.4);
         previous = at;
     }
     const fist = pose.world(pose.fist());
-    const ground = v(fist.x, area.rise(fist.x, fist.z), fist.z);
+    const ground = area.grounded(fist);
     effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
     effects.burst(.mud, ground, foe.face, 18, 1.25);
-    effects.stain(ground, foe.face, fist_radius * 1.6, .mud, area);
+    effects.stain(ground, foe.face, slam_stain, .mud, area);
     return hit or calc.distXZ(fist, target) <= fist_radius + arena.actor_radius + slam_margin;
 }
 
@@ -729,7 +759,7 @@ fn pillar(p: Paper) void {
 fn emit(p: Paper, glare: bool) void {
     legs(p);
     trunk(p);
-    face(p, glare and !p.flash);
+    face(p, glare);
     shortArm(p);
     pillar(p);
 }
@@ -737,11 +767,15 @@ fn emit(p: Paper, glare: bool) void {
 const rest_pose = Pose{ .pos = v(0, 0, 0) };
 
 fn dress(pose: Pose, flash: bool, glare: bool, mesh: *paper.Mesh) void {
-    emit(.{ .map = .init(&pose), .flash = flash, .mesh = mesh.start(), .fitting = pose.fitting }, glare);
-    const key = paper.Mesh.LayoutKey{ .shape = .golem, .flash = flash, .fitting = pose.fitting };
-    if (mesh.drapeCached(key)) return;
-    emit(.{ .map = .init(&rest_pose), .flash = flash, .mesh = paper.restLayout(), .fitting = pose.fitting }, glare);
-    mesh.cacheDrape(key);
+    const Dress = struct {
+        pose: *const Pose,
+        flash: bool,
+        glare: bool,
+        fn on(d: @This(), out: *paper.Mesh, rest: bool) void {
+            emit(.{ .map = .init(if (rest) &rest_pose else d.pose), .flash = d.flash, .mesh = out, .fitting = d.pose.fitting }, d.glare);
+        }
+    };
+    mesh.dress(.{ .shape = .golem, .flash = flash, .fitting = pose.fitting }, Dress{ .pose = &pose, .flash = flash, .glare = glare }, Dress.on);
 }
 
 pub fn build(pose: Pose, flash: bool, glare: bool, mesh: *paper.Mesh) !void {
@@ -769,7 +803,6 @@ test "rest UV reuse matches fresh emission across motion, cuts and flash" {
         const scratch = paper.restLayout();
         dress(pose, flash, glare, &reused);
         try std.testing.expectEqual(i == 1 or i == 5, scratch.vertices.items.len == 0);
-        try std.testing.expect(!reused.drapeCached(.{ .shape = .bloat_core, .fitting = pose.fitting, .flash = flash }));
         try std.testing.expectEqualSlices(paper.Vertex, fresh.vertices.items, reused.vertices.items);
     }
 }
@@ -778,8 +811,7 @@ fn golemAt(state: game.FoeState, blow: Blow, progress: f32) game.Foe {
     var foe = game.Foe.spawn(.golem, v(0, 0, 0));
     foe.state = state;
     foe.blow = @intFromEnum(blow);
-    const b = foe.attack();
-    foe.timer = if (state == .windup) (1 - progress) * b.tell else (1 - progress) * b.recover;
+    if (state == .windup) foe.setWindupProgress(progress) else foe.timer = (1 - progress) * foe.attack().recover;
     return foe;
 }
 
@@ -906,8 +938,8 @@ test "the sweep carries the fist across the front from the left at torso height"
     const swept = of(golemAt(.windup, .sweep, 1), 0);
     const from = cocked_pose.fist();
     const to = Rotation.of(swept.pivot).yaw(swept.fist());
-    try std.testing.expect(from.x < -1 and from.z < 0);
-    try std.testing.expect(to.z < 0 and swept.swing - cocked_pose.swing > 5.4);
+    try std.testing.expect(from.x < -1 and to.x > 1);
+    try std.testing.expectApproxEqAbs(2 * sweep_edge, swept.swing - cocked_pose.swing, 0.001);
     try std.testing.expect(to.y > 0.5 and to.y < 1.3);
 }
 
@@ -927,6 +959,13 @@ test "the sweeping forearm clears the torso through both passes" {
     }
 }
 
+test "the pillar's palm moves smoothly as the arm rises past vertical" {
+    const below = Pose{ .pos = v(0, 0, 0), .swing = 0.4, .rise = std.math.pi / 2.0 - 0.001 };
+    var above = below;
+    above.rise = std.math.pi / 2.0 + 0.001;
+    try std.testing.expect(vm.vector3Distance(pillarShape(below).palm, pillarShape(above).palm) < 0.01);
+}
+
 test "the golem's jaw hangs open, grits through a blow and drops agape with the eye shut when hit" {
     const rest = of(game.Foe.spawn(.golem, v(0, 0, 0)), 0);
     try std.testing.expect(rest.grit == 0 and rest.wince == 0 and rest.gape() > 0);
@@ -942,7 +981,7 @@ test "the golem's jaw hangs open, grits through a blow and drops agape with the 
     try std.testing.expect(agape.lower[3].y < open.lower[3].y - 0.1);
     try std.testing.expectEqual(open.upper, agape.upper);
     try std.testing.expect(2 * fang_share > 1);
-    const shut = paper.lid(10, v(0, 0, 0), v(1, 0, 0), v(0, 1, 0), 0.105, 0.099, 1);
-    try std.testing.expectEqual(paper.section(10, v(0, 0, 0), v(1, 0, 0), v(0, 1, 0), 0.105, 0.099), shut.edge);
-    for (paper.lid(10, v(0, 0, 0), v(1, 0, 0), v(0, 1, 0), 0.105, 0.099, 0).edge) |point| try std.testing.expectEqual(@as(f32, 0.099), point.y);
+    const shut = paper.lid(eye_sides, v(0, 0, 0), v(1, 0, 0), v(0, 1, 0), eye_width, eye_depth, 1);
+    try std.testing.expectEqual(paper.section(eye_sides, v(0, 0, 0), v(1, 0, 0), v(0, 1, 0), eye_width, eye_depth), shut.edge);
+    for (paper.lid(eye_sides, v(0, 0, 0), v(1, 0, 0), v(0, 1, 0), eye_width, eye_depth, 0).edge) |point| try std.testing.expectEqual(eye_depth, point.y);
 }

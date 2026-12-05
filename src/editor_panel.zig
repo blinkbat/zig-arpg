@@ -15,26 +15,40 @@ const Model = wardrobe.Model;
 const Field = editor.Field;
 const terrain = @import("terrain.zig");
 
-const Setting = enum {
-    floor_w,
-    floor_d,
+const Dimension = enum {
+    w,
+    d,
+
+    fn label(d: Dimension) [:0]const u8 {
+        return switch (d) {
+            .w => "Floor width",
+            .d => "Floor depth",
+        };
+    }
+
+    fn range(_: Dimension) ui.Range {
+        return .{ .lo = world.min_floor, .hi = world.max_floor, .step = 1 };
+    }
+};
+
+const Setting = union(enum) {
+    floor: Dimension,
     level,
     brush,
 
     fn label(s: Setting) [:0]const u8 {
         return switch (s) {
-            .floor_w => "Floor width",
-            .floor_d => "Floor depth",
+            .floor => |d| d.label(),
             .level => "Ground level",
             .brush => "Brush radius",
         };
     }
 
-    fn range(s: Setting) [3]f32 {
+    fn range(s: Setting) ui.Range {
         return switch (s) {
-            .floor_w, .floor_d => .{ world.min_floor, world.max_floor, 1 },
-            .level => .{ terrain.min_level, terrain.max_level, 1 },
-            .brush => .{ 0.25, 4, 0.25 },
+            .floor => |d| d.range(),
+            .level => .{ .lo = terrain.min_level, .hi = terrain.max_level, .step = 1 },
+            .brush => .{ .lo = terrain.cell / 2, .hi = 4, .step = terrain.cell / 2 },
         };
     }
 };
@@ -50,7 +64,7 @@ const Gauge = union(enum) {
         };
     }
 
-    fn range(g: Gauge, kind: ?world.Kind) [3]f32 {
+    fn range(g: Gauge, kind: ?world.Kind) ui.Range {
         return switch (g) {
             .field => |f| f.range(kind),
             .setting => |s| s.range(),
@@ -63,7 +77,7 @@ const Gauge = union(enum) {
     }
 };
 
-const Gauges = std.BoundedArray(Gauge, std.enums.values(Field).len + std.enums.values(Setting).len);
+const Gauges = std.BoundedArray(Gauge, std.enums.values(Field).len + floor_settings.len + std.meta.fields(Setting).len - 1);
 
 fn settings(list: []const Setting) Gauges {
     var out = Gauges{};
@@ -81,10 +95,10 @@ const Size = ui.Size;
 const text = ui.text;
 const button = ui.button;
 const rail = ui.rail;
+const viewport_text_x = rail + 14;
 const inspector = ui.inspector;
 const rail_x = ui.rail_x;
 const rail_w = ui.rail_w;
-const inspector_w = ui.inspector_w;
 const inspectorX = ui.inspectorX;
 const forest = ui.forest;
 const tile = ui.tile;
@@ -100,10 +114,10 @@ const warn = ui.warn;
 fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
     return switch (armed) {
         .kind => |kind| editor.kindLabel(kind),
-        .cover => |cover| wardrobe.Part.ofCover(cover).name(),
+        .cover => "Paint terrain",
         .start => "Hero start",
-        .floor => "Floor tile",
-        .ground => "Ground",
+        .floor => "Floor dimensions",
+        .ground => "Sculpt height",
         .water => "Water",
         .none => null,
     };
@@ -139,13 +153,13 @@ fn shapeButton(view: hud.View, shape: editor.Brush.Shape, gauges: usize) rl.Rect
 const paint_columns = 2;
 const paint_row_pitch = 38;
 const cover_grid_y = 245;
-const cover_rows = (std.enums.values(Cover).len + paint_columns - 1) / paint_columns;
+const section_gap = 33;
+const cover_rows = ui.gridRows(std.enums.values(Cover).len, paint_columns);
 const border_grid_y = cover_grid_y + (cover_rows + 1) * paint_row_pitch;
-const borders = std.enums.values(terrain.Border)[1..];
+const borders = terrain.Border.paintable;
 
 fn paintButton(view: hud.View, top: f32, i: usize) rl.Rectangle {
-    const row = rl.Rectangle.init(inspectorX(view), top + paint_row_pitch * @as(f32, @floatFromInt(i / paint_columns)), inspector_w, 34);
-    return ui.cell(row, 4, paint_columns, i % paint_columns);
+    return ui.gridCell(ui.inspectorRow(view, top, 34), paint_row_pitch, 4, paint_columns, i);
 }
 
 fn coverButton(view: hud.View, cover: Cover) rl.Rectangle {
@@ -167,12 +181,14 @@ fn borderSample(x: f32, y: f32, border: terrain.Border) void {
         .scallop => .{ 6, 3, 3, 6, 9, 6, 6, 9 },
         .speckle => .{ 4, 5, 3, 6, 8, 6, 10, 9 },
     };
-    hud.rect(x, y, 24, 17, ui.moss_ink);
+    const column = 3;
+    const tall = 17;
+    hud.rect(x, y, column * heights.len, tall, ui.moss_ink);
     for (heights, 0..) |height, i| {
-        const left = x + 3 * @as(f32, @floatFromInt(i));
+        const left = x + column * @as(f32, @floatFromInt(i));
         const h: f32 = @floatFromInt(height);
-        hud.rect(left, y + h, 3, 17 - h, ui.chosen);
-        if (border == .blend) hud.rect(left, y + h - 2, 3, 4, ui.confirm);
+        hud.rect(left, y + h, column, tall - h, ui.chosen);
+        if (border == .blend) hud.rect(left, y + h - 2, column, 4, ui.confirm);
         if (border == .speckle and i % 2 == 0) hud.rect(left, y + h - 3, 2, 2, ui.chosen);
     }
 }
@@ -236,14 +252,13 @@ const game_view_button = rl.Rectangle.init(rail_x, 78, rail_w, 38);
 const group_top = 126;
 const palette_pitch = 26;
 const group_columns = 2;
-const group_rows = (std.enums.values(Group).len + group_columns - 1) / group_columns;
+const group_rows = ui.gridRows(std.enums.values(Group).len, group_columns);
 const group_pitch = palette_pitch + ui.tab_gap;
 const palette_top = group_top + group_rows * group_pitch + 4;
 
 fn groupTab(g: Group) rl.Rectangle {
     const i = @intFromEnum(g);
-    const row = rl.Rectangle.init(rail_x, group_top + group_pitch * @as(f32, @floatFromInt(i / group_columns)), rail_w, palette_pitch);
-    return ui.cell(row, ui.tab_gap, group_columns, i % group_columns);
+    return ui.gridCell(rl.Rectangle.init(rail_x, group_top, rail_w, palette_pitch), group_pitch, ui.tab_gap, group_columns, i);
 }
 
 fn paletteRow(group: Group, i: usize) ?rl.Rectangle {
@@ -259,8 +274,12 @@ fn firstOf(group: Group) Entry {
     unreachable;
 }
 
+const inspector_body_y = 110;
+const file_gap = 10;
+const file_height = 36;
+
 fn fileButton(view: hud.View, action: FileAction) rl.Rectangle {
-    return ui.cell(rl.Rectangle.init(rail_x, view.h - 104, rail_w, 36), 4, std.enums.values(FileAction).len, @intFromEnum(action));
+    return ui.cell(rl.Rectangle.init(rail_x, ui.footerY(view) - file_gap - file_height, rail_w, file_height), 4, std.enums.values(FileAction).len, @intFromEnum(action));
 }
 
 const group_edits = std.enums.values(editor.Editor.GroupEdit);
@@ -271,12 +290,22 @@ const group_labels = std.EnumArray(editor.Editor.GroupEdit, [:0]const u8).init(.
     .scale = "Scale",
 });
 
+const edit_gap = 18;
+const edit_pitch = 34;
+const edit_height = 30;
+
 fn groupRow(view: hud.View, i: usize) rl.Rectangle {
-    return rl.Rectangle.init(rail_x, view.h - 254 + 34 * @as(f32, @floatFromInt(i)), rail_w, 30);
+    const last = @as(f32, @floatFromInt(group_edits.len - 1));
+    const top = fileButton(view, .new).y - edit_gap - edit_height - edit_pitch * last;
+    return rl.Rectangle.init(rail_x, top + edit_pitch * @as(f32, @floatFromInt(i)), rail_w, edit_height);
 }
 
+const step_w = 33;
+const step_gap = 4;
+
 fn groupStep(row: rl.Rectangle, plus: bool) rl.Rectangle {
-    return rl.Rectangle.init(row.x + row.width - (if (plus) @as(f32, 33) else 70), row.y, 33, row.height);
+    const span = 2 * step_w + step_gap;
+    return ui.cell(rl.Rectangle.init(row.x + row.width - span, row.y, span, row.height), step_gap, 2, @intFromBool(plus));
 }
 
 fn backButton(view: hud.View) rl.Rectangle {
@@ -286,7 +315,7 @@ fn backButton(view: hud.View) rl.Rectangle {
 pub const Tab = enum { object, look };
 
 fn tabButton(view: hud.View, t: Tab) rl.Rectangle {
-    return ui.cell(rl.Rectangle.init(inspectorX(view), 16, inspector_w - ui.tab_gap, 33), ui.tab_gap, std.enums.values(Tab).len, @intFromEnum(t));
+    return ui.tabStrip(view, 16, ui.tab_height, std.enums.values(Tab).len, @intFromEnum(t));
 }
 
 const Unselected = struct {
@@ -298,7 +327,7 @@ const Unselected = struct {
 fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
-        .ground => .{ .heading = armedLabel(armed).?, .settings = &.{ .level, .brush } },
+        .ground => .{ .heading = "Ground", .settings = &.{ .level, .brush } },
         .water => .{ .heading = armedLabel(armed).?, .hint = .{ "Click a basin to fill it to its rim,", "Shift+click water to drain it." } },
         .cover => .{ .heading = "Terrain brush", .settings = &.{.brush} },
         .none, .kind, .start => .{},
@@ -315,7 +344,7 @@ pub fn gaugesFor(e: *const editor.Editor) Gauges {
 const gauge_text = ui.RowText{ .label_x = 4, .label_size = Size.body, .value_inset = 6, .value_y = 1 };
 
 fn gaugeRow(view: hud.View, i: usize) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view), 104 + 54 * @as(f32, @floatFromInt(i)), inspector_w, 50);
+    return ui.inspectorRow(view, 104 + 54 * @as(f32, @floatFromInt(i)), 50);
 }
 
 fn gaugeTrack(view: hud.View, i: usize) rl.Rectangle {
@@ -328,8 +357,17 @@ fn gaugeStep(view: hud.View, i: usize, plus: bool) rl.Rectangle {
     return rl.Rectangle.init(if (plus) row.x + row.width - 26 else row.x, row.y + 24, 26, 24);
 }
 
+const GaugeAt = struct {
+    view: hud.View,
+    i: usize,
+
+    fn step(at: GaugeAt, plus: bool) rl.Rectangle {
+        return gaugeStep(at.view, at.i, plus);
+    }
+};
+
 fn extraButton(view: hud.View, i: usize, count: usize) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view), gaugeRow(view, count).y + 6 + 40 * @as(f32, @floatFromInt(i)), inspector_w, 34);
+    return ui.inspectorRow(view, gaugeRow(view, count).y + 6 + 40 * @as(f32, @floatFromInt(i)), 34);
 }
 
 fn styleModel(e: *const editor.Editor) ?gen.Style.Model {
@@ -341,7 +379,7 @@ fn holdsItem(e: *const editor.Editor) bool {
 }
 
 fn styleRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view), extraButton(view, extras, fields).y + 30 + 39 * @as(f32, @floatFromInt(i)), inspector_w, 36);
+    return ui.inspectorRow(view, extraButton(view, extras, fields).y + 30 + 39 * @as(f32, @floatFromInt(i)), 36);
 }
 
 pub const Prompt = union(enum) {
@@ -356,13 +394,20 @@ pub const Prompt = union(enum) {
         d: f32 = world.default_floor,
         save_as: ?Save = null,
 
-        fn floor(n: *NewMap, setting: Setting) *f32 {
-            return if (setting == .floor_w) &n.w else &n.d;
+        fn floor(n: *NewMap, dimension: Dimension) *f32 {
+            return switch (dimension) {
+                .w => &n.w,
+                .d => &n.d,
+            };
         }
     };
 };
 
-const floor_settings = [_]Setting{ .floor_w, .floor_d };
+const floor_settings = blk: {
+    var out: [std.enums.values(Dimension).len]Setting = undefined;
+    for (std.enums.values(Dimension), &out) |d, *s| s.* = .{ .floor = d };
+    break :blk out;
+};
 
 const NewChoice = enum { create, cancel };
 
@@ -382,6 +427,15 @@ pub const Panel = struct {
 
     pub fn deinit(p: *Panel) void {
         p.closePrompt();
+    }
+
+    pub fn openPrompt(p: *Panel, prompt: Prompt) void {
+        p.closePrompt();
+        p.prompt = prompt;
+    }
+
+    pub fn dropGauge(p: *Panel) void {
+        p.gauge = null;
     }
 
     fn closePrompt(p: *Panel) void {
@@ -409,7 +463,7 @@ pub const Panel = struct {
         const mouse = view.toView(pointer);
         const click = menu.mouse_pressed;
         if (click) try look.settle(e);
-        if (p.prompt != null) return p.updatePrompt(e, view, editor_input.Input.sample(e.orbit.camera(), .{}, true, false, dt), area);
+        if (p.prompt != null) return p.updatePrompt(e, view, editor_input.Input.sample(e.orbit.camera(), .{}, menu, true, false, dt), area);
         if (p.gauge) |*g| {
             if (menu.mouse_down) {
                 const gauges = gaugesFor(e);
@@ -428,14 +482,12 @@ pub const Panel = struct {
             return .none;
         }
         if (click and !look.isolated and e.gesture == null and e.selection.items.len > 1) {
-            for (group_edits, 0..) |action, i| for ([_]bool{ false, true }) |plus| {
-                if (rl.checkCollisionPointRec(mouse, groupStep(groupRow(view, i), plus))) {
-                    try e.transformGroup(action, plus);
-                    return .none;
-                }
+            for (group_edits, 0..) |action, i| if (ui.stepAt(mouse, groupRow(view, i), groupStep)) |plus| {
+                try e.transformGroup(action, plus);
+                return .none;
             };
         }
-        if (p.tab == .look and (!click or look.dragging())) return updateLook(e, look, draft, menu, mouse, view, dt, area);
+        if (p.tab == .look and (!click or look.dragging())) return updateLook(e, look, draft, menu, mouse, view, dt);
         if (!click) return .none;
         if (rl.checkCollisionPointRec(mouse, game_view_button)) {
             look.setIsolated(false);
@@ -477,10 +529,10 @@ pub const Panel = struct {
             p.tab = t;
             return .none;
         };
-        if (p.tab == .look) return updateLook(e, look, draft, menu, mouse, view, dt, area);
+        if (p.tab == .look) return updateLook(e, look, draft, menu, mouse, view, dt);
         const gauges = gaugesFor(e);
         const fields = gauges.constSlice();
-        if (e.lead() == null and (e.armed == .ground or e.armed == .cover)) {
+        if (e.lead() == null and e.armed.brushes()) {
             for (std.enums.values(editor.Brush.Shape)) |shape| if (rl.checkCollisionPointRec(mouse, shapeButton(view, shape, fields.len))) {
                 e.brush.shape = shape;
                 return .none;
@@ -500,13 +552,13 @@ pub const Panel = struct {
             };
         }
         for (fields, 0..) |gauge, i| {
-            for ([_]bool{ false, true }) |plus| if (rl.checkCollisionPointRec(mouse, gaugeStep(view, i, plus))) {
+            if (ui.stepAt(mouse, GaugeAt{ .view = view, .i = i }, GaugeAt.step)) |plus| {
                 try e.beginGesture();
                 const r = gauge.range(e.leadKind());
-                setGauge(e, gauge, gaugeValue(e, gauge) + (if (plus) r[2] else -r[2]));
+                setGauge(e, gauge, gaugeValue(e, gauge) + (if (plus) r.step else -r.step));
                 try e.endGesture();
                 return .none;
-            };
+            }
             if (rl.checkCollisionPointRec(mouse, gaugeRow(view, i))) {
                 try e.beginGesture();
                 const track = gaugeTrack(view, i);
@@ -535,13 +587,13 @@ pub const Panel = struct {
         return .none;
     }
 
-    fn updateLook(e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, menu: controls.MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32, area: *arena.Arena) !Request {
+    fn updateLook(e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, menu: controls.MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !Request {
         if (menu.mouse_pressed and !look.dragging() and rl.checkCollisionPointRec(mouse, editor_look.defaultsButton(view))) {
             if (!look.isolated) return if (look.model.parts().len > 0) .isolate else .none;
             look.setIsolated(false);
             return .none;
         }
-        if (look.isolated) look.update(draft, menu, mouse, view, dt) else try look.updateObject(e, draft.*, menu, mouse, view, dt, area);
+        if (look.isolated) look.update(draft, menu, mouse, view, dt) else try look.updateObject(e, draft.*, menu, mouse, view, dt);
         return .none;
     }
 
@@ -571,7 +623,7 @@ pub const Panel = struct {
                     if (ok and n.name.len < n.name.capacity()) n.name.appendAssumeCapacity(std.ascii.toLower(c));
                 }
                 if (in.backspace and n.name.len > 0) n.name.len -= 1;
-                for (floor_settings, 0..) |setting, i| {
+                for (std.enums.values(Dimension), 0..) |setting, i| {
                     const track = promptTrack(box, i);
                     if (in.down and rl.checkCollisionPointRec(mouse, rl.Rectangle.init(track.x - 6, track.y - 10, track.width + 12, track.height + 20))) {
                         n.floor(setting).* = ui.valueAt(setting.range(), track, mouse.x);
@@ -631,19 +683,15 @@ pub const Panel = struct {
         button(font, game_view_button, "Reset to Game View", ui.chosen, forest, Size.button);
         for (std.enums.values(Group)) |g| {
             const on = g == look.model.group();
-            button(font, groupTab(g), ui.tagTitle(g), if (on) pale else tile, if (on) forest else pale, Size.small);
+            const colors = ui.railColors(on);
+            button(font, groupTab(g), ui.tagTitle(g), colors.fill, colors.ink, Size.small);
         }
         for (palette, 0..) |entry, i| {
             const box = paletteRow(look.model.group(), i) orelse continue;
             const armed = if (entry.armed == .cover) e.armed == .cover else std.meta.eql(e.armed, entry.armed) and entry.armed != .none;
-            rl.drawRectangleRec(box, if (armed) pale else tile);
-            const label = switch (entry.armed) {
-                .floor => "Floor dimensions",
-                .cover => "Paint terrain",
-                .ground => "Sculpt height",
-                else => entry.text(),
-            };
-            text(font, label, box.x + 10, box.y + 3, Size.small, if (armed) forest else if (entry.armed == .none) muted else pale);
+            const colors = ui.railColors(armed);
+            rl.drawRectangleRec(box, colors.fill);
+            text(font, entry.text(), box.x + 10, ui.middleY(box, Size.small), Size.small, if (!armed and entry.armed == .none) muted else colors.ink);
             if (entry.armed != .none) ui.hoverOutline(box);
         }
         if (!look.isolated and e.selection.items.len > 1) {
@@ -651,22 +699,20 @@ pub const Panel = struct {
             for (group_edits, 0..) |action, i| {
                 const row = groupRow(view, i);
                 text(font, group_labels.get(action), row.x, row.y + 4, Size.body, pale);
-                for ([_]bool{ false, true }) |plus| button(font, groupStep(row, plus), if (plus) "+" else "-", tile, pale, Size.button);
+                ui.stepButtons(font, row, groupStep, ui.railColors(false));
             }
         }
         for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), ui.tagTitle(action),if (action == .save) confirm else tile, if (action == .save) forest else pale, Size.button);
         button(font, backButton(view), "Back", tile, pale, Size.body);
-        if (e.message_time > 0) text(font, nullTerminated(&buf, e.message.constSlice()), rail + 14, view.h - 34, Size.body, pale);
+        if (e.message_time > 0) text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale);
         if (e.armed == .cover) {
-            text(font, "Drag to paint    Shift+drag to restore moss", rail + 14, 12, Size.body, pale);
+            text(font, "Drag to paint    Shift+drag to restore " ++ comptime wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
         } else {
-            text(font, key_hints[0], rail + 14, 12, Size.hint, pale);
-            text(font, key_hints[1], rail + 14, 30, Size.hint, pale);
+            text(font, key_hints[0], viewport_text_x, 12, Size.hint, pale);
+            text(font, key_hints[1], viewport_text_x, 30, Size.hint, pale);
         }
         if (tool.box) |b| {
-            const from = view.toView(b.from);
-            const to = view.toView(b.to);
-            const r = rl.Rectangle.init(@min(from.x, to.x), @min(from.y, to.y), @abs(to.x - from.x), @abs(to.y - from.y));
+            const r = editor_tool.BoxSelect.span(view.toView(b.from), view.toView(b.to));
             rl.drawRectangleRec(r, hud.withAlpha(ui.chosen, 40));
             rl.drawRectangleLinesEx(r, 1, hud.withAlpha(ui.chosen, 200));
         }
@@ -705,45 +751,39 @@ pub const Panel = struct {
         if (fields.len == 0) {
             if (e.leadKind() == .cracked_soul) {
                 var reward: [40]u8 = undefined;
-                text(font, std.fmt.bufPrintZ(&reward, "Grants {d} souls", .{@import("game.zig").cracked_soul_value}) catch unreachable, x, 110, Size.body, pen);
+                text(font, std.fmt.bufPrintZ(&reward, "Grants {d} souls", .{@import("game.zig").cracked_soul_value}) catch unreachable, x, inspector_body_y, Size.body, pen);
                 return;
             }
             const hint = if (e.lead() == null) empty.hint else (Unselected{}).hint;
-            ui.lines(font, hint, x, 110, Size.small, moss_ink);
+            ui.lines(font, hint, x, inspector_body_y, Size.small, moss_ink);
             return;
         }
         for (fields, 0..) |gauge, i| {
             const row = gaugeRow(view, i);
             const value = gaugeValue(e, gauge);
             const r = gauge.range(e.leadKind());
-            ui.rowText(font, row, gauge.label(e.leadKind()), ui.valueText(&buf, r[2], value), gauge_text);
-            for ([_]bool{ false, true }) |plus| button(font, gaugeStep(view, i, plus), if (plus) "+" else "-", row_fill, pen, Size.button);
-            ui.gauge(gaugeTrack(view, i), ui.toFraction(r[0], r[1], value), moss_ink);
+            ui.rowText(font, row, gauge.label(e.leadKind()), ui.valueText(&buf, r.step, value), gauge_text);
+            ui.stepButtons(font, GaugeAt{ .view = view, .i = i }, GaugeAt.step, ui.rowColors(false));
+            ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
         }
         const extras = extrasFor(e);
-        if (e.lead() == null and (e.armed == .cover or e.armed == .ground)) {
+        if (e.lead() == null and e.armed.brushes()) {
             for (std.enums.values(editor.Brush.Shape)) |shape| {
                 ui.toggleButton(font, shapeButton(view, shape, fields.len), ui.tagTitle(shape), e.brush.shape == shape, Size.small);
             }
             if (e.armed == .cover) {
-                text(font, "Terrain material", x, cover_grid_y - 33, Size.section, pen);
+                text(font, "Terrain material", x, cover_grid_y - section_gap, Size.section, pen);
                 for (std.enums.values(Cover)) |cover| {
                     const box = coverButton(view, cover);
                     const part = wardrobe.Part.ofCover(cover);
-                    const active = cover == e.armed.cover;
-                    rl.drawRectangleRec(box, if (active) forest else row_fill);
+                    ui.labeledTile(font, box, part.name(), 25, ui.tileColors(cover == e.armed.cover), Size.tab);
                     hud.rect(box.x + 5, box.y + 7, 16, 20, wardrobe.materialOf(draft, part).colorChip());
-                    text(font, part.name(), box.x + 25, box.y + 8, Size.tab, if (active) pale else pen);
-                    ui.hoverOutline(box);
                 }
-                text(font, "Stroke border", x, border_grid_y - 31, Size.section, pen);
+                text(font, "Stroke border", x, border_grid_y - section_gap, Size.section, pen);
                 for (borders, 0..) |border, i| {
                     const box = borderButton(view, i);
-                    const active = border == e.brush.border;
-                    rl.drawRectangleRec(box, if (active) forest else row_fill);
+                    ui.labeledTile(font, box, ui.tagTitle(border), 36, ui.tileColors(border == e.brush.border), Size.small);
                     borderSample(box.x + 6, box.y + 8, border);
-                    text(font, ui.tagTitle(border), box.x + 36, box.y + 8, Size.small, if (active) pale else pen);
-                    ui.hoverOutline(box);
                 }
             }
             return;
@@ -752,7 +792,7 @@ pub const Panel = struct {
         if (holdsItem(e)) {
             const box = styleRow(view, 0, fields.len, extras.len);
             text(font, "Contents", x, box.y - 26, Size.body, pen);
-            ui.choiceRow(font, box, "Item", e.firstPlacement().?.item.name(), ui.rowColors(false));
+            ui.choiceRow(font, box, "Item", e.firstPlacement().?.item.name(), ui.rowColors(false), .compact);
         }
         const model = styleModel(e) orelse return;
         const style = e.firstPlacement().?.style;
@@ -762,11 +802,10 @@ pub const Panel = struct {
             var label: [40]u8 = undefined;
             var option: [40]u8 = undefined;
             const shown = gen.Style.shown(style, draft.generators, model, i, &option);
-            ui.choiceRow(font, styleRow(view, i, fields.len, extras.len), gen.display(row, &label), shown.label, ui.rowColors(shown.set));
+            ui.choiceRow(font, styleRow(view, i, fields.len, extras.len), gen.display(row, &label), shown.label, ui.rowColors(shown.set), .compact);
         }
         const below = styleRow(view, rows.len, fields.len, extras.len).y;
-        text(font, "Highlighted rows belong to this plant;", x, below, Size.small, moss_ink);
-        text(font, "the rest follow the Look tab.", x, below + 20, Size.small, moss_ink);
+        ui.lines(font, .{ "Highlighted rows belong to this plant;", "the rest follow the Look tab." }, x, below, Size.small, moss_ink);
     }
 };
 
@@ -782,6 +821,10 @@ const open_rows = rows: {
     break :rows n;
 };
 
+test "a kind's item row and generator rows never share the Object tab's first style slot" {
+    for (std.enums.values(world.Kind)) |kind| try std.testing.expect(!(kind.holdsItem() and kind.styled() != null));
+}
+
 test "the open list's rows end above its Cancel button" {
     const view = ui.view(hud.View.reference);
     const box = promptBox(view);
@@ -790,7 +833,7 @@ test "the open list's rows end above its Cancel button" {
     const next = listRow(box, open_rows);
     try std.testing.expect(next.y + next.height > openCancel(box).y);
     for ([_]usize{ 1, 2, 3 }) |count| {
-        const row = rl.Rectangle.init(box.x + prompt_inset, box.y, box.width - 2 * prompt_inset, 38);
+        const row = promptRow(box, box.y, 38);
         const end = promptButton(box, count - 1, count);
         try std.testing.expectApproxEqAbs(row.x + row.width, end.x + end.width, 0.001);
         try std.testing.expectEqual(row.x, promptButton(box, 0, count).x);
@@ -839,10 +882,10 @@ test "cancel and a failed replacement leave the current map intact" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.makePath(@import("map_files.zig").dir_name);
-    try tmp.dir.writeFile(.{ .sub_path = std.fmt.comptimePrint(@import("map_files.zig").path_format, .{"test_bad_open"}), .data = "invalid" });
+    try tmp.dir.writeFile(.{ .sub_path = std.fmt.comptimePrint(@import("map_files.zig").path_format, .{comptime world.fixtureName("bad_open")}), .data = "invalid" });
     var e = editor.Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap("test_keep_me", 42, 44);
+    e.newMap(world.fixtureName("keep_me"), 42, 44);
     var p = Panel{};
     defer p.deinit();
     const view = ui.view(v2(1280, 720));
@@ -855,27 +898,27 @@ test "cancel and a failed replacement leave the current map intact" {
     p.chooseMap(&e, .open);
     var open = &p.prompt.?.open;
     const index = for (open.names, 0..) |name, i| {
-        if (std.mem.eql(u8, name, "test_bad_open")) break i;
+        if (std.mem.eql(u8, name, world.fixtureName("bad_open"))) break i;
     } else return error.MissingTestMap;
     open.scroll = index;
     try std.testing.expect((try p.updatePrompt(&e, view, clickAt(view, listRow(box, 0)), area)) == .none);
     try std.testing.expect(e.dirty and e.map.floor_w == 42);
-    try std.testing.expectEqualStrings("test_keep_me", e.name.constSlice());
+    try std.testing.expectEqualStrings(world.fixtureName("keep_me"), e.name.constSlice());
     var over_cap = world.World{};
     defer over_cap.deinit();
     for (0..arena.max_braziers + 1) |_| _ = try over_cap.add(.{ .kind = .brazier, .x = 0, .z = 0 });
-    try e.store.save(&over_cap, "test_over_cap");
-    try std.testing.expectError(error.TooManyBraziers, e.open("test_over_cap", area));
+    try e.store.save(&over_cap, world.fixtureName("over_cap"));
+    try std.testing.expectError(error.TooManyBraziers, e.open(world.fixtureName("over_cap"), area));
     try std.testing.expect(e.dirty and e.map.floor_w == 42);
-    try std.testing.expectEqualStrings("test_keep_me", e.name.constSlice());
+    try std.testing.expectEqualStrings(world.fixtureName("keep_me"), e.name.constSlice());
 }
 
 const key_hints = blk: {
-    const k = editor_input.keys;
+    const k = editor_input.Key;
     break :blk [2][:0]const u8{
         "Click place   Shift+click add   " ++ k.delete.hint() ++ " delete   " ++ k.copy.hint() ++ " copy   " ++ k.paste.hint() ++ " paste   " ++ k.duplicate.hint() ++ " duplicate   " ++ k.reroll.hint() ++ " re-roll   " ++
             k.undo.hint() ++ " undo   " ++ k.redo.hint() ++ " redo   " ++ k.playtest.hint() ++ " playtest   " ++ k.preview.hint() ++ " preview",
-        "Wheel yaw   Shift scale   Alt lean   Ctrl lean dir   RMB drag look, click menu   WASD/arrows pan   " ++ k.focus.hint() ++ " focus   " ++ k.save.hint() ++ " save",
+        editor_tool.wheel_hint ++ "   RMB drag look, click menu   " ++ controls.direction_letters ++ "/arrows pan   " ++ k.focus.hint() ++ " focus   " ++ k.save.hint() ++ " save",
     };
 };
 fn drawInspector(font: rl.Font, view: hud.View, active: Tab) void {
@@ -931,7 +974,7 @@ test "terrain palette selects materials and paints each brush footprint" {
     }
     try std.testing.expectEqual(Tab.object, panel.tab);
     try std.testing.expectEqual(Cover.red_clay, e.armed.cover);
-    const border = borderButton(view, @intFromEnum(terrain.Border.jagged) - 1);
+    const border = borderButton(view, std.mem.indexOfScalar(terrain.Border, borders, .jagged).?);
     _ = try panel.update(&e, &look, &draft, click, size, inside(view, border), 0, area);
     e.brush.radius = 1.5;
     for (std.enums.values(editor.Brush.Shape), [_]usize{ 29, 49, 25 }) |shape, expected| {
@@ -1052,23 +1095,26 @@ fn extrasFor(e: *const editor.Editor) []const editor.Action {
 fn gaugeValue(e: *const editor.Editor, gauge: Gauge) f32 {
     return switch (gauge) {
         .setting => |s| switch (s) {
-            .floor_w => e.map.floor_w,
-            .floor_d => e.map.floor_d,
+            .floor => |d| switch (d) {
+                .w => e.map.floor_w,
+                .d => e.map.floor_d,
+            },
             .level => @floatFromInt(e.brush.level),
             .brush => e.brush.radius,
         },
-        .field => |f| if (e.lead() == editor.start_id) e.map.start.yaw else f.get(e.firstPlacement() orelse return 0),
+        .field => |f| f.get(if (e.lead() == editor.start_id) e.startStandIn() else e.firstPlacement() orelse return 0),
     };
 }
 
 fn setGauge(e: *editor.Editor, gauge: Gauge, value: f32) void {
     switch (gauge) {
         .setting => |s| {
-            const r = s.range();
-            const clamped = std.math.clamp(value, r[0], r[1]);
+            const clamped = s.range().clamp(value);
             switch (s) {
-                .floor_w => e.setFloor(value, e.map.floor_d),
-                .floor_d => e.setFloor(e.map.floor_w, value),
+                .floor => |d| switch (d) {
+                    .w => e.setFloor(value, e.map.floor_d),
+                    .d => e.setFloor(e.map.floor_w, value),
+                },
                 .level => e.brush.level = @intFromFloat(clamped),
                 .brush => e.brush.radius = clamped,
             }
@@ -1103,12 +1149,20 @@ const prompt_h: f32 = 340;
 
 const prompt_inset: f32 = 20;
 
+fn promptRow(box: rl.Rectangle, y: f32, h: f32) rl.Rectangle {
+    return rl.Rectangle.init(box.x + prompt_inset, y, box.width - 2 * prompt_inset, h);
+}
+
+fn promptTitle(font: rl.Font, box: rl.Rectangle, title: [:0]const u8) void {
+    text(font, title, box.x + prompt_inset, box.y + 18, Size.title, pen);
+}
+
 fn promptBox(view: hud.View) rl.Rectangle {
     return rl.Rectangle.init(view.w / 2 - prompt_w / 2, view.h / 2 - prompt_h / 2, prompt_w, prompt_h);
 }
 
 fn promptButton(box: rl.Rectangle, i: usize, count: usize) rl.Rectangle {
-    return ui.cell(rl.Rectangle.init(box.x + prompt_inset, box.y + box.height - 56, box.width - 2 * prompt_inset, 38), 10, count, i);
+    return ui.cell(promptRow(box, box.y + box.height - 56, 38), 10, count, i);
 }
 
 fn promptTrack(box: rl.Rectangle, i: usize) rl.Rectangle {
@@ -1116,7 +1170,7 @@ fn promptTrack(box: rl.Rectangle, i: usize) rl.Rectangle {
 }
 
 fn listRow(box: rl.Rectangle, i: usize) rl.Rectangle {
-    return rl.Rectangle.init(box.x + prompt_inset, box.y + 56 + 28 * @as(f32, @floatFromInt(i)), box.width - 2 * prompt_inset, 25);
+    return promptRow(box, box.y + 56 + 28 * @as(f32, @floatFromInt(i)), 25);
 }
 
 const menu_row_w: f32 = 220;
@@ -1133,10 +1187,8 @@ fn menuRow(view: hud.View, m: editor.Menu, i: usize) rl.Rectangle {
 fn drawMenu(m: editor.Menu, font: rl.Font, view: hud.View) void {
     for (m.actions.constSlice(), 0..) |action, i| {
         const row = menuRow(view, m, i);
-        rl.drawRectangleRec(row, pale);
-        text(font, action.label(), row.x + 10, row.y + 4, Size.body, pen);
-        if (action.hint()) |h| ui.textRight(font, h, row, 10, row.y + 4, Size.body, moss_ink);
-        ui.hoverOutline(row);
+        ui.labeledTile(font, row, action.label(), 10, .{ .fill = pale, .ink = pen }, Size.body);
+        if (action.hint()) |h| ui.textRight(font, h, row, 10, ui.middleY(row, Size.body), Size.body, moss_ink);
     }
     const first = menuRow(view, m, 0);
     rl.drawRectangleLinesEx(rl.Rectangle.init(first.x, first.y, menu_row_w, menu_row_h * @as(f32, @floatFromInt(m.actions.len))), 1, pen);
@@ -1146,12 +1198,11 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
     if (pr == .menu) return drawMenu(pr.menu, font, view);
     hud.rect(0, 0, view.w, view.h, hud.scrim);
     const box = promptBox(view);
-    rl.drawRectangleRec(box, pale);
-    rl.drawRectangleLinesEx(box, 2, pen);
+    hud.framed(box, pen, pale, 2);
     var buf: [world.name_capacity + 32]u8 = undefined;
     switch (pr) {
         .unsaved => |destination| {
-            text(font, "Unsaved changes", box.x + prompt_inset, box.y + 18, Size.title, pen);
+            promptTitle(font, box, "Unsaved changes");
             text(font, switch (destination) {
                 .leave => "Save the map and models before leaving?",
                 .open => "Save the current map before opening another?",
@@ -1164,20 +1215,20 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             }, if (choice == .discard) pale else pen, Size.button);
         },
         .new => |n| {
-            text(font, if (n.save_as == null) "New map" else "Save map as", box.x + prompt_inset, box.y + 18, Size.title, pen);
+            promptTitle(font, box, if (n.save_as == null) "New map" else "Save map as");
             text(font, "Name (type it)", box.x + prompt_inset, box.y + 62, Size.small, moss_ink);
             const shown = std.fmt.bufPrintZ(&buf, "{s}_", .{n.name.constSlice()}) catch unreachable;
-            rl.drawRectangleRec(rl.Rectangle.init(box.x + prompt_inset, box.y + 84, box.width - 2 * prompt_inset, 34), row_fill);
+            rl.drawRectangleRec(promptRow(box, box.y + 84, 34), row_fill);
             text(font, shown, box.x + prompt_inset + 8, box.y + 90, Size.value, pen);
             var floors = n;
-            for (floor_settings, 0..) |setting, i| {
+            for (std.enums.values(Dimension), 0..) |setting, i| {
                 const track = promptTrack(box, i);
                 const value = floors.floor(setting).*;
                 const r = setting.range();
                 var number: [32]u8 = undefined;
-                const label = std.fmt.bufPrintZ(&buf, "{s}: {s} m", .{ setting.label(), ui.valueText(&number, r[2], value) }) catch unreachable;
+                const label = std.fmt.bufPrintZ(&buf, "{s}: {s} m", .{ setting.label(), ui.valueText(&number, r.step, value) }) catch unreachable;
                 text(font, label, track.x, track.y - 26, Size.body, pen);
-                ui.gauge(track, ui.toFraction(r[0], r[1], value), moss_ink);
+                ui.gauge(track, r.fraction(value), moss_ink);
             }
             const fits = n.save_as == null or e.fitsFloor(n.w, n.d);
             if (!fits) text(font, "An object or the hero start is outside this floor.", box.x + prompt_inset, box.y + 251, Size.caption, warn);
@@ -1185,12 +1236,10 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             button(font, newButton(box, .cancel), "Cancel", rule, pen, Size.button);
         },
         .open => |o| {
-            text(font, "Open map", box.x + prompt_inset, box.y + 18, Size.title, pen);
+            promptTitle(font, box, "Open map");
             for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                 const row = listRow(box, i);
-                rl.drawRectangleRec(row, row_fill);
-                text(font, nullTerminated(&buf, name), row.x + 8, row.y + 3, Size.body, pen);
-                ui.hoverOutline(row);
+                ui.labeledTile(font, row, nullTerminated(&buf, name), 8, .{ .fill = row_fill, .ink = pen }, Size.body);
             }
             if (o.names.len == 0) text(font, "No maps yet. Make one with New.", box.x + prompt_inset, box.y + 60, Size.body, moss_ink);
             button(font, openCancel(box), "Cancel", rule, pen, Size.button);
@@ -1201,6 +1250,29 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
 
 fn openCancel(box: rl.Rectangle) rl.Rectangle {
     return promptButton(box, 0, 1);
+}
+
+test "a Look key during another control's gesture leaves that gesture open to cancel" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    e.select(tree, false);
+    var panel = Panel{ .tab = .look };
+    var look = editor_look.Look{};
+    look.selectModel(.tree);
+    var draft = wardrobe.Looks{};
+    const size = hud.View.reference;
+    try e.beginGesture();
+    const serial = e.gesture_serial;
+    e.map.get(tree).?.x = 3;
+    e.touchGeometry(tree, .tree);
+    _ = try panel.update(&e, &look, &draft, .{ .pattern = true, .mouse_down = true }, size, v2(0, 0), 0, area);
+    try std.testing.expect(e.continuesGesture(serial));
+    try std.testing.expect(e.map.at(tree).?.tailoring.of(look.slot).empty());
+    try e.cancelGesture();
+    try std.testing.expectEqual(@as(f32, 0), e.map.at(tree).?.x);
 }
 
 test "the map's Look tab edits the selection's own look, and its defaults button opens and leaves the viewer" {

@@ -2,6 +2,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub const version = 5;
+const wide_grid_version = 4;
+const ruin_missing_version = 4;
 const gpa = std.heap.page_allocator;
 const terrain = @import("terrain.zig");
 const gen = @import("generation.zig");
@@ -53,6 +55,10 @@ pub const Kind = enum {
         return k.group() == .ruin;
     }
 
+    pub fn tuft(k: Kind) bool {
+        return k.group() == .tuft;
+    }
+
     pub fn foe(k: Kind) bool {
         return k.group() == .foe;
     }
@@ -67,6 +73,10 @@ pub const Kind = enum {
 
     pub fn landform(k: Kind) bool {
         return k.group() == .landform;
+    }
+
+    pub fn sited(k: Kind) bool {
+        return k.landform() or k == .wall_torch;
     }
 
     pub fn scaled(k: Kind) bool {
@@ -90,16 +100,20 @@ pub const Kind = enum {
         };
     }
 
+    pub fn has(k: Kind, field: Field) bool {
+        return std.mem.indexOfScalar(Field, fieldsOf(k), field) != null;
+    }
+
     pub fn seeded(k: Kind) bool {
-        return std.mem.indexOfScalar(Field, fieldsOf(k), .seed) != null;
+        return k.has(.seed);
     }
 
     pub fn mirrors(k: Kind) bool {
-        return std.mem.indexOfScalar(Field, fieldsOf(k), .mirror) != null;
+        return k.has(.mirror);
     }
 
     pub fn holdsItem(k: Kind) bool {
-        return std.mem.indexOfScalar(Field, fieldsOf(k), .item) != null;
+        return k.has(.item);
     }
 
     pub fn styled(k: Kind) ?gen.Style.Model {
@@ -210,7 +224,7 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         .missing => if (p.shape.missing != 0) try out.print(" {s}={d}", .{ name, p.shape.missing }),
         .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
         .item => if (p.item != default.item) try out.print(" {s}={s}", .{ name, @tagName(p.item) }),
-        else => unreachable,
+        .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
     }
 }
 
@@ -224,7 +238,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         .missing => p.shape.missing = try std.fmt.parseInt(u8, text, 10),
         .mirror => p.shape.mirror = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .item => p.item = std.meta.stringToEnum(Item, text) orelse return error.UnknownOption,
-        else => unreachable,
+        .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
     }
 }
 
@@ -255,8 +269,7 @@ fn writeStyle(style: ?gen.Style, out: anytype) !void {
 
 // An object's own look as `part.trait=value`, both keys camelCase, in its model's part order.
 fn writeTailoring(p: Placement, out: anytype) !void {
-    if (!wardrobe.tailorable(p.kind)) return;
-    for (wardrobe.Model.of(p.kind).parts()) |part| {
+    for (wardrobe.tailoredParts(p.kind)) |part| {
         const t = p.tailoring.of(part);
         inline for (comptime std.meta.fieldNames(wardrobe.Material)) |name| {
             if (t.set.contains(@field(wardrobe.Trait, name))) {
@@ -276,8 +289,7 @@ fn partKey(part: wardrobe.Part) []const u8 {
 
 fn readTailoring(p: *Placement, key: []const u8, text: []const u8) !void {
     const dot = std.mem.indexOfScalar(u8, key, '.').?;
-    if (!wardrobe.tailorable(p.kind)) return error.UnknownField;
-    const part = for (wardrobe.Model.of(p.kind).parts()) |part| {
+    const part = for (wardrobe.tailoredParts(p.kind)) |part| {
         if (std.mem.eql(u8, partKey(part), key[0..dot])) break part;
     } else return error.UnknownField;
     const t = p.tailoring.at(part);
@@ -442,18 +454,18 @@ pub const World = struct {
     }
 
     pub fn write(w: *const World, out: anytype) !void {
-        try out.print("version: {d}\n", .{version});
-        if (w.name.len > 0) try out.print("name: {s}\n", .{w.name.constSlice()});
-        try out.print("floor: {d} {d}\n", .{ w.floor_w, w.floor_d });
-        if (w.climate != .clear) try out.print("climate: {s}\n", .{@tagName(w.climate)});
-        try out.print("start: {d} {d} {d}\n", .{ w.start.x, w.start.z, w.start.yaw });
+        try out.print(keyed(.version, "{d}\n"), .{version});
+        if (w.name.len > 0) try out.print(keyed(.name, "{s}\n"), .{w.name.constSlice()});
+        try out.print(keyed(.floor, "{d} {d}\n"), .{ w.floor_w, w.floor_d });
+        if (w.climate != .clear) try out.print(keyed(.climate, "{s}\n"), .{@tagName(w.climate)});
+        try out.print(keyed(.start, "{d} {d} {d}\n"), .{ w.start.x, w.start.z, w.start.yaw });
         inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
             const name = @tagName(layer);
             const blank = comptime @field(terrain.Grid{}, name)[0];
             for (0..terrain.side) |j| try writeRow(out, rowKey(layer), terrain.row(&@field(w.terrain, name), j), j, blank);
         }
         for (w.placements.items) |p| {
-            try out.print("at: {s} {d} {d} {d}", .{ @tagName(p.kind), p.x, p.z, p.yaw });
+            try out.print(keyed(.at, "{s} {d} {d} {d}"), .{ @tagName(p.kind), p.x, p.z, p.yaw });
             if (p.kind.scaled()) try out.print(" {d}", .{p.scale});
             for (fieldsOf(p.kind)) |field| try writeField(p, field, out);
             try writeStyle(p.style, out);
@@ -486,6 +498,12 @@ pub const ParseError = error{
     Overflow,
 };
 
+const Header = enum { version, name, floor, climate, start, at };
+
+fn keyed(comptime key: Header, comptime format: []const u8) []const u8 {
+    return @tagName(key) ++ ": " ++ format;
+}
+
 fn nextNumber(tokens: *std.mem.TokenIterator(u8, .any)) ![]const u8 {
     return tokens.next() orelse error.MissingValue;
 }
@@ -502,33 +520,35 @@ pub fn parse(source: []const u8) ParseError!World {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.UnknownKey;
         const key = line[0..colon];
         const rest = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        const header = std.meta.stringToEnum(Header, key);
         if (file_version == 0) {
-            if (!std.mem.eql(u8, key, "version")) return error.MissingVersion;
+            if (header != .version) return error.MissingVersion;
             const v = try std.fmt.parseInt(u32, rest, 10);
             if (v == 0 or v > version) return error.UnsupportedVersion;
             file_version = v;
             continue;
         }
         var tokens = std.mem.tokenizeAny(u8, rest, " \t");
-        if (std.mem.eql(u8, key, "name")) {
-            w.setName(rest);
-        } else if (std.mem.eql(u8, key, "climate")) {
-            w.climate = std.meta.stringToEnum(@TypeOf(w.climate), rest) orelse return error.UnknownOption;
-        } else if (std.mem.eql(u8, key, "floor")) {
-            w.floor_w = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
-            w.floor_d = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
-            if (tokens.next() != null) return error.ExtraValue;
-            for ([_]f32{ w.floor_w, w.floor_d }) |extent| if (!within(.{ min_floor, max_floor }, extent)) return error.FloorOutOfRange;
-        } else if (std.mem.eql(u8, key, "start")) {
-            w.start.x = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
-            w.start.z = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
-            if (tokens.next()) |yaw| w.start.yaw = try std.fmt.parseFloat(f32, yaw);
-            if (tokens.next() != null) return error.ExtraValue;
-            if (!std.math.isFinite(w.start.yaw) or !largest_floor.contains(w.start.x, w.start.z)) return error.ValueOutOfRange;
-        } else if (std.mem.eql(u8, key, "at")) {
-            _ = try w.add(try parsePlacement(&tokens, file_version));
+        if (header) |h| switch (h) {
+            .version => return error.UnknownKey,
+            .name => w.setName(rest),
+            .climate => w.climate = std.meta.stringToEnum(@TypeOf(w.climate), rest) orelse return error.UnknownOption,
+            .floor => {
+                w.floor_w = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
+                w.floor_d = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
+                if (tokens.next() != null) return error.ExtraValue;
+                for ([_]f32{ w.floor_w, w.floor_d }) |extent| if (!within(.{ min_floor, max_floor }, extent)) return error.FloorOutOfRange;
+            },
+            .start => {
+                w.start.x = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
+                w.start.z = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
+                if (tokens.next()) |yaw| w.start.yaw = try std.fmt.parseFloat(f32, yaw);
+                if (tokens.next() != null) return error.ExtraValue;
+                if (!std.math.isFinite(w.start.yaw) or !largest_floor.contains(w.start.x, w.start.z)) return error.ValueOutOfRange;
+            },
+            .at => _ = try w.add(try parsePlacement(&tokens, file_version)),
         } else if (layerOf(key)) |layer| switch (layer) {
-            inline else => |l| try parseRow(&@field(w.terrain, @tagName(l)), &tokens, if (file_version < 4) terrain.legacy_side else terrain.side, cellParser(l)),
+            inline else => |l| try parseRow(&@field(w.terrain, @tagName(l)), &tokens, if (file_version < wide_grid_version) terrain.legacy_side else terrain.side, cellParser(l)),
         } else return error.UnknownKey;
     }
     if (file_version == 0) return error.MissingVersion;
@@ -544,7 +564,7 @@ fn writeRow(out: anytype, key: []const u8, row: anytype, j: usize, blank: std.me
     while (i < row.len) {
         var n: usize = 1;
         while (i + n < row.len and row[i + n] == row[i]) n += 1;
-        if (T == terrain.Cover or T == terrain.Border) {
+        if (@typeInfo(T) == .@"enum") {
             try out.print(" {s}", .{@tagName(row[i])});
         } else if (row[i] == terrain.dry) try out.writeAll(" _") else try out.print(" {d}", .{row[i]});
         if (n > 1) try out.print("*{d}", .{n});
@@ -566,8 +586,8 @@ fn cellParser(comptime layer: terrain.Grid.Layer) fn ([]const u8) ParseError!std
     return switch (layer) {
         .levels => parseLevel,
         .water => parseWater,
-        .cover => parseCover,
-        .border => parseBorder,
+        .cover => parseName(terrain.Cover),
+        .border => parseName(terrain.Border),
     };
 }
 
@@ -581,18 +601,18 @@ fn parseWater(text: []const u8) ParseError!i8 {
     return if (std.mem.eql(u8, text, "_")) terrain.dry else parseLevel(text);
 }
 
-fn parseCover(text: []const u8) ParseError!terrain.Cover {
-    return std.meta.stringToEnum(terrain.Cover, text) orelse error.UnknownOption;
-}
-
-fn parseBorder(text: []const u8) ParseError!terrain.Border {
-    return std.meta.stringToEnum(terrain.Border, text) orelse error.UnknownOption;
+fn parseName(comptime E: type) fn ([]const u8) ParseError!E {
+    return struct {
+        fn parse(text: []const u8) ParseError!E {
+            return std.meta.stringToEnum(E, text) orelse error.UnknownOption;
+        }
+    }.parse;
 }
 
 fn parseRow(grid: anytype, tokens: *std.mem.TokenIterator(u8, .any), width: usize, comptime cell: anytype) ParseError!void {
     const j = try std.fmt.parseInt(usize, try nextNumber(tokens), 10);
     if (j >= width) return error.ValueOutOfRange;
-    const pad = (terrain.side - width) / 2;
+    const pad = terrain.padFor(width);
     const row = terrain.row(grid, j + pad)[pad..][0..width];
     var i: usize = 0;
     while (tokens.next()) |token| {
@@ -622,7 +642,7 @@ fn parsePlacement(tokens: *std.mem.TokenIterator(u8, .any), file_version: u32) P
             } else null;
             if (field) |f| {
                 try readField(&p, f, token[eq + 1 ..]);
-            } else if (file_version < 4 and (kind == .wall or kind == .pier) and std.mem.eql(u8, key, field_names.get(.missing))) {
+            } else if (file_version < ruin_missing_version and (kind == .wall or kind == .pier) and std.mem.eql(u8, key, field_names.get(.missing))) {
                 if (try std.fmt.parseInt(u8, token[eq + 1 ..], 10) > max_missing) return error.ValueOutOfRange;
             } else if (std.mem.indexOfScalar(u8, key, '.') != null)
                 try readTailoring(&p, key, token[eq + 1 ..])
@@ -695,10 +715,14 @@ pub fn clampFields(p: *Placement) void {
 
 pub const shipping = @import("worlds").maps;
 pub const fixtures = @import("worlds").fixtures;
-pub const fixture_map = map_files.fixture_prefix ++ "fixture";
-pub const terrain_fixture = map_files.fixture_prefix ++ "terrain";
-pub const shore_fixture = map_files.fixture_prefix ++ "shore";
-pub const cliffs_fixture = map_files.fixture_prefix ++ "cliffs";
+pub fn fixtureName(comptime name: []const u8) []const u8 {
+    return map_files.fixture_prefix ++ name;
+}
+
+pub const fixture_map = fixtureName("fixture");
+pub const terrain_fixture = fixtureName("terrain");
+pub const shore_fixture = fixtureName("shore");
+pub const cliffs_fixture = fixtureName("cliffs");
 pub const app_name = "Wanderer";
 
 pub fn bundled(name: []const u8) ?[]const u8 {
@@ -717,7 +741,6 @@ pub fn loadBundled(name: []const u8) !World {
 
 const map_files = @import("map_files.zig");
 const dir_name = map_files.dir_name;
-const extension = map_files.extension;
 const max_bytes = 8 * 1024 * 1024;
 
 pub fn isTestMap(path: []const u8) bool {
@@ -785,7 +808,7 @@ pub const Store = struct {
         return storeDir(s.root, ".", create);
     }
 
-    pub const Path = [dir_name.len + 1 + name_capacity + extension.len]u8;
+    pub const Path = [std.fmt.count(map_files.path_format, .{""}) + name_capacity]u8;
 
     pub fn relative(buffer: *Path, name: []const u8) ![]const u8 {
         return std.fmt.bufPrint(buffer, map_files.path_format, .{name});
@@ -958,11 +981,11 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     defer w.deinit();
     for (10..20) |i| w.terrain.levels[terrain.index(i, 5)] = 1;
     w.terrain.levels[terrain.index(0, terrain.side - 1)] = terrain.min_level;
-    for (30..40) |i| w.terrain.water[6 * terrain.side + i] = 0;
-    for (2..6) |i| w.terrain.cover[7 * terrain.side + i] = .dark_dirt;
-    w.terrain.cover[7 * terrain.side + 6] = .light_grass;
-    for (std.enums.values(terrain.Cover), 0..) |cover, i| w.terrain.cover[9 * terrain.side + i] = cover;
-    for (std.enums.values(terrain.Border), 0..) |border, i| w.terrain.border[9 * terrain.side + i] = border;
+    for (30..40) |i| w.terrain.water[terrain.index(i, 6)] = 0;
+    for (2..6) |i| w.terrain.cover[terrain.index(i, 7)] = .dark_dirt;
+    w.terrain.cover[terrain.index(6, 7)] = .light_grass;
+    for (std.enums.values(terrain.Cover), 0..) |cover, i| w.terrain.cover[terrain.index(i, 9)] = cover;
+    for (std.enums.values(terrain.Border), 0..) |border, i| w.terrain.border[terrain.index(i, 9)] = border;
     _ = try w.add(.{ .kind = .ramp, .x = 2, .z = -3, .yaw = 90, .shape = .{ .w = 2.5, .d = 1 } });
     _ = try w.add(.{ .kind = .ladder, .x = 4.25, .z = 1.75, .yaw = 180 });
     const written = try w.text();
@@ -1048,7 +1071,7 @@ test "tests refuse to write a shipping map" {
     defer tmp.cleanup();
     var w = World{};
     try std.testing.expectError(error.TestsWriteOnlyTestMaps, writeFile(&w, tmp.dir, std.fmt.comptimePrint(map_files.path_format, .{"meadow"})));
-    const empty = std.fmt.comptimePrint(map_files.path_format, .{"test_empty"});
+    const empty = std.fmt.comptimePrint(map_files.path_format, .{map_files.fixture_prefix ++ "empty"});
     try writeFile(&w, tmp.dir, empty);
     var back = try readFile(tmp.dir, empty);
     back.deinit();

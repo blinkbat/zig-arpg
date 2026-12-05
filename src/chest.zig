@@ -47,18 +47,21 @@ pub const Pose = struct {
     const Pen = paper.Figure(Map);
 
     fn hinged(s: Pose, a: V) V {
-        const angle = s.open * open_angle;
-        const y = a.y - body_height;
-        const z = a.z + half_depth;
-        return v(a.x, body_height + y * @cos(angle) + z * @sin(angle), -half_depth - y * @sin(angle) + z * @cos(angle));
+        var p = @import("calc.zig").Rotation.of(-s.open * open_angle).pitchAbout(v(a.x, a.y, a.z + half_depth), body_height);
+        p.z -= half_depth;
+        return p;
     }
 
     fn lidQuad(s: Pose, p: Pen, a: V, b: V, c: V, d: V, color: u24) void {
         p.quad(s.hinged(a), s.hinged(b), s.hinged(c), s.hinged(d), color);
     }
 
+    fn facetAngle(k: usize) f32 {
+        return std.math.pi * @as(f32, @floatFromInt(k)) / dome_facets;
+    }
+
     fn profile(k: usize) [2]f32 {
-        const angle = std.math.pi * @as(f32, @floatFromInt(k)) / dome_facets;
+        const angle = facetAngle(k);
         return .{ half_depth * @cos(angle), body_height + dome * @sin(angle) };
     }
 
@@ -90,7 +93,7 @@ pub const Pose = struct {
         }
         for (1..dome_facets) |k| {
             const c = profile(k);
-            const angle = std.math.pi * @as(f32, @floatFromInt(k)) / dome_facets;
+            const angle = facetAngle(k);
             const out = v(0, @sin(angle) * proud, @cos(angle) * proud);
             const along = v(0, @cos(angle) * seam_half, -@sin(angle) * seam_half);
             const mid = v(0, c[1], c[0]).add(out);

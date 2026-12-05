@@ -62,7 +62,7 @@ pub const FrozenFrame = struct {
     pub fn forMenu(ui: *const menu.State, window: rl.Vector2, render_size: [2]i32, pad: bool) ?FrozenFrame {
         switch (ui.screen) {
             .paused, .controls, .filters => {},
-            else => return null,
+            .title, .playing, .map => return null,
         }
         return .{ .window = window, .looks = ui.looks, .content = if (ui.filter.active())
             .{ .filtered = ui.filter.value(.pixelate) }

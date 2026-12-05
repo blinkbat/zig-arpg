@@ -96,7 +96,7 @@ const tube = struct {
         \\
     ;
 };
-const film_fragment = render_target.glsl(render_target.luma_glsl ++ tube.glsl ++ @embedFile("retro.frag"));
+const film_fragment = render_target.glsl(render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++ @embedFile("retro.frag"));
 
 pub const Settings = struct {
     preset: Filter = .original,
@@ -187,6 +187,10 @@ pub const Settings = struct {
             w * (0.5 + 0.5 * x * (1 + c.x * (y * y + c.z * x * x)) / (1 + c.w * c.x)),
             h * (0.5 + 0.5 * y * (1 + c.y * (x * x + c.z * y * y)) / (1 + c.w * c.y)),
         );
+    }
+
+    pub fn cursorRay(s: *const Settings, camera: rl.Camera3D, size: rl.Vector2) rl.Ray {
+        return rl.getScreenToWorldRay(s.curvePointer(rl.getMousePosition(), size.x, size.y), camera);
     }
 
     pub fn projectWorld(s: *const Settings, world: rl.Vector3, camera: rl.Camera3D, size: rl.Vector2) rl.Vector2 {

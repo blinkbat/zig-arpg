@@ -23,15 +23,15 @@ pub fn previewFloor() void {
     for (covers, 0..) |cover, i| {
         const part = Part.ofCover(cover);
         const x0 = -h + strip * @as(f32, @floatFromInt(i));
-        rl.gl.rlTexCoord2f(part.texCoord(), 0);
+        texCoord(part.texCoord(), 0);
         quad(v(x0, 0, -h), v(x0, 0, h), v(x0 + strip, 0, h), v(x0 + strip, 0, -h), part.color());
     }
-    rl.gl.rlTexCoord2f(Part.cliff.texCoord(), 0);
+    texCoord(Part.cliff.texCoord(), 0);
     for ([_]f32{ -1, 1 }) |s| {
         facing(v(s * h, 0, -h), v(s * h, 0, h), v(s * h, -drop, h), v(s * h, -drop, -h), v(s, 0, 0), Part.cliff.color());
         facing(v(-h, 0, s * h), v(h, 0, s * h), v(h, -drop, s * h), v(-h, -drop, s * h), v(0, 0, s), Part.cliff.color());
     }
-    rl.gl.rlTexCoord2f(0, 0);
+    texCoord(0, 0);
 }
 
 // The surface shader reads these V tags as ground cover, exposed soil, ground fixtures and water.
@@ -208,7 +208,8 @@ fn emitWater(g: *const terrain.Ground) void {
         var runs = Runs{ .g = g, .sheet = .water, .j = j, .i = win.i0, .last = win.i1 };
         while (runs.next()) |run| {
             const x0, const x1 = terrain.cellSpan(run[0], run[1] + 1, g.hx);
-            const y = fy + g.cells[terrain.index(run[0], j)].water;
+            const first = terrain.index(run[0], j);
+            const y = fy + g.cells[first].water;
             quad(v(x0, y, z0), v(x0, y, z1), v(x1, y, z1), v(x1, y, z0), color);
         }
     }
@@ -246,11 +247,12 @@ fn emitWalls(g: *const terrain.Ground, tile: Window) void {
             const out = if (east) v(1, 0, 0) else v(0, 0, 1);
             const kb = g.cells[b];
             if (!ka.sloped() and !kb.sloped() and ka.y == kb.y) continue;
-            const ac: [2]usize = if (east) .{ 3, 2 } else .{ 1, 2 };
-            const bc: [2]usize = if (east) .{ 0, 1 } else .{ 0, 3 };
             const along: usize = if (east) 1 else 0;
             for (0..2) |end| {
-                const bend = g.bend(a, ac[end]) orelse g.bend(b, bc[end]) orelse continue;
+                const s: isize = if (end == 0) -1 else 1;
+                const ac = if (east) terrain.turnOf(1, s) else terrain.turnOf(s, 1);
+                const bc = if (east) terrain.turnOf(-1, s) else terrain.turnOf(s, -1);
+                const bend = g.bend(a, ac) orelse g.bend(b, bc) orelse continue;
                 ends[end][along] += if (end == 0) bend.profile.cut[along] else -bend.profile.cut[along];
             }
             if (ends[0][along] >= ends[1][along]) continue;
@@ -276,13 +278,14 @@ fn emitLadder(l: terrain.Ladder) void {
     const wood = rgb(ladder_color);
     texCoord(0, plain_tag);
     const across = v(-l.dz, 0, l.dx);
-    const at = l.back(0.07);
+    const at = l.back(terrain.Ladder.rail_inset);
     const low = fy + l.low;
     const high = fy + @max(l.high, l.low + 0.6) + 0.35;
     const rail = v(@abs(across.x) * 0.06 + @abs(l.dx) * 0.06, high - low, @abs(across.z) * 0.06 + @abs(l.dz) * 0.06);
-    for ([_]f32{ -0.27, 0.27 }) |s| slab(v(at[0] + across.x * s, (low + high) / 2, at[1] + across.z * s), rail, wood);
+    const half = terrain.Ladder.rail_half_span;
+    for ([_]f32{ -half, half }) |s| slab(v(at[0] + across.x * s, (low + high) / 2, at[1] + across.z * s), rail, wood);
     var y = low + terrain.Ladder.first_rung;
-    while (y < high - 0.1) : (y += terrain.Ladder.rung_spacing) slab(v(at[0], y, at[1]), v(@abs(across.x) * 0.54 + @abs(l.dx) * 0.04, terrain.Ladder.rung_thickness, @abs(across.z) * 0.54 + @abs(l.dz) * 0.04), wood);
+    while (y < high - 0.1) : (y += terrain.Ladder.rung_spacing) slab(v(at[0], y, at[1]), v(@abs(across.x) * 2 * half + @abs(l.dx) * 0.04, terrain.Ladder.rung_thickness, @abs(across.z) * 2 * half + @abs(l.dz) * 0.04), wood);
 }
 
 // Cells per side of one culled run of wall faces.
@@ -425,7 +428,7 @@ test "the fixture pond and its bed meet all four faceted banks" {
             const c = rl.math.vector3Scale(rl.math.vector3Add(rl.math.vector3Add(t[0].p, t[1].p), t[2].p), 1.0 / 3.0);
             if (sheet == .water) {
                 try std.testing.expect(g.wet(c.x, c.z));
-                try std.testing.expectApproxEqAbs(arena.floor_y + g.top(c.x, c.z), c.y, 0.0001);
+                try std.testing.expectApproxEqAbs(g.surfaceY(c.x, c.z), c.y, 0.0001);
                 try std.testing.expectEqual(water_tag, t[0].uv.y);
             } else if (t[0].uv.y == ground_tag) {
                 try std.testing.expectApproxEqAbs(arena.floor_y + g.rise(c.x, c.z), c.y, 0.0001);

@@ -3,11 +3,10 @@ const rl = @import("raylib");
 const wardrobe = @import("wardrobe.zig");
 const paper = @import("paper.zig");
 const melee = @import("melee.zig");
-const Ladder = @import("terrain.zig").Ladder;
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
-const Rotation = melee.Rotation;
+const Rotation = @import("calc.zig").Rotation;
 
 const hide = wardrobe.Part.hide.pigment();
 const shade = 0xc97482;
@@ -131,7 +130,7 @@ fn legs(p: Paper) void {
         const lift = 0.04 * @max(0, @cos(phase));
         const hip = v(side * 0.16, hip_y, 0);
         const climb = p.map.pose.climb;
-        const foot = vm.vector3Lerp(v(side * 0.17, lift, 0.2 * @sin(swing)), v(side * 0.17, climb.rungOffset(side) - Ladder.rung_spacing, 0.21), climb.weight);
+        const foot = vm.vector3Lerp(v(side * 0.17, lift, 0.2 * @sin(swing)), v(side * 0.17, climb.rung(side, -1), 0.21), climb.weight);
         const ankle = vm.vector3Add(foot, v(0, 0.08, 0));
         cloth.rod(hip, vm.vector3Add(ankle, v(0, 0.03, 0)), 0.135, 0.125, trousers);
         const hem = ring(leg_sides, vm.vector3Add(ankle, v(0, 0.035, 0)), 0.13, 0.13);
@@ -212,7 +211,7 @@ fn arms(p: Paper, glint: bool) void {
     const pose = p.map.pose;
     const g = pose.grip();
     const axis = pose.swordAxis();
-    const free = vm.vector3Lerp(along(g, axis, -0.07), v(-0.23, 3 * Ladder.rung_spacing + pose.climb.rungOffset(1), 0.31), pose.climb.weight);
+    const free = vm.vector3Lerp(along(g, axis, -0.07), v(-0.23, pose.climb.rung(1, 3), @import("terrain.zig").Ladder.grip_reach), pose.climb.weight);
     const hands = [_]V{ along(g, axis, 0.045), free };
     for ([_]f32{ 1, -1 }, hands) |side, hand| {
         const shoulder = v(side * 0.3, 0.84, 0.05);
@@ -275,12 +274,16 @@ fn tail(p: Paper) void {
 }
 
 fn dress(pose: Pose, flash: bool, glint: bool, mesh: *paper.Mesh) void {
-    emit(.{ .map = .{ .pose = &pose, .lean = pose.lean() }, .flash = flash, .mesh = mesh.start(), .fitting = pose.fitting }, glint);
-    const key = paper.Mesh.LayoutKey{ .shape = .pib, .flash = flash, .fitting = pose.fitting };
-    if (mesh.drapeCached(key)) return;
-    const rest = Pose{ .pos = pose.pos, .face = pose.face };
-    emit(.{ .map = .{ .pose = &rest, .lean = rest.lean() }, .flash = flash, .mesh = paper.restLayout(), .fitting = pose.fitting }, glint);
-    mesh.cacheDrape(key);
+    const Dress = struct {
+        pose: Pose,
+        flash: bool,
+        glint: bool,
+        fn on(d: @This(), out: *paper.Mesh, rest: bool) void {
+            const shown = if (rest) Pose{ .pos = d.pose.pos, .face = d.pose.face } else d.pose;
+            emit(.{ .map = .{ .pose = &shown, .lean = shown.lean() }, .flash = d.flash, .mesh = out, .fitting = d.pose.fitting }, d.glint);
+        }
+    };
+    mesh.dress(.{ .shape = .pib, .flash = flash, .fitting = pose.fitting }, Dress{ .pose = pose, .flash = flash, .glint = glint }, Dress.on);
 }
 
 pub fn build(pose: Pose, flash: bool, glint: bool, mesh: *paper.Mesh) !void {
@@ -306,7 +309,7 @@ fn emit(p: Paper, glint: bool) void {
     legs(p);
     body(p);
     face(p);
-    arms(p, glint and !p.flash);
+    arms(p, glint);
     tail(p);
 }
 

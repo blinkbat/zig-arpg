@@ -5,7 +5,6 @@ const world = @import("world.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const wardrobe = @import("wardrobe.zig");
-const melee = @import("melee.zig");
 const V = rl.Vector3;
 const v = V.init;
 const plumage = @import("wardrobe.zig").Part.plumage.pigment();
@@ -37,7 +36,7 @@ pub const Bird = struct {
             const delta = b.pos.subtract(player);
             if (delta.lengthSqr() > 3.2 * 3.2) return;
             b.departure_yaw = if (calc.distSquaredXZ(b.pos, player) > 0.001)
-                std.math.atan2(delta.x, delta.z)
+                calc.yawOf(delta)
             else
                 b.yaw;
             b.flight = 0;
@@ -84,7 +83,7 @@ test "a placed bird shifts and pecks, then climbs away once startled" {
     var bird = Bird.spawn(.{ .kind = .bird, .x = 1, .z = 1, .yaw = 90, .seed = 17 }, .{});
     const perch = bird.pos;
     const perched_shade = bird.pose(0).?.shade;
-    try std.testing.expect(perched_shade >= 0.84 and perched_shade <= 1.03);
+    try std.testing.expect(perched_shade >= brightness(0) and perched_shade <= brightness(1));
     var pecks: f32 = 0;
     var shifts: f32 = 0;
     for (0..900) |i| {
@@ -117,7 +116,7 @@ pub const Pose = struct {
 
     const Map = struct {
         pose: Pose,
-        turn: melee.Rotation,
+        turn: calc.Rotation,
         pub const rod_sides = 4;
 
         pub fn point(m: Map, p: V) V {

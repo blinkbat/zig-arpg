@@ -31,7 +31,7 @@ pub const Pattern = enum {
     }
 };
 
-// Four ink densities per tile. The editor swatches and both shaders use these pixels.
+// Ink densities per tile. The editor swatches and both shaders use these pixels.
 pub const tile_side = 8;
 const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
     .ash = .{ "11222212", "12232221", "22222222", "22112223", "22012222", "22222212", "32222222", "22223112" },
@@ -50,7 +50,7 @@ pub const Model = enum {
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
             .bird => "Bird",
-            .cracked_soul => "Cracked Soul",
+            .cracked_soul => world.Item.cracked_soul.name(),
             .chest => "Chest",
             .bloat => "Caustic Bloat",
             .golem => "Mud Golem",
@@ -159,14 +159,8 @@ pub const Part = enum {
         return world.sameTag(Part, c).?;
     }
 
-    // Clumps per meter that tuft the cover; zero lies flat.
     fn tufts(p: Part) f32 {
-        return switch (p) {
-            .loam => 1.3,
-            .light_grass => 2.1,
-            .dry_grass => 1.7,
-            else => 0,
-        };
+        return if (p.cover()) |c| cover_looks.get(c).tufts else 0;
     }
 
     pub fn pigment(p: Part) u24 {
@@ -188,7 +182,7 @@ pub const Part = enum {
         return @intFromEnum(p) < hero_parts;
     }
 
-    // Hero cloth keeps bands 1-3 beside the steel band; scene parts follow it.
+    // Hero cloth keeps the bands from `first_cloth_band` beside the steel band; scene parts follow it.
     pub fn band(p: Part) u8 {
         const i: u8 = @intFromEnum(p);
         return if (p.onHero()) first_cloth_band + i else prop_band_start + i - hero_parts;
@@ -210,69 +204,21 @@ pub const Part = enum {
 
     fn defaults(p: Part) Material {
         var m = Material.fromPigment(p.pigment());
+        if (p.cover()) |c| {
+            const look = cover_looks.get(c);
+            m.pattern = look.pattern;
+            m.variance = look.variance;
+            if (look.smoothness) |s| m.smoothness = s;
+            if (look.size) |s| m.size = s;
+            return m;
+        }
         switch (p) {
-            .sand => {
-                m.pattern = .ash;
-                m.variance = 35;
-                m.smoothness = 190;
-                m.size = 53;
-            },
-            .river_gravel => {
-                m.pattern = .pebbles;
-                m.variance = 87;
-                m.smoothness = 96;
-                m.size = 77;
-            },
-            .red_clay => {
-                m.pattern = .peat;
-                m.variance = 34;
-                m.smoothness = 220;
-                m.size = 145;
-            },
-            .pine_duff => {
-                m.pattern = .wood_grain;
-                m.variance = 62;
-                m.smoothness = 145;
-                m.size = 65;
-            },
-            .dry_grass => {
-                m.pattern = .rough_grass;
-                m.variance = 55;
-                m.smoothness = 160;
-                m.size = 83;
-            },
-            .lichen => {
-                m.pattern = .moss;
-                m.variance = 49;
-                m.smoothness = 202;
-                m.size = 145;
-            },
             .hat => m.pattern = .ash,
             .coat => m.pattern = .peat,
             .cape => m.pattern = .moss,
             .stone => {
                 m.pattern = .brick;
                 m.variance = 34;
-            },
-            .moss => {
-                m.pattern = .moss;
-                m.variance = 11;
-            },
-            .loam => {
-                m.pattern = .moss;
-                m.variance = 26;
-            },
-            .dirt => {
-                m.pattern = .pebbles;
-                m.variance = 40;
-            },
-            .dark_dirt => {
-                m.pattern = .peat;
-                m.variance = 30;
-            },
-            .light_grass => {
-                m.pattern = .rough_grass;
-                m.variance = 30;
             },
             .mud => {
                 m.pattern = .pebbles;
@@ -283,6 +229,23 @@ pub const Part = enum {
         return m;
     }
 };
+
+// `tufts`: clumps per meter that tuft the cover; zero lies flat.
+const CoverLook = struct { tufts: f32 = 0, edge_scale: [2]u8, pattern: Pattern, variance: u8, smoothness: ?u8 = null, size: ?u8 = null };
+
+const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
+    .moss = .{ .edge_scale = .{ 5, 5 }, .pattern = .moss, .variance = 11 },
+    .loam = .{ .tufts = 1.3, .edge_scale = .{ 12, 3 }, .pattern = .moss, .variance = 26 },
+    .dirt = .{ .edge_scale = .{ 3, 3 }, .pattern = .pebbles, .variance = 40 },
+    .dark_dirt = .{ .edge_scale = .{ 3, 3 }, .pattern = .peat, .variance = 30 },
+    .light_grass = .{ .tufts = 2.1, .edge_scale = .{ 12, 3 }, .pattern = .rough_grass, .variance = 30 },
+    .sand = .{ .edge_scale = .{ 2, 4 }, .pattern = .ash, .variance = 35, .smoothness = 190, .size = 53 },
+    .river_gravel = .{ .edge_scale = .{ 10, 10 }, .pattern = .pebbles, .variance = 87, .smoothness = 96, .size = 77 },
+    .red_clay = .{ .edge_scale = .{ 3, 3 }, .pattern = .peat, .variance = 34, .smoothness = 220, .size = 145 },
+    .pine_duff = .{ .edge_scale = .{ 4, 13 }, .pattern = .wood_grain, .variance = 62, .smoothness = 145, .size = 65 },
+    .dry_grass = .{ .tufts = 1.7, .edge_scale = .{ 12, 3 }, .pattern = .rough_grass, .variance = 55, .smoothness = 160, .size = 83 },
+    .lichen = .{ .edge_scale = .{ 5, 5 }, .pattern = .moss, .variance = 49, .smoothness = 202, .size = 145 },
+});
 
 const part_models = blk: {
     var owners = std.EnumArray(Part, Model).initUndefined();
@@ -301,6 +264,10 @@ const part_models = blk: {
 const first_cloth_band: u8 = 1;
 pub const steel_band: u8 = 5;
 const band_stride: u8 = 8;
+
+pub fn bandAt(u: f32) i32 {
+    return @intFromFloat(@floor(u / band_stride + 0.5));
+}
 
 pub fn bandOffset(band: u8) f32 {
     return @floatFromInt(@as(u16, band) * band_stride);
@@ -344,23 +311,23 @@ pub const shader_material_data = blk: {
         "const int clothStart = {d}, heroParts = {d}, partCount = {d}, propBandStart = {d}, steelBand = {d}, bandStride = {d}, tileSide = {d}, golemIrisBand = {d}, inkBits = {d}, inkMask = {d};\n" ++
             "const int cutBandStart = {d}, maxCuts = {d}, uncutAlpha = {d};\n" ++
             "const int settingsRow = {d}, dyeRow = {d}, rangeRow = {d}, gradeRow = {d};\n" ++
-            "const float inkNeutral = {d:.2}, inkVariance = {d:.2};\n",
+            "const float inkNeutral = {s}, inkVariance = {s};\n",
         .{
             first_cloth_band, hero_parts, part_count, prop_band_start, steel_band, band_stride, tile_side, golem_iris_band, ink_bits, ink_mask,
             cut_band_start, max_cuts, uncut_alpha,
             @intFromEnum(MaterialRow.settings), @intFromEnum(MaterialRow.dye), @intFromEnum(MaterialRow.range), @intFromEnum(MaterialRow.grade),
-            ink_neutral, ink_variance,
+            render_target.glslFloat(ink_neutral), render_target.glslFloat(ink_variance),
         },
     );
     var inks: [stains.len][]const u8 = undefined;
-    for (stains, &inks) |c, *ink| ink.* = fmt("vec3({d:.2},{d:.2},{d:.2})", .{ c[0], c[1], c[2] });
+    for (stains, &inks) |c, *ink| ink.* = fmt("vec3({s},{s},{s})", .{ render_target.glslFloat(c[0]), render_target.glslFloat(c[1]), render_target.glslFloat(c[2]) });
     var dyes: [part_count][]const u8 = undefined;
     var densities: [part_count][]const u8 = undefined;
     var traits: [part_count][]const u8 = undefined;
     for (std.enums.values(Part), &dyes, &densities, &traits) |part, *dye, *density, *trait| {
         const c = Material.fromPigment(part.pigment());
         dye.* = fmt("vec3({d},{d},{d})", .{ c.red, c.green, c.blue });
-        density.* = fmt("{d:.1}", .{part.density()});
+        density.* = render_target.glslFloat(part.density());
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
             .cracked_soul, .chest => unreachable,
             .hero, .pib, .golem => .paper,
@@ -374,14 +341,7 @@ pub const shader_material_data = blk: {
     var cover_parts: [covers.len][]const u8 = undefined;
     var cover_tufts: [covers.len][]const u8 = undefined;
     var edge_scales: [covers.len][]const u8 = undefined;
-    for (covers, &edge_scales) |c, *scale| scale.* = switch (c) {
-        .moss, .lichen => "vec2(5, 5)",
-        .light_grass, .dry_grass, .loam => "vec2(12, 3)",
-        .sand => "vec2(2, 4)",
-        .river_gravel => "vec2(10, 10)",
-        .pine_duff => "vec2(4, 13)",
-        .red_clay, .dirt, .dark_dirt => "vec2(3, 3)",
-    };
+    for (covers, &edge_scales) |c, *scale| scale.* = fmt("vec2({d}, {d})", .{ cover_looks.get(c).edge_scale[0], cover_looks.get(c).edge_scale[1] });
     const edge_scale_list = edge_scales;
     var border_ids: []const u8 = "";
     for (std.enums.values(terrain.Border)) |border| {
@@ -389,7 +349,7 @@ pub const shader_material_data = blk: {
     }
     for (covers, &cover_parts, &cover_tufts) |c, *part, *tuft| {
         part.* = fmt("{d}", .{@intFromEnum(Part.ofCover(c))});
-        tuft.* = fmt("{d:.2}", .{Part.ofCover(c).tufts()});
+        tuft.* = render_target.glslFloat(Part.ofCover(c).tufts());
     }
     const cover_part_list = cover_parts;
     const cover_tuft_list = cover_tufts;
@@ -427,7 +387,9 @@ pub const shader_material_data = blk: {
         array("int", "clothRows", fmt("{d}", .{rows.len}), &row_list);
 };
 
-pub const material_glsl = shader_material_data ++ @embedFile("hero_material.glsl");
+pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++ @embedFile("hero_material.glsl");
+// Saturation pivots on Rec. 709 luminance.
+const grade_luma = [3]f32{ 0.2126, 0.7152, 0.0722 };
 
 pub const Slider = enum {
     hue, saturation, contrast, brightness, red, green, blue, smoothness, variance, size, hue_low, hue_high, value_low, value_high,
@@ -464,7 +426,8 @@ pub const Slider = enum {
             .hue, .hue_low, .hue_high => .{ amount * 180, " deg" },
             .saturation, .contrast => .{ (1 + amount) * 100, "%" },
             .brightness, .value_low, .value_high => .{ amount * 100, "%" },
-            else => .{ unit(value) * 100, "%" },
+            .smoothness, .variance, .size => .{ unit(value) * 100, "%" },
+            .red, .green, .blue, .spacing, .banding, .waviness, .grit => unreachable,
         };
         const n: i32 = @intFromFloat(@round(shown[0]));
         return std.fmt.bufPrintZ(buf, "{d}{s}", .{ n, shown[1] }) catch unreachable;
@@ -494,6 +457,7 @@ comptime {
 }
 
 pub const Material = struct {
+    pub const blank: Material = .{ .red = 0, .green = 0, .blue = 0 };
     pattern: Pattern = .ash,
     smoothness: u8 = 0,
     variance: u8 = 185,
@@ -533,9 +497,9 @@ pub const Material = struct {
         var rows: [3]rl.Vector4 = undefined;
         for (rot, &rows) |row, *out| {
             out.* = .{
-                .x = gain * std.math.lerp(@as(f32, 0.2126), row[0], sat),
-                .y = gain * std.math.lerp(@as(f32, 0.7152), row[1], sat),
-                .z = gain * std.math.lerp(@as(f32, 0.0722), row[2], sat),
+                .x = gain * std.math.lerp(grade_luma[0], row[0], sat),
+                .y = gain * std.math.lerp(grade_luma[1], row[1], sat),
+                .z = gain * std.math.lerp(grade_luma[2], row[2], sat),
                 .w = bias,
             };
         }
@@ -688,9 +652,7 @@ pub const Trait = std.meta.FieldEnum(Material);
 // One part's own settings on a placed object; the traits it leaves unset follow the model's look.
 pub const Tailor = struct {
     set: std.EnumSet(Trait) = .initEmpty(),
-    values: Material = blank,
-
-    const blank = Material{ .red = 0, .green = 0, .blue = 0 };
+    values: Material = .blank,
 
     pub fn empty(t: Tailor) bool {
         return t.set.count() == 0;
@@ -728,15 +690,22 @@ pub fn traitOf(slider: Slider) ?Trait {
     return world.sameTag(Trait, slider);
 }
 
+test "every generator names a model and every material slider names a trait" {
+    for (std.enums.values(gen.Kind)) |k| try std.testing.expect(world.sameTag(Model, k) != null);
+    for (std.enums.values(Slider)) |s| try std.testing.expectEqual(!s.isStrata(), traitOf(s) != null);
+}
+
 pub fn tailorable(kind: world.Kind) bool {
     return Model.of(kind).tailored();
 }
 
+pub fn tailoredParts(kind: world.Kind) []const Part {
+    return if (tailorable(kind)) Model.of(kind).parts() else &.{};
+}
+
 pub const max_tailored_parts = blk: {
     var most = 0;
-    for (std.enums.values(world.Kind)) |kind| {
-        if (tailorable(kind)) most = @max(most, Model.of(kind).parts().len);
-    }
+    for (std.enums.values(world.Kind)) |kind| most = @max(most, tailoredParts(kind).len);
     break :blk most;
 };
 
@@ -815,27 +784,29 @@ pub const Cuts = struct {
 
     // Cuts still worn keep their slots, so meshes baked before an edit keep drawing right.
     pub fn sync(c: *Cuts, placements: []const world.Placement) error{TooManyLooks}!void {
+        var next = c.*;
         var worn = std.StaticBitSet(max_cuts).initEmpty();
         var it = Worn{ .placements = placements };
-        while (it.next()) |cut| if (c.find(cut)) |i| worn.set(i);
-        for (&c.slots, 0..) |*slot, i| if (!worn.isSet(i)) {
+        while (it.next()) |cut| if (next.find(cut)) |i| worn.set(i);
+        for (&next.slots, 0..) |*slot, i| if (!worn.isSet(i)) {
             slot.* = null;
         };
         it = .{ .placements = placements };
-        while (it.next()) |cut| if (c.find(cut) == null) {
-            for (&c.slots) |*slot| {
+        while (it.next()) |cut| if (next.find(cut) == null) {
+            for (&next.slots) |*slot| {
                 if (slot.* == null) {
                     slot.* = cut;
                     break;
                 }
             } else return error.TooManyLooks;
         };
+        c.* = next;
     }
 
     pub fn fitting(c: *const Cuts, p: world.Placement) Fitting {
         var f = Fitting{};
-        if (!tailorable(p.kind)) return f;
-        for (Model.of(p.kind).parts(), p.tailoring.parts[0..Model.of(p.kind).parts().len], 0..) |part, tailor, i| {
+        const parts = tailoredParts(p.kind);
+        for (parts, p.tailoring.parts[0..parts.len], 0..) |part, tailor, i| {
             if (!tailor.empty()) f.cuts[i] = c.find(.{ .part = part, .tailor = tailor });
         }
         return f;
@@ -849,7 +820,7 @@ pub const Cuts = struct {
         fn next(w: *Worn) ?Cut {
             while (w.index < w.placements.len) {
                 const p = w.placements[w.index];
-                const parts = if (tailorable(p.kind)) Model.of(p.kind).parts() else &.{};
+                const parts = tailoredParts(p.kind);
                 if (w.part >= parts.len) {
                     w.index += 1;
                     w.part = 0;
@@ -915,9 +886,7 @@ pub const Finishes = struct {
     }
 };
 
-pub fn unit(n: u8) f32 {
-    return @as(f32, @floatFromInt(n)) / 255;
-}
+pub const unit = @import("calc.zig").fromByte;
 
 // The slider midpoint: no adjustment.
 pub const neutral: u8 = 128;
@@ -956,7 +925,7 @@ test "every model lists its own parts once and every part has a distinct band" {
 test "shader band decoding maps tagged UVs back to each part" {
     const decode = struct {
         fn part(u: f32) ?Part {
-            const b: i32 = @intFromFloat(@floor(u / band_stride + 0.5));
+            const b = bandAt(u);
             if (b >= first_cloth_band and b < first_cloth_band + hero_parts) return @enumFromInt(b - first_cloth_band);
             if (b >= prop_band_start and b < prop_band_start + part_count - hero_parts) return @enumFromInt(b - prop_band_start + hero_parts);
             return null;

@@ -8,13 +8,13 @@ const V = rl.Vector3;
 pub const side = 2 * @as(comptime_int, @intFromFloat(@ceil(@import("world.zig").max_floor / 2 / cell_size))) + 4;
 pub const cell_size = 0.125;
 pub const span: f32 = side * cell_size;
+const lattice = terrain.CenteredGrid(side, cell_size);
 pub const day_radius: f32 = 13;
 pub const fire_reach: f32 = 4.5;
 pub const falloff_fraction: f32 = 0.5;
 // Unexplored floor keeps a faint local fog color out to this multiple of the sight reach.
 pub const murk_reach: f32 = 1.22;
 const lantern_radius: f32 = 5.5;
-const Cell = struct { x: i32, z: i32 };
 
 pub const Pixels = [side * side]rl.Color;
 pub const RowVersions = [side]u64;
@@ -28,6 +28,7 @@ pub const TerrainFade = struct {
     map: u64 = 0,
     time: f32 = 0,
     const seconds: f32 = 0.22;
+    const chunk = 64;
 
     pub fn update(f: *TerrainFade, fog: *const Vision, time: f32, map: u64) ?PixelRect {
         if (f.source != fog or f.map != map or time < f.time) {
@@ -53,7 +54,7 @@ pub const TerrainFade = struct {
             const row_end = start + side;
             var index = start;
             while (index < row_end) {
-                const limit = @min(index + 64, row_end);
+                const limit = @min(index + chunk, row_end);
                 const pixels = f.pixels[index..limit];
                 const targets = fog.pixels[index..limit];
                 const column = index - start;
@@ -81,15 +82,17 @@ pub const TerrainFade = struct {
 
     pub fn opacity(f: *const TerrainFade, pos: V) f32 {
         if (pixelIndex(pos) == null) return 0;
-        const u = std.math.clamp((pos.x + span / 2) / cell_size - 0.5, 0, side - 1);
-        const w = std.math.clamp((pos.z + span / 2) / cell_size - 0.5, 0, side - 1);
+        const u = std.math.clamp(lattice.at(pos.x) - 0.5, 0, side - 1);
+        const w = std.math.clamp(lattice.at(pos.z) - 0.5, 0, side - 1);
         const i: usize = @intFromFloat(u);
         const j: usize = @intFromFloat(w);
         const right: usize = @min(i + 1, side - 1);
         const far: usize = @min(j + 1, side - 1);
         const live = object_channels.live;
-        const a = std.math.lerp(@as(f32, @floatFromInt(@field(f.pixels[j * side + i], live))), @as(f32, @floatFromInt(@field(f.pixels[j * side + right], live))), u - @floor(u));
-        const b = std.math.lerp(@as(f32, @floatFromInt(@field(f.pixels[far * side + i], live))), @as(f32, @floatFromInt(@field(f.pixels[far * side + right], live))), u - @floor(u));
+        // Read through a pointer: `f.pixels[call()]` copies the whole grid before the call.
+        const pixels = &f.pixels;
+        const a = std.math.lerp(@as(f32, @floatFromInt(@field(pixels[lattice.index(i, j)], live))), @as(f32, @floatFromInt(@field(pixels[lattice.index(right, j)], live))), u - @floor(u));
+        const b = std.math.lerp(@as(f32, @floatFromInt(@field(pixels[lattice.index(i, far)], live))), @as(f32, @floatFromInt(@field(pixels[lattice.index(right, far)], live))), u - @floor(u));
         return std.math.lerp(a, b, w - @floor(w)) / 255;
     }
 };
@@ -102,16 +105,12 @@ pub fn changedRows(uploaded: *const RowVersions, current: *const RowVersions) ?s
     return .{ .first = first, .end = end };
 }
 
-fn cellIndex(world: f32) f32 {
-    return @floor((world + span / 2) / cell_size);
-}
-
 const CellRange = struct {
     start: usize,
     end: usize,
 
     fn cover(lo: f32, hi: f32) CellRange {
-        return .{ .start = @intFromFloat(std.math.clamp(cellIndex(lo), 0, side)), .end = @intFromFloat(std.math.clamp(cellIndex(hi) + 1, 0, side)) };
+        return .{ .start = @intFromFloat(std.math.clamp(lattice.first(lo), 0, side)), .end = @intFromFloat(std.math.clamp(lattice.first(hi) + 1, 0, side)) };
     }
 
     fn swept(a: f32, b: f32, radius: f32) CellRange {
@@ -135,18 +134,15 @@ fn circleSpan(a: V, b: V, z: f32, radius: f32) ?CellRange {
     return CellRange.cover(lo, hi);
 }
 
-fn cell(p: V) Cell {
-    return .{ .x = @intFromFloat(cellIndex(p.x)), .z = @intFromFloat(cellIndex(p.z)) };
-}
-
 fn pixelIndex(p: V) ?usize {
-    const c = cell(p);
-    if (c.x < 0 or c.z < 0 or c.x >= side or c.z >= side) return null;
-    return @intCast(c.z * side + c.x);
+    return lattice.cellAt(p.x, p.z);
 }
 
-pub fn cellCenter(index: usize) f32 {
-    return (@as(f32, @floatFromInt(index)) + 0.5) * cell_size - span / 2;
+pub const cellCenter = lattice.center;
+
+fn pixelCenter(i: usize) V {
+    const ij = lattice.coords(i);
+    return V.init(cellCenter(ij[0]), 0, cellCenter(ij[1]));
 }
 
 const daylight_slope: f32 = 1.65;
@@ -161,12 +157,19 @@ pub fn sightReach(phase: f32) f32 {
     return std.math.lerp(lantern_radius, day_radius, calc.ease(climb, 0, 1));
 }
 
+const hours_per_day = 24;
 pub const noon: f32 = 0.25;
-pub const midnight: f32 = 0.75;
-pub const six_hours: f32 = 0.25;
+pub const midnight: f32 = noon + 0.5;
+pub const morning: f32 = 0.18;
+pub const early_afternoon: f32 = 0.3;
+pub const afternoon: f32 = 0.43;
+pub const dusk: f32 = 0.49;
+pub const evening: f32 = 0.69;
+pub const late_night: f32 = 0.77;
+pub const six_hours: f32 = 6.0 / @as(f32, hours_per_day);
 
 pub fn hourOf(phase: f32) f32 {
-    return @mod((phase - noon) * 24 + 12, 24);
+    return @mod((phase - noon) * hours_per_day + hours_per_day / 2, hours_per_day);
 }
 
 pub fn sunElevation(phase: f32) f32 {
@@ -208,6 +211,13 @@ const Grid = struct {
     }
 };
 
+const FireIndex = std.math.IntFittingRange(0, arena.max_braziers - 1);
+const every_fire = all: {
+    var indices: [arena.max_braziers]FireIndex = undefined;
+    for (&indices, 0..) |*index, i| index.* = i;
+    break :all indices;
+};
+
 const fire_columns = 2 * @as(usize, @intFromFloat(@ceil(fire_reach / cell_size))) + 2;
 var scratch_fire_columns: [arena.max_braziers][fire_columns]arena.SightBlocks = undefined;
 
@@ -216,6 +226,8 @@ const FireLines = struct {
     first_column: [arena.max_braziers]usize = undefined,
     end_column: [arena.max_braziers]usize = @splat(0),
     row: [arena.max_braziers]?arena.SightBlocks = @splat(null),
+    // Fires within reach of the current row along Z, in index order.
+    near: std.BoundedArray(FireIndex, arena.max_braziers) = .{},
 
     fn prepareColumns(lines: *FireLines, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry, braziers: []const arena.Brazier) void {
         for (braziers, 0..) |brazier, i| {
@@ -236,9 +248,12 @@ const FireLines = struct {
     }
 
     fn prepareRow(lines: *FireLines, world_z: f32, braziers: []const arena.Brazier) void {
+        lines.near.len = 0;
         for (braziers, 0..) |brazier, i| {
             const fire = brazier.pos;
-            lines.row[i] = if (lines.first_column[i] < lines.end_column[i] and @abs(world_z - fire.z) < fire_reach) lines.geometry[i].sightBlocks(.z, fire.z, world_z) else null;
+            const near = @abs(world_z - fire.z) < fire_reach;
+            if (near) lines.near.appendAssumeCapacity(@intCast(i));
+            lines.row[i] = if (lines.first_column[i] < lines.end_column[i] and near) lines.geometry[i].sightBlocks(.z, fire.z, world_z) else null;
         }
     }
 
@@ -311,10 +326,13 @@ fn sight(origin: V, at: V, reach: f32, grid: ?Grid, area: *arena.Arena) Sight {
     const d2 = calc.distSquaredXZ(origin, at);
     if (d2 >= day_radius * day_radius) return .{};
     const eye = if (grid) |g| g.terrain_eye else area.groundMap().occludableEye(origin.x, origin.z);
+    const braziers = area.braziers();
+    // A reveal only lists the fires near this row; a night reveal is the only kind with any in reach.
+    const near_fires: []const FireIndex = if (grid) |g| g.fires.near.constSlice() else every_fire[0..braziers.len];
     const exposure: f32 = if (eye) |height| exposure: {
         if (d2 >= reach * reach) {
-            for (area.braziers()) |brazier| {
-                if (calc.distSquaredXZ(brazier.pos, at) < fire_reach * fire_reach) break;
+            for (near_fires) |i| {
+                if (calc.distSquaredXZ(braziers[i].pos, at) < fire_reach * fire_reach) break;
             } else return .{};
         }
         const coverage = terrainCoverage(origin, at, height, area);
@@ -328,8 +346,8 @@ fn sight(origin: V, at: V, reach: f32, grid: ?Grid, area: *arena.Arena) Sight {
     var object_light = local;
     if (local < 1 and reach < day_radius) {
         const limit = falloff(@sqrt(d2), day_radius);
-        for (area.braziers(), 0..) |brazier, i| {
-            const fire = brazier.pos;
+        for (near_fires) |i| {
+            const fire = braziers[i].pos;
             const fire_d2 = calc.distSquaredXZ(fire, at);
             if (fire_d2 >= fire_reach * fire_reach) continue;
             const power = limit * falloff(@sqrt(fire_d2), fire_reach);
@@ -371,7 +389,7 @@ pub const Vision = struct {
         self.reach = if (@abs(next - reach) < 0.0001) reach else next;
     }
 
-    // A reach drift under a centimeter during dawn or dusk does not re-sample the footprint.
+    // A small reach drift during dawn or dusk does not re-sample the footprint.
     const reach_tolerance: f32 = 0.01;
 
     // Record intermediate positions when several simulation ticks precede one draw.
@@ -421,7 +439,7 @@ pub const Vision = struct {
             if (night) fires.prepareRow(world_z, area.braziers());
             var changed = false;
             for (@max(columns.start, span_x.start)..@min(columns.end, span_x.end)) |x| {
-                const pixel = &self.pixels[z * side + x];
+                const pixel = &self.pixels[lattice.index(x, z)];
                 const previous: u32 = @bitCast(pixel.*);
                 const point = V.init(cellCenter(x), 0, world_z);
                 sight(pos, point, self.reach, .{ .geometry = &geometry, .column_blocks = &column_blocks[x], .row_blocks = &row_blocks, .mask = &mask, .terrain_eye = terrain_eye, .column = x, .fires = &fires }, area).record(pixel);
@@ -443,13 +461,13 @@ pub const Vision = struct {
     pub fn visibility(self: *const Vision, pos: V, target: V, area: *arena.Arena) f32 {
         if (self.everything) return 1;
         if (pixelIndex(target) == null) return 0;
-        return @as(f32, @floatFromInt(sight(pos, target, self.reach, null, area).object)) / 255;
+        return calc.fromByte(sight(pos, target, self.reach, null, area).object);
     }
 
     pub fn groundVisibility(self: *const Vision, target: V) f32 {
         if (self.everything) return 1;
         const i = pixelIndex(target) orelse return 0;
-        return @as(f32, @floatFromInt(@field(self.pixels[i], ground_channels.live))) / 255;
+        return calc.fromByte(@field(self.pixels[i], ground_channels.live));
     }
 };
 
@@ -510,7 +528,7 @@ test "terrain fade updates isolated pixels through the last column" {
     fog.row_versions[1] += 1;
     try std.testing.expect(fade.update(&fog, 0.0001, 1) == null);
     const changed = fade.update(&fog, 0.05, 1).?;
-    try std.testing.expectEqual(PixelRect{ .x0 = (side - 1) / 64 * 64, .x1 = side, .y0 = 1, .y1 = 2 }, changed);
+    try std.testing.expectEqual(PixelRect{ .x0 = (side - 1) / TerrainFade.chunk * TerrainFade.chunk, .x1 = side, .y0 = 1, .y1 = 2 }, changed);
     try std.testing.expect(fade.pixels[last].r > 0 and fade.pixels[last].r < 255);
     try std.testing.expect(fade.update(&fog, 0.05, 1) == null);
     fog.pixels[last - 1] = .white;
@@ -545,8 +563,8 @@ test "walking updates a bounded fog rectangle with the full source row stride" {
         rows_total += height * side;
         rects_total += height * (r.x1 - r.x0);
         for (r.y0..r.y1) |y| {
-            const left = y * side + r.x0;
-            const right = y * side + r.x1;
+            const left = lattice.index(r.x0, y);
+            const right = lattice.index(r.x1, y);
             @memcpy(uploaded[left..right], fade.pixels[left..right]);
         }
     }
@@ -659,7 +677,7 @@ test "night lantern and brazier pools reveal a smaller area while daylight explo
     try std.testing.expect(fog.canSee(origin, far, area));
     const i = pixelIndex(far).?;
     const explored = fog.pixels[i].r;
-    fog.setPhase(midnight, 1.0 / 60.0);
+    fog.setPhase(midnight, @import("driver.zig").frame_dt);
     try std.testing.expect(fog.reach < day_radius and fog.reach > lantern_radius);
     fog.setPhase(midnight, null);
     fog.reveal(origin, area);
@@ -710,7 +728,7 @@ test "night brazier pools revealed with per-column masks match the unmasked sigh
         const pos = V.init(fire.x + 4.5, 0, fire.z + 1);
         fog.reveal(pos, area);
         for (&reference, 0..) |*pixel, i| {
-            const at = V.init(cellCenter(i % side), 0, cellCenter(i / side));
+            const at = pixelCenter(i);
             if (calc.distSquaredXZ(fire, at) < fire_reach * fire_reach and calc.distSquaredXZ(pos, at) > fog.reach * fog.reach) lit += @intFromBool(sight(pos, at, fog.reach, null, area).ground > 0);
             sight(pos, at, fog.reach, null, area).record(pixel);
         }
@@ -755,7 +773,7 @@ test "bounded fog updates match the whole grid across teleports, map edges and l
         fog.setPhase(step.phase, null);
         fog.reveal(step.pos, area);
         for (&reference, 0..) |*pixel, i| {
-            sight(step.pos, V.init(cellCenter(i % side), 0, cellCenter(i / side)), fog.reach, null, area).record(pixel);
+            sight(step.pos, pixelCenter(i), fog.reach, null, area).record(pixel);
         }
         try std.testing.expectEqualSlices(u8, std.mem.asBytes(&reference), std.mem.asBytes(&fog.pixels));
     }

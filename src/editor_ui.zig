@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
+const calc = @import("calc.zig");
 const gen = @import("generation.zig");
 const v2 = rl.Vector2.init;
 const col = rl.Color.init;
@@ -29,11 +30,20 @@ pub fn inspectorX(v: hud.View) f32 {
     return v.w - inspector + rail_x;
 }
 
+pub fn inspectorRow(v: hud.View, y: f32, h: f32) rl.Rectangle {
+    return rl.Rectangle.init(inspectorX(v), y, inspector_w, h);
+}
+
 pub fn inViewport(v: hud.View, x: f32) bool {
     return x > rail and x < v.w - inspector;
 }
 
 pub const tab_gap: f32 = 2;
+pub const tab_height: f32 = 33;
+
+pub fn tabStrip(v: hud.View, y: f32, h: f32, count: usize, i: usize) rl.Rectangle {
+    return cell(rl.Rectangle.init(inspectorX(v), y, inspector_w - tab_gap, h), tab_gap, count, i);
+}
 
 pub fn footerY(v: hud.View) f32 {
     return v.h - 58;
@@ -43,6 +53,16 @@ pub fn cell(row: rl.Rectangle, gap: f32, count: usize, i: usize) rl.Rectangle {
     const n: f32 = @floatFromInt(count);
     const w = (row.width - gap * (n - 1)) / n;
     return rl.Rectangle.init(row.x + @as(f32, @floatFromInt(i)) * (w + gap), row.y, w, row.height);
+}
+
+pub fn gridCell(first_row: rl.Rectangle, pitch: f32, gap: f32, columns: usize, i: usize) rl.Rectangle {
+    var row = first_row;
+    row.y += pitch * @as(f32, @floatFromInt(i / columns));
+    return cell(row, gap, columns, i % columns);
+}
+
+pub fn gridRows(count: usize, columns: usize) usize {
+    return (count + columns - 1) / columns;
 }
 
 pub fn tagTitle(value: anytype) [:0]const u8 {
@@ -119,9 +139,19 @@ pub fn hoverOutline(box: rl.Rectangle) void {
     if (hovered(box)) rl.drawRectangleLinesEx(box, 2, hover_trim);
 }
 
+pub fn middleY(box: rl.Rectangle, size: f32) f32 {
+    return box.y + (box.height - size) / 2;
+}
+
 pub fn button(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, fill: rl.Color, ink: rl.Color, size: f32) void {
     rl.drawRectangleRec(box, fill);
-    text(font, label, centeredX(font, box, label, size), box.y + (box.height - size) / 2, size, ink);
+    text(font, label, centeredX(font, box, label, size), middleY(box, size), size, ink);
+    hoverOutline(box);
+}
+
+pub fn labeledTile(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, inset: f32, colors: RowColors, size: f32) void {
+    rl.drawRectangleRec(box, colors.fill);
+    text(font, label, box.x + inset, middleY(box, size), size, colors.ink);
     hoverOutline(box);
 }
 
@@ -135,6 +165,29 @@ pub fn rowColors(active: bool) RowColors {
     return if (active) .{ .fill = moss_ink, .ink = pale } else .{ .fill = row_fill, .ink = pen };
 }
 
+pub fn railColors(active: bool) RowColors {
+    return if (active) .{ .fill = pale, .ink = forest } else .{ .fill = tile, .ink = pale };
+}
+
+pub fn tileColors(active: bool) RowColors {
+    return if (active) .{ .fill = forest, .ink = pale } else .{ .fill = row_fill, .ink = pen };
+}
+
+pub fn tabColors(active: bool) RowColors {
+    return .{ .fill = if (active) forest else tile, .ink = pale };
+}
+
+const step_signs = [_]bool{ false, true };
+
+pub fn stepButtons(font: rl.Font, context: anytype, comptime rect: fn (@TypeOf(context), bool) rl.Rectangle, colors: RowColors) void {
+    for (step_signs) |plus| button(font, rect(context, plus), if (plus) "+" else "-", colors.fill, colors.ink, Size.button);
+}
+
+pub fn stepAt(mouse: rl.Vector2, context: anytype, comptime rect: fn (@TypeOf(context), bool) rl.Rectangle) ?bool {
+    for (step_signs) |plus| if (rl.checkCollisionPointRec(mouse, rect(context, plus))) return plus;
+    return null;
+}
+
 pub fn choiceRect(v: hud.View, top: f32, i: usize) rl.Rectangle {
     return rl.Rectangle.init(inspectorX(v), top + choice_pitch * @as(f32, @floatFromInt(i)), inspector_w, choice_height);
 }
@@ -142,11 +195,13 @@ pub fn choiceRect(v: hud.View, top: f32, i: usize) rl.Rectangle {
 const choice_pitch = 55;
 const choice_height = 50;
 
-pub fn choiceRow(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, option: [:0]const u8, colors: RowColors) void {
+pub const ChoiceLayout = enum { full, compact };
+
+pub fn choiceRow(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, option: [:0]const u8, colors: RowColors, layout: ChoiceLayout) void {
     rl.drawRectangleRec(box, colors.fill);
-    if (box.height < choice_height) {
-        text(font, label, box.x + 6, box.y + 8, Size.caption, colors.ink);
-        text(font, option, box.x + box.width - 8 - hud.width(font, option, Size.value, 0), box.y + 6, Size.value, colors.ink);
+    if (layout == .compact) {
+        text(font, label, box.x + 6, middleY(box, Size.caption), Size.caption, colors.ink);
+        textRight(font, option, box, 8, middleY(box, Size.value), Size.value, colors.ink);
         hoverOutline(box);
         return;
     }
@@ -168,20 +223,26 @@ pub fn rowText(font: rl.Font, row: rl.Rectangle, label: [:0]const u8, value: [:0
     textRight(font, value, row, style.value_inset, row.y + style.value_y, Size.body, pen);
 }
 
-pub fn valueAt(range: [3]f32, track: rl.Rectangle, x: f32) f32 {
-    return @round(fromFraction(range[0], range[1], hud.trackFraction(track, x)) / range[2]) * range[2];
+pub const Range = struct {
+    lo: f32,
+    hi: f32,
+    step: f32,
+
+    pub fn fraction(r: Range, value: f32) f32 {
+        return calc.ramp(value, r.lo, r.hi);
+    }
+
+    pub fn clamp(r: Range, value: f32) f32 {
+        return std.math.clamp(value, r.lo, r.hi);
+    }
+};
+
+pub fn valueAt(range: Range, track: rl.Rectangle, x: f32) f32 {
+    return @round(std.math.lerp(range.lo, range.hi, hud.trackFraction(track, x)) / range.step) * range.step;
 }
 
 pub fn valueText(buf: []u8, step: f32, value: f32) [:0]const u8 {
     return (if (step >= 1) std.fmt.bufPrintZ(buf, "{d:.0}", .{value}) else std.fmt.bufPrintZ(buf, "{d:.2}", .{value})) catch unreachable;
-}
-
-pub fn fromFraction(lo: f32, hi: f32, t: f32) f32 {
-    return lo + t * (hi - lo);
-}
-
-pub fn toFraction(lo: f32, hi: f32, value: f32) f32 {
-    return std.math.clamp((value - lo) / (hi - lo), 0, 1);
 }
 
 pub fn knob(track: rl.Rectangle, t: f32) void {

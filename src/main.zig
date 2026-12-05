@@ -9,7 +9,6 @@ const vision = @import("vision.zig");
 const world = @import("world.zig");
 const arena = @import("arena.zig");
 const editor = @import("editor.zig");
-const wardrobe = @import("wardrobe.zig");
 const looks_store = @import("looks_store.zig");
 const render_target = @import("render_target.zig");
 const EditorSession = @import("editor_session.zig").Session;
@@ -32,7 +31,8 @@ pub fn main() !void {
     var run: Mode = .play;
     var map_path: ?[]const u8 = null;
     while (args.next()) |a| {
-        const mode: ?Mode = inline for (comptime std.enums.values(Mode)[1..]) |m| {
+        const mode: ?Mode = inline for (comptime std.enums.values(Mode)) |m| {
+            if (m == .play) continue;
             const flag = comptime blk: {
                 var name = @tagName(m)[0..].*;
                 std.mem.replaceScalar(u8, &name, '_', '-');
@@ -51,14 +51,15 @@ pub fn main() !void {
         } else return error.UnknownArgument;
     }
     const hidden = run != .play;
-    if (hidden and map_path != null) return error.MapRequiresPlayMode;
+    if (hidden and run != .bench and map_path != null) return error.MapRequiresPlayOrBench;
     var store = try looks_store.Store.init();
     defer store.deinit();
+    const starting = if (map_path == null and !hidden) world.startingName() else null;
     var map = if (map_path) |path|
         try world.readFile(std.fs.cwd(), path)
     else if (hidden)
         try world.loadBundled(world.fixture_map)
-    else if (world.startingName()) |name|
+    else if (starting) |name|
         try (world.Store{ .root = store.root }).load(name)
     else
         world.World{};
@@ -82,7 +83,7 @@ pub fn main() !void {
     defer viewer.deinit();
     switch (run) {
         .play => {},
-        .bench => return bench.run(&renderer, &viewer, font, looks, area),
+        .bench => return bench.run(&renderer, &viewer, font, looks, area, map_path),
         .ground_examples => return shot.captureGroundExamples(&renderer, &viewer, font, looks, area),
         .shot => return shot.run(&renderer, &viewer, font, looks, area),
     }
@@ -99,9 +100,9 @@ pub fn main() !void {
     var frozen: ?FrozenFrame = null;
     var session = EditorSession{ .editor = editor.Editor.init(store.root) };
     defer session.deinit();
-    const map_name: []const u8 = if (map_path) |path| (world.Store{ .root = store.root }).nameOf(path) orelse "" else world.startingName() orelse "";
+    const map_name: []const u8 = if (map_path) |path| (world.Store{ .root = store.root }).nameOf(path) orelse "" else starting orelse "";
     while (!rl.windowShouldClose()) {
-        const toggle_fullscreen = rl.isWindowFocused() and rl.isKeyPressed(.enter) and (rl.isKeyDown(.left_alt) or rl.isKeyDown(.right_alt));
+        const toggle_fullscreen = rl.isWindowFocused() and rl.isKeyPressed(.enter) and controls.altDown();
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         const dt = std.math.clamp(rl.getFrameTime(), 0, step.max_frame_dt);
         const playtesting = ui.screen == .map and session.playtest != null;
@@ -166,6 +167,7 @@ test {
     _ = @import("art.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
+    _ = @import("calc.zig");
     _ = @import("bloat.zig");
     _ = @import("chest.zig");
     _ = @import("fx.zig");
@@ -204,4 +206,5 @@ test {
     _ = @import("lighting.zig");
     _ = @import("menu.zig");
     _ = @import("retro.zig");
+    _ = @import("hud.zig");
 }

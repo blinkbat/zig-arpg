@@ -8,6 +8,11 @@ pub fn set(masks: []u64, i: usize) void {
     masks[i / word_bits] |= @as(u64, 1) << @intCast(i % word_bits);
 }
 
+pub fn isSet(masks: anytype, i: usize) bool {
+    const bits = @bitSizeOf(@TypeOf(masks[0]));
+    return masks[i / bits] >> @intCast(i % bits) & 1 != 0;
+}
+
 pub const Iterator = struct {
     masks: []const u64,
     word: usize = 0,

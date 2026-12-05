@@ -5,7 +5,15 @@ const V = rl.Vector3;
 const p = P.init;
 pub const floor_y: f32 = -0.015;
 pub const body_height: f32 = 1.8;
-pub const max_stones = 40;
+pub const max_stones: usize = @max(2 * (1 + arch_shaft_rows + 1) + voussoirs, 4 + 3 * pier_drums, wall_stone_count);
+const arch_shaft_rows = 4;
+const wall_ends = [_]f32{ 1, 0.92, 0.53, 0.08, -0.39 };
+const wall_stones = [wall_ends.len]usize{ 4, 3, 3, 2, 1 };
+const wall_stone_count = count: {
+    var n: usize = 0;
+    for (wall_stones) |row| n += row;
+    break :count n;
+};
 pub const voussoirs = 9;
 const keystone = voussoirs / 2;
 // The voussoirs over the right post, which falls once they are all missing.
@@ -216,7 +224,6 @@ pub const Fabric = struct {
         const h = s.top - floor_y;
         switch (s.kind) {
             .arch => {
-                const shaft_rows = 4;
                 const inner = span * arch_inner;
                 const outer = span * arch_outer;
                 const spring = h - outer;
@@ -226,10 +233,10 @@ pub const Fabric = struct {
                 for ([_]f32{ -post, post }, 0..) |x, side| {
                     f.course(s, x, span - post, 0, arch_plinth, d, 0);
                     const broken = side == 1 and s.missing >= right_half;
-                    for (0..shaft_rows) |row| {
-                        const y = arch_plinth + shaft_height * number(row) / shaft_rows;
+                    for (0..arch_shaft_rows) |row| {
+                        const y = arch_plinth + shaft_height * number(row) / arch_shaft_rows;
                         if (broken and row > 1) break;
-                        f.course(s, x, shaft, y, y + shaft_height / shaft_rows, d * 0.81, if (broken and row == 1) 0.12 else 0);
+                        f.course(s, x, shaft, y, y + shaft_height / arch_shaft_rows, d * 0.81, if (broken and row == 1) 0.12 else 0);
                     }
                     if (!broken) f.course(s, x, span - post, spring - arch_impost, spring, d, 0);
                 }
@@ -265,9 +272,8 @@ pub const Fabric = struct {
                 f.course(s, -span * 0.28, span * 0.58, h * pier_capital, h, d * 0.86, h * 0.06);
             },
             .wall => {
-                const ends = [_]f32{ 1, 0.92, 0.53, 0.08, -0.39 };
-                const stones = [ends.len]usize{ 4, 3, 3, 2, 1 };
-                for (ends, stones, 0..) |end, n, row| {
+                const ends = wall_ends;
+                for (ends, wall_stones, 0..) |end, n, row| {
                     const lo = -span + (if (row == ends.len - 1) 0.09 else @as(f32, 0));
                     const hi = span * end;
                     var left = lo;
@@ -296,12 +302,15 @@ test "large yaw values retain the angle within their last turn" {
     try std.testing.expectEqual(Turn.of(-280), Turn.of(-1_000_000_000));
 }
 
-test "every ruin's stones fit the fabric for each count of missing stones" {
+test "the largest ruin's stones exactly fill the fabric" {
     const world = @import("world.zig");
+    var largest: usize = 0;
     for ([_]Kind{ .arch, .pier, .wall }) |kind| for (0..world.max_missing + 1) |missing| {
-        const fabric = Fabric.build(.{ .kind = kind, .x = 0, .z = 0, .w = 1.7, .d = 0.46, .top = 3.1, .missing = missing });
-        try std.testing.expect(fabric.count <= max_stones);
+        const shape = @import("jitter.zig").defaultShape(.arch);
+        const fabric = Fabric.build(.{ .kind = kind, .x = 0, .z = 0, .w = shape.w, .d = shape.d, .top = shape.top, .missing = missing });
+        largest = @max(largest, fabric.count);
     };
+    try std.testing.expectEqual(@as(usize, max_stones), largest);
 }
 
 test "every stone of the shortest wall winds the same way as a long wall's" {
@@ -313,7 +322,8 @@ test "every stone of the shortest wall winds the same way as a long wall's" {
 }
 
 test "every pier course stands on the course below it" {
-    const fabric = Fabric.build(.{ .kind = .pier, .x = 0, .z = 0, .w = 0.75, .d = 0.7, .top = 2.4 });
+    const shape = @import("jitter.zig").defaultShape(.pier);
+    const fabric = Fabric.build(.{ .kind = .pier, .x = 0, .z = 0, .w = shape.w, .d = shape.d, .top = shape.top });
     for (fabric.stones[0..fabric.count]) |stone| {
         const bottom = stone.profile[0].y;
         if (bottom == floor_y) continue;

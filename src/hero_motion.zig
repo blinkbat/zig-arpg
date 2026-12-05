@@ -1,8 +1,7 @@
 const std = @import("std");
 const V = @import("raylib").Vector3;
-const melee = @import("melee.zig");
 const calc = @import("calc.zig");
-const approach = melee.approach;
+const approach = calc.approach;
 pub const walk_speed: f32 = 3.6;
 pub const sprint_speed: f32 = 6.0;
 pub const guard_speed: f32 = 2.15;
@@ -31,12 +30,12 @@ pub fn strafeFoot(phase: f32) StrafeFoot {
     const q = @mod(phase, 1);
     if (q < strafe_stance) return .{ .offset = strafe_reach * (1 - 2 * q / strafe_stance), .arc = 0, .swing = false, .travel = q / strafe_stance };
     const swing_length = 1 - strafe_stance;
-    const w = (q - strafe_stance) / swing_length;
+    const w = calc.ramp(q, strafe_stance, 1);
     const w2 = w * w;
     const w3 = w2 * w;
     const launch = -2 * strafe_reach * swing_length / strafe_stance;
     const offset = -strafe_reach * (2 * w3 - 3 * w2 + 1) + launch * (w3 - 2 * w2 + w) + strafe_reach * (3 * w2 - 2 * w3);
-    return .{ .offset = offset, .arc = melee.arch(w), .swing = true, .travel = w };
+    return .{ .offset = offset, .arc = calc.arch(w), .swing = true, .travel = w };
 }
 
 pub fn strafeFlex(foot: StrafeFoot, crossing: bool) f32 {
@@ -114,6 +113,10 @@ pub const Motion = struct {
         m.reaction_age = 0;
     }
 
+    pub fn stepSway(m: *const Motion) f32 {
+        return @sin(m.gait * std.math.tau) * m.moving * (1 - 0.8 * @abs(m.lateral));
+    }
+
     pub fn armSwing(m: *const Motion) f32 {
         return @cos(m.gait * std.math.tau) * m.moving * m.forward;
     }
@@ -133,7 +136,7 @@ pub const Motion = struct {
         }
         m.breath = @sin(clock * 2.35);
         m.guard = std.math.lerp(m.guard, @as(f32, @floatFromInt(@intFromBool(guarding))), @min(1, dt * 21));
-        const dx = -(delta.x * face.z - delta.z * face.x);
+        const dx = calc.dotXZ(delta, calc.leftXZ(face));
         const dz = calc.dotXZ(delta, face);
         const distance = calc.lengthXZ(delta);
         const vx = std.math.clamp(dx / dt, -10, 10);
@@ -149,7 +152,7 @@ pub const Motion = struct {
             const sagittal = 1.56 * std.math.clamp(0.55 + 0.45 * distance / (dt * guard_speed), 0.8, 2.0) * (1 - 0.15 * @max(0, -m.forward));
             m.gait = @mod(m.gait + distance / std.math.lerp(sagittal, strafe_cycle, @abs(m.lateral)), 1);
         }
-        const step_sway = @sin(m.gait * std.math.tau) * m.moving * (1 - 0.8 * @abs(m.lateral));
+        const step_sway = m.stepSway();
         m.lamp_side.step(std.math.clamp(lamp_side_rest - 0.045 * vx + 0.018 * turn + 0.28 * step_sway, -0.25, 0.64), 120, dt);
         m.lamp_fore.step(std.math.clamp(lamp_fore_rest - 0.025 * vz + 0.11 * step_sway + 0.67 * tumble, 0.04, 0.92), 96, dt);
         for (&m.nodes, 0..) |*strip, row| for (strip, 0..) |*node, col| {

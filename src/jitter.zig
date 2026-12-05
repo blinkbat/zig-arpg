@@ -28,7 +28,7 @@ fn leanLimit(kind: Kind) f32 {
         .grass => 12,
         .arch, .pier, .wall => 2,
         .brazier => 3,
-        else => unreachable,
+        .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .cracked_soul, .chest, .standing_torch, .wall_torch => 0,
     };
 }
 
@@ -38,17 +38,15 @@ fn scaleRange(kind: Kind) Range {
         .snag => .{ .lo = 0.85, .hi = 1.20 },
         .grass => .{ .lo = 0.80, .hi = 1.25 },
         .brazier => .{ .lo = 0.95, .hi = 1.05 },
-        .bird, .standing_torch, .wall_torch => unscaled,
-        else => unreachable,
+        .arch, .pier, .wall, .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .cracked_soul, .chest, .standing_torch, .wall_torch => unscaled,
     };
 }
 
 pub fn bounds(kind: Kind) Bounds {
-    const leans = std.mem.indexOfScalar(world.Field, world.fieldsOf(kind), .lean) != null;
     return .{
         .yaw = if (kind.turns() and !kind.landform()) .{ .lo = 0, .hi = 360 } else still,
-        .lean = if (leans) .{ .lo = 0, .hi = leanLimit(kind) } else still,
-        .scale = if (kind.resizable()) scaleRange(kind) else unscaled,
+        .lean = .{ .lo = 0, .hi = leanLimit(kind) },
+        .scale = scaleRange(kind),
     };
 }
 
@@ -58,8 +56,8 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .arch => .{ .w = 1.7, .d = 0.46, .top = 3.1 },
         .pier => .{ .w = 0.75, .d = 0.7, .top = 2.4 },
         .wall => .{ .w = 1.6, .d = 0.44, .top = 2.0 },
-        .ramp => .{ .w = 1.5, .d = 1 },
-        else => .{},
+        .ramp => .{ .w = world.limits(.ramp, .w).?[0], .d = 1 },
+        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .bloat, .golem, .ladder, .bird, .bush, .cracked_soul, .chest, .standing_torch, .wall_torch => .{},
     };
 }
 
@@ -85,7 +83,7 @@ pub fn newSeed(random: std.Random) u64 {
 pub fn reroll(p: Placement, random: std.Random) Placement {
     const fresh = roll(p.kind, random, p.x, p.z);
     var next = p;
-    if (!p.kind.landform()) next.yaw = fresh.yaw;
+    if (!p.kind.sited()) next.yaw = fresh.yaw;
     next.lean = fresh.lean;
     next.lean_dir = fresh.lean_dir;
     next.scale = fresh.scale;
@@ -251,7 +249,7 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
     return .ok;
 }
 
-test "a ghost's jitter stays inside its kind's bounds and foes only turn" {
+test "a ghost's jitter stays inside its kind's bounds and the map's load limits, and foes only turn" {
     var prng = std.Random.DefaultPrng.init(5);
     for (std.enums.values(Kind)) |kind| {
         const b = bounds(kind);
@@ -262,11 +260,26 @@ test "a ghost's jitter stays inside its kind's bounds and foes only turn" {
             try std.testing.expect(p.scale >= b.scale.lo and p.scale <= b.scale.hi);
             try std.testing.expect(p.lean_dir >= 0 and p.lean_dir <= 360);
             if (kind.foe()) try std.testing.expect(p.lean == 0 and p.scale == 1 and p.seed == 0);
+            try std.testing.expect(world.accepted(p));
+        }
+        for ([_]f32{ b.scale.lo, b.scale.hi }) |scale| {
+            var edge = roll(kind, prng.random(), 1, 2);
+            edge.lean = b.lean.hi;
+            edge.scale = scale;
+            try std.testing.expect(world.accepted(edge));
         }
     }
 }
 
-test "placement is refused only when one footprint covers 90 percent of the new one" {
+test "a kind leans or scales by jitter only when its record saves that field" {
+    for (std.enums.values(Kind)) |kind| {
+        const b = bounds(kind);
+        try std.testing.expectEqual(kind.has(.lean), b.lean.hi > 0);
+        if (!kind.resizable()) try std.testing.expectEqual(unscaled, b.scale);
+    }
+}
+
+test "placement is refused only when one footprint covers the refusal share of the new one" {
     var map = world.World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .tree, .x = 0, .z = 0 });

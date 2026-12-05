@@ -35,10 +35,7 @@ pub fn ringFrom(comptime n: usize, center: V, rx: f32, rz: f32, start: f32) [n]V
 
 pub fn section(comptime n: usize, center: V, x: V, y: V, width: f32, depth: f32) [n]V {
     var contour: [n]V = undefined;
-    inline for (0..n) |i| {
-        const a = (@as(f32, @floatFromInt(i)) + 0.5) * std.math.tau / @as(f32, @floatFromInt(n));
-        contour[i] = ellipsePoint(center, x, y, width, depth, a);
-    }
+    inline for (0..n) |i| contour[i] = ellipsePoint(center, x, y, width, depth, sectionAngle(n, i));
     return contour;
 }
 
@@ -47,10 +44,14 @@ pub fn lid(comptime n: usize, center: V, x: V, y: V, width: f32, depth: f32, shu
     const line = depth * (1 - 2 * shut);
     var edge: [n]V = undefined;
     inline for (0..n) |i| {
-        const a = (@as(f32, @floatFromInt(i)) + 0.5) * std.math.tau / @as(f32, @floatFromInt(n));
+        const a = sectionAngle(n, i);
         edge[i] = along(along(center, x, width * @cos(a)), y, @max(depth * @sin(a), line));
     }
     return .{ .center = along(center, y, (line + depth) / 2), .edge = edge };
+}
+
+inline fn sectionAngle(comptime n: usize, i: usize) f32 {
+    return (@as(f32, @floatFromInt(i)) + 0.5) * std.math.tau / @as(f32, @floatFromInt(n));
 }
 
 inline fn ellipsePoint(center: V, x: V, y: V, width: f32, depth: f32, a: f32) V {
@@ -306,6 +307,13 @@ pub fn translucent(comptime draw: anytype, args: anytype) void {
     gl.rlEnableDepthMask();
 }
 
+// Translucent, leaving the target's alpha untouched.
+pub fn translucentColor(comptime draw: anytype, args: anytype) void {
+    gl.rlColorMask(true, true, true, false);
+    translucent(draw, args);
+    gl.rlColorMask(true, true, true, true);
+}
+
 threadlocal var rest_build: Mesh = .{};
 
 // Where a figure is built again at its rest pose, vertex for vertex, before `drape`.
@@ -364,6 +372,13 @@ pub const Mesh = struct {
 
     pub fn tint(m: *Mesh, c: u24, alpha: u8) void {
         m.pen = wardrobe.hexColor(c, alpha);
+    }
+
+    pub fn dress(m: *Mesh, key: LayoutKey, context: anytype, comptime emit: fn (@TypeOf(context), *Mesh, bool) void) void {
+        emit(context, m.start(), false);
+        if (m.drapeCached(key)) return;
+        emit(context, restLayout(), true);
+        m.cacheDrape(key);
     }
 
     pub fn drapeCached(m: *Mesh, key: LayoutKey) bool {

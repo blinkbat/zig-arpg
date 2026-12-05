@@ -13,7 +13,7 @@ const golem = @import("golem.zig");
 const chest_model = @import("chest.zig");
 const controls = @import("controls.zig");
 const ui = @import("editor_ui.zig");
-const keys = @import("editor_input.zig").keys;
+const Key = @import("editor_input.zig").Key;
 const World = world.World;
 const Placement = world.Placement;
 const Kind = world.Kind;
@@ -124,6 +124,10 @@ pub const Armed = union(enum) {
         return a == .ground or a == .water or a == .cover;
     }
 
+    pub fn brushes(a: Armed) bool {
+        return a == .ground or a == .cover;
+    }
+
     pub fn drivesPanel(a: Armed) bool {
         return a == .floor or a.paints();
     }
@@ -155,18 +159,19 @@ pub const Brush = struct {
 
 pub const Orbit = struct {
     target: V = v(0, 0, 0),
-    yaw: f32 = std.math.atan2(-sim.view_offset.x, -sim.view_offset.z),
-    pitch: f32 = -std.math.atan2(sim.view_offset.y, calc.lengthXZ(sim.view_offset)),
+    yaw: f32 = play_angles.yaw,
+    pitch: f32 = play_angles.pitch,
     dist: f32 = play_dist,
 
+    const play_angles = calc.yawPitch(v(-sim.view_offset.x, -sim.view_offset.y, -sim.view_offset.z));
     const play_dist = @sqrt(sim.view_offset.x * sim.view_offset.x + sim.view_offset.y * sim.view_offset.y + sim.view_offset.z * sim.view_offset.z);
     pub const min_pitch: f32 = -1.45;
+    pub const zoom_step: f32 = 0.12;
     // Shallower than this, the orthographic near plane cuts the ground off the bottom of the view.
     pub const max_pitch: f32 = -0.3;
 
     pub fn eye(o: Orbit) V {
-        const c = @cos(o.pitch);
-        return v(o.target.x - o.dist * c * @sin(o.yaw), o.target.y - o.dist * @sin(o.pitch), o.target.z - o.dist * c * @cos(o.yaw));
+        return o.target.subtract(calc.heading(o.yaw, o.pitch).scale(o.dist));
     }
 
     pub fn camera(o: Orbit) rl.Camera3D {
@@ -174,7 +179,7 @@ pub const Orbit = struct {
     }
 
     pub fn zoom(o: *Orbit, wheel: f32) void {
-        o.dist = std.math.clamp(o.dist * (1 - 0.12 * wheel), 2, 120);
+        o.dist = std.math.clamp(o.dist * (1 - zoom_step * wheel), 2, 120);
     }
 
     pub fn look(o: *Orbit, dx: f32, dy: f32) void {
@@ -183,11 +188,8 @@ pub const Orbit = struct {
     }
 
     pub fn pan(o: *Orbit, right: f32, forward: f32, dt: f32) void {
-        const step = o.dist * 1.2 * dt;
-        const fx = @sin(o.yaw);
-        const fz = @cos(o.yaw);
-        o.target.x += (fx * forward - fz * right) * step;
-        o.target.z += (fz * forward + fx * right) * step;
+        const ahead = calc.heading(o.yaw, 0);
+        o.target = o.target.add(ahead.scale(forward).add(calc.leftXZ(ahead).scale(right)).scale(o.dist * 1.2 * dt));
     }
 };
 
@@ -233,12 +235,8 @@ pub const Field = enum {
             else => {},
         };
         return switch (f) {
-            .yaw => "Yaw",
-            .lean => "Lean",
+            .yaw, .lean, .scale, .lift, .seed => ui.tagTitle(f),
             .lean_dir => "Lean direction",
-            .scale => "Scale",
-            .lift => "Lift",
-            .seed => "Seed",
             .w => "Half length",
             .d => "Half thickness",
             .top => "Height",
@@ -246,26 +244,23 @@ pub const Field = enum {
         };
     }
 
-    pub fn range(f: Field, kind: ?Kind) [3]f32 {
+    pub fn range(f: Field, kind: ?Kind) ui.Range {
         return switch (f) {
-            .yaw, .lean_dir => .{ 0, 360, 1 },
-            .lean => bounded(kind, .lean, 0.5),
-            .scale => .{ world.min_scale, world.max_scale, 0.01 },
-            .lift => bounded(kind, .lift, 0.01),
-            .seed => .{ 0, seed_span - 1, 1 },
-            .w => bounded(kind, .w, 0.01),
-            .d => bounded(kind, .d, 0.01),
-            .top => bounded(kind, .top, 0.01),
-            .missing => bounded(kind, .missing, 1),
+            .yaw, .lean_dir => .{ .lo = 0, .hi = 360, .step = 1 },
+            .scale => .{ .lo = world.min_scale, .hi = world.max_scale, .step = 0.01 },
+            .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
+            .lean => bounded(kind, f, 0.5),
+            .missing => bounded(kind, f, 1),
+            .lift, .w, .d, .top => bounded(kind, f, 0.01),
         };
     }
 
-    fn bounded(kind: ?Kind, field: world.Field, step: f32) [3]f32 {
-        const r = world.limits(kind.?, field).?;
-        return .{ r[0], r[1], step };
+    fn bounded(kind: ?Kind, f: Field, step: f32) ui.Range {
+        const r = world.limits(kind.?, f.saved().?).?;
+        return .{ .lo = r[0], .hi = r[1], .step = step };
     }
 
-    // The seed gauge edits the low 16 bits.
+    // The seed gauge edits only the seed's low bits.
     const seed_span = 1 << 16;
 
     fn saved(f: Field) ?world.Field {
@@ -294,8 +289,7 @@ pub const Field = enum {
         switch (f) {
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
             .missing => {
-                const r = f.range(p.kind);
-                p.shape.missing = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(p.shape.missing)) + delta, r[0], r[1]));
+                p.shape.missing = @intFromFloat(f.range(p.kind).clamp(@as(f32, @floatFromInt(p.shape.missing)) + delta));
             },
             else => f.float(p).?.* += delta,
         }
@@ -335,9 +329,9 @@ test "each kind's gauges are exactly the fields it saves, turns and scales" {
         try std.testing.expectEqual(kind.resizable(), listed(rows, .scale));
         var saved: usize = 0;
         for (world.fieldsOf(kind)) |f| {
-            if (f == .mirror or f == .item) continue;
+            const field = world.sameTag(Field, f) orelse continue;
             saved += 1;
-            try std.testing.expect(listed(rows, std.meta.stringToEnum(Field, @tagName(f)).?));
+            try std.testing.expect(listed(rows, field));
         }
         try std.testing.expectEqual(rows.len, saved + @intFromBool(kind.turns()) + @intFromBool(kind.resizable()));
     }
@@ -472,11 +466,20 @@ pub const Editor = struct {
         return &e.ground;
     }
 
+    pub fn builtGround(e: *const Editor) *const terrain.Ground {
+        std.debug.assert(!e.ground_stale);
+        return &e.ground;
+    }
+
     pub fn say(e: *Editor, comptime fmt: []const u8, args: anytype) void {
         e.message = .{};
         const len = (std.fmt.bufPrint(&e.message.buffer, fmt, args) catch e.message.buffer[0..]).len;
         e.message.len = @intCast(len);
-        e.message_time = 3;
+        e.message_time = message_seconds;
+    }
+
+    pub fn fadeMessage(e: *Editor, dt: f32) void {
+        e.message_time = @max(0, e.message_time - dt);
     }
 
     pub fn refuse(e: *Editor, refusal: jitter.Refusal, kind: world.Kind) void {
@@ -598,9 +601,9 @@ pub const Editor = struct {
             if (w.* == terrain.dry or k.wet) continue;
             try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = w.*, .after = terrain.dry });
         }
-        for (list.items[kept..]) |edit| e.map.terrain.water[edit.index] = terrain.dry;
-        e.ground_stale = true;
         const out = try list.toOwnedSlice(gpa);
+        for (out[kept..]) |edit| e.map.terrain.water[edit.index] = terrain.dry;
+        e.ground_stale = true;
         if (edits) |t| gpa.free(t);
         return out;
     }
@@ -611,6 +614,12 @@ pub const Editor = struct {
 
     pub fn redo(e: *Editor) !?LookChange {
         return e.step(true);
+    }
+
+    pub fn stepHistory(e: *Editor, undo_pressed: bool, redo_pressed: bool) !?LookChange {
+        if (undo_pressed) if (try e.undo()) |l| return l;
+        if (redo_pressed) if (try e.redo()) |l| return l;
+        return null;
     }
 
     fn step(e: *Editor, forward: bool) !?LookChange {
@@ -639,7 +648,7 @@ pub const Editor = struct {
     }
 
     fn setCell(e: *Editor, layer: terrain.Grid.Layer, c: usize, value: i8) void {
-        if (e.stroke) |*s| s.remember(&e.map.terrain, layer, c / terrain.side);
+        if (e.stroke) |*s| s.remember(&e.map.terrain, layer, terrain.coords(c)[1]);
         e.map.terrain.set(layer, c, value);
         if (layer != .cover and layer != .border) {
             e.ground_stale = true;
@@ -760,6 +769,9 @@ pub const Editor = struct {
     }
 
     pub fn copySelection(e: *Editor) !void {
+        for (e.selection.items) |id| {
+            if (e.map.at(id) != null) break;
+        } else return;
         try e.clipboard.ensureTotalCapacity(gpa, e.selection.items.len);
         e.clipboard.clearRetainingCapacity();
         var center = v(0, 0, 0);
@@ -800,8 +812,7 @@ pub const Editor = struct {
             if (refusal != .ok) return e.refuse(refusal, p.kind);
             ids[i] = try e.map.add(p);
         }
-        var cuts = wardrobe.Cuts{};
-        cuts.sync(e.map.placements.items) catch return e.say("Too many distinct object looks", .{});
+        if (!e.looksFit()) return e.say(too_many_looks, .{wardrobe.max_cuts});
         for (e.map.placements.items[first..]) |p| e.touch(p.id, p.kind);
         try e.commit(try appearing(try e.snapshot(ids)));
         committed = true;
@@ -811,40 +822,41 @@ pub const Editor = struct {
     }
 
     pub const GroupEdit = enum { move_x, move_z, rotate, scale };
+    pub const group_turn: f32 = 15;
+    pub const group_scale: f32 = 1.1;
+    pub const group_shift: f32 = 0.5;
 
     pub fn transformGroup(e: *Editor, action: GroupEdit, positive: bool) !void {
         if (e.selection.items.len < 2) return;
         const center = e.selectionCenter() orelse return;
         const sign: f32 = if (positive) 1 else -1;
-        const angle = if (action == .rotate) sign * 15 else 0;
+        const angle = if (action == .rotate) sign * group_turn else 0;
         const turn = arena.masonry.Turn.of(angle);
-        const scale: f32 = if (action != .scale) 1 else if (positive) 1.1 else 1.0 / 1.1;
+        const scale: f32 = if (action != .scale) 1 else if (positive) group_scale else 1.0 / group_scale;
         try e.beginGesture();
         for (e.selection.items) |id| {
             const old = if (id == start_id) e.startStandIn() else e.map.at(id).?;
             const offset = turn.apply(old.x - center.x, old.z - center.z);
-            const x = center.x + offset.x * scale + (if (action == .move_x) sign * 0.5 else 0);
-            const z = center.z + offset.y * scale + (if (action == .move_z) sign * 0.5 else 0);
+            const x = center.x + offset.x * scale + (if (action == .move_x) sign * group_shift else 0);
+            const z = center.z + offset.y * scale + (if (action == .move_z) sign * group_shift else 0);
             if (!e.map.floor().contains(x, z)) {
                 try e.cancelGesture();
                 return e.say("Group would cross the map edge", .{});
             }
             if (id == start_id) {
-                e.moveStart(x, z);
-                e.map.start.yaw = @mod(e.map.start.yaw + angle, 360);
+                e.applyStandIn(.{ .kind = old.kind, .x = x, .z = z, .yaw = old.yaw + angle });
                 continue;
             }
             const p = e.map.get(id).?;
             p.x = x;
             p.z = z;
             if (p.kind.turns()) p.yaw += angle;
-            if (listed(kindFields(p.kind), .lean_dir)) p.lean_dir += angle;
+            if (p.kind.has(.lean_dir)) p.lean_dir += angle;
             if (p.kind.resizable()) p.scale *= scale;
-            if (p.kind.ruin() or p.kind == .ramp) {
-                p.shape.w *= scale;
-                p.shape.d *= scale;
-                if (p.kind.ruin()) p.shape.top *= scale;
-            }
+            for (world.fieldsOf(p.kind)) |f| switch (f) {
+                .w, .d, .top => world.floatOf(p, f).?.* *= scale,
+                .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item => {},
+            };
             if (!world.accepted(p.*)) {
                 try e.cancelGesture();
                 return e.say("Group scale exceeds an object's size limits", .{});
@@ -882,13 +894,25 @@ pub const Editor = struct {
 
     pub fn rerollSelection(e: *Editor) !void {
         if (e.selection.items.len == 0) return;
+        const Reroll = struct {
+            fn change(random: std.Random, p: *Placement) bool {
+                p.* = jitter.reroll(p.*, random);
+                return true;
+            }
+        };
+        try e.changeSelected(e.prng.random(), Reroll.change);
+    }
+
+    fn changeSelected(e: *Editor, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) !void {
         try e.beginGesture();
-        for (e.selection.items) |id| {
-            const p = e.map.get(id) orelse continue;
-            p.* = jitter.reroll(p.*, e.prng.random());
-            e.touch(id, p.kind);
-        }
+        e.touchSelected(context, change);
         try e.endGesture();
+    }
+
+    fn touchSelected(e: *Editor, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) void {
+        for (e.selection.items) |id| if (e.map.get(id)) |p| {
+            if (change(context, p)) e.touch(id, p.kind);
+        };
     }
 
     pub fn beginGesture(e: *Editor) !void {
@@ -903,6 +927,10 @@ pub const Editor = struct {
         if (e.gesture_serial != serial or g.before.len != e.selection.items.len) return false;
         for (g.before, e.selection.items) |r, id| if (r.id != id) return false;
         return true;
+    }
+
+    pub fn endGestureOf(e: *Editor, serial: u32) !void {
+        if (e.gesture != null and e.gesture_serial == serial) try e.endGesture();
     }
 
     pub fn endGesture(e: *Editor) !void {
@@ -944,7 +972,9 @@ pub const Editor = struct {
     }
 
     pub fn menu(e: *Editor, screen: rl.Vector2, picked: ?u32, ground: ?V) ?Menu {
-        if (picked) |id| {
+        const live = if (picked) |id| id == start_id or e.map.at(id) != null else false;
+        if (live) {
+            const id = picked.?;
             if (!e.selected(id)) e.select(id, false);
             var m = Menu{ .screen = screen, .at = null };
             if (id != start_id) {
@@ -967,13 +997,16 @@ pub const Editor = struct {
             .duplicate => try e.duplicateSelection(),
             .reroll => try e.rerollSelection(),
             .new_seed, .mirror => {
-                try e.beginGesture();
-                for (e.selection.items) |id| if (e.map.get(id)) |p| {
-                    if (std.mem.indexOfScalar(Action, extras(p.kind), action) == null) continue;
-                    if (action == .new_seed) p.seed = jitter.newSeed(e.prng.random()) else p.shape.mirror = !p.shape.mirror;
-                    e.touch(id, p.kind);
+                const Extra = struct {
+                    action: Action,
+                    random: std.Random,
+                    fn change(c: @This(), p: *Placement) bool {
+                        if (std.mem.indexOfScalar(Action, extras(p.kind), c.action) == null) return false;
+                        if (c.action == .new_seed) p.seed = jitter.newSeed(c.random) else p.shape.mirror = !p.shape.mirror;
+                        return true;
+                    }
                 };
-                try e.endGesture();
+                try e.changeSelected(Extra{ .action = action, .random = e.prng.random() }, Extra.change);
             },
             .focus => e.focus(),
             .fill, .drain => if (at) |p| try e.pour(p.x, p.z, action == .drain),
@@ -989,63 +1022,83 @@ pub const Editor = struct {
     pub fn stepItem(e: *Editor, forward: bool) !void {
         const first = e.firstPlacement() orelse return;
         if (!first.kind.holdsItem()) return;
-        const next = controls.stepIn(world.Item, std.enums.values(world.Item), first.item, forward);
-        try e.beginGesture();
-        for (e.selection.items) |id| if (e.map.get(id)) |p| {
-            if (!p.kind.holdsItem()) continue;
-            p.item = next;
-            e.touch(id, p.kind);
+        const Stock = struct {
+            fn change(next: world.Item, p: *Placement) bool {
+                if (!p.kind.holdsItem()) return false;
+                p.item = next;
+                return true;
+            }
         };
-        try e.endGesture();
+        try e.changeSelected(controls.cycle(world.Item, first.item, forward), Stock.change);
     }
 
     pub fn stepStyle(e: *Editor, row: usize, forward: bool) !void {
         const first = e.firstPlacement() orelse return;
         const model = first.kind.styled() orelse return;
-        const next = gen.Style.stepped(first.style, model, row, forward);
-        try e.beginGesture();
-        for (e.selection.items) |id| if (e.map.get(id)) |p| {
-            if (p.kind.styled() != model) continue;
-            gen.Style.adopt(&p.style, next, model, row);
-            e.touch(id, p.kind);
+        const Restyle = struct {
+            next: ?gen.Style,
+            model: gen.Style.Model,
+            row: usize,
+            fn change(c: @This(), p: *Placement) bool {
+                if (p.kind.styled() != c.model) return false;
+                gen.Style.adopt(&p.style, c.next, c.model, c.row);
+                return true;
+            }
         };
-        try e.endGesture();
+        try e.changeSelected(Restyle{ .next = gen.Style.stepped(first.style, model, row, forward), .model = model, .row = row }, Restyle.change);
     }
 
     pub fn tailoredAs(kind: world.Kind, model: wardrobe.Model) bool {
         return wardrobe.tailorable(kind) and wardrobe.Model.of(kind) == model;
     }
 
-    fn wearsLeadModel(e: *const Editor, p: Placement) bool {
+    pub fn wearsLeadModel(e: *const Editor, p: Placement) bool {
         return tailoredAs(p.kind, wardrobe.Model.of(e.leadKind() orelse return false));
     }
 
     // Every selected object of the lead's model takes the traits of `part` that `after` changes from `before`, inside
     // the open gesture or a new one. False, with the gesture undone, when the map would outgrow the shader's looks.
-    pub fn tailor(e: *Editor, part: wardrobe.Part, before: wardrobe.Material, after: wardrobe.Material, area: *arena.Arena) !bool {
+    pub fn tailor(e: *Editor, part: wardrobe.Part, before: wardrobe.Material, after: wardrobe.Material) !bool {
         if (e.gesture == null) try e.beginGesture();
-        for (e.selection.items) |id| if (e.map.get(id)) |p| {
-            if (!e.wearsLeadModel(p.*)) continue;
-            p.tailoring.at(part).adopt(before, after);
-            e.touch(id, p.kind);
+        const Adopt = struct {
+            e: *const Editor,
+            part: wardrobe.Part,
+            before: wardrobe.Material,
+            after: wardrobe.Material,
+            fn change(c: @This(), p: *Placement) bool {
+                if (!c.e.wearsLeadModel(p.*)) return false;
+                p.tailoring.at(c.part).adopt(c.before, c.after);
+                return true;
+            }
         };
-        var cuts = area.cuts().*;
-        cuts.sync(e.map.placements.items) catch {
+        e.touchSelected(Adopt{ .e = e, .part = part, .before = before, .after = after }, Adopt.change);
+        if (!e.looksFit()) {
             try e.cancelGesture();
-            e.say("Refused: the map holds {d} distinct object looks already", .{wardrobe.max_cuts});
+            e.say(too_many_looks, .{wardrobe.max_cuts});
             return false;
-        };
+        }
+        return true;
+    }
+
+    const too_many_looks = "Refused: the map holds {d} distinct object looks already";
+
+    fn looksFit(e: *const Editor) bool {
+        var cuts = wardrobe.Cuts{};
+        cuts.sync(e.map.placements.items) catch return false;
         return true;
     }
 
     pub fn untailor(e: *Editor, part: wardrobe.Part) !void {
-        try e.beginGesture();
-        for (e.selection.items) |id| if (e.map.get(id)) |p| {
-            if (!e.wearsLeadModel(p.*)) continue;
-            p.tailoring.at(part).* = .{};
-            e.touch(id, p.kind);
+        const Strip = struct {
+            e: *const Editor,
+            part: wardrobe.Part,
+            fn change(c: @This(), p: *Placement) bool {
+                if (!c.e.wearsLeadModel(p.*)) return false;
+                p.tailoring.at(c.part).* = .{};
+                return true;
+            }
         };
-        try e.endGesture();
+        try e.changeSelected(Strip{ .e = e, .part = part }, Strip.change);
     }
 
     pub fn placeStart(e: *Editor, x: f32, z: f32) !void {
@@ -1060,7 +1113,7 @@ pub const Editor = struct {
         var sum = v(0, 0, 0);
         var n: f32 = 0;
         for (e.selection.items) |id| {
-            const at = if (id == start_id) e.startPosition() else if (e.map.at(id)) |p| e.groundPoint(p) else continue;
+            const at = e.groundPoint(if (id == start_id) e.startStandIn() else e.map.at(id) orelse continue);
             sum = rl.math.vector3Add(sum, at);
             n += 1;
         }
@@ -1092,8 +1145,13 @@ pub const Editor = struct {
     }
 
     // The hero start edited through the placement paths; only its position and yaw are read back.
-    fn startStandIn(e: *const Editor) Placement {
+    pub fn startStandIn(e: *const Editor) Placement {
         return .{ .kind = .pib, .x = e.map.start.x, .z = e.map.start.z, .yaw = e.map.start.yaw };
+    }
+
+    fn applyStandIn(e: *Editor, marker: Placement) void {
+        e.moveStart(marker.x, marker.z);
+        e.map.start.yaw = @mod(marker.yaw, 360);
     }
 
     pub fn moveStart(e: *Editor, x: f32, z: f32) void {
@@ -1116,17 +1174,16 @@ pub const Editor = struct {
             if (id == start_id) {
                 var marker = e.startStandIn();
                 edit(context, &marker, &start_fields);
-                e.moveStart(marker.x, marker.z);
-                e.map.start.yaw = @mod(marker.yaw, 360);
+                e.applyStandIn(marker);
                 continue;
             }
             const p = e.map.get(id) orelse continue;
-            const old_kind = p.kind;
-            const old_tailoring = p.tailoring;
+            const old = p.*;
             edit(context, p, kindFields(p.kind));
             e.map.floor().clamp(&p.x, &p.z);
             world.clampFields(p);
-            if (p.kind != old_kind or !std.meta.eql(old_tailoring, p.tailoring)) {
+            if (std.meta.eql(old, p.*)) continue;
+            if (p.kind != old.kind or !std.meta.eql(old.tailoring, p.tailoring)) {
                 e.touch(id, p.kind);
             } else e.touchGeometry(id, p.kind);
         }
@@ -1145,7 +1202,7 @@ pub const Editor = struct {
         e.map.floor().clamp(&px, &pz);
         const fresh = e.ghost == null or e.ghost.?.kind != kind;
         const cursor = [2]f32{ px, pz };
-        const ground_serial = if (kind.landform() or kind == .wall_torch) e.groundNow().serial else 0;
+        const ground_serial = if (kind.sited()) e.groundNow().serial else 0;
         if (!fresh and !e.ghost_needs_check and std.meta.eql(cursor, e.ghost_cursor) and ground_serial == e.ghost_ground_serial) return;
         e.ghost_cursor = cursor;
         e.ghost_ground_serial = ground_serial;
@@ -1327,13 +1384,12 @@ pub const Action = enum {
 
     pub fn hint(a: Action) ?[:0]const u8 {
         return switch (a) {
-            inline else => |t| if (@hasDecl(keys, @tagName(t))) comptime @field(keys, @tagName(t)).hint() else null,
+            inline else => |tag| if (@hasField(Key, @tagName(tag))) @field(Key, @tagName(tag)).hint() else null,
         };
     }
 };
 
 pub fn kindLabel(kind: Kind) [:0]const u8 {
-    if (kind == .bush) return "Bush";
     return if (world.sameTag(wardrobe.Model, kind)) |model| model.name() else ui.tagTitle(kind);
 }
 
@@ -1351,6 +1407,7 @@ pub const Menu = struct {
 
 // Idle time after which a run of wheel ticks or look edits becomes one undo entry.
 pub const settle_seconds: f32 = 0.4;
+const message_seconds: f32 = 3;
 
 const testing = std.testing;
 
@@ -1405,7 +1462,7 @@ test "placing in a test map writes, reloads and round-trips every field" {
     defer tmp.cleanup();
     var e = Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap("test_place", 30, 24);
+    e.newMap(world.fixtureName("place"), 30, 24);
     e.armed = .{ .kind = .tree };
     e.rollGhost(3, 4);
     const tree = (try e.placeGhost()).?;
@@ -1419,15 +1476,15 @@ test "placing in a test map writes, reloads and round-trips every field" {
     e.map.start = .{ .x = 1, .z = 2, .yaw = 45 };
     try e.save();
     try testing.expect(!e.dirty);
-    var back = try world.readFile(tmp.dir, std.fmt.comptimePrint(@import("map_files.zig").path_format, .{"test_place"}));
+    var back = try world.readFile(tmp.dir, std.fmt.comptimePrint(@import("map_files.zig").path_format, .{comptime world.fixtureName("place")}));
     defer back.deinit();
     try testing.expectEqual(e.map.floor_w, back.floor_w);
     try testing.expectEqual(e.map.floor_d, back.floor_d);
     try testing.expectEqual(e.map.start, back.start);
-    try testing.expectEqualStrings("test_place", back.name.constSlice());
+    try testing.expectEqualStrings(world.fixtureName("place"), back.name.constSlice());
     try testing.expectEqual(e.map.placements.items.len, back.placements.items.len);
     for (e.map.placements.items, back.placements.items) |a, b| try testing.expect(a.same(b));
-    try e.open("test_place", area);
+    try e.open(world.fixtureName("place"), area);
     try testing.expectEqual(@as(usize, 3), e.map.placements.items.len);
 }
 
@@ -1497,6 +1554,21 @@ test "the right-click menu offers what lies under the cursor and each pick is on
     try testing.expect(e.menu(.{ .x = 0, .y = 0 }, null, null) == null);
 }
 
+test "a right-click on an object removed in the same frame selects nothing" {
+    var e = Editor{};
+    defer e.deinit();
+    const tree = try e.place(.{ .kind = .tree, .x = -8, .z = 8 });
+    const other = try e.place(.{ .kind = .tree, .x = 8, .z = 8 });
+    e.select(tree, false);
+    try e.deleteSelection();
+    const ground = e.menu(.{ .x = 0, .y = 0 }, tree, v(0, 0, 0)).?;
+    try testing.expect(ground.at != null and !e.selected(tree));
+    e.select(other, false);
+    e.select(start_id, true);
+    try e.transformGroup(.move_x, true);
+    try testing.expectEqual(8 + Editor.group_shift, e.map.at(other).?.x);
+}
+
 test "a refused ghost does not place and a cancelled drag leaves no entry" {
     var e = Editor{};
     defer e.deinit();
@@ -1524,7 +1596,7 @@ test "cancelling restores a change written by a mid-gesture save" {
     defer tmp.cleanup();
     var e = Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap("test_saved_gesture", 30, 30);
+    e.newMap(world.fixtureName("saved_gesture"), 30, 30);
     try e.beginGesture();
     e.setFloor(40, 30);
     try e.save();
@@ -1538,7 +1610,7 @@ test "a gesture that ends where it began after a mid-gesture save leaves the map
     defer tmp.cleanup();
     var e = Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap("test_saved_gesture", 30, 30);
+    e.newMap(world.fixtureName("saved_gesture"), 30, 30);
     try e.beginGesture();
     e.setFloor(40, 30);
     try e.save();
@@ -1552,7 +1624,7 @@ test "undo and redo track the saved map through look changes and branched histor
     defer tmp.cleanup();
     var e = Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap("test_checkpoint", 30, 30);
+    e.newMap(world.fixtureName("checkpoint"), 30, 30);
     _ = try e.place(.{ .kind = .tree, .x = 1, .z = 2 });
     _ = try e.undo();
     try testing.expect(e.dirty);
@@ -1577,7 +1649,7 @@ test "undo and redo track the saved map through look changes and branched histor
     _ = try e.redo();
     try testing.expect(e.dirty);
     try e.save();
-    e.rename("test_renamed");
+    e.rename(world.fixtureName("renamed"));
     _ = try e.undo();
     _ = try e.redo();
     try testing.expect(e.dirty);
@@ -1588,7 +1660,7 @@ test "a mid-gesture save becomes a clean redo point when the gesture ends at the
     defer tmp.cleanup();
     var e = Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap("test_gesture_checkpoint", 30, 30);
+    e.newMap(world.fixtureName("gesture_checkpoint"), 30, 30);
     const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
     e.select(tree, false);
     try e.beginGesture();
@@ -1611,7 +1683,7 @@ test "open centres the orbit at the hero's ground height" {
     map.terrain.levels[terrain.cellAt(0.25, 0.25).?] = 2;
     map.start.x = 0.25;
     map.start.z = 0.25;
-    e.reset(map, "test_raised_start");
+    e.reset(map, world.fixtureName("raised_start"));
     try testing.expectEqual(terrain.levelRise(2), e.orbit.target.y);
 }
 
@@ -1676,7 +1748,7 @@ test "group paste preserves recipes and spacing, refuses a partial paste, and ro
     const b = e.map.at(copies[1]).?;
     try testing.expectApproxEqAbs(@as(f32, 12), a.z + b.z, 0.0001);
     try testing.expectApproxEqAbs(@as(f32, 4), calc.distXZ(v(a.x, 0, a.z), v(b.x, 0, b.z)), 0.0001);
-    try testing.expect(a.z > 6 and a.yaw == 15);
+    try testing.expect(a.z > 6 and a.yaw == Editor.group_turn);
     _ = try e.undo();
     try testing.expectEqual(bush, e.map.at(copies[0]).?);
     _ = try e.undo();
@@ -1686,10 +1758,10 @@ test "group paste preserves recipes and spacing, refuses a partial paste, and ro
     e.select(copies[0], false);
     e.select(copies[1], true);
     try e.transformGroup(.move_x, true);
-    try testing.expectEqual(bush.x + 0.5, e.map.at(copies[0]).?.x);
+    try testing.expectEqual(bush.x + Editor.group_shift, e.map.at(copies[0]).?.x);
     try e.transformGroup(.scale, true);
-    try testing.expectApproxEqAbs(@as(f32, 4.4), e.map.at(copies[1]).?.x - e.map.at(copies[0]).?.x, 0.0001);
-    try testing.expectApproxEqAbs(@as(f32, 1.1), e.map.at(copies[0]).?.scale, 0.0001);
+    try testing.expectApproxEqAbs(4 * Editor.group_scale, e.map.at(copies[1]).?.x - e.map.at(copies[0]).?.x, 0.0001);
+    try testing.expectApproxEqAbs(Editor.group_scale, e.map.at(copies[0]).?.scale, 0.0001);
     e.select(copies[0], false);
     try e.copySelection();
     try e.deleteSelection();
@@ -1699,6 +1771,22 @@ test "group paste preserves recipes and spacing, refuses a partial paste, and ro
     try testing.expectEqual(@as(f32, -5), single.x);
     try testing.expectEqual(@as(f32, -3), single.z);
     try testing.expectEqual(bush.style, single.style);
+    e.deselect();
+    try e.copySelection();
+    try testing.expectEqual(@as(usize, 1), e.clipboard.items.len);
+}
+
+test "an edit that leaves a placement unchanged marks nothing for rebaking" {
+    var e = Editor{};
+    defer e.deinit();
+    const id = try e.place(jitter.roll(.arch, e.prng.random(), 1, 1));
+    e.select(id, false);
+    e.changes.clearRetainingCapacity();
+    const Same = struct {
+        fn apply(_: void, _: *Placement) void {}
+    };
+    e.editSelection({}, Same.apply);
+    try testing.expectEqual(@as(usize, 0), e.changes.count());
 }
 
 test "re-roll changes jitter as one entry and duplicates land in place with fresh seeds" {
@@ -1813,7 +1901,7 @@ test "undoing a Color slider gesture restores the looks exactly, on the same sta
     try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
 }
 
-test "the orbit camera keeps its pitch inside the clamp and zooms by twelve percent a notch" {
+test "the orbit camera keeps its pitch inside the clamp and zooms by one step a notch" {
     var o = Orbit{};
     o.look(0, -10000);
     try testing.expectEqual(Orbit.max_pitch, o.pitch);
@@ -1821,7 +1909,7 @@ test "the orbit camera keeps its pitch inside the clamp and zooms by twelve perc
     try testing.expectEqual(Orbit.min_pitch, o.pitch);
     const d = o.dist;
     o.zoom(1);
-    try testing.expectApproxEqAbs(d * 0.88, o.dist, 0.0001);
+    try testing.expectApproxEqAbs(d * (1 - Orbit.zoom_step), o.dist, 0.0001);
     try testing.expect(o.eye().y > o.target.y);
     o.look(0, -10000);
     const c = o.camera();
@@ -1939,8 +2027,26 @@ test "a wall torch snaps outward on a rotated wall and both torch lights survive
     defer area.destroy();
     try area.load(&loaded);
     try testing.expectEqual(@as(usize, 2), area.braziers().len);
-    try testing.expectEqual(Kind.wall_torch, area.braziers()[0].kind);
-    try testing.expectEqual(Kind.standing_torch, area.braziers()[1].kind);
+    try testing.expectEqual(arena.FireKind.wall_torch, area.braziers()[0].kind);
+    try testing.expectEqual(arena.FireKind.standing_torch, area.braziers()[1].kind);
+}
+
+test "re-rolling or duplicating a mounted wall torch keeps it facing out from the wall" {
+    var e = Editor{};
+    defer e.deinit();
+    const wall = Placement{ .kind = .wall, .x = 2, .z = 3, .yaw = 90, .shape = .{ .w = 1.6, .d = 0.4, .top = 2 } };
+    _ = try e.place(wall);
+    const box = arena.siteOf(wall).bounds();
+    const at = box.world(0.5, box.d + 0.15);
+    e.arm(.{ .kind = .wall_torch });
+    e.rollGhost(at.x, at.y);
+    const mount = e.ghost.?;
+    const torch = try e.place(mount);
+    e.select(torch, false);
+    try e.rerollSelection();
+    try testing.expectEqual(mount.yaw, e.map.get(torch).?.yaw);
+    try e.duplicateSelection();
+    try testing.expectEqual(mount.yaw, e.map.get(e.selection.items[0]).?.yaw);
 }
 
 test "wall torch snapping stays on the floor and releases the wall's pose" {
@@ -2047,7 +2153,7 @@ test "an own look reaches the selected objects of the lead's model as one undo s
     var after = before;
     for ([_]u8{ 9, 11 }) |red| {
         after.red = red;
-        try std.testing.expect(try e.tailor(.leaves, before, after, area));
+        try std.testing.expect(try e.tailor(.leaves, before, after));
     }
     try e.endGesture();
     for ([_]u32{ a, b }) |id| {
@@ -2082,7 +2188,7 @@ test "an own look the shader has no room for is refused and leaves the map as it
     const before = (wardrobe.Looks{}).blades;
     var after = before;
     after.blue +%= 1;
-    try std.testing.expect(!try e.tailor(.blades, before, after, area));
+    try std.testing.expect(!try e.tailor(.blades, before, after));
     try std.testing.expect(e.map.at(plain).?.tailoring.empty() and e.gesture == null);
     try std.testing.expect(std.mem.startsWith(u8, e.message.constSlice(), "Refused"));
 }

@@ -37,7 +37,7 @@ vec4 sourceTap(vec2 p){
 float viewDepth(vec2 uv) {
   float depth = texture(sceneDepth, clampTexel(uv)).r;
   return lens.w == 0.0 ? mix(lens.x, lens.y, depth)
-                       : lens.x * lens.y / (lens.y - depth * (lens.y-lens.x));
+                       : linearDepth(depth, lens.x, lens.y);
 }
 
 // Opposed pairs keep the disk centered even at a coarse scene resolution.

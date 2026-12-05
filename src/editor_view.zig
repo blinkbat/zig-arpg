@@ -46,7 +46,7 @@ const Collection = struct {
     recipes: gen.Recipes,
     hashes: std.EnumArray(gen.Kind, ?u64) = .initFill(null),
     specimens_used: usize = 0,
-    spawns: std.BoundedArray(arena.Spawn, sim.foe_slots) = .{},
+    spawns: std.BoundedArray(arena.Spawn, arena.PlacementCap.spawns.drawn()) = .{},
 
     fn recipeHash(c: *Collection, generator: gen.Kind) u64 {
         const cached = c.hashes.getPtr(generator);
@@ -85,7 +85,7 @@ fn seatHash(e: *const editor.Editor) u64 {
     for (e.map.placements.items) |p| {
         if (!grove.baked(p.kind) and !p.kind.fixture()) continue;
         std.hash.autoHash(&h, p.id);
-        std.hash.autoHash(&h, @as(u32, @bitCast(e.ground.rise(p.x, p.z))));
+        std.hash.autoHash(&h, @as(u32, @bitCast(e.builtGround().rise(p.x, p.z))));
     }
     return h.final();
 }
@@ -110,13 +110,24 @@ const Bake = struct {
     mesh: grove.Mesh,
     stamp: u64,
     ground_serial: u64,
+    ground: ?*arena.terrain.Ground = null,
     result: anyerror!void = error.BakePending,
     done: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
 
     fn run(b: *Bake) void {
-        b.result = b.mesh.generateBatches();
+        b.result = b.generate();
         b.done.store(true, .release);
+    }
+
+    fn generate(b: *Bake) !void {
+        b.ground = try grove.groundOf(&b.mesh.world);
+        try b.mesh.generateOn(b.ground.?);
+    }
+
+    fn destroy(b: *Bake) void {
+        if (b.ground) |ground| gpa.destroy(ground);
+        gpa.destroy(b);
     }
 
     fn wait(b: *Bake) void {
@@ -163,7 +174,7 @@ pub const View = struct {
         const b = view.bake orelse return;
         b.wait();
         b.mesh.deinit();
-        gpa.destroy(b);
+        b.destroy();
         view.bake = null;
     }
 
@@ -237,7 +248,7 @@ pub const View = struct {
             const kind = entry.value_ptr.*;
             switch (kind.group()) {
                 .foe, .wildlife, .item => continue,
-                else => {},
+                .trunk, .tuft, .ruin, .fixture, .landform, .container => {},
             }
             view.stamp += 1;
             const slot = try view.live.getOrPut(gpa, id);
@@ -290,7 +301,7 @@ pub const View = struct {
         try area.syncCuts(e.map.placements.items);
         const b = try gpa.create(Bake);
         errdefer gpa.destroy(b);
-        b.* = .{ .mesh = try grove.Mesh.snapshot(&e.map, recipes, area.cuts()), .stamp = view.stamp, .ground_serial = e.ground.serial };
+        b.* = .{ .mesh = try grove.Mesh.snapshot(&e.map, recipes, area.cuts()), .stamp = view.stamp, .ground_serial = e.builtGround().serial };
         errdefer b.mesh.deinit();
         b.thread = try std.Thread.spawn(.{}, Bake.run, .{b});
         view.bake = b;
@@ -305,7 +316,7 @@ pub const View = struct {
         if (!b.done.load(.acquire)) return;
         b.wait();
         view.bake = null;
-        defer gpa.destroy(b);
+        defer b.destroy();
         view.installBake(b, e, renderer, area) catch |err| {
             b.mesh.deinit();
             if (view.stale) return;
@@ -321,7 +332,7 @@ pub const View = struct {
     fn installBake(view: *View, b: *Bake, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         try b.result;
         try b.mesh.upload();
-        try area.loadEditor(&b.mesh.world);
+        try area.loadEditorOn(&b.mesh.world, b.ground.?);
         renderer.dropCachedShadows();
         renderer.grove.deinit();
         renderer.grove = b.mesh;
@@ -366,7 +377,7 @@ pub const View = struct {
         }
         try view.collect(e, looks.generators, area);
         renderer.scene = .{
-            .props = .{ .gates = view.gates.constSlice(), .braziers = view.braziers.constSlice(), .ground = &e.ground, .cull = false },
+            .props = .{ .gates = view.gates.constSlice(), .braziers = view.braziers.constSlice(), .ground = e.builtGround(), .cull = false },
             .live = .{ .ctx = view, .draw = drawLive },
             .moved = view.live_moved,
         };
@@ -410,8 +421,8 @@ pub const View = struct {
         view.game.items = .{};
         view.game.chests = .{};
         var c = Collection{ .recipes = recipes };
-        for (e.map.placements.items) |p| try view.collectOne(p, &e.ground, &c, area);
-        if (e.ghost) |p| try view.collectOne(p, &e.ground, &c, area);
+        for (e.map.placements.items) |p| try view.collectOne(p, e.builtGround(), &c, area);
+        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
         view.trimSpecimens(c.specimens_used);
         view.pose(e, c.spawns.constSlice());
         try view.trackCasters();
@@ -427,13 +438,10 @@ pub const View = struct {
     }
 
     fn collectOne(view: *View, p: Placement, ground: *const arena.terrain.Ground, c: *Collection, area: *arena.Arena) !void {
-        if (arena.PlacementCap.of(p.kind)) |cap| switch (cap) {
-            .trees, .ruins => {},
-            else => return view.collectActor(cap, ground.seat(p), area.cuts().fitting(p), c),
-        };
+        if (!grove.baked(p.kind)) return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), c);
         if (p.id != world.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
-        const matrices = grove.liveMatrices(ground.seat(p), c.recipes, batch.items);
+        const matrices = grove.liveMatrices(p, ground, c.recipes, batch.items);
         for (batch.items, matrices.constSlice()) |item, matrix| {
             if (item.count == 0) continue;
             try view.draws.append(gpa, .{
@@ -447,13 +455,14 @@ pub const View = struct {
 
     fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, c: *Collection) void {
         switch (cap) {
-            .items => view.game.items.appendAssumeCapacity(sim.v(seated.x, seated.lift, seated.z)),
+            .items => view.game.items.append(arena.standing(seated)) catch {},
             .chests => view.game.chests.append(.{ .at = arena.chestOf(seated) }) catch {},
             .birds => view.game.birds.append(sim.Bird.spawn(seated, fitting)) catch {},
             .gates => view.gates.append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
             .braziers => view.braziers.append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
             .spawns => c.spawns.append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
-            .ramps, .ladders, .trees, .ruins => {},
+            .ramps, .ladders => {},
+            .trees, .ruins => unreachable,
         }
     }
 
@@ -468,10 +477,15 @@ pub const View = struct {
         g.placeFoes(spawns);
     }
 
+    const unfiltered = retro.Settings{};
+
+    pub fn filter(view: *const View, settings: *const retro.Settings) *const retro.Settings {
+        return if (view.preview) settings else &unfiltered;
+    }
+
     pub fn draw(view: *View, renderer: *lighting.Renderer, camera: rl.Camera3D, looks: wardrobe.Looks, settings: *const retro.Settings, time: f32, area: *arena.Arena) !void {
-        const off = retro.Settings{};
         view.game.time = time;
-        try renderer.draw(&view.game, camera, day_phase, if (view.preview) settings else &off, time, looks, area);
+        try renderer.draw(&view.game, camera, day_phase, view.filter(settings), time, looks, area);
         view.live_moved = false;
     }
 };
@@ -526,7 +540,7 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| rl.drawLine3D(a, b, ui.floor_edge);
 }
 
-const Rim = std.BoundedArray(V, 1 + 8 * arena.terrain.side);
+const Rim = std.BoundedArray(V, 1 + 4 * arena.terrain.halfCellSteps(world.max_floor, 0));
 
 fn buildRim(points: *Rim, e: *const editor.Editor) void {
     points.len = 0;
@@ -535,7 +549,7 @@ fn buildRim(points: *Rim, e: *const editor.Editor) void {
     const corners = [_][2]f32{ .{ -hx, -hz }, .{ hx, -hz }, .{ hx, hz }, .{ -hx, hz } };
     for (corners, 0..) |a, i| {
         const b = corners[(i + 1) % corners.len];
-        const steps: usize = if (e.ground.flat) 1 else @intFromFloat(@ceil(@max(@abs(b[0] - a[0]), @abs(b[1] - a[1])) / (arena.terrain.cell / 2)));
+        const steps: usize = if (e.builtGround().flat) 1 else arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]);
         if (i == 0) points.appendAssumeCapacity(e.overlayPoint(a[0] * rim_inset, a[1] * rim_inset));
         for (1..steps + 1) |k| {
             const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
@@ -625,7 +639,7 @@ test "moving and posing a live tree reuses its specimen for every surface and sh
         try view.trackCasters();
         try std.testing.expect(view.live_moved);
         try std.testing.expectEqual(@as(usize, 1), view.specimens.count());
-        const matrices = grove.liveMatrices(ground.seat(p), c.recipes, batch.items);
+        const matrices = grove.liveMatrices(p, ground, c.recipes, batch.items);
         var i: usize = 0;
         var count: usize = 0;
         for (batch.items, matrices.constSlice()) |item, matrix| {

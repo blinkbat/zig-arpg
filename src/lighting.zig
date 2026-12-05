@@ -16,7 +16,7 @@ const world = @import("world.zig");
 const V = rl.Vector3;
 const v = V.init;
 const gl = rl.gl;
-extern var glad_glPixelStorei: *const fn (u32, i32) callconv(if (@import("builtin").os.tag == .windows) .winapi else .c) void;
+extern var glad_glPixelStorei: *const fn (u32, i32) callconv(render_target.gl_callconv) void;
 const gl_unpack_row_length = 0x0CF2;
 
 const sun_size = 2048;
@@ -49,9 +49,11 @@ const SceneSampler = enum(i32) {
     }
 };
 
+const texture_units = 16;
+
 comptime {
-    std.debug.assert(depthSlot(max_layers - 1) < 16);
-    for (std.enums.values(SceneSampler)) |s| std.debug.assert(s.slot() < 16);
+    std.debug.assert(depthSlot(max_layers - 1) < texture_units);
+    for (std.enums.values(SceneSampler)) |s| std.debug.assert(s.slot() < texture_units);
 }
 
 // Project onto the active framebuffer in bottom-left OpenGL pixel coordinates.
@@ -119,6 +121,7 @@ const Air = struct {
     direct: V,
     ambient: V,
     mist: V,
+    day: f32,
 };
 
 fn environment(phase: f32) Air {
@@ -140,6 +143,7 @@ fn environment(phase: f32) Air {
         .direct = rl.math.vector3Scale(key, horizon * 1.24),
         .ambient = rl.math.vector3Lerp(ambient, haze, 0.14 * twilight),
         .mist = rl.math.vector3Lerp(air, haze, 0.62 * twilight),
+        .day = day,
     };
 }
 
@@ -149,12 +153,13 @@ const loadShader = render_target.loadShader;
 const Grove = @import("grove.zig").Mesh;
 
 // Snap in light space so static shadow edges hold still while the view pans.
-// The coarse whole-texel step lets the cached static casters survive ~2 m of travel.
+// The coarse whole-texel step lets the cached static casters survive a short stretch of travel.
 const sun_snap_texels = 89;
 const sun_steps = 8192;
 fn sunTarget(direction: V, focus: V) V {
-    const right = rl.math.vector3Normalize(rl.math.vector3CrossProduct(v(0, 1, 0), direction));
-    const up = rl.math.vector3CrossProduct(direction, right);
+    const frame = paper.basis(direction, v(0, 1, 0), null);
+    const right = frame.x;
+    const up = frame.y;
     const step: f32 = sun_snap_texels * sun_extent / @as(f32, sun_size);
     const x = @round(rl.math.vector3DotProduct(focus, right) / step) * step;
     const y = @round(rl.math.vector3DotProduct(focus, up) / step) * step;
@@ -162,7 +167,7 @@ fn sunTarget(direction: V, focus: V) V {
     return rl.math.vector3Add(rl.math.vector3Add(rl.math.vector3Scale(right, x), rl.math.vector3Scale(up, y)), rl.math.vector3Scale(direction, depth));
 }
 
-const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, fogColor, lantern, itemCount, @"itemLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, stoneCount, trunkCount, brazierCount, model, time, flamePass };
+const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, itemCount, @"itemLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, stoneCount, trunkCount, brazierCount, model, time, flamePass };
 const Uniforms = render_target.Locations(Uniform);
 const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
 
@@ -225,11 +230,26 @@ fn bindLayer(i: usize, color: ?u32, depth: ?u32) void {
 
 const MapRow = enum(u8) { footprint, span, axis, trunk, brazier };
 const map_rows = @typeInfo(MapRow).@"enum".fields.len;
+
+fn mapRow(texels: [][4]f32, width: usize, row: MapRow) [][4]f32 {
+    return texels[@as(usize, @intFromEnum(row)) * width ..][0..width];
+}
 // Below every ground level: marks a cell with no pond in the ground texture.
 const dry_water: f32 = -1e6;
 
+// The surface shader picks a cube face by the largest axis, which only matches a 90° face.
+const lamp_fov = std.math.pi / 2.0;
+
+fn lampProjection() rl.Matrix {
+    return rl.math.matrixPerspective(lamp_fov, 1, lamp_near, lamp_far);
+}
+
 const surface_fragment = blk: {
     const source = @embedFile("surface.frag");
+    @setEvalBranchQuota(1_000_000);
+    for (std.enums.values(terrain.Border)) |border| {
+        if (std.mem.indexOf(u8, source, "border_" ++ @tagName(border)) == null) @compileError("surface.frag never draws border_" ++ @tagName(border));
+    }
     const sight_geometry = std.fmt.comptimePrint(
         \\uniform sampler2D mapData;
         \\uniform int {s};
@@ -259,10 +279,10 @@ const surface_fragment = blk: {
         \\uniform bool groundFlat;
         \\uniform float groundLowest;
         \\uniform vec2 groundExtent;
-        \\const float groundCell = {d}, groundHalf = {d}, dryWater = {d}, groundStride = {d};
-        \\const int groundSide = {d}, coverPlane = {d};
+        \\const float groundCell = {d}, groundHalf = {d}, dryWater = {d}, groundStride = {d}, groundStep = {d};
+        \\const int groundSide = {d}, coverPlane = {d}, coverRadius = {d};
         \\
-    , .{ terrain.cell, terrain.half, dry_water, terrain.climb, terrain.side, @as(usize, @intFromEnum(GroundPlane.cover)) * terrain.side }) ++ ground_texel_glsl;
+    , .{ terrain.cell, terrain.half, dry_water, terrain.climb, terrain.step, terrain.side, @as(usize, @intFromEnum(GroundPlane.cover)) * terrain.side, cover_radius }) ++ ground_texel_glsl;
     const banks = bank_table: {
         var turns: [terrain.turns.len][]const u8 = undefined;
         for (terrain.turns, &turns) |d, *turn| turn.* = std.fmt.comptimePrint("ivec2({d},{d})", .{ d[0], d[1] });
@@ -272,7 +292,7 @@ const surface_fragment = blk: {
         const profile_list = profiles;
         break :bank_table render_target.glslArray("ivec2", "turns", "", &turn_list) ++ render_target.glslArray("vec4", "bankProfiles", "", &profile_list);
     };
-    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ render_target.luma_glsl ++ wardrobe.material_glsl ++ source);
+    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ render_target.linear_depth_glsl ++ wardrobe.material_glsl ++ source);
 };
 
 const fog_glsl = sightGlsl("groundSight", vision.ground_channels) ++ sightGlsl("objectSight", vision.object_channels);
@@ -290,15 +310,17 @@ fn groundTexel(k: terrain.Cell, corners: u32) [4]f32 {
     return .{ k.y, if (corners == 0) k.gx else @floatFromInt(corners), if (corners == 0) k.gz else 1, if (k.wet) k.water else dry_water };
 }
 
+// The surface shader blends each cell's cover with the cells this many steps around it.
+const cover_radius = 1;
+
 fn coverTexel(g: *const terrain.Ground, index: usize) [4]f32 {
     const k = g.cells[index];
-    const x = index % terrain.side;
-    const y = index / terrain.side;
+    const x, const y = terrain.coords(index);
     const uniform = uniform: {
-        if (x == 0 or y == 0 or x + 1 == terrain.side or y + 1 == terrain.side) break :uniform false;
-        for (y - 1..y + 2) |row| {
-            const first = terrain.index(x - 1, row);
-            for (g.cells[first..][0..3]) |neighbor| if (neighbor.cover != k.cover) break :uniform false;
+        if (x < cover_radius or y < cover_radius or x + cover_radius >= terrain.side or y + cover_radius >= terrain.side) break :uniform false;
+        for (y - cover_radius..y + cover_radius + 1) |row| {
+            const first = terrain.index(x - cover_radius, row);
+            for (g.cells[first..][0 .. 2 * cover_radius + 1]) |neighbor| if (neighbor.cover != k.cover) break :uniform false;
         }
         break :uniform true;
     };
@@ -307,7 +329,7 @@ fn coverTexel(g: *const terrain.Ground, index: usize) [4]f32 {
 
 fn coverUploadRows(g: *const terrain.Ground, version: u64) ?struct { first: usize, end: usize } {
     const rows = g.coverRowsSince(version) orelse return null;
-    return .{ .first = rows.first -| 1, .end = @min(terrain.side, rows.end + 1) };
+    return .{ .first = rows.first -| cover_radius, .end = @min(terrain.side, rows.end + cover_radius) };
 }
 
 test "painting cover invalidates the surrounding uniform neighborhoods and undo restores them" {
@@ -354,7 +376,7 @@ const ground_texel_glsl = blk: {
 
 // Named as the surface shader's count uniforms, which are declared from these names.
 const MapCounts = struct { groundBlockCount: i32, stoneCount: i32, trunkCount: i32, brazierCount: i32 };
-const flat_sight_eye = arena.floor_y + terrain.stride_reach;
+const flat_sight_eye = arena.floor_y + terrain.eye_lift;
 const map_count_names = blk: {
     var names: []const u8 = "";
     for (std.meta.fieldNames(MapCounts), 0..) |name, i| names = names ++ (if (i == 0) "" else ", ") ++ name;
@@ -365,7 +387,7 @@ const FireRow = std.BoundedArray([4]f32, arena.max_drawn_braziers);
 
 fn fireRow(fires: []const arena.Brazier) FireRow {
     var row = FireRow{};
-    for (fires) |fire| row.appendAssumeCapacity(.{ fire.pos.x, fire.pos.y, fire.pos.z, if (fire.kind == .brazier) 1 else 0.42 });
+    for (fires) |fire| row.appendAssumeCapacity(.{ fire.pos.x, fire.pos.y, fire.pos.z, fire.fire().light });
     return row;
 }
 
@@ -380,7 +402,7 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
     @memset(texels, .{ 0, 0, 0, 0 });
     const at = struct {
         fn cell(t: [][4]f32, w: usize, row: MapRow, i: usize) *[4]f32 {
-            return &t[@as(usize, @intFromEnum(row)) * w + i];
+            return &mapRow(t, w, row)[i];
         }
     }.cell;
     const stone = struct {
@@ -400,7 +422,7 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
             trunk_count += 1;
         }
     }
-    @memcpy(texels[@as(usize, @intFromEnum(MapRow.brazier)) * width ..][0..fires.len], fires.constSlice());
+    @memcpy(mapRow(texels, width, .brazier)[0..fires.len], fires.constSlice());
     return .{ .texels = texels, .width = width, .counts = .{
         .groundBlockCount = @intCast(blocks.len),
         .stoneCount = @intCast(stones),
@@ -613,9 +635,9 @@ pub const Renderer = struct {
         defer rl.endTextureMode();
         rl.clearBackground(.white);
         gl.rlSetClipPlanes(lamp_near, lamp_far);
-        const projection = rl.math.matrixPerspective(std.math.pi / 2.0, 1, lamp_near, lamp_far);
+        const projection = lampProjection();
         for (cube_faces, 0..) |face, i| {
-            const camera = rl.Camera3D{ .position = pos, .target = rl.math.vector3Add(pos, face.direction), .up = face.up, .fovy = 90, .projection = .perspective };
+            const camera = rl.Camera3D{ .position = pos, .target = rl.math.vector3Add(pos, face.direction), .up = face.up, .fovy = std.math.radiansToDegrees(lamp_fov), .projection = .perspective };
             rl.beginMode3D(camera);
             gl.rlSetMatrixProjection(projection);
             gl.rlViewport(@intCast(i % atlas_columns * face_size), @intCast(i / atlas_columns * face_size), face_size, face_size);
@@ -888,6 +910,7 @@ pub const Renderer = struct {
         const rain = if (r.scene == null) g.weather.rain() else 0;
         r.set(.directColor, rl.math.vector3Scale(air.direct, 1 - 0.22 * rain));
         r.set(.ambientColor, air.ambient);
+        r.set(.daylight, air.day);
         r.set(.fogColor, air.mist);
         r.set(.lantern, held);
         var lights: std.BoundedArray(V, game.item_capacity) = .{};
@@ -917,7 +940,6 @@ pub const Renderer = struct {
         r.drawFigureMask();
         r.set(.terrainPass, true);
         art.world(&r.grove, .view, r.surface, r.props(area));
-        gl.rlDrawRenderBatchActive();
         r.figures.chests.draw(r.surface, r.paper.id);
         if (r.scene) |scene| if (scene.live) |live| live.draw(live.ctx, r.surface, .view, r.uniforms.get(.model));
         gl.rlColorMask(true, true, true, false);
@@ -940,14 +962,10 @@ pub const Renderer = struct {
         gl.rlColorMask(true, true, true, true);
         rl.endShaderMode();
         if (lights.len > 0) {
-            gl.rlColorMask(true, true, true, false);
-            paper.translucent(art.drawCrackedSouls, .{ lights.constSlice(), g.time });
-            gl.rlColorMask(true, true, true, true);
+            paper.translucentColor(art.drawCrackedSouls, .{ lights.constSlice(), g.time });
         }
         if (r.scene == null and g.weather.drawsSky()) {
-            gl.rlColorMask(true, true, true, false);
-            paper.translucent(@import("weather.zig").draw, .{ g.weather, g.pos, &g.vision, air.direction, vision.sunElevation(phase), area });
-            gl.rlColorMask(true, true, true, true);
+            paper.translucentColor(@import("weather.zig").draw, .{ g.weather, g.pos, &g.vision, air.direction, vision.sunElevation(phase), area });
         }
         if (r.scene) |scene| if (scene.overlay) |overlay| overlay.draw(overlay.ctx);
         rl.endMode3D();
@@ -1158,7 +1176,7 @@ test "horizon mist shifts from amber at sunrise to violet at sunset" {
 }
 
 test "each lantern atlas view maps receiver distance to the depth used for comparison" {
-    const projection = rl.math.matrixPerspective(std.math.pi / 2.0, 1, lamp_near, lamp_far);
+    const projection = lampProjection();
     const center = v(3.1, 1.26, -2.7);
     for (cube_faces) |face| {
         const view = rl.math.matrixLookAt(center, rl.math.vector3Add(center, face.direction), face.up);
@@ -1191,7 +1209,7 @@ test "flat floor sight passes below lifted masonry and trunks" {
     const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()));
     defer std.testing.allocator.free(data.texels);
     try std.testing.expectEqual(@as(i32, 1), data.counts.trunkCount);
-    try std.testing.expectEqual(@as(f32, -3), data.texels[@intFromEnum(MapRow.trunk) * data.width][0]);
+    try std.testing.expectEqual(@as(f32, -3), mapRow(data.texels, data.width, .trunk)[0][0]);
 }
 
 test "the map texture cache distinguishes arenas and changed trunk recipes" {
@@ -1234,11 +1252,11 @@ test "map light texels follow a moved editor fixture and the extra ghost, then r
     const editor_fires = fireRow(r.props(area).braziers);
     const data = try mapTexels(std.testing.allocator, area, &editor_fires);
     defer std.testing.allocator.free(data.texels);
-    const row = data.texels[@as(usize, @intFromEnum(MapRow.brazier)) * data.width ..];
+    const row = mapRow(data.texels, data.width, .brazier);
     try std.testing.expectEqual(@as(i32, live.len), data.counts.brazierCount);
     try std.testing.expectEqual(play.get(0)[0] + 2, row[0][0]);
     const ghost = live[live.len - 1].pos;
-    try std.testing.expectEqual([4]f32{ ghost.x, ghost.y, ghost.z, 0.42 }, row[live.len - 1]);
+    try std.testing.expectEqual([4]f32{ ghost.x, ghost.y, ghost.z, live[live.len - 1].fire().light }, row[live.len - 1]);
     r.scene = null;
     try std.testing.expectEqualSlices([4]f32, play.constSlice(), fireRow(r.props(area).braziers).constSlice());
 }

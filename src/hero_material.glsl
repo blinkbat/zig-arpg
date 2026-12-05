@@ -1,3 +1,5 @@
+const vec3 fireColor = vec3(1.0, 0.42, 0.115);
+
 // Editable parts and steel use dedicated UV bands. Ordinary scene UVs occupy band zero.
 int materialBand(vec2 uv) {
     return int(floor(uv.x / float(bandStride) + 0.5));
@@ -105,7 +107,7 @@ vec3 weatheredStone(vec3 dye, vec3 p, vec3 n) {
     float damp = (1.0-smoothstep(0.01,0.88,p.y)) * (0.40+0.60*beds);
     float lichen = smoothstep(0.63,0.79,pockets+0.08*max(0.0,n.y)+0.13*damp);
     vec3 rock = dye*(0.90+0.18*beds)*(1.0-0.28*damp);
-    vec3 crust = dot(dye,vec3(0.30,0.58,0.12))*vec3(0.68,0.76,0.49);
+    vec3 crust = luma(dye)*vec3(0.68,0.76,0.49);
     return mix(rock,crust,0.64*lichen);
 }
 

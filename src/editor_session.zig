@@ -21,7 +21,6 @@ const looks_store = @import("looks_store.zig");
 const Looks = wardrobe.Looks;
 const driver = @import("driver.zig");
 const Driver = driver.Driver;
-const primed = driver.primed;
 const cameraFor = @import("play_view.zig").cameraFor;
 
 test "saving only looks preserves the on-disk map, and discard restores the last map and name" {
@@ -32,20 +31,20 @@ test "saving only looks preserves the on-disk map, and discard restores the last
     var session = Session{ .editor = editor.Editor.init(tmp.dir) };
     defer session.deinit();
     var saved = Looks{};
-    session.editor.newMap("test_saved", 28, 30);
+    session.editor.newMap(world.fixtureName("saved"), 28, 30);
     try std.testing.expect(try session.save(&store, &saved, .{}));
     var external = world.World{ .floor_w = 48 };
     defer external.deinit();
-    try session.editor.store.save(&external, "test_saved");
+    try session.editor.store.save(&external, world.fixtureName("saved"));
     session.draft.cape.green ^= 1;
     try std.testing.expect(try session.save(&store, &saved, .{}));
     try std.testing.expectEqual(session.draft, try store.load());
-    var disk = try session.editor.store.load("test_saved");
+    var disk = try session.editor.store.load(world.fixtureName("saved"));
     defer disk.deinit();
     try std.testing.expectEqual(external.floor_w, disk.floor_w);
-    session.editor.newMap("test_unsaved", 40, 40);
+    session.editor.newMap(world.fixtureName("unsaved"), 40, 40);
     try session.discard(saved);
-    try std.testing.expectEqualStrings("test_saved", session.editor.name.constSlice());
+    try std.testing.expectEqualStrings(world.fixtureName("saved"), session.editor.name.constSlice());
     try std.testing.expectEqual(@as(f32, 28), session.editor.map.floor_w);
 }
 
@@ -140,11 +139,11 @@ test "open and new protect pending map edits while keeping look edits in the dra
     session.editor.rename("forbidden_in_tests");
     _ = try session.handle(.{ .save = save_as }, c, area);
     try std.testing.expect(session.editor.dirty and session.panel.prompt == null);
-    session.editor.rename("test_before_open");
+    session.editor.rename(world.fixtureName("before_open"));
     _ = try session.handle(.{ .save = save_as }, c, area);
     try std.testing.expect(!session.editor.dirty and session.panel.prompt.? == .open);
     try std.testing.expect(!std.meta.eql(saved, session.draft));
-    var written = try session.editor.store.load("test_before_open");
+    var written = try session.editor.store.load(world.fixtureName("before_open"));
     defer written.deinit();
     try std.testing.expectEqual(@as(f32, 30), written.floor_w);
 }
@@ -171,6 +170,11 @@ pub const Session = struct {
         s.tool.deinit();
         s.panel.deinit();
         s.view.deinit();
+    }
+
+    pub fn closeFixture(s: *Session, renderer: *lighting.Renderer) void {
+        renderer.scene = null;
+        s.deinit();
     }
 
     pub fn enter(s: *Session, map: *const world.World, name: []const u8, renderer: *lighting.Renderer, saved: Looks, area: *arena.Arena) !void {
@@ -249,7 +253,7 @@ pub const Session = struct {
             return true;
         }
         if (s.editor.name.len == 0) {
-            s.panel.prompt = .{ .new = .{ .w = s.editor.map.floor_w, .d = s.editor.map.floor_d, .save_as = request } };
+            s.panel.openPrompt(.{ .new = .{ .w = s.editor.map.floor_w, .d = s.editor.map.floor_d, .save_as = request } });
             return false;
         }
         s.editor.save() catch |err| {
@@ -274,9 +278,10 @@ pub const Session = struct {
         };
         const spot = start orelse return s.editor.say("Move the camera target to open ground to playtest", .{});
         s.handToPlay(renderer, area);
-        var g = sim.Game.fresh(area);
+        s.playtest = sim.Game.fresh(area);
+        const g = &s.playtest.?;
         g.pos = spot;
-        s.playtest = primed(g, phase, area);
+        driver.prime(g, phase, area);
         s.playtest_phase = phase;
         s.driver = .{};
     }
@@ -338,7 +343,10 @@ pub const Session = struct {
         const prompt_was_open = s.panel.prompt != null;
         const context = Context{ .renderer = renderer, .store = store, .saved = saved, .phase = phase, .play_map = play_map, .viewer = viewer };
         const previous_selection = s.editor.lead();
-        if (menu_input.mouse_pressed) try s.editor.bankLooks();
+        if (menu_input.mouse_pressed) {
+            try s.tool.endWheel(&s.editor);
+            try s.editor.bankLooks();
+        }
         const request = try s.panel.update(&s.editor, &s.look, &s.draft, menu_input, size, rl.getMousePosition(), dt, area);
         const look_changed = !std.meta.eql(before_draft, s.draft);
         if (look_changed) s.editor.changeLooks(before_draft, s.draft);
@@ -348,31 +356,24 @@ pub const Session = struct {
         const modal = prompt_was_open or s.panel.prompt != null;
         if (!modal) {
             const arrows_taken = s.panel.tab == .look and s.look.tuning;
-            const in = editor_input.Input.sample(s.editor.orbit.camera(), if (s.view.preview) filter.* else .{}, s.panel.overUi(view, rl.getMousePosition()), arrows_taken, dt);
+            const in = editor_input.Input.sample(s.editor.orbit.camera(), s.view.filter(filter).*, menu_input, s.panel.overUi(view, rl.getMousePosition()), arrows_taken, dt);
             if (s.look.isolated) {
-                if (in.escape or in.isolate) {
+                if (in.escape or in.has(.isolate)) {
                     s.look.setIsolated(false);
-                } else if (in.save) {
-                    _ = try s.handle(.{ .save = .{} }, context, area);
-                } else if (in.playtest) {
-                    _ = try s.handle(.playtest, context, area);
-                } else if (in.undo or in.redo) {
-                    const change = if (in.undo) try s.editor.undo() else try s.editor.redo();
-                    if (change) |l| s.draft = l.after;
+                } else if (editor_tool.sessionKey(in)) |r| {
+                    if (try s.handle(r, context, area)) return true;
+                } else if (in.has(.undo) or in.has(.redo)) {
+                    if (try s.editor.stepHistory(in.has(.undo), in.has(.redo))) |l| s.draft = l.after;
                 } else {
                     s.look.orbitIsolated(menu_input, view.toView(rl.getMousePosition()), view, dt);
-                    if (s.look.model == .hero) viewer.advance(s.look.clip, dt);
-                    if (s.look.model == .golem) viewer.golem_time += dt;
+                    viewer.animate(s.look.model, s.look.clip, dt);
                 }
             } else switch (try s.tool.update(&s.editor, in)) {
                 .none => {},
                 .looks => |after| s.draft = after,
-                .isolate => try s.isolate(viewer),
                 .preview => s.view.preview = !s.view.preview,
-                .menu => |m| s.panel.prompt = .{ .menu = m },
-                .save => if (try s.handle(.{ .save = .{} }, context, area)) return true,
-                .playtest => if (try s.handle(.playtest, context, area)) return true,
-                .leave => if (try s.handle(.{ .transition = .leave }, context, area)) return true,
+                .menu => |m| s.panel.openPrompt(.{ .menu = m }),
+                .session => |r| if (try s.handle(r, context, area)) return true,
             }
             if (s.editor.lead() != previous_selection) s.followSelection();
         }
@@ -383,9 +384,7 @@ pub const Session = struct {
     }
 
     fn isolate(s: *Session, viewer: *Viewer) !void {
-        try s.tool.finishGesture(&s.editor);
         try s.look.settle(&s.editor);
-        s.panel.gauge = null;
         s.panel.tab = .look;
         s.look.setIsolated(true);
         viewer.reset(s.look.clip);
@@ -396,7 +395,7 @@ pub const Session = struct {
     fn handle(s: *Session, request: editor_panel.Request, c: Context, area: *arena.Arena) !bool {
         if (request != .none and request != .opened) {
             try s.tool.finishGesture(&s.editor);
-            s.panel.gauge = null;
+            s.panel.dropGauge();
         }
         switch (request) {
             .none => {},
@@ -408,7 +407,7 @@ pub const Session = struct {
             .isolate => try s.isolate(c.viewer),
             .transition => |dest| {
                 const dirty = if (dest == .leave) s.unsaved(c.saved.*) else s.editor.dirty;
-                if (dirty) s.panel.prompt = .{ .unsaved = dest } else return s.proceed(dest, c, area);
+                if (dirty) s.panel.openPrompt(.{ .unsaved = dest }) else return s.proceed(dest, c, area);
             },
             .discard => |dest| {
                 if (dest == .leave) try s.discard(c.saved.*);
@@ -436,7 +435,7 @@ pub const Session = struct {
             try viewer.draw(s.look.model, s.look.orbit, s.draft, s.look.shoot_detail);
         } else {
             const camera = s.editor.orbit.camera();
-            const curved = s.view.preview and settings.value(.curve) > 0;
+            const curved = s.view.filter(settings).value(.curve) > 0;
             if (curved) renderer.scene.?.overlay = .{ .ctx = s, .draw = drawOverlays };
             defer renderer.scene.?.overlay = null;
             try s.view.draw(renderer, camera, s.draft, settings, @floatCast(rl.getTime()), area);

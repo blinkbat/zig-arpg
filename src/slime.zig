@@ -205,8 +205,10 @@ fn eye(p: Paper, tell: bool) void {
     const across = frame.x;
     const up = frame.y;
     const big = 0.15 * size;
+    const rim_sides = 12;
+    const rim_depth = big * 0.95;
     const tipped = along(up, out, -0.2);
-    const rim = paper.section(12, center, across, tipped, big, big * 0.95);
+    const rim = paper.section(rim_sides, center, across, tipped, big, rim_depth);
     const dome = along(center, out, 0.05 * size);
     ink.fan(dome, &rim, sclera);
     const iris_center = along(center, out, iris_lift * size);
@@ -215,7 +217,7 @@ fn eye(p: Paper, tell: bool) void {
     const shine = vm.vector3Add(along(iris_center, out, 0.012), vm.vector3Add(vm.vector3Scale(across, 0.2 * big), vm.vector3Scale(up, 0.25 * big)));
     const s = 0.16 * big;
     ink.quad(along(shine, across, -s), along(shine, up, -s), along(shine, across, s), along(shine, up, s), glint);
-    const lid = paper.lid(12, along(center, out, iris_lift * size + 0.018), across, tipped, big, big * 0.95, p.map.pose.shut);
+    const lid = paper.lid(rim_sides, along(center, out, iris_lift * size + 0.018), across, tipped, big, rim_depth, p.map.pose.shut);
     ink.fan(lid.center, &lid.edge, gel_shade);
 }
 

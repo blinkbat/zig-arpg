@@ -62,9 +62,11 @@ fn applySavedFields(target: anytype, value: std.json.Value) !void {
     }
 }
 
-// The earlier editor saved only the hero's three garments to hero.json.
+// The earlier editor saved only the hero's garments to this file.
+const legacy_outfit = "hero.json";
+
 fn readOutfit(dir: std.fs.Dir) !Looks {
-    const defaults = Material{ .red = 0, .green = 0, .blue = 0 };
+    const defaults = Material.blank;
     const Finish = struct { smoothness: u8 = defaults.smoothness, variance: u8 = defaults.variance, size: u8 = defaults.size, red: u8, green: u8, blue: u8 };
     const Outfit = struct {
         finishes: struct { hat: ?Finish = null, coat: ?Finish = null, cape: ?Finish = null } = .{},
@@ -72,12 +74,12 @@ fn readOutfit(dir: std.fs.Dir) !Looks {
         coat: ?Pattern = null,
         cape: ?Pattern = null,
     };
-    const data = try dir.readFileAlloc(allocator, "hero.json", 64 * 1024);
+    const data = try dir.readFileAlloc(allocator, legacy_outfit, 64 * 1024);
     defer allocator.free(data);
     const value = try std.json.parseFromSlice(Outfit, allocator, data, .{ .ignore_unknown_fields = true });
     defer value.deinit();
     var looks = try bundledLooks();
-    inline for (.{ "hat", "coat", "cape" }) |garment| {
+    inline for (comptime std.meta.fieldNames(@FieldType(Outfit, "finishes"))) |garment| {
         const m = &@field(looks, garment);
         if (@field(value.value, garment)) |pattern| m.pattern = pattern;
         if (@field(value.value.finishes, garment)) |f| {
@@ -224,7 +226,7 @@ test "partial generator and material saves inherit only missing settings" {
 test "saves replace the previous looks and a legacy hero outfit migrates" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "hero.json", .data = "{\"finishes\":{\"coat\":{\"smoothness\":127,\"variance\":202,\"size\":11,\"red\":58,\"green\":64,\"blue\":201}},\"coat\":\"brick\"}" });
+    try tmp.dir.writeFile(.{ .sub_path = legacy_outfit, .data = "{\"finishes\":{\"coat\":{\"smoothness\":127,\"variance\":202,\"size\":11,\"red\":58,\"green\":64,\"blue\":201}},\"coat\":\"brick\"}" });
     const migrated = try readFrom(tmp.dir);
     var expected = try bundledLooks();
     expected.coat.pattern = .brick;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const calc = @import("calc.zig");
 const sim = @import("game.zig");
 const vision = @import("vision.zig");
 const arena = @import("arena.zig");
@@ -39,24 +40,22 @@ pub const Driver = struct {
         if (input.cycle_target != 0) d.pending.cycle_target = input.cycle_target;
         if (input.guard_pressed) {
             const aim = input.facingDirection();
-            d.pending.aim = sim.directionOrFacing(aim, g.face);
+            d.pending.aim = calc.directionOrFacing(aim, g.face);
         } else if (!d.pending.guard_pressed) {
             d.pending.aim = input.aim;
         }
         if (input.requestedAction() != .idle) {
-            d.pending.attack = input.attack;
-            d.pending.heavy = input.heavy;
-            d.pending.parry = input.parry;
-            d.pending.roll = input.roll;
+            inline for (sim.Input.combat_presses) |press| @field(d.pending, press.field) = @field(input, press.field);
             d.pending.combat_press = .{
-                .direction = sim.directionOrFacing(input.combatDirection(), g.face),
+                .direction = calc.directionOrFacing(input.combatDirection(), g.face),
                 .moving_roll = input.movingRoll(),
             };
         }
         d.pending.guard = input.guard;
-        d.pending.guard_pressed = d.pending.guard_pressed or input.guard_pressed;
-        d.pending.interact = d.pending.interact or input.interact;
-        d.pending.heal = d.pending.heal or input.heal;
+        inline for (sim.Input.latched_presses) |press| {
+            const name = @tagName(press);
+            @field(d.pending, name) = @field(d.pending, name) or @field(input, name);
+        }
         while (d.lag >= sim.tick) {
             var step = d.pending;
             step.guard = step.guard or step.guard_pressed;
@@ -70,14 +69,14 @@ pub const Driver = struct {
 };
 
 pub fn freshGame(phase: f32, area: *arena.Arena) sim.Game {
-    return primed(sim.Game.fresh(area), phase, area);
+    var g = sim.Game.fresh(area);
+    prime(&g, phase, area);
+    return g;
 }
 
-pub fn primed(game: sim.Game, phase: f32, area: *arena.Arena) sim.Game {
-    var g = game;
+pub fn prime(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     g.vision.setPhase(phase, null);
     g.vision.reveal(g.pos, area);
-    return g;
 }
 
 test "a sub-tick attack preserves its direction and is spent once" {

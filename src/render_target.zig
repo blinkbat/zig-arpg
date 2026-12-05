@@ -6,11 +6,19 @@ pub const depth_buffer_bit: i32 = 0x0100;
 pub const color_buffer_bit: i32 = 0x4000;
 
 pub const glsl_version = "#version 330\n";
+pub const gl_callconv: std.builtin.CallingConvention = if (@import("builtin").os.tag == .windows) .winapi else .c;
 pub const luma_weights = [3]f32{ 0.299, 0.587, 0.114 };
 pub const luma_glsl = std.fmt.comptimePrint("float luma(vec3 c) {{ return dot(c, vec3({d}, {d}, {d})); }}\n", .{ luma_weights[0], luma_weights[1], luma_weights[2] });
 
+pub const linear_depth_glsl = "float linearDepth(float d, float n, float f) { return n * f / (f - d * (f - n)); }\n";
+
 pub fn luma(c: rl.Color) f32 {
     return (luma_weights[0] * @as(f32, @floatFromInt(c.r)) + luma_weights[1] * @as(f32, @floatFromInt(c.g)) + luma_weights[2] * @as(f32, @floatFromInt(c.b))) / 255.0;
+}
+
+pub fn glslFloat(comptime x: f32) []const u8 {
+    const digits = std.fmt.comptimePrint("{d}", .{x});
+    return if (std.mem.indexOfAny(u8, digits, ".e") == null) digits ++ ".0" else digits;
 }
 
 pub fn glslArray(comptime T: []const u8, comptime name: []const u8, comptime size: []const u8, comptime elements: []const []const u8) []const u8 {

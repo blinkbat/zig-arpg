@@ -44,12 +44,10 @@ pub const Orbit = struct {
     }
 
     fn camera(o: Orbit, model: wardrobe.Model, aspect: f32) rl.Camera3D {
-        const s = @sin(o.yaw);
-        const c = @cos(o.yaw);
-        const h = @cos(o.pitch);
-        const y = @sin(o.pitch);
+        const view = @import("calc.zig").frame(o.yaw, o.pitch);
         const frame = framing(model);
-        return .{ .position = V(5 * s * h, frame.target_y + 5 * y, 5 * c * h), .target = V(0, frame.target_y, 0), .up = V(-s * y, h, -c * y), .projection = .orthographic, .fovy = @max(frame.height, frame.width / aspect) };
+        const target = V(0, frame.target_y, 0);
+        return .{ .position = rl.math.vector3Add(target, rl.math.vector3Scale(view.forward, 5)), .target = target, .up = view.up, .projection = .orthographic, .fovy = @max(frame.height, frame.width / aspect) };
     }
 };
 
@@ -137,6 +135,14 @@ pub const Viewer = struct {
         viewer.ticks = 0;
         viewer.lag = 0;
         viewer.game = mannequin();
+    }
+
+    pub fn animate(viewer: *Viewer, model: wardrobe.Model, clip: Clip, dt: f32) void {
+        switch (model) {
+            .hero => viewer.advance(clip, dt),
+            .golem => viewer.golem_time += dt,
+            else => {},
+        }
     }
 
     pub fn advance(viewer: *Viewer, clip: Clip, dt: f32) void {
@@ -271,14 +277,9 @@ pub const Viewer = struct {
                 }
                 viewer.drawFigure(m, false);
             },
-            .slime, .pib, .bloat, .golem => {
-                const pose: art.FoePose = switch (model) {
-                    .slime => .{ .slime = .{ .pos = preview_origin, .face = facing } },
-                    .pib => .{ .pib = .{ .pos = preview_origin, .face = facing } },
-                    .bloat => .{ .bloat = .{ .pos = preview_origin, .face = facing } },
-                    .golem => .{ .golem = .{ .pos = preview_origin, .face = facing, .wave = viewer.golem_time * golem_model.wave_rate } },
-                    else => unreachable,
-                };
+            inline .slime, .pib, .bloat, .golem => |foe| {
+                var pose = @unionInit(art.FoePose, @tagName(foe), .{ .pos = preview_origin, .face = facing });
+                if (foe == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
                 if (viewer.figure_model != model or model == .golem) {
                     viewer.figure_model = null;
                     try pose.build(false, false, &viewer.figure, &viewer.shell);

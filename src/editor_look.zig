@@ -1,4 +1,3 @@
-const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const std = @import("std");
 const rl = @import("raylib");
@@ -25,14 +24,11 @@ const Size = ui.Size;
 const inspector_w = ui.inspector_w;
 const inspectorX = ui.inspectorX;
 const forest = ui.forest;
-const tile = ui.tile;
 const moss_ink = ui.moss_ink;
 const pale = ui.pale;
 const pen = ui.pen;
 const rule = ui.rule;
-const row_fill = ui.row_fill;
 const button = ui.button;
-const hoverOutline = ui.hoverOutline;
 const text = ui.text;
 const top: f32 = 72;
 
@@ -47,15 +43,35 @@ pub const Panel = enum {
         return if (part.layered()) &.{ .color, .texture, .strata } else &.{ .color, .texture };
     }
 
+    fn groups(p: Panel) []const SliderGroup {
+        return switch (p) {
+            .color => &.{ grade_group, rgb_group },
+            .texture => &.{texture_group},
+            .variation => &.{variation_group},
+            .strata => &.{strata_group},
+        };
+    }
+
     pub fn sliders(p: Panel) []const Slider {
         return switch (p) {
-            .color => &(wardrobe.grade_sliders ++ wardrobe.rgb_sliders),
-            .texture => &wardrobe.texture_sliders,
-            .variation => &wardrobe.variation_sliders,
-            .strata => &wardrobe.strata_sliders,
+            inline else => |panel| comptime blk: {
+                var all: []const Slider = &.{};
+                for (panel.groups()) |group| all = all ++ group.sliders;
+                const flat = all[0..all.len].*;
+                break :blk &flat;
+            },
         };
     }
 };
+
+test "every slider has a row on some panel" {
+    for (std.enums.values(Slider)) |slider| {
+        const shown = for (std.enums.values(Panel)) |panel| {
+            if (std.mem.indexOfScalar(Slider, panel.sliders(), slider) != null) break true;
+        } else false;
+        try testing.expect(shown);
+    }
+}
 
 fn variationHeading(model: Model) ?[:0]const u8 {
     return switch (model) {
@@ -101,12 +117,13 @@ const dye_heading_y = grade_group.end() + 8;
 const rgb_group = SliderGroup{ .sliders = &wardrobe.rgb_sliders, .first = dye_heading_y + 33, .pitch = 45 };
 const swatch_top = heading_y + 30;
 const swatch_pitch = 42;
+const grade_step = 3;
 const swatch_columns = 2;
-const surface_heading_y = swatch_top + swatch_pitch * ((patterns.len + swatch_columns - 1) / swatch_columns) + 10;
-const texture_group = SliderGroup{ .sliders = Panel.texture.sliders(), .first = surface_heading_y + 31, .pitch = 51 };
-const variation_group = SliderGroup{ .sliders = Panel.variation.sliders(), .first = heading_y + 34, .pitch = 54 };
+const surface_heading_y = swatch_top + swatch_pitch * ui.gridRows(patterns.len, swatch_columns) + 10;
+const texture_group = SliderGroup{ .sliders = &wardrobe.texture_sliders, .first = surface_heading_y + 31, .pitch = 51 };
+const variation_group = SliderGroup{ .sliders = &wardrobe.variation_sliders, .first = heading_y + 34, .pitch = 54 };
 const chips_heading_y = variation_group.end() + 16;
-const strata_group = SliderGroup{ .sliders = Panel.strata.sliders(), .first = variation_group.first, .pitch = variation_group.pitch };
+const strata_group = SliderGroup{ .sliders = &wardrobe.strata_sliders, .first = variation_group.first, .pitch = variation_group.pitch };
 
 // The Generator tab follows the parts only in the viewer; on the map each object's generator is on the Object tab.
 fn tabCount(model: Model, isolated: bool) usize {
@@ -121,26 +138,35 @@ fn heading(font: rl.Font, x: f32, caption: [:0]const u8, title: [:0]const u8) vo
 }
 
 pub fn partButton(view: hud.View, model: Model, isolated: bool, index: usize) rl.Rectangle {
-    return ui.cell(rl.Rectangle.init(inspectorX(view), 56, inspector_w - ui.tab_gap, 28), ui.tab_gap, tabCount(model, isolated), index);
+    return ui.tabStrip(view, 56, 28, tabCount(model, isolated), index);
 }
 
 pub fn generatorTab(view: hud.View, model: Model) rl.Rectangle {
     return partButton(view, model, true, model.parts().len);
 }
 
+const footer_gap = 8;
+const defaults_height = 44;
+const clear_gap = 13;
+const clear_height = 31;
+
+fn footerRuleY(view: hud.View) f32 {
+    return view.h - 40;
+}
+
 pub fn defaultsButton(view: hud.View) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view), view.h - 92, inspector_w, 44);
+    return ui.inspectorRow(view, footerRuleY(view) - footer_gap - defaults_height, defaults_height);
 }
 
 fn clearButton(view: hud.View) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view), view.h - 136, inspector_w, 31);
+    return ui.inspectorRow(view, defaultsButton(view).y - clear_gap - clear_height, clear_height);
 }
 
 pub fn panelButton(view: hud.View, p: Panel, part: Part) rl.Rectangle {
     const panels = Panel.available(part);
     const pitch = @ceil(inspector_w / @as(f32, @floatFromInt(panels.len)));
     const span = pitch * @as(f32, @floatFromInt(panels.len)) - ui.tab_gap;
-    return ui.cell(rl.Rectangle.init(inspectorX(view), 86 + top, span, 33), ui.tab_gap, panels.len, std.mem.indexOfScalar(Panel, panels, p).?);
+    return ui.cell(rl.Rectangle.init(inspectorX(view), 86 + top, span, ui.tab_height), ui.tab_gap, panels.len, std.mem.indexOfScalar(Panel, panels, p).?);
 }
 
 pub fn generatorRow(view: hud.View, i: usize) rl.Rectangle {
@@ -149,17 +175,19 @@ pub fn generatorRow(view: hud.View, i: usize) rl.Rectangle {
 
 fn swatchButton(view: hud.View, pattern: Pattern) rl.Rectangle {
     const i = @intFromEnum(pattern);
-    const row = rl.Rectangle.init(inspectorX(view), swatch_top + swatch_pitch * @as(f32, @floatFromInt(i / swatch_columns)), inspector_w, 37);
-    return ui.cell(row, 3, swatch_columns, i % swatch_columns);
+    return ui.gridCell(ui.inspectorRow(view, swatch_top, 37), swatch_pitch, 3, swatch_columns, i);
 }
 
 const slider_text = ui.RowText{ .label_x = 8, .label_size = Size.button, .value_inset = 8, .value_y = 2 };
 
 fn sliderRow(view: hud.View, slider: Slider) rl.Rectangle {
-    const y = for ([_]SliderGroup{ grade_group, rgb_group, texture_group, variation_group, strata_group }) |group| {
-        if (std.mem.indexOfScalar(Slider, group.sliders, slider)) |i| break group.row(i);
+    const y = for (std.enums.values(Panel)) |panel| {
+        const row = for (panel.groups()) |group| {
+            if (std.mem.indexOfScalar(Slider, group.sliders, slider)) |i| break group.row(i);
+        } else continue;
+        break row;
     } else unreachable;
-    return rl.Rectangle.init(inspectorX(view), y, inspector_w, 42);
+    return ui.inspectorRow(view, y, 42);
 }
 
 pub fn sliderTrack(view: hud.View, slider: Slider) rl.Rectangle {
@@ -168,7 +196,7 @@ pub fn sliderTrack(view: hud.View, slider: Slider) rl.Rectangle {
 }
 
 fn resetButton(view: hud.View) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view), rgb_group.end() + 26, inspector_w, 31);
+    return ui.inspectorRow(view, rgb_group.end() + 26, 31);
 }
 
 pub fn previewAction(view: hud.View) rl.Rectangle {
@@ -322,9 +350,9 @@ pub const Look = struct {
             }
         };
         if (!l.tuning) return;
-        const row = l.vertical.step(input.up, input.down, input.up_held, input.down_held, dt);
+        const row = l.vertical.vertical(input, dt);
         if (row != 0) l.generator_row = controls.wrapStep(l.generator_row, fields.len, row > 0);
-        const dir = l.slider_repeat.step(input.left, input.right, input.left_held, input.right_held, dt);
+        const dir = l.slider_repeat.horizontal(input, dt);
         if (dir != 0) draft.generators.step(kind, l.generator_row, dir > 0);
     }
 
@@ -374,12 +402,12 @@ pub const Look = struct {
             return;
         }
         if (!l.tuning) return;
-        const move = l.vertical.step(input.up, input.down, input.up_held, input.down_held, dt);
+        const move = l.vertical.vertical(input, dt);
         if (move != 0) l.active_slider = controls.stepIn(Slider, l.panel.sliders(), l.active_slider, move > 0);
-        const dir = l.slider_repeat.step(input.left, input.right, input.left_held, input.right_held, dt);
+        const dir = l.slider_repeat.horizontal(input, dt);
         if (dir != 0) {
             const value = wardrobe.valueOf(draft.*, l.slot, l.active_slider);
-            const step: i16 = if (l.active_slider.isRgb()) 1 else 3;
+            const step: i16 = if (l.active_slider.isRgb()) 1 else grade_step;
             const next: u8 = @intCast(std.math.clamp(@as(i16, value) + dir * step, 0, 255));
             const neutral = wardrobe.neutral;
             const crosses_zero = (value < neutral and next > neutral) or (value > neutral and next < neutral);
@@ -398,15 +426,15 @@ pub const Look = struct {
         var result = Selection{};
         for (e.selection.items) |id| {
             const p = e.map.at(id) orelse continue;
-            if (!editor.Editor.tailoredAs(p.kind, l.model)) continue;
+            if (!e.wearsLeadModel(p)) continue;
             result.wearers += 1;
             result.owns_slot = result.owns_slot or !p.tailoring.of(l.slot).empty();
         }
         return result;
     }
 
-    pub fn updateObject(l: *Look, e: *editor.Editor, defaults: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32, area: *arena.Arena) !void {
-        try l.editObject(e, defaults, input, mouse, view, dt, area);
+    pub fn updateObject(l: *Look, e: *editor.Editor, defaults: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !void {
+        try l.editObject(e, defaults, input, mouse, view, dt);
         const stepping = l.tuning and (input.left_held or input.right_held);
         if (!l.dragging() and !stepping) try l.settle(e);
     }
@@ -414,10 +442,10 @@ pub const Look = struct {
     pub fn settle(l: *Look, e: *editor.Editor) !void {
         const serial = l.tailor_gesture orelse return;
         l.tailor_gesture = null;
-        if (e.gesture != null and e.gesture_serial == serial) try e.endGesture();
+        try e.endGestureOf(serial);
     }
 
-    fn editObject(l: *Look, e: *editor.Editor, defaults: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32, area: *arena.Arena) !void {
+    fn editObject(l: *Look, e: *editor.Editor, defaults: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !void {
         const p = l.wearer(e) orelse return;
         if (l.generating) l.selectSlot(defaultSlot(l.model));
         l.toggleTuning(input);
@@ -434,8 +462,11 @@ pub const Look = struct {
         const after = wardrobe.materialOf(worn, l.slot);
         if (std.meta.eql(before, after)) return;
         const own = if (l.tailor_gesture) |serial| e.continuesGesture(serial) else false;
-        if (!own) try e.beginGesture();
-        if (try e.tailor(l.slot, before, after, area)) {
+        if (!own) {
+            if (e.gesture != null and l.tailor_gesture != e.gesture_serial) return;
+            try e.beginGesture();
+        }
+        if (try e.tailor(l.slot, before, after)) {
             l.tailor_gesture = e.gesture_serial;
         } else {
             l.tailor_gesture = null;
@@ -447,13 +478,14 @@ pub const Look = struct {
         for (l.model.parts(), 0..) |slot, i| {
             const box = partButton(view, l.model, defaults, i);
             const selected = !l.generating and l.slot == slot;
-            rl.drawRectangleRec(box, if (selected) forest else tile);
             const labeled = 24 + hud.width(font, slot.name(), Size.tab, 0) <= box.width;
+            ui.labeledTile(font, box, if (labeled) slot.name() else "", 20, ui.tabColors(selected), Size.tab);
             hud.rect(if (labeled) box.x + 4 else box.x + (box.width - 12) / 2, box.y + 8, 12, 12, wardrobe.materialOf(looks, slot).colorChip());
-            if (labeled) text(font, slot.name(), box.x + 20, box.y + 6, Size.tab, pale);
-            hoverOutline(box);
         }
-        if (defaults and l.model.generator() != null) button(font, generatorTab(view, l.model), "Generator", if (l.generating) forest else tile, pale, Size.tab);
+        if (defaults and l.model.generator() != null) {
+            const colors = ui.tabColors(l.generating);
+            button(font, generatorTab(view, l.model), "Generator", colors.fill, colors.ink, Size.tab);
+        }
     }
 
     fn drawFooter(font: rl.Font, view: hud.View, label: [:0]const u8, hint: [:0]const u8) void {
@@ -461,19 +493,29 @@ pub const Look = struct {
         const size = if (hud.width(font, label, Size.button, 0) + 16 <= box.width) Size.button else Size.small;
         button(font, box, label, ui.chosen, forest, size);
         const ix = inspectorX(view);
-        hud.rule(ix, view.h - 40, ix + inspector_w, rule);
-        text(font, hint, ix, view.h - 32, Size.caption, moss_ink);
+        hud.rule(ix, footerRuleY(view), ix + inspector_w, rule);
+        text(font, hint, ix, footerRuleY(view) + footer_gap, Size.caption, moss_ink);
     }
 
     fn drawBackFooter(font: rl.Font, view: hud.View) void {
-        drawFooter(font, view, "Back to the map", comptime editor_input.keys.isolate.keyName() ++ " or Esc also returns");
+        drawFooter(font, view, "Back to the map", comptime editor_input.Key.isolate.keyName() ++ " or " ++ controls.keyLabel(controls.bindings.pause.key) ++ " also returns");
+    }
+
+    fn drawItem(l: *const Look, font: rl.Font, view: hud.View) bool {
+        if (l.model.parts().len > 0) return false;
+        heading(font, inspectorX(view), "Item", l.model.name());
+        return true;
+    }
+
+    fn materialTitle(l: *const Look, buf: []u8) [:0]const u8 {
+        return std.fmt.bufPrintZ(buf, "{s} material", .{l.slot.name()}) catch unreachable;
     }
 
     pub fn drawObject(l: *const Look, e: *const editor.Editor, defaults: Looks, font: rl.Font, view: hud.View) void {
         const ix = inspectorX(view);
-        if (l.model.parts().len == 0) return heading(font, ix, "Item", l.model.name());
+        if (l.drawItem(font, view)) return;
         var label_buf: [64]u8 = undefined;
-        drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, comptime editor_input.keys.isolate.keyName() ++ " also opens the defaults");
+        drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, comptime editor_input.Key.isolate.keyName() ++ " also opens the defaults");
         const p = l.wearer(e) orelse {
             heading(font, ix, "Own look", l.model.name());
             const hint: [2][:0]const u8 = if (l.model.tailored())
@@ -492,7 +534,7 @@ pub const Look = struct {
         else
             std.fmt.bufPrintZ(&caption_buf, "Own look of this {s}", .{editor.kindLabel(p.kind)}) catch unreachable;
         var title_buf: [48]u8 = undefined;
-        heading(font, ix, caption, std.fmt.bufPrintZ(&title_buf, "{s} material", .{l.slot.name()}) catch unreachable);
+        heading(font, ix, caption, l.materialTitle(&title_buf));
         l.drawMaterial(worn, font, view, p.tailoring.of(l.slot));
         if (selected.owns_slot) {
             var clear_buf: [48]u8 = undefined;
@@ -501,15 +543,11 @@ pub const Look = struct {
     }
 
     pub fn draw(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, pad: bool) void {
-        if (l.model.parts().len == 0) {
-            heading(font, inspectorX(view), "Item", l.model.name());
-            drawBackFooter(font, view);
-            return;
-        }
+        if (l.drawItem(font, view)) return drawBackFooter(font, view);
         l.drawParts(draft, font, view, true);
         const ix = inspectorX(view);
         var title_buf: [48]u8 = undefined;
-        const title = if (l.generating) "Generator" else std.fmt.bufPrintZ(&title_buf, "{s} material", .{l.slot.name()}) catch unreachable;
+        const title = if (l.generating) "Generator" else l.materialTitle(&title_buf);
         var caption_buf: [48]u8 = undefined;
         heading(font, ix, std.fmt.bufPrintZ(&caption_buf, "{s} defaults", .{l.model.name()}) catch unreachable, title);
         if (l.generating) l.drawGenerator(draft, font, view) else l.drawMaterial(draft, font, view, .{});
@@ -527,7 +565,7 @@ pub const Look = struct {
         for (gen.rows(kind), 0..) |field, i| {
             var label: [40]u8 = undefined;
             var option: [40]u8 = undefined;
-            ui.choiceRow(font, generatorRow(view, i), gen.display(field, &label), draft.generators.value(kind, i, &option), ui.rowColors(l.generator_row == i));
+            ui.choiceRow(font, generatorRow(view, i), gen.display(field, &label), draft.generators.value(kind, i, &option), ui.rowColors(l.generator_row == i), .full);
         }
         const end = generatorRow(view, gen.rows(kind).len);
         text(font, draft.generators.description(kind, l.generator_row), end.x, end.y + 6, Size.small, moss_ink);
@@ -561,13 +599,10 @@ pub const Look = struct {
             const inks = material.inks(l.slot);
             for (patterns) |p| {
                 const box = swatchButton(view, p);
-                const colors = ui.rowColors(p == material.pattern);
-                rl.drawRectangleRec(box, colors.fill);
+                ui.labeledTile(font, box, p.name(), 26, ui.rowColors(p == material.pattern), Size.tab);
                 for (0..wardrobe.tile_side) |py| for (0..wardrobe.tile_side) |px| {
                     hud.rect(box.x + 5 + 2 * @as(f32, @floatFromInt(px)), box.y + 10 + 2 * @as(f32, @floatFromInt(py)), 2, 2, inks[p.pixel(px, py)]);
                 };
-                text(font, p.name(), box.x + 26, box.y + 9, Size.tab, colors.ink);
-                hoverOutline(box);
             }
             text(font, "Surface", x, surface_heading_y, Size.section, pen);
         }
@@ -649,7 +684,7 @@ test "variation edits reach neutral in either direction" {
         draft.leaves.hue_high = 255;
         draft.leaves.value_low = 0;
         draft.leaves.value_high = 255;
-        for (0..43) |_| l.update(&draft, .{ .right = lower, .left = !lower }, v2(0, 0), view, 0);
+        for (0..comptime std.math.divCeil(u8, wardrobe.neutral, grade_step) catch unreachable) |_| l.update(&draft, .{ .right = lower, .left = !lower }, v2(0, 0), view, 0);
         try testing.expectEqual(@as(u8, 128), draft.leaves.channel(slider).*);
     }
 }

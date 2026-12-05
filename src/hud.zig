@@ -41,7 +41,7 @@ pub fn right(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing:
 pub fn center(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, c: rl.Color) void {
     label(font, s, x - width(font, s, size, spacing) * 0.5, y, size, spacing, c);
 }
-fn outset(r: rl.Rectangle, by: f32) rl.Rectangle {
+pub fn outset(r: rl.Rectangle, by: f32) rl.Rectangle {
     return .{ .x = r.x - by, .y = r.y - by, .width = r.width + 2 * by, .height = r.height + 2 * by };
 }
 pub fn framed(r: rl.Rectangle, border: rl.Color, fill: rl.Color, thickness: f32) void {
@@ -49,7 +49,7 @@ pub fn framed(r: rl.Rectangle, border: rl.Color, fill: rl.Color, thickness: f32)
     rl.drawRectangleRec(outset(r, -thickness), fill);
 }
 pub fn trackFraction(track: rl.Rectangle, x: f32) f32 {
-    return std.math.clamp((x - track.x) / track.width, 0, 1);
+    return @import("calc.zig").ramp(x, track.x, track.x + track.width);
 }
 pub const View = struct {
     w: f32,
@@ -89,6 +89,7 @@ const health_bar = rl.Rectangle.init(86, 24, 268, 15);
 const stamina_bar = rl.Rectangle.init(86, 49, 232, 11);
 const parchment = col(216, 205, 180, 255);
 const blood = col(158, 36, 28, 255);
+const poison = col(118, 166, 84, 255);
 const endurance = col(112, 136, 58, 255);
 const panel_fill = col(25, 22, 20, 225);
 const option_gap = "   /   ";
@@ -96,7 +97,41 @@ const foe_bar = struct {
     const width: f32 = 54;
     const height: f32 = 5;
     const border: f32 = 1;
+    const stun_height: f32 = 4;
+    const gap: f32 = 1;
 };
+const stun_amber = col(214, 162, 64, 255);
+const stun_glow = col(255, 222, 120, 255);
+const dizzy = struct {
+    const count = 3;
+    const orbit = v2(22, 6);
+    const rise: f32 = 17;
+    const radius: f32 = 7;
+    const spin: f32 = 5.2;
+    const twirl: f32 = 1.6;
+    const inner: f32 = 0.45;
+};
+
+fn star(c: rl.Vector2, r: f32, turn: f32, color: rl.Color) void {
+    const tips = 5;
+    var points: [2 * tips + 2]rl.Vector2 = undefined;
+    points[0] = c;
+    for (points[1..], 0..) |*p, k| {
+        const a = turn + std.math.pi * @as(f32, @floatFromInt(k)) / tips;
+        const reach = if (k % 2 == 0) r else dizzy.inner * r;
+        p.* = v2(c.x + reach * @cos(a), c.y - reach * @sin(a));
+    }
+    rl.drawTriangleFan(&points, color);
+}
+
+fn stars(over: rl.Vector2, time: f32, visibility: f32) void {
+    for (0..dizzy.count) |i| {
+        const angle = time * dizzy.spin + std.math.tau * @as(f32, @floatFromInt(i)) / dizzy.count;
+        const near = 0.5 + 0.5 * @sin(angle);
+        const at = v2(over.x + dizzy.orbit.x * @cos(angle), over.y - dizzy.rise + dizzy.orbit.y * @sin(angle));
+        star(at, dizzy.radius * (0.7 + 0.3 * near), angle * dizzy.twirl, stun_glow.fade(visibility * (0.55 + 0.45 * near)));
+    }
+}
 
 fn meter(r: rl.Rectangle, fraction: f32, color: rl.Color, chip: f32) void {
     rl.drawRectangleRec(outset(r, 4), panel_fill);
@@ -120,26 +155,28 @@ const Chip = struct {
         if (c.game != g or g.time < c.time or hp > c.last) {
             c.* = .{ .game = g, .time = g.time, .last = hp, .value = hp };
         }
-        if (hp < c.last) c.hold_until = g.time + 0.42;
-        c.value = @max(hp, c.value - 0.55 * @max(0, g.time - @max(c.time, c.hold_until)));
+        if (hp < c.last) c.hold_until = g.time + chip_hold;
+        c.value = @max(hp, c.value - chip_drain * @max(0, g.time - @max(c.time, c.hold_until)));
         c.last = hp;
         c.time = g.time;
         return c.value;
     }
 };
 var health_chip = Chip{};
+const chip_hold: f32 = 0.42;
+const chip_drain: f32 = 0.55;
 
-test "lost health holds for 0.42 seconds and resets on healing or restart" {
+test "lost health holds, then drains, and resets on healing or restart" {
     var game: sim.Game = undefined;
     game.time = 1;
     var chip = Chip{};
     try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 1));
     game.time = 2;
     try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5));
-    game.time = 2.42;
+    game.time = 2 + chip_hold;
     try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5));
     game.time += 0.2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.89), chip.update(&game, 0.5), 0.0001);
+    try std.testing.expectApproxEqAbs(1 - chip_drain * 0.2, chip.update(&game, 0.5), 0.0001);
     try std.testing.expectEqual(@as(f32, 0.7), chip.update(&game, 0.7));
     game.time = 0;
     try std.testing.expectEqual(@as(f32, 0.4), chip.update(&game, 0.4));
@@ -148,14 +185,15 @@ test "lost health holds for 0.42 seconds and resets on healing or restart" {
 fn dayDial(phase: f32) void {
     const c = v2(51, 42);
     const hour = vision.hourOf(phase);
-    const day = hour >= 6 and hour < 18;
+    const day = vision.sunElevation(phase) >= 0;
+    const half_day = vision.midnight - vision.noon;
     const sky = if (day) col(93, 126, 161, 245) else col(31, 40, 64, 245);
     rl.drawCircleV(c, 23, panel_fill);
     rl.drawCircleV(c, 21, col(39, 33, 27, 244));
     rl.drawCircleSector(c, 21, 180, 360, 32, sky);
     rl.drawLineEx(v2(c.x - 21, c.y), v2(c.x + 21, c.y), 1, bronze);
     rl.drawCircleLinesV(c, 21, gild);
-    const angle = std.math.pi * (1 - @mod(hour - 6, 12) / 12);
+    const angle = std.math.pi * (1 - @mod(phase, half_day) / half_day);
     const at = v2(c.x + 15.5 * @cos(angle), c.y - 15.5 * @sin(angle));
     const light = if (day) col(244, 206, 118, 255) else col(206, 216, 234, 255);
     rl.drawCircleV(at, 6.5, withAlpha(light, 70));
@@ -195,7 +233,7 @@ fn itemIcon(item: sim.Item) art.Icon {
 fn itemGain(item: sim.Item) [:0]const u8 {
     return switch (item) {
         .cracked_soul => std.fmt.comptimePrint("+{d} souls", .{sim.cracked_soul_value}),
-        .flask => "+1 flask",
+        .flask => std.fmt.comptimePrint("+{d} flask", .{sim.chest_flasks}),
     };
 }
 
@@ -231,11 +269,11 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     const h = view.h;
     dayDial(phase);
     const hp = @as(f32, @floatFromInt(g.hp)) / @as(f32, sim.max_hp);
-    meter(health_bar, hp, if (g.poisoned()) col(118, 166, 84, 255) else blood, health_chip.update(g, hp));
+    meter(health_bar, hp, if (g.poisoned()) poison else blood, health_chip.update(g, hp));
     const sb = stamina_bar;
     meter(sb, g.stamina / sim.max_stamina, endurance, 0);
     if (g.stamina_flash > 0) {
-        const fade = std.math.clamp(g.stamina_flash / sim.stamina_flash_time, 0, 1);
+        const fade = @import("calc.zig").ramp(g.stamina_flash, 0, sim.stamina_flash_time);
         const amber = col(246, 179, 92, @intFromFloat(235 * fade));
         rl.drawRectangleLinesEx(outset(sb, 1), 2, amber);
         rl.drawRectangleRec(sb, col(234, 146, 74, @intFromFloat(80 * fade)));
@@ -253,8 +291,8 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     art.engraved(art.data, souls, purse.x + purse.width - 12 - width(art.data, souls, 21, 0) / 2, purse.y + 4, 21, 0, parchment);
     if (g.state == .playing and g.poisoned()) {
         const gas = g.gassed > 0;
-        const fraction = if (gas) 1 else g.poison / sim.tuning(.slime).poison.?.duration;
-        meter(rl.Rectangle.init(w / 2 - 72, h - 62, 144, 7), fraction, col(118, 151, 83, 255), 0);
+        const fraction = if (gas) 1 else g.poison / g.venom.duration;
+        meter(rl.Rectangle.init(w / 2 - 72, h - 62, 144, 7), fraction, poison, 0);
         art.engraved(font, if (gas) "Poison gas" else "Poison", w / 2, h - 87, 19, 0.5, parchment);
     }
     if (context == .playtest or g.state == .playing) {
@@ -268,7 +306,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     if (g.state == .playing) {
         if (g.reachable(area)) |reach| {
             const action = switch (reach) {
-                .item => "Pick up " ++ comptime sim.Item.cracked_soul.name(),
+                .item => "Pick up " ++ comptime sim.ground_item.name(),
                 .chest => "Open Chest",
             };
             art.engraved(font, std.fmt.bufPrintZ(&buf, "{s}   {s}", .{ bindings.interact.hint(pad), action }) catch unreachable, w / 2, h - 119, 23, 0.5, ivory);
@@ -276,7 +314,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         if (g.notice()) |n| acquiredBanner(font, n.item, w, h);
         for (g.foes, foe_visibility, 0..) |f, visibility, i| {
             const locked = g.target == i;
-            if (visibility == 0 or (!locked and f.hp == f.max_hp and !f.state.disrupted())) continue;
+            if (visibility == 0 or (!locked and f.hp == f.max_hp and f.stun == 0 and !f.state.disrupted())) continue;
             const marks = markHeights(f);
             const top = view.project(settings, camera, sim.v(f.pos.x, f.pos.y + marks.bar, f.pos.z));
             const x = top.x - foe_bar.width / 2;
@@ -292,7 +330,11 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
             const filled = (foe_bar.width - 2 * b) * @as(f32, @floatFromInt(f.hp)) / @as(f32, @floatFromInt(f.max_hp));
             rect(x + b, y + b, filled, foe_bar.height - 2 * b, blood.fade(visibility));
             rect(x + b, y + b, filled, 1, col(204, 66, 52, 255).fade(visibility));
-            if (f.state == .parried) rl.drawRectangleLinesEx(rl.Rectangle.init(x, y, foe_bar.width, foe_bar.height), 1, gild.fade(visibility));
+            const stunned = f.state == .stunned;
+            const stun_y = y + foe_bar.height + foe_bar.gap;
+            rect(x, stun_y, foe_bar.width, foe_bar.stun_height, ink.fade(visibility));
+            rect(x + b, stun_y + b, (foe_bar.width - 2 * b) * f.stunLevel(), foe_bar.stun_height - 2 * b, (if (stunned) stun_glow else stun_amber).fade(visibility));
+            if (stunned) stars(top, g.time, visibility);
         }
         if (g.feedback_time > 0) if (g.feedback.banner()) |s| {
             const p = view.project(settings, camera, sim.v(g.pos.x, g.pos.y + 2.5, g.pos.z));

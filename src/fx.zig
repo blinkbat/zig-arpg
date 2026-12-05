@@ -31,7 +31,11 @@ const Style = struct {
     fluid: ?Stain.Fluid = null,
     // Bounces once off the floor, keeping these fractions of its vertical and ground speed.
     bounce: ?struct { up: f32, keep: f32 } = null,
+    sparse: bool = false,
+    drip: Drip = .{ .base = 0.018, .swell = 0.06, .cubed = true },
 };
+
+const Drip = struct { base: f32, swell: f32, cubed: bool };
 
 const styles = std.EnumArray(Kind, Style).init(.{
     .blood = .{ .size = .{ 0.03, 0.06 }, .gravity = 14, .fluid = .blood },
@@ -39,12 +43,12 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
     .ember = .{ .gravity = 2 },
     .heal = .{ .gravity = 2 },
-    .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.05, 0.105 }, .gravity = 11, .fluid = .goo },
+    .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.05, 0.105 }, .gravity = 11, .fluid = .goo, .sparse = true },
     .spore = .{ .life = .{ 1.4, 2.6 }, .height = .{ 0.3, 0.75 }, .size = .{ 0.018, 0.034 }, .gravity = -0.35, .drifts = true, .rise_cap = 0.45 },
     .bubble = .{ .life = .{ 0.6, 1.0 }, .height = .{ 0.3, 1.2 }, .size = .{ 0.03, 0.055 }, .gravity = -1.6, .drifts = true },
     .ichor = .{ .gravity = 11, .fluid = .ichor },
     .membrane = .{ .gravity = 10 },
-    .mud = .{ .size = .{ 0.045, 0.1 }, .gravity = 15, .fluid = .mud },
+    .mud = .{ .size = .{ 0.045, 0.1 }, .gravity = 15, .fluid = .mud, .drip = .{ .base = 0.055, .swell = 0.035, .cubed = false } },
 });
 
 pub fn fluidKind(fluid: Stain.Fluid) Kind {
@@ -120,8 +124,12 @@ pub const Effects = struct {
     next_stain: usize = 0,
     prng: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0xC1D3),
 
+    pub fn random(e: *Effects) std.Random {
+        return e.prng.random();
+    }
+
     fn between(e: *Effects, lo: f32, hi: f32) f32 {
-        return calc.between(e.prng.random(), lo, hi);
+        return calc.between(e.random(), lo, hi);
     }
 
     fn push(e: *Effects, particle: Particle) void {
@@ -131,23 +139,26 @@ pub const Effects = struct {
 
     pub fn drip(e: *Effects, pos: V, height: f32, fluid: Stain.Fluid) void {
         const swell = e.between(0, 1);
+        const shape = styles.get(fluidKind(fluid)).drip;
+        var grow = shape.swell * swell;
+        if (shape.cubed) grow = grow * swell * swell;
         const life: f32 = 1.3;
         e.push(.{
             .kind = fluidKind(fluid), .pos = v(pos.x + e.between(-0.16, 0.16), pos.y + height - e.between(0, 0.08), pos.z + e.between(-0.16, 0.16)),
             .velocity = v(e.between(-0.12, 0.12), -e.between(0.02, 0.45), e.between(-0.12, 0.12)),
-            .size = if (fluid == .mud) 0.055 + 0.035 * swell else 0.018 + 0.06 * swell * swell * swell, .life = life, .max_life = life,
+            .size = shape.base + grow, .life = life, .max_life = life,
         });
     }
 
-    pub fn rupture(e: *Effects, origin: V) void {
+    pub fn rupture(e: *Effects, origin: V, height: f32, radius: f32) void {
         const phase = e.between(0, std.math.tau);
-        const center_y = origin.y + @import("bloat.zig").burst_height;
+        const center_y = origin.y + height;
         for (0..30) |i| {
             const skin = i % 3 == 0;
             const a = phase + @as(f32, @floatFromInt(i)) * @import("paper.zig").golden_angle + e.between(-0.14, 0.14);
             const speed = e.between(1.6, if (skin) 3.6 else 5.2);
             const y = e.between(-0.32, 0.38);
-            const rim = @sqrt(0.22 - y * y);
+            const rim = @sqrt(radius * radius - y * y);
             const life = e.between(0.65, 1.15);
             e.push(.{
                 .kind = if (skin) .membrane else .ichor,
@@ -166,7 +177,7 @@ pub const Effects = struct {
 
     pub fn burstScaled(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32) void {
         const style = styles.get(kind);
-        const pieces = if (kind == .goo) count - count / 2 else count;
+        const pieces = if (style.sparse) count - count / 2 else count;
         for (0..pieces) |_| {
             const angle = e.between(0, std.math.tau);
             const spread = e.between(0.3, 2.3) * power;
@@ -196,7 +207,7 @@ pub const Effects = struct {
             .life = Stain.lifetime,
             .pos = v(pos.x, arena.floor_y + level + 0.004, pos.z),
             .size = fitted,
-            .angle = std.math.atan2(direction.x, direction.z) + e.between(-0.3, 0.3),
+            .angle = calc.yawOf(direction) + e.between(-0.3, 0.3),
             .stretch = stretch,
             .shade = e.between(0, 1),
         };
@@ -304,7 +315,7 @@ test "a slam stain needs support inside its footprint at a faceted pit" {
     try std.testing.expect(area.rise(0.25, 0.25) < area.rise(-0.03, -0.03));
     var e = Effects{};
     const center = v(-0.03, 0, -0.03);
-    e.stain(center, zero, @import("golem.zig").fist_radius * 1.6, .mud, area);
+    e.stain(center, zero, @import("golem.zig").slam_stain, .mud, area);
     try std.testing.expectEqual(@as(usize, 0), e.next_stain);
     e.stain(center, zero, 0.02, .mud, area);
     try std.testing.expectEqual(@as(usize, 1), e.next_stain);

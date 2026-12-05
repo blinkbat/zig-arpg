@@ -12,6 +12,7 @@ pub const Row = enum { start, filter, controls, editor, quit };
 const rows = std.enums.values(Row);
 const v2 = rl.Vector2.init;
 pub const min_window = v2(760, 480);
+const filters_title = "Retro Filters";
 
 const wardrobe = @import("wardrobe.zig");
 const cycle = controls.cycle;
@@ -77,12 +78,21 @@ const filters_scrim = rl.Color.init(10, 9, 8, 120);
 const filters_fill = rl.Color.init(24, 22, 21, 250);
 const filters_ink = rl.Color.init(188, 177, 155, 255);
 
+fn pointing(input: MenuInput, pad: bool) bool {
+    return (!pad and input.mouse_moved) or input.mouse_pressed;
+}
+
+const arrow_size = 19;
+const track_arrow_size = 18;
+
 const FilterPanel = struct {
     x: f32,
     y: f32,
     const width = 620;
     const rule_inset = 35;
-    const chrome = 98;
+    const row_inset = 22;
+    const rows_top = 59;
+    const chrome = rows_top + 39;
     const margin = 24;
     const row_pitch = @min(26, @divFloor(@as(comptime_int, hud.View.reference_h) - chrome - margin, filter_rows));
     const height = chrome + row_pitch * filter_rows;
@@ -90,7 +100,7 @@ const FilterPanel = struct {
         return .{ .x = (view.w - width) / 2, .y = (view.h - height) / 2 };
     }
     fn row(p: FilterPanel, i: usize) rl.Rectangle {
-        return .{ .x = p.x + 22, .y = p.y + 59 + row_pitch * @as(f32, @floatFromInt(i)), .width = width - 44, .height = row_pitch - 1 };
+        return .{ .x = p.x + row_inset, .y = p.y + rows_top + row_pitch * @as(f32, @floatFromInt(i)), .width = width - 2 * row_inset, .height = row_pitch - 1 };
     }
     fn track(p: FilterPanel, i: usize) rl.Rectangle {
         const b = p.row(i);
@@ -112,6 +122,7 @@ const Layout = struct {
     y: f32,
     const width = 342;
     const inset = 29;
+    const row_inset = 19;
     const arrows = PresetArrows{ .previous_inset = 132, .next_inset = 23, .previous_padding = 9, .previous_width = 33, .next_padding = 8 };
     const rows_top = 91;
     const row_pitch = 49;
@@ -121,7 +132,7 @@ const Layout = struct {
     }
     fn row(l: Layout, r: Row) rl.Rectangle {
         const i: f32 = @floatFromInt(@intFromEnum(r));
-        return .{ .x = l.x + 19, .y = l.y + rows_top + i * row_pitch, .width = width - 38, .height = 44 };
+        return .{ .x = l.x + row_inset, .y = l.y + rows_top + i * row_pitch, .width = width - 2 * row_inset, .height = 44 };
     }
 };
 
@@ -190,7 +201,7 @@ pub const State = struct {
 
         const layout = Layout.init(view);
         var clicked = false;
-        if ((!pad and input.mouse_moved) or input.mouse_pressed) {
+        if (pointing(input, pad)) {
             for (rows) |r| {
                 if (!rl.checkCollisionPointRec(mouse, layout.row(r))) continue;
                 s.selected = r;
@@ -240,7 +251,7 @@ pub const State = struct {
         const p = FilterPanel.init(view);
         if (!input.mouse_down and !input.mouse_pressed and !input.mouse_released) s.drag = null;
         var clicked = false;
-        if (s.drag == null and ((!pad and input.mouse_moved) or input.mouse_pressed)) {
+        if (s.drag == null and pointing(input, pad)) {
             for (0..filter_rows) |i| {
                 if (!rl.checkCollisionPointRec(mouse, p.row(i))) continue;
                 if (i != s.filter_row) s.resetDial();
@@ -256,7 +267,7 @@ pub const State = struct {
             if (input.mouse_released) s.drag = null;
             return;
         }
-        const vertical = s.vertical.step(input.up, input.down, input.up_held, input.down_held, dt);
+        const vertical = s.vertical.vertical(input, dt);
         if (vertical != 0) {
             s.filter_row = controls.wrapStep(s.filter_row, filter_rows, vertical > 0);
             s.resetDial();
@@ -321,7 +332,7 @@ pub const State = struct {
             }
             const text: [:0]const u8 = switch (r) {
                 .start => if (s.screen == .title) "Play" else "Resume",
-                .filter => "Retro Filters",
+                .filter => filters_title,
                 .controls => "Controls",
                 .editor => "Editor",
                 .quit => "Quit",
@@ -329,9 +340,9 @@ pub const State = struct {
             hud.label(font, text, bounds.x + 13, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
             if (r == .filter) {
                 const right = bounds.x + bounds.width;
-                hud.label(font, "<", right - Layout.arrows.previous_inset, bounds.y + 11, 19, 0, hud.gild);
+                hud.label(font, "<", right - Layout.arrows.previous_inset, bounds.y + 11, arrow_size, 0, hud.gild);
                 hud.right(font, s.filter.preset.displayName(), right - 38, bounds.y + 9, 22, 0, hud.gild);
-                hud.label(font, ">", right - Layout.arrows.next_inset, bounds.y + 11, 19, 0, hud.gild);
+                hud.label(font, ">", right - Layout.arrows.next_inset, bounds.y + 11, arrow_size, 0, hud.gild);
             }
         }
         hud.label(font, controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + Layout.height - 40, 17, 0, hud.gild);
@@ -353,9 +364,10 @@ pub const State = struct {
         const width = FilterPanel.width;
         const height = FilterPanel.height;
         hud.rect(0, 0, view.w, view.h, filters_scrim);
-        hud.framed(.{ .x = p.x - 2, .y = p.y - 2, .width = width + 4, .height = height + 4 }, hud.bronze, filters_fill, 2);
-        rl.drawRectangleLinesEx(.{ .x = p.x + 5, .y = p.y + 5, .width = width - 10, .height = height - 10 }, 1, rl.Color.init(86, 70, 51, 255));
-        hud.center(font, "Retro Filters", p.x + width / 2, p.y + 12, 32, 0.7, hud.ivory);
+        const panel = rl.Rectangle.init(p.x, p.y, width, height);
+        hud.framed(hud.outset(panel, 2), hud.bronze, filters_fill, 2);
+        rl.drawRectangleLinesEx(hud.outset(panel, -5), 1, rl.Color.init(86, 70, 51, 255));
+        hud.center(font, filters_title, p.x + width / 2, p.y + 12, 32, 0.7, hud.ivory);
         const rule_inset = FilterPanel.rule_inset;
         hud.rule(p.x + rule_inset, p.y + 50, p.x + width - rule_inset, hud.bronze);
         for (0..filter_rows) |i| {
@@ -365,7 +377,7 @@ pub const State = struct {
                 rl.drawRectangleRec(b, rl.Color.init(64, 53, 36, 245));
                 hud.rule(b.x, b.y, b.x + b.width, hud.bronze);
                 hud.rule(b.x, b.y + b.height - 1, b.x + b.width, hud.bronze);
-                hud.label(font, ">", b.x + 4, b.y + 1, 19, 0, hud.gild);
+                hud.label(font, ">", b.x + 4, b.y + 1, arrow_size, 0, hud.gild);
             }
             var buf: [60]u8 = undefined;
             const name: [:0]const u8 = switch (FilterPanel.entry(i)) {
@@ -377,8 +389,8 @@ pub const State = struct {
                 hud.rect(track.x + 1, y + 1, (track.width - 2) * strength, 8, hud.bronze);
                 hud.rect(track.x + 1, y + 1, (track.width - 2) * strength, 1, hud.gild);
                 if (selected) {
-                    hud.label(font, "<", track.x - 18, y - 7, 18, 0, hud.gild);
-                    hud.label(font, ">", track.x + track.width + 6, y - 7, 18, 0, hud.gild);
+                    hud.label(font, "<", track.x - 18, y - 7, track_arrow_size, 0, hud.gild);
+                    hud.label(font, ">", track.x + track.width + 6, y - 7, track_arrow_size, 0, hud.gild);
                 }
                 break :blk if (strength == 0) std.fmt.bufPrintZ(&buf, "{s}   Off", .{e.displayName()}) catch unreachable else std.fmt.bufPrintZ(&buf, "{s}   {d:.1}%", .{ e.displayName(), strength * 100 }) catch unreachable;
                 },
@@ -402,7 +414,7 @@ test "default startup and reset restore the selected filter mix" {
     s.screen = .filters;
     s.filter.selectPreset(.vhs);
     s.filter_row = reset_row;
-    _ = s.update(.{ .confirm = true }, true, v2(0, 0), v2(1280, 720), 1.0 / 60.0);
+    _ = s.update(.{ .confirm = true }, true, v2(0, 0), v2(1280, 720), @import("driver.zig").frame_dt);
     try std.testing.expectEqual(startup, s.filter);
 }
 
@@ -411,22 +423,22 @@ test "title, pause, controls, and filter retain their context" {
     const size = v2(1280, 720);
     const pos = v2(0, 0);
     var s = State{};
-    _ = s.update(.{ .down = true }, true, pos, size, 1.0 / 60.0);
-    _ = s.update(.{ .left = true }, true, pos, size, 1.0 / 60.0);
+    _ = s.update(.{ .down = true }, true, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .left = true }, true, pos, size, @import("driver.zig").frame_dt);
     try std.testing.expectEqual(last, s.filter.preset);
-    _ = s.update(.{ .help = true }, false, pos, size, 1.0 / 60.0);
-    _ = s.update(.{ .back = true }, true, pos, size, 1.0 / 60.0);
+    _ = s.update(.{ .help = true }, false, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .back = true }, true, pos, size, @import("driver.zig").frame_dt);
     try std.testing.expect(s.screen == .title and s.selected == .filter);
-    _ = s.update(.{ .up = true }, false, pos, size, 1.0 / 60.0);
-    _ = s.update(.{ .confirm = true }, false, pos, size, 1.0 / 60.0);
-    _ = s.update(.{ .back = true }, true, pos, size, 1.0 / 60.0);
+    _ = s.update(.{ .up = true }, false, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .confirm = true }, false, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .back = true }, true, pos, size, @import("driver.zig").frame_dt);
     try std.testing.expectEqual(.playing, s.screen);
-    _ = s.update(.{ .help = true }, false, pos, size, 1.0 / 60.0);
-    _ = s.update(.{ .pause = true }, false, pos, size, 1.0 / 60.0);
+    _ = s.update(.{ .help = true }, false, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .pause = true }, false, pos, size, @import("driver.zig").frame_dt);
     try std.testing.expectEqual(.playing, s.screen);
-    _ = s.update(.{ .pause = true }, true, pos, size, 1.0 / 60.0);
+    _ = s.update(.{ .pause = true }, true, pos, size, @import("driver.zig").frame_dt);
     try std.testing.expect(s.screen == .paused and s.selected == .start and s.filter.preset == last);
-    _ = s.update(.{ .back = true }, true, pos, size, 1.0 / 60.0);
+    _ = s.update(.{ .back = true }, true, pos, size, @import("driver.zig").frame_dt);
     try std.testing.expectEqual(.playing, s.screen);
 }
 
@@ -437,13 +449,13 @@ test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
     const r = box.row(.filter);
     const left = v2((Layout.arrows.previousStart(r.x + r.width) + Layout.arrows.previous_width / 2) * view.scale, (r.y + 20) * view.scale);
     var s = State{};
-    _ = s.update(.{ .mouse_pressed = true }, false, left, size, 1.0 / 60.0);
+    _ = s.update(.{ .mouse_pressed = true }, false, left, size, @import("driver.zig").frame_dt);
     try std.testing.expect(s.selected == .filter and s.filter.preset == .original);
-    _ = s.update(.{ .right = true }, false, left, size, 1.0 / 60.0);
+    _ = s.update(.{ .right = true }, false, left, size, @import("driver.zig").frame_dt);
     try std.testing.expectEqual(.default, s.filter.preset);
-    try std.testing.expect(!s.update(.{ .mouse_pressed = true }, false, v2(0, 0), size, 1.0 / 60.0));
+    try std.testing.expect(!s.update(.{ .mouse_pressed = true }, false, v2(0, 0), size, @import("driver.zig").frame_dt));
     const q = box.row(.quit);
-    try std.testing.expect(s.update(.{ .mouse_pressed = true }, false, v2((q.x + 8) * view.scale, (q.y + 8) * view.scale), size, 1.0 / 60.0));
+    try std.testing.expect(s.update(.{ .mouse_pressed = true }, false, v2((q.x + 8) * view.scale, (q.y + 8) * view.scale), size, @import("driver.zig").frame_dt));
 }
 
 test "all effects are navigable and a held controller direction repeats after a delay" {

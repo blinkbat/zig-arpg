@@ -5,6 +5,35 @@ const Vector3 = @import("raylib").Vector3;
 
 pub const side = 512;
 pub const legacy_side = 128;
+pub const legacy_pad = padFor(legacy_side);
+
+pub fn padFor(width: usize) usize {
+    return (side - width) / 2;
+}
+
+pub const actor_radius: f32 = 0.36;
+pub const touch_eps: f32 = 0.00001;
+// How far a body reaches when testing where it fits; touching a wall still fits.
+pub const body_clearance = actor_radius - touch_eps;
+
+pub fn walkableOf(floor: world.Floor) world.Floor {
+    return floor.inset(actor_radius);
+}
+
+pub fn pushFrom(x: *f32, z: *f32, cx: f32, cz: f32, radius: f32) bool {
+    const dx = x.* - cx;
+    const dz = z.* - cz;
+    const square = dx * dx + dz * dz;
+    if (square >= radius * radius) return false;
+    if (square == 0) {
+        z.* = cz + radius;
+        return true;
+    }
+    const k = radius / @sqrt(square);
+    x.* = cx + dx * k;
+    z.* = cz + dz * k;
+    return true;
+}
 pub const count = side * side;
 // A cell's index in the grid; its largest value stays free for `Regions.none`.
 pub const CellId = u32;
@@ -12,7 +41,7 @@ comptime {
     std.debug.assert(count <= std.math.maxInt(CellId));
 }
 
-// std's bit sets take `self` by value, so each query on a grid-sized one copied all 32 KB of it.
+// std's bit sets take `self` by value, so each query on a grid-sized one copied the whole grid.
 pub const CellSet = struct {
     bits: Bits,
 
@@ -20,7 +49,7 @@ pub const CellSet = struct {
     pub const empty: CellSet = .{ .bits = .initEmpty() };
 
     pub fn isSet(s: *const CellSet, c: usize) bool {
-        return s.bits.masks[c / @bitSizeOf(Bits.MaskInt)] >> @as(Bits.ShiftInt, @intCast(c % @bitSizeOf(Bits.MaskInt))) & 1 != 0;
+        return @import("arena_bits.zig").isSet(&s.bits.masks, c);
     }
 
     pub fn set(s: *CellSet, c: usize) void {
@@ -36,11 +65,64 @@ pub const CellSet = struct {
     }
 };
 pub const cell: f32 = 0.5;
-pub const half: f32 = cell * side / 2;
+pub const half = lattice.extent;
+
+// Half-cell steps along a segment, so a stroke or outline samples every cell it crosses.
+pub fn halfCellSteps(dx: f32, dz: f32) usize {
+    return @intFromFloat(@ceil(@max(@abs(dx), @abs(dz)) / (cell / 2)));
+}
+const lattice = CenteredGrid(side, cell);
+
+// A square grid of `cells` per side, `size` metres each, centred on the origin.
+pub fn CenteredGrid(comptime cells: comptime_int, comptime size: f32) type {
+    return struct {
+        const Self = @This();
+        pub const extent: f32 = size * cells / 2;
+
+        pub fn index(i: usize, j: usize) usize {
+            return j * cells + i;
+        }
+
+        pub fn coords(c: usize) [2]usize {
+            return .{ c % cells, c / cells };
+        }
+
+        pub fn coord(x: f32) ?usize {
+            const f = Self.first(x);
+            if (!(f >= 0 and f < cells)) return null;
+            return @intFromFloat(f);
+        }
+
+        pub fn cellAt(x: f32, z: f32) ?usize {
+            return Self.index(Self.coord(x) orelse return null, Self.coord(z) orelse return null);
+        }
+
+        pub fn first(x: f32) f32 {
+            return @floor(x / size) + cells / 2;
+        }
+
+        pub fn last(x: f32) f32 {
+            return @ceil(x / size) - 1 + cells / 2;
+        }
+
+        pub fn at(x: f32) f32 {
+            return x / size + cells / 2;
+        }
+
+        pub fn edge(i: usize) f32 {
+            return @as(f32, @floatFromInt(i)) * size - extent;
+        }
+
+        pub fn center(i: usize) f32 {
+            return (@as(f32, @floatFromInt(i)) + 0.5) * size - extent;
+        }
+    };
+}
 pub const step: f32 = 2.4;
 // The tallest rise a walker takes in its stride; anything higher is a wall to climb.
 pub const climb: f32 = 0.3;
 pub const stride_reach: f32 = climb + 0.001;
+pub const eye_lift = stride_reach;
 pub const march_step: f32 = cell * 0.4;
 pub const min_level: i8 = -4;
 pub const max_level: i8 = 4;
@@ -71,7 +153,17 @@ pub const Cover = enum(i8) {
     pub const base: Cover = .moss;
 };
 
-pub const Border = enum(i8) { inherit, blend, natural, frayed, jagged, straight, tiled, scallop, speckle };
+pub const Border = enum(i8) {
+    inherit, blend, natural, frayed, jagged, straight, tiled, scallop, speckle,
+
+    pub const paintable: []const Border = list: {
+        var styles: []const Border = &.{};
+        for (std.enums.values(Border)) |b| if (b != .inherit) {
+            styles = styles ++ .{b};
+        };
+        break :list styles;
+    };
+};
 
 pub const Grid = struct {
     levels: [count]i8 = @splat(0),
@@ -83,19 +175,19 @@ pub const Grid = struct {
 
     pub fn get(g: *const Grid, layer: Layer, c: usize) i8 {
         return switch (layer) {
-            .levels => g.levels[c],
-            .water => g.water[c],
-            .cover => @intFromEnum(g.cover[c]),
-            .border => @intFromEnum(g.border[c]),
+            inline else => |l| {
+                const value = (&@field(g, @tagName(l)))[c];
+                return if (@typeInfo(@TypeOf(value)) == .@"enum") @intFromEnum(value) else value;
+            },
         };
     }
 
     pub fn set(g: *Grid, layer: Layer, c: usize, value: i8) void {
         switch (layer) {
-            .levels => g.levels[c] = value,
-            .water => g.water[c] = value,
-            .cover => g.cover[c] = @enumFromInt(value),
-            .border => g.border[c] = @enumFromInt(value),
+            inline else => |l| {
+                const cell_value = &@field(g, @tagName(l))[c];
+                cell_value.* = if (@typeInfo(@TypeOf(cell_value.*)) == .@"enum") @enumFromInt(value) else value;
+            },
         }
     }
 };
@@ -108,32 +200,19 @@ pub fn waterRise(level: i8) f32 {
     return levelRise(level) - water_drop;
 }
 
-pub fn index(i: usize, j: usize) usize {
-    return j * side + i;
-}
-
-pub fn firstCell(x: f32) f32 {
-    return @floor(x / cell) + side / 2;
-}
-
-pub fn lastCell(x: f32) f32 {
-    return @ceil(x / cell) - 1 + side / 2;
-}
+pub const index = lattice.index;
+pub const coords = lattice.coords;
+pub const firstCell = lattice.first;
+pub const lastCell = lattice.last;
+pub const cellEdge = lattice.edge;
 
 // The floor-clipped extent of the cells from `first` up to, not including, `end`.
 pub fn cellSpan(first: usize, end: usize, extent: f32) [2]f32 {
     return .{ @max(-extent, cellEdge(first)), @min(extent, cellEdge(end)) };
 }
 
-pub fn cellEdge(i: usize) f32 {
-    return @as(f32, @floatFromInt(i)) * cell - half;
-}
-
-pub fn coord(x: f32) ?usize {
-    const f = firstCell(x);
-    if (!(f >= 0 and f < side)) return null;
-    return @intFromFloat(f);
-}
+pub const coord = lattice.coord;
+pub const cellAt = lattice.cellAt;
 
 fn clampedCoord(x: f32) usize {
     return @intFromFloat(std.math.clamp(firstCell(x), 0, side - 1));
@@ -141,10 +220,6 @@ fn clampedCoord(x: f32) usize {
 
 fn clampedLast(x: f32) usize {
     return @intFromFloat(std.math.clamp(lastCell(x), 0, side - 1));
-}
-
-pub fn cellAt(x: f32, z: f32) ?usize {
-    return index(coord(x) orelse return null, coord(z) orelse return null);
 }
 
 fn floorCoord(x: f32, extent: f32) ?usize {
@@ -157,7 +232,8 @@ pub fn floorCell(x: f32, z: f32, hx: f32, hz: f32) ?usize {
 }
 
 pub fn center(c: usize) [2]f32 {
-    return .{ (@as(f32, @floatFromInt(c % side)) + 0.5) * cell - half, (@as(f32, @floatFromInt(c / side)) + 0.5) * cell - half };
+    const ij = coords(c);
+    return .{ lattice.center(ij[0]), lattice.center(ij[1]) };
 }
 
 pub fn cornerOf(c: usize, n: usize) Point {
@@ -166,6 +242,11 @@ pub fn cornerOf(c: usize, n: usize) Point {
 
 fn turnSign(n: usize) Point {
     return .{ @floatFromInt(turns[n][0]), @floatFromInt(turns[n][1]) };
+}
+
+pub fn turnOf(sx: isize, sz: isize) usize {
+    for (turns, 0..) |t, n| if (t[0] == sx and t[1] == sz) return n;
+    unreachable;
 }
 
 pub fn row(grid: anytype, j: usize) @TypeOf(grid[0..side]) {
@@ -178,6 +259,13 @@ pub const Axis = enum {
 
     pub fn nearest(dx: f32, dz: f32) Axis {
         return if (@abs(dx) >= @abs(dz)) .x else .z;
+    }
+
+    pub fn yaw(a: Axis) f32 {
+        return switch (a) {
+            .x => 0,
+            .z => 90,
+        };
     }
 };
 
@@ -283,12 +371,14 @@ pub const Window = struct {
 };
 
 fn gridRise(grid: *const Grid, at: [2]f32) f32 {
-    return levelRise(grid.levels[cellAt(at[0], at[1]) orelse return 0]);
+    const c = cellAt(at[0], at[1]) orelse return 0;
+    return levelRise(grid.levels[c]);
 }
 
 pub fn neighbor(c: usize, di: isize, dj: isize) ?usize {
-    const i = @as(isize, @intCast(c % side)) + di;
-    const j = @as(isize, @intCast(c / side)) + dj;
+    const ij = coords(c);
+    const i = @as(isize, @intCast(ij[0])) + di;
+    const j = @as(isize, @intCast(ij[1])) + dj;
     if (i < 0 or j < 0 or i >= side or j >= side) return null;
     return index(@intCast(i), @intCast(j));
 }
@@ -330,7 +420,7 @@ pub fn rampYaw(g: *const Ground, x: f32, z: f32, reach: f32) ?f32 {
     const along_x = @abs(g.rise(x + reach, z) - g.rise(x - reach, z));
     const along_z = @abs(g.rise(x, z + reach) - g.rise(x, z - reach));
     if (@max(along_x, along_z) <= climb) return null;
-    return if (along_x >= along_z) 0 else 90;
+    return Axis.nearest(along_x, along_z).yaw();
 }
 
 pub const Cell = struct {
@@ -427,10 +517,14 @@ pub const Ladder = struct {
     pub const rung_spacing: f32 = 0.30;
     pub const first_rung: f32 = 0.28;
     pub const rung_thickness: f32 = 0.05;
+    pub const rail_inset: f32 = 0.07;
+    pub const rail_half_span: f32 = 0.27;
+    pub const foot_standoff = actor_radius + 0.02;
+    // How far ahead of a climber's centre the rungs are.
+    pub const grip_reach = foot_standoff - rail_inset;
 
     pub fn endpoint(l: Ladder, end: enum { foot, top }) Vector3 {
-        const radius = @import("arena.zig").actor_radius;
-        const at = l.back(if (end == .foot) radius + 0.02 else -(radius + 0.05));
+        const at = l.back(if (end == .foot) foot_standoff else -(actor_radius + 0.05));
         return .{ .x = at[0], .y = if (end == .foot) l.low else l.high, .z = at[1] };
     }
 
@@ -534,7 +628,7 @@ pub const Ground = struct {
         g.cells[c].cover = cover;
         g.cells[c].border = border;
         g.cover_version += 1;
-        g.cover_rows[c / side] = g.cover_version;
+        g.cover_rows[coords(c)[1]] = g.cover_version;
     }
 
     pub fn coverRowsSince(g: *const Ground, version: u64) ?struct { first: usize, end: usize } {
@@ -617,9 +711,19 @@ pub const Ground = struct {
         }
     }
 
+    pub fn floor(g: *const Ground) world.Floor {
+        return .{ .hx = g.hx, .hz = g.hz };
+    }
+
+    pub fn closeLadders(g: *Ground, context: anytype, comptime clearAt: fn (@TypeOf(context), Vector3) bool) void {
+        for (g.ladders.slice()) |*ladder| {
+            if (!ladder.usable) continue;
+            ladder.usable = clearAt(context, ladder.endpoint(.foot)) and clearAt(context, ladder.endpoint(.top));
+        }
+    }
+
     fn walkableFloor(g: *const Ground) world.Floor {
-        const floor = world.Floor{ .hx = g.hx, .hz = g.hz };
-        return floor.inset(@import("arena.zig").actor_radius);
+        return walkableOf(g.floor());
     }
 
     pub fn prepareRoutes(g: *Ground) void {
@@ -678,8 +782,8 @@ pub const Ground = struct {
                 }
                 const x_arm = g.arm(c, -d[0], 0, 0, d[1], outer);
                 const z_arm = g.arm(c, 0, -d[1], d[0], 0, outer);
-                const x = i -% ((side - legacy_side) / 2);
-                const z = j -% ((side - legacy_side) / 2);
+                const x = i -% legacy_pad;
+                const z = j -% legacy_pad;
                 const variation = ((x *% 73) ^ (z *% 151) ^ (x *% z)) % variations;
                 const code: u32 = @intCast(1 + profileIndex(x_arm, z_arm, variation));
                 g.corners[c] |= code << @intCast(n * corner_bits);
@@ -770,19 +874,22 @@ pub const Ground = struct {
         return if (s.k.wet) @max(s.y, s.k.water) else s.y;
     }
 
+    pub fn surfaceY(g: *const Ground, x: f32, z: f32) f32 {
+        return masonry.floor_y + g.top(x, z);
+    }
+
     pub fn wet(g: *const Ground, x: f32, z: f32) bool {
         const s = g.sample(x, z) orelse return false;
         return s.k.wet and s.y < s.k.water;
     }
 
     fn fitRoutePoint(g: *const Ground, c: usize, m: [2]f32) ?[2]f32 {
-        const body = @import("arena.zig");
         var x = m[0];
         var z = m[1];
         const walkable = g.walkableFloor();
         walkable.clamp(&x, &z);
         const height = g.rise(x, z);
-        if (!g.push(&x, &z, body.body_clearance, height + climb)) return null;
+        if (!g.push(&x, &z, body_clearance, height + climb)) return null;
         const settled = g.rise(x, z);
         if (!walkable.contains(x, z) or cellAt(x, z) != c or @abs(settled - height) > stride_reach) return null;
         if (settled < height and !g.fitsBody(x, z, settled)) return null;
@@ -790,8 +897,7 @@ pub const Ground = struct {
     }
 
     fn routeObstacles(g: *const Ground, c: usize) bool {
-        const i = c % side;
-        const j = c / side;
+        const i, const j = coords(c);
         const limit = g.cells[c].y + climb;
         for (j -| 1..@min(side, j + 2)) |z| {
             for (row(&g.cells, z)[i -| 1..@min(side, i + 2)]) |k| {
@@ -846,7 +952,7 @@ pub const Ground = struct {
     }
 
     pub fn fitsBody(g: *const Ground, x: f32, z: f32, y: f32) bool {
-        return g.clear(x, z, @import("arena.zig").body_clearance, y + climb);
+        return g.clear(x, z, body_clearance, y + climb);
     }
 
     pub fn supportsStain(g: *const Ground, x: f32, z: f32, radius: f32, height: f32) bool {
@@ -921,7 +1027,7 @@ pub const Ground = struct {
     }
 
     pub fn eye(g: *const Ground, x: f32, z: f32) f32 {
-        return g.rise(x, z) + stride_reach;
+        return g.rise(x, z) + eye_lift;
     }
 
     pub fn occludableEye(g: *const Ground, x: f32, z: f32) ?f32 {
@@ -1027,14 +1133,7 @@ pub fn pushOut(x: *f32, z: *f32, radius: f32, r: Rect) bool {
         }
         return true;
     }
-    const ox = x.* - qx;
-    const oz = z.* - qz;
-    const d2 = ox * ox + oz * oz;
-    if (d2 >= radius * radius) return false;
-    const k = radius / @sqrt(d2);
-    x.* = qx + ox * k;
-    z.* = qz + oz * k;
-    return true;
+    return pushFrom(x, z, qx, qz, radius);
 }
 
 // Shortest walks to one goal cell over the floor: strides up to `climb`, any drop, and ladders for those
@@ -1045,8 +1144,14 @@ pub const Paths = struct {
     next: [count]CellId = undefined,
     via: [count]LadderId = undefined,
     frontier: std.PriorityQueue(Item, void, Item.order) = .init(std.heap.page_allocator, {}),
+    touched: ?std.ArrayList(CellId) = null,
     ground: *const Ground = undefined,
     ladders: bool = false,
+
+    pub fn deinit(paths: *Paths) void {
+        paths.frontier.deinit();
+        if (paths.touched) |*t| t.deinit();
+    }
 
     const Item = struct {
         c: CellId,
@@ -1116,8 +1221,18 @@ pub const Paths = struct {
     pub fn start(paths: *Paths, g: *const Ground, goal: usize, ladders: bool) error{OutOfMemory}!void {
         paths.ground = g;
         paths.ladders = ladders;
-        @memset(&paths.dist, std.math.inf(f32));
-        @memset(&paths.via, -1);
+        if (paths.touched) |*t| {
+            for (t.items) |c| {
+                paths.dist[c] = std.math.inf(f32);
+                paths.via[c] = -1;
+            }
+            t.clearRetainingCapacity();
+        } else {
+            @memset(&paths.dist, std.math.inf(f32));
+            @memset(&paths.via, -1);
+            paths.touched = .init(std.heap.page_allocator);
+        }
+        try paths.touched.?.append(@intCast(goal));
         paths.dist[goal] = 0;
         paths.next[goal] = @intCast(goal);
         paths.frontier.clearRetainingCapacity();
@@ -1157,8 +1272,9 @@ pub const Paths = struct {
         }
     }
 
-    fn relax(paths: *Paths, a: usize, b: usize, d: f32, via: i8) error{OutOfMemory}!void {
+    fn relax(paths: *Paths, a: usize, b: usize, d: f32, via: LadderId) error{OutOfMemory}!void {
         if (d >= paths.dist[a]) return;
+        if (std.math.isInf(paths.dist[a])) try paths.touched.?.append(@intCast(a));
         paths.dist[a] = d;
         paths.next[a] = @intCast(b);
         paths.via[a] = via;
@@ -1183,6 +1299,9 @@ pub const Regions = struct {
     calls: [count]Call = undefined,
 
     const Call = struct { c: CellId, edge: u8 };
+    comptime {
+        std.debug.assert(Paths.grid_moves + max_ladders <= std.math.maxInt(u8));
+    }
     pub const none = std.math.maxInt(CellId);
     const grid_moves = Paths.grid_moves;
 
@@ -1246,7 +1365,7 @@ pub const Regions = struct {
     }
 };
 
-const test_radius = @import("arena.zig").actor_radius;
+const test_radius = actor_radius;
 
 fn testGround(w: *const world.World) *Ground {
     const g = std.testing.allocator.create(Ground) catch unreachable;
@@ -1259,6 +1378,15 @@ pub fn paint(w: *world.World, x0: f32, x1: f32, z0: f32, z1: f32, level: i8) voi
         const m = center(index(i, j));
         if (m[0] > x0 and m[0] < x1 and m[1] > z0 and m[1] < z1) w.terrain.levels[index(i, j)] = level;
     };
+}
+
+test "a body a hair outside a face is pushed straight out of it" {
+    const r = Rect{ .x0 = 0, .x1 = 1, .z0 = 0, .z1 = 1 };
+    var x: f32 = -5e-6;
+    var z: f32 = 0.5;
+    try std.testing.expect(pushOut(&x, &z, actor_radius, r));
+    try std.testing.expectApproxEqAbs(-actor_radius, x, 1e-5);
+    try std.testing.expectEqual(@as(f32, 0.5), z);
 }
 
 test "the corner range leaves one whole cell on each side of every intersection" {
@@ -1424,7 +1552,7 @@ test "a body on the dry strip of a flooded ramp cell routes from the open cell l
     try std.testing.expect(Paths.open(g, anchor));
     try std.testing.expectEqual(cellAt(6.25, 0.25).?, anchor);
     var route = Paths{};
-    defer route.frontier.deinit();
+    defer route.deinit();
     try route.build(g, cellAt(7.75, 2.25).?, false);
     try std.testing.expect(!std.math.isInf(route.dist[anchor]));
 }
@@ -1446,7 +1574,7 @@ test "a body is walled off by the cliff, strides up the ramp and the flow field 
     const paths = try std.testing.allocator.create(Paths);
     defer std.testing.allocator.destroy(paths);
     paths.* = .{};
-    defer paths.frontier.deinit();
+    defer paths.deinit();
     const goal = cellAt(0, 5).?;
     try paths.build(g, goal, false);
     var c = cellAt(0, 0).?;
@@ -1462,7 +1590,7 @@ test "a body is walled off by the cliff, strides up the ramp and the flow field 
     const partial = try std.testing.allocator.create(Paths);
     defer std.testing.allocator.destroy(partial);
     partial.* = .{};
-    defer partial.frontier.deinit();
+    defer partial.deinit();
     try partial.start(g, goal, false);
     var walked = cellAt(0, 0).?;
     try partial.reach(walked);
@@ -1494,7 +1622,7 @@ test "water blocks at any height and a ladder joins the foot of a cliff to its t
     const paths = try std.testing.allocator.create(Paths);
     defer std.testing.allocator.destroy(paths);
     paths.* = .{};
-    defer paths.frontier.deinit();
+    defer paths.deinit();
     const goal = cellAt(0, 5).?;
     try paths.build(g, goal, false);
     try std.testing.expect(std.math.isInf(paths.dist[cellAt(0, 0).?]));
@@ -1519,11 +1647,11 @@ test "a pit is its own region and every goal in a region is reached from the sam
     const a = try std.testing.allocator.create(Paths);
     defer std.testing.allocator.destroy(a);
     a.* = .{};
-    defer a.frontier.deinit();
+    defer a.deinit();
     const b = try std.testing.allocator.create(Paths);
     defer std.testing.allocator.destroy(b);
     b.* = .{};
-    defer b.frontier.deinit();
+    defer b.deinit();
     try a.start(g, rim, false);
     try a.reach(pit);
     try std.testing.expect(std.math.isInf(a.dist[pit]) and a.stranded().isSet(pit) and !a.stranded().isSet(rim));

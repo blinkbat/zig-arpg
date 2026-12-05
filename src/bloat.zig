@@ -14,8 +14,10 @@ pub const lift: f32 = 0.45;
 const sac_center_y: f32 = 1.33;
 pub const burst_height = lift + sac_center_y * scale;
 const sac_radii = v(0.63, 0.64, 0.58);
+pub const burst_radius = (sac_radii.x + sac_radii.z) / 2 * scale;
 const eye_y: f32 = 0.89;
 pub const drip_height: f32 = lift + (sac_center_y - sac_radii.y) * scale;
+pub const drip_back: f32 = 0.19 * scale;
 const tendril_count = 5;
 const tendril_sides = 5;
 const tendril_rings = 7;
@@ -166,11 +168,12 @@ const surface = blk: {
 };
 
 fn dress(pose: Pose, comptime part: fn (Paper) void, mesh: *paper.Mesh) void {
-    part(start(pose, mesh));
-    const key = paper.Mesh.LayoutKey{ .shape = if (part == core) .bloat_core else .bloat_membrane, .fitting = pose.fitting };
-    if (mesh.drapeCached(key)) return;
-    part(start(.{ .pos = pose.pos, .face = pose.face, .fitting = pose.fitting }, paper.restLayout()));
-    mesh.cacheDrape(key);
+    const Dress = struct {
+        fn on(p: Pose, out: *paper.Mesh, rest: bool) void {
+            part(start(if (rest) .{ .pos = p.pos, .face = p.face, .fitting = p.fitting } else p, out));
+        }
+    };
+    mesh.dress(.{ .shape = if (part == core) .bloat_core else .bloat_membrane, .fitting = pose.fitting }, pose, Dress.on);
 }
 
 pub fn build(pose: Pose, body: *paper.Mesh, shell: *paper.Mesh) !void {

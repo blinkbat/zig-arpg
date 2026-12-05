@@ -6,7 +6,6 @@ const vision = @import("vision.zig");
 const bird = @import("bird.zig");
 const fx = @import("fx.zig");
 const paper = @import("paper.zig");
-const melee = @import("melee.zig");
 const BirdPose = bird.Pose;
 pub const flyover_slots = 3;
 const V = rl.Vector3;
@@ -24,9 +23,15 @@ const durations = std.EnumArray(Phase, [2]f32).init(.{
     .fair = .{ 180, 480 },
 });
 
+const Salt = enum(u32) { spell = 17, slant = 29, gust = 31, flock_count = 3, flock_scale = 37, flock_shade = 0x100 };
+
+fn salted(seed: u32, salt: Salt) u32 {
+    return seed +% @intFromEnum(salt);
+}
+
 fn spellLength(phase: Phase, seed: u32) f32 {
     const bounds = durations.get(phase);
-    return std.math.lerp(bounds[0], bounds[1], unit(seed +% 17));
+    return std.math.lerp(bounds[0], bounds[1], unit(salted(seed, .spell)));
 }
 
 const Shower = struct { strength: f32, density: f32, fall: f32, streak: f32, slant: f32, ripple: f32, gust: f32 };
@@ -68,8 +73,7 @@ fn vary(comptime T: type, bounds: [2]T, seed: u32) T {
 }
 
 const gust_rate: f32 = 0.35;
-// The 32-bit golden-ratio step that decorrelates successive seeds.
-const seed_step: u32 = 0x9e3779b9;
+const seed_step: u32 = @truncate(calc.seed_mix >> 32);
 const spell_ramp: f32 = 6;
 
 pub const Weather = struct {
@@ -85,7 +89,7 @@ pub const Weather = struct {
 
     fn rainfall(w: Weather) ?Shower {
         var s = vary(Shower, showerBounds(w.phase) orelse return null, w.seed);
-        if (unit(w.seed +% 29) < 0.5) s.slant = -s.slant;
+        if (unit(salted(w.seed, .slant)) < 0.5) s.slant = -s.slant;
         return s;
     }
 
@@ -149,7 +153,7 @@ fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, area: *arena
     const col: i32 = @intFromFloat(@floor(eye.x / tile_size));
     const row: i32 = @intFromFloat(@floor(eye.z / tile_size));
     const strength = w.rain();
-    const lull = s.gust * (0.5 + 0.5 * @sin(w.age * gust_rate + std.math.tau * unit(w.seed +% 31)));
+    const lull = s.gust * (0.5 + 0.5 * @sin(w.age * gust_rate + std.math.tau * unit(salted(w.seed, .gust))));
     const density = s.density * (1 - lull);
     const hx = area.halfX();
     const hz = area.halfZ();
@@ -163,7 +167,7 @@ fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, area: *arena
         const x = tile_size * (@as(f32, @floatFromInt(cx)) + unit(event +% 5));
         const z = tile_size * (@as(f32, @floatFromInt(cz)) + unit(event +% 9));
         if (@abs(x) >= hx or @abs(z) >= hz) continue;
-        const p = v(x, arena.floor_y + ground.top(x, z) + 0.018, z);
+        const p = v(x, ground.surfaceY(x, z) + 0.018, z);
         const t = clock - @floor(clock);
         if (t >= ripple_end) continue;
         const opacity = strength * fog.groundVisibility(p);
@@ -201,7 +205,7 @@ fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, area: *arena
                 } else rl.drawTriangle3D(p, outer_ring[k], outer_ring[n], color);
             }
             if (wet and age < splash_end) {
-                const h = 0.12 * melee.arch(age / splash_end);
+                const h = 0.12 * calc.arch(age / splash_end);
                 const droplet = fx.particleColor(color, 1 - age / splash_end);
                 rl.drawLine3D(v(x, p.y + h, z), v(x + 0.012, p.y + h + 0.035, z), droplet);
             }
@@ -225,10 +229,10 @@ fn beams(w: Weather, sun: V, day: f32, area: *arena.Arena) void {
         const n = w.seed +% @as(u32, @intCast(i)) *% 23;
         const x = w.anchor.x + (unit(n) - 0.5) * b.spread + b.drift * w.age;
         const z = w.anchor.z + (unit(n +% 1) - 0.5) * 9;
-        const foot = v(x, arena.floor_y + area.groundMap().top(x, z), z);
+        const foot = v(x, area.groundMap().surfaceY(x, z), z);
         const width = 0.32 + 0.55 * unit(n +% 7);
         const levels = [_]f32{ 0, 1.2, 8 };
-        for (0..2) |band| for (0..2) |half| {
+        for (0..levels.len - 1) |band| for (0..2) |half| {
             for ([_][2]usize{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |corner| {
                 const lane = half + corner[0];
                 const level = band + corner[1];
@@ -247,7 +251,7 @@ pub fn flyover(w: Weather) [flyover_slots]?BirdPose {
     const t = w.age / w.duration;
     const f = vary(Flock, flock_bounds, w.seed);
     const direction: f32 = if (unit(w.seed) < 0.5) -1 else 1;
-    const count = 1 + @as(usize, @intFromFloat(flyover_slots * unit(w.seed +% 3)));
+    const count = 1 + @as(usize, @intFromFloat(flyover_slots * unit(salted(w.seed, .flock_count))));
     for (0..count) |i| {
         const n: f32 = @floatFromInt(i);
         const x = w.anchor.x + direction * (f.crossing * (t - 0.5) - 0.67 * n);
@@ -258,8 +262,8 @@ pub fn flyover(w: Weather) [flyover_slots]?BirdPose {
         poses[i] = .{
             .pos = v(x, y, z),
             .yaw = std.math.atan2(direction * f.crossing, f.drift),
-            .scale = std.math.lerp(flyer_scale[0], flyer_scale[1], unit(w.seed +% 37 +% slot)),
-            .shade = bird.brightness(unit(w.seed +% 31 +% slot)),
+            .scale = std.math.lerp(flyer_scale[0], flyer_scale[1], unit(salted(w.seed, .flock_scale) +% slot)),
+            .shade = bird.brightness(unit(salted(w.seed, .flock_shade) +% slot)),
             .spread = 1,
             .flap = @sin(w.age * f.flap + n) * @max(0, @sin(w.age * f.flap * 0.14 + n)),
         };
@@ -269,7 +273,7 @@ pub fn flyover(w: Weather) [flyover_slots]?BirdPose {
 
 pub fn draw(w: Weather, pos: V, fog: *const vision.Vision, sun: V, elevation: f32, area: *arena.Arena) void {
     if (w.rainfall()) |s| return shower(w, s, pos, fog, area);
-    if (w.phase == .clearing) beams(w, sun, std.math.clamp(elevation * 3, 0, 1), area);
+    if (w.phase == .clearing) beams(w, sun, calc.ramp(elevation, 0, 1.0 / 3.0), area);
 }
 
 test "showers clear before birds and vary across cycles" {

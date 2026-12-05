@@ -17,7 +17,6 @@ const distSquaredXZ = calc.distSquaredXZ;
 const closestPointXZ = calc.closestPointXZ;
 const actor_radius = arena.actor_radius;
 const touch_eps = arena.touch_eps;
-const rimEdge = arena.rimEdge;
 const segmentNear = arena.segmentNear;
 
 // The cells a failed route showed have no way to any goal in `region`.
@@ -37,7 +36,7 @@ pub const Navigation = struct {
 
     pub fn deinit(self: *Navigation) void {
         self.routes.deinit();
-        for (&self.searches) |*search| search.paths.frontier.deinit();
+        for (&self.searches) |*search| search.paths.deinit();
     }
 
     pub fn replaceRoutes(self: *Navigation, routes: Routes) void {
@@ -183,7 +182,7 @@ fn buildWaypoints(c: *const Layout) ![]V {
     for (c.braziers.constSlice()) |brazier| {
         if (!brazier.grounded()) continue;
         const bowl = brazier.contact;
-        const radius = (brazier.radius + actor_radius + margin) / @cos(@as(f32, std.math.pi) / ring_count);
+        const radius = (brazier.radius + actor_radius + margin) / calc.apothem(ring_count);
         var ring: [ring_count]V = undefined;
         for (&ring, 0..) |*p, i| {
             const theta = @as(f32, @floatFromInt(i)) * (@as(f32, std.math.tau) / ring_count);
@@ -218,6 +217,16 @@ pub const Routes = struct {
 
     const Goal = struct { x: f32, z: f32, used: u64 };
 
+    fn edgeRow(graph: *const Routes, i: usize) []u64 {
+        const words = Bits.wordsFor(graph.points.len);
+        return graph.edges[i * words ..][0..words];
+    }
+
+    fn goalRow(graph: *const Routes, slot: usize) []f32 {
+        const n = graph.points.len;
+        return graph.distances[slot * n ..][0..n];
+    }
+
     pub fn build(c: *const Layout) !Routes {
         var graph = Routes{};
         errdefer graph.deinit();
@@ -231,8 +240,8 @@ pub const Routes = struct {
         for (graph.points, 0..) |a, i| {
             for (graph.points[i + 1 ..], i + 1..) |b, j| {
                 if (!clearWalkIn(c, a, b)) continue;
-                Bits.set(graph.edges[i * words ..][0..words], j);
-                Bits.set(graph.edges[j * words ..][0..words], i);
+                Bits.set(graph.edgeRow(i), j);
+                Bits.set(graph.edgeRow(j), i);
             }
         }
         return graph;
@@ -247,14 +256,13 @@ pub const Routes = struct {
 
     // Terrain detours reuse cell centres. Keep the exact endpoint for the hero and ladder approaches.
     pub fn toGoal(graph: *Routes, c: *const Layout, to: V) []const f32 {
-        const n = graph.points.len;
         var slot: usize = 0;
         graph.queries += 1;
         for (&graph.goals, 0..) |*entry, i| {
             if (entry.*) |*goal| {
                 if (goal.x == to.x and goal.z == to.z) {
                     goal.used = graph.queries;
-                    return graph.distances[i * n ..][0..n];
+                    return graph.goalRow(i);
                 }
                 if (goal.used < graph.goals[slot].?.used) slot = i;
             } else {
@@ -263,10 +271,9 @@ pub const Routes = struct {
             }
         }
         graph.goals[slot] = .{ .x = to.x, .z = to.z, .used = graph.queries };
-        const dist = graph.distances[slot * n ..][0..n];
+        const dist = graph.goalRow(slot);
         for (graph.points, dist) |p, *d| d.* = if (clearWalkIn(c, p, to)) distXZ(p, to) else std.math.inf(f32);
         @memset(graph.settled, false);
-        const words = Bits.wordsFor(n);
         while (true) {
             var nearest = std.math.inf(f32);
             var next: usize = undefined;
@@ -278,7 +285,7 @@ pub const Routes = struct {
             }
             if (std.math.isInf(nearest)) break;
             graph.settled[next] = true;
-            var neighbors = Bits.iterate(graph.edges[next * words ..][0..words]);
+            var neighbors = Bits.iterate(graph.edgeRow(next));
             while (neighbors.next()) |j| {
                 if (!graph.settled[j]) dist[j] = @min(dist[j], nearest + distXZ(graph.points[next], graph.points[j]));
             }
@@ -295,9 +302,8 @@ fn crossesTrunk(a: V, b: V, t: Tree) bool {
     var interior = Interval{};
     if (interior.octagon(a.x - t.x, a.z - t.z, b.x - t.x, b.z - t.z, r, r)) return true;
     for (0..wood.rim.len) |i| {
-        const u, const w = rimEdge(i, r);
-        const p = v(t.x + u.x, 0, t.z + u.z);
-        const q = v(t.x + w.x, 0, t.z + w.z);
+        const p = t.rimPoint(i);
+        const q = t.rimPoint(i + 1);
         if (crossesCircle(a, b, p.x, p.z, pad) or crossesCircle(p, q, a.x, a.z, pad) or crossesCircle(p, q, b.x, b.z, pad)) return true;
     }
     return false;
@@ -342,7 +348,7 @@ test "pursuit rejects a ramp too steep for the body and keeps the downhill cliff
         const dx = 0.05 * std.math.sign(to.x - from.x);
         for (0..160) |_| {
             pos = scene.move(pos, v(pos.x + dx, pos.y, pos.z));
-            scene.settle(&pos, &fall, 1.0 / 60.0);
+            scene.settle(&pos, &fall, @import("driver.zig").frame_dt);
         }
         try std.testing.expect(pos.x * from.x > 0);
     }

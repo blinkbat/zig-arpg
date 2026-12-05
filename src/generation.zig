@@ -29,7 +29,7 @@ pub const Grass = struct {
     seed_variation: u16 = 0,
 };
 
-pub const Kind = enum { tree, snag, grass };
+pub const Kind = std.meta.FieldEnum(Recipes);
 
 const controls = @import("controls.zig");
 

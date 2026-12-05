@@ -15,6 +15,10 @@ pub fn prepare() !void {
     try std.fs.cwd().makePath(dir);
 }
 
+pub fn prepareFolder(comptime folder: []const u8) !void {
+    try std.fs.cwd().makePath(dir ++ "/" ++ folder);
+}
+
 pub fn readScreen() !rl.Image {
     rl.gl.rlDrawRenderBatchActive();
     return rl.loadImageFromScreen();
