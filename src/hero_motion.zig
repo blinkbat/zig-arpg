@@ -2,8 +2,8 @@ const std = @import("std");
 const V = @import("raylib").Vector3;
 const calc = @import("calc.zig");
 const approach = calc.approach;
-pub const walk_speed: f32 = 3.6;
-pub const sprint_speed: f32 = 6.0;
+pub const walk_speed: f32 = 4.0;
+pub const sprint_speed: f32 = 6.6;
 pub const guard_speed: f32 = 2.15;
 const jog_speed = walk_speed - 0.25;
 

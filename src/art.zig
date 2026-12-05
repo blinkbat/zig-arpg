@@ -58,7 +58,7 @@ pub fn variationSample(seed: u64) [2]u8 {
 // The fraction carries the fog point; whole steps carry the ruin's variation sample. The surface shader unpacks it.
 pub const stone_uv_step: f32 = 2;
 
-fn stoneUV(x: f32, z: f32, box: arena.Block, sample: [2]u8) rl.Vector2 {
+pub fn stoneUV(x: f32, z: f32, box: arena.Block, sample: [2]u8) rl.Vector2 {
     const fog = @import("vision.zig");
     const w = @max(0, box.w - fog.cell_size);
     const d = @max(0, box.d - fog.cell_size);
@@ -109,7 +109,7 @@ fn gateBlock(face: ?LampFace, box: arena.Block, color: Color, sample: [2]u8, fit
         .{ -1,-1,1 }, .{ 1,-1,1 }, .{ 1,1,1 }, .{ -1,1,1 } };
     const faces = [_][4]usize{ .{ 0,3,2,1 }, .{ 4,5,6,7 }, .{ 0,4,7,3 }, .{ 1,2,6,5 }, .{ 3,7,6,2 }, .{ 0,1,5,4 } };
     rl.gl.rlBegin(rl.gl.rl_quads);
-    rl.gl.rlColor4ub(color.r, color.g, color.b, fitting.stoneAlpha());
+    rl.gl.rlColor4ub(color.r, color.g, color.b, fitting.solidAlpha(.stone));
     for (faces) |indices| {
         for (indices) |i| {
             const sign = corners[i];
@@ -213,7 +213,7 @@ const Ashlar = struct {
 
     fn vertex(s: Ashlar, a: V, c: Color) void {
         const uv = if (s.foot) |foot| stoneUV(a.x, a.z, foot, s.sample) else s.fitting.sampledUV(.stone, s.sample);
-        s.buffer.appendAssumeCapacity(.{ .p = a, .c = .{ .r = c.r, .g = c.g, .b = c.b, .a = if (s.foot != null) s.fitting.stoneAlpha() else c.a }, .uv = uv });
+        s.buffer.appendAssumeCapacity(.{ .p = a, .c = .{ .r = c.r, .g = c.g, .b = c.b, .a = if (s.foot != null) s.fitting.solidAlpha(.stone) else c.a }, .uv = uv });
     }
 
     fn triangle(s: Ashlar, a: V, b: V, c: V, pigment: Color) void {
@@ -1171,6 +1171,7 @@ pub const EffectLayers = struct {
                 const density = calc.between(densities, 0.16, 0.90);
                 const opacity = density * (0.84 + 0.16 * @cos(roll)) * (1 - 0.23 * reach);
                 color.a = calc.toByte(opacity * fade);
+                if (color.a == 0) continue;
                 layers.appendAssumeCapacity(Layer.init(.{ .vapor = .{ rl.math.vector3Add(p, dy), rl.math.vector3Add(p, dx), rl.math.vector3Subtract(p, dy), rl.math.vector3Subtract(p, dx) } }, color, forward));
             }
         }
@@ -1222,6 +1223,19 @@ pub const EffectLayers = struct {
         }
     }
 };
+
+test "fading gas submits only wisps with visible opacity" {
+    var g = game.Game{};
+    g.gas[0] = .{ .remaining = game.GasCloud.lifetime };
+    const camera = game.playCamera(g.pos, 10);
+    var effects: EffectLayers = undefined;
+    effects.prepare(&g, camera, &.{});
+    try std.testing.expectEqual(EffectLayers.wisps, effects.count);
+    g.gas[0].remaining = 1;
+    effects.prepare(&g, camera, &.{});
+    try std.testing.expect(effects.count < EffectLayers.wisps);
+    for (effects.buffer[0..effects.count]) |layer| try std.testing.expect(layer.color.a > 0);
+}
 
 fn drawStains(g: *const game.Game) void {
     for (g.fx.stains) |s| {

@@ -4,6 +4,7 @@ const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const art = @import("art.zig");
+const scenery = @import("scenery.zig");
 const LampFace = art.LampFace;
 const V = rl.Vector3;
 const v = V.init;
@@ -169,6 +170,10 @@ pub const Mesh = struct {
 
     fn ruinItem(b: *Builder, raw: world_file.Placement, ground: *const terrain.Ground, first: usize) !?Item {
         const p = ground.seat(raw);
+        if (p.kind.prop()) {
+            placeScenery(b, p, .world);
+            return b.item(first, p.id);
+        }
         try b.ruin(p);
         if (p.lean != 0 or p.lift != 0) {
             const placing = Placing.of(p);
@@ -183,17 +188,21 @@ pub const Mesh = struct {
     }
 
     fn tuftItem(b: *Builder, raw: world_file.Placement, ground: *const terrain.Ground, first: usize) !?Item {
-        placeTuft(b, ground.seat(raw));
+        if (raw.kind.tuft()) placeTuft(b, ground.seat(raw)) else placeScenery(b, ground.seat(raw), .world);
         if (b.list.items.len == first) return null;
         return try anchored(b, raw, ground, first);
     }
 
     fn isGrass(kind: world_file.Kind) bool {
-        return kind.tuft();
+        return kind.tuft() or kind.decor();
+    }
+
+    fn isRuin(kind: world_file.Kind) bool {
+        return kind.ruin() or kind.prop();
     }
 
     fn buildRuins(w: *const World, ground: *const terrain.Ground, cuts: *const wardrobe.Cuts) !Batch {
-        return buildBatch(w, ground, .{}, cuts, world_file.Kind.ruin, ruinItem);
+        return buildBatch(w, ground, .{}, cuts, isRuin, ruinItem);
     }
 
     fn buildTrees(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Batch {
@@ -302,12 +311,12 @@ pub const Mesh = struct {
     }
 
     pub fn draw(m: *const Mesh, shader: rl.Shader, view: View, casting: bool) void {
-        drawBatches(shader, view, if (!casting or castsShadow(.grass)) &.{ &m.ruins, &m.trees, &m.grass } else &.{ &m.ruins, &m.trees });
+        drawBatches(shader, view, if (casting) &.{ &m.ruins, &m.trees } else &.{ &m.ruins, &m.trees, &m.grass });
     }
 };
 
 pub fn castsShadow(kind: world_file.Kind) bool {
-    return !kind.tuft();
+    return !Mesh.isGrass(kind);
 }
 
 // Null `view` draws every item.
@@ -962,7 +971,7 @@ pub const Placing = struct {
 };
 
 pub fn baked(kind: world_file.Kind) bool {
-    return kind.plant() or kind.ruin();
+    return kind.plant() or kind.ruin() or kind.scenery();
 }
 
 pub fn localBatch(p: world_file.Placement, recipes: gen.Recipes, fitting: wardrobe.Fitting) !Batch {
@@ -972,8 +981,8 @@ pub fn localBatch(p: world_file.Placement, recipes: gen.Recipes, fitting: wardro
     var parts = TreeParts{};
     switch (p.kind.group()) {
         .trunk => parts = b.treeParts(arena.treeOf(local)),
-        .ruin, .tuft => {
-            if (p.kind.ruin()) try b.ruin(local) else placeTuft(&b, local);
+        .ruin, .tuft, .prop, .decor => {
+            if (p.kind.ruin()) try b.ruin(local) else if (p.kind.tuft()) placeTuft(&b, local) else placeScenery(&b, local, .local);
             b.finishPart(&parts, 0, .whole);
         },
         .fixture, .foe, .landform, .wildlife, .item, .container => unreachable,
@@ -1030,6 +1039,49 @@ fn affine(t: V, ex: V, ey: V, ez: V) rl.Matrix {
         .m2 = ex.z, .m6 = ey.z, .m10 = ez.z, .m14 = t.z,
         .m3 = 0, .m7 = 0, .m11 = 0, .m15 = 1,
     };
+}
+
+const ScenerySink = struct {
+    b: *Builder,
+    placing: Placing,
+    // A sight-blocking prop shades like masonry: its UVs carry the fog point inside its box.
+    fog: ?arena.Block,
+
+    pub fn face(s: ScenerySink, part: Part, a: V, b: V, c: V, color: Color) void {
+        const corners = [3]V{ s.placing.apply(a), s.placing.apply(b), s.placing.apply(c) };
+        const box = s.fog orelse {
+            s.b.part = part;
+            return s.b.tri(corners[0], corners[1], corners[2], color);
+        };
+        const tint = Color{ .r = color.r, .g = color.g, .b = color.b, .a = s.b.fitting.solidAlpha(part) };
+        for (corners) |q| s.b.list.append(gpa, .{ .p = q, .c = tint, .uv = art.stoneUV(q.x, q.z, box, s.b.sample) }) catch {
+            s.b.failed = true;
+        };
+    }
+};
+
+fn placeScenery(b: *Builder, p: world_file.Placement, space: enum { world, local }) void {
+    b.sample = art.variationSample(p.seed);
+    const fog = if (space == .world and scenery.hidesSight(p.kind)) scenery.block(p) else null;
+    scenery.build(p.kind, p.seed, ScenerySink{ .b = b, .placing = .of(p), .fog = fog });
+}
+
+// Every kind the model dresses, side by side along x.
+pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
+    var b = Builder{};
+    defer b.list.deinit(gpa);
+    const kinds = model.sceneryKinds();
+    var width: f32 = 0;
+    for (kinds) |kind| width += 3 * scenery.spread(kind);
+    var x = -width / 2;
+    for (kinds) |kind| {
+        const reach = 1.5 * scenery.spread(kind);
+        placeScenery(&b, .{ .kind = kind, .x = x + reach, .z = 0, .seed = preview_seed }, .local);
+        x += 2 * reach;
+    }
+    const vertices = try b.toOwned();
+    defer gpa.free(vertices);
+    return paper.loadVertexArray(vertices.ptr, vertices.len, false);
 }
 
 fn placeTuft(b: *Builder, p: world_file.Placement) void {
@@ -1139,7 +1191,9 @@ test "every tree and snag has geometry around its trunk and every tuft stands wh
         for (mesh.trees.vertices[item.first..][0..item.count]) |vertex| top = @max(top, vertex.p.y);
         try std.testing.expect(top > (if (t.snag) @as(f32, 2.6) else 2.5) * t.scale);
     }
-    try std.testing.expectEqual(w.count(.grass), mesh.grass.items.len);
+    var grass_count: usize = 0;
+    for (w.placements.items) |p| grass_count += @intFromBool(Mesh.isGrass(p.kind));
+    try std.testing.expectEqual(grass_count, mesh.grass.items.len);
     for (mesh.grass.items[mesh.grass.items.len - tufts.len ..], tufts) |item, p| {
         try std.testing.expect(item.count % 3 == 0);
         for (mesh.grass.vertices[item.first..][0..item.count]) |vertex| {
@@ -1344,7 +1398,7 @@ test "an object's own look bakes into its cut's band, and a ruin's into its ston
         if (band == Part.bark.band()) counts[1] += 1;
     }
     try std.testing.expect(counts[0] > 0 and counts[1] > 0);
-    const alpha = cuts.fitting(w.placements.items[1]).stoneAlpha();
+    const alpha = cuts.fitting(w.placements.items[1]).solidAlpha(.stone);
     try std.testing.expect(alpha != wardrobe.uncut_alpha);
     for (mesh.ruins.vertices) |vertex| try std.testing.expectEqual(alpha, vertex.c.a);
 }

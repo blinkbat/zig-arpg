@@ -1,5 +1,6 @@
 const std = @import("std");
 const world = @import("world.zig");
+const scenery = @import("scenery.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
@@ -28,6 +29,9 @@ fn leanLimit(kind: Kind) f32 {
         .grass => 12,
         .arch, .pier, .wall => 2,
         .brazier => 3,
+        .boulder, .rock, .stump => 3,
+        .small_rocks => 6,
+        .tall_grass, .cattails, .flowers => 10,
         .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .cracked_soul, .chest, .standing_torch, .wall_torch => 0,
     };
 }
@@ -38,6 +42,9 @@ fn scaleRange(kind: Kind) Range {
         .snag => .{ .lo = 0.85, .hi = 1.20 },
         .grass => .{ .lo = 0.80, .hi = 1.25 },
         .brazier => .{ .lo = 0.95, .hi = 1.05 },
+        .boulder, .rock, .small_rocks => .{ .lo = 0.7, .hi = 1.3 },
+        .stump => .{ .lo = 0.8, .hi = 1.2 },
+        .tall_grass, .cattails, .flowers => .{ .lo = 0.8, .hi = 1.25 },
         .arch, .pier, .wall, .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .cracked_soul, .chest, .standing_torch, .wall_torch => unscaled,
     };
 }
@@ -58,6 +65,7 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .wall => .{ .w = 1.6, .d = 0.44, .top = 2.0 },
         .ramp => .{ .w = world.limits(.ramp, .w).?[0], .d = 1 },
         .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .bloat, .golem, .ladder, .bird, .bush, .cracked_soul, .chest, .standing_torch, .wall_torch => .{},
+        .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => .{},
     };
 }
 
@@ -164,6 +172,8 @@ pub fn footprint(p: Placement) Footprint {
         .chest => f.add(.{ .box = arena.chestOf(p).block() }),
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
+        .boulder, .rock, .stump => f.add(.{ .box = scenery.block(p).? }),
+        .small_rocks, .tall_grass, .cattails, .flowers => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.spread(p.kind) * p.scale } }),
         .brazier, .standing_torch, .wall_torch => {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });

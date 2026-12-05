@@ -1,0 +1,332 @@
+const std = @import("std");
+const rl = @import("raylib");
+const world = @import("world.zig");
+const masonry = @import("masonry.zig");
+const wardrobe = @import("wardrobe.zig");
+const calc = @import("calc.zig");
+const Part = wardrobe.Part;
+const Kind = world.Kind;
+const V = rl.Vector3;
+const v = V.init;
+const vec = rl.math;
+const Color = rl.Color;
+const tau = std.math.tau;
+const between = calc.between;
+const shade = @import("paper.zig").tint;
+
+pub const Solid = struct { half: f32, height: f32 };
+
+pub fn solid(kind: Kind) ?Solid {
+    return switch (kind) {
+        .boulder => .{ .half = 0.66, .height = 1.75 },
+        .rock => .{ .half = 0.38, .height = 1.0 },
+        .stump => .{ .half = 0.27, .height = 0.7 },
+        else => null,
+    };
+}
+
+pub fn hidesSight(kind: Kind) bool {
+    return kind == .boulder;
+}
+
+// Collision, strikes and sight use this upright box at the placement's yaw and seated lift.
+pub fn block(p: world.Placement) ?masonry.Block {
+    const s = solid(p.kind) orelse return null;
+    const bottom = masonry.floor_y + p.lift;
+    return .{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = s.half * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
+}
+
+// The editor's pick sphere reaches this high above the foot.
+pub fn pickHeight(kind: Kind) f32 {
+    return switch (kind) {
+        .small_rocks => 0.25,
+        .tall_grass => 1.0,
+        .cattails => 1.45,
+        .flowers => 0.45,
+        else => solid(kind).?.height,
+    };
+}
+
+pub fn spread(kind: Kind) f32 {
+    return switch (kind) {
+        .small_rocks => 0.42,
+        .tall_grass, .cattails => 0.3,
+        .flowers => 0.24,
+        else => solid(kind).?.half,
+    };
+}
+
+// `sink.face(part, a, b, c, color)` takes triangles relative to the foot, with y measured from the floor.
+pub fn build(kind: Kind, seed: u64, sink: anytype) void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    switch (kind) {
+        .boulder => lump(sink, r, .{ .radius = 0.95, .height = 1.75, .sides = 8, .profile = &boulder_profile, .jag = 0.09, .peak = 0.12 }),
+        .rock => lump(sink, r, .{ .radius = 0.56, .height = 1.0, .sides = 6, .profile = &rock_profile, .jag = 0.17, .peak = 0.4 }),
+        .small_rocks => pebbles(sink, r),
+        .stump => stump(sink, r),
+        .tall_grass => tallGrass(sink, r),
+        .cattails => cattails(sink, r),
+        .flowers => flowers(sink, r),
+        else => unreachable,
+    }
+}
+
+fn facet(sink: anytype, r: std.Random, part: Part, a: V, b: V, c: V) void {
+    sink.face(part, a, b, c, shade(part.color(), between(r, 0.9, 1.06)));
+}
+
+const Ring = struct { h: f32, r: f32 };
+const boulder_profile = [_]Ring{ .{ .h = -0.04, .r = 0.8 }, .{ .h = 0.32, .r = 1.0 }, .{ .h = 0.7, .r = 0.86 }, .{ .h = 0.93, .r = 0.48 } };
+const rock_profile = [_]Ring{ .{ .h = -0.05, .r = 0.92 }, .{ .h = 0.4, .r = 1.0 }, .{ .h = 0.78, .r = 0.58 } };
+const pebble_profile = [_]Ring{ .{ .h = -0.1, .r = 0.95 }, .{ .h = 0.45, .r = 1.0 } };
+const max_sides = 9;
+const max_rings = boulder_profile.len;
+
+const Lump = struct { part: Part = .rock, center: V = v(0, 0, 0), radius: f32, height: f32, sides: usize, profile: []const Ring, jag: f32, peak: f32 };
+
+fn lump(sink: anytype, r: std.Random, l: Lump) void {
+    var rings: [max_rings][max_sides]V = undefined;
+    const phase = r.float(f32) * tau;
+    const step = tau / @as(f32, @floatFromInt(l.sides));
+    for (l.profile, 0..) |ring, k| for (0..l.sides) |i| {
+        const a = phase + step * (@as(f32, @floatFromInt(i)) + between(r, -0.28, 0.28));
+        const radius = l.radius * ring.r * (1 + between(r, -l.jag, l.jag));
+        const h = l.height * (if (k == 0) ring.h else ring.h + 0.5 * between(r, -l.jag, l.jag));
+        rings[k][i] = v(l.center.x + @cos(a) * radius, h, l.center.z + @sin(a) * radius);
+    };
+    const toward = r.float(f32) * tau;
+    const top = v(l.center.x + @cos(toward) * l.peak * l.radius, l.height * (1 + 0.5 * between(r, -l.jag, l.jag)), l.center.z + @sin(toward) * l.peak * l.radius);
+    for (0..l.profile.len - 1) |k| for (0..l.sides) |i| {
+        const j = (i + 1) % l.sides;
+        const a = rings[k][i];
+        const b = rings[k][j];
+        const c = rings[k + 1][j];
+        const d = rings[k + 1][i];
+        if (r.boolean()) {
+            facet(sink, r, l.part, a, b, c);
+            facet(sink, r, l.part, a, c, d);
+        } else {
+            facet(sink, r, l.part, a, b, d);
+            facet(sink, r, l.part, b, c, d);
+        }
+    };
+    const crown = rings[l.profile.len - 1];
+    for (0..l.sides) |i| facet(sink, r, l.part, top, crown[i], crown[(i + 1) % l.sides]);
+}
+
+fn pebbles(sink: anytype, r: std.Random) void {
+    const turn = r.float(f32) * tau;
+    for ([_]f32{ 0.19, 0.14, 0.11 }, 0..) |size, i| {
+        const a = turn + @as(f32, @floatFromInt(i)) * tau / 3.0 + between(r, -0.4, 0.4);
+        const d = if (i == 0) between(r, 0, 0.08) else between(r, 0.2, 0.3);
+        lump(sink, r, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = size, .height = size * between(r, 1.0, 1.35), .sides = 5, .profile = &pebble_profile, .jag = 0.16, .peak = 0.3 });
+    }
+    for (0..3) |i| {
+        const a = turn + (@as(f32, @floatFromInt(i)) + 0.5) * tau / 3.0;
+        const d = between(r, 0.3, 0.4);
+        lump(sink, r, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = 0.045, .height = 0.06, .sides = 4, .profile = &pebble_profile, .jag = 0.2, .peak = 0.2 });
+    }
+}
+
+fn stump(sink: anytype, r: std.Random) void {
+    const sides = max_sides;
+    const radius: f32 = 0.34;
+    const height = between(r, 0.6, 0.78);
+    var roots: [4]f32 = undefined;
+    for (&roots) |*a| a.* = r.float(f32) * tau;
+    var foot: [sides]V = undefined;
+    var flare: [sides]V = undefined;
+    var body: [sides]V = undefined;
+    var rim: [sides]V = undefined;
+    var inner: [sides]V = undefined;
+    const phase = r.float(f32) * tau;
+    for (0..sides) |i| {
+        const a = phase + tau * (@as(f32, @floatFromInt(i)) + between(r, -0.2, 0.2)) / sides;
+        const out = v(@cos(a), 0, @sin(a));
+        var root: f32 = 1;
+        for (roots) |angle| if (@abs(std.math.wrap(a - angle, std.math.pi)) < 0.35) {
+            root = 1.8;
+        };
+        const lip = height + between(r, -0.06, 0.09);
+        foot[i] = vec.vector3Add(vec.vector3Scale(out, radius * root * between(r, 1.15, 1.3)), v(0, -0.04, 0));
+        flare[i] = vec.vector3Add(vec.vector3Scale(out, radius * between(r, 1.05, 1.15)), v(0, 0.14, 0));
+        body[i] = vec.vector3Add(vec.vector3Scale(out, radius * between(r, 0.96, 1.02)), v(0, height * 0.6, 0));
+        rim[i] = vec.vector3Add(vec.vector3Scale(out, radius * between(r, 0.95, 1.0)), v(0, lip, 0));
+        inner[i] = vec.vector3Add(vec.vector3Scale(out, radius * 0.8), v(0, lip - 0.015, 0));
+    }
+    for ([_][]const V{ &foot, &flare, &body }, [_][]const V{ &flare, &body, &rim }) |low, high| {
+        for (0..sides) |i| {
+            const j = (i + 1) % sides;
+            facet(sink, r, .stump_bark, low[i], low[j], high[j]);
+            facet(sink, r, .stump_bark, low[i], high[j], high[i]);
+        }
+    }
+    const heart = v(between(r, -0.04, 0.04), height - 0.03, between(r, -0.04, 0.04));
+    for (0..sides) |i| {
+        const j = (i + 1) % sides;
+        facet(sink, r, .stump_bark, rim[i], rim[j], inner[j]);
+        facet(sink, r, .stump_bark, rim[i], inner[j], inner[i]);
+        facet(sink, r, .heartwood, heart, inner[i], inner[j]);
+    }
+}
+
+fn blade(sink: anytype, part: Part, root: V, out: V, lean: f32, height: f32, width: f32, droop: f32, color: Color) void {
+    const side = vec.vector3Scale(calc.leftXZ(out), width / 2);
+    const mid = vec.vector3Add(root, v(out.x * lean * height * 0.35, height * 0.55, out.z * lean * height * 0.35));
+    const reach = lean + droop;
+    const tip = vec.vector3Add(root, v(out.x * reach * height, height * (1 - droop), out.z * reach * height));
+    const narrow = vec.vector3Scale(side, 0.7);
+    const b0 = vec.vector3Subtract(root, side);
+    const b1 = vec.vector3Add(root, side);
+    const m0 = vec.vector3Subtract(mid, narrow);
+    const m1 = vec.vector3Add(mid, narrow);
+    sink.face(part, b0, b1, m1, color);
+    sink.face(part, b0, m1, m0, color);
+    sink.face(part, m0, m1, tip, color);
+}
+
+fn around(r: std.Random, reach: f32) struct { root: V, out: V } {
+    const a = r.float(f32) * tau;
+    const out = v(@cos(a), 0, @sin(a));
+    return .{ .root = vec.vector3Scale(out, between(r, 0, reach)), .out = out };
+}
+
+fn tallGrass(sink: anytype, r: std.Random) void {
+    const count = 11 + r.uintLessThan(usize, 5);
+    for (0..count) |_| {
+        const at = around(r, 0.12);
+        const droop: f32 = if (r.float(f32) < 0.2) between(r, 0.35, 0.6) else 0;
+        blade(sink, .tall_blades, at.root, at.out, between(r, 0.1, 0.45), between(r, 0.55, 1.15), between(r, 0.035, 0.06), droop, shade(Part.tall_blades.color(), between(r, 0.85, 1.1)));
+    }
+}
+
+fn prism(sink: anytype, r: std.Random, part: Part, center: V, low: f32, high: f32, radius: f32) void {
+    const sides = 6;
+    var bottom: [sides]V = undefined;
+    var top: [sides]V = undefined;
+    for (0..sides) |i| {
+        const a = tau * @as(f32, @floatFromInt(i)) / sides;
+        bottom[i] = v(center.x + @cos(a) * radius, low, center.z + @sin(a) * radius);
+        top[i] = v(center.x + @cos(a) * radius, high, center.z + @sin(a) * radius);
+    }
+    const lid = v(center.x, high + radius * 0.6, center.z);
+    const base = v(center.x, low - radius * 0.6, center.z);
+    for (0..sides) |i| {
+        const j = (i + 1) % sides;
+        facet(sink, r, part, bottom[i], bottom[j], top[j]);
+        facet(sink, r, part, bottom[i], top[j], top[i]);
+        facet(sink, r, part, lid, top[i], top[j]);
+        facet(sink, r, part, base, bottom[j], bottom[i]);
+    }
+}
+
+fn cattails(sink: anytype, r: std.Random) void {
+    const stalks = 2 + r.uintLessThan(usize, 2);
+    const reed = Part.reeds.color();
+    for (0..stalks) |_| {
+        const at = around(r, 0.1);
+        const height = between(r, 1.1, 1.5);
+        const lean = between(r, 0.02, 0.08);
+        blade(sink, .reeds, at.root, at.out, lean, height, 0.025, 0, reed);
+        const top = v(at.root.x + at.out.x * lean * height, 0, at.root.z + at.out.z * lean * height);
+        prism(sink, r, .cattail_heads, top, height - between(r, 0.32, 0.38), height - 0.07, between(r, 0.04, 0.05));
+        blade(sink, .reeds, vec.vector3Add(top, v(0, height - 0.07, 0)), at.out, 0.05, between(r, 0.08, 0.14), 0.012, 0, reed);
+    }
+    const leaves = 4 + r.uintLessThan(usize, 3);
+    for (0..leaves) |_| {
+        const at = around(r, 0.12);
+        blade(sink, .reeds, at.root, at.out, between(r, 0.15, 0.35), between(r, 0.7, 1.25), 0.04, 0, shade(reed, between(r, 0.88, 1.08)));
+    }
+}
+
+fn flowers(sink: anytype, r: std.Random) void {
+    const stems = 3 + r.uintLessThan(usize, 3);
+    for (0..stems) |_| {
+        const at = around(r, 0.07);
+        const height = between(r, 0.28, 0.5);
+        const lean = between(r, 0.1, 0.3);
+        blade(sink, .stems, at.root, at.out, lean, height, 0.014, 0, Part.stems.color());
+        const head = vec.vector3Add(at.root, v(at.out.x * lean * height, height, at.out.z * lean * height));
+        bloom(sink, r, head, at.out);
+    }
+    const leaves = 3 + r.uintLessThan(usize, 2);
+    for (0..leaves) |_| {
+        const at = around(r, 0.05);
+        blade(sink, .stems, at.root, at.out, 0.6, between(r, 0.12, 0.2), 0.05, 0.1, shade(Part.stems.color(), between(r, 0.9, 1.1)));
+    }
+}
+
+fn bloom(sink: anytype, r: std.Random, center: V, out: V) void {
+    const petals = 5;
+    const normal = vec.vector3Normalize(vec.vector3Add(v(0, 1, 0), vec.vector3Scale(out, 0.5)));
+    const u = calc.leftXZ(out);
+    const w = vec.vector3CrossProduct(normal, u);
+    const length = between(r, 0.05, 0.07);
+    const turn = r.float(f32) * tau;
+    const petal = Part.petals.color();
+    for (0..petals) |i| {
+        const a = turn + tau * @as(f32, @floatFromInt(i)) / petals;
+        const dir = vec.vector3Add(vec.vector3Scale(u, @cos(a)), vec.vector3Scale(w, @sin(a)));
+        const side = vec.vector3Add(vec.vector3Scale(u, -@sin(a)), vec.vector3Scale(w, @cos(a)));
+        const outer = vec.vector3Add(center, vec.vector3Scale(dir, length));
+        const left = vec.vector3Add(vec.vector3Add(center, vec.vector3Scale(dir, length * 0.55)), vec.vector3Scale(side, length * 0.38));
+        const right = vec.vector3Add(vec.vector3Add(center, vec.vector3Scale(dir, length * 0.55)), vec.vector3Scale(side, -length * 0.38));
+        sink.face(.petals, center, left, outer, petal);
+        sink.face(.petals, center, outer, right, petal);
+    }
+    const eye = vec.vector3Add(center, vec.vector3Scale(normal, 0.008));
+    for (0..petals) |i| {
+        const a = turn + tau * (@as(f32, @floatFromInt(i)) + 0.5) / petals;
+        const b = turn + tau * (@as(f32, @floatFromInt(i)) + 1.5) / petals;
+        const pa = vec.vector3Add(eye, vec.vector3Scale(vec.vector3Add(vec.vector3Scale(u, @cos(a)), vec.vector3Scale(w, @sin(a))), length * 0.22));
+        const pb = vec.vector3Add(eye, vec.vector3Scale(vec.vector3Add(vec.vector3Scale(u, @cos(b)), vec.vector3Scale(w, @sin(b))), length * 0.22));
+        sink.face(.petals, eye, pa, pb, shade(petal, 0.5));
+    }
+}
+
+const Bounds = struct {
+    lo: V = v(std.math.inf(f32), std.math.inf(f32), std.math.inf(f32)),
+    hi: V = v(-std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32)),
+    reach: f32 = 0,
+    faces: usize = 0,
+    finite: bool = true,
+
+    fn face(b: *Bounds, _: Part, p: V, q: V, s: V, _: Color) void {
+        b.faces += 1;
+        for ([_]V{ p, q, s }) |x| {
+            b.finite = b.finite and std.math.isFinite(x.x) and std.math.isFinite(x.y) and std.math.isFinite(x.z);
+            b.lo = vec.vector3Min(b.lo, x);
+            b.hi = vec.vector3Max(b.hi, x);
+            b.reach = @max(b.reach, calc.lengthXZ(x));
+        }
+    }
+};
+
+const scenery_kinds = [_]Kind{ .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers };
+
+test "every scenery kind is a scenery kind with a seeded mesh that stays near its foot" {
+    for (std.enums.values(Kind)) |kind| try std.testing.expectEqual(std.mem.indexOfScalar(Kind, &scenery_kinds, kind) != null, kind.scenery());
+    for (scenery_kinds) |kind| for (0..16) |seed| {
+        var b = Bounds{};
+        build(kind, seed, &b);
+        try std.testing.expect(b.faces > 0 and b.finite);
+        try std.testing.expect(b.lo.y > -0.2 and b.reach <= 2 * spread(kind) + 1.2);
+        try std.testing.expect(b.hi.y <= pickHeight(kind) + 0.25);
+        var again = Bounds{};
+        build(kind, seed, &again);
+        try std.testing.expectEqual(b.hi, again.hi);
+    };
+}
+
+test "a solid prop's box stands inside its mesh and no taller" {
+    for (scenery_kinds) |kind| {
+        const size = solid(kind) orelse continue;
+        for (0..32) |seed| {
+            var b = Bounds{};
+            build(kind, seed, &b);
+            try std.testing.expect(size.half * std.math.sqrt2 <= b.reach);
+            try std.testing.expect(size.height <= b.hi.y + 0.15);
+        }
+    }
+}

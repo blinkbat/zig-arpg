@@ -34,7 +34,8 @@ int bandPart(int band) {
 
 int stoneMaterial(float alpha) {
     int cut = int(alpha * 255.0 + 0.5);
-    return cut == uncutAlpha ? stonePart : partCount + cut;
+    int solid = uncutAlpha - cut;
+    return solid < solidPartCount ? solidParts[solid] : partCount + cut;
 }
 
 // Keeps firelight finite at its source.

@@ -219,30 +219,57 @@ const every_fire = all: {
 };
 
 const fire_columns = 2 * @as(usize, @intFromFloat(@ceil(fire_reach / cell_size))) + 2;
-var scratch_fire_columns: [arena.max_braziers][fire_columns]arena.SightBlocks = undefined;
+const FireColumnCache = struct {
+    const Valid = std.StaticBitSet(fire_columns);
+    masks: [arena.max_braziers][fire_columns]arena.SightBlocks = undefined,
+    valid: [arena.max_braziers]Valid = @splat(.initEmpty()),
+    area: ?*const arena.Arena = null,
+    serial: u64 = 0,
+    generation: u64 = 0,
+    recipes: @import("generation.zig").Recipes = .{},
+
+    fn sync(cache: *FireColumnCache, area: *const arena.Arena) void {
+        const serial = area.groundMap().serial;
+        const recipes = area.trunkRecipes();
+        if (cache.area == area and cache.serial == serial and cache.generation == area.version() and cache.recipes.sameTrunks(recipes)) return;
+        cache.valid = @splat(.initEmpty());
+        cache.area = area;
+        cache.serial = serial;
+        cache.generation = area.version();
+        cache.recipes = recipes;
+    }
+};
+
+var fire_cache = FireColumnCache{};
 
 const FireLines = struct {
     geometry: [arena.max_braziers]arena.visibility.EyeSection = undefined,
+    base_column: [arena.max_braziers]usize = undefined,
     first_column: [arena.max_braziers]usize = undefined,
     end_column: [arena.max_braziers]usize = @splat(0),
     row: [arena.max_braziers]?arena.SightBlocks = @splat(null),
     // Fires within reach of the current row along Z, in index order.
     near: std.BoundedArray(FireIndex, arena.max_braziers) = .{},
 
-    fn prepareColumns(lines: *FireLines, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry, braziers: []const arena.Brazier) void {
-        for (braziers, 0..) |brazier, i| {
+    fn prepareColumns(lines: *FireLines, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry) void {
+        fire_cache.sync(geometry.area);
+        for (geometry.area.braziers(), 0..) |brazier, i| {
             const fire = brazier.pos;
             lines.geometry[i] = geometry.atEye(geometry.sightEye(fire), .{ .brazier = i });
             const near = CellRange.cover(fire.x - fire_reach, fire.x + fire_reach);
+            lines.base_column[i] = near.start;
             lines.first_column[i] = @max(near.start, columns.start);
             const near_rows = CellRange.cover(fire.z - fire_reach, fire.z + fire_reach);
             if (near_rows.end <= rows.start or near_rows.start >= rows.end) {
                 lines.end_column[i] = lines.first_column[i];
                 continue;
             }
-            lines.end_column[i] = @min(near.end, columns.end, lines.first_column[i] + fire_columns);
+            lines.end_column[i] = @min(near.end, columns.end);
             for (lines.first_column[i]..@max(lines.first_column[i], lines.end_column[i])) |x| {
-                scratch_fire_columns[i][x - lines.first_column[i]] = lines.geometry[i].sightBlocks(.x, fire.x, cellCenter(x));
+                const column = x - near.start;
+                if (fire_cache.valid[i].isSet(column)) continue;
+                fire_cache.masks[i][column] = lines.geometry[i].sightBlocks(.x, fire.x, cellCenter(x));
+                fire_cache.valid[i].set(column);
             }
         }
     }
@@ -262,7 +289,7 @@ const FireLines = struct {
         const row = if (lines.row[i]) |*r| r else return geometry.transmission(fire, at);
         if (x < lines.first_column[i] or x >= lines.end_column[i]) return geometry.transmission(fire, at);
         var mask: arena.SightBlocks = undefined;
-        mask.intersect(&scratch_fire_columns[i][x - lines.first_column[i]], row);
+        mask.intersect(&fire_cache.masks[i][x - lines.base_column[i]], row);
         return geometry.gridSightCoverage(fire, at, &mask);
     }
 };
@@ -430,7 +457,7 @@ pub const Vision = struct {
         for (columns.start..columns.end) |x| column_blocks[x] = geometry.sightBlocks(.x, pos.x, cellCenter(x));
         const night = self.reach < day_radius and radius == day_radius;
         var fires = FireLines{};
-        if (night) fires.prepareColumns(columns, rows, scene, area.braziers());
+        if (night) fires.prepareColumns(columns, rows, scene);
         var mask: arena.SightBlocks = undefined;
         for (rows.start..rows.end) |z| {
             const world_z = cellCenter(z);
@@ -709,11 +736,36 @@ test "a brazier outside the revealed rows or columns prepares no sight masks" {
     const far = CellRange.cover(fire_reach + @max(fire.x, fire.z) + 1, fire_reach + @max(fire.x, fire.z) + 2);
     var lines = FireLines{};
     for ([_]CellRange{ col, far, col }, [_]CellRange{ far, row, row }, [_]bool{ false, false, true }) |cols, rows, active| {
-        lines.prepareColumns(cols, rows, area.sight(), &.{brazier});
+        lines.prepareColumns(cols, rows, area.sight());
         lines.prepareRow(fire.z, &.{brazier});
         try std.testing.expectEqual(active, lines.first_column[0] < lines.end_column[0]);
         try std.testing.expectEqual(active, lines.row[0] != null);
     }
+}
+
+test "brazier columns persist across reveals and reset on a map or trunk change" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const fire = area.braziers()[0].pos;
+    const col = CellRange.cover(fire.x, fire.x);
+    const next = CellRange{ .start = col.end, .end = col.end + 1 };
+    const row = CellRange.cover(fire.z, fire.z);
+    var lines = FireLines{};
+    lines.prepareColumns(col, row, area.sight());
+    lines.prepareColumns(next, row, area.sight());
+    try std.testing.expectEqual(@as(usize, 2), fire_cache.valid[0].count());
+    var recipes = area.trunkRecipes();
+    recipes.tree.seed_variation +%= 1;
+    area.applyTrunks(recipes);
+    lines.prepareColumns(next, row, area.sight());
+    try std.testing.expectEqual(@as(usize, 1), fire_cache.valid[0].count());
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.fixture_map);
+    defer map.deinit();
+    try area.loadEditor(&map);
+    lines.prepareColumns(col, row, area.sight());
+    try std.testing.expectEqual(@as(usize, 1), fire_cache.valid[0].count());
+    try std.testing.expect(fire_cache.valid[0].isSet(col.start - lines.base_column[0]));
 }
 
 test "night brazier pools revealed with per-column masks match the unmasked sight lines" {

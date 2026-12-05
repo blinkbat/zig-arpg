@@ -404,6 +404,7 @@ fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
 const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(?[]const u8, null)){
     .ruins = "ruins-editor.png",
     .hero = "hero-editor.png",
+    .floor = "ground-tile-editor.png",
     .bloat = "caustic-bloat-editor.png",
     .bird = "bird-editor.png",
 };
@@ -418,7 +419,7 @@ fn captureEditors(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
         model_ui.selectModel(model);
         rl.beginDrawing();
         defer rl.endDrawing();
-        try viewer.draw(model, model_ui.orbit, draft, model_ui.shoot_detail);
+        try viewer.draw(model, model_ui.slot, model_ui.orbit, draft, model_ui.shoot_detail);
         editor_panel.drawLook(&model_ui, draft, font);
         switch (model) {
             inline else => |m| if (comptime @field(editor_shots, @tagName(m))) |name| try capture_image.saveScreen(name),
@@ -428,7 +429,7 @@ fn captureEditors(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
             model_ui.slot = .leaves;
             inline for (.{ .{ editor_look.Panel.texture, "material-texture.png" }, .{ editor_look.Panel.variation, "material-variation.png" } }) |shot| {
                 model_ui.selectPanel(shot[0]);
-                try viewer.draw(model, model_ui.orbit, draft, false);
+                try viewer.draw(model, model_ui.slot, model_ui.orbit, draft, false);
                 editor_panel.drawLook(&model_ui, draft, font);
                 try capture_image.saveScreen(shot[1]);
             }
@@ -436,7 +437,18 @@ fn captureEditors(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
         }
         // Authors may choose grayscale or zero contrast, so probe the shader with a known responsive dye.
         const preview = PreviewProbe{ .viewer = viewer, .model = model, .orbit = model_ui.orbit };
-        if (model == .floor) try checkFloorPatterns(preview);
+        if (model == .floor) {
+            try checkFloorPatterns(preview);
+            for (model.parts()) |part| {
+                var tile = preview;
+                tile.part = part;
+                const normal = try tile.hash(.{});
+                if (normal == try tile.hash(PartEdit.invert_red.apply(part).?)) return error.InactivePreviewPart;
+                const other: wardrobe.Part = if (part == .moss) .dirt else .moss;
+                if (normal != try tile.hash(PartEdit.invert_red.apply(other).?)) return error.UnselectedPreviewPart;
+            }
+            continue;
+        }
         const normal = try preview.hash(.{});
         try expectPartsRespond(preview, model, normal, .vary, "Variation", error.InactiveVariation);
         try expectPartsRespond(preview, model, normal, .invert_red, "Preview dye", error.InactivePreviewPart);
@@ -491,9 +503,10 @@ const PreviewProbe = struct {
     viewer: *Viewer,
     model: wardrobe.Model,
     orbit: @import("hero_view.zig").Orbit,
+    part: wardrobe.Part = .moss,
 
     fn hash(p: PreviewProbe, looks: Looks) !u64 {
-        try p.viewer.draw(p.model, p.orbit, looks, false);
+        try p.viewer.draw(p.model, p.part, p.orbit, looks, false);
         return screenHash();
     }
 };
@@ -532,7 +545,7 @@ fn captureGenerators(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
         draft.generators = sample.recipes;
         rl.beginDrawing();
         defer rl.endDrawing();
-        try viewer.draw(sample.model, model_ui.orbit, draft, sample.detail);
+        try viewer.draw(sample.model, model_ui.slot, model_ui.orbit, draft, sample.detail);
         editor_panel.drawLook(&model_ui, draft, font);
         try sheet.addScreen(null, i);
     }
@@ -567,6 +580,14 @@ fn firstRuin(kind: @import("masonry.zig").Kind, broken: bool, area: *arena.Arena
     return error.FixtureMissingRuin;
 }
 
+// Beside, not in front: a thin clump hides behind the hero.
+fn besideScenery(model: wardrobe.Model) !sim.V {
+    var map = try world.loadBundled(world.fixture_map);
+    defer map.deinit();
+    for (map.placements.items) |p| if (p.kind.scenery() and wardrobe.Model.of(p.kind) == model) return sim.v(p.x - 2, 0, p.z + 1);
+    return error.FixtureMissingScenery;
+}
+
 fn infront(x: f32, z: f32) sim.V {
     return sim.v(x, 0, z + 2);
 }
@@ -582,6 +603,7 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
             .ruins => infront(area.ruins()[0].site.x, area.ruins()[0].site.z),
             .brazier => infront(area.braziers()[0].pos.x, area.braziers()[0].pos.z),
             .hero, .pib, .slime, .bloat, .golem, .grass, .floor, .bird, .cracked_soul, .chest => area.heroStart(),
+            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers => try besideScenery(model),
         };
         g.foes[try fixtureSpawn(.slime, area)].pos = sim.v(g.pos.x + 1.5, 0, g.pos.z - 1);
         g.foes[try fixtureSpawn(.pib, area)].pos = sim.v(g.pos.x - 1.5, 0, g.pos.z - 1);
@@ -649,6 +671,7 @@ fn saveScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera
 }
 
 fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    renderer.dropCachedShadows();
     const tree = try firstTree(false, area);
     var g = sim.Game.with(.{ .pos = infront(tree.x, tree.z) }, area);
     const camera = cameraFor(&g);

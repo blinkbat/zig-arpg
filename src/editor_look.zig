@@ -80,6 +80,12 @@ fn variationHeading(model: Model) ?[:0]const u8 {
         .ruins => "Across ruins",
         .brazier => "Across braziers",
         .tree => "Across trees",
+        .rocks => "Across rocks",
+        .small_rocks => "Across small rocks",
+        .stump => "Across stumps",
+        .tall_grass => "Across tall grass",
+        .cattails => "Across cattails",
+        .flowers => "Across flowers",
         .hero, .pib, .slime, .bloat, .golem, .bird, .floor, .cracked_soul, .chest => null,
     };
 }
@@ -138,7 +144,10 @@ fn heading(font: rl.Font, x: f32, caption: [:0]const u8, title: [:0]const u8) vo
 }
 
 pub fn partButton(view: hud.View, model: Model, isolated: bool, index: usize) rl.Rectangle {
-    return ui.tabStrip(view, 56, 28, tabCount(model, isolated), index);
+    const y = 56;
+    const height = 28;
+    if (model == .floor) return ui.inspectorRow(view, y, height);
+    return ui.tabStrip(view, y, height, tabCount(model, isolated), index);
 }
 
 pub fn generatorTab(view: hud.View, model: Model) rl.Rectangle {
@@ -291,6 +300,11 @@ pub const Look = struct {
 
     fn clickedPart(l: *const Look, click: bool, mouse: rl.Vector2, view: hud.View, isolated: bool) ?Part {
         if (!click) return null;
+        if (l.model == .floor) {
+            const box = partButton(view, l.model, isolated, 0);
+            if (!rl.checkCollisionPointRec(mouse, box)) return null;
+            return controls.stepIn(Part, l.model.parts(), l.slot, ui.choiceForward(box, mouse));
+        }
         for (l.model.parts(), 0..) |slot, index| {
             if (rl.checkCollisionPointRec(mouse, partButton(view, l.model, isolated, index))) return slot;
         }
@@ -321,7 +335,11 @@ pub const Look = struct {
             }
             return;
         }
-        if (l.generating) l.editGenerator(draft, input, mouse, view, dt) else l.editMaterial(draft, input, mouse, view, dt);
+        if (l.generating) return l.editGenerator(draft, input, mouse, view, dt);
+        if (l.materialEdit(draft.*, input, mouse, view, dt)) |edit| switch (edit) {
+            .slider => |s| wardrobe.setChannel(draft, l.slot, s.which, s.value),
+            .pattern, .reset_grade => edit.apply(wardrobe.material(draft, l.slot)),
+        };
     }
 
     pub fn orbitIsolated(l: *Look, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
@@ -356,32 +374,32 @@ pub const Look = struct {
         if (dir != 0) draft.generators.step(kind, l.generator_row, dir > 0);
     }
 
-    fn editMaterial(l: *Look, draft: *Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
+    fn materialEdit(l: *Look, draft: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) ?wardrobe.MaterialEdit {
         const click = input.mouse_pressed;
-        if (input.panel) return l.selectPanel(controls.stepIn(Panel, Panel.available(l.slot), l.panel, true));
+        if (input.panel) {
+            l.selectPanel(controls.stepIn(Panel, Panel.available(l.slot), l.panel, true));
+            return null;
+        }
         if (click) for (Panel.available(l.slot)) |p| {
-            if (rl.checkCollisionPointRec(mouse, panelButton(view, p, l.slot))) return l.selectPanel(p);
+            if (rl.checkCollisionPointRec(mouse, panelButton(view, p, l.slot))) {
+                l.selectPanel(p);
+                return null;
+            }
         };
-        const m = wardrobe.material(draft, l.slot);
         if (l.panel == .color and click and rl.checkCollisionPointRec(mouse, resetButton(view))) {
-            m.resetGrade();
             l.cancelInteraction();
-            return;
+            return .reset_grade;
         }
         if (l.panel == .texture and click) for (patterns) |pattern| {
             if (rl.checkCollisionPointRec(mouse, swatchButton(view, pattern))) {
-                m.pattern = pattern;
-                return;
+                return .{ .pattern = pattern };
             }
         };
         if (input.pattern) {
             l.selectPanel(.texture);
-            m.pattern = controls.cycle(Pattern, m.pattern, true);
+            return .{ .pattern = controls.cycle(Pattern, wardrobe.materialOf(draft, l.slot).pattern, true) };
         }
-        l.editSliders(draft, input, mouse, view, dt);
-    }
 
-    fn editSliders(l: *Look, draft: *Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
         if (input.mouse_pressed) {
             l.tuning = false;
             for (l.panel.sliders()) |slider| {
@@ -394,25 +412,23 @@ pub const Look = struct {
             }
         }
         if (l.slider_drag) |slider| {
-            if (input.mouse_pressed or input.mouse_down or input.mouse_released) {
-                const track = sliderTrack(view, slider);
-                wardrobe.setChannel(draft, l.slot, slider, toByte(hud.trackFraction(track, mouse.x)));
-            }
             if (!input.mouse_down or input.mouse_released) l.slider_drag = null;
-            return;
+            if (!input.mouse_pressed and !input.mouse_down and !input.mouse_released) return null;
+            return .{ .slider = .{ .which = slider, .value = toByte(hud.trackFraction(sliderTrack(view, slider), mouse.x)) } };
         }
-        if (!l.tuning) return;
+        if (!l.tuning) return null;
         const move = l.vertical.vertical(input, dt);
         if (move != 0) l.active_slider = controls.stepIn(Slider, l.panel.sliders(), l.active_slider, move > 0);
         const dir = l.slider_repeat.horizontal(input, dt);
         if (dir != 0) {
-            const value = wardrobe.valueOf(draft.*, l.slot, l.active_slider);
+            const value = wardrobe.valueOf(draft, l.slot, l.active_slider);
             const step: i16 = if (l.active_slider.isRgb()) 1 else grade_step;
             const next: u8 = @intCast(std.math.clamp(@as(i16, value) + dir * step, 0, 255));
             const neutral = wardrobe.neutral;
             const crosses_zero = (value < neutral and next > neutral) or (value > neutral and next < neutral);
-            wardrobe.setChannel(draft, l.slot, l.active_slider, if (l.panel != .texture and crosses_zero) neutral else next);
+            return .{ .slider = .{ .which = l.active_slider, .value = if (l.panel != .texture and crosses_zero) neutral else next } };
         }
+        return null;
     }
 
     fn wearer(l: *const Look, e: *const editor.Editor) ?world.Placement {
@@ -456,17 +472,14 @@ pub const Look = struct {
             l.cancelInteraction();
             return e.untailor(l.slot);
         }
-        var worn = p.tailoring.over(defaults, l.model);
-        const before = wardrobe.materialOf(worn, l.slot);
-        l.editMaterial(&worn, input, mouse, view, dt);
-        const after = wardrobe.materialOf(worn, l.slot);
-        if (std.meta.eql(before, after)) return;
+        const worn = p.tailoring.over(defaults, l.model);
+        const edit = l.materialEdit(worn, input, mouse, view, dt) orelse return;
         const own = if (l.tailor_gesture) |serial| e.continuesGesture(serial) else false;
         if (!own) {
             if (e.gesture != null and l.tailor_gesture != e.gesture_serial) return;
             try e.beginGesture();
         }
-        if (try e.tailor(l.slot, before, after)) {
+        if (try e.tailor(l.slot, wardrobe.materialOf(defaults, l.slot), edit)) {
             l.tailor_gesture = e.gesture_serial;
         } else {
             l.tailor_gesture = null;
@@ -475,6 +488,13 @@ pub const Look = struct {
     }
 
     fn drawParts(l: *const Look, looks: Looks, font: rl.Font, view: hud.View, defaults: bool) void {
+        if (l.model == .floor) {
+            const box = partButton(view, l.model, defaults, 0);
+            button(font, box, l.slot.name(), ui.chosen, forest, Size.button);
+            text(font, "<", box.x + 8, ui.middleY(box, Size.button), Size.button, forest);
+            text(font, ">", box.x + box.width - 18, ui.middleY(box, Size.button), Size.button, forest);
+            return;
+        }
         for (l.model.parts(), 0..) |slot, i| {
             const box = partButton(view, l.model, defaults, i);
             const selected = !l.generating and l.slot == slot;
@@ -638,6 +658,38 @@ pub const Look = struct {
 };
 
 const testing = std.testing;
+
+test "assigning the lead's existing color or grade still edits the other selected wearers" {
+    var e = editor.Editor{};
+    defer e.deinit();
+    var defaults = Looks{};
+    defaults.bark.red = 0;
+    const lead = try e.map.add(.{ .kind = .tree, .x = 0, .z = 0 });
+    var other = world.Placement{ .kind = .tree, .x = 3, .z = 0 };
+    const own = other.tailoring.at(.bark);
+    own.set = .initMany(&.{ .red, .hue, .brightness });
+    own.values.red = 227;
+    own.values.hue = 81;
+    own.values.brightness = 19;
+    const second = try e.map.add(other);
+    e.select(lead, false);
+    e.select(second, true);
+    var l = Look{};
+    l.selectModel(.tree);
+    const view = ui.view(hud.View.reference);
+    const click = MenuInput{ .mouse_pressed = true, .mouse_released = true };
+    const red = sliderTrack(view, .red);
+    try l.updateObject(&e, defaults, click, v2(red.x, red.y), view, 0);
+    try testing.expectEqual(@as(u8, 0), e.map.at(second).?.tailoring.of(.bark).values.red);
+    const reset = resetButton(view);
+    try l.updateObject(&e, defaults, click, v2(reset.x + 1, reset.y + 1), view, 0);
+    try testing.expectEqual(defaults.bark, e.map.at(second).?.tailoring.of(.bark).over(defaults.bark));
+    try testing.expect(e.map.at(lead).?.tailoring.empty());
+    _ = try e.undo();
+    try testing.expectEqual(@as(u8, 81), e.map.at(second).?.tailoring.of(.bark).values.hue);
+    _ = try e.undo();
+    try testing.expectEqual(other.tailoring, e.map.at(second).?.tailoring);
+}
 
 test "the Look tab edits the selected part and generator rows of the draft only" {
     const size = hud.View.reference;

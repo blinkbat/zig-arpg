@@ -30,8 +30,15 @@ pub const Kind = enum {
     chest,
     standing_torch,
     wall_torch,
+    boulder,
+    rock,
+    small_rocks,
+    stump,
+    tall_grass,
+    cattails,
+    flowers,
 
-    pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, wildlife, item, container };
+    pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, wildlife, item, container, prop, decor };
 
     pub fn group(k: Kind) Group {
         return switch (k) {
@@ -44,6 +51,8 @@ pub const Kind = enum {
             .brazier, .standing_torch, .wall_torch, .gate => .fixture,
             .pib, .slime, .bloat, .golem => .foe,
             .ramp, .ladder => .landform,
+            .boulder, .rock, .stump => .prop,
+            .small_rocks, .tall_grass, .cattails, .flowers => .decor,
         };
     }
 
@@ -57,6 +66,14 @@ pub const Kind = enum {
 
     pub fn tuft(k: Kind) bool {
         return k.group() == .tuft;
+    }
+
+    pub fn prop(k: Kind) bool {
+        return k.group() == .prop;
+    }
+
+    pub fn decor(k: Kind) bool {
+        return k.group() == .decor;
     }
 
     pub fn foe(k: Kind) bool {
@@ -89,7 +106,11 @@ pub const Kind = enum {
 
     // Ruins and gates write a scale column but are sized by their shape, never by scale.
     pub fn resizable(k: Kind) bool {
-        return k.plant() or k.base() == .brazier or k == .bird;
+        return k.plant() or k.scenery() or k.base() == .brazier or k == .bird;
+    }
+
+    pub fn scenery(k: Kind) bool {
+        return k.prop() or k.decor();
     }
 
     pub fn base(k: Kind) Kind {
@@ -186,7 +207,7 @@ const field_names = names: {
 pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
         .standing_torch, .wall_torch => &.{ .lift, .seed },
-        .tree, .bush, .snag, .grass, .brazier => &.{ .lean, .lean_dir, .lift, .seed },
+        .tree, .bush, .snag, .grass, .brazier, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => &.{ .lean, .lean_dir, .lift, .seed },
         .arch => &.{ .w, .d, .top, .missing, .mirror, .lean, .lean_dir, .lift, .seed },
         .pier, .wall => &.{ .w, .d, .top, .mirror, .lean, .lean_dir, .lift, .seed },
         .gate => &.{.seed},

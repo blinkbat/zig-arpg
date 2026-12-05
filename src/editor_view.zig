@@ -248,7 +248,7 @@ pub const View = struct {
             const kind = entry.value_ptr.*;
             switch (kind.group()) {
                 .foe, .wildlife, .item => continue,
-                .trunk, .tuft, .ruin, .fixture, .landform, .container => {},
+                .trunk, .tuft, .ruin, .fixture, .landform, .container, .prop, .decor => {},
             }
             view.stamp += 1;
             const slot = try view.live.getOrPut(gpa, id);
@@ -462,7 +462,7 @@ pub const View = struct {
             .braziers => view.braziers.append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
             .spawns => c.spawns.append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
             .ramps, .ladders => {},
-            .trees, .ruins => unreachable,
+            .trees, .ruins, .props => unreachable,
         }
     }
 

@@ -31,6 +31,12 @@ pub fn framing(model: wardrobe.Model) Framing {
         .ruins => .{ .target_y = art.preview_ruins[0].top / 2, .height = 4.8, .width = 8.8, .pitch = 0.27 },
         .brazier => .{ .target_y = 0.32, .height = 1.28, .width = 1.8, .pitch = 0.32 },
         .floor => .{ .target_y = 0, .height = 4.9, .width = 7.4, .pitch = 0.84 },
+        .rocks => .{ .target_y = 0.8, .height = 2.5, .width = 4.4, .pitch = 0.27 },
+        .small_rocks => .{ .target_y = 0.1, .height = 0.8, .width = 1.4, .pitch = 0.42 },
+        .stump => .{ .target_y = 0.38, .height = 1.3, .width = 1.7, .pitch = 0.32 },
+        .tall_grass => .{ .target_y = 0.55, .height = 1.5, .width = 1.7, .pitch = 0.2 },
+        .cattails => .{ .target_y = 0.75, .height = 1.9, .width = 1.6, .pitch = 0.2 },
+        .flowers => .{ .target_y = 0.25, .height = 0.8, .width = 1.1, .pitch = 0.32 },
     };
 }
 
@@ -121,6 +127,8 @@ pub const Viewer = struct {
     material: ?Material = null,
     plant: ?grove.Specimen = null,
     ruin: ?paper.VertexArray = null,
+    scenery: ?paper.VertexArray = null,
+    scenery_model: ?wardrobe.Model = null,
     figure: paper.Mesh = .{},
     shell: paper.Mesh = .{},
     figure_model: ?wardrobe.Model = null,
@@ -195,6 +203,7 @@ pub const Viewer = struct {
         viewer.shell.deinit();
         if (viewer.plant) |p| p.deinit();
         if (viewer.ruin) |ruin| ruin.deinit();
+        if (viewer.scenery) |mesh| mesh.deinit();
         if (viewer.material) |*m| {
             m.finishes.deinit();
             rl.unloadShader(m.cloth);
@@ -202,7 +211,7 @@ pub const Viewer = struct {
         }
     }
 
-    pub fn draw(viewer: *Viewer, model: wardrobe.Model, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool) !void {
+    pub fn draw(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool) !void {
         if (viewer.material == null) viewer.material = try Material.init();
         const m = &viewer.material.?;
         const window = render_target.windowPixels();
@@ -228,6 +237,12 @@ pub const Viewer = struct {
             }
         }
         if (model == .ruins and viewer.ruin == null) viewer.ruin = try art.previewRuin();
+        if (model.scenery() and viewer.scenery_model != model) {
+            const next = try grove.sceneryPreview(model);
+            if (viewer.scenery) |mesh| mesh.deinit();
+            viewer.scenery = next;
+            viewer.scenery_model = model;
+        }
         if (model == .hero) switch (viewer.clip) {
             .slash, .heavy, .roll => camera.fovy *= 1.39,
             else => {},
@@ -235,68 +250,71 @@ pub const Viewer = struct {
         const canvas = rl.Rectangle.init(0, 0, width, height);
         rl.clearBackground(rl.Color.init(225, 215, 193, 255));
         rl.drawTexturePro(m.texture, canvas, canvas, rl.Vector2.init(0, 0), 0, rl.Color.init(200, 187, 164, 100));
+        try m.finishes.apply(m.cloth, looks, &no_cuts);
         rl.beginMode3D(camera);
+        defer rl.endMode3D();
         rl.gl.rlDisableBackfaceCulling();
+        defer rl.gl.rlEnableBackfaceCulling();
         const key = V(-0.58 * @cos(orbit.yaw) + 0.46 * @sin(orbit.yaw), 0.67, 0.58 * @sin(orbit.yaw) + 0.46 * @cos(orbit.yaw));
         m.uniforms.put(m.cloth, .viewDir, rl.math.vector3Negate(render_target.cameraForward(camera)));
         m.uniforms.put(m.cloth, .keyLight, key);
-        try m.finishes.apply(m.cloth, looks, &no_cuts);
-        rl.beginShaderMode(m.cloth);
-        rl.gl.rlActiveTextureSlot(@intFromEnum(ClothSampler.materialData));
-        rl.gl.rlEnableTexture(m.finishes.texture.?.id);
-        rl.gl.rlActiveTextureSlot(0);
-        if (model != .hero) {
-            m.uniforms.put(m.cloth, .lanternPos, V(0, -100, 0));
-        }
-        const facing = V(0, 0, 1);
-        switch (model) {
-            .hero => {
-                viewer.figure_model = null;
-                const actors = art.Actors.init(&viewer.game, previewArena());
-                m.uniforms.put(m.cloth, .lanternPos, actors.lantern());
-                try hero.build(&actors.rig, false, &viewer.figure);
-                viewer.drawFigure(m, false);
-            },
-            .cracked_soul => {},
-            .chest => {
-                viewer.figure_model = null;
-                const swing: f32 = @floatCast(0.5 - 0.5 * @cos(rl.getTime() * 1.6));
-                const pose = @import("chest.zig").Pose{ .pos = preview_origin, .turn = .of(-30), .open = swing };
-                pose.append(viewer.figure.start());
-                try viewer.figure.upload();
-                viewer.drawFigure(m, false);
-            },
-            .bird => {
-                if (viewer.figure_model != model) {
+        {
+            rl.beginShaderMode(m.cloth);
+            defer rl.endShaderMode();
+            rl.gl.rlActiveTextureSlot(@intFromEnum(ClothSampler.materialData));
+            rl.gl.rlEnableTexture(m.finishes.texture.?.id);
+            rl.gl.rlActiveTextureSlot(0);
+            if (model != .hero) {
+                m.uniforms.put(m.cloth, .lanternPos, V(0, -100, 0));
+            }
+            const facing = V(0, 0, 1);
+            switch (model) {
+                .hero => {
                     viewer.figure_model = null;
-                    const mesh = viewer.figure.start();
-                    const pose = @import("bird.zig").Pose{ .pos = preview_origin, .yaw = 0.8 };
-                    pose.append(mesh);
-                    try mesh.upload();
-                    viewer.figure_model = model;
-                }
-                viewer.drawFigure(m, false);
-            },
-            inline .slime, .pib, .bloat, .golem => |foe| {
-                var pose = @unionInit(art.FoePose, @tagName(foe), .{ .pos = preview_origin, .face = facing });
-                if (foe == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
-                if (viewer.figure_model != model or model == .golem) {
+                    const actors = art.Actors.init(&viewer.game, previewArena());
+                    m.uniforms.put(m.cloth, .lanternPos, actors.lantern());
+                    try hero.build(&actors.rig, false, &viewer.figure);
+                    viewer.drawFigure(m, false);
+                },
+                .cracked_soul => {},
+                .chest => {
                     viewer.figure_model = null;
-                    try pose.build(false, false, &viewer.figure, &viewer.shell);
-                    viewer.figure_model = model;
-                }
-                viewer.drawFigure(m, pose.hasMembrane());
-            },
-            .tree, .snag, .grass => viewer.plant.?.draw(m.cloth, inspecting),
-            .ruins => viewer.ruin.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.ruin.?.count),
-            .brazier => art.brazier(V(0, arena.brazier_y, 0)),
-            .floor => ground_art.previewFloor(),
+                    const swing: f32 = @floatCast(0.5 - 0.5 * @cos(rl.getTime() * 1.6));
+                    const pose = @import("chest.zig").Pose{ .pos = preview_origin, .turn = .of(-30), .open = swing };
+                    pose.append(viewer.figure.start());
+                    try viewer.figure.upload();
+                    viewer.drawFigure(m, false);
+                },
+                .bird => {
+                    if (viewer.figure_model != model) {
+                        viewer.figure_model = null;
+                        const mesh = viewer.figure.start();
+                        const pose = @import("bird.zig").Pose{ .pos = preview_origin, .yaw = 0.8 };
+                        pose.append(mesh);
+                        try mesh.upload();
+                        viewer.figure_model = model;
+                    }
+                    viewer.drawFigure(m, false);
+                },
+                inline .slime, .pib, .bloat, .golem => |foe| {
+                    var pose = @unionInit(art.FoePose, @tagName(foe), .{ .pos = preview_origin, .face = facing });
+                    if (foe == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
+                    if (viewer.figure_model != model or model == .golem) {
+                        viewer.figure_model = null;
+                        try pose.build(false, false, &viewer.figure, &viewer.shell);
+                        viewer.figure_model = model;
+                    }
+                    viewer.drawFigure(m, pose.hasMembrane());
+                },
+                .tree, .snag, .grass => viewer.plant.?.draw(m.cloth, inspecting),
+                .ruins => viewer.ruin.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.ruin.?.count),
+                .brazier => art.brazier(V(0, arena.brazier_y, 0)),
+                .floor => ground_art.previewFloor(part),
+                .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers => viewer.scenery.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.scenery.?.count),
+            }
         }
-        rl.endShaderMode();
         if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())) });
         if (model == .hero) paper.translucent(art.previewSwoosh, .{ &viewer.game, camera });
-        rl.gl.rlEnableBackfaceCulling();
-        rl.endMode3D();
     }
 
     fn drawFigure(viewer: *const Viewer, m: *const Material, membrane: bool) void {
@@ -342,7 +360,7 @@ pub const Viewer = struct {
                 for (0..ticks) |_| viewer.advance(clip, sim.tick);
                 rl.beginDrawing();
                 defer rl.endDrawing();
-                try viewer.draw(.hero, .{ .yaw = study.yaw }, looks, false);
+                try viewer.draw(.hero, .coat, .{ .yaw = study.yaw }, looks, false);
                 captionSquare(font, clip.name(), square, 30);
                 if (frame == study.peak) try poses.addScreen(square, col);
                 try film.addScreen(square, frame * studies.len + col);
@@ -369,7 +387,7 @@ pub const Viewer = struct {
         for (views, 0..) |sample, i| {
             rl.beginDrawing();
             defer rl.endDrawing();
-            try viewer.draw(.hero, sample[1], looks, false);
+            try viewer.draw(.hero, .coat, sample[1], looks, false);
             captionSquare(font, sample[0], square, 25);
             try sheet.addScreen(square, i);
         }

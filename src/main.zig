@@ -168,6 +168,7 @@ test {
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
     _ = @import("calc.zig");
+    _ = @import("scenery.zig");
     _ = @import("bloat.zig");
     _ = @import("chest.zig");
     _ = @import("fx.zig");

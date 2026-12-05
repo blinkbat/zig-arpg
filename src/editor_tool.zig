@@ -385,14 +385,17 @@ pub const Tool = struct {
         }
         if (in.has(.focus)) e.focus();
         if (in.look_pressed) t.right_press = if (in.over_ui) null else in.mouse;
-        if (in.look_released) if (t.right_press) |p| {
+        if (t.right_press) |p| {
+            if (dragged(in.mouse.x - p.x, in.mouse.y - p.y)) t.right_press = null;
+        }
+        if (in.look_released and t.right_press != null) {
             t.right_press = null;
             const idle = t.drag == null and t.box == null and !t.painting;
-            if (idle and !dragged(in.mouse.x - p.x, in.mouse.y - p.y)) {
+            if (idle and !in.over_ui) {
                 try t.endWheel(e);
                 if (e.gesture == null) if (e.menu(in.mouse, t.hover, hit)) |m| return .{ .menu = m };
             }
-        };
+        }
         if (sessionKey(in)) |request| return .{ .session = request };
         if (in.has(.preview)) return .preview;
         if (in.has(.isolate)) return .{ .session = .isolate };
@@ -509,6 +512,24 @@ test "a ramp dragged across a step stays put under a held cursor" {
     }
     try testing.expect(positions[0] > 0);
     for (positions[1..]) |x| try testing.expectEqual(positions[0], x);
+}
+
+test "returning to the press point after orbiting does not open a menu" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    var in = frameAt(4, 2, .{ .x = 100, .y = 100 });
+    in.look_pressed = true;
+    in.look = true;
+    _ = try t.update(&e, in);
+    in.look_pressed = false;
+    in.mouse.x += drag_threshold;
+    _ = try t.update(&e, in);
+    in.mouse.x -= drag_threshold;
+    in.look = false;
+    in.look_released = true;
+    try testing.expect(try t.update(&e, in) == .none);
 }
 
 test "the cached ground hit follows both the ray and a terrain edit under a stationary cursor" {

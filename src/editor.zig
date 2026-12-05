@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const world = @import("world.zig");
+const scenery = @import("scenery.zig");
 const jitter = @import("jitter.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -413,7 +414,8 @@ pub const Editor = struct {
     }
 
     pub fn firstPlacement(e: *const Editor) ?Placement {
-        return e.map.at(e.lead() orelse return null);
+        const id = e.lead() orelse return null;
+        return if (id == start_id) null else e.map.at(id);
     }
 
     pub fn leadKind(e: *const Editor) ?world.Kind {
@@ -451,7 +453,12 @@ pub const Editor = struct {
             .ramp => .{ 0.6, @max(p.shape.w, p.shape.d) },
             .ladder => .{ 1.6, 0.45 },
             .golem => .{ golem.height, golem.scale },
-            inline else => |k| if (comptime k.foe()) .{ 1.3, 0.65 } else @compileError("no pick bound for " ++ @tagName(k)),
+            inline else => |k| if (comptime k.foe())
+                .{ 1.3, 0.65 }
+            else if (comptime k.scenery())
+                .{ scenery.pickHeight(k) * s, scenery.spread(k) * s }
+            else
+                @compileError("no pick bound for " ++ @tagName(k)),
         };
         const half = size[0] / 2;
         const tipped = trunks.Lean.degrees(p.lean, p.lean_dir).apply(v(0, half, 0));
@@ -905,14 +912,19 @@ pub const Editor = struct {
 
     fn changeSelected(e: *Editor, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) !void {
         try e.beginGesture();
-        e.touchSelected(context, change);
+        _ = e.touchSelected(context, change);
         try e.endGesture();
     }
 
-    fn touchSelected(e: *Editor, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) void {
+    fn touchSelected(e: *Editor, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) bool {
+        var changed = false;
         for (e.selection.items) |id| if (e.map.get(id)) |p| {
-            if (change(context, p)) e.touch(id, p.kind);
+            if (change(context, p)) {
+                e.touch(id, p.kind);
+                changed = true;
+            }
         };
+        return changed;
     }
 
     pub fn beginGesture(e: *Editor) !void {
@@ -1056,22 +1068,25 @@ pub const Editor = struct {
         return tailoredAs(p.kind, wardrobe.Model.of(e.leadKind() orelse return false));
     }
 
-    // Every selected object of the lead's model takes the traits of `part` that `after` changes from `before`, inside
-    // the open gesture or a new one. False, with the gesture undone, when the map would outgrow the shader's looks.
-    pub fn tailor(e: *Editor, part: wardrobe.Part, before: wardrobe.Material, after: wardrobe.Material) !bool {
+    pub fn tailor(e: *Editor, part: wardrobe.Part, base: wardrobe.Material, edit: wardrobe.MaterialEdit) !bool {
         if (e.gesture == null) try e.beginGesture();
         const Adopt = struct {
             e: *const Editor,
             part: wardrobe.Part,
-            before: wardrobe.Material,
-            after: wardrobe.Material,
+            base: wardrobe.Material,
+            edit: wardrobe.MaterialEdit,
             fn change(c: @This(), p: *Placement) bool {
                 if (!c.e.wearsLeadModel(p.*)) return false;
-                p.tailoring.at(c.part).adopt(c.before, c.after);
+                const own = p.tailoring.at(c.part);
+                const before = own.over(c.base);
+                var after = before;
+                c.edit.apply(&after);
+                if (std.meta.eql(before, after)) return false;
+                own.adopt(before, after);
                 return true;
             }
         };
-        e.touchSelected(Adopt{ .e = e, .part = part, .before = before, .after = after }, Adopt.change);
+        if (!e.touchSelected(Adopt{ .e = e, .part = part, .base = base, .edit = edit }, Adopt.change)) return true;
         if (!e.looksFit()) {
             try e.cancelGesture();
             e.say(too_many_looks, .{wardrobe.max_cuts});
@@ -2150,10 +2165,8 @@ test "an own look reaches the selected objects of the lead's model as one undo s
     e.select(b, true);
     e.select(snag, true);
     const before = (wardrobe.Looks{}).leaves;
-    var after = before;
     for ([_]u8{ 9, 11 }) |red| {
-        after.red = red;
-        try std.testing.expect(try e.tailor(.leaves, before, after));
+        try std.testing.expect(try e.tailor(.leaves, before, .{ .slider = .{ .which = .red, .value = red } }));
     }
     try e.endGesture();
     for ([_]u32{ a, b }) |id| {
@@ -2186,9 +2199,7 @@ test "an own look the shader has no room for is refused and leaves the map as it
     const plain = try e.map.add(.{ .kind = .grass, .x = 1, .z = 0 });
     e.select(plain, false);
     const before = (wardrobe.Looks{}).blades;
-    var after = before;
-    after.blue +%= 1;
-    try std.testing.expect(!try e.tailor(.blades, before, after));
+    try std.testing.expect(!try e.tailor(.blades, before, .{ .slider = .{ .which = .blue, .value = before.blue +% 1 } }));
     try std.testing.expect(e.map.at(plain).?.tailoring.empty() and e.gesture == null);
     try std.testing.expect(std.mem.startsWith(u8, e.message.constSlice(), "Refused"));
 }

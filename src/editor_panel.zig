@@ -155,7 +155,7 @@ const paint_row_pitch = 38;
 const cover_grid_y = 245;
 const section_gap = 33;
 const cover_rows = ui.gridRows(std.enums.values(Cover).len, paint_columns);
-const border_grid_y = cover_grid_y + (cover_rows + 1) * paint_row_pitch;
+const border_grid_y = cover_grid_y + (cover_rows + 2) * paint_row_pitch;
 const borders = terrain.Border.paintable;
 
 fn paintButton(view: hud.View, top: f32, i: usize) rl.Rectangle {
@@ -164,6 +164,10 @@ fn paintButton(view: hud.View, top: f32, i: usize) rl.Rectangle {
 
 fn coverButton(view: hud.View, cover: Cover) rl.Rectangle {
     return paintButton(view, cover_grid_y, @intCast(@intFromEnum(cover)));
+}
+
+fn previewTileButton(view: hud.View) rl.Rectangle {
+    return ui.inspectorRow(view, cover_grid_y + cover_rows * paint_row_pitch, 34);
 }
 
 fn borderButton(view: hud.View, i: usize) rl.Rectangle {
@@ -203,7 +207,15 @@ pub const palette = [_]Entry{
     .place(.tree),
     .nested(.bush),
     .place(.snag),
+    .place(.stump),
+    .{ .armed = .none, .model = .rocks },
+    .nested(.boulder),
+    .nested(.rock),
     .place(.grass),
+    .place(.tall_grass),
+    .place(.cattails),
+    .place(.flowers),
+    .place(.small_rocks),
     .{ .armed = .none, .model = .ruins },
     .nested(.arch),
     .nested(.pier),
@@ -544,6 +556,11 @@ pub const Panel = struct {
                     return .none;
                 }
             };
+            if (e.armed == .cover and rl.checkCollisionPointRec(mouse, previewTileButton(view))) {
+                look.selectModel(.floor);
+                look.selectSlot(wardrobe.Part.ofCover(e.armed.cover));
+                return .isolate;
+            }
             if (e.armed == .cover) for (borders, 0..) |border, i| {
                 if (rl.checkCollisionPointRec(mouse, borderButton(view, i))) {
                     e.brush.border = border;
@@ -705,7 +722,9 @@ pub const Panel = struct {
         for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), ui.tagTitle(action),if (action == .save) confirm else tile, if (action == .save) forest else pale, Size.button);
         button(font, backButton(view), "Back", tile, pale, Size.body);
         if (e.message_time > 0) text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale);
-        if (e.armed == .cover) {
+        if (look.isolated) {
+            text(font, "Drag to orbit", viewport_text_x, 12, Size.body, pen);
+        } else if (e.armed == .cover) {
             text(font, "Drag to paint    Shift+drag to restore " ++ comptime wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
         } else {
             text(font, key_hints[0], viewport_text_x, 12, Size.hint, pale);
@@ -779,6 +798,7 @@ pub const Panel = struct {
                     ui.labeledTile(font, box, part.name(), 25, ui.tileColors(cover == e.armed.cover), Size.tab);
                     hud.rect(box.x + 5, box.y + 7, 16, 20, wardrobe.materialOf(draft, part).colorChip());
                 }
+                button(font, previewTileButton(view), "Preview & edit tile", ui.chosen, forest, Size.button);
                 text(font, "Stroke border", x, border_grid_y - section_gap, Size.section, pen);
                 for (borders, 0..) |border, i| {
                     const box = borderButton(view, i);
@@ -974,6 +994,8 @@ test "terrain palette selects materials and paints each brush footprint" {
     }
     try std.testing.expectEqual(Tab.object, panel.tab);
     try std.testing.expectEqual(Cover.red_clay, e.armed.cover);
+    try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, click, size, inside(view, previewTileButton(view)), 0, area));
+    try std.testing.expectEqual(wardrobe.Part.red_clay, look.slot);
     const border = borderButton(view, std.mem.indexOfScalar(terrain.Border, borders, .jagged).?);
     _ = try panel.update(&e, &look, &draft, click, size, inside(view, border), 0, area);
     e.brush.radius = 1.5;

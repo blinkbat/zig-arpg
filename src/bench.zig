@@ -31,7 +31,7 @@ fn finishBenchDraw() void {
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, chosen: ?[]const u8) !void {
     var over = try runMap(renderer, font, looks, area, chosen orelse world.fixture_map, chosen == null);
     if (chosen == null) {
-        try benchEditor(renderer, viewer, font, looks, area);
+        over = (try benchEditor(renderer, viewer, font, looks, area)) or over;
         if (world.startingName()) |name| {
             var map = try world.loadBundled(name);
             defer map.deinit();
@@ -119,7 +119,7 @@ fn ms(ns: u64) f64 {
 }
 
 // Drags one tree and scrubs its yaw through the live tier.
-fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !bool {
     var session = EditorSession{ .editor = editor.Editor.init(null) };
     defer session.closeFixture(renderer);
     const tree = try session.openFixture(renderer, looks, .tree, area);
@@ -147,12 +147,15 @@ fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     var timer = try std.time.Timer.start();
     try session.view.flush(e, renderer, looks.generators, area);
     const bake_ms = ms(timer.read());
-    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms   bake {d:>7.3} ms   bakes {d}   live left {d}\n", .{
+    const late = frame_time.mean() > frame_budget_ms;
+    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms   bake {d:>7.3} ms   bakes {d}   live left {d}{s}\n", .{
         "editor, dragging a tree",
         frame_time.mean(),
         ms(frame_time.worst),
         bake_ms,
         session.view.bakes,
         session.view.live.count(),
+        if (late) "   OVER FRAME BUDGET" else "",
     });
+    return late;
 }

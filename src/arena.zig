@@ -18,6 +18,7 @@ pub const masonry = @import("masonry.zig");
 pub const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const wood = @import("trunks.zig");
+const scenery = @import("scenery.zig");
 const sim = @import("game.zig");
 const wardrobe = @import("wardrobe.zig");
 pub const floor_y = masonry.floor_y;
@@ -48,7 +49,8 @@ pub const max_braziers = 32;
 pub const max_drawn_gates = PlacementCap.gates.drawn();
 pub const max_drawn_braziers = PlacementCap.braziers.drawn();
 pub const max_ruins = 128;
-pub const max_blocks = max_gates * Gate.pillar_count + max_ruins * masonry.max_stones + max_chests;
+pub const max_props = 128;
+pub const max_blocks = max_gates * Gate.pillar_count + max_ruins * masonry.max_stones + max_chests + max_props;
 pub const max_sight_blocks = max_blocks + max_gates * (Gate.stone_count - Gate.pillar_count);
 pub const max_trees = 1024;
 pub const max_birds = 64;
@@ -57,21 +59,20 @@ pub const max_chests = 32;
 pub const max_items = 64;
 
 pub const PlacementCap = enum {
-    gates, braziers, ruins, trees, spawns, ramps, ladders, birds, items, chests,
+    gates, braziers, ruins, trees, spawns, ramps, ladders, birds, items, chests, props,
 
     pub fn of(kind: world.Kind) ?PlacementCap {
-        return switch (kind) {
-            .gate => .gates,
-            .brazier, .standing_torch, .wall_torch => .braziers,
-            .ramp => .ramps,
-            .ladder => .ladders,
-            .arch, .pier, .wall => .ruins,
-            .tree, .bush, .snag => .trees,
-            .pib, .slime, .bloat, .golem => .spawns,
-            .grass => null,
-            .bird => .birds,
-            .cracked_soul => .items,
-            .chest => .chests,
+        return switch (kind.group()) {
+            .fixture => if (kind == .gate) .gates else .braziers,
+            .landform => if (kind == .ladder) .ladders else .ramps,
+            .ruin => .ruins,
+            .trunk => .trees,
+            .foe => .spawns,
+            .tuft, .decor => null,
+            .wildlife => .birds,
+            .item => .items,
+            .container => .chests,
+            .prop => .props,
         };
     }
 
@@ -85,6 +86,7 @@ pub const PlacementCap = enum {
             .birds => max_birds,
             .items => max_items,
             .chests => max_chests,
+            .props => max_props,
             .ramps => terrain.max_ramps,
             .ladders => terrain.max_ladders,
         };
@@ -203,6 +205,12 @@ pub const Chest = struct {
     }
 };
 
+pub const Prop = struct { box: Block, hides: bool };
+
+pub fn propOf(p: world.Placement) Prop {
+    return .{ .box = scenery.block(p).?, .hides = scenery.hidesSight(p.kind) };
+}
+
 pub fn chestOf(p: world.Placement) Chest {
     return .{ .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .item = p.item };
 }
@@ -221,11 +229,17 @@ pub const Layout = struct {
     blocks: std.BoundedArray(Block, max_blocks) = .{},
     trees: std.BoundedArray(Tree, PlacementCap.limit(.trees)) = .{},
     spawns: std.BoundedArray(Spawn, PlacementCap.limit(.spawns)) = .{},
+    props: std.BoundedArray(Prop, PlacementCap.limit(.props)) = .{},
     cuts: wardrobe.Cuts = .{},
     solids_front: f32 = -std.math.inf(f32),
     upper_sight_from: f32 = std.math.inf(f32),
-    // Chests follow these in `blocks`: they stop bodies and blades but are too low to hide anything.
+    // Chests and props too low to hide anything follow these in `blocks`; they still stop bodies and blades.
     opaque_blocks: usize = 0,
+    first_solid_box: usize = 0,
+
+    fn solidBoxes(c: *const Layout) []const Block {
+        return c.blocks.constSlice()[c.first_solid_box..];
+    }
 
     pub fn walkable(c: *const Layout) world.Floor {
         return terrain.walkableOf(c.floor);
@@ -584,6 +598,7 @@ pub const Arena = struct {
                 .items => next.items.append(standing(p)) catch return error.TooManyItems,
                 .chests => next.chests.append(chestOf(p)) catch return error.TooManyChests,
                 .birds => next.birds.append(p) catch return error.TooManyBirds,
+                .props => next.props.append(propOf(p)) catch return error.TooManyProps,
                 .ramps, .ladders => {},
             }
         }
@@ -596,8 +611,14 @@ pub const Arena = struct {
             next.upper_sight_from = @min(next.upper_sight_from, masonry.body_height + ruin.site.lift);
             try addRuinBlocks(&next.blocks, ruin, null);
         }
+        next.first_solid_box = next.blocks.len;
+        for (next.props.constSlice()) |prop| if (prop.hides) {
+            next.upper_sight_from = @min(next.upper_sight_from, prop.box.top);
+            next.blocks.append(prop.box) catch return error.TooManyBlocks;
+        };
         next.opaque_blocks = next.blocks.len;
         for (next.chests.constSlice()) |c| next.blocks.append(c.block()) catch return error.TooManyBlocks;
+        for (next.props.constSlice()) |prop| if (!prop.hides) next.blocks.append(prop.box) catch return error.TooManyBlocks;
         for (next.braziers.constSlice()) |b| next.solids_front = @max(next.solids_front, b.contact.z + b.radius);
         for (next.blocks.constSlice()) |box| next.solids_front = @max(next.solids_front, box.z + box.extentZ());
         ground.closeLadders(@as(*const Layout, next), clearOfProps);
@@ -648,8 +669,7 @@ pub const Arena = struct {
         for (self.gates()) |gate| for (gate.stones()) |box| {
             if (box.within(p.x, p.z, actor_radius)) height = @max(height, box.top - floor_y);
         };
-        for (self.chests()) |c| {
-            const box = c.block();
+        for (self.loaded_layout.solidBoxes()) |box| {
             if (box.within(p.x, p.z, actor_radius)) height = @max(height, box.top - floor_y);
         }
         for (self.ruins()) |*ruin| {
@@ -709,6 +729,9 @@ pub const Arena = struct {
             if (visibility.spansEye(box.bottom, box.top, eye)) cache.blocks.appendAssumeCapacity(box);
         };
         for (self.ruins()) |*ruin| addRuinBlocks(&cache.blocks, ruin, eye) catch unreachable;
+        for (self.loaded_layout.props.constSlice()) |prop| {
+            if (prop.hides and visibility.spansEye(prop.box.bottom, prop.box.top, eye)) cache.blocks.appendAssumeCapacity(prop.box);
+        }
         cache.map = self.groundMap().serial;
         cache.eye = eye;
         return cache.blocks.constSlice();
@@ -738,9 +761,9 @@ pub const Arena = struct {
                 if (t.solid(a, b, box)) return false;
             }
         }
-        for (self.loaded_layout.chests.constSlice()) |c| {
+        for (self.loaded_layout.solidBoxes()) |box| {
             var t = Interval{};
-            if (t.solid(a, b, c.block())) return false;
+            if (t.solid(a, b, box)) return false;
         }
         for (self.loaded_layout.ruins.constSlice()) |*ruin| {
             var bounds = Interval{};
@@ -1249,6 +1272,20 @@ test "trees block strikes below the crown, block sight and divert pursuit" {
         const detour = scene.pursuitTarget(side, far, false);
         try std.testing.expect(!nav.crossesCircle(side, detour, t.x, t.z, t.radius() + actor_radius) and distXZ(detour, far) > 0.1);
     }
+}
+
+test "solid scenery stops blades and sets flight clearance" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .boulder, .x = 4, .z = 0, .yaw = 30 });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const box = scene.loaded_layout.props.get(0).box;
+    const mid = (box.bottom + box.top) / 2;
+    try std.testing.expect(!scene.clearStrike(v(2, mid, 0), v(6, mid, 0)));
+    try std.testing.expect(scene.clearStrike(v(2, box.top + 0.1, 0), v(6, box.top + 0.1, 0)));
+    try std.testing.expectApproxEqAbs(box.top - floor_y, scene.flightFloor(v(4, 0, 0)), 0.0001);
 }
 
 test "flight clears a leaning trunk above its displaced tip" {

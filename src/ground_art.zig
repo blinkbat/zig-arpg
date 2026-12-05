@@ -15,17 +15,11 @@ const tri = canvas.tri;
 const texCoord = canvas.texCoord;
 const quad = canvas.quad;
 
-pub fn previewFloor() void {
+pub fn previewFloor(part: Part) void {
     const h = 1.5;
     const drop = terrain.step / 2;
-    const covers = std.enums.values(terrain.Cover);
-    const strip = 2 * h / @as(f32, @floatFromInt(covers.len));
-    for (covers, 0..) |cover, i| {
-        const part = Part.ofCover(cover);
-        const x0 = -h + strip * @as(f32, @floatFromInt(i));
-        texCoord(part.texCoord(), 0);
-        quad(v(x0, 0, -h), v(x0, 0, h), v(x0 + strip, 0, h), v(x0 + strip, 0, -h), part.color());
-    }
+    texCoord(part.texCoord(), 0);
+    quad(v(-h, 0, -h), v(-h, 0, h), v(h, 0, h), v(h, 0, -h), part.color());
     texCoord(Part.cliff.texCoord(), 0);
     for ([_]f32{ -1, 1 }) |s| {
         facing(v(s * h, 0, -h), v(s * h, 0, h), v(s * h, -drop, h), v(s * h, -drop, -h), v(s, 0, 0), Part.cliff.color());

@@ -432,7 +432,7 @@ pub const Session = struct {
             return;
         }
         if (s.look.isolated) {
-            try viewer.draw(s.look.model, s.look.orbit, s.draft, s.look.shoot_detail);
+            try viewer.draw(s.look.model, s.look.slot, s.look.orbit, s.draft, s.look.shoot_detail);
         } else {
             const camera = s.editor.orbit.camera();
             const curved = s.view.filter(settings).value(.curve) > 0;

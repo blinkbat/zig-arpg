@@ -28,7 +28,7 @@ pub const max_hp = 100;
 pub const max_stamina = 125;
 // Stamina per second: spent running at full speed, and regained after the recovery delay, unguarded or guarding.
 const run_cost: f32 = 14;
-const stamina_regen: f32 = 36;
+const stamina_regen: f32 = 42;
 const guard_regen: f32 = 10;
 pub const stamina_flash_time: f32 = 0.24;
 pub const torso_y: f32 = 0.95;
@@ -45,7 +45,7 @@ pub fn playViewHeight(aspect: f32) f32 {
     return @max(view_height, view_width / aspect);
 }
 pub const flask_count = 2;
-const roll_cost: f32 = 23;
+const roll_cost: f32 = 20;
 const block_cost: f32 = 20;
 const sprint_recovery: f32 = 16;
 const flask_heal: u8 = 55;
