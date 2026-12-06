@@ -3,6 +3,9 @@ const calc = @import("calc.zig");
 const sim = @import("game.zig");
 const vision = @import("vision.zig");
 const arena = @import("arena.zig");
+const navigation = @import("arena_navigation.zig");
+const terrain = @import("terrain.zig");
+const world = @import("world.zig");
 
 const cycle_seconds = 10 * 60;
 pub const frames_per_second = 60;
@@ -56,10 +59,11 @@ pub const Driver = struct {
             const name = @tagName(press);
             @field(d.pending, name) = @field(d.pending, name) or @field(input, name);
         }
+        area.startPursuits();
         while (d.lag >= sim.tick) {
             var step = d.pending;
             step.guard = step.guard or step.guard_pressed;
-            g.update(step, area);
+            g.advanceTick(step, area);
             d.pending = .{ .move = input.move, .aim = input.aim, .guard = input.guard, .run = input.run };
             d.lag -= sim.tick;
             if (d.lag >= sim.tick) g.vision.track(g.pos, area);
@@ -69,14 +73,38 @@ pub const Driver = struct {
 };
 
 pub fn freshGame(phase: f32, area: *arena.Arena) sim.Game {
-    var g = sim.Game.fresh(area);
-    prime(&g, phase, area);
+    var g: sim.Game = undefined;
+    restart(&g, phase, area);
     return g;
+}
+
+pub fn restart(g: *sim.Game, phase: f32, area: *arena.Arena) void {
+    g.reset(area);
+    prime(g, phase, area);
 }
 
 pub fn prime(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     g.vision.setPhase(phase, null);
     g.vision.reveal(g.pos, area);
+}
+
+test "a slow frame's catch-up ticks share one pursuit search budget" {
+    var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
+    defer w.deinit();
+    terrain.paint(&w, -2, 2, -40, 40, 1);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&w);
+    var g = sim.Game.with(.{ .pos = sim.v(60, 0, 0.25) }, area);
+    g.clearFoes();
+    g.foes[0] = .spawn(.pib, sim.v(-60, 0, 0.25));
+    g.foes[0].state = .chase;
+    var d = Driver{};
+    d.advance(&g, max_frame_dt, .{}, area);
+    try std.testing.expect(max_frame_dt / sim.tick > 2);
+    const search = &area.navigation.searches[1].paths;
+    try std.testing.expect(search.frontier.count() > 0);
+    try std.testing.expectEqual(navigation.search_budget, search.final.bits.count());
 }
 
 test "a sub-tick attack preserves its direction and is spent once" {

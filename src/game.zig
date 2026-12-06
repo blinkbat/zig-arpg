@@ -159,9 +159,10 @@ fn displace(p: V, dir: V, amount: f32, flying: bool, area: *arena.Arena) V {
 
 fn separate(a: *V, b: *V, spacing: f32, share: f32, a_flies: bool, b_flies: bool, area: *arena.Arena) void {
     if (@abs(a.y - b.y) >= @import("masonry.zig").body_height) return;
-    const distance = distXZ(a.*, b.*);
-    if (distance >= spacing) return;
-    const away = if (distance < 0.001) v(1, 0, 0) else calc.dirXZ(b.*, a.*);
+    const squared = calc.distSquaredXZ(a.*, b.*);
+    if (squared >= spacing * spacing or spacing <= 0) return;
+    const distance = @sqrt(squared);
+    const away = if (distance < 0.001) v(1, 0, 0) else v((a.x - b.x) / distance, 0, (a.z - b.z) / distance);
     const overlap = spacing - distance;
     a.* = displace(a.*, away, overlap * share, a_flies, area);
     b.* = displace(b.*, away, -overlap * (1 - share), b_flies, area);
@@ -251,6 +252,8 @@ pub const Zone = union(enum) {
     // A wedge: the cosine of its half-angle.
     arc: f32,
     pillar,
+    // An arm swung across a wedge, striking whatever it passes: the cosine of the wedge's half-angle.
+    sweep: f32,
 };
 
 pub const Blow = struct {
@@ -287,7 +290,7 @@ pub fn golemFlight(blow: GolemBlow, progress: f32) f32 {
 
 pub const golem_blows = std.EnumArray(GolemBlow, Blow).init(.{
     .whack = .{ .trigger = 1.92, .reach = 2.15, .zone = .{ .arc = 0.15 }, .tell = 0.74, .recover = 0.70, .lunge = 0, .damage = 16 },
-    .sweep = .{ .trigger = 3.4, .reach = 4.0, .zone = .{ .arc = 0 }, .tell = 1.33, .recover = 0.91, .lunge = 0, .damage = 24 },
+    .sweep = .{ .trigger = 3.4, .reach = 4.0, .zone = .{ .sweep = 0 }, .tell = 1.33, .recover = 0.91, .lunge = 0, .damage = 24 },
     .slam = .{ .trigger = 5.5, .near = 3.1, .reach = 6.15, .zone = .pillar, .tell = 1.75, .recover = 1.4, .lunge = 0, .damage = 34, .cooldown = 5, .crushing = true },
 });
 
@@ -331,7 +334,7 @@ pub const Tuning = struct {
     // How far its body reaches out from its center: strikes and shoves meet it there.
     girth: f32 = arena.actor_radius,
     dash: ?Dash = null,
-    // Roguelike rule: a non-lethal blow that leaves it under half its hp splits it in two of this kind.
+    // A wounding blow that leaves it alive splits it in two of this kind.
     splits: ?FoeKind = null,
     poison: ?Poison = null,
     size: f32 = 1,
@@ -406,6 +409,7 @@ pub const Foe = struct {
     // The current or last blow, an index into its tuning's `blows`.
     blow: u8 = 0,
     return_sweep: bool = false,
+    landed: bool = false,
     recharge: [max_blows]f32 = @splat(0),
     dash_cooldown: f32 = 0,
     drip_distance: f32 = 0,
@@ -414,6 +418,7 @@ pub const Foe = struct {
     flight_lift: f32 = 0,
     fall: f32 = 0,
     climb: ?arena.Climb = null,
+    pursuit: arena.Pursuit = .{},
     stun: f32 = 0,
     pressure: f32 = 0,
     stuns: u8 = 0,
@@ -519,6 +524,7 @@ pub const Foe = struct {
 
     fn windUp(f: *Foe, blow: u8) void {
         f.return_sweep = false;
+        f.landed = false;
         f.blow = blow;
         f.state = .windup;
         f.timer = f.attack().tell;
@@ -624,6 +630,12 @@ comptime {
     }
 }
 pub const Flock = std.BoundedArray(Bird, flock_capacity);
+pub const Rat = @import("rat.zig").Rat;
+pub const pack_capacity = arena.PlacementCap.rats.drawn();
+pub const Pack = std.BoundedArray(Rat, pack_capacity);
+pub const School = @import("fish.zig").School;
+pub const school_capacity = arena.PlacementCap.schools.drawn();
+pub const Schools = std.BoundedArray(School, school_capacity);
 pub const Item = @import("world.zig").Item;
 const chest_model = @import("chest.zig");
 // From the front face, so the hero's body fits between it and the chest.
@@ -652,6 +664,8 @@ pub const Game = struct {
     acquired: ?Acquired = null,
     pending_notices: std.BoundedArray(Acquired, item_capacity + chest_capacity) = .{},
     birds: Flock = .{},
+    rats: Pack = .{},
+    schools: Schools = .{},
     pos: V = zero,
     face: V = v(0, 0, -1),
     velocity: V = zero,
@@ -702,14 +716,21 @@ pub const Game = struct {
     climb: ?arena.Climb = null,
 
     pub fn fresh(area: *arena.Arena) Game {
-        var g = Game{ .pos = area.heroStart(), .face = facingOf(area.heroStartYaw()) };
+        var g: Game = undefined;
+        g.reset(area);
+        return g;
+    }
+
+    pub fn reset(g: *Game, area: *arena.Arena) void {
+        g.* = .{ .pos = area.heroStart(), .face = facingOf(area.heroStartYaw()) };
         if (area.hasShowers()) g.weather = .showers(std.crypto.random.int(u32));
         g.drop_luck = std.Random.DefaultPrng.init(std.crypto.random.int(u64));
         g.items.appendSliceAssumeCapacity(area.items());
         for (area.chests()) |c| g.chests.appendAssumeCapacity(.{ .at = c });
         g.placeFoes(area.spawns());
         for (area.birds()) |p| g.birds.appendAssumeCapacity(Bird.spawn(p, area.cuts().fitting(p)));
-        return g;
+        for (area.rats()) |p| g.rats.appendAssumeCapacity(Rat.spawn(p, area.cuts().fitting(p)));
+        for (area.schools()) |p| if (School.spawn(p, area.groundMap())) |s| g.schools.appendAssumeCapacity(s);
     }
 
     // The leading slots take `spawns`; the rest stay empty for split halves.
@@ -901,6 +922,12 @@ pub const Game = struct {
     }
 
     pub fn update(g: *Game, input: Input, area: *arena.Arena) void {
+        area.startPursuits();
+        g.advanceTick(input, area);
+    }
+
+    // One tick on the pursuit budget already granted, so a frame's catch-up ticks share one budget.
+    pub fn advanceTick(g: *Game, input: Input, area: *arena.Arena) void {
         if (g.action.strike() != null) {
             if (g.attack_roots) |*roots| {
                 std.mem.copyBackwards(V, roots[1..], roots[0 .. roots.len - 1]);
@@ -928,6 +955,8 @@ pub const Game = struct {
         }
         g.weather.advance(tick, g.pos);
         for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
+        for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
+        for (g.schools.slice()) |*school| school.update(tick, area.groundMap());
         g.fx.update(tick, area);
         g.flash = @max(0, g.flash - tick);
         g.stamina_flash = @max(0, g.stamina_flash - tick);
@@ -1316,7 +1345,7 @@ pub const Game = struct {
                     f.timer = t.dash.?.tell;
                     f.dash_cooldown = t.dash.?.cooldown;
                 } else {
-                    const target = area.pursuitTarget(f.pos, g.pos, t.ladders);
+                    const target = area.pursuitTarget(f.pos, g.pos, t.ladders, &f.pursuit);
                     f.face = faceToward(f.pos, target, f.face);
                     const pace = if (t.hops) f.hopDrive() else 1;
                     const before = f.pos;
@@ -1342,12 +1371,18 @@ pub const Game = struct {
                     const step = golemFlight(blow, f.attackProgress()) - golemFlight(blow, before);
                     if (step > 0) f.pos = travel(f.pos, f.face, step * golem_moves.get(blow).leap, area);
                 }
-                if (f.timer <= 0) {
+                const b = f.attack();
+                if (b.zone == .sweep and !f.landed and g.vulnerable() and golem_model.sweepContact(f.*, before, g.time, g.pos) and
+                    torsoStrike(f.pos, f.face, g.pos, b.reach, b.zone.sweep, area))
+                {
+                    f.landed = true;
+                    g.receive(f, b.damage, b.reach, area);
+                }
+                if (f.state == .windup and f.timer <= 0) {
                     if (t.sac) {
                         g.defeat(f, area);
                         return;
                     }
-                    const b = f.attack();
                     f.velocity = offset(f.velocity, f.face, b.lunge);
                     f.state = .recover;
                     f.timer = b.recover;
@@ -1355,6 +1390,7 @@ pub const Game = struct {
                     const hit = switch (b.zone) {
                         .pillar => golem_model.slamImpact(f.*, g.time, g.pos, &g.fx, area) and sameLevel(f.pos, g.pos) and clearTorso(f.pos, g.pos, area),
                         .arc => |cosine| torsoStrike(f.pos, f.face, g.pos, b.reach, cosine, area),
+                        .sweep => false,
                     };
                     if (b.zone == .pillar) g.quake(f.pos);
                     if (hit and g.vulnerable()) g.receive(f, b.damage, b.reach, area);
@@ -2449,7 +2485,9 @@ test "a sweep can stop after one hit or cross back once before recovery" {
             const hp = g.hp;
             while (f.state == .windup) g.update(.{}, area);
             const crossed = golem_model.of(f.*, g.time);
-            try std.testing.expectApproxEqAbs(2 * std.math.acos(golem_blows.get(.sweep).zone.arc), end.swing - crossed.swing, 0.001);
+            const swept = calc.yawOf(rl.math.vector3Subtract(end.worldFist(), end.pos)) - calc.yawOf(end.face) -
+                (calc.yawOf(rl.math.vector3Subtract(crossed.worldFist(), crossed.pos)) - calc.yawOf(crossed.face));
+            try std.testing.expectApproxEqAbs(2 * golem_model.sweep_edge, @abs(swept), 0.001);
             try std.testing.expect(g.hp < hp);
             double = true;
         } else single = true;
@@ -2459,14 +2497,31 @@ test "a sweep can stop after one hit or cross back once before recovery" {
     try std.testing.expect(single and double);
 }
 
-test "the sweep reaches four meters across the front and leaves everything behind safe" {
-    const b = golem_blows.get(.sweep);
-    const face = v(0, 0, 1);
-    try std.testing.expect(inArc(zero, face, v(0, 0, 4), b.reach, b.zone.arc));
-    try std.testing.expect(!inArc(zero, face, v(0, 0, 4.1), b.reach, b.zone.arc));
-    try std.testing.expect(inArc(zero, face, v(-3, 0, 0.1), b.reach, b.zone.arc));
-    try std.testing.expect(!inArc(zero, face, v(3, 0, -0.1), b.reach, b.zone.arc));
-    try std.testing.expect(!inArc(zero, face, v(0, 0, -2), b.reach, b.zone.arc));
+test "the sweep strikes a hero once, as the arm passes over them" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const landed = -4 + golem_moves.get(.sweep).leap;
+    var struck_at: [2]f32 = undefined;
+    for ([_]f32{ 1, -1 }, &struck_at) |side, *when| {
+        var g = loneGolem(4, area);
+        const f = &g.foes[0];
+        f.face = v(0, 0, 1);
+        f.windUp(@intFromEnum(GolemBlow.sweep));
+        advance(&g, ticksOf(golem_blows.get(.sweep).tell * golemCommit(.sweep)) - 1, .{}, area);
+        g.pos = v(side * 2.5, 0, landed + 1.5);
+        var hits: usize = 0;
+        while (f.state == .windup and !f.return_sweep) {
+            const hp = g.hp;
+            const before = f.attackProgress();
+            g.update(.{}, area);
+            if (g.hp == hp) continue;
+            hits += 1;
+            when.* = before;
+        }
+        try std.testing.expectEqual(@as(usize, 1), hits);
+        try std.testing.expect(when.* >= golemCommit(.sweep) and when.* < 1);
+    }
+    try std.testing.expect(struck_at[0] < struck_at[1]);
 }
 
 test "a moving golem sheds spaced drops that leave mud on the ground" {
@@ -2510,7 +2565,7 @@ test "the sweep catches a hero out at the golem's flank that the whack can't rea
     try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.sweep).damage), sweep.hp);
     const whack = golemSwings(.whack, flank, .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp), whack.hp);
-    const behind = golemSwings(.sweep, v(3, 0, landed - 0.2), .{}, area);
+    const behind = golemSwings(.sweep, v(3, 0, -4 - 0.2), .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp), behind.hp);
     const front = golemSwings(.whack, v(0, 0, -2.6), .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.whack).damage), front.hp);

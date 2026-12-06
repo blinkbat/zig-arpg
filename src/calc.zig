@@ -91,6 +91,10 @@ pub fn distXZ(a: V, b: V) f32 {
     return @sqrt(distSquaredXZ(a, b));
 }
 
+pub fn crossXZ(a: V, b: V) f32 {
+    return a.x * b.z - a.z * b.x;
+}
+
 pub fn lengthXZ(p: V) f32 {
     return @sqrt(p.x * p.x + p.z * p.z);
 }

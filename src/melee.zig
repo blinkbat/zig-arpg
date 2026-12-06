@@ -209,7 +209,6 @@ pub const CuttingEdge = struct {
         return .{ .from = points[0], .to = points[1], .hand = points[2], .shoulder = v(pos.x, pos.y + strike_shoulder_y, pos.z) };
     }
 
-    // `girth` is how far the target's body reaches out from its center.
     pub fn touches(s: CuttingEdge, target: V, girth: f32, area: *arena.Arena) bool {
         const dy = s.to.y - s.from.y;
         const low = target.y + 0.04;

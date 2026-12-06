@@ -152,6 +152,15 @@ pub fn fan(p: anytype, center: V, edge: []const V, color: Pigment(@TypeOf(p))) v
     for (edge, 0..) |a, i| p.tri(center, a, edge[(i + 1) % edge.len], color);
 }
 
+pub fn oval(p: anytype, center: V, radii: V, color: Pigment(@TypeOf(p))) void {
+    const bottom = center.subtract(V.init(0, radii.y, 0));
+    const top = center.add(V.init(0, radii.y, 0));
+    const low = ring(7, center.subtract(V.init(0, radii.y * 0.34, 0)), radii.x * 0.88, radii.z * 0.91);
+    const high = ring(7, center.add(V.init(0, radii.y * 0.4, 0)), radii.x, radii.z);
+    strip(p, &low, &high, top, color);
+    fan(p, bottom, &low, color);
+}
+
 pub fn appendTri(list: *std.ArrayListUnmanaged(Vertex), a: V, b: V, c: V, color: rl.Color, t: rl.Vector2) error{OutOfMemory}!void {
     try list.appendSlice(std.heap.page_allocator, &.{ .{ .p = a, .c = color, .uv = t }, .{ .p = b, .c = color, .uv = t }, .{ .p = c, .c = color, .uv = t } });
 }
@@ -348,10 +357,36 @@ pub fn expectPaintedOn(rest: []const Vertex, posed: []const Vertex) !void {
     try std.testing.expect(moved > rest.len / 10);
 }
 
+fn nextBand(comptime Pose: type, poses: *[]const ?Pose) ?u8 {
+    while (poses.len > 0) {
+        const head = poses.*[0];
+        poses.* = poses.*[1..];
+        if (head) |pose| return pose.fitting.band(Pose.part);
+    }
+    return null;
+}
+
+fn sameBands(comptime Pose: type, a: []const ?Pose, b: []const ?Pose) bool {
+    var left = a;
+    var right = b;
+    while (nextBand(Pose, &left)) |band| if (band != nextBand(Pose, &right)) return false;
+    return nextBand(Pose, &right) == null;
+}
+
+// Small figures sharing one mesh; each emits the same vertex count in every pose, so the rest layout only follows their bands.
+pub fn appendCrowd(comptime Pose: type, poses: []const ?Pose, previous: ?[]const ?Pose, mesh: *Mesh) void {
+    for (poses) |optional| if (optional) |pose| pose.append(mesh);
+    const key = Mesh.LayoutKey{ .shape = Pose.layout };
+    if (previous) |prior| if (sameBands(Pose, prior, poses) and mesh.drapeCached(key)) return;
+    const rest = restLayout();
+    for (poses) |optional| if (optional) |pose| pose.still().append(rest);
+    mesh.cacheDrape(key);
+}
+
 // Built once per frame and replayed by every shadow and view pass.
 pub const Mesh = struct {
     pub const LayoutKey = struct {
-        shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock },
+        shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats },
         fitting: wardrobe.Fitting = .{},
         flash: bool = false,
     };

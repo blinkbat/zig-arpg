@@ -640,11 +640,13 @@ pub fn solidShadows(shader: rl.Shader, uniforms: ShadowUniforms) void {
 
 const bird = @import("bird.zig");
 const BirdPose = bird.Pose;
+const RatPose = @import("rat.zig").Pose;
 const ChestPose = @import("chest.zig").Pose;
 const weather = @import("weather.zig");
 
 pub const Actors = struct {
     birds: [game.flock_capacity]?BirdPose = @splat(null),
+    rats: [game.pack_capacity]?RatPose = @splat(null),
     chests: [game.chest_capacity]?ChestPose = @splat(null),
     hero: Pose,
     rig: hero_model.Rig,
@@ -672,6 +674,10 @@ pub const Actors = struct {
             const pose = perched.pose(g.time) orelse continue;
             if (g.vision.everything or g.vision.canSee(g.pos, pose.pos, area)) result.birds[i] = pose;
         }
+        for (g.rats.constSlice(), 0..) |rat, i| {
+            const pose = rat.pose(g.time);
+            if (g.vision.everything or g.vision.canSee(g.pos, pose.pos, area)) result.rats[i] = pose;
+        }
         for (g.chests.constSlice(), 0..) |c, i| result.chests[i] = .{ .pos = v(c.at.x, arena.floor_y + c.at.y, c.at.z), .turn = c.at.turn, .open = c.lid(g.time) };
         return result;
     }
@@ -683,6 +689,7 @@ pub const Actors = struct {
     pub fn castShadows(a: *const Actors, figures: *const Figures, face: ?LampFace, shader: rl.Shader, uniforms: ShadowUniforms) void {
         solidShadows(shader, uniforms);
         figures.birds.mesh.draw(shader, rl.gl.rlGetTextureIdDefault());
+        figures.rats.mesh.draw(shader, rl.gl.rlGetTextureIdDefault());
         figures.chests.draw(shader, rl.gl.rlGetTextureIdDefault());
         if (face == null or a.hero.inView(face.?)) figures.hero.draw(shader, rl.gl.rlGetTextureIdDefault());
         for (a.foes, 0..) |optional, i| {
@@ -726,25 +733,27 @@ pub const Actors = struct {
     }
 };
 
-fn Flock(comptime slots: usize) type {
+fn Crowd(comptime Figure: type, comptime slots: usize) type {
     return struct {
         mesh: paper.Mesh = .{},
-        poses: ?[slots]?BirdPose = null,
+        poses: ?[slots]?Figure = null,
 
-        fn build(flock: *@This(), poses: *const [slots]?BirdPose) !void {
-            if (flock.poses) |prior| if (std.meta.eql(prior, poses.*)) return;
-            errdefer flock.poses = null;
-            const mesh = flock.mesh.start();
-            bird.appendFlock(poses, if (flock.poses) |*prior| prior else null, mesh);
+        fn build(crowd: *@This(), poses: *const [slots]?Figure) !void {
+            if (crowd.poses) |prior| if (std.meta.eql(prior, poses.*)) return;
+            errdefer crowd.poses = null;
+            const mesh = crowd.mesh.start();
+            paper.appendCrowd(Figure, poses, if (crowd.poses) |*prior| prior else null, mesh);
             try mesh.upload();
-            flock.poses = poses.*;
+            crowd.poses = poses.*;
         }
     };
 }
 
 pub const Figures = struct {
-    birds: Flock(game.flock_capacity) = .{},
-    flyers: Flock(weather.flyover_slots) = .{},
+    birds: Crowd(BirdPose, game.flock_capacity) = .{},
+    flyers: Crowd(BirdPose, weather.flyover_slots) = .{},
+    rats: Crowd(RatPose, game.pack_capacity) = .{},
+    fish: paper.Mesh = .{},
     chests: paper.Mesh = .{},
     chest_poses: ?[game.chest_capacity]?ChestPose = null,
     hero: paper.Mesh = .{},
@@ -779,7 +788,11 @@ pub const Figures = struct {
 
     pub fn build(figures: *Figures, a: *const Actors, g: *const game.Game) !void {
         try figures.birds.build(&a.birds);
+        try figures.rats.build(&a.rats);
         try figures.flyers.build(&weather.flyover(g.weather));
+        const school = figures.fish.start();
+        @import("fish.zig").appendAll(g.schools.constSlice(), g.time, &g.vision, school);
+        try school.upload();
         if (figures.chest_poses == null or !std.meta.eql(figures.chest_poses.?, a.chests)) {
             errdefer figures.chest_poses = null;
             const mesh = figures.chests.start();
@@ -800,7 +813,9 @@ pub const Figures = struct {
 
     pub fn deinit(figures: *Figures) void {
         figures.birds.mesh.deinit();
+        figures.rats.mesh.deinit();
         figures.flyers.mesh.deinit();
+        figures.fish.deinit();
         figures.chests.deinit();
         figures.hero.deinit();
         for (&figures.foes) |*mesh| mesh.deinit();

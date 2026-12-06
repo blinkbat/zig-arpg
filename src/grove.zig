@@ -209,8 +209,8 @@ pub const Mesh = struct {
         return buildBatch(w, ground, recipes, cuts, world_file.Kind.trunked, treeItem);
     }
 
-    fn buildGrass(w: *const World, ground: *const terrain.Ground, style: gen.Grass, cuts: *const wardrobe.Cuts) !Batch {
-        return buildBatch(w, ground, .{ .grass = style }, cuts, isGrass, tuftItem);
+    fn buildGrass(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Batch {
+        return buildBatch(w, ground, recipes, cuts, isGrass, tuftItem);
     }
 
     pub fn snapshot(w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Mesh {
@@ -229,7 +229,7 @@ pub const Mesh = struct {
         errdefer trees.deinit();
         const ruins = try buildRuins(w, ground, &mesh.cuts);
         errdefer ruins.deinit();
-        const grass = try buildGrass(w, ground, mesh.recipes.grass, &mesh.cuts);
+        const grass = try buildGrass(w, ground, mesh.recipes, &mesh.cuts);
         for (mesh.batches()) |batch| batch.deinit();
         mesh.trees = trees;
         mesh.ruins = ruins;
@@ -290,8 +290,8 @@ pub const Mesh = struct {
         var trees = if (!recipes.sameTrunks(m.recipes)) try buildTrees(&m.world, ground, recipes, &m.cuts) else null;
         errdefer if (trees) |batch| batch.deinit();
         if (trees) |*batch| try batch.upload();
-        if (!recipes.matches(m.recipes, .grass)) {
-            var grass = try buildGrass(&m.world, ground, recipes.grass, &m.cuts);
+        if (!recipes.matches(m.recipes, .grass) or !recipes.matches(m.recipes, .flowers)) {
+            var grass = try buildGrass(&m.world, ground, recipes, &m.cuts);
             errdefer grass.deinit();
             try grass.upload();
             m.grass.deinit();
@@ -349,6 +349,7 @@ pub const Specimen = struct {
         errdefer b.list.deinit(gpa);
         switch (kind) {
             .tree, .snag => b.tree(specimenTree(kind == .snag)),
+            .flowers => placeScenery(&b, .{ .kind = .flowers, .x = 0, .z = 0, .seed = preview_seed }, .local),
             .grass => {
                 var prng = Random.DefaultPrng.init(preview_seed);
                 const spots = [_]V{ v(-0.32, 0, 0.08), v(0.12, 0, -0.19), v(0.31, 0, 0.12), v(-0.02, 0, 0.23) };
@@ -1063,7 +1064,7 @@ const ScenerySink = struct {
 fn placeScenery(b: *Builder, p: world_file.Placement, space: enum { world, local }) void {
     b.sample = art.variationSample(p.seed);
     const fog = if (space == .world and scenery.hidesSight(p.kind)) scenery.block(p) else null;
-    scenery.build(p.kind, p.seed, ScenerySink{ .b = b, .placing = .of(p), .fog = fog });
+    scenery.build(p.kind, p.seed, b.recipes.with(p.style).flowers, ScenerySink{ .b = b, .placing = .of(p), .fog = fog });
 }
 
 // Every kind the model dresses, side by side along x.

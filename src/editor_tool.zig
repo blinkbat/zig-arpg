@@ -274,9 +274,11 @@ pub const Tool = struct {
     }
 
     fn finishDrag(t: *Tool, e: *Editor) !void {
+        var standing = try jitter.Standing.init(gpa, &e.map, e.selection.items);
+        defer standing.deinit(gpa);
         for (t.originals.items) |o| {
             const p = (e.map.get(o.id) orelse continue).*;
-            const refusal = jitter.check(&e.map, p, e.selection.items);
+            const refusal = e.checkAmong(&standing, p);
             if (refusal != .ok) {
                 try e.cancelGesture();
                 e.refuse(refusal, p.kind);

@@ -25,6 +25,7 @@ pub const Kind = enum {
     ramp,
     ladder,
     bird,
+    rat,
     bush,
     cracked_soul,
     chest,
@@ -37,6 +38,7 @@ pub const Kind = enum {
     tall_grass,
     cattails,
     flowers,
+    fish,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, wildlife, item, container, prop, decor };
 
@@ -44,7 +46,7 @@ pub const Kind = enum {
         return switch (k) {
             .tree, .bush, .snag => .trunk,
             .grass => .tuft,
-            .bird => .wildlife,
+            .bird, .fish, .rat => .wildlife,
             .cracked_soul => .item,
             .chest => .container,
             .arch, .pier, .wall => .ruin,
@@ -106,7 +108,7 @@ pub const Kind = enum {
 
     // Ruins and gates write a scale column but are sized by their shape, never by scale.
     pub fn resizable(k: Kind) bool {
-        return k.plant() or k.scenery() or k.base() == .brazier or k == .bird;
+        return k.plant() or k.scenery() or k.base() == .brazier or k.group() == .wildlife;
     }
 
     pub fn scenery(k: Kind) bool {
@@ -214,6 +216,8 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .cracked_soul => &.{},
         .chest => &.{.item},
         .bird => &.{ .lift, .seed },
+        .rat => &.{.seed},
+        .fish => &.{.seed},
         .pib, .slime, .bloat, .golem, .ladder => &.{},
         .ramp => &.{ .w, .d },
     };
@@ -927,6 +931,7 @@ test "a world round-trips every field through its text form" {
     _ = try w.add(.{ .kind = .bush, .x = 2, .z = 3, .seed = 5, .style = .{ .tree = .{ .trunk_height = .short, .bough_height = .low } } });
     _ = try w.add(.{ .kind = .tree, .x = 3, .z = 4, .seed = 9, .style = .{ .tree = .{ .crown = .weeping, .leaf_shape = .lance } } });
     _ = try w.add(.{ .kind = .snag, .x = -3, .z = 4, .seed = 9, .style = .{ .snag = .{ .roots = .buttressed } } });
+    _ = try w.add(.{ .kind = .flowers, .x = 2, .z = 1, .style = .{ .flowers = .{ .petal_shape = .notched, .bloom_size = .large } } });
     w.climate = .showers;
     const written = try w.text();
     defer gpa.free(written);

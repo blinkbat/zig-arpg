@@ -40,6 +40,8 @@ const SceneSampler = enum(i32) {
     sunlightDepth = 6,
     lanternDepth = 7,
     materialData = 8,
+    belowColor = 9,
+    belowDepth = 10,
     figureDepth = 13,
     mapData = 14,
     groundData = 15,
@@ -167,7 +169,7 @@ fn sunTarget(direction: V, focus: V) V {
     return rl.math.vector3Add(rl.math.vector3Add(rl.math.vector3Scale(right, x), rl.math.vector3Scale(up, y)), rl.math.vector3Scale(direction, depth));
 }
 
-const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, itemCount, @"itemLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, stoneCount, trunkCount, brazierCount, model, time, flamePass };
+const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, itemCount, @"itemLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, trunkCount, brazierCount, model, time, flamePass };
 const Uniforms = render_target.Locations(Uniform);
 const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
 
@@ -231,6 +233,26 @@ fn bindLayer(i: usize, color: ?u32, depth: ?u32) void {
 const MapRow = enum(u8) { footprint, span, axis, trunk, brazier };
 const map_rows = @typeInfo(MapRow).@"enum".fields.len;
 
+// Below the rows, each tile's run of stones and then the runs themselves, so a plant reads only the stones near it.
+const stone_tile: f32 = 2;
+const stone_tiles: usize = @intFromFloat(2 * terrain.half / stone_tile);
+const stone_run_texels = stone_tiles * stone_tiles / 2;
+const min_map_width = 256;
+
+fn stoneTile(x: f32) usize {
+    const last: f32 = @floatFromInt(stone_tiles - 1);
+    return @intFromFloat(std.math.clamp(@floor(x / stone_tile) + @as(f32, @floatFromInt(stone_tiles / 2)), 0, last));
+}
+
+const StoneTiles = struct { x0: usize, x1: usize, z0: usize, z1: usize };
+
+fn stoneTiles(box: arena.Block) StoneTiles {
+    const margin = 0.01;
+    const ex = box.extentX() + margin;
+    const ez = box.extentZ() + margin;
+    return .{ .x0 = stoneTile(box.x - ex), .x1 = stoneTile(box.x + ex), .z0 = stoneTile(box.z - ez), .z1 = stoneTile(box.z + ez) };
+}
+
 fn mapRow(texels: [][4]f32, width: usize, row: MapRow) [][4]f32 {
     return texels[@as(usize, @intFromEnum(row)) * width ..][0..width];
 }
@@ -258,9 +280,14 @@ const surface_fragment = blk: {
         \\mat2 stoneFrame(int i) {{ vec2 a = texelFetch(mapData, ivec2(i, {d}), 0).xy; return mat2(a.x, a.y, -a.y, a.x); }}
         \\vec3 trunkAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0).xyz; }}
         \\vec4 brazierAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\const float visionCell = {d}, flatSightEye = {d};
+        \\const float visionCell = {d}, flatSightEye = {d}, stoneTile = {d};
+        \\const int stoneTiles = {d}, stoneRunTexels = {d};
+        \\ivec2 binTexel(int i) {{ int w = textureSize(mapData, 0).x; return ivec2(i % w, {d} + i / w); }}
+        \\ivec2 stoneTileAt(vec2 p) {{ return clamp(ivec2(floor(p / stoneTile)) + stoneTiles / 2, ivec2(0), ivec2(stoneTiles - 1)); }}
+        \\ivec2 tileStones(ivec2 t) {{ int i = t.y * stoneTiles + t.x; vec4 pair = texelFetch(mapData, binTexel(i / 2), 0); return ivec2(i % 2 == 0 ? pair.xy : pair.zw); }}
+        \\int binnedStone(int k) {{ return int(texelFetch(mapData, binTexel(stoneRunTexels + k / 4), 0)[k % 4]); }}
         \\
-    , .{ map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), vision.cell_size, flat_sight_eye }) ++
+    , .{ map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), vision.cell_size, flat_sight_eye, stone_tile, stone_tiles, stone_run_texels, map_rows }) ++
         std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, fireReach = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
             arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.fire_reach, vision.falloff_fraction, vision.murk_reach,
         });
@@ -375,7 +402,7 @@ const ground_texel_glsl = blk: {
 };
 
 // Named as the surface shader's count uniforms, which are declared from these names.
-const MapCounts = struct { groundBlockCount: i32, stoneCount: i32, trunkCount: i32, brazierCount: i32 };
+const MapCounts = struct { groundBlockCount: i32, trunkCount: i32, brazierCount: i32 };
 const flat_sight_eye = arena.floor_y + terrain.eye_lift;
 const map_count_names = blk: {
     var names: []const u8 = "";
@@ -392,14 +419,43 @@ fn fireRow(fires: []const arena.Brazier) FireRow {
 }
 
 // Stone footprints at body height, then each gate's lintel, whose span starts above the floor.
-fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow) !struct { texels: [][4]f32, width: usize, counts: MapCounts } {
+fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow) !struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts } {
     const blocks = area.opaqueBlocks();
     const gates = area.gates();
     const trees = area.trees();
     const stones = blocks.len + gates.len;
-    const width = @max(arena.max_drawn_braziers, stones, trees.len);
-    const texels = try allocator.alloc([4]f32, width * map_rows);
+    const width = @max(arena.max_drawn_braziers, stones, trees.len, min_map_width);
+    const boxes = try allocator.alloc(arena.Block, stones);
+    defer allocator.free(boxes);
+    @memcpy(boxes[0..blocks.len], blocks);
+    for (gates, boxes[blocks.len..]) |gate, *box| box.* = gate.lintel();
+    const runs = try allocator.alloc(u32, stone_tiles * stone_tiles + 1);
+    defer allocator.free(runs);
+    @memset(runs, 0);
+    for (boxes) |box| {
+        const span = stoneTiles(box);
+        for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
+            runs[tz * stone_tiles + tx + 1] += 1;
+        };
+    }
+    for (1..runs.len) |i| runs[i] += runs[i - 1];
+    const listed = runs[runs.len - 1];
+    const height = map_rows + (stone_run_texels + (listed + 3) / 4 + width - 1) / width;
+    const texels = try allocator.alloc([4]f32, width * height);
     @memset(texels, .{ 0, 0, 0, 0 });
+    const binned = std.mem.sliceAsBytes(texels[width * map_rows ..]);
+    const run_table = std.mem.bytesAsSlice(f32, binned)[0 .. 2 * stone_tiles * stone_tiles];
+    for (run_table, 0..) |*value, i| value.* = @floatFromInt(if (i % 2 == 0) runs[i / 2] else runs[i / 2 + 1] - runs[i / 2]);
+    const entries = std.mem.bytesAsSlice(f32, binned)[4 * stone_run_texels ..][0..listed];
+    const cursor = runs[0 .. runs.len - 1];
+    for (boxes, 0..) |box, i| {
+        const span = stoneTiles(box);
+        for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
+            const tile = tz * stone_tiles + tx;
+            entries[cursor[tile]] = @floatFromInt(i);
+            cursor[tile] += 1;
+        };
+    }
     const at = struct {
         fn cell(t: [][4]f32, w: usize, row: MapRow, i: usize) *[4]f32 {
             return &mapRow(t, w, row)[i];
@@ -412,8 +468,7 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
             at(t, w, .axis, i).* = .{ box.turn.c, box.turn.s, 0, 0 };
         }
     }.write;
-    for (blocks, 0..) |box, i| stone(texels, width, i, box);
-    for (gates, blocks.len..) |gate, i| stone(texels, width, i, gate.lintel());
+    for (boxes, 0..) |box, i| stone(texels, width, i, box);
     var trunk_count: usize = 0;
     if (area.groundMap().flat) {
         for (trees, area.sight().trunk_tops) |tree, top| {
@@ -423,9 +478,8 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
         }
     }
     @memcpy(mapRow(texels, width, .brazier)[0..fires.len], fires.constSlice());
-    return .{ .texels = texels, .width = width, .counts = .{
+    return .{ .texels = texels, .width = width, .height = height, .counts = .{
         .groundBlockCount = @intCast(blocks.len),
-        .stoneCount = @intCast(stones),
         .trunkCount = @intCast(trunk_count),
         .brazierCount = @intCast(fires.len),
     } };
@@ -447,6 +501,7 @@ pub const Renderer = struct {
     layer_uniforms: render_target.Locations(LayerUniform),
     layers: [max_layers]?rl.RenderTexture2D = @splat(null),
     figure_mask: ?rl.RenderTexture2D = null,
+    backdrop: ?render_target.Backdrop = null,
     paper: rl.Texture2D,
     visibility: rl.Texture2D,
     uploaded_vision: vision.RowVersions = @splat(0),
@@ -533,7 +588,7 @@ pub const Renderer = struct {
         }
         const data = try mapTexels(std.heap.page_allocator, area, &fires);
         defer std.heap.page_allocator.free(data.texels);
-        try render_target.uploadFloat(&r.map_data, data.texels.ptr, @intCast(data.width), map_rows);
+        try render_target.uploadFloat(&r.map_data, data.texels.ptr, @intCast(data.width), @intCast(data.height));
         r.map_version = area.groundMap().serial;
         r.uploaded_fires = fires;
         r.map_recipes = area.trunkRecipes();
@@ -542,28 +597,48 @@ pub const Renderer = struct {
     }
 
     var ground_texels: [ground_planes][terrain.count][4]f32 = undefined;
+    // The renderer whose ground texture `ground_texels` holds, so a rebuild uploads only the rows that differ.
+    var ground_texels_of: ?*const Renderer = null;
 
     // The drawn ground is the editor's while it is open, so this follows its build serial, not the map version.
     fn uploadGround(r: *Renderer, area: *arena.Arena) !void {
         try ground_art.bakeGround(r.props(area).ground);
         const ground = r.props(area).ground;
-        const shape = &ground_texels[@intFromEnum(GroundPlane.shape)];
         const cover = &ground_texels[@intFromEnum(GroundPlane.cover)];
         if (r.ground_data) |texture| if (r.ground_serial == ground.serial) {
             const rows = coverUploadRows(ground, r.cover_version) orelse return;
+            if (ground_texels_of != r) ground_texels_of = null;
             const first = rows.first * terrain.side;
             const end = rows.end * terrain.side;
             for (cover[first..end], first..) |*c, i| c.* = coverTexel(ground, i);
-            const y = @intFromEnum(GroundPlane.cover) * @as(usize, terrain.side) + rows.first;
-            rl.updateTextureRec(texture, .init(0, @floatFromInt(y), terrain.side, @floatFromInt(rows.end - rows.first)), &cover[first]);
+            uploadGroundRows(texture, .cover, rows.first, rows.end);
             r.cover_version = ground.cover_version;
             return;
         };
-        for (shape, cover, ground.cells, ground.corners, 0..) |*s, *c, k, corners, i| {
-            s.* = groundTexel(k, corners);
-            c.* = coverTexel(ground, i);
+        const mirrored = r.ground_data != null and ground_texels_of == r;
+        var changed: [ground_planes]?struct { first: usize, end: usize } = @splat(null);
+        var line: [terrain.side][4]f32 = undefined;
+        for (0..terrain.side) |j| {
+            const start = j * terrain.side;
+            for (std.enums.values(GroundPlane)) |plane| {
+                for (&line, ground.cells[start..][0..terrain.side], ground.corners[start..][0..terrain.side], start..) |*texel, *k, corners, i| {
+                    texel.* = switch (plane) {
+                        .shape => groundTexel(k.*, corners),
+                        .cover => coverTexel(ground, i),
+                    };
+                }
+                const held = (&ground_texels)[@intFromEnum(plane)][start..][0..terrain.side];
+                if (mirrored and std.mem.eql(u8, std.mem.asBytes(held), std.mem.asBytes(&line))) continue;
+                held.* = line;
+                const band = &changed[@intFromEnum(plane)];
+                const first = if (band.*) |b| b.first else j;
+                band.* = .{ .first = first, .end = j + 1 };
+            }
         }
-        try render_target.uploadFloat(&r.ground_data, &ground_texels, terrain.side, terrain.side * ground_planes);
+        if (mirrored) {
+            for (std.enums.values(GroundPlane), changed) |plane, band| if (band) |b| uploadGroundRows(r.ground_data.?, plane, b.first, b.end);
+        } else try render_target.uploadFloat(&r.ground_data, &ground_texels, terrain.side, terrain.side * ground_planes);
+        ground_texels_of = r;
         r.ground_serial = ground.serial;
         r.cover_version = ground.cover_version;
         r.set(.groundFlat, ground.flat);
@@ -571,11 +646,17 @@ pub const Renderer = struct {
         r.set(.groundExtent, rl.Vector2.init(ground.hx, ground.hz));
     }
 
+    fn uploadGroundRows(texture: rl.Texture2D, plane: GroundPlane, first: usize, end: usize) void {
+        const y = @intFromEnum(plane) * @as(usize, terrain.side) + first;
+        rl.updateTextureRec(texture, .init(0, @floatFromInt(y), terrain.side, @floatFromInt(end - first)), &(&ground_texels)[@intFromEnum(plane)][first * terrain.side]);
+    }
     pub fn deinit(r: *Renderer) void {
         r.materials.deinit();
         if (r.map_data) |texture| rl.unloadTexture(texture);
         if (r.ground_data) |texture| rl.unloadTexture(texture);
+        if (ground_texels_of == r) ground_texels_of = null;
         if (r.figure_mask) |mask| rl.unloadRenderTexture(mask);
+        if (r.backdrop) |backdrop| backdrop.deinit();
         for (r.layers) |optional| if (optional) |layer| rl.unloadRenderTexture(layer);
         rl.unloadShader(r.composite);
 
@@ -685,6 +766,11 @@ pub const Renderer = struct {
         }
     }
 
+    fn prepareTargets(r: *Renderer, width: i32, height: i32, layers: usize, water: bool) !void {
+        try r.prepareLayers(width, height, layers);
+        if (water) try render_target.Backdrop.ensure(&r.backdrop, width, height);
+    }
+
     fn prepareFigureMask(r: *Renderer, width: i32, height: i32) !void {
         _ = try render_target.ensure(&r.figure_mask, width, height, false);
     }
@@ -719,6 +805,8 @@ pub const Renderer = struct {
             .lanternDepth => r.lamp.depth.id,
             .materialData => if (r.materials.texture) |data| data.id else null,
             .figureDepth => if (r.figure_mask) |mask| mask.depth.id else null,
+            .belowColor => if (r.backdrop) |backdrop| backdrop.target.texture.id else null,
+            .belowDepth => if (r.backdrop) |backdrop| backdrop.target.depth.id else null,
             .mapData => if (r.map_data) |data| data.id else null,
             .groundData => if (r.ground_data) |data| data.id else null,
         };
@@ -930,7 +1018,9 @@ pub const Renderer = struct {
         rl.beginMode3D(camera);
         if (filtered) r.screen.matchWindowAspect();
         const faded = FadedFoes.project(&actors, camera, render_target.activeViewProjection(), w, h);
-        r.prepareLayers(w, h, faded.layers) catch |err| {
+        const ground = r.props(area).ground;
+        const pond = ground_art.hasWater(ground);
+        r.prepareTargets(w, h, faded.layers, pond) catch |err| {
             rl.endMode3D();
             gl.rlEnableBackfaceCulling();
             if (filtered) rl.endTextureMode();
@@ -942,13 +1032,25 @@ pub const Renderer = struct {
         art.world(&r.grove, .view, r.surface, r.props(area));
         r.figures.chests.draw(r.surface, r.paper.id);
         if (r.scene) |scene| if (scene.live) |live| live.draw(live.ctx, r.surface, .view, r.uniforms.get(.model));
+        gl.rlDrawRenderBatchActive();
+        r.set(.terrainPass, false);
+        r.set(.solidFoe, true);
+        // Schools are culled by the sight of the water they ride, which the object fog under them can disagree with.
+        r.figures.fish.draw(r.surface, r.paper.id);
+        r.set(.solidFoe, false);
+        r.set(.terrainPass, true);
+        if (pond) {
+            r.backdrop.?.capture();
+            r.bindSceneSamplers();
+        }
         gl.rlColorMask(true, true, true, false);
-        ground_art.water(r.props(area).ground, r.surface);
+        ground_art.water(ground, r.surface);
         r.set(.terrainPass, false);
         r.set(.solidFoe, true);
         r.figures.hero.draw(r.surface, r.paper.id);
         r.set(.solidFoe, false);
         r.figures.birds.mesh.draw(r.surface, r.paper.id);
+        r.figures.rats.mesh.draw(r.surface, r.paper.id);
         r.figures.flyers.mesh.draw(r.surface, r.paper.id);
         const braziers = r.props(area).braziers;
         art.drawCoals(g.time, braziers);
@@ -1212,6 +1314,47 @@ test "flat floor sight passes below lifted masonry and trunks" {
     try std.testing.expectEqual(@as(f32, -3), mapRow(data.texels, data.width, .trunk)[0][0]);
 }
 
+test "every stone a plant's trace crosses is binned in a tile the trace covers" {
+    var w = world.World{};
+    defer w.deinit();
+    var random = std.Random.DefaultPrng.init(5);
+    const r = random.random();
+    for (0..40) |_| _ = try w.add(.{ .kind = .pier, .x = calc.between(r, -20, 20), .z = calc.between(r, -20, 20), .yaw = calc.between(r, 0, 360), .shape = .{ .w = calc.between(r, 0.3, 3), .d = calc.between(r, 0.3, 1), .top = 2 } });
+    _ = try w.add(.{ .kind = .gate, .x = 4, .z = -6 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&w);
+    const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()));
+    defer std.testing.allocator.free(data.texels);
+    const stones = area.opaqueBlocks().len + area.gates().len;
+    try std.testing.expect(stones > 40);
+    const binned = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(data.texels[data.width * map_rows ..]));
+    for (0..200) |_| {
+        const from = [2]f32{ calc.between(r, -22, 22), calc.between(r, -22, 22) };
+        const to = [2]f32{ from[0] + calc.between(r, -5, 5), from[1] + calc.between(r, -5, 5) };
+        var listed = std.StaticBitSet(arena.max_blocks + arena.PlacementCap.limit(.gates)).initEmpty();
+        for (stoneTile(@min(from[1], to[1]))..stoneTile(@max(from[1], to[1])) + 1) |tz| for (stoneTile(@min(from[0], to[0]))..stoneTile(@max(from[0], to[0])) + 1) |tx| {
+            const tile = tz * stone_tiles + tx;
+            const start: usize = @intFromFloat(binned[2 * tile]);
+            const count: usize = @intFromFloat(binned[2 * tile + 1]);
+            for (binned[4 * stone_run_texels + start ..][0..count]) |i| listed.set(@intFromFloat(i));
+        };
+        for (0..stones) |i| {
+            const box = mapRow(data.texels, data.width, .footprint)[i];
+            const axis = mapRow(data.texels, data.width, .axis)[i];
+            for (0..65) |step| {
+                const t = @as(f32, @floatFromInt(step)) / 64;
+                const dx = from[0] + (to[0] - from[0]) * t - box[0];
+                const dz = from[1] + (to[1] - from[1]) * t - box[1];
+                if (@abs(axis[0] * dx - axis[1] * dz) <= box[2] and @abs(axis[1] * dx + axis[0] * dz) <= box[3]) {
+                    try std.testing.expect(listed.isSet(i));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 test "the map texture cache distinguishes arenas and changed trunk recipes" {
     const first = try arena.Arena.create();
     defer first.destroy();
@@ -1260,3 +1403,4 @@ test "map light texels follow a moved editor fixture and the extra ghost, then r
     r.scene = null;
     try std.testing.expectEqualSlices([4]f32, play.constSlice(), fireRow(r.props(area).braziers).constSlice());
 }
+

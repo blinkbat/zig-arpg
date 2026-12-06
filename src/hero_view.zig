@@ -23,6 +23,8 @@ pub fn framing(model: wardrobe.Model) Framing {
         .cracked_soul => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
+        .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
+        .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
         .bloat => .{ .target_y = 1.26, .height = 2.1, .width = 2.3 },
         .golem => .{ .target_y = 1.2 * golem_model.scale, .height = 2.8 * golem_model.scale, .width = 3.3 * golem_model.scale },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
@@ -237,7 +239,7 @@ pub const Viewer = struct {
             }
         }
         if (model == .ruins and viewer.ruin == null) viewer.ruin = try art.previewRuin();
-        if (model.scenery() and viewer.scenery_model != model) {
+        if (model.generator() == null and model.scenery() and viewer.scenery_model != model) {
             const next = try grove.sceneryPreview(model);
             if (viewer.scenery) |mesh| mesh.deinit();
             viewer.scenery = next;
@@ -285,12 +287,23 @@ pub const Viewer = struct {
                     try viewer.figure.upload();
                     viewer.drawFigure(m, false);
                 },
-                .bird => {
+                inline .bird, .rat => |critter| {
                     if (viewer.figure_model != model) {
                         viewer.figure_model = null;
                         const mesh = viewer.figure.start();
-                        const pose = @import("bird.zig").Pose{ .pos = preview_origin, .yaw = 0.8 };
+                        const Pose = if (critter == .bird) @import("bird.zig").Pose else @import("rat.zig").Pose;
+                        const pose = Pose{ .pos = preview_origin, .yaw = 0.8 };
                         pose.append(mesh);
+                        try mesh.upload();
+                        viewer.figure_model = model;
+                    }
+                    viewer.drawFigure(m, false);
+                },
+                .fish => {
+                    if (viewer.figure_model != model) {
+                        viewer.figure_model = null;
+                        const mesh = viewer.figure.start();
+                        @import("fish.zig").appendPreview(preview_origin, mesh);
                         try mesh.upload();
                         viewer.figure_model = model;
                     }
@@ -306,11 +319,11 @@ pub const Viewer = struct {
                     }
                     viewer.drawFigure(m, pose.hasMembrane());
                 },
-                .tree, .snag, .grass => viewer.plant.?.draw(m.cloth, inspecting),
+                .tree, .snag, .grass, .flowers => viewer.plant.?.draw(m.cloth, inspecting),
                 .ruins => viewer.ruin.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.ruin.?.count),
                 .brazier => art.brazier(V(0, arena.brazier_y, 0)),
                 .floor => ground_art.previewFloor(part),
-                .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers => viewer.scenery.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.scenery.?.count),
+                .rocks, .small_rocks, .stump, .tall_grass, .cattails => viewer.scenery.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.scenery.?.count),
             }
         }
         if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())) });

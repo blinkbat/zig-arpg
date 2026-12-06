@@ -204,6 +204,8 @@ pub const palette = [_]Entry{
     .place(.bloat),
     .place(.golem),
     .place(.bird),
+    .place(.fish),
+    .place(.rat),
     .place(.tree),
     .nested(.bush),
     .place(.snag),

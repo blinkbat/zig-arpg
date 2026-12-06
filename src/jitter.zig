@@ -32,7 +32,7 @@ fn leanLimit(kind: Kind) f32 {
         .boulder, .rock, .stump => 3,
         .small_rocks => 6,
         .tall_grass, .cattails, .flowers => 10,
-        .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .cracked_soul, .chest, .standing_torch, .wall_torch => 0,
+        .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .fish, .rat, .cracked_soul, .chest, .standing_torch, .wall_torch => 0,
     };
 }
 
@@ -45,7 +45,10 @@ fn scaleRange(kind: Kind) Range {
         .boulder, .rock, .small_rocks => .{ .lo = 0.7, .hi = 1.3 },
         .stump => .{ .lo = 0.8, .hi = 1.2 },
         .tall_grass, .cattails, .flowers => .{ .lo = 0.8, .hi = 1.25 },
-        .arch, .pier, .wall, .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .cracked_soul, .chest, .standing_torch, .wall_torch => unscaled,
+        .bird => .{ .lo = 0.6, .hi = 0.72 },
+        .rat => .{ .lo = 0.88, .hi = 1.14 },
+        .fish => .{ .lo = 0.8, .hi = 1.2 },
+        .arch, .pier, .wall, .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .cracked_soul, .chest, .standing_torch, .wall_torch => unscaled,
     };
 }
 
@@ -64,7 +67,7 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .pier => .{ .w = 0.75, .d = 0.7, .top = 2.4 },
         .wall => .{ .w = 1.6, .d = 0.44, .top = 2.0 },
         .ramp => .{ .w = world.limits(.ramp, .w).?[0], .d = 1 },
-        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .bloat, .golem, .ladder, .bird, .bush, .cracked_soul, .chest, .standing_torch, .wall_torch => .{},
+        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .bloat, .golem, .ladder, .bird, .fish, .rat, .bush, .cracked_soul, .chest, .standing_torch, .wall_torch => .{},
         .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => .{},
     };
 }
@@ -171,6 +174,7 @@ pub fn footprint(p: Placement) Footprint {
         .cracked_soul => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 } }),
         .chest => f.add(.{ .box = arena.chestOf(p).block() }),
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
+        .rat => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
         .boulder, .rock, .stump => f.add(.{ .box = scenery.block(p).? }),
         .small_rocks, .tall_grass, .cattails, .flowers => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.spread(p.kind) * p.scale } }),
@@ -186,8 +190,8 @@ pub fn footprint(p: Placement) Footprint {
         },
         .pier, .wall => f.add(.{ .box = arena.siteOf(p).bounds() }),
         .gate => for (arena.gateOf(p).pillars()) |pillar| f.add(.{ .box = pillar }),
-        // Landforms are ground, so anything may stand on them.
-        .ramp, .ladder => {},
+        // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
+        .ramp, .ladder, .fish => {},
     }
     return f;
 }
@@ -225,7 +229,7 @@ pub fn coverage(existing: Footprint, next: Footprint) f32 {
     return if (total == 0) 0 else @floatCast(inside / total);
 }
 
-pub const Refusal = enum { ok, overlap, full };
+pub const Refusal = enum { ok, overlap, full, dry };
 
 pub fn full(map: *const world.World, kind: Kind) bool {
     const cap = arena.PlacementCap.of(kind) orelse return false;
@@ -239,25 +243,86 @@ pub fn full(map: *const world.World, kind: Kind) bool {
     return count > cap.limit() or bodies > sim.foe_slots;
 }
 
+const Candidate = struct {
+    foot: Footprint,
+    reach: Extent,
+
+    fn of(map: *const world.World, p: Placement) union(enum) { done: Refusal, foot: Candidate } {
+        if (p.id == world.unplaced_id and full(map, p.kind)) return .{ .done = .full };
+        const foot = footprint(p);
+        if (foot.len == 0) return .{ .done = .ok };
+        return .{ .foot = .{ .foot = foot, .reach = foot.extent() } };
+    }
+
+    fn sitsIn(c: *const Candidate, theirs: *const Footprint, reach: Extent) bool {
+        return c.reach.overlaps(reach) and coverage(theirs.*, c.foot) >= refusal;
+    }
+};
+
 // `ignore` lists ids that move with the candidate, such as the rest of a dragged selection.
 pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32) Refusal {
-    if (candidate.id == world.unplaced_id and full(map, candidate.kind)) return .full;
-    const mine = footprint(candidate);
-    if (mine.len == 0) return .ok;
-    const reach = mine.extent();
+    const mine = switch (Candidate.of(map, candidate)) {
+        .done => |r| return r,
+        .foot => |c| c,
+    };
     for (map.placements.items) |p| {
         if (p.id == candidate.id) continue;
         if (p.kind == .arch) {
             const bounds_shape = Shape{ .box = arena.siteOf(p).bounds() };
-            if (!reach.overlaps(bounds_shape.extent())) continue;
+            if (!mine.reach.overlaps(bounds_shape.extent())) continue;
         }
         const theirs = footprint(p);
-        if (!reach.overlaps(theirs.extent())) continue;
+        const reach = theirs.extent();
+        if (!mine.reach.overlaps(reach)) continue;
         if (std.mem.indexOfScalar(u32, ignore, p.id) != null) continue;
-        if (coverage(theirs, mine) >= refusal) return .overlap;
+        if (mine.sitsIn(&theirs, reach)) return .overlap;
     }
     return .ok;
 }
+
+// The map's footprints, built once for checking many candidates that all move together.
+pub const Standing = struct {
+    ids: []u32,
+    feet: []Footprint,
+    reaches: []Extent,
+    len: usize = 0,
+
+    pub fn init(allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !Standing {
+        const n = map.placements.items.len;
+        var s = Standing{ .ids = try allocator.alloc(u32, n), .feet = &.{}, .reaches = &.{} };
+        errdefer allocator.free(s.ids);
+        s.feet = try allocator.alloc(Footprint, n);
+        errdefer allocator.free(s.feet);
+        s.reaches = try allocator.alloc(Extent, n);
+        for (map.placements.items) |p| {
+            if (std.mem.indexOfScalar(u32, ignore, p.id) != null) continue;
+            const foot = &s.feet[s.len];
+            foot.* = footprint(p);
+            if (foot.len == 0) continue;
+            s.ids[s.len] = p.id;
+            s.reaches[s.len] = foot.extent();
+            s.len += 1;
+        }
+        return s;
+    }
+
+    pub fn deinit(s: *Standing, allocator: std.mem.Allocator) void {
+        allocator.free(s.ids);
+        allocator.free(s.feet);
+        allocator.free(s.reaches);
+    }
+
+    pub fn check(s: *const Standing, map: *const world.World, candidate: Placement) Refusal {
+        const mine = switch (Candidate.of(map, candidate)) {
+            .done => |r| return r,
+            .foot => |c| c,
+        };
+        for (s.ids[0..s.len], s.feet[0..s.len], s.reaches[0..s.len]) |id, *theirs, reach| {
+            if (id != candidate.id and mine.sitsIn(theirs, reach)) return .overlap;
+        }
+        return .ok;
+    }
+};
 
 test "a ghost's jitter stays inside its kind's bounds and the map's load limits, and foes only turn" {
     var prng = std.Random.DefaultPrng.init(5);
@@ -307,6 +372,32 @@ test "placement is refused only when one footprint covers the refusal share of t
     var whole = Footprint{};
     whole.add(.{ .box = .{ .x = 0, .z = 0, .w = 1, .d = 1, .top = 1 } });
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), coverage(half, whole), 0.001);
+}
+
+test "footprints built once for a moving group refuse exactly what a fresh check refuses" {
+    var map = world.World{};
+    defer map.deinit();
+    var prng = std.Random.DefaultPrng.init(11);
+    const random = prng.random();
+    const kinds = [_]Kind{ .tree, .arch, .grass, .rock, .pier, .gate, .brazier, .bush };
+    var moving: std.ArrayListUnmanaged(u32) = .{};
+    defer moving.deinit(std.testing.allocator);
+    for (0..120) |i| {
+        const at = [2]f32{ random.float(f32) * 16 - 8, random.float(f32) * 16 - 8 };
+        const id = try map.add(roll(kinds[i % kinds.len], random, at[0], at[1]));
+        if (i % 5 == 0) try moving.append(std.testing.allocator, id);
+    }
+    var standing = try Standing.init(std.testing.allocator, &map, moving.items);
+    defer standing.deinit(std.testing.allocator);
+    var refused: usize = 0;
+    for (0..400) |i| {
+        var p = roll(kinds[i % kinds.len], random, random.float(f32) * 16 - 8, random.float(f32) * 16 - 8);
+        if (i % 2 == 0) p.id = moving.items[i % moving.items.len];
+        const fresh = check(&map, p, moving.items);
+        try std.testing.expectEqual(fresh, standing.check(&map, p));
+        if (fresh == .overlap) refused += 1;
+    }
+    try std.testing.expect(refused > 0);
 }
 
 test "a brazier past the cap is refused" {

@@ -19,24 +19,85 @@ const actor_radius = arena.actor_radius;
 const touch_eps = arena.touch_eps;
 const segmentNear = arena.segmentNear;
 
-// The cells a failed route showed have no way to any goal in `region`.
-const Stranded = struct { region: terrain.CellId = terrain.Regions.none, cells: terrain.CellSet = .empty };
+// A chaser's plan: the next stretch of its terrain route. It is followed with no search until it is walked,
+// the chaser loses the straight walk to it, or the quarry strays from its goal by more than a share of the route.
+pub const Pursuit = struct {
+    points: std.BoundedArray([2]f32, plan_points) = .{},
+    // The route goes on past the last point, so reaching it needs a new plan.
+    more: bool = false,
+    next: usize = 0,
+    goal: usize = 0,
+    slack: f32 = 0,
+
+    const Use = enum { fresh, current, stale };
+
+    // The farthest point ahead still in a straight walk; null when the plan is broken, or spent unless stale.
+    fn follow(p: *Pursuit, ground: *const terrain.Ground, here: [3]f32, use: Use) ?[2]f32 {
+        const points = p.points.constSlice();
+        if (p.next >= points.len) return null;
+        if (use != .fresh and !ground.direct(here, points[p.next])) return null;
+        while (p.next + 1 < points.len and ground.direct(here, points[p.next + 1])) p.next += 1;
+        const last = points[p.next];
+        const arrived = @abs(last[0] - here[0]) < terrain.cell / 2 and @abs(last[1] - here[2]) < terrain.cell / 2;
+        if (use == .current and p.next + 1 == points.len and (p.more or arrived)) return null;
+        return last;
+    }
+
+    fn chart(p: *Pursuit, ground: *const terrain.Ground, route: *const terrain.Paths, start: usize, goal: usize) void {
+        p.* = .{ .goal = goal, .slack = route.dist[start] * replan_share };
+        var c = start;
+        for (0..plan_points) |_| {
+            if (c == goal) return;
+            if (route.via[c] >= 0) {
+                const l = ground.ladders.constSlice()[@intCast(route.via[c])];
+                if (p.points.len == 0) p.points.appendAssumeCapacity(if (c == l.foot) l.back(-arena.ladder_approach) else l.back(arena.ladder_approach)) else p.more = true;
+                return;
+            }
+            c = route.next[c];
+            p.points.appendAssumeCapacity(ground.routePoint(c));
+        }
+        p.more = c != goal;
+    }
+};
+const plan_points = 32;
+const replan_share: f32 = 1.0 / 8.0;
+// Cells every chaser's searches may visit together between refills; longer work resumes after the next one.
+pub const search_budget = 4096;
 
 const TerrainSearch = struct {
     paths: terrain.Paths = .{},
     goal: ?usize = null,
+    // Classified after the first route that fails, so later unreachable goals cost no search.
     regions: terrain.Regions = .{},
-    regions_ready: bool = false,
-    stranded: Stranded = .{},
+    classify: enum { unneeded, pending, ready } = .unneeded,
+
+    fn classified(search: *TerrainSearch, ground: *const terrain.Ground, spare: ?*usize) bool {
+        if (search.classify == .pending) {
+            const done = search.regions.advance(ground, spare) catch {
+                search.classify = .unneeded;
+                return false;
+            };
+            if (done) search.classify = .ready;
+        }
+        return search.classify == .ready;
+    }
 };
 
 pub const Navigation = struct {
     searches: [2]TerrainSearch = .{ .{}, .{} },
     routes: Routes = .{},
+    spare: usize = 0,
+
+    pub fn refill(self: *Navigation) void {
+        self.spare = search_budget;
+    }
 
     pub fn deinit(self: *Navigation) void {
         self.routes.deinit();
-        for (&self.searches) |*search| search.paths.deinit();
+        for (&self.searches) |*search| {
+            search.paths.deinit();
+            search.regions.deinit();
+        }
     }
 
     pub fn replaceRoutes(self: *Navigation, routes: Routes) void {
@@ -44,8 +105,7 @@ pub const Navigation = struct {
         self.routes = routes;
         for (&self.searches) |*search| {
             search.goal = null;
-            search.regions_ready = false;
-            search.stranded = .{};
+            search.classify = .unneeded;
         }
     }
 
@@ -75,51 +135,62 @@ pub const Navigation = struct {
         return v(from.x + ux * reach, 0, from.z + uz * reach);
     }
 
-    pub fn pursuitTarget(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, ladders: bool) V {
-        return skirtTrunks(layout, from, self.routeAroundBlocks(layout, from, self.terrainWaypoint(ground, from, to, ladders) orelse return from));
+    pub fn pursuitTarget(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) V {
+        return skirtTrunks(layout, from, self.routeAroundBlocks(layout, from, self.terrainWaypoint(ground, from, to, ladders, pursuit) orelse return from));
     }
 
-    fn terrainWaypoint(self: *Navigation, ground: *const terrain.Ground, from: V, to: V, ladders: bool) ?V {
-        if (ground.direct(.{ from.x, from.y, from.z }, .{ to.x, to.z })) return to;
+    fn terrainWaypoint(self: *Navigation, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) ?V {
+        const here = [3]f32{ from.x, from.y, from.z };
+        if (ground.direct(here, .{ to.x, to.z })) return to;
         const goal = terrain.Paths.cellOf(ground, .{ to.x, to.y, to.z }) orelse return to;
-        const start = terrain.Paths.cellOf(ground, .{ from.x, from.y, from.z }) orelse return to;
+        const start = terrain.Paths.cellOf(ground, here) orelse return to;
         const search = &self.searches[@intFromBool(ladders)];
-        if (search.stranded.cells.isSet(start) and search.regions.of[goal] == search.stranded.region) return null;
-        const route = &search.paths;
-        if (search.goal != goal) {
-            search.goal = null;
-            route.start(ground, goal, ladders) catch return null;
-            search.goal = goal;
+        const spare: ?*usize = if (pursuit != null) &self.spare else null;
+        if (search.classified(ground, spare) and !search.regions.reaches(ground, start, goal)) return null;
+        var scratch = Pursuit{};
+        const plan = pursuit orelse &scratch;
+        const at = struct {
+            fn point(p: [2]f32, y: f32) V {
+                return v(p[0], y, p[1]);
+            }
+        }.point;
+        if (plan.points.len > 0 and terrain.gridDistance(goal, plan.goal) <= plan.slack) {
+            if (plan.follow(ground, here, .current)) |w| return at(w, from.y);
         }
-        route.reach(start) catch {
+        const slack = if (plan.points.len > 0) plan.slack else terrain.gridDistance(start, goal) * replan_share;
+        const aim = sharedGoal(ground, search.goal, goal, to, slack);
+        const route = &search.paths;
+        if (search.goal != aim) {
+            search.goal = null;
+            route.start(ground, aim, ladders) catch return null;
+            search.goal = aim;
+        }
+        const done = route.reach(start, spare) catch {
             search.goal = null;
             return null;
         };
+        if (!done) return at(plan.follow(ground, here, .stale) orelse return null, from.y);
         if (std.math.isInf(route.dist[start])) {
-            if (!search.regions_ready) {
-                search.regions.build(ground, ladders);
-                search.regions_ready = true;
+            plan.points.len = 0;
+            if (search.classify == .unneeded) {
+                search.regions.begin(ladders);
+                search.classify = .pending;
+                _ = search.classified(ground, spare);
             }
-            const region = search.regions.of[goal];
-            if (region != terrain.Regions.none) search.stranded = .{ .region = region, .cells = route.stranded() };
             return null;
         }
-        var target: ?V = null;
-        var c = start;
-        for (0..32) |_| {
-            if (c == goal) return target orelse to;
-            if (route.via[c] >= 0) {
-                const l = ground.ladders.get(@intCast(route.via[c]));
-                const at = if (c == l.foot) l.back(-arena.ladder_approach) else l.back(arena.ladder_approach);
-                return target orelse v(at[0], from.y, at[1]);
-            }
-            const next = route.next[c];
-            const m = ground.routePoint(next);
-            if (target != null and !ground.direct(.{ from.x, from.y, from.z }, m)) break;
-            target = v(m[0], from.y, m[1]);
-            c = next;
-        }
-        return target;
+        plan.chart(ground, route, start, aim);
+        return at(plan.follow(ground, here, .fresh) orelse return to, from.y);
+    }
+
+    // A search already aimed near the quarry serves a chaser that tolerates that much drift, if the quarry
+    // can walk straight to the search's goal and back, so both have the same routes in.
+    fn sharedGoal(ground: *const terrain.Ground, held: ?usize, goal: usize, to: V, slack: f32) usize {
+        const aim = held orelse return goal;
+        if (aim == goal or terrain.gridDistance(aim, goal) > slack) return goal;
+        const m = ground.routePoint(aim);
+        if (!ground.direct(.{ to.x, to.y, to.z }, m) or !ground.direct(.{ m[0], ground.rise(m[0], m[1]), m[1] }, .{ to.x, to.z })) return goal;
+        return aim;
     }
 
     fn routeAroundBlocks(self: *Navigation, layout: *const Layout, from: V, to: V) V {
@@ -309,7 +380,41 @@ fn crossesTrunk(a: V, b: V, t: Tree) bool {
     return false;
 }
 
-test "reachable detours skip region classification and a stranded start reuses its first failed search" {
+test "chasers on a small shared budget finish a long search and classify a stranded start over many ticks" {
+    var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
+    defer w.deinit();
+    terrain.paint(&w, -2, 2, -40, 40, 1);
+    terrain.paint(&w, 20, 22, 20, 22, -1);
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&w);
+    const nav = &scene.navigation;
+    const ground = scene.groundMap();
+    const from = v(-60, 0, 0.25);
+    const to = v(60, 0, 0.25);
+    const whole = nav.terrainWaypoint(ground, from, to, false, null).?;
+    nav.searches[0].goal = null;
+    var plan = Pursuit{};
+    var ticks: usize = 0;
+    const found = while (ticks < 10_000) : (ticks += 1) {
+        nav.spare = 512;
+        if (nav.terrainWaypoint(ground, from, to, false, &plan)) |p| break p;
+    } else return error.SearchNeverFinished;
+    try std.testing.expect(ticks > 0);
+    try std.testing.expectEqual(whole, found);
+    const trapped = v(21, -terrain.step, 21);
+    var stuck = Pursuit{};
+    ticks = 0;
+    while (nav.searches[0].classify != .ready) : (ticks += 1) {
+        if (ticks == 10_000) return error.ClassifyNeverFinished;
+        nav.spare = 512;
+        try std.testing.expect(nav.terrainWaypoint(ground, trapped, to, false, &stuck) == null);
+    }
+    try std.testing.expect(ticks > 1);
+    nav.spare = 0;
+    try std.testing.expect(nav.terrainWaypoint(ground, trapped, from, false, &stuck) == null);
+}
+test "reachable detours skip region classification and a stranded start needs one failed search" {
     var w = world.World{ .floor_w = 8, .floor_d = 8 };
     const pit = terrain.cellAt(0.25, 0.25).?;
     w.terrain.levels[pit] = -1;
@@ -321,13 +426,32 @@ test "reachable detours skip region classification and a stranded start reuses i
     const from = v(-1.25, 0, 0.25);
     const to = v(1.75, 0, 0.25);
     try std.testing.expect(!ground.direct(.{ from.x, from.y, from.z }, .{ to.x, to.z }));
-    try std.testing.expect(nav.terrainWaypoint(ground, from, to, false) != null);
-    try std.testing.expect(!nav.searches[0].regions_ready);
+    try std.testing.expect(nav.terrainWaypoint(ground, from, to, false, null) != null);
+    try std.testing.expectEqual(.unneeded, nav.searches[0].classify);
     const trapped = v(0.25, -terrain.step, 0.25);
-    try std.testing.expect(nav.terrainWaypoint(ground, trapped, to, false) == null);
-    try std.testing.expect(nav.searches[0].regions_ready and nav.searches[0].stranded.cells.isSet(pit));
-    try std.testing.expect(nav.terrainWaypoint(ground, trapped, from, false) == null);
+    try std.testing.expect(nav.terrainWaypoint(ground, trapped, to, false, null) == null);
+    try std.testing.expectEqual(.ready, nav.searches[0].classify);
+    try std.testing.expect(nav.terrainWaypoint(ground, trapped, from, false, null) == null);
     try std.testing.expectEqual(terrain.cellAt(to.x, to.z), nav.searches[0].goal);
+    try std.testing.expect(nav.terrainWaypoint(ground, from, to, false, null) != null);
+}
+
+test "a pursuit across the open floor expands a corridor, not the floor around its goal" {
+    var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
+    defer w.deinit();
+    terrain.paint(&w, -2, 2, -40, 40, 1);
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&w);
+    const ground = scene.groundMap();
+    const from = v(-60, 0, 0.25);
+    const to = v(60, 0, 0.25);
+    const detour = scene.navigation.terrainWaypoint(ground, from, to, false, null).?;
+    try std.testing.expect(detour.x != to.x);
+    const route = &scene.navigation.searches[0].paths;
+    const touched = route.touched.?.items.len;
+    const span = (to.x - from.x) / terrain.cell;
+    try std.testing.expect(@as(f32, @floatFromInt(touched)) < span * span);
 }
 
 test "pursuit rejects a ramp too steep for the body and keeps the downhill cliff detour" {
@@ -352,8 +476,8 @@ test "pursuit rejects a ramp too steep for the body and keeps the downhill cliff
         }
         try std.testing.expect(pos.x * from.x > 0);
     }
-    try std.testing.expect(scene.navigation.terrainWaypoint(ground, low, high, false) == null);
-    const detour = scene.navigation.terrainWaypoint(ground, high, low, false).?;
+    try std.testing.expect(scene.navigation.terrainWaypoint(ground, low, high, false, null) == null);
+    const detour = scene.navigation.terrainWaypoint(ground, high, low, false, null).?;
     try std.testing.expect(detour.z != high.z);
 }
 
@@ -372,7 +496,7 @@ test "pursuit routes around a gap narrower than the walking body" {
     const ground = scene.groundMap();
     try std.testing.expect(!ground.clear(0.25, 0, arena.body_clearance, terrain.climb));
     try std.testing.expect(!ground.direct(.{ from.x, from.y, from.z }, .{ to.x, to.z }));
-    const next = scene.navigation.terrainWaypoint(ground, from, to, false).?;
+    const next = scene.navigation.terrainWaypoint(ground, from, to, false, null).?;
     try std.testing.expect(next.x != from.x);
     const route = &scene.navigation.searches[0].paths;
     const goal = terrain.cellAt(to.x, to.z).?;
@@ -388,7 +512,7 @@ test "pursuit routes around a gap narrower than the walking body" {
     var pos = from;
     for (0..600) |_| {
         if (distXZ(pos, to) < 0.1) break;
-        const target = scene.pursuitTarget(pos, to, false);
+        const target = scene.pursuitTarget(pos, to, false, null);
         const length = distXZ(pos, target);
         if (length < 0.0001) break;
         const step = @min(1, 0.05 / length);

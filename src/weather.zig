@@ -23,7 +23,7 @@ const durations = std.EnumArray(Phase, [2]f32).init(.{
     .fair = .{ 180, 480 },
 });
 
-const Salt = enum(u32) { spell = 17, slant = 29, gust = 31, flock_count = 3, flock_scale = 37, flock_shade = 0x100 };
+const Salt = enum(u32) { spell = 17, slant = 29, gust = 31, fair_flock = 41, flock_count = 3, flock_scale = 37, flock_shade = 0x100 };
 
 fn salted(seed: u32, salt: Salt) u32 {
     return seed +% @intFromEnum(salt);
@@ -95,6 +95,7 @@ pub const Weather = struct {
 
     pub fn advance(w: *Weather, dt: f32, pos: V) void {
         if (w.phase == .clear) return;
+        if (w.phase == .fair and w.age < w.duration * 0.5 and w.age + dt >= w.duration * 0.5) w.anchor = pos;
         w.age += dt;
         while (w.age >= w.duration) {
             w.age -= w.duration;
@@ -245,9 +246,19 @@ fn beams(w: Weather, sun: V, day: f32, area: *arena.Arena) void {
     }
 }
 
-pub fn flyover(w: Weather) [flyover_slots]?BirdPose {
+pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
     var poses: [flyover_slots]?BirdPose = @splat(null);
-    if (w.phase != .birds) return poses;
+    var w = weather;
+    switch (w.phase) {
+        .birds => {},
+        .fair => {
+            w.age -= w.duration * 0.5;
+            if (w.age < 0 or unit(salted(w.seed, .fair_flock)) >= 0.25) return poses;
+            w.duration = spellLength(.birds, w.seed);
+            if (w.age >= w.duration) return poses;
+        },
+        else => return poses,
+    }
     const t = w.age / w.duration;
     const f = vary(Flock, flock_bounds, w.seed);
     const direction: f32 = if (unit(w.seed) < 0.5) -1 else 1;
@@ -314,6 +325,21 @@ test "spells draw every trait of their rain, beams and flock across its whole ra
     for (std.enums.values(Phase)) |phase| if (showerBounds(phase)) |bounds| try expectSpread(Shower, bounds);
     try expectSpread(Beams, beam_bounds);
     try expectSpread(Flock, flock_bounds);
+}
+
+test "an occasional second flock crosses during fair weather" {
+    var flocks: usize = 0;
+    for (0..1024) |i| {
+        const seed = @as(u32, @intCast(i)) *% seed_step;
+        var w = Weather{ .phase = .fair, .duration = spellLength(.fair, seed), .seed = seed };
+        try std.testing.expect(flyover(w)[0] == null);
+        w.advance(w.duration * 0.5, v(10, 0, 20));
+        if (flyover(w)[0] != null) flocks += 1;
+        try std.testing.expectEqual(v(10, 0, 20), w.anchor);
+        w.advance(durations.get(.birds)[1] + 1, v(20, 0, 30));
+        try std.testing.expect(flyover(w)[0] == null);
+    }
+    try std.testing.expect(flocks >= 205 and flocks <= 307);
 }
 
 test "flyover birds vary in size within a flock" {

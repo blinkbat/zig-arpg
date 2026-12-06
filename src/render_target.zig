@@ -136,11 +136,136 @@ pub fn windowAspect() f32 {
 }
 
 pub fn blit(from: u32, to: u32, w: i32, h: i32, mask: i32) void {
+    const active = gl.rlGetActiveFramebuffer();
     gl.rlBindFramebuffer(gl.rl_read_framebuffer, from);
     gl.rlBindFramebuffer(gl.rl_draw_framebuffer, to);
     gl.rlBlitFramebuffer(0, 0, w, h, 0, 0, w, h, mask);
-    gl.rlBindFramebuffer(gl.rl_read_framebuffer, 0);
-    gl.rlBindFramebuffer(gl.rl_draw_framebuffer, 0);
+    gl.rlBindFramebuffer(gl.rl_read_framebuffer, active);
+    gl.rlBindFramebuffer(gl.rl_draw_framebuffer, active);
+}
+
+extern var glad_glGetFramebufferAttachmentParameteriv: *const fn (u32, u32, u32, *i32) callconv(gl_callconv) void;
+extern var glad_glGenTextures: *const fn (i32, *u32) callconv(gl_callconv) void;
+extern var glad_glBindTexture: *const fn (u32, u32) callconv(gl_callconv) void;
+extern var glad_glTexImage2D: *const fn (u32, i32, i32, i32, i32, i32, u32, u32, ?*const anyopaque) callconv(gl_callconv) void;
+extern var glad_glTexParameteri: *const fn (u32, u32, i32) callconv(gl_callconv) void;
+
+const GL = struct {
+    const none = 0;
+    const float = 0x1406;
+    const unsigned_int = 0x1405;
+    const unsigned_int_24_8 = 0x84FA;
+    const float_32_unsigned_int_24_8_rev = 0x8DAD;
+    const depth_component = 0x1902;
+    const depth_stencil = 0x84F9;
+    const depth_component16 = 0x81A5;
+    const depth_component24 = 0x81A6;
+    const depth_component32 = 0x81A7;
+    const depth_component32f = 0x8CAC;
+    const depth24_stencil8 = 0x88F0;
+    const depth32f_stencil8 = 0x8CAD;
+    const default_depth = 0x1801;
+    const default_stencil = 0x1802;
+    const depth_attachment = 0x8D00;
+    const stencil_attachment = 0x8D20;
+    const object_type = 0x8CD0;
+    const depth_size = 0x8216;
+    const stencil_size = 0x8217;
+    const component_type = 0x8211;
+    const texture_2d = 0x0DE1;
+    const mag_filter = 0x2800;
+    const min_filter = 0x2801;
+    const wrap_s = 0x2802;
+    const wrap_t = 0x2803;
+    const nearest = 0x2600;
+    const clamp_to_edge = 0x812F;
+};
+
+pub const DepthFormat = struct {
+    internal: i32,
+    layout: u32,
+    kind: u32,
+
+    // A depth blit only succeeds between buffers of one format, so a copy names the sized format of its source.
+    pub fn sized(bits: i32, stencil: i32, float: bool) !DepthFormat {
+        if (stencil != 0) {
+            if (stencil != 8) return error.DepthFormatUnsupported;
+            if (float) return .{ .internal = GL.depth32f_stencil8, .layout = GL.depth_stencil, .kind = GL.float_32_unsigned_int_24_8_rev };
+            if (bits == 24) return .{ .internal = GL.depth24_stencil8, .layout = GL.depth_stencil, .kind = GL.unsigned_int_24_8 };
+            return error.DepthFormatUnsupported;
+        }
+        if (float) return .{ .internal = GL.depth_component32f, .layout = GL.depth_component, .kind = GL.float };
+        const internal: i32 = switch (bits) {
+            16 => GL.depth_component16,
+            24 => GL.depth_component24,
+            32 => GL.depth_component32,
+            else => return error.DepthFormatUnsupported,
+        };
+        return .{ .internal = internal, .layout = GL.depth_component, .kind = GL.unsigned_int };
+    }
+
+    pub fn active() !DepthFormat {
+        const window = gl.rlGetActiveFramebuffer() == 0;
+        const depth: u32 = if (window) GL.default_depth else GL.depth_attachment;
+        const stencil: u32 = if (window) GL.default_stencil else GL.stencil_attachment;
+        if (attachment(depth, GL.object_type) == GL.none) return error.NoDepthBuffer;
+        const stencil_bits = if (attachment(stencil, GL.object_type) == GL.none) 0 else attachment(stencil, GL.stencil_size);
+        return sized(attachment(depth, GL.depth_size), stencil_bits, attachment(depth, GL.component_type) == GL.float);
+    }
+
+    fn attachment(point: u32, name: u32) i32 {
+        var value: i32 = 0;
+        glad_glGetFramebufferAttachmentParameteriv(gl.rl_draw_framebuffer, point, name, &value);
+        return value;
+    }
+
+    fn texture(f: DepthFormat, w: i32, h: i32) u32 {
+        var id: u32 = 0;
+        glad_glGenTextures(1, &id);
+        if (id == 0) return 0;
+        glad_glBindTexture(GL.texture_2d, id);
+        glad_glTexImage2D(GL.texture_2d, 0, f.internal, w, h, 0, f.layout, f.kind, null);
+        inline for (.{ .{ GL.min_filter, GL.nearest }, .{ GL.mag_filter, GL.nearest }, .{ GL.wrap_s, GL.clamp_to_edge }, .{ GL.wrap_t, GL.clamp_to_edge } }) |p|
+            glad_glTexParameteri(GL.texture_2d, p[0], p[1]);
+        glad_glBindTexture(GL.texture_2d, 0);
+        return id;
+    }
+};
+
+// A copy of the active framebuffer's color and depth, for passes that sample the scene drawn before them.
+pub const Backdrop = struct {
+    target: rl.RenderTexture2D,
+    format: DepthFormat,
+
+    pub fn ensure(slot: *?Backdrop, w: i32, h: i32) !void {
+        const format = try DepthFormat.active();
+        if (slot.*) |b| if (b.target.texture.width == w and b.target.texture.height == h and std.meta.eql(b.format, format)) return;
+        const scene = gl.rlGetActiveFramebuffer();
+        defer gl.rlEnableFramebuffer(scene);
+        const next = try framebuffer(w, h, format.texture(w, h), true);
+        rl.setTextureFilter(next.texture, .bilinear);
+        rl.setTextureWrap(next.texture, .clamp);
+        if (slot.*) |old| old.deinit();
+        slot.* = .{ .target = next, .format = format };
+    }
+
+    pub fn capture(b: Backdrop) void {
+        blit(gl.rlGetActiveFramebuffer(), b.target.id, b.target.texture.width, b.target.texture.height, color_buffer_bit | depth_buffer_bit);
+    }
+
+    pub fn deinit(b: Backdrop) void {
+        rl.unloadRenderTexture(b.target);
+    }
+};
+
+test "a backdrop's depth takes the sized format of the buffer it copies" {
+    try std.testing.expectEqual(GL.depth24_stencil8, (try DepthFormat.sized(24, 8, false)).internal);
+    try std.testing.expectEqual(GL.depth32f_stencil8, (try DepthFormat.sized(32, 8, true)).internal);
+    try std.testing.expectEqual(GL.depth_component24, (try DepthFormat.sized(24, 0, false)).internal);
+    try std.testing.expectEqual(GL.depth_component32f, (try DepthFormat.sized(32, 0, true)).internal);
+    try std.testing.expectEqual(GL.depth_component16, (try DepthFormat.sized(16, 0, false)).internal);
+    try std.testing.expectError(error.DepthFormatUnsupported, DepthFormat.sized(16, 8, false));
+    try std.testing.expectError(error.DepthFormatUnsupported, DepthFormat.sized(24, 4, false));
 }
 
 pub fn floatTexture(texels: *anyopaque, w: i32, h: i32) !rl.Texture2D {
@@ -165,11 +290,17 @@ pub fn ensure(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool) !
 
 // The sampled depth texture replaces raylib's normal renderbuffer attachment.
 pub fn depthTarget(w: i32, h: i32, color_layer: bool) !rl.RenderTexture2D {
-    const fbo = gl.rlLoadFramebuffer();
-    if (fbo == 0) return error.FramebufferFailed;
-    errdefer gl.rlUnloadFramebuffer(fbo);
-    const depth = gl.rlLoadTextureDepth(w, h, false);
+    return framebuffer(w, h, gl.rlLoadTextureDepth(w, h, false), color_layer);
+}
+
+fn framebuffer(w: i32, h: i32, depth: u32, color_layer: bool) !rl.RenderTexture2D {
     if (depth == 0) return error.TextureFailed;
+    const fbo = gl.rlLoadFramebuffer();
+    if (fbo == 0) {
+        gl.rlUnloadTexture(depth);
+        return error.FramebufferFailed;
+    }
+    errdefer gl.rlUnloadFramebuffer(fbo);
     const tex = @intFromEnum(gl.rlFramebufferAttachTextureType.rl_attachment_texture2d);
     gl.rlFramebufferAttach(fbo, depth, @intFromEnum(gl.rlFramebufferAttachType.rl_attachment_depth), tex, 0);
     const format: rl.PixelFormat = if (color_layer) .uncompressed_r8g8b8a8 else .uncompressed_grayscale;

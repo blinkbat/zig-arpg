@@ -1,2 +1,2 @@
 @echo off
-"%~dp0run.cmd" -- --bench
+"%~dp0run.cmd" %* -- --bench

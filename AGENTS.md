@@ -1,6 +1,6 @@
 # AGENTS.md — Wanderer
 
-An open-world, top-down 3D action RPG in Zig 0.14.1 and raylib, built from the LTTP and Soulslike siblings. [README.md](README.md) covers the game, its controls, the Editor and the module table. [MAP_EDITOR.md](MAP_EDITOR.md) is the design the Editor was built from. Read it before touching world data, placement, `world.zig`, `arena.zig`, `grove.zig`, the `editor*.zig` files or the surface shader. [WATER.md](WATER.md) is the rule water follows; read it before touching ponds in `terrain.zig` or the water in `surface.frag`.
+An open-world, top-down 3D action RPG in Zig 0.14.1 and raylib, built from the LTTP and Soulslike siblings. [README.md](README.md) covers the game, its controls, the Editor and the module table. [MAP_EDITOR.md](MAP_EDITOR.md) describes the map format and editor implementation. Read it before touching world data, placement, `world.zig`, `arena.zig`, `grove.zig`, the `editor*.zig` files or the surface shader. [WATER.md](WATER.md) is the rule water follows; read it before touching ponds in `terrain.zig` or the water in `surface.frag`.
 
 Keep this file lean. A rule earns a line only if an agent can't find it by opening the file it's about to edit.
 
@@ -16,7 +16,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
   - `build.cmd`: build. Pass it `-Doptimize=ReleaseFast`, or `--prefix zig-out-dev` when the exe is open.
   - `run.cmd`: build and play.
   - `shot.cmd`: write captures to `shots\`, which is gitignored.
-  - `bench.cmd`: print sim and draw ms for each scenario on the fixture and then the starting shipping map, and fail when a scenario overruns the frame budget. Run it before handing off any change; the flat fixture alone misses terrain-only paths.
+  - `bench.cmd`: print sim and draw ms for each scenario on the fixture and then the starting shipping map, and fail when a scenario overruns the frame budget. Run it before handing off any change; the flat fixture alone misses terrain-only paths. Use `bench.cmd -Dprofile=true` for per-stage timings. Each GPU stage waits for completion in that build.
 - `.cmd` files are CRLF (`.gitattributes`).
 - Don't launch the interactive window. The owner plays the game and keeps the exe open.
 - Verify with math. Write a test that asserts or prints the number. Take a shot only for changes that are genuinely new visually.
@@ -24,7 +24,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 - Tests live inline in each `src` file. A new file's tests only run once it is reachable from the `test {}` block in `main.zig`.
 - CI (`.github/workflows/check.yml`) runs check, test and build as one `zig build` on `windows-2022` with pinned Zig 0.14.1, caching the toolchain and Zig's global cache.
 - raylib's audio module is compiled out (`raudio = false` in `build.zig`), so no `rl` audio calls.
-- `main.zig` accepts `--map <path>` for play and for `--bench`. Its mutually exclusive hidden modes are `--shot`, `--bench` and `--ground-examples`, each using a bundled fixture.
+- `main.zig` accepts `--map <path>` for play and for `--bench`. Its mutually exclusive hidden modes are `--shot`, `--bench` and `--ground-examples`. Ground examples generate their own terrain scenes. Passing `--map` to the benchmark runs only gameplay scenarios on that file.
 - The exe reserves a large stack (`build.zig`): every `Game` carries its fog grid by value.
 - Never read a grid-sized array as `big[f(i)]`: Zig copies the whole array before the call. Hoist the index or read through `&big`.
 
@@ -33,7 +33,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 - A map is a `worlds/*.world` text file of `at:` records. `world.fieldsOf` is the one field table the writer and parser share; unknown keys and non-finite or out-of-range values are load errors. The Object tab's gauges (`editor.kindFields`) are tested against it.
 - `src/map_files.zig` names the folder, extension and `test_` prefix for both `build.zig` and `world.zig`.
 - The build embeds every `worlds/*.world`. Names starting `test_` are fixtures, never shipping maps. Play boots the first shipping map by name (`worlds/start.world`), or an empty floor when there is none.
-- Tests and `--shot` run on `worlds/test_fixture.world`; `--bench` runs it, then the starting shipping map read-only. Test with your own `worlds/test_*.world`; never edit a shipping map to try something out. `world.writeFile` refuses non-`test_` paths under test.
+- The default test fixture and starting point for captures is `worlds/test_fixture.world`. The default benchmark measures gameplay and editor dragging on the fixture, then gameplay on the bundled starting map when one exists. Test with your own `worlds/test_*.world`; never edit a shipping map to try something out. `world.writeFile` refuses non-`test_` paths under test.
 - `arena.load(world)` builds stone footprints and the waypoint graph for play. Editor loads use `arena.loadEditor`, and bakes `arena.loadEditorOn` with the ground they built, to skip pursuit routing. `arena.applyTrunks` builds profiles for the active recipes. Each successful load advances its arena's generation. Map-dependent render and sight caches use the active ground's globally unique build serial.
 - Ground is a grid (`terrain.cell`) of levels, water, cover and border styles in `World.terrain` (`terrain.zig`), saved as `ground:`/`water:`/`cover:`/`border:` rows. Each `terrain.Cover` is drawn by the `wardrobe.Part` of the same name; the surface shader reads covers from the second plane of the ground texture and never blends one across a step. `Ground.build` bakes ramps and ladders into it. Everything stands on it through `Ground.seat`, which adds the ground's rise to `lift`: build geometry and gameplay from seated placements.
 - The loader and editor share `arena.PlacementCap`. Ramp and ladder limits live in `terrain.zig`, and split foes must fit `game.foe_slots`. `SightBlocks` only touches the words the loaded map uses.
@@ -47,7 +47,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 - Transform edits reuse a local specimen and hide the baked `grove` item. `grove.liveMatrices` poses tree and snag segments on the pinned trunk and gives other objects a single matrix. `editor_view` rebakes on a worker once edits settle (`editor_view.bake_delay`).
 - Every map mutation goes through `Editor` so it lands in `changes` for the live tier. Undo is per gesture: `beginGesture` banks the selection, `endGesture` pushes one entry; a refused drag uses `cancelGesture`.
 - `Editor.changeLooks` groups live Look edits. `bankLooks` adds them to the shared undo stack when they settle or before the next map action. Ctrl+S saves the map and `looks.json` separately, each by its own location rules.
-- Editor bakes refresh shader map data through `arena.loadEditorOn`. F5 uses `Arena.loadPlaytest` to validate the start before activation. Leaving uses `Arena.load`.
+- Editor bakes refresh shader map data through `arena.loadEditorOn`. F5 uses `Arena.loadPlaytest` to validate the start before activation. Returning from F5 uses `Arena.loadEditor`. Leaving the editor for normal play uses `Arena.load`.
 - Stone UVs pack the fog point in their fraction and the variation sample in whole steps of `art.stone_uv_step` (`art.stoneUV`); the surface shader unpacks both.
 
 ## Look data (`wardrobe.zig`, `looks_store.zig`, `generation.zig`)
@@ -64,4 +64,5 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 - **Shadows:** the sun's shadow map caches the static casters in `sun_static` and draws actors over a copy of it whenever actors, the light or the snapped target change (`Renderer.sunlightMap`, `Renderer.drawShadows`). Anything that changes static geometry must call `Renderer.dropCachedShadows`.
 - **Vegetation draws:** `grove.Batch` is one world-space VBO per category, drawn as contiguous runs of the visible `Item`s the view `sees`. Item order is draw-run order.
 - **Map data:** stone footprints and frames, trunk feet and braziers reach the surface shader through the `mapData` float texture (`MapRow` rows), not GLSL constants. The surface shader's `model` uniform stays identity except during live editor draws.
+- **Water:** draw submerged geometry, including fish, before `Renderer.backdrop` captures scene color and depth. The water shader uses both textures when `ground_art.water` draws.
 - **Shaders:** GLSL 330 needs constant indices into sampler arrays, which is why `layer_fragment` unrolls `readLayer` per layer.

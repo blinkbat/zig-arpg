@@ -114,7 +114,7 @@ pub fn main() !void {
             ui.screen = ui.map_from;
             // The Esc or click that left the editor must not also drive the menu it returns to.
             frame.menu = .{};
-            g = freshGame(phase, area);
+            step.restart(&g, phase, area);
         }
         if (ui.screen == .map) {
             if (rl.isWindowFocused() and session.playtest != null) {
@@ -133,7 +133,7 @@ pub fn main() !void {
             }
             if (ui.screen == .playing and previous == .playing) {
                 if (frame.restart and g.state == .dead) {
-                    g = freshGame(phase, area);
+                    step.restart(&g, phase, area);
                     driver = .{};
                     pad.stop();
                 }
@@ -167,6 +167,8 @@ test {
     _ = @import("art.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
+    _ = @import("rat.zig");
+    _ = @import("fish.zig");
     _ = @import("calc.zig");
     _ = @import("scenery.zig");
     _ = @import("bloat.zig");
@@ -207,5 +209,6 @@ test {
     _ = @import("lighting.zig");
     _ = @import("menu.zig");
     _ = @import("retro.zig");
+    _ = @import("render_target.zig");
     _ = @import("hud.zig");
 }

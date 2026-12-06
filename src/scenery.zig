@@ -4,6 +4,7 @@ const world = @import("world.zig");
 const masonry = @import("masonry.zig");
 const wardrobe = @import("wardrobe.zig");
 const calc = @import("calc.zig");
+const Flowers = @import("generation.zig").Flowers;
 const Part = wardrobe.Part;
 const Kind = world.Kind;
 const V = rl.Vector3;
@@ -57,7 +58,7 @@ pub fn spread(kind: Kind) f32 {
 }
 
 // `sink.face(part, a, b, c, color)` takes triangles relative to the foot, with y measured from the floor.
-pub fn build(kind: Kind, seed: u64, sink: anytype) void {
+pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     switch (kind) {
@@ -67,7 +68,7 @@ pub fn build(kind: Kind, seed: u64, sink: anytype) void {
         .stump => stump(sink, r),
         .tall_grass => tallGrass(sink, r),
         .cattails => cattails(sink, r),
-        .flowers => flowers(sink, r, petalTone(seed)),
+        .flowers => flowers(sink, r, petalTone(seed), recipe),
         else => unreachable,
     }
 }
@@ -196,8 +197,8 @@ fn tallGrass(sink: anytype, r: std.Random) void {
     const count = 11 + r.uintLessThan(usize, 5);
     for (0..count) |_| {
         const at = around(r, 0.12);
-        const droop: f32 = if (r.float(f32) < 0.2) between(r, 0.35, 0.6) else 0;
-        blade(sink, .tall_blades, at.root, at.out, between(r, 0.1, 0.45), between(r, 0.55, 1.15), between(r, 0.035, 0.06), droop, shade(Part.tall_blades.color(), between(r, 0.85, 1.1)));
+        const droop: f32 = if (r.float(f32) < 0.2) between(r, 0.03, 0.08) else 0;
+        blade(sink, .tall_blades, at.root, at.out, between(r, 0.08, 0.25), between(r, 0.55, 1.15), between(r, 0.035, 0.06), droop, shade(Part.tall_blades.color(), between(r, 0.85, 1.1)));
     }
 }
 
@@ -248,7 +249,7 @@ fn petalTone(seed: u64) Color {
     return wardrobe.hexColor(petal_tones[prng.random().uintLessThan(usize, petal_tones.len)], 255);
 }
 
-fn flowers(sink: anytype, r: std.Random, petal: Color) void {
+fn flowers(sink: anytype, r: std.Random, petal: Color, recipe: Flowers) void {
     const stems = 3 + r.uintLessThan(usize, 3);
     for (0..stems) |_| {
         const at = around(r, 0.07);
@@ -256,7 +257,7 @@ fn flowers(sink: anytype, r: std.Random, petal: Color) void {
         const lean = between(r, 0.1, 0.3);
         blade(sink, .stems, at.root, at.out, lean, height, 0.014, 0, Part.stems.color());
         const head = vec.vector3Add(at.root, v(at.out.x * lean * height, height, at.out.z * lean * height));
-        bloom(sink, r, head, at.out, petal);
+        bloom(sink, r, head, at.out, petal, recipe);
     }
     const leaves = 3 + r.uintLessThan(usize, 2);
     for (0..leaves) |_| {
@@ -265,12 +266,13 @@ fn flowers(sink: anytype, r: std.Random, petal: Color) void {
     }
 }
 
-fn bloom(sink: anytype, r: std.Random, center: V, out: V, petal: Color) void {
+fn bloom(sink: anytype, r: std.Random, center: V, out: V, petal: Color, recipe: Flowers) void {
     const petals = 5;
     const normal = vec.vector3Normalize(vec.vector3Add(v(0, 1, 0), vec.vector3Scale(out, 0.5)));
     const u = calc.leftXZ(out);
     const w = vec.vector3CrossProduct(normal, u);
-    const length = between(r, 0.05, 0.07);
+    const scale: f32 = switch (recipe.bloom_size) { .small => 0.75, .medium => 1, .large => 1.4 };
+    const length = between(r, 0.05, 0.07) * scale;
     const turn = r.float(f32) * tau;
     for (0..petals) |i| {
         const a = turn + tau * @as(f32, @floatFromInt(i)) / petals;
@@ -279,8 +281,23 @@ fn bloom(sink: anytype, r: std.Random, center: V, out: V, petal: Color) void {
         const outer = vec.vector3Add(center, vec.vector3Scale(dir, length));
         const left = vec.vector3Add(vec.vector3Add(center, vec.vector3Scale(dir, length * 0.55)), vec.vector3Scale(side, length * 0.38));
         const right = vec.vector3Add(vec.vector3Add(center, vec.vector3Scale(dir, length * 0.55)), vec.vector3Scale(side, -length * 0.38));
-        sink.face(.petals, center, left, outer, petal);
-        sink.face(.petals, center, outer, right, petal);
+        switch (recipe.petal_shape) {
+            .pointed => {
+                sink.face(.petals, center, left, outer, petal);
+                sink.face(.petals, center, outer, right, petal);
+            },
+            .rounded, .notched => {
+                const rim = vec.vector3Add(center, vec.vector3Scale(dir, length * 0.92));
+                const shoulder = vec.vector3Scale(side, length * 0.31);
+                const lobe_l = vec.vector3Add(rim, shoulder);
+                const lobe_r = vec.vector3Subtract(rim, shoulder);
+                const middle = if (recipe.petal_shape == .rounded) outer else vec.vector3Add(center, vec.vector3Scale(dir, length * 0.65));
+                sink.face(.petals, center, left, lobe_l, petal);
+                sink.face(.petals, center, lobe_l, middle, petal);
+                sink.face(.petals, center, middle, lobe_r, petal);
+                sink.face(.petals, center, lobe_r, right, petal);
+            },
+        }
     }
     const eye = vec.vector3Add(center, vec.vector3Scale(normal, 0.008));
     for (0..petals) |i| {
@@ -316,14 +333,31 @@ test "every scenery kind is a scenery kind with a seeded mesh that stays near it
     for (std.enums.values(Kind)) |kind| try std.testing.expectEqual(std.mem.indexOfScalar(Kind, &scenery_kinds, kind) != null, kind.scenery());
     for (scenery_kinds) |kind| for (0..16) |seed| {
         var b = Bounds{};
-        build(kind, seed, &b);
+        build(kind, seed, .{}, &b);
         try std.testing.expect(b.faces > 0 and b.finite);
         try std.testing.expect(b.lo.y > -0.2 and b.reach <= 2 * spread(kind) + 1.2);
         try std.testing.expect(b.hi.y <= pickHeight(kind) + 0.25);
         var again = Bounds{};
-        build(kind, seed, &again);
+        build(kind, seed, .{}, &again);
         try std.testing.expectEqual(b.hi, again.hi);
     };
+}
+
+test "tall grass tips rise more than they bend outward" {
+    const Tips = struct {
+        upright: bool = true,
+
+        fn face(s: *@This(), _: Part, a: V, b: V, tip: V, _: Color) void {
+            if (a.y == 0 or b.y == 0) return;
+            const mid = vec.vector3Scale(vec.vector3Add(a, b), 0.5);
+            const dx = tip.x - mid.x;
+            const dz = tip.z - mid.z;
+            s.upright = s.upright and tip.y - mid.y > @sqrt(dx * dx + dz * dz);
+        }
+    };
+    var tips = Tips{};
+    for (0..64) |seed| build(.tall_grass, seed, .{}, &tips);
+    try std.testing.expect(tips.upright);
 }
 
 test "placed flowers bloom in every petal tone across seeds" {
@@ -338,7 +372,7 @@ test "placed flowers bloom in every petal tone across seeds" {
         }
     };
     var petals = Petals{};
-    for (0..64) |seed| build(.flowers, seed, &petals);
+    for (0..64) |seed| build(.flowers, seed, .{}, &petals);
     for (petals.seen) |seen| try std.testing.expect(seen);
 }
 
@@ -347,7 +381,7 @@ test "a solid prop's box stands inside its mesh and no taller" {
         const size = solid(kind) orelse continue;
         for (0..32) |seed| {
             var b = Bounds{};
-            build(kind, seed, &b);
+            build(kind, seed, .{}, &b);
             try std.testing.expect(size.half * std.math.sqrt2 <= b.reach);
             try std.testing.expect(size.height <= b.hi.y + 0.15);
         }

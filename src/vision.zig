@@ -301,44 +301,102 @@ var cliff_ranges: [ray_count]f32 = undefined;
 var overlooked_from: [2]f32 = .{ std.math.nan(f32), 0 };
 var overlooked_map: u64 = 0;
 var nearby_cliffs: bool = false;
+// The nearest and farthest cliff among each ray's blended neighbours, once every ray from `overlooked_from` is sampled.
+const CliffWindow = struct { near: f32, far: f32 };
+var cliff_windows: [ray_count]CliffWindow = undefined;
+var cliff_quadrants: [4]CliffWindow = undefined;
+var windows_ready = false;
+
+fn cliffRange(origin: [2]f32, height: f32, slot: usize, area: *arena.Arena) f32 {
+    const range = &cliff_ranges[slot];
+    if (range.* >= 0) return range.*;
+    const angle = @as(f32, @floatFromInt(slot)) / angular_scale;
+    const dx = @cos(angle);
+    const dz = @sin(angle);
+    const ground = area.groundMap();
+    range.* = day_radius + terrain.cell;
+    var step: usize = 0;
+    while (@as(f32, @floatFromInt(step)) * cell_size < day_radius) : (step += 1) {
+        var near = @as(f32, @floatFromInt(step)) * cell_size;
+        var far = near + cell_size;
+        if (ground.staysBelowUntil(origin, dx, dz, far, height)) |clear| {
+            step = @max(step, @as(usize, @intFromFloat(@ceil(clear / cell_size))) -| 2);
+            continue;
+        }
+        if (ground.rise(origin[0] + dx * far, origin[1] + dz * far) <= height) continue;
+        for (0..4) |_| {
+            const mid = (near + far) * 0.5;
+            if (ground.rise(origin[0] + dx * mid, origin[1] + dz * mid) > height) far = mid else near = mid;
+        }
+        range.* = (near + far) * 0.5;
+        break;
+    }
+    return range.*;
+}
 
 fn sampleCliffRange(origin: [2]f32, height: f32, index: i32, distance: f32, area: *arena.Arena) f32 {
-    const slot: usize = @intCast(@mod(index, ray_count));
-    const range = &cliff_ranges[slot];
-    if (range.* < 0) {
-        const angle = @as(f32, @floatFromInt(slot)) / angular_scale;
-        const dx = @cos(angle);
-        const dz = @sin(angle);
-        const ground = area.groundMap();
-        var near: f32 = 0;
-        range.* = day_radius + terrain.cell;
-        while (near < day_radius) : (near += cell_size) {
-            var far = near + cell_size;
-            if (ground.rise(origin[0] + dx * far, origin[1] + dz * far) <= height) continue;
-            for (0..4) |_| {
-                const mid = (near + far) * 0.5;
-                if (ground.rise(origin[0] + dx * mid, origin[1] + dz * mid) > height) far = mid else near = mid;
-            }
-            range.* = (near + far) * 0.5;
-            break;
+    return 1 - calc.ease(distance - cliffRange(origin, height, @intCast(@mod(index, ray_count)), area), 0, terrain.cell);
+}
+
+fn overlook(origin: V, height: f32, area: *arena.Arena) void {
+    const from = [2]f32{ origin.x, origin.z };
+    if (std.meta.eql(overlooked_from, from) and overlooked_map == area.groundMap().serial) return;
+    nearby_cliffs = area.groundMap().mayRiseAbove(from[0], from[1], day_radius + cell_size, height);
+    if (nearby_cliffs) @memset(&cliff_ranges, -1);
+    overlooked_from = from;
+    overlooked_map = area.groundMap().serial;
+    windows_ready = false;
+}
+
+// A reveal reaches out along every ray, so it samples them all up front; a point short of every cliff its
+// blend reads is in plain view, and one past them all is hidden.
+fn overlookAll(origin: V, height: f32, area: *arena.Arena) void {
+    overlook(origin, height, area);
+    if (!nearby_cliffs or windows_ready) return;
+    for (0..ray_count) |slot| _ = cliffRange(overlooked_from, height, slot, area);
+    for (&cliff_windows, 0..) |*window, base| {
+        window.* = .{ .near = std.math.inf(f32), .far = -std.math.inf(f32) };
+        for (0..cliff_taps) |i| {
+            const range = cliff_ranges[(base + ray_count + i - (cliff_taps / 2 - 1)) % ray_count];
+            window.near = @min(window.near, range);
+            window.far = @max(window.far, range);
         }
     }
-    return 1 - calc.ease(distance - range.*, 0, terrain.cell);
+    for (&cliff_quadrants, 0..) |*bounds, q| {
+        const quarter = ray_count / 4;
+        bounds.* = cliff_windows[(q * quarter + ray_count - 1) % ray_count];
+        for (0..quarter + 1) |i| {
+            const window = cliff_windows[(q * quarter + i) % ray_count];
+            bounds.near = @min(bounds.near, window.near);
+            bounds.far = @max(bounds.far, window.far);
+        }
+    }
+    windows_ready = true;
 }
 
 fn terrainCoverage(origin: V, at: V, height: f32, area: *arena.Arena) f32 {
-    const from = [2]f32{ origin.x, origin.z };
-    if (!std.meta.eql(overlooked_from, from) or overlooked_map != area.groundMap().serial) {
-        nearby_cliffs = area.groundMap().mayRiseAbove(from[0], from[1], day_radius + cell_size, height);
-        if (nearby_cliffs) @memset(&cliff_ranges, -1);
-        overlooked_from = from;
-        overlooked_map = area.groundMap().serial;
-    }
+    overlook(origin, height, area);
+    return cachedTerrainCoverage(origin, at, height, calc.distSquaredXZ(origin, at), area);
+}
+
+fn cachedTerrainCoverage(origin: V, at: V, height: f32, d2: f32, area: *arena.Arena) f32 {
     if (!nearby_cliffs) return 1;
-    const distance = calc.distXZ(at, origin);
+    const from = overlooked_from;
+    const distance = @sqrt(d2);
+    if (windows_ready) {
+        const quadrants = [2][2]usize{ .{ 0, 1 }, .{ 3, 2 } };
+        const bounds = cliff_quadrants[quadrants[@intFromBool(at.z < origin.z)][@intFromBool(at.x < origin.x)]];
+        if (distance <= bounds.near) return 1;
+        if (distance >= bounds.far + terrain.cell) return 0;
+    }
     const ray = std.math.atan2(at.z - origin.z, at.x - origin.x) * angular_scale;
     const base: i32 = @intFromFloat(@floor(ray));
     const fraction = ray - @floor(ray);
+    if (windows_ready) {
+        const window = cliff_windows[@intCast(@mod(base, ray_count))];
+        if (distance <= window.near) return 1;
+        if (distance >= window.far + terrain.cell) return 0;
+    }
     var coverage: f32 = 0;
     const half = cliff_taps / 2;
     for (0..cliff_taps) |i| {
@@ -362,7 +420,8 @@ fn sight(origin: V, at: V, reach: f32, grid: ?Grid, area: *arena.Arena) Sight {
                 if (calc.distSquaredXZ(braziers[i].pos, at) < fire_reach * fire_reach) break;
             } else return .{};
         }
-        const coverage = terrainCoverage(origin, at, height, area);
+        if (grid == null) overlook(origin, height, area);
+        const coverage = cachedTerrainCoverage(origin, at, height, d2, area);
         if (grid != null) break :exposure coverage;
         break :exposure @floatFromInt(@intFromBool(coverage >= 0.5 and area.groundMap().rise(at.x, at.z) <= height));
     } else 1;
@@ -454,6 +513,7 @@ pub const Vision = struct {
         const scene = area.sight();
         const source_eye = if (terrain_eye) |height| arena.floor_y + height else scene.sightEye(pos);
         const geometry = scene.atEye(source_eye, .observer);
+        if (terrain_eye) |height| overlookAll(pos, height, area);
         for (columns.start..columns.end) |x| column_blocks[x] = geometry.sightBlocks(.x, pos.x, cellCenter(x));
         const night = self.reach < day_radius and radius == day_radius;
         var fires = FireLines{};
@@ -871,6 +931,67 @@ test "clear local terrain agrees with every horizon ray despite a distant cliff"
     try area.loadEditor(&w);
     _ = terrainCoverage(origin, target, eye, area);
     try std.testing.expect(nearby_cliffs);
+}
+
+test "cliff rays that skip low tiles stop where a march over every step does" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var w = @import("world.zig").World{ .floor_w = 40, .floor_d = 40 };
+    defer w.deinit();
+    terrain.paint(&w, -20, 20, -20, 20, -1);
+    terrain.paint(&w, -3, 3, -3, 3, 0);
+    terrain.paint(&w, 6, 7, -9, 9, 1);
+    terrain.paint(&w, -12, -8, 2, 4, 2);
+    terrain.paint(&w, -1.5, 1.5, -11, -10, 1);
+    try area.loadEditor(&w);
+    const ground = area.groundMap();
+    for ([_][2]f32{ .{ 0, 0 }, .{ 4.2, -1.3 }, .{ -9, -6 }, .{ 15, 15 }, .{ -17.9, 3 } }) |at| {
+        const origin = V.init(at[0], 0, at[1]);
+        const height = ground.occludableEye(at[0], at[1]) orelse continue;
+        overlookAll(origin, height, area);
+        try std.testing.expect(nearby_cliffs);
+        for (0..ray_count) |slot| {
+            const angle = @as(f32, @floatFromInt(slot)) / angular_scale;
+            const dx = @cos(angle);
+            const dz = @sin(angle);
+            var range = day_radius + terrain.cell;
+            var near: f32 = 0;
+            while (near < day_radius) : (near += cell_size) {
+                var far = near + cell_size;
+                if (ground.rise(at[0] + dx * far, at[1] + dz * far) <= height) continue;
+                for (0..4) |_| {
+                    const mid = (near + far) * 0.5;
+                    if (ground.rise(at[0] + dx * mid, at[1] + dz * mid) > height) far = mid else near = mid;
+                }
+                range = (near + far) * 0.5;
+                break;
+            }
+            try std.testing.expectEqual(range, cliff_ranges[slot]);
+        }
+        for ([_][2]f32{ .{ 1, 0 }, .{ 0, 1 }, .{ -1, 0 }, .{ 0, -1 } }) |axis| {
+            var reach: f32 = cell_size;
+            while (reach <= day_radius) : (reach += cell_size) {
+                const target = V.init(at[0] + axis[0] * reach, 0, at[1] + axis[1] * reach);
+                const cached = terrainCoverage(origin, target, height, area);
+                windows_ready = false;
+                const reference = terrainCoverage(origin, target, height, area);
+                windows_ready = true;
+                try std.testing.expectApproxEqAbs(reference, cached, 1e-6);
+            }
+        }
+        var angle: f32 = 0;
+        while (angle < std.math.tau) : (angle += 0.0137) {
+            var reach: f32 = 0.1;
+            while (reach < day_radius) : (reach += 0.29) {
+                const target = V.init(at[0] + @cos(angle) * reach, 0, at[1] + @sin(angle) * reach);
+                const settled = terrainCoverage(origin, target, height, area);
+                windows_ready = false;
+                const blended = terrainCoverage(origin, target, height, area);
+                windows_ready = true;
+                try std.testing.expectApproxEqAbs(blended, settled, 1e-6);
+            }
+        }
+    }
 }
 
 test "alternating arenas at one generation invalidate cliff rays and terrain fades" {

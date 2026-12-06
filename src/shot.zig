@@ -348,6 +348,23 @@ fn terrainGame(area: *arena.Arena) !sim.Game {
     return g;
 }
 
+fn stockPond(g: *sim.Game, area: *arena.Arena) !void {
+    const ground = area.groundMap();
+    var dz: f32 = -2.5;
+    while (dz > -9 and g.schools.len < 3) : (dz -= 0.5) for ([_]f32{ -2.5, 0, 2.5 }) |dx| {
+        const x = g.pos.x + dx;
+        const z = g.pos.z + dz;
+        const apart = for (g.schools.constSlice()) |s| {
+            if (@abs(s.home[0] - x) + @abs(s.home[1] - z) < 2) break false;
+        } else true;
+        if (!apart or g.schools.len == 3) continue;
+        const school = sim.School.spawn(.{ .kind = .fish, .x = x, .z = z, .seed = g.schools.len * 31 + 5 }, ground) orelse continue;
+        try g.schools.append(school);
+    };
+    if (g.schools.len == 0) return error.FixtureMissingPond;
+    for (0..90) |_| for (g.schools.slice()) |*s| s.update(sim.tick, ground);
+}
+
 fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var map = try world.loadBundled(world.terrain_fixture);
     defer map.deinit();
@@ -360,6 +377,9 @@ fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
     g.face = sim.v(0, 0, -1);
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-water.png", area);
     try capture(renderer, font, &g, vision.midnight, play, "terrain-water-night.png", area);
+    try stockPond(&g, area);
+    try capture(renderer, font, &g, vision.early_afternoon, play, "fish.png", area);
+    g.schools = .{};
     inline for (.{ .{ .moderate, "weather-rain.png" }, .{ .clearing, "weather-sun.png" }, .{ .birds, "weather-birds.png" } }) |study| {
         g.weather = .{ .phase = study[0], .age = 5, .duration = 10, .seed = 97, .anchor = g.pos };
         try capture(renderer, font, &g, vision.early_afternoon, play, study[1], area);
@@ -407,6 +427,7 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .floor = "ground-tile-editor.png",
     .bloat = "caustic-bloat-editor.png",
     .bird = "bird-editor.png",
+    .rat = "rat-editor.png",
 };
 
 fn captureEditors(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
@@ -532,6 +553,9 @@ fn captureGenerators(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
         .{ .model = .tree, .detail = true, .recipes = .{ .tree = .{ .leaf_shape = .lance, .arrangement = .alternate, .crown = .weeping } } },
         .{ .model = .snag, .recipes = .{ .snag = .{ .crown = .splintered, .limbs = .reaching, .trunk = .leaning, .roots = .buttressed } } },
         .{ .model = .grass, .recipes = .{ .grass = .{ .tuft = .clumps, .blade = .broad, .bend = .arching, .arrangement = .swept } } },
+        .{ .model = .flowers, .recipes = .{ .flowers = .{ .petal_shape = .pointed, .bloom_size = .large } } },
+        .{ .model = .flowers, .recipes = .{ .flowers = .{ .petal_shape = .rounded, .bloom_size = .large } } },
+        .{ .model = .flowers, .recipes = .{ .flowers = .{ .petal_shape = .notched, .bloom_size = .large } } },
     };
     var sheet = capture_image.Sheet.thumbnails(samples.len);
     defer sheet.deinit();
@@ -602,7 +626,7 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
             },
             .ruins => infront(area.ruins()[0].site.x, area.ruins()[0].site.z),
             .brazier => infront(area.braziers()[0].pos.x, area.braziers()[0].pos.z),
-            .hero, .pib, .slime, .bloat, .golem, .grass, .floor, .bird, .cracked_soul, .chest => area.heroStart(),
+            .hero, .pib, .slime, .bloat, .golem, .grass, .floor, .bird, .fish, .rat, .cracked_soul, .chest => area.heroStart(),
             .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers => try besideScenery(model),
         };
         g.foes[try fixtureSpawn(.slime, area)].pos = sim.v(g.pos.x + 1.5, 0, g.pos.z - 1);
@@ -614,6 +638,10 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
         if (model == .bird) {
             g.birds = .{};
             try g.birds.append(sim.Bird.spawn(.{ .kind = .bird, .x = g.pos.x + 1, .z = g.pos.z + 1 }, .{}));
+        }
+        if (model == .rat) {
+            g.rats = .{};
+            try g.rats.append(sim.Rat.spawn(.{ .kind = .rat, .x = g.pos.x + 1, .z = g.pos.z + 1, .scale = 2 }, .{}));
         }
         if (model == .bloat) {
             const b = &g.foes[try fixtureSpawn(.bloat, area)];

@@ -86,7 +86,7 @@ fn variationHeading(model: Model) ?[:0]const u8 {
         .tall_grass => "Across tall grass",
         .cattails => "Across cattails",
         .flowers => "Across flowers",
-        .hero, .pib, .slime, .bloat, .golem, .bird, .floor, .cracked_soul, .chest => null,
+        .hero, .pib, .slime, .bloat, .golem, .bird, .fish, .rat, .floor, .cracked_soul, .chest => null,
     };
 }
 

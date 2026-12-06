@@ -11,6 +11,7 @@ const closestPointXZ = calc.closestPointXZ;
 const nav = @import("arena_navigation.zig");
 const Routes = nav.Routes;
 const clearWalkIn = nav.clearWalkIn;
+pub const Pursuit = nav.Pursuit;
 pub const visibility = @import("arena_sight.zig");
 pub const SightBlocks = visibility.SightBlocks;
 pub const Coverage = visibility.Coverage;
@@ -54,12 +55,14 @@ pub const max_blocks = max_gates * Gate.pillar_count + max_ruins * masonry.max_s
 pub const max_sight_blocks = max_blocks + max_gates * (Gate.stone_count - Gate.pillar_count);
 pub const max_trees = 1024;
 pub const max_birds = 64;
+pub const max_rats = 64;
+pub const max_schools = 32;
 pub const max_spawns = 32;
 pub const max_chests = 32;
 pub const max_items = 64;
 
 pub const PlacementCap = enum {
-    gates, braziers, ruins, trees, spawns, ramps, ladders, birds, items, chests, props,
+    gates, braziers, ruins, trees, spawns, ramps, ladders, birds, schools, rats, items, chests, props,
 
     pub fn of(kind: world.Kind) ?PlacementCap {
         return switch (kind.group()) {
@@ -69,7 +72,11 @@ pub const PlacementCap = enum {
             .trunk => .trees,
             .foe => .spawns,
             .tuft, .decor => null,
-            .wildlife => .birds,
+            .wildlife => switch (kind) {
+                .fish => .schools,
+                .rat => .rats,
+                else => .birds,
+            },
             .item => .items,
             .container => .chests,
             .prop => .props,
@@ -84,6 +91,8 @@ pub const PlacementCap = enum {
             .trees => max_trees,
             .spawns => max_spawns,
             .birds => max_birds,
+            .rats => max_rats,
+            .schools => max_schools,
             .items => max_items,
             .chests => max_chests,
             .props => max_props,
@@ -224,6 +233,8 @@ pub const Layout = struct {
     items: std.BoundedArray(V, PlacementCap.limit(.items)) = .{},
     chests: std.BoundedArray(Chest, PlacementCap.limit(.chests)) = .{},
     birds: std.BoundedArray(world.Placement, PlacementCap.limit(.birds)) = .{},
+    rats: std.BoundedArray(world.Placement, PlacementCap.limit(.rats)) = .{},
+    schools: std.BoundedArray(world.Placement, PlacementCap.limit(.schools)) = .{},
     braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
     ruins: std.BoundedArray(Ruin, PlacementCap.limit(.ruins)) = .{},
     blocks: std.BoundedArray(Block, max_blocks) = .{},
@@ -283,7 +294,6 @@ pub fn seatedTree(raw: world.Placement, ground: *const terrain.Ground) Tree {
     return t;
 }
 
-// Seated placements carry their ground in `lift`; foes stand on it.
 pub fn foeKind(kind: world.Kind) ?FoeKind {
     return world.sameTag(FoeKind, kind);
 }
@@ -502,6 +512,14 @@ pub const Arena = struct {
         return self.loaded_layout.birds.constSlice();
     }
 
+    pub fn rats(self: *const Arena) []const world.Placement {
+        return self.loaded_layout.rats.constSlice();
+    }
+
+    pub fn schools(self: *const Arena) []const world.Placement {
+        return self.loaded_layout.schools.constSlice();
+    }
+
     pub fn braziers(self: *const Arena) []const Brazier {
         return self.loaded_layout.braziers.constSlice();
     }
@@ -598,6 +616,8 @@ pub const Arena = struct {
                 .items => next.items.append(standing(p)) catch return error.TooManyItems,
                 .chests => next.chests.append(chestOf(p)) catch return error.TooManyChests,
                 .birds => next.birds.append(p) catch return error.TooManyBirds,
+                .rats => next.rats.append(p) catch return error.TooManyRats,
+                .schools => next.schools.append(p) catch return error.TooManySchools,
                 .props => next.props.append(propOf(p)) catch return error.TooManyProps,
                 .ramps, .ladders => {},
             }
@@ -815,8 +835,12 @@ pub const Arena = struct {
         return clearWalkIn(&self.loaded_layout, a, b);
     }
 
-    pub fn pursuitTarget(self: *Arena, from: V, to: V, ladders: bool) V {
-        return self.navigation.pursuitTarget(&self.loaded_layout, self.groundMap(), from, to, ladders);
+    pub fn startPursuits(self: *Arena) void {
+        self.navigation.refill();
+    }
+
+    pub fn pursuitTarget(self: *Arena, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) V {
+        return self.navigation.pursuitTarget(&self.loaded_layout, self.groundMap(), from, to, ladders, pursuit);
     }
 
     pub fn settle(self: *const Arena, pos: *V, fall: *f32, dt: f32) void {
@@ -851,7 +875,7 @@ pub const Arena = struct {
     pub fn climbStep(self: *const Arena, c: *Climb, pos: *V, face: *V, dt: f32) bool {
         const ground = self.groundMap();
         if (c.ladder >= ground.ladders.len) return true;
-        const l = ground.ladders.get(c.ladder);
+        const l = ground.ladders.constSlice()[c.ladder];
         const rate = terrain.climb_speed / (l.high - l.low) * dt;
         c.t = std.math.clamp(if (c.up) c.t + rate else c.t - rate, 0, 1);
         pos.* = l.endpoint(.foot);
@@ -1063,7 +1087,7 @@ pub const Climb = struct {
         const c = climb orelse return .{};
         const ladders = &scene.groundMap().ladders;
         if (c.ladder >= ladders.len) return .{};
-        const ladder = ladders.get(c.ladder);
+        const ladder = ladders.constSlice()[c.ladder];
         const travel = c.t * (ladder.high - ladder.low);
         const remaining = (1 - c.t) * (ladder.high - ladder.low);
         return .{
@@ -1095,17 +1119,17 @@ test "a ladder needs room to step off on the floor before a body can mount or ro
     const from = v(3.5 - actor_radius, 0, 0.25);
     const goal = v(4 - actor_radius, terrain.step, 0.25);
     try std.testing.expect(scene.ladderStart(from, v(1, 0, 0)) == null);
-    try std.testing.expectEqual(from, scene.pursuitTarget(from, goal, true));
+    try std.testing.expectEqual(from, scene.pursuitTarget(from, goal, true, null));
     w.floor_w = 9;
     try scene.load(&w);
     try std.testing.expect(scene.ladderStart(from, v(1, 0, 0)) != null);
-    try std.testing.expect(!std.meta.eql(from, scene.pursuitTarget(from, goal, true)));
+    try std.testing.expect(!std.meta.eql(from, scene.pursuitTarget(from, goal, true, null)));
     const ladder = scene.groundMap().ladders.get(0);
     for ([_]V{ ladder.endpoint(.foot), ladder.endpoint(.top) }) |at| {
         _ = try w.add(.{ .kind = .pier, .x = at.x, .z = at.z, .shape = .{ .w = 0.5, .d = 0.4, .top = 2 } });
         try scene.load(&w);
         try std.testing.expect(scene.ladderStart(from, v(1, 0, 0)) == null);
-        try std.testing.expectEqual(from, scene.pursuitTarget(from, goal, true));
+        try std.testing.expectEqual(from, scene.pursuitTarget(from, goal, true, null));
         _ = w.placements.pop();
     }
 }
@@ -1232,7 +1256,7 @@ test "arches admit a standing body, sight and blade through the doorway and bloc
     const far = v(arch.x, 0, arch.z + 1.5);
     try std.testing.expect(scene.clearWalk(near, far));
     try std.testing.expectApproxEqAbs(far.z, scene.move(near, far).z, 0.0001);
-    try std.testing.expectEqual(far, scene.pursuitTarget(near, far, false));
+    try std.testing.expectEqual(far, scene.pursuitTarget(near, far, false, null));
     try std.testing.expectEqual(clear_sight, scene.sight().sightCoverage(near, far));
     try std.testing.expect(scene.clearStrike(v(near.x, 1.2, near.z), v(far.x, 1.2, far.z)));
     const crown_y = arch.top - 0.1;
@@ -1243,7 +1267,7 @@ test "arches admit a standing body, sight and blade through the doorway and bloc
     try std.testing.expectApproxEqAbs(arch.z - arch.d - actor_radius, scene.move(a, b).z, 0.0001);
     try std.testing.expectEqual(blocked_sight, scene.sight().sightCoverage(a, b));
     try std.testing.expect(!scene.clearStrike(v(jamb, 0.8, a.z), v(jamb, 0.8, b.z)));
-    try std.testing.expect(scene.clearWalk(a, scene.pursuitTarget(a, b, false)));
+    try std.testing.expect(scene.clearWalk(a, scene.pursuitTarget(a, b, false, null)));
     const broken = scene.ruins()[3].site;
     const stump = broken.x + masonry.archPost(broken.w);
     try std.testing.expect(!scene.clearStrike(v(stump, 0.3, broken.z - 1), v(stump, 0.3, broken.z + 1)));
@@ -1269,7 +1293,7 @@ test "trees block strikes below the crown, block sight and divert pursuit" {
         try std.testing.expectEqual(clear_sight, scene.sight().sightCoverage(grazing, v(grazing.x + 0.05, 0, grazing.z - 0.05)));
         const stopped = scene.move(side, v(t.x, 0, t.z + 0.001));
         try std.testing.expect(distXZ(stopped, v(t.x, 0, t.z)) >= t.radius() + actor_radius - 0.0001);
-        const detour = scene.pursuitTarget(side, far, false);
+        const detour = scene.pursuitTarget(side, far, false, null);
         try std.testing.expect(!nav.crossesCircle(side, detour, t.x, t.z, t.radius() + actor_radius) and distXZ(detour, far) > 0.1);
     }
 }
@@ -1501,7 +1525,7 @@ test "a wall at yaw 30 blocks a segment through its centre and admits one just p
     try std.testing.expectEqual(clear_sight, scene.sight().sightCoverage(c, d));
     try std.testing.expect(scene.clearStrike(v(c.x, 0.8, c.z), v(d.x, 0.8, d.z)));
     try std.testing.expectApproxEqAbs(d.x, scene.move(c, d).x, 0.0001);
-    const detour = scene.pursuitTarget(a, b, false);
+    const detour = scene.pursuitTarget(a, b, false, null);
     try std.testing.expect(scene.clearWalk(a, detour) and distXZ(detour, b) > 0.1);
 }
 
@@ -1532,7 +1556,7 @@ test "independent arenas publish only successful loads" {
     const gate = play.gates()[0];
     const from = v(gate.x + pillar_x, 0, gate.z - 2);
     const target = v(from.x, 0, gate.z + 2);
-    const detour = play.pursuitTarget(from, target, false);
+    const detour = play.pursuitTarget(from, target, false, null);
     const revision = play.groundMap().serial;
     const start = play.heroStart();
     try std.testing.expect(editor.groundMap().wet(0, -7));
@@ -1543,7 +1567,7 @@ test "independent arenas publish only successful loads" {
     try std.testing.expectError(error.TooManyGates, play.load(&invalid));
     try std.testing.expect(play.groundMap() == ground and play.navigation.routes.points.ptr == graph);
     try std.testing.expectEqual(start, play.heroStart());
-    try std.testing.expectEqual(detour, play.pursuitTarget(from, target, false));
+    try std.testing.expectEqual(detour, play.pursuitTarget(from, target, false, null));
     try std.testing.expectEqual(revision, play.groundMap().serial);
     try std.testing.expectEqual(editor.version(), play.version());
     try play.loadEditor(&wet);

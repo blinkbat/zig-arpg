@@ -54,6 +54,7 @@ float groundTransmission(vec2 origin, vec2 at) {
         float depth = -max(max(gap.x, gap.y), crossGap);
         blocked = max(blocked, fogOcclusion(depth, min(featherCap, featherRatio * min(extent.x, extent.y)),
                                             radius, dot(offset, dir), dot(extent, abs(dir))));
+        if (blocked >= 1.0) return 0.0;
     }
     // Basal flares are octagons. Match the support distances in SightLine.considerTree.
     vec2 h = abs(halfRay);
@@ -70,6 +71,7 @@ float groundTransmission(vec2 origin, vec2 at) {
         float depth = -max(max(gap.x, gap.y), max(normalGap, max(diagonals.x, diagonals.y)));
         blocked = max(blocked, fogOcclusion(depth, min(featherCap, featherRatio * r),
                                             radius, dot(offset, axis), support / radius));
+        if (blocked >= 1.0) return 0.0;
     }
     return 1.0 - smoothstep(0.0, 1.0, blocked);
 }
@@ -525,6 +527,31 @@ float causticFocus(vec2 p, float depth) {
     return 1.0 / max(1.0 + depth * (1.0 - 1.0 / waterIndex) * curvature, causticFloor);
 }
 
+uniform mat4 mvp;
+uniform sampler2D belowColor;
+uniform sampler2D belowDepth;
+
+// The scene under the surface along the view ray bent at the ripples. `thickness` is the water standing
+// over what lies straight behind, at most the bed's `depth`, and the bend displaces that by its own depth,
+// so a fish near the surface shifts and fades less than the bed. A bent sample that lands on anything nearer
+// than the surface takes the straight one.
+vec3 seenThrough(vec3 n, vec3 view, float depth, out float thickness) {
+    vec4 surface = mvp * vec4(position, 1.0);
+    vec2 straight = gl_FragCoord.xy / vec2(textureSize(belowColor, 0));
+    float seen = 2.0 * texture(belowDepth, straight).r - 1.0;
+    vec4 along = mvp * vec4(-view, 0.0);
+    thickness = clamp((seen * surface.w - surface.z) / (along.z - seen * along.w) * view.y, 0.0, depth);
+    vec3 bent = refract(-view, n, 1.0 / waterIndex);
+    vec4 under = mvp * vec4(position + bent * (thickness / -bent.y), 1.0);
+    vec2 shifted = straight + 0.5 * (under.xy / under.w - surface.xy / surface.w);
+    return texture(belowColor, texture(belowDepth, shifted).r > gl_FragCoord.z ? shifted : straight).rgb;
+}
+
+// Water covers its own refracted copy of the scene instead of blending with what lies straight behind it.
+vec4 overBackdrop(vec3 color, float alpha, bool water, vec3 backdrop) {
+    return water ? vec4(mix(backdrop, color, alpha), 1.0) : vec4(color, alpha);
+}
+
 float waterReflectance(float cosine) {
     return waterF0 + (1.0 - waterF0) * pow(1.0 - cosine, 5.0);
 }
@@ -574,28 +601,37 @@ bool plantFogPoint(vec3 leaf, vec3 towardEye, out vec2 fogAt) {
     vec2 worldFloorAt = leaf.xz - worldSlope * (leaf.y - base);
     fogAt = worldFloorAt;
     float nearest = base;
-    for (int i = 0; i < stoneCount; ++i) {
-        vec2 span = stoneSpan(i);
-        float low = max(nearest, span.y);
-        float high = min(leaf.y, span.x);
-        if (high <= low) continue;
-        vec4 box = stoneFootprint(i);
-        mat2 frame = stoneFrame(i);
-        vec2 slope = frame * worldSlope;
-        vec2 floorAt = frame * (worldFloorAt - box.xy);
-        vec2 mid = floorAt + slope * (0.5 * (low + high) - base);
-        if (any(greaterThan(abs(mid), box.zw + abs(slope) * (0.5 * (high-low))))) continue;
-        vec2 invSlope = 1.0 / vec2(abs(slope.x) < 0.00001 ? 1.0 : slope.x,
-                                  abs(slope.y) < 0.00001 ? 1.0 : slope.y);
-        vec2 a = (-box.zw - floorAt) * invSlope + base;
-        vec2 b = (box.zw - floorAt) * invSlope + base;
-        if (abs(slope.x) >= 0.00001) { low = max(low, min(a.x,b.x)); high = min(high, max(a.x,b.x)); }
-        if (abs(slope.y) >= 0.00001) { low = max(low, min(a.y,b.y)); high = min(high, max(a.y,b.y)); }
-        if (high <= low) continue;
-        nearest = high;
-        vec2 hit = floorAt + slope * (high - base);
-        vec2 inset = max(vec2(0), box.zw - visionCell);
-        fogAt = box.xy + clamp(hit, -inset, inset) * frame;
+    // The highest stone wins; among equals, the first in the map's order.
+    int chosen = -1;
+    ivec2 first = stoneTileAt(min(worldFloorAt, leaf.xz));
+    ivec2 last = stoneTileAt(max(worldFloorAt, leaf.xz));
+    for (int ty = first.y; ty <= last.y; ++ty) for (int tx = first.x; tx <= last.x; ++tx) {
+        ivec2 run = tileStones(ivec2(tx, ty));
+        for (int k = run.x; k < run.x + run.y; ++k) {
+            int i = binnedStone(k);
+            vec2 span = stoneSpan(i);
+            float low = max(base, span.y);
+            float high = min(leaf.y, span.x);
+            if (high <= low || high < nearest || (high == nearest && (chosen < 0 || i >= chosen))) continue;
+            vec4 box = stoneFootprint(i);
+            mat2 frame = stoneFrame(i);
+            vec2 slope = frame * worldSlope;
+            vec2 floorAt = frame * (worldFloorAt - box.xy);
+            vec2 mid = floorAt + slope * (0.5 * (low + high) - base);
+            if (any(greaterThan(abs(mid), box.zw + abs(slope) * (0.5 * (high-low))))) continue;
+            vec2 invSlope = 1.0 / vec2(abs(slope.x) < 0.00001 ? 1.0 : slope.x,
+                                      abs(slope.y) < 0.00001 ? 1.0 : slope.y);
+            vec2 a = (-box.zw - floorAt) * invSlope + base;
+            vec2 b = (box.zw - floorAt) * invSlope + base;
+            if (abs(slope.x) >= 0.00001) { low = max(low, min(a.x,b.x)); high = min(high, max(a.x,b.x)); }
+            if (abs(slope.y) >= 0.00001) { low = max(low, min(a.y,b.y)); high = min(high, max(a.y,b.y)); }
+            if (high <= low || high < nearest || (high == nearest && (chosen < 0 || i >= chosen))) continue;
+            nearest = high;
+            chosen = i;
+            vec2 hit = floorAt + slope * (high - base);
+            vec2 inset = max(vec2(0), box.zw - visionCell);
+            fogAt = box.xy + clamp(hit, -inset, inset) * frame;
+        }
     }
     return nearest > base;
 }
@@ -745,12 +781,15 @@ void shade() {
     base = partMaterial(base, material, band, uv, position, n, stone ? stoneSample : bandLocal(uv, band));
     float alpha = stone ? 1.0 : pigment.a;
     float foam = 0.0;
+    vec3 backdrop = vec3(0.0);
     if (water) {
         vec2 p = position.xz;
         float swell;
         vec3 waves = waterWaves(p, swell);
         n = normalize(vec3(-waves.x, 1.0, -waves.y));
-        float body = 1.0 - exp(-depth * waterAbsorption);
+        float thickness;
+        backdrop = seenThrough(n, normalize(towardEye), depth, thickness);
+        float body = 1.0 - exp(-thickness * waterAbsorption);
         float margin = smoothstep(0.0, 0.42, shore);
         base = mix(shallowWater, pigment.rgb, body * mix(0.62, 1.0, margin));
         float lap = 0.035 + 0.09 * swell;
@@ -762,7 +801,7 @@ void shade() {
     }
     vec3 memory = murk + base * (vec3(43,47,78) / 255.0) * (0.77 + 0.23 * n.y);
     if (sight == 0.0) {
-        finalColor = vec4(mix(murk, memory, known), alpha);
+        finalColor = overBackdrop(mix(murk, memory, known), alpha, water, backdrop);
         return;
     }
     vec3 view = normalize(towardEye);
@@ -822,7 +861,7 @@ void shade() {
         if (figure < 1.0 && gl_FragCoord.z < figure - 0.00002) lit = veil(lit);
         lit = mix(murk, mix(memory, lit, sight), known);
     }
-    finalColor = vec4(lit, terrainPass ? alpha : alpha * sight);
+    finalColor = overBackdrop(lit, terrainPass ? alpha : alpha * sight, water, backdrop);
 }
 
 void main() {

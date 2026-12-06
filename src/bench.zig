@@ -32,6 +32,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     var over = try runMap(renderer, font, looks, area, chosen orelse world.fixture_map, chosen == null);
     if (chosen == null) {
         over = (try benchEditor(renderer, viewer, font, looks, area)) or over;
+        over = (try benchSculpt(renderer, viewer, font, looks, area)) or over;
         if (world.startingName()) |name| {
             var map = try world.loadBundled(name);
             defer map.deinit();
@@ -50,15 +51,20 @@ const frame_budget_ms = frame_dt * std.time.ms_per_s;
 fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena, name: []const u8, on_fixture: bool) !bool {
     std.debug.print("{s}\n", .{name});
     var over = false;
-    const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: sim.V, crowd: bool = false };
+    const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: sim.V, crowd: bool = false, hunted: bool = false, trailed: bool = false };
     const crowd_spot = if (on_fixture) try fixtureSpot(sim.v(9, 0, -7.5), area) else area.heroStart();
     const grove = if (on_fixture) try fixtureSpot(grove_spot, area) else area.heroStart();
+    const floor = area.loaded_layout.floor;
+    const far_field = area.grounded(sim.v(floor.hx * 0.75, 0, floor.hz * 0.75));
     const scenarios = [_]Scenario{
         .{ .name = "night, pibs closing in", .phase = vision.midnight, .walk = false, .start = crowd_spot, .crowd = true },
         .{ .name = "day, standing", .phase = vision.early_afternoon, .walk = false, .start = area.heroStart() },
         .{ .name = "day, walking in the grove", .phase = vision.early_afternoon, .walk = true, .start = grove },
         .{ .name = "dusk, standing", .phase = vision.dusk, .walk = false, .start = area.heroStart() },
         .{ .name = "night, walking", .phase = vision.midnight, .walk = true, .start = grove },
+        .{ .name = "day, hunted far afield", .phase = vision.early_afternoon, .walk = true, .start = far_field, .hunted = true },
+        .{ .name = "night, hunted far afield", .phase = vision.midnight, .walk = true, .start = far_field, .hunted = true },
+        .{ .name = "day, fleeing every foe", .phase = vision.early_afternoon, .walk = true, .start = area.heroStart(), .trailed = true },
     };
     const ui = playing(looks);
     for (scenarios) |s| {
@@ -70,14 +76,30 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
                 k += 1;
             };
         }
+        if (s.hunted or s.trailed) for (&g.foes) |*f| if (f.hp > 0) {
+            f.state = .chase;
+        };
+        if (s.trailed) {
+            var k: f32 = 0;
+            for (&g.foes) |*f| if (f.hp > 0) {
+                const angle = k * 2.4;
+                f.pos = area.grounded(sim.v(s.start.x + trail_ring * @cos(angle), 0, s.start.z + trail_ring * @sin(angle)));
+                k += 1;
+            };
+        }
         driver.prime(&g, s.phase, area);
         var stepper = Driver{};
         var phase = s.phase;
         var sim_time = Tally{};
         var draw_time = Tally{};
+        var frame_time = Tally{};
         for (0..bench_frames + bench_warmup) |i| {
             const angle = @as(f32, @floatFromInt(i)) * 0.012;
-            const input = sim.Input{ .move = if (s.walk) sim.v(@cos(angle), 0, @sin(angle)) else sim.zero };
+            const input = sim.Input{ .move = if (s.walk) sim.v(@cos(angle), 0, @sin(angle)) else sim.zero, .run = s.trailed };
+            if (s.trailed) {
+                g.hp = sim.max_hp;
+                g.stamina = sim.max_stamina;
+            }
             var timer = try std.time.Timer.start();
             stepper.run(&g, &phase, frame_dt, input, false, area);
             const sim_lap = timer.lap();
@@ -88,15 +110,17 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             rl.endDrawing();
             sim_time.add(i, sim_lap);
             draw_time.add(i, draw_lap);
+            frame_time.add(i, sim_lap + draw_lap);
         }
         const late = sim_time.mean() + draw_time.mean() > frame_budget_ms;
         over = over or late;
-        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), if (late) "   OVER FRAME BUDGET" else "" });
+        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), ms(frame_time.worst), if (late) "   OVER FRAME BUDGET" else "" });
     }
     return over;
 }
 
 const bench_frames = 360;
+const trail_ring = 8;
 const bench_warmup = 30;
 
 const Tally = struct {
@@ -157,5 +181,31 @@ fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
         session.view.live.count(),
         if (late) "   OVER FRAME BUDGET" else "",
     });
+    return late;
+}
+
+// Raises a ring of ground one brush step at a time, so every frame rebuilds the ground.
+fn benchSculpt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !bool {
+    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    defer session.closeFixture(renderer);
+    const tree = try session.openFixture(renderer, looks, .tree, area);
+    const e = &session.editor;
+    e.deselect();
+    try e.beginStroke();
+    var frame_time = Tally{};
+    for (0..bench_frames + bench_warmup) |i| {
+        var timer = try std.time.Timer.start();
+        const t = @as(f32, @floatFromInt(i)) * frame_dt;
+        e.brush.level = if (i % 2 == 0) 1 else 2;
+        e.paint(tree.x + 3 * @sin(t), tree.z + 3 * @cos(t), false);
+        rl.beginDrawing();
+        try session.drawFixture(renderer, viewer, font, area);
+        finishBenchDraw();
+        rl.endDrawing();
+        frame_time.add(i, timer.read());
+    }
+    try e.endStroke();
+    const late = frame_time.mean() > frame_budget_ms;
+    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ "editor, sculpting", frame_time.mean(), ms(frame_time.worst), if (late) "   OVER FRAME BUDGET" else "" });
     return late;
 }

@@ -278,8 +278,9 @@ pub const Session = struct {
         };
         const spot = start orelse return s.editor.say("Move the camera target to open ground to playtest", .{});
         s.handToPlay(renderer, area);
-        s.playtest = sim.Game.fresh(area);
+        s.playtest = @as(sim.Game, undefined);
         const g = &s.playtest.?;
+        g.reset(area);
         g.pos = spot;
         driver.prime(g, phase, area);
         s.playtest_phase = phase;

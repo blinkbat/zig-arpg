@@ -86,6 +86,7 @@ const SightLine = struct {
         const past_face = @max(@abs(e.x) - w, @abs(e.y) - d);
         const gap_x = @abs(m.x) - @abs(h.x) - w;
         const gap_z = @abs(m.y) - @abs(h.y) - d;
+        if (@max(gap_x, gap_z) >= sight_source_radius) return;
         const gap_normal = (@abs(h.y * m.x - h.x * m.y) - w * @abs(h.y) - d * @abs(h.x)) / line.half_length;
         const penetration = -@max(gap_x, gap_z, gap_normal);
         const feather = @min(feather_cap, @min(w, d) * feather_ratio);

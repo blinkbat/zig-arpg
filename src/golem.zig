@@ -215,8 +215,28 @@ fn mix(a: Pose, b: Pose, u: f32) Pose {
 
 const Blow = game.GolemBlow;
 
-const sweep_edge = std.math.acos(@as(f32, game.golem_blows.get(.sweep).zone.arc));
+// How far out a blow's fist travels so its edge meets an opponent standing at `reach`.
+fn fistReach(reach: f32) f32 {
+    return reach - fist_radius - arena.actor_radius;
+}
+
+const contact = fist_radius + arena.actor_radius;
+const sweep_radius = fistReach(game.golem_blows.get(.sweep).reach);
+// The fist turns short of the wedge's edge by the angle its contact spans there.
+pub const sweep_edge = std.math.acos(@as(f32, game.golem_blows.get(.sweep).zone.sweep)) - std.math.asin(contact / sweep_radius);
 const sweep_trail: f32 = 0.1;
+
+// The body-space point on the sweep's circle `angle` from the facing, at the opponent's torso.
+fn sweepTarget(p: Pose, angle: f32) V {
+    const ahead = vm.vector3Scale(calc.frame(angle, 0).forward, sweep_radius / scale);
+    const body = Rotation.of(-p.pivot).yaw(v(ahead.x, game.torso_y / scale, ahead.z));
+    return v(body.x, body.y - p.hop, body.z - p.surge());
+}
+
+fn sweepAngle(reverse: bool, u: f32) f32 {
+    const from = if (reverse) sweep_edge else -sweep_edge;
+    return std.math.lerp(from, -from, u);
+}
 
 fn cocked(base: Pose, blow: Blow) Pose {
     var p = base;
@@ -229,14 +249,12 @@ fn cocked(base: Pose, blow: Blow) Pose {
             p.brace = 0.5;
         },
         .sweep => {
-            p.swing = -sweep_edge;
-            p.rise = -0.5;
-            p.length = 2.12;
             p.twist = -0.5;
             p.roll = 0.32;
             p.tilt = -0.13;
             p.drop = 0.06;
             p.brace = 0.85;
+            p.aim(sweepTarget(p, sweepAngle(false, 0)));
         },
         .slam => {
             p.swing = 0.12;
@@ -252,9 +270,8 @@ fn cocked(base: Pose, blow: Blow) Pose {
     return p;
 }
 
-// Where the slam's fist comes down: its lane's far end, short of an opponent standing at the reach.
 pub fn slamLanding() V {
-    return v(0, knuckle, (game.golem_blows.get(.slam).reach - fist_radius - arena.actor_radius) / scale);
+    return v(0, knuckle, fistReach(game.golem_blows.get(.slam).reach) / scale);
 }
 
 fn struck(base: Pose, blow: Blow) Pose {
@@ -271,14 +288,12 @@ fn struck(base: Pose, blow: Blow) Pose {
         },
         .sweep => {
             p.pivot = sweep_edge - sweep_trail;
-            p.swing = sweep_edge;
-            p.rise = -0.55;
-            p.length = 2.12;
             p.twist = 0.55;
             p.roll = -0.33;
             p.tilt = 0.22;
             p.drop = 0.06;
             p.brace = 0.85;
+            p.aim(sweepTarget(p, sweepAngle(false, 1)));
         },
         .slam => {
             p.twist = -0.1;
@@ -306,9 +321,11 @@ pub fn of(foe: game.Foe, time: f32) Pose {
             const hold = game.golemCommit(blow);
             const cock: f32 = if (foe.return_sweep) 1 else calc.ease(t, 0, hold - 0.1);
             const set = if (foe.return_sweep) struck(base, blow) else mix(base, cocked(base, blow), cock);
-            var impact = mix(set, end, calc.plunge(t, hold));
+            const strike = calc.plunge(t, hold);
+            var impact = mix(set, end, strike);
             const flight = game.golemFlight(blow, t);
             impact.hop = game.golem_moves.get(blow).hop * 4 * flight * (1 - flight);
+            if (blow == .sweep and cock == 1) impact.aim(sweepTarget(impact, sweepAngle(foe.return_sweep, strike)));
             impact.grit = cock;
             break :blk impact;
         },
@@ -718,27 +735,62 @@ fn pillarShape(pose: Pose) Pillar {
 
 const slam_margin: f32 = 0.12;
 
-pub fn slamImpact(foe: game.Foe, time: f32, target: V, effects: *@import("fx.zig").Effects, area: *arena.Arena) bool {
-    const pose = of(foe, time);
+fn armTouches(pose: Pose, target: V, margin: f32) bool {
     const arm = pillarShape(pose);
-    var hit = false;
     var previous = pose.world(arm.points[0]);
     for (arm.points[1..], 1..) |point, i| {
         const at = pose.world(point);
-        const radius = arena.actor_radius + slam_margin + scale * @max(arm.radii[i - 1], arm.radii[i]) * 1.1;
-        const nearest = calc.closestPointXZ(previous, at, target, 0, 1);
-        hit = hit or calc.distSquaredXZ(nearest, target) <= radius * radius;
-        const side: f32 = if (i % 2 == 0) 1 else -1;
-        const outward = rl.math.vector3Scale(calc.leftXZ(foe.face), -side);
-        effects.burstScaled(.dust, area.grounded(at), outward, 11, 1.2, 2.4);
+        const radius = arena.actor_radius + margin + scale * @max(arm.radii[i - 1], arm.radii[i]) * 1.1;
+        if (calc.distSquaredXZ(calc.closestPointXZ(previous, at, target, 0, 1), target) <= radius * radius) return true;
         previous = at;
     }
-    const fist = pose.world(pose.fist());
-    const ground = area.grounded(fist);
+    return calc.distXZ(pose.worldFist(), target) <= contact + margin;
+}
+
+pub fn slamImpact(foe: game.Foe, time: f32, target: V, effects: *@import("fx.zig").Effects, area: *arena.Arena) bool {
+    const pose = of(foe, time);
+    for (pillarShape(pose).points[1..], 1..) |point, i| {
+        const side: f32 = if (i % 2 == 0) 1 else -1;
+        const outward = rl.math.vector3Scale(calc.leftXZ(foe.face), -side);
+        effects.burstScaled(.dust, area.grounded(pose.world(point)), outward, 11, 1.2, 2.4);
+    }
+    const ground = area.grounded(pose.worldFist());
     effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
     effects.burst(.mud, ground, foe.face, 18, 1.25);
     effects.stain(ground, foe.face, slam_stain, .mud, area);
-    return hit or calc.distXZ(fist, target) <= fist_radius + arena.actor_radius + slam_margin;
+    return armTouches(pose, target, slam_margin);
+}
+
+// Whether the swinging arm passes over `target` between progress `from` and the foe's current progress.
+pub fn sweepContact(foe: game.Foe, from: f32, time: f32, target: V) bool {
+    const hold = game.golemCommit(.sweep);
+    const to = foe.attackProgress();
+    const lo = @max(from, hold);
+    if (to <= lo) return false;
+    const travel = 2 * sweep_edge * sweep_radius * (calc.plunge(to, hold) - calc.plunge(lo, hold));
+    const steps = @max(1, @ceil(travel / fist_radius));
+    var first: V = undefined;
+    var last: V = undefined;
+    var k: f32 = 0;
+    while (k <= steps) : (k += 1) {
+        var at = foe;
+        at.setWindupProgress(std.math.lerp(lo, to, k / steps));
+        const pose = of(at, time);
+        if (armTouches(pose, target, 0)) return true;
+        if (k == 0) first = pose.worldFist();
+        last = pose.worldFist();
+    }
+    return arcTouches(foe.pos, first, last, target);
+}
+
+// Whether `target` meets a fist carried along the circle about `center` from `a` to `b`, the shorter way.
+fn arcTouches(center: V, a: V, b: V, target: V) bool {
+    const from = vm.vector3Subtract(a, center);
+    const to = vm.vector3Subtract(b, center);
+    const at = vm.vector3Subtract(target, center);
+    const turn = calc.crossXZ(from, to);
+    const between = calc.crossXZ(from, at) * turn >= 0 and calc.crossXZ(at, to) * turn >= 0;
+    return between and @abs(calc.lengthXZ(at) - calc.lengthXZ(from)) <= contact;
 }
 
 fn pillar(p: Paper) void {
@@ -933,14 +985,44 @@ test "the slam hits along the posed arm and kicks up dust even on a miss" {
     }
 }
 
-test "the sweep carries the fist across the front from the left at torso height" {
-    const cocked_pose = of(golemAt(.windup, .sweep, game.golemCommit(.sweep)), 0);
-    const swept = of(golemAt(.windup, .sweep, 1), 0);
-    const from = cocked_pose.fist();
-    const to = Rotation.of(swept.pivot).yaw(swept.fist());
-    try std.testing.expect(from.x < -1 and to.x > 1);
-    try std.testing.expectApproxEqAbs(2 * sweep_edge, swept.swing - cocked_pose.swing, 0.001);
-    try std.testing.expect(to.y > 0.5 and to.y < 1.3);
+test "the sweep carries the fist along its reach's circle at torso height from one edge to the other" {
+    const hold = game.golemCommit(.sweep);
+    for ([_]bool{ false, true }) |reverse| {
+        for (0..41) |i| {
+            const t = std.math.lerp(hold - 0.1, 1, @as(f32, @floatFromInt(i)) / 40);
+            var foe = golemAt(.windup, .sweep, t);
+            foe.return_sweep = reverse;
+            const fist = of(foe, 0).worldFist();
+            try std.testing.expectApproxEqAbs(sweep_radius, calc.lengthXZ(fist), 0.001);
+            try std.testing.expectApproxEqAbs(game.torso_y, fist.y, 0.001);
+            try std.testing.expectApproxEqAbs(sweepAngle(reverse, calc.plunge(t, hold)), -calc.yawOf(fist), 0.001);
+        }
+        var foe = golemAt(.recover, .sweep, 0);
+        foe.return_sweep = reverse;
+        try std.testing.expectApproxEqAbs(sweepAngle(reverse, 1), -calc.yawOf(of(foe, 0).worldFist()), 0.001);
+    }
+}
+
+test "the swinging arm strikes out to the reach across its wedge, only where it has passed" {
+    const b = game.golem_blows.get(.sweep);
+    const hold = game.golemCommit(.sweep);
+    try std.testing.expectApproxEqAbs(contact, sweep_radius * @sin(std.math.acos(b.zone.sweep) - sweep_edge), 0.0001);
+    for ([_]bool{ false, true }) |reverse| {
+        var foe = golemAt(.windup, .sweep, 1);
+        foe.return_sweep = reverse;
+        var a: f32 = -sweep_edge;
+        while (a <= sweep_edge) : (a += 0.05) {
+            const out = calc.frame(-a, 0).forward;
+            try std.testing.expect(sweepContact(foe, 0, 0, vm.vector3Scale(out, b.reach - 0.01)));
+            try std.testing.expect(!sweepContact(foe, 0, 0, vm.vector3Scale(out, b.reach + 0.01)));
+        }
+        var halfway = golemAt(.windup, .sweep, std.math.lerp(hold, 1, @sqrt(0.5)));
+        halfway.return_sweep = reverse;
+        for ([_]f32{ 0, 1 }, [_]bool{ true, false }) |end, passed| {
+            const at = vm.vector3Scale(calc.frame(-sweepAngle(reverse, end), 0).forward, b.reach - 0.01);
+            try std.testing.expectEqual(passed, sweepContact(halfway, 0, 0, at));
+        }
+    }
 }
 
 test "the sweeping forearm clears the torso through both passes" {

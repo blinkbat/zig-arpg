@@ -12,6 +12,7 @@ const wardrobe = @import("wardrobe.zig");
 const sim = @import("game.zig");
 const golem = @import("golem.zig");
 const chest_model = @import("chest.zig");
+const fish = @import("fish.zig");
 const controls = @import("controls.zig");
 const ui = @import("editor_ui.zig");
 const Key = @import("editor_input.zig").Key;
@@ -445,6 +446,8 @@ pub const Editor = struct {
             .cracked_soul => .{ 1.1, 0.36 },
             .chest => .{ chest_model.height, chest_model.half_width },
             .bird => .{ 0.64 * s, 0.54 * s },
+            .rat => .{ 0.2 * s, 0.3 * s },
+            .fish => .{ 0.3, fish.tether * s },
             .arch, .pier, .wall => .{ p.shape.top, @max(p.shape.w, p.shape.top / 2) },
             .standing_torch => .{ 1.25 * s, 0.16 * s },
             .wall_torch => unreachable,
@@ -494,7 +497,21 @@ pub const Editor = struct {
             .ok => {},
             .overlap => e.say("Refused: it would sit inside another object", .{}),
             .full => e.say("Refused: the map holds no more {s}", .{kindLabel(kind)}),
+            .dry => e.say("Refused: {s} need water", .{kindLabel(kind)}),
         }
+    }
+
+    pub fn check(e: *Editor, p: Placement, ignore: []const u32) jitter.Refusal {
+        return e.wetOr(p, jitter.check(&e.map, p, ignore));
+    }
+
+    pub fn checkAmong(e: *Editor, standing: *const jitter.Standing, p: Placement) jitter.Refusal {
+        return e.wetOr(p, standing.check(&e.map, p));
+    }
+
+    fn wetOr(e: *Editor, p: Placement, refusal: jitter.Refusal) jitter.Refusal {
+        if (refusal == .ok and p.kind == .fish and !e.groundNow().wet(p.x, p.z)) return .dry;
+        return refusal;
     }
 
     pub fn header(e: *const Editor) Header {
@@ -604,7 +621,7 @@ pub const Editor = struct {
         defer list.deinit(gpa);
         if (edits) |t| try list.appendSlice(gpa, t);
         const kept = list.items.len;
-        for (&e.map.terrain.water, g.cells, 0..) |*w, k, c| {
+        for (&e.map.terrain.water, &g.cells, 0..) |*w, *k, c| {
             if (w.* == terrain.dry or k.wet) continue;
             try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = w.*, .after = terrain.dry });
         }
@@ -810,12 +827,14 @@ pub const Editor = struct {
             e.map.placements.shrinkRetainingCapacity(first);
             e.map.next_id = next_id;
         };
+        var standing = try jitter.Standing.init(gpa, &e.map, &.{});
+        defer standing.deinit(gpa);
         for (e.clipboard.items, 0..) |source, i| {
             var p = source;
             p.x += at.x;
             p.z += at.z;
             if (!e.map.floor().contains(p.x, p.z)) return e.say("Paste would cross the map edge", .{});
-            const refusal = jitter.check(&e.map, p, ids[0..i]);
+            const refusal = e.checkAmong(&standing, p);
             if (refusal != .ok) return e.refuse(refusal, p.kind);
             ids[i] = try e.map.add(p);
         }
@@ -840,6 +859,8 @@ pub const Editor = struct {
         const angle = if (action == .rotate) sign * group_turn else 0;
         const turn = arena.masonry.Turn.of(angle);
         const scale: f32 = if (action != .scale) 1 else if (positive) group_scale else 1.0 / group_scale;
+        var standing = try jitter.Standing.init(gpa, &e.map, e.selection.items);
+        defer standing.deinit(gpa);
         try e.beginGesture();
         for (e.selection.items) |id| {
             const old = if (id == start_id) e.startStandIn() else e.map.at(id).?;
@@ -870,7 +891,7 @@ pub const Editor = struct {
             }
             world.clampFields(p);
             e.touchGeometry(id, p.kind);
-            const refusal = jitter.check(&e.map, p.*, e.selection.items);
+            const refusal = e.checkAmong(&standing, p.*);
             if (refusal != .ok) {
                 const kind = p.kind;
                 try e.cancelGesture();
@@ -1238,7 +1259,7 @@ pub const Editor = struct {
             e.snapWallTorch(g);
         }
         if (fresh or old_x != g.x or old_z != g.z or old_yaw != g.yaw or e.ghost_needs_check) {
-            e.ghost_state = jitter.check(&e.map, g.*, &.{});
+            e.ghost_state = e.check(g.*, &.{});
             e.ghost_needs_check = false;
         }
     }
@@ -1282,7 +1303,7 @@ pub const Editor = struct {
 
     pub fn placeGhost(e: *Editor) !?u32 {
         const g = e.ghost orelse return null;
-        e.ghost_state = jitter.check(&e.map, g, &.{});
+        e.ghost_state = e.check(g, &.{});
         if (e.ghost_state != .ok) return null;
         const id = try e.place(g);
         e.ghost = null;
@@ -1668,6 +1689,18 @@ test "undo and redo track the saved map through look changes and branched histor
     _ = try e.undo();
     _ = try e.redo();
     try testing.expect(e.dirty);
+}
+
+test "a school of fish is refused on dry ground and placed in a pond" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    _ = e.groundNow();
+    try testing.expect(e.ground.fill(&e.map.terrain, terrain.cellAt(0.25, 0.25).?));
+    e.ground_stale = true;
+    try testing.expectEqual(jitter.Refusal.dry, e.check(.{ .kind = .fish, .x = 5, .z = 0 }, &.{}));
+    try testing.expectEqual(jitter.Refusal.ok, e.check(.{ .kind = .fish, .x = 1, .z = 1 }, &.{}));
 }
 
 test "a mid-gesture save becomes a clean redo point when the gesture ends at the saved position" {

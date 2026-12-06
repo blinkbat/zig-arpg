@@ -330,6 +330,7 @@ fn bakeBatch(g: *const terrain.Ground, sheet: Sheet) !grove_mesh.Batch {
     const gpa = std.heap.page_allocator;
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(gpa);
+    if (ground_mesh.sheet(sheet).array) |previous| try list.ensureTotalCapacity(gpa, previous.count);
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer items.deinit(gpa);
     canvas.sink = &list;
@@ -381,10 +382,18 @@ pub fn ground(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader
     }
 }
 
+fn waterSheet(g: *const terrain.Ground) ?*const grove_mesh.Batch {
+    if (g.flat) return null;
+    const sheet = (groundMesh(g) orelse return null).sheet(.water);
+    return if (sheet.items.len == 0) null else sheet;
+}
+
+pub fn hasWater(g: *const terrain.Ground) bool {
+    return waterSheet(g) != null;
+}
+
 pub fn water(g: *const terrain.Ground, shader: rl.Shader) void {
-    if (g.flat) return;
-    const mesh = groundMesh(g) orelse return;
-    grove_mesh.drawBatches(shader, null, &.{mesh.sheet(.water)});
+    grove_mesh.drawBatches(shader, null, &.{waterSheet(g) orelse return});
 }
 
 test "the fixture pond and its bed meet all four faceted banks" {
@@ -496,3 +505,4 @@ test "walls baked tile by tile are the faces one pass over the whole floor emits
     std.mem.sort([3]StoneVertex, @constCast(b), {}, Order.less);
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
 }
+

@@ -114,6 +114,9 @@ pub const Pose = struct {
     flap: f32 = 0,
     fitting: wardrobe.Fitting = .{},
 
+    pub const part = .plumage;
+    pub const layout = .flock;
+
     const Map = struct {
         pose: Pose,
         turn: calc.Rotation,
@@ -130,16 +133,9 @@ pub const Pose = struct {
         return (@as(u24, c.r) << 16) | (@as(u24, c.g) << 8) | c.b;
     }
 
-    fn oval(p: Pen, center: V, radii: V, color: u24) void {
-        const bottom = center.subtract(v(0, radii.y, 0));
-        const top = center.add(v(0, radii.y, 0));
-        const low = paper.ring(7, center.subtract(v(0, radii.y * 0.34, 0)), radii.x * 0.88, radii.z * 0.91);
-        const high = paper.ring(7, center.add(v(0, radii.y * 0.4, 0)), radii.x, radii.z);
-        paper.strip(p, &low, &high, top, color);
-        p.fan(bottom, &low, color);
-    }
+    const oval = paper.oval;
 
-    fn still(s: Pose) Pose {
+    pub fn still(s: Pose) Pose {
         return .{ .pos = s.pos, .yaw = s.yaw, .scale = s.scale, .shade = s.shade, .fitting = s.fitting };
     }
 
@@ -178,39 +174,14 @@ pub const Pose = struct {
     }
 };
 
-fn nextBand(poses: *[]const ?Pose) ?u8 {
-    while (poses.len > 0) {
-        const head = poses.*[0];
-        poses.* = poses.*[1..];
-        if (head) |bird| return bird.fitting.band(.plumage);
-    }
-    return null;
-}
-
-fn sameLayout(a: []const ?Pose, b: []const ?Pose) bool {
-    var left = a;
-    var right = b;
-    while (nextBand(&left)) |band| if (band != nextBand(&right)) return false;
-    return nextBand(&right) == null;
-}
-
-pub fn appendFlock(poses: []const ?Pose, previous: ?[]const ?Pose, mesh: *paper.Mesh) void {
-    for (poses) |optional| if (optional) |pose| pose.append(mesh);
-    const key = paper.Mesh.LayoutKey{ .shape = .flock };
-    if (previous) |prior| if (sameLayout(prior, poses) and mesh.drapeCached(key)) return;
-    const rest = paper.restLayout();
-    for (poses) |optional| if (optional) |pose| pose.still().append(rest);
-    mesh.cacheDrape(key);
-}
-
 test "texture rides with a bird's wings and neck as it flaps and pecks" {
     var still = paper.Mesh{};
     defer still.deinit();
     var moving = paper.Mesh{};
     defer moving.deinit();
     const perched = Pose{ .pos = v(0, 0, 0), .yaw = 0.4 };
-    appendFlock(&.{perched}, null, still.start());
-    appendFlock(&.{Pose{ .pos = perched.pos, .yaw = perched.yaw, .peck = 0.7, .shift = 0.5, .spread = 1, .flap = 0.8 }}, null, moving.start());
+    paper.appendCrowd(Pose, &.{perched}, null, still.start());
+    paper.appendCrowd(Pose, &.{Pose{ .pos = perched.pos, .yaw = perched.yaw, .peck = 0.7, .shift = 0.5, .spread = 1, .flap = 0.8 }}, null, moving.start());
     try paper.expectPaintedOn(still.vertices.items, moving.vertices.items);
 }
 
@@ -237,9 +208,9 @@ test "flock rest UVs follow visible plumage bands through animation and slot cha
     var previous: ?[]const ?Pose = null;
     for (&frames, 0..) |*frame, i| {
         const scratch = paper.restLayout();
-        appendFlock(frame, previous, mesh.start());
+        paper.appendCrowd(Pose, frame, previous, mesh.start());
         if (i == 1) try std.testing.expectEqual(@as(usize, 0), scratch.vertices.items.len);
-        appendFlock(frame, null, fresh.start());
+        paper.appendCrowd(Pose, frame, null, fresh.start());
         try std.testing.expectEqualSlices(paper.Vertex, fresh.vertices.items, mesh.vertices.items);
         previous = frame;
     }

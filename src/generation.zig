@@ -29,6 +29,11 @@ pub const Grass = struct {
     seed_variation: u16 = 0,
 };
 
+pub const Flowers = struct {
+    petal_shape: enum { pointed, rounded, notched } = .pointed,
+    bloom_size: enum { small, medium, large } = .medium,
+};
+
 pub const Kind = std.meta.FieldEnum(Recipes);
 
 const controls = @import("controls.zig");
@@ -52,10 +57,10 @@ pub fn Override(comptime R: type) type {
     return @Type(.{ .@"struct" = .{ .layout = .auto, .fields = &final, .decls = &.{}, .is_tuple = false } });
 }
 
-// One tree's own generator choices; a placement holds one only while some row is set.
 pub const Style = union(enum) {
     tree: Override(Tree),
     snag: Override(Snag),
+    flowers: Override(Flowers),
 
     pub const Model = std.meta.Tag(Style);
 
@@ -136,6 +141,7 @@ pub const Recipes = struct {
     tree: Tree = .{},
     snag: Snag = .{},
     grass: Grass = .{},
+    flowers: Flowers = .{},
 
     pub fn with(recipes: Recipes, style: ?Style) Recipes {
         var out = recipes;
@@ -207,6 +213,10 @@ pub const Recipes = struct {
                 .crown => "Change the number of\nprongs at the break.",
                 .roots => "Shape the exposed roots\nwhere they meet the ground.",
                 .seed_variation => seed,
+            },
+            .flowers => switch (rowField(Flowers, row)) {
+                .petal_shape => "Choose the outline of each petal.",
+                .bloom_size => "Scale the bloom at the stem tip.",
             },
             .grass => switch (rowField(Grass, row)) {
                 .tuft => "Choose a mix of tuft sizes\nor a single growth habit.",

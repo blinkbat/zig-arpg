@@ -45,11 +45,13 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
             .bird => "Bird",
+            .rat => "Rat",
+            .fish => "Fish",
             .cracked_soul => world.Item.cracked_soul.name(),
             .chest => "Chest",
             .bloat => "Caustic Bloat",
@@ -79,7 +81,7 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .pib, .slime, .bloat, .golem, .bird => .units,
+            .hero, .pib, .slime, .bloat, .golem, .bird, .fish, .rat => .units,
             .tree, .snag, .stump, .ruins, .brazier, .rocks => .props,
             .grass, .small_rocks, .tall_grass, .cattails, .flowers => .decor,
             .floor => .ground,
@@ -106,8 +108,9 @@ pub const Model = enum {
 
     pub fn parts(m: Model) []const Part {
         return switch (m) {
-            .cracked_soul, .chest => &.{},
+            .cracked_soul, .chest, .fish => &.{},
             .bird => &.{.plumage},
+            .rat => &.{.fur},
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
             .golem => &.{ .mud, .drips },
             .hero => &.{ .hat, .coat, .cape },
@@ -151,11 +154,12 @@ const floor_parts = blk: {
 pub const Part = enum {
     hat, coat, cape, hide, trousers, bark, leaves, wood, blades, stone, bowl, moss,
     sac, tendrils, gel, veins, bloat_eye, cliff, plumage, loam, dirt, dark_dirt, light_grass, mud, drips,
-    sand, river_gravel, red_clay, pine_duff, dry_grass, lichen, rock, pebble, stump_bark, heartwood, tall_blades, reeds, cattail_heads, stems, petals,
+    sand, river_gravel, red_clay, pine_duff, dry_grass, lichen, rock, pebble, stump_bark, heartwood, tall_blades, reeds, cattail_heads, stems, petals, fur,
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
             .plumage => "Plumage",
+            .fur => "Fur",
             .mud => "Mud", .drips => "Drips",
             .bloat_eye => "Eye",
             .sac => "Gas sac", .tendrils => "Tendrils", .gel => "Gel", .veins => "Veins",
@@ -171,7 +175,10 @@ pub const Part = enum {
     }
 
     pub fn procedural(p: Part) bool {
-        return part_models.get(p).generator() != null;
+        return switch (part_models.get(p)) {
+            .tree, .snag, .grass => true,
+            else => false,
+        };
     }
 
     // Each object's seed picks its point in the part's Variation range.
@@ -198,6 +205,7 @@ pub const Part = enum {
     pub fn pigment(p: Part) u24 {
         return switch (p) {
             .plumage => 0xf6f3e9,
+            .fur => 0x7b6d62,
             .mud => 0x7a6450, .drips => 0x4f3e2f,
             .bloat_eye => 0xc9ffc2,
             .sac => 0xa97098, .tendrils => 0x382037, .gel => 0x84d0b6, .veins => 0xc28cae,
@@ -371,9 +379,9 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec3({d},{d},{d})", .{ c.red, c.green, c.blue });
         density.* = render_target.glslFloat(part.density());
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
-            .cracked_soul, .chest => unreachable,
+            .cracked_soul, .chest, .fish => unreachable,
             .hero, .pib, .golem => .paper,
-            .bird, .bloat, .slime => .local,
+            .bird, .rat, .bloat, .slime => .local,
             .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers => .world,
         };
         const cover_index: i32 = if (part.cover()) |painted| @intFromEnum(painted) else -1;
@@ -843,7 +851,7 @@ pub const Cuts = struct {
     slots: [max_cuts]?Cut = @splat(null),
 
     fn find(c: *const Cuts, cut: Cut) ?u8 {
-        for (c.slots, 0..) |slot, i| if (slot) |s| if (std.meta.eql(s, cut)) return @intCast(i);
+        for (&c.slots, 0..) |*slot, i| if (slot.*) |s| if (std.meta.eql(s, cut)) return @intCast(i);
         return null;
     }
 
@@ -919,7 +927,7 @@ fn writeMaterial(texels: *MaterialTexels, column: usize, part: Part, m: Material
 fn materialTexels(looks: Looks, cuts: *const Cuts, texels: *MaterialTexels) void {
     for (texels) |*r| @memset(r, .{ 0, 0, 0, 0 });
     for (std.enums.values(Part), 0..) |part, i| writeMaterial(texels, i, part, materialOf(looks, part));
-    for (cuts.slots, part_count..) |slot, column| if (slot) |cut| {
+    for (&cuts.slots, part_count..) |*slot, column| if (slot.*) |cut| {
         writeMaterial(texels, column, cut.part, cut.tailor.over(materialOf(looks, cut.part)));
     };
 }

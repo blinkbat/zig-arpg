@@ -418,6 +418,8 @@ pub const View = struct {
         view.gates = .{};
         view.braziers = .{};
         view.game.birds = .{};
+        view.game.rats = .{};
+        view.game.schools = .{};
         view.game.items = .{};
         view.game.chests = .{};
         var c = Collection{ .recipes = recipes };
@@ -438,7 +440,7 @@ pub const View = struct {
     }
 
     fn collectOne(view: *View, p: Placement, ground: *const arena.terrain.Ground, c: *Collection, area: *arena.Arena) !void {
-        if (!grove.baked(p.kind)) return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), c);
+        if (!grove.baked(p.kind)) return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), ground, c);
         if (p.id != world.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
         const matrices = grove.liveMatrices(p, ground, c.recipes, batch.items);
@@ -453,11 +455,13 @@ pub const View = struct {
         }
     }
 
-    fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, c: *Collection) void {
+    fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, ground: *const arena.terrain.Ground, c: *Collection) void {
         switch (cap) {
             .items => view.game.items.append(arena.standing(seated)) catch {},
             .chests => view.game.chests.append(.{ .at = arena.chestOf(seated) }) catch {},
             .birds => view.game.birds.append(sim.Bird.spawn(seated, fitting)) catch {},
+            .rats => view.game.rats.append(sim.Rat.spawn(seated, fitting)) catch {},
+            .schools => if (sim.School.spawn(seated, ground)) |s| view.game.schools.append(s) catch {},
             .gates => view.gates.append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
             .braziers => view.braziers.append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
             .spawns => c.spawns.append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
@@ -554,7 +558,8 @@ fn buildRim(points: *Rim, e: *const editor.Editor) void {
         for (1..steps + 1) |k| {
             const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
             const next = e.overlayPoint(std.math.lerp(a[0], b[0], t) * rim_inset, std.math.lerp(a[1], b[1], t) * rim_inset);
-            if (k > 1 and points.get(points.len - 1).y == next.y and points.get(points.len - 2).y == next.y) {
+            const drawn = points.constSlice();
+            if (k > 1 and drawn[drawn.len - 1].y == next.y and drawn[drawn.len - 2].y == next.y) {
                 points.buffer[points.len - 1] = next;
             } else points.appendAssumeCapacity(next);
         }
@@ -585,8 +590,8 @@ test "a large sculpted floor draws four rim segments until an edge changes heigh
 test "a generator rule change marks only that model's specimens dirty" {
     const area = try arena.testArena();
     defer area.destroy();
-    const kinds = [_]world.Kind{ .tree, .snag, .grass, .arch, .brazier };
-    for ([_]gen.Kind{ .tree, .snag, .grass }) |changed| {
+    const kinds = [_]world.Kind{ .tree, .snag, .grass, .flowers, .arch, .brazier };
+    for (std.enums.values(gen.Kind)) |changed| {
         var recipes = gen.Recipes{};
         recipes.step(changed, 0, true);
         var original = Collection{ .recipes = .{} };
@@ -948,3 +953,4 @@ test "a failed bake keeps its cause until the input changes or a flush retries i
     try std.testing.expectEqual(previous, area.version());
     try std.testing.expectEqual(@as(usize, 2), view.bakes);
 }
+
