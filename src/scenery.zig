@@ -67,7 +67,7 @@ pub fn build(kind: Kind, seed: u64, sink: anytype) void {
         .stump => stump(sink, r),
         .tall_grass => tallGrass(sink, r),
         .cattails => cattails(sink, r),
-        .flowers => flowers(sink, r),
+        .flowers => flowers(sink, r, petalTone(seed)),
         else => unreachable,
     }
 }
@@ -240,7 +240,15 @@ fn cattails(sink: anytype, r: std.Random) void {
     }
 }
 
-fn flowers(sink: anytype, r: std.Random) void {
+const petal_tones = [_]u24{ Part.petals.pigment(), 0xb9a6e0, 0xa9c6ea, 0xf2ecd8, 0xeeb4c4 };
+
+// A stream of its own, so the tone never moves the patch's shape.
+fn petalTone(seed: u64) Color {
+    var prng = std.Random.DefaultPrng.init(seed +% calc.seed_mix);
+    return wardrobe.hexColor(petal_tones[prng.random().uintLessThan(usize, petal_tones.len)], 255);
+}
+
+fn flowers(sink: anytype, r: std.Random, petal: Color) void {
     const stems = 3 + r.uintLessThan(usize, 3);
     for (0..stems) |_| {
         const at = around(r, 0.07);
@@ -248,7 +256,7 @@ fn flowers(sink: anytype, r: std.Random) void {
         const lean = between(r, 0.1, 0.3);
         blade(sink, .stems, at.root, at.out, lean, height, 0.014, 0, Part.stems.color());
         const head = vec.vector3Add(at.root, v(at.out.x * lean * height, height, at.out.z * lean * height));
-        bloom(sink, r, head, at.out);
+        bloom(sink, r, head, at.out, petal);
     }
     const leaves = 3 + r.uintLessThan(usize, 2);
     for (0..leaves) |_| {
@@ -257,14 +265,13 @@ fn flowers(sink: anytype, r: std.Random) void {
     }
 }
 
-fn bloom(sink: anytype, r: std.Random, center: V, out: V) void {
+fn bloom(sink: anytype, r: std.Random, center: V, out: V, petal: Color) void {
     const petals = 5;
     const normal = vec.vector3Normalize(vec.vector3Add(v(0, 1, 0), vec.vector3Scale(out, 0.5)));
     const u = calc.leftXZ(out);
     const w = vec.vector3CrossProduct(normal, u);
     const length = between(r, 0.05, 0.07);
     const turn = r.float(f32) * tau;
-    const petal = Part.petals.color();
     for (0..petals) |i| {
         const a = turn + tau * @as(f32, @floatFromInt(i)) / petals;
         const dir = vec.vector3Add(vec.vector3Scale(u, @cos(a)), vec.vector3Scale(w, @sin(a)));
@@ -317,6 +324,22 @@ test "every scenery kind is a scenery kind with a seeded mesh that stays near it
         build(kind, seed, &again);
         try std.testing.expectEqual(b.hi, again.hi);
     };
+}
+
+test "placed flowers bloom in every petal tone across seeds" {
+    const Petals = struct {
+        seen: [petal_tones.len]bool = @splat(false),
+
+        fn face(s: *@This(), part: Part, _: V, _: V, _: V, c: Color) void {
+            if (part != .petals) return;
+            for (petal_tones, &s.seen) |tone, *seen| {
+                if (std.meta.eql(c, wardrobe.hexColor(tone, 255))) seen.* = true;
+            }
+        }
+    };
+    var petals = Petals{};
+    for (0..64) |seed| build(.flowers, seed, &petals);
+    for (petals.seen) |seen| try std.testing.expect(seen);
 }
 
 test "a solid prop's box stands inside its mesh and no taller" {

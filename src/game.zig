@@ -60,6 +60,7 @@ const hurt_flash: f32 = 0.45;
 const foe_flash_visible: f32 = 0.06;
 const hero_flash_visible: f32 = 0.19;
 const queue_window: f32 = 0.15;
+const chain_window: f32 = 0.25;
 // How fast a foe falls into or out of its stride, per second.
 const pace_rate: f32 = 4;
 const parry_duration: f32 = 0.40;
@@ -674,7 +675,7 @@ pub const Game = struct {
     state: enum { playing, dead } = .playing,
     death_age: f32 = 0,
     action: Action = .idle,
-    ended: Action = .idle,
+    chain: f32 = 0,
     cut: melee.Cut = .fore,
     roll_heading: V = v(0, 0, -1),
     attack_roots: ?[trail_ticks]V = null,
@@ -956,6 +957,7 @@ pub const Game = struct {
         g.rest = @max(0, g.rest - tick);
         g.queue_time = @max(0, g.queue_time - tick);
         if (g.queue_time == 0) g.queued = .idle;
+        g.chain = @max(0, g.chain - tick);
         g.refreshTarget(area);
         if (input.toggle_lock) {
             g.target = if (g.target == null) g.nearestTarget(area) else null;
@@ -968,7 +970,7 @@ pub const Game = struct {
         if (request != .idle and (request != .parry or g.climb == null)) {
             g.queued = request;
             g.queue_warned = false;
-            g.queue_time = queue_window;
+            g.queue_time = if (request == .swing and g.action == .swing) g.timer + queue_window else queue_window;
             const free_direction = if (input.combat_press) |press| press.direction else input.combatDirection();
             const directional_roll = if (input.combat_press) |press| press.moving_roll else input.movingRoll();
             g.queue_direction = if (directional_roll) free_direction else locked_aim orelse free_direction;
@@ -1015,7 +1017,6 @@ pub const Game = struct {
                 walking = input.moving();
             }
         }
-        g.ended = .idle;
         if (g.rest == 0) g.stamina = @min(max_stamina, g.stamina + (if (g.guard) guard_regen else stamina_regen) * tick);
         g.advanceAction(input, &walking, area);
         if (g.state != .playing) return;
@@ -1049,7 +1050,8 @@ pub const Game = struct {
             .stagger => stagger_time,
             .idle, .swing, .heavy => unreachable,
         };
-        g.cut = if (action == .swing and g.ended == .swing and g.cut == .fore) .back else .fore;
+        g.cut = if (action == .swing and g.chain > 0 and g.cut == .fore) .back else .fore;
+        g.chain = 0;
         g.action = action;
         g.timer = duration;
         g.duration = duration;
@@ -1110,7 +1112,7 @@ pub const Game = struct {
             .idle, .stagger, .parry => {},
         }
         if (g.timer == 0) {
-            g.ended = g.action;
+            if (g.action == .swing) g.chain = chain_window;
             g.action = .idle;
         }
     }
@@ -2766,10 +2768,28 @@ test "chained light swings alternate forehand and backhand, and a fresh swing is
         g.update(.{}, area);
     }
     try std.testing.expectEqual(Action.idle, g.action);
-    g.update(.{}, area);
+    advance(&g, ticksOf(chain_window), .{}, area);
     g.update(.{ .attack = true, .aim = g.face }, area);
     try std.testing.expectEqual(Action.swing, g.action);
     try std.testing.expectEqual(melee.Cut.fore, g.cut);
+}
+
+test "a light press early in a swing or just after it still chains the backhand" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]bool{ true, false }) |early| {
+        var g = Game.with(.{ .pos = zero, .face = v(1, 0, 0) }, area);
+        g.clearFoes();
+        g.update(.{ .attack = true, .aim = g.face }, area);
+        if (early) g.update(.{ .attack = true, .aim = g.face }, area);
+        while (g.action == .swing) g.update(.{}, area);
+        if (early) g.update(.{}, area) else {
+            advance(&g, ticksOf(chain_window) - 2, .{}, area);
+            g.update(.{ .attack = true, .aim = g.face }, area);
+        }
+        try std.testing.expectEqual(Action.swing, g.action);
+        try std.testing.expectEqual(melee.Cut.back, g.cut);
+    }
 }
 
 test "sprinting spends stamina according to ground covered and exhaustion returns to a walk" {
