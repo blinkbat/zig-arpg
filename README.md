@@ -6,7 +6,7 @@ A silent, top-down 3D action RPG in Zig 0.14.1 and raylib. Explore moss-covered 
 
 Open `zig-out/bin/wanderer.exe`, or run `.\run.cmd` to build and play. The executable embeds its fonts and shaders. The build wrapper finds Zig in the sibling `.zigtoolchain` directory or on PATH.
 
-Choose **Play** on the title screen. Press **Esc** or the controller's **Menu** button during play to pause. Use left or right on the filter row to preview a preset, or open it to adjust individual effects. Drag a slider with the mouse or select it and press left or right on the keyboard or D-pad. Shift or LB takes larger steps. Holding a direction glides after a short delay. Presets, **Reset to Default**, and **All Off** apply immediately. Depth Blur keeps the hero in focus, Bloom adds halos, and Vignette darkens the corners. The HUD and menus stay sharp. The game keeps your settings for the session.
+Choose **Play** on the title screen. Press **Esc** or the controller's **Menu** button during play to pause. Open **Debug** for coordinates, frame timing, time of day, the editor and retro filters. Use left or right on the **Retro Filters** row to preview a preset, or open it to adjust individual effects. Drag a slider with the mouse or select it and press left or right on the keyboard or D-pad. Shift or LB takes larger steps. Holding a direction glides after a short delay. Presets, **Reset to Default**, and **All Off** apply immediately. Depth Blur keeps the hero in focus, Bloom adds halos, and Vignette darkens the corners. The HUD and menus stay sharp. The game keeps your settings for the session.
 
 | Action | Keyboard and mouse | Controller |
 | --- | --- | --- |
@@ -30,6 +30,12 @@ Choose **Play** on the title screen. Press **Esc** or the controller's **Menu** 
 
 ### Visibility and combat
 
+For a bug screenshot, turn on **Debug → Coordinates** and point at a landmark such as a tree, boulder or ruin. The gold tag names its kind and the one-based number of its `at:` record in the current map. The readout includes the map name, placement X/Z and seed so the object can be found in the saved map. The grid follows the terrain and labels intersections in world X/Z. The pointer also reports ground elevation. The toggle lasts for the session, including the editor and F5 playtests.
+
+World objects fade into sight and fade away as sight closes. Their visual effects follow the same transition. A dropped Cracked Soul gathers light as it appears. Collecting it awards the souls immediately while its glow and rising trails fade away.
+
+The hero starts with fixed attributes. Vitality governs health, Endurance governs stamina and its recovery, Dexterity scales both strikes with the starting sword, and Luck affects enemy item drops. See [Character systems](SYSTEMS.md) for weapon classes, rewards, and the planned roles of Strength and Intelligence.
+
 The hero’s sight is short by lantern at night and widens with the sun toward noon. Unexplored ground fades to black beyond the light. Previously seen terrain stays dim blue until you rise again. Gateposts, standing masonry, trunks, and snags cast fog that softens with distance behind them. Open doorways admit sight for the hero and enemies. Nearby braziers extend visibility where the hero has a clear view. Enemies and their cast shadows fade together at the edge of sight. Stone, trunks, and foliage in front of the hero darken over the hidden hero, or lighten where the cover is already dark. Doorways also admit movement beneath their arches, and blades meet individual stones at the height of the swing.
 
 Lock-on selects the nearest visible living enemy in range. Flick the right stick toward another visible enemy to switch. The camera stays centered on the hero, including during lock-on. Running spends stamina. After a recovery delay stamina returns, more slowly while guarding. An unaffordable action flashes the stamina bar amber and gives a short controller rumble. Movement strafes while attacks and guard face the selected foe. A moving dodge follows your movement direction.
@@ -49,6 +55,8 @@ Play opens the first shipping map by name, or an empty floor if there are none. 
 | Caustic Bloat | It flies over cliffs and can rise beyond sword reach. A hit or its own close-range burst releases a lingering poison cloud. Other foes caught inside take damage too. |
 | Mud Golem | It whacks, sweeps wide, and from mid range starts a leaping slam. Step aside or dodge the slam: it breaks through guard and parry. One parry is not enough to stun it. |
 
+To escape a foe, leave its territory and pull clear of it. It heads home carrying its wounds. If it spots you along the way, it can turn back, chase you down, and attack again.
+
 Pibs sometimes drop a Cracked Soul. Look for a white light with rising trails and press Y nearby to gain souls. The editor lists Cracked Soul under **Interactables**.
 
 Chests block movement and blades but not sight. Stand at a chest's front and press Y: the lid swings open and a banner shows what was inside. A Cracked Soul gives souls and a Flask adds a flask. Each chest opens once per life and closes again when you rise.
@@ -59,7 +67,7 @@ Under **Units**, place a bird to see it peck and take flight when approached, or
 
 ## Editor
 
-Open **Editor** from the title or pause menu to edit a map and its models.
+Open **Debug → Editor** from the title or pause menu to edit a map and its models.
 
 ### Placing objects
 

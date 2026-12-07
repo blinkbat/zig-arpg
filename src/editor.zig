@@ -432,10 +432,16 @@ pub const Editor = struct {
         return v(p.x, arena.floor_y + e.seated(p).lift, p.z);
     }
 
-    pub fn bound(e: *const Editor, p: Placement) struct { center: V, radius: f32 } {
+    pub const PickBound = struct { center: V, radius: f32 };
+
+    pub fn bound(e: *const Editor, p: Placement) PickBound {
+        return placementBound(e.seated(p));
+    }
+
+    pub fn placementBound(p: Placement) PickBound {
         const s = p.scale;
         if (p.kind == .wall_torch) {
-            const torch = arena.brazierOf(e.seated(p));
+            const torch = arena.brazierOf(p);
             return .{ .center = torch.world(v(0, 1.06, 0.18)), .radius = 0.36 * s };
         }
         const size: [2]f32 = switch (p.kind) {
@@ -465,7 +471,7 @@ pub const Editor = struct {
         };
         const half = size[0] / 2;
         const tipped = trunks.Lean.degrees(p.lean, p.lean_dir).apply(v(0, half, 0));
-        return .{ .center = rl.math.vector3Add(e.groundPoint(p), tipped), .radius = @max(size[1], half * 0.6) };
+        return .{ .center = rl.math.vector3Add(v(p.x, arena.floor_y + p.lift, p.z), tipped), .radius = @max(size[1], half * 0.6) };
     }
 
     pub fn groundNow(e: *Editor) *const terrain.Ground {

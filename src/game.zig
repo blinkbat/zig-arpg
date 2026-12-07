@@ -24,12 +24,49 @@ pub const roll_time: f32 = 0.46;
 pub const stagger_time: f32 = 0.46;
 const fall_time: f32 = 3.6;
 const roll_recovery_start: f32 = 0.68;
-pub const max_hp = 100;
-pub const max_stamina = 125;
+const max_hp = 100;
+const max_stamina = 125;
 // Stamina per second: spent running at full speed, and regained after the recovery delay, unguarded or guarding.
 const run_cost: f32 = 14;
 const stamina_regen: f32 = 42;
 const guard_regen: f32 = 10;
+
+pub const Stats = struct {
+    const starting = 10;
+
+    vitality: u8 = starting,
+    endurance: u8 = starting,
+    strength: u8 = starting,
+    dexterity: u8 = starting,
+    intelligence: u8 = starting,
+    luck: u8 = starting,
+
+    pub fn maxHp(s: Stats) u16 {
+        return max_hp + 5 * @as(u16, s.vitality) - 5 * starting;
+    }
+
+    pub fn maxStamina(s: Stats) f32 {
+        return max_stamina + 5 * (@as(f32, @floatFromInt(s.endurance)) - starting);
+    }
+
+    fn staminaRegen(s: Stats, guarding: bool) f32 {
+        const base = if (guarding) guard_regen else stamina_regen;
+        return base * (1 + (@as(f32, @floatFromInt(s.endurance)) - starting) * 0.02);
+    }
+
+    fn weaponDamage(s: Stats, class: enum { light, heavy }, base: u8) u8 {
+        const stat = switch (class) {
+            .light => s.dexterity,
+            .heavy => s.strength,
+        };
+        const scaled = @as(u32, base) * (starting + @as(u32, stat));
+        return @intCast(@min(255, (scaled + starting) / (2 * starting)));
+    }
+
+    fn rollsDrop(s: Stats, odds: u8, random: std.Random) bool {
+        return random.uintLessThan(u16, @as(u16, odds) * (2 * starting)) < starting + @as(u16, s.luck);
+    }
+};
 pub const stamina_flash_time: f32 = 0.24;
 pub const torso_y: f32 = 0.95;
 pub const focus_y: f32 = 0.9;
@@ -52,6 +89,9 @@ const flask_heal: u8 = 55;
 pub const roll_turn_start: f32 = 0.65;
 pub const roll_exit_end: f32 = 0.96;
 const aggro_range: f32 = 4.85;
+const leash_radius: f32 = 18;
+const leash_grace: f32 = 2;
+const return_timeout: f32 = 20;
 const foe_spacing: f32 = 0.82;
 const guard_reach: f32 = 2.05;
 const quake_reach: f32 = 12;
@@ -226,6 +266,7 @@ pub const Input = struct {
 pub const FoeState = enum {
     idle,
     chase,
+    returning,
     windup,
     recover,
     stagger,
@@ -237,7 +278,7 @@ pub const FoeState = enum {
     pub fn disrupted(s: FoeState) bool {
         return switch (s) {
             .stagger, .stunned, .fallen => true,
-            .idle, .chase, .windup, .recover, .crouch, .dash => false,
+            .idle, .chase, .returning, .windup, .recover, .crouch, .dash => false,
         };
     }
 
@@ -395,6 +436,9 @@ pub fn slotsFor(kind: FoeKind) usize {
 
 pub const Foe = struct {
     pos: V,
+    home: V,
+    outside_time: f32 = 0,
+    return_left: f32 = 0,
     kind: FoeKind,
     velocity: V = zero,
     face: V = v(0, 0, 1),
@@ -426,7 +470,7 @@ pub const Foe = struct {
 
     pub fn spawn(kind: FoeKind, pos: V) Foe {
         const hp = tuning(kind).hp;
-        return .{ .pos = if (tuning(kind).sac) v(pos.x, pos.y + cruise_height, pos.z) else pos, .flight_anchor = pos.y, .kind = kind, .hp = hp, .max_hp = hp };
+        return .{ .pos = if (tuning(kind).sac) v(pos.x, pos.y + cruise_height, pos.z) else pos, .home = pos, .flight_anchor = pos.y, .kind = kind, .hp = hp, .max_hp = hp };
     }
 
     pub fn fromSpawn(s: arena.Spawn) Foe {
@@ -535,7 +579,7 @@ pub const Foe = struct {
             .windup => 1 - calc.ramp(f.timer, 0, f.attack().tell),
             .crouch => 1 - calc.ramp(f.timer, 0, f.tune().dash.?.tell),
             .recover, .dash => 1,
-            .idle, .chase, .stagger, .stunned, .fallen => 0,
+            .idle, .chase, .returning, .stagger, .stunned, .fallen => 0,
         };
     }
 
@@ -623,6 +667,18 @@ pub const chest_capacity = arena.PlacementCap.chests.drawn();
 pub const cracked_soul_value = 20;
 pub const chest_flasks = 1;
 pub const ground_item: Item = .cracked_soul;
+pub const GroundPickup = struct {
+    pos: V,
+    born: ?f32 = null,
+    collected: ?f32 = null,
+
+    pub fn opacity(p: GroundPickup, time: f32) f32 {
+        const duration = @import("vision.zig").TerrainFade.seconds;
+        const end = p.collected orelse time;
+        const shown = if (p.born) |start| calc.ease(end - start, 0, duration) else 1;
+        return if (p.collected != null) shown * (1 - calc.ease(time - end, 0, duration)) else shown;
+    }
+};
 pub const item_capacity = arena.max_items + arena.max_spawns;
 comptime {
     for (std.enums.values(FoeKind)) |kind| {
@@ -658,7 +714,7 @@ pub const Acquired = struct { item: Item, at: f32 };
 pub const Reach = union(enum) { item: usize, chest: usize };
 
 pub const Game = struct {
-    items: std.BoundedArray(V, item_capacity) = .{},
+    items: std.BoundedArray(GroundPickup, item_capacity) = .{},
     chests: std.BoundedArray(Chest, chest_capacity) = .{},
     drop_luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     acquired: ?Acquired = null,
@@ -678,7 +734,8 @@ pub const Game = struct {
     gassed: f32 = 0,
     target: ?usize = null,
     vision: @import("vision.zig").Vision = .{},
-    hp: u8 = max_hp,
+    stats: Stats = .{},
+    hp: u16 = max_hp,
     stamina: f32 = max_stamina,
     stamina_flash: f32 = 0,
     queue_warned: bool = false,
@@ -725,7 +782,7 @@ pub const Game = struct {
         g.* = .{ .pos = area.heroStart(), .face = facingOf(area.heroStartYaw()) };
         if (area.hasShowers()) g.weather = .showers(std.crypto.random.int(u32));
         g.drop_luck = std.Random.DefaultPrng.init(std.crypto.random.int(u64));
-        g.items.appendSliceAssumeCapacity(area.items());
+        for (area.items()) |pos| g.items.appendAssumeCapacity(.{ .pos = pos, .born = g.time });
         for (area.chests()) |c| g.chests.appendAssumeCapacity(.{ .at = c });
         g.placeFoes(area.spawns());
         for (area.birds()) |p| g.birds.appendAssumeCapacity(Bird.spawn(p, area.cuts().fitting(p)));
@@ -743,6 +800,10 @@ pub const Game = struct {
     pub fn with(fields: anytype, area: *arena.Arena) Game {
         var g = fresh(area);
         inline for (std.meta.fields(@TypeOf(fields))) |field| @field(g, field.name) = @field(fields, field.name);
+        if (@hasField(@TypeOf(fields), "stats")) {
+            if (!@hasField(@TypeOf(fields), "hp")) g.hp = g.stats.maxHp();
+            if (!@hasField(@TypeOf(fields), "stamina")) g.stamina = g.stats.maxStamina();
+        }
         return g;
     }
 
@@ -860,7 +921,9 @@ pub const Game = struct {
     pub fn nearbyItem(g: *const Game, area: *arena.Arena) ?usize {
         var nearest: ?usize = null;
         var best: f32 = 1.25 * 1.25;
-        for (g.items.constSlice(), 0..) |p, i| {
+        for (g.items.constSlice(), 0..) |pickup, i| {
+            if (pickup.collected != null) continue;
+            const p = pickup.pos;
             const distance = rl.math.vector3DistanceSqr(g.pos, p);
             if (distance > best or !area.clearStrike(v(g.pos.x, g.pos.y + 0.5, g.pos.z), v(p.x, p.y + 0.4, p.z))) continue;
             nearest = i;
@@ -910,7 +973,7 @@ pub const Game = struct {
     fn interact(g: *Game, area: *arena.Arena) void {
         switch (g.reachable(area) orelse return) {
             .item => |i| {
-                _ = g.items.swapRemove(i);
+                g.items.slice()[i].collected = g.time;
                 g.acquire(ground_item, g.time);
             },
             .chest => |i| {
@@ -942,6 +1005,12 @@ pub const Game = struct {
         defer if (g.climb == null) area.settle(&g.pos, &g.fall, tick);
         if (g.climb != null) g.velocity = zero;
         g.time += tick;
+        var remaining = g.items.len;
+        while (remaining > 0) {
+            remaining -= 1;
+            const pickup = g.items.get(remaining);
+            if (pickup.collected != null and pickup.opacity(g.time) == 0) _ = g.items.swapRemove(remaining);
+        }
         if (g.acquired) |current| {
             if (g.time - current.at >= notice_time) {
                 if (g.pending_notices.len == 0) {
@@ -1023,9 +1092,9 @@ pub const Game = struct {
                 g.face = calc.directionOrFacing(attack_direction, g.face);
                 g.start(g.queued);
                 g.queued = .idle;
-            } else if (input.heal and g.flasks > 0 and g.hp < max_hp) {
+            } else if (input.heal and g.flasks > 0 and g.hp < g.stats.maxHp()) {
                 g.flasks -= 1;
-                g.hp = @min(max_hp, g.hp +| flask_heal);
+                g.hp = @min(g.stats.maxHp(), g.hp +| flask_heal);
                 g.fx.burst(.heal, g.pos, zero, 14, 0.65);
                 g.motor_high = @max(g.motor_high, 0.15);
             } else if (if (input.moving() and g.fall == 0) area.ladderStart(g.pos, calc.dirXZ(zero, input.move)) else null) |c| {
@@ -1046,7 +1115,7 @@ pub const Game = struct {
                 walking = input.moving();
             }
         }
-        if (g.rest == 0) g.stamina = @min(max_stamina, g.stamina + (if (g.guard) guard_regen else stamina_regen) * tick);
+        if (g.rest == 0) g.stamina = @min(g.stats.maxStamina(), g.stamina + g.stats.staminaRegen(g.guard) * tick);
         g.advanceAction(input, &walking, area);
         if (g.state != .playing) return;
         for (&g.foes, 0..) |*f, i| {
@@ -1055,7 +1124,7 @@ pub const Game = struct {
             g.advanceFoe(f, area);
             if (g.state != .playing) return;
             if (f.hp == 0) continue;
-            const striding = f.state == .chase and distXZ(from, f.pos) > 0;
+            const striding = (f.state == .chase or f.state == .returning) and distXZ(from, f.pos) > 0;
             f.pace = calc.approach(f.pace, if (striding) 1 else 0, pace_rate * tick, pace_rate * tick);
             const girth = f.tune().girth;
             for (g.foes[0..i]) |*other| {
@@ -1157,7 +1226,7 @@ pub const Game = struct {
             return;
         }
         const direction = calc.dirXZ(g.pos, f.pos);
-        f.wound(w.damage);
+        f.wound(g.stats.weaponDamage(.light, w.damage));
         f.velocity = offset(f.velocity, direction, w.knockback * t.knockback_scale);
         f.climb = null;
         if (f.hp == 0) {
@@ -1175,8 +1244,8 @@ pub const Game = struct {
     fn defeat(g: *Game, f: *Foe, area: *arena.Arena) void {
         f.hp = 0;
         g.souls += f.tune().souls;
-        if (f.tune().drop_odds) |odds| if (g.drop_luck.random().uintLessThan(u8, odds) == 0)
-            g.items.appendAssumeCapacity(area.grounded(f.pos));
+        if (f.tune().drop_odds) |odds| if (g.stats.rollsDrop(odds, g.drop_luck.random()))
+            g.items.appendAssumeCapacity(.{ .pos = area.grounded(f.pos), .born = g.time });
         if (f.tune().sac) {
             f.velocity = zero;
             g.fx.rupture(f.pos, bloat_model.burst_height, bloat_model.burst_radius);
@@ -1287,18 +1356,18 @@ pub const Game = struct {
         return if (count == 1) ready[0] else ready[g.luck.random().uintLessThan(usize, count)];
     }
 
-    fn flyBloat(g: *Game, f: *Foe, distance: f32, area: *arena.Arena) void {
+    fn flyBloat(g: *Game, f: *Foe, goal: V, distance: f32, area: *arena.Arena) void {
         const t = f.tune();
-        f.face = faceToward(f.pos, g.pos, f.face);
+        f.face = faceToward(f.pos, goal, f.face);
         f.flight_choice = @max(0, f.flight_choice - tick);
-        if (distance < 3 and f.flight_choice == 0) {
+        if (f.state == .chase and distance < 3 and f.flight_choice == 0) {
             const random = g.luck.random();
             f.flight_lift = if (f.flight_lift == 0 and random.float(f32) < 0.35) calc.between(random, 2.2, 3.7) else 0;
             f.flight_choice = if (f.flight_lift > 0) 1.8 else 3;
         }
         const approach = calc.ease(distance, 1.5, 3.5);
-        const cruise = @max(f.flight_anchor, g.pos.y) + cruise_height;
-        const desired = std.math.lerp(g.pos.y, cruise, approach) + f.flight_lift;
+        const cruise = @max(f.flight_anchor, goal.y) + cruise_height;
+        const desired = if (f.state == .returning) cruise else std.math.lerp(goal.y, cruise, approach) + f.flight_lift;
         const next = offset(f.pos, f.face, @min(distance, t.speed * tick));
         const ahead = area.flightFloor(next);
         const nose = offset(f.pos, f.face, @min(distance, arena.actor_radius));
@@ -1310,7 +1379,7 @@ pub const Game = struct {
             f.pos.z = next.z;
         }
         f.stride += tick * t.cadence;
-        if (f.flight_lift == 0 and sameLevel(f.pos, g.pos)) if (g.chooseBlow(f, distance, area)) |i| f.windUp(i);
+        if (f.state == .chase and f.flight_lift == 0 and sameLevel(f.pos, goal)) if (g.chooseBlow(f, distance, area)) |i| f.windUp(i);
         if (f.dripDue(distXZ(before, f.pos))) {
             g.fx.drip(offset(f.pos, f.face, -bloat_model.drip_back), bloat_model.drip_height, .ichor);
             const gap = g.fx.random().float(f32);
@@ -1324,19 +1393,55 @@ pub const Game = struct {
         f.dash_cooldown = @max(0, f.dash_cooldown - tick);
         for (&f.recharge) |*wait| wait.* = @max(0, wait.* - tick);
         f.settleStun();
+        const outside = distXZ(g.pos, f.home) > leash_radius;
+        if (!outside) f.outside_time = 0 else if (f.state != .idle and f.state != .returning) {
+            f.outside_time += tick;
+        }
+        if (f.state == .chase and f.return_left == 0 and f.outside_time >= leash_grace) {
+            f.state = .returning;
+            f.pursuit = .{};
+            f.return_left = return_timeout;
+            f.flight_lift = 0;
+        }
         if (f.climb) |*c| {
             if (area.climbStep(c, &f.pos, &f.face, tick)) f.climb = null;
             f.stride += tick * t.cadence;
             return;
         }
-        switch (f.state) {
-            .idle => if (distance < aggro_range and (if (t.sac) clearTorso(f.pos, g.pos, area) else area.sight().sightCoverage(f.pos, g.pos) > 0)) {
+        if ((f.state == .idle and !outside) or
+            (f.return_left > 0 and (f.state == .returning or f.state == .chase))) {
+            const spotted = distance < aggro_range and
+                (if (t.sac) clearTorso(f.pos, g.pos, area) else area.sight().sightCoverage(f.pos, g.pos) > 0);
+            if (spotted and f.state != .chase) {
                 f.state = .chase;
-            },
-            .chase => {
-                if (t.sac) return g.flyBloat(f, distance, area);
-                f.face = faceToward(f.pos, g.pos, f.face);
-                const level = sameLevel(f.pos, g.pos);
+                f.pursuit = .{};
+                return;
+            }
+            if (!spotted and f.state == .chase) {
+                f.state = .returning;
+                f.pursuit = .{};
+                f.flight_lift = 0;
+            }
+        }
+        switch (f.state) {
+            .idle => {},
+            .chase, .returning => {
+                const returning = f.state == .returning;
+                const goal = if (returning) f.home else g.pos;
+                if (returning) {
+                    f.return_left = @max(0, f.return_left - tick);
+                    const arrived = distXZ(f.pos, goal) < 0.6 and (t.sac or sameLevel(f.pos, goal));
+                    if (arrived or f.return_left == 0) {
+                        f.state = .idle;
+                        f.pursuit = .{};
+                        f.outside_time = 0;
+                        f.return_left = 0;
+                        return;
+                    }
+                }
+                if (t.sac) return g.flyBloat(f, goal, distXZ(f.pos, goal), area);
+                f.face = faceToward(f.pos, goal, f.face);
+                const level = !returning and sameLevel(f.pos, g.pos);
                 const lunge = if (t.dash) |dash| level and f.dash_cooldown == 0 and distance >= dash.min_range and distance <= dash.max_range else false;
                 if (if (level) g.chooseBlow(f, distance, area) else null) |i| {
                     f.windUp(i);
@@ -1345,7 +1450,7 @@ pub const Game = struct {
                     f.timer = t.dash.?.tell;
                     f.dash_cooldown = t.dash.?.cooldown;
                 } else {
-                    const target = area.pursuitTarget(f.pos, g.pos, t.ladders, &f.pursuit);
+                    const target = area.pursuitTarget(f.pos, goal, t.ladders, &f.pursuit);
                     f.face = faceToward(f.pos, target, f.face);
                     const pace = if (t.hops) f.hopDrive() else 1;
                     const before = f.pos;
@@ -1459,7 +1564,7 @@ pub const Game = struct {
         const crushing = f.attack().crushing;
         if (facing and !crushing and g.parryActive()) {
             g.parry_spent = true;
-            g.stamina = @min(max_stamina, g.stamina + 12);
+            g.stamina = @min(g.stats.maxStamina(), g.stamina + 12);
             f.state = .stagger;
             f.timer = parry_reel;
             f.velocity = offset(zero, away, -4.25);
@@ -1751,6 +1856,118 @@ test "a wall between the hero and a chest blocks its prompt and interaction" {
     try std.testing.expect(g.chests.get(0).opened != null);
 }
 
+test "a brief escape resets the leash timer and a sustained escape sends foes home wounded" {
+    var map = @import("world.zig").World{ .floor_w = 64, .floor_d = 64 };
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    for ([_]FoeKind{ .pib, .slime, .golem, .bloat }) |kind| {
+        var foe = Foe.spawn(kind, zero);
+        foe.hp = 1;
+        foe.state = .chase;
+        g.pos = v(leash_radius + 4, 0, 0);
+        for (0..ticksOf(leash_grace / 2)) |_| g.advanceFoe(&foe, area);
+        try std.testing.expectEqual(FoeState.chase, foe.state);
+        g.pos.x = leash_radius - 1;
+        g.advanceFoe(&foe, area);
+        try std.testing.expectEqual(0, foe.outside_time);
+        g.pos.x = leash_radius + 4;
+        for (0..ticksOf(leash_grace) + 2) |_| g.advanceFoe(&foe, area);
+        try std.testing.expectEqual(FoeState.returning, foe.state);
+        for (0..ticksOf(return_timeout)) |_| {
+            g.advanceFoe(&foe, area);
+            if (foe.state == .idle) break;
+        }
+        try std.testing.expectEqual(FoeState.idle, foe.state);
+        try std.testing.expect(distXZ(foe.pos, foe.home) < 0.6);
+        try std.testing.expectEqual(1, foe.hp);
+        g.pos = v(2, 0, 0);
+        g.advanceFoe(&foe, area);
+        try std.testing.expectEqual(FoeState.chase, foe.state);
+    }
+}
+
+test "attack-moving home acquires beyond melee range, pursues, fights and resumes the home order" {
+    var map = @import("world.zig").World{ .floor_w = 96, .floor_d = 96 };
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    var foe = Foe.spawn(.slime, zero);
+    foe.pos.x = leash_radius + 1;
+    foe.state = .returning;
+    foe.return_left = return_timeout;
+    g.pos = foe.pos;
+    g.pos.x += aggro_range - 0.5;
+    const encounter_x = foe.pos.x;
+    for (0..ticksOf(6)) |_| {
+        g.advanceFoe(&foe, area);
+        if (foe.state == .windup) break;
+    }
+    try std.testing.expectEqual(FoeState.windup, foe.state);
+    try std.testing.expect(foe.pos.x > encounter_x + 1);
+    g.pos.x += aggro_range * 2;
+    for (0..ticksOf(8)) |_| {
+        g.advanceFoe(&foe, area);
+        if (foe.pos.x < encounter_x) break;
+    }
+    try std.testing.expectEqual(FoeState.returning, foe.state);
+    try std.testing.expect(foe.pos.x < encounter_x);
+    g.pos.x = foe.pos.x + 3;
+    g.advanceFoe(&foe, area);
+    try std.testing.expectEqual(FoeState.chase, foe.state);
+}
+
+test "vitality and endurance set resource pools, healing and guarded recovery" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .stats = Stats{ .vitality = 50, .endurance = 20 } }, area);
+    g.clearFoes();
+    try std.testing.expectEqual(300, g.hp);
+    try std.testing.expectEqual(175, g.stamina);
+    g.hp -= 1;
+    g.update(.{ .heal = true }, area);
+    try std.testing.expectEqual(300, g.hp);
+    try std.testing.expectEqual(flask_count - 1, g.flasks);
+    g.stamina = 150;
+    g.update(.{}, area);
+    try std.testing.expectApproxEqAbs(150 + 50.4 * tick, g.stamina, 0.0001);
+    const before = g.stamina;
+    g.update(.{ .guard = true }, area);
+    try std.testing.expectApproxEqAbs(before + 12 * tick, g.stamina, 0.0001);
+}
+
+test "both starter sword attacks use dexterity and heavy weapons use strength" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .stats = Stats{ .dexterity = 30 } }, area);
+    for ([_]Action{ .swing, .heavy }) |action| {
+        var foe = Foe.spawn(.golem, zero);
+        g.strike(&foe, action, area);
+        try std.testing.expectEqual(foe.max_hp - 2 * action.strike().?.damage, foe.hp);
+    }
+    try std.testing.expectEqual(3, g.stats.weaponDamage(.heavy, 3));
+    g.stats.strength = 30;
+    try std.testing.expectEqual(6, g.stats.weaponDamage(.heavy, 3));
+}
+
+test "luck increases an eligible foe's drop probability" {
+    var seed = std.Random.DefaultPrng.init(42);
+    var boosted = seed;
+    const stats = Stats{ .luck = 30 };
+    var base_count: usize = 0;
+    var boosted_count: usize = 0;
+    for (0..4096) |_| {
+        if ((Stats{}).rollsDrop(4, seed.random())) base_count += 1;
+        if (stats.rollsDrop(4, boosted.random())) boosted_count += 1;
+    }
+    try std.testing.expect(base_count > 900 and base_count < 1150);
+    try std.testing.expect(boosted_count > 1900 and boosted_count < 2200);
+}
+
 test "Pib drops follow the quarter chance and other foes leave no item" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1761,12 +1978,24 @@ test "Pib drops follow the quarter chance and other foes leave no item" {
     for (0..32) |_| {
         var pib = Foe.spawn(.pib, zero);
         g.defeat(&pib, area);
-        if (rolls.random().uintLessThan(u8, tuning(.pib).drop_odds.?) == 0) expected += 1;
+        if (rolls.random().uintLessThan(u16, 80) < 20) expected += 1;
     }
     try std.testing.expect(expected > 0 and expected < 32);
     var slime = Foe.spawn(.slime, zero);
     g.defeat(&slime, area);
     try std.testing.expectEqual(expected, g.items.len);
+}
+
+test "collecting a partially revealed pickup fades from its current brightness" {
+    const duration = @import("vision.zig").TerrainFade.seconds;
+    var pickup = GroundPickup{ .pos = zero, .born = 0 };
+    try std.testing.expectEqual(@as(f32, 0), pickup.opacity(0));
+    try std.testing.expectEqual(@as(f32, 1), pickup.opacity(duration));
+    const mid = duration / 2;
+    pickup.collected = mid;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), pickup.opacity(mid), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), pickup.opacity(duration), 0.0001);
+    try std.testing.expectEqual(@as(f32, 0), pickup.opacity(2 * duration));
 }
 
 test "a placed Cracked Soul waits for a nearby interact press and pays once" {
@@ -1785,6 +2014,9 @@ test "a placed Cracked Soul waits for a nearby interact press and pays once" {
     try std.testing.expectEqual(@as(u16, 0), g.souls);
     g.update(.{ .interact = true }, area);
     g.update(.{ .interact = true }, area);
+    try std.testing.expectEqual(@as(?usize, null), g.nearbyItem(area));
+    try std.testing.expect(g.items.get(0).opacity(g.time) > 0);
+    advance(&g, ticksOf(@import("vision.zig").TerrainFade.seconds), .{}, area);
     try std.testing.expectEqual(@as(usize, 0), g.items.len);
     try std.testing.expectEqual(@as(u16, cracked_soul_value), g.souls);
 }

@@ -60,6 +60,8 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 
 ## Rendering
 
+- Fade every element into and out of view. For world objects, use continuous sight opacity and carry it through the model, particles, lights and shadows. Cull only at zero opacity. Apply the same transition rule to spawning, removal and UI effects. Verify an intermediate frame in both directions.
+
 - Keep the whole game low-poly, including terrain, props and characters. Round silhouettes with a few broad, flat-shaded facets. Vary shape, proportions, size, color and texture scale within each material or family. Keep variation stable across frames and map loads. Cliff faces are brown earth, and built ruins are stone.
 - **Shadows:** the sun's shadow map caches the static casters in `sun_static` and draws actors over a copy of it whenever actors, the light or the snapped target change (`Renderer.sunlightMap`, `Renderer.drawShadows`). Anything that changes static geometry must call `Renderer.dropCachedShadows`.
 - **Vegetation draws:** `grove.Batch` is one world-space VBO per category, drawn as contiguous runs of the visible `Item`s the view `sees`. Item order is draw-run order.

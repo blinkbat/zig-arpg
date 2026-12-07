@@ -192,7 +192,7 @@ pub const Viewer = struct {
                 .stagger => if (cue) g.start(.stagger),
                 .fallen => g.state = .dead,
             }
-            g.stamina = sim.max_stamina;
+            g.stamina = g.stats.maxStamina();
             g.update(input, area);
             if (clip == .block or clip == .parry) g.foes[0].hp = 0;
             g.pos = preview_origin;
@@ -326,7 +326,7 @@ pub const Viewer = struct {
                 .rocks, .small_rocks, .stump, .tall_grass, .cattails => viewer.scenery.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.scenery.?.count),
             }
         }
-        if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())) });
+        if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1) });
         if (model == .hero) paper.translucent(art.previewSwoosh, .{ &viewer.game, camera });
     }
 

@@ -309,7 +309,7 @@ pub const Session = struct {
 
     pub fn drawFixture(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, area: *arena.Arena) !void {
         try s.view.frame(&s.editor, renderer, s.draft, driver.frame_dt, area);
-        try s.draw(renderer, viewer, font, &.{}, false, area);
+        try s.draw(renderer, viewer, font, &.{}, false, true, area);
     }
 
     pub fn shootFixture(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, area: *arena.Arena, comptime name: []const u8) !void {
@@ -424,12 +424,12 @@ pub const Session = struct {
         return false;
     }
 
-    pub fn draw(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, area: *arena.Arena) !void {
+    pub fn draw(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, performance: bool, area: *arena.Arena) !void {
         rl.clearBackground(.black);
         if (s.playtest) |*g| {
             const camera = cameraFor(g);
             try renderer.draw(g, camera, s.playtest_phase, settings, @floatCast(rl.getTime()), s.draft, area);
-            hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, area);
+            hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, performance, area);
             return;
         }
         if (s.look.isolated) {

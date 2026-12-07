@@ -22,6 +22,7 @@ const FrozenFrame = play_view.FrozenFrame;
 const SceneDraw = play_view.SceneDraw;
 const shot = @import("shot.zig");
 const bench = @import("bench.zig");
+const debug_view = @import("debug_view.zig");
 
 pub fn main() !void {
     var args = try std.process.argsWithAllocator(std.heap.page_allocator);
@@ -98,6 +99,7 @@ pub fn main() !void {
     defer pad.stop();
     var ui = menu.State{ .looks = looks };
     var frozen: ?FrozenFrame = null;
+    var coordinate_alpha: f32 = 0;
     var session = EditorSession{ .editor = editor.Editor.init(store.root) };
     defer session.deinit();
     const map_name: []const u8 = if (map_path) |path| (world.Store{ .root = store.root }).nameOf(path) orelse "" else starting orelse "";
@@ -127,6 +129,12 @@ pub fn main() !void {
         } else if (rl.isWindowFocused()) {
             const previous = ui.screen;
             if (ui.update(frame.menu, pad.using_pad, rl.getMousePosition(), size, dt)) break;
+            if (ui.advance_clock) {
+                ui.advance_clock = false;
+                phase = step.passTime(phase, 0, true);
+                step.prime(&g, phase, area);
+                frozen = null;
+            }
             if (ui.screen == .map) {
                 try session.enter(&map, map_name, &renderer, ui.looks, area);
                 try session.view.frame(&session.editor, &renderer, session.draft, 0, area);
@@ -151,8 +159,18 @@ pub fn main() !void {
         }
         rl.beginDrawing();
         defer rl.endDrawing();
+        const fade_step = dt / vision.TerrainFade.seconds;
+        coordinate_alpha = if (ui.coordinates) @min(1, coordinate_alpha + fade_step) else @max(0, coordinate_alpha - fade_step);
         if (ui.screen == .map) {
-            try session.draw(&renderer, &viewer, font, &ui.filter, pad.using_pad, area);
+            try session.draw(&renderer, &viewer, font, &ui.filter, pad.using_pad, ui.performance, area);
+            if (coordinate_alpha > 0) {
+                const name = session.editor.name.constSlice();
+                if (session.playtest) |*play| {
+                    _ = debug_view.draw(font, .playtest, name, session.editor.map.placements.items, play.pos, cameraFor(play), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
+                } else if (!session.look.isolated) {
+                    _ = debug_view.draw(font, .editor, name, session.editor.map.placements.items, session.editor.orbit.target, session.editor.orbit.camera(), session.view.filter(&ui.filter), session.editor.builtGround(), rl.getMousePosition(), coordinate_alpha);
+                }
+            }
             frozen = null;
             continue;
         }
@@ -160,6 +178,10 @@ pub fn main() !void {
         const mode: SceneDraw = if (next == null) .live else if (std.meta.eql(next, frozen)) .reuse else .freeze;
         const retained = try draw(&renderer, font, &g, phase, pad.using_pad, &ui, @floatCast(rl.getTime()), mode, area);
         frozen = if (retained) next else null;
+        if (coordinate_alpha > 0 and (ui.screen == .playing or ui.screen == .paused or (ui.screen == .debug and ui.debug_from == .paused))) {
+            const name = if (session.started) session.editor.name.constSlice() else if (map_path) |path| std.fs.path.basename(path) else map_name;
+            _ = debug_view.draw(font, .play, name, map.placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
+        }
     }
 }
 

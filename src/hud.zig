@@ -182,9 +182,13 @@ test "lost health holds, then drains, and resets on healing or restart" {
     try std.testing.expectEqual(@as(f32, 0.4), chip.update(&game, 0.4));
 }
 
+pub fn clockText(buf: *[8]u8, phase: f32) [:0]const u8 {
+    const minutes: u32 = @intFromFloat(vision.hourOf(phase) * 60);
+    return std.fmt.bufPrintZ(buf, "{d:0>2}:{d:0>2}", .{minutes / 60, minutes % 60}) catch unreachable;
+}
+
 fn dayDial(phase: f32) void {
     const c = v2(51, 42);
-    const hour = vision.hourOf(phase);
     const day = vision.sunElevation(phase) >= 0;
     const half_day = vision.midnight - vision.noon;
     const sky = if (day) col(93, 126, 161, 245) else col(31, 40, 64, 245);
@@ -199,10 +203,8 @@ fn dayDial(phase: f32) void {
     rl.drawCircleV(at, 6.5, withAlpha(light, 70));
     rl.drawCircleV(at, 3.6, light);
     if (!day) rl.drawCircleV(v2(at.x + 2.2, at.y - 1.4), 2.9, sky);
-    const minutes: u32 = @intFromFloat(hour * 60);
     var buf: [8]u8 = undefined;
-    const clock = std.fmt.bufPrintZ(&buf, "{d:0>2}:{d:0>2}", .{minutes / 60, minutes % 60}) catch unreachable;
-    art.engraved(art.data, clock, c.x, c.y + 22, 16, 0, parchment);
+    art.engraved(art.data, clockText(&buf, phase), c.x, c.y + 22, 16, 0, parchment);
 }
 
 fn equipment(font: rl.Font, g: *const sim.Game, pad: bool, h: f32) void {
@@ -260,7 +262,7 @@ fn markHeights(f: sim.Foe) @import("paper.zig").Marks {
     };
 }
 
-pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl.Camera3D, settings: *const Settings, foe_visibility: *const [sim.foe_slots]f32, context: enum { play, playtest }, area: *@import("arena.zig").Arena) void {
+pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl.Camera3D, settings: *const Settings, foe_visibility: *const [sim.foe_slots]f32, context: enum { play, playtest }, performance: bool, area: *@import("arena.zig").Arena) void {
     const pixels = @import("render_target.zig").windowPixels();
     const view = View{ .w = pixels.x, .h = pixels.y, .scale = 1 };
     _ = view.enter();
@@ -268,10 +270,10 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     const w = view.w;
     const h = view.h;
     dayDial(phase);
-    const hp = @as(f32, @floatFromInt(g.hp)) / @as(f32, sim.max_hp);
+    const hp = @as(f32, @floatFromInt(g.hp)) / @as(f32, @floatFromInt(g.stats.maxHp()));
     meter(health_bar, hp, if (g.poisoned()) poison else blood, health_chip.update(g, hp));
     const sb = stamina_bar;
-    meter(sb, g.stamina / sim.max_stamina, endurance, 0);
+    meter(sb, g.stamina / g.stats.maxStamina(), endurance, 0);
     if (g.stamina_flash > 0) {
         const fade = @import("calc.zig").ramp(g.stamina_flash, 0, sim.stamina_flash_time);
         const amber = col(246, 179, 92, @intFromFloat(235 * fade));
@@ -279,9 +281,11 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         rl.drawRectangleRec(sb, col(234, 146, 74, @intFromFloat(80 * fade)));
     }
     var buf: [64]u8 = undefined;
-    const fps = rl.getFPS();
-    const perf = std.fmt.bufPrintZ(&buf, "{d} fps   {d:.1} ms", .{ fps, 1000 / @as(f32, @floatFromInt(@max(1, fps))) }) catch unreachable;
-    right(art.data, perf, w - 30, 18, 16, 0, parchment);
+    if (performance) {
+        const fps = rl.getFPS();
+        const perf = std.fmt.bufPrintZ(&buf, "{d} fps   {d:.1} ms", .{ fps, 1000 / @as(f32, @floatFromInt(@max(1, fps))) }) catch unreachable;
+        right(art.data, perf, w - 30, 18, 16, 0, parchment);
+    }
     equipment(font, g, pad, h);
     const purse = rl.Rectangle.init(w - 152, h - 58, 122, 32);
     rl.drawRectangleRec(purse, panel_fill);

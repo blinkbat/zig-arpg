@@ -298,7 +298,7 @@ const surface_fragment = blk: {
     const shapes = std.fmt.comptimePrint("const float trunkCorner = {d}, diagonalScale = {d};\nconst mat2 goldenTurn = mat2({d}, {d}, {d}, {d});\n", .{
         @import("trunks.zig").corner, @import("trunks.zig").diagonal, @cos(golden), @sin(golden), -@sin(golden), @cos(golden),
     });
-    const lighting_constants = std.fmt.comptimePrint("uniform vec3 itemLights[{d}];\n", .{game.item_capacity}) ++ std.fmt.comptimePrint("const float sunDepthSpan = {d}, sunExtent = {d}, fireRange = {d}, visionSpan = {d};\nconst vec2 lanternClip = vec2({d}, {d});\n", .{
+    const lighting_constants = std.fmt.comptimePrint("uniform vec4 itemLights[{d}];\n", .{game.item_capacity}) ++ std.fmt.comptimePrint("const float sunDepthSpan = {d}, sunExtent = {d}, fireRange = {d}, visionSpan = {d};\nconst vec2 lanternClip = vec2({d}, {d});\n", .{
         sun_far - sun_near, sun_extent, fire_range, vision.span, lamp_near, lamp_far,
     });
     const ground_glsl = std.fmt.comptimePrint(
@@ -509,6 +509,8 @@ pub const Renderer = struct {
     uniforms: Uniforms,
     materials: wardrobe.Finishes,
     screen: retro.Screen = .{},
+    menu_icon: retro.Screen = .{},
+    menu_title: retro.Screen = .{},
     previous_actors: ?art.Actors = null,
     previous_light: V = v(0, 0, 0),
     sunlight_matrix: rl.Matrix = undefined,
@@ -664,6 +666,8 @@ pub const Renderer = struct {
         rl.unloadTexture(r.paper);
         rl.unloadTexture(r.visibility);
         r.screen.deinit();
+        r.menu_icon.deinit();
+        r.menu_title.deinit();
         rl.unloadRenderTexture(r.sun);
         rl.unloadRenderTexture(r.sun_static);
         rl.unloadRenderTexture(r.lamp);
@@ -1001,13 +1005,10 @@ pub const Renderer = struct {
         r.set(.daylight, air.day);
         r.set(.fogColor, air.mist);
         r.set(.lantern, held);
-        var lights: std.BoundedArray(V, game.item_capacity) = .{};
-        for (g.items.constSlice()) |p| {
-            if (!g.vision.everything and (calc.distSquaredXZ(g.pos, p) > vision.day_radius * vision.day_radius or area.sight().sightCoverage(g.pos, p) <= 0)) continue;
-            lights.appendAssumeCapacity(art.crackedSoulCenter(p));
-        }
+        var lights: std.BoundedArray(rl.Vector4, game.item_capacity) = .{};
+        for (g.items.constSlice()) |pickup| if (pickupLight(g, pickup, fade, area)) |light| lights.appendAssumeCapacity(light);
         r.set(.itemCount, @as(i32, @intCast(lights.len)));
-        if (lights.len > 0) rl.setShaderValueV(r.surface, r.uniforms.get(.@"itemLights[0]"), &lights.buffer, .vec3, @intCast(lights.len));
+        if (lights.len > 0) rl.setShaderValueV(r.surface, r.uniforms.get(.@"itemLights[0]"), &lights.buffer, .vec4, @intCast(lights.len));
         r.set(.eye, camera.position);
         r.set(.time, fx_time);
         const perspective = camera.projection == .perspective;
@@ -1170,6 +1171,32 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena) !void {
     if (crossing == 0) return error.FoeLayerProbeMissedCrossing;
     if (triple == 0) return error.FoeLayerProbeMissedTripleOverlap;
     if (occluded == 0) return error.FoeLayerProbeMissedOccluder;
+}
+
+fn pickupLight(g: *const Game, pickup: game.GroundPickup, fade: ?*const vision.TerrainFade, area: *arena.Arena) ?rl.Vector4 {
+    const opacity = pickup.opacity(g.time) * g.vision.renderOpacity(g.pos, pickup.pos, fade, area);
+    if (opacity == 0) return null;
+    const center = art.crackedSoulCenter(pickup.pos);
+    return rl.Vector4.init(center.x, center.y, center.z, opacity);
+}
+
+test "pickup and its ground light share partial sight and collection opacity" {
+    var map = world.World{};
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    g.vision.setPhase(vision.midnight, null);
+    var pickup = game.GroundPickup{ .pos = g.pos };
+    pickup.pos.x += g.vision.reach * 0.75;
+    const partial = pickupLight(&g, pickup, null, area).?.w;
+    try std.testing.expect(partial > 0 and partial < 1);
+    pickup.collected = g.time;
+    g.time += vision.TerrainFade.seconds / 2;
+    try std.testing.expectApproxEqAbs(partial / 2, pickupLight(&g, pickup, null, area).?.w, 0.0001);
+    pickup.pos.x += g.vision.reach;
+    try std.testing.expect(pickupLight(&g, pickup, null, area) == null);
 }
 
 test "offscreen fades retain their batch positions without reserving framebuffers" {

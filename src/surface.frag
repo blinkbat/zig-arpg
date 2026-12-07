@@ -744,10 +744,10 @@ void shade() {
     }
     float itemLight = 0.0;
     for (int i = 0; i < itemCount; ++i) {
-        vec3 delta = itemLights[i] - position;
+        vec3 delta = itemLights[i].xyz - position;
         float d2 = dot(delta, delta);
         float falloff = max(0.0, 1.0 - d2 / 2.25);
-        itemLight += falloff * falloff * max(dot(n, delta), 0.0) * inversesqrt(max(d2, 0.01));
+        itemLight += itemLights[i].w * falloff * falloff * max(dot(n, delta), 0.0) * inversesqrt(max(d2, 0.01));
     }
     if (landform && itemLight > filtered.g)
         filtered = max(filtered, vec2(min(1.0, itemLight) * groundTransmission(sightCircle.xy, fogAt)));

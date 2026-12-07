@@ -887,7 +887,7 @@ test "controller-only menu and combat drive the selected XInput motors through i
     const up = @intFromEnum(Button.@"D-pad up");
     const down = @intFromEnum(Button.@"D-pad down");
     const right = @intFromEnum(Button.@"D-pad right");
-    for ([_]u16{ confirm, down, right, confirm, down, 0, down, right, back, down, confirm, back, up, 0, up, confirm }) |buttons| {
+    for ([_]u16{ confirm, down, confirm, down, right, confirm, down, 0, down, right, back, 0, back, down, confirm, back, up, 0, up, confirm }) |buttons| {
         const frame = Pad.sample(&c, buttons, 0);
         try std.testing.expect(!ui.update(frame.menu, true, mouse, size, sim.tick));
     }

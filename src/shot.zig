@@ -40,6 +40,8 @@ pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
     const play = playing(looks);
+    try step(captureCoordinates, .{ renderer, font, play, area });
+    try step(captureMenuMotion, .{ renderer, font, looks, area });
     try step(captureSoulGrove, .{ renderer, font, looks, area });
     try step(captureChests, .{ renderer, viewer, font, looks, area });
     try step(captureTreePreview, .{ renderer, looks, area });
@@ -65,6 +67,50 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(captureMapEditor, .{ renderer, viewer, font, looks, area });
     try step(Viewer.captureSheet, .{ viewer, font, looks });
     return step(Viewer.captureMotion, .{ viewer, font, looks });
+}
+
+fn captureCoordinates(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, area: *arena.Arena) !void {
+    var map = try world.loadBundled(world.fixture_map);
+    defer map.deinit();
+    const index = for (map.placements.items, 0..) |p, i| {
+        if (p.kind == .tree) break i;
+    } else return error.FixtureMissingTree;
+    const tree = map.placements.items[index];
+    var g = sim.Game.fresh(area);
+    g.pos = area.grounded(infront(tree.x, tree.z));
+    driver.prime(&g, vision.morning, area);
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    _ = try draw(renderer, font, &g, vision.morning, false, &play, 0, .live, area);
+    const camera = cameraFor(&g);
+    const ground = area.groundMap();
+    const x = g.pos.x + 2;
+    const z = g.pos.z - 1;
+    const marker = play.filter.projectWorld(sim.v(x, ground.surfaceY(x, z), z), camera, render_target.windowPixels());
+    const hit = @import("debug_view.zig").groundPoint(camera, &play.filter, ground, marker) orelse return error.CoordinateMarkerMissed;
+    if (rl.math.vector3Distance(hit, sim.v(x, ground.surfaceY(x, z), z)) > 0.03) return error.CoordinateMarkerMismatch;
+    const crown = editor.Editor.placementBound(ground.seat(tree)).center;
+    const pointer = play.filter.projectWorld(crown, camera, render_target.windowPixels());
+    const selected = @import("debug_view.zig").draw(font, .play, world.fixture_map, map.placements.items, g.pos, camera, &play.filter, ground, pointer, 1);
+    if (selected != index) return error.WrongTreeLabel;
+    try capture_image.saveScreen("debug-coordinates.png");
+}
+
+fn captureMenuMotion(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    var g = sim.Game.fresh(area);
+    driver.prime(&g, vision.morning, area);
+    const ui = menu.State{ .looks = looks };
+    var sheet = capture_image.Sheet.init(96, 8, 360, 160);
+    defer sheet.deinit();
+    try capture(renderer, font, &g, vision.morning, .{ .screen = .debug, .debug_row = .filter, .looks = looks }, "debug-menu.png", area);
+    for (0..96) |i| {
+        rl.beginDrawing();
+        defer rl.endDrawing();
+        const seconds = @as(f32, @floatFromInt(i)) / 12;
+        _ = try draw(renderer, font, &g, vision.morning, false, &ui, seconds, if (i == 0) .freeze else .reuse, area);
+        try sheet.addScreen(rl.Rectangle.init(46, 177, 360, 160), i);
+    }
+    try sheet.save("menu-motion.png");
 }
 
 // Every step holds whole Games by value; inlined together their frames outgrow the stack.
@@ -150,12 +196,13 @@ fn captureSoulGrove(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     var meadow = world.World{};
     defer meadow.deinit();
     meadow.start.z = 1.8;
-    _ = try meadow.add(.{ .kind = .cracked_soul, .x = 5.7, .z = 0.4 });
+    _ = try meadow.add(.{ .kind = .cracked_soul, .x = 2.7, .z = 0.4 });
     _ = try meadow.add(.{ .kind = .tree, .x = -3, .z = 0.8, .seed = 131, .style = .{ .tree = .{ .trunk_height = .tall, .bough_height = .high } } });
     _ = try meadow.add(.{ .kind = .bush, .x = 3.2, .z = -1.5, .seed = 131, .style = .{ .tree = .{ .bough_height = .low } } });
     try renderer.loadMap(&meadow, area);
     defer reloadFixture(renderer, area);
-    const g = sim.Game.fresh(area);
+    var g = sim.Game.fresh(area);
+    g.time = vision.TerrainFade.seconds;
     try capture(renderer, font, &g, vision.noon, playing(looks), "bush-and-tree.png", area);
     try capture(renderer, font, &g, vision.midnight, playing(looks), "cracked-soul.png", area);
 }
@@ -828,12 +875,15 @@ fn checkFrozenFrame(renderer: *lighting.Renderer, font: rl.Font, area: *arena.Ar
     if (hashes[0] == hashes[1] or hashes[2] == hashes[3]) return error.FrozenFilmDidNotChange;
     ui.filter = .{};
     var direct_hash: u64 = 0;
-    for ([_]SceneDraw{ .freeze, .reuse }) |mode| {
+    for ([_]f32{ 0, 0, 0.75 }, 0..) |seconds, i| {
+        const mode: SceneDraw = if (i == 0) .freeze else .reuse;
         rl.beginDrawing();
         defer rl.endDrawing();
-        if (!try draw(renderer, font, g, vision.noon, false, &ui, 0, mode, area)) return error.FrozenSceneUnavailable;
+        if (!try draw(renderer, font, g, vision.noon, false, &ui, seconds, mode, area)) return error.FrozenSceneUnavailable;
         const hash = try screenHash();
-        if (mode == .freeze) direct_hash = hash else if (hash != direct_hash) return error.FrozenDirectMismatch;
+        if (i == 0) direct_hash = hash;
+        if (i == 1 and hash != direct_hash) return error.FrozenDirectMismatch;
+        if (i == 2 and hash == direct_hash) return error.MenuRingDidNotTurn;
     }
 }
 
@@ -998,7 +1048,7 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
         };
         try capture(renderer, font, &g, vision.morning, .{ .looks = looks, .screen = .playing, .filter = retro.Settings.fromPreset(preset) }, "filter-" ++ suffix ++ ".png", area);
     }
-    try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .paused, .selected = .filter, .filter = retro.Settings.fromPreset(.crt) }, "pause.png", area);
+    try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .paused, .selected = .debug, .filter = retro.Settings.fromPreset(.crt) }, "pause.png", area);
     try capture(renderer, font, &g, vision.morning, .{ .looks = looks, .screen = .filters, .filter = retro.Settings.fromPreset(.default) }, "filters.png", area);
     try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .controls, .return_to = .paused }, "controls.png", area);
     try capture(renderer, font, &g, vision.late_night, play, "night.png", area);

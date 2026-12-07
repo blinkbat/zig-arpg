@@ -477,7 +477,7 @@ fn slimePose(foe: game.Foe, time: f32) slime.Pose {
     var pose = slime.Pose{ .pos = foe.pos, .face = foe.face, .size = foe.tune().size, .clock = time, .fitting = foe.fitting };
     const t = foe.attackProgress();
     switch (foe.state) {
-        .chase => {
+        .chase, .returning => {
             pose.hop = foe.hop();
             pose.stretch = 1 + 0.2 * @sin(foe.stride);
             pose.lean = 0.14 * pose.hop;
@@ -571,7 +571,7 @@ fn pibPose(foe: game.Foe, area: *arena.Arena) pib.Pose {
             pose.shiver = 0.16 * sway;
             pose.drop = 0.07;
         },
-        .idle, .chase => {},
+        .idle, .chase, .returning => {},
     }
     return pose;
 }
@@ -662,7 +662,7 @@ pub const Actors = struct {
         const body = heroBody(g, g.actionProgress(), stroke);
         var result = Actors{ .hero = .{ .body = body, .stroke = stroke }, .rig = hero_model.Rig.init(g, body.tilt, body.bob, stroke, area), .foes = undefined, .visibility = undefined };
         for (&result.foes, &result.visibility, g.foes) |*pose, *opacity, foe| {
-            opacity.* = if (foe.hp == 0) 0 else if (fade) |mask| mask.opacity(foe.pos) else g.vision.visibility(g.pos, foe.pos, area);
+            opacity.* = if (foe.hp == 0) 0 else g.vision.renderOpacity(g.pos, foe.pos, fade, area);
             pose.* = if (opacity.* == 0) null else switch (foe.family()) {
                 .slime => .{ .slime = slimePose(foe, g.time) },
                 .pib => .{ .pib = pibPose(foe, area) },
@@ -1274,23 +1274,23 @@ pub fn crackedSoulCenter(foot: V) V {
     return v(foot.x, foot.y + 0.32, foot.z);
 }
 
-pub fn drawCrackedSouls(centers: []const V, time: f32) void {
-    for (centers) |center| drawCrackedSoul(center, time);
+pub fn drawCrackedSouls(lights: []const rl.Vector4, time: f32) void {
+    for (lights) |light| drawCrackedSoul(v(light.x, light.y, light.z), time, light.w);
 }
 
-pub fn drawCrackedSoul(center: V, time: f32) void {
+pub fn drawCrackedSoul(center: V, time: f32, opacity: f32) void {
     const phase = time + center.x * 0.37 + center.z * 0.61;
     const core = v(center.x, center.y + 0.035 * @sin(phase * 3), center.z);
-    rl.drawSphereEx(core, 0.105, 4, 8, .white);
-    rl.drawSphereEx(core, 0.16, 4, 8, rl.Color.white.fade(0.20));
-    rl.drawSphereEx(core, 0.22, 4, 8, rl.Color.white.fade(0.07));
+    rl.drawSphereEx(core, 0.105, 4, 8, rl.Color.white.fade(opacity));
+    rl.drawSphereEx(core, 0.16, 4, 8, rl.Color.white.fade(opacity * 0.20));
+    rl.drawSphereEx(core, 0.22, 4, 8, rl.Color.white.fade(opacity * 0.07));
     for (0..7) |i| {
         const age = @mod(phase * 0.62 + f(i) / 7, 1);
         const angle = phase * 1.2 + f(i) * paper.golden_angle;
         const radius = 0.045 + 0.16 * age;
         const head = v(core.x + radius * @cos(angle), core.y + age * 1.16, core.z + radius * @sin(angle));
         const tail = v(head.x - 0.055 * @sin(angle), @max(core.y, head.y - 0.34), head.z + 0.055 * @cos(angle));
-        rl.drawCylinderEx(head, tail, 0.045 * (1 - age * 0.4), 0.008, 5, rl.Color.white.fade(1 - age * age));
+        rl.drawCylinderEx(head, tail, 0.045 * (1 - age * 0.4), 0.008, 5, rl.Color.white.fade(opacity * calc.ease(age, 0, 0.1) * (1 - age * age)));
     }
 }
 

@@ -27,7 +27,7 @@ pub const TerrainFade = struct {
     source: ?*const Vision = null,
     map: u64 = 0,
     time: f32 = 0,
-    const seconds: f32 = 0.22;
+    pub const seconds: f32 = 0.22;
     const chunk = 64;
 
     pub fn update(f: *TerrainFade, fog: *const Vision, time: f32, map: u64) ?PixelRect {
@@ -534,6 +534,11 @@ pub const Vision = struct {
             }
             if (changed) self.row_versions[z] = version;
         }
+    }
+
+    pub fn renderOpacity(self: *const Vision, pos: V, target: V, fade: ?*const TerrainFade, area: *arena.Arena) f32 {
+        if (self.everything) return 1;
+        return if (fade) |mask| mask.opacity(target) else self.visibility(pos, target, area);
     }
 
     pub fn canSee(self: *const Vision, pos: V, target: V, area: *arena.Arena) bool {

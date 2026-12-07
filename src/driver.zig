@@ -12,7 +12,7 @@ pub const frames_per_second = 60;
 pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
 
-fn passTime(phase: f32, dt: f32, advance: bool) f32 {
+pub fn passTime(phase: f32, dt: f32, advance: bool) f32 {
     const start = if (advance) @mod(phase + vision.six_hours, 1) else phase;
     return @mod(start + dt / cycle_seconds, 1);
 }

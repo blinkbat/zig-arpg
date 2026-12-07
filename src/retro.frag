@@ -2,6 +2,7 @@ in vec2 fragTexCoord;
 uniform sampler2D texture0;
 uniform vec2 resolution;
 uniform float time;
+uniform float titlePhase;
 uniform float fChroma, fPosterize, fDither, fGameBoy;
 uniform float fCGA, fPalette, fSepia, fMono, fAmber;
 uniform float fEdges, fScanlines, fVHS, fGrain;
@@ -118,6 +119,55 @@ vec3 nearestSwatch(vec3 col, int first, int count){
 void main(){
   vec2 tube = tubeUV(fragTexCoord, fCurve);
   vec2 uv = tube;
+  float titleAlpha = 1.0;
+  #ifdef MENU_TITLE
+  float meltSplit;
+  float flare;
+  float emberAlpha = 0.0;
+  float emberHeat = 0.0;
+  {
+    float t = titlePhase;
+    float melt = smoothstep(1.1,4.5,t)*(1.0-smoothstep(5.5,7.8,t));
+    float front = mix(0.53,0.33,melt);
+    float upper = smoothstep(front,front+0.15,fragTexCoord.y);
+    float heat = upper*smoothstep(0.6,2.8,t)*(1.0-smoothstep(6.0,8.0,t));
+    uv.x += heat*(0.012*sin(uv.y*14.0+t*4.0)+0.005*sin(uv.y*31.0-t*5.0));
+    float drip = 0.5+0.5*sin(uv.x*62.0+1.7*sin(uv.x*25.0+t*0.65));
+    float crest = 1.0-smoothstep(0.018,0.11,abs(tube.x+0.16*(tube.y-0.5)-(t-2.55)*1.35));
+    flare = crest*upper;
+    meltSplit = heat*melt*(0.010+0.009*drip)+0.012*flare;
+    uv.y += heat*(0.025+melt*(0.035+0.22*drip*drip));
+    float burn = smoothstep(3.7,5.5,t)*(1.0-smoothstep(5.8,7.4,t));
+    vec2 cell = floor(uv*vec2(120.0,34.0));
+    float field = 0.48*uv.x+0.28*uv.y+0.24*hash21(cell);
+    titleAlpha = mix(1.0,smoothstep(burn*1.1-0.08,burn*1.1,field),upper);
+    if (t > 2.7 && t < 7.4) {
+      vec2 grid = vec2(60.0,18.0);
+      float lane = floor(tube.x*grid.x);
+      for (int i=-1; i<=1; ++i) {
+        for (int j=0; j<3; ++j) {
+          vec2 seed = vec2(lane+float(i),float(j)+1.0);
+          float rand = hash21(seed);
+          vec2 origin = vec2((seed.x+0.5)/grid.x,0.50+0.22*hash21(seed+9.1));
+          float age = (t-2.7-1.3*origin.x-1.7*rand)/1.65;
+          if (age <= 0.0 || age >= 1.0) continue;
+          vec2 offset = vec2((0.006+0.009*sin(age*4.0+rand*6.0))*age,
+                             (0.16+0.09*rand)*age);
+          vec2 delta = (tube-origin-offset)*grid;
+          float radius = mix(0.26,0.15,age);
+          float fleck = (1.0-smoothstep(radius-0.11,radius+0.06,length(delta)))*smoothstep(0.0,0.07,age)*(1.0-age);
+          if (fleck > emberAlpha) {
+            float opacity = fleck*sourceTap(origin).r;
+            if (opacity > emberAlpha) {
+              emberAlpha = opacity;
+              emberHeat = 1.0-age;
+            }
+          }
+        }
+      }
+    }
+  }
+  #endif
   if (fVHS > 0.0){
     float row = floor(uv.y*resolution.y);
     float band = smoothstep(0.986, 1.0, sin(uv.y*7.0 + time*1.6)*0.5 + 0.5);
@@ -133,6 +183,26 @@ void main(){
     col.b = sourceTap(uv - o).b;
     col += fVHS * (luma(baseTex.rgb) - luma(col));
   } else { col = baseTex.rgb; }
+  #ifdef MENU_TITLE
+  if (meltSplit > 0.0001) {
+    vec2 shift = vec2(meltSplit,0.0);
+    vec4 red = sourceTap(uv+shift);
+    vec4 cyan = sourceTap(uv-shift);
+    float coverage = max(red.a,cyan.a);
+    vec3 split = vec3(red.r*red.a,cyan.gb*cyan.a)/max(coverage,0.001);
+    float strength = smoothstep(0.0,0.003,meltSplit);
+    col = mix(col,split,strength);
+    baseTex.a = mix(baseTex.a,coverage,strength);
+  }
+  col = mix(col,vec3(1.0,0.85,0.42),flare*baseTex.a*0.9);
+  if (emberAlpha > 0.0) {
+    vec3 ember = mix(vec3(0.84,0.22,0.045),vec3(1.0,0.96,0.70),emberHeat*emberHeat);
+    float under = baseTex.a*titleAlpha*(1.0-emberAlpha);
+    baseTex.a = under+emberAlpha;
+    col = (under*col+emberAlpha*ember)/baseTex.a;
+    titleAlpha = 1.0;
+  }
+  #endif
   if (fDepthBlur > 0.0) col = depthBlur(uv, col);
   float tone = luma(col);
   col *= 1.0 - 0.56 * fDeepShadows * (1.0 - smoothstep(0.05, 0.42, tone));
@@ -201,5 +271,5 @@ void main(){
     vec2 edge = 2.0*fragTexCoord-1.0;
     col *= 1.0-0.75*fVignette*smoothstep(0.28,1.82,dot(edge,edge));
   }
-  finalColor = vec4(col, baseTex.a);
+  finalColor = vec4(col, baseTex.a * titleAlpha);
 }

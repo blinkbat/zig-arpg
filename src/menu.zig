@@ -7,8 +7,9 @@ const bindings = controls.bindings;
 const retro = @import("retro.zig");
 const Filter = retro.Filter;
 
-pub const Screen = enum { title, playing, paused, controls, filters, map };
-pub const Row = enum { start, filter, controls, editor, quit };
+pub const Screen = enum { title, playing, paused, controls, filters, debug, map };
+pub const Row = enum { start, debug, controls, quit };
+const DebugRow = enum { coordinates, filter, performance, clock, editor, back };
 const rows = std.enums.values(Row);
 const v2 = rl.Vector2.init;
 pub const min_window = v2(760, 480);
@@ -19,7 +20,7 @@ const cycle = controls.cycle;
 
 const effects = std.enums.values(retro.Effect);
 const presets = [_]Filter{ .ps1, .crt, .vhs, .game_boy, .default };
-// `.original` is the panel's All Off row; `.pixel` is reached only from the title row's arrows.
+// `.original` is the panel's All Off row; `.pixel` is reached only from the Debug filter row's arrows.
 const unlisted_presets = [_]Filter{ .original, .pixel };
 
 test "every filter is a panel preset or deliberately unlisted" {
@@ -131,7 +132,10 @@ const Layout = struct {
         return .{ .x = 54, .y = (view.h - height) / 2 };
     }
     fn row(l: Layout, r: Row) rl.Rectangle {
-        const i: f32 = @floatFromInt(@intFromEnum(r));
+        return l.rowAt(@intFromEnum(r));
+    }
+    fn rowAt(l: Layout, index: usize) rl.Rectangle {
+        const i: f32 = @floatFromInt(index);
         return .{ .x = l.x + row_inset, .y = l.y + rows_top + i * row_pitch, .width = width - 2 * row_inset, .height = 44 };
     }
 };
@@ -141,7 +145,11 @@ pub const State = struct {
     filter: retro.Settings = retro.Settings.fromPreset(.default),
     selected: Row = .start,
     return_to: Screen = .title,
-    filters_from: Screen = .title,
+    debug_from: Screen = .title,
+    debug_row: DebugRow = .coordinates,
+    coordinates: bool = false,
+    performance: bool = true,
+    advance_clock: bool = false,
     map_from: Screen = .title,
     looks: wardrobe.Looks = .{},
     filter_row: usize = 0,
@@ -194,6 +202,45 @@ pub const State = struct {
             s.updateFilters(input, pad, mouse, view, dt);
             return false;
         }
+        if (s.screen == .debug) {
+            const layout = Layout.init(view);
+            var clicked = false;
+            if (pointing(input, pad)) for (std.enums.values(DebugRow)) |r| {
+                if (rl.checkCollisionPointRec(mouse, layout.rowAt(@intFromEnum(r)))) {
+                    s.debug_row = r;
+                    clicked = input.mouse_pressed;
+                    break;
+                }
+            };
+            if (!clicked and input.down != input.up) s.debug_row = cycle(DebugRow, s.debug_row, input.down);
+            const activate = clicked or input.confirm;
+            if (input.back or input.pause or (activate and s.debug_row == .back)) {
+                s.screen = s.debug_from;
+            } else if (s.debug_row == .filter) {
+                const bounds = layout.rowAt(@intFromEnum(DebugRow.filter));
+                const right = bounds.x + bounds.width;
+                const previous = (clicked and Layout.arrows.previousHit(right, mouse.x)) or (!clicked and input.left and !input.right);
+                const next = (clicked and Layout.arrows.nextHit(right, mouse.x)) or (!clicked and input.right and !input.left);
+                if (previous or next) {
+                    s.filter.selectPreset(cycle(Filter, s.filter.preset, next));
+                } else if (activate) {
+                    s.screen = .filters;
+                    s.filter_row = 0;
+                    s.cancelInteraction();
+                }
+            } else if (activate) switch (s.debug_row) {
+                .coordinates => s.coordinates = !s.coordinates,
+                .performance => s.performance = !s.performance,
+                .clock => s.advance_clock = true,
+                .editor => {
+                    s.map_from = .debug;
+                    s.screen = .map;
+                    s.cancelInteraction();
+                },
+                .filter, .back => unreachable,
+            };
+            return false;
+        }
         if (s.screen == .paused and (input.back or input.pause)) {
             s.screen = .playing;
             return false;
@@ -210,41 +257,23 @@ pub const State = struct {
             }
         }
         if (!clicked and (input.down != input.up)) s.selected = cycle(Row, s.selected, input.down);
-        if (s.selected == .filter and !clicked and (input.left != input.right)) {
-            s.filter.selectPreset(cycle(Filter, s.filter.preset, input.right));
-            return false;
-        }
         if (!input.confirm and !clicked) return false;
         switch (s.selected) {
             .start => s.screen = .playing,
             .controls => s.showControls(),
-            .editor => {
-                s.map_from = s.screen;
-                s.screen = .map;
-                s.cancelInteraction();
+            .debug => {
+                s.debug_from = s.screen;
+                s.screen = .debug;
+                s.debug_row = .coordinates;
             },
             .quit => return true,
-            .filter => {
-                const row = layout.row(.filter);
-                const right = row.x + row.width;
-                const left_arrow = clicked and Layout.arrows.previousHit(right, mouse.x);
-                const right_arrow = clicked and Layout.arrows.nextHit(right, mouse.x);
-                if (left_arrow or right_arrow) {
-                    s.filter.selectPreset(cycle(Filter, s.filter.preset, right_arrow));
-                } else {
-                    s.filters_from = s.screen;
-                    s.screen = .filters;
-                    s.filter_row = 0;
-                    s.cancelInteraction();
-                }
-            },
         }
         return false;
     }
 
     fn updateFilters(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View, dt: f32) void {
         if (input.back or input.pause) {
-            s.screen = s.filters_from;
+            s.screen = .debug;
             s.cancelInteraction();
             return;
         }
@@ -299,7 +328,7 @@ pub const State = struct {
             .reset => s.filter.selectPreset(.default),
             .off => s.filter.selectPreset(.original),
             .close => {
-                s.screen = s.filters_from;
+                s.screen = .debug;
                 s.cancelInteraction();
             },
         }
@@ -320,32 +349,56 @@ pub const State = struct {
 
         const box = Layout.init(view);
         hud.rect(0, 0, view.w, view.h, title_scrim);
-        hud.rect(box.x, box.y, Layout.width, Layout.height, hud.ink);
-        hud.label(font, if (s.screen == .title) @import("world.zig").app_name else "Paused", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
+        const debug = s.screen == .debug;
+        const height: usize = if (debug) Layout.rows_top + std.enums.values(DebugRow).len * Layout.row_pitch + 63 else Layout.height;
+        hud.rect(box.x, box.y, Layout.width, @floatFromInt(height), hud.ink);
+        if (debug) hud.label(font, "Debug", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
+        if (s.screen == .paused) hud.label(font, "Paused", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
         hud.rule(box.x + Layout.inset, box.y + 76, box.x + Layout.width - Layout.inset, hud.bronze);
-        for (rows) |r| {
-            const bounds = box.row(r);
-            const selected = r == s.selected;
-            if (selected) {
-                rl.drawRectangleRec(bounds, rl.Color.init(51, 49, 43, 255));
-                hud.rect(bounds.x, bounds.y, 3, bounds.height, hud.gild);
+        if (debug) {
+            for (std.enums.values(DebugRow)) |r| {
+                const bounds = box.rowAt(@intFromEnum(r));
+                const selected = s.debug_row == r;
+                if (selected) rl.drawRectangleRec(bounds, rl.Color.init(51, 49, 43, 255));
+                const text: [:0]const u8 = switch (r) {
+                    .coordinates => "Coordinates", .filter => filters_title, .performance => "Frame timing",
+                    .clock => "Advance time", .editor => "Editor", .back => "Back",
+                };
+                hud.label(font, text, bounds.x + 19, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
+                const value: ?[:0]const u8 = switch (r) {
+                    .coordinates => if (s.coordinates) "On" else "Off",
+                    .performance => if (s.performance) "On" else "Off",
+                    else => null,
+                };
+                if (value) |status| hud.right(font, status, bounds.x + bounds.width - 16, bounds.y + 8, 23, 0, hud.gild);
+                if (r == .clock) {
+                    var buf: [8]u8 = undefined;
+                    hud.right(font, hud.clockText(&buf, phase), bounds.x + bounds.width - 16, bounds.y + 8, 23, 0, hud.gild);
+                }
+                if (r == .filter) {
+                    const right = bounds.x + bounds.width;
+                    hud.label(font, "<", right - Layout.arrows.previous_inset, bounds.y + 11, arrow_size, 0, hud.gild);
+                    hud.right(font, s.filter.preset.displayName(), right - 38, bounds.y + 9, 22, 0, hud.gild);
+                    hud.label(font, ">", right - Layout.arrows.next_inset, bounds.y + 11, arrow_size, 0, hud.gild);
+                }
             }
-            const text: [:0]const u8 = switch (r) {
-                .start => if (s.screen == .title) "Play" else "Resume",
-                .filter => filters_title,
-                .controls => "Controls",
-                .editor => "Editor",
-                .quit => "Quit",
-            };
-            hud.label(font, text, bounds.x + 13, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
-            if (r == .filter) {
-                const right = bounds.x + bounds.width;
-                hud.label(font, "<", right - Layout.arrows.previous_inset, bounds.y + 11, arrow_size, 0, hud.gild);
-                hud.right(font, s.filter.preset.displayName(), right - 38, bounds.y + 9, 22, 0, hud.gild);
-                hud.label(font, ">", right - Layout.arrows.next_inset, bounds.y + 11, arrow_size, 0, hud.gild);
+        } else {
+            for (rows) |r| {
+                const bounds = box.row(r);
+                const selected = r == s.selected;
+                if (selected) {
+                    rl.drawRectangleRec(bounds, rl.Color.init(51, 49, 43, 255));
+                }
+                const text: [:0]const u8 = switch (r) {
+                    .start => if (s.screen == .title) "Play" else "Resume",
+                    .controls => "Controls",
+                    .debug => "Debug",
+                    .quit => "Quit",
+                };
+                hud.label(font, text, bounds.x + 19, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
             }
         }
-        hud.label(font, controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + Layout.height - 40, 17, 0, hud.gild);
+        hud.label(font, controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + @as(f32, @floatFromInt(height)) - 40, 17, 0, hud.gild);
     }
 
     fn titleHint(comptime pad: bool) [:0]const u8 {
@@ -377,7 +430,6 @@ pub const State = struct {
                 rl.drawRectangleRec(b, rl.Color.init(64, 53, 36, 245));
                 hud.rule(b.x, b.y, b.x + b.width, hud.bronze);
                 hud.rule(b.x, b.y + b.height - 1, b.x + b.width, hud.bronze);
-                hud.label(font, ">", b.x + 4, b.y + 1, arrow_size, 0, hud.gild);
             }
             var buf: [60]u8 = undefined;
             const name: [:0]const u8 = switch (FilterPanel.entry(i)) {
@@ -404,6 +456,39 @@ pub const State = struct {
         hud.rule(p.x + rule_inset, p.y + height - 35, p.x + width - rule_inset, hud.bronze);
         hud.center(font, controls.byPad(pad, filterHint), p.x + width / 2, p.y + height - 30, 16, 0, hud.gild);
     }
+
+    pub fn drawCursor(s: *const State, icon: *retro.Screen, seconds: f32) !void {
+        const view = hud.View.screen();
+        const row = switch (s.screen) {
+            .title, .paused => Layout.init(view).row(s.selected),
+            .debug => Layout.init(view).rowAt(@intFromEnum(s.debug_row)),
+            .filters => FilterPanel.init(view).row(s.filter_row),
+            else => return,
+        };
+        const compact = s.screen == .filters;
+        const size = if (compact) @min(21, row.height) else @as(f32, 28);
+        const center = row.x + (if (compact) @as(f32, 11) else 3);
+        const dest = rl.Rectangle.init((center - size / 2) * view.scale, (row.y + (row.height - size) / 2) * view.scale, size * view.scale, size * view.scale);
+        try @import("menu_ring.zig").draw(icon, &s.filter, dest, seconds);
+    }
+
+    pub fn drawTitle(s: *const State, layer: *retro.Screen, font: rl.Font, seconds: f32) !void {
+        if (s.screen != .title) return;
+        const view = hud.View.screen();
+        const box = Layout.init(view);
+        const name = @import("world.zig").app_name;
+        const pad = 8;
+        const size = 64;
+        const height = size + 2 * pad;
+        const width = hud.width(font, name, size, 0) + 2 * pad;
+        const dest = rl.Rectangle.init((box.x + Layout.inset - pad) * view.scale, (box.y + 7 - pad) * view.scale, width * view.scale, height * view.scale);
+        try layer.prepareGraphic(&s.filter, dest, true);
+        layer.begin(.blank);
+        const scale = @as(f32, @floatFromInt(layer.target.?.texture.height)) / height;
+        hud.label(font, name, pad * scale, pad * scale, size * scale, 0, hud.ivory);
+        rl.endTextureMode();
+        layer.presentAt(&s.filter, seconds, dest, true);
+    }
 };
 
 test "default startup and reset restore the selected filter mix" {
@@ -418,17 +503,34 @@ test "default startup and reset restore the selected filter mix" {
     try std.testing.expectEqual(startup, s.filter);
 }
 
+test "coordinates toggle from the pause menu survives resuming play" {
+    var s = State{ .screen = .paused, .selected = .debug };
+    const pos = v2(0, 0);
+    _ = s.update(.{ .confirm = true }, true, pos, min_window, 0);
+    try std.testing.expectEqual(.debug, s.screen);
+    _ = s.update(.{ .confirm = true }, true, pos, min_window, 0);
+    try std.testing.expect(s.coordinates);
+    _ = s.update(.{ .back = true }, true, pos, min_window, 0);
+    try std.testing.expectEqual(.paused, s.screen);
+    _ = s.update(.{ .back = true }, true, pos, min_window, 0);
+    try std.testing.expect(s.screen == .playing and s.coordinates);
+}
+
 test "title, pause, controls, and filter retain their context" {
     const last = Filter.original;
     const size = v2(1280, 720);
     const pos = v2(0, 0);
     var s = State{};
     _ = s.update(.{ .down = true }, true, pos, size, @import("driver.zig").frame_dt);
-    _ = s.update(.{ .left = true }, true, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .confirm = true }, true, pos, size, 0);
+    _ = s.update(.{ .down = true }, true, pos, size, 0);
+    _ = s.update(.{ .left = true }, true, pos, size, 0);
     try std.testing.expectEqual(last, s.filter.preset);
     _ = s.update(.{ .help = true }, false, pos, size, @import("driver.zig").frame_dt);
     _ = s.update(.{ .back = true }, true, pos, size, @import("driver.zig").frame_dt);
-    try std.testing.expect(s.screen == .title and s.selected == .filter);
+    try std.testing.expect(s.screen == .debug and s.debug_row == .filter);
+    _ = s.update(.{ .back = true }, true, pos, size, 0);
+    try std.testing.expect(s.screen == .title and s.selected == .debug);
     _ = s.update(.{ .up = true }, false, pos, size, @import("driver.zig").frame_dt);
     _ = s.update(.{ .confirm = true }, false, pos, size, @import("driver.zig").frame_dt);
     _ = s.update(.{ .back = true }, true, pos, size, @import("driver.zig").frame_dt);
@@ -446,14 +548,15 @@ test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
     const size = v2(960, 540);
     const view = hud.View.fromPixels(size);
     const box = Layout.init(view);
-    const r = box.row(.filter);
+    const r = box.rowAt(@intFromEnum(DebugRow.filter));
     const left = v2((Layout.arrows.previousStart(r.x + r.width) + Layout.arrows.previous_width / 2) * view.scale, (r.y + 20) * view.scale);
-    var s = State{};
+    var s = State{ .screen = .debug };
     _ = s.update(.{ .mouse_pressed = true }, false, left, size, @import("driver.zig").frame_dt);
-    try std.testing.expect(s.selected == .filter and s.filter.preset == .original);
+    try std.testing.expect(s.debug_row == .filter and s.filter.preset == .original);
     _ = s.update(.{ .right = true }, false, left, size, @import("driver.zig").frame_dt);
     try std.testing.expectEqual(.default, s.filter.preset);
     try std.testing.expect(!s.update(.{ .mouse_pressed = true }, false, v2(0, 0), size, @import("driver.zig").frame_dt));
+    _ = s.update(.{ .back = true }, false, left, size, 0);
     const q = box.row(.quit);
     try std.testing.expect(s.update(.{ .mouse_pressed = true }, false, v2((q.x + 8) * view.scale, (q.y + 8) * view.scale), size, @import("driver.zig").frame_dt));
 }
@@ -461,9 +564,9 @@ test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
 test "all effects are navigable and a held controller direction repeats after a delay" {
     const size = min_window;
     const mouse = v2(0, 0);
-    var s = State{ .screen = .paused, .selected = .filter, .filter = .{} };
+    var s = State{ .screen = .debug, .debug_row = .filter, .debug_from = .paused, .filter = .{} };
     _ = s.update(.{ .confirm = true }, true, mouse, size, 0.01);
-    try std.testing.expect(s.screen == .filters and s.filters_from == .paused);
+    try std.testing.expect(s.screen == .filters and s.debug_from == .paused);
     for (effects) |e| {
         if (e != effects[0]) _ = s.update(.{ .down = true }, true, mouse, size, 0.01);
         try std.testing.expectEqual(e, FilterPanel.effect(s.filter_row).?);
@@ -493,7 +596,7 @@ test "all effects are navigable and a held controller direction repeats after a 
     _ = s.update(.{ .confirm = true }, true, mouse, size, 0.01);
     try std.testing.expect(!s.filter.active());
     _ = s.update(.{ .back = true }, true, mouse, size, 0.01);
-    try std.testing.expect(s.screen == .paused and s.selected == .filter);
+    try std.testing.expect(s.screen == .debug and s.debug_row == .filter);
 }
 
 test "drag retains its slider when the pointer passes over another row and stops on release" {

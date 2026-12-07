@@ -356,7 +356,7 @@ pub fn of(foe: game.Foe, time: f32) Pose {
             p.hand = v(0.9, 0.62, 0.12);
             break :blk p;
         },
-        .idle, .chase, .crouch, .dash, .fallen => base,
+        .idle, .chase, .returning, .crouch, .dash, .fallen => base,
     };
     pose.wince = foe.wince();
     const lowest_fist = knuckle + 0.035;

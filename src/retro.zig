@@ -96,7 +96,7 @@ const tube = struct {
         \\
     ;
 };
-const film_fragment = render_target.glsl(render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++ @embedFile("retro.frag"));
+const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++ @embedFile("retro.frag");
 
 pub const Settings = struct {
     preset: Filter = .original,
@@ -238,7 +238,7 @@ const Size = struct {
     }
 };
 
-const FilmUniform = enum { resolution, time, lens, sceneDepth };
+const FilmUniform = enum { resolution, time, lens, sceneDepth, titlePhase };
 
 const EffectUniform = blk: {
     var fields: []const std.builtin.Type.EnumField = &.{};
@@ -255,8 +255,9 @@ const Film = struct {
     applied: ?Values = null,
     size: Size = .{ .width = 0, .height = 0 },
 
-    fn init() !Film {
-        const shader = try render_target.loadShader(null, film_fragment, error.FilterShaderFailed);
+    fn init(comptime title: bool) !Film {
+        const defines = if (title) "#define MENU_TITLE\n" else "";
+        const shader = try render_target.loadShader(null, render_target.glsl(defines ++ film_fragment), error.FilterShaderFailed);
         errdefer rl.unloadShader(shader);
         const effects = render_target.requireLocations(EffectUniform, shader) catch return error.FilterUniformMissing;
         return .{ .shader = shader, .effects = effects, .uniforms = render_target.locations(FilmUniform, shader) };
@@ -296,9 +297,20 @@ pub const Screen = struct {
 
     pub fn prepare(s: *Screen, settings: *const Settings) !void {
         if (!settings.active()) return;
-        if (settings.needsShader() and s.film == null) s.film = try Film.init();
+        if (settings.needsShader() and s.film == null) s.film = try Film.init(false);
         const size = Size.window().raster(settings.value(.pixelate));
         try s.prepareTarget(size, settings.value(.pixelate) == 0);
+    }
+
+    pub fn prepareGraphic(s: *Screen, settings: *const Settings, dest: rl.Rectangle, comptime title: bool) !void {
+        if ((title or settings.needsShader()) and s.film == null) s.film = try Film.init(title);
+        const strength = settings.value(.pixelate);
+        const window = Size.window();
+        const raster = window.raster(strength);
+        const density = @as(f32, @floatFromInt(raster.height)) / @as(f32, @floatFromInt(window.height));
+        const height: i32 = @intFromFloat(@max(16, @ceil(dest.height * density * (if (strength == 0) @as(f32, 2) else 1))));
+        const width: i32 = @intFromFloat(@round(dest.width / dest.height * @as(f32, @floatFromInt(height))));
+        try s.prepareTarget(.{ .width = width, .height = height }, strength == 0);
     }
 
     fn prepareTarget(s: *Screen, size: Size, linear: bool) !void {
@@ -342,14 +354,18 @@ pub const Screen = struct {
         rl.gl.rlSetMatrixProjection(projection);
     }
     pub fn present(s: *Screen, settings: *const Settings, seconds: f32) void {
-        const texture = s.target.?.texture;
         const window = Size.window();
-        const source = rl.Rectangle.init(0, 0, @floatFromInt(texture.width), -@as(f32, @floatFromInt(texture.height)));
         const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
-        const filtered = settings.needsShader();
+        s.presentAt(settings, seconds, dest, false);
+    }
+    pub fn presentAt(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, title: bool) void {
+        const texture = s.target.?.texture;
+        const source = rl.Rectangle.init(0, 0, @floatFromInt(texture.width), -@as(f32, @floatFromInt(texture.height)));
+        const filtered = title or settings.needsShader();
         if (filtered) {
             const film = &s.film.?;
             film.bind(settings, .{ .width = texture.width, .height = texture.height }, seconds);
+            if (title) film.uniforms.put(film.shader, .titlePhase, @mod(seconds, 8.0));
             if (settings.value(.depth_blur) > 0) {
                 film.uniforms.put(film.shader, .lens, s.lens);
                 rl.setShaderValueTexture(film.shader, film.uniforms.get(.sceneDepth), s.target.?.depth);

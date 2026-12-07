@@ -457,7 +457,7 @@ pub const View = struct {
 
     fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, ground: *const arena.terrain.Ground, c: *Collection) void {
         switch (cap) {
-            .items => view.game.items.append(arena.standing(seated)) catch {},
+            .items => view.game.items.append(.{ .pos = arena.standing(seated) }) catch {},
             .chests => view.game.chests.append(.{ .at = arena.chestOf(seated) }) catch {},
             .birds => view.game.birds.append(sim.Bird.spawn(seated, fitting)) catch {},
             .rats => view.game.rats.append(sim.Rat.spawn(seated, fitting)) catch {},
@@ -751,11 +751,11 @@ test "bird and pickup edits reach the editor and playtest without rebaking the g
     try view.flush(&e, &renderer, .{}, area);
     try std.testing.expectEqual(@as(usize, 0), view.bakes);
     try std.testing.expectEqual(v(5, arena.floor_y + 0.5, 2), view.game.birds.get(0).pos);
-    try std.testing.expectEqual(v(3, 0, 4), view.game.items.get(0));
+    try std.testing.expectEqual(v(3, 0, 4), view.game.items.get(0).pos);
     try std.testing.expect((try area.loadPlaytest(&e.map, v(0, 0, 0))) != null);
     const play = sim.Game.fresh(area);
     try std.testing.expectEqual(view.game.birds.get(0).pos, play.birds.get(0).pos);
-    try std.testing.expectEqual(view.game.items.get(0), play.items.get(0));
+    try std.testing.expectEqual(view.game.items.get(0).pos, play.items.get(0).pos);
 }
 
 test "a full map still poses the next chest ghost" {

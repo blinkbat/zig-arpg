@@ -84,6 +84,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             for (&g.foes) |*f| if (f.hp > 0) {
                 const angle = k * 2.4;
                 f.pos = area.grounded(sim.v(s.start.x + trail_ring * @cos(angle), 0, s.start.z + trail_ring * @sin(angle)));
+                f.home = f.pos;
                 k += 1;
             };
         }
@@ -97,8 +98,8 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             const angle = @as(f32, @floatFromInt(i)) * 0.012;
             const input = sim.Input{ .move = if (s.walk) sim.v(@cos(angle), 0, @sin(angle)) else sim.zero, .run = s.trailed };
             if (s.trailed) {
-                g.hp = sim.max_hp;
-                g.stamina = sim.max_stamina;
+                g.hp = g.stats.maxHp();
+                g.stamina = g.stats.maxStamina();
             }
             var timer = try std.time.Timer.start();
             stepper.run(&g, &phase, frame_dt, input, false, area);

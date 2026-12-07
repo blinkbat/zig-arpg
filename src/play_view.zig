@@ -55,20 +55,21 @@ pub const FrozenFrame = struct {
     window: rl.Vector2,
     looks: Looks,
     content: union(enum) {
-        direct: struct { screen: menu.Screen, selected: menu.Row, filter_row: usize, preset: retro.Filter, pad: bool, render_size: [2]i32 },
+        direct: struct { screen: menu.Screen, selected: menu.Row, filter_row: usize, preset: retro.Filter, pad: bool, render_size: [2]i32, debug: ?struct { row: usize, coordinates: bool, performance: bool } },
         filtered: f32,
     },
 
     pub fn forMenu(ui: *const menu.State, window: rl.Vector2, render_size: [2]i32, pad: bool) ?FrozenFrame {
         switch (ui.screen) {
-            .paused, .controls, .filters => {},
+            .paused, .controls, .filters, .debug => {},
             .title, .playing, .map => return null,
         }
         return .{ .window = window, .looks = ui.looks, .content = if (ui.filter.active())
             .{ .filtered = ui.filter.value(.pixelate) }
         else
             .{ .direct = .{ .screen = ui.screen, .selected = ui.selected, .filter_row = ui.filter_row,
-                .preset = ui.filter.preset, .pad = pad, .render_size = render_size } } };
+                .preset = ui.filter.preset, .pad = pad, .render_size = render_size,
+                .debug = if (ui.screen == .debug) .{ .row = @intFromEnum(ui.debug_row), .coordinates = ui.coordinates, .performance = ui.performance } else null } } };
     }
 };
 
@@ -78,6 +79,7 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
     rl.clearBackground(.black);
     if (mode == .reuse and !ui.filter.active()) {
         renderer.screen.presentDirect();
+        try ui.drawCursor(&renderer.menu_icon, fx_time);
         return true;
     }
     const camera = cameraFor(g);
@@ -86,9 +88,14 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
     } else {
         try renderer.draw(g, camera, phase, &ui.filter, fx_time, ui.looks, area);
     }
-    if (ui.screen == .playing) hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, area) else ui.draw(font, pad, phase);
-    if (mode == .freeze and !ui.filter.active()) renderer.screen.retainDirect() catch return false;
-    return mode != .live;
+    if (ui.screen == .playing) hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.performance, area) else ui.draw(font, pad, phase);
+    var retained = mode != .live;
+    if (mode == .freeze and !ui.filter.active()) renderer.screen.retainDirect() catch {
+        retained = false;
+    };
+    try ui.drawCursor(&renderer.menu_icon, fx_time);
+    try ui.drawTitle(&renderer.menu_title, font, fx_time);
+    return retained;
 }
 
 pub fn playing(looks: Looks) menu.State {
@@ -120,7 +127,7 @@ test "frozen menu frames reuse the scene across film edits and invalidate on sce
     ui.dial_held += 0.1;
     try std.testing.expectEqual(direct, FrozenFrame.forMenu(&ui, size, framebuffer, false).?);
     try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, size, framebuffer, true).?));
-    ui.selected = .filter;
+    ui.selected = .debug;
     try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, size, framebuffer, false).?));
     ui.selected = .start;
     ui.filter.set(.grain, 0.5);
