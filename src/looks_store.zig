@@ -2,7 +2,6 @@ const std = @import("std");
 const wardrobe = @import("wardrobe.zig");
 const world = @import("world.zig");
 const Looks = wardrobe.Looks;
-const Material = wardrobe.Material;
 const Pattern = wardrobe.Pattern;
 const material = wardrobe.material;
 const normalizeRanges = wardrobe.normalizeRanges;
@@ -66,8 +65,7 @@ fn applySavedFields(target: anytype, value: std.json.Value) !void {
 const legacy_outfit = "hero.json";
 
 fn readOutfit(dir: std.fs.Dir) !Looks {
-    const defaults = Material.blank;
-    const Finish = struct { smoothness: u8 = defaults.smoothness, variance: u8 = defaults.variance, size: u8 = defaults.size, red: u8, green: u8, blue: u8 };
+    const Finish = struct { smoothness: ?u8 = null, variance: ?u8 = null, size: ?u8 = null, red: u8, green: u8, blue: u8 };
     const Outfit = struct {
         finishes: struct { hat: ?Finish = null, coat: ?Finish = null, cape: ?Finish = null } = .{},
         hat: ?Pattern = null,
@@ -83,7 +81,11 @@ fn readOutfit(dir: std.fs.Dir) !Looks {
         const m = &@field(looks, garment);
         if (@field(value.value, garment)) |pattern| m.pattern = pattern;
         if (@field(value.value.finishes, garment)) |f| {
-            inline for (std.meta.fields(Finish)) |field| @field(m, field.name) = @field(f, field.name);
+            inline for (std.meta.fields(Finish)) |field| {
+                if (@typeInfo(field.type) == .optional) {
+                    if (@field(f, field.name)) |saved| @field(m, field.name) = saved;
+                } else @field(m, field.name) = @field(f, field.name);
+            }
         }
     }
     return looks;
@@ -242,6 +244,17 @@ test "saves replace the previous looks and a legacy hero outfit migrates" {
     next.leaves.pattern = .peat;
     try saveTo(next, tmp.dir);
     try std.testing.expectEqual(next, try readFrom(tmp.dir));
+}
+
+test "a legacy hero outfit without finish settings keeps the bundled ones" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(.{ .sub_path = legacy_outfit, .data = "{\"finishes\":{\"coat\":{\"red\":58,\"green\":64,\"blue\":201}}}" });
+    var expected = try bundledLooks();
+    expected.coat.red = 58;
+    expected.coat.green = 64;
+    expected.coat.blue = 201;
+    try std.testing.expectEqual(expected, try readFrom(tmp.dir));
 }
 
 test "old saves inherit the bundled strata" {

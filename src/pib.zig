@@ -273,7 +273,7 @@ fn tail(p: Paper) void {
     }
 }
 
-fn dress(pose: Pose, flash: bool, glint: bool, mesh: *paper.Mesh) void {
+pub fn dress(pose: Pose, flash: bool, glint: bool, mesh: *paper.Mesh) void {
     const Dress = struct {
         pose: Pose,
         flash: bool,
@@ -284,11 +284,6 @@ fn dress(pose: Pose, flash: bool, glint: bool, mesh: *paper.Mesh) void {
         }
     };
     mesh.dress(.{ .shape = .pib, .flash = flash, .fitting = pose.fitting }, Dress{ .pose = pose, .flash = flash, .glint = glint }, Dress.on);
-}
-
-pub fn build(pose: Pose, flash: bool, glint: bool, mesh: *paper.Mesh) !void {
-    dress(pose, flash, glint, mesh);
-    try mesh.upload();
 }
 
 test "texture rides with the pib's legs, arms and sword instead of sliding over them" {

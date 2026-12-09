@@ -818,7 +818,7 @@ fn emit(p: Paper, glare: bool) void {
 
 const rest_pose = Pose{ .pos = v(0, 0, 0) };
 
-fn dress(pose: Pose, flash: bool, glare: bool, mesh: *paper.Mesh) void {
+pub fn dress(pose: Pose, flash: bool, glare: bool, mesh: *paper.Mesh) void {
     const Dress = struct {
         pose: *const Pose,
         flash: bool,
@@ -828,11 +828,6 @@ fn dress(pose: Pose, flash: bool, glare: bool, mesh: *paper.Mesh) void {
         }
     };
     mesh.dress(.{ .shape = .golem, .flash = flash, .fitting = pose.fitting }, Dress{ .pose = &pose, .flash = flash, .glare = glare }, Dress.on);
-}
-
-pub fn build(pose: Pose, flash: bool, glare: bool, mesh: *paper.Mesh) !void {
-    dress(pose, flash, glare, mesh);
-    try mesh.upload();
 }
 
 fn vertices(pose: Pose, mesh: *paper.Mesh) []const paper.Vertex {

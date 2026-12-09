@@ -167,7 +167,7 @@ const surface = blk: {
     break :blk grid;
 };
 
-fn dress(pose: Pose, comptime part: fn (Paper) void, mesh: *paper.Mesh) void {
+fn dressPart(pose: Pose, comptime part: fn (Paper) void, mesh: *paper.Mesh) void {
     const Dress = struct {
         fn on(p: Pose, out: *paper.Mesh, rest: bool) void {
             part(start(if (rest) .{ .pos = p.pos, .face = p.face, .fitting = p.fitting } else p, out));
@@ -176,11 +176,9 @@ fn dress(pose: Pose, comptime part: fn (Paper) void, mesh: *paper.Mesh) void {
     mesh.dress(.{ .shape = if (part == core) .bloat_core else .bloat_membrane, .fitting = pose.fitting }, pose, Dress.on);
 }
 
-pub fn build(pose: Pose, body: *paper.Mesh, shell: *paper.Mesh) !void {
-    dress(pose, core, body);
-    try body.upload();
-    dress(pose, membrane, shell);
-    try shell.upload();
+pub fn dress(pose: Pose, body: *paper.Mesh, shell: *paper.Mesh) void {
+    dressPart(pose, core, body);
+    dressPart(pose, membrane, shell);
 }
 
 test "texture rides with the bloat's swaying tendrils and breathing sac" {
@@ -189,11 +187,11 @@ test "texture rides with the bloat's swaying tendrils and breathing sac" {
         defer still.deinit();
         var moving = paper.Mesh{};
         defer moving.deinit();
-        dress(.{ .pos = v(0, 0, 0) }, part, &still);
+        dressPart(.{ .pos = v(0, 0, 0) }, part, &still);
         const pose = Pose{ .pos = v(0, 0, 0), .phase = 2.2, .swell = 0.6 };
-        dress(pose, part, &moving);
+        dressPart(pose, part, &moving);
         try paper.expectPaintedOn(still.vertices.items, moving.vertices.items);
-        dress(pose, part, &still);
+        dressPart(pose, part, &still);
         try std.testing.expectEqualSlices(paper.Vertex, moving.vertices.items, still.vertices.items);
     }
 }

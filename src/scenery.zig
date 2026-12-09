@@ -62,8 +62,8 @@ pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     switch (kind) {
-        .boulder => lump(sink, r, .{ .radius = 0.95, .height = 1.75, .sides = 8, .profile = &boulder_profile, .jag = 0.09, .peak = 0.12 }),
-        .rock => lump(sink, r, .{ .radius = 0.56, .height = 1.0, .sides = 6, .profile = &rock_profile, .jag = 0.17, .peak = 0.4 }),
+        .boulder => lump(sink, r, .{ .radius = 0.95, .height = solid(.boulder).?.height, .sides = 8, .profile = &boulder_profile, .jag = 0.09, .peak = 0.12 }),
+        .rock => lump(sink, r, .{ .radius = 0.56, .height = solid(.rock).?.height, .sides = 6, .profile = &rock_profile, .jag = 0.17, .peak = 0.4 }),
         .small_rocks => pebbles(sink, r),
         .stump => stump(sink, r),
         .tall_grass => tallGrass(sink, r),

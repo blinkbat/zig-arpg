@@ -77,6 +77,10 @@ pub fn yawOf(d: V) f32 {
     return std.math.atan2(d.x, d.z);
 }
 
+pub fn wrapAngle(angle: f32) f32 {
+    return std.math.atan2(@sin(angle), @cos(angle));
+}
+
 pub fn yawPitch(d: V) struct { yaw: f32, pitch: f32 } {
     return .{ .yaw = yawOf(d), .pitch = std.math.atan2(d.y, lengthXZ(d)) };
 }

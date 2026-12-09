@@ -329,6 +329,10 @@ pub const neutral_sample = [2]u8{ neutral, neutral };
 pub fn hexColor(hex: u24, alpha: u8) rl.Color {
     return .{ .r = @truncate(hex >> 16), .g = @truncate(hex >> 8), .b = @truncate(hex), .a = alpha };
 }
+
+pub fn hexOf(c: rl.Color) u24 {
+    return (@as(u24, c.r) << 16) | (@as(u24, c.g) << 8) | c.b;
+}
 const hero_parts: u8 = Model.hero.parts().len;
 const prop_band_start: u8 = 6;
 const part_count = std.meta.fields(Part).len;

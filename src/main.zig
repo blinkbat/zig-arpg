@@ -23,6 +23,7 @@ const SceneDraw = play_view.SceneDraw;
 const shot = @import("shot.zig");
 const bench = @import("bench.zig");
 const debug_view = @import("debug_view.zig");
+const frame_watch = @import("frame_watch.zig");
 
 pub fn main() !void {
     var args = try std.process.argsWithAllocator(std.heap.page_allocator);
@@ -103,7 +104,19 @@ pub fn main() !void {
     var session = EditorSession{ .editor = editor.Editor.init(store.root) };
     defer session.deinit();
     const map_name: []const u8 = if (map_path) |path| (world.Store{ .root = store.root }).nameOf(path) orelse "" else starting orelse "";
+    defer frame_watch.stop();
     while (!rl.windowShouldClose()) {
+        if (ui.watch != frame_watch.on) {
+            if (ui.watch) frame_watch.start(store.root, map_name) catch |err| {
+                std.log.warn("frame watch could not start ({s})", .{@errorName(err)});
+                ui.watch = false;
+            } else frame_watch.stop();
+        }
+        frame_watch.beginFrame();
+        if (rl.isKeyPressed(frame_watch.mark_key)) frame_watch.mark();
+        if (rl.isWindowResized()) frame_watch.count(.resized, 1);
+        if (!rl.isWindowFocused()) frame_watch.count(.unfocused, 1);
+        if (ui.screen == .map) frame_watch.count(.editor, 1);
         const toggle_fullscreen = rl.isWindowFocused() and rl.isKeyPressed(.enter) and controls.altDown();
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         const dt = std.math.clamp(rl.getFrameTime(), 0, step.max_frame_dt);
@@ -145,6 +158,7 @@ pub fn main() !void {
                     driver = .{};
                     pad.stop();
                 }
+                frame_watch.lap(.update);
                 driver.run(&g, &phase, dt, frame.input, frame.advance, area);
                 pad.rumble(g.motor_low, g.motor_high);
             } else {
@@ -157,6 +171,7 @@ pub fn main() !void {
             ui.cancelInteraction();
             pad.stop();
         }
+        frame_watch.lap(.update);
         rl.beginDrawing();
         defer rl.endDrawing();
         const fade_step = dt / vision.TerrainFade.seconds;
@@ -171,6 +186,7 @@ pub fn main() !void {
                     _ = debug_view.draw(font, .editor, name, session.editor.map.placements.items, session.editor.orbit.target, session.editor.orbit.camera(), session.view.filter(&ui.filter), session.editor.builtGround(), rl.getMousePosition(), coordinate_alpha);
                 }
             }
+            frame_watch.lap(.overlay);
             frozen = null;
             continue;
         }
@@ -182,6 +198,7 @@ pub fn main() !void {
             const name = if (session.started) session.editor.name.constSlice() else if (map_path) |path| std.fs.path.basename(path) else map_name;
             _ = debug_view.draw(font, .play, name, map.placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
         }
+        frame_watch.lap(.overlay);
     }
 }
 
@@ -233,4 +250,6 @@ test {
     _ = @import("retro.zig");
     _ = @import("render_target.zig");
     _ = @import("hud.zig");
+    _ = @import("workers.zig");
+    _ = @import("frame_watch.zig");
 }

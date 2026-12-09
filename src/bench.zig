@@ -113,9 +113,9 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             draw_time.add(i, draw_lap);
             frame_time.add(i, sim_lap + draw_lap);
         }
-        const late = sim_time.mean() + draw_time.mean() > frame_budget_ms;
+        const late = overBudget(sim_time.mean() + draw_time.mean());
         over = over or late;
-        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), ms(frame_time.worst), if (late) "   OVER FRAME BUDGET" else "" });
+        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), ms(frame_time.worst), budgetNote(late) });
     }
     return over;
 }
@@ -150,29 +150,24 @@ fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     const tree = try session.openFixture(renderer, looks, .tree, area);
     const e = &session.editor;
     try e.beginGesture();
-    var frame_time = Tally{};
-    for (0..bench_frames + bench_warmup) |i| {
-        var timer = try std.time.Timer.start();
-        const t = @as(f32, @floatFromInt(i)) * frame_dt;
-        const Drag = struct {
-            fn to(at: [2]f32, p: *world.Placement) void {
-                p.x = at[0];
-                p.z = at[1];
-                p.yaw += 2;
-            }
-        };
-        e.editSelection([2]f32{ tree.x + 2 * @sin(t), tree.z + 2 * @cos(t) }, Drag.to);
-        rl.beginDrawing();
-        try session.drawFixture(renderer, viewer, font, area);
-        finishBenchDraw();
-        rl.endDrawing();
-        frame_time.add(i, timer.read());
-    }
+    const Drag = struct {
+        e: *editor.Editor,
+        tree: world.Placement,
+        fn to(at: [2]f32, p: *world.Placement) void {
+            p.x = at[0];
+            p.z = at[1];
+            p.yaw += 2;
+        }
+        fn step(d: @This(), _: usize, t: f32) void {
+            d.e.editSelection([2]f32{ d.tree.x + 2 * @sin(t), d.tree.z + 2 * @cos(t) }, to);
+        }
+    };
+    const frame_time = try timeFixture(&session, renderer, viewer, font, area, Drag{ .e = e, .tree = tree });
     try e.endGesture();
     var timer = try std.time.Timer.start();
     try session.view.flush(e, renderer, looks.generators, area);
     const bake_ms = ms(timer.read());
-    const late = frame_time.mean() > frame_budget_ms;
+    const late = overBudget(frame_time.mean());
     std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms   bake {d:>7.3} ms   bakes {d}   live left {d}{s}\n", .{
         "editor, dragging a tree",
         frame_time.mean(),
@@ -180,9 +175,31 @@ fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
         bake_ms,
         session.view.bakes,
         session.view.live.count(),
-        if (late) "   OVER FRAME BUDGET" else "",
+        budgetNote(late),
     });
     return late;
+}
+
+fn timeFixture(session: *EditorSession, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, area: *arena.Arena, edit: anytype) !Tally {
+    var frame_time = Tally{};
+    for (0..bench_frames + bench_warmup) |i| {
+        var timer = try std.time.Timer.start();
+        edit.step(i, @as(f32, @floatFromInt(i)) * frame_dt);
+        rl.beginDrawing();
+        try session.drawFixture(renderer, viewer, font, area);
+        finishBenchDraw();
+        rl.endDrawing();
+        frame_time.add(i, timer.read());
+    }
+    return frame_time;
+}
+
+fn overBudget(mean_ms: f64) bool {
+    return mean_ms > frame_budget_ms;
+}
+
+fn budgetNote(late: bool) []const u8 {
+    return if (late) "   OVER FRAME BUDGET" else "";
 }
 
 // Raises a ring of ground one brush step at a time, so every frame rebuilds the ground.
@@ -193,20 +210,17 @@ fn benchSculpt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     const e = &session.editor;
     e.deselect();
     try e.beginStroke();
-    var frame_time = Tally{};
-    for (0..bench_frames + bench_warmup) |i| {
-        var timer = try std.time.Timer.start();
-        const t = @as(f32, @floatFromInt(i)) * frame_dt;
-        e.brush.level = if (i % 2 == 0) 1 else 2;
-        e.paint(tree.x + 3 * @sin(t), tree.z + 3 * @cos(t), false);
-        rl.beginDrawing();
-        try session.drawFixture(renderer, viewer, font, area);
-        finishBenchDraw();
-        rl.endDrawing();
-        frame_time.add(i, timer.read());
-    }
+    const Sculpt = struct {
+        e: *editor.Editor,
+        tree: world.Placement,
+        fn step(s: @This(), i: usize, t: f32) void {
+            s.e.brush.level = if (i % 2 == 0) 1 else 2;
+            s.e.paint(s.tree.x + 3 * @sin(t), s.tree.z + 3 * @cos(t), false);
+        }
+    };
+    const frame_time = try timeFixture(&session, renderer, viewer, font, area, Sculpt{ .e = e, .tree = tree });
     try e.endStroke();
-    const late = frame_time.mean() > frame_budget_ms;
-    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ "editor, sculpting", frame_time.mean(), ms(frame_time.worst), if (late) "   OVER FRAME BUDGET" else "" });
+    const late = overBudget(frame_time.mean());
+    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ "editor, sculpting", frame_time.mean(), ms(frame_time.worst), budgetNote(late) });
     return late;
 }

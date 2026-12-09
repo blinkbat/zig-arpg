@@ -1,6 +1,6 @@
 # Map editor design
 
-Wanderer stores hand-placed objects and painted terrain in the same map. The editor draws a changed object immediately and rebuilds the static scene after the gesture settles. For controls, see the [editor guide](README.md#editor).
+Wanderer stores hand-placed objects and painted terrain in the same map. The editor draws a changed object immediately and rebuilds the static scene after the gesture settles. For controls, see the [editor guide](../README.md#editor).
 
 ## Map format
 

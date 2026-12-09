@@ -29,10 +29,6 @@ fn pick(random: std.Random, range: [2]f32) f32 {
     return calc.between(random, range[0], range[1]);
 }
 
-fn wrapped(angle: f32) f32 {
-    return std.math.atan2(@sin(angle), @cos(angle));
-}
-
 pub const Rat = struct {
     pos: V,
     home: V,
@@ -52,7 +48,7 @@ pub const Rat = struct {
     fitting: wardrobe.Fitting = .{},
 
     pub fn spawn(p: world.Placement, fitting: wardrobe.Fitting) Rat {
-        var luck = std.Random.DefaultPrng.init(p.seed ^ @as(u64, @bitCast([2]f32{ p.x, p.z })));
+        var luck = p.prng();
         const random = luck.random();
         const yaw = std.math.degreesToRadians(@rem(p.yaw, 360));
         const at = arena.standing(p);
@@ -123,7 +119,7 @@ pub const Rat = struct {
             .flee => flee_speed,
         };
         r.speed = calc.approach(r.speed, pace, 40 * dt, 40 * dt);
-        r.yaw = wrapped(r.yaw + std.math.clamp(wrapped(r.heading - r.yaw), -turn_rate * dt, turn_rate * dt));
+        r.yaw = calc.wrapAngle(r.yaw + std.math.clamp(calc.wrapAngle(r.heading - r.yaw), -turn_rate * dt, turn_rate * dt));
         if (r.speed > 0) {
             const want = r.speed * dt;
             const next = area.move(r.pos, v(r.pos.x + @sin(r.yaw) * want, r.pos.y, r.pos.z + @cos(r.yaw) * want));

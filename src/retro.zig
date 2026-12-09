@@ -96,7 +96,9 @@ const tube = struct {
         \\
     ;
 };
-const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++ @embedFile("retro.frag");
+const title_cycle: f32 = 8;
+const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++
+    std.fmt.comptimePrint("const float titleCycle = {d:.1};\n", .{title_cycle}) ++ @embedFile("retro.frag");
 
 pub const Settings = struct {
     preset: Filter = .original,
@@ -190,7 +192,11 @@ pub const Settings = struct {
     }
 
     pub fn cursorRay(s: *const Settings, camera: rl.Camera3D, size: rl.Vector2) rl.Ray {
-        return rl.getScreenToWorldRay(s.curvePointer(rl.getMousePosition(), size.x, size.y), camera);
+        return s.rayAt(camera, rl.getMousePosition(), size);
+    }
+
+    pub fn rayAt(s: *const Settings, camera: rl.Camera3D, pixel: rl.Vector2, size: rl.Vector2) rl.Ray {
+        return rl.getScreenToWorldRay(s.curvePointer(pixel, size.x, size.y), camera);
     }
 
     pub fn projectWorld(s: *const Settings, world: rl.Vector3, camera: rl.Camera3D, size: rl.Vector2) rl.Vector2 {
@@ -365,7 +371,7 @@ pub const Screen = struct {
         if (filtered) {
             const film = &s.film.?;
             film.bind(settings, .{ .width = texture.width, .height = texture.height }, seconds);
-            if (title) film.uniforms.put(film.shader, .titlePhase, @mod(seconds, 8.0));
+            if (title) film.uniforms.put(film.shader, .titlePhase, @mod(seconds, title_cycle));
             if (settings.value(.depth_blur) > 0) {
                 film.uniforms.put(film.shader, .lens, s.lens);
                 rl.setShaderValueTexture(film.shader, film.uniforms.get(.sceneDepth), s.target.?.depth);

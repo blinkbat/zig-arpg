@@ -6,6 +6,7 @@ const Settings = @import("retro.zig").Settings;
 const controls = @import("controls.zig");
 const bindings = controls.bindings;
 const art = @import("hud_art.zig");
+const frame_watch = @import("frame_watch.zig");
 pub const init = art.init;
 pub const deinit = art.deinit;
 const v2 = rl.Vector2.init;
@@ -262,6 +263,32 @@ fn markHeights(f: sim.Foe) @import("paper.zig").Marks {
     };
 }
 
+// Recent frame times, scaled so the slow line sits halfway up.
+fn frameGraph(end: f32, top: f32) void {
+    const tall: f32 = 40;
+    const slow = frame_watch.slowMs();
+    const scale = tall / (2 * slow);
+    var spans: [frame_watch.graph_frames]f32 = undefined;
+    const recent = frame_watch.recent(&spans);
+    const left = end - @as(f32, @floatFromInt(frame_watch.graph_frames));
+    rect(left, top, end - left, tall, panel_fill);
+    const first = end - @as(f32, @floatFromInt(recent.len));
+    for (recent, 0..) |ms, i| {
+        const bar = @min(tall, ms * scale);
+        rect(first + @as(f32, @floatFromInt(i)), top + tall - bar, 1, bar, if (ms > slow) blood else dim);
+    }
+    rule(left, top + tall - frame_watch.budgetMs() * scale, end, stun_amber);
+    rule(left, top + tall - slow * scale, end, blood);
+    const key = comptime name: {
+        var upper = @tagName(frame_watch.mark_key)[0..].*;
+        for (&upper) |*c| c.* = std.ascii.toUpper(c.*);
+        break :name upper;
+    };
+    var buf: [48]u8 = undefined;
+    const caption = std.fmt.bufPrintZ(&buf, "{s} marks   {d} caught", .{ &key, frame_watch.captures() }) catch unreachable;
+    right(art.data, caption, end, top + tall + 4, 14, 0, parchment);
+}
+
 pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl.Camera3D, settings: *const Settings, foe_visibility: *const [sim.foe_slots]f32, context: enum { play, playtest }, performance: bool, area: *@import("arena.zig").Arena) void {
     const pixels = @import("render_target.zig").windowPixels();
     const view = View{ .w = pixels.x, .h = pixels.y, .scale = 1 };
@@ -285,6 +312,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         const fps = rl.getFPS();
         const perf = std.fmt.bufPrintZ(&buf, "{d} fps   {d:.1} ms", .{ fps, 1000 / @as(f32, @floatFromInt(@max(1, fps))) }) catch unreachable;
         right(art.data, perf, w - 30, 18, 16, 0, parchment);
+        if (frame_watch.on) frameGraph(w - 30, 40);
     }
     equipment(font, g, pad, h);
     const purse = rl.Rectangle.init(w - 152, h - 58, 122, 32);

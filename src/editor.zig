@@ -516,7 +516,7 @@ pub const Editor = struct {
     }
 
     fn wetOr(e: *Editor, p: Placement, refusal: jitter.Refusal) jitter.Refusal {
-        if (refusal == .ok and p.kind == .fish and !e.groundNow().wet(p.x, p.z)) return .dry;
+        if (refusal == .ok and p.kind.aquatic() and !e.groundNow().wet(p.x, p.z)) return .dry;
         return refusal;
     }
 
@@ -720,11 +720,10 @@ pub const Editor = struct {
             .{ .levels, if (erase) 0 else e.brush.level };
         const grid = &e.map.terrain;
         const under = terrain.floorCell(x, z, e.map.halfX(), e.map.halfZ());
-        const win = terrain.Window.around(x, z, e.brush.radius, e.brush.radius);
+        const win = terrain.Window.around(x, z, e.brush.radius, e.brush.radius).clip(terrain.Window.floor(e.map.halfX(), e.map.halfZ()));
         var cells = win.cells();
         while (cells.next()) |c| {
             const m = terrain.center(c);
-            if (!terrain.onFloor(c, e.map.halfX() + terrain.cell / 2, e.map.halfZ() + terrain.cell / 2)) continue;
             const dx = m[0] - x;
             const dz = m[1] - z;
             if (c != under and !e.brush.shape.contains(dx, dz, e.brush.radius)) continue;
@@ -1244,8 +1243,9 @@ pub const Editor = struct {
         e.map.floor().clamp(&px, &pz);
         const fresh = e.ghost == null or e.ghost.?.kind != kind;
         const cursor = [2]f32{ px, pz };
-        const ground_serial = if (kind.sited()) e.groundNow().serial else 0;
-        if (!fresh and !e.ghost_needs_check and std.meta.eql(cursor, e.ghost_cursor) and ground_serial == e.ghost_ground_serial) return;
+        const ground_serial = if (kind.sited() or kind.aquatic()) e.groundNow().serial else 0;
+        const ground_changed = ground_serial != e.ghost_ground_serial;
+        if (!fresh and !e.ghost_needs_check and std.meta.eql(cursor, e.ghost_cursor) and !ground_changed) return;
         e.ghost_cursor = cursor;
         e.ghost_ground_serial = ground_serial;
         if (fresh) {
@@ -1264,7 +1264,7 @@ pub const Editor = struct {
             g.lift = 0;
             e.snapWallTorch(g);
         }
-        if (fresh or old_x != g.x or old_z != g.z or old_yaw != g.yaw or e.ghost_needs_check) {
+        if (fresh or ground_changed or old_x != g.x or old_z != g.z or old_yaw != g.yaw or e.ghost_needs_check) {
             e.ghost_state = e.check(g.*, &.{});
             e.ghost_needs_check = false;
         }
@@ -1707,6 +1707,23 @@ test "a school of fish is refused on dry ground and placed in a pond" {
     e.ground_stale = true;
     try testing.expectEqual(jitter.Refusal.dry, e.check(.{ .kind = .fish, .x = 5, .z = 0 }, &.{}));
     try testing.expectEqual(jitter.Refusal.ok, e.check(.{ .kind = .fish, .x = 1, .z = 1 }, &.{}));
+}
+
+test "undoing a pond refuses a stationary fish ghost" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    try e.pour(0.25, 0.25, false);
+    e.armed = .{ .kind = .fish };
+    e.rollGhost(1, 1);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+    _ = try e.undo();
+    e.rollGhost(1, 1);
+    try testing.expectEqual(jitter.Refusal.dry, e.ghost_state);
+    _ = try e.redo();
+    e.rollGhost(1, 1);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
 }
 
 test "a mid-gesture save becomes a clean redo point when the gesture ends at the saved position" {

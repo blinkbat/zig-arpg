@@ -1,4 +1,5 @@
 const std = @import("std");
+const workers = @import("workers.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -353,7 +354,17 @@ fn overlook(origin: V, height: f32, area: *arena.Arena) void {
 fn overlookAll(origin: V, height: f32, area: *arena.Arena) void {
     overlook(origin, height, area);
     if (!nearby_cliffs or windows_ready) return;
-    for (0..ray_count) |slot| _ = cliffRange(overlooked_from, height, slot, area);
+    // Each ray fills only its own slot.
+    const March = struct {
+        from: [2]f32,
+        eye: f32,
+        scene: *arena.Arena,
+
+        fn run(m: *const @This(), first: usize, end: usize) void {
+            for (first..end) |slot| _ = cliffRange(m.from, m.eye, slot, m.scene);
+        }
+    };
+    workers.split(ray_count, 64, &March{ .from = overlooked_from, .eye = height, .scene = area }, March.run);
     for (&cliff_windows, 0..) |*window, base| {
         window.* = .{ .near = std.math.inf(f32), .far = -std.math.inf(f32) };
         for (0..cliff_taps) |i| {
@@ -455,6 +466,44 @@ var next_version = std.atomic.Value(u64).init(1);
 
 var scratch_columns: [side]arena.SightBlocks = undefined;
 
+const RevealRows = struct {
+    rows: CellRange,
+    vision: *Vision,
+    last: V,
+    pos: V,
+    swept_radius: f32,
+    columns: CellRange,
+    geometry: *const arena.visibility.EyeSection,
+    terrain_eye: ?f32,
+    night: bool,
+    fires: *const FireLines,
+    version: u64,
+    area: *arena.Arena,
+
+    fn run(r: *const RevealRows, first: usize, end: usize) void {
+        var night_fires: FireLines = undefined;
+        if (r.night) night_fires = r.fires.*;
+        const fires = if (r.night) &night_fires else r.fires;
+        var mask: arena.SightBlocks = undefined;
+        const pixels = &r.vision.pixels;
+        for (r.rows.start + first..r.rows.start + end) |z| {
+            const world_z = cellCenter(z);
+            const span_x = circleSpan(r.last, r.pos, world_z, r.swept_radius) orelse continue;
+            const row_blocks = r.geometry.sightBlocks(.z, r.pos.z, world_z);
+            if (r.night) night_fires.prepareRow(world_z, r.area.braziers());
+            var changed = false;
+            for (@max(r.columns.start, span_x.start)..@min(r.columns.end, span_x.end)) |x| {
+                const pixel = &pixels[lattice.index(x, z)];
+                const previous: u32 = @bitCast(pixel.*);
+                const point = V.init(cellCenter(x), 0, world_z);
+                sight(r.pos, point, r.vision.reach, .{ .geometry = r.geometry, .column_blocks = &scratch_columns[x], .row_blocks = &row_blocks, .mask = &mask, .terrain_eye = r.terrain_eye, .column = x, .fires = fires }, r.area).record(pixel);
+                changed = (@as(u32, @bitCast(pixel.*)) != previous) or changed;
+            }
+            if (changed) r.vision.row_versions[z] = r.version;
+        }
+    }
+};
+
 pub const Vision = struct {
     pixels: Pixels = @splat(.blank),
     row_versions: RowVersions = @splat(0),
@@ -518,22 +567,9 @@ pub const Vision = struct {
         const night = self.reach < day_radius and radius == day_radius;
         var fires = FireLines{};
         if (night) fires.prepareColumns(columns, rows, scene);
-        var mask: arena.SightBlocks = undefined;
-        for (rows.start..rows.end) |z| {
-            const world_z = cellCenter(z);
-            const span_x = circleSpan(last, pos, world_z, swept_radius) orelse continue;
-            const row_blocks = geometry.sightBlocks(.z, pos.z, world_z);
-            if (night) fires.prepareRow(world_z, area.braziers());
-            var changed = false;
-            for (@max(columns.start, span_x.start)..@min(columns.end, span_x.end)) |x| {
-                const pixel = &self.pixels[lattice.index(x, z)];
-                const previous: u32 = @bitCast(pixel.*);
-                const point = V.init(cellCenter(x), 0, world_z);
-                sight(pos, point, self.reach, .{ .geometry = &geometry, .column_blocks = &column_blocks[x], .row_blocks = &row_blocks, .mask = &mask, .terrain_eye = terrain_eye, .column = x, .fires = &fires }, area).record(pixel);
-                changed = (@as(u32, @bitCast(pixel.*)) != previous) or changed;
-            }
-            if (changed) self.row_versions[z] = version;
-        }
+        // Every shared cache is filled above, so rows only read it and each writes its own pixels.
+        const sweep = RevealRows{ .rows = rows, .vision = self, .last = last, .pos = pos, .swept_radius = swept_radius, .columns = columns, .geometry = &geometry, .terrain_eye = terrain_eye, .night = night, .fires = &fires, .version = version, .area = area };
+        workers.split(rows.end - rows.start, 16, &sweep, RevealRows.run);
     }
 
     pub fn renderOpacity(self: *const Vision, pos: V, target: V, fade: ?*const TerrainFade, area: *arena.Arena) f32 {

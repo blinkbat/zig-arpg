@@ -114,22 +114,24 @@ pub const BoxSelect = struct {
 
 // The placement under the cursor: the sphere the ray passes closest to the centre of, relative to its size.
 pub fn pick(e: *const Editor, ray: rl.Ray) ?u32 {
-    var best: ?u32 = null;
-    var score = std.math.inf(f32);
-    for (e.map.placements.items) |p| {
-        const b = e.bound(p);
-        const s = rayHitsSphere(ray, b.center, b.radius) orelse continue;
-        if (s < score) {
-            score = s;
-            best = p.id;
-        }
-    }
+    var near = Nearest{};
+    for (e.map.placements.items, 0..) |p, i| near.offer(ray, e.bound(p), i);
     const marker = rl.math.vector3Add(e.groundPoint(e.startStandIn()), v(0, @import("game.zig").focus_y, 0));
-    if (rayHitsSphere(ray, marker, 0.7)) |s| if (s < score) {
-        best = start_id;
-    };
-    return best;
+    if (rayHitsSphere(ray, marker, 0.7)) |s| if (s < near.score) return start_id;
+    return if (near.index) |i| e.map.placements.items[i].id else null;
 }
+
+pub const Nearest = struct {
+    index: ?usize = null,
+    score: f32 = std.math.inf(f32),
+
+    pub fn offer(n: *Nearest, ray: rl.Ray, b: Editor.PickBound, i: usize) void {
+        const s = rayHitsSphere(ray, b.center, b.radius) orelse return;
+        if (s >= n.score) return;
+        n.score = s;
+        n.index = i;
+    }
+};
 
 pub const Wheel = struct {
     field: Field,

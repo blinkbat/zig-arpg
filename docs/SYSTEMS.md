@@ -15,7 +15,7 @@ The hero starts with equal, fixed attributes. Leveling is outside the current ga
 
 The weapon determines the damage attribute. The move determines base damage, stamina cost, stun buildup, and knockback. A heavy swing with the starting sword therefore uses Dexterity and retains the heavy move’s stronger stun and knockback. Stunned foes take bonus damage on the scaled hit.
 
-Endurance increases stamina capacity faster in percentage terms than it increases recovery rate. The usual recovery delay still applies after exertion, and holding guard slows recovery. A successful parry restores stamina up to the hero’s maximum.
+Endurance raises both stamina capacity and recovery rate, each by its own formula. The usual recovery delay still applies after exertion, and holding guard slows recovery. A successful parry restores stamina up to the hero’s maximum.
 
 ## Pursuit and escape
 
@@ -27,4 +27,4 @@ Defeating a foe awards its soul payout immediately. A foe with an item drop also
 
 ## In the code
 
-The `Stats` type in [game.zig](src/game.zig) owns the starting attributes and scaling formulas. The same file defines moves, foe rewards, and the combat paths that use them. The resource meters in [hud.zig](src/hud.zig) read their maximums from the active hero.
+The `Stats` type in [game.zig](../src/game.zig) owns the starting attributes and scaling formulas. The same file defines moves, foe rewards, and the combat paths that use them. The resource meters in [hud.zig](../src/hud.zig) read their maximums from the active hero.

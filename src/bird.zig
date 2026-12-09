@@ -10,6 +10,7 @@ const v = V.init;
 const plumage = @import("wardrobe.zig").Part.plumage.pigment();
 const orange = 0xe6a054;
 const escape_time = 4.5;
+const startle_range = 3.2;
 
 pub fn brightness(sample: f32) f32 {
     return std.math.lerp(@as(f32, 0.84), 1.03, sample);
@@ -26,7 +27,7 @@ pub const Bird = struct {
     fitting: wardrobe.Fitting = .{},
 
     pub fn spawn(p: world.Placement, fitting: wardrobe.Fitting) Bird {
-        var random = std.Random.DefaultPrng.init(p.seed ^ @as(u64, @bitCast([2]f32{ p.x, p.z })));
+        var random = p.prng();
         const phase = calc.between(random.random(), 0, 24);
         return .{ .pos = v(p.x, arena.floor_y + p.lift, p.z), .yaw = std.math.degreesToRadians(@rem(p.yaw, 360)), .scale = p.scale, .phase = phase, .shade = brightness(random.random().float(f32)), .fitting = fitting };
     }
@@ -34,7 +35,7 @@ pub const Bird = struct {
     pub fn update(b: *Bird, player: V, dt: f32, area: *arena.Arena) void {
         if (b.flight == null) {
             const delta = b.pos.subtract(player);
-            if (delta.lengthSqr() > 3.2 * 3.2) return;
+            if (delta.lengthSqr() > startle_range * startle_range) return;
             b.departure_yaw = if (calc.distSquaredXZ(b.pos, player) > 0.001)
                 calc.yawOf(delta)
             else
@@ -45,7 +46,7 @@ pub const Bird = struct {
         if (t >= escape_time) return;
         b.flight = t + dt;
         const stride = @min(5.8, 0.45 + 6 * t) * dt;
-        const turn = std.math.atan2(@sin(b.departure_yaw - b.yaw), @cos(b.departure_yaw - b.yaw));
+        const turn = calc.wrapAngle(b.departure_yaw - b.yaw);
         b.yaw += std.math.clamp(turn, -12 * dt, 12 * dt);
         const x = b.pos.x + @sin(b.departure_yaw) * stride;
         const z = b.pos.z + @cos(b.departure_yaw) * stride;
@@ -129,8 +130,7 @@ pub const Pose = struct {
     const Pen = paper.Figure(Map);
 
     fn tinted(s: Pose, pigment: u24) u24 {
-        const c = paper.tint(@import("wardrobe.zig").hexColor(pigment, 255), s.shade);
-        return (@as(u24, c.r) << 16) | (@as(u24, c.g) << 8) | c.b;
+        return paper.tintHex(pigment, s.shade);
     }
 
     const oval = paper.oval;

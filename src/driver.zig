@@ -6,6 +6,7 @@ const arena = @import("arena.zig");
 const navigation = @import("arena_navigation.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
+const frame_watch = @import("frame_watch.zig");
 
 const cycle_seconds = 10 * 60;
 pub const frames_per_second = 60;
@@ -60,7 +61,8 @@ pub const Driver = struct {
             @field(d.pending, name) = @field(d.pending, name) or @field(input, name);
         }
         area.startPursuits();
-        while (d.lag >= sim.tick) {
+        var ticks: usize = 0;
+        while (d.lag >= sim.tick) : (ticks += 1) {
             var step = d.pending;
             step.guard = step.guard or step.guard_pressed;
             g.advanceTick(step, area);
@@ -68,7 +70,11 @@ pub const Driver = struct {
             d.lag -= sim.tick;
             if (d.lag >= sim.tick) g.vision.track(g.pos, area);
         }
+        frame_watch.ticked(ticks);
+        frame_watch.count(.route_cells, navigation.search_budget - area.navigation.spare);
+        frame_watch.lap(.sim);
         g.vision.reveal(g.pos, area);
+        frame_watch.lap(.reveal);
     }
 };
 

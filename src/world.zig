@@ -98,6 +98,10 @@ pub const Kind = enum {
         return k.landform() or k == .wall_torch;
     }
 
+    pub fn aquatic(k: Kind) bool {
+        return k == .fish;
+    }
+
     pub fn scaled(k: Kind) bool {
         return !k.foe() and !k.landform() and k.group() != .item and k.group() != .container;
     }
@@ -193,6 +197,10 @@ pub const Placement = struct {
         var x = a;
         x.id = b.id;
         return std.meta.eql(x, b);
+    }
+
+    pub fn prng(p: Placement) std.Random.DefaultPrng {
+        return std.Random.DefaultPrng.init(p.seed ^ @as(u64, @bitCast([2]f32{ p.x, p.z })));
     }
 };
 
@@ -438,7 +446,7 @@ pub const World = struct {
     }
 
     pub fn setName(w: *World, name: []const u8) void {
-        w.name = boundedName(name);
+        w.name = boundedName(std.mem.trim(u8, boundedName(name).constSlice(), spacing));
     }
 
     pub fn add(w: *World, placement: Placement) !u32 {
@@ -524,6 +532,7 @@ pub const ParseError = error{
 };
 
 const Header = enum { version, name, floor, climate, start, at };
+const spacing = " \t";
 
 fn keyed(comptime key: Header, comptime format: []const u8) []const u8 {
     return @tagName(key) ++ ": " ++ format;
@@ -540,11 +549,11 @@ pub fn parse(source: []const u8) ParseError!World {
     const bom = "\xEF\xBB\xBF";
     var lines = std.mem.splitScalar(u8, if (std.mem.startsWith(u8, source, bom)) source[bom.len..] else source, '\n');
     while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \t\r");
+        const line = std.mem.trim(u8, raw, spacing ++ "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.UnknownKey;
         const key = line[0..colon];
-        const rest = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        const rest = std.mem.trim(u8, line[colon + 1 ..], spacing);
         const header = std.meta.stringToEnum(Header, key);
         if (file_version == 0) {
             if (header != .version) return error.MissingVersion;
@@ -553,7 +562,7 @@ pub fn parse(source: []const u8) ParseError!World {
             file_version = v;
             continue;
         }
-        var tokens = std.mem.tokenizeAny(u8, rest, " \t");
+        var tokens = std.mem.tokenizeAny(u8, rest, spacing);
         if (header) |h| switch (h) {
             .version => return error.UnknownKey,
             .name => w.setName(rest),
@@ -918,7 +927,8 @@ test "listing maps reports an unusable worlds directory" {
 test "a world round-trips every field through its text form" {
     var w = World{};
     defer w.deinit();
-    w.setName("Round Trip");
+    w.setName(" Round Trip\t");
+    try std.testing.expectEqualStrings("Round Trip", w.name.constSlice());
     w.floor_w = 40;
     w.floor_d = 32;
     w.start = .{ .x = 1.25, .z = -3.5, .yaw = 90 };

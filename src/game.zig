@@ -566,6 +566,12 @@ pub const Foe = struct {
         }
     }
 
+    fn headHome(f: *Foe) void {
+        f.state = .returning;
+        f.pursuit = .{};
+        f.flight_lift = 0;
+    }
+
     fn windUp(f: *Foe, blow: u8) void {
         f.return_sweep = false;
         f.landed = false;
@@ -1398,10 +1404,8 @@ pub const Game = struct {
             f.outside_time += tick;
         }
         if (f.state == .chase and f.return_left == 0 and f.outside_time >= leash_grace) {
-            f.state = .returning;
-            f.pursuit = .{};
+            f.headHome();
             f.return_left = return_timeout;
-            f.flight_lift = 0;
         }
         if (f.climb) |*c| {
             if (area.climbStep(c, &f.pos, &f.face, tick)) f.climb = null;
@@ -1417,11 +1421,7 @@ pub const Game = struct {
                 f.pursuit = .{};
                 return;
             }
-            if (!spotted and f.state == .chase) {
-                f.state = .returning;
-                f.pursuit = .{};
-                f.flight_lift = 0;
-            }
+            if (!spotted and f.state == .chase) f.headHome();
         }
         switch (f.state) {
             .idle => {},
@@ -1432,6 +1432,7 @@ pub const Game = struct {
                     f.return_left = @max(0, f.return_left - tick);
                     const arrived = distXZ(f.pos, goal) < 0.6 and (t.sac or sameLevel(f.pos, goal));
                     if (arrived or f.return_left == 0) {
+                        if (!arrived) f.home = f.pos;
                         f.state = .idle;
                         f.pursuit = .{};
                         f.outside_time = 0;
@@ -1917,6 +1918,26 @@ test "attack-moving home acquires beyond melee range, pursues, fights and resume
     try std.testing.expectEqual(FoeState.returning, foe.state);
     try std.testing.expect(foe.pos.x < encounter_x);
     g.pos.x = foe.pos.x + 3;
+    g.advanceFoe(&foe, area);
+    try std.testing.expectEqual(FoeState.chase, foe.state);
+}
+
+test "a foe that gives up on getting home still spots the hero where it stopped" {
+    var map = @import("world.zig").World{ .floor_w = 96, .floor_d = 96 };
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    var foe = Foe.spawn(.pib, zero);
+    foe.pos.x = leash_radius * 2;
+    foe.state = .returning;
+    foe.return_left = tick;
+    g.pos = v(-leash_radius * 2, 0, 0);
+    g.advanceFoe(&foe, area);
+    try std.testing.expectEqual(FoeState.idle, foe.state);
+    g.pos = foe.pos;
+    g.pos.x += 2;
     g.advanceFoe(&foe, area);
     try std.testing.expectEqual(FoeState.chase, foe.state);
 }

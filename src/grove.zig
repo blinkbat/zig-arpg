@@ -1054,8 +1054,7 @@ const ScenerySink = struct {
             s.b.part = part;
             return s.b.tri(corners[0], corners[1], corners[2], color);
         };
-        const tint = Color{ .r = color.r, .g = color.g, .b = color.b, .a = s.b.fitting.solidAlpha(part) };
-        for (corners) |q| s.b.list.append(gpa, .{ .p = q, .c = tint, .uv = art.stoneUV(q.x, q.z, box, s.b.sample) }) catch {
+        for (corners) |q| s.b.list.append(gpa, art.solidVertex(q, color, box, s.b.sample, s.b.fitting, part)) catch {
             s.b.failed = true;
         };
     }

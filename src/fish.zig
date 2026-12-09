@@ -50,7 +50,7 @@ pub const School = struct {
     // A school placed on dry ground has nowhere to swim.
     pub fn spawn(p: world.Placement, ground: *const terrain.Ground) ?School {
         if (!ground.wet(p.x, p.z)) return null;
-        var random = std.Random.DefaultPrng.init(p.seed ^ @as(u64, @bitCast([2]f32{ p.x, p.z })));
+        var random = p.prng();
         const r = random.random();
         var s = School{ .home = .{ p.x, p.z }, .scale = p.scale, .center = .{ p.x, p.z }, .target = .{ p.x, p.z }, .rest = calc.between(r, 0, 1), .random = undefined };
         const silver = r.float(f32) < 0.25;
@@ -97,7 +97,12 @@ pub const School = struct {
             }
         }
         const next = [2]f32{ s.center[0] + s.velocity[0] * dt, s.center[1] + s.velocity[1] * dt };
-        if (ground.wet(next[0], next[1])) s.center = next else s.velocity = .{ 0, 0 };
+        if (ground.wet(next[0], next[1])) {
+            s.center = next;
+        } else {
+            s.velocity = .{ 0, 0 };
+            s.target = s.pick(ground);
+        }
         for (s.fish.slice()) |*f| {
             var goal = [2]f32{ s.center[0] + f.offset[0], s.center[1] + f.offset[1] };
             if (!ground.wet(goal[0], goal[1])) goal = s.center;
@@ -106,7 +111,7 @@ pub const School = struct {
             f.pos = .{ f.pos[0] + step[0], f.pos[1] + step[1] };
             if (step[0] * step[0] + step[1] * step[1] > 1e-8) {
                 const heading = std.math.atan2(step[0], step[1]);
-                const turn = std.math.atan2(@sin(heading - f.yaw), @cos(heading - f.yaw));
+                const turn = calc.wrapAngle(heading - f.yaw);
                 f.yaw += turn * @min(1, 14 * dt);
             }
             f.y = swimHeight(ground, f.pos, f.depth);
@@ -174,13 +179,7 @@ fn scaleColor(r: std.Random, hue: f32, silver: bool) u24 {
     const h = @mod(hue + calc.between(r, -18, 18), 360);
     const sat = if (silver) calc.between(r, 0.05, 0.18) else calc.between(r, 0.5, 0.85);
     const value = calc.between(r, 0.8, 1);
-    const c = rl.colorFromHSV(h, sat, value);
-    return (@as(u24, c.r) << 16) | (@as(u24, c.g) << 8) | c.b;
-}
-
-fn shade(color: u24, factor: f32) u24 {
-    const c = paper.tint(@import("wardrobe.zig").hexColor(color, 255), factor);
-    return (@as(u24, c.r) << 16) | (@as(u24, c.g) << 8) | c.b;
+    return @import("wardrobe.zig").hexOf(rl.colorFromHSV(h, sat, value));
 }
 
 fn appendFish(f: Fish, scale: f32, time: f32, mesh: *paper.Mesh) void {
@@ -206,12 +205,12 @@ fn appendFish(f: Fish, scale: f32, time: f32, mesh: *paper.Mesh) void {
     const fin_r = root.add(tail.scale(0.26 * size)).add(tail_side.scale(0.14 * size));
     const rim = [_]V{ nose, right, root, left };
     tri(mesh, f.color, back, rim[0], rim[1]);
-    tri(mesh, shade(f.color, 0.82), back, rim[1], rim[2]);
-    tri(mesh, shade(f.color, 0.82), back, rim[2], rim[3]);
+    tri(mesh, paper.tintHex(f.color, 0.82), back, rim[1], rim[2]);
+    tri(mesh, paper.tintHex(f.color, 0.82), back, rim[2], rim[3]);
     tri(mesh, f.color, back, rim[3], rim[0]);
-    const pale = shade(f.color, 1.18);
+    const pale = paper.tintHex(f.color, 1.18);
     for (0..rim.len) |i| tri(mesh, pale, belly, rim[(i + 1) % rim.len], rim[i]);
-    tri(mesh, shade(f.color, 0.7), root, fin_l, fin_r);
+    tri(mesh, paper.tintHex(f.color, 0.7), root, fin_l, fin_r);
 }
 
 fn tri(mesh: *paper.Mesh, color: u24, a: V, b: V, c: V) void {
@@ -256,6 +255,31 @@ test "a school only spawns in water and darts about within its tether without le
     }
     try std.testing.expect(farthest > tether / 2 and farthest <= tether + 0.05);
     try std.testing.expect(dashes > seconds / 4);
+}
+
+test "a school whose dash is blocked by dry ground picks another target" {
+    var w = world.World{ .floor_w = 24, .floor_d = 24 };
+    defer w.deinit();
+    terrain.paint(&w, -6, 6, -6, 6, -1);
+    terrain.paint(&w, -1, 1, -1, 1, 0);
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.build(&w);
+    try std.testing.expect(ground.fill(&w.terrain, terrain.cellAt(3.25, 0.25).?));
+    ground.build(&w);
+    try std.testing.expect(ground.wet(2, 0) and ground.wet(-2, 0) and !ground.wet(0, 0));
+    var s = School.spawn(.{ .kind = .fish, .x = 2, .z = 0, .seed = 3 }, ground).?;
+    s.rest = 0;
+    s.target = .{ -2, 0 };
+    const tick = @import("game.zig").tick;
+    var dashes: usize = 0;
+    var was_resting = false;
+    for (0..@as(usize, @intFromFloat(@round(10 / tick)))) |_| {
+        s.update(tick, ground);
+        dashes += @intFromBool(was_resting and s.rest <= 0);
+        was_resting = s.rest > 0;
+    }
+    try std.testing.expect(dashes > 0);
 }
 
 test "fish in a school vary in color around one hue and each swims at its own depth" {

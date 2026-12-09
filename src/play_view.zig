@@ -55,7 +55,7 @@ pub const FrozenFrame = struct {
     window: rl.Vector2,
     looks: Looks,
     content: union(enum) {
-        direct: struct { screen: menu.Screen, selected: menu.Row, filter_row: usize, preset: retro.Filter, pad: bool, render_size: [2]i32, debug: ?struct { row: usize, coordinates: bool, performance: bool } },
+        direct: struct { screen: menu.Screen, selected: menu.Row, filter_row: usize, preset: retro.Filter, pad: bool, render_size: [2]i32, debug: ?struct { row: usize, coordinates: bool, performance: bool, watch: bool } },
         filtered: f32,
     },
 
@@ -69,7 +69,7 @@ pub const FrozenFrame = struct {
         else
             .{ .direct = .{ .screen = ui.screen, .selected = ui.selected, .filter_row = ui.filter_row,
                 .preset = ui.filter.preset, .pad = pad, .render_size = render_size,
-                .debug = if (ui.screen == .debug) .{ .row = @intFromEnum(ui.debug_row), .coordinates = ui.coordinates, .performance = ui.performance } else null } } };
+                .debug = if (ui.screen == .debug) .{ .row = @intFromEnum(ui.debug_row), .coordinates = ui.coordinates, .performance = ui.performance, .watch = ui.watch } else null } } };
     }
 };
 

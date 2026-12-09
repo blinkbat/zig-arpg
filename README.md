@@ -6,7 +6,7 @@ A silent, top-down 3D action RPG in Zig 0.14.1 and raylib. Explore moss-covered 
 
 Open `zig-out/bin/wanderer.exe`, or run `.\run.cmd` to build and play. The executable embeds its fonts and shaders. The build wrapper finds Zig in the sibling `.zigtoolchain` directory or on PATH.
 
-Choose **Play** on the title screen. Press **Esc** or the controller's **Menu** button during play to pause. Open **Debug** for coordinates, frame timing, time of day, the editor and retro filters. Use left or right on the **Retro Filters** row to preview a preset, or open it to adjust individual effects. Drag a slider with the mouse or select it and press left or right on the keyboard or D-pad. Shift or LB takes larger steps. Holding a direction glides after a short delay. Presets, **Reset to Default**, and **All Off** apply immediately. Depth Blur keeps the hero in focus, Bloom adds halos, and Vignette darkens the corners. The HUD and menus stay sharp. The game keeps your settings for the session.
+Choose **Play** on the title screen. Press **Esc** or the controller's **Menu** button during play to pause. Open **Debug** for coordinates, frame timing, the frame watch, time of day, the editor and retro filters. Use left or right on the **Retro Filters** row to preview a preset, or open it to adjust individual effects. Drag a slider with the mouse or select it and press left or right on the keyboard or D-pad. Shift or LB takes larger steps. Holding a direction glides after a short delay. Presets, **Reset to Default**, and **All Off** apply immediately. Depth Blur keeps the hero in focus, Bloom adds halos, and Vignette darkens the corners. The HUD and menus stay sharp. The game keeps your settings for the session.
 
 | Action | Keyboard and mouse | Controller |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ For a bug screenshot, turn on **Debug → Coordinates** and point at a landmark 
 
 World objects fade into sight and fade away as sight closes. Their visual effects follow the same transition. A dropped Cracked Soul gathers light as it appears. Collecting it awards the souls immediately while its glow and rising trails fade away.
 
-The hero starts with fixed attributes. Vitality governs health, Endurance governs stamina and its recovery, Dexterity scales both strikes with the starting sword, and Luck affects enemy item drops. See [Character systems](SYSTEMS.md) for weapon classes, rewards, and the planned roles of Strength and Intelligence.
+The hero starts with fixed attributes. Vitality governs health, Endurance governs stamina and its recovery, Dexterity scales both strikes with the starting sword, and Luck affects enemy item drops. See [Character systems](docs/SYSTEMS.md) for weapon classes, rewards, and the planned roles of Strength and Intelligence.
 
 The hero’s sight is short by lantern at night and widens with the sun toward noon. Unexplored ground fades to black beyond the light. Previously seen terrain stays dim blue until you rise again. Gateposts, standing masonry, trunks, and snags cast fog that softens with distance behind them. Open doorways admit sight for the hero and enemies. Nearby braziers extend visibility where the hero has a clear view. Enemies and their cast shadows fade together at the edge of sight. Stone, trunks, and foliage in front of the hero darken over the hidden hero, or lighten where the cover is already dark. Doorways also admit movement beneath their arches, and blades meet individual stones at the height of the swing.
 
@@ -125,6 +125,8 @@ The LTTP sibling supplied the Zig/raylib build, fixed-step approach, camera orie
 | `src/play_view.zig` | Play camera, scene and menu drawing, and frozen menu frames |
 | `src/editor_session.zig` | The editor session: save, discard, leave and the F5 playtest |
 | `src/shot.zig`, `src/bench.zig` | The hidden `--shot`, `--ground-examples` and `--bench` modes |
+| `src/frame_watch.zig` | The Debug frame watch: per-stage frame timing, spike and judder captures, and its log |
+| `src/workers.zig` | The shared worker pool that splits fog, cliff rays and foe meshes across threads |
 | `src/controls.zig`, `src/xinput.zig` | Keyboard, mouse, analog input, controller discovery, and dual-motor rumble |
 | `src/game.zig` | Fixed-tick combat, attack timing, stagger, stamina, enemy behavior, impulses, and contact resolution |
 | `src/world.zig`, `src/map_files.zig` | The `.world` map format, shipping and test maps, and map saves |
@@ -147,6 +149,8 @@ The LTTP sibling supplied the Zig/raylib build, fixed-step approach, camera orie
 | `src/hud.zig` | Health, stamina, healing flasks, souls, controls, and the death screen |
 | `src/hud_art.zig` | HUD frame textures, pixel icons, engraved text, and the shared font loader |
 | `src/menu.zig`, `src/retro.zig`, `src/retro.frag` | Title and pause menus, filter selection, and scene post-processing |
+| `src/menu_ring.zig` | The spinning ring graphic drawn through the filter in the menus |
+| `src/debug_view.zig` | The Debug coordinates overlay: ground grid, landmark tags, and the pointer readout |
 | `src/editor.zig` | Editor state, per-gesture undo, selection and placement |
 | `src/editor_tool.zig` | The editor's mouse tool: picking, ground hits, drags, box selection, brush strokes and wheel edits |
 | `src/editor_input.zig` | The editor's per-frame mouse and keyboard sample and its key chords |
@@ -170,10 +174,12 @@ The LTTP sibling supplied the Zig/raylib build, fixed-step approach, camera orie
 | `src/foe_layer.*`, `src/hero.vert`, `src/hero.frag`, `src/hero_material.glsl`, `src/shadow.frag` | Foe layering, the model viewer's hero shaders, the material library shared by the hero and surface shaders, and shadow shaders |
 | `src/capture.zig`, `src/render_target.zig` | Screen and sheet capture for `--shot`; depth render targets, shader-source helpers, uniform tables and float-texture uploads |
 
-Contributor notes are in [AGENTS.md](AGENTS.md). The editor design is in [MAP_EDITOR.md](MAP_EDITOR.md), and the water rules in [WATER.md](WATER.md).
+Contributor notes are in [AGENTS.md](AGENTS.md). The editor design is in [MAP_EDITOR.md](docs/MAP_EDITOR.md), and the water rules in [WATER.md](docs/WATER.md).
 
 ## Verify
 
 Run `.\check.cmd` to type-check without code generation, `.\test.cmd` to execute the tests, and `.\build.cmd -Doptimize=ReleaseFast` to install the executable. Run `.\shot.cmd` to write the `--shot` captures of menus, combat, terrain, foes, the editor and the models to `shots/` from a hidden window, and `.\run.cmd -- --ground-examples` for terrain and brush examples in `shots/ground-examples/`.
 
 Run `.\bench.cmd` for the fixture gameplay scenarios, an editor tree drag, and the gameplay scenarios on the bundled starting map. The benchmark reports mean and worst frame costs and fails when a scenario mean exceeds the frame budget. To measure gameplay on just one map, run `.\run.cmd -- --bench --map worlds/test_terrain.world`.
+
+To catch drops in real play, turn on **Debug > Frame watch**. While it is on, it logs every slow frame, every burst of judder (frames that run an uneven number of simulation ticks) and every moment you mark with **F8**. Each entry names the stage that caused it, with each frame's CPU and GPU time per stage and what changed that frame. The log goes to `shots\frame-watch-*.log` in a checkout, or to the app-data folder otherwise. With **Frame timing** also on, the HUD graphs recent frame times.

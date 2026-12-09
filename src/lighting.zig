@@ -1,4 +1,5 @@
 const std = @import("std");
+const frame_watch = @import("frame_watch.zig");
 const rl = @import("raylib");
 const art = @import("art.zig");
 const ground_art = @import("ground_art.zig");
@@ -81,11 +82,22 @@ const PixelRect = struct {
         if (x >= right or y >= top) return null;
         return .{ .x = x, .y = y, .width = right - x, .height = top - y };
     }
+
+    fn region(rect: PixelRect, view_projection: rl.Matrix, width: i32, height: i32) art.Region {
+        const w: f32 = @floatFromInt(width);
+        const h: f32 = @floatFromInt(height);
+        return .{
+            .projection = .init(view_projection),
+            .low = .init(2 * @as(f32, @floatFromInt(rect.x)) / w - 1, 2 * @as(f32, @floatFromInt(rect.y)) / h - 1),
+            .high = .init(2 * @as(f32, @floatFromInt(rect.x + rect.width)) / w - 1, 2 * @as(f32, @floatFromInt(rect.y + rect.height)) / h - 1),
+        };
+    }
 };
 const FadedFoes = struct {
     const Entry = struct {
         foe: usize,
         rect: ?PixelRect,
+        region: ?art.Region,
         depth: f32,
 
         fn farther(_: void, a: Entry, b: Entry) bool {
@@ -105,7 +117,8 @@ const FadedFoes = struct {
                 PixelRect.forSphere(matrix, bounds.center, bounds.radius, w, h)
             else
                 PixelRect{ .x = 0, .y = 0, .width = w, .height = h };
-            faded.entries.appendAssumeCapacity(.{ .foe = i, .rect = rect, .depth = rl.math.vector3DotProduct(bounds.center, forward) });
+            const region: ?art.Region = if (camera.projection == .orthographic) if (rect) |r| r.region(matrix, w, h) else null else null;
+            faded.entries.appendAssumeCapacity(.{ .foe = i, .rect = rect, .region = region, .depth = rl.math.vector3DotProduct(bounds.center, forward) });
         }
         if (faded.entries.len > max_layers) std.mem.sort(Entry, faded.entries.slice(), {}, Entry.farther);
         var batches = std.mem.window(Entry, faded.entries.constSlice(), max_layers, max_layers);
@@ -745,6 +758,8 @@ pub const Renderer = struct {
         const target = sunTarget(direction, focus);
         const changed = r.shadowChanges(actors, direction, target);
         if (!changed.sun) return r.sunlight_matrix;
+        frame_watch.count(.sun_cache, @intFromBool(changed.static_sun));
+        frame_watch.count(.lamp, @intFromBool(changed.lamp));
         const near = gl.rlGetCullDistanceNear();
         const far = gl.rlGetCullDistanceFar();
         defer gl.rlSetClipPlanes(near, far);
@@ -843,20 +858,21 @@ pub const Renderer = struct {
         r.bindSceneSamplers();
     }
 
-    fn drawTranslucent(r: *Renderer, g: *const Game, effects: *const art.EffectLayers, area: *arena.Arena) void {
+    fn drawTranslucent(r: *Renderer, g: *const Game, effects: *const art.EffectLayers, area: *arena.Arena, region: ?*const art.Region) void {
         r.set(.solidFoe, false);
         gl.rlColorMask(true, true, true, false);
-        paper.translucent(art.EffectLayers.draw, .{ effects, g, r.props(area).braziers, area });
+        paper.translucent(art.EffectLayers.draw, .{ effects, g, r.props(area).braziers, area, region });
     }
 
-    fn drawGelAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const art.EffectLayers, area: *arena.Arena) void {
-        paper.translucent(drawOpaqueFoeMembranes, .{ r, actors });
-        r.drawTranslucent(g, effects, area);
+    fn drawGelAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const art.EffectLayers, area: *arena.Arena, region: ?*const art.Region) void {
+        paper.translucent(drawOpaqueFoeMembranes, .{ r, actors, region });
+        r.drawTranslucent(g, effects, area, region);
     }
 
-    fn drawOpaqueFoeMembranes(r: *Renderer, actors: *const art.Actors) void {
+    fn drawOpaqueFoeMembranes(r: *Renderer, actors: *const art.Actors, region: ?*const art.Region) void {
         for (actors.visibility, 0..) |opacity, i| {
             if (opacity < 1) continue;
+            if (!art.Region.reaches(region, actors.foes[i].?.bounds())) continue;
             actors.drawMembrane(i, &r.figures, r.surface, r.paper.id);
         }
     }
@@ -868,7 +884,7 @@ pub const Renderer = struct {
         }
         var effects: art.EffectLayers = undefined;
         effects.prepare(g, camera, r.props(area).braziers);
-        r.drawGelAndEffects(g, actors, &effects, area);
+        r.drawGelAndEffects(g, actors, &effects, area, null);
         if (faded.layers == 0) return;
         var batches = std.mem.window(FadedFoes.Entry, faded.entries.constSlice(), max_layers, max_layers);
         while (batches.next()) |batch| r.compositeFoes(g, actors, &effects, batch, area);
@@ -910,7 +926,7 @@ pub const Renderer = struct {
             gl.rlSetBlendFactorsSeparate(gl.rl_dst_alpha, gl.rl_one_minus_src_alpha, gl.rl_zero, gl.rl_one, gl.rl_func_add, gl.rl_func_add);
             rl.beginBlendMode(.custom_separate);
             gl.rlColorMask(true, true, true, false);
-            r.drawGelAndEffects(g, actors, effects, area);
+            r.drawGelAndEffects(g, actors, effects, area, if (entry.region) |*clip| clip else null);
             rl.endBlendMode();
             r.set(.premultiply, false);
         }
@@ -974,6 +990,7 @@ pub const Renderer = struct {
         if (r.scene == null and try r.grove.apply(looks.generators, area.groundMap())) {
             area.applyTrunks(looks.generators);
             r.dropCachedShadows();
+            frame_watch.count(.rebake, 1);
         }
         try r.uploadMap(area);
         try r.uploadGround(area);
@@ -992,7 +1009,9 @@ pub const Renderer = struct {
         const focus = v(camera.target.x, 0, camera.target.z);
         // Shading follows the clock continuously; the shadow map steps, so its static casters stay cached between steps.
         const shadow_direction = environment(@floor(phase * sun_steps) / sun_steps).direction;
+        frame_watch.lap(.prep);
         const light_matrix = r.drawShadows(&actors, shadow_direction, held, focus, area);
+        frame_watch.lap(.shadows);
         if (filtered) {
             r.screen.setFocus(camera, g.focusPoint());
             r.screen.begin(.black);
@@ -1019,6 +1038,12 @@ pub const Renderer = struct {
         rl.beginMode3D(camera);
         if (filtered) r.screen.matchWindowAspect();
         const faded = FadedFoes.project(&actors, camera, render_target.activeViewProjection(), w, h);
+        if (frame_watch.on) {
+            var shown: usize = 0;
+            for (actors.visibility) |opacity| shown += @intFromBool(opacity > 0);
+            frame_watch.count(.foes, shown);
+            frame_watch.count(.faded, faded.layers);
+        }
         const ground = r.props(area).ground;
         const pond = ground_art.hasWater(ground);
         r.prepareTargets(w, h, faded.layers, pond) catch |err| {
@@ -1034,6 +1059,7 @@ pub const Renderer = struct {
         r.figures.chests.draw(r.surface, r.paper.id);
         if (r.scene) |scene| if (scene.live) |live| live.draw(live.ctx, r.surface, .view, r.uniforms.get(.model));
         gl.rlDrawRenderBatchActive();
+        frame_watch.lap(.world);
         r.set(.terrainPass, false);
         r.set(.solidFoe, true);
         // Schools are culled by the sight of the water they ride, which the object fog under them can disagree with.
@@ -1047,6 +1073,7 @@ pub const Renderer = struct {
         gl.rlColorMask(true, true, true, false);
         ground_art.water(ground, r.surface);
         r.set(.terrainPass, false);
+        frame_watch.lap(.water);
         r.set(.solidFoe, true);
         r.figures.hero.draw(r.surface, r.paper.id);
         r.set(.solidFoe, false);
@@ -1056,12 +1083,15 @@ pub const Renderer = struct {
         const braziers = r.props(area).braziers;
         art.drawCoals(g.time, braziers);
         gl.rlDrawRenderBatchActive();
+        frame_watch.lap(.figures);
         r.set(.flamePass, true);
         r.set(.time, g.time);
         paper.translucent(art.drawFlames, .{ camera, braziers });
         r.set(.flamePass, false);
         r.set(.time, fx_time);
+        frame_watch.lap(.fires);
         r.drawFoesAndEffects(g, &actors, camera, &faded, area);
+        frame_watch.lap(.foes);
         gl.rlColorMask(true, true, true, true);
         rl.endShaderMode();
         if (lights.len > 0) {
@@ -1077,6 +1107,7 @@ pub const Renderer = struct {
             rl.endTextureMode();
             r.screen.present(settings, fx_time);
         }
+        frame_watch.lap(.sky);
     }
 };
 
@@ -1240,6 +1271,33 @@ test "fade layer clips orthographic silhouettes in framebuffer pixels" {
         try std.testing.expectEqual(@as(i32, h), corner.y + corner.height);
         try std.testing.expect(PixelRect.forSphere(m, v(7, 2, 0), 0.5, w, h) == null);
     }
+}
+
+test "a fade layer's region keeps exactly the effects whose pixels can reach its rectangle" {
+    const view = rl.math.matrixLookAt(v(1, 2, 3), v(1, 2, 0), v(0, 1, 0));
+    const m = rl.math.matrixMultiply(view, rl.math.matrixOrtho(-4, 4, -2, 2, 0.1, 20));
+    const w = 800;
+    const h = 400;
+    const rect = PixelRect.forSphere(m, v(3, 1, 0), 0.5, w, h).?;
+    const region = rect.region(m, w, h);
+    var kept: usize = 0;
+    var culled: usize = 0;
+    for (0..41) |i| for (0..21) |j| {
+        const at = v(-3 + 0.2 * @as(f32, @floatFromInt(i)), 0.2 * @as(f32, @floatFromInt(j)), 0);
+        const effect = paper.Bounds{ .center = at, .radius = 0.3 };
+        const center = PixelRect.forSphere(m, at, 0, w, h).?;
+        const inside = center.x >= rect.x and center.x + center.width <= rect.x + rect.width and center.y >= rect.y and center.y + center.height <= rect.y + rect.height;
+        if (inside) {
+            try std.testing.expect(art.Region.reaches(&region, effect));
+            kept += 1;
+        }
+        const pixels = PixelRect.forSphere(m, at, effect.radius, w, h).?;
+        if (pixels.x >= rect.x + rect.width or rect.x >= pixels.x + pixels.width or pixels.y >= rect.y + rect.height or rect.y >= pixels.y + pixels.height) {
+            try std.testing.expect(!art.Region.reaches(&region, effect));
+            culled += 1;
+        }
+    };
+    try std.testing.expect(kept > 0 and culled > 0);
 }
 
 test "shadow maps follow weapon poses and light direction independently of cosmetic effects" {

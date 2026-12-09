@@ -1,6 +1,6 @@
 # AGENTS.md — Wanderer
 
-An open-world, top-down 3D action RPG in Zig 0.14.1 and raylib, built from the LTTP and Soulslike siblings. [README.md](README.md) covers the game, its controls, the Editor and the module table. [MAP_EDITOR.md](MAP_EDITOR.md) describes the map format and editor implementation. Read it before touching world data, placement, `world.zig`, `arena.zig`, `grove.zig`, the `editor*.zig` files or the surface shader. [WATER.md](WATER.md) is the rule water follows; read it before touching ponds in `terrain.zig` or the water in `surface.frag`.
+An open-world, top-down 3D action RPG in Zig 0.14.1 and raylib, built from the LTTP and Soulslike siblings. [README.md](README.md) covers the game, its controls, the Editor and the module table. [MAP_EDITOR.md](docs/MAP_EDITOR.md) describes the map format and editor implementation. Read it before touching world data, placement, `world.zig`, `arena.zig`, `grove.zig`, the `editor*.zig` files or the surface shader. [WATER.md](docs/WATER.md) is the rule water follows; read it before touching ponds in `terrain.zig` or the water in `surface.frag`.
 
 Keep this file lean. A rule earns a line only if an agent can't find it by opening the file it's about to edit.
 
@@ -16,7 +16,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
   - `build.cmd`: build. Pass it `-Doptimize=ReleaseFast`, or `--prefix zig-out-dev` when the exe is open.
   - `run.cmd`: build and play.
   - `shot.cmd`: write captures to `shots\`, which is gitignored.
-  - `bench.cmd`: print sim and draw ms for each scenario on the fixture and then the starting shipping map, and fail when a scenario overruns the frame budget. Run it before handing off any change; the flat fixture alone misses terrain-only paths. Use `bench.cmd -Dprofile=true` for per-stage timings. Each GPU stage waits for completion in that build.
+  - `bench.cmd`: print sim and draw ms for each scenario on the fixture and then the starting shipping map, and fail when a scenario overruns the frame budget. Run it before handing off any change; the flat fixture alone misses terrain-only paths. For per-stage CPU and GPU timings in real play, use Debug > Frame watch (`frame_watch.zig`). It marks stages with `frame_watch.lap` and counts events with `frame_watch.count`.
 - `.cmd` files are CRLF (`.gitattributes`).
 - Don't launch the interactive window. The owner plays the game and keeps the exe open.
 - Verify with math. Write a test that asserts or prints the number. Take a shot only for changes that are genuinely new visually.
@@ -32,7 +32,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 
 - A map is a `worlds/*.world` text file of `at:` records. `world.fieldsOf` is the one field table the writer and parser share; unknown keys and non-finite or out-of-range values are load errors. The Object tab's gauges (`editor.kindFields`) are tested against it.
 - `src/map_files.zig` names the folder, extension and `test_` prefix for both `build.zig` and `world.zig`.
-- The build embeds every `worlds/*.world`. Names starting `test_` are fixtures, never shipping maps. Play boots the first shipping map by name (`worlds/start.world`), or an empty floor when there is none.
+- The build embeds every `worlds/*.world`. Names starting `test_` are fixtures, never shipping maps. Play boots the first shipping map in name order (`worlds/start.world` today), or an empty floor when there is none.
 - The default test fixture and starting point for captures is `worlds/test_fixture.world`. The default benchmark measures gameplay and editor dragging on the fixture, then gameplay on the bundled starting map when one exists. Test with your own `worlds/test_*.world`; never edit a shipping map to try something out. `world.writeFile` refuses non-`test_` paths under test.
 - `arena.load(world)` builds stone footprints and the waypoint graph for play. Editor loads use `arena.loadEditor`, and bakes `arena.loadEditorOn` with the ground they built, to skip pursuit routing. `arena.applyTrunks` builds profiles for the active recipes. Each successful load advances its arena's generation. Map-dependent render and sight caches use the active ground's globally unique build serial.
 - Ground is a grid (`terrain.cell`) of levels, water, cover and border styles in `World.terrain` (`terrain.zig`), saved as `ground:`/`water:`/`cover:`/`border:` rows. Each `terrain.Cover` is drawn by the `wardrobe.Part` of the same name; the surface shader reads covers from the second plane of the ground texture and never blends one across a step. `Ground.build` bakes ramps and ladders into it. Everything stands on it through `Ground.seat`, which adds the ground's rise to `lift`: build geometry and gameplay from seated placements.

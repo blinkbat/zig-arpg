@@ -130,7 +130,7 @@ void main(){
     float melt = smoothstep(1.1,4.5,t)*(1.0-smoothstep(5.5,7.8,t));
     float front = mix(0.53,0.33,melt);
     float upper = smoothstep(front,front+0.15,fragTexCoord.y);
-    float heat = upper*smoothstep(0.6,2.8,t)*(1.0-smoothstep(6.0,8.0,t));
+    float heat = upper*smoothstep(0.6,2.8,t)*(1.0-smoothstep(6.0,titleCycle,t));
     uv.x += heat*(0.012*sin(uv.y*14.0+t*4.0)+0.005*sin(uv.y*31.0-t*5.0));
     float drip = 0.5+0.5*sin(uv.x*62.0+1.7*sin(uv.x*25.0+t*0.65));
     float crest = 1.0-smoothstep(0.018,0.11,abs(tube.x+0.16*(tube.y-0.5)-(t-2.55)*1.35));

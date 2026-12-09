@@ -65,21 +65,21 @@ pub const PlacementCap = enum {
     gates, braziers, ruins, trees, spawns, ramps, ladders, birds, schools, rats, items, chests, props,
 
     pub fn of(kind: world.Kind) ?PlacementCap {
-        return switch (kind.group()) {
-            .fixture => if (kind == .gate) .gates else .braziers,
-            .landform => if (kind == .ladder) .ladders else .ramps,
-            .ruin => .ruins,
-            .trunk => .trees,
-            .foe => .spawns,
-            .tuft, .decor => null,
-            .wildlife => switch (kind) {
-                .fish => .schools,
-                .rat => .rats,
-                else => .birds,
-            },
-            .item => .items,
-            .container => .chests,
-            .prop => .props,
+        return switch (kind) {
+            .gate => .gates,
+            .brazier, .standing_torch, .wall_torch => .braziers,
+            .ladder => .ladders,
+            .ramp => .ramps,
+            .arch, .pier, .wall => .ruins,
+            .tree, .bush, .snag => .trees,
+            .pib, .slime, .bloat, .golem => .spawns,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers => null,
+            .fish => .schools,
+            .rat => .rats,
+            .bird => .birds,
+            .cracked_soul => .items,
+            .chest => .chests,
+            .boulder, .rock, .stump => .props,
         };
     }
 
@@ -175,6 +175,11 @@ pub const Brazier = struct {
             .wall_torch => v(0, 1.28, 0.31),
             .brazier, .standing_torch => v(0, 1.19, 0),
         };
+    }
+
+    pub fn torchFoot(b: Brazier) V {
+        const head = b.torchHead();
+        return if (b.grounded()) v(0, floor_y, 0) else v(0, head.y - 0.48, head.z - 0.10);
     }
 
     pub fn grounded(b: Brazier) bool {
@@ -798,8 +803,7 @@ pub const Arena = struct {
             var t = Interval{};
             if (brazier.kind != .brazier) {
                 const head = brazier.torchHead();
-                const low: f32 = if (brazier.grounded()) floor_y else head.y - 0.41;
-                if (t.slab(start.y, end.y, low, head.y) and t.slab(start.x, end.x, -0.065, 0.065) and
+                if (t.slab(start.y, end.y, brazier.torchFoot().y, head.y) and t.slab(start.x, end.x, -0.065, 0.065) and
                     t.slab(start.z, end.z, head.z - 0.065, head.z + 0.065)) return false;
                 continue;
             }

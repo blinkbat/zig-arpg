@@ -37,6 +37,9 @@ pub fn pushFrom(x: *f32, z: *f32, cx: f32, cz: f32, radius: f32) bool {
 pub const count = side * side;
 const rise_tile = 8;
 const rise_tiles = side / rise_tile;
+fn tileIndex(ti: usize, tj: usize) usize {
+    return tj * rise_tiles + ti;
+}
 const TileRise = struct { inner: f32 = -std.math.inf(f32), west: f32 = -std.math.inf(f32), east: f32 = -std.math.inf(f32), north: f32 = -std.math.inf(f32), south: f32 = -std.math.inf(f32) };
 // A cell's index in the grid; its largest value stays free for `Regions.none`.
 pub const CellId = u32;
@@ -350,6 +353,10 @@ pub const Window = struct {
     // The cells a floor of half extents `hx` by `hz` covers, without the row past an edge on a cell boundary.
     pub fn floor(hx: f32, hz: f32) Window {
         return .{ .i0 = clampedCoord(-hx), .i1 = clampedLast(hx), .j0 = clampedCoord(-hz), .j1 = clampedLast(hz) };
+    }
+
+    pub fn clip(w: Window, to: Window) Window {
+        return .{ .i0 = @max(w.i0, to.i0), .i1 = @min(w.i1, to.i1), .j0 = @max(w.j0, to.j0), .j1 = @min(w.j1, to.j1) };
     }
 
     pub fn cells(w: Window) Cells {
@@ -685,7 +692,7 @@ pub const Ground = struct {
         for (0..side) |j| {
             const cells = row(&g.cells, j);
             const waters = row(&grid.water, j);
-            for (tiles[j / rise_tile * rise_tiles ..][0..rise_tiles], 0..) |*tile, ti| {
+            for (tiles[tileIndex(0, j / rise_tile)..][0..rise_tiles], 0..) |*tile, ti| {
                 const first = ti * rise_tile;
                 var peak = -std.math.inf(f32);
                 for (cells[first..][0..rise_tile], waters[first..][0..rise_tile]) |*k, water| {
@@ -743,16 +750,18 @@ pub const Ground = struct {
         for (0..rise_tiles) |tj| for (0..rise_tiles) |ti| {
             const around = riseWindow(ti, tj);
             const past_edge = around.i0 < on_floor.i0 or around.i1 > on_floor.i1 or around.j0 < on_floor.j0 or around.j1 > on_floor.j1;
-            var bound = tiles[tj * rise_tiles + ti].inner;
+            const at = tileIndex(ti, tj);
+            var bound = tiles[at].inner;
             if (past_edge) bound = @max(bound, 0);
-            if (ti > 0) bound = @max(bound, tiles[tj * rise_tiles + ti - 1].east);
-            if (ti < last) bound = @max(bound, tiles[tj * rise_tiles + ti + 1].west);
-            if (tj > 0) bound = @max(bound, tiles[(tj - 1) * rise_tiles + ti].south);
-            if (tj < last) bound = @max(bound, tiles[(tj + 1) * rise_tiles + ti].north);
+            if (ti > 0) bound = @max(bound, tiles[at - 1].east);
+            if (ti < last) bound = @max(bound, tiles[at + 1].west);
+            if (tj > 0) bound = @max(bound, tiles[at - rise_tiles].south);
+            if (tj < last) bound = @max(bound, tiles[at + rise_tiles].north);
             for ([_]usize{ around.j0, around.j1 }) |j| for ([_]usize{ around.i0, around.i1 }) |i| {
-                bound = @max(bound, g.cells[index(i, j)].upperBound());
+                const c = index(i, j);
+                bound = @max(bound, g.cells[c].upperBound());
             };
-            g.rise_bounds[tj * rise_tiles + ti] = bound;
+            g.rise_bounds[at] = bound;
         };
     }
 
@@ -770,7 +779,8 @@ pub const Ground = struct {
     pub fn staysBelowUntil(g: *const Ground, origin: [2]f32, dx: f32, dz: f32, along: f32, height: f32) ?f32 {
         const ti = tileCoord(origin[0] + dx * along) orelse return null;
         const tj = tileCoord(origin[1] + dz * along) orelse return null;
-        if (g.rise_bounds[tj * rise_tiles + ti] > height) return null;
+        const at = tileIndex(ti, tj);
+        if (g.rise_bounds[at] > height) return null;
         return @min(tileExit(origin[0], dx, ti), tileExit(origin[1], dz, tj));
     }
 
@@ -1645,9 +1655,11 @@ test "each tile's rise bound is the highest cell in it and the ring around it, o
             const past_edge = around.i0 < on_floor.i0 or around.i1 > on_floor.i1 or around.j0 < on_floor.j0 or around.j1 > on_floor.j1;
             var bound: f32 = if (past_edge) 0 else -std.math.inf(f32);
             for (around.j0..around.j1 + 1) |j| for (around.i0..around.i1 + 1) |i| {
-                bound = @max(bound, g.cells[index(i, j)].upperBound());
+                const c = index(i, j);
+                bound = @max(bound, g.cells[c].upperBound());
             };
-            try std.testing.expectEqual(bound, g.rise_bounds[tj * rise_tiles + ti]);
+            const at = tileIndex(ti, tj);
+            try std.testing.expectEqual(bound, g.rise_bounds[at]);
         };
     }
 }

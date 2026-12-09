@@ -222,16 +222,11 @@ fn eye(p: Paper, tell: bool) void {
 }
 
 // Veins and the eye are opaque; the gel is drawn after them as a translucent shell.
-pub fn buildCore(pose: Pose, flash: bool, tell: bool, mesh: *paper.Mesh) !void {
-    const p = Paper{ .map = .{ .pose = &pose }, .flash = flash, .mesh = mesh.start(), .fitting = pose.fitting };
+pub fn dress(pose: Pose, flash: bool, tell: bool, body: *paper.Mesh, shell: *paper.Mesh) void {
+    const p = Paper{ .map = .{ .pose = &pose }, .flash = flash, .mesh = body.start(), .fitting = pose.fitting };
     veins(p);
     eye(p, tell);
-    try mesh.upload();
-}
-
-pub fn buildMembrane(pose: Pose, flash: bool, mesh: *paper.Mesh) !void {
-    membrane(.{ .map = .{ .pose = &pose }, .flash = flash, .alpha = membrane_alpha, .mesh = mesh.start(), .fitting = pose.fitting });
-    try mesh.upload();
+    membrane(.{ .map = .{ .pose = &pose }, .flash = flash, .alpha = membrane_alpha, .mesh = shell.start(), .fitting = pose.fitting });
 }
 
 pub fn marks(size: f32) paper.Marks {

@@ -16,6 +16,10 @@ pub fn tint(color: rl.Color, factor: f32) rl.Color {
     return .{ .r = @intFromFloat(@min(255, @as(f32, @floatFromInt(color.r)) * factor)), .g = @intFromFloat(@min(255, @as(f32, @floatFromInt(color.g)) * factor)), .b = @intFromFloat(@min(255, @as(f32, @floatFromInt(color.b)) * factor)), .a = color.a };
 }
 
+pub fn tintHex(color: u24, factor: f32) u24 {
+    return wardrobe.hexOf(tint(wardrobe.hexColor(color, 255), factor));
+}
+
 pub fn along(from: V, dir: V, d: f32) V {
     return rl.math.vector3Add(from, rl.math.vector3Scale(dir, d));
 }

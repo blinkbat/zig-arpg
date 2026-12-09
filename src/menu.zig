@@ -9,7 +9,7 @@ const Filter = retro.Filter;
 
 pub const Screen = enum { title, playing, paused, controls, filters, debug, map };
 pub const Row = enum { start, debug, controls, quit };
-const DebugRow = enum { coordinates, filter, performance, clock, editor, back };
+const DebugRow = enum { coordinates, filter, performance, watch, clock, editor, back };
 const rows = std.enums.values(Row);
 const v2 = rl.Vector2.init;
 pub const min_window = v2(760, 480);
@@ -77,6 +77,7 @@ const PresetArrows = struct {
 const title_scrim = rl.Color.init(11, 16, 19, 99);
 const filters_scrim = rl.Color.init(10, 9, 8, 120);
 const filters_fill = rl.Color.init(24, 22, 21, 250);
+const row_fill = rl.Color.init(51, 49, 43, 255);
 const filters_ink = rl.Color.init(188, 177, 155, 255);
 
 fn pointing(input: MenuInput, pad: bool) bool {
@@ -127,9 +128,20 @@ const Layout = struct {
     const arrows = PresetArrows{ .previous_inset = 132, .next_inset = 23, .previous_padding = 9, .previous_width = 33, .next_padding = 8 };
     const rows_top = 91;
     const row_pitch = 49;
-    const height = rows_top + rows.len * row_pitch + 63;
+    const height = heightFor(rows.len);
+    fn heightFor(count: usize) usize {
+        return rows_top + count * row_pitch + 63;
+    }
     fn init(view: hud.View) Layout {
         return .{ .x = 54, .y = (view.h - height) / 2 };
+    }
+    fn pointed(l: Layout, mouse: rl.Vector2, count: usize) ?usize {
+        for (0..count) |i| if (rl.checkCollisionPointRec(mouse, l.rowAt(i))) return i;
+        return null;
+    }
+    fn drawRow(bounds: rl.Rectangle, font: rl.Font, text: [:0]const u8, selected: bool) void {
+        if (selected) rl.drawRectangleRec(bounds, row_fill);
+        hud.label(font, text, bounds.x + row_inset, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
     }
     fn row(l: Layout, r: Row) rl.Rectangle {
         return l.rowAt(@intFromEnum(r));
@@ -149,6 +161,7 @@ pub const State = struct {
     debug_row: DebugRow = .coordinates,
     coordinates: bool = false,
     performance: bool = true,
+    watch: bool = false,
     advance_clock: bool = false,
     map_from: Screen = .title,
     looks: wardrobe.Looks = .{},
@@ -205,12 +218,9 @@ pub const State = struct {
         if (s.screen == .debug) {
             const layout = Layout.init(view);
             var clicked = false;
-            if (pointing(input, pad)) for (std.enums.values(DebugRow)) |r| {
-                if (rl.checkCollisionPointRec(mouse, layout.rowAt(@intFromEnum(r)))) {
-                    s.debug_row = r;
-                    clicked = input.mouse_pressed;
-                    break;
-                }
+            if (pointing(input, pad)) if (layout.pointed(mouse, std.enums.values(DebugRow).len)) |i| {
+                s.debug_row = @enumFromInt(i);
+                clicked = input.mouse_pressed;
             };
             if (!clicked and input.down != input.up) s.debug_row = cycle(DebugRow, s.debug_row, input.down);
             const activate = clicked or input.confirm;
@@ -231,6 +241,7 @@ pub const State = struct {
             } else if (activate) switch (s.debug_row) {
                 .coordinates => s.coordinates = !s.coordinates,
                 .performance => s.performance = !s.performance,
+                .watch => s.watch = !s.watch,
                 .clock => s.advance_clock = true,
                 .editor => {
                     s.map_from = .debug;
@@ -248,14 +259,10 @@ pub const State = struct {
 
         const layout = Layout.init(view);
         var clicked = false;
-        if (pointing(input, pad)) {
-            for (rows) |r| {
-                if (!rl.checkCollisionPointRec(mouse, layout.row(r))) continue;
-                s.selected = r;
-                clicked = input.mouse_pressed;
-                break;
-            }
-        }
+        if (pointing(input, pad)) if (layout.pointed(mouse, rows.len)) |i| {
+            s.selected = @enumFromInt(i);
+            clicked = input.mouse_pressed;
+        };
         if (!clicked and (input.down != input.up)) s.selected = cycle(Row, s.selected, input.down);
         if (!input.confirm and !clicked) return false;
         switch (s.selected) {
@@ -350,7 +357,7 @@ pub const State = struct {
         const box = Layout.init(view);
         hud.rect(0, 0, view.w, view.h, title_scrim);
         const debug = s.screen == .debug;
-        const height: usize = if (debug) Layout.rows_top + std.enums.values(DebugRow).len * Layout.row_pitch + 63 else Layout.height;
+        const height: usize = if (debug) Layout.heightFor(std.enums.values(DebugRow).len) else Layout.height;
         hud.rect(box.x, box.y, Layout.width, @floatFromInt(height), hud.ink);
         if (debug) hud.label(font, "Debug", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
         if (s.screen == .paused) hud.label(font, "Paused", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
@@ -358,16 +365,14 @@ pub const State = struct {
         if (debug) {
             for (std.enums.values(DebugRow)) |r| {
                 const bounds = box.rowAt(@intFromEnum(r));
-                const selected = s.debug_row == r;
-                if (selected) rl.drawRectangleRec(bounds, rl.Color.init(51, 49, 43, 255));
-                const text: [:0]const u8 = switch (r) {
-                    .coordinates => "Coordinates", .filter => filters_title, .performance => "Frame timing",
+                Layout.drawRow(bounds, font, switch (r) {
+                    .coordinates => "Coordinates", .filter => filters_title, .performance => "Frame timing", .watch => "Frame watch",
                     .clock => "Advance time", .editor => "Editor", .back => "Back",
-                };
-                hud.label(font, text, bounds.x + 19, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
+                }, s.debug_row == r);
                 const value: ?[:0]const u8 = switch (r) {
                     .coordinates => if (s.coordinates) "On" else "Off",
                     .performance => if (s.performance) "On" else "Off",
+                    .watch => if (s.watch) "On" else "Off",
                     else => null,
                 };
                 if (value) |status| hud.right(font, status, bounds.x + bounds.width - 16, bounds.y + 8, 23, 0, hud.gild);
@@ -384,18 +389,12 @@ pub const State = struct {
             }
         } else {
             for (rows) |r| {
-                const bounds = box.row(r);
-                const selected = r == s.selected;
-                if (selected) {
-                    rl.drawRectangleRec(bounds, rl.Color.init(51, 49, 43, 255));
-                }
-                const text: [:0]const u8 = switch (r) {
+                Layout.drawRow(box.row(r), font, switch (r) {
                     .start => if (s.screen == .title) "Play" else "Resume",
                     .controls => "Controls",
                     .debug => "Debug",
                     .quit => "Quit",
-                };
-                hud.label(font, text, bounds.x + 19, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
+                }, r == s.selected);
             }
         }
         hud.label(font, controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + @as(f32, @floatFromInt(height)) - 40, 17, 0, hud.gild);

@@ -13,7 +13,7 @@ fn coords(buf: []u8, label: []const u8, p: rl.Vector3) [:0]const u8 {
 
 pub fn groundPoint(camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, pointer: rl.Vector2) ?rl.Vector3 {
     const size = @import("render_target.zig").windowPixels();
-    const ray = rl.getScreenToWorldRay(settings.curvePointer(pointer, size.x, size.y), camera);
+    const ray = settings.rayAt(camera, pointer, size);
     const hit = @import("editor_tool.zig").groundHit(ray, ground) orelse return null;
     return if (ground.surfaceCell(hit.x, hit.z) != null) hit else null;
 }
@@ -41,8 +41,7 @@ const Scene = struct {
         const right = view.w - (if (mode == .editor) editor_ui.inspector * editor_ui.zoom else 0);
         var scene = Scene{ .camera = camera, .settings = settings, .ground = ground, .view = view, .size = size, .viewport = rl.Rectangle.init(left, 0, right - left, view.h), .xmin = ground.hx, .xmax = -ground.hx, .zmin = ground.hz, .zmax = -ground.hz };
         for ([_]f32{ left, right }) |x| for ([_]f32{ 0, view.h }) |y| {
-            const px = settings.curvePointer(v2(x * view.scale, y * view.scale), size.x, size.y);
-            const ray = rl.getScreenToWorldRay(px, camera);
+            const ray = settings.rayAt(camera, v2(x * view.scale, y * view.scale), size);
             for ([_]i8{ terrain.min_level, terrain.max_level }) |level| {
                 const h = @import("arena.zig").floor_y + terrain.levelRise(level);
                 const p = @import("calc.zig").heightHit(ray.position, ray.direction, h) orelse continue;
@@ -108,18 +107,10 @@ const Scene = struct {
     }
 
     fn hovered(s: Scene, placements: []const world.Placement, pointer: rl.Vector2) ?usize {
-        const ray = rl.getScreenToWorldRay(s.settings.curvePointer(pointer, s.size.x, s.size.y), s.camera);
-        var best: ?usize = null;
-        var score = std.math.inf(f32);
-        for (placements, 0..) |p, i| {
-            if (!s.labelable(p)) continue;
-            const bound = Editor.placementBound(s.ground.seat(p));
-            const distance = pick.rayHitsSphere(ray, bound.center, bound.radius) orelse continue;
-            if (distance >= score) continue;
-            score = distance;
-            best = i;
-        }
-        return best;
+        const ray = s.settings.rayAt(s.camera, pointer, s.size);
+        var near = pick.Nearest{};
+        for (placements, 0..) |p, i| if (s.labelable(p)) near.offer(ray, Editor.placementBound(s.ground.seat(p)), i);
+        return near.index;
     }
 
     fn tag(s: Scene, font: rl.Font, p: world.Placement, i: usize, highlight: bool, occupied: *std.BoundedArray(rl.Rectangle, 128), alpha: f32) void {
@@ -176,17 +167,18 @@ pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const worl
         break :line std.fmt.bufPrintZ(&obj_buf, "{s} #{d}   X {d:.3}   Z {d:.3}", .{ @tagName(p.kind), i + 1, p.x, p.z }) catch unreachable;
     } else "";
     const seed: [:0]const u8 = if (selected) |i| std.fmt.bufPrintZ(&seed_buf, "Seed {d}", .{placements[i].seed}) catch unreachable else "";
-    const width = 20 + @max(hud.width(font, location, 18, 0), hud.width(font, target, 18, 0), hud.width(font, header, 18, 0), hud.width(font, obj, 18, 0), hud.width(font, seed, 18, 0));
+    const Line = struct { text: [:0]const u8, ink: rl.Color };
+    const all = [_]Line{ .{ .text = header, .ink = hud.gild }, .{ .text = location, .ink = hud.ivory }, .{ .text = target, .ink = hud.ivory }, .{ .text = obj, .ink = hud.gild }, .{ .text = seed, .ink = hud.ivory } };
+    const lines = all[0..if (selected != null) all.len else all.len - 2];
+    const text_size = 18;
+    const line_pitch = 23;
+    var widest: f32 = 0;
+    for (lines) |l| widest = @max(widest, hud.width(font, l.text, text_size, 0));
+    const width = 20 + widest;
     const x = if (mode == .editor) (view.w - width) / 2 else view.w - width - 28;
     const y: f32 = if (mode == .editor) 10 else 42;
-    hud.rect(x, y, width, if (selected != null) 121 else 75, hud.ink.fade(alpha));
-    hud.label(font, header, x + 10, y + 4, 18, 0, hud.gild.fade(alpha));
-    hud.label(font, location, x + 10, y + 27, 18, 0, hud.ivory.fade(alpha));
-    hud.label(font, target, x + 10, y + 50, 18, 0, hud.ivory.fade(alpha));
-    if (selected != null) {
-        hud.label(font, obj, x + 10, y + 73, 18, 0, hud.gild.fade(alpha));
-        hud.label(font, seed, x + 10, y + 96, 18, 0, hud.ivory.fade(alpha));
-    }
+    hud.rect(x, y, width, @floatFromInt(lines.len * line_pitch + 6), hud.ink.fade(alpha));
+    for (lines, 0..) |l, i| hud.label(font, l.text, x + 10, y + 4 + @as(f32, @floatFromInt(i * line_pitch)), text_size, 0, l.ink.fade(alpha));
     if (in_view) {
         const p = view.toView(pointer);
         rl.drawCircleLinesV(p, 6, rl.Color.black.fade(alpha));

@@ -6,6 +6,8 @@ const calc = @import("calc.zig");
 const hero_model = @import("hero.zig");
 const paper = @import("paper.zig");
 const render_target = @import("render_target.zig");
+const workers = @import("workers.zig");
+const frame_watch = @import("frame_watch.zig");
 const pib = @import("pib.zig");
 const slime = @import("slime.zig");
 const bloat_model = @import("bloat.zig");
@@ -174,7 +176,7 @@ fn posedRing(comptime sides: usize, bowl: arena.Brazier, center: V, radius: f32)
 fn torchIn(face: ?LampFace, torch: arena.Brazier, sample: [2]u8) void {
     const head = torch.torchHead();
     const wall = torch.kind == .wall_torch;
-    const foot = v(0, if (wall) head.y - 0.48 else arena.floor_y, if (wall) head.z - 0.10 else 0);
+    const foot = torch.torchFoot();
     if (face) |view| if (!view.sees(torch.world(rl.math.vector3Lerp(foot, head, 0.5)), 0.8 * torch.scale)) return;
     const lower = posedRing(6, torch, foot, 0.038);
     const neck = posedRing(6, torch, height(head, head.y - 0.16), 0.055);
@@ -205,6 +207,11 @@ fn gateway(face: ?LampFace, scene: Props) void {
 }
 
 const StoneVertex = @import("grove.zig").Vertex;
+
+pub fn solidVertex(p: V, c: Color, box: arena.Block, sample: [2]u8, fitting: wardrobe.Fitting, part: Part) StoneVertex {
+    return .{ .p = p, .c = .{ .r = c.r, .g = c.g, .b = c.b, .a = fitting.solidAlpha(part) }, .uv = stoneUV(p.x, p.z, box, sample) };
+}
+
 const Ashlar = struct {
     buffer: *std.ArrayListUnmanaged(StoneVertex),
     foot: ?arena.Block,
@@ -212,8 +219,7 @@ const Ashlar = struct {
     fitting: wardrobe.Fitting,
 
     fn vertex(s: Ashlar, a: V, c: Color) void {
-        const uv = if (s.foot) |foot| stoneUV(a.x, a.z, foot, s.sample) else s.fitting.sampledUV(.stone, s.sample);
-        s.buffer.appendAssumeCapacity(.{ .p = a, .c = .{ .r = c.r, .g = c.g, .b = c.b, .a = if (s.foot != null) s.fitting.solidAlpha(.stone) else c.a }, .uv = uv });
+        s.buffer.appendAssumeCapacity(if (s.foot) |foot| solidVertex(a, c, foot, s.sample, s.fitting, .stone) else .{ .p = a, .c = c, .uv = s.fitting.sampledUV(.stone, s.sample) });
     }
 
     fn triangle(s: Ashlar, a: V, b: V, c: V, pigment: Color) void {
@@ -618,16 +624,24 @@ pub const FoePose = union(game.FoeFamily) {
         };
     }
 
-    pub fn build(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) !void {
+    // Touches only the two meshes, so separate slots can be dressed on separate threads.
+    pub fn dress(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) void {
         switch (p) {
-            .bloat => |pose| try bloat_model.build(pose, body, membrane),
-            .pib => |pose| try pib.build(pose, flash, tell, body),
-            .golem => |pose| try golem.build(pose, flash, tell, body),
-            .slime => |pose| {
-                try slime.buildCore(pose, flash, tell, body);
-                try slime.buildMembrane(pose, flash, membrane);
-            },
+            .bloat => |pose| bloat_model.dress(pose, body, membrane),
+            .pib => |pose| pib.dress(pose, flash, tell, body),
+            .golem => |pose| golem.dress(pose, flash, tell, body),
+            .slime => |pose| slime.dress(pose, flash, tell, body, membrane),
         }
+    }
+
+    pub fn upload(p: FoePose, body: *paper.Mesh, membrane: *paper.Mesh) !void {
+        try body.upload();
+        if (p.hasMembrane()) try membrane.upload();
+    }
+
+    pub fn build(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) !void {
+        p.dress(flash, tell, body, membrane);
+        try p.upload(body, membrane);
     }
 };
 
@@ -774,17 +788,44 @@ pub const Figures = struct {
                 try models.buildHero(&hero);
                 cache.hero = hero;
             }
-            for (a.foes, &cache.foes, 0..) |optional, *last, i| {
-                const pose = optional orelse continue;
+            var changed: Changed = .{};
+            for (&a.foes, &cache.foes, 0..) |*optional, *last, i| {
+                const pose = optional.* orelse continue;
                 const look = Actors.look(g, i);
                 const foe = Foe{ .pose = pose, .flash = pose != .bloat and look.flash, .tell = pose != .bloat and look.tell };
                 if (last.*) |previous| if (std.meta.eql(previous, foe)) continue;
                 last.* = null;
-                try models.buildFoe(i, foe);
-                last.* = foe;
+                changed.foes[i] = foe;
+                changed.slots.appendAssumeCapacity(@intCast(i));
+            }
+            models.dressFoes(&changed);
+            frame_watch.count(.foe_meshes, changed.slots.len);
+            for (changed.slots.constSlice()) |i| {
+                try models.uploadFoe(i, changed.foes[i]);
+                cache.foes[i] = changed.foes[i];
             }
         }
     };
+
+    const Changed = struct {
+        slots: std.BoundedArray(std.math.IntFittingRange(0, game.foe_slots - 1), game.foe_slots) = .{},
+        foes: [game.foe_slots]Foe = undefined,
+    };
+
+    fn dressFoes(figures: *Figures, changed: *const Changed) void {
+        const Dress = struct {
+            figures: *Figures,
+            changed: *const Changed,
+
+            fn run(d: *const @This(), first: usize, end: usize) void {
+                for (d.changed.slots.constSlice()[first..end]) |i| {
+                    const foe = d.changed.foes[i];
+                    foe.pose.dress(foe.flash, foe.tell, &d.figures.foes[i], &d.figures.membranes[i]);
+                }
+            }
+        };
+        workers.split(changed.slots.len, 1, &Dress{ .figures = figures, .changed = changed }, Dress.run);
+    }
 
     pub fn build(figures: *Figures, a: *const Actors, g: *const game.Game) !void {
         try figures.birds.build(&a.birds);
@@ -807,8 +848,8 @@ pub const Figures = struct {
         try hero_model.build(&hero.rig, hero.flash, &figures.hero);
     }
 
-    fn buildFoe(figures: *Figures, i: usize, foe: Foe) !void {
-        try foe.pose.build(foe.flash, foe.tell, &figures.foes[i], &figures.membranes[i]);
+    fn uploadFoe(figures: *Figures, i: usize, foe: Foe) !void {
+        try foe.pose.upload(&figures.foes[i], &figures.membranes[i]);
     }
 
     pub fn deinit(figures: *Figures) void {
@@ -846,7 +887,9 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
             u.hero += 1;
         }
 
-        fn buildFoe(u: *@This(), i: usize, _: Figures.Foe) !void {
+        fn dressFoes(_: *@This(), _: *const Figures.Changed) void {}
+
+        fn uploadFoe(u: *@This(), i: usize, _: Figures.Foe) !void {
             u.foes[i] += 1;
             if (u.fail and i == 1) return error.UploadFailed;
         }
@@ -1006,7 +1049,7 @@ fn blob(comptime bands: usize, comptime sides: usize, center: V, radii: V, turn:
     return points;
 }
 
-fn fireMotes(bowl: arena.Brazier, time: f32) void {
+fn fireMotes(bowl: arena.Brazier, time: f32, region: ?*const Region) void {
     const clock = fireClock(time, bowl);
     for (0..5) |j| {
         const a = f(j) * paper.golden_angle;
@@ -1015,9 +1058,28 @@ fn fireMotes(bowl: arena.Brazier, time: f32) void {
         const offset = v(0.25 * t * t + 0.08 * @sin(curl), 0.13 + (0.58 + 0.18 * @cos(a)) * t, -0.13 * t + 0.08 * @cos(curl));
         const p = paper.along(bowl.pos, offset, bowl.scale);
         const size = bowl.scale * (0.009 + 0.009 * (1 - t));
-        rl.drawCube(p, size, size * (1.35 + 1.1 * t), size, particleColor(rgb(if (j % 3 == 0) 0xffce62 else 0xff8939), calc.arch(t)));
+        const tall = size * (1.35 + 1.1 * t);
+        if (!Region.reaches(region, cubeBounds(p, v(size, tall, size)))) continue;
+        rl.drawCube(p, size, tall, size, particleColor(rgb(if (j % 3 == 0) 0xffce62 else 0xff8939), calc.arch(t)));
     }
 }
+
+fn cubeBounds(center: V, size: V) paper.Bounds {
+    return .{ .center = center, .radius = 0.5 * rl.math.vector3Length(size) };
+}
+
+// One faded foe's layer rectangle in clip space. Effects that project outside it never reach that layer.
+pub const Region = struct {
+    projection: render_target.OrthoProjection,
+    low: rl.Vector2,
+    high: rl.Vector2,
+
+    pub fn reaches(region: ?*const Region, b: paper.Bounds) bool {
+        const r = region orelse return true;
+        const s = r.projection.sphere(b.center, b.radius);
+        return s.x + s.rx >= r.low.x and s.x - s.rx <= r.high.x and s.y + s.ry >= r.low.y and s.y - s.ry <= r.high.y;
+    }
+};
 
 const Puff = struct { center: V, radii: V, turn: f32 };
 
@@ -1041,6 +1103,19 @@ const Layer = struct {
     }
     fn backFirst(_: void, a: Layer, b: Layer) bool {
         return a.depth > b.depth;
+    }
+
+    fn bounds(layer: Layer) paper.Bounds {
+        return switch (layer.shape) {
+            .quad, .vapor => |points| around: {
+                var center = v(0, 0, 0);
+                for (points) |p| center = rl.math.vector3Add(center, rl.math.vector3Scale(p, 0.25));
+                var radius: f32 = 0;
+                for (points) |p| radius = @max(radius, rl.math.vector3Distance(p, center));
+                break :around .{ .center = center, .radius = radius };
+            },
+            .puff => |puff| .{ .center = puff.center, .radius = @max(puff.radii.x, puff.radii.y, puff.radii.z) },
+        };
     }
 };
 
@@ -1080,7 +1155,7 @@ pub fn previewSwoosh(g: *const game.Game, camera: rl.Camera3D) void {
     const forward = render_target.cameraForward(camera);
     appendSwoosh(g, forward, &layers, .preview);
     std.sort.block(Layer, layers.items, {}, Layer.backFirst);
-    paintLayers(layers.items, forward);
+    paintLayers(layers.items, forward, null);
 }
 
 fn vaporVertex(at: V, color: Color) void {
@@ -1088,7 +1163,7 @@ fn vaporVertex(at: V, color: Color) void {
     rl.gl.rlVertex3f(at.x, at.y, at.z);
 }
 
-fn paintLayers(layers: []const Layer, forward: V) void {
+fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
     const vapor_rim = comptime rim: {
         var directions: [9]rl.Vector2 = undefined;
         for (&directions, 0..) |*d, k| {
@@ -1097,7 +1172,7 @@ fn paintLayers(layers: []const Layer, forward: V) void {
         }
         break :rim directions;
     };
-    for (layers) |layer| switch (layer.shape) {
+    for (layers) |layer| if (Region.reaches(region, layer.bounds())) switch (layer.shape) {
         .quad => |p| quad(p[0], p[1], p[2], p[3], layer.color),
         .puff => |puff| {
             const points = blob(2, 5, puff.center, puff.radii, puff.turn);
@@ -1197,11 +1272,11 @@ pub const EffectLayers = struct {
         effects.forward = forward;
     }
 
-    pub fn draw(effects: *const EffectLayers, g: *const game.Game, braziers: []const arena.Brazier, area: *arena.Arena) void {
-        drawStains(g);
-        drawParticles(g, area);
-        for (braziers) |bowl| fireMotes(bowl, g.time);
-        paintLayers(effects.buffer[0..effects.count], effects.forward);
+    pub fn draw(effects: *const EffectLayers, g: *const game.Game, braziers: []const arena.Brazier, area: *arena.Arena, region: ?*const Region) void {
+        drawStains(g, region);
+        drawParticles(g, area, region);
+        for (braziers) |bowl| fireMotes(bowl, g.time, region);
+        paintLayers(effects.buffer[0..effects.count], effects.forward, region);
     }
 
     const smoke_source: f32 = 0.24;
@@ -1239,6 +1314,37 @@ pub const EffectLayers = struct {
     }
 };
 
+test "every effect layer's bounds hold the points it paints" {
+    var g = game.Game{};
+    g.gas[0] = .{ .remaining = game.GasCloud.lifetime };
+    const camera = game.playCamera(g.pos, 10);
+    const area = try arena.testArena();
+    defer area.destroy();
+    var effects: EffectLayers = undefined;
+    effects.prepare(&g, camera, area.braziers());
+    var puffs: usize = 0;
+    for (effects.buffer[0..effects.count]) |layer| {
+        const b = layer.bounds();
+        switch (layer.shape) {
+            .puff => |puff| {
+                puffs += 1;
+                for (blob(2, 5, puff.center, puff.radii, puff.turn)) |row| for (row) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
+            },
+            .vapor, .quad => |points| {
+                const up = rl.math.vector3Subtract(points[0], b.center);
+                const right = rl.math.vector3Subtract(points[1], b.center);
+                for (0..16) |k| {
+                    const a = tau * f(k) / 16;
+                    const rim = rl.math.vector3Add(b.center, rl.math.vector3Add(rl.math.vector3Scale(right, @cos(a)), rl.math.vector3Scale(up, @sin(a))));
+                    if (layer.shape == .vapor) try std.testing.expect(rl.math.vector3Distance(rim, b.center) <= b.radius + 1e-5);
+                }
+                for (points) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
+            },
+        }
+    }
+    try std.testing.expect(puffs > 0 and effects.count > puffs);
+}
+
 test "fading gas submits only wisps with visible opacity" {
     var g = game.Game{};
     g.gas[0] = .{ .remaining = game.GasCloud.lifetime };
@@ -1252,9 +1358,10 @@ test "fading gas submits only wisps with visible opacity" {
     for (effects.buffer[0..effects.count]) |layer| try std.testing.expect(layer.color.a > 0);
 }
 
-fn drawStains(g: *const game.Game) void {
-    for (g.fx.stains) |s| {
+fn drawStains(g: *const game.Game, region: ?*const Region) void {
+    for (&g.fx.stains) |*s| {
         if (s.life <= 0) continue;
+        if (!Region.reaches(region, .{ .center = s.pos, .radius = s.size * @max(1, s.stretch) })) continue;
         const p = s.pos;
         var color = tint(rgb(switch (s.fluid) { .goo => 0x4f8f7a, .ichor => 0x865784, .blood => 0x73332f, .mud => 0x4a3a2b }), 0.77 + 0.23 * s.shade);
         color.a = calc.toByte(s.opacity());
@@ -1314,8 +1421,8 @@ pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier) void {
     texCoord(0, 0);
 }
 
-fn drawParticles(g: *const game.Game, area: *arena.Arena) void {
-    for (g.fx.particles) |p| {
+fn drawParticles(g: *const game.Game, area: *arena.Arena, region: ?*const Region) void {
+    for (&g.fx.particles) |*p| {
         if (p.life <= 0) continue;
         const base = switch (p.kind) {
             .blood => rgb(0xab3533),
@@ -1334,8 +1441,12 @@ fn drawParticles(g: *const game.Game, area: *arena.Arena) void {
         const color = particleColor(base, p.visualLife(area));
         const s = p.size * (0.60 + 0.40 * age);
         switch (p.kind) {
-            .ichor => rl.drawCylinderEx(p.pos, rl.math.vector3Subtract(p.pos, rl.math.vector3Scale(p.velocity, 0.035)), s, 0, 6, color),
+            .ichor => {
+                const end = rl.math.vector3Subtract(p.pos, rl.math.vector3Scale(p.velocity, 0.035));
+                if (Region.reaches(region, cylinderBounds(p.pos, end, s))) rl.drawCylinderEx(p.pos, end, s, 0, 6, color);
+            },
             .membrane => {
+                if (!Region.reaches(region, .{ .center = p.pos, .radius = s })) continue;
                 const spin = (p.max_life - p.life) * 12 + p.velocity.x;
                 const radial = rl.math.vector3Normalize(v(p.velocity.x, 0, p.velocity.z));
                 const wing = rl.math.vector3Scale(calc.leftXZ(radial), s);
@@ -1354,12 +1465,20 @@ fn drawParticles(g: *const game.Game, area: *arena.Arena) void {
             .spark, .blood, .goo, .mud => {
                 const thick = p.kind == .goo or p.kind == .mud;
                 const end = rl.math.vector3Subtract(p.pos, rl.math.vector3Scale(p.velocity, if (thick) 0.04 else 0.025));
-                rl.drawCylinderEx(p.pos, end, s * (if (thick) @as(f32, 0.8) else 0.55), 0, if (thick) 5 else 3, color);
+                const radius = s * (if (thick) @as(f32, 0.8) else 0.55);
+                if (Region.reaches(region, cylinderBounds(p.pos, end, radius))) rl.drawCylinderEx(p.pos, end, radius, 0, if (thick) 5 else 3, color);
             },
-            .bubble => rl.drawCube(p.pos, p.size * (1.4 - age), p.size * (1.4 - age), p.size * (1.4 - age), color),
-            .dust, .ember, .heal, .spore => rl.drawCube(p.pos, s, s * 1.23, s, color),
+            .bubble => {
+                const side = p.size * (1.4 - age);
+                if (Region.reaches(region, cubeBounds(p.pos, v(side, side, side)))) rl.drawCube(p.pos, side, side, side, color);
+            },
+            .dust, .ember, .heal, .spore => if (Region.reaches(region, cubeBounds(p.pos, v(s, s * 1.23, s)))) rl.drawCube(p.pos, s, s * 1.23, s, color),
         }
     }
+}
+
+fn cylinderBounds(a: V, b: V, radius: f32) paper.Bounds {
+    return .{ .center = rl.math.vector3Lerp(a, b, 0.5), .radius = 0.5 * rl.math.vector3Distance(a, b) + radius };
 }
 
 test "particle highlights cool and fade through the tail of a brief burst" {

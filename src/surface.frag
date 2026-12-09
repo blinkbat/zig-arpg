@@ -774,7 +774,7 @@ void shade() {
         // Each level up reads a shade lighter, so a step seen over its lip still shows.
         base *= max(0.6, 1.0 + 0.192 * (position.y - floorY) / groundStep);
     }
-    // A stone's alpha carries its cut (wardrobe.Fitting.stoneAlpha); stone is always opaque.
+    // A stone's alpha carries its cut (wardrobe.Fitting.solidAlpha); stone is always opaque.
     int material = stone ? stoneMaterial(pigment.a) : (cliff ? cliffPart : (landform ? -1 : taggedMaterial));
     int part = materialPart(material);
     discardSacBack(part);
