@@ -30,21 +30,7 @@ pub const Pose = struct {
     turn: masonry.Turn = .{},
     open: f32 = 0,
 
-    const Map = struct {
-        pose: Pose,
-        pub const rod_sides = 4;
-
-        pub fn point(m: Map, a: V) V {
-            const o = m.pose.turn.apply(a.x, a.z);
-            return v(m.pose.pos.x + o.x, m.pose.pos.y + a.y, m.pose.pos.z + o.y);
-        }
-
-        // Every vertex carries the ground-fixture tag, so the terrain pass shades the chest by its own colors.
-        pub fn uv(_: Map, _: u8, _: V) rl.Vector2 {
-            return .{ .x = 0, .y = @import("ground_art.zig").plain_tag };
-        }
-    };
-    const Pen = paper.Figure(Map);
+    const Pen = paper.Figure(paper.Fixture);
 
     fn hinged(s: Pose, a: V) V {
         var p = @import("calc.zig").Rotation.of(-s.open * open_angle).pitchAbout(v(a.x, a.y, a.z + half_depth), body_height);
@@ -66,7 +52,7 @@ pub const Pose = struct {
     }
 
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
-        const p = Pen{ .mesh = mesh, .map = .{ .pose = s } };
+        const p = Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn } };
         const w = half_width;
         const d = half_depth;
         const h = body_height;

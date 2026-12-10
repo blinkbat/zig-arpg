@@ -41,12 +41,18 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, flask, spent_flask, soul };
+pub const Icon = enum { shield, sword, bow, flask, spent_flask, soul };
 
-pub fn icon(which: Icon, cx: f32, cy: f32, span: f32) void {
+// `c` with its own alpha scaled by `k`, unlike `Color.fade`, which replaces it.
+pub fn faded(c: C, k: f32) C {
+    return C.init(c.r, c.g, c.b, @intFromFloat(@as(f32, @floatFromInt(c.a)) * std.math.clamp(k, 0, 1)));
+}
+
+pub fn icon(which: Icon, cx: f32, cy: f32, span: f32, opacity: f32) void {
     const glyph: [9]*const [9]u8 = switch (which) {
         .shield => .{ ".........", ".#######.", ".#######.", ".#######.", ".#######.", "..#####..", "...###...", "....#....", "........." },
         .sword => .{ ".......##", "......###", ".....###.", "....###..", ".#.###...", "..###....", "..####...", ".##..#...", "##......." },
+        .bow => .{ "...####..", "...#...#.", "...#....#", "...#....#", ".########", "..##....#", "...#....#", "...#...#.", "...####.." },
         .flask, .spent_flask => .{ "...###...", "....#....", "...#.#...", "..#...#..", ".#.....#.", ".#.....#.", ".#.....#.", "..#...#..", "...###..." },
         .soul => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
     };
@@ -54,7 +60,7 @@ pub fn icon(which: Icon, cx: f32, cy: f32, span: f32) void {
     const half: f32 = @as(f32, glyph.len) / 2;
     const x = @round(cx - step * half);
     const y = @round(cy - step * half);
-    const gold = if (which == .spent_flask) bronze else gild;
+    const gold = faded(if (which == .spent_flask) bronze else gild, opacity);
     for (glyph, 0..) |row, j| {
         for (row, 0..) |pixel, i| {
             if (pixel == '#') rl.drawRectangleRec(R.init(x + step * @as(f32, @floatFromInt(i)), y + step * @as(f32, @floatFromInt(j)), step, step), gold);
@@ -67,11 +73,11 @@ pub fn equipmentSize() V {
     return V.init(@floatFromInt(large.width), @floatFromInt(large.height));
 }
 
-pub fn frame(cx: f32, cy: f32, ornate: bool) void {
+pub fn frame(cx: f32, cy: f32, ornate: bool, opacity: f32) void {
     const tex = if (ornate) large else small;
     const w: f32 = @floatFromInt(tex.width);
     const h: f32 = @floatFromInt(tex.height);
-    rl.drawTextureV(tex, V.init(@round(cx - w / 2), @round(cy - h / 2)), .white);
+    rl.drawTextureV(tex, V.init(@round(cx - w / 2), @round(cy - h / 2)), faded(.white, opacity));
 }
 
 fn shadow(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, color: C) void {
@@ -89,8 +95,28 @@ fn ink(color: C, t: f32) C {
     return if (height < highlight_line) rl.colorLerp(color, light, highlight_line - height) else rl.colorLerp(color, dark, 0.35 * (height - highlight_line) / (1 - highlight_line));
 }
 
+pub const Align = enum {
+    center,
+    right,
+
+    fn share(a: Align) f32 {
+        return switch (a) {
+            .center => 0.5,
+            .right => 1,
+        };
+    }
+};
+
+pub fn alignX(font: rl.Font, s: [:0]const u8, x: f32, size: f32, spacing: f32, a: Align) f32 {
+    return x - rl.measureTextEx(font, s, size, spacing).x * a.share();
+}
+
 pub fn engraved(font: rl.Font, s: [:0]const u8, cx: f32, y: f32, size: f32, spacing: f32, color: C) void {
-    var x = cx - rl.measureTextEx(font, s, size, spacing).x / 2;
+    engravedAt(font, s, cx, .center, y, size, spacing, color);
+}
+
+pub fn engravedAt(font: rl.Font, s: [:0]const u8, at: f32, anchor: Align, y: f32, size: f32, spacing: f32, color: C) void {
+    var x = alignX(font, s, at, size, spacing, anchor);
     shadow(font, s, x, y, size, spacing, color);
     const scale = size / @as(f32, @floatFromInt(font.baseSize));
     const tw: f32 = @floatFromInt(font.texture.width);

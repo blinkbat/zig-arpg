@@ -6,7 +6,8 @@ const melee = @import("melee.zig");
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
-const Rotation = @import("calc.zig").Rotation;
+const calc = @import("calc.zig");
+const Rotation = calc.Rotation;
 
 const hide = wardrobe.Part.hide.pigment();
 const shade = 0xc97482;
@@ -28,10 +29,36 @@ const blade_length: f32 = 0.62;
 const collar_offset: f32 = 0.1;
 const pommel_offset: f32 = -0.13;
 const pommel_cap: f32 = 0.025;
+const collar_radius: f32 = 0.042;
 const grip_wraps = 5;
 const column_sides = 10;
 const leg_sides = 6;
 const crown = v(0, 1.28, 0.03);
+const lie_angle: f32 = 1.48;
+const lie_lift: f32 = 0.27;
+const collapse_time: f32 = 0.45;
+const lie_time: f32 = 1.1;
+pub const slain_hold = collapse_time + lie_time;
+const knife_fall_time: f32 = 0.3;
+const knife_fall_spread: f32 = 0.35;
+const prone_chance: f32 = 0.3;
+const topple_share = [2]f32{ 0.65, 0.9 };
+const max_buckle: f32 = 0.07;
+const max_twist: f32 = 0.55;
+const max_bounce: f32 = 0.06;
+const bounce_time: f32 = 0.22;
+const limb_lag = [2]f32{ 0.1, 0.8 };
+const limb_settle = [2]f32{ 0.25, 0.6 };
+const knife_spin: f32 = 0.6;
+// Boxes the limbs and knife come to rest in, before the body tips over onto its back.
+const foot_sprawl = [2]V{ v(0.18, 0.02, -0.18), v(0.34, 0.02, 0) };
+const hand_sprawl = [2]V{ v(0.3, 0.55, -0.28), v(0.62, 1.0, -0.16) };
+const knife_spot = [2]V{ v(0.35, collar_radius, -0.5), v(0.55, collar_radius, -0.15) };
+const blade_side = v(-1, 0, 0);
+
+const Knife = struct { grip: V, axis: V, side: V };
+
+const knife_rest = Knife{ .grip = v(0.55, collar_radius, -0.2), .axis = v(0.3, 0, 1), .side = v(0, 1, 0) };
 
 pub const marks = paper.Marks{ .bar = 1.65, .lock = 0.85 };
 
@@ -47,31 +74,123 @@ pub const Pose = struct {
     drop: f32 = 0,
     fall: f32 = 0,
     shiver: f32 = 0,
+    // 0 standing, 1 lying where it fell when slain.
+    death: f32 = 0,
+    prone: bool = false,
+    // Each foot then each hand: where it comes to rest when slain, and how far it has gone.
+    sprawl: [4]V = @splat(v(0, 0, 0)),
+    limp: [4]f32 = @splat(0),
+    // How far the knife it let go of has fallen.
+    dropped: f32 = 0,
+    release: Knife = knife_rest,
+    rest: Knife = knife_rest,
     fitting: @import("wardrobe.zig").Fitting = .{},
 
     pub fn bounds(p: Pose) paper.Bounds {
-        const forward = 0.6 * p.fall;
-        return .{ .center = v(p.pos.x + p.face.x * forward, p.pos.y + 0.7 - 0.4 * p.fall, p.pos.z + p.face.z * forward), .radius = 1.5 };
+        const down = p.lying() / lie_angle;
+        const forward = 0.6 * down;
+        return .{ .center = v(p.pos.x + p.face.x * forward, p.pos.y + 0.7 - 0.4 * @abs(down), p.pos.z + p.face.z * forward), .radius = 1.5 };
     }
 
-    const Lean = struct { tilt: Rotation, sway: Rotation, lift: f32, fall: Rotation };
+    // Collapses `seconds` after the killing blow, letting go of the knife as it was held then; `fate` picks how.
+    pub fn slay(p: *Pose, seconds: f32, fate: u32) void {
+        var prng = std.Random.DefaultPrng.init(fate);
+        const r = prng.random();
+        p.release = p.heldKnife();
+        p.prone = p.fall > 0 or r.float(f32) < prone_chance;
+        const length = collapse_time * calc.between(r, topple_share[0], topple_share[1]);
+        const start = calc.between(r, 0, collapse_time - length);
+        const impact = start + length;
+        const topple = calc.ramp(seconds, start, impact);
+        const bounce = calc.between(r, 0, max_bounce) * calc.arch(calc.ramp(seconds, impact, impact + bounce_time));
+        p.death = topple * topple - bounce;
+        inline for (.{ "tilt", "raise", "chop", "lunge", "drop", "shiver" }) |name| @field(p, name) *= 1 - p.death;
+        p.drop += calc.between(r, 0, max_buckle) * calc.arch(calc.ramp(seconds, 0, impact));
+        p.face = Rotation.of(calc.between(r, -max_twist, max_twist) * calc.ease(seconds, start, impact + bounce_time)).yaw(p.face);
+        for (&p.sprawl, &p.limp, 0..) |*at, *weight, i| {
+            const box = if (i < 2) foot_sprawl else hand_sprawl;
+            const spot = within(r, box);
+            at.* = v(if (i % 2 == 1) spot.x else -spot.x, spot.y, spot.z);
+            const from = start + length * calc.between(r, limb_lag[0], limb_lag[1]);
+            weight.* = calc.ease(seconds, from, from + calc.between(r, limb_settle[0], limb_settle[1]));
+        }
+        const spin = Rotation.of(calc.between(r, -knife_spin, knife_spin));
+        const grip_at = within(r, knife_spot);
+        const axis = spin.yaw(knife_rest.axis);
+        p.rest = .{ .grip = v(grip_at.x, grip_at.y, grip_at.z * p.upturned()), .axis = v(axis.x, axis.y, axis.z * p.upturned()), .side = knife_rest.side };
+        p.dropped = calc.ramp(seconds, 0, calc.between(r, knife_fall_time * (1 - knife_fall_spread), knife_fall_time));
+    }
+
+    fn within(r: std.Random, box: [2]V) V {
+        return v(calc.between(r, box[0].x, box[1].x), calc.between(r, box[0].y, box[1].y), calc.between(r, box[0].z, box[1].z));
+    }
+
+    // 1 when it dies onto its back, -1 onto its gut.
+    fn upturned(p: Pose) f32 {
+        return if (p.prone) -1 else 1;
+    }
+
+    fn lying(p: Pose) f32 {
+        return std.math.lerp(lie_angle * p.fall, -lie_angle * p.upturned(), p.death);
+    }
+
+    fn limb(p: Pose, i: usize, held: V) V {
+        const s = p.sprawl[i];
+        return vm.vector3Lerp(held, v(s.x, s.y, s.z * p.upturned()), p.limp[i]);
+    }
+
+    const Lean = struct {
+        tilt: Rotation,
+        sway: Rotation,
+        lift: f32,
+        fall: Rotation,
+
+        fn apply(l: Lean, a: V, grounded: bool) V {
+            var q = a;
+            if (!grounded) {
+                q = l.sway.rollAbout(l.tilt.pitchAbout(q, hip_y), hip_y);
+                q.y += l.lift;
+            }
+            if (l.fall.s != 0) {
+                q = l.fall.pitchAbout(q, 0);
+                q.y += lie_lift * @abs(l.fall.s);
+            }
+            return q;
+        }
+    };
 
     fn lean(p: Pose) Lean {
-        const stride = @sin(p.stride) * (1 - p.climb.weight);
-        return .{ .tilt = .of(p.tilt), .sway = .of(0.08 * stride + p.shiver), .lift = 0.025 * @abs(stride) - p.drop, .fall = .of(1.48 * p.fall) };
+        const stride = @sin(p.stride) * (1 - p.climb.weight) * (1 - p.death);
+        return .{ .tilt = .of(p.tilt), .sway = .of(0.08 * stride + p.shiver), .lift = 0.025 * @abs(stride) - p.drop, .fall = .of(p.lying()) };
     }
 
     fn point(p: Pose, a: V, grounded: bool, lean_pose: Lean) V {
-        var q = a;
-        if (!grounded) {
-            q = lean_pose.sway.rollAbout(lean_pose.tilt.pitchAbout(q, hip_y), hip_y);
-            q.y += lean_pose.lift;
-        }
-        if (lean_pose.fall.s != 0) {
-            q = lean_pose.fall.pitchAbout(q, 0);
-            q.y += 0.27 * lean_pose.fall.s;
-        }
-        return melee.bodyPoint(p.pos, p.face, 0, 0, q);
+        return p.body(lean_pose.apply(a, grounded));
+    }
+
+    fn body(p: Pose, a: V) V {
+        return melee.bodyPoint(p.pos, p.face, 0, 0, a);
+    }
+
+    fn heldKnife(p: Pose) Knife {
+        const l = p.lean();
+        const g = p.grip();
+        const at = l.apply(g, false);
+        return .{
+            .grip = at,
+            .axis = vm.vector3Subtract(l.apply(along(g, p.swordAxis(), 1), false), at),
+            .side = vm.vector3Subtract(l.apply(vm.vector3Add(g, blade_side), false), at),
+        };
+    }
+
+    // The knife's flight from the hand to the ground beside the body, unposed by the body's lean.
+    fn looseKnife(p: Pose) Knife {
+        const k = p.dropped * p.dropped;
+        return .{
+            .grip = vm.vector3Lerp(p.release.grip, p.rest.grip, k),
+            .axis = vm.vector3Normalize(vm.vector3Lerp(p.release.axis, p.rest.axis, k)),
+            .side = vm.vector3Normalize(vm.vector3Lerp(p.release.side, p.rest.side, k)),
+        };
     }
 
     fn grip(p: Pose) V {
@@ -95,21 +214,42 @@ pub const Pose = struct {
     fn tip(p: Pose) V {
         return along(p.grip(), p.swordAxis(), collar_offset + blade_length);
     }
+
+    pub fn bladePoints(p: Pose, fractions: [2]f32) [2]V {
+        const hand = p.grip();
+        const axis = p.swordAxis();
+        const pose = p.lean();
+        var points: [2]V = undefined;
+        for (&points, fractions) |*sample, fraction| {
+            sample.* = p.point(along(hand, axis, collar_offset + blade_length * fraction), false, pose);
+        }
+        return points;
+    }
 };
 
 const along = paper.along;
 const ring = paper.ring;
 const section = paper.section;
 
+test "paired knife points are the same as posing the individual points" {
+    const pose = Pose{ .pos = v(2, 1, -3), .face = v(0.6, 0, 0.8), .raise = 0.28, .chop = 0.61, .tilt = 0.19 };
+    const fractions = [2]f32{ 0.82, 1 };
+    for (pose.bladePoints(fractions), fractions) |point, fraction| {
+        const expected = pose.point(along(pose.grip(), pose.swordAxis(), collar_offset + blade_length * fraction), false, pose.lean());
+        try std.testing.expectEqual(expected, point);
+    }
+}
+
 const Map = struct {
     pose: *const Pose,
     lean: Pose.Lean,
     grounded: bool = false,
+    loose: bool = false,
 
     pub const rod_sides = 6;
 
     pub fn point(m: Map, a: V) V {
-        return m.pose.point(a, m.grounded, m.lean);
+        return if (m.loose) m.pose.body(a) else m.pose.point(a, m.grounded, m.lean);
     }
 };
 
@@ -121,16 +261,24 @@ fn planted(p: Paper) Paper {
     return q;
 }
 
+fn loose(p: Paper) Paper {
+    var q = p;
+    q.map.loose = true;
+    return q;
+}
+
 fn legs(p: Paper) void {
     const ground = planted(p);
     const cloth = ground.painted(.trousers);
     for ([_]f32{ -1, 1 }) |side| {
-        const phase = p.map.pose.stride + (if (side > 0) @as(f32, 0) else std.math.pi);
-        const swing = 0.38 * @sin(phase);
-        const lift = 0.04 * @max(0, @cos(phase));
+        const pose = p.map.pose;
+        const phase = pose.stride + (if (side > 0) @as(f32, 0) else std.math.pi);
+        const swing = 0.38 * @sin(phase) * (1 - pose.death);
+        const lift = 0.04 * @max(0, @cos(phase)) * (1 - pose.death);
         const hip = v(side * 0.16, hip_y, 0);
-        const climb = p.map.pose.climb;
-        const foot = vm.vector3Lerp(v(side * 0.17, lift, 0.2 * @sin(swing)), v(side * 0.17, climb.rung(side, -1), 0.21), climb.weight);
+        const climb = pose.climb;
+        const stand = vm.vector3Lerp(v(side * 0.17, lift, 0.2 * @sin(swing)), v(side * 0.17, climb.rung(side, -1), 0.21), climb.weight);
+        const foot = pose.limb(@intFromBool(side > 0), stand);
         const ankle = vm.vector3Add(foot, v(0, 0.08, 0));
         cloth.rod(hip, vm.vector3Add(ankle, v(0, 0.03, 0)), 0.135, 0.125, trousers);
         const hem = ring(leg_sides, vm.vector3Add(ankle, v(0, 0.035, 0)), 0.13, 0.13);
@@ -213,12 +361,20 @@ fn arms(p: Paper, glint: bool) void {
     const axis = pose.swordAxis();
     const free = vm.vector3Lerp(along(g, axis, -0.07), v(-0.23, pose.climb.rung(1, 3), @import("terrain.zig").Ladder.grip_reach), pose.climb.weight);
     const hands = [_]V{ along(g, axis, 0.045), free };
-    for ([_]f32{ 1, -1 }, hands) |side, hand| {
+    for ([_]f32{ 1, -1 }, hands) |side, held| {
         const shoulder = v(side * 0.3, 0.84, 0.05);
+        const i = 2 + @as(usize, @intFromBool(side > 0));
+        const hand = pose.limb(i, held);
+        const wrist = vm.vector3Normalize(vm.vector3Lerp(axis, vm.vector3Normalize(vm.vector3Subtract(hand, shoulder)), pose.limp[i]));
         skin.rod(shoulder, hand, 0.09, 0.078, hide);
-        ink.rod(along(hand, axis, -0.035), along(hand, axis, 0.035), 0.072, 0.072, hoof);
+        ink.rod(along(hand, wrist, -0.035), along(hand, wrist, 0.035), 0.072, 0.072, hoof);
     }
+    if (pose.dropped == 0) return sword(ink, g, axis, blade_side, glint);
+    const knife = pose.looseKnife();
+    sword(loose(ink), knife.grip, knife.axis, knife.side, glint);
+}
 
+fn sword(ink: Paper, g: V, axis: V, flat_side: V, glint: bool) void {
     const pommel = along(g, axis, pommel_offset);
     ink.rod(along(pommel, axis, -pommel_cap), pommel, 0.03, 0.03, wrap_dark);
     const wrap = (collar_offset - pommel_offset) / grip_wraps;
@@ -227,9 +383,9 @@ fn arms(p: Paper, glint: bool) void {
         ink.rod(from, along(from, axis, wrap), 0.024, 0.024, if (k % 2 == 0) wrap_dark else wrap_light);
     }
     const collar = along(g, axis, collar_offset);
-    ink.rod(along(collar, axis, -0.02), collar, 0.042, 0.042, wrap_dark);
+    ink.rod(along(collar, axis, -0.02), collar, collar_radius, collar_radius, wrap_dark);
 
-    const frame = paper.basis(axis, v(-1, 0, 0), 0.95);
+    const frame = paper.basis(axis, flat_side, 0.95);
     const edge_dir = frame.x;
     const flat = frame.y;
     const base_back = along(collar, edge_dir, -0.045);
@@ -267,7 +423,7 @@ fn tail(p: Paper) void {
         const step: f32 = @floatFromInt(k);
         const a = step * 1.2;
         const radius = 0.06 - 0.0045 * step;
-        const next = v(radius * @cos(a) - 0.01 * step, 0.5 + radius * @sin(a) + 0.008 * step, -0.28 - 0.016 * step);
+        const next = v(radius * @cos(a) - 0.01 * step, 0.5 + radius * @sin(a) + 0.008 * step, -0.28 - 0.016 * step * (1 - p.map.pose.death));
         skin.rod(previous, next, 0.02, 0.017, shade);
         previous = next;
     }
@@ -346,4 +502,51 @@ test "a tripped pib lies on its gut ahead of its feet and stays inside its bound
     try std.testing.expect(pose.bounds().contains(pose.point(pose.tip(), false, lean_pose)));
     pose.fall = 0;
     try std.testing.expectEqual(crown, pose.point(crown, false, pose.lean()));
+}
+
+test "a slain pib lets its knife fall beside it and lies splayed where it fell" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    for ([_]Pose{
+        .{ .pos = v(1, 0, 2), .face = v(0, 0, 1), .raise = 1 },
+        .{ .pos = v(1, 0, 2), .face = v(1, 0, 0), .chop = 1, .tilt = 0.3 },
+        .{ .pos = v(1, 0, 2), .face = v(0, 0, -1), .fall = 1, .lunge = 1 },
+    }) |alive| for (0..48) |fate| {
+        var pose = alive;
+        pose.slay(knife_fall_time / 2, @intCast(fate));
+        const held = alive.point(alive.grip(), false, alive.lean());
+        const rest = pose.body(pose.rest.grip);
+        try std.testing.expect(vm.vector3Distance(pose.body(pose.looseKnife().grip), rest) < vm.vector3Distance(held, rest));
+        pose = alive;
+        pose.slay(slain_hold, @intCast(fate));
+        const top = pose.body(pose.lean().apply(crown, false));
+        const ahead = vm.vector3DotProduct(vm.vector3Subtract(top, pose.pos), pose.face);
+        try std.testing.expect(top.y < 0.45 and ahead * pose.upturned() < -1.1);
+        try std.testing.expectApproxEqAbs(collar_radius, pose.body(pose.looseKnife().grip).y, 1e-6);
+        dress(pose, false, false, &mesh);
+        var lowest: f32 = 1;
+        var highest: f32 = 0;
+        for (mesh.vertices.items) |vertex| {
+            lowest = @min(lowest, vertex.p.y);
+            highest = @max(highest, vertex.p.y);
+            try std.testing.expect(pose.bounds().contains(vertex.p));
+        }
+        try std.testing.expect(lowest > -0.1 and highest < 0.6 * crown.y);
+    };
+}
+
+test "each fate lays a pib down its own way, settling after it lands" {
+    const alive = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1) };
+    var tops: [8]V = undefined;
+    var prone: usize = 0;
+    for (&tops, 0..) |*top, fate| {
+        var pose = alive;
+        pose.slay(slain_hold, @intCast(fate));
+        top.* = pose.body(pose.lean().apply(crown, false));
+        prone += @intFromBool(pose.prone);
+        try std.testing.expectEqual(@as(f32, 1), pose.death);
+        try std.testing.expectEqual(@as([4]f32, @splat(1)), pose.limp);
+    }
+    for (tops[1..]) |top| try std.testing.expect(vm.vector3Distance(top, tops[0]) > 0.05);
+    try std.testing.expect(prone > 0 and prone < tops.len);
 }

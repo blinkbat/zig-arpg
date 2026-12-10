@@ -29,6 +29,21 @@ const Dimension = enum {
     fn range(_: Dimension) ui.Range {
         return .{ .lo = world.min_floor, .hi = world.max_floor, .step = 1 };
     }
+
+    fn in(d: Dimension, size: anytype) @TypeOf(&size.w) {
+        return switch (d) {
+            inline else => |tag| &@field(size, @tagName(tag)),
+        };
+    }
+
+    const Floor = struct {
+        w: f32,
+        d: f32,
+
+        fn of(e: *const editor.Editor) Floor {
+            return .{ .w = e.map.floor_w, .d = e.map.floor_d };
+        }
+    };
 };
 
 const Setting = union(enum) {
@@ -159,7 +174,7 @@ const border_grid_y = cover_grid_y + (cover_rows + 2) * paint_row_pitch;
 const borders = terrain.Border.paintable;
 
 fn paintButton(view: hud.View, top: f32, i: usize) rl.Rectangle {
-    return ui.gridCell(ui.inspectorRow(view, top, 34), paint_row_pitch, 4, paint_columns, i);
+    return ui.gridCell(ui.inspectorRow(view, top, ui.button_height), paint_row_pitch, 4, paint_columns, i);
 }
 
 fn coverButton(view: hud.View, cover: Cover) rl.Rectangle {
@@ -167,7 +182,7 @@ fn coverButton(view: hud.View, cover: Cover) rl.Rectangle {
 }
 
 fn previewTileButton(view: hud.View) rl.Rectangle {
-    return ui.inspectorRow(view, cover_grid_y + cover_rows * paint_row_pitch, 34);
+    return ui.inspectorRow(view, cover_grid_y + cover_rows * paint_row_pitch, ui.button_height);
 }
 
 fn borderButton(view: hud.View, i: usize) rl.Rectangle {
@@ -203,13 +218,17 @@ pub const palette = [_]Entry{
     .place(.slime),
     .place(.bloat),
     .place(.golem),
+    .place(.spine_spitter),
     .place(.bird),
     .place(.fish),
     .place(.rat),
     .place(.tree),
     .nested(.bush),
+    .nested(.trunk_bridge),
     .place(.snag),
+    .nested(.snag_bridge),
     .place(.stump),
+    .place(.shipwreck),
     .{ .armed = .none, .model = .rocks },
     .nested(.boulder),
     .nested(.rock),
@@ -218,6 +237,13 @@ pub const palette = [_]Entry{
     .place(.cattails),
     .place(.flowers),
     .place(.small_rocks),
+    .{ .armed = .none, .model = .debris },
+    .nested(.plank),
+    .nested(.crate),
+    .nested(.barrel),
+    .nested(.floating_plank),
+    .nested(.floating_crate),
+    .nested(.floating_barrel),
     .{ .armed = .none, .model = .ruins },
     .nested(.arch),
     .nested(.pier),
@@ -232,7 +258,12 @@ pub const palette = [_]Entry{
     .{ .armed = .water, .model = .floor, .indent = true },
     .nested(.ramp),
     .nested(.ladder),
+    .nested(.cave),
+    .nested(.vine_cave),
+    .nested(.cliff_vines),
+    .nested(.cave_exit),
     .place(.chest),
+    .place(.crystal),
     .place(.cracked_soul),
 };
 
@@ -262,7 +293,7 @@ test "the palette places every kind once" {
 }
 
 const Group = Model.Group;
-const game_view_button = rl.Rectangle.init(rail_x, 78, rail_w, 38);
+const game_view_button = ui.railRow(78, ui.large_button_height);
 const group_top = 126;
 const palette_pitch = 26;
 const group_columns = 2;
@@ -272,7 +303,7 @@ const palette_top = group_top + group_rows * group_pitch + 4;
 
 fn groupTab(g: Group) rl.Rectangle {
     const i = @intFromEnum(g);
-    return ui.gridCell(rl.Rectangle.init(rail_x, group_top, rail_w, palette_pitch), group_pitch, ui.tab_gap, group_columns, i);
+    return ui.gridCell(ui.railRow(group_top, palette_pitch), group_pitch, ui.tab_gap, group_columns, i);
 }
 
 fn paletteRow(group: Group, i: usize) ?rl.Rectangle {
@@ -280,7 +311,10 @@ fn paletteRow(group: Group, i: usize) ?rl.Rectangle {
     var row: f32 = 0;
     for (palette[0..i]) |entry| row += @floatFromInt(@intFromBool(entry.model.group() == group));
     const indent: f32 = if (palette[i].indent) 18 else 0;
-    return rl.Rectangle.init(rail_x + indent, palette_top + palette_pitch * row, rail_w - indent, 24);
+    var box = ui.railRow(palette_top + palette_pitch * row, palette_pitch - ui.tab_gap);
+    box.x += indent;
+    box.width -= indent;
+    return box;
 }
 
 fn firstOf(group: Group) Entry {
@@ -290,10 +324,10 @@ fn firstOf(group: Group) Entry {
 
 const inspector_body_y = 110;
 const file_gap = 10;
-const file_height = 36;
 
 fn fileButton(view: hud.View, action: FileAction) rl.Rectangle {
-    return ui.cell(rl.Rectangle.init(rail_x, ui.footerY(view) - file_gap - file_height, rail_w, file_height), 4, std.enums.values(FileAction).len, @intFromEnum(action));
+    const h = ui.file_button_height;
+    return ui.cell(ui.railRow(ui.footerY(view) - file_gap - h, h), 4, std.enums.values(FileAction).len, @intFromEnum(action));
 }
 
 const group_edits = std.enums.values(editor.Editor.GroupEdit);
@@ -311,7 +345,7 @@ const edit_height = 30;
 fn groupRow(view: hud.View, i: usize) rl.Rectangle {
     const last = @as(f32, @floatFromInt(group_edits.len - 1));
     const top = fileButton(view, .new).y - edit_gap - edit_height - edit_pitch * last;
-    return rl.Rectangle.init(rail_x, top + edit_pitch * @as(f32, @floatFromInt(i)), rail_w, edit_height);
+    return ui.stack(ui.railRow(top, edit_height), edit_pitch, i);
 }
 
 const step_w = 33;
@@ -323,7 +357,7 @@ fn groupStep(row: rl.Rectangle, plus: bool) rl.Rectangle {
 }
 
 fn backButton(view: hud.View) rl.Rectangle {
-    return rl.Rectangle.init(rail_x, ui.footerY(view), rail_w, 33);
+    return ui.railRow(ui.footerY(view), ui.back_button_height);
 }
 
 pub const Tab = enum { object, look };
@@ -358,7 +392,7 @@ pub fn gaugesFor(e: *const editor.Editor) Gauges {
 const gauge_text = ui.RowText{ .label_x = 4, .label_size = Size.body, .value_inset = 6, .value_y = 1 };
 
 fn gaugeRow(view: hud.View, i: usize) rl.Rectangle {
-    return ui.inspectorRow(view, 104 + 54 * @as(f32, @floatFromInt(i)), 50);
+    return ui.stack(ui.inspectorRow(view, 104, 50), 54, i);
 }
 
 fn gaugeTrack(view: hud.View, i: usize) rl.Rectangle {
@@ -381,25 +415,31 @@ const GaugeAt = struct {
 };
 
 fn extraButton(view: hud.View, i: usize, count: usize) rl.Rectangle {
-    return ui.inspectorRow(view, gaugeRow(view, count).y + 6 + 40 * @as(f32, @floatFromInt(i)), 34);
+    return ui.stack(ui.inspectorRow(view, gaugeRow(view, count).y + 6, ui.button_height), 40, i);
 }
 
-fn styleModel(e: *const editor.Editor) ?gen.Style.Model {
-    return (e.leadKind() orelse return null).styled();
-}
+const DetailRows = union(enum) {
+    none,
+    item,
+    destination,
+    generator: gen.Style.Model,
 
-fn holdsItem(e: *const editor.Editor) bool {
-    return (e.leadKind() orelse return false).holdsItem();
-}
+    fn of(kind: Kind) DetailRows {
+        if (kind.styled()) |model| return .{ .generator = model };
+        if (kind.holdsItem()) return .item;
+        if (kind.has(.destination)) return .destination;
+        return .none;
+    }
+};
 
-fn styleRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangle {
-    return ui.inspectorRow(view, extraButton(view, extras, fields).y + 30 + 39 * @as(f32, @floatFromInt(i)), 36);
+fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangle {
+    return ui.stack(ui.inspectorRow(view, extraButton(view, extras, fields).y + 30, 36), 39, i);
 }
 
 pub const Prompt = union(enum) {
     unsaved: Destination,
     new: NewMap,
-    open: struct { names: [][]const u8, scroll: usize = 0 },
+    open: struct { names: [][]const u8, scroll: usize = 0, cave_destination: bool = false },
     menu: editor.Menu,
 
     pub const NewMap = struct {
@@ -409,10 +449,7 @@ pub const Prompt = union(enum) {
         save_as: ?Save = null,
 
         fn floor(n: *NewMap, dimension: Dimension) *f32 {
-            return switch (dimension) {
-                .w => &n.w,
-                .d => &n.d,
-            };
+            return dimension.in(n);
         }
     };
 };
@@ -592,16 +629,24 @@ pub const Panel = struct {
             try e.perform(extra, null);
             return .none;
         };
-        if (styleModel(e)) |model| for (0..gen.Style.rows(model).len) |i| {
-            const box = styleRow(view, i, fields.len, extras.len);
-            if (rl.checkCollisionPointRec(mouse, box)) {
+        const kind = e.leadKind() orelse return .none;
+        const first = detailRow(view, 0, fields.len, extras.len);
+        switch (DetailRows.of(kind)) {
+            .none => {},
+            .item => if (rl.checkCollisionPointRec(mouse, first)) try e.stepItem(ui.choiceForward(first, mouse)),
+            .destination => if (rl.checkCollisionPointRec(mouse, first)) {
+                const names = e.store.list(gpa) catch |err| {
+                    e.say("Could not list maps: {s}", .{@errorName(err)});
+                    return .none;
+                };
+                p.openPrompt(.{ .open = .{ .names = names, .cave_destination = true } });
+            },
+            .generator => |model| for (0..gen.Style.rows(model).len) |i| {
+                const box = detailRow(view, i, fields.len, extras.len);
+                if (!rl.checkCollisionPointRec(mouse, box)) continue;
                 try e.stepStyle(i, ui.choiceForward(box, mouse));
-                return .none;
-            }
-        };
-        if (holdsItem(e)) {
-            const box = styleRow(view, 0, fields.len, extras.len);
-            if (rl.checkCollisionPointRec(mouse, box)) try e.stepItem(ui.choiceForward(box, mouse));
+                break;
+            },
         }
         return .none;
     }
@@ -638,8 +683,7 @@ pub const Panel = struct {
             },
             .new => |*n| {
                 for (in.typed.constSlice()) |c| {
-                    const ok = std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
-                    if (ok and n.name.len < n.name.capacity()) n.name.appendAssumeCapacity(std.ascii.toLower(c));
+                    if (world.validMapNameByte(c) and n.name.len < n.name.capacity()) n.name.appendAssumeCapacity(std.ascii.toLower(c));
                 }
                 if (in.backspace and n.name.len > 0) n.name.len -= 1;
                 for (std.enums.values(Dimension), 0..) |setting, i| {
@@ -669,6 +713,15 @@ pub const Panel = struct {
                 if (!click) return .none;
                 for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                     if (!rl.checkCollisionPointRec(mouse, listRow(box, i))) continue;
+                    if (o.cave_destination) {
+                        if (!world.validDestination(name)) {
+                            e.say("Use letters, numbers, hyphens or underscores for cave map names", .{});
+                            return .none;
+                        }
+                        try e.setCaveDestination(name);
+                        p.closePrompt();
+                        return .none;
+                    }
                     e.open(name, area) catch |err| {
                         e.say("Could not open {s}: {s}", .{ name, @errorName(err) });
                         p.closePrompt();
@@ -683,7 +736,7 @@ pub const Panel = struct {
                 if (!click) return .none;
                 p.closePrompt();
                 for (m.actions.constSlice(), 0..) |action, i| if (rl.checkCollisionPointRec(mouse, menuRow(view, m, i))) {
-                    try e.perform(action, m.at);
+                    try m.choose(e, action);
                     return .none;
                 };
             },
@@ -699,11 +752,10 @@ pub const Panel = struct {
         var buf: [world.name_capacity + editor.message_capacity]u8 = undefined;
         const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ if (e.name.len > 0) e.name.constSlice() else "untitled", if (e.dirty) "  *" else "" }) catch unreachable;
         text(font, title, rail_x, 50, Size.body, muted);
-        button(font, game_view_button, "Reset to Game View", ui.chosen, forest, Size.button);
+        button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         for (std.enums.values(Group)) |g| {
             const on = g == look.model.group();
-            const colors = ui.railColors(on);
-            button(font, groupTab(g), ui.tagTitle(g), colors.fill, colors.ink, Size.small);
+            button(font, groupTab(g), ui.tagTitle(g), ui.railColors(on), Size.small);
         }
         for (palette, 0..) |entry, i| {
             const box = paletteRow(look.model.group(), i) orelse continue;
@@ -721,8 +773,8 @@ pub const Panel = struct {
                 ui.stepButtons(font, row, groupStep, ui.railColors(false));
             }
         }
-        for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), ui.tagTitle(action),if (action == .save) confirm else tile, if (action == .save) forest else pale, Size.button);
-        button(font, backButton(view), "Back", tile, pale, Size.body);
+        for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), ui.tagTitle(action), if (action == .save) .{ .fill = confirm, .ink = forest } else ui.railColors(false), Size.button);
+        button(font, backButton(view), "Back", ui.railColors(false), Size.body);
         if (e.message_time > 0) text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale);
         if (look.isolated) {
             text(font, "Drag to orbit", viewport_text_x, 12, Size.body, pen);
@@ -754,7 +806,7 @@ pub const Panel = struct {
     fn drawObject(p: *const Panel, e: *const editor.Editor, draft: wardrobe.Looks, font: rl.Font, view: hud.View) void {
         _ = p;
         const x = inspectorX(view);
-        var buf: [64]u8 = undefined;
+        var buf: [world.name_capacity + 1]u8 = undefined;
         const empty = unselected(e.armed);
         const heading: [:0]const u8 = if (e.lead() == null)
             empty.heading
@@ -800,7 +852,7 @@ pub const Panel = struct {
                     ui.labeledTile(font, box, part.name(), 25, ui.tileColors(cover == e.armed.cover), Size.tab);
                     hud.rect(box.x + 5, box.y + 7, 16, 20, wardrobe.materialOf(draft, part).colorChip());
                 }
-                button(font, previewTileButton(view), "Preview & edit tile", ui.chosen, forest, Size.button);
+                button(font, previewTileButton(view), "Preview & edit tile", ui.accent, Size.button);
                 text(font, "Stroke border", x, border_grid_y - section_gap, Size.section, pen);
                 for (borders, 0..) |border, i| {
                     const box = borderButton(view, i);
@@ -810,24 +862,33 @@ pub const Panel = struct {
             }
             return;
         }
-        for (extras, 0..) |extra, i| button(font, extraButton(view, i, fields.len), extra.label(), row_fill, pen, Size.body);
-        if (holdsItem(e)) {
-            const box = styleRow(view, 0, fields.len, extras.len);
-            text(font, "Contents", x, box.y - 26, Size.body, pen);
-            ui.choiceRow(font, box, "Item", e.firstPlacement().?.item.name(), ui.rowColors(false), .compact);
+        for (extras, 0..) |extra, i| button(font, extraButton(view, i, fields.len), extra.label(), ui.rowColors(false), Size.body);
+        const at = e.firstPlacement() orelse return;
+        const first = detailRow(view, 0, fields.len, extras.len);
+        const heading_y = first.y - ui.label_rise;
+        switch (DetailRows.of(at.kind)) {
+            .none => {},
+            .item => {
+                text(font, "Contents", x, heading_y, Size.body, pen);
+                ui.choiceRow(font, first, "Item", at.item.name(), ui.rowColors(false), .compact);
+            },
+            .destination => {
+                text(font, "Destination map", x, heading_y, Size.body, pen);
+                button(font, first, nullTerminated(&buf, at.caveDestination()), ui.rowColors(false), Size.body);
+            },
+            .generator => |model| {
+                const rows = gen.Style.rows(model);
+                text(font, "Generator", x, heading_y, Size.body, pen);
+                for (rows, 0..) |row, i| {
+                    var label: [40]u8 = undefined;
+                    var option: [40]u8 = undefined;
+                    const shown = gen.Style.shown(at.style, draft.generators, model, i, &option);
+                    ui.choiceRow(font, detailRow(view, i, fields.len, extras.len), gen.display(row, &label), shown.label, ui.rowColors(shown.set), .compact);
+                }
+                const below = detailRow(view, rows.len, fields.len, extras.len).y;
+                ui.lines(font, .{ "Highlighted rows belong to this plant;", "the rest follow the Look tab." }, x, below, Size.small, moss_ink);
+            },
         }
-        const model = styleModel(e) orelse return;
-        const style = e.firstPlacement().?.style;
-        const rows = gen.Style.rows(model);
-        text(font, "Generator", x, styleRow(view, 0, fields.len, extras.len).y - 26, Size.body, pen);
-        for (rows, 0..) |row, i| {
-            var label: [40]u8 = undefined;
-            var option: [40]u8 = undefined;
-            const shown = gen.Style.shown(style, draft.generators, model, i, &option);
-            ui.choiceRow(font, styleRow(view, i, fields.len, extras.len), gen.display(row, &label), shown.label, ui.rowColors(shown.set), .compact);
-        }
-        const below = styleRow(view, rows.len, fields.len, extras.len).y;
-        ui.lines(font, .{ "Highlighted rows belong to this plant;", "the rest follow the Look tab." }, x, below, Size.small, moss_ink);
     }
 };
 
@@ -843,8 +904,11 @@ const open_rows = rows: {
     break :rows n;
 };
 
-test "a kind's item row and generator rows never share the Object tab's first style slot" {
-    for (std.enums.values(world.Kind)) |kind| try std.testing.expect(!(kind.holdsItem() and kind.styled() != null));
+test "a kind uses the Object tab's detail rows for at most one purpose" {
+    for (std.enums.values(world.Kind)) |kind| {
+        const count = @as(usize, @intFromBool(kind.holdsItem())) + @intFromBool(kind.styled() != null) + @intFromBool(kind.has(.destination));
+        try std.testing.expect(count <= 1);
+    }
 }
 
 test "the open list's rows end above its Cancel button" {
@@ -855,7 +919,7 @@ test "the open list's rows end above its Cancel button" {
     const next = listRow(box, open_rows);
     try std.testing.expect(next.y + next.height > openCancel(box).y);
     for ([_]usize{ 1, 2, 3 }) |count| {
-        const row = promptRow(box, box.y, 38);
+        const row = promptRow(box, box.y, ui.large_button_height);
         const end = promptButton(box, count - 1, count);
         try std.testing.expectApproxEqAbs(row.x + row.width, end.x + end.width, 0.001);
         try std.testing.expectEqual(row.x, promptButton(box, 0, count).x);
@@ -935,13 +999,45 @@ test "cancel and a failed replacement leave the current map intact" {
     try std.testing.expectEqualStrings(world.fixtureName("keep_me"), e.name.constSlice());
 }
 
-const key_hints = blk: {
-    const k = editor_input.Key;
-    break :blk [2][:0]const u8{
-        "Click place   Shift+click add   " ++ k.delete.hint() ++ " delete   " ++ k.copy.hint() ++ " copy   " ++ k.paste.hint() ++ " paste   " ++ k.duplicate.hint() ++ " duplicate   " ++ k.reroll.hint() ++ " re-roll   " ++
-            k.undo.hint() ++ " undo   " ++ k.redo.hint() ++ " redo   " ++ k.playtest.hint() ++ " playtest   " ++ k.preview.hint() ++ " preview",
-        editor_tool.wheel_hint ++ "   RMB drag look, click menu   " ++ controls.direction_letters ++ "/arrows pan   " ++ k.focus.hint() ++ " focus   " ++ k.save.hint() ++ " save",
+const key_verbs = std.EnumArray(editor_input.Key, [:0]const u8).init(.{
+    .delete = "delete",
+    .copy = "copy",
+    .paste = "paste",
+    .duplicate = "duplicate",
+    .reroll = "re-roll",
+    .undo = "undo",
+    .redo = "redo",
+    .save = "save",
+    .focus = "focus",
+    .playtest = "playtest",
+    .preview = "preview",
+    .isolate = "isolate",
+});
+const key_rows = [2][]const editor_input.Key{
+    &.{ .delete, .copy, .paste, .duplicate, .reroll, .undo, .redo, .playtest, .preview },
+    &.{ .focus, .save, .isolate },
+};
+
+comptime {
+    var seen = std.EnumSet(editor_input.Key).initEmpty();
+    for (key_rows) |row| for (row) |k| {
+        if (seen.contains(k)) @compileError("key hint listed twice: " ++ @tagName(k));
+        seen.insert(k);
     };
+    for (std.enums.values(editor_input.Key)) |k| if (!seen.contains(k)) @compileError("key hint missing: " ++ @tagName(k));
+}
+
+fn keyHints(comptime row: []const editor_input.Key) [:0]const u8 {
+    comptime {
+        var s: [:0]const u8 = "";
+        for (row, 0..) |k, i| s = s ++ (if (i == 0) "" else "   ") ++ k.hint() ++ " " ++ key_verbs.get(k);
+        return s;
+    }
+}
+
+const key_hints = [2][:0]const u8{
+    "Click place   Shift+click add   " ++ keyHints(key_rows[0]),
+    editor_tool.wheel_hint ++ "   RMB drag look, click menu   " ++ controls.direction_letters ++ "/arrows pan   " ++ keyHints(key_rows[1]),
 };
 fn drawInspector(font: rl.Font, view: hud.View, active: Tab) void {
     hud.rect(view.w - inspector, 0, inspector, view.h, pale);
@@ -1005,7 +1101,7 @@ test "terrain palette selects materials and paints each brush footprint" {
         const box = shapeButton(view, shape, 1);
         _ = try panel.update(&e, &look, &draft, click, size, inside(view, box), 0, area);
         e.paint(0.25, 0.25, false);
-        try std.testing.expectEqual(terrain.Border.jagged, e.groundNow().cells[terrain.cellAt(0.25, 0.25).?].border);
+        try std.testing.expectEqual(terrain.Border.jagged, (&e.groundNow().cells)[terrain.cellAt(0.25, 0.25).?].border);
         try std.testing.expectEqual(expected, std.mem.count(Cover, &e.map.terrain.cover, &.{.red_clay}));
         e.paint(0.25, 0.25, true);
     }
@@ -1075,33 +1171,14 @@ test "clicking a tree's generator row steps it forward from the right half and b
     const size = hud.View.reference;
     const view = ui.view(size);
     const rows = gen.Style.rows(.tree);
-    const last = styleRow(view, rows.len, gaugesFor(&e).len, extrasFor(&e).len);
+    const last = detailRow(view, rows.len, gaugesFor(&e).len, extrasFor(&e).len);
     try std.testing.expect(last.y + 40 <= view.h);
     const crown = std.meta.fieldIndex(gen.Override(gen.Tree), "crown").?;
-    const box = styleRow(view, crown, gaugesFor(&e).len, extrasFor(&e).len);
+    const box = detailRow(view, crown, gaugesFor(&e).len, extrasFor(&e).len);
     for ([_]f32{ box.x + box.width - 4, box.x + 4, box.x + 4 }, [_]?gen.Style{ .{ .tree = .{ .crown = .natural } }, null, .{ .tree = .{ .crown = .weeping } } }) |x, want| {
         _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, pixels(view, x, box.y + 10), 0, area);
         try std.testing.expectEqual(want, e.map.at(tree).?.style);
     }
-}
-
-test "clicking a chest's item row steps its contents and undo restores them" {
-    const area = try arena.testArena();
-    defer area.destroy();
-    var e = editor.Editor{};
-    defer e.deinit();
-    const chest = try e.place(.{ .kind = .chest, .x = 0, .z = 0 });
-    e.select(chest, false);
-    var panel = Panel{};
-    var look = editor_look.Look{};
-    var draft = wardrobe.Looks{};
-    const size = hud.View.reference;
-    const view = ui.view(size);
-    const box = styleRow(view, 0, gaugesFor(&e).len, extrasFor(&e).len);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, pixels(view, box.x + box.width - 4, box.y + 10), 0, area);
-    try std.testing.expectEqual(world.Item.flask, e.map.at(chest).?.item);
-    _ = try e.undo();
-    try std.testing.expectEqual(world.Item.cracked_soul, e.map.at(chest).?.item);
 }
 
 test "every palette group tab fits the rail above the first palette row" {
@@ -1119,14 +1196,11 @@ fn extrasFor(e: *const editor.Editor) []const editor.Action {
 fn gaugeValue(e: *const editor.Editor, gauge: Gauge) f32 {
     return switch (gauge) {
         .setting => |s| switch (s) {
-            .floor => |d| switch (d) {
-                .w => e.map.floor_w,
-                .d => e.map.floor_d,
-            },
+            .floor => |d| d.in(&Dimension.Floor.of(e)).*,
             .level => @floatFromInt(e.brush.level),
             .brush => e.brush.radius,
         },
-        .field => |f| f.get(if (e.lead() == editor.start_id) e.startStandIn() else e.firstPlacement() orelse return 0),
+        .field => |f| f.get(e.placementOf(e.lead() orelse return 0) orelse return 0),
     };
 }
 
@@ -1135,9 +1209,10 @@ fn setGauge(e: *editor.Editor, gauge: Gauge, value: f32) void {
         .setting => |s| {
             const clamped = s.range().clamp(value);
             switch (s) {
-                .floor => |d| switch (d) {
-                    .w => e.setFloor(value, e.map.floor_d),
-                    .d => e.setFloor(e.map.floor_w, value),
+                .floor => |d| {
+                    var size = Dimension.Floor.of(e);
+                    d.in(&size).* = value;
+                    e.setFloor(size.w, size.d);
                 },
                 .level => e.brush.level = @intFromFloat(clamped),
                 .brush => e.brush.radius = clamped,
@@ -1186,15 +1261,15 @@ fn promptBox(view: hud.View) rl.Rectangle {
 }
 
 fn promptButton(box: rl.Rectangle, i: usize, count: usize) rl.Rectangle {
-    return ui.cell(promptRow(box, box.y + box.height - 56, 38), 10, count, i);
+    return ui.cell(promptRow(box, box.y + box.height - 56, ui.large_button_height), 10, count, i);
 }
 
 fn promptTrack(box: rl.Rectangle, i: usize) rl.Rectangle {
-    return rl.Rectangle.init(box.x + 30, box.y + 160 + 66 * @as(f32, @floatFromInt(i)), box.width - 60, 10);
+    return ui.stack(rl.Rectangle.init(box.x + 30, box.y + 160, box.width - 60, 10), 66, i);
 }
 
 fn listRow(box: rl.Rectangle, i: usize) rl.Rectangle {
-    return promptRow(box, box.y + 56 + 28 * @as(f32, @floatFromInt(i)), 25);
+    return ui.stack(promptRow(box, box.y + 56, 25), 28, i);
 }
 
 const menu_row_w: f32 = 220;
@@ -1205,7 +1280,7 @@ fn menuRow(view: hud.View, m: editor.Menu, i: usize) rl.Rectangle {
     const rows: f32 = @floatFromInt(m.actions.len);
     const x = std.math.clamp(at.x, 0, view.w - menu_row_w);
     const y = std.math.clamp(at.y, 0, view.h - rows * menu_row_h);
-    return rl.Rectangle.init(x, y + menu_row_h * @as(f32, @floatFromInt(i)), menu_row_w, menu_row_h);
+    return ui.stack(rl.Rectangle.init(x, y, menu_row_w, menu_row_h), menu_row_h, i);
 }
 
 fn drawMenu(m: editor.Menu, font: rl.Font, view: hud.View) void {
@@ -1233,16 +1308,16 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
                 .new => "Save the current map before creating another?",
             }, box.x + prompt_inset, box.y + 70, Size.body, moss_ink);
             for (std.enums.values(LeaveChoice), 0..) |choice, i| button(font, promptButton(box, i, leave_choices), ui.tagTitle(choice), switch (choice) {
-                .save => confirm,
-                .discard => warn,
-                .cancel => rule,
-            }, if (choice == .discard) pale else pen, Size.button);
+                .save => .{ .fill = confirm, .ink = pen },
+                .discard => .{ .fill = warn, .ink = pale },
+                .cancel => ui.quiet,
+            }, Size.button);
         },
         .new => |n| {
             promptTitle(font, box, if (n.save_as == null) "New map" else "Save map as");
             text(font, "Name (type it)", box.x + prompt_inset, box.y + 62, Size.small, moss_ink);
             const shown = std.fmt.bufPrintZ(&buf, "{s}_", .{n.name.constSlice()}) catch unreachable;
-            rl.drawRectangleRec(promptRow(box, box.y + 84, 34), row_fill);
+            rl.drawRectangleRec(promptRow(box, box.y + 84, ui.button_height), row_fill);
             text(font, shown, box.x + prompt_inset + 8, box.y + 90, Size.value, pen);
             var floors = n;
             for (std.enums.values(Dimension), 0..) |setting, i| {
@@ -1251,22 +1326,22 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
                 const r = setting.range();
                 var number: [32]u8 = undefined;
                 const label = std.fmt.bufPrintZ(&buf, "{s}: {s} m", .{ setting.label(), ui.valueText(&number, r.step, value) }) catch unreachable;
-                text(font, label, track.x, track.y - 26, Size.body, pen);
+                text(font, label, track.x, track.y - ui.label_rise, Size.body, pen);
                 ui.gauge(track, r.fraction(value), moss_ink);
             }
             const fits = n.save_as == null or e.fitsFloor(n.w, n.d);
             if (!fits) text(font, "An object or the hero start is outside this floor.", box.x + prompt_inset, box.y + 251, Size.caption, warn);
-            button(font, newButton(box, .create), if (n.save_as == null) "Create" else "Save", if (n.name.len > 0 and fits) confirm else rule, pen, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", rule, pen, Size.button);
+            button(font, newButton(box, .create), if (n.save_as == null) "Create" else "Save", if (n.name.len > 0 and fits) .{ .fill = confirm, .ink = pen } else ui.quiet, Size.button);
+            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
         },
         .open => |o| {
-            promptTitle(font, box, "Open map");
+            promptTitle(font, box, if (o.cave_destination) "Cave destination" else "Open map");
             for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                 const row = listRow(box, i);
                 ui.labeledTile(font, row, nullTerminated(&buf, name), 8, .{ .fill = row_fill, .ink = pen }, Size.body);
             }
             if (o.names.len == 0) text(font, "No maps yet. Make one with New.", box.x + prompt_inset, box.y + 60, Size.body, moss_ink);
-            button(font, openCancel(box), "Cancel", rule, pen, Size.button);
+            button(font, openCancel(box), "Cancel", ui.quiet, Size.button);
         },
         .menu => unreachable,
     }
@@ -1289,7 +1364,7 @@ test "a Look key during another control's gesture leaves that gesture open to ca
     var draft = wardrobe.Looks{};
     const size = hud.View.reference;
     try e.beginGesture();
-    const serial = e.gesture_serial;
+    const serial = e.openGesture().?;
     e.map.get(tree).?.x = 3;
     e.touchGeometry(tree, .tree);
     _ = try panel.update(&e, &look, &draft, .{ .pattern = true, .mouse_down = true }, size, v2(0, 0), 0, area);

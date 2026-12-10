@@ -5,6 +5,7 @@ const approach = calc.approach;
 pub const walk_speed: f32 = 4.0;
 pub const sprint_speed: f32 = 6.6;
 pub const guard_speed: f32 = 2.15;
+pub const eye_y: f32 = 1.47;
 const jog_speed = walk_speed - 0.25;
 
 pub const knee_out: f32 = 0.015;
@@ -60,7 +61,7 @@ const Spring = struct {
 
 fn sample(keys: [8]f32, phase: f32) f32 {
     const u = @mod(phase, 1) * keys.len;
-    const index: usize = @intFromFloat(u);
+    const index = @as(usize, @intFromFloat(u)) % keys.len;
     return std.math.degreesToRadians(std.math.lerp(keys[index], keys[(index + 1) % keys.len], u - @floor(u)));
 }
 
@@ -95,10 +96,15 @@ pub const Motion = struct {
     moving: f32 = 0,
     forward: f32 = 1,
     lateral: f32 = 0,
+    look_up: f32 = 0,
 
     pub const thigh_length: f32 = 0.345;
     pub const shin_length: f32 = 0.339;
     pub const leg_length = thigh_length + shin_length;
+
+    pub fn trackElevation(m: *Motion, elevation: f32, dt: f32) void {
+        m.look_up = approach(m.look_up, @min(elevation, 0.64), 3.8 * dt, 3.8 * dt);
+    }
 
     pub fn run(m: *const Motion) f32 {
         return calc.ramp(m.speed, jog_speed, sprint_speed) * @max(0, m.forward);

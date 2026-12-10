@@ -21,6 +21,7 @@ pub fn fromByte(n: u8) f32 {
 
 // The golden-ratio increment that decorrelates derived seeds.
 pub const seed_mix: u64 = 0x9e3779b97f4a7c15;
+pub const golden_angle: f32 = 2.39996;
 
 pub fn between(r: std.Random, lo: f32, hi: f32) f32 {
     return lo + r.float(f32) * (hi - lo);
@@ -48,6 +49,19 @@ pub fn window(t: f32, rise_start: f32, rise_end: f32, fall_start: f32, fall_end:
 pub fn plunge(t: f32, from: f32) f32 {
     const u = ramp(t, from, 1);
     return u * u;
+}
+
+pub fn wrapStep(i: usize, len: usize, forward: bool) usize {
+    return (i + (if (forward) @as(usize, 1) else len - 1)) % len;
+}
+
+pub fn cycle(comptime T: type, current: T, forward: bool) T {
+    return stepIn(T, std.enums.values(T), current, forward);
+}
+
+pub fn stepIn(comptime T: type, items: []const T, current: T, forward: bool) T {
+    const i = std.mem.indexOfScalar(T, items, current) orelse 0;
+    return items[wrapStep(i, items.len, forward)];
 }
 
 pub fn approach(value: f32, target: f32, down: f32, up: f32) f32 {
@@ -79,6 +93,10 @@ pub fn yawOf(d: V) f32 {
 
 pub fn wrapAngle(angle: f32) f32 {
     return std.math.atan2(@sin(angle), @cos(angle));
+}
+
+pub fn turnYaw(yaw: f32, target: f32, max_turn: f32) f32 {
+    return wrapAngle(yaw + std.math.clamp(wrapAngle(target - yaw), -max_turn, max_turn));
 }
 
 pub fn yawPitch(d: V) struct { yaw: f32, pitch: f32 } {
@@ -125,6 +143,10 @@ pub const Rotation = struct {
 
     pub fn of(angle: f32) Rotation {
         return .{ .s = @sin(angle), .c = @cos(angle) };
+    }
+
+    pub fn radians(r: Rotation) f32 {
+        return std.math.atan2(r.s, r.c);
     }
 
     pub fn pitchAbout(r: Rotation, a: V, pivot_y: f32) V {

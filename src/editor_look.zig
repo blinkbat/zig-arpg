@@ -74,6 +74,9 @@ test "every slider has a row on some panel" {
 }
 
 fn variationHeading(model: Model) ?[:0]const u8 {
+    for (model.parts()) |part| {
+        if (part.varied()) break;
+    } else return null;
     return switch (model) {
         .grass => "Across tufts",
         .snag => "Across snags",
@@ -86,7 +89,9 @@ fn variationHeading(model: Model) ?[:0]const u8 {
         .tall_grass => "Across tall grass",
         .cattails => "Across cattails",
         .flowers => "Across flowers",
-        .hero, .pib, .slime, .bloat, .golem, .bird, .fish, .rat, .floor, .cracked_soul, .chest => null,
+        .shipwreck => "Across wrecks",
+        .debris => "Across debris",
+        else => unreachable,
     };
 }
 
@@ -173,9 +178,7 @@ fn clearButton(view: hud.View) rl.Rectangle {
 
 pub fn panelButton(view: hud.View, p: Panel, part: Part) rl.Rectangle {
     const panels = Panel.available(part);
-    const pitch = @ceil(inspector_w / @as(f32, @floatFromInt(panels.len)));
-    const span = pitch * @as(f32, @floatFromInt(panels.len)) - ui.tab_gap;
-    return ui.cell(rl.Rectangle.init(inspectorX(view), 86 + top, span, ui.tab_height), ui.tab_gap, panels.len, std.mem.indexOfScalar(Panel, panels, p).?);
+    return ui.tabStrip(view, 86 + top, ui.tab_height, panels.len, std.mem.indexOfScalar(Panel, panels, p).?);
 }
 
 pub fn generatorRow(view: hud.View, i: usize) rl.Rectangle {
@@ -205,11 +208,11 @@ pub fn sliderTrack(view: hud.View, slider: Slider) rl.Rectangle {
 }
 
 fn resetButton(view: hud.View) rl.Rectangle {
-    return ui.inspectorRow(view, rgb_group.end() + 26, 31);
+    return ui.inspectorRow(view, rgb_group.end() + 26, clear_height);
 }
 
 pub fn previewAction(view: hud.View) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view) - 260, ui.footerY(view), 240, 35);
+    return rl.Rectangle.init(inspectorX(view) - 260, ui.footerY(view), 240, ui.footer_button_height);
 }
 
 fn ownMark(x: f32, y: f32, height: f32) void {
@@ -288,8 +291,12 @@ pub const Look = struct {
         return l.slider_drag != null;
     }
 
-    fn offersPreviewAction(l: *const Look) bool {
-        return l.isolated and (l.model == .hero or (l.generating and l.model == .tree));
+    const PreviewAction = enum { clip, leaf_spray };
+
+    fn previewActionOf(l: *const Look) ?PreviewAction {
+        if (!l.isolated) return null;
+        if (l.model == .hero) return .clip;
+        return if (l.generating and l.model == .tree) .leaf_spray else null;
     }
 
     fn toggleTuning(l: *Look, input: MenuInput) void {
@@ -303,7 +310,7 @@ pub const Look = struct {
         if (l.model == .floor) {
             const box = partButton(view, l.model, isolated, 0);
             if (!rl.checkCollisionPointRec(mouse, box)) return null;
-            return controls.stepIn(Part, l.model.parts(), l.slot, ui.choiceForward(box, mouse));
+            return calc.stepIn(Part, l.model.parts(), l.slot, ui.choiceForward(box, mouse));
         }
         for (l.model.parts(), 0..) |slot, index| {
             if (rl.checkCollisionPointRec(mouse, partButton(view, l.model, isolated, index))) return slot;
@@ -314,7 +321,7 @@ pub const Look = struct {
     pub fn update(l: *Look, draft: *Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
         const click = input.mouse_pressed;
         l.toggleTuning(input);
-        if (input.model) return l.selectModel(controls.cycle(Model, l.model, true));
+        if (input.model) return l.selectModel(calc.cycle(Model, l.model, true));
         const slots = l.model.parts();
         if (slots.len == 0) return;
         if (l.model.generator() != null and click and rl.checkCollisionPointRec(mouse, generatorTab(view, l.model))) return l.selectGenerator();
@@ -322,19 +329,20 @@ pub const Look = struct {
             if (l.generating) l.selectSlot(slots[0]) else if (l.model.generator() != null and l.slot == slots[slots.len - 1])
                 l.selectGenerator()
             else
-                l.selectSlot(controls.stepIn(Part, slots, l.slot, true));
+                l.selectSlot(calc.stepIn(Part, slots, l.slot, true));
             return;
         }
         if (l.clickedPart(click, mouse, view, true)) |slot| return l.selectSlot(slot);
-        if (l.offersPreviewAction() and (input.confirm or (click and rl.checkCollisionPointRec(mouse, previewAction(view))))) {
-            if (l.model == .hero) {
-                l.clip = controls.cycle(Clip, l.clip, true);
-            } else {
-                l.shoot_detail = !l.shoot_detail;
-                if (l.shoot_detail) l.orbit.pitch = leaf_spray_pitch;
+        if (l.previewActionOf()) |action| if (input.confirm or (click and rl.checkCollisionPointRec(mouse, previewAction(view)))) {
+            switch (action) {
+                .clip => l.clip = calc.cycle(Clip, l.clip, true),
+                .leaf_spray => {
+                    l.shoot_detail = !l.shoot_detail;
+                    if (l.shoot_detail) l.orbit.pitch = leaf_spray_pitch;
+                },
             }
             return;
-        }
+        };
         if (l.generating) return l.editGenerator(draft, input, mouse, view, dt);
         if (l.materialEdit(draft.*, input, mouse, view, dt)) |edit| switch (edit) {
             .slider => |s| wardrobe.setChannel(draft, l.slot, s.which, s.value),
@@ -369,7 +377,7 @@ pub const Look = struct {
         };
         if (!l.tuning) return;
         const row = l.vertical.vertical(input, dt);
-        if (row != 0) l.generator_row = controls.wrapStep(l.generator_row, fields.len, row > 0);
+        if (row != 0) l.generator_row = calc.wrapStep(l.generator_row, fields.len, row > 0);
         const dir = l.slider_repeat.horizontal(input, dt);
         if (dir != 0) draft.generators.step(kind, l.generator_row, dir > 0);
     }
@@ -377,7 +385,7 @@ pub const Look = struct {
     fn materialEdit(l: *Look, draft: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) ?wardrobe.MaterialEdit {
         const click = input.mouse_pressed;
         if (input.panel) {
-            l.selectPanel(controls.stepIn(Panel, Panel.available(l.slot), l.panel, true));
+            l.selectPanel(calc.stepIn(Panel, Panel.available(l.slot), l.panel, true));
             return null;
         }
         if (click) for (Panel.available(l.slot)) |p| {
@@ -397,7 +405,7 @@ pub const Look = struct {
         };
         if (input.pattern) {
             l.selectPanel(.texture);
-            return .{ .pattern = controls.cycle(Pattern, wardrobe.materialOf(draft, l.slot).pattern, true) };
+            return .{ .pattern = calc.cycle(Pattern, wardrobe.materialOf(draft, l.slot).pattern, true) };
         }
 
         if (input.mouse_pressed) {
@@ -418,7 +426,7 @@ pub const Look = struct {
         }
         if (!l.tuning) return null;
         const move = l.vertical.vertical(input, dt);
-        if (move != 0) l.active_slider = controls.stepIn(Slider, l.panel.sliders(), l.active_slider, move > 0);
+        if (move != 0) l.active_slider = calc.stepIn(Slider, l.panel.sliders(), l.active_slider, move > 0);
         const dir = l.slider_repeat.horizontal(input, dt);
         if (dir != 0) {
             const value = wardrobe.valueOf(draft, l.slot, l.active_slider);
@@ -466,7 +474,7 @@ pub const Look = struct {
         if (l.generating) l.selectSlot(defaultSlot(l.model));
         l.toggleTuning(input);
         const click = input.mouse_pressed;
-        if (input.part) return l.selectSlot(controls.stepIn(Part, l.model.parts(), l.slot, true));
+        if (input.part) return l.selectSlot(calc.stepIn(Part, l.model.parts(), l.slot, true));
         if (l.clickedPart(click, mouse, view, false)) |slot| return l.selectSlot(slot);
         if (click and rl.checkCollisionPointRec(mouse, clearButton(view)) and l.selection(e).owns_slot) {
             l.cancelInteraction();
@@ -476,11 +484,11 @@ pub const Look = struct {
         const edit = l.materialEdit(worn, input, mouse, view, dt) orelse return;
         const own = if (l.tailor_gesture) |serial| e.continuesGesture(serial) else false;
         if (!own) {
-            if (e.gesture != null and l.tailor_gesture != e.gesture_serial) return;
+            if (e.openGesture()) |open| if (l.tailor_gesture != open) return;
             try e.beginGesture();
         }
         if (try e.tailor(l.slot, wardrobe.materialOf(defaults, l.slot), edit)) {
-            l.tailor_gesture = e.gesture_serial;
+            l.tailor_gesture = e.openGesture();
         } else {
             l.tailor_gesture = null;
             l.cancelInteraction();
@@ -490,9 +498,8 @@ pub const Look = struct {
     fn drawParts(l: *const Look, looks: Looks, font: rl.Font, view: hud.View, defaults: bool) void {
         if (l.model == .floor) {
             const box = partButton(view, l.model, defaults, 0);
-            button(font, box, l.slot.name(), ui.chosen, forest, Size.button);
-            text(font, "<", box.x + 8, ui.middleY(box, Size.button), Size.button, forest);
-            text(font, ">", box.x + box.width - 18, ui.middleY(box, Size.button), Size.button, forest);
+            button(font, box, l.slot.name(), ui.accent, Size.button);
+            ui.stepArrows(font, box, ui.middleY(box, Size.button), Size.button, forest);
             return;
         }
         for (l.model.parts(), 0..) |slot, i| {
@@ -503,15 +510,14 @@ pub const Look = struct {
             hud.rect(if (labeled) box.x + 4 else box.x + (box.width - 12) / 2, box.y + 8, 12, 12, wardrobe.materialOf(looks, slot).colorChip());
         }
         if (defaults and l.model.generator() != null) {
-            const colors = ui.tabColors(l.generating);
-            button(font, generatorTab(view, l.model), "Generator", colors.fill, colors.ink, Size.tab);
+            button(font, generatorTab(view, l.model), "Generator", ui.tabColors(l.generating), Size.tab);
         }
     }
 
     fn drawFooter(font: rl.Font, view: hud.View, label: [:0]const u8, hint: [:0]const u8) void {
         const box = defaultsButton(view);
         const size = if (hud.width(font, label, Size.button, 0) + 16 <= box.width) Size.button else Size.small;
-        button(font, box, label, ui.chosen, forest, size);
+        button(font, box, label, ui.accent, size);
         const ix = inspectorX(view);
         hud.rule(ix, footerRuleY(view), ix + inspector_w, rule);
         text(font, hint, ix, footerRuleY(view) + footer_gap, Size.caption, moss_ink);
@@ -558,7 +564,7 @@ pub const Look = struct {
         l.drawMaterial(worn, font, view, p.tailoring.of(l.slot));
         if (selected.owns_slot) {
             var clear_buf: [48]u8 = undefined;
-            button(font, clearButton(view), std.fmt.bufPrintZ(&clear_buf, "Use the default {s}", .{l.slot.name()}) catch unreachable, ui.soft_fill, pen, Size.small);
+            button(font, clearButton(view), std.fmt.bufPrintZ(&clear_buf, "Use the default {s}", .{l.slot.name()}) catch unreachable, ui.secondary, Size.small);
         }
     }
 
@@ -572,11 +578,14 @@ pub const Look = struct {
         heading(font, ix, std.fmt.bufPrintZ(&caption_buf, "{s} defaults", .{l.model.name()}) catch unreachable, title);
         if (l.generating) l.drawGenerator(draft, font, view) else l.drawMaterial(draft, font, view, .{});
         drawBackFooter(font, view);
-        if (l.offersPreviewAction()) {
+        if (l.previewActionOf()) |action| {
             var buf: [64]u8 = undefined;
-            const action = if (l.model == .hero) l.clip.name() else if (l.shoot_detail) "View whole tree" else "Inspect leaf spray";
-            const label = std.fmt.bufPrintZ(&buf, "{s}   {s}  >", .{ bindings.confirm.hint(pad), action }) catch unreachable;
-            button(font, previewAction(view), label, forest, pale, Size.button);
+            const name = switch (action) {
+                .clip => l.clip.name(),
+                .leaf_spray => if (l.shoot_detail) "View whole tree" else "Inspect leaf spray",
+            };
+            const label = std.fmt.bufPrintZ(&buf, "{s}   {s}  >", .{ bindings.confirm.hint(pad), name }) catch unreachable;
+            button(font, previewAction(view), label, ui.tileColors(true), Size.button);
         }
     }
 
@@ -600,7 +609,7 @@ pub const Look = struct {
             text(font, "Adjustments", x, heading_y, Size.section, pen);
             text(font, "Base dye", x, dye_heading_y, Size.section, pen);
             hud.rect(x + 200, dye_heading_y + 2, 33, 20, material.dye());
-            button(font, resetButton(view), "Reset adjustments", ui.soft_fill, pen, Size.small);
+            button(font, resetButton(view), "Reset adjustments", ui.secondary, Size.small);
         } else if (l.panel == .strata) {
             text(font, "Soil bands", x, heading_y, Size.section, pen);
         } else if (l.panel == .variation) {

@@ -11,7 +11,7 @@ const v = V.init;
 const Color = rl.Color;
 const Random = std.Random;
 const tau: f32 = std.math.tau;
-const golden_angle = paper.golden_angle;
+const golden_angle = calc.golden_angle;
 const vec = rl.math;
 
 const gen = @import("generation.zig");
@@ -37,18 +37,17 @@ const TreeParts = std.BoundedArray(Item, max_tree_parts);
 // The ground a plant's fog anchor was read from, so new terrain can tell whether it changed.
 pub const Footing = struct { window: terrain.Window, level: f32, sig: u64 };
 
+const Ortho = @import("render_target.zig").OrthoProjection;
+
 pub const View = union(enum) {
     all,
-    ortho: @import("render_target.zig").OrthoProjection,
+    ortho: Ortho,
     lamp: LampFace,
 
-    fn sees(view: View, item: Item) bool {
+    pub fn sees(view: View, item: Item) bool {
         return switch (view) {
             .all => true,
-            .ortho => |projection| blk: {
-                const b = projection.sphere(item.center, item.radius);
-                break :blk @abs(b.x) <= 1 + b.rx and @abs(b.y) <= 1 + b.ry;
-            },
+            .ortho => |projection| projection.sphere(item.center, item.radius).reaches(Ortho.clip_low, Ortho.clip_high),
             .lamp => |face| face.sees(item.center, item.radius),
         };
     }
@@ -72,8 +71,8 @@ pub const Batch = struct {
     items: []Item = &.{},
     array: ?paper.VertexArray = null,
 
-    fn take(b: *Builder, items: *std.ArrayListUnmanaged(Item)) !Batch {
-        const owned = try b.toOwned();
+    pub fn take(vertices: *std.ArrayListUnmanaged(Vertex), items: *std.ArrayListUnmanaged(Item)) !Batch {
+        const owned = try vertices.toOwnedSlice(gpa);
         errdefer gpa.free(owned);
         return .{ .vertices = owned, .items = try items.toOwnedSlice(gpa) };
     }
@@ -137,6 +136,7 @@ pub const Mesh = struct {
     ruins: Batch = .{},
     trees: Batch = .{},
     grass: Batch = .{},
+    floating: Batch = .{},
     recipes: gen.Recipes = .{},
     cuts: wardrobe.Cuts,
     world: World,
@@ -148,18 +148,19 @@ pub const Mesh = struct {
 
     const Emit = fn (*Builder, world_file.Placement, *const terrain.Ground, usize) anyerror!?Item;
 
-    fn buildBatch(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, comptime takes: fn (world_file.Kind) bool, comptime emit: Emit) !Batch {
+    fn buildBatch(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, comptime kind: BatchKind, comptime emit: Emit) !Batch {
         var b = Builder{ .recipes = recipes };
         defer b.list.deinit(gpa);
         var items = std.ArrayListUnmanaged(Item){};
         defer items.deinit(gpa);
         for (w.placements.items) |raw| {
-            if (!takes(raw.kind)) continue;
+            if (batchOf(raw.kind) != kind) continue;
             const first = b.list.items.len;
             b.fitting = cuts.fitting(raw);
             try items.append(gpa, try emit(&b, raw, ground, first) orelse continue);
         }
-        return Batch.take(&b, &items);
+        if (b.failed) return error.OutOfMemory;
+        return Batch.take(&b.list, &items);
     }
 
     fn anchored(b: *Builder, p: world_file.Placement, ground: *const terrain.Ground, first: usize) !Item {
@@ -170,7 +171,7 @@ pub const Mesh = struct {
 
     fn ruinItem(b: *Builder, raw: world_file.Placement, ground: *const terrain.Ground, first: usize) !?Item {
         const p = ground.seat(raw);
-        if (p.kind.prop()) {
+        if (p.kind.scenery()) {
             placeScenery(b, p, .world);
             return b.item(first, p.id);
         }
@@ -193,24 +194,29 @@ pub const Mesh = struct {
         return try anchored(b, raw, ground, first);
     }
 
-    fn isGrass(kind: world_file.Kind) bool {
-        return kind.tuft() or kind.decor();
-    }
-
-    fn isRuin(kind: world_file.Kind) bool {
-        return kind.ruin() or kind.prop();
+    fn floatingItem(b: *Builder, raw: world_file.Placement, ground: *const terrain.Ground, first: usize) !?Item {
+        const p = ground.seat(raw);
+        placeScenery(b, p, .world);
+        var item = b.item(first, p.id);
+        const clearance = p.lift - raw.lift - ground.rise(raw.x, raw.z);
+        const motion = @min(p.scale, clearance / 0.12);
+        if (motion > 0) {
+            for (b.list.items[first..]) |*vertex| vertex.anchor = .{ p.x, p.z, -motion };
+            item.radius += 0.12 * p.scale;
+        }
+        return item;
     }
 
     fn buildRuins(w: *const World, ground: *const terrain.Ground, cuts: *const wardrobe.Cuts) !Batch {
-        return buildBatch(w, ground, .{}, cuts, isRuin, ruinItem);
+        return buildBatch(w, ground, .{}, cuts, .ruins, ruinItem);
     }
 
     fn buildTrees(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Batch {
-        return buildBatch(w, ground, recipes, cuts, world_file.Kind.trunked, treeItem);
+        return buildBatch(w, ground, recipes, cuts, .trees, treeItem);
     }
 
     fn buildGrass(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Batch {
-        return buildBatch(w, ground, recipes, cuts, isGrass, tuftItem);
+        return buildBatch(w, ground, recipes, cuts, .grass, tuftItem);
     }
 
     pub fn snapshot(w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Mesh {
@@ -230,10 +236,13 @@ pub const Mesh = struct {
         const ruins = try buildRuins(w, ground, &mesh.cuts);
         errdefer ruins.deinit();
         const grass = try buildGrass(w, ground, mesh.recipes, &mesh.cuts);
+        errdefer grass.deinit();
+        const floating = try buildBatch(w, ground, .{}, &mesh.cuts, .floating, floatingItem);
         for (mesh.batches()) |batch| batch.deinit();
         mesh.trees = trees;
         mesh.ruins = ruins;
         mesh.grass = grass;
+        mesh.floating = floating;
         mesh.ground_serial = ground.serial;
     }
 
@@ -256,8 +265,8 @@ pub const Mesh = struct {
         return mesh;
     }
 
-    pub fn batches(m: *Mesh) [3]*Batch {
-        return .{ &m.ruins, &m.trees, &m.grass };
+    pub fn batches(m: *Mesh) [4]*Batch {
+        return .{ &m.ruins, &m.trees, &m.grass, &m.floating };
     }
 
     pub fn footingMoved(m: *const Mesh, ground: *const terrain.Ground) bool {
@@ -311,12 +320,32 @@ pub const Mesh = struct {
     }
 
     pub fn draw(m: *const Mesh, shader: rl.Shader, view: View, casting: bool) void {
-        drawBatches(shader, view, if (casting) &.{ &m.ruins, &m.trees } else &.{ &m.ruins, &m.trees, &m.grass });
+        drawBatches(shader, view, if (casting) &.{ &m.ruins, &m.trees } else &.{ &m.ruins, &m.trees, &m.grass, &m.floating });
+    }
+
+    pub fn drawFloating(m: *const Mesh, shader: rl.Shader, view: View) void {
+        if (m.floating.array != null) drawBatches(shader, view, &.{&m.floating});
     }
 };
 
+const BatchKind = enum { ruins, trees, grass, floating };
+
+fn batchOf(kind: world_file.Kind) ?BatchKind {
+    if (kind.floating()) return .floating;
+    if (kind.debris()) return .ruins;
+    return switch (kind.group()) {
+        .ruin, .prop => .ruins,
+        .trunk => .trees,
+        .tuft, .decor => .grass,
+        .fixture, .foe, .landform, .cliff, .bridge, .wildlife, .item, .container, .shrine => null,
+    };
+}
+
 pub fn castsShadow(kind: world_file.Kind) bool {
-    return !Mesh.isGrass(kind);
+    return switch (batchOf(kind) orelse return false) {
+        .ruins, .trees, .floating => true,
+        .grass => false,
+    };
 }
 
 // Null `view` draws every item.
@@ -786,7 +815,7 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
                 .tip_cluster => tau * u,
                 .alternate => if (i % 2 == 0) @as(f32, 1) else -1,
                 .opposite => if (j == 0) @as(f32, 1.15) else -1.15,
-                .whorled => tau * @as(f32, @floatFromInt(j)) / 3 + @as(f32, @floatFromInt(i)) * 0.57,
+                .whorled => tau * @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(per_node)) + @as(f32, @floatFromInt(i)) * 0.57,
             } + between(rng, -0.12, 0.12);
             const lift = between(rng, 0.02, 0.44) - (if (style.crown == .weeping) @as(f32, 0.65) else 0);
             const length = size * between(rng, 0.9, 1.25) * (if (clustered) @as(f32, 1.45) else 1.05 - 0.32 * u);
@@ -972,7 +1001,7 @@ pub const Placing = struct {
 };
 
 pub fn baked(kind: world_file.Kind) bool {
-    return kind.plant() or kind.ruin() or kind.scenery();
+    return batchOf(kind) != null;
 }
 
 pub fn localBatch(p: world_file.Placement, recipes: gen.Recipes, fitting: wardrobe.Fitting) !Batch {
@@ -986,7 +1015,7 @@ pub fn localBatch(p: world_file.Placement, recipes: gen.Recipes, fitting: wardro
             if (p.kind.ruin()) try b.ruin(local) else if (p.kind.tuft()) placeTuft(&b, local) else placeScenery(&b, local, .local);
             b.finishPart(&parts, 0, .whole);
         },
-        .fixture, .foe, .landform, .wildlife, .item, .container => unreachable,
+        .fixture, .foe, .landform, .cliff, .bridge, .wildlife, .item, .container, .shrine => unreachable,
     }
     const vertices = try b.toOwned();
     errdefer gpa.free(vertices);
@@ -1033,12 +1062,69 @@ pub fn matrixOf(p: world_file.Placement) rl.Matrix {
     return affine(t, ex, ey, ez);
 }
 
+test "floating debris seats at its draft and shares its baked and live transform" {
+    var map = try world_file.loadBundled("test_shipwreck");
+    defer map.deinit();
+    const ground = try groundOf(&map);
+    defer gpa.destroy(ground);
+    var mesh = try Mesh.snapshot(&map, .{}, &.{});
+    defer mesh.deinit();
+    try mesh.generateOn(ground);
+    const testing = std.testing;
+    for (mesh.floating.items) |item| {
+        const p = map.at(item.id).?;
+        const bed = ground.rise(p.x, p.z);
+        const water = ground.top(p.x, p.z);
+        const draft = @import("wreck.zig").draft(p.kind) * p.scale;
+        try testing.expect(bed < water - draft);
+        try testing.expectApproxEqAbs(water - draft, ground.seat(p).lift, 0.00001);
+        const specimen = try localBatch(p, .{}, .{});
+        defer specimen.deinit();
+        const matrices = liveMatrices(p, ground, .{}, specimen.items);
+        const vertices = mesh.floating.vertices[item.first..][0..item.count];
+        var lows: f32 = std.math.inf(f32);
+        var highs: f32 = -lows;
+        for (specimen.vertices, vertices) |local, vertex| {
+            const posed = vec.vector3Transform(local.p, matrices.constSlice()[0]);
+            try testing.expect(vec.vector3Distance(posed, vertex.p) < 0.00001);
+            try testing.expect(vertex.anchor[2] < 0);
+            lows = @min(lows, posed.y);
+            highs = @max(highs, posed.y);
+        }
+        try testing.expect(lows < arena.floor_y + water and highs > arena.floor_y + water);
+    }
+    try testing.expect(mesh.floating.items.len >= 3);
+
+    var drained = try map.clone();
+    defer drained.deinit();
+    @memset(&drained.terrain.water, terrain.dry);
+    ground.buildSurface(&drained);
+    try mesh.generateOn(ground);
+    for (mesh.floating.vertices) |vertex| try testing.expectEqual(@as(f32, 0), vertex.anchor[2]);
+    for (mesh.floating.items) |item| {
+        const p = map.at(item.id).?;
+        try testing.expectApproxEqAbs(ground.rise(p.x, p.z), ground.seat(p).lift, 0.00001);
+    }
+}
+
 fn affine(t: V, ex: V, ey: V, ez: V) rl.Matrix {
     return .{
-        .m0 = ex.x, .m4 = ey.x, .m8 = ez.x, .m12 = t.x,
-        .m1 = ex.y, .m5 = ey.y, .m9 = ez.y, .m13 = t.y,
-        .m2 = ex.z, .m6 = ey.z, .m10 = ez.z, .m14 = t.z,
-        .m3 = 0, .m7 = 0, .m11 = 0, .m15 = 1,
+        .m0 = ex.x,
+        .m4 = ey.x,
+        .m8 = ez.x,
+        .m12 = t.x,
+        .m1 = ex.y,
+        .m5 = ey.y,
+        .m9 = ez.y,
+        .m13 = t.y,
+        .m2 = ex.z,
+        .m6 = ey.z,
+        .m10 = ez.z,
+        .m14 = t.z,
+        .m3 = 0,
+        .m7 = 0,
+        .m11 = 0,
+        .m15 = 1,
     };
 }
 
@@ -1076,7 +1162,8 @@ pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
     var x = -width / 2;
     for (kinds) |kind| {
         const reach = 1.5 * scenery.spread(kind);
-        placeScenery(&b, .{ .kind = kind, .x = x + reach, .z = 0, .seed = preview_seed }, .local);
+        const yaw: f32 = if (kind == .shipwreck) -59 else 0;
+        placeScenery(&b, .{ .kind = kind, .x = x + reach, .z = 0, .yaw = yaw, .seed = preview_seed }, .local);
         x += 2 * reach;
     }
     const vertices = try b.toOwned();
@@ -1192,7 +1279,7 @@ test "every tree and snag has geometry around its trunk and every tuft stands wh
         try std.testing.expect(top > (if (t.snag) @as(f32, 2.6) else 2.5) * t.scale);
     }
     var grass_count: usize = 0;
-    for (w.placements.items) |p| grass_count += @intFromBool(Mesh.isGrass(p.kind));
+    for (w.placements.items) |p| grass_count += @intFromBool(p.kind.tuft() or p.kind.decor());
     try std.testing.expectEqual(grass_count, mesh.grass.items.len);
     for (mesh.grass.items[mesh.grass.items.len - tufts.len ..], tufts) |item, p| {
         try std.testing.expect(item.count % 3 == 0);

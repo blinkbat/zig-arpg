@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const hero = @import("hero.zig");
 const golem_model = @import("golem.zig");
+const spitter_scale = @import("spine_spitter.zig").scale;
 const sim = @import("game.zig");
 const wardrobe = @import("wardrobe.zig");
 const grove = @import("grove.zig");
@@ -9,9 +10,11 @@ const arena = @import("arena.zig");
 const art = @import("art.zig");
 const ground_art = @import("ground_art.zig");
 const paper = @import("paper.zig");
+const calc = @import("calc.zig");
 const capture_image = @import("capture.zig");
 const render_target = @import("render_target.zig");
 const V = rl.Vector3.init;
+const crystal_model = @import("crystal.zig");
 
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
 
@@ -22,11 +25,13 @@ pub fn framing(model: wardrobe.Model) Framing {
         .pib => .{ .target_y = 0.78, .height = 1.95, .width = 2.7 },
         .cracked_soul => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
+        .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
         .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
         .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
         .bloat => .{ .target_y = 1.26, .height = 2.1, .width = 2.3 },
         .golem => .{ .target_y = 1.2 * golem_model.scale, .height = 2.8 * golem_model.scale, .width = 3.3 * golem_model.scale },
+        .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
         .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
         .grass => .{ .target_y = 0.23, .height = 1.0, .width = 1.9, .pitch = 0.32 },
@@ -39,6 +44,8 @@ pub fn framing(model: wardrobe.Model) Framing {
         .tall_grass => .{ .target_y = 0.55, .height = 1.5, .width = 1.7, .pitch = 0.2 },
         .cattails => .{ .target_y = 0.75, .height = 1.9, .width = 1.6, .pitch = 0.2 },
         .flowers => .{ .target_y = 0.25, .height = 0.8, .width = 1.1, .pitch = 0.32 },
+        .shipwreck => .{ .target_y = 1.1, .height = 4.6, .width = 7.2, .pitch = 0.29 },
+        .debris => .{ .target_y = 0.32, .height = 2.2, .width = 5.8, .pitch = 0.44 },
     };
 }
 
@@ -76,7 +83,7 @@ const Material = struct {
         const cloth = try render_target.loadShader(render_target.glsl(@embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
         errdefer rl.unloadShader(cloth);
         try render_target.bindSamplers(ClothSampler, cloth);
-        return .{ .texture = texture, .cloth = cloth, .finishes = try .require(cloth), .uniforms = render_target.locations(ClothUniform, cloth) };
+        return .{ .texture = texture, .cloth = cloth, .finishes = try .require(cloth), .uniforms = try render_target.requireLocations(ClothUniform, cloth) };
     }
 };
 
@@ -257,15 +264,13 @@ pub const Viewer = struct {
         defer rl.endMode3D();
         rl.gl.rlDisableBackfaceCulling();
         defer rl.gl.rlEnableBackfaceCulling();
-        const key = V(-0.58 * @cos(orbit.yaw) + 0.46 * @sin(orbit.yaw), 0.67, 0.58 * @sin(orbit.yaw) + 0.46 * @cos(orbit.yaw));
+        const key = calc.Rotation.of(orbit.yaw).yaw(V(-0.58, 0.67, 0.46));
         m.uniforms.put(m.cloth, .viewDir, rl.math.vector3Negate(render_target.cameraForward(camera)));
         m.uniforms.put(m.cloth, .keyLight, key);
         {
             rl.beginShaderMode(m.cloth);
             defer rl.endShaderMode();
-            rl.gl.rlActiveTextureSlot(@intFromEnum(ClothSampler.materialData));
-            rl.gl.rlEnableTexture(m.finishes.texture.?.id);
-            rl.gl.rlActiveTextureSlot(0);
+            render_target.bindUnit(@intFromEnum(ClothSampler.materialData), m.finishes.texture.?.id);
             if (model != .hero) {
                 m.uniforms.put(m.cloth, .lanternPos, V(0, -100, 0));
             }
@@ -278,7 +283,7 @@ pub const Viewer = struct {
                     try hero.build(&actors.rig, false, &viewer.figure);
                     viewer.drawFigure(m, false);
                 },
-                .cracked_soul => {},
+                .cracked_soul, .crystal => {},
                 .chest => {
                     viewer.figure_model = null;
                     const swing: f32 = @floatCast(0.5 - 0.5 * @cos(rl.getTime() * 1.6));
@@ -288,28 +293,11 @@ pub const Viewer = struct {
                     viewer.drawFigure(m, false);
                 },
                 inline .bird, .rat => |critter| {
-                    if (viewer.figure_model != model) {
-                        viewer.figure_model = null;
-                        const mesh = viewer.figure.start();
-                        const Pose = if (critter == .bird) @import("bird.zig").Pose else @import("rat.zig").Pose;
-                        const pose = Pose{ .pos = preview_origin, .yaw = 0.8 };
-                        pose.append(mesh);
-                        try mesh.upload();
-                        viewer.figure_model = model;
-                    }
-                    viewer.drawFigure(m, false);
+                    const Pose = if (critter == .bird) @import("bird.zig").Pose else @import("rat.zig").Pose;
+                    try viewer.drawStill(m, model, Pose{ .pos = preview_origin, .yaw = 0.8 }, Pose.append);
                 },
-                .fish => {
-                    if (viewer.figure_model != model) {
-                        viewer.figure_model = null;
-                        const mesh = viewer.figure.start();
-                        @import("fish.zig").appendPreview(preview_origin, mesh);
-                        try mesh.upload();
-                        viewer.figure_model = model;
-                    }
-                    viewer.drawFigure(m, false);
-                },
-                inline .slime, .pib, .bloat, .golem => |foe| {
+                .fish => try viewer.drawStill(m, model, preview_origin, @import("fish.zig").appendPreview),
+                inline .slime, .pib, .bloat, .golem, .spine_spitter => |foe| {
                     var pose = @unionInit(art.FoePose, @tagName(foe), .{ .pos = preview_origin, .face = facing });
                     if (foe == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
                     if (viewer.figure_model != model or model == .golem) {
@@ -323,11 +311,31 @@ pub const Viewer = struct {
                 .ruins => viewer.ruin.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.ruin.?.count),
                 .brazier => art.brazier(V(0, arena.brazier_y, 0)),
                 .floor => ground_art.previewFloor(part),
-                .rocks, .small_rocks, .stump, .tall_grass, .cattails => viewer.scenery.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.scenery.?.count),
+                .rocks, .small_rocks, .stump, .tall_grass, .cattails, .shipwreck, .debris => viewer.scenery.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.scenery.?.count),
             }
         }
         if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1) });
         if (model == .hero) paper.translucent(art.previewSwoosh, .{ &viewer.game, camera });
+        if (model == .crystal) {
+            const time: f32 = @floatCast(rl.getTime());
+            const glow = 0.5 - 0.5 * @cos(time * 0.7);
+            const pose = preview_crystal.pose(time);
+            crystal_model.drawGem(&pose, glow, 1, camera.position);
+            paper.translucent(crystal_model.drawHalo, .{ &pose, time, glow, @as(f32, 1) });
+        }
+    }
+
+    const preview_crystal = crystal_model.Site{ .foot = preview_origin, .turn = .of(-30), .seed = 7 };
+
+    fn drawStill(viewer: *Viewer, m: *const Material, model: wardrobe.Model, subject: anytype, comptime append: fn (@TypeOf(subject), *paper.Mesh) void) !void {
+        if (viewer.figure_model != model) {
+            viewer.figure_model = null;
+            const mesh = viewer.figure.start();
+            append(subject, mesh);
+            try mesh.upload();
+            viewer.figure_model = model;
+        }
+        viewer.drawFigure(m, false);
     }
 
     fn drawFigure(viewer: *const Viewer, m: *const Material, membrane: bool) void {
@@ -464,7 +472,7 @@ test "running keeps the gaze within six degrees of horizontal" {
         viewer.advance(.run, sim.tick);
         const actors = art.Actors.init(&viewer.game, previewArena());
         const r = actors.rig;
-        const pitch = actors.hero.body.tilt + std.math.atan2(r.bend.s, r.bend.c) + std.math.atan2(r.head.s, r.head.c);
+        const pitch = actors.hero.body.tilt + r.bend.radians() + r.head.radians();
         try std.testing.expect(@abs(pitch) < std.math.degreesToRadians(@as(f32, 6)));
     }
     try std.testing.expect(viewer.game.motion.run() > 0.99);

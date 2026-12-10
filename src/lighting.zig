@@ -10,6 +10,7 @@ const retro = @import("retro.zig");
 const game = @import("game.zig");
 const wardrobe = @import("wardrobe.zig");
 const paper = @import("paper.zig");
+const crystal_model = @import("crystal.zig");
 const Game = game.Game;
 const vision = @import("vision.zig");
 const world = @import("world.zig");
@@ -17,8 +18,6 @@ const world = @import("world.zig");
 const V = rl.Vector3;
 const v = V.init;
 const gl = rl.gl;
-extern var glad_glPixelStorei: *const fn (u32, i32) callconv(render_target.gl_callconv) void;
-const gl_unpack_row_length = 0x0CF2;
 
 const sun_size = 2048;
 const sun_near = 0.1;
@@ -182,7 +181,7 @@ fn sunTarget(direction: V, focus: V) V {
     return rl.math.vector3Add(rl.math.vector3Add(rl.math.vector3Scale(right, x), rl.math.vector3Scale(up, y)), rl.math.vector3Scale(direction, depth));
 }
 
-const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, itemCount, @"itemLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, trunkCount, brazierCount, model, time, flamePass };
+const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, itemCount, @"itemLights[0]", crystalCount, @"crystalLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, trunkCount, model, time, flamePass, rain, actorDither, submergedFish, debrisTime };
 const Uniforms = render_target.Locations(Uniform);
 const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
 
@@ -237,34 +236,86 @@ fn depthSlot(i: usize) i32 {
 }
 
 fn bindLayer(i: usize, color: ?u32, depth: ?u32) void {
-    inline for (.{ .{ colorSlot(i), color }, .{ depthSlot(i), depth } }) |unit| {
-        gl.rlActiveTextureSlot(unit[0]);
-        if (unit[1]) |id| gl.rlEnableTexture(id) else gl.rlDisableTexture();
-    }
+    render_target.bindUnit(colorSlot(i), color);
+    render_target.bindUnit(depthSlot(i), depth);
 }
 
 const MapRow = enum(u8) { footprint, span, axis, trunk, brazier };
 const map_rows = @typeInfo(MapRow).@"enum".fields.len;
 
-// Below the rows, each tile's run of stones and then the runs themselves, so a plant reads only the stones near it.
-const stone_tile: f32 = 2;
-const stone_tiles: usize = @intFromFloat(2 * terrain.half / stone_tile);
-const stone_run_texels = stone_tiles * stone_tiles / 2;
+// Below the rows, each tile's run of stones, then its run of fires, then the runs themselves, so a pixel reads only what can reach it.
+const bin_tile: f32 = 2;
+const bin_tiles: usize = @intFromFloat(2 * terrain.half / bin_tile);
+const run_texels = bin_tiles * bin_tiles / 2;
+const BinTable = enum { stones, fires };
+const bin_tables = @typeInfo(BinTable).@"enum".fields.len;
+comptime {
+    std.debug.assert(bin_tiles % 2 == 0);
+}
+
+fn binTable(binned: []f32, table: BinTable) []f32 {
+    return binned[4 * run_texels * @as(usize, @intFromEnum(table)) ..][0 .. 4 * run_texels];
+}
+
+fn binEntries(binned: []f32) []f32 {
+    return binned[4 * bin_tables * run_texels ..];
+}
 const min_map_width = 256;
+const fire_bin_reach = @max(fire_range, vision.fire_reach);
 
-fn stoneTile(x: f32) usize {
-    const last: f32 = @floatFromInt(stone_tiles - 1);
-    return @intFromFloat(std.math.clamp(@floor(x / stone_tile) + @as(f32, @floatFromInt(stone_tiles / 2)), 0, last));
+fn binTile(x: f32) usize {
+    const last: f32 = @floatFromInt(bin_tiles - 1);
+    return @intFromFloat(std.math.clamp(@floor(x / bin_tile) + @as(f32, @floatFromInt(bin_tiles / 2)), 0, last));
 }
 
-const StoneTiles = struct { x0: usize, x1: usize, z0: usize, z1: usize };
+const TileSpan = struct { x0: usize, x1: usize, z0: usize, z1: usize };
 
-fn stoneTiles(box: arena.Block) StoneTiles {
+fn tileSpan(x: f32, z: f32, ex: f32, ez: f32) TileSpan {
     const margin = 0.01;
-    const ex = box.extentX() + margin;
-    const ez = box.extentZ() + margin;
-    return .{ .x0 = stoneTile(box.x - ex), .x1 = stoneTile(box.x + ex), .z0 = stoneTile(box.z - ez), .z1 = stoneTile(box.z + ez) };
+    return .{ .x0 = binTile(x - ex - margin), .x1 = binTile(x + ex + margin), .z0 = binTile(z - ez - margin), .z1 = binTile(z + ez + margin) };
 }
+
+fn blockSpan(box: arena.Block) TileSpan {
+    return tileSpan(box.x, box.z, box.extentX(), box.extentZ());
+}
+
+fn fireSpan(fire: [4]f32) TileSpan {
+    return tileSpan(fire[0], fire[2], fire_bin_reach, fire_bin_reach);
+}
+
+// Prefix sums of how many entries each tile lists.
+const Bins = struct {
+    runs: []u32,
+
+    fn init(allocator: std.mem.Allocator, spans: []const TileSpan) !Bins {
+        const runs = try allocator.alloc(u32, bin_tiles * bin_tiles + 1);
+        @memset(runs, 0);
+        for (spans) |span| for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
+            runs[tz * bin_tiles + tx + 1] += 1;
+        };
+        for (1..runs.len) |i| runs[i] += runs[i - 1];
+        return .{ .runs = runs };
+    }
+
+    fn deinit(b: Bins, allocator: std.mem.Allocator) void {
+        allocator.free(b.runs);
+    }
+
+    fn listed(b: Bins) u32 {
+        return b.runs[b.runs.len - 1];
+    }
+
+    // `entries` is the shared list; this table's runs start at `base` in it.
+    fn write(b: Bins, spans: []const TileSpan, table: []f32, entries: []f32, base: u32) void {
+        for (table[0 .. 2 * bin_tiles * bin_tiles], 0..) |*value, i| value.* = @floatFromInt(if (i % 2 == 0) base + b.runs[i / 2] else b.runs[i / 2 + 1] - b.runs[i / 2]);
+        const cursor = b.runs[0 .. b.runs.len - 1];
+        for (spans, 0..) |span, i| for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
+            const tile = tz * bin_tiles + tx;
+            entries[base + cursor[tile]] = @floatFromInt(i);
+            cursor[tile] += 1;
+        };
+    }
+};
 
 fn mapRow(texels: [][4]f32, width: usize, row: MapRow) [][4]f32 {
     return texels[@as(usize, @intFromEnum(row)) * width ..][0..width];
@@ -293,25 +344,33 @@ const surface_fragment = blk: {
         \\mat2 stoneFrame(int i) {{ vec2 a = texelFetch(mapData, ivec2(i, {d}), 0).xy; return mat2(a.x, a.y, -a.y, a.x); }}
         \\vec3 trunkAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0).xyz; }}
         \\vec4 brazierAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\const float visionCell = {d}, flatSightEye = {d}, stoneTile = {d};
-        \\const int stoneTiles = {d}, stoneRunTexels = {d};
+        \\const float visionCell = {d}, flatSightEye = {d}, binTile = {d};
+        \\const int binTiles = {d}, runTexels = {d};
         \\ivec2 binTexel(int i) {{ int w = textureSize(mapData, 0).x; return ivec2(i % w, {d} + i / w); }}
-        \\ivec2 stoneTileAt(vec2 p) {{ return clamp(ivec2(floor(p / stoneTile)) + stoneTiles / 2, ivec2(0), ivec2(stoneTiles - 1)); }}
-        \\ivec2 tileStones(ivec2 t) {{ int i = t.y * stoneTiles + t.x; vec4 pair = texelFetch(mapData, binTexel(i / 2), 0); return ivec2(i % 2 == 0 ? pair.xy : pair.zw); }}
-        \\int binnedStone(int k) {{ return int(texelFetch(mapData, binTexel(stoneRunTexels + k / 4), 0)[k % 4]); }}
+        \\ivec2 binTileAt(vec2 p) {{ return clamp(ivec2(floor(p / binTile)) + binTiles / 2, ivec2(0), ivec2(binTiles - 1)); }}
+        \\ivec2 tileRun(int table, ivec2 t) {{ int i = t.y * binTiles + t.x; vec4 pair = texelFetch(mapData, binTexel(table * runTexels + i / 2), 0); return ivec2(i % 2 == 0 ? pair.xy : pair.zw); }}
+        \\ivec2 tileStones(ivec2 t) {{ return tileRun({d}, t); }}
+        \\ivec2 tileFires(vec2 p) {{ return tileRun({d}, binTileAt(p)); }}
+        \\int binnedEntry(int k) {{ return int(texelFetch(mapData, binTexel({d} * runTexels + k / 4), 0)[k % 4]); }}
         \\
-    , .{ map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), vision.cell_size, flat_sight_eye, stone_tile, stone_tiles, stone_run_texels, map_rows }) ++
+    , .{ map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), vision.cell_size, flat_sight_eye, bin_tile, bin_tiles, run_texels, map_rows, @intFromEnum(BinTable.stones), @intFromEnum(BinTable.fires), bin_tables }) ++
         std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, fireReach = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
             arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.fire_reach, vision.falloff_fraction, vision.murk_reach,
         });
     const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, groundTag = {d}, cliffTag = {d}, waterTag = {d}, landTagTolerance = {d};\n", .{
         atlas_columns, arena.floor_y, ground_art.ground_tag, ground_art.cliff_tag, ground_art.water_tag, ground_art.land_tag_tolerance,
+    }) ++ std.fmt.comptimePrint("const vec3 deepWater = vec3({d}, {d}, {d}), shallowWater = vec3({d}, {d}, {d}), foamColor = vec3({d}, {d}, {d});\n", .{
+        calc.fromByte(ground_art.deep_water >> 16), calc.fromByte((ground_art.deep_water >> 8) & 0xff), calc.fromByte(ground_art.deep_water & 0xff),
+        ground_art.shallow_water[0],                ground_art.shallow_water[1],                        ground_art.shallow_water[2],
+        ground_art.water_foam[0],                   ground_art.water_foam[1],                           ground_art.water_foam[2],
     }) ++ art.stone_uv_glsl ++ cube_glsl;
-    const golden = paper.golden_angle;
+    const golden = calc.golden_angle;
     const shapes = std.fmt.comptimePrint("const float trunkCorner = {d}, diagonalScale = {d};\nconst mat2 goldenTurn = mat2({d}, {d}, {d}, {d});\n", .{
         @import("trunks.zig").corner, @import("trunks.zig").diagonal, @cos(golden), @sin(golden), -@sin(golden), @cos(golden),
     });
-    const lighting_constants = std.fmt.comptimePrint("uniform vec4 itemLights[{d}];\n", .{game.item_capacity}) ++ std.fmt.comptimePrint("const float sunDepthSpan = {d}, sunExtent = {d}, fireRange = {d}, visionSpan = {d};\nconst vec2 lanternClip = vec2({d}, {d});\n", .{
+    const lighting_constants = std.fmt.comptimePrint("uniform vec4 itemLights[{d}];\nconst float itemReach = {d};\nconst vec3 itemColor = vec3({d}, {d}, {d});\n", .{ pickup_light_capacity, pickup_light_reach, pickup_light_color[0], pickup_light_color[1], pickup_light_color[2] }) ++ std.fmt.comptimePrint("uniform vec4 crystalLights[{d}];\nconst float crystalReach = {d}, crystalIdle = {d}, crystalPower = {d};\nconst vec3 crystalColor = vec3({d}, {d}, {d});\n", .{
+        game.crystal_capacity, crystal_model.light_reach, crystal_model.idle_light, crystal_model.light_power, crystal_model.light_color[0], crystal_model.light_color[1], crystal_model.light_color[2],
+    }) ++ std.fmt.comptimePrint("const float sunDepthSpan = {d}, sunExtent = {d}, fireRange = {d}, visionSpan = {d};\nconst vec2 lanternClip = vec2({d}, {d});\n", .{
         sun_far - sun_near, sun_extent, fire_range, vision.span, lamp_near, lamp_far,
     });
     const ground_glsl = std.fmt.comptimePrint(
@@ -344,8 +403,17 @@ fn sightGlsl(comptime name: []const u8, comptime channels: vision.Channels) []co
 // The ground texture stacks one side-square block of texels per plane: the cell's shape, then its cover.
 const GroundPlane = enum { shape, cover };
 const ground_planes = @typeInfo(GroundPlane).@"enum".fields.len;
+const GroundRows = struct {
+    first: usize,
+    end: usize,
+
+    fn withCoverNeighbors(rows: GroundRows) GroundRows {
+        return .{ .first = rows.first -| cover_radius, .end = @min(terrain.side, rows.end + cover_radius) };
+    }
+};
 
 // Ramps slope on one axis, so two occupied slope channels mark a flat cell with rounded corners.
+// `ground_texel_glsl` reads these channels back by name.
 fn groundTexel(k: terrain.Cell, corners: u32) [4]f32 {
     return .{ k.y, if (corners == 0) k.gx else @floatFromInt(corners), if (corners == 0) k.gz else 1, if (k.wet) k.water else dry_water };
 }
@@ -367,9 +435,47 @@ fn coverTexel(g: *const terrain.Ground, index: usize) [4]f32 {
     return .{ @floatFromInt(@intFromEnum(k.cover)), @floatFromInt(@intFromEnum(k.border)), @floatFromInt(@intFromBool(uniform)), 0 };
 }
 
-fn coverUploadRows(g: *const terrain.Ground, version: u64) ?struct { first: usize, end: usize } {
+fn coverUploadRows(g: *const terrain.Ground, version: u64) ?GroundRows {
     const rows = g.coverRowsSince(version) orelse return null;
-    return .{ .first = rows.first -| cover_radius, .end = @min(terrain.side, rows.end + cover_radius) };
+    return (GroundRows{ .first = rows.first, .end = rows.end }).withCoverNeighbors();
+}
+
+fn coverRowChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f32, row: usize) bool {
+    const first = row * terrain.side;
+    for (g.cells[first..][0..terrain.side], mirror[first..][0..terrain.side]) |*cell, *held| {
+        if (held[0] != @as(f32, @floatFromInt(@intFromEnum(cell.cover))) or
+            held[1] != @as(f32, @floatFromInt(@intFromEnum(cell.border)))) return true;
+    }
+    return false;
+}
+
+fn coverRowsChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f32) ?GroundRows {
+    const first = for (0..terrain.side) |row| {
+        if (coverRowChanged(g, mirror, row)) break row;
+    } else return null;
+    var end: usize = terrain.side;
+    while (end > first + 1 and !coverRowChanged(g, mirror, end - 1)) end -= 1;
+    return (GroundRows{ .first = first, .end = end }).withCoverNeighbors();
+}
+
+test "rebaking ground height alone keeps the cover plane and cover changes include neighbors" {
+    var map = world.World{};
+    defer map.deinit();
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.buildSurface(&map);
+    const cover = try std.testing.allocator.create([terrain.count][4]f32);
+    defer std.testing.allocator.destroy(cover);
+    for (cover, 0..) |*texel, i| texel.* = coverTexel(ground, i);
+
+    terrain.paint(&map, -2, 2, -2, 2, 1);
+    ground.buildSurface(&map);
+    try std.testing.expect(coverRowsChanged(ground, cover) == null);
+
+    const center = terrain.side / 2;
+    ground.setCover(terrain.index(center, center), .moss, .tiled);
+    ground.setCover(terrain.index(center, center + 1), .dirt, .inherit);
+    try std.testing.expectEqual(GroundRows{ .first = center - cover_radius, .end = center + 2 + cover_radius }, coverRowsChanged(ground, cover).?);
 }
 
 test "painting cover invalidates the surrounding uniform neighborhoods and undo restores them" {
@@ -408,14 +514,21 @@ test "painting cover invalidates the surrounding uniform neighborhoods and undo 
 const ground_texel_glsl = blk: {
     std.debug.assert(terrain.corner_bits * terrain.turns.len <= std.math.floatMantissaBits(f32) + 1);
     break :blk std.fmt.comptimePrint(
+        \\float cellLevel(vec4 k) {{ return k.x; }}
+        \\vec4 withLevel(vec4 k, float level) {{ k.x = level; return k; }}
+        \\vec2 cellSlope(vec4 k) {{ return k.yz; }}
+        \\float cellWater(vec4 k) {{ return k.w; }}
         \\bool hasCorners(vec4 k) {{ return k.y != 0.0 && k.z != 0.0; }}
         \\int cornerProfile(vec4 k, int n) {{ return ((int(k.y) >> ({d} * n)) & {d}) - 1; }}
+        \\int coverMaterial(vec4 c) {{ return int(c.x); }}
+        \\int coverBorder(vec4 c) {{ return int(c.y); }}
+        \\bool coverSettled(vec4 c) {{ return c.z > 0.5; }}
         \\
     , .{ terrain.corner_bits, terrain.corner_mask });
 };
 
 // Named as the surface shader's count uniforms, which are declared from these names.
-const MapCounts = struct { groundBlockCount: i32, trunkCount: i32, brazierCount: i32 };
+const MapCounts = struct { groundBlockCount: i32, trunkCount: i32 };
 const flat_sight_eye = arena.floor_y + terrain.eye_lift;
 const map_count_names = blk: {
     var names: []const u8 = "";
@@ -442,33 +555,24 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
     defer allocator.free(boxes);
     @memcpy(boxes[0..blocks.len], blocks);
     for (gates, boxes[blocks.len..]) |gate, *box| box.* = gate.lintel();
-    const runs = try allocator.alloc(u32, stone_tiles * stone_tiles + 1);
-    defer allocator.free(runs);
-    @memset(runs, 0);
-    for (boxes) |box| {
-        const span = stoneTiles(box);
-        for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
-            runs[tz * stone_tiles + tx + 1] += 1;
-        };
-    }
-    for (1..runs.len) |i| runs[i] += runs[i - 1];
-    const listed = runs[runs.len - 1];
-    const height = map_rows + (stone_run_texels + (listed + 3) / 4 + width - 1) / width;
+    const stone_spans = try allocator.alloc(TileSpan, stones);
+    defer allocator.free(stone_spans);
+    for (boxes, stone_spans) |box, *span| span.* = blockSpan(box);
+    var fire_spans: std.BoundedArray(TileSpan, arena.max_drawn_braziers) = .{};
+    for (fires.constSlice()) |fire| fire_spans.appendAssumeCapacity(fireSpan(fire));
+    const stone_bins = try Bins.init(allocator, stone_spans);
+    defer stone_bins.deinit(allocator);
+    const fire_bins = try Bins.init(allocator, fire_spans.constSlice());
+    defer fire_bins.deinit(allocator);
+    const stones_listed = stone_bins.listed();
+    const listed = stones_listed + fire_bins.listed();
+    const height = map_rows + (bin_tables * run_texels + (listed + 3) / 4 + width - 1) / width;
     const texels = try allocator.alloc([4]f32, width * height);
     @memset(texels, .{ 0, 0, 0, 0 });
-    const binned = std.mem.sliceAsBytes(texels[width * map_rows ..]);
-    const run_table = std.mem.bytesAsSlice(f32, binned)[0 .. 2 * stone_tiles * stone_tiles];
-    for (run_table, 0..) |*value, i| value.* = @floatFromInt(if (i % 2 == 0) runs[i / 2] else runs[i / 2 + 1] - runs[i / 2]);
-    const entries = std.mem.bytesAsSlice(f32, binned)[4 * stone_run_texels ..][0..listed];
-    const cursor = runs[0 .. runs.len - 1];
-    for (boxes, 0..) |box, i| {
-        const span = stoneTiles(box);
-        for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
-            const tile = tz * stone_tiles + tx;
-            entries[cursor[tile]] = @floatFromInt(i);
-            cursor[tile] += 1;
-        };
-    }
+    const binned = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(texels[width * map_rows ..]));
+    const entries = binEntries(binned)[0..listed];
+    stone_bins.write(stone_spans, binTable(binned, .stones), entries, 0);
+    fire_bins.write(fire_spans.constSlice(), binTable(binned, .fires), entries, stones_listed);
     const at = struct {
         fn cell(t: [][4]f32, w: usize, row: MapRow, i: usize) *[4]f32 {
             return &mapRow(t, w, row)[i];
@@ -494,13 +598,21 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
     return .{ .texels = texels, .width = width, .height = height, .counts = .{
         .groundBlockCount = @intCast(blocks.len),
         .trunkCount = @intCast(trunk_count),
-        .brazierCount = @intCast(fires.len),
     } };
 }
 
-const dither_glsl = "float screenDither(vec2 pixel) {\n    return fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));\n}\n";
+const dither_glsl =
+    \\float screenDither(vec2 pixel) {
+    \\    return fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
+    \\}
+    \\void ditherCoverage(float coverage) {
+    \\    if (coverage < 1.0 && screenDither(gl_FragCoord.xy) >= coverage) discard;
+    \\}
+    \\
+;
 
 const shadow_fragment = render_target.glsl(dither_glsl ++ @embedFile("shadow.frag"));
+const debris_motion = @embedFile("debris_motion.glsl");
 
 pub const Renderer = struct {
     sun: rl.RenderTexture2D,
@@ -526,6 +638,7 @@ pub const Renderer = struct {
     menu_title: retro.Screen = .{},
     previous_actors: ?art.Actors = null,
     previous_light: V = v(0, 0, 0),
+    debris_time: f32 = -1,
     sunlight_matrix: rl.Matrix = undefined,
     grove: Grove,
     figures: art.Figures = .{},
@@ -547,6 +660,7 @@ pub const Renderer = struct {
 
     pub const Scene = struct {
         props: art.Props,
+        bridges: []const arena.bridge.Span = &.{},
         live: ?Live = null,
         overlay: ?struct { ctx: *const anyopaque, draw: *const fn (*const anyopaque) void } = null,
         moved: bool = false,
@@ -561,9 +675,9 @@ pub const Renderer = struct {
         errdefer rl.unloadRenderTexture(sun_static);
         const lamp = try depthTarget(face_size * atlas_columns, face_size * atlas_rows, false);
         errdefer rl.unloadRenderTexture(lamp);
-        const surface = try loadShader(render_target.glsl(@embedFile("surface.vert")), surface_fragment, error.SurfaceShaderFailed);
+        const surface = try loadShader(render_target.glsl(debris_motion ++ @embedFile("surface.vert")), surface_fragment, error.SurfaceShaderFailed);
         errdefer rl.unloadShader(surface);
-        const shadow = try loadShader(null, shadow_fragment, error.ShadowShaderFailed);
+        const shadow = try loadShader(render_target.glsl(debris_motion ++ @embedFile("shadow.vert")), shadow_fragment, error.ShadowShaderFailed);
         errdefer rl.unloadShader(shadow);
         const composite = try loadShader(render_target.glsl(@embedFile("foe_layer.vert")), layer_fragment, error.LayerShaderFailed);
         errdefer rl.unloadShader(composite);
@@ -582,10 +696,9 @@ pub const Renderer = struct {
         rl.setTextureFilter(visibility, .bilinear);
         rl.setTextureWrap(visibility, .clamp);
         try render_target.bindSamplers(SceneSampler, surface);
-        const uniforms = render_target.locations(Uniform, surface);
+        const uniforms = try render_target.requireLocations(Uniform, surface);
         uniforms.put(surface, .model, rl.math.matrixIdentity());
-        return .{ .visibility = visibility, .grove = grove, .sun = sun, .sun_static = sun_static, .lamp = lamp, .surface = surface, .paper = grain, .uniforms = uniforms, .materials = try .require(surface), .shadow = shadow,
-            .shadow_uniforms = render_target.locations(art.ShadowUniform, shadow), .composite = composite, .layer_uniforms = render_target.locations(LayerUniform, composite) };
+        return .{ .visibility = visibility, .grove = grove, .sun = sun, .sun_static = sun_static, .lamp = lamp, .surface = surface, .paper = grain, .uniforms = uniforms, .materials = try .require(surface), .shadow = shadow, .shadow_uniforms = try render_target.requireLocations(art.ShadowUniform, shadow), .composite = composite, .layer_uniforms = try render_target.requireLocations(LayerUniform, composite) };
     }
 
     fn mapIsCurrent(r: *const Renderer, area: *arena.Arena) bool {
@@ -594,20 +707,16 @@ pub const Renderer = struct {
 
     fn uploadMap(r: *Renderer, area: *arena.Arena) !void {
         const fires = fireRow(r.props(area).braziers);
-        if (r.mapIsCurrent(area)) {
-            if (std.mem.eql(u8, std.mem.sliceAsBytes(r.uploaded_fires.constSlice()), std.mem.sliceAsBytes(fires.constSlice()))) return;
-            if (fires.len > 0) rl.updateTextureRec(r.map_data.?, .init(0, @intFromEnum(MapRow.brazier), @floatFromInt(fires.len), 1), &fires.buffer);
-            r.set(.brazierCount, @as(i32, @intCast(fires.len)));
-            r.uploaded_fires = fires;
-            return;
-        }
+        const current = r.mapIsCurrent(area);
+        if (current and std.mem.eql(u8, std.mem.sliceAsBytes(r.uploaded_fires.constSlice()), std.mem.sliceAsBytes(fires.constSlice()))) return;
         const data = try mapTexels(std.heap.page_allocator, area, &fires);
         defer std.heap.page_allocator.free(data.texels);
         try render_target.uploadFloat(&r.map_data, data.texels.ptr, @intCast(data.width), @intCast(data.height));
-        r.map_version = area.groundMap().serial;
         r.uploaded_fires = fires;
-        r.map_recipes = area.trunkRecipes();
         inline for (comptime std.meta.fieldNames(MapCounts)) |name| r.set(@field(Uniform, name), @field(data.counts, name));
+        if (current) return;
+        r.map_version = area.groundMap().serial;
+        r.map_recipes = area.trunkRecipes();
         r.dropCachedShadows();
     }
 
@@ -631,27 +740,29 @@ pub const Renderer = struct {
             return;
         };
         const mirrored = r.ground_data != null and ground_texels_of == r;
-        var changed: [ground_planes]?struct { first: usize, end: usize } = @splat(null);
+        if (!mirrored) ground_texels_of = null;
+        const shape = &ground_texels[@intFromEnum(GroundPlane.shape)];
+        var changed: ?GroundRows = null;
         var line: [terrain.side][4]f32 = undefined;
         for (0..terrain.side) |j| {
             const start = j * terrain.side;
-            for (std.enums.values(GroundPlane)) |plane| {
-                for (&line, ground.cells[start..][0..terrain.side], ground.corners[start..][0..terrain.side], start..) |*texel, *k, corners, i| {
-                    texel.* = switch (plane) {
-                        .shape => groundTexel(k.*, corners),
-                        .cover => coverTexel(ground, i),
-                    };
-                }
-                const held = (&ground_texels)[@intFromEnum(plane)][start..][0..terrain.side];
-                if (mirrored and std.mem.eql(u8, std.mem.asBytes(held), std.mem.asBytes(&line))) continue;
-                held.* = line;
-                const band = &changed[@intFromEnum(plane)];
-                const first = if (band.*) |b| b.first else j;
-                band.* = .{ .first = first, .end = j + 1 };
+            for (&line, ground.cells[start..][0..terrain.side], ground.corners[start..][0..terrain.side]) |*texel, *k, corners| {
+                texel.* = groundTexel(k.*, corners);
             }
+            const held = shape[start..][0..terrain.side];
+            if (mirrored and std.mem.eql(u8, std.mem.asBytes(held), std.mem.asBytes(&line))) continue;
+            held.* = line;
+            changed = .{ .first = if (changed) |rows| rows.first else j, .end = j + 1 };
+        }
+        const cover_rows = if (mirrored) coverRowsChanged(ground, cover) else GroundRows{ .first = 0, .end = terrain.side };
+        if (cover_rows) |rows| {
+            const first = rows.first * terrain.side;
+            const end = rows.end * terrain.side;
+            for (cover[first..end], first..) |*c, i| c.* = coverTexel(ground, i);
         }
         if (mirrored) {
-            for (std.enums.values(GroundPlane), changed) |plane, band| if (band) |b| uploadGroundRows(r.ground_data.?, plane, b.first, b.end);
+            if (changed) |rows| uploadGroundRows(r.ground_data.?, .shape, rows.first, rows.end);
+            if (cover_rows) |rows| uploadGroundRows(r.ground_data.?, .cover, rows.first, rows.end);
         } else try render_target.uploadFloat(&r.ground_data, &ground_texels, terrain.side, terrain.side * ground_planes);
         ground_texels_of = r;
         r.ground_serial = ground.serial;
@@ -688,11 +799,12 @@ pub const Renderer = struct {
         r.grove.deinit();
         r.figures.deinit();
         ground_art.releaseGround();
+        art.releaseGateway();
     }
 
     // Ground and vegetation depth is cached; each actor change starts from a copy of it.
     fn sunlightMap(r: *Renderer, actors: *const art.Actors, direction: V, target: V, rebuild_static: bool, area: *arena.Arena) rl.Matrix {
-        const camera = rl.Camera3D{ .position = rl.math.vector3Add(target, rl.math.vector3Scale(direction, sun_distance)), .target = target, .up = v(0, 1, 0), .fovy = sun_extent, .projection = .orthographic };
+        const camera = rl.Camera3D{ .position = paper.along(target, direction, sun_distance), .target = target, .up = v(0, 1, 0), .fovy = sun_extent, .projection = .orthographic };
         if (rebuild_static) {
             rl.beginTextureMode(r.sun_static);
             rl.clearBackground(.white);
@@ -709,6 +821,7 @@ pub const Renderer = struct {
         rl.beginMode3D(camera);
         defer rl.endMode3D();
         actors.castShadows(&r.figures, null, r.shadow, r.shadow_uniforms);
+        r.grove.drawFloating(r.shadow, art.passView(r.props(area)));
         r.drawLiveShadows();
         return render_target.activeViewProjection();
     }
@@ -754,22 +867,25 @@ pub const Renderer = struct {
         return .{ .lamp = moved, .static_sun = static_sun, .sun = moved or static_sun };
     }
 
-    fn drawShadows(r: *Renderer, actors: *const art.Actors, direction: V, held: V, focus: V, area: *arena.Arena) rl.Matrix {
+    fn drawShadows(r: *Renderer, actors: *const art.Actors, direction: V, held: V, focus: V, debris_time: f32, area: *arena.Arena) rl.Matrix {
         const target = sunTarget(direction, focus);
         const changed = r.shadowChanges(actors, direction, target);
-        if (!changed.sun) return r.sunlight_matrix;
+        const debris_moved = r.grove.floating.items.len != 0 and r.debris_time != debris_time;
+        r.debris_time = debris_time;
+        if (!changed.sun and !debris_moved) return r.sunlight_matrix;
         frame_watch.count(.sun_cache, @intFromBool(changed.static_sun));
-        frame_watch.count(.lamp, @intFromBool(changed.lamp));
+        frame_watch.count(.lamp, @intFromBool(changed.lamp or debris_moved));
         const near = gl.rlGetCullDistanceNear();
         const far = gl.rlGetCullDistanceFar();
         defer gl.rlSetClipPlanes(near, far);
         rl.beginShaderMode(r.shadow);
         defer rl.endShaderMode();
         r.solidShadows();
+        r.shadow_uniforms.put(r.shadow, .debrisTime, debris_time);
         r.sunlight_matrix = r.sunlightMap(actors, direction, target, changed.static_sun, area);
         r.static_target = target;
         r.previous_light = direction;
-        if (changed.lamp) {
+        if (changed.lamp or debris_moved) {
             r.lanternMap(actors, held, area);
             r.previous_actors = actors.*;
         }
@@ -777,12 +893,7 @@ pub const Renderer = struct {
     }
 
     fn prepareLayers(r: *Renderer, width: i32, height: i32, needed: usize) !void {
-        for (r.layers[0..needed]) |*optional| {
-            if (optional.*) |layer| if (layer.depth.width == width and layer.depth.height == height) continue;
-            const scene = gl.rlGetActiveFramebuffer();
-            defer gl.rlEnableFramebuffer(scene);
-            _ = try render_target.ensure(optional, width, height, true);
-        }
+        for (r.layers[0..needed]) |*optional| _ = try render_target.ensure(optional, width, height, true);
     }
 
     fn prepareTargets(r: *Renderer, width: i32, height: i32, layers: usize, water: bool) !void {
@@ -813,8 +924,27 @@ pub const Renderer = struct {
         try r.grove.rebuild(map, area.cuts(), area.groundMap());
     }
 
+    pub fn loadPlayableMap(r: *Renderer, map: *const world.World, start: ?V, cuts: ?*const wardrobe.Cuts, area: *arena.Arena) !void {
+        const Prepare = struct {
+            renderer: *Renderer,
+            map: *const world.World,
+            fn run(p: @This(), staged: *const wardrobe.Cuts, ground: *const terrain.Ground) !void {
+                try p.renderer.grove.rebuild(p.map, staged, ground);
+            }
+        };
+        try area.loadPlayablePrepared(map, start, cuts, Prepare{ .renderer = r, .map = map }, Prepare.run);
+        r.dropCachedShadows();
+    }
+
     fn set(r: *const Renderer, uniform: Uniform, value: anytype) void {
         r.uniforms.put(r.surface, uniform, value);
+    }
+
+    fn drawDithered(r: *Renderer, mesh: *const paper.Mesh) void {
+        if (mesh.uploaded == 0) return;
+        r.set(.actorDither, true);
+        mesh.draw(r.surface, r.paper.id);
+        r.set(.actorDither, false);
     }
 
     fn samplerTexture(r: *const Renderer, sampler: SceneSampler) ?u32 {
@@ -833,24 +963,19 @@ pub const Renderer = struct {
 
     fn bindSceneSamplers(r: *const Renderer) void {
         for (std.enums.values(SceneSampler)) |sampler| {
-            const texture = r.samplerTexture(sampler) orelse continue;
-            gl.rlActiveTextureSlot(sampler.slot());
-            gl.rlEnableTexture(texture);
+            render_target.bindUnit(sampler.slot(), r.samplerTexture(sampler) orelse continue);
         }
-        gl.rlActiveTextureSlot(0);
     }
 
     fn drawFigureMask(r: *Renderer) void {
         const mask = r.figure_mask orelse return;
         const scene = gl.rlGetActiveFramebuffer();
-        gl.rlActiveTextureSlot(SceneSampler.figureDepth.slot());
-        gl.rlDisableTexture();
-        gl.rlActiveTextureSlot(0);
+        render_target.bindUnit(SceneSampler.figureDepth.slot(), null);
         gl.rlEnableFramebuffer(mask.id);
         rl.clearBackground(.blank);
         gl.rlColorMask(false, false, false, false);
         r.set(.figureMask, true);
-        r.figures.hero.draw(r.surface, r.paper.id);
+        r.drawDithered(&r.figures.hero);
         gl.rlDrawRenderBatchActive();
         r.set(.figureMask, false);
         gl.rlColorMask(true, true, true, true);
@@ -858,23 +983,26 @@ pub const Renderer = struct {
         r.bindSceneSamplers();
     }
 
-    fn drawTranslucent(r: *Renderer, g: *const Game, effects: *const art.EffectLayers, area: *arena.Arena, region: ?*const art.Region) void {
-        r.set(.solidFoe, false);
-        gl.rlColorMask(true, true, true, false);
-        paper.translucent(art.EffectLayers.draw, .{ effects, g, r.props(area).braziers, area, region });
-    }
-
     fn drawGelAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const art.EffectLayers, area: *arena.Arena, region: ?*const art.Region) void {
         paper.translucent(drawOpaqueFoeMembranes, .{ r, actors, region });
-        r.drawTranslucent(g, effects, area, region);
+        r.set(.solidFoe, false);
+        gl.rlColorMask(true, true, true, false);
+        paper.translucent(art.EffectLayers.draw, .{ effects, g, r.props(area).braziers, area, region, actors });
     }
 
     fn drawOpaqueFoeMembranes(r: *Renderer, actors: *const art.Actors, region: ?*const art.Region) void {
         for (actors.visibility, 0..) |opacity, i| {
             if (opacity < 1) continue;
-            if (!art.Region.reaches(region, actors.foes[i].?.bounds())) continue;
+            const pose = actors.foes[i].?;
+            if (!pose.hasMembrane() or !art.Region.reaches(region, pose.bounds())) continue;
             actors.drawMembrane(i, &r.figures, r.surface, r.paper.id);
         }
+    }
+
+    fn screenRegion(camera: rl.Camera3D) ?art.Region {
+        const Ortho = render_target.OrthoProjection;
+        if (camera.projection != .orthographic) return null;
+        return .{ .projection = .init(render_target.activeViewProjection()), .low = Ortho.clip_low, .high = Ortho.clip_high };
     }
 
     fn drawFoesAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, camera: rl.Camera3D, faded: *const FadedFoes, area: *arena.Arena) void {
@@ -883,8 +1011,9 @@ pub const Renderer = struct {
             if (opacity >= 1) actors.drawFoe(i, &r.figures, r.surface, r.paper.id);
         }
         var effects: art.EffectLayers = undefined;
-        effects.prepare(g, camera, r.props(area).braziers);
-        r.drawGelAndEffects(g, actors, &effects, area, null);
+        const screen = screenRegion(camera);
+        effects.prepare(g, camera, r.props(area).braziers, &actors.visibility, area, if (screen) |*s| s else null);
+        r.drawGelAndEffects(g, actors, &effects, area, if (screen) |*s| s else null);
         if (faded.layers == 0) return;
         var batches = std.mem.window(FadedFoes.Entry, faded.entries.constSlice(), max_layers, max_layers);
         while (batches.next()) |batch| r.compositeFoes(g, actors, &effects, batch, area);
@@ -936,10 +1065,9 @@ pub const Renderer = struct {
         rl.beginShaderMode(r.composite);
         const active: i32 = @intCast(count);
         r.layer_uniforms.put(r.composite, .layerCount, active);
-        rl.setShaderValueV(r.composite, r.layer_uniforms.get(.@"opacity[0]"), &opacities, .float, active);
-        rl.setShaderValueV(r.composite, r.layer_uniforms.get(.@"bounds[0]"), &limits, .ivec4, active);
+        r.layer_uniforms.putArray(r.composite, .@"opacity[0]", opacities[0..count]);
+        r.layer_uniforms.putArray(r.composite, .@"bounds[0]", limits[0..count]);
         for (r.layers[0..count], 0..) |optional, i| bindLayer(i, optional.?.texture.id, optional.?.depth.id);
-        gl.rlActiveTextureSlot(0);
         // Each rank still tests against opaque scene geometry. Foe layers
         // blend back-to-front in the order of their actual surfaces at this pixel.
         gl.rlDisableDepthMask();
@@ -974,8 +1102,8 @@ pub const Renderer = struct {
     fn uploadVisibility(texture: rl.Texture2D, pixels: *const vision.Pixels, bounds: vision.PixelRect) void {
         const width = bounds.x1 - bounds.x0;
         const rect = rl.Rectangle.init(@floatFromInt(bounds.x0), @floatFromInt(bounds.y0), @floatFromInt(width), @floatFromInt(bounds.y1 - bounds.y0));
-        if (width != vision.side) glad_glPixelStorei(gl_unpack_row_length, vision.side);
-        defer if (width != vision.side) glad_glPixelStorei(gl_unpack_row_length, 0);
+        if (width != vision.side) render_target.unpackRowLength(vision.side);
+        defer if (width != vision.side) render_target.unpackRowLength(0);
         rl.updateTextureRec(texture, rect, &pixels[bounds.y0 * vision.side + bounds.x0]);
     }
 
@@ -985,7 +1113,8 @@ pub const Renderer = struct {
         r.screen.present(settings, fx_time);
     }
 
-    pub fn draw(r: *Renderer, g: *const Game, camera: rl.Camera3D, phase: f32, settings: *const retro.Settings, fx_time: f32, looks: wardrobe.Looks, area: *arena.Arena) !void {
+    pub fn draw(r: *Renderer, g: *const Game, camera: rl.Camera3D, clock: f32, settings: *const retro.Settings, fx_time: f32, looks: wardrobe.Looks, area: *arena.Arena) !void {
+        const phase = if (r.scene == null) @import("driver.zig").lightPhase(clock, area) else clock;
         // The editor rebakes changed recipes on its worker while the old meshes keep drawing.
         if (r.scene == null and try r.grove.apply(looks.generators, area.groundMap())) {
             area.applyTrunks(looks.generators);
@@ -999,7 +1128,7 @@ pub const Renderer = struct {
         try r.screen.prepare(settings);
         const air = environment(phase);
         const fade = r.updateVisibility(g, area);
-        const actors = art.Actors.withTerrainFade(g, fade, area);
+        const actors = art.Actors.withTerrainFade(g, fade, if (r.scene) |scene| scene.bridges else null, area);
         try r.figures.build(&actors, g);
         const w = if (filtered) r.screen.target.?.texture.width else rl.getRenderWidth();
         const h = if (filtered) r.screen.target.?.texture.height else rl.getRenderHeight();
@@ -1010,7 +1139,8 @@ pub const Renderer = struct {
         // Shading follows the clock continuously; the shadow map steps, so its static casters stay cached between steps.
         const shadow_direction = environment(@floor(phase * sun_steps) / sun_steps).direction;
         frame_watch.lap(.prep);
-        const light_matrix = r.drawShadows(&actors, shadow_direction, held, focus, area);
+        const debris_time = if (r.scene == null) g.time else -1;
+        const light_matrix = r.drawShadows(&actors, shadow_direction, held, focus, debris_time, area);
         frame_watch.lap(.shadows);
         if (filtered) {
             r.screen.setFocus(camera, g.focusPoint());
@@ -1018,18 +1148,39 @@ pub const Renderer = struct {
         }
         r.set(.sunlightVP, light_matrix);
         r.set(.lightDirection, air.direction);
-        const rain = if (r.scene == null) g.weather.rain() else 0;
-        r.set(.directColor, rl.math.vector3Scale(air.direct, 1 - 0.22 * rain));
+        const rain = if (r.scene == null) g.weather.landing() else v(0, 0, 0);
+        r.set(.directColor, rl.math.vector3Scale(air.direct, 1 - 0.22 * rain.x));
+        r.set(.rain, rain);
         r.set(.ambientColor, air.ambient);
         r.set(.daylight, air.day);
         r.set(.fogColor, air.mist);
         r.set(.lantern, held);
-        var lights: std.BoundedArray(rl.Vector4, game.item_capacity) = .{};
+        var lights: std.BoundedArray(rl.Vector4, pickup_light_capacity) = .{};
         for (g.items.constSlice()) |pickup| if (pickupLight(g, pickup, fade, area)) |light| lights.appendAssumeCapacity(light);
+        for (g.chests.constSlice()) |chest| {
+            const opacity = chest.itemOpacity(g.time);
+            if (opacity == 0) continue;
+            const size = @import("chest.zig");
+            const inner = chest.at.turn.apply(0, -size.half_depth / 3);
+            const foot = v(chest.at.x, chest.at.y, chest.at.z);
+            const center = v(foot.x + inner.x, arena.floor_y + foot.y + size.body_height - 0.035, foot.z + inner.y);
+            switch (chest.at.item) {
+                .cracked_soul => if (itemLight(g, foot, center, opacity, fade, area)) |light| lights.appendAssumeCapacity(light),
+            }
+        }
         r.set(.itemCount, @as(i32, @intCast(lights.len)));
-        if (lights.len > 0) rl.setShaderValueV(r.surface, r.uniforms.get(.@"itemLights[0]"), &lights.buffer, .vec4, @intCast(lights.len));
+        r.uniforms.putArray(r.surface, .@"itemLights[0]", lights.constSlice());
+        const crystals = art.shownCrystals(g, fade, area);
+        var crystal_lights: [game.crystal_capacity]rl.Vector4 = undefined;
+        for (crystals.constSlice(), crystal_lights[0..crystals.len]) |*c, *light| {
+            const at = c.pose.center;
+            light.* = rl.Vector4.init(at.x, at.y, at.z, crystal_model.lightPower(c.glow, c.opacity));
+        }
+        r.set(.crystalCount, @as(i32, @intCast(crystals.len)));
+        r.uniforms.putArray(r.surface, .@"crystalLights[0]", crystal_lights[0..crystals.len]);
         r.set(.eye, camera.position);
         r.set(.time, fx_time);
+        r.set(.debrisTime, debris_time);
         const perspective = camera.projection == .perspective;
         const toward_eye = if (perspective) camera.position else rl.math.vector3Negate(render_target.cameraForward(camera));
         r.set(.viewSource, rl.Vector4.init(toward_eye.x, toward_eye.y, toward_eye.z, @floatFromInt(@intFromBool(perspective))));
@@ -1045,7 +1196,9 @@ pub const Renderer = struct {
             frame_watch.count(.faded, faded.layers);
         }
         const ground = r.props(area).ground;
-        const pond = ground_art.hasWater(ground);
+        const scene_view = art.passView(r.props(area));
+        const pond = ground_art.waterInView(ground, scene_view);
+        const screen = screenRegion(camera);
         r.prepareTargets(w, h, faded.layers, pond) catch |err| {
             rl.endMode3D();
             gl.rlEnableBackfaceCulling();
@@ -1056,37 +1209,47 @@ pub const Renderer = struct {
         r.drawFigureMask();
         r.set(.terrainPass, true);
         art.world(&r.grove, .view, r.surface, r.props(area));
-        r.figures.chests.draw(r.surface, r.paper.id);
+        r.figures.chests.mesh.draw(r.surface, r.paper.id);
+        r.drawDithered(&r.figures.bridges.mesh);
         if (r.scene) |scene| if (scene.live) |live| live.draw(live.ctx, r.surface, .view, r.uniforms.get(.model));
         gl.rlDrawRenderBatchActive();
-        frame_watch.lap(.world);
         r.set(.terrainPass, false);
-        r.set(.solidFoe, true);
-        // Schools are culled by the sight of the water they ride, which the object fog under them can disagree with.
-        r.figures.fish.draw(r.surface, r.paper.id);
-        r.set(.solidFoe, false);
+        if (r.figures.mouths.mesh.uploaded != 0 or r.figures.vines.mesh.uploaded != 0) {
+            r.set(.solidFoe, true);
+            r.drawDithered(&r.figures.mouths.mesh);
+            r.drawDithered(&r.figures.vines.mesh);
+            r.set(.solidFoe, false);
+        }
+        frame_watch.lap(.world);
+        if (r.figures.fish.uploaded != 0) {
+            r.set(.solidFoe, true);
+            r.set(.submergedFish, true);
+            r.figures.fish.draw(r.surface, r.paper.id);
+            r.set(.submergedFish, false);
+            r.set(.solidFoe, false);
+        }
         r.set(.terrainPass, true);
+        gl.rlColorMask(true, true, true, false);
         if (pond) {
             r.backdrop.?.capture();
             r.bindSceneSamplers();
+            ground_art.water(ground, scene_view, r.surface);
         }
-        gl.rlColorMask(true, true, true, false);
-        ground_art.water(ground, r.surface);
         r.set(.terrainPass, false);
         frame_watch.lap(.water);
         r.set(.solidFoe, true);
-        r.figures.hero.draw(r.surface, r.paper.id);
+        r.drawDithered(&r.figures.hero);
         r.set(.solidFoe, false);
-        r.figures.birds.mesh.draw(r.surface, r.paper.id);
+        r.drawDithered(&r.figures.birds.mesh);
         r.figures.rats.mesh.draw(r.surface, r.paper.id);
-        r.figures.flyers.mesh.draw(r.surface, r.paper.id);
+        r.drawDithered(&r.figures.flyers.mesh);
         const braziers = r.props(area).braziers;
-        art.drawCoals(g.time, braziers);
+        art.drawCoals(g.time, braziers, if (screen) |*s| s else null);
         gl.rlDrawRenderBatchActive();
         frame_watch.lap(.figures);
         r.set(.flamePass, true);
         r.set(.time, g.time);
-        paper.translucent(art.drawFlames, .{ camera, braziers });
+        paper.translucent(art.drawFlames, .{ camera, braziers, if (screen) |*s| s else null });
         r.set(.flamePass, false);
         r.set(.time, fx_time);
         frame_watch.lap(.fires);
@@ -1094,6 +1257,10 @@ pub const Renderer = struct {
         frame_watch.lap(.foes);
         gl.rlColorMask(true, true, true, true);
         rl.endShaderMode();
+        if (crystals.len > 0) {
+            paper.colorOnly(art.drawCrystalGems, .{ crystals.constSlice(), camera.position });
+            paper.translucentColor(art.drawCrystalHalos, .{ crystals.constSlice(), g.time });
+        }
         if (lights.len > 0) {
             paper.translucentColor(art.drawCrackedSouls, .{ lights.constSlice(), g.time });
         }
@@ -1204,11 +1371,19 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena) !void {
     if (occluded == 0) return error.FoeLayerProbeMissedOccluder;
 }
 
+const pickup_light_capacity = game.item_capacity + game.chest_capacity;
+const pickup_light_reach: f32 = 1.85;
+const pickup_light_color = [3]f32{ 0.67, 0.75, 0.84 };
+
 fn pickupLight(g: *const Game, pickup: game.GroundPickup, fade: ?*const vision.TerrainFade, area: *arena.Arena) ?rl.Vector4 {
-    const opacity = pickup.opacity(g.time) * g.vision.renderOpacity(g.pos, pickup.pos, fade, area);
+    return itemLight(g, pickup.pos, art.crackedSoulCenter(pickup.pos), pickup.opacity(g.time), fade, area);
+}
+
+fn itemLight(g: *const Game, foot: V, center: V, opacity: f32, fade: ?*const vision.TerrainFade, area: *arena.Arena) ?rl.Vector4 {
     if (opacity == 0) return null;
-    const center = art.crackedSoulCenter(pickup.pos);
-    return rl.Vector4.init(center.x, center.y, center.z, opacity);
+    const shown = opacity * g.vision.renderOpacity(g.pos, foot, fade, area);
+    if (shown == 0) return null;
+    return rl.Vector4.init(center.x, center.y, center.z, shown);
 }
 
 test "pickup and its ground light share partial sight and collection opacity" {
@@ -1369,7 +1544,7 @@ test "each lantern atlas view maps receiver distance to the depth used for compa
         const view = rl.math.matrixLookAt(center, rl.math.vector3Add(center, face.direction), face.up);
         const vp = rl.math.matrixMultiply(view, projection);
         for ([_]f32{ 0.26, 1.0, 7.5 }) |distance| {
-            const p = rl.math.vector3Add(center, rl.math.vector3Scale(face.direction, distance));
+            const p = paper.along(center, face.direction, distance);
             const clip = rl.math.quaternionTransform(.{ .x = p.x, .y = p.y, .z = p.z, .w = 1.0 }, vp);
             try std.testing.expectApproxEqAbs(@as(f32, 0), clip.x / clip.w, 0.00001);
             try std.testing.expectApproxEqAbs(@as(f32, 0), clip.y / clip.w, 0.00001);
@@ -1413,16 +1588,12 @@ test "every stone a plant's trace crosses is binned in a tile the trace covers" 
     defer std.testing.allocator.free(data.texels);
     const stones = area.opaqueBlocks().len + area.gates().len;
     try std.testing.expect(stones > 40);
-    const binned = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(data.texels[data.width * map_rows ..]));
     for (0..200) |_| {
         const from = [2]f32{ calc.between(r, -22, 22), calc.between(r, -22, 22) };
         const to = [2]f32{ from[0] + calc.between(r, -5, 5), from[1] + calc.between(r, -5, 5) };
         var listed = std.StaticBitSet(arena.max_blocks + arena.PlacementCap.limit(.gates)).initEmpty();
-        for (stoneTile(@min(from[1], to[1]))..stoneTile(@max(from[1], to[1])) + 1) |tz| for (stoneTile(@min(from[0], to[0]))..stoneTile(@max(from[0], to[0])) + 1) |tx| {
-            const tile = tz * stone_tiles + tx;
-            const start: usize = @intFromFloat(binned[2 * tile]);
-            const count: usize = @intFromFloat(binned[2 * tile + 1]);
-            for (binned[4 * stone_run_texels + start ..][0..count]) |i| listed.set(@intFromFloat(i));
+        for (binTile(@min(from[1], to[1]))..binTile(@max(from[1], to[1])) + 1) |tz| for (binTile(@min(from[0], to[0]))..binTile(@max(from[0], to[0])) + 1) |tx| {
+            for (binnedAt(data.texels, data.width, .stones, tx, tz)) |i| listed.set(@intFromFloat(i));
         };
         for (0..stones) |i| {
             const box = mapRow(data.texels, data.width, .footprint)[i];
@@ -1438,6 +1609,51 @@ test "every stone a plant's trace crosses is binned in a tile the trace covers" 
             }
         }
     }
+}
+
+fn binnedAt(texels: [][4]f32, width: usize, table: BinTable, tx: usize, tz: usize) []const f32 {
+    const binned = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(texels[width * map_rows ..]));
+    const run = binTable(binned, table)[2 * (tz * bin_tiles + tx) ..];
+    const start: usize = @intFromFloat(run[0]);
+    const count: usize = @intFromFloat(run[1]);
+    return binEntries(binned)[start..][0..count];
+}
+
+test "every fire that can light or reveal a point is binned in that point's tile" {
+    var w = world.World{};
+    defer w.deinit();
+    var random = std.Random.DefaultPrng.init(9);
+    const r = random.random();
+    const kinds = [_]world.Kind{ .brazier, .standing_torch };
+    for (0..24) |i| _ = try w.add(.{ .kind = kinds[i % kinds.len], .x = calc.between(r, -30, 30), .z = calc.between(r, -30, 30), .yaw = calc.between(r, 0, 360) });
+    _ = try w.add(.{ .kind = .brazier, .x = terrain.half - 1, .z = 0 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&w);
+    const fires = fireRow(area.braziers());
+    try std.testing.expect(fires.len > 20);
+    const data = try mapTexels(std.testing.allocator, area, &fires);
+    defer std.testing.allocator.free(data.texels);
+    const row = mapRow(data.texels, data.width, .brazier);
+    var reached: usize = 0;
+    for (0..4000) |_| {
+        const p = [2]f32{ calc.between(r, -40, 40), calc.between(r, -40, 40) };
+        var listed = std.StaticBitSet(arena.max_drawn_braziers).initEmpty();
+        for (binnedAt(data.texels, data.width, .fires, binTile(p[0]), binTile(p[1]))) |i| listed.set(@intFromFloat(i));
+        for (row[0..fires.len], 0..) |fire, i| {
+            const dx = p[0] - fire[0];
+            const dz = p[1] - fire[2];
+            if (dx * dx + dz * dz >= fire_bin_reach * fire_bin_reach) continue;
+            reached += 1;
+            try std.testing.expect(listed.isSet(i));
+        }
+    }
+    try std.testing.expect(reached > 100);
+    const rim = for (row[0..fires.len], 0..) |fire, i| {
+        if (fire[0] > terrain.half - 2) break i;
+    } else return error.TestUnexpectedResult;
+    const outside = binnedAt(data.texels, data.width, .fires, binTile(terrain.half + 3), binTile(row[rim][2]));
+    try std.testing.expect(std.mem.indexOfScalar(f32, outside, @floatFromInt(rim)) != null);
 }
 
 test "the map texture cache distinguishes arenas and changed trunk recipes" {
@@ -1481,11 +1697,11 @@ test "map light texels follow a moved editor fixture and the extra ghost, then r
     const data = try mapTexels(std.testing.allocator, area, &editor_fires);
     defer std.testing.allocator.free(data.texels);
     const row = mapRow(data.texels, data.width, .brazier);
-    try std.testing.expectEqual(@as(i32, live.len), data.counts.brazierCount);
     try std.testing.expectEqual(play.get(0)[0] + 2, row[0][0]);
     const ghost = live[live.len - 1].pos;
     try std.testing.expectEqual([4]f32{ ghost.x, ghost.y, ghost.z, live[live.len - 1].fire().light }, row[live.len - 1]);
+    const ghost_tile = binnedAt(data.texels, data.width, .fires, binTile(ghost.x), binTile(ghost.z));
+    try std.testing.expect(std.mem.indexOfScalar(f32, ghost_tile, @floatFromInt(live.len - 1)) != null);
     r.scene = null;
     try std.testing.expectEqualSlices([4]f32, play.constSlice(), fireRow(r.props(area).braziers).constSlice());
 }
-

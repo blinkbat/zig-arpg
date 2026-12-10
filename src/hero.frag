@@ -7,6 +7,7 @@ uniform sampler2D texture0;
 uniform vec3 keyLight;
 uniform vec3 lanternPos;
 out vec4 finalColor;
+const float previewLampReach = 0.48, previewLampPower = 0.24;
 void main() {
     vec3 normal = normalize(cross(dFdx(surface), dFdy(surface)));
     float diffuse = dot(normal, keyLight);
@@ -17,8 +18,8 @@ void main() {
     vec3 color = pigment * shade * (0.68 + 0.36 * tooth);
     color += vec3(0.17, 0.14, 0.11) * (tooth - 0.84);
     vec3 delta = lanternPos - surface;
-    float spill = max(0.0, 1.0 - length(delta) / 0.48);
-    color += 0.24 * fireColor * spill * spill * max(0.0, dot(normal, delta * inversesqrt(max(0.0001, dot(delta,delta)))));
+    float spill = max(0.0, 1.0 - length(delta) / previewLampReach);
+    color += previewLampPower * fireColor * spill * spill * max(0.0, dot(normal, delta * inversesqrt(max(0.0001, dot(delta,delta)))));
     int material = bandMaterial(band);
     int part = materialPart(material);
     discardSacBack(part);

@@ -1,4 +1,5 @@
 const std = @import("std");
+const frame_watch = @import("frame_watch.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const lighting = @import("lighting.zig");
@@ -18,7 +19,8 @@ const playing = play_view.playing;
 const shot = @import("shot.zig");
 const fixtureSpot = shot.fixtureSpot;
 const grove_spot = shot.grove_spot;
-
+// A fixed, fully ramped downpour, so a showery map's rain costs the same every run.
+const full_shower = @import("weather.zig").Weather{ .phase = .moderate, .age = 10, .duration = 100, .seed = shot.weather_seed };
 
 extern var glad_glFinish: *const fn () callconv(@import("render_target.zig").gl_callconv) void;
 
@@ -46,17 +48,18 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     if (over) return error.OverFrameBudget;
 }
 
-const frame_budget_ms = frame_dt * std.time.ms_per_s;
-
 fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena, name: []const u8, on_fixture: bool) !bool {
     std.debug.print("{s}\n", .{name});
     var over = false;
-    const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: sim.V, crowd: bool = false, hunted: bool = false, trailed: bool = false };
-    const crowd_spot = if (on_fixture) try fixtureSpot(sim.v(9, 0, -7.5), area) else area.heroStart();
+    const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: ?sim.V, crowd: bool = false, hunted: bool = false, trailed: bool = false };
+    const crowd_spot = if (on_fixture) try fixtureSpot(shot.crowd_spot, area) else area.heroStart();
     const grove = if (on_fixture) try fixtureSpot(grove_spot, area) else area.heroStart();
     const floor = area.loaded_layout.floor;
     const far_field = area.grounded(sim.v(floor.hx * 0.75, 0, floor.hz * 0.75));
     const scenarios = [_]Scenario{
+        .{ .name = "day, circling the first golem", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .golem) },
+        .{ .name = "day, slimes giving chase", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .slime), .hunted = true },
+        .{ .name = "day, passing a spine spitter", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .spine_spitter) },
         .{ .name = "night, pibs closing in", .phase = vision.midnight, .walk = false, .start = crowd_spot, .crowd = true },
         .{ .name = "day, standing", .phase = vision.early_afternoon, .walk = false, .start = area.heroStart() },
         .{ .name = "day, walking in the grove", .phase = vision.early_afternoon, .walk = true, .start = grove },
@@ -68,11 +71,16 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     };
     const ui = playing(looks);
     for (scenarios) |s| {
-        var g = sim.Game.with(.{ .pos = s.start }, area);
+        const start = s.start orelse {
+            std.debug.print("{s:<28} skipped (no spawn)\n", .{s.name});
+            continue;
+        };
+        var g = sim.Game.with(.{ .pos = start }, area);
+        if (area.hasShowers()) g.weather = full_shower;
         if (s.crowd) {
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.kind == .pib) {
-                f.pos = sim.v(s.start.x - 2 + 2 * k, 0, s.start.z - 2.5);
+                f.pos = sim.v(start.x - 2 + 2 * k, 0, start.z - 2.5);
                 k += 1;
             };
         }
@@ -83,7 +91,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.hp > 0) {
                 const angle = k * 2.4;
-                f.pos = area.grounded(sim.v(s.start.x + trail_ring * @cos(angle), 0, s.start.z + trail_ring * @sin(angle)));
+                f.pos = area.grounded(sim.v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
                 f.home = f.pos;
                 k += 1;
             };
@@ -97,10 +105,8 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         for (0..bench_frames + bench_warmup) |i| {
             const angle = @as(f32, @floatFromInt(i)) * 0.012;
             const input = sim.Input{ .move = if (s.walk) sim.v(@cos(angle), 0, @sin(angle)) else sim.zero, .run = s.trailed };
-            if (s.trailed) {
-                g.hp = g.stats.maxHp();
-                g.stamina = g.stats.maxStamina();
-            }
+            g.hp = g.stats.maxHp();
+            g.stamina = g.stats.maxStamina();
             var timer = try std.time.Timer.start();
             stepper.run(&g, &phase, frame_dt, input, false, area);
             const sim_lap = timer.lap();
@@ -115,13 +121,19 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         }
         const late = overBudget(sim_time.mean() + draw_time.mean());
         over = over or late;
-        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), ms(frame_time.worst), budgetNote(late) });
+        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
     }
     return over;
 }
 
+fn besideSpawn(area: *arena.Arena, kind: sim.FoeKind) ?sim.V {
+    const spawn = area.spawns()[area.firstSpawn(kind) orelse return null];
+    return area.playtestStart(sim.v(spawn.pos.x + spawn_gap, spawn.pos.y, spawn.pos.z));
+}
+
 const bench_frames = 360;
 const trail_ring = 8;
+const spawn_gap = 3;
 const bench_warmup = 30;
 
 const Tally = struct {
@@ -135,13 +147,9 @@ const Tally = struct {
     }
 
     fn mean(t: Tally) f64 {
-        return ms(t.total) / bench_frames;
+        return frame_watch.nanosToMs(t.total) / bench_frames;
     }
 };
-
-fn ms(ns: u64) f64 {
-    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
-}
 
 // Drags one tree and scrubs its yaw through the live tier.
 fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !bool {
@@ -166,12 +174,12 @@ fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     try e.endGesture();
     var timer = try std.time.Timer.start();
     try session.view.flush(e, renderer, looks.generators, area);
-    const bake_ms = ms(timer.read());
+    const bake_ms = frame_watch.nanosToMs(timer.read());
     const late = overBudget(frame_time.mean());
     std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms   bake {d:>7.3} ms   bakes {d}   live left {d}{s}\n", .{
         "editor, dragging a tree",
         frame_time.mean(),
-        ms(frame_time.worst),
+        frame_watch.nanosToMs(frame_time.worst),
         bake_ms,
         session.view.bakes,
         session.view.live.count(),
@@ -195,7 +203,7 @@ fn timeFixture(session: *EditorSession, renderer: *lighting.Renderer, viewer: *V
 }
 
 fn overBudget(mean_ms: f64) bool {
-    return mean_ms > frame_budget_ms;
+    return mean_ms > frame_watch.budgetMs();
 }
 
 fn budgetNote(late: bool) []const u8 {
@@ -221,6 +229,6 @@ fn benchSculpt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     const frame_time = try timeFixture(&session, renderer, viewer, font, area, Sculpt{ .e = e, .tree = tree });
     try e.endStroke();
     const late = overBudget(frame_time.mean());
-    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ "editor, sculpting", frame_time.mean(), ms(frame_time.worst), budgetNote(late) });
+    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ "editor, sculpting", frame_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
     return late;
 }

@@ -45,7 +45,7 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -54,19 +54,26 @@ pub const Model = enum {
             .fish => "Fish",
             .cracked_soul => world.Item.cracked_soul.name(),
             .chest => "Chest",
+            .crystal => "Crystal",
             .bloat => "Caustic Bloat",
             .golem => "Mud Golem",
+            .spine_spitter => "Spine Spitter",
             .hero => "Hero", .pib => "Pib", .slime => "Mold Slime", .tree => "Tree", .snag => "Snag",
             .grass => "Grass", .ruins => "Ruins", .brazier => "Brazier", .floor => "Ground",
             .rocks => "Rocks", .small_rocks => "Small rocks", .stump => "Stump", .tall_grass => "Tall grass", .cattails => "Cattails", .flowers => "Flowers",
+            .shipwreck => "Shipwreck",
+            .debris => "Debris",
         };
     }
 
     pub fn of(kind: world.Kind) Model {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
-            .ramp, .ladder => .floor,
+            .trunk_bridge => .tree,
+            .snag_bridge => .snag,
+            .ramp, .ladder, .cave, .vine_cave, .cliff_vines, .cave_exit => .floor,
             .boulder, .rock => .rocks,
+            .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .debris,
             inline else => |k| comptime world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
         };
     }
@@ -81,11 +88,11 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .pib, .slime, .bloat, .golem, .bird, .fish, .rat => .units,
-            .tree, .snag, .stump, .ruins, .brazier, .rocks => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers => .decor,
+            .hero, .pib, .slime, .bloat, .golem, .spine_spitter, .bird, .fish, .rat => .units,
+            .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck => .props,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .debris => .decor,
             .floor => .ground,
-            .chest, .cracked_soul => .interactables,
+            .chest, .cracked_soul, .crystal => .interactables,
         };
     }
 
@@ -108,11 +115,12 @@ pub const Model = enum {
 
     pub fn parts(m: Model) []const Part {
         return switch (m) {
-            .cracked_soul, .chest, .fish => &.{},
+            .cracked_soul, .chest, .fish, .crystal => &.{},
             .bird => &.{.plumage},
             .rat => &.{.fur},
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
             .golem => &.{ .mud, .drips },
+            .spine_spitter => &.{ .snail_flesh, .snail_shell, .snail_spines },
             .hero => &.{ .hat, .coat, .cape },
             .pib => &.{ .hide, .trousers },
             .slime => &.{ .gel, .veins },
@@ -128,6 +136,8 @@ pub const Model = enum {
             .tall_grass => &.{.tall_blades},
             .cattails => &.{ .reeds, .cattail_heads },
             .flowers => &.{ .stems, .petals },
+            .shipwreck => &.{.wreck_wood},
+            .debris => &.{.debris_wood},
         };
     }
 };
@@ -136,7 +146,7 @@ const scenery_kinds = blk: {
     @setEvalBranchQuota(10_000);
     var table = std.EnumArray(Model, []const world.Kind).initFill(&.{});
     for (std.enums.values(world.Kind)) |kind| {
-        if (kind.scenery()) {
+        if (kind.scenery() and !kind.floating()) {
             const kinds = table.getPtr(Model.of(kind));
             kinds.* = kinds.* ++ .{kind};
         }
@@ -155,11 +165,14 @@ pub const Part = enum {
     hat, coat, cape, hide, trousers, bark, leaves, wood, blades, stone, bowl, moss,
     sac, tendrils, gel, veins, bloat_eye, cliff, plumage, loam, dirt, dark_dirt, light_grass, mud, drips,
     sand, river_gravel, red_clay, pine_duff, dry_grass, lichen, rock, pebble, stump_bark, heartwood, tall_blades, reeds, cattail_heads, stems, petals, fur,
+    snail_flesh, snail_shell, snail_spines,
+    wreck_wood, debris_wood,
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
             .plumage => "Plumage",
             .fur => "Fur",
+            .snail_flesh => "Flesh", .snail_shell => "Shell", .snail_spines => "Spines",
             .mud => "Mud", .drips => "Drips",
             .bloat_eye => "Eye",
             .sac => "Gas sac", .tendrils => "Tendrils", .gel => "Gel", .veins => "Veins",
@@ -171,6 +184,7 @@ pub const Part = enum {
             .sand => "Sand", .river_gravel => "River gravel", .red_clay => "Red clay", .pine_duff => "Pine duff", .dry_grass => "Dry grass", .lichen => "Lichen",
             .rock => "Rock", .pebble => "Pebbles", .stump_bark => "Bark", .heartwood => "Rings", .tall_blades => "Blades", .reeds => "Reeds", .cattail_heads => "Heads",
             .stems => "Stems", .petals => "Petals",
+            .wreck_wood, .debris_wood => "Timber",
         };
     }
 
@@ -206,6 +220,7 @@ pub const Part = enum {
         return switch (p) {
             .plumage => 0xf6f3e9,
             .fur => 0x7b6d62,
+            .snail_flesh => 0x777e61, .snail_shell => 0x907357, .snail_spines => 0xd5c3a1,
             .mud => 0x7a6450, .drips => 0x4f3e2f,
             .bloat_eye => 0xc9ffc2,
             .sac => 0xa97098, .tendrils => 0x382037, .gel => 0x84d0b6, .veins => 0xc28cae,
@@ -217,6 +232,8 @@ pub const Part = enum {
             .sand => 0xc1aa7e, .river_gravel => 0x89857a, .red_clay => 0xa16b50, .pine_duff => 0x71583f, .dry_grass => 0xa29761, .lichen => 0x889176,
             .rock, .pebble => 0x8a867c, .stump_bark => 0x5b4434, .heartwood => 0xb49470, .tall_blades => 0x8fac68, .reeds => 0x6e9150,
             .cattail_heads => 0x6b472c, .stems => 0x5d8c46, .petals => 0xf0cf62,
+            .wreck_wood => 0x917252,
+            .debris_wood => 0xa17d53,
         };
     }
 
@@ -266,11 +283,15 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 24;
             },
+            .snail_flesh, .snail_shell, .snail_spines => {
+                m.pattern = .ash;
+                m.variance = 32;
+            },
             .rock, .pebble => {
                 m.pattern = .pebbles;
                 m.variance = 30;
             },
-            .stump_bark, .heartwood => {
+            .stump_bark, .heartwood, .wreck_wood, .debris_wood => {
                 m.pattern = .wood_grain;
                 m.variance = 36;
             },
@@ -383,10 +404,10 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec3({d},{d},{d})", .{ c.red, c.green, c.blue });
         density.* = render_target.glslFloat(part.density());
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
-            .cracked_soul, .chest, .fish => unreachable,
+            .cracked_soul, .chest, .fish, .crystal => unreachable,
             .hero, .pib, .golem => .paper,
-            .bird, .rat, .bloat, .slime => .local,
-            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers => .world,
+            .bird, .rat, .bloat, .slime, .spine_spitter => .local,
+            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => .world,
         };
         const cover_index: i32 = if (part.cover()) |painted| @intFromEnum(painted) else -1;
         trait.* = fmt("PartTraits({},{},{},{},{d})", .{ part.procedural(), uv != .world, uv == .paper, part.varied(), cover_index });
@@ -593,12 +614,26 @@ pub const Material = struct {
     }
 
     pub fn setChannel(m: *Material, slider: Slider, value: u8) void {
-        var bounded = value;
+        m.channel(slider).* = value;
+        const Edited = struct {
+            slider: Slider,
+            fn owns(e: @This(), s: Slider) bool {
+                return s == e.slider;
+            }
+        };
+        m.orderRanges(Edited{ .slider = slider });
+    }
+
+    // Puts each variation range back in order: a bound `owner` set gives way to one it didn't; otherwise the two swap.
+    pub fn orderRanges(m: *Material, owner: anytype) void {
         for (range_pairs) |pair| {
-            if (slider == pair[0]) bounded = @min(bounded, m.channel(pair[1]).*);
-            if (slider == pair[1]) bounded = @max(bounded, m.channel(pair[0]).*);
+            const low = m.channel(pair[0]);
+            const high = m.channel(pair[1]);
+            if (low.* <= high.*) continue;
+            const low_owned = owner.owns(pair[0]);
+            const high_owned = owner.owns(pair[1]);
+            if (low_owned and !high_owned) low.* = high.* else if (high_owned and !low_owned) high.* = low.* else std.mem.swap(u8, low, high);
         }
-        m.channel(slider).* = bounded;
     }
 
     pub fn colorChip(m: Material) rl.Color {
@@ -735,12 +770,7 @@ pub const Tailor = struct {
         inline for (comptime std.meta.fieldNames(Material)) |name| {
             if (t.set.contains(@field(Trait, name))) @field(m, name) = @field(t.values, name);
         }
-        for (range_pairs) |pair| {
-            const low = m.channel(pair[0]);
-            const high = m.channel(pair[1]);
-            if (low.* <= high.*) continue;
-            if (!t.owns(pair[1])) low.* = high.* else if (!t.owns(pair[0])) high.* = low.* else std.mem.swap(u8, low, high);
-        }
+        m.orderRanges(t);
         return m;
     }
 
@@ -938,17 +968,19 @@ fn materialTexels(looks: Looks, cuts: *const Cuts, texels: *MaterialTexels) void
 
 // Every part's material and every cut's, in the `materialData` texture the material GLSL reads, and the cliff strata.
 pub const Finishes = struct {
-    strata: i32,
+    uniforms: render_target.Locations(Uniform),
     texture: ?rl.Texture2D = null,
     uploaded: ?struct { looks: Looks, cuts: Cuts } = null,
 
+    const Uniform = enum { cliffStrata };
+
     pub fn require(shader: rl.Shader) !Finishes {
-        return .{ .strata = (try render_target.requireLocations(enum { cliffStrata }, shader)).get(.cliffStrata) };
+        return .{ .uniforms = try render_target.requireLocations(Uniform, shader) };
     }
 
     pub fn deinit(f: *Finishes) void {
         if (f.texture) |t| rl.unloadTexture(t);
-        f.* = .{ .strata = f.strata };
+        f.* = .{ .uniforms = f.uniforms };
     }
 
     pub fn apply(f: *Finishes, shader: rl.Shader, looks: Looks, cuts: *const Cuts) !void {
@@ -958,7 +990,7 @@ pub const Finishes = struct {
         var texels: MaterialTexels = undefined;
         materialTexels(looks, cuts, &texels);
         try render_target.uploadFloat(&f.texture, &texels, material_columns, material_rows);
-        rl.setShaderValue(shader, f.strata, &looks.strata.factors(), .vec4);
+        f.uniforms.put(shader, .cliffStrata, looks.strata.factors());
         f.uploaded = .{ .looks = looks, .cuts = cuts.* };
     }
 };
@@ -973,14 +1005,12 @@ fn signedUnit(n: u8) f32 {
 }
 
 pub fn normalizeRanges(looks: *Looks) void {
-    for (std.enums.values(Part)) |part| {
-        const m = material(looks, part);
-        for (range_pairs) |pair| {
-            const low = m.channel(pair[0]);
-            const high = m.channel(pair[1]);
-            if (low.* > high.*) std.mem.swap(u8, low, high);
+    const Unowned = struct {
+        fn owns(_: @This(), _: Slider) bool {
+            return false;
         }
-    }
+    };
+    for (std.enums.values(Part)) |part| material(looks, part).orderRanges(Unowned{});
 }
 
 const world = @import("world.zig");

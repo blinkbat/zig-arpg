@@ -70,6 +70,7 @@ at: pib -11.5 2 0
 at: pib 9 -9.5 0
 at: pib 3 13 0
 at: bloat -5.2 9 0
+at: spine_spitter -6 14 90
 at: grass -2.11 0.51 53 1.02 seed=1719888007
 at: grass 1.81 -0.28 31 0.89 seed=4229115150
 at: grass 0.43 2.66 106 1 seed=472138490

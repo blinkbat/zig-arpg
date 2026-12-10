@@ -1,0 +1,281 @@
+const std = @import("std");
+
+pub const Hand = enum { right, left };
+
+pub const Item = enum {
+    sword,
+    bow,
+    mace,
+    poleaxe,
+    wand,
+    staff,
+    buckler,
+
+    pub fn name(item: Item) [:0]const u8 {
+        return switch (item) {
+            .sword => "Sword",
+            .bow => "Bow",
+            .mace => "Mace",
+            .poleaxe => "Poleaxe",
+            .wand => "Wand",
+            .staff => "Staff",
+            .buckler => "Buckler",
+        };
+    }
+
+    pub fn twoHanded(item: Item) bool {
+        return item == .bow or item == .poleaxe or item == .staff;
+    }
+
+    pub fn implement(item: Item) bool {
+        return item == .wand or item == .staff;
+    }
+
+    pub fn scaling(item: Item) ?Attribute {
+        return switch (item) {
+            .sword, .bow => .dexterity,
+            .mace, .poleaxe => .strength,
+            .wand, .staff => .intelligence,
+            .buckler => null,
+        };
+    }
+
+    pub fn swipeReach(item: Item, sword_reach: f32) f32 {
+        return switch (item) {
+            .mace => 0.47,
+            .poleaxe => 1.14,
+            else => sword_reach,
+        };
+    }
+};
+
+pub const Loadout = struct {
+    right: [2]Item = .{ .sword, .bow },
+    left: [2]Item = .{ .buckler, .wand },
+    right_slot: u1 = 0,
+    left_slot: u1 = 0,
+    last_swapped: Hand = .right,
+
+    pub fn slot(l: Loadout, hand: Hand) u1 {
+        return switch (hand) {
+            .right => l.right_slot,
+            .left => l.left_slot,
+        };
+    }
+
+    pub fn item(l: Loadout, hand: Hand, i: u1) Item {
+        return switch (hand) {
+            .right => l.right[i],
+            .left => l.left[i],
+        };
+    }
+
+    pub fn put(l: *Loadout, hand: Hand, i: u1, gear: Item) void {
+        switch (hand) {
+            .right => l.right[i] = gear,
+            .left => l.left[i] = gear,
+        }
+        if (i == l.slot(hand)) l.last_swapped = hand;
+    }
+
+    pub fn cycle(l: *Loadout, hand: Hand) void {
+        switch (hand) {
+            .right => l.right_slot ^= 1,
+            .left => l.left_slot ^= 1,
+        }
+        l.last_swapped = hand;
+    }
+
+    pub fn wielded(l: Loadout, hand: Hand) ?Item {
+        const right = l.item(.right, l.right_slot);
+        const left = l.item(.left, l.left_slot);
+        const occupied: ?Hand = if (right.twoHanded() and left.twoHanded())
+            l.last_swapped
+        else if (right.twoHanded())
+            .right
+        else if (left.twoHanded())
+            .left
+        else
+            null;
+        if (occupied != null and occupied.? != hand) return null;
+        return if (hand == .right) right else left;
+    }
+};
+
+pub const Spell = enum { firebolt };
+pub const Attribute = enum { strength, dexterity, intelligence, vitality, endurance, luck };
+pub const Branch = enum { root, strength, dexterity, intelligence };
+
+pub const NodeId = enum(u8) {
+    root = 0,
+    strength = 1,
+    vitality = 2,
+    strength_mastery = 3,
+    dexterity = 4,
+    endurance = 5,
+    dexterity_mastery = 6,
+    intelligence = 7,
+    luck = 8,
+    intelligence_mastery = 9,
+    fortitude = 10,
+    agility = 11,
+    intuition = 12,
+};
+
+pub const Node = struct {
+    label: [:0]const u8,
+    branch: Branch,
+    point: [2]f32,
+    links: []const NodeId,
+    attribute: Attribute = .strength,
+    gain: u8 = 0,
+};
+
+pub const nodes = std.EnumArray(NodeId, Node).init(.{
+    .root = .{ .label = "Root", .branch = .root, .point = .{ 0, 0 }, .links = &.{} },
+    .strength = .{ .label = "Strength", .branch = .strength, .point = .{ -0.27, 0.16 }, .links = &.{.root}, .attribute = .strength, .gain = 2 },
+    .vitality = .{ .label = "Vitality", .branch = .strength, .point = .{ -0.55, 0.32 }, .links = &.{.strength}, .attribute = .vitality, .gain = 2 },
+    .strength_mastery = .{ .label = "Strength mastery", .branch = .strength, .point = .{ -0.83, 0.48 }, .links = &.{.vitality}, .attribute = .strength, .gain = 4 },
+    .dexterity = .{ .label = "Dexterity", .branch = .dexterity, .point = .{ 0.27, 0.16 }, .links = &.{.root}, .attribute = .dexterity, .gain = 2 },
+    .endurance = .{ .label = "Endurance", .branch = .dexterity, .point = .{ 0.55, 0.32 }, .links = &.{.dexterity}, .attribute = .endurance, .gain = 2 },
+    .dexterity_mastery = .{ .label = "Dexterity mastery", .branch = .dexterity, .point = .{ 0.83, 0.48 }, .links = &.{.endurance}, .attribute = .dexterity, .gain = 4 },
+    .intelligence = .{ .label = "Intelligence", .branch = .intelligence, .point = .{ 0, -0.29 }, .links = &.{.root}, .attribute = .intelligence, .gain = 2 },
+    .luck = .{ .label = "Luck", .branch = .intelligence, .point = .{ 0, -0.58 }, .links = &.{.intelligence}, .attribute = .luck, .gain = 2 },
+    .intelligence_mastery = .{ .label = "Intelligence mastery", .branch = .intelligence, .point = .{ 0, -0.87 }, .links = &.{.luck}, .attribute = .intelligence, .gain = 4 },
+    .fortitude = .{ .label = "Fortitude", .branch = .strength, .point = .{ 0, 0.57 }, .links = &.{ .vitality, .endurance }, .attribute = .vitality, .gain = 2 },
+    .agility = .{ .label = "Agility", .branch = .dexterity, .point = .{ 0.55, -0.31 }, .links = &.{ .endurance, .luck }, .attribute = .endurance, .gain = 2 },
+    .intuition = .{ .label = "Intuition", .branch = .intelligence, .point = .{ -0.55, -0.31 }, .links = &.{ .luck, .vitality }, .attribute = .luck, .gain = 2 },
+});
+
+const ids = std.enums.values(NodeId);
+const mask = bit(.root);
+const valid_bits = valid: {
+    var all: u32 = 0;
+    for (ids) |id| all |= bit(id);
+    break :valid all & ~mask;
+};
+
+fn bit(id: NodeId) u32 {
+    return @as(u32, 1) << @intCast(@intFromEnum(id));
+}
+
+fn connected(owned: u32) bool {
+    const all = owned | mask;
+    var reached = mask;
+    while (reached != all) {
+        const before = reached;
+        for (ids) |id| {
+            const here = bit(id);
+            if (all & here == 0) continue;
+            for (nodes.get(id).links) |link| {
+                const there = bit(link);
+                if (all & there != 0 and reached & (here | there) != 0) reached |= here | there;
+            }
+        }
+        if (reached == before) return false;
+    }
+    return true;
+}
+
+pub const Tree = struct {
+    owned: u32 = 0,
+    unspent: u8 = 0,
+
+    pub fn has(t: Tree, id: NodeId) bool {
+        return id == .root or t.owned & bit(id) != 0;
+    }
+
+    pub fn valid(t: Tree) bool {
+        return t.owned & ~valid_bits == 0 and t.unspent + @as(usize, @popCount(t.owned)) <= ids.len - 1 and connected(t.owned);
+    }
+
+    pub fn canBuy(t: Tree) bool {
+        return t.unspent + @as(usize, @popCount(t.owned)) < ids.len - 1;
+    }
+
+    pub fn buy(t: *Tree, souls: *u16, price: u16) bool {
+        if (souls.* < price or !t.canBuy()) return false;
+        souls.* -= price;
+        t.unspent += 1;
+        return true;
+    }
+
+    pub fn reachable(t: Tree, id: NodeId) bool {
+        return connected(t.owned | (bit(id) & ~mask));
+    }
+
+    pub fn allocate(t: *Tree, id: NodeId) bool {
+        if (t.unspent == 0 or t.has(id) or !t.reachable(id)) return false;
+        t.owned |= bit(id);
+        t.unspent -= 1;
+        return true;
+    }
+
+    pub fn canRefund(t: Tree, id: NodeId) bool {
+        return id != .root and t.has(id) and connected(t.owned & ~bit(id));
+    }
+
+    pub fn refund(t: *Tree, id: NodeId) bool {
+        if (!t.canRefund(id)) return false;
+        t.owned &= ~bit(id);
+        t.unspent += 1;
+        return true;
+    }
+
+    pub fn bonus(t: Tree, attribute: Attribute) u8 {
+        var gain: u8 = 0;
+        for (ids) |id| {
+            const node = nodes.get(id);
+            if (node.attribute == attribute and t.has(id)) gain += node.gain;
+        }
+        return gain;
+    }
+};
+
+pub const Character = struct {
+    souls: u16 = 0,
+    loadout: Loadout = .{},
+    tree: Tree = .{},
+    memorized: ?Spell = null,
+};
+
+test "hand slots cycle separately and two-handed gear puts the other item away" {
+    var l = Loadout{};
+    try std.testing.expectEqual(Item.sword, l.wielded(.right).?);
+    try std.testing.expectEqual(Item.buckler, l.wielded(.left).?);
+    l.cycle(.left);
+    try std.testing.expectEqual(Item.wand, l.wielded(.left).?);
+    l.cycle(.right);
+    try std.testing.expectEqual(Item.bow, l.wielded(.right).?);
+    try std.testing.expect(l.wielded(.left) == null);
+    l.cycle(.right);
+    try std.testing.expectEqual(Item.wand, l.wielded(.left).?);
+    l.put(.left, 1, .staff);
+    try std.testing.expect(l.wielded(.right) == null);
+    try std.testing.expectEqual(Item.staff, l.wielded(.left).?);
+    l.cycle(.left);
+    try std.testing.expectEqual(Item.sword, l.wielded(.right).?);
+    try std.testing.expectEqual(Item.buckler, l.wielded(.left).?);
+}
+
+test "tree purchases and refunds preserve the pool and root connectivity" {
+    var t = Tree{};
+    var souls: u16 = 9;
+    try std.testing.expect(!t.buy(&souls, 10));
+    try std.testing.expectEqual(@as(u16, 9), souls);
+    try std.testing.expectEqual(@as(u8, 0), t.unspent);
+    souls = 50;
+    for (0..5) |_| try std.testing.expect(t.buy(&souls, 10));
+    try std.testing.expect(!t.allocate(.vitality));
+    try std.testing.expect(t.allocate(.strength));
+    try std.testing.expect(t.allocate(.vitality));
+    try std.testing.expect(t.allocate(.fortitude));
+    try std.testing.expect(!t.canRefund(.strength));
+    try std.testing.expect(t.allocate(.endurance));
+    try std.testing.expect(t.allocate(.dexterity));
+    try std.testing.expect(t.refund(.strength));
+    try std.testing.expectEqual(@as(u8, 1), t.unspent);
+    try std.testing.expectEqual(@as(u16, 0), souls);
+    try std.testing.expectEqual(@as(u8, 4), t.bonus(.vitality));
+    try std.testing.expect(t.valid());
+}

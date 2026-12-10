@@ -178,13 +178,19 @@ pub fn grow(t: Tree, shared: gen.Recipes) Growth {
     return .{ .trunk = limb, .prng = prng, .seed = seed, .sample = sample, .leaf_sample = leaves, .bearing = bearing };
 }
 
-// The basal flare contains the entire bole at walking height. Bending and leaning resume above it.
+// The basal flare contains the entire bole at walking height. Bending and leaning resume above it and never droop back into it.
 // Its horizontal octagon is consequently the exact standing-body projection for every recipe.
 fn pin(t: Tree, limb: *Limb) void {
     limb.nodes[0].p = v(t.x, masonry.floor_y, t.z);
     limb.nodes[0].r = t.footRadius();
+    const band_top = masonry.body_height + t.sink;
+    var risen = false;
     for (limb.nodes[1..limb.len], limb.nodes[0 .. limb.len - 1]) |*node, prior| {
-        if (prior.p.y >= masonry.body_height + t.sink) break;
+        risen = risen or prior.p.y >= band_top;
+        if (risen) {
+            node.p.y = @max(node.p.y, band_top);
+            continue;
+        }
         const dx = node.p.x - t.x;
         const dz = node.p.z - t.z;
         const reach = gauge(dx, dz);
@@ -293,8 +299,8 @@ fn leafy(t: Tree, r: Random, style: gen.Tree, bearing: *f32) Limb {
             .bent => {},
             .straight => plumb(node, base),
             .windswept => {
-                node.p.x += @cos(lean) * y * y * 0.12;
-                node.p.z += @sin(lean) * y * y * 0.12;
+                node.p.x += @cos(lean) * y * y * 0.12 / t.scale;
+                node.p.z += @sin(lean) * y * y * 0.12 / t.scale;
             },
         }
     }
@@ -317,4 +323,20 @@ fn snag(t: Tree, r: Random, style: gen.Snag) Limb {
         },
     };
     return trunk;
+}
+
+test "every trunk node at walking height stays inside the foot for any recipe, scale and lean" {
+    var escaped: usize = 0;
+    for ([_]gen.Tree{ .{ .trunk = .windswept, .trunk_height = .tall }, .{ .trunk = .bent, .trunk_height = .tall }, .{ .trunk = .windswept } }) |recipe| {
+        for (0..40) |seed| for ([_]f32{ 1, 2, 3, 4 }) |scale| for (0..24) |b| {
+            const t = Tree{ .x = 0, .z = 0, .scale = scale, .seed = seed, .snag = false, .lean = .degrees(30, @as(f32, @floatFromInt(b)) * 15) };
+            const limb = grow(t, .{ .tree = recipe }).trunk;
+            for (limb.nodes[1..limb.len]) |node| {
+                if (node.p.y >= masonry.body_height + t.sink) continue;
+                if (gauge(node.p.x - t.x, node.p.z - t.z) > t.footRadius() - node.r + 0.0001) escaped += 1;
+            }
+        };
+    }
+    std.debug.print("trunk nodes escaping the foot: {d}\n", .{escaped});
+    try std.testing.expectEqual(@as(usize, 0), escaped);
 }

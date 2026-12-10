@@ -36,7 +36,7 @@ pub const Flowers = struct {
 
 pub const Kind = std.meta.FieldEnum(Recipes);
 
-const controls = @import("controls.zig");
+const calc = @import("calc.zig");
 
 fn rowField(comptime R: type, row: usize) std.meta.FieldEnum(R) {
     return @enumFromInt(row);
@@ -176,7 +176,7 @@ pub const Recipes = struct {
                         selected.* = if (@TypeOf(selected.*) == u16)
                             (if (forward) selected.* +% 1 else selected.* -% 1)
                         else
-                            controls.cycle(@TypeOf(selected.*), selected.*, forward);
+                            calc.cycle(@TypeOf(selected.*), selected.*, forward);
                     },
                 }
             },

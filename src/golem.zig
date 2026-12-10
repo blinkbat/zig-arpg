@@ -52,6 +52,19 @@ const mouth_bared: f32 = 0.08;
 const mouth_agape: f32 = 0.22;
 const fang_share: f32 = 0.6;
 const tell_glow = paper.tell_glow;
+const crumble_time: f32 = 0.9;
+const heap_time: f32 = 1.0;
+pub const crumble_hold = crumble_time + heap_time;
+// The share of the crumble each piece spends falling.
+const shard_fall: f32 = 0.6;
+const slump: f32 = 0.45;
+const heap_core: f32 = 0.4;
+const melt_flatten: f32 = 0.8;
+const melt_spread: f32 = 0.25;
+const start_jitter: f32 = 0.15;
+const max_veer: f32 = 0.5;
+const fly_jitter: f32 = 0.4;
+const tip_jitter: f32 = 0.15;
 
 fn planted(phase: f32) bool {
     return motion.stride(phase + 0.001, 0).hip < motion.stride(phase, 0).hip;
@@ -133,6 +146,11 @@ pub const Pose = struct {
     // 1 with teeth bared through a blow; 1 with the jaw dropped and eye shut when hit.
     grit: f32 = 0,
     wince: f32 = 0,
+    // 0 standing, 1 slumped into heaps of mud.
+    crumble: f32 = 0,
+    // 0 heaped, 1 sunk into flat puddles as the body fades.
+    melt: f32 = 0,
+    scatter: std.EnumArray(Shard, Break) = breaks,
     fitting: @import("wardrobe.zig").Fitting = .{},
 
     fn gape(p: Pose) f32 {
@@ -197,17 +215,72 @@ pub const Pose = struct {
         return Map.init(&p).world(a);
     }
 
+    // `fate` shuffles when and where each piece goes.
+    fn fallApart(p: *Pose, seconds: f32, fate: u32) void {
+        var prng = std.Random.DefaultPrng.init(fate);
+        const r = prng.random();
+        for (std.enums.values(Shard)) |s| {
+            var b = breaks.get(s);
+            b.start = std.math.clamp(b.start + calc.between(r, -start_jitter, start_jitter), 0, 1 - shard_fall);
+            const veer = Rotation.of(calc.between(r, -max_veer, max_veer));
+            b.fly = vm.vector3Scale(veer.yaw(b.fly), calc.between(r, 1 - fly_jitter, 1 + fly_jitter));
+            if (b.topple) |*t| {
+                t.toward = veer.yaw(t.toward);
+                t.tip *= calc.between(r, 1 - tip_jitter, 1);
+            }
+            p.scatter.set(s, b);
+        }
+        p.crumble = calc.ramp(seconds, 0, crumble_time);
+        p.wave += wave_rate * (crumble_time * (p.crumble - p.crumble * p.crumble / 2) - seconds);
+        p.melt = calc.ease(seconds, crumble_time, crumble_hold + game.corpse_fade);
+        p.hop *= 1 - p.crumble;
+        p.wince = 1;
+    }
+
+    // The body-space point each piece falls about and lands on.
+    fn shardBase(p: Pose, s: Shard) V {
+        return switch (s) {
+            .left_leg => v(-stance_x, 0, 0),
+            .right_leg => v(stance_x, 0, 0),
+            .torso => p.torso(v(0, hip_y, 0)),
+            .head => p.torso(v(head_center.x, head_center.y - head_radii.y, head_center.z)),
+            .short_arm => p.torso(arm_socket),
+            .pillar => p.shoulder(),
+        };
+    }
+
+    fn shardEnd(p: Pose, s: Shard) V {
+        return switch (s) {
+            .short_arm => p.torso(p.hand),
+            .pillar => p.fist(),
+            .left_leg, .right_leg, .torso, .head => p.shardBase(s),
+        };
+    }
+
     pub fn bounds(p: Pose) paper.Bounds {
-        const core = v(0, 1.25, 0);
-        return .{ .center = p.world(core), .radius = scale * @max(1.85, vm.vector3Distance(core, p.fist()) + knuckle + 0.15) };
+        const core = v(0, std.math.lerp(1.25, heap_core, p.crumble), 0);
+        const landed = if (Crumble.of(&p, .pillar)) |c| c.apply(p.fist()) else p.fist();
+        return .{ .center = p.world(core), .radius = scale * @max(1.85, vm.vector3Distance(core, landed) + knuckle + 0.15) };
     }
 };
 
-const animated = .{ "pivot", "twist", "tilt", "roll", "drop", "brace", "swing", "rise", "length" };
+const PoseField = std.meta.FieldEnum(Pose);
+const animated = [_]PoseField{ .pivot, .twist, .tilt, .roll, .drop, .brace, .swing, .rise, .length };
+const held = [_]PoseField{ .pos, .face, .stride, .pace, .hop, .hand, .wave, .grit, .wince, .crumble, .melt, .scatter, .fitting };
+
+comptime {
+    for (std.enums.values(PoseField)) |field| {
+        const listed = std.mem.indexOfScalar(PoseField, &animated, field) != null;
+        if (listed == (std.mem.indexOfScalar(PoseField, &held, field) != null)) @compileError("golem pose field ." ++ @tagName(field) ++ " must be either blended or held by mix");
+    }
+}
 
 fn mix(a: Pose, b: Pose, u: f32) Pose {
     var out = a;
-    inline for (animated) |name| @field(out, name) = std.math.lerp(@field(a, name), @field(b, name), u);
+    inline for (animated) |field| {
+        const name = @tagName(field);
+        @field(out, name) = std.math.lerp(@field(a, name), @field(b, name), u);
+    }
     out.hand = vm.vector3Lerp(a.hand, b.hand, u);
     return out;
 }
@@ -215,12 +288,13 @@ fn mix(a: Pose, b: Pose, u: f32) Pose {
 
 const Blow = game.GolemBlow;
 
+const contact = fist_radius + arena.actor_radius;
+
 // How far out a blow's fist travels so its edge meets an opponent standing at `reach`.
 fn fistReach(reach: f32) f32 {
-    return reach - fist_radius - arena.actor_radius;
+    return reach - contact;
 }
 
-const contact = fist_radius + arena.actor_radius;
 const sweep_radius = fistReach(game.golem_blows.get(.sweep).reach);
 // The fist turns short of the wedge's edge by the angle its contact spans there.
 pub const sweep_edge = std.math.acos(@as(f32, game.golem_blows.get(.sweep).zone.sweep)) - std.math.asin(contact / sweep_radius);
@@ -362,14 +436,80 @@ pub fn of(foe: game.Foe, time: f32) Pose {
     const lowest_fist = knuckle + 0.035;
     if (pose.fist().y < lowest_fist and blow != .slam and (foe.state == .windup or foe.state == .recover))
         pose.rise = std.math.asin(std.math.clamp((lowest_fist - pose.shoulder().y) / pose.length, -1, 1));
+    if (foe.slain) |seconds| pose.fallApart(seconds, foe.fate);
     return pose;
 }
 
 const Space = enum { body, torso };
 
+const Shard = enum { left_leg, right_leg, torso, head, short_arm, pillar };
+
+const Topple = struct { toward: V, tip: f32 };
+
+// When a piece lets go, how far it slides and the height its base settles at; an arm with no topple lays itself flat along its own heading.
+const Break = struct { start: f32, fly: V, rest: f32, topple: ?Topple = null };
+
+const breaks = std.EnumArray(Shard, Break).init(.{
+    .left_leg = .{ .start = 0.3, .fly = v(-0.25, 0, 0), .rest = 0.12, .topple = .{ .toward = v(-1, 0, 0.2), .tip = 1.35 } },
+    .right_leg = .{ .start = 0.35, .fly = v(0.25, 0, 0), .rest = 0.1, .topple = .{ .toward = v(1, 0, -0.15), .tip = 1.35 } },
+    .torso = .{ .start = 0.15, .fly = v(0, 0, -0.35), .rest = 0.3, .topple = .{ .toward = v(0.1, 0, -1), .tip = 1.25 } },
+    .head = .{ .start = 0, .fly = v(0.25, 0, 0.55), .rest = 0.2, .topple = .{ .toward = v(0.35, 0, 1), .tip = 1.1 } },
+    .short_arm = .{ .start = 0.05, .fly = v(0.1, 0, 0.1), .rest = 0.15 },
+    .pillar = .{ .start = 0.1, .fly = v(-0.2, 0, 0.1), .rest = 0.3 },
+});
+
+comptime {
+    for (breaks.values) |b| if (b.start + shard_fall > 1) @compileError("every golem piece must land by the end of the crumble");
+}
+
+const Hinge = struct { axis: V, angle: f32 };
+
+fn toppling(t: Topple) Hinge {
+    return .{ .axis = vm.vector3Normalize(vm.vector3CrossProduct(v(0, 1, 0), t.toward)), .angle = t.tip };
+}
+
+// Swings the arm from `root` toward `end` level with the ground, outward when it hangs straight.
+fn laying(root: V, end: V) Hinge {
+    const along_arm = vm.vector3Normalize(vm.vector3Subtract(end, root));
+    const heading = v(along_arm.x, 0, along_arm.z);
+    const level = if (vm.vector3Length(heading) > 0.05) vm.vector3Normalize(heading) else v(std.math.sign(root.x), 0, 0);
+    return .{ .axis = vm.vector3Normalize(vm.vector3CrossProduct(along_arm, level)), .angle = std.math.acos(std.math.clamp(vm.vector3DotProduct(along_arm, level), -1, 1)) };
+}
+
+const Crumble = struct {
+    base: V,
+    turn: rl.Quaternion,
+    shift: V,
+    squash: f32,
+    spread: f32,
+
+    fn of(p: *const Pose, s: Shard) ?Crumble {
+        const b = p.scatter.get(s);
+        const u = calc.ramp(p.crumble, b.start, b.start + shard_fall);
+        if (u == 0) return null;
+        const fallen = u * u;
+        const base = p.shardBase(s);
+        const hinge = if (b.topple) |t| toppling(t) else laying(base, p.shardEnd(s));
+        return .{
+            .base = base,
+            .turn = vm.quaternionFromAxisAngle(hinge.axis, hinge.angle * fallen),
+            .shift = v(b.fly.x * fallen, (b.rest - base.y) * fallen, b.fly.z * fallen),
+            .squash = (1 - slump * fallen) * (1 - melt_flatten * p.melt),
+            .spread = 1 + melt_spread * p.melt,
+        };
+    }
+
+    fn apply(c: Crumble, a: V) V {
+        const landing = vm.vector3Add(c.base, c.shift);
+        const q = vm.vector3Add(landing, vm.vector3RotateByQuaternion(vm.vector3Subtract(a, c.base), c.turn));
+        return v(landing.x + (q.x - landing.x) * c.spread, @max(0, q.y * c.squash), landing.z + (q.z - landing.z) * c.spread);
+    }
+};
+
 const Map = struct {
     pose: *const Pose,
     space: Space = .torso,
+    shard: ?Crumble = null,
     pivot: Rotation,
     twist: Rotation,
     tilt: Rotation,
@@ -408,7 +548,8 @@ const Map = struct {
     }
 
     pub fn point(m: Map, a: V) V {
-        return m.world(if (m.space == .torso) m.torso(a) else a);
+        const q = if (m.space == .torso) m.torso(a) else a;
+        return m.world(if (m.shard) |c| c.apply(q) else q);
     }
 };
 
@@ -417,6 +558,12 @@ const Paper = paper.Figure(Map);
 fn in(p: Paper, space: Space) Paper {
     var q = p;
     q.map.space = space;
+    return q;
+}
+
+fn broken(p: Paper, s: Shard) Paper {
+    var q = p;
+    q.map.shard = Crumble.of(q.map.pose, s);
     return q;
 }
 
@@ -544,10 +691,10 @@ const scrawny_leg = Build{ .radii = .{ 0.13, 0.085, 0.112, 0.072, 0.08 }, .foot 
 
 fn legs(p: Paper) void {
     const body = in(p, .body);
-    const skin = body.painted(.mud);
     for ([_]f32{ -1, 1 }) |side| {
         const l = leg(p.map.pose.*, side);
         const frame = if (side == weak_side) scrawny_leg else strong_leg;
+        const skin = broken(body, if (side < 0) .left_leg else .right_leg).painted(.mud);
         limb(skin, &l.stations(), &frame.radii, 3 + side, mud, .{ .station = 2, .vertex = if (side < 0) 3 else 0, .length = 0.11, .width = 0.029 });
         const turn = Rotation.of(-l.pitch);
         const foot = Frame{ .x = v(1, 0, 0), .y = turn.pitchAbout(v(0, 1, 0), 0), .z = turn.pitchAbout(v(0, 0, 1), 0) };
@@ -569,7 +716,8 @@ const head_radii = v(0.40, 0.44, 0.36);
 const head_seed: f32 = 1.3;
 const mound_center = v(-0.58, 1.86, -0.02);
 
-fn trunk(p: Paper) void {
+fn trunk(whole: Paper) void {
+    const p = broken(whole, .torso);
     const skin = p.painted(.mud);
     const sides = 9;
     var previous: [sides]V = undefined;
@@ -584,7 +732,7 @@ fn trunk(p: Paper) void {
         previous = ring;
     }
     skin.fan(v(-0.05, 1.92, 0), &previous, mud);
-    blob(skin, head_center, level_frame, head_radii, head_seed, mud_light, mud);
+    blob(broken(whole, .head).painted(.mud), head_center, level_frame, head_radii, head_seed, mud_light, mud);
     const shelf = paper.ring(7, v(-0.67, 2.18, -0.05), 0.32, 0.27);
     const ledge = paper.ring(7, v(-0.64, 2.06, -0.04), 0.42, 0.36);
     const under = paper.ring(7, v(-0.57, 1.72, -0.02), 0.38, 0.34);
@@ -622,7 +770,6 @@ fn face(p: Paper, glare: bool) void {
     flat.fan(along(along(along(iris, normal, 0.012), across, 0.02), up, 0.025), &shine, 0xffffff);
     const lid = paper.lid(eye_sides, along(center, normal, 0.016), across, up, eye_width, eye_depth, p.map.pose.wince);
     flat.fan(lid.center, &lid.edge, mud_light);
-    mouth(p);
 }
 
 const frown = [_][2]f32{ .{ 0.0, 1.71 }, .{ 0.02, 1.75 }, .{ 0.08, 1.78 }, .{ 0.15, 1.785 }, .{ 0.23, 1.74 }, .{ 0.3, 1.66 }, .{ 0.33, 1.58 } };
@@ -690,18 +837,54 @@ fn torsoFront(x: f32, y: f32) f32 {
     return cz + 1.12 * rz * @sqrt(1 - u * u);
 }
 
+const hand_radii = v(0.15, 0.15, 0.17);
+
+fn shortArmBones(pose: Pose) paper.TwoBone {
+    return paper.twoBone(pose.torso(arm_socket), pose.torso(pose.hand), upper_arm, forearm, v(0.6, -0.3, -0.75));
+}
+
+pub fn swingPoints(pose: Pose, blow: Blow, fractions: [2]f32) [2]V {
+    const root, const end, const past = if (blow == .whack) arm: {
+        const bones = shortArmBones(pose);
+        break :arm .{ bones.middle, bones.end, hand_radii.z };
+    } else .{ pose.shoulder(), pose.fist(), knuckle };
+    const outer = along(end, vm.vector3Normalize(vm.vector3Subtract(end, root)), past);
+    const map = Map.init(&pose);
+    var points: [2]V = undefined;
+    for (&points, fractions) |*point, fraction| point.* = map.world(vm.vector3Lerp(root, outer, fraction));
+    return points;
+}
+
+test "paired golem swing points match separate limb samples" {
+    const fractions = [2]f32{ 0.82, 1 };
+    for (std.enums.values(Blow)) |blow| {
+        var foe = golemAt(.windup, blow, 0.9);
+        foe.pos = v(3, 2, -4);
+        foe.face = v(0.8, 0, 0.6);
+        const pose = of(foe, 1.5);
+        for (swingPoints(pose, blow, fractions), fractions) |point, fraction| {
+            const root, const end, const past = if (blow == .whack) arm: {
+                const bones = shortArmBones(pose);
+                break :arm .{ bones.middle, bones.end, hand_radii.z };
+            } else .{ pose.shoulder(), pose.fist(), knuckle };
+            const outer = along(end, vm.vector3Normalize(vm.vector3Subtract(end, root)), past);
+            try std.testing.expectEqual(pose.world(vm.vector3Lerp(root, outer, fraction)), point);
+        }
+    }
+}
+
 fn shortArm(p: Paper) void {
     const pose = p.map.pose;
     const body = in(p, .body);
     const skin = body.painted(.mud);
     const shoulder = pose.torso(arm_socket);
-    const solved = paper.twoBone(shoulder, pose.torso(pose.hand), upper_arm, forearm, v(0.6, -0.3, -0.75));
+    const solved = shortArmBones(pose.*);
     const hand = solved.end;
     const elbow = solved.middle;
     const wrist = along(elbow, vm.vector3Normalize(vm.vector3Subtract(hand, elbow)), forearm - 0.08);
     limb(skin, &.{ shoulder, elbow, wrist }, &.{ 0.15, 0.13, 0.11 }, 6.2, mud, .{ .station = 1, .vertex = 4, .length = 0.08, .width = 0.026 });
     const grip = frameAlong(vm.vector3Subtract(hand, elbow));
-    blob(skin, hand, grip, v(0.15, 0.15, 0.17), 7.4, mud, mud_dark);
+    blob(skin, hand, grip, hand_radii, 7.4, mud, mud_dark);
     blob(skin, along(along(hand, grip.y, 0.1), grip.x, -0.08), grip, v(0.06, 0.06, 0.07), 8.1, mud, mud);
 }
 
@@ -789,8 +972,16 @@ fn arcTouches(center: V, a: V, b: V, target: V) bool {
     const to = vm.vector3Subtract(b, center);
     const at = vm.vector3Subtract(target, center);
     const turn = calc.crossXZ(from, to);
+    if (turn == 0) return calc.distSquaredXZ(a, target) <= contact * contact or calc.distSquaredXZ(b, target) <= contact * contact;
     const between = calc.crossXZ(from, at) * turn >= 0 and calc.crossXZ(at, to) * turn >= 0;
     return between and @abs(calc.lengthXZ(at) - calc.lengthXZ(from)) <= contact;
+}
+
+test "a stationary sweep arc only touches near the fist" {
+    const center = v(0, 0, 0);
+    const fist = v(0, 0, 3);
+    try std.testing.expect(arcTouches(center, fist, fist, fist));
+    try std.testing.expect(!arcTouches(center, fist, fist, v(3, 0, 0)));
 }
 
 fn pillar(p: Paper) void {
@@ -811,9 +1002,10 @@ fn pillar(p: Paper) void {
 fn emit(p: Paper, glare: bool) void {
     legs(p);
     trunk(p);
-    face(p, glare);
-    shortArm(p);
-    pillar(p);
+    face(broken(p, .head), glare);
+    mouth(broken(p, .torso));
+    shortArm(broken(p, .short_arm));
+    pillar(broken(p, .pillar));
 }
 
 const rest_pose = Pose{ .pos = v(0, 0, 0) };
@@ -858,7 +1050,7 @@ fn golemAt(state: game.FoeState, blow: Blow, progress: f32) game.Foe {
     var foe = game.Foe.spawn(.golem, v(0, 0, 0));
     foe.state = state;
     foe.blow = @intFromEnum(blow);
-    if (state == .windup) foe.setWindupProgress(progress) else foe.timer = (1 - progress) * foe.attack().recover;
+    if (state == .windup) foe.setWindupProgress(progress) else foe.setRecoverProgress(progress);
     return foe;
 }
 
@@ -940,6 +1132,79 @@ test "every vertex stays inside the bounds and above the ground through each blo
     };
 }
 
+test "a slain golem falls apart into low heaps of mud inside its bounds" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    for ([_]game.FoeState{ .idle, .windup, .recover, .stagger }) |state| for (std.enums.values(Blow)) |blow| {
+        var foe = golemAt(state, blow, 0.7);
+        var highest: f32 = 0;
+        for (0..9) |i| {
+            foe.slain = crumble_hold * @as(f32, @floatFromInt(i)) / 8;
+            const pose = of(foe, 1.3);
+            const box = pose.bounds();
+            highest = 0;
+            for (vertices(pose, &mesh)) |vertex| {
+                try std.testing.expect(box.contains(vertex.p) and vertex.p.y >= foe.pos.y);
+                highest = @max(highest, vertex.p.y - foe.pos.y);
+            }
+        }
+        std.debug.print("{s} {s} golem heaps reach {d:.3}\n", .{ @tagName(state), @tagName(blow), highest });
+        try std.testing.expect(highest < 0.45 * height);
+        const pose = of(foe, 1.3);
+        const head = Crumble.of(&pose, .head).?.apply(pose.shardBase(.head));
+        const torso = Crumble.of(&pose, .torso).?.apply(pose.shardBase(.torso));
+        try std.testing.expect(calc.distXZ(head, torso) > 0.5);
+    };
+}
+
+test "a dissolving golem's heaps lie still and sink into flat puddles as it fades" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var foe = golemAt(.idle, .whack, 0);
+    const killed: f32 = 5;
+    var tops: [2]f32 = .{ 0, 0 };
+    var waves: [2]f32 = undefined;
+    for ([_]f32{ crumble_time, crumble_hold + game.corpse_fade }, &tops, &waves) |seconds, *top, *wave| {
+        foe.slain = seconds;
+        const pose = of(foe, killed + seconds);
+        wave.* = pose.wave;
+        const box = pose.bounds();
+        for (vertices(pose, &mesh)) |vertex| {
+            try std.testing.expect(box.contains(vertex.p) and vertex.p.y >= foe.pos.y);
+            top.* = @max(top.*, vertex.p.y - foe.pos.y);
+        }
+    }
+    try std.testing.expectApproxEqAbs(waves[0], waves[1], 1e-4);
+    try std.testing.expect(tops[1] < (1 - 0.5 * melt_flatten) * tops[0]);
+}
+
+test "each fate breaks the golem apart in its own order, every heap low and inside its bounds" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var firsts = std.EnumSet(Shard){};
+    for (0..16) |fate| {
+        var foe = golemAt(.recover, .sweep, 0.5);
+        foe.fate = @intCast(fate);
+        var first: ?Shard = null;
+        for (0..12) |i| {
+            foe.slain = (crumble_hold + game.corpse_fade) * @as(f32, @floatFromInt(i)) / 11;
+            const pose = of(foe, 1.3);
+            const box = pose.bounds();
+            for (vertices(pose, &mesh)) |vertex| try std.testing.expect(box.contains(vertex.p) and vertex.p.y >= foe.pos.y);
+            if (first == null) for (std.enums.values(Shard)) |s| {
+                if (Crumble.of(&pose, s) != null and (first == null or pose.scatter.get(s).start < pose.scatter.get(first.?).start)) first = s;
+            };
+            if (foe.slain.? >= crumble_time) {
+                var highest: f32 = 0;
+                for (mesh.vertices.items) |vertex| highest = @max(highest, vertex.p.y - foe.pos.y);
+                try std.testing.expect(highest < 0.45 * height);
+            }
+        }
+        firsts.insert(first.?);
+    }
+    try std.testing.expect(firsts.count() > 1);
+}
+
 test "the slam's fist comes down on the ground at the far end of its lane" {
     const slam = game.golem_blows.get(.slam);
     const pose = of(golemAt(.windup, .slam, 1), 0);
@@ -948,7 +1213,7 @@ test "the slam's fist comes down on the ground at the far end of its lane" {
     try std.testing.expect(airborne.hop * scale > 0.23 and pose.hop < 0.001);
     try std.testing.expectApproxEqAbs(fist_radius, fist.y, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 0), fist.x, 0.001);
-    try std.testing.expectApproxEqAbs(slam.reach - fist_radius - arena.actor_radius, fist.z, 0.001);
+    try std.testing.expectApproxEqAbs(fistReach(slam.reach), fist.z, 0.001);
     const raised = of(golemAt(.windup, .slam, 0.8), 0);
     try std.testing.expect(raised.world(raised.fist()).y > 4);
     const dragged = of(golemAt(.recover, .slam, 0.3), 0);

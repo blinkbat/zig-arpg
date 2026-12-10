@@ -22,53 +22,9 @@ const V = rl.Vector3;
 const v = V.init;
 const gpa = std.heap.page_allocator;
 
-pub fn rayHitsSphere(ray: rl.Ray, center: V, radius: f32) ?f32 {
-    const o = rl.math.vector3Subtract(ray.position, center);
-    const along = -rl.math.vector3DotProduct(o, ray.direction);
-    if (along < 0) return null;
-    const closest = rl.math.vector3Add(o, rl.math.vector3Scale(ray.direction, along));
-    const miss = rl.math.vector3Length(closest);
-    if (miss > radius) return null;
-    return miss / radius;
-}
-
-fn rayAt(ray: rl.Ray, t: f32) V {
-    return @import("paper.zig").along(ray.position, ray.direction, t);
-}
-
-fn rayToHeight(ray: rl.Ray, y: f32) f32 {
-    return calc.heightT(ray.position, ray.direction, y);
-}
-
-fn heightHit(ray: rl.Ray, y: f32) ?V {
-    return calc.heightHit(ray.position, ray.direction, y);
-}
-
-pub fn groundHit(ray: rl.Ray, ground: *const terrain.Ground) ?V {
-    const plane = heightHit(ray, arena.floor_y) orelse return null;
-    if (ground.flat) return plane;
-    const below = struct {
-        fn at(g: *const terrain.Ground, p: V) bool {
-            return p.y <= g.surfaceY(p.x, p.z);
-        }
-    }.at;
-    var t = @max(0, rayToHeight(ray, arena.floor_y + terrain.levelRise(terrain.max_level)));
-    const last = rayToHeight(ray, arena.floor_y + terrain.levelRise(terrain.min_level) - 1);
-    var prev = t;
-    while (t <= last) : (t += terrain.cell * 0.2) {
-        if (below(ground, rayAt(ray, t))) {
-            var lo = prev;
-            var hi = t;
-            for (0..10) |_| {
-                const mid = (lo + hi) / 2;
-                if (below(ground, rayAt(ray, mid))) hi = mid else lo = mid;
-            }
-            return rayAt(ray, hi);
-        }
-        prev = t;
-    }
-    return plane;
-}
+const pick_math = @import("pick.zig");
+const heightHit = pick_math.heightHit;
+const groundHit = pick_math.groundHit;
 
 pub const Request = union(enum) { none, preview, looks: wardrobe.Looks, menu: Menu, session: SessionRequest };
 
@@ -80,7 +36,9 @@ pub fn sessionKey(in: Input) ?SessionRequest {
     return null;
 }
 
-const one_entry_keys = std.EnumSet(editor_input.Key).init(.{ .undo = true, .redo = true, .delete = true, .duplicate = true, .copy = true, .paste = true, .reroll = true });
+// Each is its own undo entry, so none may land inside an open drag or slider gesture.
+const entry_keys = [_]editor_input.Key{ .delete, .copy, .paste, .duplicate, .reroll };
+const one_entry_keys = std.EnumSet(editor_input.Key).initMany(&(entry_keys ++ [_]editor_input.Key{ .undo, .redo }));
 
 pub const drag_threshold: f32 = 4;
 
@@ -114,24 +72,66 @@ pub const BoxSelect = struct {
 
 // The placement under the cursor: the sphere the ray passes closest to the centre of, relative to its size.
 pub fn pick(e: *const Editor, ray: rl.Ray) ?u32 {
-    var near = Nearest{};
-    for (e.map.placements.items, 0..) |p, i| near.offer(ray, e.bound(p), i);
-    const marker = rl.math.vector3Add(e.groundPoint(e.startStandIn()), v(0, @import("game.zig").focus_y, 0));
-    if (rayHitsSphere(ray, marker, 0.7)) |s| if (s < near.score) return start_id;
+    var near = pick_math.Nearest{};
+    for (e.map.placements.items, 0..) |p, i| {
+        if (p.kind.bridge()) {
+            const span = e.bridgeLayout(p);
+            const at = span.deckHit(ray) orelse continue;
+            const q = span.local(at.x, at.z);
+            const score = 0.05 + 0.75 * @abs(q.x) / span.widthAt(q.y / span.run);
+            if (score < near.score) near = .{ .index = i, .score = score };
+        } else near.offer(ray, e.bound(p), i);
+    }
+    if (pick_math.rayHitsSphere(ray, e.startPickCenter(), editor.start_marker.pick_radius)) |s| if (s < near.score) return start_id;
     return if (near.index) |i| e.map.placements.items[i].id else null;
 }
 
-pub const Nearest = struct {
-    index: ?usize = null,
-    score: f32 = std.math.inf(f32),
+test "right-clicking a bridge tip sets only that bridge's felling bank and undoes in one step" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const a = try e.place(.{ .kind = .trunk_bridge, .x = -3, .z = 2, .yaw = 90, .shape = .{ .w = 6, .d = 1 } });
+    const b = try e.place(.{ .kind = .snag_bridge, .x = 2, .z = 5, .shape = .{ .w = 4, .d = 1 } });
+    e.select(a, false);
+    e.select(b, true);
+    var tool = Tool{};
+    defer tool.deinit();
+    const ray = rl.Ray{ .position = v(-0.2, 8, 2.25), .direction = v(0, -1, 0) };
+    var in = Input{ .camera = e.orbit.camera(), .ray = ray, .look_pressed = true };
+    _ = try tool.update(&e, in);
+    in.look_pressed = false;
+    in.look_released = true;
+    const menu = (try tool.update(&e, in)).menu;
+    try std.testing.expectEqual(@as(?u32, a), menu.bridge_id);
+    try std.testing.expect(std.mem.indexOfScalar(editor.Action, menu.actions.constSlice(), .fell_here) != null);
+    try menu.choose(&e, .fell_here);
+    try std.testing.expect(e.map.at(a).?.fell_from_far);
+    try std.testing.expect(!e.map.at(b).?.fell_from_far);
+    _ = try e.stepHistory(true, false);
+    try std.testing.expect(!e.map.at(a).?.fell_from_far);
+    _ = try e.stepHistory(false, true);
+    try std.testing.expect(e.map.at(a).?.fell_from_far);
+}
 
-    pub fn offer(n: *Nearest, ray: rl.Ray, b: Editor.PickBound, i: usize) void {
-        const s = rayHitsSphere(ray, b.center, b.radius) orelse return;
-        if (s >= n.score) return;
-        n.score = s;
-        n.index = i;
-    }
-};
+test "a bridge context menu picks from the ground after an undo on release" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .trunk_bridge, .x = 5, .z = 3, .shape = .{ .w = 6, .d = 1 } });
+    try e.beginStroke();
+    e.paint(-5, -5, false);
+    try e.endStroke();
+    try std.testing.expectEqual(terrain.step, e.groundNow().rise(-5, -5));
+
+    var tool = Tool{};
+    defer tool.deinit();
+    var in = Input{ .camera = e.orbit.camera(), .ray = downAt(5, 5), .look_pressed = true };
+    _ = try tool.update(&e, in);
+    in.look_pressed = false;
+    in.look_released = true;
+    in.keys.insert(.undo);
+    const menu = (try tool.update(&e, in)).menu;
+    try std.testing.expectEqual(@as(?u32, id), menu.bridge_id);
+    try std.testing.expectEqual(@as(f32, 0), e.builtGround().rise(-5, -5));
+}
 
 pub const Wheel = struct {
     field: Field,
@@ -264,6 +264,10 @@ pub const Tool = struct {
             if (p.x == x and p.z == z) continue;
             p.x = x;
             p.z = z;
+            if (p.kind.cliff()) {
+                p.yaw = o.yaw;
+                e.orient(p);
+            }
             e.touchGeometry(o.id, p.kind);
         }
         if (moves_start) e.moveStart(t.start_origin.x + shift_x, t.start_origin.z + shift_z);
@@ -312,7 +316,7 @@ pub const Tool = struct {
                     try t.endWheel(e);
                     try e.beginGesture();
                     t.wheel_mode = w.field;
-                    t.wheel_serial = e.gesture_serial;
+                    t.wheel_serial = e.openGesture().?;
                 }
                 t.wheel_idle = 0;
                 e.editFields(w, Wheel.edit);
@@ -379,15 +383,12 @@ pub const Tool = struct {
             try t.endWheel(e);
         }
         if (try e.stepHistory(in.has(.undo), in.has(.redo))) |l| return .{ .looks = l.after };
-        // Each is its own undo entry, so none may land inside an open drag or slider gesture.
-        if (e.gesture == null) {
-            if (in.has(.delete)) try e.deleteSelection();
-            if (in.has(.copy)) try e.copySelection();
-            if (in.has(.paste)) if (t.cursor) |at| try e.pasteAt(at);
-            if (in.has(.duplicate)) try e.duplicateSelection();
-            if (in.has(.reroll)) try e.rerollSelection();
-        }
-        if (in.has(.focus)) e.focus();
+        if (e.gesture == null) inline for (entry_keys) |key| if (in.has(key)) switch (key) {
+            .copy => try e.copySelection(),
+            .paste => if (t.cursor) |at| try e.pasteAt(at),
+            else => try e.perform(comptime world.sameTag(editor.Action, key) orelse @compileError("entry key " ++ @tagName(key) ++ " has no handler"), null),
+        };
+        if (in.has(.focus)) try e.perform(comptime world.sameTag(editor.Action, editor_input.Key.focus).?, null);
         if (in.look_pressed) t.right_press = if (in.over_ui) null else in.mouse;
         if (t.right_press) |p| {
             if (dragged(in.mouse.x - p.x, in.mouse.y - p.y)) t.right_press = null;
@@ -397,7 +398,13 @@ pub const Tool = struct {
             const idle = t.drag == null and t.box == null and !t.painting;
             if (idle and !in.over_ui) {
                 try t.endWheel(e);
-                if (e.gesture == null) if (e.menu(in.mouse, t.hover, hit)) |m| return .{ .menu = m };
+                if (e.gesture == null) {
+                    const surface = t.hitGround(in.ray, e.groundNow());
+                    t.hover = t.pickAt(e, in.ray);
+                    const picked = if (t.hover) |id| e.map.at(id) else null;
+                    const at = if (picked != null and picked.?.kind.bridge()) e.bridgeLayout(picked.?).deckHit(in.ray) else surface;
+                    if (e.menu(in.mouse, t.hover, at)) |m| return .{ .menu = m };
+                }
             }
         }
         if (sessionKey(in)) |request| return .{ .session = request };
@@ -776,9 +783,10 @@ test "a cover stroke paints only the cover layer as one undo entry and Shift pai
     _ = try t.update(&e, frameAt(1.25, 2.25, .{ .x = 100, .y = 100 }));
     try testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
     const painted = terrain.cellAt(1.25, 2.25).?;
-    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[terrain.cellAt(0.75, 2.25).?]);
+    const cover = &e.map.terrain.cover;
+    try testing.expectEqual(terrain.Cover.dirt, cover[terrain.cellAt(0.75, 2.25).?]);
     try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[painted].cover);
-    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[terrain.cellAt(1.25, 2.75).?]);
+    try testing.expectEqual(terrain.Cover.base, cover[terrain.cellAt(1.25, 2.75).?]);
     try testing.expect(std.mem.allEqual(i8, &e.map.terrain.levels, 0));
     in = frameAt(1.25, 2.25, .{ .x = 100, .y = 100 });
     in.pressed = true;

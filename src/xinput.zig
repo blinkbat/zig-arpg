@@ -20,6 +20,9 @@ const GetState = *const fn (user: u32, state: *State) callconv(WINAPI) u32;
 const SetState = *const fn (user: u32, vibration: *Vibration) callconv(WINAPI) u32;
 const Api = struct { get: GetState, set: SetState };
 
+// XUSER_MAX_COUNT.
+const max_users = 4;
+
 var resolved = false;
 var api: ?Api = null;
 
@@ -55,7 +58,7 @@ fn read(get: GetState, user: u32) ?Sample {
 pub fn poll(preferred: ?u32) ?Sample {
     const driver = resolve() orelse return null;
     if (preferred) |user| if (read(driver.get, user)) |sample| return sample;
-    for (0..4) |slot| {
+    for (0..max_users) |slot| {
         const user: u32 = @intCast(slot);
         if (preferred == user) continue;
         if (read(driver.get, user)) |sample| return sample;

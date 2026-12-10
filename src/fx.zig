@@ -31,7 +31,8 @@ const Style = struct {
     fluid: ?Stain.Fluid = null,
     // Bounces once off the floor, keeping these fractions of its vertical and ground speed.
     bounce: ?struct { up: f32, keep: f32 } = null,
-    sparse: bool = false,
+    // The share of a burst's pieces it throws.
+    share: f32 = 1,
     drip: Drip = .{ .base = 0.018, .swell = 0.06, .cubed = true },
 };
 
@@ -43,7 +44,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
     .ember = .{ .gravity = 2 },
     .heal = .{ .gravity = 2 },
-    .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.05, 0.105 }, .gravity = 11, .fluid = .goo, .sparse = true },
+    .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.1, 0.2 }, .gravity = 11, .fluid = .goo, .share = 0.3 },
     .spore = .{ .life = .{ 1.4, 2.6 }, .height = .{ 0.3, 0.75 }, .size = .{ 0.018, 0.034 }, .gravity = -0.35, .drifts = true, .rise_cap = 0.45 },
     .bubble = .{ .life = .{ 0.6, 1.0 }, .height = .{ 0.3, 1.2 }, .size = .{ 0.03, 0.055 }, .gravity = -1.6, .drifts = true },
     .ichor = .{ .gravity = 11, .fluid = .ichor },
@@ -71,6 +72,8 @@ pub const Particle = struct {
     max_life: f32 = 1,
     kind: Kind = .dust,
     bounced: bool = false,
+    // Keeps its shape's lumps steady for its whole life.
+    seed: f32 = 0,
 
     pub fn visualLife(p: Particle, area: *arena.Arena) f32 {
         const remaining = p.life / p.max_life;
@@ -111,9 +114,11 @@ pub const Stain = struct {
     angle: f32 = 0,
     stretch: f32 = 1,
     shade: f32 = 0,
+    mucus: bool = false,
 
     pub fn opacity(s: Stain) f32 {
-        return 0.72 * calc.ease(s.life / lifetime, 0, 1);
+        const fade = calc.ease(s.life / lifetime, 0, 1);
+        return if (s.mucus) 0.46 * fade * calc.ease(lifetime - s.life, 0, 0.19) else 0.72 * fade;
     }
 };
 
@@ -132,9 +137,34 @@ pub const Effects = struct {
         return calc.between(e.random(), lo, hi);
     }
 
+    // A full pool replaces whatever is closest to gone rather than something still plainly visible.
+    fn claim(items: anytype, cursor: *usize, comptime remaining: fn (@TypeOf(items[0])) f32) usize {
+        var weakest = cursor.*;
+        for (0..items.len) |k| {
+            const i = (cursor.* + k) % items.len;
+            const left = remaining(items[i]);
+            if (left <= 0) {
+                weakest = i;
+                break;
+            }
+            if (left < remaining(items[weakest])) weakest = i;
+        }
+        cursor.* = (weakest + 1) % items.len;
+        return weakest;
+    }
+
+    fn particleLeft(p: Particle) f32 {
+        return p.life / p.max_life;
+    }
+
+    fn stainLeft(s: Stain) f32 {
+        return s.life;
+    }
+
     fn push(e: *Effects, particle: Particle) void {
-        e.particles[e.next_particle] = particle;
-        e.next_particle = (e.next_particle + 1) % e.particles.len;
+        const slot = claim(&e.particles, &e.next_particle, particleLeft);
+        e.particles[slot] = particle;
+        e.particles[slot].seed = e.between(0, std.math.tau);
     }
 
     pub fn drip(e: *Effects, pos: V, height: f32, fluid: Stain.Fluid) void {
@@ -155,7 +185,7 @@ pub const Effects = struct {
         const center_y = origin.y + height;
         for (0..30) |i| {
             const skin = i % 3 == 0;
-            const a = phase + @as(f32, @floatFromInt(i)) * @import("paper.zig").golden_angle + e.between(-0.14, 0.14);
+            const a = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle + e.between(-0.14, 0.14);
             const speed = e.between(1.6, if (skin) 3.6 else 5.2);
             const y = e.between(-0.32, 0.38);
             const rim = @sqrt(radius * radius - y * y);
@@ -176,14 +206,22 @@ pub const Effects = struct {
     }
 
     pub fn burstScaled(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32) void {
+        e.scatter(kind, origin, direction, count, power, size_scale, styles.get(kind).height);
+    }
+
+    pub fn burstAt(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32) void {
+        e.scatter(kind, origin, direction, count, power, 0.7, .{ -0.045, 0.045 });
+    }
+
+    fn scatter(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32, lift: Range) void {
         const style = styles.get(kind);
-        const pieces = if (style.sparse) count - count / 2 else count;
+        const pieces: usize = @intFromFloat(@ceil(@as(f32, @floatFromInt(count)) * style.share));
         for (0..pieces) |_| {
             const angle = e.between(0, std.math.tau);
             const spread = e.between(0.3, 2.3) * power;
             const forward = e.between(0.4, 3.3) * power;
             const duration = e.between(style.life[0], style.life[1]);
-            const height = e.between(style.height[0], style.height[1]);
+            const height = e.between(lift[0], lift[1]);
             e.push(.{
                 .pos = v(origin.x + e.between(-0.08, 0.08), origin.y + height, origin.z + e.between(-0.08, 0.08)),
                 .velocity = v(@sin(angle) * spread + direction.x * forward, e.between(0.8, 3.5) * power, @cos(angle) * spread + direction.z * forward),
@@ -196,14 +234,23 @@ pub const Effects = struct {
     }
 
     pub fn stain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, area: *arena.Arena) void {
+        e.leaveStain(pos, direction, size, fluid, false, area);
+    }
+
+    pub fn mucus(e: *Effects, pos: V, direction: V, scale: f32, area: *arena.Arena) void {
+        e.leaveStain(pos, direction, 0.21 * scale, .goo, true, area);
+    }
+
+    fn leaveStain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, mucus_trail: bool, area: *arena.Arena) void {
         const clearance = area.floorClearance(pos);
         if (clearance <= 0) return;
         const stretch = e.between(1.1, 2.0);
         const fitted = @min(size, clearance / stretch);
         const level = area.rise(pos.x, pos.z);
         if (!area.groundMap().supportsStain(pos.x, pos.z, fitted * stretch, level)) return;
-        e.stains[e.next_stain] = .{
+        e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
             .fluid = fluid,
+            .mucus = mucus_trail,
             .life = Stain.lifetime,
             .pos = v(pos.x, arena.floor_y + level + 0.004, pos.z),
             .size = fitted,
@@ -211,7 +258,6 @@ pub const Effects = struct {
             .stretch = stretch,
             .shade = e.between(0, 1),
         };
-        e.next_stain = (e.next_stain + 1) % e.stains.len;
     }
 
     pub fn update(e: *Effects, dt: f32, area: *arena.Arena) void {
@@ -353,4 +399,16 @@ test "particles sample the rim at the instant they cross the floor" {
     try std.testing.expectEqual(@as(usize, 1), e.next_stain);
     try std.testing.expectEqual(@as(f32, 0), e.particles[0].life);
     try std.testing.expect(e.stains[0].pos.x < area.halfX() and e.particles[1].pos.y < arena.floor_y);
+}
+
+test "a full pool replaces the particle and stain nearest to gone" {
+    var e = Effects{};
+    for (&e.particles) |*p| p.* = .{ .life = 1, .max_life = 1 };
+    e.particles[37].life = 0.1;
+    e.push(.{ .life = 2, .max_life = 2, .kind = .spark });
+    try std.testing.expectEqual(Kind.spark, e.particles[37].kind);
+    for (&e.stains) |*s| s.life = Stain.lifetime;
+    e.stains[12].life = 1;
+    const slot = Effects.claim(&e.stains, &e.next_stain, Effects.stainLeft);
+    try std.testing.expectEqual(@as(usize, 12), slot);
 }

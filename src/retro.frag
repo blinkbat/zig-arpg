@@ -83,20 +83,20 @@ vec3 bloomGlow(vec2 uv, vec3 center) {
   return sum/weight;
 }
 // 4x4 Bayer matrix, thresholds at +0.5/16 centers.
-const float bayer[16] = float[16](
+uniform float bayer[16] = float[16](
      0.0,  8.0,  2.0, 10.0,
     12.0,  4.0, 14.0,  6.0,
      3.0, 11.0,  1.0,  9.0,
     15.0,  7.0, 13.0,  5.0);
 // Dark to light.
-const vec3 gbRamp[4] = vec3[4](
+uniform vec3 gbRamp[4] = vec3[4](
     vec3(0.055, 0.149, 0.055),
     vec3(0.188, 0.384, 0.188),
     vec3(0.545, 0.675, 0.059),
     vec3(0.741, 0.890, 0.420));
 // CGA mode-4 high intensity (black / cyan / magenta / white), then the DawnBringer 16 palette.
 const int cgaSwatches = 4, dbSwatches = 16;
-const vec3 swatches[cgaSwatches + dbSwatches] = vec3[](
+uniform vec3 swatches[cgaSwatches + dbSwatches] = vec3[](
     vec3(0.0), vec3(0.333, 1.0, 1.0), vec3(1.0, 0.333, 1.0), vec3(1.0),
     vec3(0.078, 0.047, 0.110), vec3(0.267, 0.141, 0.204),
     vec3(0.188, 0.204, 0.427), vec3(0.306, 0.290, 0.306),

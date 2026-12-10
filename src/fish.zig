@@ -4,6 +4,7 @@ const world = @import("world.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
+const vision = @import("vision.zig");
 const terrain = arena.terrain;
 const V = rl.Vector3;
 const v = V.init;
@@ -60,10 +61,11 @@ pub const School = struct {
             const offset = formation(i, count, p.scale);
             const at = [2]f32{ p.x + offset[0], p.z + offset[1] };
             const depth = calc.between(r, shallowest, deepest);
+            const y = swimHeight(ground, at, depth);
             s.fish.appendAssumeCapacity(.{
                 .offset = offset,
-                .pos = at,
-                .y = swimHeight(ground, at, depth),
+                .pos = if (y != null) at else s.home,
+                .y = y orelse swimHeight(ground, s.home, depth).?,
                 .depth = depth,
                 .yaw = calc.between(r, 0, std.math.tau),
                 .follow = calc.between(r, 5, 11),
@@ -108,13 +110,14 @@ pub const School = struct {
             if (!ground.wet(goal[0], goal[1])) goal = s.center;
             const share = 1 - @exp(-f.follow * dt);
             const step = [2]f32{ (goal[0] - f.pos[0]) * share, (goal[1] - f.pos[1]) * share };
-            f.pos = .{ f.pos[0] + step[0], f.pos[1] + step[1] };
+            const at = [2]f32{ f.pos[0] + step[0], f.pos[1] + step[1] };
+            f.y = swimHeight(ground, at, f.depth) orelse continue;
+            f.pos = at;
             if (step[0] * step[0] + step[1] * step[1] > 1e-8) {
                 const heading = std.math.atan2(step[0], step[1]);
                 const turn = calc.wrapAngle(heading - f.yaw);
                 f.yaw += turn * @min(1, 14 * dt);
             }
-            f.y = swimHeight(ground, f.pos, f.depth);
         }
     }
 
@@ -133,13 +136,13 @@ pub const School = struct {
         return s.home;
     }
 
-    pub fn append(s: *const School, time: f32, mesh: *paper.Mesh) void {
-        for (s.fish.constSlice()) |f| appendFish(f, s.scale, time, mesh);
+    pub fn append(s: *const School, time: f32, opacity: f32, mesh: *paper.Mesh) void {
+        for (s.fish.constSlice()) |f| appendFish(f, s.scale, time, opacity, mesh);
     }
 };
 
 fn formation(i: usize, count: usize, scale: f32) [2]f32 {
-    const angle = @as(f32, @floatFromInt(i)) * paper.golden_angle;
+    const angle = @as(f32, @floatFromInt(i)) * calc.golden_angle;
     const reach = spread * scale * @sqrt((@as(f32, @floatFromInt(i)) + 0.5) / @as(f32, @floatFromInt(count)));
     return .{ @sin(angle) * reach, @cos(angle) * reach };
 }
@@ -148,7 +151,7 @@ pub fn appendPreview(origin: V, mesh: *paper.Mesh) void {
     var random = std.Random.DefaultPrng.init(7);
     const r = random.random();
     const hue = calc.between(r, -20, 55);
-    const count = max_fish - 3;
+    const count = min_fish;
     for (0..count) |i| {
         const offset = formation(i, count, 1);
         appendFish(.{
@@ -161,13 +164,16 @@ pub fn appendPreview(origin: V, mesh: *paper.Mesh) void {
             .size = calc.between(r, smallest, largest),
             .phase = calc.between(r, 0, std.math.tau),
             .color = scaleColor(r, hue, false),
-        }, 1, 0, mesh);
+        }, 1, 0, 1, mesh);
     }
 }
 
-fn swimHeight(ground: *const terrain.Ground, at: [2]f32, depth: f32) f32 {
-    const s = ground.sample(at[0], at[1]) orelse return @max(arena.floor_y - depth, arena.floor_y + bed_clearance);
-    return @max(arena.floor_y + s.top() - depth, arena.floor_y + s.y + bed_clearance);
+fn swimHeight(ground: *const terrain.Ground, at: [2]f32, depth: f32) ?f32 {
+    const s = ground.sample(at[0], at[1]) orelse return null;
+    const top = s.top();
+    if (s.y >= top) return null;
+    const clearance = @min(bed_clearance, (top - s.y) / 2);
+    return arena.floor_y + @max(top - depth, s.y + clearance);
 }
 
 fn bedY(ground: *const terrain.Ground, at: [2]f32) f32 {
@@ -182,44 +188,43 @@ fn scaleColor(r: std.Random, hue: f32, silver: bool) u24 {
     return @import("wardrobe.zig").hexOf(rl.colorFromHSV(h, sat, value));
 }
 
-fn appendFish(f: Fish, scale: f32, time: f32, mesh: *paper.Mesh) void {
+fn appendFish(f: Fish, scale: f32, time: f32, opacity: f32, mesh: *paper.Mesh) void {
     const size = length * scale * f.size;
     const wag = 0.45 * @sin(time * 13 + f.phase);
-    const forward = v(@sin(f.yaw), 0, @cos(f.yaw));
-    const side = v(@cos(f.yaw), 0, -@sin(f.yaw));
-    const at = v(f.pos[0], f.y + belly_drop * size, f.pos[1]);
-    const point = struct {
-        fn of(base: V, fwd: V, right: V, along: f32, across: f32, up: f32) V {
-            return base.add(fwd.scale(along)).add(right.scale(across)).add(v(0, up, 0));
-        }
-    }.of;
-    const nose = point(at, forward, side, 0.5 * size, 0, 0);
-    const root = point(at, forward, side, -0.28 * size, 0, 0);
-    const left = point(at, forward, side, 0.05 * size, -0.17 * size, 0);
-    const right = point(at, forward, side, 0.05 * size, 0.17 * size, 0);
-    const back = point(at, forward, side, 0.05 * size, 0, 0.09 * size);
-    const belly = point(at, forward, side, 0.05 * size, 0, -belly_drop * size);
-    const tail = v(-@sin(f.yaw + wag), 0, -@cos(f.yaw + wag));
-    const tail_side = v(@cos(f.yaw + wag), 0, -@sin(f.yaw + wag));
+    const alpha = calc.toByte(std.math.clamp(opacity, 0, 1));
+    const axes = calc.frame(f.yaw, 0);
+    const body = paper.Frame{ .origin = v(f.pos[0], f.y + belly_drop * size, f.pos[1]), .x = axes.right, .y = v(0, 1, 0), .z = axes.forward };
+    const nose = body.point(v(0, 0, 0.5 * size));
+    const root = body.point(v(0, 0, -0.28 * size));
+    const left = body.point(v(-0.17 * size, 0, 0.05 * size));
+    const right = body.point(v(0.17 * size, 0, 0.05 * size));
+    const back = body.point(v(0, 0.09 * size, 0.05 * size));
+    const belly = body.point(v(0, -belly_drop * size, 0.05 * size));
+    const swing = calc.frame(f.yaw + wag, 0);
+    const tail = swing.forward.negate();
+    const tail_side = swing.right;
     const fin_l = root.add(tail.scale(0.26 * size)).add(tail_side.scale(-0.14 * size));
     const fin_r = root.add(tail.scale(0.26 * size)).add(tail_side.scale(0.14 * size));
     const rim = [_]V{ nose, right, root, left };
-    tri(mesh, f.color, back, rim[0], rim[1]);
-    tri(mesh, paper.tintHex(f.color, 0.82), back, rim[1], rim[2]);
-    tri(mesh, paper.tintHex(f.color, 0.82), back, rim[2], rim[3]);
-    tri(mesh, f.color, back, rim[3], rim[0]);
+    tri(mesh, body.origin, f.color, alpha, back, rim[0], rim[1]);
+    tri(mesh, body.origin, paper.tintHex(f.color, 0.82), alpha, back, rim[1], rim[2]);
+    tri(mesh, body.origin, paper.tintHex(f.color, 0.82), alpha, back, rim[2], rim[3]);
+    tri(mesh, body.origin, f.color, alpha, back, rim[3], rim[0]);
     const pale = paper.tintHex(f.color, 1.18);
-    for (0..rim.len) |i| tri(mesh, pale, belly, rim[(i + 1) % rim.len], rim[i]);
-    tri(mesh, paper.tintHex(f.color, 0.7), root, fin_l, fin_r);
+    for (0..rim.len) |i| tri(mesh, body.origin, pale, alpha, belly, rim[(i + 1) % rim.len], rim[i]);
+    tri(mesh, body.origin, paper.tintHex(f.color, 0.7), alpha, root, fin_l, fin_r);
 }
 
-fn tri(mesh: *paper.Mesh, color: u24, a: V, b: V, c: V) void {
-    mesh.tint(color, 255);
-    for ([_]V{ a, b, c }) |p| mesh.vertex(paper.uv(0, p), p);
+fn tri(mesh: *paper.Mesh, origin: V, color: u24, alpha: u8, a: V, b: V, c: V) void {
+    mesh.tint(color, alpha);
+    for ([_]V{ a, b, c }) |p| mesh.vertex(paper.uv(0, p.subtract(origin)), p);
 }
 
-pub fn appendAll(schools: []const School, time: f32, sight: *const @import("vision.zig").Vision, mesh: *paper.Mesh) void {
-    for (schools) |*s| if (sight.groundVisibility(v(s.center[0], 0, s.center[1])) > 0) s.append(time, mesh);
+pub fn appendAll(schools: []const School, time: f32, sight: *const vision.Vision, fade: ?*const vision.TerrainFade, mesh: *paper.Mesh) void {
+    for (schools) |*s| {
+        const opacity = sight.groundRenderOpacity(v(s.center[0], 0, s.center[1]), fade);
+        if (opacity > 0) s.append(time, opacity, mesh);
+    }
 }
 
 const vertices_per_fish = 3 * 9;
@@ -243,7 +248,7 @@ test "a school only spawns in water and darts about within its tether without le
     var dashes: usize = 0;
     var was_resting = s.rest > 0;
     const seconds = 60;
-    for (0..@as(usize, @intFromFloat(@round(seconds / tick)))) |_| {
+    for (0..@import("game.zig").ticksOf(seconds)) |_| {
         s.update(tick, ground);
         farthest = @max(farthest, @sqrt((s.center[0] - 4) * (s.center[0] - 4) + (s.center[1] - 4) * (s.center[1] - 4)));
         dashes += @intFromBool(was_resting and s.rest <= 0);
@@ -274,12 +279,36 @@ test "a school whose dash is blocked by dry ground picks another target" {
     const tick = @import("game.zig").tick;
     var dashes: usize = 0;
     var was_resting = false;
-    for (0..@as(usize, @intFromFloat(@round(10 / tick)))) |_| {
+    for (0..@import("game.zig").ticksOf(10)) |_| {
         s.update(tick, ground);
         dashes += @intFromBool(was_resting and s.rest <= 0);
         was_resting = s.rest > 0;
     }
     try std.testing.expect(dashes > 0);
+}
+
+test "fish on a shallow ramp stay between the ramp and the surface" {
+    var w = world.World{};
+    defer w.deinit();
+    terrain.paint(&w, -4, 4, -3, 3, -1);
+    _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.build(&w);
+    const shore: f32 = 5.185;
+    try std.testing.expect(ground.fillAt(&w.terrain, shore, 0.25));
+    ground.build(&w);
+    try std.testing.expect(ground.surfaceY(shore, 0.25) - bedY(ground, .{ shore, 0.25 }) < bed_clearance);
+
+    const sim = @import("game.zig");
+    var school = School.spawn(.{ .kind = .fish, .x = shore, .z = 0.25, .seed = 3 }, ground).?;
+    for (0..sim.ticksOf(10)) |_| {
+        for (school.fish.constSlice()) |f| {
+            try std.testing.expect(ground.wet(f.pos[0], f.pos[1]));
+            try std.testing.expect(f.y < ground.surfaceY(f.pos[0], f.pos[1]) and f.y > bedY(ground, f.pos));
+        }
+        school.update(sim.tick, ground);
+    }
 }
 
 test "fish in a school vary in color around one hue and each swims at its own depth" {
@@ -303,7 +332,16 @@ test "fish in a school vary in color around one hue and each swims at its own de
         try std.testing.expectEqual(s.fish.len, depths);
         var mesh = paper.Mesh{};
         defer mesh.deinit();
-        s.append(0, mesh.start());
+        s.append(0, 1, mesh.start());
         try std.testing.expectEqual(s.fish.len * vertices_per_fish, mesh.vertices.items.len);
     }
+}
+
+test "a fish far from the origin still decodes as the plain band" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    for ([_][2]f32{ .{ 0, 0 }, .{ 20, 20 }, .{ -40, 35 }, .{ 90, -90 } }) |at| {
+        appendFish(.{ .offset = .{ 0, 0 }, .pos = at, .y = -1, .depth = 1, .yaw = 0.7, .follow = 0, .size = 1.2, .phase = 0, .color = 0xff8040 }, 1, 0.3, 1, &mesh);
+    }
+    for (mesh.vertices.items) |vertex| try std.testing.expectEqual(@as(i32, 0), @import("wardrobe.zig").bandAt(vertex.uv.x));
 }

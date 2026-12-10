@@ -13,7 +13,9 @@ const vec = rl.math;
 const Color = rl.Color;
 const tau = std.math.tau;
 const between = calc.between;
-const shade = @import("paper.zig").tint;
+const paper = @import("paper.zig");
+const shade = paper.tint;
+const wreck = @import("wreck.zig");
 
 pub const Solid = struct { half: f32, height: f32 };
 
@@ -32,6 +34,7 @@ pub fn hidesSight(kind: Kind) bool {
 
 // Collision, strikes and sight use this upright box at the placement's yaw and seated lift.
 pub fn block(p: world.Placement) ?masonry.Block {
+    if (p.kind == .shipwreck) return wreck.block(p);
     const s = solid(p.kind) orelse return null;
     const bottom = masonry.floor_y + p.lift;
     return .{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = s.half * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
@@ -44,6 +47,7 @@ pub fn pickHeight(kind: Kind) f32 {
         .tall_grass => 1.0,
         .cattails => 1.45,
         .flowers => 0.45,
+        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => wreck.size(kind).height,
         else => solid(kind).?.height,
     };
 }
@@ -53,6 +57,7 @@ pub fn spread(kind: Kind) f32 {
         .small_rocks => 0.42,
         .tall_grass, .cattails => 0.3,
         .flowers => 0.24,
+        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => wreck.size(kind).reach,
         else => solid(kind).?.half,
     };
 }
@@ -61,7 +66,8 @@ pub fn spread(kind: Kind) f32 {
 pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    switch (kind) {
+    const base = kind.base();
+    switch (base) {
         .boulder => lump(sink, r, .{ .radius = 0.95, .height = solid(.boulder).?.height, .sides = 8, .profile = &boulder_profile, .jag = 0.09, .peak = 0.12 }),
         .rock => lump(sink, r, .{ .radius = 0.56, .height = solid(.rock).?.height, .sides = 6, .profile = &rock_profile, .jag = 0.17, .peak = 0.4 }),
         .small_rocks => pebbles(sink, r),
@@ -69,6 +75,7 @@ pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
         .tall_grass => tallGrass(sink, r),
         .cattails => cattails(sink, r),
         .flowers => flowers(sink, r, petalTone(seed), recipe),
+        .shipwreck, .plank, .crate, .barrel => wreck.build(base, r, sink),
         else => unreachable,
     }
 }
@@ -146,7 +153,7 @@ fn stump(sink: anytype, r: std.Random) void {
         const a = phase + tau * (@as(f32, @floatFromInt(i)) + between(r, -0.2, 0.2)) / sides;
         const out = v(@cos(a), 0, @sin(a));
         var root: f32 = 1;
-        for (roots) |angle| if (@abs(std.math.wrap(a - angle, std.math.pi)) < 0.35) {
+        for (roots) |angle| if (@abs(calc.wrapAngle(a - angle)) < 0.35) {
             root = 1.8;
         };
         const lip = height + between(r, -0.06, 0.09);
@@ -204,13 +211,8 @@ fn tallGrass(sink: anytype, r: std.Random) void {
 
 fn prism(sink: anytype, r: std.Random, part: Part, center: V, low: f32, high: f32, radius: f32) void {
     const sides = 6;
-    var bottom: [sides]V = undefined;
-    var top: [sides]V = undefined;
-    for (0..sides) |i| {
-        const a = tau * @as(f32, @floatFromInt(i)) / sides;
-        bottom[i] = v(center.x + @cos(a) * radius, low, center.z + @sin(a) * radius);
-        top[i] = v(center.x + @cos(a) * radius, high, center.z + @sin(a) * radius);
-    }
+    const bottom = paper.ringFrom(sides, v(center.x, low, center.z), radius, radius, 0);
+    const top = paper.ringFrom(sides, v(center.x, high, center.z), radius, radius, 0);
     const lid = v(center.x, high + radius * 0.6, center.z);
     const base = v(center.x, low - radius * 0.6, center.z);
     for (0..sides) |i| {
@@ -268,30 +270,34 @@ fn flowers(sink: anytype, r: std.Random, petal: Color, recipe: Flowers) void {
 
 fn bloom(sink: anytype, r: std.Random, center: V, out: V, petal: Color, recipe: Flowers) void {
     const petals = 5;
-    const normal = vec.vector3Normalize(vec.vector3Add(v(0, 1, 0), vec.vector3Scale(out, 0.5)));
+    const normal = vec.vector3Normalize(paper.along(v(0, 1, 0), out, 0.5));
     const u = calc.leftXZ(out);
     const w = vec.vector3CrossProduct(normal, u);
-    const scale: f32 = switch (recipe.bloom_size) { .small => 0.75, .medium => 1, .large => 1.4 };
+    const scale: f32 = switch (recipe.bloom_size) {
+        .small => 0.75,
+        .medium => 1,
+        .large => 1.4,
+    };
     const length = between(r, 0.05, 0.07) * scale;
     const turn = r.float(f32) * tau;
     for (0..petals) |i| {
         const a = turn + tau * @as(f32, @floatFromInt(i)) / petals;
         const dir = vec.vector3Add(vec.vector3Scale(u, @cos(a)), vec.vector3Scale(w, @sin(a)));
         const side = vec.vector3Add(vec.vector3Scale(u, -@sin(a)), vec.vector3Scale(w, @cos(a)));
-        const outer = vec.vector3Add(center, vec.vector3Scale(dir, length));
-        const left = vec.vector3Add(vec.vector3Add(center, vec.vector3Scale(dir, length * 0.55)), vec.vector3Scale(side, length * 0.38));
-        const right = vec.vector3Add(vec.vector3Add(center, vec.vector3Scale(dir, length * 0.55)), vec.vector3Scale(side, -length * 0.38));
+        const outer = paper.along(center, dir, length);
+        const left = paper.along(paper.along(center, dir, length * 0.55), side, length * 0.38);
+        const right = paper.along(paper.along(center, dir, length * 0.55), side, -length * 0.38);
         switch (recipe.petal_shape) {
             .pointed => {
                 sink.face(.petals, center, left, outer, petal);
                 sink.face(.petals, center, outer, right, petal);
             },
             .rounded, .notched => {
-                const rim = vec.vector3Add(center, vec.vector3Scale(dir, length * 0.92));
+                const rim = paper.along(center, dir, length * 0.92);
                 const shoulder = vec.vector3Scale(side, length * 0.31);
                 const lobe_l = vec.vector3Add(rim, shoulder);
                 const lobe_r = vec.vector3Subtract(rim, shoulder);
-                const middle = if (recipe.petal_shape == .rounded) outer else vec.vector3Add(center, vec.vector3Scale(dir, length * 0.65));
+                const middle = if (recipe.petal_shape == .rounded) outer else paper.along(center, dir, length * 0.65);
                 sink.face(.petals, center, left, lobe_l, petal);
                 sink.face(.petals, center, lobe_l, middle, petal);
                 sink.face(.petals, center, middle, lobe_r, petal);
@@ -299,12 +305,12 @@ fn bloom(sink: anytype, r: std.Random, center: V, out: V, petal: Color, recipe: 
             },
         }
     }
-    const eye = vec.vector3Add(center, vec.vector3Scale(normal, 0.008));
+    const eye = paper.along(center, normal, 0.008);
     for (0..petals) |i| {
         const a = turn + tau * (@as(f32, @floatFromInt(i)) + 0.5) / petals;
         const b = turn + tau * (@as(f32, @floatFromInt(i)) + 1.5) / petals;
-        const pa = vec.vector3Add(eye, vec.vector3Scale(vec.vector3Add(vec.vector3Scale(u, @cos(a)), vec.vector3Scale(w, @sin(a))), length * 0.22));
-        const pb = vec.vector3Add(eye, vec.vector3Scale(vec.vector3Add(vec.vector3Scale(u, @cos(b)), vec.vector3Scale(w, @sin(b))), length * 0.22));
+        const pa = paper.along(eye, vec.vector3Add(vec.vector3Scale(u, @cos(a)), vec.vector3Scale(w, @sin(a))), length * 0.22);
+        const pb = paper.along(eye, vec.vector3Add(vec.vector3Scale(u, @cos(b)), vec.vector3Scale(w, @sin(b))), length * 0.22);
         sink.face(.petals, eye, pa, pb, shade(petal, 0.5));
     }
 }
@@ -316,7 +322,7 @@ const Bounds = struct {
     faces: usize = 0,
     finite: bool = true,
 
-    fn face(b: *Bounds, _: Part, p: V, q: V, s: V, _: Color) void {
+    pub fn face(b: *Bounds, _: Part, p: V, q: V, s: V, _: Color) void {
         b.faces += 1;
         for ([_]V{ p, q, s }) |x| {
             b.finite = b.finite and std.math.isFinite(x.x) and std.math.isFinite(x.y) and std.math.isFinite(x.z);
@@ -327,7 +333,10 @@ const Bounds = struct {
     }
 };
 
-const scenery_kinds = [_]Kind{ .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers };
+const scenery_kinds = [_]Kind{
+    .boulder,   .rock,  .small_rocks, .stump,  .tall_grass,     .cattails,       .flowers,
+    .shipwreck, .plank, .crate,       .barrel, .floating_plank, .floating_crate, .floating_barrel,
+};
 
 test "every scenery kind is a scenery kind with a seeded mesh that stays near its foot" {
     for (std.enums.values(Kind)) |kind| try std.testing.expectEqual(std.mem.indexOfScalar(Kind, &scenery_kinds, kind) != null, kind.scenery());
@@ -347,7 +356,7 @@ test "tall grass tips rise more than they bend outward" {
     const Tips = struct {
         upright: bool = true,
 
-        fn face(s: *@This(), _: Part, a: V, b: V, tip: V, _: Color) void {
+        pub fn face(s: *@This(), _: Part, a: V, b: V, tip: V, _: Color) void {
             if (a.y == 0 or b.y == 0) return;
             const mid = vec.vector3Scale(vec.vector3Add(a, b), 0.5);
             const dx = tip.x - mid.x;
@@ -364,7 +373,7 @@ test "placed flowers bloom in every petal tone across seeds" {
     const Petals = struct {
         seen: [petal_tones.len]bool = @splat(false),
 
-        fn face(s: *@This(), part: Part, _: V, _: V, _: V, c: Color) void {
+        pub fn face(s: *@This(), part: Part, _: V, _: V, _: V, c: Color) void {
             if (part != .petals) return;
             for (petal_tones, &s.seen) |tone, *seen| {
                 if (std.meta.eql(c, wardrobe.hexColor(tone, 255))) seen.* = true;

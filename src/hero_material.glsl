@@ -170,6 +170,8 @@ vec3 partMaterial(vec3 base, int material, int band, vec2 uv, vec3 position, vec
     return part == cliffPart ? layeredSoil(dyed, position) : dyed;
 }
 
+const vec3 steelFireGlint = vec3(1.0, 0.55, 0.20);
+
 vec3 polishedSteel(vec3 tint, vec2 uv, vec3 n, vec3 viewDir, vec3 lightDir,
                    vec3 keyColor, vec3 skyColor, vec3 toLamp) {
     vec3 reflection = reflect(-viewDir, n);
@@ -182,7 +184,7 @@ vec3 polishedSteel(vec3 tint, vec2 uv, vec3 n, vec3 viewDir, vec3 lightDir,
     float polish = float(patchHash(ivec2(floor(bandLocal(uv, steelBand) * 3.0))) & 255u) / 255.0;
     vec3 steelGlow = (0.98 + 0.04 * polish) * tint * vec3(0.38, 0.42, 0.46);
     return steelGlow + tint * skyColor * (0.40 + 0.95 * sky + 0.7 * horizon + 1.75 * stripe)
-         + keyColor * spec * 2.5 + vec3(1.0, 0.55, 0.20) * fire;
+         + keyColor * spec * 2.5 + steelFireGlint * fire;
 }
 
 

@@ -7,6 +7,7 @@ uniform sampler2D lanternDepth;
 uniform vec3 lightDirection;
 uniform vec3 directColor;
 uniform int itemCount;
+uniform int crystalCount;
 uniform vec3 ambientColor;
 uniform float daylight;
 uniform vec3 fogColor;
@@ -14,6 +15,8 @@ uniform vec3 lantern;
 uniform sampler2D visionMask;
 uniform vec3 sightCircle;
 uniform bool solidFoe;
+uniform bool actorDither;
+uniform bool submergedFish;
 uniform bool premultiply;
 uniform vec3 eye;
 uniform vec4 viewSource;
@@ -84,8 +87,9 @@ float sightRange(vec2 at, bool testFireObstacles) {
     float d = distance(at, sightCircle.xy);
     float power = sightPower(d, sightCircle.z);
     if (power < 1.0 && sightCircle.z < dayReach) {
-        for (int i = 0; i < brazierCount; ++i) {
-            vec2 fire = brazierAt(i).xz;
+        ivec2 run = tileFires(at);
+        for (int k = run.x; k < run.x + run.y; ++k) {
+            vec2 fire = brazierAt(binnedEntry(k)).xz;
             float lamp = sightPower(d, dayReach) * sightPower(distance(at, fire), fireReach);
             if (lamp > power) power = max(power, lamp * (testFireObstacles ? groundTransmission(fire, at) : 1.0));
         }
@@ -109,7 +113,7 @@ vec2 groundCellCentre(ivec2 c) {
 }
 
 bool wetCell(vec4 k) {
-    return k.w > dryWater;
+    return cellWater(k) > dryWater;
 }
 
 vec4 groundCellData(ivec2 c) {
@@ -123,7 +127,7 @@ vec4 coverData(ivec2 c) {
 
 int groundCoverOf(ivec2 c) {
     if (!groundCellInside(c)) return baseCover;
-    return int(coverData(c).x);
+    return coverMaterial(coverData(c));
 }
 
 bool clippedCorner(vec4 bank, vec2 q) {
@@ -142,7 +146,7 @@ vec2 cornerLocal(vec2 local, int n) {
 }
 
 float cellRise(vec4 k, ivec2 c, vec2 p) {
-    return hasCorners(k) ? k.x : k.x + dot(k.yz, p - groundCellCentre(c));
+    return hasCorners(k) ? cellLevel(k) : cellLevel(k) + dot(cellSlope(k), p - groundCellCentre(c));
 }
 
 // The cell whose ground lies under p: a bend's clipped corner belongs to the cell beside it.
@@ -163,8 +167,7 @@ ivec2 groundSurfaceCell(vec2 p) {
 vec4 groundSurface(vec2 p) {
     ivec2 c = groundSurfaceCell(p);
     vec4 k = groundCellData(c);
-    k.x = cellRise(k, c, p);
-    return k;
+    return withLevel(k, cellRise(k, c, p));
 }
 
 vec3 groundCoverAt(vec3 at) {
@@ -173,7 +176,7 @@ vec3 groundCoverAt(vec3 at) {
     ivec2 home = ivec2(floor(q + 0.5));
     if (groundCellInside(home) && all(notEqual(p, groundExtent))) {
         vec4 paint = coverData(home);
-        if (paint.z > 0.5) return groundCover(int(paint.x), p);
+        if (coverSettled(paint)) return groundCover(coverMaterial(paint), p);
     }
     const int span = 2 * coverRadius + 1;
     int materials[span * span];
@@ -193,15 +196,17 @@ vec3 groundCoverAt(vec3 at) {
             vec4 k = groundCellData(c);
             if (abs(cellRise(k, c, p) - height) > groundStride) continue;
         }
-        ivec2 paint = ivec2(coverData(c).xy);
-        materials[j * span + i] = paint.x;
-        if (first < 0) first = paint.x;
-        mixed = mixed || paint.x != first;
+        vec4 paint = coverData(c);
+        int material = coverMaterial(paint);
+        int border = coverBorder(paint);
+        materials[j * span + i] = material;
+        if (first < 0) first = material;
+        mixed = mixed || material != first;
         vec2 d = q - vec2(c);
         float dist = dot(d, d);
-        if (paint.y != border_inherit && dist < nearest) {
+        if (border != border_inherit && dist < nearest) {
             nearest = dist;
-            style = paint.y;
+            style = border;
         }
     }
     if (!mixed && first >= 0) return groundCover(first, p);
@@ -254,8 +259,38 @@ vec3 groundCoverAt(vec3 at) {
     return color / sum;
 }
 
+// How far into each cell, as a share of the cell, a ramp's tilt eases into the ground it meets.
+const float rampEase = 0.5;
+const float rampMeet = 0.02;
+
+// The ground's slope along `axis` at p, eased across an edge where a ramp meets ground level with it.
+float easedSlope(vec2 p, int axis) {
+    ivec2 c = groundCellOf(p);
+    vec4 k = groundCellData(c);
+    float own = cellSlope(k)[axis];
+    float d = (p - groundCellCentre(c))[axis];
+    float inside = groundHalfCell - abs(d);
+    float band = rampEase * groundCell;
+    if (inside >= band) return own;
+    ivec2 across = ivec2(0);
+    across[axis] = d >= 0.0 ? 1 : -1;
+    ivec2 m = c + across;
+    vec4 next = groundCellData(m);
+    if (hasCorners(next) || wetCell(next) != wetCell(k)) return own;
+    vec2 edge = p;
+    edge[axis] = groundCellCentre(c)[axis] + sign(d) * groundHalfCell;
+    if (abs(cellRise(k, c, edge) - cellRise(next, m, edge)) > rampMeet) return own;
+    return mix(0.5 * (own + cellSlope(next)[axis]), own, smoothstep(0.0, band, inside));
+}
+
+// The lit normal of level ground and ramps, eased where they meet; zero on bends, which keep their facets.
+vec3 easedGroundNormal(vec2 p) {
+    if (groundFlat || hasCorners(groundCellData(groundCellOf(p)))) return vec3(0.0);
+    return normalize(vec3(-easedSlope(p, 0), 1.0, -easedSlope(p, 1)));
+}
+
 float groundRise(vec2 p) {
-    return groundFlat ? 0.0 : groundSurface(p).x;
+    return groundFlat ? 0.0 : cellLevel(groundSurface(p));
 }
 
 float floorSight(vec2 at) {
@@ -398,10 +433,18 @@ float lanternVisibility(vec3 direction, vec3 normal, float cosine) {
 
 const float lanternPower = 6.4, brazierPower = 10.0;
 
+float lightWindow(float d2, float reach) {
+    float w = max(1.0 - d2 / (reach * reach), 0.0);
+    return w * w;
+}
+
+float lightAttenuation(float power, float d2) {
+    return power / (fireSoftening + d2);
+}
+
 float fireStrength(vec3 delta, float power) {
     float d2 = dot(delta, delta);
-    float cutoff = max(1.0 - d2/(fireRange*fireRange), 0.0);
-    return power * cutoff*cutoff / (fireSoftening + d2);
+    return lightAttenuation(power * lightWindow(d2, fireRange), d2);
 }
 
 vec3 firelight(vec3 source, vec3 n, float power, bool shadowed) {
@@ -448,8 +491,6 @@ const float glintLean = 0.35, glintGain = 1.1, sparkleLean = 0.4, sparkleGain = 
 const int shoreRidges = 3;
 const float ridgeSpacing = 0.3, ridgeSpeed = 0.05, ridgeWidth = 0.045, ridgeFoam = 0.3;
 const float waterAbsorption = 0.55;
-const vec3 shallowWater = vec3(0.37, 0.55, 0.52);
-const vec3 foamColor = vec3(0.49, 0.59, 0.55);
 // Below this a focusing surface has already crossed its focal depth; it caps how bright a caustic gets.
 const float causticFloor = 0.3;
 
@@ -483,6 +524,69 @@ float shoreRipples(vec2 p, float shore, float shoreWidth, float swell) {
     return ridgeFoam * line * reach * strength * (0.5 + 0.5 * swell);
 }
 
+// Strength, drops landing per square metre per second, and ripple scale (weather.Weather.landing).
+uniform vec3 rain;
+const float dropMargin = 0.15;
+const float rippleCell = 0.55, rippleRate = 1.3, rippleReach = 0.9, rippleRing = 0.06, rippleWave = 0.14, rippleSlope = 0.55;
+const float spatterCell = 0.5, spatterRate = 0.9, spatterSpot = 0.04, spatterShade = 0.35, wetShade = 0.12;
+// Density sweeps with the gusts, so a drop near the threshold fades instead of popping.
+const float dropFeather = 0.08;
+
+// A cell holds at most one drop per cycle of `rate`, so the share of cycles with a drop matches the falling rain.
+float rainDrop(ivec2 cell, float size, float rate, out vec2 at, out float age) {
+    float chance = rain.y * size * size / rate;
+    if (chance <= 0.0) return 0.0;
+    float clock = time * rate + float(patchHash(cell) & 0xffffu) / 65536.0;
+    float cycle = floor(clock);
+    age = clock - cycle;
+    uint drop = patchHash(cell + int(cycle) * ivec2(7919, 3571));
+    at = vec2(cell) + dropMargin + (1.0 - 2.0 * dropMargin) * vec2(drop & 0xffu, (drop >> 8) & 0xffu) / 255.0;
+    return clamp((chance - float(drop >> 16) / 65536.0) / (dropFeather * chance), 0.0, 1.0);
+}
+
+// The slope of the rings spreading from drops on water; a ring stays within `rippleReach` cells of its drop,
+// so the neighbouring cells hold every ring that can reach `p`.
+vec2 rainRipples(vec2 p, float footprint) {
+    float resolved = smoothstep(0.5, 1.5, rippleWave / footprint);
+    if (rain.x <= 0.0 || resolved <= 0.0) return vec2(0.0);
+    float cell = rippleCell * rain.z;
+    vec2 q = p / cell;
+    ivec2 home = ivec2(floor(q));
+    float k = 6.2831853 / rippleWave;
+    vec2 slope = vec2(0.0);
+    for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) {
+        vec2 at;
+        float age;
+        float present = rainDrop(home + ivec2(i, j), cell, rippleRate, at, age);
+        if (present <= 0.0) continue;
+        vec2 d = (q - at) * cell;
+        float r = length(d);
+        float x = r - age * rippleReach * cell;
+        float g = exp(-x * x / (rippleRing * rippleRing));
+        float rise = cos(k * x) - sin(k * x) * 2.0 * x / (k * rippleRing * rippleRing);
+        float fade = present * (1.0 - age) * smoothstep(0.0, 0.06, age);
+        slope += d / max(r, 0.0001) * (rise * g * fade);
+    }
+    return slope * (rippleSlope * rain.x * resolved);
+}
+
+float rainSpatter(vec2 p, float footprint) {
+    if (rain.x <= 0.0) return 0.0;
+    vec2 q = p / spatterCell;
+    vec2 at;
+    float age;
+    float present = rainDrop(ivec2(floor(q)), spatterCell, spatterRate, at, age);
+    if (present <= 0.0) return 0.0;
+    float r = length(q - at) * spatterCell;
+    float spot = mix(spatterSpot, dropMargin * spatterCell, age);
+    float edge = max(footprint, 0.004);
+    return present * (1.0 - smoothstep(spot - edge, spot + edge, r)) * (1.0 - age) * smoothstep(0.0, 0.08, age);
+}
+
+float submergedBy(bool bed, vec2 at) {
+    return bed && !groundFlat ? floorY + cellWater(groundSurface(at)) - position.y : 0.0;
+}
+
 float rimDistance(vec2 p) {
     ivec2 c = groundCellOf(p);
     float nearest = groundCell;
@@ -494,11 +598,12 @@ float rimDistance(vec2 p) {
         float boxDist = length(max(abs(local) - groundHalfCell, 0.0));
         if (boxDist >= nearest) continue;
         float dist = wet ? groundCell : boxDist;
-        if (wet && !hasCorners(k) && any(notEqual(k.yz, vec2(0.0)))) {
-            float slope = k.y != 0.0 ? k.y : k.z;
-            float cut = (k.w - k.x) / abs(slope);
+        vec2 slopes = cellSlope(k);
+        if (wet && !hasCorners(k) && any(notEqual(slopes, vec2(0.0)))) {
+            float slope = slopes.x != 0.0 ? slopes.x : slopes.y;
+            float cut = (cellWater(k) - cellLevel(k)) / abs(slope);
             if (cut <= groundHalfCell) {
-                vec2 q = k.y != 0.0 ? local : local.yx;
+                vec2 q = slopes.x != 0.0 ? local : local.yx;
                 q.x *= sign(slope);
                 vec2 dryEdge = clamp(q, vec2(max(-groundHalfCell, cut), -groundHalfCell), vec2(groundHalfCell));
                 dist = length(q - dryEdge);
@@ -531,10 +636,8 @@ uniform mat4 mvp;
 uniform sampler2D belowColor;
 uniform sampler2D belowDepth;
 
-// The scene under the surface along the view ray bent at the ripples. `thickness` is the water standing
-// over what lies straight behind, at most the bed's `depth`, and the bend displaces that by its own depth,
-// so a fish near the surface shifts and fades less than the bed. A bent sample that lands on anything nearer
-// than the surface takes the straight one.
+// `thickness` is the water over what lies straight behind, at most `depth`, so a fish near the surface shifts
+// less than the bed; a bent sample landing on anything nearer than the surface takes the straight one.
 vec3 seenThrough(vec3 n, vec3 view, float depth, out float thickness) {
     vec4 surface = mvp * vec4(position, 1.0);
     vec2 straight = gl_FragCoord.xy / vec2(textureSize(belowColor, 0));
@@ -590,7 +693,7 @@ vec3 veil(vec3 c) {
 }
 
 vec2 visionUV(vec2 world) {
-    return world / visionSpan + 0.5;
+    return world / visionSpan + visionOrigin;
 }
 
 // Trace from the floor toward this plant. The highest stone hit is the surface
@@ -603,12 +706,12 @@ bool plantFogPoint(vec3 leaf, vec3 towardEye, out vec2 fogAt) {
     float nearest = base;
     // The highest stone wins; among equals, the first in the map's order.
     int chosen = -1;
-    ivec2 first = stoneTileAt(min(worldFloorAt, leaf.xz));
-    ivec2 last = stoneTileAt(max(worldFloorAt, leaf.xz));
+    ivec2 first = binTileAt(min(worldFloorAt, leaf.xz));
+    ivec2 last = binTileAt(max(worldFloorAt, leaf.xz));
     for (int ty = first.y; ty <= last.y; ++ty) for (int tx = first.x; tx <= last.x; ++tx) {
         ivec2 run = tileStones(ivec2(tx, ty));
         for (int k = run.x; k < run.x + run.y; ++k) {
-            int i = binnedStone(k);
+            int i = binnedEntry(k);
             vec2 span = stoneSpan(i);
             float low = max(base, span.y);
             float high = min(leaf.y, span.x);
@@ -669,8 +772,15 @@ vec4 flameColor(vec2 uv, float phase) {
     return vec4(mix(vec3(1.0, 0.35, 0.06), color, core), alpha);
 }
 
+float diffusePower(vec4 light, vec3 n, out float d2) {
+    vec3 delta = light.xyz - position;
+    d2 = dot(delta, delta);
+    return light.w * max(dot(n, delta), 0.0) * inversesqrt(max(d2, 0.01));
+}
+
 void shade() {
     if (figureMask) {
+        if (actorDither) ditherCoverage(pigment.a);
         finalColor = vec4(0.0);
         return;
     }
@@ -678,6 +788,7 @@ void shade() {
     // Evaluate quad derivatives before visibility and material branches.
     vec3 shadow = shadowClip.xyz / shadowClip.w * 0.5 + 0.5;
     vec3 shadowDx = dFdx(shadow), shadowDy = dFdy(shadow);
+    float footprint = length(fwidth(position.xz));
     // Stone UVs carry the fog sample point; their integer parts carry the ruin's variation sample (art.stoneUV).
     bool stone = terrainPass && stoneTagged(paperUV);
     vec2 uv = paperUV;
@@ -691,9 +802,18 @@ void shade() {
     bool cliff = landform && landTagged(cliffTag);
     bool water = landform && landTagged(waterTag);
     if (landform) uv = vec2(0.0);
+    if (landform && !cliff && !water && abs(n.y) > 0.5) {
+        vec3 eased = easedGroundNormal(position.xz);
+        if (eased.y > 0.0) n = eased * sign(n.y);
+    }
     int band = materialBand(uv);
     vec2 grain = grainUV(uv, band);
     vec2 grainDx = dFdx(grain), grainDy = dFdy(grain);
+    if (submergedFish) {
+        vec4 bed = groundSurface(position.xz);
+        float y = position.y - floorY;
+        if (!wetCell(bed) || y >= cellWater(bed) || y <= cellLevel(bed)) discard;
+    }
     float depth = 0.0, shore = 0.0, shoreWidth = 0.0;
     if (water) {
         depth = max(position.y - floorY - groundRise(position.xz), 0.0);
@@ -742,16 +862,30 @@ void shade() {
         filtered = vec2(shown, mix(filtered.y, foot.y, footing));
         fogAt = mix(fogAt, anchor.xy, footing);
     }
-    float itemLight = 0.0;
-    for (int i = 0; i < itemCount; ++i) {
-        vec3 delta = itemLights[i].xyz - position;
-        float d2 = dot(delta, delta);
-        float falloff = max(0.0, 1.0 - d2 / 2.25);
-        itemLight += itemLights[i].w * falloff * falloff * max(dot(n, delta), 0.0) * inversesqrt(max(d2, 0.01));
+    if (!landform && (filtered.r <= 0.001 || (!terrainPass && filtered.g <= 0.001))) discard;
+    if (flamePass) {
+        finalColor = flameColor(paperUV, pigment.r * 37.0);
+        finalColor.a *= filtered.g;
+        if (finalColor.a < 0.002) discard;
+        return;
     }
-    if (landform && itemLight > filtered.g)
-        filtered = max(filtered, vec2(min(1.0, itemLight) * groundTransmission(sightCircle.xy, fogAt)));
-    if ((!landform && filtered.r <= 0.001) || (!terrainPass && filtered.g <= 0.001)) discard;
+    float itemLight = 0.0;
+    float d2;
+    for (int i = 0; i < itemCount; ++i) {
+        float power = diffusePower(itemLights[i], n, d2);
+        itemLight += power * lightWindow(d2, itemReach);
+    }
+    float crystalLight = 0.0;
+    float crystalSpill = 0.0;
+    for (int i = 0; i < crystalCount; ++i) {
+        vec4 light = crystalLights[i];
+        float power = diffusePower(light, n, d2);
+        crystalSpill += power * lightWindow(d2, crystalReach * mix(crystalIdle, 1.0, light.w));
+        crystalLight += lightAttenuation(crystalPower * power * lightWindow(d2, fireRange), d2);
+    }
+    float glowLight = itemLight + crystalSpill;
+    if (landform && glowLight > filtered.g)
+        filtered = max(filtered, vec2(min(1.0, glowLight) * groundTransmission(sightCircle.xy, fogAt)));
     // Unexplored floor carries only the local fog color. Marks and objects require sight or memory.
     float range = distance(fogAt, sightCircle.xy) / sightCircle.z;
     vec3 murk = ambientColor * vec3(0.35, 0.32, 0.22) * (1.0 - smoothstep(0.75, murkReach, range));
@@ -761,12 +895,6 @@ void shade() {
     }
     float known = smoothstep(0.0, 0.85, filtered.r);
     float sight = filtered.g;
-    if (flamePass) {
-        finalColor = flameColor(paperUV, pigment.r * 37.0);
-        finalColor.a *= sight;
-        if (finalColor.a < 0.002) discard;
-        return;
-    }
     vec3 base = ground ? groundCoverAt(position) : pigment.rgb;
     if (ground) {
         float farAmount = smoothstep(-1.0, 1.0, clipY * gl_FragCoord.w);
@@ -779,19 +907,22 @@ void shade() {
     int part = materialPart(material);
     discardSacBack(part);
     base = partMaterial(base, material, band, uv, position, n, stone ? stoneSample : bandLocal(uv, band));
-    float alpha = stone ? 1.0 : pigment.a;
+    if (ground && rain.x > 0.0 && submergedBy(true, fogAt) <= 0.0) base *=1.0 - rain.x * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
+    if (actorDither) ditherCoverage(pigment.a);
+    float alpha = stone || actorDither ? 1.0 : pigment.a;
     float foam = 0.0;
     vec3 backdrop = vec3(0.0);
     if (water) {
         vec2 p = position.xz;
         float swell;
         vec3 waves = waterWaves(p, swell);
+        waves.xy += rainRipples(p, footprint);
         n = normalize(vec3(-waves.x, 1.0, -waves.y));
         float thickness;
         backdrop = seenThrough(n, normalize(towardEye), depth, thickness);
         float body = 1.0 - exp(-thickness * waterAbsorption);
         float margin = smoothstep(0.0, 0.42, shore);
-        base = mix(shallowWater, pigment.rgb, body * mix(0.62, 1.0, margin));
+        base = mix(shallowWater, deepWater, body * mix(0.62, 1.0, margin));
         float lap = 0.035 + 0.09 * swell;
         float crest = abs(shore - lap);
         float width = max(shoreWidth, 0.012);
@@ -812,15 +943,16 @@ void shade() {
         ? sunlightVisibility(incidence, shadow, shadowDx, shadowDy, landform && !groundFlat) : 1.0;
     float shadowed = 1.0 - smoothstep(0.0, 0.55, incidence) * visibility;
     float fill = 1.0 - 0.40 * shadowed * smoothstep(0.0, 0.34, directColor.r);
-    float submerged = (ground || cliff) && !groundFlat ? floorY + groundSurface(fogAt).w - position.y : 0.0;
-    float focus = submerged > 0.0 ? causticFocus(fogAt, submerged) : 1.0;
+    float submerged = submergedBy(ground || cliff, fogAt);
+    float focus = submerged > 0.0 ?causticFocus(fogAt, submerged) : 1.0;
     vec3 lighting = ambientColor * mix(0.48, 1.0, overhead) * fill + directColor * incidence * visibility * focus;
-    lighting += vec3(0.67, 0.75, 0.84) * itemLight;
+    lighting += itemColor * itemLight + crystalColor * crystalLight;
     lighting += firelight(lantern, n, lanternPower, true);
     // Glints skip the highlight knee below, so the brightest facets reach full white.
     vec3 glints = vec3(0.0);
-    for (int i = 0; i < brazierCount; ++i) {
-        vec4 source = brazierAt(i);
+    ivec2 fires = tileFires(position.xz);
+    for (int k = fires.x; k < fires.x + fires.y; ++k) {
+        vec4 source = brazierAt(binnedEntry(k));
         if (!fireReaches(source.xyz)) continue;
         float power = brazierIntensity(source.xyz) * source.w;
         lighting += firelight(source.xyz, n, power, false);
@@ -861,8 +993,7 @@ void shade() {
         if (figure < 1.0 && gl_FragCoord.z < figure - 0.00002) lit = veil(lit);
         lit = mix(murk, mix(memory, lit, sight), known);
     }
-    finalColor = overBackdrop(lit, terrainPass ? alpha : alpha * sight, water, backdrop);
-}
+    finalColor = overBackdrop(lit, terrainPass ? alpha : alpha * sight, water, backdrop);}
 
 void main() {
     shade();

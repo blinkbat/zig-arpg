@@ -2,10 +2,12 @@ const std = @import("std");
 const world = @import("world.zig");
 const scenery = @import("scenery.zig");
 const arena = @import("arena.zig");
+const terrain = arena.terrain;
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
 const sim = @import("game.zig");
 const Kind = world.Kind;
+const cave = @import("cave.zig");
 const Placement = world.Placement;
 
 pub const Range = struct {
@@ -23,6 +25,7 @@ const still = Range{ .lo = 0, .hi = 0 };
 const unscaled = Range{ .lo = 1, .hi = 1 };
 
 fn leanLimit(kind: Kind) f32 {
+    if (!kind.has(.lean)) return 0;
     return switch (kind) {
         .tree, .bush => 4,
         .snag => 8,
@@ -30,9 +33,11 @@ fn leanLimit(kind: Kind) f32 {
         .arch, .pier, .wall => 2,
         .brazier => 3,
         .boulder, .rock, .stump => 3,
+        .shipwreck => 2,
+        .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
         .small_rocks => 6,
         .tall_grass, .cattails, .flowers => 10,
-        .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .bird, .fish, .rat, .cracked_soul, .chest, .standing_torch, .wall_torch => 0,
+        else => unreachable,
     };
 }
 
@@ -48,13 +53,15 @@ fn scaleRange(kind: Kind) Range {
         .bird => .{ .lo = 0.6, .hi = 0.72 },
         .rat => .{ .lo = 0.88, .hi = 1.14 },
         .fish => .{ .lo = 0.8, .hi = 1.2 },
-        .arch, .pier, .wall, .gate, .pib, .slime, .bloat, .golem, .ramp, .ladder, .cracked_soul, .chest, .standing_torch, .wall_torch => unscaled,
+        .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
+        .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
+        .arch, .pier, .wall, .gate, .pib, .slime, .bloat, .golem, .spine_spitter, .ramp, .ladder, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch, .cave, .vine_cave, .cliff_vines, .cave_exit, .trunk_bridge, .snag_bridge => unscaled,
     };
 }
 
 pub fn bounds(kind: Kind) Bounds {
     return .{
-        .yaw = if (kind.turns() and !kind.landform()) .{ .lo = 0, .hi = 360 } else still,
+        .yaw = if (kind.turns() and !kind.landform() and !kind.cliff() and !kind.bridge()) .{ .lo = 0, .hi = 360 } else still,
         .lean = .{ .lo = 0, .hi = leanLimit(kind) },
         .scale = scaleRange(kind),
     };
@@ -67,8 +74,12 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .pier => .{ .w = 0.75, .d = 0.7, .top = 2.4 },
         .wall => .{ .w = 1.6, .d = 0.44, .top = 2.0 },
         .ramp => .{ .w = world.limits(.ramp, .w).?[0], .d = 1 },
-        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .bloat, .golem, .ladder, .bird, .fish, .rat, .bush, .cracked_soul, .chest, .standing_torch, .wall_torch => .{},
+        .trunk_bridge => .{ .w = 6, .d = 1.25 },
+        .snag_bridge => .{ .w = 4, .d = 1 },
+        .cave, .vine_cave, .cliff_vines, .cave_exit => .{},
+        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .bloat, .golem, .spine_spitter, .ladder, .bird, .fish, .rat, .bush, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch => .{},
         .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => .{},
+        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{},
     };
 }
 
@@ -94,7 +105,7 @@ pub fn newSeed(random: std.Random) u64 {
 pub fn reroll(p: Placement, random: std.Random) Placement {
     const fresh = roll(p.kind, random, p.x, p.z);
     var next = p;
-    if (!p.kind.sited()) next.yaw = fresh.yaw;
+    if (!p.kind.sited() and !p.kind.bridge()) next.yaw = fresh.yaw;
     next.lean = fresh.lean;
     next.lean_dir = fresh.lean_dir;
     next.scale = fresh.scale;
@@ -134,6 +145,12 @@ pub const Footprint = struct {
         f.len += 1;
     }
 
+    pub fn eql(a: *const Footprint, b: *const Footprint) bool {
+        if (a.len != b.len) return false;
+        for (a.shapes[0..a.len], b.shapes[0..b.len]) |x, y| if (!std.meta.eql(x, y)) return false;
+        return true;
+    }
+
     pub fn contains(f: *const Footprint, x: f32, z: f32) bool {
         for (f.shapes[0..f.len]) |s| if (s.contains(x, z)) return true;
         return false;
@@ -167,22 +184,23 @@ const Extent = struct {
 pub const tuft_radius: f32 = 0.15;
 
 // The ground shapes collision uses; canopies never count.
-pub fn footprint(p: Placement) Footprint {
+pub fn footprint(p: Placement, floor: world.Floor) Footprint {
     var f = Footprint{};
     switch (p.kind) {
         .tree, .bush, .snag => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = arena.treeOf(p).footRadius() } }),
         .cracked_soul => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 } }),
         .chest => f.add(.{ .box = arena.chestOf(p).block() }),
+        .crystal => f.add(.{ .box = arena.crystalOf(p).block() }),
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
         .rat => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
-        .boulder, .rock, .stump => f.add(.{ .box = scenery.block(p).? }),
+        .boulder, .rock, .stump, .shipwreck => f.add(.{ .box = scenery.block(p).? }),
         .small_rocks, .tall_grass, .cattails, .flowers => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.spread(p.kind) * p.scale } }),
         .brazier, .standing_torch, .wall_torch => {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });
         },
-        .pib, .slime, .bloat, .golem => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = sim.tuning(arena.foeKind(p.kind).?).girth } }),
+        .pib, .slime, .bloat, .golem, .spine_spitter => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = sim.tuning(arena.foeKind(p.kind).?).girth } }),
         .arch => {
             var boxes: std.BoundedArray(arena.Block, masonry.max_stones) = .{};
             arena.addFabric(&boxes, &masonry.Fabric.build(arena.siteOf(p))) catch unreachable;
@@ -191,9 +209,52 @@ pub fn footprint(p: Placement) Footprint {
         .pier, .wall => f.add(.{ .box = arena.siteOf(p).bounds() }),
         .gate => for (arena.gateOf(p).pillars()) |pillar| f.add(.{ .box = pillar }),
         // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
-        .ramp, .ladder, .fish => {},
+        .ramp, .ladder, .fish, .trunk_bridge, .snag_bridge => {},
+        .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => {},
+        .cave, .vine_cave, .cliff_vines, .cave_exit => {
+            const edge = terrain.cliffCells(p, floor.hx, floor.hz) orelse return f;
+            const x, const z = edge.pointAt(p.x, p.z);
+            f.add(.{ .box = .{
+                .x = x,
+                .z = z,
+                .w = cave.half_width,
+                .d = 0.10,
+                .top = cave.height,
+                .turn = .{ .s = edge.dx, .c = edge.dz },
+            } });
+        },
     }
     return f;
+}
+
+test "cave yaw snaps its overlap check to the same cliff edge as its site" {
+    const yaw = [_]f32{ 45, 135, 225, 315 };
+    for (yaw) |angle| {
+        var map = world.World{};
+        defer map.deinit();
+        const diagonal = Placement{ .kind = .cave, .x = 0.25, .z = 0.25, .yaw = angle };
+        const edge = terrain.cliffCells(diagonal, map.halfX(), map.halfZ()).?;
+        var aligned = diagonal;
+        aligned.yaw = masonry.Turn.yawFacing(edge.dx, edge.dz);
+        _ = try map.add(diagonal);
+
+        try std.testing.expectEqual(Refusal.overlap, check(&map, aligned, &.{}));
+    }
+}
+
+test "cliff footprints at the positive floor edge use the last cell on the map" {
+    var map = world.World{ .floor_w = world.min_floor };
+    defer map.deinit();
+    const edge = Placement{ .kind = .cave, .x = map.halfX(), .z = 0.25, .yaw = 270 };
+    var inside = edge;
+    inside.x -= terrain.cell / 2;
+    _ = try map.add(edge);
+    var standing = try Standing.init(std.testing.allocator, &map, &.{});
+    defer standing.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(Refusal.overlap, check(&map, inside, &.{}));
+    try std.testing.expectEqual(Refusal.overlap, standing.check(&map, inside));
+    try std.testing.expectEqual(Refusal.overlap, standing.checkCounted(inside));
 }
 
 const samples = 20;
@@ -229,27 +290,46 @@ pub fn coverage(existing: Footprint, next: Footprint) f32 {
     return if (total == 0) 0 else @floatCast(inside / total);
 }
 
-pub const Refusal = enum { ok, overlap, full, dry };
+pub const Refusal = enum { ok, overlap, full, dry, cliff };
 
-pub fn full(map: *const world.World, kind: Kind) bool {
-    const cap = arena.PlacementCap.of(kind) orelse return false;
-    var count: usize = 1;
-    var bodies: usize = if (arena.foeKind(kind)) |foe| sim.slotsFor(foe) else 0;
-    for (map.placements.items) |p| {
-        if (arena.PlacementCap.of(p.kind) != cap) continue;
-        count += 1;
-        if (cap == .spawns) bodies += sim.slotsFor(arena.foeKind(p.kind).?);
+pub const Census = struct {
+    counts: std.EnumArray(arena.PlacementCap, usize) = .initFill(0),
+    bodies: usize = 0,
+
+    pub fn of(map: *const world.World) Census {
+        var c = Census{};
+        for (map.placements.items) |p| c.add(p.kind);
+        return c;
     }
-    return count > cap.limit() or bodies > sim.foe_slots;
-}
+
+    pub fn add(c: *Census, kind: Kind) void {
+        const cap = arena.PlacementCap.of(kind) orelse return;
+        c.counts.getPtr(cap).* += 1;
+        if (arena.foeKind(kind)) |foe| c.bodies += sim.slotsFor(foe);
+    }
+
+    pub fn full(c: *const Census, kind: Kind) bool {
+        const cap = arena.PlacementCap.of(kind) orelse return false;
+        const bodies = if (arena.foeKind(kind)) |foe| c.bodies + sim.slotsFor(foe) else 0;
+        return c.counts.get(cap) + 1 > cap.limit() or bodies > sim.foe_slots;
+    }
+};
+
+const LiveCount = struct {
+    map: *const world.World,
+
+    fn full(l: LiveCount, kind: Kind) bool {
+        return Census.of(l.map).full(kind);
+    }
+};
 
 const Candidate = struct {
     foot: Footprint,
     reach: Extent,
 
-    fn of(map: *const world.World, p: Placement) union(enum) { done: Refusal, foot: Candidate } {
-        if (p.id == world.unplaced_id and full(map, p.kind)) return .{ .done = .full };
-        const foot = footprint(p);
+    fn of(crowd: anytype, p: Placement, floor: world.Floor) union(enum) { done: Refusal, foot: Candidate } {
+        if (p.id == world.unplaced_id and crowd.full(p.kind)) return .{ .done = .full };
+        const foot = footprint(p, floor);
         if (foot.len == 0) return .{ .done = .ok };
         return .{ .foot = .{ .foot = foot, .reach = foot.extent() } };
     }
@@ -261,7 +341,8 @@ const Candidate = struct {
 
 // `ignore` lists ids that move with the candidate, such as the rest of a dragged selection.
 pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32) Refusal {
-    const mine = switch (Candidate.of(map, candidate)) {
+    const floor = map.floor();
+    const mine = switch (Candidate.of(LiveCount{ .map = map }, candidate, floor)) {
         .done => |r| return r,
         .foot => |c| c,
     };
@@ -271,7 +352,7 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
             const bounds_shape = Shape{ .box = arena.siteOf(p).bounds() };
             if (!mine.reach.overlaps(bounds_shape.extent())) continue;
         }
-        const theirs = footprint(p);
+        const theirs = footprint(p, floor);
         const reach = theirs.extent();
         if (!mine.reach.overlaps(reach)) continue;
         if (std.mem.indexOfScalar(u32, ignore, p.id) != null) continue;
@@ -282,38 +363,76 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
 
 // The map's footprints, built once for checking many candidates that all move together.
 pub const Standing = struct {
-    ids: []u32,
-    feet: []Footprint,
-    reaches: []Extent,
+    ids: []u32 = &.{},
+    feet: []Footprint = &.{},
+    reaches: []Extent = &.{},
+    ignored: []u32 = &.{},
     len: usize = 0,
+    census: Census = .{},
+    floor: world.Floor = world.largest_floor,
 
     pub fn init(allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !Standing {
+        var s = Standing{};
+        errdefer s.deinit(allocator);
+        try s.refill(allocator, map, ignore);
+        return s;
+    }
+
+    pub fn refill(s: *Standing, allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !void {
         const n = map.placements.items.len;
-        var s = Standing{ .ids = try allocator.alloc(u32, n), .feet = &.{}, .reaches = &.{} };
-        errdefer allocator.free(s.ids);
-        s.feet = try allocator.alloc(Footprint, n);
-        errdefer allocator.free(s.feet);
-        s.reaches = try allocator.alloc(Extent, n);
+        if (s.ids.len < n) {
+            s.deinit(allocator);
+            errdefer s.deinit(allocator);
+            s.ids = try allocator.alloc(u32, n);
+            s.feet = try allocator.alloc(Footprint, n);
+            s.reaches = try allocator.alloc(Extent, n);
+        }
+        if (s.ignored.len < ignore.len) {
+            allocator.free(s.ignored);
+            s.ignored = &.{};
+            s.ignored = try allocator.alloc(u32, ignore.len);
+        }
+        const ignored = s.ignored[0..ignore.len];
+        @memcpy(ignored, ignore);
+        std.mem.sort(u32, ignored, {}, std.sort.asc(u32));
+        s.len = 0;
+        s.census = .{};
+        s.floor = map.floor();
         for (map.placements.items) |p| {
-            if (std.mem.indexOfScalar(u32, ignore, p.id) != null) continue;
+            s.census.add(p.kind);
+            if (std.sort.binarySearch(u32, ignored, p.id, orderId) != null) continue;
             const foot = &s.feet[s.len];
-            foot.* = footprint(p);
+            foot.* = footprint(p, s.floor);
             if (foot.len == 0) continue;
             s.ids[s.len] = p.id;
             s.reaches[s.len] = foot.extent();
             s.len += 1;
         }
-        return s;
+    }
+
+    fn orderId(id: u32, item: u32) std.math.Order {
+        return std.math.order(id, item);
     }
 
     pub fn deinit(s: *Standing, allocator: std.mem.Allocator) void {
         allocator.free(s.ids);
         allocator.free(s.feet);
         allocator.free(s.reaches);
+        allocator.free(s.ignored);
+        s.* = .{};
     }
 
     pub fn check(s: *const Standing, map: *const world.World, candidate: Placement) Refusal {
-        const mine = switch (Candidate.of(map, candidate)) {
+        return s.among(LiveCount{ .map = map }, candidate);
+    }
+
+    // Caps counted when the footprints were built, for a map that has not changed since.
+    pub fn checkCounted(s: *const Standing, candidate: Placement) Refusal {
+        return s.among(&s.census, candidate);
+    }
+
+    fn among(s: *const Standing, crowd: anytype, candidate: Placement) Refusal {
+        const mine = switch (Candidate.of(crowd, candidate, s.floor)) {
             .done => |r| return r,
             .foot => |c| c,
         };
@@ -387,8 +506,11 @@ test "footprints built once for a moving group refuse exactly what a fresh check
         const id = try map.add(roll(kinds[i % kinds.len], random, at[0], at[1]));
         if (i % 5 == 0) try moving.append(std.testing.allocator, id);
     }
-    var standing = try Standing.init(std.testing.allocator, &map, moving.items);
+    var standing = try Standing.init(std.testing.allocator, &map, &.{});
     defer standing.deinit(std.testing.allocator);
+    try standing.refill(std.testing.allocator, &map, moving.items);
+    var still_standing = try Standing.init(std.testing.allocator, &map, &.{});
+    defer still_standing.deinit(std.testing.allocator);
     var refused: usize = 0;
     for (0..400) |i| {
         var p = roll(kinds[i % kinds.len], random, random.float(f32) * 16 - 8, random.float(f32) * 16 - 8);
@@ -396,8 +518,29 @@ test "footprints built once for a moving group refuse exactly what a fresh check
         const fresh = check(&map, p, moving.items);
         try std.testing.expectEqual(fresh, standing.check(&map, p));
         if (fresh == .overlap) refused += 1;
+        p.id = world.unplaced_id;
+        try std.testing.expectEqual(check(&map, p, &.{}), still_standing.checkCounted(p));
     }
     try std.testing.expect(refused > 0);
+}
+
+test "a census refuses exactly what counting the map refuses" {
+    var map = world.World{};
+    defer map.deinit();
+    for (0..arena.max_braziers - 1) |i| _ = try map.add(.{ .kind = .brazier, .x = @as(f32, @floatFromInt(i)) * 2, .z = 0 });
+    var spawns: usize = 0;
+    while (spawns + sim.slotsFor(.slime) <= sim.foe_slots - 1) : (spawns += sim.slotsFor(.slime)) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 4 });
+    var census = Census.of(&map);
+    for (std.enums.values(Kind)) |kind| {
+        var counted = map.placements.items.len;
+        for (map.placements.items) |p| counted -= @intFromBool(arena.PlacementCap.of(p.kind) != arena.PlacementCap.of(kind) or arena.PlacementCap.of(kind) == null);
+        const by_hand = if (arena.PlacementCap.of(kind)) |cap| counted + 1 > cap.limit() or (cap == .spawns and spawns + sim.slotsFor(arena.foeKind(kind).?) > sim.foe_slots) else false;
+        try std.testing.expectEqual(by_hand, census.full(kind));
+    }
+    _ = try map.add(.{ .kind = .brazier, .x = 40, .z = 0 });
+    census.add(.brazier);
+    try std.testing.expectEqual(Census.of(&map), census);
+    try std.testing.expect(census.full(.standing_torch) and !census.full(.gate));
 }
 
 test "a brazier past the cap is refused" {
@@ -418,7 +561,7 @@ test "a rotated arch admits grass in its doorway and refuses grass inside a post
 test "foes are refused once their splits would overflow the foe slots" {
     var map = world.World{};
     defer map.deinit();
-    while (!full(&map, .slime)) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 0 });
+    while (!Census.of(&map).full(.slime)) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 0 });
     var spawns: std.BoundedArray(arena.Spawn, arena.max_spawns) = .{};
     for (map.placements.items) |p| try spawns.append(arena.spawnOf(p));
     try std.testing.expect(sim.slotsNeeded(spawns.constSlice()) <= sim.foe_slots);

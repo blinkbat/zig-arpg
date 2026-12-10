@@ -50,7 +50,7 @@ pub const Rat = struct {
     pub fn spawn(p: world.Placement, fitting: wardrobe.Fitting) Rat {
         var luck = p.prng();
         const random = luck.random();
-        const yaw = std.math.degreesToRadians(@rem(p.yaw, 360));
+        const yaw = p.yawRadians();
         const at = arena.standing(p);
         return .{
             .pos = at,
@@ -119,10 +119,10 @@ pub const Rat = struct {
             .flee => flee_speed,
         };
         r.speed = calc.approach(r.speed, pace, 40 * dt, 40 * dt);
-        r.yaw = calc.wrapAngle(r.yaw + std.math.clamp(calc.wrapAngle(r.heading - r.yaw), -turn_rate * dt, turn_rate * dt));
+        r.yaw = calc.turnYaw(r.yaw, r.heading, turn_rate * dt);
         if (r.speed > 0) {
             const want = r.speed * dt;
-            const next = area.move(r.pos, v(r.pos.x + @sin(r.yaw) * want, r.pos.y, r.pos.z + @cos(r.yaw) * want));
+            const next = area.move(r.pos, r.pos.add(calc.heading(r.yaw, 0).scale(want)));
             const moved = calc.distXZ(r.pos, next);
             r.pos = next;
             r.stride += moved / (stride_length * r.scale);
@@ -142,7 +142,7 @@ pub const Rat = struct {
             .warmth = r.warmth,
             .stride = r.stride,
             .gait = @min(1, r.speed / dart_speed),
-            .stretch = std.math.clamp((r.speed - dart_speed) / (flee_speed - dart_speed), 0, 1),
+            .stretch = calc.ramp(r.speed, dart_speed, flee_speed),
             .sniff = sniff,
             .sway = @sin(t * 2.3),
             .fitting = r.fitting,
@@ -161,37 +161,17 @@ pub const Pose = struct {
     stretch: f32 = 0,
     sniff: f32 = 0,
     sway: f32 = 0,
+    shadow_opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},
 
     pub const part = .fur;
     pub const layout = .rats;
 
-    const Map = struct {
-        pose: Pose,
-        turn: calc.Rotation,
-        lean: f32 = 0,
-        pub const rod_sides = 4;
-
-        pub fn point(m: Map, p: V) V {
-            return m.pose.pos.add(m.turn.yaw(m.local(p)).scale(m.pose.scale));
-        }
-
-        fn local(m: Map, p: V) V {
-            return v(p.x + m.lean * p.y, p.y - m.lean * p.x, p.z);
-        }
-    };
-    const Pen = paper.Figure(Map);
+    const Pen = paper.Figure(paper.Critter);
     const oval = paper.oval;
 
     fn tinted(s: Pose, pigment: u24) u24 {
-        const warm = [3]f32{ 1 + 0.07 * s.warmth, 1, 1 - 0.09 * s.warmth };
-        var out: u24 = 0;
-        inline for (warm, 0..) |w, i| {
-            const shift = 16 - 8 * i;
-            const channel: f32 = @floatFromInt((pigment >> shift) & 0xff);
-            out |= @as(u24, @intFromFloat(@min(255, channel * w * s.shade))) << shift;
-        }
-        return out;
+        return paper.tintChannels(pigment, .{ (1 + 0.07 * s.warmth) * s.shade, s.shade, (1 - 0.09 * s.warmth) * s.shade });
     }
 
     pub fn still(s: Pose) Pose {
@@ -201,7 +181,7 @@ pub const Pose = struct {
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
         const cycle = s.stride * std.math.tau;
         const weight = s.gait * @cos(cycle);
-        const p = Pen{ .mesh = mesh, .map = .{ .pose = s, .turn = .of(s.yaw), .lean = 0.26 * weight }, .fitting = s.fitting };
+        const p = Pen{ .mesh = mesh, .map = .{ .pos = s.pos, .scale = s.scale, .turn = .of(s.yaw), .lean = 0.26 * weight }, .fitting = s.fitting, .shadow_opacity = s.shadow_opacity };
         var legs = p;
         legs.map.lean = 0;
         const leg_coat = legs.painted(.fur);

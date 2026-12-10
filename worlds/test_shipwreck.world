@@ -1,0 +1,96 @@
+version: 5
+name: Shipwreck Shore
+floor: 34 32
+start: 0.1 2.75 160
+at: shipwreck -2.1 0.08 326 1 seed=3701
+at: plank 0.65 0.67 43 1.03 seed=11
+at: plank -3.55 2.98 318 0.81 seed=52
+at: plank -0.14 -0.8 142 0.74 lean=9 leanDir=90 seed=614
+at: plank -1.68 -1.07 90 0.78 seed=506
+at: crate 1.65 1.55 16 1.08 seed=19
+at: barrel 2.85 0.27 85 0.94 lean=13 leanDir=90 seed=20
+at: floating_plank 1.26 -2.92 66 1.13 seed=21
+at: floating_plank 3.9 -3.7 113 0.93 seed=87
+at: floating_crate 2.62 -2.73 44 1.11 seed=22
+at: floating_barrel -0.46 -3.81 82 1.02 lean=14 leanDir=314 seed=23
+at: small_rocks 4.24 1.82 63 1.2 seed=78
+at: small_rocks -5.2 1.24 28 1 seed=68
+at: cattails 5.8 -1.13 12 0.75 seed=74
+at: tall_grass 5.1 2.78 100 1 seed=312
+ground: 231 0*231 -1*49 0*232
+ground: 232 0*231 -1*49 0*232
+ground: 233 0*231 -1*49 0*232
+ground: 234 0*231 -1*49 0*232
+ground: 235 0*231 -1*49 0*232
+ground: 236 0*231 -1*49 0*232
+ground: 237 0*231 -1*49 0*232
+ground: 238 0*231 -1*49 0*232
+ground: 239 0*231 -1*49 0*232
+ground: 240 0*231 -1*49 0*232
+ground: 241 0*231 -1*49 0*232
+ground: 242 0*231 -1*49 0*232
+ground: 243 0*231 -1*49 0*232
+ground: 244 0*231 -1*49 0*232
+ground: 245 0*231 -1*49 0*232
+ground: 246 0*231 -1*49 0*232
+ground: 247 0*231 -1*49 0*232
+ground: 248 0*231 -1*49 0*232
+ground: 249 0*231 -1*49 0*232
+ground: 250 0*231 -1*49 0*232
+ground: 251 0*231 -1*49 0*232
+ground: 252 0*233 -1*45 0*234
+water: 231 _*231 0*49 _*232
+water: 232 _*231 0*49 _*232
+water: 233 _*231 0*49 _*232
+water: 234 _*231 0*49 _*232
+water: 235 _*231 0*49 _*232
+water: 236 _*231 0*49 _*232
+water: 237 _*231 0*49 _*232
+water: 238 _*231 0*49 _*232
+water: 239 _*231 0*49 _*232
+water: 240 _*231 0*49 _*232
+water: 241 _*231 0*49 _*232
+water: 242 _*231 0*49 _*232
+water: 243 _*231 0*49 _*232
+water: 244 _*231 0*49 _*232
+water: 245 _*231 0*49 _*232
+water: 246 _*231 0*49 _*232
+water: 247 _*231 0*49 _*232
+water: 248 _*231 0*49 _*232
+water: 249 _*231 0*49 _*232
+water: 250 _*231 0*49 _*232
+water: 251 _*231 0*49 _*232
+water: 252 _*233 0*45 _*234
+cover: 231 moss*224 sand*66 moss*222
+cover: 232 moss*224 sand*66 moss*222
+cover: 233 moss*224 sand*66 moss*222
+cover: 234 moss*224 sand*66 moss*222
+cover: 235 moss*224 sand*66 moss*222
+cover: 236 moss*224 sand*66 moss*222
+cover: 237 moss*224 sand*66 moss*222
+cover: 238 moss*224 sand*66 moss*222
+cover: 239 moss*224 sand*66 moss*222
+cover: 240 moss*224 sand*66 moss*222
+cover: 241 moss*224 sand*66 moss*222
+cover: 242 moss*224 sand*66 moss*222
+cover: 243 moss*224 sand*66 moss*222
+cover: 244 moss*224 sand*66 moss*222
+cover: 245 moss*224 sand*66 moss*222
+cover: 246 moss*224 sand*66 moss*222
+cover: 247 moss*224 sand*66 moss*222
+cover: 248 moss*224 sand*66 moss*222
+cover: 249 moss*224 sand*66 moss*222
+cover: 250 moss*224 sand*66 moss*222
+cover: 251 moss*224 sand*66 moss*222
+cover: 252 moss*224 sand*66 moss*222
+cover: 253 moss*224 sand*66 moss*222
+cover: 254 moss*224 sand*66 moss*222
+cover: 255 moss*224 sand*66 moss*222
+cover: 256 moss*224 sand*66 moss*222
+cover: 257 moss*224 sand*66 moss*222
+cover: 258 moss*224 sand*66 moss*222
+cover: 259 moss*224 sand*66 moss*222
+cover: 260 moss*224 sand*66 moss*222
+cover: 261 moss*224 sand*66 moss*222
+cover: 262 moss*224 sand*66 moss*222
+cover: 263 moss*224 sand*66 moss*222

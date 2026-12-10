@@ -31,7 +31,7 @@ pub const Driver = struct {
 
     pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: sim.Input, advance_clock: bool, area: *arena.Arena) void {
         phase.* = passTime(phase.*, elapsed, advance_clock);
-        g.vision.setPhase(phase.*, elapsed);
+        g.vision.setPhase(lightPhase(phase.*, area), elapsed);
         d.advance(g, elapsed, input, area);
     }
 
@@ -40,6 +40,8 @@ pub const Driver = struct {
         d.pending.move = input.move;
         d.pending.run = input.run;
         if (input.toggle_lock) d.pending.toggle_lock = !d.pending.toggle_lock;
+        if (input.swap_weapon) d.pending.swap_weapon = !d.pending.swap_weapon;
+        if (input.swap_left) d.pending.swap_left = !d.pending.swap_left;
         if (input.flick_target) |flick| d.pending.flick_target = flick;
         if (input.cycle_target != 0) d.pending.cycle_target = input.cycle_target;
         if (input.guard_pressed) {
@@ -49,7 +51,7 @@ pub const Driver = struct {
             d.pending.aim = input.aim;
         }
         if (input.requestedAction() != .idle) {
-            inline for (sim.Input.combat_presses) |press| @field(d.pending, press.field) = @field(input, press.field);
+            inline for (sim.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
             d.pending.combat_press = .{
                 .direction = calc.directionOrFacing(input.combatDirection(), g.face),
                 .moving_roll = input.movingRoll(),
@@ -68,6 +70,11 @@ pub const Driver = struct {
             g.advanceTick(step, area);
             d.pending = .{ .move = input.move, .aim = input.aim, .guard = input.guard, .run = input.run };
             d.lag -= sim.tick;
+            if (g.cave_request != null) {
+                ticks += 1;
+                d.* = .{};
+                break;
+            }
             if (d.lag >= sim.tick) g.vision.track(g.pos, area);
         }
         frame_watch.ticked(ticks);
@@ -89,8 +96,17 @@ pub fn restart(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     prime(g, phase, area);
 }
 
+pub fn rise(g: *sim.Game, phase: f32, area: *arena.Arena) void {
+    g.rise(area);
+    prime(g, phase, area);
+}
+
+pub fn lightPhase(phase: f32, area: *const arena.Arena) f32 {
+    return if (area.underground()) vision.midnight else phase;
+}
+
 pub fn prime(g: *sim.Game, phase: f32, area: *arena.Arena) void {
-    g.vision.setPhase(phase, null);
+    g.vision.setPhase(lightPhase(phase, area), null);
     g.vision.reveal(g.pos, area);
 }
 
@@ -123,6 +139,17 @@ test "a sub-tick attack preserves its direction and is spent once" {
     d.advance(&g, sim.tick * 0.7, .{}, area);
     try std.testing.expectEqual(.swing, g.action);
     try std.testing.expect(g.face.x > 0.99 and !d.pending.attack);
+}
+
+test "a sub-tick bow swap reaches the next attack once across catch-up ticks" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    var d = Driver{};
+    d.advance(&g, sim.tick * 0.3, .{ .swap_weapon = true }, area);
+    try std.testing.expectEqual(sim.Weapon.sword, g.weapon());
+    d.advance(&g, sim.tick * 2.2, .{ .attack = true }, area);
+    try std.testing.expect(g.weapon() == .bow and g.action == .quick_shot and !d.pending.swap_weapon);
 }
 
 test "a later guard press leaves a buffered strike aimed at its target" {

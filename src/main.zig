@@ -1,5 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
+const calc = @import("calc.zig");
 const controls = @import("controls.zig");
 const hud = @import("hud.zig");
 const lighting = @import("lighting.zig");
@@ -68,7 +69,17 @@ pub fn main() !void {
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
-    try area.load(&map);
+    const repair_start = if (hidden) loaded: {
+        try area.load(&map);
+        break :loaded false;
+    } else loaded: {
+        area.loadPlayable(&map, null) catch |err| {
+            if (err != error.BlockedStart) return err;
+            try area.loadEditor(&map);
+            break :loaded true;
+        };
+        break :loaded false;
+    };
     rl.setConfigFlags(.{ .window_hidden = hidden, .window_unfocused = hidden, .window_resizable = !hidden, .vsync_hint = !hidden, .msaa_4x_hint = true });
     rl.initWindow(1280, 720, world.app_name);
     if (!rl.isWindowReady()) return error.WindowInit;
@@ -95,7 +106,12 @@ pub fn main() !void {
 
     var phase: f32 = vision.noon;
     var g = freshGame(phase, area);
+    var character_store = @import("character_store.zig").Store.open();
+    g.restoreCharacter(character_store.saved);
+    defer character_store.flush(g.character());
     var driver = Driver{};
+    var travel = @import("cave_travel.zig").Travel{};
+    defer travel.deinit();
     var pad = controls.Controls{};
     defer pad.stop();
     var ui = menu.State{ .looks = looks };
@@ -104,10 +120,18 @@ pub fn main() !void {
     var session = EditorSession{ .editor = editor.Editor.init(store.root) };
     defer session.deinit();
     const map_name: []const u8 = if (map_path) |path| (world.Store{ .root = store.root }).nameOf(path) orelse "" else starting orelse "";
+    if (repair_start) {
+        ui.screen = .map;
+        try session.enter(&map, map_name, &renderer, ui.looks, area, false);
+        try session.view.frame(&session.editor, &renderer, session.draft, 0, area);
+        session.editor.say("Move the hero start to open ground", .{});
+    }
     defer frame_watch.stop();
     while (!rl.windowShouldClose()) {
+        const root_name = if (session.started) session.editor.name.constSlice() else map_name;
+        const display_name = if (root_name.len == 0 and !session.started and map_path != null) std.fs.path.stem(map_path.?) else root_name;
         if (ui.watch != frame_watch.on) {
-            if (ui.watch) frame_watch.start(store.root, map_name) catch |err| {
+            if (ui.watch) frame_watch.start(store.root, travel.name(display_name)) catch |err| {
                 std.log.warn("frame watch could not start ({s})", .{@errorName(err)});
                 ui.watch = false;
             } else frame_watch.stop();
@@ -117,7 +141,7 @@ pub fn main() !void {
         if (rl.isWindowResized()) frame_watch.count(.resized, 1);
         if (!rl.isWindowFocused()) frame_watch.count(.unfocused, 1);
         if (ui.screen == .map) frame_watch.count(.editor, 1);
-        const toggle_fullscreen = rl.isWindowFocused() and rl.isKeyPressed(.enter) and controls.altDown();
+        const toggle_fullscreen = rl.isWindowFocused() and rl.isKeyPressed(controls.bindings.confirm.key) and controls.altDown();
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         const dt = std.math.clamp(rl.getFrameTime(), 0, step.max_frame_dt);
         const playtesting = ui.screen == .map and session.playtest != null;
@@ -129,7 +153,10 @@ pub fn main() !void {
             ui.screen = ui.map_from;
             // The Esc or click that left the editor must not also drive the menu it returns to.
             frame.menu = .{};
+            travel.deinit();
+            const character = g.character();
             step.restart(&g, phase, area);
+            g.restoreCharacter(character);
         }
         if (ui.screen == .map) {
             if (rl.isWindowFocused() and session.playtest != null) {
@@ -139,9 +166,13 @@ pub fn main() !void {
                 session.driver = .{};
                 pad.stop();
             }
+        } else if (rl.isWindowFocused() and travel.step(&g, dt, phase, &map, root_name, .{ .root = store.root }, &renderer, area)) {
+            pad.stop();
         } else if (rl.isWindowFocused()) {
             const previous = ui.screen;
-            if (ui.update(frame.menu, pad.using_pad, rl.getMousePosition(), size, dt)) break;
+            if (ui.screen == .character) {
+                if (ui.character.update(&g, frame.menu, rl.getMousePosition(), size)) ui.screen = .paused;
+            } else if (ui.update(frame.menu, pad.using_pad, rl.getMousePosition(), size, dt)) break;
             if (ui.advance_clock) {
                 ui.advance_clock = false;
                 phase = step.passTime(phase, 0, true);
@@ -149,17 +180,18 @@ pub fn main() !void {
                 frozen = null;
             }
             if (ui.screen == .map) {
-                try session.enter(&map, map_name, &renderer, ui.looks, area);
+                try session.enter(&map, map_name, &renderer, ui.looks, area, travel.current != null);
                 try session.view.frame(&session.editor, &renderer, session.draft, 0, area);
             }
             if (ui.screen == .playing and previous == .playing) {
                 if (frame.restart and g.state == .dead) {
-                    step.restart(&g, phase, area);
+                    step.rise(&g, phase, area);
                     driver = .{};
                     pad.stop();
                 }
                 frame_watch.lap(.update);
                 driver.run(&g, &phase, dt, frame.input, frame.advance, area);
+                travel.begin(&g);
                 pad.rumble(g.motor_low, g.motor_high);
             } else {
                 driver = .{};
@@ -171,21 +203,25 @@ pub fn main() !void {
             ui.cancelInteraction();
             pad.stop();
         }
+        character_store.update(g.character(), dt);
         frame_watch.lap(.update);
         rl.beginDrawing();
         defer rl.endDrawing();
         const fade_step = dt / vision.TerrainFade.seconds;
-        coordinate_alpha = if (ui.coordinates) @min(1, coordinate_alpha + fade_step) else @max(0, coordinate_alpha - fade_step);
+        coordinate_alpha = calc.approach(coordinate_alpha, if (ui.coordinates) 1 else 0, fade_step, fade_step);
         if (ui.screen == .map) {
             try session.draw(&renderer, &viewer, font, &ui.filter, pad.using_pad, ui.performance, area);
             if (coordinate_alpha > 0) {
                 const name = session.editor.name.constSlice();
                 if (session.playtest) |*play| {
-                    _ = debug_view.draw(font, .playtest, name, session.editor.map.placements.items, play.pos, cameraFor(play), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
+                    if (session.character == null) {
+                        _ = debug_view.draw(font, .playtest, session.travel.name(name), session.travel.map(&session.editor.map).placements.items, play.pos, cameraFor(play), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
+                    }
                 } else if (!session.look.isolated) {
                     _ = debug_view.draw(font, .editor, name, session.editor.map.placements.items, session.editor.orbit.target, session.editor.orbit.camera(), session.view.filter(&ui.filter), session.editor.builtGround(), rl.getMousePosition(), coordinate_alpha);
                 }
             }
+            if (session.playtest != null) session.travel.draw(font);
             frame_watch.lap(.overlay);
             frozen = null;
             continue;
@@ -195,15 +231,18 @@ pub fn main() !void {
         const retained = try draw(&renderer, font, &g, phase, pad.using_pad, &ui, @floatCast(rl.getTime()), mode, area);
         frozen = if (retained) next else null;
         if (coordinate_alpha > 0 and (ui.screen == .playing or ui.screen == .paused or (ui.screen == .debug and ui.debug_from == .paused))) {
-            const name = if (session.started) session.editor.name.constSlice() else if (map_path) |path| std.fs.path.basename(path) else map_name;
-            _ = debug_view.draw(font, .play, name, map.placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
+            _ = debug_view.draw(font, .play, travel.name(display_name), travel.map(&map).placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
         }
+        if (ui.screen == .playing) travel.draw(font);
         frame_watch.lap(.overlay);
     }
 }
 
 test {
     _ = @import("art.zig");
+    _ = @import("progression.zig");
+    _ = @import("character_store.zig");
+    _ = @import("character_view.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
     _ = @import("rat.zig");
@@ -212,6 +251,10 @@ test {
     _ = @import("scenery.zig");
     _ = @import("bloat.zig");
     _ = @import("chest.zig");
+    _ = @import("bridge.zig");
+    _ = @import("cave.zig");
+    _ = @import("cave_travel.zig");
+    _ = @import("crystal.zig");
     _ = @import("fx.zig");
     _ = @import("generation.zig");
     _ = @import("grove.zig");
@@ -223,6 +266,7 @@ test {
     _ = @import("paper.zig");
     _ = @import("pib.zig");
     _ = @import("golem.zig");
+    _ = @import("spine_spitter.zig");
     _ = @import("slime.zig");
     _ = @import("trunks.zig");
     _ = @import("vision.zig");
@@ -237,6 +281,7 @@ test {
     _ = @import("jitter.zig");
     _ = @import("editor.zig");
     _ = @import("editor_tool.zig");
+    _ = @import("pick.zig");
     _ = @import("editor_look.zig");
     _ = @import("editor_view.zig");
     _ = @import("editor_panel.zig");

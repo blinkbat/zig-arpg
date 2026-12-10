@@ -10,6 +10,7 @@ const v = V.init;
 const plumage = @import("wardrobe.zig").Part.plumage.pigment();
 const orange = 0xe6a054;
 const escape_time = 4.5;
+pub const fade_time = @import("vision.zig").TerrainFade.seconds;
 const startle_range = 3.2;
 
 pub fn brightness(sample: f32) f32 {
@@ -29,7 +30,7 @@ pub const Bird = struct {
     pub fn spawn(p: world.Placement, fitting: wardrobe.Fitting) Bird {
         var random = p.prng();
         const phase = calc.between(random.random(), 0, 24);
-        return .{ .pos = v(p.x, arena.floor_y + p.lift, p.z), .yaw = std.math.degreesToRadians(@rem(p.yaw, 360)), .scale = p.scale, .phase = phase, .shade = brightness(random.random().float(f32)), .fitting = fitting };
+        return .{ .pos = v(p.x, arena.floor_y + p.lift, p.z), .yaw = p.yawRadians(), .scale = p.scale, .phase = phase, .shade = brightness(random.random().float(f32)), .fitting = fitting };
     }
 
     pub fn update(b: *Bird, player: V, dt: f32, area: *arena.Arena) void {
@@ -46,10 +47,10 @@ pub const Bird = struct {
         if (t >= escape_time) return;
         b.flight = t + dt;
         const stride = @min(5.8, 0.45 + 6 * t) * dt;
-        const turn = calc.wrapAngle(b.departure_yaw - b.yaw);
-        b.yaw += std.math.clamp(turn, -12 * dt, 12 * dt);
-        const x = b.pos.x + @sin(b.departure_yaw) * stride;
-        const z = b.pos.z + @cos(b.departure_yaw) * stride;
+        b.yaw = calc.turnYaw(b.yaw, b.departure_yaw, 12 * dt);
+        const away = calc.heading(b.departure_yaw, 0);
+        const x = b.pos.x + away.x * stride;
+        const z = b.pos.z + away.z * stride;
         b.pos.y += (2.2 + 1.4 * @exp(-2 * t)) * dt;
         if (b.pos.y >= area.floorAt(x, z)) {
             b.pos.x = x;
@@ -61,7 +62,7 @@ pub const Bird = struct {
         const t = time + b.phase;
         if (b.flight) |age| {
             if (age >= escape_time) return null;
-            return .{ .pos = b.pos, .yaw = b.yaw, .scale = b.scale, .shade = b.shade, .spread = @min(1, age * 7), .flap = @sin(age * 17 + 0.18), .fitting = b.fitting };
+            return .{ .pos = b.pos, .yaw = b.yaw, .scale = b.scale, .shade = b.shade, .spread = @min(1, age * 7), .flap = @sin(age * 17 + 0.18), .fitting = b.fitting, .opacity = calc.ramp(escape_time - age, 0, fade_time) };
         }
         const step = @max(0, @sin(t * 1.43));
         const shift = step * step * @sin(t * 5.2);
@@ -104,6 +105,23 @@ test "a placed bird shifts and pecks, then climbs away once startled" {
     try std.testing.expect(bird.pose(6) == null);
 }
 
+test "a departing bird carries its opacity to color and shadow coverage" {
+    var b = Bird.spawn(.{ .kind = .bird, .x = 0, .z = 0 }, .{});
+    b.flight = escape_time - fade_time / 2;
+    var pose = b.pose(0).?;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), pose.opacity, 1e-6);
+    pose.shadow_opacity = 0.4;
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    pose.append(&mesh);
+    for (mesh.vertices.items) |vertex| {
+        try std.testing.expectEqual(calc.toByte(pose.opacity), vertex.c.a);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.2), vertex.anchor[2], 1e-6);
+    }
+    b.flight = escape_time;
+    try std.testing.expect(b.pose(0) == null);
+}
+
 pub const Pose = struct {
     pos: V,
     yaw: f32,
@@ -113,21 +131,14 @@ pub const Pose = struct {
     shift: f32 = 0,
     spread: f32 = 0,
     flap: f32 = 0,
+    opacity: f32 = 1,
+    shadow_opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},
 
     pub const part = .plumage;
     pub const layout = .flock;
 
-    const Map = struct {
-        pose: Pose,
-        turn: calc.Rotation,
-        pub const rod_sides = 4;
-
-        pub fn point(m: Map, p: V) V {
-            return m.pose.pos.add(m.turn.yaw(p).scale(m.pose.scale));
-        }
-    };
-    const Pen = paper.Figure(Map);
+    const Pen = paper.Figure(paper.Critter);
 
     fn tinted(s: Pose, pigment: u24) u24 {
         return paper.tintHex(pigment, s.shade);
@@ -140,7 +151,7 @@ pub const Pose = struct {
     }
 
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
-        const p = Pen{ .mesh = mesh, .map = .{ .pose = s, .turn = .of(s.yaw) }, .fitting = s.fitting };
+        const p = Pen{ .mesh = mesh, .map = .{ .pos = s.pos, .scale = s.scale, .turn = .of(s.yaw) }, .fitting = s.fitting, .alpha = calc.toByte(s.opacity), .shadow_opacity = s.opacity * s.shadow_opacity };
         const feathers = p.painted(.plumage);
         const coat = s.tinted(plumage);
         const bill_color = s.tinted(orange);

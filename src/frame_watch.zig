@@ -1,7 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
 const render_target = @import("render_target.zig");
-const workers = @import("workers.zig");
 const driver = @import("driver.zig");
 const sim = @import("game.zig");
 const world = @import("world.zig");
@@ -10,7 +9,7 @@ pub const Stage = enum { update, sim, reveal, prep, shadows, world, water, figur
 pub const Event = enum { route_cells, foes, faded, foe_meshes, sun_cache, lamp, rebake, resized, unfocused, editor };
 const stage_count = @typeInfo(Stage).@"enum".fields.len;
 const event_count = @typeInfo(Event).@"enum".fields.len;
-const draw_stages = [_]Stage{ .prep, .shadows, .world, .water, .figures, .fires, .foes, .sky };
+const draw_stages = std.enums.values(Stage)[@intFromEnum(Stage.prep) .. @intFromEnum(Stage.sky) + 1];
 
 const fps = driver.frames_per_second;
 const budget_ns: u64 = std.time.ns_per_s / fps;
@@ -42,6 +41,7 @@ pub const Frame = struct {
     counts: [event_count]u16 = @splat(0),
     // Null when the simulation did not run this frame.
     ticks: ?u8 = null,
+    marked: bool = false,
 
     fn of(f: *const Frame, e: Event) u16 {
         return f.counts[@intFromEnum(e)];
@@ -68,6 +68,7 @@ pub const Capture = struct {
     first: u64,
     frames: []Frame,
     triggers: Triggers,
+    unlisted: u32 = 0,
 };
 
 pub const Verdict = struct {
@@ -80,16 +81,16 @@ pub const Verdict = struct {
 pub const Watch = struct {
     frames: [ring]Frame = @splat(.{}),
     next: u64 = 0,
+    examined: u64 = 0,
     origin: u64 = 0,
     frame_start: u64 = 0,
     last_mark: u64 = 0,
-    marked: ?u64 = null,
     juddering: bool = false,
     pending: ?Pending = null,
     found: [@typeInfo(Reason).@"enum".fields.len]u32 = @splat(0),
     worst: Frame = .{},
 
-    const Pending = struct { first: u64, until: u64, triggers: Triggers = .{} };
+    const Pending = struct { first: u64, until: u64, triggers: Triggers = .{}, unlisted: u32 = 0 };
 
     pub fn begin(w: *Watch, t: u64) void {
         w.* = .{ .origin = t, .frame_start = t, .last_mark = t };
@@ -121,7 +122,7 @@ pub const Watch = struct {
     }
 
     pub fn mark(w: *Watch) void {
-        w.marked = w.next;
+        w.open().marked = true;
     }
 
     // Ends the open frame at `t`. A capture comes back once its last frame is `gpu_lag` frames old.
@@ -137,23 +138,33 @@ pub const Watch = struct {
     }
 
     fn examine(w: *Watch, e: u64, allocator: std.mem.Allocator) !?Capture {
+        w.examined = e + 1;
         const f = w.get(e);
         if (f.span > w.worst.span) w.worst = f.*;
         if (f.span > slow_ns) w.trigger(e, .slow);
         const shaky = w.irregularCount(e) >= judder_frames;
         if (shaky and !w.juddering) w.trigger(e, .judder);
         w.juddering = shaky;
-        if (w.marked) |m| if (m <= e) {
-            w.marked = null;
-            w.trigger(e, .marked);
-        };
+        if (f.marked) w.trigger(e, .marked);
         const p = w.pending orelse return null;
         if (e < p.until) return null;
+        return w.take(p.until, allocator);
+    }
+
+    pub fn flush(w: *Watch, allocator: std.mem.Allocator) !?Capture {
+        while (w.examined < w.next) if (try w.examine(w.examined, allocator)) |c| return c;
+        const p = w.pending orelse return null;
+        return w.take(@min(p.until, w.next - 1), allocator);
+    }
+
+    fn take(w: *Watch, last: u64, allocator: std.mem.Allocator) !?Capture {
+        const p = w.pending.?;
         w.pending = null;
         const first = @max(p.first, (w.next + 1) -| ring);
-        const frames = try allocator.alloc(Frame, p.until + 1 - first);
+        if (last < first) return null;
+        const frames = try allocator.alloc(Frame, last + 1 - first);
         for (frames, first..) |*out, k| out.* = w.get(k).*;
-        return .{ .first = first, .frames = frames, .triggers = p.triggers };
+        return .{ .first = first, .frames = frames, .triggers = p.triggers, .unlisted = p.unlisted };
     }
 
     fn irregularCount(w: *Watch, e: u64) usize {
@@ -167,25 +178,32 @@ pub const Watch = struct {
     fn trigger(w: *Watch, e: u64, reason: Reason) void {
         w.found[@intFromEnum(reason)] += 1;
         const t = Trigger{ .frame = e, .reason = reason };
+        const before: u64 = if (reason == .marked) before_mark else before_slow;
         if (w.pending) |*p| {
+            p.first = @min(p.first, e -| before);
             p.until = @min(@max(p.until, e + after), p.first + longest);
-            p.triggers.append(t) catch {};
+            p.triggers.append(t) catch {
+                p.unlisted += 1;
+            };
             return;
         }
-        const before: u64 = if (reason == .marked) before_mark else before_slow;
         w.pending = .{ .first = e -| before, .until = e + after };
         w.pending.?.triggers.appendAssumeCapacity(t);
     }
 
     pub fn recent(w: *const Watch, out: *[graph_frames]f32) []const f32 {
         const have: usize = @intCast(@min(w.next, graph_frames));
-        for (out[0..have], w.next - have..) |*ms, n| ms.* = nanosToMs(w.frames[n % ring].span);
+        for (out[0..have], w.next - have..) |*ms, n| ms.* = @floatCast(nanosToMs(w.frames[n % ring].span));
         return out[0..have];
     }
 };
 
-fn nanosToMs(ns: u64) f32 {
-    return @floatCast(@as(f64, @floatFromInt(ns)) / std.time.ns_per_ms);
+pub fn nanosToMs(ns: u64) f64 {
+    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
+}
+
+fn nanosToSeconds(ns: u64) f64 {
+    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
 }
 
 fn median(values: []u32) u32 {
@@ -209,7 +227,7 @@ pub fn verdict(c: *const Capture, t: Trigger) Verdict {
     const gpu_bound = if (f.gpuDraw()) |g| g > budget_ns else false;
     var best: Verdict = .{ .kind = if (gpu_bound) .gpu else .cpu, .stage = .present, .frame = c.first + at, .over = 0 };
     var most: i64 = std.math.minInt(i64);
-    const stages: []const Stage = if (gpu_bound) &draw_stages else std.enums.values(Stage);
+    const stages: []const Stage = if (gpu_bound) draw_stages else std.enums.values(Stage);
     for (stages) |s| {
         const i = @intFromEnum(s);
         var n: usize = 0;
@@ -232,7 +250,7 @@ pub fn verdict(c: *const Capture, t: Trigger) Verdict {
 fn writeVerdict(out: anytype, c: *const Capture, t: Trigger) !void {
     const v = verdict(c, t);
     const f = &c.frames[@intCast(v.frame - c.first)];
-    const at_s = @as(f64, @floatFromInt(f.at)) / std.time.ns_per_s;
+    const at_s = nanosToSeconds(f.at);
     switch (v.kind) {
         .judder => {
             try out.print("== judder at {d:.2} s (frame {d}): ticks per frame", .{ at_s, v.frame });
@@ -255,6 +273,7 @@ fn writeVerdict(out: anytype, c: *const Capture, t: Trigger) !void {
 
 pub fn writeCapture(out: anytype, c: *const Capture) !void {
     for (c.triggers.constSlice()) |t| try writeVerdict(out, c, t);
+    if (c.unlisted > 0) try out.print("  {d} more triggers in this capture are not listed\n", .{c.unlisted});
     try out.writeAll("   frame       s      ms ticks |");
     for (std.enums.values(Stage)) |s| try out.print(" {s:>7}", .{@tagName(s)});
     try out.writeAll(" | gpu");
@@ -263,7 +282,7 @@ pub fn writeCapture(out: anytype, c: *const Capture) !void {
     for (c.frames, c.first..) |*f, n| {
         var flagged = false;
         for (c.triggers.constSlice()) |t| flagged = flagged or t.frame == n;
-        try out.print("{s}{d:>7} {d:>7.2} {d:>7.2}", .{ if (flagged) ">" else " ", n, @as(f64, @floatFromInt(f.at)) / std.time.ns_per_s, nanosToMs(f.span) });
+        try out.print("{s}{d:>7} {d:>7.2} {d:>7.2}", .{ if (flagged) ">" else " ", n, nanosToSeconds(f.at), nanosToMs(f.span) });
         if (f.ticks) |t| try out.print(" {d:>5} |", .{t}) else try out.writeAll("     - |");
         for (f.cpu) |ns| try out.print(" {d:>7.2}", .{nanosToMs(ns)});
         try out.writeAll(" |    ");
@@ -350,19 +369,25 @@ var queries: Queries = .{};
 var timing_gpu = false;
 var gpu_checked = false;
 var log_file: ?std.fs.File = null;
+var writer_pool: ?std.Thread.Pool = null;
 var log_lock: std.Thread.Mutex = .{};
 var writes: std.Thread.WaitGroup = .{};
 const capture_allocator = std.heap.smp_allocator;
 
 pub fn start(root: ?std.fs.Dir, map_name: []const u8) !void {
     const shots = @import("capture.zig").dir;
-    if (root) |r| try r.makePath(shots);
     var dir = try world.storeDir(root, shots, true);
     defer dir.close();
     const secs: u64 = @intCast(std.time.timestamp());
     var name_buf: [64]u8 = undefined;
-    const name = try std.fmt.bufPrint(&name_buf, "frame-watch-{d}.log", .{secs});
-    const file = try dir.createFile(name, .{});
+    var attempt: u32 = 0;
+    const file = while (true) : (attempt += 1) {
+        const name = if (attempt == 0) try std.fmt.bufPrint(&name_buf, "frame-watch-{d}.log", .{secs}) else try std.fmt.bufPrint(&name_buf, "frame-watch-{d}-{d}.log", .{ secs, attempt });
+        break dir.createFile(name, .{ .exclusive = true }) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
+            else => return err,
+        };
+    };
     errdefer file.close();
     if (!gpu_checked) timing_gpu = queries.init();
     gpu_checked = true;
@@ -374,10 +399,14 @@ pub fn start(root: ?std.fs.Dir, map_name: []const u8) !void {
     const renderer_name: []const u8 = if (glad_glGetString) |get| if (get(gl_renderer)) |s| std.mem.span(s) else "unknown" else "unknown";
     try file.writer().print(
         "frame watch: map {s}, {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} UTC\nwindow {d}x{d}, monitor {d} Hz, vsync on, cap {d} fps, gpu {s}, gpu timing {s}\nslow is over {d:.1} ms; judder is {d}+ frames in {d} without {d} ticks; {s} marks a moment\n\n",
-        .{ if (map_name.len > 0) map_name else "(empty floor)", date.year, month.month.numeric(), month.day_index + 1, clock_time.getHoursIntoDay(), clock_time.getMinutesIntoHour(), clock_time.getSecondsIntoMinute(), rl.getScreenWidth(), rl.getScreenHeight(), rl.getMonitorRefreshRate(rl.getCurrentMonitor()), fps, renderer_name, if (timing_gpu) "on" else "unavailable", nanosToMs(slow_ns), judder_frames, judder_window, steady_ticks, @tagName(mark_key) },
+        .{ if (map_name.len > 0) map_name else "(empty floor)", date.year, month.month.numeric(), month.day_index + 1, clock_time.getHoursIntoDay(), clock_time.getMinutesIntoHour(), clock_time.getSecondsIntoMinute(), rl.getScreenWidth(), rl.getScreenHeight(), rl.getMonitorRefreshRate(rl.getCurrentMonitor()), fps, renderer_name, if (timing_gpu) "on" else "unavailable", nanosToMs(slow_ns), judder_frames, judder_window, steady_ticks, @import("controls.zig").keyLabel(mark_key) },
     );
-    log_file = file;
     clock = try std.time.Timer.start();
+    writer_pool = @as(std.Thread.Pool, undefined);
+    writer_pool.?.init(.{ .allocator = capture_allocator, .n_jobs = 1 }) catch {
+        writer_pool = null;
+    };
+    log_file = file;
     watch.begin(clock.read());
     if (timing_gpu) queries.open(0);
     on = true;
@@ -386,16 +415,22 @@ pub fn start(root: ?std.fs.Dir, map_name: []const u8) !void {
 pub fn stop() void {
     if (!on) return;
     on = false;
+    const capture = if (log_file != null) closeFrame() else null;
     writes.wait();
     writes.reset();
+    if (writer_pool) |*pool| pool.deinit();
+    writer_pool = null;
     const file = log_file orelse return;
+    if (capture) |c| save(c);
+    if (timing_gpu) for (watch.examined..watch.next) |n| queries.collect(n, watch.get(n));
+    while (watch.flush(capture_allocator) catch null) |c| save(c);
     file.writer().print("watched {d:.1} s; slow {d}, judder {d}, marked {d}; worst frame {d:.1} ms at {d:.2} s\n", .{
-        @as(f64, @floatFromInt(clock.read() - watch.origin)) / std.time.ns_per_s,
+        nanosToSeconds(clock.read() - watch.origin),
         watch.found[@intFromEnum(Reason.slow)],
         watch.found[@intFromEnum(Reason.judder)],
         watch.found[@intFromEnum(Reason.marked)],
         nanosToMs(watch.worst.span),
-        @as(f64, @floatFromInt(watch.worst.at)) / std.time.ns_per_s,
+        nanosToSeconds(watch.worst.at),
     }) catch {};
     file.close();
     log_file = null;
@@ -431,26 +466,30 @@ pub fn recent(out: *[graph_frames]f32) []const f32 {
 }
 
 pub fn slowMs() f32 {
-    return nanosToMs(slow_ns);
+    return @floatCast(nanosToMs(slow_ns));
 }
 
 pub fn budgetMs() f32 {
-    return nanosToMs(budget_ns);
+    return @floatCast(nanosToMs(budget_ns));
 }
 
 pub fn beginFrame() void {
     if (!on) return;
+    const capture = closeFrame();
+    if (timing_gpu) queries.open(watch.next);
+    if (capture) |c| {
+        if (writer_pool) |*pool| pool.spawnWg(&writes, save, .{c}) else save(c);
+    }
+}
+
+fn closeFrame() ?Capture {
     const t = clock.read();
     const closing = watch.next;
     if (timing_gpu) {
         queries.stamp(closing, .present);
         if (closing >= gpu_lag) queries.collect(closing - gpu_lag, watch.get(closing - gpu_lag));
     }
-    const capture = watch.closeAt(t, capture_allocator) catch null;
-    if (timing_gpu) queries.open(watch.next);
-    if (capture) |c| {
-        if (workers.shared()) |pool| pool.spawnWg(&writes, save, .{c}) else save(c);
-    }
+    return watch.closeAt(t, capture_allocator) catch null;
 }
 
 fn save(c: Capture) void {
@@ -545,20 +584,25 @@ test "the verdict blames the stage that grew, and the GPU when its draw outran t
     try std.testing.expect(std.mem.indexOf(u8, text.items, "CPU sim 39.0 ms over usual") != null);
 }
 
-test "a mark captures the five seconds before it" {
-    const w = try std.testing.allocator.create(Watch);
-    defer std.testing.allocator.destroy(w);
-    var t: u64 = 0;
-    w.begin(t);
-    var got: ?Capture = null;
-    defer if (got) |c| std.testing.allocator.free(c.frames);
-    for (0..before_mark + after + 100) |n| {
-        if (n == before_mark + 20) w.mark();
-        if (try steadyFrame(w, &t, test_frame, steady_ticks)) |c| got = c;
+test "a mark captures its full lead-in, even inside a pending slow capture" {
+    for ([_]bool{ false, true }) |slow_first| {
+        const w = try std.testing.allocator.create(Watch);
+        defer std.testing.allocator.destroy(w);
+        var t: u64 = 0;
+        w.begin(t);
+        var got: ?Capture = null;
+        defer if (got) |c| std.testing.allocator.free(c.frames);
+        const mark_at = before_mark + 20;
+        for (0..before_mark + after + 100) |n| {
+            if (n == mark_at) w.mark();
+            const span = if (slow_first and n == mark_at - 10) 40 * std.time.ns_per_ms else test_frame;
+            if (try steadyFrame(w, &t, span, steady_ticks)) |c| got = c;
+        }
+        const c = got.?;
+        const marked = c.triggers.get(c.triggers.len - 1);
+        try std.testing.expectEqual(Reason.marked, marked.reason);
+        try std.testing.expectEqual(marked.frame - before_mark, c.first);
     }
-    const c = got.?;
-    try std.testing.expectEqual(Reason.marked, c.triggers.get(0).reason);
-    try std.testing.expectEqual(c.triggers.get(0).frame - before_mark, c.first);
 }
 
 test "the watch can stop again after a second session" {
@@ -567,4 +611,46 @@ test "the watch can stop again after a second session" {
         stop();
         try std.testing.expect(writes.isDone());
     }
+}
+
+test "stopping right after a mark still writes the marked moment" {
+    const w = try std.testing.allocator.create(Watch);
+    defer std.testing.allocator.destroy(w);
+    var t: u64 = 0;
+    w.begin(t);
+    for (0..200) |_| try std.testing.expect(try steadyFrame(w, &t, test_frame, steady_ticks) == null);
+    w.mark();
+    try std.testing.expect(try steadyFrame(w, &t, test_frame, steady_ticks) == null);
+    const c = (try w.flush(std.testing.allocator)).?;
+    defer std.testing.allocator.free(c.frames);
+    try std.testing.expectEqual(Trigger{ .frame = 200, .reason = .marked }, c.triggers.get(0));
+    try std.testing.expectEqual(@as(u64, 200), c.first + c.frames.len - 1);
+    try std.testing.expectEqual(@as(u32, 1), w.found[@intFromEnum(Reason.marked)]);
+    try std.testing.expect(try w.flush(std.testing.allocator) == null);
+}
+
+test "stopping drains recent frames and puts marks after a full capture in the next capture" {
+    const w = try std.testing.allocator.create(Watch);
+    defer std.testing.allocator.destroy(w);
+    var t: u64 = 0;
+    w.begin(t);
+    const slow = slow_ns + 1;
+    for (0..longest + 1) |_| try std.testing.expect(try steadyFrame(w, &t, slow, steady_ticks) == null);
+    w.mark();
+    try std.testing.expect(try steadyFrame(w, &t, slow, steady_ticks) == null);
+    w.mark();
+    try std.testing.expect(try steadyFrame(w, &t, test_frame, steady_ticks) == null);
+    const full = (try w.flush(std.testing.allocator)).?;
+    defer std.testing.allocator.free(full.frames);
+    try std.testing.expectEqual(longest, full.first + full.frames.len - 1);
+    const tail = (try w.flush(std.testing.allocator)).?;
+    defer std.testing.allocator.free(tail.frames);
+    try std.testing.expectEqualSlices(Trigger, &.{
+        .{ .frame = longest + 1, .reason = .slow },
+        .{ .frame = longest + 1, .reason = .marked },
+        .{ .frame = longest + 2, .reason = .marked },
+    }, tail.triggers.constSlice());
+    try std.testing.expectEqual(longest + 2, tail.first + tail.frames.len - 1);
+    try std.testing.expectEqual(longest + 2, w.found[@intFromEnum(Reason.slow)]);
+    try std.testing.expect(try w.flush(std.testing.allocator) == null);
 }

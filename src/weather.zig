@@ -25,13 +25,18 @@ const durations = std.EnumArray(Phase, [2]f32).init(.{
 
 const Salt = enum(u32) { spell = 17, slant = 29, gust = 31, fair_flock = 41, flock_count = 3, flock_scale = 37, flock_shade = 0x100 };
 
-fn salted(seed: u32, salt: Salt) u32 {
+const DropSalt = enum(u32) { presence = 3, x = 5, z = 9, length = 13 };
+const BeamSalt = enum(u32) { x = 0, z = 1, width = 7 };
+const beam_stride: u32 = 23;
+const vary_stride: u32 = 0x51ed27;
+
+fn salted(seed: u32, salt: anytype) u32 {
     return seed +% @intFromEnum(salt);
 }
 
 fn spellLength(phase: Phase, seed: u32) f32 {
     const bounds = durations.get(phase);
-    return std.math.lerp(bounds[0], bounds[1], unit(salted(seed, .spell)));
+    return std.math.lerp(bounds[0], bounds[1], unit(salted(seed, Salt.spell)));
 }
 
 const Shower = struct { strength: f32, density: f32, fall: f32, streak: f32, slant: f32, ripple: f32, gust: f32 };
@@ -67,7 +72,7 @@ const flyer_scale = [2]f32{ 0.38, 0.68 };
 fn vary(comptime T: type, bounds: [2]T, seed: u32) T {
     var out: T = undefined;
     inline for (std.meta.fields(T), 0..) |field, i| {
-        @field(out, field.name) = std.math.lerp(@field(bounds[0], field.name), @field(bounds[1], field.name), unit(seed +% @as(u32, 0x51ed27 * (i + 1))));
+        @field(out, field.name) = std.math.lerp(@field(bounds[0], field.name), @field(bounds[1], field.name), unit(seed +% vary_stride * @as(u32, i + 1)));
     }
     return out;
 }
@@ -89,7 +94,7 @@ pub const Weather = struct {
 
     fn rainfall(w: Weather) ?Shower {
         var s = vary(Shower, showerBounds(w.phase) orelse return null, w.seed);
-        if (unit(salted(w.seed, .slant)) < 0.5) s.slant = -s.slant;
+        if (unit(salted(w.seed, Salt.slant)) < 0.5) s.slant = -s.slant;
         return s;
     }
 
@@ -123,6 +128,16 @@ pub const Weather = struct {
         return s.strength * w.envelope();
     }
 
+    fn density(w: Weather, s: Shower) f32 {
+        const lull = s.gust * (0.5 + 0.5 * @sin(w.age * gust_rate + std.math.tau * unit(salted(w.seed, Salt.gust))));
+        return s.density * (1 - lull);
+    }
+
+    pub fn landing(w: Weather) V {
+        const s = w.rainfall() orelse return v(0, 0, 0);
+        return v(w.rain(), w.density(s) * s.fall / (tile_size * tile_size), s.ripple);
+    }
+
     pub fn drawsSky(w: Weather) bool {
         return w.rainfall() != null or w.phase == .clearing;
     }
@@ -138,79 +153,65 @@ fn tint(r: u8, g: u8, b: u8, alpha: f32) rl.Color {
     return .{ .r = r, .g = g, .b = b, .a = @intFromFloat(alpha) };
 }
 
-const ripple_depth: f32 = 0.6;
-// Each drop falls until `fall_end` of its cycle and ripples until `ripple_end`; a ripple's splash lasts `splash_end` of the ripple.
 const fall_end: f32 = 0.6;
-const ripple_end: f32 = 0.88;
-const splash_end: f32 = 0.45;
+const drop_fade_in: f32 = 0.08;
+const density_feather: f32 = 0.05;
 // Drops land in `tile_size`-metre tiles out to `tile_reach` tiles each way from the eye.
 const tile_size: f32 = 2;
 const tile_reach = 7;
 const tile_span = 2 * tile_reach + 1;
-const ripple_sides = 8;
+
+const TileDrop = struct {
+    clock: f32,
+    event: u32,
+    presence: f32,
+
+    fn at(w: Weather, s: Shower, density: f32, cx: i32, cz: i32) TileDrop {
+        const tile = w.seed +% (@as(u32, @bitCast(cx)) *% 73856093) +% (@as(u32, @bitCast(cz)) *% 19349663);
+        const clock = w.age * s.fall + unit(tile);
+        const event = tile +% (@as(u32, @intFromFloat(clock)) *% seed_step);
+        return .{ .clock = clock, .event = event, .presence = calc.ease(density - unit(salted(event, DropSalt.presence)), 0, density_feather) };
+    }
+};
 
 fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, area: *arena.Arena) void {
     const ground = area.groundMap();
     const col: i32 = @intFromFloat(@floor(eye.x / tile_size));
     const row: i32 = @intFromFloat(@floor(eye.z / tile_size));
     const strength = w.rain();
-    const lull = s.gust * (0.5 + 0.5 * @sin(w.age * gust_rate + std.math.tau * unit(salted(w.seed, .gust))));
-    const density = s.density * (1 - lull);
+    const density = w.density(s);
     const hx = area.halfX();
     const hz = area.halfZ();
     for (0..tile_span) |j| for (0..tile_span) |i| {
         const cx = col + @as(i32, @intCast(i)) - tile_reach;
         const cz = row + @as(i32, @intCast(j)) - tile_reach;
-        const tile = w.seed +% (@as(u32, @bitCast(cx)) *% 73856093) +% (@as(u32, @bitCast(cz)) *% 19349663);
-        const clock = w.age * s.fall + unit(tile);
-        const event = tile +% (@as(u32, @intFromFloat(clock)) *% seed_step);
-        if (unit(event +% 3) > density) continue;
-        const x = tile_size * (@as(f32, @floatFromInt(cx)) + unit(event +% 5));
-        const z = tile_size * (@as(f32, @floatFromInt(cz)) + unit(event +% 9));
+        const drop = TileDrop.at(w, s, density, cx, cz);
+        const clock = drop.clock;
+        const event = drop.event;
+        const presence = drop.presence;
+        if (presence == 0) continue;
+        const x = tile_size * (@as(f32, @floatFromInt(cx)) + unit(salted(event, DropSalt.x)));
+        const z = tile_size * (@as(f32, @floatFromInt(cz)) + unit(salted(event, DropSalt.z)));
         if (@abs(x) >= hx or @abs(z) >= hz) continue;
         const p = v(x, ground.surfaceY(x, z) + 0.018, z);
         const t = clock - @floor(clock);
-        if (t >= ripple_end) continue;
-        const opacity = strength * fog.groundVisibility(p);
+        if (t >= fall_end) continue;
+        const opacity = strength * presence * calc.ease(t, 0, drop_fade_in) * fog.groundVisibility(p);
         if (opacity < 0.02) continue;
-        if (t < fall_end) {
-            const height = (fall_end - t) * 7;
-            const slant = s.slant;
-            const length = s.streak + 0.20 * unit(event +% 13);
-            const head = v(x - height * slant, p.y + height, z);
-            const tail = v(head.x - length * slant, head.y + length, z);
-            const color = fx.particleColor(tint(174, 194, 202, 76 * opacity), 1 - t / fall_end);
-            gl.rlBegin(gl.rl_quads);
-            gl.rlColor4ub(color.r, color.g, color.b, color.a);
-            gl.rlVertex3f(head.x - 0.025, head.y, z);
-            gl.rlVertex3f(head.x + 0.025, head.y, z);
-            gl.rlColor4ub(color.r, color.g, color.b, color.a / 4);
-            gl.rlVertex3f(tail.x + 0.015, tail.y, z);
-            gl.rlVertex3f(tail.x - 0.015, tail.y, z);
-            gl.rlEnd();
-        } else {
-            const age = (t - fall_end) / (ripple_end - fall_end);
-            const wet = ground.wet(x, z);
-            if (!wet and unit(event +% 11) > 0.28) continue;
-            const radius = s.ripple * (if (wet) 0.035 + 0.14 * age else 0.055 + 0.035 * age);
-            const color = if (wet) tint(195, 212, 209, 147 * opacity * (1 - age)) else tint(42, 54, 54, 115 * opacity * (1 - age));
-            const inner = @max(0, radius - 0.026);
-            const depth: f32 = if (wet) ripple_depth else 1;
-            const outer_ring = paper.ringFrom(ripple_sides, p, radius, depth * radius, 0);
-            const inner_ring = paper.ringFrom(ripple_sides, p, inner, depth * inner, 0);
-            for (0..ripple_sides) |k| {
-                const n = (k + 1) % ripple_sides;
-                if (wet) {
-                    rl.drawTriangle3D(outer_ring[k], inner_ring[k], outer_ring[n], color);
-                    rl.drawTriangle3D(outer_ring[n], inner_ring[k], inner_ring[n], color);
-                } else rl.drawTriangle3D(p, outer_ring[k], outer_ring[n], color);
-            }
-            if (wet and age < splash_end) {
-                const h = 0.12 * calc.arch(age / splash_end);
-                const droplet = fx.particleColor(color, 1 - age / splash_end);
-                rl.drawLine3D(v(x, p.y + h, z), v(x + 0.012, p.y + h + 0.035, z), droplet);
-            }
-        }
+        const height = (fall_end - t) * 7;
+        const slant = s.slant;
+        const length = s.streak + 0.20 * unit(salted(event, DropSalt.length));
+        const head = v(x - height * slant, p.y + height, z);
+        const tail = v(head.x - length * slant, head.y + length, z);
+        const color = fx.particleColor(tint(174, 194, 202, 76 * opacity), 1 - t / fall_end);
+        gl.rlBegin(gl.rl_quads);
+        gl.rlColor4ub(color.r, color.g, color.b, color.a);
+        gl.rlVertex3f(head.x - 0.025, head.y, z);
+        gl.rlVertex3f(head.x + 0.025, head.y, z);
+        gl.rlColor4ub(color.r, color.g, color.b, color.a / 4);
+        gl.rlVertex3f(tail.x + 0.015, tail.y, z);
+        gl.rlVertex3f(tail.x - 0.015, tail.y, z);
+        gl.rlEnd();
     };
 }
 
@@ -227,11 +228,11 @@ fn beams(w: Weather, sun: V, day: f32, area: *arena.Arena) void {
     gl.rlBegin(gl.rl_quads);
     defer gl.rlEnd();
     for (0..@min(max_beams, @as(usize, @intFromFloat(b.count)))) |i| {
-        const n = w.seed +% @as(u32, @intCast(i)) *% 23;
-        const x = w.anchor.x + (unit(n) - 0.5) * b.spread + b.drift * w.age;
-        const z = w.anchor.z + (unit(n +% 1) - 0.5) * 9;
+        const n = w.seed +% @as(u32, @intCast(i)) *% beam_stride;
+        const x = w.anchor.x + (unit(salted(n, BeamSalt.x)) - 0.5) * b.spread + b.drift * w.age;
+        const z = w.anchor.z + (unit(salted(n, BeamSalt.z)) - 0.5) * 9;
         const foot = v(x, area.groundMap().surfaceY(x, z), z);
-        const width = 0.32 + 0.55 * unit(n +% 7);
+        const width = 0.32 + 0.55 * unit(salted(n, BeamSalt.width));
         const levels = [_]f32{ 0, 1.2, 8 };
         for (0..levels.len - 1) |band| for (0..2) |half| {
             for ([_][2]usize{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |corner| {
@@ -253,16 +254,17 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
         .birds => {},
         .fair => {
             w.age -= w.duration * 0.5;
-            if (w.age < 0 or unit(salted(w.seed, .fair_flock)) >= 0.25) return poses;
+            if (w.age < 0 or unit(salted(w.seed, Salt.fair_flock)) >= 0.25) return poses;
             w.duration = spellLength(.birds, w.seed);
             if (w.age >= w.duration) return poses;
         },
-        else => return poses,
+        .clear, .light, .moderate, .clearing => return poses,
     }
     const t = w.age / w.duration;
+    const opacity = calc.ramp(@min(w.age, w.duration - w.age), 0, bird.fade_time);
     const f = vary(Flock, flock_bounds, w.seed);
     const direction: f32 = if (unit(w.seed) < 0.5) -1 else 1;
-    const count = 1 + @as(usize, @intFromFloat(flyover_slots * unit(salted(w.seed, .flock_count))));
+    const count = 1 + @as(usize, @intFromFloat(flyover_slots * unit(salted(w.seed, Salt.flock_count))));
     for (0..count) |i| {
         const n: f32 = @floatFromInt(i);
         const x = w.anchor.x + direction * (f.crossing * (t - 0.5) - 0.67 * n);
@@ -273,10 +275,11 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
         poses[i] = .{
             .pos = v(x, y, z),
             .yaw = std.math.atan2(direction * f.crossing, f.drift),
-            .scale = std.math.lerp(flyer_scale[0], flyer_scale[1], unit(salted(w.seed, .flock_scale) +% slot)),
-            .shade = bird.brightness(unit(salted(w.seed, .flock_shade) +% slot)),
+            .scale = std.math.lerp(flyer_scale[0], flyer_scale[1], unit(salted(w.seed, Salt.flock_scale) +% slot)),
+            .shade = bird.brightness(unit(salted(w.seed, Salt.flock_shade) +% slot)),
             .spread = 1,
             .flap = @sin(w.age * f.flap + n) * @max(0, @sin(w.age * f.flap * 0.14 + n)),
+            .opacity = opacity,
         };
     }
     return poses;
@@ -301,8 +304,36 @@ test "showers clear before birds and vary across cycles" {
         if (w.phase == .clearing) try std.testing.expect(previous == .light or previous == .moderate);
         w.advance(w.duration / 2, w.anchor);
         try std.testing.expectEqual(w.phase == .light or w.phase == .moderate, w.rain() > 0);
+        const landing = w.landing();
+        try std.testing.expectEqual(w.rain(), landing.x);
+        try std.testing.expect(landing.y >= 0 and landing.y <= 1);
     }
     try std.testing.expect(moderate > 0 and moderate < light);
+}
+
+test "spatters and ripples land as often as the falling drops" {
+    var w = Weather.showers(13);
+    while (w.rainfall() == null) w.advance(w.duration - w.age, w.anchor);
+    w.advance(w.duration / 2, w.anchor);
+    const s = w.rainfall().?;
+    const side = 40;
+    const steps = 2000;
+    const dt: f32 = 0.01;
+    var landed: f64 = 0;
+    var expected: f64 = 0;
+    var last: [side * side]u32 = @splat(0);
+    for (0..steps) |step| {
+        const density = w.density(s);
+        for (0..side * side) |k| {
+            const drop = TileDrop.at(w, s, density, @intCast(k % side), @intCast(k / side));
+            if (step > 0 and drop.event != last[k] and drop.presence > 0.5) landed += 1;
+            last[k] = drop.event;
+        }
+        expected += w.landing().y * side * side * tile_size * tile_size * dt;
+        w.age += dt;
+    }
+    std.debug.print("drops landed {d:.0}, shader landings {d:.0}\n", .{ landed, expected });
+    try std.testing.expectApproxEqRel(expected, landed, 0.1);
 }
 
 fn expectSpread(comptime T: type, bounds: [2]T) !void {
@@ -357,6 +388,15 @@ test "flyover birds vary in size within a flock" {
         };
     }
     try std.testing.expect(mixed and most - least >= 0.75 * (flyer_scale[1] - flyer_scale[0]));
+}
+
+test "a flyover fades in and out at its endpoints" {
+    var w = Weather{ .phase = .birds, .duration = 10 };
+    try std.testing.expectEqual(@as(f32, 0), flyover(w)[0].?.opacity);
+    w.age = bird.fade_time / 2;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), flyover(w)[0].?.opacity, 1e-5);
+    w.age = w.duration - bird.fade_time / 2;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), flyover(w)[0].?.opacity, 1e-5);
 }
 
 test "a full cycle of weather takes several minutes" {

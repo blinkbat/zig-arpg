@@ -1,5 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
+const Occupied = std.BoundedArray(rl.Rectangle, 128);
 const hud = @import("hud.zig");
 const editor_ui = @import("editor_ui.zig");
 const terrain = @import("terrain.zig");
@@ -14,13 +15,12 @@ fn coords(buf: []u8, label: []const u8, p: rl.Vector3) [:0]const u8 {
 pub fn groundPoint(camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, pointer: rl.Vector2) ?rl.Vector3 {
     const size = @import("render_target.zig").windowPixels();
     const ray = settings.rayAt(camera, pointer, size);
-    const hit = @import("editor_tool.zig").groundHit(ray, ground) orelse return null;
+    const hit = pick.groundHit(ray, ground) orelse return null;
     return if (ground.surfaceCell(hit.x, hit.z) != null) hit else null;
 }
 
 const world = @import("world.zig");
-const Editor = @import("editor.zig").Editor;
-const pick = @import("editor_tool.zig");
+const pick = @import("pick.zig");
 const V = rl.Vector3;
 const v2 = rl.Vector2.init;
 
@@ -109,13 +109,13 @@ const Scene = struct {
     fn hovered(s: Scene, placements: []const world.Placement, pointer: rl.Vector2) ?usize {
         const ray = s.settings.rayAt(s.camera, pointer, s.size);
         var near = pick.Nearest{};
-        for (placements, 0..) |p, i| if (s.labelable(p)) near.offer(ray, Editor.placementBound(s.ground.seat(p)), i);
+        for (placements, 0..) |p, i| if (s.labelable(p)) near.offer(ray, pick.placementBound(s.ground.seat(p)), i);
         return near.index;
     }
 
-    fn tag(s: Scene, font: rl.Font, p: world.Placement, i: usize, highlight: bool, occupied: *std.BoundedArray(rl.Rectangle, 128), alpha: f32) void {
+    fn tag(s: Scene, font: rl.Font, p: world.Placement, i: usize, highlight: bool, occupied: *Occupied, alpha: f32) void {
         if (!s.labelable(p)) return;
-        const at = s.project(Editor.placementBound(s.ground.seat(p)).center);
+        const at = s.project(pick.placementBound(s.ground.seat(p)).center);
         if (!rl.checkCollisionPointRec(at, s.viewport)) return;
         var buf: [96]u8 = undefined;
         const text = std.fmt.bufPrintZ(&buf, "{s} #{d}", .{ @tagName(p.kind), i + 1 }) catch unreachable;
@@ -151,7 +151,7 @@ pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const worl
         rl.beginScissorMode(@intFromFloat(scene.viewport.x * view.scale), 0, @intFromFloat(scene.viewport.width * view.scale), @intFromFloat(size.y));
         defer rl.endScissorMode();
         scene.grid(font, alpha);
-        var occupied: std.BoundedArray(rl.Rectangle, 128) = .{};
+        var occupied: Occupied = .{};
         for (placements, 0..) |p, i| if (selected != i) scene.tag(font, p, i, false, &occupied, alpha);
         if (selected) |i| scene.tag(font, placements[i], i, true, &occupied, alpha);
     }

@@ -24,7 +24,8 @@ pub fn glslFloat(comptime x: f32) []const u8 {
 pub fn glslArray(comptime T: []const u8, comptime name: []const u8, comptime size: []const u8, comptime elements: []const []const u8) []const u8 {
     var list: []const u8 = "";
     for (elements, 0..) |element, i| list = list ++ (if (i == 0) "" else ",") ++ element;
-    return "const " ++ T ++ " " ++ name ++ "[" ++ size ++ "] = " ++ T ++ "[" ++ size ++ "](" ++ list ++ ");\n";
+    // NVIDIA copies a dynamically indexed const array into local memory for every fragment; an initialized uniform stays in the constant bank.
+    return "uniform " ++ T ++ " " ++ name ++ "[" ++ size ++ "] = " ++ T ++ "[" ++ size ++ "](" ++ list ++ ");\n";
 }
 
 pub fn glsl(comptime body: []const u8) [:0]const u8 {
@@ -68,6 +69,17 @@ pub fn Locations(comptime E: type) type {
             };
             rl.setShaderValue(shader, l.get(key), &value, kind);
         }
+
+        pub fn putArray(l: Self, shader: rl.Shader, key: E, values: anytype) void {
+            if (values.len == 0) return;
+            const kind: rl.ShaderUniformDataType = switch (@TypeOf(values[0])) {
+                f32 => .float,
+                rl.Vector4 => .vec4,
+                [4]i32 => .ivec4,
+                else => |T| @compileError("no array uniform type for " ++ @typeName(T)),
+            };
+            rl.setShaderValueV(shader, l.get(key), values.ptr, kind, @intCast(values.len));
+        }
     };
 }
 
@@ -80,13 +92,22 @@ pub fn locations(comptime E: type, shader: rl.Shader) Locations(E) {
 
 pub fn requireLocations(comptime E: type, shader: rl.Shader) !Locations(E) {
     const found = locations(E, shader);
-    for (found.ids.values) |id| if (id < 0) return error.UniformMissing;
+    for (std.enums.values(E)) |key| if (found.get(key) < 0) {
+        std.log.err("Shader uniform {s} is missing", .{@tagName(key)});
+        return error.UniformMissing;
+    };
     return found;
 }
 
 pub fn bindSamplers(comptime E: type, shader: rl.Shader) !void {
     const found = try requireLocations(E, shader);
     inline for (comptime std.enums.values(E)) |sampler| found.put(shader, sampler, @as(i32, @intFromEnum(sampler)));
+}
+
+pub fn bindUnit(unit: i32, texture: ?u32) void {
+    gl.rlActiveTextureSlot(unit);
+    if (texture) |id| gl.rlEnableTexture(id) else gl.rlDisableTexture();
+    gl.rlActiveTextureSlot(0);
 }
 
 pub fn activeViewProjection() rl.Matrix {
@@ -115,7 +136,21 @@ pub const OrthoProjection = struct {
         ) };
     }
 
-    pub fn sphere(p: OrthoProjection, at: rl.Vector3, radius: f32) struct { x: f32, y: f32, rx: f32, ry: f32 } {
+    pub const Ellipse = struct {
+        x: f32,
+        y: f32,
+        rx: f32,
+        ry: f32,
+
+        pub fn reaches(s: Ellipse, low: rl.Vector2, high: rl.Vector2) bool {
+            return s.x + s.rx >= low.x and s.x - s.rx <= high.x and s.y + s.ry >= low.y and s.y - s.ry <= high.y;
+        }
+    };
+
+    pub const clip_low = rl.Vector2.init(-1, -1);
+    pub const clip_high = rl.Vector2.init(1, 1);
+
+    pub fn sphere(p: OrthoProjection, at: rl.Vector3, radius: f32) Ellipse {
         const m = p.matrix;
         return .{
             .x = at.x * m.m0 + at.y * m.m4 + at.z * m.m8 + m.m12,
@@ -148,11 +183,16 @@ extern var glad_glGetFramebufferAttachmentParameteriv: *const fn (u32, u32, u32,
 extern var glad_glGenTextures: *const fn (i32, *u32) callconv(gl_callconv) void;
 extern var glad_glBindTexture: *const fn (u32, u32) callconv(gl_callconv) void;
 extern var glad_glTexImage2D: *const fn (u32, i32, i32, i32, i32, i32, u32, u32, ?*const anyopaque) callconv(gl_callconv) void;
-extern var glad_glTexParameteri: *const fn (u32, u32, i32) callconv(gl_callconv) void;
+extern var glad_glPixelStorei: *const fn (u32, i32) callconv(gl_callconv) void;
+
+pub fn unpackRowLength(row_length: i32) void {
+    glad_glPixelStorei(GL.unpack_row_length, row_length);
+}
 
 const GL = struct {
     const none = 0;
-    const float = 0x1406;
+    const unpack_row_length = 0x0CF2;
+    const float = gl.rl_float;
     const unsigned_int = 0x1405;
     const unsigned_int_24_8 = 0x84FA;
     const float_32_unsigned_int_24_8_rev = 0x8DAD;
@@ -173,12 +213,6 @@ const GL = struct {
     const stencil_size = 0x8217;
     const component_type = 0x8211;
     const texture_2d = 0x0DE1;
-    const mag_filter = 0x2800;
-    const min_filter = 0x2801;
-    const wrap_s = 0x2802;
-    const wrap_t = 0x2803;
-    const nearest = 0x2600;
-    const clamp_to_edge = 0x812F;
 };
 
 pub const DepthFormat = struct {
@@ -225,9 +259,9 @@ pub const DepthFormat = struct {
         if (id == 0) return 0;
         glad_glBindTexture(GL.texture_2d, id);
         glad_glTexImage2D(GL.texture_2d, 0, f.internal, w, h, 0, f.layout, f.kind, null);
-        inline for (.{ .{ GL.min_filter, GL.nearest }, .{ GL.mag_filter, GL.nearest }, .{ GL.wrap_s, GL.clamp_to_edge }, .{ GL.wrap_t, GL.clamp_to_edge } }) |p|
-            glad_glTexParameteri(GL.texture_2d, p[0], p[1]);
         glad_glBindTexture(GL.texture_2d, 0);
+        inline for (.{ .{ gl.rl_texture_min_filter, gl.rl_texture_filter_nearest }, .{ gl.rl_texture_mag_filter, gl.rl_texture_filter_nearest }, .{ gl.rl_texture_wrap_s, gl.rl_texture_wrap_clamp }, .{ gl.rl_texture_wrap_t, gl.rl_texture_wrap_clamp } }) |p|
+            gl.rlTextureParameters(id, p[0], p[1]);
         return id;
     }
 };
@@ -279,9 +313,11 @@ pub fn uploadFloat(texture: *?rl.Texture2D, texels: *anyopaque, w: i32, h: i32) 
     texture.* = next;
 }
 
-// Keeps `target` when it already has this size, otherwise replaces it; true when replaced.
+// Keeps `target` when it already has this size, otherwise replaces it, keeping the caller's framebuffer bound.
 pub fn ensure(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool) !bool {
     if (target.*) |t| if (t.depth.width == w and t.depth.height == h) return false;
+    const scene = gl.rlGetActiveFramebuffer();
+    defer gl.rlEnableFramebuffer(scene);
     const next = try depthTarget(w, h, color_layer);
     if (target.*) |old| rl.unloadRenderTexture(old);
     target.* = next;

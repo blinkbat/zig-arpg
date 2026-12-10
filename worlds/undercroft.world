@@ -1,0 +1,72 @@
+version: 5
+name: The Undercroft
+floor: 25 18
+climate: cave
+start: 0 -3.75 0
+ground: 238 0*231 1*50 0*231
+ground: 239 0*231 1*50 0*231
+ground: 240 0*231 1*50 0*231
+ground: 241 0*231 1*50 0*231
+ground: 242 0*231 1*50 0*231
+ground: 243 0*231 1*50 0*231
+ground: 244 0*231 1*50 0*231
+ground: 245 0*231 1*50 0*231
+ground: 246 0*231 1*18 0*14 1*18 0*231
+ground: 247 0*231 1*18 0*14 1*18 0*231
+ground: 248 0*231 1*18 0*14 1*18 0*231
+ground: 249 0*231 1*18 0*14 1*18 0*231
+ground: 250 0*231 1*15 0*19 1*16 0*231
+ground: 251 0*231 1*15 0*19 1*16 0*231
+ground: 252 0*231 1*15 0*19 1*16 0*231
+ground: 253 0*231 1*15 0*19 1*16 0*231
+ground: 254 0*231 1*15 0*19 1*16 0*231
+ground: 255 0*231 1*12 0*25 1*13 0*231
+ground: 256 0*231 1*12 0*25 1*13 0*231
+ground: 257 0*231 1*12 0*25 1*13 0*231
+ground: 258 0*231 1*12 0*25 1*13 0*231
+ground: 259 0*231 1*12 0*25 1*13 0*231
+ground: 260 0*231 1*12 0*25 1*13 0*231
+ground: 261 0*231 1*13 0*24 1*13 0*231
+ground: 262 0*231 1*13 0*24 1*13 0*231
+ground: 263 0*231 1*13 0*24 1*13 0*231
+ground: 264 0*231 1*13 0*24 1*13 0*231
+ground: 265 0*231 1*15 0*20 1*15 0*231
+ground: 266 0*231 1*15 0*20 1*15 0*231
+ground: 267 0*231 1*15 0*20 1*15 0*231
+ground: 268 0*231 1*15 0*20 1*15 0*231
+ground: 269 0*231 1*50 0*231
+ground: 270 0*231 1*50 0*231
+ground: 271 0*231 1*50 0*231
+ground: 272 0*231 1*50 0*231
+ground: 273 0*231 1*50 0*231
+cover: 246 moss*249 dark_dirt*14 moss*249
+cover: 247 moss*249 dark_dirt*14 moss*249
+cover: 248 moss*249 dark_dirt*14 moss*249
+cover: 249 moss*249 dark_dirt*14 moss*249
+cover: 250 moss*246 dark_dirt*19 moss*247
+cover: 251 moss*246 dark_dirt*19 moss*247
+cover: 252 moss*246 dark_dirt*19 moss*247
+cover: 253 moss*246 dark_dirt*19 moss*247
+cover: 254 moss*246 dark_dirt*19 moss*247
+cover: 255 moss*243 river_gravel*25 moss*244
+cover: 256 moss*243 river_gravel*25 moss*244
+cover: 257 moss*243 river_gravel*25 moss*244
+cover: 258 moss*243 river_gravel*25 moss*244
+cover: 259 moss*243 river_gravel*25 moss*244
+cover: 260 moss*243 river_gravel*25 moss*244
+cover: 261 moss*244 river_gravel*24 moss*244
+cover: 262 moss*244 river_gravel*24 moss*244
+cover: 263 moss*244 river_gravel*24 moss*244
+cover: 264 moss*244 river_gravel*24 moss*244
+cover: 265 moss*246 river_gravel*20 moss*246
+cover: 266 moss*246 river_gravel*20 moss*246
+cover: 267 moss*246 river_gravel*20 moss*246
+cover: 268 moss*246 river_gravel*20 moss*246
+at: cave_exit 0 -4.75 180 seed=6817
+at: standing_torch -2.1 -2.8 0 1 seed=511
+at: standing_torch 3.2 2.0 8 1 seed=219
+at: rock -3.3 0.5 47 1.3 seed=8294
+at: boulder -3.9 2.9 38 1.35 seed=6754
+at: small_rocks 1.6 3.6 76 1.2 seed=5359
+at: small_rocks -1.7 -0.7 231 0.85 seed=7865
+at: crystal 0.4 4.9 22 seed=85058

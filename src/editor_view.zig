@@ -46,7 +46,6 @@ const Collection = struct {
     recipes: gen.Recipes,
     hashes: std.EnumArray(gen.Kind, ?u64) = .initFill(null),
     specimens_used: usize = 0,
-    spawns: std.BoundedArray(arena.Spawn, arena.PlacementCap.spawns.drawn()) = .{},
 
     fn recipeHash(c: *Collection, generator: gen.Kind) u64 {
         const cached = c.hashes.getPtr(generator);
@@ -82,10 +81,12 @@ const KeyContext = struct {
 // A change in ground height moves both baked meshes and the fixtures used for lighting.
 fn seatHash(e: *const editor.Editor) u64 {
     var h = std.hash.Wyhash.init(1);
+    const ground = e.builtGround();
     for (e.map.placements.items) |p| {
         if (!grove.baked(p.kind) and !p.kind.fixture()) continue;
         std.hash.autoHash(&h, p.id);
-        std.hash.autoHash(&h, @as(u32, @bitCast(e.builtGround().rise(p.x, p.z))));
+        std.hash.autoHash(&h, @as(u32, @bitCast(ground.rise(p.x, p.z))));
+        if (p.kind.floating()) std.hash.autoHash(&h, @as(u32, @bitCast(ground.top(p.x, p.z))));
     }
     return h.final();
 }
@@ -103,7 +104,56 @@ const CollectionInputs = struct {
     fn sameCuts(a: CollectionInputs, b: CollectionInputs) bool {
         return a.cuts_serial == b.cuts_serial and a.arena_serial == b.arena_serial;
     }
+
+    fn sameBesidesGhost(a: CollectionInputs, b: CollectionInputs) bool {
+        var same = a;
+        same.ghost = b.ghost;
+        return std.meta.eql(same, b);
+    }
 };
+
+// How long each collected list was before the ghost joined it, so a moving ghost re-collects alone.
+const Base = struct {
+    draws: usize,
+    actors: std.EnumArray(arena.PlacementCap, usize),
+};
+
+const ActorOwner = enum { view, game };
+
+fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
+    return switch (cap) {
+        .gates, .braziers, .spawns, .bridges => .view,
+        .items, .chests, .crystals, .birds, .rats, .schools, .caves => .game,
+        .ramps, .ladders, .trees, .ruins, .props => null,
+    };
+}
+
+const actor_caps = caps: {
+    const caps = std.enums.values(arena.PlacementCap);
+    var actors: [caps.len]arena.PlacementCap = undefined;
+    var count: usize = 0;
+    for (caps) |cap| {
+        if (actorOwner(cap) == null) continue;
+        actors[count] = cap;
+        count += 1;
+    }
+    break :caps actors[0..count].*;
+};
+
+fn ActorList(comptime cap: arena.PlacementCap) type {
+    const Owner = switch (actorOwner(cap).?) {
+        .view => View,
+        .game => sim.Game,
+    };
+    return @FieldType(Owner, @tagName(cap));
+}
+
+fn actorList(view: *View, comptime cap: arena.PlacementCap) *ActorList(cap) {
+    return switch (comptime actorOwner(cap).?) {
+        .view => &@field(view, @tagName(cap)),
+        .game => &@field(view.game, @tagName(cap)),
+    };
+}
 const max_specimens = 512;
 
 const Bake = struct {
@@ -141,6 +191,7 @@ pub const View = struct {
     live: std.AutoArrayHashMapUnmanaged(u32, u64) = .{},
     stamp: u64 = 0,
     specimens: std.HashMapUnmanaged(Key, Specimen, KeyContext, 80) = .{},
+    ghost_specimen: ?struct { key: Key, batch: grove.Batch } = null,
     collected: u64 = 0,
     last_collection: ?CollectionInputs = null,
     draws: std.ArrayListUnmanaged(Draw) = .{},
@@ -149,6 +200,10 @@ pub const View = struct {
     live_moved: bool = false,
     gates: std.BoundedArray(arena.Gate, arena.max_drawn_gates) = .{},
     braziers: std.BoundedArray(arena.Brazier, arena.max_drawn_braziers) = .{},
+    spawns: std.BoundedArray(arena.Spawn, arena.PlacementCap.spawns.drawn()) = .{},
+    bridges: std.BoundedArray(arena.bridge.Span, arena.PlacementCap.bridges.drawn()) = .{},
+    base: ?Base = null,
+    outlines: Outlines = .{},
     fixture_ghost: ?Placement = null,
     bake: ?*Bake = null,
     since_edit: f32 = 0,
@@ -181,10 +236,12 @@ pub const View = struct {
     pub fn deinit(view: *View) void {
         view.dropBake();
         view.dropSpecimens();
+        if (view.ghost_specimen) |*ghost| ghost.batch.deinit();
         view.specimens.deinit(gpa);
         view.live.deinit(gpa);
         view.draws.deinit(gpa);
         view.casters.deinit(gpa);
+        view.outlines.segments.deinit(gpa);
     }
 
     fn dropSpecimens(view: *View) void {
@@ -203,16 +260,29 @@ pub const View = struct {
 
     fn specimen(view: *View, p: Placement, c: *Collection, area: *arena.Arena) !grove.Batch {
         const key = Key.of(p, c, area);
+        if (p.id == world.unplaced_id) {
+            if (view.ghost_specimen) |ghost| if (KeyContext.eql(.{}, key, ghost.key)) return ghost.batch;
+            const batch = try buildSpecimen(p, c.recipes, key.fitting);
+            if (view.ghost_specimen) |*ghost| ghost.batch.deinit();
+            view.ghost_specimen = .{ .key = key, .batch = batch };
+            return batch;
+        }
         if (view.specimens.getPtr(key)) |s| {
             if (s.used != view.collected) c.specimens_used += 1;
             s.used = view.collected;
             return s.batch;
         }
-        var batch = try grove.localBatch(p, c.recipes, key.fitting);
+        var batch = try buildSpecimen(p, c.recipes, key.fitting);
         errdefer batch.deinit();
-        try batch.upload();
         try view.specimens.put(gpa, key, .{ .batch = batch, .used = view.collected });
         c.specimens_used += 1;
+        return batch;
+    }
+
+    fn buildSpecimen(p: Placement, recipes: gen.Recipes, fitting: wardrobe.Fitting) !grove.Batch {
+        var batch = try grove.localBatch(p, recipes, fitting);
+        errdefer batch.deinit();
+        try batch.upload();
         return batch;
     }
 
@@ -233,13 +303,15 @@ pub const View = struct {
         view.seats = seatHash(e);
     }
 
+    pub fn rebuildMap(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
+        view.dropBake();
+        try area.syncCuts(e.map.placements.items);
+        try renderer.grove.rebuild(&e.map, area.cuts(), e.groundNow());
+        try view.adopt(e, renderer, area);
+    }
+
     fn sync(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
-        if (e.map_serial != view.map_serial) {
-            view.dropBake();
-            try area.syncCuts(e.map.placements.items);
-            try renderer.grove.rebuild(&e.map, area.cuts(), e.groundNow());
-            try view.adopt(e, renderer, area);
-        }
+        if (e.map_serial != view.map_serial) try view.rebuildMap(e, renderer, area);
         var it = e.changes.iterator();
         var shadows_moved = e.floor_changed;
         var went_live = false;
@@ -247,8 +319,8 @@ pub const View = struct {
             const id = entry.key_ptr.*;
             const kind = entry.value_ptr.*;
             switch (kind.group()) {
-                .foe, .wildlife, .item => continue,
-                .trunk, .tuft, .ruin, .fixture, .landform, .container, .prop, .decor => {},
+                .foe, .wildlife, .item, .cliff, .bridge => continue,
+                .trunk, .tuft, .ruin, .fixture, .landform, .container, .shrine, .prop, .decor => {},
             }
             view.stamp += 1;
             const slot = try view.live.getOrPut(gpa, id);
@@ -257,7 +329,7 @@ pub const View = struct {
             // the baked copy once, and gates and braziers draw into it directly on every move.
             if (!slot.found_existing) {
                 went_live = true;
-                if (grove.baked(kind) and grove.castsShadow(kind)) shadows_moved = true;
+                if (grove.castsShadow(kind)) shadows_moved = true;
             }
             if (kind.fixture()) shadows_moved = true;
             view.markStale();
@@ -378,6 +450,7 @@ pub const View = struct {
         try view.collect(e, looks.generators, area);
         renderer.scene = .{
             .props = .{ .gates = view.gates.constSlice(), .braziers = view.braziers.constSlice(), .ground = e.builtGround(), .cull = false },
+            .bridges = view.bridges.constSlice(),
             .live = .{ .ctx = view, .draw = drawLive },
             .moved = view.live_moved,
         };
@@ -409,26 +482,43 @@ pub const View = struct {
         var sync_cuts = true;
         if (view.last_collection) |previous| {
             if (std.meta.eql(inputs, previous)) return;
+            if (view.base) |base| if (inputs.sameBesidesGhost(previous)) return view.collectGhost(e, base, recipes, inputs, area);
             sync_cuts = !inputs.sameCuts(previous);
         }
         view.last_collection = null;
+        view.base = null;
         if (sync_cuts) try area.syncCuts(e.map.placements.items);
         view.draws.clearRetainingCapacity();
         view.collected += 1;
-        view.gates = .{};
-        view.braziers = .{};
-        view.game.birds = .{};
-        view.game.rats = .{};
-        view.game.schools = .{};
-        view.game.items = .{};
-        view.game.chests = .{};
+        inline for (actor_caps) |cap| actorList(view, cap).* = .{};
         var c = Collection{ .recipes = recipes };
         for (e.map.placements.items) |p| try view.collectOne(p, e.builtGround(), &c, area);
+        const base = view.measure();
         if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
         view.trimSpecimens(c.specimens_used);
-        view.pose(e, c.spawns.constSlice());
+        view.pose(e, view.spawns.constSlice());
         try view.trackCasters();
-        if (view.specimens.count() < max_specimens or view.specimens.count() == c.specimens_used) view.last_collection = inputs;
+        view.base = base;
+        view.last_collection = inputs;
+    }
+
+    fn measure(view: *View) Base {
+        var actors = std.EnumArray(arena.PlacementCap, usize).initFill(0);
+        inline for (actor_caps) |cap| actors.set(cap, actorList(view, cap).len);
+        return .{ .draws = view.draws.items.len, .actors = actors };
+    }
+
+    fn collectGhost(view: *View, e: *const editor.Editor, base: Base, recipes: gen.Recipes, inputs: CollectionInputs, area: *arena.Arena) !void {
+        view.last_collection = null;
+        view.base = null;
+        view.draws.shrinkRetainingCapacity(base.draws);
+        inline for (actor_caps) |cap| actorList(view, cap).len = base.actors.get(cap);
+        var c = Collection{ .recipes = recipes };
+        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
+        view.pose(e, view.spawns.constSlice());
+        try view.trackCasters();
+        view.base = base;
+        view.last_collection = inputs;
     }
 
     fn trimSpecimens(view: *View, active: usize) void {
@@ -440,7 +530,15 @@ pub const View = struct {
     }
 
     fn collectOne(view: *View, p: Placement, ground: *const arena.terrain.Ground, c: *Collection, area: *arena.Arena) !void {
-        if (!grove.baked(p.kind)) return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), ground, c);
+        if (p.kind.bridge()) {
+            actorList(view, .bridges).append(arena.bridge.Span.layout(p, ground, area.cuts().fitting(p))) catch {};
+            return;
+        }
+        if (p.kind.cliff()) {
+            if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(at)) catch {};
+            return;
+        }
+        if (!grove.baked(p.kind)) return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), ground);
         if (p.id != world.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
         const matrices = grove.liveMatrices(p, ground, c.recipes, batch.items);
@@ -455,18 +553,19 @@ pub const View = struct {
         }
     }
 
-    fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, ground: *const arena.terrain.Ground, c: *Collection) void {
+    fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, ground: *const arena.terrain.Ground) void {
         switch (cap) {
-            .items => view.game.items.append(.{ .pos = arena.standing(seated) }) catch {},
-            .chests => view.game.chests.append(.{ .at = arena.chestOf(seated) }) catch {},
-            .birds => view.game.birds.append(sim.Bird.spawn(seated, fitting)) catch {},
-            .rats => view.game.rats.append(sim.Rat.spawn(seated, fitting)) catch {},
-            .schools => if (sim.School.spawn(seated, ground)) |s| view.game.schools.append(s) catch {},
-            .gates => view.gates.append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
-            .braziers => view.braziers.append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
-            .spawns => c.spawns.append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
+            .items => actorList(view, .items).append(.{ .pos = arena.standing(seated) }) catch {},
+            .chests => actorList(view, .chests).append(.{ .at = arena.chestOf(seated) }) catch {},
+            .crystals => actorList(view, .crystals).append(.{ .at = arena.crystalOf(seated) }) catch {},
+            .birds => actorList(view, .birds).append(sim.Bird.spawn(seated, fitting)) catch {},
+            .rats => actorList(view, .rats).append(sim.Rat.spawn(seated, fitting)) catch {},
+            .schools => if (sim.School.spawn(seated, ground)) |s| actorList(view, .schools).append(s) catch {},
+            .gates => actorList(view, .gates).append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
+            .braziers => actorList(view, .braziers).append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
+            .spawns => actorList(view, .spawns).append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
             .ramps, .ladders => {},
-            .trees, .ruins, .props => unreachable,
+            .trees, .ruins, .props, .caves, .bridges => unreachable,
         }
     }
 
@@ -512,34 +611,88 @@ fn drawLive(ctx: *const anyopaque, shader: rl.Shader, pass: art.Pass, model: i32
     if (model >= 0) gl.rlSetUniformMatrix(model, rl.math.matrixIdentity());
 }
 
-pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const editor_tool.Tool) void {
-    for (e.selection.items) |id| {
-        const p = e.map.at(id) orelse continue;
-        outline(e, p, ui.chosen);
+const Segment = struct { a: V, b: V, color: rl.Color };
+
+// Outline geometry samples the ground per corner, so it is rebuilt only when what it outlines changes.
+pub const Outlines = struct {
+    segments: std.ArrayListUnmanaged(Segment) = .{},
+    ghost_from: usize = 0,
+    of: ?Of = null,
+    builds: usize = 0,
+
+    const Of = struct { revision: editor.SceneRevision, selection: u64, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
+
+    pub fn track(o: *Outlines, e: *const editor.Editor, hover: ?u32) !void {
+        const of = Of{
+            .revision = e.sceneRevision(),
+            .selection = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selection.items)),
+            .hover = hover,
+            .ghost = e.ghost,
+            .ghost_ok = e.ghost_state == .ok,
+        };
+        if (o.of) |previous| if (std.meta.eql(previous, of)) return;
+        o.of = null;
+        o.segments.clearRetainingCapacity();
+        o.builds += 1;
+        for (e.selection.items) |id| {
+            const p = e.map.at(id) orelse continue;
+            try o.outline(e, p, ui.chosen);
+        }
+        if (hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| try o.outline(e, p, ui.hover_ring);
+        o.ghost_from = o.segments.items.len;
+        if (e.ghost) |g| try o.outline(e, g, if (e.ghost_state == .ok) ui.ghost_white else ui.refused);
+        o.of = of;
     }
-    if (tool.hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| {
-        outline(e, p, ui.hover_ring);
-    };
+
+    fn outline(o: *Outlines, e: *const editor.Editor, p: Placement, color: rl.Color) !void {
+        if (p.kind.bridge()) {
+            const span = arena.bridge.Span.of(p, e.builtGround(), .{});
+            const shade = if (span.usable) color else ui.refused;
+            const lift = v(0, arena.floor_y + 0.035, 0);
+            const a = span.deck(-span.widthAt(0), 0).add(lift);
+            const b = span.deck(span.widthAt(0), 0).add(lift);
+            const c = span.deck(span.widthAt(1), 1).add(lift);
+            const d = span.deck(-span.widthAt(1), 1).add(lift);
+            const arrow = span.deck(0, @min(0.28, 0.8 / span.run)).add(lift);
+            try o.segments.appendSlice(gpa, &.{
+                .{ .a = a, .b = b, .color = ui.chosen },
+                .{ .a = b, .b = c, .color = shade },
+                .{ .a = c, .b = d, .color = shade },
+                .{ .a = d, .b = a, .color = shade },
+                .{ .a = a, .b = arrow, .color = ui.chosen },
+                .{ .a = b, .b = arrow, .color = ui.chosen },
+            });
+            return;
+        }
+        const out = Listed{ .outlines = o, .color = color };
+        const footprint = jitter.footprint(p, e.map.floor());
+        if (footprint.len == 0) return eachSide(&unit_circle, Flat{ .center = e.overlayPoint(p.x, p.z), .radius = @max(0.35, e.bound(p).radius * 0.45) }, out);
+        for (footprint.shapes[0..footprint.len]) |shape| switch (shape) {
+            .circle => |c| try eachSide(&unit_circle, Flat{ .center = e.overlayPoint(c.x, c.z), .radius = c.r }, out),
+            .box => |b| try eachSide(&[_]rl.Vector2{ b.world(-b.w, -b.d), b.world(b.w, -b.d), b.world(b.w, b.d), b.world(-b.w, b.d) }, Overlay{ .e = e }, out),
+        };
+    }
+
+    fn draw(segments: []const Segment) void {
+        for (segments) |s| rl.drawLine3D(s.a, s.b, s.color);
+    }
+};
+
+pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const editor_tool.Tool) void {
+    const outlines = view.outlines.segments.items;
+    Outlines.draw(outlines[0..view.outlines.ghost_from]);
     if (e.armed.paints()) if (tool.cursor) |c| {
         if (e.armed == .water) {
-            ring(e.overlayPoint(c.x, c.z), arena.terrain.cell / 2, ui.water_blue);
-        } else {
-            var previous: ?V = null;
-            for (unit_circle) |point| {
-                const divisor = e.brush.shape.polygonDistance(point[0], point[1]) orelse 1;
-                const r = e.brush.radius / divisor;
-                const next = e.overlayPoint(c.x + point[0] * r, c.z + point[1] * r);
-                if (previous) |last| rl.drawLine3D(last, next, ui.ghost_white);
-                previous = next;
-            }
-        }
+            try eachSide(&unit_circle, Flat{ .center = e.overlayPoint(c.x, c.z), .radius = arena.terrain.cell / 2 }, Drawn{ .color = ui.water_blue });
+        } else try eachSide(&unit_circle, BrushEdge{ .e = e, .center = c }, Drawn{ .color = ui.ghost_white });
     };
     const marker = e.startMarker();
     const marker_color = if (e.selected(editor.start_id)) ui.chosen else ui.water_blue;
-    ring(marker, 0.55, marker_color);
+    try eachSide(&unit_circle, Flat{ .center = marker, .radius = editor.start_marker.ring_radius }, Drawn{ .color = marker_color });
     const facing = sim.facingOf(e.map.start.yaw);
-    rl.drawLine3D(marker, v(marker.x + facing.x * 0.9, marker.y, marker.z + facing.z * 0.9), marker_color);
-    if (e.ghost) |g| outline(e, g, if (e.ghost_state == .ok) ui.ghost_white else ui.refused);
+    const reach = editor.start_marker.facing_length;
+    rl.drawLine3D(marker, v(marker.x + facing.x * reach, marker.y, marker.z + facing.z * reach), marker_color);
+    Outlines.draw(outlines[view.outlines.ghost_from..]);
     const rim = view.rim.constSlice();
     if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| rl.drawLine3D(a, b, ui.floor_edge);
 }
@@ -550,21 +703,26 @@ fn buildRim(points: *Rim, e: *const editor.Editor) void {
     points.len = 0;
     const hx = e.map.halfX();
     const hz = e.map.halfZ();
-    const corners = [_][2]f32{ .{ -hx, -hz }, .{ hx, -hz }, .{ hx, hz }, .{ -hx, hz } };
-    for (corners, 0..) |a, i| {
-        const b = corners[(i + 1) % corners.len];
-        const steps: usize = if (e.builtGround().flat) 1 else arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]);
-        if (i == 0) points.appendAssumeCapacity(e.overlayPoint(a[0] * rim_inset, a[1] * rim_inset));
+    try eachSide(&[_][2]f32{ .{ -hx, -hz }, .{ hx, -hz }, .{ hx, hz }, .{ -hx, hz } }, Unplaced{}, RimPoints{ .points = points, .e = e });
+}
+
+const RimPoints = struct {
+    points: *Rim,
+    e: *const editor.Editor,
+
+    fn side(r: RimPoints, a: [2]f32, b: [2]f32) error{}!void {
+        const steps: usize = if (r.e.builtGround().flat) 1 else arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]);
+        if (r.points.len == 0) r.points.appendAssumeCapacity(r.e.overlayPoint(a[0] * rim_inset, a[1] * rim_inset));
         for (1..steps + 1) |k| {
             const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
-            const next = e.overlayPoint(std.math.lerp(a[0], b[0], t) * rim_inset, std.math.lerp(a[1], b[1], t) * rim_inset);
-            const drawn = points.constSlice();
+            const next = r.e.overlayPoint(std.math.lerp(a[0], b[0], t) * rim_inset, std.math.lerp(a[1], b[1], t) * rim_inset);
+            const drawn = r.points.constSlice();
             if (k > 1 and drawn[drawn.len - 1].y == next.y and drawn[drawn.len - 2].y == next.y) {
-                points.buffer[points.len - 1] = next;
-            } else points.appendAssumeCapacity(next);
+                r.points.buffer[r.points.len - 1] = next;
+            } else r.points.appendAssumeCapacity(next);
         }
     }
-}
+};
 
 test "a large sculpted floor draws four rim segments until an edge changes height" {
     var e = editor.Editor{};
@@ -622,7 +780,8 @@ test "moving and posing a live tree reuses its specimen for every surface and sh
         var view = View{ .collected = 1 };
         defer view.deinit();
         var c = Collection{ .recipes = .{} };
-        var p = Placement{ .kind = kind, .x = 1, .z = 2, .seed = 29 };
+        var p = Placement{ .kind = kind, .id = 1, .x = 1, .z = 2, .seed = 29 };
+        try view.live.put(gpa, p.id, 1);
         const key = Key.of(p, &c, area);
         const batch = try grove.localBatch(p, c.recipes, area.cuts().fitting(p));
         try view.specimens.put(gpa, key, .{ .batch = batch, .used = 0 });
@@ -752,10 +911,77 @@ test "bird and pickup edits reach the editor and playtest without rebaking the g
     try std.testing.expectEqual(@as(usize, 0), view.bakes);
     try std.testing.expectEqual(v(5, arena.floor_y + 0.5, 2), view.game.birds.get(0).pos);
     try std.testing.expectEqual(v(3, 0, 4), view.game.items.get(0).pos);
-    try std.testing.expect((try area.loadPlaytest(&e.map, v(0, 0, 0))) != null);
+    try area.loadPlayable(&e.map, v(0, 0, 0));
     const play = sim.Game.fresh(area);
     try std.testing.expectEqual(view.game.birds.get(0).pos, play.birds.get(0).pos);
     try std.testing.expectEqual(view.game.items.get(0).pos, play.items.get(0).pos);
+}
+
+test "outlines rebuild only when the selection, hover, ghost or scene changes" {
+    var e = editor.Editor{};
+    defer e.deinit();
+    const a = try e.place(.{ .kind = .arch, .x = 0, .z = 0, .shape = jitter.defaultShape(.arch) });
+    const b = try e.place(.{ .kind = .tree, .x = 6, .z = 0 });
+    _ = e.groundNow();
+    var o = Outlines{};
+    defer o.segments.deinit(gpa);
+    e.select(a, false);
+    try o.track(&e, null);
+    const arch_only = o.segments.items.len;
+    try std.testing.expect(arch_only > 0 and o.ghost_from == arch_only);
+    try o.track(&e, null);
+    try std.testing.expectEqual(@as(usize, 1), o.builds);
+    try o.track(&e, a);
+    try std.testing.expectEqual(arch_only, o.segments.items.len);
+    try o.track(&e, b);
+    try std.testing.expectEqual(arch_only + ring_segments, o.segments.items.len);
+    e.ghost = .{ .kind = .tree, .x = -6, .z = 0 };
+    try o.track(&e, b);
+    try std.testing.expectEqual(arch_only + 2 * ring_segments, o.segments.items.len);
+    try std.testing.expectEqual(arch_only + ring_segments, o.ghost_from);
+    try o.track(&e, b);
+    try std.testing.expectEqual(@as(usize, 4), o.builds);
+    e.editSelection(@as(f32, 2), struct {
+        fn move(x: f32, p: *Placement) void {
+            p.x = x;
+        }
+    }.move);
+    try o.track(&e, b);
+    try std.testing.expectEqual(@as(usize, 5), o.builds);
+}
+
+test "a moving ghost re-collected alone matches a full collection" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    for ([_]world.Kind{ .pib, .chest, .bird, .gate, .brazier, .crystal, .rat, .cracked_soul }, 0..) |kind, i| {
+        _ = try e.place(.{ .kind = kind, .x = @as(f32, @floatFromInt(i)) * 3 - 9, .z = 5 });
+    }
+    _ = e.groundNow();
+    var moving = View{};
+    defer moving.deinit();
+    try moving.collect(&e, .{}, area);
+    const full_collects = moving.collected;
+    for ([_]world.Kind{ .pib, .pib, .chest, .gate, .brazier, .bird, .rat, .crystal, .cracked_soul }, 0..) |kind, i| {
+        e.ghost = .{ .kind = kind, .x = @as(f32, @floatFromInt(i)) - 4, .z = -3 };
+        try moving.collect(&e, .{}, area);
+        var fresh = View{};
+        defer fresh.deinit();
+        try fresh.collect(&e, .{}, area);
+        try std.testing.expectEqual(full_collects, moving.collected);
+        try std.testing.expectEqual(fresh.draws.items.len, moving.draws.items.len);
+        inline for (actor_caps) |cap| {
+            const expected = actorList(&fresh, cap).constSlice();
+            const actual = actorList(&moving, cap).constSlice();
+            try std.testing.expectEqual(expected.len, actual.len);
+            for (expected, actual) |a, b| try std.testing.expect(std.meta.eql(a, b));
+        }
+        for (fresh.game.foes, moving.game.foes) |a, b| {
+            try std.testing.expectEqual(a.hp, b.hp);
+            if (a.hp > 0) try std.testing.expect(std.meta.eql(a, b));
+        }
+    }
 }
 
 test "a full map still poses the next chest ghost" {
@@ -871,27 +1097,9 @@ test "an idle specimen cache retains active entries and eventually frees entries
     try std.testing.expectEqual(@as(usize, 0), view.specimens.count());
 }
 
-fn outline(e: *const editor.Editor, p: Placement, color: rl.Color) void {
-    const footprint = jitter.footprint(p);
-    if (footprint.len == 0) {
-        ring(e.overlayPoint(p.x, p.z), @max(0.35, e.bound(p).radius * 0.45), color);
-        return;
-    }
-    for (footprint.shapes[0..footprint.len]) |shape| switch (shape) {
-        .circle => |c| ring(e.overlayPoint(c.x, c.z), c.r, color),
-        .box => |b| {
-            const corners = [_]rl.Vector2{ b.world(-b.w, -b.d), b.world(b.w, -b.d), b.world(b.w, b.d), b.world(-b.w, b.d) };
-            for (corners, 0..) |a, i| {
-                const next = corners[(i + 1) % corners.len];
-                rl.drawLine3D(e.overlayPoint(a.x, a.y), e.overlayPoint(next.x, next.y), color);
-            }
-        },
-    };
-}
-
 const ring_segments = 40;
 const unit_circle = blk: {
-    var points: [ring_segments + 1][2]f32 = undefined;
+    var points: [ring_segments][2]f32 = undefined;
     for (&points, 0..) |*point, i| {
         const a = std.math.tau * @as(f32, @floatFromInt(i)) / ring_segments;
         point.* = .{ @cos(a), @sin(a) };
@@ -899,11 +1107,59 @@ const unit_circle = blk: {
     break :blk points;
 };
 
-fn ring(center: V, radius: f32, color: rl.Color) void {
-    for (unit_circle[0..ring_segments], unit_circle[1..]) |a, b| {
-        rl.drawLine3D(v(center.x + a[0] * radius, center.y, center.z + a[1] * radius), v(center.x + b[0] * radius, center.y, center.z + b[1] * radius), color);
-    }
+fn eachSide(points: anytype, place: anytype, out: anytype) !void {
+    for (points, 0..) |a, i| try out.side(place.at(a), place.at(points[(i + 1) % points.len]));
 }
+
+const Unplaced = struct {
+    fn at(_: Unplaced, p: anytype) @TypeOf(p) {
+        return p;
+    }
+};
+
+const Flat = struct {
+    center: V,
+    radius: f32,
+
+    fn at(f: Flat, p: [2]f32) V {
+        return v(f.center.x + p[0] * f.radius, f.center.y, f.center.z + p[1] * f.radius);
+    }
+};
+
+const Overlay = struct {
+    e: *const editor.Editor,
+
+    fn at(o: Overlay, p: rl.Vector2) V {
+        return o.e.overlayPoint(p.x, p.y);
+    }
+};
+
+const BrushEdge = struct {
+    e: *const editor.Editor,
+    center: V,
+
+    fn at(b: BrushEdge, p: [2]f32) V {
+        const r = b.e.brush.radius / (b.e.brush.shape.polygonDistance(p[0], p[1]) orelse 1);
+        return b.e.overlayPoint(b.center.x + p[0] * r, b.center.z + p[1] * r);
+    }
+};
+
+const Drawn = struct {
+    color: rl.Color,
+
+    fn side(d: Drawn, a: V, b: V) error{}!void {
+        rl.drawLine3D(a, b, d.color);
+    }
+};
+
+const Listed = struct {
+    outlines: *Outlines,
+    color: rl.Color,
+
+    fn side(l: Listed, a: V, b: V) !void {
+        try l.outlines.segments.append(gpa, .{ .a = a, .b = b, .color = l.color });
+    }
+};
 
 test "a failed bake keeps its cause until the input changes or a flush retries it" {
     const area = try arena.testArena();
@@ -953,4 +1209,3 @@ test "a failed bake keeps its cause until the input changes or a flush retries i
     try std.testing.expectEqual(previous, area.version());
     try std.testing.expectEqual(@as(usize, 2), view.bakes);
 }
-

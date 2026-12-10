@@ -147,7 +147,7 @@ const surface = blk: {
         var extent = 1 / @sqrt(ray.x * ray.x / (sac_radii.x * sac_radii.x) + ray.y * ray.y / (sac_radii.y * sac_radii.y) + ray.z * ray.z / (sac_radii.z * sac_radii.z));
         var color = Part.sac.pigment();
         for (0..9) |i| {
-            const angle = @as(f32, @floatFromInt(i)) * paper.golden_angle;
+            const angle = @as(f32, @floatFromInt(i)) * @import("calc.zig").golden_angle;
             const y = -0.58 + @as(f32, @floatFromInt(i)) * 0.17;
             const r = @sqrt(1 - y * y);
             const center = v(0.48 * r * @cos(angle), 0.53 * y, 0.45 * r * @sin(angle));

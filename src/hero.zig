@@ -25,10 +25,11 @@ const section = paper.section;
 
 const sim = @import("game.zig");
 const melee = @import("melee.zig");
+const bow = @import("bow.zig");
 const motion = @import("hero_motion.zig");
 const Folds = motion.Folds;
 const hem_row = motion.fold_rows - 1;
-const Joint = struct { hip: V, knee: V, ankle: V, pitch: f32 };
+const Joint = struct { hip: V, knee: V, ankle: V, pitch: f32, turn: f32 = 0 };
 const toe_length: f32 = 0.27;
 const heel_length: f32 = 0.144;
 const sole_drop: f32 = 0.135;
@@ -63,6 +64,7 @@ const RollFlip = struct {
 
 pub const Rig = struct {
     frame: Frame,
+    floor: f32,
     legs: [2]Joint,
     folds: Folds,
     grip: V,
@@ -78,6 +80,16 @@ pub const Rig = struct {
     head: Rotation,
     look: Rotation,
     breath: f32,
+    weapon: ?sim.Weapon,
+    weapon_opacity: f32,
+    off_weapon: ?sim.Weapon,
+    off_opacity: f32,
+    left_attack: bool,
+    off_axis: V,
+    bow_forward: V,
+    bow_up: V,
+    bow_draw: f32,
+    nock_opacity: f32,
 
     pub fn init(g: *const sim.Game, tilt: f32, bob: f32, stroke: melee.Stroke, area: *arena.Arena) Rig {
         const t = g.actionProgress();
@@ -107,12 +119,13 @@ pub const Rig = struct {
         const upright_tilt = if (landing_roll) tilt - std.math.tau else tilt;
         const lift = if (g.action == .heavy) calc.window(t, 0.015, 0.29, 0.42, 0.62) else 0;
         const slash = if (g.action == .swing) calc.window(t, 0.03, 0.26, 0.32, 0.55) else 0;
-        const head_pitch = 0.45 * fall - 0.39 * lift - gait_blend * @max(0, upright_tilt + bend - 0.075);
+        const look_up = m.look_up * (1 - @max(tuck, lift, slash, fall, climb.weight));
+        const head_pitch = 0.45 * fall - 0.39 * lift - gait_blend * @max(0, upright_tilt + bend - 0.075) - look_up;
         const look = 0.98 * lift - 0.22 * slash;
         const twist: f32 = switch (g.action) {
             .swing, .heavy => stroke.twist,
             .roll => -0.28 * tuck,
-            .idle, .parry, .stagger => 0.061 * m.stepSway() + 0.33 * guard - 0.18 * block - 0.60 * sweep + 0.21 * fall,
+            else => 0.061 * m.stepSway() + 0.33 * guard - 0.18 * block - 0.60 * sweep + 0.21 * fall - 0.31 * g.bowRaise(),
         };
         const off_ready = add(ready_hand, v(0, 0.16 * run + 0.13 * hurt, -(0.08 + 0.15 * run) * swing));
         const off_block = v(-0.115 - 0.29 * sweep, 1.075 + 0.065 * block + 0.07 * parry, 0.405 - 0.12 * block + 0.075 * parry);
@@ -124,6 +137,7 @@ pub const Rig = struct {
         const cz = @cos(m.lamp_fore.value);
         var r = Rig{
             .frame = melee.bodyFrame(g.pos, f, tilt, bob),
+            .floor = g.pos.y,
             .legs = undefined,
             .folds = m.folds(),
             .edge = undefined,
@@ -139,9 +153,18 @@ pub const Rig = struct {
             .hand = add(shield_hand, v(-0.07 * brace + 0.08 * tuck, -0.055 * brace + 0.13 * tuck + 0.10 * fall, -0.09 * brace + 0.11 * tuck)),
             .axis = undefined,
             .reach = stroke.reach,
+            .weapon = g.held_main.item,
+            .weapon_opacity = g.held_main.opacity,
+            .off_weapon = g.held_off.item,
+            .off_opacity = g.held_off.opacity,
+            .left_attack = g.attack_left and (g.action.strike() != null or g.action == .cast),
+            .off_axis = v(-0.43, 0.03, 0.90),
+            .bow_forward = v(0, 0, 1),
+            .bow_up = v(0, 1, 0),
+            .bow_draw = 0,
+            .nock_opacity = 0,
         };
         r.hold(stroke);
-        r.lamp.origin = r.torso(hook);
         if (climb.weight > 0) {
             const carry = melee.blend(stroke, melee.heroPose(v(0.38, 0.89 + 0.18 * climb.rungOffset(-1), 0.19), 1.52, 0.92, 0), climb.weight);
             r.hold(carry);
@@ -204,7 +227,65 @@ pub const Rig = struct {
                 leg.ankle = solved.end;
             }
         }
+        const seat = g.seated();
+        if (seat > 0) r.sit(seat);
+        if (r.weapon == .bow) r.holdBow(g, seat);
+        if (r.weapon == .poleaxe or r.weapon == .staff) {
+            r.hand = r.grip.subtract(r.axis.scale(0.31));
+            r.off_axis = r.axis;
+        }
+        if (r.left_attack) {
+            r.hand = v(-r.grip.x, r.grip.y, r.grip.z);
+            r.off_axis = v(-r.axis.x, r.axis.y, r.axis.z);
+            r.hold(melee.carry);
+        }
+        r.lamp.origin = r.torso(hook);
         return r;
+    }
+
+    pub const Seat = struct {
+        pub const drop: f32 = 0.52;
+        const abduction: f32 = 0.38;
+        const thigh_dip: f32 = 0.35;
+        const sole_clear: f32 = 0.012;
+        // The front foot rests on the back shin, so its shin sweeps back less and its ankle rides higher.
+        const shin_sweep = [2]f32{ 0.6, 0.21 };
+        const ankle_y = [2]f32{ drop + sole_drop + sole_clear, drop + sole_drop + sole_clear + 0.05 };
+        const toe_turn: f32 = 1.2;
+
+        fn leg(hip: V, side: f32, k: usize) struct { knee: V, ankle: V } {
+            const thigh = motion.Motion.thigh_length;
+            const shin = motion.Motion.shin_length;
+            const reach = thigh * @cos(thigh_dip);
+            const knee = add(hip, v(side * reach * @sin(abduction), -thigh * @sin(thigh_dip), reach * @cos(abduction)));
+            const rise = ankle_y[k] - knee.y;
+            const level = @sqrt(shin * shin - rise * rise);
+            return .{ .knee = knee, .ankle = add(knee, v(-side * level * @cos(shin_sweep[k]), rise, -level * @sin(shin_sweep[k]))) };
+        }
+        const hand = v(-0.38, 0.98, 0);
+        const shield_yaw: f32 = -1.5;
+        const shield_pitch: f32 = 0.1;
+        const bend: f32 = 0.06;
+        const head_pitch: f32 = 0.12;
+        pub const stroke = melee.heroPose(v(0.30, 0.90, 0.36), -1.45, -0.08, 1.4);
+    };
+
+    fn sit(r: *Rig, u: f32) void {
+        for (&r.legs, [_]f32{ -1, 1 }, 0..) |*leg, side, k| {
+            const seated = Seat.leg(leg.hip, side, k);
+            const pole = rl.math.vector3Normalize(rl.math.vector3Lerp(v(0, 0, 1), difference(seated.knee, leg.hip), u));
+            const solved = paper.twoBone(leg.hip, rl.math.vector3Lerp(leg.ankle, seated.ankle, u), motion.Motion.thigh_length, motion.Motion.shin_length, pole);
+            leg.knee = solved.middle;
+            leg.ankle = solved.end;
+            leg.pitch *= 1 - u;
+            leg.turn = -side * Seat.toe_turn * u;
+        }
+        r.hand = rl.math.vector3Lerp(r.hand, Seat.hand, u);
+        r.shield_yaw = std.math.lerp(r.shield_yaw, Seat.shield_yaw, u);
+        r.shield_pitch = std.math.lerp(r.shield_pitch, Seat.shield_pitch, u);
+        r.bend = .of(std.math.lerp(r.bend.radians(), Seat.bend, u));
+        r.head = .of(std.math.lerp(r.head.radians(), Seat.head_pitch, u));
+        r.twist = .of(r.twist.radians() * (1 - u));
     }
 
     fn legChain(side: f32, flex: f32, shin: f32, cross: f32) struct { hip: V, knee: V, ankle: V } {
@@ -222,6 +303,7 @@ pub const Rig = struct {
     // The hero standing still with the sword at carry: where its texture is laid out.
     fn resting(r: Rig) Rig {
         var rest = r;
+        rest.frame = melee.bodyFrame(v(0, r.floor, 0), v(0, 0, 1), 0, 0);
         for (&rest.legs, [_]f32{ -1, 1 }) |*leg, side| {
             const chain = legChain(side, 0, 0, 0);
             leg.* = .{ .hip = chain.hip, .knee = chain.knee, .ankle = chain.ankle, .pitch = 0 };
@@ -269,14 +351,50 @@ pub const Rig = struct {
         r.edge = s.edgeDirection();
     }
 
+    fn holdBow(r: *Rig, g: *const sim.Game, seat: f32) void {
+        const raise = g.bowRaise();
+        const shot = g.action.shot();
+        const t = g.actionProgress();
+        const pull = if (shot) |w| calc.ease(t, w.contact * 0.15, w.contact * 0.92) * (1 - calc.ease(t, w.contact, w.contact + 0.085)) else 0;
+        const pitch_aim = v(rl.math.vector3DotProduct(g.bow_direction, r.frame.x), g.bow_direction.y, rl.math.vector3DotProduct(g.bow_direction, r.frame.z));
+        r.bow_forward = rl.math.vector3Normalize(rl.math.vector3Lerp(v(0, -0.24, 1), pitch_aim, raise));
+        const across = paper.basis(r.bow_forward, v(0, 1, 0), 0.96);
+        const cant = std.math.lerp(0.41, 1.10, seat) * (1 - raise);
+        r.bow_up = across.y.scale(@cos(cant)).add(across.x.scale(@sin(cant)));
+        r.hand = rl.math.vector3Lerp(r.hand, bow.hand, raise);
+        r.bow_draw = std.math.lerp(bow.rest_pull, g.action.bowPull(), pull);
+        const hand_pull = if (shot != null and t >= shot.?.contact) g.action.bowPull() else r.bow_draw;
+        const string_grip = r.hand.add(v(0.075, bow.shelf - 0.032, -0.04)).subtract(r.bow_forward.scale(hand_pull));
+        const follow = string_grip.add(v(0.29, 0.02, -0.17).scale(if (shot) |w| calc.window(t, w.contact, w.contact + 0.08, w.contact + 0.09, 1) else 0));
+        r.grip = rl.math.vector3Lerp(r.grip, follow, raise);
+        r.axis = rl.math.vector3Normalize(rl.math.vector3Lerp(r.axis, r.bow_forward, raise));
+        if (shot) |w| r.nock_opacity = calc.window(t, 0, w.contact * 0.52, w.contact - 0.03, w.contact);
+    }
+
+    fn bowNock(r: *const Rig) V {
+        return r.hand.add(v(0, bow.shelf, 0)).subtract(r.bow_forward.scale(r.bow_draw));
+    }
+
+    pub fn bowGlintPoint(r: *const Rig) V {
+        return r.point(r.bowNock().add(r.bow_forward.scale(bow.arrow_length)));
+    }
+
     pub fn bladePoint(r: *const Rig, fraction: f32) V {
+        if (r.left_attack) return melee.bladeAt(r.hand, r.off_axis, r.edgeReach(r.off_weapon), fraction);
+        if (r.weapon == .mace or r.weapon == .poleaxe) return melee.bladeAt(r.grip, r.axis, r.edgeReach(r.weapon), fraction);
         return melee.bladeAt(r.grip, r.axis, r.reach, fraction);
+    }
+
+    fn edgeReach(r: *const Rig, item: ?sim.Weapon) f32 {
+        return if (item) |held| held.swipeReach(r.reach) else r.reach;
     }
 };
 
 pub fn rollPitch(t: f32) f32 {
     return std.math.degreesToRadians(RollFlip.tuck_degrees * (1 - std.math.pow(f32, 1 - @min(1, t / 0.32), 2)) + RollFlip.spin_degrees * calc.ease(t, 0.06, 0.48) + RollFlip.land_degrees * calc.ease(t, 0.37, RollFlip.end));
 }
+
+const cloth_rest: f32 = 0.01;
 
 const Map = struct {
     rig: *const Rig,
@@ -289,6 +407,13 @@ const Map = struct {
     pub fn point(m: Map, a: V) V {
         const local = if (m.on_head) m.rig.headLocal(a) else a;
         return m.rig.point(if (m.on_lamp) m.rig.lamp.point(a) else if (m.upper) m.rig.torso(local) else a);
+    }
+
+    fn rested(m: Map, a: V) V {
+        const deficit = m.rig.floor + cloth_rest - m.point(a).y;
+        if (deficit <= 0) return a;
+        const rise = m.point(add(a, v(0, 1, 0))).y - m.point(a).y;
+        return if (rise > 0) add(a, v(0, deficit / rise, 0)) else a;
     }
 
     pub fn uv(m: Map, band: u8, a: V) rl.Vector2 {
@@ -386,9 +511,12 @@ fn clothes(body: Paper) void {
     var p = body;
     const waist = ring(8, v(0, 0.885, 0), 0.245, 0.154);
     var hips = ring(8, v(0, 0.53, -0.009), 0.245, 0.157);
-    for (&hips) |*a| a.y += 0.075 * a.x - 0.13 * a.z;
+    for (&hips) |*a| {
+        a.y += 0.075 * a.x - 0.13 * a.z;
+        a.* = p.map.rested(a.*);
+    }
     p.join(&hips, &waist, undershirt);
-    p.fan(v(0, 0.52, -0.009), &hips, 0x674a39);
+    p.fan(p.map.rested(v(0, 0.52, -0.009)), &hips, 0x674a39);
     const inner = ring(8, v(0, 1.09, 0), 0.26, 0.167);
     p.join(&waist, &inner, undershirt);
     var neck: [12]V = undefined;
@@ -402,7 +530,7 @@ fn clothes(body: Paper) void {
         neck[i] = v(0.168 * side, 1.27, 0.135 * depth);
         a.* = v(0.33 * side, melee.shoulder_y, 0.20 * depth);
         const loose = p.map.rig.folds[hem_row][if (side < 0) @as(usize, 0) else motion.fold_columns - 1];
-        b.* = along(v(0.337 * side, y, 0.211 * depth + 0.052 * @max(0, depth)), loose, (melee.shoulder_y - y) * 0.16);
+        b.* = p.map.rested(along(v(0.337 * side, y, 0.211 * depth + 0.052 * @max(0, depth)), loose, (melee.shoulder_y - y) * 0.16));
     }
     p = body.painted(.coat);
     p.join(&skirt, &upper, plum);
@@ -413,7 +541,7 @@ fn clothes(body: Paper) void {
     var hem = [motion.fold_columns]V{ v(-0.358, 0.53, -0.262), v(-0.153, 0.631, -0.323), v(0.101, 0.408, -0.348), v(0.394, 0.245, -0.34) };
     for (&fold, &hem, p.map.rig.folds[0], p.map.rig.folds[hem_row]) |*a, *b, top, bottom| {
         a.* = add(a.*, top);
-        b.* = add(b.*, bottom);
+        b.* = p.map.rested(add(b.*, bottom));
     }
     for (0..motion.fold_columns - 1) |i| {
         const col = if (i == 0) @as(u24, 0x81926a) else moss;
@@ -437,8 +565,11 @@ fn bootRim(leg: Joint, height: f32) [5]V {
     var rim: [5]V = undefined;
     const c = @cos(leg.pitch);
     const s = @sin(leg.pitch);
+    const ct = @cos(leg.turn);
+    const st = @sin(leg.turn);
     for (&rim, profile) |*p, xz| {
-        p.* = v(leg.ankle.x + xz[0], @max(0.014, leg.ankle.y + height * c + xz[1] * s), leg.ankle.z + xz[1] * c - height * s);
+        const fore = xz[1] * c - height * s;
+        p.* = v(leg.ankle.x + xz[0] * ct + fore * st, @max(0.014, leg.ankle.y + height * c + xz[1] * s), leg.ankle.z - xz[0] * st + fore * ct);
     }
     return rim;
 }
@@ -544,9 +675,10 @@ fn blade(p: Paper) void {
     const axis = p.map.rig.axis;
     const across = p.map.rig.edge;
     const normal = rl.math.vector3CrossProduct(across, axis);
-    const base = p.map.rig.bladePoint(0);
-    const bevel = p.map.rig.bladePoint(bevel_fraction);
-    const tip = p.map.rig.bladePoint(1);
+    const reach = p.map.rig.reach;
+    const base = melee.bladeAt(hand, axis, reach, 0);
+    const bevel = melee.bladeAt(hand, axis, reach, bevel_fraction);
+    const tip = melee.bladeAt(hand, axis, reach, 1);
     const left = along(base, across, blade_back);
     const right = along(base, across, blade_half_width);
     const outer = along(bevel, across, bevel_outer);
@@ -573,6 +705,70 @@ fn blade(p: Paper) void {
     p.quad(front[0], front[1], front[2], front[3], ink);
     p.quad(back[0], back[1], back[2], back[3], ink);
     p.join(&front, &back, 0x6b5749);
+}
+
+fn longbow(p: Paper) void {
+    const r = p.map.rig;
+    const span = [_]f32{ 0, 0.21, 0.39, 0.56, 0.63 };
+    const sweep = [_]f32{ 0, -0.045, -0.12, -0.17, -0.14 };
+    const width = [_]f32{ 0.035, 0.038, 0.028, 0.017, 0.010 };
+    const nock = r.bowNock();
+    for ([_]f32{ -1, 1 }) |side| {
+        var last = r.hand;
+        for (1..span.len) |i| {
+            const point = r.hand.add(r.bow_up.scale(span[i] * side)).add(r.bow_forward.scale(sweep[i] - 0.48 * r.bow_draw * span[i]));
+            p.rod(last, point, width[i - 1], width[i], if (i % 2 == 0) 0xb1834f else 0xc0965e);
+            last = point;
+        }
+        p.rod(last, nock, 0.008, 0.008, 0xd6c397);
+    }
+    p.rod(r.hand.subtract(r.bow_up.scale(0.099)), r.hand.add(r.bow_up.scale(0.099)), 0.047, 0.046, leather);
+    var shaft = p;
+    shaft.alpha = calc.toByte(r.nock_opacity * r.weapon_opacity);
+    shaft.shadow_opacity = calc.fromByte(shaft.alpha);
+    bow.arrow(shaft, nock.add(r.bow_forward.scale(bow.arrow_length)), r.bow_forward, bow.arrow_length);
+}
+
+fn handGear(p: Paper, item: sim.Weapon, grip: V, axis: V, offhand: bool) void {
+    const r = p.map.rig;
+    const wood: u24 = 0x8f603b;
+    const steel = p.banded(wardrobe.steel_band);
+    switch (item) {
+        .sword => if (offhand) {
+            p.rod(grip.subtract(axis.scale(0.13)), grip.add(axis.scale(0.14)), 0.032, 0.029, wood);
+            steel.rod(grip.add(axis.scale(0.14)), grip.add(axis.scale(1.26)), 0.052, 0.004, 0xd2dbcf);
+        } else blade(p),
+        .bow => longbow(p),
+        .buckler => buckler(p, grip, .init(r)),
+        .mace => {
+            p.rod(grip.subtract(axis.scale(0.16)), grip.add(axis.scale(0.58)), 0.036, 0.028, wood);
+            steel.rod(grip.add(axis.scale(0.40)), grip.add(axis.scale(0.50)), 0.049, 0.115, 0x7b8c90);
+            steel.rod(grip.add(axis.scale(0.50)), grip.add(axis.scale(0.64)), 0.115, 0.056, 0xb1beb6);
+        },
+        .poleaxe => {
+            p.rod(grip.subtract(axis.scale(0.50)), grip.add(axis.scale(1.25)), 0.039, 0.027, wood);
+            const side = paper.basis(axis, v(0, 1, 0), 0.95).y;
+            const front = grip.add(axis.scale(1.27));
+            const heel = grip.add(axis.scale(0.91));
+            const edge = front.add(side.scale(0.33));
+            const toe = heel.add(side.scale(0.27));
+            const ridge = heel.add(axis.scale(0.15)).add(side.scale(0.13));
+            steel.tri(front, heel, ridge, 0x839691);
+            steel.tri(front, ridge, edge, 0xa4b5a6);
+            steel.tri(edge, ridge, toe, 0xe0dfc5);
+            steel.tri(toe, ridge, heel, 0x9bac9f);
+        },
+        .wand, .staff => {
+            const staff = item == .staff;
+            const top = grip.add(axis.scale(if (staff) 0.96 else 0.37));
+            const foot = grip.subtract(axis.scale(if (staff) 0.49 else 0.07));
+            const radius: f32 = if (staff) 0.056 else 0.029;
+            p.rod(foot, top, radius, radius * 0.65, wood);
+            const crown = top.add(axis.scale(2.3 * radius));
+            p.rod(top, crown, radius * 0.55, radius * 1.35, 0xcd9254);
+            p.rod(crown, crown.add(axis.scale(2 * radius)), radius * 1.35, 0.003, 0xf9c377);
+        },
+    }
 }
 
 fn beltLantern(body: Paper) void {
@@ -643,7 +839,12 @@ fn dress(rig: *const Rig, flash: bool, mesh: *paper.Mesh) void {
             emit(.{ .map = .{ .rig = &resting }, .flash = d.flash, .mesh = out });
         }
     };
-    mesh.dress(.{ .shape = .hero, .flash = flash }, Dress{ .rig = rig, .flash = flash }, Dress.on);
+    const key = struct {
+        fn gear(item: ?sim.Weapon) u8 {
+            return if (item) |held| 1 + @intFromEnum(held) else 0;
+        }
+    }.gear;
+    mesh.dress(.{ .shape = if (rig.weapon == .bow) .hero_bow else .hero, .gear = key(rig.weapon) | (key(rig.off_weapon) << 4), .flash = flash }, Dress{ .rig = rig, .flash = flash }, Dress.on);
 }
 
 pub fn build(rig: *const Rig, flash: bool, mesh: *paper.Mesh) !void {
@@ -651,7 +852,9 @@ pub fn build(rig: *const Rig, flash: bool, mesh: *paper.Mesh) !void {
     try mesh.upload();
 }
 
-fn emit(p: Paper) void {
+fn emit(figure: Paper) void {
+    var p = figure;
+    p.shadow_opacity = 1;
     const rig = p.map.rig;
     const grip = rig.grip;
     const hand = rig.hand;
@@ -661,13 +864,34 @@ fn emit(p: Paper) void {
     clothes(upper);
     const shield = Shield.init(rig);
     armAndGlove(p, grip, rig.axis, 1);
-    armAndGlove(p, hand, shield.handle, -1);
+    const off_axis = if (rig.weapon == .bow) rl.math.vector3Normalize(rl.math.vector3Lerp(shield.handle, rig.bow_up, rig.weapon_opacity)) else if (rig.off_weapon == .buckler) shield.handle else rig.off_axis;
+    armAndGlove(p, hand, off_axis, -1);
     upper.map.on_head = true;
     head(upper);
     hat(upper.painted(.hat), lavender);
     beltLantern(p);
-    buckler(p, hand, shield);
-    blade(p);
+    p.alpha = calc.toByte(rig.weapon_opacity);
+    p.shadow_opacity = calc.fromByte(p.alpha);
+    if (rig.weapon) |weapon| handGear(p, weapon, grip, rig.axis, false);
+    p.alpha = calc.toByte(rig.off_opacity);
+    p.shadow_opacity = calc.fromByte(p.alpha);
+    if (rig.off_weapon) |weapon| handGear(p, weapon, hand, off_axis, true);
+}
+
+test "the bow clears the ground from standing to seated at a crystal" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const forward = v(0, 0, 1);
+    var g = sim.Game.with(.{ .pos = sim.zero, .face = forward, .loadout = sim.progression.Loadout{ .right_slot = 1 } }, area);
+    g.resting = .{ .crystal = 0, .from = sim.zero, .seat = sim.zero, .face_from = forward, .face_to = forward };
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    for (0..9) |sample| {
+        g.resting.?.age = @as(f32, @floatFromInt(sample)) / 8 * sim.sit_time;
+        const rig = @import("art.zig").Actors.init(&g, area).rig;
+        dress(&rig, false, &mesh);
+        for (mesh.vertices.items) |vertex| try std.testing.expect(vertex.p.y >= -0.003);
+    }
 }
 
 test "texture rides with the hero's legs, arms, cape and sword instead of sliding over them" {
@@ -778,6 +1002,58 @@ test "directional gait keeps both leg segments rigid and the carried sword above
     }
 }
 
+test "sitting cross-legged keeps bones rigid, crosses the shins and keeps boots, knees, blade and buckler off the ground" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const art = @import("art.zig");
+    const forward = v(0, 0, 1);
+    var g = sim.Game.with(.{ .pos = sim.zero, .face = forward, .resting = sim.Rest{ .crystal = 0, .from = sim.zero, .seat = sim.zero, .face_from = forward, .face_to = forward } }, area);
+    for (0..21) |i| {
+        g.resting.?.age = @as(f32, @floatFromInt(i)) / 20 * sim.sit_time;
+        const r = art.Actors.init(&g, area).rig;
+        for (r.legs) |leg| {
+            try std.testing.expectApproxEqAbs(motion.Motion.thigh_length, rl.math.vector3Distance(leg.hip, leg.knee), 0.0001);
+            try std.testing.expectApproxEqAbs(motion.Motion.shin_length, rl.math.vector3Distance(leg.knee, leg.ankle), 0.0001);
+            for (bootRim(leg, -sole_drop)) |p| try std.testing.expect(r.point(p).y >= -0.003);
+            try std.testing.expect(r.point(leg.knee).y >= 0.1);
+        }
+        for (0..25) |j| try std.testing.expect(r.point(r.bladePoint(@as(f32, @floatFromInt(j)) / 24)).y > 0);
+        const shield = Shield.init(&r);
+        const center = along(r.hand, shield.normal, Shield.offset);
+        for (0..24) |k| {
+            const a = @as(f32, @floatFromInt(k)) / 24 * std.math.tau;
+            const rim = add(center, add(rl.math.vector3Scale(shield.right, Shield.rx * @cos(a)), rl.math.vector3Scale(shield.up, Shield.ry * @sin(a))));
+            try std.testing.expect(r.point(rim).y > 0);
+        }
+        for (0..25) |j| try std.testing.expect(!inBuckler(shield, center, r.bladePoint(@as(f32, @floatFromInt(j)) / 24)));
+    }
+    const r = art.Actors.init(&g, area).rig;
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    dress(&r, false, &mesh);
+    var lowest = std.math.inf(f32);
+    for (mesh.vertices.items) |vertex| lowest = @min(lowest, vertex.p.y);
+    std.debug.print("seated lowest vertex {d:.3}\n", .{lowest});
+    try std.testing.expect(lowest >= -0.003);
+    try std.testing.expect(r.legs[0].ankle.x > r.legs[1].ankle.x);
+    for (r.legs, [_]f32{ -1, 1 }) |leg, side| {
+        const thigh = rl.math.vector3Normalize(difference(leg.knee, leg.hip));
+        const shin = rl.math.vector3Normalize(difference(leg.ankle, leg.knee));
+        const flexion = std.math.radiansToDegrees(std.math.atan2(thigh.z, -thigh.y));
+        const abduction = std.math.radiansToDegrees(std.math.atan2(side * thigh.x, @sqrt(thigh.y * thigh.y + thigh.z * thigh.z)));
+        const knee = std.math.radiansToDegrees(std.math.acos(rl.math.vector3DotProduct(thigh, shin)));
+        std.debug.print("seated side {d}: hip flexion {d:.0} abduction {d:.0} knee flexion {d:.0} knee height {d:.3}\n", .{ side, flexion, abduction, knee, r.point(leg.knee).y });
+        try std.testing.expect(flexion > 60 and abduction > 15 and knee > 110);
+    }
+}
+
+fn inBuckler(shield: Shield, center: V, p: V) bool {
+    const delta = difference(p, center);
+    const x = rl.math.vector3DotProduct(delta, shield.right) / Shield.rx;
+    const y = rl.math.vector3DotProduct(delta, shield.up) / Shield.ry;
+    return @abs(rl.math.vector3DotProduct(delta, shield.normal)) <= 0.045 and x * x + y * y <= 1;
+}
+
 test "arms keep their bone lengths and the blade clears the floor and buckler during combat" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -807,10 +1083,7 @@ test "arms keep their bone lengths and the blade clears the floor and buckler du
                         std.debug.print("floor contact {s} t={d:.2} height={d:.3}\n", .{ @tagName(action), t, rig.point(p).y });
                         return error.SwordTouchesFloor;
                     }
-                    const delta = difference(p, center);
-                    const x = rl.math.vector3DotProduct(delta, shield.right) / Shield.rx;
-                    const y = rl.math.vector3DotProduct(delta, shield.up) / Shield.ry;
-                    if (@abs(rl.math.vector3DotProduct(delta, shield.normal)) <= 0.045 and x * x + y * y <= 1) {
+                    if (inBuckler(shield, center, p)) {
                         std.debug.print("shield contact {s} t={d:.2} p={any} hand={any}\n", .{ @tagName(action), t, p, rig.hand });
                         return error.SwordTouchesShield;
                     }

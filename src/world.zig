@@ -24,6 +24,10 @@ pub const Kind = enum {
     golem,
     ramp,
     ladder,
+    cave,
+    vine_cave,
+    cliff_vines,
+    cave_exit,
     bird,
     rat,
     bush,
@@ -39,8 +43,19 @@ pub const Kind = enum {
     cattails,
     flowers,
     fish,
+    crystal,
+    spine_spitter,
+    trunk_bridge,
+    snag_bridge,
+    shipwreck,
+    plank,
+    crate,
+    barrel,
+    floating_plank,
+    floating_crate,
+    floating_barrel,
 
-    pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, wildlife, item, container, prop, decor };
+    pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge };
 
     pub fn group(k: Kind) Group {
         return switch (k) {
@@ -49,12 +64,15 @@ pub const Kind = enum {
             .bird, .fish, .rat => .wildlife,
             .cracked_soul => .item,
             .chest => .container,
+            .crystal => .shrine,
             .arch, .pier, .wall => .ruin,
             .brazier, .standing_torch, .wall_torch, .gate => .fixture,
-            .pib, .slime, .bloat, .golem => .foe,
+            .pib, .slime, .bloat, .golem, .spine_spitter => .foe,
             .ramp, .ladder => .landform,
-            .boulder, .rock, .stump => .prop,
-            .small_rocks, .tall_grass, .cattails, .flowers => .decor,
+            .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
+            .boulder, .rock, .stump, .shipwreck => .prop,
+            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .decor,
+            .trunk_bridge, .snag_bridge => .bridge,
         };
     }
 
@@ -94,16 +112,38 @@ pub const Kind = enum {
         return k.group() == .landform;
     }
 
+    pub fn cliff(k: Kind) bool {
+        return k.group() == .cliff;
+    }
+
     pub fn sited(k: Kind) bool {
-        return k.landform() or k == .wall_torch;
+        return k.landform() or k.cliff() or k == .wall_torch;
     }
 
     pub fn aquatic(k: Kind) bool {
-        return k == .fish;
+        return k == .fish or k.floating();
+    }
+
+    pub fn floating(k: Kind) bool {
+        return switch (k) {
+            .floating_plank, .floating_crate, .floating_barrel => true,
+            else => false,
+        };
+    }
+
+    pub fn debris(k: Kind) bool {
+        return switch (k.base()) {
+            .plank, .crate, .barrel => true,
+            else => false,
+        };
+    }
+
+    pub fn bridge(k: Kind) bool {
+        return k.group() == .bridge;
     }
 
     pub fn scaled(k: Kind) bool {
-        return !k.foe() and !k.landform() and k.group() != .item and k.group() != .container;
+        return !k.foe() and !k.landform() and !k.cliff() and !k.bridge() and k.group() != .item and k.group() != .container and k.group() != .shrine;
     }
 
     pub fn turns(k: Kind) bool {
@@ -123,6 +163,9 @@ pub const Kind = enum {
         return switch (k) {
             .bush => .tree,
             .standing_torch, .wall_torch => .brazier,
+            .floating_plank => .plank,
+            .floating_crate => .crate,
+            .floating_barrel => .barrel,
             else => k,
         };
     }
@@ -156,12 +199,10 @@ pub fn sameTag(comptime Target: type, value: anytype) ?Target {
 
 pub const Item = enum {
     cracked_soul,
-    flask,
 
     pub fn name(i: Item) [:0]const u8 {
         return switch (i) {
             .cracked_soul => "Cracked Soul",
-            .flask => "Flask",
         };
     }
 };
@@ -192,6 +233,8 @@ pub const Placement = struct {
     style: ?gen.Style = null,
     tailoring: wardrobe.Tailoring = .{},
     item: Item = .cracked_soul,
+    destination: Name = .{ .buffer = @splat(0) },
+    fell_from_far: bool = false,
 
     pub fn same(a: Placement, b: Placement) bool {
         var x = a;
@@ -199,14 +242,22 @@ pub const Placement = struct {
         return std.meta.eql(x, b);
     }
 
+    pub fn caveDestination(p: *const Placement) []const u8 {
+        return if (p.destination.len == 0) default_cave else p.destination.constSlice();
+    }
+
     pub fn prng(p: Placement) std.Random.DefaultPrng {
         return std.Random.DefaultPrng.init(p.seed ^ @as(u64, @bitCast([2]f32{ p.x, p.z })));
+    }
+
+    pub fn yawRadians(p: Placement) f32 {
+        return std.math.degreesToRadians(@rem(p.yaw, 360));
     }
 };
 
 pub const Start = struct { x: f32 = 0, z: f32 = 0, yaw: f32 = 0 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item };
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, fell_from_far };
 
 const field_names = names: {
     var names = std.EnumArray(Field, []const u8).initUndefined();
@@ -226,8 +277,12 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .bird => &.{ .lift, .seed },
         .rat => &.{.seed},
         .fish => &.{.seed},
-        .pib, .slime, .bloat, .golem, .ladder => &.{},
+        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
+        .crystal, .cliff_vines, .cave_exit => &.{.seed},
+        .cave, .vine_cave => &.{ .seed, .destination },
+        .pib, .slime, .bloat, .golem, .spine_spitter, .ladder => &.{},
         .ramp => &.{ .w, .d },
+        .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
     };
 }
 
@@ -235,7 +290,7 @@ pub fn floatOf(p: *Placement, field: Field) ?*f32 {
     return switch (field) {
         inline .lean, .lean_dir, .lift => |f| &@field(p, @tagName(f)),
         inline .w, .d, .top => |f| &@field(p.shape, @tagName(f)),
-        .seed, .missing, .mirror, .item => null,
+        .seed, .missing, .mirror, .item, .destination, .fell_from_far => null,
     };
 }
 
@@ -256,7 +311,9 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         .seed => if (p.seed != default.seed) try out.print(" {s}={d}", .{ name, p.seed }),
         .missing => if (p.shape.missing != 0) try out.print(" {s}={d}", .{ name, p.shape.missing }),
         .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
+        .fell_from_far => if (p.fell_from_far) try out.print(" {s}=1", .{name}),
         .item => if (p.item != default.item) try out.print(" {s}={s}", .{ name, @tagName(p.item) }),
+        .destination => if (p.destination.len != 0) try out.print(" {s}={s}", .{ name, p.destination.constSlice() }),
         .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
     }
 }
@@ -270,7 +327,12 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         .seed => p.seed = try std.fmt.parseInt(u64, text, 10),
         .missing => p.shape.missing = try std.fmt.parseInt(u8, text, 10),
         .mirror => p.shape.mirror = (try std.fmt.parseInt(u1, text, 10)) == 1,
+        .fell_from_far => p.fell_from_far = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .item => p.item = std.meta.stringToEnum(Item, text) orelse return error.UnknownOption,
+        .destination => {
+            if (!validDestination(text)) return error.ValueOutOfRange;
+            p.destination = boundedName(text);
+        },
         .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
     }
 }
@@ -399,11 +461,24 @@ pub const largest_floor = Floor.of(max_floor, max_floor);
 
 pub const name_capacity = map_files.max_name;
 pub const Name = std.BoundedArray(u8, name_capacity);
+pub const default_cave = "undercroft";
+
+pub fn validMapNameByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
+}
+
+pub fn validDestination(name: []const u8) bool {
+    if (name.len == 0 or name.len > name_capacity) return false;
+    for (name) |c| if (!validMapNameByte(c)) return false;
+    return true;
+}
 
 pub fn boundedName(name: []const u8) Name {
     var end = @min(name.len, name_capacity);
     while (end < name.len and end > 0 and name[end] & 0xC0 == 0x80) end -= 1;
-    return Name.fromSlice(name[0..end]) catch unreachable;
+    var bounded = Name{ .buffer = @splat(0) };
+    bounded.appendSliceAssumeCapacity(name[0..end]);
+    return bounded;
 }
 
 test "a long name is cut at a character boundary" {
@@ -413,7 +488,7 @@ test "a long name is cut at a character boundary" {
 }
 
 pub const World = struct {
-    climate: enum { clear, showers } = .clear,
+    climate: enum { clear, showers, cave } = .clear,
     name: Name = .{},
     floor_w: f32 = default_floor,
     floor_d: f32 = default_floor,
@@ -706,6 +781,11 @@ const scale_limits = [2]f32{ min_scale, max_scale };
 
 // Bounds for the numeric fields; the editor's gauges clamp to the same ones.
 pub fn limits(kind: Kind, field: Field) ?[2]f32 {
+    if (kind.bridge()) return switch (field) {
+        .w => .{ 2, 16 },
+        .d => .{ 0.85, 2 },
+        else => null,
+    };
     // A ramp's run is its half length along the climb, kept gentle enough to walk; `d` is its half width.
     if (kind == .ramp) return switch (field) {
         .w => .{ 1.5, 8 },
@@ -719,7 +799,7 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .d => .{ 0.2, 1.5 },
         .top => .{ 0.8, 5 },
         .missing => .{ 0, max_missing },
-        .lean_dir, .seed, .mirror, .item => null,
+        .lean_dir, .seed, .mirror, .item, .destination, .fell_from_far => null,
     };
 }
 
@@ -735,6 +815,7 @@ pub fn accepted(p: Placement) bool {
     if (!std.math.isFinite(p.yaw) or !std.math.isFinite(p.lean_dir)) return false;
     if (!largest_floor.contains(p.x, p.z) or !within(scale_limits, p.scale)) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
+    if (p.destination.len != 0 and (!p.kind.has(.destination) or !validDestination(p.destination.constSlice()))) return false;
     return !(p.kind == .arch and p.shape.top < masonry.archMinTop(p.shape.w));
 }
 
@@ -825,7 +906,9 @@ test "an oversized save preserves the readable map and an exact fit succeeds" {
 
 // `sub` inside the checkout when running from one, the app-data folder otherwise.
 pub fn storeDir(root: ?std.fs.Dir, sub: []const u8, create: bool) !std.fs.Dir {
-    return if (root) |r| r.openDir(sub, .{}) else appDataDir(create);
+    const r = root orelse return appDataDir(create);
+    if (create) try r.makePath(sub);
+    return r.openDir(sub, .{});
 }
 
 fn appDataDir(create: bool) !std.fs.Dir {
@@ -981,29 +1064,29 @@ test "an object's own look round-trips as part.trait keys and foreign parts or t
     try std.testing.expectError(error.Overflow, parse("version: 3\nat: tree 0 0 0 1 bark.red=256\n"));
 }
 
-test "a chest saves only an item other than the default and an unknown item is a load error" {
+test "a chest saves its default item silently and an unknown item is a load error" {
     var w = World{};
     defer w.deinit();
     _ = try w.add(.{ .kind = .chest, .x = 1, .z = 2, .yaw = 30 });
-    _ = try w.add(.{ .kind = .chest, .x = -1, .z = 2, .yaw = 90, .item = .flask });
     const written = try w.text();
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, "at: chest 1 2 30\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "at: chest -1 2 90 item=flask\n") != null);
     var back = try parse(written);
     defer back.deinit();
     for (w.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
     try std.testing.expectError(error.UnknownOption, parse("version: 4\nat: chest 0 0 0 item=sword\n"));
-    try std.testing.expectError(error.UnknownField, parse("version: 4\nat: tree 0 0 0 1 item=flask\n"));
+    try std.testing.expectError(error.UnknownOption, parse("version: 4\nat: chest 0 0 0 item=flask\n"));
+    try std.testing.expectError(error.UnknownField, parse("version: 4\nat: tree 0 0 0 1 item=cracked_soul\n"));
     try std.testing.expectError(error.ExtraValue, parse("version: 4\nat: chest 0 0 0 1\n"));
 }
 
 test "legacy terrain stays at its world coordinates inside the expanded floor" {
     var w = try parse("version: 3\nground: 0 2 0*127\nwater: 64 _*64 1 _*63\ncover: 127 moss*127 dirt\n");
     defer w.deinit();
-    try std.testing.expectEqual(@as(i8, 2), w.terrain.levels[terrain.cellAt(-31.75, -31.75).?]);
-    try std.testing.expectEqual(@as(i8, 1), w.terrain.water[terrain.cellAt(0.25, 0.25).?]);
-    try std.testing.expectEqual(terrain.Cover.dirt, w.terrain.cover[terrain.cellAt(31.75, 31.75).?]);
+    const t = &w.terrain;
+    try std.testing.expectEqual(@as(i8, 2), (&t.levels)[terrain.cellAt(-31.75, -31.75).?]);
+    try std.testing.expectEqual(@as(i8, 1), (&t.water)[terrain.cellAt(0.25, 0.25).?]);
+    try std.testing.expectEqual(terrain.Cover.dirt, (&t.cover)[terrain.cellAt(31.75, 31.75).?]);
     for ([_]f32{ -127.75, 127.75 }) |x| for ([_]f32{ -127.75, 127.75 }) |z| {
         const c = terrain.cellAt(x, z).?;
         try std.testing.expectEqual(@as(i8, 0), w.terrain.levels[c]);
@@ -1044,6 +1127,19 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     try std.testing.expectError(error.MissingValue, parse("version: 3\ncover: 0 dirt*127\n"));
 }
 
+test "bridge span dimensions and felling end round-trip through a map" {
+    var w = try loadBundled(fixtureName("bridges"));
+    defer w.deinit();
+    var out = std.ArrayList(u8).init(std.testing.allocator);
+    defer out.deinit();
+    try w.write(out.writer());
+    var back = try parse(out.items);
+    defer back.deinit();
+    try std.testing.expectEqualSlices(Placement, w.placements.items, back.placements.items);
+    try std.testing.expect(back.placements.items[1].fell_from_far);
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: trunk_bridge 0 0 w=0 d=1\n"));
+}
+
 test "legacy walls and piers load their unused missing count and save without it" {
     var map = try parse("version: 3\nat: wall 0 0 w=1 d=0.4 top=2 missing=2\nat: pier 1 0 w=1 d=0.4 top=2 missing=1\n");
     defer map.deinit();
@@ -1069,7 +1165,7 @@ test "unknown keys, kinds and fields are load errors and old versions are refuse
     try std.testing.expectError(error.UnknownField, parse("version: 2\nat: snag 0 0 0 1 leafShape=oval\n"));
     try std.testing.expectError(error.UnknownField, parse("version: 2\nat: grass 0 0 0 1 blade=broad\n"));
     try std.testing.expectError(error.FloorOutOfRange, parse("version: 1\nfloor: 257 10\n"));
-    for ([_][]const u8{ "start: nan 0", "start: 129 0", "at: pib 300000000 0", "at: tree 0 0 0 1 lean=31", "at: tree 0 0 0 5", "at: brazier 0 0 0 1 lift=2", "at: arch 0 0 0 1 w=4.5 d=0.5 top=3","at: wall 0 0 inf 1 w=1 d=0.4 top=2", "at: tree 0 0 0 0", "at: arch 1 2", "at: wall 0 0 0 1 w=1.6 d=-0.4 top=2", "at: arch 0 0 0 1 w=1.7 d=0.5 top=3 missing=10" }) |line| {
+    for ([_][]const u8{ "start: nan 0", "start: 129 0", "at: pib 300000000 0", "at: tree 0 0 0 1 lean=31", "at: tree 0 0 0 5", "at: brazier 0 0 0 1 lift=2", "at: arch 0 0 0 1 w=4.5 d=0.5 top=3", "at: wall 0 0 inf 1 w=1 d=0.4 top=2", "at: tree 0 0 0 0", "at: arch 1 2", "at: wall 0 0 0 1 w=1.6 d=-0.4 top=2", "at: arch 0 0 0 1 w=1.7 d=0.5 top=3 missing=10" }) |line| {
         var text: [96]u8 = undefined;
         try std.testing.expectError(error.ValueOutOfRange, parse(try std.fmt.bufPrint(&text, "version: 1\n{s}\n", .{line})));
     }

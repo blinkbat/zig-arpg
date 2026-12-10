@@ -14,7 +14,7 @@ out vec4 shadowClip;
 out float clipY;
 
 void main() {
-    position = (model * vec4(vertexPosition, 1.0)).xyz;
+    position = debrisPosition((model * vec4(vertexPosition, 1.0)).xyz, vertexTexCoord2);
     paperUV = vertexTexCoord;
     anchor = vertexTexCoord2;
     pigment = vertexColor;

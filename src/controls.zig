@@ -146,11 +146,11 @@ pub fn byPad(pad: bool, comptime text: anytype) [:0]const u8 {
 pub const bindings = struct {
     pub const lock = Binding.of(.{ .name = "Toggle lock-on", .key = .tab, .mouse = .middle_click, .button = .R3, .pad_label = "Click right stick" });
     pub const target = struct {
-        pub const previous = Binding.of(.{ .name = "Previous target", .key = .z, .button = .@"D-pad left" });
-        pub const next = Binding.of(.{ .name = "Next target", .key = .c, .button = .@"D-pad right" });
+        pub const previous = Binding.of(.{ .name = "Previous target", .key = .z, .button = .@"D-pad down" });
+        pub const next_key: rl.KeyboardKey = .c;
 
         pub fn hint(pad: bool) [:0]const u8 {
-            return if (pad) "Flick right stick / D-pad" else previous.keys ++ " / " ++ next.keys ++ " or mouse wheel";
+            return if (pad) comptime "Flick right stick / " ++ previous.hint(true) else comptime previous.keys ++ " / " ++ keyLabel(next_key) ++ " or mouse wheel";
         }
     };
     pub const confirm = Binding.of(.{ .name = "Confirm", .key = .enter, .button = .A });
@@ -162,15 +162,18 @@ pub const bindings = struct {
             return if (pad) comptime "Left stick  /  Hold " ++ roll.hint(true) ++ " to run" else comptime direction_letters ++ " / Arrows  /  " ++ keyLabel(shift_keys[0]) ++ " to run";
         }
     };
-    pub const attack = Binding.of(.{ .name = "Light strike", .key = .j, .mouse = .left_click, .button = .RB });
-    pub const heavy = Binding.of(.{ .name = "Heavy strike", .key = .k, .mouse = .shift_left_click, .button = .RT });
-    pub const guard = Binding.of(.{ .name = "Guard", .key = .l, .mouse = .right_mouse, .button = .LB });
+    pub const attack = Binding.of(.{ .name = "Light strike / Quick shot", .key = .j, .mouse = .left_click, .button = .RB, .pad_label = "RB / R1" });
+    pub const heavy = Binding.of(.{ .name = "Heavy strike / Charged shot", .key = .k, .mouse = .shift_left_click, .button = .RT, .pad_label = "RT / R2" });
+    pub const swap_weapon = Binding.of(.{ .name = "Cycle right hand", .key = .e, .button = .@"D-pad right" });
+    pub const swap_left = Binding.of(.{ .name = "Cycle left hand", .key = .f, .button = .@"D-pad left" });
+    pub const guard = Binding.of(.{ .name = "Guard / Use left-hand weapon", .key = .l, .mouse = .right_mouse, .button = .LB });
     pub const parry = Binding.of(.{ .name = "Parry", .key = .u, .button = .LT, .pad_label = "LT / L2" });
     pub const roll = Binding.of(.{ .name = "Dodge", .key = .space, .button = .B });
     pub const heal = Binding.of(.{ .name = "Drink flask", .key = .q, .button = .X });
     pub const interact = Binding.of(.{ .name = "Interact", .key = .y, .button = .Y });
     pub const advance = Binding.of(.{ .name = "Advance time", .key = .t, .button = .@"D-pad up" });
     pub const pause = Binding.of(.{ .name = "Pause", .key = .escape, .button = .Menu });
+    pub const help = Binding.of(.{ .name = "View controls", .key = .f1, .button = .Menu, .pad_label = "Menu, then Controls" });
     pub const restart = Binding.of(.{ .name = "Rise again", .key = .r, .button = .A });
     pub const model = Binding.of(.{ .name = "Model", .key = .m, .button = .RT });
     pub const panel = Binding.of(.{ .name = "Switch panel", .key = .c, .button = .R3 });
@@ -212,7 +215,7 @@ pub const Frame = struct {
     advance: bool = false,
 };
 
-const deadzone: f32 = 0.23;
+const deadzone: f32 = 0.29;
 
 fn stick(x: f32, y: f32) sim.V {
     const radius = @sqrt(x * x + y * y);
@@ -222,7 +225,7 @@ fn stick(x: f32, y: f32) sim.V {
 }
 
 test "stick filters radial drift and scales smoothly to full strength" {
-    try std.testing.expectEqual(sim.zero, stick(0.16, -0.16));
+    try std.testing.expectEqual(sim.zero, stick(0.19, -0.19));
     try std.testing.expectEqual(sim.zero, stick(deadzone, 0));
     try std.testing.expectApproxEqAbs(-0.01 / (1 - deadzone), stick(0, -(deadzone + 0.01)).z, 0.00001);
     try std.testing.expectEqual(sim.v(1, 0, 0), stick(1, 0));
@@ -264,19 +267,6 @@ pub const Repeat = struct {
         return r.step(m.left, m.right, m.left_held, m.right_held, dt);
     }
 };
-
-pub fn wrapStep(i: usize, len: usize, forward: bool) usize {
-    return (i + (if (forward) @as(usize, 1) else len - 1)) % len;
-}
-
-pub fn cycle(comptime T: type, current: T, forward: bool) T {
-    return stepIn(T, std.enums.values(T), current, forward);
-}
-
-pub fn stepIn(comptime T: type, items: []const T, current: T, forward: bool) T {
-    const i = std.mem.indexOfScalar(T, items, current) orelse 0;
-    return items[wrapStep(i, items.len, forward)];
-}
 
 const Keys = []const rl.KeyboardKey;
 pub const direction_keys = struct {
@@ -346,6 +336,29 @@ fn inputBools(comptime skip: []const std.meta.FieldEnum(sim.Input)) []const [:0]
 const merged_fields = inputBools(&.{.guard_pressed});
 const action_fields = inputBools(&.{ .run, .guard_pressed });
 const menu_presses = .{ "panel", "model", "part", "pattern", "tune", "confirm", "back", "pause" };
+const frame_presses = .{ "advance", "restart" };
+
+const ActionBinding = struct { field: sim.Input.Field, binding: Binding, held: bool = false };
+const action_bindings = [_]ActionBinding{
+    .{ .field = .attack, .binding = bindings.attack },
+    .{ .field = .heavy, .binding = bindings.heavy },
+    .{ .field = .swap_weapon, .binding = bindings.swap_weapon },
+    .{ .field = .swap_left, .binding = bindings.swap_left },
+    .{ .field = .parry, .binding = bindings.parry },
+    .{ .field = .guard, .binding = bindings.guard, .held = true },
+    .{ .field = .roll, .binding = bindings.roll },
+    .{ .field = .toggle_lock, .binding = bindings.lock },
+    .{ .field = .interact, .binding = bindings.interact },
+    .{ .field = .heal, .binding = bindings.heal },
+};
+
+fn desktopActions(input: *sim.Input, shift: bool) void {
+    inline for (action_bindings) |a| {
+        const key = if (a.held) rl.isKeyDown(a.binding.key) else rl.isKeyPressed(a.binding.key);
+        const mouse = if (a.binding.mouse) |m| (if (a.held) m.down() else m.pressed(shift)) else false;
+        @field(input, @tagName(a.field)) = key or mouse;
+    }
+}
 pub const directions = .{ "up", "down", "left", "right" };
 
 fn desktopDirections(m: *MenuInput, editing: bool, pressed: anytype, down: anytype) void {
@@ -388,28 +401,20 @@ pub const Controls = struct {
         var frame = Frame{
             .input = .{
                 .move = sim.v(keyAxis(direction_keys.right, direction_keys.left), 0, keyAxis(direction_keys.down, direction_keys.up)),
-                .attack = rl.isKeyPressed(bindings.attack.key) or bindings.attack.mouse.?.pressed(shift),
-                .heavy = rl.isKeyPressed(bindings.heavy.key) or bindings.heavy.mouse.?.pressed(shift),
-                .parry = rl.isKeyPressed(bindings.parry.key),
-                .guard = rl.isKeyDown(bindings.guard.key) or mouse_guard,
-                .roll = rl.isKeyPressed(bindings.roll.key),
                 .run = shift,
-                .toggle_lock = rl.isKeyPressed(bindings.lock.key) or bindings.lock.mouse.?.pressed(shift),
-                .cycle_target = axisStep(rl.isKeyPressed(bindings.target.next.key) or wheel < 0, rl.isKeyPressed(bindings.target.previous.key) or wheel > 0),
-                .interact = rl.isKeyPressed(bindings.interact.key),
-                .heal = rl.isKeyPressed(bindings.heal.key),
+                .cycle_target = axisStep(rl.isKeyPressed(bindings.target.next_key) or wheel < 0, rl.isKeyPressed(bindings.target.previous.key) or wheel > 0),
             },
             .menu = .{
                 .coarse = shift,
-                .help = rl.isKeyPressed(.f1),
+                .help = rl.isKeyPressed(bindings.help.key),
                 .mouse_moved = mouse_delta.x != 0 or mouse_delta.y != 0,
                 .mouse_pressed = mouse_light,
                 .mouse_down = rl.isMouseButtonDown(.left),
                 .mouse_released = rl.isMouseButtonReleased(.left),
             },
-            .advance = rl.isKeyPressed(bindings.advance.key),
-            .restart = rl.isKeyPressed(bindings.restart.key),
         };
+        desktopActions(&frame.input, shift);
+        inline for (frame_presses) |name| @field(frame, name) = rl.isKeyPressed(@field(bindings, name).key);
         desktopDirections(&frame.menu, editing, anyPressed, anyDown);
         desktopMenuPresses(&frame.menu, editing, ctrlDown(), rl.isKeyPressed);
         if (mouse_light or mouse_guard) {
@@ -549,6 +554,8 @@ fn axis(n: i16) f32 {
 }
 fn padButtons(move: sim.V, aim: sim.V, buttons: anytype) Frame {
     var frame = padActions(move, aim, buttons);
+    inline for (action_bindings) |a| @field(frame.input, @tagName(a.field)) = if (a.held) buttons.down(a.binding.button) else buttons.pressed(a.binding.button);
+    inline for (frame_presses) |name| @field(frame, name) = buttons.pressed(@field(bindings, name).button);
     inline for (directions) |d| {
         @field(frame.menu, d) = buttons.pressed(@field(Button, "D-pad " ++ d));
         @field(frame.menu, d ++ "_held") = buttons.down(@field(Button, "D-pad " ++ d));
@@ -562,20 +569,10 @@ fn padActions(move: sim.V, aim: sim.V, buttons: anytype) Frame {
         .input = .{
             .move = move,
             .aim = aim,
-            .toggle_lock = buttons.pressed(bindings.lock.button),
-            .cycle_target = axisStep(buttons.pressed(bindings.target.next.button), buttons.pressed(bindings.target.previous.button)),
-            .attack = buttons.pressed(bindings.attack.button),
-            .heavy = buttons.pressed(bindings.heavy.button),
-            .parry = buttons.pressed(bindings.parry.button),
-            .guard = buttons.down(bindings.guard.button),
-            .roll = buttons.pressed(bindings.roll.button),
-            .interact = buttons.pressed(bindings.interact.button),
-            .heal = buttons.pressed(bindings.heal.button),
+            .cycle_target = if (buttons.pressed(bindings.target.previous.button)) -1 else 0,
         },
         .dodge_down = buttons.down(bindings.roll.button),
-        .restart = buttons.pressed(bindings.restart.button),
         .menu = .{ .coarse = buttons.down(bindings.coarse.button) },
-        .advance = buttons.pressed(bindings.advance.button),
     };
 }
 const NativeButtons = struct {
@@ -616,9 +613,11 @@ fn connectionMapped(slot: i32, comptime api: type) bool {
     if (marker == null) api.glfwSetJoystickUserPointer(slot, if (mapped) mapped_marker else raw_marker);
     return mapped;
 }
+// raylib's pinned desktop configuration exposes four gamepad slots.
+const gamepad_slots = 4;
+
 fn genericSlot(available: anytype) ?i32 {
-    // raylib's pinned desktop configuration exposes four gamepad slots.
-    for (0..4) |i| {
+    for (0..gamepad_slots) |i| {
         const slot: i32 = @intCast(i);
         if (available(slot)) return slot;
     }
@@ -656,6 +655,16 @@ test "controller edges, trigger threshold, and both motors" {
     try std.testing.expect(held.guard and !held.heavy and !held.attack and !held.parry);
     try std.testing.expect(nativeFrame(p, idle).menu.model);
     try std.testing.expect(!nativeFrame(p, p).menu.model);
+    p.buttons = @intFromEnum(bindings.swap_weapon.button);
+    const swap = nativeFrame(p, idle);
+    try std.testing.expect(swap.input.swap_weapon and swap.input.cycle_target == 0 and swap.menu.right);
+    try std.testing.expect(!nativeFrame(p, p).input.swap_weapon);
+    p.buttons = @intFromEnum(Button.@"D-pad left");
+    const left = nativeFrame(p, idle);
+    try std.testing.expect(left.input.swap_left and !left.input.swap_weapon and left.input.cycle_target == 0);
+    try std.testing.expect(!nativeFrame(p, p).input.swap_left);
+    p.buttons = @intFromEnum(Button.@"D-pad down");
+    try std.testing.expectEqual(@as(i8, -1), nativeFrame(p, idle).input.cycle_target);
     try std.testing.expectEqual(@as(u16, 65535), motorSpeed(1));
     try std.testing.expectEqual(@as(u16, 0), motorSpeed(0));
 }

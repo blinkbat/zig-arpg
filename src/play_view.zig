@@ -62,7 +62,7 @@ pub const FrozenFrame = struct {
     pub fn forMenu(ui: *const menu.State, window: rl.Vector2, render_size: [2]i32, pad: bool) ?FrozenFrame {
         switch (ui.screen) {
             .paused, .controls, .filters, .debug => {},
-            .title, .playing, .map => return null,
+            .title, .playing, .map, .character => return null,
         }
         return .{ .window = window, .looks = ui.looks, .content = if (ui.filter.active())
             .{ .filtered = ui.filter.value(.pixelate) }
@@ -88,7 +88,11 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
     } else {
         try renderer.draw(g, camera, phase, &ui.filter, fx_time, ui.looks, area);
     }
-    if (ui.screen == .playing) hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.performance, area) else ui.draw(font, pad, phase);
+    switch (ui.screen) {
+        .playing => hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.performance, area),
+        .character => ui.character.draw(font, g, pad),
+        else => ui.draw(font, pad, phase),
+    }
     var retained = mode != .live;
     if (mode == .freeze and !ui.filter.active()) renderer.screen.retainDirect() catch {
         retained = false;

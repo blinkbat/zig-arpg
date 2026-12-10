@@ -1,0 +1,24 @@
+version: 5
+name: Cave entrances
+floor: 28 22
+start: 0 0.8 180
+ground: 242 0*236 1*40 0*236
+ground: 243 0*236 1*40 0*236
+ground: 244 0*236 1*40 0*236
+ground: 245 0*236 1*40 0*236
+ground: 246 0*236 1*40 0*236
+ground: 247 0*236 1*40 0*236
+ground: 248 0*236 1*40 0*236
+ground: 249 0*236 1*40 0*236
+ground: 250 0*236 1*40 0*236
+ground: 251 0*236 1*40 0*236
+ground: 252 0*236 1*40 0*236
+ground: 253 0*236 1*40 0*236
+ground: 254 0*236 1*40 0*236
+ground: 255 0*236 1*40 0*236
+at: cave -3.3 0.25 180 seed=3184
+at: vine_cave 0 0.25 180 seed=8701
+at: cliff_vines 3.15 0.25 180 seed=2138
+at: cliff_vines 5.4 0.25 180 seed=637193
+at: small_rocks -1.7 0.8 90 1.0 seed=263
+at: grass 1.6 0.35 13 1 seed=2391

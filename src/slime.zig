@@ -3,6 +3,7 @@ const rl = @import("raylib");
 const wardrobe = @import("wardrobe.zig");
 const paper = @import("paper.zig");
 const melee = @import("melee.zig");
+const calc = @import("calc.zig");
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
@@ -18,9 +19,16 @@ const sclera = 0xd9dcae;
 const iris = 0x17352a;
 const iris_tell = 0xc8562f;
 const glint = 0xf4f6ee;
-const membrane_alpha: u8 = 125;
+const membrane_alpha: u8 = 100;
 const rows = 7;
 const segments = 14;
+pub const shudder_time: f32 = 0.5;
+const shudder_rate: f32 = 38;
+const shudder_squash: f32 = 0.12;
+pub const spit_interval: f32 = 0.15;
+pub const spit_count = 4;
+pub const spit_power: f32 = 0.7;
+pub const spit_chunk: f32 = 1.5;
 
 pub const Pose = struct {
     pos: V,
@@ -45,6 +53,20 @@ pub const Pose = struct {
 
     fn lift(p: Pose) f32 {
         return p.hop * 0.22 * p.size;
+    }
+
+    // Sags and quivers from the killing blow, settling by the end of its hold; `fate` sets the quiver's phase and pace.
+    pub fn shudder(p: *Pose, seconds: f32, fate: u32) void {
+        var prng = std.Random.DefaultPrng.init(fate);
+        const r = prng.random();
+        const phase = r.float(f32) * tau;
+        const pace = 0.8 + 0.4 * r.float(f32);
+        const quiver = 1 - calc.ease(seconds, 0, shudder_time);
+        p.jiggle = quiver;
+        p.shut = 1;
+        p.hop = 0;
+        p.clock = seconds * pace + phase;
+        p.stretch = 1 - shudder_squash * (1 + quiver * @sin(seconds * shudder_rate * pace + phase));
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
@@ -169,7 +191,7 @@ fn membrane(p: Paper) void {
         for (0..segments) |k| {
             const n = (k + 1) % segments;
             const side = @cos(tau * @as(f32, @floatFromInt(k)) / segments + 2.6);
-            const color: u24 = if (ring >= rows - 1 and side < 0.2) gel_glow else if (side > 0.55 or ring == 1) gel_shade else gel;
+            const color: u24 = if (ring >= rows - 1 and side < 0.2) gel_glow else if (ring == 1) gel_shade else gel;
             skin.quad(below[k], below[n], above[n], above[k], color);
         }
         below = above;
@@ -233,7 +255,7 @@ pub fn marks(size: f32) paper.Marks {
     return .{ .bar = 0.8 * size + 0.4, .lock = 0.4 * size };
 }
 
-test "the gel shell encloses the veins and eye through squash, stretch and a hop" {
+test "the gel shell stays in bounds and above its lift through squash, stretch and a hop" {
     var pose = Pose{ .pos = v(1, 0, 2), .face = v(0, 0, 1), .size = 0.72 };
     for ([_][3]f32{ .{ 1, 0, 1 }, .{ 1.3, 0, 0.9 }, .{ 0.68, 0.35, 1.65 }, .{ 1.15, 1, 1 } }) |shape| {
         pose.stretch = shape[0];
@@ -272,4 +294,24 @@ test "every slime size keeps its eye and veins inside the gel at rest" {
             try std.testing.expect(@abs(strand.x) + vein_radius * size < shell(pose, phi));
         }
     }
+}
+
+test "a slain slime settles within its hold, each fate quivering its own way" {
+    const sample = v(0.3, 0.4, 0.2);
+    var first = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .clock = 12 };
+    var second = first;
+    second.clock = 47;
+    first.shudder(shudder_time, 3);
+    second.shudder(shudder_time * 3, 3);
+    try std.testing.expectEqual(first.point(sample), second.point(sample));
+    var distinct: usize = 0;
+    for (1..12) |fate| {
+        var a = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1) };
+        var b = a;
+        a.shudder(shudder_time / 4, 0);
+        b.shudder(shudder_time / 4, @intCast(fate));
+        if (vm.vector3Distance(a.point(sample), b.point(sample)) > 1e-3) distinct += 1;
+        try std.testing.expect(b.bounds().contains(b.point(sample)));
+    }
+    try std.testing.expect(distinct >= 9);
 }

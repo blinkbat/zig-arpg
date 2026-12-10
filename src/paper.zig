@@ -12,16 +12,151 @@ pub fn uv(band: u8, point: V) rl.Vector2 {
 pub const flash_color: u24 = 0xffc39e;
 pub const tell_glow: u24 = 0xffa153;
 
-pub fn tint(color: rl.Color, factor: f32) rl.Color {
-    return .{ .r = @intFromFloat(@min(255, @as(f32, @floatFromInt(color.r)) * factor)), .g = @intFromFloat(@min(255, @as(f32, @floatFromInt(color.g)) * factor)), .b = @intFromFloat(@min(255, @as(f32, @floatFromInt(color.b)) * factor)), .a = color.a };
+fn tintChannel(channel: u8, factor: f32) u8 {
+    return @intFromFloat(@min(255, @as(f32, @floatFromInt(channel)) * factor));
 }
 
+pub fn tint(color: rl.Color, factor: f32) rl.Color {
+    return .{ .r = tintChannel(color.r, factor), .g = tintChannel(color.g, factor), .b = tintChannel(color.b, factor), .a = color.a };
+}
+
+// A small creature posed by yaw and scale, optionally leaning its body over sideways.
+pub const Critter = struct {
+    pos: V,
+    scale: f32,
+    turn: @import("calc.zig").Rotation,
+    lean: f32 = 0,
+    pub const rod_sides = 4;
+
+    pub fn point(m: Critter, p: V) V {
+        return m.pos.add(m.turn.yaw(m.local(p)).scale(m.scale));
+    }
+
+    pub fn local(m: Critter, p: V) V {
+        if (m.lean == 0) return p;
+        return V.init(p.x + m.lean * p.y, p.y - m.lean * p.x, p.z);
+    }
+};
+
+// A fixture turned about its foot on the ground.
+pub const Fixture = struct {
+    foot: V,
+    turn: @import("masonry.zig").Turn,
+    pub const rod_sides = 4;
+
+    pub fn point(m: Fixture, a: V) V {
+        const o = m.turn.apply(a.x, a.z);
+        return V.init(m.foot.x + o.x, m.foot.y + a.y, m.foot.z + o.y);
+    }
+
+    // Every vertex carries the ground-fixture tag, so the terrain pass shades it by its own colors.
+    pub fn uv(_: Fixture, _: u8, _: V) rl.Vector2 {
+        return .{ .x = 0, .y = @import("ground_art.zig").plain_tag };
+    }
+};
+
+pub fn glowShells(center: V, radii: []const f32, alphas: []const f32, scale: f32, color: rl.Color, opacity: f32) void {
+    for (radii, alphas) |radius, alpha| rl.drawSphereEx(center, radius * scale, 4, 8, color.fade(alpha * opacity));
+}
+
+// Sparks spiralling up from a light and fading as they rise.
+pub const Motes = struct {
+    count: usize,
+    base_radius: f32,
+    spread: f32,
+    rise: f32,
+    drop: f32,
+    curl: f32 = 0,
+    floored: bool = false,
+    width: f32,
+    shrink: f32,
+    tip: f32,
+    fade_in: f32,
+    color: rl.Color,
+
+    const segments = 9;
+
+    fn at(m: Motes, center: V, base_y: f32, angle: f32, age: f32) V {
+        const a = angle + m.curl * age;
+        const radius = m.base_radius + m.spread * @max(age, 0);
+        const y = base_y + age * m.rise;
+        return V.init(center.x + radius * @cos(a), if (m.floored) @max(base_y, y) else y, center.z + radius * @sin(a));
+    }
+
+    pub fn draw(m: Motes, center: V, base_y: f32, clock: f32, spin: f32, opacity: f32) void {
+        const calc = @import("calc.zig");
+        const n: f32 = @floatFromInt(m.count);
+        const span = m.drop / m.rise;
+        for (0..m.count) |i| {
+            const k: f32 = @floatFromInt(i);
+            const age = @mod(clock + k / n, 1);
+            const shown = opacity * calc.ease(age, 0, m.fade_in) * (1 - age * age);
+            if (shown <= 0) continue;
+            const angle = spin + k * calc.golden_angle;
+            const head_width = m.width * (1 - m.shrink * age);
+            var spine: [segments + 1]V = undefined;
+            for (&spine, 0..) |*p, s| p.* = m.at(center, base_y, angle, age - span * @as(f32, @floatFromInt(s)) / segments);
+            var sides: [segments + 1][2]V = undefined;
+            for (&sides, 0..) |*side, s| {
+                const along_path = rl.math.vector3Subtract(spine[@max(s, 1) - 1], spine[@min(s + 1, segments)]);
+                const tangent = rl.math.vector3Normalize(along_path);
+                const flat = rl.math.vector3CrossProduct(tangent, V.init(0, 1, 0));
+                const first = if (rl.math.vector3Length(flat) < 1e-3) V.init(1, 0, 0) else rl.math.vector3Normalize(flat);
+                side.* = .{ first, rl.math.vector3Normalize(rl.math.vector3CrossProduct(tangent, first)) };
+            }
+            gl.rlBegin(gl.rl_quads);
+            defer gl.rlEnd();
+            for (0..2) |plane| for (0..segments) |s| {
+                const ends = [2]usize{ s, s + 1 };
+                var corners: [4]struct { p: V, a: f32 } = undefined;
+                for (ends, 0..) |e, j| {
+                    const share = @as(f32, @floatFromInt(e)) / segments;
+                    const half = rl.math.vector3Scale(sides[e][plane], std.math.lerp(head_width, m.tip, share));
+                    const a = shown * (1 - share);
+                    corners[j] = .{ .p = rl.math.vector3Add(spine[e], half), .a = a };
+                    corners[3 - j] = .{ .p = rl.math.vector3Subtract(spine[e], half), .a = a };
+                }
+                for ([_][4]usize{ .{ 0, 1, 2, 3 }, .{ 3, 2, 1, 0 } }) |order| for (order) |c| {
+                    const color = m.color.fade(corners[c].a);
+                    gl.rlColor4ub(color.r, color.g, color.b, color.a);
+                    gl.rlVertex3f(corners[c].p.x, corners[c].p.y, corners[c].p.z);
+                };
+            };
+        }
+    }
+};
+
 pub fn tintHex(color: u24, factor: f32) u24 {
-    return wardrobe.hexOf(tint(wardrobe.hexColor(color, 255), factor));
+    return tintChannels(color, @splat(factor));
+}
+
+pub fn tintChannels(color: u24, factors: [3]f32) u24 {
+    var out: u24 = 0;
+    inline for (factors, 0..) |factor, i| {
+        const shift = 16 - 8 * i;
+        out |= @as(u24, tintChannel(@truncate(color >> shift), factor)) << shift;
+    }
+    return out;
+}
+
+test "tinting a color and tinting its hex agree channel for channel" {
+    for ([_]u24{ 0x000000, 0xffffff, 0xef6324, 0x36576a, 0x7f8081, 0x010203 }) |hex| {
+        const color = rl.Color{ .r = @truncate(hex >> 16), .g = @truncate(hex >> 8), .b = @truncate(hex), .a = 77 };
+        for (0..41) |step| {
+            const factor = @as(f32, @floatFromInt(step)) * 0.05;
+            const tinted = tintHex(hex, factor);
+            try std.testing.expectEqual(rl.Color{ .r = @truncate(tinted >> 16), .g = @truncate(tinted >> 8), .b = @truncate(tinted), .a = 77 }, tint(color, factor));
+        }
+    }
 }
 
 pub fn along(from: V, dir: V, d: f32) V {
     return rl.math.vector3Add(from, rl.math.vector3Scale(dir, d));
+}
+
+// Unnormalized: its length is twice the triangle's area.
+pub fn triNormal(a: V, b: V, c: V) V {
+    return rl.math.vector3CrossProduct(rl.math.vector3Subtract(b, a), rl.math.vector3Subtract(c, a));
 }
 
 pub fn ring(comptime n: usize, center: V, rx: f32, rz: f32) [n]V {
@@ -107,7 +242,6 @@ pub fn twoBone(root: V, target: V, upper: f32, lower: f32, pole: V) TwoBone {
     return .{ .middle = bendPoint(root, aim, span, upper, lower, orthogonal(pole, aim)), .end = along(root, aim, span) };
 }
 
-pub const golden_angle: f32 = 2.39996;
 
 pub const Bounds = struct {
     center: V,
@@ -187,6 +321,7 @@ pub fn Figure(comptime Map: type) type {
         flash: bool = false,
         band: u8 = 0,
         alpha: u8 = 255,
+        shadow_opacity: f32 = 0,
         fitting: wardrobe.Fitting = .{},
 
         const Self = @This();
@@ -208,7 +343,7 @@ pub fn Figure(comptime Map: type) type {
         }
 
         pub fn vertex(p: Self, a: V) void {
-            p.mesh.vertex(if (@hasDecl(Map, "uv")) p.map.uv(p.band, a) else uv(p.band, a), p.map.point(a));
+            p.mesh.anchoredVertex(if (@hasDecl(Map, "uv")) p.map.uv(p.band, a) else uv(p.band, a), p.map.point(a), .{ 0, 0, p.shadow_opacity });
         }
 
         pub fn tri(p: Self, a: V, b: V, c: V, color: u24) void {
@@ -228,7 +363,7 @@ pub fn Figure(comptime Map: type) type {
     };
 }
 
-// `anchor` is the plant's foot (x, z) and how much of this vertex's fog it takes from there.
+// `anchor` carries a plant's foot and fog weight, or a critter's shadow opacity in its third component.
 pub const Vertex = extern struct { p: V, c: rl.Color, uv: rl.Vector2, anchor: [3]f32 = .{ 0, 0, 0 } };
 
 fn bindVertexLayout() void {
@@ -320,11 +455,16 @@ pub fn translucent(comptime draw: anytype, args: anytype) void {
     gl.rlEnableDepthMask();
 }
 
-// Translucent, leaving the target's alpha untouched.
-pub fn translucentColor(comptime draw: anytype, args: anytype) void {
+// Leaves the target's alpha untouched.
+pub fn colorOnly(comptime draw: anytype, args: anytype) void {
     gl.rlColorMask(true, true, true, false);
-    translucent(draw, args);
+    @call(.auto, draw, args);
+    gl.rlDrawRenderBatchActive();
     gl.rlColorMask(true, true, true, true);
+}
+
+pub fn translucentColor(comptime draw: anytype, args: anytype) void {
+    colorOnly(translucent, .{ draw, args });
 }
 
 threadlocal var rest_build: Mesh = .{};
@@ -390,7 +530,8 @@ pub fn appendCrowd(comptime Pose: type, poses: []const ?Pose, previous: ?[]const
 // Built once per frame and replayed by every shadow and view pass.
 pub const Mesh = struct {
     pub const LayoutKey = struct {
-        shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats },
+        shape: enum { hero, hero_bow, pib, golem, bloat_core, bloat_membrane, flock, rats },
+        gear: u8 = 0,
         fitting: wardrobe.Fitting = .{},
         flash: bool = false,
     };
@@ -440,7 +581,11 @@ pub const Mesh = struct {
     }
 
     pub fn vertex(m: *Mesh, t: rl.Vector2, p: V) void {
-        m.vertices.append(std.heap.page_allocator, .{ .p = p, .c = m.pen, .uv = t }) catch {
+        m.anchoredVertex(t, p, .{ 0, 0, 0 });
+    }
+
+    fn anchoredVertex(m: *Mesh, t: rl.Vector2, p: V, anchor: [3]f32) void {
+        m.vertices.append(std.heap.page_allocator, .{ .p = p, .c = m.pen, .uv = t, .anchor = anchor }) catch {
             m.out_of_memory = true;
         };
     }
