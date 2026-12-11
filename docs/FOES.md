@@ -18,11 +18,11 @@ How a foe is defined, drawn, placed, fights and dies, and the rules every foe fo
 1. Add the kind to `arena.FoeKind` and, if it needs a new model, the family to `game.FoeFamily`.
 2. Give it a `tuning` entry. Blows carry their own trigger range, reach, zone, tell and recovery.
 3. Map placement: `world.zig` groups it with the other foes; `arena.zig` loads it as a `Spawn` with its yaw and `Fitting`. A kind that splits must still fit `game.foe_slots`.
-4. Editor: a `.place(kind)` entry in `editor_panel.zig`, its footprint, yaw and scale entries in `jitter.zig`, and its viewer framing in `hero_view.zig`. Its pick sphere comes from its marks (`pick.placementBound`).
+4. Editor: add a `.place(kind)` entry in `editor_panel.zig`, cover the kind in `jitter.scaleRange`, and set its viewer framing in `hero_view.zig`. The editor derives the footprint from foe tuning, yaw from the kind's rotation support, and the pick sphere from the foe's marks.
 5. Look: a `wardrobe.Model` with its `Part`s, so the Look tab recolors it and `looks.json` saves it.
-6. Model and pose: a `Pose` and `dress` in its own file, a `FoePose` variant, and the `art.zig` function that poses it from the `Foe`. Define the health bar and lock-on heights in the model file and expose them through `Foe.marks`.
+6. Model and pose. Add a `Pose` and `dress` in its own file and a `FoePose` variant in `art.zig`. Keep the pose shared with gameplay when it drives a hit, as `Foe.spitterPose` does for the spine muzzle. Define the health bar and lock-on heights in the model file and expose them through `Foe.marks`.
 7. Death: its `corpseHold` in `game.Foe`, and the death pose (below).
-8. Swings: register a new swinging family in `FoeFamily.usesSwipe` and give it entries in `art.foeSwing` and `art.foeEdges`.
+8. Swings: add the swinging family to `game.SwipeFamily` and return it from `FoeFamily.swipe`. Add its timing and striking edge in `art.foeSwing` and `art.foeEdges`.
 9. Coverage: a `shot.zig` scene, a bench scenario when it is costly to draw, and a row in the README's foe table.
 
 ## Shape and style
@@ -37,7 +37,7 @@ How a foe is defined, drawn, placed, fights and dies, and the rules every foe fo
 ## Fighting
 
 - A blow's pose must agree with its hit. If a blow lands at a reach or along an arc, a test asserts the striking point gets there (`golem.zig` tests the slam lane and the sweep circle).
-- The windup reads before it lands: a wind-up pose, then the tell glint (`art.Actors.look`), then the strike.
+- The windup reads through the pose and tell glint in `art.Actors.look`. For the Mud Golem's overhead slam, the same fist position drives the contact and nearby camera shake.
 - Every fast swing draws the same swipe trail as the hero's sword (`art.appendTrail`). `art.foeSwing` names when a family's strike is fast and `art.foeEdges` samples its striking edge. The trail fades in as the swing starts and shrinks away after it lands.
 - Particles and stains follow the foe's `fluid`. Blood, goo and mud render as lumpy beads. Bloat ichor streaks through the air.
 
@@ -53,8 +53,9 @@ How a foe is defined, drawn, placed, fights and dies, and the rules every foe fo
 
 - `Actors` multiplies `corpseShown` by sight opacity for the model, trail and shadow. Independent particles sample fog at their own positions. A foe below full opacity draws through the faded-foe layers.
 - A foe out of sight is culled only at zero opacity.
+- The Regal Slime uses the slime family pose. Its heal scrunches the body, lights the crown, and sends motes around the outside of the gel shell. The pose tests cover silhouette clearance and the fade at each end of the pulse.
 
 ## Verifying
 
-- Tests live in the model file and `art.zig`. Assert the invariant (inside bounds, above ground, differs across fates, settles), not today's numbers.
-- `shot.cmd` only for a look that is genuinely new; `bench.cmd` before handing off anything that adds geometry or per-foe work.
+- Tests live in the model file and `art.zig`. Assert bounds, ground clearance, variation across fates, and settling.
+- Register captures for new visuals and benchmark scenarios for significant geometry or per-foe work. Follow the project's CPU-only desktop workflow when running checks. [Verification](VERIFY.md)

@@ -48,18 +48,18 @@ pub const touch_eps = terrain.touch_eps;
 pub const body_clearance = terrain.body_clearance;
 
 pub const max_gates = 32;
-pub const max_braziers = 32;
+pub const max_braziers = 64;
 pub const max_drawn_gates = PlacementCap.gates.drawn();
 pub const max_drawn_braziers = PlacementCap.braziers.drawn();
 pub const max_ruins = 128;
-pub const max_props = 128;
+pub const max_props = 256;
 pub const max_blocks = max_gates * Gate.pillar_count + max_ruins * masonry.max_stones + max_chests + max_crystals + max_props;
 pub const max_sight_blocks = max_blocks + max_gates * (Gate.stone_count - Gate.pillar_count);
 pub const max_trees = 1024;
 pub const max_birds = 64;
 pub const max_rats = 64;
-pub const max_schools = 32;
-pub const max_spawns = 32;
+pub const max_schools = 96;
+pub const max_spawns = 96;
 pub const max_chests = 32;
 pub const max_crystals = 16;
 pub const max_items = 64;
@@ -125,7 +125,7 @@ pub const PlacementCap = enum {
 pub const Block = masonry.Block;
 pub const Site = masonry.Site;
 pub const Tree = wood.Tree;
-pub const FoeKind = enum { pib, slime, slime_half, slime_quarter, bloat, golem, spine_spitter };
+pub const FoeKind = enum { pib, slime, slime_half, slime_quarter, bloat, golem, spine_spitter, regal_slime };
 pub const Spawn = struct { kind: FoeKind, pos: V, yaw: f32 = 0, fitting: wardrobe.Fitting = .{} };
 pub const Gate = struct {
     x: f32,
@@ -171,12 +171,14 @@ pub const Brazier = struct {
     axis_z: V,
     contact: V,
     radius: f32,
+    strike_bounds: terrain.Rect,
     seed: u64,
     fitting: wardrobe.Fitting = .{},
 
     pub const Fire = struct { light: f32, smoke: f32, flame_width: f32, flame_rise: f32 };
     const bowl_fire = Fire{ .light = 1, .smoke = 1, .flame_width = 0.83, .flame_rise = 0.59 };
     const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
+    const torch_strike_half: f32 = 0.065;
 
     pub fn fire(b: Brazier) Fire {
         return switch (b.kind) {
@@ -218,7 +220,7 @@ pub const Brazier = struct {
         return v(math.vector3DotProduct(d, b.axis_x), floor_y + math.vector3DotProduct(d, b.axis_y), math.vector3DotProduct(d, b.axis_z));
     }
 };
-pub const Ruin = struct { site: Site, fabric: masonry.Fabric };
+pub const Ruin = struct { site: Site, fabric: masonry.Fabric, bounds: Block };
 
 pub const Chest = struct {
     x: f32,
@@ -361,7 +363,11 @@ pub fn seatedTree(raw: world.Placement, ground: *const terrain.Ground) Tree {
 }
 
 pub fn foeKind(kind: world.Kind) ?FoeKind {
-    return world.sameTag(FoeKind, kind);
+    return switch (kind) {
+        inline else => |k| if (comptime k.foe())
+            comptime world.sameTag(FoeKind, k) orelse @compileError("missing spawn kind for " ++ @tagName(k))
+        else null,
+    };
 }
 
 // Where a seated placement stands: its lift already includes the ground's rise.
@@ -396,12 +402,24 @@ pub fn brazierOf(p: world.Placement) Brazier {
         .axis_z = axes[2],
         .contact = undefined,
         .radius = undefined,
+        .strike_bounds = undefined,
         .seed = p.seed,
     };
     if (p.kind != .brazier) {
-        b.pos = b.world(b.torchHead());
+        const head = b.torchHead();
+        b.pos = b.world(head);
         b.radius = 0.09 * p.scale;
         b.contact = b.pos;
+        const bottom = b.world(v(0, b.torchFoot().y, head.z));
+        const half = Brazier.torch_strike_half * b.scale;
+        const dx = half * (@abs(b.axis_x.x) + @abs(b.axis_z.x)) + touch_eps;
+        const dz = half * (@abs(b.axis_x.z) + @abs(b.axis_z.z)) + touch_eps;
+        b.strike_bounds = .{
+            .x0 = @min(b.pos.x, bottom.x) - dx,
+            .x1 = @max(b.pos.x, bottom.x) + dx,
+            .z0 = @min(b.pos.z, bottom.z) - dz,
+            .z1 = @max(b.pos.z, bottom.z) + dz,
+        };
         return b;
     }
     b.pos = b.world(v(0, brazier_y, 0));
@@ -412,6 +430,8 @@ pub fn brazierOf(p: world.Placement) Brazier {
     b.radius = @max(top, (offset + top + base) / 2);
     const fraction = if (offset > 0) (b.radius - top) / offset else 0;
     b.contact = v(std.math.lerp(lip.x, b.foot.x, fraction), lip.y, std.math.lerp(lip.z, b.foot.z, fraction));
+    const reach = b.radius + touch_eps;
+    b.strike_bounds = .{ .x0 = b.contact.x - reach, .x1 = b.contact.x + reach, .z0 = b.contact.z - reach, .z1 = b.contact.z + reach };
     return b;
 }
 
@@ -419,31 +439,62 @@ fn contains(a: Block, b: Block) bool {
     return @abs(a.x - b.x) + b.w <= a.w + touch_eps and @abs(a.z - b.z) + b.d <= a.d + touch_eps;
 }
 
-// Stones of one ruin merge, in the ruin's own frame, into the fewest boxes that cover their footprint at body height.
-pub fn addFabric(list: anytype, fabric: *const masonry.Fabric) !void {
-    try addFabricSection(list, fabric, null);
+fn belowGround(box: Block, ground: *const terrain.Ground) bool {
+    if (box.top > floor_y + ground.rise(box.x, box.z)) return false;
+    const floor = ground.floor();
+    const ex = box.extentX();
+    const ez = box.extentZ();
+    if (box.top > floor_y and (@abs(box.x) + ex > floor.hx or @abs(box.z) + ez > floor.hz)) return false;
+    const window = terrain.Window.around(box.x, box.z, ex + terrain.cell, ez + terrain.cell);
+    var cells = window.cells();
+    while (cells.next()) |c| {
+        if (box.top > floor_y + ground.cells[c].low()) return false;
+    }
+    return true;
 }
 
-fn addRuinBlocks(list: anytype, ruin: *const Ruin, eye: ?f32) !void {
-    const section: ?f32 = if (eye) |height| section: {
-        const local = height - ruin.site.lift;
-        if (local < floor_y) return;
-        break :section if (local >= masonry.body_height) local else null;
-    } else null;
+// Stones of one ruin merge, in the ruin's own frame, into the fewest boxes that cover their footprint at body height.
+pub fn addFabric(list: anytype, fabric: *const masonry.Fabric, lift: f32) !void {
+    try addFabricSection(list, fabric, floor_y - lift, masonry.body_height - lift);
+}
+
+const RuinSection = union(enum) { walking: *const terrain.Ground, eye: f32 };
+
+fn ruinWalkingBand(ruin: *const Ruin, ground: *const terrain.Ground) [2]f32 {
+    const box = ruin.bounds;
+    const seat = ground.rise(box.x, box.z);
+    var low = seat;
+    if (!ground.flat) {
+        const floor = ground.floor();
+        const window = terrain.Window.around(box.x, box.z, box.extentX(), box.extentZ());
+        var cells = window.clip(terrain.Window.floor(floor.hx, floor.hz)).cells();
+        while (cells.next()) |c| low = @min(low, ground.cells[c].low());
+    }
+    return .{ floor_y + low - ruin.site.lift, masonry.body_height + seat - ruin.site.lift };
+}
+
+fn addRuinBlocks(list: anytype, ruin: *const Ruin, section: RuinSection) !void {
     const first = list.len;
-    try addFabricSection(list, &ruin.fabric, section);
+    const band: [2]f32 = switch (section) {
+        .walking => |ground| ruinWalkingBand(ruin, ground),
+        .eye => |eye| blk: {
+            const height = eye - ruin.site.lift;
+            break :blk .{ height, height };
+        },
+    };
+    try addFabricSection(list, &ruin.fabric, band[0], band[1]);
     for (list.slice()[first..]) |*box| {
         box.top += ruin.site.lift;
         box.bottom += ruin.site.lift;
     }
 }
 
-fn addFabricSection(list: anytype, fabric: *const masonry.Fabric, eye: ?f32) !void {
+fn addFabricSection(list: anytype, fabric: *const masonry.Fabric, bottom: f32, ceiling: f32) !void {
     const start = list.len;
     const result = &list.buffer;
     var n: usize = list.len;
     for (fabric.stones[0..fabric.count]) |stone| {
-        var foot = (if (eye) |y| stone.localSection(y, .at) else stone.localFootprint(masonry.body_height)) orelse continue;
+        var foot = stone.localBand(bottom, ceiling) orelse continue;
         var i = start;
         while (i < n) {
             const other = result[i];
@@ -572,10 +623,12 @@ pub const Arena = struct {
         if (span.usable and span.fall == null) span.fall = 0;
     }
 
-    pub fn advanceBridges(self: *Arena, dt: f32) void {
-        for (self.loaded_layout.bridges.slice()) |*span| {
-            if (span.fall) |*fall| fall.* = @min(1, fall.* + dt / bridge.fall_time);
+    pub fn advanceBridges(self: *Arena, dt: f32) std.StaticBitSet(PlacementCap.limit(.bridges)) {
+        var landings = std.StaticBitSet(PlacementCap.limit(.bridges)).initEmpty();
+        for (self.loaded_layout.bridges.slice(), 0..) |*span, i| {
+            if (span.advance(dt)) landings.set(i);
         }
+        return landings;
     }
 
     pub fn bridgeFalls(self: *const Arena) BridgeFalls {
@@ -587,6 +640,7 @@ pub const Arena = struct {
     pub fn restoreBridgeFalls(self: *Arena, falls: []const ?f32) void {
         for (self.loaded_layout.bridges.slice(), 0..) |*span, i| {
             span.fall = if (span.usable and i < falls.len) falls[i] else null;
+            span.rebound = 0;
         }
     }
 
@@ -683,7 +737,7 @@ pub const Arena = struct {
 
     pub fn load(self: *Arena, w: *const world.World) !void {
         try self.stage(w, null);
-        try self.activatePlay();
+        self.activate(try self.prepareRoutes());
     }
 
     pub fn loadPlayable(self: *Arena, w: *const world.World, target: ?V) !void {
@@ -696,8 +750,7 @@ pub const Arena = struct {
         try self.stageUsing(w, null, retained orelse &self.loaded_layout.cuts);
         const ground = self.stagingGround();
         self.staging.start = startIn(&self.staging, ground, target orelse self.staging.start) orelse return error.BlockedStart;
-        ground.prepareRoutes();
-        var routes = try Routes.build(&self.staging);
+        var routes = try self.prepareRoutes();
         errdefer routes.deinit();
         try prepare(context, &self.staging.cuts, ground);
         self.activate(routes);
@@ -744,7 +797,7 @@ pub const Arena = struct {
                 .braziers => next.braziers.append(fitted(brazierOf(p), fitting)) catch return error.TooManyBraziers,
                 .ruins => {
                     const site = siteOf(p);
-                    next.ruins.append(.{ .site = site, .fabric = masonry.Fabric.build(site) }) catch return error.TooManyRuins;
+                    next.ruins.append(.{ .site = site, .fabric = masonry.Fabric.build(site), .bounds = site.bounds() }) catch return error.TooManyRuins;
                 },
                 .trees => next.trees.append(seatedTree(raw, ground)) catch return error.TooManyTrees,
                 .spawns => next.spawns.append(fitted(spawnOf(p), fitting)) catch return error.TooManySpawns,
@@ -770,27 +823,27 @@ pub const Arena = struct {
             next.upper_sight_from = @min(next.upper_sight_from, gate.lintel().bottom);
         }
         for (next.ruins.constSlice()) |*ruin| {
-            next.upper_sight_from = @min(next.upper_sight_from, masonry.body_height + ruin.site.lift);
-            try addRuinBlocks(&next.blocks, ruin, null);
+            next.upper_sight_from = @min(next.upper_sight_from, floor_y + ruin.site.lift);
+            try addRuinBlocks(&next.blocks, ruin, .{ .walking = ground });
         }
         next.first_solid_box = next.blocks.len;
-        for (next.props.constSlice()) |prop| if (prop.hides) {
+        for (next.props.constSlice()) |prop| if (prop.hides and !belowGround(prop.box, ground)) {
             next.upper_sight_from = @min(next.upper_sight_from, prop.box.top);
             next.blocks.append(prop.box) catch return error.TooManyBlocks;
         };
         next.opaque_blocks = next.blocks.len;
         for (next.chests.constSlice()) |c| next.blocks.append(c.block()) catch return error.TooManyBlocks;
         for (next.crystals.constSlice()) |c| next.blocks.append(c.block()) catch return error.TooManyBlocks;
-        for (next.props.constSlice()) |prop| if (!prop.hides) next.blocks.append(prop.box) catch return error.TooManyBlocks;
+        for (next.props.constSlice()) |prop| if (!prop.hides and !belowGround(prop.box, ground)) next.blocks.append(prop.box) catch return error.TooManyBlocks;
         for (next.braziers.constSlice()) |b| next.solids_front = @max(next.solids_front, b.contact.z + b.radius);
         for (next.blocks.constSlice()) |box| next.solids_front = @max(next.solids_front, box.z + box.extentZ());
         next.index();
         ground.closeLadders(@as(*const Layout, next), clearOfProps);
     }
 
-    fn activatePlay(self: *Arena) !void {
+    fn prepareRoutes(self: *Arena) !Routes {
         self.stagingGround().prepareRoutes();
-        self.activate(try Routes.build(&self.staging));
+        return Routes.build(&self.staging);
     }
 
     fn activate(self: *Arena, next_routes: Routes) void {
@@ -844,7 +897,7 @@ pub const Arena = struct {
             if (box.within(p.x, p.z, actor_radius)) height = @max(height, box.top - floor_y);
         }
         for (self.ruins()) |*ruin| {
-            const bounds = ruin.site.bounds();
+            const bounds = ruin.bounds;
             if (!bounds.within(p.x, p.z, actor_radius)) continue;
             const local = bounds.local(p.x, p.z);
             for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| {
@@ -875,13 +928,28 @@ pub const Arena = struct {
     }
 
     pub fn move(self: *const Arena, from: V, next: V) V {
-        const steps: usize = @max(1, @as(usize, @intFromFloat(@ceil(distXZ(from, next) / (actor_radius * 0.5)))));
-        if (steps == 1) return moveStep(&self.loaded_layout, self.groundMap(), from, next);
+        return self.moveWithRadius(from, next, actor_radius);
+    }
+
+    pub fn moveWithRadius(self: *const Arena, from: V, next: V, radius: f32) V {
+        const steps: usize = @max(1, @as(usize, @intFromFloat(@ceil(distXZ(from, next) / (radius * 0.5)))));
+        if (steps == 1) return moveStep(&self.loaded_layout, self.groundMap(), from, next, radius);
         const scale = 1 / @as(f32, @floatFromInt(steps));
         const delta = v((next.x - from.x) * scale, (next.y - from.y) * scale, (next.z - from.z) * scale);
         var pos = from;
-        for (0..steps) |_| pos = moveStep(&self.loaded_layout, self.groundMap(), pos, v(pos.x + delta.x, pos.y + delta.y, pos.z + delta.z));
+        for (0..steps) |_| pos = moveStep(&self.loaded_layout, self.groundMap(), pos, v(pos.x + delta.x, pos.y + delta.y, pos.z + delta.z), radius);
         return pos;
+    }
+
+    pub fn fitsAt(self: *const Arena, p: V, radius: f32) bool {
+        const layout = &self.loaded_layout;
+        if (!layout.floor.inset(radius).contains(p.x, p.z)) return false;
+        const ground = self.groundMap();
+        const deck = bridgeSupport(layout, p, p.y);
+        if (deck) |y| {
+            if (!ground.clearsAboveWithRadius(p.x, p.z, y, radius)) return false;
+        } else if (!ground.fitsBodyWithRadius(p.x, p.z, p.y, radius)) return false;
+        return clearOfPropsAbove(layout, p, if (deck) |y| floor_y + y else null, radius);
     }
 
     pub fn playtestStart(self: *const Arena, target: V) ?V {
@@ -912,7 +980,7 @@ pub const Arena = struct {
         for (self.gates()) |gate| for (gate.stones()) |box| {
             if (visibility.spansEye(box.bottom, box.top, eye)) cache.blocks.appendAssumeCapacity(box);
         };
-        for (self.ruins()) |*ruin| addRuinBlocks(&cache.blocks, ruin, eye) catch unreachable;
+        for (self.ruins()) |*ruin| addRuinBlocks(&cache.blocks, ruin, .{ .eye = eye }) catch unreachable;
         for (self.loaded_layout.props.constSlice()) |prop| {
             if (prop.hides and visibility.spansEye(prop.box.bottom, prop.box.top, eye)) cache.blocks.appendAssumeCapacity(prop.box);
         }
@@ -958,19 +1026,23 @@ pub const Arena = struct {
         }
         for (self.loaded_layout.ruins.constSlice()) |*ruin| {
             var bounds = Interval{};
-            if (!bounds.footprint(a, b, ruin.site.bounds(), 0, 0)) continue;
+            if (!bounds.footprint(a, b, ruin.bounds, 0, 0)) continue;
             const la = v(a.x, a.y - ruin.site.lift, a.z);
             const lb = v(b.x, b.y - ruin.site.lift, b.z);
             for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| if (hitsStone(la, lb, stone)) return false;
         }
-        for (self.loaded_layout.braziers.constSlice()) |brazier| {
+        const strike = terrain.Rect{ .x0 = @min(a.x, b.x), .x1 = @max(a.x, b.x), .z0 = @min(a.z, b.z), .z1 = @max(a.z, b.z) };
+        for (self.loaded_layout.braziers.constSlice()) |*brazier| {
+            const bounds = brazier.strike_bounds;
+            if (strike.x0 > bounds.x1 or strike.x1 < bounds.x0 or strike.z0 > bounds.z1 or strike.z1 < bounds.z0) continue;
             const start = brazier.local(a);
             const end = brazier.local(b);
             var t = Interval{};
             if (brazier.kind != .brazier) {
                 const head = brazier.torchHead();
-                if (t.slab(start.y, end.y, brazier.torchFoot().y, head.y) and t.slab(start.x, end.x, -0.065, 0.065) and
-                    t.slab(start.z, end.z, head.z - 0.065, head.z + 0.065)) return false;
+                const half = Brazier.torch_strike_half;
+                if (t.slab(start.y, end.y, brazier.torchFoot().y, head.y) and t.slab(start.x, end.x, -half, half) and
+                    t.slab(start.z, end.z, head.z - half, head.z + half)) return false;
                 continue;
             }
             if (!t.slab(start.y, end.y, floor_y, brazier_lip_y)) continue;
@@ -1063,9 +1135,9 @@ const gpa = std.heap.page_allocator;
 
 const Recipes = @import("generation.zig").Recipes;
 
-fn treeContact(p: V, tree: Tree) V {
+fn treeContact(p: V, tree: Tree, radius: f32) V {
     const r = tree.footRadius();
-    if (@abs(p.x - tree.x) >= r + actor_radius or @abs(p.z - tree.z) >= r + actor_radius) return p;
+    if (@abs(p.x - tree.x) >= r + radius or @abs(p.z - tree.z) >= r + radius) return p;
     var foot: [wood.rim.len]terrain.Point = undefined;
     // `polygonContact` takes clockwise points; the rim runs anticlockwise, and its first edge still comes first.
     for (&foot, 0..) |*q, i| {
@@ -1073,67 +1145,67 @@ fn treeContact(p: V, tree: Tree) V {
         q.* = .{ corner.x, corner.z };
     }
     var out = p;
-    _ = terrain.polygonContact(&out.x, &out.z, actor_radius, &foot);
+    _ = terrain.polygonContact(&out.x, &out.z, radius, &foot);
     return out;
 }
 
-fn avoidProps(c: *const Layout, point: V, from_height: f32) ?V {
+fn avoidProps(c: *const Layout, point: V, from_height: f32, radius: f32) ?V {
     var p = point;
     var corrected = false;
     for (c.bridges.constSlice()) |span| {
         if (span.landed()) continue;
         const center = span.trunkCenter();
-        if (terrain.pushFrom(&p.x, &p.z, center.x, center.z, actor_radius + span.half_width)) corrected = true;
+        if (terrain.pushFrom(&p.x, &p.z, center.x, center.z, radius + span.half_width)) corrected = true;
     }
     for (c.braziers.constSlice()) |b| {
         if (!b.grounded()) continue;
-        if (terrain.pushFrom(&p.x, &p.z, b.contact.x, b.contact.z, actor_radius + b.radius)) corrected = true;
+        if (terrain.pushFrom(&p.x, &p.z, b.contact.x, b.contact.z, radius + b.radius)) corrected = true;
     }
     // Each push moves the body, so the bodies still ahead are found again around where it now stands.
-    var trees = c.treesNear(p, p, actor_radius);
+    var trees = c.treesNear(p, p, radius);
     while (trees.next()) |i| {
-        const contact = treeContact(p, c.trees.constSlice()[i]);
+        const contact = treeContact(p, c.trees.constSlice()[i], radius);
         if (p.x == contact.x and p.z == contact.z) continue;
         corrected = true;
         p = contact;
-        trees = c.treesNear(p, p, actor_radius);
+        trees = c.treesNear(p, p, radius);
         trees.skipBelow(i + 1);
     }
     var deck = bridgeSupport(c, p, from_height);
-    var blocks = c.blocksNear(p, p, actor_radius);
+    var blocks = c.blocksNear(p, p, radius);
     while (blocks.next()) |i| {
         const box = c.blocks.constSlice()[i];
         if (deck) |y| if (box.top <= floor_y + y) continue;
-        if (!box.near(p.x, p.z, actor_radius)) continue;
+        if (!box.near(p.x, p.z, radius)) continue;
         const l = box.local(p.x, p.z);
         var x = l.x;
         var z = l.y;
-        if (!terrain.pushOut(&x, &z, actor_radius, .{ .x0 = -box.w, .x1 = box.w, .z0 = -box.d, .z1 = box.d })) continue;
+        if (!terrain.pushOut(&x, &z, radius, .{ .x0 = -box.w, .x1 = box.w, .z0 = -box.d, .z1 = box.d })) continue;
         const back = box.world(x, z);
         p.x = back.x;
         p.z = back.y;
         deck = bridgeSupport(c, p, from_height);
         corrected = true;
-        blocks = c.blocksNear(p, p, actor_radius);
+        blocks = c.blocksNear(p, p, radius);
         blocks.skipBelow(i + 1);
     }
-    if (corrected and !clearOfPropsAbove(c, p, if (deck) |y| floor_y + y else null)) return null;
+    if (corrected and !clearOfPropsAbove(c, p, if (deck) |y| floor_y + y else null, radius)) return null;
     return p;
 }
 
 fn clearOfProps(c: *const Layout, p: V) bool {
-    return clearOfPropsAbove(c, p, null);
+    return clearOfPropsAbove(c, p, null, actor_radius);
 }
 
-fn clearOfPropsAbove(c: *const Layout, p: V, deck: ?f32) bool {
-    if (!nav.clearWalkAbove(c, p, p, deck)) return false;
+fn clearOfPropsAbove(c: *const Layout, p: V, deck: ?f32, radius: f32) bool {
+    if (!nav.clearWalkAbove(c, p, p, deck, radius)) return false;
     for (c.bridges.constSlice()) |span| {
         if (span.landed()) continue;
-        const limit = actor_radius + span.half_width - touch_eps;
+        const limit = radius + span.half_width - touch_eps;
         if (distSquaredXZ(p, span.trunkCenter()) < limit * limit) return false;
     }
-    var trees = c.treesNear(p, p, actor_radius);
-    while (trees.next()) |i| if (distSquaredXZ(treeContact(p, c.trees.constSlice()[i]), p) > touch_eps * touch_eps) return false;
+    var trees = c.treesNear(p, p, radius);
+    while (trees.next()) |i| if (distSquaredXZ(treeContact(p, c.trees.constSlice()[i], radius), p) > touch_eps * touch_eps) return false;
     return true;
 }
 
@@ -1142,7 +1214,7 @@ fn startIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
     var z = target.z;
     c.walkable().clamp(&x, &z);
     const start = v(x, ground.rise(x, z), z);
-    var p = moveStep(c, ground, start, start);
+    var p = moveStep(c, ground, start, start, actor_radius);
     p.y = ground.rise(p.x, p.z);
     if (!ground.fitsBody(p.x, p.z, p.y) or !clearOfProps(c, p)) return null;
     return p;
@@ -1152,10 +1224,10 @@ fn displaced(a: V, b: V) bool {
     return @abs(a.x - b.x) + @abs(a.z - b.z) > touch_eps;
 }
 
-fn moveStep(c: *const Layout, ground: *const terrain.Ground, from: V, next: V) V {
-    const p = slide(c, ground, from, next);
+fn moveStep(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, radius: f32) V {
+    const p = slide(c, ground, from, next, radius);
     if (bridgeSupport(c, p, from.y) != null) return p;
-    return landing(c, ground, from, p) orelse from;
+    return landing(c, ground, from, p, radius) orelse from;
 }
 
 fn bridgeSupport(c: *const Layout, p: V, height: f32) ?f32 {
@@ -1167,42 +1239,42 @@ fn bridgeSupport(c: *const Layout, p: V, height: f32) ?f32 {
 }
 
 // A step ends only where the body fits at its new height, nudged clear of the walls there; a gap narrower than it is a wall.
-fn landing(c: *const Layout, ground: *const terrain.Ground, from: V, p: V) ?V {
+fn landing(c: *const Layout, ground: *const terrain.Ground, from: V, p: V, radius: f32) ?V {
     const land = ground.rise(p.x, p.z);
-    if (land >= from.y or ground.fitsBody(p.x, p.z, land)) return p;
+    if (land >= from.y or ground.fitsBodyWithRadius(p.x, p.z, land, radius)) return p;
     var q = p;
-    if (!ground.push(&q.x, &q.z, actor_radius, land + terrain.climb)) return null;
-    c.walkable().clamp(&q.x, &q.z);
+    if (!ground.push(&q.x, &q.z, radius, land + terrain.climb)) return null;
+    c.floor.inset(radius).clamp(&q.x, &q.z);
     const settled = ground.rise(q.x, q.z);
     if (@abs(settled - land) > terrain.stride_reach) return null;
-    if (!ground.fitsBody(q.x, q.z, settled)) return null;
-    if (!clearOfProps(c, q)) return null;
+    if (!ground.fitsBodyWithRadius(q.x, q.z, settled, radius)) return null;
+    if (!clearOfPropsAbove(c, q, null, radius)) return null;
     return q;
 }
 
-fn slide(c: *const Layout, ground: *const terrain.Ground, from: V, next: V) V {
-    var p = avoidProps(c, next, from.y) orelse return from;
-    const walkable = c.walkable();
+fn slide(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, radius: f32) V {
+    var p = avoidProps(c, next, from.y, radius) orelse return from;
+    const walkable = c.floor.inset(radius);
     if (bridgeSupport(c, p, from.y)) |deck| {
-        if (!walkable.contains(p.x, p.z) or !ground.clearsAbove(p.x, p.z, deck)) return from;
+        if (!walkable.contains(p.x, p.z) or !ground.clearsAboveWithRadius(p.x, p.z, deck, radius)) return from;
         return p;
     }
     if (!ground.flat) {
         const props = p;
-        const clear = ground.push(&p.x, &p.z, actor_radius, from.y + terrain.climb);
-        if (!clear and !ground.fitsBody(p.x, p.z, from.y)) return from;
+        const clear = ground.push(&p.x, &p.z, radius, from.y + terrain.climb);
+        if (!clear and !ground.fitsBodyWithRadius(p.x, p.z, from.y, radius)) return from;
         if (props.x != next.x or props.z != next.z or props.x != p.x or props.z != p.z) {
-            const again = avoidProps(c, p, from.y) orelse return from;
+            const again = avoidProps(c, p, from.y, radius) orelse return from;
             if (displaced(again, p)) {
-                if (!ground.fitsBody(again.x, again.z, from.y)) return from;
+                if (!ground.fitsBodyWithRadius(again.x, again.z, from.y, radius)) return from;
                 p = again;
             }
         }
     }
     if (walkable.contains(p.x, p.z)) return p;
     walkable.clamp(&p.x, &p.z);
-    if (!ground.fitsBody(p.x, p.z, from.y)) return from;
-    if (!clearOfProps(c, p)) return from;
+    if (!ground.fitsBodyWithRadius(p.x, p.z, from.y, radius)) return from;
+    if (!clearOfPropsAbove(c, p, null, radius)) return from;
     return p;
 }
 
@@ -1338,7 +1410,7 @@ fn nearSomething(random: std.Random, scene: *const Arena) V {
 }
 
 test "bucketed collision answers match a full scan on flat and rough maps" {
-    for ([_][]const u8{ world.fixture_map, world.fixtureName("cliffs") }) |name| {
+    for ([_][]const u8{ world.fixture_map, world.cliffs_fixture }) |name| {
         var map = try world.loadBundled(name);
         defer map.deinit();
         const scene = try Arena.create();
@@ -1358,9 +1430,9 @@ test "bucketed collision answers match a full scan on flat and rough maps" {
             const a = nearSomething(random, scene);
             const b = if (random.boolean()) nearSomething(random, scene) else v(a.x + (random.float(f32) * 2 - 1) * 0.5, a.y, a.z + (random.float(f32) * 2 - 1) * 0.5);
             try std.testing.expectEqual(clearWalkIn(full, a, b), clearWalkIn(indexed, a, b));
-            try std.testing.expectEqual(avoidProps(full, a, a.y), avoidProps(indexed, a, a.y));
+            try std.testing.expectEqual(avoidProps(full, a, a.y, actor_radius), avoidProps(indexed, a, a.y, actor_radius));
             try std.testing.expectEqual(clearOfProps(full, b), clearOfProps(indexed, b));
-            try std.testing.expectEqual(moveStep(full, ground, a, b), moveStep(indexed, ground, a, b));
+            try std.testing.expectEqual(moveStep(full, ground, a, b, actor_radius), moveStep(indexed, ground, a, b, actor_radius));
             try std.testing.expectEqual(nav.Navigation.skirtTrunks(full, a, b), nav.Navigation.skirtTrunks(indexed, a, b));
             const high = v(a.x, a.y + random.float(f32) * 2.5, a.z);
             const low = v(b.x, b.y + random.float(f32) * 2.5, b.z);
@@ -1379,7 +1451,7 @@ test "bucketed collision answers match a full scan on flat and rough maps" {
 }
 
 test "a landed bridge clears a chest below the deck but still meets one on the deck" {
-    var map = try world.loadBundled(world.fixtureName("bridges"));
+    var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -1391,7 +1463,7 @@ test "a landed bridge clears a chest below the deck but still meets one on the d
         map.get(id).?.lift = if (raised) terrain.step else 0;
         try scene.load(&map);
         scene.fellBridge(1);
-        scene.advanceBridges(bridge.fall_time);
+        _ = scene.advanceBridges(bridge.fall_time);
         for ([_]V{ trench.root, trench.tip }) |bank| {
             const toward = v(center.x, bank.y, center.z);
             const reached = scene.move(bank, toward);
@@ -1403,7 +1475,7 @@ test "a landed bridge clears a chest below the deck but still meets one on the d
 }
 
 test "observers at two eye heights keep both sight sections between calls" {
-    var map = try world.loadBundled(world.fixtureName("cliffs"));
+    var map = try world.loadBundled(world.cliffs_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -1421,6 +1493,20 @@ test "observers at two eye heights keep both sight sections between calls" {
     try std.testing.expectEqual(high, scene.observer_spare.eye);
     try std.testing.expectEqual(first.ptr, scene.sightBlocksAt(high + 0.5, .observer).ptr);
     try std.testing.expectEqual(high, scene.observer_spare.eye);
+}
+
+test "sight follows the arch opening below standing body height" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .arch, .x = 0, .z = 0, .shape = .{ .w = 1.7, .d = 0.46, .top = 2.2 } });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.loadEditor(&map);
+    const from = v(0, 0, -3);
+    const to = v(0, 0, 3);
+    const sight = scene.sight();
+    try std.testing.expectEqual(@as(f32, 1), sight.sightTransmission(from, to).object);
+    try std.testing.expectEqual(@as(f32, 0), sight.atEye(1.9, .observer).transmission(from, to).object);
 }
 
 test "a ladder needs room to step off on the floor before a body can mount or route over it" {
@@ -1600,6 +1686,34 @@ test "arches admit a standing body, sight and blade through the doorway and bloc
     try std.testing.expect(scene.clearStrike(v(stump, 1.3, broken.z - 1), v(stump, 1.3, broken.z + 1)));
 }
 
+test "walking collision includes a lowered arch crown and excludes a buried wall" {
+    const scene = try Arena.create();
+    defer scene.destroy();
+    var w = world.World{};
+    defer w.deinit();
+    _ = try w.add(.{ .kind = .arch, .x = 0, .z = 0, .lift = -world.max_lift, .shape = .{ .w = 1.7, .d = 0.46, .top = 3.1 } });
+    _ = try w.add(.{ .kind = .wall, .x = 5, .z = 0, .lift = -world.max_lift, .shape = .{ .w = 1.7, .d = 0.46, .top = 0.8 } });
+    try scene.load(&w);
+    try std.testing.expect(!scene.clearWalk(v(0, 0, -1.5), v(0, 0, 1.5)));
+    try std.testing.expect(!scene.clearStrike(v(0, 1.65, -1.5), v(0, 1.65, 1.5)));
+    try std.testing.expect(scene.clearWalk(v(5, 0, -1.5), v(5, 0, 1.5)));
+}
+
+test "a sunk wall still blocks the low bank it extends over" {
+    const scene = try Arena.create();
+    defer scene.destroy();
+    var w = world.World{};
+    defer w.deinit();
+    terrain.paint(&w, 0, terrain.cell, 0, terrain.cell, 1);
+    _ = try w.add(.{ .kind = .wall, .x = 0.25, .z = 0.25, .lift = -world.max_lift, .shape = .{ .w = 2, .d = 0.45, .top = 0.8 } });
+    terrain.paint(&w, -4, -3, -1, 1, 1);
+    _ = try w.add(.{ .kind = .arch, .x = -5, .z = 0, .shape = .{ .w = 1.7, .d = 0.46, .top = 3.1 } });
+    try scene.loadEditor(&w);
+    try std.testing.expect(!scene.fitsAt(v(1.5, 0, 0.25), actor_radius));
+    try std.testing.expect(!scene.clearStrike(v(1.5, 1.5, -1), v(1.5, 1.5, 1.5)));
+    try std.testing.expect(scene.clearWalk(v(-5, 0, -1.5), v(-5, 0, 1.5)));
+}
+
 test "trees block strikes below the crown, block sight and divert pursuit" {
     const scene = try testArena();
     defer scene.destroy();
@@ -1636,6 +1750,45 @@ test "solid scenery stops blades and sets flight clearance" {
     try std.testing.expect(!scene.clearStrike(v(2, mid, 0), v(6, mid, 0)));
     try std.testing.expect(scene.clearStrike(v(2, box.top + 0.1, 0), v(6, box.top + 0.1, 0)));
     try std.testing.expectApproxEqAbs(box.top - floor_y, scene.flightFloor(v(4, 0, 0)), 0.0001);
+}
+
+test "a solid prop buried in raised ground leaves the path open" {
+    var map = world.World{};
+    defer map.deinit();
+    terrain.paint(&map, -4, 4, -4, 4, 1);
+    const id = try map.add(.{ .kind = .rock, .x = 0, .z = 0, .yaw = 30, .scale = 0.8, .lift = -world.max_lift });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const from = v(-2, terrain.step, 0);
+    const to = v(2, terrain.step, 0);
+    try std.testing.expectEqual(v(0, terrain.step, 0), scene.playtestStart(v(0, 0, 0)).?);
+    const reached = scene.move(from, to);
+    try std.testing.expectApproxEqAbs(to.x, reached.x, touch_eps);
+    try std.testing.expectEqual(to.y, reached.y);
+    try std.testing.expectEqual(to.z, reached.z);
+    try std.testing.expectEqual(to, scene.pursuitTarget(from, to, true, null));
+    map.get(id).?.lift = 0;
+    try scene.load(&map);
+    try std.testing.expect(!scene.fitsAt(v(0, terrain.step, 0), actor_radius));
+}
+
+test "grounded crates and barrels are solid props with no chest state" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .crate, .x = 4, .z = 0, .yaw = 30 });
+    _ = try map.add(.{ .kind = .barrel, .x = 4, .z = 3, .scale = 1.2 });
+    _ = try map.add(.{ .kind = .plank, .x = 4, .z = -3 });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    try std.testing.expectEqual(@as(usize, 0), scene.chests().len);
+    try std.testing.expectEqual(@as(usize, 2), scene.blocks().len);
+    for (scene.blocks()) |box| {
+        const mid = (box.bottom + box.top) * 0.5;
+        try std.testing.expect(!scene.clearStrike(v(2, mid, box.z), v(6, mid, box.z)));
+        try std.testing.expect(!scene.fitsAt(v(box.x, 0, box.z), actor_radius));
+    }
 }
 
 test "flight clears a leaning trunk above its displaced tip" {
@@ -1675,7 +1828,7 @@ test "a body pushed off a trunk clears its octagonal foot by its radius and a cl
         const angle = @as(f32, @floatFromInt(step)) * (std.math.tau / 64.0) + 0.01;
         const reach = (t.footRadius() + actor_radius) * @as(f32, @floatFromInt(ring)) / 20;
         const p = v(t.x + reach * @cos(angle), 0, t.z + reach * @sin(angle));
-        const out = treeContact(p, t);
+        const out = treeContact(p, t, actor_radius);
         if (rimDistance(p, t) >= actor_radius) try std.testing.expectEqual(p, out) else try std.testing.expectApproxEqAbs(actor_radius, rimDistance(out, t), 0.0001);
     };
 }
@@ -1736,11 +1889,12 @@ test "a blocker below the eye hides nothing past it, while one rising above the 
     var wall_top = -std.math.inf(f32);
     for (scene.blocks()) |box| wall_top = @max(wall_top, box.top);
     const above = v(2.5, terrain.step, -1);
-    try std.testing.expect(wall_top < scene.sight().sightEye(above));
+    const eye = scene.sight().forSource(above, .observer).eye;
+    try std.testing.expect(wall_top < eye);
     try std.testing.expectEqual(clear_sight, scene.sight().sightCoverage(above, v(-4, 0, -1)));
     try std.testing.expectEqual(blocked_sight, scene.sight().sightCoverage(v(-0.5, 0, -1), v(-4, 0, -1)));
     const trunk = scene.trees()[1];
-    try std.testing.expect(scene.trunk_tops[1] > scene.sight().sightEye(above));
+    try std.testing.expect(scene.trunk_tops[1] > eye);
     try std.testing.expectEqual(blocked_sight, scene.sight().sightCoverage(v(2.5, terrain.step, trunk.z), v(-3.5, 0, trunk.z)));
 }
 
@@ -1787,6 +1941,24 @@ test "strikes can skim the gatepost face and cross over brazier rims" {
     try std.testing.expect(!scene.clearStrike(v(b.x - 1, 0.3, b.z), v(b.x + 1, 0.3, b.z)));
     try std.testing.expect(scene.clearStrike(v(b.x - 1, b.y, b.z), v(b.x + 1, b.y, b.z)));
     try std.testing.expect(scene.clearStrike(v(b.x - 1, 0.05, b.z + 0.36), v(b.x + 1, 0.05, b.z + 0.36)));
+}
+
+test "a leaning torch's strike bounds include the full posed shaft" {
+    for ([_]world.Kind{ .standing_torch, .wall_torch }) |kind| {
+        const torch = brazierOf(.{ .kind = kind, .x = 2, .z = -3, .yaw = 60, .lean = world.max_lean, .lean_dir = 20 });
+        const bounds = torch.strike_bounds;
+        const head = torch.torchHead();
+        const half = Brazier.torch_strike_half;
+        for ([_]f32{ torch.torchFoot().y, head.y }) |y| {
+            for ([_]f32{ -half, half }) |x| {
+                for ([_]f32{ head.z - half, head.z + half }) |z| {
+                    const corner = torch.world(v(x, y, z));
+                    try std.testing.expect(corner.x >= bounds.x0 and corner.x <= bounds.x1);
+                    try std.testing.expect(corner.z >= bounds.z0 and corner.z <= bounds.z1);
+                }
+            }
+        }
+    }
 }
 
 test "a seated brazier carries its light, strikes and walking footprint through its pose" {

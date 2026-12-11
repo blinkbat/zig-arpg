@@ -54,6 +54,7 @@ pub const Kind = enum {
     floating_plank,
     floating_crate,
     floating_barrel,
+    regal_slime,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge };
 
@@ -67,11 +68,11 @@ pub const Kind = enum {
             .crystal => .shrine,
             .arch, .pier, .wall => .ruin,
             .brazier, .standing_torch, .wall_torch, .gate => .fixture,
-            .pib, .slime, .bloat, .golem, .spine_spitter => .foe,
+            .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime => .foe,
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
-            .boulder, .rock, .stump, .shipwreck => .prop,
-            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .decor,
+            .boulder, .rock, .stump, .shipwreck, .crate, .barrel => .prop,
+            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel => .decor,
             .trunk_bridge, .snag_bridge => .bridge,
         };
     }
@@ -280,7 +281,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
         .crystal, .cliff_vines, .cave_exit => &.{.seed},
         .cave, .vine_cave => &.{ .seed, .destination },
-        .pib, .slime, .bloat, .golem, .spine_spitter, .ladder => &.{},
+        .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime, .ladder => &.{},
         .ramp => &.{ .w, .d },
         .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
     };
@@ -384,10 +385,12 @@ fn partKey(part: wardrobe.Part) []const u8 {
 
 fn readTailoring(p: *Placement, key: []const u8, text: []const u8) !void {
     const dot = std.mem.indexOfScalar(u8, key, '.').?;
-    const part = for (wardrobe.tailoredParts(p.kind)) |part| {
-        if (std.mem.eql(u8, partKey(part), key[0..dot])) break part;
+    var old_bridge_leaves: wardrobe.Tailor = .{};
+    const t = if (p.kind == .trunk_bridge and std.mem.eql(u8, key[0..dot], "leaves"))
+        &old_bridge_leaves
+    else for (wardrobe.tailoredParts(p.kind)) |part| {
+        if (std.mem.eql(u8, partKey(part), key[0..dot])) break p.tailoring.at(part);
     } else return error.UnknownField;
-    const t = p.tailoring.at(part);
     inline for (comptime std.meta.fieldNames(wardrobe.Material)) |name| if (std.mem.eql(u8, key[dot + 1 ..], comptime styleKey(name))) {
         const field = &@field(t.values, name);
         field.* = switch (@TypeOf(field.*)) {
@@ -420,7 +423,7 @@ pub const min_floor: f32 = 8;
 pub const default_floor: f32 = 54;
 pub const max_lean: f32 = 30;
 pub const min_scale: f32 = 0.2;
-pub const max_scale: f32 = 4;
+pub const max_scale: f32 = 12;
 pub const max_lift: f32 = 1;
 // An arch may lose all its voussoirs but one.
 pub const max_missing: u8 = masonry.voussoirs - 1;
@@ -782,22 +785,22 @@ const scale_limits = [2]f32{ min_scale, max_scale };
 // Bounds for the numeric fields; the editor's gauges clamp to the same ones.
 pub fn limits(kind: Kind, field: Field) ?[2]f32 {
     if (kind.bridge()) return switch (field) {
-        .w => .{ 2, 16 },
-        .d => .{ 0.85, 2 },
+        .w => .{ 2, 48 },
+        .d => .{ 0.85, 6 },
         else => null,
     };
     // A ramp's run is its half length along the climb, kept gentle enough to walk; `d` is its half width.
     if (kind == .ramp) return switch (field) {
-        .w => .{ 1.5, 8 },
-        .d => .{ 0.25, 6 },
+        .w => .{ 1.5, 24 },
+        .d => .{ 0.25, 18 },
         else => null,
     };
     return switch (field) {
         .lean => .{ 0, max_lean },
         .lift => .{ -max_lift, max_lift },
-        .w => .{ 0.3, 4 },
-        .d => .{ 0.2, 1.5 },
-        .top => .{ 0.8, 5 },
+        .w => .{ 0.3, 12 },
+        .d => .{ 0.2, 4.5 },
+        .top => .{ 0.8, 16 },
         .missing => .{ 0, max_missing },
         .lean_dir, .seed, .mirror, .item, .destination, .fell_from_far => null,
     };
@@ -807,7 +810,7 @@ pub fn numberOf(p: Placement, field: Field) f32 {
     return if (field == .missing) @floatFromInt(p.shape.missing) else floatValue(p, field);
 }
 
-fn setNumber(p: *Placement, field: Field, value: f32) void {
+pub fn setNumber(p: *Placement, field: Field, value: f32) void {
     if (field == .missing) p.shape.missing = @intFromFloat(value) else floatOf(p, field).?.* = value;
 }
 
@@ -838,11 +841,14 @@ pub const fixture_map = fixtureName("fixture");
 pub const terrain_fixture = fixtureName("terrain");
 pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");
+pub const bridge_fixture = fixtureName("bridges");
+pub const cave_fixture = fixtureName("caves");
+pub const wreck_fixture = fixtureName("shipwreck");
 pub const app_name = "Wanderer";
 
 pub fn bundled(name: []const u8) ?[]const u8 {
-    for (shipping) |map| if (std.mem.eql(u8, map.name, name)) return map.text;
-    for (fixtures) |map| if (std.mem.eql(u8, map.name, name)) return map.text;
+    for (shipping) |map| if (map_files.sameName(map.name, name)) return map.text;
+    for (fixtures) |map| if (map_files.sameName(map.name, name)) return map.text;
     return null;
 }
 
@@ -869,19 +875,40 @@ pub fn readFile(dir: std.fs.Dir, path: []const u8) !World {
 }
 
 pub fn writeFile(w: *const World, dir: std.fs.Dir, path: []const u8) !void {
+    try writeMap(w, dir, path, .replace);
+}
+
+const Publication = enum { create, replace };
+
+fn writeMap(w: *const World, dir: std.fs.Dir, path: []const u8, publication: Publication) !void {
     if (builtin.is_test and !isTestMap(path)) return error.TestsWriteOnlyTestMaps;
     if (std.fs.path.dirname(path)) |parent| try dir.makePath(parent);
-    try writeAtomic(dir, path, w, World.write, max_bytes);
+    try publishFile(dir, path, w, World.write, max_bytes, publication);
 }
 
 pub fn writeAtomic(dir: std.fs.Dir, path: []const u8, context: anytype, comptime fill: anytype, limit: u64) !void {
+    try publishFile(dir, path, context, fill, limit, .replace);
+}
+
+fn publishFile(dir: std.fs.Dir, path: []const u8, context: anytype, comptime fill: anytype, limit: u64, publication: Publication) !void {
     var file = try dir.atomicFile(path, .{});
     defer file.deinit();
     var buffered = std.io.bufferedWriter(file.file.writer());
     try fill(context, buffered.writer());
     try buffered.flush();
     if (try file.file.getEndPos() > limit) return error.FileTooBig;
-    try file.finish();
+    if (publication == .replace) return file.finish();
+    file.file.close();
+    file.file_open = false;
+    if (builtin.os.tag == .windows) {
+        const windows = std.os.windows;
+        const source = try windows.sliceToPrefixedFileW(file.dir.fd, &file.tmp_path_buf);
+        const dest = try windows.sliceToPrefixedFileW(file.dir.fd, file.dest_basename);
+        try std.posix.renameatW(file.dir.fd, source.span(), file.dir.fd, dest.span(), windows.FALSE);
+        file.file_exists = false;
+    } else {
+        try std.posix.linkat(file.dir.fd, &file.tmp_path_buf, file.dir.fd, file.dest_basename, 0);
+    }
 }
 
 test "an oversized save preserves the readable map and an exact fit succeeds" {
@@ -894,6 +921,7 @@ test "an oversized save preserves the readable map and an exact fit succeeds" {
     const limit = (try tmp.dir.statFile(path)).size;
     w.setName("Original!");
     try std.testing.expectError(error.FileTooBig, writeAtomic(tmp.dir, path, &w, World.write, limit));
+    try std.testing.expectError(error.PathAlreadyExists, publishFile(tmp.dir, path, &w, World.write, max_bytes, .create));
     var kept = try readFile(tmp.dir, path);
     defer kept.deinit();
     try std.testing.expectEqualStrings("Original", kept.name.constSlice());
@@ -957,6 +985,27 @@ pub const Store = struct {
         return loadBundled(name);
     }
 
+    pub fn contains(s: *const Store, name: []const u8) !bool {
+        if (bundled(name) != null) return true;
+        var buffer: Path = undefined;
+        const path = try relative(&buffer, name);
+        var dir = s.base(false) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        defer dir.close();
+        var maps = dir.openDir(dir_name, .{}) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        defer maps.close();
+        maps.access(std.fs.path.basename(path), .{}) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        return true;
+    }
+
     pub fn list(s: *const Store, allocator: std.mem.Allocator) ![][]const u8 {
         var names = std.ArrayList([]const u8).init(allocator);
         errdefer {
@@ -972,10 +1021,10 @@ pub const Store = struct {
             defer root.close();
             try map_files.appendNames(root, allocator, &names, name_capacity);
         } else |err| if (err != error.FileNotFound) return err;
-        map_files.sortNames(names.items);
+        std.mem.sort([]const u8, names.items, {}, map_files.storedNameLess);
         var unique: usize = 0;
         for (names.items) |n| {
-            if (unique > 0 and std.mem.eql(u8, names.items[unique - 1], n)) {
+            if (unique > 0 and map_files.sameName(names.items[unique - 1], n)) {
                 allocator.free(n);
                 continue;
             }
@@ -987,13 +1036,38 @@ pub const Store = struct {
     }
 
     pub fn save(s: *const Store, w: *const World, name: []const u8) !void {
+        try s.write(w, name, .replace);
+    }
+
+    pub fn saveNew(s: *const Store, w: *const World, name: []const u8) !void {
+        if (try s.contains(name)) return error.MapNameInUse;
+        s.write(w, name, .create) catch |err| switch (err) {
+            error.PathAlreadyExists => return error.MapNameInUse,
+            else => return err,
+        };
+    }
+
+    fn write(s: *const Store, w: *const World, name: []const u8, publication: Publication) !void {
         var buffer: Path = undefined;
         const path = try relative(&buffer, name);
         var dir = try s.base(true);
         defer dir.close();
-        try writeFile(w, dir, path);
+        try writeMap(w, dir, path, publication);
     }
 };
+
+test "Windows loads bundled cave names regardless of ASCII case" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = Store{ .root = tmp.dir };
+    var upper: [default_cave.len]u8 = undefined;
+    const name = std.ascii.upperString(&upper, default_cave);
+    var loaded = try store.load(name);
+    defer loaded.deinit();
+    try std.testing.expectEqual(.cave, loaded.climate);
+    try std.testing.expect(try store.contains(name));
+}
 
 test "listing maps reports an unusable worlds directory" {
     var tmp = std.testing.tmpDir(.{});
@@ -1128,7 +1202,7 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
 }
 
 test "bridge span dimensions and felling end round-trip through a map" {
-    var w = try loadBundled(fixtureName("bridges"));
+    var w = try loadBundled(bridge_fixture);
     defer w.deinit();
     var out = std.ArrayList(u8).init(std.testing.allocator);
     defer out.deinit();
@@ -1138,6 +1212,25 @@ test "bridge span dimensions and felling end round-trip through a map" {
     try std.testing.expectEqualSlices(Placement, w.placements.items, back.placements.items);
     try std.testing.expect(back.placements.items[1].fell_from_far);
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: trunk_bridge 0 0 w=0 d=1\n"));
+}
+
+test "bridge wood and rings round-trip while old trunk leaves stay compatible" {
+    var map = try parse(
+        \\version: 5
+        \\at: trunk_bridge 0 0 w=5 d=1 bark.pattern=wood_grain heartwood.red=172 leaves.blue=81
+        \\at: snag_bridge 0 4 w=5 d=1 wood.smoothness=73 heartwood.pattern=peat
+    );
+    defer map.deinit();
+    const props = map.placements.items;
+    try std.testing.expectEqual(wardrobe.Pattern.wood_grain, props[0].tailoring.of(.bark).values.pattern);
+    try std.testing.expectEqual(@as(u8, 172), props[0].tailoring.of(.heartwood).values.red);
+    try std.testing.expectEqual(@as(u8, 73), props[1].tailoring.of(.wood).values.smoothness);
+    try std.testing.expectEqual(wardrobe.Pattern.peat, props[1].tailoring.of(.heartwood).values.pattern);
+    const saved = try map.text();
+    defer gpa.free(saved);
+    var back = try parse(saved);
+    defer back.deinit();
+    try std.testing.expectEqualDeep(props, back.placements.items);
 }
 
 test "legacy walls and piers load their unused missing count and save without it" {
@@ -1165,7 +1258,9 @@ test "unknown keys, kinds and fields are load errors and old versions are refuse
     try std.testing.expectError(error.UnknownField, parse("version: 2\nat: snag 0 0 0 1 leafShape=oval\n"));
     try std.testing.expectError(error.UnknownField, parse("version: 2\nat: grass 0 0 0 1 blade=broad\n"));
     try std.testing.expectError(error.FloorOutOfRange, parse("version: 1\nfloor: 257 10\n"));
-    for ([_][]const u8{ "start: nan 0", "start: 129 0", "at: pib 300000000 0", "at: tree 0 0 0 1 lean=31", "at: tree 0 0 0 5", "at: brazier 0 0 0 1 lift=2", "at: arch 0 0 0 1 w=4.5 d=0.5 top=3", "at: wall 0 0 inf 1 w=1 d=0.4 top=2", "at: tree 0 0 0 0", "at: arch 1 2", "at: wall 0 0 0 1 w=1.6 d=-0.4 top=2", "at: arch 0 0 0 1 w=1.7 d=0.5 top=3 missing=10" }) |line| {
+    const oversized_tree = std.fmt.comptimePrint("at: tree 0 0 0 {d}", .{max_scale + 1});
+    const oversized_arch = comptime std.fmt.comptimePrint("at: arch 0 0 0 1 w={d} d=0.5 top=3", .{limits(.arch, .w).?[1] + 1});
+    for ([_][]const u8{ "start: nan 0", "start: 129 0", "at: pib 300000000 0", "at: tree 0 0 0 1 lean=31", oversized_tree, "at: brazier 0 0 0 1 lift=2", oversized_arch, "at: wall 0 0 inf 1 w=1 d=0.4 top=2", "at: tree 0 0 0 0", "at: arch 1 2", "at: wall 0 0 0 1 w=1.6 d=-0.4 top=2", "at: arch 0 0 0 1 w=1.7 d=0.5 top=3 missing=10" }) |line| {
         var text: [96]u8 = undefined;
         try std.testing.expectError(error.ValueOutOfRange, parse(try std.fmt.bufPrint(&text, "version: 1\n{s}\n", .{line})));
     }

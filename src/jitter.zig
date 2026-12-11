@@ -55,7 +55,7 @@ fn scaleRange(kind: Kind) Range {
         .fish => .{ .lo = 0.8, .hi = 1.2 },
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
-        .arch, .pier, .wall, .gate, .pib, .slime, .bloat, .golem, .spine_spitter, .ramp, .ladder, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch, .cave, .vine_cave, .cliff_vines, .cave_exit, .trunk_bridge, .snag_bridge => unscaled,
+        .arch, .pier, .wall, .gate, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .ramp, .ladder, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch, .cave, .vine_cave, .cliff_vines, .cave_exit, .trunk_bridge, .snag_bridge => unscaled,
     };
 }
 
@@ -77,7 +77,7 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .trunk_bridge => .{ .w = 6, .d = 1.25 },
         .snag_bridge => .{ .w = 4, .d = 1 },
         .cave, .vine_cave, .cliff_vines, .cave_exit => .{},
-        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .bloat, .golem, .spine_spitter, .ladder, .bird, .fish, .rat, .bush, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch => .{},
+        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .ladder, .bird, .fish, .rat, .bush, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch => .{},
         .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => .{},
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{},
     };
@@ -194,23 +194,22 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
         .rat => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
-        .boulder, .rock, .stump, .shipwreck => f.add(.{ .box = scenery.block(p).? }),
-        .small_rocks, .tall_grass, .cattails, .flowers => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.spread(p.kind) * p.scale } }),
+        .boulder, .rock, .stump, .shipwreck, .crate, .barrel => f.add(.{ .box = scenery.block(p).? }),
+        .small_rocks, .tall_grass, .cattails, .flowers => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.extents(p.kind).reach * p.scale } }),
         .brazier, .standing_torch, .wall_torch => {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });
         },
-        .pib, .slime, .bloat, .golem, .spine_spitter => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = sim.tuning(arena.foeKind(p.kind).?).girth } }),
         .arch => {
             var boxes: std.BoundedArray(arena.Block, masonry.max_stones) = .{};
-            arena.addFabric(&boxes, &masonry.Fabric.build(arena.siteOf(p))) catch unreachable;
+            arena.addFabric(&boxes, &masonry.Fabric.build(arena.siteOf(p)), p.lift) catch unreachable;
             for (boxes.constSlice()) |box| f.add(.{ .box = box });
         },
         .pier, .wall => f.add(.{ .box = arena.siteOf(p).bounds() }),
         .gate => for (arena.gateOf(p).pillars()) |pillar| f.add(.{ .box = pillar }),
         // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
         .ramp, .ladder, .fish, .trunk_bridge, .snag_bridge => {},
-        .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => {},
+        .plank, .floating_plank, .floating_crate, .floating_barrel => {},
         .cave, .vine_cave, .cliff_vines, .cave_exit => {
             const edge = terrain.cliffCells(p, floor.hx, floor.hz) orelse return f;
             const x, const z = edge.pointAt(p.x, p.z);
@@ -223,6 +222,10 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
                 .turn = .{ .s = edge.dx, .c = edge.dz },
             } });
         },
+        inline else => |k| if (comptime arena.foeKind(k)) |foe|
+            f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = sim.tuning(foe).girth } })
+        else
+            @compileError("no placement footprint for " ++ @tagName(k)),
     }
     return f;
 }

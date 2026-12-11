@@ -116,7 +116,7 @@ test "a departing bird carries its opacity to color and shadow coverage" {
     pose.append(&mesh);
     for (mesh.vertices.items) |vertex| {
         try std.testing.expectEqual(calc.toByte(pose.opacity), vertex.c.a);
-        try std.testing.expectApproxEqAbs(@as(f32, 0.2), vertex.anchor[2], 1e-6);
+        try std.testing.expectApproxEqAbs(paper.shadow_anchor_offset + 0.2, vertex.anchor[2], 1e-6);
     }
     b.flight = escape_time;
     try std.testing.expect(b.pose(0) == null);

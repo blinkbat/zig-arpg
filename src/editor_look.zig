@@ -83,6 +83,7 @@ fn variationHeading(model: Model) ?[:0]const u8 {
         .ruins => "Across ruins",
         .brazier => "Across braziers",
         .tree => "Across trees",
+        .trunk_bridge, .snag_bridge => "Across bridges",
         .rocks => "Across rocks",
         .small_rocks => "Across small rocks",
         .stump => "Across stumps",
@@ -448,9 +449,10 @@ pub const Look = struct {
 
     fn selection(l: *const Look, e: *const editor.Editor) Selection {
         var result = Selection{};
+        const model = e.leadModel() orelse return result;
         for (e.selection.items) |id| {
             const p = e.map.at(id) orelse continue;
-            if (!e.wearsLeadModel(p)) continue;
+            if (!editor.Editor.tailoredAs(p.kind, model)) continue;
             result.wearers += 1;
             result.owns_slot = result.owns_slot or !p.tailoring.of(l.slot).empty();
         }

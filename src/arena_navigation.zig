@@ -223,13 +223,13 @@ pub fn crossesCircle(a: V, b: V, x: f32, z: f32, radius: f32) bool {
 }
 
 pub fn clearWalkIn(c: *const Layout, a: V, b: V) bool {
-    return clearWalkAbove(c, a, b, null);
+    return clearWalkAbove(c, a, b, null, actor_radius);
 }
 
-pub fn clearWalkAbove(c: *const Layout, a: V, b: V, deck: ?f32) bool {
-    if (@min(a.z, b.z) > c.solids_front + actor_radius) return true;
+pub fn clearWalkAbove(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32) bool {
+    if (@min(a.z, b.z) > c.solids_front + radius) return true;
     // Allow an actor touching a prop to walk away along its tangent.
-    const r = arena.body_clearance;
+    const r = radius - touch_eps;
     for (c.braziers.constSlice()) |bowl| {
         const reach = bowl.radius + r;
         if (bowl.grounded() and segmentNear(a, b, bowl.contact.x, bowl.contact.z, reach, reach) and crossesCircle(a, b, bowl.contact.x, bowl.contact.z, reach)) return false;

@@ -33,11 +33,11 @@ The `Stats` type in [game.zig](../src/game.zig) owns the starting attributes and
 
 The shared node table in [progression.zig](../src/progression.zig) drives the diagram, node details, connectivity and derived attributes. Character progress saves to `character.json` in the Wanderer app-data folder. Each saved allocation refers to a stable node ID. Map travel carries the character while preserving each visited map’s state for that play session. Editor playtests keep their own progression and skip character saves.
 
-## First playable progression plan
+## Equipment and passives
 
 ### Weapons and spells
 
-Each hand has two equipment slots that the player can cycle independently during play. A wielded two-handed weapon occupies both hands. It puts the other item away until the player switches back. The weapon class determines the scaling attribute. Grip and move weight are separate properties.
+Each hand has equipment slots that the player can cycle independently during play. A wielded two-handed weapon puts the other item away until the player switches back. The weapon class determines the scaling attribute.
 
 | Weapon | Grip | Scaling |
 | --- | --- | --- |
@@ -45,16 +45,16 @@ Each hand has two equipment slots that the player can cycle independently during
 | Bow | Two hands | Dexterity |
 | Mace | One hand | Strength |
 | Poleaxe | Two hands | Strength |
-| Wand | One hand | Intelligence through the spell. Leaves a hand free for a buckler or orb. |
+| Wand | One hand | Intelligence through the spell. Leaves a hand free for a buckler. |
 | Staff | Two hands | Intelligence through the spell. Improves spell potency more than the wand. |
 
-Combat actions spend stamina. Casting also spends mana. Memorize Firebolt at a crystal and cast the same memorized spell through either implement. Firebolt is a small aimed projectile that stops at the first foe or solid cover.
+Combat actions spend stamina. Casting also spends mana. Memorize Firebolt at a crystal and cast it through a wand or staff. Hold the heavy-attack control, or the left-hand action for an off-hand wand, to charge while moving slowly and fire on release. Firebolt stops at the first foe or solid cover.
 
 ### Crystal progression
 
-Start from a common root with open routes toward Strength, Dexterity, and Intelligence. The player can mix routes. At a crystal, spend souls to earn a point and use it on a node connected to the root through owned nodes. All six attributes increase through the tree. Put Vitality, Endurance, and Luck along accessible routes, with larger passives at the ends of branches and a few links between branches for hybrid builds.
+While resting at a crystal, press **C** or **click the right stick** to open Progression. The same shortcut works in an editor playtest. The tree starts from a common root with routes toward Strength, Dexterity, and Intelligence and links between branches. Spend souls to earn a point and use it on a node connected to the root through owned nodes.
 
-Refund at a crystal and return the point to the unspent pool. A refund is available when every remaining purchased node can still reach the root. The node table should drive eligibility, tooltips, edges, and derived stats. Give each node a stable ID for saves.
+Refund at a crystal to return a point to the unspent pool when every remaining purchased node can still reach the root.
 
 ### Reference findings
 
@@ -62,11 +62,4 @@ Refund at a crystal and return the point to the unspent pool. A refund is availa
 - **Roguelike** keeps locked nodes inspectable and gives focus, reachability, and ownership distinct visuals. It also uses stable identities in saves and separates selection from purchase. See `zig-roguelike-scratch/docs/POE2_PASSIVE_TREE.md` and `docs/DIABLO2_SKILL_TREE.md` in that project.
 - **Path of Exile** supplies the shared graph model. **Path of Exile 2** extends it with weapon-set specialization. Wanderer starts with one allocation shared across hand swaps and uses cross-links to let builds mix directions. **Diablo II** is a reference for making prerequisites clear on the diagram and in node inspection. [Path of Exile tree](https://www.pathofexile.com/passive-skill-tree) · [Path of Exile 2 overview](https://store.steampowered.com/app/2694490/Path_of_Exile_2/) · [Diablo II manual](https://download.blizzard.com/pub/misc/Diablo%20II%20Manual.pdf#page=16)
 
-### Implementation order
-
-1. Add hand slots, independent swaps, and equipped-item action dispatch in the simulation. Route the existing sword, buckler, and bow through them before adding mace and poleaxe moves, poses, and trails. Show active gear in the HUD. Verify that two-handed gear puts the other item away and restores it on swap.
-2. Add mana, crystal memorization, and Firebolt for both casting implements. Reuse the bow's aim and projectile collision where applicable. Check both resources before accepting the cast and snapshot its potency when fired so a later swap cannot change the projectile. Verify resource denial, cover, and the staff bonus.
-3. Add the crystal point purchase, allocation and refund rules, then the tree view for mouse and controller. Check that an unaffordable purchase leaves souls and points intact, locked nodes stay inspectable, and refunds preserve connectivity. Verify each attribute reaches its combat or reward calculation.
-4. Save character progress between launches, including souls, unspent points, owned nodes, loadout, and memorized spells. Exercise death, map travel, and save/reload. Editor playtests should use their own character state.
-
-The first build makes the weapon lineup available from the start, uses stamina and mana as Firebolt's casting limits, and returns a point on refund without charging a separate fee. The left-hand slot follows Soulslike's F and D-pad left binding. The orb's effect remains open, and the buckler provides the off-hand option for one-handed casting. [Controls](../README.md#play)
+The off-hand orb remains a design idea.

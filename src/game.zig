@@ -16,7 +16,8 @@ pub const progression = @import("progression.zig");
 pub const V = rl.Vector3;
 pub const v = V.init;
 pub const zero = v(0, 0, 0);
-pub const tick: f32 = 1.0 / 120.0;
+const ticks_per_second: f32 = 120;
+pub const tick: f32 = 1 / ticks_per_second;
 
 fn countDown(timer: *f32) void {
     timer.* = @max(0, timer.* - tick);
@@ -27,10 +28,16 @@ pub fn ticksOf(seconds: f32) usize {
 }
 pub const attack_time: f32 = 0.36;
 pub const heavy_time: f32 = 0.66;
-const poleaxe_heavy_time: f32 = 0.80;
 pub const trail_fraction: f32 = 0.095;
-const trail_ticks = ticksOf(poleaxe_heavy_time * trail_fraction);
+const trail_ticks = blk: {
+    var longest: f32 = 0;
+    for (std.enums.values(Weapon)) |item| {
+        for ([_]Action{ .swing, .heavy }) |action| longest = @max(longest, strikeWeight(item, action).?.time);
+    }
+    break :blk ticksOf(longest * trail_fraction);
+};
 pub const roll_time: f32 = 0.46;
+const roll_radius: f32 = arena.actor_radius * 0.5;
 pub const stagger_time: f32 = 0.46;
 const fall_time: f32 = 3.6;
 const roll_recovery_start: f32 = 0.68;
@@ -81,11 +88,9 @@ pub const Stats = struct {
         return 1.8 + 0.20 * (@as(f32, @floatFromInt(s.intelligence)) - starting);
     }
 
-    fn weaponDamage(s: Stats, class: enum { light, heavy, spell }, base: u8) u8 {
-        const stat = switch (class) {
-            .light => s.dexterity,
-            .heavy => s.strength,
-            .spell => s.intelligence,
+    fn weaponDamage(s: Stats, weapon: Weapon, base: u8) u8 {
+        const stat = switch (weapon.scaling().?) {
+            inline else => |attribute| @field(s, @tagName(attribute)),
         };
         const scaled = @as(u32, base) * (starting + @as(u32, stat));
         return @intCast(@min(255, (scaled + starting) / (2 * starting)));
@@ -123,6 +128,7 @@ const return_timeout: f32 = 20;
 const foe_spacing: f32 = 0.82;
 const guard_reach: f32 = 2.05;
 const quake_reach: f32 = 12;
+const quake_during: f32 = 0.20;
 const hit_flash: f32 = 0.14;
 const hurt_flash: f32 = 0.45;
 const foe_flash_visible: f32 = 0.06;
@@ -152,18 +158,37 @@ pub const Weight = struct {
     advance: f32,
     rumble: f32,
     damage: u8,
+    hit: HitEffect,
+};
+
+const HitEffect = struct {
     stun: f32,
     knockback: f32,
     spray: usize,
     spray_power: f32,
     stain: f32,
 };
-pub const light_strike = Weight{ .time = attack_time, .cost = 16, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 2, .stun = 0.2, .knockback = 3.2,.spray = 2, .spray_power = 0.55, .stain = 0.055 };
-pub const heavy_strike = Weight{ .time = heavy_time, .cost = 29, .contact = 0.58, .advance = 0.74, .rumble = 0.30, .damage = 3, .stun = 0.5, .knockback = 8.8,.spray = 4, .spray_power = 0.8, .stain = 0.09 };
+pub const light_strike = Weight{ .time = attack_time, .cost = 16, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 2, .hit = .{ .stun = 0.2, .knockback = 3.2, .spray = 2, .spray_power = 0.55, .stain = 0.055 } };
+pub const heavy_strike = Weight{ .time = heavy_time, .cost = 29, .contact = 0.58, .advance = 0.74, .rumble = 0.30, .damage = 3, .hit = .{ .stun = 0.5, .knockback = 8.8, .spray = 4, .spray_power = 0.8, .stain = 0.09 } };
 pub const light_reach: f32 = 1.85;
 pub const starting_arrows: u8 = 10;
-const quick_shot = Weight{ .time = 0.43, .cost = 12, .contact = 0.52, .advance = 0, .rumble = 0.16, .damage = 1, .stun = 0.10, .knockback = 1.1, .spray = 2, .spray_power = 0.4, .stain = 0.035 };
-const charged_shot = Weight{ .time = 0.91, .cost = 23, .contact = 0.76, .advance = 0, .rumble = 0.26, .damage = 3, .stun = 0.28, .knockback = 2.8, .spray = 3, .spray_power = 0.55, .stain = 0.055 };
+const light_projectile_hit = HitEffect{ .stun = 0.10, .knockback = 1.1, .spray = 2, .spray_power = 0.4, .stain = 0.035 };
+
+const BowShot = struct { weight: Weight, pull: f32, speed: f32, reach: f32, feedback: Feedback };
+const quick_shot = BowShot{
+    .weight = .{ .time = 0.43, .cost = 12, .contact = 0.52, .advance = 0, .rumble = 0.16, .damage = 1, .hit = light_projectile_hit },
+    .pull = 0.26,
+    .speed = 23,
+    .reach = 12,
+    .feedback = .hit,
+};
+const charged_shot = BowShot{
+    .weight = .{ .time = 0.91, .cost = 23, .contact = 0.76, .advance = 0, .rumble = 0.26, .damage = 3, .hit = .{ .stun = 0.28, .knockback = 2.8, .spray = 3, .spray_power = 0.55, .stain = 0.055 } },
+    .pull = 0.39,
+    .speed = 30,
+    .reach = 18,
+    .feedback = .heavy_hit,
+};
 
 const distXZ = calc.distXZ;
 const lengthXZ = calc.lengthXZ;
@@ -191,6 +216,7 @@ fn turnToward(from: V, to: V, max_turn: f32) V {
 // Bodies further apart in height than this can't trade blows.
 const level_reach: f32 = 0.9;
 const cruise_height: f32 = 1.35;
+const body_height = @import("masonry.zig").body_height;
 
 fn sameLevel(a: V, b: V) bool {
     return @abs(b.y - a.y) <= level_reach;
@@ -208,14 +234,14 @@ fn clearTorso(from: V, to: V, area: *arena.Arena) bool {
     return area.clearStrike(v(from.x, from.y + torso_y, from.z), v(to.x, to.y + torso_y, to.z));
 }
 
-fn drift(pos: *V, velocity: *V, drag: f32, area: *arena.Arena) void {
+fn drift(pos: *V, velocity: *V, drag: f32, area: *arena.Arena, hero: ?*const Game) void {
     if (velocity.x == 0 and velocity.z == 0) return;
     const next = offset(pos.*, velocity.*, tick);
     if (next.x == pos.x and next.z == pos.z) {
         velocity.* = zero;
         return;
     }
-    pos.* = area.move(pos.*, next);
+    pos.* = if (hero) |g| g.moveHero(pos.*, next, area) else area.move(pos.*, next);
     if (distXZ(next, pos.*) > arena.touch_eps) {
         const normal = calc.dirXZ(pos.*, next);
         velocity.* = offset(velocity.*, normal, -@max(0, dot(velocity.*, normal)));
@@ -229,15 +255,16 @@ fn displace(p: V, dir: V, amount: f32, flying: bool, area: *arena.Arena) V {
     return if (area.floorClearance(next) >= arena.actor_radius and area.flightFloor(next) <= p.y) next else p;
 }
 
-fn separate(a: *V, b: *V, spacing: f32, share: f32, a_flies: bool, b_flies: bool, area: *arena.Arena) void {
-    if (@abs(a.y - b.y) >= @import("masonry.zig").body_height) return;
+fn separate(a: *V, b: *V, spacing: f32, share: f32, a_flies: bool, b_flies: bool, area: *arena.Arena, hero: ?*const Game) void {
+    if (@abs(a.y - b.y) >= body_height) return;
     const squared = calc.distSquaredXZ(a.*, b.*);
     if (squared >= spacing * spacing or spacing <= 0) return;
     const distance = @sqrt(squared);
     const away = faceToward(b.*, a.*, v(1, 0, 0));
     const overlap = spacing - distance;
     a.* = displace(a.*, away, overlap * share, a_flies, area);
-    b.* = displace(b.*, away, -overlap * (1 - share), b_flies, area);
+    const push = -overlap * (1 - share);
+    b.* = if (hero) |g| g.moveHero(b.*, offset(b.*, away, push), area) else displace(b.*, away, push, b_flies, area);
 }
 
 pub const Input = struct {
@@ -249,6 +276,8 @@ pub const Input = struct {
     flick_target: ?V = null,
     attack: bool = false,
     heavy: bool = false,
+    heavy_held: bool = false,
+    heavy_release_aim: ?V = null,
     swap_weapon: bool = false,
     swap_left: bool = false,
     roll: bool = false,
@@ -256,6 +285,7 @@ pub const Input = struct {
     guard: bool = false,
     parry: bool = false,
     guard_pressed: bool = false,
+    guard_release_aim: ?V = null,
     heal: bool = false,
     interact: bool = false,
 
@@ -263,8 +293,16 @@ pub const Input = struct {
         return input.move.x != 0 or input.move.z != 0;
     }
 
+    fn guardActive(input: Input) bool {
+        return input.guard or input.guard_pressed;
+    }
+
     fn moveVelocity(input: Input, guarding: bool, can_run: bool) V {
         const speed: f32 = if (guarding) hero_motion.guard_speed else if (input.run and can_run) hero_motion.sprint_speed else hero_motion.walk_speed;
+        return input.velocityAt(speed);
+    }
+
+    fn velocityAt(input: Input, speed: f32) V {
         return rl.math.vector3Scale(input.move, speed / @max(1, lengthXZ(input.move)));
     }
 
@@ -322,6 +360,8 @@ pub const FoeState = enum {
     }
 };
 pub const FoeKind = arena.FoeKind;
+pub const SwipeFamily = enum { pib, golem };
+
 pub const FoeFamily = enum {
     pib,
     slime,
@@ -332,17 +372,18 @@ pub const FoeFamily = enum {
     fn of(kind: FoeKind) FoeFamily {
         return switch (kind) {
             .pib => .pib,
-            .slime, .slime_half, .slime_quarter => .slime,
+            .slime, .slime_half, .slime_quarter, .regal_slime => .slime,
             .bloat => .bloat,
             .golem => .golem,
             .spine_spitter => .spine_spitter,
         };
     }
 
-    fn usesSwipe(family: FoeFamily) bool {
+    fn swipe(family: FoeFamily) ?SwipeFamily {
         return switch (family) {
-            .pib, .golem => true,
-            .slime, .bloat, .spine_spitter => false,
+            .pib => .pib,
+            .golem => .golem,
+            .slime, .bloat, .spine_spitter => null,
         };
     }
 };
@@ -372,7 +413,15 @@ pub const Blow = struct {
     crushing: bool = false,
 };
 
-pub const GolemBlow = enum { whack, sweep, slam };
+pub const GolemBlow = enum {
+    whack,
+    sweep,
+    slam,
+
+    pub fn index(blow: GolemBlow) u8 {
+        return @intCast(std.enums.EnumIndexer(GolemBlow).indexOf(blow));
+    }
+};
 // `commit` is how long before the tell ends the golem commits, `leap` how far it travels, `hop` how high it jumps.
 pub const GolemMove = struct { commit: f32, leap: f32, hop: f32 };
 pub const golem_moves = std.EnumArray(GolemBlow, GolemMove).init(.{
@@ -426,7 +475,9 @@ const Flight = struct {
         const fraction = contact orelse 1;
         const end = rl.math.vector3Lerp(f.tip, next.to, fraction);
         if (!area.clearStrike(f.tip, end)) {
-            f.tip = coveredTip(f.tip, end, area);
+            const stopped_at = coveredTip(f.tip, end, area);
+            f.distance += rl.math.vector3Distance(f.tip, stopped_at);
+            f.tip = stopped_at;
             f.stopped = 0;
             return false;
         }
@@ -534,13 +585,13 @@ pub fn tuning(kind: FoeKind) Tuning {
         .bloat => .{ .hp = 1, .speed = 1.55, .cadence = 5, .souls = 15, .sac = true, .fluid = .ichor, .blows = &.{
             .{ .trigger = 1.2, .reach = 0, .tell = 0.65, .recover = 0, .lunge = 0, .damage = 0 },
         } },
-        .pib => .{ .hp = 3, .speed = 2.45, .cadence = 11, .souls = 15, .ladders = true, .drop_odds = 4, .blows = &.{
+        .pib => .{ .hp = 4, .speed = 2.45, .cadence = 11, .souls = 15, .ladders = true, .drop_odds = 4, .blows = &.{
             .{ .trigger = 1.1, .reach = 1.45, .tell = 0.5, .recover = 0.62, .lunge = 2.4, .damage = 14 },
         }, .dash = .{
             .min_range = 2.4, .max_range = 5.5, .tell = 0.42, .speed = 8, .duration = 0.55, .cooldown = 5, .contact = 0.8,
             .damage = 18, .trip_chance = 0.45, .fallen_time = 1.8, .skid_time = 0.5,
         } },
-        .slime => slimy(.{ .hp = 16, .speed = 1.45, .cadence = 5.5, .souls = 10, .blows = &.{
+        .slime => slimy(.{ .hp = 20, .speed = 1.45, .cadence = 5.5, .souls = 10, .blows = &.{
             .{ .trigger = 1.65, .reach = 1.95, .tell = 0.52, .recover = 0.62, .lunge = 3.6, .damage = 12 },
         }, .splits = .slime_half, .poison = .{ .chance = 0.35, .per_second = 3, .duration = 4 } }),
         .slime_half => slimy(.{ .hp = 8, .speed = 1.8, .cadence = 6.5, .souls = 6, .blows = &.{
@@ -549,6 +600,9 @@ pub fn tuning(kind: FoeKind) Tuning {
         .slime_quarter => slimy(.{ .hp = 4, .speed = 2.15, .cadence = 7.5, .souls = 4, .blows = &.{
             .{ .trigger = 1.08, .reach = 1.28, .tell = 0.35, .recover = 0.38, .lunge = 2.65, .damage = 5 },
         }, .poison = .{ .chance = 0.25, .per_second = 2, .duration = 3 }, .size = 0.5 }),
+        .regal_slime => slimy(.{ .hp = 26, .speed = 1.55, .cadence = 5.1, .souls = 16, .size = 1.35, .girth = 0.56, .poise = 1.2,
+            .blows = &.{.{ .trigger = 1.8, .reach = 2.18, .tell = 0.6, .recover = 0.78, .lunge = 3.8, .damage = 14 }},
+        }),
         .golem => .{ .hp = 40, .speed = golem_speed, .cadence = golem_model.cadence(golem_speed), .souls = 60, .girth = 0.90, .fluid = .mud, .poise = 2,.knockback_scale = 0.25, .blows = &golem_blows.values },
         .spine_spitter => .{ .hp = 11, .speed = 0.72, .cadence = 5.4, .souls = 20, .girth = 0.67 * spitter.scale, .fluid = .goo, .blows = &.{spine_blow} },
     };
@@ -563,6 +617,15 @@ fn slimy(t: Tuning) Tuning {
 }
 
 const golem_speed: f32 = 1.6;
+
+const Regal = struct {
+    const spacing = 3.5;
+    const heal_radius = 4.5;
+    const heal_amount: u8 = 6;
+    const windup: f32 = 0.85;
+    const cooldown: f32 = 5;
+    const afterglow: f32 = 0.66;
+};
 
 pub const max_blows = count: {
     var largest: usize = 0;
@@ -597,6 +660,10 @@ pub const Foe = struct {
     landed: bool = false,
     recharge: [max_blows]f32 = @splat(0),
     dash_cooldown: f32 = 0,
+    heal_charge: f32 = 0,
+    heal_wait: f32 = 0,
+    heal_glow: f32 = 0,
+    heal_motes: f32 = 0,
     drip_distance: f32 = 0,
     spine_pitch: f32 = 0,
     flight_anchor: f32 = 0,
@@ -660,16 +727,16 @@ pub const Foe = struct {
     pub fn marks(f: Foe) @import("paper.zig").Marks {
         return switch (f.family()) {
             .pib => pib_model.marks,
-            .slime => slime_model.marks(f.tune().size),
+            .slime => slime_model.marks(f.tune().size, f.kind == .regal_slime),
             .bloat => bloat_model.marks,
             .golem => golem_model.marks,
             .spine_spitter => spitter.marks,
         };
     }
 
-    pub fn tracksSwipe(f: *const Foe) bool {
-        return f.hp != 0 and FoeFamily.of(f.kind).usesSwipe() and
-            (f.state == .windup or (f.state == .recover and !f.dash_recovery));
+    pub fn swipe(f: *const Foe) ?SwipeFamily {
+        if (f.hp == 0 or !(f.state == .windup or (f.state == .recover and !f.dash_recovery))) return null;
+        return f.family().swipe();
     }
 
     pub fn flashLevel(f: Foe) f32 {
@@ -698,7 +765,7 @@ pub const Foe = struct {
     }
 
     pub fn golemBlow(f: Foe) ?GolemBlow {
-        return if (f.family() == .golem) @enumFromInt(f.blow) else null;
+        return if (f.family() == .golem) std.enums.EnumIndexer(GolemBlow).keyForIndex(f.blow) else null;
     }
 
     pub fn stunThreshold(f: Foe) f32 {
@@ -726,6 +793,7 @@ pub const Foe = struct {
     fn wound(f: *Foe, damage: u8) void {
         f.hp -|= if (f.state == .stunned) damage *| stun_damage else damage;
         f.flash = hit_flash;
+        f.heal_charge = 0;
     }
 
     fn reel(f: *Foe, duration: f32) void {
@@ -749,6 +817,7 @@ pub const Foe = struct {
         f.state = .returning;
         f.pursuit = .{};
         f.flight_lift = 0;
+        f.heal_charge = 0;
     }
 
     fn windUp(f: *Foe, blow: u8) void {
@@ -838,16 +907,12 @@ pub const Action = enum {
         };
     }
 
-    pub fn shot(a: Action) ?Weight {
+    pub fn shot(a: Action) ?*const BowShot {
         return switch (a) {
-            .quick_shot => quick_shot,
-            .charged_shot => charged_shot,
+            .quick_shot => &quick_shot,
+            .charged_shot => &charged_shot,
             else => null,
         };
-    }
-
-    pub fn bowPull(a: Action) f32 {
-        return if (a == .charged_shot) bow.charged_pull else bow.quick_pull;
     }
 };
 
@@ -855,17 +920,33 @@ pub const Weapon = progression.Item;
 
 pub const HeldItem = struct {
     item: ?Weapon,
+    hand: progression.Hand,
     opacity: f32 = 1,
 
-    fn update(held: *HeldItem, item: ?Weapon, step: f32) void {
-        if (held.item == item) {
+    fn update(held: *HeldItem, next: HeldItem, step: f32) void {
+        if (held.item == next.item) {
+            held.hand = next.hand;
             held.opacity = @min(1, held.opacity + step);
         } else {
             held.opacity = @max(0, held.opacity - step);
-            if (held.opacity == 0) held.item = item;
+            if (held.opacity == 0) {
+                held.item = next.item;
+                held.hand = next.hand;
+            }
         }
     }
 };
+
+fn posedItems(loadout: progression.Loadout) struct { main: HeldItem, off: HeldItem } {
+    const right = loadout.wielded(.right);
+    const left = loadout.wielded(.left);
+    return .{
+        .main = .{ .item = right orelse left, .hand = if (right != null) .right else .left },
+        .off = .{ .item = if (right != null) left else null, .hand = .left },
+    };
+}
+
+const starting_items = posedItems(.{});
 
 fn strikeWeight(item: Weapon, action: Action) ?Weight {
     var weight = action.strike() orelse return null;
@@ -875,14 +956,14 @@ fn strikeWeight(item: Weapon, action: Action) ?Weight {
             weight.damage += 2;
             weight.cost += 4;
             weight.advance *= 0.82;
-            weight.stun *= 1.5;
+            weight.hit.stun *= 1.5;
         },
         .poleaxe => {
-            weight.time = if (action == .heavy) poleaxe_heavy_time else 0.52;
+            weight.time = if (action == .heavy) 0.80 else 0.52;
             weight.damage += 3;
             weight.cost += 7;
             weight.advance *= 1.12;
-            weight.knockback *= 1.3;
+            weight.hit.knockback *= 1.3;
         },
         else => {},
     }
@@ -891,6 +972,32 @@ fn strikeWeight(item: Weapon, action: Action) ?Weight {
 
 const cast_time: f32 = 0.48;
 const cast_release: f32 = 0.55;
+const bow_ready_share: f32 = 0.75;
+const action_recovery_delay: f32 = 0.28;
+const Charge = struct {
+    const Source = enum { heavy, off_hand };
+    const Phase = enum { drawing, committed, held };
+    source: Source,
+    phase: Phase = .drawing,
+
+    fn releaseAim(charge: Charge, input: Input) ?V {
+        return switch (charge.source) {
+            .heavy => input.heavy_release_aim,
+            .off_hand => input.guard_release_aim,
+        };
+    }
+
+    fn held(charge: Charge, input: Input) bool {
+        return switch (charge.source) {
+            .heavy => input.heavy_held,
+            .off_hand => input.guard,
+        };
+    }
+
+    fn released(charge: Charge, input: Input) bool {
+        return charge.releaseAim(input) != null or !charge.held(input);
+    }
+};
 const cast_stamina: f32 = 12;
 const cast_mana: f32 = 9;
 const firebolt_speed: f32 = 15;
@@ -908,7 +1015,7 @@ pub const Firebolt = struct {
 
 pub const Arrow = struct {
     flight: Flight,
-    action: Action,
+    shot: *const BowShot,
 
     const fade_time: f32 = 0.15;
 
@@ -930,6 +1037,7 @@ fn foeContact(tip: V, next: V, foe: *const Foe) ?f32 {
     return interval.low;
 }
 const Jolt = struct { shake: f32, low: f32, high: f32 };
+const GroundJolt = struct { began: f32, strength: f32 };
 
 pub const Feedback = enum {
     none,
@@ -948,7 +1056,7 @@ pub const Feedback = enum {
     }
 };
 
-pub const foe_slots = 64;
+pub const foe_slots = 192;
 const empty_slot = blk: {
     var foe = Foe.spawn(.slime_quarter, v(0, 0, -1000));
     foe.hp = 0;
@@ -1104,7 +1212,7 @@ pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, cr
 
 test "a bridge opens from its felling bank after it lands and supports crossing in both directions" {
     const world = @import("world.zig");
-    var map = try world.loadBundled(world.fixtureName("bridges"));
+    var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -1161,11 +1269,47 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     try std.testing.expect(area.bridges()[0].landed() and area.bridges()[1].landed());
 }
 
+test "a bridge touchdown raises dust on its far bank and sends one jolt" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = Game.fresh(area);
+    const span = area.bridges()[0];
+    g.update(.{ .interact = true }, area);
+    advance(&g, ticksOf(arena.bridge.fall_time / 2), .{}, area);
+    try std.testing.expect(!area.bridges()[0].landed() and g.cameraKick() == null and g.motor_low == 0);
+    for (0..ticksOf(arena.bridge.fall_time)) |_| {
+        g.update(.{}, area);
+        if (area.bridges()[0].landed()) break;
+    } else return error.BridgeDidNotLand;
+    try std.testing.expect(g.shake > 0 and g.motor_low > 0 and g.cameraKick() != null);
+    try std.testing.expectEqual(g.time, g.ground_jolt.?.began);
+    var dust: usize = 0;
+    for (&g.fx.particles) |*particle| {
+        if (particle.life == 0 or particle.kind != .landing_dust) continue;
+        try std.testing.expect(distXZ(particle.pos, span.tip) < span.half_width + 0.2);
+        try std.testing.expect(!area.groundMap().wet(particle.pos.x, particle.pos.z));
+        dust += 1;
+    }
+    try std.testing.expect(dust > 0);
+    const emitted = g.fx.next_particle;
+    const impact = g.ground_jolt.?.began;
+    advance(&g, ticksOf(quake_during / 4), .{}, area);
+    try std.testing.expect(g.cameraKick().?.length() > 0);
+    advance(&g, ticksOf(arena.bridge.rebound_time), .{}, area);
+    try std.testing.expectEqual(emitted, g.fx.next_particle);
+    try std.testing.expectEqual(impact, g.ground_jolt.?.began);
+    try std.testing.expect(g.cameraKick() == null and area.bridges()[0].rebound == 0);
+}
+
 const FoeTrail = struct {
     const capacity = blk: {
         var longest: f32 = 0;
         for (std.enums.values(FoeKind)) |kind| {
-            if (!FoeFamily.of(kind).usesSwipe()) continue;
+            if (FoeFamily.of(kind).swipe() == null) continue;
             for (tuning(kind).blows) |blow| longest = @max(longest, blow.tell);
         }
         break :blk ticksOf(trail_fraction * longest);
@@ -1176,7 +1320,7 @@ const FoeTrail = struct {
     len: usize = 0,
 
     fn record(trail: *FoeTrail, foe: *const Foe) void {
-        if (!foe.tracksSwipe()) {
+        if (foe.swipe() == null) {
             trail.len = 0;
             return;
         }
@@ -1243,15 +1387,15 @@ pub const Game = struct {
     flasks: u8 = flask_count,
     arrows: u8 = starting_arrows,
     loadout: progression.Loadout = .{},
+    pending_loadout: ?progression.Loadout = null,
     passives: progression.Tree = .{},
     memorized: ?progression.Spell = null,
     attack_weapon: Weapon = .sword,
     queued_weapon: Weapon = .sword,
     attack_left: bool = false,
     queued_left: bool = false,
-    held_main: HeldItem = .{ .item = .sword },
-    held_off: HeldItem = .{ .item = .buckler },
-    weapon_blend: f32 = 0,
+    held_main: HeldItem = starting_items.main,
+    held_off: HeldItem = starting_items.off,
     bow_direction: V = v(0, 0, -1),
     firebolts: std.BoundedArray(Firebolt, 12) = .{},
     dry_bow: f32 = 0,
@@ -1262,6 +1406,7 @@ pub const Game = struct {
     chain: f32 = 0,
     cut: melee.Cut = .fore,
     roll_heading: V = v(0, 0, -1),
+    compact_body: bool = false,
     attack_roots: ?[trail_ticks]V = null,
     timer: f32 = 0,
     duration: f32 = 0,
@@ -1271,6 +1416,8 @@ pub const Game = struct {
     guard: bool = false,
     parry_spent: bool = false,
     queued: Action = .idle,
+    charge: ?Charge = null,
+    queued_charge: ?Charge = null,
     queue_time: f32 = 0,
     queue_direction: V = zero,
     struck: std.StaticBitSet(foe_slots) = .initEmpty(),
@@ -1278,6 +1425,7 @@ pub const Game = struct {
     feedback: Feedback = .none,
     feedback_time: f32 = 0,
     shake: f32 = 0,
+    ground_jolt: ?GroundJolt = null,
     motor_low: f32 = 0,
     motor_high: f32 = 0,
     fx: fx.Effects = .{},
@@ -1288,43 +1436,103 @@ pub const Game = struct {
 
     pub fn takeTraveler(g: *Game, source: *const Game) void {
         inline for (.{
-            "stats", "hp", "stamina", "flasks", "souls", "poison", "venom", "poison_debt", "gassed",
-            "acquired", "pending_notices", "arrows", "loadout", "weapon_blend", "passives", "memorized", "mana",
+            "stats", "hp", "stamina", "rest", "sprint_exhausted", "flasks", "souls", "poison", "venom", "poison_debt", "gassed",
+            "acquired", "pending_notices", "arrows", "passives", "memorized", "mana",
         }) |field| @field(g, field) = @field(source, field);
+        g.loadout = source.configuredLoadout();
+        g.pending_loadout = null;
         const clock_offset = g.time - source.time;
         if (g.acquired) |*a| a.at += clock_offset;
         for (g.pending_notices.slice()) |*notice_| notice_.at += clock_offset;
         g.velocity = zero;
         g.target = null;
         g.guard = false;
+        g.sprint_denied = false;
         g.action = .idle;
+        g.charge = null;
         g.timer = 0;
         g.duration = 0;
         g.attack_roots = null;
         g.attack_left = false;
-        g.queue_time = 0;
-        g.queued = .idle;
+        g.clearQueue();
         g.motor_low = 0;
         g.motor_high = 0;
         g.snapHeldItems();
     }
 
-    pub fn weapon(g: *const Game) Weapon {
+    const AttackGear = struct { item: Weapon, left: bool = false };
+
+    fn attackGear(g: *const Game) AttackGear {
         const right = g.loadout.wielded(.right);
-        if (right) |item| if (item != .buckler) return item;
-        return g.loadout.wielded(.left) orelse right orelse unreachable;
+        if (right) |item| if (item != .buckler) return .{ .item = item };
+        if (g.loadout.wielded(.left)) |item| return .{ .item = item, .left = right != null and item != .buckler };
+        return .{ .item = right orelse unreachable };
+    }
+
+    fn offHandAttack(g: *const Game, input: Input) ?AttackGear {
+        if (!input.guard_pressed or g.hasBuckler()) return null;
+        return .{ .item = g.loadout.wielded(.left) orelse return null, .left = g.loadout.wielded(.right) != null };
+    }
+
+    pub fn weapon(g: *const Game) Weapon {
+        return g.attackGear().item;
     }
 
     pub fn hasBuckler(g: *const Game) bool {
         return g.loadout.wielded(.right) == .buckler or g.loadout.wielded(.left) == .buckler;
     }
 
+    fn canSwapEquipment(g: *const Game) bool {
+        return g.action == .idle and g.climb == null;
+    }
+
+    pub fn configuredLoadout(g: *const Game) progression.Loadout {
+        return g.pending_loadout orelse g.loadout;
+    }
+
+    pub fn editLoadout(g: *Game, loadout: progression.Loadout) void {
+        if (g.canSwapEquipment()) {
+            g.loadout = loadout;
+            g.pending_loadout = null;
+        } else g.pending_loadout = loadout;
+        g.clearQueue();
+    }
+
+    fn clearQueue(g: *Game) void {
+        g.queued = .idle;
+        g.queued_charge = null;
+        g.queue_time = 0;
+    }
+
     fn snapHeldItems(g: *Game) void {
-        const right = g.loadout.wielded(.right);
-        const left = g.loadout.wielded(.left);
-        g.held_main = .{ .item = right orelse left };
-        g.held_off = .{ .item = if (right != null) left else null };
-        g.weapon_blend = if (g.weapon() == .bow) 1 else 0;
+        const items = posedItems(g.loadout);
+        g.held_main = items.main;
+        g.held_off = items.off;
+    }
+
+    fn updateHeldItems(g: *Game) void {
+        const items = posedItems(g.loadout);
+        const swap_step = tick / 0.16;
+        const ready_at: f32 = switch (g.action) {
+            .swing => melee.light_start,
+            .heavy => melee.heavy_start,
+            .quick_shot, .charged_shot => g.action.shot().?.weight.contact * bow_ready_share,
+            .cast => cast_release,
+            .parry => parry_open,
+            else => 0,
+        };
+        const action_step = if (ready_at > 0) 2 * tick / @max(tick, g.duration * ready_at - 2 * tick) else 0;
+        g.held_main.update(items.main, @max(2 * swap_step, action_step));
+        g.held_off.update(items.off, @max(swap_step, action_step));
+    }
+
+    pub fn heldForHand(g: *const Game, hand: progression.Hand) ?HeldItem {
+        var visible: ?HeldItem = null;
+        for ([_]HeldItem{ g.held_main, g.held_off }) |held| {
+            if (held.item == null or held.hand != hand) continue;
+            if (visible == null or held.opacity > visible.?.opacity) visible = held;
+        }
+        return visible;
     }
 
     pub fn atCrystal(g: *const Game) bool {
@@ -1358,18 +1566,26 @@ pub const Game = struct {
 
     fn refreshStats(g: *Game, refill: bool) void {
         g.stats = Stats.fromTree(g.passives);
-        g.hp = if (refill) g.stats.maxHp() else @min(g.hp, g.stats.maxHp());
-        g.stamina = if (refill) g.stats.maxStamina() else @min(g.stamina, g.stats.maxStamina());
-        g.mana = if (refill) g.stats.maxMana() else @min(g.mana, g.stats.maxMana());
+        if (refill) return g.refillResources();
+        g.hp = @min(g.hp, g.stats.maxHp());
+        g.stamina = @min(g.stamina, g.stats.maxStamina());
+        g.mana = @min(g.mana, g.stats.maxMana());
+    }
+
+    fn refillResources(g: *Game) void {
+        g.hp = g.stats.maxHp();
+        g.stamina = g.stats.maxStamina();
+        g.mana = g.stats.maxMana();
     }
 
     pub fn character(g: *const Game) progression.Character {
-        return .{ .souls = if (g.state == .dead) 0 else g.souls, .loadout = g.loadout, .tree = g.passives, .memorized = g.memorized };
+        return .{ .souls = if (g.state == .dead) 0 else g.souls, .loadout = g.configuredLoadout(), .tree = g.passives, .memorized = g.memorized };
     }
 
     pub fn restoreCharacter(g: *Game, saved: progression.Character) void {
         g.souls = saved.souls;
         g.loadout = saved.loadout;
+        g.pending_loadout = null;
         g.passives = saved.tree;
         g.memorized = saved.memorized;
         g.snapHeldItems();
@@ -1423,17 +1639,23 @@ pub const Game = struct {
 
     pub fn bowRaise(g: *const Game) f32 {
         const shot = g.action.shot() orelse return 0;
-        return calc.window(g.actionProgress(), 0, shot.contact * 0.75, shot.contact + 0.03, 1);
+        const contact = shot.weight.contact;
+        return calc.window(g.actionProgress(), 0, contact * bow_ready_share, contact + 0.03, 1);
+    }
+
+    pub fn holdsCharge(g: *const Game) bool {
+        const charge = g.charge orelse return false;
+        return charge.phase != .committed;
     }
 
     pub fn bowGlint(g: *const Game) f32 {
         if (g.action != .charged_shot) return 0;
-        const release = charged_shot.contact;
+        const release = charged_shot.weight.contact;
         return calc.window(g.actionProgress(), release - 0.22, release - 0.09, release - 0.055, release + 0.04);
     }
 
     fn bowShelf(g: *const Game) V {
-        return melee.bodyFrame(g.pos, g.face, 0, 0).point(bow.hand.add(v(0, bow.shelf, 0)));
+        return melee.bodyFrame(g.pos, g.face, 0, 0).point(bow.shelfAt(bow.hand));
     }
 
     fn aimProjectile(g: *const Game, origin: V, fallback_pitch: f32) V {
@@ -1684,14 +1906,14 @@ pub const Game = struct {
     fn sit(g: *Game, i: usize, area: *arena.Arena) void {
         const foot = g.crystals.get(i).at.site().foot;
         const toward = faceToward(foot, g.pos, g.face);
-        const candidate = area.grounded(area.move(g.pos, offset(v(foot.x, g.pos.y, foot.z), toward, crystal_model.seat_gap)));
+        const candidate = area.grounded(g.moveHero(g.pos, offset(v(foot.x, g.pos.y, foot.z), toward, crystal_model.seat_gap), area));
         const seat = if (@abs(candidate.y - g.pos.y) <= arena.terrain.stride_reach)
             candidate
         else
             area.grounded(g.pos);
         g.resting = .{ .crystal = i, .from = g.pos, .seat = seat, .face_from = g.face, .face_to = faceToward(seat, foot, g.face) };
         g.action = .idle;
-        g.queued = .idle;
+        g.clearQueue();
         g.guard = false;
         g.target = null;
         g.velocity = zero;
@@ -1700,9 +1922,7 @@ pub const Game = struct {
     fn renew(g: *Game, area: *arena.Arena) void {
         const r = &g.resting.?;
         r.renewed = true;
-        g.hp = g.stats.maxHp();
-        g.stamina = g.stats.maxStamina();
-        g.mana = g.stats.maxMana();
+        g.refillResources();
         g.flasks = flask_count;
         g.poison = 0;
         g.gassed = 0;
@@ -1732,7 +1952,7 @@ pub const Game = struct {
         g.pos = rl.math.vector3Lerp(r.from, r.seat, settle);
         g.face = calc.directionOrFacing(rl.math.vector3Lerp(r.face_from, r.face_to, settle), r.face_to);
         if (!r.renewed and r.age >= sit_time + curtain_down) g.renew(area);
-        if (r.listening() and (input.interact or input.moving() or input.requestedAction() != .idle)) r.rising = r.age;
+        if (r.listening() and (input.interact or input.moving() or input.requestedAction() != .idle or g.offHandAttack(input) != null)) r.rising = r.age;
     }
 
     fn kindleCrystals(g: *Game) void {
@@ -1744,15 +1964,16 @@ pub const Game = struct {
 
     pub fn rise(g: *Game, area: *arena.Arena) void {
         const spot = g.respawn orelse Respawn.start(area);
+        const loadout = g.configuredLoadout();
         inline for (std.meta.fields(Game)) |field| {
             if (comptime persists_death.contains(@field(Field, field.name))) continue;
             @field(g, field.name) = field.defaultValue().?;
         }
         g.pos = spot.pos;
         g.face = spot.face;
-        g.hp = g.stats.maxHp();
-        g.stamina = g.stats.maxStamina();
-        g.mana = g.stats.maxMana();
+        g.compact_body = !area.fitsAt(g.pos, arena.actor_radius);
+        g.refillResources();
+        g.loadout = loadout;
         g.snapHeldItems();
         for (g.crystals.slice()) |*c| c.glow = 0;
         g.returnFoes(area);
@@ -1764,7 +1985,7 @@ pub const Game = struct {
     };
     const persists_death = persists: {
         @setEvalBranchQuota(10_000);
-        break :persists std.EnumSet(Field).initMany(&.{ .items, .chests, .crystals, .caves, .can_leave_cave, .respawn, .drop_luck, .pending_notices, .acquired, .birds, .rats, .schools, .luck, .vision, .time, .weather, .fx, .arrows, .loadout, .weapon_blend, .passives, .memorized, .stats });
+        break :persists std.EnumSet(Field).initMany(&.{ .items, .chests, .crystals, .caves, .can_leave_cave, .respawn, .drop_luck, .pending_notices, .acquired, .birds, .rats, .schools, .luck, .vision, .time, .weather, .fx, .arrows, .loadout, .passives, .memorized, .stats });
     };
 
     fn acquire(g: *Game, item: Item, shown_at: f32) void {
@@ -1808,6 +2029,47 @@ pub const Game = struct {
         g.advanceTick(input, area);
     }
 
+    fn bodyRadius(g: *const Game) f32 {
+        return if (g.compact_body or g.action == .roll) roll_radius else arena.actor_radius;
+    }
+
+    fn moveHero(g: *const Game, from: V, target: V, area: *arena.Arena) V {
+        const radius = g.bodyRadius();
+        if (radius == arena.actor_radius) return area.move(from, target);
+        const next = area.moveWithRadius(from, target, radius);
+        const delta = next.subtract(from);
+        const step_sq = calc.dotXZ(delta, delta);
+        if (step_sq == 0) return next;
+        var stop: f32 = 1;
+        for (&g.foes) |*foe| {
+            if (foe.hp == 0 or @abs(from.y - foe.pos.y) >= body_height) continue;
+            const gap = from.subtract(foe.pos);
+            const approach = calc.dotXZ(gap, delta);
+            if (approach >= 0) continue;
+            const reach = radius + foe.tune().girth - arena.touch_eps;
+            const clearance = calc.dotXZ(gap, gap) - reach * reach;
+            if (clearance <= 0) return from;
+            const discriminant = approach * approach - step_sq * clearance;
+            if (discriminant > 0) stop = @min(stop, (-approach - @sqrt(discriminant)) / step_sq);
+        }
+        if (stop >= 1) return next;
+        const clipped = offset(from, delta, stop);
+        return if (area.fitsAt(clipped, radius)) clipped else from;
+    }
+
+    fn restoreBody(g: *Game, area: *arena.Arena) void {
+        if (!g.compact_body or g.action == .roll or g.state == .dead or g.resting != null) return;
+        const candidate = area.move(g.pos, g.pos);
+        if (!area.fitsAt(candidate, arena.actor_radius)) return;
+        for (&g.foes) |*foe| {
+            if (foe.hp == 0 or @abs(candidate.y - foe.pos.y) >= body_height) continue;
+            const reach = arena.actor_radius + foe.tune().girth - arena.touch_eps;
+            if (calc.distSquaredXZ(candidate, foe.pos) < reach * reach) return;
+        }
+        g.pos = candidate;
+        g.compact_body = false;
+    }
+
     // One tick on the pursuit budget already granted, so a frame's catch-up ticks share one budget.
     pub fn advanceTick(g: *Game, input: Input, area: *arena.Arena) void {
         if (g.action.strike() != null) {
@@ -1816,18 +2078,27 @@ pub const Game = struct {
                 roots[0] = g.pos;
             }
         }
+        var checked: ?struct { index: usize, hero: V, foe: V } = null;
         defer {
-            g.refreshTarget(area);
+            const unchanged = if (checked) |lock|
+                g.state == .playing and g.target == lock.index and g.foes[lock.index].hp > 0 and
+                    std.meta.eql(lock.hero, g.pos) and std.meta.eql(lock.foe, g.foes[lock.index].pos)
+            else
+                false;
+            if (!unchanged) g.refreshTarget(area);
             g.motion.trackElevation(g.lockElevation(), tick);
         }
         const before = g.pos;
         const heading = g.face;
         var walking = false;
         defer g.motion.step(v(g.pos.x - before.x, 0, g.pos.z - before.z), g.face, heading, walking, g.guard, if (g.action == .roll) calc.arch(g.actionProgress()) else 0, g.time, tick);
-        defer if (g.climb == null) area.settle(&g.pos, &g.fall, tick);
+        defer if (g.climb == null) {
+            area.settle(&g.pos, &g.fall, tick);
+            g.restoreBody(area);
+        };
         if (g.climb != null) g.velocity = zero;
         g.time += tick;
-        area.advanceBridges(tick);
+        const bridge_landings = area.advanceBridges(tick);
         var remaining = g.items.len;
         while (remaining > 0) {
             remaining -= 1;
@@ -1854,21 +2125,20 @@ pub const Game = struct {
         countDown(&g.stamina_flash);
         countDown(&g.mana_flash);
         countDown(&g.dry_bow);
-        const swap_step = tick / 0.16;
-        const right = g.loadout.wielded(.right);
-        const left = g.loadout.wielded(.left);
-        g.held_main.update(right orelse left, 2 * swap_step);
-        g.held_off.update(if (right != null) left else null, swap_step);
-        g.weapon_blend = calc.approach(g.weapon_blend, if (g.weapon() == .bow) 1 else 0, swap_step, swap_step);
+        if (g.canSwapEquipment()) if (g.pending_loadout) |loadout| g.editLoadout(loadout);
+        defer g.updateHeldItems();
         g.shake = @max(0, g.shake - 4.2 * tick);
         g.motor_low = @max(0, g.motor_low - 3.2 * tick);
         g.motor_high = @max(0, g.motor_high - 5.2 * tick);
+        var landed = bridge_landings.iterator(.{});
+        while (landed.next()) |i| g.bridgeImpact(area.bridges()[i], area);
         countDown(&g.feedback_time);
         if (g.feedback_time == 0) g.feedback = .none;
-        drift(&g.pos, &g.velocity, 10, area);
+        drift(&g.pos, &g.velocity, 10, area, g);
         for (&g.foes, &g.foe_trails) |*f, *trail| {
             trail.record(f);
             countDown(&f.flash);
+            countDown(&f.heal_motes);
             if (f.hp == 0) {
                 const age = if (f.slain) |*seconds| seconds else continue;
                 const spits = @floor(age.* / slime_model.spit_interval);
@@ -1876,21 +2146,17 @@ pub const Game = struct {
                 if (f.family() == .slime and @floor(age.* / slime_model.spit_interval) > spits) g.spitGoo(f);
                 if (age.* >= f.corpseHold() + corpse_fade) f.slain = null;
             }
-            drift(&f.pos, &f.velocity, 8, area);
+            drift(&f.pos, &f.velocity, 8, area, null);
             if (!f.tune().sac and f.climb == null) area.settle(&f.pos, &f.fall, tick);
         }
         g.kindleCrystals();
         if (g.state == .dead) {
-            g.advanceArrows(area, false);
-            g.advanceFirebolts(area, false);
-            g.advanceSpines(before, area, false);
+            g.advanceProjectiles(before, area, false);
             g.death_age = @min(fall_time, g.death_age + tick);
             return;
         }
         if (g.resting != null) {
-            g.advanceArrows(area, false);
-            g.advanceFirebolts(area, false);
-            g.advanceSpines(before, area, false);
+            g.advanceProjectiles(before, area, false);
             g.advanceRest(input, area);
             walking = false;
             return;
@@ -1905,9 +2171,14 @@ pub const Game = struct {
 
         countDown(&g.rest);
         countDown(&g.queue_time);
-        if (g.queue_time == 0) g.queued = .idle;
+        if (g.queue_time == 0 and g.queued != .idle) g.clearQueue();
+        if (g.queued_charge) |*charge| if (charge.phase == .drawing and charge.released(input)) {
+            charge.phase = .committed;
+            if (charge.releaseAim(input)) |aim| g.queue_direction = calc.directionOrFacing(aim, g.queue_direction);
+        };
         countDown(&g.chain);
         g.refreshTarget(area);
+        if (g.target) |i| checked = .{ .index = i, .hero = g.pos, .foe = g.foes[i].pos };
         if (input.toggle_lock) {
             g.target = if (g.target == null) g.nearestTarget(area) else null;
         } else if (g.target) |i| {
@@ -1915,24 +2186,21 @@ pub const Game = struct {
         }
         const locked_aim = g.lockedFacing(g.face);
         const aim = locked_aim orelse input.facingDirection();
-        if ((input.swap_weapon or input.swap_left) and g.action == .idle and g.climb == null) {
+        if ((input.swap_weapon or input.swap_left) and g.canSwapEquipment()) {
             if (input.swap_weapon) g.loadout.cycle(.right);
             if (input.swap_left) g.loadout.cycle(.left);
-            g.queued = .idle;
+            g.clearQueue();
         }
         var request = input.requestedAction();
-        var selected = g.weapon();
-        const both_held = g.loadout.wielded(.right) != null and g.loadout.wielded(.left) != null;
-        var from_left = both_held and g.loadout.wielded(.right) == .buckler and selected != .buckler;
+        var charge_source: ?Charge.Source = if (request == .heavy) .heavy else null;
+        var gear = g.attackGear();
         if (request == .parry and !g.hasBuckler()) request = .idle;
-        if (request == .idle and input.guard_pressed and !g.hasBuckler()) {
-            if (g.loadout.wielded(.left)) |left_item| {
-                selected = left_item;
-                from_left = both_held;
-                request = .swing;
-            }
-        }
-        if (request == .swing or request == .heavy) request = switch (selected) {
+        if (request == .idle) if (g.offHandAttack(input)) |off_hand| {
+            gear = off_hand;
+            request = .swing;
+            charge_source = .off_hand;
+        };
+        if (request == .swing or request == .heavy) request = switch (gear.item) {
             .sword, .mace, .poleaxe => request,
             .bow => if (request == .heavy) .charged_shot else .quick_shot,
             .wand, .staff => .cast,
@@ -1940,20 +2208,30 @@ pub const Game = struct {
         };
         if (request != .idle and (request != .parry or g.climb == null)) {
             g.queued = request;
-            g.queued_weapon = selected;
-            g.queued_left = from_left;
+            g.queued_charge = if (request == .charged_shot or request == .cast)
+                (if (charge_source) |source| .{ .source = source } else null)
+            else null;
+            g.queued_weapon = gear.item;
+            g.queued_left = gear.left;
             g.queue_warned = false;
             g.queue_time = if (request == .swing and g.action == .swing) g.timer + queue_window else queue_window;
-            const free_direction = if (input.combat_press) |press| press.direction else input.combatDirection();
+            var free_direction = if (input.combat_press) |press| press.direction else input.combatDirection();
+            if (g.queued_charge) |*charge| {
+                if (!charge.held(input)) {
+                    charge.phase = .committed;
+                    if (charge.releaseAim(input)) |release_aim| free_direction = calc.directionOrFacing(release_aim, free_direction);
+                }
+            }
             const directional_roll = if (input.combat_press) |press| press.moving_roll else input.movingRoll();
             g.queue_direction = if (directional_roll) free_direction else locked_aim orelse free_direction;
         }
-        g.guard = g.hasBuckler() and g.climb == null and g.action == .idle and input.guard;
+        g.guard = g.hasBuckler() and g.climb == null and g.action == .idle and input.guardActive();
         if (g.stamina <= 0) g.sprint_exhausted = true;
         if (g.stamina >= sprint_recovery) g.sprint_exhausted = false;
         const denied_run = g.action == .idle and input.run and !g.guard and g.sprint_exhausted and input.moving();
         if (denied_run and !g.sprint_denied) g.warnStamina();
         g.sprint_denied = denied_run;
+        var action_input = input;
         if (g.climb) |*c| {
             if (area.climbStep(c, &g.pos, &g.face, tick)) g.climb = null;
         } else if (g.action == .idle) {
@@ -1961,12 +2239,12 @@ pub const Game = struct {
             if (g.queued.shot() != null and g.arrows == 0) {
                 g.dry_bow = stamina_flash_time;
                 g.jolt(.{ .shake = 0, .low = 0, .high = 0.08 });
-                g.queued = .idle;
+                g.clearQueue();
             }
             if (g.queued == .cast and (g.memorized == null or g.mana < cast_mana or g.firebolts.len == g.firebolts.capacity())) {
                 g.mana_flash = stamina_flash_time;
                 g.jolt(.{ .shake = 0, .low = 0, .high = 0.08 });
-                g.queued = .idle;
+                g.clearQueue();
             }
             const stamina_cost = cost(g.queued, g.queued_weapon);
             if (g.queued != .idle and g.stamina < stamina_cost and !g.queue_warned) {
@@ -1976,8 +2254,13 @@ pub const Game = struct {
             if (g.queued != .idle and g.stamina >= stamina_cost) {
                 const attack_direction = if (g.queued == .roll) g.queue_direction else locked_aim orelse g.queue_direction;
                 g.face = calc.directionOrFacing(attack_direction, g.face);
-                g.startWith(g.queued, g.queued_weapon, g.queued_left);
-                g.queued = .idle;
+                g.startWith(g.queued, g.queued_weapon, g.queued_left, g.queued_charge);
+                action_input.heavy_release_aim = null;
+                action_input.guard_release_aim = null;
+                if (g.charge) |charge| if (charge.phase == .committed) {
+                    action_input.aim = zero;
+                };
+                g.clearQueue();
             } else if (input.heal and g.flasks > 0 and g.hp < g.stats.maxHp()) {
                 g.flasks -= 1;
                 g.hp = @min(g.stats.maxHp(), g.hp +| flask_heal);
@@ -1989,7 +2272,7 @@ pub const Game = struct {
                 g.guard = false;
             } else {
                 const velocity = input.moveVelocity(g.guard, !g.sprint_exhausted);
-                const next = travel(g.pos, velocity, tick, area);
+                const next = g.moveHero(g.pos, offset(g.pos, velocity, tick), area);
                 if (input.run and !g.guard and !g.sprint_exhausted) {
                     const distance = distXZ(g.pos, next);
                     if (distance > arena.touch_eps) {
@@ -2003,11 +2286,9 @@ pub const Game = struct {
         }
         if (g.rest == 0) g.stamina = @min(g.stats.maxStamina(), g.stamina + g.stats.staminaRegen(g.guard) * tick);
         if (g.action != .cast and request != .cast) g.mana = @min(g.stats.maxMana(), g.mana + g.stats.manaRegen() * tick);
-        g.advanceAction(input, &walking, area);
+        g.advanceAction(action_input, &walking, area);
         if (g.state != .playing) return;
-        g.advanceArrows(area, true);
-        g.advanceFirebolts(area, true);
-        g.advanceSpines(before, area, true);
+        g.advanceProjectiles(before, area, true);
         if (g.state != .playing) return;
         for (&g.foes, 0..) |*f, i| {
             if (f.hp == 0) continue;
@@ -2024,16 +2305,18 @@ pub const Game = struct {
             }
             const girth = f.tune().girth;
             for (g.foes[0..i]) |*other| {
-                if (other.hp > 0) separate(&f.pos, &other.pos, foe_spacing + girth + other.tune().girth - 2 * arena.actor_radius, 0.5, f.tune().sac, other.tune().sac, area);
+                if (other.hp > 0) separate(&f.pos, &other.pos, foe_spacing + girth + other.tune().girth - 2 * arena.actor_radius, 0.5, f.tune().sac, other.tune().sac, area, null);
             }
-            const solid = if (g.action == .roll) calc.ease(g.actionProgress(), roll_recovery_start, 0.97) else 1;
-            separate(&f.pos, &g.pos, (arena.actor_radius + girth) * solid, 0.78, f.tune().sac, false, area);
+            separate(&f.pos, &g.pos, g.bodyRadius() + girth, 0.78, f.tune().sac, false, area, g);
         }
     }
 
+    fn actionWeight(action: Action, item: Weapon) ?Weight {
+        return strikeWeight(item, action) orelse if (action.shot()) |shot| shot.weight else null;
+    }
+
     fn cost(action: Action, item: Weapon) f32 {
-        if (strikeWeight(item, action)) |w| return w.cost;
-        if (action.shot()) |w| return w.cost;
+        if (actionWeight(action, item)) |w| return w.cost;
         return switch (action) {
             .roll => roll_cost,
             .cast => cast_stamina,
@@ -2042,12 +2325,13 @@ pub const Game = struct {
     }
 
     pub fn start(g: *Game, action: Action) void {
-        g.startWith(action, g.weapon(), false);
+        const gear = g.attackGear();
+        g.startWith(action, gear.item, gear.left, if (action == .charged_shot) .{ .source = .heavy, .phase = .committed } else null);
     }
 
-    fn startWith(g: *Game, action: Action, item: Weapon, left: bool) void {
+    fn startWith(g: *Game, action: Action, item: Weapon, left: bool, charge: ?Charge) void {
         if (action.strike() != null) g.attack_roots = @as([trail_ticks]V, @splat(g.pos));
-        const duration: f32 = if (strikeWeight(item, action) orelse action.shot()) |w| w.time else switch (action) {
+        const duration: f32 = if (actionWeight(action, item)) |w| w.time else switch (action) {
             .roll => roll_time,
             .parry => parry_duration,
             .stagger => stagger_time,
@@ -2057,6 +2341,7 @@ pub const Game = struct {
         g.cut = if (action == .swing and g.chain > 0 and g.cut == .fore) .back else .fore;
         g.chain = 0;
         g.action = action;
+        g.charge = charge;
         g.attack_weapon = item;
         g.attack_left = left and (action.strike() != null or action == .cast);
         g.timer = duration;
@@ -2067,8 +2352,9 @@ pub const Game = struct {
         g.parry_spent = false;
         g.stamina -= cost(action, item);
         if (action == .cast) g.mana -= cast_mana;
-        g.rest = duration + 0.28;
+        g.rest = duration + action_recovery_delay;
         if (action == .roll) {
+            g.compact_body = true;
             g.roll_heading = g.face;
             g.fx.burst(.dust, g.pos, offset(zero, g.face, -1), 8, 0.55);
         }
@@ -2076,13 +2362,20 @@ pub const Game = struct {
 
     fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena) void {
         if (g.action == .idle) return;
+        if (g.charge) |*charge| {
+            const aim = if (charge.phase == .committed) input.aim else charge.releaseAim(input) orelse input.aim;
+            if (charge.phase == .drawing and charge.released(input)) charge.phase = .committed;
+            g.face = g.lockedFacing(g.face) orelse calc.directionOrFacing(aim, g.face);
+            g.pos = g.moveHero(g.pos, offset(g.pos, input.velocityAt(hero_motion.guard_speed), tick), area);
+            walking.* = input.moving();
+        }
         const before = g.actionProgress();
         countDown(&g.timer);
         const progress = g.actionProgress();
         switch (g.action) {
             .roll => {
                 const exit = calc.ease(progress, 0.27, roll_exit_end);
-                const stride = input.moveVelocity(g.hasBuckler() and input.guard, !g.sprint_exhausted and g.stamina > 0);
+                const stride = input.moveVelocity(g.hasBuckler() and input.guardActive(), !g.sprint_exhausted and g.stamina > 0);
                 const forward = rl.math.vector3Scale(g.roll_heading, 11.8);
                 if (progress >= roll_turn_start) {
                     const desired = g.lockedFacing(g.roll_heading) orelse input.facingDirection();
@@ -2091,7 +2384,7 @@ pub const Game = struct {
                     g.face = turnToward(g.roll_heading, aim, turn);
                 }
                 const velocity = rl.math.vector3Lerp(forward, stride, exit);
-                g.pos = travel(g.pos, velocity, tick, area);
+                g.pos = g.moveHero(g.pos, offset(g.pos, velocity, tick), area);
                 walking.* = progress >= roll_recovery_start and input.moving();
             },
             .swing, .heavy => {
@@ -2100,12 +2393,12 @@ pub const Game = struct {
                 const lunge_from = w.contact - 0.19;
                 const lunge_to = w.contact + 0.11;
                 const push = calc.ease(progress, lunge_from, lunge_to) - calc.ease(before, lunge_from, lunge_to);
-                if (push > 0) g.pos = travel(g.pos, g.face, w.advance * push, area);
+                if (push > 0) g.pos = g.moveHero(g.pos, offset(g.pos, g.face, w.advance * push), area);
                 const crossing = before < w.contact and progress >= w.contact;
                 if (crossing) g.motor_high = @max(g.motor_high, w.rumble);
                 const active = if (heavy) progress >= melee.heavy_active_start and before < melee.heavy_end else crossing;
                 if (active) {
-                    const blade: ?melee.CuttingEdge = if (heavy and g.attack_weapon == .sword) .init(g.pos, g.face, progress) else null;
+                    const blade: ?melee.CuttingEdge = if (heavy and g.attack_weapon == .sword) .init(g.pos, g.face, progress, g.attack_left) else null;
                     const reach = light_reach + (if (g.attack_weapon == .poleaxe) @as(f32, 0.55) else 0);
                     for (&g.foes, 0..) |*f, i| {
                         if (f.hp == 0 or g.struck.isSet(i)) continue;
@@ -2119,17 +2412,31 @@ pub const Game = struct {
                     if (g.attack_weapon == .sword or g.attack_weapon == .poleaxe) g.cutVines(heavy, area);
                 }
             },
-            .quick_shot, .charged_shot => {
-                const shot = g.action.shot().?;
-                if (before < shot.contact) {
-                    g.face = g.lockedFacing(g.face) orelse g.face;
-                    g.aimBow();
-                    if (progress >= shot.contact) g.fireArrow(shot, area);
+            .quick_shot, .charged_shot, .cast => projectile: {
+                const shot = g.action.shot();
+                const contact = if (shot) |profile| profile.weight.contact else cast_release;
+                const held = if (g.charge) |charge| charge.phase == .held else false;
+                if (before < contact or held) {
+                    if (shot != null) {
+                        g.face = g.lockedFacing(g.face) orelse g.face;
+                        g.aimBow();
+                    }
+                    if (progress >= contact or held) {
+                        if (g.charge) |*charge| {
+                            if (charge.phase != .committed and !charge.released(input)) {
+                                charge.phase = .held;
+                                g.timer = g.duration * (1 - contact);
+                                g.rest = @max(g.rest, g.timer + action_recovery_delay);
+                                break :projectile;
+                            }
+                        }
+                        g.charge = null;
+                        if (shot) |w| g.fireArrow(w, area) else {
+                            g.face = g.lockedFacing(g.face) orelse g.face;
+                            g.fireSpell(area);
+                        }
+                    }
                 }
-            },
-            .cast => if (before < cast_release and progress >= cast_release) {
-                g.face = g.lockedFacing(g.face) orelse g.face;
-                g.fireSpell(area);
             },
             .idle, .stagger, .parry => {},
         }
@@ -2156,11 +2463,11 @@ pub const Game = struct {
 
     fn strike(g: *Game, f: *Foe, action: Action, area: *arena.Arena) void {
         const w = strikeWeight(g.attack_weapon, action).?;
-        const damage = g.stats.weaponDamage(if (g.attack_weapon.scaling() == .strength) .heavy else .light, w.damage);
-        if (g.landWeaponHit(f, w, damage, calc.dirXZ(g.pos, f.pos), if (action == .heavy) .heavy_hit else .hit, area)) |child| g.struck.set(child);
+        const damage = g.stats.weaponDamage(g.attack_weapon, w.damage);
+        if (g.landWeaponHit(f, w.hit, damage, calc.dirXZ(g.pos, f.pos), if (action == .heavy) .heavy_hit else .hit, area)) |child| g.struck.set(child);
     }
 
-    fn landWeaponHit(g: *Game, f: *Foe, w: Weight, damage: u8, direction: V, landed: Feedback, area: *arena.Arena) ?usize {
+    fn landWeaponHit(g: *Game, f: *Foe, effect: HitEffect, damage: u8, direction: V, landed: Feedback, area: *arena.Arena) ?usize {
         const t = f.tune();
         if (t.sac) {
             g.defeat(f, area);
@@ -2168,34 +2475,34 @@ pub const Game = struct {
             return null;
         }
         f.wound(damage);
-        f.velocity = offset(f.velocity, direction, w.knockback * t.knockback_scale);
+        f.velocity = offset(f.velocity, direction, effect.knockback * t.knockback_scale);
         f.climb = null;
         var child: ?usize = null;
         if (f.hp == 0) {
             g.defeat(f, area);
         } else {
-            f.daze(w.stun);
+            f.daze(effect.stun);
             child = g.split(f, direction, area);
         }
-        g.fx.burst(fx.fluidKind(t.fluid), f.pos, direction, w.spray, w.spray_power);
+        g.fx.burst(fx.fluidKind(t.fluid), f.pos, direction, effect.spray, effect.spray_power);
         if (t.spores) g.fx.burst(.spore, f.pos, zero, 5, 0.4);
-        g.fx.stain(f.pos, direction, w.stain, t.fluid, area);
+        g.fx.stain(f.pos, direction, effect.stain, t.fluid, area);
         g.impact(landed);
         return child;
     }
 
-    fn fireArrow(g: *Game, shot: Weight, area: *arena.Arena) void {
+    fn fireArrow(g: *Game, shot: *const BowShot, area: *arena.Arena) void {
         if (g.arrows == 0) return;
         g.arrows -= 1;
-        g.motor_high = @max(g.motor_high, shot.rumble);
+        g.motor_high = @max(g.motor_high, shot.weight.rumble);
         const dir = g.bow_direction;
-        const nock = g.bowShelf().subtract(dir.scale(g.action.bowPull()));
+        const nock = bow.nockAt(g.bowShelf(), dir, shot.pull);
         const bore = v(g.pos.x, nock.y, g.pos.z);
         if (!area.clearStrike(bore, nock)) {
             g.fx.burstAt(.spark, Flight.coveredTip(bore, nock, area), dir.negate(), 5, 0.42);
             return;
         }
-        g.shots.appendAssumeCapacity(.{ .flight = .{ .tip = nock, .dir = dir }, .action = g.action });
+        g.shots.appendAssumeCapacity(.{ .flight = .{ .tip = nock, .dir = dir }, .shot = shot });
     }
 
     const ProjectileHit = struct { index: usize, fraction: f32 };
@@ -2210,35 +2517,45 @@ pub const Game = struct {
         return hit;
     }
 
+    fn advanceHeroProjectile(g: *const Game, flight: *Flight, step: Flight.Step, area: *arena.Arena, can_hit: bool) union(enum) { clear, cover, foe: usize } {
+        const hit = if (can_hit) g.nearestProjectileHit(flight.tip, step.to) else null;
+        if (!flight.advance(step, if (hit) |contact| contact.fraction else null, area)) return .cover;
+        return if (hit) |contact| .{ .foe = contact.index } else .clear;
+    }
+
+    fn nextFlying(list: anytype, index: *usize, fade_time: f32) ?*std.meta.Elem(@TypeOf(list.slice())) {
+        while (index.* > 0) {
+            index.* -= 1;
+            const projectile = &list.slice()[index.*];
+            switch (projectile.flight.age(fade_time)) {
+                .flying => return projectile,
+                .fading => {},
+                .faded => _ = list.swapRemove(index.*),
+            }
+        }
+        return null;
+    }
+
+    fn advanceProjectiles(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
+        g.advanceArrows(area, can_hit);
+        g.advanceFirebolts(area, can_hit);
+        g.advanceSpines(before, area, can_hit);
+    }
+
     fn advanceArrows(g: *Game, area: *arena.Arena, can_hit: bool) void {
         var i = g.shots.len;
-        while (i > 0) {
-            i -= 1;
-            const arrow = &g.shots.slice()[i];
-            switch (arrow.flight.age(Arrow.fade_time)) {
-                .flying => {},
-                .fading => continue,
-                .faded => {
-                    _ = g.shots.swapRemove(i);
-                    continue;
-                },
-            }
-            const charged = arrow.action == .charged_shot;
-            const speed: f32 = if (charged) 30 else 23;
-            const reach: f32 = if (charged) 18 else 12;
+        while (nextFlying(&g.shots, &i, Arrow.fade_time)) |arrow| {
+            const shot = arrow.shot;
             const lead = if (arrow.flight.distance == 0) bow.arrow_length else 0;
-            const step = arrow.flight.step(speed * tick + lead, reach);
-            const hit = if (can_hit) g.nearestProjectileHit(arrow.flight.tip, step.to) else null;
-            const before = arrow.flight.tip;
-            if (!arrow.flight.advance(step, if (hit) |contact| contact.fraction else null, area)) {
-                arrow.flight.distance += rl.math.vector3Distance(before, arrow.flight.tip);
-                g.fx.burstAt(.spark, arrow.flight.tip, arrow.flight.dir.negate(), 5, 0.42);
-                continue;
-            }
-            if (hit) |contact| {
-                const direction = calc.dirXZ(zero, arrow.flight.dir);
-                const weight = arrow.action.shot().?;
-                _ = g.landWeaponHit(&g.foes[contact.index], weight, g.stats.weaponDamage(.light, weight.damage), direction, if (charged) .heavy_hit else .hit, area);
+            const step = arrow.flight.step(shot.speed * tick + lead, shot.reach);
+            switch (g.advanceHeroProjectile(&arrow.flight, step, area, can_hit)) {
+                .clear => {},
+                .cover => g.fx.burstAt(.spark, arrow.flight.tip, arrow.flight.dir.negate(), 5, 0.42),
+                .foe => |index| {
+                    const direction = calc.dirXZ(zero, arrow.flight.dir);
+                    const weight = shot.weight;
+                    _ = g.landWeaponHit(&g.foes[index], weight.hit, g.stats.weaponDamage(.bow, weight.damage), direction, shot.feedback, area);
+                },
             }
         }
     }
@@ -2251,32 +2568,19 @@ pub const Game = struct {
             g.fx.burstAt(.spark, Flight.coveredTip(bore, tip, area), dir.negate(), 8, 0.5);
             return;
         }
-        const damage = g.stats.weaponDamage(.spell, if (g.attack_weapon == .staff) 8 else 5);
+        const damage = g.stats.weaponDamage(g.attack_weapon, if (g.attack_weapon == .staff) 8 else 5);
         g.firebolts.appendAssumeCapacity(.{ .flight = .{ .tip = tip, .dir = dir }, .damage = damage });
     }
 
     fn advanceFirebolts(g: *Game, area: *arena.Arena, can_hit: bool) void {
         var i = g.firebolts.len;
-        while (i > 0) {
-            i -= 1;
-            const bolt = &g.firebolts.slice()[i];
-            switch (bolt.flight.age(firebolt_vanish)) {
-                .flying => {},
-                .fading => continue,
-                .faded => {
-                    _ = g.firebolts.swapRemove(i);
-                    continue;
-                },
-            }
+        while (nextFlying(&g.firebolts, &i, firebolt_vanish)) |bolt| {
             const step = bolt.flight.step(firebolt_speed * tick, firebolt_reach);
-            const hit = if (can_hit) g.nearestProjectileHit(bolt.flight.tip, step.to) else null;
-            if (!bolt.flight.advance(step, if (hit) |contact| contact.fraction else null, area)) {
-                g.fx.burstAt(.spark, bolt.flight.tip, bolt.flight.dir.negate(), 8, 0.5);
-                continue;
-            }
-            if (hit) |contact| {
-                g.fx.burstAt(.spark, bolt.flight.tip, bolt.flight.dir.negate(), 8, 0.5);
-                _ = g.landWeaponHit(&g.foes[contact.index], quick_shot, bolt.damage, calc.dirXZ(zero, bolt.flight.dir), .hit, area);
+            const result = g.advanceHeroProjectile(&bolt.flight, step, area, can_hit);
+            if (result == .clear) continue;
+            g.fx.burstAt(.spark, bolt.flight.tip, bolt.flight.dir.negate(), 8, 0.5);
+            if (result == .foe) {
+                _ = g.landWeaponHit(&g.foes[result.foe], light_projectile_hit, bolt.damage, calc.dirXZ(zero, bolt.flight.dir), .hit, area);
             }
         }
     }
@@ -2304,17 +2608,7 @@ pub const Game = struct {
 
     fn advanceSpines(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
         var i = g.spines.len;
-        while (i > 0) {
-            i -= 1;
-            const spine = &g.spines.slice()[i];
-            switch (spine.flight.age(Spine.vanish)) {
-                .flying => {},
-                .fading => continue,
-                .faded => {
-                    _ = g.spines.swapRemove(i);
-                    continue;
-                },
-            }
+        while (nextFlying(&g.spines, &i, Spine.vanish)) |spine| {
             const step = spine.flight.step(Spine.speed * tick, spine_blow.reach);
             const contact = if (can_hit and g.state == .playing and g.vulnerable()) spine.contact(step.to, before, g.pos) else null;
             if (!spine.flight.advance(step, contact, area)) {
@@ -2367,15 +2661,21 @@ pub const Game = struct {
             var newborn = std.StaticBitSet(foe_slots).initEmpty();
             for (&g.foes, 0..) |*foe, i| {
                 if (foe.hp == 0 or newborn.isSet(i) or !cloud.covers(foe.pos, area)) continue;
-                foe.wound(1);
-                if (foe.hp == 0) {
-                    g.defeat(foe, area);
-                } else if (g.split(foe, faceToward(cloud.pos, foe.pos, foe.face), area)) |child| {
-                    newborn.set(child);
-                    g.struck.setValue(child, g.struck.isSet(i));
-                }
+                if (g.hurtFoeFrom(i, 1, cloud.pos, area)) |child| newborn.set(child);
             }
         }
+    }
+
+    fn hurtFoeFrom(g: *Game, i: usize, damage: u8, source: V, area: *arena.Arena) ?usize {
+        const foe = &g.foes[i];
+        foe.wound(damage);
+        if (foe.hp == 0) {
+            g.defeat(foe, area);
+            return null;
+        }
+        const child = g.split(foe, faceToward(source, foe.pos, foe.face), area) orelse return null;
+        g.struck.setValue(child, g.struck.isSet(i));
+        return child;
     }
 
     fn sufferPoison(g: *Game) void {
@@ -2383,9 +2683,9 @@ pub const Game = struct {
         const rate = @max(if (g.poison > 0) g.venom.per_second else 0, if (g.gassed > 0) GasCloud.poison_rate else 0);
         countDown(&g.poison);
         countDown(&g.gassed);
-        g.poison_debt += rate * tick;
-        const whole = @floor(g.poison_debt);
-        g.poison_debt -= whole;
+        g.poison_debt += rate;
+        const whole = @floor(g.poison_debt / ticks_per_second);
+        g.poison_debt -= whole * ticks_per_second;
         g.hp -|= @intFromFloat(@min(whole, 255));
         if (@mod(g.time, 0.16) < tick) g.fx.burst(.bubble, g.pos, zero, 1, 0.25);
         if (!g.poisoned()) g.poison_debt = 0;
@@ -2395,7 +2695,8 @@ pub const Game = struct {
     fn die(g: *Game) void {
         g.state = .dead;
         g.action = .idle;
-        g.queued = .idle;
+        g.charge = null;
+        g.clearQueue();
         g.climb = null;
         g.guard = false;
     }
@@ -2486,12 +2787,71 @@ pub const Game = struct {
         }
     }
 
+    fn healableSlime(source: *const Foe, target: *const Foe, area: *arena.Arena) bool {
+        if (target.hp == 0 or target.hp >= target.max_hp or target.family() != .slime) return false;
+        return source == target or (sameLevel(source.pos, target.pos) and
+            distXZ(source.pos, target.pos) <= Regal.heal_radius and clearTorso(source.pos, target.pos, area));
+    }
+
+    fn regalHeal(g: *Game, f: *Foe, area: *arena.Arena) void {
+        if (f.heal_wait > 0 or f.flash > 0 or f.fall > 0) {
+            f.heal_charge = 0;
+            return;
+        }
+        if (f.heal_charge == 0 and f.hp == f.max_hp) {
+            for (&g.foes) |*target| {
+                if (healableSlime(f, target, area)) break;
+            } else return;
+        }
+        f.heal_charge += tick;
+        if (f.heal_charge < Regal.windup) return;
+        f.heal_charge = 0;
+        f.heal_wait = Regal.cooldown;
+        for (&g.foes) |*target| {
+            if (!healableSlime(f, target, area)) continue;
+            target.hp = @min(target.max_hp, target.hp +| Regal.heal_amount);
+            target.heal_motes = slime_model.heal_mote_time;
+        }
+    }
+
+    fn regalStep(g: *Game, f: *Foe, distance: f32, area: *arena.Arena) void {
+        if (f.state == .chase and distance < Regal.spacing and sameLevel(f.pos, g.pos) and clearTorso(f.pos, g.pos, area)) {
+            f.face = faceToward(f.pos, g.pos, f.face);
+            const away = f.face.negate();
+            const t = f.tune();
+            const step = t.speed * f.hopDrive() * tick;
+            for ([_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0 }) |turn| {
+                const dir = calc.Rotation.of(turn).yaw(away);
+                const next = area.moveWithRadius(f.pos, offset(f.pos, dir, step), t.girth);
+                if (distXZ(next, g.pos) < distance + step * 0.25 or distXZ(next, f.home) > leash_radius) continue;
+                f.heal_charge = 0;
+                f.pos = next;
+                f.stride += t.cadence * tick;
+                return;
+            }
+            if (distance <= f.attack().trigger) {
+                f.heal_charge = 0;
+                if (g.chooseBlow(f, distance, area)) |i| f.windUp(i);
+                return;
+            }
+        }
+        g.regalHeal(f, area);
+    }
+
     fn advanceFoe(g: *Game, f: *Foe, area: *arena.Arena) void {
         const distance = distXZ(f.pos, g.pos);
         const t = f.tune();
         countDown(&f.dash_cooldown);
         for (&f.recharge) |*wait| countDown(wait);
         f.settleStun();
+        const regal = f.kind == .regal_slime;
+        if (regal) countDown(&f.heal_wait);
+        defer if (regal) {
+            if (f.state != .idle and f.state != .chase) f.heal_charge = 0;
+            const charge = calc.ramp(f.heal_charge, 0, Regal.windup);
+            const pulse = calc.ramp(f.heal_wait, Regal.cooldown - Regal.afterglow, Regal.cooldown);
+            f.heal_glow = calc.approach(f.heal_glow, @max(charge, pulse), 6 * tick, 5 * tick);
+        };
         const outside = distXZ(g.pos, f.home) > leash_radius;
         if (!outside) f.outside_time = 0 else if (f.state != .idle and f.state != .returning) {
             f.outside_time += tick;
@@ -2517,6 +2877,7 @@ pub const Game = struct {
             }
             if (!sees_hero and f.state == .chase) f.headHome();
         }
+        if (regal and (f.state == .idle or f.state == .chase)) return g.regalStep(f, distance, area);
         switch (f.state) {
             .idle => {},
             .chase, .returning => {
@@ -2593,7 +2954,7 @@ pub const Game = struct {
                     f.timer = b.recover;
                     f.recharge[f.blow] = b.cooldown;
                     const hit = switch (b.zone) {
-                        .pillar => golem_model.slamImpact(f.*, g.time, g.pos, &g.fx, area) and sameLevel(f.pos, g.pos) and clearTorso(f.pos, g.pos, area),
+                        .pillar => g.golemSlam(f, b.damage, area),
                         .arc => |cosine| torsoStrike(f.pos, f.face, g.pos, b.reach, cosine, area),
                         .sweep => false,
                         .spine => hit: {
@@ -2601,7 +2962,6 @@ pub const Game = struct {
                             break :hit false;
                         },
                     };
-                    if (b.zone == .pillar) g.quake(f.pos);
                     if (hit and g.vulnerable()) g.receive(f, b.damage, b.reach, area);
                     if (f.state == .recover and f.golemBlow() == .sweep and
                         !f.return_sweep and distance <= b.reach and g.luck.random().boolean())
@@ -2632,6 +2992,21 @@ pub const Game = struct {
     fn vulnerable(g: *const Game) bool {
         const intangible = g.action == .roll and g.actionProgress() < roll_recovery_start;
         return !intangible and g.flash == 0;
+    }
+
+    fn slamReaches(slam: *const golem_model.SlamImpact, origin: V, target: V, radius: f32, area: *arena.Arena) bool {
+        return sameLevel(origin, target) and slam.touches(target, radius) and clearTorso(origin, target, area);
+    }
+
+    fn golemSlam(g: *Game, source: *const Foe, damage: u8, area: *arena.Arena) bool {
+        const slam = golem_model.slamImpact(source.*, g.time, &g.fx, area);
+        g.quake(slam.pose.worldFist(), 1);
+        var newborn = std.StaticBitSet(foe_slots).initEmpty();
+        for (&g.foes, 0..) |*foe, i| {
+            if (foe == source or foe.hp == 0 or newborn.isSet(i) or !slamReaches(&slam, source.pos, foe.pos, foe.tune().girth, area)) continue;
+            if (g.hurtFoeFrom(i, damage, source.pos, area)) |child| newborn.set(child);
+        }
+        return slamReaches(&slam, source.pos, g.pos, arena.actor_radius, area);
     }
 
     fn advanceDash(g: *Game, f: *Foe, dash: Dash, area: *arena.Arena) void {
@@ -2701,7 +3076,7 @@ pub const Game = struct {
                 g.venom = poison;
             };
             g.flash = hurt_flash;
-            g.queued = .idle;
+            g.clearQueue();
             g.start(.stagger);
             g.velocity = offset(g.velocity, away, if (front) 7.8 else 5.6);
             g.fx.burst(.blood, g.pos, away, 3, 0.65);
@@ -2711,9 +3086,32 @@ pub const Game = struct {
         }
     }
 
-    fn quake(g: *Game, at: V) void {
-        const near = 1 - calc.ramp(distXZ(at, g.pos), 0, quake_reach);
+    fn bridgeImpact(g: *Game, span: arena.bridge.Span, area: *arena.Arena) void {
+        const ground = area.groundMap();
+        for ([_]f32{ -1, 1 }) |side| {
+            const at = span.deck(side * span.widthAt(1) * 0.78, 1);
+            if (!ground.floor().contains(at.x, at.z) or ground.wet(at.x, at.z)) continue;
+            const outward = span.turn.apply(side, 0);
+            g.fx.burst(.landing_dust, v(at.x, area.floorAt(at.x, at.z), at.z), v(outward.x, 0, outward.y), 10, 0.55);
+        }
+        const nearest = calc.closestPointXZ(span.root, span.tip, g.pos, 0, 1);
+        g.quake(nearest, 0.78);
+    }
+
+    fn quake(g: *Game, at: V, strength: f32) void {
+        const near = (1 - calc.ramp(distXZ(at, g.pos), 0, quake_reach)) * strength;
+        if (near <= 0) return;
+        const current = if (g.ground_jolt) |kick| kick.strength * (1 - calc.ramp(g.time - kick.began, 0, quake_during)) else 0;
+        if (near >= current) g.ground_jolt = .{ .began = g.time, .strength = near };
         g.jolt(.{ .shake = 0.26 * near, .low = 0.62 * near, .high = 0.14 * near });
+    }
+
+    pub fn cameraKick(g: *const Game) ?rl.Vector2 {
+        const kick = g.ground_jolt orelse return null;
+        const age = g.time - kick.began;
+        if (age >= quake_during) return null;
+        const weight = kick.strength * calc.window(age, 0, 0.026, 0.045, quake_during);
+        return .init(0.043 * weight * @sin(age * 64), 0.095 * weight * @sin(age * 77));
     }
 
     fn jolt(g: *Game, j: Jolt) void {
@@ -2742,7 +3140,7 @@ pub const Game = struct {
 
 test "rewinding a moving foe uses its earlier root and heading" {
     var foe = Foe.spawn(.golem, v(2, 0, 3));
-    foe.windUp(@intFromEnum(GolemBlow.slam));
+    foe.windUp(GolemBlow.slam.index());
     var history = FoeTrail{};
     history.record(&foe);
     foe.pos.x += 2;
@@ -2788,6 +3186,86 @@ fn gateZ(area: *arena.Arena) f32 {
 
 fn advance(g: *Game, count: usize, input: Input, area: *arena.Arena) void {
     for (0..count) |_| g.update(input, area);
+}
+
+test "the regal slime heals itself and nearby living slimes once per cast" {
+    var yard = try @import("world.zig").parse(
+        \\version: 5
+        \\floor: 24 24
+        \\start: 0 -7
+        \\at: regal_slime 0 0 90
+        \\at: slime 1.6 0
+        \\at: wall 0 1.4 0 w=2 d=0.45 top=2
+    );
+    defer yard.deinit();
+    const area = try loadedArena(&yard);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    const caster = &g.foes[0];
+    const ally = &g.foes[1];
+    try std.testing.expectEqual(FoeKind.regal_slime, caster.kind);
+    try std.testing.expect(caster.max_hp > ally.max_hp and caster.face.x > 0.99);
+    caster.hp -= Regal.heal_amount + 3;
+    ally.hp -= 1;
+    g.foes[2] = .spawn(.slime_half, v(-1.6, 0, 0));
+    g.foes[3] = .spawn(.slime_quarter, v(0, 0, 2.8));
+    g.foes[4] = .spawn(.slime, v(5, 0, 1));
+    g.foes[5] = .spawn(.pib, v(-1.6, 0, 1.3));
+    g.foes[6] = .spawn(.slime_quarter, v(1.6, 0, 1.4));
+    g.foes[7] = .spawn(.slime_quarter, v(-1.6, 0, -1.4));
+    for (g.foes[2..7]) |*target| target.hp -= 1;
+    g.foes[6].hp = 0;
+    g.foes[7].hp -= 1;
+    const wounded = caster.hp;
+    advance(&g, ticksOf(Regal.windup / 2), .{}, area);
+    try std.testing.expectEqual(wounded, caster.hp);
+    try std.testing.expect(caster.heal_glow > 0 and caster.heal_glow < 1);
+    try std.testing.expectEqual(@as(f32, 0), ally.heal_motes);
+    advance(&g, ticksOf(Regal.windup / 2) + 2, .{}, area);
+    try std.testing.expectEqual(wounded + Regal.heal_amount, caster.hp);
+    try std.testing.expectEqual(ally.max_hp, ally.hp);
+    try std.testing.expect(caster.heal_motes > 0 and ally.heal_motes > 0);
+    try std.testing.expectEqual(g.foes[2].max_hp, g.foes[2].hp);
+    try std.testing.expectEqual(g.foes[7].max_hp, g.foes[7].hp);
+    for (g.foes[3..6]) |target| {
+        try std.testing.expectEqual(target.max_hp - 1, target.hp);
+        try std.testing.expectEqual(@as(f32, 0), target.heal_motes);
+    }
+    try std.testing.expectEqual(@as(u8, 0), g.foes[6].hp);
+    const peak = caster.heal_glow;
+    advance(&g, ticksOf(Regal.afterglow / 2), .{}, area);
+    try std.testing.expect(caster.heal_glow > 0 and caster.heal_glow < peak);
+    advance(&g, ticksOf(Regal.windup), .{}, area);
+    try std.testing.expectEqual(wounded + Regal.heal_amount, caster.hp);
+    try std.testing.expectEqual(@as(f32, 0), caster.heal_glow);
+}
+
+test "the regal slime abandons a heal to retreat and lunges when backed against the map edge" {
+    var yard = @import("world.zig").World{};
+    defer yard.deinit();
+    const area = try loadedArena(&yard);
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(0, 0, 4.2) }, area);
+    const f = &g.foes[0];
+    f.* = .spawn(.regal_slime, zero);
+    f.hp -= 3;
+    const wounded = f.hp;
+    advance(&g, ticksOf(Regal.windup / 2), .{}, area);
+    try std.testing.expect(f.heal_charge > 0);
+    g.pos.z = 1.45;
+    advance(&g, ticksOf(Regal.windup), .{}, area);
+    try std.testing.expectEqual(wounded, f.hp);
+    try std.testing.expectEqual(@as(f32, 0), f.heal_charge);
+    try std.testing.expectEqual(FoeState.chase, f.state);
+    try std.testing.expect(f.pos.z < -0.45 and f.face.z > 0.99);
+
+    f.* = .spawn(.regal_slime, v(0, 0, -area.halfZ() + f.tune().girth));
+    g.pos = f.pos.add(v(0, 0, 1.45));
+    advance(&g, 2, .{}, area);
+    try std.testing.expectEqual(FoeState.windup, f.state);
+    advance(&g, ticksOf(f.attack().tell) + 1, .{}, area);
+    try std.testing.expectEqual(FoeState.recover, f.state);
+    try std.testing.expectEqual(g.stats.maxHp() - f.attack().damage, g.hp);
 }
 
 test "a spitter's committed shot hits a standing hero and a walk or roll can evade it" {
@@ -2847,6 +3325,21 @@ test "spines stop at solid cover and remain spent after contact" {
     try std.testing.expectEqual(@as(usize, 0), g.spines.len);
 }
 
+test "cover on the first step leaves a visible length of projectile flight" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .wall, .x = 0, .z = 1, .shape = .{ .w = 2, .d = 0.2, .top = 2 } });
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    const start_at = v(0, torso_y, 0);
+    var flight = Flight{ .tip = start_at, .dir = v(0, 0, 1) };
+    const step = flight.step(2, 3);
+    try std.testing.expect(!flight.advance(step, null, area));
+    try std.testing.expect(flight.distance > 0 and flight.distance < step.distance);
+    try std.testing.expectEqual(rl.math.vector3Distance(start_at, flight.tip), flight.distance);
+    try std.testing.expect(flight.opacity(0, 1, Spine.vanish) > 0);
+}
+
 test "a thrusting spitter cannot launch from the far side of a thin wall" {
     var yard = try @import("world.zig").parse("version: 1\nname: Spine lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=1.5\n");
     defer yard.deinit();
@@ -2877,7 +3370,7 @@ test "the spitter paints a fading trail as it crawls and fades after the shell s
     try std.testing.expectApproxEqAbs(f.pos.z * (f.tune().cadence / f.tune().speed), f.stride, 0.01);
     try std.testing.expectApproxEqAbs(tuning(.slime).girth, f.tune().girth, 0.02);
     try std.testing.expect(f.tune().speed < hero_motion.walk_speed);
-    try std.testing.expect(g.fx.stains[0].mucus and g.fx.stains[0].opacity() > 0 and g.fx.stains[0].pos.z < 0);
+    try std.testing.expect(g.fx.stains[0].mark == .mucus and g.fx.stains[0].opacity() > 0 and g.fx.stains[0].pos.z < 0);
     const before = g.fx.stains[0].opacity();
     advance(&g, ticksOf(1), .{}, area);
     try std.testing.expect(g.fx.stains[0].opacity() < before);
@@ -2962,15 +3455,15 @@ test "a stunned foe cannot act, takes extra damage, and stands once its bar drai
 }
 
 test "heavy blows build more stun for their damage than light ones" {
-    try std.testing.expect(heavy_strike.stun / @as(f32, heavy_strike.damage) > light_strike.stun / @as(f32, light_strike.damage));
+    try std.testing.expect(heavy_strike.hit.stun / @as(f32, heavy_strike.damage) > light_strike.hit.stun / @as(f32, light_strike.damage));
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.golem, area);
     const foe = &g.foes[0];
     g.strike(foe, .heavy, area);
-    try std.testing.expectEqual(heavy_strike.stun, foe.stun);
+    try std.testing.expectEqual(heavy_strike.hit.stun, foe.stun);
     g.strike(foe, .swing, area);
-    try std.testing.expectApproxEqAbs(heavy_strike.stun + light_strike.stun, foe.stun, 1e-6);
+    try std.testing.expectApproxEqAbs(heavy_strike.hit.stun + light_strike.hit.stun, foe.stun, 1e-6);
 }
 
 test "a boss needs more than one parry, and every foe resists each later stun" {
@@ -2992,11 +3485,11 @@ test "a boss needs more than one parry, and every foe resists each later stun" {
 
 test "built stun holds while pressure lasts, then drains away" {
     var foe = Foe.spawn(.pib, zero);
-    foe.daze(light_strike.stun);
+    foe.daze(light_strike.hit.stun);
     const built = foe.stun;
     for (0..ticksOf(pressure_time) - 1) |_| foe.settleStun();
     try std.testing.expectEqual(built, foe.stun);
-    foe.daze(light_strike.stun);
+    foe.daze(light_strike.hit.stun);
     for (0..ticksOf(pressure_time) - 1) |_| foe.settleStun();
     try std.testing.expectEqual(2 * built, foe.stun);
     for (0..2) |_| foe.settleStun();
@@ -3161,7 +3654,7 @@ test "bow quick and charged shots spend ammo at release and an empty quiver refu
     g.update(.{ .attack = true }, area);
     try std.testing.expectEqual(Action.quick_shot, g.action);
     try std.testing.expectEqual(@as(u8, 2), g.arrows);
-    advance(&g, ticksOf(quick_shot.time) + 1, .{}, area);
+    advance(&g, ticksOf(quick_shot.weight.time) + 1, .{}, area);
     try std.testing.expectEqual(@as(u8, 1), g.arrows);
 
     g.update(.{ .heavy = true }, area);
@@ -3175,7 +3668,7 @@ test "bow quick and charged shots spend ammo at release and an empty quiver refu
         if (alpha > 0 and alpha < 1) {
             if (saw_peak) saw_fall = true else saw_rise = true;
         }
-        if (g.actionProgress() < charged_shot.contact) try std.testing.expectEqual(@as(u8, 1), g.arrows);
+        if (g.actionProgress() < charged_shot.weight.contact) try std.testing.expectEqual(@as(u8, 1), g.arrows);
         g.update(.{}, area);
     }
     try std.testing.expect(saw_rise and saw_peak and saw_fall);
@@ -3188,19 +3681,20 @@ test "bow quick and charged shots spend ammo at release and an empty quiver refu
     try std.testing.expect(g.weapon() == .sword and g.action == .swing);
 }
 
-test "bow arrows hit the nearest body once and stop at intervening stone" {
+test "bow arrows keep bow scaling after a weapon swap and stop at the closest target or stone" {
     for ([_]bool{ false, true }) |blocked| {
         var map = @import("world.zig").World{};
         defer map.deinit();
         if (blocked) _ = try map.add(.{ .kind = .wall, .x = 0, .z = 2, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
         const area = try loadedArena(&map);
         defer area.destroy();
-        var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+        var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .stats = Stats{ .dexterity = 30 }, .loadout = progression.Loadout{ .right_slot = 1 } }, area);
         g.foes[0] = .spawn(.golem, v(0, 0, 6));
         g.foes[1] = .spawn(.golem, v(0, 0, 4));
         g.start(.charged_shot);
         g.aimBow();
-        g.fireArrow(charged_shot, area);
+        g.fireArrow(&charged_shot, area);
+        g.loadout.put(.right, 1, .mace);
         var stopped = false;
         for (0..ticksOf(1)) |_| {
             g.advanceArrows(area, true);
@@ -3208,7 +3702,7 @@ test "bow arrows hit the nearest body once and stop at intervening stone" {
         }
         try std.testing.expect(stopped and g.shots.len == 0);
         try std.testing.expectEqual(g.foes[0].max_hp, g.foes[0].hp);
-        try std.testing.expectEqual(g.foes[1].max_hp - if (blocked) @as(u8, 0) else charged_shot.damage, g.foes[1].hp);
+        try std.testing.expectEqual(g.foes[1].max_hp - if (blocked) @as(u8, 0) else 2 * charged_shot.weight.damage, g.foes[1].hp);
     }
 }
 
@@ -3217,18 +3711,18 @@ test "bow at full draw points the nocked shaft through a locked foe above the he
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
-    var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right_slot = 1 }, .weapon_blend = 1 }, area);
+    var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right_slot = 1 } }, area);
     g.foes[0] = .spawn(.bloat, v(0, 0, 4));
     g.foes[0].pos.y += 2;
     g.target = 0;
     g.start(.charged_shot);
-    g.timer = charged_shot.time * (1 - charged_shot.contact);
+    g.timer = charged_shot.weight.time * (1 - charged_shot.weight.contact);
     g.aimBow();
     try std.testing.expect(g.bow_direction.y > 0);
     const pose = @import("art.zig").Actors.init(&g, area);
-    const at = g.bowShelf().add(g.bow_direction.scale(bow.arrow_length - bow.charged_pull));
+    const at = g.bowShelf().add(g.bow_direction.scale(bow.arrow_length - charged_shot.pull));
     try std.testing.expectApproxEqAbs(@as(f32, 0), rl.math.vector3Distance(at, pose.rig.bowGlintPoint()), 0.0001);
-    g.fireArrow(charged_shot, area);
+    g.fireArrow(&charged_shot, area);
     for (0..ticksOf(0.5)) |_| g.advanceArrows(area, true);
     try std.testing.expectEqual(@as(u8, 0), g.foes[0].hp);
 }
@@ -3252,7 +3746,7 @@ test "bow ammo survives an interrupted draw, a crystal rest and rising after dea
     try std.testing.expect(g.arrows == 3 and g.weapon() == .bow);
 }
 
-test "Firebolt checks both resources before spending and can originate in the left hand" {
+test "a left-hand Firebolt request checks both resources before spending" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
@@ -3278,6 +3772,69 @@ test "Firebolt checks both resources before spending and can originate in the le
     try std.testing.expectEqual(@as(f32, 0), g.stamina);
 }
 
+test "heavy bow and Firebolt hold their charge, move slowly, and fire once on release" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    for ([_]Weapon{ .bow, .wand, .staff }) |item| {
+        const projectile: Action = if (item == .bow) .charged_shot else .cast;
+        var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .arrows = @as(u8, 2), .memorized = @as(?progression.Spell, .firebolt), .loadout = progression.Loadout{ .right = .{ item, .sword } } }, area);
+        g.update(.{ .heavy = true, .heavy_held = true }, area);
+        advance(&g, ticksOf(1), .{ .heavy_held = true }, area);
+        try std.testing.expectEqual(projectile, g.action);
+        try std.testing.expectEqual(Charge.Phase.held, g.charge.?.phase);
+        try std.testing.expectEqual(@as(u8, 2), g.arrows);
+        try std.testing.expectEqual(@as(usize, 0), g.firebolts.len);
+        const timer = g.timer;
+        const stamina = g.stamina;
+        const mana = g.mana;
+        const travel_ticks = 24;
+        advance(&g, travel_ticks, .{ .heavy_held = true, .move = v(1, 0, 0), .run = true }, area);
+        try std.testing.expectEqual(timer, g.timer);
+        try std.testing.expectEqual(stamina, g.stamina);
+        try std.testing.expectEqual(mana, g.mana);
+        try std.testing.expectApproxEqAbs(hero_motion.guard_speed * tick * travel_ticks, g.pos.x, 0.001);
+        try std.testing.expectEqual(v(0, 0, 1), g.face);
+        if (item == .bow) {
+            const pose = @import("art.zig").Actors.init(&g, area);
+            try std.testing.expect(g.bowGlint() > 0 and pose.rig.nock_opacity == 1);
+        }
+        g.update(.{ .aim = v(1, 0, 0) }, area);
+        try std.testing.expect(g.charge == null);
+        try std.testing.expectEqual(v(1, 0, 0), g.face);
+        try std.testing.expectEqual(if (item == .bow) @as(u8, 1) else @as(u8, 2), g.arrows);
+        if (item == .bow) try std.testing.expectEqual(@as(usize, 1), g.shots.len) else try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
+        advance(&g, 8, .{ .heavy_held = true }, area);
+        if (item == .bow) try std.testing.expectEqual(@as(u8, 1), g.arrows) else try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
+    }
+}
+
+test "letting go of a heavy bow shot early commits the original release" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .arrows = @as(u8, 2), .loadout = progression.Loadout{ .right_slot = 1 } }, area);
+    g.clearFoes();
+    g.update(.{ .heavy = true, .heavy_held = true }, area);
+    g.update(.{}, area);
+    try std.testing.expectEqual(Charge.Phase.committed, g.charge.?.phase);
+    try std.testing.expectEqual(@as(u8, 2), g.arrows);
+    advance(&g, ticksOf(charged_shot.weight.time), .{ .heavy_held = true }, area);
+    try std.testing.expectEqual(@as(u8, 1), g.arrows);
+}
+
+test "the left-hand action can hold Firebolt while the right hand keeps a sword" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .memorized = @as(?progression.Spell, .firebolt), .loadout = progression.Loadout{ .left_slot = 1 } }, area);
+    g.clearFoes();
+    g.update(.{ .guard_pressed = true, .guard = true }, area);
+    advance(&g, ticksOf(1), .{ .guard = true }, area);
+    try std.testing.expect(g.action == .cast and g.attack_left and g.firebolts.len == 0 and g.holdsCharge());
+    g.update(.{}, area);
+    try std.testing.expect(g.firebolts.len == 1 and !g.holdsCharge());
+}
+
 test "Firebolt retains its staff potency after a hand swap and stops at stone or the nearest foe" {
     for ([_]bool{ false, true }) |blocked| {
         var map = @import("world.zig").World{};
@@ -3295,6 +3852,7 @@ test "Firebolt retains its staff potency after a hand swap and stops at stone or
         g.fireSpell(area);
         const damage = g.firebolts.constSlice()[0].damage;
         try std.testing.expect(damage > wand_damage);
+        try std.testing.expect(damage > (Stats{}).weaponDamage(.staff, 8));
         g.loadout.cycle(.right);
         g.stats = .{};
         g.foes[0] = .spawn(.golem, v(0, 0, 6));
@@ -3303,6 +3861,47 @@ test "Firebolt retains its staff potency after a hand swap and stops at stone or
         try std.testing.expectEqual(@as(usize, 0), g.firebolts.len);
         try std.testing.expectEqual(g.foes[0].max_hp, g.foes[0].hp);
         try std.testing.expectEqual(g.foes[1].max_hp - if (blocked) @as(u8, 0) else damage, g.foes[1].hp);
+    }
+}
+
+test "equipment keeps its owning hand while fading and recognizes identical gear swapped between hands" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .loadout = progression.Loadout{ .left = .{ .buckler, .staff } } }, area);
+    g.clearFoes();
+    try std.testing.expectEqual(Weapon.sword, g.heldForHand(.right).?.item.?);
+    try std.testing.expectEqual(Weapon.buckler, g.heldForHand(.left).?.item.?);
+
+    g.update(.{ .swap_left = true }, area);
+    g.update(.{}, area);
+    const departing = g.heldForHand(.right).?;
+    try std.testing.expect(departing.item == .sword and departing.opacity > 0 and departing.opacity < 1);
+    for (0..ticksOf(0.5)) |_| g.update(.{}, area);
+    try std.testing.expectEqual(Weapon.staff, g.heldForHand(.left).?.item.?);
+    try std.testing.expectEqual(@as(f32, 1), g.heldForHand(.left).?.opacity);
+    try std.testing.expect(g.heldForHand(.right) == null);
+
+    g.loadout.put(.right, 0, .staff);
+    g.update(.{}, area);
+    try std.testing.expectEqual(Weapon.staff, g.heldForHand(.right).?.item.?);
+    try std.testing.expectEqual(@as(f32, 1), g.heldForHand(.right).?.opacity);
+    try std.testing.expect(g.heldForHand(.left) == null);
+}
+
+test "an immediate left-hand swing has its blade by the start of the swipe" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]Weapon{ .wand, .staff }) |prior| {
+        var g = Game.with(.{ .loadout = progression.Loadout{ .right = .{ .buckler, .bow }, .left = .{ prior, .sword }, .last_swapped = .left } }, area);
+        g.clearFoes();
+        g.update(.{ .swap_left = true, .attack = true }, area);
+        try std.testing.expect(g.action == .swing and g.attack_left);
+        for (0..ticksOf(light_strike.time)) |_| {
+            if (g.actionProgress() >= melee.light_start) break;
+            g.update(.{}, area);
+        }
+        try std.testing.expectEqual(Weapon.sword, g.held_off.item.?);
+        try std.testing.expectEqual(@as(f32, 1), g.held_off.opacity);
     }
 }
 
@@ -3330,6 +3929,22 @@ test "crystal gains, spells and loadout survive death while souls are lost" {
     try std.testing.expectEqual(progression.Spell.firebolt, g.memorized.?);
     try std.testing.expect(g.passives.has(.strength) and g.passives.has(.vitality));
     try std.testing.expectEqual(g.stats.maxHp(), g.hp);
+}
+
+test "the off-hand attack gets the hero up from a crystal" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    try crystalTestWorld(&map);
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    try restUntilRenewed(&g, area);
+    while (!g.atCrystal()) g.update(.{}, area);
+    g.update(.{ .guard_pressed = true }, area);
+    try std.testing.expect(g.resting.?.rising == null);
+    g.loadout.put(.left, 0, .wand);
+    g.update(.{ .guard_pressed = true }, area);
+    try std.testing.expect(g.resting.?.rising != null);
 }
 
 test "resting at a crystal seats the hero, renews him under the curtain and rises on input once he can listen" {
@@ -3552,9 +4167,9 @@ test "both starter sword attacks use dexterity and heavy weapons use strength" {
         g.strike(&foe, action, area);
         try std.testing.expectEqual(foe.max_hp - 2 * action.strike().?.damage, foe.hp);
     }
-    try std.testing.expectEqual(3, g.stats.weaponDamage(.heavy, 3));
+    try std.testing.expectEqual(3, g.stats.weaponDamage(.mace, 3));
     g.stats.strength = 30;
-    try std.testing.expectEqual(6, g.stats.weaponDamage(.heavy, 3));
+    try std.testing.expectEqual(6, g.stats.weaponDamage(.mace, 3));
 }
 
 test "mace and poleaxe use strength even for their light moves" {
@@ -3625,14 +4240,14 @@ test "Pib drops follow the quarter chance and other foes leave no item" {
 
 test "a drop from a foe on a bridge can be collected from its deck" {
     const world = @import("world.zig");
-    var map = try world.loadBundled(world.fixtureName("bridges"));
+    var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.loadPlayable(&map, null);
     var g = Game.with(.{ .stats = Stats{ .luck = std.math.maxInt(u8) } }, area);
     area.fellBridge(0);
-    area.advanceBridges(arena.bridge.fall_time);
+    _ = area.advanceBridges(arena.bridge.fall_time);
     g.pos = area.bridges()[0].deck(0, 0.5);
     var pib = Foe.spawn(.pib, g.pos);
     g.defeat(&pib, area);
@@ -3919,7 +4534,7 @@ test "bodies and gas on different steps do not reach each other" {
     defer area.destroy();
     var upper = v(0, terrain.step, 0);
     var lower = zero;
-    separate(&upper, &lower, foe_spacing, 0.5, false, false, area);
+    separate(&upper, &lower, foe_spacing, 0.5, false, false, area, null);
     try std.testing.expectEqual(v(0, terrain.step, 0), upper);
     try std.testing.expectEqual(zero, lower);
     const cloud = GasCloud{ .pos = lower, .remaining = GasCloud.lifetime / 2 };
@@ -4000,6 +4615,58 @@ test "walk, dodge and impulses stop at arena solids and at the marked platform e
     g.pos = zero;
     advance(&g, ticksOf((area.halfX() + 1) / hero_motion.sprint_speed), .{ .move = v(1, 0, 0), .run = true }, area);
     try std.testing.expectApproxEqAbs(arena.actor_radius, area.floorClearance(g.pos), 0.0001);
+}
+
+test "a roll fits into a narrow corridor and the hero can walk out before standing" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const half_gap = (arena.actor_radius + roll_radius) / 2;
+    const wall_depth: f32 = 0.4;
+    for ([_]f32{ -1, 1 }) |side| {
+        _ = try map.add(.{ .kind = .wall, .x = side * (half_gap + wall_depth), .z = 0, .yaw = 90, .shape = .{ .w = 3, .d = wall_depth, .top = 2 } });
+    }
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    const start = v(0, 0, -3.7);
+    const center = v(0, 0, 0);
+    try std.testing.expect(!area.fitsAt(center, arena.actor_radius));
+    try std.testing.expect(area.fitsAt(center, roll_radius));
+    var walking = Game.with(.{ .pos = start }, area);
+    advance(&walking, ticksOf(1), .{ .move = v(0, 0, 1) }, area);
+    try std.testing.expect(walking.pos.z < -3);
+
+    var rolling = Game.with(.{ .pos = start }, area);
+    rolling.update(.{ .roll = true, .move = v(0, 0, 1) }, area);
+    try std.testing.expectEqual(roll_radius, rolling.bodyRadius());
+    try std.testing.expect(roll_radius <= arena.actor_radius * 0.6);
+    advance(&rolling, ticksOf(roll_time), .{ .move = v(0, 0, 1) }, area);
+    try std.testing.expect(rolling.pos.z > -2.5 and rolling.pos.z < 3);
+    try std.testing.expect(rolling.action == .idle and rolling.compact_body and rolling.vulnerable());
+    advance(&rolling, ticksOf(2), .{ .move = v(0, 0, 1) }, area);
+    try std.testing.expect(rolling.pos.z > 3 and !rolling.compact_body);
+    try std.testing.expect(area.fitsAt(rolling.pos, arena.actor_radius));
+}
+
+test "a rolling hero meets a living foe's body and can roll by its flank" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    const girth = tuning(.golem).girth;
+    for ([_]bool{ false, true }) |flank| {
+        const x = if (flank) girth + (arena.actor_radius + roll_radius) / 2 else 0;
+        var g = Game.with(.{ .pos = v(x, 0, -1.6) }, area);
+        g.foes[0] = .spawn(.golem, zero);
+        g.foes[0].state = .recover;
+        g.foes[0].timer = 2;
+        g.update(.{ .roll = true, .move = v(0, 0, 1) }, area);
+        for (0..ticksOf(roll_time)) |_| {
+            try std.testing.expect(distXZ(g.pos, g.foes[0].pos) >= roll_radius + girth - 2 * arena.touch_eps);
+            if (!flank) try std.testing.expect(g.pos.z < g.foes[0].pos.z);
+            g.update(.{ .move = v(0, 0, 1) }, area);
+        }
+        if (flank) try std.testing.expect(g.pos.z > g.foes[0].pos.z);
+    }
 }
 
 test "stamina recovers under a quiet held guard even after blocking a hit" {
@@ -4224,16 +4891,20 @@ test "a blow that leaves a slime under half its hp splits it into two halves" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.slime, area);
-    g.foes[0].hp = 10;
+    const threshold = g.foes[0].max_hp / 2;
+    const damage = g.stats.weaponDamage(.sword, light_strike.damage);
+    g.foes[0].hp = threshold + damage;
     g.strike(&g.foes[0], .swing, area);
     try std.testing.expectEqual(@as(usize, 1), living(&g));
     g.strike(&g.foes[0], .swing, area);
     try std.testing.expectEqual(@as(usize, 2), living(&g));
+    var remaining: u16 = 0;
     for (g.foes) |f| if (f.hp > 0) {
         try std.testing.expectEqual(FoeKind.slime_half, f.kind);
-        try std.testing.expectEqual(@as(u8, 3), f.hp);
-        try std.testing.expectEqual(@as(u8, 3), f.max_hp);
+        try std.testing.expectEqual(f.hp, f.max_hp);
+        remaining += f.hp;
     };
+    try std.testing.expectEqual(@as(u16, threshold - damage), remaining);
     var halves: [2]V = undefined;
     var n: usize = 0;
     for (g.foes) |f| if (f.hp > 0) {
@@ -4309,6 +4980,19 @@ test "a gas pulse splits a wounded slime once and both halves inherit its sword 
     }
 }
 
+test "a full poison dose deducts every whole point of damage" {
+    var g = Game{};
+    for ([_]arena.FoeKind{ .slime, .slime_half, .slime_quarter }) |kind| {
+        g.venom = tuning(kind).poison.?;
+        g.poison = g.venom.duration;
+        g.hp = max_hp;
+        for (0..ticksOf(g.poison) + 1) |_| g.sufferPoison();
+        const expected: u8 = @intFromFloat(g.venom.duration * g.venom.per_second);
+        try std.testing.expectEqual(expected, max_hp - g.hp);
+        try std.testing.expect(!g.poisoned());
+    }
+}
+
 test "gas poisons at its own rate while a weaker slime poison is running" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -4348,9 +5032,9 @@ test "a big slime can become four quarters inside the reserved slots" {
         for (&g.foes) |*f| {
             if (f.hp == 0 or !f.tune().hops or f.tune().splits == null) continue;
             if (distXZ(f.pos, area.spawns()[big].pos) > 4) continue;
-            f.hp = @max(f.hp, 2);
             f.stun = 0;
-            g.strike(f, .swing, area);
+            const damage = g.stats.weaponDamage(.bow, quick_shot.weight.damage);
+            _ = g.landWeaponHit(f, quick_shot.weight.hit, damage, calc.dirXZ(g.pos, f.pos), quick_shot.feedback, area);
             break;
         }
     }
@@ -4409,7 +5093,7 @@ fn loneGolem(distance: f32, area: *arena.Arena) Game {
 fn golemSwings(blow: GolemBlow, hero: V, input: Input, area: *arena.Arena) Game {
     var g = loneGolem(4, area);
     g.foes[0].face = v(0, 0, 1);
-    g.foes[0].windUp(@intFromEnum(blow));
+    g.foes[0].windUp(blow.index());
     const tell = golem_blows.get(blow).tell;
     advance(&g, ticksOf(tell * golemCommit(blow)) + 1, input, area);
     g.pos = hero;
@@ -4448,7 +5132,7 @@ test "a sweep can stop after one hit or cross back once before recovery" {
     for (0..32) |seed| {
         var g = loneGolem(3, area);
         const f = &g.foes[0];
-        f.windUp(@intFromEnum(GolemBlow.sweep));
+        f.windUp(GolemBlow.sweep.index());
         g.luck = std.Random.DefaultPrng.init(seed);
         while (f.state == .windup and !f.return_sweep) g.update(.{}, area);
         if (f.return_sweep) {
@@ -4477,7 +5161,7 @@ test "the sweep strikes a hero once, as the arm passes over them" {
         var g = loneGolem(4, area);
         const f = &g.foes[0];
         f.face = v(0, 0, 1);
-        f.windUp(@intFromEnum(GolemBlow.sweep));
+        f.windUp(GolemBlow.sweep.index());
         advance(&g, ticksOf(golem_blows.get(.sweep).tell * golemCommit(.sweep)) - 1, .{}, area);
         g.pos = v(side * 2.5, 0, landed + 1.5);
         var hits: usize = 0;
@@ -4527,6 +5211,33 @@ test "the slam crushes down its lane, a step aside escapes it, and it recharges 
     try std.testing.expect(distXZ(g.pos, g.foes[0].pos) < before);
 }
 
+test "the golem slam harms other foes once in its lane and respects cover and elevation" {
+    for ([_]bool{ false, true }) |blocked| {
+        var map = @import("world.zig").World{};
+        defer map.deinit();
+        if (blocked) _ = try map.add(.{ .kind = .wall, .x = 0, .z = -1.5, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
+        const area = try loadedArena(&map);
+        defer area.destroy();
+        var g = loneGolem(4 - golem_moves.get(.slam).leap, area);
+        g.pos = v(-5, 0, 0);
+        const source = &g.foes[0];
+        source.face = v(0, 0, 1);
+        source.windUp(GolemBlow.slam.index());
+        source.timer = tick / 2;
+        g.foes[1] = .spawn(.golem, zero);
+        g.foes[2] = .spawn(.golem, v(0, terrain.step, 0));
+        g.foes[3] = .spawn(.golem, v(-3, 0, 0));
+        const health = g.hp;
+        g.advanceFoe(source, area);
+        g.advanceFoe(source, area);
+        try std.testing.expectEqual(health, g.hp);
+        try std.testing.expectEqual(source.max_hp, source.hp);
+        try std.testing.expectEqual(g.foes[1].max_hp - if (blocked) @as(u8, 0) else golem_blows.get(.slam).damage, g.foes[1].hp);
+        try std.testing.expectEqual(g.foes[2].max_hp, g.foes[2].hp);
+        try std.testing.expectEqual(g.foes[3].max_hp, g.foes[3].hp);
+    }
+}
+
 test "the sweep catches a hero out at the golem's flank that the whack can't reach, but not one just behind" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -4546,7 +5257,7 @@ test "a golem tracks a sidestep during the windup and a timed dodge escapes its 
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneGolem(4, area);
-    g.foes[0].windUp(@intFromEnum(GolemBlow.slam));
+    g.foes[0].windUp(GolemBlow.slam.index());
     g.pos.x = 1.4;
     const tell = g.foes[0].attack().tell;
     advance(&g, ticksOf(tell * golemCommit(.slam)) + 1, .{}, area);
@@ -4556,6 +5267,30 @@ test "a golem tracks a sidestep during the windup and a timed dodge escapes its 
     advance(&g, ticksOf(g.foes[0].timer) + 1, .{}, area);
     try std.testing.expectEqual(face, g.foes[0].face);
     try std.testing.expectEqual(@as(u8, max_hp), g.hp);
+}
+
+test "a roll passes through a committed golem sweep while the arm actually intersects it" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = loneGolem(4, area);
+    const foe = &g.foes[0];
+    foe.face = v(0, 0, 1);
+    foe.windUp(GolemBlow.sweep.index());
+    foe.setWindupProgress(0.90);
+    const before = foe.attackProgress();
+    var next = foe.*;
+    next.timer -= tick;
+    next.pos = offset(next.pos, next.face, (golemFlight(.sweep, next.attackProgress()) - golemFlight(.sweep, before)) * golem_moves.get(.sweep).leap);
+    const fist = golem_model.of(next, g.time + tick).worldFist();
+    g.pos = v(fist.x - 0.1, 0, fist.z);
+    const health = g.hp;
+    g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
+    try std.testing.expect(inArc(foe.pos, foe.face, g.pos, foe.attack().reach, foe.attack().zone.sweep));
+    try std.testing.expect(golem_model.sweepContact(foe.*, before, g.time, g.pos));
+    advance(&g, 6, .{ .move = v(1, 0, 0) }, area);
+    try std.testing.expect(g.pos.x > fist.x and g.hp == health);
 }
 
 test "the overhead golem slam breaks a held guard" {
@@ -4586,13 +5321,17 @@ test "a slam shakes and rumbles faintly, fading with distance" {
     const area = try arena.testArena();
     defer area.destroy();
     var near = Game.with(.{ .pos = zero }, area);
-    near.quake(v(0, 0, -3));
+    near.quake(v(0, 0, -3), 1);
     var far = Game.with(.{ .pos = zero }, area);
-    far.quake(v(0, 0, -9));
+    far.quake(v(0, 0, -9), 1);
     var beyond = Game.with(.{ .pos = zero }, area);
-    beyond.quake(v(0, 0, -quake_reach));
+    beyond.quake(v(0, 0, -quake_reach), 1);
     try std.testing.expect(near.shake > far.shake and far.shake > 0 and beyond.shake == 0);
     try std.testing.expect(near.motor_low > far.motor_low and beyond.motor_low == 0);
+    near.time += quake_during / 4;
+    far.time += quake_during / 4;
+    try std.testing.expect(near.cameraKick().?.length() > far.cameraKick().?.length());
+    try std.testing.expect(beyond.cameraKick() == null);
     var hurt = Game.with(.{ .pos = zero }, area);
     hurt.impact(.hurt);
     try std.testing.expect(near.shake < 0.5 * hurt.shake);

@@ -242,6 +242,8 @@ test "saves replace the previous looks and a legacy hero outfit migrates" {
     var next = migrated;
     material(&next, .stone).red = 9;
     next.leaves.pattern = .peat;
+    next.water.transparency = 64;
+    next.water.fade_height = 2.5;
     try saveTo(next, tmp.dir);
     try std.testing.expectEqual(next, try readFrom(tmp.dir));
 }
@@ -257,6 +259,13 @@ test "a legacy hero outfit without finish settings keeps the bundled ones" {
     try std.testing.expectEqual(expected, try readFrom(tmp.dir));
 }
 
-test "old saves inherit the bundled strata" {
-    try std.testing.expectEqual((try bundledLooks()).strata, (try parseLooks("{}")).strata);
+test "old looks inherit the bundled strata and water appearance" {
+    const bundled = try bundledLooks();
+    const old = try parseLooks("{}");
+    try std.testing.expectEqual(bundled.strata, old.strata);
+    try std.testing.expectEqual(bundled.water, old.water);
+    const customized = try parseLooks("{\"water\":{\"reflection\":0,\"transparency\":200}}");
+    try std.testing.expectEqual(@as(f32, 0), customized.water.reflection);
+    try std.testing.expectEqual(@as(f32, 100), customized.water.transparency);
+    try std.testing.expectEqual(bundled.water.fade_height, customized.water.fade_height);
 }

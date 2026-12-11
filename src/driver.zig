@@ -39,6 +39,9 @@ pub const Driver = struct {
         d.lag += @min(elapsed, max_frame_dt);
         d.pending.move = input.move;
         d.pending.run = input.run;
+        if (d.pending.heavy_release_aim == null and d.pending.heavy_held and !input.heavy_held) d.pending.heavy_release_aim = input.aim;
+        if (d.pending.guard_release_aim == null and d.pending.guard and !input.guard) d.pending.guard_release_aim = input.guard_release_aim orelse input.aim;
+        d.pending.heavy_held = input.heavy_held;
         if (input.toggle_lock) d.pending.toggle_lock = !d.pending.toggle_lock;
         if (input.swap_weapon) d.pending.swap_weapon = !d.pending.swap_weapon;
         if (input.swap_left) d.pending.swap_left = !d.pending.swap_left;
@@ -65,10 +68,8 @@ pub const Driver = struct {
         area.startPursuits();
         var ticks: usize = 0;
         while (d.lag >= sim.tick) : (ticks += 1) {
-            var step = d.pending;
-            step.guard = step.guard or step.guard_pressed;
-            g.advanceTick(step, area);
-            d.pending = .{ .move = input.move, .aim = input.aim, .guard = input.guard, .run = input.run };
+            g.advanceTick(d.pending, area);
+            d.pending = .{ .move = input.move, .aim = input.aim, .guard = input.guard, .run = input.run, .heavy_held = input.heavy_held };
             d.lag -= sim.tick;
             if (g.cave_request != null) {
                 ticks += 1;
@@ -150,6 +151,44 @@ test "a sub-tick bow swap reaches the next attack once across catch-up ticks" {
     try std.testing.expectEqual(sim.Weapon.sword, g.weapon());
     d.advance(&g, sim.tick * 2.2, .{ .attack = true }, area);
     try std.testing.expect(g.weapon() == .bow and g.action == .quick_shot and !d.pending.swap_weapon);
+}
+
+test "a charged bow sees held input on every catch-up tick and fires on release" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.with(.{ .arrows = @as(u8, 2), .loadout = sim.progression.Loadout{ .right_slot = 1 } }, area);
+    g.clearFoes();
+    var d = Driver{};
+    d.advance(&g, sim.tick / 2, .{ .heavy = true, .heavy_held = true }, area);
+    for (0..20) |_| d.advance(&g, max_frame_dt, .{ .heavy_held = true }, area);
+    try std.testing.expect(g.action == .charged_shot and g.holdsCharge() and g.arrows == 2);
+    d.lag = 0;
+    d.advance(&g, sim.tick * 0.35, .{ .aim = sim.v(1, 0, 0) }, area);
+    try std.testing.expect(g.arrows == 2);
+    d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .heavy_held = true }, area);
+    try std.testing.expect(!g.holdsCharge() and g.arrows == 1 and g.queued == .charged_shot);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
+}
+
+test "an off-hand tap commits the cast even if the next press is held" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var loadout = sim.progression.Loadout{};
+    loadout.put(.left, 0, .wand);
+    var g = sim.Game.with(.{ .pos = sim.zero, .loadout = loadout, .memorized = sim.progression.Spell.firebolt }, area);
+    g.clearFoes();
+    var d = Driver{};
+    d.advance(&g, sim.tick * 0.4, .{ .guard = true, .guard_pressed = true }, area);
+    d.advance(&g, sim.tick * 0.7, .{ .guard_release_aim = sim.v(1, 0, 0) }, area);
+    try std.testing.expect(g.action == .cast and !g.holdsCharge());
+    try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
+    d.advance(&g, sim.tick, .{ .guard = true, .guard_pressed = true }, area);
+    d.advance(&g, max_frame_dt, .{ .guard = true }, area);
+    for (0..sim.ticksOf(0.5)) |_| {
+        if (g.firebolts.len != 0) break;
+        d.advance(&g, sim.tick, .{ .guard = true }, area);
+    }
+    try std.testing.expect(g.firebolts.len == 1);
 }
 
 test "a later guard press leaves a buffered strike aimed at its target" {

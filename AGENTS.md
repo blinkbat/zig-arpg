@@ -10,19 +10,13 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 
 ## Build and verify
 
-- `zig` is not on PATH. `_zig.cmd` names the toolchain (`..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe`) once. `build.cmd` `call`s it and every other script goes through `build.cmd`:
-  - `check.cmd`: type-check the exe and the tests with no LLVM codegen (`-fno-emit-bin`), so link errors only show in `test`/`build`. Loop on this.
-  - `test.cmd`: run the tests.
-  - `build.cmd`: build. Pass it `-Doptimize=ReleaseFast`, or `--prefix zig-out-dev` when the exe is open.
-  - `run.cmd`: build and play.
-  - `shot.cmd`: write captures to `shots\`, which is gitignored.
-  - `bench.cmd`: print sim and draw ms for each scenario on the fixture and then the starting shipping map, and fail when a scenario overruns the frame budget. Run it before handing off any change; the flat fixture alone misses terrain-only paths. For per-stage CPU and GPU timings in real play, use Debug > Frame watch (`frame_watch.zig`). It marks stages with `frame_watch.lap` and counts events with `frame_watch.count`.
+- Use `check.cmd` while editing. Once the edits settle, run `build.cmd check test install -Doptimize=ReleaseFast --prefix zig-out-dev --summary all`. The alternate prefix lets the owner keep the installed exe open. `_zig.cmd` looks in the sibling Zig toolchain first, then uses PATH.
+- Use CPU-only checks and tests on David's desktop unless he explicitly requests a GPU run. The hidden raylib modes used by `bench.cmd`, `shot.cmd`, and `--ground-examples` can activate the NVIDIA game overlay. Embedded GLSL needs a separate shader check. See [Verification](docs/VERIFY.md).
 - `.cmd` files are CRLF (`.gitattributes`).
 - Don't launch the interactive window. The owner plays the game and keeps the exe open.
-- Verify with math. Write a test that asserts or prints the number. Take a shot only for changes that are genuinely new visually.
+- Verify with math. Write a test that asserts or prints the number. Label CPU-composed previews as static. Reserve captures for genuinely new visuals.
 - Never build an autoplay bot to judge balance or difficulty.
 - Tests live inline in each `src` file. A new file's tests only run once it is reachable from the `test {}` block in `main.zig`.
-- CI (`.github/workflows/check.yml`) runs check, test and build as one `zig build` on `windows-2022` with pinned Zig 0.14.1, caching the toolchain and Zig's global cache.
 - raylib's audio module is compiled out (`raudio = false` in `build.zig`), so no `rl` audio calls.
 - `main.zig` accepts `--map <path>` for play and for `--bench`. Its mutually exclusive hidden modes are `--shot`, `--bench` and `--ground-examples`. Ground examples generate their own terrain scenes. Passing `--map` to the benchmark runs only gameplay scenarios on that file.
 - The exe reserves a large stack (`build.zig`): every `Game` carries its fog grid by value.
@@ -35,7 +29,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 - The build embeds every `worlds/*.world`. Names starting `test_` are fixtures, never shipping maps. Play boots the first shipping map in name order (`worlds/start.world` today), or an empty floor when there is none.
 - The default test fixture and starting point for captures is `worlds/test_fixture.world`. The default benchmark measures gameplay, editor dragging and sculpting on the fixture, then gameplay on the bundled starting map when one exists. Test with your own `worlds/test_*.world`; never edit a shipping map to try something out. `world.writeFile` refuses non-`test_` paths under test.
 - `Arena.load(world)` builds stone footprints and the waypoint graph for play. Editor loads use `Arena.loadEditor`, and bakes `Arena.loadEditorOn` with the ground they built, to skip pursuit routing. `Arena.applyTrunks` builds profiles for the active recipes. Each successful load advances its arena's generation. Map-dependent render and sight caches use the active ground's globally unique build serial.
-- Ground is a grid (`terrain.cell`) of levels, water, cover and border styles in `World.terrain` (`terrain.zig`), saved as `ground:`/`water:`/`cover:`/`border:` rows. Each `terrain.Cover` is drawn by the `wardrobe.Part` of the same name; the surface shader reads covers from the second plane of the ground texture and never blends one across a step. `Ground.build` bakes ramps and ladders into it. Everything stands on it through `Ground.seat`, which adds the ground's rise to `lift`: build geometry and gameplay from seated placements.
+- Ground is a grid (`terrain.cell`) of levels, water, cover and border styles in `World.terrain` (`terrain.zig`), saved as `ground:`/`water:`/`cover:`/`border:` rows. Each `terrain.Cover` is drawn by the `wardrobe.Part` of the same name. The surface shader reads covers from the cover plane of the ground texture and keeps them separate across steps. `Ground.build` bakes ramps and ladders into it. Build geometry and gameplay from `Ground.seat`, which adds the terrain height to `lift` and uses the draft when seating floating debris.
 - The loader and editor share `arena.PlacementCap`. Ramp and ladder counts are capped in `terrain.zig` and ramp sizes in `world.limits`, and split foes must fit `game.foe_slots`. `SightBlocks` only touches the words the loaded map uses.
 - Ruins turn by any yaw. Every `Block` is an oriented box (`masonry.Turn`); collision, sight, strikes, waypoints and the surface shader work in its frame via `local`/`world`. Quarter turns are exact, so axis-aligned maps stay bit-identical.
 - Trees take yaw and lean in `trunks.grow`: the trunk is posed about its foot and then re-pinned, and the crown's vertices get the same `Tree.pose`.
@@ -61,10 +55,11 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 ## Rendering
 
 - Fade every element into and out of view. For world objects, use continuous sight opacity and carry it through the model, particles, lights and shadows. Cull only at zero opacity. Apply the same transition rule to spawning, removal and UI effects. Verify an intermediate frame in both directions.
-- Every fast swing, hero or foe, draws the shared swipe trail (`art.appendTrail`). A new swinging family registers with `FoeFamily.usesSwipe` and adds its fast window to `art.foeSwing` and its striking edge to `art.foeEdges`.
+- Every fast swing, hero or foe, draws the shared swipe trail (`art.appendTrail`). See [FOES.md](docs/FOES.md) for registering a swinging family.
 - Keep the whole game low-poly, including terrain, props and characters. Round silhouettes with a few broad, flat-shaded facets. Vary shape, proportions, size, color and texture scale within each material or family. Keep variation stable across frames and map loads. Cliff faces are brown earth, and built ruins are stone.
 - **Shadows:** the sun's shadow map caches the static casters in `sun_static` and draws actors over a copy of it whenever actors, the light or the snapped target change (`Renderer.sunlightMap`, `Renderer.drawShadows`). Anything that changes static geometry must call `Renderer.dropCachedShadows`.
 - **Vegetation draws:** `grove.Batch` is one world-space VBO per category, drawn as contiguous runs of the visible `Item`s the view `sees`. Item order is draw-run order.
 - **Map data:** stone footprints and frames, trunk feet and braziers reach the surface shader through the `mapData` float texture (`MapRow` rows), not GLSL constants. The surface shader's `model` uniform stays identity except during live editor draws.
-- **Water:** draw submerged geometry, including fish, before `Renderer.backdrop` captures scene color and depth. The water shader uses both textures when `ground_art.water` draws.
+- **Water:** draw submerged geometry, including fish, before `Renderer.backdrop` captures scene color and depth for refraction. Reflections use a mirrored scene clipped at each visible pond level. See [Water rendering](docs/WATER.md#rendering).
+- **Panel art:** check the sibling implementation when reusing its assets. `hud_art.panelBorder` follows the roguelike's native-pixel frame tiling. Keep the original corner cuts and crop the last rail repeat. See [Panel previews](docs/VERIFY.md#panel-previews).
 - **Shaders:** GLSL 330 needs constant indices into sampler arrays, which is why `layer_fragment` unrolls `readLayer` per layer.

@@ -24,9 +24,12 @@ const full_shower = @import("weather.zig").Weather{ .phase = .moderate, .age = 1
 
 extern var glad_glFinish: *const fn () callconv(@import("render_target.zig").gl_callconv) void;
 
-fn finishBenchDraw() void {
+fn finishBenchDraw(timer: *std.time.Timer) u64 {
     rl.gl.rlDrawRenderBatchActive();
     glad_glFinish();
+    const elapsed = timer.read();
+    rl.endDrawing();
+    return elapsed;
 }
 
 // Frame-cost measurement only: scripted inputs exercise each rendering path, not play quality.
@@ -57,7 +60,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     const floor = area.loaded_layout.floor;
     const far_field = area.grounded(sim.v(floor.hx * 0.75, 0, floor.hz * 0.75));
     const scenarios = [_]Scenario{
-        .{ .name = "day, circling the first golem", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .golem) },
+        .{ .name = "day, circling a golem", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .golem) },
         .{ .name = "day, slimes giving chase", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .slime), .hunted = true },
         .{ .name = "day, passing a spine spitter", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .spine_spitter) },
         .{ .name = "night, pibs closing in", .phase = vision.midnight, .walk = false, .start = crowd_spot, .crowd = true },
@@ -72,7 +75,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     const ui = playing(looks);
     for (scenarios) |s| {
         const start = s.start orelse {
-            std.debug.print("{s:<28} skipped (no spawn)\n", .{s.name});
+            std.debug.print("{s:<28} skipped (no open start near a spawn)\n", .{s.name});
             continue;
         };
         var g = sim.Game.with(.{ .pos = start }, area);
@@ -112,9 +115,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             const sim_lap = timer.lap();
             rl.beginDrawing();
             _ = try draw(renderer, font, &g, phase, false, &ui, g.time, .live, area);
-            finishBenchDraw();
-            const draw_lap = timer.lap();
-            rl.endDrawing();
+            const draw_lap = finishBenchDraw(&timer);
             sim_time.add(i, sim_lap);
             draw_time.add(i, draw_lap);
             frame_time.add(i, sim_lap + draw_lap);
@@ -127,8 +128,26 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
 }
 
 fn besideSpawn(area: *arena.Arena, kind: sim.FoeKind) ?sim.V {
-    const spawn = area.spawns()[area.firstSpawn(kind) orelse return null];
-    return area.playtestStart(sim.v(spawn.pos.x + spawn_gap, spawn.pos.y, spawn.pos.z));
+    const offsets = [_]sim.V{ sim.v(spawn_gap, 0, 0), sim.v(-spawn_gap, 0, 0), sim.v(0, 0, spawn_gap), sim.v(0, 0, -spawn_gap) };
+    for (area.spawns()) |spawn| {
+        if (spawn.kind != kind) continue;
+        for (offsets) |offset| {
+            if (area.playtestStart(spawn.pos.add(offset))) |start| return start;
+        }
+    }
+    return null;
+}
+
+test "a benchmark spawn with a flooded east approach uses open ground to the west" {
+    var map = try world.loadBundled(world.terrain_fixture);
+    defer map.deinit();
+    const spawn = sim.v(-6.5, 0, -7);
+    _ = try map.add(.{ .kind = .spine_spitter, .x = spawn.x, .z = spawn.z });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&map);
+    try std.testing.expect(area.playtestStart(spawn.add(sim.v(spawn_gap, 0, 0))) == null);
+    try std.testing.expectEqual(spawn.add(sim.v(-spawn_gap, 0, 0)), besideSpawn(area, .spine_spitter).?);
 }
 
 const bench_frames = 360;
@@ -195,9 +214,7 @@ fn timeFixture(session: *EditorSession, renderer: *lighting.Renderer, viewer: *V
         edit.step(i, @as(f32, @floatFromInt(i)) * frame_dt);
         rl.beginDrawing();
         try session.drawFixture(renderer, viewer, font, area);
-        finishBenchDraw();
-        rl.endDrawing();
-        frame_time.add(i, timer.read());
+        frame_time.add(i, finishBenchDraw(&timer));
     }
     return frame_time;
 }

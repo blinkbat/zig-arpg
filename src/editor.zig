@@ -302,9 +302,7 @@ pub const Field = enum {
     pub fn shift(f: Field, p: *Placement, delta: f32) void {
         switch (f) {
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
-            .missing => {
-                p.shape.missing = @intFromFloat(f.range(p.kind).clamp(@as(f32, @floatFromInt(p.shape.missing)) + delta));
-            },
+            .missing => world.setNumber(p, .missing, f.range(p.kind).clamp(f.get(p.*) + delta)),
             else => f.float(p).?.* += delta,
         }
     }
@@ -362,17 +360,17 @@ test "cliff entrances snap, save a destination and undo destination changes" {
     try testing.expectEqual(@as(f32, 180), e.ghost.?.yaw);
     const id = (try e.placeGhost()).?;
     e.select(id, false);
-    try e.setCaveDestination("test_terrain");
-    try testing.expectEqualStrings("test_terrain", e.map.get(id).?.caveDestination());
+    try e.setCaveDestination(world.terrain_fixture);
+    try testing.expectEqualStrings(world.terrain_fixture, e.map.get(id).?.caveDestination());
     const data = try e.map.text();
     defer gpa.free(data);
     var reopened = try world.parse(data);
     defer reopened.deinit();
-    try testing.expectEqualStrings("test_terrain", reopened.placements.items[0].caveDestination());
+    try testing.expectEqualStrings(world.terrain_fixture, reopened.placements.items[0].caveDestination());
     _ = try e.undo();
     try testing.expectEqualStrings(world.default_cave, e.map.get(id).?.caveDestination());
     _ = try e.redo();
-    try testing.expectEqualStrings("test_terrain", e.map.get(id).?.caveDestination());
+    try testing.expectEqualStrings(world.terrain_fixture, e.map.get(id).?.caveDestination());
 }
 
 test "resizing the floor refreshes the cliff footprints used by the ghost" {
@@ -384,14 +382,20 @@ test "resizing the floor refreshes the cliff footprints used by the ghost" {
     _ = try e.place(.{ .kind = .cliff_vines, .x = edge, .z = 0.25, .yaw = 270 });
     const next = Placement{ .kind = .cliff_vines, .x = edge - terrain.cell / 2, .z = 0.25, .yaw = 270 };
     try testing.expectEqual(jitter.Refusal.ok, e.checkGhost(next));
+    e.arm(.{ .kind = .standing_torch });
+    e.rollGhost(cliff, 0.25);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
 
     e.setFloor(world.min_floor, e.map.floor_d);
+    e.rollGhost(cliff, 0.25);
+    try testing.expectEqual(jitter.Refusal.overlap, e.ghost_state);
     try testing.expectEqual(jitter.Refusal.overlap, e.checkGhost(next));
 }
 
 pub const Editor = struct {
     map: World = .{},
     name: world.Name = .{},
+    new_name: bool = false,
     store: world.Store = .{ .root = null },
     dirty: bool = false,
     history: History = .{},
@@ -498,8 +502,13 @@ pub const Editor = struct {
         return kindFields((e.map.at(id) orelse return &.{}).kind);
     }
 
+    fn fishHeight(e: *const Editor, p: Placement) ?f32 {
+        if (p.kind != .fish or e.ground_stale) return null;
+        return @import("fish.zig").schoolHeight(&e.ground, p.x, p.z);
+    }
+
     pub fn groundPoint(e: *const Editor, p: Placement) V {
-        return v(p.x, arena.floor_y + e.seated(p).lift, p.z);
+        return v(p.x, e.fishHeight(p) orelse arena.floor_y + e.seated(p).lift, p.z);
     }
 
     pub fn bound(e: *const Editor, p: Placement) pick.Bound {
@@ -511,7 +520,9 @@ pub const Editor = struct {
         if (p.kind.cliff() and !e.ground_stale) if (@import("cave.zig").site(p, &e.ground)) |at| {
             return .{ .center = at.point(0, arena.floor_y + @import("cave.zig").height / 2, 0.16), .radius = @max(at.half, 0.78) };
         };
-        return pick.placementBound(e.seated(p));
+        var result = pick.placementBound(e.seated(p));
+        result.center.y = e.fishHeight(p) orelse result.center.y;
+        return result;
     }
 
     pub fn groundNow(e: *Editor) *const terrain.Ground {
@@ -613,6 +624,7 @@ pub const Editor = struct {
         if (h.floor_w != e.map.floor_w or h.floor_d != e.map.floor_d) {
             e.ground_stale = true;
             e.floor_changed = true;
+            e.ghost_needs_check = true;
         }
         e.map.floor_w = h.floor_w;
         e.map.floor_d = h.floor_d;
@@ -949,13 +961,14 @@ pub const Editor = struct {
         const ids = try gpa.alloc(u32, e.clipboard.items.len);
         defer gpa.free(ids);
         try e.selection.ensureTotalCapacity(gpa, ids.len);
-        _ = e.groundNow();
         const first = e.map.placements.items.len;
         const next_id = e.map.next_id;
+        var changed_ground = false;
         var committed = false;
         defer if (!committed) {
             e.map.placements.shrinkRetainingCapacity(first);
             e.map.next_id = next_id;
+            e.ground_stale = e.ground_stale or changed_ground;
         };
         var standing = try jitter.Standing.init(gpa, &e.map, &.{});
         defer standing.deinit(gpa);
@@ -964,13 +977,21 @@ pub const Editor = struct {
             p.x += at.x;
             p.z += at.z;
             if (!e.map.floor().contains(p.x, p.z)) return e.say("Paste would cross the map edge", .{});
-            const refusal = e.wetOr(p, standing.checkCounted(p));
+            const refusal = standing.checkCounted(p);
             if (refusal != .ok) return e.refuse(refusal, p.kind);
             ids[i] = try e.map.add(p);
+            changed_ground = changed_ground or p.kind.landform();
             standing.census.add(p.kind);
         }
+        e.ground_stale = e.ground_stale or changed_ground;
+        for (e.map.placements.items[first..]) |p| {
+            const refusal = e.wetOr(p, .ok);
+            if (refusal != .ok) return e.refuse(refusal, p.kind);
+        }
         if (!e.looksFit()) return e.say(too_many_looks, .{wardrobe.max_cuts});
+        const ground_stale = e.ground_stale;
         for (e.map.placements.items[first..]) |p| e.touch(p.id, p.kind);
+        e.ground_stale = ground_stale;
         try e.commit(try appearing(try e.snapshot(ids)));
         committed = true;
         e.deselect();
@@ -990,8 +1011,6 @@ pub const Editor = struct {
         const angle = if (action == .rotate) sign * group_turn else 0;
         const turn = arena.masonry.Turn.of(angle);
         const scale: f32 = if (action != .scale) 1 else if (positive) group_scale else 1.0 / group_scale;
-        var standing = try jitter.Standing.init(gpa, &e.map, e.selection.items);
-        defer standing.deinit(gpa);
         try e.beginGesture();
         for (e.selection.items) |id| {
             const old = e.placementOf(id).?;
@@ -1023,14 +1042,8 @@ pub const Editor = struct {
             }
             world.clampFields(p);
             e.touchGeometry(id, p.kind);
-            const refusal = e.checkAmong(&standing, p.*);
-            if (refusal != .ok) {
-                const kind = p.kind;
-                try e.cancelGesture();
-                return e.refuse(refusal, kind);
-            }
         }
-        try e.endGesture();
+        try e.finishPlacementGesture();
     }
 
     pub fn duplicateSelection(e: *Editor) !void {
@@ -1062,12 +1075,14 @@ pub const Editor = struct {
                 return true;
             }
         };
-        try e.changeSelected(e.prng.random(), Reroll.change);
+        try e.changeSelected(.required, e.prng.random(), Reroll.change);
     }
 
-    fn changeSelected(e: *Editor, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) !void {
+    const FootingCheck = enum { required, unchanged };
+
+    fn changeSelected(e: *Editor, comptime footing_check: FootingCheck, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) !void {
         try e.beginGesture();
-        _ = e.touchSelected(context, change);
+        _ = e.touchSelected(footing_check, context, change);
         try e.endGesture();
     }
 
@@ -1082,13 +1097,13 @@ pub const Editor = struct {
         return false;
     }
 
-    fn touchSelected(e: *Editor, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) bool {
+    fn touchSelected(e: *Editor, comptime footing_check: FootingCheck, context: anytype, comptime change: fn (@TypeOf(context), *Placement) bool) bool {
         var changed = false;
         var footing = Footing{ .e = e };
-        defer footing.finish();
+        defer if (footing_check == .required) footing.finish();
         for (e.selection.items) |id| if (e.map.get(id)) |p| {
-            const old = p.*;
-            if (change(context, p) and e.keepsFooting(&footing, p, old)) {
+            const old = if (footing_check == .required) p.* else undefined;
+            if (change(context, p) and (footing_check == .unchanged or e.keepsFooting(&footing, p, old))) {
                 e.touch(id, p.kind);
                 changed = true;
             }
@@ -1105,7 +1120,7 @@ pub const Editor = struct {
                 return true;
             }
         };
-        try e.changeSelected(world.boundedName(name), Change.set);
+        try e.changeSelected(.unchanged, world.boundedName(name), Change.set);
     }
 
     pub fn beginGesture(e: *Editor) !void {
@@ -1128,6 +1143,21 @@ pub const Editor = struct {
 
     pub fn endGestureOf(e: *Editor, serial: u32) !void {
         if (e.gesture != null and e.gesture_serial == serial) try e.endGesture();
+    }
+
+    pub fn finishPlacementGesture(e: *Editor) !void {
+        const gesture = e.gesture orelse return;
+        var standing = try jitter.Standing.init(gpa, &e.map, e.selection.items);
+        defer standing.deinit(gpa);
+        for (gesture.before) |old| {
+            const p = e.map.at(old.id) orelse continue;
+            const refusal = e.checkAmong(&standing, p);
+            if (refusal != .ok) {
+                try e.cancelGesture();
+                return e.refuse(refusal, p.kind);
+            }
+        }
+        try e.endGesture();
     }
 
     pub fn endGesture(e: *Editor) !void {
@@ -1210,7 +1240,7 @@ pub const Editor = struct {
                         return true;
                     }
                 };
-                try e.changeSelected(Extra{ .action = action, .random = e.prng.random() }, Extra.change);
+                try e.changeSelected(.required, Extra{ .action = action, .random = e.prng.random() }, Extra.change);
             },
             .focus => e.focus(),
             .fill, .drain => if (at) |p| try e.pour(p.x, p.z, action == .drain),
@@ -1239,7 +1269,7 @@ pub const Editor = struct {
                 return true;
             }
         };
-        try e.changeSelected(End{ .id = id, .far = far }, End.change);
+        try e.changeSelected(.required, End{ .id = id, .far = far }, End.change);
     }
 
     pub fn stepItem(e: *Editor, forward: bool) !void {
@@ -1252,7 +1282,7 @@ pub const Editor = struct {
                 return true;
             }
         };
-        try e.changeSelected(calc.cycle(world.Item, first.item, forward), Stock.change);
+        try e.changeSelected(.unchanged, calc.cycle(world.Item, first.item, forward), Stock.change);
     }
 
     pub fn stepStyle(e: *Editor, row: usize, forward: bool) !void {
@@ -1268,26 +1298,26 @@ pub const Editor = struct {
                 return true;
             }
         };
-        try e.changeSelected(Restyle{ .next = gen.Style.stepped(first.style, model, row, forward), .model = model, .row = row }, Restyle.change);
+        try e.changeSelected(.required, Restyle{ .next = gen.Style.stepped(first.style, model, row, forward), .model = model, .row = row }, Restyle.change);
     }
 
     pub fn tailoredAs(kind: world.Kind, model: wardrobe.Model) bool {
         return wardrobe.tailorable(kind) and wardrobe.Model.of(kind) == model;
     }
 
-    pub fn wearsLeadModel(e: *const Editor, p: Placement) bool {
-        return tailoredAs(p.kind, wardrobe.Model.of(e.leadKind() orelse return false));
+    pub fn leadModel(e: *const Editor) ?wardrobe.Model {
+        return wardrobe.Model.of(e.leadKind() orelse return null);
     }
 
     pub fn tailor(e: *Editor, part: wardrobe.Part, base: wardrobe.Material, edit: wardrobe.MaterialEdit) !bool {
         if (e.gesture == null) try e.beginGesture();
         const Adopt = struct {
-            e: *const Editor,
+            model: wardrobe.Model,
             part: wardrobe.Part,
             base: wardrobe.Material,
             edit: wardrobe.MaterialEdit,
             fn change(c: @This(), p: *Placement) bool {
-                if (!c.e.wearsLeadModel(p.*)) return false;
+                if (!tailoredAs(p.kind, c.model)) return false;
                 const own = p.tailoring.at(c.part);
                 const before = own.over(c.base);
                 var after = before;
@@ -1297,7 +1327,8 @@ pub const Editor = struct {
                 return true;
             }
         };
-        if (!e.touchSelected(Adopt{ .e = e, .part = part, .base = base, .edit = edit }, Adopt.change)) return true;
+        const model = e.leadModel() orelse return true;
+        if (!e.touchSelected(.unchanged, Adopt{ .model = model, .part = part, .base = base, .edit = edit }, Adopt.change)) return true;
         if (!e.looksFit()) {
             try e.cancelGesture();
             e.say(too_many_looks, .{wardrobe.max_cuts});
@@ -1316,15 +1347,17 @@ pub const Editor = struct {
 
     pub fn untailor(e: *Editor, part: wardrobe.Part) !void {
         const Strip = struct {
-            e: *const Editor,
+            model: ?wardrobe.Model,
             part: wardrobe.Part,
             fn change(c: @This(), p: *Placement) bool {
-                if (!c.e.wearsLeadModel(p.*)) return false;
-                p.tailoring.at(c.part).* = .{};
+                if (!tailoredAs(p.kind, c.model orelse return false)) return false;
+                const own = p.tailoring.at(c.part);
+                if (own.empty()) return false;
+                own.* = .{};
                 return true;
             }
         };
-        try e.changeSelected(Strip{ .e = e, .part = part }, Strip.change);
+        try e.changeSelected(.unchanged, Strip{ .model = e.leadModel(), .part = part }, Strip.change);
     }
 
     pub fn placeStart(e: *Editor, x: f32, z: f32) !void {
@@ -1541,6 +1574,7 @@ pub const Editor = struct {
         e.cuts_serial +%= 1;
         e.ground_stale = true;
         e.setName(name);
+        e.new_name = false;
         e.history.deinit();
         e.pending_looks = null;
         e.deselect();
@@ -1558,6 +1592,7 @@ pub const Editor = struct {
 
     pub fn rename(e: *Editor, name: []const u8) void {
         e.setName(name);
+        e.new_name = true;
         e.map.setName(name);
         if (e.gesture) |*g| {
             g.freeSaved();
@@ -1573,6 +1608,7 @@ pub const Editor = struct {
         map.floor_w = world.clampFloor(w);
         map.floor_d = world.clampFloor(d);
         e.reset(map, name);
+        e.new_name = true;
         e.history.saved_revision = null;
         e.dirty = true;
     }
@@ -1588,7 +1624,8 @@ pub const Editor = struct {
         if (e.name.len == 0) return error.UnnamedMap;
         const pending = if (e.gesture) |g| if (g.differs(e)) try e.resnapshot(g.before) else null else null;
         errdefer if (pending) |records| gpa.free(records);
-        try e.store.save(&e.map, e.name.constSlice());
+        if (e.new_name) try e.store.saveNew(&e.map, e.name.constSlice()) else try e.store.save(&e.map, e.name.constSlice());
+        e.new_name = false;
         if (e.gesture) |*g| {
             g.freeSaved();
             g.saved = if (pending) |records| .{ .records = records, .header = e.header() } else null;
@@ -1960,6 +1997,24 @@ test "a school of fish is refused on dry ground and placed in a pond" {
     try testing.expectEqual(@as(f32, 1.5), e.map.get(school).?.x);
 }
 
+test "fish are pickable at their swim depth in a deep pond" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -2);
+    e.ground_stale = true;
+    try e.pour(0.25, 0.25, false);
+    const p = Placement{ .kind = .fish, .x = 0.25, .z = 0.25 };
+    const school = @import("fish.zig").School.spawn(p, e.groundNow()).?;
+    const direction = v(0, -@sin(0.3), @cos(0.3));
+    const bounds = e.bound(p);
+    try testing.expectEqual(bounds.center, e.groundPoint(p));
+    for (school.fish.constSlice()) |fish| {
+        const target = v(fish.pos[0], fish.y, fish.pos[1]);
+        const ray = rl.Ray{ .position = target.subtract(direction.scale(10)), .direction = direction };
+        try testing.expect(pick.rayHitsSphere(ray, bounds.center, bounds.radius) != null);
+    }
+}
+
 test "undoing a pond refuses a stationary water placement ghost" {
     var e = Editor{};
     defer e.deinit();
@@ -2112,6 +2167,33 @@ test "a refused mixed paste leaves the ground at its original height" {
     try e.pasteAt(v(0, 0, 0));
     try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
     try testing.expectEqual(terrain.step, e.groundNow().rise(0.25, 0.25));
+}
+
+test "group moves and pastes check cave footing against the final ramp layout" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -8, 8, 0, 8, 1);
+    const cave = Placement{ .kind = .cave, .x = 0.25, .z = -0.25 };
+    const ramp = Placement{ .kind = .ramp, .x = 1.75, .z = 0, .yaw = 90, .shape = .{ .w = 1.5, .d = 0.25 } };
+    const cave_id = try e.place(cave);
+    const ramp_id = try e.place(ramp);
+    e.select(cave_id, false);
+    e.select(ramp_id, true);
+    try e.transformGroup(.move_x, true);
+    try testing.expectEqual(cave.x + Editor.group_shift, e.map.at(cave_id).?.x);
+    try testing.expectEqual(ramp.x + Editor.group_shift, e.map.at(ramp_id).?.x);
+    _ = try e.undo();
+    try testing.expectEqual(cave.x, e.map.at(cave_id).?.x);
+    try testing.expectEqual(ramp.x, e.map.at(ramp_id).?.x);
+
+    try e.deleteSelection();
+    var shifted_cave = cave;
+    shifted_cave.x += Editor.group_shift;
+    try testing.expectEqual(jitter.Refusal.ok, e.check(shifted_cave, &.{}));
+    try e.clipboard.appendSlice(gpa, &.{ shifted_cave, ramp });
+    try e.pasteAt(v(0, 0, 0));
+    try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+    try testing.expectEqual(jitter.Refusal.ok, e.check(shifted_cave, &.{}));
 }
 
 test "the gesture footprint cache follows selected edits and refreshes for other edits and selections" {

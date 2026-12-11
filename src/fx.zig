@@ -6,7 +6,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = v(0, 0, 0);
 
-pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud };
+pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust };
 
 pub fn particleColor(base: rl.Color, remaining: f32) rl.Color {
     const life = std.math.clamp(remaining, 0, 1);
@@ -42,6 +42,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .blood = .{ .size = .{ 0.03, 0.06 }, .gravity = 14, .fluid = .blood },
     .spark = .{ .size = .{ 0.035, 0.085 }, .gravity = 14, .bounce = .{ .up = 0.38, .keep = 0.58 } },
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
+    .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drifts = true },
     .ember = .{ .gravity = 2 },
     .heal = .{ .gravity = 2 },
     .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.1, 0.2 }, .gravity = 11, .fluid = .goo, .share = 0.3 },
@@ -107,6 +108,7 @@ test "the floor catches particles above solid ground and lets off-edge sparks an
 pub const Stain = struct {
     pub const lifetime: f32 = 15;
     pub const Fluid = enum { blood, goo, ichor, mud };
+    pub const Mark = enum { splash, mucus, slam };
     fluid: Fluid = .blood,
     life: f32 = 0,
     pos: V = zero,
@@ -114,11 +116,12 @@ pub const Stain = struct {
     angle: f32 = 0,
     stretch: f32 = 1,
     shade: f32 = 0,
-    mucus: bool = false,
+    mark: Mark = .splash,
 
     pub fn opacity(s: Stain) f32 {
+        const appear = calc.ease(lifetime - s.life, 0, 0.19);
         const fade = calc.ease(s.life / lifetime, 0, 1);
-        return if (s.mucus) 0.46 * fade * calc.ease(lifetime - s.life, 0, 0.19) else 0.72 * fade;
+        return (if (s.mark == .mucus) @as(f32, 0.46) else 0.72) * appear * fade;
     }
 };
 
@@ -140,14 +143,15 @@ pub const Effects = struct {
     // A full pool replaces whatever is closest to gone rather than something still plainly visible.
     fn claim(items: anytype, cursor: *usize, comptime remaining: fn (@TypeOf(items[0])) f32) usize {
         var weakest = cursor.*;
-        for (0..items.len) |k| {
+        var weakest_left = remaining(items[weakest]);
+        for (1..items.len) |k| {
+            if (weakest_left <= 0) break;
             const i = (cursor.* + k) % items.len;
             const left = remaining(items[i]);
-            if (left <= 0) {
+            if (left <= 0 or left < weakest_left) {
                 weakest = i;
-                break;
+                weakest_left = left;
             }
-            if (left < remaining(items[weakest])) weakest = i;
         }
         cursor.* = (weakest + 1) % items.len;
         return weakest;
@@ -234,14 +238,18 @@ pub const Effects = struct {
     }
 
     pub fn stain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, area: *arena.Arena) void {
-        e.leaveStain(pos, direction, size, fluid, false, area);
+        e.leaveStain(pos, direction, size, fluid, .splash, area);
     }
 
     pub fn mucus(e: *Effects, pos: V, direction: V, scale: f32, area: *arena.Arena) void {
-        e.leaveStain(pos, direction, 0.21 * scale, .goo, true, area);
+        e.leaveStain(pos, direction, 0.21 * scale, .goo, .mucus, area);
     }
 
-    fn leaveStain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, mucus_trail: bool, area: *arena.Arena) void {
+    pub fn slamStain(e: *Effects, pos: V, direction: V, size: f32, area: *arena.Arena) void {
+        e.leaveStain(pos, direction, size, .mud, .slam, area);
+    }
+
+    fn leaveStain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, mark: Stain.Mark, area: *arena.Arena) void {
         const clearance = area.floorClearance(pos);
         if (clearance <= 0) return;
         const stretch = e.between(1.1, 2.0);
@@ -250,7 +258,7 @@ pub const Effects = struct {
         if (!area.groundMap().supportsStain(pos.x, pos.z, fitted * stretch, level)) return;
         e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
             .fluid = fluid,
-            .mucus = mucus_trail,
+            .mark = mark,
             .life = Stain.lifetime,
             .pos = v(pos.x, arena.floor_y + level + 0.004, pos.z),
             .size = fitted,
@@ -372,14 +380,30 @@ test "floor stains fade gradually and reused slots start fresh" {
     defer area.destroy();
     var e = Effects{};
     e.stain(zero, v(1, 0, 0), 0.06, .blood, area);
-    const initial = e.stains[0].opacity();
-    try std.testing.expect(initial > 0);
+    try std.testing.expectEqual(@as(f32, 0), e.stains[0].opacity());
+    e.update(Stain.lifetime / 4, area);
+    const visible = e.stains[0].opacity();
+    try std.testing.expect(visible > 0);
     e.update(Stain.lifetime / 2, area);
-    try std.testing.expectApproxEqAbs(initial / 2, e.stains[0].opacity(), 0.0001);
+    try std.testing.expect(e.stains[0].opacity() > 0 and e.stains[0].opacity() < visible);
     e.update(Stain.lifetime, area);
     try std.testing.expectEqual(@as(f32, 0), e.stains[0].opacity());
     for (0..e.stains.len) |_| e.stain(zero, v(1, 0, 0), 0.06, .blood, area);
-    try std.testing.expectEqual(initial, e.stains[0].opacity());
+    try std.testing.expectEqual(@as(f32, 0), e.stains[0].opacity());
+    e.update(Stain.lifetime / 4, area);
+    try std.testing.expectEqual(visible, e.stains[0].opacity());
+}
+
+test "every stain starts transparent and grows during its first frames" {
+    const dt = @import("game.zig").tick;
+    for (std.enums.values(Stain.Mark)) |mark| {
+        var stain = Stain{ .mark = mark, .life = Stain.lifetime };
+        try std.testing.expectEqual(@as(f32, 0), stain.opacity());
+        stain.life -= dt;
+        const first = stain.opacity();
+        stain.life -= dt;
+        try std.testing.expect(first > 0 and first < stain.opacity());
+    }
 }
 
 test "particles sample the rim at the instant they cross the floor" {

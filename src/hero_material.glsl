@@ -162,10 +162,11 @@ vec3 dyedMaterial(vec3 base, vec2 coords, int part, int material, vec2 sampleUV)
                              dot(materialTexel(material, gradeRow + 2), dyed)));
 }
 
-vec3 partMaterial(vec3 base, int material, int band, vec2 uv, vec3 position, vec3 n, vec2 sampleUV) {
+vec3 partMaterial(vec3 base, int material, int band, vec2 uv, vec3 position, vec3 n, vec2 sampleUV, vec3 restPattern) {
     if (material < 0) return base;
     int part = materialPart(material);
-    vec3 dyed = dyedMaterial(base, materialCoords(part, band, uv, position, n), part, material, sampleUV);
+    vec2 coords = restPattern.z > 0.5 ? restPattern.xy : materialCoords(part, band, uv, position, n);
+    vec3 dyed = dyedMaterial(base, coords, part, material, sampleUV);
     if (part == stonePart) return weatheredStone(dyed, position, n);
     return part == cliffPart ? layeredSoil(dyed, position) : dyed;
 }

@@ -24,6 +24,8 @@ pub fn solid(kind: Kind) ?Solid {
         .boulder => .{ .half = 0.66, .height = 1.75 },
         .rock => .{ .half = 0.38, .height = 1.0 },
         .stump => .{ .half = 0.27, .height = 0.7 },
+        .crate => .{ .half = 0.27, .height = 0.54 },
+        .barrel => .{ .half = 0.19, .height = 0.66 },
         else => null,
     };
 }
@@ -40,25 +42,20 @@ pub fn block(p: world.Placement) ?masonry.Block {
     return .{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = s.half * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
 }
 
-// The editor's pick sphere reaches this high above the foot.
-pub fn pickHeight(kind: Kind) f32 {
-    return switch (kind) {
-        .small_rocks => 0.25,
-        .tall_grass => 1.0,
-        .cattails => 1.45,
-        .flowers => 0.45,
-        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => wreck.size(kind).height,
-        else => solid(kind).?.height,
-    };
-}
-
-pub fn spread(kind: Kind) f32 {
-    return switch (kind) {
-        .small_rocks => 0.42,
-        .tall_grass, .cattails => 0.3,
-        .flowers => 0.24,
-        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => wreck.size(kind).reach,
-        else => solid(kind).?.half,
+pub fn extents(kind: Kind) struct { height: f32, reach: f32 } {
+    return switch (kind.base()) {
+        .small_rocks => .{ .height = 0.25, .reach = 0.42 },
+        .tall_grass => .{ .height = 1.0, .reach = 0.3 },
+        .cattails => .{ .height = 1.45, .reach = 0.3 },
+        .flowers => .{ .height = 0.45, .reach = 0.24 },
+        .shipwreck, .plank, .crate, .barrel => size: {
+            const size = wreck.size(kind);
+            break :size .{ .height = size.height, .reach = size.reach };
+        },
+        else => size: {
+            const size = solid(kind).?;
+            break :size .{ .height = size.height, .reach = size.half };
+        },
     };
 }
 
@@ -68,8 +65,8 @@ pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
     const r = prng.random();
     const base = kind.base();
     switch (base) {
-        .boulder => lump(sink, r, .{ .radius = 0.95, .height = solid(.boulder).?.height, .sides = 8, .profile = &boulder_profile, .jag = 0.09, .peak = 0.12 }),
-        .rock => lump(sink, r, .{ .radius = 0.56, .height = solid(.rock).?.height, .sides = 6, .profile = &rock_profile, .jag = 0.17, .peak = 0.4 }),
+        .boulder => lump(sink, r, 8, &boulder_profile, .{ .radius = 0.95, .height = solid(.boulder).?.height, .jag = 0.09, .peak = 0.12 }),
+        .rock => lump(sink, r, 6, &rock_profile, .{ .radius = 0.56, .height = solid(.rock).?.height, .jag = 0.17, .peak = 0.4 }),
         .small_rocks => pebbles(sink, r),
         .stump => stump(sink, r),
         .tall_grass => tallGrass(sink, r),
@@ -88,16 +85,13 @@ const Ring = struct { h: f32, r: f32 };
 const boulder_profile = [_]Ring{ .{ .h = -0.04, .r = 0.8 }, .{ .h = 0.32, .r = 1.0 }, .{ .h = 0.7, .r = 0.86 }, .{ .h = 0.93, .r = 0.48 } };
 const rock_profile = [_]Ring{ .{ .h = -0.05, .r = 0.92 }, .{ .h = 0.4, .r = 1.0 }, .{ .h = 0.78, .r = 0.58 } };
 const pebble_profile = [_]Ring{ .{ .h = -0.1, .r = 0.95 }, .{ .h = 0.45, .r = 1.0 } };
-const max_sides = 9;
-const max_rings = boulder_profile.len;
+const Lump = struct { part: Part = .rock, center: V = v(0, 0, 0), radius: f32, height: f32, jag: f32, peak: f32 };
 
-const Lump = struct { part: Part = .rock, center: V = v(0, 0, 0), radius: f32, height: f32, sides: usize, profile: []const Ring, jag: f32, peak: f32 };
-
-fn lump(sink: anytype, r: std.Random, l: Lump) void {
-    var rings: [max_rings][max_sides]V = undefined;
+fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: []const Ring, l: Lump) void {
+    var rings: [profile.len][sides]V = undefined;
     const phase = r.float(f32) * tau;
-    const step = tau / @as(f32, @floatFromInt(l.sides));
-    for (l.profile, 0..) |ring, k| for (0..l.sides) |i| {
+    const step = tau / @as(f32, @floatFromInt(sides));
+    for (profile, 0..) |ring, k| for (0..sides) |i| {
         const a = phase + step * (@as(f32, @floatFromInt(i)) + between(r, -0.28, 0.28));
         const radius = l.radius * ring.r * (1 + between(r, -l.jag, l.jag));
         const h = l.height * (if (k == 0) ring.h else ring.h + 0.5 * between(r, -l.jag, l.jag));
@@ -105,8 +99,8 @@ fn lump(sink: anytype, r: std.Random, l: Lump) void {
     };
     const toward = r.float(f32) * tau;
     const top = v(l.center.x + @cos(toward) * l.peak * l.radius, l.height * (1 + 0.5 * between(r, -l.jag, l.jag)), l.center.z + @sin(toward) * l.peak * l.radius);
-    for (0..l.profile.len - 1) |k| for (0..l.sides) |i| {
-        const j = (i + 1) % l.sides;
+    for (0..profile.len - 1) |k| for (0..sides) |i| {
+        const j = (i + 1) % sides;
         const a = rings[k][i];
         const b = rings[k][j];
         const c = rings[k + 1][j];
@@ -119,8 +113,8 @@ fn lump(sink: anytype, r: std.Random, l: Lump) void {
             facet(sink, r, l.part, b, c, d);
         }
     };
-    const crown = rings[l.profile.len - 1];
-    for (0..l.sides) |i| facet(sink, r, l.part, top, crown[i], crown[(i + 1) % l.sides]);
+    const crown = rings[profile.len - 1];
+    for (0..sides) |i| facet(sink, r, l.part, top, crown[i], crown[(i + 1) % sides]);
 }
 
 fn pebbles(sink: anytype, r: std.Random) void {
@@ -128,17 +122,17 @@ fn pebbles(sink: anytype, r: std.Random) void {
     for ([_]f32{ 0.19, 0.14, 0.11 }, 0..) |size, i| {
         const a = turn + @as(f32, @floatFromInt(i)) * tau / 3.0 + between(r, -0.4, 0.4);
         const d = if (i == 0) between(r, 0, 0.08) else between(r, 0.2, 0.3);
-        lump(sink, r, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = size, .height = size * between(r, 1.0, 1.35), .sides = 5, .profile = &pebble_profile, .jag = 0.16, .peak = 0.3 });
+        lump(sink, r, 5, &pebble_profile, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = size, .height = size * between(r, 1.0, 1.35), .jag = 0.16, .peak = 0.3 });
     }
     for (0..3) |i| {
         const a = turn + (@as(f32, @floatFromInt(i)) + 0.5) * tau / 3.0;
         const d = between(r, 0.3, 0.4);
-        lump(sink, r, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = 0.045, .height = 0.06, .sides = 4, .profile = &pebble_profile, .jag = 0.2, .peak = 0.2 });
+        lump(sink, r, 4, &pebble_profile, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = 0.045, .height = 0.06, .jag = 0.2, .peak = 0.2 });
     }
 }
 
 fn stump(sink: anytype, r: std.Random) void {
-    const sides = max_sides;
+    const sides = 9;
     const radius: f32 = 0.34;
     const height = between(r, 0.6, 0.78);
     var roots: [4]f32 = undefined;
@@ -333,23 +327,21 @@ const Bounds = struct {
     }
 };
 
-const scenery_kinds = [_]Kind{
-    .boulder,   .rock,  .small_rocks, .stump,  .tall_grass,     .cattails,       .flowers,
-    .shipwreck, .plank, .crate,       .barrel, .floating_plank, .floating_crate, .floating_barrel,
-};
-
-test "every scenery kind is a scenery kind with a seeded mesh that stays near its foot" {
-    for (std.enums.values(Kind)) |kind| try std.testing.expectEqual(std.mem.indexOfScalar(Kind, &scenery_kinds, kind) != null, kind.scenery());
-    for (scenery_kinds) |kind| for (0..16) |seed| {
-        var b = Bounds{};
-        build(kind, seed, .{}, &b);
-        try std.testing.expect(b.faces > 0 and b.finite);
-        try std.testing.expect(b.lo.y > -0.2 and b.reach <= 2 * spread(kind) + 1.2);
-        try std.testing.expect(b.hi.y <= pickHeight(kind) + 0.25);
-        var again = Bounds{};
-        build(kind, seed, .{}, &again);
-        try std.testing.expectEqual(b.hi, again.hi);
-    };
+test "every scenery kind has a seeded mesh that stays near its foot" {
+    for (std.enums.values(Kind)) |kind| {
+        if (!kind.scenery()) continue;
+        const size = extents(kind);
+        for (0..16) |seed| {
+            var b = Bounds{};
+            build(kind, seed, .{}, &b);
+            try std.testing.expect(b.faces > 0 and b.finite);
+            try std.testing.expect(b.lo.y > -0.2 and b.reach <= 2 * size.reach + 1.2);
+            try std.testing.expect(b.hi.y <= size.height + 0.25);
+            var again = Bounds{};
+            build(kind, seed, .{}, &again);
+            try std.testing.expectEqual(b.hi, again.hi);
+        }
+    }
 }
 
 test "tall grass tips rise more than they bend outward" {
@@ -386,7 +378,7 @@ test "placed flowers bloom in every petal tone across seeds" {
 }
 
 test "a solid prop's box stands inside its mesh and no taller" {
-    for (scenery_kinds) |kind| {
+    for (std.enums.values(Kind)) |kind| {
         const size = solid(kind) orelse continue;
         for (0..32) |seed| {
             var b = Bounds{};

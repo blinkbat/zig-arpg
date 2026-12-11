@@ -7,8 +7,14 @@ pub const hand = v(-0.26, 1.12, 0.50);
 pub const shelf: f32 = 0.068;
 pub const arrow_length: f32 = 0.73;
 pub const rest_pull: f32 = 0.14;
-pub const quick_pull: f32 = 0.26;
-pub const charged_pull: f32 = 0.39;
+
+pub fn shelfAt(grip: V) V {
+    return grip.add(v(0, shelf, 0));
+}
+
+pub fn nockAt(shelf_pos: V, direction: V, pull: f32) V {
+    return shelf_pos.subtract(direction.scale(pull));
+}
 
 pub fn arrow(p: anytype, tip: V, dir: V, length: f32) void {
     const tail = tip.subtract(dir.scale(length));

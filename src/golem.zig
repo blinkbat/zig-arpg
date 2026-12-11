@@ -265,23 +265,17 @@ pub const Pose = struct {
 };
 
 const PoseField = std.meta.FieldEnum(Pose);
-const animated = [_]PoseField{ .pivot, .twist, .tilt, .roll, .drop, .brace, .swing, .rise, .length };
-const held = [_]PoseField{ .pos, .face, .stride, .pace, .hop, .hand, .wave, .grit, .wince, .crumble, .melt, .scatter, .fitting };
-
-comptime {
-    for (std.enums.values(PoseField)) |field| {
-        const listed = std.mem.indexOfScalar(PoseField, &animated, field) != null;
-        if (listed == (std.mem.indexOfScalar(PoseField, &held, field) != null)) @compileError("golem pose field ." ++ @tagName(field) ++ " must be either blended or held by mix");
-    }
-}
 
 fn mix(a: Pose, b: Pose, u: f32) Pose {
     var out = a;
-    inline for (animated) |field| {
+    inline for (comptime std.enums.values(PoseField)) |field| {
         const name = @tagName(field);
-        @field(out, name) = std.math.lerp(@field(a, name), @field(b, name), u);
+        switch (field) {
+            .pivot, .twist, .tilt, .roll, .drop, .brace, .swing, .rise, .length => @field(out, name) = std.math.lerp(@field(a, name), @field(b, name), u),
+            .hand => out.hand = vm.vector3Lerp(a.hand, b.hand, u),
+            .pos, .face, .stride, .pace, .hop, .wave, .grit, .wince, .crumble, .melt, .scatter, .fitting => {},
+        }
     }
-    out.hand = vm.vector3Lerp(a.hand, b.hand, u);
     return out;
 }
 
@@ -918,21 +912,30 @@ fn pillarShape(pose: Pose) Pillar {
 
 const slam_margin: f32 = 0.12;
 
-fn armTouches(pose: Pose, target: V, margin: f32) bool {
-    const arm = pillarShape(pose);
+fn armTouches(pose: Pose, arm: Pillar, target: V, target_radius: f32, margin: f32) bool {
     var previous = pose.world(arm.points[0]);
     for (arm.points[1..], 1..) |point, i| {
         const at = pose.world(point);
-        const radius = arena.actor_radius + margin + scale * @max(arm.radii[i - 1], arm.radii[i]) * 1.1;
+        const radius = target_radius + margin + scale * @max(arm.radii[i - 1], arm.radii[i]) * 1.1;
         if (calc.distSquaredXZ(calc.closestPointXZ(previous, at, target, 0, 1), target) <= radius * radius) return true;
         previous = at;
     }
-    return calc.distXZ(pose.worldFist(), target) <= contact + margin;
+    return calc.distXZ(pose.worldFist(), target) <= fist_radius + target_radius + margin;
 }
 
-pub fn slamImpact(foe: game.Foe, time: f32, target: V, effects: *@import("fx.zig").Effects, area: *arena.Arena) bool {
+pub const SlamImpact = struct {
+    pose: Pose,
+    arm: Pillar,
+
+    pub fn touches(impact: *const SlamImpact, target: V, radius: f32) bool {
+        return armTouches(impact.pose, impact.arm, target, radius, slam_margin);
+    }
+};
+
+pub fn slamImpact(foe: game.Foe, time: f32, effects: *@import("fx.zig").Effects, area: *arena.Arena) SlamImpact {
     const pose = of(foe, time);
-    for (pillarShape(pose).points[1..], 1..) |point, i| {
+    const arm = pillarShape(pose);
+    for (arm.points[1..], 1..) |point, i| {
         const side: f32 = if (i % 2 == 0) 1 else -1;
         const outward = rl.math.vector3Scale(calc.leftXZ(foe.face), -side);
         effects.burstScaled(.dust, area.grounded(pose.world(point)), outward, 11, 1.2, 2.4);
@@ -940,8 +943,8 @@ pub fn slamImpact(foe: game.Foe, time: f32, target: V, effects: *@import("fx.zig
     const ground = area.grounded(pose.worldFist());
     effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
     effects.burst(.mud, ground, foe.face, 18, 1.25);
-    effects.stain(ground, foe.face, slam_stain, .mud, area);
-    return armTouches(pose, target, slam_margin);
+    effects.slamStain(ground, foe.face, slam_stain, area);
+    return .{ .pose = pose, .arm = arm };
 }
 
 // Whether the swinging arm passes over `target` between progress `from` and the foe's current progress.
@@ -959,7 +962,7 @@ pub fn sweepContact(foe: game.Foe, from: f32, time: f32, target: V) bool {
         var at = foe;
         at.setWindupProgress(std.math.lerp(lo, to, k / steps));
         const pose = of(at, time);
-        if (armTouches(pose, target, 0)) return true;
+        if (armTouches(pose, pillarShape(pose), target, arena.actor_radius, 0)) return true;
         if (k == 0) first = pose.worldFist();
         last = pose.worldFist();
     }
@@ -1049,7 +1052,7 @@ test "rest UV reuse matches fresh emission across motion, cuts and flash" {
 fn golemAt(state: game.FoeState, blow: Blow, progress: f32) game.Foe {
     var foe = game.Foe.spawn(.golem, v(0, 0, 0));
     foe.state = state;
-    foe.blow = @intFromEnum(blow);
+    foe.blow = blow.index();
     if (state == .windup) foe.setWindupProgress(progress) else foe.setRecoverProgress(progress);
     return foe;
 }
@@ -1230,10 +1233,16 @@ test "the slam hits along the posed arm and kicks up dust even on a miss" {
         const pose = of(foe, 1.2);
         const arm = pillarShape(pose);
         var fx = @import("fx.zig").Effects{};
-        for (arm.points) |point| try std.testing.expect(slamImpact(foe, 1.2, pose.world(point), &fx, area));
-        try std.testing.expect(slamImpact(foe, 1.2, pose.world(pose.fist()), &fx, area));
-        fx = .{};
-        try std.testing.expect(!slamImpact(foe, 1.2, along(foe.pos, facing, -2), &fx, area));
+        const impact = slamImpact(foe, 1.2, &fx, area);
+        for (arm.points) |point| try std.testing.expect(impact.touches(pose.world(point), arena.actor_radius));
+        try std.testing.expect(impact.touches(pose.world(pose.fist()), arena.actor_radius));
+        try std.testing.expect(!impact.touches(along(foe.pos, facing, -2), arena.actor_radius));
+        const large_radius = foe.tune().girth;
+        const fringe = along(pose.worldFist(), facing, fist_radius + slam_margin + (large_radius + arena.actor_radius) / 2);
+        try std.testing.expect(!impact.touches(fringe, arena.actor_radius));
+        try std.testing.expect(impact.touches(fringe, large_radius));
+        try std.testing.expectEqual(@as(usize, 1), fx.next_stain);
+        try std.testing.expectEqual(.slam, fx.stains[0].mark);
         var dust: usize = 0;
         var splash: usize = 0;
         for (fx.particles[0..fx.next_particle]) |piece| {

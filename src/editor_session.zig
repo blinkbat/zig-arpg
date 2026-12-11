@@ -48,6 +48,47 @@ test "saving only looks preserves the on-disk map, and discard restores the last
     try std.testing.expectEqual(@as(f32, 28), session.editor.map.floor_w);
 }
 
+test "a map saved by another session before the first save prompts for a new name" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = looks_store.Store{ .root = tmp.dir };
+    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    defer session.deinit();
+    var saved = Looks{};
+    const name = world.fixtureName("occupied_draft");
+    session.editor.newMap(name, 28, 30);
+    var external = world.World{ .floor_w = 48 };
+    defer external.deinit();
+    try session.editor.store.save(&external, name);
+    try std.testing.expect(!try session.save(&store, &saved, .{}));
+    try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), session.panel.prompt.?.new.name_error);
+    try std.testing.expectEqualStrings(name, session.panel.prompt.?.new.name.constSlice());
+    try std.testing.expect(session.editor.dirty);
+    var disk = try session.editor.store.load(name);
+    defer disk.deinit();
+    try std.testing.expectEqual(external.floor_w, disk.floor_w);
+}
+
+test "losing editor focus banks the stroke and clears held interactions" {
+    var session = Session{ .editor = editor.Editor.init(null) };
+    defer session.deinit();
+    const e = &session.editor;
+    e.armed = .ground;
+    e.brush.level = 1;
+    const x: f32 = 2.25;
+    const z: f32 = 2.25;
+    const ray = rl.Ray{ .position = sim.v(x, 10, z), .direction = sim.v(0, -1, 0) };
+    _ = try session.tool.update(e, .{ .camera = e.orbit.camera(), .ray = ray, .pressed = true, .down = true });
+    try std.testing.expect(session.tool.painting);
+
+    try session.cancelInteraction();
+    try std.testing.expect(!session.tool.painting);
+    _ = try session.tool.update(e, .{ .camera = e.orbit.camera(), .ray = ray, .down = true });
+    try std.testing.expect(!session.tool.painting);
+    _ = try e.stepHistory(true, false);
+    try std.testing.expectEqual(@as(f32, 0), e.groundNow().rise(x, z));
+}
+
 test "F5 refuses water, starts on edited ground, and Esc restores the editor and its undo" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -220,6 +261,14 @@ pub const Session = struct {
         s.view.deinit();
     }
 
+    pub fn cancelInteraction(s: *Session) !void {
+        try s.tool.finishGesture(&s.editor);
+        s.panel.dropGauge();
+        try s.look.settle(&s.editor);
+        s.look.cancelInteraction();
+        try s.editor.bankLooks();
+    }
+
     pub fn closeFixture(s: *Session, renderer: *lighting.Renderer) void {
         renderer.scene = null;
         s.deinit();
@@ -286,6 +335,16 @@ pub const Session = struct {
         s.draft = saved;
     }
 
+    fn askMapName(s: *Session, request: editor_panel.Save, name_error: ?anyerror) void {
+        s.panel.openPrompt(.{ .new = .{
+            .name = s.editor.name,
+            .w = s.editor.map.floor_w,
+            .d = s.editor.map.floor_d,
+            .save_as = request,
+            .name_error = name_error,
+        } });
+    }
+
     fn save(s: *Session, store: *looks_store.Store, saved: *Looks, request: editor_panel.Save) !bool {
         try s.editor.bankLooks();
         const looks_dirty = (request.then == null or request.then == .leave) and !std.meta.eql(s.draft, saved.*);
@@ -303,11 +362,11 @@ pub const Session = struct {
             return true;
         }
         if (s.editor.name.len == 0) {
-            s.panel.openPrompt(.{ .new = .{ .w = s.editor.map.floor_w, .d = s.editor.map.floor_d, .save_as = request } });
+            s.askMapName(request, null);
             return false;
         }
         s.editor.save() catch |err| {
-            s.editor.say("Save failed: {s}", .{@errorName(err)});
+            if (err == error.MapNameInUse) s.askMapName(request, err) else s.editor.say("Save failed: {s}", .{@errorName(err)});
             return false;
         };
         try s.rememberMap();
@@ -379,11 +438,12 @@ pub const Session = struct {
         if (s.playtest) |*g| {
             if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area)) return false;
             if (s.character) |*panel| {
-                if (panel.update(g, frame.menu, rl.getMousePosition(), size)) s.character = null;
+                if (panel.update(g, frame.menu, rl.getMousePosition(), size, dt)) s.character = null;
                 return false;
             }
-            if (frame.menu.help or (g.atCrystal() and frame.menu.panel)) {
-                s.character = .{};
+            const tome = frame.menu.tome or frame.menu.help;
+            if (tome or (g.atCrystal() and frame.menu.panel)) {
+                s.character = .{ .page = if (tome) .stats else .passives };
                 s.driver = .{};
                 g.motor_low = 0;
                 g.motor_high = 0;
@@ -411,9 +471,11 @@ pub const Session = struct {
             try s.tool.endWheel(&s.editor);
             try s.editor.bankLooks();
         }
+        const was_adjusting_water = s.panel.adjustingWater();
         const request = try s.panel.update(&s.editor, &s.look, &s.draft, menu_input, size, rl.getMousePosition(), dt, area);
         const look_changed = !std.meta.eql(before_draft, s.draft);
         if (look_changed) s.editor.changeLooks(before_draft, s.draft);
+        if (was_adjusting_water and !s.panel.adjustingWater()) try s.editor.bankLooks();
         if (try s.handle(request, context, area)) return true;
         if (s.playtest != null) return false;
         const view = editor_ui.view(size);
@@ -442,7 +504,7 @@ pub const Session = struct {
             if (s.editor.lead() != previous_selection) s.followSelection();
         }
         s.look_idle = if (look_changed) 0 else s.look_idle + dt;
-        if (!s.look.dragging() and s.look_idle > editor.settle_seconds) try s.editor.bankLooks();
+        if (!s.look.dragging() and !s.panel.adjustingWater() and s.look_idle > editor.settle_seconds) try s.editor.bankLooks();
         if (s.playtest == null) try s.view.frame(&s.editor, renderer, s.draft, dt, area);
         return false;
     }

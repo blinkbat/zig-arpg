@@ -13,23 +13,42 @@ pub fn isSet(masks: anytype, i: usize) bool {
     return masks[i / bits] >> @intCast(i % bits) & 1 != 0;
 }
 
-pub const Iterator = struct {
-    masks: []const u64,
-    word: usize = 0,
-    bits: u64,
+fn MaskIterator(comptime intersect: bool) type {
+    return struct {
+        masks: []const u64,
+        other: if (intersect) []const u64 else void,
+        word: usize = 0,
+        bits: u64 = 0,
 
-    pub fn next(it: *Iterator) ?usize {
-        while (it.bits == 0) {
-            it.word += 1;
-            if (it.word >= it.masks.len) return null;
-            it.bits = it.masks[it.word];
+        fn wordBits(it: *const @This()) u64 {
+            const a = it.masks[it.word];
+            return if (intersect) a & it.other[it.word] else a;
         }
-        const bit = @ctz(it.bits);
-        it.bits &= it.bits - 1;
-        return it.word * word_bits + bit;
-    }
-};
+
+        pub fn next(it: *@This()) ?usize {
+            while (it.bits == 0) {
+                it.word += 1;
+                if (it.word >= it.masks.len) return null;
+                it.bits = it.wordBits();
+            }
+            const bit = @ctz(it.bits);
+            it.bits &= it.bits - 1;
+            return it.word * word_bits + bit;
+        }
+    };
+}
+
+pub const Iterator = MaskIterator(false);
 
 pub fn iterate(masks: []const u64) Iterator {
-    return .{ .masks = masks, .bits = if (masks.len == 0) 0 else masks[0] };
+    var it = Iterator{ .masks = masks, .other = {} };
+    if (masks.len > 0) it.bits = it.wordBits();
+    return it;
+}
+
+pub fn intersections(a: []const u64, b: []const u64) MaskIterator(true) {
+    @import("std").debug.assert(a.len == b.len);
+    var it = MaskIterator(true){ .masks = a, .other = b };
+    if (a.len > 0) it.bits = it.wordBits();
+    return it;
 }

@@ -45,7 +45,8 @@ pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
     const play = playing(looks);
-    try step(captureShipwreck, .{ renderer, looks, area });
+    try step(checkCanopyReflection, .{ renderer, area });
+    try step(captureShipwreck, .{ renderer, viewer, font, looks, play, area });
     try step(captureBridges, .{ renderer, viewer, font, looks, area });
     try step(captureBow, .{ renderer, font, play, area });
     try step(captureProgression, .{ renderer, font, looks, area });
@@ -61,6 +62,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(captureTorches, .{ renderer, looks, area });
     try step(captureGolem, .{ renderer, looks, area });
     try step(captureSpitter, .{ renderer, looks, area });
+    try step(captureRegalSlime, .{ renderer, looks, area });
     try step(captureDeaths, .{ renderer, looks, area });
     try step(captureBirds, .{ renderer, font, looks, area });
     try step(captureTerrain, .{ renderer, font, looks, area });
@@ -83,10 +85,8 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     return step(Viewer.captureMotion, .{ viewer, font, looks });
 }
 
-const wreck_fixture = "test_shipwreck";
-
-fn captureShipwreck(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(wreck_fixture);
+fn captureShipwreck(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, play: menu.State, area: *arena.Arena) !void {
+    var map = try world.loadBundled(world.wreck_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer reloadFixture(renderer, area);
@@ -95,6 +95,14 @@ fn captureShipwreck(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
     g.time = 0.95;
     try saveScene(renderer, &g, camera, looks, area, "shipwreck-float.png");
     try saveScene(renderer, &g, lookFrom(sim.v(8, 4.2, 8), sim.v(-2.0, 1.0, 0.15), 5.2), looks, area, "shipwreck-bow.png");
+    try capture(renderer, font, &g, vision.noon, play, "shipwreck-game-view.png", area);
+    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    defer session.closeFixture(renderer);
+    try session.enter(&map, world.wreck_fixture, renderer, looks, area, false);
+    session.editor.arm(.water);
+    session.look.selectModel(.floor);
+    session.editor.resetGameView(render_target.windowAspect());
+    try session.shootFixture(renderer, viewer, font, area, "editor-water.png");
 }
 
 fn captureBow(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, area: *arena.Arena) !void {
@@ -102,7 +110,7 @@ fn captureBow(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, are
     g.clearFoes();
     driver.prime(&g, vision.morning, area);
     g.update(.{ .swap_weapon = true }, area);
-    while (g.weapon_blend < 1) g.update(.{}, area);
+    while (g.held_main.item != .bow or g.held_main.opacity < 1) g.update(.{}, area);
     try capture(renderer, font, &g, vision.morning, play, "bow-equipped.png", area);
     g.update(.{ .attack = true }, area);
     while (g.shots.len == 0 and g.action == .quick_shot) g.update(.{}, area);
@@ -126,6 +134,8 @@ fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     driver.prime(&g, vision.morning, area);
     var ui = playing(looks);
     ui.screen = .character;
+    ui.character.opacity = 1;
+    try capture(renderer, font, &g, vision.morning, ui, "tome-stats.png", area);
     ui.character.page = .passives;
     ui.character.focus = .fortitude;
     try capture(renderer, font, &g, vision.morning, ui, "progression-tree.png", area);
@@ -161,8 +171,9 @@ fn captureCoordinates(renderer: *lighting.Renderer, font: rl.Font, play: menu.St
     const ground = area.groundMap();
     const x = g.pos.x + 2;
     const z = g.pos.z - 1;
-    const marker = play.filter.projectWorld(sim.v(x, ground.surfaceY(x, z), z), camera, render_target.windowPixels());
-    const hit = @import("debug_view.zig").groundPoint(camera, &play.filter, ground, marker) orelse return error.CoordinateMarkerMissed;
+    const size = render_target.windowPixels();
+    const marker = play.filter.projectWorld(sim.v(x, ground.surfaceY(x, z), z), camera, size);
+    const hit = @import("pick.zig").mapGroundHit(play.filter.rayAt(camera, marker, size), ground) orelse return error.CoordinateMarkerMissed;
     if (rl.math.vector3Distance(hit, sim.v(x, ground.surfaceY(x, z), z)) > 0.03) return error.CoordinateMarkerMismatch;
     const crown = @import("pick.zig").placementBound(ground.seat(tree)).center;
     const pointer = play.filter.projectWorld(crown, camera, render_target.windowPixels());
@@ -219,24 +230,36 @@ fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font
 }
 
 fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.fixtureName("bridges"));
+    var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
     const target = sim.v(0, 0.4, -2.5);
     const camera = lookFrom(target.add(sim.v(-3, 10, 9)), target, 10);
+    const reachable = g.reachable(area) orelse return error.FixtureBridgeUnreachable;
+    if (reachable != .bridge or area.bridges()[reachable.bridge].snag) return error.FixtureBridgeUnreachable;
     try saveScene(renderer, &g, camera, looks, area, "bridge-standing.png");
     g.update(.{ .interact = true }, area);
-    area.advanceBridges(arena.bridge.fall_time * 0.72);
+    for (0..sim.ticksOf(arena.bridge.fall_time * 0.72)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, camera, looks, area, "bridge-falling.png");
-    area.advanceBridges(arena.bridge.fall_time);
+    for (0..sim.ticksOf(arena.bridge.fall_time)) |_| {
+        g.update(.{}, area);
+        if (area.bridges()[reachable.bridge].landed()) break;
+    } else return error.BridgeDidNotLand;
+    for (0..sim.ticksOf(arena.bridge.rebound_time / 2)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, camera, looks, area, "bridge-impact.png");
+    for (0..sim.ticksOf(0.5)) |_| g.update(.{}, area);
     try saveScene(renderer, &g, camera, looks, area, "bridge-landed.png");
+    try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera }).checkParts(.trunk_bridge);
+    const snag_target = sim.v(0, 0.1, 5);
+    const snag_camera = lookFrom(snag_target.add(sim.v(5, 6, 5.4)), snag_target, 7);
+    try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = snag_camera }).checkParts(.snag_bridge);
 
     var session = EditorSession{ .editor = editor.Editor.init(null) };
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.fixtureName("bridges"), renderer, looks, area, false);
+    try session.enter(&map, world.bridge_fixture, renderer, looks, area, false);
     const e = &session.editor;
-    const p = e.map.placements.items[0];
+    const p = e.map.placements.items[editor.firstOfKind(e.map.placements.items, .trunk_bridge) orelse return error.FixtureBridgeUnreachable];
     e.select(p.id, false);
     e.focus();
     e.orbit.dist = 14;
@@ -298,28 +321,30 @@ noinline fn capture(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.G
 }
 
 fn captureCaves(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var cliffs = try world.loadBundled(world.fixtureName("caves"));
+    var cliffs = try world.loadBundled(world.cave_fixture);
     defer cliffs.deinit();
     var fixture = try world.loadBundled(world.fixture_map);
     defer fixture.deinit();
     try renderer.loadMap(&cliffs, area);
     var g = driver.freshGame(vision.noon, area);
-    if (g.caves.len != 4) return error.FixtureMissingCaves;
+    const vine_index = for (g.caves.constSlice(), 0..) |cave, i| {
+        if (cave.at.kind == .vine_cave) break i;
+    } else return error.FixtureMissingCaves;
     const play = playing(looks);
     try capture(renderer, font, &g, vision.noon, play, "cave-cliff.png", area);
-    const vines = &g.caves.slice()[1];
+    const vines = &g.caves.slice()[vine_index];
     vines.hp = 0;
     vines.hit = g.time;
     g.time += sim.cave_model.vine_fade / 2;
     try capture(renderer, font, &g, vision.noon, play, "cave-vines-fading.png", area);
     g.update(.{ .interact = true }, area);
-    if (g.cave_request == null) return error.FixtureCaveUnreachable;
+    if (g.cave_request != vine_index) return error.FixtureCaveUnreachable;
     var travel = @import("cave_travel.zig").Travel{};
     defer travel.deinit();
     travel.begin(&g);
-    for (0..10) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, world.fixtureName("caves"), .{ .root = null }, renderer, area);
+    for (0..10) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, world.cave_fixture, .{ .root = null }, renderer, area);
     try captureCurtain(renderer, font, &g, play, &travel, "cave-fade-out.png", area);
-    for (0..20) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, world.fixtureName("caves"), .{ .root = null }, renderer, area);
+    for (0..20) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, world.cave_fixture, .{ .root = null }, renderer, area);
     if (!area.underground()) return error.FixtureCaveTravelFailed;
     try captureCurtain(renderer, font, &g, play, &travel, "cave-fade-in.png", area);
     try capture(renderer, font, &g, vision.noon, play, "cave-interior.png", area);
@@ -499,7 +524,7 @@ fn captureGolem(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) 
     const foe = &g.foes[0];
     foe.* = .spawn(.golem, sim.zero);
     foe.face = sim.v(0, 0, 1);
-    foe.blow = @intFromEnum(sim.GolemBlow.slam);
+    foe.blow = sim.GolemBlow.slam.index();
     const camera = lookFrom(sim.v(7, 5.1, 12), sim.v(0, 2.55, 1.4), 8.3);
     const progress = [_]f32{ 0, 0.81, 0.953, 1, 0 };
     var strip = capture_image.Sheet.init(progress.len, progress.len, 450, 450);
@@ -513,7 +538,7 @@ fn captureGolem(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) 
         if (i == 3) {
             foe.state = .recover;
             foe.timer = foe.attack().recover;
-            _ = @import("golem.zig").slamImpact(foe.*, g.time, g.pos, &g.fx, area);
+            _ = @import("golem.zig").slamImpact(foe.*, g.time, &g.fx, area);
             for (0..8) |_| g.fx.update(sim.tick, area);
         }
         rl.beginDrawing();
@@ -587,6 +612,28 @@ fn captureSpitter(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena
     g.foes[1] = .spawn(.slime, sim.v(0.9, 0, 0));
     const comparison = lookFrom(sim.v(3.6, 3.3, 6), sim.v(0, 0.59, 0), 3.3);
     try saveScene(renderer, &g, comparison, looks, area, "spine-spitter-slime.png");
+}
+
+fn captureRegalSlime(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var yard = world.World{};
+    defer yard.deinit();
+    var g = try sceneOn(renderer, &yard, area, true);
+    defer reloadFixture(renderer, area);
+    g.pos = sim.v(0, 0, 5.2);
+    const regal = &g.foes[0];
+    regal.* = .spawn(.regal_slime, sim.v(-0.8, 0, 0));
+    regal.hp -= 4;
+    const ally = &g.foes[1];
+    ally.* = .spawn(.slime, sim.v(0.85, 0, 0.2));
+    ally.hp -= 4;
+    const camera = lookFrom(sim.v(2.7, 2.7, 5.4), sim.v(0, 0.69, 0), 3.3);
+    try saveScene(renderer, &g, camera, looks, area, "regal-slime.png");
+    for (0..120) |_| {
+        g.update(.{}, area);
+        if (regal.hp == regal.max_hp and ally.hp == ally.max_hp) break;
+    } else return error.MissingRegalSlimeHeal;
+    for (0..14) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, camera, looks, area, "regal-slime-healing.png");
 }
 
 fn captureDeaths(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -792,6 +839,7 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .floor = "ground-tile-editor.png",
     .bloat = "caustic-bloat-editor.png",
     .spine_spitter = "spine-spitter-editor.png",
+    .regal_slime = "regal-slime-editor.png",
     .bird = "bird-editor.png",
     .rat = "rat-editor.png",
 };
@@ -902,9 +950,10 @@ const SceneProbe = struct {
     area: *arena.Arena,
     renderer: *lighting.Renderer,
     g: *const sim.Game,
+    camera: ?rl.Camera3D = null,
 
     fn hash(p: SceneProbe, looks: Looks) !u64 {
-        return imageHash(try captureScene(p.renderer, p.g, cameraFor(p.g), looks, p.area));
+        return imageHash(try captureScene(p.renderer, p.g, p.camera orelse cameraFor(p.g), looks, p.area));
     }
 
     fn checkParts(p: SceneProbe, model: wardrobe.Model) !void {
@@ -984,13 +1033,14 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     for (std.enums.values(wardrobe.Model)) |model| {
         var g = sim.Game.fresh(area);
         g.pos = switch (model) {
+            .trunk_bridge, .snag_bridge => continue,
             .tree, .snag => blk: {
                 const t = try firstTree(model == .snag, area);
                 break :blk infront(t.x, t.z);
             },
             .ruins => infront(area.ruins()[0].site.x, area.ruins()[0].site.z),
             .brazier => infront(area.braziers()[0].pos.x, area.braziers()[0].pos.z),
-            .hero, .pib, .slime, .bloat, .golem, .spine_spitter, .grass, .floor, .bird, .fish, .rat, .cracked_soul, .chest, .crystal => area.heroStart(),
+            .hero, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .grass, .floor, .bird, .fish, .rat, .cracked_soul, .chest, .crystal => area.heroStart(),
             .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
@@ -1005,6 +1055,10 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
         if (model == .spine_spitter) {
             g.clearFoes();
             g.foes[0] = .spawn(.spine_spitter, g.pos.add(sim.v(1.75, 0, -1)));
+        }
+        if (model == .regal_slime) {
+            g.clearFoes();
+            g.foes[0] = .spawn(.regal_slime, g.pos.add(sim.v(1.75, 0, -1)));
         }
         if (model == .bird) {
             g.birds = .{};
@@ -1031,7 +1085,7 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
 }
 
 fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wardrobe.Model) !void {
-    const name = if (model == .shipwreck or model == .debris) wreck_fixture else world.fixture_map;
+    const name = if (model == .shipwreck or model == .debris) world.wreck_fixture else world.fixture_map;
     var fixture = try world.loadBundled(name);
     defer fixture.deinit();
     var p = for (fixture.placements.items) |p| {
@@ -1143,6 +1197,40 @@ fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
 
 fn dyeChanged(before: rl.Color, after: rl.Color) bool {
     return @abs(@as(i16, before.r) - after.r) > 1;
+}
+
+fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    var map = world.World{ .floor_w = 24, .floor_d = 24, .start = .{ .z = 4 } };
+    defer map.deinit();
+    const terrain = arena.terrain;
+    terrain.paint(&map, -4, 4, -3, 3, -1);
+    for (&map.terrain.levels, &map.terrain.water) |level, *water| {
+        if (level == -1) water.* = 0;
+    }
+    _ = try map.add(.{ .kind = .tree, .x = 0, .z = -3.5, .seed = 7 });
+    const g = try sceneOn(renderer, &map, area, true);
+    defer reloadFixture(renderer, area);
+    const camera = lookFrom(sim.v(0, 5, 8), sim.v(0, 0, -1), 9);
+    var looks = Looks{};
+    looks.leaves.red = 0;
+    const first = try captureScene(renderer, &g, camera, looks, area);
+    rl.unloadImage(first);
+    const mirror = renderer.water_mirror orelse return error.MissingWaterMirror;
+    const before = try rl.loadImageFromTexture(mirror.texture);
+    defer rl.unloadImage(before);
+    looks.leaves.red = 255;
+    const second = try captureScene(renderer, &g, camera, looks, area);
+    rl.unloadImage(second);
+    const after = try rl.loadImageFromTexture(mirror.texture);
+    defer rl.unloadImage(after);
+    const cold = try rl.loadImageColors(before);
+    defer rl.unloadImageColors(cold);
+    const warm = try rl.loadImageColors(after);
+    defer rl.unloadImageColors(warm);
+    var changed: usize = 0;
+    for (cold, warm) |a, b| changed += @intFromBool(dyeChanged(a, b));
+    std.debug.print("Reflected canopy dye changed {d} pixels\n", .{changed});
+    if (changed < 50) return error.CanopyMissingFromWaterMirror;
 }
 
 fn checkCanopyOverRuin(renderer: *lighting.Renderer, area: *arena.Arena) !void {

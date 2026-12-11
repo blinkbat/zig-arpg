@@ -27,10 +27,6 @@ pub const Item = enum {
         return item == .bow or item == .poleaxe or item == .staff;
     }
 
-    pub fn implement(item: Item) bool {
-        return item == .wand or item == .staff;
-    }
-
     pub fn scaling(item: Item) ?Attribute {
         return switch (item) {
             .sword, .bow => .dexterity,
@@ -40,37 +36,41 @@ pub const Item = enum {
         };
     }
 
-    pub fn swipeReach(item: Item, sword_reach: f32) f32 {
-        return switch (item) {
-            .mace => 0.47,
-            .poleaxe => 1.14,
-            else => sword_reach,
-        };
-    }
 };
 
 pub const Loadout = struct {
-    right: [2]Item = .{ .sword, .bow },
-    left: [2]Item = .{ .buckler, .wand },
-    right_slot: u1 = 0,
-    left_slot: u1 = 0,
+    const Slot = u1;
+    const slots_per_hand = @as(usize, std.math.maxInt(Slot)) + 1;
+    const hands = std.enums.values(Hand);
+    pub const slots = all: {
+        var list: [hands.len * slots_per_hand]struct { Hand, Slot } = undefined;
+        for (hands, 0..) |hand, h| {
+            for (0..slots_per_hand) |i| list[h * slots_per_hand + i] = .{ hand, @intCast(i) };
+        }
+        break :all list;
+    };
+
+    right: [slots_per_hand]Item = .{ .sword, .bow },
+    left: [slots_per_hand]Item = .{ .buckler, .wand },
+    right_slot: Slot = 0,
+    left_slot: Slot = 0,
     last_swapped: Hand = .right,
 
-    pub fn slot(l: Loadout, hand: Hand) u1 {
+    pub fn slot(l: Loadout, hand: Hand) Slot {
         return switch (hand) {
             .right => l.right_slot,
             .left => l.left_slot,
         };
     }
 
-    pub fn item(l: Loadout, hand: Hand, i: u1) Item {
+    pub fn item(l: Loadout, hand: Hand, i: Slot) Item {
         return switch (hand) {
             .right => l.right[i],
             .left => l.left[i],
         };
     }
 
-    pub fn put(l: *Loadout, hand: Hand, i: u1, gear: Item) void {
+    pub fn put(l: *Loadout, hand: Hand, i: Slot, gear: Item) void {
         switch (hand) {
             .right => l.right[i] = gear,
             .left => l.left[i] = gear,
@@ -79,9 +79,13 @@ pub const Loadout = struct {
     }
 
     pub fn cycle(l: *Loadout, hand: Hand) void {
+        l.select(hand, l.slot(hand) +% 1);
+    }
+
+    pub fn select(l: *Loadout, hand: Hand, i: Slot) void {
         switch (hand) {
-            .right => l.right_slot ^= 1,
-            .left => l.left_slot ^= 1,
+            .right => l.right_slot = i,
+            .left => l.left_slot = i,
         }
         l.last_swapped = hand;
     }
@@ -178,6 +182,7 @@ fn connected(owned: u32) bool {
 }
 
 pub const Tree = struct {
+    const point_capacity = ids.len - 1;
     owned: u32 = 0,
     unspent: u8 = 0,
 
@@ -186,11 +191,15 @@ pub const Tree = struct {
     }
 
     pub fn valid(t: Tree) bool {
-        return t.owned & ~valid_bits == 0 and t.unspent + @as(usize, @popCount(t.owned)) <= ids.len - 1 and connected(t.owned);
+        return t.owned & ~valid_bits == 0 and t.pointCount() <= point_capacity and connected(t.owned);
     }
 
     pub fn canBuy(t: Tree) bool {
-        return t.unspent + @as(usize, @popCount(t.owned)) < ids.len - 1;
+        return t.pointCount() < point_capacity;
+    }
+
+    fn pointCount(t: Tree) usize {
+        return t.unspent + @as(usize, @popCount(t.owned));
     }
 
     pub fn buy(t: *Tree, souls: *u16, price: u16) bool {
@@ -205,10 +214,14 @@ pub const Tree = struct {
     }
 
     pub fn allocate(t: *Tree, id: NodeId) bool {
-        if (t.unspent == 0 or t.has(id) or !t.reachable(id)) return false;
+        if (!t.canAllocate(id)) return false;
         t.owned |= bit(id);
         t.unspent -= 1;
         return true;
+    }
+
+    pub fn canAllocate(t: Tree, id: NodeId) bool {
+        return t.unspent > 0 and !t.has(id) and t.reachable(id);
     }
 
     pub fn canRefund(t: Tree, id: NodeId) bool {

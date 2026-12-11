@@ -185,7 +185,7 @@ pub const Grid = struct {
     cover: [count]Cover = @splat(.base),
     border: [count]Border = @splat(.inherit),
 
-    pub const Layer = enum { levels, water, cover, border };
+    pub const Layer = std.meta.FieldEnum(Grid);
 
     pub fn get(g: *const Grid, layer: Layer, c: usize) i8 {
         return switch (layer) {
@@ -367,8 +367,12 @@ pub const Window = struct {
         return .{ .i0 = @max(w.i0, to.i0), .i1 = @min(w.i1, to.i1), .j0 = @max(w.j0, to.j0), .j1 = @min(w.j1, to.j1) };
     }
 
+    pub fn isEmpty(w: Window) bool {
+        return w.i0 > w.i1 or w.j0 > w.j1;
+    }
+
     pub fn cells(w: Window) Cells {
-        return .{ .win = w, .i = w.i0, .j = w.j0 };
+        return .{ .win = w, .i = w.i0, .j = if (w.isEmpty()) w.j1 + 1 else w.j0 };
     }
 
     pub const Cells = struct {
@@ -387,6 +391,17 @@ pub const Window = struct {
         }
     };
 };
+
+test "clipped terrain windows on either axis can be empty" {
+    const one = Window{ .i0 = 4, .i1 = 4, .j0 = 4, .j1 = 4 };
+    var touches = one.clip(one).cells();
+    try std.testing.expectEqual(@as(?usize, index(4, 4)), touches.next());
+    try std.testing.expect(touches.next() == null);
+    for ([_]Window{ .{ .i0 = 3, .i1 = 3, .j0 = 4, .j1 = 4 }, .{ .i0 = 4, .i1 = 4, .j0 = 3, .j1 = 3 } }) |other| {
+        var cells = one.clip(other).cells();
+        try std.testing.expect(cells.next() == null);
+    }
+}
 
 fn gridRise(grid: *const Grid, at: [2]f32) f32 {
     const c = cellAt(at[0], at[1]) orelse return 0;
@@ -647,6 +662,7 @@ pub const Ground = struct {
     route_blocked: CellSet,
     route_adjusted: CellSet,
     ladders: std.BoundedArray(Ladder, max_ladders),
+    water_window: ?Window,
     flat: bool,
     stranded_water: bool,
     lowest: f32,
@@ -689,10 +705,19 @@ pub const Ground = struct {
         g.ladders = .{};
         g.hx = w.halfX();
         g.hz = w.halfZ();
-        var has_water = false;
-        for (&g.cells, &grid.levels, &grid.water, &grid.cover, &grid.border) |*k, *level, *water, *cover, *border| {
-            k.* = .{ .y = levelRise(level.*), .water = if (water.* == dry) -std.math.inf(f32) else waterRise(water.*), .cover = cover.*, .border = border.* };
-            has_water = has_water or water.* != dry;
+        var water_window = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
+        for (&g.cells, &grid.levels, &grid.water, &grid.cover, &grid.border, 0..) |*k, *level, *water, *cover, *border, c| {
+            const y = levelRise(level.*);
+            const filled = water.* != dry;
+            const surface = if (filled) waterRise(water.*) else -std.math.inf(f32);
+            k.* = .{ .y = y, .water = surface, .wet = filled and surface > y, .cover = cover.*, .border = border.* };
+            if (filled) {
+                const i, const j = coords(c);
+                water_window.i0 = @min(water_window.i0, i);
+                water_window.i1 = @max(water_window.i1, i);
+                water_window.j0 = @min(water_window.j0, j);
+                water_window.j1 = @max(water_window.j1, j);
+            }
         }
         for (w.placements.items) |p| {
             if (p.kind != .ramp) continue;
@@ -703,12 +728,11 @@ pub const Ground = struct {
                 k.y = r.rise(center(c));
                 k.gx = if (r.axis == .x) r.slope() else 0;
                 k.gz = if (r.axis == .z) r.slope() else 0;
+                k.wet = k.water > k.low();
             }
         }
-        if (has_water) {
-            for (&g.cells) |*k| k.wet = k.water > k.low();
-            g.drainLeaks();
-        }
+        g.water_window = if (water_window.isEmpty()) null else water_window;
+        if (g.water_window) |window| g.drainLeaks(window, &grid.water);
         g.flat = true;
         g.stranded_water = false;
         g.lowest = 0;
@@ -916,11 +940,13 @@ pub const Ground = struct {
     }
 
     // Water stands only where ground holds it on every side; a body that runs off dries whole.
-    fn drainLeaks(g: *Ground) void {
+    fn drainLeaks(g: *Ground, window: Window, water: *const [count]i8) void {
         var s = Spread{};
-        for (0..count) |c| {
+        var cells = window.cells();
+        while (cells.next()) |c| {
+            if (water[c] == dry or s.seen.isSet(c)) continue;
             const k = g.cells[c];
-            if (!k.wet or s.seen.isSet(c)) continue;
+            if (!k.wet) continue;
             s.run(g, c, k.water, true);
             if (s.leaked) for (s.body()) |b| {
                 g.cells[b].wet = false;
@@ -1070,11 +1096,15 @@ pub const Ground = struct {
     }
 
     pub fn fitsBody(g: *const Ground, x: f32, z: f32, y: f32) bool {
-        return g.clear(x, z, body_clearance, y + climb);
+        return g.fitsBodyWithRadius(x, z, y, actor_radius);
     }
 
-    pub fn clearsAbove(g: *const Ground, x: f32, z: f32, y: f32) bool {
-        return g.clearCircle(x, z, body_clearance, y + climb, .above);
+    pub fn fitsBodyWithRadius(g: *const Ground, x: f32, z: f32, y: f32, radius: f32) bool {
+        return g.clear(x, z, radius - touch_eps, y + climb);
+    }
+
+    pub fn clearsAboveWithRadius(g: *const Ground, x: f32, z: f32, y: f32, radius: f32) bool {
+        return g.clearCircle(x, z, radius - touch_eps, y + climb, .above);
     }
 
     pub fn supportsStain(g: *const Ground, x: f32, z: f32, radius: f32, height: f32) bool {
@@ -1130,11 +1160,11 @@ pub const Ground = struct {
         return rect != null and polygonContact(x, z, radius, rim.constSlice());
     }
 
-    // High ground hides itself and what lies past it: nothing on the line from `from` to `to` may stand
-    // more than a stride above the ground under `from`.
-    pub fn overlooks(g: *const Ground, from: [2]f32, to: [2]f32) bool {
-        const height = g.occludableEye(from[0], from[1]) orelse return true;
-        return g.clearAtHeight(from, to, height);
+    pub fn overlooks(g: *const Ground, from: [2]f32, to: [2]f32, eye_height: f32) bool {
+        const height = g.occludableEye(eye_height) orelse return true;
+        var line = March.init(from, to);
+        while (line.next()) |p| if (g.rise(p[0], p[1]) > height) return false;
+        return true;
     }
 
     pub fn departs(g: *const Ground, c: usize, height: f32) bool {
@@ -1142,18 +1172,11 @@ pub const Ground = struct {
         return k.low() < height - stride_reach or k.upperBound() > height + stride_reach;
     }
 
-    pub fn clearAtHeight(g: *const Ground, from: [2]f32, to: [2]f32, height: f32) bool {
-        var line = March.init(from, to);
-        while (line.next()) |p| if (g.rise(p[0], p[1]) > height) return false;
-        return true;
-    }
-
     pub fn eye(g: *const Ground, x: f32, z: f32) f32 {
         return g.rise(x, z) + eye_lift;
     }
 
-    pub fn occludableEye(g: *const Ground, x: f32, z: f32) ?f32 {
-        const height = g.eye(x, z);
+    pub fn occludableEye(g: *const Ground, height: f32) ?f32 {
         return if (height < g.highest) height else null;
     }
 
@@ -1861,9 +1884,9 @@ test "a ramp across a one-step cliff climbs from the low ground to the high grou
     try std.testing.expectEqual(@as(f32, 0), g.rise(0, 0.4));
     try std.testing.expectApproxEqAbs(@as(f32, 0), g.lowest, 0.0001);
     try std.testing.expectApproxEqAbs(step, g.highest, 0.0001);
-    try std.testing.expect(g.occludableEye(0, 3.6) == null);
-    try std.testing.expect(g.occludableEye(0, 2) != null);
-    try std.testing.expect(!g.overlooks(.{ 0, 0.4 }, .{ 0, 3.6 }));
+    try std.testing.expect(g.occludableEye(g.eye(0, 3.6)) == null);
+    try std.testing.expect(g.occludableEye(g.eye(0, 2)) != null);
+    try std.testing.expect(!g.overlooks(.{ 0, 0.4 }, .{ 0, 3.6 }, g.eye(0, 0.4)));
     try std.testing.expectApproxEqAbs(step, g.rise(0, 3.6), 0.0001);
     try std.testing.expectApproxEqAbs(step / 2, g.rise(0, 2), 0.0001);
     var last: f32 = 0;

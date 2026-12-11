@@ -29,6 +29,10 @@ pub const spit_interval: f32 = 0.15;
 pub const spit_count = 4;
 pub const spit_power: f32 = 0.7;
 pub const spit_chunk: f32 = 1.5;
+pub const heal_mote_time: f32 = 0.94;
+pub const heal_mote_count = 12;
+const crystal_glow_center = v(0.14, 0.30, 0.14);
+const crown_tilt: f32 = 0.19;
 
 pub const Pose = struct {
     pos: V,
@@ -43,6 +47,10 @@ pub const Pose = struct {
     shut: f32 = 0,
     clock: f32 = 0,
     fitting: @import("wardrobe.zig").Fitting = .{},
+    regal: bool = false,
+    crown_glow: f32 = 0,
+    heal_motes: f32 = 0,
+    heal_phase: f32 = 0,
 
     fn bodyRadius(p: Pose) f32 {
         return 0.46 * p.size;
@@ -53,6 +61,55 @@ pub const Pose = struct {
 
     fn lift(p: Pose) f32 {
         return p.hop * 0.22 * p.size;
+    }
+
+    fn crownSeat(p: Pose) V {
+        return p.point(v(0, p.height() * 1.06, 0));
+    }
+
+    fn crownPoint(p: Pose, seat: V, a: V) V {
+        const leaned = v(a.x * @cos(crown_tilt) + a.y * @sin(crown_tilt), a.y * @cos(crown_tilt) - a.x * @sin(crown_tilt), a.z);
+        return melee.bodyPoint(seat, p.face, 0, 0, leaned.scale(p.size));
+    }
+
+    pub fn crownGlowCenter(p: Pose) V {
+        return p.crownPoint(p.crownSeat(), crystal_glow_center);
+    }
+
+    pub const HealMote = struct { pos: V, span: f32, opacity: f32 };
+
+    fn shellSpan(p: Pose) f32 {
+        const across = (1 + 0.09 * p.jiggle) / @sqrt(@max(0.3, p.stretch));
+        return p.bodyRadius() * gel_spread * (1 + lump_depth + flank_bulge) * across;
+    }
+
+    pub fn healMoteFringe(p: Pose, mote: HealMote, right: V) f32 {
+        const shell = p.shellSpan();
+        const across = shell * calc.dotXZ(right, calc.leftXZ(p.face));
+        const ahead = calc.dotXZ(right, p.face);
+        const reach = shell * p.reach * ahead;
+        const shear = 1.44 * p.lean * p.height() * ahead;
+        const side = calc.dotXZ(right, mote.pos.subtract(p.pos)) - shear * 0.5;
+        const outside = @abs(side) - @sqrt(across * across + reach * reach) - @abs(shear) * 0.5 - 1.5 * mote.span;
+        return calc.ease(outside, 0, 0.10 * p.size);
+    }
+
+    pub fn healMote(p: Pose, index: usize) HealMote {
+        const slot: f32 = @floatFromInt(index);
+        const stagger: f32 = @floatFromInt(index % 5);
+        const age = std.math.clamp((1 - p.heal_motes) * 1.24 - stagger * 0.054, 0, 1);
+        const angle = p.heal_phase + slot * calc.golden_angle + 0.62 * age;
+        const shell = p.shellSpan();
+        const forward = shell * p.reach;
+        const shear = 1 + @abs(p.lean) * p.height() * 1.44 / forward;
+        const gap = (0.11 + 0.34 * age + 0.014 * stagger) * p.size;
+        const y = p.size * (0.20 + 0.054 * stagger + 0.62 * age) + p.lift();
+        const local = v((shell * shear + gap) * @cos(angle), y, (forward * shear + gap) * @sin(angle));
+        return .{
+            .pos = melee.bodyPoint(p.pos, p.face, 0, 0, local),
+            .span = (0.025 + 0.006 * stagger) * p.size * (1 - 0.42 * age),
+            .opacity = calc.ease(age, 0, 0.14) * (1 - calc.ease(age, 0.44, 1)),
+        };
     }
 
     // Sags and quivers from the killing blow, settling by the end of its hold; `fate` sets the quiver's phase and pace.
@@ -70,7 +127,10 @@ pub const Pose = struct {
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
-        return .{ .center = v(p.pos.x, p.pos.y + p.height() * 0.5 + p.lift(), p.pos.z), .radius = 1.15 * p.size + 0.3 };
+        return .{
+            .center = v(p.pos.x, p.pos.y + p.height() * 0.5 + p.lift(), p.pos.z),
+            .radius = (if (p.regal) @as(f32, 1.48) else 1.15) * p.size + 0.3,
+        };
     }
 
     // Rest-pose body coordinates in meters deform with the squash, lean and jiggle.
@@ -171,10 +231,12 @@ fn domePoint(p: Pose, phi: f32, theta: f32, lump: f32, inset: f32) V {
 
 const Map = struct {
     pose: *const Pose,
+    crown_seat: ?V = null,
 
     pub const rod_sides = 5;
 
     pub fn point(m: Map, a: V) V {
+        if (m.crown_seat) |seat| return m.pose.crownPoint(seat, a);
         return m.pose.point(a);
     }
 };
@@ -182,7 +244,7 @@ const Map = struct {
 const Paper = paper.Figure(Map);
 
 fn membrane(p: Paper) void {
-    const skin = p.painted(.gel);
+    const skin = p.painted(if (p.map.pose.regal) .regal_gel else .gel);
     var below: [segments]V = undefined;
     for (&below, 0..) |*point, k| point.* = surface(p.map.pose.*, 0, k);
     for (1..rows + 1) |ring| {
@@ -199,7 +261,7 @@ fn membrane(p: Paper) void {
 }
 
 fn veins(p: Paper) void {
-    const ink = p.painted(.veins);
+    const ink = p.painted(if (p.map.pose.regal) .regal_veins else .veins);
     const pose = p.map.pose.*;
     const r = vein_radius * pose.size;
     for (0..4) |strand| {
@@ -243,16 +305,103 @@ fn eye(p: Paper, tell: bool) void {
     ink.fan(lid.center, &lid.edge, gel_shade);
 }
 
-// Veins and the eye are opaque; the gel is drawn after them as a translucent shell.
+fn crown(p: Paper) void {
+    const pose = p.map.pose;
+    var seated = p;
+    seated.map.crown_seat = pose.crownSeat();
+    const gold = seated.painted(.crown_gold);
+    const metal = wardrobe.Part.crown_gold.pigment();
+    const rim = [_]V{
+        v(-0.269, -0.018, -0.025), v(-0.201, -0.037, -0.140), v(-0.101, -0.006, -0.193),
+        v(0.049, -0.022, -0.202), v(0.194, -0.041, -0.163), v(0.278, -0.019, -0.083),
+        v(0.283, 0.019, 0.063), v(0.304, 0.174, 0.180), v(0.169, 0.058, 0.255),
+        v(0.103, 0.128, 0.213), v(0.046, 0.019, 0.237), v(-0.024, -0.035, 0.224),
+        v(-0.150, -0.014, 0.189), v(-0.255, 0.007, 0.098),
+    };
+    var base: [rim.len]V = undefined;
+    var bevel: [rim.len]V = undefined;
+    var inset: [rim.len]V = undefined;
+    for (rim, 0..) |edge, i| {
+        const low = @min(edge.y - 0.056, -0.036) + 0.009 * hash(@intCast(i), 21);
+        base[i] = v(edge.x * 0.99, low - 0.026, edge.z * 0.98);
+        bevel[i] = v(edge.x * 1.05, low, edge.z * 1.04);
+        inset[i] = v(edge.x * 0.84, edge.y - 0.016, edge.z * 0.83);
+    }
+    paper.strip(gold, &base, &bevel, null, paper.tintHex(metal, 0.65));
+    for (rim, 0..) |edge, i| {
+        const j = (i + 1) % rim.len;
+        const grain = hash(@intCast(i), 19);
+        gold.quad(bevel[i], edge, rim[j], bevel[j], paper.tintHex(metal, 0.94 + 0.17 * grain));
+        gold.quad(edge, inset[i], inset[j], rim[j], paper.tintHex(metal, 1.14 + 0.14 * grain));
+    }
+    crownGem(seated.painted(.crown_crystal), pose.crown_glow);
+}
+
+fn crownGem(p: Paper, glow: f32) void {
+    const color = wardrobe.Part.crown_crystal.pigment();
+    const low = [_]V{
+        v(0.054, -0.029, 0.095), v(0.126, -0.026, 0.037), v(0.212, -0.018, 0.064),
+        v(0.213, -0.032, 0.156), v(0.146, -0.019, 0.201), v(0.081, -0.017, 0.171),
+    };
+    const shoulder = [_]V{
+        v(-0.013, 0.363, 0.091), v(0.092, 0.334, -0.007), v(0.250, 0.355, 0.025),
+        v(0.309, 0.397, 0.171), v(0.165, 0.302, 0.261), v(0.041, 0.369, 0.211),
+    };
+    const peak = v(0.195, 0.548, 0.126);
+    for ([_]f32{ 0.72, 0.61, 0.57, 0.78, 1.03, 0.66 }, 0..) |shade, i| {
+        const j = (i + 1) % low.len;
+        const gleam = 0.78 * glow;
+        const face = paper.tintHex(color, shade + gleam);
+        const edge = paper.tintHex(color, shade + 0.22 + gleam);
+        p.quad(low[i], shoulder[i], shoulder[j], low[j], face);
+        p.tri(peak, shoulder[j], shoulder[i], edge);
+    }
+}
+
 pub fn dress(pose: Pose, flash: bool, tell: bool, body: *paper.Mesh, shell: *paper.Mesh) void {
     const p = Paper{ .map = .{ .pose = &pose }, .flash = flash, .mesh = body.start(), .fitting = pose.fitting };
     veins(p);
     eye(p, tell);
+    if (pose.regal) crown(p);
     membrane(.{ .map = .{ .pose = &pose }, .flash = flash, .alpha = membrane_alpha, .mesh = shell.start(), .fitting = pose.fitting });
 }
 
-pub fn marks(size: f32) paper.Marks {
-    return .{ .bar = 0.8 * size + 0.4, .lock = 0.4 * size };
+pub fn marks(size: f32, regal: bool) paper.Marks {
+    return .{ .bar = (if (regal) @as(f32, 1.37) else 0.8) * size + 0.4, .lock = 0.4 * size };
+}
+
+test "healing motes fade on both ends and stay clear of a moving shell" {
+    const rest = Pose{ .pos = v(1, 0, 2), .face = v(0, 0, 1), .heal_motes = 1 };
+    try std.testing.expectEqual(@as(f32, 0), rest.healMote(0).opacity);
+    var pose = rest;
+    pose.heal_motes = 0.91;
+    try std.testing.expect(pose.healMote(0).opacity > 0 and pose.healMote(0).opacity < 1);
+    pose.heal_motes = 0.29;
+    try std.testing.expect(pose.healMote(0).opacity > 0 and pose.healMote(0).opacity < 1);
+    pose.heal_motes = 0;
+    try std.testing.expectEqual(@as(f32, 0), pose.healMote(0).opacity);
+
+    for ([_][3]f32{ .{ 1, 0, 1 }, .{ 1.3, -0.2, 0.9 }, .{ 0.68, 0.35, 1.65 }, .{ 0.8, -0.24, 1.2 } }) |shape| {
+        pose.stretch = shape[0];
+        pose.lean = shape[1];
+        pose.reach = shape[2];
+        pose.hop = 0.8;
+        pose.jiggle = 0.35;
+        pose.heal_motes = 0.69;
+        for (0..heal_mote_count) |i| {
+            const mote = pose.healMote(i);
+            for (0..36) |heading| {
+                const a = tau * @as(f32, @floatFromInt(heading)) / 36;
+                const outward = v(@cos(a), 0, @sin(a));
+                var closest: f32 = std.math.inf(f32);
+                for (0..rows + 1) |ring| for (0..segments) |segment| {
+                    const separation = calc.dotXZ(mote.pos.subtract(pose.point(surface(pose, ring, segment))), outward);
+                    closest = @min(closest, separation);
+                };
+                if (closest >= 1.5 * mote.span) break;
+            } else return error.HealingMoteEntersGel;
+        }
+    }
 }
 
 test "the gel shell stays in bounds and above its lift through squash, stretch and a hop" {

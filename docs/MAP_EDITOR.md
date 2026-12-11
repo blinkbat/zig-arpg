@@ -4,7 +4,7 @@ Wanderer stores hand-placed objects and painted terrain in the same map. The edi
 
 ## Map format
 
-A `.world` file starts with its version. The floor width and depth are in metres, centred on the origin. Each `at:` record carries a kind, position in the x/z plane and yaw in degrees (0 faces +Z). Optional fields describe scale, lean, lift, seed, shape and appearance. Lean pivots about the foot. Lift is measured from the ground under the object. Runtime IDs survive edits and undo and are omitted on save.
+A `.world` file starts with its version. The floor width and depth are in metres, centred on the origin. Each `at:` record starts with a kind and position in the x/z plane. Yaw is in degrees and defaults to zero, facing +Z. Ramps and bridges require `w` and `d` dimensions. Arches, piers and walls require those dimensions and `top` for height. Optional fields can set scale, lean, lift, seed and appearance for the kinds that support them. Lean pivots about the foot. Lift is measured from the ground under the object. Runtime IDs survive edits and undo and are omitted on save.
 
 ```text
 version: 5
@@ -32,9 +32,11 @@ One existing footprint must cover most of the candidate's footprint to refuse pl
 
 A fish placement marks the home of a school. The editor checks for water at the placement coordinates, including on partially flooded ramps. If the pond later drains, the placement stays on the map and spawns a school again when its home is underwater on load.
 
-**Props → Shipwreck** places a broken hull. Its low hull blocks movement and strikes. **Decor → Debris** places planks, open crates and barrels you can walk through. The floating entries require water at their placement point and bob in play. They settle onto the bed when the pond drains. The grounded entries sit on terrain even underwater.
+The cover brush targets the bed beneath water, so you can paint a submerged tile from the same view you use on dry ground.
 
-`trunk_bridge` and `snag_bridge` placements describe the landed span. Their `w` and `d` fields hold its full length and width. The trunk starts upright at the end opposite its yaw, or at the yaw-facing end when `fellFromFar=1`. The editor uses the same bank and deck checks as play. Changing the felling end saves with the map and takes one undo step. The landed deck supports movement over the underlying gap or pond.
+**Props → Shipwreck** places a broken hull that blocks movement and strikes. **Props → Debris** places shadow-casting planks, crates and barrels. Grounded crates and barrels have solid footprints. Low planks and floating debris allow passage. Debris has no interaction prompt. The floating entries require water when placed, sit at their draft and bob in play, and settle onto the bed if the pond drains. Grounded entries sit on the terrain even underwater.
+
+`trunk_bridge` and `snag_bridge` placements describe the landed span. Their `w` and `d` fields hold its full length and width. The trunk starts upright at the end opposite its yaw, or at the yaw-facing end when `fellFromFar=1`. The editor uses the same bank and deck checks as play. Changing the felling end saves with the map and takes one undo step. The deck supports the crossing as soon as it lands. The brief rebound is visual.
 
 ## Live edits and baking
 
@@ -53,6 +55,8 @@ Play validates the saved hero start on load. A map with a blocked start opens in
 On the map, Look edits apply to selected objects of the lead selection's model. Isolating the model edits its shared defaults. Each distinct set of overrides for a part occupies a stable slot in `wardrobe.Cuts` while any object uses it. Material edits update the `materialData` texture. Stone carries the slot in vertex alpha because its UVs already encode fog and variation. An edit that exceeds `wardrobe.max_cuts` rolls back.
 
 Generator edits change geometry. The editor keeps the old meshes visible until the worker finishes. Playtest and play apply the current trunk recipes to collision.
+
+Trunk and snag bridges have Look controls for the outer wood and the cut faces. Their patterns are baked into the bridge vertices and follow the trunk as it falls. The snag's split top uses the same wood as its cut faces.
 
 Map gestures and Look edits share one undo stack. Placement edits store the affected records, preserving their IDs and order. Save writes dirty map and model files independently. New and Open prompt for unsaved map changes and carry model edits forward.
 

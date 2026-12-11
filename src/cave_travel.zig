@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const world = @import("world.zig");
+const map_files = @import("map_files.zig");
 const sim = @import("game.zig");
 const driver = @import("driver.zig");
 const lighting = @import("lighting.zig");
@@ -12,10 +13,6 @@ const allocator = std.heap.page_allocator;
 
 const fade_seconds: f32 = 0.32;
 const message_seconds: f32 = 3;
-
-fn sameMapName(a: []const u8, b: []const u8) bool {
-    return if (@import("builtin").os.tag == .windows) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
-}
 
 const Curtain = struct {
     phase: enum { open, closing, opening } = .open,
@@ -105,7 +102,7 @@ pub const Travel = struct {
     }
 
     fn find(t: *const Travel, name_: []const u8) ?*Visit {
-        for (t.visits.items) |visit| if (sameMapName(visit.name.constSlice(), name_)) return visit;
+        for (t.visits.items) |visit| if (map_files.sameName(visit.name.constSlice(), name_)) return visit;
         return null;
     }
 
@@ -120,7 +117,7 @@ pub const Travel = struct {
         };
         const next = if (leaving) (here orelse return error.NoCaveToLeave).parent else take: {
             const destination = at.destination.constSlice();
-            if (sameMapName(destination, root_name)) return error.RecursiveCave;
+            if (map_files.sameName(destination, root_name)) return error.RecursiveCave;
             if (t.find(destination)) |visit| {
                 var ancestor = here;
                 while (ancestor) |parent| : (ancestor = parent.parent) if (parent == visit) return error.RecursiveCave;
@@ -146,7 +143,7 @@ pub const Travel = struct {
         const next_start = if (next_state) |saved| saved.start else null;
         const bridge_falls = area.bridgeFalls();
         const retained_cuts = if (next_state) |saved| &saved.cuts else null;
-        if (renderer) |r| try r.loadPlayableMap(next_map, next_start, retained_cuts, area) else try area.loadPlayable(next_map, next_start);
+        try lighting.Renderer.loadPlayableMap(renderer, next_map, next_start, retained_cuts, area);
 
         state.game = g.*;
         state.cuts = cuts;
@@ -160,6 +157,7 @@ pub const Travel = struct {
         if (!leaving) {
             g.pos = area.heroStart();
             g.face = sim.facingOf(area.heroStartYaw());
+            g.compact_body = false;
             next.?.parent = here;
         }
         g.can_leave_cave = next != null;
@@ -197,7 +195,7 @@ test "cave travel swaps at full black and opens over subsequent frames" {
 }
 
 test "returning preserves the source entrance and revisiting preserves the cave" {
-    var root = try world.loadBundled(world.fixtureName("caves"));
+    var root = try world.loadBundled(world.cave_fixture);
     defer root.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -205,7 +203,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     var g = driver.freshGame(0, area);
     var travel = Travel{};
     defer travel.deinit();
-    const root_name = world.fixtureName("caves");
+    const root_name = world.cave_fixture;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const store = world.Store{ .root = tmp.dir };
@@ -216,6 +214,10 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expect(character.tree.allocate(.intelligence));
     character.loadout.put(.right, 0, .wand);
     g.restoreCharacter(character);
+    g.stamina = 1;
+    g.rest = 0.25;
+    g.sprint_exhausted = true;
+    g.compact_body = true;
     const entrance = g.caves.constSlice()[1].at;
 
     try travel.cross(&g, entrance, 0, &root, root_name, store, null, area);
@@ -223,6 +225,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expectEqual(area.heroStart(), g.pos);
     try std.testing.expectEqual(@as(u16, 30), g.souls);
     try std.testing.expectEqualDeep(character, g.character());
+    try std.testing.expect(g.stamina == 1 and g.rest == 0.25 and g.sprint_exhausted and !g.compact_body);
     try std.testing.expectEqual(@as(usize, 1), g.caves.len);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(?usize, 0), g.cave_request);
@@ -231,10 +234,13 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     g.time = 7;
     g.souls += 5;
     g.loadout.put(.right, 0, .staff);
+    g.rest = 0;
+    g.sprint_exhausted = false;
 
     try travel.cross(&g, leave, 0, &root, root_name, store, null, area);
     try std.testing.expect(!area.underground() and !g.can_leave_cave);
     try std.testing.expectEqual(entered_from, g.pos);
+    try std.testing.expect(g.rest == 0 and !g.sprint_exhausted and g.compact_body);
     try std.testing.expectEqual(@as(u16, 35), g.souls);
     try std.testing.expectEqual(sim.Weapon.staff, g.weapon());
     try std.testing.expect(g.passives.has(.intelligence) and g.memorized == .firebolt);
@@ -253,8 +259,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
 
 test "Windows cave travel treats different spellings of a stored map as one map" {
     if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
-    try std.testing.expect(sameMapName("start", "START"));
-    try std.testing.expect(!sameMapName("", "START"));
+    var upper: [world.cave_fixture.len]u8 = undefined;
     var travel = Travel{};
     const area = try arena.testArena();
     defer area.destroy();
@@ -265,7 +270,7 @@ test "Windows cave travel treats different spellings of a stored map as one map"
         .into = sim.v(0, 0, 1),
         .half = 1,
         .seed = 0,
-        .destination = world.boundedName("TEST_CAVES"),
+        .destination = world.boundedName(std.ascii.upperString(&upper, world.cave_fixture)),
     };
-    try std.testing.expectError(error.RecursiveCave, travel.cross(&g, entrance, 0, &.{}, world.fixtureName("caves"), .{ .root = null }, null, area));
+    try std.testing.expectError(error.RecursiveCave, travel.cross(&g, entrance, 0, &.{}, world.cave_fixture, .{ .root = null }, null, area));
 }

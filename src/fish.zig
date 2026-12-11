@@ -176,6 +176,10 @@ fn swimHeight(ground: *const terrain.Ground, at: [2]f32, depth: f32) ?f32 {
     return arena.floor_y + @max(top - depth, s.y + clearance);
 }
 
+pub fn schoolHeight(ground: *const terrain.Ground, x: f32, z: f32) ?f32 {
+    return swimHeight(ground, .{ x, z }, (shallowest + deepest) / 2);
+}
+
 fn bedY(ground: *const terrain.Ground, at: [2]f32) f32 {
     return arena.floor_y + ground.rise(at[0], at[1]);
 }

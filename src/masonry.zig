@@ -7,11 +7,16 @@ pub const floor_y: f32 = -0.015;
 pub const body_height: f32 = 1.8;
 pub const max_stones: usize = @max(2 * (1 + arch_shaft_rows + 1) + voussoirs, 4 + 3 * pier_drums, wall_stone_count);
 const arch_shaft_rows = 4;
-const wall_ends = [_]f32{ 1, 0.92, 0.53, 0.08, -0.39 };
-const wall_stones = [wall_ends.len]usize{ 4, 3, 3, 2, 1 };
+const wall_courses = [_]struct { end: f32, stones: usize }{
+    .{ .end = 1, .stones = 4 },
+    .{ .end = 0.92, .stones = 3 },
+    .{ .end = 0.53, .stones = 3 },
+    .{ .end = 0.08, .stones = 2 },
+    .{ .end = -0.39, .stones = 1 },
+};
 const wall_stone_count = count: {
     var n: usize = 0;
-    for (wall_stones) |row| n += row;
+    for (wall_courses) |course| n += course.stones;
     break :count n;
 };
 pub const voussoirs = 9;
@@ -125,27 +130,29 @@ pub const Stone = struct {
     }
 
     pub fn localFootprint(s: Stone, ceiling: f32) ?Block {
-        return s.localSection(ceiling, .below);
+        return s.localBand(floor_y, ceiling);
     }
 
-    pub fn localSection(s: Stone, ceiling: f32, region: enum { below, at }) ?Block {
+    pub fn localBand(s: Stone, bottom: f32, ceiling: f32) ?Block {
         var lo = std.math.inf(f32);
         var hi = -lo;
         var top = floor_y;
         for (s.profile, 0..) |a, i| {
             const b = s.profile[(i + 1) % s.profile.len];
             top = @max(top, a.y);
-            if (region == .below and a.y <= ceiling) {
+            if (a.y >= bottom and a.y <= ceiling) {
                 lo = @min(lo, a.x);
                 hi = @max(hi, a.x);
             }
-            if ((a.y <= ceiling) != (b.y <= ceiling)) {
-                const x = std.math.lerp(a.x, b.x, (ceiling - a.y) / (b.y - a.y));
-                lo = @min(lo, x);
-                hi = @max(hi, x);
+            for ([_]f32{ bottom, ceiling }) |edge| {
+                if ((a.y < edge) != (b.y < edge)) {
+                    const x = std.math.lerp(a.x, b.x, (edge - a.y) / (b.y - a.y));
+                    lo = @min(lo, x);
+                    hi = @max(hi, x);
+                }
             }
         }
-        if (hi <= lo) return null;
+        if (hi <= lo or top <= bottom) return null;
         return .{ .x = (lo + hi) / 2, .z = s.across, .w = (hi - lo) / 2, .d = s.depth, .top = top };
     }
 
@@ -272,10 +279,10 @@ pub const Fabric = struct {
                 f.course(s, -span * 0.28, span * 0.58, h * pier_capital, h, d * 0.86, h * 0.06);
             },
             .wall => {
-                const ends = wall_ends;
-                for (ends, wall_stones, 0..) |end, n, row| {
-                    const lo = -span + (if (row == ends.len - 1) 0.09 else @as(f32, 0));
-                    const hi = span * end;
+                for (wall_courses, 0..) |course_spec, row| {
+                    const n = course_spec.stones;
+                    const lo = -span + (if (row == wall_courses.len - 1) 0.09 else @as(f32, 0));
+                    const hi = span * course_spec.end;
                     var left = lo;
                     // Under half a stone each way, so neighbouring joints never cross on a short wall.
                     const jitter = @min(0.09, 0.45 * (hi - lo) / number(n));
@@ -283,7 +290,7 @@ pub const Fabric = struct {
                         const frac = number(i + 1) / number(n);
                         const right = if (i + 1 == n) hi else std.math.lerp(lo, hi, frac) + jitter * @sin(number(row * 7 + i * 3));
                         const depth = if (row == 0) d else d * (0.90 + 0.07 * @cos(number(i * 3 + row)));
-                        f.course(s, (left + right) / 2, (right - left) / 2, h * number(row) / ends.len, h * number(row + 1) / ends.len, depth, if (i + 1 == n) h * 0.075 else 0);
+                        f.course(s, (left + right) / 2, (right - left) / 2, h * number(row) / wall_courses.len, h * number(row + 1) / wall_courses.len, depth, if (i + 1 == n) h * 0.075 else 0);
                         left = right;
                     }
                 }

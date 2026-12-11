@@ -38,8 +38,14 @@ pub fn railRow(y: f32, h: f32) rl.Rectangle {
     return rl.Rectangle.init(rail_x, y, rail_w, h);
 }
 
+pub fn viewport(v: hud.View, panel_scale: f32) rl.Rectangle {
+    const left = rail * panel_scale;
+    return rl.Rectangle.init(left, 0, v.w - inspector * panel_scale - left, v.h);
+}
+
 pub fn inViewport(v: hud.View, x: f32) bool {
-    return x > rail and x < v.w - inspector;
+    const bounds = viewport(v, 1);
+    return x > bounds.x and x < bounds.x + bounds.width;
 }
 
 pub const tab_gap: f32 = 2;

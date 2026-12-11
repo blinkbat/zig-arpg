@@ -2,7 +2,8 @@ const std = @import("std");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const vision = @import("vision.zig");
-const Settings = @import("retro.zig").Settings;
+const retro = @import("retro.zig");
+const Settings = retro.Settings;
 const controls = @import("controls.zig");
 const bindings = controls.bindings;
 const art = @import("hud_art.zig");
@@ -10,6 +11,8 @@ const frame_watch = @import("frame_watch.zig");
 const calc = @import("calc.zig");
 pub const init = art.init;
 pub const deinit = art.deinit;
+pub const panel = art.panel;
+pub const panelBorder = art.panelBorder;
 const v2 = rl.Vector2.init;
 const col = rl.Color.init;
 pub const ink = col(19, 21, 24, 247);
@@ -51,6 +54,10 @@ pub fn framed(r: rl.Rectangle, border: rl.Color, fill: rl.Color, thickness: f32)
     rl.drawRectangleRec(r, border);
     rl.drawRectangleRec(outset(r, -thickness), fill);
 }
+pub fn borderedPanel(r: rl.Rectangle, fill: rl.Color) void {
+    panel(r, fill);
+    panelBorder(r, fill.a);
+}
 pub fn trackFraction(track: rl.Rectangle, x: f32) f32 {
     return calc.ramp(x, track.x, track.x + track.width);
 }
@@ -71,9 +78,6 @@ pub const View = struct {
     }
     pub fn toView(view: View, pixels: rl.Vector2) rl.Vector2 {
         return v2(pixels.x / view.scale, pixels.y / view.scale);
-    }
-    fn project(view: View, settings: *const Settings, camera: rl.Camera3D, world: rl.Vector3) rl.Vector2 {
-        return view.toView(settings.projectWorld(world, camera, v2(view.w * view.scale, view.h * view.scale)));
     }
     // The same screen drawn at `k` times the size: fewer view units across, each one more pixels.
     pub fn zoomed(view: View, k: f32) View {
@@ -140,7 +144,7 @@ fn stars(over: rl.Vector2, time: f32, visibility: f32) void {
 }
 
 fn meter(r: rl.Rectangle, fraction: f32, color: rl.Color, chip: f32) void {
-    rl.drawRectangleRec(outset(r, 4), panel_fill);
+    panel(outset(r, 4), panel_fill);
     const end = r.width * std.math.clamp(fraction, 0, 1);
     if (chip * r.width > end) rect(r.x + end, r.y, chip * r.width - end, r.height, col(180, 98, 58, 226));
     rect(r.x, r.y, end, r.height, color);
@@ -217,35 +221,47 @@ fn dayDial(phase: f32) void {
 fn equipment(font: rl.Font, g: *const sim.Game, pad: bool, h: f32) void {
     const size = art.equipmentSize();
     const y = h - 26 - size.y;
-    for ([_]sim.HeldItem{ g.held_off, g.held_main }, [_]f32{ 30, 186 }, [_]@import("controls.zig").Binding{ bindings.swap_left, bindings.swap_weapon }) |held, x, binding| {
-        const item = held.item orelse continue;
+    const gear = [_]sim.HeldItem{ g.held_off, g.held_main };
+    for ([_]sim.progression.Hand{ .left, .right }) |hand| {
+        const visible = g.heldForHand(hand) orelse continue;
+        if (visible.opacity == 0) continue;
+        const x: f32 = if (hand == .left) 30 else 186;
+        const binding = if (hand == .left) bindings.swap_left else bindings.swap_weapon;
         const top = y - size.y;
         const r = rl.Rectangle.init(x, top, size.x, size.y);
         const ix = x + size.x / 2;
-        const opacity = held.opacity;
-        rl.drawRectangleRec(r, art.faded(panel_fill, opacity));
-        art.frame(ix, top + size.y / 2, true, opacity);
-        const icon: ?art.Icon = switch (item) {
-            .sword => .sword,
-            .buckler => .shield,
-            .bow => .bow,
-            else => null,
-        };
-        if (icon) |mark| {
-            art.icon(mark, ix, top + size.y / 3, 32, opacity);
-        } else art.engraved(font, item.name(), ix, top + 12, 18, 0, art.faded(ivory, opacity));
-        if (item == .bow) {
-            var buf: [4]u8 = undefined;
-            const count = std.fmt.bufPrintZ(&buf, "{d}", .{g.arrows}) catch unreachable;
-            const accent = rl.colorLerp(if (g.arrows == 0) dim else ivory, col(240, 119, 91, 255), calc.ramp(g.dry_bow, 0, sim.stamina_flash_time));
-            art.engraved(art.data, count, ix, top + size.y - 23, 20, 0, art.faded(accent, opacity));
-        } else {
-            const hint = if (pad) (if (binding.key == bindings.swap_left.key) "Left" else "Right") else binding.hint(false);
-            art.engraved(font, hint, ix, top + size.y - 22, 15, 0, art.faded(parchment, opacity));
+        panel(r, art.faded(panel_fill, visible.opacity));
+        art.frame(ix, top + size.y / 2, true, visible.opacity);
+        var hint_opacity: f32 = 0;
+        for (gear) |held| {
+            if (held.hand != hand or held.opacity == 0) continue;
+            const item = held.item orelse continue;
+            const opacity = held.opacity;
+            const icon: ?art.Icon = switch (item) {
+                .sword => .sword,
+                .buckler => .shield,
+                .bow => .bow,
+                else => null,
+            };
+            if (icon) |mark| {
+                art.icon(mark, ix, top + size.y / 3, 32, opacity);
+            } else art.engraved(font, item.name(), ix, top + 12, 18, 0, art.faded(ivory, opacity));
+            if (item == .bow) {
+                var buf: [4]u8 = undefined;
+                const count = std.fmt.bufPrintZ(&buf, "{d}", .{g.arrows}) catch unreachable;
+                const accent = rl.colorLerp(if (g.arrows == 0) dim else ivory, col(240, 119, 91, 255), calc.ramp(g.dry_bow, 0, sim.stamina_flash_time));
+                art.engraved(art.data, count, ix, top + size.y - 23, 20, 0, art.faded(accent, opacity));
+            } else {
+                hint_opacity = @max(hint_opacity, opacity);
+            }
+        }
+        if (hint_opacity > 0) {
+            const hint = if (pad) (if (hand == .left) "Left" else "Right") else binding.hint(false);
+            art.engraved(font, hint, ix, top + size.y - 22, 15, 0, art.faded(parchment, hint_opacity));
         }
     }
     const x: f32 = 108;
-    rl.drawRectangleRec(rl.Rectangle.init(x, y, size.x, size.y), panel_fill);
+    panel(rl.Rectangle.init(x, y, size.x, size.y), panel_fill);
     art.frame(x + size.x / 2, y + size.y / 2, true, 1);
     art.icon(if (g.flasks > 0) .flask else .spent_flask, x + size.x / 2, y + size.y / 3, 32, 1);
     var buf: [4]u8 = undefined;
@@ -269,7 +285,7 @@ fn itemGain(item: sim.Item) [:0]const u8 {
 fn acquiredBanner(font: rl.Font, item: sim.Item, age: f32, w: f32, h: f32) void {
     const k = calc.ease(age, 0, ui_fade) * (1 - calc.ease(age, sim.notice_time - ui_fade, sim.notice_time));
     const r = rl.Rectangle.init(w / 2 - 190, h - 222, 380, 74);
-    rl.drawRectangleRec(r, art.faded(panel_fill, k));
+    borderedPanel(r, art.faded(panel_fill, k));
     art.icon(itemIcon(item), r.x + 44, r.y + r.height / 2, 62, k);
     const text_x = r.x + 84 + (r.width - 100) / 2;
     art.engraved(font, item.name(), text_x, r.y + 11, 28, 0.6, art.faded(ivory, k));
@@ -322,7 +338,7 @@ test "a revealed element eases in and out over the fade and starts settled in a 
 }
 
 fn playtestHint(comptime pad: bool) [:0]const u8 {
-    return comptime "Playtest   " ++ bindings.pause.hint(pad) ++ " Editor" ++ (if (pad) "" else "   F1 Character");
+    return comptime "Playtest   " ++ bindings.pause.hint(pad) ++ " Editor   " ++ bindings.tome.hint(pad) ++ " Tome";
 }
 
 // Recent frame times, scaled so the slow line sits halfway up.
@@ -333,7 +349,7 @@ fn frameGraph(end: f32, top: f32) void {
     var spans: [frame_watch.graph_frames]f32 = undefined;
     const recent = frame_watch.recent(&spans);
     const left = end - @as(f32, @floatFromInt(frame_watch.graph_frames));
-    rect(left, top, end - left, tall, panel_fill);
+    borderedPanel(rl.Rectangle.init(left, top, end - left, tall), panel_fill);
     const first = end - @as(f32, @floatFromInt(recent.len));
     for (recent, 0..) |ms, i| {
         const bar = @min(tall, ms * scale);
@@ -375,7 +391,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     }
     equipment(font, g, pad, h);
     const purse = rl.Rectangle.init(w - 152, h - 58, 122, 32);
-    rl.drawRectangleRec(purse, panel_fill);
+    borderedPanel(purse, panel_fill);
     art.frame(purse.x + 26, purse.y + 16, false, 1);
     art.icon(.soul, purse.x + 26, purse.y + 16, 32, 1);
     const souls = std.fmt.bufPrintZ(&buf, "{d}", .{g.souls}) catch unreachable;
@@ -404,13 +420,16 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         .bridge => "Fell Trunk",
         .cave => |i| if (g.caves.constSlice()[i].at.kind == .cave_exit) "Leave cave" else "Enter cave",
     } else if (g.resting) |r| (if (r.listening()) "Rise" else null) else null;
-    if (action) |a| prompt_text = std.fmt.bufPrintZ(&prompt_buf, "{s}   {s}", .{ bindings.interact.hint(pad), a }) catch unreachable;
+    if (g.atCrystal()) {
+        prompt_text = std.fmt.bufPrintZ(&prompt_buf, "{s}   Rise     {s}   Progression", .{ bindings.interact.hint(pad), bindings.panel.hint(pad) }) catch unreachable;
+    } else if (action) |a| prompt_text = std.fmt.bufPrintZ(&prompt_buf, "{s}   {s}", .{ bindings.interact.hint(pad), a }) catch unreachable;
     const prompt = prompt_reveal.update(g, action != null);
     if (prompt > 0) art.engraved(font, prompt_text, w / 2, h - 119, 23, 0.5, art.faded(ivory, prompt));
     if (g.state == .playing) {
         if (g.notice()) |n| acquiredBanner(font, n.item, n.age, w, h);
     }
-    for (g.foes, foe_visibility, &bar_reveals, &lock_reveals, 0..) |f, shown, *bar_reveal, *lock_reveal, i| {
+    var projector: ?retro.Projector = null;
+    for (&g.foes, foe_visibility, &bar_reveals, &lock_reveals, 0..) |*f, shown, *bar_reveal, *lock_reveal, i| {
         const locked = g.state == .playing and g.target == i;
         const wanted = g.state == .playing and (locked or f.hp != f.max_hp or f.stun != 0 or f.state.disrupted());
         const bar = bar_reveal.update(g, wanted);
@@ -419,12 +438,13 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         const visibility = marked * bar;
         if (marked == 0 or (bar == 0 and lock == 0)) continue;
         const marks = f.marks();
-        const top = view.project(settings, camera, sim.v(f.pos.x, f.pos.y + marks.bar, f.pos.z));
+        if (projector == null) projector = retro.Projector.init(camera, pixels, settings);
+        const top = view.toView(projector.?.project(sim.v(f.pos.x, f.pos.y + marks.bar, f.pos.z)));
         const x = top.x - foe_bar.width / 2;
         const y = top.y;
         if (lock > 0) {
             const ring = marked * lock;
-            const center_pt = view.project(settings, camera, sim.v(f.pos.x, f.pos.y + marks.lock, f.pos.z));
+            const center_pt = view.toView(projector.?.project(sim.v(f.pos.x, f.pos.y + marks.lock, f.pos.z)));
             rl.drawCircleGradient(@intFromFloat(@round(center_pt.x)), @intFromFloat(@round(center_pt.y)), 9,
                 rl.Color.white.fade(0.48 * ring), rl.Color.white.fade(0));
             rl.drawCircleV(center_pt, 3.1, rl.Color.white.fade(ring));
@@ -445,7 +465,8 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     if (banner_now) |s| banner_text = s;
     const banner = banner_reveal.update(g, banner_now != null);
     if (banner > 0) {
-        const p = view.project(settings, camera, sim.v(g.pos.x, g.pos.y + 2.5, g.pos.z));
+        if (projector == null) projector = retro.Projector.init(camera, pixels, settings);
+        const p = view.toView(projector.?.project(sim.v(g.pos.x, g.pos.y + 2.5, g.pos.z)));
         art.engraved(font, banner_text, p.x, p.y - 10, 22, 2, art.faded(gild, banner));
     }
     const dying = death_reveal.update(g, g.state == .dead);
@@ -464,7 +485,7 @@ fn hudManaFlash(time: f32) rl.Color {
     return col(246, 179, 92, calc.toByte(calc.ramp(time, 0, sim.stamina_flash_time)));
 }
 
-const listed = [_]@import("controls.zig").Binding{ bindings.attack, bindings.heavy, bindings.swap_weapon, bindings.swap_left, bindings.guard, bindings.parry, bindings.roll, bindings.heal, bindings.interact, bindings.advance };
+const listed = [_]@import("controls.zig").Binding{ bindings.attack, bindings.heavy, bindings.swap_weapon, bindings.swap_left, bindings.guard, bindings.parry, bindings.roll, bindings.heal, bindings.interact, bindings.advance, bindings.tome, bindings.pause };
 const title_height: f32 = 60;
 fn moveHint(pad: bool) [:0]const u8 {
     return bindings.move.hint(pad);
@@ -491,7 +512,8 @@ pub fn controlsPanel(font: rl.Font, w: f32, h: f32, pad: bool, phase: f32) void 
     rect(0, 0, w, h, scrim);
     const x = (w - controls_size.x) / 2;
     const y = (h - controls_size.y) / 2;
-    framed(.{ .x = x, .y = y, .width = controls_size.x, .height = controls_size.y }, bronze, ink, 1);
+    const background = rl.Rectangle.init(x, y, controls_size.x, controls_size.y);
+    borderedPanel(background, ink);
     label(font, "Controls", x + panel_inset, y + 15, 34, 0.4, ivory);
     var row: f32 = title_height;
     rule(x + panel_inset, y + row, x + panel_right, bronze);

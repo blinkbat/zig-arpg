@@ -97,9 +97,9 @@ fn drawPoint(s: Site, x: f32, y: f32, out: f32) V {
 
 fn tri(mesh: *paper.Mesh, color: u24, alpha: u8, a: V, b: V, c: V) void {
     mesh.tint(color, alpha);
-    mesh.vertex(.init(0.12, 0.13), a);
-    mesh.vertex(.init(0.38, 0.16), b);
-    mesh.vertex(.init(0.21, 0.42), c);
+    mesh.coveredVertex(.init(0.12, 0.13), a);
+    mesh.coveredVertex(.init(0.38, 0.16), b);
+    mesh.coveredVertex(.init(0.21, 0.42), c);
 }
 
 fn mouth(p: Pose, mesh: *paper.Mesh) void {
@@ -190,7 +190,7 @@ pub fn appendVines(poses: []const ?Pose, mesh: *paper.Mesh) void {
     for (poses) |p| vines(p orelse continue, mesh);
 }
 
-test "vine geometry replays a seed and carries fade opacity" {
+test "cave geometry replays a seed and carries fade opacity into shadows" {
     var a = paper.Mesh{};
     defer a.deinit();
     var b = paper.Mesh{};
@@ -210,13 +210,20 @@ test "vine geometry replays a seed and carries fade opacity" {
     pose.at.seed = 17;
     vines(pose, b.start());
     try std.testing.expect(!std.meta.eql(a.vertices.items[0], b.vertices.items[0]));
-    for (a.vertices.items) |vertex| try std.testing.expectEqual(@as(u8, 127), vertex.c.a);
+    mouth(pose, b.start());
+    try std.testing.expect(b.vertices.items.len > 0);
+    for ([_][]const paper.Vertex{ a.vertices.items, b.vertices.items }) |vertices| {
+        for (vertices) |vertex| {
+            try std.testing.expectEqual(pose.opacity, vertex.c.a);
+            try std.testing.expectEqual(paper.shadowAnchor(calc.fromByte(pose.opacity)), vertex.anchor);
+        }
+    }
 }
 
 test "sword swings clear vines and only cave entrances can request travel" {
     const arena = @import("arena.zig");
     const sim = @import("game.zig");
-    var map = try world.loadBundled(world.fixtureName("caves"));
+    var map = try world.loadBundled(world.cave_fixture);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();

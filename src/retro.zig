@@ -124,7 +124,7 @@ pub const Settings = struct {
                 s.set(.amber, 0.05);
                 s.set(.scanlines, 0.30);
                 s.set(.curve, 0.05);
-                s.set(.edges, 0.10);
+                s.set(.edges, 0.15);
             },
             .pixel => s.set(.pixelate, pixel_stop.strength),
             .crt => {
@@ -200,10 +200,7 @@ pub const Settings = struct {
     }
 
     pub fn projectWorld(s: *const Settings, world: rl.Vector3, camera: rl.Camera3D, size: rl.Vector2) rl.Vector2 {
-        const w = @round(size.x);
-        const h = @round(size.y);
-        const pixel = rl.getWorldToScreenEx(world, camera, @intFromFloat(w), @intFromFloat(h));
-        return s.curveProjection(pixel, w, h);
+        return Projector.init(camera, size, s).project(world);
     }
 
     pub fn curveProjection(s: *const Settings, pixel: rl.Vector2, w: f32, h: f32) rl.Vector2 {
@@ -217,6 +214,40 @@ pub const Settings = struct {
             display = next;
         }
         return display;
+    }
+};
+
+pub const Projector = struct {
+    view: rl.Matrix,
+    projection: rl.Matrix,
+    size: rl.Vector2,
+    settings: *const Settings,
+
+    pub fn init(camera: rl.Camera3D, size: rl.Vector2, settings: *const Settings) Projector {
+        const w = @round(size.x);
+        const h = @round(size.y);
+        const aspect = @as(f64, w) / @as(f64, h);
+        const near = rl.gl.rlGetCullDistanceNear();
+        const far = rl.gl.rlGetCullDistanceFar();
+        const top = @as(f64, camera.fovy) * 0.5;
+        const right = top * aspect;
+        return .{
+            .view = rl.getCameraMatrix(camera),
+            .projection = switch (camera.projection) {
+                .perspective => rl.math.matrixPerspective(camera.fovy * (std.math.pi / 180.0), aspect, near, far),
+                .orthographic => rl.math.matrixOrtho(-right, right, -top, top, near, far),
+            },
+            .size = .init(w, h),
+            .settings = settings,
+        };
+    }
+
+    pub fn project(p: *const Projector, world: rl.Vector3) rl.Vector2 {
+        const view = rl.math.quaternionTransform(.init(world.x, world.y, world.z, 1), p.view);
+        const clip = rl.math.quaternionTransform(view, p.projection);
+        const x = (clip.x / clip.w + 1) * 0.5 * p.size.x;
+        const y = (1 - clip.y / clip.w) * 0.5 * p.size.y;
+        return p.settings.curveProjection(.init(x, y), p.size.x, p.size.y);
     }
 };
 
@@ -420,5 +451,24 @@ test "curved cursor and world label round trip at center, sides and corners" {
             try std.testing.expectApproxEqAbs(x, displayed.x, 0.03);
             try std.testing.expectApproxEqAbs(y, displayed.y, 0.03);
         };
+    }
+}
+
+test "a reused projector matches raylib for both camera modes and tube settings" {
+    var settings = Settings{};
+    const size = rl.Vector2.init(1279, 721);
+    for (std.enums.values(rl.CameraProjection)) |mode| {
+        const camera = rl.Camera3D{ .position = .init(3, 17, 15), .target = .init(3, 0, 0), .up = .init(0, 1, 0), .fovy = if (mode == .orthographic) 12 else 48, .projection = mode };
+        for ([_]f32{ 0, 0.7 }) |curve| {
+            settings.set(.curve, curve);
+            const projector = Projector.init(camera, size, &settings);
+            for ([_]rl.Vector3{ .init(3, 0, 0), .init(-5, 2, 2), .init(11, -2, -7) }) |point| {
+                const pixel = rl.getWorldToScreenEx(point, camera, 1279, 721);
+                const expected = settings.curveProjection(pixel, size.x, size.y);
+                const actual = projector.project(point);
+                try std.testing.expectApproxEqAbs(expected.x, actual.x, 0.001);
+                try std.testing.expectApproxEqAbs(expected.y, actual.y, 0.001);
+            }
+        }
     }
 }

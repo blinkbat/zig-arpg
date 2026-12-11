@@ -4,19 +4,13 @@ const Occupied = std.BoundedArray(rl.Rectangle, 128);
 const hud = @import("hud.zig");
 const editor_ui = @import("editor_ui.zig");
 const terrain = @import("terrain.zig");
-const Settings = @import("retro.zig").Settings;
+const retro = @import("retro.zig");
+const Settings = retro.Settings;
 
 pub const Mode = enum { play, playtest, editor };
 
 fn coords(buf: []u8, label: []const u8, p: rl.Vector3) [:0]const u8 {
     return std.fmt.bufPrintZ(buf, "{s}   X {d:.2}   Y {d:.2}   Z {d:.2}", .{ label, p.x, p.y, p.z }) catch unreachable;
-}
-
-pub fn groundPoint(camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, pointer: rl.Vector2) ?rl.Vector3 {
-    const size = @import("render_target.zig").windowPixels();
-    const ray = settings.rayAt(camera, pointer, size);
-    const hit = pick.groundHit(ray, ground) orelse return null;
-    return if (ground.surfaceCell(hit.x, hit.z) != null) hit else null;
 }
 
 const world = @import("world.zig");
@@ -26,10 +20,9 @@ const v2 = rl.Vector2.init;
 
 const Scene = struct {
     camera: rl.Camera3D,
-    settings: *const Settings,
+    projector: retro.Projector,
     ground: *const terrain.Ground,
     view: hud.View,
-    size: rl.Vector2,
     viewport: rl.Rectangle,
     xmin: f32,
     xmax: f32,
@@ -37,10 +30,9 @@ const Scene = struct {
     zmax: f32,
 
     fn init(camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, view: hud.View, size: rl.Vector2, mode: Mode) Scene {
-        const left = if (mode == .editor) editor_ui.rail * editor_ui.zoom else 0;
-        const right = view.w - (if (mode == .editor) editor_ui.inspector * editor_ui.zoom else 0);
-        var scene = Scene{ .camera = camera, .settings = settings, .ground = ground, .view = view, .size = size, .viewport = rl.Rectangle.init(left, 0, right - left, view.h), .xmin = ground.hx, .xmax = -ground.hx, .zmin = ground.hz, .zmax = -ground.hz };
-        for ([_]f32{ left, right }) |x| for ([_]f32{ 0, view.h }) |y| {
+        const viewport = if (mode == .editor) editor_ui.viewport(view, editor_ui.zoom) else rl.Rectangle.init(0, 0, view.w, view.h);
+        var scene = Scene{ .camera = camera, .projector = retro.Projector.init(camera, size, settings), .ground = ground, .view = view, .viewport = viewport, .xmin = ground.hx, .xmax = -ground.hx, .zmin = ground.hz, .zmax = -ground.hz };
+        for ([_]f32{ viewport.x, viewport.x + viewport.width }) |x| for ([_]f32{ 0, view.h }) |y| {
             const ray = settings.rayAt(camera, v2(x * view.scale, y * view.scale), size);
             for ([_]i8{ terrain.min_level, terrain.max_level }) |level| {
                 const h = @import("arena.zig").floor_y + terrain.levelRise(level);
@@ -59,7 +51,7 @@ const Scene = struct {
     }
 
     fn project(s: Scene, p: V) rl.Vector2 {
-        return s.view.toView(s.settings.projectWorld(p, s.camera, s.size));
+        return s.view.toView(s.projector.project(p));
     }
 
     fn point(s: Scene, x: f32, z: f32) rl.Vector2 {
@@ -106,8 +98,7 @@ const Scene = struct {
         return landmark and p.x >= s.xmin - 4 and p.x <= s.xmax + 4 and p.z >= s.zmin - 4 and p.z <= s.zmax + 4;
     }
 
-    fn hovered(s: Scene, placements: []const world.Placement, pointer: rl.Vector2) ?usize {
-        const ray = s.settings.rayAt(s.camera, pointer, s.size);
+    fn hovered(s: Scene, placements: []const world.Placement, ray: rl.Ray) ?usize {
         var near = pick.Nearest{};
         for (placements, 0..) |p, i| if (s.labelable(p)) near.offer(ray, pick.placementBound(s.ground.seat(p)), i);
         return near.index;
@@ -129,7 +120,7 @@ const Scene = struct {
         const ink = if (highlight) hud.gild else hud.ivory;
         rl.drawLineEx(at, v2(box.x, box.y + box.height), 1.5, ink.fade(alpha));
         rl.drawCircleV(at, 2, ink.fade(alpha));
-        rl.drawRectangleRec(box, hud.ink.fade(alpha));
+        hud.panel(box, hud.ink.fade(alpha));
         if (highlight) rl.drawRectangleLinesEx(box, 1, ink.fade(alpha));
         hud.label(font, text, box.x + 5, box.y + 1, 16, 0, ink.fade(alpha));
     }
@@ -141,12 +132,16 @@ pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const worl
     const editor_view = editor_ui.view(size);
     const in_view = rl.checkCollisionPointRec(pointer, rl.Rectangle.init(0, 0, size.x, size.y)) and
         (mode != .editor or editor_ui.inViewport(editor_view, editor_view.toView(pointer).x));
+    const ray = if (in_view) settings.rayAt(camera, pointer, size) else null;
     var target_buf: [160]u8 = undefined;
-    const target: [:0]const u8 = if (!in_view) "Pointer   Outside view" else if (groundPoint(camera, settings, ground, pointer)) |p| coords(&target_buf, "Ground", p) else "Pointer   Outside map";
+    const target: [:0]const u8 = if (ray) |r|
+        if (pick.mapGroundHit(r, ground)) |p| coords(&target_buf, "Ground", p) else "Pointer   Outside map"
+    else
+        "Pointer   Outside view";
     const view = hud.View.begin();
     defer rl.endMode2D();
     const scene = Scene.init(camera, settings, ground, view, size, mode);
-    const selected = if (in_view) scene.hovered(placements, pointer) else null;
+    const selected = if (ray) |r| scene.hovered(placements, r) else null;
     {
         rl.beginScissorMode(@intFromFloat(scene.viewport.x * view.scale), 0, @intFromFloat(scene.viewport.width * view.scale), @intFromFloat(size.y));
         defer rl.endScissorMode();
@@ -177,7 +172,7 @@ pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const worl
     const width = 20 + widest;
     const x = if (mode == .editor) (view.w - width) / 2 else view.w - width - 28;
     const y: f32 = if (mode == .editor) 10 else 42;
-    hud.rect(x, y, width, @floatFromInt(lines.len * line_pitch + 6), hud.ink.fade(alpha));
+    hud.borderedPanel(rl.Rectangle.init(x, y, width, @floatFromInt(lines.len * line_pitch + 6)), hud.ink.fade(alpha));
     for (lines, 0..) |l, i| hud.label(font, l.text, x + 10, y + 4 + @as(f32, @floatFromInt(i * line_pitch)), text_size, 0, l.ink.fade(alpha));
     if (in_view) {
         const p = view.toView(pointer);

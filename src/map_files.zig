@@ -17,6 +17,19 @@ pub fn isFixture(name: []const u8) bool {
     return std.mem.startsWith(u8, name, fixture_prefix);
 }
 
+pub fn sameName(a: []const u8, b: []const u8) bool {
+    return nameOrder(a, b) == .eq;
+}
+
+fn nameOrder(a: []const u8, b: []const u8) std.math.Order {
+    return if (@import("builtin").os.tag == .windows) std.ascii.orderIgnoreCase(a, b) else std.mem.order(u8, a, b);
+}
+
+pub fn storedNameLess(_: void, a: []const u8, b: []const u8) bool {
+    const order = nameOrder(a, b);
+    return if (order == .eq) std.mem.lessThan(u8, a, b) else order == .lt;
+}
+
 // Appends the name of every map file in `root`'s worlds folder up to `max_len` bytes long; no folder adds none.
 pub fn appendNames(root: std.fs.Dir, allocator: std.mem.Allocator, names: *std.ArrayList([]const u8), max_len: usize) !void {
     var dir = root.openDir(dir_name, .{ .iterate = true }) catch |err| {

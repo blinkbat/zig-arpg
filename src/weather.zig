@@ -98,9 +98,13 @@ pub const Weather = struct {
         return s;
     }
 
+    fn fairFlockStart(w: Weather) f32 {
+        return w.duration * 0.5;
+    }
+
     pub fn advance(w: *Weather, dt: f32, pos: V) void {
         if (w.phase == .clear) return;
-        if (w.phase == .fair and w.age < w.duration * 0.5 and w.age + dt >= w.duration * 0.5) w.anchor = pos;
+        if (w.phase == .fair and w.age < w.fairFlockStart() and w.age + dt >= w.fairFlockStart()) w.anchor = pos;
         w.age += dt;
         while (w.age >= w.duration) {
             w.age -= w.duration;
@@ -253,7 +257,7 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
     switch (w.phase) {
         .birds => {},
         .fair => {
-            w.age -= w.duration * 0.5;
+            w.age -= w.fairFlockStart();
             if (w.age < 0 or unit(salted(w.seed, Salt.fair_flock)) >= 0.25) return poses;
             w.duration = spellLength(.birds, w.seed);
             if (w.age >= w.duration) return poses;

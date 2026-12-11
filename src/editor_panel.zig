@@ -14,6 +14,8 @@ const Kind = world.Kind;
 const Model = wardrobe.Model;
 const Field = editor.Field;
 const terrain = @import("terrain.zig");
+const WaterControl = wardrobe.WaterLook.Control;
+const water_controls = std.enums.values(WaterControl);
 
 const Dimension = enum {
     w,
@@ -50,12 +52,14 @@ const Setting = union(enum) {
     floor: Dimension,
     level,
     brush,
+    water: WaterControl,
 
     fn label(s: Setting) [:0]const u8 {
         return switch (s) {
             .floor => |d| d.label(),
             .level => "Ground level",
             .brush => "Brush radius",
+            .water => |c| c.label(),
         };
     }
 
@@ -63,7 +67,11 @@ const Setting = union(enum) {
         return switch (s) {
             .floor => |d| d.range(),
             .level => .{ .lo = terrain.min_level, .hi = terrain.max_level, .step = 1 },
-            .brush => .{ .lo = terrain.cell / 2, .hi = 4, .step = terrain.cell / 2 },
+            .brush => .{ .lo = terrain.cell / 2, .hi = 24, .step = terrain.cell / 2 },
+            .water => |c| range: {
+                const r = c.range();
+                break :range .{ .lo = r.lo, .hi = r.hi, .step = r.step };
+            },
         };
     }
 };
@@ -90,9 +98,13 @@ const Gauge = union(enum) {
         for (gauges, 0..) |other, i| if (std.meta.eql(g, other)) return i;
         return null;
     }
+
+    fn water(g: Gauge) bool {
+        return g == .setting and g.setting == .water;
+    }
 };
 
-const Gauges = std.BoundedArray(Gauge, std.enums.values(Field).len + floor_settings.len + std.meta.fields(Setting).len - 1);
+const Gauges = std.BoundedArray(Gauge, std.enums.values(Field).len + floor_settings.len + std.meta.fields(Setting).len + water_controls.len - 2);
 
 fn settings(list: []const Setting) Gauges {
     var out = Gauges{};
@@ -216,6 +228,7 @@ pub const palette = [_]Entry{
     .{ .armed = .start, .model = .hero },
     .place(.pib),
     .place(.slime),
+    .place(.regal_slime),
     .place(.bloat),
     .place(.golem),
     .place(.spine_spitter),
@@ -277,7 +290,7 @@ test "each rail menu lists its own entries in order above the file buttons" {
                 continue;
             };
             try std.testing.expectEqual(below, box.y);
-            below = box.y + palette_pitch;
+            below = box.y + box.height + ui.tab_gap;
         }
         try std.testing.expect(below < fileButton(view, .new).y);
         try std.testing.expectEqual(g, firstOf(g).model.group());
@@ -311,7 +324,8 @@ fn paletteRow(group: Group, i: usize) ?rl.Rectangle {
     var row: f32 = 0;
     for (palette[0..i]) |entry| row += @floatFromInt(@intFromBool(entry.model.group() == group));
     const indent: f32 = if (palette[i].indent) 18 else 0;
-    var box = ui.railRow(palette_top + palette_pitch * row, palette_pitch - ui.tab_gap);
+    const pitch: f32 = if (group == .props) 20 else palette_pitch;
+    var box = ui.railRow(palette_top + pitch * row, pitch - ui.tab_gap);
     box.x += indent;
     box.width -= indent;
     return box;
@@ -383,7 +397,12 @@ fn unselected(armed: editor.Armed) Unselected {
 }
 
 pub fn gaugesFor(e: *const editor.Editor) Gauges {
-    const lead = e.lead() orelse return settings(unselected(e.armed).settings);
+    const lead = e.lead() orelse {
+        if (e.armed != .water) return settings(unselected(e.armed).settings);
+        var out = Gauges{};
+        for (water_controls) |control| out.appendAssumeCapacity(.{ .setting = .{ .water = control } });
+        return out;
+    };
     var out = Gauges{};
     for (e.editable(lead)) |f| out.appendAssumeCapacity(.{ .field = f });
     return out;
@@ -436,10 +455,12 @@ fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangl
     return ui.stack(ui.inspectorRow(view, extraButton(view, extras, fields).y + 30, 36), 39, i);
 }
 
+const MapPicker = enum { open, cave_destination };
+
 pub const Prompt = union(enum) {
     unsaved: Destination,
     new: NewMap,
-    open: struct { names: [][]const u8, scroll: usize = 0, cave_destination: bool = false },
+    open: struct { names: [][]const u8, purpose: MapPicker, scroll: usize = 0 },
     menu: editor.Menu,
 
     pub const NewMap = struct {
@@ -447,6 +468,7 @@ pub const Prompt = union(enum) {
         w: f32 = world.default_floor,
         d: f32 = world.default_floor,
         save_as: ?Save = null,
+        name_error: ?anyerror = null,
 
         fn floor(n: *NewMap, dimension: Dimension) *f32 {
             return dimension.in(n);
@@ -489,6 +511,10 @@ pub const Panel = struct {
         p.gauge = null;
     }
 
+    pub fn adjustingWater(p: *const Panel) bool {
+        return if (p.gauge) |g| g.gauge.water() else false;
+    }
+
     fn closePrompt(p: *Panel) void {
         if (p.prompt) |pr| if (pr == .open) {
             for (pr.open.names) |n| gpa.free(n);
@@ -502,11 +528,16 @@ pub const Panel = struct {
     }
 
     pub fn chooseMap(p: *Panel, e: *editor.Editor, destination: Destination) void {
-        p.prompt = switch (destination) {
-            .new => .{ .new = .{} },
-            .open => .{ .open = .{ .names = e.store.list(gpa) catch |err| return e.say("Could not list maps: {s}", .{@errorName(err)}) } },
+        switch (destination) {
+            .new => p.openPrompt(.{ .new = .{} }),
+            .open => p.openMapPicker(e, .open),
             .leave => unreachable,
-        };
+        }
+    }
+
+    fn openMapPicker(p: *Panel, e: *editor.Editor, purpose: MapPicker) void {
+        const names = e.store.list(gpa) catch |err| return e.say("Could not list maps: {s}", .{@errorName(err)});
+        p.openPrompt(.{ .open = .{ .names = names, .purpose = purpose } });
     }
 
     pub fn update(p: *Panel, e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, menu: controls.MenuInput, size: rl.Vector2, pointer: rl.Vector2, dt: f32, area: *arena.Arena) !Request {
@@ -516,19 +547,20 @@ pub const Panel = struct {
         if (click) try look.settle(e);
         if (p.prompt != null) return p.updatePrompt(e, view, editor_input.Input.sample(e.orbit.camera(), .{}, menu, true, false, dt), area);
         if (p.gauge) |*g| {
+            const water = g.gauge.water();
             if (menu.mouse_down) {
                 const gauges = gaugesFor(e);
                 const i = g.gauge.index(gauges.constSlice()) orelse {
                     p.gauge = null;
-                    try e.endGesture();
+                    if (!water) try e.endGesture();
                     return .none;
                 };
                 const track = gaugeTrack(view, i);
                 if (!g.started and editor_tool.dragged(mouse.x - g.press_x, 0)) g.started = true;
-                if (g.started) setGauge(e, g.gauge, ui.valueAt(g.gauge.range(e.leadKind()), track, mouse.x));
+                if (g.started) setGauge(e, draft, g.gauge, ui.valueAt(g.gauge.range(e.leadKind()), track, mouse.x));
             } else {
                 p.gauge = null;
-                try e.endGesture();
+                if (!water) try e.endGesture();
             }
             return .none;
         }
@@ -561,7 +593,7 @@ pub const Panel = struct {
                 p.selectPaint(e, look);
                 return .none;
             }
-            if (look.isolated and entry.armed.drivesPanel()) {
+            if (entry.armed == .water or (look.isolated and entry.armed.drivesPanel())) {
                 look.setIsolated(false);
                 p.tab = .object;
             }
@@ -609,17 +641,17 @@ pub const Panel = struct {
         }
         for (fields, 0..) |gauge, i| {
             if (ui.stepAt(mouse, GaugeAt{ .view = view, .i = i }, GaugeAt.step)) |plus| {
-                try e.beginGesture();
+                if (!gauge.water()) try e.beginGesture();
                 const r = gauge.range(e.leadKind());
-                setGauge(e, gauge, gaugeValue(e, gauge) + (if (plus) r.step else -r.step));
-                try e.endGesture();
+                setGauge(e, draft, gauge, gaugeValue(e, &draft.water, gauge) + (if (plus) r.step else -r.step));
+                if (!gauge.water()) try e.endGesture();
                 return .none;
             }
             if (rl.checkCollisionPointRec(mouse, gaugeRow(view, i))) {
-                try e.beginGesture();
+                if (!gauge.water()) try e.beginGesture();
                 const track = gaugeTrack(view, i);
-                const jump = gauge == .setting and gauge.setting == .brush and rl.checkCollisionPointRec(mouse, track);
-                if (jump) setGauge(e, gauge, ui.valueAt(gauge.range(null), track, mouse.x));
+                const jump = gauge == .setting and (gauge.setting == .brush or gauge.water()) and rl.checkCollisionPointRec(mouse, track);
+                if (jump) setGauge(e, draft, gauge, ui.valueAt(gauge.range(null), track, mouse.x));
                 p.gauge = .{ .gauge = gauge, .press_x = mouse.x, .started = jump };
                 return .none;
             }
@@ -634,13 +666,7 @@ pub const Panel = struct {
         switch (DetailRows.of(kind)) {
             .none => {},
             .item => if (rl.checkCollisionPointRec(mouse, first)) try e.stepItem(ui.choiceForward(first, mouse)),
-            .destination => if (rl.checkCollisionPointRec(mouse, first)) {
-                const names = e.store.list(gpa) catch |err| {
-                    e.say("Could not list maps: {s}", .{@errorName(err)});
-                    return .none;
-                };
-                p.openPrompt(.{ .open = .{ .names = names, .cave_destination = true } });
-            },
+            .destination => if (rl.checkCollisionPointRec(mouse, first)) p.openMapPicker(e, .cave_destination),
             .generator => |model| for (0..gen.Style.rows(model).len) |i| {
                 const box = detailRow(view, i, fields.len, extras.len);
                 if (!rl.checkCollisionPointRec(mouse, box)) continue;
@@ -683,9 +709,14 @@ pub const Panel = struct {
             },
             .new => |*n| {
                 for (in.typed.constSlice()) |c| {
-                    if (world.validMapNameByte(c) and n.name.len < n.name.capacity()) n.name.appendAssumeCapacity(std.ascii.toLower(c));
+                    if (!world.validMapNameByte(c) or n.name.len == n.name.capacity()) continue;
+                    n.name.appendAssumeCapacity(std.ascii.toLower(c));
+                    n.name_error = null;
                 }
-                if (in.backspace and n.name.len > 0) n.name.len -= 1;
+                if (in.backspace and n.name.len > 0) {
+                    n.name.len -= 1;
+                    n.name_error = null;
+                }
                 for (std.enums.values(Dimension), 0..) |setting, i| {
                     const track = promptTrack(box, i);
                     if (in.down and rl.checkCollisionPointRec(mouse, rl.Rectangle.init(track.x - 6, track.y - 10, track.width + 12, track.height + 20))) {
@@ -694,6 +725,14 @@ pub const Panel = struct {
                 }
                 const create = in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)));
                 if (create and n.name.len > 0) {
+                    const exists = e.store.contains(n.name.constSlice()) catch |err| {
+                        n.name_error = err;
+                        return .none;
+                    };
+                    if (exists) {
+                        n.name_error = error.MapNameInUse;
+                        return .none;
+                    }
                     const save_as = n.save_as;
                     if (save_as != null) {
                         if (!e.fitsFloor(n.w, n.d)) return .none;
@@ -713,7 +752,7 @@ pub const Panel = struct {
                 if (!click) return .none;
                 for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                     if (!rl.checkCollisionPointRec(mouse, listRow(box, i))) continue;
-                    if (o.cave_destination) {
+                    if (o.purpose == .cave_destination) {
                         if (!world.validDestination(name)) {
                             e.say("Use letters, numbers, hyphens or underscores for cave map names", .{});
                             return .none;
@@ -747,7 +786,7 @@ pub const Panel = struct {
     pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool) void {
         const view = ui.begin();
         defer rl.endMode2D();
-        hud.rect(0, 0, rail, view.h, forest);
+        hud.borderedPanel(rl.Rectangle.init(0, 0, rail, view.h), forest);
         text(font, "Map Editor", rail_x, 14, Size.title, pale);
         var buf: [world.name_capacity + editor.message_capacity]u8 = undefined;
         const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ if (e.name.len > 0) e.name.constSlice() else "untitled", if (e.dirty) "  *" else "" }) catch unreachable;
@@ -819,6 +858,7 @@ pub const Panel = struct {
         else
             "";
         text(font, heading, x, 62, Size.heading, pen);
+        if (e.lead() == null and e.armed == .water) text(font, "All ponds", x, 86, Size.small, moss_ink);
         const gauges = gaugesFor(e);
         const fields = gauges.constSlice();
         if (fields.len == 0) {
@@ -833,12 +873,17 @@ pub const Panel = struct {
         }
         for (fields, 0..) |gauge, i| {
             const row = gaugeRow(view, i);
-            const value = gaugeValue(e, gauge);
+            const value = gaugeValue(e, &draft.water, gauge);
             const r = gauge.range(e.leadKind());
-            ui.rowText(font, row, gauge.label(e.leadKind()), ui.valueText(&buf, r.step, value), gauge_text);
+            const shown = if (!gauge.water()) ui.valueText(&buf, r.step, value) else if (gauge.setting.water == .fade_height)
+                std.fmt.bufPrintZ(&buf, "{d:.1} m", .{value}) catch unreachable
+            else
+                std.fmt.bufPrintZ(&buf, "{d:.0}%", .{value}) catch unreachable;
+            ui.rowText(font, row, gauge.label(e.leadKind()), shown, gauge_text);
             ui.stepButtons(font, GaugeAt{ .view = view, .i = i }, GaugeAt.step, ui.rowColors(false));
             ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
         }
+        if (e.lead() == null and e.armed == .water) ui.lines(font, empty.hint, x, gaugeRow(view, fields.len).y + 6, Size.small, moss_ink);
         const extras = extrasFor(e);
         if (e.lead() == null and e.armed.brushes()) {
             for (std.enums.values(editor.Brush.Shape)) |shape| {
@@ -999,6 +1044,36 @@ test "cancel and a failed replacement leave the current map intact" {
     try std.testing.expectEqualStrings(world.fixtureName("keep_me"), e.name.constSlice());
 }
 
+test "new map and save as refuse an existing map name even if the file is malformed" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const files = @import("map_files.zig");
+    try tmp.dir.makePath(files.dir_name);
+    const taken = comptime world.fixtureName("name_in_use");
+    const filename = comptime if (@import("builtin").os.tag == .windows) world.fixtureName("Name_In_Use") else taken;
+    const path = std.fmt.comptimePrint(files.path_format, .{filename});
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = "malformed" });
+    var e = editor.Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap("", 42, 44);
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(v2(1280, 720));
+    const create = clickAt(view, newButton(promptBox(view), .create));
+    for ([_]?Save{ null, .{} }) |save_as| {
+        for ([_][]const u8{ taken, world.fixture_map }) |name| {
+            panel.openPrompt(.{ .new = .{ .name = world.boundedName(name), .w = 40, .d = 40, .save_as = save_as } });
+            try std.testing.expectEqual(.none, try panel.updatePrompt(&e, view, create, area));
+            try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), panel.prompt.?.new.name_error);
+            try std.testing.expect(e.dirty and e.name.len == 0 and e.map.floor_w == 42 and e.map.floor_d == 44);
+        }
+    }
+    var buffer: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("malformed", try tmp.dir.readFile(path, &buffer));
+}
+
 const key_verbs = std.EnumArray(editor_input.Key, [:0]const u8).init(.{
     .delete = "delete",
     .copy = "copy",
@@ -1040,8 +1115,9 @@ const key_hints = [2][:0]const u8{
     editor_tool.wheel_hint ++ "   RMB drag look, click menu   " ++ controls.direction_letters ++ "/arrows pan   " ++ keyHints(key_rows[1]),
 };
 fn drawInspector(font: rl.Font, view: hud.View, active: Tab) void {
-    hud.rect(view.w - inspector, 0, inspector, view.h, pale);
-    hud.rect(view.w - inspector, 0, 1, view.h, rule);
+    const bounds = rl.Rectangle.init(view.w - inspector, 0, inspector, view.h);
+    rl.drawRectangleRec(bounds, pale);
+    hud.panelBorder(bounds, pale.a);
     for (std.enums.values(Tab)) |t| ui.toggleButton(font, tabButton(view, t), ui.tagTitle(t), active == t, Size.button);
 }
 
@@ -1113,6 +1189,37 @@ test "terrain palette selects materials and paints each brush footprint" {
         _ = try panel.update(&e, &look, &draft, click, size, clickAt(view, row).mouse, 0, area);
         try std.testing.expect(panel.tab == .object and !look.isolated);
     }
+}
+
+test "the water tool opens shared appearance sliders without editing terrain" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var panel = Panel{ .tab = .look };
+    var look = editor_look.Look{};
+    look.selectModel(.floor);
+    var draft = wardrobe.Looks{};
+    const size = hud.View.reference;
+    const view = ui.view(size);
+    for (palette, 0..) |entry, i| {
+        if (entry.armed != .water) continue;
+        _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, inside(view, paletteRow(.ground, i).?), 0, area);
+        break;
+    }
+    try std.testing.expect(panel.tab == .object and e.armed == .water);
+    const gauges = gaugesFor(&e);
+    const i = (Gauge{ .setting = .{ .water = .transparency } }).index(gauges.constSlice()).?;
+    const track = gaugeTrack(view, i);
+    const mid = inside(view, track);
+    const right = pixels(view, track.x + track.width, track.y + track.height * 0.5);
+    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true, .mouse_down = true }, size, mid, 0, area);
+    try std.testing.expect(panel.adjustingWater());
+    _ = try panel.update(&e, &look, &draft, .{ .mouse_down = true }, size, right, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .mouse_released = true }, size, right, 0, area);
+    try std.testing.expectEqual(@as(f32, 100), draft.water.transparency);
+    try std.testing.expectEqual((wardrobe.WaterLook{}).reflection, draft.water.reflection);
+    try std.testing.expect(!panel.adjustingWater() and !e.dirty and e.gesture == null);
 }
 
 test "the group rotation button orbits both props in one undo step" {
@@ -1193,18 +1300,19 @@ fn extrasFor(e: *const editor.Editor) []const editor.Action {
     return editor.extras(e.leadKind() orelse return &.{});
 }
 
-fn gaugeValue(e: *const editor.Editor, gauge: Gauge) f32 {
+fn gaugeValue(e: *const editor.Editor, water: *const wardrobe.WaterLook, gauge: Gauge) f32 {
     return switch (gauge) {
         .setting => |s| switch (s) {
             .floor => |d| d.in(&Dimension.Floor.of(e)).*,
             .level => @floatFromInt(e.brush.level),
             .brush => e.brush.radius,
+            .water => |c| c.channel(water).*,
         },
         .field => |f| f.get(e.placementOf(e.lead() orelse return 0) orelse return 0),
     };
 }
 
-fn setGauge(e: *editor.Editor, gauge: Gauge, value: f32) void {
+fn setGauge(e: *editor.Editor, draft: *wardrobe.Looks, gauge: Gauge, value: f32) void {
     switch (gauge) {
         .setting => |s| {
             const clamped = s.range().clamp(value);
@@ -1216,6 +1324,7 @@ fn setGauge(e: *editor.Editor, gauge: Gauge, value: f32) void {
                 },
                 .level => e.brush.level = @intFromFloat(clamped),
                 .brush => e.brush.radius = clamped,
+                .water => |c| c.channel(&draft.water).* = clamped,
             }
         },
         .field => |f| setField(e, f, value),
@@ -1224,7 +1333,8 @@ fn setGauge(e: *editor.Editor, gauge: Gauge, value: f32) void {
 
 // With several objects selected, every one shifts by the change made to the first.
 fn setField(e: *editor.Editor, field: Field, value: f32) void {
-    const delta = value - gaugeValue(e, .{ .field = field });
+    const at = e.placementOf(e.lead() orelse return) orelse return;
+    const delta = value - field.get(at);
     if (delta == 0) return;
     const Shift = struct {
         field: Field,
@@ -1297,7 +1407,8 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
     if (pr == .menu) return drawMenu(pr.menu, font, view);
     hud.rect(0, 0, view.w, view.h, hud.scrim);
     const box = promptBox(view);
-    hud.framed(box, pen, pale, 2);
+    rl.drawRectangleRec(box, pale);
+    hud.panelBorder(box, pale.a);
     var buf: [world.name_capacity + 32]u8 = undefined;
     switch (pr) {
         .unsaved => |destination| {
@@ -1330,12 +1441,18 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
                 ui.gauge(track, r.fraction(value), moss_ink);
             }
             const fits = n.save_as == null or e.fitsFloor(n.w, n.d);
-            if (!fits) text(font, "An object or the hero start is outside this floor.", box.x + prompt_inset, box.y + 251, Size.caption, warn);
+            if (n.name_error) |err| {
+                const message: [:0]const u8 = if (err == error.MapNameInUse) "A map already uses that name." else std.fmt.bufPrintZ(&buf, "Could not check the name ({s}).", .{@errorName(err)}) catch "Could not check the name.";
+                text(font, message, box.x + prompt_inset, box.y + 251, Size.caption, warn);
+            } else if (!fits) text(font, "An object or the hero start is outside this floor.", box.x + prompt_inset, box.y + 251, Size.caption, warn);
             button(font, newButton(box, .create), if (n.save_as == null) "Create" else "Save", if (n.name.len > 0 and fits) .{ .fill = confirm, .ink = pen } else ui.quiet, Size.button);
             button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
         },
         .open => |o| {
-            promptTitle(font, box, if (o.cave_destination) "Cave destination" else "Open map");
+            promptTitle(font, box, switch (o.purpose) {
+                .open => "Open map",
+                .cave_destination => "Cave destination",
+            });
             for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                 const row = listRow(box, i);
                 ui.labeledTile(font, row, nullTerminated(&buf, name), 8, .{ .fill = row_fill, .ink = pen }, Size.body);

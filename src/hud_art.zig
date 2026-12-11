@@ -8,6 +8,7 @@ pub const gild = C.init(218, 186, 127, 255);
 
 var small: rl.Texture2D = undefined;
 var large: rl.Texture2D = undefined;
+var panel_paper: rl.Texture2D = undefined;
 pub var data: rl.Font = undefined;
 
 pub fn texture(bytes: []const u8) !rl.Texture2D {
@@ -26,8 +27,76 @@ pub fn init() !void {
     errdefer rl.unloadTexture(small);
     large = try texture(@embedFile("assets/hud-border.png"));
     errdefer rl.unloadTexture(large);
+    panel_paper = try loadPanelPaper();
+    errdefer rl.unloadTexture(panel_paper);
     data = try loadFont(@embedFile("assets/SourceSans3-Regular.ttf"));
 }
+
+fn loadPanelPaper() !rl.Texture2D {
+    var image = try rl.loadImageFromMemory(".png", @embedFile("assets/hero-paper.png"));
+    defer rl.unloadImage(image);
+    rl.imageColorBrightness(&image, -94);
+    rl.imageColorContrast(&image, -12);
+    var grain = try rl.loadTextureFromImage(image);
+    mipmap(&grain);
+    rl.setTextureWrap(grain, .mirror_repeat);
+    return grain;
+}
+
+pub fn panel(bounds: R, fill: C) void {
+    if (fill.a == 0 or bounds.width <= 0 or bounds.height <= 0) return;
+    const ink_color = C.init(fill.r *| 2 +| 8, fill.g *| 2 +| 8, fill.b *| 2 +| 8, fill.a);
+    const grain_scale = 0.9;
+    const source = R.init(bounds.x * grain_scale, bounds.y * grain_scale, bounds.width * grain_scale, bounds.height * grain_scale);
+    rl.drawTexturePro(panel_paper, source, bounds, V.zero(), 0, ink_color);
+}
+
+pub fn panelBorder(bounds: R, alpha: u8) void {
+    if (alpha == 0 or bounds.width <= 0 or bounds.height <= 0) return;
+    const transform = rl.gl.rlGetMatrixModelview();
+    const scale = if (transform.m0 > 0) transform.m0 else 1;
+    const x = @round(bounds.x * scale + transform.m12);
+    const y = @round(bounds.y * scale + transform.m13);
+    const w = @round((bounds.x + bounds.width) * scale + transform.m12) - x;
+    const h = @round((bounds.y + bounds.height) * scale + transform.m13) - y;
+    const ornate = w >= 64 and h >= 48;
+    const tex = if (ornate) large else small;
+    const corner: f32 = if (ornate) 9 else 4;
+    if (w < 2 * corner or h < 2 * corner) return;
+    const cols = FrameAxis.init(@floatFromInt(tex.width), w, corner);
+    const rows = FrameAxis.init(@floatFromInt(tex.height), h, corner);
+    const tint = C.init(255, 255, 255, alpha);
+    for (0..3) |row| for (0..3) |col| {
+        if (row == 1 and col == 1) continue;
+        var dy: f32 = 0;
+        while (dy < rows.span[row]) : (dy += rows.tile[row]) {
+            const height = @min(rows.tile[row], rows.span[row] - dy);
+            var dx: f32 = 0;
+            while (dx < cols.span[col]) : (dx += cols.tile[col]) {
+                const width = @min(cols.tile[col], cols.span[col] - dx);
+                const src = R.init(cols.source[col], rows.source[row], width, height);
+                const dst = R.init((x + cols.dest[col] + dx - transform.m12) / scale, (y + rows.dest[row] + dy - transform.m13) / scale, width / scale, height / scale);
+                rl.drawTexturePro(tex, src, dst, V.zero(), 0, tint);
+            }
+        }
+    };
+}
+
+const FrameAxis = struct {
+    source: [3]f32,
+    dest: [3]f32,
+    tile: [3]f32,
+    span: [3]f32,
+
+    fn init(png: f32, pixels: f32, corner: f32) FrameAxis {
+        return .{
+            .source = .{ 0, corner, png - corner },
+            .dest = .{ 0, corner, pixels - corner },
+            .tile = .{ corner, png - 2 * corner, corner },
+            .span = .{ corner, pixels - 2 * corner, corner },
+        };
+    }
+};
 
 pub fn loadFont(bytes: []const u8) !rl.Font {
     var font = try rl.loadFontFromMemory(".ttf", bytes, 64, null);
@@ -37,6 +106,7 @@ pub fn loadFont(bytes: []const u8) !rl.Font {
 
 pub fn deinit() void {
     rl.unloadFont(data);
+    rl.unloadTexture(panel_paper);
     rl.unloadTexture(large);
     rl.unloadTexture(small);
 }

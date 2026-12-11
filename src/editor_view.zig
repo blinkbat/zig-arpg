@@ -158,6 +158,7 @@ const max_specimens = 512;
 
 const Bake = struct {
     mesh: grove.Mesh,
+    replacements: grove.BatchSet = .initFull(),
     stamp: u64,
     ground_serial: u64,
     ground: ?*arena.terrain.Ground = null,
@@ -172,7 +173,7 @@ const Bake = struct {
 
     fn generate(b: *Bake) !void {
         b.ground = try grove.groundOf(&b.mesh.world);
-        try b.mesh.generateOn(b.ground.?);
+        try b.mesh.generateSelectedOn(b.ground.?, b.replacements);
     }
 
     fn destroy(b: *Bake) void {
@@ -318,10 +319,10 @@ pub const View = struct {
         while (it.next()) |entry| {
             const id = entry.key_ptr.*;
             const kind = entry.value_ptr.*;
-            switch (kind.group()) {
-                .foe, .wildlife, .item, .cliff, .bridge => continue,
-                .trunk, .tuft, .ruin, .fixture, .landform, .container, .shrine, .prop, .decor => {},
-            }
+            if (!grove.baked(kind)) switch (kind.group()) {
+                .fixture, .landform, .container, .shrine => {},
+                else => continue,
+            };
             view.stamp += 1;
             const slot = try view.live.getOrPut(gpa, id);
             slot.value_ptr.* = view.stamp;
@@ -369,12 +370,13 @@ pub const View = struct {
         return moved;
     }
 
-    fn startBake(view: *View, e: *const editor.Editor, recipes: gen.Recipes, area: *arena.Arena) !void {
+    fn startBake(view: *View, e: *const editor.Editor, previous: *const grove.Mesh, recipes: gen.Recipes, area: *arena.Arena) !void {
         try area.syncCuts(e.map.placements.items);
         const b = try gpa.create(Bake);
         errdefer gpa.destroy(b);
         b.* = .{ .mesh = try grove.Mesh.snapshot(&e.map, recipes, area.cuts()), .stamp = view.stamp, .ground_serial = e.builtGround().serial };
         errdefer b.mesh.deinit();
+        b.replacements = previous.changedBatches(&b.mesh);
         b.thread = try std.Thread.spawn(.{}, Bake.run, .{b});
         view.bake = b;
         view.seats = seatHash(e);
@@ -406,6 +408,7 @@ pub const View = struct {
         try b.mesh.upload();
         try area.loadEditorOn(&b.mesh.world, b.ground.?);
         renderer.dropCachedShadows();
+        b.mesh.retainBatches(&renderer.grove, b.replacements);
         renderer.grove.deinit();
         renderer.grove = b.mesh;
         var i: usize = 0;
@@ -428,7 +431,7 @@ pub const View = struct {
             view.finishBake(e, renderer, area);
         }
         if (view.bake_failure != null or view.stale or view.live.count() > 0 or !std.meta.eql(renderer.grove.recipes, recipes)) {
-            try view.startBake(e, recipes, area);
+            try view.startBake(e, &renderer.grove, recipes, area);
             view.bake.?.wait();
             view.finishBake(e, renderer, area);
             if (view.bake_failure) |err| return err;
@@ -445,7 +448,7 @@ pub const View = struct {
         view.finishBake(e, renderer, area);
         const behind = !std.meta.eql(renderer.grove.recipes, looks.generators);
         if (view.bake_failure == null and (view.stale or behind) and view.bake == null and view.since_edit >= bake_delay and e.gesture == null and e.stroke == null) {
-            view.startBake(e, looks.generators, area) catch |err| view.bakeFailed(e, err);
+            view.startBake(e, &renderer.grove, looks.generators, area) catch |err| view.bakeFailed(e, err);
         }
         try view.collect(e, looks.generators, area);
         renderer.scene = .{
@@ -482,7 +485,7 @@ pub const View = struct {
         var sync_cuts = true;
         if (view.last_collection) |previous| {
             if (std.meta.eql(inputs, previous)) return;
-            if (view.base) |base| if (inputs.sameBesidesGhost(previous)) return view.collectGhost(e, base, recipes, inputs, area);
+            if (view.base) |base| if (inputs.sameBesidesGhost(previous)) return view.collectGhost(e, base, inputs, previous.ghost, area);
             sync_cuts = !inputs.sameCuts(previous);
         }
         view.last_collection = null;
@@ -508,14 +511,16 @@ pub const View = struct {
         return .{ .draws = view.draws.items.len, .actors = actors };
     }
 
-    fn collectGhost(view: *View, e: *const editor.Editor, base: Base, recipes: gen.Recipes, inputs: CollectionInputs, area: *arena.Arena) !void {
+    fn collectGhost(view: *View, e: *const editor.Editor, base: Base, inputs: CollectionInputs, previous: ?Placement, area: *arena.Arena) !void {
         view.last_collection = null;
         view.base = null;
         view.draws.shrinkRetainingCapacity(base.draws);
         inline for (actor_caps) |cap| actorList(view, cap).len = base.actors.get(cap);
-        var c = Collection{ .recipes = recipes };
+        var c = Collection{ .recipes = inputs.recipes };
         if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
-        view.pose(e, view.spawns.constSlice());
+        if ((previous != null and previous.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
+            view.pose(e, view.spawns.constSlice());
+        }
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
@@ -593,22 +598,23 @@ pub const View = struct {
     }
 };
 
-fn drawLive(ctx: *const anyopaque, shader: rl.Shader, pass: art.Pass, model: i32) void {
+fn drawLive(ctx: *const anyopaque, shader: rl.Shader, pass: lighting.Renderer.Live.Pass) void {
     const view: *const View = @ptrCast(@alignCast(ctx));
     if (view.draws.items.len == 0) return;
     const view_projection = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
     defer paper.endVertexArrays();
     const mvp_location = shader.locs[@intFromEnum(rl.ShaderLocationIndex.matrix_mvp)];
     for (view.draws.items) |d| {
-        if (pass == .sun and !d.casts_shadow) continue;
+        if (pass == .shadow and !d.casts_shadow) continue;
         const array = d.array orelse continue;
-        if (model >= 0) {
-            gl.rlSetUniformMatrix(model, d.matrix);
-        } else gl.rlSetUniformMatrix(mvp_location, rl.math.matrixMultiply(d.matrix, view_projection));
+        switch (pass) {
+            .surface => |model| gl.rlSetUniformMatrix(model, d.matrix),
+            .shadow => gl.rlSetUniformMatrix(mvp_location, rl.math.matrixMultiply(d.matrix, view_projection)),
+        }
         var once = paper.Run.Once{ .run = d.run };
         array.drawRuns(&once);
     }
-    if (model >= 0) gl.rlSetUniformMatrix(model, rl.math.matrixIdentity());
+    if (pass == .surface) gl.rlSetUniformMatrix(pass.surface, rl.math.matrixIdentity());
 }
 
 const Segment = struct { a: V, b: V, color: rl.Color };
@@ -616,30 +622,42 @@ const Segment = struct { a: V, b: V, color: rl.Color };
 // Outline geometry samples the ground per corner, so it is rebuilt only when what it outlines changes.
 pub const Outlines = struct {
     segments: std.ArrayListUnmanaged(Segment) = .{},
+    selection_end: usize = 0,
     ghost_from: usize = 0,
     of: ?Of = null,
     builds: usize = 0,
+    selection_builds: usize = 0,
 
-    const Of = struct { revision: editor.SceneRevision, selection: u64, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
+    const Selection = struct { revision: editor.SceneRevision, ids: u64 };
+    const Of = struct { selection: Selection, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
 
     pub fn track(o: *Outlines, e: *const editor.Editor, hover: ?u32) !void {
         const of = Of{
-            .revision = e.sceneRevision(),
-            .selection = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selection.items)),
+            .selection = .{ .revision = e.sceneRevision(), .ids = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selection.items)) },
             .hover = hover,
             .ghost = e.ghost,
             .ghost_ok = e.ghost_state == .ok,
         };
-        if (o.of) |previous| if (std.meta.eql(previous, of)) return;
+        const previous = o.of;
+        if (previous) |cached| if (std.meta.eql(cached, of)) return;
         o.of = null;
-        o.segments.clearRetainingCapacity();
         o.builds += 1;
-        for (e.selection.items) |id| {
-            const p = e.map.at(id) orelse continue;
-            try o.outline(e, p, ui.chosen);
+        const selection_changed = previous == null or !std.meta.eql(previous.?.selection, of.selection);
+        if (selection_changed) {
+            o.segments.clearRetainingCapacity();
+            o.selection_builds += 1;
+            for (e.selection.items) |id| {
+                const p = e.map.at(id) orelse continue;
+                try o.outline(e, p, ui.chosen);
+            }
+            o.selection_end = o.segments.items.len;
         }
-        if (hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| try o.outline(e, p, ui.hover_ring);
-        o.ghost_from = o.segments.items.len;
+        if (selection_changed or previous.?.hover != hover) {
+            o.segments.shrinkRetainingCapacity(o.selection_end);
+            if (hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| try o.outline(e, p, ui.hover_ring);
+            o.ghost_from = o.segments.items.len;
+        }
+        o.segments.shrinkRetainingCapacity(o.ghost_from);
         if (e.ghost) |g| try o.outline(e, g, if (e.ghost_state == .ok) ui.ghost_white else ui.refused);
         o.of = of;
     }
@@ -684,7 +702,7 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     if (e.armed.paints()) if (tool.cursor) |c| {
         if (e.armed == .water) {
             try eachSide(&unit_circle, Flat{ .center = e.overlayPoint(c.x, c.z), .radius = arena.terrain.cell / 2 }, Drawn{ .color = ui.water_blue });
-        } else try eachSide(&unit_circle, BrushEdge{ .e = e, .center = c }, Drawn{ .color = ui.ghost_white });
+        } else try eachSide(&unit_circle, BrushEdge{ .e = e, .center = c, .camera = e.orbit.camera() }, Drawn{ .color = ui.ghost_white });
     };
     const marker = e.startMarker();
     const marker_color = if (e.selected(editor.start_id)) ui.chosen else ui.water_blue;
@@ -941,6 +959,7 @@ test "outlines rebuild only when the selection, hover, ghost or scene changes" {
     try std.testing.expectEqual(arch_only + ring_segments, o.ghost_from);
     try o.track(&e, b);
     try std.testing.expectEqual(@as(usize, 4), o.builds);
+    try std.testing.expectEqual(@as(usize, 1), o.selection_builds);
     e.editSelection(@as(f32, 2), struct {
         fn move(x: f32, p: *Placement) void {
             p.x = x;
@@ -948,6 +967,7 @@ test "outlines rebuild only when the selection, hover, ghost or scene changes" {
     }.move);
     try o.track(&e, b);
     try std.testing.expectEqual(@as(usize, 5), o.builds);
+    try std.testing.expectEqual(@as(usize, 2), o.selection_builds);
 }
 
 test "a moving ghost re-collected alone matches a full collection" {
@@ -1031,7 +1051,7 @@ test "terrain edits compare object heights and plant footings to the latest bake
     try std.testing.expect(view.groundChanged(&e, &bare));
     const flat = view.seats;
     e.map.get(id).?.x = 2.25;
-    try view.startBake(&e, .{}, area);
+    try view.startBake(&e, &bare, .{}, area);
     const worker = view.bake.?;
     worker.wait();
     try worker.result;
@@ -1137,10 +1157,19 @@ const Overlay = struct {
 const BrushEdge = struct {
     e: *const editor.Editor,
     center: V,
+    camera: rl.Camera3D,
 
     fn at(b: BrushEdge, p: [2]f32) V {
         const r = b.e.brush.radius / (b.e.brush.shape.polygonDistance(p[0], p[1]) orelse 1);
-        return b.e.overlayPoint(b.center.x + p[0] * r, b.center.z + p[1] * r);
+        const x = b.center.x + p[0] * r;
+        const z = b.center.z + p[1] * r;
+        const top = b.e.overlayPoint(x, z);
+        if (b.e.armed != .cover) return top;
+        const bed = v(x, arena.floor_y + b.e.riseAt(x, z), z);
+        if (top.y - bed.y <= 0.021) return top;
+        const toward = if (b.camera.projection == .orthographic) b.camera.position.subtract(b.camera.target) else b.camera.position.subtract(bed);
+        if (toward.y <= 0) return top;
+        return bed.add(toward.scale((top.y - bed.y) / toward.y));
     }
 };
 

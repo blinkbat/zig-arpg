@@ -16,7 +16,8 @@ out float clipY;
 void main() {
     position = debrisPosition((model * vec4(vertexPosition, 1.0)).xyz, vertexTexCoord2);
     paperUV = vertexTexCoord;
-    anchor = vertexTexCoord2;
+    float kind = vertexTexCoord2.z;
+    anchor = vec3(vertexTexCoord2.xy, kind >= materialAnchorOffset ? materialAnchorOffset : (kind >= shadowAnchorOffset ? 0.0 : kind));
     pigment = vertexColor;
     shadowClip = sunlightVP * vec4(position, 1.0);
     gl_Position = mvp * vec4(position, 1.0);

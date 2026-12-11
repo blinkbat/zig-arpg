@@ -343,7 +343,7 @@ pub fn Figure(comptime Map: type) type {
         }
 
         pub fn vertex(p: Self, a: V) void {
-            p.mesh.anchoredVertex(if (@hasDecl(Map, "uv")) p.map.uv(p.band, a) else uv(p.band, a), p.map.point(a), .{ 0, 0, p.shadow_opacity });
+            p.mesh.anchoredVertex(if (@hasDecl(Map, "uv")) p.map.uv(p.band, a) else uv(p.band, a), p.map.point(a), shadowAnchor(p.shadow_opacity));
         }
 
         pub fn tri(p: Self, a: V, b: V, c: V, color: u24) void {
@@ -363,8 +363,18 @@ pub fn Figure(comptime Map: type) type {
     };
 }
 
-// `anchor` carries a plant's foot and fog weight, or a critter's shadow opacity in its third component.
+// Anchor Z selects debris motion, plant footing, or shadow coverage with optional baked material coordinates.
 pub const Vertex = extern struct { p: V, c: rl.Color, uv: rl.Vector2, anchor: [3]f32 = .{ 0, 0, 0 } };
+const max_buffer_vertices: usize = std.math.maxInt(i32) / @sizeOf(Vertex);
+pub const shadow_anchor_offset: f32 = 2;
+pub const material_anchor_offset: f32 = 4;
+pub const anchor_glsl =
+    "const float shadowAnchorOffset = " ++ @import("render_target.zig").glslFloat(shadow_anchor_offset) ++ ";\n" ++
+    "const float materialAnchorOffset = " ++ @import("render_target.zig").glslFloat(material_anchor_offset) ++ ";\n";
+
+pub fn shadowAnchor(opacity: f32) [3]f32 {
+    return .{ 0, 0, shadow_anchor_offset + opacity };
+}
 
 fn bindVertexLayout() void {
     gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_texcoord2, 3, gl.rl_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "anchor"));
@@ -399,6 +409,10 @@ pub const VertexArray = struct {
     pub fn drawRange(array: VertexArray, shader: rl.Shader, texture: u32, first: usize, count: usize) void {
         _ = beginVertexArrays(shader, texture);
         defer endVertexArrays();
+        array.drawBoundRange(first, count);
+    }
+
+    fn drawBoundRange(array: VertexArray, first: usize, count: usize) void {
         var one = Run.Once{ .run = .{ .first = first, .count = count } };
         array.drawRuns(&one);
     }
@@ -419,6 +433,7 @@ pub const Run = struct {
 };
 
 pub fn loadVertexArray(vertices: [*]const Vertex, count: usize, dynamic: bool) !VertexArray {
+    if (count > max_buffer_vertices) return error.VertexBufferTooLarge;
     const vao = gl.rlLoadVertexArray();
     if (vao == 0) return error.VertexArrayFailed;
     errdefer gl.rlUnloadVertexArray(vao);
@@ -429,6 +444,11 @@ pub fn loadVertexArray(vertices: [*]const Vertex, count: usize, dynamic: bool) !
     defer gl.rlDisableVertexBuffer();
     bindVertexLayout();
     return .{ .vao = vao, .vbo = vbo, .count = count };
+}
+
+test "an oversized vertex buffer is refused before touching GL" {
+    const vertex = [_]Vertex{.{ .p = .init(0, 0, 0), .c = .white, .uv = .init(0, 0) }};
+    try std.testing.expectError(error.VertexBufferTooLarge, loadVertexArray(&vertex, max_buffer_vertices + 1, false));
 }
 
 // Direct VAO draws share the scene depth and uniforms with the surrounding rlgl batch.
@@ -530,8 +550,8 @@ pub fn appendCrowd(comptime Pose: type, poses: []const ?Pose, previous: ?[]const
 // Built once per frame and replayed by every shadow and view pass.
 pub const Mesh = struct {
     pub const LayoutKey = struct {
-        shape: enum { hero, hero_bow, pib, golem, bloat_core, bloat_membrane, flock, rats },
-        gear: u8 = 0,
+        shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats },
+        gear: [2]?@import("progression.zig").Item = @splat(null),
         fitting: wardrobe.Fitting = .{},
         flash: bool = false,
     };
@@ -584,6 +604,14 @@ pub const Mesh = struct {
         m.anchoredVertex(t, p, .{ 0, 0, 0 });
     }
 
+    pub fn coveredVertex(m: *Mesh, t: rl.Vector2, p: V) void {
+        m.anchoredVertex(t, p, shadowAnchor(@import("calc.zig").fromByte(m.pen.a)));
+    }
+
+    pub fn patternedVertex(m: *Mesh, t: rl.Vector2, p: V, pattern: rl.Vector2) void {
+        m.anchoredVertex(t, p, .{ pattern.x, pattern.y, material_anchor_offset + @import("calc.zig").fromByte(m.pen.a) });
+    }
+
     fn anchoredVertex(m: *Mesh, t: rl.Vector2, p: V, anchor: [3]f32) void {
         m.vertices.append(std.heap.page_allocator, .{ .p = p, .c = m.pen, .uv = t, .anchor = anchor }) catch {
             m.out_of_memory = true;
@@ -595,8 +623,9 @@ pub const Mesh = struct {
         const count = m.vertices.items.len;
         m.uploaded = 0;
         if (count == 0) return;
+        if (count > max_buffer_vertices) return error.VertexBufferTooLarge;
         if (m.array == null or count > m.array.?.count) {
-            const capacity = count + count / 2;
+            const capacity = @min(max_buffer_vertices, count + count / 2);
             try m.vertices.ensureTotalCapacity(std.heap.page_allocator, capacity);
             if (m.array) |array| array.deinit();
             m.array = null;
@@ -614,5 +643,10 @@ pub const Mesh = struct {
     pub fn draw(m: *const Mesh, shader: rl.Shader, texture: u32) void {
         if (m.uploaded == 0) return;
         m.array.?.drawRange(shader, texture, 0, m.uploaded);
+    }
+
+    pub fn drawBound(m: *const Mesh) void {
+        if (m.uploaded == 0) return;
+        m.array.?.drawBoundRange(0, m.uploaded);
     }
 };

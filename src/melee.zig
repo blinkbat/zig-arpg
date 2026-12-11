@@ -13,6 +13,9 @@ pub const heavy_end: f32 = 0.62;
 pub const shoulder_y: f32 = 1.14;
 const strike_shoulder_y: f32 = 1.1;
 pub const blade_base_offset: f32 = 0.17;
+pub const mace_head_end: f32 = 0.64;
+pub const poleaxe_head_end: f32 = 1.27;
+const poleaxe_swipe_allowance: f32 = 0.04;
 pub const upper_arm_length: f32 = 0.261;
 pub const forearm_length: f32 = 0.249;
 pub const chest_pivot = v(0, 0.82, 0);
@@ -53,6 +56,18 @@ pub const Stroke = struct {
 
 pub fn bladeAt(grip: V, axis: V, reach: f32, fraction: f32) V {
     return rl.math.vector3Add(grip, rl.math.vector3Scale(axis, blade_base_offset + reach * fraction));
+}
+
+pub fn swipeReach(item: @import("progression.zig").Item, sword_reach: f32) f32 {
+    return switch (item) {
+        .mace => mace_head_end - blade_base_offset,
+        .poleaxe => poleaxe_head_end - blade_base_offset + poleaxe_swipe_allowance,
+        else => sword_reach,
+    };
+}
+
+pub fn inHand(point: V, left: bool) V {
+    return if (left) v(-point.x, point.y, point.z) else point;
 }
 
 pub fn heroPose(hand: V, yaw: f32, pitch: f32, roll: f32) Stroke {
@@ -202,10 +217,10 @@ pub const CuttingEdge = struct {
     hand: V,
     shoulder: V,
 
-    pub fn init(pos: V, facing: V, t: f32) CuttingEdge {
+    pub fn init(pos: V, facing: V, t: f32, left: bool) CuttingEdge {
         const s = heavy(t);
         var points = [_]V{ s.localEdge(0), s.localEdge(1), s.grip() };
-        for (&points) |*point| point.* = bodyPoint(pos, facing, s.tilt, -s.dip, point.*);
+        for (&points) |*point| point.* = bodyPoint(pos, facing, s.tilt, -s.dip, inHand(point.*, left));
         return .{ .from = points[0], .to = points[1], .hand = points[2], .shoulder = v(pos.x, pos.y + strike_shoulder_y, pos.z) };
     }
 
@@ -213,16 +228,10 @@ pub const CuttingEdge = struct {
         const dy = s.to.y - s.from.y;
         const low = target.y + 0.04;
         const high = target.y + 1.70;
-        var lo: f32 = 0;
-        var hi: f32 = 1;
-        if (@abs(dy) > 0.00001) {
-            const t0 = (low - s.from.y) / dy;
-            const t1 = (high - s.from.y) / dy;
-            lo = @max(0, @min(t0, t1));
-            hi = @min(1, @max(t0, t1));
-            if (lo > hi) return false;
-        } else if (s.from.y < low or s.from.y > high) return false;
-        const edge = calc.closestPointXZ(s.from, s.to, target, lo, hi);
+        const to_y = if (@abs(dy) > 0.00001) s.to.y else s.from.y;
+        var height = arena.Interval{};
+        if (!height.slab(s.from.y, to_y, low, high)) return false;
+        const edge = calc.closestPointXZ(s.from, s.to, target, height.low, height.high);
         const reach = girth + edge_slop;
         if (calc.distSquaredXZ(edge, target) > reach * reach) return false;
         return area.clearStrike(s.shoulder, s.hand) and area.clearStrike(s.hand, edge) and

@@ -45,7 +45,7 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -58,23 +58,23 @@ pub const Model = enum {
             .bloat => "Caustic Bloat",
             .golem => "Mud Golem",
             .spine_spitter => "Spine Spitter",
+            .regal_slime => "Regal Slime",
             .hero => "Hero", .pib => "Pib", .slime => "Mold Slime", .tree => "Tree", .snag => "Snag",
             .grass => "Grass", .ruins => "Ruins", .brazier => "Brazier", .floor => "Ground",
             .rocks => "Rocks", .small_rocks => "Small rocks", .stump => "Stump", .tall_grass => "Tall grass", .cattails => "Cattails", .flowers => "Flowers",
             .shipwreck => "Shipwreck",
             .debris => "Debris",
+            .trunk_bridge => "Trunk bridge",
+            .snag_bridge => "Snag bridge",
         };
     }
 
     pub fn of(kind: world.Kind) Model {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
-            .trunk_bridge => .tree,
-            .snag_bridge => .snag,
             .ramp, .ladder, .cave, .vine_cave, .cliff_vines, .cave_exit => .floor,
             .boulder, .rock => .rocks,
-            .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .debris,
-            inline else => |k| comptime world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
+            inline else => |k| comptime if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
         };
     }
 
@@ -88,9 +88,9 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .pib, .slime, .bloat, .golem, .spine_spitter, .bird, .fish, .rat => .units,
-            .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .debris => .decor,
+            .hero, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .bird, .fish, .rat => .units,
+            .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers => .decor,
             .floor => .ground,
             .chest, .cracked_soul, .crystal => .interactables,
         };
@@ -124,8 +124,11 @@ pub const Model = enum {
             .hero => &.{ .hat, .coat, .cape },
             .pib => &.{ .hide, .trousers },
             .slime => &.{ .gel, .veins },
+            .regal_slime => &.{ .regal_gel, .regal_veins, .crown_gold, .crown_crystal },
             .tree => &.{ .bark, .leaves },
             .snag => &.{.wood},
+            .trunk_bridge => &.{ .bark, .heartwood },
+            .snag_bridge => &.{ .wood, .heartwood },
             .grass => &.{.blades},
             .ruins => &.{.stone},
             .brazier => &.{.bowl},
@@ -167,12 +170,14 @@ pub const Part = enum {
     sand, river_gravel, red_clay, pine_duff, dry_grass, lichen, rock, pebble, stump_bark, heartwood, tall_blades, reeds, cattail_heads, stems, petals, fur,
     snail_flesh, snail_shell, snail_spines,
     wreck_wood, debris_wood,
+    regal_gel, regal_veins, crown_gold, crown_crystal,
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
             .plumage => "Plumage",
             .fur => "Fur",
             .snail_flesh => "Flesh", .snail_shell => "Shell", .snail_spines => "Spines",
+            .regal_gel => "Gel", .regal_veins => "Veins", .crown_gold => "Crown", .crown_crystal => "Crown crystal",
             .mud => "Mud", .drips => "Drips",
             .bloat_eye => "Eye",
             .sac => "Gas sac", .tendrils => "Tendrils", .gel => "Gel", .veins => "Veins",
@@ -224,6 +229,8 @@ pub const Part = enum {
             .mud => 0x7a6450, .drips => 0x4f3e2f,
             .bloat_eye => 0xc9ffc2,
             .sac => 0xa97098, .tendrils => 0x382037, .gel => 0x84d0b6, .veins => 0xc28cae,
+            .regal_gel => Part.gel.pigment(), .regal_veins => Part.veins.pigment(),
+            .crown_gold => 0xdca244, .crown_crystal => 0x399bde,
             .hat => 0xb09ab8, .coat => 0x9a82a3, .cape => 0x91a273,
             .hide => 0xe8899a, .trousers => 0x8e9bb0,
             .bark => 0x472e31, .leaves => 0x6ab86f, .wood => 0x655b55, .blades => 0x98b37f,
@@ -322,8 +329,13 @@ const part_models = blk: {
     var owners = std.EnumArray(Part, Model).initUndefined();
     var assigned = std.EnumSet(Part).initEmpty();
     for (std.enums.values(Model)) |model| {
-        for (model.parts()) |part| {
-            if (assigned.contains(part)) @compileError("editable part belongs to multiple models");
+        for (model.parts(), 0..) |part, slot| {
+            if (assigned.contains(part)) {
+                if (model != .trunk_bridge and model != .snag_bridge) @compileError("editable part belongs to multiple models");
+                if (std.mem.indexOfScalar(Part, owners.get(part).parts(), part).? != slot)
+                    @compileError("shared bridge part must use its original fitting slot");
+                continue;
+            }
             owners.set(part, model);
             assigned.insert(part);
         }
@@ -406,8 +418,9 @@ pub const shader_material_data = blk: {
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
             .cracked_soul, .chest, .fish, .crystal => unreachable,
             .hero, .pib, .golem => .paper,
-            .bird, .rat, .bloat, .slime, .spine_spitter => .local,
+            .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter => .local,
             .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => .world,
+            .trunk_bridge, .snag_bridge => unreachable,
         };
         const cover_index: i32 = if (part.cover()) |painted| @intFromEnum(painted) else -1;
         trait.* = fmt("PartTraits({},{},{},{},{d})", .{ part.procedural(), uv != .world, uv == .paper, part.varied(), cover_index });
@@ -701,6 +714,46 @@ pub const Strata = struct {
 };
 const spacing_octaves: f32 = 1.5;
 
+pub const WaterLook = struct {
+    reflection: f32 = 100,
+    transparency: f32 = 50,
+    refraction: f32 = 100,
+    ripples: f32 = 100,
+    fade_height: f32 = 4,
+
+    pub const Control = enum {
+        reflection, transparency, refraction, ripples, fade_height,
+
+        pub fn label(c: Control) [:0]const u8 {
+            return switch (c) {
+                .reflection => "Reflection",
+                .transparency => "Transparency",
+                .refraction => "Refraction",
+                .ripples => "Ripple strength",
+                .fade_height => "Fade height",
+            };
+        }
+
+        pub fn range(c: Control) struct { lo: f32, hi: f32, step: f32 } {
+            return switch (c) {
+                .transparency, .refraction => .{ .lo = 0, .hi = 100, .step = 1 },
+                .reflection, .ripples => .{ .lo = 0, .hi = 150, .step = 1 },
+                .fade_height => .{ .lo = 0.5, .hi = 16, .step = 0.1 },
+            };
+        }
+
+        pub fn channel(c: Control, look: anytype) @TypeOf(&look.reflection) {
+            return switch (c) {
+                inline else => |tag| &@field(look, @tagName(tag)),
+            };
+        }
+    };
+
+    pub fn factors(w: WaterLook) rl.Vector4 {
+        return .init(w.reflection / 100, w.transparency / 100, w.refraction / 100, w.ripples / 100);
+    }
+};
+
 pub fn channel(looks: *Looks, part: Part, s: Slider) *u8 {
     return if (s.isStrata()) looks.strata.channel(s) else material(looks, part).channel(s);
 }
@@ -718,9 +771,11 @@ pub const Looks = blk: {
     const Recipes = gen.Recipes;
     const defaults = Recipes{};
     const strata = Strata{};
-    var fields: [part_count + 2]std.builtin.Type.StructField = undefined;
+    const water = WaterLook{};
+    var fields: [part_count + 3]std.builtin.Type.StructField = undefined;
     fields[part_count] = .{ .name = "generators", .type = Recipes, .default_value_ptr = &defaults, .is_comptime = false, .alignment = @alignOf(Recipes) };
     fields[part_count + 1] = .{ .name = "strata", .type = Strata, .default_value_ptr = &strata, .is_comptime = false, .alignment = @alignOf(Strata) };
+    fields[part_count + 2] = .{ .name = "water", .type = WaterLook, .default_value_ptr = &water, .is_comptime = false, .alignment = @alignOf(WaterLook) };
     for (std.enums.values(Part), fields[0..part_count]) |part, *field| {
         const value: Material = part.defaults();
         field.* = .{ .name = @tagName(part), .type = Material, .default_value_ptr = &value, .is_comptime = false, .alignment = @alignOf(Material) };
@@ -1011,17 +1066,28 @@ pub fn normalizeRanges(looks: *Looks) void {
         }
     };
     for (std.enums.values(Part)) |part| material(looks, part).orderRanges(Unowned{});
+    const defaults = WaterLook{};
+    for (std.enums.values(WaterLook.Control)) |control| {
+        const limits = control.range();
+        const value = control.channel(&looks.water);
+        value.* = if (std.math.isFinite(value.*)) std.math.clamp(value.*, limits.lo, limits.hi) else control.channel(&defaults).*;
+    }
 }
 
 const world = @import("world.zig");
 const terrain = @import("terrain.zig");
 
-test "every model lists its own parts once and every part has a distinct band" {
+test "each model lists distinct parts and shared materials keep their fitting slot" {
     var seen = std.EnumSet(Part).initEmpty();
-    for (std.enums.values(Model)) |m| for (m.parts()) |p| {
-        try std.testing.expect(!seen.contains(p));
-        seen.insert(p);
-    };
+    for (std.enums.values(Model)) |m| {
+        var model_parts = std.EnumSet(Part).initEmpty();
+        for (m.parts(), 0..) |p, slot| {
+            try std.testing.expect(!model_parts.contains(p));
+            try std.testing.expectEqual(slot, partIndex(p));
+            model_parts.insert(p);
+            seen.insert(p);
+        }
+    }
     try std.testing.expectEqual(@as(usize, part_count), seen.count());
     for (std.enums.values(Part)) |p| {
         try std.testing.expect(p.band() != steel_band and p.band() != 0);

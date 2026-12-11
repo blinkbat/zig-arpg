@@ -7,12 +7,13 @@ const MenuInput = controls.MenuInput;
 const bindings = controls.bindings;
 const retro = @import("retro.zig");
 const Filter = retro.Filter;
+const Game = @import("game.zig").Game;
+const character_view = @import("character_view.zig");
 
 pub const Screen = enum { title, playing, paused, controls, filters, debug, map, character };
-pub const Row = enum { start, debug, controls, quit, character };
-const DebugRow = enum { coordinates, filter, performance, watch, clock, editor, back };
+pub const Row = enum { start, debug, controls, editor, quit };
+const DebugRow = enum { coordinates, filter, performance, watch, clock, back };
 const rows = std.enums.values(Row);
-const title_rows = rows[0..rows.len - 1];
 const debug_rows = std.enums.values(DebugRow);
 const v2 = rl.Vector2.init;
 pub const min_window = v2(760, 480);
@@ -131,12 +132,11 @@ const Layout = struct {
     const arrows = PresetArrows{ .previous_inset = 132, .next_inset = 23, .previous_padding = 9, .previous_width = 33, .next_padding = 8 };
     const rows_top = 91;
     const row_pitch = 49;
-    const height = heightFor(title_rows.len);
     fn heightFor(count: usize) usize {
         return rows_top + count * row_pitch + 63;
     }
     fn init(view: hud.View) Layout {
-        return withRows(view, title_rows.len);
+        return withRows(view, rows.len);
     }
     fn withRows(view: hud.View, count: usize) Layout {
         return .{ .x = 54, .y = (view.h - @as(f32, @floatFromInt(heightFor(count)))) / 2 };
@@ -146,11 +146,8 @@ const Layout = struct {
         return null;
     }
     fn drawRow(bounds: rl.Rectangle, font: rl.Font, text: [:0]const u8, selected: bool) void {
-        if (selected) rl.drawRectangleRec(bounds, row_fill);
+        if (selected) hud.panel(bounds, row_fill);
         hud.label(font, text, bounds.x + row_inset, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
-    }
-    fn row(l: Layout, r: Row) rl.Rectangle {
-        return l.rowAt(@intFromEnum(r));
     }
     fn rowAt(l: Layout, index: usize) rl.Rectangle {
         const i: f32 = @floatFromInt(index);
@@ -177,7 +174,8 @@ pub const State = struct {
     advance_clock: bool = false,
     map_from: Screen = .title,
     looks: wardrobe.Looks = .{},
-    character: @import("character_view.zig").State = .{},
+    character: character_view.State = .{},
+    character_from: Screen = .paused,
     filter_row: usize = 0,
     drag: ?usize = null,
     vertical: Repeat = .{},
@@ -200,6 +198,24 @@ pub const State = struct {
         s.screen = .controls;
     }
 
+    fn showCharacter(s: *State, page: character_view.Page) void {
+        s.character_from = s.screen;
+        s.screen = .character;
+        s.character = .{ .page = page };
+    }
+
+    pub fn openProgression(s: *State, g: *const Game, input: MenuInput) void {
+        if (s.screen == .playing and input.panel and g.atCrystal()) s.showCharacter(.passives);
+    }
+
+    pub fn updateCharacter(s: *State, g: *Game, input: MenuInput, pointer: rl.Vector2, size: rl.Vector2, dt: f32) void {
+        if (input.pause and s.character_from == .playing) {
+            s.character_from = .paused;
+            s.selected = .start;
+        }
+        if (s.character.update(g, input, pointer, size, dt)) s.screen = s.character_from;
+    }
+
     pub fn update(s: *State, input: MenuInput, pad: bool, pointer: rl.Vector2, size: rl.Vector2, dt: f32) bool {
         if (s.screen == .map or s.screen == .character) return false;
         if (s.screen == .playing) {
@@ -208,6 +224,8 @@ pub const State = struct {
             } else if (input.pause) {
                 s.screen = .paused;
                 s.selected = .start;
+            } else if (input.tome) {
+                s.showCharacter(.stats);
             }
             return false;
         }
@@ -229,7 +247,7 @@ pub const State = struct {
             return false;
         }
         if (s.screen == .debug) {
-            const layout = Layout.init(view);
+            const layout = Layout.withRows(view, debug_rows.len);
             var clicked = false;
             if (pointing(input, pad)) if (layout.pointed(mouse, debug_rows.len)) |i| {
                 s.debug_row = @enumFromInt(i);
@@ -256,42 +274,43 @@ pub const State = struct {
                 .performance => s.performance = !s.performance,
                 .watch => s.watch = !s.watch,
                 .clock => s.advance_clock = true,
-                .editor => {
-                    s.map_from = .debug;
-                    s.screen = .map;
-                    s.cancelInteraction();
-                },
                 .filter, .back => unreachable,
             };
             return false;
         }
-        if (s.screen == .paused and (input.back or input.pause)) {
-            s.screen = .playing;
-            return false;
+        if (s.screen == .paused) {
+            if (input.back or input.pause) {
+                s.screen = .playing;
+                return false;
+            }
+            if (input.tome) {
+                s.showCharacter(.stats);
+                return false;
+            }
         }
 
-        const visible_rows = if (s.screen == .title) title_rows else rows;
-        const layout = Layout.withRows(view, visible_rows.len);
+        const layout = Layout.init(view);
         var clicked = false;
-        if (pointing(input, pad)) if (layout.pointed(mouse, visible_rows.len)) |i| {
-            s.selected = visible_rows[i];
+        if (pointing(input, pad)) if (layout.pointed(mouse, rows.len)) |i| {
+            s.selected = rows[i];
             clicked = input.mouse_pressed;
         };
-        if (!clicked and (input.down != input.up)) s.selected = calc.stepIn(Row, visible_rows, s.selected, input.down);
+        if (!clicked and (input.down != input.up)) s.selected = cycle(Row, s.selected, input.down);
         if (!input.confirm and !clicked) return false;
         switch (s.selected) {
             .start => s.screen = .playing,
             .controls => s.showControls(),
+            .editor => {
+                s.map_from = s.screen;
+                s.screen = .map;
+                s.cancelInteraction();
+            },
             .debug => {
                 s.debug_from = s.screen;
                 s.screen = .debug;
                 s.debug_row = .coordinates;
             },
             .quit => return true,
-            .character => {
-                s.screen = .character;
-                s.character = .{};
-            },
         }
         return false;
     }
@@ -372,12 +391,12 @@ pub const State = struct {
             return;
         }
 
-        const visible_rows = if (s.screen == .title) title_rows else rows;
         hud.rect(0, 0, view.w, view.h, title_scrim);
         const debug = s.screen == .debug;
-        const height: usize = if (debug) Layout.heightFor(debug_rows.len) else Layout.heightFor(visible_rows.len);
-        const box = if (debug) Layout.init(view) else Layout.withRows(view, visible_rows.len);
-        hud.rect(box.x, box.y, Layout.width, @floatFromInt(height), hud.ink);
+        const count = if (debug) debug_rows.len else rows.len;
+        const height: f32 = @floatFromInt(Layout.heightFor(count));
+        const box = Layout.withRows(view, count);
+        hud.borderedPanel(rl.Rectangle.init(box.x, box.y, Layout.width, height), hud.ink);
         if (debug) hud.label(font, "Debug", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
         if (s.screen == .paused) hud.label(font, "Paused", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
         hud.rule(box.x + Layout.inset, box.y + 76, box.x + Layout.width - Layout.inset, hud.bronze);
@@ -386,7 +405,7 @@ pub const State = struct {
                 const bounds = box.rowAt(@intFromEnum(r));
                 Layout.drawRow(bounds, font, switch (r) {
                     .coordinates => "Coordinates", .filter => filters_title, .performance => "Frame timing", .watch => "Frame watch",
-                    .clock => bindings.advance.name, .editor => "Editor", .back => bindings.back.name,
+                    .clock => bindings.advance.name, .back => bindings.back.name,
                 }, s.debug_row == r);
                 const value: ?[:0]const u8 = switch (r) {
                     .coordinates => if (s.coordinates) "On" else "Off",
@@ -407,17 +426,17 @@ pub const State = struct {
                 }
             }
         } else {
-            for (visible_rows) |r| {
-                Layout.drawRow(box.row(r), font, switch (r) {
+            for (rows, 0..) |r, i| {
+                Layout.drawRow(box.rowAt(i), font, switch (r) {
                     .start => if (s.screen == .title) "Play" else "Resume",
                     .controls => "Controls",
                     .debug => "Debug",
+                    .editor => "Editor",
                     .quit => "Quit",
-                    .character => "Character",
                 }, r == s.selected);
             }
         }
-        hud.label(font, controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + @as(f32, @floatFromInt(height)) - 40, 17, 0, hud.gild);
+        hud.label(font, controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + height - 40, 17, 0, hud.gild);
     }
 
     fn titleHint(comptime pad: bool) [:0]const u8 {
@@ -437,8 +456,7 @@ pub const State = struct {
         const height = FilterPanel.height;
         hud.rect(0, 0, view.w, view.h, filters_scrim);
         const panel = rl.Rectangle.init(p.x, p.y, width, height);
-        hud.framed(hud.outset(panel, 2), hud.bronze, hud.ink, 2);
-        rl.drawRectangleLinesEx(hud.outset(panel, -5), 1, rl.Color.init(86, 70, 51, 255));
+        hud.borderedPanel(panel, hud.ink);
         hud.center(font, filters_title, p.x + width / 2, p.y + 12, 32, 0.7, hud.ivory);
         const rule_inset = FilterPanel.rule_inset;
         hud.rule(p.x + rule_inset, p.y + 50, p.x + width - rule_inset, hud.bronze);
@@ -446,7 +464,7 @@ pub const State = struct {
             const b = p.row(i);
             const selected = i == s.filter_row;
             if (selected) {
-                rl.drawRectangleRec(b, rl.Color.init(64, 53, 36, 245));
+                hud.panel(b, rl.Color.init(64, 53, 36, 245));
                 hud.rule(b.x, b.y, b.x + b.width, hud.bronze);
                 hud.rule(b.x, b.y + b.height - 1, b.x + b.width, hud.bronze);
             }
@@ -479,9 +497,8 @@ pub const State = struct {
     pub fn drawCursor(s: *const State, icon: *retro.Screen, seconds: f32) !void {
         const view = hud.View.screen();
         const row = switch (s.screen) {
-            .title => Layout.init(view).row(s.selected),
-            .paused => Layout.withRows(view, rows.len).row(s.selected),
-            .debug => Layout.init(view).rowAt(@intFromEnum(s.debug_row)),
+            .title, .paused => Layout.init(view).rowAt(@intFromEnum(s.selected)),
+            .debug => Layout.withRows(view, debug_rows.len).rowAt(@intFromEnum(s.debug_row)),
             .filters => FilterPanel.init(view).row(s.filter_row),
             else => return,
         };
@@ -516,6 +533,7 @@ test "default startup and reset restore the selected filter mix" {
     const startup = s.filter;
     const expected = retro.Settings.fromPreset(.default);
     try std.testing.expectEqual(expected, startup);
+    try std.testing.expectEqual(@as(f32, 0.15), startup.value(.edges));
     s.screen = .filters;
     s.filter.selectPreset(.vhs);
     s.filter_row = reset_row;
@@ -534,6 +552,64 @@ test "coordinates toggle from the pause menu survives resuming play" {
     try std.testing.expectEqual(.paused, s.screen);
     _ = s.update(.{ .back = true }, true, pos, min_window, 0);
     try std.testing.expect(s.screen == .playing and s.coordinates);
+}
+
+test "the progression shortcut opens only while resting in play" {
+    const area = try @import("arena.zig").testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    var s = State{ .screen = .playing };
+    s.openProgression(&g, .{ .panel = true });
+    try std.testing.expectEqual(Screen.playing, s.screen);
+    const zero = @import("game.zig").zero;
+    g.resting = .{ .crystal = 0, .from = zero, .seat = zero, .face_from = zero, .face_to = zero, .age = 8, .renewed = true };
+    s.screen = .paused;
+    s.openProgression(&g, .{ .panel = true });
+    try std.testing.expectEqual(Screen.paused, s.screen);
+    s.screen = .playing;
+    s.openProgression(&g, .{ .panel = true });
+    try std.testing.expect(s.screen == .character and s.character.page == .passives);
+}
+
+test "the Tome shortcut returns to play or opens the game menu on Select" {
+    const area = try @import("arena.zig").testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    var s = State{ .screen = .playing };
+    const pointer = v2(0, 0);
+    _ = s.update(.{ .tome = true }, true, pointer, min_window, 0);
+    try std.testing.expect(s.screen == .character and s.character.page == .stats);
+    s.character.opacity = 1;
+    s.updateCharacter(&g, .{ .tome = true }, pointer, min_window, 0.2);
+    try std.testing.expectEqual(Screen.playing, s.screen);
+    _ = s.update(.{ .tome = true }, true, pointer, min_window, 0);
+    s.character.opacity = 1;
+    s.updateCharacter(&g, .{ .pause = true }, pointer, min_window, 0.2);
+    try std.testing.expect(s.screen == .paused and s.selected == .start);
+    _ = s.update(.{ .tome = true }, true, pointer, min_window, 0);
+    s.character.opacity = 1;
+    s.updateCharacter(&g, .{ .back = true }, pointer, min_window, 0.2);
+    try std.testing.expectEqual(Screen.paused, s.screen);
+}
+
+test "Editor is available directly from the title and pause menus" {
+    for ([_]Screen{ .title, .paused }) |screen| {
+        var s = State{ .screen = screen, .selected = .editor };
+        _ = s.update(.{ .confirm = true }, true, v2(0, 0), min_window, 0);
+        try std.testing.expect(s.screen == .map and s.map_from == screen);
+    }
+}
+
+test "debug menu centers its own rows and accepts clicks at their displayed positions" {
+    const view = hud.View.fromPixels(min_window);
+    const box = Layout.withRows(view, debug_rows.len);
+    const bottom = box.y + @as(f32, @floatFromInt(Layout.heightFor(debug_rows.len)));
+    try std.testing.expectApproxEqAbs(box.y, view.h - bottom, 0.001);
+    var state = State{ .screen = .debug, .debug_from = .paused };
+    const back = box.rowAt(@intFromEnum(DebugRow.back));
+    const pointer = v2((back.x + back.width / 2) * view.scale, (back.y + back.height / 2) * view.scale);
+    try std.testing.expect(!state.update(.{ .mouse_pressed = true }, false, pointer, min_window, 0));
+    try std.testing.expectEqual(Screen.paused, state.screen);
 }
 
 test "title, pause, controls, and filter retain their context" {
@@ -567,8 +643,7 @@ test "title, pause, controls, and filter retain their context" {
 test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
     const size = v2(960, 540);
     const view = hud.View.fromPixels(size);
-    const box = Layout.init(view);
-    const r = box.rowAt(@intFromEnum(DebugRow.filter));
+    const r = Layout.withRows(view, debug_rows.len).rowAt(@intFromEnum(DebugRow.filter));
     const left = v2((Layout.arrows.previousStart(r.x + r.width) + Layout.arrows.previous_width / 2) * view.scale, (r.y + 20) * view.scale);
     var s = State{ .screen = .debug };
     _ = s.update(.{ .mouse_pressed = true }, false, left, size, @import("driver.zig").frame_dt);
@@ -577,7 +652,7 @@ test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
     try std.testing.expectEqual(.default, s.filter.preset);
     try std.testing.expect(!s.update(.{ .mouse_pressed = true }, false, v2(0, 0), size, @import("driver.zig").frame_dt));
     _ = s.update(.{ .back = true }, false, left, size, 0);
-    const q = box.row(.quit);
+    const q = Layout.init(view).rowAt(@intFromEnum(Row.quit));
     try std.testing.expect(s.update(.{ .mouse_pressed = true }, false, v2((q.x + 8) * view.scale, (q.y + 8) * view.scale), size, @import("driver.zig").frame_dt));
 }
 

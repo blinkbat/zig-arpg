@@ -91,12 +91,18 @@ pub fn locations(comptime E: type, shader: rl.Shader) Locations(E) {
 }
 
 pub fn requireLocations(comptime E: type, shader: rl.Shader) !Locations(E) {
-    const found = locations(E, shader);
-    for (std.enums.values(E)) |key| if (found.get(key) < 0) {
-        std.log.err("Shader uniform {s} is missing", .{@tagName(key)});
+    var found = std.EnumArray(E, i32).initUndefined();
+    inline for (comptime std.enums.values(E)) |key| found.set(key, try requireLocation(shader, @tagName(key)));
+    return .{ .ids = found };
+}
+
+pub fn requireLocation(shader: rl.Shader, name: [:0]const u8) !i32 {
+    const location = rl.getShaderLocation(shader, name);
+    if (location < 0) {
+        std.log.err("Shader uniform {s} is missing", .{name});
         return error.UniformMissing;
-    };
-    return found;
+    }
+    return location;
 }
 
 pub fn bindSamplers(comptime E: type, shader: rl.Shader) !void {
@@ -238,8 +244,8 @@ pub const DepthFormat = struct {
         return .{ .internal = internal, .layout = GL.depth_component, .kind = GL.unsigned_int };
     }
 
-    pub fn active() !DepthFormat {
-        const window = gl.rlGetActiveFramebuffer() == 0;
+    fn active(framebuffer_id: u32) !DepthFormat {
+        const window = framebuffer_id == 0;
         const depth: u32 = if (window) GL.default_depth else GL.depth_attachment;
         const stencil: u32 = if (window) GL.default_stencil else GL.stencil_attachment;
         if (attachment(depth, GL.object_type) == GL.none) return error.NoDepthBuffer;
@@ -266,21 +272,41 @@ pub const DepthFormat = struct {
     }
 };
 
+var framebuffer_generation: u64 = 0;
+
+pub const DepthSource = struct {
+    id: u32,
+    generation: u64,
+    format: DepthFormat,
+
+    pub fn read(previous: ?DepthSource) !DepthSource {
+        const id = gl.rlGetActiveFramebuffer();
+        if (previous) |source| {
+            if (source.id == id and source.generation == framebuffer_generation) return source;
+        }
+        return .{ .id = id, .generation = framebuffer_generation, .format = try DepthFormat.active(id) };
+    }
+};
+
 // A copy of the active framebuffer's color and depth, for passes that sample the scene drawn before them.
 pub const Backdrop = struct {
     target: rl.RenderTexture2D,
-    format: DepthFormat,
+    source: DepthSource,
 
     pub fn ensure(slot: *?Backdrop, w: i32, h: i32) !void {
-        const format = try DepthFormat.active();
-        if (slot.*) |b| if (b.target.texture.width == w and b.target.texture.height == h and std.meta.eql(b.format, format)) return;
-        const scene = gl.rlGetActiveFramebuffer();
-        defer gl.rlEnableFramebuffer(scene);
-        const next = try framebuffer(w, h, format.texture(w, h), true);
+        const source = try DepthSource.read(if (slot.*) |old| old.source else null);
+        if (slot.*) |*old| {
+            if (old.target.texture.width == w and old.target.texture.height == h and std.meta.eql(old.source.format, source.format)) {
+                old.source = source;
+                return;
+            }
+        }
+        defer gl.rlEnableFramebuffer(source.id);
+        const next = try framebuffer(w, h, source.format.texture(w, h), true);
         rl.setTextureFilter(next.texture, .bilinear);
         rl.setTextureWrap(next.texture, .clamp);
         if (slot.*) |old| old.deinit();
-        slot.* = .{ .target = next, .format = format };
+        slot.* = .{ .target = next, .source = source };
     }
 
     pub fn capture(b: Backdrop) void {
@@ -315,10 +341,14 @@ pub fn uploadFloat(texture: *?rl.Texture2D, texels: *anyopaque, w: i32, h: i32) 
 
 // Keeps `target` when it already has this size, otherwise replaces it, keeping the caller's framebuffer bound.
 pub fn ensure(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool) !bool {
+    return ensureWithDepth(target, w, h, color_layer, null);
+}
+
+pub fn ensureWithDepth(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool, format: ?DepthFormat) !bool {
     if (target.*) |t| if (t.depth.width == w and t.depth.height == h) return false;
     const scene = gl.rlGetActiveFramebuffer();
     defer gl.rlEnableFramebuffer(scene);
-    const next = try depthTarget(w, h, color_layer);
+    const next = if (format) |f| try framebuffer(w, h, f.texture(w, h), color_layer) else try depthTarget(w, h, color_layer);
     if (target.*) |old| rl.unloadRenderTexture(old);
     target.* = next;
     return true;
@@ -348,6 +378,7 @@ fn framebuffer(w: i32, h: i32, depth: u32, color_layer: bool) !rl.RenderTexture2
         gl.rlFramebufferAttach(fbo, color, @intFromEnum(gl.rlFramebufferAttachType.rl_attachment_color_channel0), tex, 0);
         if (!gl.rlFramebufferComplete(fbo)) return error.FramebufferFailed;
     }
+    framebuffer_generation +%= 1;
     return .{
         .id = fbo,
         .texture = .{ .id = color, .width = w, .height = h, .mipmaps = 1, .format = format },

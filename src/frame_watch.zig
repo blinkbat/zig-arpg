@@ -66,9 +66,15 @@ const Triggers = std.BoundedArray(Trigger, 16);
 
 pub const Capture = struct {
     first: u64,
+    first_trigger: u64,
     frames: []Frame,
     triggers: Triggers,
     unlisted: u32 = 0,
+    marks_before: u64 = std.math.maxInt(u64),
+
+    fn ownsMark(c: *const Capture, n: u64, frame: *const Frame) bool {
+        return frame.marked and n >= c.first_trigger and n < c.marks_before;
+    }
 };
 
 pub const Verdict = struct {
@@ -90,7 +96,7 @@ pub const Watch = struct {
     found: [@typeInfo(Reason).@"enum".fields.len]u32 = @splat(0),
     worst: Frame = .{},
 
-    const Pending = struct { first: u64, until: u64, triggers: Triggers = .{}, unlisted: u32 = 0 };
+    const Pending = struct { first: u64, first_trigger: u64, until: u64, triggers: Triggers = .{}, unlisted: u32 = 0 };
 
     pub fn begin(w: *Watch, t: u64) void {
         w.* = .{ .origin = t, .frame_start = t, .last_mark = t };
@@ -148,23 +154,36 @@ pub const Watch = struct {
         if (f.marked) w.trigger(e, .marked);
         const p = w.pending orelse return null;
         if (e < p.until) return null;
-        return w.take(p.until, allocator);
+        return w.take(p.until, allocator, true);
     }
 
     pub fn flush(w: *Watch, allocator: std.mem.Allocator) !?Capture {
         while (w.examined < w.next) if (try w.examine(w.examined, allocator)) |c| return c;
         const p = w.pending orelse return null;
-        return w.take(@min(p.until, w.next - 1), allocator);
+        return w.take(@min(p.until, w.next - 1), allocator, false);
     }
 
-    fn take(w: *Watch, last: u64, allocator: std.mem.Allocator) !?Capture {
+    fn take(w: *Watch, last: u64, allocator: std.mem.Allocator, continuing: bool) !?Capture {
         const p = w.pending.?;
         w.pending = null;
         const first = @max(p.first, (w.next + 1) -| ring);
         if (last < first) return null;
+        const end = last + 1;
+        if (continuing) {
+            const tail = @max(first, p.first_trigger, end -| after);
+            for (tail..end) |n| {
+                if (!w.get(n).marked) continue;
+                if (w.pending) |*pending| {
+                    pending.until = n + after;
+                } else {
+                    w.pending = .{ .first = n -| before_mark, .first_trigger = n, .until = n + after };
+                }
+            }
+        }
         const frames = try allocator.alloc(Frame, last + 1 - first);
         for (frames, first..) |*out, k| out.* = w.get(k).*;
-        return .{ .first = first, .frames = frames, .triggers = p.triggers, .unlisted = p.unlisted };
+        return .{ .first = first, .first_trigger = p.first_trigger, .frames = frames, .triggers = p.triggers, .unlisted = p.unlisted,
+            .marks_before = if (w.pending) |pending| pending.first_trigger else end };
     }
 
     fn irregularCount(w: *Watch, e: u64) usize {
@@ -182,13 +201,13 @@ pub const Watch = struct {
         if (w.pending) |*p| {
             p.first = @min(p.first, e -| before);
             p.until = @min(@max(p.until, e + after), p.first + longest);
-            p.triggers.append(t) catch {
+            if (reason != .marked) p.triggers.append(t) catch {
                 p.unlisted += 1;
             };
             return;
         }
-        w.pending = .{ .first = e -| before, .until = e + after };
-        w.pending.?.triggers.appendAssumeCapacity(t);
+        w.pending = .{ .first = e -| before, .first_trigger = e, .until = e + after };
+        if (reason != .marked) w.pending.?.triggers.appendAssumeCapacity(t);
     }
 
     pub fn recent(w: *const Watch, out: *[graph_frames]f32) []const f32 {
@@ -212,31 +231,32 @@ fn median(values: []u32) u32 {
     return values[values.len / 2];
 }
 
-// Blames the stage that grew most over its median before the frame; the GPU when its draw outran the budget.
 pub fn verdict(c: *const Capture, t: Trigger) Verdict {
     if (t.reason == .judder) return .{ .kind = .judder, .stage = .present, .frame = t.frame, .over = 0 };
     var at: usize = @intCast(t.frame - c.first);
     if (t.reason == .marked) {
-        for (c.frames, 0..) |f, i| {
+        const first: usize = @intCast((t.frame -| before_mark) -| c.first);
+        const end = @min(c.frames.len, at + after + 1);
+        for (c.frames[first..end], first..) |f, i| {
             if (f.span > c.frames[at].span) at = i;
         }
     }
     const f = &c.frames[at];
     const usual = c.frames[0..at];
     var scratch: [ring]u32 = undefined;
-    const gpu_bound = if (f.gpuDraw()) |g| g > budget_ns else false;
-    var best: Verdict = .{ .kind = if (gpu_bound) .gpu else .cpu, .stage = .present, .frame = c.first + at, .over = 0 };
+    const use_gpu_timeline = if (f.gpuDraw()) |g| g > budget_ns else false;
+    var best: Verdict = .{ .kind = if (use_gpu_timeline) .gpu else .cpu, .stage = .present, .frame = c.first + at, .over = 0 };
     var most: i64 = std.math.minInt(i64);
-    const stages: []const Stage = if (gpu_bound) draw_stages else std.enums.values(Stage);
+    const stages: []const Stage = if (use_gpu_timeline) draw_stages else std.enums.values(Stage);
     for (stages) |s| {
         const i = @intFromEnum(s);
         var n: usize = 0;
         for (usual) |u| {
-            const value = if (gpu_bound) (if (u.gpu) |g| g[i] else continue) else u.cpu[i];
+            const value = if (use_gpu_timeline) (if (u.gpu) |g| g[i] else continue) else u.cpu[i];
             scratch[n] = value;
             n += 1;
         }
-        const now: i64 = if (gpu_bound) f.gpu.?[i] else f.cpu[i];
+        const now: i64 = if (use_gpu_timeline) f.gpu.?[i] else f.cpu[i];
         const grew = now - @as(i64, median(scratch[0..n]));
         if (grew > most) {
             most = grew;
@@ -264,7 +284,7 @@ fn writeVerdict(out: anytype, c: *const Capture, t: Trigger) !void {
             at_s,
             v.frame,
             nanosToMs(f.span),
-            if (v.kind == .gpu) "GPU" else "CPU",
+            if (v.kind == .gpu) "GPU timeline" else "CPU",
             if (v.kind == .cpu and v.stage == .present) "present (swap, vsync and frame-rate wait)" else @tagName(v.stage),
             nanosToMs(v.over),
         }),
@@ -272,16 +292,23 @@ fn writeVerdict(out: anytype, c: *const Capture, t: Trigger) !void {
 }
 
 pub fn writeCapture(out: anytype, c: *const Capture) !void {
-    for (c.triggers.constSlice()) |t| try writeVerdict(out, c, t);
+    var listed = c.triggers.constSlice();
+    for (c.frames, c.first..) |*f, n| {
+        while (listed.len > 0 and listed[0].frame == n) : (listed = listed[1..]) {
+            try writeVerdict(out, c, listed[0]);
+        }
+        if (c.ownsMark(n, f)) try writeVerdict(out, c, .{ .frame = n, .reason = .marked });
+    }
     if (c.unlisted > 0) try out.print("  {d} more triggers in this capture are not listed\n", .{c.unlisted});
     try out.writeAll("   frame       s      ms ticks |");
     for (std.enums.values(Stage)) |s| try out.print(" {s:>7}", .{@tagName(s)});
     try out.writeAll(" | gpu");
     for (draw_stages) |s| try out.print(" {s:>7}", .{@tagName(s)});
     try out.writeAll(" | events\n");
+    listed = c.triggers.constSlice();
     for (c.frames, c.first..) |*f, n| {
-        var flagged = false;
-        for (c.triggers.constSlice()) |t| flagged = flagged or t.frame == n;
+        const flagged = c.ownsMark(n, f) or (listed.len > 0 and listed[0].frame == n);
+        while (listed.len > 0 and listed[0].frame == n) listed = listed[1..];
         try out.print("{s}{d:>7} {d:>7.2} {d:>7.2}", .{ if (flagged) ">" else " ", n, nanosToSeconds(f.at), nanosToMs(f.span) });
         if (f.ticks) |t| try out.print(" {d:>5} |", .{t}) else try out.writeAll("     - |");
         for (f.cpu) |ns| try out.print(" {d:>7.2}", .{nanosToMs(ns)});
@@ -398,7 +425,7 @@ pub fn start(root: ?std.fs.Dir, map_name: []const u8) !void {
     const clock_time = day.getDaySeconds();
     const renderer_name: []const u8 = if (glad_glGetString) |get| if (get(gl_renderer)) |s| std.mem.span(s) else "unknown" else "unknown";
     try file.writer().print(
-        "frame watch: map {s}, {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} UTC\nwindow {d}x{d}, monitor {d} Hz, vsync on, cap {d} fps, gpu {s}, gpu timing {s}\nslow is over {d:.1} ms; judder is {d}+ frames in {d} without {d} ticks; {s} marks a moment\n\n",
+        "frame watch: map {s}, {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} UTC\nwindow {d}x{d}, monitor {d} Hz, vsync on, cap {d} fps, gpu {s}, gpu timing {s}\nslow is over {d:.1} ms; judder is {d}+ frames in {d} without {d} ticks; {s} marks a moment\nGPU timeline intervals can include idle time between command submissions.\n\n",
         .{ if (map_name.len > 0) map_name else "(empty floor)", date.year, month.month.numeric(), month.day_index + 1, clock_time.getHoursIntoDay(), clock_time.getMinutesIntoHour(), clock_time.getSecondsIntoMinute(), rl.getScreenWidth(), rl.getScreenHeight(), rl.getMonitorRefreshRate(rl.getCurrentMonitor()), fps, renderer_name, if (timing_gpu) "on" else "unavailable", nanosToMs(slow_ns), judder_frames, judder_window, steady_ticks, @import("controls.zig").keyLabel(mark_key) },
     );
     clock = try std.time.Timer.start();
@@ -559,14 +586,14 @@ test "irregular tick counts at a steady frame time are judder; steady ticks are 
     }
 }
 
-test "the verdict blames the stage that grew, and the GPU when its draw outran the budget" {
+test "the verdict highlights the GPU timeline when its draw interval exceeds the budget" {
     var frames: [10]Frame = @splat(.{});
     for (&frames) |*f| {
         f.cpu = @splat(std.time.ns_per_ms);
         f.gpu = @as([stage_count]u32, @splat(std.time.ns_per_ms));
         f.span = test_frame;
     }
-    var c = Capture{ .first = 100, .frames = &frames, .triggers = .{} };
+    var c = Capture{ .first = 100, .first_trigger = 101, .frames = &frames, .triggers = .{} };
     const last = Trigger{ .frame = 109, .reason = .slow };
     frames[9].cpu[@intFromEnum(Stage.present)] = 30 * std.time.ns_per_ms;
     try std.testing.expectEqual(Verdict{ .kind = .cpu, .stage = .present, .frame = 109, .over = 29 * std.time.ns_per_ms }, verdict(&c, last));
@@ -599,10 +626,20 @@ test "a mark captures its full lead-in, even inside a pending slow capture" {
             if (try steadyFrame(w, &t, span, steady_ticks)) |c| got = c;
         }
         const c = got.?;
-        const marked = c.triggers.get(c.triggers.len - 1);
-        try std.testing.expectEqual(Reason.marked, marked.reason);
-        try std.testing.expectEqual(marked.frame - before_mark, c.first);
+        try std.testing.expectEqual(mark_at - before_mark, c.first);
+        try std.testing.expect(c.frames[before_mark].marked);
     }
+}
+
+test "a manual verdict stays within its own window in a merged capture" {
+    var frames: [before_mark + after + 4]Frame = @splat(.{ .span = test_frame });
+    const marked = before_mark + 1;
+    frames[0].span = test_frame * 4;
+    frames[marked + after + 1].span = test_frame * 5;
+    frames[marked + after].span = test_frame * 2;
+    const c = Capture{ .first = 100, .first_trigger = 100, .frames = &frames, .triggers = .{} };
+    const result = verdict(&c, .{ .frame = c.first + marked, .reason = .marked });
+    try std.testing.expectEqual(c.first + marked + after, result.frame);
 }
 
 test "the watch can stop again after a second session" {
@@ -623,7 +660,7 @@ test "stopping right after a mark still writes the marked moment" {
     try std.testing.expect(try steadyFrame(w, &t, test_frame, steady_ticks) == null);
     const c = (try w.flush(std.testing.allocator)).?;
     defer std.testing.allocator.free(c.frames);
-    try std.testing.expectEqual(Trigger{ .frame = 200, .reason = .marked }, c.triggers.get(0));
+    try std.testing.expect(c.frames[c.frames.len - 1].marked);
     try std.testing.expectEqual(@as(u64, 200), c.first + c.frames.len - 1);
     try std.testing.expectEqual(@as(u32, 1), w.found[@intFromEnum(Reason.marked)]);
     try std.testing.expect(try w.flush(std.testing.allocator) == null);
@@ -647,10 +684,80 @@ test "stopping drains recent frames and puts marks after a full capture in the n
     defer std.testing.allocator.free(tail.frames);
     try std.testing.expectEqualSlices(Trigger, &.{
         .{ .frame = longest + 1, .reason = .slow },
-        .{ .frame = longest + 1, .reason = .marked },
-        .{ .frame = longest + 2, .reason = .marked },
     }, tail.triggers.constSlice());
+    try std.testing.expect(tail.frames[tail.frames.len - 2].marked);
+    try std.testing.expect(tail.frames[tail.frames.len - 1].marked);
     try std.testing.expectEqual(longest + 2, tail.first + tail.frames.len - 1);
     try std.testing.expectEqual(longest + 2, w.found[@intFromEnum(Reason.slow)]);
     try std.testing.expect(try w.flush(std.testing.allocator) == null);
+}
+
+test "a marked frame stays visible in the log when automatic triggers fill the capture" {
+    const w = try std.testing.allocator.create(Watch);
+    defer std.testing.allocator.destroy(w);
+    var t: u64 = 0;
+    w.begin(t);
+    const empty: Triggers = .{};
+    const mark_at = empty.capacity() + 1;
+    for (0..mark_at + 1) |n| {
+        if (n == mark_at) w.mark();
+        try std.testing.expect(try steadyFrame(w, &t, slow_ns + 1, steady_ticks) == null);
+    }
+    const c = (try w.flush(std.testing.allocator)).?;
+    defer std.testing.allocator.free(c.frames);
+    try std.testing.expectEqual(@as(u32, 2), c.unlisted);
+    var log = std.ArrayList(u8).init(std.testing.allocator);
+    defer log.deinit();
+    try writeCapture(log.writer(), &c);
+    try std.testing.expect(std.mem.indexOf(u8, log.items, "marked, worst frame nearby") != null);
+    var row: [16]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, log.items, try std.fmt.bufPrint(&row, "\n>{d:>7} ", .{mark_at})) != null);
+}
+
+test "overlapping captures log each manual mark once" {
+    const w = try std.testing.allocator.create(Watch);
+    defer std.testing.allocator.destroy(w);
+    var t: u64 = 0;
+    w.begin(t);
+    const first_mark = 10;
+    const second_mark = first_mark + after + 1;
+    var captures_written: usize = 0;
+    for (0..second_mark + after + gpu_lag + 1) |n| {
+        if (n == first_mark or n == second_mark) w.mark();
+        if (try steadyFrame(w, &t, test_frame, steady_ticks)) |c| {
+            defer std.testing.allocator.free(c.frames);
+            try std.testing.expect(c.frames[first_mark - c.first].marked);
+            var log = std.ArrayList(u8).init(std.testing.allocator);
+            defer log.deinit();
+            try writeCapture(log.writer(), &c);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, log.items, "marked, worst frame nearby"));
+            captures_written += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), captures_written);
+}
+
+test "marks at a full capture boundary retain their own lead-in and tail" {
+    const w = try std.testing.allocator.create(Watch);
+    defer std.testing.allocator.destroy(w);
+    var t: u64 = 0;
+    w.begin(t);
+    const marks = [_]u64{ longest - after, longest - after + 1, longest };
+    var logged: [marks.len]usize = @splat(0);
+    for (0..longest + after + gpu_lag + 1) |n| {
+        if (std.mem.indexOfScalar(u64, &marks, n) != null) w.mark();
+        const span = if (n <= longest) slow_ns + 1 else test_frame;
+        if (try steadyFrame(w, &t, span, steady_ticks)) |c| {
+            defer std.testing.allocator.free(c.frames);
+            for (marks, &logged) |mark_at, *occurrences| {
+                if (mark_at < c.first or mark_at - c.first >= c.frames.len) continue;
+                const marked = &c.frames[mark_at - c.first];
+                if (!c.ownsMark(mark_at, marked)) continue;
+                try std.testing.expect(c.first <= mark_at - before_mark);
+                try std.testing.expect(c.first + c.frames.len - 1 >= mark_at + after);
+                occurrences.* += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual([_]usize{ 1, 1, 1 }, logged);
 }

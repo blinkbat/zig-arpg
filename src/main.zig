@@ -127,6 +127,7 @@ pub fn main() !void {
         session.editor.say("Move the hero start to open ground", .{});
     }
     defer frame_watch.stop();
+    var was_focused = rl.isWindowFocused();
     while (!rl.windowShouldClose()) {
         const root_name = if (session.started) session.editor.name.constSlice() else map_name;
         const display_name = if (root_name.len == 0 and !session.started and map_path != null) std.fs.path.stem(map_path.?) else root_name;
@@ -139,17 +140,23 @@ pub fn main() !void {
         frame_watch.beginFrame();
         if (rl.isKeyPressed(frame_watch.mark_key)) frame_watch.mark();
         if (rl.isWindowResized()) frame_watch.count(.resized, 1);
-        if (!rl.isWindowFocused()) frame_watch.count(.unfocused, 1);
+        const focused = rl.isWindowFocused();
+        if (!focused) frame_watch.count(.unfocused, 1);
         if (ui.screen == .map) frame_watch.count(.editor, 1);
-        const toggle_fullscreen = rl.isWindowFocused() and rl.isKeyPressed(controls.bindings.confirm.key) and controls.altDown();
+        const toggle_fullscreen = focused and rl.isKeyPressed(controls.bindings.confirm.key) and controls.altDown();
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         const dt = std.math.clamp(rl.getFrameTime(), 0, step.max_frame_dt);
         const playtesting = ui.screen == .map and session.playtest != null;
+        if (was_focused and !focused and ui.screen == .map and !playtesting) {
+            try session.cancelInteraction();
+            try session.view.frame(&session.editor, &renderer, session.draft, dt, area);
+        }
+        was_focused = focused;
         const pad_game = if (playtesting) &session.playtest.? else &g;
-        var frame = pad.read(dt, pad_game, cameraFor(pad_game), &ui.filter, (ui.screen == .playing or playtesting) and rl.isWindowFocused(), ui.screen == .map and !playtesting);
+        var frame = pad.read(dt, pad_game, cameraFor(pad_game), &ui.filter, (ui.screen == .playing or playtesting) and focused, ui.screen == .map and !playtesting);
         const size = render_target.windowPixels();
         if (toggle_fullscreen) frame.menu.confirm = false;
-        if (ui.screen == .map and !toggle_fullscreen and rl.isWindowFocused() and try session.update(&renderer, &store, &ui.looks, &viewer, size, dt, phase, frame, &ui.filter, &map, area)) {
+        if (ui.screen == .map and !toggle_fullscreen and focused and try session.update(&renderer, &store, &ui.looks, &viewer, size, dt, phase, frame, &ui.filter, &map, area)) {
             ui.screen = ui.map_from;
             // The Esc or click that left the editor must not also drive the menu it returns to.
             frame.menu = .{};
@@ -159,25 +166,27 @@ pub fn main() !void {
             g.restoreCharacter(character);
         }
         if (ui.screen == .map) {
-            if (rl.isWindowFocused() and session.playtest != null) {
+            if (focused and session.playtest != null) {
                 const game = &session.playtest.?;
                 pad.rumble(game.motor_low, game.motor_high);
             } else {
                 session.driver = .{};
                 pad.stop();
             }
-        } else if (rl.isWindowFocused() and travel.step(&g, dt, phase, &map, root_name, .{ .root = store.root }, &renderer, area)) {
+        } else if (focused and travel.step(&g, dt, phase, &map, root_name, .{ .root = store.root }, &renderer, area)) {
             pad.stop();
-        } else if (rl.isWindowFocused()) {
+        } else if (focused) {
             const previous = ui.screen;
             if (ui.screen == .character) {
-                if (ui.character.update(&g, frame.menu, rl.getMousePosition(), size)) ui.screen = .paused;
-            } else if (ui.update(frame.menu, pad.using_pad, rl.getMousePosition(), size, dt)) break;
+                ui.updateCharacter(&g, frame.menu, rl.getMousePosition(), size, dt);
+            } else {
+                if (ui.update(frame.menu, pad.using_pad, rl.getMousePosition(), size, dt)) break;
+                if (previous == .playing) ui.openProgression(&g, frame.menu);
+            }
             if (ui.advance_clock) {
                 ui.advance_clock = false;
                 phase = step.passTime(phase, 0, true);
                 step.prime(&g, phase, area);
-                frozen = null;
             }
             if (ui.screen == .map) {
                 try session.enter(&map, map_name, &renderer, ui.looks, area, travel.current != null);
@@ -226,7 +235,7 @@ pub fn main() !void {
             frozen = null;
             continue;
         }
-        const next = FrozenFrame.forMenu(&ui, size, .{ rl.getRenderWidth(), rl.getRenderHeight() }, pad.using_pad);
+        const next = FrozenFrame.forMenu(&ui, size, .{ rl.getRenderWidth(), rl.getRenderHeight() }, pad.using_pad, phase);
         const mode: SceneDraw = if (next == null) .live else if (std.meta.eql(next, frozen)) .reuse else .freeze;
         const retained = try draw(&renderer, font, &g, phase, pad.using_pad, &ui, @floatCast(rl.getTime()), mode, area);
         frozen = if (retained) next else null;
@@ -297,4 +306,5 @@ test {
     _ = @import("hud.zig");
     _ = @import("workers.zig");
     _ = @import("frame_watch.zig");
+    _ = @import("bench.zig");
 }

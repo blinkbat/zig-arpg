@@ -22,6 +22,7 @@ pub fn framing(model: wardrobe.Model) Framing {
     return switch (model) {
         .hero => .{ .target_y = 0.99, .height = 2.64, .width = 3.12 },
         .slime => .{ .target_y = 0.32, .height = 1.3, .width = 1.9 },
+        .regal_slime => .{ .target_y = 0.90, .height = 2.35, .width = 2.65 },
         .pib => .{ .target_y = 0.78, .height = 1.95, .width = 2.7 },
         .cracked_soul => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
@@ -34,6 +35,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
         .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
+        .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
         .grass => .{ .target_y = 0.23, .height = 1.0, .width = 1.9, .pitch = 0.32 },
         .ruins => .{ .target_y = art.preview_ruins[0].top / 2, .height = 4.8, .width = 8.8, .pitch = 0.27 },
         .brazier => .{ .target_y = 0.32, .height = 1.28, .width = 1.8, .pitch = 0.32 },
@@ -80,7 +82,7 @@ const Material = struct {
     fn init() !Material {
         const texture = try hero.loadPaper();
         errdefer rl.unloadTexture(texture);
-        const cloth = try render_target.loadShader(render_target.glsl(@embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
+        const cloth = try render_target.loadShader(render_target.glsl(paper.anchor_glsl ++ @embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
         errdefer rl.unloadShader(cloth);
         try render_target.bindSamplers(ClothSampler, cloth);
         return .{ .texture = texture, .cloth = cloth, .finishes = try .require(cloth), .uniforms = try render_target.requireLocations(ClothUniform, cloth) };
@@ -297,8 +299,11 @@ pub const Viewer = struct {
                     try viewer.drawStill(m, model, Pose{ .pos = preview_origin, .yaw = 0.8 }, Pose.append);
                 },
                 .fish => try viewer.drawStill(m, model, preview_origin, @import("fish.zig").appendPreview),
-                inline .slime, .pib, .bloat, .golem, .spine_spitter => |foe| {
-                    var pose = @unionInit(art.FoePose, @tagName(foe), .{ .pos = preview_origin, .face = facing });
+                inline .slime, .regal_slime, .pib, .bloat, .golem, .spine_spitter => |foe| {
+                    var pose = if (foe == .regal_slime)
+                        art.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = true, .size = sim.tuning(.regal_slime).size } }
+                    else
+                        @unionInit(art.FoePose, @tagName(foe), .{ .pos = preview_origin, .face = facing });
                     if (foe == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
                     if (viewer.figure_model != model or model == .golem) {
                         viewer.figure_model = null;
@@ -307,11 +312,34 @@ pub const Viewer = struct {
                     }
                     viewer.drawFigure(m, pose.hasMembrane());
                 },
-                .tree, .snag, .grass, .flowers => viewer.plant.?.draw(m.cloth, inspecting),
+                .trunk_bridge, .snag_bridge => {
+                    const run: f32 = 3.6;
+                    const turn = arena.masonry.Turn.of(67);
+                    const half = turn.apply(0, run / 2);
+                    const span = arena.bridge.Span{
+                        .root = V(-half.x, -arena.floor_y, -half.y),
+                        .tip = V(half.x, -arena.floor_y, half.y),
+                        .turn = turn,
+                        .run = run,
+                        .half_width = 0.4,
+                        .snag = model == .snag_bridge,
+                        .sample = wardrobe.neutral_sample,
+                        .fitting = .{},
+                    };
+                    const Pose = arena.bridge.Pose;
+                    try viewer.drawStill(m, model, Pose.of(span, 1), Pose.append);
+                },
                 .ruins => viewer.ruin.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.ruin.?.count),
                 .brazier => art.brazier(V(0, arena.brazier_y, 0)),
                 .floor => ground_art.previewFloor(part),
-                .rocks, .small_rocks, .stump, .tall_grass, .cattails, .shipwreck, .debris => viewer.scenery.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.scenery.?.count),
+                inline else => |kind| {
+                    if (comptime kind.generator() != null) {
+                        viewer.plant.?.draw(m.cloth, inspecting);
+                    } else if (comptime kind.scenery()) {
+                        const mesh = viewer.scenery.?;
+                        mesh.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, mesh.count);
+                    } else @compileError("missing preview for " ++ @tagName(kind));
+                },
             }
         }
         if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1) });
