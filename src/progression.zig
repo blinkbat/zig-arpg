@@ -194,8 +194,8 @@ pub const Tree = struct {
         return t.owned & ~valid_bits == 0 and t.pointCount() <= point_capacity and connected(t.owned);
     }
 
-    pub fn canBuy(t: Tree) bool {
-        return t.pointCount() < point_capacity;
+    pub fn canBuy(t: Tree, souls: u16, price: u16) bool {
+        return souls >= price and t.pointCount() < point_capacity;
     }
 
     fn pointCount(t: Tree) usize {
@@ -203,7 +203,7 @@ pub const Tree = struct {
     }
 
     pub fn buy(t: *Tree, souls: *u16, price: u16) bool {
-        if (souls.* < price or !t.canBuy()) return false;
+        if (!t.canBuy(souls.*, price)) return false;
         souls.* -= price;
         t.unspent += 1;
         return true;

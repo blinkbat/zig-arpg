@@ -12,6 +12,7 @@ const cycle_seconds = 10 * 60;
 pub const frames_per_second = 60;
 pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
+const continuous_controls = [_]sim.Input.Field{ .move, .run, .aim, .guard, .heavy_held };
 
 pub fn passTime(phase: f32, dt: f32, advance: bool) f32 {
     const start = if (advance) @mod(phase + vision.six_hours, 1) else phase;
@@ -37,11 +38,14 @@ pub const Driver = struct {
 
     fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: sim.Input, area: *arena.Arena) void {
         d.lag += @min(elapsed, max_frame_dt);
-        d.pending.move = input.move;
-        d.pending.run = input.run;
         if (d.pending.heavy_release_aim == null and d.pending.heavy_held and !input.heavy_held) d.pending.heavy_release_aim = input.aim;
         if (d.pending.guard_release_aim == null and d.pending.guard and !input.guard) d.pending.guard_release_aim = input.guard_release_aim orelse input.aim;
-        d.pending.heavy_held = input.heavy_held;
+        var held = sim.Input{};
+        inline for (continuous_controls) |field| {
+            const name = @tagName(field);
+            @field(held, name) = @field(input, name);
+            if (field != .aim or !d.pending.guard_pressed) @field(d.pending, name) = @field(held, name);
+        }
         if (input.toggle_lock) d.pending.toggle_lock = !d.pending.toggle_lock;
         if (input.swap_weapon) d.pending.swap_weapon = !d.pending.swap_weapon;
         if (input.swap_left) d.pending.swap_left = !d.pending.swap_left;
@@ -50,8 +54,6 @@ pub const Driver = struct {
         if (input.guard_pressed) {
             const aim = input.facingDirection();
             d.pending.aim = calc.directionOrFacing(aim, g.face);
-        } else if (!d.pending.guard_pressed) {
-            d.pending.aim = input.aim;
         }
         if (input.requestedAction() != .idle) {
             inline for (sim.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
@@ -60,7 +62,6 @@ pub const Driver = struct {
                 .moving_roll = input.movingRoll(),
             };
         }
-        d.pending.guard = input.guard;
         inline for (sim.Input.latched_presses) |press| {
             const name = @tagName(press);
             @field(d.pending, name) = @field(d.pending, name) or @field(input, name);
@@ -69,7 +70,7 @@ pub const Driver = struct {
         var ticks: usize = 0;
         while (d.lag >= sim.tick) : (ticks += 1) {
             g.advanceTick(d.pending, area);
-            d.pending = .{ .move = input.move, .aim = input.aim, .guard = input.guard, .run = input.run, .heavy_held = input.heavy_held };
+            d.pending = held;
             d.lag -= sim.tick;
             if (g.cave_request != null) {
                 ticks += 1;

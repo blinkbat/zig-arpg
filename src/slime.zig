@@ -215,6 +215,22 @@ const shell_lattice = grid: {
     break :grid grid;
 };
 
+const vein_lattice = strands: {
+    @setEvalBranchQuota(20_000);
+    var strands: [4]struct { points: [vein_steps]Dome, twig: Dome } = undefined;
+    for (&strands, 0..) |*strand, n| {
+        const phase: f32 = @floatFromInt(n);
+        const base = phase * 1.6 + 0.4;
+        strand.points[0] = .init(veinPhi(0), base, 0);
+        for (strand.points[1..], 1..) |*point, i| {
+            const t: f32 = @floatFromInt(i);
+            point.* = .init(veinPhi(i), base + 0.28 * @sin(t * 1.7 + phase), 0);
+        }
+        strand.twig = .init(veinPhi(3) + vein_twig_phi, base + 0.5, 0);
+    }
+    break :strands strands;
+};
+
 fn surface(p: Pose, ring: usize, segment: usize) V {
     var point = shell_lattice[ring][segment % segments].point(p, gel_spread);
     point.y *= gel_rise;
@@ -264,15 +280,13 @@ fn veins(p: Paper) void {
     const ink = p.painted(if (p.map.pose.regal) .regal_veins else .veins);
     const pose = p.map.pose.*;
     const r = vein_radius * pose.size;
-    for (0..4) |strand| {
-        const base = @as(f32, @floatFromInt(strand)) * 1.6 + 0.4;
-        var previous = surfaceAt(pose, veinPhi(0), base, veinInset(0));
-        for (1..vein_steps) |i| {
-            const t: f32 = @floatFromInt(i);
-            const point = surfaceAt(pose, veinPhi(i), base + 0.28 * @sin(t * 1.7 + @as(f32, @floatFromInt(strand))), veinInset(i));
+    for (&vein_lattice) |*strand| {
+        var previous = strand.points[0].point(pose, veinInset(0));
+        for (strand.points[1..], 1..) |sample, i| {
+            const point = sample.point(pose, veinInset(i));
             ink.rod(previous, point, r, r, if (i % 3 == 0) vein_deep else vein);
             if (i == 3) {
-                const twig = surfaceAt(pose, veinPhi(i) + vein_twig_phi, base + 0.5, veinInset(i));
+                const twig = strand.twig.point(pose, veinInset(i));
                 ink.rod(point, twig, r * 0.8, r * 0.8, vein);
             }
             previous = point;

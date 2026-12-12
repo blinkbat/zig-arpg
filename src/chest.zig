@@ -96,10 +96,6 @@ pub const Pose = struct {
     }
 };
 
-pub fn appendAll(poses: []const ?Pose, mesh: *paper.Mesh) void {
-    for (poses) |optional| if (optional) |pose| pose.append(mesh);
-}
-
 test "the lid eases from shut to fully open over the open time and lifts its front edge over the hinge" {
     try std.testing.expectEqual(@as(f32, 0), lidAt(-1));
     try std.testing.expectEqual(@as(f32, 0.5), lidAt(open_time / 2));

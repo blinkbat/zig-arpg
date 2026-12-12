@@ -44,7 +44,7 @@ Unedited objects draw from world-space batches. When an object changes, the edit
 
 Live trees and snags use separate transforms for trunk segments and crown attachments. The base ring stays horizontal on its collision footprint as the tree turns, leans or scales. The bake uses the same trunk pose.
 
-Once edits settle (`editor_view.bake_delay`) and the gesture ends, a worker rebuilds the batches. The main thread uploads the result. Objects edited while the worker ran stay live across the swap. Moving a baked caster invalidates its old static shadow, and the live object casts into the actor layer. Fixture moves, terrain changes and completed bakes also invalidate static depth. The editor benchmark drags a tree and scrubs its yaw, then sculpts a ring of ground.
+Once edits settle (`editor_view.bake_delay`) and the gesture ends, a worker rebuilds the changed batches. Terrain edits can skip a scenery bake when placement heights and plant fog anchors stay fixed. A bake after a terrain shape change rebuilds every batch. Fixture-only edits reuse existing scenery meshes. The main thread uploads replacement meshes. Objects edited while the worker ran stay live across the swap. Moving a baked caster invalidates its old static shadow, and the live object casts into the actor layer. Fixture moves, terrain changes and completed bakes also invalidate static depth. The editor benchmark drags a tree and scrubs its yaw, then sculpts a ring of ground.
 
 Editor loads refresh collision, sight blockers and shader map data. F5 flushes pending edits, validates the camera target as a start and builds the pursuit graph. If the target is unsuitable, the editor stays open. Returning restores the editor selection, camera and undo history.
 

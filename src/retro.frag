@@ -3,14 +3,8 @@ uniform sampler2D texture0;
 uniform vec2 resolution;
 uniform float time;
 uniform float titlePhase;
-uniform float fChroma, fPosterize, fDither, fGameBoy;
-uniform float fCGA, fPalette, fSepia, fMono, fAmber;
-uniform float fEdges, fScanlines, fVHS, fGrain;
-uniform float fDepthBlur, fBloom, fVignette;
-uniform float fDeepShadows, fBrightHighlights;
 uniform sampler2D sceneDepth;
 uniform vec4 lens; // Near, far, focal distance and perspective flag.
-uniform vec4 fCurve; // x/y curvature, same-axis bulge, overscan
 out vec4 finalColor;
 
 float hash21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }

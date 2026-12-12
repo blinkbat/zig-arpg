@@ -293,9 +293,7 @@ fn wallStrip(a0: V, a1: V, b0: V, b1: V, out: V, color: Color) void {
 test "crossing wall heights meet at a shared point with opposite faces" {
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    canvas.sink = &list;
-    defer canvas.sink = null;
-    wallStrip(v(0, 0, 0), v(1, 3, 0), v(0, 1, 0), v(1, 1, 0), v(0, 0, 1), rgb(cliff_color));
+    try canvas.record(&list, wallStrip, .{ v(0, 0, 0), v(1, 3, 0), v(0, 1, 0), v(1, 1, 0), v(0, 0, 1), rgb(cliff_color) });
     try std.testing.expectEqual(6, list.items.len);
     const faces = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items));
     for (faces, 0..) |face, i| {
@@ -309,7 +307,7 @@ test "crossing wall heights meet at a shared point with opposite faces" {
         }
     }
     list.clearRetainingCapacity();
-    wallStrip(v(0, 1, 0), v(1, 0, 0), v(0, 0, 0), v(1, 0, 0), v(0, 0, 1), rgb(cliff_color));
+    try canvas.record(&list, wallStrip, .{ v(0, 1, 0), v(1, 0, 0), v(0, 0, 0), v(1, 0, 0), v(0, 0, 1), rgb(cliff_color) });
     const tip = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items));
     var nonzero: usize = 0;
     for (tip) |face| {
@@ -392,24 +390,16 @@ fn emitWaterTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneV
     try emitTiles(g, list, items, shore, emitWater);
 }
 
-fn bakeBatch(g: *const terrain.Ground, sheet: Sheet, water_levels: *[]WaterLevels) !grove_mesh.Batch {
+fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item)) !void {
     const gpa = std.heap.page_allocator;
-    var list = std.ArrayListUnmanaged(StoneVertex){};
-    defer list.deinit(gpa);
-    if (ground_mesh.sheet(sheet).array) |previous| try list.ensureTotalCapacity(gpa, previous.count);
-    var items = std.ArrayListUnmanaged(grove_mesh.Item){};
-    defer items.deinit(gpa);
-    canvas.sink = &list;
-    canvas.sink_failed = false;
-    defer canvas.sink = null;
     switch (sheet) {
         .tops => {
             emitTops(g);
             if (closeItem(list.items, 0)) |item| try items.append(gpa, item);
         },
-        .water => if (!g.flat) try emitWaterTiles(g, &list, &items),
+        .water => if (!g.flat) try emitWaterTiles(g, list, items),
         .walls => {
-            if (!g.flat) try emitTiles(g, &list, &items, floorWindow(g), emitWalls);
+            if (!g.flat) try emitTiles(g, list, items, floorWindow(g), emitWalls);
             for (g.ladders.constSlice()) |l| {
                 const first = list.items.len;
                 emitLadder(l);
@@ -417,7 +407,16 @@ fn bakeBatch(g: *const terrain.Ground, sheet: Sheet, water_levels: *[]WaterLevel
             }
         },
     }
-    if (canvas.sink_failed) return error.OutOfMemory;
+}
+
+fn bakeBatch(g: *const terrain.Ground, sheet: Sheet, water_levels: *[]WaterLevels) !grove_mesh.Batch {
+    const gpa = std.heap.page_allocator;
+    var list = std.ArrayListUnmanaged(StoneVertex){};
+    defer list.deinit(gpa);
+    if (ground_mesh.sheet(sheet).array) |previous| try list.ensureTotalCapacity(gpa, previous.count);
+    var items = std.ArrayListUnmanaged(grove_mesh.Item){};
+    defer items.deinit(gpa);
+    try canvas.record(&list, emitSheet, .{ g, sheet, &list, &items });
     var batch = try grove_mesh.Batch.take(&list, &items);
     errdefer batch.deinit();
     if (sheet == .water) {
@@ -469,11 +468,27 @@ fn waterSheet(g: *const terrain.Ground) ?*const grove_mesh.Batch {
     return if (sheet.items.len == 0) null else sheet;
 }
 
-pub fn waterInView(g: *const terrain.Ground, view: grove_mesh.View) WaterLevels {
-    var seen = WaterLevels.initEmpty();
+pub const VisibleWater = struct {
+    levels: WaterLevels = .initEmpty(),
+    bounds: ?struct { low: rl.Vector2, high: rl.Vector2 } = null,
+};
+
+pub fn waterInView(g: *const terrain.Ground, view: grove_mesh.View) VisibleWater {
+    var seen = VisibleWater{};
     const sheet = waterSheet(g) orelse return seen;
     for (sheet.items, ground_mesh.water_levels) |item, levels| {
-        if (view.sees(item)) seen.setUnion(levels);
+        if (view == .ortho) {
+            const Ortho = @import("render_target.zig").OrthoProjection;
+            const bounds = view.ortho.sphere(item.center, item.radius);
+            if (!bounds.reaches(Ortho.clip_low, Ortho.clip_high)) continue;
+            const low = rl.Vector2.init(bounds.x - bounds.rx, bounds.y - bounds.ry);
+            const high = rl.Vector2.init(bounds.x + bounds.rx, bounds.y + bounds.ry);
+            if (seen.bounds) |*visible| {
+                visible.low = .init(@min(visible.low.x, low.x), @min(visible.low.y, low.y));
+                visible.high = .init(@max(visible.high.x, high.x), @max(visible.high.y, high.y));
+            } else seen.bounds = .{ .low = low, .high = high };
+        } else if (!view.sees(item)) continue;
+        seen.levels.setUnion(levels);
     }
     return seen;
 }
@@ -514,9 +529,7 @@ test "the fixture pond and its bed meet all four faceted banks" {
     for ([_]Sheet{ .tops, .water }) |sheet| {
         var list = std.ArrayListUnmanaged(StoneVertex){};
         defer list.deinit(gpa);
-        canvas.sink = &list;
-        if (sheet == .tops) emitTops(g) else emitWater(g, floorWindow(g));
-        canvas.sink = null;
+        if (sheet == .tops) try canvas.record(&list, emitTops, .{g}) else try canvas.record(&list, emitWater, .{ g, floorWindow(g) });
         var area: f32 = 0;
         for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
             const c = rl.math.vector3Scale(rl.math.vector3Add(rl.math.vector3Add(t[0].p, t[1].p), t[2].p), 1.0 / 3.0);
@@ -545,9 +558,7 @@ test "the island, inlet and narrow channel have a wall precisely between wet and
     g.build(&w);
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    canvas.sink = &list;
-    emitWalls(g, floorWindow(g));
-    canvas.sink = null;
+    try canvas.record(&list, emitWalls, .{ g, floorWindow(g) });
     var diagonal_faces: usize = 0;
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
         const a = t[0].p;
@@ -573,16 +584,12 @@ test "ponds baked tile by tile cover exactly the water one pass over the whole f
     const gpa = std.heap.page_allocator;
     var whole = std.ArrayListUnmanaged(StoneVertex){};
     defer whole.deinit(gpa);
-    canvas.sink = &whole;
-    emitWater(g, floorWindow(g));
-    canvas.sink = null;
+    try canvas.record(&whole, emitWater, .{ g, floorWindow(g) });
     var tiled = std.ArrayListUnmanaged(StoneVertex){};
     defer tiled.deinit(gpa);
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer items.deinit(gpa);
-    canvas.sink = &tiled;
-    try emitWaterTiles(g, &tiled, &items);
-    canvas.sink = null;
+    try canvas.record(&tiled, emitWaterTiles, .{ g, &tiled, &items });
     try std.testing.expect(items.items.len > 1);
     var areas: [2]f64 = .{ 0, 0 };
     for ([_][]const StoneVertex{ whole.items, tiled.items }, &areas) |list, *area| {
@@ -599,9 +606,7 @@ test "ponds baked tile by tile cover exactly the water one pass over the whole f
     whole.clearRetainingCapacity();
     var full_items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer full_items.deinit(gpa);
-    canvas.sink = &whole;
-    defer canvas.sink = null;
-    try emitTiles(g, &whole, &full_items, floorWindow(g), emitWater);
+    try canvas.record(&whole, emitTiles, .{ g, &whole, &full_items, floorWindow(g), emitWater });
     try std.testing.expectEqualSlices(StoneVertex, whole.items, tiled.items);
     try std.testing.expectEqualSlices(grove_mesh.Item, full_items.items, items.items);
     for (items.items) |item| {
@@ -619,16 +624,12 @@ test "walls baked tile by tile are the faces one pass over the whole floor emits
     const gpa = std.heap.page_allocator;
     var whole = std.ArrayListUnmanaged(StoneVertex){};
     defer whole.deinit(gpa);
-    canvas.sink = &whole;
-    emitWalls(g, floorWindow(g));
-    canvas.sink = null;
+    try canvas.record(&whole, emitWalls, .{ g, floorWindow(g) });
     var tiled = std.ArrayListUnmanaged(StoneVertex){};
     defer tiled.deinit(gpa);
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer items.deinit(gpa);
-    canvas.sink = &tiled;
-    try emitTiles(g, &tiled, &items, floorWindow(g), emitWalls);
-    canvas.sink = null;
+    try canvas.record(&tiled, emitTiles, .{ g, &tiled, &items, floorWindow(g), emitWalls });
     try std.testing.expect(items.items.len > 1);
     try std.testing.expect(whole.items.len > 0);
     const Order = struct {

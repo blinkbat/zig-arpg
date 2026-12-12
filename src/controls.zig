@@ -106,6 +106,10 @@ pub const Mouse = enum {
     fn down(m: Mouse) bool {
         return rl.isMouseButtonDown(m.button());
     }
+
+    fn released(m: Mouse) bool {
+        return rl.isMouseButtonReleased(m.button());
+    }
 };
 
 pub const Binding = struct {
@@ -131,6 +135,18 @@ pub const Binding = struct {
 
     pub fn hint(b: Binding, pad: bool) [:0]const u8 {
         return if (pad) b.pad_label orelse @tagName(b.button) else b.keys;
+    }
+
+    fn mousePressed(b: Binding, shift: bool) bool {
+        return if (b.mouse) |m| m.pressed(shift) else false;
+    }
+
+    fn mouseDown(b: Binding) bool {
+        return if (b.mouse) |m| m.down() else false;
+    }
+
+    fn mouseReleased(b: Binding) bool {
+        return if (b.mouse) |m| m.released() else false;
     }
 
     pub fn prompt(comptime b: Binding, comptime gap: [:0]const u8, pad: bool) [:0]const u8 {
@@ -345,7 +361,7 @@ const action_bindings = [_]ActionBinding{
 fn desktopActions(input: *sim.Input, shift: bool) void {
     inline for (action_bindings) |a| {
         const key = if (a.held) rl.isKeyDown(a.binding.key) else rl.isKeyPressed(a.binding.key);
-        const mouse = if (a.binding.mouse) |m| (if (a.held) m.down() else m.pressed(shift)) else false;
+        const mouse = if (a.held) a.binding.mouseDown() else a.binding.mousePressed(shift);
         @field(input, @tagName(a.field)) = key or mouse;
     }
 }
@@ -385,9 +401,10 @@ pub const Controls = struct {
     nav_y: i8 = 0,
 
     pub fn read(c: *Controls, dt: f32, g: *const sim.Game, camera: rl.Camera3D, settings: *const Settings, playing: bool, editing: bool) Frame {
-        const mouse_light = rl.isMouseButtonPressed(.left);
-        const mouse_guard = bindings.guard.mouse.?.down();
         const shift = shiftDown();
+        const mouse_light = bindings.attack.mousePressed(shift);
+        const mouse_heavy = bindings.heavy.mousePressed(shift);
+        const mouse_guard = bindings.guard.mouseDown();
         const mouse_delta = rl.getMouseDelta();
         const wheel = rl.getMouseWheelMove();
         var frame = Frame{
@@ -400,21 +417,20 @@ pub const Controls = struct {
                 .coarse = shift,
                 .help = rl.isKeyPressed(bindings.help.key),
                 .mouse_moved = mouse_delta.x != 0 or mouse_delta.y != 0,
-                .mouse_pressed = mouse_light,
+                .mouse_pressed = rl.isMouseButtonPressed(.left),
                 .mouse_down = rl.isMouseButtonDown(.left),
                 .mouse_released = rl.isMouseButtonReleased(.left),
             },
         };
         desktopActions(&frame.input, shift);
-        const releasing_heavy = c.heavy_mouse and frame.menu.mouse_released;
-        const releasing_guard = playing and rl.isMouseButtonReleased(bindings.guard.mouse.?.button());
-        if (!frame.menu.mouse_down) c.heavy_mouse = false
-        else if (playing and mouse_light) c.heavy_mouse = shift;
+        const releasing_heavy = c.heavy_mouse and bindings.heavy.mouseReleased();
+        const releasing_guard = playing and bindings.guard.mouseReleased();
+        c.heavy_mouse = bindings.heavy.mouseDown() and (c.heavy_mouse or (playing and mouse_heavy));
         frame.input.heavy_held = rl.isKeyDown(bindings.heavy.key) or c.heavy_mouse;
         inline for (frame_presses) |name| @field(frame, name) = rl.isKeyPressed(@field(bindings, name).key);
         desktopDirections(&frame.menu, editing, anyPressed, anyDown);
         desktopMenuPresses(&frame.menu, editing, ctrlDown(), rl.isKeyPressed);
-        const aim_mouse = mouse_light or mouse_guard or c.heavy_mouse or releasing_heavy;
+        const aim_mouse = mouse_light or mouse_heavy or mouse_guard or c.heavy_mouse or releasing_heavy;
         if (aim_mouse or releasing_guard) {
             const ray = settings.cursorRay(camera, @import("render_target.zig").windowPixels());
             if (calc.heightHit(ray.position, ray.direction, g.pos.y)) |p| {
@@ -463,8 +479,7 @@ pub const Controls = struct {
         c.guard_was_down = frame.input.guard;
         inline for (std.meta.fields(MenuInput)) |field|
             @field(frame.menu, field.name) = @field(frame.menu, field.name) or @field(pad.menu, field.name);
-        frame.advance = frame.advance or pad.advance;
-        frame.restart = frame.restart or pad.restart;
+        inline for (frame_presses) |name| @field(frame, name) = @field(frame, name) or @field(pad, name);
         return frame;
     }
 
@@ -549,7 +564,8 @@ fn active(f: Frame) bool {
     const i = f.input;
     inline for (std.meta.fields(MenuInput)) |field| if (@field(f.menu, field.name)) return true;
     inline for (action_bindings) |binding| if (@field(i, @tagName(binding.field))) return true;
-    return i.heavy_held or i.cycle_target != 0 or i.moving() or calc.lengthXZ(i.aim) > 0 or f.advance or f.restart;
+    inline for (frame_presses) |name| if (@field(f, name)) return true;
+    return i.heavy_held or i.cycle_target != 0 or i.moving() or calc.lengthXZ(i.aim) > 0;
 }
 fn navStep(previous: *i8, value: f32) i8 {
     const held = (previous.* == 1 and value >= 0.3) or (previous.* == -1 and value <= -0.3);

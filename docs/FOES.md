@@ -20,7 +20,7 @@ How a foe is defined, drawn, placed, fights and dies, and the rules every foe fo
 3. Map placement: `world.zig` groups it with the other foes; `arena.zig` loads it as a `Spawn` with its yaw and `Fitting`. A kind that splits must still fit `game.foe_slots`.
 4. Editor: add a `.place(kind)` entry in `editor_panel.zig`, cover the kind in `jitter.scaleRange`, and set its viewer framing in `hero_view.zig`. The editor derives the footprint from foe tuning, yaw from the kind's rotation support, and the pick sphere from the foe's marks.
 5. Look: a `wardrobe.Model` with its `Part`s, so the Look tab recolors it and `looks.json` saves it.
-6. Model and pose. Add a `Pose` and `dress` in its own file and a `FoePose` variant in `art.zig`. Keep the pose shared with gameplay when it drives a hit, as `Foe.spitterPose` does for the spine muzzle. Define the health bar and lock-on heights in the model file and expose them through `Foe.marks`.
+6. Model and pose. Add a `Pose` and `dress` in its own file and a `FoePose` variant in `art.zig`. Keep the pose shared with gameplay when it drives a hit, as `Foe.spitterPose` does for the spine muzzle. Define the health bar and lock-on heights in the model file and expose them through `Foe.marks`. Picking and projectile contact use the vertical bounds derived from those heights.
 7. Death: its `corpseHold` in `game.Foe`, and the death pose (below).
 8. Swings: add the swinging family to `game.SwipeFamily` and return it from `FoeFamily.swipe`. Add its timing and striking edge in `art.foeSwing` and `art.foeEdges`.
 9. Coverage: a `shot.zig` scene, a bench scenario when it is costly to draw, and a row in the README's foe table.

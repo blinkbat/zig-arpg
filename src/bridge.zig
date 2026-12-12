@@ -286,10 +286,6 @@ pub const Pose = struct {
     }
 };
 
-pub fn appendAll(poses: []const ?Pose, mesh: *paper.Mesh) void {
-    for (poses) |optional| if (optional) |pose| pose.append(mesh);
-}
-
 test "bridge shadow coverage follows each visible span section" {
     const span = Span{
         .root = v(0, 0, 0),

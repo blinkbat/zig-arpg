@@ -12,16 +12,28 @@ pub fn rgb(hex: u24) Color {
 pub fn height(p: V, y: f32) V {
     return v(p.x, y, p.z);
 }
-// While set, triangles land here with `sink_uv` instead of in rlgl's batch; only the main thread bakes.
-pub var sink: ?*std.ArrayListUnmanaged(paper.Vertex) = null;
-var sink_uv = rl.Vector2.init(0, 0);
-pub var sink_failed = false;
+const Recording = struct {
+    vertices: *std.ArrayListUnmanaged(paper.Vertex),
+    uv: rl.Vector2 = .init(0, 0),
+    failed: bool = false,
+};
+var recording: ?*Recording = null;
+
+pub fn record(vertices: *std.ArrayListUnmanaged(paper.Vertex), comptime draw: anytype, args: anytype) !void {
+    var capture = Recording{ .vertices = vertices };
+    const previous = recording;
+    recording = &capture;
+    defer recording = previous;
+    const result = @call(.auto, draw, args);
+    if (@TypeOf(result) != void) try result;
+    if (capture.failed) return error.OutOfMemory;
+}
 
 pub const Pen = struct {
     pub fn tri(_: Pen, a: V, b: V, c: V, color: Color) void {
-        if (sink) |list| {
-            paper.appendTri(list, a, b, c, color, sink_uv) catch {
-                sink_failed = true;
+        if (recording) |capture| {
+            paper.appendTri(capture.vertices, a, b, c, color, capture.uv) catch {
+                capture.failed = true;
             };
         } else rl.drawTriangle3D(a, b, c, color);
     }
@@ -33,8 +45,24 @@ pub fn tri(a: V, b: V, c: V, color: Color) void {
 }
 
 pub fn texCoord(u: f32, w: f32) void {
-    if (sink != null) sink_uv = rl.Vector2.init(u, w) else rl.gl.rlTexCoord2f(u, w);
+    if (recording) |capture| capture.uv = rl.Vector2.init(u, w) else rl.gl.rlTexCoord2f(u, w);
 }
 pub fn quad(a: V, b: V, c: V, d: V, color: Color) void {
     paper.quad(pen, a, b, c, d, color);
+}
+
+test "a failed canvas recording releases its destination and UV" {
+    var vertices = std.ArrayListUnmanaged(paper.Vertex){};
+    defer vertices.deinit(std.heap.page_allocator);
+    const Draw = struct {
+        fn fail() error{Stopped}!void {
+            texCoord(0.3, 0.7);
+            return error.Stopped;
+        }
+    };
+    try std.testing.expectError(error.Stopped, record(&vertices, Draw.fail, .{}));
+    try std.testing.expect(recording == null);
+    try record(&vertices, tri, .{ v(0, 0, 0), v(1, 0, 0), v(0, 1, 0), Color.white });
+    try std.testing.expectEqual(@as(usize, 3), vertices.items.len);
+    for (vertices.items) |vertex| try std.testing.expectEqual(rl.Vector2.init(0, 0), vertex.uv);
 }

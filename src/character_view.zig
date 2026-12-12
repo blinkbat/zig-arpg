@@ -264,7 +264,7 @@ pub const State = struct {
             .passives => s.drawTree(font, g, p, pad, alpha),
             .spells => {
                 hud.label(font, "Firebolt", p.x + 46, p.y + 119, 27, 0, ivory);
-                button(font, p.row(1), if (g.memorized == .firebolt) "Memorized" else "Memorize", g.atCrystal() and g.memorized == null, alpha);
+                button(font, p.row(1), if (g.memorized == .firebolt) "Memorized" else "Memorize", g.canMemorizeFirebolt(), alpha);
                 hud.label(font, "Cast through a wand or staff.", p.x + 48, p.y + 255, 23, 0, ivory);
                 hud.label(font, "Casting uses stamina and mana.", p.x + 48, p.y + 296, 23, 0, ivory);
                 if (s.message) |msg| hud.label(font, msg, p.x + 48, p.y + 383, 20, 0, gild);
@@ -303,7 +303,7 @@ pub const State = struct {
         const at_crystal = g.atCrystal();
         var cost: [56]u8 = undefined;
         const label = std.fmt.bufPrintZ(&cost, "Buy point  /  {d} souls  ({s})", .{ game.Game.passive_price, controls.bindings.model.hint(pad) }) catch unreachable;
-        button(font, p.buy(), label, at_crystal and g.souls >= game.Game.passive_price and g.passives.canBuy(), alpha);
+        button(font, p.buy(), label, at_crystal and g.passives.canBuy(g.souls, game.Game.passive_price), alpha);
         if (s.focus != .root) button(font, p.nodeAction(), if (owned) "Refund" else "Allocate", at_crystal and
             (if (owned) g.passives.canRefund(s.focus) else g.passives.canAllocate(s.focus)), alpha);
         if (s.message) |msg| {

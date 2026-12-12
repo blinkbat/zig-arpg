@@ -697,7 +697,20 @@ pub const Ground = struct {
         g.prepareRoutes();
     }
 
+    pub fn copySurface(g: *Ground, source: *const Ground) void {
+        g.* = source.*;
+        g.serial = builds.fetchAdd(1, .monotonic) + 1;
+    }
+
     pub fn buildSurface(g: *Ground, w: *const world.World) void {
+        g.buildSurfaceWith(w, true);
+    }
+
+    pub fn buildEditorSurface(g: *Ground, w: *const world.World) void {
+        g.buildSurfaceWith(w, false);
+    }
+
+    fn buildSurfaceWith(g: *Ground, w: *const world.World, comptime sight_bounds: bool) void {
         const grid = &w.terrain;
         g.serial = builds.fetchAdd(1, .monotonic) + 1;
         g.cover_version = 0;
@@ -737,33 +750,25 @@ pub const Ground = struct {
         g.stranded_water = false;
         g.lowest = 0;
         g.highest = 0;
-        var tiles: [rise_tiles * rise_tiles]TileRise = @splat(.{});
         // Paint left past a shrunk floor stays in the grid; the floor and the ring its banks read decide the extremes.
         const on_floor = Window.floor(g.hx, g.hz);
         const counted = Window{ .i0 = on_floor.i0 -| 1, .i1 = @min(on_floor.i1 + 1, side - 1), .j0 = on_floor.j0 -| 1, .j1 = @min(on_floor.j1 + 1, side - 1) };
-        for (0..side) |j| {
-            const cells = row(&g.cells, j);
-            const waters = row(&grid.water, j);
-            const row_counted = j >= counted.j0 and j <= counted.j1;
-            for (tiles[tileIndex(0, j / rise_tile)..][0..rise_tiles], 0..) |*tile, ti| {
-                const first = ti * rise_tile;
-                var peak = -std.math.inf(f32);
-                for (cells[first..][0..rise_tile], waters[first..][0..rise_tile], first..) |*k, water, i| {
-                    if (water != dry and !k.wet) g.stranded_water = true;
-                    peak = @max(peak, k.upperBound());
-                    if (!row_counted or i < counted.i0 or i > counted.i1) continue;
-                    if (k.y != 0 or k.sloped() or k.wet) g.flat = false;
-                    g.lowest = @min(g.lowest, k.low());
-                    g.highest = @max(g.highest, k.upperBound());
-                }
-                tile.inner = @max(tile.inner, peak);
-                tile.west = @max(tile.west, cells[first].upperBound());
-                tile.east = @max(tile.east, cells[first + rise_tile - 1].upperBound());
-                if (j % rise_tile == 0) tile.north = peak;
-                if (j % rise_tile == rise_tile - 1) tile.south = peak;
+        if (sight_bounds) {
+            g.buildSurfaceBounds(grid, counted);
+        } else {
+            for (counted.j0..counted.j1 + 1) |j| {
+                for (row(&g.cells, j)[counted.i0 .. counted.i1 + 1]) |*k| g.measureCell(k);
             }
+            if (g.water_window) |window| {
+                var stored = window.cells();
+                while (stored.next()) |c| {
+                    if (grid.water[c] == dry or g.cells[c].wet) continue;
+                    g.stranded_water = true;
+                    break;
+                }
+            }
+            @memset(&g.rise_bounds, std.math.inf(f32));
         }
-        g.buildRiseBounds(&tiles);
         for (w.placements.items) |p| {
             if (p.kind != .ladder) continue;
             const site = cliffCells(p, g.hx, g.hz) orelse continue;
@@ -790,6 +795,36 @@ pub const Ground = struct {
                     !g.fitsBody(at.x, at.z, at.y)) ladder.usable = false;
             }
         }
+    }
+
+    fn measureCell(g: *Ground, k: *const Cell) void {
+        if (k.y != 0 or k.sloped() or k.wet) g.flat = false;
+        g.lowest = @min(g.lowest, k.low());
+        g.highest = @max(g.highest, k.upperBound());
+    }
+
+    fn buildSurfaceBounds(g: *Ground, grid: *const Grid, counted: Window) void {
+        var tiles: [rise_tiles * rise_tiles]TileRise = @splat(.{});
+        for (0..side) |j| {
+            const cells = row(&g.cells, j);
+            const waters = row(&grid.water, j);
+            const row_counted = j >= counted.j0 and j <= counted.j1;
+            for (tiles[tileIndex(0, j / rise_tile)..][0..rise_tiles], 0..) |*tile, ti| {
+                const first = ti * rise_tile;
+                var peak = -std.math.inf(f32);
+                for (cells[first..][0..rise_tile], waters[first..][0..rise_tile], first..) |*k, water, i| {
+                    if (water != dry and !k.wet) g.stranded_water = true;
+                    peak = @max(peak, k.upperBound());
+                    if (row_counted and i >= counted.i0 and i <= counted.i1) g.measureCell(k);
+                }
+                tile.inner = @max(tile.inner, peak);
+                tile.west = @max(tile.west, cells[first].upperBound());
+                tile.east = @max(tile.east, cells[first + rise_tile - 1].upperBound());
+                if (j % rise_tile == 0) tile.north = peak;
+                if (j % rise_tile == rise_tile - 1) tile.south = peak;
+            }
+        }
+        g.buildRiseBounds(&tiles);
     }
 
     pub fn floor(g: *const Ground) world.Floor {
@@ -1733,6 +1768,28 @@ pub fn paint(w: *world.World, x0: f32, x1: f32, z0: f32, z1: f32, level: i8) voi
         const m = center(index(i, j));
         if (m[0] > x0 and m[0] < x1 and m[1] > z0 and m[1] < z1) w.terrain.levels[index(i, j)] = level;
     };
+}
+
+test "editor surface skips sight bounds and keeps ramp, cliff and water data" {
+    var map = try world.loadBundled(world.terrain_fixture);
+    defer map.deinit();
+    const outside = cellAt(95.25, 95.25).?;
+    map.terrain.levels[outside] = max_level;
+    map.terrain.water[outside] = 0;
+    const full = try std.testing.allocator.create(Ground);
+    defer std.testing.allocator.destroy(full);
+    full.buildSurface(&map);
+    const preview = try std.testing.allocator.create(Ground);
+    defer std.testing.allocator.destroy(preview);
+    preview.buildEditorSurface(&map);
+    try std.testing.expectEqual(full.flat, preview.flat);
+    try std.testing.expectEqual(full.lowest, preview.lowest);
+    try std.testing.expectEqual(full.highest, preview.highest);
+    try std.testing.expect(full.stranded_water and preview.stranded_water);
+    try std.testing.expectEqual(full.water_window, preview.water_window);
+    try std.testing.expectEqualDeep(full.ladders.constSlice(), preview.ladders.constSlice());
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&full.corners), std.mem.asBytes(&preview.corners));
+    try std.testing.expect(preview.staysBelowUntil(.{ 0, 0 }, 1, 0, 0, preview.highest) == null);
 }
 
 test "each tile's rise bound is the highest cell in it and the ring around it, or the floor past the edge" {

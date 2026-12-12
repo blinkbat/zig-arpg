@@ -91,7 +91,7 @@ fn seatHash(e: *const editor.Editor) u64 {
     return h.final();
 }
 
-const Draw = struct { array: ?paper.VertexArray, run: paper.Run, matrix: rl.Matrix, casts_shadow: bool };
+const Draw = struct { array: ?paper.VertexArray, run: paper.Run, matrix: rl.Matrix, casts_shadow: bool, debris_anchor: V = v(0, 0, 0) };
 const Caster = struct { vao: u32, run: paper.Run, matrix: rl.Matrix };
 const Specimen = struct { batch: grove.Batch, used: u64 };
 const CollectionInputs = struct {
@@ -377,7 +377,10 @@ pub const View = struct {
         b.* = .{ .mesh = try grove.Mesh.snapshot(&e.map, recipes, area.cuts()), .stamp = view.stamp, .ground_serial = e.builtGround().serial };
         errdefer b.mesh.deinit();
         b.replacements = previous.changedBatches(&b.mesh);
-        b.thread = try std.Thread.spawn(.{}, Bake.run, .{b});
+        if (b.replacements.count() == 0) {
+            b.result = {};
+            b.done.store(true, .release);
+        } else b.thread = try std.Thread.spawn(.{}, Bake.run, .{b});
         view.bake = b;
         view.seats = seatHash(e);
         view.stale = false;
@@ -406,7 +409,13 @@ pub const View = struct {
     fn installBake(view: *View, b: *Bake, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         try b.result;
         try b.mesh.upload();
-        try area.loadEditorOn(&b.mesh.world, b.ground.?);
+        const ground = e.groundNow();
+        const baked_ground = b.ground orelse if (ground.serial == b.ground_serial) ground else from_snapshot: {
+            b.ground = try grove.groundOf(&b.mesh.world);
+            break :from_snapshot b.ground.?;
+        };
+        try area.loadEditorOn(&b.mesh.world, baked_ground);
+        b.mesh.ground_serial = area.groundMap().serial;
         renderer.dropCachedShadows();
         b.mesh.retainBatches(&renderer.grove, b.replacements);
         renderer.grove.deinit();
@@ -420,7 +429,6 @@ pub const View = struct {
         renderer.grove.hide(&view.live);
         view.bakes += 1;
         view.last_collection = null;
-        const ground = e.groundNow();
         if (ground.serial != b.ground_serial and !view.stale and renderer.grove.footingMoved(ground)) view.markStale();
     }
 
@@ -452,7 +460,7 @@ pub const View = struct {
         }
         try view.collect(e, looks.generators, area);
         renderer.scene = .{
-            .props = .{ .gates = view.gates.constSlice(), .braziers = view.braziers.constSlice(), .ground = e.builtGround(), .cull = false },
+            .props = .{ .gates = view.gates.constSlice(), .braziers = view.braziers.constSlice(), .ground = e.builtGround() },
             .bridges = view.bridges.constSlice(),
             .live = .{ .ctx = view, .draw = drawLive },
             .moved = view.live_moved,
@@ -547,6 +555,7 @@ pub const View = struct {
         if (p.id != world.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
         const matrices = grove.liveMatrices(p, ground, c.recipes, batch.items);
+        const debris_anchor = if (p.kind.floating()) grove.floatingAnchor(p, ground.seat(p), ground) else v(0, 0, 0);
         for (batch.items, matrices.constSlice()) |item, matrix| {
             if (item.count == 0) continue;
             try view.draws.append(gpa, .{
@@ -554,6 +563,7 @@ pub const View = struct {
                 .run = .{ .first = item.first, .count = item.count },
                 .matrix = matrix,
                 .casts_shadow = grove.castsShadow(p.kind),
+                .debris_anchor = debris_anchor,
             });
         }
     }
@@ -604,17 +614,30 @@ fn drawLive(ctx: *const anyopaque, shader: rl.Shader, pass: lighting.Renderer.Li
     const view_projection = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
     defer paper.endVertexArrays();
     const mvp_location = shader.locs[@intFromEnum(rl.ShaderLocationIndex.matrix_mvp)];
+    var debris_anchor = v(0, 0, 0);
     for (view.draws.items) |d| {
         if (pass == .shadow and !d.casts_shadow) continue;
         const array = d.array orelse continue;
         switch (pass) {
-            .surface => |model| gl.rlSetUniformMatrix(model, d.matrix),
+            .surface => |locations| {
+                gl.rlSetUniformMatrix(locations.model, d.matrix);
+                if (!std.meta.eql(debris_anchor, d.debris_anchor)) {
+                    debris_anchor = d.debris_anchor;
+                    gl.rlSetUniform(locations.debris_anchor, &debris_anchor, @intFromEnum(rl.ShaderUniformDataType.vec3), 1);
+                }
+            },
             .shadow => gl.rlSetUniformMatrix(mvp_location, rl.math.matrixMultiply(d.matrix, view_projection)),
         }
         var once = paper.Run.Once{ .run = d.run };
         array.drawRuns(&once);
     }
-    if (pass == .surface) gl.rlSetUniformMatrix(pass.surface, rl.math.matrixIdentity());
+    if (pass == .surface) {
+        gl.rlSetUniformMatrix(pass.surface.model, rl.math.matrixIdentity());
+        if (debris_anchor.z < 0) {
+            const clear = v(0, 0, 0);
+            gl.rlSetUniform(pass.surface.debris_anchor, &clear, @intFromEnum(rl.ShaderUniformDataType.vec3), 1);
+        }
+    }
 }
 
 const Segment = struct { a: V, b: V, color: rl.Color };
@@ -840,6 +863,33 @@ test "moving and posing a live tree reuses its specimen for every surface and sh
         try std.testing.expectEqual(i, view.casters.items.len);
         try std.testing.expectEqual(i, view.draws.items.len);
     }
+}
+
+test "a fixture-only bake reuses the current surface and refreshes arena cache identity" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const gate = try e.place(.{ .kind = .gate, .x = 1, .z = 2 });
+    const editor_serial = e.groundNow().serial;
+    var renderer: lighting.Renderer = undefined;
+    renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    defer renderer.grove.deinit();
+    e.map.get(gate).?.x += 1;
+    e.touchGeometry(gate, .gate);
+
+    var view = View{};
+    defer view.deinit();
+    const previous_serial = area.groundMap().serial;
+    try view.startBake(&e, &renderer.grove, .{}, area);
+    try std.testing.expect(view.bake.?.thread == null and view.bake.?.ground == null);
+    view.finishBake(&e, &renderer, area);
+    try std.testing.expectEqual(@as(usize, 1), view.bakes);
+    try std.testing.expectEqual(@as(f32, 2), area.gates()[0].x);
+    try std.testing.expectEqual(editor_serial, e.builtGround().serial);
+    const arena_serial = area.groundMap().serial;
+    try std.testing.expect(arena_serial != editor_serial and arena_serial != previous_serial);
+    try std.testing.expectEqual(arena_serial, renderer.grove.ground_serial);
 }
 
 test "moving the hero start and placing a foe updates the posed actors without a grove bake" {

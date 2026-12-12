@@ -527,7 +527,7 @@ pub const Editor = struct {
 
     pub fn groundNow(e: *Editor) *const terrain.Ground {
         if (e.ground_stale) {
-            e.ground.buildSurface(&e.map);
+            e.ground.buildEditorSurface(&e.map);
             e.ground_stale = false;
         }
         return &e.ground;
@@ -551,6 +551,10 @@ pub const Editor = struct {
 
     pub fn fadeMessage(e: *Editor, dt: f32) void {
         e.message_time = @max(0, e.message_time - dt);
+    }
+
+    pub fn messageOpacity(e: *const Editor) f32 {
+        return calc.window(message_seconds - e.message_time, 0, message_fade, message_seconds - message_fade, message_seconds);
     }
 
     pub fn refuse(e: *Editor, refusal: jitter.Refusal, kind: world.Kind) void {
@@ -1056,7 +1060,13 @@ pub const Editor = struct {
                 e.refuse(.full, original.kind);
                 continue;
             }
-            const copy = try e.map.add(jitter.reroll(original, e.prng.random()));
+            const placement = jitter.reroll(original, e.prng.random());
+            const refusal = e.wetOr(placement, .ok);
+            if (refusal != .ok) {
+                e.refuse(refusal, placement.kind);
+                continue;
+            }
+            const copy = try e.map.add(placement);
             census.add(original.kind);
             e.touch(copy, original.kind);
             try copies.append(gpa, copy);
@@ -1541,7 +1551,7 @@ pub const Editor = struct {
 
     pub fn placeGhost(e: *Editor) !?u32 {
         const g = e.ghost orelse return null;
-        e.ghost_state = e.check(g, &.{});
+        e.ghost_state = e.checkGhost(g);
         if (e.ghost_state != .ok) return null;
         const id = try e.place(g);
         e.ghost = null;
@@ -1680,8 +1690,6 @@ pub fn kindLabel(kind: Kind) [:0]const u8 {
         .vine_cave => "Vine-covered cave",
         .cliff_vines => "Cliff vines",
         .cave_exit => "Cave exit",
-        .trunk_bridge => "Trunk bridge",
-        .snag_bridge => "Snag bridge",
         else => if (world.sameTag(wardrobe.Model, kind)) |model| model.name() else ui.tagTitle(kind),
     };
 }
@@ -1706,6 +1714,23 @@ pub const Menu = struct {
 // Idle time after which a run of wheel ticks or look edits becomes one undo entry.
 pub const settle_seconds: f32 = 0.4;
 const message_seconds: f32 = 3;
+const message_fade = @import("vision.zig").TerrainFade.seconds;
+
+test "editor messages fade in and out before expiring" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    try std.testing.expectEqual(@as(f32, 0), e.messageOpacity());
+    e.say("Saved", .{});
+    try std.testing.expectEqual(@as(f32, 0), e.messageOpacity());
+    e.fadeMessage(message_fade / 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), e.messageOpacity(), 0.001);
+    e.fadeMessage(message_fade);
+    try std.testing.expectEqual(@as(f32, 1), e.messageOpacity());
+    e.fadeMessage(message_seconds - 2 * message_fade);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), e.messageOpacity(), 0.001);
+    e.fadeMessage(message_fade);
+    try std.testing.expectEqual(@as(f32, 0), e.messageOpacity());
+}
 
 const testing = std.testing;
 
@@ -2032,6 +2057,26 @@ test "undoing a pond refuses a stationary water placement ghost" {
         e.rollGhost(1, 1);
         try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
     }
+}
+
+test "floating debris left by a drained pond can only be duplicated after refilling" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    const x = 0.25;
+    const z = 0.25;
+    try e.pour(x, z, false);
+    const original = try e.place(.{ .kind = .floating_crate, .x = x, .z = z });
+    e.select(original, false);
+    try e.pour(x, z, true);
+    try e.duplicateSelection();
+    try testing.expectEqual(@as(usize, 1), e.map.count(.floating_crate));
+    try testing.expect(e.selected(original));
+
+    try e.pour(x, z, false);
+    try e.duplicateSelection();
+    try testing.expectEqual(@as(usize, 2), e.map.count(.floating_crate));
 }
 
 test "a mid-gesture save becomes a clean redo point when the gesture ends at the saved position" {

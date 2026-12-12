@@ -76,10 +76,14 @@ const PixelRect = struct {
 
     fn forSphere(projection: render_target.OrthoProjection, center: V, radius: f32, width: i32, height: i32) ?PixelRect {
         const b = projection.sphere(center, radius);
-        const x = edge(b.x - b.rx, width, false);
-        const y = edge(b.y - b.ry, height, false);
-        const right = edge(b.x + b.rx, width, true);
-        const top = edge(b.y + b.ry, height, true);
+        return fromClipBounds(.init(b.x - b.rx, b.y - b.ry), .init(b.x + b.rx, b.y + b.ry), width, height);
+    }
+
+    fn fromClipBounds(low: rl.Vector2, high: rl.Vector2, width: i32, height: i32) ?PixelRect {
+        const x = edge(low.x, width, false);
+        const y = edge(low.y, height, false);
+        const right = edge(high.x, width, true);
+        const top = edge(high.y, height, true);
         if (x >= right or y >= top) return null;
         return .{ .x = x, .y = y, .width = right - x, .height = top - y };
     }
@@ -97,7 +101,7 @@ const PixelRect = struct {
 const FadedFoes = struct {
     const Entry = struct {
         foe: usize,
-        rect: ?PixelRect,
+        rect: PixelRect,
         region: ?art.Region,
         depth: f32,
 
@@ -116,19 +120,14 @@ const FadedFoes = struct {
             if (opacity <= 0 or opacity >= 1) continue;
             const bounds = actors.foes[i].?.bounds();
             const rect = if (projection) |ortho|
-                PixelRect.forSphere(ortho, bounds.center, bounds.radius, w, h)
+                PixelRect.forSphere(ortho, bounds.center, bounds.radius, w, h) orelse continue
             else
                 PixelRect{ .x = 0, .y = 0, .width = w, .height = h };
-            const region: ?art.Region = if (projection) |ortho| if (rect) |r| r.region(ortho, w, h) else null else null;
+            const region: ?art.Region = if (projection) |ortho| rect.region(ortho, w, h) else null;
             faded.entries.appendAssumeCapacity(.{ .foe = i, .rect = rect, .region = region, .depth = rl.math.vector3DotProduct(bounds.center, forward) });
         }
         if (faded.entries.len > max_layers) std.mem.sort(Entry, faded.entries.slice(), {}, Entry.farther);
-        var batches = std.mem.window(Entry, faded.entries.constSlice(), max_layers, max_layers);
-        while (batches.next()) |batch| {
-            var visible: usize = 0;
-            for (batch) |entry| visible += @intFromBool(entry.rect != null);
-            faded.layers = @max(faded.layers, visible);
-        }
+        faded.layers = @min(faded.entries.len, max_layers);
         return faded;
     }
 };
@@ -205,7 +204,7 @@ fn sunTarget(direction: V, focus: V) V {
     return rl.math.vector3Add(rl.math.vector3Add(rl.math.vector3Scale(right, x), rl.math.vector3Scale(up, y)), rl.math.vector3Scale(direction, depth));
 }
 
-const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, itemCount, @"itemLights[0]", crystalCount, @"crystalLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, trunkCount, model, time, flamePass, rain, actorDither, submergedFish, debrisTime, mirrorPass, waterPlane, waterLook, reflectionFadeHeight };
+const Uniform = enum { sunlightVP, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, itemCount, @"itemLights[0]", crystalCount, @"crystalLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, trunkCount, model, time, flamePass, rain, actorDither, submergedFish, debrisTime, liveDebrisAnchor, mirrorPass, waterPlane, waterLook, reflectionFadeHeight };
 const Uniforms = render_target.Locations(Uniform);
 const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
 
@@ -365,13 +364,13 @@ const surface_fragment = blk: {
         \\uniform int {s};
         \\vec4 stoneFootprint(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
         \\vec2 stoneSpan(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0).xy; }}
-        \\mat2 blockFrame(int i, int row) {{ vec2 a = texelFetch(mapData, ivec2(i, row), 0).xy; return mat2(a.x, a.y, -a.y, a.x); }}
-        \\mat2 stoneFrame(int i) {{ return blockFrame(i, {d}); }}
+        \\mat2 blockFrame(vec2 a) {{ return mat2(a.x, a.y, -a.y, a.x); }}
+        \\vec4 stoneAxisInset(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
         \\vec4 sightFootprint(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\mat2 sightFrame(int i) {{ return blockFrame(i, {d}); }}
+        \\mat2 sightFrame(int i) {{ return blockFrame(texelFetch(mapData, ivec2(i, {d}), 0).xy); }}
         \\vec3 trunkAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0).xyz; }}
         \\vec4 brazierAt(int i) {{ return texelFetch(mapData, ivec2(i, {d}), 0); }}
-        \\const float visionCell = {d}, binTile = {d};
+        \\const float binTile = {d};
         \\const int binTiles = {d}, runTexels = {d};
         \\ivec2 binTexel(int i) {{ int w = textureSize(mapData, 0).x; return ivec2(i % w, {d} + i / w); }}
         \\ivec2 binTileAt(vec2 p) {{ return clamp(ivec2(floor(p / binTile)) + binTiles / 2, ivec2(0), ivec2(binTiles - 1)); }}
@@ -380,7 +379,7 @@ const surface_fragment = blk: {
         \\ivec2 tileFires(vec2 p) {{ return tileRun({d}, binTileAt(p)); }}
         \\int binnedEntry(int k) {{ return int(texelFetch(mapData, binTexel({d} * runTexels + k / 4), 0)[k % 4]); }}
         \\
-    , .{ map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.sight_footprint), @intFromEnum(MapRow.sight_axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), vision.cell_size, bin_tile, bin_tiles, run_texels, map_rows, @intFromEnum(BinTable.stones), @intFromEnum(BinTable.fires), bin_tables }) ++
+    , .{ map_count_names, @intFromEnum(MapRow.footprint), @intFromEnum(MapRow.span), @intFromEnum(MapRow.axis), @intFromEnum(MapRow.sight_footprint), @intFromEnum(MapRow.sight_axis), @intFromEnum(MapRow.trunk), @intFromEnum(MapRow.brazier), bin_tile, bin_tiles, run_texels, map_rows, @intFromEnum(BinTable.stones), @intFromEnum(BinTable.fires), bin_tables }) ++
         std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, fireReach = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
             arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.fire_reach, vision.falloff_fraction, vision.murk_reach,
         });
@@ -446,10 +445,21 @@ const GroundRows = struct {
     }
 };
 
+const ShapeTexel = extern struct {
+    level: f32,
+    x_or_corners: f32,
+    z_or_corner_flag: f32,
+    water: f32,
+};
+
 // Ramps slope on one axis, so two occupied slope channels mark a flat cell with rounded corners.
-// `ground_texel_glsl` reads these channels back by name.
 fn groundTexel(k: terrain.Cell, corners: u32) [4]f32 {
-    return .{ k.y, if (corners == 0) k.gx else @floatFromInt(corners), if (corners == 0) k.gz else 1, if (k.wet) k.water else dry_water };
+    return @bitCast(ShapeTexel{
+        .level = k.y,
+        .x_or_corners = if (corners == 0) k.gx else @floatFromInt(corners),
+        .z_or_corner_flag = if (corners == 0) k.gz else 1,
+        .water = if (k.wet) k.water else dry_water,
+    });
 }
 
 // The surface shader blends each cell's cover with the cells this many steps around it.
@@ -559,20 +569,35 @@ test "painting cover invalidates the surrounding uniform neighborhoods and undo 
     }
 }
 
+fn texelChannel(comptime T: type, comptime field: []const u8) usize {
+    return @offsetOf(T, field) / @sizeOf(f32);
+}
+
 const ground_texel_glsl = blk: {
     std.debug.assert(terrain.corner_bits * terrain.turns.len <= std.math.floatMantissaBits(f32) + 1);
     break :blk std.fmt.comptimePrint(
-        \\float cellLevel(vec4 k) {{ return k.x; }}
-        \\vec4 withLevel(vec4 k, float level) {{ k.x = level; return k; }}
-        \\vec2 cellSlope(vec4 k) {{ return k.yz; }}
-        \\float cellWater(vec4 k) {{ return k.w; }}
-        \\bool hasCorners(vec4 k) {{ return k.y != 0.0 && k.z != 0.0; }}
-        \\int cornerProfile(vec4 k, int n) {{ return ((int(k.y) >> ({d} * n)) & {d}) - 1; }}
-        \\int coverMaterial(vec4 c) {{ return int(c[{d}]); }}
-        \\int coverBorder(vec4 c) {{ return int(c[{d}]); }}
-        \\bool coverSettled(vec4 c) {{ return c[{d}] > 0.5; }}
+        \\float cellLevel(vec4 k) {{ return k[{[level]d}]; }}
+        \\vec4 withLevel(vec4 k, float level) {{ k[{[level]d}] = level; return k; }}
+        \\vec2 cellSlope(vec4 k) {{ return vec2(k[{[slope_x]d}], k[{[slope_z]d}]); }}
+        \\float cellWater(vec4 k) {{ return k[{[water]d}]; }}
+        \\vec4 dryCell() {{ vec4 k = vec4(0.0); k[{[water]d}] = dryWater; return k; }}
+        \\bool hasCorners(vec4 k) {{ return k[{[slope_x]d}] != 0.0 && k[{[slope_z]d}] != 0.0; }}
+        \\int cornerProfile(vec4 k, int n) {{ return ((int(k[{[slope_x]d}]) >> ({[corner_bits]d} * n)) & {[corner_mask]d}) - 1; }}
+        \\int coverMaterial(vec4 c) {{ return int(c[{[material]d}]); }}
+        \\int coverBorder(vec4 c) {{ return int(c[{[border]d}]); }}
+        \\bool coverSettled(vec4 c) {{ return c[{[settled]d}] > 0.5; }}
         \\
-    , .{ terrain.corner_bits, terrain.corner_mask, @offsetOf(CoverTexel, "material") / @sizeOf(f32), @offsetOf(CoverTexel, "border") / @sizeOf(f32), @offsetOf(CoverTexel, "settled") / @sizeOf(f32) });
+    , .{
+        .level = texelChannel(ShapeTexel, "level"),
+        .slope_x = texelChannel(ShapeTexel, "x_or_corners"),
+        .slope_z = texelChannel(ShapeTexel, "z_or_corner_flag"),
+        .water = texelChannel(ShapeTexel, "water"),
+        .corner_bits = terrain.corner_bits,
+        .corner_mask = terrain.corner_mask,
+        .material = texelChannel(CoverTexel, "material"),
+        .border = texelChannel(CoverTexel, "border"),
+        .settled = texelChannel(CoverTexel, "settled"),
+    });
 };
 
 // Named as the surface shader's count uniforms, which are declared from these names.
@@ -638,7 +663,8 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
         fn write(t: [][4]f32, w: usize, i: usize, box: arena.Block) void {
             at(t, w, .footprint, i).* = .{ box.x, box.z, box.w, box.d };
             at(t, w, .span, i).* = .{ box.top, box.bottom, 0, 0 };
-            at(t, w, .axis, i).* = .{ box.turn.c, box.turn.s, 0, 0 };
+            const inset = art.stoneFogInset(box);
+            at(t, w, .axis, i).* = .{ box.turn.c, box.turn.s, inset.x, inset.y };
         }
     }.write;
     for (boxes, 0..) |box, i| stone(texels, width, i, box);
@@ -739,7 +765,7 @@ pub const Renderer = struct {
     scene: ?Scene = null,
 
     pub const Live = struct {
-        pub const Pass = union(enum) { surface: i32, shadow };
+        pub const Pass = union(enum) { surface: struct { model: i32, debris_anchor: i32 }, shadow };
         ctx: *const anyopaque,
         draw: *const fn (ctx: *const anyopaque, shader: rl.Shader, pass: Pass) void,
     };
@@ -1007,11 +1033,32 @@ pub const Renderer = struct {
         for (r.layers[0..needed]) |*slot| _ = try render_target.ensureWithDepth(slot, width, height, true, source.format);
     }
 
+    fn discardWrongExtent(slot: *?rl.RenderTexture2D, width: i32, height: i32, framebuffer: *?u32) void {
+        const target = slot.* orelse return;
+        if (render_target.matchesExtent(target, width, height)) return;
+        framebuffer.* = framebuffer.* orelse gl.rlGetActiveFramebuffer();
+        rl.unloadRenderTexture(target);
+        slot.* = null;
+    }
+
     fn prepareTargets(r: *Renderer, width: i32, height: i32, layers: usize, water: bool, reflecting: bool) !void {
+        const mirror_w = @max(1, @divTrunc(width, 2));
+        const mirror_h = @max(1, @divTrunc(height, 2));
+        var framebuffer: ?u32 = null;
+        for (r.layers[layers..]) |*slot| discardWrongExtent(slot, width, height, &framebuffer);
+        if (!water or !reflecting) discardWrongExtent(&r.water_mirror, mirror_w, mirror_h, &framebuffer);
+        if (!water) if (r.backdrop) |backdrop| {
+            if (!render_target.matchesExtent(backdrop.target, width, height)) {
+                framebuffer = framebuffer orelse gl.rlGetActiveFramebuffer();
+                backdrop.deinit();
+                r.backdrop = null;
+            }
+        };
+        if (framebuffer) |active| gl.rlEnableFramebuffer(active);
         try r.prepareLayers(width, height, layers);
         if (water) {
             try render_target.Backdrop.ensure(&r.backdrop, width, height);
-            if (reflecting) _ = try render_target.ensure(&r.water_mirror, @max(1, @divTrunc(width, 2)), @max(1, @divTrunc(height, 2)), true);
+            if (reflecting) _ = try render_target.ensure(&r.water_mirror, mirror_w, mirror_h, true);
         }
     }
 
@@ -1103,7 +1150,9 @@ pub const Renderer = struct {
         art.world(&r.grove, .view, r.surface, scene);
         r.figures.chests.mesh.draw(r.surface, r.paper.id);
         r.drawDithered(&r.figures.bridges.mesh);
-        if (r.scene) |edit| if (edit.live) |live| live.draw(live.ctx, r.surface, .{ .surface = r.uniforms.get(.model) });
+        if (r.scene) |edit| if (edit.live) |live| live.draw(live.ctx, r.surface, .{
+            .surface = .{ .model = r.uniforms.get(.model), .debris_anchor = r.uniforms.get(.liveDebrisAnchor) },
+        });
     }
 
     fn drawCaves(r: *Renderer) void {
@@ -1116,22 +1165,31 @@ pub const Renderer = struct {
         r.set(.terrainPass, true);
     }
 
-    fn drawWater(r: *Renderer, scene: art.Props, view: @import("grove.zig").View, levels: ground_art.WaterLevels, camera: rl.Camera3D, view_source: rl.Vector4, width: i32, height: i32, reflecting: bool) void {
+    fn drawWater(r: *Renderer, scene: art.Props, view: @import("grove.zig").View, water: ground_art.VisibleWater, camera: rl.Camera3D, view_source: rl.Vector4, width: i32, height: i32, reflecting: bool) void {
         if (!reflecting) return ground_art.water(scene.ground, view, r.surface);
         const framebuffer = gl.rlGetActiveFramebuffer();
         const modelview = gl.rlGetMatrixModelview();
-        var planes = levels.iterator(.{});
+        const mirror = r.water_mirror.?;
+        const mirror_w = mirror.texture.width;
+        const mirror_h = mirror.texture.height;
+        const coverage = if (water.bounds) |bounds| PixelRect.fromClipBounds(bounds.low, bounds.high, mirror_w, mirror_h) else null;
+        const crop = coverage != null and (coverage.?.width < mirror_w or coverage.?.height < mirror_h);
+        var planes = water.levels.iterator(.{});
         while (planes.next()) |index| {
             const level = ground_art.waterHeight(index);
             r.set(.waterPlane, level);
-            const mirror = r.water_mirror.?;
             render_target.bindUnit(SceneSampler.mirrorColor.slot(), null);
             render_target.bindUnit(SceneSampler.mirrorDepth.slot(), null);
             gl.rlEnableFramebuffer(mirror.id);
-            gl.rlViewport(0, 0, mirror.texture.width, mirror.texture.height);
+            gl.rlViewport(0, 0, mirror_w, mirror_h);
             gl.rlColorMask(true, true, true, true);
             gl.rlDisableColorBlend();
             rl.clearBackground(.blank);
+            if (crop) {
+                const rect = coverage.?;
+                gl.rlEnableScissorTest();
+                gl.rlScissor(rect.x, rect.y, rect.width, rect.height);
+            }
             const reflection = waterReflection(level);
             gl.rlSetMatrixModelview(rl.math.matrixMultiply(reflection, modelview));
             r.set(.mirrorPass, true);
@@ -1140,6 +1198,7 @@ pub const Renderer = struct {
             r.drawScenery(scene);
             gl.rlDrawRenderBatchActive();
             r.drawCaves();
+            if (crop) gl.rlDisableScissorTest();
             r.set(.mirrorPass, false);
             r.set(.eye, camera.position);
             r.set(.viewSource, view_source);
@@ -1163,9 +1222,9 @@ pub const Renderer = struct {
 
     fn drawOpaqueFoeMembranes(r: *Renderer, actors: *const art.Actors, region: ?*const art.Region) void {
         for (actors.visibility, 0..) |opacity, i| {
-            if (opacity < 1) continue;
+            if (opacity < 1 or r.figures.membranes[i].uploaded == 0) continue;
             const pose = actors.foes[i].?;
-            if (!pose.hasMembrane() or !art.Region.reaches(region, pose.bounds())) continue;
+            if (!art.Region.reaches(region, pose.bounds())) continue;
             actors.drawMembrane(i, &r.figures, r.surface, r.paper.id);
         }
     }
@@ -1178,8 +1237,18 @@ pub const Renderer = struct {
 
     fn drawFoesAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, camera: rl.Camera3D, faded: *const FadedFoes, area: *arena.Arena) void {
         r.set(.solidFoe, true);
-        for (actors.visibility, 0..) |opacity, i| {
-            if (opacity >= 1) actors.drawFoe(i, &r.figures, r.surface, r.paper.id);
+        {
+            var bound = false;
+            defer if (bound) paper.endVertexArrays();
+            for (actors.visibility, 0..) |opacity, i| {
+                const mesh = &r.figures.foes[i];
+                if (opacity < 1 or mesh.uploaded == 0) continue;
+                if (!bound) {
+                    _ = paper.beginVertexArrays(r.surface, r.paper.id);
+                    bound = true;
+                }
+                mesh.drawBound();
+            }
         }
         var effects: art.EffectLayers = undefined;
         const screen = screenRegion(camera);
@@ -1194,18 +1263,17 @@ pub const Renderer = struct {
         const scene = gl.rlGetActiveFramebuffer();
         var limits: [max_layers][4]i32 = undefined;
         var opacities: [max_layers]f32 = undefined;
-        var count: usize = 0;
+        const count = batch.len;
         var region: [4]i32 = .{ std.math.maxInt(i32), std.math.maxInt(i32), 0, 0 };
         gl.rlEnableScissorTest();
         defer gl.rlDisableScissorTest();
-        for (batch) |entry| {
-            const rect = entry.rect orelse continue;
+        for (batch, 0..) |entry, index| {
+            const rect = entry.rect;
             const foe = entry.foe;
-            const layer = r.layers[count].?;
-            limits[count] = .{ rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
-            opacities[count] = actors.visibility[foe];
+            const layer = r.layers[index].?;
+            limits[index] = .{ rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
+            opacities[index] = actors.visibility[foe];
             region = .{ @min(region[0], rect.x), @min(region[1], rect.y), @max(region[2], rect.x + rect.width), @max(region[3], rect.y + rect.height) };
-            count += 1;
             gl.rlScissor(rect.x, rect.y, rect.width, rect.height);
             gl.rlEnableFramebuffer(layer.id);
             gl.rlColorMask(true, true, true, true);
@@ -1230,7 +1298,6 @@ pub const Renderer = struct {
             rl.endBlendMode();
             r.set(.premultiply, false);
         }
-        if (count == 0) return;
         gl.rlEnableFramebuffer(scene);
         gl.rlScissor(region[0], region[1], region[2] - region[0], region[3] - region[1]);
         rl.beginShaderMode(r.composite);
@@ -1372,11 +1439,12 @@ pub const Renderer = struct {
         }
         const scene_props = r.props(area);
         const scene_view = art.passView(scene_props);
-        const pond_levels = ground_art.waterInView(scene_props.ground, scene_view);
+        const water = ground_art.waterInView(scene_props.ground, scene_view);
+        const has_water = water.levels.count() != 0;
         const screen = screenRegion(camera);
         const water_factors = looks.water.factors();
         const reflecting = water_factors.x > 0;
-        r.prepareTargets(w, h, faded.layers, pond_levels.count() != 0, reflecting) catch |err| {
+        r.prepareTargets(w, h, faded.layers, has_water, reflecting) catch |err| {
             rl.endMode3D();
             gl.rlEnableBackfaceCulling();
             if (filtered) rl.endTextureMode();
@@ -1399,13 +1467,13 @@ pub const Renderer = struct {
         }
         r.set(.terrainPass, true);
         gl.rlColorMask(true, true, true, false);
-        if (pond_levels.count() != 0) {
+        if (has_water) {
             r.backdrop.?.capture();
             r.bindSceneSamplers();
             r.set(.worldFromClip, rl.math.matrixInvert(view_projection));
             r.set(.waterLook, water_factors);
             r.set(.reflectionFadeHeight, looks.water.fade_height);
-            r.drawWater(scene_props, scene_view, pond_levels, camera, view_source, w, h, reflecting);
+            r.drawWater(scene_props, scene_view, water, camera, view_source, w, h, reflecting);
         }
         r.set(.terrainPass, false);
         frame_watch.lap(.water);
@@ -1436,8 +1504,8 @@ pub const Renderer = struct {
         if (lights.len > 0) {
             paper.translucentColor(art.drawCrackedSouls, .{ lights.constSlice(), g.time });
         }
-        if (r.scene == null and g.weather.drawsSky()) {
-            paper.translucentColor(@import("weather.zig").draw, .{ g.weather, g.pos, &g.vision, air.direction, vision.sunElevation(phase), area });
+        if (r.scene == null) {
+            @import("weather.zig").draw(g.weather, g.pos, &g.vision, fade, air.direction, vision.sunElevation(phase), area);
         }
         if (r.scene) |scene| if (scene.overlay) |overlay| overlay.draw(overlay.ctx);
         rl.endMode3D();
@@ -1563,6 +1631,19 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena) !void {
     if (crossing == 0) return error.FoeLayerProbeMissedCrossing;
     if (triple == 0) return error.FoeLayerProbeMissedTripleOverlap;
     if (occluded == 0) return error.FoeLayerProbeMissedOccluder;
+    const previous = gl.rlGetActiveFramebuffer();
+    gl.rlEnableFramebuffer(target.id);
+    defer gl.rlEnableFramebuffer(previous);
+    try r.prepareTargets(side, side, 0, true, true);
+    const layer = r.layers[0].?.id;
+    const backdrop = r.backdrop.?.target.id;
+    const mirror = r.water_mirror.?.id;
+    try r.prepareTargets(side, side, 0, false, false);
+    if (r.layers[0].?.id != layer or r.backdrop.?.target.id != backdrop or r.water_mirror.?.id != mirror) return error.UnusedTargetsReallocated;
+    try r.prepareTargets(side / 2, side / 2, 0, false, false);
+    for (r.layers) |slot| if (slot != null) return error.StaleFoeLayer;
+    if (r.backdrop != null or r.water_mirror != null) return error.StaleWaterTarget;
+    if (gl.rlGetActiveFramebuffer() != target.id) return error.ResizeLostFramebuffer;
 }
 
 const pickup_light_capacity = game.item_capacity + game.chest_capacity;
@@ -1600,7 +1681,7 @@ test "pickup and its ground light share partial sight and collection opacity" {
     try std.testing.expect(pickupLight(&g, pickup, null, area) == null);
 }
 
-test "offscreen fades retain their batch positions without reserving framebuffers" {
+test "offscreen fades do not split visible foes across batches" {
     var actors: art.Actors = undefined;
     actors.visibility = @splat(0);
     const count = max_layers + 1;
@@ -1609,13 +1690,15 @@ test "offscreen fades retain their batch positions without reserving framebuffer
         const x: f32 = if (i == 0 or i == max_layers) 0 else 100;
         actors.foes[i] = .{ .pib = .{ .pos = v(x, 0, @floatFromInt(i)), .face = v(0, 0, 1) } };
     }
-    var camera = game.playCamera(v(0, 0, 0), 10);
-    const matrix = rl.math.matrixOrtho(-5, 5, -5, 5, 0.1, 50);
+    var camera = rl.Camera3D{ .position = v(0, 0, 15), .target = v(0, 0, 0), .up = v(0, 1, 0), .fovy = 10, .projection = .orthographic };
+    const view = rl.math.matrixLookAt(camera.position, camera.target, camera.up);
+    const matrix = rl.math.matrixMultiply(view, rl.math.matrixOrtho(-5, 5, -5, 5, 0.1, 50));
     const faded = FadedFoes.project(&actors, camera, matrix, 256, 256);
-    try std.testing.expectEqual(count, faded.entries.len);
-    try std.testing.expectEqual(@as(usize, 1), faded.layers);
-    try std.testing.expect(faded.entries.get(0).rect != null and faded.entries.get(max_layers).rect != null);
-    for (faded.entries.constSlice()[1..max_layers]) |entry| try std.testing.expectEqual(null, entry.rect);
+    try std.testing.expectEqual(@as(usize, 2), faded.entries.len);
+    try std.testing.expectEqual(@as(usize, 2), faded.layers);
+    try std.testing.expectEqual(@as(usize, 0), faded.entries.constSlice()[0].foe);
+    try std.testing.expectEqual(max_layers, faded.entries.constSlice()[1].foe);
+    try std.testing.expectEqual(faded.entries.constSlice()[0].rect, faded.entries.constSlice()[1].rect);
     actors.visibility[0] = 0;
     actors.visibility[max_layers] = 0;
     try std.testing.expectEqual(@as(usize, 0), FadedFoes.project(&actors, camera, matrix, 256, 256).layers);

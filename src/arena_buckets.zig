@@ -53,6 +53,7 @@ pub fn Buckets(comptime capacity: usize) type {
     return struct {
         const Self = @This();
         const entry_capacity = 8 * capacity;
+        const Coordinate = std.math.IntFittingRange(0, side - 1);
         comptime {
             std.debug.assert(capacity <= std.math.maxInt(u16) + 1);
         }
@@ -60,14 +61,16 @@ pub fn Buckets(comptime capacity: usize) type {
         built: bool = false,
         starts: [cells + 1]u32 = undefined,
         entries: [entry_capacity]u16 = undefined,
+        first_cell: [capacity]struct { x: Coordinate, z: Coordinate } = undefined,
 
         pub fn build(b: *Self, items: anytype, comptime rectOf: fn (@TypeOf(items[0])) Rect) void {
             b.built = false;
             @memset(&b.starts, 0);
             var total: usize = 0;
-            for (items) |item| {
+            for (items, 0..) |item, i| {
                 const r = rectOf(item);
                 const cx0, const cx1, const cz0, const cz1 = .{ column(r.x0), column(r.x1), column(r.z0), column(r.z1) };
+                b.first_cell[i] = .{ .x = @intCast(cx0), .z = @intCast(cz0) };
                 for (cz0..cz1 + 1) |cz| for (cx0..cx1 + 1) |cx| {
                     b.starts[cz * side + cx] += 1;
                 };
@@ -100,9 +103,13 @@ pub fn Buckets(comptime capacity: usize) type {
                 return found;
             }
             const margin = pad + slack;
-            for (column(z0 - margin)..column(z1 + margin) + 1) |cz| for (column(x0 - margin)..column(x1 + margin) + 1) |cx| {
+            const cx0 = column(x0 - margin);
+            const cz0 = column(z0 - margin);
+            for (cz0..column(z1 + margin) + 1) |cz| for (cx0..column(x1 + margin) + 1) |cx| {
                 const c = cz * side + cx;
                 for (b.entries[b.starts[c]..b.starts[c + 1]]) |e| {
+                    const first = b.first_cell[e];
+                    if (cx != @max(cx0, first.x) or cz != @max(cz0, first.z)) continue;
                     if (found.len == listed) {
                         found.all = count;
                         return found;
@@ -111,15 +118,7 @@ pub fn Buckets(comptime capacity: usize) type {
                     found.len += 1;
                 }
             };
-            const ids = found.ids[0..found.len];
-            std.sort.insertion(u16, ids, {}, std.sort.asc(u16));
-            var unique: usize = 0;
-            for (ids) |id| {
-                if (unique > 0 and ids[unique - 1] == id) continue;
-                ids[unique] = id;
-                unique += 1;
-            }
-            found.len = unique;
+            std.sort.insertion(u16, found.ids[0..found.len], {}, std.sort.asc(u16));
             return found;
         }
     };
@@ -127,6 +126,26 @@ pub fn Buckets(comptime capacity: usize) type {
 
 // Rounding in the callers' own nearness tests never reaches this far.
 const slack: f32 = 1e-3;
+
+test "repeated bucket entries do not exhaust the local candidate list" {
+    var grid: Buckets(256) = .{};
+    var rects: [256]Rect = @splat(.{ .x0 = 60, .x1 = 60.25, .z0 = 60, .z1 = 60.25 });
+    for (rects[0..25], 0..) |*rect, i| {
+        const x = @as(f32, @floatFromInt(i % 5)) * cell - 2 * cell;
+        const z = @as(f32, @floatFromInt(i / 5)) * cell - 2 * cell;
+        rect.* = .{ .x0 = x - 0.5, .x1 = x + 0.5, .z0 = z - 0.5, .z1 = z + 0.5 };
+    }
+    grid.build(&rects, struct {
+        fn of(rect: Rect) Rect {
+            return rect;
+        }
+    }.of);
+    var found = grid.near(-9, -9, 9, 9, 0, rects.len);
+    try std.testing.expectEqual(@as(?usize, null), found.all);
+    for (0..25) |i| try std.testing.expectEqual(@as(?usize, i), found.next());
+    try std.testing.expectEqual(@as(?usize, null), found.next());
+    try std.testing.expectEqual(@as(?usize, rects.len), grid.near(-65, -65, 65, 65, 0, rects.len).all);
+}
 
 test "a near query finds every rectangle that overlaps it, built or not" {
     const Grid = Buckets(64);

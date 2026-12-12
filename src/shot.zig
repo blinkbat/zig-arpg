@@ -561,48 +561,49 @@ fn captureSpitter(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena
     foe.state = .chase;
     const camera = lookFrom(sim.v(7.1, 4.8, 6.6), sim.v(0, 0.63, 1.6), 4.5);
     const impact_camera = lookFrom(sim.v(5.7, 4.8, 8.7), sim.v(0, 0.85, 4.85), 4.8);
-    var sheet = capture_image.Sheet.init(12, 4, 420, 420);
+    const Frame = enum { distant, approaching, close, windup, launch, flight, impact, recover, fallen, crumbling, scattered, fading };
+    const frames = std.enums.values(Frame);
+    var sheet = capture_image.Sheet.init(frames.len, 4, 420, 420);
     defer sheet.deinit();
     const crop = capture_image.squareView();
-    for (0..12) |i| {
-        switch (i) {
-            0 => for (0..220) |_| g.update(.{}, area),
-            1 => for (0..35) |_| g.update(.{}, area),
-            2 => {
+    for (frames, 0..) |frame, i| {
+        switch (frame) {
+            .distant => for (0..220) |_| g.update(.{}, area),
+            .approaching => for (0..35) |_| g.update(.{}, area),
+            .close => {
                 g.pos.z = 5.9;
                 for (0..38) |_| g.update(.{}, area);
             },
-            3 => for (0..43) |_| g.update(.{}, area),
-            4 => {
+            .windup => for (0..43) |_| g.update(.{}, area),
+            .launch => {
                 for (0..60) |_| {
                     g.update(.{}, area);
                     if (g.spines.len > 0) break;
                 } else return error.MissingSpine;
                 for (0..2) |_| g.update(.{}, area);
             },
-            5 => for (0..8) |_| g.update(.{}, area),
-            6 => {
+            .flight => for (0..8) |_| g.update(.{}, area),
+            .impact => {
                 for (0..60) |_| {
                     g.update(.{}, area);
                     if (g.hp < g.stats.maxHp()) break;
                 } else return error.MissingSpineImpact;
                 for (0..4) |_| g.update(.{}, area);
             },
-            7 => for (0..50) |_| g.update(.{}, area),
-            8 => {
+            .recover => for (0..50) |_| g.update(.{}, area),
+            .fallen => {
                 foe.hp = 0;
                 foe.slain = 0.16;
                 foe.fate = 91;
                 g.spines.len = 0;
             },
-            9 => foe.slain = 0.47,
-            10 => foe.slain = 0.86,
-            11 => foe.slain = @import("spine_spitter.zig").crumble_hold + sim.corpse_fade * 0.5,
-            else => unreachable,
+            .crumbling => foe.slain = 0.47,
+            .scattered => foe.slain = 0.86,
+            .fading => foe.slain = @import("spine_spitter.zig").crumble_hold + sim.corpse_fade * 0.5,
         }
         rl.beginDrawing();
         defer rl.endDrawing();
-        try drawScene(renderer, &g, if (i == 6) impact_camera else camera, vision.noon, 0, looks, area);
+        try drawScene(renderer, &g, if (frame == .impact) impact_camera else camera, vision.noon, 0, looks, area);
         try sheet.addScreen(crop, i);
     }
     try sheet.save("spine-spitter.png");
@@ -1208,6 +1209,7 @@ fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void
         if (level == -1) water.* = 0;
     }
     _ = try map.add(.{ .kind = .tree, .x = 0, .z = -3.5, .seed = 7 });
+    _ = try map.add(.{ .kind = .pier, .x = 9, .z = -2, .shape = .{ .w = 0.7, .d = 0.7, .top = 3 } });
     const g = try sceneOn(renderer, &map, area, true);
     defer reloadFixture(renderer, area);
     const camera = lookFrom(sim.v(0, 5, 8), sim.v(0, 0, -1), 9);
@@ -1231,6 +1233,41 @@ fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void
     for (cold, warm) |a, b| changed += @intFromBool(dyeChanged(a, b));
     std.debug.print("Reflected canopy dye changed {d} pixels\n", .{changed});
     if (changed < 50) return error.CanopyMissingFromWaterMirror;
+    try checkMirrorCrop(renderer, &g, looks, area);
+}
+
+fn checkMirrorCrop(renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area: *arena.Arena) !void {
+    const camera = lookFrom(sim.v(6, 5, 9), sim.v(6, 0, 0), 8);
+    const scene = renderer.scene;
+    defer renderer.scene = scene;
+    renderer.scene = .{ .props = @import("art.zig").Props.loaded(area) };
+    var frames: [2]rl.Image = undefined;
+    var mirrors: [2]rl.Image = undefined;
+    var captured: usize = 0;
+    defer for (frames[0..captured], mirrors[0..captured]) |frame, mirror| {
+        rl.unloadImage(frame);
+        rl.unloadImage(mirror);
+    };
+    for (&frames, &mirrors, [_]bool{ true, false }) |*frame, *mirror, cull| {
+        renderer.scene.?.props.cull = cull;
+        frame.* = try captureScene(renderer, g, camera, looks, area);
+        errdefer rl.unloadImage(frame.*);
+        mirror.* = try rl.loadImageFromTexture(renderer.water_mirror.?.texture);
+        captured += 1;
+    }
+    const cropped = try rl.loadImageColors(mirrors[0]);
+    defer rl.unloadImageColors(cropped);
+    const full = try rl.loadImageColors(mirrors[1]);
+    defer rl.unloadImageColors(full);
+    var omitted: usize = 0;
+    for (cropped, full) |a, b| omitted += @intFromBool(a.a == 0 and b.a != 0);
+    if (omitted == 0) return error.MirrorProbeMissedCrop;
+    const actual = try rl.loadImageColors(frames[0]);
+    defer rl.unloadImageColors(actual);
+    const expected = try rl.loadImageColors(frames[1]);
+    defer rl.unloadImageColors(expected);
+    if (!std.mem.eql(u8, std.mem.sliceAsBytes(actual), std.mem.sliceAsBytes(expected))) return error.MirrorCropChangedVisiblePixels;
+    std.debug.print("Pond-edge mirror omitted {d} shaded pixels with an identical final frame\n", .{omitted});
 }
 
 fn checkCanopyOverRuin(renderer: *lighting.Renderer, area: *arena.Arena) !void {

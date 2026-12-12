@@ -172,6 +172,8 @@ pub fn wheelEdit(wheel: f32, shift: bool, alt: bool, ctrl: bool) Wheel {
     return .{ .field = mode.field, .amount = wheel * (if (fine) mode.fine else mode.step) };
 }
 
+const Stamp = struct { x: f32, z: f32, brush: editor.Brush, armed: editor.Armed, erase: bool, floor: world.Floor };
+
 pub const Tool = struct {
     drag: ?Drag = null,
     box: ?BoxSelect = null,
@@ -182,6 +184,7 @@ pub const Tool = struct {
     originals: std.ArrayListUnmanaged(Placement) = .{},
     start_origin: world.Start = .{},
     painting: bool = false,
+    last_stamp: ?Stamp = null,
     cursor: ?V = null,
     right_press: ?rl.Vector2 = null,
     ground_hit: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
@@ -222,7 +225,15 @@ pub const Tool = struct {
     fn endPaint(t: *Tool, e: *Editor) !void {
         if (!t.painting) return;
         t.painting = false;
+        t.last_stamp = null;
         try e.endStroke();
+    }
+
+    fn stamp(t: *Tool, e: *Editor, point: V, erase: bool) void {
+        const next = Stamp{ .x = point.x, .z = point.z, .brush = e.brush, .armed = e.armed, .erase = erase, .floor = e.map.floor() };
+        if (t.last_stamp) |last| if (std.meta.eql(last, next)) return;
+        e.paint(point.x, point.z, erase);
+        t.last_stamp = next;
     }
 
     pub fn endWheel(t: *Tool, e: *Editor) !void {
@@ -294,7 +305,6 @@ pub const Tool = struct {
     }
 
     pub fn update(t: *Tool, e: *Editor, in: Input) !Request {
-        e.fadeMessage(in.dt);
         if (in.look) e.orbit.look(in.mouse_delta.x, in.mouse_delta.y);
         if (in.pan.x != 0 or in.pan.y != 0) e.orbit.pan(in.pan.x, in.pan.y, in.dt);
         const pick_layer: pick_math.TerrainTarget = if (e.armed == .cover) .bed else .surface;
@@ -347,7 +357,7 @@ pub const Tool = struct {
                             e.paint(last.x + dx * fraction, last.z + dz * fraction, in.shift);
                         }
                     }
-                    e.paint(h.x, h.z, in.shift);
+                    t.stamp(e, h, in.shift);
                 }
             } else try t.endPaint(e);
         } else if (t.box) |*b| {
@@ -363,7 +373,7 @@ pub const Tool = struct {
                 .ground, .cover => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
-                    e.paint(h.x, h.z, in.shift);
+                    t.stamp(e, h, in.shift);
                 },
                 .water => if (hit) |h| try e.pour(h.x, h.z, in.shift),
                 .start => if (hit) |h| try e.placeStart(h.x, h.z),
@@ -816,6 +826,36 @@ test "pasting during a cover stroke banks the cover first and stops the held bru
     try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[at]);
     _ = try e.undo();
     try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
+}
+
+test "a held brush at a fixed point responds to changes in the brush and Shift" {
+    var e = Editor{};
+    defer e.deinit();
+    e.armed = .{ .cover = .dirt };
+    e.brush.radius = 0.25;
+    var tool = Tool{};
+    defer tool.deinit();
+    const at = terrain.cellAt(0.25, 0.25).?;
+    var in = frameAt(0.25, 0.25, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    in.down = true;
+    _ = try tool.update(&e, in);
+    in.pressed = false;
+    e.brush.border = .straight;
+    _ = try tool.update(&e, in);
+    try std.testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[at]);
+    try std.testing.expectEqual(terrain.Border.straight, e.map.terrain.border[at]);
+    in.shift = true;
+    _ = try tool.update(&e, in);
+    try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
+    try std.testing.expectEqual(terrain.Border.inherit, e.map.terrain.border[at]);
+    in.shift = false;
+    _ = try tool.update(&e, in);
+    in.down = false;
+    _ = try tool.update(&e, in);
+    try std.testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
+    _ = try e.undo();
+    try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
 }
 
 test "an oblique cover stroke hits the pond bed beneath the cursor" {

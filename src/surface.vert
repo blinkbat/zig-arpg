@@ -8,6 +8,7 @@ uniform mat4 mvp;
 uniform mat4 sunlightVP;
 // Identity except while the editor draws a live object from its local mesh.
 uniform mat4 model;
+uniform vec3 liveDebrisAnchor;
 out vec3 position;
 out vec4 pigment;
 out vec4 shadowClip;
@@ -18,6 +19,7 @@ void main() {
     paperUV = vertexTexCoord;
     float kind = vertexTexCoord2.z;
     anchor = vec3(vertexTexCoord2.xy, kind >= materialAnchorOffset ? materialAnchorOffset : (kind >= shadowAnchorOffset ? 0.0 : kind));
+    if (liveDebrisAnchor.z < 0.0) anchor = liveDebrisAnchor;
     pigment = vertexColor;
     shadowClip = sunlightVP * vec4(position, 1.0);
     gl_Position = mvp * vec4(position, 1.0);

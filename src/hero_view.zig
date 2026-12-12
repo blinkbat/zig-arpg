@@ -310,7 +310,7 @@ pub const Viewer = struct {
                         try pose.build(false, false, &viewer.figure, &viewer.shell);
                         viewer.figure_model = model;
                     }
-                    viewer.drawFigure(m, pose.hasMembrane());
+                    viewer.drawFigure(m, viewer.shell.uploaded != 0);
                 },
                 .trunk_bridge, .snag_bridge => {
                     const run: f32 = 3.6;

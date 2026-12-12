@@ -39,6 +39,10 @@ pub const Site = struct {
     pub fn hasVines(s: Site) bool {
         return s.kind == .vine_cave or s.kind == .cliff_vines;
     }
+
+    pub fn hasMouth(s: Site) bool {
+        return s.kind != .cliff_vines;
+    }
 };
 
 pub fn site(p: world.Placement, g: *const terrain.Ground) ?Site {
@@ -53,21 +57,23 @@ pub fn site(p: world.Placement, g: *const terrain.Ground) ?Site {
         .seed = p.seed,
         .destination = world.boundedName(p.caveDestination()),
     };
-    const min_half: f32 = if (p.kind == .cliff_vines) 0.15 else half_width;
+    const min_half: f32 = if (s.hasMouth()) half_width else 0.15;
     while (s.half >= min_half) : (s.half -= 0.17) {
         if (!fitsWall(s, g)) continue;
         const at = s.landing();
-        if (p.kind != .cliff_vines and (!terrain.walkableOf(g.floor()).contains(at.x, at.z) or !g.fitsBody(at.x, at.z, at.y))) return null;
+        if (s.hasMouth() and (!terrain.walkableOf(g.floor()).contains(at.x, at.z) or !g.fitsBody(at.x, at.z, at.y))) return null;
         return s;
     }
     return null;
 }
 
 fn fitsWall(s: Site, g: *const terrain.Ground) bool {
+    const floor = g.floor();
     for (0..9) |i| {
         const across = s.half * (@as(f32, @floatFromInt(i)) / 4 - 1);
         const front = s.point(across, 0, edge_gap);
         const back = s.point(across, 0, -edge_gap);
+        if (!floor.contains(front.x, front.z) or !floor.contains(back.x, back.z)) return false;
         const a = g.sample(front.x, front.z) orelse return false;
         const b = g.sample(back.x, back.z) orelse return false;
         if (@abs(a.y - s.foot.y) > edge_gap or b.y - s.foot.y < height) return false;
@@ -102,7 +108,7 @@ fn tri(mesh: *paper.Mesh, color: u24, alpha: u8, a: V, b: V, c: V) void {
     mesh.coveredVertex(.init(0.21, 0.42), c);
 }
 
-fn mouth(p: Pose, mesh: *paper.Mesh) void {
+pub fn mouth(p: Pose, mesh: *paper.Mesh) void {
     const s = p.at;
     var prng = std.Random.DefaultPrng.init(s.seed);
     const rng = prng.random();
@@ -132,7 +138,7 @@ fn mouth(p: Pose, mesh: *paper.Mesh) void {
     }
 }
 
-fn vines(p: Pose, mesh: *paper.Mesh) void {
+pub fn vines(p: Pose, mesh: *paper.Mesh) void {
     const s = p.at;
     var prng = std.Random.DefaultPrng.init(s.seed ^ 0x76696e6573);
     const rng = prng.random();
@@ -182,12 +188,20 @@ fn leaf(p: Pose, mesh: *paper.Mesh, rng: std.Random, x: f32, y: f32, depth: f32,
     tri(mesh, shade, p.opacity, d, a, rib);
 }
 
-pub fn appendMouths(poses: []const ?Pose, mesh: *paper.Mesh) void {
-    for (poses) |p| mouth(p orelse continue, mesh);
-}
+test "caves need a cliff inside the active floor" {
+    var map = world.World{ .floor_w = world.min_floor };
+    defer map.deinit();
+    const edge = map.floor_w / 2;
+    terrain.paint(&map, edge, edge + terrain.cell, -1, 1.5, 1);
+    const placement = world.Placement{ .kind = .cave, .x = edge - terrain.cell / 2, .z = 0.25, .yaw = 90 };
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
 
-pub fn appendVines(poses: []const ?Pose, mesh: *paper.Mesh) void {
-    for (poses) |p| vines(p orelse continue, mesh);
+    ground.buildSurface(&map);
+    try std.testing.expect(site(placement, ground) == null);
+    map.floor_w += 4 * terrain.cell;
+    ground.buildSurface(&map);
+    try std.testing.expect(site(placement, ground) != null);
 }
 
 test "cave geometry replays a seed and carries fade opacity into shadows" {

@@ -115,7 +115,7 @@ bool wetCell(vec4 k) {
 }
 
 vec4 groundCellData(ivec2 c) {
-    if (!groundCellInside(c)) return vec4(0.0, 0.0, 0.0, dryWater);
+    if (!groundCellInside(c)) return dryCell();
     return texelFetch(groundData, c + ivec2(0, shapePlane), 0);
 }
 
@@ -737,7 +737,8 @@ bool plantFogPoint(vec3 leaf, vec3 towardEye, out vec2 fogAt) {
             float high = min(leaf.y, span.x);
             if (high <= low || high < nearest || (high == nearest && (chosen < 0 || i >= chosen))) continue;
             vec4 box = stoneFootprint(i);
-            mat2 frame = stoneFrame(i);
+            vec4 axisInset = stoneAxisInset(i);
+            mat2 frame = blockFrame(axisInset.xy);
             vec2 slope = frame * worldSlope;
             vec2 floorAt = frame * (worldFloorAt - box.xy);
             vec2 mid = floorAt + slope * (0.5 * (low + high) - base);
@@ -752,7 +753,7 @@ bool plantFogPoint(vec3 leaf, vec3 towardEye, out vec2 fogAt) {
             nearest = high;
             chosen = i;
             vec2 hit = floorAt + slope * (high - base);
-            vec2 inset = max(vec2(0), box.zw - visionCell);
+            vec2 inset = axisInset.zw;
             fogAt = box.xy + clamp(hit, -inset, inset) * frame;
         }
     }

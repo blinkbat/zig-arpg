@@ -345,13 +345,17 @@ pub fn ensure(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool) !
 }
 
 pub fn ensureWithDepth(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool, format: ?DepthFormat) !bool {
-    if (target.*) |t| if (t.depth.width == w and t.depth.height == h) return false;
+    if (target.*) |t| if (matchesExtent(t, w, h)) return false;
     const scene = gl.rlGetActiveFramebuffer();
     defer gl.rlEnableFramebuffer(scene);
     const next = if (format) |f| try framebuffer(w, h, f.texture(w, h), color_layer) else try depthTarget(w, h, color_layer);
     if (target.*) |old| rl.unloadRenderTexture(old);
     target.* = next;
     return true;
+}
+
+pub fn matchesExtent(target: rl.RenderTexture2D, w: i32, h: i32) bool {
+    return target.depth.width == w and target.depth.height == h;
 }
 
 // The sampled depth texture replaces raylib's normal renderbuffer attachment.

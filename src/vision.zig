@@ -23,6 +23,12 @@ pub const Pixels = [side * side]rl.Color;
 pub const RowVersions = [side]u64;
 pub const PixelRect = struct { x0: usize = 0, x1: usize = side, y0: usize, y1: usize };
 
+const RowChange = struct {
+    before: u64 = 0,
+    after: u64 = 0,
+    columns: [2]u16 = .{ 0, 0 },
+};
+
 pub const TerrainFade = struct {
     pixels: Pixels = undefined,
     versions: RowVersions = undefined,
@@ -35,6 +41,15 @@ pub const TerrainFade = struct {
     pub const seconds: f32 = 0.22;
     const chunk = 64;
     const chunks = (side + chunk - 1) / chunk;
+
+    fn scanRange(change: *const RowChange, before: u64, after: u64, unsettled: ?[2]u16) [2]u16 {
+        if (before == after) return unsettled.?;
+        if (change.before != before or change.after != after) return .{ 0, chunks };
+        const first = change.columns[0] / chunk;
+        const end = (change.columns[1] - 1) / chunk + 1;
+        const pending = unsettled orelse return .{ first, end };
+        return .{ @min(first, pending[0]), @max(end, pending[1]) };
+    }
 
     pub fn update(f: *TerrainFade, fog: *const Vision, time: f32, map: u64) ?PixelRect {
         if (f.source != fog or f.map != map or time < f.time) {
@@ -51,10 +66,10 @@ pub const TerrainFade = struct {
         const advance: u8 = @intFromFloat(@min(255, @floor(time * (255 / seconds)) - @floor(f.time * (255 / seconds))));
         f.time = time;
         var dirty = PixelRect{ .x0 = side, .x1 = 0, .y0 = side, .y1 = 0 };
-        for (&f.versions, fog.row_versions, &f.pending, &f.unsettled, 0..) |*version, target_version, *pending, *unsettled, row| {
+        for (&f.versions, &fog.row_versions, &f.pending, &f.unsettled, 0..) |*version, target_version, *pending, *unsettled, row| {
             const changed = version.* != target_version;
             if (!changed and (!pending.* or same_tick)) continue;
-            const scan: [2]u16 = if (changed) .{ 0, chunks } else unsettled.*;
+            const scan = scanRange(&fog.row_changes[row], version.*, target_version, if (pending.*) unsettled.* else null);
             version.* = target_version;
             pending.* = false;
             unsettled.* = .{ chunks, 0 };
@@ -283,38 +298,44 @@ const FireCache = struct {
 
 var fire_cache = FireCache{};
 
+fn fireCanReachObserver(observer: V, fire: V) bool {
+    const limit = day_radius + fire_reach;
+    return calc.distSquaredXZ(observer, fire) <= limit * limit;
+}
+
 const FireLines = struct {
     geometry: [arena.max_braziers]arena.visibility.EyeSection = undefined,
     base_column: [arena.max_braziers]usize = undefined,
     base_row: [arena.max_braziers]usize = undefined,
     first_column: [arena.max_braziers]usize = undefined,
-    end_column: [arena.max_braziers]usize = @splat(0),
+    end_column: [arena.max_braziers]usize = undefined,
+    active: std.BoundedArray(FireIndex, arena.max_braziers) = .{},
 
-    fn prepare(lines: *FireLines, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry) void {
+    fn prepare(lines: *FireLines, observer: V, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry) void {
         fire_cache.sync(geometry.area);
+        lines.active.len = 0;
         for (geometry.area.braziers(), 0..) |brazier, i| {
             const fire = brazier.pos;
-            lines.geometry[i] = geometry.forSource(fire, .{ .brazier = i });
+            if (!fireCanReachObserver(observer, fire)) continue;
             const near = CellRange.cover(fire.x - fire_reach, fire.x + fire_reach);
-            lines.base_column[i] = near.start;
-            lines.first_column[i] = @max(near.start, columns.start);
             const near_rows = CellRange.cover(fire.z - fire_reach, fire.z + fire_reach);
+            const first = @max(near.start, columns.start);
+            const end = @min(near.end, columns.end);
+            if (first >= end or near_rows.end <= rows.start or near_rows.start >= rows.end) continue;
+            lines.active.appendAssumeCapacity(@intCast(i));
+            lines.geometry[i] = geometry.forSource(fire, .{ .brazier = i });
+            lines.base_column[i] = near.start;
+            lines.first_column[i] = first;
+            lines.end_column[i] = end;
             lines.base_row[i] = near_rows.start;
-            if (near_rows.end <= rows.start or near_rows.start >= rows.end) {
-                lines.end_column[i] = lines.first_column[i];
-                continue;
-            }
-            lines.end_column[i] = @min(near.end, columns.end);
-            if (lines.first_column[i] < lines.end_column[i]) {
-                fire_cache.columns.fill(.x, lines.geometry[i], i, fire.x, near, columns);
-                fire_cache.rows.fill(.z, lines.geometry[i], i, fire.z, near_rows, rows);
-            }
+            fire_cache.columns.fill(.x, lines.geometry[i], i, fire.x, near, columns);
+            fire_cache.rows.fill(.z, lines.geometry[i], i, fire.z, near_rows, rows);
         }
     }
 
     fn coverage(lines: *const FireLines, fire_row: *const FireRow, i: usize, fire: V, at: V, x: usize) arena.Coverage {
         const geometry = lines.geometry[i];
-        const row = fire_row.row[i] orelse return geometry.transmission(fire, at);
+        const row = fire_row.row[i];
         if (x < lines.first_column[i] or x >= lines.end_column[i]) return geometry.transmission(fire, at);
         return geometry.gridSightCoverage(fire, at, &fire_cache.columns.masks[i][x - lines.base_column[i]], row);
     }
@@ -322,18 +343,17 @@ const FireLines = struct {
 
 // Each band of rows keeps its own; only fires listed in `near` have a `row` entry.
 const FireRow = struct {
-    row: [arena.max_braziers]?*const arena.SightBlocks = undefined,
+    row: [arena.max_braziers]*const arena.SightBlocks = undefined,
     // Fires within reach of the current row along Z, in index order.
     near: std.BoundedArray(FireIndex, arena.max_braziers) = .{},
 
     fn prepare(r: *FireRow, lines: *const FireLines, z: usize, braziers: []const arena.Brazier) void {
         r.near.len = 0;
         const world_z = cellCenter(z);
-        for (braziers, 0..) |brazier, i| {
-            const fire = brazier.pos;
-            const near = @abs(world_z - fire.z) < fire_reach;
-            if (near) r.near.appendAssumeCapacity(@intCast(i));
-            r.row[i] = if (lines.first_column[i] < lines.end_column[i] and near) &fire_cache.rows.masks[i][z - lines.base_row[i]] else null;
+        for (lines.active.constSlice()) |i| {
+            if (@abs(world_z - braziers[i].pos.z) >= fire_reach) continue;
+            r.near.appendAssumeCapacity(i);
+            r.row[i] = &fire_cache.rows.masks[i][z - lines.base_row[i]];
         }
     }
 };
@@ -543,15 +563,17 @@ const RevealRows = struct {
             const span_x = circleSpan(r.last, r.pos, world_z, r.swept_radius) orelse continue;
             const row_blocks = r.geometry.revealAxis(.z, r.pos.z, world_z, r.candidates);
             if (r.night) fire_row.prepare(r.fires, z, r.area.braziers());
+            const left = @max(r.columns.start, span_x.start);
+            const right = @min(r.columns.end, span_x.end);
             var changed = false;
-            for (@max(r.columns.start, span_x.start)..@min(r.columns.end, span_x.end)) |x| {
+            for (left..right) |x| {
                 const pixel = &pixels[lattice.index(x, z)];
                 const previous: u32 = @bitCast(pixel.*);
                 const point = V.init(cellCenter(x), 0, world_z);
                 sight(r.pos, point, r.vision.reach, .{ .geometry = r.geometry, .column_blocks = &scratch_columns[x], .row_blocks = &row_blocks, .terrain_eye = r.terrain_eye, .column = x, .fires = r.fires, .fire_row = &fire_row }, r.area).record(pixel);
                 changed = (@as(u32, @bitCast(pixel.*)) != previous) or changed;
             }
-            if (changed) r.vision.row_versions[z] = r.version;
+            if (changed) r.vision.noteRowChange(z, r.version, left, right);
         }
     }
 };
@@ -559,12 +581,18 @@ const RevealRows = struct {
 pub const Vision = struct {
     pixels: Pixels = @splat(.blank),
     row_versions: RowVersions = @splat(0),
+    row_changes: [side]RowChange = @splat(.{}),
     observer: ?V = null,
     observer_eye: f32 = 0,
     reach: f32 = day_radius,
     revealed_reach: f32 = day_radius,
     revealed_radius: f32 = 0,
     everything: bool = false,
+
+    fn noteRowChange(self: *Vision, row: usize, version: u64, left: usize, right: usize) void {
+        self.row_changes[row] = .{ .before = self.row_versions[row], .after = version, .columns = .{ @intCast(left), @intCast(right) } };
+        self.row_versions[row] = version;
+    }
 
     pub fn fillRows(self: *Vision, first: usize, end: usize, color: rl.Color) void {
         @memset(self.pixels[first * side .. end * side], color);
@@ -600,9 +628,8 @@ pub const Vision = struct {
         self.revealed_reach = self.reach;
         var radius = self.reach;
         if (radius < day_radius) {
-            const limit = day_radius + fire_reach;
             for (area.braziers()) |b| {
-                if (calc.distSquaredXZ(b.pos, pos) <= limit * limit) {
+                if (fireCanReachObserver(pos, b.pos)) {
                     radius = day_radius;
                     break;
                 }
@@ -627,7 +654,7 @@ pub const Vision = struct {
         for (columns.start..columns.end) |x| column_blocks[x] = geometry.revealAxis(.x, pos.x, cellCenter(x), &candidates);
         const night = self.reach < day_radius and radius == day_radius;
         var fires = FireLines{};
-        if (night) fires.prepare(columns, rows, scene);
+        if (night) fires.prepare(pos, columns, rows, scene);
         // Every shared cache is filled above, so rows only read it and each writes its own pixels.
         const sweep = RevealRows{ .rows = rows, .vision = self, .last = last, .pos = pos, .swept_radius = swept_radius, .columns = columns, .geometry = &geometry, .candidates = &candidates, .terrain_eye = terrain_eye, .night = night, .fires = &fires, .version = version, .area = area };
         workers.split(rows.end - rows.start, 16, &sweep, RevealRows.run);
@@ -766,7 +793,7 @@ test "walking updates a bounded fog rectangle with the full source row stride" {
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&fade.pixels), std.mem.asBytes(&uploaded));
 }
 
-test "a pending fade row rescans only its unsettled chunks and matches a full rescan" {
+test "a local fog reveal scans fewer chunks and matches a full fade rescan" {
     const area = try arena.Arena.create();
     defer area.destroy();
     const maps = @import("world.zig");
@@ -787,17 +814,34 @@ test "a pending fade row rescans only its unsettled chunks and matches a full re
     var time: f32 = 0;
     _ = partial.update(&g.vision, time, serial);
     _ = full.update(&g.vision, time, serial);
+    var total_full: usize = 0;
+    var total_partial: usize = 0;
     for (0..40) |step| {
         if (step % 3 == 0) {
             for (0..2) |_| g.update(.{ .move = sim.v(1, 0, if (step % 2 == 0) 0.5 else -0.5) }, area);
             g.vision.reveal(g.pos, area);
         }
         time += TerrainFade.seconds / 7;
+        for (&partial.versions, &g.vision.row_versions, &g.vision.row_changes, &partial.pending, &partial.unsettled) |before, after, *change, pending, unsettled| {
+            if (before == after) continue;
+            const scan = TerrainFade.scanRange(change, before, after, if (pending) unsettled else null);
+            total_full += TerrainFade.chunks;
+            total_partial += scan[1] - scan[0];
+        }
         full.unsettled = @splat(.{ 0, TerrainFade.chunks });
-        try std.testing.expectEqual(full.update(&g.vision, time, serial), partial.update(&g.vision, time, serial));
+        const changes = g.vision.row_changes;
+        @memset(&g.vision.row_changes, .{});
+        const whole = full.update(&g.vision, time, serial);
+        g.vision.row_changes = changes;
+        try std.testing.expectEqual(whole, partial.update(&g.vision, time, serial));
         try std.testing.expectEqualSlices(bool, &full.pending, &partial.pending);
         try std.testing.expectEqualSlices(u8, std.mem.asBytes(&full.pixels), std.mem.asBytes(&partial.pixels));
     }
+    std.debug.print("Changed fog rows scanned {d} of {d} chunks\n", .{ total_partial, total_full });
+    try std.testing.expect(total_partial > 0 and total_partial < total_full / 2);
+
+    const change = RowChange{ .before = 2, .after = 3, .columns = .{ 64, 80 } };
+    try std.testing.expectEqual([2]u16{ 0, TerrainFade.chunks }, TerrainFade.scanRange(&change, 1, 3, null));
 }
 
 test "flat-map fog uses a bounded rectangle and copies the target pixels immediately" {
@@ -942,7 +986,7 @@ test "slow movement changes visibility within a single map cell" {
     try std.testing.expect(first > 0 and fog.pixels[i].g > first and fog.pixels[i].g < 255);
 }
 
-test "a brazier outside the revealed rows or columns prepares no sight masks" {
+test "braziers outside the revealed rows, columns or observer reach prepare no sight masks" {
     const area = try arena.testArena();
     defer area.destroy();
     const brazier = area.braziers()[0];
@@ -951,12 +995,13 @@ test "a brazier outside the revealed rows or columns prepares no sight masks" {
     const row = CellRange.cover(fire.z, fire.z);
     const far = CellRange.cover(fire_reach + @max(fire.x, fire.z) + 1, fire_reach + @max(fire.x, fire.z) + 2);
     var lines = FireLines{};
-    for ([_]CellRange{ col, far, col }, [_]CellRange{ far, row, row }, [_]bool{ false, false, true }) |cols, rows, active| {
-        lines.prepare(cols, rows, area.sight());
+    const distant = fire.add(V.init(day_radius + fire_reach + 1, 0, 0));
+    for ([_]CellRange{ col, far, col, col }, [_]CellRange{ far, row, row, row }, [_]V{ fire, fire, distant, fire }, [_]bool{ false, false, false, true }) |cols, rows, observer, active| {
+        lines.prepare(observer, cols, rows, area.sight());
         var fire_row = FireRow{};
-        fire_row.prepare(&lines, row.start, &.{brazier});
-        try std.testing.expectEqual(active, lines.first_column[0] < lines.end_column[0]);
-        try std.testing.expectEqual(active, fire_row.row[0] != null);
+        fire_row.prepare(&lines, row.start, area.braziers());
+        try std.testing.expectEqual(active, std.mem.indexOfScalar(FireIndex, lines.active.constSlice(), 0) != null);
+        try std.testing.expectEqual(active, std.mem.indexOfScalar(FireIndex, fire_row.near.constSlice(), 0) != null);
     }
 }
 
@@ -969,21 +1014,21 @@ test "brazier masks persist across reveals and reset on a map or trunk change" {
     const row = CellRange.cover(fire.z, fire.z);
     var lines = FireLines{};
     const next_row = CellRange{ .start = row.end, .end = row.end + 1 };
-    lines.prepare(col, row, area.sight());
-    lines.prepare(next, next_row, area.sight());
+    lines.prepare(fire, col, row, area.sight());
+    lines.prepare(fire, next, next_row, area.sight());
     try std.testing.expectEqual(@as(usize, 2), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 2), fire_cache.rows.valid[0].count());
     var recipes = area.trunkRecipes();
     recipes.tree.seed_variation +%= 1;
     area.applyTrunks(recipes);
-    lines.prepare(next, row, area.sight());
+    lines.prepare(fire, next, row, area.sight());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.rows.valid[0].count());
     const world = @import("world.zig");
     var map = try world.loadBundled(world.fixture_map);
     defer map.deinit();
     try area.loadEditor(&map);
-    lines.prepare(col, row, area.sight());
+    lines.prepare(fire, col, row, area.sight());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.rows.valid[0].count());
     try std.testing.expect(fire_cache.columns.valid[0].isSet(col.start - lines.base_column[0]));

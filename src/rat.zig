@@ -95,7 +95,9 @@ pub const Rat = struct {
 
     pub fn update(r: *Rat, player: V, dt: f32, area: *arena.Arena) void {
         const random = r.luck.random();
-        const near = calc.distSquaredXZ(r.pos, player);
+        const horizontal = calc.distSquaredXZ(r.pos, player);
+        const dy = r.pos.y - player.y;
+        const near = horizontal + dy * dy;
         if (near < notice_range * notice_range and r.state != .flee) {
             r.state = .flee;
             r.timer = 0;
@@ -107,7 +109,7 @@ pub const Rat = struct {
                     r.swerve = calc.between(random, -zig_swerve, zig_swerve);
                     r.timer = pick(random, zig_time);
                 }
-                const away = if (near > 0.0001) calc.yawOf(r.pos.subtract(player)) else r.yaw;
+                const away = if (horizontal > 0.0001) calc.yawOf(r.pos.subtract(player)) else r.yaw;
                 r.heading = away + r.swerve;
             },
             .pause => if (r.timer <= 0) r.dart(random),
@@ -239,6 +241,20 @@ test "a rat pokes around its spot until the hero comes near, then bolts and sett
     try std.testing.expect(calc.distXZ(hero, rat.pos) > calm_range);
     try std.testing.expect(rat.state != .flee);
     try std.testing.expect(calc.distXZ(hero, rat.home) > calm_range);
+}
+
+test "a rat only notices a hero within reach across terrain levels" {
+    const tick = @import("game.zig").tick;
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var rat = Rat.spawn(.{ .kind = .rat, .x = 0, .z = 0 }, .{});
+    const far_above = v(0, arena.terrain.levelRise(arena.terrain.max_level), 0);
+    rat.update(far_above, tick, area);
+    try std.testing.expectEqual(.pause, rat.state);
+    rat.update(rat.pos, tick, area);
+    try std.testing.expectEqual(.flee, rat.state);
+    rat.update(far_above, tick, area);
+    try std.testing.expectEqual(.pause, rat.state);
 }
 
 test "placed rats vary slightly in coat and keep their own look on every load" {

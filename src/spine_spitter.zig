@@ -246,7 +246,11 @@ fn mouthRing(center: V, tilt: calc.Rotation, depth: f32, width: f32, height: f32
 }
 
 fn shellPoint(spoke: V, radial: f32, depth: f32) V {
-    return shell_center.add(spoke.scale(radial)).add(v(depth, -0.19 * depth, 0.16 * depth));
+    return v(
+        (shell_center.x + spoke.x * radial) + depth,
+        (shell_center.y + spoke.y * radial) - 0.19 * depth,
+        (shell_center.z + spoke.z * radial) + 0.16 * depth,
+    );
 }
 
 fn groovePoint(spoke: V, radius: f32, sign: f32) V {
@@ -263,27 +267,52 @@ fn shellQuad(p: Figure, sign: f32, a: V, b: V, c: V, d: V, color: u24) void {
     if (sign < 0) p.quad(a, b, c, d, color) else p.quad(d, c, b, a, color);
 }
 
-fn dressShell(pose: Pose, m: Motion, p: Figure) void {
-    const rim = comptime blk: {
-        @setEvalBranchQuota(5000);
-        const angles = [shell_sectors]f32{ 0.04, 0.86, 1.93, 3.05, 3.76, 5.02, 5.83, 7.10, 8.18, 8.91 };
-        const radii = [shell_sectors]f32{ 1.07, 0.92, 1.02, 0.94, 1.03, 0.88, 0.95, 1.13, 0.94, 0.98 };
-        var points: [shell_sectors + 1]V = undefined;
-        for (points[0..shell_sectors], angles, radii) |*point, step, radius| {
-            const a = step * std.math.tau / shell_sectors;
-            point.* = v(0, 0.84 * @cos(a) * radius, 0.88 * @sin(a) * radius);
+const shell_rim = rim: {
+    @setEvalBranchQuota(5000);
+    const angles = [shell_sectors]f32{ 0.04, 0.86, 1.93, 3.05, 3.76, 5.02, 5.83, 7.10, 8.18, 8.91 };
+    const radii = [shell_sectors]f32{ 1.07, 0.92, 1.02, 0.94, 1.03, 0.88, 0.95, 1.13, 0.94, 0.98 };
+    var points: [shell_sectors + 1]V = undefined;
+    for (points[0..shell_sectors], angles, radii) |*point, step, radius| {
+        const a = step * std.math.tau / shell_sectors;
+        point.* = v(0, 0.84 * @cos(a) * radius, 0.88 * @sin(a) * radius);
+    }
+    points[shell_sectors] = points[0];
+    break :rim points;
+};
+
+const shell_sides = [_]f32{ -1, 1 };
+const spiral_steps = 4;
+const spiral_turns = 15;
+const shell_ink = ink: {
+    @setEvalBranchQuota(50_000);
+    const Turn = struct { strips: [spiral_steps][4]V, color: u24 };
+    var grooves: [shell_sides.len][spiral_turns]Turn = undefined;
+    for (shell_sides, &grooves) |sign, *face| for (face, 0..) |*turn, i| {
+        const t: f32 = @floatFromInt(i);
+        const a = shell_rim[i % shell_sectors];
+        const b = shell_rim[i % shell_sectors + 1];
+        const width = 0.019 + 0.016 * @sin(t * 3.1 + sign * 2.0);
+        turn.color = paper.tintHex(shell, 0.60 + 0.19 * @sin(t * 1.9 + sign));
+        for (&turn.strips, 0..) |*strip, j| {
+            const u = @as(f32, @floatFromInt(j)) / spiral_steps;
+            const w = @as(f32, @floatFromInt(j + 1)) / spiral_steps;
+            const r = 0.92 - 0.76 * (t + u) / spiral_turns + 0.024 * @sin((t + u) * 1.7);
+            const s = 0.92 - 0.76 * (t + w) / spiral_turns + 0.024 * @sin((t + w) * 1.7);
+            const start = v(0, a.y + u * (b.y - a.y), a.z + u * (b.z - a.z));
+            const end = v(0, a.y + w * (b.y - a.y), a.z + w * (b.z - a.z));
+            strip.* = .{ groovePoint(start, r - width, sign), groovePoint(end, s - width, sign), groovePoint(end, s + width, sign), groovePoint(start, r + width, sign) };
         }
-        points[shell_sectors] = points[0];
-        break :blk points;
     };
+    break :ink grooves;
+};
+
+fn dressShell(pose: Pose, m: Motion, p: Figure) void {
     var luck = std.Random.DefaultPrng.init(pose.fate);
-    const spiral_steps = 4;
-    const turns = 15;
     const shell_motion = m.shell();
     const spike_lengths = [shell_sectors]f32{ 0.68, 0.56, 0.37, 0, 0, 0, 0, 0.39, 0.55, 0.66 };
-    for ([_]f32{ -1, 1 }) |sign| for (0..shell_sectors) |i| {
-        const a = rim[i];
-        const b = rim[i + 1];
+    for (shell_sides, &shell_ink) |sign, *grooves| for (0..shell_sectors) |i| {
+        const a = shell_rim[i];
+        const b = shell_rim[i + 1];
         const middle = rl.math.vector3Lerp(a, b, 0.5);
         var piece = p.painted(.snail_shell);
         piece.map.shell = shell_motion;
@@ -297,19 +326,9 @@ fn dressShell(pose: Pose, m: Motion, p: Figure) void {
             shellQuad(piece, sign, shellPoint(a, low, inner), shellPoint(b, low, inner), shellPoint(b, high, outer), shellPoint(a, high, outer), paper.tintHex(shell, shade));
         }
         var turn = i;
-        while (turn < turns) : (turn += shell_sectors) {
-            for (0..spiral_steps) |j| {
-                const u = @as(f32, @floatFromInt(j)) / spiral_steps;
-                const w = @as(f32, @floatFromInt(j + 1)) / spiral_steps;
-                const t: f32 = @floatFromInt(turn);
-                const r = 0.92 - 0.76 * (t + u) / turns + 0.024 * @sin((t + u) * 1.7);
-                const s = 0.92 - 0.76 * (t + w) / turns + 0.024 * @sin((t + w) * 1.7);
-                const start = rl.math.vector3Lerp(a, b, u);
-                const end = rl.math.vector3Lerp(a, b, w);
-                const width = 0.019 + 0.016 * @sin(t * 3.1 + sign * 2.0);
-                const ink = paper.tintHex(shell, 0.60 + 0.19 * @sin(t * 1.9 + sign));
-                shellQuad(piece, sign, groovePoint(start, r - width, sign), groovePoint(end, s - width, sign), groovePoint(end, s + width, sign), groovePoint(start, r + width, sign), ink);
-            }
+        while (turn < spiral_turns) : (turn += shell_sectors) {
+            const groove = &grooves[turn];
+            for (&groove.strips) |strip| shellQuad(piece, sign, strip[0], strip[1], strip[2], strip[3], groove.color);
         }
         if ((sign > 0 and (i == 1 or i == 7)) or (sign < 0 and i == 8)) {
             const bend = rl.math.vector3Lerp(a, b, 0.62);

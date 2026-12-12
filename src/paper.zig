@@ -252,7 +252,18 @@ pub const Bounds = struct {
     }
 };
 
-pub const Marks = struct { bar: f32, lock: f32 };
+pub const Marks = struct {
+    bar: f32,
+    lock: f32,
+
+    pub fn radius(m: Marks) f32 {
+        return m.bar - m.lock;
+    }
+
+    pub fn bottom(m: Marks) f32 {
+        return m.lock - m.radius();
+    }
+};
 
 // Shape helpers over any writer `p` that has `tri(a, b, c, color)`.
 fn Pigment(comptime P: type) type {

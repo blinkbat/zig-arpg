@@ -151,9 +151,8 @@ pub const Footprint = struct {
         return true;
     }
 
-    pub fn contains(f: *const Footprint, x: f32, z: f32) bool {
-        for (f.shapes[0..f.len]) |s| if (s.contains(x, z)) return true;
-        return false;
+    fn slice(f: *const Footprint) []const Shape {
+        return f.shapes[0..f.len];
     }
 
     // Padded so rounding in a box's turn never drops a point `contains` would accept.
@@ -263,10 +262,10 @@ test "cliff footprints at the positive floor edge use the last cell on the map" 
 const samples = 20;
 
 // The share of `next`'s footprint that `existing` already covers, sampled on a grid over each shape.
-pub fn coverage(existing: Footprint, next: Footprint) f32 {
+fn coverage(existing: []const Shape, next: []const Shape) f32 {
     var inside: f64 = 0;
     var total: f64 = 0;
-    for (next.shapes[0..next.len], 0..) |s, n| {
+    for (next, 0..) |s, n| {
         const weight = switch (s) {
             .circle => |c| c.r * c.r,
             .box => |b| b.w * b.d,
@@ -282,11 +281,15 @@ pub fn coverage(existing: Footprint, next: Footprint) f32 {
                 },
             };
             const at = point orelse continue;
-            for (next.shapes[0..n]) |previous| {
+            for (next[0..n]) |previous| {
                 if (previous.contains(at[0], at[1])) break;
             } else {
                 total += weight;
-                if (existing.contains(at[0], at[1])) inside += weight;
+                for (existing) |shape| {
+                    if (!shape.contains(at[0], at[1])) continue;
+                    inside += weight;
+                    break;
+                }
             }
         };
     }
@@ -337,8 +340,8 @@ const Candidate = struct {
         return .{ .foot = .{ .foot = foot, .reach = foot.extent() } };
     }
 
-    fn sitsIn(c: *const Candidate, theirs: *const Footprint, reach: Extent) bool {
-        return c.reach.overlaps(reach) and coverage(theirs.*, c.foot) >= refusal;
+    fn sitsIn(c: *const Candidate, theirs: []const Shape) bool {
+        return coverage(theirs, c.foot.slice()) >= refusal;
     }
 };
 
@@ -359,20 +362,20 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
         const reach = theirs.extent();
         if (!mine.reach.overlaps(reach)) continue;
         if (std.mem.indexOfScalar(u32, ignore, p.id) != null) continue;
-        if (mine.sitsIn(&theirs, reach)) return .overlap;
+        if (mine.sitsIn(theirs.slice())) return .overlap;
     }
     return .ok;
 }
 
 // The map's footprints, built once for checking many candidates that all move together.
 pub const Standing = struct {
-    ids: []u32 = &.{},
-    feet: []Footprint = &.{},
-    reaches: []Extent = &.{},
+    entries: std.ArrayListUnmanaged(Entry) = .{},
+    shapes: std.ArrayListUnmanaged(Shape) = .{},
     ignored: []u32 = &.{},
-    len: usize = 0,
     census: Census = .{},
     floor: world.Floor = world.largest_floor,
+
+    const Entry = struct { id: u32, reach: Extent, first: usize, end: usize };
 
     pub fn init(allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !Standing {
         var s = Standing{};
@@ -382,14 +385,7 @@ pub const Standing = struct {
     }
 
     pub fn refill(s: *Standing, allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !void {
-        const n = map.placements.items.len;
-        if (s.ids.len < n) {
-            s.deinit(allocator);
-            errdefer s.deinit(allocator);
-            s.ids = try allocator.alloc(u32, n);
-            s.feet = try allocator.alloc(Footprint, n);
-            s.reaches = try allocator.alloc(Extent, n);
-        }
+        try s.entries.ensureTotalCapacity(allocator, map.placements.items.len);
         if (s.ignored.len < ignore.len) {
             allocator.free(s.ignored);
             s.ignored = &.{};
@@ -398,18 +394,18 @@ pub const Standing = struct {
         const ignored = s.ignored[0..ignore.len];
         @memcpy(ignored, ignore);
         std.mem.sort(u32, ignored, {}, std.sort.asc(u32));
-        s.len = 0;
+        s.entries.clearRetainingCapacity();
+        s.shapes.clearRetainingCapacity();
         s.census = .{};
         s.floor = map.floor();
         for (map.placements.items) |p| {
             s.census.add(p.kind);
             if (std.sort.binarySearch(u32, ignored, p.id, orderId) != null) continue;
-            const foot = &s.feet[s.len];
-            foot.* = footprint(p, s.floor);
+            const foot = footprint(p, s.floor);
             if (foot.len == 0) continue;
-            s.ids[s.len] = p.id;
-            s.reaches[s.len] = foot.extent();
-            s.len += 1;
+            const first = s.shapes.items.len;
+            try s.shapes.appendSlice(allocator, foot.slice());
+            s.entries.appendAssumeCapacity(.{ .id = p.id, .reach = foot.extent(), .first = first, .end = s.shapes.items.len });
         }
     }
 
@@ -418,9 +414,8 @@ pub const Standing = struct {
     }
 
     pub fn deinit(s: *Standing, allocator: std.mem.Allocator) void {
-        allocator.free(s.ids);
-        allocator.free(s.feet);
-        allocator.free(s.reaches);
+        s.entries.deinit(allocator);
+        s.shapes.deinit(allocator);
         allocator.free(s.ignored);
         s.* = .{};
     }
@@ -439,8 +434,9 @@ pub const Standing = struct {
             .done => |r| return r,
             .foot => |c| c,
         };
-        for (s.ids[0..s.len], s.feet[0..s.len], s.reaches[0..s.len]) |id, *theirs, reach| {
-            if (id != candidate.id and mine.sitsIn(theirs, reach)) return .overlap;
+        for (s.entries.items) |entry| {
+            if (entry.id == candidate.id or !mine.reach.overlaps(entry.reach)) continue;
+            if (mine.sitsIn(s.shapes.items[entry.first..entry.end])) return .overlap;
         }
         return .ok;
     }
@@ -488,12 +484,12 @@ test "placement is refused only when one footprint covers the refusal share of t
     try std.testing.expectEqual(Refusal.ok, check(&map, .{ .kind = .tree, .x = 0, .z = 0 }, &.{map.placements.items[0].id}));
     var same = Footprint{};
     same.add(.{ .circle = .{ .x = 0, .z = 0, .r = 1 } });
-    try std.testing.expectApproxEqAbs(@as(f32, 1), coverage(same, same), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), coverage(same.slice(), same.slice()), 0.001);
     var half = Footprint{};
     half.add(.{ .box = .{ .x = 0.5, .z = 0, .w = 0.5, .d = 1, .top = 1 } });
     var whole = Footprint{};
     whole.add(.{ .box = .{ .x = 0, .z = 0, .w = 1, .d = 1, .top = 1 } });
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), coverage(half, whole), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), coverage(half.slice(), whole.slice()), 0.001);
 }
 
 test "footprints built once for a moving group refuse exactly what a fresh check refuses" {

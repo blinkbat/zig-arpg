@@ -26,7 +26,7 @@ pub fn placementBound(p: Placement) Bound {
     if (p.kind.foe()) {
         const foe = sim.Foe.fromSpawn(arena.spawnOf(p));
         const marks = foe.marks();
-        return .{ .center = v(foe.pos.x, foe.pos.y + marks.lock, foe.pos.z), .radius = marks.bar - marks.lock };
+        return .{ .center = v(foe.pos.x, foe.pos.y + marks.lock, foe.pos.z), .radius = marks.radius() };
     }
     switch (p.kind) {
         .standing_torch, .wall_torch => {

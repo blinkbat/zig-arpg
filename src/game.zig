@@ -1032,7 +1032,7 @@ fn foeContact(tip: V, next: V, foe: *const Foe) ?f32 {
     const to = next.subtract(foe.pos);
     const marks = foe.marks();
     var interval = arena.Interval{};
-    if (!interval.slab(from.y, to.y, @max(0, marks.lock * 2 - marks.bar), marks.bar) or
+    if (!interval.slab(from.y, to.y, @max(0, marks.bottom()), marks.bar) or
         !interval.octagon(from.x, from.z, to.x, to.z, girth, girth)) return null;
     return interval.low;
 }
@@ -1436,11 +1436,10 @@ pub const Game = struct {
 
     pub fn takeTraveler(g: *Game, source: *const Game) void {
         inline for (.{
-            "stats", "hp", "stamina", "rest", "sprint_exhausted", "flasks", "souls", "poison", "venom", "poison_debt", "gassed",
-            "acquired", "pending_notices", "arrows", "passives", "memorized", "mana",
+            "stats", "hp", "stamina", "rest", "sprint_exhausted", "flasks", "poison", "venom", "poison_debt", "gassed",
+            "acquired", "pending_notices", "arrows", "mana",
         }) |field| @field(g, field) = @field(source, field);
-        g.loadout = source.configuredLoadout();
-        g.pending_loadout = null;
+        g.applyCharacter(source.currentCharacter());
         const clock_offset = g.time - source.time;
         if (g.acquired) |*a| a.at += clock_offset;
         for (g.pending_notices.slice()) |*notice_| notice_.at += clock_offset;
@@ -1558,8 +1557,12 @@ pub const Game = struct {
         return true;
     }
 
+    pub fn canMemorizeFirebolt(g: *const Game) bool {
+        return g.atCrystal() and g.memorized != .firebolt;
+    }
+
     pub fn memorizeFirebolt(g: *Game) bool {
-        if (!g.atCrystal() or g.memorized == .firebolt) return false;
+        if (!g.canMemorizeFirebolt()) return false;
         g.memorized = .firebolt;
         return true;
     }
@@ -1579,17 +1582,27 @@ pub const Game = struct {
     }
 
     pub fn character(g: *const Game) progression.Character {
-        return .{ .souls = if (g.state == .dead) 0 else g.souls, .loadout = g.configuredLoadout(), .tree = g.passives, .memorized = g.memorized };
+        var saved = g.currentCharacter();
+        if (g.state == .dead) saved.souls = 0;
+        return saved;
+    }
+
+    fn currentCharacter(g: *const Game) progression.Character {
+        return .{ .souls = g.souls, .loadout = g.configuredLoadout(), .tree = g.passives, .memorized = g.memorized };
     }
 
     pub fn restoreCharacter(g: *Game, saved: progression.Character) void {
+        g.applyCharacter(saved);
+        g.snapHeldItems();
+        g.refreshStats(true);
+    }
+
+    fn applyCharacter(g: *Game, saved: progression.Character) void {
         g.souls = saved.souls;
         g.loadout = saved.loadout;
         g.pending_loadout = null;
         g.passives = saved.tree;
         g.memorized = saved.memorized;
-        g.snapHeldItems();
-        g.refreshStats(true);
     }
 
     pub fn fresh(area: *arena.Arena) Game {
@@ -1855,7 +1868,7 @@ pub const Game = struct {
         var nearest: ?usize = null;
         var best = cave_model.reach;
         for (g.caves.constSlice(), 0..) |c, i| {
-            if (c.hp > 0 or c.at.kind == .cliff_vines or (c.at.kind == .cave_exit and !g.can_leave_cave)) continue;
+            if (c.hp > 0 or !c.at.hasMouth() or (c.at.kind == .cave_exit and !g.can_leave_cave)) continue;
             const at = c.at.target();
             const distance = distXZ(g.pos, at);
             if (distance >= best or !caveFront(c.at, g.pos) or !clearTorso(g.pos, at, area)) continue;
@@ -1906,11 +1919,12 @@ pub const Game = struct {
     fn sit(g: *Game, i: usize, area: *arena.Arena) void {
         const foot = g.crystals.get(i).at.site().foot;
         const toward = faceToward(foot, g.pos, g.face);
-        const candidate = area.grounded(g.moveHero(g.pos, offset(v(foot.x, g.pos.y, foot.z), toward, crystal_model.seat_gap), area));
+        var candidate = g.moveHero(g.pos, offset(v(foot.x, g.pos.y, foot.z), toward, crystal_model.seat_gap), area);
+        candidate.y = area.walkingHeight(candidate);
         const seat = if (@abs(candidate.y - g.pos.y) <= arena.terrain.stride_reach)
             candidate
         else
-            area.grounded(g.pos);
+            v(g.pos.x, area.walkingHeight(g.pos), g.pos.z);
         g.resting = .{ .crystal = i, .from = g.pos, .seat = seat, .face_from = g.face, .face_to = faceToward(seat, foot, g.face) };
         g.action = .idle;
         g.clearQueue();
@@ -2257,9 +2271,6 @@ pub const Game = struct {
                 g.startWith(g.queued, g.queued_weapon, g.queued_left, g.queued_charge);
                 action_input.heavy_release_aim = null;
                 action_input.guard_release_aim = null;
-                if (g.charge) |charge| if (charge.phase == .committed) {
-                    action_input.aim = zero;
-                };
                 g.clearQueue();
             } else if (input.heal and g.flasks > 0 and g.hp < g.stats.maxHp()) {
                 g.flasks -= 1;
@@ -2363,7 +2374,7 @@ pub const Game = struct {
     fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena) void {
         if (g.action == .idle) return;
         if (g.charge) |*charge| {
-            const aim = if (charge.phase == .committed) input.aim else charge.releaseAim(input) orelse input.aim;
+            const aim = if (charge.phase == .committed) zero else charge.releaseAim(input) orelse input.aim;
             if (charge.phase == .drawing and charge.released(input)) charge.phase = .committed;
             g.face = g.lockedFacing(g.face) orelse calc.directionOrFacing(aim, g.face);
             g.pos = g.moveHero(g.pos, offset(g.pos, input.velocityAt(hero_motion.guard_speed), tick), area);
@@ -3816,11 +3827,17 @@ test "letting go of a heavy bow shot early commits the original release" {
     var g = Game.with(.{ .arrows = @as(u8, 2), .loadout = progression.Loadout{ .right_slot = 1 } }, area);
     g.clearFoes();
     g.update(.{ .heavy = true, .heavy_held = true }, area);
-    g.update(.{}, area);
+    const release = v(1, 0, 0);
+    g.update(.{ .heavy_release_aim = release }, area);
     try std.testing.expectEqual(Charge.Phase.committed, g.charge.?.phase);
     try std.testing.expectEqual(@as(u8, 2), g.arrows);
-    advance(&g, ticksOf(charged_shot.weight.time), .{ .heavy_held = true }, area);
+    for (0..ticksOf(charged_shot.weight.time)) |_| {
+        g.update(.{ .heavy_held = true, .aim = release.negate() }, area);
+        if (g.shots.len != 0) break;
+    }
     try std.testing.expectEqual(@as(u8, 1), g.arrows);
+    try std.testing.expectEqual(@as(usize, 1), g.shots.len);
+    try std.testing.expect(g.shots.constSlice()[0].flight.dir.x > 0.99);
 }
 
 test "the left-hand action can hold Firebolt while the right hand keeps a sword" {
@@ -4055,6 +4072,28 @@ test "a crystal at a cliff edge keeps the resting hero on the supported tier" {
     try restUntilRenewed(&g, area);
     try std.testing.expectEqual(from, g.resting.?.seat);
     try std.testing.expectEqual(area.grounded(g.pos), g.respawn.?.pos);
+}
+
+test "resting at a crystal from a fallen bridge keeps the seat and respawn on the deck" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .crystal, .x = -4.1, .z = -2.5 });
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    area.fellBridge(0);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const span = area.bridges()[0];
+    g.pos = span.deck(0, (-2.4 - span.root.x) / span.run);
+    try std.testing.expect(area.rise(g.pos.x, g.pos.z) < g.pos.y);
+    try restUntilRenewed(&g, area);
+    const seat = g.resting.?.seat;
+    try std.testing.expect(area.rise(seat.x, seat.z) < seat.y);
+    try std.testing.expectEqual(area.walkingHeight(seat), seat.y);
+    try std.testing.expectEqual(seat, g.respawn.?.pos);
+    g.rise(area);
+    try std.testing.expectEqual(seat, g.pos);
 }
 
 test "a brief escape resets the leash timer and a sustained escape sends foes home wounded" {

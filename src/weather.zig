@@ -142,9 +142,6 @@ pub const Weather = struct {
         return v(w.rain(), w.density(s) * s.fall / (tile_size * tile_size), s.ripple);
     }
 
-    pub fn drawsSky(w: Weather) bool {
-        return w.rainfall() != null or w.phase == .clearing;
-    }
 };
 
 fn unit(seed: u32) f32 {
@@ -178,7 +175,7 @@ const TileDrop = struct {
     }
 };
 
-fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, area: *arena.Arena) void {
+fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, area: *arena.Arena) void {
     const ground = area.groundMap();
     const col: i32 = @intFromFloat(@floor(eye.x / tile_size));
     const row: i32 = @intFromFloat(@floor(eye.z / tile_size));
@@ -200,14 +197,16 @@ fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, area: *arena
         const p = v(x, ground.surfaceY(x, z) + 0.018, z);
         const t = clock - @floor(clock);
         if (t >= fall_end) continue;
-        const opacity = strength * presence * calc.ease(t, 0, drop_fade_in) * fog.groundVisibility(p);
-        if (opacity < 0.02) continue;
+        const opacity = strength * presence * calc.ease(t, 0, drop_fade_in) * fog.groundRenderOpacity(p, fade);
+        const alpha = 76 * opacity;
+        if (alpha < 1) continue;
+        const color = fx.particleColor(tint(174, 194, 202, alpha), 1 - t / fall_end);
+        if (color.a == 0) continue;
         const height = (fall_end - t) * 7;
         const slant = s.slant;
         const length = s.streak + 0.20 * unit(salted(event, DropSalt.length));
         const head = v(x - height * slant, p.y + height, z);
         const tail = v(head.x - length * slant, head.y + length, z);
-        const color = fx.particleColor(tint(174, 194, 202, 76 * opacity), 1 - t / fall_end);
         gl.rlBegin(gl.rl_quads);
         gl.rlColor4ub(color.r, color.g, color.b, color.a);
         gl.rlVertex3f(head.x - 0.025, head.y, z);
@@ -289,9 +288,9 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
     return poses;
 }
 
-pub fn draw(w: Weather, pos: V, fog: *const vision.Vision, sun: V, elevation: f32, area: *arena.Arena) void {
-    if (w.rainfall()) |s| return shower(w, s, pos, fog, area);
-    if (w.phase == .clearing) beams(w, sun, calc.ramp(elevation, 0, 1.0 / 3.0), area);
+pub fn draw(w: Weather, pos: V, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, sun: V, elevation: f32, area: *arena.Arena) void {
+    if (w.rainfall()) |s| return paper.translucentColor(shower, .{ w, s, pos, fog, fade, area });
+    if (w.phase == .clearing) paper.translucentColor(beams, .{ w, sun, calc.ramp(elevation, 0, 1.0 / 3.0), area });
 }
 
 test "showers clear before birds and vary across cycles" {

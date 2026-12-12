@@ -104,7 +104,9 @@ const Gauge = union(enum) {
     }
 };
 
-const Gauges = std.BoundedArray(Gauge, std.enums.values(Field).len + floor_settings.len + std.meta.fields(Setting).len + water_controls.len - 2);
+const ground_settings = [_]Setting{ .level, .brush };
+const cover_settings = [_]Setting{.brush};
+const Gauges = std.BoundedArray(Gauge, @max(std.enums.values(Field).len, floor_settings.len, ground_settings.len, cover_settings.len, water_controls.len));
 
 fn settings(list: []const Setting) Gauges {
     var out = Gauges{};
@@ -280,7 +282,7 @@ pub const palette = [_]Entry{
     .place(.cracked_soul),
 };
 
-test "each rail menu lists its own entries in order above the file buttons" {
+test "each rail menu fits above the group controls and file buttons" {
     const view = ui.view(hud.View.reference);
     for (std.enums.values(Group)) |g| {
         var below: f32 = palette_top;
@@ -292,9 +294,11 @@ test "each rail menu lists its own entries in order above the file buttons" {
             try std.testing.expectEqual(below, box.y);
             below = box.y + box.height + ui.tab_gap;
         }
-        try std.testing.expect(below < fileButton(view, .new).y);
+        try std.testing.expect(below <= groupHeadingY(view));
         try std.testing.expectEqual(g, firstOf(g).model.group());
     }
+    const last_row = groupRow(view, group_edits.len - 1);
+    try std.testing.expect(last_row.y + last_row.height < fileButton(view, .new).y);
 }
 
 test "the palette places every kind once" {
@@ -352,14 +356,18 @@ const group_labels = std.EnumArray(editor.Editor.GroupEdit, [:0]const u8).init(.
     .scale = "Scale",
 });
 
-const edit_gap = 18;
-const edit_pitch = 34;
-const edit_height = 30;
+const edit_gap = 8;
+const edit_pitch = 25;
+const edit_height = 24;
 
 fn groupRow(view: hud.View, i: usize) rl.Rectangle {
     const last = @as(f32, @floatFromInt(group_edits.len - 1));
     const top = fileButton(view, .new).y - edit_gap - edit_height - edit_pitch * last;
     return ui.stack(ui.railRow(top, edit_height), edit_pitch, i);
+}
+
+fn groupHeadingY(view: hud.View) f32 {
+    return groupRow(view, 0).y - 30;
 }
 
 const step_w = 33;
@@ -389,9 +397,9 @@ const Unselected = struct {
 fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
-        .ground => .{ .heading = "Ground", .settings = &.{ .level, .brush } },
+        .ground => .{ .heading = "Ground", .settings = &ground_settings },
         .water => .{ .heading = armedLabel(armed).?, .hint = .{ "Click a basin to fill it to its rim,", "Shift+click water to drain it." } },
-        .cover => .{ .heading = "Terrain brush", .settings = &.{.brush} },
+        .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
         .none, .kind, .start => .{},
     };
 }
@@ -805,16 +813,17 @@ pub const Panel = struct {
             if (entry.armed != .none) ui.hoverOutline(box);
         }
         if (!look.isolated and e.selection.items.len > 1) {
-            text(font, "Group transform", rail_x, groupRow(view, 0).y - 30, Size.section, pale);
+            text(font, "Group transform", rail_x, groupHeadingY(view), Size.section, pale);
             for (group_edits, 0..) |action, i| {
                 const row = groupRow(view, i);
-                text(font, group_labels.get(action), row.x, row.y + 4, Size.body, pale);
+                text(font, group_labels.get(action), row.x, ui.middleY(row, Size.body), Size.body, pale);
                 ui.stepButtons(font, row, groupStep, ui.railColors(false));
             }
         }
         for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), ui.tagTitle(action), if (action == .save) .{ .fill = confirm, .ink = forest } else ui.railColors(false), Size.button);
         button(font, backButton(view), "Back", ui.railColors(false), Size.body);
-        if (e.message_time > 0) text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale);
+        const message_opacity = e.messageOpacity();
+        if (message_opacity > 0) text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale.fade(message_opacity));
         if (look.isolated) {
             text(font, "Drag to orbit", viewport_text_x, 12, Size.body, pen);
         } else if (e.armed == .cover) {

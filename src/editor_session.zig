@@ -462,6 +462,7 @@ pub const Session = struct {
             s.travel.begin(g);
             return false;
         }
+        s.editor.fadeMessage(dt);
         const menu_input = frame.menu;
         const before_draft = s.draft;
         const prompt_was_open = s.panel.prompt != null;

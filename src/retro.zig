@@ -51,7 +51,11 @@ pub const Effect = enum {
     }
 };
 
-const Info = struct { name: [:0]const u8, uniform: ?[:0]const u8 };
+const Info = struct {
+    name: [:0]const u8,
+    uniform: ?[:0]const u8,
+    uniform_value: enum { scalar, tube_curve } = .scalar,
+};
 const effect_info = std.EnumArray(Effect, Info).init(.{
     .pixelate = .{ .name = "Pixelate", .uniform = null },
     .chroma = .{ .name = "Chroma Fringe", .uniform = "fChroma" },
@@ -65,7 +69,7 @@ const effect_info = std.EnumArray(Effect, Info).init(.{
     .amber = .{ .name = "Amber CRT", .uniform = "fAmber" },
     .edges = .{ .name = "Ink Edges", .uniform = "fEdges" },
     .scanlines = .{ .name = "Scanlines", .uniform = "fScanlines" },
-    .curve = .{ .name = "CRT Curve", .uniform = "fCurve" },
+    .curve = .{ .name = "CRT Curve", .uniform = "fCurve", .uniform_value = .tube_curve },
     .vhs = .{ .name = "VHS", .uniform = "fVHS" },
     .grain = .{ .name = "Film Grain", .uniform = "fGrain" },
     .depth_blur = .{ .name = "Depth Blur", .uniform = "fDepthBlur" },
@@ -74,6 +78,20 @@ const effect_info = std.EnumArray(Effect, Info).init(.{
     .deep_shadows = .{ .name = "Deep Shadows", .uniform = "fDeepShadows" },
     .bright_highlights = .{ .name = "Bright Highlights", .uniform = "fBrightHighlights" },
 });
+
+const effect_uniform_glsl = blk: {
+    var source: []const u8 = "";
+    for (std.enums.values(Effect)) |effect| {
+        const info = effect_info.get(effect);
+        const name = info.uniform orelse continue;
+        const glsl_type = switch (info.uniform_value) {
+            .scalar => "float",
+            .tube_curve => "vec4",
+        };
+        source = source ++ "uniform " ++ glsl_type ++ " " ++ name ++ ";\n";
+    }
+    break :blk source;
+};
 
 const Values = std.EnumArray(Effect, f32);
 const Stop = struct { strength: f32, lines: f32 };
@@ -97,7 +115,7 @@ const tube = struct {
     ;
 };
 const title_cycle: f32 = 8;
-const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++
+const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++ effect_uniform_glsl ++
     std.fmt.comptimePrint("const float titleCycle = {d:.1};\n", .{title_cycle}) ++ @embedFile("retro.frag");
 
 pub const Settings = struct {
@@ -310,7 +328,10 @@ const Film = struct {
             const effect: Effect = @enumFromInt(@intFromEnum(uniform));
             const strength = s.value(effect);
             if (f.applied != null and f.applied.?.get(effect) == strength) continue;
-            if (effect == .curve) f.effects.put(f.shader, uniform, tube.coefficients(strength)) else f.effects.put(f.shader, uniform, strength);
+            switch (effect_info.get(effect).uniform_value) {
+                .scalar => f.effects.put(f.shader, uniform, strength),
+                .tube_curve => f.effects.put(f.shader, uniform, tube.coefficients(strength)),
+            }
         }
         f.applied = s.values;
         if (s.value(.vhs) > 0 or s.value(.grain) > 0) f.uniforms.put(f.shader, .time, seconds);

@@ -279,6 +279,7 @@ pub const EyeSection = struct {
     }
 
     pub fn transmission(self: EyeSection, a: V, b: V) Coverage {
+        if (self.blocks.len == 0 and self.trees.len == 0) return .{};
         var line = SightLine.init(a, b);
         if (line.half_length < 0.001) return .{};
         for (self.blocks) |box| {

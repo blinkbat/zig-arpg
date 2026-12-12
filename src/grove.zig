@@ -198,10 +198,9 @@ pub const Mesh = struct {
         const p = ground.seat(raw);
         placeScenery(b, p, .world);
         var item = b.item(first, p.id);
-        const clearance = p.lift - raw.lift - ground.rise(raw.x, raw.z);
-        const motion = @min(p.scale, clearance / 0.12);
-        if (motion > 0) {
-            for (b.list.items[first..]) |*vertex| vertex.anchor = .{ p.x, p.z, -motion };
+        const floating = floatingAnchor(raw, p, ground);
+        if (floating.z < 0) {
+            for (b.list.items[first..]) |*vertex| vertex.anchor = .{ floating.x, floating.y, floating.z };
             item.radius += 0.12 * p.scale;
         }
         return item;
@@ -274,7 +273,12 @@ pub const Mesh = struct {
         while (nextPlacement(&before, kind)) |old| {
             const new = nextPlacement(&after, kind) orelse return false;
             if (!std.meta.eql(old.*, new.*)) return false;
-            if (kind != null and !std.meta.eql(m.cuts.fitting(old.*), next.cuts.fitting(new.*))) return false;
+            if (kind != null) {
+                const old_coords: [2]f32 = .{ old.x, old.z };
+                const new_coords: [2]f32 = .{ new.x, new.z };
+                if (@as(u64, @bitCast(old_coords)) != @as(u64, @bitCast(new_coords))) return false;
+                if (!std.meta.eql(m.cuts.fitting(old.*), next.cuts.fitting(new.*))) return false;
+            }
         }
         return nextPlacement(&after, kind) == null;
     }
@@ -385,11 +389,9 @@ const BatchKind = enum {
     ruins, trees, grass, floating,
 
     fn sameRecipes(kind: BatchKind, a: gen.Recipes, b: gen.Recipes) bool {
-        return switch (kind) {
-            .ruins, .floating => true,
-            .trees => a.sameTrunks(b),
-            .grass => a.matches(b, .grass) and a.matches(b, .flowers),
-        };
+        var recipes = batch_recipes.get(kind).iterator();
+        while (recipes.next()) |recipe| if (!a.matches(b, recipe)) return false;
+        return true;
     }
 
     fn shadowPass(kind: BatchKind) ?Mesh.Pass {
@@ -401,6 +403,15 @@ const BatchKind = enum {
     }
 };
 const batch_kinds = std.enums.values(BatchKind);
+const batch_recipes = blk: {
+    var batches = std.EnumArray(BatchKind, std.EnumSet(gen.Kind)).initFill(.initEmpty());
+    for (std.enums.values(world_file.Kind)) |kind| {
+        const batch = batchOf(kind) orelse continue;
+        const recipe = wardrobe.Model.of(kind).generator() orelse continue;
+        batches.getPtr(batch).insert(recipe);
+    }
+    break :blk batches;
+};
 pub const BatchSet = std.EnumSet(BatchKind);
 
 test "a fixture-only bake keeps all geometry and a tree edit replaces only the tree batch" {
@@ -408,12 +419,26 @@ test "a fixture-only bake keeps all geometry and a tree edit replaces only the t
     defer w.deinit();
     const tree = try w.add(.{ .kind = .tree, .x = -3, .z = 0 });
     const chest = try w.add(.{ .kind = .chest, .x = 3, .z = 0 });
-    var before = try Mesh.snapshot(&w, .{}, &.{});
+    var before = try Mesh.generate(&w, .{}, &.{});
     defer before.deinit();
     var after = try Mesh.snapshot(&w, .{}, &.{});
     defer after.deinit();
     after.world.get(chest).?.x += 1;
-    try std.testing.expectEqual(BatchSet.initEmpty(), before.changedBatches(&after));
+    const replacements = before.changedBatches(&after);
+    try std.testing.expectEqual(BatchSet.initEmpty(), replacements);
+
+    var live = std.AutoHashMap(u32, void).init(std.testing.allocator);
+    defer live.deinit();
+    try live.put(tree, {});
+    before.hide(&live);
+    const items = before.trees.items.ptr;
+    after.retainBatches(&before, replacements);
+    try std.testing.expectEqual(items, after.trees.items.ptr);
+    try std.testing.expect(after.trees.items[0].hidden);
+    live.clearRetainingCapacity();
+    after.hide(&live);
+    try std.testing.expect(!after.trees.items[0].hidden);
+
     after.world.get(tree).?.seed += 1;
     try std.testing.expectEqual(BatchSet.initOne(.trees), before.changedBatches(&after));
     after.world.terrain.levels[0] = 1;
@@ -1091,6 +1116,12 @@ pub fn baked(kind: world_file.Kind) bool {
     return batchOf(kind) != null;
 }
 
+pub fn floatingAnchor(raw: world_file.Placement, seated: world_file.Placement, ground: *const terrain.Ground) V {
+    const clearance = seated.lift - raw.lift - ground.rise(raw.x, raw.z);
+    const motion = @min(seated.scale, clearance / 0.12);
+    return if (motion > 0) v(raw.x, raw.z, -motion) else v(0, 0, 0);
+}
+
 pub fn localBatch(p: world_file.Placement, recipes: gen.Recipes, fitting: wardrobe.Fitting) !Batch {
     var b = Builder{ .recipes = recipes, .fitting = fitting };
     errdefer b.list.deinit(gpa);
@@ -1148,7 +1179,7 @@ pub fn matrixOf(p: world_file.Placement) rl.Matrix {
     return affine(t, ex, ey, ez);
 }
 
-test "floating debris seats at its draft and shares its baked and live transform" {
+test "floating debris seats at its draft and shares its baked and live transform and anchor" {
     var map = try world_file.loadBundled(world_file.wreck_fixture);
     defer map.deinit();
     const ground = try groundOf(&map);
@@ -1170,6 +1201,7 @@ test "floating debris seats at its draft and shares its baked and live transform
         const specimen = try localBatch(p, .{}, .{});
         defer specimen.deinit();
         const matrices = liveMatrices(p, ground, .{}, specimen.items);
+        const floating = floatingAnchor(p, ground.seat(p), ground);
         const vertices = mesh.floating.vertices[item.first..][0..item.count];
         var lows: f32 = std.math.inf(f32);
         var highs: f32 = -lows;
@@ -1177,6 +1209,7 @@ test "floating debris seats at its draft and shares its baked and live transform
             const posed = vec.vector3Transform(local.p, matrices.constSlice()[0]);
             try testing.expect(vec.vector3Distance(posed, vertex.p) < 0.00001);
             try testing.expect(vertex.anchor[2] < 0);
+            try testing.expectEqual([3]f32{ floating.x, floating.y, floating.z }, vertex.anchor);
             lows = @min(lows, posed.y);
             highs = @max(highs, posed.y);
         }
@@ -1193,6 +1226,7 @@ test "floating debris seats at its draft and shares its baked and live transform
     for (mesh.floating.items) |item| {
         const p = map.at(item.id).?;
         try testing.expectApproxEqAbs(ground.rise(p.x, p.z), ground.seat(p).lift, 0.00001);
+        try testing.expectEqual(v(0, 0, 0), floatingAnchor(p, ground.seat(p), ground));
     }
 }
 

@@ -62,12 +62,15 @@ pub fn variationSample(seed: u64) [2]u8 {
 pub const stone_uv_step: f32 = 2;
 const fog = @import("vision.zig");
 
+pub fn stoneFogInset(box: arena.Block) rl.Vector2 {
+    return .init(@max(0, box.w - fog.cell_size), @max(0, box.d - fog.cell_size));
+}
+
 // A stone UV moves the fog texture's origin by twice `fog.uv_origin` to keep U negative.
 pub fn stoneUV(x: f32, z: f32, box: arena.Block, sample: [2]u8) rl.Vector2 {
-    const w = @max(0, box.w - fog.cell_size);
-    const d = @max(0, box.d - fog.cell_size);
+    const inset = stoneFogInset(box);
     const l = box.local(x, z);
-    const at = box.world(std.math.clamp(l.x, -w, w), std.math.clamp(l.y, -d, d));
+    const at = box.world(std.math.clamp(l.x, -inset.x, inset.x), std.math.clamp(l.y, -inset.y, inset.y));
     const steps_u: f32 = @floatFromInt(@as(u16, sample[0]) + 1);
     const steps_v: f32 = @floatFromInt(sample[1]);
     return rl.Vector2.init(at.x / fog.span - fog.uv_origin - stone_uv_step * steps_u, at.y / fog.span + fog.uv_origin + stone_uv_step * steps_v);
@@ -243,7 +246,7 @@ const GatewayMesh = struct {
         defer list.deinit(gpa);
         var items = std.ArrayListUnmanaged(grove_mesh.Item){};
         defer items.deinit(gpa);
-        try emitFixtures(scene.gates, scene.braziers, &list, &items);
+        try canvas.record(&list, emitFixtures, .{ scene.gates, scene.braziers, &list, &items });
         var next = GatewayMesh{ .baked = true };
         errdefer next.release();
         next.gates = try gpa.dupe(arena.Gate, scene.gates);
@@ -256,9 +259,6 @@ const GatewayMesh = struct {
 
 fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item)) !void {
     const gpa = std.heap.page_allocator;
-    canvas.sink = list;
-    canvas.sink_failed = false;
-    defer canvas.sink = null;
     for (gates) |at| {
         const first = list.items.len;
         for (at.stones()) |box| try list.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
@@ -269,7 +269,6 @@ fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list
         brazierIn(null, b, variationSample(b.seed));
         if (list.items.len > first) try items.append(gpa, grove_mesh.itemOver(list.items, first, list.items.len - first));
     }
-    if (canvas.sink_failed) return error.OutOfMemory;
 }
 
 fn sameFixtures(comptime T: type, held: []const T, now: []const T) bool {
@@ -311,14 +310,12 @@ test "a baked gateway holds exactly the vertices each fixture draws, one item pe
     var drawn = std.ArrayListUnmanaged(StoneVertex){};
     defer drawn.deinit(gpa);
     for (gates) |at| for (at.stones()) |box| try drawn.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
-    canvas.sink = &drawn;
-    for (braziers) |b| brazierIn(null, b, variationSample(b.seed));
-    canvas.sink = null;
+    for (braziers) |b| try canvas.record(&drawn, brazierIn, .{ null, b, variationSample(b.seed) });
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(gpa);
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer items.deinit(gpa);
-    try emitFixtures(&gates, &braziers, &list, &items);
+    try canvas.record(&list, emitFixtures, .{ &gates, &braziers, &list, &items });
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(drawn.items), std.mem.sliceAsBytes(list.items));
     try std.testing.expectEqual(gates.len + braziers.len, items.items.len);
     for (items.items) |item| for (list.items[item.first..][0..item.count]) |vertex| try std.testing.expect(rl.math.vector3Distance(vertex.p, item.center) <= item.radius + 1e-4);
@@ -470,9 +467,7 @@ test "a posed brazier draws its rim around the placed fire" {
     const bowl = arena.brazierOf(.{ .kind = .brazier, .x = 3, .z = -1, .scale = 2, .yaw = 90, .lean = 15, .lean_dir = 45, .lift = 0.5 });
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    canvas.sink = &list;
-    defer canvas.sink = null;
-    brazierIn(null, bowl, wardrobe.neutral_sample);
+    try canvas.record(&list, brazierIn, .{ null, bowl, wardrobe.neutral_sample });
     const cap = bowl.world(v(0, arena.brazier_lip_y, 0));
     var radius: f32 = 0;
     var feet: usize = 0;
@@ -682,7 +677,21 @@ fn slimePose(foe: game.Foe, time: f32) slime.Pose {
         pose.crown_glow *= 1 - calc.ease(seconds, 0, slime.shudder_time);
         pose.shudder(seconds, foe.fate);
     }
+    if (pose.jiggle == 0) pose.clock = 0;
     return pose;
+}
+
+test "a settled slime reuses its pose throughout the visibility fade" {
+    var foe = game.Foe.spawn(.slime, v(0, 0, 0));
+    foe.hp = 0;
+    foe.slain = slime.shudder_time;
+    const settled = slimePose(foe, 0);
+    foe.slain = slime.shudder_time + game.corpse_fade / 2;
+    try std.testing.expect(foe.corpseShown() > 0 and foe.corpseShown() < 1);
+    try std.testing.expectEqualDeep(settled, slimePose(foe, 1));
+    foe.slain = slime.shudder_time * 0.5;
+    const active = slimePose(foe, 0);
+    try std.testing.expect(active.jiggle > 0 and active.clock > 0);
 }
 
 test "a regal slime scrunches through its cast and springs back after the pulse" {
@@ -828,13 +837,6 @@ pub const FoePose = union(game.FoeFamily) {
         return seen(p.bounds(), face);
     }
 
-    pub fn hasMembrane(p: FoePose) bool {
-        return switch (p) {
-            .slime, .bloat => true,
-            .pib, .golem, .spine_spitter => false,
-        };
-    }
-
     pub fn showsLook(p: FoePose) bool {
         return switch (p) {
             .bloat => false,
@@ -844,6 +846,7 @@ pub const FoePose = union(game.FoeFamily) {
 
     // Touches only the two meshes, so separate slots can be dressed on separate threads.
     pub fn dress(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) void {
+        _ = membrane.start();
         switch (p) {
             .bloat => |pose| bloat_model.dress(pose, body, membrane),
             .pib => |pose| pib.dress(pose, flash, tell, body),
@@ -853,16 +856,32 @@ pub const FoePose = union(game.FoeFamily) {
         }
     }
 
-    pub fn upload(p: FoePose, body: *paper.Mesh, membrane: *paper.Mesh) !void {
+    fn upload(body: *paper.Mesh, membrane: *paper.Mesh) !void {
         try body.upload();
-        if (p.hasMembrane()) try membrane.upload();
+        try membrane.upload();
     }
 
     pub fn build(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) !void {
         p.dress(flash, tell, body, membrane);
-        try p.upload(body, membrane);
+        try upload(body, membrane);
     }
 };
+
+test "a solid foe clears the membrane from a previous occupant of its mesh slot" {
+    var body = paper.Mesh{};
+    defer body.deinit();
+    var membrane = paper.Mesh{};
+    defer membrane.deinit();
+    const from = FoePose{ .slime = .{ .pos = v(0, 0, 0), .face = v(0, 0, 1) } };
+    from.dress(false, false, &body, &membrane);
+    try std.testing.expect(membrane.vertices.items.len > 0);
+    membrane.uploaded = membrane.vertices.items.len;
+    const replacement = FoePose{ .pib = .{ .pos = v(0, 0, 0), .face = v(0, 0, 1) } };
+    replacement.dress(false, false, &body, &membrane);
+    try std.testing.expectEqual(@as(usize, 0), membrane.vertices.items.len);
+    try membrane.upload();
+    try std.testing.expectEqual(@as(usize, 0), membrane.uploaded);
+}
 
 pub const ShadowUniform = enum { opacity, vertexOpacity, debrisTime };
 pub const ShadowUniforms = render_target.Locations(ShadowUniform);
@@ -941,7 +960,7 @@ pub const Actors = struct {
         for (g.caves.constSlice(), 0..) |c, i| {
             const sight = g.vision.renderOpacity(g.pos, c.at.target(), fade, area);
             const mouth: u8 = @intFromFloat(@ceil(255 * sight));
-            if (mouth > 0 and c.at.kind != .cliff_vines) result.mouths[i] = .{ .at = c.at, .opacity = mouth };
+            if (mouth > 0 and c.at.hasMouth()) result.mouths[i] = .{ .at = c.at, .opacity = mouth };
             const vine: u8 = @intFromFloat(@ceil(255 * sight * c.vinesShown(g.time)));
             if (vine == 0) continue;
             const drop = if (c.hp == 0) 0.42 * calc.ease(c.age(g.time), 0, cave.vine_fade) else 0;
@@ -973,7 +992,7 @@ pub const Actors = struct {
             if (face) |view| if (!pose.inView(view)) continue;
             uniforms.put(shader, .opacity, a.visibility[i]);
             figures.foes[i].drawBound();
-            if (pose.hasMembrane()) {
+            if (figures.membranes[i].uploaded != 0) {
                 uniforms.put(shader, .opacity, membrane_shadow * a.visibility[i]);
                 figures.membranes[i].drawBound();
             }
@@ -994,7 +1013,7 @@ pub const Actors = struct {
 
     // Translucent gel goes after every opaque surface, without writing depth.
     pub fn drawMembrane(a: *const Actors, i: usize, figures: *const Figures, shader: rl.Shader, texture: u32) void {
-        if (a.foes[i]) |pose| if (pose.hasMembrane()) figures.membranes[i].draw(shader, texture);
+        if (a.foes[i] != null) figures.membranes[i].draw(shader, texture);
     }
 
     pub fn castLamp(a: *const Actors, grove: *const grove_mesh.Mesh, figures: *const Figures, face: LampFace, shader: rl.Shader, uniforms: ShadowUniforms, scene: Props) void {
@@ -1029,10 +1048,10 @@ fn Crowd(comptime Figure: type, comptime slots: usize) type {
     }.append);
 }
 
-fn Fixtures(comptime Figure: type, comptime slots: usize, comptime appendAll: fn ([]const ?Figure, *paper.Mesh) void) type {
+fn Fixtures(comptime Figure: type, comptime slots: usize, comptime emit: fn (Figure, *paper.Mesh) void) type {
     return Cached(Figure, slots, struct {
         fn append(poses: *const [slots]?Figure, _: ?*const [slots]?Figure, mesh: *paper.Mesh) void {
-            appendAll(poses, mesh);
+            for (poses) |pose| emit(pose orelse continue, mesh);
         }
     }.append);
 }
@@ -1042,10 +1061,10 @@ pub const Figures = struct {
     flyers: Crowd(BirdPose, weather.flyover_slots) = .{},
     rats: Crowd(RatPose, game.pack_capacity) = .{},
     fish: paper.Mesh = .{},
-    chests: Fixtures(ChestPose, game.chest_capacity, @import("chest.zig").appendAll) = .{},
-    bridges: Fixtures(BridgePose, bridge_capacity, arena.bridge.appendAll) = .{},
-    mouths: Fixtures(cave.Pose, game.cave_capacity, cave.appendMouths) = .{},
-    vines: Fixtures(cave.Pose, game.cave_capacity, cave.appendVines) = .{},
+    chests: Fixtures(ChestPose, game.chest_capacity, ChestPose.append) = .{},
+    bridges: Fixtures(BridgePose, bridge_capacity, BridgePose.append) = .{},
+    mouths: Fixtures(cave.Pose, game.cave_capacity, cave.mouth) = .{},
+    vines: Fixtures(cave.Pose, game.cave_capacity, cave.vines) = .{},
     hero: paper.Mesh = .{},
     foes: [game.foe_slots]paper.Mesh = @splat(.{}),
     membranes: [game.foe_slots]paper.Mesh = @splat(.{}),
@@ -1077,7 +1096,7 @@ pub const Figures = struct {
             models.dressFoes(&changed);
             frame_watch.count(.foe_meshes, changed.slots.len);
             for (changed.slots.constSlice()) |i| {
-                try models.uploadFoe(i, changed.foes[i]);
+                try models.uploadFoe(i);
                 cache.foes[i] = changed.foes[i];
             }
         }
@@ -1120,8 +1139,8 @@ pub const Figures = struct {
         try hero_model.build(&hero.rig, hero.flash, &figures.hero);
     }
 
-    fn uploadFoe(figures: *Figures, i: usize, foe: Foe) !void {
-        try foe.pose.upload(&figures.foes[i], &figures.membranes[i]);
+    fn uploadFoe(figures: *Figures, i: usize) !void {
+        try FoePose.upload(&figures.foes[i], &figures.membranes[i]);
     }
 
     pub fn deinit(figures: *Figures) void {
@@ -1164,7 +1183,7 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
 
         fn dressFoes(_: *@This(), _: *const Figures.Changed) void {}
 
-        fn uploadFoe(u: *@This(), i: usize, _: Figures.Foe) !void {
+        fn uploadFoe(u: *@This(), i: usize) !void {
             u.foes[i] += 1;
             if (u.fail and i == 1) return error.UploadFailed;
         }
@@ -2144,9 +2163,7 @@ test "a brazier's coal bounds hold every coal it paints" {
     const bowl = arena.brazierOf(.{ .kind = .brazier, .x = 3, .z = -1, .scale = 1.7, .yaw = 40, .lean = 15, .lean_dir = 45, .lift = 0.5 });
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    canvas.sink = &list;
-    defer canvas.sink = null;
-    drawCoals(2.5, &.{bowl}, null);
+    try canvas.record(&list, drawCoals, .{ 2.5, &.{bowl}, null });
     try std.testing.expect(list.items.len > 0);
     const b = coalBounds(bowl);
     for (list.items) |vertex| try std.testing.expect(rl.math.vector3Distance(vertex.p, b.center) <= b.radius);

@@ -782,7 +782,7 @@ pub const Arena = struct {
         if (w.count(.ladder) > PlacementCap.limit(.ladders)) return error.TooManyLadders;
         if (w.count(.ramp) > PlacementCap.limit(.ramps)) return error.TooManyRamps;
         const ground = self.stagingGround();
-        if (built) |surface| ground.* = surface.* else ground.buildSurface(w);
+        if (built) |surface| ground.copySurface(surface) else ground.buildSurface(w);
         self.staging = .{ .floor = ground.floor(), .start = v(w.start.x, ground.rise(w.start.x, w.start.z), w.start.z), .start_yaw = w.start.yaw, .cuts = retained.* };
         const next = &self.staging;
         next.showers = w.climate == .showers;
@@ -1063,7 +1063,7 @@ pub const Arena = struct {
 
     fn clearOfGround(self: *const Arena, a: V, b: V) bool {
         const ground = self.groundMap();
-        if (ground.flat) return true;
+        if (ground.flat) return @min(a.y, b.y) >= floor_y - ground_skin;
         if (a.y < self.floorAt(a.x, a.z) - ground_skin) return false;
         var line = terrain.March.init(.{ a.x, a.z }, .{ b.x, b.z });
         line.n += 1; // Strike rays also sample the far end of a vertical segment.
@@ -1447,6 +1447,25 @@ test "bucketed collision answers match a full scan on flat and rough maps" {
             try std.testing.expectEqual(strike, scene.clearStrike(high, low));
             try std.testing.expectEqual(floor, scene.flightFloor(high));
         }
+    }
+}
+
+test "descending strikes stop at a flat floor as they do on a level patch of rough ground" {
+    var map = world.World{};
+    defer map.deinit();
+    const scene = try Arena.create();
+    defer scene.destroy();
+    const far_cell = terrain.cellAt(4, 4).?;
+    for ([_]i8{ 0, 1 }) |level| {
+        map.terrain.levels[far_cell] = level;
+        try scene.loadEditor(&map);
+        try std.testing.expectEqual(level == 0, scene.groundMap().flat);
+        const start = v(0, floor_y + 0.5, 0);
+        const above = v(0, floor_y + 0.1, 3);
+        const below = v(0, floor_y - 0.1, 3);
+        try std.testing.expect(scene.clearStrike(start, above));
+        try std.testing.expect(!scene.clearStrike(start, below));
+        try std.testing.expect(!scene.clearStrike(below, start));
     }
 }
 

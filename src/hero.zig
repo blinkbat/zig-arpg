@@ -728,15 +728,19 @@ fn blade(p: Paper) void {
 
 fn longbow(p: Paper) void {
     const r = p.map.rig;
-    const span = [_]f32{ 0, 0.21, 0.39, 0.56, 0.63 };
-    const sweep = [_]f32{ 0, -0.045, -0.12, -0.17, -0.14 };
-    const width = [_]f32{ 0.035, 0.038, 0.028, 0.017, 0.010 };
+    const stations = [_]struct { span: f32, sweep: f32, width: f32 }{
+        .{ .span = 0, .sweep = 0, .width = 0.035 },
+        .{ .span = 0.21, .sweep = -0.045, .width = 0.038 },
+        .{ .span = 0.39, .sweep = -0.12, .width = 0.028 },
+        .{ .span = 0.56, .sweep = -0.17, .width = 0.017 },
+        .{ .span = 0.63, .sweep = -0.14, .width = 0.010 },
+    };
     const nock = r.bowNock();
     for ([_]f32{ -1, 1 }) |side| {
         var last = r.hand;
-        for (1..span.len) |i| {
-            const point = r.hand.add(r.bow_up.scale(span[i] * side)).add(r.bow_forward.scale(sweep[i] - 0.48 * r.bow_draw * span[i]));
-            p.rod(last, point, width[i - 1], width[i], if (i % 2 == 0) 0xb1834f else 0xc0965e);
+        for (stations[1..], stations[0 .. stations.len - 1], 1..) |station, prior, i| {
+            const point = r.hand.add(r.bow_up.scale(station.span * side)).add(r.bow_forward.scale(station.sweep - 0.48 * r.bow_draw * station.span));
+            p.rod(last, point, prior.width, station.width, if (i % 2 == 0) 0xb1834f else 0xc0965e);
             last = point;
         }
         p.rod(last, nock, 0.008, 0.008, 0xd6c397);
