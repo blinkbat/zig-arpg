@@ -39,7 +39,8 @@ fn appearing(present: []Record) !Entry {
     return .{ .before = empty, .after = present };
 }
 pub const Header = struct { floor_w: f32, floor_d: f32, start: world.Start };
-pub const SceneRevision = struct { placements: u64, ground: u64, start: world.Start };
+pub const PlacementRevision = struct { placements: u64, ground: u64 };
+pub const SceneRevision = struct { geometry: PlacementRevision, start: world.Start };
 pub const LookChange = struct { before: wardrobe.Looks, after: wardrobe.Looks };
 pub const CellEdit = struct { index: terrain.CellId, layer: terrain.Grid.Layer, before: i8, after: i8 };
 
@@ -659,7 +660,7 @@ pub const Editor = struct {
     }
 
     pub fn sceneRevision(e: *const Editor) SceneRevision {
-        return .{ .placements = e.placement_serial, .ground = e.ground.serial, .start = e.map.start };
+        return .{ .geometry = .{ .placements = e.placement_serial, .ground = e.ground.serial }, .start = e.map.start };
     }
 
     pub fn selected(e: *const Editor, id: u32) bool {

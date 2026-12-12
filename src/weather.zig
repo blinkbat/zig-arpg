@@ -127,11 +127,6 @@ pub const Weather = struct {
         return calc.ease(@min(w.age, w.duration - w.age), 0, spell_ramp);
     }
 
-    pub fn rain(w: Weather) f32 {
-        const s = w.rainfall() orelse return 0;
-        return w.rainStrength(s);
-    }
-
     fn rainStrength(w: Weather, s: Shower) f32 {
         return s.strength * w.envelope();
     }
@@ -311,9 +306,8 @@ test "showers clear before birds and vary across cycles" {
         if (w.phase == .birds) try std.testing.expect(previous == .clearing);
         if (w.phase == .clearing) try std.testing.expect(previous == .light or previous == .moderate);
         w.advance(w.duration / 2, w.anchor);
-        try std.testing.expectEqual(w.phase == .light or w.phase == .moderate, w.rain() > 0);
         const landing = w.landing();
-        try std.testing.expectEqual(w.rain(), landing.strength);
+        try std.testing.expectEqual(w.phase == .light or w.phase == .moderate, landing.strength > 0);
         try std.testing.expect(landing.density >= 0 and landing.density <= 1);
     }
     try std.testing.expect(moderate > 0 and moderate < light);

@@ -149,9 +149,15 @@ pub const Span = struct {
         return v(s.root.x + center.x, s.root.y - bank_lip, s.root.z + center.y);
     }
 
-    pub fn strikeReach(s: Span) f32 {
+    pub fn collisionReach(s: Span) f32 {
         const swing = if (s.fall != null) s.run + @abs(s.tip.y - s.root.y) else 0;
         return swing + s.half_width * profile_reach;
+    }
+
+    pub fn collisionPose(s: Span) Pose {
+        var physical = s;
+        physical.rebound = 0;
+        return Pose.of(physical, s.fall orelse 0);
     }
 
     pub fn deckHit(s: Span, ray: rl.Ray) ?V {
@@ -305,7 +311,7 @@ pub const Pose = struct {
     }
 };
 
-test "strike reach encloses the trunk through a fall in either direction" {
+test "collision reach encloses the trunk through a fall in either direction" {
     for ([_]f32{ -33, 67, 90 }) |yaw| {
         const turn = masonry.Turn.of(yaw);
         const root = v(5, 0, 7);
@@ -321,7 +327,7 @@ test "strike reach encloses the trunk through a fall in either direction" {
                 for ([_]f32{ 0, 1 }) |t| for (profile) |corner| {
                     const width = span.widthAt(t);
                     const p = pose.point(corner.x * width, corner.y * width, t);
-                    try std.testing.expect(calc.distXZ(root, p) <= span.strikeReach() + 0.000001);
+                    try std.testing.expect(calc.distXZ(root, p) <= span.collisionReach() + 0.000001);
                 };
             }
         }

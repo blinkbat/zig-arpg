@@ -4,6 +4,7 @@ const masonry = @import("masonry.zig");
 const Vector3 = @import("raylib").Vector3;
 
 pub const side = 512;
+pub const CoverRows = std.StaticBitSet(side);
 pub const legacy_side = 128;
 pub const legacy_pad = padFor(legacy_side);
 
@@ -688,6 +689,7 @@ pub const Ground = struct {
     serial: u64,
     cover_version: u64,
     cover_rows: [side]u64,
+    painted_cover_rows: CoverRows,
     rise_bounds: [rise_tiles * rise_tiles]f32,
 
     pub fn setCover(g: *Ground, c: usize, cover: Cover, border: Border) void {
@@ -695,7 +697,9 @@ pub const Ground = struct {
         g.cells[c].cover = cover;
         g.cells[c].border = border;
         g.cover_version += 1;
-        g.cover_rows[coords(c)[1]] = g.cover_version;
+        const j = coords(c)[1];
+        g.cover_rows[j] = g.cover_version;
+        if (cover != Cover.base or border != .inherit) g.painted_cover_rows.set(j);
     }
 
     pub fn coverRowsSince(g: *const Ground, version: u64) ?struct { first: usize, end: usize } {
@@ -730,6 +734,7 @@ pub const Ground = struct {
         g.serial = builds.fetchAdd(1, .monotonic) + 1;
         g.cover_version = 0;
         g.cover_rows = @splat(0);
+        g.painted_cover_rows = .initEmpty();
         g.ladders = .{};
         g.hx = w.halfX();
         g.hz = w.halfZ();
@@ -745,6 +750,12 @@ pub const Ground = struct {
                 if (filled) water_window.include(i, j);
                 if (y != 0) shape_window.include(i, j);
             }
+        }
+        const base_cover: [side]Cover = @splat(Cover.base);
+        const base_border: [side]Border = @splat(.inherit);
+        for (0..side) |j| {
+            if (!std.mem.eql(Cover, row(&grid.cover, j), &base_cover) or
+                !std.mem.eql(Border, row(&grid.border, j), &base_border)) g.painted_cover_rows.set(j);
         }
         for (w.placements.items) |p| {
             if (p.kind != .ramp) continue;
@@ -835,6 +846,15 @@ pub const Ground = struct {
 
     pub fn floor(g: *const Ground) world.Floor {
         return .{ .hx = g.hx, .hz = g.hz };
+    }
+
+    pub fn geometryWindow(g: *const Ground) ?Window {
+        var shape = g.shape_window orelse return g.water_window;
+        if (g.water_window) |water| {
+            shape.include(water.i0, water.j0);
+            shape.include(water.i1, water.j1);
+        }
+        return shape;
     }
 
     // Like `mayRiseAbove`, each tile's bound takes the cells around it for faceted corners, and the floor's
@@ -936,9 +956,14 @@ pub const Ground = struct {
     fn buildCorners(g: *Ground) void {
         @memset(&g.corners, 0);
         if (g.flat) return;
+        const shaped = g.geometryWindow() orelse return;
         const columns = interiorCorners(g.hx);
         const rows = interiorCorners(g.hz);
-        for (rows.first..rows.end) |j| for (columns.first..columns.end) |i| {
+        const candidates = (Window{ .i0 = shaped.i0, .i1 = shaped.i1 + 1, .j0 = shaped.j0, .j1 = shaped.j1 + 1 }).clip(.{
+            .i0 = columns.first, .i1 = columns.end - 1, .j0 = rows.first, .j1 = rows.end - 1,
+        });
+        if (candidates.isEmpty()) return;
+        for (candidates.j0..candidates.j1 + 1) |j| for (candidates.i0..candidates.i1 + 1) |i| {
             var around: [turns.len]usize = undefined;
             for (turns, &around) |d, *c| c.* = index(i - @intFromBool(d[0] > 0), j - @intFromBool(d[1] > 0));
             const first = g.cells[around[0]];

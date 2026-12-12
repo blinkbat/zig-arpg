@@ -345,10 +345,7 @@ pub const Look = struct {
             return;
         };
         if (l.generating) return l.editGenerator(draft, input, mouse, view, dt);
-        if (l.materialEdit(draft.*, input, mouse, view, dt)) |edit| switch (edit) {
-            .slider => |s| wardrobe.setChannel(draft, l.slot, s.which, s.value),
-            .pattern, .reset_grade => edit.apply(wardrobe.material(draft, l.slot)),
-        };
+        if (l.materialEdit(draft.*, input, mouse, view, dt)) |edit| edit.applyToLook(draft, l.slot);
     }
 
     pub fn orbitIsolated(l: *Look, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {

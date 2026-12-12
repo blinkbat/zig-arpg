@@ -293,7 +293,7 @@ fn bakedGateway(scene: Props) ?*const grove_mesh.Batch {
 }
 
 fn drawGateway(view: grove_mesh.View, shader: rl.Shader, scene: Props) void {
-    if (bakedGateway(scene)) |batch| return grove_mesh.drawBatches(shader, view, &.{batch});
+    if (bakedGateway(scene)) |batch| return grove_mesh.drawBatches(shader, view, &.{batch}, {});
     gateway(switch (view) {
         .lamp => |face| face,
         .all, .ortho => null,

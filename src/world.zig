@@ -126,10 +126,7 @@ pub const Kind = enum {
     }
 
     pub fn floating(k: Kind) bool {
-        return switch (k) {
-            .floating_plank, .floating_crate, .floating_barrel => true,
-            else => false,
-        };
+        return k.decor() and k.base() != k and k.debris();
     }
 
     pub fn debris(k: Kind) bool {

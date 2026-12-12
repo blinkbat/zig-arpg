@@ -303,32 +303,28 @@ pub const DepthSource = struct {
     }
 };
 
-// A copy of the active framebuffer's color and depth, for passes that sample the scene drawn before them.
-pub const Backdrop = struct {
+pub const DepthCopy = struct {
     target: rl.RenderTexture2D,
     source: DepthSource,
 
-    pub fn ensure(slot: *?Backdrop, w: i32, h: i32) !void {
-        const source = try DepthSource.read(if (slot.*) |old| old.source else null);
+    pub fn ensure(slot: *?DepthCopy, w: i32, h: i32, source: DepthSource, filter: rl.TextureFilter) !void {
         if (slot.*) |*old| {
-            if (old.target.texture.width == w and old.target.texture.height == h and std.meta.eql(old.source.format, source.format)) {
+            if (matchesExtent(old.target, w, h) and std.meta.eql(old.source.format, source.format)) {
                 old.source = source;
                 return;
             }
         }
-        defer gl.rlEnableFramebuffer(source.id);
-        const next = try framebuffer(w, h, source.format.texture(w, h), true);
-        rl.setTextureFilter(next.texture, .bilinear);
+        const next = try replaceTarget(if (slot.*) |old| old.target else null, w, h, true, source.format);
+        rl.setTextureFilter(next.texture, filter);
         rl.setTextureWrap(next.texture, .clamp);
-        if (slot.*) |old| old.deinit();
         slot.* = .{ .target = next, .source = source };
     }
 
-    pub fn capture(b: Backdrop) void {
+    pub fn capture(b: DepthCopy) void {
         blit(gl.rlGetActiveFramebuffer(), b.target.id, b.target.texture.width, b.target.texture.height, color_buffer_bit | depth_buffer_bit);
     }
 
-    pub fn deinit(b: Backdrop) void {
+    pub fn deinit(b: DepthCopy) void {
         rl.unloadRenderTexture(b.target);
     }
 };
@@ -356,17 +352,17 @@ pub fn uploadFloat(texture: *?rl.Texture2D, texels: *anyopaque, w: i32, h: i32) 
 
 // Keeps `target` when it already has this size, otherwise replaces it, keeping the caller's framebuffer bound.
 pub fn ensure(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool) !bool {
-    return ensureWithDepth(target, w, h, color_layer, null);
+    if (target.*) |t| if (matchesExtent(t, w, h)) return false;
+    target.* = try replaceTarget(target.*, w, h, color_layer, null);
+    return true;
 }
 
-pub fn ensureWithDepth(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool, format: ?DepthFormat) !bool {
-    if (target.*) |t| if (matchesExtent(t, w, h)) return false;
+fn replaceTarget(target: ?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool, format: ?DepthFormat) !rl.RenderTexture2D {
     const scene = gl.rlGetActiveFramebuffer();
     defer gl.rlEnableFramebuffer(scene);
     const next = if (format) |f| try framebuffer(w, h, f.texture(w, h), color_layer) else try depthTarget(w, h, color_layer);
-    if (target.*) |old| rl.unloadRenderTexture(old);
-    target.* = next;
-    return true;
+    if (target) |old| rl.unloadRenderTexture(old);
+    return next;
 }
 
 pub fn matchesExtent(target: rl.RenderTexture2D, w: i32, h: i32) bool {

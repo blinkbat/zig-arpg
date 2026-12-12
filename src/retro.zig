@@ -115,7 +115,8 @@ const tube = struct {
     ;
 };
 const title_cycle: f32 = 8;
-const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ tube.glsl ++ effect_uniform_glsl ++
+const Lens = extern struct { near: f32 = 0, far: f32 = 1, focus: f32 = 1, perspective: f32 = 0 };
+const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ render_target.glslChannels(Lens, "lens") ++ tube.glsl ++ effect_uniform_glsl ++
     std.fmt.comptimePrint("const float titleCycle = {d:.1};\n", .{title_cycle}) ++ @embedFile("retro.frag");
 
 pub const Settings = struct {
@@ -357,13 +358,17 @@ pub const Screen = struct {
     film: ?Film = null,
     linear: bool = false,
     failed_direct_size: ?Size = null,
-    lens: rl.Vector4 = .{ .x = 0, .y = 1, .z = 1, .w = 0 },
+    lens: Lens = .{},
 
     pub fn setFocus(s: *Screen, camera: rl.Camera3D, point: rl.Vector3) void {
         const direction = render_target.cameraForward(camera);
         const focus = rl.math.vector3DotProduct(rl.math.vector3Subtract(point, camera.position), direction);
-        s.lens = rl.Vector4.init(@floatCast(rl.gl.rlGetCullDistanceNear()), @floatCast(rl.gl.rlGetCullDistanceFar()),
-            focus, @floatFromInt(@intFromBool(camera.projection == .perspective)));
+        s.lens = .{
+            .near = @floatCast(rl.gl.rlGetCullDistanceNear()),
+            .far = @floatCast(rl.gl.rlGetCullDistanceFar()),
+            .focus = focus,
+            .perspective = @floatFromInt(@intFromBool(camera.projection == .perspective)),
+        };
     }
 
     pub fn prepare(s: *Screen, settings: *const Settings) !void {
@@ -438,7 +443,7 @@ pub const Screen = struct {
             film.bind(settings, .{ .width = texture.width, .height = texture.height }, seconds);
             if (title) film.uniforms.put(film.shader, .titlePhase, @mod(seconds, title_cycle));
             if (settings.value(.depth_blur) > 0) {
-                film.uniforms.put(film.shader, .lens, s.lens);
+                film.uniforms.put(film.shader, .lens, @as(rl.Vector4, @bitCast(s.lens)));
                 rl.setShaderValueTexture(film.shader, film.uniforms.get(.sceneDepth), s.target.?.depth);
             }
         }

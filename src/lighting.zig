@@ -313,10 +313,7 @@ fn binEntries(binned: []f32) []f32 {
 const min_map_width = 256;
 const fire_bin_reach = @max(fire_range, vision.fire_reach);
 
-fn binTile(x: f32) usize {
-    const last: f32 = @floatFromInt(bin_tiles - 1);
-    return @intFromFloat(std.math.clamp(@floor(x / bin_tile) + @as(f32, @floatFromInt(bin_tiles / 2)), 0, last));
-}
+const binTile = terrain.CenteredGrid(bin_tiles, bin_tile).clampedCoord;
 
 const TileSpan = struct { x0: usize, x1: usize, z0: usize, z1: usize };
 
@@ -470,6 +467,12 @@ const GroundRows = struct {
     fn withCoverNeighbors(rows: GroundRows) GroundRows {
         return .{ .first = rows.first -| cover_radius, .end = @min(terrain.side, rows.end + cover_radius) };
     }
+
+    fn enclosing(a: ?GroundRows, b: ?GroundRows) ?GroundRows {
+        const left = a orelse return b;
+        const right = b orelse return a;
+        return .{ .first = @min(left.first, right.first), .end = @max(left.end, right.end) };
+    }
 };
 
 const ShapeTexel = extern struct {
@@ -487,6 +490,33 @@ fn groundTexel(k: terrain.Cell, corners: u32) [4]f32 {
         .z_or_corner_flag = if (corners == 0) k.gz else 1,
         .water = if (k.wet) k.water else dry_water,
     });
+}
+
+fn shapeRows(g: *const terrain.Ground) ?GroundRows {
+    const shape = (g.geometryWindow() orelse return null).grow(1);
+    return .{ .first = shape.j0, .end = shape.j1 + 1 };
+}
+
+test "every nondefault shape texel lies inside the upload rows for terrain fixtures" {
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    const default_texel = groundTexel(.{}, 0);
+    for ([_][]const u8{ world.terrain_fixture, world.cliffs_fixture, world.shore_fixture }) |fixture| {
+        var map = try world.loadBundled(fixture);
+        defer map.deinit();
+        ground.buildSurface(&map);
+        const rows = shapeRows(ground).?;
+        try std.testing.expect(rows.end - rows.first < terrain.side);
+        for (0..terrain.side) |j| {
+            if (j >= rows.first and j < rows.end) continue;
+            for (terrain.row(&ground.cells, j), terrain.row(&ground.corners, j)) |cell, corners| {
+                try std.testing.expectEqual(default_texel, groundTexel(cell, corners));
+            }
+        }
+        ground.buildSurface(&.{});
+        try std.testing.expectEqual(@as(?GroundRows, null), shapeRows(ground));
+        try std.testing.expectEqual(@as(?GroundRows, rows), GroundRows.enclosing(rows, shapeRows(ground)));
+    }
 }
 
 // The surface shader blends each cell's cover with the cells this many steps around it.
@@ -534,12 +564,16 @@ fn coverRowChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f3
     return false;
 }
 
-fn coverRowsChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f32) ?GroundRows {
-    const first = for (0..terrain.side) |row| {
+fn coverRowsChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f32, prior: terrain.CoverRows) ?GroundRows {
+    const candidates = g.painted_cover_rows.unionWith(prior);
+    var front = candidates.iterator(.{});
+    const first = while (front.next()) |row| {
         if (coverRowChanged(g, mirror, row)) break row;
     } else return null;
-    var end: usize = terrain.side;
-    while (end > first + 1 and !coverRowChanged(g, mirror, end - 1)) end -= 1;
+    var back = candidates.iterator(.{ .direction = .reverse });
+    const end = while (back.next()) |row| {
+        if (row <= first or coverRowChanged(g, mirror, row)) break row + 1;
+    } else unreachable;
     return (GroundRows{ .first = first, .end = end }).withCoverNeighbors();
 }
 
@@ -552,15 +586,21 @@ test "rebaking ground height alone keeps the cover plane and cover changes inclu
     const cover = try std.testing.allocator.create([terrain.count][4]f32);
     defer std.testing.allocator.destroy(cover);
     for (cover, 0..) |*texel, i| texel.* = coverTexel(ground, i);
+    const original = ground.painted_cover_rows;
 
     terrain.paint(&map, -2, 2, -2, 2, 1);
     ground.buildSurface(&map);
-    try std.testing.expect(coverRowsChanged(ground, cover) == null);
+    try std.testing.expect(coverRowsChanged(ground, cover, original) == null);
 
     const center = terrain.side / 2;
     ground.setCover(terrain.index(center, center), .moss, .tiled);
     ground.setCover(terrain.index(center, center + 1), .dirt, .inherit);
-    try std.testing.expectEqual(GroundRows{ .first = center - cover_radius, .end = center + 2 + cover_radius }, coverRowsChanged(ground, cover).?);
+    const changed = GroundRows{ .first = center - cover_radius, .end = center + 2 + cover_radius };
+    try std.testing.expectEqual(changed, coverRowsChanged(ground, cover, original).?);
+    const painted = ground.painted_cover_rows;
+    for (cover, 0..) |*texel, i| texel.* = coverTexel(ground, i);
+    ground.buildSurface(&map);
+    try std.testing.expectEqual(changed, coverRowsChanged(ground, cover, painted).?);
 }
 
 test "painting cover invalidates the surrounding uniform neighborhoods and undo restores them" {
@@ -779,10 +819,10 @@ pub const Renderer = struct {
     shadow_uniforms: art.ShadowUniforms,
     composite: rl.Shader,
     layer_uniforms: render_target.Locations(LayerUniform),
-    layers: [max_layers]?rl.RenderTexture2D = @splat(null),
+    layers: [max_layers]?render_target.DepthCopy = @splat(null),
     layer_source: ?render_target.DepthSource = null,
     figure_mask: ?rl.RenderTexture2D = null,
-    backdrop: ?render_target.Backdrop = null,
+    backdrop: ?render_target.DepthCopy = null,
     water_mirror: ?rl.RenderTexture2D = null,
     paper: rl.Texture2D,
     visibility: rl.Texture2D,
@@ -801,6 +841,8 @@ pub const Renderer = struct {
     map_data: ?rl.Texture2D = null,
     ground_data: ?rl.Texture2D = null,
     ground_serial: u64 = 0,
+    painted_cover_rows: terrain.CoverRows = .initEmpty(),
+    shaped_rows: ?GroundRows = null,
     cover_version: u64 = 0,
     map_version: u64 = 0,
     uploaded_fires: FireRow = .{},
@@ -905,14 +947,17 @@ pub const Renderer = struct {
             for (cover[first..end], first..) |*c, i| c.* = coverTexel(ground, i);
             uploadGroundRows(texture, .cover, rows.first, rows.end);
             r.cover_version = ground.cover_version;
+            r.painted_cover_rows = ground.painted_cover_rows;
             return;
         };
         const mirrored = r.ground_data != null and ground_texels_of == r;
         if (!mirrored) ground_texels_of = null;
         const shape = &ground_texels[@intFromEnum(GroundPlane.shape)];
+        const shaped = shapeRows(ground);
+        const candidates = if (mirrored) GroundRows.enclosing(r.shaped_rows, shaped) else GroundRows{ .first = 0, .end = terrain.side };
         var changed: ?GroundRows = null;
         var line: [terrain.side][4]f32 = undefined;
-        for (0..terrain.side) |j| {
+        if (candidates) |rows| for (rows.first..rows.end) |j| {
             const start = j * terrain.side;
             for (&line, ground.cells[start..][0..terrain.side], ground.corners[start..][0..terrain.side]) |*texel, *k, corners| {
                 texel.* = groundTexel(k.*, corners);
@@ -920,9 +965,9 @@ pub const Renderer = struct {
             const held = shape[start..][0..terrain.side];
             if (mirrored and std.mem.eql(u8, std.mem.asBytes(held), std.mem.asBytes(&line))) continue;
             held.* = line;
-            changed = .{ .first = if (changed) |rows| rows.first else j, .end = j + 1 };
-        }
-        const cover_rows = if (mirrored) coverRowsChanged(ground, cover) else GroundRows{ .first = 0, .end = terrain.side };
+            changed = .{ .first = if (changed) |dirty| dirty.first else j, .end = j + 1 };
+        };
+        const cover_rows = if (mirrored) coverRowsChanged(ground, cover, r.painted_cover_rows) else GroundRows{ .first = 0, .end = terrain.side };
         if (cover_rows) |rows| {
             const first = rows.first * terrain.side;
             const end = rows.end * terrain.side;
@@ -934,7 +979,9 @@ pub const Renderer = struct {
         } else try render_target.uploadFloat(&r.ground_data, &ground_texels, terrain.side, terrain.side * ground_planes);
         ground_texels_of = r;
         r.ground_serial = ground.serial;
+        r.shaped_rows = shaped;
         r.cover_version = ground.cover_version;
+        r.painted_cover_rows = ground.painted_cover_rows;
         r.set(.groundFlat, ground.flat);
         r.set(.groundLowest, ground.lowest);
         r.set(.groundExtent, rl.Vector2.init(ground.hx, ground.hz));
@@ -952,7 +999,7 @@ pub const Renderer = struct {
         if (r.figure_mask) |mask| rl.unloadRenderTexture(mask);
         if (r.backdrop) |backdrop| backdrop.deinit();
         if (r.water_mirror) |mirror| rl.unloadRenderTexture(mirror);
-        for (r.layers) |optional| if (optional) |layer| rl.unloadRenderTexture(layer);
+        for (r.layers) |optional| if (optional) |layer| layer.deinit();
         rl.unloadShader(r.composite);
 
         rl.unloadShader(r.shadow);
@@ -1064,44 +1111,35 @@ pub const Renderer = struct {
     fn prepareLayers(r: *Renderer, width: i32, height: i32, needed: usize) !void {
         if (needed == 0) return;
         const source = try render_target.DepthSource.read(r.layer_source);
-        if (r.layer_source) |previous| {
-            if (!std.meta.eql(previous.format, source.format)) {
-                for (&r.layers) |*slot| {
-                    if (slot.*) |layer| rl.unloadRenderTexture(layer);
-                    slot.* = null;
-                }
-                gl.rlEnableFramebuffer(source.id);
-            }
-        }
         r.layer_source = source;
-        for (r.layers[0..needed]) |*slot| _ = try render_target.ensureWithDepth(slot, width, height, true, source.format);
+        for (r.layers[0..needed]) |*slot| try render_target.DepthCopy.ensure(slot, width, height, source, .point);
     }
 
-    fn discardWrongExtent(slot: *?rl.RenderTexture2D, width: i32, height: i32, framebuffer: *?u32) void {
-        const target = slot.* orelse return;
-        if (render_target.matchesExtent(target, width, height)) return;
+    fn discardWrongExtent(target: rl.RenderTexture2D, width: i32, height: i32, framebuffer: *?u32) bool {
+        if (render_target.matchesExtent(target, width, height)) return false;
         framebuffer.* = framebuffer.* orelse gl.rlGetActiveFramebuffer();
         rl.unloadRenderTexture(target);
-        slot.* = null;
+        return true;
     }
 
     fn prepareTargets(r: *Renderer, width: i32, height: i32, layers: usize, water: bool, reflecting: bool) !void {
         const mirror_w = @max(1, @divTrunc(width, 2));
         const mirror_h = @max(1, @divTrunc(height, 2));
         var framebuffer: ?u32 = null;
-        for (r.layers[layers..]) |*slot| discardWrongExtent(slot, width, height, &framebuffer);
-        if (!water or !reflecting) discardWrongExtent(&r.water_mirror, mirror_w, mirror_h, &framebuffer);
+        for (r.layers[layers..]) |*slot| if (slot.*) |layer| {
+            if (discardWrongExtent(layer.target, width, height, &framebuffer)) slot.* = null;
+        };
+        if (!water or !reflecting) if (r.water_mirror) |mirror| {
+            if (discardWrongExtent(mirror, mirror_w, mirror_h, &framebuffer)) r.water_mirror = null;
+        };
         if (!water) if (r.backdrop) |backdrop| {
-            if (!render_target.matchesExtent(backdrop.target, width, height)) {
-                framebuffer = framebuffer orelse gl.rlGetActiveFramebuffer();
-                backdrop.deinit();
-                r.backdrop = null;
-            }
+            if (discardWrongExtent(backdrop.target, width, height, &framebuffer)) r.backdrop = null;
         };
         if (framebuffer) |active| gl.rlEnableFramebuffer(active);
         try r.prepareLayers(width, height, layers);
         if (water) {
-            try render_target.Backdrop.ensure(&r.backdrop, width, height);
+            const source = try render_target.DepthSource.read(if (r.backdrop) |old| old.source else null);
+            try render_target.DepthCopy.ensure(&r.backdrop, width, height, source, .bilinear);
             if (reflecting) _ = try render_target.ensure(&r.water_mirror, mirror_w, mirror_h, true);
         }
     }
@@ -1314,7 +1352,7 @@ pub const Renderer = struct {
         for (batch, 0..) |entry, index| {
             const rect = entry.rect;
             const foe = entry.foe;
-            const layer = r.layers[index].?;
+            const layer = r.layers[index].?.target;
             limits[index] = .{ rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
             opacities[index] = actors.visibility[foe];
             region = .{ @min(region[0], rect.x), @min(region[1], rect.y), @max(region[2], rect.x + rect.width), @max(region[3], rect.y + rect.height) };
@@ -1349,7 +1387,10 @@ pub const Renderer = struct {
         r.layer_uniforms.put(r.composite, .layerCount, active);
         r.layer_uniforms.putArray(r.composite, .@"opacity[0]", opacities[0..count]);
         r.layer_uniforms.putArray(r.composite, .@"bounds[0]", limits[0..count]);
-        for (r.layers[0..count], 0..) |optional, i| bindLayer(i, optional.?.texture.id, optional.?.depth.id);
+        for (r.layers[0..count], 0..) |optional, i| {
+            const layer = optional.?.target;
+            bindLayer(i, layer.texture.id, layer.depth.id);
+        }
         // Each rank still tests against opaque scene geometry. Foe layers
         // blend back-to-front in the order of their actual surfaces at this pixel.
         gl.rlDisableDepthMask();
@@ -1586,6 +1627,19 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena) !void {
         defer gl.rlEnableFramebuffer(previous);
         try r.prepareLayers(side, side, probe_foes);
         if (gl.rlGetActiveFramebuffer() != target.id) return error.FoeLayersLostFramebuffer;
+        const original = r.layers[0].?.target.id;
+        var other_source = r.layer_source.?;
+        const depth16 = try render_target.DepthFormat.sized(16, 0, false);
+        other_source.format = if (std.meta.eql(other_source.format, depth16)) try render_target.DepthFormat.sized(24, 0, false) else depth16;
+        var alternate: ?render_target.DepthCopy = null;
+        try render_target.DepthCopy.ensure(&alternate, side, side, other_source, .point);
+        defer alternate.?.deinit();
+        gl.rlEnableFramebuffer(alternate.?.target.id);
+        try r.prepareLayers(side, side, probe_foes);
+        if (r.layers[0].?.target.id == original or !std.meta.eql(r.layers[0].?.source.format, other_source.format)) return error.FoeLayerDepthMismatch;
+        if (gl.rlGetActiveFramebuffer() != alternate.?.target.id) return error.FoeLayersLostFramebuffer;
+        gl.rlEnableFramebuffer(target.id);
+        try r.prepareLayers(side, side, probe_foes);
     }
     var probe = r.*;
     probe.figures = .{};
@@ -1692,11 +1746,11 @@ pub fn checkFoeLayers(r: *Renderer, area: *arena.Arena) !void {
     gl.rlEnableFramebuffer(target.id);
     defer gl.rlEnableFramebuffer(previous);
     try r.prepareTargets(side, side, 0, true, true);
-    const layer = r.layers[0].?.id;
+    const layer = r.layers[0].?.target.id;
     const backdrop = r.backdrop.?.target.id;
     const mirror = r.water_mirror.?.id;
     try r.prepareTargets(side, side, 0, false, false);
-    if (r.layers[0].?.id != layer or r.backdrop.?.target.id != backdrop or r.water_mirror.?.id != mirror) return error.UnusedTargetsReallocated;
+    if (r.layers[0].?.target.id != layer or r.backdrop.?.target.id != backdrop or r.water_mirror.?.id != mirror) return error.UnusedTargetsReallocated;
     try r.prepareTargets(side / 2, side / 2, 0, false, false);
     for (r.layers) |slot| if (slot != null) return error.StaleFoeLayer;
     if (r.backdrop != null or r.water_mirror != null) return error.StaleWaterTarget;

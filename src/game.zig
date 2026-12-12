@@ -1392,11 +1392,11 @@ pub const Game = struct {
     gassed: f32 = 0,
     target: ?usize = null,
     vision: @import("vision.zig").Vision = .{},
-    stats: Stats = .{},
-    hp: u16 = max_hp,
-    stamina: f32 = max_stamina,
+    stats: Stats = starting_stats,
+    hp: u16 = starting_stats.maxHp(),
+    stamina: f32 = starting_stats.maxStamina(),
     stamina_flash: f32 = 0,
-    mana: f32 = base_mana,
+    mana: f32 = starting_stats.maxMana(),
     mana_flash: f32 = 0,
     queue_warned: bool = false,
     sprint_denied: bool = false,
@@ -1450,6 +1450,8 @@ pub const Game = struct {
     weather: @import("weather.zig").Weather = .{},
     fall: f32 = 0,
     climb: ?arena.Climb = null,
+
+    const starting_stats = Stats{};
 
     pub fn takeTraveler(g: *Game, source: *const Game) void {
         inline for (.{
@@ -1553,7 +1555,7 @@ pub const Game = struct {
 
     pub fn atCrystal(g: *const Game) bool {
         const rest = g.resting orelse return false;
-        return rest.rising == null and rest.listening();
+        return rest.listening();
     }
 
     pub const passive_price = cracked_soul_value;
@@ -1571,17 +1573,17 @@ pub const Game = struct {
     }
 
     pub fn buyPassive(g: *Game) bool {
-        return g.canBuyPassive() and g.passives.buy(&g.souls, passive_price);
+        return g.atCrystal() and g.passives.buy(&g.souls, passive_price);
     }
 
     pub fn allocatePassive(g: *Game, id: progression.NodeId) bool {
-        if (!g.canAllocatePassive(id) or !g.passives.allocate(id)) return false;
+        if (!g.atCrystal() or !g.passives.allocate(id)) return false;
         g.refreshStats(false);
         return true;
     }
 
     pub fn refundPassive(g: *Game, id: progression.NodeId) bool {
-        if (!g.canRefundPassive(id) or !g.passives.refund(id)) return false;
+        if (!g.atCrystal() or !g.passives.refund(id)) return false;
         g.refreshStats(false);
         return true;
     }
@@ -1702,13 +1704,11 @@ pub const Game = struct {
 
     fn aimProjectile(g: *const Game, origin: V, fallback_pitch: f32) V {
         const dir = if (g.target) |index| aim: {
-            const foe = g.foes[index];
+            const foe = &g.foes[index];
             const mark = foe.pos.add(v(0, foe.marks().lock, 0));
-            const offset_to_target = mark.subtract(origin);
-            if (dot(offset_to_target, g.face) > 0.16) break :aim rl.math.vector3Normalize(offset_to_target);
-            break :aim rl.math.vector3Normalize(mark.subtract(g.pos.add(v(0, bow.hand.y, 0))));
-        } else rl.math.vector3Normalize(v(g.face.x, fallback_pitch, g.face.z));
-        return if (dot(dir, dir) == 0) g.face else dir;
+            break :aim mark.subtract(origin);
+        } else v(g.face.x, fallback_pitch, g.face.z);
+        return if (rl.math.vector3LengthSqr(dir) == 0) g.face else rl.math.vector3Normalize(dir);
     }
 
     fn aimBow(g: *Game) void {
@@ -2232,9 +2232,10 @@ pub const Game = struct {
         const locked_aim = g.lockedFacing(g.face);
         const aim = locked_aim orelse input.facingDirection();
         if ((input.swap_weapon or input.swap_left) and g.canSwapEquipment()) {
-            if (input.swap_weapon) g.loadout.cycle(.right);
-            if (input.swap_left) g.loadout.cycle(.left);
-            g.clearQueue();
+            var loadout = g.loadout;
+            if (input.swap_weapon) loadout.cycle(.right);
+            if (input.swap_left) loadout.cycle(.left);
+            g.editLoadout(loadout);
         }
         var request = input.requestedAction();
         var charge_source: ?Charge.Source = if (request == .heavy) .heavy else null;
@@ -2449,10 +2450,7 @@ pub const Game = struct {
                         if (f.hp == 0 or g.struck.isSet(i)) continue;
                         const girth = f.tune().girth;
                         const hit = if (blade) |edge| edge.touches(f.pos, girth, area) else torsoStrike(g.pos, g.face, f.pos, reach + girth - arena.actor_radius, if (heavy) 0.42 else 0.02, area);
-                        if (hit) {
-                            g.struck.set(i);
-                            g.strike(f, g.action, area);
-                        }
+                        if (hit) g.strike(i, g.action, area);
                     }
                     if (g.attack_weapon == .sword or g.attack_weapon == .poleaxe) g.cutVines(heavy, area);
                 }
@@ -2506,34 +2504,34 @@ pub const Game = struct {
         }
     }
 
-    fn strike(g: *Game, f: *Foe, action: Action, area: *arena.Arena) void {
+    fn strike(g: *Game, index: usize, action: Action, area: *arena.Arena) void {
         const w = strikeWeight(g.attack_weapon, action).?;
         const damage = g.stats.weaponDamage(g.attack_weapon, w.damage);
-        if (g.landWeaponHit(f, w.hit, damage, calc.dirXZ(g.pos, f.pos), if (action == .heavy) .heavy_hit else .hit, area)) |child| g.struck.set(child);
+        g.struck.set(index);
+        g.landWeaponHit(index, w.hit, damage, calc.dirXZ(g.pos, g.foes[index].pos), if (action == .heavy) .heavy_hit else .hit, area);
     }
 
-    fn landWeaponHit(g: *Game, f: *Foe, effect: HitEffect, damage: u8, direction: V, landed: Feedback, area: *arena.Arena) ?usize {
+    fn landWeaponHit(g: *Game, index: usize, effect: HitEffect, damage: u8, direction: V, landed: Feedback, area: *arena.Arena) void {
+        const f = &g.foes[index];
         const t = f.tune();
         if (t.sac) {
             g.defeat(f, area);
             g.impact(landed);
-            return null;
+            return;
         }
         f.wound(damage);
         f.velocity = offset(f.velocity, direction, effect.knockback * t.knockback_scale);
         f.climb = null;
-        var child: ?usize = null;
         if (f.hp == 0) {
             g.defeat(f, area);
         } else {
             f.daze(effect.stun);
-            child = g.split(f, direction, area);
+            _ = g.split(index, direction, area);
         }
         g.fx.burst(fx.fluidKind(t.fluid), f.pos, direction, effect.spray, effect.spray_power);
         if (t.spores) g.fx.burst(.spore, f.pos, zero, 5, 0.4);
         g.fx.stain(f.pos, direction, effect.stain, t.fluid, area);
         g.impact(landed);
-        return child;
     }
 
     fn fireArrow(g: *Game, shot: *const BowShot, area: *arena.Arena) void {
@@ -2599,7 +2597,7 @@ pub const Game = struct {
                 .foe => |index| {
                     const direction = calc.dirXZ(zero, arrow.flight.dir);
                     const weight = shot.weight;
-                    _ = g.landWeaponHit(&g.foes[index], weight.hit, g.stats.weaponDamage(.bow, weight.damage), direction, shot.feedback, area);
+                    g.landWeaponHit(index, weight.hit, g.stats.weaponDamage(.bow, weight.damage), direction, shot.feedback, area);
                 },
             }
         }
@@ -2625,7 +2623,7 @@ pub const Game = struct {
             if (result == .clear) continue;
             g.fx.burstAt(.spark, bolt.flight.tip, bolt.flight.dir.negate(), 8, 0.5);
             if (result == .foe) {
-                _ = g.landWeaponHit(&g.foes[result.foe], light_projectile_hit, bolt.damage, calc.dirXZ(zero, bolt.flight.dir), .hit, area);
+                g.landWeaponHit(result.foe, light_projectile_hit, bolt.damage, calc.dirXZ(zero, bolt.flight.dir), .hit, area);
             }
         }
     }
@@ -2717,9 +2715,7 @@ pub const Game = struct {
             g.defeat(foe, area);
             return null;
         }
-        const child = g.split(foe, faceToward(source, foe.pos, foe.face), area) orelse return null;
-        g.struck.setValue(child, g.struck.isSet(i));
-        return child;
+        return g.split(i, faceToward(source, foe.pos, foe.face), area);
     }
 
     fn sufferPoison(g: *Game) void {
@@ -2761,7 +2757,8 @@ pub const Game = struct {
         return null;
     }
 
-    fn split(g: *Game, f: *Foe, direction: V, area: *arena.Arena) ?usize {
+    fn split(g: *Game, parent: usize, direction: V, area: *arena.Arena) ?usize {
+        const f = &g.foes[parent];
         const next = f.tune().splits orelse return null;
         if (@as(u16, f.hp) * 2 >= f.max_hp) return null;
         const index = g.vacantSlot(f, true) orelse g.vacantSlot(f, false) orelse return null;
@@ -2783,6 +2780,7 @@ pub const Game = struct {
         half.velocity = offset(offset(half.velocity, across, -2.6), direction, 1.2);
         half.stride = f.stride + std.math.pi;
         slot.* = half;
+        g.struck.setValue(index, g.struck.isSet(parent));
         g.fx.burst(fx.fluidKind(f.tune().fluid), f.pos, zero, 14, 1.0);
         g.fx.burst(.spore, f.pos, zero, 8, 0.5);
         return index;
@@ -3486,7 +3484,7 @@ test "a stunned foe cannot act, takes extra damage, and stands once its bar drai
     parryDuelHit(&g, area);
     const foe = &g.foes[0];
     const stun = foe.stun;
-    g.strike(foe, .swing, area);
+    g.strike(0, .swing, area);
     try std.testing.expectEqual(FoeState.stunned, foe.state);
     try std.testing.expectEqual(@as(u8, sturdy_hp - light_strike.damage * stun_damage), foe.hp);
     try std.testing.expectEqual(stun, foe.stun);
@@ -3503,9 +3501,9 @@ test "heavy blows build more stun for their damage than light ones" {
     defer area.destroy();
     var g = loneSlime(.golem, area);
     const foe = &g.foes[0];
-    g.strike(foe, .heavy, area);
+    g.strike(0, .heavy, area);
     try std.testing.expectEqual(heavy_strike.hit.stun, foe.stun);
-    g.strike(foe, .swing, area);
+    g.strike(0, .swing, area);
     try std.testing.expectApproxEqAbs(heavy_strike.hit.stun + light_strike.hit.stun, foe.stun, 1e-6);
 }
 
@@ -3767,6 +3765,28 @@ test "bow at full draw points the nocked shaft through a locked foe above the he
     try std.testing.expectApproxEqAbs(@as(f32, 0), rl.math.vector3Distance(at, pose.rig.bowGlintPoint()), 0.0001);
     g.fireArrow(&charged_shot, area);
     for (0..ticksOf(0.5)) |_| g.advanceArrows(area, true);
+    try std.testing.expectEqual(@as(u8, 0), g.foes[0].hp);
+}
+
+test "locked arrows and Firebolts hit a bloat directly overhead" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1) }, area);
+    g.foes[0] = .spawn(.bloat, zero);
+    g.foes[0].pos.y = 4;
+    g.target = 0;
+    g.aimBow();
+    g.fireArrow(&charged_shot, area);
+    for (0..ticksOf(0.5)) |_| g.advanceArrows(area, true);
+    try std.testing.expectEqual(@as(u8, 0), g.foes[0].hp);
+
+    g.foes[0] = .spawn(.bloat, zero);
+    g.foes[0].pos.y = 4;
+    g.attack_weapon = .wand;
+    g.fireSpell(area);
+    for (0..ticksOf(0.5)) |_| g.advanceFirebolts(area, true);
     try std.testing.expectEqual(@as(u8, 0), g.foes[0].hp);
 }
 
@@ -4234,8 +4254,9 @@ test "both starter sword attacks use dexterity and heavy weapons use strength" {
     defer area.destroy();
     var g = Game.with(.{ .stats = Stats{ .dexterity = 30 } }, area);
     for ([_]Action{ .swing, .heavy }) |action| {
-        var foe = Foe.spawn(.golem, zero);
-        g.strike(&foe, action, area);
+        const foe = &g.foes[0];
+        foe.* = .spawn(.golem, zero);
+        g.strike(0, action, area);
         try std.testing.expectEqual(foe.max_hp - 2 * action.strike().?.damage, foe.hp);
     }
     try std.testing.expectEqual(3, g.stats.weaponDamage(.mace, 3));
@@ -4257,8 +4278,9 @@ test "mace and poleaxe use strength even for their light moves" {
         try std.testing.expectEqual(item, g.attack_weapon);
         const weight = strikeWeight(item, .swing).?;
         try std.testing.expect(weight.time > light_strike.time);
-        var foe = Foe.spawn(.golem, zero);
-        g.strike(&foe, .swing, area);
+        const foe = &g.foes[0];
+        foe.* = .spawn(.golem, zero);
+        g.strike(0, .swing, area);
         try std.testing.expectEqual(foe.max_hp - 2 * weight.damage, foe.hp);
     }
 }
@@ -4965,9 +4987,9 @@ test "a blow that leaves a slime under half its hp splits it into two halves" {
     const threshold = g.foes[0].max_hp / 2;
     const damage = g.stats.weaponDamage(.sword, light_strike.damage);
     g.foes[0].hp = threshold + damage;
-    g.strike(&g.foes[0], .swing, area);
+    g.strike(0, .swing, area);
     try std.testing.expectEqual(@as(usize, 1), living(&g));
-    g.strike(&g.foes[0], .swing, area);
+    g.strike(0, .swing, area);
     try std.testing.expectEqual(@as(usize, 2), living(&g));
     var remaining: u16 = 0;
     for (g.foes) |f| if (f.hp > 0) {
@@ -4992,7 +5014,7 @@ test "a split preserves odd remaining health across its two living children" {
     for ([_]u8{ 10, 4 }) |before| {
         var g = loneSlime(.slime, area);
         g.foes[0].hp = before;
-        g.strike(&g.foes[0], .heavy, area);
+        g.strike(0, .heavy, area);
         try std.testing.expectEqual(@as(usize, 2), living(&g));
         const expected = @max(2, before - heavy_strike.damage);
         try std.testing.expectEqual(expected, g.foes[0].hp + g.foes[1].hp);
@@ -5009,7 +5031,7 @@ test "a split keeps a stunned slime stunned and never shortens its downtime" {
         g.foes[0].state = before;
         g.foes[0].timer = 1.5;
         if (before == .stunned) g.foes[0].stun = g.foes[0].stunThreshold();
-        g.strike(&g.foes[0], .swing, area);
+        g.strike(0, .swing, area);
         try std.testing.expectEqual(@as(usize, 2), living(&g));
         for (g.foes) |f| if (f.hp > 0) {
             try std.testing.expectEqual(if (before == .stunned) FoeState.stunned else FoeState.stagger, f.state);
@@ -5051,6 +5073,32 @@ test "a gas pulse splits a wounded slime once and both halves inherit its sword 
     }
 }
 
+test "arrows and Firebolts preserve sword hit state when splitting a slime" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    for ([_]bool{ false, true }) |firebolt| {
+        for ([_]bool{ false, true }) |struck| {
+            var g = loneSlime(.slime, area);
+            g.foes[0].hp = 8;
+            g.struck.setValue(0, struck);
+            g.struck.setValue(1, !struck);
+            const flight = Flight{ .tip = g.foes[0].pos.add(v(0, 0.4, 0.2)), .dir = v(0, 0, -1) };
+            if (firebolt) {
+                g.firebolts.appendAssumeCapacity(.{ .flight = flight, .damage = 1 });
+                g.advanceFirebolts(area, true);
+            } else {
+                g.shots.appendAssumeCapacity(.{ .flight = flight, .shot = &quick_shot });
+                g.advanceArrows(area, true);
+            }
+            try std.testing.expectEqual(@as(usize, 2), living(&g));
+            try std.testing.expectEqual(struck, g.struck.isSet(0));
+            try std.testing.expectEqual(struck, g.struck.isSet(1));
+        }
+    }
+}
+
 test "a full poison dose deducts every whole point of damage" {
     var g = Game{};
     for ([_]arena.FoeKind{ .slime, .slime_half, .slime_quarter }) |kind| {
@@ -5083,12 +5131,12 @@ test "a lethal blow never splits and a quarter slime never splits" {
     defer area.destroy();
     var g = loneSlime(.slime_half, area);
     g.foes[0].hp = 2;
-    g.strike(&g.foes[0], .swing, area);
+    g.strike(0, .swing, area);
     try std.testing.expectEqual(@as(usize, 0), living(&g));
     try std.testing.expectEqual(tuning(.slime_half).souls, g.souls);
     g = loneSlime(.slime_quarter, area);
     g.foes[0].hp = 3;
-    g.strike(&g.foes[0], .swing, area);
+    g.strike(0, .swing, area);
     try std.testing.expectEqual(@as(usize, 1), living(&g));
 }
 
@@ -5100,12 +5148,12 @@ test "a big slime can become four quarters inside the reserved slots" {
     const big = area.firstSpawn(.slime).?;
     var hits: usize = 0;
     while (hits < 40) : (hits += 1) {
-        for (&g.foes) |*f| {
+        for (&g.foes, 0..) |*f, index| {
             if (f.hp == 0 or !f.tune().hops or f.tune().splits == null) continue;
             if (distXZ(f.pos, area.spawns()[big].pos) > 4) continue;
             f.stun = 0;
             const damage = g.stats.weaponDamage(.bow, quick_shot.weight.damage);
-            _ = g.landWeaponHit(f, quick_shot.weight.hit, damage, calc.dirXZ(g.pos, f.pos), quick_shot.feedback, area);
+            g.landWeaponHit(index, quick_shot.weight.hit, damage, calc.dirXZ(g.pos, f.pos), quick_shot.feedback, area);
             break;
         }
     }
@@ -5181,7 +5229,7 @@ test "a golem picks its slam from afar and its sweep up close" {
         var g = loneGolem(distance, area);
         g.update(.{}, area);
         try std.testing.expectEqual(FoeState.windup, g.foes[0].state);
-        try std.testing.expectEqual(@intFromEnum(blow), g.foes[0].blow);
+        try std.testing.expectEqual(blow.index(), g.foes[0].blow);
     }
     var far = loneGolem(golem_blows.get(.slam).trigger + 0.2, area);
     far.update(.{}, area);

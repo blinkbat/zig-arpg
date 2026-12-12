@@ -455,9 +455,9 @@ fn groundMesh(g: *const terrain.Ground) ?*const GroundMesh {
 pub fn ground(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader) void {
     const mesh = groundMesh(g) orelse return;
     switch (view) {
-        .all => grove_mesh.drawBatches(shader, null, &.{ mesh.sheet(.tops), mesh.sheet(.walls) }),
-        .ortho => grove_mesh.drawBatches(shader, view, &.{ mesh.sheet(.tops), mesh.sheet(.walls) }),
-        .lamp => if (mesh.sheet(.walls).items.len != 0) grove_mesh.drawBatches(shader, view, &.{mesh.sheet(.walls)}),
+        .all => grove_mesh.drawBatches(shader, null, &.{ mesh.sheet(.tops), mesh.sheet(.walls) }, {}),
+        .ortho => grove_mesh.drawBatches(shader, view, &.{ mesh.sheet(.tops), mesh.sheet(.walls) }, {}),
+        .lamp => if (mesh.sheet(.walls).items.len != 0) grove_mesh.drawBatches(shader, view, &.{mesh.sheet(.walls)}, {}),
     }
 }
 
@@ -508,16 +508,8 @@ const WaterPlane = struct {
 
 pub fn water(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader, plane: ?usize) void {
     const sheet = waterSheet(g) orelse return;
-    const index = plane orelse return grove_mesh.drawBatches(shader, view, &.{sheet});
-    const array = sheet.array orelse return;
-    _ = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
-    defer paper.endVertexArrays();
-    var runs = grove_mesh.SeenRuns(WaterPlane){
-        .items = sheet.items,
-        .view = view,
-        .selection = .{ .levels = ground_mesh.water_levels, .index = index },
-    };
-    array.drawRuns(&runs);
+    const index = plane orelse return grove_mesh.drawBatches(shader, view, &.{sheet}, {});
+    grove_mesh.drawBatches(shader, view, &.{sheet}, WaterPlane{ .levels = ground_mesh.water_levels, .index = index });
 }
 
 test "reflection runs submit only matching water tiles and keep mixed tiles" {

@@ -55,8 +55,9 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     std.debug.print("{s}\n", .{name});
     var over = false;
     const Scenario = struct { name: []const u8, phase: f32, walk: bool, start: ?sim.V, crowd: bool = false, hunted: bool = false, trailed: bool = false };
-    const crowd_spot = if (on_fixture) try fixtureSpot(shot.crowd_spot, area) else area.heroStart();
-    const grove = if (on_fixture) try fixtureSpot(grove_spot, area) else area.heroStart();
+    const start_at = area.playtestStart(area.heroStart());
+    const crowd_spot = if (on_fixture) try fixtureSpot(shot.crowd_spot, area) else start_at;
+    const grove = if (on_fixture) try fixtureSpot(grove_spot, area) else start_at;
     const floor = area.loaded_layout.floor;
     const far_field = area.playtestStart(sim.v(floor.hx * 0.75, 0, floor.hz * 0.75));
     const scenarios = [_]Scenario{
@@ -64,20 +65,22 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         .{ .name = "day, slimes giving chase", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .slime), .hunted = true },
         .{ .name = "day, passing a spine spitter", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .spine_spitter) },
         .{ .name = "night, pibs closing in", .phase = vision.midnight, .walk = false, .start = crowd_spot, .crowd = true },
-        .{ .name = "day, standing", .phase = vision.early_afternoon, .walk = false, .start = area.heroStart() },
+        .{ .name = "day, standing", .phase = vision.early_afternoon, .walk = false, .start = start_at },
         .{ .name = "day, walking in the grove", .phase = vision.early_afternoon, .walk = true, .start = grove },
-        .{ .name = "dusk, standing", .phase = vision.dusk, .walk = false, .start = area.heroStart() },
+        .{ .name = "dusk, standing", .phase = vision.dusk, .walk = false, .start = start_at },
         .{ .name = "night, walking", .phase = vision.midnight, .walk = true, .start = grove },
         .{ .name = "day, hunted far afield", .phase = vision.early_afternoon, .walk = true, .start = far_field, .hunted = true },
         .{ .name = "night, hunted far afield", .phase = vision.midnight, .walk = true, .start = far_field, .hunted = true },
-        .{ .name = "day, fleeing every foe", .phase = vision.early_afternoon, .walk = true, .start = area.heroStart(), .trailed = true },
+        .{ .name = "day, fleeing every foe", .phase = vision.early_afternoon, .walk = true, .start = start_at, .trailed = true },
     };
     const ui = playing(looks);
+    var measured = false;
     for (scenarios) |s| {
         const start = s.start orelse {
             std.debug.print("{s:<28} skipped (no open start)\n", .{s.name});
             continue;
         };
+        measured = true;
         var g = sim.Game.with(.{ .pos = start }, area);
         if (area.hasShowers()) g.weather = full_shower;
         if (s.crowd) {
@@ -129,6 +132,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         over = over or late;
         std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
     }
+    if (!measured) return error.NoBenchmarkScenarios;
     return over;
 }
 

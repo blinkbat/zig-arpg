@@ -105,8 +105,9 @@ const CollectionInputs = struct {
         return a.cuts_serial == b.cuts_serial and a.arena_serial == b.arena_serial;
     }
 
-    fn sameBesidesGhost(a: CollectionInputs, b: CollectionInputs) bool {
+    fn sameBesidesStartAndGhost(a: CollectionInputs, b: CollectionInputs) bool {
         var same = a;
+        same.revision.start = b.revision.start;
         same.ghost = b.ghost;
         return std.meta.eql(same, b);
     }
@@ -491,7 +492,12 @@ pub const View = struct {
         var sync_cuts = true;
         if (view.last_collection) |previous| {
             if (std.meta.eql(inputs, previous)) return;
-            if (view.base) |base| if (inputs.sameBesidesGhost(previous)) return view.collectGhost(e, base, inputs, previous.ghost, area);
+            if (view.base) |base| if (inputs.sameBesidesStartAndGhost(previous)) {
+                if (!std.meta.eql(inputs.revision.start, previous.revision.start)) view.poseHero(e);
+                if (!std.meta.eql(inputs.ghost, previous.ghost)) return view.collectGhost(e, base, inputs, previous.ghost, area);
+                view.last_collection = inputs;
+                return;
+            };
             sync_cuts = !inputs.sameCuts(previous);
         }
         view.last_collection = null;
@@ -505,7 +511,8 @@ pub const View = struct {
         const base = view.measure();
         if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
         view.trimSpecimens(c.specimens_used);
-        view.pose(e, view.spawns.constSlice());
+        view.poseHero(e);
+        view.game.placeFoes(view.spawns.constSlice());
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
@@ -525,7 +532,7 @@ pub const View = struct {
         var c = Collection{ .recipes = inputs.recipes };
         if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
         if ((previous != null and previous.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
-            view.pose(e, view.spawns.constSlice());
+            view.game.placeFoes(view.spawns.constSlice());
         }
         try view.trackCasters();
         view.base = base;
@@ -582,7 +589,7 @@ pub const View = struct {
         }
     }
 
-    fn pose(view: *View, e: *const editor.Editor, spawns: []const arena.Spawn) void {
+    fn poseHero(view: *View, e: *const editor.Editor) void {
         const g = &view.game;
         if (!view.revealed) {
             g.vision.revealAll();
@@ -590,7 +597,6 @@ pub const View = struct {
         }
         g.pos = e.startPosition();
         g.face = sim.facingOf(e.map.start.yaw);
-        g.placeFoes(spawns);
     }
 
     const unfiltered = retro.Settings{};
@@ -930,10 +936,14 @@ test "moving the hero start and placing a foe updates the posed actors without a
     try view.collect(&e, .{}, area);
     try std.testing.expect(!view.last_collection.?.sameCuts(before_ghost));
     try std.testing.expect(area.cuts().fitting(pib).band(.hide) != wardrobe.Part.hide.band());
-    e.ghost = null;
     e.moveStart(-2, 1);
+    const collected = view.collected;
     try view.collect(&e, .{}, area);
+    try std.testing.expectEqual(collected, view.collected);
     try std.testing.expectEqual(v(-2, 0, 1), view.game.pos);
+    try std.testing.expectEqual(v(2, 0, 3), view.game.foes[1].pos);
+    e.ghost = null;
+    try view.collect(&e, .{}, area);
     try std.testing.expectEqual(@as(u8, 0), view.game.foes[1].hp);
     e.paint(-2, 1, false);
     _ = e.groundNow();

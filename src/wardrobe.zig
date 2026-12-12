@@ -789,10 +789,6 @@ pub fn valueOf(looks: Looks, part: Part, s: Slider) u8 {
     return channel(&copy, part, s).*;
 }
 
-pub fn setChannel(looks: *Looks, part: Part, s: Slider, value: u8) void {
-    if (s.isStrata()) looks.strata.channel(s).* = value else material(looks, part).setChannel(s, value);
-}
-
 pub const Looks = blk: {
     const Recipes = gen.Recipes;
     const defaults = Recipes{};
@@ -832,6 +828,12 @@ pub const MaterialEdit = union(enum) {
             .reset_grade => m.resetGrade(),
             .slider => |s| m.setChannel(s.which, s.value),
         }
+    }
+
+    pub fn applyToLook(edit: MaterialEdit, looks: *Looks, part: Part) void {
+        if (edit == .slider and edit.slider.which.isStrata()) {
+            looks.strata.channel(edit.slider.which).* = edit.slider.value;
+        } else edit.apply(material(looks, part));
     }
 };
 

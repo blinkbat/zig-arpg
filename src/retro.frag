@@ -4,7 +4,7 @@ uniform vec2 resolution;
 uniform float time;
 uniform float titlePhase;
 uniform sampler2D sceneDepth;
-uniform vec4 lens; // Near, far, focal distance and perspective flag.
+uniform vec4 lens;
 out vec4 finalColor;
 
 float hash21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
@@ -31,8 +31,8 @@ vec4 sourceTap(vec2 p){
 
 float viewDepth(vec2 uv) {
   float depth = texture(sceneDepth, clampTexel(uv)).r;
-  return lens.w == 0.0 ? mix(lens.x, lens.y, depth)
-                       : linearDepth(depth, lens.x, lens.y);
+  return lens[lens_perspective] == 0.0 ? mix(lens[lens_near], lens[lens_far], depth)
+                                       : linearDepth(depth, lens[lens_near], lens[lens_far]);
 }
 
 // Opposed pairs keep the disk centered even at a coarse scene resolution.
@@ -43,7 +43,7 @@ const vec2 disk[12] = vec2[12](
 
 vec3 depthBlur(vec2 uv, vec3 center) {
   float z = viewDepth(uv);
-  float amount = smoothstep(0.65, 5.0, abs(z-lens.z)) * fDepthBlur;
+  float amount = smoothstep(0.65, 5.0, abs(z-lens[lens_focus])) * fDepthBlur;
   vec2 fromCenter = (fragTexCoord - 0.5) * resolution / min(resolution.x, resolution.y);
   amount *= mix(0.20, 1.0, smoothstep(0.08, 0.50, length(fromCenter)));
   if (amount < 0.001) return center;

@@ -100,9 +100,9 @@ pub const Batch = struct {
         array.drawRuns(&whole);
     }
 
-    fn draw(batch: Batch, view: View) void {
+    fn draw(batch: Batch, view: View, selection: anytype) void {
         const array = batch.array orelse return;
-        var runs = SeenRuns(void){ .items = batch.items, .view = view, .selection = {} };
+        var runs = SeenRuns(@TypeOf(selection)){ .items = batch.items, .view = view, .selection = selection };
         array.drawRuns(&runs);
     }
 };
@@ -376,7 +376,7 @@ pub const Mesh = struct {
                 list.appendAssumeCapacity(batch);
             }
         }
-        if (list.len != 0) drawBatches(shader, view, list.constSlice());
+        if (list.len != 0) drawBatches(shader, view, list.constSlice(), {});
     }
 
     pub fn hasMovingShadows(m: *const Mesh) bool {
@@ -464,11 +464,12 @@ pub fn castsShadow(kind: world_file.Kind) bool {
     return (batchOf(kind) orelse return false).shadowPass() != null;
 }
 
-// Null `view` draws every item.
-pub fn drawBatches(shader: rl.Shader, view: ?View, list: []const *const Batch) void {
+pub fn drawBatches(shader: rl.Shader, view: ?View, list: []const *const Batch, selection: anytype) void {
     _ = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
     defer paper.endVertexArrays();
-    for (list) |batch| if (view) |seen| batch.draw(seen) else batch.drawAll();
+    for (list) |batch| {
+        if (@TypeOf(selection) == void and view == null) batch.drawAll() else batch.draw(view orelse .all, selection);
+    }
 }
 
 pub fn specimenTree(dead: bool) arena.Tree {

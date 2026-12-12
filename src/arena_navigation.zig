@@ -140,10 +140,12 @@ pub const Navigation = struct {
 
     pub fn pursuitTarget(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) V {
         const target = self.terrainWaypoint(ground, from, to, ladders, pursuit) orelse return from;
-        if (raisedObstruction(layout, ground, from, target)) |box| {
+        const obstruction = raisedObstruction(layout, ground, from, target);
+        if (obstruction) |box| {
             if (raisedDetour(layout, ground, from, target, box)) |next| return skirtTrunks(layout, from, next);
         }
-        return skirtTrunks(layout, from, self.routeAroundBlocks(layout, from, target));
+        const next = self.routeAroundBlocks(layout, ground, from, target, obstruction == null);
+        return skirtTrunks(layout, from, next);
     }
 
     fn terrainWaypoint(self: *Navigation, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) ?V {
@@ -201,8 +203,8 @@ pub const Navigation = struct {
         return aim;
     }
 
-    fn routeAroundBlocks(self: *Navigation, layout: *const Layout, from: V, to: V) V {
-        if (clearWalkIn(layout, from, to)) return to;
+    fn routeAroundBlocks(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, clear_height: bool) V {
+        if (clear_height and clearWalkAbove(layout, from, to, null, actor_radius)) return to;
         const graph = &self.routes;
         const to_goal = graph.toGoal(layout, to);
         var count: usize = 0;
@@ -216,9 +218,9 @@ pub const Navigation = struct {
         var nearest = std.PriorityQueue(Routes.Candidate, void, Routes.Candidate.order).fromOwnedSlice(no_growth.allocator(), graph.candidates[0..count], {});
         while (nearest.removeOrNull()) |c| {
             const p = graph.points[c.point];
-            if (clearWalkIn(layout, from, p)) return p;
+            if (clearWalkAbove(layout, from, p, null, actor_radius) and raisedObstruction(layout, ground, from, p) == null) return p;
         }
-        return to;
+        return if (clear_height) to else from;
     }
 
 };
@@ -229,10 +231,14 @@ pub fn crossesCircle(a: V, b: V, x: f32, z: f32, radius: f32) bool {
 }
 
 pub fn clearWalkIn(c: *const Layout, a: V, b: V) bool {
-    return clearWalkAbove(c, a, b, null, actor_radius);
+    return clearWalk(c, a, b, null, actor_radius, .all);
 }
 
 pub fn clearWalkAbove(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32) bool {
+    return clearWalk(c, a, b, deck, radius, .level_only);
+}
+
+fn clearWalk(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32, ruins: enum { all, level_only }) bool {
     if (@min(a.z, b.z) > c.solids_front + radius) return true;
     // Allow an actor touching a prop to walk away along its tangent.
     const r = radius - touch_eps;
@@ -242,8 +248,9 @@ pub fn clearWalkAbove(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32) boo
     }
     var candidates = c.blocksNear(a, b, r);
     while (candidates.next()) |i| {
+        if (ruins == .level_only and c.uneven_ruin_blocks.isSet(i)) continue;
         const box = c.blocks.constSlice()[i];
-        if (deck) |y| if (box.top <= y) continue;
+        if (!arena.blocksAboveDeck(box.top, deck)) continue;
         if (crossesBox(a, b, box, r)) return false;
     }
     return true;
@@ -261,18 +268,44 @@ fn crossesBox(a: V, b: V, box: arena.Block, radius: f32) bool {
     return false;
 }
 
+const ObstacleSamples = struct {
+    line: terrain.March,
+    first: bool = true,
+
+    fn init(a: V, b: V, box: arena.Block, radius: f32) ?ObstacleSamples {
+        if (!segmentNear(a, b, box.x, box.z, box.extentX() + radius, box.extentZ() + radius)) return null;
+        var range = Interval{};
+        if (!range.footprint(a, b, box, radius, radius)) return null;
+        const start = @import("raylib").math.vector3Lerp(a, b, range.low);
+        const end = @import("raylib").math.vector3Lerp(a, b, range.high);
+        return .{ .line = terrain.March.init(.{ start.x, start.z }, .{ end.x, end.z }) };
+    }
+
+    fn next(s: *ObstacleSamples, ground: *const terrain.Ground) ?V {
+        const at = if (s.first) s.line.from else s.line.next() orelse return null;
+        s.first = false;
+        return v(at[0], ground.rise(at[0], at[1]), at[1]);
+    }
+};
+
 fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) ?arena.Block {
     const radius = actor_radius - touch_eps;
-    for (c.raised_ruins.constSlice()) |i| {
+    for (c.gates.constSlice()) |gate| {
+        const box = gate.lintel();
+        var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
+        while (samples.next(ground)) |point| {
+            if (crossesBox(point, point, box, radius) and gate.lintelAtFeet(point.y) != null) return box;
+        }
+    }
+    for (c.uneven_ruins.constSlice()) |i| {
         const ruin = &c.ruins.constSlice()[i];
         const box = ruin.bounds;
-        if (!segmentNear(a, b, box.x, box.z, box.extentX() + radius, box.extentZ() + radius)) continue;
-        const at = closestPointXZ(a, b, v(box.x, 0, box.z), 0, 1);
-        const feet = ground.rise(at.x, at.z);
-        if (feet <= ruin.seat) continue;
-        for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| {
-            if (ruin.bodyBox(stone, feet)) |piece| {
-                if (crossesBox(a, b, piece, radius)) return box;
+        var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
+        while (samples.next(ground)) |point| {
+            for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| {
+                if (ruin.bodyBox(stone, point.y)) |piece| {
+                    if (crossesBox(point, point, piece, radius)) return box;
+                }
             }
         }
     }
@@ -280,7 +313,7 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
 }
 
 fn clearRaisedLeg(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) bool {
-    return ground.direct(.{ a.x, a.y, a.z }, .{ b.x, b.z }) and clearWalkIn(c, a, b) and raisedObstruction(c, ground, a, b) == null;
+    return ground.direct(.{ a.x, a.y, a.z }, .{ b.x, b.z }) and clearWalkAbove(c, a, b, null, actor_radius) and raisedObstruction(c, ground, a, b) == null;
 }
 
 fn raisedDetour(c: *const Layout, ground: *const terrain.Ground, from: V, to: V, box: arena.Block) ?V {
@@ -405,18 +438,24 @@ pub const Routes = struct {
                 graph.betweenRow(j)[i] = d;
             }
         }
+        const lane_count = 8;
+        const Lane = @Vector(lane_count, f32);
+        const lane_end = n - n % lane_count;
         for (0..n) |k| {
             const through = graph.betweenRow(k);
             for (0..n) |i| {
-                const row = graph.betweenRow(i);
+                if (i == k) continue;
                 const to_k = through[i];
                 if (std.math.isInf(to_k)) continue;
-                for (row[i + 1 ..], through[i + 1 ..], i + 1..) |*d, from_k, j| {
-                    const via = to_k + from_k;
-                    if (via >= d.*) continue;
-                    d.* = via;
-                    graph.betweenRow(j)[i] = via;
+                const row = graph.betweenRow(i);
+                const base: Lane = @splat(to_k);
+                var j: usize = 0;
+                while (j < lane_end) : (j += lane_count) {
+                    const prior: Lane = row[j..][0..lane_count].*;
+                    const onward: Lane = through[j..][0..lane_count].*;
+                    row[j..][0..lane_count].* = @min(prior, base + onward);
                 }
+                for (row[j..], through[j..]) |*d, from_k| d.* = @min(d.*, to_k + from_k);
             }
         }
         return graph;
@@ -494,10 +533,52 @@ test "a detour around blocks takes the shortest clear approach, the lowest waypo
             best = approach + rest;
             expected = p;
         }
-        try std.testing.expectEqual(expected, nav.routeAroundBlocks(layout, from, to));
+        try std.testing.expectEqual(expected, nav.routeAroundBlocks(layout, scene.groundMap(), from, to, true));
         detours += @intFromBool(!std.meta.eql(expected, to));
     };
     try std.testing.expect(detours > 0);
+}
+
+test "pursuit sees the uphill edge of an arch before its center" {
+    var map = world.World{};
+    defer map.deinit();
+    terrain.paint(&map, -0.5, 0.5, 0, 5, 1);
+    _ = try map.add(.{ .kind = .ramp, .x = 0, .z = 0, .yaw = 90, .shape = .{ .w = 2, .d = 0.5 } });
+    _ = try map.add(.{ .kind = .arch, .x = -0.55, .z = 0, .shape = .{ .w = 3, .d = 0.44, .top = 4.2 } });
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+
+    const from = v(0, scene.rise(0, 1.5), 1.5);
+    const to = v(0, scene.rise(0, -1.5), -1.5);
+    try std.testing.expect(scene.groundMap().direct(.{ from.x, from.y, from.z }, .{ to.x, to.z }));
+    try std.testing.expect(raisedObstruction(&scene.loaded_layout, scene.groundMap(), from, to) != null);
+    try std.testing.expect(!std.meta.eql(to, scene.pursuitTarget(from, to, false, null)));
+}
+
+test "pursuit routes around successive walls on uneven terrain" {
+    var map = world.World{ .floor_w = 12, .floor_d = 12 };
+    defer map.deinit();
+    terrain.paint(&map, 4, 5, -2.5, -1.5, 1);
+    terrain.paint(&map, -5, -4, 1.5, 2.5, 1);
+    const shape = world.Shape{ .w = 5, .d = 0.45, .top = 2 };
+    _ = try map.add(.{ .kind = .wall, .x = 1, .z = -2, .shape = shape });
+    _ = try map.add(.{ .kind = .wall, .x = -1, .z = 2, .shape = shape });
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    try std.testing.expectEqual(@as(usize, 2), scene.loaded_layout.uneven_ruins.len);
+
+    var pos = v(0, 0, -4);
+    const goal = v(0, 0, 4);
+    const stride: f32 = 0.05;
+    for (0..800) |_| {
+        const next = scene.pursuitTarget(pos, goal, false, null);
+        const step = calc.dirXZ(pos, next).scale(@min(stride, distXZ(pos, next)));
+        pos = scene.grounded(scene.move(pos, pos.add(step)));
+        if (distXZ(pos, goal) <= stride) break;
+    }
+    try std.testing.expect(distXZ(pos, goal) <= stride);
 }
 
 test "chasers on a small shared budget finish a long search and classify a stranded start over many ticks" {

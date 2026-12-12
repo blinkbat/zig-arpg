@@ -190,7 +190,7 @@ pub const Tool = struct {
     ground_hit: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
     pick_hit: ?struct { ray: rl.Ray, revision: SceneRevision, id: ?u32 } = null,
     pick_bounds: std.ArrayListUnmanaged(pick_math.Bound) = .{},
-    pick_bounds_revision: ?SceneRevision = null,
+    pick_bounds_revision: ?editor.PlacementRevision = null,
 
     fn hitGround(t: *Tool, ray: rl.Ray, ground: *const terrain.Ground, target: pick_math.TerrainTarget) ?V {
         if (t.ground_hit) |hit| {
@@ -211,11 +211,11 @@ pub const Tool = struct {
         if (t.pick_hit) |hit| {
             if (std.meta.eql(revision, hit.revision) and std.meta.eql(ray, hit.ray)) return hit.id;
         }
-        const rebuild = !std.meta.eql(t.pick_bounds_revision, @as(?SceneRevision, revision));
+        const rebuild = !std.meta.eql(t.pick_bounds_revision, @as(?editor.PlacementRevision, revision.geometry));
         if (rebuild) {
             const count = e.map.placements.items.len;
             t.pick_bounds.resize(gpa, count) catch t.pick_bounds.clearRetainingCapacity();
-            t.pick_bounds_revision = if (t.pick_bounds.items.len == count) revision else null;
+            t.pick_bounds_revision = if (t.pick_bounds.items.len == count) revision.geometry else null;
         }
         const id = pick(e, ray, t.pick_bounds.items, rebuild);
         t.pick_hit = .{ .ray = ray, .revision = revision, .id = id };
@@ -478,6 +478,12 @@ test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     try testing.expectEqual(@as(?u32, right), tool.pickAt(&e, right_ray));
     try testing.expectEqual(revision, tool.pick_bounds_revision.?);
 
+    const start_ray = downAt(4, 5);
+    try testing.expectEqual(@as(?u32, null), tool.pickAt(&e, start_ray));
+    e.moveStart(4, 5);
+    try testing.expectEqual(@as(?u32, start_id), tool.pickAt(&e, start_ray));
+    try testing.expectEqual(revision, tool.pick_bounds_revision.?);
+
     e.select(left, false);
     try e.beginGesture();
     const Move = struct {
@@ -489,7 +495,7 @@ test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     try e.endGesture();
     try testing.expectEqual(@as(?u32, null), tool.pickAt(&e, left_ray));
     try testing.expectEqual(@as(?u32, left), tool.pickAt(&e, downAt(-3, 3)));
-    try testing.expectEqual(e.sceneRevision(), tool.pick_bounds_revision.?);
+    try testing.expectEqual(e.sceneRevision().geometry, tool.pick_bounds_revision.?);
     try testing.expect(!std.meta.eql(revision, tool.pick_bounds_revision.?));
 }
 
