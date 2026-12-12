@@ -496,7 +496,16 @@ fn newButton(box: rl.Rectangle, choice: NewChoice) rl.Rectangle {
     return promptButton(box, @intFromEnum(choice), std.enums.values(NewChoice).len);
 }
 
-pub const Destination = enum { leave, new, open };
+pub const Destination = enum {
+    leave,
+    quit,
+    new,
+    open,
+
+    pub fn includesLooks(destination: Destination) bool {
+        return destination == .leave or destination == .quit;
+    }
+};
 pub const Save = struct { then: ?Destination = null };
 pub const Request = union(enum) { none, opened, save: Save, transition: Destination, discard: Destination, playtest, isolate };
 
@@ -539,7 +548,7 @@ pub const Panel = struct {
         switch (destination) {
             .new => p.openPrompt(.{ .new = .{} }),
             .open => p.openMapPicker(e, .open),
-            .leave => unreachable,
+            .leave, .quit => unreachable,
         }
     }
 
@@ -791,13 +800,22 @@ pub const Panel = struct {
         return .none;
     }
 
+    pub fn drawModal(p: *const Panel, e: *const editor.Editor, font: rl.Font) void {
+        const prompt = p.prompt orelse return;
+        const view = ui.begin();
+        defer rl.endMode2D();
+        drawPrompt(prompt, e, font, view);
+        drawMessage(e, font, view);
+    }
+
     pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool) void {
         const view = ui.begin();
         defer rl.endMode2D();
         hud.borderedPanel(rl.Rectangle.init(0, 0, rail, view.h), forest);
         text(font, "Map Editor", rail_x, 14, Size.title, pale);
-        var buf: [world.name_capacity + editor.message_capacity]u8 = undefined;
-        const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ if (e.name.len > 0) e.name.constSlice() else "untitled", if (e.dirty) "  *" else "" }) catch unreachable;
+        const modified = "  *";
+        var buf: [world.name_capacity + modified.len + 1]u8 = undefined;
+        const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ if (e.name.len > 0) e.name.constSlice() else "untitled", if (e.dirty) modified else "" }) catch unreachable;
         text(font, title, rail_x, 50, Size.body, muted);
         button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         for (std.enums.values(Group)) |g| {
@@ -822,8 +840,7 @@ pub const Panel = struct {
         }
         for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), ui.tagTitle(action), if (action == .save) .{ .fill = confirm, .ink = forest } else ui.railColors(false), Size.button);
         button(font, backButton(view), "Back", ui.railColors(false), Size.body);
-        const message_opacity = e.messageOpacity();
-        if (message_opacity > 0) text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale.fade(message_opacity));
+        drawMessage(e, font, view);
         if (look.isolated) {
             text(font, "Drag to orbit", viewport_text_x, 12, Size.body, pen);
         } else if (e.armed == .cover) {
@@ -945,6 +962,13 @@ pub const Panel = struct {
         }
     }
 };
+
+fn drawMessage(e: *const editor.Editor, font: rl.Font, view: hud.View) void {
+    const opacity = e.messageOpacity();
+    if (opacity <= 0) return;
+    var buf: [editor.message_capacity + 1]u8 = undefined;
+    text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale.fade(opacity));
+}
 
 const FileAction = enum { new, open, save };
 
@@ -1424,6 +1448,7 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             promptTitle(font, box, "Unsaved changes");
             text(font, switch (destination) {
                 .leave => "Save the map and models before leaving?",
+                .quit => "Save the map and models before quitting?",
                 .open => "Save the current map before opening another?",
                 .new => "Save the current map before creating another?",
             }, box.x + prompt_inset, box.y + 70, Size.body, moss_ink);

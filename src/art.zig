@@ -950,9 +950,13 @@ pub const Actors = struct {
         for (g.chests.constSlice(), 0..) |c, i| result.chests[i] = .{ .pos = v(c.at.x, arena.floor_y + c.at.y, c.at.z), .turn = c.at.turn, .open = c.lid(g.time) };
         for (preview orelse area.bridges(), 0..) |span, i| {
             var pose = BridgePose.of(span, if (preview == null) span.fall orelse 0 else 1);
-            var visible = false;
+            if (preview != null) {
+                result.bridges[i] = pose;
+                continue;
+            }
+            var visible = span.landed();
             for (&pose.opacity, 0..) |*opacity, j| {
-                opacity.* = if (preview != null) 255 else calc.toByte(g.vision.renderOpacity(g.pos, pose.sightPoint(j), fade, area));
+                opacity.* = calc.toByte(g.vision.renderOpacity(g.pos, pose.sightPoint(j), fade, area));
                 visible = visible or opacity.* != 0;
             }
             if (visible) result.bridges[i] = pose;
@@ -1157,6 +1161,53 @@ pub const Figures = struct {
         for (&figures.membranes) |*mesh| mesh.deinit();
     }
 };
+
+test "a felled bridge keeps its terrain coverage beyond the lantern" {
+    const map_file = @import("world.zig");
+    var map = try map_file.loadBundled(map_file.bridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const span = area.bridges()[0];
+    const center = span.deck(0, 0.5);
+    var g = game.Game.with(.{ .pos = center }, area);
+    area.restoreBridgeFalls(&.{ 1, null });
+    const vision = @import("vision.zig");
+    g.vision.setPhase(vision.midnight, null);
+    g.vision.reveal(g.pos, area);
+    var fade = vision.TerrainFade{};
+    _ = fade.update(&g.vision, 0, area.version());
+    const lit = fade.opacity(center);
+    try std.testing.expect(lit > 0);
+
+    g.pos = v(10, 0, -8);
+    g.vision.reveal(g.pos, area);
+    var actors: Actors = undefined;
+    for ([_]f32{ vision.TerrainFade.seconds / 2, vision.TerrainFade.seconds * 2 }) |time| {
+        _ = fade.update(&g.vision, time, area.version());
+        actors.prepare(&g, &fade, null, area);
+        const landed = actors.bridges[0] orelse return error.TestUnexpectedResult;
+        try std.testing.expect(landed.span.landed());
+        try std.testing.expect(actors.bridges[1] == null);
+    }
+    try std.testing.expectEqual(@as(f32, 0), fade.opacity(center));
+    const texel = arena.terrain.CenteredGrid(vision.side, vision.cell_size).cellAt(center.x, center.z).?;
+    try std.testing.expect(fade.pixels[texel].r > 0);
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    actors.bridges[0].?.append(&mesh);
+    try std.testing.expect(mesh.vertices.items.len > 0);
+    for (mesh.vertices.items) |vertex| {
+        try std.testing.expectEqual(@as(u8, 255), vertex.c.a);
+        try std.testing.expectEqual(paper.material_anchor_offset, vertex.anchor[2]);
+    }
+
+    g.pos = center;
+    g.vision.reveal(g.pos, area);
+    _ = fade.update(&g.vision, vision.TerrainFade.seconds * 2.5, area.version());
+    try std.testing.expect(fade.opacity(center) > 0 and fade.opacity(center) < lit);
+}
 
 test "a passing flock leaves the shadow casters untouched" {
     const area = try arena.testArena();
@@ -1523,7 +1574,8 @@ fn appendSwoosh(g: *const game.Game, forward: V, layers: *std.ArrayListUnmanaged
 const FoeSwing = struct { family: game.SwipeFamily, into: f32, after: f32, trail: f32 };
 
 fn foeSwing(foe: game.Foe) ?FoeSwing {
-    const family = foe.swipe() orelse return null;
+    const swipe = foe.swipe() orelse return null;
+    const family = swipe.family;
     const fast_from: f32 = switch (family) {
         .pib => pib_slam_start,
         .golem => game.golemCommit(foe.golemBlow().?),
@@ -1531,13 +1583,12 @@ fn foeSwing(foe: game.Foe) ?FoeSwing {
     const blow = foe.attack();
     const trail = game.trail_fraction * blow.tell;
     const swing = blow.tell * (1 - fast_from);
-    return switch (foe.state) {
+    return switch (swipe.phase) {
         .windup => if (foe.attackProgress() <= fast_from) null else .{ .family = family, .into = blow.tell * (foe.attackProgress() - fast_from), .after = 0, .trail = trail },
         .recover => recovering: {
             const after = blow.recover * foe.recoverProgress();
             break :recovering if (after >= trail) null else .{ .family = family, .into = swing + after, .after = after, .trail = trail };
         },
-        else => unreachable,
     };
 }
 
@@ -1880,7 +1931,7 @@ test "a foe's fast blow leaves the hero's swipe trail behind its striking edge, 
             alpha.* = 0;
             for (effects.buffer[0..effects.count]) |layer| alpha.* = @max(alpha.*, layer.color.a);
             if (i == 2) {
-                const outer = foeEdges(foe.swipe().?, foe, g.time, area)[1];
+                const outer = foeEdges(foe.swipe().?.family, foe, g.time, area)[1];
                 var touches = false;
                 for (effects.buffer[0..effects.count]) |layer| touches = touches or rl.math.vector3Distance(layer.shape.quad[1], outer) < 1e-4;
                 try std.testing.expect(touches);

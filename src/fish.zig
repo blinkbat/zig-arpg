@@ -6,6 +6,7 @@ const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
 const terrain = arena.terrain;
+const tick = @import("game.zig").tick;
 const V = rl.Vector3;
 const v = V.init;
 
@@ -32,7 +33,7 @@ pub const Fish = struct {
     y: f32,
     depth: f32,
     yaw: f32,
-    follow: f32,
+    follow_share: f32,
     size: f32,
     phase: f32,
     color: u24,
@@ -68,7 +69,7 @@ pub const School = struct {
                 .y = y orelse swimHeight(ground, s.home, depth).?,
                 .depth = depth,
                 .yaw = calc.between(r, 0, std.math.tau),
-                .follow = calc.between(r, 5, 11),
+                .follow_share = 1 - @exp(-calc.between(r, 5, 11) * tick),
                 .size = calc.between(r, smallest, largest),
                 .phase = calc.between(r, 0, std.math.tau),
                 .color = scaleColor(r, hue, silver),
@@ -78,7 +79,8 @@ pub const School = struct {
         return s;
     }
 
-    pub fn update(s: *School, dt: f32, ground: *const terrain.Ground) void {
+    pub fn update(s: *School, ground: *const terrain.Ground) void {
+        const dt = tick;
         if (s.rest > 0) {
             s.rest -= dt;
             const drag = @exp(-6 * dt);
@@ -108,8 +110,7 @@ pub const School = struct {
         for (s.fish.slice()) |*f| {
             var goal = [2]f32{ s.center[0] + f.offset[0], s.center[1] + f.offset[1] };
             if (!ground.wet(goal[0], goal[1])) goal = s.center;
-            const share = 1 - @exp(-f.follow * dt);
-            const step = [2]f32{ (goal[0] - f.pos[0]) * share, (goal[1] - f.pos[1]) * share };
+            const step = [2]f32{ (goal[0] - f.pos[0]) * f.follow_share, (goal[1] - f.pos[1]) * f.follow_share };
             const at = [2]f32{ f.pos[0] + step[0], f.pos[1] + step[1] };
             f.y = swimHeight(ground, at, f.depth) orelse continue;
             f.pos = at;
@@ -160,7 +161,7 @@ pub fn appendPreview(origin: V, mesh: *paper.Mesh) void {
             .y = origin.y,
             .depth = 0,
             .yaw = 0.8 + calc.between(r, -0.3, 0.3),
-            .follow = 0,
+            .follow_share = 0,
             .size = calc.between(r, smallest, largest),
             .phase = calc.between(r, 0, std.math.tau),
             .color = scaleColor(r, hue, false),
@@ -247,13 +248,12 @@ test "a school only spawns in water and darts about within its tether without le
     const placed = world.Placement{ .kind = .fish, .x = 4, .z = 4, .seed = 3 };
     var s = School.spawn(placed, ground).?;
     try std.testing.expect(s.fish.len >= min_fish and s.fish.len <= max_fish);
-    const tick = @import("game.zig").tick;
     var farthest: f32 = 0;
     var dashes: usize = 0;
     var was_resting = s.rest > 0;
     const seconds = 60;
     for (0..@import("game.zig").ticksOf(seconds)) |_| {
-        s.update(tick, ground);
+        s.update(ground);
         farthest = @max(farthest, @sqrt((s.center[0] - 4) * (s.center[0] - 4) + (s.center[1] - 4) * (s.center[1] - 4)));
         dashes += @intFromBool(was_resting and s.rest <= 0);
         was_resting = s.rest > 0;
@@ -280,11 +280,10 @@ test "a school whose dash is blocked by dry ground picks another target" {
     var s = School.spawn(.{ .kind = .fish, .x = 2, .z = 0, .seed = 3 }, ground).?;
     s.rest = 0;
     s.target = .{ -2, 0 };
-    const tick = @import("game.zig").tick;
     var dashes: usize = 0;
     var was_resting = false;
     for (0..@import("game.zig").ticksOf(10)) |_| {
-        s.update(tick, ground);
+        s.update(ground);
         dashes += @intFromBool(was_resting and s.rest <= 0);
         was_resting = s.rest > 0;
     }
@@ -311,7 +310,7 @@ test "fish on a shallow ramp stay between the ramp and the surface" {
             try std.testing.expect(ground.wet(f.pos[0], f.pos[1]));
             try std.testing.expect(f.y < ground.surfaceY(f.pos[0], f.pos[1]) and f.y > bedY(ground, f.pos));
         }
-        school.update(sim.tick, ground);
+        school.update(ground);
     }
 }
 
@@ -345,7 +344,7 @@ test "a fish far from the origin still decodes as the plain band" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     for ([_][2]f32{ .{ 0, 0 }, .{ 20, 20 }, .{ -40, 35 }, .{ 90, -90 } }) |at| {
-        appendFish(.{ .offset = .{ 0, 0 }, .pos = at, .y = -1, .depth = 1, .yaw = 0.7, .follow = 0, .size = 1.2, .phase = 0, .color = 0xff8040 }, 1, 0.3, 1, &mesh);
+        appendFish(.{ .offset = .{ 0, 0 }, .pos = at, .y = -1, .depth = 1, .yaw = 0.7, .follow_share = 0, .size = 1.2, .phase = 0, .color = 0xff8040 }, 1, 0.3, 1, &mesh);
     }
     for (mesh.vertices.items) |vertex| try std.testing.expectEqual(@as(i32, 0), @import("wardrobe.zig").bandAt(vertex.uv.x));
 }

@@ -514,7 +514,6 @@ float shoreRipples(vec2 p, float shore, float shoreWidth, float swell) {
     return ridgeFoam * line * reach * strength * (0.5 + 0.5 * swell);
 }
 
-// Strength, drops landing per square metre per second, and ripple scale (weather.Weather.landing).
 uniform vec3 rain;
 const float dropMargin = 0.15;
 const float rippleCell = 0.55, rippleRate = 1.3, rippleReach = 0.9, rippleRing = 0.06, rippleWave = 0.14, rippleSlope = 0.55;
@@ -524,7 +523,7 @@ const float dropFeather = 0.08;
 
 // A cell holds at most one drop per cycle of `rate`, so the share of cycles with a drop matches the falling rain.
 float rainDrop(ivec2 cell, float size, float rate, out vec2 at, out float age) {
-    float chance = rain.y * size * size / rate;
+    float chance = rain[rain_density] * size * size / rate;
     if (chance <= 0.0) return 0.0;
     float clock = time * rate + float(patchHash(cell) & 0xffffu) / 65536.0;
     float cycle = floor(clock);
@@ -538,8 +537,8 @@ float rainDrop(ivec2 cell, float size, float rate, out vec2 at, out float age) {
 // so the neighbouring cells hold every ring that can reach `p`.
 vec2 rainRipples(vec2 p, float footprint) {
     float resolved = smoothstep(0.5, 1.5, rippleWave / footprint);
-    if (rain.x <= 0.0 || resolved <= 0.0) return vec2(0.0);
-    float cell = rippleCell * rain.z;
+    if (rain[rain_strength] <= 0.0 || resolved <= 0.0) return vec2(0.0);
+    float cell = rippleCell * rain[rain_ripple];
     vec2 q = p / cell;
     ivec2 home = ivec2(floor(q));
     float k = 6.2831853 / rippleWave;
@@ -557,11 +556,11 @@ vec2 rainRipples(vec2 p, float footprint) {
         float fade = present * (1.0 - age) * smoothstep(0.0, 0.06, age);
         slope += d / max(r, 0.0001) * (rise * g * fade);
     }
-    return slope * (rippleSlope * rain.x * resolved);
+    return slope * (rippleSlope * rain[rain_strength] * resolved);
 }
 
 float rainSpatter(vec2 p, float footprint) {
-    if (rain.x <= 0.0) return 0.0;
+    if (rain[rain_strength] <= 0.0) return 0.0;
     vec2 q = p / spatterCell;
     vec2 at;
     float age;
@@ -630,7 +629,6 @@ uniform sampler2D mirrorColor;
 uniform sampler2D mirrorDepth;
 uniform bool mirrorPass;
 uniform float waterPlane;
-uniform vec4 waterLook;
 uniform float reflectionFadeHeight;
 const float mirrorAlphaSpan = 0.49, floatingMirrorAlpha = 0.51;
 
@@ -653,8 +651,8 @@ vec3 seenThrough(vec3 n, vec3 view, float depth, out float thickness) {
     vec3 base = texelFetch(belowColor, pixel, 0).rgb;
     float seen = texelFetch(belowDepth, pixel, 0).r;
     thickness = seen < 1.0 ? clamp(position.y - backdropPoint(straight, 2.0 * seen - 1.0).y, 0.0, depth) : depth;
-    if (waterLook.z == 0.0) return base;
-    vec3 bent = mix(-view, refract(-view, n, 1.0 / waterIndex), waterLook.z);
+    if (waterRefraction() == 0.0) return base;
+    vec3 bent = mix(-view, refract(-view, n, 1.0 / waterIndex), waterRefraction());
     if (bent.y >= -0.0001) return base;
     vec4 ray = mvp * vec4(bent / -bent.y, 0.0);
     vec4 under = surface + ray * thickness;
@@ -826,7 +824,7 @@ void shade() {
     if (mirrorPass) {
         if (position.y < waterPlane) discard;
         n = -n;
-    } else if (water && waterLook.x > 0.0 && abs(position.y - waterPlane) > 0.002) discard;
+    } else if (water && waterReflection() > 0.0 && abs(position.y - waterPlane) > 0.002) discard;
     float hullOpacity = 1.0;
     if (!mirrorPass && terrainPass && anchor.z < 0.0) {
         vec4 pond = groundSurface(anchor.xy);
@@ -857,7 +855,7 @@ void shade() {
     int taggedMaterial = bandMaterial(band);
     int taggedPart = materialPart(taggedMaterial);
     bool plant = terrainPass && taggedPart >= 0 && partTraits[taggedPart].plant;
-    bool bakedPattern = anchor.z >= shadowAnchorOffset;
+    bool bakedPattern = hasSurfaceMaterialAnchor(anchor.z);
     float footing = plant && playView && !bakedPattern ? clamp(anchor.z, 0.0, 1.0) : 0.0;
     vec2 fogAt = position.xz;
     bool overStone = false;
@@ -950,7 +948,7 @@ void shade() {
     int part = materialPart(material);
     discardSacBack(part);
     base = partMaterial(base, material, band, uv, position, n, stone ? stoneSample : bandLocal(uv, band), vec3(anchor.xy, float(bakedPattern)));
-    if (ground && rain.x > 0.0 && submerged <= 0.0) base *=1.0 - rain.x * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
+    if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
     if (actorDither) ditherCoverage(pigment.a);
     float alpha = (stone || actorDither ? 1.0 : pigment.a) * hullOpacity;
     float foam = 0.0;
@@ -959,7 +957,7 @@ void shade() {
         vec2 p = position.xz;
         float swell;
         vec3 waves = waterWaves(p, swell);
-        waves.xy = (waves.xy + rainRipples(p, footprint)) * waterLook.w;
+        waves.xy = (waves.xy + rainRipples(p, footprint)) * waterRipples();
         n = normalize(vec3(-waves.x, 1.0, -waves.y));
         float thickness;
         backdrop = seenThrough(n, normalize(towardEye), depth, thickness);
@@ -972,7 +970,8 @@ void shade() {
         foam = 0.38 * smoothstep(0.28, 0.84, swell) * (1.0 - smoothstep(0.008, 0.008 + width, crest));
         foam = max(foam, shoreRipples(p, shore, shoreWidth, swell));
         alpha = body * mix(0.78, 1.0, margin);
-        alpha = waterLook.y < 0.5 ? mix(1.0, alpha, 2.0 * waterLook.y) : alpha * (2.0 - 2.0 * waterLook.y);
+        float transparency = waterTransparency();
+        alpha = transparency < 0.5 ? mix(1.0, alpha, 2.0 * transparency) : alpha * (2.0 - 2.0 * transparency);
     }
     vec3 memory = murk + base * (vec3(43,47,78) / 255.0) * (0.77 + 0.23 * n.y);
     if (sight == 0.0) {
@@ -1008,20 +1007,21 @@ void shade() {
     vec3 linear = albedo * max(lighting, 0.0);
     if (water) {
         vec2 mirrorUV = gl_FragCoord.xy / vec2(textureSize(belowColor, 0));
-        vec4 scene = waterLook.x > 0.0 ? texture(mirrorColor, mirrorUV) : vec4(0.0);
+        float reflection = waterReflection();
+        vec4 scene = reflection > 0.0 ? texture(mirrorColor, mirrorUV) : vec4(0.0);
         vec3 sky = ambientColor * mix(skyHorizon, skyZenith, clamp(reflected.y, 0.0, 1.0)) * smoothstep(-0.06, 0.06, reflected.y);
         float reflectance = waterReflectance(clamp(dot(n, view), 0.0, 1.0));
         bool floating = scene.a > 0.5;
         float coverage = clamp((scene.a - (floating ? floatingMirrorAlpha : 0.0)) / mirrorAlphaSpan, 0.0, 1.0);
         if (coverage > 0.0) coverage *= mirrorHeightFade(mirrorUV);
-        float scenery = min(1.0, waterLook.x * max(reflectance, floating ? 0.73 : 0.28)) * coverage;
-        float openSky = min(1.0, waterLook.x * reflectance) * (1.0 - coverage);
+        float scenery = min(1.0, reflection * max(reflectance, floating ? 0.73 : 0.28)) * coverage;
+        float openSky = min(1.0, reflection * reflectance) * (1.0 - coverage);
         float body = alpha * (1.0 - scenery - openSky);
         alpha = body + scenery + openSky;
         linear = (linear * body + pow(scene.rgb, vec3(displayGamma)) * scenery + sky * openSky) / max(alpha, 0.0001);
         glints += waterGlint(lightDirection, n, reflected, directColor * visibility);
         glints += waterGlint(normalize(lamp), n, reflected, fireColor * fireStrength(lamp, lanternPower));
-        glints *= waterLook.x * (1.0 - foam);
+        glints *= reflection * (1.0 - foam);
         alpha = max(alpha, foam);
         linear = mix(linear, pow(foamColor, vec3(displayGamma)) * max(lighting, 0.0), foam);
     }

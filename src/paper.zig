@@ -381,7 +381,9 @@ pub const shadow_anchor_offset: f32 = 2;
 pub const material_anchor_offset: f32 = 4;
 pub const anchor_glsl =
     "const float shadowAnchorOffset = " ++ @import("render_target.zig").glslFloat(shadow_anchor_offset) ++ ";\n" ++
-    "const float materialAnchorOffset = " ++ @import("render_target.zig").glslFloat(material_anchor_offset) ++ ";\n";
+    "const float materialAnchorOffset = " ++ @import("render_target.zig").glslFloat(material_anchor_offset) ++ ";\n" ++
+    "bool hasMaterialAnchor(float kind) { return kind >= materialAnchorOffset; }\n" ++
+    "bool hasSurfaceMaterialAnchor(float kind) { return kind >= 0.5 * materialAnchorOffset; }\n";
 
 pub fn shadowAnchor(opacity: f32) [3]f32 {
     return .{ 0, 0, shadow_anchor_offset + opacity };
@@ -619,8 +621,8 @@ pub const Mesh = struct {
         m.anchoredVertex(t, p, shadowAnchor(@import("calc.zig").fromByte(m.pen.a)));
     }
 
-    pub fn patternedVertex(m: *Mesh, t: rl.Vector2, p: V, pattern: rl.Vector2) void {
-        m.anchoredVertex(t, p, .{ pattern.x, pattern.y, material_anchor_offset + @import("calc.zig").fromByte(m.pen.a) });
+    pub fn patternedVertex(m: *Mesh, t: rl.Vector2, p: V, pattern: rl.Vector2, shadow_opacity: u8) void {
+        m.anchoredVertex(t, p, .{ pattern.x, pattern.y, material_anchor_offset + @import("calc.zig").fromByte(shadow_opacity) });
     }
 
     fn anchoredVertex(m: *Mesh, t: rl.Vector2, p: V, anchor: [3]f32) void {

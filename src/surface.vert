@@ -18,7 +18,7 @@ void main() {
     position = debrisPosition((model * vec4(vertexPosition, 1.0)).xyz, vertexTexCoord2);
     paperUV = vertexTexCoord;
     float kind = vertexTexCoord2.z;
-    anchor = vec3(vertexTexCoord2.xy, kind >= materialAnchorOffset ? materialAnchorOffset : (kind >= shadowAnchorOffset ? 0.0 : kind));
+    anchor = vec3(vertexTexCoord2.xy, hasMaterialAnchor(kind) ? materialAnchorOffset : (kind >= shadowAnchorOffset ? 0.0 : kind));
     if (liveDebrisAnchor.z < 0.0) anchor = liveDebrisAnchor;
     pigment = vertexColor;
     shadowClip = sunlightVP * vec4(position, 1.0);

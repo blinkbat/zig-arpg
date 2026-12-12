@@ -535,8 +535,7 @@ pub const World = struct {
         return p.id;
     }
 
-    // Placements stay in id order (`add` appends, undo re-inserts where they were), so a binary probe
-    // almost always lands; the scan keeps it right if that order ever breaks.
+    // Adds and editor history keep placements in increasing ID order.
     pub fn indexOf(w: *const World, id: u32) ?usize {
         const items = w.placements.items;
         var lo: usize = 0;
@@ -546,7 +545,6 @@ pub const World = struct {
             if (items[mid].id == id) return mid;
             if (items[mid].id < id) lo = mid + 1 else hi = mid;
         }
-        for (items, 0..) |p, i| if (p.id == id) return i;
         return null;
     }
 

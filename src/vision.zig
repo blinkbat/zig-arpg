@@ -156,6 +156,12 @@ const CellRange = struct {
     fn swept(a: f32, b: f32, radius: f32) CellRange {
         return cover(@min(a, b) - radius, @max(a, b) + radius);
     }
+
+    fn intersection(a: CellRange, b: CellRange) ?CellRange {
+        const start = @max(a.start, b.start);
+        const end = @min(a.end, b.end);
+        return if (start < end) .{ .start = start, .end = end } else null;
+    }
 };
 
 // Columns of a row that either the previous or the current sight circle can reach.
@@ -263,11 +269,9 @@ const FireAxisCache = struct {
     masks: [arena.max_braziers][fire_cells]arena.SightBlocks = undefined,
     valid: [arena.max_braziers]Valid = @splat(.initEmpty()),
 
-    fn fill(cache: *FireAxisCache, comptime axis: terrain.Axis, geometry: arena.visibility.EyeSection, i: usize, origin: f32, near: CellRange, sweep: CellRange) void {
-        const first = @max(near.start, sweep.start);
-        const end = @max(first, @min(near.end, sweep.end));
-        for (first..end) |at| {
-            const cell = at - near.start;
+    fn fill(cache: *FireAxisCache, comptime axis: terrain.Axis, geometry: arena.visibility.EyeSection, i: usize, origin: f32, base: usize, range: CellRange) void {
+        for (range.start..range.end) |at| {
+            const cell = at - base;
             if (cache.valid[i].isSet(cell)) continue;
             cache.masks[i][cell] = geometry.sightBlocks(axis, origin, cellCenter(at));
             cache.valid[i].set(cell);
@@ -304,11 +308,8 @@ fn fireCanReachObserver(observer: V, fire: V) bool {
 }
 
 const FireLines = struct {
-    geometry: [arena.max_braziers]arena.visibility.EyeSection = undefined,
-    base_column: [arena.max_braziers]usize = undefined,
-    base_row: [arena.max_braziers]usize = undefined,
-    first_column: [arena.max_braziers]usize = undefined,
-    end_column: [arena.max_braziers]usize = undefined,
+    const Line = struct { geometry: arena.visibility.EyeSection, base_column: usize, base_row: usize, columns: CellRange };
+    by_fire: [arena.max_braziers]Line = undefined,
     active: std.BoundedArray(FireIndex, arena.max_braziers) = .{},
 
     fn prepare(lines: *FireLines, observer: V, columns: CellRange, rows: CellRange, geometry: arena.visibility.Geometry) void {
@@ -317,27 +318,23 @@ const FireLines = struct {
         for (geometry.area.braziers(), 0..) |brazier, i| {
             const fire = brazier.pos;
             if (!fireCanReachObserver(observer, fire)) continue;
-            const near = CellRange.cover(fire.x - fire_reach, fire.x + fire_reach);
+            const near_columns = CellRange.cover(fire.x - fire_reach, fire.x + fire_reach);
             const near_rows = CellRange.cover(fire.z - fire_reach, fire.z + fire_reach);
-            const first = @max(near.start, columns.start);
-            const end = @min(near.end, columns.end);
-            if (first >= end or near_rows.end <= rows.start or near_rows.start >= rows.end) continue;
+            const visible_columns = near_columns.intersection(columns) orelse continue;
+            const visible_rows = near_rows.intersection(rows) orelse continue;
             lines.active.appendAssumeCapacity(@intCast(i));
-            lines.geometry[i] = geometry.forSource(fire, .{ .brazier = i });
-            lines.base_column[i] = near.start;
-            lines.first_column[i] = first;
-            lines.end_column[i] = end;
-            lines.base_row[i] = near_rows.start;
-            fire_cache.columns.fill(.x, lines.geometry[i], i, fire.x, near, columns);
-            fire_cache.rows.fill(.z, lines.geometry[i], i, fire.z, near_rows, rows);
+            const section = geometry.forSource(fire, .{ .brazier = i });
+            lines.by_fire[i] = .{ .geometry = section, .base_column = near_columns.start, .base_row = near_rows.start, .columns = visible_columns };
+            fire_cache.columns.fill(.x, section, i, fire.x, near_columns.start, visible_columns);
+            fire_cache.rows.fill(.z, section, i, fire.z, near_rows.start, visible_rows);
         }
     }
 
     fn coverage(lines: *const FireLines, fire_row: *const FireRow, i: usize, fire: V, at: V, x: usize) arena.Coverage {
-        const geometry = lines.geometry[i];
+        const line = &lines.by_fire[i];
         const row = fire_row.row[i];
-        if (x < lines.first_column[i] or x >= lines.end_column[i]) return geometry.transmission(fire, at);
-        return geometry.gridSightCoverage(fire, at, &fire_cache.columns.masks[i][x - lines.base_column[i]], row);
+        if (x < line.columns.start or x >= line.columns.end) return line.geometry.transmission(fire, at);
+        return line.geometry.gridSightCoverage(fire, at, &fire_cache.columns.masks[i][x - line.base_column], row);
     }
 };
 
@@ -353,7 +350,7 @@ const FireRow = struct {
         for (lines.active.constSlice()) |i| {
             if (@abs(world_z - braziers[i].pos.z) >= fire_reach) continue;
             r.near.appendAssumeCapacity(i);
-            r.row[i] = &fire_cache.rows.masks[i][z - lines.base_row[i]];
+            r.row[i] = &fire_cache.rows.masks[i][z - lines.by_fire[i].base_row];
         }
     }
 };
@@ -1031,8 +1028,8 @@ test "brazier masks persist across reveals and reset on a map or trunk change" {
     lines.prepare(fire, col, row, area.sight());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.rows.valid[0].count());
-    try std.testing.expect(fire_cache.columns.valid[0].isSet(col.start - lines.base_column[0]));
-    try std.testing.expect(fire_cache.rows.valid[0].isSet(row.start - lines.base_row[0]));
+    try std.testing.expect(fire_cache.columns.valid[0].isSet(col.start - lines.by_fire[0].base_column));
+    try std.testing.expect(fire_cache.rows.valid[0].isSet(row.start - lines.by_fire[0].base_row));
 }
 
 test "night brazier pools revealed with per-column masks match the unmasked sight lines" {

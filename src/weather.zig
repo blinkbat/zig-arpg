@@ -129,6 +129,10 @@ pub const Weather = struct {
 
     pub fn rain(w: Weather) f32 {
         const s = w.rainfall() orelse return 0;
+        return w.rainStrength(s);
+    }
+
+    fn rainStrength(w: Weather, s: Shower) f32 {
         return s.strength * w.envelope();
     }
 
@@ -137,9 +141,11 @@ pub const Weather = struct {
         return s.density * (1 - lull);
     }
 
-    pub fn landing(w: Weather) V {
-        const s = w.rainfall() orelse return v(0, 0, 0);
-        return v(w.rain(), w.density(s) * s.fall / (tile_size * tile_size), s.ripple);
+    pub const Landing = extern struct { strength: f32 = 0, density: f32 = 0, ripple: f32 = 0 };
+
+    pub fn landing(w: Weather) Landing {
+        const s = w.rainfall() orelse return .{};
+        return .{ .strength = w.rainStrength(s), .density = w.density(s) * s.fall / (tile_size * tile_size), .ripple = s.ripple };
     }
 
 };
@@ -179,7 +185,7 @@ fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, fade: ?*cons
     const ground = area.groundMap();
     const col: i32 = @intFromFloat(@floor(eye.x / tile_size));
     const row: i32 = @intFromFloat(@floor(eye.z / tile_size));
-    const strength = w.rain();
+    const strength = w.rainStrength(s);
     const density = w.density(s);
     const hx = area.halfX();
     const hz = area.halfZ();
@@ -191,13 +197,12 @@ fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, fade: ?*cons
         const event = drop.event;
         const presence = drop.presence;
         if (presence == 0) continue;
+        const t = clock - @floor(clock);
+        if (t >= fall_end) continue;
         const x = tile_size * (@as(f32, @floatFromInt(cx)) + unit(salted(event, DropSalt.x)));
         const z = tile_size * (@as(f32, @floatFromInt(cz)) + unit(salted(event, DropSalt.z)));
         if (@abs(x) >= hx or @abs(z) >= hz) continue;
-        const p = v(x, ground.surfaceY(x, z) + 0.018, z);
-        const t = clock - @floor(clock);
-        if (t >= fall_end) continue;
-        const opacity = strength * presence * calc.ease(t, 0, drop_fade_in) * fog.groundRenderOpacity(p, fade);
+        const opacity = strength * presence * calc.ease(t, 0, drop_fade_in) * fog.groundRenderOpacity(v(x, 0, z), fade);
         const alpha = 76 * opacity;
         if (alpha < 1) continue;
         const color = fx.particleColor(tint(174, 194, 202, alpha), 1 - t / fall_end);
@@ -205,7 +210,7 @@ fn shower(w: Weather, s: Shower, eye: V, fog: *const vision.Vision, fade: ?*cons
         const height = (fall_end - t) * 7;
         const slant = s.slant;
         const length = s.streak + 0.20 * unit(salted(event, DropSalt.length));
-        const head = v(x - height * slant, p.y + height, z);
+        const head = v(x - height * slant, ground.surfaceY(x, z) + 0.018 + height, z);
         const tail = v(head.x - length * slant, head.y + length, z);
         gl.rlBegin(gl.rl_quads);
         gl.rlColor4ub(color.r, color.g, color.b, color.a);
@@ -308,8 +313,8 @@ test "showers clear before birds and vary across cycles" {
         w.advance(w.duration / 2, w.anchor);
         try std.testing.expectEqual(w.phase == .light or w.phase == .moderate, w.rain() > 0);
         const landing = w.landing();
-        try std.testing.expectEqual(w.rain(), landing.x);
-        try std.testing.expect(landing.y >= 0 and landing.y <= 1);
+        try std.testing.expectEqual(w.rain(), landing.strength);
+        try std.testing.expect(landing.density >= 0 and landing.density <= 1);
     }
     try std.testing.expect(moderate > 0 and moderate < light);
 }
@@ -332,7 +337,7 @@ test "spatters and ripples land as often as the falling drops" {
             if (step > 0 and drop.event != last[k] and drop.presence > 0.5) landed += 1;
             last[k] = drop.event;
         }
-        expected += w.landing().y * side * side * tile_size * tile_size * dt;
+        expected += w.landing().density * side * side * tile_size * tile_size * dt;
         w.age += dt;
     }
     std.debug.print("drops landed {d:.0}, shader landings {d:.0}\n", .{ landed, expected });

@@ -172,6 +172,7 @@ pub const Brazier = struct {
     contact: V,
     radius: f32,
     strike_bounds: terrain.Rect,
+    strike_top: f32,
     seed: u64,
     fitting: wardrobe.Fitting = .{},
 
@@ -206,6 +207,10 @@ pub const Brazier = struct {
         };
     }
 
+    pub fn blocksWalkAbove(b: Brazier, deck: ?f32) bool {
+        return b.grounded() and (deck == null or b.strike_top > deck.?);
+    }
+
     pub fn world(b: Brazier, p: V) V {
         const math = @import("raylib").math;
         const up = math.vector3Scale(b.axis_y, (p.y - floor_y) * b.scale);
@@ -220,7 +225,17 @@ pub const Brazier = struct {
         return v(math.vector3DotProduct(d, b.axis_x), floor_y + math.vector3DotProduct(d, b.axis_y), math.vector3DotProduct(d, b.axis_z));
     }
 };
-pub const Ruin = struct { site: Site, fabric: masonry.Fabric, bounds: Block };
+pub const Ruin = struct {
+    site: Site,
+    fabric: masonry.Fabric,
+    bounds: Block,
+    seat: f32 = 0,
+
+    pub fn bodyBox(ruin: *const Ruin, stone: masonry.Stone, feet: f32) ?Block {
+        const bottom, const top = bodyBand(feet, ruin.site.lift);
+        return stone.place(stone.localBand(bottom, top) orelse return null);
+    }
+};
 
 pub const Chest = struct {
     x: f32,
@@ -284,8 +299,10 @@ pub const Layout = struct {
     schools: std.BoundedArray(world.Placement, PlacementCap.limit(.schools)) = .{},
     braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
     ruins: std.BoundedArray(Ruin, PlacementCap.limit(.ruins)) = .{},
+    raised_ruins: std.BoundedArray(std.math.IntFittingRange(0, max_ruins - 1), PlacementCap.limit(.ruins)) = .{},
     blocks: std.BoundedArray(Block, max_blocks) = .{},
     trees: std.BoundedArray(Tree, PlacementCap.limit(.trees)) = .{},
+    buried_trunks: std.StaticBitSet(max_trees) = .initEmpty(),
     spawns: std.BoundedArray(Spawn, PlacementCap.limit(.spawns)) = .{},
     props: std.BoundedArray(Prop, PlacementCap.limit(.props)) = .{},
     bridges: std.BoundedArray(bridge.Span, PlacementCap.limit(.bridges)) = .{},
@@ -309,6 +326,16 @@ pub const Layout = struct {
 
     pub fn treesNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
         return c.tree_cells.near(@min(a.x, b.x), @min(a.z, b.z), @max(a.x, b.x), @max(a.z, b.z), pad, c.trees.len);
+    }
+
+    fn recordTrunkBurial(c: *Layout, i: usize, t: Tree, profile: *const wood.Limb, ground: *const terrain.Ground) void {
+        var box = Block{ .x = t.x, .z = t.z, .w = 0, .d = 0, .top = floor_y + t.lift };
+        for (profile.nodes[0..profile.len]) |node| {
+            box.top = @max(box.top, node.p.y + t.lift + node.r);
+            box.w = @max(box.w, @abs(node.p.x - t.x) + node.r);
+            box.d = @max(box.d, @abs(node.p.z - t.z) + node.r);
+        }
+        c.buried_trunks.setValue(i, belowGround(box, ground));
     }
 
     fn blockRect(box: Block) buckets.Rect {
@@ -357,8 +384,12 @@ pub fn treeOf(p: world.Placement) Tree {
 }
 
 pub fn seatedTree(raw: world.Placement, ground: *const terrain.Ground) Tree {
+    return treeAtLift(raw, ground.seat(raw).lift);
+}
+
+fn treeAtLift(raw: world.Placement, lift: f32) Tree {
     var t = treeOf(raw);
-    t.lift = ground.seat(raw).lift;
+    t.lift = lift;
     return t;
 }
 
@@ -403,6 +434,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
         .contact = undefined,
         .radius = undefined,
         .strike_bounds = undefined,
+        .strike_top = undefined,
         .seed = p.seed,
     };
     if (p.kind != .brazier) {
@@ -412,6 +444,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
         b.contact = b.pos;
         const bottom = b.world(v(0, b.torchFoot().y, head.z));
         const half = Brazier.torch_strike_half * b.scale;
+        b.strike_top = @max(b.pos.y, bottom.y) + half * (@abs(b.axis_x.y) + @abs(b.axis_z.y));
         const dx = half * (@abs(b.axis_x.x) + @abs(b.axis_z.x)) + touch_eps;
         const dz = half * (@abs(b.axis_x.z) + @abs(b.axis_z.z)) + touch_eps;
         b.strike_bounds = .{
@@ -427,6 +460,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
     const offset = distXZ(lip, b.foot);
     const top = brazier_radius * p.scale;
     const base = brazier_base_radius * p.scale;
+    b.strike_top = lip.y + top * @sqrt(b.axis_x.y * b.axis_x.y + b.axis_z.y * b.axis_z.y);
     b.radius = @max(top, (offset + top + base) / 2);
     const fraction = if (offset > 0) (b.radius - top) / offset else 0;
     b.contact = v(std.math.lerp(lip.x, b.foot.x, fraction), lip.y, std.math.lerp(lip.z, b.foot.z, fraction));
@@ -455,14 +489,19 @@ fn belowGround(box: Block, ground: *const terrain.Ground) bool {
 
 // Stones of one ruin merge, in the ruin's own frame, into the fewest boxes that cover their footprint at body height.
 pub fn addFabric(list: anytype, fabric: *const masonry.Fabric, lift: f32) !void {
-    try addFabricSection(list, fabric, floor_y - lift, masonry.body_height - lift);
+    const bottom, const top = bodyBand(0, lift);
+    try addFabricSection(list, fabric, bottom, top);
+}
+
+fn bodyBand(feet: f32, lift: f32) [2]f32 {
+    return .{ floor_y + feet - lift, masonry.body_height + feet - lift };
 }
 
 const RuinSection = union(enum) { walking: *const terrain.Ground, eye: f32 };
 
 fn ruinWalkingBand(ruin: *const Ruin, ground: *const terrain.Ground) [2]f32 {
     const box = ruin.bounds;
-    const seat = ground.rise(box.x, box.z);
+    const seat = ruin.seat;
     var low = seat;
     if (!ground.flat) {
         const floor = ground.floor();
@@ -470,7 +509,28 @@ fn ruinWalkingBand(ruin: *const Ruin, ground: *const terrain.Ground) [2]f32 {
         var cells = window.clip(terrain.Window.floor(floor.hx, floor.hz)).cells();
         while (cells.next()) |c| low = @min(low, ground.cells[c].low());
     }
-    return .{ floor_y + low - ruin.site.lift, masonry.body_height + seat - ruin.site.lift };
+    return .{ bodyBand(low, ruin.site.lift)[0], bodyBand(seat, ruin.site.lift)[1] };
+}
+
+fn groundRisesBeside(ruin: *const Ruin, ground: *const terrain.Ground) bool {
+    if (ground.flat) return false;
+    const box = ruin.bounds;
+    const window = terrain.Window.around(box.x, box.z, box.extentX() + actor_radius, box.extentZ() + actor_radius);
+    var cells = window.clip(terrain.Window.floor(ground.hx, ground.hz)).cells();
+    while (cells.next()) |c| {
+        if (ground.cells[c].upperBound() > ruin.seat) return true;
+    }
+    return false;
+}
+
+fn bridgeRisesBeside(ruin: *const Ruin, spans: []const bridge.Span) bool {
+    const box = ruin.bounds;
+    for (spans) |span| {
+        if (!span.usable or @max(span.root.y, span.tip.y) <= ruin.seat) continue;
+        const pad = actor_radius + span.half_width;
+        if (segmentNear(span.root, span.tip, box.x, box.z, box.extentX() + pad, box.extentZ() + pad)) return true;
+    }
+    return false;
 }
 
 fn addRuinBlocks(list: anytype, ruin: *const Ruin, section: RuinSection) !void {
@@ -741,18 +801,26 @@ pub const Arena = struct {
     }
 
     pub fn loadPlayable(self: *Arena, w: *const world.World, target: ?V) !void {
-        try self.loadPlayablePrepared(w, target, null, {}, struct {
+        try self.loadPlayableWithRecipes(w, target, self.trunk_recipes);
+    }
+
+    pub fn loadPlayableWithRecipes(self: *Arena, w: *const world.World, target: ?V, recipes: Recipes) !void {
+        try self.loadPlayablePrepared(w, .{ .target = target, .recipes = recipes }, {}, struct {
             fn run(_: void, _: *const wardrobe.Cuts, _: *const terrain.Ground) !void {}
         }.run);
     }
 
-    pub fn loadPlayablePrepared(self: *Arena, w: *const world.World, target: ?V, retained: ?*const wardrobe.Cuts, context: anytype, comptime prepare: anytype) !void {
-        try self.stageUsing(w, null, retained orelse &self.loaded_layout.cuts);
+    const PlayableOptions = struct { target: ?V = null, retained: ?*const wardrobe.Cuts = null, recipes: ?Recipes = null };
+
+    pub fn loadPlayablePrepared(self: *Arena, w: *const world.World, options: PlayableOptions, context: anytype, comptime prepare: anytype) !void {
+        const recipes = options.recipes orelse self.trunk_recipes;
+        try self.stageUsing(w, null, options.retained orelse &self.loaded_layout.cuts, recipes);
         const ground = self.stagingGround();
-        self.staging.start = startIn(&self.staging, ground, target orelse self.staging.start) orelse return error.BlockedStart;
+        self.staging.start = startIn(&self.staging, ground, options.target orelse self.staging.start) orelse return error.BlockedStart;
         var routes = try self.prepareRoutes();
         errdefer routes.deinit();
         try prepare(context, &self.staging.cuts, ground);
+        self.trunk_recipes = recipes;
         self.activate(routes);
     }
 
@@ -775,10 +843,10 @@ pub const Arena = struct {
     }
 
     fn stage(self: *Arena, w: *const world.World, built: ?*const terrain.Ground) !void {
-        try self.stageUsing(w, built, &self.loaded_layout.cuts);
+        try self.stageUsing(w, built, &self.loaded_layout.cuts, self.trunk_recipes);
     }
 
-    fn stageUsing(self: *Arena, w: *const world.World, built: ?*const terrain.Ground, retained: *const wardrobe.Cuts) !void {
+    fn stageUsing(self: *Arena, w: *const world.World, built: ?*const terrain.Ground, retained: *const wardrobe.Cuts, recipes: Recipes) !void {
         if (w.count(.ladder) > PlacementCap.limit(.ladders)) return error.TooManyLadders;
         if (w.count(.ramp) > PlacementCap.limit(.ramps)) return error.TooManyRamps;
         const ground = self.stagingGround();
@@ -797,9 +865,14 @@ pub const Arena = struct {
                 .braziers => next.braziers.append(fitted(brazierOf(p), fitting)) catch return error.TooManyBraziers,
                 .ruins => {
                     const site = siteOf(p);
-                    next.ruins.append(.{ .site = site, .fabric = masonry.Fabric.build(site), .bounds = site.bounds() }) catch return error.TooManyRuins;
+                    next.ruins.append(.{ .site = site, .fabric = masonry.Fabric.build(site), .bounds = site.bounds(), .seat = ground.rise(p.x, p.z) }) catch return error.TooManyRuins;
                 },
-                .trees => next.trees.append(seatedTree(raw, ground)) catch return error.TooManyTrees,
+                .trees => {
+                    const t = treeAtLift(raw, p.lift);
+                    const i = next.trees.len;
+                    next.trees.append(t) catch return error.TooManyTrees;
+                    if (t.sink > 0) next.recordTrunkBurial(i, t, &wood.grow(t, recipes).trunk, ground);
+                },
                 .spawns => next.spawns.append(fitted(spawnOf(p), fitting)) catch return error.TooManySpawns,
                 .items => next.items.append(standing(p)) catch return error.TooManyItems,
                 .chests => next.chests.append(chestOf(p)) catch return error.TooManyChests,
@@ -822,9 +895,10 @@ pub const Arena = struct {
             next.blocks.appendSlice(&gate.pillars()) catch return error.TooManyBlocks;
             next.upper_sight_from = @min(next.upper_sight_from, gate.lintel().bottom);
         }
-        for (next.ruins.constSlice()) |*ruin| {
+        for (next.ruins.constSlice(), 0..) |*ruin, i| {
             next.upper_sight_from = @min(next.upper_sight_from, floor_y + ruin.site.lift);
             try addRuinBlocks(&next.blocks, ruin, .{ .walking = ground });
+            if (groundRisesBeside(ruin, ground) or bridgeRisesBeside(ruin, next.bridges.constSlice())) next.raised_ruins.appendAssumeCapacity(@intCast(i));
         }
         next.first_solid_box = next.blocks.len;
         for (next.props.constSlice()) |prop| if (prop.hides and !belowGround(prop.box, ground)) {
@@ -857,10 +931,12 @@ pub const Arena = struct {
 
     pub fn applyTrunks(self: *Arena, recipes: Recipes) void {
         if (self.trunks_ready and recipes.sameTrunks(self.trunk_recipes)) return;
+        const ground = self.groundMap();
         const n = self.loaded_layout.trees.len;
         self.max_trunk_reach = 0;
-        for (self.loaded_layout.trees.constSlice(), self.trunk_profiles[0..n], self.trunk_tops[0..n], self.trunk_reach[0..n]) |t, *profile, *top, *reach| {
+        for (self.loaded_layout.trees.constSlice(), self.trunk_profiles[0..n], self.trunk_tops[0..n], self.trunk_reach[0..n], 0..) |t, *profile, *top, *reach, i| {
             profile.* = wood.grow(t, recipes).trunk;
+            if (t.sink > 0) self.loaded_layout.recordTrunkBurial(i, t, profile, ground);
             top.* = -std.math.inf(f32);
             reach.* = 0;
             for (profile.nodes[0..profile.len]) |*node| {
@@ -990,6 +1066,10 @@ pub const Arena = struct {
     }
 
     pub fn clearStrike(self: *Arena, a: V, b: V) bool {
+        return self.clearStrikeExceptBridge(a, b, null);
+    }
+
+    pub fn clearStrikeExceptBridge(self: *Arena, a: V, b: V, ignored_bridge: ?usize) bool {
         self.ensureTrunks();
         const layout = &self.loaded_layout;
         var trunks = layout.treesNear(a, b, self.max_trunk_reach);
@@ -1011,6 +1091,15 @@ pub const Arena = struct {
                 const bz = b.z - std.math.lerp(lo.p.z, hi.p.z, fb);
                 if (t.octagon(ax, az, bx, bz, std.math.lerp(lo.r, hi.r, fa), std.math.lerp(lo.r, hi.r, fb))) return false;
             }
+        }
+        for (self.bridges(), 0..) |span, i| {
+            if (ignored_bridge == i) continue;
+            const reach = span.strikeReach() + touch_eps;
+            if (!segmentNear(a, b, span.root.x, span.root.z, reach, reach)) continue;
+            var settled = span;
+            settled.rebound = 0;
+            const pose = bridge.Pose.of(settled, span.fall orelse 0);
+            if (hitsBridge(a, b, pose)) return false;
         }
         for (self.loaded_layout.gates.constSlice()) |gate| {
             for (gate.stones()) |box| {
@@ -1149,6 +1238,31 @@ fn treeContact(p: V, tree: Tree, radius: f32) V {
     return out;
 }
 
+fn pushFromBox(p: *V, box: Block, radius: f32) bool {
+    if (!box.near(p.x, p.z, radius)) return false;
+    const local = box.local(p.x, p.z);
+    var x = local.x;
+    var z = local.y;
+    if (!terrain.pushOut(&x, &z, radius, .{ .x0 = -box.w, .x1 = box.w, .z0 = -box.d, .z1 = box.d })) return false;
+    const back = box.world(x, z);
+    p.x = back.x;
+    p.z = back.y;
+    return true;
+}
+
+fn pushFromRaisedRuins(c: *const Layout, p: *V, feet: f32, radius: f32) bool {
+    var pushed = false;
+    for (c.raised_ruins.constSlice()) |i| {
+        const ruin = &c.ruins.constSlice()[i];
+        if (feet <= ruin.seat or !ruin.bounds.near(p.x, p.z, radius)) continue;
+        for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| {
+            const box = ruin.bodyBox(stone, feet) orelse continue;
+            if (pushFromBox(p, box, radius)) pushed = true;
+        }
+    }
+    return pushed;
+}
+
 fn avoidProps(c: *const Layout, point: V, from_height: f32, radius: f32) ?V {
     var p = point;
     var corrected = false;
@@ -1157,33 +1271,35 @@ fn avoidProps(c: *const Layout, point: V, from_height: f32, radius: f32) ?V {
         const center = span.trunkCenter();
         if (terrain.pushFrom(&p.x, &p.z, center.x, center.z, radius + span.half_width)) corrected = true;
     }
+    var deck = bridgeSupport(c, p, from_height);
     for (c.braziers.constSlice()) |b| {
-        if (!b.grounded()) continue;
-        if (terrain.pushFrom(&p.x, &p.z, b.contact.x, b.contact.z, radius + b.radius)) corrected = true;
+        if (!b.blocksWalkAbove(if (deck) |y| floor_y + y else null)) continue;
+        if (terrain.pushFrom(&p.x, &p.z, b.contact.x, b.contact.z, radius + b.radius)) {
+            corrected = true;
+            deck = bridgeSupport(c, p, from_height);
+        }
     }
     // Each push moves the body, so the bodies still ahead are found again around where it now stands.
     var trees = c.treesNear(p, p, radius);
     while (trees.next()) |i| {
+        if (c.buried_trunks.isSet(i)) continue;
         const contact = treeContact(p, c.trees.constSlice()[i], radius);
         if (p.x == contact.x and p.z == contact.z) continue;
         corrected = true;
         p = contact;
+        deck = bridgeSupport(c, p, from_height);
         trees = c.treesNear(p, p, radius);
         trees.skipBelow(i + 1);
     }
-    var deck = bridgeSupport(c, p, from_height);
+    if (pushFromRaisedRuins(c, &p, deck orelse from_height, radius)) {
+        corrected = true;
+        deck = bridgeSupport(c, p, from_height);
+    }
     var blocks = c.blocksNear(p, p, radius);
     while (blocks.next()) |i| {
         const box = c.blocks.constSlice()[i];
         if (deck) |y| if (box.top <= floor_y + y) continue;
-        if (!box.near(p.x, p.z, radius)) continue;
-        const l = box.local(p.x, p.z);
-        var x = l.x;
-        var z = l.y;
-        if (!terrain.pushOut(&x, &z, radius, .{ .x0 = -box.w, .x1 = box.w, .z0 = -box.d, .z1 = box.d })) continue;
-        const back = box.world(x, z);
-        p.x = back.x;
-        p.z = back.y;
+        if (!pushFromBox(&p, box, radius)) continue;
         deck = bridgeSupport(c, p, from_height);
         corrected = true;
         blocks = c.blocksNear(p, p, radius);
@@ -1199,13 +1315,18 @@ fn clearOfProps(c: *const Layout, p: V) bool {
 
 fn clearOfPropsAbove(c: *const Layout, p: V, deck: ?f32, radius: f32) bool {
     if (!nav.clearWalkAbove(c, p, p, deck, radius)) return false;
+    var at = p;
+    const feet = if (deck) |y| y - floor_y else p.y;
+    if (pushFromRaisedRuins(c, &at, feet, radius - touch_eps)) return false;
     for (c.bridges.constSlice()) |span| {
         if (span.landed()) continue;
         const limit = radius + span.half_width - touch_eps;
         if (distSquaredXZ(p, span.trunkCenter()) < limit * limit) return false;
     }
     var trees = c.treesNear(p, p, radius);
-    while (trees.next()) |i| if (distSquaredXZ(treeContact(p, c.trees.constSlice()[i], radius), p) > touch_eps * touch_eps) return false;
+    while (trees.next()) |i| {
+        if (!c.buried_trunks.isSet(i) and distSquaredXZ(treeContact(p, c.trees.constSlice()[i], radius), p) > touch_eps * touch_eps) return false;
+    }
     return true;
 }
 
@@ -1296,6 +1417,17 @@ pub const Interval = struct {
         return t.clip(lo - a, lo - b) and t.clip(a - hi, b - hi);
     }
 
+    fn clipProfile(t: *Interval, profile: []const @import("raylib").Vector2, a: @import("raylib").Vector2, b: @import("raylib").Vector2, scale_a: f32, scale_b: f32, comptime winding: enum { cw, ccw }) bool {
+        const sign: f32 = if (winding == .cw) -1 else 1;
+        for (profile, 0..) |u, i| {
+            const edge = profile[(i + 1) % profile.len].subtract(u);
+            const da = edge.y * (a.x - u.x * scale_a) - edge.x * (a.y - u.y * scale_a);
+            const db = edge.y * (b.x - u.x * scale_b) - edge.x * (b.y - u.y * scale_b);
+            if (!t.clip(sign * da, sign * db)) return false;
+        }
+        return true;
+    }
+
     fn band(t: *Interval, pa: f32, pb: f32, ra: f32, rb: f32) bool {
         return t.clip(pa - ra, pb - rb) and t.clip(-pa - ra, -pb - rb);
     }
@@ -1329,18 +1461,22 @@ pub fn segmentNear(a: V, b: V, x: f32, z: f32, rx: f32, rz: f32) bool {
 const clear_sight: f32 = 1;
 const blocked_sight: f32 = 0;
 
+fn hitsBridge(a: V, b: V, pose: bridge.Pose) bool {
+    var t = Interval{};
+    const la = pose.local(a);
+    const lb = pose.local(b);
+    if (!t.slab(la.z, lb.z, 0, pose.length)) return false;
+    const wa = pose.span.widthAt(la.z / pose.length);
+    const wb = pose.span.widthAt(lb.z / pose.length);
+    return t.clipProfile(&bridge.profile, .init(la.x, la.y), .init(lb.x, lb.y), wa, wb, .cw);
+}
+
 fn hitsStone(a: V, b: V, s: masonry.Stone) bool {
     var t = Interval{};
     const la = s.local(a.x, a.z);
     const lb = s.local(b.x, b.z);
     if (!t.slab(la.across, lb.across, -s.depth, s.depth)) return false;
-    for (s.profile, 0..) |u, i| {
-        const w = s.profile[(i + 1) % s.profile.len];
-        const dx = w.x - u.x;
-        const dy = w.y - u.y;
-        if (!t.clip(dy * (la.along - u.x) - dx * (a.y - u.y), dy * (lb.along - u.x) - dx * (b.y - u.y))) return false;
-    }
-    return true;
+    return t.clipProfile(&s.profile, .init(la.along, a.y), .init(lb.along, b.y), 1, 1, .ccw);
 }
 
 pub const Climb = struct {
@@ -1469,6 +1605,30 @@ test "descending strikes stop at a flat floor as they do on a level patch of rou
     }
 }
 
+test "standing and landed bridges obstruct strikes through the trunk" {
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const span = scene.bridges()[0];
+    const x = span.trunkCenter().x;
+    const y = floor_y + span.root.y + masonry.body_height / 2;
+    const a = v(x, y, span.root.z - 1);
+    const b = v(x, y, span.root.z + 1);
+    try std.testing.expect(!scene.clearStrike(a, b));
+    try std.testing.expect(!scene.clearStrike(b, a));
+    try std.testing.expect(scene.clearStrikeExceptBridge(a, b, 0));
+    try std.testing.expect(scene.clearStrike(v(x + 2, y, a.z), v(x + 2, y, b.z)));
+
+    scene.fellBridge(0);
+    _ = scene.advanceBridges(bridge.fall_time);
+    const middle = span.deck(0, 0.5);
+    const deck_y = floor_y + middle.y;
+    try std.testing.expect(scene.clearStrike(v(middle.x, deck_y + 0.1, middle.z), v(middle.x, deck_y + 1, middle.z)));
+    try std.testing.expect(!scene.clearStrike(v(middle.x, deck_y + 1, middle.z), v(middle.x, deck_y - 0.1, middle.z)));
+}
+
 test "a landed bridge clears a chest below the deck but still meets one on the deck" {
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
@@ -1491,6 +1651,66 @@ test "a landed bridge clears a chest below the deck but still meets one on the d
             } else try std.testing.expectApproxEqAbs(center.x, reached.x, touch_eps);
         }
     }
+}
+
+test "landed bridges ignore fire fixtures below the deck" {
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const span = scene.bridges()[1];
+    const middle = span.deck(0, 0.5);
+    const id = try map.add(.{ .kind = .brazier, .x = middle.x, .z = middle.z });
+    for ([_]world.Kind{ .brazier, .standing_torch }) |kind| {
+        map.get(id).?.kind = kind;
+        for ([_]bool{ false, true }) |raised| {
+            terrain.paint(&map, middle.x - terrain.cell, middle.x + terrain.cell, middle.z - terrain.cell, middle.z + terrain.cell, if (raised) 0 else -1);
+            try scene.load(&map);
+            scene.fellBridge(1);
+            _ = scene.advanceBridges(bridge.fall_time);
+            try std.testing.expect(scene.bridges()[1].landed());
+            const fixture = scene.loaded_layout.braziers.constSlice()[0];
+            try std.testing.expectEqual(raised, fixture.blocksWalkAbove(floor_y + middle.y));
+            try std.testing.expectEqual(!raised, scene.fitsAt(middle, actor_radius));
+            const reached = scene.move(span.root, middle);
+            try std.testing.expectEqual(!raised, distXZ(reached, middle) <= touch_eps);
+        }
+    }
+}
+
+test "the higher path under an arch meets stone while the lower opening stays clear" {
+    var map = world.World{};
+    defer map.deinit();
+    terrain.paint(&map, 0.5, 5, -3, 3, 1);
+    terrain.paint(&map, -3, -0.5, -5, -2.5, 1);
+    _ = try map.add(.{ .kind = .arch, .x = 0, .z = 0, .shape = .{ .w = 3, .d = 0.44, .top = 4.8 } });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const upper_end = v(1, terrain.step, 1.25);
+    const upper_start = v(1, terrain.step, -1.25);
+    const lower_end = v(-1, 0, 1.25);
+    try std.testing.expect(!scene.fitsAt(v(1, terrain.step, 0), actor_radius));
+    try std.testing.expect(scene.move(upper_start, upper_end).z < 0);
+    try std.testing.expectApproxEqAbs(lower_end.z, scene.move(v(-1, 0, -1.25), lower_end).z, touch_eps);
+    const detour = scene.pursuitTarget(upper_start, upper_end, false, null);
+    try std.testing.expect(@abs(detour.x - upper_start.x) > touch_eps and detour.z < 0);
+    var walker = upper_start;
+    for (0..8) |_| {
+        const next = scene.pursuitTarget(walker, upper_end, false, null);
+        walker = scene.move(walker, v(next.x, walker.y, next.z));
+        if (distXZ(walker, upper_end) <= touch_eps) break;
+    }
+    try std.testing.expect(distXZ(walker, upper_end) <= touch_eps);
+    walker = v(-1, terrain.step, -4);
+    for (0..8) |_| {
+        const next = scene.pursuitTarget(walker, lower_end, false, null);
+        walker = scene.move(walker, v(next.x, walker.y, next.z));
+        walker.y = scene.walkingHeight(walker);
+        if (distXZ(walker, lower_end) <= touch_eps) break;
+    }
+    try std.testing.expect(distXZ(walker, lower_end) <= touch_eps);
 }
 
 test "observers at two eye heights keep both sight sections between calls" {
@@ -1731,6 +1951,34 @@ test "a sunk wall still blocks the low bank it extends over" {
     try std.testing.expect(!scene.fitsAt(v(1.5, 0, 0.25), actor_radius));
     try std.testing.expect(!scene.clearStrike(v(1.5, 1.5, -1), v(1.5, 1.5, 1.5)));
     try std.testing.expect(scene.clearWalk(v(-5, 0, -1.5), v(-5, 0, 1.5)));
+}
+
+test "a fully buried trunk leaves the start and pursuit path clear" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .bush, .x = 0, .z = 0, .lift = -world.max_lift, .scale = world.min_scale });
+    const area = try Arena.create();
+    defer area.destroy();
+    try area.loadPlayableWithRecipes(&map, null, .{ .tree = .{ .trunk_height = .tall } });
+    const center = v(0, 0, 0);
+    const from = v(-1, 0, 0);
+    const to = v(1, 0, 0);
+    try std.testing.expectEqual(center, area.heroStart());
+    try std.testing.expect(distSquaredXZ(center, area.move(from, center)) < touch_eps * touch_eps);
+    try std.testing.expectEqual(to, nav.Navigation.skirtTrunks(&area.loaded_layout, from, to));
+
+    terrain.paint(&map, 0, 3, -2, 2, 1);
+    map.placements.items[0].x = 0.005;
+    try area.load(&map);
+    try std.testing.expectEqual(terrain.step, area.rise(0.005, 0));
+    try std.testing.expect(!area.loaded_layout.buried_trunks.isSet(0));
+
+    @memset(&map.terrain.levels, 0);
+    map.placements.items[0].x = 0;
+    map.placements.items[0].lift = 0;
+    try area.load(&map);
+    try std.testing.expect(distSquaredXZ(center, area.move(from, center)) > touch_eps * touch_eps);
+    try std.testing.expect(!std.meta.eql(to, nav.Navigation.skirtTrunks(&area.loaded_layout, from, to)));
 }
 
 test "trees block strikes below the crown, block sight and divert pursuit" {

@@ -69,6 +69,40 @@ test "a map saved by another session before the first save prompts for a new nam
     try std.testing.expectEqual(external.floor_w, disk.floor_w);
 }
 
+test "quitting protects both editor files and does not require a playable map" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makePath(looks_store.asset_dir);
+    var store = looks_store.Store{ .root = tmp.dir };
+    var saved = Looks{};
+    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    defer session.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    const context = Session.Context{ .store = &store, .saved = &saved, .phase = 0, .renderer = undefined, .play_map = undefined, .viewer = undefined };
+
+    try std.testing.expect(try session.requestQuit(saved));
+    session.draft.cape.green ^= 1;
+    try std.testing.expect(!try session.requestQuit(saved));
+    try std.testing.expectEqual(editor_panel.Destination.quit, session.panel.prompt.?.unsaved);
+    session.panel.deinit();
+    try std.testing.expect(!session.quit);
+    try std.testing.expect(!std.meta.eql(saved, session.draft));
+
+    const name = world.fixtureName("quit");
+    session.editor.newMap(name, 28, 30);
+    session.playtest = @as(sim.Game, undefined);
+    session.playtest.?.time = 17;
+    try std.testing.expect(!try session.requestQuit(saved));
+    try std.testing.expectEqual(@as(f32, 17), session.playtest.?.time);
+    _ = try session.handle(.{ .save = .{ .then = .quit } }, context, area);
+    try std.testing.expect(session.quit);
+    try std.testing.expectEqual(session.draft, try store.load());
+    var written = try session.editor.store.load(name);
+    defer written.deinit();
+    try std.testing.expectEqual(@as(f32, 28), written.floor_w);
+}
+
 test "losing editor focus banks the stroke and clears held interactions" {
     var session = Session{ .editor = editor.Editor.init(null) };
     defer session.deinit();
@@ -244,6 +278,7 @@ pub const Session = struct {
     draft: Looks = .{},
     look_idle: f32 = 0,
     started: bool = false,
+    quit: bool = false,
     saved_map: world.World = .{},
     saved_name: world.Name = .{},
     playtest: ?sim.Game = null,
@@ -290,6 +325,17 @@ pub const Session = struct {
         return s.editor.dirty or !std.meta.eql(s.draft, saved);
     }
 
+    pub fn requestQuit(s: *Session, saved: Looks) !bool {
+        try s.cancelInteraction();
+        if (!s.unsaved(saved)) return true;
+        if (s.panel.prompt) |prompt| {
+            if (prompt == .unsaved and prompt.unsaved == .quit) return false;
+            if (prompt == .new and prompt.new.save_as != null and prompt.new.save_as.?.then == .quit) return false;
+        }
+        s.panel.openPrompt(.{ .unsaved = .quit });
+        return false;
+    }
+
     // Back to play on the map as last saved; unsaved edits were saved or discarded by the prompt.
     // False when the edited map can't be played, which leaves the editor open with the reason.
     fn leave(s: *Session, play_map: *world.World, renderer: *lighting.Renderer, area: *arena.Arena) !bool {
@@ -297,7 +343,7 @@ pub const Session = struct {
         std.debug.assert(!s.editor.dirty);
         var next = try s.editor.map.clone();
         defer next.deinit();
-        area.loadPlayable(&next, null) catch |err| {
+        area.loadPlayableWithRecipes(&next, null, s.draft.generators) catch |err| {
             s.editor.say("Can't play this map: {s}", .{@errorName(err)});
             return false;
         };
@@ -347,7 +393,7 @@ pub const Session = struct {
 
     fn save(s: *Session, store: *looks_store.Store, saved: *Looks, request: editor_panel.Save) !bool {
         try s.editor.bankLooks();
-        const looks_dirty = (request.then == null or request.then == .leave) and !std.meta.eql(s.draft, saved.*);
+        const looks_dirty = (request.then == null or request.then.?.includesLooks()) and !std.meta.eql(s.draft, saved.*);
         // The map saves even when the looks can't, since each file has its own location.
         var looks_failed: ?anyerror = null;
         if (looks_dirty) {
@@ -382,7 +428,7 @@ pub const Session = struct {
 
     fn startPlaytest(s: *Session, renderer: *lighting.Renderer, phase: f32, area: *arena.Arena) !void {
         if (!s.flushEditor(renderer, area)) return;
-        area.loadPlayable(&s.editor.map, s.editor.orbit.target) catch |err| {
+        area.loadPlayableWithRecipes(&s.editor.map, s.editor.orbit.target, s.draft.generators) catch |err| {
             if (err == error.BlockedStart) return s.editor.say("Move the camera target to open ground to playtest", .{});
             return s.editor.say("Can't playtest: {s}", .{@errorName(err)});
         };
@@ -435,7 +481,8 @@ pub const Session = struct {
     }
 
     pub fn update(s: *Session, renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, viewer: *Viewer, size: rl.Vector2, dt: f32, phase: f32, frame: controls.Frame, filter: *const retro.Settings, play_map: *world.World, area: *arena.Arena) !bool {
-        if (s.playtest) |*g| {
+        if (s.playtest != null and s.panel.prompt == null) {
+            const g = &s.playtest.?;
             if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area)) return false;
             if (s.character) |*panel| {
                 if (panel.update(g, frame.menu, rl.getMousePosition(), size, dt)) s.character = null;
@@ -473,12 +520,14 @@ pub const Session = struct {
             try s.editor.bankLooks();
         }
         const was_adjusting_water = s.panel.adjustingWater();
+        const playtest_save_as = s.playtest != null and s.panel.prompt != null and s.panel.prompt.? == .new;
         const request = try s.panel.update(&s.editor, &s.look, &s.draft, menu_input, size, rl.getMousePosition(), dt, area);
         const look_changed = !std.meta.eql(before_draft, s.draft);
         if (look_changed) s.editor.changeLooks(before_draft, s.draft);
         if (was_adjusting_water and !s.panel.adjustingWater()) try s.editor.bankLooks();
         if (try s.handle(request, context, area)) return true;
-        if (s.playtest != null) return false;
+        if (playtest_save_as and request == .save and !s.quit) try s.endPlaytest(renderer, dt, area);
+        if (s.playtest != null or s.quit) return false;
         const view = editor_ui.view(size);
         const modal = prompt_was_open or s.panel.prompt != null;
         if (!modal) {
@@ -527,13 +576,17 @@ pub const Session = struct {
         switch (request) {
             .none => {},
             .opened => try s.rememberMap(),
-            .save => |req| if (try s.save(c.store, c.saved, req)) {
-                if (req.then) |dest| return s.proceed(dest, c, area);
+            .save => |req| {
+                if (try s.save(c.store, c.saved, req)) {
+                    if (req.then) |dest| return s.proceed(dest, c, area);
+                } else if (req.then == .quit and s.panel.prompt == null) {
+                    s.panel.openPrompt(.{ .unsaved = .quit });
+                }
             },
             .playtest => try s.startPlaytest(c.renderer, c.phase, area),
             .isolate => try s.isolate(c.viewer),
             .transition => |dest| {
-                const dirty = if (dest == .leave) s.unsaved(c.saved.*) else s.editor.dirty;
+                const dirty = if (dest.includesLooks()) s.unsaved(c.saved.*) else s.editor.dirty;
                 if (dirty) s.panel.openPrompt(.{ .unsaved = dest }) else return s.proceed(dest, c, area);
             },
             .discard => |dest| {
@@ -545,8 +598,11 @@ pub const Session = struct {
     }
 
     fn proceed(s: *Session, destination: editor_panel.Destination, c: Context, area: *arena.Arena) !bool {
-        if (destination == .leave) return s.leave(c.play_map, c.renderer, area);
-        s.panel.chooseMap(&s.editor, destination);
+        switch (destination) {
+            .leave => return s.leave(c.play_map, c.renderer, area),
+            .quit => s.quit = true,
+            .new, .open => s.panel.chooseMap(&s.editor, destination),
+        }
         return false;
     }
 
@@ -564,15 +620,9 @@ pub const Session = struct {
         } else {
             const camera = s.editor.orbit.camera();
             try s.view.outlines.track(&s.editor, s.tool.hover);
-            const curved = s.view.filter(settings).value(.curve) > 0;
-            if (curved) renderer.scene.?.overlay = .{ .ctx = s, .draw = drawOverlays };
+            renderer.scene.?.overlay = .{ .ctx = s, .draw = drawOverlays };
             defer renderer.scene.?.overlay = null;
             try s.view.draw(renderer, camera, s.draft, settings, @floatCast(rl.getTime()), area);
-            if (!curved) {
-                rl.beginMode3D(camera);
-                defer rl.endMode3D();
-                editor_view.drawOverlays(&s.view, &s.editor, &s.tool);
-            }
         }
         s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad);
     }

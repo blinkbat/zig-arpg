@@ -99,6 +99,12 @@ pub fn CenteredGrid(comptime cells: comptime_int, comptime size: f32) type {
             return @intFromFloat(f);
         }
 
+        pub fn clampedCoord(x: f32) usize {
+            const f = Self.first(x);
+            if (!(f > 0)) return 0;
+            return @intFromFloat(@min(f, cells - 1));
+        }
+
         pub fn cellAt(x: f32, z: f32) ?usize {
             return Self.index(Self.coord(x) orelse return null, Self.coord(z) orelse return null);
         }
@@ -216,7 +222,6 @@ pub fn waterRise(level: i8) f32 {
 
 pub const index = lattice.index;
 pub const coords = lattice.coords;
-pub const firstCell = lattice.first;
 pub const lastCell = lattice.last;
 pub const cellEdge = lattice.edge;
 
@@ -228,9 +233,7 @@ pub fn cellSpan(first: usize, end: usize, extent: f32) [2]f32 {
 pub const coord = lattice.coord;
 pub const cellAt = lattice.cellAt;
 
-fn clampedCoord(x: f32) usize {
-    return @intFromFloat(std.math.clamp(firstCell(x), 0, side - 1));
-}
+const clampedCoord = lattice.clampedCoord;
 
 fn clampedLast(x: f32) usize {
     return @intFromFloat(std.math.clamp(lastCell(x), 0, side - 1));
@@ -353,6 +356,17 @@ pub const Window = struct {
     i1: usize,
     j0: usize,
     j1: usize,
+
+    fn include(w: *Window, i: usize, j: usize) void {
+        w.i0 = @min(w.i0, i);
+        w.i1 = @max(w.i1, i);
+        w.j0 = @min(w.j0, j);
+        w.j1 = @max(w.j1, j);
+    }
+
+    pub fn grow(w: Window, pad: usize) Window {
+        return .{ .i0 = w.i0 -| pad, .i1 = @min(w.i1 + pad, side - 1), .j0 = w.j0 -| pad, .j1 = @min(w.j1 + pad, side - 1) };
+    }
 
     pub fn around(x: f32, z: f32, rx: f32, rz: f32) Window {
         return .{ .i0 = clampedCoord(x - rx), .i1 = clampedCoord(x + rx), .j0 = clampedCoord(z - rz), .j1 = clampedCoord(z + rz) };
@@ -498,7 +512,7 @@ pub const Cell = struct {
         return (@abs(k.gx) + @abs(k.gz)) * reach;
     }
 
-    fn upperBound(k: Cell) f32 {
+    pub fn upperBound(k: Cell) f32 {
         return k.y + k.slopeRise(cell / 2);
     }
 };
@@ -663,6 +677,7 @@ pub const Ground = struct {
     route_adjusted: CellSet,
     ladders: std.BoundedArray(Ladder, max_ladders),
     water_window: ?Window,
+    shape_window: ?Window,
     flat: bool,
     stranded_water: bool,
     lowest: f32,
@@ -719,17 +734,16 @@ pub const Ground = struct {
         g.hx = w.halfX();
         g.hz = w.halfZ();
         var water_window = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
+        var shape_window = water_window;
         for (&g.cells, &grid.levels, &grid.water, &grid.cover, &grid.border, 0..) |*k, *level, *water, *cover, *border, c| {
             const y = levelRise(level.*);
             const filled = water.* != dry;
             const surface = if (filled) waterRise(water.*) else -std.math.inf(f32);
             k.* = .{ .y = y, .water = surface, .wet = filled and surface > y, .cover = cover.*, .border = border.* };
-            if (filled) {
+            if (filled or y != 0) {
                 const i, const j = coords(c);
-                water_window.i0 = @min(water_window.i0, i);
-                water_window.i1 = @max(water_window.i1, i);
-                water_window.j0 = @min(water_window.j0, j);
-                water_window.j1 = @max(water_window.j1, j);
+                if (filled) water_window.include(i, j);
+                if (y != 0) shape_window.include(i, j);
             }
         }
         for (w.placements.items) |p| {
@@ -742,30 +756,24 @@ pub const Ground = struct {
                 k.gx = if (r.axis == .x) r.slope() else 0;
                 k.gz = if (r.axis == .z) r.slope() else 0;
                 k.wet = k.water > k.low();
+                const i, const j = coords(c);
+                shape_window.include(i, j);
             }
         }
         g.water_window = if (water_window.isEmpty()) null else water_window;
-        if (g.water_window) |window| g.drainLeaks(window, &grid.water);
+        g.shape_window = if (shape_window.isEmpty()) null else shape_window;
+        g.stranded_water = if (g.water_window) |window| g.drainLeaks(window, &grid.water) else false;
         g.flat = true;
-        g.stranded_water = false;
         g.lowest = 0;
         g.highest = 0;
         // Paint left past a shrunk floor stays in the grid; the floor and the ring its banks read decide the extremes.
         const on_floor = Window.floor(g.hx, g.hz);
-        const counted = Window{ .i0 = on_floor.i0 -| 1, .i1 = @min(on_floor.i1 + 1, side - 1), .j0 = on_floor.j0 -| 1, .j1 = @min(on_floor.j1 + 1, side - 1) };
+        const counted = on_floor.grow(1);
         if (sight_bounds) {
-            g.buildSurfaceBounds(grid, counted);
+            g.buildSurfaceBounds(counted);
         } else {
             for (counted.j0..counted.j1 + 1) |j| {
                 for (row(&g.cells, j)[counted.i0 .. counted.i1 + 1]) |*k| g.measureCell(k);
-            }
-            if (g.water_window) |window| {
-                var stored = window.cells();
-                while (stored.next()) |c| {
-                    if (grid.water[c] == dry or g.cells[c].wet) continue;
-                    g.stranded_water = true;
-                    break;
-                }
             }
             @memset(&g.rise_bounds, std.math.inf(f32));
         }
@@ -803,17 +811,15 @@ pub const Ground = struct {
         g.highest = @max(g.highest, k.upperBound());
     }
 
-    fn buildSurfaceBounds(g: *Ground, grid: *const Grid, counted: Window) void {
+    fn buildSurfaceBounds(g: *Ground, counted: Window) void {
         var tiles: [rise_tiles * rise_tiles]TileRise = @splat(.{});
         for (0..side) |j| {
             const cells = row(&g.cells, j);
-            const waters = row(&grid.water, j);
             const row_counted = j >= counted.j0 and j <= counted.j1;
             for (tiles[tileIndex(0, j / rise_tile)..][0..rise_tiles], 0..) |*tile, ti| {
                 const first = ti * rise_tile;
                 var peak = -std.math.inf(f32);
-                for (cells[first..][0..rise_tile], waters[first..][0..rise_tile], first..) |*k, water, i| {
-                    if (water != dry and !k.wet) g.stranded_water = true;
+                for (cells[first..][0..rise_tile], first..) |*k, i| {
                     peak = @max(peak, k.upperBound());
                     if (row_counted and i >= counted.i0 and i <= counted.i1) g.measureCell(k);
                 }
@@ -975,19 +981,26 @@ pub const Ground = struct {
     }
 
     // Water stands only where ground holds it on every side; a body that runs off dries whole.
-    fn drainLeaks(g: *Ground, window: Window, water: *const [count]i8) void {
+    fn drainLeaks(g: *Ground, window: Window, water: *const [count]i8) bool {
         var s = Spread{};
         var cells = window.cells();
+        var stranded = false;
         while (cells.next()) |c| {
             if (water[c] == dry or s.seen.isSet(c)) continue;
             const k = g.cells[c];
-            if (!k.wet) continue;
+            if (!k.wet) {
+                stranded = true;
+                continue;
+            }
             s.run(g, c, k.water, true);
-            if (s.leaked) for (s.body()) |b| {
+            if (!s.leaked) continue;
+            stranded = true;
+            for (s.body()) |b| {
                 g.cells[b].wet = false;
                 g.cells[b].water = -std.math.inf(f32);
-            };
+            }
         }
+        return stranded;
     }
 
     // Fills the basin under `at` to the highest level its rim holds; false when none holds.
@@ -1030,8 +1043,12 @@ pub const Ground = struct {
         k: Cell,
         y: f32,
 
+        fn submerged(s: Sample) bool {
+            return s.k.wet and s.y < s.k.water;
+        }
+
         pub fn top(s: Sample) f32 {
-            return if (s.k.wet) @max(s.y, s.k.water) else s.y;
+            return if (s.submerged()) s.k.water else s.y;
         }
     };
 
@@ -1057,7 +1074,7 @@ pub const Ground = struct {
 
     pub fn wet(g: *const Ground, x: f32, z: f32) bool {
         const s = g.sample(x, z) orelse return false;
-        return s.k.wet and s.y < s.k.water;
+        return s.submerged();
     }
 
     fn fitRoutePoint(g: *const Ground, c: usize, m: [2]f32) ?[2]f32 {
@@ -1240,7 +1257,7 @@ pub const Ground = struct {
         while (line.next()) |p| {
             if (cellAt(p[0], p[1])) |c| if (g.route_blocked.isSet(c)) return false;
             const r: f32 = if (g.sample(p[0], p[1])) |s| height: {
-                if (s.k.wet and s.y < s.k.water) return false;
+                if (s.submerged()) return false;
                 break :height s.y;
             } else 0;
             if (r > h + stride_reach) return false;

@@ -317,8 +317,9 @@ pub fn writeCapture(out: anytype, c: *const Capture) !void {
             if (f.gpu) |g| try out.print(" {d:>7.2}", .{nanosToMs(g[@intFromEnum(s)])}) else try out.writeAll("       -");
         }
         try out.writeAll(" |");
-        for (f.counts, 0..) |value, e| {
-            if (value != 0) try out.print(" {s}={d}", .{ @tagName(@as(Event, @enumFromInt(e))), value });
+        for (std.enums.values(Event)) |event| {
+            const value = f.of(event);
+            if (value != 0) try out.print(" {s}={d}", .{ @tagName(event), value });
         }
         try out.writeAll("\n");
     }

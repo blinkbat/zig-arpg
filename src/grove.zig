@@ -102,28 +102,32 @@ pub const Batch = struct {
 
     fn draw(batch: Batch, view: View) void {
         const array = batch.array orelse return;
-        var runs = SeenRuns{ .items = batch.items, .view = view };
+        var runs = SeenRuns(void){ .items = batch.items, .view = view, .selection = {} };
         array.drawRuns(&runs);
     }
 };
 
-const SeenRuns = struct {
-    items: []const Item,
-    view: View,
-    next_item: usize = 0,
+pub fn SeenRuns(comptime Selection: type) type {
+    return struct {
+        items: []const Item,
+        view: View,
+        selection: Selection,
+        next_item: usize = 0,
 
-    pub fn next(r: *SeenRuns) ?paper.Run {
-        var run: ?paper.Run = null;
-        while (r.next_item < r.items.len) {
-            const item = r.items[r.next_item];
-            r.next_item += 1;
-            if (!item.hidden and r.view.sees(item)) {
-                if (run) |*open| open.count += item.count else run = .{ .first = item.first, .count = item.count };
-            } else if (run != null) return run;
+        pub fn next(r: *@This()) ?paper.Run {
+            var run: ?paper.Run = null;
+            while (r.next_item < r.items.len) {
+                const index = r.next_item;
+                const item = r.items[index];
+                r.next_item += 1;
+                if (!item.hidden and (Selection == void or r.selection.includes(index)) and r.view.sees(item)) {
+                    if (run) |*open| open.count += item.count else run = .{ .first = item.first, .count = item.count };
+                } else if (run != null) return run;
+            }
+            return run;
         }
-        return run;
-    }
-};
+    };
+}
 
 fn uploadOwned(vertices: *[]Vertex) !paper.VertexArray {
     const array = try paper.loadVertexArray(vertices.ptr, vertices.len, false);
@@ -1117,7 +1121,7 @@ pub fn baked(kind: world_file.Kind) bool {
 }
 
 pub fn floatingAnchor(raw: world_file.Placement, seated: world_file.Placement, ground: *const terrain.Ground) V {
-    const clearance = seated.lift - raw.lift - ground.rise(raw.x, raw.z);
+    const clearance = seated.lift - (raw.lift + ground.rise(raw.x, raw.z));
     const motion = @min(seated.scale, clearance / 0.12);
     return if (motion > 0) v(raw.x, raw.z, -motion) else v(0, 0, 0);
 }
@@ -1228,6 +1232,12 @@ test "floating debris seats at its draft and shares its baked and live transform
         try testing.expectApproxEqAbs(ground.rise(p.x, p.z), ground.seat(p).lift, 0.00001);
         try testing.expectEqual(v(0, 0, 0), floatingAnchor(p, ground.seat(p), ground));
     }
+
+    @memset(&drained.terrain.levels, 3);
+    ground.buildSurface(&drained);
+    var raised = map.at(mesh.floating.items[0].id).?;
+    raised.lift = 1;
+    try testing.expectEqual(v(0, 0, 0), floatingAnchor(raised, ground.seat(raised), ground));
 }
 
 fn affine(t: V, ex: V, ey: V, ez: V) rl.Matrix {

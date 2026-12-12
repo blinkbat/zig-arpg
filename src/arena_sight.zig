@@ -3,6 +3,7 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const wood = @import("trunks.zig");
 const Bits = @import("arena_bits.zig");
+const Near = @import("arena_buckets.zig").Near;
 const V = @import("raylib").Vector3;
 const v = V.init;
 const Block = arena.Block;
@@ -191,7 +192,7 @@ pub const Geometry = struct {
 
     pub fn atEye(self: Geometry, relative_eye: f32, source: SightSource) EyeSection {
         const eye = floor_y + relative_eye;
-        return .{ .eye = eye, .blocks = self.area.sightBlocksAt(eye, source), .trees = self.area.trees(), .trunk_tops = self.trunk_tops };
+        return .{ .eye = eye, .blocks = self.area.sightBlocksAt(eye, source), .trees = self.area.trees(), .trunk_tops = self.trunk_tops, .layout = &self.area.loaded_layout };
     }
 
     pub fn sightTransmission(self: Geometry, a: V, b: V) Coverage {
@@ -222,6 +223,7 @@ pub const EyeSection = struct {
     blocks: []const Block,
     trees: []const Tree,
     trunk_tops: []const f32,
+    layout: ?*const arena.Layout = null,
 
     pub fn sightBlocks(self: EyeSection, comptime axis: arena.terrain.Axis, from: f32, to: f32) SightBlocks {
         const half = (to - from) * 0.5;
@@ -288,7 +290,10 @@ pub const EyeSection = struct {
             line.consider(box);
             if (line.object >= 1 and line.ground >= 1) return .{ .ground = 0, .object = 0 };
         }
-        for (self.trees, self.trunk_tops) |tree, top| {
+        var near = if (self.layout) |layout| layout.treesNear(a, b, sight_source_radius) else Near{ .all = self.trees.len };
+        while (near.next()) |i| {
+            const tree = self.trees[i];
+            const top = self.trunk_tops[i];
             if (!spansEye(floor_y + tree.lift, top, self.eye) or
                 !treeOnAxis(tree, .x, line.mid_x, line.hx) or !treeOnAxis(tree, .z, line.mid_z, line.hz)) continue;
             line.considerTree(tree);
@@ -298,6 +303,26 @@ pub const EyeSection = struct {
     }
 
 };
+
+test "indexed sight keeps the same tree coverage as a full scan" {
+    const scene = try arena.testArena();
+    defer scene.destroy();
+    var strong: usize = 0;
+    var clear: usize = 0;
+    for ([_]f32{ 0.6, 1.2, 2.8 }) |eye| {
+        const indexed = scene.sight().atEye(eye, .observer);
+        var scan = indexed;
+        scan.layout = null;
+        for (0..12) |i| for (0..12) |j| {
+            const a = v(@as(f32, @floatFromInt(i)) - 6, 0, -8);
+            const b = v(@as(f32, @floatFromInt(j)) - 6, 0, 8);
+            const value = indexed.transmission(a, b);
+            try std.testing.expectEqual(scan.transmission(a, b), value);
+            if (value.ground < 1) strong += 1 else clear += 1;
+        };
+    }
+    try std.testing.expect(strong != 0 and clear != 0);
+}
 
 test "sight masks retain only blockers at the eye's height" {
     const post = Block{ .x = 0, .z = 2, .w = 0.30, .d = 0.30, .bottom = 0, .top = 1 };

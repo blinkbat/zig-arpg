@@ -13,6 +13,6 @@ void main() {
     paperUV = vertexTexCoord;
     pigment = vertexColor.rgb;
     opacity = vertexColor.a;
-    restPattern = vec3(vertexTexCoord2.xy, float(vertexTexCoord2.z >= materialAnchorOffset));
+    restPattern = vec3(vertexTexCoord2.xy, float(hasMaterialAnchor(vertexTexCoord2.z)));
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }

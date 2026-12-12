@@ -177,6 +177,7 @@ const Bake = struct {
     }
 
     fn destroy(b: *Bake) void {
+        b.mesh.deinit();
         if (b.ground) |ground| gpa.destroy(ground);
         gpa.destroy(b);
     }
@@ -229,7 +230,6 @@ pub const View = struct {
     fn dropBake(view: *View) void {
         const b = view.bake orelse return;
         b.wait();
-        b.mesh.deinit();
         b.destroy();
         view.bake = null;
     }
@@ -395,7 +395,6 @@ pub const View = struct {
         view.bake = null;
         defer b.destroy();
         view.installBake(b, e, renderer, area) catch |err| {
-            b.mesh.deinit();
             if (view.stale) return;
             if (b.ground_serial != e.groundNow().serial) view.markStale() else view.bakeFailed(e, err);
         };
@@ -418,8 +417,7 @@ pub const View = struct {
         b.mesh.ground_serial = area.groundMap().serial;
         renderer.dropCachedShadows();
         b.mesh.retainBatches(&renderer.grove, b.replacements);
-        renderer.grove.deinit();
-        renderer.grove = b.mesh;
+        std.mem.swap(grove.Mesh, &renderer.grove, &b.mesh);
         var i: usize = 0;
         while (i < view.live.count()) {
             if (view.live.values()[i] <= b.stamp) {

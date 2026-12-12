@@ -303,9 +303,9 @@ pub const State = struct {
         const at_crystal = g.atCrystal();
         var cost: [56]u8 = undefined;
         const label = std.fmt.bufPrintZ(&cost, "Buy point  /  {d} souls  ({s})", .{ game.Game.passive_price, controls.bindings.model.hint(pad) }) catch unreachable;
-        button(font, p.buy(), label, at_crystal and g.passives.canBuy(g.souls, game.Game.passive_price), alpha);
-        if (s.focus != .root) button(font, p.nodeAction(), if (owned) "Refund" else "Allocate", at_crystal and
-            (if (owned) g.passives.canRefund(s.focus) else g.passives.canAllocate(s.focus)), alpha);
+        button(font, p.buy(), label, g.canBuyPassive(), alpha);
+        if (s.focus != .root) button(font, p.nodeAction(), if (owned) "Refund" else "Allocate",
+            (if (owned) g.canRefundPassive(s.focus) else g.canAllocatePassive(s.focus)), alpha);
         if (s.message) |msg| {
             hud.label(font, msg, p.x + 536, p.y + 462, 19, 0, faded(hud.gild, alpha));
         } else if (!at_crystal) hud.label(font, "Rest at a crystal to make changes", p.x + 536, p.y + 462, 19, 0, faded(hud.dim, alpha));

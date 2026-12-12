@@ -133,24 +133,51 @@ const FadedFoes = struct {
 };
 
 fn compositeRanks(rectangles: []const [4]i32) usize {
+    if (rectangles.len < 2) return rectangles.len;
     var ranks: usize = 0;
-    for (rectangles) |a| {
+    for (rectangles) |a| for (rectangles) |b| {
+        const x = a[0];
+        const y = b[1];
+        if (x >= b[2] or x < b[0] or y >= a[3] or y < a[1]) continue;
         var sharing: usize = 0;
-        for (rectangles) |b| {
-            sharing += @intFromBool(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]);
+        for (rectangles) |rect| {
+            sharing += @intFromBool(x >= rect[0] and x < rect[2] and y >= rect[1] and y < rect[3]);
         }
+        if (sharing == rectangles.len) return sharing;
         ranks = @max(ranks, sharing);
-    }
+    };
     return ranks;
 }
 
-test "faded foe passes are bounded by overlapping screen rectangles" {
+fn splitFoeScissors(rectangles: []const [4]i32, bounds: [4]i32) bool {
+    if (rectangles.len < 2) return false;
+    const minimum_saved_per_draw = 8192;
+    const area = struct {
+        fn of(box: [4]i32) u64 {
+            return @as(u64, @intCast(box[2] - box[0])) * @as(u64, @intCast(box[3] - box[1]));
+        }
+    }.of;
+    const total = area(bounds);
+    var covered: u64 = 0;
+    for (rectangles) |rect| covered += area(rect);
+    return covered <= total / 2 and total - covered >= minimum_saved_per_draw * (rectangles.len - 1);
+}
+
+test "faded foe passes equal the largest number of rectangles sharing a pixel" {
     const rect = [4]i32{ 0, 0, 10, 10 };
     const touching = [4]i32{ 10, 2, 20, 12 };
     const away = [4]i32{ 0, 10, 10, 20 };
     try std.testing.expectEqual(@as(usize, 1), compositeRanks(&.{ rect, touching, away }));
     try std.testing.expectEqual(@as(usize, 2), compositeRanks(&.{ rect, touching, .{ 8, 3, 10, 9 } }));
     try std.testing.expectEqual(@as(usize, 3), compositeRanks(&.{ rect, .{ 9, 4, 12, 11 }, .{ 8, 3, 10, 9 } }));
+    try std.testing.expectEqual(@as(usize, 2), compositeRanks(&.{ rect, .{ 0, 0, 4, 4 }, .{ 6, 6, 10, 10 } }));
+    try std.testing.expectEqual(@as(usize, 3), compositeRanks(&.{ .{ 0, 3, 10, 7 }, .{ 3, 0, 7, 10 }, .{ 2, 2, 8, 8 } }));
+}
+
+test "a disjoint faded foe pass splits only when it skips substantial empty area" {
+    try std.testing.expect(splitFoeScissors(&.{ .{ 0, 0, 160, 220 }, .{ 1760, 0, 1920, 220 } }, .{ 0, 0, 1920, 220 }));
+    try std.testing.expect(!splitFoeScissors(&.{ .{ 0, 0, 160, 220 }, .{ 160, 0, 320, 220 } }, .{ 0, 0, 320, 220 }));
+    try std.testing.expect(!splitFoeScissors(&.{ .{ 0, 0, 10, 10 }, .{ 160, 0, 170, 10 } }, .{ 0, 0, 170, 10 }));
 }
 
 const Air = struct {
@@ -417,7 +444,7 @@ const surface_fragment = blk: {
         const profile_list = profiles;
         break :bank_table render_target.glslArray("ivec2", "turns", "", &turn_list) ++ render_target.glslArray("vec4", "bankProfiles", "", &profile_list);
     };
-    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ render_target.linear_depth_glsl ++ wardrobe.material_glsl ++ paper.anchor_glsl ++ source);
+    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ render_target.linear_depth_glsl ++ wardrobe.material_glsl ++ paper.anchor_glsl ++ water_look_glsl ++ rain_glsl ++ source);
 };
 
 const fog_glsl = sightGlsl("groundSight", vision.ground_channels) ++ sightGlsl("objectSight", vision.object_channels);
@@ -569,9 +596,26 @@ test "painting cover invalidates the surrounding uniform neighborhoods and undo 
     }
 }
 
-fn texelChannel(comptime T: type, comptime field: []const u8) usize {
-    return @offsetOf(T, field) / @sizeOf(f32);
-}
+const texelChannel = render_target.floatChannel;
+const Rain = @import("weather.zig").Weather.Landing;
+const rain_glsl = render_target.glslChannels(Rain, "rain");
+
+const water_look_glsl = blk: {
+    const Factors = wardrobe.WaterLook.Factors;
+    break :blk std.fmt.comptimePrint(
+        \\uniform vec4 waterLook;
+        \\float waterReflection() {{ return waterLook[{d}]; }}
+        \\float waterTransparency() {{ return waterLook[{d}]; }}
+        \\float waterRefraction() {{ return waterLook[{d}]; }}
+        \\float waterRipples() {{ return waterLook[{d}]; }}
+        \\
+    , .{
+        texelChannel(Factors, "reflection"),
+        texelChannel(Factors, "transparency"),
+        texelChannel(Factors, "refraction"),
+        texelChannel(Factors, "ripples"),
+    });
+};
 
 const ground_texel_glsl = blk: {
     std.debug.assert(terrain.corner_bits * terrain.turns.len <= std.math.floatMantissaBits(f32) + 1);
@@ -1093,7 +1137,7 @@ pub const Renderer = struct {
                 if (p.renderer) |renderer| try renderer.grove.rebuild(p.map, staged, ground);
             }
         };
-        try area.loadPlayablePrepared(map, start, cuts, Prepare{ .renderer = r, .map = map }, Prepare.run);
+        try area.loadPlayablePrepared(map, .{ .target = start, .retained = cuts }, Prepare{ .renderer = r, .map = map }, Prepare.run);
         if (r) |renderer| renderer.dropCachedShadows();
     }
 
@@ -1166,7 +1210,7 @@ pub const Renderer = struct {
     }
 
     fn drawWater(r: *Renderer, scene: art.Props, view: @import("grove.zig").View, water: ground_art.VisibleWater, camera: rl.Camera3D, view_source: rl.Vector4, width: i32, height: i32, reflecting: bool) void {
-        if (!reflecting) return ground_art.water(scene.ground, view, r.surface);
+        if (!reflecting) return ground_art.water(scene.ground, view, r.surface, null);
         const framebuffer = gl.rlGetActiveFramebuffer();
         const modelview = gl.rlGetMatrixModelview();
         const mirror = r.water_mirror.?;
@@ -1209,7 +1253,7 @@ pub const Renderer = struct {
             gl.rlColorMask(true, true, true, false);
             render_target.bindUnit(SceneSampler.mirrorColor.slot(), mirror.texture.id);
             render_target.bindUnit(SceneSampler.mirrorDepth.slot(), mirror.depth.id);
-            ground_art.water(scene.ground, view, r.surface);
+            ground_art.water(scene.ground, view, r.surface, index);
         }
     }
 
@@ -1309,15 +1353,28 @@ pub const Renderer = struct {
         // Each rank still tests against opaque scene geometry. Foe layers
         // blend back-to-front in the order of their actual surfaces at this pixel.
         gl.rlDisableDepthMask();
-        for (0..compositeRanks(limits[0..count])) |i| {
+        const rectangles = limits[0..count];
+        const ranks = compositeRanks(rectangles);
+        if (ranks == 1 and splitFoeScissors(rectangles, region)) {
+            r.layer_uniforms.put(r.composite, .rank, @as(i32, 0));
+            for (batch) |entry| {
+                const rect = entry.rect;
+                gl.rlScissor(rect.x, rect.y, rect.width, rect.height);
+                drawCompositeTriangle();
+            }
+        } else for (0..ranks) |i| {
             r.layer_uniforms.put(r.composite, .rank, @as(i32, @intCast(i)));
-            rl.drawTriangle3D(v(-1, -1, 0), v(3, -1, 0), v(-1, 3, 0), .white);
-            gl.rlDrawRenderBatchActive();
+            drawCompositeTriangle();
         }
         gl.rlEnableDepthMask();
         for (0..count) |i| bindLayer(i, null, null);
         r.bindSceneSamplers();
         rl.beginShaderMode(r.surface);
+    }
+
+    fn drawCompositeTriangle() void {
+        rl.drawTriangle3D(v(-1, -1, 0), v(3, -1, 0), v(-1, 3, 0), .white);
+        gl.rlDrawRenderBatchActive();
     }
 
     fn updateVisibility(r: *Renderer, g: *const Game, area: *arena.Arena) ?*const vision.TerrainFade {
@@ -1379,9 +1436,9 @@ pub const Renderer = struct {
         }
         r.set(.sunlightVP, light_matrix);
         r.set(.lightDirection, air.direction);
-        const rain = if (r.scene == null) g.weather.landing() else v(0, 0, 0);
-        r.set(.directColor, rl.math.vector3Scale(air.direct, 1 - 0.22 * rain.x));
-        r.set(.rain, rain);
+        const rain: Rain = if (r.scene == null) g.weather.landing() else .{};
+        r.set(.directColor, rl.math.vector3Scale(air.direct, 1 - 0.22 * rain.strength));
+        r.set(.rain, @as(rl.Vector3, @bitCast(rain)));
         r.set(.ambientColor, air.ambient);
         r.set(.daylight, air.day);
         r.set(.fogColor, air.mist);
@@ -1443,7 +1500,7 @@ pub const Renderer = struct {
         const has_water = water.levels.count() != 0;
         const screen = screenRegion(camera);
         const water_factors = looks.water.factors();
-        const reflecting = water_factors.x > 0;
+        const reflecting = water_factors.reflection > 0;
         r.prepareTargets(w, h, faded.layers, has_water, reflecting) catch |err| {
             rl.endMode3D();
             gl.rlEnableBackfaceCulling();
@@ -1471,7 +1528,7 @@ pub const Renderer = struct {
             r.backdrop.?.capture();
             r.bindSceneSamplers();
             r.set(.worldFromClip, rl.math.matrixInvert(view_projection));
-            r.set(.waterLook, water_factors);
+            r.set(.waterLook, @as(rl.Vector4, @bitCast(water_factors)));
             r.set(.reflectionFadeHeight, looks.water.fade_height);
             r.drawWater(scene_props, scene_view, water, camera, view_source, w, h, reflecting);
         }

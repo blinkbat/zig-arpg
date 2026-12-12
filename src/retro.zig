@@ -261,8 +261,21 @@ pub const Projector = struct {
     }
 
     pub fn project(p: *const Projector, world: rl.Vector3) rl.Vector2 {
+        return p.pixelAt(p.clipPoint(world));
+    }
+
+    pub fn projectClipped(p: *const Projector, world: rl.Vector3) ?rl.Vector2 {
+        const clip = p.clipPoint(world);
+        if (clip.w <= 0 or @abs(clip.z) > clip.w) return null;
+        return p.pixelAt(clip);
+    }
+
+    fn clipPoint(p: *const Projector, world: rl.Vector3) rl.Vector4 {
         const view = rl.math.quaternionTransform(.init(world.x, world.y, world.z, 1), p.view);
-        const clip = rl.math.quaternionTransform(view, p.projection);
+        return rl.math.quaternionTransform(view, p.projection);
+    }
+
+    fn pixelAt(p: *const Projector, clip: rl.Vector4) rl.Vector2 {
         const x = (clip.x / clip.w + 1) * 0.5 * p.size.x;
         const y = (1 - clip.y / clip.w) * 0.5 * p.size.y;
         return p.settings.curveProjection(.init(x, y), p.size.x, p.size.y);

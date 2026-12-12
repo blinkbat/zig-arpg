@@ -2075,10 +2075,10 @@ at: spine_spitter -39.778156 11.69232 345
 at: spine_spitter -40.383606 35.98864 136
 at: spine_spitter -49.378323 16.36002 265
 at: snag_bridge 33.10737 26.617186 60 w=3.03 d=1 seed=1732372437 fellFromFar=1 wood.variance=59 heartwood.saturation=57 heartwood.brightness=101
-at: shipwreck 51.405 28.519548 300 1.42 lean=28.5 leanDir=28 lift=-0.17999999 seed=3577490212
+at: shipwreck 51.405 28.519548 300 1.42 lean=28.5 leanDir=28 lift=-0.17999999 seed=3577490212 wreckWood.variance=62 wreckWood.size=0 wreckWood.hue=128
 at: floating_plank 53.27176 30.467503 160 0.77346945 lean=2.1559644 leanDir=338 seed=2304297095
-at: floating_plank 53.20045 31.637215 309 0.8771673 lean=2.1768582 leanDir=243 seed=1804624173
-at: floating_plank 55.65613 30.20818 11 0.78999996 lean=1.7250223 leanDir=198 seed=4256747251
+at: floating_plank 53.20045 31.637215 309 0.8771673 lean=2.1768582 leanDir=243 seed=1804624173 debrisWood.hue=124
+at: floating_plank 55.65613 30.20818 11 0.78999996 lean=1.7250223 leanDir=198 seed=4256747251 debrisWood.hue=133
 at: floating_plank 50.700016 24.80637 36 0.99547285 lean=1.255049 leanDir=159 seed=1825010589
 at: floating_crate 50.62264 23.631763 116 1.1147101 lean=1.4641541 leanDir=278 seed=4030970454
 at: floating_crate 56.514977 29.683765 227 1.0922229 lean=2.8948584 leanDir=66 seed=485447965
@@ -2090,7 +2090,7 @@ at: floating_barrel 51.293865 23.568813 142 0.9680888 lean=1.3792194 leanDir=93 
 at: barrel 51.759727 32.131256 218 1.0919542 lean=30 leanDir=86 seed=2800342727
 at: crate 48.712326 27.178679 244 0.9134099 lean=1.1637473 leanDir=280 seed=4153575443
 at: barrel 48.332767 26.814777 119 1.22169 lean=30 leanDir=258 lift=-0.19999999 seed=437310972
-at: floating_plank 55.37452 36.703445 196 0.8901243 lean=1.5067611 leanDir=14 seed=1481635124
+at: floating_plank 55.37452 36.703445 196 0.8901243 lean=1.5067611 leanDir=14 seed=1481635124 debrisWood.hue=117
 at: floating_plank 59.254654 27.245905 263 1.1519415 lean=1.8104727 leanDir=311 seed=810268209
 at: floating_plank 61.356815 27.14443 76 0.5 lean=1.5802749 leanDir=305 seed=3728069911
 at: boulder 41.380943 22.9716 261 1.268857 lean=2.2002447 leanDir=201 seed=1001373656

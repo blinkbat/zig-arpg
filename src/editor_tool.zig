@@ -444,10 +444,12 @@ pub const Tool = struct {
         const projector = @import("retro.zig").Projector.init(in.camera, size, &in.filter);
         const bounds = BoxSelect.span(b.from, b.to);
         for (e.map.placements.items) |p| {
-            if (BoxSelect.contains(bounds, projector.project(e.groundPoint(p))) and std.mem.indexOfScalar(u32, e.selection.items[0..existing], p.id) == null)
+            const point = projector.projectClipped(e.groundPoint(p)) orelse continue;
+            if (BoxSelect.contains(bounds, point) and std.mem.indexOfScalar(u32, e.selection.items[0..existing], p.id) == null)
                 try e.selection.append(gpa, p.id);
         }
-        if (BoxSelect.contains(bounds, projector.project(e.startMarker())) and !e.selected(start_id)) try e.selection.append(gpa, start_id);
+        const start = projector.projectClipped(e.startMarker()) orelse return;
+        if (BoxSelect.contains(bounds, start) and !e.selected(start_id)) try e.selection.append(gpa, start_id);
     }
 
 };
@@ -501,6 +503,23 @@ test "a selection box includes the hero start once across additive selections" {
     box.add = true;
     try Tool.selectBox(&e, box, in, .init(800, 600));
     try testing.expectEqualSlices(u32, &.{start_id}, e.selection.items);
+}
+
+test "a selection box skips a placement behind the camera" {
+    var e = Editor{};
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .grass, .x = 0, .z = -3.18, .lift = 1, .scale = 0.2 });
+    var in = frameAt(0, 0, .init(0, 0));
+    var orbit = Orbit{ .yaw = 0, .pitch = Orbit.max_pitch, .dist = 2 };
+    in.camera = orbit.camera();
+    const box = BoxSelect{ .from = .init(390, 290), .to = .init(410, 310), .add = false };
+    try Tool.selectBox(&e, box, in, .init(800, 600));
+    try testing.expect(!e.selected(id));
+
+    orbit.target = e.groundPoint(e.map.at(id).?);
+    in.camera = orbit.camera();
+    try Tool.selectBox(&e, box, in, .init(800, 600));
+    try testing.expect(e.selected(id));
 }
 
 test "the wheel only edits what a kind saves and bakes" {

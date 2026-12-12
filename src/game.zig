@@ -126,7 +126,6 @@ const leash_radius: f32 = 18;
 const leash_grace: f32 = 2;
 const return_timeout: f32 = 20;
 const foe_spacing: f32 = 0.82;
-const guard_reach: f32 = 2.05;
 const quake_reach: f32 = 12;
 const quake_during: f32 = 0.20;
 const hit_flash: f32 = 0.14;
@@ -361,6 +360,7 @@ pub const FoeState = enum {
 };
 pub const FoeKind = arena.FoeKind;
 pub const SwipeFamily = enum { pib, golem };
+pub const FoeSwipe = struct { family: SwipeFamily, phase: enum { windup, recover } };
 
 pub const FoeFamily = enum {
     pib,
@@ -369,7 +369,7 @@ pub const FoeFamily = enum {
     golem,
     spine_spitter,
 
-    fn of(kind: FoeKind) FoeFamily {
+    pub fn of(kind: FoeKind) FoeFamily {
         return switch (kind) {
             .pib => .pib,
             .slime, .slime_half, .slime_quarter, .regal_slime => .slime,
@@ -504,6 +504,12 @@ pub const Spine = struct {
     const contact_radius: f32 = 0.068;
     const vanish: f32 = 0.10;
 
+    const slots_per_spitter = count: {
+        const lifetime = spine_blow.reach / speed + vanish + 2 * tick;
+        const spacing = @max(spine_blow.tell, tick);
+        break :count @as(usize, @intFromFloat(@ceil(lifetime / spacing)));
+    };
+
     flight: Flight,
 
     pub fn opacity(s: Spine) f32 {
@@ -633,6 +639,12 @@ pub const max_blows = count: {
     break :count largest;
 };
 
+const max_foe_girth = largest: {
+    var girth: f32 = 0;
+    for (std.enums.values(FoeKind)) |kind| girth = @max(girth, tuning(kind).girth);
+    break :largest girth;
+};
+
 pub fn slotsFor(kind: FoeKind) usize {
     return if (tuning(kind).splits) |next| 2 * slotsFor(next) else 1;
 }
@@ -734,9 +746,14 @@ pub const Foe = struct {
         };
     }
 
-    pub fn swipe(f: *const Foe) ?SwipeFamily {
-        if (f.hp == 0 or !(f.state == .windup or (f.state == .recover and !f.dash_recovery))) return null;
-        return f.family().swipe();
+    pub fn swipe(f: *const Foe) ?FoeSwipe {
+        if (f.hp == 0) return null;
+        const phase: @FieldType(FoeSwipe, "phase") = switch (f.state) {
+            .windup => .windup,
+            .recover => if (f.dash_recovery) return null else .recover,
+            else => return null,
+        };
+        return .{ .family = f.family().swipe() orelse return null, .phase = phase };
     }
 
     pub fn flashLevel(f: Foe) f32 {
@@ -1366,7 +1383,7 @@ pub const Game = struct {
     foes: [foe_slots]Foe = @splat(empty_slot),
     foe_trails: [foe_slots]FoeTrail = @splat(.{}),
     gas: [gas_slots]GasCloud = @splat(.{}),
-    spines: std.BoundedArray(Spine, foe_slots) = .{},
+    spines: std.BoundedArray(Spine, foe_slots * Spine.slots_per_spitter) = .{},
     shots: std.BoundedArray(Arrow, starting_arrows) = .{},
     luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x7069622d74726970),
     poison: f32 = 0,
@@ -1541,18 +1558,30 @@ pub const Game = struct {
 
     pub const passive_price = cracked_soul_value;
 
+    pub fn canBuyPassive(g: *const Game) bool {
+        return g.atCrystal() and g.passives.canBuy(g.souls, passive_price);
+    }
+
+    pub fn canAllocatePassive(g: *const Game, id: progression.NodeId) bool {
+        return g.atCrystal() and g.passives.canAllocate(id);
+    }
+
+    pub fn canRefundPassive(g: *const Game, id: progression.NodeId) bool {
+        return g.atCrystal() and g.passives.canRefund(id);
+    }
+
     pub fn buyPassive(g: *Game) bool {
-        return g.atCrystal() and g.passives.buy(&g.souls, passive_price);
+        return g.canBuyPassive() and g.passives.buy(&g.souls, passive_price);
     }
 
     pub fn allocatePassive(g: *Game, id: progression.NodeId) bool {
-        if (!g.atCrystal() or !g.passives.allocate(id)) return false;
+        if (!g.canAllocatePassive(id) or !g.passives.allocate(id)) return false;
         g.refreshStats(false);
         return true;
     }
 
     pub fn refundPassive(g: *Game, id: progression.NodeId) bool {
-        if (!g.atCrystal() or !g.passives.refund(id)) return false;
+        if (!g.canRefundPassive(id) or !g.passives.refund(id)) return false;
         g.refreshStats(false);
         return true;
     }
@@ -1889,7 +1918,9 @@ pub const Game = struct {
             if (!span.usable or span.fall != null or !g.levelWith(span.root.y)) continue;
             const local = span.local(g.pos.x, g.pos.z);
             const distance = distXZ(g.pos, span.root);
-            if (local.y > 0 or distance > best or !clearTorso(g.pos, span.root, area)) continue;
+            if (local.y > 0 or distance > best) continue;
+            const height = v(0, torso_y, 0);
+            if (!area.clearStrikeExceptBridge(g.pos.add(height), span.root.add(height), i)) continue;
             nearest = i;
             best = distance;
         }
@@ -2133,7 +2164,7 @@ pub const Game = struct {
         g.weather.advance(tick, g.pos);
         for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
         for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
-        for (g.schools.slice()) |*school| school.update(tick, area.groundMap());
+        for (g.schools.slice()) |*school| school.update(area.groundMap());
         g.fx.update(tick, area);
         countDown(&g.flash);
         countDown(&g.stamina_flash);
@@ -2314,11 +2345,14 @@ pub const Game = struct {
                 if (sameLevel(f.pos, area.grounded(trail))) g.fx.mucus(trail, f.face, spitter.scale, area);
                 f.drip_distance = 0.24 * spitter.scale;
             }
-            const girth = f.tune().girth;
+            const rule = f.tune();
+            const max_spacing = foe_spacing + rule.girth + max_foe_girth - 2 * arena.actor_radius;
             for (g.foes[0..i]) |*other| {
-                if (other.hp > 0) separate(&f.pos, &other.pos, foe_spacing + girth + other.tune().girth - 2 * arena.actor_radius, 0.5, f.tune().sac, other.tune().sac, area, null);
+                if (other.hp == 0 or @abs(f.pos.x - other.pos.x) >= max_spacing or @abs(f.pos.z - other.pos.z) >= max_spacing) continue;
+                const their_rule = other.tune();
+                separate(&f.pos, &other.pos, foe_spacing + rule.girth + their_rule.girth - 2 * arena.actor_radius, 0.5, rule.sac, their_rule.sac, area, null);
             }
-            separate(&f.pos, &g.pos, g.bodyRadius() + girth, 0.78, f.tune().sac, false, area, g);
+            separate(&f.pos, &g.pos, g.bodyRadius() + rule.girth, 0.78, rule.sac, false, area, g);
         }
     }
 
@@ -2629,8 +2663,7 @@ pub const Game = struct {
             if (contact != null) {
                 g.fx.burstAt(.spark, spine.flight.tip, spine.flight.dir.negate(), 5, 0.47);
                 const away = calc.dirXZ(zero, spine.flight.dir);
-                const facing = dot(g.face, away) <= -0.05;
-                g.receiveHit(null, spine_blow.damage, away, facing, false, null, area);
+                g.receiveHit(null, spine_blow.damage, away, false, null, area);
             }
         }
     }
@@ -2953,7 +2986,7 @@ pub const Game = struct {
                     golem_model.sweepContact(f.*, before, g.time, g.pos) and clearTorso(f.pos, g.pos, area))
                 {
                     f.landed = true;
-                    g.receive(f, b.damage, b.reach, area);
+                    g.receive(f, b.damage, area);
                 }
                 if (f.state == .windup and f.timer <= 0) {
                     if (t.sac) {
@@ -2973,7 +3006,7 @@ pub const Game = struct {
                             break :hit false;
                         },
                     };
-                    if (hit and g.vulnerable()) g.receive(f, b.damage, b.reach, area);
+                    if (hit and g.vulnerable()) g.receive(f, b.damage, area);
                     if (f.state == .recover and f.golemBlow() == .sweep and
                         !f.return_sweep and distance <= b.reach and g.luck.random().boolean())
                     {
@@ -3029,7 +3062,7 @@ pub const Game = struct {
             f.state = .recover;
             f.dash_recovery = true;
             f.timer = f.attack().recover;
-            g.receive(f, dash.damage, dash.contact, area);
+            g.receive(f, dash.damage, area);
             return;
         }
         const stalled = distXZ(before, f.pos) < 0.3 * dash.speed * tick;
@@ -3048,14 +3081,13 @@ pub const Game = struct {
         return t >= parry_open and t < parry_close;
     }
 
-    // `reach` is how far the blow came from: a guard turned toward the foe meets it from that far out.
-    fn receive(g: *Game, f: *Foe, damage: u8, reach: f32, area: *arena.Arena) void {
+    fn receive(g: *Game, f: *Foe, damage: u8, area: *arena.Arena) void {
         const away = calc.dirXZ(f.pos, g.pos);
-        const facing = inArc(g.pos, g.face, f.pos, @max(guard_reach, reach), 0.05);
-        g.receiveHit(f, damage, away, facing, f.attack().crushing, f.tune().poison, area);
+        g.receiveHit(f, damage, away, f.attack().crushing, f.tune().poison, area);
     }
 
-    fn receiveHit(g: *Game, attacker: ?*Foe, damage: u8, away: V, facing: bool, crushing: bool, venom: ?Poison, area: *arena.Arena) void {
+    fn receiveHit(g: *Game, attacker: ?*Foe, damage: u8, away: V, crushing: bool, venom: ?Poison, area: *arena.Arena) void {
+        const facing = dot(g.face, away) <= -0.05;
         const front = g.guard and facing;
         if (facing and !crushing and g.parryActive()) {
             g.parry_spent = true;
@@ -5129,8 +5161,10 @@ fn loneGolem(distance: f32, area: *arena.Arena) Game {
     return g;
 }
 
+const golem_swing_distance: f32 = 4;
+
 fn golemSwings(blow: GolemBlow, hero: V, input: Input, area: *arena.Arena) Game {
-    var g = loneGolem(4, area);
+    var g = loneGolem(golem_swing_distance, area);
     g.foes[0].face = v(0, 0, 1);
     g.foes[0].windUp(blow.index());
     const tell = golem_blows.get(blow).tell;
@@ -5159,7 +5193,7 @@ test "the golem lands forward by the end of each attack" {
     defer area.destroy();
     for (std.enums.values(GolemBlow)) |blow| {
         const g = golemSwings(blow, v(5, 0, 0), .{}, area);
-        try std.testing.expectApproxEqAbs(-4 + golem_moves.get(blow).leap, g.foes[0].pos.z, 0.001);
+        try std.testing.expectApproxEqAbs(-golem_swing_distance + golem_moves.get(blow).leap, g.foes[0].pos.z, 0.001);
     }
 }
 
@@ -5240,7 +5274,7 @@ test "the slam crushes down its lane, a step aside escapes it, and it recharges 
     try std.testing.expectEqual(FoeState.recover, g.foes[0].state);
     const aside = golemSwings(.slam, v(-1.2, 0, 0), .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp), aside.hp);
-    const beyond = golemSwings(.slam, v(0, 0, slam.reach + golem_moves.get(.slam).leap - 4 + 0.2), .{}, area);
+    const beyond = golemSwings(.slam, v(0, 0, slam.reach + golem_moves.get(.slam).leap - golem_swing_distance + 0.2), .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp), beyond.hp);
     g.hp = max_hp;
     advance(&g, ticksOf(slam.recover) + 1, .{}, area);
@@ -5280,13 +5314,13 @@ test "the golem slam harms other foes once in its lane and respects cover and el
 test "the sweep catches a hero out at the golem's flank that the whack can't reach, but not one just behind" {
     const area = try arena.testArena();
     defer area.destroy();
-    const landed = -4 + golem_moves.get(.sweep).leap;
+    const landed = -golem_swing_distance + golem_moves.get(.sweep).leap;
     const flank = v(3, 0, landed + 0.2);
     const sweep = golemSwings(.sweep, flank, .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.sweep).damage), sweep.hp);
     const whack = golemSwings(.whack, flank, .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp), whack.hp);
-    const behind = golemSwings(.sweep, v(3, 0, -4 - 0.2), .{}, area);
+    const behind = golemSwings(.sweep, v(3, 0, -golem_swing_distance - 0.2), .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp), behind.hp);
     const front = golemSwings(.whack, v(0, 0, -2.6), .{}, area);
     try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.whack).damage), front.hp);
@@ -5335,9 +5369,13 @@ test "a roll passes through a committed golem sweep while the arm actually inter
 test "the overhead golem slam breaks a held guard" {
     const area = try arena.testArena();
     defer area.destroy();
-    const g = golemSwings(.slam, zero, .{ .guard = true, .aim = v(0, 0, -1) }, area);
-    try std.testing.expectEqual(Feedback.break_guard, g.feedback);
-    try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.slam).damage), g.hp);
+    const slam = golem_blows.get(.slam);
+    const outer_edge = slam.reach + golem_moves.get(.slam).leap - golem_swing_distance + 0.06;
+    for ([_]V{ zero, v(0, 0, outer_edge) }) |pos| {
+        const g = golemSwings(.slam, pos, .{ .guard = true, .aim = v(0, 0, -1) }, area);
+        try std.testing.expectEqual(@as(u8, max_hp - slam.damage), g.hp);
+        try std.testing.expectEqual(Feedback.break_guard, g.feedback);
+    }
 }
 
 test "a light swing reaches the golem's wide body where it would miss a pib" {

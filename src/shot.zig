@@ -254,6 +254,7 @@ fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, 
     const snag_target = sim.v(0, 0.1, 5);
     const snag_camera = lookFrom(snag_target.add(sim.v(5, 6, 5.4)), snag_target, 7);
     try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = snag_camera }).checkParts(.snag_bridge);
+    try checkBridgeMemory(renderer, &g, camera, looks, area);
 
     var session = EditorSession{ .editor = editor.Editor.init(null) };
     defer session.closeFixture(renderer);
@@ -266,6 +267,25 @@ fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, 
     session.panel.tab = .object;
     session.followSelection();
     try session.shootFixture(renderer, viewer, font, area, "bridge-editor.png");
+}
+
+fn checkBridgeMemory(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {
+    g.pos = sim.v(10, 0, -8);
+    g.vision.everything = false;
+    g.vision.setPhase(vision.midnight, null);
+    var dyed = looks;
+    wardrobe.material(&dyed, .bark).red ^= 255;
+    wardrobe.material(&dyed, .heartwood).red ^= 255;
+    for ([_]bool{ true, false }) |explored| {
+        const known: u8 = if (explored) 255 else 0;
+        g.vision.fillRows(0, vision.side, .init(known, 0, known, 0));
+        const before = try captureScene(renderer, g, camera, looks, area);
+        defer rl.unloadImage(before);
+        const after = try captureScene(renderer, g, camera, dyed, area);
+        defer rl.unloadImage(after);
+        if ((imageHash(before) != imageHash(after)) != explored) return error.IncorrectBridgeMemory;
+        if (explored) try capture_image.saveImage(before, "bridge-remembered.png");
+    }
 }
 
 fn captureTreePreview(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -762,7 +782,7 @@ fn stockPond(g: *sim.Game, area: *arena.Arena) !void {
         try g.schools.append(school);
     };
     if (g.schools.len == 0) return error.FixtureMissingPond;
-    for (0..90) |_| for (g.schools.slice()) |*s| s.update(sim.tick, ground);
+    for (0..90) |_| for (g.schools.slice()) |*s| s.update(ground);
 }
 
 fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -954,7 +974,9 @@ const SceneProbe = struct {
     camera: ?rl.Camera3D = null,
 
     fn hash(p: SceneProbe, looks: Looks) !u64 {
-        return imageHash(try captureScene(p.renderer, p.g, p.camera orelse cameraFor(p.g), looks, p.area));
+        const frame = try captureScene(p.renderer, p.g, p.camera orelse cameraFor(p.g), looks, p.area);
+        defer rl.unloadImage(frame);
+        return imageHash(frame);
     }
 
     fn checkParts(p: SceneProbe, model: wardrobe.Model) !void {
@@ -999,12 +1021,12 @@ fn captureGenerators(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
 }
 
 fn screenHash() !u64 {
-    return imageHash(try capture_image.readScreen());
+    const frame = try capture_image.readScreen();
+    defer rl.unloadImage(frame);
+    return imageHash(frame);
 }
 
-// Hashes and unloads `frame`.
 fn imageHash(frame: rl.Image) u64 {
-    defer rl.unloadImage(frame);
     std.debug.assert(frame.format == .uncompressed_r8g8b8a8);
     const bytes: [*]const u8 = @ptrCast(frame.data);
     const width: usize = @intCast(frame.width);

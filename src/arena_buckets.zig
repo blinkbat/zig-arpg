@@ -1,12 +1,14 @@
 const std = @import("std");
 const world = @import("world.zig");
+const terrain = @import("terrain.zig");
 
 pub const cell: f32 = 4;
 const side: usize = @as(usize, @intFromFloat(@ceil(world.max_floor / cell))) + 2;
 const cells = side * side;
-const origin: f32 = -cell * @as(f32, @floatFromInt(side)) / 2;
+const lattice = terrain.CenteredGrid(side, cell);
+const column = lattice.clampedCoord;
 
-pub const Rect = struct { x0: f32, z0: f32, x1: f32, z1: f32 };
+pub const Rect = terrain.Rect;
 
 const listed = 96;
 
@@ -42,12 +44,6 @@ pub const Near = struct {
     }
 };
 
-fn column(at: f32) usize {
-    const k = @floor((at - origin) / cell);
-    if (!(k > 0)) return 0;
-    return @min(side - 1, @as(usize, @intFromFloat(@min(k, @as(f32, @floatFromInt(side - 1))))));
-}
-
 // The items whose rectangles reach each cell; any rectangle that overlaps a query's lands in a cell the query visits.
 pub fn Buckets(comptime capacity: usize) type {
     return struct {
@@ -72,7 +68,7 @@ pub fn Buckets(comptime capacity: usize) type {
                 const cx0, const cx1, const cz0, const cz1 = .{ column(r.x0), column(r.x1), column(r.z0), column(r.z1) };
                 b.first_cell[i] = .{ .x = @intCast(cx0), .z = @intCast(cz0) };
                 for (cz0..cz1 + 1) |cz| for (cx0..cx1 + 1) |cx| {
-                    b.starts[cz * side + cx] += 1;
+                    b.starts[lattice.index(cx, cz)] += 1;
                 };
                 total += (cx1 - cx0 + 1) * (cz1 - cz0 + 1);
             }
@@ -88,7 +84,7 @@ pub fn Buckets(comptime capacity: usize) type {
                 i -= 1;
                 const r = rectOf(items[i]);
                 for (column(r.z0)..column(r.z1) + 1) |cz| for (column(r.x0)..column(r.x1) + 1) |cx| {
-                    const s = &b.starts[cz * side + cx];
+                    const s = &b.starts[lattice.index(cx, cz)];
                     s.* -= 1;
                     b.entries[s.*] = @intCast(i);
                 };
@@ -106,7 +102,7 @@ pub fn Buckets(comptime capacity: usize) type {
             const cx0 = column(x0 - margin);
             const cz0 = column(z0 - margin);
             for (cz0..column(z1 + margin) + 1) |cz| for (cx0..column(x1 + margin) + 1) |cx| {
-                const c = cz * side + cx;
+                const c = lattice.index(cx, cz);
                 for (b.entries[b.starts[c]..b.starts[c + 1]]) |e| {
                     const first = b.first_cell[e];
                     if (cx != @max(cx0, first.x) or cz != @max(cz0, first.z)) continue;

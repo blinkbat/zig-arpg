@@ -395,12 +395,12 @@ pub const shader_material_data = blk: {
     @setEvalBranchQuota(100_000);
     const fmt = std.fmt.comptimePrint;
     const source = fmt(
-        "const int clothStart = {d}, heroParts = {d}, partCount = {d}, propBandStart = {d}, steelBand = {d}, bandStride = {d}, tileSide = {d}, golemIrisBand = {d}, inkBits = {d}, inkMask = {d};\n" ++
+        "const int clothStart = {d}, heroParts = {d}, partCount = {d}, propBandStart = {d}, steelBand = {d}, bandStride = {d}, tileSide = {d}, tilePhaseBits = {d}, golemIrisBand = {d}, inkBits = {d}, inkMask = {d};\n" ++
             "const int cutBandStart = {d}, maxCuts = {d}, uncutAlpha = {d}, solidPartCount = {d};\n" ++
             "const int settingsRow = {d}, dyeRow = {d}, rangeRow = {d}, gradeRow = {d};\n" ++
             "const float inkNeutral = {s}, inkVariance = {s};\n",
         .{
-            first_cloth_band, hero_parts, part_count, prop_band_start, steel_band, band_stride, tile_side, golem_iris_band, ink_bits, ink_mask,
+            first_cloth_band, hero_parts, part_count, prop_band_start, steel_band, band_stride, tile_side, std.math.log2_int(usize, tile_side), golem_iris_band, ink_bits, ink_mask,
             cut_band_start, max_cuts, uncut_alpha, solid_parts.len,
             @intFromEnum(MaterialRow.settings), @intFromEnum(MaterialRow.dye), @intFromEnum(MaterialRow.range), @intFromEnum(MaterialRow.grade),
             render_target.glslFloat(ink_neutral), render_target.glslFloat(ink_variance),
@@ -479,7 +479,9 @@ pub const shader_material_data = blk: {
         array("int", "clothRows", fmt("{d}", .{rows.len}), &row_list);
 };
 
-pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++ @embedFile("hero_material.glsl");
+pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
+    render_target.glslChannels(Strata.Factors, "strata") ++ render_target.glslChannels(MaterialSettings, "material") ++
+    render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl");
 // Saturation pivots on Rec. 709 luminance.
 const grade_luma = [3]f32{ 0.2126, 0.7152, 0.0722 };
 
@@ -613,16 +615,21 @@ pub const Material = struct {
         return out;
     }
 
-    fn variationRange(m: Material) rl.Vector4 {
-        return .init(0.5*signedUnit(m.hue_low), 0.5*signedUnit(m.hue_high), signedUnit(m.value_low), signedUnit(m.value_high));
+    fn variationRange(m: Material) VariationRange {
+        return .{
+            .hue_low = 0.5 * signedUnit(m.hue_low),
+            .hue_high = 0.5 * signedUnit(m.hue_high),
+            .value_low = signedUnit(m.value_low),
+            .value_high = signedUnit(m.value_high),
+        };
     }
 
     pub fn variantChip(m: Material, hue_sample: f32, value_sample: f32) rl.Color {
         const base = m.hsv();
         const range = m.variationRange();
-        const angle = @mod(base.x + 360 * std.math.lerp(range.x, range.y, hue_sample), 360);
+        const angle = @mod(base.x + 360 * std.math.lerp(range.hue_low, range.hue_high, hue_sample), 360);
         const c = rl.colorFromHSV(angle, base.y, 1);
-        const value = base.z * (1 + std.math.lerp(range.z, range.w, value_sample));
+        const value = base.z * (1 + std.math.lerp(range.value_low, range.value_high, value_sample));
         return m.adjusted(.{ unit(c.r)*value, unit(c.g)*value, unit(c.b)*value });
     }
 
@@ -708,8 +715,15 @@ pub const Strata = struct {
         return if (slider == .spacing) std.math.exp2(spacing_octaves * amount) else 1 + amount;
     }
 
-    fn factors(s: Strata) rl.Vector4 {
-        return .init(factor(.spacing, s.spacing), factor(.banding, s.banding), factor(.waviness, s.waviness), factor(.grit, s.grit));
+    const Factors = extern struct { spacing: f32, banding: f32, waviness: f32, grit: f32 };
+
+    fn factors(s: Strata) Factors {
+        return .{
+            .spacing = factor(.spacing, s.spacing),
+            .banding = factor(.banding, s.banding),
+            .waviness = factor(.waviness, s.waviness),
+            .grit = factor(.grit, s.grit),
+        };
     }
 };
 const spacing_octaves: f32 = 1.5;
@@ -749,8 +763,20 @@ pub const WaterLook = struct {
         }
     };
 
-    pub fn factors(w: WaterLook) rl.Vector4 {
-        return .init(w.reflection / 100, w.transparency / 100, w.refraction / 100, w.ripples / 100);
+    pub const Factors = extern struct {
+        reflection: f32,
+        transparency: f32,
+        refraction: f32,
+        ripples: f32,
+    };
+
+    pub fn factors(w: WaterLook) Factors {
+        return .{
+            .reflection = w.reflection / 100,
+            .transparency = w.transparency / 100,
+            .refraction = w.refraction / 100,
+            .ripples = w.ripples / 100,
+        };
     }
 };
 
@@ -1002,14 +1028,21 @@ const grade_rows = 3;
 const material_rows = @as(usize, @intFromEnum(MaterialRow.grade)) + grade_rows;
 const material_columns = part_count + max_cuts;
 const MaterialTexels = [material_rows][material_columns][4]f32;
+const MaterialSettings = extern struct { pattern: f32, smoothness: f32, variance: f32, size: f32 };
+const VariationRange = extern struct { hue_low: f32, hue_high: f32, value_low: f32, value_high: f32 };
 
 fn writeMaterial(texels: *MaterialTexels, column: usize, part: Part, m: Material) void {
     const hsv = m.hsv();
     const dye = if (part.varied()) [3]f32{ hsv.x, hsv.y, hsv.z } else m.dyeUnit();
-    const range = m.variationRange();
-    texels[@intFromEnum(MaterialRow.settings)][column] = .{ @floatFromInt(@intFromEnum(m.pattern)), unit(m.smoothness), unit(m.variance), unit(m.size) };
+    const settings = MaterialSettings{
+        .pattern = @floatFromInt(@intFromEnum(m.pattern)),
+        .smoothness = unit(m.smoothness),
+        .variance = unit(m.variance),
+        .size = unit(m.size),
+    };
+    texels[@intFromEnum(MaterialRow.settings)][column] = @bitCast(settings);
     texels[@intFromEnum(MaterialRow.dye)][column] = .{ dye[0], dye[1], dye[2], @floatFromInt(@intFromEnum(part)) };
-    texels[@intFromEnum(MaterialRow.range)][column] = .{ range.x, range.y, range.z, range.w };
+    texels[@intFromEnum(MaterialRow.range)][column] = @bitCast(m.variationRange());
     for (m.grade(), 0..) |g, i| texels[@intFromEnum(MaterialRow.grade) + i][column] = .{ g.x, g.y, g.z, g.w };
 }
 
@@ -1019,6 +1052,14 @@ fn materialTexels(looks: Looks, cuts: *const Cuts, texels: *MaterialTexels) void
     for (&cuts.slots, part_count..) |*slot, column| if (slot.*) |cut| {
         writeMaterial(texels, column, cut.part, cut.tailor.over(materialOf(looks, cut.part)));
     };
+}
+
+fn sameMaterials(a: *const Looks, b: *const Looks) bool {
+    inline for (comptime std.enums.values(Part)) |part| {
+        const name = @tagName(part);
+        if (!std.meta.eql(@field(a.*, name), @field(b.*, name))) return false;
+    }
+    return true;
 }
 
 // Every part's material and every cut's, in the `materialData` texture the material GLSL reads, and the cliff strata.
@@ -1039,16 +1080,33 @@ pub const Finishes = struct {
     }
 
     pub fn apply(f: *Finishes, shader: rl.Shader, looks: Looks, cuts: *const Cuts) !void {
-        if (f.uploaded) |previous| {
-            if (std.meta.eql(previous.looks, looks) and std.meta.eql(previous.cuts, cuts.*)) return;
+        var materials_changed = true;
+        var strata_changed = true;
+        if (f.uploaded) |*previous| {
+            materials_changed = !sameMaterials(&previous.looks, &looks) or !std.meta.eql(previous.cuts, cuts.*);
+            strata_changed = !std.meta.eql(previous.looks.strata, looks.strata);
         }
-        var texels: MaterialTexels = undefined;
-        materialTexels(looks, cuts, &texels);
-        try render_target.uploadFloat(&f.texture, &texels, material_columns, material_rows);
-        f.uniforms.put(shader, .cliffStrata, looks.strata.factors());
-        f.uploaded = .{ .looks = looks, .cuts = cuts.* };
+        if (materials_changed) {
+            var texels: MaterialTexels = undefined;
+            materialTexels(looks, cuts, &texels);
+            try render_target.uploadFloat(&f.texture, &texels, material_columns, material_rows);
+        }
+        if (strata_changed) f.uniforms.put(shader, .cliffStrata, @as(rl.Vector4, @bitCast(looks.strata.factors())));
+        if (materials_changed or strata_changed) f.uploaded = .{ .looks = looks, .cuts = cuts.* };
     }
 };
+
+test "material texture inputs ignore generator, water, and strata edits" {
+    const original = Looks{};
+    var changed = original;
+    changed.generators.tree.trunk_height = if (original.generators.tree.trunk_height == .tall) .short else .tall;
+    changed.water.reflection += 1;
+    changed.strata.spacing ^= 1;
+    try std.testing.expect(sameMaterials(&original, &changed));
+
+    changed.bark.red ^= 1;
+    try std.testing.expect(!sameMaterials(&original, &changed));
+}
 
 pub const unit = @import("calc.zig").fromByte;
 
@@ -1168,10 +1226,10 @@ test "tailored variation ranges stay ordered when defaults or other selected obj
 }
 
 test "strata midpoints are neutral" {
-    try std.testing.expectEqual(rl.Vector4.init(1, 1, 1, 1), (Strata{}).factors());
+    try std.testing.expectEqual(rl.Vector4.init(1, 1, 1, 1), @as(rl.Vector4, @bitCast((Strata{}).factors())));
     var s = Strata{ .spacing = 255, .banding = 0 };
-    try std.testing.expectApproxEqAbs(std.math.exp2(spacing_octaves), s.factors().x, 1e-6);
-    try std.testing.expectEqual(@as(f32, 0), s.factors().y);
+    try std.testing.expectApproxEqAbs(std.math.exp2(spacing_octaves), s.factors().spacing, 1e-6);
+    try std.testing.expectEqual(@as(f32, 0), s.factors().banding);
     s.channel(.grit).* = 7;
     try std.testing.expectEqual(@as(u8, 7), s.grit);
 }

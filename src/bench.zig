@@ -58,7 +58,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     const crowd_spot = if (on_fixture) try fixtureSpot(shot.crowd_spot, area) else area.heroStart();
     const grove = if (on_fixture) try fixtureSpot(grove_spot, area) else area.heroStart();
     const floor = area.loaded_layout.floor;
-    const far_field = area.grounded(sim.v(floor.hx * 0.75, 0, floor.hz * 0.75));
+    const far_field = area.playtestStart(sim.v(floor.hx * 0.75, 0, floor.hz * 0.75));
     const scenarios = [_]Scenario{
         .{ .name = "day, circling a golem", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .golem) },
         .{ .name = "day, slimes giving chase", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .slime), .hunted = true },
@@ -75,7 +75,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     const ui = playing(looks);
     for (scenarios) |s| {
         const start = s.start orelse {
-            std.debug.print("{s:<28} skipped (no open start near a spawn)\n", .{s.name});
+            std.debug.print("{s:<28} skipped (no open start)\n", .{s.name});
             continue;
         };
         var g = sim.Game.with(.{ .pos = start }, area);
@@ -83,7 +83,8 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         if (s.crowd) {
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.kind == .pib) {
-                f.pos = sim.v(start.x - 2 + 2 * k, 0, start.z - 2.5);
+                const pos = area.grounded(sim.v(start.x - 2 + 2 * k, 0, start.z - 2.5));
+                if (area.fitsAt(pos, f.tune().girth)) f.pos = pos;
                 k += 1;
             };
         }
@@ -94,8 +95,12 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.hp > 0) {
                 const angle = k * 2.4;
-                f.pos = area.grounded(sim.v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
-                f.home = f.pos;
+                const pos = area.grounded(sim.v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
+                if (area.fitsAt(pos, f.tune().girth)) {
+                    f.pos = pos.add(sim.v(0, f.pos.y - f.home.y, 0));
+                    f.home = pos;
+                    f.flight_anchor = pos.y;
+                }
                 k += 1;
             };
         }

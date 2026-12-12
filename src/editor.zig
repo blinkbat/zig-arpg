@@ -93,6 +93,15 @@ pub const History = struct {
     }
 
     fn push(h: *History, e: Entry) !void {
+        try h.reserve();
+        h.pushAssumeCapacity(e);
+    }
+
+    fn reserve(h: *History) !void {
+        try h.entries.ensureTotalCapacity(gpa, @min(h.cursor + 1, limit));
+    }
+
+    fn pushAssumeCapacity(h: *History, e: Entry) void {
         for (h.entries.items[h.cursor..]) |old| old.deinit();
         h.entries.shrinkRetainingCapacity(h.cursor);
         if (h.entries.items.len == limit) {
@@ -104,7 +113,7 @@ pub const History = struct {
             entry.before_revision = h.map_revision;
             entry.after_revision = h.latest_revision + 1;
         }
-        try h.entries.append(gpa, entry);
+        h.entries.appendAssumeCapacity(entry);
         if (e.touchesMap()) {
             h.latest_revision = entry.after_revision;
             h.map_revision = entry.after_revision;
@@ -702,11 +711,17 @@ pub const Editor = struct {
             if (r.id == start_id) continue;
             const index = e.map.indexOf(r.id);
             if (r.placement) |p| {
-                if (index) |i| {
-                    e.map.placements.items[i] = p;
-                    e.touch(r.id, p.kind);
-                } else try returning.append(gpa, p);
+                if (index == null) try returning.append(gpa, p);
             } else if (index != null) try gone.put(gpa, r.id, {});
+        }
+        const list = &e.map.placements;
+        try list.ensureTotalCapacity(gpa, list.items.len - gone.count() + returning.items.len);
+        for (records) |r| {
+            if (r.id == start_id) continue;
+            const p = r.placement orelse continue;
+            const i = e.map.indexOf(r.id) orelse continue;
+            list.items[i] = p;
+            e.touch(r.id, p.kind);
         }
         if (gone.count() > 0) {
             const items = e.map.placements.items;
@@ -733,9 +748,8 @@ pub const Editor = struct {
                     return a.id < b.id;
                 }
             }.lower);
-            const list = &e.map.placements;
             const old_len = list.items.len;
-            try list.resize(gpa, old_len + returning.items.len);
+            _ = list.addManyAsSliceAssumeCapacity(returning.items.len);
             var from = old_len;
             var back = returning.items.len;
             var to = list.items.len;
@@ -760,8 +774,9 @@ pub const Editor = struct {
         var full = entry;
         errdefer full.deinit();
         try e.bankLooks();
+        try e.history.reserve();
         if (entry.touchesMap()) full.terrain = try e.drainStranded(entry.terrain);
-        try e.history.push(full);
+        e.history.pushAssumeCapacity(full);
         if (full.touchesMap()) e.dirty = true;
     }
 
@@ -773,9 +788,11 @@ pub const Editor = struct {
         defer list.deinit(gpa);
         if (edits) |t| try list.appendSlice(gpa, t);
         const kept = list.items.len;
-        for (&e.map.terrain.water, &g.cells, 0..) |*w, *k, c| {
-            if (w.* == terrain.dry or k.wet) continue;
-            try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = w.*, .after = terrain.dry });
+        var stored = g.water_window.?.cells();
+        while (stored.next()) |c| {
+            const water = e.map.terrain.water[c];
+            if (water == terrain.dry or g.cells[c].wet) continue;
+            try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = water, .after = terrain.dry });
         }
         const out = try list.toOwnedSlice(gpa);
         for (out[kept..]) |edit| e.map.terrain.water[edit.index] = terrain.dry;
@@ -801,10 +818,10 @@ pub const Editor = struct {
     fn step(e: *Editor, forward: bool) !?LookChange {
         try e.bankLooks();
         if (e.gesture != null or e.history.cursor == (if (forward) e.history.entries.items.len else 0)) return null;
-        if (!forward) e.history.cursor -= 1;
-        const entry = e.history.entries.items[e.history.cursor];
-        if (forward) e.history.cursor += 1;
+        const index = if (forward) e.history.cursor else e.history.cursor - 1;
+        const entry = e.history.entries.items[index];
         try e.applyRecords(if (forward) entry.after else entry.before);
+        e.history.cursor = if (forward) index + 1 else index;
         if (if (forward) entry.header_after else entry.header_before) |h| e.setHeader(h);
         if (entry.terrain) |t| e.setTerrain(t, forward);
         if (entry.touchesMap()) {

@@ -38,6 +38,21 @@ pub fn glsl(comptime body: []const u8) [:0]const u8 {
     };
 }
 
+pub fn floatChannel(comptime T: type, comptime field: []const u8) usize {
+    comptime std.debug.assert(@FieldType(T, field) == f32);
+    return @offsetOf(T, field) / @sizeOf(f32);
+}
+
+pub fn glslChannels(comptime T: type, comptime prefix: []const u8) []const u8 {
+    return comptime blk: {
+        var source: []const u8 = "";
+        for (std.meta.fieldNames(T)) |field| {
+            source = source ++ std.fmt.comptimePrint("const int {s}_{s} = {d};\n", .{ prefix, field, floatChannel(T, field) });
+        }
+        break :blk source;
+    };
+}
+
 // raylib falls back to its default shader instead of failing.
 pub fn loadShader(vertex: ?[:0]const u8, fragment: ?[:0]const u8, failure: anyerror) !rl.Shader {
     const shader = try rl.loadShaderFromMemory(vertex, fragment);

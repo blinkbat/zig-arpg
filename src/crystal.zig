@@ -205,7 +205,10 @@ fn facetColor(tri: Tri, dim: rl.Color, lit: rl.Color, glow: f32, opacity: f32, e
 }
 
 fn triangles(tris: []const Tri, dim: rl.Color, lit: rl.Color, glow: f32, opacity: f32, eye: V, side: Side) void {
-    for (tris) |t| rl.drawTriangle3D(t[0], t[1], t[2], facetColor(t, dim, lit, glow, opacity, eye, side));
+    for (tris) |t| {
+        const color = facetColor(t, dim, lit, glow, opacity, eye, side);
+        if (color.a != 0) rl.drawTriangle3D(t[0], t[1], t[2], color);
+    }
 }
 
 // Self-lit see-through facets, far sides first: drawn without the scene's shading, faded by sight and brightened by `glow`.

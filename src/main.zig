@@ -67,13 +67,15 @@ pub fn main() !void {
     else
         world.World{};
     defer map.deinit();
+    const looks = try store.load();
     const area = try arena.Arena.create();
     defer area.destroy();
     const repair_start = if (hidden) loaded: {
+        area.applyTrunks(looks.generators);
         try area.load(&map);
         break :loaded false;
     } else loaded: {
-        area.loadPlayable(&map, null) catch |err| {
+        area.loadPlayableWithRecipes(&map, null, looks.generators) catch |err| {
             if (err != error.BlockedStart) return err;
             try area.loadEditor(&map);
             break :loaded true;
@@ -86,7 +88,6 @@ pub fn main() !void {
     defer rl.closeWindow();
     try hud.init();
     defer hud.deinit();
-    const looks = try store.load();
     area.applyTrunks(looks.generators);
     var renderer = try lighting.Renderer.init(looks.generators, &map, area);
     defer renderer.deinit();
@@ -128,7 +129,10 @@ pub fn main() !void {
     }
     defer frame_watch.stop();
     var was_focused = rl.isWindowFocused();
-    while (!rl.windowShouldClose()) {
+    while (true) {
+        if (rl.windowShouldClose()) {
+            if (ui.screen != .map or try session.requestQuit(ui.looks)) break;
+        }
         const root_name = if (session.started) session.editor.name.constSlice() else map_name;
         const display_name = if (root_name.len == 0 and !session.started and map_path != null) std.fs.path.stem(map_path.?) else root_name;
         if (ui.watch != frame_watch.on) {
@@ -136,8 +140,7 @@ pub fn main() !void {
                 std.log.warn("frame watch could not start ({s})", .{@errorName(err)});
                 ui.watch = false;
             } else frame_watch.stop();
-        }
-        frame_watch.beginFrame();
+        } else frame_watch.beginFrame();
         if (rl.isKeyPressed(frame_watch.mark_key)) frame_watch.mark();
         if (rl.isWindowResized()) frame_watch.count(.resized, 1);
         const focused = rl.isWindowFocused();
@@ -165,8 +168,9 @@ pub fn main() !void {
             step.restart(&g, phase, area);
             g.restoreCharacter(character);
         }
+        if (session.quit) break;
         if (ui.screen == .map) {
-            if (focused and session.playtest != null) {
+            if (focused and session.playtest != null and session.panel.prompt == null) {
                 const game = &session.playtest.?;
                 pad.rumble(game.motor_low, game.motor_high);
             } else {
@@ -230,7 +234,10 @@ pub fn main() !void {
                     _ = debug_view.draw(font, .editor, name, session.editor.map.placements.items, session.editor.orbit.target, session.editor.orbit.camera(), session.view.filter(&ui.filter), session.editor.builtGround(), rl.getMousePosition(), coordinate_alpha);
                 }
             }
-            if (session.playtest != null) session.travel.draw(font);
+            if (session.playtest != null) {
+                session.travel.draw(font);
+                session.panel.drawModal(&session.editor, font);
+            }
             frame_watch.lap(.overlay);
             frozen = null;
             continue;

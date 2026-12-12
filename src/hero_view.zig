@@ -300,12 +300,14 @@ pub const Viewer = struct {
                 },
                 .fish => try viewer.drawStill(m, model, preview_origin, @import("fish.zig").appendPreview),
                 inline .slime, .regal_slime, .pib, .bloat, .golem, .spine_spitter => |foe| {
-                    var pose = if (foe == .regal_slime)
-                        art.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = true, .size = sim.tuning(.regal_slime).size } }
+                    const kind = comptime std.meta.stringToEnum(sim.FoeKind, @tagName(foe)).?;
+                    const family = comptime sim.FoeFamily.of(kind);
+                    var pose = if (family == .slime)
+                        art.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = kind == .regal_slime, .size = sim.tuning(kind).size } }
                     else
-                        @unionInit(art.FoePose, @tagName(foe), .{ .pos = preview_origin, .face = facing });
-                    if (foe == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
-                    if (viewer.figure_model != model or model == .golem) {
+                        @unionInit(art.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
+                    if (family == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
+                    if (viewer.figure_model != model or family == .golem) {
                         viewer.figure_model = null;
                         try pose.build(false, false, &viewer.figure, &viewer.shell);
                         viewer.figure_model = model;

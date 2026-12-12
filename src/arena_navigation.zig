@@ -17,6 +17,7 @@ const closestPointXZ = calc.closestPointXZ;
 const actor_radius = arena.actor_radius;
 const touch_eps = arena.touch_eps;
 const segmentNear = arena.segmentNear;
+const corner_margin = 0.04;
 
 // A chaser's plan: the next stretch of its terrain route. It is followed with no search until it is walked,
 // the chaser loses the straight walk to it, or the quarry strays from its goal by more than a share of the route.
@@ -113,6 +114,7 @@ pub const Navigation = struct {
         var best = std.math.inf(f32);
         var candidates = layout.treesNear(from, target, actor_radius);
         while (candidates.next()) |i| {
+            if (layout.buried_trunks.isSet(i)) continue;
             const t = layout.trees.constSlice()[i];
             if (!crossesTrunk(from, target, t)) continue;
             const d = distSquaredXZ(from, v(t.x, 0, t.z));
@@ -137,7 +139,11 @@ pub const Navigation = struct {
     }
 
     pub fn pursuitTarget(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) V {
-        return skirtTrunks(layout, from, self.routeAroundBlocks(layout, from, self.terrainWaypoint(ground, from, to, ladders, pursuit) orelse return from));
+        const target = self.terrainWaypoint(ground, from, to, ladders, pursuit) orelse return from;
+        if (raisedObstruction(layout, ground, from, target)) |box| {
+            if (raisedDetour(layout, ground, from, target, box)) |next| return skirtTrunks(layout, from, next);
+        }
+        return skirtTrunks(layout, from, self.routeAroundBlocks(layout, from, target));
     }
 
     fn terrainWaypoint(self: *Navigation, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) ?V {
@@ -232,45 +238,91 @@ pub fn clearWalkAbove(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32) boo
     const r = radius - touch_eps;
     for (c.braziers.constSlice()) |bowl| {
         const reach = bowl.radius + r;
-        if (bowl.grounded() and segmentNear(a, b, bowl.contact.x, bowl.contact.z, reach, reach) and crossesCircle(a, b, bowl.contact.x, bowl.contact.z, reach)) return false;
+        if (bowl.blocksWalkAbove(deck) and segmentNear(a, b, bowl.contact.x, bowl.contact.z, reach, reach) and crossesCircle(a, b, bowl.contact.x, bowl.contact.z, reach)) return false;
     }
     var candidates = c.blocksNear(a, b, r);
     while (candidates.next()) |i| {
         const box = c.blocks.constSlice()[i];
         if (deck) |y| if (box.top <= y) continue;
-        if (!segmentNear(a, b, box.x, box.z, box.extentX() + r, box.extentZ() + r)) continue;
-        var wide = Interval{};
-        var deep = Interval{};
-        if (wide.footprint(a, b, box, r, 0) or deep.footprint(a, b, box, 0, r)) return false;
-        for ([_]f32{ -box.w, box.w }) |lx| {
-            for ([_]f32{ -box.d, box.d }) |lz| {
-                const corner = box.world(lx, lz);
-                if (crossesCircle(a, b, corner.x, corner.y, r)) return false;
-            }
-        }
+        if (crossesBox(a, b, box, r)) return false;
     }
     return true;
 }
 
-fn buildWaypoints(c: *const Layout) ![]V {
-    const ring_count = 8;
-    const margin = 0.04;
-    const limits = c.walkable().inset(touch_eps);
-    var points = std.ArrayList(V).init(gpa);
-    errdefer points.deinit();
-    for (c.blocks.constSlice()) |box| {
-        for ([_]f32{ -1, 1 }) |sx| {
-            for ([_]f32{ -1, 1 }) |sz| {
-                const corner = box.world(sx * (box.w + actor_radius + margin), sz * (box.d + actor_radius + margin));
-                if (!limits.contains(corner.x, corner.y)) continue;
-                try points.append(v(corner.x, 0, corner.y));
+fn crossesBox(a: V, b: V, box: arena.Block, radius: f32) bool {
+    if (!segmentNear(a, b, box.x, box.z, box.extentX() + radius, box.extentZ() + radius)) return false;
+    var wide = Interval{};
+    var deep = Interval{};
+    if (wide.footprint(a, b, box, radius, 0) or deep.footprint(a, b, box, 0, radius)) return true;
+    for ([_]f32{ -box.w, box.w }) |lx| for ([_]f32{ -box.d, box.d }) |lz| {
+        const corner = box.world(lx, lz);
+        if (crossesCircle(a, b, corner.x, corner.y, radius)) return true;
+    };
+    return false;
+}
+
+fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) ?arena.Block {
+    const radius = actor_radius - touch_eps;
+    for (c.raised_ruins.constSlice()) |i| {
+        const ruin = &c.ruins.constSlice()[i];
+        const box = ruin.bounds;
+        if (!segmentNear(a, b, box.x, box.z, box.extentX() + radius, box.extentZ() + radius)) continue;
+        const at = closestPointXZ(a, b, v(box.x, 0, box.z), 0, 1);
+        const feet = ground.rise(at.x, at.z);
+        if (feet <= ruin.seat) continue;
+        for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| {
+            if (ruin.bodyBox(stone, feet)) |piece| {
+                if (crossesBox(a, b, piece, radius)) return box;
             }
         }
     }
+    return null;
+}
+
+fn clearRaisedLeg(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) bool {
+    return ground.direct(.{ a.x, a.y, a.z }, .{ b.x, b.z }) and clearWalkIn(c, a, b) and raisedObstruction(c, ground, a, b) == null;
+}
+
+fn raisedDetour(c: *const Layout, ground: *const terrain.Ground, from: V, to: V, box: arena.Block) ?V {
+    var corners: [4]V = undefined;
+    var approach: [4]f32 = @splat(std.math.inf(f32));
+    var tail: [4]f32 = @splat(std.math.inf(f32));
+    const limits = c.walkable().inset(touch_eps);
+    for (boxCorners(box), 0..) |at, i| {
+        const corner = v(at.x, ground.rise(at.x, at.y), at.y);
+        corners[i] = corner;
+        if (!limits.contains(at.x, at.y)) continue;
+        if (distXZ(from, corner) > touch_eps and clearRaisedLeg(c, ground, from, corner))
+            approach[i] = distXZ(from, corner);
+        if (clearRaisedLeg(c, ground, corner, to))
+            tail[i] = distXZ(corner, to);
+    }
+    var shortest = std.math.inf(f32);
+    var best: ?V = null;
+    for (corners, 0..) |corner, i| {
+        for (corners, 0..) |exit, j| {
+            const length = approach[i] + distXZ(corner, exit) + tail[j];
+            if (length >= shortest) continue;
+            if (i != j and !clearRaisedLeg(c, ground, corner, exit)) continue;
+            shortest = length;
+            best = corner;
+        }
+    }
+    return best;
+}
+
+fn buildWaypoints(c: *const Layout) ![]V {
+    const ring_count = 8;
+    const limits = c.walkable().inset(touch_eps);
+    var points = std.ArrayList(V).init(gpa);
+    errdefer points.deinit();
+    for (c.blocks.constSlice()) |box| for (boxCorners(box)) |corner| {
+        if (limits.contains(corner.x, corner.y)) try points.append(v(corner.x, 0, corner.y));
+    };
     for (c.braziers.constSlice()) |brazier| {
         if (!brazier.grounded()) continue;
         const bowl = brazier.contact;
-        const radius = (brazier.radius + actor_radius + margin) / calc.apothem(ring_count);
+        const radius = (brazier.radius + actor_radius + corner_margin) / calc.apothem(ring_count);
         var ring: [ring_count]V = undefined;
         for (&ring, 0..) |*p, i| {
             const theta = @as(f32, @floatFromInt(i)) * (@as(f32, std.math.tau) / ring_count);
@@ -293,6 +345,17 @@ fn buildWaypoints(c: *const Layout) ![]V {
     };
     points.shrinkRetainingCapacity(reachable);
     return points.toOwnedSlice();
+}
+
+fn boxCorners(box: arena.Block) [4]@import("raylib").Vector2 {
+    const x = box.w + actor_radius + corner_margin;
+    const z = box.d + actor_radius + corner_margin;
+    return .{
+        box.world(-x, -z),
+        box.world(-x, z),
+        box.world(x, -z),
+        box.world(x, z),
+    };
 }
 
 pub const Routes = struct {
@@ -346,9 +409,14 @@ pub const Routes = struct {
             const through = graph.betweenRow(k);
             for (0..n) |i| {
                 const row = graph.betweenRow(i);
-                const to_k = row[k];
+                const to_k = through[i];
                 if (std.math.isInf(to_k)) continue;
-                for (row, through) |*d, from_k| d.* = @min(d.*, to_k + from_k);
+                for (row[i + 1 ..], through[i + 1 ..], i + 1..) |*d, from_k, j| {
+                    const via = to_k + from_k;
+                    if (via >= d.*) continue;
+                    d.* = via;
+                    graph.betweenRow(j)[i] = via;
+                }
             }
         }
         return graph;

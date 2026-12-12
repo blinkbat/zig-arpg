@@ -386,8 +386,7 @@ fn emitTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex
 
 fn emitWaterTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item)) !void {
     const wet = g.water_window orelse return;
-    const shore = Window{ .i0 = wet.i0 -| 1, .i1 = wet.i1 + 1, .j0 = wet.j0 -| 1, .j1 = wet.j1 + 1 };
-    try emitTiles(g, list, items, shore, emitWater);
+    try emitTiles(g, list, items, wet.grow(1), emitWater);
 }
 
 fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item)) !void {
@@ -399,7 +398,7 @@ fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanag
         },
         .water => if (!g.flat) try emitWaterTiles(g, list, items),
         .walls => {
-            if (!g.flat) try emitTiles(g, list, items, floorWindow(g), emitWalls);
+            if (g.shape_window) |shape| try emitTiles(g, list, items, shape.grow(1), emitWalls);
             for (g.ladders.constSlice()) |l| {
                 const first = list.items.len;
                 emitLadder(l);
@@ -498,8 +497,68 @@ pub fn waterHeight(index: usize) f32 {
     return arena.floor_y + terrain.waterRise(level);
 }
 
-pub fn water(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader) void {
-    grove_mesh.drawBatches(shader, view, &.{waterSheet(g) orelse return});
+const WaterPlane = struct {
+    levels: []const WaterLevels,
+    index: usize,
+
+    pub fn includes(plane: WaterPlane, item: usize) bool {
+        return plane.levels[item].isSet(plane.index);
+    }
+};
+
+pub fn water(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader, plane: ?usize) void {
+    const sheet = waterSheet(g) orelse return;
+    const index = plane orelse return grove_mesh.drawBatches(shader, view, &.{sheet});
+    const array = sheet.array orelse return;
+    _ = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
+    defer paper.endVertexArrays();
+    var runs = grove_mesh.SeenRuns(WaterPlane){
+        .items = sheet.items,
+        .view = view,
+        .selection = .{ .levels = ground_mesh.water_levels, .index = index },
+    };
+    array.drawRuns(&runs);
+}
+
+test "reflection runs submit only matching water tiles and keep mixed tiles" {
+    var masks = [_]WaterLevels{ .initEmpty(), .initEmpty(), .initEmpty(), .initEmpty() };
+    masks[0].set(0);
+    masks[1].set(0);
+    masks[1].set(1);
+    masks[2].set(1);
+    masks[3].set(2);
+    var items: [masks.len]grove_mesh.Item = undefined;
+    for (&items, 0..) |*item, i| item.* = .{ .center = v(0, 0, 0), .radius = 1, .first = @intCast(i * 6), .count = 6 };
+    for ([_]paper.Run{ .{ .first = 0, .count = 12 }, .{ .first = 6, .count = 12 }, .{ .first = 18, .count = 6 } }, 0..) |expected, i| {
+        var runs = grove_mesh.SeenRuns(WaterPlane){ .items = &items, .view = .all, .selection = .{ .levels = &masks, .index = i } };
+        try std.testing.expectEqual(expected, runs.next().?);
+        try std.testing.expectEqual(@as(?paper.Run, null), runs.next());
+    }
+}
+
+test "bounded wall tiles emit the same vertices and draw items as a full floor" {
+    const maps = @import("world.zig");
+    const gpa = std.heap.page_allocator;
+    const g = try gpa.create(terrain.Ground);
+    defer gpa.destroy(g);
+    for ([_][]const u8{ maps.terrain_fixture, maps.cliffs_fixture }) |name| {
+        var map = try maps.loadBundled(name);
+        defer map.deinit();
+        g.buildEditorSurface(&map);
+        var full = std.ArrayListUnmanaged(StoneVertex){};
+        defer full.deinit(gpa);
+        var bounded = std.ArrayListUnmanaged(StoneVertex){};
+        defer bounded.deinit(gpa);
+        var full_items = std.ArrayListUnmanaged(grove_mesh.Item){};
+        defer full_items.deinit(gpa);
+        var bounded_items = std.ArrayListUnmanaged(grove_mesh.Item){};
+        defer bounded_items.deinit(gpa);
+        try canvas.record(&full, emitTiles, .{ g, &full, &full_items, floorWindow(g), emitWalls });
+        try canvas.record(&bounded, emitTiles, .{ g, &bounded, &bounded_items, g.shape_window.?.grow(1), emitWalls });
+        try std.testing.expect(full.items.len != 0);
+        try std.testing.expectEqualDeep(full.items, bounded.items);
+        try std.testing.expectEqualDeep(full_items.items, bounded_items.items);
+    }
 }
 
 test "the fixture pond and its bed meet all four faceted banks" {

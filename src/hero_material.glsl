@@ -76,7 +76,8 @@ vec3 tileInk(ivec2 cell, int pattern) {
     uint seed = patchHash(ivec2(floor(vec2(cell) / float(2 * tileSide))));
     if ((seed & 1u) != 0u) cell = cell.yx;
     if ((seed & 2u) != 0u) cell.x = -cell.x;
-    cell += ivec2(int((seed >> 3) & 7u), int((seed >> 6) & 7u));
+    uint phaseMask = uint(tileSide - 1);
+    cell += ivec2(int((seed >> 3) & phaseMask), int((seed >> (3 + tilePhaseBits)) & phaseMask));
     cell &= ivec2(tileSide - 1);
     int ink = (clothRows[pattern * tileSide + cell.y] >> (inkBits * cell.x)) & inkMask;
     return stains[ink];
@@ -116,45 +117,45 @@ float mossTone(ivec2 p) {
     return float(patchHash(p)) / 4294967295.0;
 }
 
-// Band spacing, band contrast, waviness and grit, each 1 at the authored look (wardrobe.Strata).
 uniform vec4 cliffStrata;
 
 vec3 layeredSoil(vec3 dye, vec3 p) {
     vec3 grain = floor(p * 18.0) / 18.0;
-    float drift = cliffStrata.z * (sin(dot(grain.xz, vec2(0.81, 0.47))) + 0.55 * sin(dot(grain.xz, vec2(-0.53, 1.17))));
-    float bed = grain.y * (2.1 + 0.3 * drift) / cliffStrata.x + 0.45 * drift;
+    float drift = cliffStrata[strata_waviness] * (sin(dot(grain.xz, vec2(0.81, 0.47))) + 0.55 * sin(dot(grain.xz, vec2(-0.53, 1.17))));
+    float bed = grain.y * (2.1 + 0.3 * drift) / cliffStrata[strata_spacing] + 0.45 * drift;
     float clay = smoothstep(-0.75, 0.85, sin(bed) + 0.36 * sin(2.3 * bed + grain.z * 0.4));
     float grit = mossTone(ivec2(floor(grain.xz * (7.0 + drift))) + ivec2(53, 17) * int(floor(grain.y * 13.0)));
-    vec3 band = mix(vec3(1.0), mix(vec3(0.77, 0.70, 0.65), vec3(1.12, 1.06, 0.92), clay), cliffStrata.y);
-    return dye * band * (1.0 + cliffStrata.w * (0.16 * grit - 0.09));
+    vec3 band = mix(vec3(1.0), mix(vec3(0.77, 0.70, 0.65), vec3(1.12, 1.06, 0.92), clay), cliffStrata[strata_banding]);
+    return dye * band * (1.0 + cliffStrata[strata_grit] * (0.16 * grit - 0.09));
 }
 
 vec3 plantDye(int material, vec2 sampleUV) {
     vec4 range = materialTexel(material, rangeRow);
     vec3 hsv = materialTexel(material, dyeRow).xyz;
-    float hue = hsv.x / 360.0 + mix(range.x, range.y, sampleUV.x);
-    float value = hsv.z * (1.0 + mix(range.z, range.w, sampleUV.y));
+    float hue = hsv.x / 360.0 + mix(range[range_hue_low], range[range_hue_high], sampleUV.x);
+    float value = hsv.z * (1.0 + mix(range[range_value_low], range[range_value_high], sampleUV.y));
     vec3 wheel = clamp(abs(fract(hue + vec3(0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
     return value * mix(vec3(1), wheel, hsv.y);
 }
 
 // Pattern cells per unit of the part's coordinates, after its Pixel size slider.
 float patternScale(int part, int material) {
-    return patternDensity[part] * exp2(-2.0 * materialTexel(material, settingsRow).w);
+    return patternDensity[part] * exp2(-2.0 * materialTexel(material, settingsRow)[material_size]);
 }
 
 vec3 dyedMaterial(vec3 base, vec2 coords, int part, int material, vec2 sampleUV) {
     vec4 settings = materialTexel(material, settingsRow);
-    int pattern = int(settings.x + 0.5);
+    int pattern = int(settings[material_pattern] + 0.5);
     vec2 pos = coords * patternScale(part, material);
     vec3 stain = tileInk(ivec2(floor(pos)), pattern);
-    if (settings.y > 0.0) {
+    float smoothing = settings[material_smoothness];
+    if (smoothing > 0.0) {
         ivec2 lo = ivec2(floor(pos - 0.5));
-        vec2 blend = smoothstep(vec2(0.5 - 0.5 * settings.y), vec2(0.5 + 0.5 * settings.y), fract(pos - 0.5));
+        vec2 blend = smoothstep(vec2(0.5 - 0.5 * smoothing), vec2(0.5 + 0.5 * smoothing), fract(pos - 0.5));
         stain = mix(mix(tileInk(lo, pattern), tileInk(lo + ivec2(1,0), pattern), blend.x),
                     mix(tileInk(lo + ivec2(0,1), pattern), tileInk(lo + ivec2(1,1), pattern), blend.x), blend.y);
     }
-    vec3 ink = mix(vec3(inkNeutral), stain, inkVariance * settings.z);
+    vec3 ink = mix(vec3(inkNeutral), stain, inkVariance * settings[material_variance]);
     if (part >= heroParts) ink /= inkNeutral;
     vec3 dye = partTraits[part].varied ? plantDye(material, sampleUV) : materialTexel(material, dyeRow).xyz;
     vec4 dyed = vec4(base * (255.0 / baseDye[part]) * dye * ink, 1.0);

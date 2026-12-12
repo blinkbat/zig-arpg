@@ -15,11 +15,16 @@ const bank_lip: f32 = 0.045;
 const max_grade: f32 = 0.35;
 const deck_taper: f32 = 0.84;
 const sections = 8;
-const profile = [_]rl.Vector2{
+pub const profile = [_]rl.Vector2{
     .init(0.63, -1.27), .init(-0.63, -1.27), .init(-1.13, -0.50),
     .init(-1, 0),       .init(1, 0),         .init(1.13, -0.50),
 };
 const deck_face = 3;
+const profile_reach = reach: {
+    var far: f32 = 0;
+    for (profile) |p| far = @max(far, @sqrt(p.x * p.x + p.y * p.y));
+    break :reach far;
+};
 const perimeter = perimeter: {
     var offsets: [profile.len + 1]f32 = undefined;
     offsets[0] = 0;
@@ -144,6 +149,11 @@ pub const Span = struct {
         return v(s.root.x + center.x, s.root.y - bank_lip, s.root.z + center.y);
     }
 
+    pub fn strikeReach(s: Span) f32 {
+        const swing = if (s.fall != null) s.run + @abs(s.tip.y - s.root.y) else 0;
+        return swing + s.half_width * profile_reach;
+    }
+
     pub fn deckHit(s: Span, ray: rl.Ray) ?V {
         const origin = s.local(ray.position.x, ray.position.z);
         const dir = s.turn.undo(ray.direction.x, ray.direction.z);
@@ -193,6 +203,15 @@ pub const Pose = struct {
         );
     }
 
+    pub fn local(p: Pose, at: V) V {
+        const delta = at.subtract(p.point(0, 0, 0));
+        return v(
+            delta.x * p.span.turn.c - delta.z * p.span.turn.s,
+            rl.math.vector3DotProduct(delta, p.up),
+            rl.math.vector3DotProduct(delta, p.axis),
+        );
+    }
+
     pub fn sightPoint(p: Pose, i: usize) V {
         const t = fraction(i);
         const at = p.point(0, 0, t);
@@ -231,11 +250,11 @@ pub const Pose = struct {
         return .{ .points = points, .width = width, .along = p.length * t, .alpha = p.opacity[i] };
     }
 
-    fn tri(mesh: *paper.Mesh, uv: rl.Vector2, color: rl.Color, a: SurfacePoint, b: SurfacePoint, c: SurfacePoint) void {
+    fn tri(p: *const Pose, mesh: *paper.Mesh, uv: rl.Vector2, color: rl.Color, a: SurfacePoint, b: SurfacePoint, c: SurfacePoint) void {
         mesh.pen = color;
         for ([_]SurfacePoint{ a, b, c }) |point_at| {
-            mesh.pen.a = point_at.alpha;
-            mesh.patternedVertex(uv, point_at.pos, point_at.pattern);
+            mesh.pen.a = if (p.span.landed()) 255 else point_at.alpha;
+            mesh.patternedVertex(uv, point_at.pos, point_at.pattern, point_at.alpha);
         }
     }
 
@@ -248,26 +267,26 @@ pub const Pose = struct {
         var a = p.ring(0);
         for (0..sections) |i| {
             const b = p.ring(i + 1);
-            if (a.alpha != 0 or b.alpha != 0) for (0..profile.len) |j| {
+            if (p.span.landed() or a.alpha != 0 or b.alpha != 0) for (0..profile.len) |j| {
                 const k = j + 1;
                 const split = j == deck_face and p.span.snag;
                 const uv = if (split) endwood else bark;
                 const color = if (split) heartwood else bark_color;
-                tri(mesh, uv, color, a.side(j, split), b.side(j, split), a.side(k, split));
-                tri(mesh, uv, color, a.side(k, split), b.side(j, split), b.side(k, split));
+                p.tri(mesh, uv, color, a.side(j, split), b.side(j, split), a.side(k, split));
+                p.tri(mesh, uv, color, a.side(k, split), b.side(j, split), b.side(k, split));
             };
             a = b;
         }
         for ([_]usize{ 0, sections }) |end| {
             const r = p.ring(end);
-            if (r.alpha == 0) continue;
+            if (r.alpha == 0 and !p.span.landed()) continue;
             for (1..profile.len - 1) |i| {
                 if (end == 0) {
-                    tri(mesh, endwood, heartwood, r.cap(0), r.cap(i), r.cap(i + 1));
-                } else tri(mesh, endwood, heartwood, r.cap(0), r.cap(i + 1), r.cap(i));
+                    p.tri(mesh, endwood, heartwood, r.cap(0), r.cap(i), r.cap(i + 1));
+                } else p.tri(mesh, endwood, heartwood, r.cap(0), r.cap(i + 1), r.cap(i));
             }
         }
-        if (p.span.snag and p.opacity[sections / 2] != 0) {
+        if (p.span.snag and (p.span.landed() or p.opacity[sections / 2] != 0)) {
             const alpha = p.opacity[sections / 2];
             const w = p.span.half_width;
             const side: f32 = if (p.span.sample[0] % 2 == 0) -1 else 1;
@@ -275,9 +294,9 @@ pub const Pose = struct {
             const low = p.knot(side * w * 0.8, -w * 0.85, 0.5, alpha);
             const back = p.knot(side * w * 0.55, -w * 0.62, 0.58, alpha);
             const stub = p.knot(side * w * 1.75, -w * 0.24, 0.62, alpha);
-            tri(mesh, bark, bark_color, base, low, stub);
-            tri(mesh, bark, bark_color, low, back, stub);
-            tri(mesh, bark, bark_color, back, base, stub);
+            p.tri(mesh, bark, bark_color, base, low, stub);
+            p.tri(mesh, bark, bark_color, low, back, stub);
+            p.tri(mesh, bark, bark_color, back, base, stub);
         }
     }
 
@@ -285,6 +304,29 @@ pub const Pose = struct {
         return .{ .pos = p.point(x, y, t), .pattern = .init(x + y, p.length * t), .alpha = alpha };
     }
 };
+
+test "strike reach encloses the trunk through a fall in either direction" {
+    for ([_]f32{ -33, 67, 90 }) |yaw| {
+        const turn = masonry.Turn.of(yaw);
+        const root = v(5, 0, 7);
+        const run = 4;
+        const end = turn.apply(0, run);
+        for ([_]f32{ -1, 0, 1 }) |rise| {
+            var span = Span{ .root = root, .tip = v(root.x + end.x, rise, root.z + end.y), .turn = turn, .run = run,
+                .half_width = 0.5, .snag = false, .sample = .{ 0, 0 }, .fitting = .{} };
+            for (0..11) |i| {
+                const progress = @as(f32, @floatFromInt(i)) / 10;
+                span.fall = if (i == 0) null else progress;
+                const pose = Pose.of(span, progress);
+                for ([_]f32{ 0, 1 }) |t| for (profile) |corner| {
+                    const width = span.widthAt(t);
+                    const p = pose.point(corner.x * width, corner.y * width, t);
+                    try std.testing.expect(calc.distXZ(root, p) <= span.strikeReach() + 0.000001);
+                };
+            }
+        }
+    }
+}
 
 test "bridge shadow coverage follows each visible span section" {
     const span = Span{
