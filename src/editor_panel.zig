@@ -133,11 +133,9 @@ const rail_x = ui.rail_x;
 const rail_w = ui.rail_w;
 const inspectorX = ui.inspectorX;
 const forest = ui.forest;
-const tile = ui.tile;
 const moss_ink = ui.moss_ink;
 const pale = ui.pale;
 const pen = ui.pen;
-const rule = ui.rule;
 const row_fill = ui.row_fill;
 const confirm = ui.confirm;
 const muted = ui.muted;
@@ -419,7 +417,7 @@ fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
-        .water, .murkwater => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " Fill basin", comptime controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Drain water" } },
+        .water, .murkwater => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " " ++ editor.Action.fill.label(), comptime controls.Mouse.shift_left_click.glyph() ++ " " ++ editor.Action.drain.label() } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
         .none, .kind, .start => .{},
     };
@@ -1057,7 +1055,7 @@ pub const Panel = struct {
         if (look.isolated) {
             text(font, comptime Icon.left.text() ++ " Drag to orbit", viewport_text_x, 12, Size.body, pen);
         } else if (e.armed == .cover) {
-            text(font, comptime Icon.left.text() ++ " Paint    " ++ controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
+            text(font, comptime Icon.left.text() ++ " Paint    " ++ controls.Mouse.shift_left_click.glyph() ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
         } else if (e.armed == .kind and e.armed.kind == .location) {
             text(font, comptime Icon.left.text() ++ " Drag to draw a location", viewport_text_x, 12, Size.body, pale);
         } else {
@@ -1545,7 +1543,7 @@ fn keyHints(comptime row: []const editor_input.Key) [:0]const u8 {
 }
 
 const key_hints = [2][:0]const u8{
-    Icon.left.text() ++ " Place   " ++ controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Add   " ++ keyHints(key_rows[0]),
+    Icon.left.text() ++ " Place   " ++ controls.Mouse.shift_left_click.glyph() ++ " Add   " ++ keyHints(key_rows[0]),
     editor_tool.wheel_hint ++ "   " ++ Icon.right.text() ++ " Look / menu   " ++ controls.direction_glyphs ++ "/" ++ Icon.arrows.text() ++ " Pan   " ++ keyHints(key_rows[1]),
 };
 fn drawKeyHints(font: rl.Font, right: f32) void {
@@ -1830,8 +1828,7 @@ const NameEntry = enum { filename, identifier, title };
 
 fn backspaceName(value: *world.Name) void {
     if (value.len == 0) return;
-    value.len -= 1;
-    while (value.len > 0 and value.buffer[value.len] & 0xc0 == 0x80) value.len -= 1;
+    value.len = @intCast(@import("calc.zig").charStart(&value.buffer, value.len - 1));
 }
 
 fn editName(value: *world.Name, in: editor_input.Input, entry: NameEntry) void {

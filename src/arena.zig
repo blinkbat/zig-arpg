@@ -1545,7 +1545,7 @@ pub const Arena = struct {
                     if (raw.isDropBoulder()) {
                         const name = record.location_name.constSlice();
                         const trigger = for (drop_triggers.constSlice()) |cached| {
-                            if (std.ascii.eqlIgnoreCase(name, cached.name)) break cached;
+                            if (world.sameLabel(name, cached.name)) break cached;
                         } else resolve: {
                             const placement = w.namedLocation(name);
                             const resolved = DropTrigger{ .name = name, .placement = placement, .scripted = placement != null and script.controlsBoulders(w, name) };
@@ -2188,7 +2188,7 @@ pub const Interval = struct {
             const margin = if (padding) |pad| horizontal: {
                 const scale = edge.y * u.x - edge.x * u.y;
                 const normal = pad.x_axis.scale(edge.y).subtract(pad.y_axis.scale(edge.x)).subtract(pad.scale_gradient.scale(scale));
-                break :horizontal pad.radius * distXZ(normal, v(0, 0, 0));
+                break :horizontal pad.radius * lengthXZ(normal);
             } else 0;
             if (!t.clip(sign * da - margin, sign * db - margin)) return false;
         }
@@ -2232,7 +2232,7 @@ fn bridgeContact(a: V, b: V, pose: bridge.Pose, radius: f32) ?Interval {
     var t = Interval{};
     const la = pose.local(a);
     const lb = pose.local(b);
-    const axial_pad = radius * distXZ(pose.axis, v(0, 0, 0));
+    const axial_pad = radius * lengthXZ(pose.axis);
     if (!t.slab(la.z, lb.z, -axial_pad, pose.length + axial_pad)) return null;
     const wa = pose.span.widthAt(la.z / pose.length);
     const wb = pose.span.widthAt(lb.z / pose.length);

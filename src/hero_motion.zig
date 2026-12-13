@@ -89,7 +89,7 @@ fn sample(keys: [8]f32, phase: f32) f32 {
     const incoming = a - keys[(index + keys.len - 1) % keys.len];
     const outgoing = keys[(index + 2) % keys.len] - b;
     const t = u - @floor(u);
-    const translation = t * t * (3 - 2 * t);
+    const translation = calc.ease(t, 0, 1);
     const tangent_a = if (incoming * (b - a) > 0) (incoming + b - a) * 0.5 else 0;
     const tangent_b = if (outgoing * (b - a) > 0) (outgoing + b - a) * 0.5 else 0;
     const angle = std.math.lerp(a, b, translation) + t * (1 - t) * ((1 - t) * tangent_a - t * tangent_b);
@@ -108,6 +108,7 @@ pub fn stride(phase: f32, run: f32) Stride {
 }
 
 pub const fold_rows = 2;
+pub const fold_weights = [fold_rows]f32{ 0.35, 1 };
 pub const fold_columns = 4;
 pub const Folds = [fold_rows][fold_columns]V;
 const Node = struct { side: Spring = .{}, trail: Spring = .{} };
@@ -198,7 +199,7 @@ pub const Motion = struct {
         m.lamp_fore.step(std.math.clamp(lamp_fore_rest - 0.025 * vz + 0.11 * step_sway + 0.67 * tumble, 0.04, 0.92), 96, dt);
         for (&m.nodes, 0..) |*strip, row| for (strip, 0..) |*node, col| {
             const j: f32 = @floatFromInt(col);
-            const weight: f32 = if (row == 0) 0.35 else 1;
+            const weight = fold_weights[row];
             const parent = if (row == 0) Node{} else m.nodes[0][col];
             const sail = 0.012 * @sin(clock * 2.7 + j * 0.62) + 0.009 * @sin(clock * 4.2 - j * 0.48);
             const side = weight * (-vx * 0.050 + turn * 0.024 + sail) + 0.55 * parent.side.value;

@@ -5,6 +5,7 @@ const fx = @import("fx.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const melee = @import("melee.zig");
+const paper = @import("paper.zig");
 const hero_motion = @import("hero_motion.zig");
 const bloat_model = @import("bloat.zig");
 const golem_model = @import("golem.zig");
@@ -348,6 +349,7 @@ pub const Input = struct {
     pub const Field = std.meta.FieldEnum(Input);
     pub const CombatPress = struct { field: Field, action: Action };
     pub const latched_presses = [_]Field{ .guard_pressed, .interact, .drink_flask };
+    pub const toggled_presses = [_]Field{ .toggle_lock, .swap_weapon, .swap_left, .cycle_flask };
 
     // Highest priority first.
     pub const combat_presses = [_]CombatPress{
@@ -678,7 +680,7 @@ pub fn tuning(kind: FoeKind) Tuning {
             .finish = .{ .follow_up = GolemBlow.punch.index() },
         } },
         .spine_spitter => .{ .hp = 11, .speed = 0.72, .cadence = 5.4, .souls = 20, .girth = 0.67 * spitter.scale, .fluid = .goo, .blows = &.{spine_blow} },
-        .twinned_centipede => .{ .hp = 19, .speed = 4.15, .cadence = 6.7, .souls = 28, .girth = centipede.girth, .fluid = .ichor, .knockback_scale = 0, .blows = &Centipede.blows },
+        .twinned_centipede => .{ .hp = 19, .speed = 4.15, .cadence = 6.7, .souls = 28, .girth = centipede.girth, .fluid = .ichor, .knockback_scale = 0, .blows = &Centipede.blows.values },
     };
 }
 
@@ -693,12 +695,15 @@ fn slimy(t: Tuning) Tuning {
 const golem_speed: f32 = 1.6;
 
 const Centipede = struct {
-    const bite = 0;
-    const lunge = 1;
-    const blows = [_]Blow{
-        .{ .trigger = 0.91, .reach = 0.97, .zone = .{ .arc = 0.56 }, .tell = 0.34, .recover = 0.33, .lunge = 0, .damage = 13, .cooldown = 0.63 },
-        .{ .trigger = 2.40, .near = 1.10, .reach = 0.97, .zone = .{ .arc = 0.95 }, .tell = 0.46, .recover = 0.41, .lunge = 1.65, .damage = 19, .cooldown = 1.9 },
-    };
+    const Move = enum { bite, lunge };
+    const blows = std.EnumArray(Move, Blow).init(.{
+        .bite = .{ .trigger = 0.91, .reach = 0.97, .zone = .{ .arc = 0.56 }, .tell = 0.34, .recover = 0.33, .lunge = 0, .damage = 13, .cooldown = 0.63 },
+        .lunge = .{ .trigger = 2.40, .near = 1.10, .reach = 0.97, .zone = .{ .arc = 0.95 }, .tell = 0.46, .recover = 0.41, .lunge = 1.65, .damage = 19, .cooldown = 1.9 },
+    });
+
+    fn index(blow: Move) u8 {
+        return @intCast(std.enums.EnumIndexer(Move).indexOf(blow));
+    }
 
     body: centipede.Body,
     falls: [centipede.joint_count]f32 = @splat(0),
@@ -905,11 +910,7 @@ pub const Foe = struct {
             .lead = if (motion) |c| c.lead else .front,
             .stride = f.stride,
             .pace = f.pace,
-            .snap = switch (f.state) {
-                .windup => .{ .windup = f.attackProgress() },
-                .recover => .{ .recover = f.recoverProgress() },
-                else => .idle,
-            },
+            .snap = f.strike(),
             .slain = f.slain orelse 0,
             .fate = f.fate,
             .fitting = f.fitting,
@@ -1055,11 +1056,15 @@ pub const Foe = struct {
             .pace = f.pace,
             .clock = clock,
             .pitch = f.spine_pitch,
-            .shot = switch (f.state) {
-                .windup => .{ .windup = f.attackProgress() },
-                .recover => .{ .recover = f.recoverProgress() },
-                else => .idle,
-            },
+            .shot = f.strike(),
+        };
+    }
+
+    fn strike(f: Foe) paper.Strike {
+        return switch (f.state) {
+            .windup => .{ .windup = f.attackProgress() },
+            .recover => .{ .recover = f.recoverProgress() },
+            .idle, .chase, .returning, .stagger, .stunned, .fallen, .crouch, .dash => .idle,
         };
     }
 
@@ -3563,22 +3568,22 @@ pub const Game = struct {
         const c = &f.centipede_motion.?;
         const head = c.lead.frame(&c.body);
         if (f.state == .chase and !c.blocked) {
-            const bite = Centipede.blows[Centipede.bite];
-            if (f.recharge[Centipede.bite] == 0) {
+            const bite = Centipede.blows.get(.bite);
+            if (f.recharge[Centipede.index(.bite)] == 0) {
                 for ([_]centipede.End{ c.lead, c.lead.other() }) |end| {
                     const candidate = end.frame(&c.body);
                     if (!inArc(candidate.pos, candidate.face, g.pos, bite.trigger, bite.zone.arc) or
                         !pincerSight(candidate.pos, g.pos, area)) continue;
                     if (end != c.lead) c.reverse(f);
-                    f.windUp(Centipede.bite);
+                    f.windUp(Centipede.index(.bite));
                     return;
                 }
             }
-            const lunge = Centipede.blows[Centipede.lunge];
-            if (f.recharge[Centipede.lunge] == 0 and distXZ(head.pos, g.pos) >= lunge.near and
+            const lunge = Centipede.blows.get(.lunge);
+            if (f.recharge[Centipede.index(.lunge)] == 0 and distXZ(head.pos, g.pos) >= lunge.near and
                 inArc(head.pos, f.face, g.pos, lunge.trigger, lunge.zone.arc) and pincerSight(head.pos, g.pos, area))
             {
-                f.windUp(Centipede.lunge);
+                f.windUp(Centipede.index(.lunge));
                 return;
             }
         }
@@ -3613,14 +3618,6 @@ pub const Game = struct {
         return area.clearStrike(from.add(v(0, 0.30, 0)), target.add(v(0, 0.38, 0)));
     }
 
-    fn jawTouches(a: V, b: V, target: V, radius: f32) bool {
-        const edge = b.subtract(a);
-        const point = target.subtract(a);
-        const length = dot(edge, edge);
-        const t = if (length > 0) std.math.clamp(dot(point, edge) / length, 0, 1) else 0;
-        return calc.distSquaredXZ(a.add(edge.scale(t)), target) <= radius * radius;
-    }
-
     fn centipedeStrike(g: *Game, f: *Foe, area: *arena.Arena) void {
         const c = &f.centipede_motion.?;
         const head = c.lead.frame(&c.body);
@@ -3643,8 +3640,8 @@ pub const Game = struct {
                 const jaws = f.centipedePose().pincers(next, c.lead);
                 const radius = g.bodyRadius() + 0.04;
                 for (old, jaws) |previous, current| {
-                    if (!jawTouches(current[1], current[2], g.pos, radius) and
-                        !jawTouches(previous[2], current[2], g.pos, radius)) continue;
+                    if (!calc.segmentReachesXZ(current[1], current[2], g.pos, radius) and
+                        !calc.segmentReachesXZ(previous[2], current[2], g.pos, radius)) continue;
                     f.landed = true;
                     g.receiveHit(f, blow.damage, faceToward(next.pos, g.pos, next.face), blow.crushing, null, area);
                     break;
@@ -4077,7 +4074,7 @@ test "twinned centipede bites with either head and commits a lunge along its hea
             if (f.state != .windup) break;
             g.centipedeStrike(f, area);
         }
-        try std.testing.expectEqual(g.stats.maxHp() - Centipede.blows[Centipede.bite].damage, g.hp);
+        try std.testing.expectEqual(g.stats.maxHp() - Centipede.blows.get(.bite).damage, g.hp);
         try std.testing.expectEqual(head.pos, f.centipedeHead().pos);
     }
 
@@ -4092,15 +4089,15 @@ test "twinned centipede bites with either head and commits a lunge along its hea
         g.action = .idle;
         g.centipedeChase(f, g.pos, area);
         try std.testing.expectEqual(FoeState.windup, f.state);
-        try std.testing.expectEqual(Centipede.blows[Centipede.lunge].damage, f.attack().damage);
+        try std.testing.expectEqual(Centipede.blows.get(.lunge).damage, f.attack().damage);
         if (sidestep) g.pos.x += 1.3;
         for (0..ticksOf(f.attack().tell) + 1) |_| {
             if (f.state != .windup) break;
             g.centipedeStrike(f, area);
         }
-        try std.testing.expectApproxEqAbs(head.pos.z + Centipede.blows[Centipede.lunge].lunge, f.centipedeHead().pos.z, 0.0001);
+        try std.testing.expectApproxEqAbs(head.pos.z + Centipede.blows.get(.lunge).lunge, f.centipedeHead().pos.z, 0.0001);
         try std.testing.expectEqual(head.pos.x, f.centipedeHead().pos.x);
-        try std.testing.expectEqual(g.stats.maxHp() - if (sidestep) @as(u8, 0) else Centipede.blows[Centipede.lunge].damage, g.hp);
+        try std.testing.expectEqual(g.stats.maxHp() - if (sidestep) @as(u8, 0) else Centipede.blows.get(.lunge).damage, g.hp);
     }
     const tail = f.centipede_motion.?.body[centipede.End.back.index(0)];
     try std.testing.expect(foeContact(tail.add(v(-1, 0.4, 0)), tail.add(v(1, 0.4, 0)), f) != null);
@@ -4547,7 +4544,7 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
 
     const chest = g.chests.constSlice()[0].at;
     const box = chest.block();
-    const approach = map.namedLocation("sword_approach").?.region();
+    const approach = map.namedLocation(driver.first_cave_in.approach).?.region();
     for ([_]f32{ -1, 1 }) |side| {
         for ([_]f32{ box.d, box.d + chest_reach }) |depth| {
             const corner = box.world(side * (box.w + chest_side_reach), depth);

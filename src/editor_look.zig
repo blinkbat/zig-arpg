@@ -25,7 +25,6 @@ const inspector_w = ui.inspector_w;
 const inspectorX = ui.inspectorX;
 const forest = ui.forest;
 const moss_ink = ui.moss_ink;
-const pale = ui.pale;
 const pen = ui.pen;
 const rule = ui.rule;
 const button = ui.button;

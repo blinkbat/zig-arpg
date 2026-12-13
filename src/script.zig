@@ -123,7 +123,10 @@ pub const Event = enum {
     }
 
     pub fn oneShot(event: Event) bool {
-        return event == .new_game or event == .first_movement or event == .map_start;
+        return switch (event) {
+            .new_game, .first_movement, .map_start => true,
+            .enter_location, .interact, .conditions_match, .boulders_landed, .chest_opened => false,
+        };
     }
 };
 pub const TargetKind = enum { flag, dialog, none };
@@ -221,18 +224,18 @@ pub const Trigger = struct {
 
     pub fn linkedTo(rule: *const Trigger, name: []const u8) bool {
         if (name.len == 0) return false;
-        if (std.ascii.eqlIgnoreCase(rule.location.items(), name)) return true;
+        if (sameLabel(rule.location.items(), name)) return true;
         for (rule.actions.items()) |*a| {
-            if (a.kind.usesBoulders() and std.ascii.eqlIgnoreCase(a.location.items(), name)) return true;
+            if (a.kind.usesBoulders() and sameLabel(a.location.items(), name)) return true;
         }
         return false;
     }
 
     pub fn renameLocation(rule: *Trigger, old: []const u8, name: LocationName) void {
         if (old.len == 0) return;
-        if (std.ascii.eqlIgnoreCase(rule.location.items(), old)) rule.location = name;
+        if (sameLabel(rule.location.items(), old)) rule.location = name;
         for (rule.actions.values.slice()) |*a| {
-            if (a.kind.usesBoulders() and std.ascii.eqlIgnoreCase(a.location.items(), old)) {
+            if (a.kind.usesBoulders() and sameLabel(a.location.items(), old)) {
                 a.location = name;
                 a.use_trigger_location = if (name.items().len == 0) false else null;
             }
@@ -460,6 +463,7 @@ pub fn label(value: []const u8) Label {
 }
 
 const World = @import("world.zig").World;
+const sameLabel = @import("world.zig").sameLabel;
 const Arena = @import("arena.zig").Arena;
 const Game = @import("game.zig").Game;
 const calc = @import("calc.zig");
@@ -469,9 +473,9 @@ pub fn controlsBoulders(w: *const World, location: []const u8) bool {
     if (location.len == 0) return false;
     for (w.script.triggers.items) |*rule| {
         if (!rule.enabled) continue;
-        if (rule.event == .boulders_landed and std.ascii.eqlIgnoreCase(rule.location.items(), location)) continue;
+        if (rule.event == .boulders_landed and sameLabel(rule.location.items(), location)) continue;
         for (rule.actions.items()) |*a| {
-            if (a.kind != .collapse_boulders or !std.ascii.eqlIgnoreCase(a.boulderLocation(rule), location)) continue;
+            if (a.kind != .collapse_boulders or !sameLabel(a.boulderLocation(rule), location)) continue;
             if (rule.canSchedule(rule.eventLocation(w) != null)) return true;
             break;
         }

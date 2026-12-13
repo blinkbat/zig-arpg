@@ -490,6 +490,7 @@ pub const shader_material_data = blk: {
 };
 
 pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
+    std.fmt.comptimePrint("const vec3 gradeLuma = vec3({d}, {d}, {d});\n", .{ grade_luma[0], grade_luma[1], grade_luma[2] }) ++
     render_target.glslChannels(Strata.Factors, "strata") ++ render_target.glslChannels(MaterialSettings, "material") ++
     render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl");
 // Saturation pivots on Rec. 709 luminance.

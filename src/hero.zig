@@ -190,7 +190,7 @@ pub const Rig = struct {
             r.hold(carry);
             r.hand = rl.math.vector3Lerp(r.hand, v(-0.25, climb.rung(1, 3), arena.terrain.Ladder.grip_reach), climb.weight);
             const phase = climb.travel * std.math.pi / arena.terrain.Ladder.rung_spacing;
-            for (&r.folds, [_]f32{ 0.35, 1 }) |*strip, length| {
+            for (&r.folds, motion.fold_weights) |*strip, length| {
                 for (strip, 0..) |*fold, i| {
                     const wave = phase + 0.48 * @as(f32, @floatFromInt(i)) - 0.8 * length;
                     fold.x += length * climb.weight * (0.055 * @sin(wave) + 0.014 * @sin(4 * g.time));

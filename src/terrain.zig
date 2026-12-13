@@ -260,6 +260,7 @@ fn clampedLast(x: f32) usize {
 
 fn floorCoord(x: f32, extent: f32) ?usize {
     if (x == extent) return @intFromFloat(lastCell(x));
+    if (!(@abs(x) <= extent)) return null;
     return coord(x);
 }
 
@@ -2234,6 +2235,9 @@ test "paint left past a shrunk floor leaves the floor flat" {
     const edge = testGround(&w);
     defer std.testing.allocator.destroy(edge);
     try std.testing.expect(!edge.flat and edge.highest > 0);
+    try std.testing.expectEqual(@as(f32, 0), edge.rise(16, 0));
+    try std.testing.expectEqual(@as(?usize, null), edge.surfaceCell(16, 0));
+    try std.testing.expect(edge.rise(9.8, 0) > 0);
 }
 
 test "a body a hair outside a face is pushed straight out of it" {

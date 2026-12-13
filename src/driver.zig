@@ -14,6 +14,23 @@ pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
 pub const new_game_phase = vision.phaseAtHour(9);
 const continuous_controls = [_]sim.Input.Field{ .move, .run, .aim, .guard, .heavy_held };
+const latest_controls = [_]sim.Input.Field{ .combat_press, .flick_target, .cycle_target, .heavy_release_aim, .guard_release_aim };
+
+comptime {
+    var buffered = [_]u8{0} ** std.meta.fields(sim.Input).len;
+    for (continuous_controls ++ latest_controls ++ sim.Input.latched_presses ++ sim.Input.toggled_presses) |field| buffered[@intFromEnum(field)] += 1;
+    for (sim.Input.combat_presses) |press| buffered[@intFromEnum(press.field)] += 1;
+    for (buffered, 0..) |count, i| if (count != 1) @compileError("The driver must buffer Input." ++ @tagName(@as(sim.Input.Field, @enumFromInt(i))) ++ " exactly once");
+}
+
+pub const first_cave_in = struct {
+    pub const approach = "sword_approach";
+    pub const boulders = "cave_in";
+
+    pub fn lookout(entry: world.Placement) @TypeOf(sim.v(0, 0, 0)) {
+        return sim.v(entry.x + 1.8, 0, entry.z + entry.shape.d * 0.5 - 0.25);
+    }
+};
 
 pub fn passTime(phase: f32, dt: f32, advance: bool) f32 {
     const start = if (advance) @mod(phase + vision.six_hours, 1) else phase;
@@ -56,10 +73,10 @@ pub const Driver = struct {
             @field(held, name) = @field(input, name);
             if (field != .aim or !d.pending.guard_pressed) @field(d.pending, name) = @field(held, name);
         }
-        if (input.toggle_lock) d.pending.toggle_lock = !d.pending.toggle_lock;
-        if (input.swap_weapon) d.pending.swap_weapon = !d.pending.swap_weapon;
-        if (input.swap_left) d.pending.swap_left = !d.pending.swap_left;
-        if (input.cycle_flask) d.pending.cycle_flask = !d.pending.cycle_flask;
+        inline for (sim.Input.toggled_presses) |press| {
+            const name = @tagName(press);
+            if (@field(input, name)) @field(d.pending, name) = !@field(d.pending, name);
+        }
         if (input.flick_target) |flick| d.pending.flick_target = flick;
         if (input.cycle_target != 0) d.pending.cycle_target = input.cycle_target;
         if (input.guard_pressed) {
@@ -399,8 +416,8 @@ test "the first cave seals the approach before the Wanderer reacts" {
     defer area.destroy();
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
-    const trigger = map.namedLocation("sword_approach").?;
-    const cave_in = map.namedLocation("cave_in").?;
+    const trigger = map.namedLocation(first_cave_in.approach).?;
+    const cave_in = map.namedLocation(first_cave_in.boulders).?;
     try std.testing.expectEqual(@as(usize, 4), area.dropBoulders().len);
     for (area.dropBoulders()) |*boulder| {
         const start = boulder.pose(area.groundMap()).foot;
@@ -415,7 +432,7 @@ test "the first cave seals the approach before the Wanderer reacts" {
     var d = Driver{};
     d.advance(&g, sim.tick, .{}, &map, area);
     try std.testing.expect(area.dropBoulders()[0].age == null);
-    g.pos = area.grounded(sim.v(trigger.x + 1.8, 0, trigger.z + trigger.shape.d * 0.5 - 0.25));
+    g.pos = area.grounded(first_cave_in.lookout(trigger.*));
     g.face = sim.v(0, 0, -1);
     const observation = g.pos;
     const initial_face = g.face;

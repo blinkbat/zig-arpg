@@ -118,9 +118,7 @@ pub const Motes = struct {
                     corners[3 - j] = .{ .p = rl.math.vector3Subtract(spine[e], half), .a = a };
                 }
                 for ([_][4]usize{ .{ 0, 1, 2, 3 }, .{ 3, 2, 1, 0 } }) |order| for (order) |c| {
-                    const color = m.color.fade(corners[c].a);
-                    gl.rlColor4ub(color.r, color.g, color.b, color.a);
-                    gl.rlVertex3f(corners[c].p.x, corners[c].p.y, corners[c].p.z);
+                    colorVertex(corners[c].p, m.color.fade(corners[c].a));
                 };
             };
         }
@@ -256,6 +254,8 @@ pub const Bounds = struct {
         return rl.math.vector3Distance(point, b.center) < b.radius;
     }
 };
+
+pub const Strike = union(enum) { idle, windup: f32, recover: f32 };
 
 pub const Marks = struct {
     bar: f32,

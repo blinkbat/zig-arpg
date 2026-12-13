@@ -1,4 +1,3 @@
-const Icon = @import("prompt_text.zig").Icon;
 const std = @import("std");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
@@ -208,10 +207,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
         hud.label(font, back, l.copy.x, footer, 16, 0, gold.fade(alpha));
     }
     if (max_scroll > 0) {
-        const scroll_pad = comptime Icon.dl.text() ++ " " ++ Icon.dr.text() ++ " Read more";
-        const scroll_mouse = comptime Icon.wheel.text() ++ " Read more";
-        const hint = if (pad) scroll_pad else scroll_mouse;
-        hud.right(font, hint, l.copy.x + l.copy.width, footer, 16, 0, gold.fade(alpha));
+        hud.right(font, controls.bindings.read_more.hint(pad), l.copy.x + l.copy.width, footer, 16, 0, gold.fade(alpha));
     }
 }
 

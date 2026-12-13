@@ -109,7 +109,7 @@ const Boulder = struct {
 
     fn matches(saved: Boulder, p: *const world.Placement) bool {
         return saved.x == p.x and saved.z == p.z and saved.seed == p.seed and
-            std.ascii.eqlIgnoreCase(saved.group.constSlice(), p.location_name.constSlice()) and
+            world.sameLabel(saved.group.constSlice(), p.location_name.constSlice()) and
             (saved.shape == null or std.meta.eql(saved.shape.?, Shape.of(p)));
     }
 };

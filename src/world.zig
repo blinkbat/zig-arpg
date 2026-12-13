@@ -178,6 +178,10 @@ pub const Kind = enum {
         };
     }
 
+    pub fn withoutVines(k: Kind) Kind {
+        return if (k == .vine_cave) .cave else k;
+    }
+
     pub fn has(k: Kind, field: Field) bool {
         return std.mem.indexOfScalar(Field, fieldsOf(k), field) != null;
     }
@@ -524,9 +528,14 @@ pub fn validDestination(name: []const u8) bool {
     return true;
 }
 
+pub const sameLabel = std.ascii.eqlIgnoreCase;
+
+pub fn titleName(text: []const u8) Name {
+    return boundedName(std.mem.trim(u8, boundedName(text).constSlice(), spacing));
+}
+
 pub fn boundedName(name: []const u8) Name {
-    var end = @min(name.len, name_capacity);
-    while (end < name.len and end > 0 and name[end] & 0xC0 == 0x80) end -= 1;
+    const end = @import("calc.zig").charStart(name, @min(name.len, name_capacity));
     var bounded = Name{ .buffer = @splat(0) };
     bounded.appendSliceAssumeCapacity(name[0..end]);
     return bounded;
@@ -576,7 +585,7 @@ pub const World = struct {
     }
 
     pub fn setName(w: *World, name: []const u8) void {
-        w.name = boundedName(std.mem.trim(u8, boundedName(name).constSlice(), spacing));
+        w.name = titleName(name);
     }
 
     pub fn add(w: *World, placement: Placement) !u32 {
@@ -617,7 +626,7 @@ pub const World = struct {
     pub fn namedDoor(w: *const World, name: []const u8) ?u32 {
         if (name.len == 0) return null;
         for (w.placements.items) |*p| {
-            if (std.ascii.eqlIgnoreCase(p.door_name.constSlice(), name)) return p.id;
+            if (sameLabel(p.door_name.constSlice(), name)) return p.id;
         }
         return null;
     }
@@ -625,7 +634,7 @@ pub const World = struct {
     pub fn namedLocation(w: *const World, name: []const u8) ?*const Placement {
         if (name.len == 0) return null;
         for (w.placements.items) |*p| {
-            if (p.kind == .location and std.ascii.eqlIgnoreCase(p.location_name.constSlice(), name)) return p;
+            if (p.kind == .location and sameLabel(p.location_name.constSlice(), name)) return p;
         }
         return null;
     }
@@ -914,10 +923,10 @@ pub fn accepted(p: Placement) bool {
     if (!largest_floor.contains(p.x, p.z) or !within(scale_limits, p.scale)) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
-    inline for (.{ .destination, .door_name, .target_door, .location_name }) |f| {
-        const value = &@field(p, @tagName(f));
-        if (value.len != 0 and (!p.kind.has(f) or !validDestination(value.constSlice()))) return false;
-    }
+    inline for (std.meta.fields(Placement)) |info| if (info.type == Name) {
+        const value = &@field(p, info.name);
+        if (value.len != 0 and (!p.kind.has(@field(Field, info.name)) or !validDestination(value.constSlice()))) return false;
+    };
     return !(p.kind == .arch and p.shape.top < masonry.archMinTop(p.shape.w));
 }
 

@@ -37,7 +37,7 @@ const SaveNotice = struct {
 
     fn draw(n: SaveNotice, font: rl.Font) void {
         const fade = vision.TerrainFade.seconds;
-        const alpha = calc.ease(n.age, 0, fade) * (1 - calc.ease(n.age, duration - fade, duration));
+        const alpha = calc.window(n.age, 0, fade, duration - fade, duration);
         if (alpha == 0) return;
         const view = hud.View.begin();
         defer rl.endMode2D();

@@ -123,7 +123,7 @@ pub const Mouse = enum {
     right_mouse,
     middle_click,
 
-    fn glyph(comptime m: Mouse) [:0]const u8 {
+    pub fn glyph(comptime m: Mouse) [:0]const u8 {
         return switch (m) {
             .left_click => Icon.left.text(),
             .shift_left_click => keyGlyph(.left_shift) ++ "+" ++ Icon.left.text(),
@@ -225,6 +225,14 @@ pub const bindings = struct {
             return if (pad) comptime "Flick " ++ Icon.rs.text() else comptime keyGlyph(previous_key) ++ " / " ++ keyGlyph(next_key) ++ " / " ++ Icon.wheel.text();
         }
     };
+    pub const read_more = struct {
+        pub const up_key: rl.KeyboardKey = .page_up;
+        pub const down_key: rl.KeyboardKey = .page_down;
+
+        pub fn hint(pad: bool) [:0]const u8 {
+            return if (pad) comptime Icon.dl.text() ++ " " ++ Icon.dr.text() ++ " Read more" else comptime Icon.wheel.text() ++ " Read more";
+        }
+    };
     pub const confirm = Binding.of(.{ .name = "Confirm", .key = .enter, .button = .A });
     // Menus treat the pause key as back too, so the hint advertises Esc.
     pub const back = Binding.of(.{ .name = "Back", .key = .backspace, .display_key = pause.key, .button = .B });
@@ -311,8 +319,8 @@ pub const DialogueInput = struct {
             .choice = for (choice_keys, 0..) |key, i| {
                 if (rl.isKeyPressed(key)) break i;
             } else null,
-            .page_up = rl.isKeyPressed(.page_up),
-            .page_down = rl.isKeyPressed(.page_down),
+            .page_up = rl.isKeyPressed(bindings.read_more.up_key),
+            .page_down = rl.isKeyPressed(bindings.read_more.down_key),
         };
     }
 

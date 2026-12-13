@@ -30,7 +30,7 @@ pub const SightBlocks = struct {
     const capacity = arena.max_sight_blocks + max_trees;
     pub const max_words = Bits.wordsFor(capacity);
     const Word = std.math.IntFittingRange(0, max_words);
-    const word_bits = @bitSizeOf(u64);
+    const word_bits = Bits.word_bits;
     const Range = struct { first: Word, end: Word };
 
     masks: [max_words]u64,

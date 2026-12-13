@@ -7,7 +7,6 @@ const jitter = @import("jitter.zig");
 const arena = @import("arena.zig");
 const terrain = arena.terrain;
 const wardrobe = @import("wardrobe.zig");
-const calc = @import("calc.zig");
 const editor = @import("editor.zig");
 const Editor = editor.Editor;
 const Orbit = editor.Orbit;

@@ -1098,7 +1098,7 @@ void shade() {
         glints += waterGlint(normalize(fire), n, reflected, fireColor * fireStrength(fire, power));
     }
     vec3 albedo = pow(base * (water ? 1.0 : 0.50 + 0.50 * paperGrain(texture0, grain, grainDx, grainDy)), vec3(displayGamma));
-    albedo = mix(albedo, vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), 0.20 * overcast);
+    albedo = mix(albedo, vec3(dot(albedo, gradeLuma)), 0.20 * overcast);
     vec3 linear = albedo * max(lighting, 0.0);
     if (lightning.w > 0.0 && !water && (ground || cliff || stone) && submerged <= 0.0) {
         float sheen = pow(max(dot(reflect(-view, n), lightning.xyz), 0.0), 14.0);

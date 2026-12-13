@@ -383,11 +383,11 @@ pub const View = struct {
             const kind = entry.value_ptr.*;
             switch (kind.group()) {
                 .trunk, .ruin, .fixture, .landform, .cliff, .container, .shrine, .prop, .bridge => layout_changed = true,
-                else => {},
+                .tuft, .foe, .wildlife, .item, .decor, .location => {},
             }
             if (!grove.baked(kind)) switch (kind.group()) {
                 .fixture, .landform, .container, .shrine => {},
-                else => continue,
+                .trunk, .tuft, .ruin, .foe, .cliff, .wildlife, .item, .prop, .decor, .bridge, .location => continue,
             };
             view.stamp += 1;
             const slot = try view.live.getOrPut(gpa, id);
@@ -1612,8 +1612,9 @@ const BrushEdge = struct {
         const z = b.center.z + p[1] * r;
         const top = b.e.overlayPoint(x, z);
         if (b.e.armed != .cover) return top;
-        const bed = v(x, arena.floor_y + b.e.riseAt(x, z), z);
-        if (top.y - bed.y <= 0.021) return top;
+        const rise = b.e.riseAt(x, z);
+        if (b.e.topAt(x, z) - rise <= 0.001) return top;
+        const bed = v(x, arena.floor_y + rise, z);
         const toward = if (b.camera.projection == .orthographic) b.camera.position.subtract(b.camera.target) else b.camera.position.subtract(bed);
         if (toward.y <= 0) return top;
         return bed.add(toward.scale((top.y - bed.y) / toward.y));

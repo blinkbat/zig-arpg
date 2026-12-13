@@ -114,7 +114,7 @@ pub fn swipeReach(item: @import("progression.zig").Item, sword_reach: f32) f32 {
         .mace => mace_head_end - blade_base_offset,
         .poleaxe => poleaxe_head_end - blade_base_offset + poleaxe_swipe_allowance,
         .spear => spear_tip - blade_base_offset,
-        else => sword_reach,
+        .sword, .bow, .wand, .staff, .buckler, .empty => sword_reach,
     };
 }
 

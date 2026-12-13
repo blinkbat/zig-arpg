@@ -146,12 +146,11 @@ fn captureCaveIn(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     defer reloadFixture(renderer, area);
     driver.restoreStartingCharacter(&g, driver.initialCharacter(world.first_cave));
     driver.startScript(&g, &map, area);
-    const entry = map.namedLocation("sword_approach").?;
-    g.pos = area.grounded(sim.v(entry.x + 1.8, 0, entry.z + entry.shape.d * 0.5 - 0.25));
+    g.pos = area.grounded(driver.first_cave_in.lookout(map.namedLocation(driver.first_cave_in.approach).?.*));
     var phase = vision.noon;
     driver.prime(&g, phase, area);
     var stepper = driver.Driver{};
-    const boulders = map.namedLocation("cave_in").?.id;
+    const boulders = map.namedLocation(driver.first_cave_in.boulders).?.id;
     var rolling = false;
     var impact = false;
     var landed_at: ?f32 = null;

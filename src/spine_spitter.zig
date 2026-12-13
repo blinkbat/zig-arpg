@@ -24,15 +24,13 @@ pub const marks = paper.Marks{ .bar = 2.48 * scale, .lock = 1.03 * scale };
 pub const crumble_hold: f32 = 1.48;
 pub const settle_time: f32 = crumble_hold - 0.12;
 
-pub const Shot = union(enum) { idle, windup: f32, recover: f32 };
-
 pub const Pose = struct {
     pos: V,
     face: V,
     fitting: Fitting = .{},
     stride: f32 = 0,
     pace: f32 = 0,
-    shot: Shot = .idle,
+    shot: paper.Strike = .idle,
     pitch: f32 = 0,
     clock: f32 = 0,
     slain: ?f32 = null,

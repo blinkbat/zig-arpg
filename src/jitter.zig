@@ -61,9 +61,13 @@ fn scaleRange(kind: Kind) Range {
     };
 }
 
+fn rollsYaw(kind: Kind) bool {
+    return kind.turns() and !kind.affectsTerrain() and !kind.bridge() and kind != .iron_gate;
+}
+
 pub fn bounds(kind: Kind) Bounds {
     return .{
-        .yaw = if (kind.turns() and !kind.affectsTerrain() and !kind.bridge() and kind != .iron_gate) .{ .lo = 0, .hi = 360 } else still,
+        .yaw = if (rollsYaw(kind)) .{ .lo = 0, .hi = 360 } else still,
         .lean = .{ .lo = 0, .hi = leanLimit(kind) },
         .scale = scaleRange(kind),
     };
@@ -105,7 +109,7 @@ pub fn newSeed(random: std.Random) u64 {
 pub fn reroll(p: Placement, random: std.Random) Placement {
     const fresh = roll(p.kind, random, p.x, p.z);
     var next = p;
-    if (!p.kind.sited() and !p.kind.bridge() and p.kind != .iron_gate) next.yaw = fresh.yaw;
+    if (rollsYaw(p.kind) and !p.kind.sited()) next.yaw = fresh.yaw;
     next.lean = fresh.lean;
     next.lean_dir = fresh.lean_dir;
     next.scale = fresh.scale;
@@ -472,6 +476,15 @@ test "a ghost's jitter stays inside its kind's bounds and the map's load limits,
             edge.scale = scale;
             try std.testing.expect(world.accepted(edge));
         }
+    }
+}
+
+test "a re-roll keeps the yaw of every kind placement never turns at random" {
+    var prng = std.Random.DefaultPrng.init(9);
+    for (std.enums.values(Kind)) |kind| {
+        if (rollsYaw(kind) and !kind.sited()) continue;
+        const p = Placement{ .kind = kind, .x = 1, .z = 2, .yaw = 90 };
+        try std.testing.expectEqual(@as(f32, 90), reroll(p, prng.random()).yaw);
     }
 }
 

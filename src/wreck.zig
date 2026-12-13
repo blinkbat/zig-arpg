@@ -31,11 +31,13 @@ pub fn draft(kind: world.Kind) f32 {
     };
 }
 
+const hull_top: f32 = 0.85;
+
 pub fn block(p: world.Placement) masonry.Block {
     const turn = masonry.Turn.of(p.yaw);
     const mid = turn.apply(0, -0.38 * p.scale);
     const bottom = masonry.floor_y + p.lift;
-    return .{ .x = p.x + mid.x, .z = p.z + mid.y, .w = 0.79 * p.scale, .d = 1.72 * p.scale, .bottom = bottom, .top = bottom + 0.85 * p.scale, .turn = turn };
+    return .{ .x = p.x + mid.x, .z = p.z + mid.y, .w = 0.79 * p.scale, .d = 1.72 * p.scale, .bottom = bottom, .top = bottom + hull_top * p.scale, .turn = turn };
 }
 
 pub const bow_blocks = 2;
@@ -57,8 +59,8 @@ pub fn bowBlocks(p: world.Placement) [bow_blocks]masonry.Block {
             .w = width * p.scale,
             .d = 0.5 * calc.lengthXZ(delta) + 0.12 * p.scale,
             .bottom = foot.y,
-            .top = @max(foot.y + 0.85 * p.scale, a.y, b.y),
-            .turn = if (calc.lengthXZ(delta) > 0.001) .of(std.math.radiansToDegrees(std.math.atan2(delta.x, delta.z))) else turn,
+            .top = @max(foot.y + hull_top * p.scale, a.y, b.y),
+            .turn = if (calc.lengthXZ(delta) > 0.001) .of(std.math.radiansToDegrees(calc.yawOf(delta))) else turn,
         };
     }
     return result;

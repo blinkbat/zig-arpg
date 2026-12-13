@@ -24,10 +24,7 @@ pub const Phase = enum {
     fog,
 
     fn rainy(phase: Phase) bool {
-        return switch (phase) {
-            .light, .moderate, .storm => true,
-            else => false,
-        };
+        return showerBounds(phase) != null;
     }
 };
 
@@ -95,7 +92,7 @@ fn showerBounds(phase: Phase) ?[2]Shower {
             .{ .strength = 1.12, .density = 0.82, .fall = 1.30, .streak = 0.76, .slant = 0.32, .ripple = 0.78, .gust = 0.06 },
             .{ .strength = 1.38, .density = 1, .fall = 1.65, .streak = 1.23, .slant = 0.72, .ripple = 1.09, .gust = 0.24 },
         },
-        else => null,
+        .clear, .clearing, .birds, .fair, .fog => null,
     };
 }
 
@@ -275,7 +272,7 @@ pub const Weather = struct {
             .light => std.math.lerp(0.15, 0.33, roll),
             .moderate => std.math.lerp(0.43, 0.67, roll),
             .storm => 1,
-            else => 0,
+            .clear, .clearing, .birds, .fair, .fog => 0,
         };
         const duration = if (target > w.cloud_from) cloud_build else cloud_clear;
         return std.math.lerp(w.cloud_from, target, calc.ease(age, 0, duration));
@@ -320,7 +317,7 @@ pub const Weather = struct {
         const turn_seed = seed +% (@as(u32, @intFromFloat(cycle)) *% seed_step);
         const from = heading(turn_seed);
         const to = heading(turn_seed +% seed_step);
-        const arc = @mod(to - from + std.math.pi, std.math.tau) - std.math.pi;
+        const arc = calc.wrapAngle(to - from);
         const angle = from + arc * calc.ease(cycle - @floor(cycle), 0.58, 1);
         return v(@cos(angle) * slant, 0, @sin(angle) * slant);
     }
@@ -421,10 +418,10 @@ fn drawSplash(landing: V, event: u32, progress: f32, right: V, up: V, color: rl.
     for (points, [_]f32{ 1, 0.72 }) |point, size| {
         const x = width * size;
         const y = x * 1.35;
-        colorVertex(paper.along(point, right, -x), color);
-        colorVertex(paper.along(point, up, -y), color);
-        colorVertex(paper.along(point, right, x), color);
-        colorVertex(paper.along(point, up, y), color);
+        paper.colorVertex(paper.along(point, right, -x), color);
+        paper.colorVertex(paper.along(point, up, -y), color);
+        paper.colorVertex(paper.along(point, right, x), color);
+        paper.colorVertex(paper.along(point, up, y), color);
     }
 }
 
@@ -484,11 +481,6 @@ fn shower(w: Weather, s: Shower, strength: f32, eye: V, camera: rl.Camera3D, fla
     };
 }
 
-fn colorVertex(p: V, color: rl.Color) void {
-    gl.rlColor4ub(color.r, color.g, color.b, color.a);
-    gl.rlVertex3f(p.x, p.y, p.z);
-}
-
 fn dodgeChannel(light: f32) u8 {
     return calc.toByte(light / (1 - light));
 }
@@ -521,7 +513,7 @@ const Beam = struct {
             for ([_][2]usize{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |corner| {
                 const lane = half + corner[0];
                 const level = band + corner[1];
-                colorVertex(points[level][lane], if (lane == 1 and level == 1) core else .black);
+                paper.colorVertex(points[level][lane], if (lane == 1 and level == 1) core else .black);
             }
         };
     }
@@ -576,10 +568,10 @@ fn beams(spell: SunbeamSpell, seed: u32, sun: V, camera: rl.Camera3D, fog: *cons
             const opacity = 78 * mote.opacity * @min(ray.opacity, spell.opacity * fog.groundRenderOpacity(mote.pos, fade));
             if (opacity < 1) continue;
             const color = tint(255, 228, 170, opacity);
-            colorVertex(paper.along(mote.pos, view.right, -mote.size), color);
-            colorVertex(paper.along(mote.pos, view.up, -mote.size), color);
-            colorVertex(paper.along(mote.pos, view.right, mote.size), color);
-            colorVertex(paper.along(mote.pos, view.up, mote.size), color);
+            paper.colorVertex(paper.along(mote.pos, view.right, -mote.size), color);
+            paper.colorVertex(paper.along(mote.pos, view.up, -mote.size), color);
+            paper.colorVertex(paper.along(mote.pos, view.right, mote.size), color);
+            paper.colorVertex(paper.along(mote.pos, view.up, mote.size), color);
         }
     }
 }

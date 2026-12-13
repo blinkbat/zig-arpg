@@ -159,8 +159,8 @@ pub const State = struct {
                 }
             },
             .passives => {
-                const x = @as(f32, @floatFromInt(@intFromBool(input.right))) - @as(f32, @floatFromInt(@intFromBool(input.left)));
-                const y = @as(f32, @floatFromInt(@intFromBool(input.down))) - @as(f32, @floatFromInt(@intFromBool(input.up)));
+                const x: f32 = @floatFromInt(controls.axisStep(input.right, input.left));
+                const y: f32 = @floatFromInt(controls.axisStep(input.down, input.up));
                 if (x != 0 or y != 0) {
                     s.focus = stepNode(panel, s.focus, v(x, y));
                     s.message = null;

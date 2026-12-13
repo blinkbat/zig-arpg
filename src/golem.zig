@@ -1000,7 +1000,7 @@ fn armTouches(pose: Pose, arm: Pillar, target: V, target_radius: f32, margin: f3
     for (arm.points[1..], 1..) |point, i| {
         const at = pose.world(point);
         const radius = target_radius + margin + scale * @max(arm.radii[i - 1], arm.radii[i]) * 1.1;
-        if (calc.distSquaredXZ(calc.closestPointXZ(previous, at, target, 0, 1), target) <= radius * radius) return true;
+        if (calc.segmentReachesXZ(previous, at, target, radius)) return true;
         previous = at;
     }
     return calc.distXZ(pose.worldFist(), target) <= fist_radius + target_radius + margin;

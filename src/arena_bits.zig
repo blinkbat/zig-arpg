@@ -1,4 +1,4 @@
-const word_bits = @bitSizeOf(u64);
+pub const word_bits = @bitSizeOf(u64);
 
 pub fn wordsFor(n: usize) usize {
     return (n + word_bits - 1) / word_bits;

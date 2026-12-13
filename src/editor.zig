@@ -1077,7 +1077,7 @@ pub const Editor = struct {
             if (e.selected(p.id)) continue;
             const linked = if (p.isDropBoulder()) link: {
                 for (locations.items) |*name| {
-                    if (std.ascii.eqlIgnoreCase(p.location_name.constSlice(), name.constSlice())) break :link true;
+                    if (world.sameLabel(p.location_name.constSlice(), name.constSlice())) break :link true;
                 }
                 break :link false;
             } else link: {
@@ -1346,7 +1346,7 @@ pub const Editor = struct {
 
     fn targetsLocalDoor(e: *const Editor, p: *const Placement, name: []const u8) bool {
         return p.kind.has(.target_door) and e.localDestination(p.destination.constSlice()) and
-            std.ascii.eqlIgnoreCase(p.target_door.constSlice(), name);
+            world.sameLabel(p.target_door.constSlice(), name);
     }
 
     fn retargetDoor(p: *Placement, target: world.Name) void {
@@ -1381,7 +1381,7 @@ pub const Editor = struct {
             try affected.append(gpa, id);
             if (old.location_name.len != 0) {
                 for (e.map.placements.items) |*p| {
-                    if (p.isDropBoulder() and std.ascii.eqlIgnoreCase(p.location_name.constSlice(), old.location_name.constSlice())) {
+                    if (p.isDropBoulder() and world.sameLabel(p.location_name.constSlice(), old.location_name.constSlice())) {
                         try affected.append(gpa, p.id);
                     }
                 }
@@ -1609,7 +1609,7 @@ pub const Editor = struct {
             .add_door_vines, .remove_door_vines => {
                 const Vines = struct {
                     fn change(kind: Kind, p: *Placement) bool {
-                        if (p.kind == kind or (p.kind != .cave and p.kind != .vine_cave)) return false;
+                        if (p.kind == kind or p.kind.withoutVines() != .cave) return false;
                         p.kind = kind;
                         return true;
                     }
@@ -2025,7 +2025,7 @@ pub const Editor = struct {
     pub fn setMapTitle(e: *Editor, title: []const u8) !void {
         if (e.gesture != null) try e.endGesture();
         const before = e.map.name;
-        const after = world.boundedName(std.mem.trim(u8, title, " \t"));
+        const after = world.titleName(title);
         if (std.mem.eql(u8, before.constSlice(), after.constSlice())) return;
         try e.commit(.{ .title = .{ .before = before, .after = after } });
         e.map.name = after;

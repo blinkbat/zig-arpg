@@ -43,10 +43,7 @@ pub fn width(font: rl.Font, s: [:0]const u8, size: f32, spacing: f32) f32 {
 }
 
 pub fn copyText(buffer: []u8, value: []const u8) [:0]u8 {
-    var end = @min(buffer.len - 1, value.len);
-    if (end < value.len) {
-        while (end > 0 and value[end] & 0xc0 == 0x80) end -= 1;
-    }
+    const end = calc.charStart(value, @min(buffer.len - 1, value.len));
     @memcpy(buffer[0..end], value[0..end]);
     buffer[end] = 0;
     return buffer[0..end :0];
@@ -55,8 +52,7 @@ pub fn copyText(buffer: []u8, value: []const u8) [:0]u8 {
 pub fn fitText(font: rl.Font, text: [:0]u8, max_width: f32, size: f32) [:0]const u8 {
     var end = text.len;
     while (end > 0 and width(font, text[0..end :0], size, 0) > max_width) {
-        end -= 1;
-        while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
+        end = calc.charStart(text, end - 1);
         text[end] = 0;
     }
     return text[0..end :0];
@@ -929,7 +925,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         rl.beginBlendMode(.additive);
         if (g.mana_flash > 0) smallBorder(outset(mana_bar, meter_border_pad), hudManaFlash(g.mana_flash));
         if (g.stamina_flash > 0) {
-            const amber = col(246, 179, 92, @intFromFloat(235 * stamina_fade));
+            const amber = flashAmber(235.0 / 255.0 * stamina_fade);
             smallBorder(outset(sb, meter_border_pad), amber);
         }
         rl.endBlendMode();
@@ -1045,8 +1041,12 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
 const panel_inset: f32 = 26;
 const rule_gap: f32 = 11;
 const row_step: f32 = 30;
+fn flashAmber(opacity: f32) rl.Color {
+    return col(246, 179, 92, calc.toByte(opacity));
+}
+
 fn hudManaFlash(time: f32) rl.Color {
-    return col(246, 179, 92, calc.toByte(calc.ramp(time, 0, sim.stamina_flash_time)));
+    return flashAmber(calc.ramp(time, 0, sim.stamina_flash_time));
 }
 
 const listed = [_]@import("controls.zig").Binding{ bindings.attack, bindings.heavy, bindings.swap_weapon, bindings.swap_left, bindings.guard, bindings.parry, bindings.roll, bindings.drink_flask, bindings.cycle_flask, bindings.interact, bindings.advance, bindings.tome, bindings.pause };

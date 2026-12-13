@@ -1,4 +1,4 @@
-// Shared by build.zig, which embeds the maps, and world.zig, which loads and saves them.
+// Shared by build.zig, which embeds the maps, and the game, which loads and saves them.
 const std = @import("std");
 
 pub const dir_name = "worlds";

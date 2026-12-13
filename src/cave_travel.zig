@@ -74,9 +74,7 @@ const DoorAnchor = struct {
     fn resolve(anchor: DoorAnchor, map_: *const world.World) ?u32 {
         if (map_.namedDoor(anchor.name.items())) |id| return id;
         for (map_.placements.items) |*p| {
-            const same_kind = anchor.kind == p.kind or
-                (anchor.kind == .cave and p.kind == .vine_cave) or
-                (anchor.kind == .vine_cave and p.kind == .cave);
+            const same_kind = anchor.kind.withoutVines() == p.kind.withoutVines();
             if (same_kind and anchor.x == p.x and anchor.z == p.z and anchor.seed == p.seed) return p.id;
         }
         return null;

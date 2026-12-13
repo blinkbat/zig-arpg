@@ -2,6 +2,12 @@ const std = @import("std");
 const V = @import("raylib").Vector3;
 const v = V.init;
 
+pub fn charStart(bytes: []const u8, i: usize) usize {
+    var at = i;
+    while (at > 0 and at < bytes.len and bytes[at] & 0xc0 == 0x80) at -= 1;
+    return at;
+}
+
 pub fn ramp(t: f32, lo: f32, hi: f32) f32 {
     return std.math.clamp((t - lo) / (hi - lo), 0, 1);
 }
@@ -181,6 +187,10 @@ pub fn closestPointXZ(a: V, b: V, point: V, lo: f32, hi: f32) V {
     const dot = (point.x - a.x) * dx + (point.z - a.z) * dz;
     const t = std.math.clamp(dot / @max(1e-12, dx * dx + dz * dz), lo, hi);
     return v(a.x + t * dx, a.y + t * (b.y - a.y), a.z + t * dz);
+}
+
+pub fn segmentReachesXZ(a: V, b: V, target: V, radius: f32) bool {
+    return distSquaredXZ(closestPointXZ(a, b, target, 0, 1), target) <= radius * radius;
 }
 
 test "a descending ray hits a plane below its start and misses one above it" {

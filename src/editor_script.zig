@@ -14,7 +14,6 @@ const World = @import("world.zig").World;
 const Viewer = @import("hero_view.zig").Viewer;
 const Looks = @import("wardrobe.zig").Looks;
 const R = rl.Rectangle.init;
-const V = rl.Vector2.init;
 const Id = script.Id;
 
 const Page = enum { dialogue, triggers, flags };
@@ -238,6 +237,14 @@ pub const Workspace = struct {
         return .none;
     }
 
+    fn fieldText(s: *const Workspace, data: *const script.Script, field: Field, color: *[7]u8) []const u8 {
+        return switch (s.page) {
+            .dialogue => source(data.line(s.line_id).?, field, color),
+            .triggers => triggerText(&data.triggers.items[script.Script.index(data.triggers.items, s.selected).?], field),
+            .flags => data.flags.items[script.Script.index(data.flags.items, s.selected).?].name.items(),
+        };
+    }
+
     fn apply(s: *Workspace, e: *Editor, command: Command) !void {
         s.notice = null;
         switch (command) {
@@ -252,6 +259,7 @@ pub const Workspace = struct {
                 s.line_id = 0;
                 s.list_scroll = 0;
                 s.detail_scroll = 0;
+                s.normalize(&e.map.script);
                 return;
             },
             .select => |id| {
@@ -282,14 +290,8 @@ pub const Workspace = struct {
                 return;
             },
             .text => |field| {
-                const data = &e.map.script;
                 var color: [7]u8 = undefined;
-                const value = switch (s.page) {
-                    .dialogue => source(data.line(s.line_id).?, field, &color),
-                    .triggers => triggerText(&data.triggers.items[script.Script.index(data.triggers.items, s.selected).?], field),
-                    .flags => data.flags.items[script.Script.index(data.flags.items, s.selected).?].name.items(),
-                };
-                s.edit = Edit.init(field, value);
+                s.edit = Edit.init(field, s.fieldText(&e.map.script, field, &color));
                 if (isBackground(field)) s.edit.?.all = true;
                 while (rl.getCharPressed() > 0) {}
                 return;
@@ -311,14 +313,8 @@ pub const Workspace = struct {
         }
         if (command == .apply_text) {
             const edit = &s.edit.?;
-            const data = &e.map.script;
             var color: [7]u8 = undefined;
-            const current = switch (s.page) {
-                .dialogue => source(data.line(s.line_id).?, edit.field, &color),
-                .triggers => triggerText(&data.triggers.items[script.Script.index(data.triggers.items, s.selected).?], edit.field),
-                .flags => data.flags.items[script.Script.index(data.flags.items, s.selected).?].name.items(),
-            };
-            if (std.mem.eql(u8, current, edit.bytes.constSlice())) {
+            if (std.mem.eql(u8, s.fieldText(&e.map.script, edit.field, &color), edit.bytes.constSlice())) {
                 s.edit = null;
                 return;
             }
@@ -481,13 +477,13 @@ pub const Workspace = struct {
         var list = Column.init(l.sidebar, s.list_scroll);
         switch (s.page) {
             .dialogue => for (data.lines.items) |*line| {
-                if (line.dialog == 0) p.button(list.row(), named(line.name.items(), "Untitled conversation"), .{ .select = line.id }, s.selected == line.id);
+                if (line.dialog == 0) p.button(list.row(), dialogLabel(line), .{ .select = line.id }, s.selected == line.id);
             },
             .triggers => for (data.triggers.items) |*rule| {
                 p.button(list.row(), named(rule.name.items(), "Untitled trigger"), .{ .select = rule.id }, s.selected == rule.id);
             },
             .flags => for (data.flags.items) |*flag| {
-                p.button(list.row(), named(flag.name.items(), "Untitled flag"), .{ .select = flag.id }, s.selected == flag.id);
+                p.button(list.row(), flagLabel(flag), .{ .select = flag.id }, s.selected == flag.id);
             },
         }
         p.unclip();
@@ -551,7 +547,7 @@ pub const Workspace = struct {
         p.button(cell(header, 4, 3), "Add trigger", .link_trigger, false);
         const nav = col.row();
         const chooser = cell(nav, 3, 0);
-        p.button(R(chooser.x, chooser.y, chooser.width * 2 + gutter, chooser.height), named(line.name.items(), "Untitled line"), .{ .pick = .{ .kind = .line } }, false);
+        p.button(R(chooser.x, chooser.y, chooser.width * 2 + gutter, chooser.height), lineLabel(line), .{ .pick = .{ .kind = .line } }, false);
         p.button(cell(nav, 3, 2), "+ Line", if (data.lines.items.len < script.max_lines) .add_line else null, false);
         col.field(p, if (root) "Conversation" else "Line name", named(line.name.items(), "Untitled"), .{ .text = .{ .kind = .name } });
         const has_portrait = line.portrait != .none;
@@ -719,7 +715,7 @@ pub const Workspace = struct {
             .line, .branch, .choice_branch => {
                 if (pick.kind != .line) options.add(0, "End conversation");
                 for (data.lines.items) |*line| {
-                    if (line.root() == s.selected) options.add(line.id, named(line.name.items(), "Untitled line"));
+                    if (line.root() == s.selected) options.add(line.id, lineLabel(line));
                 }
             },
             .portrait => for (std.enums.values(script.Portrait)) |value| options.add(@intFromEnum(value), portraitName(value)),
@@ -831,19 +827,31 @@ fn portraitName(portrait: script.Portrait) []const u8 {
     return if (@import("hero_view.zig").portraitModel(portrait)) |model| model.name() else "No portrait";
 }
 
+fn lineLabel(line: *const script.Line) []const u8 {
+    return named(line.name.items(), "Untitled line");
+}
+
+fn dialogLabel(line: *const script.Line) []const u8 {
+    return named(line.name.items(), "Untitled conversation");
+}
+
+fn flagLabel(flag: *const script.Flag) []const u8 {
+    return named(flag.name.items(), "Untitled flag");
+}
+
 fn lineName(data: *const script.Script, id: Id) []const u8 {
     const line = data.line(id) orelse return "End conversation";
-    return named(line.name.items(), "Untitled line");
+    return lineLabel(line);
 }
 
 fn dialogName(data: *const script.Script, id: Id) []const u8 {
     const line = data.line(id) orelse return "Choose conversation";
-    return named(line.name.items(), "Untitled conversation");
+    return dialogLabel(line);
 }
 
 fn flagName(data: *const script.Script, id: Id, fallback: []const u8) []const u8 {
     const at = script.Script.index(data.flags.items, id) orelse return fallback;
-    return named(data.flags.items[at].name.items(), "Untitled flag");
+    return flagLabel(&data.flags.items[at]);
 }
 
 fn targetName(data: *const script.Script, kind: script.TargetKind, id: Id) []const u8 {
@@ -875,11 +883,11 @@ const ChoiceList = struct {
     }
 
     fn dialogs(list: *ChoiceList, data: *const script.Script) void {
-        for (data.lines.items) |*line| if (line.dialog == 0) list.add(line.id, named(line.name.items(), "Untitled conversation"));
+        for (data.lines.items) |*line| if (line.dialog == 0) list.add(line.id, dialogLabel(line));
     }
 
     fn flags(list: *ChoiceList, data: *const script.Script) void {
-        for (data.flags.items) |*flag| list.add(flag.id, named(flag.name.items(), "Untitled flag"));
+        for (data.flags.items) |*flag| list.add(flag.id, flagLabel(flag));
     }
 };
 
@@ -1070,9 +1078,7 @@ const Edit = struct {
     }
 
     fn prev(e: *const Edit) usize {
-        var i = e.cursor -| 1;
-        while (i > 0 and e.bytes.buffer[i] & 0xc0 == 0x80) i -= 1;
-        return i;
+        return @import("calc.zig").charStart(&e.bytes.buffer, e.cursor -| 1);
     }
 
     fn next(e: *const Edit) usize {

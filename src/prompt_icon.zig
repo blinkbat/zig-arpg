@@ -279,9 +279,7 @@ const prompt_edge = rgb(0x6a604e);
 const prompt_lip = rgb(0x0c0a08);
 const prompt_ink = rgb(0xe2d2b4);
 
-fn rgb(value: u24) rl.Color {
-    return rl.Color.init(@truncate(value >> 16), @truncate(value >> 8), @truncate(value), 255);
-}
+const rgb = @import("canvas.zig").rgb;
 
 fn fade(color: rl.Color, alpha: f32) rl.Color {
     return color.fade(alpha);

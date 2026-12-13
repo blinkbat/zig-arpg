@@ -191,7 +191,7 @@ fn growthFacets(s: Site, growth: Growth) [growth_facets]Tri {
 }
 
 fn facetNormal(tri: Tri) V {
-    return vm.vector3Normalize(vm.vector3CrossProduct(vm.vector3Subtract(tri[1], tri[0]), vm.vector3Subtract(tri[2], tri[0])));
+    return vm.vector3Normalize(paper.triNormal(tri[0], tri[1], tri[2]));
 }
 
 fn middle(tri: Tri) V {
@@ -314,7 +314,7 @@ pub fn lightPower(glow: f32, opacity: f32) f32 {
 }
 
 fn facesAway(tri: Tri, from: V) f32 {
-    return vm.vector3DotProduct(vm.vector3CrossProduct(vm.vector3Subtract(tri[1], tri[0]), vm.vector3Subtract(tri[2], tri[0])), vm.vector3Subtract(middle(tri), from));
+    return vm.vector3DotProduct(paper.triNormal(tri[0], tri[1], tri[2]), vm.vector3Subtract(middle(tri), from));
 }
 
 test "seeded crystal motes drift at different heights and fade at either end of their lives" {

@@ -83,7 +83,7 @@ pub const Head = struct {
     pub const rod_sides = 4;
 
     pub fn point(head: Head, local: V) V {
-        return head.pos.add(calc.leftXZ(head.face).negate().scale(local.x)).add(up.scale(local.y)).add(head.face.scale(local.z));
+        return @import("melee.zig").worldPoint(head.pos, head.face, 0, local);
     }
 };
 
@@ -104,7 +104,7 @@ pub const Pose = struct {
     lead: End = .front,
     stride: f32 = 0,
     pace: f32 = 0,
-    snap: union(enum) { idle, windup: f32, recover: f32 } = .idle,
+    snap: paper.Strike = .idle,
     slain: f32 = 0,
     fate: u32 = 0,
     fitting: wardrobe.Fitting = .{},

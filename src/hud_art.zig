@@ -240,7 +240,7 @@ pub fn engravedAt(font: rl.Font, s: [:0]const u8, at: f32, anchor: Align, y: f32
         var bytes: i32 = 0;
         const ch = rl.getCodepointNext(s[offset..], &bytes);
         offset += @intCast(bytes);
-        const i: usize = @intCast(rl.getGlyphIndex(font, ch));
+        const i = glyphIndex(font, ch);
         const glyph = font.glyphs[i];
         const src = font.recs[i];
         if (ch != ' ' and src.height > 0) {

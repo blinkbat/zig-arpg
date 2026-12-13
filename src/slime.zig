@@ -34,7 +34,7 @@ pub const spit_chunk: f32 = 1.5;
 pub const heal_mote_time: f32 = 0.94;
 pub const heal_mote_count = 12;
 const crystal_glow_center = v(0.14, 0.30, 0.14);
-const crown_tilt: f32 = 0.19;
+const crown_roll = calc.Rotation.of(-0.19);
 
 pub const Pose = struct {
     pos: V,
@@ -71,7 +71,7 @@ pub const Pose = struct {
     }
 
     fn crownPoint(p: Pose, seat: V, a: V) V {
-        const leaned = v(a.x * @cos(crown_tilt) + a.y * @sin(crown_tilt), a.y * @cos(crown_tilt) - a.x * @sin(crown_tilt), a.z);
+        const leaned = crown_roll.rollAbout(a, 0);
         return melee.bodyPoint(seat, p.face, 0, 0, v(leaned.x, leaned.y * p.height_scale, leaned.z).scale(p.size));
     }
 
