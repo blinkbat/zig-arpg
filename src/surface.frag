@@ -544,6 +544,32 @@ float shoreRipples(vec2 p, float shore, float shoreWidth, float swell) {
     return ridgeFoam * line * reach * strength * (0.5 + 0.5 * swell);
 }
 
+float murkwaterBubble(vec2 p, float footprint) {
+    const float tile = 2.4, domeTime = 0.55, ringTime = 0.72;
+    ivec2 cell = ivec2(floor(p / tile));
+    uint seed = patchHash(cell);
+    float period = mix(8.0, 14.0, float(seed & 0xffu) / 255.0);
+    float clock = time + period * float((seed >> 8) & 0xffffu) / 65536.0;
+    float age = mod(clock, period);
+    if (age >= domeTime + ringTime) return 0.0;
+    uint spot = patchHash(cell + int(floor(clock / period)) * ivec2(571, 2083));
+    vec2 center = (vec2(cell) + mix(vec2(0.22), vec2(0.78), vec2(spot & 0xffu, (spot >> 8) & 0xffu) / 255.0)) * tile;
+    vec2 at = p - center;
+    float distance = length(at);
+    float blur = clamp(footprint * 0.55, 0.01, 0.11);
+    float size = mix(0.12, 0.19, float((spot >> 16) & 0xffu) / 255.0);
+    if (age < domeTime) {
+        float t = age / domeTime;
+        float radius = size * mix(0.45, 1.0, t);
+        float dome = 1.0 - smoothstep(radius - blur, radius + blur, distance);
+        float gleam = 1.0 - smoothstep(radius * 0.16, radius * 0.42 + blur, length(at - radius * vec2(-0.34, -0.32)));
+        return dome * (0.66 * gleam - 0.19) * smoothstep(0.0, 0.24, t) * (1.0 - smoothstep(0.83, 1.0, t));
+    }
+    float t = (age - domeTime) / ringTime;
+    float ring = 1.0 - smoothstep(0.018, 0.018 + blur, abs(distance - mix(size, size + 0.19, t)));
+    return 0.32 * ring * smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.18, 1.0, t));
+}
+
 uniform vec3 rain;
 const float dropMargin = 0.15;
 const float rippleCell = 0.55, rippleRate = 1.3, rippleReach = 0.9, rippleRing = 0.06, rippleWave = 0.14, rippleSlope = 0.55;
@@ -868,7 +894,8 @@ void shade() {
     }
     bool landform = terrainPass && paperUV.x == 0.0 && paperUV.y < groundTag + landTagTolerance;
     bool cliff = landform && landTagged(cliffTag);
-    bool water = landform && landTagged(waterTag);
+    bool murkwater = landform && landTagged(murkwaterTag);
+    bool water = murkwater || (landform && landTagged(waterTag));
     if (mirrorPass) {
         if (position.y < waterPlane) discard;
         n = -n;
@@ -1003,7 +1030,13 @@ void shade() {
     float foam = 0.0;
     vec3 backdrop = vec3(0.0);
     vec2 waveSlope = vec2(0.0);
-    if (water) {
+    if (murkwater) {
+        n = vec3(0.0, 1.0, 0.0);
+        alpha = 1.0;
+        float sediment = 0.74 * smoothNoise(position.xz * 1.3) + 0.26 * smoothNoise(position.xz * 4.8);
+        float bank = 1.0 - smoothstep(0.025, 0.34, shore);
+        base = mix(vec3(0.22, 0.29, 0.17), vec3(0.37, 0.45, 0.24), 0.68 * sediment + 0.32 * bank);
+    } else if (water) {
         vec2 p = position.xz;
         float swell;
         waveSlope = waterWaves(p, swell).xy * waterRipples();
@@ -1027,6 +1060,10 @@ void shade() {
     if (sight == 0.0) {
         finalColor = overBackdrop(mix(murk, memory, known), alpha, water, backdrop);
         return;
+    }
+    if (murkwater) {
+        float bubble = murkwaterBubble(position.xz, footprint) * smoothstep(0.03, 0.19, shore);
+        base = mix(base * (1.0 + min(bubble, 0.0)), vec3(0.70, 0.75, 0.43), max(bubble, 0.0));
     }
     vec3 view = normalize(towardEye);
     vec3 reflected = water ? reflect(-view, n) : vec3(0.0);
@@ -1068,7 +1105,7 @@ void shade() {
         linear += flash * (0.14 * sheen * strike * strikeVisibility);
     }
     if (water) {
-        float reflection = waterReflectionGain * waterReflection();
+        float reflection = waterReflectionGain * waterReflection() * (murkwater ? 0.26 : 1.0);
         vec4 scene = vec4(0.0);
         float coverage = 0.0;
         bool floating = false;

@@ -11,6 +11,7 @@ const golem_model = @import("golem.zig");
 const pib_model = @import("pib.zig");
 const slime_model = @import("slime.zig");
 const spitter = @import("spine_spitter.zig");
+const centipede = @import("twinned_centipede.zig");
 pub const progression = @import("progression.zig");
 
 pub const V = rl.Vector3;
@@ -281,6 +282,17 @@ fn separationShare(a: ?arena.Climb, b: ?arena.Climb, share: f32) ?f32 {
     return if (b == null) 0 else null;
 }
 
+fn keepClear(foe: *const Foe, pos: *V, spacing: f32, flies: bool, area: *arena.Arena, hero: ?*const Game) void {
+    const limit = spacing * spacing;
+    for (foe.contacts()) |joint| {
+        const distance_sq = calc.distSquaredXZ(pos.*, joint);
+        if (@abs(pos.y - joint.y) >= body_height or distance_sq >= limit) continue;
+        const away = faceToward(joint, pos.*, calc.leftXZ(foe.face));
+        const gap = spacing - @sqrt(distance_sq);
+        pos.* = if (hero) |g| area.moveWithRadius(pos.*, offset(pos.*, away, gap), g.bodyRadius()) else displace(pos.*, away, gap, flies, area);
+    }
+}
+
 pub const Input = struct {
     move: V = zero,
     aim: V = zero,
@@ -375,7 +387,7 @@ pub const FoeState = enum {
     }
 };
 pub const FoeKind = arena.FoeKind;
-pub const SwipeFamily = enum { pib, golem };
+pub const SwipeFamily = enum { pib, golem, twinned_centipede };
 pub const FoeSwipe = struct { family: SwipeFamily, phase: enum { windup, recover } };
 
 comptime {
@@ -390,6 +402,7 @@ pub const FoeFamily = enum {
     bloat,
     golem,
     spine_spitter,
+    twinned_centipede,
 
     pub fn of(kind: FoeKind) FoeFamily {
         return switch (kind) {
@@ -398,6 +411,7 @@ pub const FoeFamily = enum {
             .bloat => .bloat,
             .golem => .golem,
             .spine_spitter => .spine_spitter,
+            .twinned_centipede => .twinned_centipede,
         };
     }
 
@@ -664,6 +678,7 @@ pub fn tuning(kind: FoeKind) Tuning {
             .finish = .{ .follow_up = GolemBlow.punch.index() },
         } },
         .spine_spitter => .{ .hp = 11, .speed = 0.72, .cadence = 5.4, .souls = 20, .girth = 0.67 * spitter.scale, .fluid = .goo, .blows = &.{spine_blow} },
+        .twinned_centipede => .{ .hp = 19, .speed = 4.15, .cadence = 6.7, .souls = 28, .girth = centipede.girth, .fluid = .ichor, .knockback_scale = 0, .blows = &Centipede.blows },
     };
 }
 
@@ -676,6 +691,61 @@ fn slimy(t: Tuning) Tuning {
 }
 
 const golem_speed: f32 = 1.6;
+
+const Centipede = struct {
+    const bite = 0;
+    const lunge = 1;
+    const blows = [_]Blow{
+        .{ .trigger = 0.91, .reach = 0.97, .zone = .{ .arc = 0.56 }, .tell = 0.34, .recover = 0.33, .lunge = 0, .damage = 13, .cooldown = 0.63 },
+        .{ .trigger = 2.40, .near = 1.10, .reach = 0.97, .zone = .{ .arc = 0.95 }, .tell = 0.46, .recover = 0.41, .lunge = 1.65, .damage = 19, .cooldown = 1.9 },
+    };
+
+    body: centipede.Body,
+    falls: [centipede.joint_count]f32 = @splat(0),
+    lead: centipede.End = .front,
+    arc: ?centipede.Arc = null,
+    speed: f32 = 1,
+    blocked: bool = false,
+
+    fn init(f: *const Foe, area: *const arena.Arena) Centipede {
+        var body = centipede.restingBody(f.pos, f.face);
+        for (&body) |*joint| {
+            const seated = area.grounded(joint.*);
+            joint.* = area.moveWithRadius(seated, seated, centipede.girth);
+        }
+        return .{ .body = body };
+    }
+
+    fn reverse(c: *Centipede, f: *Foe) void {
+        c.lead = c.lead.other();
+        f.face = c.lead.frame(&c.body).face;
+        c.arc = null;
+    }
+
+    fn move(c: *Centipede, head_next: V, area: *const arena.Arena) bool {
+        var body = c.body;
+        for (0..body.len) |distance| {
+            const i = c.lead.index(distance);
+            const from = body[i];
+            const next = if (distance == 0) head_next else follow: {
+                const ahead = body[c.lead.index(distance - 1)];
+                const gap = distXZ(from, ahead) - centipede.spacing;
+                if (gap <= 0) continue;
+                break :follow offset(from, calc.dirXZ(from, ahead), gap);
+            };
+            const reached = area.moveWithRadius(from, v(next.x, from.y, next.z), centipede.girth);
+            if (distXZ(reached, next) > arena.touch_eps) return false;
+            body[i] = v(next.x, reached.y, next.z);
+        }
+        c.body = body;
+        return true;
+    }
+
+    fn settle(c: *Centipede, f: *Foe, area: *const arena.Arena) void {
+        for (&c.body, &c.falls) |*joint, *fall| area.settle(joint, fall, tick);
+        f.pos = c.body[centipede.middle];
+    }
+};
 
 const Regal = struct {
     const spacing = 3.5;
@@ -739,7 +809,9 @@ pub const Foe = struct {
     heal_glow: f32 = 0,
     heal_motes: f32 = 0,
     drip_distance: f32 = 0,
+    mucus_tail: ?fx.MucusPoint = null,
     spine_pitch: f32 = 0,
+    centipede_motion: ?Centipede = null,
     flight_anchor: f32 = 0,
     flight_choice: f32 = 0,
     flight_lift: f32 = 0,
@@ -777,6 +849,7 @@ pub const Foe = struct {
             .pib => pib_model.slain_hold,
             .golem => golem_model.crumble_hold,
             .spine_spitter => spitter.crumble_hold,
+            .twinned_centipede => centipede.corpse_hold,
             .slime => slime_model.shudder_time,
             .bloat => 0,
         };
@@ -809,6 +882,37 @@ pub const Foe = struct {
             .bloat => bloat_model.marks,
             .golem => golem_model.marks,
             .spine_spitter => spitter.marks,
+            .twinned_centipede => centipede.marks,
+        };
+    }
+
+    fn contacts(f: *const Foe) []const V {
+        return if (f.centipede_motion) |*c| &c.body else (&f.pos)[0..1];
+    }
+
+    pub fn centipedeHead(f: *const Foe) centipede.Head {
+        if (f.centipede_motion) |*c| return c.lead.frame(&c.body);
+        const body = centipede.restingBody(f.pos, f.face);
+        return centipede.End.front.frame(&body);
+    }
+
+    pub fn centipedePose(f: *const Foe) centipede.Pose {
+        const motion = if (f.centipede_motion) |*c| c else null;
+        return .{
+            .pos = f.pos,
+            .face = f.face,
+            .body = if (motion) |c| c.body else null,
+            .lead = if (motion) |c| c.lead else .front,
+            .stride = f.stride,
+            .pace = f.pace,
+            .snap = switch (f.state) {
+                .windup => .{ .windup = f.attackProgress() },
+                .recover => .{ .recover = f.recoverProgress() },
+                else => .idle,
+            },
+            .slain = f.slain orelse 0,
+            .fate = f.fate,
+            .fitting = f.fitting,
         };
     }
 
@@ -1116,14 +1220,17 @@ pub const Arrow = struct {
 
 fn foeContact(tip: V, next: V, foe: *const Foe) ?f32 {
     const girth = if (foe.family() == .slime) foe.tune().size * 0.66 else foe.tune().girth;
-    if (!arena.segmentNear(tip, next, foe.pos.x, foe.pos.z, girth, girth)) return null;
-    const from = tip.subtract(foe.pos);
-    const to = next.subtract(foe.pos);
     const marks = foe.marks();
-    var interval = arena.Interval{};
-    if (!interval.slab(from.y, to.y, @max(0, marks.bottom()), marks.bar) or
-        !interval.octagon(from.x, from.z, to.x, to.z, girth, girth)) return null;
-    return interval.low;
+    var first: ?f32 = null;
+    for (foe.contacts()) |pos| {
+        if (!arena.segmentNear(tip, next, pos.x, pos.z, girth, girth)) continue;
+        const from = tip.subtract(pos);
+        const to = next.subtract(pos);
+        var interval = arena.Interval{};
+        if (interval.slab(from.y, to.y, @max(0, marks.bottom()), marks.bar) and
+            interval.octagon(from.x, from.z, to.x, to.z, girth, girth)) first = @min(first orelse 1, interval.low);
+    }
+    return first;
 }
 const Jolt = struct { shake: f32, low: f32, high: f32 };
 const GroundJolt = struct { began: f32, strength: f32, duration: f32 };
@@ -1566,7 +1673,7 @@ const FoeTrail = struct {
         }
         break :blk ticksOf(trail_fraction * longest);
     };
-    const Sample = struct { pos: V, face: V };
+    const Sample = centipede.Head;
     samples: [capacity]Sample = undefined,
     next: usize = 0,
     len: usize = 0,
@@ -1576,7 +1683,7 @@ const FoeTrail = struct {
             trail.len = 0;
             return;
         }
-        trail.samples[trail.next] = .{ .pos = foe.pos, .face = foe.face };
+        trail.samples[trail.next] = anchor(foe);
         trail.next = (trail.next + 1) % capacity;
         trail.len = @min(trail.len + 1, capacity);
     }
@@ -1585,15 +1692,21 @@ const FoeTrail = struct {
         return trail.samples[(trail.next + capacity - ticks_back) % capacity];
     }
 
-    pub fn rewind(trail: *const FoeTrail, foe: *Foe, seconds: f32) void {
-        if (trail.len == 0 or seconds <= 0) return;
+    fn anchor(foe: *const Foe) Sample {
+        return if (foe.kind == .twinned_centipede) foe.centipedeHead() else .{ .pos = foe.pos, .face = foe.face };
+    }
+
+    pub fn previous(trail: *const FoeTrail, foe: *const Foe, seconds: f32) Sample {
+        if (trail.len == 0 or seconds <= 0) return anchor(foe);
         const age = @min(seconds / tick, @as(f32, @floatFromInt(trail.len)));
         const whole: usize = @intFromFloat(age);
         const earlier = trail.sample(@min(whole + 1, trail.len));
-        const later = if (whole == 0) Sample{ .pos = foe.pos, .face = foe.face } else trail.sample(whole);
+        const later = if (whole == 0) anchor(foe) else trail.sample(whole);
         const share = age - @as(f32, @floatFromInt(whole));
-        foe.pos = rl.math.vector3Lerp(later.pos, earlier.pos, share);
-        foe.face = calc.directionOrFacing(rl.math.vector3Lerp(later.face, earlier.face, share), later.face);
+        return .{
+            .pos = rl.math.vector3Lerp(later.pos, earlier.pos, share),
+            .face = calc.directionOrFacing(rl.math.vector3Lerp(later.face, earlier.face, share), later.face),
+        };
     }
 };
 
@@ -2527,15 +2640,18 @@ pub const Game = struct {
         if (step_sq == 0) return next;
         var stop: f32 = 1;
         for (&g.foes) |*foe| {
-            if (foe.hp == 0 or @abs(from.y - foe.pos.y) >= body_height) continue;
-            const gap = from.subtract(foe.pos);
-            const approach = calc.dotXZ(gap, delta);
-            if (approach >= 0) continue;
+            if (foe.hp == 0) continue;
             const reach = radius + foe.tune().girth - arena.touch_eps;
-            const clearance = calc.dotXZ(gap, gap) - reach * reach;
-            if (clearance <= 0) return from;
-            const discriminant = approach * approach - step_sq * clearance;
-            if (discriminant > 0) stop = @min(stop, (-approach - @sqrt(discriminant)) / step_sq);
+            for (foe.contacts()) |pos| {
+                if (@abs(from.y - pos.y) >= body_height) continue;
+                const gap = from.subtract(pos);
+                const approach = calc.dotXZ(gap, delta);
+                if (approach >= 0) continue;
+                const clearance = calc.dotXZ(gap, gap) - reach * reach;
+                if (clearance <= 0) return from;
+                const discriminant = approach * approach - step_sq * clearance;
+                if (discriminant > 0) stop = @min(stop, (-approach - @sqrt(discriminant)) / step_sq);
+            }
         }
         if (stop >= 1) return next;
         const clipped = offset(from, delta, stop);
@@ -2547,9 +2663,11 @@ pub const Game = struct {
         const candidate = area.move(g.pos, g.pos);
         if (!area.fitsAt(candidate, arena.actor_radius)) return;
         for (&g.foes) |*foe| {
-            if (foe.hp == 0 or @abs(candidate.y - foe.pos.y) >= body_height) continue;
+            if (foe.hp == 0) continue;
             const reach = arena.actor_radius + foe.tune().girth - arena.touch_eps;
-            if (calc.distSquaredXZ(candidate, foe.pos) < reach * reach) return;
+            for (foe.contacts()) |pos| {
+                if (@abs(candidate.y - pos.y) < body_height and calc.distSquaredXZ(candidate, pos) < reach * reach) return;
+            }
         }
         g.pos = candidate;
         g.compact_body = false;
@@ -2667,6 +2785,11 @@ pub const Game = struct {
                     if (@floor(spit_age / slime_model.spit_interval) > @floor(previous_age / slime_model.spit_interval)) g.spitGoo(f);
                 }
                 if (age.* >= f.corpseHold() + f.corpseFade()) f.slain = null;
+            }
+            if (f.kind == .twinned_centipede) {
+                if (f.centipede_motion == null) f.centipede_motion = Centipede.init(f, area);
+                f.centipede_motion.?.settle(f, area);
+                continue;
             }
             drift(&f.pos, &f.velocity, 8, area, null);
             if (!f.tune().sac and f.climb == null) area.settle(&f.pos, &f.fall, tick);
@@ -2828,25 +2951,43 @@ pub const Game = struct {
         for (&g.foes, 0..) |*f, i| {
             if (f.hp == 0) continue;
             const from = f.pos;
+            const stride = f.stride;
             g.advanceFoe(f, area);
             if (g.state != .playing) return;
             if (f.hp == 0) continue;
-            const striding = (f.state == .chase or f.state == .returning or (f.state == .dash and f.kind == .golem)) and distXZ(from, f.pos) > 0;
+            const striding = if (f.kind == .twinned_centipede)
+                f.stride != stride
+            else
+                (f.state == .chase or f.state == .returning or (f.state == .dash and f.kind == .golem)) and distXZ(from, f.pos) > 0;
             f.pace = calc.approach(f.pace, if (striding) 1 else 0, pace_rate * tick, pace_rate * tick);
-            if (f.kind == .spine_spitter and striding and f.fall == 0 and f.dripDue(distXZ(from, f.pos))) {
-                const trail = offset(f.pos, f.face, -0.70 * spitter.scale);
-                if (sameLevel(f.pos, area.grounded(trail))) g.fx.mucus(trail, f.face, spitter.scale, area);
-                f.drip_distance = 0.24 * spitter.scale;
+            if (f.kind == .spine_spitter) {
+                if (f.fall != 0) {
+                    f.mucus_tail = null;
+                } else if (striding and f.dripDue(distXZ(from, f.pos))) {
+                    const trail = offset(f.pos, f.face, -0.70 * spitter.scale);
+                    f.mucus_tail = if (sameLevel(f.pos, area.grounded(trail))) g.fx.mucus(f.mucus_tail, trail, f.face, spitter.scale, g.time, area) else null;
+                    f.drip_distance = 0.24 * spitter.scale;
+                }
             }
             const rule = f.tune();
             const max_spacing = foe_spacing + rule.girth + max_foe_girth - 2 * arena.actor_radius;
             for (g.foes[0..i]) |*other| {
-                if (other.hp == 0 or @abs(f.pos.x - other.pos.x) >= max_spacing or @abs(f.pos.z - other.pos.z) >= max_spacing) continue;
-                const share = separationShare(f.climb, other.climb, 0.5) orelse continue;
+                if (other.hp == 0) continue;
                 const their_rule = other.tune();
-                separate(&f.pos, &other.pos, foe_spacing + rule.girth + their_rule.girth - 2 * arena.actor_radius, share, rule.sac, their_rule.sac, area, null);
+                const spacing = foe_spacing + rule.girth + their_rule.girth - 2 * arena.actor_radius;
+                if (f.centipede_motion != null and other.centipede_motion != null) continue;
+                if (f.centipede_motion != null) {
+                    if (other.climb == null) keepClear(f, &other.pos, spacing, their_rule.sac, area, null);
+                } else if (other.centipede_motion != null) {
+                    if (f.climb == null) keepClear(other, &f.pos, spacing, rule.sac, area, null);
+                } else if (@abs(f.pos.x - other.pos.x) < max_spacing and @abs(f.pos.z - other.pos.z) < max_spacing) {
+                    const share = separationShare(f.climb, other.climb, 0.5) orelse continue;
+                    separate(&f.pos, &other.pos, spacing, share, rule.sac, their_rule.sac, area, null);
+                }
             }
-            if (separationShare(f.climb, g.climb, 0.78)) |share| {
+            if (f.centipede_motion != null) {
+                if (g.climb == null) keepClear(f, &g.pos, g.bodyRadius() + rule.girth, false, area, g);
+            } else if (separationShare(f.climb, g.climb, 0.78)) |share| {
                 separate(&f.pos, &g.pos, g.bodyRadius() + rule.girth, share, rule.sac, false, area, g);
             }
             if (!g.dodge_tip.seen and !enemy_close and (f.state == .chase or f.state == .crouch or f.state == .dash or f.state == .windup) and
@@ -2969,8 +3110,12 @@ pub const Game = struct {
                     for (&g.foes, 0..) |*f, i| {
                         if (f.hp == 0 or g.struck.isSet(i)) continue;
                         const girth = f.tune().girth;
-                        const hit = if (blade) |edge| edge.touches(f.pos, girth, area) else torsoStrike(g.pos, g.face, f.pos, reach + girth - arena.actor_radius, if (heavy) 0.42 else 0.02, area);
-                        if (hit) g.strike(i, g.action, area);
+                        for (f.contacts()) |pos| {
+                            const hit = if (blade) |edge| edge.touches(pos, girth, area) else torsoStrike(g.pos, g.face, pos, reach + girth - arena.actor_radius, if (heavy) 0.42 else 0.02, area);
+                            if (!hit) continue;
+                            g.strike(i, g.action, area);
+                            break;
+                        }
                     }
                     if (g.attack_weapon == .sword or g.attack_weapon == .poleaxe) g.cutVines(heavy, area);
                 }
@@ -3414,6 +3559,107 @@ pub const Game = struct {
         g.regalHeal(f, area);
     }
 
+    fn centipedeChase(g: *Game, f: *Foe, goal: V, area: *arena.Arena) void {
+        const c = &f.centipede_motion.?;
+        const head = c.lead.frame(&c.body);
+        if (f.state == .chase and !c.blocked) {
+            const bite = Centipede.blows[Centipede.bite];
+            if (f.recharge[Centipede.bite] == 0) {
+                for ([_]centipede.End{ c.lead, c.lead.other() }) |end| {
+                    const candidate = end.frame(&c.body);
+                    if (!inArc(candidate.pos, candidate.face, g.pos, bite.trigger, bite.zone.arc) or
+                        !pincerSight(candidate.pos, g.pos, area)) continue;
+                    if (end != c.lead) c.reverse(f);
+                    f.windUp(Centipede.bite);
+                    return;
+                }
+            }
+            const lunge = Centipede.blows[Centipede.lunge];
+            if (f.recharge[Centipede.lunge] == 0 and distXZ(head.pos, g.pos) >= lunge.near and
+                inArc(head.pos, f.face, g.pos, lunge.trigger, lunge.zone.arc) and pincerSight(head.pos, g.pos, area))
+            {
+                f.windUp(Centipede.lunge);
+                return;
+            }
+        }
+        if (c.arc == null or c.arc.?.angle >= c.arc.?.end) {
+            const target = area.pursuitTarget(head.pos, goal, false, &f.pursuit);
+            const side: f32 = if (dot(calc.leftXZ(f.face), calc.dirXZ(head.pos, target)) < 0) -1 else 1;
+            const random = g.luck.random();
+            const turn = if (c.arc) |old| -old.turn else if (random.float(f32) < 0.78) side else -side;
+            const sweep: f32 = if (turn == side) 1.85 else 1.05;
+            c.arc = .{
+                .origin = head.pos,
+                .face = f.face,
+                .turn = turn,
+                .short = calc.between(random, centipede.Arc.min_short, 1.86),
+                .end = sweep + calc.between(random, -0.25, 0.44),
+            };
+            c.speed = calc.between(random, 0.79, 1.28);
+        }
+        const next = c.arc.?.advance(f.tune().speed * c.speed * tick);
+        if (!c.move(next, area)) {
+            c.reverse(f);
+            c.blocked = true;
+            return;
+        }
+        c.blocked = false;
+        f.face = c.arc.?.heading();
+        f.pos = c.body[centipede.middle];
+        f.stride += distXZ(head.pos, next) * f.tune().cadence;
+    }
+
+    fn pincerSight(from: V, target: V, area: *arena.Arena) bool {
+        return area.clearStrike(from.add(v(0, 0.30, 0)), target.add(v(0, 0.38, 0)));
+    }
+
+    fn jawTouches(a: V, b: V, target: V, radius: f32) bool {
+        const edge = b.subtract(a);
+        const point = target.subtract(a);
+        const length = dot(edge, edge);
+        const t = if (length > 0) std.math.clamp(dot(point, edge) / length, 0, 1) else 0;
+        return calc.distSquaredXZ(a.add(edge.scale(t)), target) <= radius * radius;
+    }
+
+    fn centipedeStrike(g: *Game, f: *Foe, area: *arena.Arena) void {
+        const c = &f.centipede_motion.?;
+        const head = c.lead.frame(&c.body);
+        const before = f.attackProgress();
+        const old = f.centipedePose().pincers(head, c.lead);
+        const blow = f.attack();
+        f.timer -= tick;
+        const progress = f.attackProgress();
+        if (progress > centipede.snap_start) {
+            if (blow.lunge > 0 and !c.blocked) {
+                const step = calc.ramp(progress, centipede.snap_start, 1) - calc.ramp(before, centipede.snap_start, 1);
+                c.arc = null;
+                c.blocked = !c.move(offset(head.pos, f.face, blow.lunge * step), area);
+                f.pos = c.body[centipede.middle];
+            }
+            const next = c.lead.frame(&c.body);
+            if (!f.landed and g.vulnerable() and distXZ(next.pos, g.pos) <= blow.reach and
+                sameLevel(next.pos, g.pos) and pincerSight(next.pos, g.pos, area))
+            {
+                const jaws = f.centipedePose().pincers(next, c.lead);
+                const radius = g.bodyRadius() + 0.04;
+                for (old, jaws) |previous, current| {
+                    if (!jawTouches(current[1], current[2], g.pos, radius) and
+                        !jawTouches(previous[2], current[2], g.pos, radius)) continue;
+                    f.landed = true;
+                    g.receiveHit(f, blow.damage, faceToward(next.pos, g.pos, next.face), blow.crushing, null, area);
+                    break;
+                }
+            }
+        }
+        if (f.state != .windup or f.timer <= 0) {
+            f.recharge[f.blow] = blow.cooldown;
+            if (f.state == .windup) {
+                f.state = .recover;
+                f.timer = blow.recover;
+            }
+        }
+    }
+
     fn advanceFoe(g: *Game, f: *Foe, area: *arena.Arena) void {
         const distance = distXZ(f.pos, g.pos);
         const t = f.tune();
@@ -3472,6 +3718,7 @@ pub const Game = struct {
                     }
                 }
                 if (t.sac) return g.flyBloat(f, goal, distXZ(f.pos, goal), area);
+                if (f.kind == .twinned_centipede) return g.centipedeChase(f, goal, area);
                 const crawling = f.kind == .spine_spitter;
                 if (!crawling) f.face = faceToward(f.pos, goal, f.face);
                 const level = !returning and sameLevel(f.pos, g.pos);
@@ -3503,6 +3750,7 @@ pub const Game = struct {
                 }
             },
             .windup => {
+                if (f.kind == .twinned_centipede) return g.centipedeStrike(f, area);
                 const before = f.attackProgress();
                 const golem = f.golemBlow();
                 if (f.attack().zone == .spine and before < spine_aim_lock) g.aimSpine(f);
@@ -3755,13 +4003,107 @@ test "rewinding a moving foe uses its earlier root and heading" {
     history.record(&foe);
     foe.pos.x += 2;
     foe.face = v(1, 0, 0);
-    var halfway = foe;
-    history.rewind(&halfway, tick / 2);
+    const halfway = history.previous(&foe, tick / 2);
     try std.testing.expectEqual(v(3, 0, 3), halfway.pos);
     try std.testing.expectApproxEqAbs(halfway.face.x, halfway.face.z, 1e-6);
-    history.rewind(&foe, tick);
-    try std.testing.expectEqual(v(2, 0, 3), foe.pos);
-    try std.testing.expectEqual(v(0, 0, 1), foe.face);
+    const previous = history.previous(&foe, tick);
+    try std.testing.expectEqual(v(2, 0, 3), previous.pos);
+    try std.testing.expectEqual(v(0, 0, 1), previous.face);
+}
+
+test "twinned centipede follows alternating bends and switches its leading head against a wall" {
+    var yard = try @import("world.zig").parse(
+        \\version: 5
+        \\floor: 28 28
+        \\start: 5 4
+        \\at: twinned_centipede -5 0
+        \\at: wall -5 2.25 0 w=1.8 d=0.4 top=1.6
+    );
+    defer yard.deinit();
+    const area = try loadedArena(&yard);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    const f = &g.foes[0];
+    f.centipede_motion = Centipede.init(f, area);
+    f.state = .chase;
+    f.recharge = @splat(10);
+    const c = &f.centipede_motion.?;
+    var switched = false;
+    var opposite_bend = false;
+    var travel_distance: f32 = 0;
+    for (0..ticksOf(2.7)) |_| {
+        const before = c.body;
+        const turn = if (c.arc) |arc| arc.turn else 0;
+        const lead = c.lead;
+        g.centipedeChase(f, g.pos, area);
+        c.settle(f, area);
+        if (c.lead != lead) {
+            try std.testing.expectEqualDeep(before, c.body);
+            switched = true;
+        } else {
+            if (c.arc) |arc| opposite_bend = opposite_bend or (turn == -arc.turn);
+            travel_distance += distXZ(before[lead.index(0)], c.body[lead.index(0)]);
+        }
+        for (c.body) |joint| try std.testing.expect(area.fitsAt(joint, centipede.girth));
+        for (c.body[0 .. c.body.len - 1], c.body[1..]) |a, b|
+            try std.testing.expect(distXZ(a, b) <= centipede.spacing + 0.0001);
+    }
+    try std.testing.expect(switched and opposite_bend);
+    try std.testing.expect(travel_distance > 6);
+}
+
+test "twinned centipede bites with either head and commits a lunge along its heading" {
+    var yard = @import("world.zig").World{};
+    defer yard.deinit();
+    const area = try loadedArena(&yard);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    g.clearFoes();
+    const f = &g.foes[0];
+    for ([_]centipede.End{ .front, .back }) |end| {
+        f.* = .spawn(.twinned_centipede, zero);
+        f.centipede_motion = Centipede.init(f, area);
+        f.state = .chase;
+        const c = &f.centipede_motion.?;
+        const head = end.frame(&c.body);
+        g.pos = offset(head.pos, head.face, 0.82);
+        g.hp = g.stats.maxHp();
+        g.flash = 0;
+        g.action = .idle;
+        g.centipedeChase(f, g.pos, area);
+        try std.testing.expectEqual(end, c.lead);
+        try std.testing.expectEqual(FoeState.windup, f.state);
+        for (0..ticksOf(f.attack().tell) + 1) |_| {
+            if (f.state != .windup) break;
+            g.centipedeStrike(f, area);
+        }
+        try std.testing.expectEqual(g.stats.maxHp() - Centipede.blows[Centipede.bite].damage, g.hp);
+        try std.testing.expectEqual(head.pos, f.centipedeHead().pos);
+    }
+
+    for ([_]bool{ false, true }) |sidestep| {
+        f.* = .spawn(.twinned_centipede, zero);
+        f.centipede_motion = Centipede.init(f, area);
+        f.state = .chase;
+        const head = f.centipedeHead();
+        g.pos = offset(head.pos, f.face, 2.1);
+        g.hp = g.stats.maxHp();
+        g.flash = 0;
+        g.action = .idle;
+        g.centipedeChase(f, g.pos, area);
+        try std.testing.expectEqual(FoeState.windup, f.state);
+        try std.testing.expectEqual(Centipede.blows[Centipede.lunge].damage, f.attack().damage);
+        if (sidestep) g.pos.x += 1.3;
+        for (0..ticksOf(f.attack().tell) + 1) |_| {
+            if (f.state != .windup) break;
+            g.centipedeStrike(f, area);
+        }
+        try std.testing.expectApproxEqAbs(head.pos.z + Centipede.blows[Centipede.lunge].lunge, f.centipedeHead().pos.z, 0.0001);
+        try std.testing.expectEqual(head.pos.x, f.centipedeHead().pos.x);
+        try std.testing.expectEqual(g.stats.maxHp() - if (sidestep) @as(u8, 0) else Centipede.blows[Centipede.lunge].damage, g.hp);
+    }
+    const tail = f.centipede_motion.?.body[centipede.End.back.index(0)];
+    try std.testing.expect(foeContact(tail.add(v(-1, 0.4, 0)), tail.add(v(1, 0.4, 0)), f) != null);
 }
 
 fn priority(feedback: Feedback) u8 {
@@ -3981,6 +4323,9 @@ test "the spitter paints a fading trail as it crawls and fades after the shell s
     try std.testing.expectApproxEqAbs(tuning(.slime).girth, f.tune().girth, 0.02);
     try std.testing.expect(f.tune().speed < hero_motion.walk_speed);
     try std.testing.expect(g.fx.stains[0].mark == .mucus and g.fx.stains[0].opacity() > 0 and g.fx.stains[0].pos.z < 0);
+    const first_streak = g.fx.stains[0].streak.?;
+    try std.testing.expectEqual(zero, first_streak.from.side);
+    try std.testing.expectEqual(first_streak.to, g.fx.stains[1].streak.?.from);
     const before = g.fx.stains[0].opacity();
     advance(&g, ticksOf(1), .{}, area);
     try std.testing.expect(g.fx.stains[0].opacity() < before);

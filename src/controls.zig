@@ -107,6 +107,16 @@ fn buttonGlyph(comptime button: Button) [:0]const u8 {
     };
 }
 
+fn buttonAlias(comptime button: Button) [:0]const u8 {
+    return switch (button) {
+        .RB => " / " ++ prompts.pill("R1"),
+        .RT => " / " ++ prompts.pill("R2"),
+        .LB => " / " ++ prompts.pill("L1"),
+        .LT => " / " ++ prompts.pill("L2"),
+        else => "",
+    };
+}
+
 pub const Mouse = enum {
     left_click,
     shift_left_click,
@@ -156,7 +166,15 @@ pub const Binding = struct {
     button: Button,
     buttons: [:0]const u8,
 
-    const Spec = struct { name: [:0]const u8, key: rl.KeyboardKey, display_key: ?rl.KeyboardKey = null, mouse: ?Mouse = null, button: Button, buttons: ?[:0]const u8 = null };
+    const Spec = struct {
+        name: [:0]const u8,
+        key: rl.KeyboardKey,
+        display_key: ?rl.KeyboardKey = null,
+        mouse: ?Mouse = null,
+        button: Button,
+        show_alias: bool = false,
+        pad_suffix: [:0]const u8 = "",
+    };
 
     fn of(comptime s: Spec) Binding {
         return .{
@@ -165,7 +183,7 @@ pub const Binding = struct {
             .keys = comptime keyGlyph(s.display_key orelse s.key) ++ (if (s.mouse) |m| " / " ++ m.glyph() else ""),
             .mouse = s.mouse,
             .button = s.button,
-            .buttons = s.buttons orelse buttonGlyph(s.button),
+            .buttons = comptime buttonGlyph(s.button) ++ (if (s.show_alias) buttonAlias(s.button) else "") ++ s.pad_suffix,
         };
     }
 
@@ -216,12 +234,12 @@ pub const bindings = struct {
             return if (pad) comptime Icon.ls.text() ++ " / Hold " ++ run.hint(true) ++ " to run" else comptime direction_glyphs ++ " / " ++ Icon.arrows.text() ++ " / " ++ run.hint(false) ++ " to run";
         }
     };
-    pub const attack = Binding.of(.{ .name = "Light strike / Quick shot / Cast", .key = .j, .mouse = .left_click, .button = .RB, .buttons = prompts.pill("RB") ++ " / " ++ prompts.pill("R1") });
-    pub const heavy = Binding.of(.{ .name = "Heavy / Charge bow or spell", .key = .k, .mouse = .shift_left_click, .button = .RT, .buttons = prompts.pill("RT") ++ " / " ++ prompts.pill("R2") });
+    pub const attack = Binding.of(.{ .name = "Light strike / Quick shot / Cast", .key = .j, .mouse = .left_click, .button = .RB, .show_alias = true });
+    pub const heavy = Binding.of(.{ .name = "Heavy / Charge bow or spell", .key = .k, .mouse = .shift_left_click, .button = .RT, .show_alias = true });
     pub const swap_weapon = Binding.of(.{ .name = "Cycle right hand", .key = .e, .button = .@"D-pad right" });
     pub const swap_left = Binding.of(.{ .name = "Cycle left hand", .key = .f, .button = .@"D-pad left" });
-    pub const guard = Binding.of(.{ .name = "Guard / Use left-hand weapon", .key = .l, .mouse = .right_mouse, .button = .LB, .buttons = prompts.pill("LB") ++ " / " ++ prompts.pill("L1") });
-    pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand sword strike", .key = .u, .button = .LT, .buttons = prompts.pill("LT") ++ " / " ++ prompts.pill("L2") });
+    pub const guard = Binding.of(.{ .name = "Guard / Use left-hand weapon", .key = .l, .mouse = .right_mouse, .button = .LB, .show_alias = true });
+    pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand sword strike", .key = .u, .button = .LT, .show_alias = true });
     pub const roll = Binding.of(.{ .name = "Dodge", .key = .space, .button = .B });
     pub const run = struct {
         pub fn hint(pad: bool) [:0]const u8 {
@@ -234,7 +252,7 @@ pub const bindings = struct {
     pub const advance = Binding.of(.{ .name = "Advance time", .key = .t, .button = .@"D-pad up" });
     pub const pause = Binding.of(.{ .name = "Game menu", .key = .escape, .button = .Select });
     pub const tome = Binding.of(.{ .name = "Tome", .key = .f2, .button = .Start });
-    pub const help = Binding.of(.{ .name = "View controls", .key = .f1, .button = .Select, .buttons = Icon.back.text() ++ ", then Controls" });
+    pub const help = Binding.of(.{ .name = "View controls", .key = .f1, .button = pause.button, .pad_suffix = ", then Controls" });
     pub const restart = Binding.of(.{ .name = "Rise again", .key = .r, .button = .A });
     pub const model = Binding.of(.{ .name = "Model", .key = .m, .button = .RT });
     pub const panel = Binding.of(.{ .name = "Switch panel", .key = .c, .button = .R3 });

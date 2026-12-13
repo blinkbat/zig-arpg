@@ -44,6 +44,7 @@ pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(captureCentipede, .{ renderer, looks, area });
     try step(captureSnagShadows, .{ renderer, looks, area });
     try step(captureWeather, .{ renderer, font, looks, area });
     try step(capturePlayerDeath, .{ renderer, font, looks, area });
@@ -74,6 +75,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(captureGolem, .{ renderer, looks, area });
     try step(captureGolemDash, .{ renderer, looks, area });
     try step(captureSpitter, .{ renderer, looks, area });
+    try step(captureGroundStains, .{ renderer, looks, area });
     try step(captureRegalSlime, .{ renderer, looks, area });
     try step(captureDeaths, .{ renderer, looks, area });
     try step(captureBirds, .{ renderer, font, looks, area });
@@ -840,6 +842,42 @@ fn captureGolemDash(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
     try strip.save("mud-golem-dash.png");
 }
 
+fn captureCentipede(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var yard = try world.loadBundled(world.fixtureName("twinned_centipede"));
+    defer yard.deinit();
+    try renderer.loadMap(&yard, area);
+    defer reloadFixture(renderer, area);
+    var g = sim.Game.fresh(area);
+    g.dodge_tip.seen = true;
+    g.damage_tip.seen = true;
+    g.vision.revealAll();
+    const foe = &g.foes[0];
+    const times = [_]f32{ 0, 0.26, 0.43, 0.52, 1.29, 1.63, 2.05, 2.15 };
+    var sheet = capture_image.Sheet.init(times.len, 4, 460, 460);
+    defer sheet.deinit();
+    var elapsed: usize = 0;
+    for (times, 0..) |time, i| {
+        const at = sim.ticksOf(time);
+        for (elapsed..at) |_| g.update(.{}, area);
+        elapsed = at;
+        if (i == times.len - 1) {
+            foe.hp = 0;
+            foe.slain = @import("twinned_centipede.zig").corpse_hold + sim.corpse_fade * 0.5;
+        }
+        const target = foe.pos.add(sim.v(0, 0.18, 0));
+        const camera = lookFrom(target.add(sim.v(4.8, 7.4, 3.1)), target, 6.2);
+        rl.beginDrawing();
+        defer rl.endDrawing();
+        try drawScene(renderer, &g, camera, vision.noon, g.time, looks, area);
+        try sheet.addScreen(capture_image.squareView(), i);
+        if (i == 3) {
+            g.pos = area.grounded(sim.v(4.2, 0, 5.7));
+            g.velocity = sim.zero;
+        }
+    }
+    try sheet.save("twinned-centipede.png");
+}
+
 fn captureSpitter(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var yard = world.World{};
     defer yard.deinit();
@@ -903,6 +941,48 @@ fn captureSpitter(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena
     g.foes[1] = .spawn(.slime, sim.v(0.9, 0, 0));
     const comparison = lookFrom(sim.v(3.6, 3.3, 6), sim.v(0, 0.59, 0), 3.3);
     try saveScene(renderer, &g, comparison, looks, area, "spine-spitter-slime.png");
+}
+
+fn captureGroundStains(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const fx = @import("fx.zig");
+    const scale = @import("spine_spitter.zig").scale;
+    var yard = world.World{};
+    defer yard.deinit();
+    var g = try sceneOn(renderer, &yard, area, true);
+    defer reloadFixture(renderer, area);
+    g.pos = sim.v(0, 0, 8);
+
+    const length = 32;
+    var tail: ?fx.MucusPoint = null;
+    for (0..length + 1) |i| {
+        const angle = std.math.lerp(@as(f32, -1.1), 0.58, @as(f32, @floatFromInt(i)) / length);
+        const pos = sim.v(2.5 * @sin(angle), 0, 1.1 - 2.5 * @cos(angle));
+        const direction = sim.v(@cos(angle), 0, @sin(angle));
+        tail = g.fx.mucus(tail, pos, direction, scale, g.time, area);
+        g.fx.update(0.06, area);
+        g.time += 0.06;
+        if (i == length) {
+            g.foes[0] = .spawn(.spine_spitter, sim.offset(pos, direction, 0.70 * scale));
+            g.foes[0].face = direction;
+        }
+    }
+    if (g.fx.next_stain != length) return error.BrokenMucusStreak;
+
+    const fluids = [_]fx.Stain.Fluid{ .blood, .goo, .ichor, .mud };
+    for (fluids, 0..) |fluid, column| {
+        const x = -2.35 + 1.5 * @as(f32, @floatFromInt(column));
+        const drops = [_]sim.V{ sim.v(0.08, 0.3, 0.85), sim.v(0.39, 0.4, 0.99), sim.v(0.18, 0.31, 1.23), sim.v(-0.04, 0.25, 1.05) };
+        for (drops, [_]f32{ 0.14, 0.10, 0.085, 0.05 }, 0..) |drop, size, i| {
+            g.fx.particles[column * drops.len + i] = .{
+                .kind = fx.fluidKind(fluid), .pos = drop.add(sim.v(x, 0, 0)), .velocity = sim.v(0.1, -0.5, 0.08),
+                .size = size, .life = 1, .max_life = 1,
+            };
+        }
+    }
+    for (0..sim.ticksOf(0.6)) |_| g.fx.update(sim.tick, area);
+    if (g.fx.next_stain != length + fluids.len * 4) return error.MissingSplashStains;
+    const camera = lookFrom(sim.v(0, 5, 3), sim.v(0, 0, 0), 3.7);
+    try saveScene(renderer, &g, camera, looks, area, "ground-stains.png");
 }
 
 fn captureRegalSlime(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -1232,6 +1312,7 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .floor = "ground-tile-editor.png",
     .bloat = "caustic-bloat-editor.png",
     .spine_spitter = "spine-spitter-editor.png",
+    .twinned_centipede = "twinned-centipede-editor.png",
     .regal_slime = "regal-slime-editor.png",
     .bird = "bird-editor.png",
     .rat = "rat-editor.png",
@@ -1446,7 +1527,7 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
             },
             .ruins => infront(area.ruins()[0].site.x, area.ruins()[0].site.z),
             .brazier => infront(area.braziers()[0].pos.x, area.braziers()[0].pos.z),
-            .hero, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .grass, .floor, .bird, .fish, .rat, .cracked_soul, .chest, .crystal => area.heroStart(),
+            .hero, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .grass, .floor, .bird, .fish, .rat, .cracked_soul, .chest, .crystal => area.heroStart(),
             .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
@@ -1461,6 +1542,10 @@ fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !void {
         if (model == .spine_spitter) {
             g.clearFoes();
             g.foes[0] = .spawn(.spine_spitter, g.pos.add(sim.v(1.75, 0, -1)));
+        }
+        if (model == .twinned_centipede) {
+            g.clearFoes();
+            g.foes[0] = .spawn(.twinned_centipede, g.pos.add(sim.v(2.3, 0, -1.2)));
         }
         if (model == .regal_slime) {
             g.clearFoes();

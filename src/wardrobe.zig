@@ -45,7 +45,7 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -58,6 +58,7 @@ pub const Model = enum {
             .bloat => "Caustic Bloat",
             .golem => "Mud Golem",
             .spine_spitter => "Spine Spitter",
+            .twinned_centipede => "Twinned Centipede",
             .regal_slime => "Regal Slime",
             .hero => "Hero", .pib => "Pib", .slime => "Mold Slime", .tree => "Tree", .snag => "Snag",
             .grass => "Grass", .ruins => "Ruins", .brazier => "Brazier", .floor => "Ground",
@@ -90,7 +91,7 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .bird, .fish, .rat => .units,
+            .hero, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .bird, .fish, .rat => .units,
             .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
             .grass, .small_rocks, .tall_grass, .cattails, .flowers => .decor,
             .floor => .ground,
@@ -123,6 +124,7 @@ pub const Model = enum {
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
             .golem => &.{ .mud, .drips },
             .spine_spitter => &.{ .snail_flesh, .snail_shell, .snail_spines },
+            .twinned_centipede => &.{ .centipede_shell, .centipede_legs, .centipede_pincers },
             .hero => &.{ .hat, .coat, .cape },
             .pib => &.{ .hide, .trousers },
             .slime => &.{ .gel, .veins },
@@ -173,12 +175,14 @@ pub const Part = enum {
     snail_flesh, snail_shell, snail_spines,
     wreck_wood, debris_wood,
     regal_gel, regal_veins, crown_gold, crown_crystal,
+    centipede_shell, centipede_legs, centipede_pincers,
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
             .plumage => "Plumage",
             .fur => "Fur",
             .snail_flesh => "Flesh", .snail_shell => "Shell", .snail_spines => "Spines",
+            .centipede_shell => "Shell", .centipede_legs => "Legs", .centipede_pincers => "Pincers",
             .regal_gel => "Gel", .regal_veins => "Veins", .crown_gold => "Crown", .crown_crystal => "Crown crystal",
             .mud => "Mud", .drips => "Drips",
             .bloat_eye => "Eye",
@@ -228,6 +232,7 @@ pub const Part = enum {
             .plumage => 0xf6f3e9,
             .fur => 0x7b6d62,
             .snail_flesh => 0x777e61, .snail_shell => 0x907357, .snail_spines => 0xd5c3a1,
+            .centipede_shell => 0x824940, .centipede_legs => 0xad7352, .centipede_pincers => 0x634237,
             .mud => 0x7a6450, .drips => 0x4f3e2f,
             .bloat_eye => 0xc9ffc2,
             .sac => 0xa97098, .tendrils => 0x382037, .gel => 0x84d0b6, .veins => 0xc28cae,
@@ -292,7 +297,7 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 24;
             },
-            .snail_flesh, .snail_shell, .snail_spines => {
+            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers => {
                 m.pattern = .ash;
                 m.variance = 32;
             },
@@ -422,7 +427,7 @@ pub const shader_material_data = blk: {
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
             .cracked_soul, .chest, .fish, .crystal, .iron_gate => unreachable,
             .hero, .pib, .golem => .paper,
-            .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter => .local,
+            .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter, .twinned_centipede => .local,
             .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => .world,
             .trunk_bridge, .snag_bridge => unreachable,
         };

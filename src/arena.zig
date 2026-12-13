@@ -134,7 +134,7 @@ pub const PlacementCap = enum {
 pub const Block = masonry.Block;
 pub const Site = masonry.Site;
 pub const Tree = wood.Tree;
-pub const FoeKind = enum { pib, slime, slime_half, slime_quarter, bloat, golem, spine_spitter, regal_slime };
+pub const FoeKind = enum { pib, slime, slime_half, slime_quarter, bloat, golem, spine_spitter, regal_slime, twinned_centipede };
 pub const Spawn = struct { kind: FoeKind, pos: V, yaw: f32 = 0, fitting: wardrobe.Fitting = .{} };
 pub const Gate = struct {
     id: u32 = world.unplaced_id,
@@ -1508,7 +1508,7 @@ pub const Arena = struct {
         if (w.count(.ladder) > PlacementCap.limit(.ladders)) return error.TooManyLadders;
         if (w.count(.ramp) > PlacementCap.limit(.ramps)) return error.TooManyRamps;
         if (w.count(.location) > PlacementCap.limit(.locations)) return error.TooManyLocations;
-        self.staging = .{ .floor = ground.floor(), .start = v(w.start.x, ground.rise(w.start.x, w.start.z), w.start.z), .start_yaw = w.start.yaw, .cuts = retained.* };
+        self.staging = .{ .floor = ground.floor(), .start = ground.startPosition(w.start), .start_yaw = w.start.yaw, .cuts = retained.* };
         const next = &self.staging;
         next.showers = w.climate == .showers;
         next.underground = w.climate == .cave;

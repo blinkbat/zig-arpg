@@ -50,6 +50,7 @@ Use **Interact** to open a chest and again to collect its contents. When you pic
 | Caustic Bloat | It can rise beyond sword reach and release a lingering poison cloud. |
 | Mud Golem | Give its sweep room and watch for a quick punch after a short dash. Dodge the leaping slam, which breaks through guard and parry. |
 | Spine Spitter | It gapes before firing a spine and leaves a mucus trail as it moves. |
+| Twinned Centipede | It weaves toward you in wide S-curves. Either head can snap, and the leading head can lunge along its current heading. |
 
 ### Debug tools
 

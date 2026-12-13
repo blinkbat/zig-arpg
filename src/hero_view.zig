@@ -47,6 +47,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .bloat => .{ .target_y = 1.26, .height = 2.1, .width = 2.3 },
         .golem => .{ .target_y = 1.2 * golem_model.scale, .height = 2.8 * golem_model.scale, .width = 3.3 * golem_model.scale },
         .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
+        .twinned_centipede => .{ .target_y = 0.29, .height = 2.9, .width = 4.8, .pitch = 0.70 },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
         .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
         .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
@@ -386,8 +387,8 @@ pub const Viewer = struct {
                     try viewer.drawStill(m, model, Pose{ .pos = preview_origin, .yaw = 0.8 }, Pose.append);
                 },
                 .fish => try viewer.drawStill(m, model, preview_origin, @import("fish.zig").appendPreview),
-                inline .slime, .regal_slime, .pib, .bloat, .golem, .spine_spitter => |foe| {
-                    const kind = comptime std.meta.stringToEnum(sim.FoeKind, @tagName(foe)).?;
+                inline .slime, .regal_slime, .pib, .bloat, .golem, .spine_spitter, .twinned_centipede => |foe| {
+                    const kind = @field(sim.FoeKind, @tagName(foe));
                     const family = comptime sim.FoeFamily.of(kind);
                     var pose = if (family == .slime)
                         art.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = kind == .regal_slime, .size = sim.tuning(kind).size } }

@@ -152,16 +152,29 @@ pub const ActionKind = enum {
     wake_hero,
     show_title,
 
-    pub fn targetKind(kind: ActionKind) TargetKind {
+    pub const Parameter = enum { dialog, flag, delay, boulder_location, title, none };
+
+    pub fn parameter(kind: ActionKind) Parameter {
         return switch (kind) {
             .open_dialog => .dialog,
             .set_flag, .clear_flag => .flag,
-            .wait, .clear_equipment, .collapse_boulders, .face_boulders, .collect_chest_item, .wake_hero, .show_title => .none,
+            .wait => .delay,
+            .collapse_boulders, .face_boulders => .boulder_location,
+            .show_title => .title,
+            .clear_equipment, .collect_chest_item, .wake_hero => .none,
+        };
+    }
+
+    pub fn targetKind(kind: ActionKind) TargetKind {
+        return switch (kind.parameter()) {
+            .dialog => .dialog,
+            .flag => .flag,
+            .delay, .boulder_location, .title, .none => .none,
         };
     }
 
     pub fn usesBoulders(kind: ActionKind) bool {
-        return kind == .collapse_boulders or kind == .face_boulders;
+        return kind.parameter() == .boulder_location;
     }
 };
 pub const Action = struct {
@@ -173,10 +186,10 @@ pub const Action = struct {
     use_trigger_location: ?bool = null,
 
     fn startsRun(action: *const Action) bool {
-        return switch (action.kind) {
-            .wait => action.seconds > 0,
-            .open_dialog, .set_flag, .clear_flag => action.target != 0,
-            else => true,
+        return switch (action.kind.parameter()) {
+            .delay => action.seconds > 0,
+            .dialog, .flag => action.target != 0,
+            .boulder_location, .title, .none => true,
         };
     }
 

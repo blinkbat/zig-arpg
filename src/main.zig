@@ -404,6 +404,7 @@ test {
     _ = @import("pib.zig");
     _ = @import("golem.zig");
     _ = @import("spine_spitter.zig");
+    _ = @import("twinned_centipede.zig");
     _ = @import("slime.zig");
     _ = @import("trunks.zig");
     _ = @import("vision.zig");

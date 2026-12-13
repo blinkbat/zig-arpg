@@ -4,9 +4,9 @@ A pond has a level surface. Along each shared grid edge, the neighboring cell mu
 
 ## Editing
 
-With **Water**, click to fill a basin to the highest discrete level it can hold. Shift+click drains the selected pond. A ground stroke, ramp change or floor resize that breaks the rim drains the pond through `Editor.drainStranded` in the same undo step.
+In **Ground**, select **Water** or **Murkwater** and click to fill a basin to the highest discrete level it can hold. Click an existing pond with the other tool to change its type at the same level. Shift+click drains the selected pond. A ground stroke, ramp change or floor resize that breaks the rim drains the pond through `Editor.drainStranded` in the same undo step.
 
-The Water tool samples ramp height at the cursor. Dry portions can support walking and wet portions can take fish placements. In **Ground → Water**, adjust **Reflection**, **Transparency**, **Refraction**, **Ripple strength** and **Fade height** for all ponds. Fade height sets how far above the waterline reflected scenery remains visible. These changes share Look undo and save in `looks.json`. [Look storage](MAP_EDITOR.md#saving-and-loading)
+Both tools sample ramp height at the cursor. Dry portions can support walking and wet portions can take fish placements. In **Ground → Water**, adjust **Reflection**, **Transparency**, **Refraction**, **Ripple strength** and **Fade height** for clear ponds. Fade height sets how far above the waterline reflected scenery remains visible. Murkwater is opaque and still, with muted reflections and occasional bubbles that pop into fading rings. **Reflection** and **Fade height** also apply to murkwater. These changes share Look undo and save in `looks.json`. [Look storage](MAP_EDITOR.md#saving-and-loading)
 
 ## Rendering
 

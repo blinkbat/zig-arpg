@@ -160,6 +160,7 @@ pub const Mesh = struct {
     fn buildBatch(w: *const World, ground: *const terrain.Ground, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, comptime kind: BatchKind, comptime emit: Emit) !Batch {
         var b = Builder{ .recipes = recipes };
         defer b.list.deinit(gpa);
+        defer b.anchor_rim.deinit(gpa);
         var items = std.ArrayListUnmanaged(Item){};
         defer items.deinit(gpa);
         for (w.placements.items) |raw| {
@@ -174,7 +175,7 @@ pub const Mesh = struct {
 
     fn anchored(b: *Builder, p: world_file.Placement, ground: *const terrain.Ground, first: usize) !Item {
         var item = b.item(first, p.id);
-        item.footing = try anchor(b.list.items[first..], ground, p.x, p.z);
+        item.footing = try anchor(b.list.items[first..], ground, p.x, p.z, &b.anchor_rim);
         return item;
     }
 
@@ -339,9 +340,20 @@ pub const Mesh = struct {
         return list;
     }
 
-    pub fn footingMoved(m: *const Mesh, ground: *const terrain.Ground) bool {
-        for ([_]*const Batch{ &m.trees, &m.grass }) |batch| for (batch.items) |item| {
+    pub fn footingMoved(m: *const Mesh, ground: *const terrain.Ground, previous: ?*const terrain.Ground) bool {
+        const plant_batches = [_]*const Batch{ &m.trees, &m.grass };
+        const changes = if (previous) |old| window: {
+            var cells: usize = 0;
+            for (plant_batches) |batch| for (batch.items) |*item| {
+                const f = item.footing orelse continue;
+                if (!uniformFooting(ground, f.level)) cells += f.window.cellCount();
+            };
+            break :window ground.footingChanges(old, cells / 2);
+        } else null;
+        if (changes) |window| if (window.isEmpty()) return false;
+        for (plant_batches) |batch| for (batch.items) |*item| {
             const f = item.footing orelse continue;
+            if (changes) |window| if (f.window.clip(window).isEmpty()) continue;
             if (footingSig(ground, f.window, f.level) != f.sig) return true;
         };
         return false;
@@ -658,6 +670,7 @@ const Builder = struct {
     leaf_sample: [2]u8 = wardrobe.neutral_sample,
     detail: ?Item = null,
     list: std.ArrayListUnmanaged(Vertex) = .{},
+    anchor_rim: std.ArrayListUnmanaged([2]f32) = .{},
     // Set by a triangle that could not be stored; `toOwned` reports it.
     failed: bool = false,
 
@@ -748,7 +761,8 @@ fn fogSamples(p: V, base: f32) [2][2]f32 {
 
 // A plant part's fog follows the floor under and behind it, unless that floor nears other ground levels:
 // there it eases over to the fog of the plant's foot, so no cliff line cuts across the plant.
-fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32) !Footing {
+fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32, rim: *std.ArrayListUnmanaged([2]f32)) !Footing {
+    rim.clearRetainingCapacity();
     const level = ground.rise(x, z);
     const base = arena.floor_y + level;
     const reach = anchor_margin + anchor_blend;
@@ -765,8 +779,6 @@ fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32) !Footing
     const read = terrain.Window.around(mid[0], mid[1], half[0] + terrain.cell, half[1] + terrain.cell);
     const footing = Footing{ .window = read, .level = level, .sig = footingSig(ground, read, level) };
     if (footing.sig == 0) return footing;
-    var rim = std.ArrayListUnmanaged([2]f32){};
-    defer rim.deinit(gpa);
     var row_starts = std.BoundedArray(usize, terrain.side + 1){};
     var cells = win.cells();
     while (cells.next()) |c| {
@@ -810,8 +822,12 @@ fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32) !Footing
     return footing;
 }
 
+fn uniformFooting(ground: *const terrain.Ground, level: f32) bool {
+    return ground.lowest >= level - terrain.stride_reach and ground.highest <= level + terrain.stride_reach;
+}
+
 fn footingSig(ground: *const terrain.Ground, win: terrain.Window, level: f32) u64 {
-    if (ground.lowest >= level - terrain.stride_reach and ground.highest <= level + terrain.stride_reach) return 0;
+    if (uniformFooting(ground, level)) return 0;
     var h = std.hash.Wyhash.init(0);
     var bits: u64 = 0;
     var occupied: u64 = 0;
@@ -1638,15 +1654,41 @@ test "a footing changes only when the departure mask in its window changes" {
     try std.testing.expect(high != flat and high != low);
 }
 
+test "footing change bounds include old off-floor terrain and fall back when the global rise changes" {
+    var w = World{ .floor_w = 12, .floor_d = 12 };
+    const hill = terrain.cellAt(1.25, 0.25).?;
+    const outside = terrain.cellAt(8.25, 0.25).?;
+    w.terrain.levels[hill] = 2;
+    w.terrain.levels[outside] = 1;
+    const previous = try groundOf(&w);
+    defer gpa.destroy(previous);
+    const current = try groundOf(&w);
+    defer gpa.destroy(current);
+    const budget = terrain.side * terrain.side;
+    try std.testing.expect(current.footingChanges(previous, budget).?.isEmpty());
+
+    w.terrain.levels[outside] = 0;
+    current.build(&w);
+    const at = terrain.Window.around(8.25, 0.25, 0, 0);
+    try std.testing.expectEqual(at, current.footingChanges(previous, budget).?);
+    try std.testing.expect(current.footingChanges(previous, 0) == null);
+
+    w.terrain.levels[hill] = 0;
+    current.build(&w);
+    try std.testing.expect(current.footingChanges(previous, budget) == null);
+}
+
 test "a fog anchor saturates at the near and far cliff margins" {
     var w = World{};
     w.terrain.levels[terrain.cellAt(0.25, 0.25).?] = 1;
     const ground = try groundOf(&w);
     defer gpa.destroy(ground);
     const reach = anchor_margin + anchor_blend;
+    var rim = std.ArrayListUnmanaged([2]f32){};
+    defer rim.deinit(gpa);
     for ([_]f32{ 0, anchor_margin, anchor_margin + anchor_blend * 0.5, reach, reach + 0.25 }) |distance| {
         var vertices = [_]Vertex{.{ .p = v(terrain.cell + distance, arena.floor_y, 0.25), .c = .white, .uv = .{ .x = 0, .y = 0 } }};
-        _ = try anchor(&vertices, ground, 1, 0.25);
+        _ = try anchor(&vertices, ground, 1, 0.25, &rim);
         try std.testing.expectEqual(1 - calc.ease(distance, anchor_margin, reach), vertices[0].anchor[2]);
     }
 }

@@ -473,8 +473,8 @@ const surface_fragment = blk: {
         std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, fireReach = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
             arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.fire_reach, vision.falloff_fraction, vision.murk_reach,
         });
-    const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, groundTag = {d}, cliffTag = {d}, waterTag = {d}, landTagTolerance = {d};\n", .{
-        atlas_columns, arena.floor_y, ground_art.ground_tag, ground_art.cliff_tag, ground_art.water_tag, ground_art.land_tag_tolerance,
+    const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, groundTag = {d}, cliffTag = {d}, waterTag = {d}, murkwaterTag = {d}, landTagTolerance = {d};\n", .{
+        atlas_columns, arena.floor_y, ground_art.ground_tag, ground_art.cliff_tag, ground_art.water_tag, ground_art.murkwater_tag, ground_art.land_tag_tolerance,
     }) ++ std.fmt.comptimePrint("const vec3 deepWater = vec3({d}, {d}, {d}), shallowWater = vec3({d}, {d}, {d}), foamColor = vec3({d}, {d}, {d});\n", .{
         calc.fromByte(ground_art.deep_water >> 16), calc.fromByte((ground_art.deep_water >> 8) & 0xff), calc.fromByte(ground_art.deep_water & 0xff),
         ground_art.shallow_water[0],                ground_art.shallow_water[1],                        ground_art.shallow_water[2],

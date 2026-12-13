@@ -136,6 +136,16 @@ const CollectionInputs = struct {
     }
 };
 
+const CutsRevision = struct {
+    edits: u64,
+    layout: u64,
+    ground: u64,
+
+    fn of(e: *const editor.Editor, area: *const arena.Arena) CutsRevision {
+        return .{ .edits = e.cuts_serial, .layout = area.version(), .ground = area.groundMap().serial };
+    }
+};
+
 // How long each collected list was before the ghost joined it, so a moving ghost re-collects alone.
 const Base = struct {
     draws: usize,
@@ -238,6 +248,7 @@ pub const View = struct {
     layout_ground_serial: u64 = 0,
     layout_area_serial: u64 = 0,
     layout_revision: ?LayoutRevision = null,
+    synced_cuts: ?CutsRevision = null,
     map_serial: u32 = 0,
     seats: u64 = 0,
     rim: Rim = .{},
@@ -339,7 +350,15 @@ pub const View = struct {
             break :loaded false;
         } else try area.refreshEditorLayout(&e.map);
         view.layout_revision = LayoutRevision.of(e, area);
+        view.synced_cuts = CutsRevision.of(e, area);
         return same_geometry;
+    }
+
+    fn syncCuts(view: *View, e: *const editor.Editor, area: *arena.Arena) !void {
+        const revision = CutsRevision.of(e, area);
+        if (view.synced_cuts) |synced| if (std.meta.eql(synced, revision)) return;
+        try area.syncCuts(e.map.placements.items);
+        view.synced_cuts = revision;
     }
 
     fn matchesLayoutGround(view: *const View, ground: *const arena.terrain.Ground, area: *const arena.Arena) bool {
@@ -348,7 +367,7 @@ pub const View = struct {
 
     pub fn rebuildMap(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         view.dropBake();
-        try area.syncCuts(e.map.placements.items);
+        try view.syncCuts(e, area);
         try renderer.grove.rebuild(&e.map, area.cuts(), e.groundNow());
         try view.adopt(e, renderer, area);
     }
@@ -382,7 +401,7 @@ pub const View = struct {
         }
         if (went_live) renderer.grove.hide(&view.live);
         // New ground under baked objects re-seats them on the next bake; a stroke that moves none of them needs none.
-        if (view.groundChanged(e, &renderer.grove)) shadows_moved = true;
+        if (view.groundChanged(e, &renderer.grove, area)) shadows_moved = true;
         if (view.fixtureGhostMoved(e.ghost)) shadows_moved = true;
         if (shadows_moved) renderer.dropCachedShadows();
         const ground = e.builtGround();
@@ -399,14 +418,20 @@ pub const View = struct {
         }
     }
 
-    fn groundChanged(view: *View, e: *editor.Editor, baked: *const grove.Mesh) bool {
+    fn groundChanged(view: *View, e: *editor.Editor, baked: *const grove.Mesh, area: *const arena.Arena) bool {
         const ground = e.groundNow();
         if (ground.serial == view.ground_serial) return false;
+        const previous = area.groundMap();
+        const have_previous = view.bake_failure == null and view.layout_ground_serial == view.ground_serial and view.layout_area_serial == previous.serial;
         view.ground_serial = ground.serial;
         buildRim(&view.rim, e);
         const seats = seatHash(e);
         // While a bake runs, the drawn grove predates it; its swap checks the footings against the ground then.
-        if (seats != view.seats or (!view.stale and view.bake == null and baked.footingMoved(ground))) {
+        const needs_bake = seats != view.seats or footing: {
+            if (view.stale or view.bake != null) break :footing false;
+            break :footing baked.footingMoved(ground, if (have_previous) previous else null);
+        };
+        if (needs_bake) {
             view.seats = seats;
             view.markStale();
         }
@@ -425,7 +450,7 @@ pub const View = struct {
     }
 
     fn startBake(view: *View, e: *const editor.Editor, previous: *const grove.Mesh, recipes: gen.Recipes, area: *arena.Arena) !void {
-        try area.syncCuts(e.map.placements.items);
+        try view.syncCuts(e, area);
         const b = try gpa.create(Bake);
         errdefer gpa.destroy(b);
         b.* = .{ .mesh = try grove.Mesh.snapshot(&e.map, recipes, area.cuts()), .stamp = view.stamp, .ground_serial = e.builtGround().serial };
@@ -482,7 +507,7 @@ pub const View = struct {
         renderer.grove.hide(&view.live);
         view.bakes += 1;
         view.last_collection = null;
-        if (ground.serial != b.ground_serial and !view.stale and renderer.grove.footingMoved(ground)) view.markStale();
+        if (ground.serial != b.ground_serial and !view.stale and renderer.grove.footingMoved(ground, null)) view.markStale();
     }
 
     pub fn flush(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, recipes: gen.Recipes, area: *arena.Arena) !void {
@@ -561,7 +586,7 @@ pub const View = struct {
         }
         view.last_collection = null;
         view.base = null;
-        if (sync_cuts) try area.syncCuts(e.map.placements.items);
+        if (sync_cuts) try view.syncCuts(e, area);
         view.draws.clearRetainingCapacity();
         view.collected += 1;
         inline for (actor_caps) |cap| {
@@ -871,7 +896,7 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     const outlines = view.outlines.segments.items;
     Outlines.draw(outlines[0..view.outlines.ghost_from]);
     if (e.armed.paints()) if (tool.cursor) |c| {
-        if (e.armed == .water) {
+        if (e.armed.waterKind() != null) {
             try eachSide(&unit_circle, Flat{ .center = e.overlayPoint(c.x, c.z), .radius = arena.terrain.cell / 2 }, Drawn{ .color = ui.water_blue });
         } else try eachSide(&unit_circle, BrushEdge{ .e = e, .center = c, .camera = e.orbit.camera() }, Drawn{ .color = ui.ghost_white });
     };
@@ -1467,7 +1492,7 @@ test "terrain edits compare object heights and plant footings to the latest bake
     var bare = try grove.Mesh.generate(&e.map, .{}, &.{});
     defer bare.deinit();
     const id = try e.place(.{ .kind = .tree, .x = 0.25, .z = 0.25 });
-    try std.testing.expect(view.groundChanged(&e, &bare));
+    try std.testing.expect(view.groundChanged(&e, &bare, area));
     const flat = view.seats;
     e.map.get(id).?.x = 2.25;
     try view.startBake(&e, &bare, .{}, area);
@@ -1482,18 +1507,19 @@ test "terrain edits compare object heights and plant footings to the latest bake
     for (baked.trees.vertices, worker.mesh.trees.vertices) |expected, actual| try std.testing.expectEqual(expected, actual);
     try std.testing.expect(flat != view.seats and !view.stale);
     e.paint(-15.25, 0.25, false);
-    try std.testing.expect(view.groundChanged(&e, &baked) and !view.stale);
+    try std.testing.expect(view.groundChanged(&e, &baked, area) and !view.stale);
     e.paint(4.25, 0.25, false);
-    try std.testing.expect(view.groundChanged(&e, &baked) and !view.stale);
+    try std.testing.expect(view.groundChanged(&e, &baked, area) and !view.stale);
     view.dropBake();
     e.paint(4.25, 0.25, true);
-    try std.testing.expect(view.groundChanged(&e, &baked) and !view.stale);
+    try std.testing.expect(view.groundChanged(&e, &baked, area) and !view.stale);
+    _ = try view.stageLayout(&e, e.builtGround(), area, true);
     e.paint(4.25, 0.25, false);
-    try std.testing.expect(view.groundChanged(&e, &baked) and view.stale);
+    try std.testing.expect(view.groundChanged(&e, &baked, area) and view.stale);
     try std.testing.expectEqual(seatHash(&e), view.seats);
     view.stale = false;
     e.paint(2.25, 0.25, true);
-    try std.testing.expect(view.groundChanged(&e, &baked) and view.stale);
+    try std.testing.expect(view.groundChanged(&e, &baked, area) and view.stale);
     try std.testing.expectEqual(flat, view.seats);
 }
 

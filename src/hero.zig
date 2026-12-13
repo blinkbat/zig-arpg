@@ -94,7 +94,7 @@ pub const Rig = struct {
     bow_draw: f32,
     nock_opacity: f32,
     flask: ?struct { kind: sim.Flask, opacity: f32 } = null,
-    wake_support: ?struct { direction: V, weight: f32 } = null,
+    wake_hands: ?struct { forward: V, up: V, plant: f32, relax: f32 } = null,
 
     pub fn init(g: *const sim.Game, tilt: f32, bob: f32, stroke: melee.Stroke, area: *arena.Arena) Rig {
         const t = g.actionProgress();
@@ -291,7 +291,7 @@ pub const Rig = struct {
             r.weapon_opacity *= 1 - opacity;
         }
         if (g.script.wake) |wake| r.wakeUp(wake);
-        if (r.wake_support == null) {
+        if (r.wake_hands == null) {
             r.grip = melee.fitGrip(r.torso(melee.shoulderSocket(1)), r.grip, r.mainHandAxis());
             r.hand = melee.fitGrip(r.torso(melee.shoulderSocket(-1)), r.hand, r.offHandAxis());
         }
@@ -313,28 +313,36 @@ pub const Rig = struct {
 
     fn wakeUp(r: *Rig, wake: motion.Wake) void {
         const age = wake.rise orelse 0;
-        const curl = calc.ease(age, 0.03, 0.68);
-        const sit_up = calc.ease(age, 0.20, 1.12);
+        const curl = calc.ease(age, 0.03, 0.59);
+        const sit_up = calc.ease(age, 0.34, 1.23);
         const load = calc.ease(age, 0.94, 1.53);
         const push = calc.ease(age, 1.47, 2.38);
         const settle = calc.ease(age, 1.93, 2.47);
         const scan = calc.window(age, 2.16, 2.46, 2.68, motion.Wake.rise_time);
-        const toward_hand = calc.window(age, 0.06, 0.46, 0.69, 1.32);
+        const toward_hand = calc.window(age, 0.06, 0.42, 0.80, 1.30);
         r.look = .of(r.look.radians() + 0.15 * (1 - curl) + 0.33 * toward_hand + 0.39 * scan * @cos((age - 2.40) * 7.8));
         r.head = .of(r.head.radians() + 0.37 * (curl - sit_up) - 0.34 * load * (1 - push) + 0.12 * scan);
         if (settle == 1) return;
 
         const standing = r.frame;
         const tilt = -1.50 * (1 - sit_up) + 0.57 * load * (1 - push);
-        const load_arm = calc.window(age, 0.30, 0.61, 0.82, 1.27);
+        const load_arm = calc.window(age, 0.16, 0.47, 0.95, 1.40);
+        const bank = 0.44 * toward_hand * (1 - sit_up);
         const pivot_y: f32 = 0.84;
-        const pivot_height = std.math.lerp(0.34 + 0.022 * sit_up - 0.064 * load_arm - 0.023 * load, pivot_y, push);
-        const pivot = standing.point(v(0.095 * toward_hand + 0.037 * load * (1 - settle), pivot_height, (-0.13 - 0.10 * sit_up + 0.18 * load) * (1 - settle)));
-        const pose = melee.bodyFrame(standing.origin, standing.z, tilt, 0);
+        const pivot_height = std.math.lerp(0.34 + 0.022 * sit_up + 0.12 * bank - 0.020 * load_arm - 0.023 * load, pivot_y, push);
+        const pivot = standing.point(v(0.14 * load_arm, pivot_height, (-0.13 - 0.10 * sit_up + 0.26 * load) * (1 - settle)));
+        var pose = melee.bodyFrame(standing.origin, standing.z, tilt, 0);
+        const across = pose.x;
+        pose.x = along(across.scale(@cos(bank)), pose.z, -@sin(bank));
+        pose.z = along(pose.z.scale(@cos(bank)), across, @sin(bank));
+        const lean = 0.46 * load_arm * sit_up;
+        const up = pose.y;
+        pose.y = along(up.scale(@cos(lean)), pose.x, @sin(lean));
+        pose.x = along(pose.x.scale(@cos(lean)), up, -@sin(lean));
         r.frame = pose.at(along(pivot, pose.y, -pivot_y));
         r.breath += 0.008 * @sin(wake.elapsed * 2.1) * (1 - sit_up);
         r.bend = .of(r.bend.radians() + 0.23 * (curl - sit_up) + 0.16 * load * (1 - push));
-        r.twist = .of(r.twist.radians() + 0.23 * toward_hand - 0.12 * load * (1 - push));
+        r.twist = .of(r.twist.radians() + 0.29 * toward_hand - 0.12 * load * (1 - push));
 
         for (&r.legs, [_]f32{ -1, 1 }) |*leg, side| {
             const first = side < 0;
@@ -359,17 +367,21 @@ pub const Rig = struct {
             };
         }
 
-        const brace = calc.window(age, 0.09, 0.46, 0.80, 1.33);
-        r.wake_support = .{
-            .direction = localDelta(r.frame, standing.vector(rl.math.vector3Normalize(v(0.31, 0, 1)))),
-            .weight = brace,
+        const plant = calc.window(age, 0.08, 0.35, 1.08, 1.48);
+        const relax = 1 - calc.ease(age, 2.18, 2.47);
+        r.wake_hands = .{
+            .forward = localDelta(r.frame, standing.vector(rl.math.vector3Normalize(v(0.24, 0, 1)))),
+            .up = localDelta(r.frame, standing.y),
+            .plant = plant,
+            .relax = relax,
         };
-        const palm = localDelta(r.frame, standing.point(v(0.41, 0.077, -0.29)).subtract(r.frame.origin));
-        const right = rl.math.vector3Lerp(v(0.46, 0.94, 0.015), v(0.38, 0.91, 0.25 + 0.12 * load), sit_up);
-        r.grip = rl.math.vector3Lerp(rl.math.vector3Lerp(r.grip, right, 1 - settle), palm, brace);
-        const free_hand = rl.math.vector3Lerp(v(-0.57, 0.86, 0.028), v(-0.36 - 0.10 * load, 0.94, 0.29 + 0.13 * load), curl);
-        r.hand = rl.math.vector3Lerp(r.hand, free_hand, 1 - settle);
-        const gear = calc.ease(age, 2.29, 2.47);
+        const palm = localDelta(r.frame, standing.point(v(0.49, 0.038, -0.28)).subtract(r.frame.origin));
+        const balance = calc.window(age, 0.24, 0.94, 1.48, 2.12);
+        const right = rl.math.vector3Lerp(v(0.49, 0.75, 0.025), v(0.43 + 0.07 * balance, 0.65, 0.05 + 0.14 * balance), sit_up);
+        const left = rl.math.vector3Lerp(v(-0.53, 0.77, 0.02), v(-0.41 - 0.17 * balance, 0.64 + 0.04 * balance, 0.03 + 0.24 * balance), curl);
+        r.grip = rl.math.vector3Lerp(rl.math.vector3Lerp(r.grip, right, relax), palm, plant);
+        r.hand = rl.math.vector3Lerp(r.hand, left, relax);
+        const gear = 1 - relax;
         r.weapon_opacity *= gear;
         r.off_opacity *= gear;
         r.nock_opacity *= gear;
@@ -441,7 +453,7 @@ pub const Rig = struct {
     // The hero standing still with the sword at carry: where its texture is laid out.
     fn resting(r: Rig) Rig {
         var rest = r;
-        rest.wake_support = null;
+        rest.wake_hands = null;
         rest.frame = melee.bodyFrame(v(0, r.floor, 0), v(0, 0, 1), 0, 0);
         for (&rest.legs, [_]f32{ -1, 1 }) |*leg, side| {
             const chain = legChain(side, 0, 0, 0);
@@ -557,7 +569,7 @@ const Map = struct {
     fn rested(m: Map, a: V) V {
         const deficit = m.rig.floor + cloth_rest - m.point(a).y;
         if (deficit <= 0) return a;
-        if (m.rig.wake_support != null) return along(a, Rig.localDelta(m.rig.frame, v(0, 1, 0)), deficit);
+        if (m.rig.wake_hands != null) return along(a, Rig.localDelta(m.rig.frame, v(0, 1, 0)), deficit);
         const rise = m.point(add(a, v(0, 1, 0))).y - m.point(a).y;
         return if (rise > 0) add(a, v(0, deficit / rise, 0)) else a;
     }
@@ -751,30 +763,36 @@ const Arm = struct {
     hinge: V,
 
     fn solve(shoulder: V, hand: V, grip_axis: V, side: f32) Arm {
-        return at(shoulder, melee.wristAt(shoulder, hand, grip_axis), side);
+        return at(shoulder, melee.wristAt(shoulder, hand, grip_axis), pole(side));
     }
 
-    fn at(shoulder: V, wrist: V, side: f32) Arm {
+    fn pole(side: f32) V {
+        return v(0.58 * side, -0.80, -0.68);
+    }
+
+    fn at(shoulder: V, wrist: V, elbow_dir: V) Arm {
         const line = difference(wrist, shoulder);
         const distance = rl.math.vector3Length(line);
         const aim = rl.math.vector3Scale(line, 1 / distance);
-        const pole = v(0.58 * side, -0.80, -0.68);
-        const out = paper.orthogonal(pole, aim);
+        const out = paper.orthogonal(elbow_dir, aim);
         const elbow = bendPoint(shoulder, aim, distance, melee.upper_arm_length, melee.forearm_length, out);
         return .{ .shoulder = shoulder, .elbow = elbow, .wrist = wrist, .hinge = rl.math.vector3Normalize(rl.math.vector3CrossProduct(aim, out)) };
     }
 
     fn posed(rig: *const Rig, hand: V, axis: V, side: f32) struct { arm: Arm, palm: V } {
         const shoulder = rig.torso(melee.shoulderSocket(side));
-        const arm = solve(shoulder, hand, axis, side);
-        const support = rig.wake_support orelse return .{ .arm = arm, .palm = hand };
-        const weight = if (side > 0) support.weight else 0;
-        const wrist = rl.math.vector3Lerp(arm.wrist, along(hand, support.direction, -melee.wrist_to_grip), weight);
+        const hands = rig.wake_hands orelse return .{ .arm = solve(shoulder, hand, axis, side), .palm = hand };
+        const plant = if (side > 0) hands.plant else 0;
+        const across = rl.math.vector3CrossProduct(hands.up, hands.forward);
+        const relaxed = along(hand, rl.math.vector3Normalize(shoulder.subtract(hand)), melee.wrist_to_grip);
+        const planted = along(along(hand, hands.forward, -melee.wrist_to_grip), hands.up, 0.057);
+        const wrist = rl.math.vector3Lerp(rl.math.vector3Lerp(melee.wristAt(shoulder, hand, axis), relaxed, hands.relax), planted, plant);
         const reach = wrist.subtract(shoulder);
         const distance = rl.math.vector3Length(reach);
-        const span = @min(distance, melee.max_arm_span);
+        const span = std.math.clamp(distance, 0.095, melee.max_arm_span);
         const actual = along(shoulder, reach, span / distance);
-        return .{ .arm = at(shoulder, actual, side), .palm = hand.add(actual.subtract(wrist)) };
+        const support_pole = across.add(hands.up.scale(0.46)).subtract(hands.forward.scale(0.34));
+        return .{ .arm = at(shoulder, actual, rl.math.vector3Lerp(pole(side), support_pole, plant)), .palm = hand.add(actual.subtract(wrist)) };
     }
 };
 
@@ -796,9 +814,20 @@ fn armAndGlove(p: Paper, grip: V, axis: V, side: f32) void {
     sleeve.join(&top, &elbow, plum);
     sleeve.join(&elbow, &cuff, plum);
     sleeve.join(&cuff, &seam, 0x76627d);
-    var palm = section(4, hand, arm.hinge, fore, 0.112, 0.109);
-    var knuckles = section(4, along(hand, lower, 0.069), arm.hinge, fore, 0.092, 0.087);
-    if (p.map.rig.wake_support != null) {
+    var fingers = lower;
+    var across = arm.hinge;
+    var open: f32 = 0;
+    if (p.map.rig.wake_hands) |hands| {
+        open = hands.relax;
+        const plant = if (side > 0) hands.plant else 0;
+        fingers = rl.math.vector3Normalize(rl.math.vector3Lerp(lower, hands.forward, plant));
+        const flat = rl.math.vector3CrossProduct(hands.up, hands.forward);
+        across = paper.orthogonal(rl.math.vector3Lerp(arm.hinge, flat, plant), fingers);
+    }
+    const palm_up = rl.math.vector3CrossProduct(fingers, across);
+    var palm = section(4, hand, across, palm_up, 0.112, std.math.lerp(0.109, 0.052, open));
+    var knuckles = section(4, along(hand, fingers, std.math.lerp(0.069, 0.104, open)), across, palm_up, 0.092, std.math.lerp(0.087, 0.037, open));
+    if (p.map.rig.wake_hands != null) {
         for ([_]*[4]V{ &wrist, &palm, &knuckles }) |rim| {
             for (rim) |*point| point.* = p.map.rested(point.*);
         }
@@ -1088,6 +1117,8 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
     var yaw_max: f32 = 0;
     var planted: ?[2]V = null;
     var supported: ?V = null;
+    var shoulder_at_plant: ?f32 = null;
+    var shoulder_at_release: f32 = 0;
     for (0..sim.ticksOf(motion.Wake.rise_time) + 1) |sample| {
         const age = @as(f32, @floatFromInt(sample)) * sim.tick;
         g.script.wake = .{ .elapsed = age, .rise = age };
@@ -1107,16 +1138,30 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
             try std.testing.expectApproxEqAbs(motion.Motion.thigh_length, rl.math.vector3Distance(leg.hip, leg.knee), 0.001);
             try std.testing.expectApproxEqAbs(motion.Motion.shin_length, rl.math.vector3Distance(leg.knee, leg.ankle), 0.001);
         }
-        if (rig.wake_support) |support| if (support.weight == 1) {
-            const pose = Arm.posed(&rig, rig.grip, rig.axis, 1);
-            const palm = rig.point(pose.palm);
-            std.testing.expectApproxEqAbs(@as(f32, 0.077), palm.y, 0.001) catch |err| {
-                std.debug.print("palm lost contact at {d:.3}s\n", .{age});
-                return err;
-            };
-            if (supported) |anchor| try std.testing.expectApproxEqAbs(@as(f32, 0), rl.math.vector3Distance(anchor, palm), 0.001);
-            supported = palm;
-        };
+        const right = Arm.posed(&rig, rig.grip, rig.mainHandAxis(), 1);
+        const left = Arm.posed(&rig, rig.hand, rig.offHandAxis(), -1);
+        for ([_]Arm{ right.arm, left.arm }) |arm| {
+            try std.testing.expectApproxEqAbs(melee.upper_arm_length, rl.math.vector3Distance(arm.shoulder, arm.elbow), 0.001);
+            try std.testing.expectApproxEqAbs(melee.forearm_length, rl.math.vector3Distance(arm.elbow, arm.wrist), 0.001);
+        }
+        if (rig.wake_hands) |hands| {
+            if (hands.plant == 1) {
+                const palm = rig.point(right.palm);
+                std.testing.expectApproxEqAbs(@as(f32, 0.038), palm.y, 0.001) catch |err| {
+                    std.debug.print("palm lost contact at {d:.3}s: {any}\n", .{ age, palm });
+                    return err;
+                };
+                if (supported) |anchor| try std.testing.expectApproxEqAbs(@as(f32, 0), rl.math.vector3Distance(anchor, palm), 0.001);
+                supported = palm;
+                shoulder_at_release = rig.point(right.arm.shoulder).y;
+                if (shoulder_at_plant == null) shoulder_at_plant = shoulder_at_release;
+                try std.testing.expect(rig.point(left.palm).y > palm.y + 0.10);
+            }
+            if (age >= 1.50 and age <= 2.18) {
+                try std.testing.expect(left.palm.y < left.arm.shoulder.y - 0.35);
+                try std.testing.expect(right.palm.y < right.arm.shoulder.y - 0.35);
+            }
+        }
         if (age >= 1.30 and age < 1.93) {
             const feet = [2]V{ rig.point(rig.legs[0].ankle), rig.point(rig.legs[1].ankle) };
             if (planted) |anchors| for (feet, anchors) |foot, anchor| {
@@ -1135,10 +1180,13 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
         }
     }
     try std.testing.expect(planted != null and supported != null);
+    try std.testing.expect(shoulder_at_release - shoulder_at_plant.? > 0.22);
     try std.testing.expect(yaw_min < -0.15 and yaw_max > 0.15);
     const standing = actors.init(&g, area).rig;
     try std.testing.expectEqual(idle.frame, standing.frame);
     try std.testing.expectEqual(idle.legs, standing.legs);
+    try std.testing.expectEqual(idle.grip, standing.grip);
+    try std.testing.expectEqual(idle.hand, standing.hand);
     try std.testing.expectApproxEqAbs(idle.look.radians(), standing.look.radians(), 0.0001);
 }
 

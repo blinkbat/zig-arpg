@@ -61,6 +61,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         .{ .name = "day, circling a golem", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .golem) },
         .{ .name = "day, slimes giving chase", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .slime), .hunted = true },
         .{ .name = "day, passing a spine spitter", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .spine_spitter) },
+        .{ .name = "day, dodging a twinned centipede", .phase = vision.early_afternoon, .walk = true, .start = besideSpawn(area, .twinned_centipede) },
         .{ .name = "night, pibs closing in", .phase = vision.midnight, .walk = false, .start = crowd_spot, .crowd = true },
         .{ .name = "day, standing", .phase = vision.early_afternoon, .walk = false, .start = start_at },
         .{ .name = "day, walking in the grove", .phase = vision.early_afternoon, .walk = true, .start = grove },

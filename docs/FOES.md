@@ -20,6 +20,8 @@ Every fast swing uses `art.appendTrail`. Add the matching family tag to `game.Sw
 
 `Foe.slain` tracks time since death and `Foe.fate` varies the collapse. Use the current pose where needed to keep the transition continuous. Fade the marks, let idle movement settle, and use `corpseHold` and `corpseShown` for families that leave a body. The bloat ruptures into gas. Check ground contact, bounds and settling across multiple fates.
 
-Slimes blubber and spit goo at full corpse opacity, then sink to the ground as they fade. Goo already in flight follows its own lifetime.
+Slimes blubber and spit goo at full corpse opacity, then sink to the ground as they fade. Goo already in flight follows its own lifetime. Ground splashes leave irregular stains. The Spine Spitter leaves a narrow, fading streak along its crawl.
+
+The Twinned Centipede's leading head traces alternating elliptical arcs, and the body follows joint by joint. It can switch which end leads when blocked or when its other head has a clear bite. A lunge commits along the current heading. Both pincer trails and contact follow the posed jaws. Place it from **Units** or load `test_twinned_centipede` to try the encounter.
 
 Combine `corpseShown` with sight opacity for the body, swipe and shadow. Cull them at zero opacity and use the faded-foe layers for partly visible bodies. Independent particles sample fog at their own positions. A living Mud Golem's eye can glow beyond body sight range and fade with distance. Solid cover hides the glow. Check intermediate opacity during arrival and departure, including effects such as the Regal Slime's healing pulse. [Foe rendering](../src/lighting.zig) · [Verification](VERIFY.md)

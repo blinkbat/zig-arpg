@@ -151,6 +151,7 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
         .floor => "Floor dimensions",
         .ground => "Sculpt height",
         .water => "Water",
+        .murkwater => "Murkwater",
         .none => null,
     };
 }
@@ -237,6 +238,7 @@ pub const palette = [_]Entry{
     .place(.bloat),
     .place(.golem),
     .place(.spine_spitter),
+    .place(.twinned_centipede),
     .place(.bird),
     .place(.fish),
     .place(.rat),
@@ -273,6 +275,7 @@ pub const palette = [_]Entry{
     .{ .armed = .{ .cover = .base }, .model = .floor },
     .{ .armed = .ground, .model = .floor, .indent = true },
     .{ .armed = .water, .model = .floor, .indent = true },
+    .{ .armed = .murkwater, .model = .floor, .indent = true },
     .nested(.ramp),
     .nested(.ladder),
     .nested(.cave),
@@ -416,7 +419,7 @@ fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
-        .water => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " Fill basin", comptime controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Drain water" } },
+        .water, .murkwater => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " Fill basin", comptime controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Drain water" } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
         .none, .kind, .start => .{},
     };
@@ -734,7 +737,7 @@ pub const Panel = struct {
                 p.selectPaint(e, look);
                 return .none;
             }
-            if (entry.armed == .water or (look.isolated and entry.armed.drivesPanel())) {
+            if (entry.armed.waterKind() != null or (look.isolated and entry.armed.drivesPanel())) {
                 look.setIsolated(false);
                 p.tab = .object;
             }
@@ -1095,7 +1098,6 @@ pub const Panel = struct {
         else
             "";
         text(font, heading, x, 62, Size.heading, pen);
-        if (e.lead() == null and e.armed == .water) text(font, "All ponds", x, 86, Size.small, moss_ink);
         const gauges = gaugesFor(e);
         const fields = gauges.constSlice();
         if (fields.len == 0) {

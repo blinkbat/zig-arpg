@@ -51,9 +51,13 @@ pub fn dragged(dx: f32, dy: f32) bool {
 pub const Drag = struct {
     from: V,
     press: rl.Vector2,
-    started: bool = false,
+    gesture: ?u32 = null,
     // A dragged ramp or ladder rebuilds the ground under the cursor, so the drag follows the grab height instead.
     level: ?f32 = null,
+
+    fn ownsGesture(d: Drag, e: *const Editor) bool {
+        return d.gesture != null and d.gesture == e.openGesture();
+    }
 };
 
 pub const BoxSelect = struct {
@@ -223,8 +227,6 @@ pub const Tool = struct {
     wheel_idle: f32 = 0,
     wheel_mode: ?Field = null,
     wheel_serial: u32 = 0,
-    originals: std.ArrayListUnmanaged(Placement) = .{},
-    start_origin: world.Start = .{},
     painting: bool = false,
     last_stamp: ?Stamp = null,
     cursor: ?V = null,
@@ -244,7 +246,6 @@ pub const Tool = struct {
     }
 
     pub fn deinit(t: *Tool) void {
-        t.originals.deinit(gpa);
         t.pick_bounds.deinit(gpa);
     }
 
@@ -287,7 +288,7 @@ pub const Tool = struct {
     pub fn finishGesture(t: *Tool, e: *Editor) !void {
         try t.endWheel(e);
         try t.endPaint(e);
-        if (t.drag) |d| if (d.started) try e.finishPlacementGesture();
+        if (t.drag) |d| if (d.ownsGesture(e)) try e.finishPlacementGesture();
         try e.endGesture();
         t.drag = null;
         t.box = null;
@@ -297,64 +298,24 @@ pub const Tool = struct {
     }
 
     fn beginDrag(t: *Tool, e: *Editor) !void {
-        try e.beginGesture();
-        t.originals.clearRetainingCapacity();
-        var reshapes = false;
-        for (e.selection.items) |id| if (e.map.get(id)) |p| {
-            try t.originals.append(gpa, p.*);
-            reshapes = reshapes or p.kind.landform();
-        };
-        if (t.drag) |*d| d.level = if (reshapes) d.from.y else null;
-        t.start_origin = e.map.start;
+        const reshapes = try e.beginPlacementDrag();
+        if (t.drag) |*d| {
+            d.gesture = e.openGesture();
+            d.level = if (reshapes) d.from.y else null;
+        }
     }
 
     fn moveDrag(t: *Tool, e: *Editor, dx: f32, dz: f32) void {
         const revision = e.sceneRevision().geometry;
-        var refresh_bounds = !e.ground_stale and std.meta.eql(t.pick_bounds_revision, @as(?editor.PlacementRevision, revision));
-        const moves_start = e.selected(start_id);
-        const inf = std.math.inf(f32);
-        var min_x = if (moves_start) t.start_origin.x else inf;
-        var max_x = if (moves_start) t.start_origin.x else -inf;
-        var min_z = if (moves_start) t.start_origin.z else inf;
-        var max_z = if (moves_start) t.start_origin.z else -inf;
-        for (t.originals.items) |o| {
-            min_x = @min(min_x, o.x);
-            max_x = @max(max_x, o.x);
-            min_z = @min(min_z, o.z);
-            max_z = @max(max_z, o.z);
-        }
-        const shift_x = dragShift(dx, min_x, max_x, e.map.halfX());
-        const shift_z = dragShift(dz, min_z, max_z, e.map.halfZ());
-        var cliff_moved = false;
-        for (t.originals.items) |o| {
-            const index = e.map.indexOf(o.id) orelse continue;
-            const p = &e.map.placements.items[index];
-            const x = o.x + shift_x;
-            const z = o.z + shift_z;
-            if (p.x == x and p.z == z) continue;
-            p.x = x;
-            p.z = z;
-            if (o.kind.cliff()) {
-                p.yaw = o.yaw;
-                cliff_moved = true;
-            }
-            e.touchGeometry(o.id, p.kind);
-            if (p.kind.affectsTerrain()) refresh_bounds = false;
-            if (refresh_bounds and p.kind != .location and !p.kind.bridge()) t.pick_bounds.items[index] = e.bound(p.*);
-        }
-        if (cliff_moved) for (t.originals.items) |o| {
-            if (!o.kind.cliff()) continue;
-            const p = e.map.get(o.id) orelse continue;
-            e.orient(p);
-        };
-        if (moves_start) e.moveStart(t.start_origin.x + shift_x, t.start_origin.z + shift_z);
-        if (refresh_bounds) t.pick_bounds_revision = e.sceneRevision().geometry;
+        const refresh_bounds = !e.ground_stale and std.meta.eql(t.pick_bounds_revision, @as(?editor.PlacementRevision, revision));
+        const bounds = if (refresh_bounds) t.pick_bounds.items else null;
+        e.dragSelection(dx, dz, bounds, refreshDragBound);
+        if (refresh_bounds and !e.ground_stale) t.pick_bounds_revision = e.sceneRevision().geometry;
     }
 
-    fn dragShift(delta: f32, low: f32, high: f32, half: f32) f32 {
-        const lower = -half - low;
-        const upper = half - high;
-        return if (lower <= upper) std.math.clamp(delta, lower, upper) else 0;
+    fn refreshDragBound(bounds: ?[]pick_math.Bound, e: *const Editor, index: usize, p: *const Placement) void {
+        const cache = bounds orelse return;
+        if (!e.ground_stale and p.kind != .location and !p.kind.bridge()) cache[index] = e.bound(p.*);
     }
 
     pub fn update(t: *Tool, e: *Editor, in: Input) !Request {
@@ -414,14 +375,11 @@ pub const Tool = struct {
 
         if (t.drag) |*d| {
             if (in.down) {
-                if (!d.started and dragged(in.mouse.x - d.press.x, in.mouse.y - d.press.y)) {
-                    d.started = true;
-                    try t.beginDrag(e);
-                }
+                if (d.gesture == null and dragged(in.mouse.x - d.press.x, in.mouse.y - d.press.y)) try t.beginDrag(e);
                 const point = if (d.level) |y| heightHit(in.ray, y) else hit;
-                if (d.started) if (point) |h| t.moveDrag(e, h.x - d.from.x, h.z - d.from.z);
+                if (d.ownsGesture(e)) if (point) |h| t.moveDrag(e, h.x - d.from.x, h.z - d.from.z);
             } else {
-                if (d.started) try e.finishPlacementGesture();
+                if (d.ownsGesture(e)) try e.finishPlacementGesture();
                 t.drag = null;
             }
         } else if (t.painting) {
@@ -460,7 +418,7 @@ pub const Tool = struct {
                     t.painting = true;
                     t.stamp(e, h, in.shift);
                 },
-                .water => if (hit) |h| try e.pour(h.x, h.z, in.shift),
+                .water, .murkwater => if (hit) |h| try e.pour(h.x, h.z, if (in.shift) null else e.armed.waterKind()),
                 .start => if (hit) |h| try e.placeStart(h.x, h.z),
                 .none, .floor => if (t.hover) |id| {
                     if (in.shift) e.select(id, true) else if (!e.selected(id)) e.select(id, false);
@@ -507,7 +465,7 @@ pub const Tool = struct {
         if (in.has(.isolate)) return .{ .session = .isolate };
         if (in.escape) {
             if (t.drag) |d| {
-                if (d.started) try e.cancelGesture();
+                if (d.ownsGesture(e)) try e.cancelGesture();
                 t.drag = null;
             } else if (t.box != null) {
                 t.box = null;
@@ -923,6 +881,36 @@ test "a drag that ends refused snaps back, a clear one is one entry, and wheel t
     try testing.expectEqual(entries + 2, e.history.entries.items.len);
 }
 
+test "a held drag cannot move or cancel a replacement gesture" {
+    var e = Editor{};
+    defer e.deinit();
+    var tool = Tool{};
+    defer tool.deinit();
+    const first = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    const second = try e.place(.{ .kind = .tree, .x = -6, .z = 0 });
+    var in = frameAt(0, 0, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    in.down = true;
+    _ = try tool.update(&e, in);
+    in = frameAt(2, 0, .{ .x = 140, .y = 100 });
+    in.down = true;
+    _ = try tool.update(&e, in);
+    try testing.expectEqual(@as(f32, 2), e.map.at(first).?.x);
+    try e.endGesture();
+    e.select(second, false);
+    try e.beginGesture();
+    const replacement = e.openGesture();
+    in = frameAt(4, 0, .{ .x = 180, .y = 100 });
+    in.down = true;
+    _ = try tool.update(&e, in);
+    try testing.expectEqual(@as(f32, 2), e.map.at(first).?.x);
+    try testing.expectEqual(@as(f32, -6), e.map.at(second).?.x);
+    in.escape = true;
+    _ = try tool.update(&e, in);
+    try testing.expectEqual(replacement, e.openGesture());
+    try testing.expect(tool.drag == null);
+}
+
 test "a wheel run that outlives a selection change undoes each selection's turn" {
     var e = Editor{};
     defer e.deinit();
@@ -1037,11 +1025,44 @@ test "a held brush at a fixed point responds to changes in the brush and Shift" 
     try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
 }
 
+test "the murkwater tool fills, converts and drains a single pond with undo" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    terrain.paint(&e.map, -2, 2, -2, 2, -1);
+    terrain.paint(&e.map, 5, 7, -2, 2, -1);
+    e.arm(.murkwater);
+    var in = frameAt(0.25, 0.25, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    _ = try t.update(&e, in);
+    const cell = terrain.cellAt(0.25, 0.25).?;
+    const far_bank = terrain.cellAt(-1.25, 1.25).?;
+    const murkwater = terrain.WaterKind.murkwater.store(0);
+    try testing.expectEqual(murkwater, e.map.terrain.water[cell]);
+    try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
+    try testing.expect(!e.groundNow().wet(5.75, 0.25));
+    const height = e.groundNow().surfaceY(0.25, 0.25);
+    e.arm(.water);
+    _ = try t.update(&e, in);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[cell]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[far_bank]);
+    try testing.expectEqual(height, e.groundNow().surfaceY(0.25, 0.25));
+    _ = try e.undo();
+    try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
+    e.arm(.murkwater);
+    in.shift = true;
+    _ = try t.update(&e, in);
+    try testing.expect(!e.groundNow().wet(-1.25, 1.25));
+    _ = try e.undo();
+    try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
+}
+
 test "an oblique cover stroke hits the pond bed beneath the cursor" {
     var e = Editor{};
     defer e.deinit();
     terrain.paint(&e.map, -4, 4, -4, 4, -1);
-    try e.pour(0, 0, false);
+    try e.pour(0, 0, .clear);
     const ray = rl.Ray{ .position = v(-3.6, 3, 0.25), .direction = v(0.6, -0.8, 0) };
     const ground = e.groundNow();
     const surface = pick_math.groundHit(ray, ground).?;

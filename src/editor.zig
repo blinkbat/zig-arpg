@@ -151,10 +151,19 @@ pub const Armed = union(enum) {
     floor,
     ground,
     water,
+    murkwater,
     cover: terrain.Cover,
 
     pub fn paints(a: Armed) bool {
-        return a.brushes() or a == .water;
+        return a.brushes() or a.waterKind() != null;
+    }
+
+    pub fn waterKind(a: Armed) ?terrain.WaterKind {
+        return switch (a) {
+            .water => .clear,
+            .murkwater => .murkwater,
+            else => null,
+        };
     }
 
     pub fn brushes(a: Armed) bool {
@@ -932,16 +941,16 @@ pub const Editor = struct {
         e.stroke = .{ .before = e.stroke_buffer.? };
     }
 
-    pub fn pour(e: *Editor, x: f32, z: f32, drain: bool) !void {
+    pub fn pour(e: *Editor, x: f32, z: f32, kind: ?terrain.WaterKind) !void {
         if (!e.map.floor().contains(x, z)) return;
-        if (drain and !e.groundNow().wet(x, z)) return;
+        if (kind == null and !e.groundNow().wet(x, z)) return;
         try e.beginStroke();
         e.stroke.?.before.water = e.map.terrain.water;
         e.stroke.?.rows.set(.water, .initFull());
         const g = e.groundNow();
-        if (if (drain) g.drain(&e.map.terrain, g.surfaceCell(x, z).?) else g.fillAt(&e.map.terrain, x, z)) {
+        if (if (kind) |water| g.fillAt(&e.map.terrain, x, z, water) else g.drain(&e.map.terrain, g.surfaceCell(x, z).?)) {
             e.ground_stale = true;
-        } else if (!drain) e.say("Refused: no basin here holds water", .{});
+        } else if (kind != null) e.say("Refused: no basin here holds water", .{});
         try e.endStroke();
     }
 
@@ -1410,6 +1419,68 @@ pub const Editor = struct {
         e.gesture_serial +%= 1;
     }
 
+    pub fn beginPlacementDrag(e: *Editor) !bool {
+        try e.beginGesture();
+        for (e.gesture.?.before) |saved| {
+            const p = saved.placement orelse continue;
+            if (p.kind.landform()) return true;
+        }
+        return false;
+    }
+
+    pub fn dragSelection(e: *Editor, dx: f32, dz: f32, context: anytype, comptime moved: fn (@TypeOf(context), *const Editor, usize, *const Placement) void) void {
+        const gesture = e.gesture orelse return;
+        const start = gesture.header_before.start;
+        const inf = std.math.inf(f32);
+        var min_x = inf;
+        var max_x = -inf;
+        var min_z = inf;
+        var max_z = -inf;
+        var moves_start = false;
+        for (gesture.before) |saved| {
+            const x, const z = if (saved.id == start_id) pos: {
+                moves_start = true;
+                break :pos .{ start.x, start.z };
+            } else if (saved.placement) |p| .{ p.x, p.z } else continue;
+            min_x = @min(min_x, x);
+            max_x = @max(max_x, x);
+            min_z = @min(min_z, z);
+            max_z = @max(max_z, z);
+        }
+        const shift_x = dragShift(dx, min_x, max_x, e.map.halfX());
+        const shift_z = dragShift(dz, min_z, max_z, e.map.halfZ());
+        var cliff_moved = false;
+        for (gesture.before) |saved| {
+            const original = saved.placement orelse continue;
+            const index = e.map.indexOf(saved.id) orelse continue;
+            const p = &e.map.placements.items[index];
+            const x = original.x + shift_x;
+            const z = original.z + shift_z;
+            if (p.x == x and p.z == z) continue;
+            p.x = x;
+            p.z = z;
+            if (original.kind.cliff()) {
+                p.yaw = original.yaw;
+                cliff_moved = true;
+            }
+            e.touchGeometry(saved.id, p.kind);
+            moved(context, e, index, p);
+        }
+        if (cliff_moved) for (gesture.before) |saved| {
+            const original = saved.placement orelse continue;
+            if (!original.kind.cliff()) continue;
+            const p = e.map.get(saved.id) orelse continue;
+            e.orient(p);
+        };
+        if (moves_start) e.moveStart(start.x + shift_x, start.z + shift_z);
+    }
+
+    fn dragShift(delta: f32, low: f32, high: f32, half: f32) f32 {
+        const lower = -half - low;
+        const upper = half - high;
+        return if (lower <= upper) std.math.clamp(delta, lower, upper) else 0;
+    }
+
     pub fn openGesture(e: *const Editor) ?u32 {
         return if (e.gesture != null) e.gesture_serial else null;
     }
@@ -1546,7 +1617,7 @@ pub const Editor = struct {
                 try e.changeSelected(.unchanged, @as(Kind, if (action == .add_door_vines) .vine_cave else .cave), Vines.change);
             },
             .focus => e.focus(),
-            .fill, .drain => if (at) |p| try e.pour(p.x, p.z, action == .drain),
+            .fill, .drain => if (at) |p| try e.pour(p.x, p.z, if (action == .drain) null else .clear),
             .paint, .flatten => if (at) |p| {
                 try e.beginStroke();
                 e.paintWith(null, p.x, p.z, action == .flatten);
@@ -1705,7 +1776,8 @@ pub const Editor = struct {
     }
 
     pub fn startPosition(e: *const Editor) V {
-        return v(e.map.start.x, e.riseAt(e.map.start.x, e.map.start.z), e.map.start.z);
+        const start = e.map.start;
+        return if (e.ground_stale) v(start.x, 0, start.z) else e.ground.startPosition(start);
     }
 
     pub fn startMarker(e: *const Editor) V {
@@ -2297,12 +2369,12 @@ test "the right-click menu offers what lies under the cursor and each pick is on
     const dry_pit = e.menu(.{ .x = 0, .y = 0 }, null, v(0, 0, 0)).?;
     try testing.expectEqualSlices(Action, &.{ .fill, .paint, .flatten, .start_here, .play_here }, dry_pit.actions.constSlice());
     const entries = e.history.entries.items.len;
-    try e.pour(3.35, 0.25, false);
+    try e.pour(3.35, 0.25, .clear);
     try testing.expect(!e.groundNow().wet(0, 0));
     try e.perform(.fill, dry_pit.at);
     try testing.expect(e.groundNow().wet(0, 0));
     try testing.expect(e.groundNow().wet(3.1, 0.25) and !e.groundNow().wet(3.35, 0.25));
-    try e.pour(3.35, 0.25, true);
+    try e.pour(3.35, 0.25, null);
     try testing.expect(e.groundNow().wet(0, 0));
     try testing.expectEqual(Action.drain, e.menu(.{ .x = 0, .y = 0 }, null, v(0, 0, 0)).?.actions.get(0));
     try e.perform(.drain, v(0, 0, 0));
@@ -2469,7 +2541,7 @@ test "fish are pickable at their swim depth in a deep pond" {
     defer e.deinit();
     terrain.paint(&e.map, -3, 3, -3, 3, -2);
     e.ground_stale = true;
-    try e.pour(0.25, 0.25, false);
+    try e.pour(0.25, 0.25, .clear);
     const p = Placement{ .kind = .fish, .x = 0.25, .z = 0.25 };
     const school = @import("fish.zig").School.spawn(p, e.groundNow()).?;
     const direction = v(0, -@sin(0.3), @cos(0.3));
@@ -2487,7 +2559,7 @@ test "undoing a pond refuses a stationary water placement ghost" {
     defer e.deinit();
     terrain.paint(&e.map, -3, 3, -3, 3, -1);
     e.ground_stale = true;
-    try e.pour(0.25, 0.25, false);
+    try e.pour(0.25, 0.25, .clear);
     for ([_]Kind{ .fish, .floating_plank, .floating_crate, .floating_barrel }) |kind| {
         e.armed = .{ .kind = kind };
         e.rollGhost(1, 1);
@@ -2508,15 +2580,15 @@ test "floating debris left by a drained pond can only be duplicated after refill
     e.ground_stale = true;
     const x = 0.25;
     const z = 0.25;
-    try e.pour(x, z, false);
+    try e.pour(x, z, .clear);
     const original = try e.place(.{ .kind = .floating_crate, .x = x, .z = z });
     e.select(original, false);
-    try e.pour(x, z, true);
+    try e.pour(x, z, null);
     try e.duplicateSelection();
     try testing.expectEqual(@as(usize, 1), e.map.count(.floating_crate));
     try testing.expect(e.selected(original));
 
-    try e.pour(x, z, false);
+    try e.pour(x, z, .clear);
     try e.duplicateSelection();
     try testing.expectEqual(@as(usize, 2), e.map.count(.floating_crate));
 }

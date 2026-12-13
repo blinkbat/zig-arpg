@@ -1,7 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const version = 5;
+pub const version = 6;
 const wide_grid_version = 4;
 const ruin_missing_version = 4;
 const gpa = std.heap.page_allocator;
@@ -58,6 +58,7 @@ pub const Kind = enum {
     floating_crate,
     floating_barrel,
     regal_slime,
+    twinned_centipede,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -71,7 +72,7 @@ pub const Kind = enum {
             .crystal => .shrine,
             .arch, .pier, .wall => .ruin,
             .brazier, .standing_torch, .wall_torch, .gate, .iron_gate => .fixture,
-            .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime => .foe,
+            .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime, .twinned_centipede => .foe,
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
@@ -309,7 +310,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
         .crystal, .cliff_vines => &.{.seed},
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
-        .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime, .ladder => &.{},
+        .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime, .twinned_centipede, .ladder => &.{},
         .ramp => &.{ .w, .d },
         .location => &.{ .w, .d, .location_name },
         .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
@@ -638,7 +639,7 @@ pub const World = struct {
         inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
             const name = @tagName(layer);
             const blank = comptime @field(terrain.Grid{}, name)[0];
-            for (0..terrain.side) |j| try writeRow(out, rowKey(layer), terrain.row(&@field(w.terrain, name), j), j, blank);
+            for (0..terrain.side) |j| try writeRow(out, layer, terrain.row(&@field(w.terrain, name), j), j, blank);
         }
         for (w.placements.items) |p| {
             try out.print(keyed(.at, "{s} {d} {d} {d}"), .{ @tagName(p.kind), p.x, p.z, p.yaw });
@@ -746,17 +747,21 @@ pub fn parse(source: []const u8) ParseError!World {
 }
 
 // A row of cells as runs: `value*count`, with `_` for no water and covers by name.
-fn writeRow(out: anytype, key: []const u8, row: anytype, j: usize, blank: std.meta.Elem(@TypeOf(row))) !void {
+fn writeRow(out: anytype, comptime layer: terrain.Grid.Layer, row: anytype, j: usize, blank: std.meta.Elem(@TypeOf(row))) !void {
     const T = @TypeOf(blank);
     if (std.mem.allEqual(T, row, blank)) return;
-    try out.print("{s}: {d}", .{ key, j });
+    try out.print("{s}: {d}", .{ rowKey(layer), j });
     var i: usize = 0;
     while (i < row.len) {
         var n: usize = 1;
         while (i + n < row.len and row[i + n] == row[i]) n += 1;
         if (@typeInfo(T) == .@"enum") {
             try out.print(" {s}", .{@tagName(row[i])});
-        } else if (row[i] == terrain.dry) try out.writeAll(" _") else try out.print(" {d}", .{row[i]});
+        } else if (layer == .water and row[i] == terrain.dry) {
+            try out.writeAll(" _");
+        } else if (layer == .water and terrain.WaterKind.fromStored(row[i]) == .murkwater) {
+            try out.print(" murk/{d}", .{terrain.WaterKind.storedLevel(row[i])});
+        } else try out.print(" {d}", .{row[i]});
         if (n > 1) try out.print("*{d}", .{n});
         i += n;
     }
@@ -788,6 +793,8 @@ fn parseLevel(text: []const u8) ParseError!i8 {
 }
 
 fn parseWater(text: []const u8) ParseError!i8 {
+    const prefix = "murk/";
+    if (std.mem.startsWith(u8, text, prefix)) return terrain.WaterKind.murkwater.store(try parseLevel(text[prefix.len..]));
     return if (std.mem.eql(u8, text, "_")) terrain.dry else parseLevel(text);
 }
 
@@ -1288,6 +1295,7 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     for (10..20) |i| w.terrain.levels[terrain.index(i, 5)] = 1;
     w.terrain.levels[terrain.index(0, terrain.side - 1)] = terrain.min_level;
     for (30..40) |i| w.terrain.water[terrain.index(i, 6)] = 0;
+    for (40..44) |i| w.terrain.water[terrain.index(i, 6)] = terrain.WaterKind.murkwater.store(-2);
     for (2..6) |i| w.terrain.cover[terrain.index(i, 7)] = .dark_dirt;
     w.terrain.cover[terrain.index(6, 7)] = .light_grass;
     for (std.enums.values(terrain.Cover), 0..) |cover, i| w.terrain.cover[terrain.index(i, 9)] = cover;
@@ -1297,13 +1305,14 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     const written = try w.text();
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, "ground: 5 0*10 1*10 0*492\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "water: 6 _*30 0*10 _*472\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "water: 6 _*30 0*10 murk/-2*4 _*468\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "cover: 7 moss*2 dark_dirt*4 light_grass moss*505\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "cover: 8") == null);
     var back = try parse(written);
     defer back.deinit();
     try std.testing.expect(std.meta.eql(w.terrain, back.terrain));
     for (w.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 6\nwater: 0 murk/5 _*511\n"));
     for ([_][]const u8{ "ground: 128 0*128", "ground: 0 9*128", "ground: 0 0*129", "water: 0 _*127 5" }) |line| {
         var text: [64]u8 = undefined;
         try std.testing.expectError(error.ValueOutOfRange, parse(try std.fmt.bufPrint(&text, "version: 2\n{s}\n", .{line})));

@@ -332,8 +332,8 @@ test "a school cannot spawn or swim across a bank into a separate pond" {
     ground.buildSurface(&map);
     const home = [2]f32{ 0.25, 0.25 };
     const other = [2]f32{ 0.25, 2.25 };
-    try std.testing.expect(ground.fillAt(&map.terrain, home[0], home[1]));
-    try std.testing.expect(ground.fillAt(&map.terrain, other[0], other[1]));
+    try std.testing.expect(ground.fillAt(&map.terrain, home[0], home[1], .clear));
+    try std.testing.expect(ground.fillAt(&map.terrain, other[0], other[1], .murkwater));
     ground.buildSurface(&map);
     try std.testing.expect(ground.wet(other[0], other[1]) and !ground.wet(home[0], 1));
     try std.testing.expect(!ground.submergedSegment(home, other));
@@ -355,7 +355,7 @@ test "a fish cannot cut across a dry tip at a faceted shore" {
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
     ground.buildSurface(&map);
-    try std.testing.expect(ground.fillAt(&map.terrain, -1, -1));
+    try std.testing.expect(ground.fillAt(&map.terrain, -1, -1, .clear));
     ground.buildSurface(&map);
 
     const cut = ground.bend(island, terrain.turnOf(-1, -1)).?.profile.cut[0];
@@ -408,7 +408,7 @@ test "fish on a shallow ramp stay between the ramp and the surface" {
     defer std.testing.allocator.destroy(ground);
     ground.build(&w);
     const shore: f32 = 5.185;
-    try std.testing.expect(ground.fillAt(&w.terrain, shore, 0.25));
+    try std.testing.expect(ground.fillAt(&w.terrain, shore, 0.25, .clear));
     ground.build(&w);
     try std.testing.expect(ground.surfaceY(shore, 0.25) - bedY(ground, .{ shore, 0.25 }) < bed_clearance);
     try std.testing.expect(ground.submergedSegment(.{ 4.5, 0.25 }, .{ shore, 0.25 }));

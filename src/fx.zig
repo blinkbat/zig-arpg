@@ -107,6 +107,8 @@ test "the floor catches particles above solid ground and lets off-edge sparks an
     try std.testing.expect(e.stains[0].pos.y > arena.floor_y and e.stains[0].size * e.stains[0].stretch <= 0.121);
 }
 
+pub const MucusPoint = struct { pos: V, side: V, time: f32 };
+
 pub const Stain = struct {
     pub const lifetime: f32 = 15;
     pub const Fluid = enum { blood, goo, ichor, mud };
@@ -119,10 +121,15 @@ pub const Stain = struct {
     stretch: f32 = 1,
     shade: f32 = 0,
     mark: Mark = .splash,
+    streak: ?struct { from: MucusPoint, to: MucusPoint } = null,
 
     pub fn opacity(s: Stain) f32 {
-        const appear = calc.ease(lifetime - s.life, 0, 0.19);
-        const fade = calc.ease(s.life / lifetime, 0, 1);
+        return s.opacityAt(s.life);
+    }
+
+    pub fn opacityAt(s: Stain, life: f32) f32 {
+        const appear = calc.ease(lifetime - life, 0, 0.19);
+        const fade = calc.ease(life / lifetime, 0, 1);
         return (if (s.mark == .mucus) @as(f32, 0.46) else 0.72) * appear * fade;
     }
 };
@@ -244,8 +251,34 @@ pub const Effects = struct {
         e.leaveStain(pos, direction, size, fluid, .splash, area);
     }
 
-    pub fn mucus(e: *Effects, pos: V, direction: V, scale: f32, area: *arena.Arena) void {
-        e.leaveStain(pos, direction, 0.21 * scale, .goo, .mucus, area);
+    pub fn mucus(e: *Effects, last: ?MucusPoint, pos: V, direction: V, scale: f32, time: f32, area: *const arena.Arena) ?MucusPoint {
+        const clearance = area.floorClearance(pos);
+        const ground = area.groundMap();
+        if (clearance <= 0 or ground.wet(pos.x, pos.z)) return null;
+        const level = ground.rise(pos.x, pos.z);
+        const tip = MucusPoint{ .pos = v(pos.x, arena.floor_y + level + 0.004, pos.z), .side = zero, .time = time };
+        const from = last orelse return tip;
+        const distance = calc.distXZ(from.pos, tip.pos);
+        if (distance <= arena.touch_eps) return from;
+        if (distance > 0.62 * scale or time - from.time >= Stain.lifetime) return tip;
+
+        const width = @min(clearance, 0.11 * scale * (1 + 0.18 * @sin(13 * pos.x + 9 * pos.z)));
+        const to = MucusPoint{ .pos = tip.pos, .side = calc.leftXZ(direction).scale(width), .time = time };
+        const across = calc.leftXZ(calc.dirXZ(from.pos, to.pos));
+        if (calc.dotXZ(across, from.side) < 0 or calc.dotXZ(across, to.side) <= 0) return tip;
+        const center = from.pos.add(to.pos).scale(0.5);
+        const radius = 0.5 * distance + @max(calc.lengthXZ(from.side), width);
+        if (area.floorClearance(center) < radius or !ground.supportsStain(center.x, center.z, radius, level) or
+            ground.submergedSegment(.{ from.pos.x, from.pos.z }, .{ to.pos.x, to.pos.z })) return tip;
+        e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
+            .fluid = .goo,
+            .mark = .mucus,
+            .life = Stain.lifetime,
+            .pos = center,
+            .size = radius,
+            .streak = .{ .from = from, .to = to },
+        };
+        return to;
     }
 
     pub fn slamStain(e: *Effects, pos: V, direction: V, size: f32, area: *arena.Arena) void {

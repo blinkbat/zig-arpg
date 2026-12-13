@@ -666,21 +666,26 @@ pub const Workspace = struct {
             const fields = R(row.x, row.y, row.width - 89, row.height);
             p.button(cell(fields, 2, 0), action_names.get(action.kind), .{ .pick = .{ .kind = .action_kind, .index = i } }, false);
             var seconds: [28]u8 = undefined;
-            const value: ?[]const u8 = switch (action.kind) {
-                .wait => std.fmt.bufPrint(&seconds, "{d} seconds", .{action.seconds}) catch unreachable,
-                .open_dialog, .set_flag, .clear_flag => targetName(data, action.kind.targetKind(), action.target),
-                .collapse_boulders, .face_boulders => named(action.boulderLocation(rule), "Choose a location"),
-                .show_title => named(action.text.items(), "Enter title"),
-                .clear_equipment, .collect_chest_item, .wake_hero => null,
+            const parameter: ?struct { label: []const u8, command: Command } = switch (action.kind.parameter()) {
+                .delay => .{
+                    .label = std.fmt.bufPrint(&seconds, "{d} seconds", .{action.seconds}) catch unreachable,
+                    .command = .{ .pick = .{ .kind = .delay, .index = i } },
+                },
+                .dialog, .flag => .{
+                    .label = targetName(data, action.kind.targetKind(), action.target),
+                    .command = .{ .pick = .{ .kind = .action_target, .index = i } },
+                },
+                .boulder_location => .{
+                    .label = named(action.boulderLocation(rule), "Choose a location"),
+                    .command = .{ .pick = .{ .kind = .action_location, .index = i } },
+                },
+                .title => .{
+                    .label = named(action.text.items(), "Enter title"),
+                    .command = .{ .text = .{ .kind = .title, .index = i } },
+                },
+                .none => null,
             };
-            if (value) |action_value| {
-                const command: ?Command = switch (action.kind) {
-                    .collapse_boulders, .face_boulders => .{ .pick = .{ .kind = .action_location, .index = i } },
-                    .show_title => .{ .text = .{ .kind = .title, .index = i } },
-                    else => .{ .pick = .{ .kind = if (action.kind == .wait) .delay else .action_target, .index = i } },
-                };
-                p.button(cell(fields, 2, 1), action_value, command, false);
-            }
+            if (parameter) |field| p.button(cell(fields, 2, 1), field.label, field.command, false);
             p.button(R(row.x + row.width - 81, row.y, 36, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
             p.button(R(row.x + row.width - 38, row.y, 38, row.height), "×", .{ .remove_action = i }, false);
         }

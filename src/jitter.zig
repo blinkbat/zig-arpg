@@ -6,6 +6,7 @@ const terrain = arena.terrain;
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
 const sim = @import("game.zig");
+const centipede = @import("twinned_centipede.zig");
 const Kind = world.Kind;
 const cave = @import("cave.zig");
 const Placement = world.Placement;
@@ -136,7 +137,7 @@ pub const Shape = union(enum) {
 };
 
 pub const Footprint = struct {
-    shapes: [@max(masonry.max_stones, arena.Gate.pillar_count + 1)]Shape = undefined,
+    shapes: [@max(masonry.max_stones, arena.Gate.pillar_count + 1, centipede.joint_count)]Shape = undefined,
     len: usize = 0,
 
     fn add(f: *Footprint, s: Shape) void {
@@ -191,6 +192,10 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
         .crystal => f.add(.{ .box = arena.crystalOf(p).block() }),
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
         .rat => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
+        .twinned_centipede => {
+            for (centipede.restingBody(sim.v(p.x, 0, p.z), sim.facingOf(p.yaw))) |joint|
+                f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
+        },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
         .boulder, .rock, .stump, .crate, .barrel => f.add(.{ .box = scenery.block(p).? }),
         .shipwreck => {

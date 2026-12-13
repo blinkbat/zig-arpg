@@ -35,9 +35,10 @@ pub const ground_tag: f32 = -2;
 pub const cliff_tag: f32 = -4;
 pub const plain_tag: f32 = -6;
 pub const water_tag: f32 = -8;
+pub const murkwater_tag: f32 = -10;
 pub const land_tag_tolerance: f32 = (ground_tag - cliff_tag) / 2;
 comptime {
-    const tags = [_]f32{ ground_tag, cliff_tag, plain_tag, water_tag };
+    const tags = [_]f32{ ground_tag, cliff_tag, plain_tag, water_tag, murkwater_tag };
     for (tags[0 .. tags.len - 1], tags[1..]) |above, below| std.debug.assert(above - below == 2 * land_tag_tolerance);
     std.debug.assert(ground_tag + land_tag_tolerance < 0);
 }
@@ -80,6 +81,10 @@ fn planePoint(p: terrain.Point, y: f32) V {
     return v(p[0], y, p[1]);
 }
 
+fn waterTag(k: terrain.Cell) f32 {
+    return if (k.water_kind == .murkwater) murkwater_tag else water_tag;
+}
+
 fn curvedCell(g: *const terrain.Ground, c: usize, sheet: Sheet) void {
     const m = terrain.center(c);
     const k = g.cells[c];
@@ -98,16 +103,21 @@ fn curvedCell(g: *const terrain.Ground, c: usize, sheet: Sheet) void {
         const oy = arena.floor_y + (if (sheet == .water) outer.water else outer.y);
         for (b.points(n), 0..) |point, i| {
             const p = planePoint(point, 0);
-            if (i != 0 and (sheet == .tops or outer.wet))
+            if (i != 0 and (sheet == .tops or outer.wet)) {
+                if (sheet == .water) texCoord(0, waterTag(outer));
                 tri(height(corner, oy), height(p, oy), height(rim[len - 1], oy), color);
+            }
             rim[len] = p;
             len += 1;
         }
     }
-    if (sheet == .tops or k.wet) for (rim[0..len], 0..) |p, i| {
-        const q = rim[(i + 1) % len];
-        if (p.x != q.x or p.z != q.z) tri(v(m[0], cy, m[1]), height(p, cy), height(q, cy), color);
-    };
+    if (sheet == .tops or k.wet) {
+        if (sheet == .water) texCoord(0, waterTag(k));
+        for (rim[0..len], 0..) |p, i| {
+            const q = rim[(i + 1) % len];
+            if (p.x != q.x or p.z != q.z) tri(v(m[0], cy, m[1]), height(p, cy), height(q, cy), color);
+        }
+    }
 }
 
 // One row's cells in the runs a sheet draws as one flat quad; curved cells are drawn as the walk passes them.
@@ -144,7 +154,7 @@ const Runs = struct {
 
     fn joins(sheet: Sheet, k: terrain.Cell, n: terrain.Cell) bool {
         return switch (sheet) {
-            .water => n.wet and n.water == k.water,
+            .water => n.wet and n.water == k.water and n.water_kind == k.water_kind,
             else => !n.sloped() and n.y == k.y,
         };
     }
@@ -220,7 +230,6 @@ fn emitWater(g: *const terrain.Ground, win: Window) void {
     if (g.flat) return;
     const fy = arena.floor_y;
     const color = rgb(deep_water);
-    texCoord(0, water_tag);
     for (win.j0..win.j1 + 1) |j| {
         const z0, const z1 = terrain.cellSpan(j, j + 1, g.hz);
         var runs = Runs{ .g = g, .sheet = .water, .j = j, .i = win.i0, .last = win.i1 };
@@ -228,6 +237,7 @@ fn emitWater(g: *const terrain.Ground, win: Window) void {
             const x0, const x1 = terrain.cellSpan(run[0], run[1] + 1, g.hx);
             const first = terrain.index(run[0], j);
             const y = fy + g.cells[first].water;
+            texCoord(0, waterTag(g.cells[first]));
             quad(v(x0, y, z0), v(x0, y, z1), v(x1, y, z1), v(x1, y, z0), color);
         }
     }

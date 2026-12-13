@@ -371,7 +371,7 @@ pub const Travel = struct {
         else
             null;
         const local_start = if (next == here and door_id == null)
-            area.playtestStart(area.heroStart()) orelse return error.BlockedStart
+            area.playtestStart(area.groundMap().startPosition(next_map.start)) orelse return error.BlockedStart
         else
             null;
         const door = if (next == here) local: {
@@ -416,8 +416,9 @@ pub const Travel = struct {
         const gate_lifts = area.gateLifts();
         const boulder_falls = area.boulderFalls();
         const crystal = if (arrival == .crystal and next_state != null) next_state.?.game.respawn else null;
+        const to_hero_start = arrival == .passage and arrival.passage == null;
         const landing = try lighting.Renderer.loadPlayableMap(renderer, next_map, .{
-            .target = if (next_state) |saved| saved.start else null,
+            .target = if (!to_hero_start and next_state != null) next_state.?.start else null,
             .fallback_target = if (crystal) |saved| saved.pos else null,
             .retained = if (next_state) |saved| &saved.cuts else null,
             .door = if (arrival == .passage) arrival.passage else null,
@@ -765,6 +766,36 @@ test "same-map cave travel clears a default landing covered by a cave-in" {
     try travel.cross(&g, entrance, 0, &root, world.cave_fixture, store, null, area);
     try std.testing.expect(area.fitsAt(g.pos, arena.actor_radius));
     try std.testing.expectEqual(@as(usize, 0), travel.visits.items.len);
+}
+
+test "cave travel to Hero start uses the authored position after spawning elsewhere" {
+    const target_name = world.fixtureName("hero_start_travel");
+    var root = try world.loadBundled(world.cave_fixture);
+    defer root.deinit();
+    var target = try root.clone();
+    defer target.deinit();
+    root.placements.items[0].destination = world.boundedName(world.cave_fixture);
+    root.placements.items[1].destination = world.boundedName(target_name);
+    target.placements.items[0].destination = world.boundedName(world.cave_fixture);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = world.Store{ .root = tmp.dir };
+    try store.save(&target, target_name);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&root, sim.v(3, 0, 3));
+    var g = driver.freshGame(0, area);
+    var travel = Travel{};
+    defer travel.deinit();
+    const authored = sim.v(root.start.x, area.rise(root.start.x, root.start.z), root.start.z);
+    try std.testing.expect(!std.meta.eql(authored, g.pos));
+
+    try travel.cross(&g, g.caves.constSlice()[0].at, 0, &root, world.cave_fixture, store, null, area);
+    try std.testing.expectEqual(authored, g.pos);
+    try travel.cross(&g, g.caves.constSlice()[1].at, 0, &root, world.cave_fixture, store, null, area);
+    try std.testing.expectEqualStrings(target_name, travel.name(world.cave_fixture));
+    try travel.cross(&g, g.caves.constSlice()[0].at, 0, &root, world.cave_fixture, store, null, area);
+    try std.testing.expectEqual(authored, g.pos);
 }
 
 test "nested cave travel preserves the most recent return from each arrival door" {

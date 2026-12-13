@@ -298,10 +298,14 @@ pub const Weather = struct {
         return s.strength * blend * easing;
     }
 
-    fn overlappingRain(w: Weather, blend: f32) ?Weather {
+    const OverlappingRain = struct { weather: Weather, shower: Shower, strength: f32 };
+
+    fn overlappingRain(w: Weather, blend: f32) ?OverlappingRain {
         const previous = w.previous_rain orelse return null;
         if (blend >= 1) return null;
-        return .{ .phase = previous.phase, .age = previous.duration + w.age, .duration = previous.duration, .seed = previous.seed };
+        const old = Weather{ .phase = previous.phase, .age = previous.duration + w.age, .duration = previous.duration, .seed = previous.seed };
+        const s = old.rainfall() orelse return null;
+        return .{ .weather = old, .shower = s, .strength = s.strength * (1 - blend) };
     }
 
     fn density(w: Weather, s: Shower) f32 {
@@ -351,13 +355,12 @@ pub const Weather = struct {
         const size = w.dropSize();
         const density_ = w.density(s) * s.fall / (size * size);
         if (w.overlappingRain(blend)) |old| {
-            const previous = old.rainfall().?;
-            const previous_size = old.dropSize();
-            const previous_density = old.density(previous) * previous.fall / (previous_size * previous_size);
+            const previous_size = old.weather.dropSize();
+            const previous_density = old.weather.density(old.shower) * old.shower.fall / (previous_size * previous_size);
             return .{
-                .strength = strength + previous.strength * (1 - blend),
+                .strength = strength + old.strength,
                 .density = std.math.lerp(previous_density, density_, blend),
-                .ripple = std.math.lerp(previous.ripple, s.ripple, blend),
+                .ripple = std.math.lerp(old.shower.ripple, s.ripple, blend),
             };
         }
         return .{ .strength = strength, .density = density_, .ripple = s.ripple };
@@ -624,8 +627,7 @@ pub fn draw(w: Weather, pos: V, camera: rl.Camera3D, flash: f32, fog: *const vis
         const blend = w.rainBlend();
         const strength = w.rainStrength(s, blend);
         if (w.overlappingRain(blend)) |old| {
-            const previous = old.rainfall().?;
-            paper.translucentColor(shower, .{ old, previous, previous.strength * (1 - blend), pos, camera, flash, fog, fade, area });
+            paper.translucentColor(shower, .{ old.weather, old.shower, old.strength, pos, camera, flash, fog, fade, area });
         }
         if (strength > 0) paper.translucentColor(shower, .{ w, s, strength, pos, camera, flash, fog, fade, area });
         return;

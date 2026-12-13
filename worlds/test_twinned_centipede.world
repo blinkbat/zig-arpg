@@ -1,0 +1,7 @@
+version: 5
+name: Twinned Centipede
+floor: 28 26
+start: -0.86 3.4 180
+at: twinned_centipede 0 0
+at: wall 4.7 3.2 0 w=1.7 d=0.4 top=1.5
+at: pier -4.2 -2 0 w=0.65 d=0.65 top=2

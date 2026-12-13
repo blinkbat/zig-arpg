@@ -140,6 +140,24 @@ pub const march_step: f32 = cell * 0.4;
 pub const min_level: i8 = -4;
 pub const max_level: i8 = 4;
 pub const dry: i8 = std.math.minInt(i8);
+pub const WaterKind = enum {
+    clear,
+    murkwater,
+
+    const offset = max_level - min_level + 1;
+
+    pub fn store(kind: WaterKind, level: i8) i8 {
+        return if (kind == .murkwater) level + offset else level;
+    }
+
+    pub fn fromStored(value: i8) WaterKind {
+        return if (value > max_level) .murkwater else .clear;
+    }
+
+    pub fn storedLevel(value: i8) i8 {
+        return if (fromStored(value) == .murkwater) value - offset else value;
+    }
+};
 pub const water_drop: f32 = 0.25;
 pub const max_ramps = 64;
 pub const max_ladders = 32;
@@ -393,6 +411,10 @@ pub const Window = struct {
         return w.i0 > w.i1 or w.j0 > w.j1;
     }
 
+    pub fn cellCount(w: Window) usize {
+        return if (w.isEmpty()) 0 else (w.i1 - w.i0 + 1) * (w.j1 - w.j0 + 1);
+    }
+
     fn containsCell(w: Window, c: usize) bool {
         const i, const j = coords(c);
         return i >= w.i0 and i <= w.i1 and j >= w.j0 and j <= w.j1;
@@ -522,6 +544,7 @@ pub const Cell = struct {
     gz: f32 = 0,
     water: f32 = -std.math.inf(f32),
     wet: bool = false,
+    water_kind: WaterKind = .clear,
     cover: Cover = .base,
     border: Border = .inherit,
 
@@ -829,8 +852,8 @@ pub const Ground = struct {
         for (&g.cells, &grid.levels, &grid.water, &grid.cover, &grid.border, 0..) |*k, *level, *water, *cover, *border, c| {
             const y = levelRise(level.*);
             const filled = water.* != dry;
-            const surface = if (filled) waterRise(water.*) else -std.math.inf(f32);
-            k.* = .{ .y = y, .water = surface, .wet = filled and surface > y, .cover = cover.*, .border = border.* };
+            const surface = if (filled) waterRise(WaterKind.storedLevel(water.*)) else -std.math.inf(f32);
+            k.* = .{ .y = y, .water = surface, .wet = filled and surface > y, .water_kind = WaterKind.fromStored(water.*), .cover = cover.*, .border = border.* };
             if (filled or y != 0) {
                 const i, const j = coords(c);
                 if (filled) water_window.include(i, j);
@@ -1254,15 +1277,24 @@ pub const Ground = struct {
 
     // Fills the basin under `at` to the highest level its rim holds; false when none holds.
     pub fn fill(g: *const Ground, grid: *Grid, at: usize) bool {
-        return g.fillAbove(grid, at, g.cells[at].y);
+        return g.fillAbove(grid, at, g.cells[at].y, .clear);
     }
 
-    pub fn fillAt(g: *const Ground, grid: *Grid, x: f32, z: f32) bool {
+    pub fn fillAt(g: *const Ground, grid: *Grid, x: f32, z: f32, kind: WaterKind) bool {
         const c = g.surfaceCell(x, z) orelse return false;
-        return g.fillAbove(grid, c, g.cells[c].at(c, x, z));
+        const k = g.cells[c];
+        const height = k.at(c, x, z);
+        if (k.wet and height < k.water and k.water_kind != kind) {
+            var s = Spread{};
+            s.run(g, c, k.water, true);
+            const value = kind.store(WaterKind.storedLevel(grid.water[c]));
+            for (s.body()) |b| grid.water[b] = value;
+            return true;
+        }
+        return g.fillAbove(grid, c, height, kind);
     }
 
-    fn fillAbove(g: *const Ground, grid: *Grid, at: usize, height: f32) bool {
+    fn fillAbove(g: *const Ground, grid: *Grid, at: usize, height: f32, kind: WaterKind) bool {
         var s = Spread{};
         var best: ?i8 = null;
         var level = min_level;
@@ -1275,7 +1307,7 @@ pub const Ground = struct {
         }
         const brim = best orelse return false;
         s.run(g, at, waterRise(brim), false);
-        for (s.body()) |c| grid.water[c] = brim;
+        for (s.body()) |c| grid.water[c] = kind.store(brim);
         return true;
     }
 
@@ -1315,6 +1347,10 @@ pub const Ground = struct {
 
     pub fn rise(g: *const Ground, x: f32, z: f32) f32 {
         return (g.sample(x, z) orelse return 0).y;
+    }
+
+    pub fn startPosition(g: *const Ground, start: world.Start) Vector3 {
+        return .init(start.x, g.rise(start.x, start.z), start.z);
     }
 
     pub fn top(g: *const Ground, x: f32, z: f32) f32 {
@@ -1541,6 +1577,25 @@ pub const Ground = struct {
     pub fn departs(g: *const Ground, c: usize, height: f32) bool {
         const k = g.cells[c];
         return k.low() < height - stride_reach or k.upperBound() > height + stride_reach;
+    }
+
+    pub fn footingChanges(g: *const Ground, previous: *const Ground, max_cells: usize) ?Window {
+        if (g.lowest != previous.lowest or g.highest != previous.highest) return null;
+        var changed = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
+        var shape = g.shape_window orelse previous.shape_window orelse return changed;
+        if (previous.shape_window) |before| {
+            shape.include(before.i0, before.j0);
+            shape.include(before.i1, before.j1);
+        }
+        if (shape.cellCount() > max_cells) return null;
+        for (shape.j0..shape.j1 + 1) |j| {
+            const current = row(&g.cells, j)[shape.i0 .. shape.i1 + 1];
+            const old = row(&previous.cells, j)[shape.i0 .. shape.i1 + 1];
+            for (current, old, shape.i0..) |*cell_now, *cell_before, i| {
+                if (cell_now.y != cell_before.y or cell_now.gx != cell_before.gx or cell_now.gz != cell_before.gz) changed.include(i, j);
+            }
+        }
+        return changed;
     }
 
     pub fn eye(g: *const Ground, x: f32, z: f32) f32 {
@@ -2351,8 +2406,8 @@ test "a ramp emerges from water within a cell for picking, clearance and routing
     defer std.testing.allocator.destroy(g);
     const wet_x = 5.1;
     const dry_x = 5.35;
-    try std.testing.expect(!g.fillAt(&w.terrain, dry_x, 0.25));
-    try std.testing.expect(g.fillAt(&w.terrain, wet_x, 0.25));
+    try std.testing.expect(!g.fillAt(&w.terrain, dry_x, 0.25, .clear));
+    try std.testing.expect(g.fillAt(&w.terrain, wet_x, 0.25, .clear));
     g.build(&w);
     const c = cellAt(dry_x, 0.25).?;
     try std.testing.expectEqual(c, cellAt(wet_x, 0.25).?);
@@ -2393,7 +2448,7 @@ test "a body on the dry strip of a flooded ramp cell routes from the open cell l
     _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 1 } });
     const g = testGround(&w);
     defer std.testing.allocator.destroy(g);
-    try std.testing.expect(g.fillAt(&w.terrain, 0, 0));
+    try std.testing.expect(g.fillAt(&w.terrain, 0, 0, .clear));
     g.build(&w);
     const radius = test_radius;
     const body = [3]f32{ 5.96, 0, 0.25 };
