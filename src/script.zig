@@ -1,0 +1,924 @@
+const std = @import("std");
+const allocator = std.heap.page_allocator;
+
+pub const Id = u16;
+pub const max_lines = 96;
+pub const max_triggers = 48;
+pub const max_flags = 32;
+
+pub fn List(comptime T: type, comptime capacity: usize) type {
+    return struct {
+        pub const max = capacity;
+        values: std.BoundedArray(T, capacity) = .{ .buffer = @splat(std.mem.zeroes(T)) },
+
+        const Self = @This();
+        const Wire = if (T == u8) []const u8 else []const T;
+
+        pub fn items(self: *const Self) Wire {
+            return self.values.constSlice();
+        }
+
+        pub fn fromSlice(data: Wire) !Self {
+            var list = Self{};
+            list.values.appendSlice(data) catch return error.LengthMismatch;
+            return list;
+        }
+
+        pub fn jsonStringify(self: *const Self, writer: anytype) !void {
+            try writer.write(self.items());
+        }
+
+        pub fn jsonParse(gpa: std.mem.Allocator, scanner: anytype, options: std.json.ParseOptions) !Self {
+            const data = try std.json.innerParse(Wire, gpa, scanner, options);
+            return fromSlice(data);
+        }
+    };
+}
+
+pub const Label = List(u8, 64);
+pub const LocationName = List(u8, @import("map_files.zig").max_name);
+pub const Prose = List(u8, 512);
+pub const Caption = List(u8, 112);
+pub const max_text = @max(Label.max, Prose.max, Caption.max);
+pub const Portrait = enum { none, hero, pib, golem, bloat, slime, regal_slime, spine_spitter, bird, rat };
+
+pub const Choice = struct {
+    text: Caption = .{},
+    next: Id = 0,
+    set_flag: Id = 0,
+};
+
+pub const Line = struct {
+    id: Id = 0,
+    dialog: Id = 0,
+    name: Label = .{},
+    speaker: Label = .{},
+    portrait: Portrait = .none,
+    text: Prose = .{},
+    next: Id = 0,
+    choices: List(Choice, 4) = .{},
+
+    pub fn root(line: *const Line) Id {
+        return if (line.dialog == 0) line.id else line.dialog;
+    }
+};
+
+pub const Event = enum {
+    new_game,
+    first_movement,
+    map_start,
+    enter_location,
+    interact,
+    conditions_match,
+    boulders_landed,
+    chest_opened,
+
+    pub fn usesLocation(event: Event) bool {
+        return switch (event) {
+            .enter_location, .interact, .boulders_landed, .chest_opened => true,
+            .new_game, .first_movement, .map_start, .conditions_match => false,
+        };
+    }
+
+    pub fn oneShot(event: Event) bool {
+        return event == .new_game or event == .first_movement or event == .map_start;
+    }
+};
+pub const TargetKind = enum { flag, dialog, none };
+pub const ConditionKind = enum {
+    flag_on,
+    flag_off,
+    finished_dialog,
+
+    pub fn targetKind(kind: ConditionKind) TargetKind {
+        return switch (kind) {
+            .flag_on, .flag_off => .flag,
+            .finished_dialog => .dialog,
+        };
+    }
+};
+pub const Condition = struct { kind: ConditionKind = .flag_on, target: Id = 0 };
+pub const ActionKind = enum {
+    open_dialog,
+    set_flag,
+    clear_flag,
+    wait,
+    clear_equipment,
+    collapse_boulders,
+    face_boulders,
+    collect_chest_item,
+    wake_hero,
+    show_title,
+
+    pub fn targetKind(kind: ActionKind) TargetKind {
+        return switch (kind) {
+            .open_dialog => .dialog,
+            .set_flag, .clear_flag => .flag,
+            .wait, .clear_equipment, .collapse_boulders, .face_boulders, .collect_chest_item, .wake_hero, .show_title => .none,
+        };
+    }
+
+    pub fn usesBoulders(kind: ActionKind) bool {
+        return kind == .collapse_boulders or kind == .face_boulders;
+    }
+};
+pub const Action = struct {
+    kind: ActionKind = .open_dialog,
+    target: Id = 0,
+    seconds: u8 = 1,
+    text: Label = .{},
+    location: LocationName = .{},
+
+    fn startsRun(action: *const Action) bool {
+        return switch (action.kind) {
+            .wait => action.seconds > 0,
+            .open_dialog, .set_flag, .clear_flag => action.target != 0,
+            else => true,
+        };
+    }
+
+    pub fn boulderLocation(action: *const Action, rule: *const Trigger) []const u8 {
+        if (action.location.items().len != 0) return action.location.items();
+        return if (rule.event.usesLocation()) rule.location.items() else "";
+    }
+};
+pub const Trigger = struct {
+    id: Id = 0,
+    name: Label = .{},
+    event: Event = .enter_location,
+    location: LocationName = .{},
+    enabled: bool = true,
+    repeat: bool = false,
+    priority: i8 = 0,
+    hold_for_boulders: bool = false,
+    conditions: List(Condition, 6) = .{},
+    actions: List(Action, 8) = .{},
+
+    pub fn linkedTo(rule: *const Trigger, name: []const u8) bool {
+        if (name.len == 0) return false;
+        if (std.ascii.eqlIgnoreCase(rule.location.items(), name)) return true;
+        for (rule.actions.items()) |*a| {
+            if (a.kind.usesBoulders() and std.ascii.eqlIgnoreCase(a.location.items(), name)) return true;
+        }
+        return false;
+    }
+
+    pub fn renameLocation(rule: *Trigger, old: []const u8, name: LocationName) void {
+        if (old.len == 0) return;
+        if (std.ascii.eqlIgnoreCase(rule.location.items(), old)) rule.location = name;
+        for (rule.actions.values.slice()) |*a| {
+            if (a.kind.usesBoulders() and std.ascii.eqlIgnoreCase(a.location.items(), old)) a.location = name;
+        }
+    }
+};
+
+pub const Flag = struct { id: Id = 0, name: Label = .{} };
+pub const Record = enum { dialog_line, trigger, script_flag };
+
+pub const Script = struct {
+    lines: std.ArrayListUnmanaged(Line) = .{},
+    triggers: std.ArrayListUnmanaged(Trigger) = .{},
+    flags: std.ArrayListUnmanaged(Flag) = .{},
+
+    pub fn deinit(s: *Script) void {
+        s.lines.deinit(allocator);
+        s.triggers.deinit(allocator);
+        s.flags.deinit(allocator);
+        s.* = .{};
+    }
+
+    pub fn clone(s: *const Script) !Script {
+        var out = Script{};
+        errdefer out.deinit();
+        out.lines = try s.lines.clone(allocator);
+        out.triggers = try s.triggers.clone(allocator);
+        out.flags = try s.flags.clone(allocator);
+        return out;
+    }
+
+    pub fn index(records: anytype, id: Id) ?usize {
+        if (id == 0) return null;
+        for (records, 0..) |*record, i| if (record.id == id) return i;
+        return null;
+    }
+
+    pub fn line(s: *const Script, id: Id) ?*const Line {
+        return &s.lines.items[index(s.lines.items, id) orelse return null];
+    }
+
+    fn nextId(records: anytype) !Id {
+        var last: Id = 0;
+        for (records) |*record| last = @max(last, record.id);
+        if (last < std.math.maxInt(Id)) return last + 1;
+        for (1..records.len + 2) |candidate| {
+            const id: Id = @intCast(candidate);
+            if (index(records, id) == null) return id;
+        }
+        unreachable;
+    }
+
+    pub fn addLine(s: *Script, dialog: Id) !Id {
+        const id = try nextId(s.lines.items);
+        try append(&s.lines, max_lines, Line{ .id = id, .dialog = dialog, .name = label(if (dialog == 0) "New conversation" else "New line") });
+        return id;
+    }
+
+    pub fn addTrigger(s: *Script) !Id {
+        const id = try nextId(s.triggers.items);
+        try append(&s.triggers, max_triggers, Trigger{ .id = id, .name = label("New trigger") });
+        return id;
+    }
+
+    pub fn addFlag(s: *Script) !Id {
+        const id = try nextId(s.flags.items);
+        try append(&s.flags, max_flags, Flag{ .id = id, .name = label("New flag") });
+        return id;
+    }
+
+    fn append(records: anytype, limit: usize, record: anytype) !void {
+        if (records.items.len >= limit) return error.ScriptLimit;
+        if (record.id == 0 or index(records.items, record.id) != null) return error.InvalidScript;
+        try records.append(allocator, record);
+    }
+
+    pub fn parse(s: *Script, record: Record, raw: []const u8) !void {
+        switch (record) {
+            .dialog_line => try parseRecord(Line, &s.lines, max_lines, raw),
+            .trigger => try parseRecord(Trigger, &s.triggers, max_triggers, raw),
+            .script_flag => try parseRecord(Flag, &s.flags, max_flags, raw),
+        }
+    }
+
+    fn parseRecord(comptime T: type, rows: *std.ArrayListUnmanaged(T), limit: usize, raw: []const u8) !void {
+        const parsed = std.json.parseFromSlice(T, allocator, raw, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidScript,
+        };
+        defer parsed.deinit();
+        try append(rows, limit, parsed.value);
+    }
+
+    pub fn write(s: *const Script, out: anytype) !void {
+        try writeRecords(.dialog_line, s.lines.items, out);
+        try writeRecords(.trigger, s.triggers.items, out);
+        try writeRecords(.script_flag, s.flags.items, out);
+    }
+
+    fn writeRecords(comptime record: Record, rows: anytype, out: anytype) !void {
+        for (rows) |*row| {
+            try out.writeAll(@tagName(record) ++ ": ");
+            try std.json.stringify(row.*, .{}, out);
+            try out.writeByte('\n');
+        }
+    }
+
+    pub fn removeLine(s: *Script, id: Id) void {
+        const at = index(s.lines.items, id) orelse return;
+        const whole = s.lines.items[at].dialog == 0;
+        var i = s.lines.items.len;
+        while (i > 0) {
+            i -= 1;
+            const row = &s.lines.items[i];
+            if (row.id == id or (whole and row.dialog == id)) {
+                _ = s.lines.orderedRemove(i);
+                continue;
+            }
+            if (row.next == id) row.next = 0;
+            for (row.choices.values.slice()) |*choice| if (choice.next == id) {
+                choice.next = 0;
+            };
+        }
+        if (whole) s.clearTarget(.dialog, id);
+    }
+
+    pub fn removeFlag(s: *Script, id: Id) void {
+        _ = s.flags.orderedRemove(index(s.flags.items, id) orelse return);
+        for (s.lines.items) |*row| for (row.choices.values.slice()) |*choice| if (choice.set_flag == id) {
+            choice.set_flag = 0;
+        };
+        s.clearTarget(.flag, id);
+    }
+
+    fn clearTarget(s: *Script, kind: TargetKind, id: Id) void {
+        for (s.triggers.items) |*rule| {
+            for (rule.actions.values.slice()) |*a| if (a.kind.targetKind() == kind and a.target == id) {
+                a.target = 0;
+            };
+            for (rule.conditions.values.slice()) |*c| if (c.kind.targetKind() == kind and c.target == id) {
+                c.target = 0;
+            };
+        }
+    }
+
+    pub fn validate(s: *const Script) !void {
+        for (s.lines.items) |*row| {
+            if (row.dialog != 0 and !s.isDialog(row.dialog)) return error.InvalidScript;
+            if (!s.canGo(row.root(), row.next)) return error.InvalidScript;
+            for (row.choices.items()) |*choice| {
+                if (!s.canGo(row.root(), choice.next) or !s.validTarget(.flag, choice.set_flag)) return error.InvalidScript;
+            }
+        }
+        for (s.triggers.items) |*rule| {
+            for (rule.conditions.items()) |c| {
+                if (!s.validTarget(c.kind.targetKind(), c.target)) return error.InvalidScript;
+            }
+            for (rule.actions.items()) |a| {
+                if (!s.validTarget(a.kind.targetKind(), a.target)) return error.InvalidScript;
+            }
+        }
+    }
+
+    fn validTarget(s: *const Script, kind: TargetKind, id: Id) bool {
+        if (id == 0) return true;
+        return switch (kind) {
+            .dialog => s.isDialog(id),
+            .flag => index(s.flags.items, id) != null,
+            .none => false,
+        };
+    }
+
+    pub fn isDialog(s: *const Script, id: Id) bool {
+        return (s.line(id) orelse return false).dialog == 0;
+    }
+
+    pub fn controlsBoulders(s: *const Script, location: []const u8) bool {
+        if (location.len == 0) return false;
+        for (s.triggers.items) |*rule| {
+            if (!rule.enabled) continue;
+            for (rule.actions.items()) |*a| {
+                if (a.kind == .collapse_boulders and std.ascii.eqlIgnoreCase(a.boulderLocation(rule), location)) return true;
+            }
+        }
+        return false;
+    }
+
+    fn canGo(s: *const Script, dialog: Id, id: Id) bool {
+        if (id == 0) return true;
+        return (s.line(id) orelse return false).root() == dialog;
+    }
+};
+
+pub fn label(value: []const u8) Label {
+    return Label.fromSlice(value) catch unreachable;
+}
+
+const World = @import("world.zig").World;
+const Arena = @import("arena.zig").Arena;
+const Game = @import("game.zig").Game;
+const calc = @import("calc.zig");
+const V = @import("raylib").Vector3;
+
+pub const Scene = struct { hero: *Game, area: *Arena };
+const turn_time: f32 = 0.32;
+
+pub const Title = struct {
+    text: Label,
+    start: f32,
+
+    const fade_in: f32 = 0.85;
+    const fade_out_start: f32 = 3;
+    const fade_out_end: f32 = 4.25;
+
+    pub fn reveal(title: Title, time: f32) f32 {
+        return calc.ramp(time - title.start, 0, fade_in);
+    }
+
+    pub fn opacity(title: Title, time: f32) f32 {
+        return calc.window(time - title.start, 0, fade_in, fade_out_start, fade_out_end);
+    }
+
+    pub fn dissolve(title: Title, time: f32) f32 {
+        return calc.ramp(time - title.start, fade_out_start, fade_out_end);
+    }
+};
+
+const Run = struct {
+    was_ready: bool = false,
+    fired: bool = false,
+    action: ?usize = null,
+    delay: f32 = 0,
+    turn: ?struct { from: V, angle: f32, elapsed: f32 = 0 } = null,
+    chest: ?usize = null,
+
+    fn start(run: *Run, chest: ?usize) void {
+        run.action = 0;
+        run.fired = true;
+        run.chest = chest;
+    }
+};
+
+const Schedule = struct {
+    const Entry = struct {
+        index: usize,
+        location: ?Location,
+        boulders: [@FieldType(Trigger, "actions").max]?u32,
+        actionable: bool,
+
+        fn contains(entry: *const Entry, x: f32, z: f32) bool {
+            const location = entry.location orelse return false;
+            return location.region.contains(x, z);
+        }
+    };
+
+    const Location = struct { id: u32, region: @import("world.zig").Region };
+
+    map: *const World,
+    entries: std.BoundedArray(Entry, max_triggers) = .{},
+
+    fn init(w: *const World) Schedule {
+        var schedule = Schedule{ .map = w };
+        const rules = w.script.triggers.items;
+        for (rules, 0..) |*rule, i| {
+            const placement = if (rule.event.usesLocation()) w.namedLocation(rule.location.items()) else null;
+            const location: ?Location = if (placement) |p| .{ .id = p.id, .region = p.region() } else null;
+            var boulders: @FieldType(Entry, "boulders") = @splat(null);
+            var actionable = false;
+            for (rule.actions.items(), 0..) |*action, action_index| {
+                actionable = actionable or action.startsRun();
+                if (action.kind.usesBoulders()) {
+                    if (w.namedLocation(action.boulderLocation(rule))) |spot| boulders[action_index] = spot.id;
+                }
+            }
+            var at = i;
+            const entries = &schedule.entries.buffer;
+            while (at > 0 and rules[entries[at - 1].index].priority < rule.priority) : (at -= 1) entries[at] = entries[at - 1];
+            entries[at] = .{ .index = i, .location = location, .boulders = boulders, .actionable = actionable };
+        }
+        schedule.entries.len = rules.len;
+        return schedule;
+    }
+};
+
+pub const Runtime = struct {
+    schedule: ?Schedule = null,
+    runs: [max_triggers]Run = @splat(.{}),
+    flags: std.StaticBitSet(max_flags) = .initEmpty(),
+    finished: std.StaticBitSet(max_lines) = .initEmpty(),
+    started: bool = false,
+    shown: Id = 0,
+    active: bool = false,
+    cursor: usize = 0,
+    fade: f32 = 0,
+    scroll: usize = 0,
+    prompt_ready: bool = false,
+    first_movement_pending: bool = false,
+    wake: ?@import("hero_motion.zig").Wake = null,
+    title: ?Title = null,
+
+    pub const Checkpoint = struct {
+        flags: [max_flags]Id = @splat(0),
+        conversations: [max_lines]Id = @splat(0),
+        triggers: [max_triggers]Id = @splat(0),
+        ready: [max_triggers]Id = @splat(0),
+        steps: [max_triggers]?Step = @splat(null),
+        first_movement_pending: bool = false,
+
+        const Step = struct {
+            trigger: Id,
+            action: usize,
+            delay: f32,
+            chest: ?ArenaChest.Anchor,
+        };
+
+        const ArenaChest = @import("arena.zig").Chest;
+        const Chest = @import("game.zig").Chest;
+
+        pub fn capture(rt: *const Runtime, s: *const Script, chests: []const Chest) Checkpoint {
+            var state = Checkpoint{ .first_movement_pending = rt.first_movement_pending };
+            for (s.flags.items, 0..) |flag, i| if (rt.flags.isSet(i)) {
+                state.flags[i] = flag.id;
+            };
+            for (s.lines.items, 0..) |line, i| if (rt.finished.isSet(i)) {
+                state.conversations[i] = line.id;
+            };
+            for (s.triggers.items, 0..) |rule, i| {
+                const run = &rt.runs[i];
+                if (run.fired) state.triggers[i] = rule.id;
+                if (run.was_ready) state.ready[i] = rule.id;
+                if (run.action) |action| {
+                    const chest: ?ArenaChest.Anchor = if (run.chest) |index| at: {
+                        if (index >= chests.len) break :at null;
+                        break :at chests[index].at.anchor();
+                    } else null;
+                    state.steps[i] = .{ .trigger = rule.id, .action = action, .delay = run.delay, .chest = chest };
+                }
+            }
+            return state;
+        }
+
+        pub fn restore(state: *const Checkpoint, rt: *Runtime, s: *const Script, chests: []const Chest) void {
+            rt.started = true;
+            rt.first_movement_pending = state.first_movement_pending;
+            for (s.flags.items, 0..) |flag, i| rt.flags.setValue(i, std.mem.indexOfScalar(Id, &state.flags, flag.id) != null);
+            for (s.lines.items, 0..) |line, i| rt.finished.setValue(i, std.mem.indexOfScalar(Id, &state.conversations, line.id) != null);
+            for (s.triggers.items, 0..) |rule, i| {
+                const run = &rt.runs[i];
+                run.* = .{
+                    .fired = std.mem.indexOfScalar(Id, &state.triggers, rule.id) != null,
+                    .was_ready = std.mem.indexOfScalar(Id, &state.ready, rule.id) != null,
+                };
+                for (&state.steps) |step| {
+                    const saved = step orelse continue;
+                    if (rule.id != saved.trigger or !rule.enabled or saved.action > rule.actions.items().len) continue;
+                    if (!std.math.isFinite(saved.delay) or saved.delay < 0) continue;
+                    run.action = saved.action;
+                    run.delay = saved.delay;
+                    if (saved.chest) |anchor| {
+                        for (chests, 0..) |*chest, index| {
+                            if (!anchor.matches(chest.at)) continue;
+                            run.chest = index;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    };
+
+    pub fn open(rt: *Runtime, id: Id) void {
+        rt.shown = id;
+        rt.active = true;
+        rt.cursor = 0;
+        rt.scroll = 0;
+    }
+
+    pub fn choose(rt: *Runtime, s: *const Script, choice: usize) void {
+        if (!rt.active) return;
+        const line = s.line(rt.shown) orelse return;
+        const options = line.choices.items();
+        if (options.len > 0 and choice >= options.len) return;
+        const next = if (options.len > 0) options[choice].next else line.next;
+        if (options.len > 0) rt.set(s, options[choice].set_flag, true);
+        if (next != 0) return rt.open(next);
+        rt.finished.set(Script.index(s.lines.items, line.root()).?);
+        rt.active = false;
+    }
+
+    fn set(rt: *Runtime, s: *const Script, flag: Id, value: bool) void {
+        if (Script.index(s.flags.items, flag)) |i| rt.flags.setValue(i, value);
+    }
+
+    fn holds(rt: *const Runtime, s: *const Script, rule: *const Trigger) bool {
+        for (rule.conditions.items()) |c| {
+            const pass = switch (c.kind) {
+                .flag_on, .flag_off => rt.flags.isSet(Script.index(s.flags.items, c.target) orelse return false) == (c.kind == .flag_on),
+                .finished_dialog => rt.finished.isSet(Script.index(s.lines.items, c.target) orelse return false),
+            };
+            if (!pass) return false;
+        }
+        return true;
+    }
+
+    fn scheduleFor(rt: *Runtime, w: *const World) []const Schedule.Entry {
+        if (rt.schedule == null or rt.schedule.?.map != w) rt.schedule = Schedule.init(w);
+        return rt.schedule.?.entries.constSlice();
+    }
+
+    fn available(rule: *const Trigger, entry: *const Schedule.Entry, run: *const Run) bool {
+        return rule.enabled and entry.actionable and run.action == null and (!run.fired or (rule.repeat and !rule.event.oneShot()));
+    }
+
+    pub fn canInteract(rt: *Runtime, w: *const World, x: f32, z: f32) bool {
+        for (rt.scheduleFor(w)) |*entry| {
+            const rule = &w.script.triggers.items[entry.index];
+            if (rule.event == .interact and available(rule, entry, &rt.runs[entry.index]) and entry.contains(x, z) and rt.holds(&w.script, rule)) return true;
+        }
+        return false;
+    }
+
+    pub fn travelerHold(rt: *Runtime, w: *const World, hero: V, area: *const Arena) Arena.BoulderHold {
+        var result: Arena.BoulderHold = .none;
+        for (rt.scheduleFor(w)) |*entry| {
+            const rule = &w.script.triggers.items[entry.index];
+            const run = &rt.runs[entry.index];
+            if (!rule.hold_for_boulders) continue;
+            const hold: Arena.BoulderHold = if (run.action) |i| running: {
+                const actions = rule.actions.items();
+                if (i < actions.len and actions[i].kind == .collapse_boulders) {
+                    if (entry.boulders[i]) |id| {
+                        if (area.boulderHold(id, hero) == .escape) break :running .escape;
+                    }
+                }
+                break :running .hold;
+            } else waiting: {
+                if (rule.event != .boulders_landed or !available(rule, entry, run) or !rt.holds(&w.script, rule)) continue;
+                const location = entry.location orelse continue;
+                if (!entry.contains(hero.x, hero.z)) continue;
+                break :waiting area.boulderHold(location.id, hero);
+            };
+            if (hold == .escape) return .escape;
+            if (hold == .hold) result = .hold;
+        }
+        return result;
+    }
+
+    pub fn startMap(rt: *Runtime, w: *const World, scene: ?Scene) void {
+        if (rt.started) return;
+        rt.started = true;
+        rt.fire(w, .map_start, null, scene);
+    }
+
+    pub fn newGame(rt: *Runtime, w: *const World, scene: Scene) void {
+        rt.first_movement_pending = true;
+        rt.fire(w, .new_game, null, scene);
+    }
+
+    pub fn firstMovement(rt: *Runtime, w: *const World, scene: Scene) void {
+        if (!rt.first_movement_pending) return;
+        rt.first_movement_pending = false;
+        rt.fire(w, .first_movement, null, scene);
+    }
+
+    const OpenedChest = struct { index: usize, at: @import("arena.zig").Chest };
+
+    fn fire(rt: *Runtime, w: *const World, event: Event, chest: ?OpenedChest, scene: ?Scene) void {
+        for (rt.scheduleFor(w)) |*entry| {
+            const rule = &w.script.triggers.items[entry.index];
+            const run = &rt.runs[entry.index];
+            if (rule.event != event or !available(rule, entry, run) or !rt.holds(&w.script, rule)) continue;
+            if (chest) |opened| if (!entry.contains(opened.at.x, opened.at.z)) continue;
+            run.start(if (chest) |opened| opened.index else null);
+            rt.advance(&w.script, run, rule, entry, 0, scene);
+        }
+    }
+
+    pub fn chestOpened(rt: *Runtime, w: *const World, chest: usize, scene: Scene) void {
+        rt.fire(w, .chest_opened, .{ .index = chest, .at = scene.hero.chests.constSlice()[chest].at }, scene);
+    }
+
+    pub fn tick(rt: *Runtime, w: *const World, x: f32, z: f32, interact: bool, dt: f32, scene: ?Scene) void {
+        rt.startMap(w, scene);
+        if (rt.active or rt.wake != null) return;
+        const s = &w.script;
+        var pressed = interact;
+        for (rt.scheduleFor(w)) |*entry| {
+            const rule = &s.triggers.items[entry.index];
+            const run = &rt.runs[entry.index];
+            const event = switch (rule.event) {
+                .new_game, .first_movement, .map_start, .chest_opened => false,
+                .enter_location, .interact => entry.contains(x, z),
+                .conditions_match => rule.conditions.items().len > 0 and rt.holds(s, rule),
+                .boulders_landed => if (scene) |sweep| if (entry.location) |loc| sweep.area.boulderState(loc.id) == .landed else false else false,
+            };
+            const start = event and (if (rule.event == .interact) pressed else !run.was_ready);
+            run.was_ready = event;
+            if (start and available(rule, entry, run) and (rule.event == .conditions_match or rt.holds(s, rule))) {
+                run.start(null);
+                if (rule.event == .interact) pressed = false;
+            }
+            rt.advance(s, run, rule, entry, dt, scene);
+        }
+    }
+
+    fn advance(rt: *Runtime, s: *const Script, run: *Run, rule: *const Trigger, entry: *const Schedule.Entry, dt: f32, scene: ?Scene) void {
+        if (rt.active or rt.wake != null) return;
+        var i = run.action orelse return;
+        run.delay = @max(0, run.delay - dt);
+        if (run.delay > 0) return;
+        const actions = rule.actions.items();
+        while (i < actions.len) : (i += 1) {
+            const action = actions[i];
+            run.action = i + 1;
+            switch (action.kind) {
+                .wake_hero => if (scene) |play| {
+                    play.hero.holdForScript();
+                    play.hero.motion = .{};
+                    play.hero.climb = null;
+                    play.hero.fall = 0;
+                    play.hero.pos.y = play.area.walkingHeight(play.hero.pos);
+                    rt.wake = .{};
+                    return;
+                },
+                .show_title => if (scene) |play| {
+                    if (action.text.items().len != 0) rt.title = .{ .text = action.text, .start = play.hero.time };
+                },
+                .set_flag, .clear_flag => rt.set(s, action.target, action.kind == .set_flag),
+                .clear_equipment => if (scene) |play| play.hero.clearEquipment(),
+                .collect_chest_item => if (scene) |play| {
+                    if (run.chest) |chest| if (chest < play.hero.chests.len) play.hero.collectChestItem(chest);
+                },
+                .collapse_boulders => if (scene) |play| {
+                    const location = entry.boulders[i] orelse continue;
+                    if (play.area.boulderState(location) == .pending) {
+                        if (play.area.startBoulders(location)) {
+                            const center = play.area.boulderCenter(location).?;
+                            play.hero.caveTremor(center);
+                            if (rule.hold_for_boulders) play.hero.frameCaveIn(center);
+                        }
+                        run.action = i;
+                        return;
+                    }
+                },
+                .face_boulders => if (scene) |play| {
+                    const location = entry.boulders[i] orelse continue;
+                    const center = play.area.boulderCenter(location) orelse continue;
+                    if (run.turn == null) {
+                        const from = play.hero.face;
+                        const towards = calc.directionOrFacing(center.subtract(play.hero.pos), from);
+                        run.turn = .{ .from = from, .angle = calc.angleXZ(from, towards) };
+                    }
+                    const turn = &run.turn.?;
+                    turn.elapsed += dt;
+                    const progress = calc.ease(turn.elapsed, 0, turn_time);
+                    play.hero.face = calc.Rotation.of(-turn.angle * progress).yaw(turn.from);
+                    play.hero.startled = calc.ease(turn.elapsed, 0, turn_time * 0.70);
+                    if (turn.elapsed < turn_time) {
+                        run.action = i;
+                        return;
+                    }
+                    run.turn = null;
+                },
+                .open_dialog => if (s.isDialog(action.target)) {
+                    rt.open(action.target);
+                    return;
+                },
+                .wait => if (action.seconds > 0) {
+                    run.delay = @floatFromInt(action.seconds);
+                    return;
+                },
+            }
+        }
+        run.action = null;
+        run.chest = null;
+    }
+};
+
+test "script records survive a map round trip with UTF-8, paragraph breaks and links" {
+    const world = @import("world.zig");
+    var source = try world.loadBundled(world.fixtureName("dialogue"));
+    defer source.deinit();
+    const encoded = try source.text();
+    defer allocator.free(encoded);
+    var result = try world.parse(encoded);
+    defer result.deinit();
+    const line = result.script.line(1).?;
+    try std.testing.expectEqualStrings(source.script.line(1).?.text.items(), line.text.items());
+    try std.testing.expectEqualStrings("I’m looking for the old road.", line.choices.items()[0].text.items());
+    try std.testing.expectEqual(Portrait.golem, line.portrait);
+    try std.testing.expectEqual(@as(Id, 2), line.choices.items()[0].next);
+    try std.testing.expectEqualStrings("crossing", result.script.triggers.items[0].location.items());
+    try std.testing.expectError(error.InvalidScript, world.parse("version: 5\ndialog_line: {\"id\":1,\"next\":2}\n"));
+}
+
+test "an imported maximum script ID leaves unused IDs available" {
+    var script = Script{};
+    defer script.deinit();
+    try script.parse(.dialog_line, "{\"id\":65535}");
+    try script.parse(.dialog_line, "{\"id\":1}");
+    const id = try script.addLine(0);
+    try std.testing.expectEqual(@as(Id, 2), id);
+    try script.validate();
+}
+
+test "interaction opens a branch and ordered actions resume after dialogue and wait" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.fixtureName("dialogue"));
+    defer map.deinit();
+    const data = &map.script;
+    var rt = Runtime{};
+    rt.tick(&map, 5, 0, true, 0, null);
+    try std.testing.expect(!rt.active);
+    try std.testing.expect(rt.canInteract(&map, 0, 0));
+    rt.tick(&map, 0, 0, true, 0, null);
+    try std.testing.expectEqual(@as(Id, 1), rt.shown);
+    rt.choose(data, 0);
+    try std.testing.expectEqual(@as(Id, 2), rt.shown);
+    try std.testing.expect(rt.flags.isSet(0));
+    try std.testing.expect(!rt.finished.isSet(0));
+    rt.choose(data, 0);
+    try std.testing.expect(!rt.active);
+    try std.testing.expect(!rt.canInteract(&map, 0, 0));
+    rt.tick(&map, 0, 0, false, 0, null);
+    rt.tick(&map, 0, 0, false, 0.5, null);
+    try std.testing.expect(!rt.active);
+    rt.tick(&map, 0, 0, false, 0.5, null);
+    try std.testing.expectEqual(@as(Id, 3), rt.shown);
+    rt.choose(data, 0);
+    rt.tick(&map, 0, 0, false, 10, null);
+    try std.testing.expect(!rt.active);
+}
+
+test "chest rules resume in priority order after a wake action" {
+    const world = @import("world.zig");
+    var map = World{};
+    defer map.deinit();
+    const name = world.boundedName("chest");
+    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
+    _ = try map.add(.{ .kind = .chest, .x = 4, .z = 0 });
+    const flag = try map.script.addFlag();
+    _ = try map.script.addTrigger();
+    _ = try map.script.addTrigger();
+    const rules = map.script.triggers.items;
+    for (rules) |*rule| {
+        rule.event = .chest_opened;
+        rule.location = try LocationName.fromSlice(name.constSlice());
+    }
+    rules[0].actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
+    rules[1].priority = 1;
+    rules[1].actions.values.appendAssumeCapacity(.{ .kind = .wake_hero });
+    const area = try Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = Game.fresh(area);
+    g.start(.heavy);
+    g.motion.guard = 1;
+    const scene = Scene{ .hero = &g, .area = area };
+    g.script.chestOpened(&map, 0, scene);
+    try std.testing.expect(g.script.wake != null and !g.script.flags.isSet(0));
+    try std.testing.expect(g.action == .idle and g.motion.guard == 0);
+    g.script.wake = null;
+    g.script.tick(&map, g.pos.x, g.pos.z, false, 0, scene);
+    try std.testing.expect(g.script.flags.isSet(0));
+}
+
+test "a held wait runs without another action" {
+    var map = World{};
+    defer map.deinit();
+    _ = try map.script.addTrigger();
+    const rule = &map.script.triggers.items[0];
+    rule.event = .map_start;
+    rule.hold_for_boulders = true;
+    rule.actions.values.appendAssumeCapacity(.{ .kind = .wait, .seconds = 1 });
+    const area = try Arena.create();
+    defer area.destroy();
+    var rt = Runtime{};
+    const pos = V{ .x = 0, .y = 0, .z = 0 };
+    rt.startMap(&map, null);
+    try std.testing.expectEqual(.hold, rt.travelerHold(&map, pos, area));
+    rt.tick(&map, 0, 0, false, 1, null);
+    try std.testing.expectEqual(.none, rt.travelerHold(&map, pos, area));
+}
+
+test "a checkpoint resumes the next action of a one-shot script after its remaining wait" {
+    var map = World{};
+    defer map.deinit();
+    const flag = try map.script.addFlag();
+    _ = try map.script.addTrigger();
+    const rule = &map.script.triggers.items[0];
+    rule.event = .map_start;
+    rule.actions.values.appendAssumeCapacity(.{ .kind = .wait, .seconds = 2 });
+    rule.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
+    var original = Runtime{};
+    original.startMap(&map, null);
+    original.tick(&map, 0, 0, false, 0.5, null);
+    const saved = Runtime.Checkpoint.capture(&original, &map.script, &.{});
+    var resumed = Runtime{};
+    saved.restore(&resumed, &map.script, &.{});
+    resumed.tick(&map, 0, 0, false, 1, null);
+    try std.testing.expect(!resumed.flags.isSet(0));
+    resumed.tick(&map, 0, 0, false, 0.5, null);
+    try std.testing.expect(resumed.flags.isSet(0));
+}
+
+test "equal priority triggers run in file order and observe earlier actions" {
+    const world = @import("world.zig");
+    var map = World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("gate") });
+    const flag = try map.script.addFlag();
+    const line = try map.script.addLine(0);
+    _ = try map.script.addTrigger();
+    _ = try map.script.addTrigger();
+    const rules = map.script.triggers.items;
+    rules[0].event = .interact;
+    rules[0].location = try LocationName.fromSlice("GATE");
+    rules[0].actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
+    rules[1].event = .conditions_match;
+    rules[1].conditions.values.appendAssumeCapacity(.{ .target = flag });
+    rules[1].actions.values.appendAssumeCapacity(.{ .target = line });
+
+    var rt = Runtime{};
+    try std.testing.expect(rt.canInteract(&map, 0, 0));
+    rt.tick(&map, 0, 0, true, 0, null);
+    try std.testing.expect(rt.flags.isSet(0));
+    try std.testing.expectEqual(line, rt.shown);
+}
+
+test "higher-priority entry runs first and a repeat needs a fresh entry" {
+    var map = World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = @import("world.zig").boundedName("gate") });
+    const first = try map.script.addLine(0);
+    const second = try map.script.addLine(0);
+    _ = try map.script.addTrigger();
+    _ = try map.script.addTrigger();
+    for (map.script.triggers.items, [_]Id{ first, second }, 0..) |*rule, id, i| {
+        rule.location = try LocationName.fromSlice("Gate");
+        rule.repeat = true;
+        rule.priority = @intCast(i);
+        rule.actions.values.appendAssumeCapacity(.{ .target = id });
+    }
+    var rt = Runtime{};
+    rt.tick(&map, 0, 0, false, 0, null);
+    try std.testing.expectEqual(second, rt.shown);
+    rt.choose(&map.script, 0);
+    rt.tick(&map, 0, 0, false, 0, null);
+    try std.testing.expectEqual(first, rt.shown);
+    rt.choose(&map.script, 0);
+    rt.tick(&map, 0, 0, false, 0, null);
+    try std.testing.expect(!rt.active);
+    rt.tick(&map, 5, 0, false, 0, null);
+    rt.tick(&map, 0, 0, false, 0, null);
+    try std.testing.expectEqual(second, rt.shown);
+}

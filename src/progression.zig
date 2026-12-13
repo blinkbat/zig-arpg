@@ -10,6 +10,8 @@ pub const Item = enum {
     wand,
     staff,
     buckler,
+    spear,
+    empty,
 
     pub fn name(item: Item) [:0]const u8 {
         return switch (item) {
@@ -20,25 +22,29 @@ pub const Item = enum {
             .wand => "Wand",
             .staff => "Staff",
             .buckler => "Buckler",
+            .spear => "Spear",
+            .empty => "Empty",
         };
     }
 
     pub fn twoHanded(item: Item) bool {
-        return item == .bow or item == .poleaxe or item == .staff;
+        return item == .bow or item == .poleaxe or item == .staff or item == .spear;
     }
 
     pub fn scaling(item: Item) ?Attribute {
         return switch (item) {
-            .sword, .bow => .dexterity,
+            .sword, .bow, .spear => .dexterity,
             .mace, .poleaxe => .strength,
             .wand, .staff => .intelligence,
-            .buckler => null,
+            .buckler, .empty => null,
         };
     }
 
 };
 
 pub const Loadout = struct {
+    pub const unarmed: Loadout = .{ .right = @splat(.empty), .left = @splat(.empty) };
+
     const Slot = u1;
     const slots_per_hand = @as(usize, std.math.maxInt(Slot)) + 1;
     const hands = std.enums.values(Hand);
@@ -102,7 +108,8 @@ pub const Loadout = struct {
         else
             null;
         if (occupied != null and occupied.? != hand) return null;
-        return if (hand == .right) right else left;
+        const active = if (hand == .right) right else left;
+        return if (active == .empty) null else active;
     }
 };
 
@@ -246,10 +253,23 @@ pub const Tree = struct {
 };
 
 pub const Character = struct {
+    pub const new_game: Character = .{ .loadout = .unarmed, .gear_access = .unarmed };
+
     souls: u16 = 0,
     loadout: Loadout = .{},
     tree: Tree = .{},
     memorized: ?Spell = null,
+    gear_access: GearAccess = .all,
+};
+
+pub const GearAccess = enum {
+    all,
+    unarmed,
+    sword,
+
+    pub fn allows(access: GearAccess, item: Item) bool {
+        return item == .empty or access == .all or (access == .sword and item == .sword);
+    }
 };
 
 test "hand slots cycle separately and two-handed gear puts the other item away" {

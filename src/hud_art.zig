@@ -99,7 +99,12 @@ const FrameAxis = struct {
 };
 
 pub fn loadFont(bytes: []const u8) !rl.Font {
-    var font = try rl.loadFontFromMemory(".ttf", bytes, 64, null);
+    const punctuation = [_]i32{ 0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2026, 0x2191, 0x2212 };
+    var glyphs: [191 + punctuation.len]i32 = undefined;
+    for (glyphs[0..95], 32..) |*glyph, i| glyph.* = @intCast(i);
+    for (glyphs[95..191], 160..) |*glyph, i| glyph.* = @intCast(i);
+    @memcpy(glyphs[191..], &punctuation);
+    var font = try rl.loadFontFromMemory(".ttf", bytes, 64, &glyphs);
     mipmap(&font.texture);
     return font;
 }
@@ -111,7 +116,7 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, bow, flask, spent_flask, soul };
+pub const Icon = enum { shield, sword, bow, soul };
 
 // `c` with its own alpha scaled by `k`, unlike `Color.fade`, which replaces it.
 pub fn faded(c: C, k: f32) C {
@@ -123,20 +128,32 @@ pub fn icon(which: Icon, cx: f32, cy: f32, span: f32, opacity: f32) void {
         .shield => .{ ".........", ".#######.", ".#######.", ".#######.", ".#######.", "..#####..", "...###...", "....#....", "........." },
         .sword => .{ ".......##", "......###", ".....###.", "....###..", ".#.###...", "..###....", "..####...", ".##..#...", "##......." },
         .bow => .{ "...####..", "...#...#.", "...#....#", "...#....#", ".########", "..##....#", "...#....#", "...#...#.", "...####.." },
-        .flask, .spent_flask => .{ "...###...", "....#....", "...#.#...", "..#...#..", ".#.....#.", ".#.....#.", ".#.....#.", "..#...#..", "...###..." },
         .soul => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
     };
-    const step = @max(1, @floor(span / 12));
+    drawGlyph(glyph, cx, cy, @max(1, @floor(span / 12)), faded(gild, opacity));
+}
+
+fn drawGlyph(glyph: [9]*const [9]u8, cx: f32, cy: f32, step: f32, color: C) void {
     const half: f32 = @as(f32, glyph.len) / 2;
     const x = @round(cx - step * half);
     const y = @round(cy - step * half);
-    const gold = faded(if (which == .spent_flask) bronze else gild, opacity);
     for (glyph, 0..) |row, j| {
         for (row, 0..) |pixel, i| {
-            if (pixel == '#') rl.drawRectangleRec(R.init(x + step * @as(f32, @floatFromInt(i)), y + step * @as(f32, @floatFromInt(j)), step, step), gold);
+            if (pixel == '#') rl.drawRectangleRec(R.init(x + step * @as(f32, @floatFromInt(i)), y + step * @as(f32, @floatFromInt(j)), step, step), color);
         }
     }
-    if (which == .flask) rl.drawRectangleRec(R.init(x + 2 * step, y + 5 * step, 5 * step, 2 * step), gold);
+}
+
+pub fn flaskIcon(fill: C, cx: f32, cy: f32, span: f32, filled: f32, opacity: f32) void {
+    const glyph = [9]*const [9]u8{ "...###...", "....#....", "...#.#...", "..#...#..", ".#.....#.", ".#.....#.", ".#.....#.", "..#...#..", "...###..." };
+    const step = @max(1, @floor(span / 12));
+    const outline = rl.colorLerp(rl.colorLerp(bronze, fill, 0.55), gild, filled);
+    drawGlyph(glyph, cx, cy, step, faded(outline, opacity));
+    if (filled > 0) {
+        const x = @round(cx - 4.5 * step);
+        const y = @round(cy - 4.5 * step);
+        rl.drawRectangleRec(R.init(x + 2 * step, y + 5 * step, 5 * step, 2 * step), faded(fill, filled * opacity));
+    }
 }
 
 pub fn equipmentSize() V {
@@ -194,7 +211,11 @@ pub fn engravedAt(font: rl.Font, s: [:0]const u8, at: f32, anchor: Align, y: f32
     const gl = rl.gl;
     gl.rlSetTexture(font.texture.id);
     gl.rlBegin(gl.rl_quads);
-    for (s) |ch| {
+    var offset: usize = 0;
+    while (offset < s.len and s[offset] != 0) {
+        var bytes: i32 = 0;
+        const ch = rl.getCodepointNext(s[offset..], &bytes);
+        offset += @intCast(bytes);
         const i: usize = @intCast(rl.getGlyphIndex(font, ch));
         const glyph = font.glyphs[i];
         const src = font.recs[i];

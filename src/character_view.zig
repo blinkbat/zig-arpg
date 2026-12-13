@@ -143,7 +143,18 @@ pub const State = struct {
                 if (activate or rotate) {
                     var loadout = g.configuredLoadout();
                     if (activate and loadout.slot(hand) != slot) loadout.select(hand, slot);
-                    if (rotate) loadout.put(hand, slot, calc.cycle(rules.Item, loadout.item(hand, slot), if (clicked) next else !input.left));
+                    if (rotate and g.gear_access != .unarmed) {
+                        const forward = if (clicked) next else !input.left;
+                        var item = calc.cycle(rules.Item, loadout.item(hand, slot), forward);
+                        while (!g.gear_access.allows(item)) item = calc.cycle(rules.Item, item, forward);
+                        if (g.gear_access == .sword and item == .sword) {
+                            for (gear_slots) |entry| {
+                                const old_hand, const old_slot = entry;
+                                if (loadout.item(old_hand, old_slot) == .sword) loadout.put(old_hand, old_slot, .empty);
+                            }
+                        }
+                        loadout.put(hand, slot, item);
+                    }
                     g.editLoadout(loadout);
                 }
             },
@@ -242,23 +253,27 @@ pub const State = struct {
                     const key = std.fmt.bufPrintZ(&label, "{s}   {d}", .{ if (hand == .left) "Left" else "Right", @as(u8, slot) + 1 }) catch unreachable;
                     hud.label(font, key, b.x + 14, b.y + 13, 22, 0, if (selected) gild else dim);
                     hud.center(font, item.name(), b.x + 281, b.y + 13, 23, 0, ivory);
-                    hud.label(font, "<", Panel.gearArrow(b, false).x + 10, b.y + 13, 22, 0, gild);
-                    hud.label(font, ">", Panel.gearArrow(b, true).x + 10, b.y + 13, 22, 0, gild);
-                    if (selected) hud.right(font, if (equipped) "Active" else "Stowed", b.x + 184, b.y + 15, 19, 0, if (equipped) gild else dim);
+                    if (g.gear_access != .unarmed) {
+                        hud.label(font, "<", Panel.gearArrow(b, false).x + 10, b.y + 13, 22, 0, gild);
+                        hud.label(font, ">", Panel.gearArrow(b, true).x + 10, b.y + 13, 22, 0, gild);
+                    }
+                    if (selected and item != .empty) hud.right(font, if (equipped) "Active" else "Stowed", b.x + 184, b.y + 15, 19, 0, if (equipped) gild else dim);
                 }
                 var buf: [64]u8 = undefined;
                 const hand, const slot = gear_slots[s.row];
                 const item = loadout.item(hand, slot);
                 hud.label(font, item.name(), p.x + 536, p.y + 138, 32, 0, ivory);
-                hud.label(font, if (item.twoHanded()) "Two-handed" else "One-handed", p.x + 536, p.y + 187, 21, 0, dim);
+                if (item != .empty) hud.label(font, if (item.twoHanded()) "Two-handed" else "One-handed", p.x + 536, p.y + 187, 21, 0, dim);
                 if (item.scaling()) |attr| {
                     const scaling = std.fmt.bufPrintZ(&buf, "Scales with {s}", .{attributeName(attr)}) catch unreachable;
                     hud.label(font, scaling, p.x + 536, p.y + 225, 21, 0, dim);
-                } else hud.label(font, "Guard and parry", p.x + 536, p.y + 225, 21, 0, dim);
+                } else if (item == .buckler) hud.label(font, "Guard and parry", p.x + 536, p.y + 225, 21, 0, dim);
                 const current = loadout.slot(hand) == slot;
                 const hint = std.fmt.bufPrintZ(&buf, "Activate slot ({s})", .{controls.bindings.model.hint(pad)}) catch unreachable;
                 button(font, p.equip(), if (current) "Slot selected" else hint, !current, alpha);
-                const gear_hint = if (pad) "D-pad   Select slot / Change item" else "Up / Down   Select slot     Left / Right   Change item";
+                const gear_hint = if (g.gear_access == .unarmed)
+                    (if (pad) "D-pad   Select slot" else "Up / Down   Select slot")
+                else if (pad) "D-pad   Select slot / Change item" else "Up / Down   Select slot     Left / Right   Change item";
                 hud.label(font, gear_hint, p.x + 45, p.y + 400, 18, 0, dim);
             },
             .passives => s.drawTree(font, g, p, pad, alpha),

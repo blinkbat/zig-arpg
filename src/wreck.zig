@@ -38,6 +38,32 @@ pub fn block(p: world.Placement) masonry.Block {
     return .{ .x = p.x + mid.x, .z = p.z + mid.y, .w = 0.79 * p.scale, .d = 1.72 * p.scale, .bottom = bottom, .top = bottom + 0.85 * p.scale, .turn = turn };
 }
 
+pub const bow_blocks = 3;
+
+pub fn bowBlocks(p: world.Placement) [bow_blocks]masonry.Block {
+    const turn = masonry.Turn.of(p.yaw);
+    const lean = @import("trunks.zig").Lean.degrees(p.lean, p.lean_dir);
+    const foot = v(p.x, masonry.floor_y + p.lift, p.z);
+    const bow = [_]V{ hull_spine[1], hull_spine[2], hull_spine[3], hull_spine[hull_spine.len - 1] };
+    var result: [bow_blocks]masonry.Block = undefined;
+    for (&result, bow[0..bow_blocks], bow[1..], [_]f32{ 0.54, 0.30, 0.15 }) |*piece, from, to, width| {
+        const a = foot.add(lean.afterTurn(turn, from.scale(p.scale)));
+        const b = foot.add(lean.afterTurn(turn, to.scale(p.scale)));
+        const delta = b.subtract(a);
+        const mid = lerp(a, b, 0.5);
+        piece.* = .{
+            .x = mid.x,
+            .z = mid.z,
+            .w = width * p.scale,
+            .d = 0.5 * calc.lengthXZ(delta) + 0.12 * p.scale,
+            .bottom = foot.y,
+            .top = @max(foot.y + 0.85 * p.scale, a.y, b.y),
+            .turn = if (calc.lengthXZ(delta) > 0.001) .of(std.math.radiansToDegrees(std.math.atan2(delta.x, delta.z))) else turn,
+        };
+    }
+    return result;
+}
+
 pub fn build(kind: world.Kind, random: std.Random, sink: anytype) void {
     switch (kind) {
         .shipwreck => hull(sink, random),
@@ -100,6 +126,7 @@ const stations = [_]Station{
     .{ .z = 2.82, .width = 0.04, .keel = 0.94, .sheer = 2.30 },
 };
 const stem: f32 = stations.len - 1;
+const hull_spine = [_]V{ v(0, 0.12, -2.62), v(0, 0.10, 1.11), v(0, 0.39, 2.24), v(0, 0.91, 2.83), v(0, 1.61, 3.01), v(0.015, 2.44, 3.20) };
 const timber: Part = .wreck_wood;
 const scrap: Part = .debris_wood;
 
@@ -158,9 +185,8 @@ fn hull(sink: anytype, random: std.Random) void {
     strake(sink, random, 1, 0.52, 0.68, 5.35, stem);
     strake(sink, random, 1, 0.73, 0.87, 6.25, stem);
 
-    const spine = [_]V{ v(0, 0.12, -2.62), v(0, 0.10, 1.11), v(0, 0.39, 2.24), v(0, 0.91, 2.83), v(0, 1.61, 3.01), v(0.015, 2.44, 3.20) };
-    var keel: [spine.len]Edge = undefined;
-    for (spine, &keel) |p, *edge| {
+    var keel: [hull_spine.len]Edge = undefined;
+    for (hull_spine, &keel) |p, *edge| {
         edge.* = .{ .a = p.add(v(-0.105, 0, 0)), .b = p.add(v(0.105, 0, 0)), .inset = v(0, -0.13, -0.12) };
     }
     keel[keel.len - 1].a.y -= 0.11;

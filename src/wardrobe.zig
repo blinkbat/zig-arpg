@@ -72,7 +72,7 @@ pub const Model = enum {
     pub fn of(kind: world.Kind) Model {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
-            .ramp, .ladder, .cave, .vine_cave, .cliff_vines, .cave_exit => .floor,
+            .ramp, .ladder, .cave, .vine_cave, .cliff_vines, .cave_exit, .location => .floor,
             .boulder, .rock => .rocks,
             inline else => |k| comptime if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
         };

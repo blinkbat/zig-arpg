@@ -218,6 +218,10 @@ pub fn hourOf(phase: f32) f32 {
     return @mod((phase - noon) * hours_per_day + hours_per_day / 2, hours_per_day);
 }
 
+pub fn phaseAtHour(hour: f32) f32 {
+    return @mod(noon + (hour - hours_per_day / 2) / hours_per_day, 1);
+}
+
 pub fn sunElevation(phase: f32) f32 {
     return @sin(phase * std.math.tau);
 }
@@ -282,21 +286,14 @@ const FireAxisCache = struct {
 const FireCache = struct {
     columns: FireAxisCache = .{},
     rows: FireAxisCache = .{},
-    area: ?*const arena.Arena = null,
-    serial: u64 = 0,
-    generation: u64 = 0,
-    recipes: @import("generation.zig").Recipes = .{},
+    revision: arena.Arena.SightRevision = .{},
 
     fn sync(cache: *FireCache, area: *const arena.Arena) void {
-        const serial = area.groundMap().serial;
-        const recipes = area.trunkRecipes();
-        if (cache.area == area and cache.serial == serial and cache.generation == area.version() and cache.recipes.sameTrunks(recipes)) return;
+        const revision = area.sightRevision();
+        if (cache.revision.eql(revision)) return;
         cache.columns.valid = @splat(.initEmpty());
         cache.rows.valid = @splat(.initEmpty());
-        cache.area = area;
-        cache.serial = serial;
-        cache.generation = area.version();
-        cache.recipes = recipes;
+        cache.revision = revision;
     }
 };
 
@@ -584,6 +581,7 @@ pub const Vision = struct {
     reach: f32 = day_radius,
     revealed_reach: f32 = day_radius,
     revealed_radius: f32 = 0,
+    revealed_revision: arena.Arena.SightRevision = .{},
     everything: bool = false,
 
     fn noteRowChange(self: *Vision, row: usize, version: u64, left: usize, right: usize) void {
@@ -609,7 +607,7 @@ pub const Vision = struct {
     pub fn track(self: *Vision, pos: V, area: *arena.Arena) void {
         if (self.observer) |last| {
             const distance = calc.distSquaredXZ(last, pos);
-            if (distance < cell_size * cell_size and @abs(self.revealed_reach - self.reach) < reach_tolerance and
+            if (self.revealed_revision.eql(area.sightRevision()) and distance < cell_size * cell_size and @abs(self.revealed_reach - self.reach) < reach_tolerance and
                 (distance > 0 or self.observer_eye == area.walkingEye(pos))) return;
         }
         self.reveal(pos, area);
@@ -618,11 +616,13 @@ pub const Vision = struct {
     pub fn reveal(self: *Vision, pos: V, area: *arena.Arena) void {
         const last = self.observer orelse pos;
         const eye = area.walkingEye(pos);
-        if (self.observer != null and last.x == pos.x and last.z == pos.z and self.observer_eye == eye and
+        const revision = area.sightRevision();
+        if (self.observer != null and self.revealed_revision.eql(revision) and last.x == pos.x and last.z == pos.z and self.observer_eye == eye and
             @abs(self.revealed_reach - self.reach) < reach_tolerance) return;
         self.observer = pos;
         self.observer_eye = eye;
         self.revealed_reach = self.reach;
+        self.revealed_revision = revision;
         var radius = self.reach;
         if (radius < day_radius) {
             for (area.braziers()) |b| {
@@ -879,6 +879,58 @@ test "sight reveals the first pillar, hides ground behind it, and remembers expl
     fog = .{};
     fog.reveal(near, area);
     try std.testing.expectEqual(@as(u8, 0), fog.pixels[i].r);
+}
+
+test "a cave-in changes live fog while the hero stands still" {
+    const world = @import("world.zig");
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0.25, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0.25, .scale = 2, .location_name = world.boundedName("collapse") });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const observer = V.init(0, 0, 0.25);
+    const target = V.init(4, 0, 0.25);
+    const index = pixelIndex(target).?;
+    var fog = Vision{};
+    fog.reveal(observer, area);
+    const lit = (&fog.pixels)[index].g;
+    try std.testing.expect(lit > 0);
+    _ = area.advanceBoulders(target, arena.DropBoulder.fall_time);
+    fog.track(observer, area);
+    try std.testing.expect((&fog.pixels)[index].g < lit);
+    try std.testing.expectEqual(lit, (&fog.pixels)[index].r);
+    area.resetBoulders();
+    fog.reveal(observer, area);
+    try std.testing.expectEqual(lit, (&fog.pixels)[index].g);
+}
+
+test "growing a trunk past eye height updates live fog for a stationary hero" {
+    const world = @import("world.zig");
+    var map = world.World{};
+    defer map.deinit();
+    const z = cellCenter(side / 2);
+    _ = try map.add(.{ .kind = .tree, .x = 2, .z = z, .scale = 0.6, .lift = -1.5 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const observer = V.init(0, 0, z);
+    const index = pixelIndex(V.init(4, 0, z)).?;
+    const eye = area.walkingEye(observer);
+    var fog = Vision{};
+
+    area.applyTrunks(.{ .tree = .{ .trunk_height = .short } });
+    try std.testing.expect(area.sight().trunk_tops[0] <= eye);
+    fog.reveal(observer, area);
+    const lit = (&fog.pixels)[index].g;
+    try std.testing.expect(lit > 0);
+
+    area.applyTrunks(.{ .tree = .{ .trunk_height = .tall } });
+    try std.testing.expect(area.sight().trunk_tops[0] > eye);
+    fog.track(observer, area);
+    try std.testing.expect((&fog.pixels)[index].g < lit);
+    try std.testing.expectEqual(lit, (&fog.pixels)[index].r);
 }
 
 test "cliff visibility tapers across the lip while elevated targets stay hidden" {

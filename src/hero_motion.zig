@@ -6,6 +6,29 @@ pub const walk_speed: f32 = 4.0;
 pub const sprint_speed: f32 = 6.6;
 pub const guard_speed: f32 = 2.15;
 pub const eye_y: f32 = 1.47;
+
+pub const Wake = struct {
+    elapsed: f32 = 0,
+    rise: ?f32 = null,
+
+    const fade_time: f32 = 1.25;
+    pub const rise_time: f32 = 3.05;
+
+    pub fn advance(wake: *Wake, dt: f32, pressed: bool) bool {
+        wake.elapsed += dt;
+        if (wake.rise) |*age| {
+            age.* += dt;
+            return age.* >= rise_time;
+        }
+        if (pressed) wake.rise = 0;
+        return false;
+    }
+
+    pub fn darkness(wake: Wake) f32 {
+        return 1 - calc.ease(wake.elapsed, 0, fade_time);
+    }
+};
+
 const jog_speed = walk_speed - 0.25;
 
 pub const knee_out: f32 = 0.015;
@@ -62,7 +85,16 @@ const Spring = struct {
 fn sample(keys: [8]f32, phase: f32) f32 {
     const u = @mod(phase, 1) * keys.len;
     const index = @as(usize, @intFromFloat(u)) % keys.len;
-    return std.math.degreesToRadians(std.math.lerp(keys[index], keys[(index + 1) % keys.len], u - @floor(u)));
+    const a = keys[index];
+    const b = keys[(index + 1) % keys.len];
+    const incoming = a - keys[(index + keys.len - 1) % keys.len];
+    const outgoing = keys[(index + 2) % keys.len] - b;
+    const t = u - @floor(u);
+    const translation = t * t * (3 - 2 * t);
+    const tangent_a = if (incoming * (b - a) > 0) (incoming + b - a) * 0.5 else 0;
+    const tangent_b = if (outgoing * (b - a) > 0) (outgoing + b - a) * 0.5 else 0;
+    const angle = std.math.lerp(a, b, translation) + t * (1 - t) * ((1 - t) * tangent_a - t * tangent_b);
+    return std.math.degreesToRadians(angle);
 }
 
 pub const Stride = struct { hip: f32, knee: f32, foot: f32 };
@@ -125,6 +157,10 @@ pub const Motion = struct {
 
     pub fn armSwing(m: *const Motion) f32 {
         return @cos(m.gait * std.math.tau) * m.moving * m.forward;
+    }
+
+    pub fn breathLift(m: *const Motion) f32 {
+        return 0.009 * m.breath * (1 - m.moving);
     }
 
     pub fn bob(m: *const Motion) f32 {

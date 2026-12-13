@@ -42,4 +42,4 @@ jobs:
       - name: Put Zig on PATH
         run: Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION" >> $env:GITHUB_PATH
       - name: Check, test and build in one parallel build graph
-        run: ./build.cmd check test install --summary failures
+        run: ./build.cmd check test install -Doptimize=ReleaseSafe --summary failures

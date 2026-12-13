@@ -1,4 +1,5 @@
 const std = @import("std");
+const dialogue = @import("dialog_view.zig");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const controls = @import("controls.zig");
@@ -25,6 +26,43 @@ const shot = @import("shot.zig");
 const bench = @import("bench.zig");
 const debug_view = @import("debug_view.zig");
 const frame_watch = @import("frame_watch.zig");
+const save_slots = @import("save_slots.zig");
+
+const SaveNotice = struct {
+    slot: save_slots.Slot,
+    failed: bool = false,
+    age: f32 = 0,
+
+    fn draw(n: SaveNotice, font: rl.Font) void {
+        const fade = vision.TerrainFade.seconds;
+        const alpha = calc.ease(n.age, 0, fade) * (1 - calc.ease(n.age, @import("game.zig").notice_time - fade, @import("game.zig").notice_time));
+        if (alpha == 0) return;
+        const view = hud.View.begin();
+        defer rl.endMode2D();
+        var buffer: [32]u8 = undefined;
+        const label = std.fmt.bufPrintZ(&buffer, "{s} slot {d}", .{ if (n.failed) "Could not save to" else "Saved to", @intFromEnum(n.slot) + 1 }) catch unreachable;
+        hud.center(font, label, view.w / 2, view.h * 0.73, 24, 0, hud.ivory.fade(alpha));
+    }
+};
+
+fn loadRun(maps: world.Store, path: ?[]const u8, name: []const u8, checkpoint: ?*const save_slots.Checkpoint, renderer: *lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
+    var next = if (checkpoint) |saved|
+        try maps.load(saved.map.constSlice())
+    else if (path) |file|
+        try world.readFile(std.fs.cwd(), file)
+    else if (name.len != 0)
+        try maps.load(name)
+    else
+        world.World{};
+    errdefer next.deinit();
+    const falls = if (checkpoint) |saved| try saved.boulderFalls(&next) else arena.BoulderFalls{};
+    _ = try lighting.Renderer.loadPlayableMap(renderer, &next, .{
+        .target = if (checkpoint) |saved| saved.spawn.pos else null,
+        .boulder_falls = falls.constSlice(),
+        .recipes = looks.generators,
+    }, area);
+    return next;
+}
 
 pub fn main() !void {
     var args = try std.process.argsWithAllocator(std.heap.page_allocator);
@@ -57,13 +95,14 @@ pub fn main() !void {
     if (hidden and run != .bench and map_path != null) return error.MapRequiresPlayOrBench;
     var store = try looks_store.Store.init();
     defer store.deinit();
+    const maps = world.Store{ .root = store.root };
     const starting = if (map_path == null and !hidden) world.startingName() else null;
     var map = if (map_path) |path|
         try world.readFile(std.fs.cwd(), path)
     else if (hidden)
         try world.loadBundled(world.fixture_map)
     else if (starting) |name|
-        try (world.Store{ .root = store.root }).load(name)
+        try maps.load(name)
     else
         world.World{};
     defer map.deinit();
@@ -105,25 +144,26 @@ pub fn main() !void {
     rl.setWindowMinSize(@intFromFloat(menu.min_window.x), @intFromFloat(menu.min_window.y));
     rl.setTargetFPS(step.frames_per_second);
 
-    var phase: f32 = vision.noon;
+    var phase: f32 = step.new_game_phase;
     var g = freshGame(phase, area);
-    var character_store = @import("character_store.zig").Store.open();
-    g.restoreCharacter(character_store.saved);
-    defer character_store.flush(g.character());
+    var new_run_path = map_path;
+    var new_run_name = world.boundedName(if (map_path) |path| maps.nameOf(path) orelse "" else starting orelse "");
+    var active_name = new_run_name;
+    var active_slot: ?save_slots.Slot = null;
+    var save_notice: ?SaveNotice = null;
     var driver = Driver{};
     var travel = @import("cave_travel.zig").Travel{};
     defer travel.deinit();
     var pad = controls.Controls{};
     defer pad.stop();
-    var ui = menu.State{ .looks = looks };
+    var ui = menu.State{ .looks = looks, .slots = save_slots.scan() };
     var frozen: ?FrozenFrame = null;
     var coordinate_alpha: f32 = 0;
-    var session = EditorSession{ .editor = editor.Editor.init(store.root) };
+    var session = EditorSession{ .editor = editor.Editor.init(maps.root) };
     defer session.deinit();
-    const map_name: []const u8 = if (map_path) |path| (world.Store{ .root = store.root }).nameOf(path) orelse "" else starting orelse "";
     if (repair_start) {
         ui.screen = .map;
-        try session.enter(&map, map_name, &renderer, ui.looks, area, false);
+        try session.enter(&map, active_name.constSlice(), &renderer, ui.looks, area, false);
         try session.view.frame(&session.editor, &renderer, session.draft, 0, area);
         session.editor.say("Move the hero start to open ground", .{});
     }
@@ -133,8 +173,8 @@ pub fn main() !void {
         if (rl.windowShouldClose()) {
             if (ui.screen != .map or try session.requestQuit(ui.looks)) break;
         }
-        const root_name = if (session.started) session.editor.name.constSlice() else map_name;
-        const display_name = if (root_name.len == 0 and !session.started and map_path != null) std.fs.path.stem(map_path.?) else root_name;
+        const root_name = active_name.constSlice();
+        const display_name = if (root_name.len == 0 and map_path != null) std.fs.path.stem(map_path.?) else root_name;
         if (ui.watch != frame_watch.on) {
             if (ui.watch) frame_watch.start(store.root, travel.name(display_name)) catch |err| {
                 std.log.warn("frame watch could not start ({s})", .{@errorName(err)});
@@ -149,6 +189,7 @@ pub fn main() !void {
         const toggle_fullscreen = focused and rl.isKeyPressed(controls.bindings.confirm.key) and controls.altDown();
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         const dt = std.math.clamp(rl.getFrameTime(), 0, step.max_frame_dt);
+        if (save_notice) |*notice| notice.age += dt;
         const playtesting = ui.screen == .map and session.playtest != null;
         if (was_focused and !focused and ui.screen == .map and !playtesting) {
             try session.cancelInteraction();
@@ -160,13 +201,19 @@ pub fn main() !void {
         const size = render_target.windowPixels();
         if (toggle_fullscreen) frame.menu.confirm = false;
         if (ui.screen == .map and !toggle_fullscreen and focused and try session.update(&renderer, &store, &ui.looks, &viewer, size, dt, phase, frame, &ui.filter, &map, area)) {
-            ui.screen = ui.map_from;
-            // The Esc or click that left the editor must not also drive the menu it returns to.
+            ui.screen = .title;
+            ui.selected = .start;
             frame.menu = .{};
             travel.deinit();
-            const character = g.character();
+            active_slot = null;
+            active_name = session.editor.name;
+            if (active_name.len != 0) {
+                new_run_name = active_name;
+                new_run_path = null;
+            }
+            save_notice = null;
+            phase = step.new_game_phase;
             step.restart(&g, phase, area);
-            g.restoreCharacter(character);
         }
         if (session.quit) break;
         if (ui.screen == .map) {
@@ -177,7 +224,10 @@ pub fn main() !void {
                 session.driver = .{};
                 pad.stop();
             }
-        } else if (focused and travel.step(&g, dt, phase, &map, root_name, .{ .root = store.root }, &renderer, area)) {
+        } else if (focused and (travel.step(&g, dt, phase, &map, root_name, maps, &renderer, area) or
+            (ui.screen == .playing and play_view.advanceModal(&g, travel.map(&map), frame, size, dt, !toggle_fullscreen, true, area))))
+        {
+            driver.pause(&g);
             pad.stop();
         } else if (focused) {
             const previous = ui.screen;
@@ -193,8 +243,36 @@ pub fn main() !void {
                 step.prime(&g, phase, area);
             }
             if (ui.screen == .map) {
-                try session.enter(&map, map_name, &renderer, ui.looks, area, travel.current != null);
+                try session.enter(&map, root_name, &renderer, ui.looks, area, travel.current != null);
                 try session.view.frame(&session.editor, &renderer, session.draft, 0, area);
+            }
+            if (ui.launch) |launch| attempt: {
+                ui.launch = null;
+                const checkpoint: ?save_slots.Checkpoint = if (launch.mode == .continue_game) save_slots.load(launch.slot) catch |err| {
+                    std.log.warn("Cannot load slot ({s})", .{@errorName(err)});
+                    ui.slot_error = "Could not read this save.";
+                    break :attempt;
+                } else null;
+                const next = loadRun(maps, new_run_path, new_run_name.constSlice(), if (checkpoint) |*saved| saved else null, &renderer, area, ui.looks) catch |err| {
+                    std.log.warn("Cannot start game ({s})", .{@errorName(err)});
+                    ui.slot_error = "Could not load the map or spawn point.";
+                    break :attempt;
+                };
+                travel.deinit();
+                map.deinit();
+                map = next;
+                if (checkpoint) |*saved| {
+                    active_name = saved.map;
+                    phase = saved.phase;
+                    saved.restore(&g, &map, &travel, area);
+                } else {
+                    active_name = new_run_name;
+                    phase = step.new_game_phase;
+                    step.beginNewGame(&g, &map, new_run_name.constSlice(), phase, area);
+                }
+                active_slot = launch.slot;
+                save_notice = null;
+                ui.screen = .playing;
             }
             if (ui.screen == .playing and previous == .playing) {
                 if (frame.restart and g.state == .dead) {
@@ -203,8 +281,17 @@ pub fn main() !void {
                     pad.stop();
                 }
                 frame_watch.lap(.update);
-                driver.run(&g, &phase, dt, frame.input, frame.advance, area);
-                travel.begin(&g);
+                const renewed = if (g.resting) |rest| rest.renewed else false;
+                travel.run(&driver, &g, &phase, dt, frame.input, frame.advance, &map, area);
+                if (!renewed and g.resting != null and g.resting.?.renewed) {
+                    if (active_slot) |slot| {
+                        save_notice = .{ .slot = slot };
+                        saveCheckpoint(slot, &g, &map, root_name, phase, &travel, &ui, area) catch |err| {
+                            save_notice.?.failed = true;
+                            std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
+                        };
+                    }
+                }
                 pad.rumble(g.motor_low, g.motor_high);
             } else {
                 driver = .{};
@@ -216,7 +303,6 @@ pub fn main() !void {
             ui.cancelInteraction();
             pad.stop();
         }
-        character_store.update(g.character(), dt);
         frame_watch.lap(.update);
         rl.beginDrawing();
         defer rl.endDrawing();
@@ -230,7 +316,7 @@ pub fn main() !void {
                     if (session.character == null) {
                         _ = debug_view.draw(font, .playtest, session.travel.name(name), session.travel.map(&session.editor.map).placements.items, play.pos, cameraFor(play), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
                     }
-                } else if (!session.look.isolated) {
+                } else if (!session.look.isolated and !session.script.open) {
                     _ = debug_view.draw(font, .editor, name, session.editor.map.placements.items, session.editor.orbit.target, session.editor.orbit.camera(), session.view.filter(&ui.filter), session.editor.builtGround(), rl.getMousePosition(), coordinate_alpha);
                 }
             }
@@ -247,17 +333,30 @@ pub fn main() !void {
         const retained = try draw(&renderer, font, &g, phase, pad.using_pad, &ui, @floatCast(rl.getTime()), mode, area);
         frozen = if (retained) next else null;
         if (coordinate_alpha > 0 and (ui.screen == .playing or ui.screen == .paused or (ui.screen == .debug and ui.debug_from == .paused))) {
-            _ = debug_view.draw(font, .play, travel.name(display_name), travel.map(&map).placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
+            _ = debug_view.draw(font, .play, travel.name(if (active_name.len == 0) display_name else active_name.constSlice()), travel.map(&map).placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
         }
-        if (ui.screen == .playing) travel.draw(font);
+        if (ui.screen == .playing) {
+            const active_map = travel.map(&map);
+            try dialogue.drawPlay(&g, active_map, &viewer, ui.looks, font, pad.using_pad, &renderer.menu_title);
+            travel.draw(font);
+            if (save_notice) |notice| notice.draw(font);
+        }
         frame_watch.lap(.overlay);
     }
 }
 
+fn saveCheckpoint(slot: save_slots.Slot, g: *const @import("game.zig").Game, root: *const world.World, root_name: []const u8, phase: f32, travel: *const @import("cave_travel.zig").Travel, ui: *menu.State, area: *const arena.Arena) !void {
+    const state = try save_slots.Checkpoint.capture(g, travel.map(root), travel.name(root_name), phase, travel, area);
+    try save_slots.save(slot, &state);
+    ui.slots[@intFromEnum(slot)] = .{ .ready = state.map };
+}
+
 test {
+    _ = @import("script.zig");
+    _ = @import("editor_script.zig");
     _ = @import("art.zig");
     _ = @import("progression.zig");
-    _ = @import("character_store.zig");
+    _ = @import("save_slots.zig");
     _ = @import("character_view.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");

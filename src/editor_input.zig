@@ -26,6 +26,7 @@ pub const Input = struct {
     escape: bool = false,
     enter: bool = false,
     backspace: bool = false,
+    tab: bool = false,
     typed: std.BoundedArray(u8, typed_capacity) = .{},
     dt: f32 = 0,
 
@@ -35,7 +36,7 @@ pub const Input = struct {
         return in.keys.contains(k);
     }
 
-    fn sampleKeys(ctrl: bool, shift: bool) std.EnumSet(Key) {
+    pub fn sampleKeys(ctrl: bool, shift: bool) std.EnumSet(Key) {
         var pressed = std.EnumSet(Key){};
         for (std.enums.values(Key)) |k| pressed.setPresent(k, keys.get(k).pressed(ctrl));
         const undo = pressed.contains(.undo);
@@ -89,6 +90,7 @@ pub const Input = struct {
             .escape = rl.isKeyPressed(controls.bindings.pause.key),
             .enter = rl.isKeyPressed(controls.bindings.confirm.key),
             .backspace = rl.isKeyPressed(.backspace),
+            .tab = rl.isKeyPressed(.tab),
             .typed = sampleTyped(),
             .dt = dt,
         };

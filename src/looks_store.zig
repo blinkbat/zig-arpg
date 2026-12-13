@@ -11,12 +11,7 @@ const max_looks_bytes = 256 * 1024;
 const allocator = std.heap.page_allocator;
 
 fn saveTo(looks: Looks, dir: std.fs.Dir) !void {
-    try world.writeAtomic(dir, file_name, looks, writeLooks, max_looks_bytes);
-}
-
-fn writeLooks(looks: Looks, out: anytype) !void {
-    try std.json.stringify(looks, .{ .whitespace = .indent_2 }, out);
-    try out.writeByte('\n');
+    try world.writeJsonAtomic(dir, file_name, looks, max_looks_bytes);
 }
 
 fn readFrom(dir: std.fs.Dir) !Looks {

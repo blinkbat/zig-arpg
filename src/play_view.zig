@@ -11,12 +11,18 @@ const editor = @import("editor.zig");
 const render_target = @import("render_target.zig");
 const Looks = @import("wardrobe.zig").Looks;
 
+pub fn advanceModal(g: *sim.Game, map: *const @import("world.zig").World, frame: @import("controls.zig").Frame, size: rl.Vector2, dt: f32, allow_wake_press: bool, allow_dialogue: bool, area: *arena.Arena) bool {
+    const wake = allow_wake_press and (frame.any_button or frame.input.moving());
+    return @import("driver.zig").advanceWake(g, dt, wake) or
+        (allow_dialogue and @import("dialog_view.zig").step(g, map, frame, size, dt, area));
+}
+
 pub fn cameraFor(g: *const sim.Game) rl.Camera3D {
     return heroCamera(g, render_target.windowAspect());
 }
 
 fn heroCamera(g: *const sim.Game, aspect: f32) rl.Camera3D {
-    var camera = sim.playCamera(g.focusPoint(), sim.playViewHeight(aspect) + 0.12 * g.shake);
+    var camera = sim.playCamera(g.cameraFocus(), sim.playViewHeight(aspect) + 0.12 * g.shake);
     if (g.cameraKick()) |kick| {
         const frame = render_target.cameraBasis(camera);
         const offset = frame.right.scale(kick.x).add(frame.up.scale(kick.y));
@@ -63,21 +69,16 @@ pub const FrozenFrame = struct {
     looks: Looks,
     phase: f32,
     content: union(enum) {
-        direct: struct { screen: menu.Screen, selected: menu.Row, filter_row: usize, preset: retro.Filter, pad: bool, render_size: [2]i32, debug: ?struct { row: usize, coordinates: bool, performance: bool, watch: bool } },
+        direct: struct { overlay: menu.FrozenOverlay, pad: bool, render_size: [2]i32 },
         filtered: f32,
     },
 
     pub fn forMenu(ui: *const menu.State, window: rl.Vector2, render_size: [2]i32, pad: bool, phase: f32) ?FrozenFrame {
-        switch (ui.screen) {
-            .paused, .controls, .filters, .debug => {},
-            .title, .playing, .map, .character => return null,
-        }
+        const overlay = ui.frozenOverlay() orelse return null;
         return .{ .window = window, .looks = ui.looks, .phase = phase, .content = if (ui.filter.active())
             .{ .filtered = ui.filter.value(.pixelate) }
         else
-            .{ .direct = .{ .screen = ui.screen, .selected = ui.selected, .filter_row = ui.filter_row,
-                .preset = ui.filter.preset, .pad = pad, .render_size = render_size,
-                .debug = if (ui.screen == .debug) .{ .row = @intFromEnum(ui.debug_row), .coordinates = ui.coordinates, .performance = ui.performance, .watch = ui.watch } else null } } };
+            .{ .direct = .{ .overlay = overlay, .pad = pad, .render_size = render_size } } };
     }
 };
 

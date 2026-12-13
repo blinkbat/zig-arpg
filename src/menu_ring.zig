@@ -21,7 +21,7 @@ const mesh = blk: {
 };
 
 pub fn draw(icon: *retro.Screen, settings: *const retro.Settings, dest: rl.Rectangle, seconds: f32) !void {
-    try icon.prepareGraphic(settings, dest, false);
+    try icon.prepareGraphic(settings, dest);
     const angle = seconds * (std.math.tau / 4.0) + 0.56;
     const eye = v(4 * @sin(angle), 1.25, 4 * @cos(angle));
     const camera = rl.Camera3D{ .position = eye, .target = v(0, 0, 0), .up = v(0.13, 1, 0), .projection = .orthographic, .fovy = 2.12 };
@@ -48,5 +48,5 @@ pub fn draw(icon: *retro.Screen, settings: *const retro.Settings, dest: rl.Recta
     }
     rl.endMode3D();
     rl.endTextureMode();
-    icon.presentAt(settings, seconds, dest, false);
+    icon.presentAt(settings, seconds, dest);
 }

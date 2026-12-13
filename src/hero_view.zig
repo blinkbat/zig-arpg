@@ -1,6 +1,8 @@
 const std = @import("std");
 const rl = @import("raylib");
 const hero = @import("hero.zig");
+const Wake = @import("hero_motion.zig").Wake;
+const driver = @import("driver.zig");
 const golem_model = @import("golem.zig");
 const spitter_scale = @import("spine_spitter.zig").scale;
 const sim = @import("game.zig");
@@ -17,6 +19,16 @@ const V = rl.Vector3.init;
 const crystal_model = @import("crystal.zig");
 
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
+
+const Portrait = @import("script.zig").Portrait;
+const portrait_size = 256;
+
+pub fn portraitModel(portrait: Portrait) ?wardrobe.Model {
+    return switch (portrait) {
+        .none => null,
+        inline else => |kind| @field(wardrobe.Model, @tagName(kind)),
+    };
+}
 
 pub fn framing(model: wardrobe.Model) Framing {
     return switch (model) {
@@ -68,7 +80,7 @@ pub const Orbit = struct {
     }
 };
 
-const ClothUniform = enum { viewDir, lanternPos, keyLight };
+const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, keyLight };
 // The paper is unit 0; the viewer shows the models' own looks, never a map's cuts.
 const ClothSampler = enum(i32) { materialData = 1 };
 const no_cuts = wardrobe.Cuts{};
@@ -102,6 +114,7 @@ pub const Clip = enum {
     roll,
     stagger,
     fallen,
+    wake,
     pub fn name(clip: Clip) [:0]const u8 {
         return switch (clip) {
             .idle => "Idle",
@@ -116,6 +129,7 @@ pub const Clip = enum {
             .roll => "Dodge roll",
             .stagger => "Stagger",
             .fallen => "Fallen",
+            .wake => "Wake up",
         };
     }
 };
@@ -148,12 +162,19 @@ pub const Viewer = struct {
     ticks: usize = 0,
     lag: f32 = 0,
     golem_time: f32 = 0,
+    portrait_target: ?rl.RenderTexture2D = null,
+    portrait_model: ?wardrobe.Model = null,
+    portrait_looks: wardrobe.Looks = .{},
 
     pub fn reset(viewer: *Viewer, clip: Clip) void {
         viewer.clip = clip;
         viewer.ticks = 0;
         viewer.lag = 0;
         viewer.game = mannequin();
+        if (clip == .wake) {
+            driver.restoreStartingCharacter(&viewer.game, .new_game);
+            viewer.game.script.wake = .{};
+        }
     }
 
     pub fn animate(viewer: *Viewer, model: wardrobe.Model, clip: Clip, dt: f32) void {
@@ -171,6 +192,13 @@ pub const Viewer = struct {
         while (viewer.lag >= sim.tick) {
             viewer.lag -= sim.tick;
             const g = &viewer.game;
+            if (clip == .wake) {
+                const phase = viewer.ticks % sim.ticksOf(Wake.rise_time + 0.95);
+                if (phase == 0) g.script.wake = .{};
+                _ = driver.advanceWake(g, sim.tick, phase == sim.ticksOf(0.38));
+                viewer.ticks += 1;
+                continue;
+            }
             const phase = viewer.ticks % preview_loop_ticks;
             const cue = phase == 15;
             var input = sim.Input{ .aim = V(0, 0, 1) };
@@ -200,6 +228,7 @@ pub const Viewer = struct {
                 .roll => input.roll = cue,
                 .stagger => if (cue) g.start(.stagger),
                 .fallen => g.state = .dead,
+                .wake => unreachable,
             }
             g.stamina = g.stats.maxStamina();
             g.update(input, area);
@@ -210,6 +239,7 @@ pub const Viewer = struct {
     }
 
     pub fn deinit(viewer: *Viewer) void {
+        if (viewer.portrait_target) |target| rl.unloadRenderTexture(target);
         viewer.figure.deinit();
         viewer.shell.deinit();
         if (viewer.plant) |p| p.deinit();
@@ -223,12 +253,50 @@ pub const Viewer = struct {
     }
 
     pub fn draw(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool) !void {
+        try viewer.drawModel(model, part, orbit, looks, shoot_detail, null);
+    }
+
+    pub fn portrait(viewer: *Viewer, which: Portrait, looks: wardrobe.Looks) !?rl.Texture2D {
+        const model = portraitModel(which) orelse return null;
+        if (viewer.portrait_target == null) viewer.portrait_target = try rl.loadRenderTexture(portrait_size, portrait_size);
+        const target = viewer.portrait_target.?;
+        if (viewer.portrait_model != model or !std.meta.eql(viewer.portrait_looks, looks)) {
+            rl.beginTextureMode(target);
+            defer rl.endTextureMode();
+            const close: Framing = switch (which) {
+                .none => unreachable,
+                .hero => .{ .target_y = 1.4, .height = 0.73, .width = 0.73 },
+                .pib => .{ .target_y = 1.12, .height = 0.92, .width = 0.92 },
+                .golem => .{ .target_y = 1.96 * golem_model.scale, .height = 1.52 * golem_model.scale, .width = 1.52 * golem_model.scale },
+                .bloat => .{ .target_y = 1.55, .height = 1.45, .width = 1.45 },
+                .spine_spitter => .{ .target_y = 1.05 * spitter_scale, .height = 1.6 * spitter_scale, .width = 1.6 * spitter_scale },
+                .slime, .regal_slime, .bird, .rat => close_up: {
+                    var frame = framing(model);
+                    frame.height *= 0.8;
+                    frame.width *= 0.8;
+                    break :close_up frame;
+                },
+            };
+            try viewer.drawModel(model, undefined, .{ .yaw = 0.23, .pitch = 0.06 }, looks, false, close);
+            viewer.portrait_model = model;
+            viewer.portrait_looks = looks;
+        }
+        return target.texture;
+    }
+
+    fn drawModel(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, close: ?Framing) !void {
         if (viewer.material == null) viewer.material = try Material.init();
         const m = &viewer.material.?;
-        const window = render_target.windowPixels();
+        const window = if (close != null) rl.Vector2.init(portrait_size, portrait_size) else render_target.windowPixels();
         const width = window.x;
         const height = window.y;
         var camera = orbit.camera(model, render_target.windowAspect());
+        if (close) |frame| {
+            const delta = V(if (model == .golem) -0.33 * golem_model.scale else 0, frame.target_y - camera.target.y, 0);
+            camera.position = rl.math.vector3Add(camera.position, delta);
+            camera.target = rl.math.vector3Add(camera.target, delta);
+            camera.fovy = @max(frame.height, frame.width);
+        }
         const inspecting = shoot_detail and model == .tree;
         if (model.generator()) |kind| {
             if (viewer.plant == null or viewer.plant.?.kind != kind or !viewer.plant.?.recipes.matches(looks.generators, kind)) {
@@ -254,12 +322,12 @@ pub const Viewer = struct {
             viewer.scenery = next;
             viewer.scenery_model = model;
         }
-        if (model == .hero) switch (viewer.clip) {
+        if (model == .hero and close == null) switch (viewer.clip) {
             .slash, .heavy, .roll => camera.fovy *= 1.39,
             else => {},
         };
         const canvas = rl.Rectangle.init(0, 0, width, height);
-        rl.clearBackground(rl.Color.init(225, 215, 193, 255));
+        rl.clearBackground(if (close == null) rl.Color.init(225, 215, 193, 255) else rl.Color.init(163, 148, 122, 255));
         rl.drawTexturePro(m.texture, canvas, canvas, rl.Vector2.init(0, 0), 0, rl.Color.init(200, 187, 164, 100));
         try m.finishes.apply(m.cloth, looks, &no_cuts);
         rl.beginMode3D(camera);
@@ -273,16 +341,15 @@ pub const Viewer = struct {
             rl.beginShaderMode(m.cloth);
             defer rl.endShaderMode();
             render_target.bindUnit(@intFromEnum(ClothSampler.materialData), m.finishes.texture.?.id);
-            if (model != .hero) {
-                m.uniforms.put(m.cloth, .lanternPos, V(0, -100, 0));
-            }
+            if (model != .hero) m.uniforms.put(m.cloth, .lanternEnabled, false);
             const facing = V(0, 0, 1);
             switch (model) {
                 .hero => {
                     viewer.figure_model = null;
-                    const actors = art.Actors.init(&viewer.game, previewArena());
-                    m.uniforms.put(m.cloth, .lanternPos, actors.lantern());
-                    try hero.build(&actors.rig, false, &viewer.figure);
+                    const rig = art.heroRig(if (close != null) &portrait_pose else &viewer.game, previewArena());
+                    m.uniforms.put(m.cloth, .lanternPos, rig.lampCenter());
+                    m.uniforms.put(m.cloth, .lanternEnabled, rig.lantern);
+                    try hero.build(&rig, false, &viewer.figure);
                     viewer.drawFigure(m, false);
                 },
                 .cracked_soul, .crystal => {},
@@ -345,7 +412,7 @@ pub const Viewer = struct {
             }
         }
         if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1) });
-        if (model == .hero) paper.translucent(art.previewSwoosh, .{ &viewer.game, camera });
+        if (model == .hero and close == null) paper.translucent(art.previewSwoosh, .{ &viewer.game, camera });
         if (model == .crystal) {
             const time: f32 = @floatCast(rl.getTime());
             const glow = 0.5 - 0.5 * @cos(time * 0.7);
@@ -356,6 +423,7 @@ pub const Viewer = struct {
     }
 
     const preview_crystal = crystal_model.Site{ .foot = preview_origin, .turn = .of(-30), .seed = 7 };
+    const portrait_pose = mannequin();
 
     fn drawStill(viewer: *Viewer, m: *const Material, model: wardrobe.Model, subject: anytype, comptime append: fn (@TypeOf(subject), *paper.Mesh) void) !void {
         if (viewer.figure_model != model) {
@@ -387,6 +455,7 @@ pub const Viewer = struct {
             .{ .clip = .idle, .yaw = -0.65, .peak = 2 },
             .{ .clip = .stagger, .yaw = -0.9, .peak = 6 },
             .{ .clip = .fallen, .yaw = -1.12, .peak = 24 },
+            .{ .clip = .wake, .yaw = -1.29, .peak = 10 },
         };
         comptime {
             var seen = std.EnumSet(Clip).initEmpty();
@@ -401,13 +470,16 @@ pub const Viewer = struct {
         const frames = 28;
         var film = capture_image.Sheet.init(studies.len * frames, studies.len, tile, tile);
         defer film.deinit();
-        var poses = capture_image.Sheet.init(studies.len, 3, side, side);
+        var poses = capture_image.Sheet.init(studies.len, 4, side, side);
         defer poses.deinit();
         for (studies, 0..) |study, col| {
             const clip = study.clip;
             viewer.reset(clip);
             for (0..frames) |frame| {
-                const ticks: usize = if (clip == .fallen) 16 else @divExact(preview_loop_ticks, frames);
+                const ticks: usize = switch (clip) {
+                    .fallen, .wake => 16,
+                    else => @divExact(preview_loop_ticks, frames),
+                };
                 for (0..ticks) |_| viewer.advance(clip, sim.tick);
                 rl.beginDrawing();
                 defer rl.endDrawing();
@@ -435,6 +507,7 @@ pub const Viewer = struct {
         const side: i32 = @intFromFloat(square.width);
         var sheet = capture_image.Sheet.init(views.len, 3, side, side);
         defer sheet.deinit();
+        viewer.reset(.idle);
         for (views, 0..) |sample, i| {
             rl.beginDrawing();
             defer rl.endDrawing();
@@ -443,6 +516,27 @@ pub const Viewer = struct {
             try sheet.addScreen(square, i);
         }
         try sheet.save("hero-turnaround.png");
+    }
+
+    pub fn captureWake(viewer: *Viewer, font: rl.Font, looks: wardrobe.Looks) !void {
+        const square = capture_image.squareView();
+        const yaws = [_]f32{ 0.37, -std.math.pi / 2.0, 2.50 };
+        const ages = [_]f32{ 0, 0.48, 0.91, 1.34, 1.73, 2.03, 2.45, Wake.rise_time };
+        var sheet = capture_image.Sheet.init(yaws.len * ages.len, ages.len, 248, 248);
+        defer sheet.deinit();
+        viewer.reset(.wake);
+        for (ages, 0..) |age, column| {
+            viewer.game.script.wake = .{ .elapsed = age, .rise = age };
+            for (yaws, 0..) |yaw, row| {
+                rl.beginDrawing();
+                defer rl.endDrawing();
+                try viewer.draw(.hero, .coat, .{ .yaw = yaw, .pitch = 0.25 }, looks, false);
+                var label: [20]u8 = undefined;
+                captionSquare(font, try std.fmt.bufPrintZ(&label, "{d:.2} s", .{age}), square, 42);
+                try sheet.addScreen(square, row * ages.len + column);
+            }
+        }
+        try sheet.save("hero-wake.png");
     }
 };
 
@@ -501,7 +595,8 @@ test "running keeps the gaze within six degrees of horizontal" {
     for (0..180) |_| {
         viewer.advance(.run, sim.tick);
         const actors = art.Actors.init(&viewer.game, previewArena());
-        const r = actors.rig;
+        const r = art.heroRig(&viewer.game, previewArena());
+        try std.testing.expectEqualDeep(actors.rig, r);
         const pitch = actors.hero.body.tilt + r.bend.radians() + r.head.radians();
         try std.testing.expect(@abs(pitch) < std.math.degreesToRadians(@as(f32, 6)));
     }

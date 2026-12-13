@@ -1,0 +1,16 @@
+version: 5
+name: The Crossing
+floor: 38 34
+start: 0 0 0
+at: location 0 0 0 w=5 d=4 locationName=crossing
+at: brazier 2.8 -2.2 0
+at: tree -4 -3 15 1.15 seed=476
+at: tree 5 -5 82 1.20 seed=120
+at: tree -7 2 135 1.05 seed=252
+at: grass -2.8 -1.5 40 1 seed=142
+dialog_line: {"id":1,"name":"The crossing","speaker":"The Keeper","portrait":"golem","text":"The stones remember everyone who crosses here. If you are heading into the woods, follow the lanterns.\n\nWhat brings you this far from the road?","choices":[{"text":"I’m looking for the old road.","next":2,"set_flag":1},{"text":"I’m only passing through."}]}
+dialog_line: {"id":2,"dialog":1,"name":"The old road","speaker":"The Keeper","portrait":"golem","text":"Look for the broken arch. The road begins just beyond it."}
+dialog_line: {"id":3,"name":"A last word","speaker":"The Keeper","portrait":"golem","text":"One more thing. Watch your step where the lanterns end."}
+trigger: {"id":1,"name":"Speak to the Keeper","event":"interact","location":"crossing","priority":10,"actions":[{"kind":"open_dialog","target":1}]}
+trigger: {"id":2,"name":"Share a warning","event":"conditions_match","conditions":[{"kind":"finished_dialog","target":1},{"kind":"flag_on","target":1}],"actions":[{"kind":"wait","seconds":1},{"kind":"open_dialog","target":3}]}
+script_flag: {"id":1,"name":"Asked about the road"}

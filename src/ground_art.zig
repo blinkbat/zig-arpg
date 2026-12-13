@@ -154,7 +154,6 @@ fn emitTops(g: *const terrain.Ground) void {
     const hz = g.hz;
     const fy = arena.floor_y;
     const moss = rgb(ground_color);
-    const cliff = rgb(cliff_color);
     const win = floorWindow(g);
     texCoord(0, ground_tag);
     if (g.flat) {
@@ -171,27 +170,42 @@ fn emitTops(g: *const terrain.Ground) void {
             } else quad(v(x0, fy + k.y, z0), v(x0, fy + k.y, z1), v(x1, fy + k.y, z1), v(x1, fy + k.y, z0), moss);
         }
     }
-    const inset = plinth_inset;
+    emitSkirt(g, win);
+}
+
+fn emitSkirt(g: *const terrain.Ground, win: Window) void {
     const bottom = base_y + g.lowest;
+    const cliff = rgb(cliff_color);
     texCoord(0, cliff_tag);
-    for ([_]bool{ false, true }) |far| {
-        const j = if (far) win.j1 else win.j0;
-        const z = if (far) hz else -hz;
-        for (win.i0..win.i1 + 1) |i| {
-            const c = terrain.index(i, j);
-            const x0, const x1 = terrain.cellSpan(i, i + 1, hx);
-            const bz = z - std.math.sign(z) * inset;
-            facing(v(x0, fy + g.cells[c].at(c, x0, z), z), v(x1, fy + g.cells[c].at(c, x1, z), z), v(std.math.clamp(x1, -hx + inset, hx - inset), bottom, bz), v(std.math.clamp(x0, -hx + inset, hx - inset), bottom, bz), v(0, 0, std.math.sign(z)), cliff);
+    for ([_]f32{ -1, 1 }) |side| for (std.enums.values(terrain.Axis)) |axis| {
+        const along_x = axis == .x;
+        const first, const last = if (along_x) .{ win.i0, win.i1 } else .{ win.j0, win.j1 };
+        const fixed = if (along_x) (if (side < 0) win.j0 else win.j1) else (if (side < 0) win.i0 else win.i1);
+        const outer = side * if (along_x) g.hz else g.hx;
+        const inner = outer - side * plinth_inset;
+        const extent = if (along_x) g.hx else g.hz;
+        const inner_extent = extent - plinth_inset;
+        const outward = if (along_x) v(0, 0, side) else v(side, 0, 0);
+        var start = first;
+        while (start <= last) {
+            const c = if (along_x) terrain.index(start, fixed) else terrain.index(fixed, start);
+            const cell = g.cells[c];
+            var end = start + 1;
+            if (!cell.sloped()) while (end <= last) : (end += 1) {
+                const next = if (along_x) terrain.index(end, fixed) else terrain.index(fixed, end);
+                if (g.cells[next].sloped() or g.cells[next].y != cell.y) break;
+            };
+            const a, const b = terrain.cellSpan(start, end, extent);
+            const inner_a = std.math.clamp(a, -inner_extent, inner_extent);
+            const inner_b = std.math.clamp(b, -inner_extent, inner_extent);
+            if (along_x) {
+                facing(v(a, arena.floor_y + cell.at(c, a, outer), outer), v(b, arena.floor_y + cell.at(c, b, outer), outer), v(inner_b, bottom, inner), v(inner_a, bottom, inner), outward, cliff);
+            } else {
+                facing(v(outer, arena.floor_y + cell.at(c, outer, a), a), v(outer, arena.floor_y + cell.at(c, outer, b), b), v(inner, bottom, inner_b), v(inner, bottom, inner_a), outward, cliff);
+            }
+            start = end;
         }
-        const i = if (far) win.i1 else win.i0;
-        const x = if (far) hx else -hx;
-        for (win.j0..win.j1 + 1) |row| {
-            const c = terrain.index(i, row);
-            const z0, const z1 = terrain.cellSpan(row, row + 1, hz);
-            const bx = x - std.math.sign(x) * inset;
-            facing(v(x, fy + g.cells[c].at(c, x, z0), z0), v(x, fy + g.cells[c].at(c, x, z1), z1), v(bx, bottom, std.math.clamp(z1, -hz + inset, hz - inset)), v(bx, bottom, std.math.clamp(z0, -hz + inset, hz - inset)), v(std.math.sign(x), 0, 0), cliff);
-        }
-    }
+    };
 }
 
 // The ponds' surface within `win`, in runs of wet cells at one level; drawn over the basin floor after the opaque ground.
@@ -526,6 +540,43 @@ test "reflection runs submit only matching water tiles and keep mixed tiles" {
         try std.testing.expectEqual(expected, runs.next().?);
         try std.testing.expectEqual(@as(?paper.Run, null), runs.next());
     }
+}
+
+test "the skirt merges flat edges into trapezoids and keeps raised edge runs separate" {
+    const maps = @import("world.zig");
+    var map = maps.World{ .floor_w = maps.max_floor, .floor_d = maps.max_floor };
+    defer map.deinit();
+    const g = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(g);
+    var vertices = std.ArrayListUnmanaged(StoneVertex){};
+    defer vertices.deinit(std.heap.page_allocator);
+    g.buildEditorSurface(&map);
+    try canvas.record(&vertices, emitSkirt, .{ g, floorWindow(g) });
+    try std.testing.expectEqual(@as(usize, 24), vertices.items.len);
+    var surface: f32 = 0;
+    const triangles = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(vertices.items));
+    for (triangles) |t| {
+        const normal = paper.triNormal(t[0].p, t[1].p, t[2].p);
+        const length = normal.length();
+        try std.testing.expectApproxEqAbs(@as(f32, 0), @min(@abs(normal.x), @abs(normal.z)) / length, 0.00001);
+        try std.testing.expect(normal.x * t[0].p.x + normal.z * t[0].p.z > 0);
+        surface += 0.5 * length;
+    }
+    const drop = arena.floor_y - base_y;
+    const slant = @sqrt(drop * drop + plinth_inset * plinth_inset);
+    try std.testing.expectApproxEqAbs(4 * (map.floor_w - plinth_inset) * slant, surface, 0.001);
+
+    map.terrain.levels[terrain.index(terrain.side / 2, 0)] = 1;
+    g.buildEditorSurface(&map);
+    vertices.clearRetainingCapacity();
+    try canvas.record(&vertices, emitSkirt, .{ g, floorWindow(g) });
+    try std.testing.expectEqual(@as(usize, 36), vertices.items.len);
+    var raised: usize = 0;
+    for (vertices.items) |vertex| if (vertex.p.y == arena.floor_y + terrain.step) {
+        try std.testing.expect(vertex.p.z == -g.hz and vertex.p.x >= 0 and vertex.p.x <= terrain.cell);
+        raised += 1;
+    };
+    try std.testing.expect(raised > 0);
 }
 
 test "bounded wall tiles emit the same vertices and draw items as a full floor" {

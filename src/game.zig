@@ -114,11 +114,14 @@ pub fn playCamera(target: V, fovy: f32) rl.Camera3D {
 pub fn playViewHeight(aspect: f32) f32 {
     return @max(view_height, view_width / aspect);
 }
-pub const flask_count = 2;
+const starting_life_flasks: u8 = 2;
+const starting_mana_flasks: u8 = 1;
+pub const Flask = enum { life, mana };
 const roll_cost: f32 = 20;
 const block_cost: f32 = 20;
 const sprint_recovery: f32 = 16;
 const flask_heal: u8 = 55;
+const flask_mana_fraction: f32 = 0.5;
 pub const roll_turn_start: f32 = 0.65;
 pub const roll_exit_end: f32 = 0.96;
 const aggro_range: f32 = 4.85;
@@ -285,7 +288,8 @@ pub const Input = struct {
     parry: bool = false,
     guard_pressed: bool = false,
     guard_release_aim: ?V = null,
-    heal: bool = false,
+    drink_flask: bool = false,
+    cycle_flask: bool = false,
     interact: bool = false,
 
     pub fn moving(input: Input) bool {
@@ -319,7 +323,7 @@ pub const Input = struct {
 
     pub const Field = std.meta.FieldEnum(Input);
     pub const CombatPress = struct { field: Field, action: Action };
-    pub const latched_presses = [_]Field{ .guard_pressed, .interact, .heal };
+    pub const latched_presses = [_]Field{ .guard_pressed, .interact, .drink_flask };
 
     // Highest priority first.
     pub const combat_presses = [_]CombatPress{
@@ -957,9 +961,10 @@ pub const HeldItem = struct {
 fn posedItems(loadout: progression.Loadout) struct { main: HeldItem, off: HeldItem } {
     const right = loadout.wielded(.right);
     const left = loadout.wielded(.left);
+    const left_uses_both = if (left) |item| item.twoHanded() else false;
     return .{
-        .main = .{ .item = right orelse left, .hand = if (right != null) .right else .left },
-        .off = .{ .item = if (right != null) left else null, .hand = .left },
+        .main = .{ .item = if (left_uses_both) left else right, .hand = if (left_uses_both) .left else .right },
+        .off = .{ .item = if (left_uses_both) null else left, .hand = .left },
     };
 }
 
@@ -981,6 +986,11 @@ fn strikeWeight(item: Weapon, action: Action) ?Weight {
             weight.cost += 7;
             weight.advance *= 1.12;
             weight.hit.knockback *= 1.3;
+        },
+        .spear => {
+            weight.damage += if (action == .heavy) @as(u8, 2) else 1;
+            weight.advance *= 1.2;
+            weight.contact = melee.thrustContact(action == .heavy);
         },
         else => {},
     }
@@ -1054,7 +1064,7 @@ fn foeContact(tip: V, next: V, foe: *const Foe) ?f32 {
     return interval.low;
 }
 const Jolt = struct { shake: f32, low: f32, high: f32 };
-const GroundJolt = struct { began: f32, strength: f32 };
+const GroundJolt = struct { began: f32, strength: f32, duration: f32 };
 
 pub const Feedback = enum {
     none,
@@ -1143,8 +1153,9 @@ pub const Chest = struct {
     }
 
     pub fn itemOpacity(c: Chest, time: f32) f32 {
-        if (c.collected) |at| return 1 - calc.ease(time - at, 0, @import("vision.zig").TerrainFade.seconds);
-        return calc.ease(c.lid(time), 0.5, 1);
+        const revealed = calc.ease(c.lid(time), 0.5, 1);
+        const left = if (c.collected) |at| 1 - calc.ease(time - at, 0, @import("vision.zig").TerrainFade.seconds) else 1;
+        return revealed * left;
     }
 };
 
@@ -1198,6 +1209,29 @@ pub const Respawn = struct {
     fn start(area: *arena.Arena) Respawn {
         return .{ .pos = area.heroStart(), .face = facingOf(area.heroStartYaw()) };
     }
+
+    fn clear(spot: Respawn, area: *const arena.Arena) ?Respawn {
+        if (area.fitsAt(spot.pos, arena.actor_radius) or area.fitsAt(spot.pos, roll_radius)) return spot;
+        var pos = area.move(spot.pos, spot.pos);
+        pos.y = area.walkingHeight(pos);
+        return if (area.fitsAt(pos, arena.actor_radius)) .{ .pos = pos, .face = spot.face } else null;
+    }
+
+    fn nearest(spot: Respawn, area: *const arena.Arena) ?Respawn {
+        const floor = area.groundMap().floor();
+        var cells = arena.terrain.Window.floor(floor.hx, floor.hz).cells();
+        var best: ?Respawn = null;
+        var distance = std.math.inf(f32);
+        while (cells.next()) |cell| {
+            const at = arena.terrain.center(cell);
+            const pos = area.grounded(v(at[0], 0, at[1]));
+            const d = calc.distSquaredXZ(pos, spot.pos);
+            if (d >= distance or !area.fitsAt(pos, arena.actor_radius)) continue;
+            best = .{ .pos = pos, .face = spot.face };
+            distance = d;
+        }
+        return best;
+    }
 };
 
 // What the hero gained, shown from `at` for `notice_time`.
@@ -1209,6 +1243,7 @@ pub const Cave = struct {
     at: cave_model.Site,
     hp: u8,
     hit: ?f32 = null,
+    returnable: bool = false,
 
     pub fn init(at: cave_model.Site) Cave {
         return .{ .at = at, .hp = if (at.hasVines()) cave_model.vines_hp else 0 };
@@ -1249,11 +1284,41 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     try std.testing.expect(area.bridges()[0].fall == null);
     g.pos = area.heroStart();
     try std.testing.expectEqual(Reach{ .bridge = 0 }, g.reachable(area).?);
+    g.restoreCharacter(.new_game);
     g.update(.{ .interact = true }, area);
-    for (0..ticksOf(arena.bridge.fall_time / 2)) |_| g.update(.{ .move = v(1, 0, 0) }, area);
+    try std.testing.expect(g.bridge_hint_time > 0 and g.action == .idle and area.bridges()[0].fall == null);
+
+    const loadout = progression.Loadout{ .right = .{ .bow, .mace } };
+    g.restoreCharacter(.{ .loadout = loadout });
+    g.update(.{ .interact = true }, area);
+    try std.testing.expectEqual(Action.heavy, g.action);
+    try std.testing.expectEqual(Weapon.sword, g.attack_weapon);
+    try std.testing.expect(g.chop_equip > 0 and g.chop_equip < 1);
+    for (0..ticksOf(g.duration)) |_| {
+        if (area.bridges()[0].fall != null) break;
+        try std.testing.expect(g.actionProgress() < heavy_strike.contact);
+        try std.testing.expect(g.motor_low == 0 and g.motor_high == 0);
+        g.update(.{ .interact = true }, area);
+    } else return error.BridgeChopMissed;
+    try std.testing.expectEqual(@as(?f32, 0), area.bridges()[0].fall);
+    try std.testing.expect(g.motor_low > 0 and g.motor_high > heavy_strike.rumble);
+    try std.testing.expectEqual(@as(f32, 1), g.chop_equip);
+    try std.testing.expectEqual(loadout, g.loadout);
+    try std.testing.expectEqual(Weapon.bow, g.heldForHand(.right).?.item.?);
+    const rig = @import("art.zig").Actors.init(&g, area).rig;
+    try std.testing.expect(rig.weapon == .sword and rig.weapon_opacity == 1);
+    var fading_back = false;
+    for (0..ticksOf(arena.bridge.fall_time / 2)) |_| {
+        g.update(.{}, area);
+        fading_back = fading_back or (g.chop_equip > 0 and g.chop_equip < 1);
+    }
+    try std.testing.expect(fading_back);
     try std.testing.expect(!area.bridges()[0].landed());
+    try std.testing.expect(g.motor_low == 0 and g.motor_high == 0);
     try std.testing.expect(g.pos.x < -2.5);
     try std.testing.expect(g.reachable(area) == null);
+    try std.testing.expectEqual(@as(f32, 0), g.chop_equip);
+    try std.testing.expectEqual(@as(?Weapon, .bow), @import("art.zig").Actors.init(&g, area).rig.weapon);
     try std.testing.expectEqual(arena.terrain.levelRise(-1), area.walkingHeight(v(0, 0, pond.root.z)));
 
     for (0..ticksOf(arena.bridge.fall_time)) |_| g.update(.{}, area);
@@ -1275,7 +1340,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     g.pos = v(trench.root.x + 0.5, 0, trench.root.z);
     try std.testing.expectEqual(Reach{ .bridge = 1 }, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
-    for (0..ticksOf(arena.bridge.fall_time + 0.1)) |_| g.update(.{}, area);
+    advance(&g, ticksOf(g.duration + arena.bridge.fall_time) + 1, .{}, area);
     for (0..ticksOf(2)) |_| g.update(.{ .move = v(-1, 0, 0) }, area);
     try std.testing.expect(g.pos.x < trench.tip.x and g.fall == 0);
 
@@ -1295,7 +1360,7 @@ test "a bridge touchdown raises dust on its far bank and sends one jolt" {
     try area.loadPlayable(&map, null);
     var g = Game.fresh(area);
     const span = area.bridges()[0];
-    g.update(.{ .interact = true }, area);
+    area.fellBridge(0);
     advance(&g, ticksOf(arena.bridge.fall_time / 2), .{}, area);
     try std.testing.expect(!area.bridges()[0].landed() and g.cameraKick() == null and g.motor_low == 0);
     for (0..ticksOf(arena.bridge.fall_time)) |_| {
@@ -1367,8 +1432,8 @@ pub const Game = struct {
     chests: std.BoundedArray(Chest, chest_capacity) = .{},
     crystals: std.BoundedArray(Crystal, crystal_capacity) = .{},
     caves: std.BoundedArray(Cave, cave_capacity) = .{},
-    can_leave_cave: bool = false,
     cave_request: ?usize = null,
+    script: @import("script.zig").Runtime = .{},
     resting: ?Rest = null,
     respawn: ?Respawn = null,
     drop_luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
@@ -1401,10 +1466,16 @@ pub const Game = struct {
     queue_warned: bool = false,
     sprint_denied: bool = false,
     sprint_exhausted: bool = false,
-    flasks: u8 = flask_count,
+    life_flasks: u8 = starting_life_flasks,
+    mana_flasks: u8 = starting_mana_flasks,
+    selected_flask: Flask = .life,
     arrows: u8 = starting_arrows,
     loadout: progression.Loadout = .{},
     pending_loadout: ?progression.Loadout = null,
+    gear_access: progression.GearAccess = .all,
+    lantern: bool = true,
+    startled: f32 = 0,
+    cave_frame: ?struct { center: V, weight: f32 = 0 } = null,
     passives: progression.Tree = .{},
     memorized: ?progression.Spell = null,
     attack_weapon: Weapon = .sword,
@@ -1420,6 +1491,9 @@ pub const Game = struct {
     state: enum { playing, dead } = .playing,
     death_age: f32 = 0,
     action: Action = .idle,
+    bridge_chop: ?usize = null,
+    chop_equip: f32 = 0,
+    bridge_hint_time: f32 = 0,
     chain: f32 = 0,
     cut: melee.Cut = .fore,
     roll_heading: V = v(0, 0, -1),
@@ -1455,24 +1529,21 @@ pub const Game = struct {
 
     pub fn takeTraveler(g: *Game, source: *const Game) void {
         inline for (.{
-            "stats", "hp", "stamina", "rest", "sprint_exhausted", "flasks", "poison", "venom", "poison_debt", "gassed",
-            "acquired", "pending_notices", "arrows", "mana",
+            "stats", "hp", "stamina", "rest", "sprint_exhausted", "life_flasks", "mana_flasks", "poison", "venom", "poison_debt", "gassed",
+            "acquired", "pending_notices", "arrows", "mana", "lantern", "selected_flask",
         }) |field| @field(g, field) = @field(source, field);
         g.applyCharacter(source.currentCharacter());
         const clock_offset = g.time - source.time;
         if (g.acquired) |*a| a.at += clock_offset;
         for (g.pending_notices.slice()) |*notice_| notice_.at += clock_offset;
-        g.velocity = zero;
-        g.target = null;
-        g.guard = false;
+        g.holdForScript();
         g.sprint_denied = false;
-        g.action = .idle;
-        g.charge = null;
+        g.chop_equip = 0;
+        g.bridge_hint_time = 0;
         g.timer = 0;
         g.duration = 0;
         g.attack_roots = null;
         g.attack_left = false;
-        g.clearQueue();
         g.motor_low = 0;
         g.motor_high = 0;
         g.snapHeldItems();
@@ -1483,13 +1554,14 @@ pub const Game = struct {
     fn attackGear(g: *const Game) AttackGear {
         const right = g.loadout.wielded(.right);
         if (right) |item| if (item != .buckler) return .{ .item = item };
-        if (g.loadout.wielded(.left)) |item| return .{ .item = item, .left = right != null and item != .buckler };
-        return .{ .item = right orelse unreachable };
+        if (g.loadout.wielded(.left)) |item| return .{ .item = item, .left = !item.twoHanded() and item != .buckler };
+        return .{ .item = right orelse .empty };
     }
 
     fn offHandAttack(g: *const Game, input: Input) ?AttackGear {
         if (!input.guard_pressed or g.hasBuckler()) return null;
-        return .{ .item = g.loadout.wielded(.left) orelse return null, .left = g.loadout.wielded(.right) != null };
+        const item = g.loadout.wielded(.left) orelse return null;
+        return .{ .item = item, .left = !item.twoHanded() };
     }
 
     pub fn weapon(g: *const Game) Weapon {
@@ -1531,6 +1603,8 @@ pub const Game = struct {
     fn updateHeldItems(g: *Game) void {
         const items = posedItems(g.loadout);
         const swap_step = tick / 0.16;
+        const chopping = g.bridge_chop != null and g.actionProgress() < melee.heavy_end;
+        g.chop_equip = calc.approach(g.chop_equip, if (chopping) 1 else 0, 2 * swap_step, 2 * swap_step);
         const ready_at: f32 = switch (g.action) {
             .swing => melee.light_start,
             .heavy => melee.heavy_start,
@@ -1612,6 +1686,33 @@ pub const Game = struct {
         g.mana = g.stats.maxMana();
     }
 
+    pub fn flaskCharges(g: *const Game, kind: Flask) u8 {
+        return switch (kind) {
+            .life => g.life_flasks,
+            .mana => g.mana_flasks,
+        };
+    }
+
+    fn drinkFlask(g: *Game) bool {
+        if (g.flaskCharges(g.selected_flask) == 0) return false;
+        switch (g.selected_flask) {
+            .life => {
+                if (g.hp >= g.stats.maxHp()) return false;
+                g.life_flasks -= 1;
+                g.hp = @min(g.stats.maxHp(), g.hp +| flask_heal);
+            },
+            .mana => {
+                const max = g.stats.maxMana();
+                if (g.mana >= max) return false;
+                g.mana_flasks -= 1;
+                g.mana = @min(max, g.mana + max * flask_mana_fraction);
+            },
+        }
+        g.fx.burst(.heal, g.pos, zero, 14, 0.65);
+        g.motor_high = @max(g.motor_high, 0.15);
+        return true;
+    }
+
     pub fn character(g: *const Game) progression.Character {
         var saved = g.currentCharacter();
         if (g.state == .dead) saved.souls = 0;
@@ -1619,7 +1720,7 @@ pub const Game = struct {
     }
 
     fn currentCharacter(g: *const Game) progression.Character {
-        return .{ .souls = g.souls, .loadout = g.configuredLoadout(), .tree = g.passives, .memorized = g.memorized };
+        return .{ .souls = g.souls, .loadout = g.configuredLoadout(), .tree = g.passives, .memorized = g.memorized, .gear_access = g.gear_access };
     }
 
     pub fn restoreCharacter(g: *Game, saved: progression.Character) void {
@@ -1628,10 +1729,44 @@ pub const Game = struct {
         g.refreshStats(true);
     }
 
+    pub fn clearEquipment(g: *Game) void {
+        g.holdForScript();
+        g.loadout = .unarmed;
+        g.pending_loadout = null;
+        g.gear_access = .unarmed;
+        g.memorized = null;
+        g.lantern = false;
+        g.arrows = 0;
+        g.snapHeldItems();
+    }
+
+    pub fn holdForScript(g: *Game) void {
+        g.action = .idle;
+        g.bridge_chop = null;
+        g.charge = null;
+        g.velocity = zero;
+        g.target = null;
+        g.guard = false;
+        g.clearQueue();
+    }
+
+    pub fn frameCaveIn(g: *Game, center: V) void {
+        g.cave_frame = .{ .center = center };
+    }
+
+    pub fn cameraFocus(g: *const Game) V {
+        const focus = g.focusPoint();
+        const frame = g.cave_frame orelse return focus;
+        const distance = distXZ(g.pos, frame.center);
+        const offset_ = calc.dirXZ(g.pos, frame.center).scale(@min(2.45, distance * 0.56) * frame.weight);
+        return focus.add(offset_);
+    }
+
     fn applyCharacter(g: *Game, saved: progression.Character) void {
         g.souls = saved.souls;
         g.loadout = saved.loadout;
         g.pending_loadout = null;
+        g.gear_access = saved.gear_access;
         g.passives = saved.tree;
         g.memorized = saved.memorized;
     }
@@ -1644,6 +1779,11 @@ pub const Game = struct {
 
     pub fn reset(g: *Game, area: *arena.Arena) void {
         area.restoreBridgeFalls(&.{});
+        area.resetBoulders();
+        g.enterLoadedMap(area);
+    }
+
+    pub fn enterLoadedMap(g: *Game, area: *arena.Arena) void {
         const spot = Respawn.start(area);
         g.* = .{ .pos = spot.pos, .face = spot.face };
         if (area.hasShowers()) g.weather = .showers(std.crypto.random.int(u32));
@@ -1705,7 +1845,7 @@ pub const Game = struct {
     fn aimProjectile(g: *const Game, origin: V, fallback_pitch: f32) V {
         const dir = if (g.target) |index| aim: {
             const foe = &g.foes[index];
-            const mark = foe.pos.add(v(0, foe.marks().lock, 0));
+            const mark = foe.marks().lockPoint(foe.pos);
             break :aim mark.subtract(origin);
         } else v(g.face.x, fallback_pitch, g.face.z);
         return if (rl.math.vector3LengthSqr(dir) == 0) g.face else rl.math.vector3Normalize(dir);
@@ -1809,8 +1949,9 @@ pub const Game = struct {
     fn lockElevation(g: *const Game) f32 {
         const foe = &g.foes[g.target orelse return 0];
         if (foe.family() != .bloat or g.resting != null or g.climb != null) return 0;
-        const height = foe.pos.y + foe.marks().lock - (g.pos.y + hero_motion.eye_y);
-        return std.math.atan2(@max(0, height), @max(arena.touch_eps, distXZ(g.pos, foe.pos)));
+        const mark = foe.marks().lockPoint(foe.pos);
+        const height = mark.y - (g.pos.y + hero_motion.eye_y);
+        return std.math.atan2(@max(0, height), @max(arena.touch_eps, distXZ(g.pos, mark)));
     }
 
     fn warnStamina(g: *Game) void {
@@ -1897,7 +2038,7 @@ pub const Game = struct {
         var nearest: ?usize = null;
         var best = cave_model.reach;
         for (g.caves.constSlice(), 0..) |c, i| {
-            if (c.hp > 0 or !c.at.hasMouth() or (c.at.kind == .cave_exit and !g.can_leave_cave)) continue;
+            if (c.hp > 0 or !c.at.travels(c.returnable)) continue;
             const at = c.at.target();
             const distance = distXZ(g.pos, at);
             if (distance >= best or !caveFront(c.at, g.pos) or !clearTorso(g.pos, at, area)) continue;
@@ -1968,7 +2109,8 @@ pub const Game = struct {
         const r = &g.resting.?;
         r.renewed = true;
         g.refillResources();
-        g.flasks = flask_count;
+        g.life_flasks = starting_life_flasks;
+        g.mana_flasks = starting_mana_flasks;
         g.poison = 0;
         g.gassed = 0;
         g.poison_debt = 0;
@@ -2008,7 +2150,9 @@ pub const Game = struct {
     }
 
     pub fn rise(g: *Game, area: *arena.Arena) void {
-        const spot = g.respawn orelse Respawn.start(area);
+        const initial = Respawn.start(area);
+        const spot = (if (g.respawn) |saved| saved.clear(area) else null) orelse
+            initial.clear(area) orelse initial.nearest(area) orelse return;
         const loadout = g.configuredLoadout();
         inline for (std.meta.fields(Game)) |field| {
             if (comptime persists_death.contains(@field(Field, field.name))) continue;
@@ -2030,12 +2174,20 @@ pub const Game = struct {
     };
     const persists_death = persists: {
         @setEvalBranchQuota(10_000);
-        break :persists std.EnumSet(Field).initMany(&.{ .items, .chests, .crystals, .caves, .can_leave_cave, .respawn, .drop_luck, .pending_notices, .acquired, .birds, .rats, .schools, .luck, .vision, .time, .weather, .fx, .arrows, .loadout, .passives, .memorized, .stats });
+        break :persists std.EnumSet(Field).initMany(&.{ .items, .chests, .crystals, .caves, .respawn, .drop_luck, .pending_notices, .acquired, .birds, .rats, .schools, .luck, .vision, .time, .weather, .fx, .arrows, .loadout, .gear_access, .lantern, .selected_flask, .passives, .memorized, .stats, .script });
     };
 
     fn acquire(g: *Game, item: Item, shown_at: f32) void {
         switch (item) {
             .cracked_soul => g.souls +|= cracked_soul_value,
+            .sword => {
+                if (g.gear_access == .unarmed) g.gear_access = .sword;
+                var loadout = g.configuredLoadout();
+                loadout.put(.right, loadout.slot(.right), .sword);
+                g.loadout = loadout;
+                g.pending_loadout = null;
+                g.clearQueue();
+            },
         }
         const next = Acquired{ .item = item, .at = shown_at };
         if (g.acquired == null) {
@@ -2051,21 +2203,37 @@ pub const Game = struct {
         return if (age >= 0 and age < notice_time) .{ .item = a.item, .age = age } else null;
     }
 
-    fn interact(g: *Game, area: *arena.Arena) void {
+    pub fn collectChestItem(g: *Game, i: usize) void {
+        const c = &g.chests.slice()[i];
+        if (c.opened == null or c.collected != null) return;
+        c.collected = g.time;
+        g.acquire(c.at.item, g.time);
+    }
+
+    fn interact(g: *Game, area: *arena.Arena, map: ?*const @import("world.zig").World) void {
         switch (g.reachable(area) orelse return) {
             .item => |i| {
                 g.items.slice()[i].collected = g.time;
                 g.acquire(ground_item, g.time);
             },
-            .chest => |i| g.chests.slice()[i].opened = g.time,
-            .chest_item => |i| {
-                const c = &g.chests.slice()[i];
-                c.collected = g.time;
-                g.acquire(c.at.item, g.time);
+            .chest => |i| {
+                g.chests.slice()[i].opened = g.time;
+                if (map) |w| g.script.chestOpened(w, i, .{ .hero = g, .area = area });
             },
+            .chest_item => |i| g.collectChestItem(i),
             .crystal => |i| g.sit(i, area),
             .cave => |i| g.cave_request = i,
-            .bridge => |i| area.fellBridge(i),
+            .bridge => |i| {
+                if (g.weapon().scaling() == null) {
+                    g.bridge_hint_time = notice_time;
+                    return;
+                }
+                g.clearQueue();
+                g.velocity = zero;
+                g.face = faceToward(g.pos, area.bridges()[i].root, g.face);
+                g.beginAction(.heavy, .sword, false, null);
+                g.bridge_chop = i;
+            },
         }
     }
 
@@ -2117,6 +2285,10 @@ pub const Game = struct {
 
     // One tick on the pursuit budget already granted, so a frame's catch-up ticks share one budget.
     pub fn advanceTick(g: *Game, input: Input, area: *arena.Arena) void {
+        g.advanceScriptedTick(input, area, null, false);
+    }
+
+    pub fn advanceScriptedTick(g: *Game, input: Input, area: *arena.Arena, map: ?*const @import("world.zig").World, held: bool) void {
         if (g.action.strike() != null) {
             if (g.attack_roots) |*roots| {
                 std.mem.copyBackwards(V, roots[1..], roots[0 .. roots.len - 1]);
@@ -2144,11 +2316,19 @@ pub const Game = struct {
         if (g.climb != null) g.velocity = zero;
         g.time += tick;
         const bridge_landings = area.advanceBridges(tick);
+        var occupied_ladders = arena.OccupiedLadders.initEmpty();
+        if (area.dropBoulders().len != 0 and area.groundMap().ladders.len != 0) {
+            if (g.climb) |climb| occupied_ladders.set(climb.ladder);
+            for (&g.foes) |*foe| if (foe.climb) |climb| {
+                occupied_ladders.set(climb.ladder);
+            };
+        }
+        const boulder_landings = area.advanceBouldersWithClimbers(if (g.state == .playing) g.pos else null, occupied_ladders, tick);
         var remaining = g.items.len;
         while (remaining > 0) {
             remaining -= 1;
             const pickup = g.items.constSlice()[remaining];
-            if (pickup.collected != null and pickup.opacity(g.time) == 0) _ = g.items.swapRemove(remaining);
+            if (pickup.dropped and pickup.collected != null and pickup.opacity(g.time) == 0) _ = g.items.swapRemove(remaining);
         }
         if (g.acquired) |current| {
             if (g.time - current.at >= notice_time) {
@@ -2170,6 +2350,12 @@ pub const Game = struct {
         countDown(&g.stamina_flash);
         countDown(&g.mana_flash);
         countDown(&g.dry_bow);
+        countDown(&g.bridge_hint_time);
+        if (!held) g.startled = @max(0, g.startled - 3 * tick);
+        if (g.cave_frame) |*frame| {
+            frame.weight = calc.approach(frame.weight, if (held) 1 else 0, 2.5 * tick, 3.5 * tick);
+            if (frame.weight == 0) g.cave_frame = null;
+        }
         if (g.canSwapEquipment()) if (g.pending_loadout) |loadout| g.editLoadout(loadout);
         defer g.updateHeldItems();
         g.shake = @max(0, g.shake - 4.2 * tick);
@@ -2177,6 +2363,32 @@ pub const Game = struct {
         g.motor_high = @max(0, g.motor_high - 5.2 * tick);
         var landed = bridge_landings.iterator(.{});
         while (landed.next()) |i| g.bridgeImpact(area.bridges()[i], area);
+        for (area.dropBoulders()) |*boulder| {
+            if (!boulder.shedsDust(tick)) continue;
+            const foot = boulder.pose(area.groundMap()).foot;
+            const ground_y = area.floorAt(foot.x, foot.z);
+            if (foot.y <= ground_y + 0.50) {
+                const ground = v(foot.x, ground_y, foot.z);
+                g.fx.burst(.landing_dust, ground, zero, 7, 0.67);
+                g.fx.burst(.cave_smoke, ground, zero, 3, 0.43);
+            } else {
+                g.fx.burstAt(.stone_chip, foot, zero, 4, 0.75);
+            }
+        }
+        var boulders_landed = boulder_landings.iterator(.{});
+        while (boulders_landed.next()) |i| {
+            const boulder = &area.dropBoulders()[i];
+            const at = boulder.impactPoint();
+            if (boulder.roll != null) {
+                g.fx.burstScaled(.landing_dust, at, zero, 19, 1.4, 1.4);
+                g.fx.burst(.stone_chip, at, zero, 12, 1.55);
+                g.fx.burst(.cave_smoke, at, zero, 12, 0.95);
+                g.groundImpact(at, 2.7, 0.48);
+            } else {
+                g.fx.burst(.landing_dust, at, zero, 14, 0.7);
+                g.quake(at, 0.82);
+            }
+        }
         countDown(&g.feedback_time);
         if (g.feedback_time == 0) g.feedback = .none;
         drift(&g.pos, &g.velocity, 10, area, g);
@@ -2210,8 +2422,9 @@ pub const Game = struct {
         if (g.state != .playing) return;
         g.advanceGas(area);
         if (g.state != .playing) return;
-        if (input.interact) g.interact(area);
-        if (g.resting != null or g.cave_request != null) return;
+        if (input.interact) g.interact(area, map);
+        if (g.resting != null or g.cave_request != null or g.script.active or g.script.wake != null) return;
+        if (input.cycle_flask) g.selected_flask = if (g.selected_flask == .life) .mana else .life;
         g.shedSpores();
 
         countDown(&g.rest);
@@ -2247,10 +2460,10 @@ pub const Game = struct {
             charge_source = .off_hand;
         };
         if (request == .swing or request == .heavy) request = switch (gear.item) {
-            .sword, .mace, .poleaxe => request,
+            .sword, .mace, .poleaxe, .spear => request,
             .bow => if (request == .heavy) .charged_shot else .quick_shot,
             .wand, .staff => .cast,
-            .buckler => .idle,
+            .buckler, .empty => .idle,
         };
         if (request != .idle and (request != .parry or g.climb == null)) {
             g.queued = request;
@@ -2304,27 +2517,25 @@ pub const Game = struct {
                 action_input.heavy_release_aim = null;
                 action_input.guard_release_aim = null;
                 g.clearQueue();
-            } else if (input.heal and g.flasks > 0 and g.hp < g.stats.maxHp()) {
-                g.flasks -= 1;
-                g.hp = @min(g.stats.maxHp(), g.hp +| flask_heal);
-                g.fx.burst(.heal, g.pos, zero, 14, 0.65);
-                g.motor_high = @max(g.motor_high, 0.15);
-            } else if (if (input.moving() and g.fall == 0) area.ladderStart(g.pos, calc.dirXZ(zero, input.move)) else null) |c| {
-                g.climb = c;
-                g.velocity = zero;
-                g.guard = false;
-            } else {
-                const velocity = input.moveVelocity(g.guard, !g.sprint_exhausted);
-                const next = g.moveHero(g.pos, offset(g.pos, velocity, tick), area);
-                if (input.run and !g.guard and !g.sprint_exhausted) {
-                    const distance = distXZ(g.pos, next);
-                    if (distance > arena.touch_eps) {
-                        g.stamina = @max(0, g.stamina - distance * (run_cost / hero_motion.sprint_speed));
-                        g.rest = 0.55;
+            } else if (!(input.drink_flask and g.drinkFlask())) {
+                const ladder = if (input.moving() and g.fall == 0) area.ladderStart(g.pos, calc.dirXZ(zero, input.move)) else null;
+                if (ladder) |c| {
+                    g.climb = c;
+                    g.velocity = zero;
+                    g.guard = false;
+                } else {
+                    const velocity = input.moveVelocity(g.guard, !g.sprint_exhausted);
+                    const next = g.moveHero(g.pos, offset(g.pos, velocity, tick), area);
+                    if (input.run and !g.guard and !g.sprint_exhausted) {
+                        const distance = distXZ(g.pos, next);
+                        if (distance > arena.touch_eps) {
+                            g.stamina = @max(0, g.stamina - distance * (run_cost / hero_motion.sprint_speed));
+                            g.rest = 0.55;
+                        }
                     }
+                    g.pos = next;
+                    walking = input.moving();
                 }
-                g.pos = next;
-                walking = input.moving();
             }
         }
         if (g.rest == 0) g.stamina = @min(g.stats.maxStamina(), g.stamina + g.stats.staminaRegen(g.guard) * tick);
@@ -2376,6 +2587,18 @@ pub const Game = struct {
     }
 
     fn startWith(g: *Game, action: Action, item: Weapon, left: bool, charge: ?Charge) void {
+        g.beginAction(action, item, left, charge);
+        g.stamina -= cost(action, item);
+        if (action == .cast) g.mana -= cast_mana;
+        g.rest = g.duration + action_recovery_delay;
+        if (action == .roll) {
+            g.compact_body = true;
+            g.roll_heading = g.face;
+            g.fx.burst(.dust, g.pos, offset(zero, g.face, -1), 8, 0.55);
+        }
+    }
+
+    fn beginAction(g: *Game, action: Action, item: Weapon, left: bool, charge: ?Charge) void {
         if (action.strike() != null) g.attack_roots = @as([trail_ticks]V, @splat(g.pos));
         const duration: f32 = if (actionWeight(action, item)) |w| w.time else switch (action) {
             .roll => roll_time,
@@ -2387,6 +2610,7 @@ pub const Game = struct {
         g.cut = if (action == .swing and g.chain > 0 and g.cut == .fore) .back else .fore;
         g.chain = 0;
         g.action = action;
+        g.bridge_chop = null;
         g.charge = charge;
         g.attack_weapon = item;
         g.attack_left = left and (action.strike() != null or action == .cast);
@@ -2396,14 +2620,6 @@ pub const Game = struct {
         g.struck_vines = .initEmpty();
         g.guard = false;
         g.parry_spent = false;
-        g.stamina -= cost(action, item);
-        if (action == .cast) g.mana -= cast_mana;
-        g.rest = duration + action_recovery_delay;
-        if (action == .roll) {
-            g.compact_body = true;
-            g.roll_heading = g.face;
-            g.fx.burst(.dust, g.pos, offset(zero, g.face, -1), 8, 0.55);
-        }
     }
 
     fn advanceAction(g: *Game, input: Input, walking: *bool, area: *arena.Arena) void {
@@ -2442,9 +2658,21 @@ pub const Game = struct {
                 if (push > 0) g.pos = g.moveHero(g.pos, offset(g.pos, g.face, w.advance * push), area);
                 const crossing = before < w.contact and progress >= w.contact;
                 if (crossing) g.motor_high = @max(g.motor_high, w.rumble);
-                const active = if (heavy) progress >= melee.heavy_active_start and before < melee.heavy_end else crossing;
-                if (active) {
-                    const blade: ?melee.CuttingEdge = if (heavy and g.attack_weapon == .sword) .init(g.pos, g.face, progress, g.attack_left) else null;
+                const spear = g.attack_weapon == .spear;
+                const active = if (heavy and !spear) progress >= melee.heavy_active_start and before < melee.heavy_end else crossing;
+                if (g.bridge_chop) |i| {
+                    if (crossing) {
+                        area.fellBridge(i);
+                        g.jolt(.{ .shake = 0, .low = 0.45, .high = 0.55 });
+                    }
+                } else if (active) {
+                    const breath = g.motion.breathLift();
+                    const blade: ?melee.CuttingEdge = if (spear)
+                        .spear(g.pos, g.face, progress, heavy, breath)
+                    else if (heavy and g.attack_weapon == .sword)
+                        .init(g.pos, g.face, progress, g.attack_left, breath)
+                    else
+                        null;
                     const reach = light_reach + (if (g.attack_weapon == .poleaxe) @as(f32, 0.55) else 0);
                     for (&g.foes, 0..) |*f, i| {
                         if (f.hp == 0 or g.struck.isSet(i)) continue;
@@ -2486,6 +2714,7 @@ pub const Game = struct {
         if (g.timer == 0) {
             if (g.action == .swing) g.chain = chain_window;
             g.action = .idle;
+            g.bridge_chop = null;
         }
     }
 
@@ -2735,6 +2964,7 @@ pub const Game = struct {
     fn die(g: *Game) void {
         g.state = .dead;
         g.action = .idle;
+        g.bridge_chop = null;
         g.charge = null;
         g.clearQueue();
         g.climb = null;
@@ -3140,18 +3370,36 @@ pub const Game = struct {
     }
 
     fn quake(g: *Game, at: V, strength: f32) void {
+        g.groundImpact(at, strength, quake_during);
+    }
+
+    pub fn caveTremor(g: *Game, at: V) void {
+        g.groundImpact(at, 1.0, 0.68);
+    }
+
+    pub fn advanceReactionEffects(g: *Game, dt: f32, area: *arena.Arena) void {
+        if (g.startled == 0) return;
+        g.fx.update(dt, area);
+        if (g.ground_jolt) |*kick| {
+            kick.began -= dt;
+            if (g.time - kick.began >= kick.duration) g.ground_jolt = null;
+        }
+        g.shake = @max(0, g.shake - 4.2 * dt);
+    }
+
+    fn groundImpact(g: *Game, at: V, strength: f32, duration: f32) void {
         const near = (1 - calc.ramp(distXZ(at, g.pos), 0, quake_reach)) * strength;
         if (near <= 0) return;
-        const current = if (g.ground_jolt) |kick| kick.strength * (1 - calc.ramp(g.time - kick.began, 0, quake_during)) else 0;
-        if (near >= current) g.ground_jolt = .{ .began = g.time, .strength = near };
+        const current = if (g.ground_jolt) |kick| kick.strength * (1 - calc.ramp(g.time - kick.began, 0, kick.duration)) else 0;
+        if (near >= current) g.ground_jolt = .{ .began = g.time, .strength = near, .duration = duration };
         g.jolt(.{ .shake = 0.26 * near, .low = 0.62 * near, .high = 0.14 * near });
     }
 
     pub fn cameraKick(g: *const Game) ?rl.Vector2 {
         const kick = g.ground_jolt orelse return null;
         const age = g.time - kick.began;
-        if (age >= quake_during) return null;
-        const weight = kick.strength * calc.window(age, 0, 0.026, 0.045, quake_during);
+        if (age >= kick.duration) return null;
+        const weight = kick.strength * calc.window(age, 0, 0.026, 0.045, kick.duration);
         return .init(0.043 * weight * @sin(age * 64), 0.095 * weight * @sin(age * 77));
     }
 
@@ -3554,10 +3802,10 @@ test "a chest reveals its item before a separate collection from the front" {
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.chests.get(0).opened == null and g.acquired == null);
     g.pos = v(0, 0, stand);
-    const flasks = g.flasks;
+    const flasks = g.life_flasks;
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.chests.get(0).opened != null and g.chests.get(1).opened == null);
-    try std.testing.expectEqual(flasks, g.flasks);
+    try std.testing.expectEqual(flasks, g.life_flasks);
     const began = g.chests.get(0);
     try std.testing.expectEqual(@as(f32, 0), began.itemOpacity(g.time));
     const revealing = began.itemOpacity(g.time + 0.75 * chest_model.open_time);
@@ -3597,6 +3845,72 @@ test "a chest reveals its item before a separate collection from the front" {
     try std.testing.expect(!area.clearStrike(v(0, 0.3, 1), v(0, 0.3, -1)));
     try std.testing.expectEqual(@as(f32, 1), area.sight().sightCoverage(v(0, 0, 2), v(0, 0, -3)));
     try std.testing.expectEqual(@as(usize, 0), area.opaqueBlocks().len);
+}
+
+test "a new traveler finds and equips a sword before opening the first cave's vine door" {
+    const world = @import("world.zig");
+    const driver = @import("driver.zig");
+    var map = try world.loadBundled(world.first_cave);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = Game.fresh(area);
+    var initial = driver.initialCharacter(world.first_cave);
+    initial.souls = 11;
+    driver.restoreStartingCharacter(&g, initial);
+    g.script.startMap(&map, .{ .hero = &g, .area = area });
+    try std.testing.expectEqual(Weapon.empty, g.weapon());
+    try std.testing.expect(g.heldForHand(.left) == null and g.heldForHand(.right) == null);
+    try std.testing.expect(g.arrows == 0 and !g.lantern and g.memorized == null);
+    try std.testing.expectEqual(starting_life_flasks, g.life_flasks);
+    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
+    try std.testing.expectEqual(@as(u16, 11), g.souls);
+    g.update(.{ .attack = true, .swap_weapon = true }, area);
+    try std.testing.expectEqual(Action.idle, g.action);
+
+    for (g.caves.constSlice(), 0..) |c, i| {
+        if (!std.mem.eql(u8, c.at.door_name.constSlice(), "entrance")) continue;
+        g.pos = area.grounded(c.at.landing());
+        g.update(.{ .interact = true }, area);
+        try std.testing.expectEqual(@as(?usize, i), g.cave_request);
+        g.cave_request = null;
+        break;
+    } else return error.MissingTutorialEntrance;
+
+    const chest = g.chests.constSlice()[0].at;
+    const box = chest.block();
+    const approach = map.namedLocation("sword_approach").?.region();
+    for ([_]f32{ -1, 1 }) |side| {
+        for ([_]f32{ box.d, box.d + chest_reach }) |depth| {
+            const corner = box.world(side * (box.w + chest_side_reach), depth);
+            try std.testing.expect(approach.contains(corner.x, corner.y));
+        }
+    }
+    const front = box.world(0, box.d + arena.actor_radius + 0.12);
+    g.pos = area.grounded(v(front.x, chest.y, front.y));
+    try std.testing.expectEqual(Reach{ .chest = 0 }, g.reachable(area).?);
+    g.advanceScriptedTick(.{ .interact = true }, area, &map, false);
+    try std.testing.expect(g.chests.constSlice()[0].opened != null and g.chests.constSlice()[0].collected != null);
+    try std.testing.expect(g.reachable(area) == null);
+    try std.testing.expectEqual(Weapon.sword, g.weapon());
+    try std.testing.expectEqual(progression.GearAccess.sword, g.character().gear_access);
+    try std.testing.expectEqual(Item.sword, g.notice().?.item);
+
+    const cave_index = for (g.caves.constSlice(), 0..) |c, i| {
+        if (c.at.kind == .vine_cave) break i;
+    } else return error.MissingTutorialVines;
+    const door = g.caves.constSlice()[cave_index].at;
+    g.clearFoes();
+    g.pos = area.grounded(door.point(0, 0, 1.08));
+    g.face = door.into;
+    g.update(.{ .interact = true }, area);
+    try std.testing.expect(g.cave_request == null);
+    g.update(.{ .heavy = true, .aim = door.into }, area);
+    advance(&g, ticksOf(heavy_strike.time) + 1, .{}, area);
+    try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[cave_index].hp);
+    g.update(.{ .interact = true }, area);
+    try std.testing.expectEqual(@as(?usize, cave_index), g.cave_request);
 }
 
 test "a pickup beside an opening chest pays immediately and both notices appear in order" {
@@ -4029,7 +4343,8 @@ test "resting at a crystal seats the hero, renews him under the curtain and rise
     pib.pos = v(9, 0, 6);
     pib.hp = 1;
     g.hp = 1;
-    g.flasks = 0;
+    g.life_flasks = 0;
+    g.mana_flasks = 0;
     g.poison = 3;
     g.items.appendAssumeCapacity(.{ .pos = v(2, 0, 2), .born = 0, .dropped = true });
     const placed = g.items.len - 1;
@@ -4055,7 +4370,8 @@ test "resting at a crystal seats the hero, renews him under the curtain and rise
     advance(&g, 3, .{}, area);
     try std.testing.expect(g.resting.?.renewed);
     try std.testing.expectEqual(g.stats.maxHp(), g.hp);
-    try std.testing.expectEqual(flask_count, g.flasks);
+    try std.testing.expectEqual(starting_life_flasks, g.life_flasks);
+    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
     try std.testing.expectEqual(@as(f32, 0), g.poison);
     try std.testing.expectEqual(placed, g.items.len);
     try std.testing.expectEqual(home, pib.pos);
@@ -4082,10 +4398,16 @@ test "death rises at the last crystal with souls lost and opened chests, gathere
     var g = Game.fresh(area);
     g.souls = 40;
     g.hp = 0;
+    g.life_flasks = 0;
+    g.mana_flasks = 0;
+    g.selected_flask = .mana;
     g.pos = v(-3, 0, -3);
     g.rise(area);
     try std.testing.expectEqual(area.heroStart(), g.pos);
     try std.testing.expectEqual(@as(u32, 0), g.souls);
+    try std.testing.expectEqual(starting_life_flasks, g.life_flasks);
+    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
+    try std.testing.expectEqual(Flask.mana, g.selected_flask);
 
     try restUntilRenewed(&g, area);
     const spot = g.respawn.?;
@@ -4146,6 +4468,31 @@ test "resting at a crystal from a fallen bridge keeps the seat and respawn on th
     try std.testing.expectEqual(seat, g.respawn.?.pos);
     g.rise(area);
     try std.testing.expectEqual(seat, g.pos);
+}
+
+test "respawn clears a start or crystal seat covered by a landed boulder" {
+    const world = @import("world.zig");
+    var map = world.World{};
+    defer map.deinit();
+    try crystalTestWorld(&map);
+    const trigger = v(5, 0, 5);
+    const location = world.boundedName("collapse");
+    _ = try map.add(.{ .kind = .location, .x = trigger.x, .z = trigger.z, .shape = .{ .w = 2, .d = 2 }, .location_name = location });
+    _ = try map.add(.{ .kind = .boulder, .x = map.start.x, .z = map.start.z, .location_name = location });
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    for ([_]bool{ false, true }) |rested| {
+        var g = Game.fresh(area);
+        if (rested) try restUntilRenewed(&g, area);
+        const covered = if (g.respawn) |spot| spot.pos else area.heroStart();
+        g.pos = trigger;
+        try std.testing.expect(area.advanceBoulders(g.pos, arena.DropBoulder.fall_time).isSet(0));
+        try std.testing.expect(!area.fitsAt(covered, roll_radius));
+        g.die();
+        g.rise(area);
+        try std.testing.expect(g.state == .playing and area.fitsAt(g.pos, g.bodyRadius()));
+        try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
+    }
 }
 
 test "a brief escape resets the leash timer and a sustained escape sends foes home wounded" {
@@ -4238,9 +4585,9 @@ test "vitality and endurance set resource pools, healing and guarded recovery" {
     try std.testing.expectEqual(300, g.hp);
     try std.testing.expectEqual(175, g.stamina);
     g.hp -= 1;
-    g.update(.{ .heal = true }, area);
+    g.update(.{ .drink_flask = true }, area);
     try std.testing.expectEqual(300, g.hp);
-    try std.testing.expectEqual(flask_count - 1, g.flasks);
+    try std.testing.expectEqual(starting_life_flasks - 1, g.life_flasks);
     g.stamina = 150;
     g.update(.{}, area);
     try std.testing.expectApproxEqAbs(150 + 50.4 * tick, g.stamina, 0.0001);
@@ -4282,6 +4629,27 @@ test "mace and poleaxe use strength even for their light moves" {
         foe.* = .spawn(.golem, zero);
         g.strike(0, .swing, area);
         try std.testing.expectEqual(foe.max_hp - 2 * weight.damage, foe.hp);
+    }
+}
+
+test "the spear reaches down its point and leaves foes beside the thrust alone" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]Action{ .swing, .heavy }) |action| {
+        var g = Game.with(.{ .pos = zero, .face = v(0, 0, 1), .loadout = progression.Loadout{ .right = .{ .spear, .empty } } }, area);
+        g.clearFoes();
+        const weight = strikeWeight(.spear, action).?;
+        g.foes[0] = .spawn(.slime_quarter, v(0, 0, 2.2));
+        g.foes[1] = .spawn(.slime_quarter, v(0.9, 0, 1.4));
+        for (g.foes[0..2]) |*foe| {
+            foe.state = .stunned;
+            foe.timer = weight.time;
+        }
+        g.update(.{ .attack = action == .swing, .heavy = action == .heavy }, area);
+        try std.testing.expectEqual(action, g.action);
+        advance(&g, ticksOf(weight.time * weight.contact), .{}, area);
+        try std.testing.expect(g.struck.isSet(0));
+        try std.testing.expect(!g.struck.isSet(1));
     }
 }
 
@@ -4380,7 +4748,8 @@ test "a placed Cracked Soul waits for a nearby interact press and pays once" {
     try std.testing.expectEqual(@as(?usize, null), g.nearbyItem(area));
     try std.testing.expect(g.items.get(0).opacity(g.time) > 0);
     advance(&g, ticksOf(@import("vision.zig").TerrainFade.seconds), .{}, area);
-    try std.testing.expectEqual(@as(usize, 0), g.items.len);
+    try std.testing.expectEqual(@as(f32, 0), g.items.constSlice()[0].opacity(g.time));
+    try std.testing.expect(g.nearbyItem(area) == null);
     try std.testing.expectEqual(@as(u16, cracked_soul_value), g.souls);
 }
 
@@ -4511,10 +4880,10 @@ test "fatal hit freezes combat while its impact decays, and a fresh game restore
     try std.testing.expectEqual(.idle, g.action);
     try std.testing.expectEqual(.idle, g.queued);
     try std.testing.expect(g.motor_low > 0);
-    advance(&g, 160, .{ .heal = true, .heavy = true }, area);
-    try std.testing.expect(g.hp == 0 and g.motor_low == 0 and g.shake == 0 and g.flasks == flask_count);
+    advance(&g, 160, .{ .drink_flask = true, .cycle_flask = true, .heavy = true }, area);
+    try std.testing.expect(g.hp == 0 and g.motor_low == 0 and g.shake == 0 and g.life_flasks == starting_life_flasks and g.mana_flasks == starting_mana_flasks);
     g = Game.fresh(area);
-    try std.testing.expect(g.state == .playing and g.hp == max_hp and g.souls == 0 and g.flasks == flask_count);
+    try std.testing.expect(g.state == .playing and g.hp == max_hp and g.souls == 0 and g.life_flasks == starting_life_flasks and g.mana_flasks == starting_mana_flasks);
 }
 
 test "movement respects analog magnitude and a flask restores health" {
@@ -4528,11 +4897,40 @@ test "movement respects analog magnitude and a flask restores health" {
     g.update(.{ .move = v(0.4, 0, 0), .run = true }, area);
     try std.testing.expectApproxEqAbs(0.4 * hero_motion.sprint_speed * tick, g.pos.x - before_run, 0.0001);
     g.hp = 30;
-    g.update(.{ .heal = true }, area);
-    try std.testing.expect(g.hp == 30 + flask_heal and g.flasks == 1);
+    g.update(.{ .drink_flask = true }, area);
+    try std.testing.expect(g.hp == 30 + flask_heal and g.life_flasks == 1);
     for (g.fx.particles) |p| {
         if (p.life > 0 and p.kind == .heal) break;
     } else return error.MissingHealingEffect;
+}
+
+test "cycling changes which flask the drink control uses" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    try std.testing.expectEqual(Flask.life, g.selected_flask);
+    g.hp = 30;
+    g.update(.{ .cycle_flask = true, .drink_flask = true }, area);
+    try std.testing.expectEqual(Flask.mana, g.selected_flask);
+    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
+    try std.testing.expectEqual(@as(u8, 30), g.hp);
+
+    g.mana = 0;
+    g.update(.{ .drink_flask = true }, area);
+    const regen = g.stats.manaRegen() * tick;
+    const recovered = g.stats.maxMana() * flask_mana_fraction;
+    try std.testing.expectApproxEqAbs(recovered + regen, g.mana, 0.0001);
+    try std.testing.expectEqual(@as(u8, 0), g.mana_flasks);
+    try std.testing.expectEqual(starting_life_flasks, g.life_flasks);
+
+    g.update(.{ .drink_flask = true }, area);
+    try std.testing.expectApproxEqAbs(recovered + 2 * regen, g.mana, 0.0001);
+    try std.testing.expectEqual(@as(u8, 30), g.hp);
+
+    g.update(.{ .cycle_flask = true, .drink_flask = true }, area);
+    try std.testing.expectEqual(Flask.life, g.selected_flask);
+    try std.testing.expectEqual(starting_life_flasks - 1, g.life_flasks);
+    try std.testing.expectEqual(@as(u8, 30) + flask_heal, g.hp);
 }
 
 test "heavy contacts a body's width along the visible overhead sweep once" {

@@ -16,12 +16,15 @@ const editor_view = @import("editor_view.zig");
 const editor_panel = @import("editor_panel.zig");
 const editor_look = @import("editor_look.zig");
 const editor_ui = @import("editor_ui.zig");
+const editor_script = @import("editor_script.zig");
+const dialogue = @import("dialog_view.zig");
 const wardrobe = @import("wardrobe.zig");
 const looks_store = @import("looks_store.zig");
 const Looks = wardrobe.Looks;
 const driver = @import("driver.zig");
 const Driver = driver.Driver;
-const cameraFor = @import("play_view.zig").cameraFor;
+const play_view = @import("play_view.zig");
+const cameraFor = play_view.cameraFor;
 
 test "saving only looks preserves the on-disk map, and discard restores the last map and name" {
     var tmp = std.testing.tmpDir(.{});
@@ -103,6 +106,21 @@ test "quitting protects both editor files and does not require a playable map" {
     try std.testing.expectEqual(@as(f32, 28), written.floor_w);
 }
 
+test "leaving the editor asks for confirmation even with a clean map" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var store = looks_store.Store{ .root = null };
+    var saved = Looks{};
+    var session = Session{ .editor = editor.Editor.init(null) };
+    defer session.deinit();
+    const context = Session.Context{ .store = &store, .saved = &saved, .phase = 0, .renderer = undefined, .play_map = undefined, .viewer = undefined };
+    try std.testing.expect(!try session.handle(.{ .transition = .leave }, context, area));
+    try std.testing.expectEqual(.leave, std.meta.activeTag(session.panel.prompt.?));
+    session.draft.cape.green ^= 1;
+    try std.testing.expect(!try session.handle(.{ .transition = .leave }, context, area));
+    try std.testing.expectEqual(.leave, session.panel.prompt.?.unsaved);
+}
+
 test "losing editor focus banks the stroke and clears held interactions" {
     var session = Session{ .editor = editor.Editor.init(null) };
     defer session.deinit();
@@ -164,6 +182,24 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
     try std.testing.expect(session.playtest == null and renderer.scene.?.props.ground == &e.ground);
     try std.testing.expect(e.selected(id));
     try std.testing.expectEqual(arena.terrain.step, area.rise(-11, -11));
+
+    e.orbit.target = sim.v(7, 0, -7);
+    const stored_start = e.map.start;
+    const orbit = e.orbit;
+    const point = sim.v(-11, 0, -11);
+    _ = try session.handle(.{ .play_here = point }, .{
+        .renderer = &renderer,
+        .phase = editor_view.day_phase,
+        .store = undefined,
+        .saved = undefined,
+        .play_map = undefined,
+        .viewer = undefined,
+    }, area);
+    try std.testing.expectEqual(play_start, session.playtest.?.pos);
+    try std.testing.expect(session.playtest.?.script.wake == null);
+    try session.endPlaytest(&renderer, 0, area);
+    try std.testing.expectEqual(stored_start, e.map.start);
+    try std.testing.expectEqual(orbit, e.orbit);
     _ = try e.undo();
     try std.testing.expectEqual(@as(f32, 0), e.groundNow().rise(-11, -11));
 }
@@ -272,6 +308,7 @@ pub const Session = struct {
     editor: editor.Editor,
     tool: editor_tool.Tool = .{},
     panel: editor_panel.Panel = .{},
+    script: editor_script.Workspace = .{},
     view: editor_view.View = .{},
     look: editor_look.Look = .{},
     // Look edits apply to this draft; the caller's saved looks are what looks.json holds.
@@ -310,13 +347,14 @@ pub const Session = struct {
     }
 
     pub fn enter(s: *Session, map: *const world.World, name: []const u8, renderer: *lighting.Renderer, saved: Looks, area: *arena.Arena, from_cave: bool) !void {
+        const rebuild = from_cave or s.started;
         if (!s.started) {
             s.editor.reset(try map.clone(), name);
             try s.rememberMap();
             s.draft = saved;
             s.started = true;
         }
-        if (from_cave) {
+        if (rebuild) {
             try s.view.rebuildMap(&s.editor, renderer, area);
         } else try s.view.adopt(&s.editor, renderer, area);
     }
@@ -427,14 +465,20 @@ pub const Session = struct {
     }
 
     fn startPlaytest(s: *Session, renderer: *lighting.Renderer, phase: f32, area: *arena.Arena) !void {
+        try s.playFrom(renderer, phase, area, s.editor.orbit.target);
+    }
+
+    fn playFrom(s: *Session, renderer: *lighting.Renderer, phase: f32, area: *arena.Arena, target: sim.V) !void {
         if (!s.flushEditor(renderer, area)) return;
-        area.loadPlayableWithRecipes(&s.editor.map, s.editor.orbit.target, s.draft.generators) catch |err| {
-            if (err == error.BlockedStart) return s.editor.say("Move the camera target to open ground to playtest", .{});
+        area.loadPlayableWithRecipes(&s.editor.map, target, s.draft.generators) catch |err| {
+            if (err == error.BlockedStart) return s.editor.say("Choose open ground to playtest", .{});
             return s.editor.say("Can't playtest: {s}", .{@errorName(err)});
         };
         s.handToPlay(renderer, area);
         s.playtest = @as(sim.Game, undefined);
         driver.restart(&s.playtest.?, phase, area);
+        driver.restoreStartingCharacter(&s.playtest.?, driver.initialCharacter(s.editor.name.constSlice()));
+        driver.startScript(&s.playtest.?, &s.editor.map, area);
         s.playtest_phase = phase;
         s.driver = .{};
     }
@@ -442,7 +486,7 @@ pub const Session = struct {
     fn endPlaytest(s: *Session, renderer: *lighting.Renderer, dt: f32, area: *arena.Arena) !void {
         if (s.travel.visits.items.len > 0) {
             try s.view.rebuildMap(&s.editor, renderer, area);
-        } else try area.loadEditor(&s.editor.map);
+        } else try area.loadEditorOn(&s.editor.map, s.editor.groundNow());
         renderer.dropCachedShadows();
         s.playtest = null;
         s.character = null;
@@ -483,7 +527,12 @@ pub const Session = struct {
     pub fn update(s: *Session, renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, viewer: *Viewer, size: rl.Vector2, dt: f32, phase: f32, frame: controls.Frame, filter: *const retro.Settings, play_map: *world.World, area: *arena.Arena) !bool {
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
-            if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area)) return false;
+            if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area) or
+                play_view.advanceModal(g, s.travel.map(&s.editor.map), frame, size, dt, true, s.character == null, area))
+            {
+                s.driver.pause(g);
+                return false;
+            }
             if (s.character) |*panel| {
                 if (panel.update(g, frame.menu, rl.getMousePosition(), size, dt)) s.character = null;
                 return false;
@@ -491,9 +540,7 @@ pub const Session = struct {
             const tome = frame.menu.tome or frame.menu.help;
             if (tome or (g.atCrystal() and frame.menu.panel)) {
                 s.character = .{ .page = if (tome) .stats else .passives };
-                s.driver = .{};
-                g.motor_low = 0;
-                g.motor_high = 0;
+                s.driver.pause(g);
                 return false;
             }
             if (frame.menu.pause) {
@@ -505,8 +552,7 @@ pub const Session = struct {
                 s.driver = .{};
                 return false;
             }
-            s.driver.run(g, &s.playtest_phase, dt, frame.input, frame.advance, area);
-            s.travel.begin(g);
+            s.travel.run(&s.driver, g, &s.playtest_phase, dt, frame.input, frame.advance, &s.editor.map, area);
             return false;
         }
         s.editor.fadeMessage(dt);
@@ -514,6 +560,18 @@ pub const Session = struct {
         const before_draft = s.draft;
         const prompt_was_open = s.panel.prompt != null;
         const context = Context{ .renderer = renderer, .store = store, .saved = saved, .phase = phase, .play_map = play_map, .viewer = viewer };
+        if (s.script.open and !prompt_was_open) {
+            switch (try s.script.update(&s.editor, &s.draft, frame, size, dt)) {
+                .none => {},
+                .save => _ = try s.handle(.{ .save = .{} }, context, area),
+                .playtest => {
+                    try s.startPlaytest(renderer, phase, area);
+                    if (s.playtest == null) s.script.open = false;
+                },
+            }
+            if (s.playtest == null) try s.view.frame(&s.editor, renderer, s.draft, dt, area);
+            return false;
+        }
         const previous_selection = s.editor.lead();
         if (menu_input.mouse_pressed) {
             try s.tool.endWheel(&s.editor);
@@ -576,6 +634,8 @@ pub const Session = struct {
         switch (request) {
             .none => {},
             .opened => try s.rememberMap(),
+            .save_as => s.askMapName(.{}, null),
+            .leave => return s.proceed(.leave, c, area),
             .save => |req| {
                 if (try s.save(c.store, c.saved, req)) {
                     if (req.then) |dest| return s.proceed(dest, c, area);
@@ -584,10 +644,19 @@ pub const Session = struct {
                 }
             },
             .playtest => try s.startPlaytest(c.renderer, c.phase, area),
+            .play_here => |target| try s.playFrom(c.renderer, c.phase, area, target),
+            .script => {
+                try s.cancelInteraction();
+                s.script.show(&s.editor);
+            },
             .isolate => try s.isolate(c.viewer),
             .transition => |dest| {
                 const dirty = if (dest.includesLooks()) s.unsaved(c.saved.*) else s.editor.dirty;
-                if (dirty) s.panel.openPrompt(.{ .unsaved = dest }) else return s.proceed(dest, c, area);
+                if (dirty) {
+                    s.panel.openPrompt(.{ .unsaved = dest });
+                } else if (dest == .leave) {
+                    s.panel.openPrompt(.leave);
+                } else return s.proceed(dest, c, area);
             },
             .discard => |dest| {
                 if (dest == .leave) try s.discard(c.saved.*);
@@ -613,6 +682,10 @@ pub const Session = struct {
             try renderer.draw(g, camera, s.playtest_phase, settings, @floatCast(rl.getTime()), s.draft, area);
             hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, performance, area);
             if (s.character) |*panel| panel.draw(font, g, pad);
+            const active_map = s.travel.map(&s.editor.map);
+            if (s.character == null and s.panel.prompt == null) {
+                try dialogue.drawPlay(g, active_map, viewer, s.draft, font, pad, &renderer.menu_title);
+            }
             return;
         }
         if (s.look.isolated) {
@@ -624,7 +697,8 @@ pub const Session = struct {
             defer renderer.scene.?.overlay = null;
             try s.view.draw(renderer, camera, s.draft, settings, @floatCast(rl.getTime()), area);
         }
-        s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad);
+        if (s.script.preview == null) s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad);
+        if (s.script.open and s.panel.prompt == null) s.script.draw(&s.editor.map, font, viewer, s.draft, pad);
     }
 
     fn drawOverlays(ctx: *const anyopaque) void {

@@ -175,14 +175,17 @@ vec3 partMaterial(vec3 base, int material, int band, vec2 uv, vec3 position, vec
 const vec3 steelFireGlint = vec3(1.0, 0.55, 0.20);
 
 vec3 polishedSteel(vec3 tint, vec2 uv, vec3 n, vec3 viewDir, vec3 lightDir,
-                   vec3 keyColor, vec3 skyColor, vec3 toLamp) {
+                   vec3 keyColor, vec3 skyColor, vec3 toLamp, bool lanternEnabled) {
     vec3 reflection = reflect(-viewDir, n);
     float sky = smoothstep(-0.35, 0.48, reflection.y);
     float horizon = exp(-9.0 * abs(reflection.y + 0.08));
     float sweep = reflection.x * 0.65 + reflection.y * 0.3 + uv.y + bandLocal(uv, steelBand).x * 0.7;
     float stripe = 1.0 - smoothstep(0.025, 0.115, abs(fract(sweep + 0.5) - 0.5));
     float spec = pow(max(dot(reflection, lightDir), 0.0), 32.0);
-    float fire = pow(max(dot(reflection, normalize(toLamp)), 0.0), 10.0) / (fireSoftening + dot(toLamp, toLamp));
+    float distanceSquared = dot(toLamp, toLamp);
+    float fire = lanternEnabled
+        ? pow(max(dot(reflection, toLamp * inversesqrt(max(0.0001, distanceSquared))), 0.0), 10.0) / (fireSoftening + distanceSquared)
+        : 0.0;
     float polish = float(patchHash(ivec2(floor(bandLocal(uv, steelBand) * 3.0))) & 255u) / 255.0;
     vec3 steelGlow = (0.98 + 0.04 * polish) * tint * vec3(0.38, 0.42, 0.46);
     return steelGlow + tint * skyColor * (0.40 + 0.95 * sky + 0.7 * horizon + 1.75 * stripe)
@@ -220,7 +223,7 @@ struct PartLight {
     vec3 sky;
     vec3 toLamp;
     vec3 sheen;
-    // Zero leaves the lamp out of the sac's sheen.
+    // Zero disables lantern reflections.
     float lampReach;
     // Whether scene light can brighten the eye past its own glow.
     bool litEye;
@@ -229,7 +232,7 @@ struct PartLight {
 const vec3 lampSheen = vec3(1.0, 0.80, 0.58);
 
 vec3 specialPart(vec3 lit, vec3 glow, int part, int band, vec3 tint, vec2 uv, vec3 n, PartLight light) {
-    if (band == steelBand) return polishedSteel(tint, uv, n, light.view, light.key, light.keyColor, light.sky, light.toLamp);
+    if (band == steelBand) return polishedSteel(tint, uv, n, light.view, light.key, light.keyColor, light.sky, light.toLamp, light.lampReach > 0.0);
     if (part == sacPart) {
         vec3 view = normalize(light.view);
         lit += sacSheen(n, view, normalize(light.key), light.sheen);

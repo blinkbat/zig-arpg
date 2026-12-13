@@ -3,6 +3,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
 const world = @import("world.zig");
+const map_files = @import("map_files.zig");
 const wardrobe = @import("wardrobe.zig");
 const editor = @import("editor.zig");
 const editor_tool = @import("editor_tool.zig");
@@ -277,6 +278,7 @@ pub const palette = [_]Entry{
     .nested(.vine_cave),
     .nested(.cliff_vines),
     .nested(.cave_exit),
+    .nested(.location),
     .place(.chest),
     .place(.crystal),
     .place(.cracked_soul),
@@ -311,6 +313,7 @@ test "the palette places every kind once" {
 
 const Group = Model.Group;
 const game_view_button = ui.railRow(78, ui.large_button_height);
+const map_title_button = ui.railRow(45, 28);
 const group_top = 126;
 const palette_pitch = 26;
 const group_columns = 2;
@@ -382,7 +385,7 @@ fn backButton(view: hud.View) rl.Rectangle {
     return ui.railRow(ui.footerY(view), ui.back_button_height);
 }
 
-pub const Tab = enum { object, look };
+pub const Tab = enum { object, look, script };
 
 fn tabButton(view: hud.View, t: Tab) rl.Rectangle {
     return ui.tabStrip(view, 16, ui.tab_height, std.enums.values(Tab).len, @intFromEnum(t));
@@ -463,12 +466,103 @@ fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangl
     return ui.stack(ui.inspectorRow(view, extraButton(view, extras, fields).y + 30, 36), 39, i);
 }
 
-const MapPicker = enum { open, cave_destination };
+const LinkFields = struct {
+    const Mode = enum { name_door, link_door, name_location, drop_on_location };
+
+    id: u32,
+    mode: Mode,
+    values: [2]world.Name = @splat(.{}),
+    picker: ?LinkPicker = null,
+    message: ?[:0]const u8 = null,
+
+    fn labels(d: *const LinkFields) []const [:0]const u8 {
+        return switch (d.mode) {
+            .name_door => &.{"Door name"},
+            .link_door => &.{ "Destination map", "Target door" },
+            .name_location => &.{"Location name"},
+            .drop_on_location => &.{"Location"},
+        };
+    }
+
+    fn selecting(d: *const LinkFields) bool {
+        return d.mode == .link_door or d.mode == .drop_on_location;
+    }
+
+    fn emptyLabel(d: *const LinkFields, field: usize) [:0]const u8 {
+        if (d.mode == .drop_on_location) return "None";
+        if (field == 0) return "This map";
+        return if (d.values[0].len == 0) "No explicit destination" else "Hero start";
+    }
+
+    fn optionNames(d: *const LinkFields, e: *const editor.Editor, field: usize) ![][]const u8 {
+        if (d.mode == .link_door and field == 0) return e.store.list(gpa);
+        const map = d.values[0].constSlice();
+        const local = d.mode == .drop_on_location or e.localDestination(map);
+        var remote: world.World = undefined;
+        if (!local) remote = try e.store.load(map);
+        defer if (!local) remote.deinit();
+        const w = if (local) &e.map else &remote;
+        var names = std.ArrayList([]const u8).init(gpa);
+        errdefer {
+            for (names.items) |name| gpa.free(name);
+            names.deinit();
+        }
+        for (w.placements.items) |*at| {
+            const name = if (d.mode == .drop_on_location) location: {
+                if (at.kind != .location) continue;
+                break :location at.location_name.constSlice();
+            } else door: {
+                if (local and at.id == d.id) continue;
+                break :door at.door_name.constSlice();
+            };
+            if (name.len == 0) continue;
+            try names.ensureUnusedCapacity(1);
+            names.appendAssumeCapacity(try gpa.dupe(u8, name));
+        }
+        map_files.sortNames(names.items);
+        return names.toOwnedSlice();
+    }
+
+    fn title(d: *const LinkFields) [:0]const u8 {
+        return switch (d.mode) {
+            inline else => |mode| @field(editor.Action, @tagName(mode)).label(),
+        };
+    }
+};
+
+const LinkPicker = struct {
+    field: usize,
+    names: [][]const u8,
+    scroll: usize = 0,
+
+    const rows = 7;
+    const pitch = 28;
+
+    fn visible(p: LinkPicker) usize {
+        return @min(rows, p.names.len + 1);
+    }
+
+    fn row(p: LinkPicker, box: rl.Rectangle, view: hud.View, i: usize) rl.Rectangle {
+        const anchor = linkInput(box, p.field);
+        const height: f32 = @floatFromInt(p.visible() * pitch);
+        const below = anchor.y + anchor.height + 2;
+        const top = if (below + height <= view.h) below else anchor.y - height - 2;
+        return ui.stack(rl.Rectangle.init(anchor.x, top, anchor.width, pitch), pitch, i);
+    }
+
+    fn name(p: LinkPicker, i: usize) []const u8 {
+        const index = p.scroll + i;
+        return if (index == 0) "" else p.names[index - 1];
+    }
+};
 
 pub const Prompt = union(enum) {
     unsaved: Destination,
+    leave,
     new: NewMap,
-    open: struct { names: [][]const u8, purpose: MapPicker, scroll: usize = 0 },
+    title: world.Name,
+    open: struct { names: [][]const u8, scroll: usize = 0 },
+    link: LinkFields,
     menu: editor.Menu,
 
     pub const NewMap = struct {
@@ -507,7 +601,7 @@ pub const Destination = enum {
     }
 };
 pub const Save = struct { then: ?Destination = null };
-pub const Request = union(enum) { none, opened, save: Save, transition: Destination, discard: Destination, playtest, isolate };
+pub const Request = union(enum) { none, opened, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, isolate, script };
 
 pub const Panel = struct {
     paint_cover: Cover = .dirt,
@@ -533,9 +627,10 @@ pub const Panel = struct {
     }
 
     fn closePrompt(p: *Panel) void {
-        if (p.prompt) |pr| if (pr == .open) {
-            for (pr.open.names) |n| gpa.free(n);
-            gpa.free(pr.open.names);
+        if (p.prompt) |pr| switch (pr) {
+            .open => |o| freeNames(o.names),
+            .link => |d| if (d.picker) |pick| freeNames(pick.names),
+            else => {},
         };
         p.prompt = null;
     }
@@ -547,14 +642,23 @@ pub const Panel = struct {
     pub fn chooseMap(p: *Panel, e: *editor.Editor, destination: Destination) void {
         switch (destination) {
             .new => p.openPrompt(.{ .new = .{} }),
-            .open => p.openMapPicker(e, .open),
+            .open => p.openMapPicker(e),
             .leave, .quit => unreachable,
         }
     }
 
-    fn openMapPicker(p: *Panel, e: *editor.Editor, purpose: MapPicker) void {
+    fn openMapPicker(p: *Panel, e: *editor.Editor) void {
         const names = e.store.list(gpa) catch |err| return e.say("Could not list maps: {s}", .{@errorName(err)});
-        p.openPrompt(.{ .open = .{ .names = names, .purpose = purpose } });
+        p.openPrompt(.{ .open = .{ .names = names } });
+    }
+
+    fn openLink(p: *Panel, e: *const editor.Editor, id: u32, mode: LinkFields.Mode) void {
+        const at = e.map.at(id) orelse return;
+        p.openPrompt(.{ .link = .{ .id = id, .mode = mode, .values = switch (mode) {
+            .name_door => .{ at.door_name, .{} },
+            .link_door => .{ at.destination, at.target_door },
+            .name_location, .drop_on_location => .{ at.location_name, .{} },
+        } } });
     }
 
     pub fn update(p: *Panel, e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, menu: controls.MenuInput, size: rl.Vector2, pointer: rl.Vector2, dt: f32, area: *arena.Arena) !Request {
@@ -594,6 +698,10 @@ pub const Panel = struct {
             e.resetGameView(size.x / size.y);
             return .none;
         }
+        if (rl.checkCollisionPointRec(mouse, map_title_button)) {
+            p.openPrompt(.{ .title = e.map.name });
+            return .none;
+        }
         for (std.enums.values(Group)) |g| if (rl.checkCollisionPointRec(mouse, groupTab(g))) {
             if (g == look.model.group()) return .none;
             look.selectModel(firstOf(g).model);
@@ -622,9 +730,11 @@ pub const Panel = struct {
             .new => return .{ .transition = .new },
             .open => return .{ .transition = .open },
             .save => return .{ .save = .{} },
+            .save_as => return .save_as,
         };
         if (rl.checkCollisionPointRec(mouse, backButton(view))) return .{ .transition = .leave };
         for (std.enums.values(Tab)) |t| if (rl.checkCollisionPointRec(mouse, tabButton(view, t))) {
+            if (t == .script) return .script;
             if (t == .object) look.setIsolated(false);
             p.tab = t;
             return .none;
@@ -683,7 +793,11 @@ pub const Panel = struct {
         switch (DetailRows.of(kind)) {
             .none => {},
             .item => if (rl.checkCollisionPointRec(mouse, first)) try e.stepItem(ui.choiceForward(first, mouse)),
-            .destination => if (rl.checkCollisionPointRec(mouse, first)) p.openMapPicker(e, .cave_destination),
+            .destination => {
+                if (rl.checkCollisionPointRec(mouse, first)) p.openLink(e, e.lead().?, .name_door);
+                const link = detailRow(view, 1, fields.len, extras.len);
+                if (rl.checkCollisionPointRec(mouse, link)) p.openLink(e, e.lead().?, .link_door);
+            },
             .generator => |model| for (0..gen.Style.rows(model).len) |i| {
                 const box = detailRow(view, i, fields.len, extras.len);
                 if (!rl.checkCollisionPointRec(mouse, box)) continue;
@@ -706,6 +820,14 @@ pub const Panel = struct {
 
     fn updatePrompt(p: *Panel, e: *editor.Editor, view: hud.View, in: editor_input.Input, area: *arena.Arena) !Request {
         if (in.escape or (p.prompt.? == .menu and in.look_pressed)) {
+            if (p.prompt.? == .link) {
+                const d = &p.prompt.?.link;
+                if (d.picker) |pick| {
+                    freeNames(pick.names);
+                    d.picker = null;
+                    return .none;
+                }
+            }
             p.closePrompt();
             return .none;
         }
@@ -713,6 +835,13 @@ pub const Panel = struct {
         const mouse = view.toView(in.mouse);
         const click = in.pressed;
         switch (p.prompt.?) {
+            .leave => {
+                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                    p.closePrompt();
+                    return .leave;
+                }
+                if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+            },
             .unsaved => |destination| {
                 if (!click) return .none;
                 for (std.enums.values(LeaveChoice), 0..) |choice, i| if (rl.checkCollisionPointRec(mouse, promptButton(box, i, leave_choices))) {
@@ -763,21 +892,19 @@ pub const Panel = struct {
                 }
                 if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
             },
+            .title => |*value| {
+                editName(value, in, false);
+                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                    try e.setMapTitle(value.constSlice());
+                    p.closePrompt();
+                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+            },
             .open => |*o| {
                 if (in.wheel < 0 and o.scroll + open_rows < o.names.len) o.scroll += 1;
                 if (in.wheel > 0 and o.scroll > 0) o.scroll -= 1;
                 if (!click) return .none;
                 for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                     if (!rl.checkCollisionPointRec(mouse, listRow(box, i))) continue;
-                    if (o.purpose == .cave_destination) {
-                        if (!world.validDestination(name)) {
-                            e.say("Use letters, numbers, hyphens or underscores for cave map names", .{});
-                            return .none;
-                        }
-                        try e.setCaveDestination(name);
-                        p.closePrompt();
-                        return .none;
-                    }
                     e.open(name, area) catch |err| {
                         e.say("Could not open {s}: {s}", .{ name, @errorName(err) });
                         p.closePrompt();
@@ -788,11 +915,80 @@ pub const Panel = struct {
                 }
                 if (rl.checkCollisionPointRec(mouse, openCancel(box))) p.closePrompt();
             },
+            .link => |*d| {
+                if (d.picker) |*pick| {
+                    if (in.wheel < 0 and pick.scroll + pick.visible() < pick.names.len + 1) pick.scroll += 1;
+                    if (in.wheel > 0 and pick.scroll > 0) pick.scroll -= 1;
+                    if (!click) return .none;
+                    defer {
+                        freeNames(pick.names);
+                        d.picker = null;
+                    }
+                    for (0..pick.visible()) |i| {
+                        if (!rl.checkCollisionPointRec(mouse, pick.row(box, view, i))) continue;
+                        const name = pick.name(i);
+                        if (pick.field == 0 and d.mode == .link_door and name.len != 0) {
+                            if (!world.validDestination(name)) {
+                                d.message = "This filename cannot be used as a destination.";
+                                return .none;
+                            }
+                            if (!e.localDestination(name)) {
+                                var remote = e.store.load(name) catch |err| {
+                                    e.say("Could not open {s}: {s}", .{ name, @errorName(err) });
+                                    return .none;
+                                };
+                                remote.deinit();
+                            }
+                        }
+                        if (pick.field == 0 and !map_files.sameName(name, d.values[0].constSlice())) d.values[1] = .{};
+                        d.values[pick.field] = world.boundedName(name);
+                        d.message = null;
+                        break;
+                    }
+                    return .none;
+                }
+                if (d.selecting()) {
+                    if (click) for (0..d.labels().len) |i| {
+                        if (!rl.checkCollisionPointRec(mouse, linkInput(box, i))) continue;
+                        const names = d.optionNames(e, i) catch |err| {
+                            e.say("Could not list targets: {s}", .{@errorName(err)});
+                            return .none;
+                        };
+                        d.picker = .{ .field = i, .names = names };
+                        return .none;
+                    };
+                } else if (in.typed.len != 0 or in.backspace) {
+                    editName(&d.values[0], in, true);
+                    d.message = null;
+                }
+                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                    const value = d.values[0].constSlice();
+                    const edited = switch (d.mode) {
+                        .name_door => e.editDoor(d.id, .{ .name = value }),
+                        .link_door => e.editDoor(d.id, .{ .link = .{ .map = value, .door = d.values[1].constSlice() } }),
+                        .name_location, .drop_on_location => e.editLocationName(d.id, value),
+                    };
+                    edited catch |err| {
+                        d.message = switch (err) {
+                            error.DuplicateDoorName => "That door name is already used on this map.",
+                            error.DuplicateLocationName => "That location name is already used on this map.",
+                            error.UnknownLocation => "There is no location with that name on this map.",
+                            else => return err,
+                        };
+                        return .none;
+                    };
+                    p.closePrompt();
+                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+            },
             .menu => |m| {
                 if (!click) return .none;
                 p.closePrompt();
                 for (m.actions.constSlice(), 0..) |action, i| if (rl.checkCollisionPointRec(mouse, menuRow(view, m, i))) {
-                    try m.choose(e, action);
+                    switch (action) {
+                        .play_here => return .{ .play_here = m.at.? },
+                        inline .name_door, .link_door, .name_location, .drop_on_location => |link| p.openLink(e, m.named_id.?, @field(LinkFields.Mode, @tagName(link))),
+                        else => try m.choose(e, action),
+                    }
                     return .none;
                 };
             },
@@ -815,8 +1011,9 @@ pub const Panel = struct {
         text(font, "Map Editor", rail_x, 14, Size.title, pale);
         const modified = "  *";
         var buf: [world.name_capacity + modified.len + 1]u8 = undefined;
-        const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ if (e.name.len > 0) e.name.constSlice() else "untitled", if (e.dirty) modified else "" }) catch unreachable;
-        text(font, title, rail_x, 50, Size.body, muted);
+        const name = if (e.map.name.len > 0) e.map.name.constSlice() else if (e.name.len > 0) e.name.constSlice() else "Name map";
+        const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ name, if (e.dirty) modified else "" }) catch unreachable;
+        ui.labeledTile(font, map_title_button, fitText(font, &buf, title.len, map_title_button.width - 16, Size.body), 8, ui.railColors(false), Size.body);
         button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         for (std.enums.values(Group)) |g| {
             const on = g == look.model.group();
@@ -838,13 +1035,15 @@ pub const Panel = struct {
                 ui.stepButtons(font, row, groupStep, ui.railColors(false));
             }
         }
-        for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), ui.tagTitle(action), if (action == .save) .{ .fill = confirm, .ink = forest } else ui.railColors(false), Size.button);
+        for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), if (action == .save_as) "Save As" else ui.tagTitle(action), if (action == .save) .{ .fill = confirm, .ink = forest } else ui.railColors(false), Size.tab);
         button(font, backButton(view), "Back", ui.railColors(false), Size.body);
         drawMessage(e, font, view);
         if (look.isolated) {
             text(font, "Drag to orbit", viewport_text_x, 12, Size.body, pen);
         } else if (e.armed == .cover) {
             text(font, "Drag to paint    Shift+drag to restore " ++ comptime wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
+        } else if (e.armed == .kind and e.armed.kind == .location) {
+            text(font, "Drag to draw a location", viewport_text_x, 12, Size.body, pale);
         } else {
             text(font, key_hints[0], viewport_text_x, 12, Size.hint, pale);
             text(font, key_hints[1], viewport_text_x, 30, Size.hint, pale);
@@ -944,8 +1143,10 @@ pub const Panel = struct {
                 ui.choiceRow(font, first, "Item", at.item.name(), ui.rowColors(false), .compact);
             },
             .destination => {
-                text(font, "Destination map", x, heading_y, Size.body, pen);
-                button(font, first, nullTerminated(&buf, at.caveDestination()), ui.rowColors(false), Size.body);
+                text(font, "Cave door", x, heading_y, Size.body, pen);
+                button(font, first, if (at.door_name.len == 0) editor.Action.name_door.label() else nullTerminated(&buf, at.door_name.constSlice()), ui.rowColors(false), Size.body);
+                const destination = if (at.target_door.len != 0) at.target_door.constSlice() else at.destination.constSlice();
+                button(font, detailRow(view, 1, fields.len, extras.len), if (destination.len == 0) editor.Action.link_door.label() else nullTerminated(&buf, destination), ui.rowColors(false), Size.body);
             },
             .generator => |model| {
                 const rows = gen.Style.rows(model);
@@ -970,7 +1171,7 @@ fn drawMessage(e: *const editor.Editor, font: rl.Font, view: hud.View) void {
     text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale.fade(opacity));
 }
 
-const FileAction = enum { new, open, save };
+const FileAction = enum { new, open, save, save_as };
 
 const LeaveChoice = enum { save, discard, cancel };
 const leave_choices = std.enums.values(LeaveChoice).len;
@@ -1015,6 +1216,101 @@ fn inside(view: hud.View, box: rl.Rectangle) rl.Vector2 {
 fn clickAt(view: hud.View, box: rl.Rectangle) editor_input.Input {
     const camera = (editor.Orbit{}).camera();
     return .{ .camera = camera, .ray = .{ .position = camera.position, .direction = .{ .x = 0, .y = -1, .z = 0 } }, .mouse = inside(view, box), .pressed = true };
+}
+
+test "the cave context menu names a door and picks its remote destination" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = editor.Editor.init(tmp.dir);
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .cave, .x = 0, .z = 2 });
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(hud.View.reference);
+    const area = try arena.testArena();
+    defer area.destroy();
+    const m = e.menu(v2(40, 40), id, null).?;
+    const actions = m.actions.constSlice();
+    panel.openPrompt(.{ .menu = m });
+    const name_row = menuRow(view, m, std.mem.indexOfScalar(editor.Action, actions, .name_door).?);
+    _ = try panel.updatePrompt(&e, view, clickAt(view, name_row), area);
+    try std.testing.expectEqual(.name_door, panel.prompt.?.link.mode);
+    var in = clickAt(view, linkInput(promptBox(view), 0));
+    try in.typed.appendSlice("outer");
+    in.enter = true;
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("outer", e.map.at(id).?.door_name.constSlice());
+
+    panel.openPrompt(.{ .menu = m });
+    const link_row = menuRow(view, m, std.mem.indexOfScalar(editor.Action, actions, .link_door).?);
+    _ = try panel.updatePrompt(&e, view, clickAt(view, link_row), area);
+    try std.testing.expectEqual(.link_door, panel.prompt.?.link.mode);
+    try chooseLinkOption(&panel, &e, view, area, 0, world.first_cave);
+    try chooseLinkOption(&panel, &e, view, area, 1, "entrance");
+    _ = try panel.updatePrompt(&e, view, clickAt(view, newButton(promptBox(view), .create)), area);
+    try std.testing.expect(panel.prompt == null);
+    const door = e.map.at(id).?;
+    try std.testing.expectEqualStrings(world.first_cave, door.destination.constSlice());
+    try std.testing.expectEqualStrings("entrance", door.target_door.constSlice());
+    panel.openLink(&e, id, .link_door);
+    try chooseLinkOption(&panel, &e, view, area, 0, "");
+    try std.testing.expectEqual(@as(usize, 0), panel.prompt.?.link.values[1].len);
+    const target = try e.map.add(.{ .kind = .vine_cave, .x = 0, .z = 10, .door_name = world.boundedName("local") });
+    try chooseLinkOption(&panel, &e, view, area, 1, "local");
+    _ = try panel.updatePrompt(&e, view, clickAt(view, newButton(promptBox(view), .create)), area);
+    try std.testing.expectEqual(target, e.map.namedDoor(e.map.at(id).?.target_door.constSlice()).?);
+    try std.testing.expectEqual(@as(usize, 0), e.map.at(id).?.destination.len);
+    _ = try e.undo();
+    try std.testing.expectEqualStrings(world.first_cave, e.map.at(id).?.destination.constSlice());
+}
+
+fn chooseLinkOption(panel: *Panel, e: *editor.Editor, view: hud.View, area: *arena.Arena, field: usize, name: []const u8) !void {
+    const box = promptBox(view);
+    _ = try panel.updatePrompt(e, view, clickAt(view, linkInput(box, field)), area);
+    const pick = &panel.prompt.?.link.picker.?;
+    const index = if (name.len == 0) 0 else for (pick.names, 1..) |choice, i| {
+        if (std.mem.eql(u8, choice, name)) break i;
+    } else return error.MissingOption;
+    const scroll = @min(index, pick.names.len + 1 - pick.visible());
+    while (pick.scroll < scroll) {
+        var input = clickAt(view, pick.row(box, view, 0));
+        input.pressed = false;
+        input.wheel = -1;
+        _ = try panel.updatePrompt(e, view, input, area);
+    }
+    _ = try panel.updatePrompt(e, view, clickAt(view, pick.row(box, view, index - pick.scroll)), area);
+    try std.testing.expect(panel.prompt.?.link.picker == null);
+}
+
+test "location dropdowns link and unlink boulders and map titles have their own undo step" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    e.newMap("test_title", 30, 30);
+    _ = try e.map.add(.{ .kind = .location, .x = 1, .z = 0, .location_name = world.boundedName("bridge") });
+    const boulder = try e.map.add(.{ .kind = .boulder, .x = 3, .z = 4 });
+    e.select(boulder, false);
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(hud.View.reference);
+    const apply = clickAt(view, newButton(promptBox(view), .create));
+    for ([_][]const u8{ "bridge", "" }) |name| {
+        panel.openLink(&e, boulder, .drop_on_location);
+        try chooseLinkOption(&panel, &e, view, area, 0, name);
+        _ = try panel.updatePrompt(&e, view, apply, area);
+        try std.testing.expectEqualStrings(name, e.map.at(boulder).?.location_name.constSlice());
+    }
+    panel.openPrompt(.{ .title = .{} });
+    var typing = apply;
+    try typing.typed.appendSlice("The Coast");
+    _ = try panel.updatePrompt(&e, view, typing, area);
+    try std.testing.expectEqualStrings("The Coast", e.map.name.constSlice());
+    try std.testing.expectEqualStrings("test_title", e.name.constSlice());
+    _ = try e.undo();
+    try std.testing.expectEqualStrings("test_title", e.map.name.constSlice());
+    _ = try e.undo();
+    try std.testing.expectEqualStrings("bridge", e.map.at(boulder).?.location_name.constSlice());
 }
 
 test "leaving Look during a held adjustment banks one undoable object edit" {
@@ -1386,6 +1682,32 @@ fn nullTerminated(buf: []u8, s: []const u8) [:0]const u8 {
     return buf[0..n :0];
 }
 
+fn fitText(font: rl.Font, buf: []u8, len: usize, width: f32, size: f32) [:0]const u8 {
+    var end = len;
+    while (end > 0 and hud.width(font, buf[0..end :0], size, 0) > width) {
+        end -= 1;
+        while (end > 0 and buf[end] & 0xc0 == 0x80) end -= 1;
+        buf[end] = 0;
+    }
+    return buf[0..end :0];
+}
+
+fn freeNames(names: [][]const u8) void {
+    for (names) |name| gpa.free(name);
+    gpa.free(names);
+}
+
+fn editName(value: *world.Name, in: editor_input.Input, identifier: bool) void {
+    if (in.backspace and value.len > 0) {
+        value.len -= 1;
+        while (value.len > 0 and value.buffer[value.len] & 0xc0 == 0x80) value.len -= 1;
+    }
+    for (in.typed.constSlice()) |c| {
+        if (value.len == value.capacity()) break;
+        if (if (identifier) world.validMapNameByte(c) else std.ascii.isPrint(c)) value.appendAssumeCapacity(c);
+    }
+}
+
 const prompt_w: f32 = 420;
 const prompt_h: f32 = 340;
 
@@ -1444,8 +1766,13 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
     hud.panelBorder(box, pale.a);
     var buf: [world.name_capacity + 32]u8 = undefined;
     switch (pr) {
+        .leave => {
+            promptTitle(font, box, "Leave the editor?");
+            button(font, newButton(box, .create), "Return to menu", .{ .fill = confirm, .ink = pen }, Size.button);
+            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
+        },
         .unsaved => |destination| {
-            promptTitle(font, box, "Unsaved changes");
+            promptTitle(font, box, if (destination == .leave) "Leave the editor?" else "Unsaved changes");
             text(font, switch (destination) {
                 .leave => "Save the map and models before leaving?",
                 .quit => "Save the map and models before quitting?",
@@ -1460,7 +1787,7 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
         },
         .new => |n| {
             promptTitle(font, box, if (n.save_as == null) "New map" else "Save map as");
-            text(font, "Name (type it)", box.x + prompt_inset, box.y + 62, Size.small, moss_ink);
+            text(font, "Filename", box.x + prompt_inset, box.y + 62, Size.small, moss_ink);
             const shown = std.fmt.bufPrintZ(&buf, "{s}_", .{n.name.constSlice()}) catch unreachable;
             rl.drawRectangleRec(promptRow(box, box.y + 84, ui.button_height), row_fill);
             text(font, shown, box.x + prompt_inset + 8, box.y + 90, Size.value, pen);
@@ -1483,10 +1810,7 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
         },
         .open => |o| {
-            promptTitle(font, box, switch (o.purpose) {
-                .open => "Open map",
-                .cave_destination => "Cave destination",
-            });
+            promptTitle(font, box, "Open map");
             for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                 const row = listRow(box, i);
                 ui.labeledTile(font, row, nullTerminated(&buf, name), 8, .{ .fill = row_fill, .ink = pen }, Size.body);
@@ -1494,12 +1818,58 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             if (o.names.len == 0) text(font, "No maps yet. Make one with New.", box.x + prompt_inset, box.y + 60, Size.body, moss_ink);
             button(font, openCancel(box), "Cancel", ui.quiet, Size.button);
         },
+        .title => |value| {
+            promptTitle(font, box, "Map title");
+            drawName(font, linkInput(box, 0), value.constSlice(), &buf);
+            button(font, newButton(box, .create), "Apply", .{ .fill = confirm, .ink = pen }, Size.button);
+            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
+        },
+        .link => |d| {
+            promptTitle(font, box, d.title());
+            for (d.labels(), 0..) |label, i| {
+                const row = linkInput(box, i);
+                text(font, label, row.x, row.y - ui.label_rise, Size.body, pen);
+                if (d.selecting()) {
+                    const name = d.values[i].constSlice();
+                    const shown = nullTerminated(&buf, if (name.len == 0) d.emptyLabel(i) else name);
+                    ui.labeledTile(font, row, fitText(font, &buf, shown.len, row.width - 46, Size.value), 8, ui.rowColors(false), Size.value);
+                    const right = row.x + row.width - 12;
+                    const mid = row.y + row.height / 2;
+                    rl.drawTriangle(v2(right - 10, mid - 3), v2(right - 5, mid + 3), v2(right, mid - 3), pen);
+                } else drawName(font, row, d.values[i].constSlice(), &buf);
+            }
+            if (d.message) |message| text(font, message, box.x + prompt_inset, box.y + 228, Size.body, warn);
+            button(font, newButton(box, .create), "Apply", .{ .fill = confirm, .ink = pen }, Size.button);
+            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
+            if (d.picker) |pick| for (0..pick.visible()) |i| {
+                const row = pick.row(box, view, i);
+                const name = pick.name(i);
+                const shown = nullTerminated(&buf, if (name.len == 0) d.emptyLabel(pick.field) else name);
+                const selected = std.mem.eql(u8, name, d.values[pick.field].constSlice());
+                ui.labeledTile(font, row, fitText(font, &buf, shown.len, row.width - 16, Size.body), 8, ui.rowColors(selected), Size.body);
+            };
+        },
         .menu => unreachable,
     }
 }
 
+fn drawName(font: rl.Font, row: rl.Rectangle, name: []const u8, buf: []u8) void {
+    rl.drawRectangleRec(row, row_fill);
+    rl.drawRectangleLinesEx(row, 1, moss_ink);
+    var shown = std.fmt.bufPrintZ(buf, "{s}_", .{name}) catch unreachable;
+    while (hud.width(font, shown, Size.value, 0) > row.width - 16 and shown.len > 1) {
+        const size = std.unicode.utf8ByteSequenceLength(shown[0]) catch 1;
+        shown = shown[size..];
+    }
+    text(font, shown, row.x + 8, ui.middleY(row, Size.value), Size.value, pen);
+}
+
 fn openCancel(box: rl.Rectangle) rl.Rectangle {
     return promptButton(box, 0, 1);
+}
+
+fn linkInput(box: rl.Rectangle, i: usize) rl.Rectangle {
+    return ui.stack(promptRow(box, box.y + 91, ui.button_height), 76, i);
 }
 
 test "a Look key during another control's gesture leaves that gesture open to cancel" {

@@ -44,8 +44,14 @@ pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(captureOpening, .{ renderer, font, looks, area });
+    try step(Viewer.captureSheet, .{ viewer, font, looks });
+    try step(Viewer.captureWake, .{ viewer, font, looks });
+    try step(captureCaveIn, .{ renderer, viewer, font, looks, area });
+    try step(captureDialogue, .{ renderer, viewer, font, looks, area });
     const play = playing(looks);
     try step(checkCanopyReflection, .{ renderer, area });
+    try step(lighting.checkActorFadeDepth, .{renderer});
     try step(captureShipwreck, .{ renderer, viewer, font, looks, play, area });
     try step(captureBridges, .{ renderer, viewer, font, looks, area });
     try step(captureBow, .{ renderer, font, play, area });
@@ -81,8 +87,122 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(captureEditors, .{ viewer, font, looks });
     try step(captureGenerators, .{ viewer, font, looks });
     try step(captureMapEditor, .{ renderer, viewer, font, looks, area });
-    try step(Viewer.captureSheet, .{ viewer, font, looks });
     return step(Viewer.captureMotion, .{ viewer, font, looks });
+}
+
+fn captureOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    const start = world.startingName() orelse return error.MissingStartingMap;
+    var map = try world.loadBundled(start);
+    defer map.deinit();
+    _ = try lighting.Renderer.loadPlayableMap(renderer, &map, .{}, area);
+    defer reloadFixture(renderer, area);
+    var phase = driver.new_game_phase;
+    var g: sim.Game = undefined;
+    driver.beginNewGame(&g, &map, start, phase, area);
+    if (area.hasShowers()) g.weather = .showers(weather_seed);
+    if (!driver.advanceWake(&g, 2, false)) return error.MissingWakeUp;
+    try saveOpening(renderer, font, looks, &g, phase, "opening-shore.png", area);
+    _ = driver.advanceWake(&g, frame_dt, true);
+    _ = driver.advanceWake(&g, 1.35, false);
+    try saveOpening(renderer, font, looks, &g, phase, "opening-wake.png", area);
+    _ = driver.advanceWake(&g, 2, false);
+    var stepper = driver.Driver{};
+    for (0..sim.ticksOf(1)) |_| stepper.run(&g, &phase, sim.tick, .{ .move = sim.v(-1, 0, 0) }, false, &map, area);
+    try saveOpening(renderer, font, looks, &g, phase, "opening-title.png", area);
+    g.time = (g.script.title orelse return error.MissingCoastTitle).start + 3.65;
+    try saveOpening(renderer, font, looks, &g, phase, "opening-title-dissolve.png", area);
+    g.script.title = null;
+    driver.prime(&g, vision.midnight, area);
+    try saveOpening(renderer, font, looks, &g, vision.midnight, "opening-night.png", area);
+}
+
+fn saveOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, g: *const sim.Game, phase: f32, comptime name: []const u8, area: *arena.Arena) !void {
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    var play = playing(looks);
+    play.performance = false;
+    _ = try draw(renderer, font, g, phase, false, &play, g.time, .live, area);
+    try hud.drawScriptOverlay(font, g, &renderer.menu_title);
+    try capture_image.saveScreen(name);
+}
+
+fn captureCaveIn(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    var map = try world.loadBundled(world.first_cave);
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, false);
+    defer reloadFixture(renderer, area);
+    driver.restoreStartingCharacter(&g, driver.initialCharacter(world.first_cave));
+    driver.startScript(&g, &map, area);
+    const entry = map.namedLocation("sword_approach").?;
+    g.pos = area.grounded(sim.v(entry.x + 1.8, 0, entry.z + entry.shape.d * 0.5 - 0.25));
+    var phase = vision.noon;
+    driver.prime(&g, phase, area);
+    var stepper = driver.Driver{};
+    const boulders = map.namedLocation("cave_in").?.id;
+    var rolling = false;
+    var impact = false;
+    var landed_at: ?f32 = null;
+    for (0..sim.ticksOf(3)) |_| {
+        stepper.run(&g, &phase, sim.tick, .{}, false, &map, area);
+        const boulder = &area.dropBoulders()[0];
+        if (!rolling and !boulder.landed() and boulder.pose(area.groundMap()).foot.y < boulder.impactPoint().y + 1.55) {
+            try saveCaveIn("cave-in-roll.png", renderer, viewer, font, looks, &g, phase, &map, area);
+            rolling = true;
+        }
+        if (landed_at == null and area.boulderState(boulders) == .landed) landed_at = g.time;
+        if (!impact) if (landed_at) |at| {
+            if (g.time - at >= 0.05) {
+                try saveCaveIn("cave-in-impact.png", renderer, viewer, font, looks, &g, phase, &map, area);
+                impact = true;
+            }
+        };
+        if (g.script.active) {
+            g.script.fade = 0.55;
+            try saveCaveIn("cave-in-reaction.png", renderer, viewer, font, looks, &g, phase, &map, area);
+            return if (rolling and impact) {} else error.MissingCaveInFrame;
+        }
+    }
+    return error.MissingCaveInReaction;
+}
+
+fn saveCaveIn(comptime name: []const u8, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, g: *sim.Game, phase: f32, map: *const world.World, area: *arena.Arena) !void {
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    _ = try draw(renderer, font, g, phase, false, &playing(looks), g.time, .live, area);
+    @import("dialog_view.zig").draw(&g.script, &map.script, viewer, looks, font, false, false);
+    try capture_image.saveScreen(name);
+}
+
+fn captureDialogue(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    var map = try world.loadBundled(world.fixtureName("dialogue"));
+    defer map.deinit();
+    _ = try sceneOn(renderer, &map, area, false);
+    defer reloadFixture(renderer, area);
+    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    defer session.closeFixture(renderer);
+    try session.enter(&map, world.fixtureName("dialogue"), renderer, looks, area, false);
+    session.editor.resetGameView(render_target.windowAspect());
+    session.script.show(&session.editor);
+    try session.shootFixture(renderer, viewer, font, area, "script-dialogue.png");
+    session.script.page = .triggers;
+    try session.shootFixture(renderer, viewer, font, area, "script-triggers.png");
+    renderer.scene = null;
+    var g = driver.freshGame(vision.noon, area);
+    g.script.tick(&map, 0, 0, true, 0, .{ .hero = &g, .area = area });
+    if (!g.script.active) return error.DialogueFixtureDidNotOpen;
+    g.script.fade = 0.55;
+    inline for (.{ "dialogue-opening.png", "dialogue-options.png", "dialogue-closing.png" }, 0..) |filename, i| {
+        if (i == 1) g.script.fade = 1;
+        if (i == 2) {
+            g.script.choose(&map.script, 1);
+            g.script.fade = 0.55;
+        }
+        rl.beginDrawing();
+        defer rl.endDrawing();
+        _ = try draw(renderer, font, &g, vision.noon, false, &playing(looks), 0, .live, area);
+        @import("dialog_view.zig").draw(&g.script, &map.script, viewer, looks, font, false, false);
+        try capture_image.saveScreen(filename);
+    }
 }
 
 fn captureShipwreck(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, play: menu.State, area: *arena.Arena) !void {

@@ -141,6 +141,7 @@ pub const Mesh = struct {
     trees: Batch = .{},
     grass: Batch = .{},
     floating: Batch = .{},
+    falling: Batch = .{},
     recipes: gen.Recipes = .{},
     cuts: wardrobe.Cuts,
     world: World,
@@ -158,7 +159,7 @@ pub const Mesh = struct {
         var items = std.ArrayListUnmanaged(Item){};
         defer items.deinit(gpa);
         for (w.placements.items) |raw| {
-            if (batchOf(raw.kind) != kind) continue;
+            if (batchOfPlacement(&raw) != kind) continue;
             const first = b.list.items.len;
             b.fitting = cuts.fitting(raw);
             try items.append(gpa, try emit(&b, raw, ground, first) orelse continue);
@@ -212,7 +213,7 @@ pub const Mesh = struct {
 
     fn generateBatch(mesh: *const Mesh, ground: *const terrain.Ground, recipes: gen.Recipes, comptime kind: BatchKind) !Batch {
         const emit = comptime switch (kind) {
-            .ruins => ruinItem,
+            .ruins, .falling => ruinItem,
             .trees => treeItem,
             .grass => tuftItem,
             .floating => floatingItem,
@@ -264,7 +265,7 @@ pub const Mesh = struct {
 
     fn nextPlacement(items: *[]const world_file.Placement, comptime kind: ?BatchKind) ?*const world_file.Placement {
         for (items.*, 0..) |*p, i| {
-            if (if (kind) |k| batchOf(p.kind) != k else !p.kind.landform()) continue;
+            if (if (kind) |k| batchOfPlacement(p) != k else !p.kind.landform()) continue;
             items.* = items.*[i + 1 ..];
             return p;
         }
@@ -371,6 +372,7 @@ pub const Mesh = struct {
     pub fn draw(m: *const Mesh, shader: rl.Shader, view: View, pass: Pass) void {
         var list: std.BoundedArray(*const Batch, batch_kinds.len) = .{};
         inline for (batch_kinds) |kind| {
+            if (comptime kind == .falling) continue;
             const batch = &@field(m, @tagName(kind));
             if (pass == .scene or (kind.shadowPass() == pass and (pass != .moving_shadows or batch.array != null))) {
                 list.appendAssumeCapacity(batch);
@@ -387,10 +389,51 @@ pub const Mesh = struct {
         }
         return false;
     }
+
+    pub const BoulderPose = struct { id: u32 = 0, transform: ?rl.Matrix = null, opacity: f32 = 1, rolling: bool = false };
+    pub const BoulderPass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: art.ShadowUniforms };
+
+    pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: []const BoulderPose, uniforms: art.ShadowUniforms) void {
+        m.draw(shader, view, .moving_shadows);
+        m.drawBoulders(shader, view, poses, .{ .shadow = uniforms });
+    }
+
+    pub fn drawBoulders(m: *const Mesh, shader: rl.Shader, view: View, poses: []const BoulderPose, pass: BoulderPass) void {
+        const batch = &m.falling;
+        const array = batch.array orelse return;
+        const projection = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
+        defer paper.endVertexArrays();
+        const transform = paper.ModelUniform.init(shader, projection, if (pass == .surface) pass.surface.model else null);
+        defer transform.reset();
+        defer switch (pass) {
+            .surface => |uniforms| rl.setShaderValue(shader, uniforms.opacity, &@as(f32, 0), .float),
+            .shadow => |uniforms| uniforms.put(shader, .opacity, @as(f32, 1)),
+        };
+        var next: usize = 0;
+        for (batch.items) |*item| {
+            while (next < poses.len and poses[next].id < item.id) next += 1;
+            const pose = if (next < poses.len and poses[next].id == item.id) poses[next] else BoulderPose{};
+            if (item.hidden or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
+            const model = pose.transform orelse rl.math.matrixTranslate(0, arena.DropBoulder.height, 0);
+            var lifted = item.*;
+            lifted.center = rl.math.vector3Transform(item.center, model);
+            if (!view.sees(lifted)) continue;
+            switch (pass) {
+                .surface => |uniforms| {
+                    const opacity: f32 = if (pose.rolling) pose.opacity else 0;
+                    rl.setShaderValue(shader, uniforms.opacity, &opacity, .float);
+                },
+                .shadow => |uniforms| uniforms.put(shader, .opacity, pose.opacity),
+            }
+            transform.put(model);
+            var once = paper.Run.Once{ .run = .{ .first = item.first, .count = item.count } };
+            array.drawRuns(&once);
+        }
+    }
 };
 
 const BatchKind = enum {
-    ruins, trees, grass, floating,
+    ruins, trees, grass, floating, falling,
 
     fn sameRecipes(kind: BatchKind, a: gen.Recipes, b: gen.Recipes) bool {
         var recipes = batch_recipes.get(kind).iterator();
@@ -402,7 +445,7 @@ const BatchKind = enum {
         return switch (kind) {
             .ruins, .trees => .static_shadows,
             .floating => .moving_shadows,
-            .grass => null,
+            .grass, .falling => null,
         };
     }
 };
@@ -456,8 +499,12 @@ fn batchOf(kind: world_file.Kind) ?BatchKind {
         .ruin, .prop => .ruins,
         .trunk => .trees,
         .tuft, .decor => .grass,
-        .fixture, .foe, .landform, .cliff, .bridge, .wildlife, .item, .container, .shrine => null,
+        .fixture, .foe, .landform, .cliff, .bridge, .wildlife, .item, .container, .shrine, .location => null,
     };
+}
+
+fn batchOfPlacement(p: *const world_file.Placement) ?BatchKind {
+    return if (p.isDropBoulder()) .falling else batchOf(p.kind);
 }
 
 pub fn castsShadow(kind: world_file.Kind) bool {
@@ -645,6 +692,7 @@ fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32) !Footing
     if (footing.sig == 0) return footing;
     var rim = std.ArrayListUnmanaged([2]f32){};
     defer rim.deinit(gpa);
+    var row_starts = std.BoundedArray(usize, terrain.side + 1){};
     var cells = win.cells();
     while (cells.next()) |c| {
         if (!ground.departs(c, level)) continue;
@@ -652,19 +700,32 @@ fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32) !Footing
             const n = terrain.neighbor(c, d[0], d[1]) orelse continue;
             if (!ground.departs(n, level)) break true;
         } else false;
-        if (edge) try rim.append(gpa, terrain.center(c));
+        if (!edge) continue;
+        const at = terrain.center(c);
+        if (rim.items.len == 0 or rim.items[rim.items.len - 1][1] != at[1]) row_starts.appendAssumeCapacity(rim.items.len);
+        try rim.append(gpa, at);
     }
     if (rim.items.len == 0) return footing;
+    row_starts.appendAssumeCapacity(rim.items.len);
+    const rows = row_starts.constSlice();
     for (run) |*vertex| {
         const nearest = distance: {
             var squared: f32 = reach * reach;
             for (fogSamples(vertex.p, base)) |q| {
                 if (terrain.cellAt(q[0], q[1])) |c| if (ground.departs(c, level)) break :distance 0;
-                for (rim.items) |m| {
-                    const dx = @max(0, @abs(q[0] - m[0]) - terrain.cell / 2);
-                    const dz = @max(0, @abs(q[1] - m[1]) - terrain.cell / 2);
-                    squared = @min(squared, dx * dx + dz * dz);
-                    if (squared <= anchor_margin * anchor_margin) break :distance 0;
+                for (rows[0 .. rows.len - 1], rows[1..]) |first, end| {
+                    const row_z = rim.items[first][1];
+                    const dz = @max(0, @abs(q[1] - row_z) - terrain.cell / 2);
+                    const zz = dz * dz;
+                    if (zz >= squared) {
+                        if (row_z > q[1]) break;
+                        continue;
+                    }
+                    for (rim.items[first..end]) |point| {
+                        const dx = @max(0, @abs(q[0] - point[0]) - terrain.cell / 2);
+                        squared = @min(squared, dx * dx + zz);
+                        if (squared <= anchor_margin * anchor_margin) break :distance 0;
+                    }
                 }
             }
             break :distance @sqrt(squared);
@@ -1134,7 +1195,7 @@ pub fn localBatch(p: world_file.Placement, recipes: gen.Recipes, fitting: wardro
     var parts = TreeParts{};
     switch (batchOf(p.kind) orelse unreachable) {
         .trees => parts = b.treeParts(arena.treeOf(local)),
-        .ruins, .grass, .floating => {
+        .ruins, .grass, .floating, .falling => {
             if (p.kind.ruin()) try b.ruin(local) else if (p.kind.tuft()) placeTuft(&b, local) else placeScenery(&b, local, .local);
             b.finishPart(&parts, 0, .whole);
         },

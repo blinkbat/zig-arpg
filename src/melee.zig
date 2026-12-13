@@ -2,6 +2,8 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const Rotation = calc.Rotation;
+const along = @import("paper.zig").along;
 const V = rl.Vector3;
 const v = V.init;
 pub const light_start: f32 = 0.28;
@@ -16,13 +18,46 @@ pub const blade_base_offset: f32 = 0.17;
 pub const mace_head_end: f32 = 0.64;
 pub const poleaxe_head_end: f32 = 1.27;
 const poleaxe_swipe_allowance: f32 = 0.04;
+pub const spear_tip: f32 = 1.58;
+pub const spear_head: f32 = 1.28;
 pub const upper_arm_length: f32 = 0.261;
 pub const forearm_length: f32 = 0.249;
+pub const wrist_to_grip: f32 = 0.082;
+pub const max_arm_span = upper_arm_length + forearm_length - 0.009;
 pub const chest_pivot = v(0, 0.82, 0);
 pub const pitch_pivot_y: f32 = 0.79;
 
 pub fn shoulderSocket(side: f32) V {
     return v(side * 0.282, shoulder_y, 0);
+}
+
+pub fn chestPoint(point: V, bend: Rotation, twist: Rotation, breath: f32) V {
+    var posed = twist.yaw(bend.pitchAbout(point, chest_pivot.y));
+    posed.y += breath;
+    return posed;
+}
+
+pub fn torsoPoint(point: V, bend: Rotation, twist: Rotation, breath: f32) V {
+    return rl.math.vector3Lerp(point, chestPoint(point, bend, twist, breath), calc.ramp(point.y, 0.70, 1.10));
+}
+
+pub fn wristAt(shoulder: V, hand: V, axis: V) V {
+    const toward = rl.math.vector3Normalize(shoulder.subtract(hand));
+    const back = rl.math.vector3Normalize(along(toward, axis, -0.8 * rl.math.vector3DotProduct(toward, axis)));
+    return along(hand, back, wrist_to_grip);
+}
+
+pub fn fitGrip(shoulder: V, grip: V, axis: V) V {
+    var hand = grip;
+    for (0..2) |_| {
+        const offset = wristAt(shoulder, hand, axis).subtract(shoulder);
+        const distance = rl.math.vector3Length(offset);
+        const span = std.math.clamp(distance, 0.095, max_arm_span);
+        if (span == distance) break;
+        const direction = if (distance > 0.0001) offset.scale(1 / distance) else v(0, -1, 0);
+        hand = along(hand, direction, span - distance);
+    }
+    return hand;
 }
 
 pub const Stroke = struct {
@@ -45,6 +80,11 @@ pub const Stroke = struct {
         const a = s.axis();
         return v(0.40 + 0.16 * a.x, 0.88 + 0.23 * a.y, 0.14 + 0.30 * a.z);
     }
+    pub fn fittedGrip(s: Stroke, left: bool, breath: f32) V {
+        const side: f32 = if (left) -1 else 1;
+        const shoulder = torsoPoint(shoulderSocket(side), .of(s.bend), .of(side * s.twist), breath);
+        return fitGrip(shoulder, inHand(s.grip(), left), inHand(s.axis(), left));
+    }
     pub fn localEdge(s: Stroke, fraction: f32) V {
         return bladeAt(s.grip(), s.axis(), s.reach, fraction);
     }
@@ -62,6 +102,7 @@ pub fn swipeReach(item: @import("progression.zig").Item, sword_reach: f32) f32 {
     return switch (item) {
         .mace => mace_head_end - blade_base_offset,
         .poleaxe => poleaxe_head_end - blade_base_offset + poleaxe_swipe_allowance,
+        .spear => spear_tip - blade_base_offset,
         else => sword_reach,
     };
 }
@@ -204,6 +245,25 @@ pub fn heavy(t: f32) Stroke {
     return arm.stroke(wind);
 }
 
+pub fn thrustContact(strong: bool) f32 {
+    return if (strong) 0.58 else 0.43;
+}
+
+pub fn thrust(t: f32, strong: bool) Stroke {
+    const release = if (strong) heavy_start else light_start;
+    const contact = thrustContact(strong);
+    const draw = calc.window(t, 0, release, release, contact);
+    const drive = calc.window(t, release, contact, contact + 0.045, 0.93);
+    const ready = calc.window(t, 0, release, 0.72, 1);
+    var stroke = blend(carry, heroPose(v(0.17, 1.06, 0.23), -0.08, 0.01, 0), ready);
+    stroke.hand = stroke.grip().add(v(0.12 * draw - 0.05 * drive, -0.07 * draw, -0.30 * draw + 0.42 * drive));
+    stroke.twist = 0.29 * draw - 0.23 * drive;
+    stroke.bend = 0.12 * drive;
+    stroke.tilt = 0.08 * drive;
+    stroke.brace = @max(draw, drive);
+    return stroke;
+}
+
 pub fn posePoint(local: V, tilt: f32) V {
     return calc.Rotation.of(tilt).pitchAbout(local, pitch_pivot_y);
 }
@@ -217,11 +277,26 @@ pub const CuttingEdge = struct {
     hand: V,
     shoulder: V,
 
-    pub fn init(pos: V, facing: V, t: f32, left: bool) CuttingEdge {
-        const s = heavy(t);
-        var points = [_]V{ s.localEdge(0), s.localEdge(1), s.grip() };
-        for (&points) |*point| point.* = bodyPoint(pos, facing, s.tilt, -s.dip, inHand(point.*, left));
-        return .{ .from = points[0], .to = points[1], .hand = points[2], .shoulder = v(pos.x, pos.y + strike_shoulder_y, pos.z) };
+    pub fn init(pos: V, facing: V, t: f32, left: bool, breath: f32) CuttingEdge {
+        return fromStroke(pos, facing, heavy(t), left, breath);
+    }
+
+    pub fn spear(pos: V, facing: V, t: f32, strong: bool, breath: f32) CuttingEdge {
+        var s = thrust(t, strong);
+        s.reach = swipeReach(.spear, s.reach);
+        return fromStroke(pos, facing, s, false, breath);
+    }
+
+    fn fromStroke(pos: V, facing: V, s: Stroke, left: bool, breath: f32) CuttingEdge {
+        const frame = bodyFrame(pos, facing, s.tilt, -s.dip);
+        const grip = s.fittedGrip(left, breath);
+        const axis = inHand(s.axis(), left);
+        return .{
+            .from = frame.point(bladeAt(grip, axis, s.reach, 0)),
+            .to = frame.point(bladeAt(grip, axis, s.reach, 1)),
+            .hand = frame.point(grip),
+            .shoulder = v(pos.x, pos.y + strike_shoulder_y, pos.z),
+        };
     }
 
     pub fn touches(s: CuttingEdge, target: V, girth: f32, area: *arena.Arena) bool {

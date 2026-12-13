@@ -12,9 +12,11 @@ uniform vec3 ambientColor;
 uniform float daylight;
 uniform vec3 fogColor;
 uniform vec3 lantern;
+uniform bool lanternEnabled;
 uniform sampler2D visionMask;
 uniform vec3 sightCircle;
 uniform bool solidFoe;
+uniform float boulderOpacity;
 uniform bool actorDither;
 uniform bool submergedFish;
 uniform bool premultiply;
@@ -875,7 +877,7 @@ void shade() {
     if (playView && !solidFoe && (any(lessThan(mapUV, vec2(0))) || any(greaterThan(mapUV, vec2(1))))) discard;
     bool ground = landform && landTagged(groundTag);
     bool floorFog = landform || (plant && !overStone);
-    vec2 filtered = solidFoe ? vec2(1.0) : (floorFog ? groundSight(coverage) : objectSight(coverage));
+    vec2 filtered = solidFoe || boulderOpacity > 0.0 ? vec2(1.0) : (floorFog ? groundSight(coverage) : objectSight(coverage));
     // floorSight is never negative; -1 marks it not yet evaluated.
     float live = -1.0;
     if (groundFlat && floorFog && filtered.g > 0.0 && filtered.g < 1.0) {
@@ -949,7 +951,8 @@ void shade() {
     discardSacBack(part);
     base = partMaterial(base, material, band, uv, position, n, stone ? stoneSample : bandLocal(uv, band), vec3(anchor.xy, float(bakedPattern)));
     if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
-    if (actorDither) ditherCoverage(pigment.a);
+    if (boulderOpacity > 0.0) ditherCoverage(boulderOpacity);
+    if (actorDither) ditherCoverage(pigment.a * (terrainPass ? 1.0 : sight));
     float alpha = (stone || actorDither ? 1.0 : pigment.a) * hullOpacity;
     float foam = 0.0;
     vec3 backdrop = vec3(0.0);
@@ -990,7 +993,7 @@ void shade() {
     float focus = submerged > 0.0 ?causticFocus(fogAt, submerged) : 1.0;
     vec3 lighting = ambientColor * mix(0.48, 1.0, overhead) * fill + directColor * incidence * visibility * focus;
     lighting += itemColor * itemLight + crystalColor * crystalLight;
-    lighting += firelight(lantern, n, lanternPower, true);
+    if (lanternEnabled) lighting += firelight(lantern, n, lanternPower, true);
     // Glints skip the highlight knee below, so the brightest facets reach full white.
     vec3 glints = vec3(0.0);
     ivec2 fires = tileFires(position.xz);
@@ -1020,7 +1023,7 @@ void shade() {
         alpha = body + scenery + openSky;
         linear = (linear * body + pow(scene.rgb, vec3(displayGamma)) * scenery + sky * openSky) / max(alpha, 0.0001);
         glints += waterGlint(lightDirection, n, reflected, directColor * visibility);
-        glints += waterGlint(normalize(lamp), n, reflected, fireColor * fireStrength(lamp, lanternPower));
+        if (lanternEnabled) glints += waterGlint(normalize(lamp), n, reflected, fireColor * fireStrength(lamp, lanternPower));
         glints *= reflection * (1.0 - foam);
         alpha = max(alpha, foam);
         linear = mix(linear, pow(foamColor, vec3(displayGamma)) * max(lighting, 0.0), foam);
@@ -1031,7 +1034,7 @@ void shade() {
     linear += glints;
     const float lampSheenReach = 4.6;
     vec3 lit = specialPart(pow(linear, vec3(1.0 / displayGamma)), base, part, band, pigment.rgb, paperUV, n,
-                           PartLight(view, lightDirection, directColor, sqrt(ambientColor), lamp, directColor * visibility, lampSheenReach, true));
+                           PartLight(view, lightDirection, directColor, sqrt(ambientColor), lamp, directColor * visibility, lanternEnabled ? lampSheenReach : 0.0, true));
     if (band != steelBand) {
         float hot = smoothstep(0.84, 0.98, pigment.r) * smoothstep(0.18, 0.45, pigment.g-pigment.b);
         lit = mix(lit, max(lit, pigment.rgb), hot);
@@ -1049,7 +1052,8 @@ void shade() {
         }
         lit = mix(murk, mix(memory, lit, sight), known);
     }
-    finalColor = overBackdrop(lit, terrainPass ? alpha : alpha * sight, water, backdrop);}
+    finalColor = overBackdrop(lit, terrainPass || actorDither ? alpha : alpha * sight, water, backdrop);
+}
 
 void main() {
     shade();

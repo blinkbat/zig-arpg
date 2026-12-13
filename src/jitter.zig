@@ -55,7 +55,8 @@ fn scaleRange(kind: Kind) Range {
         .fish => .{ .lo = 0.8, .hi = 1.2 },
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
-        .arch, .pier, .wall, .gate, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .ramp, .ladder, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch, .cave, .vine_cave, .cliff_vines, .cave_exit, .trunk_bridge, .snag_bridge => unscaled,
+        .standing_torch, .wall_torch => unscaled,
+        inline else => |k| if (comptime k.resizable()) @compileError("Missing jitter scale range for " ++ @tagName(k)) else unscaled,
     };
 }
 
@@ -74,12 +75,10 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .pier => .{ .w = 0.75, .d = 0.7, .top = 2.4 },
         .wall => .{ .w = 1.6, .d = 0.44, .top = 2.0 },
         .ramp => .{ .w = world.limits(.ramp, .w).?[0], .d = 1 },
+        .location => .{ .w = 2, .d = 2 },
         .trunk_bridge => .{ .w = 6, .d = 1.25 },
         .snag_bridge => .{ .w = 4, .d = 1 },
-        .cave, .vine_cave, .cliff_vines, .cave_exit => .{},
-        .tree, .snag, .grass, .brazier, .gate, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .ladder, .bird, .fish, .rat, .bush, .cracked_soul, .chest, .crystal, .standing_torch, .wall_torch => .{},
-        .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => .{},
-        .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{},
+        inline else => |k| if (comptime k.has(.w) or k.has(.d) or k.has(.top)) @compileError("Missing default shape for " ++ @tagName(k)) else .{},
     };
 }
 
@@ -193,7 +192,12 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
         .rat => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
-        .boulder, .rock, .stump, .shipwreck, .crate, .barrel => f.add(.{ .box = scenery.block(p).? }),
+        .boulder, .rock, .stump, .crate, .barrel => f.add(.{ .box = scenery.block(p).? }),
+        .shipwreck => {
+            const prop = arena.propOf(p);
+            f.add(.{ .box = prop.box });
+            for (prop.bow.?) |box| f.add(.{ .box = box });
+        },
         .small_rocks, .tall_grass, .cattails, .flowers => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.extents(p.kind).reach * p.scale } }),
         .brazier, .standing_torch, .wall_torch => {
             const bowl = arena.brazierOf(p);
@@ -207,7 +211,7 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
         .pier, .wall => f.add(.{ .box = arena.siteOf(p).bounds() }),
         .gate => for (arena.gateOf(p).pillars()) |pillar| f.add(.{ .box = pillar }),
         // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
-        .ramp, .ladder, .fish, .trunk_bridge, .snag_bridge => {},
+        .ramp, .ladder, .fish, .trunk_bridge, .snag_bridge, .location => {},
         .plank, .floating_plank, .floating_crate, .floating_barrel => {},
         .cave, .vine_cave, .cliff_vines, .cave_exit => {
             const edge = terrain.cliffCells(p, floor.hx, floor.hz) orelse return f;
@@ -255,8 +259,7 @@ test "cliff footprints at the positive floor edge use the last cell on the map" 
     defer standing.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(Refusal.overlap, check(&map, inside, &.{}));
-    try std.testing.expectEqual(Refusal.overlap, standing.check(&map, inside));
-    try std.testing.expectEqual(Refusal.overlap, standing.checkCounted(inside));
+    try std.testing.expectEqual(Refusal.overlap, standing.check(inside));
 }
 
 const samples = 20;
@@ -420,17 +423,8 @@ pub const Standing = struct {
         s.* = .{};
     }
 
-    pub fn check(s: *const Standing, map: *const world.World, candidate: Placement) Refusal {
-        return s.among(LiveCount{ .map = map }, candidate);
-    }
-
-    // Caps counted when the footprints were built, for a map that has not changed since.
-    pub fn checkCounted(s: *const Standing, candidate: Placement) Refusal {
-        return s.among(&s.census, candidate);
-    }
-
-    fn among(s: *const Standing, crowd: anytype, candidate: Placement) Refusal {
-        const mine = switch (Candidate.of(crowd, candidate, s.floor)) {
+    pub fn check(s: *const Standing, candidate: Placement) Refusal {
+        const mine = switch (Candidate.of(&s.census, candidate, s.floor)) {
             .done => |r| return r,
             .foot => |c| c,
         };
@@ -515,10 +509,10 @@ test "footprints built once for a moving group refuse exactly what a fresh check
         var p = roll(kinds[i % kinds.len], random, random.float(f32) * 16 - 8, random.float(f32) * 16 - 8);
         if (i % 2 == 0) p.id = moving.items[i % moving.items.len];
         const fresh = check(&map, p, moving.items);
-        try std.testing.expectEqual(fresh, standing.check(&map, p));
+        try std.testing.expectEqual(fresh, standing.check(p));
         if (fresh == .overlap) refused += 1;
         p.id = world.unplaced_id;
-        try std.testing.expectEqual(check(&map, p, &.{}), still_standing.checkCounted(p));
+        try std.testing.expectEqual(check(&map, p, &.{}), still_standing.check(p));
     }
     try std.testing.expect(refused > 0);
 }

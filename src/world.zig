@@ -8,6 +8,7 @@ const gpa = std.heap.page_allocator;
 const terrain = @import("terrain.zig");
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
+const scripting = @import("script.zig");
 
 pub const Kind = enum {
     tree,
@@ -28,6 +29,7 @@ pub const Kind = enum {
     vine_cave,
     cliff_vines,
     cave_exit,
+    location,
     bird,
     rat,
     bush,
@@ -56,7 +58,7 @@ pub const Kind = enum {
     floating_barrel,
     regal_slime,
 
-    pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge };
+    pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
     pub fn group(k: Kind) Group {
         return switch (k) {
@@ -71,6 +73,7 @@ pub const Kind = enum {
             .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime => .foe,
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
+            .location => .location,
             .boulder, .rock, .stump, .shipwreck, .crate, .barrel => .prop,
             .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel => .decor,
             .trunk_bridge, .snag_bridge => .bridge,
@@ -141,11 +144,11 @@ pub const Kind = enum {
     }
 
     pub fn scaled(k: Kind) bool {
-        return !k.foe() and !k.landform() and !k.cliff() and !k.bridge() and k.group() != .item and k.group() != .container and k.group() != .shrine;
+        return !k.foe() and !k.landform() and !k.cliff() and !k.bridge() and k != .location and k.group() != .item and k.group() != .container and k.group() != .shrine;
     }
 
     pub fn turns(k: Kind) bool {
-        return k != .gate and k != .cracked_soul;
+        return k != .gate and k != .cracked_soul and k != .location;
     }
 
     // Ruins and gates write a scale column but are sized by their shape, never by scale.
@@ -197,10 +200,12 @@ pub fn sameTag(comptime Target: type, value: anytype) ?Target {
 
 pub const Item = enum {
     cracked_soul,
+    sword,
 
     pub fn name(i: Item) [:0]const u8 {
         return switch (i) {
             .cracked_soul => "Cracked Soul",
+            .sword => "Sword",
         };
     }
 };
@@ -232,6 +237,10 @@ pub const Placement = struct {
     tailoring: wardrobe.Tailoring = .{},
     item: Item = .cracked_soul,
     destination: Name = .{ .buffer = @splat(0) },
+    door_name: Name = .{ .buffer = @splat(0) },
+    target_door: Name = .{ .buffer = @splat(0) },
+    location_name: Name = .{ .buffer = @splat(0) },
+    roll_to: ?[2]f32 = null,
     fell_from_far: bool = false,
 
     pub fn same(a: Placement, b: Placement) bool {
@@ -240,12 +249,16 @@ pub const Placement = struct {
         return std.meta.eql(x, b);
     }
 
-    pub fn caveDestination(p: *const Placement) []const u8 {
-        return if (p.destination.len == 0) default_cave else p.destination.constSlice();
-    }
-
     pub fn prng(p: Placement) std.Random.DefaultPrng {
         return std.Random.DefaultPrng.init(p.seed ^ @as(u64, @bitCast([2]f32{ p.x, p.z })));
+    }
+
+    pub fn isDropBoulder(p: *const Placement) bool {
+        return p.kind == .boulder and p.location_name.len != 0;
+    }
+
+    pub fn region(p: *const Placement) Region {
+        return .{ .x0 = p.x - p.shape.w / 2, .z0 = p.z - p.shape.d / 2, .x1 = p.x + p.shape.w / 2, .z1 = p.z + p.shape.d / 2 };
     }
 
     pub fn yawRadians(p: Placement) f32 {
@@ -253,9 +266,20 @@ pub const Placement = struct {
     }
 };
 
+pub const Region = struct {
+    x0: f32,
+    z0: f32,
+    x1: f32,
+    z1: f32,
+
+    pub fn contains(r: Region, x: f32, z: f32) bool {
+        return x >= r.x0 and x <= r.x1 and z >= r.z0 and z <= r.z1;
+    }
+};
+
 pub const Start = struct { x: f32 = 0, z: f32 = 0, yaw: f32 = 0 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, fell_from_far };
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, roll_to, fell_from_far };
 
 const field_names = names: {
     var names = std.EnumArray(Field, []const u8).initUndefined();
@@ -266,7 +290,8 @@ const field_names = names: {
 pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
         .standing_torch, .wall_torch => &.{ .lift, .seed },
-        .tree, .bush, .snag, .grass, .brazier, .boulder, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => &.{ .lean, .lean_dir, .lift, .seed },
+        .tree, .bush, .snag, .grass, .brazier, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => &.{ .lean, .lean_dir, .lift, .seed },
+        .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to },
         .arch => &.{ .w, .d, .top, .missing, .mirror, .lean, .lean_dir, .lift, .seed },
         .pier, .wall => &.{ .w, .d, .top, .mirror, .lean, .lean_dir, .lift, .seed },
         .gate => &.{.seed},
@@ -276,10 +301,11 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .rat => &.{.seed},
         .fish => &.{.seed},
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
-        .crystal, .cliff_vines, .cave_exit => &.{.seed},
-        .cave, .vine_cave => &.{ .seed, .destination },
+        .crystal, .cliff_vines => &.{.seed},
+        .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
         .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime, .ladder => &.{},
         .ramp => &.{ .w, .d },
+        .location => &.{ .w, .d, .location_name },
         .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
     };
 }
@@ -288,7 +314,7 @@ pub fn floatOf(p: *Placement, field: Field) ?*f32 {
     return switch (field) {
         inline .lean, .lean_dir, .lift => |f| &@field(p, @tagName(f)),
         inline .w, .d, .top => |f| &@field(p.shape, @tagName(f)),
-        .seed, .missing, .mirror, .item, .destination, .fell_from_far => null,
+        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far => null,
     };
 }
 
@@ -310,26 +336,43 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         .missing => if (p.shape.missing != 0) try out.print(" {s}={d}", .{ name, p.shape.missing }),
         .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
         .fell_from_far => if (p.fell_from_far) try out.print(" {s}=1", .{name}),
+        .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
         .item => if (p.item != default.item) try out.print(" {s}={s}", .{ name, @tagName(p.item) }),
-        .destination => if (p.destination.len != 0) try out.print(" {s}={s}", .{ name, p.destination.constSlice() }),
+        inline .destination, .door_name, .target_door, .location_name => |f| {
+            const value = &@field(p, @tagName(f));
+            if (value.len != 0) try out.print(" {s}={s}", .{ name, value.constSlice() });
+        },
         .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
     }
 }
 
 fn readField(p: *Placement, field: Field, text: []const u8) !void {
     if (floatOf(p, field)) |value| {
-        value.* = try std.fmt.parseFloat(f32, text);
+        const parsed = try std.fmt.parseFloat(f32, text);
+        if (!std.math.isFinite(parsed)) return error.ValueOutOfRange;
+        if (limits(p.kind, field)) |range| if (!within(range, parsed)) return error.ValueOutOfRange;
+        value.* = parsed;
         return;
     }
     switch (field) {
         .seed => p.seed = try std.fmt.parseInt(u64, text, 10),
-        .missing => p.shape.missing = try std.fmt.parseInt(u8, text, 10),
+        .missing => {
+            const parsed = try std.fmt.parseInt(u8, text, 10);
+            if (parsed > max_missing) return error.ValueOutOfRange;
+            p.shape.missing = parsed;
+        },
         .mirror => p.shape.mirror = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .fell_from_far => p.fell_from_far = (try std.fmt.parseInt(u1, text, 10)) == 1,
+        .roll_to => {
+            const comma = std.mem.indexOfScalar(u8, text, ',') orelse return error.ValueOutOfRange;
+            const at = [2]f32{ try std.fmt.parseFloat(f32, text[0..comma]), try std.fmt.parseFloat(f32, text[comma + 1 ..]) };
+            if (!largest_floor.contains(at[0], at[1])) return error.ValueOutOfRange;
+            p.roll_to = at;
+        },
         .item => p.item = std.meta.stringToEnum(Item, text) orelse return error.UnknownOption,
-        .destination => {
+        inline .destination, .door_name, .target_door, .location_name => |f| {
             if (!validDestination(text)) return error.ValueOutOfRange;
-            p.destination = boundedName(text);
+            @field(p, @tagName(f)) = boundedName(text);
         },
         .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
     }
@@ -462,6 +505,7 @@ pub const largest_floor = Floor.of(max_floor, max_floor);
 pub const name_capacity = map_files.max_name;
 pub const Name = std.BoundedArray(u8, name_capacity);
 pub const default_cave = "undercroft";
+pub const first_cave = "first_cave";
 
 pub fn validMapNameByte(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
@@ -494,17 +538,21 @@ pub const World = struct {
     floor_d: f32 = default_floor,
     start: Start = .{},
     placements: std.ArrayListUnmanaged(Placement) = .{},
+    script: scripting.Script = .{},
     next_id: u32 = unplaced_id + 1,
     terrain: terrain.Grid = .{},
 
     pub fn deinit(w: *World) void {
         w.placements.deinit(gpa);
+        w.script.deinit();
         w.* = .{};
     }
 
     pub fn clone(w: *const World) !World {
         var copy = w.*;
         copy.placements = try w.placements.clone(gpa);
+        errdefer copy.placements.deinit(gpa);
+        copy.script = try w.script.clone();
         return copy;
     }
 
@@ -559,6 +607,22 @@ pub const World = struct {
         return n;
     }
 
+    pub fn namedDoor(w: *const World, name: []const u8) ?u32 {
+        if (name.len == 0) return null;
+        for (w.placements.items) |*p| {
+            if (std.ascii.eqlIgnoreCase(p.door_name.constSlice(), name)) return p.id;
+        }
+        return null;
+    }
+
+    pub fn namedLocation(w: *const World, name: []const u8) ?*const Placement {
+        if (name.len == 0) return null;
+        for (w.placements.items) |*p| {
+            if (p.kind == .location and std.ascii.eqlIgnoreCase(p.location_name.constSlice(), name)) return p;
+        }
+        return null;
+    }
+
     pub fn write(w: *const World, out: anytype) !void {
         try out.print(keyed(.version, "{d}\n"), .{version});
         if (w.name.len > 0) try out.print(keyed(.name, "{s}\n"), .{w.name.constSlice()});
@@ -578,6 +642,7 @@ pub const World = struct {
             try writeTailoring(p, out);
             try out.writeByte('\n');
         }
+        try w.script.write(out);
     }
 
     pub fn text(w: *const World) ![]u8 {
@@ -589,6 +654,8 @@ pub const World = struct {
 };
 
 pub const ParseError = error{
+    DuplicateDoorName,
+    DuplicateLocationName,
     MissingVersion,
     UnsupportedVersion,
     UnknownKey,
@@ -601,6 +668,8 @@ pub const ParseError = error{
     ValueOutOfRange,
     OutOfMemory,
     InvalidCharacter,
+    InvalidScript,
+    ScriptLimit,
     Overflow,
 };
 
@@ -653,12 +722,20 @@ pub fn parse(source: []const u8) ParseError!World {
                 if (tokens.next() != null) return error.ExtraValue;
                 if (!std.math.isFinite(w.start.yaw) or !largest_floor.contains(w.start.x, w.start.z)) return error.ValueOutOfRange;
             },
-            .at => _ = try w.add(try parsePlacement(&tokens, file_version)),
+            .at => {
+                const p = try parsePlacement(&tokens, file_version);
+                if (w.namedDoor(p.door_name.constSlice()) != null) return error.DuplicateDoorName;
+                if (p.kind == .location and w.namedLocation(p.location_name.constSlice()) != null) return error.DuplicateLocationName;
+                _ = try w.add(p);
+            },
         } else if (layerOf(key)) |layer| switch (layer) {
             inline else => |l| try parseRow(&@field(w.terrain, @tagName(l)), &tokens, if (file_version < wide_grid_version) terrain.legacy_side else terrain.side, cellParser(l)),
+        } else if (std.meta.stringToEnum(scripting.Record, key)) |record| {
+            try w.script.parse(record, rest);
         } else return error.UnknownKey;
     }
     if (file_version == 0) return error.MissingVersion;
+    try w.script.validate();
     return w;
 }
 
@@ -775,10 +852,20 @@ fn within(r: [2]f32, value: f32) bool {
     return value >= r[0] and value <= r[1];
 }
 
+test "a repeated placement field cannot hide an invalid value" {
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: tree 0 0 lean=99 lean=1\n"));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: tree 0 0 leanDir=nan leanDir=0\n"));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: arch 0 0 missing=255 missing=0\n"));
+    var map = try parse("version: 5\nat: tree 0 0 lean=1 lean=2\n");
+    defer map.deinit();
+    try std.testing.expectEqual(@as(f32, 2), map.placements.items[0].lean);
+}
+
 const scale_limits = [2]f32{ min_scale, max_scale };
 
 // Bounds for the numeric fields; the editor's gauges clamp to the same ones.
 pub fn limits(kind: Kind, field: Field) ?[2]f32 {
+    if (kind == .location and (field == .w or field == .d)) return .{ 0.25, max_floor };
     if (kind.bridge()) return switch (field) {
         .w => .{ 2, 48 },
         .d => .{ 0.85, 6 },
@@ -797,7 +884,7 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .d => .{ 0.2, 4.5 },
         .top => .{ 0.8, 16 },
         .missing => .{ 0, max_missing },
-        .lean_dir, .seed, .mirror, .item, .destination, .fell_from_far => null,
+        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far => null,
     };
 }
 
@@ -812,8 +899,12 @@ pub fn setNumber(p: *Placement, field: Field, value: f32) void {
 pub fn accepted(p: Placement) bool {
     if (!std.math.isFinite(p.yaw) or !std.math.isFinite(p.lean_dir)) return false;
     if (!largest_floor.contains(p.x, p.z) or !within(scale_limits, p.scale)) return false;
+    if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
-    if (p.destination.len != 0 and (!p.kind.has(.destination) or !validDestination(p.destination.constSlice()))) return false;
+    inline for (.{ .destination, .door_name, .target_door, .location_name }) |f| {
+        const value = &@field(p, @tagName(f));
+        if (value.len != 0 and (!p.kind.has(f) or !validDestination(value.constSlice()))) return false;
+    }
     return !(p.kind == .arch and p.shape.top < masonry.archMinTop(p.shape.w));
 }
 
@@ -838,6 +929,11 @@ pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");
 pub const bridge_fixture = fixtureName("bridges");
 pub const cave_fixture = fixtureName("caves");
+const intro_map = "start";
+
+pub fn isTutorialMap(name: []const u8) bool {
+    return map_files.sameName(name, intro_map) or map_files.sameName(name, first_cave);
+}
 pub const wreck_fixture = fixtureName("shipwreck");
 pub const app_name = "Wanderer";
 
@@ -848,6 +944,7 @@ pub fn bundled(name: []const u8) ?[]const u8 {
 }
 
 pub fn startingName() ?[]const u8 {
+    for (shipping) |map| if (map_files.sameName(map.name, intro_map)) return map.name;
     return if (shipping.len > 0) shipping[0].name else null;
 }
 
@@ -881,8 +978,13 @@ fn writeMap(w: *const World, dir: std.fs.Dir, path: []const u8, publication: Pub
     try publishFile(dir, path, w, World.write, max_bytes, publication);
 }
 
-pub fn writeAtomic(dir: std.fs.Dir, path: []const u8, context: anytype, comptime fill: anytype, limit: u64) !void {
-    try publishFile(dir, path, context, fill, limit, .replace);
+pub fn writeJsonAtomic(dir: std.fs.Dir, path: []const u8, value: anytype, limit: u64) !void {
+    try publishFile(dir, path, value, writeJson, limit, .replace);
+}
+
+fn writeJson(value: anytype, out: anytype) !void {
+    try std.json.stringify(value, .{ .whitespace = .indent_2 }, out);
+    try out.writeByte('\n');
 }
 
 fn publishFile(dir: std.fs.Dir, path: []const u8, context: anytype, comptime fill: anytype, limit: u64, publication: Publication) !void {
@@ -915,13 +1017,13 @@ test "an oversized save preserves the readable map and an exact fit succeeds" {
     try writeFile(&w, tmp.dir, path);
     const limit = (try tmp.dir.statFile(path)).size;
     w.setName("Original!");
-    try std.testing.expectError(error.FileTooBig, writeAtomic(tmp.dir, path, &w, World.write, limit));
+    try std.testing.expectError(error.FileTooBig, publishFile(tmp.dir, path, &w, World.write, limit, .replace));
     try std.testing.expectError(error.PathAlreadyExists, publishFile(tmp.dir, path, &w, World.write, max_bytes, .create));
     var kept = try readFile(tmp.dir, path);
     defer kept.deinit();
     try std.testing.expectEqualStrings("Original", kept.name.constSlice());
     w.setName("Modified");
-    try writeAtomic(tmp.dir, path, &w, World.write, limit);
+    try publishFile(tmp.dir, path, &w, World.write, limit, .replace);
     var saved = try readFile(tmp.dir, path);
     defer saved.deinit();
     try std.testing.expectEqualStrings("Modified", saved.name.constSlice());
@@ -1143,7 +1245,9 @@ test "a chest saves its default item silently and an unknown item is a load erro
     var back = try parse(written);
     defer back.deinit();
     for (w.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
-    try std.testing.expectError(error.UnknownOption, parse("version: 4\nat: chest 0 0 0 item=sword\n"));
+    var stocked = try parse("version: 4\nat: chest 0 0 0 item=sword\n");
+    defer stocked.deinit();
+    try std.testing.expectEqual(Item.sword, stocked.placements.items[0].item);
     try std.testing.expectError(error.UnknownOption, parse("version: 4\nat: chest 0 0 0 item=flask\n"));
     try std.testing.expectError(error.UnknownField, parse("version: 4\nat: tree 0 0 0 1 item=cracked_soul\n"));
     try std.testing.expectError(error.ExtraValue, parse("version: 4\nat: chest 0 0 0 1\n"));

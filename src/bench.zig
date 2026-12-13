@@ -24,12 +24,10 @@ const full_shower = @import("weather.zig").Weather{ .phase = .moderate, .age = 1
 
 extern var glad_glFinish: *const fn () callconv(@import("render_target.zig").gl_callconv) void;
 
-fn finishBenchDraw(timer: *std.time.Timer) u64 {
+fn benchDrawTime(timer: *std.time.Timer) u64 {
     rl.gl.rlDrawRenderBatchActive();
     glad_glFinish();
-    const elapsed = timer.read();
-    rl.endDrawing();
-    return elapsed;
+    return timer.read();
 }
 
 // Frame-cost measurement only: scripted inputs exercise each rendering path, not play quality.
@@ -119,11 +117,12 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             g.hp = g.stats.maxHp();
             g.stamina = g.stats.maxStamina();
             var timer = try std.time.Timer.start();
-            stepper.run(&g, &phase, frame_dt, input, false, area);
+            stepper.run(&g, &phase, frame_dt, input, false, null, area);
             const sim_lap = timer.lap();
             rl.beginDrawing();
+            defer rl.endDrawing();
             _ = try draw(renderer, font, &g, phase, false, &ui, g.time, .live, area);
-            const draw_lap = finishBenchDraw(&timer);
+            const draw_lap = benchDrawTime(&timer);
             sim_time.add(i, sim_lap);
             draw_time.add(i, draw_lap);
             frame_time.add(i, sim_lap + draw_lap);
@@ -222,8 +221,9 @@ fn timeFixture(session: *EditorSession, renderer: *lighting.Renderer, viewer: *V
         var timer = try std.time.Timer.start();
         edit.step(i, @as(f32, @floatFromInt(i)) * frame_dt);
         rl.beginDrawing();
+        defer rl.endDrawing();
         try session.drawFixture(renderer, viewer, font, area);
-        frame_time.add(i, finishBenchDraw(&timer));
+        frame_time.add(i, benchDrawTime(&timer));
     }
     return frame_time;
 }

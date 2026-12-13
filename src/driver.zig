@@ -12,6 +12,7 @@ const cycle_seconds = 10 * 60;
 pub const frames_per_second = 60;
 pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
+pub const new_game_phase = vision.phaseAtHour(9);
 const continuous_controls = [_]sim.Input.Field{ .move, .run, .aim, .guard, .heavy_held };
 
 pub fn passTime(phase: f32, dt: f32, advance: bool) f32 {
@@ -30,13 +31,20 @@ pub const Driver = struct {
     lag: f32 = 0,
     pending: sim.Input = .{},
 
-    pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: sim.Input, advance_clock: bool, area: *arena.Arena) void {
-        phase.* = passTime(phase.*, elapsed, advance_clock);
-        g.vision.setPhase(lightPhase(phase.*, area), elapsed);
-        d.advance(g, elapsed, input, area);
+    pub fn pause(d: *Driver, g: *sim.Game) void {
+        d.* = .{};
+        g.motor_low = 0;
+        g.motor_high = 0;
     }
 
-    fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: sim.Input, area: *arena.Arena) void {
+    pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: sim.Input, advance_clock: bool, map: ?*const world.World, area: *arena.Arena) void {
+        phase.* = passTime(phase.*, elapsed, advance_clock);
+        g.vision.setPhase(lightPhase(phase.*, area), elapsed);
+        const scripted = if (map) |w| if (w.script.triggers.items.len > 0) w else null else null;
+        d.advance(g, elapsed, input, scripted, area);
+    }
+
+    fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: sim.Input, map: ?*const world.World, area: *arena.Arena) void {
         d.lag += @min(elapsed, max_frame_dt);
         if (d.pending.heavy_release_aim == null and d.pending.heavy_held and !input.heavy_held) d.pending.heavy_release_aim = input.aim;
         if (d.pending.guard_release_aim == null and d.pending.guard and !input.guard) d.pending.guard_release_aim = input.guard_release_aim orelse input.aim;
@@ -49,6 +57,7 @@ pub const Driver = struct {
         if (input.toggle_lock) d.pending.toggle_lock = !d.pending.toggle_lock;
         if (input.swap_weapon) d.pending.swap_weapon = !d.pending.swap_weapon;
         if (input.swap_left) d.pending.swap_left = !d.pending.swap_left;
+        if (input.cycle_flask) d.pending.cycle_flask = !d.pending.cycle_flask;
         if (input.flick_target) |flick| d.pending.flick_target = flick;
         if (input.cycle_target != 0) d.pending.cycle_target = input.cycle_target;
         if (input.guard_pressed) {
@@ -69,16 +78,41 @@ pub const Driver = struct {
         area.startPursuits();
         var ticks: usize = 0;
         while (d.lag >= sim.tick) : (ticks += 1) {
-            g.advanceTick(d.pending, area);
+            var hero_held = false;
+            if (map) |w| {
+                if (g.state == .playing and g.resting == null) {
+                    const interact = d.pending.interact and scriptCanInteract(g, w, area);
+                    g.script.tick(w, g.pos.x, g.pos.z, interact, sim.tick, .{ .hero = g, .area = area });
+                    if (g.script.active or g.script.wake != null) {
+                        d.* = .{};
+                        break;
+                    }
+                    if (interact) d.pending.interact = false;
+                    const hold = g.script.travelerHold(w, g.pos, area);
+                    hero_held = hold == .hold;
+                    if (hold != .none) {
+                        d.pending = if (hold == .escape) .{ .move = d.pending.move } else .{};
+                        g.holdForScript();
+                    }
+                }
+            }
+            const gait = g.motion.gait;
+            g.advanceScriptedTick(d.pending, area, map, hero_held);
+            if (map) |w| {
+                if (g.script.first_movement_pending and g.motion.gait != gait) {
+                    g.script.firstMovement(w, .{ .hero = g, .area = area });
+                }
+            }
             d.pending = held;
             d.lag -= sim.tick;
-            if (g.cave_request != null) {
+            if (g.cave_request != null or g.script.active or g.script.wake != null) {
                 ticks += 1;
                 d.* = .{};
                 break;
             }
             if (d.lag >= sim.tick) g.vision.track(g.pos, area);
         }
+        g.script.prompt_ready = if (map) |w| scriptCanInteract(g, w, area) else false;
         frame_watch.ticked(ticks);
         frame_watch.count(.route_cells, navigation.search_budget - area.navigation.spare);
         frame_watch.lap(.sim);
@@ -86,6 +120,39 @@ pub const Driver = struct {
         frame_watch.lap(.reveal);
     }
 };
+
+fn scriptCanInteract(g: *sim.Game, w: *const world.World, area: *arena.Arena) bool {
+    return g.state == .playing and g.resting == null and !g.script.active and g.script.wake == null and g.script.fade == 0 and
+        g.script.canInteract(w, g.pos.x, g.pos.z) and g.reachable(area) == null;
+}
+
+test "a flask cycle press is buffered until a tick and handled once" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    var d = Driver{};
+    g.mana = 0;
+
+    d.advance(&g, sim.tick / 2, .{ .cycle_flask = true }, null, area);
+    try std.testing.expectEqual(sim.Flask.life, g.selected_flask);
+    d.advance(&g, 2 * sim.tick, .{ .drink_flask = true }, null, area);
+    try std.testing.expectEqual(sim.Flask.mana, g.selected_flask);
+    try std.testing.expectEqual(@as(u8, 0), g.flaskCharges(.mana));
+}
+
+pub fn startScript(g: *sim.Game, map: *const world.World, area: *arena.Arena) void {
+    g.script.startMap(map, .{ .hero = g, .area = area });
+}
+
+pub fn initialCharacter(map_name: []const u8) sim.progression.Character {
+    return if (world.isTutorialMap(map_name)) .new_game else .{};
+}
+
+pub fn restoreStartingCharacter(g: *sim.Game, character: sim.progression.Character) void {
+    g.restoreCharacter(character);
+    g.lantern = character.gear_access == .all;
+    g.arrows = if (g.lantern) sim.starting_arrows else 0;
+}
 
 pub fn freshGame(phase: f32, area: *arena.Arena) sim.Game {
     var g: sim.Game = undefined;
@@ -98,6 +165,20 @@ pub fn restart(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     prime(g, phase, area);
 }
 
+pub fn beginNewGame(g: *sim.Game, map: *const @import("world.zig").World, name: []const u8, phase: f32, area: *arena.Arena) void {
+    restart(g, phase, area);
+    restoreStartingCharacter(g, initialCharacter(name));
+    startScript(g, map, area);
+    g.script.newGame(map, .{ .hero = g, .area = area });
+}
+
+pub fn advanceWake(g: *sim.Game, dt: f32, pressed: bool) bool {
+    const wake = if (g.script.wake) |*wake| wake else return false;
+    g.time += dt;
+    if (wake.advance(dt, pressed)) g.script.wake = null;
+    return true;
+}
+
 pub fn rise(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     g.rise(area);
     prime(g, phase, area);
@@ -105,6 +186,67 @@ pub fn rise(g: *sim.Game, phase: f32, area: *arena.Arena) void {
 
 pub fn lightPhase(phase: f32, area: *const arena.Arena) f32 {
     return if (area.underground()) vision.midnight else phase;
+}
+
+test "a new game wakes by the wreck and reveals the coast on the first step" {
+    const name = world.startingName().?;
+    try std.testing.expectEqualStrings("start", name);
+    var map = try world.loadBundled(name);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayableWithRecipes(&map, null, (@import("wardrobe.zig").Looks{}).generators);
+    var phase = new_game_phase;
+    try std.testing.expectEqual(@as(f32, 9), vision.hourOf(phase));
+    var g = freshGame(phase, area);
+    restoreStartingCharacter(&g, initialCharacter(name));
+    const start = g.pos;
+    for (map.placements.items) |placement| {
+        if (placement.kind != .shipwreck) continue;
+        try std.testing.expect(calc.distSquaredXZ(start, sim.v(placement.x, 0, placement.z)) < 36);
+        break;
+    } else return error.MissingShipwreck;
+    try std.testing.expectEqual(map.start.x, start.x);
+    try std.testing.expectEqual(map.start.z, start.z);
+    startScript(&g, &map, area);
+    try std.testing.expectEqual(sim.progression.Character.new_game, g.character());
+    try std.testing.expect(!g.lantern and g.arrows == 0);
+    try std.testing.expect(g.script.wake == null);
+    try std.testing.expect(g.script.title == null);
+
+    g.script.newGame(&map, .{ .hero = &g, .area = area });
+    try std.testing.expectEqual(@as(f32, 1), g.script.wake.?.darkness());
+    try std.testing.expect(advanceWake(&g, 0.5, false));
+    try std.testing.expect(g.script.wake.?.darkness() > 0 and g.script.wake.?.darkness() < 1);
+    try std.testing.expect(advanceWake(&g, 2, false));
+    try std.testing.expect(g.script.wake.?.rise == null);
+    try std.testing.expectEqual(@as(f32, 0), g.script.wake.?.darkness());
+    try std.testing.expect(advanceWake(&g, frame_dt, true));
+    try std.testing.expect(advanceWake(&g, 0.13, false));
+    try std.testing.expect(g.script.wake.?.rise.? > 0);
+    try std.testing.expect(advanceWake(&g, @import("hero_motion.zig").Wake.rise_time, false));
+    try std.testing.expect(!advanceWake(&g, frame_dt, false));
+    try std.testing.expectEqual(start, g.pos);
+    try std.testing.expectEqual(@as(u8, 2), g.life_flasks);
+    try std.testing.expectEqual(@as(u8, 1), g.mana_flasks);
+
+    var d = Driver{};
+    d.run(&g, &phase, frame_dt, .{}, false, &map, area);
+    try std.testing.expect(g.script.title == null);
+    d.run(&g, &phase, frame_dt, .{ .move = sim.v(-1, 0, 0) }, false, &map, area);
+    try std.testing.expect(calc.distSquaredXZ(start, g.pos) > 0);
+    const title = g.script.title.?;
+    try std.testing.expectEqualStrings("Mirevein Coast", title.text.items());
+    try std.testing.expectEqual(@as(f32, 0), title.opacity(title.start));
+    try std.testing.expect(title.opacity(title.start + 0.4) > 0 and title.opacity(title.start + 0.4) < 1);
+    try std.testing.expectEqual(@as(f32, 1), title.opacity(title.start + 2));
+    try std.testing.expect(title.opacity(title.start + 3.5) > 0 and title.opacity(title.start + 3.5) < 1);
+    try std.testing.expectEqual(@as(f32, 0), title.opacity(title.start + 5));
+    try std.testing.expectEqual(@as(f32, 0), title.dissolve(title.start + 2));
+    try std.testing.expect(title.dissolve(title.start + 3.5) > 0 and title.dissolve(title.start + 3.5) < 1);
+    try std.testing.expectEqual(@as(f32, 1), title.dissolve(title.start + 5));
+    d.run(&g, &phase, frame_dt, .{ .move = sim.v(-1, 0, 0) }, false, &map, area);
+    try std.testing.expectEqual(title.start, g.script.title.?.start);
 }
 
 pub fn prime(g: *sim.Game, phase: f32, area: *arena.Arena) void {
@@ -124,11 +266,218 @@ test "a slow frame's catch-up ticks share one pursuit search budget" {
     g.foes[0] = .spawn(.pib, sim.v(-60, 0, 0.25));
     g.foes[0].state = .chase;
     var d = Driver{};
-    d.advance(&g, max_frame_dt, .{}, area);
+    d.advance(&g, max_frame_dt, .{}, null, area);
     try std.testing.expect(max_frame_dt / sim.tick > 2);
     const search = &area.navigation.searches[1].paths;
     try std.testing.expect(search.frontier.count() > 0);
     try std.testing.expectEqual(navigation.search_budget, search.final.bits.count());
+}
+
+test "a catch-up frame detects a location crossed between its endpoints" {
+    const scripting = @import("script.zig");
+    var map = world.World{ .start = .{ .x = -0.2 } };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 0.25, .d = 1 }, .location_name = world.boundedName("gate") });
+    const flag = try map.script.addFlag();
+    _ = try map.script.addTrigger();
+    const rule = &map.script.triggers.items[0];
+    rule.location = try scripting.LocationName.fromSlice("gate");
+    rule.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    var d = Driver{};
+    const region = map.namedLocation("gate").?.region();
+    try std.testing.expect(!region.contains(g.pos.x, g.pos.z));
+    d.advance(&g, max_frame_dt, .{ .move = sim.v(1, 0, 0), .run = true }, &map, area);
+    try std.testing.expect(g.pos.x > 0.125);
+    try std.testing.expect(g.script.flags.isSet(0));
+}
+
+test "a held cave-in allows just enough movement to clear a blocked landing" {
+    const scripting = @import("script.zig");
+    var map = world.World{};
+    defer map.deinit();
+    const location = try scripting.LocationName.fromSlice("collapse");
+    const name = world.boundedName(location.items());
+    const id = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 6, .d = 6 }, .location_name = name });
+    _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .location_name = name });
+    const flag = try map.script.addFlag();
+    _ = try map.script.addTrigger();
+    _ = try map.script.addTrigger();
+    const collapse, const reacted = .{ &map.script.triggers.items[0], &map.script.triggers.items[1] };
+    collapse.event = .interact;
+    collapse.location = location;
+    collapse.hold_for_boulders = true;
+    collapse.actions.values.appendAssumeCapacity(.{ .kind = .collapse_boulders });
+    reacted.event = .boulders_landed;
+    reacted.location = location;
+    reacted.hold_for_boulders = true;
+    reacted.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
+
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    var d = Driver{};
+    const start = g.pos;
+    const move = sim.v(1, 0, 0);
+    d.advance(&g, sim.tick, .{ .move = move }, &map, area);
+    try std.testing.expect(g.pos.x > start.x);
+    try std.testing.expect(area.dropBoulders()[0].age == null);
+
+    d.advance(&g, sim.tick, .{ .interact = true }, &map, area);
+    for (0..sim.ticksOf(arena.DropBoulder.fall_time + 0.1)) |_| d.advance(&g, sim.tick, .{}, &map, area);
+    try std.testing.expectEqual(.pending, area.boulderState(id));
+    try std.testing.expect(!g.script.flags.isSet(0));
+    g.action = .roll;
+    d.advance(&g, sim.tick, .{ .move = move, .roll = true }, &map, area);
+    try std.testing.expectEqual(.idle, g.action);
+    for (0..sim.ticksOf(2)) |_| {
+        d.advance(&g, sim.tick, .{ .move = move }, &map, area);
+        if (g.script.flags.isSet(0)) break;
+    }
+    try std.testing.expectEqual(.landed, area.boulderState(id));
+    try std.testing.expect(g.script.flags.isSet(0));
+}
+
+test "the first cave seals the approach before the Wanderer reacts" {
+    var map = try world.loadBundled(world.first_cave);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    const trigger = map.namedLocation("sword_approach").?;
+    const cave_in = map.namedLocation("cave_in").?;
+    try std.testing.expectEqual(@as(usize, 4), area.dropBoulders().len);
+    for (area.dropBoulders()) |*boulder| {
+        const start = boulder.pose(area.groundMap()).foot;
+        const end = boulder.impactPoint();
+        try std.testing.expect(cave_in.region().contains(start.x, start.z) and cave_in.region().contains(end.x, end.z));
+        try std.testing.expect(start.y > end.y);
+    }
+
+    const radius = arena.actor_radius / 2;
+    const gap = sim.v(-6.7, 0, 17.25);
+    try std.testing.expect(area.fitsAt(gap, radius));
+    var d = Driver{};
+    d.advance(&g, sim.tick, .{}, &map, area);
+    try std.testing.expect(area.dropBoulders()[0].age == null);
+    g.pos = area.grounded(sim.v(trigger.x + 1.8, 0, trigger.z + trigger.shape.d * 0.5 - 0.25));
+    g.face = sim.v(0, 0, -1);
+    const observation = g.pos;
+    const initial_face = g.face;
+    const toward = calc.dirXZ(g.pos, area.boulderCenter(cave_in.id).?);
+    try std.testing.expect(trigger.region().contains(g.pos.x, g.pos.z));
+    const ramp_foot = sim.v(-4, 0, 18);
+    try std.testing.expect(try canWalkBetween(area, g.pos, ramp_foot, radius));
+    var saw_motion = false;
+    var felt_impact = false;
+    var effects: std.EnumSet(@import("fx.zig").Kind) = .initEmpty();
+    var settle_tick: ?usize = null;
+    var saw_turn = false;
+    for (0..sim.ticksOf(3)) |i| {
+        d.advance(&g, sim.tick, .{ .move = sim.v(0, 0, 1), .run = true, .roll = true, .interact = true }, &map, area);
+        const boulder = &area.dropBoulders()[0];
+        try std.testing.expectEqual(observation, g.pos);
+        if (area.boulderState(cave_in.id) == .landed and settle_tick == null) settle_tick = i;
+        if (settle_tick == null or settle_tick.? == i) {
+            try std.testing.expectEqual(initial_face, g.face);
+            try std.testing.expectEqual(@as(f32, 0), g.startled);
+            try std.testing.expect(!g.script.active);
+        } else if (i == settle_tick.? + 1) {
+            try std.testing.expect(!std.meta.eql(initial_face, g.face) and g.startled > 0);
+            saw_turn = true;
+        }
+        if (!boulder.landed() and boulder.pose(area.groundMap()).foot.x > -9.45) saw_motion = true;
+        felt_impact = felt_impact or g.shake > 0.3;
+        for (&g.fx.particles) |*p| if (p.life > 0) {
+            effects.insert(p.kind);
+        };
+        if (g.script.active) break;
+    } else return error.MissingCaveInDialogue;
+    try std.testing.expect(saw_motion and felt_impact and saw_turn);
+    try std.testing.expect(effects.supersetOf(.initMany(&.{ .landing_dust, .cave_smoke, .stone_chip })));
+    try std.testing.expect(calc.dotXZ(g.face, toward) > 0.999);
+    try std.testing.expect(calc.distSquaredXZ(g.cameraFocus(), g.focusPoint()) > 1);
+    try std.testing.expectEqual(arena.Arena.BoulderState.landed, area.boulderState(cave_in.id));
+    try std.testing.expectEqual(@as(usize, 4), area.landedBoulderBlocks().len);
+    if (try canWalkBetween(area, observation, ramp_foot, radius)) return error.RampStillReachableAfterCaveIn;
+    const chest = g.chests.constSlice()[0].at.block();
+    const chest_front = chest.world(0, chest.d + arena.actor_radius + 0.12);
+    const chest_access = area.grounded(sim.v(chest_front.x, 0, chest_front.y));
+    const exit_door = for (g.caves.constSlice()) |c| {
+        if (c.at.kind == .vine_cave) break c.at;
+    } else return error.MissingTutorialExit;
+    if (!try canWalkBetween(area, observation, chest_access, arena.actor_radius)) return error.SwordChestBlockedByCaveIn;
+    if (!try canWalkBetween(area, chest_access, exit_door.landing(), arena.actor_radius)) return error.VineExitUnreachable;
+    for (0..231) |i| {
+        const x = -9 + @as(f32, @floatFromInt(i)) * 0.02;
+        if (area.fitsAt(sim.v(x, 0, gap.z), radius)) {
+            std.debug.print("open retreat at x={d}\n", .{x});
+            return error.CaveInLeavesGap;
+        }
+    }
+    const line = map.script.line(g.script.shown).?;
+    try std.testing.expectEqualStrings("...!", line.text.items());
+    try std.testing.expectEqual(@as(@import("script.zig").Portrait, .hero), line.portrait);
+    g.script.choose(&map.script, 0);
+    d.advance(&g, sim.tick, .{ .move = sim.v(0, 0, -1) }, &map, area);
+    try std.testing.expect(g.pos.z < observation.z);
+    for (0..sim.ticksOf(0.5)) |_| d.advance(&g, sim.tick, .{}, &map, area);
+    try std.testing.expectEqual(g.focusPoint(), g.cameraFocus());
+}
+
+fn canWalkBetween(area: *const arena.Arena, start: sim.V, finish: sim.V, radius: f32) !bool {
+    const first = terrain.cellAt(start.x, start.z).?;
+    const last = terrain.cellAt(finish.x, finish.z).?;
+    var visited: terrain.CellSet = .empty;
+    var queue = std.ArrayList(usize).init(std.testing.allocator);
+    defer queue.deinit();
+    try queue.append(first);
+    visited.set(first);
+    var next: usize = 0;
+    while (next < queue.items.len) : (next += 1) {
+        const cell = queue.items[next];
+        if (cell == last) return true;
+        const point = caveRoutePoint(area, cell);
+        for (terrain.grid_steps ++ [_][2]isize{ .{ 1, 1 }, .{ 1, -1 }, .{ -1, 1 }, .{ -1, -1 } }) |step| {
+            const neighbor = terrain.neighbor(cell, step[0], step[1]) orelse continue;
+            if (visited.isSet(neighbor)) continue;
+            const dest = caveRoutePoint(area, neighbor);
+            if (!area.fitsAt(dest, radius)) continue;
+            const got = area.moveWithRadius(point, dest, radius);
+            if (calc.distSquaredXZ(got, dest) > 0.00001) continue;
+            try queue.append(neighbor);
+            visited.set(neighbor);
+        }
+        for (area.groundMap().ladders.constSlice()) |ladder| {
+            if (!ladder.usable) continue;
+            const foot = ladder.endpoint(.foot);
+            const top = ladder.endpoint(.top);
+            const low = terrain.cellAt(foot.x, foot.z) orelse continue;
+            const high = terrain.cellAt(top.x, top.z) orelse continue;
+            const neighbor = if (cell == low) high else if (cell == high) low else continue;
+            if (visited.isSet(neighbor)) continue;
+            try queue.append(neighbor);
+            visited.set(neighbor);
+        }
+    }
+    return false;
+}
+
+fn caveRoutePoint(area: *const arena.Arena, cell: usize) sim.V {
+    const ground = area.groundMap();
+    for (ground.ladders.constSlice()) |ladder| {
+        if (!ladder.usable) continue;
+        for ([_]sim.V{ ladder.endpoint(.foot), ladder.endpoint(.top) }) |point| {
+            if (terrain.cellAt(point.x, point.z) == cell) return point;
+        }
+    }
+    const at = ground.routePoint(cell);
+    return area.grounded(sim.v(at[0], 0, at[1]));
 }
 
 test "a sub-tick attack preserves its direction and is spent once" {
@@ -136,9 +485,9 @@ test "a sub-tick attack preserves its direction and is spent once" {
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.fresh(area);
-    d.advance(&g, sim.tick * 0.4, .{ .attack = true, .aim = sim.v(1, 0, 0) }, area);
+    d.advance(&g, sim.tick * 0.4, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
     try std.testing.expectEqual(.idle, g.action);
-    d.advance(&g, sim.tick * 0.7, .{}, area);
+    d.advance(&g, sim.tick * 0.7, .{}, null, area);
     try std.testing.expectEqual(.swing, g.action);
     try std.testing.expect(g.face.x > 0.99 and !d.pending.attack);
 }
@@ -148,9 +497,9 @@ test "a sub-tick bow swap reaches the next attack once across catch-up ticks" {
     defer area.destroy();
     var g = sim.Game.fresh(area);
     var d = Driver{};
-    d.advance(&g, sim.tick * 0.3, .{ .swap_weapon = true }, area);
+    d.advance(&g, sim.tick * 0.3, .{ .swap_weapon = true }, null, area);
     try std.testing.expectEqual(sim.Weapon.sword, g.weapon());
-    d.advance(&g, sim.tick * 2.2, .{ .attack = true }, area);
+    d.advance(&g, sim.tick * 2.2, .{ .attack = true }, null, area);
     try std.testing.expect(g.weapon() == .bow and g.action == .quick_shot and !d.pending.swap_weapon);
 }
 
@@ -160,13 +509,13 @@ test "a charged bow sees held input on every catch-up tick and fires on release"
     var g = sim.Game.with(.{ .arrows = @as(u8, 2), .loadout = sim.progression.Loadout{ .right_slot = 1 } }, area);
     g.clearFoes();
     var d = Driver{};
-    d.advance(&g, sim.tick / 2, .{ .heavy = true, .heavy_held = true }, area);
-    for (0..20) |_| d.advance(&g, max_frame_dt, .{ .heavy_held = true }, area);
+    d.advance(&g, sim.tick / 2, .{ .heavy = true, .heavy_held = true }, null, area);
+    for (0..20) |_| d.advance(&g, max_frame_dt, .{ .heavy_held = true }, null, area);
     try std.testing.expect(g.action == .charged_shot and g.holdsCharge() and g.arrows == 2);
     d.lag = 0;
-    d.advance(&g, sim.tick * 0.35, .{ .aim = sim.v(1, 0, 0) }, area);
+    d.advance(&g, sim.tick * 0.35, .{ .aim = sim.v(1, 0, 0) }, null, area);
     try std.testing.expect(g.arrows == 2);
-    d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .heavy_held = true }, area);
+    d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .heavy_held = true }, null, area);
     try std.testing.expect(!g.holdsCharge() and g.arrows == 1 and g.queued == .charged_shot);
     try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
 }
@@ -179,15 +528,15 @@ test "an off-hand tap commits the cast even if the next press is held" {
     var g = sim.Game.with(.{ .pos = sim.zero, .loadout = loadout, .memorized = sim.progression.Spell.firebolt }, area);
     g.clearFoes();
     var d = Driver{};
-    d.advance(&g, sim.tick * 0.4, .{ .guard = true, .guard_pressed = true }, area);
-    d.advance(&g, sim.tick * 0.7, .{ .guard_release_aim = sim.v(1, 0, 0) }, area);
+    d.advance(&g, sim.tick * 0.4, .{ .guard = true, .guard_pressed = true }, null, area);
+    d.advance(&g, sim.tick * 0.7, .{ .guard_release_aim = sim.v(1, 0, 0) }, null, area);
     try std.testing.expect(g.action == .cast and !g.holdsCharge());
     try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
-    d.advance(&g, sim.tick, .{ .guard = true, .guard_pressed = true }, area);
-    d.advance(&g, max_frame_dt, .{ .guard = true }, area);
+    d.advance(&g, sim.tick, .{ .guard = true, .guard_pressed = true }, null, area);
+    d.advance(&g, max_frame_dt, .{ .guard = true }, null, area);
     for (0..sim.ticksOf(0.5)) |_| {
         if (g.firebolts.len != 0) break;
-        d.advance(&g, sim.tick, .{ .guard = true }, area);
+        d.advance(&g, sim.tick, .{ .guard = true }, null, area);
     }
     try std.testing.expect(g.firebolts.len == 1);
 }
@@ -197,8 +546,8 @@ test "a later guard press leaves a buffered strike aimed at its target" {
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.fresh(area);
-    d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, area);
-    d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, area);
+    d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
+    d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, null, area);
     try std.testing.expectEqual(.swing, g.action);
     try std.testing.expect(g.face.x > 0.99);
 }
@@ -208,8 +557,8 @@ test "an unaffordable strike stays queued toward its target while guarding elsew
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.with(.{ .stamina = 0 }, area);
-    d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, area);
-    d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, area);
+    d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
+    d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, null, area);
     try std.testing.expectEqual(.idle, g.action);
     try std.testing.expectEqual(.swing, g.queued);
     try std.testing.expect(g.queue_direction.x > 0.99 and g.guard and g.face.z < -0.99);
@@ -220,8 +569,8 @@ test "latest combat sample wins and simultaneous attacks keep simulation priorit
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.fresh(area);
-    d.advance(&g, sim.tick * 0.3, .{ .roll = true, .move = sim.v(1, 0, 0) }, area);
-    d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .attack = true, .aim = sim.v(0, 0, -1) }, area);
+    d.advance(&g, sim.tick * 0.3, .{ .roll = true, .move = sim.v(1, 0, 0) }, null, area);
+    d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .attack = true, .aim = sim.v(0, 0, -1) }, null, area);
     try std.testing.expectEqual(.heavy, g.action);
     try std.testing.expect(g.face.z < -0.99);
 }
@@ -232,7 +581,7 @@ test "a stationary roll uses the target acquired in the same tick" {
     var d = Driver{};
     var g = sim.Game.with(.{ .pos = sim.zero }, area);
     g.foes[0].pos = sim.v(2, 0, 0);
-    d.advance(&g, sim.tick, .{ .toggle_lock = true, .roll = true }, area);
+    d.advance(&g, sim.tick, .{ .toggle_lock = true, .roll = true }, null, area);
     try std.testing.expect(g.target == 0 and g.action == .roll and g.roll_heading.x > 0.99);
 }
 
@@ -241,8 +590,8 @@ test "a sub-tick sideways dodge keeps its direction under lock" {
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.with(.{ .target = 0 }, area);
-    d.advance(&g, sim.tick * 0.4, .{ .roll = true, .move = sim.v(1, 0, 0) }, area);
-    d.advance(&g, sim.tick * 0.7, .{}, area);
+    d.advance(&g, sim.tick * 0.4, .{ .roll = true, .move = sim.v(1, 0, 0) }, null, area);
+    d.advance(&g, sim.tick * 0.7, .{}, null, area);
     try std.testing.expectEqual(.roll, g.action);
     try std.testing.expect(g.face.x > 0.99);
 }

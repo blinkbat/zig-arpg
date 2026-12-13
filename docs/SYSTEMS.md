@@ -7,13 +7,13 @@ The hero starts with equal attributes and develops them through the shared passi
 | Vitality | Maximum health | The hero starts at full health. A flask restores a fixed amount up to that maximum. |
 | Endurance | Maximum stamina and recovery rate | Running, attacking, dodging, and blocking draw from the same pool. Endurance scales both ordinary and guarded recovery. |
 | Strength | Heavy-weapon damage | Applies to mace and poleaxe strikes. |
-| Dexterity | Light-weapon damage | Applies to sword strikes and bow shots. |
+| Dexterity | Light-weapon damage | Applies to sword and spear strikes and bow shots. |
 | Intelligence | Spell damage, maximum mana, and mana regeneration | Applies to Firebolt and the mana pool. |
 | Luck | Chance for an eligible foe to drop an item | Applies to the Pib’s Cracked Soul roll on defeat. |
 
 ## Attacks and recovery
 
-The weapon determines the damage attribute. The move determines base damage, stamina cost, stun buildup, and knockback. A heavy swing with the starting sword therefore uses Dexterity and retains the heavy move’s stronger stun and knockback. Stunned foes take bonus damage on the scaled hit.
+The weapon determines the damage attribute. The move determines base damage, stamina cost, stun buildup, and knockback. A heavy sword swing uses Dexterity and retains the heavy move’s stronger stun and knockback. Stunned foes take bonus damage on the scaled hit.
 
 Endurance raises both stamina capacity and recovery rate, each by its own formula. The usual recovery delay still applies after exertion, and holding guard slows recovery. A successful parry restores stamina up to the hero’s maximum.
 
@@ -31,7 +31,7 @@ Defeating a foe awards its soul payout immediately. A foe with an item drop also
 
 The `Stats` type in [game.zig](../src/game.zig) owns the starting attributes and scaling formulas. The same file defines moves, foe rewards, and the combat paths that use them. The resource meters in [hud.zig](../src/hud.zig) read their maximums from the active hero.
 
-The shared node table in [progression.zig](../src/progression.zig) drives the diagram, node details, connectivity and derived attributes. Character progress saves to `character.json` in the Wanderer app-data folder. Each saved allocation refers to a stable node ID. Map travel carries the character while preserving each visited map’s state for that play session. Editor playtests keep their own progression and skip character saves.
+The shared node table in [progression.zig](../src/progression.zig) drives the diagram, node details, connectivity and derived attributes. Resting at a crystal writes that run's checkpoint to its slot in the Wanderer app-data folder. Continue restores the traveler at the crystal and resumes that map's chest, pickup, cleared-vine, cave-in, dialogue, trigger and return-door progress. Each saved allocation refers to a stable node ID. Map travel keeps visited maps in memory for the current play session. Editor playtests keep their own progression and skip checkpoint saves.
 
 ## Equipment and passives
 
@@ -41,10 +41,11 @@ Each hand has equipment slots that the player can cycle independently during pla
 
 | Weapon | Grip | Scaling |
 | --- | --- | --- |
-| Starter sword | One hand | Dexterity |
+| Sword | One hand | Dexterity |
 | Bow | Two hands | Dexterity |
 | Mace | One hand | Strength |
 | Poleaxe | Two hands | Strength |
+| Spear | Two hands | Dexterity |
 | Wand | One hand | Intelligence through the spell. Leaves a hand free for a buckler. |
 | Staff | Two hands | Intelligence through the spell. Improves spell potency more than the wand. |
 

@@ -164,11 +164,11 @@ pub fn byPad(pad: bool, comptime text: anytype) [:0]const u8 {
 pub const bindings = struct {
     pub const lock = Binding.of(.{ .name = "Toggle lock-on", .key = .tab, .mouse = .middle_click, .button = .R3, .pad_label = "Click right stick" });
     pub const target = struct {
-        pub const previous = Binding.of(.{ .name = "Previous target", .key = .z, .button = .@"D-pad down" });
+        pub const previous_key: rl.KeyboardKey = .z;
         pub const next_key: rl.KeyboardKey = .c;
 
         pub fn hint(pad: bool) [:0]const u8 {
-            return if (pad) comptime "Flick right stick / " ++ previous.hint(true) else comptime previous.keys ++ " / " ++ keyLabel(next_key) ++ " or mouse wheel";
+            return if (pad) "Flick right stick" else comptime keyLabel(previous_key) ++ " / " ++ keyLabel(next_key) ++ " or mouse wheel";
         }
     };
     pub const confirm = Binding.of(.{ .name = "Confirm", .key = .enter, .button = .A });
@@ -187,7 +187,8 @@ pub const bindings = struct {
     pub const guard = Binding.of(.{ .name = "Guard / Use left-hand weapon", .key = .l, .mouse = .right_mouse, .button = .LB });
     pub const parry = Binding.of(.{ .name = "Parry", .key = .u, .button = .LT, .pad_label = "LT / L2" });
     pub const roll = Binding.of(.{ .name = "Dodge", .key = .space, .button = .B });
-    pub const heal = Binding.of(.{ .name = "Drink flask", .key = .q, .button = .X });
+    pub const drink_flask = Binding.of(.{ .name = "Drink selected flask", .key = .q, .button = .X });
+    pub const cycle_flask = Binding.of(.{ .name = "Cycle flask", .key = .r, .button = .@"D-pad down" });
     pub const interact = Binding.of(.{ .name = "Interact", .key = .y, .button = .Y });
     pub const advance = Binding.of(.{ .name = "Advance time", .key = .t, .button = .@"D-pad up" });
     pub const pause = Binding.of(.{ .name = "Game menu", .key = .escape, .button = .Select });
@@ -230,6 +231,7 @@ pub const MenuInput = struct {
 pub const Frame = struct {
     input: sim.Input = .{},
     menu: MenuInput = .{},
+    any_button: bool = false,
     dodge_down: bool = false,
     restart: bool = false,
     advance: bool = false,
@@ -355,7 +357,8 @@ const action_bindings = [_]ActionBinding{
     .{ .field = .roll, .binding = bindings.roll },
     .{ .field = .toggle_lock, .binding = bindings.lock },
     .{ .field = .interact, .binding = bindings.interact },
-    .{ .field = .heal, .binding = bindings.heal },
+    .{ .field = .drink_flask, .binding = bindings.drink_flask },
+    .{ .field = .cycle_flask, .binding = bindings.cycle_flask },
 };
 
 fn desktopActions(input: *sim.Input, shift: bool) void {
@@ -411,7 +414,7 @@ pub const Controls = struct {
             .input = .{
                 .move = sim.v(keyAxis(direction_keys.right, direction_keys.left), 0, keyAxis(direction_keys.down, direction_keys.up)),
                 .run = shift,
-                .cycle_target = axisStep(rl.isKeyPressed(bindings.target.next_key) or wheel < 0, rl.isKeyPressed(bindings.target.previous.key) or wheel > 0),
+                .cycle_target = axisStep(rl.isKeyPressed(bindings.target.next_key) or wheel < 0, rl.isKeyPressed(bindings.target.previous_key) or wheel > 0),
             },
             .menu = .{
                 .coarse = shift,
@@ -422,6 +425,12 @@ pub const Controls = struct {
                 .mouse_released = rl.isMouseButtonReleased(.left),
             },
         };
+        if (playing and g.script.wake != null) {
+            frame.any_button = rl.getKeyPressed() != .null;
+            inline for (comptime std.enums.values(rl.MouseButton)) |button| {
+                frame.any_button = frame.any_button or rl.isMouseButtonPressed(button);
+            }
+        }
         desktopActions(&frame.input, shift);
         const releasing_heavy = c.heavy_mouse and bindings.heavy.mouseReleased();
         const releasing_guard = playing and bindings.guard.mouseReleased();
@@ -442,7 +451,9 @@ pub const Controls = struct {
         var pad = c.readPad(dt, Devices);
         c.runButton(&pad, playing);
         c.targetFlick(&pad, playing and g.target != null);
-        return c.combine(frame, pad);
+        frame = c.combine(frame, pad);
+        if (g.state == .dead) frame.input.cycle_flask = false;
+        return frame;
     }
 
     fn runButton(c: *Controls, pad: *Frame, playing: bool) void {
@@ -474,9 +485,9 @@ pub const Controls = struct {
         frame.input.run = frame.input.run or pad.input.run;
         frame.input.heavy_held = frame.input.heavy_held or pad.input.heavy_held;
         frame.input.flick_target = pad.input.flick_target;
-        if (pad.input.cycle_target != 0) frame.input.cycle_target = pad.input.cycle_target;
         frame.input.guard_pressed = frame.input.guard and !c.guard_was_down;
         c.guard_was_down = frame.input.guard;
+        frame.any_button = frame.any_button or pad.any_button;
         inline for (std.meta.fields(MenuInput)) |field|
             @field(frame.menu, field.name) = @field(frame.menu, field.name) or @field(pad.menu, field.name);
         inline for (frame_presses) |name| @field(frame, name) = @field(frame, name) or @field(pad, name);
@@ -578,7 +589,14 @@ fn axis(n: i16) f32 {
     return @as(f32, @floatFromInt(n)) / 32768;
 }
 fn padButtons(move: sim.V, aim: sim.V, buttons: anytype) Frame {
-    var frame = padActions(move, aim, buttons);
+    var frame = Frame{
+        .input = .{ .move = move, .aim = aim },
+        .dodge_down = buttons.down(bindings.roll.button),
+        .menu = .{ .coarse = buttons.down(bindings.coarse.button) },
+    };
+    inline for (comptime std.enums.values(Button)) |button| {
+        frame.any_button = frame.any_button or buttons.pressed(button);
+    }
     inline for (action_bindings) |a| @field(frame.input, @tagName(a.field)) = if (a.held) buttons.down(a.binding.button) else buttons.pressed(a.binding.button);
     frame.input.heavy_held = buttons.down(bindings.heavy.button);
     inline for (frame_presses) |name| @field(frame, name) = buttons.pressed(@field(bindings, name).button);
@@ -590,17 +608,6 @@ fn padButtons(move: sim.V, aim: sim.V, buttons: anytype) Frame {
     return frame;
 }
 
-fn padActions(move: sim.V, aim: sim.V, buttons: anytype) Frame {
-    return .{
-        .input = .{
-            .move = move,
-            .aim = aim,
-            .cycle_target = if (buttons.pressed(bindings.target.previous.button)) -1 else 0,
-        },
-        .dodge_down = buttons.down(bindings.roll.button),
-        .menu = .{ .coarse = buttons.down(bindings.coarse.button) },
-    };
-}
 const NativeButtons = struct {
     current: xi.Gamepad,
     last: xi.Gamepad,
@@ -691,7 +698,11 @@ test "controller edges, trigger threshold, and both motors" {
     try std.testing.expect(left.input.swap_left and !left.input.swap_weapon and left.input.cycle_target == 0);
     try std.testing.expect(!nativeFrame(p, p).input.swap_left);
     p.buttons = @intFromEnum(Button.@"D-pad down");
-    try std.testing.expectEqual(@as(i8, -1), nativeFrame(p, idle).input.cycle_target);
+    const flask = nativeFrame(p, idle);
+    try std.testing.expect(flask.input.cycle_flask and flask.menu.down and flask.input.cycle_target == 0);
+    try std.testing.expect(!nativeFrame(p, p).input.cycle_flask);
+    p.buttons = @intFromEnum(Button.X);
+    try std.testing.expect(nativeFrame(p, idle).input.drink_flask and !nativeFrame(p, p).input.drink_flask);
     try std.testing.expectEqual(@as(u16, 65535), motorSpeed(1));
     try std.testing.expectEqual(@as(u16, 0), motorSpeed(0));
 }
@@ -708,10 +719,11 @@ test "menu stick navigation requires a fresh tilt and controller buttons use pre
     const idle = std.mem.zeroes(xi.Gamepad);
     var p = idle;
     p.buttons = @intFromEnum(Button.Select) | @intFromEnum(Button.A) | @intFromEnum(Button.@"D-pad left");
-    const first = nativeFrame(p, idle).menu;
-    try std.testing.expect(first.pause and first.confirm and first.left and !first.back and !first.tome);
-    const held = nativeFrame(p, p).menu;
-    try std.testing.expect(!held.pause and !held.confirm and !held.left);
+    const first = nativeFrame(p, idle);
+    try std.testing.expect(first.menu.pause and first.menu.confirm and first.menu.left and !first.menu.back and !first.menu.tome);
+    try std.testing.expect(!first.input.drink_flask);
+    const held = nativeFrame(p, p);
+    try std.testing.expect(!held.menu.pause and !held.menu.confirm and !held.menu.left);
     p.buttons = @intFromEnum(Button.Start);
     const tome = nativeFrame(p, idle).menu;
     try std.testing.expect(tome.tome and !tome.pause);
@@ -930,11 +942,14 @@ test "controller-only menu and combat drive the selected XInput motors through i
     const up = @intFromEnum(Button.@"D-pad up");
     const down = @intFromEnum(Button.@"D-pad down");
     const right = @intFromEnum(Button.@"D-pad right");
-    for ([_]u16{ confirm, down, confirm, down, right, confirm, down, 0, down, right, back, 0, back, down, confirm, back, up, 0, up, confirm }) |buttons| {
+    for ([_]u16{ confirm, down, 0, down, confirm, down, right, confirm, down, 0, down, right, back, 0, back, down, confirm, back, up, 0, up, 0, up, confirm, 0, confirm }) |buttons| {
         const frame = Pad.sample(&c, buttons, 0);
         try std.testing.expect(!ui.update(frame.menu, true, mouse, size, sim.tick));
     }
-    try std.testing.expect(ui.screen == .playing and ui.filter.preset == .pixel and ui.filter.isCustom());
+    try std.testing.expect(ui.screen == .slots and ui.filter.preset == .pixel and ui.filter.isCustom());
+    try std.testing.expect(ui.launch != null and ui.launch.?.mode == .new_game and ui.launch.?.slot == .one);
+    ui.launch = null;
+    ui.screen = .playing;
 
     var g = sim.duel(area);
     g.souls = 0;

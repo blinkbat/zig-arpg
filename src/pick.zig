@@ -26,7 +26,7 @@ pub fn placementBound(p: Placement) Bound {
     if (p.kind.foe()) {
         const foe = sim.Foe.fromSpawn(arena.spawnOf(p));
         const marks = foe.marks();
-        return .{ .center = v(foe.pos.x, foe.pos.y + marks.lock, foe.pos.z), .radius = marks.radius() };
+        return .{ .center = marks.lockPoint(foe.pos), .radius = marks.radius() };
     }
     switch (p.kind) {
         .standing_torch, .wall_torch => {
@@ -53,6 +53,7 @@ pub fn placementBound(p: Placement) Bound {
         .brazier => .{ 0.75 * s, 0.5 * s },
         .gate => .{ arena.lintel_y + arena.lintel_size.y / 2, arena.pillar_x + arena.pillar_width / 2 },
         .ramp => .{ 0.6, @max(p.shape.w, p.shape.d) },
+        .location => .{ 0, 0.3 },
         .ladder => .{ 1.6, 0.45 },
         .trunk_bridge, .snag_bridge => .{ 0, p.shape.w / 2 },
         .cave, .vine_cave, .cliff_vines, .cave_exit => .{ @import("cave.zig").height, @import("cave.zig").half_width },
@@ -88,6 +89,24 @@ test "sphere picking preserves the forward ray and includes tangent hits" {
     try std.testing.expectEqual(@as(?f32, null), rayHitsSphere(.{ .position = v(0, 1.5, 0), .direction = direction }, center, 1));
     try std.testing.expectEqual(@as(?f32, 1), rayHitsSphere(.{ .position = v(1, -2, 0), .direction = direction }, center, 1));
     try std.testing.expectEqual(@as(?f32, 0), rayHitsSphere(.{ .position = v(0, -2, 0), .direction = direction }, center, 1));
+}
+
+test "a boulder can be picked on the exposed mesh beyond its collision width" {
+    const Probe = struct {
+        outer: V = v(0, 0, 0),
+
+        pub fn face(p: *@This(), _: @import("wardrobe.zig").Part, a: V, b: V, c: V, _: rl.Color) void {
+            for ([_]V{ a, b, c }) |point| if (calc.lengthXZ(point) > calc.lengthXZ(p.outer)) {
+                p.outer = point;
+            };
+        }
+    };
+    var probe = Probe{};
+    scenery.build(.boulder, 1, .{}, &probe);
+    try std.testing.expect(calc.lengthXZ(probe.outer) > scenery.solid(.boulder).?.half);
+    const bound = placementBound(.{ .kind = .boulder, .x = 0, .z = 0 });
+    const ray = rl.Ray{ .position = probe.outer.add(v(0, 5, 0)), .direction = v(0, -1, 0) };
+    try std.testing.expect(rayHitsSphere(ray, bound.center, bound.radius) != null);
 }
 
 pub const Nearest = struct {

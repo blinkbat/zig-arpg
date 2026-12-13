@@ -62,7 +62,7 @@ pub const School = struct {
             const offset = formation(i, count, p.scale);
             const at = [2]f32{ p.x + offset[0], p.z + offset[1] };
             const depth = calc.between(r, shallowest, deepest);
-            const y = swimHeight(ground, at, depth);
+            const y = if (ground.submergedSegment(s.home, at)) swimHeight(ground, at, depth) else null;
             s.fish.appendAssumeCapacity(.{
                 .offset = offset,
                 .pos = if (y != null) at else s.home,
@@ -101,17 +101,19 @@ pub const School = struct {
             }
         }
         const next = [2]f32{ s.center[0] + s.velocity[0] * dt, s.center[1] + s.velocity[1] * dt };
-        if (ground.wet(next[0], next[1])) {
+        if (ground.submergedSegment(s.center, next)) {
             s.center = next;
         } else {
             s.velocity = .{ 0, 0 };
             s.target = s.pick(ground);
         }
         for (s.fish.slice()) |*f| {
-            var goal = [2]f32{ s.center[0] + f.offset[0], s.center[1] + f.offset[1] };
-            if (!ground.wet(goal[0], goal[1])) goal = s.center;
+            const formation_goal = [2]f32{ s.center[0] + f.offset[0], s.center[1] + f.offset[1] };
+            const direct = ground.submergedSegment(f.pos, formation_goal);
+            const goal = if (direct) formation_goal else s.center;
             const step = [2]f32{ (goal[0] - f.pos[0]) * f.follow_share, (goal[1] - f.pos[1]) * f.follow_share };
             const at = [2]f32{ f.pos[0] + step[0], f.pos[1] + step[1] };
+            if (!direct and !ground.submergedSegment(f.pos, at)) continue;
             f.y = swimHeight(ground, at, f.depth) orelse continue;
             f.pos = at;
             if (step[0] * step[0] + step[1] * step[1] > 1e-8) {
@@ -129,12 +131,12 @@ pub const School = struct {
             const angle = r.float(f32) * std.math.tau;
             const reach = tether * s.scale * if (r.float(f32) < 0.4) 1 else @sqrt(r.float(f32));
             const at = [2]f32{ s.home[0] + @sin(angle) * reach, s.home[1] + @cos(angle) * reach };
-            if (!ground.wet(at[0], at[1])) continue;
+            if (!ground.submergedSegment(s.center, at)) continue;
             for ([_][2]f32{ .{ margin, 0 }, .{ -margin, 0 }, .{ 0, margin }, .{ 0, -margin } }) |o| {
                 if (!ground.wet(at[0] + o[0], at[1] + o[1])) break;
             } else return at;
         }
-        return s.home;
+        return if (ground.submergedSegment(s.center, s.home)) s.home else s.center;
     }
 
     pub fn append(s: *const School, time: f32, opacity: f32, mesh: *paper.Mesh) void {
@@ -266,6 +268,59 @@ test "a school only spawns in water and darts about within its tether without le
     try std.testing.expect(dashes > seconds / 4);
 }
 
+test "a school cannot spawn or swim across a bank into a separate pond" {
+    var map = world.World{ .floor_w = 12, .floor_d = 12 };
+    defer map.deinit();
+    terrain.paint(&map, -1, 1, -1, 0.5, -1);
+    terrain.paint(&map, -1, 1, 1.5, 3, -1);
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.buildSurface(&map);
+    const home = [2]f32{ 0.25, 0.25 };
+    const other = [2]f32{ 0.25, 2.25 };
+    try std.testing.expect(ground.fillAt(&map.terrain, home[0], home[1]));
+    try std.testing.expect(ground.fillAt(&map.terrain, other[0], other[1]));
+    ground.buildSurface(&map);
+    try std.testing.expect(ground.wet(other[0], other[1]) and !ground.wet(home[0], 1));
+    try std.testing.expect(!ground.submergedSegment(home, other));
+
+    var school = School.spawn(.{ .kind = .fish, .x = home[0], .z = home[1], .scale = world.max_scale, .seed = 0 }, ground).?;
+    try std.testing.expectEqual(home, school.fish.constSlice()[0].pos);
+    for (0..@import("game.zig").ticksOf(4)) |_| {
+        school.update(ground);
+        for (school.fish.constSlice()) |fish| try std.testing.expect(fish.pos[1] < 1);
+    }
+}
+
+test "a fish cannot cut across a dry tip at a faceted shore" {
+    var map = world.World{ .floor_w = 12, .floor_d = 12 };
+    defer map.deinit();
+    terrain.paint(&map, -4, 4, -4, 4, -1);
+    const island = terrain.cellAt(0.25, 0.25).?;
+    map.terrain.levels[island] = 0;
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.buildSurface(&map);
+    try std.testing.expect(ground.fillAt(&map.terrain, -1, -1));
+    ground.buildSurface(&map);
+
+    const cut = ground.bend(island, terrain.turnOf(-1, -1)).?.profile.cut[0];
+    const offset: f32 = 0.005;
+    const from = terrain.Point{ cut + 3 * offset, -offset };
+    const to = terrain.Point{ cut - 2 * offset, offset };
+    const around = terrain.Point{ cut - 4 * offset, offset };
+    try std.testing.expect(ground.wet(from[0], from[1]) and ground.wet(to[0], to[1]));
+    try std.testing.expect(!ground.wet((from[0] + to[0]) / 2, 0));
+    var old_path = terrain.March.init(from, to);
+    const sample = old_path.next().?;
+    try std.testing.expect(ground.wet(sample[0], sample[1]));
+    try std.testing.expectEqual(@as(?[2]f32, null), old_path.next());
+    try std.testing.expect(!ground.submergedSegment(from, to));
+    try std.testing.expect(!ground.submergedSegment(to, from));
+    try std.testing.expect(ground.submergedSegment(from, around));
+    try std.testing.expect(ground.submergedSegment(around, from));
+}
+
 test "a school whose dash is blocked by dry ground picks another target" {
     var w = world.World{ .floor_w = 24, .floor_d = 24 };
     defer w.deinit();
@@ -302,6 +357,8 @@ test "fish on a shallow ramp stay between the ramp and the surface" {
     try std.testing.expect(ground.fillAt(&w.terrain, shore, 0.25));
     ground.build(&w);
     try std.testing.expect(ground.surfaceY(shore, 0.25) - bedY(ground, .{ shore, 0.25 }) < bed_clearance);
+    try std.testing.expect(ground.submergedSegment(.{ 4.5, 0.25 }, .{ shore, 0.25 }));
+    try std.testing.expect(!ground.submergedSegment(.{ 4.5, 0.25 }, .{ shore + 0.02, 0.25 }));
 
     const sim = @import("game.zig");
     var school = School.spawn(.{ .kind = .fish, .x = shore, .z = 0.25, .seed = 3 }, ground).?;

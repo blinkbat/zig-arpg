@@ -214,6 +214,10 @@ pub const Frame = struct {
     pub fn point(f: Frame, a: V) V {
         return along(along(along(f.origin, f.x, a.x), f.y, a.y), f.z, a.z);
     }
+
+    pub fn vector(f: Frame, a: V) V {
+        return f.at(V.init(0, 0, 0)).point(a);
+    }
 };
 
 pub fn basis(axis: V, ref: V, limit: ?f32) Basis {
@@ -256,6 +260,10 @@ pub const Marks = struct {
     bar: f32,
     lock: f32,
 
+    pub fn lockPoint(m: Marks, origin: V) V {
+        return V.init(origin.x, origin.y + m.lock, origin.z);
+    }
+
     pub fn radius(m: Marks) f32 {
         return m.bar - m.lock;
     }
@@ -266,17 +274,24 @@ pub const Marks = struct {
 };
 
 // Shape helpers over any writer `p` that has `tri(a, b, c, color)`.
-fn Pigment(comptime P: type) type {
-    const Writer = switch (@typeInfo(P)) {
+fn WriterType(comptime P: type) type {
+    return switch (@typeInfo(P)) {
         .pointer => |info| info.child,
         else => P,
     };
-    return @typeInfo(@TypeOf(Writer.tri)).@"fn".params[4].type.?;
+}
+
+fn Pigment(comptime P: type) type {
+    return @typeInfo(@TypeOf(WriterType(P).tri)).@"fn".params[4].type.?;
 }
 
 pub fn quad(p: anytype, a: V, b: V, c: V, d: V, color: Pigment(@TypeOf(p))) void {
-    p.tri(a, b, c, color);
-    p.tri(a, c, d, color);
+    if (@hasDecl(WriterType(@TypeOf(p)), "emitQuad")) {
+        p.emitQuad(a, b, c, d, color);
+    } else {
+        p.tri(a, b, c, color);
+        p.tri(a, c, d, color);
+    }
 }
 
 pub fn join(p: anytype, a: []const V, b: []const V, color: Pigment(@TypeOf(p))) void {
@@ -353,15 +368,31 @@ pub fn Figure(comptime Map: type) type {
             return q;
         }
 
+        fn posedVertex(p: Self, a: V) Vertex {
+            return .{
+                .p = p.map.point(a),
+                .c = p.mesh.pen,
+                .uv = if (@hasDecl(Map, "uv")) p.map.uv(p.band, a) else uv(p.band, a),
+                .anchor = shadowAnchor(p.shadow_opacity),
+            };
+        }
+
         pub fn vertex(p: Self, a: V) void {
-            p.mesh.anchoredVertex(if (@hasDecl(Map, "uv")) p.map.uv(p.band, a) else uv(p.band, a), p.map.point(a), shadowAnchor(p.shadow_opacity));
+            p.mesh.appendVertices(&.{p.posedVertex(a)});
         }
 
         pub fn tri(p: Self, a: V, b: V, c: V, color: u24) void {
             p.mesh.tint(if (p.flash) flash_color else color, p.alpha);
-            p.vertex(a);
-            p.vertex(b);
-            p.vertex(c);
+            p.mesh.appendVertices(&.{ p.posedVertex(a), p.posedVertex(b), p.posedVertex(c) });
+        }
+
+        fn emitQuad(p: Self, a: V, b: V, c: V, d: V, color: u24) void {
+            p.mesh.tint(if (p.flash) flash_color else color, p.alpha);
+            const first = p.posedVertex(a);
+            const second = p.posedVertex(b);
+            const third = p.posedVertex(c);
+            const fourth = p.posedVertex(d);
+            p.mesh.appendVertices(&.{ first, second, third, first, third, fourth });
         }
 
         pub const quad = file.quad;
@@ -372,6 +403,32 @@ pub fn Figure(comptime Map: type) type {
             file.rod(p, Map.rod_sides, a, b, r0, r1, color);
         }
     };
+}
+
+test "a batched figure quad emits the same posed vertices as two triangles" {
+    const Map = struct {
+        pub fn point(_: @This(), a: V) V {
+            return a.add(V.init(2, 3, 4));
+        }
+
+        pub fn uv(_: @This(), band: u8, a: V) rl.Vector2 {
+            return .init(a.x + @as(f32, @floatFromInt(band)), a.z - a.y);
+        }
+    };
+    var batched = Mesh{};
+    defer batched.deinit();
+    var reference = Mesh{};
+    defer reference.deinit();
+    for ([_]bool{ false, true }) |flash| {
+        const figure = Figure(Map){ .map = .{}, .mesh = batched.start(), .flash = flash, .alpha = 147, .shadow_opacity = 0.55 };
+        const other = Figure(Map){ .map = .{}, .mesh = reference.start(), .flash = flash, .alpha = 147, .shadow_opacity = 0.55 };
+        const points = [_]V{ V.init(-1, 0, 1), V.init(1, 0, 1), V.init(1, 1, 0), V.init(-1, 1, 0) };
+        const color = 0xab875f;
+        figure.banded(2).quad(points[0], points[1], points[2], points[3], color);
+        other.banded(2).tri(points[0], points[1], points[2], color);
+        other.banded(2).tri(points[0], points[2], points[3], color);
+        try std.testing.expectEqualDeep(reference.vertices.items, batched.vertices.items);
+    }
 }
 
 // Anchor Z selects debris motion, plant footing, or shadow coverage with optional baked material coordinates.
@@ -480,6 +537,24 @@ pub fn endVertexArrays() void {
     gl.rlDisableShader();
 }
 
+pub const ModelUniform = struct {
+    location: i32,
+    projection: ?rl.Matrix,
+
+    pub fn init(shader: rl.Shader, projection: rl.Matrix, model: ?i32) ModelUniform {
+        if (model) |location| return .{ .location = location, .projection = null };
+        return .{ .location = shader.locs[@intFromEnum(rl.ShaderLocationIndex.matrix_mvp)], .projection = projection };
+    }
+
+    pub fn put(u: ModelUniform, model: rl.Matrix) void {
+        gl.rlSetUniformMatrix(u.location, if (u.projection) |vp| rl.math.matrixMultiply(model, vp) else model);
+    }
+
+    pub fn reset(u: ModelUniform) void {
+        gl.rlSetUniformMatrix(u.location, u.projection orelse rl.math.matrixIdentity());
+    }
+};
+
 pub fn translucent(comptime draw: anytype, args: anytype) void {
     gl.rlDrawRenderBatchActive();
     gl.rlDisableDepthMask();
@@ -565,6 +640,7 @@ pub const Mesh = struct {
     pub const LayoutKey = struct {
         shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats },
         gear: [2]?@import("progression.zig").Item = @splat(null),
+        lantern: bool = false,
         fitting: wardrobe.Fitting = .{},
         flash: bool = false,
     };
@@ -626,7 +702,11 @@ pub const Mesh = struct {
     }
 
     fn anchoredVertex(m: *Mesh, t: rl.Vector2, p: V, anchor: [3]f32) void {
-        m.vertices.append(std.heap.page_allocator, .{ .p = p, .c = m.pen, .uv = t, .anchor = anchor }) catch {
+        m.appendVertices(&.{.{ .p = p, .c = m.pen, .uv = t, .anchor = anchor }});
+    }
+
+    fn appendVertices(m: *Mesh, vertices: []const Vertex) void {
+        m.vertices.appendSlice(std.heap.page_allocator, vertices) catch {
             m.out_of_memory = true;
         };
     }

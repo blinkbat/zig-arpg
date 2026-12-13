@@ -6,7 +6,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = v(0, 0, 0);
 
-pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust };
+pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip };
 
 pub fn particleColor(base: rl.Color, remaining: f32) rl.Color {
     const life = std.math.clamp(remaining, 0, 1);
@@ -43,6 +43,8 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .spark = .{ .size = .{ 0.035, 0.085 }, .gravity = 14, .bounce = .{ .up = 0.38, .keep = 0.58 } },
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
     .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drifts = true },
+    .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drifts = true, .rise_cap = 0.9 },
+    .stone_chip = .{ .life = .{ 0.48, 0.95 }, .height = .{ 0.06, 0.30 }, .size = .{ 0.06, 0.13 }, .gravity = 15, .bounce = .{ .up = 0.32, .keep = 0.55 } },
     .ember = .{ .gravity = 2 },
     .heal = .{ .gravity = 2 },
     .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.1, 0.2 }, .gravity = 11, .fluid = .goo, .share = 0.3 },
@@ -126,7 +128,8 @@ pub const Stain = struct {
 };
 
 pub const Effects = struct {
-    particles: [160]Particle = @splat(.{}),
+    pub const particle_capacity = 160;
+    particles: [particle_capacity]Particle = @splat(.{}),
     stains: [96]Stain = @splat(.{}),
     next_particle: usize = 0,
     next_stain: usize = 0,

@@ -5,6 +5,7 @@ const sim = @import("game.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const wood = @import("trunks.zig");
+const workers = @import("workers.zig");
 const V = @import("raylib").Vector3;
 const v = V.init;
 const gpa = std.heap.page_allocator;
@@ -86,6 +87,7 @@ const TerrainSearch = struct {
 pub const Navigation = struct {
     searches: [2]TerrainSearch = .{ .{}, .{} },
     routes: Routes = .{},
+    routes_dirty: bool = false,
     spare: usize = 0,
 
     pub fn refill(self: *Navigation) void {
@@ -103,6 +105,15 @@ pub const Navigation = struct {
     pub fn replaceRoutes(self: *Navigation, routes: Routes) void {
         self.routes.deinit();
         self.routes = routes;
+        self.routes_dirty = false;
+        self.invalidateTerrain();
+    }
+
+    pub fn invalidateRoutes(self: *Navigation) void {
+        self.routes_dirty = true;
+    }
+
+    pub fn invalidateTerrain(self: *Navigation) void {
         for (&self.searches) |*search| {
             search.goal = null;
             search.classify = .unneeded;
@@ -205,6 +216,11 @@ pub const Navigation = struct {
 
     fn routeAroundBlocks(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, clear_height: bool) V {
         if (clear_height and clearWalkAbove(layout, from, to, null, actor_radius)) return to;
+        if (self.routes_dirty) {
+            self.routes.deinit();
+            self.routes = Routes.build(layout) catch .{};
+            self.routes_dirty = false;
+        }
         const graph = &self.routes;
         const to_goal = graph.toGoal(layout, to);
         var count: usize = 0;
@@ -218,7 +234,7 @@ pub const Navigation = struct {
         var nearest = std.PriorityQueue(Routes.Candidate, void, Routes.Candidate.order).fromOwnedSlice(no_growth.allocator(), graph.candidates[0..count], {});
         while (nearest.removeOrNull()) |c| {
             const p = graph.points[c.point];
-            if (clearWalkAbove(layout, from, p, null, actor_radius) and raisedObstruction(layout, ground, from, p) == null) return p;
+            if (clearRaisedLeg(layout, ground, from, p)) return p;
         }
         return if (clear_height) to else from;
     }
@@ -313,7 +329,7 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
 }
 
 fn clearRaisedLeg(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) bool {
-    return ground.direct(.{ a.x, a.y, a.z }, .{ b.x, b.z }) and clearWalkAbove(c, a, b, null, actor_radius) and raisedObstruction(c, ground, a, b) == null;
+    return clearWalkAbove(c, a, b, null, actor_radius) and ground.direct(.{ a.x, a.y, a.z }, .{ b.x, b.z }) and raisedObstruction(c, ground, a, b) == null;
 }
 
 fn raisedDetour(c: *const Layout, ground: *const terrain.Ground, from: V, to: V, box: arena.Block) ?V {
@@ -422,6 +438,32 @@ pub const Routes = struct {
         return graph.distances[slot * n ..][0..n];
     }
 
+    const Edges = struct {
+        const parallel_min = 128;
+
+        graph: *const Routes,
+        layout: *const Layout,
+
+        fn fill(edges: *const Edges, first: usize, end: usize) void {
+            const graph = edges.graph;
+            for (first..end) |i| {
+                const a = graph.points[i];
+                const row = graph.betweenRow(i);
+                row[i] = 0;
+                for (graph.points[i + 1 ..], row[i + 1 ..]) |b, *d| {
+                    d.* = if (clearWalkIn(edges.layout, a, b)) distXZ(a, b) else std.math.inf(f32);
+                }
+            }
+        }
+
+        fn mirror(edges: *const Edges, first: usize, end: usize) void {
+            const graph = edges.graph;
+            for (first..end) |i| {
+                for (graph.betweenRow(i)[0..i], 0..) |*d, j| d.* = graph.betweenRow(j)[i];
+            }
+        }
+    };
+
     pub fn build(c: *const Layout) !Routes {
         var graph = Routes{};
         errdefer graph.deinit();
@@ -430,13 +472,13 @@ pub const Routes = struct {
         graph.between = try gpa.alloc(f32, n * n);
         graph.distances = try gpa.alloc(f32, n * graph.goals.len);
         graph.candidates = try gpa.alloc(Candidate, n);
-        for (graph.points, 0..) |a, i| {
-            graph.betweenRow(i)[i] = 0;
-            for (graph.points[i + 1 ..], i + 1..) |b, j| {
-                const d = if (clearWalkIn(c, a, b)) distXZ(a, b) else std.math.inf(f32);
-                graph.betweenRow(i)[j] = d;
-                graph.betweenRow(j)[i] = d;
-            }
+        const edges = Edges{ .graph = &graph, .layout = c };
+        if (n >= Edges.parallel_min) {
+            workers.split(n, 16, &edges, Edges.fill);
+            workers.split(n, 32, &edges, Edges.mirror);
+        } else {
+            edges.fill(0, n);
+            edges.mirror(0, n);
         }
         const lane_count = 8;
         const Lane = @Vector(lane_count, f32);
@@ -554,6 +596,24 @@ test "pursuit sees the uphill edge of an arch before its center" {
     try std.testing.expect(scene.groundMap().direct(.{ from.x, from.y, from.z }, .{ to.x, to.z }));
     try std.testing.expect(raisedObstruction(&scene.loaded_layout, scene.groundMap(), from, to) != null);
     try std.testing.expect(!std.meta.eql(to, scene.pursuitTarget(from, to, false, null)));
+}
+
+test "pursuit rejects a shorter waypoint behind a cliff" {
+    var map = world.World{ .floor_w = 12, .floor_d = 12 };
+    defer map.deinit();
+    terrain.paint(&map, 1, 2.5, -1.5, 1.5, 1);
+    _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0 });
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+
+    const from = v(0.49, 0, -3);
+    const goal = v(0.49, 0, 3);
+    const ground = scene.groundMap();
+    try std.testing.expect(ground.direct(.{ from.x, from.y, from.z }, .{ goal.x, goal.z }));
+    const first = scene.pursuitTarget(from, goal, false, null);
+    try std.testing.expect(first.x < 0);
+    try std.testing.expect(ground.direct(.{ from.x, from.y, from.z }, .{ first.x, first.z }));
 }
 
 test "pursuit routes around successive walls on uneven terrain" {
@@ -738,11 +798,16 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
     defer scene.destroy();
     var w = try world.loadBundled(world.fixture_map);
     defer w.deinit();
+    for (0..16) |i| {
+        const x = @as(f32, @floatFromInt(i % 8)) * 6 - 21;
+        const z = @as(f32, @floatFromInt(i / 8)) * 4 + 18;
+        _ = try w.add(.{ .kind = .boulder, .x = x, .z = z });
+    }
     try scene.loadEditor(&w);
     try std.testing.expectEqual(@as(usize, 0), scene.navigation.routes.points.len);
     try scene.load(&w);
     const n = scene.navigation.routes.points.len;
-    try std.testing.expect(n > 1);
+    try std.testing.expect(n >= Routes.Edges.parallel_min);
     const pairs = try std.testing.allocator.alloc(f32, n * n);
     defer std.testing.allocator.free(pairs);
     for (scene.navigation.routes.points, 0..) |a, i| {
@@ -758,6 +823,7 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
             for (row, through) |*d, from_k| d.* = @min(d.*, to_k + from_k);
         }
     }
+    try std.testing.expectEqualSlices(f32, pairs, scene.navigation.routes.between);
     const pillar = scene.gates()[0].pillars()[0];
     const face = pillar.z + pillar.d + arena.body_clearance;
     const inside = v(pillar.x, 0, face - 0.001);

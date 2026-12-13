@@ -69,9 +69,16 @@ pub const BoxSelect = struct {
 };
 
 // The placement under the cursor: the sphere the ray passes closest to the centre of, relative to its size.
-fn pick(e: *const Editor, ray: rl.Ray, bounds: []pick_math.Bound, rebuild: bool) ?u32 {
+fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []pick_math.Bound, rebuild: bool) ?u32 {
     var near = pick_math.Nearest{};
+    var location: ?u32 = null;
     for (e.map.placements.items, 0..) |*p, i| {
+        if (p.kind == .location) {
+            if (surface) |at| {
+                if (p.region().contains(at.x, at.z)) location = p.id;
+            }
+            continue;
+        }
         if (p.kind.bridge()) {
             const span = e.bridgeLayout(p.*);
             const at = span.deckHit(ray) orelse continue;
@@ -85,7 +92,8 @@ fn pick(e: *const Editor, ray: rl.Ray, bounds: []pick_math.Bound, rebuild: bool)
         }
     }
     if (pick_math.rayHitsSphere(ray, e.startPickCenter(), editor.start_marker.pick_radius)) |s| if (s < near.score) return start_id;
-    return if (near.index) |i| e.map.placements.items[i].id else null;
+    if (near.index) |i| return e.map.placements.items[i].id;
+    return location;
 }
 
 test "right-clicking a bridge tip sets only that bridge's felling bank and undoes in one step" {
@@ -112,6 +120,37 @@ test "right-clicking a bridge tip sets only that bridge's felling bank and undoe
     try std.testing.expect(!e.map.at(a).?.fell_from_far);
     _ = try e.stepHistory(false, true);
     try std.testing.expect(e.map.at(a).?.fell_from_far);
+}
+
+test "location picks follow the terrain hit and canceled drags cannot place" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const bed = try e.map.add(.{ .kind = .location, .x = 4, .z = 3, .shape = .{ .w = 1, .d = 1 } });
+    const surface = try e.map.add(.{ .kind = .location, .x = 6, .z = 3, .shape = .{ .w = 1, .d = 1 } });
+    const ray = rl.Ray{ .position = v(10, 6, 3), .direction = v(-0.6, -0.8, 0) };
+    var tool = Tool{ .location_from = v(4, 0, 3) };
+    defer tool.deinit();
+    try std.testing.expectEqual(bed, tool.pickAt(&e, ray, v(4, 0, 3)).?);
+    try std.testing.expectEqual(surface, tool.pickAt(&e, ray, v(6, 1, 3)).?);
+    try tool.finishGesture(&e);
+    try std.testing.expect(tool.location_from == null);
+}
+
+test "a pick prefers scene objects and falls back to the last overlapping location" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    _ = try e.place(.{ .kind = .location, .x = 4, .z = 3, .shape = .{ .w = 6, .d = 4 } });
+    const location = try e.place(.{ .kind = .location, .x = 4, .z = 3, .shape = .{ .w = 4, .d = 2 } });
+    var tool = Tool{};
+    defer tool.deinit();
+    const ray = downAt(4, 3);
+    const ground = v(4, 0, 3);
+    try std.testing.expectEqual(@as(?u32, location), tool.pickAt(&e, ray, ground));
+    e.moveStart(4, 3);
+    try std.testing.expectEqual(@as(?u32, start_id), tool.pickAt(&e, ray, ground));
+    e.moveStart(0, 0);
+    const tree = try e.place(.{ .kind = .tree, .x = 4, .z = 3 });
+    try std.testing.expectEqual(@as(?u32, tree), tool.pickAt(&e, ray, ground));
 }
 
 test "a bridge context menu picks from the ground after an undo on release" {
@@ -177,6 +216,7 @@ const Stamp = struct { x: f32, z: f32, brush: editor.Brush, armed: editor.Armed,
 pub const Tool = struct {
     drag: ?Drag = null,
     box: ?BoxSelect = null,
+    location_from: ?V = null,
     hover: ?u32 = null,
     wheel_idle: f32 = 0,
     wheel_mode: ?Field = null,
@@ -188,7 +228,7 @@ pub const Tool = struct {
     cursor: ?V = null,
     right_press: ?rl.Vector2 = null,
     ground_hit: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
-    pick_hit: ?struct { ray: rl.Ray, revision: SceneRevision, id: ?u32 } = null,
+    pick_hit: ?struct { ray: rl.Ray, revision: SceneRevision, surface: ?V, id: ?u32 } = null,
     pick_bounds: std.ArrayListUnmanaged(pick_math.Bound) = .{},
     pick_bounds_revision: ?editor.PlacementRevision = null,
 
@@ -206,10 +246,10 @@ pub const Tool = struct {
         t.pick_bounds.deinit(gpa);
     }
 
-    fn pickAt(t: *Tool, e: *const Editor, ray: rl.Ray) ?u32 {
+    fn pickAt(t: *Tool, e: *const Editor, ray: rl.Ray, surface: ?V) ?u32 {
         const revision = e.sceneRevision();
         if (t.pick_hit) |hit| {
-            if (std.meta.eql(revision, hit.revision) and std.meta.eql(ray, hit.ray)) return hit.id;
+            if (std.meta.eql(revision, hit.revision) and std.meta.eql(ray, hit.ray) and std.meta.eql(surface, hit.surface)) return hit.id;
         }
         const rebuild = !std.meta.eql(t.pick_bounds_revision, @as(?editor.PlacementRevision, revision.geometry));
         if (rebuild) {
@@ -217,8 +257,8 @@ pub const Tool = struct {
             t.pick_bounds.resize(gpa, count) catch t.pick_bounds.clearRetainingCapacity();
             t.pick_bounds_revision = if (t.pick_bounds.items.len == count) revision.geometry else null;
         }
-        const id = pick(e, ray, t.pick_bounds.items, rebuild);
-        t.pick_hit = .{ .ray = ray, .revision = revision, .id = id };
+        const id = pick(e, ray, surface, t.pick_bounds.items, rebuild);
+        t.pick_hit = .{ .ray = ray, .revision = revision, .surface = surface, .id = id };
         return id;
     }
 
@@ -248,6 +288,8 @@ pub const Tool = struct {
         if (t.drag) |d| if (d.started) try e.finishPlacementGesture();
         t.drag = null;
         t.box = null;
+        if (t.location_from != null) e.ghost = null;
+        t.location_from = null;
         t.right_press = null;
         try e.endGesture();
     }
@@ -265,6 +307,8 @@ pub const Tool = struct {
     }
 
     fn moveDrag(t: *Tool, e: *Editor, dx: f32, dz: f32) void {
+        const revision = e.sceneRevision().geometry;
+        var refresh_bounds = !e.ground_stale and std.meta.eql(t.pick_bounds_revision, @as(?editor.PlacementRevision, revision));
         const moves_start = e.selected(start_id);
         const inf = std.math.inf(f32);
         var min_x = if (moves_start) t.start_origin.x else inf;
@@ -282,7 +326,8 @@ pub const Tool = struct {
         for ([_]bool{ false, true }) |cliff| {
             for (t.originals.items) |o| {
                 if (o.kind.cliff() != cliff) continue;
-                const p = e.map.get(o.id) orelse continue;
+                const index = e.map.indexOf(o.id) orelse continue;
+                const p = &e.map.placements.items[index];
                 const x = o.x + shift_x;
                 const z = o.z + shift_z;
                 if (p.x == x and p.z == z) continue;
@@ -293,9 +338,12 @@ pub const Tool = struct {
                     e.orient(p);
                 }
                 e.touchGeometry(o.id, p.kind);
+                if (p.kind.landform()) refresh_bounds = false;
+                if (refresh_bounds and p.kind != .location and !p.kind.bridge()) t.pick_bounds.items[index] = e.bound(p.*);
             }
         }
         if (moves_start) e.moveStart(t.start_origin.x + shift_x, t.start_origin.z + shift_z);
+        if (refresh_bounds) t.pick_bounds_revision = e.sceneRevision().geometry;
     }
 
     fn dragShift(delta: f32, low: f32, high: f32, half: f32) f32 {
@@ -311,8 +359,34 @@ pub const Tool = struct {
         const hit = t.hitGround(in.ray, e.groundNow(), pick_layer);
         const last_cursor = t.cursor;
         t.cursor = if (in.over_ui) null else hit;
-        t.hover = if (in.over_ui) null else t.pickAt(e, in.ray);
+        t.hover = if (in.over_ui) null else t.pickAt(e, in.ray, hit);
         if (hit) |h| e.rollGhost(h.x, h.z) else e.ghost = null;
+        if (!std.meta.eql(e.armed, editor.Armed{ .kind = .location })) t.location_from = null;
+        if (t.location_from) |from| {
+            if (in.escape) {
+                t.location_from = null;
+                e.ghost = null;
+                return .none;
+            }
+            if (t.cursor) |hit_point| if (e.ghost) |*g| {
+                var to = hit_point;
+                e.map.floor().clamp(&to.x, &to.z);
+                g.x = (from.x + to.x) / 2;
+                g.z = (from.z + to.z) / 2;
+                g.shape.w = @max(world.limits(.location, .w).?[0], @abs(from.x - to.x));
+                g.shape.d = @max(world.limits(.location, .d).?[0], @abs(from.z - to.z));
+            };
+            if (!in.down) {
+                t.location_from = null;
+                if (t.cursor != null and e.ghost != null) {
+                    if (try e.placeGhost()) |id| {
+                        e.arm(.none);
+                        e.select(id, false);
+                    } else e.refuse(e.ghost_state, .location);
+                }
+            }
+            return .none;
+        }
 
         if (t.wheel_mode != null) {
             t.wheel_idle += in.dt;
@@ -369,7 +443,13 @@ pub const Tool = struct {
         } else if (in.pressed and !in.over_ui) {
             try t.endWheel(e);
             switch (e.armed) {
-                .kind => |kind| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
+                .kind => |kind| if (kind == .location) {
+                    if (hit) |point| {
+                        var from = point;
+                        e.map.floor().clamp(&from.x, &from.z);
+                        t.location_from = from;
+                    }
+                } else if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
                 .ground, .cover => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
@@ -410,7 +490,7 @@ pub const Tool = struct {
                 try t.endWheel(e);
                 if (e.gesture == null) {
                     const surface = t.hitGround(in.ray, e.groundNow(), .surface);
-                    t.hover = t.pickAt(e, in.ray);
+                    t.hover = t.pickAt(e, in.ray, surface);
                     const picked = if (t.hover) |id| e.map.at(id) else null;
                     const at = if (picked != null and picked.?.kind.bridge()) e.bridgeLayout(picked.?).deckHit(in.ray) else surface;
                     if (e.menu(in.mouse, t.hover, at)) |m| return .{ .menu = m };
@@ -464,6 +544,49 @@ fn downAt(x: f32, z: f32) rl.Ray {
     return .{ .position = v(x, 10, z), .direction = v(0, -1, 0) };
 }
 
+test "dragging a location creates one selectable rectangle and one undo entry" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    e.arm(.{ .kind = .location });
+    var in = frameAt(2, 3, .{ .x = 50, .y = 50 });
+    in.pressed = true;
+    in.down = true;
+    _ = try t.update(&e, in);
+    in = frameAt(6, 8, .{ .x = 90, .y = 100 });
+    in.released = true;
+    _ = try t.update(&e, in);
+    const id = e.lead() orelse return error.NoSelectedLocation;
+    const location = e.map.at(id).?;
+    try testing.expectEqual(world.Region{ .x0 = 2, .z0 = 3, .x1 = 6, .z1 = 8 }, location.region());
+    try testing.expectEqual(id, t.pickAt(&e, downAt(3, 4), v(3, 0, 4)).?);
+    _ = try e.undo();
+    try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+}
+
+test "location drag endpoints stay inside the active map" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    const floor = e.map.floor();
+    e.arm(.{ .kind = .location });
+    var press = frameAt(-3 * floor.hx, -3 * floor.hz, .{ .x = 20, .y = 20 });
+    press.pressed = true;
+    press.down = true;
+    _ = try t.update(&e, press);
+    var release = frameAt(3 * floor.hx, 3 * floor.hz, .{ .x = 90, .y = 100 });
+    release.released = true;
+    _ = try t.update(&e, release);
+    const location = e.map.at(e.lead() orelse return error.NoSelectedLocation).?;
+    try testing.expectEqual(world.Region{ .x0 = -floor.hx, .z0 = -floor.hz, .x1 = floor.hx, .z1 = floor.hz }, location.region());
+    const data = try e.map.text();
+    defer std.heap.page_allocator.free(data);
+    var roundtrip = try world.parse(data);
+    roundtrip.deinit();
+}
+
 test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     var e = Editor{};
     defer e.deinit();
@@ -473,15 +596,15 @@ test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     const right = try e.place(.{ .kind = .tree, .x = 7, .z = 3 });
     const left_ray = downAt(-8, 3);
     const right_ray = downAt(7, 3);
-    try testing.expectEqual(@as(?u32, left), tool.pickAt(&e, left_ray));
+    try testing.expectEqual(@as(?u32, left), tool.pickAt(&e, left_ray, null));
     const revision = tool.pick_bounds_revision.?;
-    try testing.expectEqual(@as(?u32, right), tool.pickAt(&e, right_ray));
+    try testing.expectEqual(@as(?u32, right), tool.pickAt(&e, right_ray, null));
     try testing.expectEqual(revision, tool.pick_bounds_revision.?);
 
     const start_ray = downAt(4, 5);
-    try testing.expectEqual(@as(?u32, null), tool.pickAt(&e, start_ray));
+    try testing.expectEqual(@as(?u32, null), tool.pickAt(&e, start_ray, null));
     e.moveStart(4, 5);
-    try testing.expectEqual(@as(?u32, start_id), tool.pickAt(&e, start_ray));
+    try testing.expectEqual(@as(?u32, start_id), tool.pickAt(&e, start_ray, null));
     try testing.expectEqual(revision, tool.pick_bounds_revision.?);
 
     e.select(left, false);
@@ -493,8 +616,8 @@ test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     };
     e.editSelection(@as(f32, -3), Move.to);
     try e.endGesture();
-    try testing.expectEqual(@as(?u32, null), tool.pickAt(&e, left_ray));
-    try testing.expectEqual(@as(?u32, left), tool.pickAt(&e, downAt(-3, 3)));
+    try testing.expectEqual(@as(?u32, null), tool.pickAt(&e, left_ray, null));
+    try testing.expectEqual(@as(?u32, left), tool.pickAt(&e, downAt(-3, 3), null));
     try testing.expectEqual(e.sceneRevision().geometry, tool.pick_bounds_revision.?);
     try testing.expect(!std.meta.eql(revision, tool.pick_bounds_revision.?));
 }
@@ -555,8 +678,13 @@ test "a held ramp drag invalidates ground only when the ramp moves" {
     const id = try e.place(.{ .kind = .ramp, .x = 0, .z = 0, .shape = jitter.defaultShape(.ramp) });
     e.select(id, false);
     try t.beginDrag(&e);
+    _ = t.pickAt(&e, downAt(0, 0), null);
+    const old_bounds = t.pick_bounds_revision;
     t.moveDrag(&e, 1, 0);
+    try testing.expectEqual(old_bounds, t.pick_bounds_revision);
     const built = e.groundNow().serial;
+    _ = t.pickAt(&e, downAt(1, 0), null);
+    try testing.expectEqual(e.sceneRevision().geometry, t.pick_bounds_revision.?);
     const revision = e.placement_serial;
     t.moveDrag(&e, 1, 0);
     try testing.expectEqual(built, e.groundNow().serial);
@@ -632,19 +760,40 @@ test "a stationary pick follows placement edits, undo, the start marker and map 
     defer t.deinit();
     const ray = downAt(4, 2);
     _ = e.groundNow();
-    try testing.expectEqual(null, t.pickAt(&e, ray));
+    try testing.expectEqual(null, t.pickAt(&e, ray, null));
     const id = try e.place(.{ .kind = .pib, .x = 4, .z = 2 });
-    try testing.expectEqual(id, t.pickAt(&e, ray).?);
+    try testing.expectEqual(id, t.pickAt(&e, ray, null).?);
     e.select(id, false);
     try e.deleteSelection();
-    try testing.expectEqual(null, t.pickAt(&e, ray));
+    try testing.expectEqual(null, t.pickAt(&e, ray, null));
     _ = try e.undo();
-    try testing.expectEqual(id, t.pickAt(&e, ray).?);
+    try testing.expectEqual(id, t.pickAt(&e, ray, null).?);
     e.reset(.{}, "");
-    try testing.expectEqual(null, t.pickAt(&e, ray));
+    try testing.expectEqual(null, t.pickAt(&e, ray, null));
     e.moveStart(4, 2);
-    try testing.expectEqual(start_id, t.pickAt(&e, ray).?);
-    try testing.expectEqual(null, t.pickAt(&e, downAt(8, 2)));
+    try testing.expectEqual(start_id, t.pickAt(&e, ray, null).?);
+    try testing.expectEqual(null, t.pickAt(&e, downAt(8, 2), null));
+}
+
+test "dragging an object refreshes only its pick bound and keeps hover current" {
+    var e = Editor{};
+    defer e.deinit();
+    var tool = Tool{};
+    defer tool.deinit();
+    const moving = try e.place(.{ .kind = .tree, .x = 4, .z = 2 });
+    const standing = try e.place(.{ .kind = .tree, .x = -4, .z = 2 });
+    _ = e.groundNow();
+    try testing.expectEqual(@as(?u32, moving), tool.pickAt(&e, downAt(4, 2), null));
+    const stationary_bound = tool.pick_bounds.items[1];
+    e.select(moving, false);
+    try tool.beginDrag(&e);
+    tool.moveDrag(&e, 3, 0);
+    try testing.expectEqual(e.sceneRevision().geometry, tool.pick_bounds_revision.?);
+    try testing.expectEqual(stationary_bound, tool.pick_bounds.items[1]);
+    try testing.expectEqual(e.bound(e.map.at(moving).?), tool.pick_bounds.items[0]);
+    try testing.expectEqual(@as(?u32, null), tool.pickAt(&e, downAt(4, 2), null));
+    try testing.expectEqual(@as(?u32, moving), tool.pickAt(&e, downAt(7, 2), null));
+    try testing.expectEqual(@as(?u32, standing), tool.pickAt(&e, downAt(-4, 2), null));
 }
 
 test "finishing an edit for a file command validates drags and banks paint and gauges" {

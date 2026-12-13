@@ -125,7 +125,7 @@ fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
     return switch (cap) {
         .gates, .braziers, .spawns, .bridges => .view,
         .items, .chests, .crystals, .birds, .rats, .schools, .caves => .game,
-        .ramps, .ladders, .trees, .ruins, .props => null,
+        .ramps, .ladders, .trees, .ruins, .props, .locations => null,
     };
 }
 
@@ -290,7 +290,8 @@ pub const View = struct {
 
     // The renderer already holds the baked grove for this map.
     pub fn adopt(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
-        try area.loadEditor(&e.map);
+        const ground = e.groundNow();
+        try area.loadEditorOn(&e.map, ground);
         renderer.dropCachedShadows();
         view.last_collection = null;
         view.map_serial = e.map_serial;
@@ -300,7 +301,7 @@ pub const View = struct {
         view.bake_failure = null;
         e.changes.clearRetainingCapacity();
         e.floor_changed = false;
-        view.ground_serial = e.groundNow().serial;
+        view.ground_serial = ground.serial;
         buildRim(&view.rim, e);
         view.seats = seatHash(e);
     }
@@ -548,6 +549,7 @@ pub const View = struct {
     }
 
     fn collectOne(view: *View, p: Placement, ground: *const arena.terrain.Ground, c: *Collection, area: *arena.Arena) !void {
+        if (p.kind == .location) return;
         if (p.kind.bridge()) {
             actorList(view, .bridges).append(arena.bridge.Span.layout(p, ground, area.cuts().fitting(p))) catch {};
             return;
@@ -559,7 +561,9 @@ pub const View = struct {
         if (!grove.baked(p.kind)) return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), ground);
         if (p.id != world.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
-        const matrices = grove.liveMatrices(p, ground, c.recipes, batch.items);
+        var posed = p;
+        posed.lift += arena.DropBoulder.editorLift(&p);
+        const matrices = grove.liveMatrices(posed, ground, c.recipes, batch.items);
         const debris_anchor = if (p.kind.floating()) grove.floatingAnchor(p, ground.seat(p), ground) else v(0, 0, 0);
         for (batch.items, matrices.constSlice()) |item, matrix| {
             if (item.count == 0) continue;
@@ -585,7 +589,7 @@ pub const View = struct {
             .braziers => actorList(view, .braziers).append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
             .spawns => actorList(view, .spawns).append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
             .ramps, .ladders => {},
-            .trees, .ruins, .props, .caves, .bridges => unreachable,
+            .trees, .ruins, .props, .caves, .bridges, .locations => unreachable,
         }
     }
 
@@ -617,30 +621,23 @@ fn drawLive(ctx: *const anyopaque, shader: rl.Shader, pass: lighting.Renderer.Li
     if (view.draws.items.len == 0) return;
     const view_projection = paper.beginVertexArrays(shader, gl.rlGetTextureIdDefault());
     defer paper.endVertexArrays();
-    const mvp_location = shader.locs[@intFromEnum(rl.ShaderLocationIndex.matrix_mvp)];
+    const transform = paper.ModelUniform.init(shader, view_projection, if (pass == .surface) pass.surface.model else null);
+    defer transform.reset();
     var debris_anchor = v(0, 0, 0);
     for (view.draws.items) |d| {
         if (pass == .shadow and !d.casts_shadow) continue;
         const array = d.array orelse continue;
-        switch (pass) {
-            .surface => |locations| {
-                gl.rlSetUniformMatrix(locations.model, d.matrix);
-                if (!std.meta.eql(debris_anchor, d.debris_anchor)) {
-                    debris_anchor = d.debris_anchor;
-                    gl.rlSetUniform(locations.debris_anchor, &debris_anchor, @intFromEnum(rl.ShaderUniformDataType.vec3), 1);
-                }
-            },
-            .shadow => gl.rlSetUniformMatrix(mvp_location, rl.math.matrixMultiply(d.matrix, view_projection)),
+        transform.put(d.matrix);
+        if (pass == .surface and !std.meta.eql(debris_anchor, d.debris_anchor)) {
+            debris_anchor = d.debris_anchor;
+            gl.rlSetUniform(pass.surface.debris_anchor, &debris_anchor, @intFromEnum(rl.ShaderUniformDataType.vec3), 1);
         }
         var once = paper.Run.Once{ .run = d.run };
         array.drawRuns(&once);
     }
-    if (pass == .surface) {
-        gl.rlSetUniformMatrix(pass.surface.model, rl.math.matrixIdentity());
-        if (debris_anchor.z < 0) {
-            const clear = v(0, 0, 0);
-            gl.rlSetUniform(pass.surface.debris_anchor, &clear, @intFromEnum(rl.ShaderUniformDataType.vec3), 1);
-        }
+    if (pass == .surface and debris_anchor.z < 0) {
+        const clear = v(0, 0, 0);
+        gl.rlSetUniform(pass.surface.debris_anchor, &clear, @intFromEnum(rl.ShaderUniformDataType.vec3), 1);
     }
 }
 
@@ -673,6 +670,9 @@ pub const Outlines = struct {
         if (selection_changed) {
             o.segments.clearRetainingCapacity();
             o.selection_builds += 1;
+            for (e.map.placements.items) |*p| {
+                if (p.kind == .location and !e.selected(p.id)) try o.outline(e, p.*, ui.water_blue);
+            }
             for (e.selection.items) |id| {
                 const p = e.map.at(id) orelse continue;
                 try o.outline(e, p, ui.chosen);
@@ -690,6 +690,10 @@ pub const Outlines = struct {
     }
 
     fn outline(o: *Outlines, e: *const editor.Editor, p: Placement, color: rl.Color) !void {
+        if (p.kind == .location) {
+            const r = p.region();
+            return eachSide(&[_][2]f32{ .{ r.x0, r.z0 }, .{ r.x1, r.z0 }, .{ r.x1, r.z1 }, .{ r.x0, r.z1 } }, Unplaced{}, LocationOutline{ .e = e, .listed = .{ .outlines = o, .color = color } });
+        }
         if (p.kind.bridge()) {
             const span = arena.bridge.Span.of(p, e.builtGround(), .{});
             const shade = if (span.usable) color else ui.refused;
@@ -720,6 +724,22 @@ pub const Outlines = struct {
 
     fn draw(segments: []const Segment) void {
         for (segments) |s| rl.drawLine3D(s.a, s.b, s.color);
+    }
+};
+
+const LocationOutline = struct {
+    e: *const editor.Editor,
+    listed: Listed,
+
+    fn side(o: LocationOutline, a: [2]f32, b: [2]f32) !void {
+        const steps = if (o.e.ground_stale or o.e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
+        var from = o.e.overlayPoint(a[0], a[1]);
+        for (1..steps + 1) |i| {
+            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+            const to = o.e.overlayPoint(std.math.lerp(a[0], b[0], t), std.math.lerp(a[1], b[1], t));
+            try o.listed.side(from, to);
+            from = to;
+        }
     }
 };
 
@@ -993,6 +1013,29 @@ test "bird and pickup edits reach the editor and playtest without rebaking the g
     try std.testing.expectEqual(view.game.items.get(0).pos, play.items.get(0).pos);
 }
 
+test "placing a location updates outlines without reloading the arena or baking" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var view = View{};
+    defer view.deinit();
+    var renderer: lighting.Renderer = undefined;
+    renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    defer renderer.grove.deinit();
+    try view.adopt(&e, &renderer, area);
+    const arena_serial = area.groundMap().serial;
+
+    _ = try e.place(.{ .kind = .location, .x = 3, .z = 4, .shape = .{ .w = 4, .d = 2 } });
+    try view.frame(&e, &renderer, .{}, bake_delay, area);
+    try view.outlines.track(&e, null);
+    try std.testing.expectEqual(@as(usize, 4), view.outlines.segments.items.len);
+    try std.testing.expect(view.bake == null and !view.stale and view.live.count() == 0);
+    try view.flush(&e, &renderer, .{}, area);
+    try std.testing.expectEqual(@as(usize, 0), view.bakes);
+    try std.testing.expectEqual(arena_serial, area.groundMap().serial);
+}
+
 test "outlines rebuild only when the selection, hover, ghost or scene changes" {
     var e = editor.Editor{};
     defer e.deinit();
@@ -1026,6 +1069,27 @@ test "outlines rebuild only when the selection, hover, ghost or scene changes" {
     try o.track(&e, b);
     try std.testing.expectEqual(@as(usize, 5), o.builds);
     try std.testing.expectEqual(@as(usize, 2), o.selection_builds);
+}
+
+test "a flat location uses one segment per edge and raised terrain retains the samples" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    _ = try e.place(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 20, .d = 20 } });
+    var outlines = Outlines{};
+    defer outlines.segments.deinit(gpa);
+    try outlines.track(&e, null);
+    try std.testing.expectEqual(@as(usize, 4), outlines.segments.items.len);
+    const corners = [_]V{ e.overlayPoint(-10, -10), e.overlayPoint(10, -10), e.overlayPoint(10, 10), e.overlayPoint(-10, 10) };
+    for (outlines.segments.items, 0..) |segment, i| {
+        try std.testing.expectEqualDeep(Segment{ .a = corners[i], .b = corners[(i + 1) % corners.len], .color = ui.water_blue }, segment);
+    }
+
+    arena.terrain.paint(&e.map, -0.5, 0.5, -10.5, -9.5, 1);
+    e.ground_stale = true;
+    _ = e.groundNow();
+    try outlines.track(&e, null);
+    try std.testing.expectEqual(4 * arena.terrain.halfCellSteps(20, 0), outlines.segments.items.len);
+    try std.testing.expect(outlines.segments.items[40].a.y > corners[0].y);
 }
 
 test "a moving ghost re-collected alone matches a full collection" {

@@ -577,6 +577,7 @@ pub const Ladder = struct {
     foot: CellId,
     top: CellId,
     usable: bool = false,
+    terrain_usable: bool = false,
 
     pub const rung_spacing: f32 = 0.30;
     pub const first_rung: f32 = 0.28;
@@ -636,9 +637,15 @@ pub const Profile = struct {
         return .{ .cut = cut, .knee = knee };
     }
 
+    fn sides(p: Profile, q: Point) Point {
+        return .{
+            cross(p.knee - Point{ p.cut[0], 0 }, q - Point{ p.cut[0], 0 }),
+            cross(Point{ 0, p.cut[1] } - p.knee, q - p.knee),
+        };
+    }
+
     fn clipped(p: Profile, q: Point) bool {
-        return cross(p.knee - Point{ p.cut[0], 0 }, q - Point{ p.cut[0], 0 }) > 0 or
-            cross(Point{ 0, p.cut[1] } - p.knee, q - p.knee) > 0;
+        return @reduce(.Or, p.sides(q) > @as(Point, @splat(0)));
     }
 };
 
@@ -804,15 +811,14 @@ pub const Ground = struct {
             }) catch break;
         }
         g.buildCorners();
-        const walkable = g.walkableFloor();
         g.route_blocked = .empty;
         g.route_adjusted = .empty;
         for (g.ladders.slice()) |*ladder| {
             ladder.usable = ladder.high - ladder.low > climb;
             for ([_]Vector3{ ladder.endpoint(.foot), ladder.endpoint(.top) }) |at| {
-                if (!walkable.contains(at.x, at.z) or @abs(g.rise(at.x, at.z) - at.y) > climb or
-                    !g.fitsBody(at.x, at.z, at.y)) ladder.usable = false;
+                if (!g.supportsLanding(at, climb)) ladder.usable = false;
             }
+            ladder.terrain_usable = ladder.usable;
         }
     }
 
@@ -909,11 +915,14 @@ pub const Ground = struct {
         return (edge - from) / d;
     }
 
-    pub fn closeLadders(g: *Ground, context: anytype, comptime clearAt: fn (@TypeOf(context), Vector3) bool) void {
+    pub fn closeLadders(g: *Ground, context: anytype, comptime clearAt: fn (@TypeOf(context), Vector3) bool) bool {
+        var changed = false;
         for (g.ladders.slice()) |*ladder| {
-            if (!ladder.usable) continue;
-            ladder.usable = clearAt(context, ladder.endpoint(.foot)) and clearAt(context, ladder.endpoint(.top));
+            const usable = ladder.terrain_usable and clearAt(context, ladder.endpoint(.foot)) and clearAt(context, ladder.endpoint(.top));
+            changed = changed or usable != ladder.usable;
+            ladder.usable = usable;
         }
+        return changed;
     }
 
     fn walkableFloor(g: *const Ground) world.Floor {
@@ -922,12 +931,16 @@ pub const Ground = struct {
 
     pub fn prepareRoutes(g: *Ground) void {
         if (g.flat) return;
+        const shaped = (g.geometryWindow() orelse return).grow(1);
         const walkable = g.walkableFloor();
         var cells = Window.floor(g.hx, g.hz).cells();
         while (cells.next()) |c| {
             const m = center(c);
             if (g.cells[c].wet or !onFloor(c, g.hx, g.hz)) continue;
-            if (walkable.contains(m[0], m[1]) and !g.routeObstacles(c)) continue;
+            if (walkable.contains(m[0], m[1])) {
+                const i, const j = coords(c);
+                if (i < shaped.i0 or i > shaped.i1 or j < shaped.j0 or j > shaped.j1 or !g.routeObstacles(c)) continue;
+            }
             const anchor = g.fitRoutePoint(c, m) orelse {
                 g.route_blocked.set(c);
                 continue;
@@ -998,9 +1011,13 @@ pub const Ground = struct {
 
     pub fn surfaceCell(g: *const Ground, x: f32, z: f32) ?usize {
         const c = floorCell(x, z, g.hx, g.hz) orelse return null;
+        return g.bentCell(c, .{ x, z });
+    }
+
+    fn bentCell(g: *const Ground, c: usize, at: Point) usize {
         if (g.corners[c] != 0) for (0..turns.len) |n| {
             const b = g.bend(c, n) orelse continue;
-            if (b.profile.clipped((b.corner - Point{ x, z }) * b.sign)) return b.outside;
+            if (b.profile.clipped((b.corner - at) * b.sign)) return b.outside;
         };
         return c;
     }
@@ -1102,6 +1119,63 @@ pub const Ground = struct {
         return s.submerged();
     }
 
+    pub fn submergedSegment(g: *const Ground, from: Point, to: Point) bool {
+        if (!g.wet(from[0], from[1])) return false;
+        if (@reduce(.And, from == to)) return true;
+        if (!g.wet(to[0], to[1])) return false;
+        const delta = to - from;
+        var i, var j = coords(floorCell(from[0], from[1], g.hx, g.hz).?);
+        var at = from;
+        var fraction: f32 = 0;
+        while (true) {
+            const x = segmentCellExit(from[0], delta[0], i);
+            const z = segmentCellExit(from[1], delta[1], j);
+            const end = @min(1, x, z);
+            const next = if (end == 1) to else from + delta * @as(Point, @splat(end));
+            if (end > fraction and !g.submergedInCell(index(i, j), at, next)) return false;
+            if (end == 1) return true;
+            if (!g.wet(next[0], next[1])) return false;
+            if (end == x) i = if (delta[0] > 0) i + 1 else i - 1;
+            if (end == z) j = if (delta[1] > 0) j + 1 else j - 1;
+            at = next;
+            fraction = end;
+        }
+    }
+
+    fn segmentCellExit(from: f32, delta: f32, i: usize) f32 {
+        if (delta == 0) return std.math.inf(f32);
+        return (cellEdge(if (delta > 0) i + 1 else i) - from) / delta;
+    }
+
+    fn submergedInCell(g: *const Ground, c: usize, from: Point, to: Point) bool {
+        if (g.corners[c] == 0) {
+            const k = g.cells[c];
+            return k.wet and (!k.sloped() or @max(k.at(c, from[0], from[1]), k.at(c, to[0], to[1])) < k.water);
+        }
+        var splits = std.BoundedArray(f32, 2 * turns.len + 2){};
+        splits.appendAssumeCapacity(0);
+        for (0..turns.len) |n| {
+            const b = g.bend(c, n) orelse continue;
+            const first = b.profile.sides((b.corner - from) * b.sign);
+            const last = b.profile.sides((b.corner - to) * b.sign);
+            for (0..2) |edge| {
+                if ((first[edge] < 0 and last[edge] > 0) or (first[edge] > 0 and last[edge] < 0)) {
+                    splits.appendAssumeCapacity(first[edge] / (first[edge] - last[edge]));
+                }
+            }
+        }
+        splits.appendAssumeCapacity(1);
+        const ordered = splits.slice();
+        std.sort.insertion(f32, ordered, {}, std.sort.asc(f32));
+        const delta = to - from;
+        for (ordered[0 .. ordered.len - 1], ordered[1..]) |first, last| {
+            const mid = from + delta * @as(Point, @splat((first + last) * 0.5));
+            const surface = g.bentCell(c, mid);
+            if (!g.cells[surface].wet) return false;
+        }
+        return true;
+    }
+
     fn fitRoutePoint(g: *const Ground, c: usize, m: [2]f32) ?[2]f32 {
         var x = m[0];
         var z = m[1];
@@ -1174,6 +1248,11 @@ pub const Ground = struct {
 
     pub fn fitsBody(g: *const Ground, x: f32, z: f32, y: f32) bool {
         return g.fitsBodyWithRadius(x, z, y, actor_radius);
+    }
+
+    pub fn supportsLanding(g: *const Ground, at: Vector3, rise_tolerance: f32) bool {
+        return g.walkableFloor().contains(at.x, at.z) and @abs(g.rise(at.x, at.z) - at.y) <= rise_tolerance and
+            g.fitsBody(at.x, at.z, at.y);
     }
 
     pub fn fitsBodyWithRadius(g: *const Ground, x: f32, z: f32, y: f32, radius: f32) bool {
@@ -1501,6 +1580,12 @@ pub const Paths = struct {
         if (!stride(g, a, b)) return null;
         if (di != 0 and dj != 0) {
             if (move(g, a, di, 0) == null or move(g, a, 0, dj) == null) return null;
+            if ((g.corners[a] != 0 and g.bend(a, turnOf(di, dj)) != null) or
+                (g.corners[b] != 0 and g.bend(b, turnOf(-di, -dj)) != null))
+            {
+                const from = g.routePoint(a);
+                if (!g.direct(.{ from[0], g.rise(from[0], from[1]), from[1] }, g.routePoint(b))) return null;
+            }
         }
         return b;
     }
@@ -2026,6 +2111,21 @@ test "a ramp emerges from water within a cell for picking, clearance and routing
     try std.testing.expect(!g.clear(m[0], m[1], test_radius, climb));
     try std.testing.expect(!Paths.open(g, c));
     try std.testing.expect(Paths.move(g, c + 1, -1, 0) == null);
+}
+
+test "a diagonal route cannot cross the low bevel between raised cells" {
+    var map = world.World{};
+    defer map.deinit();
+    const a = cellAt(-0.25, -0.25).?;
+    const b = cellAt(0.25, 0.25).?;
+    map.terrain.levels[a] = 1;
+    map.terrain.levels[b] = 1;
+    const g = testGround(&map);
+    defer std.testing.allocator.destroy(g);
+    try std.testing.expect(Paths.open(g, a) and Paths.open(g, b));
+    try std.testing.expect(!g.direct(.{ -0.25, step, -0.25 }, .{ 0.25, 0.25 }));
+    try std.testing.expectEqual(@as(?usize, null), Paths.move(g, a, 1, 1));
+    try std.testing.expectEqual(@as(?usize, null), Paths.move(g, b, -1, -1));
 }
 
 test "a body on the dry strip of a flooded ramp cell routes from the open cell level with it" {

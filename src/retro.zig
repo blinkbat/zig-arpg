@@ -115,6 +115,7 @@ const tube = struct {
     ;
 };
 const title_cycle: f32 = 8;
+const title_speed: f32 = 0.8;
 const Lens = extern struct { near: f32 = 0, far: f32 = 1, focus: f32 = 1, perspective: f32 = 0 };
 const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ render_target.glslChannels(Lens, "lens") ++ tube.glsl ++ effect_uniform_glsl ++
     std.fmt.comptimePrint("const float titleCycle = {d:.1};\n", .{title_cycle}) ++ @embedFile("retro.frag");
@@ -307,7 +308,7 @@ const Size = struct {
     }
 };
 
-const FilmUniform = enum { resolution, time, lens, sceneDepth, titlePhase };
+const FilmUniform = enum { resolution, time, lens, sceneDepth, titlePhase, titleSeed, titleOpacity };
 
 const EffectUniform = blk: {
     var fields: []const std.builtin.Type.EnumField = &.{};
@@ -354,6 +355,7 @@ const Film = struct {
 };
 
 pub const Screen = struct {
+    title: bool = false,
     target: ?rl.RenderTexture2D = null,
     film: ?Film = null,
     linear: bool = false,
@@ -372,14 +374,14 @@ pub const Screen = struct {
     }
 
     pub fn prepare(s: *Screen, settings: *const Settings) !void {
-        if (!settings.active()) return;
-        if (settings.needsShader() and s.film == null) s.film = try Film.init(false);
+        if (!s.title and !settings.active()) return;
+        try s.prepareFilm(settings);
         const size = Size.window().raster(settings.value(.pixelate));
         try s.prepareTarget(size, settings.value(.pixelate) == 0);
     }
 
-    pub fn prepareGraphic(s: *Screen, settings: *const Settings, dest: rl.Rectangle, comptime title: bool) !void {
-        if ((title or settings.needsShader()) and s.film == null) s.film = try Film.init(title);
+    pub fn prepareGraphic(s: *Screen, settings: *const Settings, dest: rl.Rectangle) !void {
+        try s.prepareFilm(settings);
         const strength = settings.value(.pixelate);
         const window = Size.window();
         const raster = window.raster(strength);
@@ -387,6 +389,14 @@ pub const Screen = struct {
         const height: i32 = @intFromFloat(@max(16, @ceil(dest.height * density * (if (strength == 0) @as(f32, 2) else 1))));
         const width: i32 = @intFromFloat(@round(dest.width / dest.height * @as(f32, @floatFromInt(height))));
         try s.prepareTarget(.{ .width = width, .height = height }, strength == 0);
+    }
+
+    fn needsFilm(s: *const Screen, settings: *const Settings) bool {
+        return s.title or settings.needsShader();
+    }
+
+    fn prepareFilm(s: *Screen, settings: *const Settings) !void {
+        if (s.needsFilm(settings) and s.film == null) s.film = if (s.title) try Film.init(true) else try Film.init(false);
     }
 
     fn prepareTarget(s: *Screen, size: Size, linear: bool) !void {
@@ -432,16 +442,29 @@ pub const Screen = struct {
     pub fn present(s: *Screen, settings: *const Settings, seconds: f32) void {
         const window = Size.window();
         const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
-        s.presentAt(settings, seconds, dest, false);
+        s.presentAt(settings, seconds, dest);
     }
-    pub fn presentAt(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, title: bool) void {
+    pub fn presentAt(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle) void {
+        const clock = seconds * title_speed;
+        s.presentLayer(settings, seconds, dest, @mod(clock, title_cycle), @mod(@floor(clock / title_cycle), 97), 1);
+    }
+
+    pub fn presentDissolvingTitle(s: *Screen, dest: rl.Rectangle, progress: f32, opacity: f32) void {
+        s.presentLayer(&.{}, 0, dest, 5.7 * @sqrt(progress), 0, opacity);
+    }
+
+    fn presentLayer(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, phase: f32, seed: f32, opacity: f32) void {
         const texture = s.target.?.texture;
         const source = rl.Rectangle.init(0, 0, @floatFromInt(texture.width), -@as(f32, @floatFromInt(texture.height)));
-        const filtered = title or settings.needsShader();
+        const filtered = s.needsFilm(settings);
         if (filtered) {
             const film = &s.film.?;
             film.bind(settings, .{ .width = texture.width, .height = texture.height }, seconds);
-            if (title) film.uniforms.put(film.shader, .titlePhase, @mod(seconds, title_cycle));
+            if (s.title) {
+                film.uniforms.put(film.shader, .titlePhase, phase);
+                film.uniforms.put(film.shader, .titleSeed, seed);
+                film.uniforms.put(film.shader, .titleOpacity, opacity);
+            }
             if (settings.value(.depth_blur) > 0) {
                 film.uniforms.put(film.shader, .lens, @as(rl.Vector4, @bitCast(s.lens)));
                 rl.setShaderValueTexture(film.shader, film.uniforms.get(.sceneDepth), s.target.?.depth);

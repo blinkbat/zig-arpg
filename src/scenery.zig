@@ -42,8 +42,18 @@ pub fn block(p: world.Placement) ?masonry.Block {
     return .{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = s.half * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
 }
 
-pub fn extents(kind: Kind) struct { height: f32, reach: f32 } {
+const Extents = struct { height: f32, reach: f32 };
+const stump_radius: f32 = 0.34;
+const stump_root: f32 = 1.8;
+const stump_foot_scale: f32 = 1.3;
+const stump_height: f32 = 0.78;
+const stump_rim: f32 = 0.09;
+
+pub fn extents(kind: Kind) Extents {
     return switch (kind.base()) {
+        .boulder => boulder_lump.extents(),
+        .rock => rock_lump.extents(),
+        .stump => .{ .height = stump_height + stump_rim, .reach = stump_radius * stump_root * stump_foot_scale },
         .small_rocks => .{ .height = 0.25, .reach = 0.42 },
         .tall_grass => .{ .height = 1.0, .reach = 0.3 },
         .cattails => .{ .height = 1.45, .reach = 0.3 },
@@ -52,10 +62,7 @@ pub fn extents(kind: Kind) struct { height: f32, reach: f32 } {
             const size = wreck.size(kind);
             break :size .{ .height = size.height, .reach = size.reach };
         },
-        else => size: {
-            const size = solid(kind).?;
-            break :size .{ .height = size.height, .reach = size.half };
-        },
+        else => unreachable,
     };
 }
 
@@ -65,8 +72,8 @@ pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
     const r = prng.random();
     const base = kind.base();
     switch (base) {
-        .boulder => lump(sink, r, 8, &boulder_profile, .{ .radius = 0.95, .height = solid(.boulder).?.height, .jag = 0.09, .peak = 0.12 }),
-        .rock => lump(sink, r, 6, &rock_profile, .{ .radius = 0.56, .height = solid(.rock).?.height, .jag = 0.17, .peak = 0.4 }),
+        .boulder => lump(sink, r, 8, &boulder_profile, boulder_lump),
+        .rock => lump(sink, r, 6, &rock_profile, rock_lump),
         .small_rocks => pebbles(sink, r),
         .stump => stump(sink, r),
         .tall_grass => tallGrass(sink, r),
@@ -85,7 +92,20 @@ const Ring = struct { h: f32, r: f32 };
 const boulder_profile = [_]Ring{ .{ .h = -0.04, .r = 0.8 }, .{ .h = 0.32, .r = 1.0 }, .{ .h = 0.7, .r = 0.86 }, .{ .h = 0.93, .r = 0.48 } };
 const rock_profile = [_]Ring{ .{ .h = -0.05, .r = 0.92 }, .{ .h = 0.4, .r = 1.0 }, .{ .h = 0.78, .r = 0.58 } };
 const pebble_profile = [_]Ring{ .{ .h = -0.1, .r = 0.95 }, .{ .h = 0.45, .r = 1.0 } };
-const Lump = struct { part: Part = .rock, center: V = v(0, 0, 0), radius: f32, height: f32, jag: f32, peak: f32 };
+const Lump = struct {
+    part: Part = .rock,
+    center: V = v(0, 0, 0),
+    radius: f32,
+    height: f32,
+    jag: f32,
+    peak: f32,
+
+    fn extents(l: Lump) Extents {
+        return .{ .height = l.height * (1 + 0.5 * l.jag), .reach = l.radius * (1 + l.jag) };
+    }
+};
+const boulder_lump = Lump{ .radius = 0.95, .height = solid(.boulder).?.height, .jag = 0.09, .peak = 0.12 };
+const rock_lump = Lump{ .radius = 0.56, .height = solid(.rock).?.height, .jag = 0.17, .peak = 0.4 };
 
 fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: []const Ring, l: Lump) void {
     var rings: [profile.len][sides]V = undefined;
@@ -133,8 +153,8 @@ fn pebbles(sink: anytype, r: std.Random) void {
 
 fn stump(sink: anytype, r: std.Random) void {
     const sides = 9;
-    const radius: f32 = 0.34;
-    const height = between(r, 0.6, 0.78);
+    const radius = stump_radius;
+    const height = between(r, 0.6, stump_height);
     var roots: [4]f32 = undefined;
     for (&roots) |*a| a.* = r.float(f32) * tau;
     var foot: [sides]V = undefined;
@@ -148,10 +168,10 @@ fn stump(sink: anytype, r: std.Random) void {
         const out = v(@cos(a), 0, @sin(a));
         var root: f32 = 1;
         for (roots) |angle| if (@abs(calc.wrapAngle(a - angle)) < 0.35) {
-            root = 1.8;
+            root = stump_root;
         };
-        const lip = height + between(r, -0.06, 0.09);
-        foot[i] = vec.vector3Add(vec.vector3Scale(out, radius * root * between(r, 1.15, 1.3)), v(0, -0.04, 0));
+        const lip = height + between(r, -0.06, stump_rim);
+        foot[i] = vec.vector3Add(vec.vector3Scale(out, radius * root * between(r, 1.15, stump_foot_scale)), v(0, -0.04, 0));
         flare[i] = vec.vector3Add(vec.vector3Scale(out, radius * between(r, 1.05, 1.15)), v(0, 0.14, 0));
         body[i] = vec.vector3Add(vec.vector3Scale(out, radius * between(r, 0.96, 1.02)), v(0, height * 0.6, 0));
         rim[i] = vec.vector3Add(vec.vector3Scale(out, radius * between(r, 0.95, 1.0)), v(0, lip, 0));

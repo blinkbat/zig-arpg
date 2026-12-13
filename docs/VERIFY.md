@@ -6,7 +6,7 @@ From the checkout, run `check.cmd` while editing. It checks the executable and t
 .\build.cmd check test install -Doptimize=ReleaseFast --prefix zig-out-dev --summary all
 ```
 
-The alternate prefix writes `zig-out-dev/bin/wanderer.exe` while the installed game is open. This command builds the game without launching it. CI runs the same build steps on Windows with the pinned Zig toolchain. [Build wrapper](../build.cmd) · [CI workflow](../.github/workflows/check.yml)
+The alternate prefix writes `zig-out-dev/bin/wanderer.exe` while the installed game is open. This command builds the game without launching it. CI runs the same targets in ReleaseSafe on Windows with the pinned Zig toolchain. Use a `-Dtest-filter` for focused Debug runs because the full Debug test image can exceed the Windows executable size limit. [Build wrapper](../build.cmd) · [CI workflow](../.github/workflows/check.yml)
 
 ## Shader checks
 

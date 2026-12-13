@@ -1,12 +1,12 @@
 # Wanderer
 
-A silent, top-down 3D action RPG in Zig 0.14.1 and raylib. Explore moss-covered ruins with a sword, buckler, bow and lantern, or build a world in the map editor.
+A silent, top-down 3D action RPG in Zig 0.14.1 and raylib. A new traveler carries life and mana flasks and finds their first sword in the cave. Explore moss-covered ruins or build a world in the map editor.
 
 ## Play
 
 Open `zig-out/bin/wanderer.exe`, or run `.\run.cmd` to build and play. The executable embeds its fonts and shaders. The build wrapper finds Zig in the sibling `.zigtoolchain` directory or on PATH.
 
-Choose **Play** on the title screen. Press **Esc** or **Select** during play to open the game menu. Press **F2** or **Start** to open the Tome. Open **Debug** for coordinates, frame timing, the frame watch, time of day and retro filters. Use left or right on the **Retro Filters** row to preview a preset, or open it to adjust individual effects. Drag a slider with the mouse or select it and press left or right on the keyboard or D-pad. Shift or LB takes larger steps. Holding a direction glides after a short delay. Presets, **Reset to Default**, and **All Off** apply immediately. Depth Blur keeps the hero in focus, Bloom adds halos, and Vignette darkens the corners. The HUD and menus stay sharp. The game keeps your settings for the session.
+Choose **New Game** on the title screen and pick a save slot. A new game opens beside the shipwreck. Press any button to wake the hero, then take your first step to reveal **Mirevein Coast**. Sit at a crystal to save, and choose **Continue** on the title screen to resume from that checkpoint. Starting over in an occupied slot asks for confirmation and replaces its checkpoint at the first crystal rest. Press **Esc** or **Select** during play to open the game menu. Press **F2** or **Start** to open the Tome. Open **Debug** for coordinates, frame timing, the frame watch, time of day and retro filters. Use left or right on the **Retro Filters** row to preview a preset, or open it to adjust individual effects. Drag a slider with the mouse or select it and press left or right on the keyboard or D-pad. Shift or LB takes larger steps. Holding a direction glides after a short delay. Presets, **Reset to Default**, and **All Off** apply immediately. Depth Blur keeps the hero in focus, Bloom adds halos, and Vignette darkens the corners. The HUD and menus stay sharp. The game keeps your settings for the session.
 
 | Action | Keyboard and mouse | Controller |
 | --- | --- | --- |
@@ -17,12 +17,13 @@ Choose **Play** on the title screen. Press **Esc** or **Select** during play to 
 | Cycle right-hand slot | E | D-pad right |
 | Cycle left-hand slot | F | D-pad left |
 | Toggle lock-on | Tab or middle click | Click right stick |
-| Switch locked target | Z / C or mouse wheel | Flick right stick, or press D-pad down for the previous target |
+| Switch locked target | Z / C or mouse wheel | Flick right stick |
 | Guard / Use left-hand weapon | L or right mouse | LB / L1 |
 | Parry | Tap U | Tap LT / L2 |
 | Run | Hold Shift while moving | Hold B while moving |
 | Dodge | Space | Press B |
-| Drink a flask | Q | X |
+| Drink selected flask | Q | X |
+| Cycle flask | R | D-pad down |
 | Interact: open a chest, pick up, rest, fell a trunk | Y | Y |
 | Game menu | Esc | Select |
 | Tome | F2 | Start |
@@ -40,9 +41,9 @@ For a bug screenshot, turn on **Debug → Coordinates** and point at a landmark 
 
 World objects fade into sight and fade away as sight closes. Their visual effects follow the same transition. A dropped Cracked Soul gathers light as it appears. Collecting it awards the souls immediately while its glow and rising trails fade away.
 
-Press **F2** or **Start** to open the Tome and see your attributes and resources under **Stats** or assign a sword, bow, mace, poleaxe, wand, staff, or buckler under **Equipment**. Click a tab or switch pages with **Tab** or **RB**. Each hand has its own slots. A bow, poleaxe or staff occupies both hands while active. Hold the left-hand action to guard with a buckler, or tap it to use the equipped left-hand weapon.
+Press **F2** or **Start** to open the Tome. See your attributes and resources under **Stats** and assign available gear under **Equipment**. Click a tab or switch pages with **Tab** or **RB**. Each hand has its own slots. Bows, poleaxes, spears and staves occupy both hands while active. The spear thrusts straight ahead. Hold the left-hand action to guard with a buckler, or tap it to use the equipped left-hand weapon.
 
-While resting at a crystal, press **C** or **click the right stick** to open Progression. Use **Spells** to memorize Firebolt or **Passives** to spend souls on points and allocate nodes. You can refund a node if the remaining nodes stay connected to the root. Wand and staff cast the same spell. The staff hits harder, while the wand leaves a hand free. The game saves the character between launches. F5 playtests start with a separate character, and **F1** also opens the Tome there. [Character systems](docs/SYSTEMS.md)
+While resting at a crystal, press **C** or **click the right stick** to open Progression. Use **Spells** to memorize Firebolt or **Passives** to spend souls on points and allocate nodes. You can refund a node if the remaining nodes stay connected to the root. Wand and staff cast the same spell. The staff hits harder, while the wand leaves a hand free. F5 playtests start with a separate character, and **F1** also opens the Tome there. [Character systems](docs/SYSTEMS.md)
 
 The hero’s sight is short by lantern at night and widens with the sun toward noon. Unexplored ground fades to black beyond the light. Previously seen terrain stays dim blue. Gateposts, standing masonry, trunks, and snags cast fog that softens with distance behind them. Open doorways admit sight for the hero and enemies. Nearby braziers extend visibility where the hero has a clear view. Enemies and their cast shadows fade together at the edge of sight. Stone, trunks, and foliage in front of the hero darken over the hidden hero, or lighten where the cover is already dark. Doorways also admit movement beneath their arches, and blades meet individual stones at the height of the swing.
 
@@ -56,7 +57,7 @@ A roll narrows the hero's footprint so they can slip through tight gaps. Foe bod
 
 ## World and encounters
 
-Play opens the first shipping map by name, or an empty floor if there are none. To play a specific map from the checkout, run `.\run.cmd -- --map worlds/test_terrain.world`. Terrain rises in whole steps. Walk off a ledge to drop, take a ramp, or walk into a ladder to climb. Climbing lowers your guard. Water blocks movement. All ground foes take ramps and drops, and Pibs also climb ladders. A full step separates combatants from each other's blows.
+Play opens the coast in `worlds/start.world`. The nearby cave leads to the first sword. Terrain rises in whole steps. Walk off a ledge to drop, take a ramp, or walk into a ladder to climb. Climbing lowers your guard. Water blocks movement. All ground foes take ramps and drops, and Pibs also climb ladders. A full step separates combatants from each other's blows.
 
 | Encounter | What to watch for |
 | --- | --- |
@@ -77,9 +78,9 @@ A blue crystal hovers over a cluster of crystal growing from the ground and cast
 
 Place a **Bush** beneath **Tree** in the Props palette for a low, spreading canopy. Both use the tree generator. **Trunk height** changes stem length, and **Bough height** moves the branch attachments up or down the stem. Set shared defaults in Look or override a selected plant in Object.
 
-Press **Y** beside a standing bridge trunk on its felling bank. It kicks up dust and rebounds slightly when it lands. Nearby players feel a brief camera shake and XInput rumble. Once it lands, you can walk across in either direction. Open shortcuts stay open after resting, death and returning from a cave during the same play session.
+Press **Y** beside a standing bridge trunk on its felling bank while wielding a weapon. The hero draws a sword for the chop and returns to their equipped gear afterward. The trunk kicks up dust when it lands and becomes a crossing in both directions. Open shortcuts stay open after resting, death and returning from a cave during the same play session.
 
-Under **Units**, place a bird to see it peck and take flight when approached, or a rat to see it forage and bolt when the hero comes close. Place **Fish** in a pond to add a school. The fish dart around the chosen spot at different depths. The starter map enables passing showers with `climate: showers`. Rain darkens the ground and ripples the water. Clearing skies bring daytime sunbeams and a passing flock.
+Under **Units**, place a bird to see it peck and take flight when approached, or a rat to see it forage and bolt when the hero comes close. Place **Fish** in a pond to add a school. The fish dart around the chosen spot at different depths. The overworld map `worlds/start.world` enables passing showers with `climate: showers`. Rain darkens the ground and ripples the water. Clearing skies bring daytime sunbeams and a passing flock.
 
 ## Editor
 
@@ -109,7 +110,7 @@ Ctrl+C copies the selected placements. Point at the destination on the floor and
 
 A right-click without dragging opens a menu for what lies under the cursor: an object gets Delete, Duplicate, Re-roll, its New seed or Mirror, and Focus; the hero start gets Focus; the ground gets Fill basin or Drain pond, Paint ground and Flatten ground with the Ground brush, and Hero start here. **Del** deletes, **Ctrl+D** duplicates in place with fresh jitter, **R** re-rolls the selection's jitter, **Ctrl+Z / Ctrl+Y** undo and redo one gesture at a time, and **Ctrl+S** saves. **F5** playtests from the camera target; Esc returns to the editor with its selection and undo intact. **P** toggles the retro filters in the editor view.
 
-The **Object** tab holds the selection's sliders: yaw, lean, lean direction, scale, lift and seed, with a **New seed** button. Ruins drop scale and add half length, half thickness, height and **Mirror**; arches also take missing stones. With several objects selected, a slider shifts each one by the same amount. **New**, **Open** and **Save** sit at the bottom of the sidebar. Maps save to `worlds/<name>.world` under the checkout or, for a standalone copy, under the Wanderer app-data folder. Shrinking the floor requires every placement and the hero start to fit. Open and New ask whether to save pending map edits. Leaving with unsaved map or model edits asks to Save, Discard or Cancel.
+The **Object** tab holds the selection's sliders: yaw, lean, lean direction, scale, lift and seed, with a **New seed** button. Ruins drop scale and add half length, half thickness, height and **Mirror**; arches also take missing stones. With several objects selected, a slider shifts each one by the same amount. Click the current map title in the sidebar to edit it. Use **Save As** to save under a new filename. Maps save to `worlds/<name>.world` under the checkout or, for a standalone copy, under the Wanderer app-data folder. Shrinking the floor requires every placement and the hero start to fit. Open and New ask whether to save pending map edits. **Back** and **Esc** ask before returning to the title menu, with Save and Discard options when edits are pending.
 
 ### Editing materials
 
@@ -119,7 +120,9 @@ In the Look tab, **C** switches material panels, **G** toggles arrow-key slider 
 
 On the map, the Look tab colors the selected objects alone: a slider sets that trait for every selected object of the same model, a bar marks the traits they own, and **Use the default** clears a part. The map saves these on each object's `at:` record (`leaves.red=120`). Press **Edit &lt;Model&gt; defaults** or **I** to isolate the model on a plain backdrop and edit the look every other object of it wears. Drag or use the arrows to orbit. On the hero, click the animation name or press **Enter** to cycle through gameplay poses and actions. I or Esc returns to the map without moving the camera.
 
-Under **Ground**, place an **Open cave**, **Vine-covered cave**, **Cliff vines** or **Cave exit** at the foot of a cliff. Use **New seed** or **R** to vary the vines. Entrances lead to the Undercroft by default. To build your own interior, save it as a separate map with a hero start and a Cave exit, then select it under **Destination map** on the entrance. In play, use the interact control to enter or leave a cave and cut covering vines with the sword.
+Under **Ground**, place an **Open cave** or **Vine-covered cave** at the foot of a cliff. Right-click a door and choose **Name door**. On the door you want to travel from, choose **Set destination**, then select a map and door. Choose **This map** to link doors on the current map. An arrival door with no destination takes you back to the door you came from. Use the interact control to travel and the sword to clear covering vines. The screen fades out, switches maps or doors, then fades back in.
+
+For a cave-in, choose **Ground → Location** and drag a rectangle where the hero should trigger it. Right-click the rectangle and choose **Name location**. Place boulders where they should land, then select them, right-click a boulder, and choose **Drop on location**. Select the named location to suspend the boulders above their landing points. They fall when the hero reaches the rectangle and block passage once they land.
 
 **Reset to Game View**, at the top of the editor sidebar, restores the gameplay camera angle and zoom at the spot you’re editing. If you’ve panned off the map, it returns to the hero start.
 
@@ -148,6 +151,7 @@ The LTTP sibling supplied the Zig/raylib build, fixed-step approach, camera orie
 | `src/driver.zig` | Fixed-step input buffering and the day/night clock |
 | `src/play_view.zig` | Play camera, scene and menu drawing, and frozen menu frames |
 | `src/editor_session.zig` | The editor session: save, discard, leave and the F5 playtest |
+| `src/script.zig`, `src/editor_script.zig`, `src/dialog_view.zig` | Map triggers, dialogue authoring and the in-game dialogue panel |
 | `src/pick.zig` | Terrain rays and object bounds used by the editor and coordinate overlay |
 | `src/shot.zig`, `src/bench.zig` | The hidden `--shot`, `--ground-examples` and `--bench` modes |
 | `src/frame_watch.zig` | The Debug frame watch: per-stage frame timing, spike and judder captures, and its log |
@@ -165,7 +169,7 @@ The LTTP sibling supplied the Zig/raylib build, fixed-step approach, camera orie
 | `src/terrain.zig` | Ground levels, water, ramps and ladders, the stride and drop rules, and terrain pathfinding across levels |
 | `src/grove.zig`, `src/wardrobe.zig` | Seeded vegetation meshes, editable model parts, and materials |
 | `src/looks_store.zig` | Finding the checkout, and loading and saving `looks.json` over the bundled defaults |
-| `src/melee.zig` | Shared sword pose and heavy-strike contact geometry |
+| `src/melee.zig` | Shared sword and spear poses and strike contact geometry |
 | `src/bow.zig` | Bow dimensions and the arrow mesh shared by held and fired arrows |
 | `src/fx.zig` | Bounded particle and decal pools, ballistic blood, and bouncing sparks |
 | `src/hero.zig`, `src/hero_motion.zig`, `src/hero_view.zig` | Paper hero geometry, bow posing and string, posed joints, cape springs, and 3D model viewer |
@@ -175,7 +179,7 @@ The LTTP sibling supplied the Zig/raylib build, fixed-step approach, camera orie
 | `src/ground_art.zig` | The baked ground mesh: tops, cliff walls, ponds and ladders, and the surface shader's land tags |
 | `src/canvas.zig` | The pen that draws triangles immediately or bakes them into a vertex list |
 | `src/lighting.zig`, `src/surface.vert`, `src/surface.frag` | Scene lighting and shadows, depth fog, and water reflection and refraction |
-| `src/hud.zig` | Health, stamina, healing flasks, souls, controls, and the death screen |
+| `src/hud.zig` | Health, stamina, mana, flasks, souls, controls, and the death screen |
 | `src/hud_art.zig` | Paper panels, native-pixel PNG frames, pixel icons, engraved text, and the shared font loader |
 | `src/menu.zig`, `src/retro.zig`, `src/retro.frag` | Title and pause menus, filter selection, and scene post-processing |
 | `src/menu_ring.zig` | The spinning ring graphic drawn through the filter in the menus |
@@ -210,4 +214,4 @@ Contributor notes are in [AGENTS.md](AGENTS.md). The editor design is in [MAP_ED
 
 ## Verify
 
-Run `.\check.cmd` while editing or `.\test.cmd` to execute the tests. The verification guide covers the combined ReleaseFast build, CPU-only shader checks, panel previews, captures, and frame timing. [Verification](docs/VERIFY.md)
+Run `.\check.cmd` while editing and `.\test.cmd -Doptimize=ReleaseFast` for the full suite. Pass `-Dtest-filter` to run selected tests in Debug. The verification guide covers the combined build, CPU-only shader checks, panel previews, captures, and frame timing. [Verification](docs/VERIFY.md)

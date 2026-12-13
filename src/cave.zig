@@ -17,12 +17,15 @@ const edge_gap: f32 = 0.035;
 const approach: f32 = 0.55;
 
 pub const Site = struct {
+    id: u32 = world.unplaced_id,
     kind: world.Kind,
     foot: V,
     into: V,
     half: f32,
     seed: u64,
-    destination: world.Name,
+    door_name: world.Name = .{},
+    destination: world.Name = .{},
+    target_door: world.Name = .{},
 
     pub fn point(s: Site, x: f32, y: f32, out: f32) V {
         return v(s.foot.x + s.into.z * x - s.into.x * out, s.foot.y + y, s.foot.z - s.into.x * x - s.into.z * out);
@@ -43,6 +46,14 @@ pub const Site = struct {
     pub fn hasMouth(s: Site) bool {
         return s.kind != .cliff_vines;
     }
+
+    pub fn hasDestination(s: *const Site) bool {
+        return s.destination.len != 0 or s.target_door.len != 0;
+    }
+
+    pub fn travels(s: *const Site, returnable: bool) bool {
+        return s.hasMouth() and (s.hasDestination() or returnable or (s.kind != .cave_exit and s.door_name.len == 0));
+    }
 };
 
 pub fn site(p: world.Placement, g: *const terrain.Ground) ?Site {
@@ -50,18 +61,20 @@ pub fn site(p: world.Placement, g: *const terrain.Ground) ?Site {
     const x, const z = edge.pointAt(p.x, p.z);
     const low = g.cells[edge.foot].y;
     var s = Site{
+        .id = p.id,
         .kind = p.kind,
         .foot = v(x, low, z),
         .into = v(edge.dx, 0, edge.dz),
         .half = half_width,
         .seed = p.seed,
-        .destination = world.boundedName(p.caveDestination()),
+        .door_name = p.door_name,
+        .destination = p.destination,
+        .target_door = p.target_door,
     };
     const min_half: f32 = if (s.hasMouth()) half_width else 0.15;
     while (s.half >= min_half) : (s.half -= 0.17) {
         if (!fitsWall(s, g)) continue;
-        const at = s.landing();
-        if (s.hasMouth() and (!terrain.walkableOf(g.floor()).contains(at.x, at.z) or !g.fitsBody(at.x, at.z, at.y))) return null;
+        if (s.hasMouth() and !g.supportsLanding(s.landing(), terrain.stride_reach)) return null;
         return s;
     }
     return null;
@@ -200,6 +213,22 @@ test "caves need a cliff inside the active floor" {
     ground.buildSurface(&map);
     try std.testing.expect(site(placement, ground) == null);
     map.floor_w += 4 * terrain.cell;
+    ground.buildSurface(&map);
+    try std.testing.expect(site(placement, ground) != null);
+}
+
+test "a cave landing needs support at the height of its mouth" {
+    var map = world.World{};
+    defer map.deinit();
+    terrain.paint(&map, -terrain.cell, 0, -2, 2, 1);
+    terrain.paint(&map, 0, 1, -2, 2, 2);
+    const placement = world.Placement{ .kind = .cave, .x = -terrain.cell / 2, .z = 0.25, .yaw = 90 };
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.buildSurface(&map);
+    try std.testing.expect(site(placement, ground) == null);
+
+    terrain.paint(&map, -2 * terrain.cell, -terrain.cell, -2, 2, 1);
     ground.buildSurface(&map);
     try std.testing.expect(site(placement, ground) != null);
 }

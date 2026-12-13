@@ -6,7 +6,7 @@ out vec2 paperUV;
 out vec3 anchor;
 uniform mat4 mvp;
 uniform mat4 sunlightVP;
-// Identity except while the editor draws a live object from its local mesh.
+// Live editor objects and falling boulders set their own transform.
 uniform mat4 model;
 uniform vec3 liveDebrisAnchor;
 out vec3 position;
