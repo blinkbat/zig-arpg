@@ -1,35 +1,44 @@
 # Build and verify
 
-From the checkout, run `check.cmd` while editing. It checks the executable and tests without code generation. Once the changes settle, run the checks, tests, and ReleaseFast install in one build graph.
+Run `.\check.cmd` while editing. It checks the executable and tests without generating binaries. For final verification, check, test and install in one build graph.
 
 ```powershell
 .\build.cmd check test install -Doptimize=ReleaseFast --prefix zig-out-dev --summary all
 ```
 
-The alternate prefix writes `zig-out-dev/bin/wanderer.exe` while the installed game is open. This command builds the game without launching it. CI runs the same targets in ReleaseSafe on Windows with the pinned Zig toolchain. Use a `-Dtest-filter` for focused Debug runs because the full Debug test image can exceed the Windows executable size limit. [Build wrapper](../build.cmd) · [CI workflow](../.github/workflows/check.yml)
+The alternate prefix keeps the normal installed game available. CI runs the same targets in ReleaseSafe with the pinned Zig version. For focused Debug tests use `-Dtest-filter=<substring>`, since the full Debug test binary can exceed the Windows executable size limit. [Build targets](../build.zig) · [CI workflow](../.github/workflows/check.yml)
 
 ## Shader checks
 
-The build embeds GLSL as text. A graphics context compiles and links it when the renderer initializes, so a passing Zig build leaves shader compilation unverified. For a windowless CPU check on Windows, use an ANGLE EGL pbuffer with the SwiftShader Vulkan backend. Rider's bundled JCEF is one verified source for `libEGL.dll`, `libGLESv2.dll`, and `vk_swiftshader_icd.json`. A local probe can load those libraries with Python's `ctypes`.
+The game embeds GLSL as text and compiles it when the renderer initializes. On Windows, a windowless software check can use an ANGLE EGL pbuffer backed by SwiftShader Vulkan. Rider's bundled JCEF is a verified source for `libEGL.dll`, `libGLESv2.dll` and `vk_swiftshader_icd.json`.
 
-1. Point `VK_ICD_FILENAMES` at the SwiftShader manifest for the probe process. Request ANGLE's Vulkan platform with the SwiftShader device, create an EGL pbuffer, and confirm `glGetString(GL_RENDERER)` reports SwiftShader before drawing.
-2. Compile and link the assembled shader pair. For the water pass, use the null-terminated GLSL strings beginning with `#version 330` in the installed executable. They include the definitions assembled by `lighting.zig`. With ANGLE, adapt the probe copy to GLSL ES 3.10, add precision declarations, and supply GLSL 330 uniform defaults through the host when drawing.
-3. Exercise the behavior in a small offscreen scene. For water, use known color and depth samples above and below ponds at different elevations. Place a visible reference object at the waterline and check the reflected image against its mirrored world position with a tilted camera. Also check directly overhead and at a grazing angle.
+1. Set `VK_ICD_FILENAMES` to the SwiftShader manifest for the probe process. Request the ANGLE Vulkan platform and SwiftShader device. Confirm `GL_RENDERER` reports SwiftShader.
+2. Compile and link the assembled shader pair. For water, the installed executable contains null-terminated GLSL beginning with `#version 330`, including definitions assembled by `lighting.zig`. Adapt the probe copy to GLSL ES 3.10 and provide its precision declarations and desktop uniform defaults.
+3. Draw a small offscreen scene with known color and depth samples above and below water. Check a waterline reference against its mirrored world position at several pond elevations and camera angles, including directly overhead and grazing angles.
 
-Report these results as software-rendered checks. A GLSL ES link checks the adapted shader on that backend. Desktop OpenGL behavior and frame costs require a game capture or benchmark. [Shader assembly](../src/lighting.zig) · [Water rendering](WATER.md#rendering)
+Report the result as a software-rendered check of the adapted shader. Use a game capture or benchmark to verify desktop OpenGL output or frame cost. [Shader assembly](../src/lighting.zig) · [Water rendering](WATER.md#rendering)
+
+### Shadow specks
+
+Check the caster mesh and shadow sampling separately. The raised-caster fixture shows foliage against a tall pier and a tilted boulder on flat ground and beside a cliff. It captures morning, afternoon and night with the lantern lit. Inspect the exposed underside and the shadow behind it. In a closed rock mesh, two faces share every edge and traverse it in opposite directions. [Capture fixture](../src/shot.zig) · [Rock mesh tests](../src/scenery.zig)
+
+The snag fixture captures upright and leaning snags from early morning through noon. Look for continuous shadows from thin branches. The sun filter blends contact and soft shadows using interpolated blocker coverage. [Snag capture](../src/shot.zig) · [Sun shadow filter](../src/surface.frag)
+
+Probe a lit face at grazing angles and again with a blocker between it and the lantern. Each filter tap compares against the receiver plane at that texel. A shared center depth can turn the receiving face into its own blocker and leave specks. When the specks appear during a fade, also check that partly visible fragments write proportional depth coverage and that fully invisible fragments leave no depth behind. [Lantern sampling](../src/surface.frag) · [Fade depth check](../src/lighting.zig)
 
 ## Panel previews
 
-When reusing a sibling project's art, inspect how it slices and draws the asset. Wanderer's `hud-border*.png` files match the copies in `zig-roguelike-scratch/assets/ui/`. Compare their bytes with `Get-FileHash` when either copy changes. The roguelike's `src/gfx/raster.zig` documents the original cuts through `raster.frame`. Wanderer snaps panel bounds to screen pixels, renders the corners at native size, repeats the rails, and crops the last repeat to fit. The center leaves the paper backing visible. [Panel renderer](../src/hud_art.zig)
+The panel assets come from `zig-roguelike-scratch/assets/ui/`. Check the sibling's `raster.frame` in `src/gfx/raster.zig` for its slice coordinates and use `Get-FileHash` to compare the PNGs when either copy changes. Wanderer snaps to screen pixels, keeps the corners at native size, repeats the rails and crops the last repeat. The backing remains visible at the center.
 
-For a CPU-composed preview, compare the placed pixel regions against slices of the PNG. Check a compact and a large frame at a scaled UI size. Label the result as a static preview.
+For a CPU-composed preview, compare positioned pixels to the original slices at both compact and large panel sizes, including scaled UI. Label it as a static preview. [Panel renderer](../src/hud_art.zig)
 
 ## Game captures and timing
 
-On David's desktop, use CPU-only checks unless he explicitly requests a GPU run. The hidden raylib modes can activate the NVIDIA overlay.
+On David's desktop, keep verification CPU-only unless he requests GPU use. Even hidden raylib modes can activate the NVIDIA overlay.
 
-For a full gameplay capture with software OpenGL, place Mesa's `opengl32.dll` and `libgallium_wgl.dll` beside a temporary copy of the executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for that process. Run the hidden capture on a separate Windows desktop created for the process, without switching to it. Confirm the renderer log says `llvmpipe` before using the result. Keep the DLLs local to the temporary copy. [Mesa for Windows](https://github.com/pal1000/mesa-dist-win/)
+For a software OpenGL game capture, put Mesa's `opengl32.dll` and `libgallium_wgl.dll` beside a temporary copy of the executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for that process. Run it on a separate Windows desktop without switching to it, and confirm the renderer log reports `llvmpipe`. [Mesa for Windows](https://github.com/pal1000/mesa-dist-win/)
 
-- `shot.cmd` captures menus, combat, terrain, foes, models, and the editor under `shots/`. Use `.\run.cmd -- --ground-examples` for terrain and brush examples.
-- `bench.cmd` measures gameplay on the fixture, editor dragging and sculpting, and gameplay on the bundled starting map. Keep both maps in the default run. Gameplay and editor timings include the graphics finish and end before the buffer swap. The report includes worst frames and uses mean frame cost for its budget check. Use `.\run.cmd -- --bench --map worlds/test_terrain.world` to isolate one map.
-- In a game session, **Debug → Frame watch** logs slow frames, uneven simulation ticks, and marks you add with **F8**. It reports per-stage CPU timings and GPU timeline intervals when available. GPU intervals can include idle time between command submissions. `frame_watch.lap` marks stages and `frame_watch.count` records events. Logs go to `shots/frame-watch-*.log` in a checkout, or the corresponding app-data folder for a standalone copy. **Frame timing** shows the current FPS and frame time. With **Frame watch** enabled, it also graphs recent frame times.
+- `shot.cmd` writes game, model and editor captures to `shots/`. `.\run.cmd -- --ground-examples` generates its own terrain and brush scenes.
+- `bench.cmd` covers fixture gameplay, editor dragging and sculpting, and gameplay on the bundled starting map. Keep both maps in the default run. Timings include graphics completion and exclude buffer swap. The budget uses mean frame cost. `.\run.cmd -- --bench --map worlds/test_terrain.world` runs gameplay scenarios for one map. `--map` also works in normal play. `--shot`, `--bench` and `--ground-examples` are mutually exclusive. [Benchmark](../src/bench.zig) · [Argument handling](../src/main.zig)
+- Check that simulation time advances after the event a benchmark is meant to exercise. The gameplay benchmark marks the close-enemy and first-hit tutorials as seen. The regression takes a real Pib hit and checks that the next tick advances game time. [Benchmark regression](../src/bench.zig)
+- **Debug → Frame watch** records slow frames, uneven ticks and F8 marks. It writes `frame-watch-*.log` under `shots/` in a checkout or directly in Wanderer's app-data folder. It reports stage CPU time and available GPU timeline intervals, which can include idle time. **Frame timing** shows FPS and frame time, plus a history graph when the watch is enabled. [Frame watch](../src/frame_watch.zig)

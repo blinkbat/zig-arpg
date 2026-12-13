@@ -5,6 +5,7 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
+const Region = @import("art.zig").Region;
 const terrain = arena.terrain;
 const tick = @import("game.zig").tick;
 const V = rl.Vector3;
@@ -139,9 +140,6 @@ pub const School = struct {
         return if (ground.submergedSegment(s.center, s.home)) s.home else s.center;
     }
 
-    pub fn append(s: *const School, time: f32, opacity: f32, mesh: *paper.Mesh) void {
-        for (s.fish.constSlice()) |f| appendFish(f, s.scale, time, opacity, mesh);
-    }
 };
 
 fn formation(i: usize, count: usize, scale: f32) [2]f32 {
@@ -195,6 +193,10 @@ fn scaleColor(r: std.Random, hue: f32, silver: bool) u24 {
     return @import("wardrobe.zig").hexOf(rl.colorFromHSV(h, sat, value));
 }
 
+fn fishBounds(f: Fish, scale: f32) paper.Bounds {
+    return .{ .center = v(f.pos[0], f.y, f.pos[1]), .radius = length * scale * f.size };
+}
+
 fn appendFish(f: Fish, scale: f32, time: f32, opacity: f32, mesh: *paper.Mesh) void {
     const size = length * scale * f.size;
     const wag = 0.45 * @sin(time * 13 + f.phase);
@@ -227,14 +229,66 @@ fn tri(mesh: *paper.Mesh, origin: V, color: u24, alpha: u8, a: V, b: V, c: V) vo
     for ([_]V{ a, b, c }) |p| mesh.vertex(paper.uv(0, p.subtract(origin)), p);
 }
 
-pub fn appendAll(schools: []const School, time: f32, sight: *const vision.Vision, fade: ?*const vision.TerrainFade, mesh: *paper.Mesh) void {
+pub fn appendAll(schools: []const School, time: f32, sight: *const vision.Vision, fade: ?*const vision.TerrainFade, region: ?*const Region, mesh: *paper.Mesh) void {
     for (schools) |*s| {
-        const opacity = sight.groundRenderOpacity(v(s.center[0], 0, s.center[1]), fade);
-        if (opacity > 0) s.append(time, opacity, mesh);
+        for (s.fish.constSlice()) |f| {
+            const bounds = fishBounds(f, s.scale);
+            if (!Region.reaches(region, bounds)) continue;
+            const opacity = sight.groundRenderOpacity(bounds.center, fade);
+            if (opacity > 0) appendFish(f, s.scale, time, opacity, mesh);
+        }
     }
 }
 
 const vertices_per_fish = 3 * 9;
+
+test "fish geometry outside the orthographic viewport is skipped" {
+    var school = School{ .home = .{ 0, 0 }, .scale = 1, .center = .{ 0, 0 }, .target = .{ 0, 0 }, .rest = 0, .random = undefined };
+    const fish = Fish{ .offset = .{ 0, 0 }, .pos = .{ 0, 0 }, .y = 0, .depth = 0, .yaw = 0, .follow_share = 1, .size = 1, .phase = 0, .color = 0xffffff };
+    for ([_]f32{ 0, 1.05, 2 }) |x| {
+        var at = fish;
+        at.pos[0] = x;
+        school.fish.appendAssumeCapacity(at);
+    }
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    const sight = vision.Vision{ .everything = true };
+    appendAll(&.{school}, 0, &sight, null, null, &mesh);
+    try std.testing.expectEqual(school.fish.len * vertices_per_fish, mesh.vertices.items.len);
+    for (school.fish.constSlice(), 0..) |at, i| {
+        const bounds = fishBounds(at, school.scale);
+        for (mesh.vertices.items[i * vertices_per_fish ..][0..vertices_per_fish]) |vertex| {
+            try std.testing.expect(rl.math.vector3Distance(vertex.p, bounds.center) <= bounds.radius);
+        }
+    }
+    const region = Region{ .projection = .init(rl.math.matrixIdentity()), .low = .init(-1, -1), .high = .init(1, 1) };
+    _ = mesh.start();
+    appendAll(&.{school}, 0, &sight, null, &region, &mesh);
+    try std.testing.expectEqual(@as(usize, 2 * vertices_per_fish), mesh.vertices.items.len);
+}
+
+test "fish on either side of a sight boundary use their own water visibility" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var sight = vision.Vision{};
+    sight.setPhase(vision.midnight, null);
+    const reach = sight.reach;
+    const dark = reach + 0.5;
+    const fading = reach * 0.8;
+    sight.reveal(v(0, 0, 0), area);
+    var school = School{ .home = .{ dark, 0 }, .scale = 1, .center = .{ dark, 0 }, .target = .{ dark, 0 }, .rest = 0, .random = undefined };
+    for ([_]f32{ dark, fading }) |x| school.fish.appendAssumeCapacity(.{
+        .offset = .{ 0, 0 }, .pos = .{ x, 0 }, .y = 0, .depth = 0, .yaw = 0, .follow_share = 1, .size = 1, .phase = 0, .color = 0xffffff,
+    });
+    try std.testing.expectEqual(@as(f32, 0), sight.groundRenderOpacity(v(dark, 0, 0), null));
+    const opacity = sight.groundRenderOpacity(v(fading, 0, 0), null);
+    try std.testing.expect(opacity > 0 and opacity < 1);
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    appendAll(&.{school}, 0, &sight, null, null, &mesh);
+    try std.testing.expectEqual(@as(usize, vertices_per_fish), mesh.vertices.items.len);
+    for (mesh.vertices.items) |vertex| try std.testing.expectEqual(calc.toByte(opacity), vertex.c.a);
+}
 
 test "a school only spawns in water and darts about within its tether without leaving the water" {
     var w = world.World{ .floor_w = 24, .floor_d = 24 };
@@ -394,7 +448,8 @@ test "fish in a school vary in color around one hue and each swims at its own de
         try std.testing.expectEqual(s.fish.len, depths);
         var mesh = paper.Mesh{};
         defer mesh.deinit();
-        s.append(0, 1, mesh.start());
+        const sight = vision.Vision{ .everything = true };
+        appendAll(&.{s}, 0, &sight, null, null, mesh.start());
         try std.testing.expectEqual(s.fish.len * vertices_per_fish, mesh.vertices.items.len);
     }
 }

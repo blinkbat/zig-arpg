@@ -136,7 +136,7 @@ pub const Size = struct {
 };
 
 pub fn text(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, color: rl.Color) void {
-    rl.drawTextEx(font, s, v2(x, y), size, 0, color);
+    @import("prompt_text.zig").draw(font, s, v2(x, y), size, 0, color, null);
 }
 
 pub fn lines(font: rl.Font, rows: [2][:0]const u8, x: f32, y: f32, size: f32, color: rl.Color) void {
@@ -156,7 +156,7 @@ pub fn hovered(box: rl.Rectangle) bool {
 }
 
 pub fn hoverOutline(box: rl.Rectangle) void {
-    if (hovered(box)) rl.drawRectangleLinesEx(box, 2, hover_trim);
+    if (hovered(box)) hud.smallBorder(box, hover_trim);
 }
 
 pub fn middleY(box: rl.Rectangle, size: f32) f32 {
@@ -165,14 +165,14 @@ pub fn middleY(box: rl.Rectangle, size: f32) f32 {
 
 pub fn button(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, colors: RowColors, size: f32) void {
     rl.drawRectangleRec(box, colors.fill);
-    text(font, label, centeredX(font, box, label, size), middleY(box, size), size, colors.ink);
     hoverOutline(box);
+    text(font, label, centeredX(font, box, label, size), middleY(box, size), size, colors.ink);
 }
 
 pub fn labeledTile(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, inset: f32, colors: RowColors, size: f32) void {
     rl.drawRectangleRec(box, colors.fill);
-    text(font, label, box.x + inset, middleY(box, size), size, colors.ink);
     hoverOutline(box);
+    text(font, label, box.x + inset, middleY(box, size), size, colors.ink);
 }
 
 pub fn toggleButton(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, on: bool, size: f32) void {
@@ -223,16 +223,15 @@ pub const ChoiceLayout = enum { full, compact };
 
 pub fn choiceRow(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, option: [:0]const u8, colors: RowColors, layout: ChoiceLayout) void {
     rl.drawRectangleRec(box, colors.fill);
+    hoverOutline(box);
     if (layout == .compact) {
         text(font, label, box.x + 6, middleY(box, Size.caption), Size.caption, colors.ink);
         textRight(font, option, box, 8, middleY(box, Size.value), Size.value, colors.ink);
-        hoverOutline(box);
         return;
     }
     text(font, label, box.x + 8, box.y + 3, Size.caption, colors.ink);
     text(font, option, centeredX(font, box, option, Size.section), box.y + 22, Size.section, colors.ink);
     stepArrows(font, box, box.y + 22, Size.value, colors.ink);
-    hoverOutline(box);
 }
 
 const arrow_inset = 8;

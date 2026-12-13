@@ -1,66 +1,42 @@
 # Character systems
 
-The hero starts with equal attributes and develops them through the shared passive tree. The HUD shows current health, stamina and mana against the hero’s own maximums.
+## Equipment and attributes
 
-| Attribute | Role | Where it applies |
-| --- | --- | --- |
-| Vitality | Maximum health | The hero starts at full health. A flask restores a fixed amount up to that maximum. |
-| Endurance | Maximum stamina and recovery rate | Running, attacking, dodging, and blocking draw from the same pool. Endurance scales both ordinary and guarded recovery. |
-| Strength | Heavy-weapon damage | Applies to mace and poleaxe strikes. |
-| Dexterity | Light-weapon damage | Applies to sword and spear strikes and bow shots. |
-| Intelligence | Spell damage, maximum mana, and mana regeneration | Applies to Firebolt and the mana pool. |
-| Luck | Chance for an eligible foe to drop an item | Applies to the Pib’s Cracked Soul roll on defeat. |
+Open the Tome for **Stats** and **Equipment**. Each hand has its own active slot, and cycling during play skips empty slots. A two-handed weapon stows the other hand's item until you switch away. The Equipment page shows which slots are active and stowed. [Tome and progression panels](../src/character_view.zig)
 
-## Attacks and recovery
+| Attribute | Affects |
+| --- | --- |
+| Vitality | Maximum health |
+| Endurance | Maximum stamina and recovery, including while guarding |
+| Strength | Mace and poleaxe damage |
+| Dexterity | Sword, spear and bow damage |
+| Intelligence | Firebolt damage, maximum mana and mana recovery |
+| Luck | Eligible item drops, including the Pib's Cracked Soul |
 
-The weapon determines the damage attribute. The move determines base damage, stamina cost, stun buildup, and knockback. A heavy sword swing uses Dexterity and retains the heavy move’s stronger stun and knockback. Stunned foes take bonus damage on the scaled hit.
+Bows, poleaxes, spears and staves use both hands. A wand leaves a hand free and a staff increases spell potency. The weapon determines the scaling attribute and the move determines its base damage, stamina cost, stun and knockback. A heavy sword swing still scales with Dexterity. Casting spends mana as well as stamina. Firebolt stops at the first foe or solid cover. [Attributes and combat](../src/game.zig) · [Gear and grips](../src/progression.zig)
 
-Endurance raises both stamina capacity and recovery rate, each by its own formula. The usual recovery delay still applies after exertion, and holding guard slows recovery. A successful parry restores stamina up to the hero’s maximum.
+Running, attacks, dodges and blocks draw from the same stamina pool. Recovery pauses after exertion and slows while guarding. A successful parry restores stamina. Life and mana flasks restore their respective resources when the drink finishes. Rolling or being staggered interrupts the drink and preserves the charge. Shortly after you first take damage, a tutorial pauses the game and shows how to use your Life flask. Bow arrows carry through crystal rests and death.
 
-Changing a hand’s active slot leaves the other hand’s configured slot in place. A two-handed item stows the other item until that hand is free. The Equipment panel shows the active and stowed slots.
+Slime poison lingers after combat, slowly draining health until it wears off or you rest at a crystal.
 
-## Pursuit and escape
+## Progression
 
-Foe territory starts at the spawn. Split slimes inherit their parent's current home. If the hero stays outside a foe's territory through the grace period, the foe finishes any committed move and heads home with its remaining health. A returning foe that spots the hero nearby gives chase and uses its normal attacks. When it loses the hero, it resumes the trip home. Ground foes route around obstacles and flying foes fly back. A foe that runs out of time on the return settles where it stops.
+While resting at a crystal, open **Progression** to memorize Firebolt in **Spells** or spend souls on a point in **Passives**. Allocate points on nodes connected to the root through owned nodes. A refund returns the point to the unspent pool if every remaining node still connects to the root. The shared node table drives the diagram, prerequisites and attribute bonuses. Saves identify nodes by stable IDs. [Passive tree](../src/progression.zig)
 
-## Rewards
+## Rest, death and saves
 
-Defeating a foe awards its soul payout immediately. A foe with an item drop also rolls against its own drop chance, scaled by Luck. A successful roll leaves an item on the ground for the player to collect. Map-placed pickups and chest contents come from the map.
+Touching a crystal sets your respawn point as you sit down. Resting replenishes resources and flasks, clears poison and returns foes to their posts. The crystal hovers above its base shards and glows from within. Faint blue motes drift around it and brighten during a rest.
 
-## In the code
+After death, the scene fades to grayscale. “YOU DIED” fades in, then warps and partially disintegrates like the area title. You automatically return to the last crystal you touched, even across maps. If you have yet to touch a crystal, you return to the map start. Death costs your souls and keeps opened chests, collected items and explored terrain in the current run.
 
-The `Stats` type in [game.zig](../src/game.zig) owns the starting attributes and scaling formulas. The same file defines moves, foe rewards, and the combat paths that use them. The resource meters in [hud.zig](../src/hud.zig) read their maximums from the active hero.
+A crystal rest writes the active slot to Wanderer app data. Equipment, passive and spell changes made while seated also update the checkpoint. Continue restores the traveler and clock at the checkpoint and resumes that map's chests, pickups, cleared vines, gates, bridges, cave-ins, dialogue and trigger state, along with return-door links. The previous checkpoint is kept if the current map or a required return map has no saved name. Other visited maps are retained in memory for the current session. Editor playtests use their own character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
 
-The shared node table in `progression.zig` drives the diagram, node details, connectivity and derived attributes. Resting at a crystal writes the run's checkpoint to its slot in the Wanderer app-data folder. Changes to your equipment, passives and memorized spell while seated also update that checkpoint. Continue restores the traveler at the crystal and resumes that map's chest, pickup, cleared-vine, bridge, cave-in, dialogue, trigger and return-door progress. Each saved allocation refers to a stable node ID. Map travel keeps visited maps in memory for the current play session. Editor playtests keep their own progression and skip checkpoint saves. [Progression code](../src/progression.zig)
+## Foe pursuit and rewards
 
-## Equipment and passives
+Foe territory starts at the spawn. Split slimes inherit their parent's home. When the hero escapes its territory, the foe can finish its committed move before returning with its remaining health. It chases again if it rediscovers the hero nearby. Ground foes route around obstacles, flying foes fly home, and a foe that runs out of return time settles where it stops.
 
-### Weapons and spells
+A defeat awards the foe's souls immediately. An eligible item rolls separately, with Luck affecting the chance. A successful drop must be collected. Placed pickups and chest contents come from the map. [Combat simulation](../src/game.zig) · [Foe development](FOES.md)
 
-Each hand has equipment slots that the player can cycle independently during play. A wielded two-handed weapon puts the other item away until the player switches back. The weapon class determines the scaling attribute.
+Chest contents use the standard pickup glow. Ground and chest pickups use **Take item**. The first pickup of each item shows a popup, and later pickups show a toast above the souls counter. Both can stack, and repeat toasts of the same item show a count. Press **Enter** or **A** to dismiss the oldest popup, or the oldest toast when there are no popups. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
 
-| Weapon | Grip | Scaling |
-| --- | --- | --- |
-| Sword | One hand | Dexterity |
-| Bow | Two hands | Dexterity |
-| Mace | One hand | Strength |
-| Poleaxe | Two hands | Strength |
-| Spear | Two hands | Dexterity |
-| Wand | One hand | Intelligence through the spell. Leaves a hand free for a buckler. |
-| Staff | Two hands | Intelligence through the spell. Improves spell potency more than the wand. |
-
-Combat actions spend stamina. Casting also spends mana. Memorize Firebolt at a crystal and cast it through a wand or staff. Hold the heavy-attack control, or the left-hand action for an off-hand wand, to charge while moving slowly and fire on release. Firebolt stops at the first foe or solid cover.
-
-### Crystal progression
-
-While resting at a crystal, press **C** or **click the right stick** to open Progression. The same shortcut works in an editor playtest. The tree starts from a common root with routes toward Strength, Dexterity, and Intelligence and links between branches. Spend souls to earn a point and use it on a node connected to the root through owned nodes.
-
-Refund at a crystal to return a point to the unspent pool when every remaining purchased node can still reach the root.
-
-### Reference findings
-
-- **Soulslike** uses one hub with three directions, routes between branches, and geometric controller navigation. Its drawing and unlock checks read the same links. Wanderer can reuse those patterns with its banked point pool. See `zig-soulslike/src/play/passivetree.zig` and the passive-tree section of its `AGENTS.md`.
-- **Roguelike** keeps locked nodes inspectable and gives focus, reachability, and ownership distinct visuals. It also uses stable identities in saves and separates selection from purchase. See `zig-roguelike-scratch/docs/POE2_PASSIVE_TREE.md` and `docs/DIABLO2_SKILL_TREE.md` in that project.
-- **Path of Exile** supplies the shared graph model. **Path of Exile 2** extends it with weapon-set specialization. Wanderer starts with one allocation shared across hand swaps and uses cross-links to let builds mix directions. **Diablo II** is a reference for making prerequisites clear on the diagram and in node inspection. [Path of Exile tree](https://www.pathofexile.com/passive-skill-tree) · [Path of Exile 2 overview](https://store.steampowered.com/app/2694490/Path_of_Exile_2/) · [Diablo II manual](https://download.blizzard.com/pub/misc/Diablo%20II%20Manual.pdf#page=16)
-
-The off-hand orb remains a design idea.
+Area titles fade during pause. Pickup and save notices can expire while a menu is open. [Notice timing](../src/main.zig)

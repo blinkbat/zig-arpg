@@ -464,8 +464,8 @@ pub const Look = struct {
 
     pub fn settle(l: *Look, e: *editor.Editor) !void {
         const serial = l.tailor_gesture orelse return;
-        l.tailor_gesture = null;
         try e.endGestureOf(serial);
+        l.tailor_gesture = null;
     }
 
     fn editObject(l: *Look, e: *editor.Editor, defaults: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !void {
@@ -523,7 +523,7 @@ pub const Look = struct {
     }
 
     fn drawBackFooter(font: rl.Font, view: hud.View) void {
-        drawFooter(font, view, "Back to the map", comptime editor_input.Key.isolate.keyName() ++ " or " ++ controls.keyLabel(controls.bindings.pause.key) ++ " also returns");
+        drawFooter(font, view, "Back to the map", comptime editor_input.Key.isolate.hint() ++ " or " ++ controls.keyGlyph(controls.bindings.pause.key) ++ " also returns");
     }
 
     fn drawItem(l: *const Look, font: rl.Font, view: hud.View) bool {
@@ -540,7 +540,7 @@ pub const Look = struct {
         const ix = inspectorX(view);
         if (l.drawItem(font, view)) return;
         var label_buf: [64]u8 = undefined;
-        drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, comptime editor_input.Key.isolate.keyName() ++ " also opens the defaults");
+        drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, comptime editor_input.Key.isolate.hint() ++ " also opens the defaults");
         const p = l.wearer(e) orelse {
             heading(font, ix, "Own look", l.model.name());
             const hint: [2][:0]const u8 = if (l.model.tailored())

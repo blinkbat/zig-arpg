@@ -45,7 +45,7 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -66,12 +66,14 @@ pub const Model = enum {
             .debris => "Debris",
             .trunk_bridge => "Trunk bridge",
             .snag_bridge => "Snag bridge",
+            .iron_gate => "Iron gate",
         };
     }
 
     pub fn of(kind: world.Kind) Model {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
+            .iron_gate => .iron_gate,
             .ramp, .ladder, .cave, .vine_cave, .cliff_vines, .cave_exit, .location => .floor,
             .boulder, .rock => .rocks,
             inline else => |k| comptime if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
@@ -92,7 +94,7 @@ pub const Model = enum {
             .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
             .grass, .small_rocks, .tall_grass, .cattails, .flowers => .decor,
             .floor => .ground,
-            .chest, .cracked_soul, .crystal => .interactables,
+            .chest, .cracked_soul, .crystal, .iron_gate => .interactables,
         };
     }
 
@@ -115,7 +117,7 @@ pub const Model = enum {
 
     pub fn parts(m: Model) []const Part {
         return switch (m) {
-            .cracked_soul, .chest, .fish, .crystal => &.{},
+            .cracked_soul, .chest, .fish, .crystal, .iron_gate => &.{},
             .bird => &.{.plumage},
             .rat => &.{.fur},
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
@@ -345,6 +347,7 @@ const part_models = blk: {
 };
 
 const first_cloth_band: u8 = 1;
+pub const golem_tooth_band: u8 = 4;
 pub const steel_band: u8 = 5;
 const band_stride: u8 = 8;
 
@@ -371,6 +374,7 @@ const prop_band_start: u8 = 6;
 const part_count = std.meta.fields(Part).len;
 pub const golem_iris_band = prop_band_start + part_count - hero_parts;
 comptime {
+    if (golem_tooth_band < first_cloth_band + hero_parts or golem_tooth_band >= prop_band_start or golem_tooth_band == steel_band) @compileError("golem teeth share a material band");
     if (steel_band >= first_cloth_band and steel_band < first_cloth_band + hero_parts) @compileError("steel shares a cloth band");
     if (steel_band >= prop_band_start) @compileError("steel shares a scene band");
     for (Model.hero.parts(), 0..) |p, i| if (@intFromEnum(p) != i) @compileError("hero parts must lead the part list");
@@ -416,7 +420,7 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec3({d},{d},{d})", .{ c.red, c.green, c.blue });
         density.* = render_target.glslFloat(part.density());
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
-            .cracked_soul, .chest, .fish, .crystal => unreachable,
+            .cracked_soul, .chest, .fish, .crystal, .iron_gate => unreachable,
             .hero, .pib, .golem => .paper,
             .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter => .local,
             .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => .world,
@@ -470,6 +474,7 @@ pub const shader_material_data = blk: {
         fmt("const int stonePart = {d}, cliffPart = {d};\n", .{ @intFromEnum(Part.stone), @intFromEnum(Part.cliff) }) ++
         array("int", "solidParts", "solidPartCount", &solid_part_list) ++
         fmt("const int sacPart = {d}, bloatEyePart = {d};\n", .{ @intFromEnum(Part.sac), @intFromEnum(Part.bloat_eye) }) ++
+        fmt("const int snailShellPart = {d}, snailSpinesPart = {d}, golemToothBand = {d};\n", .{ @intFromEnum(Part.snail_shell), @intFromEnum(Part.snail_spines), golem_tooth_band }) ++
         fmt("const int coverCount = {d}, baseCover = {d};\n", .{ covers.len, @intFromEnum(terrain.Cover.base) }) ++
         array("int", "coverParts", "coverCount", &cover_part_list) ++
         array("vec2", "coverEdgeScale", "coverCount", &edge_scale_list) ++

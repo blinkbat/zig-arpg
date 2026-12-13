@@ -11,10 +11,14 @@ const editor = @import("editor.zig");
 const render_target = @import("render_target.zig");
 const Looks = @import("wardrobe.zig").Looks;
 
-pub fn advanceModal(g: *sim.Game, map: *const @import("world.zig").World, frame: @import("controls.zig").Frame, size: rl.Vector2, dt: f32, allow_wake_press: bool, allow_dialogue: bool, area: *arena.Arena) bool {
+pub fn advanceModal(g: *sim.Game, map: *const @import("world.zig").World, frame: @import("controls.zig").Frame, size: rl.Vector2, dt: f32, allow_wake_press: bool, allow_overlays: bool, area: *arena.Arena) bool {
     const wake = allow_wake_press and (frame.any_button or frame.input.moving());
-    return @import("driver.zig").advanceWake(g, dt, wake) or
-        (allow_dialogue and @import("dialog_view.zig").step(g, map, frame, size, dt, area));
+    if (@import("driver.zig").advanceWake(g, dt, wake)) return true;
+    if (!allow_overlays) return false;
+    if (@import("dialog_view.zig").step(g, map, frame, size, dt, area) or
+        hud.stepTutorialTip(g, frame.menu, frame.pointer, size, dt)) return true;
+    if (g.state == .playing and frame.menu.confirm) g.loot_notices.dismiss();
+    return false;
 }
 
 pub fn cameraFor(g: *const sim.Game) rl.Camera3D {
@@ -93,12 +97,12 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
     }
     const camera = cameraFor(g);
     if (mode == .reuse) {
-        try renderer.presentFrozen(&ui.filter, fx_time);
+        try renderer.presentFrozen(&ui.filter, fx_time, g.fallProgress());
     } else {
         try renderer.draw(g, camera, phase, &ui.filter, fx_time, ui.looks, area);
     }
     switch (ui.screen) {
-        .playing => hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.performance, area),
+        .playing => try hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.performance, area, &renderer.menu_title),
         .character => ui.character.draw(font, g, pad),
         else => ui.draw(font, pad, phase),
     }

@@ -1,16 +1,20 @@
 in vec3 position;
 in vec4 pigment;
 in vec4 shadowClip;
+in vec3 lightningSample;
 in float clipY;
 uniform sampler2D sunlightDepth;
+uniform sampler2D lightningDepth;
 uniform sampler2D lanternDepth;
 uniform vec3 lightDirection;
 uniform vec3 directColor;
+uniform vec4 lightning;
 uniform int itemCount;
 uniform int crystalCount;
 uniform vec3 ambientColor;
 uniform float daylight;
 uniform vec3 fogColor;
+uniform float overcast;
 uniform vec3 lantern;
 uniform bool lanternEnabled;
 uniform sampler2D visionMask;
@@ -25,6 +29,7 @@ uniform vec4 viewSource;
 uniform bool terrainPass;
 uniform bool playView;
 uniform bool figureMask;
+uniform vec4 figureBounds;
 uniform sampler2D figureDepth;
 out vec4 finalColor;
 
@@ -158,7 +163,7 @@ ivec2 groundSurfaceCell(vec2 p) {
         for (int n = 0; n < turns.length(); ++n) {
             int profile = cornerProfile(k, n);
             vec2 q = cornerLocal(local, n);
-            if (profile >= 0 && clippedCorner(bankProfiles[profile], q)) return c + ivec2(turns[n].x, 0);
+            if (profile >= 0 && clippedCorner(bankProfiles[profile], q)) return c + cornerOutside(profile, turns[n]);
         }
     }
     return c;
@@ -300,22 +305,26 @@ float floorSight(vec2 at) {
 
 const float sunShadowDepth = 0.70;
 
-float sunReference(vec3 p, vec2 gradient, ivec2 tap, ivec2 size, float bias) {
+float directionalDepthGap(sampler2D depthMap, vec3 p, vec2 gradient, ivec2 tap, ivec2 size, float bias) {
     vec2 delta = (vec2(tap) + 0.5) / vec2(size) - p.xy;
-    return p.z + clamp(dot(gradient, delta), -0.012, 0.012) - bias;
+    float reference = clamp(p.z + dot(gradient, delta) - bias, 0.0, 1.0);
+    return reference - texelFetch(depthMap, tap, 0).r;
 }
 
 // Compare before interpolating so a moving receiver never snaps to a shadow texel.
-float sunCoverage(vec2 pixel, vec3 p, vec2 gradient, float bias, ivec2 size) {
+vec2 directionalShadowSample(sampler2D depthMap, vec2 pixel, vec3 p, vec2 gradient, float bias, ivec2 size) {
     ivec2 lo = ivec2(floor(pixel));
-    vec2 weight = fract(pixel);
-    float coverage = 0.0;
+    vec2 fraction = fract(pixel);
+    vec2 sampleSum = vec2(0.0);
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
         ivec2 tap = clamp(lo + ivec2(x,y), ivec2(0), size - 1);
-        if (sunReference(p, gradient, tap, size, bias) > texelFetch(sunlightDepth, tap, 0).r)
-            coverage += (x == 0 ? 1.0 - weight.x : weight.x) * (y == 0 ? 1.0 - weight.y : weight.y);
+        float gap = directionalDepthGap(depthMap, p, gradient, tap, size, bias);
+        if (gap > 0.0) {
+            float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+            sampleSum += weight * vec2(1.0, gap);
+        }
     }
-    return coverage;
+    return sampleSum;
 }
 
 float spiralTap(int i, int count, out float weight) {
@@ -324,46 +333,58 @@ float spiralTap(int i, int count, out float weight) {
     return sqrt(t);
 }
 
-float sunlightVisibility(float cosine, vec3 p, vec3 dx, vec3 dy, bool relief) {
-    float det = dx.x*dy.y - dx.y*dy.x;
-    vec2 gradient = abs(det) > 1e-12
-        ? vec2(dx.z*dy.y - dy.z*dx.y, dx.x*dy.z - dy.x*dx.z) / det
-        : vec2(0);
-    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) return 1.0;
-    ivec2 size = textureSize(sunlightDepth, 0);
-    vec2 pixel = p.xy * vec2(size) - 0.5;
-    float bias = mix(0.00010, 0.000035, cosine);
-    float separation = 0.0;
-    float blockers = 0.0;
-    vec2 spoke = vec2(1, 0);
-    for (int i = 0; i < 9; ++i) {
-        ivec2 tap = clamp(ivec2(floor(pixel + 0.5 + spoke * (4.5 * sqrt(float(i))))), ivec2(0), size - 1);
-        float gap = sunReference(p, gradient, tap, size, bias) - texelFetch(sunlightDepth, tap, 0).r;
-        if (gap > 0.0) {
-            separation += gap * sunDepthSpan;
-            blockers += 1.0;
-        }
-        spoke = goldenTurn * spoke;
-    }
-    float contact = sunCoverage(pixel, p, gradient, bias, size);
-    if (blockers == 0.0) return 1.0 - sunShadowDepth * contact;
-    float gapTexels = separation / blockers * float(size.x) / sunExtent;
-    float radius = relief ? clamp(1.8 + 0.23 * gapTexels, 1.8, 22.0)
-                          : clamp(1.2 + 0.15 * gapTexels, 1.2, 14.0);
+float spiralShadow(sampler2D depthMap, vec2 pixel, vec3 p, vec2 gradient, float bias, ivec2 size, float radius, int samples, vec2 spoke) {
     float coverage = 0.0;
-    const int samples = 24;
     for (int i = 0; i < samples; ++i) {
         float weight;
         float reach = spiralTap(i, samples, weight);
-        coverage += weight * sunCoverage(pixel + radius * reach * spoke, p, gradient, bias, size);
+        coverage += weight * directionalShadowSample(depthMap, pixel + radius * reach * spoke, p, gradient, bias, size).x;
         spoke = goldenTurn * spoke;
     }
-    if (relief) coverage = mix(contact, coverage, smoothstep(0.0, 3.0, blockers));
+    return coverage;
+}
+
+vec2 shadowGradient(vec3 dx, vec3 dy) {
+    float det = dx.x*dy.y - dx.y*dy.x;
+    return abs(det) > 1e-12
+        ? vec2(dx.z*dy.y - dy.z*dx.y, dx.x*dy.z - dy.x*dx.z) / det
+        : vec2(0);
+}
+
+float sunlightVisibility(float cosine, vec3 p, vec3 dx, vec3 dy, bool relief) {
+    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) return 1.0;
+    vec2 gradient = shadowGradient(dx, dy);
+    ivec2 size = textureSize(sunlightDepth, 0);
+    vec2 pixel = p.xy * vec2(size) - 0.5;
+    float bias = mix(0.00010, 0.000035, cosine);
+    vec2 center = directionalShadowSample(sunlightDepth, pixel, p, gradient, bias, size);
+    vec2 horizontal = directionalShadowSample(sunlightDepth, pixel - vec2(1, 0), p, gradient, bias, size)
+                    + directionalShadowSample(sunlightDepth, pixel + vec2(1, 0), p, gradient, bias, size);
+    vec2 vertical = directionalShadowSample(sunlightDepth, pixel - vec2(0, 1), p, gradient, bias, size)
+                  + directionalShadowSample(sunlightDepth, pixel + vec2(0, 1), p, gradient, bias, size);
+    vec2 blockers = 0.5 * center + 0.125 * (horizontal + vertical);
+    float spread = smoothstep(0.5, 1.5, min(horizontal.x, vertical.x));
+    if (spread == 0.0) return 1.0 - sunShadowDepth * blockers.x;
+    float gapTexels = blockers.y / blockers.x * sunDepthSpan * float(size.x) / sunExtent;
+    float radius = relief ? clamp(1.8 + 0.23 * gapTexels, 1.8, 22.0)
+                          : clamp(1.2 + 0.15 * gapTexels, 1.2, 14.0);
+    float soft = spiralShadow(sunlightDepth, pixel, p, gradient, bias, size, radius, 24, vec2(1.0, 0.0));
+    float coverage = mix(blockers.x, soft, spread);
     return 1.0 - sunShadowDepth * coverage;
 }
 
+float lightningVisibility(vec3 p, vec3 dx, vec3 dy, float cosine) {
+    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) return 1.0;
+    vec2 gradient = shadowGradient(dx, dy);
+    ivec2 size = textureSize(lightningDepth, 0);
+    vec2 pixel = p.xy * vec2(size) - 0.5;
+    float bias = mix(0.00021, 0.00006, cosine);
+    float coverage = spiralShadow(lightningDepth, pixel, p, gradient, bias, size, 3.6, 8, vec2(1.0, 0.0));
+    return 1.0 - 0.97 * coverage;
+}
+
 // Resolve each sample's own cube face so a soft edge can cross an atlas seam.
-float lanternSample(vec3 direction, float bias, out float separationRatio) {
+float lanternSample(vec3 direction, vec3 normal, float bias, out float separationRatio) {
     separationRatio = 0.0;
     vec3 a = abs(direction);
     float z = max(max(a.x, a.y), a.z);
@@ -378,10 +399,9 @@ float lanternSample(vec3 direction, float bias, out float separationRatio) {
     int faceWidth = textureSize(lanternDepth, 0).x / ATLAS_COLUMNS;
     float n = lanternClip.x;
     float f = lanternClip.y;
-    float receiver = max(z - bias, n);
-    float reference = f / (f - n) * (1.0 - n / receiver);
     // Interpolate light coverage after the depth test. Keep all four taps on this face.
-    vec2 pixel = clamp(uv * float(faceWidth) - 0.5, vec2(0), vec2(faceWidth - 1));
+    vec2 projected = uv * float(faceWidth) - 0.5;
+    vec2 pixel = clamp(projected, vec2(0), vec2(faceWidth - 1));
     ivec2 lo = ivec2(floor(pixel));
     ivec2 hi = min(lo + 1, ivec2(faceWidth - 1));
     ivec2 origin = tile * faceWidth;
@@ -389,12 +409,19 @@ float lanternSample(vec3 direction, float bias, out float separationRatio) {
                        texelFetch(lanternDepth, origin + ivec2(hi.x, lo.y), 0).r,
                        texelFetch(lanternDepth, origin + ivec2(lo.x, hi.y), 0).r,
                        texelFetch(lanternDepth, origin + hi, 0).r);
-    float nearest = min(min(depths.x, depths.y), min(depths.z, depths.w));
-    if (nearest < reference) {
-        float blocker = linearDepth(nearest, n, f);
-        separationRatio = max(0.0, receiver / blocker - 1.0);
-    }
-    vec4 lit = step(vec4(reference), depths);
+    // Reciprocal depth is linear across the projection of the receiver's plane.
+    float plane = dot(normal, direction);
+    vec2 gradient = abs(plane) > 0.0001
+        ? 2.0 * vec2(dot(normal, faceRight[face]), dot(normal, faceUp[face])) / (float(faceWidth) * plane)
+        : vec2(0.0);
+    vec4 offsetsX = vec4(lo.x, hi.x, lo.x, hi.x) - projected.x;
+    vec4 offsetsY = vec4(lo.y, lo.y, hi.y, hi.y) - projected.y;
+    vec4 receiver = clamp(1.0 / max(z - bias, n) + offsetsX * gradient.x + offsetsY * gradient.y, 1.0 / f, 1.0 / n);
+    float projection = f / (f - n);
+    vec4 reference = projection * (1.0 - n * receiver);
+    vec4 gap = (reference - depths) / (projection * n * receiver);
+    separationRatio = max(0.0, max(max(gap.x, gap.y), max(gap.z, gap.w)));
+    vec4 lit = step(reference, depths);
     vec2 fxy = fract(pixel);
     return mix(mix(lit.x, lit.y, fxy.x), mix(lit.z, lit.w, fxy.x), fxy.y);
 }
@@ -410,7 +437,7 @@ float lanternVisibility(vec3 direction, vec3 normal, float cosine) {
     vec2 spoke = vec2(1, 0);
     for (int i = 0; i < 5; ++i) {
         float ratio;
-        lanternSample(direction + (tangent * spoke.x + bitangent * spoke.y) * (0.14 * sqrt(float(i))), bias, ratio);
+        lanternSample(direction + (tangent * spoke.x + bitangent * spoke.y) * (0.14 * sqrt(float(i))), normal, bias, ratio);
         if (ratio > 0.0) {
             separation += ratio;
             blockers += 1.0;
@@ -425,7 +452,7 @@ float lanternVisibility(vec3 direction, vec3 normal, float cosine) {
         float weight;
         vec3 offset = (tangent * spoke.x + bitangent * spoke.y) * (spiralTap(i, count, weight) * radius);
         float ratio;
-        sum += weight * lanternSample(direction + offset, bias, ratio);
+        sum += weight * lanternSample(direction + offset, normal, bias, ratio);
         spoke = goldenTurn * spoke;
     }
     return clamp(sum, 0.0, 1.0);
@@ -447,13 +474,13 @@ float fireStrength(vec3 delta, float power) {
     return lightAttenuation(power * lightWindow(d2, fireRange), d2);
 }
 
-vec3 firelight(vec3 source, vec3 n, float power, bool shadowed) {
+vec3 firelight(vec3 source, vec3 n, float power, bool shadowed, vec3 receiverNormal) {
     vec3 delta = source - position;
     float d2 = dot(delta,delta);
     if (d2 >= fireRange*fireRange) return vec3(0);
     float incidence = max(dot(n, delta * inversesqrt(max(d2, 0.001))), 0.0);
     if (incidence == 0.0) return vec3(0);
-    float visibility = shadowed ? lanternVisibility(-delta, n, incidence) : 1.0;
+    float visibility = shadowed ? lanternVisibility(-delta, receiverNormal, incidence) : 1.0;
     return fireColor * incidence * fireStrength(delta, power) * visibility;
 }
 
@@ -479,6 +506,7 @@ const vec4 waveTrain[waveTrains] = vec4[](
 const float chopScale = 0.21, chopDrift = 0.011, chopCalm = 0.65, chopRough = 1.3;
 const float waterIndex = 1.33;
 const float waterF0 = (waterIndex - 1.0) * (waterIndex - 1.0) / ((waterIndex + 1.0) * (waterIndex + 1.0));
+const float waterReflectionGain = 0.85;
 const vec3 skyHorizon = vec3(0.74, 0.83, 0.92), skyZenith = vec3(0.22, 0.44, 0.76);
 const int shoreRidges = 3;
 const float ridgeSpacing = 0.3, ridgeSpeed = 0.05, ridgeWidth = 0.045, ridgeFoam = 0.3;
@@ -578,16 +606,16 @@ float submergedBy(bool bed, vec2 at) {
     return bed && !groundFlat ? floorY + cellWater(groundSurface(at)) - position.y : 0.0;
 }
 
-float rimDistance(vec2 p) {
+float rimDistance(vec2 p, float depth) {
     ivec2 c = groundCellOf(p);
-    float nearest = groundCell;
+    float nearest = min(groundCell, depth);
     for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) {
         ivec2 m = c + ivec2(i, j);
-        vec4 k = groundCellData(m);
-        bool wet = wetCell(k);
         vec2 local = p - groundCellCentre(m);
         float boxDist = length(max(abs(local) - groundHalfCell, 0.0));
         if (boxDist >= nearest) continue;
+        vec4 k = groundCellData(m);
+        bool wet = wetCell(k);
         float dist = wet ? groundCell : boxDist;
         vec2 slopes = cellSlope(k);
         if (wet && !hasCorners(k) && any(notEqual(slopes, vec2(0.0)))) {
@@ -606,7 +634,7 @@ float rimDistance(vec2 p) {
             vec4 bank = bankProfiles[profile];
             vec2 q = cornerLocal(local, n);
             bool clipped = clippedCorner(bank, clamp(q, 0.0, groundCell));
-            if ((!wet && !clipped) || wetCell(groundCellData(m + ivec2(turns[n].x, 0))) == wet) continue;
+            if ((!wet && !clipped) || wetCell(groundCellData(m + cornerOutside(profile, turns[n]))) == wet) continue;
             float d = min(edgeDistance(q, vec2(bank.x, 0), bank.zw), edgeDistance(q, bank.zw, vec2(0, bank.y)));
             dist = wet ? min(dist, clipped ? boxDist : d) : max(dist, d);
         }
@@ -680,6 +708,22 @@ vec4 overBackdrop(vec3 color, float alpha, bool water, vec3 backdrop) {
 
 float waterReflectance(float cosine) {
     return waterF0 + (1.0 - waterF0) * pow(1.0 - cosine, 5.0);
+}
+
+vec2 disturbedMirrorUV(vec2 straight, vec3 view, vec2 slope, float shore) {
+    if (waterRipples() == 0.0 || shore <= 0.0) return straight;
+    const float reflectionTravel = 0.16;
+    vec3 reflected = reflect(-view, normalize(vec3(-slope.x, 1.0, -slope.y)));
+    vec4 ray = mvp * vec4(reflected.x, -reflected.y, reflected.z, 0.0);
+    float sampleW = (mvp * vec4(position, 1.0)).w + ray.w * reflectionTravel;
+    if (sampleW <= 0.0) return straight;
+    float width = float(textureSize(mirrorColor, 0).x);
+    float offset = 0.5 * width * reflectionTravel * (ray.x - (2.0 * straight.x - 1.0) * ray.w) / sampleW;
+    float bounded = offset / maxMirrorWarp;
+    offset *= inversesqrt(1.0 + bounded * bounded);
+    float edge = min(straight.x, 1.0 - straight.x) * width;
+    float strength = smoothstep(0.0, 0.28, shore) * smoothstep(0.0, 2.0 * maxMirrorWarp, edge);
+    return straight + vec2(strength * offset / width, 0.0);
 }
 
 float mirrorHeightFade(vec2 uv) {
@@ -806,10 +850,12 @@ void shade() {
         finalColor = vec4(0.0);
         return;
     }
-    vec3 n = normalize(cross(dFdx(position), dFdy(position)));
+    vec3 facet = normalize(cross(dFdx(position), dFdy(position)));
+    vec3 n = facet;
     // Evaluate quad derivatives before visibility and material branches.
     vec3 shadow = shadowClip.xyz / shadowClip.w * 0.5 + 0.5;
     vec3 shadowDx = dFdx(shadow), shadowDy = dFdy(shadow);
+    vec3 lightningDx = dFdx(lightningSample), lightningDy = dFdy(lightningSample);
     float footprint = length(fwidth(position.xz));
     // Stone UVs carry the fog sample point; their integer parts carry the ruin's variation sample (art.stoneUV).
     bool stone = terrainPass && stoneTagged(paperUV);
@@ -851,7 +897,7 @@ void shade() {
     float depth = 0.0, shore = 0.0, shoreWidth = 0.0;
     if (water) {
         depth = max(position.y - floorY - groundRise(position.xz), 0.0);
-        shore = min(rimDistance(position.xz), depth);
+        shore = rimDistance(position.xz, depth);
         shoreWidth = fwidth(shore);
     }
     int taggedMaterial = bandMaterial(band);
@@ -892,12 +938,12 @@ void shade() {
         if (branchSight > filtered.g && (!groundFlat || (live >= 0.0 ? live : floorSight(fogAt)) < branchSight))
             filtered = max(filtered, vec2(branchSight));
     }
-    if (footing > 0.0) {
+    if (footing > 0.0 && !overStone) {
         // Over floor better known than its plant, a footed part dissolves into that floor instead of darkening against it.
         vec2 foot = objectSight(texture(visionMask, visionUV(anchor.xy)));
         float held = mix(filtered.x, foot.x, footing);
         float shown = max(held, filtered.x);
-        if (screenDither(gl_FragCoord.xy) * shown > held) discard;
+        if (held < shown) ditherCoverage(held / shown);
         filtered = vec2(shown, mix(filtered.y, foot.y, footing));
         fogAt = mix(fogAt, anchor.xy, footing);
     }
@@ -956,12 +1002,13 @@ void shade() {
     float alpha = (stone || actorDither ? 1.0 : pigment.a) * hullOpacity;
     float foam = 0.0;
     vec3 backdrop = vec3(0.0);
+    vec2 waveSlope = vec2(0.0);
     if (water) {
         vec2 p = position.xz;
         float swell;
-        vec3 waves = waterWaves(p, swell);
-        waves.xy = (waves.xy + rainRipples(p, footprint)) * waterRipples();
-        n = normalize(vec3(-waves.x, 1.0, -waves.y));
+        waveSlope = waterWaves(p, swell).xy * waterRipples();
+        vec2 slope = waveSlope + rainRipples(p, footprint) * waterRipples();
+        n = normalize(vec3(-slope.x, 1.0, -slope.y));
         float thickness;
         backdrop = seenThrough(n, normalize(towardEye), depth, thickness);
         float body = 1.0 - exp(-thickness * waterAbsorption);
@@ -992,8 +1039,15 @@ void shade() {
     float fill = 1.0 - 0.40 * shadowed * smoothstep(0.0, 0.34, directColor.r);
     float focus = submerged > 0.0 ?causticFocus(fogAt, submerged) : 1.0;
     vec3 lighting = ambientColor * mix(0.48, 1.0, overhead) * fill + directColor * incidence * visibility * focus;
+    vec3 flash = lightning.w * vec3(1.03, 1.16, 1.42);
+    float strike = max(dot(n, lightning.xyz), 0.0);
+    float strikeVisibility = 0.0;
+    if (lightning.w > 0.0) {
+        if (strike > 0.0) strikeVisibility = lightningVisibility(lightningSample, lightningDx, lightningDy, strike);
+        lighting += flash * (0.035 + 0.14 * overhead + 0.15 * strike) + flash * (1.95 * strike * strikeVisibility * focus);
+    }
     lighting += itemColor * itemLight + crystalColor * crystalLight;
-    if (lanternEnabled) lighting += firelight(lantern, n, lanternPower, true);
+    if (lanternEnabled) lighting += firelight(lantern, n, lanternPower, true, facet);
     // Glints skip the highlight knee below, so the brightest facets reach full white.
     vec3 glints = vec3(0.0);
     ivec2 fires = tileFires(position.xz);
@@ -1001,28 +1055,42 @@ void shade() {
         vec4 source = brazierAt(binnedEntry(k));
         if (!fireReaches(source.xyz)) continue;
         float power = brazierIntensity(source.xyz) * source.w;
-        lighting += firelight(source.xyz, n, power, false);
+        lighting += firelight(source.xyz, n, power, false, facet);
         if (!water) continue;
         vec3 fire = source.xyz - position;
         glints += waterGlint(normalize(fire), n, reflected, fireColor * fireStrength(fire, power));
     }
     vec3 albedo = pow(base * (water ? 1.0 : 0.50 + 0.50 * paperGrain(texture0, grain, grainDx, grainDy)), vec3(displayGamma));
+    albedo = mix(albedo, vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), 0.20 * overcast);
     vec3 linear = albedo * max(lighting, 0.0);
+    if (lightning.w > 0.0 && !water && (ground || cliff || stone) && submerged <= 0.0) {
+        float sheen = pow(max(dot(reflect(-view, n), lightning.xyz), 0.0), 14.0);
+        linear += flash * (0.14 * sheen * strike * strikeVisibility);
+    }
     if (water) {
-        vec2 mirrorUV = gl_FragCoord.xy / vec2(textureSize(belowColor, 0));
-        float reflection = waterReflection();
-        vec4 scene = reflection > 0.0 ? texture(mirrorColor, mirrorUV) : vec4(0.0);
+        float reflection = waterReflectionGain * waterReflection();
+        vec4 scene = vec4(0.0);
+        float coverage = 0.0;
+        bool floating = false;
+        if (reflection > 0.0) {
+            vec2 straight = gl_FragCoord.xy / vec2(textureSize(belowColor, 0));
+            vec2 mirrorUV = disturbedMirrorUV(straight, view, waveSlope, shore);
+            scene = texture(mirrorColor, mirrorUV);
+            floating = scene.a > 0.5;
+            coverage = clamp((scene.a - (floating ? floatingMirrorAlpha : 0.0)) / mirrorAlphaSpan, 0.0, 1.0);
+            if (coverage > 0.0) coverage *= mirrorHeightFade(mirrorUV);
+        }
         vec3 sky = ambientColor * mix(skyHorizon, skyZenith, clamp(reflected.y, 0.0, 1.0)) * smoothstep(-0.06, 0.06, reflected.y);
+        float cloud = pow(max(dot(reflected, lightning.xyz), 0.0), 6.0);
+        sky += flash * (0.045 + 0.62 * cloud) * smoothstep(-0.06, 0.15, reflected.y);
         float reflectance = waterReflectance(clamp(dot(n, view), 0.0, 1.0));
-        bool floating = scene.a > 0.5;
-        float coverage = clamp((scene.a - (floating ? floatingMirrorAlpha : 0.0)) / mirrorAlphaSpan, 0.0, 1.0);
-        if (coverage > 0.0) coverage *= mirrorHeightFade(mirrorUV);
         float scenery = min(1.0, reflection * max(reflectance, floating ? 0.73 : 0.28)) * coverage;
         float openSky = min(1.0, reflection * reflectance) * (1.0 - coverage);
         float body = alpha * (1.0 - scenery - openSky);
         alpha = body + scenery + openSky;
         linear = (linear * body + pow(scene.rgb, vec3(displayGamma)) * scenery + sky * openSky) / max(alpha, 0.0001);
         glints += waterGlint(lightDirection, n, reflected, directColor * visibility);
+        if (lightning.w > 0.0) glints += waterGlint(lightning.xyz, n, reflected, flash * (0.66 * strikeVisibility));
         if (lanternEnabled) glints += waterGlint(normalize(lamp), n, reflected, fireColor * fireStrength(lamp, lanternPower));
         glints *= reflection * (1.0 - foam);
         alpha = max(alpha, foam);
@@ -1035,18 +1103,22 @@ void shade() {
     const float lampSheenReach = 4.6;
     vec3 lit = specialPart(pow(linear, vec3(1.0 / displayGamma)), base, part, band, pigment.rgb, paperUV, n,
                            PartLight(view, lightDirection, directColor, sqrt(ambientColor), lamp, directColor * visibility, lanternEnabled ? lampSheenReach : 0.0, true));
+    if (lightning.w > 0.0 && band == steelBand) {
+        float spec = pow(max(dot(reflect(-view, n), lightning.xyz), 0.0), 32.0);
+        lit += flash * (0.16 * pigment.rgb + 1.3 * spec * strikeVisibility);
+    }
     if (band != steelBand) {
         float hot = smoothstep(0.84, 0.98, pigment.r) * smoothstep(0.18, 0.45, pigment.g-pigment.b);
         lit = mix(lit, max(lit, pigment.rgb), hot);
     }
     if (!terrainPass && band == golemIrisBand)
-        lit = max(lit, vec3(0.96, 0.51, 0.16) * (1.0 - smoothstep(0.02, 1.0, daylight)));
+        lit = max(lit, vec3(1.0, 0.61, 0.23) * (1.0 - smoothstep(0.15, 0.85, daylight)));
     // The haze fades the slab's skirt; it starts under the deepest ground, so sunken floors stay clear.
     float below = max(floorY + groundLowest - position.y - 0.7, 0.0);
     float density = below*0.22 + (playView ? max(distance(position,eye)-30.0,0.0)*0.04 : 0.0);
-    lit = mix(fogColor, lit, exp(-density));
+    lit = mix(fogColor + 0.17 * flash, lit, exp(-density));
     if (terrainPass) {
-        if (!mirrorPass) {
+        if (!mirrorPass && all(greaterThanEqual(gl_FragCoord.xy, figureBounds.xy)) && all(lessThan(gl_FragCoord.xy, figureBounds.zw))) {
             float figure = texelFetch(figureDepth, ivec2(gl_FragCoord.xy), 0).r;
             if (figure < 1.0 && gl_FragCoord.z < figure - 0.00002) lit = veil(lit);
         }

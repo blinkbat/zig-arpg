@@ -38,15 +38,15 @@ pub fn block(p: world.Placement) masonry.Block {
     return .{ .x = p.x + mid.x, .z = p.z + mid.y, .w = 0.79 * p.scale, .d = 1.72 * p.scale, .bottom = bottom, .top = bottom + 0.85 * p.scale, .turn = turn };
 }
 
-pub const bow_blocks = 3;
+pub const bow_blocks = 2;
 
 pub fn bowBlocks(p: world.Placement) [bow_blocks]masonry.Block {
     const turn = masonry.Turn.of(p.yaw);
     const lean = @import("trunks.zig").Lean.degrees(p.lean, p.lean_dir);
     const foot = v(p.x, masonry.floor_y + p.lift, p.z);
-    const bow = [_]V{ hull_spine[1], hull_spine[2], hull_spine[3], hull_spine[hull_spine.len - 1] };
+    const bow = hull_spine[1..4];
     var result: [bow_blocks]masonry.Block = undefined;
-    for (&result, bow[0..bow_blocks], bow[1..], [_]f32{ 0.54, 0.30, 0.15 }) |*piece, from, to, width| {
+    for (&result, bow[0..bow_blocks], bow[1..], [_]f32{ 0.54, 0.30 }) |*piece, from, to, width| {
         const a = foot.add(lean.afterTurn(turn, from.scale(p.scale)));
         const b = foot.add(lean.afterTurn(turn, to.scale(p.scale)));
         const delta = b.subtract(a);

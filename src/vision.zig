@@ -485,9 +485,12 @@ fn cachedTerrainCoverage(origin: V, at: V, height: f32, d2: f32, area: *arena.Ar
 }
 
 fn sight(origin: V, at: V, reach: f32, grid: ?Grid, area: *arena.Arena) Sight {
+    return sightAtEye(origin, at, reach, grid, if (grid == null) area.walkingEye(origin) else 0, area);
+}
+
+fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer_eye: f32, area: *arena.Arena) Sight {
     const d2 = calc.distSquaredXZ(origin, at);
     if (d2 >= day_radius * day_radius) return .{};
-    const observer_eye = if (grid == null) area.walkingEye(origin) else 0;
     const eye = if (grid) |g| g.terrain_eye else area.groundMap().occludableEye(observer_eye);
     const braziers = area.braziers();
     // A reveal only lists the fires near this row; a night reveal is the only kind with any in reach.
@@ -578,6 +581,7 @@ pub const Vision = struct {
     row_changes: [side]RowChange = @splat(.{}),
     observer: ?V = null,
     observer_eye: f32 = 0,
+    climbing: bool = false,
     reach: f32 = day_radius,
     revealed_reach: f32 = day_radius,
     revealed_radius: f32 = 0,
@@ -607,15 +611,20 @@ pub const Vision = struct {
     pub fn track(self: *Vision, pos: V, area: *arena.Arena) void {
         if (self.observer) |last| {
             const distance = calc.distSquaredXZ(last, pos);
-            if (self.revealed_revision.eql(area.sightRevision()) and distance < cell_size * cell_size and @abs(self.revealed_reach - self.reach) < reach_tolerance and
-                (distance > 0 or self.observer_eye == area.walkingEye(pos))) return;
+            const eye = self.eyeHeight(pos, area);
+            const same_eye = if (self.climbing)
+                @abs(self.observer_eye - eye) < cell_size * 0.5
+            else
+                distance > 0 or self.observer_eye == eye;
+            if (same_eye and self.revealed_revision.eql(area.sightRevision()) and distance < cell_size * cell_size and
+                @abs(self.revealed_reach - self.reach) < reach_tolerance) return;
         }
         self.reveal(pos, area);
     }
 
     pub fn reveal(self: *Vision, pos: V, area: *arena.Arena) void {
         const last = self.observer orelse pos;
-        const eye = area.walkingEye(pos);
+        const eye = self.eyeHeight(pos, area);
         const revision = area.sightRevision();
         if (self.observer != null and self.revealed_revision.eql(revision) and last.x == pos.x and last.z == pos.z and self.observer_eye == eye and
             @abs(self.revealed_reach - self.reach) < reach_tolerance) return;
@@ -679,7 +688,11 @@ pub const Vision = struct {
     pub fn visibility(self: *const Vision, pos: V, target: V, area: *arena.Arena) f32 {
         if (self.everything) return 1;
         if (pixelIndex(target) == null) return 0;
-        return calc.fromByte(sight(pos, target, self.reach, null, area).object);
+        return calc.fromByte(sightAtEye(pos, target, self.reach, null, self.eyeHeight(pos, area), area).object);
+    }
+
+    fn eyeHeight(self: *const Vision, pos: V, area: *arena.Arena) f32 {
+        return if (self.climbing) pos.y + terrain.eye_lift else area.walkingEye(pos);
     }
 
     pub fn groundVisibility(self: *const Vision, target: V) f32 {
@@ -951,6 +964,53 @@ test "cliff visibility tapers across the lip while elevated targets stay hidden"
         try std.testing.expect(!fog.canSee(origin, p, area));
         previous = light;
     }
+}
+
+test "climbing reveals each higher terrain tier through the fog fade" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    for (0..terrain.side) |row| {
+        const levels = terrain.row(&map.terrain.levels, row);
+        @memset(levels[terrain.side / 2 ..], 1);
+        @memset(levels[terrain.side / 2 + 6 ..], 2);
+    }
+    try area.loadEditor(&map);
+    var fog = Vision{ .climbing = true };
+    var fade = TerrainFade{};
+    var hero = V.init(-0.8, 0, 0.25);
+    const first = V.init(2.0625, terrain.step, 0.3125);
+    const second = V.init(4.0625, 2 * terrain.step, 0.3125);
+    fog.reveal(hero, area);
+    _ = fade.update(&fog, 0, 0);
+    try std.testing.expectEqual(@as(f32, 0), fade.groundOpacity(first));
+    try std.testing.expectEqual(@as(f32, 0), fade.groundOpacity(second));
+
+    const duration = TerrainFade.seconds;
+    hero.y = terrain.step - 0.05;
+    fog.track(hero, area);
+    _ = fade.update(&fog, duration / 2, 0);
+    const rising = fade.groundOpacity(first);
+    try std.testing.expect(rising > 0 and rising < 1);
+    try std.testing.expectEqual(@as(f32, 0), fade.groundOpacity(second));
+    _ = fade.update(&fog, duration * 1.5, 0);
+    try std.testing.expect(fade.groundOpacity(first) > rising);
+
+    hero.y = 2 * terrain.step - 0.05;
+    fog.track(hero, area);
+    _ = fade.update(&fog, 2 * duration, 0);
+    const next = fade.groundOpacity(second);
+    try std.testing.expect(next > 0 and next < 1);
+    _ = fade.update(&fog, 3 * duration, 0);
+    try std.testing.expect(fade.groundOpacity(second) > next);
+    hero.y = terrain.step - 0.05;
+    fog.track(hero, area);
+    _ = fade.update(&fog, 3.25 * duration, 0);
+    const fading = fade.groundOpacity(second);
+    _ = fade.update(&fog, 4.25 * duration, 0);
+    try std.testing.expect(fading > fade.groundOpacity(second));
+    try std.testing.expectEqual(@as(f32, 0), fade.groundOpacity(second));
 }
 
 test "an angled cliff shadow keeps its coverage along the ray beyond the bank" {

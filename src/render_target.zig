@@ -148,6 +148,8 @@ pub fn cameraBasis(camera: rl.Camera3D) struct { forward: rl.Vector3, right: rl.
 pub const OrthoProjection = struct {
     matrix: rl.Matrix,
     scale: rl.Vector2,
+    low: rl.Vector2 = clip_low,
+    high: rl.Vector2 = clip_high,
 
     pub fn init(matrix: rl.Matrix) OrthoProjection {
         const v = rl.Vector3.init;
@@ -180,7 +182,29 @@ pub const OrthoProjection = struct {
             .ry = radius * p.scale.y,
         };
     }
+
+    pub fn box(p: OrthoProjection, bounds: rl.BoundingBox) Ellipse {
+        const m = p.matrix;
+        const half = bounds.max.subtract(bounds.min).scale(0.5);
+        var result = p.sphere(bounds.min.add(half), 0);
+        result.rx = @abs(m.m0) * half.x + @abs(m.m4) * half.y + @abs(m.m8) * half.z;
+        result.ry = @abs(m.m1) * half.x + @abs(m.m5) * half.y + @abs(m.m9) * half.z;
+        return result;
+    }
 };
+
+test "orthographic box bounds enclose each projected corner" {
+    const v = rl.Vector3.init;
+    const view = rl.math.matrixLookAt(v(6, 7, 8), v(0, 0, 0), v(0, 1, 0));
+    const ortho = OrthoProjection.init(rl.math.matrixMultiply(view, rl.math.matrixOrtho(-4, 4, -3, 3, 0.1, 30)));
+    const box = rl.BoundingBox{ .min = v(-1, 0, 1), .max = v(2, 3, 4) };
+    const extent = ortho.box(box);
+    for ([_]f32{ box.min.x, box.max.x }) |x| for ([_]f32{ box.min.y, box.max.y }) |y| for ([_]f32{ box.min.z, box.max.z }) |z| {
+        const point = ortho.sphere(v(x, y, z), 0);
+        try std.testing.expect(@abs(point.x - extent.x) <= extent.rx + 0.00001);
+        try std.testing.expect(@abs(point.y - extent.y) <= extent.ry + 0.00001);
+    };
+}
 
 pub fn windowPixels() rl.Vector2 {
     return .{ .x = @floatFromInt(@max(1, rl.getScreenWidth())), .y = @floatFromInt(@max(1, rl.getScreenHeight())) };

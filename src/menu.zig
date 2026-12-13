@@ -1,3 +1,4 @@
+const Icon = @import("prompt_text.zig").Icon;
 const std = @import("std");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
@@ -133,17 +134,25 @@ const FilterPanel = struct {
 const Layout = struct {
     x: f32,
     y: f32,
+    panel_width: f32 = width,
     const width = 342;
+    const left = 54;
+    const slots_width = 382;
     const inset = 29;
     const row_inset = 19;
     const arrows = PresetArrows{ .previous_inset = 132, .next_inset = 23, .previous_padding = 9, .previous_width = 33, .next_padding = 8 };
     const rows_top = 91;
     const row_pitch = 49;
     fn heightFor(count: usize) usize {
-        return rows_top + count * row_pitch + 63;
+        return rows_top + count * row_pitch + 39;
     }
     fn withRows(view: hud.View, count: usize) Layout {
-        return .{ .x = 54, .y = (view.h - @as(f32, @floatFromInt(heightFor(count)))) / 2 };
+        return .{ .x = left, .y = (view.h - @as(f32, @floatFromInt(heightFor(count)))) / 2 };
+    }
+    fn slots(view: hud.View, count: usize) Layout {
+        var box = withRows(view, count);
+        box.panel_width = slots_width;
+        return box;
     }
     fn pointed(l: Layout, mouse: rl.Vector2, count: usize) ?usize {
         for (0..count) |i| if (rl.checkCollisionPointRec(mouse, l.rowAt(i))) return i;
@@ -164,7 +173,7 @@ const Layout = struct {
     }
     fn rowAt(l: Layout, index: usize) rl.Rectangle {
         const i: f32 = @floatFromInt(index);
-        return .{ .x = l.x + row_inset, .y = l.y + rows_top + i * row_pitch, .width = width - 2 * row_inset, .height = 44 };
+        return .{ .x = l.x + row_inset, .y = l.y + rows_top + i * row_pitch, .width = l.panel_width - 2 * row_inset, .height = 44 };
     }
 };
 
@@ -180,6 +189,8 @@ pub const FrozenOverlay = union(enum) {
     filters: usize,
     debug: struct { row: DebugRow, coordinates: bool, performance: bool, watch: bool, preset: Filter },
 };
+
+pub const pause_panel_right: f32 = Layout.left + Layout.width;
 
 pub const State = struct {
     screen: Screen = .title,
@@ -371,7 +382,7 @@ pub const State = struct {
 
     fn updateSlots(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View) void {
         const n = s.slotRows();
-        const layout = Layout.withRows(view, n);
+        const layout = Layout.slots(view, n);
         const selection = layout.selectRow(s.slot_row, n, input, pad, mouse);
         s.slot_row = selection.row.?;
         const activate = input.confirm or selection.clicked;
@@ -483,7 +494,7 @@ pub const State = struct {
         }
 
         hud.rect(0, 0, view.w, view.h, title_scrim);
-        if (s.screen == .slots) return s.drawSlots(font, view, pad);
+        if (s.screen == .slots) return s.drawSlots(font, view);
         const debug = s.screen == .debug;
         const rows = if (s.screen == .title) title_rows else pause_rows;
         const count = if (debug) debug_rows.len else rows.len;
@@ -494,8 +505,8 @@ pub const State = struct {
         if (s.screen == .paused) hud.label(font, "Paused", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
         hud.rule(box.x + Layout.inset, box.y + 76, box.x + Layout.width - Layout.inset, hud.bronze);
         if (debug) {
-            for (debug_rows) |r| {
-                const bounds = box.rowAt(@intFromEnum(r));
+            for (debug_rows, 0..) |r, i| {
+                const bounds = box.rowAt(i);
                 Layout.drawRow(bounds, font, switch (r) {
                     .coordinates => "Coordinates", .filter => filters_title, .performance => "Frame timing", .watch => "Frame watch",
                     .clock => bindings.advance.name, .back => bindings.back.name,
@@ -530,20 +541,19 @@ pub const State = struct {
                 }, r == s.selected);
             }
         }
-        hud.label(font, controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + height - 40, 17, 0, hud.gild);
     }
 
-    fn drawSlots(s: *const State, font: rl.Font, view: hud.View, pad: bool) void {
+    fn drawSlots(s: *const State, font: rl.Font, view: hud.View) void {
         const n = s.slotRows();
-        const box = Layout.withRows(view, n);
+        const box = Layout.slots(view, n);
         const height: f32 = @floatFromInt(Layout.heightFor(n));
-        hud.borderedPanel(rl.Rectangle.init(box.x, box.y, Layout.width, height), hud.ink);
+        hud.borderedPanel(rl.Rectangle.init(box.x, box.y, box.panel_width, height), hud.ink);
         var heading: [32]u8 = undefined;
         const title: [:0]const u8 = if (s.replace_slot) |slot|
             std.fmt.bufPrintZ(&heading, "Replace slot {d}?", .{slot.number()}) catch unreachable
         else if (s.slot_mode == .new_game) "New Game" else "Continue";
         hud.label(font, title, box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
-        hud.rule(box.x + Layout.inset, box.y + 76, box.x + Layout.width - Layout.inset, hud.bronze);
+        hud.rule(box.x + Layout.inset, box.y + 76, box.x + box.panel_width - Layout.inset, hud.bronze);
         if (s.replace_slot != null) {
             Layout.drawRow(box.rowAt(0), font, "Start New Game", s.slot_row == 0);
             Layout.drawRow(box.rowAt(1), font, "Cancel", s.slot_row == 1);
@@ -553,25 +563,26 @@ pub const State = struct {
                 var label: [12]u8 = undefined;
                 const row = box.rowAt(i);
                 Layout.drawRow(row, font, std.fmt.bufPrintZ(&label, "Slot {d}", .{slot.number()}) catch unreachable, s.slot_row == i);
-                var name: [@import("world.zig").name_capacity + 1]u8 = undefined;
-                const detail: [:0]const u8 = switch (status) {
-                    .empty => "Empty",
-                    .unreadable => "Unreadable",
-                    .ready => |map| hud.fitText(font, hud.copyText(&name, map.constSlice()), row.width - 115, 20),
-                };
-                hud.right(font, detail, row.x + row.width - 16, row.y + 10, 20, 0, hud.gild);
+                const right = row.x + row.width - 16;
+                switch (status) {
+                    .empty => hud.right(font, "Empty", right, row.y + 10, 20, 0, hud.gild),
+                    .unreadable => hud.right(font, "Unreadable", right, row.y + 10, 20, 0, hud.gild),
+                    .ready => |summary| {
+                        var area: [@import("world.zig").name_capacity + 1]u8 = undefined;
+                        var time: saves.Summary.PlayTimeBuffer = undefined;
+                        const label_text = hud.fitText(font, hud.copyText(&area, summary.area.constSlice()), row.width - 115, 21);
+                        hud.right(font, label_text, right, row.y + 2, 21, 0, hud.gild);
+                        hud.right(font, summary.playTime(&time), right, row.y + 24, 16, 0, hud.dim);
+                    },
+                }
             }
             Layout.drawRow(box.rowAt(saves.count), font, "Back", s.slot_row == saves.count);
         }
-        hud.label(font, s.slot_error orelse controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + height - 40, 17, 0, hud.gild);
-    }
-
-    fn titleHint(comptime pad: bool) [:0]const u8 {
-        return comptime (if (pad) "D-pad" else "Arrows") ++ "   Move     " ++ bindings.confirm.hint(pad) ++ "   Select";
+        if (s.slot_error) |err| hud.label(font, err, box.x + Layout.inset, box.y + height - 33, 17, 0, hud.gild);
     }
 
     fn filterHint(comptime pad: bool) [:0]const u8 {
-        return comptime (if (pad) "D-pad" else "Left / Right") ++ "   Adjust      " ++ bindings.coarse.hint(pad) ++ std.fmt.comptimePrint("   {d}% steps      ", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))}) ++ bindings.back.hint(pad) ++ "   Close";
+        return comptime (if (pad) Icon.dpad.text() else Icon.west.text() ++ " " ++ Icon.east.text()) ++ "   Adjust      " ++ bindings.coarse.hint(pad) ++ std.fmt.comptimePrint("   {d}% steps      ", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))}) ++ bindings.back.hint(pad) ++ "   Close";
     }
 
 
@@ -626,7 +637,7 @@ pub const State = struct {
         const row = switch (s.screen) {
             .title => Layout.withRows(view, title_rows.len).rowAt(std.mem.indexOfScalar(Row, title_rows, s.selected) orelse 0),
             .paused => Layout.withRows(view, pause_rows.len).rowAt(std.mem.indexOfScalar(Row, pause_rows, s.selected) orelse 0),
-            .slots => Layout.withRows(view, s.slotRows()).rowAt(s.slot_row),
+            .slots => Layout.slots(view, s.slotRows()).rowAt(s.slot_row),
             .debug => Layout.withRows(view, debug_rows.len).rowAt(debugRowIndex(s.debug_row)),
             .filters => FilterPanel.init(view).row(s.filter_row),
             else => return,
@@ -649,10 +660,13 @@ pub const State = struct {
         const width = hud.width(font, name, size, 0) + 2 * pad;
         const dest = rl.Rectangle.init((box.x + Layout.inset - pad) * view.scale, (box.y + 7 - pad) * view.scale, width * view.scale, height * view.scale);
         try layer.prepareGraphic(&s.filter, dest);
-        layer.begin(.blank);
-        const scale = @as(f32, @floatFromInt(layer.target.?.texture.height)) / height;
-        hud.label(font, name, pad * scale, pad * scale, size * scale, 0, hud.ivory);
-        rl.endTextureMode();
+        if (layer.title_font != font.texture.id) {
+            layer.begin(.blank);
+            const scale = @as(f32, @floatFromInt(layer.target.?.texture.height)) / height;
+            hud.label(font, name, pad * scale, pad * scale, size * scale, 0, hud.ivory);
+            rl.endTextureMode();
+            layer.title_font = font.texture.id;
+        }
         layer.presentAt(&s.filter, seconds, dest);
     }
 };
@@ -731,7 +745,7 @@ test "Editor is available directly from the title and pause menus" {
 
 test "new game and continue select separate slots and replacing asks for confirmation" {
     var s = State{};
-    s.slots[0] = .{ .ready = @import("world.zig").boundedName("start") };
+    s.slots[0] = .{ .ready = .{ .area = @import("world.zig").boundedName("Mirevein Coast") } };
     const pos = v2(0, 0);
     const select = MenuInput{ .confirm = true };
     _ = s.update(select, true, pos, min_window, 0);

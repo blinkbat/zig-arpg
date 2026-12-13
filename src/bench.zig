@@ -39,8 +39,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
         if (world.startingName()) |name| {
             var map = try world.loadBundled(name);
             defer map.deinit();
-            try area.load(&map);
-            area.applyTrunks(looks.generators);
+            try area.loadWithRecipes(&map, looks.generators);
             var shipped = try lighting.Renderer.init(looks.generators, &map, area);
             defer shipped.deinit();
             over = (try runMap(&shipped, font, looks, area, name, false)) or over;
@@ -79,8 +78,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             continue;
         };
         measured = true;
-        var g = sim.Game.with(.{ .pos = start }, area);
-        if (area.hasShowers()) g.weather = full_shower;
+        var g = benchmarkGame(start, area);
         if (s.crowd) {
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.kind == .pib) {
@@ -133,6 +131,33 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     }
     if (!measured) return error.NoBenchmarkScenarios;
     return over;
+}
+
+fn benchmarkGame(start: sim.V, area: *arena.Arena) sim.Game {
+    var g = sim.Game.with(.{ .pos = start }, area);
+    g.dodge_tip.seen = true;
+    g.damage_tip.seen = true;
+    if (area.hasShowers()) g.weather = full_shower;
+    return g;
+}
+
+test "a benchmark keeps simulating after the first hit" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = benchmarkGame(sim.zero, area);
+    g.clearFoes();
+    g.foes[0] = .spawn(.pib, sim.v(0, 0, -0.9));
+    var stepper = Driver{};
+    var phase = vision.noon;
+    const hp = g.hp;
+    for (0..sim.ticksOf(1)) |_| {
+        if (g.hp < hp) break;
+        stepper.run(&g, &phase, sim.tick, .{}, false, null, area);
+    }
+    try std.testing.expect(g.hp < hp);
+    const struck = g.time;
+    stepper.run(&g, &phase, sim.tick, .{}, false, null, area);
+    try std.testing.expect(g.time > struck and !g.tutorialPauses());
 }
 
 fn besideSpawn(area: *arena.Arena, kind: sim.FoeKind) ?sim.V {

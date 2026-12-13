@@ -1,3 +1,5 @@
+const prompts = @import("prompt_text.zig");
+const Icon = prompts.Icon;
 const std = @import("std");
 const rl = @import("raylib");
 const world = @import("world.zig");
@@ -197,8 +199,8 @@ const wheel_modes = std.EnumArray(Modifier, WheelMode).init(.{
 });
 
 pub const wheel_hint = hint: {
-    var s: []const u8 = "Wheel " ++ wheel_turn.name;
-    for (std.enums.values(Modifier)) |m| s = s ++ "   " ++ @tagName(m) ++ " " ++ wheel_modes.get(m).name;
+    var s: []const u8 = Icon.wheel.text() ++ " " ++ wheel_turn.name;
+    for (std.enums.values(Modifier)) |m| s = s ++ "   " ++ prompts.cap(@tagName(m)) ++ " " ++ wheel_modes.get(m).name;
     break :hint s;
 };
 
@@ -264,9 +266,9 @@ pub const Tool = struct {
 
     fn endPaint(t: *Tool, e: *Editor) !void {
         if (!t.painting) return;
+        try e.endStroke();
         t.painting = false;
         t.last_stamp = null;
-        try e.endStroke();
     }
 
     fn stamp(t: *Tool, e: *Editor, point: V, erase: bool) void {
@@ -278,20 +280,20 @@ pub const Tool = struct {
 
     pub fn endWheel(t: *Tool, e: *Editor) !void {
         if (t.wheel_mode == null) return;
-        t.wheel_mode = null;
         try e.endGestureOf(t.wheel_serial);
+        t.wheel_mode = null;
     }
 
     pub fn finishGesture(t: *Tool, e: *Editor) !void {
         try t.endWheel(e);
         try t.endPaint(e);
         if (t.drag) |d| if (d.started) try e.finishPlacementGesture();
+        try e.endGesture();
         t.drag = null;
         t.box = null;
         if (t.location_from != null) e.ghost = null;
         t.location_from = null;
         t.right_press = null;
-        try e.endGesture();
     }
 
     fn beginDrag(t: *Tool, e: *Editor) !void {
@@ -323,25 +325,28 @@ pub const Tool = struct {
         }
         const shift_x = dragShift(dx, min_x, max_x, e.map.halfX());
         const shift_z = dragShift(dz, min_z, max_z, e.map.halfZ());
-        for ([_]bool{ false, true }) |cliff| {
-            for (t.originals.items) |o| {
-                if (o.kind.cliff() != cliff) continue;
-                const index = e.map.indexOf(o.id) orelse continue;
-                const p = &e.map.placements.items[index];
-                const x = o.x + shift_x;
-                const z = o.z + shift_z;
-                if (p.x == x and p.z == z) continue;
-                p.x = x;
-                p.z = z;
-                if (cliff) {
-                    p.yaw = o.yaw;
-                    e.orient(p);
-                }
-                e.touchGeometry(o.id, p.kind);
-                if (p.kind.landform()) refresh_bounds = false;
-                if (refresh_bounds and p.kind != .location and !p.kind.bridge()) t.pick_bounds.items[index] = e.bound(p.*);
+        var cliff_moved = false;
+        for (t.originals.items) |o| {
+            const index = e.map.indexOf(o.id) orelse continue;
+            const p = &e.map.placements.items[index];
+            const x = o.x + shift_x;
+            const z = o.z + shift_z;
+            if (p.x == x and p.z == z) continue;
+            p.x = x;
+            p.z = z;
+            if (o.kind.cliff()) {
+                p.yaw = o.yaw;
+                cliff_moved = true;
             }
+            e.touchGeometry(o.id, p.kind);
+            if (p.kind.affectsTerrain()) refresh_bounds = false;
+            if (refresh_bounds and p.kind != .location and !p.kind.bridge()) t.pick_bounds.items[index] = e.bound(p.*);
         }
+        if (cliff_moved) for (t.originals.items) |o| {
+            if (!o.kind.cliff()) continue;
+            const p = e.map.get(o.id) orelse continue;
+            e.orient(p);
+        };
         if (moves_start) e.moveStart(t.start_origin.x + shift_x, t.start_origin.z + shift_z);
         if (refresh_bounds) t.pick_bounds_revision = e.sceneRevision().geometry;
     }

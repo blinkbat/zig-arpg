@@ -36,10 +36,18 @@ pub fn hidesSight(kind: Kind) bool {
 
 // Collision, strikes and sight use this upright box at the placement's yaw and seated lift.
 pub fn block(p: world.Placement) ?masonry.Block {
-    if (p.kind == .shipwreck) return wreck.block(p);
-    const s = solid(p.kind) orelse return null;
+    return (collision(p) orelse return null).box;
+}
+
+pub fn collision(p: world.Placement) ?struct { box: masonry.Block, prism: ?masonry.Prism = null } {
     const bottom = masonry.floor_y + p.lift;
-    return .{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = s.half * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
+    const upright = if (p.kind == .shipwreck) wreck.block(p) else box: {
+        const s = solid(p.kind) orelse return null;
+        break :box masonry.Block{ .x = p.x, .z = p.z, .w = s.half * p.scale, .d = s.half * p.scale, .bottom = bottom, .top = bottom + s.height * p.scale, .turn = .of(p.yaw) };
+    };
+    if (p.lean == 0) return .{ .box = upright };
+    const tilted = upright.tilted(.init(p.x, p.z), bottom, .degrees(p.lean, p.lean_dir));
+    return .{ .box = tilted.bounds(), .prism = tilted };
 }
 
 const Extents = struct { height: f32, reach: f32 };
@@ -135,6 +143,11 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
     };
     const crown = rings[profile.len - 1];
     for (0..sides) |i| facet(sink, r, l.part, top, crown[i], crown[(i + 1) % sides]);
+    if (l.part == .rock) {
+        const base = rings[0];
+        const center = v(l.center.x, base[0].y, l.center.z);
+        for (0..sides) |i| sink.face(l.part, center, base[(i + 1) % sides], base[i], shade(l.part.color(), 0.76));
+    }
 }
 
 fn pebbles(sink: anytype, r: std.Random) void {
@@ -395,6 +408,31 @@ test "placed flowers bloom in every petal tone across seeds" {
     var petals = Petals{};
     for (0..64) |seed| build(.flowers, seed, .{}, &petals);
     for (petals.seen) |seen| try std.testing.expect(seen);
+}
+
+test "solid rock meshes have two opposing faces at every edge" {
+    const Shell = struct {
+        faces: std.ArrayList([3]V) = std.ArrayList([3]V).init(std.testing.allocator),
+
+        pub fn face(s: *@This(), _: Part, a: V, b: V, c: V, _: Color) void {
+            s.faces.append(.{ a, b, c }) catch @panic("out of memory");
+        }
+    };
+    var shell = Shell{};
+    defer shell.faces.deinit();
+    for ([_]Kind{ .boulder, .rock }) |kind| for (0..4) |seed| {
+        shell.faces.clearRetainingCapacity();
+        build(kind, seed, .{}, &shell);
+        try std.testing.expect(shell.faces.items.len > 0);
+        for (shell.faces.items) |triangle| for (triangle, 0..) |a, i| {
+            const b = triangle[(i + 1) % triangle.len];
+            var reverse: usize = 0;
+            for (shell.faces.items) |other| for (other, 0..) |c, j| {
+                reverse += @intFromBool(std.meta.eql(b, c) and std.meta.eql(a, other[(j + 1) % other.len]));
+            };
+            try std.testing.expectEqual(@as(usize, 1), reverse);
+        };
+    };
 }
 
 test "a solid prop's box stands inside its mesh and no taller" {

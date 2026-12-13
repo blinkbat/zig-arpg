@@ -231,8 +231,24 @@ struct PartLight {
 
 const vec3 lampSheen = vec3(1.0, 0.80, 0.58);
 
+vec3 gloss(vec3 n, PartLight light, float strength, float focus) {
+    vec3 reflected = reflect(-light.view, n);
+    float facing = clamp(dot(n, light.view), 0.0, 1.0);
+    float key = pow(max(dot(reflected, light.key), 0.0), focus) * smoothstep(0.0, 0.12, dot(n, light.key));
+    float sky = (0.08 + 0.21 * pow(1.0 - facing, 3.0)) * smoothstep(-0.25, 0.55, reflected.y);
+    float distance2 = dot(light.toLamp, light.toLamp);
+    vec3 lampDir = light.toLamp * inversesqrt(max(distance2, 0.0001));
+    float lamp = light.lampReach > 0.0
+        ? pow(max(dot(reflected, lampDir), 0.0), focus * 0.66) * max(0.0, 1.0 - sqrt(distance2) / light.lampReach)
+        : 0.0;
+    return strength * (light.sheen * key + light.sky * sky + lampSheen * lamp);
+}
+
 vec3 specialPart(vec3 lit, vec3 glow, int part, int band, vec3 tint, vec2 uv, vec3 n, PartLight light) {
     if (band == steelBand) return polishedSteel(tint, uv, n, light.view, light.key, light.keyColor, light.sky, light.toLamp, light.lampReach > 0.0);
+    if (part == snailShellPart) return lit + gloss(n, light, 0.62, 16.0);
+    if (part == snailSpinesPart) return lit + gloss(n, light, 1.30, 23.0);
+    if (band == golemToothBand) return lit + gloss(n, light, 0.92, 20.0);
     if (part == sacPart) {
         vec3 view = normalize(light.view);
         lit += sacSheen(n, view, normalize(light.key), light.sheen);

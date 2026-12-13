@@ -298,7 +298,14 @@ pub const Ramp = struct {
     to: f32,
 
     pub fn of(grid: *const Grid, p: world.Placement) ?Ramp {
-        const box = masonry.Block{ .x = p.x, .z = p.z, .w = p.shape.w, .d = p.shape.d, .top = 0, .turn = .of(p.yaw) };
+        return fromFootprint(grid, footprint(&p));
+    }
+
+    fn footprint(p: *const world.Placement) masonry.Block {
+        return .{ .x = p.x, .z = p.z, .w = p.shape.w, .d = p.shape.d, .top = 0, .turn = .of(p.yaw) };
+    }
+
+    fn fromFootprint(grid: *const Grid, box: masonry.Block) ?Ramp {
         const run = box.turn.apply(1, 0);
         var r = Ramp{ .box = box, .axis = .nearest(run.x, run.y), .lo = std.math.inf(f32), .hi = -std.math.inf(f32), .from = 0, .to = 0 };
         var it = r.cells();
@@ -308,7 +315,7 @@ pub const Ramp = struct {
             r.hi = @max(r.hi, s + cell / 2);
         }
         if (r.hi < r.lo) return null;
-        const across = if (r.axis == .x) p.z else p.x;
+        const across = if (r.axis == .x) box.z else box.x;
         r.from = gridRise(grid, r.point(r.lo - cell / 2, across));
         r.to = gridRise(grid, r.point(r.hi + cell / 2, across));
         return r;
@@ -386,6 +393,11 @@ pub const Window = struct {
         return w.i0 > w.i1 or w.j0 > w.j1;
     }
 
+    fn containsCell(w: Window, c: usize) bool {
+        const i, const j = coords(c);
+        return i >= w.i0 and i <= w.i1 and j >= w.j0 and j <= w.j1;
+    }
+
     pub fn cells(w: Window) Cells {
         return .{ .win = w, .i = w.i0, .j = if (w.isEmpty()) w.j1 + 1 else w.j0 };
     }
@@ -461,15 +473,32 @@ pub fn cliffCells(p: world.Placement, hx: f32, hz: f32) ?CliffEdge {
     return .{ .foot = foot, .top = top, .dx = dx, .dz = dz };
 }
 
-pub fn facingUp(g: *const Ground, x: f32, z: f32) ?f32 {
-    const here = floorCell(x, z, g.hx, g.hz) orelse return null;
+fn placementHeight(w: *const world.World, ground: ?*const Ground, c: usize) f32 {
+    if (ground) |g| return g.cells[c].y;
+    const at = center(c);
+    var n = w.placements.items.len;
+    while (n > 0) {
+        n -= 1;
+        const p = &w.placements.items[n];
+        if (p.kind != .ramp) continue;
+        const box = Ramp.footprint(p);
+        if (!box.contains(at[0], at[1])) continue;
+        const ramp = Ramp.fromFootprint(&w.terrain, box) orelse continue;
+        return ramp.rise(at);
+    }
+    return levelRise(w.terrain.levels[c]);
+}
+
+pub fn facingUp(w: *const world.World, ground: ?*const Ground, x: f32, z: f32) ?f32 {
+    const here = floorCell(x, z, w.halfX(), w.halfZ()) orelse return null;
     const m = center(here);
+    const height = placementHeight(w, ground, here);
     var best: ?f32 = null;
     var score: f32 = climb;
     for (grid_steps) |step_ij| {
         const n = neighbor(here, step_ij[0], step_ij[1]) orelse continue;
         const d = [2]f32{ @floatFromInt(step_ij[0]), @floatFromInt(step_ij[1]) };
-        const lift = g.cells[n].y - g.cells[here].y;
+        const lift = placementHeight(w, ground, n) - height;
         // Nearer edges win ties, so the ladder faces the wall under the cursor.
         const near = 0.01 * ((x - m[0]) * d[0] + (z - m[1]) * d[1]);
         if (lift + near > score) {
@@ -516,6 +545,14 @@ pub const Cell = struct {
     pub fn upperBound(k: Cell) f32 {
         return k.y + k.slopeRise(cell / 2);
     }
+
+    fn edge(k: Cell, along_x: bool, offset: f32) [2]f32 {
+        const across = if (along_x) k.gx else k.gz;
+        const along = if (along_x) k.gz else k.gx;
+        const mid = k.y + across * offset;
+        const span = along * (cell / 2);
+        return .{ mid - span, mid + span };
+    }
 };
 
 pub fn onFloor(c: usize, hx: f32, hz: f32) bool {
@@ -531,32 +568,64 @@ const Spread = struct {
     len: usize = 0,
     leaked: bool = false,
 
+    fn joins(a: Cell, b: Cell, d: [2]isize, surface: f32) bool {
+        if (!a.sloped() and !b.sloped()) return b.y < surface;
+        const along_x = d[0] != 0;
+        const offset = @as(f32, @floatFromInt(if (along_x) d[0] else d[1])) * (cell / 2);
+        const first = a.edge(along_x, offset);
+        const second = b.edge(along_x, -offset);
+        if ((first[0] < surface and second[0] < surface) or (first[1] < surface and second[1] < surface)) return true;
+        if (@min(first[0], first[1]) >= surface or @min(second[0], second[1]) >= surface) return false;
+        const a_crossing = (surface - first[0]) / (first[1] - first[0]);
+        const b_crossing = (surface - second[0]) / (second[1] - second[0]);
+        return if (first[0] < surface) a_crossing > b_crossing else b_crossing > a_crossing;
+    }
+
+    fn reachesRim(k: Cell, c: usize, g: *const Ground, d: [2]isize, surface: f32) bool {
+        if (!k.sloped()) return k.y < surface;
+        const i, const j = coords(c);
+        const along_x = d[0] != 0;
+        const edge = if (along_x) g.hx * @as(f32, @floatFromInt(d[0])) else g.hz * @as(f32, @floatFromInt(d[1]));
+        const lo, const hi = if (along_x) cellSpan(j, j + 1, g.hz) else cellSpan(i, i + 1, g.hx);
+        const a = if (along_x) k.at(c, edge, lo) else k.at(c, lo, edge);
+        const b = if (along_x) k.at(c, edge, hi) else k.at(c, hi, edge);
+        return @min(a, b) < surface;
+    }
+
     fn run(s: *Spread, g: *const Ground, from: usize, surface: f32, comptime only_body: bool) void {
         if (!only_body) s.seen = .empty;
         s.seen.set(from);
         s.cells[0] = @intCast(from);
         s.len = 1;
         s.leaked = false;
+        const floor = Window.floor(g.hx, g.hz);
         var head: usize = 0;
         while (head < s.len) : (head += 1) {
             const c = s.cells[head];
-            if (!onFloor(c, g.hx - cell / 2, g.hz - cell / 2)) {
+            const from_cell = g.cells[c];
+            if (!floor.containsCell(c)) {
                 s.leaked = true;
                 if (!only_body) return;
+                continue;
             }
-            for (grid_steps) |d| {
-                const m = neighbor(c, d[0], d[1]) orelse {
-                    s.leaked = true;
-                    continue;
-                };
+            var adjacent: [grid_steps.len]?usize = undefined;
+            for (grid_steps, &adjacent) |d, *next| {
+                next.* = neighbor(c, d[0], d[1]);
+                if (next.*) |m| if (floor.containsCell(m)) continue;
+                next.* = null;
+                if (reachesRim(from_cell, c, g, d, surface)) s.leaked = true;
+            }
+            if (!only_body and s.leaked) return;
+            for (grid_steps, adjacent) |d, next| {
+                const m = next orelse continue;
                 const k = g.cells[m];
-                const under = k.low() < surface;
-                if (if (only_body) k.wet and k.water == surface else under) {
+                if (!joins(from_cell, k, d, surface)) continue;
+                if (!only_body or (k.wet and k.water == surface)) {
                     if (s.seen.isSet(m)) continue;
                     s.seen.set(m);
                     s.cells[s.len] = @intCast(m);
                     s.len += 1;
-                } else if (under) s.leaked = true;
+                } else s.leaked = true;
             }
         }
     }
@@ -609,23 +678,28 @@ pub const turns = [4][2]isize{ .{ -1, -1 }, .{ -1, 1 }, .{ 1, 1 }, .{ 1, -1 } };
 pub const Point = @Vector(2, f32);
 const Arm = enum(u8) { tight, long, diagonal };
 const arms = @typeInfo(Arm).@"enum".fields.len;
+const rounded_arms = @intFromEnum(Arm.diagonal);
 const variations = 3;
+const rounded_profile_start = arms * arms * variations;
+pub const z_profile_start = rounded_profile_start + rounded_arms * rounded_arms * variations;
 
-fn profileIndex(x: Arm, z: Arm, variation: usize) usize {
-    return @as(usize, @intFromEnum(x)) + arms * @as(usize, @intFromEnum(z)) + arms * arms * variation;
+fn profileIndex(x: Arm, z: Arm, variation: usize, rounded: bool) usize {
+    const count_arms = if (rounded and x != .diagonal and z != .diagonal) rounded_arms else arms;
+    const start = if (count_arms == rounded_arms) rounded_profile_start else 0;
+    return start + @intFromEnum(x) + count_arms * (@as(usize, @intFromEnum(z)) + count_arms * variation);
 }
 
 pub const Profile = struct {
     cut: Point,
     knee: Point,
 
-    fn make(x: Arm, z: Arm, variation: usize) Profile {
+    fn make(x: Arm, z: Arm, variation: usize, rounded: bool) Profile {
         const bevel = [variations]f32{ 0.34, 0.39, 0.36 };
         const long = [variations]f32{ 0.72, 0.84, 0.78 };
         const diagonal = x == .diagonal or z == .diagonal;
         const short = if (diagonal) cell / 2 else cell * bevel[variation];
         const cut = Point{ if (x == .long) cell * long[variation] else short, if (z == .long) cell * long[variations - 1 - variation] else short };
-        var knee = cut * @as(Point, @splat(0.5));
+        var knee = cut * @as(Point, @splat(if (rounded) 1 - @sqrt(0.5) else 0.5));
         const t = [variations]f32{ 0.44, 0.5, 0.56 };
         if (x == .diagonal) {
             knee[1] = cut[0] * t[variation];
@@ -654,15 +728,19 @@ fn cross(a: Point, b: Point) f32 {
 }
 
 pub const profiles = blk: {
-    var table: [arms * arms * variations]Profile = undefined;
+    var table: [z_profile_start + variations]Profile = undefined;
     for (std.enums.values(Arm)) |x| for (std.enums.values(Arm)) |z| for (0..variations) |variation| {
-        table[profileIndex(x, z, variation)] = Profile.make(x, z, variation);
+        table[profileIndex(x, z, variation, false)] = Profile.make(x, z, variation, false);
+        if (x != .diagonal and z != .diagonal) {
+            table[profileIndex(x, z, variation, true)] = Profile.make(x, z, variation, true);
+        }
     };
+    for (0..variations) |variation| table[z_profile_start + variation] = Profile.make(.tight, .tight, variation, true);
     break :blk table;
 };
 
 pub const corner_bits = @bitSizeOf(std.math.IntFittingRange(0, profiles.len));
-pub const corner_mask = (1 << corner_bits) - 1;
+pub const corner_mask: u32 = (1 << corner_bits) - 1;
 
 pub const Bend = struct {
     corner: Point,
@@ -684,6 +762,7 @@ pub const Ground = struct {
     route_blocked: CellSet,
     route_adjusted: CellSet,
     ladders: std.BoundedArray(Ladder, max_ladders),
+    ladder_cells: CellSet,
     water_window: ?Window,
     shape_window: ?Window,
     flat: bool,
@@ -790,8 +869,13 @@ pub const Ground = struct {
         if (sight_bounds) {
             g.buildSurfaceBounds(counted);
         } else {
-            for (counted.j0..counted.j1 + 1) |j| {
-                for (row(&g.cells, j)[counted.i0 .. counted.i1 + 1]) |*k| g.measureCell(k);
+            if (g.geometryWindow()) |geometry| {
+                const measured = geometry.clip(counted);
+                if (!measured.isEmpty()) {
+                    for (measured.j0..measured.j1 + 1) |j| {
+                        for (row(&g.cells, j)[measured.i0 .. measured.i1 + 1]) |*k| g.measureCell(k);
+                    }
+                }
             }
             @memset(&g.rise_bounds, std.math.inf(f32));
         }
@@ -810,15 +894,20 @@ pub const Ground = struct {
                 .top = @intCast(site.top),
             }) catch break;
         }
-        g.buildCorners();
+        g.buildCorners(w.placements.items);
         g.route_blocked = .empty;
         g.route_adjusted = .empty;
+        g.ladder_cells = .empty;
         for (g.ladders.slice()) |*ladder| {
             ladder.usable = ladder.high - ladder.low > climb;
             for ([_]Vector3{ ladder.endpoint(.foot), ladder.endpoint(.top) }) |at| {
                 if (!g.supportsLanding(at, climb)) ladder.usable = false;
             }
             ladder.terrain_usable = ladder.usable;
+            if (ladder.terrain_usable) {
+                g.ladder_cells.set(ladder.foot);
+                g.ladder_cells.set(ladder.top);
+            }
         }
     }
 
@@ -966,7 +1055,85 @@ pub const Ground = struct {
         return .{ .first = side / 2 - cells + 1, .end = side / 2 + cells };
     }
 
-    fn buildCorners(g: *Ground) void {
+    const cliff_width = @import("cave.zig").half_width;
+    const cliff_reach_squared = cliff_width * cliff_width + cell * cell;
+    const cliff_reach = @sqrt(cliff_reach_squared);
+
+    fn protectsCorner(p: world.Placement, i: usize, j: usize) bool {
+        const dx = cellEdge(i) - p.x;
+        const dz = cellEdge(j) - p.z;
+        return dx * dx + dz * dz <= cliff_reach_squared;
+    }
+
+    fn cliffAttachmentCorners(placements: []const world.Placement) CellSet {
+        var protected = CellSet.empty;
+        for (placements) |p| {
+            if (!p.kind.cliff()) continue;
+            var corners_ = Window.around(p.x, p.z, cliff_reach, cliff_reach).cells();
+            while (corners_.next()) |c| {
+                const i, const j = coords(c);
+                if (protectsCorner(p, i, j)) protected.set(c);
+            }
+        }
+        return protected;
+    }
+
+    fn junctionCells(i: usize, j: usize) [turns.len]usize {
+        var around: [turns.len]usize = undefined;
+        for (turns, &around) |d, *c| c.* = index(i - @intFromBool(d[0] > 0), j - @intFromBool(d[1] > 0));
+        return around;
+    }
+
+    fn junctionVariation(i: usize, j: usize) usize {
+        const x = i -% legacy_pad;
+        const z = j -% legacy_pad;
+        return ((x *% 73) ^ (z *% 151) ^ (x *% z)) % variations;
+    }
+
+    const CliffCorners = struct {
+        const span: usize = @as(usize, @intFromFloat(@ceil(2 * cliff_reach / cell))) + 1;
+        original: std.BoundedArray(struct { cell_index: usize, corners: u32 }, span * span * turns.len) = .{},
+
+        pub fn restore(edit: *const CliffCorners, g: *Ground) void {
+            var i = edit.original.len;
+            while (i > 0) {
+                i -= 1;
+                const old = edit.original.constSlice()[i];
+                g.corners[old.cell_index] = old.corners;
+            }
+        }
+    };
+
+    pub fn protectCliff(g: *Ground, p: world.Placement) CliffCorners {
+        var edit = CliffCorners{};
+        if (g.flat) return edit;
+        const columns = interiorCorners(g.hx);
+        const rows = interiorCorners(g.hz);
+        var corners_ = Window.around(p.x, p.z, cliff_reach, cliff_reach).clip(.{
+            .i0 = columns.first, .i1 = columns.end - 1, .j0 = rows.first, .j1 = rows.end - 1,
+        }).cells();
+        while (corners_.next()) |c| {
+            const i, const j = coords(c);
+            if (!protectsCorner(p, i, j)) continue;
+            const around = junctionCells(i, j);
+            var bent = false;
+            for (around, 0..) |a, n| {
+                const bits = corner_mask << @as(u5, @intCast(n * corner_bits));
+                if (g.corners[a] & bits == 0) continue;
+                bent = true;
+                break;
+            }
+            if (!bent) continue;
+            for (around, 0..) |a, n| {
+                edit.original.appendAssumeCapacity(.{ .cell_index = a, .corners = g.corners[a] });
+                g.corners[a] &= ~(corner_mask << @as(u5, @intCast(n * corner_bits)));
+            }
+            g.bendJunction(around, junctionVariation(i, j), false);
+        }
+        return edit;
+    }
+
+    fn buildCorners(g: *Ground, placements: []const world.Placement) void {
         @memset(&g.corners, 0);
         if (g.flat) return;
         const shaped = g.geometryWindow() orelse return;
@@ -976,37 +1143,77 @@ pub const Ground = struct {
             .i0 = columns.first, .i1 = columns.end - 1, .j0 = rows.first, .j1 = rows.end - 1,
         });
         if (candidates.isEmpty()) return;
+        const protected = cliffAttachmentCorners(placements);
+        var ladder_corners = CellSet.empty;
+        for (g.ladders.constSlice()) |l| for ([_]usize{ l.foot, l.top }) |endpoint| {
+            const i, const j = coords(endpoint);
+            var corners_ = (Window{ .i0 = i, .i1 = i + 1, .j0 = j, .j1 = j + 1 }).clip(candidates).cells();
+            while (corners_.next()) |corner| ladder_corners.set(corner);
+        };
         for (candidates.j0..candidates.j1 + 1) |j| for (candidates.i0..candidates.i1 + 1) |i| {
-            var around: [turns.len]usize = undefined;
-            for (turns, &around) |d, *c| c.* = index(i - @intFromBool(d[0] > 0), j - @intFromBool(d[1] > 0));
+            const corner = index(i, j);
+            if (ladder_corners.isSet(corner)) continue;
+            const around = junctionCells(i, j);
             const first = g.cells[around[0]];
             if (sameSurface(first, g.cells[around[1]]) and sameSurface(first, g.cells[around[2]]) and sameSurface(first, g.cells[around[3]])) continue;
-            for (g.ladders.constSlice()) |l| {
-                if (std.mem.indexOfScalar(usize, &around, l.foot) != null or std.mem.indexOfScalar(usize, &around, l.top) != null) break;
-            } else for (around, turns, 0..) |c, d, n| {
-                const core = g.cells[c];
-                const outer = g.cells[around[(n + 1) % 4]];
-                const diagonal = g.cells[around[(n + 2) % 4]];
-                if (core.sloped() or sameSurface(core, outer) or !sameSurface(outer, g.cells[around[(n + 3) % 4]])) continue;
-                if (!sameSurface(outer, diagonal)) {
-                    if (!sameSurface(core, diagonal)) continue;
-                    if (if (core.wet != outer.wet) !core.wet else core.y < outer.y) continue;
+            g.bendJunction(around, junctionVariation(i, j), !protected.isSet(corner));
+        };
+    }
+
+    fn setBend(g: *Ground, c: usize, n: usize, profile: usize) void {
+        const code: u32 = @intCast(1 + profile);
+        g.corners[c] |= code << @intCast(n * corner_bits);
+    }
+
+    fn bendJunction(g: *Ground, around: [4]usize, variation: usize, can_round: bool) void {
+        const round_dry = can_round and for (around) |c| {
+            if (g.cells[c].wet or g.cells[c].sloped()) break false;
+        } else true;
+        var rounded = false;
+        var terrace: ?struct { n: usize, y: f32, outside: Axis } = null;
+        for (around, turns, 0..) |c, d, n| {
+            const core = g.cells[c];
+            const x_cell = around[n ^ 3];
+            const z_cell = around[n ^ 1];
+            const across_x = g.cells[x_cell];
+            const across_z = g.cells[z_cell];
+            if (core.sloped() or sameSurface(core, across_x) or sameSurface(core, across_z)) continue;
+            if (!sameSurface(across_x, across_z)) {
+                const crest = core.y > @max(across_x.y, across_z.y);
+                if (round_dry and (crest or core.y < @min(across_x.y, across_z.y)) and
+                    (terrace == null or core.y > terrace.?.y))
+                {
+                    const dx = @abs(core.y - across_x.y);
+                    const dz = @abs(core.y - across_z.y);
+                    terrace = .{ .n = n, .y = core.y, .outside = if (dx < dz) .x else .z };
                 }
-                const x_arm = g.arm(c, -d[0], 0, 0, d[1], outer);
-                const z_arm = g.arm(c, 0, -d[1], d[0], 0, outer);
-                const x = i -% legacy_pad;
-                const z = j -% legacy_pad;
-                const variation = ((x *% 73) ^ (z *% 151) ^ (x *% z)) % variations;
-                const code: u32 = @intCast(1 + profileIndex(x_arm, z_arm, variation));
-                g.corners[c] |= code << @intCast(n * corner_bits);
+                continue;
             }
+            const diagonal = g.cells[around[(n + 2) % 4]];
+            const round_corner = can_round and !core.wet and !across_x.wet and !diagonal.sloped();
+            if (!sameSurface(across_x, diagonal)) {
+                if (sameSurface(core, diagonal)) {
+                    if (if (core.wet != across_x.wet) !core.wet else core.y < across_x.y) continue;
+                } else if (!round_corner) continue;
+            }
+            const x_arm = g.arm(c, -d[0], 0, 0, d[1], across_x);
+            const z_arm = g.arm(c, 0, -d[1], d[0], 0, across_x);
+            g.setBend(c, n, profileIndex(x_arm, z_arm, variation, round_corner));
+            rounded = true;
+        }
+        if (!rounded) if (terrace) |t| {
+            const profile = if (t.outside == .x) profileIndex(.tight, .tight, variation, true) else z_profile_start + variation;
+            g.setBend(around[t.n], t.n, profile);
         };
     }
 
     pub fn bend(g: *const Ground, c: usize, n: usize) ?Bend {
         const code = (g.corners[c] >> @intCast(n * corner_bits)) & corner_mask;
         if (code == 0) return null;
-        return .{ .corner = cornerOf(c, n), .sign = turnSign(n), .profile = profiles[code - 1], .outside = neighbor(c, turns[n][0], 0).? };
+        const profile = code - 1;
+        const dx, const dz = turns[n];
+        const outside = if (profile < z_profile_start) neighbor(c, dx, 0).? else neighbor(c, 0, dz).?;
+        return .{ .corner = cornerOf(c, n), .sign = turnSign(n), .profile = profiles[profile], .outside = outside };
     }
 
     pub fn surfaceCell(g: *const Ground, x: f32, z: f32) ?usize {
@@ -1658,7 +1865,7 @@ pub const Paths = struct {
                 const cost: f32 = if (di != 0 and dj != 0) std.math.sqrt2 else 1;
                 try paths.relax(a, b, item.d + cost, -1);
             }
-            if (!paths.ladders) continue;
+            if (!paths.ladders or !g.ladder_cells.isSet(b)) continue;
             for (g.ladders.constSlice(), 0..) |l, n| {
                 const a = rung(g, l, b) orelse continue;
                 if (paths.final.isSet(a)) continue;
@@ -1795,6 +2002,12 @@ pub const Regions = struct {
                     if (w.paid == 0) {
                         if (!spend(spare)) return false;
                         w.paid = span;
+                    }
+                    if (call.edge >= grid_moves and !g.ladder_cells.isSet(a)) {
+                        const skipped = @min(w.paid, span - call.edge);
+                        w.paid -= skipped;
+                        call.edge += @intCast(skipped);
+                        continue;
                     }
                     w.paid -= 1;
                     const k = call.edge;
@@ -2015,16 +2228,16 @@ test "a beveled pond bank and cliff agree with point queries and body clearance 
     g.build(&w);
     try std.testing.expect(!g.wet(0.08, 0.08));
     try std.testing.expect(g.wet(0.2, 0.2));
-    const face = g.bend(cellAt(0, 0).?, 0).?.points(0);
-    const edge = face[1] - face[0];
-    const normal = Point{ -edge[1], edge[0] } / @as(Point, @splat(@sqrt(@reduce(.Add, edge * edge))));
-    const mid = (face[0] + face[1]) * @as(Point, @splat(0.5));
     for ([_]f32{ 1, -1 }) |side_sign| {
         const above = if (side_sign > 0) climb else -step + climb;
         if (side_sign < 0) {
             try std.testing.expect(g.drain(&w.terrain, cellAt(1, 1).?));
             g.build(&w);
         }
+        const face = g.bend(cellAt(0, 0).?, 0).?.points(0);
+        const edge = face[1] - face[0];
+        const normal = Point{ -edge[1], edge[0] } / @as(Point, @splat(@sqrt(@reduce(.Add, edge * edge))));
+        const mid = (face[0] + face[1]) * @as(Point, @splat(0.5));
         const start = mid + normal * @as(Point, @splat(side_sign * 0.02));
         try std.testing.expect(g.clear(start[0], start[1], 0.01, above));
         try std.testing.expect(!g.clear(start[0], start[1], 0.05, above));
@@ -2035,6 +2248,43 @@ test "a beveled pond bank and cliff agree with point queries and body clearance 
         try std.testing.expectApproxEqAbs(want[0], x, 0.0001);
         try std.testing.expectApproxEqAbs(want[1], z, 0.0001);
     }
+}
+
+test "dry terrace junctions round toward the nearer level on either axis" {
+    var w = world.World{};
+    defer w.deinit();
+    const high = cellAt(0.25, 0.25).?;
+    const across_x = cellAt(-0.25, 0.25).?;
+    const across_z = cellAt(0.25, -0.25).?;
+    const diagonal = cellAt(-0.25, -0.25).?;
+    const g = testGround(&w);
+    defer std.testing.allocator.destroy(g);
+    w.terrain.levels[high] = 3;
+    for ([_]usize{ across_x, across_z }) |middle| {
+        w.terrain.levels[across_x] = 0;
+        w.terrain.levels[across_z] = 0;
+        w.terrain.levels[middle] = 2;
+        w.terrain.levels[diagonal] = 1;
+        g.build(&w);
+        const bend_ = g.bend(high, 0).?;
+        try std.testing.expectEqual(middle, bend_.outside);
+        try std.testing.expect(bend_.profile.knee[0] < bend_.profile.cut[0] * 0.5);
+        try std.testing.expectEqual(2 * step, g.rise(0.01, 0.01));
+        try std.testing.expectEqual(3 * step, g.rise(0.15, 0.15));
+        try std.testing.expect(g.clear(0.01, 0.01, 0.005, 2 * step + climb));
+        try std.testing.expect(!g.clear(0.15, 0.15, 0.005, 2 * step + climb));
+    }
+    w.terrain.levels[across_z] = 0;
+    g.build(&w);
+    try std.testing.expectEqual(@as(f32, 0), g.rise(0.01, 0.01));
+    try std.testing.expectEqual(@as(f32, 0), g.rise(-0.01, -0.01));
+
+    w.terrain.levels[diagonal] = -1;
+    w.terrain.water[diagonal] = 0;
+    g.build(&w);
+    try std.testing.expectEqual(@as(f32, 0), g.rise(0.01, 0.01));
+    try std.testing.expect(!g.wet(0.01, 0.01) and g.wet(-0.01, -0.01));
+    try std.testing.expect(!g.stranded_water);
 }
 
 test "two ponds that touch diagonally keep separate faceted banks and drain independently" {
@@ -2309,11 +2559,17 @@ test "a ladder keeps its cliff landing square" {
     defer std.testing.allocator.destroy(g);
     const top = cellAt(0.25, 0.25).?;
     try std.testing.expect(g.bend(top, 0) != null);
-    _ = try w.add(.{ .kind = .ladder, .x = 0.25, .z = -0.25 });
+    const ladder = try w.add(.{ .kind = .ladder, .x = 0.25, .z = -0.25 });
     g.build(&w);
     try std.testing.expectEqual(top, g.ladders.get(0).top);
     try std.testing.expect(g.bend(top, 0) == null);
     try std.testing.expectEqual(step, g.rise(0.01, 0.01));
+
+    w.get(ladder).?.x = -0.25;
+    g.build(&w);
+    try std.testing.expect(!g.ladders.constSlice()[0].terrain_usable);
+    try std.testing.expect(g.bend(top, 0) == null);
+    try std.testing.expect(g.bend(cellAt(2.75, 0.25).?, turnOf(1, -1)) != null);
 }
 
 test "a ladder faces the yaw of its grid step" {
@@ -2368,6 +2624,44 @@ test "freestanding water dries, a drain empties one body, and cutting a rim drai
     paint(&w, -10, -6, -0.5, 0.5, -1);
     g.build(&w);
     try std.testing.expect(!g.wet(-4, 0) and !g.wet(-3, 1));
+}
+
+test "water does not spread across the dry crest of a partly submerged ramp" {
+    var w = world.World{};
+    defer w.deinit();
+    paint(&w, -4, 4, -4, 4, 2);
+    paint(&w, -2, 0.5, -1.5, 1.5, -1);
+    _ = try w.add(.{ .kind = .ramp, .x = 1.5, .z = 0, .shape = .{ .w = 1.5, .d = 0.5 } });
+    const disconnected = cellAt(3.25, -0.25).?;
+    w.terrain.levels[disconnected] = -1;
+    const basin = cellAt(-0.75, -0.25).?;
+    const upper_ramp = cellAt(2.75, -0.25).?;
+    const g = testGround(&w);
+    defer std.testing.allocator.destroy(g);
+    try std.testing.expect(g.fill(&w.terrain, basin));
+    try std.testing.expectEqual(@as(i8, 2), w.terrain.water[upper_ramp]);
+    try std.testing.expectEqual(dry, w.terrain.water[disconnected]);
+    g.build(&w);
+    try std.testing.expect(g.cells[basin].wet and g.cells[upper_ramp].wet);
+    try std.testing.expect(!g.cells[disconnected].wet);
+}
+
+test "a ramp holds a pond below its dry crest at the floor rim" {
+    var w = world.World{ .floor_w = 6 };
+    defer w.deinit();
+    paint(&w, -4, 4, -4, 4, 2);
+    paint(&w, -2, 0.5, -1.5, 1.5, -1);
+    _ = try w.add(.{ .kind = .ramp, .x = 1.5, .z = 0, .shape = .{ .w = 1.5, .d = 0.5 } });
+    const g = testGround(&w);
+    defer std.testing.allocator.destroy(g);
+    try std.testing.expect(g.fill(&w.terrain, cellAt(-0.75, -0.25).?));
+    try std.testing.expectEqual(@as(i8, 2), w.terrain.water[cellAt(2.75, -0.25).?]);
+    g.build(&w);
+    try std.testing.expect(g.wet(2.75, -0.25) and !g.wet(3, -0.25));
+
+    w.floor_w = 5.75;
+    g.build(&w);
+    try std.testing.expect(g.stranded_water and !g.wet(2.75, -0.25));
 }
 
 test "a higher pond drains into a lower pond that has already been checked" {

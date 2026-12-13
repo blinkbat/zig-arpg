@@ -20,7 +20,8 @@ const crystal_model = @import("crystal.zig");
 
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
 
-const Portrait = @import("script.zig").Portrait;
+const script = @import("script.zig");
+const Portrait = script.Portrait;
 const portrait_size = 256;
 
 pub fn portraitModel(portrait: Portrait) ?wardrobe.Model {
@@ -38,6 +39,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .pib => .{ .target_y = 0.78, .height = 1.95, .width = 2.7 },
         .cracked_soul => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
+        .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
         .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
         .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
@@ -80,7 +82,7 @@ pub const Orbit = struct {
     }
 };
 
-const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, keyLight };
+const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, keyLight, portraitMode, portraitLighting };
 // The paper is unit 0; the viewer shows the models' own looks, never a map's cuts.
 const ClothSampler = enum(i32) { materialData = 1 };
 const no_cuts = wardrobe.Cuts{};
@@ -165,6 +167,7 @@ pub const Viewer = struct {
     portrait_target: ?rl.RenderTexture2D = null,
     portrait_model: ?wardrobe.Model = null,
     portrait_looks: wardrobe.Looks = .{},
+    portrait_style: script.PortraitStyle = .{},
 
     pub fn reset(viewer: *Viewer, clip: Clip) void {
         viewer.clip = clip;
@@ -253,14 +256,14 @@ pub const Viewer = struct {
     }
 
     pub fn draw(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool) !void {
-        try viewer.drawModel(model, part, orbit, looks, shoot_detail, null);
+        try viewer.drawModel(model, part, orbit, looks, shoot_detail, null, .{});
     }
 
-    pub fn portrait(viewer: *Viewer, which: Portrait, looks: wardrobe.Looks) !?rl.Texture2D {
+    pub fn portrait(viewer: *Viewer, which: Portrait, looks: wardrobe.Looks, style: script.PortraitStyle) !?rl.Texture2D {
         const model = portraitModel(which) orelse return null;
         if (viewer.portrait_target == null) viewer.portrait_target = try rl.loadRenderTexture(portrait_size, portrait_size);
         const target = viewer.portrait_target.?;
-        if (viewer.portrait_model != model or !std.meta.eql(viewer.portrait_looks, looks)) {
+        if (viewer.portrait_model != model or !std.meta.eql(viewer.portrait_looks, looks) or !std.meta.eql(viewer.portrait_style, style)) {
             viewer.portrait_model = null;
             rl.beginTextureMode(target);
             defer rl.endTextureMode();
@@ -278,14 +281,15 @@ pub const Viewer = struct {
                     break :close_up frame;
                 },
             };
-            try viewer.drawModel(model, undefined, .{ .yaw = 0.23, .pitch = 0.06 }, looks, false, close);
+            try viewer.drawModel(model, undefined, .{ .yaw = 0.23, .pitch = 0.06 }, looks, false, close, style);
             viewer.portrait_model = model;
             viewer.portrait_looks = looks;
+            viewer.portrait_style = style;
         }
         return target.texture;
     }
 
-    fn drawModel(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, close: ?Framing) !void {
+    fn drawModel(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, close: ?Framing, style: script.PortraitStyle) !void {
         if (viewer.material == null) viewer.material = try Material.init();
         const m = &viewer.material.?;
         const window = if (close != null) rl.Vector2.init(portrait_size, portrait_size) else render_target.windowPixels();
@@ -328,16 +332,30 @@ pub const Viewer = struct {
             else => {},
         };
         const canvas = rl.Rectangle.init(0, 0, width, height);
-        rl.clearBackground(if (close == null) rl.Color.init(225, 215, 193, 255) else rl.Color.init(163, 148, 122, 255));
-        rl.drawTexturePro(m.texture, canvas, canvas, rl.Vector2.init(0, 0), 0, rl.Color.init(200, 187, 164, 100));
+        if (close != null) {
+            const top = rl.getColor(@as(u32, style.background_top) << 8 | 255);
+            const bottom = rl.getColor(@as(u32, style.background_bottom) << 8 | 255);
+            const middle = rl.colorLerp(top, bottom, 0.55);
+            rl.clearBackground(bottom);
+            rl.drawRectangleGradientEx(canvas, top, bottom, bottom, middle);
+            rl.drawCircleGradient(104, 72, 144, rl.colorLerp(top, rl.Color.white, 0.24).fade(0.5), top.fade(0));
+        } else {
+            rl.clearBackground(rl.Color.init(225, 215, 193, 255));
+            rl.drawTexturePro(m.texture, canvas, canvas, rl.Vector2.init(0, 0), 0, rl.Color.init(200, 187, 164, 100));
+        }
         try m.finishes.apply(m.cloth, looks, &no_cuts);
         rl.beginMode3D(camera);
         defer rl.endMode3D();
         rl.gl.rlDisableBackfaceCulling();
         defer rl.gl.rlEnableBackfaceCulling();
-        const key = calc.Rotation.of(orbit.yaw).yaw(V(-0.58, 0.67, 0.46));
+        const key = if (close != null)
+            calc.Rotation.of(orbit.yaw + std.math.degreesToRadians(@as(f32, @floatFromInt(style.key_angle)))).yaw(V(0, 0.56, 0.83))
+        else
+            calc.Rotation.of(orbit.yaw).yaw(V(-0.58, 0.67, 0.46));
         m.uniforms.put(m.cloth, .viewDir, rl.math.vector3Negate(render_target.cameraForward(camera)));
         m.uniforms.put(m.cloth, .keyLight, key);
+        m.uniforms.put(m.cloth, .portraitMode, close != null);
+        m.uniforms.put(m.cloth, .portraitLighting, V(@floatFromInt(style.key), @floatFromInt(style.fill), @floatFromInt(style.rim)).scale(0.01));
         {
             rl.beginShaderMode(m.cloth);
             defer rl.endShaderMode();
@@ -354,6 +372,7 @@ pub const Viewer = struct {
                     viewer.drawFigure(m, false);
                 },
                 .cracked_soul, .crystal => {},
+                .iron_gate => try viewer.drawStill(m, model, art.IronGate{ .at = .{ .x = 0, .y = -arena.floor_y, .z = 0, .iron = true }, .opacity = 1 }, art.IronGate.append),
                 .chest => {
                     viewer.figure_model = null;
                     const swing: f32 = @floatCast(0.5 - 0.5 * @cos(rl.getTime() * 1.6));
@@ -419,7 +438,7 @@ pub const Viewer = struct {
             const glow = 0.5 - 0.5 * @cos(time * 0.7);
             const pose = preview_crystal.pose(time);
             crystal_model.drawGem(&pose, glow, 1, camera.position);
-            paper.translucent(crystal_model.drawHalo, .{ &pose, time, glow, @as(f32, 1) });
+            paper.translucent(crystal_model.drawMotes, .{ &pose, time, glow, @as(f32, 1) });
         }
     }
 
@@ -486,8 +505,10 @@ pub const Viewer = struct {
                 defer rl.endDrawing();
                 try viewer.draw(.hero, .coat, .{ .yaw = study.yaw }, looks, false);
                 captionSquare(font, clip.name(), square, 30);
-                if (frame == study.peak) try poses.addScreen(square, col);
-                try film.addScreen(square, frame * studies.len + col);
+                const image = try capture_image.readScreen();
+                defer rl.unloadImage(image);
+                if (frame == study.peak) poses.addImage(image, square, col);
+                film.addImage(image, square, frame * studies.len + col);
             }
         }
         try poses.save("hero-actions.png");

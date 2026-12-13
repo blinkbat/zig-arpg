@@ -30,7 +30,7 @@ pub const Input = struct {
     typed: std.BoundedArray(u8, typed_capacity) = .{},
     dt: f32 = 0,
 
-    const typed_capacity = 16;
+    const typed_capacity = 16 * 4;
 
     pub fn has(in: Input, k: Key) bool {
         return in.keys.contains(k);
@@ -49,13 +49,15 @@ pub const Input = struct {
         var typed = std.BoundedArray(u8, typed_capacity){};
         var key = rl.getCharPressed();
         while (key > 0) : (key = rl.getCharPressed()) {
-            if (key < 128) typed.append(@intCast(key)) catch {};
+            if (key > 0x10ffff) continue;
+            var bytes: [4]u8 = undefined;
+            const length = std.unicode.utf8Encode(@intCast(key), &bytes) catch continue;
+            typed.appendSlice(bytes[0..length]) catch {};
         }
         return typed;
     }
 
-    pub fn sample(camera: rl.Camera3D, filter: @import("retro.zig").Settings, menu: controls.MenuInput, over_ui: bool, arrows_taken: bool, dt: f32) Input {
-        const size = @import("render_target.zig").windowPixels();
+    pub fn sample(camera: rl.Camera3D, filter: @import("retro.zig").Settings, frame: controls.Frame, size: rl.Vector2, over_ui: bool, arrows_taken: bool, dt: f32) Input {
         const ctrl = controls.ctrlDown();
         const shift = controls.shiftDown();
         const dirs = controls.direction_keys;
@@ -67,18 +69,18 @@ pub const Input = struct {
         return .{
             .camera = camera,
             .filter = filter,
-            .ray = filter.cursorRay(camera, size),
+            .ray = filter.rayAt(camera, frame.pointer, size),
             .size = size,
-            .mouse = rl.getMousePosition(),
-            .mouse_delta = rl.getMouseDelta(),
+            .mouse = frame.pointer,
+            .mouse_delta = frame.mouse_delta,
             .over_ui = over_ui,
-            .pressed = menu.mouse_pressed,
-            .down = menu.mouse_down,
-            .released = menu.mouse_released,
+            .pressed = frame.menu.mouse_pressed,
+            .down = frame.menu.mouse_down,
+            .released = frame.menu.mouse_released,
             .look = rl.isMouseButtonDown(.right),
             .look_pressed = rl.isMouseButtonPressed(.right),
             .look_released = rl.isMouseButtonReleased(.right),
-            .wheel = rl.getMouseWheelMove(),
+            .wheel = frame.wheel,
             .shift = shift,
             .ctrl = ctrl,
             .alt = controls.altDown(),
@@ -106,12 +108,8 @@ pub const Chord = struct {
         return (c.ctrl == null or c.ctrl.? == ctrl) and rl.isKeyPressed(c.key);
     }
 
-    pub fn keyName(comptime c: Chord) [:0]const u8 {
-        return controls.keyLabel(c.key);
-    }
-
     pub fn hint(comptime c: Chord) [:0]const u8 {
-        return comptime (if (c.ctrl == true) "Ctrl+" else "") ++ c.keyName();
+        return comptime (if (c.ctrl == true) controls.keyGlyph(.left_control) ++ "+" else "") ++ controls.keyGlyph(c.key);
     }
 };
 
@@ -128,10 +126,6 @@ pub const Key = enum {
     playtest,
     preview,
     isolate,
-
-    pub fn keyName(comptime k: Key) [:0]const u8 {
-        return comptime keys.get(k).keyName();
-    }
 
     pub fn hint(comptime k: Key) [:0]const u8 {
         return comptime keys.get(k).hint();

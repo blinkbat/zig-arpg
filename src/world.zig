@@ -19,6 +19,7 @@ pub const Kind = enum {
     wall,
     brazier,
     gate,
+    iron_gate,
     pib,
     slime,
     bloat,
@@ -69,7 +70,7 @@ pub const Kind = enum {
             .chest => .container,
             .crystal => .shrine,
             .arch, .pier, .wall => .ruin,
-            .brazier, .standing_torch, .wall_torch, .gate => .fixture,
+            .brazier, .standing_torch, .wall_torch, .gate, .iron_gate => .fixture,
             .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime => .foe,
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
@@ -120,8 +121,12 @@ pub const Kind = enum {
         return k.group() == .cliff;
     }
 
+    pub fn affectsTerrain(k: Kind) bool {
+        return k.landform() or k.cliff();
+    }
+
     pub fn sited(k: Kind) bool {
-        return k.landform() or k.cliff() or k == .wall_torch;
+        return k.affectsTerrain() or k == .wall_torch;
     }
 
     pub fn aquatic(k: Kind) bool {
@@ -144,7 +149,7 @@ pub const Kind = enum {
     }
 
     pub fn scaled(k: Kind) bool {
-        return !k.foe() and !k.landform() and !k.cliff() and !k.bridge() and k != .location and k.group() != .item and k.group() != .container and k.group() != .shrine;
+        return !k.foe() and !k.affectsTerrain() and !k.bridge() and k != .location and k.group() != .item and k.group() != .container and k.group() != .shrine;
     }
 
     pub fn turns(k: Kind) bool {
@@ -162,6 +167,7 @@ pub const Kind = enum {
 
     pub fn base(k: Kind) Kind {
         return switch (k) {
+            .iron_gate => .gate,
             .bush => .tree,
             .standing_torch, .wall_torch => .brazier,
             .floating_plank => .plank,
@@ -294,7 +300,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to },
         .arch => &.{ .w, .d, .top, .missing, .mirror, .lean, .lean_dir, .lift, .seed },
         .pier, .wall => &.{ .w, .d, .top, .mirror, .lean, .lean_dir, .lift, .seed },
-        .gate => &.{.seed},
+        .gate, .iron_gate => &.{.seed},
         .cracked_soul => &.{},
         .chest => &.{.item},
         .bird => &.{ .lift, .seed },
@@ -1104,6 +1110,14 @@ pub const Store = struct {
     }
 
     pub fn list(s: *const Store, allocator: std.mem.Allocator) ![][]const u8 {
+        return s.listMatching(allocator, null);
+    }
+
+    pub fn listDestinations(s: *const Store, allocator: std.mem.Allocator) ![][]const u8 {
+        return s.listMatching(allocator, validDestination);
+    }
+
+    fn listMatching(s: *const Store, allocator: std.mem.Allocator, comptime accept: ?fn ([]const u8) bool) ![][]const u8 {
         var names = std.ArrayList([]const u8).init(allocator);
         errdefer {
             for (names.items) |n| allocator.free(n);
@@ -1121,7 +1135,7 @@ pub const Store = struct {
         std.mem.sort([]const u8, names.items, {}, map_files.storedNameLess);
         var unique: usize = 0;
         for (names.items) |n| {
-            if (unique > 0 and map_files.sameName(names.items[unique - 1], n)) {
+            if ((accept != null and !accept.?(n)) or (unique > 0 and map_files.sameName(names.items[unique - 1], n))) {
                 allocator.free(n);
                 continue;
             }

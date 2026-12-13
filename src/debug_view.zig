@@ -17,11 +17,22 @@ const world = @import("world.zig");
 const pick = @import("pick.zig");
 const V = rl.Vector3;
 const v2 = rl.Vector2.init;
+const Editor = @import("editor.zig").Editor;
+
+const Geometry = struct {
+    ground: *const terrain.Ground,
+    editor: ?*const Editor = null,
+
+    fn bound(g: Geometry, p: world.Placement) pick.Bound {
+        if (g.editor) |e| return e.bound(p);
+        return pick.placementBound(g.ground.seat(p));
+    }
+};
 
 const Scene = struct {
     camera: rl.Camera3D,
     projector: retro.Projector,
-    ground: *const terrain.Ground,
+    geometry: Geometry,
     view: hud.View,
     viewport: rl.Rectangle,
     xmin: f32,
@@ -29,9 +40,10 @@ const Scene = struct {
     zmin: f32,
     zmax: f32,
 
-    fn init(camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, view: hud.View, size: rl.Vector2, mode: Mode) Scene {
+    fn init(camera: rl.Camera3D, settings: *const Settings, geometry: Geometry, view: hud.View, size: rl.Vector2, mode: Mode) Scene {
+        const ground = geometry.ground;
         const viewport = if (mode == .editor) editor_ui.viewport(view, editor_ui.zoom) else rl.Rectangle.init(0, 0, view.w, view.h);
-        var scene = Scene{ .camera = camera, .projector = retro.Projector.init(camera, size, settings), .ground = ground, .view = view, .viewport = viewport, .xmin = ground.hx, .xmax = -ground.hx, .zmin = ground.hz, .zmax = -ground.hz };
+        var scene = Scene{ .camera = camera, .projector = retro.Projector.init(camera, size, settings), .geometry = geometry, .view = view, .viewport = viewport, .xmin = ground.hx, .xmax = -ground.hx, .zmin = ground.hz, .zmax = -ground.hz };
         for ([_]f32{ viewport.x, viewport.x + viewport.width }) |x| for ([_]f32{ 0, view.h }) |y| {
             const ray = settings.rayAt(camera, v2(x * view.scale, y * view.scale), size);
             for ([_]i8{ terrain.min_level, terrain.max_level }) |level| {
@@ -55,12 +67,18 @@ const Scene = struct {
     }
 
     fn point(s: Scene, x: f32, z: f32) rl.Vector2 {
-        return s.project(V.init(x, s.ground.surfaceY(x, z), z));
+        return s.project(V.init(x, s.geometry.ground.surfaceY(x, z), z));
     }
 
     fn line(s: Scene, fixed: f32, lo: f32, hi: f32, along_x: bool, ink: rl.Color) void {
+        if (hi <= lo) return;
         var t = lo;
         var prev = if (along_x) s.point(t, fixed) else s.point(fixed, t);
+        if (s.geometry.ground.flat and s.projector.settings.value(.curve) == 0 and s.camera.projection == .orthographic) {
+            const end = if (along_x) s.point(hi, fixed) else s.point(fixed, hi);
+            rl.drawLineEx(prev, end, 1, ink);
+            return;
+        }
         while (t < hi) {
             t = @min(hi, t + terrain.cell);
             const next = if (along_x) s.point(t, fixed) else s.point(fixed, t);
@@ -92,7 +110,7 @@ const Scene = struct {
 
     fn labelable(s: Scene, p: world.Placement) bool {
         const landmark = p.kind.ruin() or switch (p.kind) {
-            .tree, .snag, .gate, .boulder => true,
+            .tree, .snag, .gate, .iron_gate, .boulder => true,
             else => false,
         };
         return landmark and p.x >= s.xmin - 4 and p.x <= s.xmax + 4 and p.z >= s.zmin - 4 and p.z <= s.zmax + 4;
@@ -100,13 +118,13 @@ const Scene = struct {
 
     fn hovered(s: Scene, placements: []const world.Placement, ray: rl.Ray) ?usize {
         var near = pick.Nearest{};
-        for (placements, 0..) |p, i| if (s.labelable(p)) near.offer(ray, pick.placementBound(s.ground.seat(p)), i);
+        for (placements, 0..) |p, i| if (s.labelable(p)) near.offer(ray, s.geometry.bound(p), i);
         return near.index;
     }
 
     fn tag(s: Scene, font: rl.Font, p: world.Placement, i: usize, highlight: bool, occupied: *Occupied, alpha: f32) void {
         if (!s.labelable(p)) return;
-        const at = s.project(pick.placementBound(s.ground.seat(p)).center);
+        const at = s.project(s.geometry.bound(p).center);
         if (!rl.checkCollisionPointRec(at, s.viewport)) return;
         var buf: [96]u8 = undefined;
         const text = std.fmt.bufPrintZ(&buf, "{s} #{d}", .{ @tagName(p.kind), i + 1 }) catch unreachable;
@@ -127,6 +145,14 @@ const Scene = struct {
 };
 
 pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const world.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, pointer: rl.Vector2, alpha: f32) ?usize {
+    return drawCoordinates(font, mode, map, placements, anchor, camera, settings, .{ .ground = ground }, pointer, alpha);
+}
+
+pub fn drawEditor(font: rl.Font, e: *const Editor, settings: *const Settings, pointer: rl.Vector2, alpha: f32) void {
+    _ = drawCoordinates(font, .editor, e.name.constSlice(), e.map.placements.items, e.orbit.target, e.orbit.camera(), settings, .{ .ground = e.builtGround(), .editor = e }, pointer, alpha);
+}
+
+fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []const world.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, geometry: Geometry, pointer: rl.Vector2, alpha: f32) ?usize {
     if (alpha <= 0) return null;
     const size = @import("render_target.zig").windowPixels();
     const editor_view = editor_ui.view(size);
@@ -135,12 +161,12 @@ pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const worl
     const ray = if (in_view) settings.rayAt(camera, pointer, size) else null;
     var target_buf: [160]u8 = undefined;
     const target: [:0]const u8 = if (ray) |r|
-        if (pick.mapGroundHit(r, ground)) |p| coords(&target_buf, "Ground", p) else "Pointer   Outside map"
+        if (pick.mapGroundHit(r, geometry.ground)) |p| coords(&target_buf, "Ground", p) else "Pointer   Outside map"
     else
         "Pointer   Outside view";
     const view = hud.View.begin();
     defer rl.endMode2D();
-    const scene = Scene.init(camera, settings, ground, view, size, mode);
+    const scene = Scene.init(camera, settings, geometry, view, size, mode);
     const selected = if (ray) |r| scene.hovered(placements, r) else null;
     {
         rl.beginScissorMode(@intFromFloat(scene.viewport.x * view.scale), 0, @intFromFloat(scene.viewport.width * view.scale), @intFromFloat(size.y));

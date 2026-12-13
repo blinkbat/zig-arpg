@@ -8,6 +8,8 @@ uniform sampler2D texture0;
 uniform vec3 keyLight;
 uniform vec3 lanternPos;
 uniform bool lanternEnabled;
+uniform bool portraitMode;
+uniform vec3 portraitLighting;
 out vec4 finalColor;
 const float previewLampReach = 0.48, previewLampPower = 0.24;
 void main() {
@@ -17,7 +19,18 @@ void main() {
     int band = materialBand(paperUV);
     vec2 grain = grainUV(paperUV, band);
     float tooth = paperGrain(texture0, grain, dFdx(grain), dFdy(grain));
-    vec3 color = pigment * shade * (0.68 + 0.36 * tooth);
+    vec3 light = vec3(shade);
+    vec3 rim = vec3(0.0);
+    if (portraitMode) {
+        vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), viewDir));
+        float key = smoothstep(-0.14, 0.86, diffuse) * portraitLighting.x;
+        float fill = (0.44 + 0.56 * max(0.0, dot(normal, side))) * portraitLighting.y;
+        float edge = pow(1.0 - clamp(dot(normal, viewDir), 0.0, 1.0), 2.2);
+        float back = smoothstep(-0.12, 0.9, dot(normal, normalize(side * 0.85 + vec3(0.0, 0.35, 0.0) - viewDir * 0.35)));
+        light = vec3(0.25, 0.28, 0.34) + key * vec3(1.15, 0.91, 0.69) + fill * vec3(0.41, 0.56, 0.72);
+        rim = edge * back * portraitLighting.z * vec3(0.28, 0.43, 0.54);
+    }
+    vec3 color = pigment * light * (0.68 + 0.36 * tooth);
     color += vec3(0.17, 0.14, 0.11) * (tooth - 0.84);
     vec3 delta = lanternPos - surface;
     float spill = lanternEnabled ? max(0.0, 1.0 - length(delta) / previewLampReach) : 0.0;
@@ -31,5 +44,5 @@ void main() {
     else color = partMaterial(color, material, band, paperUV, surface, normal, bandLocal(paperUV, band), restPattern);
     color = specialPart(color, color, part, band, pigment, paperUV, normal,
                         PartLight(viewDir, keyLight, vec3(1), vec3(0.85, 0.92, 1.0), delta, vec3(0.97, 0.89, 0.98), lanternEnabled ? previewLampReach : 0.0, false));
-    finalColor = vec4(color, opacity);
+    finalColor = vec4(color + rim * (0.35 + 0.65 * pigment), opacity);
 }

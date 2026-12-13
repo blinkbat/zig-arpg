@@ -33,12 +33,13 @@ const Joint = struct { hip: V, knee: V, ankle: V, pitch: f32, turn: f32 = 0, foo
 const toe_length: f32 = 0.27;
 const heel_length: f32 = 0.144;
 const sole_drop: f32 = 0.135;
-const hip_y: f32 = 0.84;
+const hip_y = sole_drop + motion.Motion.leg_length + 0.021;
 const hip_x: f32 = 0.14;
 const knee_out = motion.knee_out;
 const ankle_out = motion.ankle_out;
 const ankle_fore: f32 = 0.033;
 const head_pivot_y: f32 = 1.25;
+const hat_drop: f32 = 0.035;
 const blade_half_width: f32 = 0.09;
 const blade_back: f32 = -0.087;
 const ridge_offset: f32 = 0.023;
@@ -92,6 +93,7 @@ pub const Rig = struct {
     bow_up: V,
     bow_draw: f32,
     nock_opacity: f32,
+    flask: ?struct { kind: sim.Flask, opacity: f32 } = null,
     wake_support: ?struct { direction: V, weight: f32 } = null,
 
     pub fn init(g: *const sim.Game, tilt: f32, bob: f32, stroke: melee.Stroke, area: *arena.Arena) Rig {
@@ -187,6 +189,14 @@ pub const Rig = struct {
             const carry = melee.blend(stroke, melee.heroPose(v(0.38, 0.89 + 0.18 * climb.rungOffset(-1), 0.19), 1.52, 0.92, 0), climb.weight);
             r.hold(carry);
             r.hand = rl.math.vector3Lerp(r.hand, v(-0.25, climb.rung(1, 3), arena.terrain.Ladder.grip_reach), climb.weight);
+            const phase = climb.travel * std.math.pi / arena.terrain.Ladder.rung_spacing;
+            for (&r.folds, [_]f32{ 0.35, 1 }) |*strip, length| {
+                for (strip, 0..) |*fold, i| {
+                    const wave = phase + 0.48 * @as(f32, @floatFromInt(i)) - 0.8 * length;
+                    fold.x += length * climb.weight * (0.055 * @sin(wave) + 0.014 * @sin(4 * g.time));
+                    fold.z -= length * climb.weight * (0.033 + 0.020 * @cos(wave));
+                }
+            }
         }
         if (g.action == .roll) {
             const bank = 0.46 * calc.window(t, 0, 0.19, 0.44, 0.79);
@@ -269,6 +279,17 @@ pub const Rig = struct {
             r.off_edge = melee.inHand(r.edge, true);
             r.hold(melee.carry);
         } else r.off_edge = paper.basis(r.off_axis, v(0, 1, 0), 0.85).x;
+        if (g.drinking) |kind| {
+            const raise = calc.window(t, 0.05, 0.35, 0.63, 1);
+            const sip = calc.window(t, 0.26, 0.43, 0.57, 0.79);
+            r.grip = rl.math.vector3Lerp(r.grip, v(0.16, 1.39, 0.30), raise);
+            const bottle_axis = rl.math.vector3Normalize(v(-0.35 * sip, 1 - 0.9 * sip, -0.8 * sip));
+            r.axis = rl.math.vector3Normalize(rl.math.vector3Lerp(r.mainHandAxis(), bottle_axis, raise));
+            r.head = .of(-0.16 * sip);
+            const opacity = calc.window(t, 0, 0.18, 0.78, 1);
+            r.flask = .{ .kind = kind, .opacity = opacity };
+            r.weapon_opacity *= 1 - opacity;
+        }
         if (g.script.wake) |wake| r.wakeUp(wake);
         if (r.wake_support == null) {
             r.grip = melee.fitGrip(r.torso(melee.shoulderSocket(1)), r.grip, r.mainHandAxis());
@@ -279,6 +300,7 @@ pub const Rig = struct {
     }
 
     fn mainHandAxis(r: *const Rig) V {
+        if (r.flask != null) return r.axis;
         return if (r.weapon == .buckler) Shield.init(r, .right).handle else r.axis;
     }
 
@@ -305,10 +327,11 @@ pub const Rig = struct {
         const standing = r.frame;
         const tilt = -1.50 * (1 - sit_up) + 0.57 * load * (1 - push);
         const load_arm = calc.window(age, 0.30, 0.61, 0.82, 1.27);
-        const hip_height = std.math.lerp(0.34 + 0.022 * sit_up - 0.064 * load_arm - 0.023 * load, hip_y, push);
-        const hip = standing.point(v(0.095 * toward_hand + 0.037 * load * (1 - settle), hip_height, (-0.13 - 0.10 * sit_up + 0.18 * load) * (1 - settle)));
+        const pivot_y: f32 = 0.84;
+        const pivot_height = std.math.lerp(0.34 + 0.022 * sit_up - 0.064 * load_arm - 0.023 * load, pivot_y, push);
+        const pivot = standing.point(v(0.095 * toward_hand + 0.037 * load * (1 - settle), pivot_height, (-0.13 - 0.10 * sit_up + 0.18 * load) * (1 - settle)));
         const pose = melee.bodyFrame(standing.origin, standing.z, tilt, 0);
-        r.frame = pose.at(along(hip, pose.y, -hip_y));
+        r.frame = pose.at(along(pivot, pose.y, -pivot_y));
         r.breath += 0.008 * @sin(wake.elapsed * 2.1) * (1 - sit_up);
         r.bend = .of(r.bend.radians() + 0.23 * (curl - sit_up) + 0.16 * load * (1 - push));
         r.twist = .of(r.twist.radians() + 0.23 * toward_hand - 0.12 * load * (1 - push));
@@ -559,60 +582,51 @@ fn brimWithNotch(edge: [8]V, tip: V) [11]V {
 }
 
 fn hat(p: anytype, color: u24) void {
-    const center = v(-0.015, 1.55, 0.015);
+    const center = v(-0.015, 1.55 - hat_drop, 0.015);
     var outer = ring(8, center, 0.55, 0.35);
     var under = outer;
     for (&outer, &under) |*top, *bottom| {
         top.y += 0.056 * top.x - 0.10 * top.z + 0.052 * top.x * top.x;
         bottom.y = top.y - 0.026;
     }
-    const foot = ring(8, v(-0.01, 1.60, 0.005), 0.276, 0.234);
+    const foot = ring(8, v(-0.01, 1.60 - hat_drop, 0.005), 0.276, 0.234);
     const rim_mid = rl.math.vector3Lerp(outer[2], outer[3], 0.50);
     const foot_mid = rl.math.vector3Lerp(foot[2], foot[3], 0.50);
     const tip = rl.math.vector3Lerp(rim_mid, foot_mid, 0.49);
     const rim = brimWithNotch(outer, tip);
     const underside = brimWithNotch(under, v(tip.x, tip.y - 0.026, tip.z));
     const inner_edge = brimWithNotch(foot, foot_mid);
-    p.fan(v(0, 1.555, 0), &underside, 0x68566d);
+    p.fan(v(0, 1.555 - hat_drop, 0), &underside, 0x68566d);
     p.join(&underside, &rim, ink);
     p.join(&rim, &inner_edge, color);
-    const band = ring(8, v(-0.006, 1.627, 0.008), 0.27, 0.23);
+    const band = ring(8, v(-0.006, 1.627 - hat_drop, 0.008), 0.27, 0.23);
     p.join(&foot, &band, 0x69576e);
-    const shoulder = ring(8, v(0.013, 1.73, -0.003), 0.233, 0.198);
-    const crown = ring(8, v(0.067, 1.835, -0.016), 0.15, 0.136);
+    const shoulder = ring(8, v(0.013, 1.73 - hat_drop, -0.003), 0.233, 0.198);
+    const crown = ring(8, v(0.067, 1.835 - hat_drop, -0.016), 0.15, 0.136);
     p.join(&band, &shoulder, color);
     p.join(&shoulder, &crown, color);
-    p.fan(v(0.088, 1.865, -0.015), &crown, color);
+    p.fan(v(0.088, 1.865 - hat_drop, -0.015), &crown, color);
 }
 
 fn head(p: Paper) void {
-    const chin = ring(8, v(0, 1.255, 0.051), 0.128, 0.126);
-    const cheeks = ring(8, v(0, 1.367, 0.034), 0.222, 0.204);
-    const temple = ring(8, v(0, 1.526, 0.018), 0.238, 0.215);
-    paper.strip(p, &chin, &cheeks, null, skin);
-    paper.strip(p, &cheeks, &temple, v(0, 1.59, 0.006), skin);
-    p.fan(v(0, 1.244, 0.046), &chin, skin);
-    for ([_]f32{ -1, 1 }) |side| {
-        paper.oval(p, v(side * 0.213, 1.387, 0.011), v(0.042, 0.062, 0.045), 0xb0886b);
-        p.quad(v(side * 0.031, 1.438, 0.228), v(side * 0.081, 1.443, 0.227), v(side * 0.076, 1.427, 0.228), v(side * 0.035, 1.427, 0.229), ink);
-    }
-    const nose = v(0, 1.383, 0.267);
-    const bridge = v(0, 1.451, 0.228);
-    const nostrils = [2]V{ v(-0.030, 1.372, 0.223), v(0.030, 1.372, 0.223) };
-    p.tri(bridge, nostrils[0], nose, skin);
-    p.tri(bridge, nose, nostrils[1], 0xcba681);
-    p.tri(nostrils[0], nostrils[1], nose, 0xa98367);
-    p.tri(v(-0.045, 1.333, 0.205), v(0.043, 1.334, 0.205), v(0.003, 1.324, 0.201), 0x85604b);
-    var hairline = ring(8, v(0, 0, 0.020), 0.249, 0.226);
-    for (&hairline) |*a| a.y = 1.367 + 0.59 * a.z + 0.022 * a.x;
-    const roots = ring(8, v(0, 1.552, 0.008), 0.254, 0.224);
-    paper.strip(p, &hairline, &roots, v(0, 1.61, 0.008), 0x665340);
+    const chin = ring(7, v(0, 1.245, 0.043), 0.143, 0.14);
+    const cheeks = ring(7, v(0, 1.325, 0.034), 0.235, 0.196);
+    const temple = ring(7, v(0, 1.535, 0.018), 0.253, 0.217);
+    p.join(&chin, &cheeks, skin);
+    p.join(&cheeks, &temple, skin);
+    p.fan(v(0, 1.232, 0.043), &chin, leather);
+    var hairline = ring(7, v(0, 0, 0.018), 0.254, 0.224);
+    for (&hairline) |*a| a.y = 1.385 - hat_drop + 0.50 * a.z;
+    const roots = ring(7, v(0, 1.56 - hat_drop, 0.018), 0.258, 0.224);
+    p.join(&hairline, &roots, 0x665340);
     for (hairline, 0..) |a, i| {
         const b = hairline[(i + 1) % hairline.len];
-        const edge = rl.math.vector3Lerp(a, b, 0.62);
-        const tip = v(edge.x * 0.96, edge.y - 0.034 - 0.020 * @max(0, -edge.z) / 0.22, edge.z * 0.97);
+        const tip = v(a.x * 0.34 + b.x * 0.66, (a.y + b.y) * 0.5 - 0.054, a.z * 0.34 + b.z * 0.66);
         p.tri(a, b, tip, if (i % 3 == 0) 0x493d35 else 0x705b46);
     }
+    const mouth = v(0.002, 1.35, 0.238);
+    p.tri(v(-0.071, 1.338, 0.222), mouth, v(0, 1.336, 0.239), ink);
+    p.tri(mouth, v(0.062, 1.339, 0.225), v(0, 1.336, 0.239), ink);
 }
 
 fn patchedCapePanel(p: Paper, panel: [4]V, color: u24) void {
@@ -652,130 +666,81 @@ fn clothes(body: Paper) void {
     }
     p.join(&hips, &waist, undershirt);
     p.fan(p.map.rested(v(0, 0.52, -0.009)), &hips, 0x674a39);
-    const chest = ring(8, v(0, 1.09, 0), 0.26, 0.167);
-    p.join(&waist, &chest, undershirt);
+    const inner = ring(8, v(0, 1.09, 0), 0.26, 0.167);
+    p.join(&waist, &inner, undershirt);
     var neck: [12]V = undefined;
     var upper: [12]V = undefined;
-    var middle: [12]V = undefined;
     var skirt: [12]V = undefined;
-    var hem_edge: [12]V = undefined;
-    var lining: [12]V = undefined;
     const levels = [_]f32{ 0.925, 0.57, 0.415, 0.52, 0.52, 0.50, 0.49, 0.50, 0.52, 0.52, 0.415, 0.57 };
-    for (levels, 0..) |y, i| {
+    for (&upper, &skirt, levels, 0..) |*a, *b, y, i| {
         const angle = @as(f32, @floatFromInt(i)) * std.math.tau / @as(f32, @floatFromInt(levels.len));
         const side = @sin(angle);
         const depth = @cos(angle);
         neck[i] = v(0.168 * side, 1.27, 0.135 * depth);
-        upper[i] = v(0.33 * side, melee.shoulder_y - 0.025 * @abs(side), 0.213 * depth + 0.013);
-        middle[i] = v(0.276 * side, @max(y + 0.027, 0.91), 0.185 * depth + 0.015);
+        a.* = v(0.33 * side, melee.shoulder_y, 0.20 * depth);
         const loose = p.map.rig.folds[hem_row][if (side < 0) @as(usize, 0) else motion.fold_columns - 1];
-        const drape = along(v(0.331 * side, y, 0.210 * depth + 0.045 * @max(0, depth)), loose, (melee.shoulder_y - y) * 0.16);
-        skirt[i] = p.map.rested(drape);
-        hem_edge[i] = p.map.rested(drape.add(v(-0.021 * side, 0.014, -0.020 * depth)));
-        lining[i] = middle[i].add(v(-0.025 * side, 0, -0.025 * depth));
+        b.* = p.map.rested(along(v(0.337 * side, y, 0.211 * depth + 0.052 * @max(0, depth)), loose, (melee.shoulder_y - y) * 0.16));
     }
     p = body.painted(.coat);
-    paper.strip(p, &skirt, &middle, null, plum);
-    paper.strip(p, &middle, &upper, null, plum);
-    paper.strip(p, &upper, &neck, v(0, 1.266, 0), plum);
-    p.join(&skirt, &hem_edge, 0x6e5a70);
-    p.join(&hem_edge, &lining, 0x51414c);
+    p.join(&skirt, &upper, plum);
+    p.join(&upper, &neck, plum);
     p = body.painted(.cape);
     const seam = [motion.fold_columns]V{ v(-0.315, 1.13, -0.104), v(-0.147, 1.245, -0.189), v(0.06, 1.255, -0.19), v(0.302, 1.15, -0.105) };
     var fold = [motion.fold_columns]V{ v(-0.346, 0.83, -0.216), v(-0.134, 0.85, -0.281), v(0.073, 0.87, -0.295), v(0.322, 0.78, -0.239) };
     var hem = [motion.fold_columns]V{ v(-0.358, 0.53, -0.262), v(-0.153, 0.631, -0.323), v(0.101, 0.408, -0.348), v(0.394, 0.245, -0.34) };
     for (&fold, &hem, p.map.rig.folds[0], p.map.rig.folds[hem_row]) |*a, *b, top, bottom| {
         a.* = add(a.*, top);
-        b.* = add(b.*, bottom);
-    }
-    const outside = [_][motion.fold_columns]V{ seam, fold, hem };
-    var back = outside;
-    var inside = outside;
-    for (&back, &inside) |*row, *lining_row| for (row, lining_row) |*outer, *inner| {
-        inner.* = p.map.rested(outer.add(v(0, 0.007, 0.027)));
-        outer.* = p.map.rested(outer.*);
-    };
-    const edge: u24 = 0x596849;
-    const lining_color: u24 = 0x697454;
-    for (0..back.len - 1) |j| {
-        const a = &back[j];
-        const b = &back[j + 1];
-        const c = &inside[j];
-        const d = &inside[j + 1];
-        for (0..motion.fold_columns - 1) |i| {
-            const color = if (i == 0) @as(u24, 0x81926a) else moss;
-            if (j == 1 and i == motion.fold_columns - 2) {
-                patchedCapePanel(p, .{ a[i], a[i + 1], b[i + 1], b[i] }, color);
-            } else p.quad(a[i], a[i + 1], b[i + 1], b[i], color);
-            p.quad(c[i + 1], c[i], d[i], d[i + 1], lining_color);
-        }
-        const last = motion.fold_columns - 1;
-        p.quad(b[0], a[0], c[0], d[0], edge);
-        p.quad(a[last], b[last], d[last], c[last], edge);
+        b.* = p.map.rested(add(b.*, bottom));
     }
     for (0..motion.fold_columns - 1) |i| {
-        p.quad(back[0][i + 1], back[0][i], inside[0][i], inside[0][i + 1], edge);
-        p.quad(back[2][i], back[2][i + 1], inside[2][i + 1], inside[2][i], edge);
+        const col = if (i == 0) @as(u24, 0x81926a) else moss;
+        p.quad(seam[i], seam[i + 1], fold[i + 1], fold[i], col);
+        if (i == 2) {
+            patchedCapePanel(p, .{ fold[i], fold[i + 1], hem[i + 1], hem[i] }, col);
+        } else p.quad(fold[i], fold[i + 1], hem[i + 1], hem[i], col);
     }
-    p.tri(back[0][0], back[1][0], v(-0.19, 1.23, 0.135), moss);
+    p.tri(seam[0], fold[0], v(-0.19, 1.23, 0.135), moss);
     const last = motion.fold_columns - 1;
-    p.tri(back[0][last], v(0.19, 1.23, 0.135), back[1][last], moss);
+    p.tri(seam[last], v(0.19, 1.23, 0.135), fold[last], moss);
     const collar = ring(10, v(0, 1.277, 0.015), 0.204, 0.188);
     var cowl = ring(10, v(0, 1.176, 0.015), 0.358, 0.257);
     for (&cowl) |*a| a.y -= 0.42 * @max(a.z, 0);
-    paper.strip(p, &cowl, &collar, v(0, 1.275, 0.015), leaf);
-    const collar_back = ring(10, v(0, 1.135, 0.015), 0.260, 0.174);
-    p.join(&collar_back, &cowl, 0x748461);
+    p.join(&cowl, &collar, leaf);
+    p.fan(v(0, 1.275, 0.015), &collar, leaf);
 }
 
-fn bootRim(leg: Joint, height: f32) [8]V {
-    const profile = [_][2]f32{
-        .{ 0.122, 0.16 }, .{ 0.076, toe_length }, .{ -0.076, toe_length }, .{ -0.122, 0.16 },
-        .{ -0.098, -0.107 }, .{ -0.059, -heel_length }, .{ 0.059, -heel_length }, .{ 0.098, -0.107 },
-    };
-    const pitch = Rotation.of(-leg.pitch);
-    const yaw = Rotation.of(leg.turn);
-    var rim: [profile.len]V = undefined;
+fn bootRim(leg: Joint, height: f32) [5]V {
+    const profile = [_][2]f32{ .{ 0.13, 0.14 }, .{ 0, toe_length }, .{ -0.13, 0.14 }, .{ -0.095, -heel_length }, .{ 0.095, -heel_length } };
+    var rim: [5]V = undefined;
+    const c = @cos(leg.pitch);
+    const s = @sin(leg.pitch);
+    const ct = @cos(leg.turn);
+    const st = @sin(leg.turn);
     for (&rim, profile) |*p, xz| {
-        const sole = v(xz[0], height, xz[1]);
         if (leg.foot) |foot| {
-            p.* = foot.point(sole);
-        } else {
-            p.* = leg.ankle.add(yaw.yaw(pitch.pitchAbout(sole, 0)));
-            p.y = @max(0.014, p.y);
+            p.* = foot.point(v(xz[0], height, xz[1]));
+            continue;
         }
+        const fore = xz[1] * c - height * s;
+        p.* = v(leg.ankle.x + xz[0] * ct + fore * st, @max(0.014, leg.ankle.y + height * c + xz[1] * s), leg.ankle.z - xz[0] * st + fore * ct);
     }
     return rim;
 }
 
-fn legSection(at: V, axis: V, width: f32, depth: f32) [8]V {
-    const across = paper.orthogonal(v(1, 0, 0), axis);
-    return section(8, at, across, rl.math.vector3CrossProduct(across, axis), width, depth);
-}
-
 fn boots(p: Paper) void {
-    const unit = rl.math.vector3Normalize;
-    const lerp = rl.math.vector3Lerp;
-    for (p.map.rig.legs) |leg| {
+    for ([_]f32{ -1, 1 }, p.map.rig.legs) |s, leg| {
         const sole = bootRim(leg, -sole_drop);
-        const welt = bootRim(leg, -0.104);
-        const upper = bootRim(leg, -0.068);
-        const foot = lerp(lerp(sole[1], sole[2], 0.5), lerp(sole[5], sole[6], 0.5), 0.5);
-        const shin = unit(leg.knee.subtract(leg.ankle));
-        const thigh = unit(leg.hip.subtract(leg.knee));
-        const ankle = legSection(leg.ankle, shin, 0.089, 0.090);
-        const calf = legSection(lerp(leg.ankle, leg.knee, 0.58), shin, 0.112, 0.104);
-        const cuff = legSection(lerp(leg.ankle, leg.knee, 0.72), shin, 0.113, 0.109);
-        const knee = legSection(leg.knee, unit(shin.add(thigh)), 0.105, 0.107);
-        const hip = legSection(leg.hip, thigh, 0.129, 0.134);
-        paper.strip(p, &sole, &welt, null, ink);
-        p.fan(foot, &sole, 0x3e3330);
-        paper.strip(p, &welt, &upper, null, 0x79634e);
-        paper.strip(p, &upper, &ankle, null, leather);
-        paper.strip(p, &ankle, &calf, null, 0x746455);
-        paper.strip(p, &calf, &cuff, null, leather);
-        paper.strip(p, &cuff, &knee, null, 0x6b5d53);
-        paper.strip(p, &knee, &hip, leg.hip, 0x6b5d53);
+        const upper = bootRim(leg, -0.080);
+        const foot = rl.math.vector3Lerp(sole[1], rl.math.vector3Lerp(sole[3], sole[4], 0.5), 0.5);
+        const ankle = ring(5, leg.ankle, 0.105, 0.107);
+        const knee = ring(5, leg.knee, 0.121, 0.12);
+        const hip = ring(5, leg.hip, 0.132, 0.139);
+        p.join(&sole, &upper, ink);
+        p.fan(foot, &sole, ink);
+        p.join(&upper, &ankle, leather);
+        p.join(&ankle, &knee, 0x746455);
+        p.join(&knee, &hip, leather);
+        p.fan(v(s * 0.128, hip_y, -0.008), &hip, leather);
     }
 }
 
@@ -799,7 +764,7 @@ const Arm = struct {
         return .{ .shoulder = shoulder, .elbow = elbow, .wrist = wrist, .hinge = rl.math.vector3Normalize(rl.math.vector3CrossProduct(aim, out)) };
     }
 
-    fn posed(rig: *const Rig, hand: V, axis: V, side: f32) struct { arm: Arm, palm: V, brace: f32 = 0 } {
+    fn posed(rig: *const Rig, hand: V, axis: V, side: f32) struct { arm: Arm, palm: V } {
         const shoulder = rig.torso(melee.shoulderSocket(side));
         const arm = solve(shoulder, hand, axis, side);
         const support = rig.wake_support orelse return .{ .arm = arm, .palm = hand };
@@ -809,43 +774,39 @@ const Arm = struct {
         const distance = rl.math.vector3Length(reach);
         const span = @min(distance, melee.max_arm_span);
         const actual = along(shoulder, reach, span / distance);
-        return .{ .arm = at(shoulder, actual, side), .palm = hand.add(actual.subtract(wrist)), .brace = weight };
+        return .{ .arm = at(shoulder, actual, side), .palm = hand.add(actual.subtract(wrist)) };
     }
 };
 
-fn armAndGlove(p: Paper, hand: V, axis: V, side: f32) void {
+fn armAndGlove(p: Paper, grip: V, axis: V, side: f32) void {
     const sleeve = p.painted(.coat);
-    const rig = p.map.rig;
-    const posed = Arm.posed(rig, hand, axis, side);
+    const posed = Arm.posed(p.map.rig, grip, axis, side);
     const arm = posed.arm;
-    const palm = posed.palm;
+    const hand = posed.palm;
     const upper = rl.math.vector3Normalize(difference(arm.elbow, arm.shoulder));
     const lower = rl.math.vector3Normalize(difference(arm.wrist, arm.elbow));
     const bend = rl.math.vector3Normalize(add(upper, lower));
-    const shoulder_edge = arm.shoulder.subtract(upper.scale(0.040));
-    const top = section(6, shoulder_edge, arm.hinge, rl.math.vector3CrossProduct(upper, arm.hinge), 0.104, 0.115);
-    const bicep = section(6, along(arm.shoulder, upper, 0.087), arm.hinge, rl.math.vector3CrossProduct(upper, arm.hinge), 0.113, 0.108);
-    const elbow = section(6, arm.elbow, arm.hinge, rl.math.vector3CrossProduct(bend, arm.hinge), 0.083, 0.092);
+    const top = section(4, arm.shoulder, arm.hinge, rl.math.vector3CrossProduct(upper, arm.hinge), 0.115, 0.122);
+    const elbow = section(4, arm.elbow, arm.hinge, rl.math.vector3CrossProduct(bend, arm.hinge), 0.086, 0.092);
     const fore = rl.math.vector3CrossProduct(lower, arm.hinge);
-    const cuff = section(6, rl.math.vector3Lerp(arm.elbow, arm.wrist, 0.61), arm.hinge, fore, 0.086, 0.078);
-    const seam = section(6, rl.math.vector3Lerp(arm.elbow, arm.wrist, 0.72), arm.hinge, fore, 0.077, 0.072);
-    const wrist = section(6, arm.wrist, arm.hinge, fore, 0.058, 0.060);
-    sleeve.fan(shoulder_edge, &top, plum);
-    sleeve.join(&top, &bicep, plum);
-    sleeve.join(&bicep, &elbow, plum);
+    const cuff = section(4, rl.math.vector3Lerp(arm.elbow, arm.wrist, 0.56), arm.hinge, fore, 0.084, 0.080);
+    const seam = section(4, rl.math.vector3Lerp(arm.elbow, arm.wrist, 0.63), arm.hinge, fore, 0.079, 0.076);
+    var wrist = section(4, arm.wrist, arm.hinge, fore, 0.057, 0.061);
+    sleeve.fan(arm.shoulder, &top, plum);
+    sleeve.join(&top, &elbow, plum);
     sleeve.join(&elbow, &cuff, plum);
     sleeve.join(&cuff, &seam, 0x76627d);
+    var palm = section(4, hand, arm.hinge, fore, 0.112, 0.109);
+    var knuckles = section(4, along(hand, lower, 0.069), arm.hinge, fore, 0.092, 0.087);
+    if (p.map.rig.wake_support != null) {
+        for ([_]*[4]V{ &wrist, &palm, &knuckles }) |rim| {
+            for (rim) |*point| point.* = p.map.rested(point.*);
+        }
+    }
     p.join(&seam, &wrist, leather);
-
-    const hand_dir = rl.math.vector3Normalize(palm.subtract(arm.wrist));
-    const across = paper.orthogonal(rl.math.vector3Lerp(arm.hinge, v(1, 0, 0), posed.brace), hand_dir);
-    const back = rl.math.vector3CrossProduct(hand_dir, across);
-    const knuckle_center = along(palm, hand_dir, 0.053);
-    const glove = section(6, palm, across, back, 0.094, 0.076);
-    const knuckles = section(6, knuckle_center, across, back, 0.081, 0.057);
-    p.join(&wrist, &glove, leather);
-    p.join(&glove, &knuckles, leather);
-    for (knuckles, 0..) |a, i| p.tri(a, along(knuckle_center, hand_dir, 0.016), knuckles[(i + 1) % knuckles.len], 0x79634e);
+    p.join(&wrist, &palm, leather);
+    p.join(&palm, &knuckles, leather);
+    p.quad(knuckles[0], knuckles[1], knuckles[2], knuckles[3], 0x79634e);
 }
 
 const Shield = struct {
@@ -1101,6 +1062,18 @@ fn emit(figure: Paper) void {
     p.alpha = calc.toByte(rig.off_opacity);
     p.shadow_opacity = calc.fromByte(p.alpha);
     if (rig.off_weapon) |weapon| handGear(p, weapon, hand, off_axis, true);
+    if (rig.flask) |flask| {
+        p.alpha = calc.toByte(flask.opacity);
+        p.shadow_opacity = calc.fromByte(p.alpha);
+        const pigment: u24 = if (flask.kind == .life) 0xae4739 else 0x427d9f;
+        const bottom = along(grip, main_axis, -0.039);
+        const shoulder = along(grip, main_axis, 0.060);
+        const neck = along(grip, main_axis, 0.100);
+        p.rod(bottom, along(grip, main_axis, -0.019), 0.039, 0.062, pigment);
+        p.rod(along(grip, main_axis, -0.019), shoulder, 0.062, 0.053, pigment);
+        p.rod(shoulder, neck, 0.053, 0.022, pigment);
+        p.rod(neck, along(neck, main_axis, 0.020), 0.025, 0.025, 0xa78056);
+    }
 }
 
 test "the wake-up lifts the hero from the ground and settles the head shake back to idle" {
@@ -1219,7 +1192,7 @@ test "hip lantern stays suspended at fixed length as the hero moves and guards" 
     try std.testing.expectEqual(r.lampCenter(), same.lampCenter());
 }
 
-test "a sidestep grapevines: planted feet hold, the crossing leg passes in front and its partner behind" {
+test "sidestep feet close with a shallow swing and stay fixed when planted" {
     const area = try arena.testArena();
     defer area.destroy();
     for ([_]f32{ -1, 1 }) |dir| for ([_]bool{ false, true }) |guard| {
@@ -1230,7 +1203,7 @@ test "a sidestep grapevines: planted feet hold, the crossing leg passes in front
         var cycles: f32 = 0;
         var last_plant: [2]?V = .{ null, null };
         var planted_ticks: usize = 0;
-        var crossed = false;
+        var narrowest_gap: f32 = std.math.inf(f32);
         var opened = false;
         var lift: f32 = 0;
         var front: f32 = -1;
@@ -1244,7 +1217,7 @@ test "a sidestep grapevines: planted feet hold, the crossing leg passes in front
             const r = @import("art.zig").Actors.init(&g, area).rig;
             const gap = r.legs[1].ankle.x - r.legs[0].ankle.x;
             if (gap > 2 * hip_x) opened = true;
-            if (gap < -0.05) crossed = true;
+            narrowest_gap = @min(narrowest_gap, gap);
             for (r.legs, [_]f32{ -1, 1 }, 0..) |leg, side, k| {
                 if (motion.strafeFoot(g.motion.gait + @as(f32, @floatFromInt(k)) * 0.5).arc < 0.97) continue;
                 const fore = leg.ankle.z - side * ankle_fore;
@@ -1266,10 +1239,9 @@ test "a sidestep grapevines: planted feet hold, the crossing leg passes in front
             }
         }
         try std.testing.expectApproxEqAbs(speed * ticks * sim.tick / motion.strafe_cycle, cycles, 0.015);
-        try std.testing.expect(crossed and opened);
-        const scale = motion.Motion.leg_length / 0.884;
-        try std.testing.expect(front > 0.05 * scale and back < -0.05 * scale and front - back > 0.25 * scale);
-        try std.testing.expect(lift > 0.8 * motion.strafe_clear);
+        try std.testing.expect(narrowest_gap > -0.01 and narrowest_gap < 0.02 and opened);
+        try std.testing.expect(front > 0.04 and back < 0.01 and front - back < 0.36);
+        try std.testing.expectApproxEqAbs(motion.strafe_clear, lift, 0.004);
         try std.testing.expect(@as(f32, @floatFromInt(planted_ticks)) > 0.8 * 2 * ticks * motion.strafe_stance);
     };
 }
@@ -1543,8 +1515,8 @@ test "both toes point forward through walk and run" {
             const r = art.Actors.init(&g, area).rig;
             for (r.legs) |leg| {
                 const sole = bootRim(leg, -sole_drop);
-                const heel = r.point(rl.math.vector3Lerp(sole[5], sole[6], 0.5));
-                const toe = r.point(rl.math.vector3Lerp(sole[1], sole[2], 0.5));
+                const heel = r.point(rl.math.vector3Lerp(sole[3], sole[4], 0.5));
+                const toe = r.point(sole[1]);
                 try std.testing.expect(rl.math.vector3DotProduct(calc.dirXZ(heel, toe), g.face) > 0.999);
             }
         }

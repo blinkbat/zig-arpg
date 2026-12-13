@@ -22,7 +22,9 @@ const glint = 0xf4f6ee;
 const membrane_alpha: u8 = 100;
 const rows = 7;
 const segments = 14;
-pub const shudder_time: f32 = 0.5;
+pub const shudder_time: f32 = 1.25;
+pub const sink_time: f32 = 0.75;
+const sunk_height: f32 = 0.15;
 const shudder_rate: f32 = 38;
 const shudder_squash: f32 = 0.12;
 pub const spit_interval: f32 = 0.15;
@@ -40,6 +42,7 @@ pub const Pose = struct {
     size: f32 = 1,
     hop: f32 = 0,
     stretch: f32 = 1,
+    height_scale: f32 = 1,
     lean: f32 = 0,
     reach: f32 = 1,
     jiggle: f32 = 0,
@@ -69,7 +72,7 @@ pub const Pose = struct {
 
     fn crownPoint(p: Pose, seat: V, a: V) V {
         const leaned = v(a.x * @cos(crown_tilt) + a.y * @sin(crown_tilt), a.y * @cos(crown_tilt) - a.x * @sin(crown_tilt), a.z);
-        return melee.bodyPoint(seat, p.face, 0, 0, leaned.scale(p.size));
+        return melee.bodyPoint(seat, p.face, 0, 0, v(leaned.x, leaned.y * p.height_scale, leaned.z).scale(p.size));
     }
 
     pub fn crownGlowCenter(p: Pose) V {
@@ -112,8 +115,7 @@ pub const Pose = struct {
         };
     }
 
-    // Sags and quivers from the killing blow, settling by the end of its hold; `fate` sets the quiver's phase and pace.
-    pub fn shudder(p: *Pose, seconds: f32, fate: u32) void {
+    pub fn slay(p: *Pose, seconds: f32, fate: u32) void {
         var prng = std.Random.DefaultPrng.init(fate);
         const r = prng.random();
         const phase = r.float(f32) * tau;
@@ -124,6 +126,7 @@ pub const Pose = struct {
         p.hop = 0;
         p.clock = seconds * pace + phase;
         p.stretch = 1 - shudder_squash * (1 + quiver * @sin(seconds * shudder_rate * pace + phase));
+        p.height_scale = std.math.lerp(1, sunk_height, calc.ease(seconds, shudder_time, shudder_time + sink_time));
     }
 
     pub fn bounds(p: Pose) paper.Bounds {
@@ -141,7 +144,7 @@ pub const Pose = struct {
         const across = (1 + wobble) / @sqrt(@max(0.3, p.stretch));
         const x = a.x * across;
         const z = a.z * across * p.reach + p.lean * h * up * up;
-        const y = a.y * p.stretch * (1 - wobble) + p.lift();
+        const y = a.y * p.stretch * (1 - wobble) * p.height_scale + p.lift();
         return melee.bodyPoint(p.pos, p.face, 0, 0, v(x, y, z));
     }
 };
@@ -459,20 +462,24 @@ test "every slime size keeps its eye and veins inside the gel at rest" {
     }
 }
 
-test "a slain slime settles within its hold, each fate quivering its own way" {
+test "a slain slime quivers differently by fate and sinks to the ground" {
     const sample = v(0.3, 0.4, 0.2);
     var first = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .clock = 12 };
     var second = first;
     second.clock = 47;
-    first.shudder(shudder_time, 3);
-    second.shudder(shudder_time * 3, 3);
+    first.slay(shudder_time, 3);
+    const settled_height = first.point(sample).y;
+    first.slay(shudder_time + sink_time, 3);
+    second.slay(shudder_time + sink_time * 2, 3);
+    try std.testing.expect(first.point(sample).y < settled_height * 0.25);
+    try std.testing.expectEqual(first.pos.y, first.point(v(0, 0, 0)).y);
     try std.testing.expectEqual(first.point(sample), second.point(sample));
     var distinct: usize = 0;
     for (1..12) |fate| {
         var a = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1) };
         var b = a;
-        a.shudder(shudder_time / 4, 0);
-        b.shudder(shudder_time / 4, @intCast(fate));
+        a.slay(shudder_time / 4, 0);
+        b.slay(shudder_time / 4, @intCast(fate));
         if (vm.vector3Distance(a.point(sample), b.point(sample)) > 1e-3) distinct += 1;
         try std.testing.expect(b.bounds().contains(b.point(sample)));
     }

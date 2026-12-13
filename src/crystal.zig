@@ -30,8 +30,9 @@ const ring_length = [2]f32{ 0.12 * size, 0.22 * size };
 const ring_width = [2]f32{ 0.03 * size, 0.05 * size };
 const ring_stagger: f32 = 0.3;
 const ring_skew: f32 = 0.3;
+const gem_bottom = ring_length[1] - growth_sink + hover;
 
-pub const height = cluster_height + hover + 1.1 * (gem_keel + gem_crown) + bob_height;
+pub const height = gem_bottom + 1.1 * (gem_keel + gem_crown) + bob_height;
 // The resting hero's clearance from the cluster's corner.
 const seat_clearance: f32 = 0.42;
 pub const seat_gap: f32 = cluster_half * std.math.sqrt2 + seat_clearance;
@@ -39,33 +40,48 @@ pub const reach: f32 = seat_gap + 0.55;
 // How brightly an unattended crystal glows and lights its surroundings, as a share of its kindled glow.
 pub const idle_light: f32 = 0.28;
 pub const light_reach: f32 = 4.5 * size;
-pub const light_power: f32 = 24;
+pub const light_power: f32 = 22;
 pub const light_color = [3]f32{ 0.22, 0.55, 1.2 };
 
-const dim_body = rl.Color.init(0x2c, 0x55, 0x96, 255);
-const lit_body = rl.Color.init(0x86, 0xd6, 0xff, 255);
-const dim_core = rl.Color.init(0x3f, 0x6e, 0xb4, 255);
-const lit_core = rl.Color.init(0xb4, 0xe8, 0xff, 255);
-pub const glow_tint = rl.Color.init(0x7c, 0xc8, 0xff, 255);
+const dim_body = rl.Color.init(0x58, 0xb4, 0xf3, 255);
+const lit_body = rl.Color.init(0x80, 0xd2, 0xf5, 255);
+const core_light = rl.Color.init(0xd3, 0xf7, 0xff, 255);
+const core_edge = rl.Color.init(0x32, 0xa2, 0xff, 0);
 const key_light = v(-0.41, 0.80, 0.44);
 
 const Finish = struct {
     // How much the reflected sky lifts a facet, from looking at the ground to looking at the sky.
-    ground: f32 = 0.4,
-    sky: f32 = 1.3,
-    shininess: f32 = 36,
-    highlight: f32 = 1.3,
-    rim: f32 = 0.45,
+    ground: f32 = 0.90,
+    sky: f32 = 1.18,
+    shininess: f32 = 18,
+    highlight: f32 = 1.02,
+    rim: f32 = 0.58,
     // Opacity of the near faces, from face-on to grazing, and of the far faces seen through them.
-    clear: f32 = 0.6,
-    grazing: f32 = 0.95,
-    inside: f32 = 0.5,
-    inside_shade: f32 = 0.4,
+    clear: f32 = 0.48,
+    grazing: f32 = 0.77,
+    inside: f32 = 0.44,
+    inside_shade: f32 = 0.86,
 };
 
 const finish = Finish{};
 
-const Growth = struct { angle: f32, heading: f32, out: f32, lean: f32, length: f32, width: f32, turn: f32 };
+const Growth = struct {
+    angle: f32,
+    heading: f32,
+    out: f32,
+    lean: f32,
+    length: f32,
+    width: f32,
+    turn: f32,
+
+    fn base(g: Growth) V {
+        return v(g.out * @cos(g.angle), -growth_sink, g.out * @sin(g.angle));
+    }
+
+    fn axis(g: Growth) V {
+        return v(@sin(g.lean) * @cos(g.heading), @cos(g.lean), @sin(g.lean) * @sin(g.heading));
+    }
+};
 
 pub const Shape = struct {
     waist: [gem_sides]f32,
@@ -106,7 +122,7 @@ pub const Site = struct {
 
     pub fn pose(s: Site, time: f32) Pose {
         const shape = Shape.of(s.seed);
-        const lift = cluster_height + hover + shape.keel + bob_height * @sin(time * bob_rate + shape.phase);
+        const lift = gem_bottom + shape.keel + bob_height * @sin(time * bob_rate + shape.phase);
         return .{ .site = s, .shape = shape, .center = v(s.foot.x, s.foot.y + lift, s.foot.z), .spin = shape.phase + time * spin_rate };
     }
 
@@ -148,8 +164,8 @@ const growth_facets = 3 * growth_sides;
 
 // A pointed prism rising from a level footing just under the ground, squared to its own axis above it.
 fn growthFacets(s: Site, growth: Growth) [growth_facets]Tri {
-    const base = v(growth.out * @cos(growth.angle), -growth_sink, growth.out * @sin(growth.angle));
-    const along = v(@sin(growth.lean) * @cos(growth.heading), @cos(growth.lean), @sin(growth.lean) * @sin(growth.heading));
+    const base = growth.base();
+    const along = growth.axis();
     const low = paper.ringFrom(growth_sides, base, growth.width, growth.width, growth.turn);
     const shoulder = paper.along(base, along, growth.length * growth_shoulder);
     var high: [growth_sides]V = undefined;
@@ -185,7 +201,7 @@ fn middle(tri: Tri) V {
 const Side = enum { near, far };
 
 // A mirror-like facet: the sky or ground it reflects toward `eye`, a hard highlight off the key light and a bright rim.
-fn facetColor(tri: Tri, dim: rl.Color, lit: rl.Color, glow: f32, opacity: f32, eye: V, side: Side) rl.Color {
+fn facetColor(tri: Tri, glow: f32, opacity: f32, eye: V, side: Side) rl.Color {
     const n = facetNormal(tri);
     const view = vm.vector3Normalize(vm.vector3Subtract(eye, middle(tri)));
     const facing = vm.vector3DotProduct(view, n);
@@ -193,25 +209,60 @@ fn facetColor(tri: Tri, dim: rl.Color, lit: rl.Color, glow: f32, opacity: f32, e
     const sky = std.math.lerp(finish.ground, finish.sky, calc.ease(mirrored.y, -0.3, 0.5));
     const highlight = finish.highlight * std.math.pow(f32, @max(0, vm.vector3DotProduct(mirrored, vm.vector3Normalize(key_light))), finish.shininess);
     const rim = finish.rim * std.math.pow(f32, 1 - @abs(facing), 3);
-    const shade = if (side == .near) sky else finish.inside_shade * sky;
+    const shade = if (side == .near) sky else finish.inside_shade;
     const sheen = if (side == .near) highlight + rim else 0;
     const alpha = if (side == .near) std.math.lerp(finish.clear, finish.grazing, 1 - @abs(facing)) else finish.inside;
     var c = rl.Color.init(0, 0, 0, calc.toByte(opacity * alpha));
     inline for (.{ "r", "g", "b" }) |ch| {
-        const tone = std.math.lerp(calc.fromByte(@field(dim, ch)), calc.fromByte(@field(lit, ch)), glow);
+        const tone = std.math.lerp(calc.fromByte(@field(dim_body, ch)), calc.fromByte(@field(lit_body, ch)), glow);
         @field(c, ch) = calc.toByte(@min(1, tone * shade + sheen));
     }
     return c;
 }
 
-fn triangles(tris: []const Tri, dim: rl.Color, lit: rl.Color, glow: f32, opacity: f32, eye: V, side: Side) void {
+fn triangles(tris: []const Tri, glow: f32, opacity: f32, eye: V, side: Side) void {
     for (tris) |t| {
-        const color = facetColor(t, dim, lit, glow, opacity, eye, side);
+        const color = facetColor(t, glow, opacity, eye, side);
         if (color.a != 0) rl.drawTriangle3D(t[0], t[1], t[2], color);
     }
 }
 
-// Self-lit see-through facets, far sides first: drawn without the scene's shading, faded by sight and brightened by `glow`.
+fn glowCore(center: V, radius: rl.Vector2, across: V, up: V, strength: f32) void {
+    const gl = rl.gl;
+    const sides = 12;
+    const color = core_light.fade(strength);
+    if (color.a == 0) return;
+    gl.rlBegin(gl.rl_triangles);
+    defer gl.rlEnd();
+    for (0..sides) |i| {
+        gl.rlColor4ub(color.r, color.g, color.b, color.a);
+        gl.rlVertex3f(center.x, center.y, center.z);
+        gl.rlColor4ub(core_edge.r, core_edge.g, core_edge.b, core_edge.a);
+        for (i..i + 2) |j| {
+            const angle = tau * @as(f32, @floatFromInt(j)) / sides;
+            const edge = center.add(across.scale(radius.x * @cos(angle))).add(up.scale(radius.y * @sin(angle)));
+            gl.rlVertex3f(edge.x, edge.y, edge.z);
+        }
+    }
+}
+
+fn drawCores(pose: *const Pose, eye: V, glow: f32, opacity: f32) void {
+    const toward = vm.vector3Normalize(eye.subtract(pose.center));
+    const upright = if (@abs(toward.y) > 0.98) v(0, 0, 1) else v(0, 1, 0);
+    const across = vm.vector3Normalize(vm.vector3CrossProduct(upright, toward));
+    const up = vm.vector3CrossProduct(toward, across);
+    glowCore(pose.center, .init(0.78 * gem_waist, 0.64 * @min(pose.shape.keel, pose.shape.crown)), across, up, opacity * std.math.lerp(0.34, 0.9, glow));
+    for (pose.shape.growths) |shard| {
+        const mid = paper.along(shard.base(), shard.axis(), 0.40 * shard.length);
+        glowCore(pose.site.point(mid), .init(0.63 * shard.width, 0.75 * shard.width), across, up, opacity * std.math.lerp(0.18, 0.63, glow));
+    }
+}
+
+fn drawFacets(gem: []const Tri, growth: *const [growth_count][growth_facets]Tri, glow: f32, opacity: f32, eye: V, side: Side) void {
+    triangles(gem, glow, opacity, eye, side);
+    for (growth) |*faces| triangles(faces, glow, opacity, eye, side);
+}
+
 pub fn drawGem(pose: *const Pose, glow: f32, opacity: f32, eye: V) void {
     if (opacity <= 0) return;
     const gem = gemFacets(pose.shape, pose.center, pose.spin);
@@ -220,29 +271,39 @@ pub fn drawGem(pose: *const Pose, glow: f32, opacity: f32, eye: V) void {
     const lit = shine(glow);
     rl.gl.rlDrawRenderBatchActive();
     rl.gl.rlEnableBackfaceCulling();
-    for ([_]Side{ .far, .near }) |side| {
-        const cull: rl.gl.rlCullMode = if (side == .far) .rl_cull_face_front else .rl_cull_face_back;
-        rl.gl.rlSetCullFace(@intCast(@intFromEnum(cull)));
-        triangles(&gem, dim_body, lit_body, lit, opacity, eye, side);
-        for (&growth) |*faces| triangles(faces, dim_core, lit_core, lit, opacity, eye, side);
-        rl.gl.rlDrawRenderBatchActive();
-    }
+    rl.gl.rlSetCullFace(@intFromEnum(rl.gl.rlCullMode.rl_cull_face_front));
+    paper.translucent(drawFacets, .{ &gem, &growth, lit, opacity, eye, .far });
+    rl.gl.rlDisableBackfaceCulling();
+    paper.translucent(drawCores, .{ pose, eye, glow, opacity });
+    rl.gl.rlSetCullFace(@intFromEnum(rl.gl.rlCullMode.rl_cull_face_back));
+    rl.gl.rlEnableBackfaceCulling();
+    paper.translucent(drawFacets, .{ &gem, &growth, lit, opacity, eye, .near });
     rl.gl.rlDisableBackfaceCulling();
 }
 
-const mote_count = 9;
-
-pub fn drawHalo(pose: *const Pose, time: f32, glow: f32, opacity: f32) void {
-    if (opacity <= 0) return;
-    const strength = lightPower(glow, opacity);
-    paper.glowShells(pose.center, &.{ 0.42 * size, 0.62 * size, 0.9 * size }, &.{ 0.16, 0.07, 0.03 }, std.math.lerp(0.8, 1.15, shine(glow)), glow_tint, strength);
-    const motes = opacity * glow;
-    if (motes <= 0) return;
-    const phase = pose.shape.phase;
-    rising_motes.draw(pose.center, pose.site.foot.y + cluster_height, time * 0.35 + phase, phase + time * 0.8, motes);
+pub fn drawMotes(pose: *const Pose, time: f32, glow: f32, opacity: f32) void {
+    const strength = opacity * std.math.lerp(0.13, 0.32, glow);
+    if (strength <= 0) return;
+    var prng = std.Random.DefaultPrng.init(pose.site.seed ^ 0x63727973746d6f74);
+    const random = prng.random();
+    for (0..12) |_| {
+        const mote = sampleMote(pose, random, time);
+        const color = rl.Color.init(0xa5, 0xce, 0xf5, 255).fade(strength * mote.opacity);
+        if (color.a != 0) rl.drawSphereEx(mote.pos, mote.radius, 3, 5, color);
+    }
 }
 
-const rising_motes = paper.Motes{ .count = mote_count, .base_radius = 0.3 * size, .spread = 0.25 * size, .rise = 1.7 * size, .drop = 0.18 * size, .curl = 2.4, .width = 0.022 * size, .shrink = 0.5, .tip = 0.004 * size, .fade_in = 0.15, .color = lit_core };
+fn sampleMote(pose: *const Pose, random: std.Random, time: f32) struct { pos: V, radius: f32, opacity: f32 } {
+    const age = @mod(time * calc.between(random, 0.11, 0.26) + random.float(f32), 1);
+    const angle = calc.between(random, 0, tau) + age * calc.between(random, -1.4, 2);
+    const radius = size * (calc.between(random, 0.15, 0.42) + age * calc.between(random, -0.08, 0.22));
+    const y = pose.center.y - 0.72 * pose.shape.keel + size * (calc.between(random, -0.12, 0.22) + age * calc.between(random, 0.28, 0.83));
+    return .{
+        .pos = v(pose.center.x + radius * @cos(angle), y, pose.center.z + radius * @sin(angle)),
+        .radius = size * calc.between(random, 0.007, 0.021),
+        .opacity = calc.between(random, 0.42, 1) * calc.window(age, 0, 0.18, 0.56, 1),
+    };
+}
 
 fn shine(glow: f32) f32 {
     return std.math.lerp(idle_light, 1, glow);
@@ -254,6 +315,25 @@ pub fn lightPower(glow: f32, opacity: f32) f32 {
 
 fn facesAway(tri: Tri, from: V) f32 {
     return vm.vector3DotProduct(vm.vector3CrossProduct(vm.vector3Subtract(tri[1], tri[0]), vm.vector3Subtract(tri[2], tri[0])), vm.vector3Subtract(middle(tri), from));
+}
+
+test "seeded crystal motes drift at different heights and fade at either end of their lives" {
+    const pose = (Site{ .foot = v(0, 0, 0), .seed = 12 }).pose(0);
+    const seed = 47;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const random = prng.random();
+    const pace = calc.between(random, 0.11, 0.26);
+    const wrap = (1 - random.float(f32)) / pace;
+    prng = .init(seed);
+    const end = sampleMote(&pose, random, wrap - 0.03);
+    prng = .init(seed);
+    const start = sampleMote(&pose, random, wrap + 0.03);
+    prng = .init(seed);
+    const midlife = sampleMote(&pose, random, wrap + 0.5 / pace);
+    const other = sampleMote(&pose, random, wrap + 0.5 / pace);
+    try std.testing.expect(start.pos.y < midlife.pos.y and midlife.pos.y < end.pos.y);
+    try std.testing.expect(start.opacity < 0.01 and end.opacity < 0.01 and midlife.opacity > 0.4);
+    try std.testing.expect(midlife.radius != other.radius and midlife.pos.y != other.pos.y);
 }
 
 test "every gem and growth facet winds outward, so culling keeps the near side" {
@@ -273,11 +353,16 @@ test "every gem and growth facet winds outward, so culling keeps the near side" 
 test "the gem hovers clear of the growth and under the crystal's height at every bob" {
     for ([_]u64{ 0, 3, 12345 }) |seed| {
         const site = Site{ .foot = v(0, 0, 0), .seed = seed };
+        var shard_top = site.foot.y;
+        for (Shape.of(seed).growths) |growth| for (growthFacets(site, growth)) |tri| {
+            for (tri) |point| shard_top = @max(shard_top, point.y);
+        };
         for (0..64) |i| {
             const time = @as(f32, @floatFromInt(i)) * 0.11;
             const pose = site.pose(time);
             const g = gemPoints(pose.shape, pose.center, pose.spin);
-            try std.testing.expect(g.keel.y > cluster_height + hover / 2);
+            try std.testing.expect(g.keel.y > shard_top + hover / 2);
+            try std.testing.expect(g.keel.y < site.foot.y + cluster_height);
             try std.testing.expect(g.crown.y < height);
         }
     }

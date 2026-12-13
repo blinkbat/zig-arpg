@@ -8,7 +8,7 @@ const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const frame_watch = @import("frame_watch.zig");
 
-const cycle_seconds = 10 * 60;
+const cycle_seconds: f32 = 8 * 60 + 30;
 pub const frames_per_second = 60;
 pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
@@ -38,6 +38,8 @@ pub const Driver = struct {
     }
 
     pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: sim.Input, advance_clock: bool, map: ?*const world.World, area: *arena.Arena) void {
+        if (g.tutorialPauses()) return d.pause(g);
+        frame_watch.lap(.update);
         phase.* = passTime(phase.*, elapsed, advance_clock);
         g.vision.setPhase(lightPhase(phase.*, area), elapsed);
         const scripted = if (map) |w| if (w.script.triggers.items.len > 0) w else null else null;
@@ -88,7 +90,7 @@ pub const Driver = struct {
                         break;
                     }
                     if (interact) d.pending.interact = false;
-                    const hold = g.script.travelerHold(w, g.pos, area);
+                    const hold = g.script.travelerHold(w, g.pos, g.climb, area);
                     hero_held = hold == .hold;
                     if (hold != .none) {
                         d.pending = if (hold == .escape) .{ .move = d.pending.move } else .{};
@@ -105,7 +107,7 @@ pub const Driver = struct {
             }
             d.pending = held;
             d.lag -= sim.tick;
-            if (g.cave_request != null or g.script.active or g.script.wake != null) {
+            if (g.cave_request != null or g.script.active or g.script.wake != null or g.tutorialPauses()) {
                 ticks += 1;
                 d.* = .{};
                 break;
@@ -137,6 +139,8 @@ test "a flask cycle press is buffered until a tick and handled once" {
     try std.testing.expectEqual(sim.Flask.life, g.selected_flask);
     d.advance(&g, 2 * sim.tick, .{ .drink_flask = true }, null, area);
     try std.testing.expectEqual(sim.Flask.mana, g.selected_flask);
+    try std.testing.expectEqual(sim.Flask.mana, g.drinking.?);
+    for (0..sim.ticksOf(sim.drink_time)) |_| d.advance(&g, sim.tick, .{}, null, area);
     try std.testing.expectEqual(@as(u8, 0), g.flaskCharges(.mana));
 }
 
@@ -150,8 +154,8 @@ pub fn initialCharacter(map_name: []const u8) sim.progression.Character {
 
 pub fn restoreStartingCharacter(g: *sim.Game, character: sim.progression.Character) void {
     g.restoreCharacter(character);
-    g.lantern = character.gear_access == .all;
-    g.arrows = if (g.lantern) sim.starting_arrows else 0;
+    g.lantern = true;
+    g.arrows = if (character.gear_access == .all) sim.starting_arrows else 0;
 }
 
 pub fn freshGame(phase: f32, area: *arena.Arena) sim.Game {
@@ -210,7 +214,7 @@ test "a new game wakes by the wreck and reveals the coast on the first step" {
     try std.testing.expectEqual(map.start.z, start.z);
     startScript(&g, &map, area);
     try std.testing.expectEqual(sim.progression.Character.new_game, g.character());
-    try std.testing.expect(!g.lantern and g.arrows == 0);
+    try std.testing.expect(g.lantern and g.arrows == 0);
     try std.testing.expect(g.script.wake == null);
     try std.testing.expect(g.script.title == null);
 
@@ -235,18 +239,29 @@ test "a new game wakes by the wreck and reveals the coast on the first step" {
     try std.testing.expect(g.script.title == null);
     d.run(&g, &phase, frame_dt, .{ .move = sim.v(-1, 0, 0) }, false, &map, area);
     try std.testing.expect(calc.distSquaredXZ(start, g.pos) > 0);
-    const title = g.script.title.?;
-    try std.testing.expectEqualStrings("Mirevein Coast", title.text.items());
-    try std.testing.expectEqual(@as(f32, 0), title.opacity(title.start));
-    try std.testing.expect(title.opacity(title.start + 0.4) > 0 and title.opacity(title.start + 0.4) < 1);
-    try std.testing.expectEqual(@as(f32, 1), title.opacity(title.start + 2));
-    try std.testing.expect(title.opacity(title.start + 3.5) > 0 and title.opacity(title.start + 3.5) < 1);
-    try std.testing.expectEqual(@as(f32, 0), title.opacity(title.start + 5));
-    try std.testing.expectEqual(@as(f32, 0), title.dissolve(title.start + 2));
-    try std.testing.expect(title.dissolve(title.start + 3.5) > 0 and title.dissolve(title.start + 3.5) < 1);
-    try std.testing.expectEqual(@as(f32, 1), title.dissolve(title.start + 5));
+    try std.testing.expectEqualStrings("Mirevein Coast", g.script.title.?.text.items());
+    try std.testing.expectEqual(@as(f32, 0), g.script.title.?.opacity());
+    g.advanceNotices(0.4);
+    try std.testing.expect(g.script.title.?.opacity() > 0 and g.script.title.?.opacity() < 1);
     d.run(&g, &phase, frame_dt, .{ .move = sim.v(-1, 0, 0) }, false, &map, area);
-    try std.testing.expectEqual(title.start, g.script.title.?.start);
+    try std.testing.expectEqual(@as(f32, 0.4), g.script.title.?.age);
+
+    d.pause(&g);
+    const paused_time = g.time;
+    const paused_phase = phase;
+    const paused_pos = g.pos;
+    g.advanceNotices(1.6);
+    try std.testing.expectEqual(@as(f32, 1), g.script.title.?.opacity());
+    try std.testing.expectEqual(@as(f32, 0), g.script.title.?.dissolve());
+    g.advanceNotices(1.5);
+    const fading = g.script.title.?;
+    try std.testing.expect(fading.opacity() > 0 and fading.opacity() < 1);
+    try std.testing.expect(fading.dissolve() > 0 and fading.dissolve() < 1);
+    g.advanceNotices(1.5);
+    try std.testing.expect(g.script.title == null);
+    try std.testing.expectEqual(paused_time, g.time);
+    try std.testing.expectEqual(paused_phase, phase);
+    try std.testing.expectEqual(paused_pos, g.pos);
 }
 
 pub fn prime(g: *sim.Game, phase: f32, area: *arena.Arena) void {
@@ -338,6 +353,41 @@ test "a held cave-in allows just enough movement to clear a blocked landing" {
         d.advance(&g, sim.tick, .{ .move = move }, &map, area);
         if (g.script.flags.isSet(0)) break;
     }
+    try std.testing.expectEqual(.landed, area.boulderState(id));
+    try std.testing.expect(g.script.flags.isSet(0));
+}
+
+test "a held cave-in lets a climber release a reserved ladder foot" {
+    var map = world.World{};
+    defer map.deinit();
+    terrain.paint(&map, 0, 6, -4, 4, 1);
+    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90 });
+    const name = world.boundedName("collapse");
+    const foot = -terrain.Ladder.foot_standoff;
+    const id = try map.add(.{ .kind = .location, .x = foot, .z = 0.25, .shape = .{ .w = 1, .d = 1 }, .location_name = name });
+    _ = try map.add(.{ .kind = .boulder, .x = foot, .z = 0.25, .scale = 0.5, .location_name = name });
+    _ = try map.script.addTrigger();
+    const collapse = &map.script.triggers.items[0];
+    collapse.event = .boulders_landed;
+    collapse.location = try @import("script.zig").LocationName.fromSlice(name.constSlice());
+    collapse.hold_for_boulders = true;
+    const flag = try map.script.addFlag();
+    collapse.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
+
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    g.pos = sim.v(foot, 0, 0.25);
+    g.face = sim.v(1, 0, 0);
+    g.update(.{ .interact = true }, area);
+    try std.testing.expect(g.climb != null);
+    var d = Driver{};
+    for (0..sim.ticksOf(4)) |_| {
+        d.advance(&g, sim.tick, .{ .move = sim.v(0, 0, -1) }, &map, area);
+        if (g.script.flags.isSet(0)) break;
+    }
+    try std.testing.expect(g.climb == null and g.pos.y >= terrain.step);
     try std.testing.expectEqual(.landed, area.boulderState(id));
     try std.testing.expect(g.script.flags.isSet(0));
 }

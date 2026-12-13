@@ -211,10 +211,6 @@ pub const Settings = struct {
         );
     }
 
-    pub fn cursorRay(s: *const Settings, camera: rl.Camera3D, size: rl.Vector2) rl.Ray {
-        return s.rayAt(camera, rl.getMousePosition(), size);
-    }
-
     pub fn rayAt(s: *const Settings, camera: rl.Camera3D, pixel: rl.Vector2, size: rl.Vector2) rl.Ray {
         const w = @round(size.x);
         const h = @round(size.y);
@@ -310,7 +306,7 @@ const Size = struct {
     }
 };
 
-const FilmUniform = enum { resolution, time, lens, sceneDepth, titlePhase, titleSeed, titleOpacity };
+const FilmUniform = enum { resolution, time, lens, sceneDepth, desaturation, titlePhase, titleSeed, titleOpacity };
 
 const EffectUniform = blk: {
     var fields: []const std.builtin.Type.EnumField = &.{};
@@ -325,6 +321,7 @@ const Film = struct {
     effects: render_target.Locations(EffectUniform),
     uniforms: render_target.Locations(FilmUniform),
     applied: ?Values = null,
+    desaturation: f32 = 0,
     size: Size = .{ .width = 0, .height = 0 },
 
     fn init(comptime title: bool) !Film {
@@ -335,7 +332,7 @@ const Film = struct {
         return .{ .shader = shader, .effects = effects, .uniforms = render_target.locations(FilmUniform, shader) };
     }
 
-    fn bind(f: *Film, s: *const Settings, size: Size, seconds: f32) void {
+    fn bind(f: *Film, s: *const Settings, size: Size, seconds: f32, desaturation: f32) void {
         if (!std.meta.eql(f.size, size)) {
             const res = rl.Vector2.init(@floatFromInt(size.width), @floatFromInt(size.height));
             f.uniforms.put(f.shader, .resolution, res);
@@ -351,6 +348,10 @@ const Film = struct {
             }
         }
         f.applied = s.values;
+        if (f.desaturation != desaturation) {
+            f.uniforms.put(f.shader, .desaturation, desaturation);
+            f.desaturation = desaturation;
+        }
         if (s.value(.vhs) > 0 or s.value(.grain) > 0) f.uniforms.put(f.shader, .time, seconds);
         rl.beginShaderMode(f.shader);
     }
@@ -363,6 +364,7 @@ pub const Screen = struct {
     linear: bool = false,
     failed_direct_size: ?Size = null,
     lens: Lens = .{},
+    title_font: ?u32 = null,
 
     pub fn setFocus(s: *Screen, camera: rl.Camera3D, point: rl.Vector3) void {
         const direction = render_target.cameraForward(camera);
@@ -377,13 +379,13 @@ pub const Screen = struct {
 
     pub fn prepare(s: *Screen, settings: *const Settings) !void {
         if (!s.title and !settings.active()) return;
-        try s.prepareFilm(settings);
+        try s.prepareFilm(settings, 0);
         const size = Size.window().raster(settings.value(.pixelate));
         try s.prepareTarget(size, settings.value(.pixelate) == 0);
     }
 
     pub fn prepareGraphic(s: *Screen, settings: *const Settings, dest: rl.Rectangle) !void {
-        try s.prepareFilm(settings);
+        try s.prepareFilm(settings, 0);
         const strength = settings.value(.pixelate);
         const window = Size.window();
         const raster = window.raster(strength);
@@ -393,18 +395,21 @@ pub const Screen = struct {
         try s.prepareTarget(.{ .width = width, .height = height }, strength == 0);
     }
 
-    fn needsFilm(s: *const Screen, settings: *const Settings) bool {
-        return s.title or settings.needsShader();
+    fn needsFilm(s: *const Screen, settings: *const Settings, desaturation: f32) bool {
+        return s.title or desaturation > 0 or settings.needsShader();
     }
 
-    fn prepareFilm(s: *Screen, settings: *const Settings) !void {
-        if (s.needsFilm(settings) and s.film == null) s.film = if (s.title) try Film.init(true) else try Film.init(false);
+    fn prepareFilm(s: *Screen, settings: *const Settings, desaturation: f32) !void {
+        if (s.film == null and s.needsFilm(settings, desaturation)) s.film = if (s.title) try Film.init(true) else try Film.init(false);
     }
 
     fn prepareTarget(s: *Screen, size: Size, linear: bool) !void {
         const fresh = try render_target.ensure(&s.target, size.width, size.height, true);
         const texture = s.target.?.texture;
-        if (fresh) rl.setTextureWrap(texture, .clamp);
+        if (fresh) {
+            s.title_font = null;
+            rl.setTextureWrap(texture, .clamp);
+        }
         if (fresh or linear != s.linear) {
             rl.setTextureFilter(texture, if (linear) .bilinear else .point);
             s.linear = linear;
@@ -419,6 +424,7 @@ pub const Screen = struct {
             return err;
         };
         s.failed_direct_size = null;
+        s.title_font = null;
         rl.gl.rlDrawRenderBatchActive();
         // Resolve after the menu so its edges retain the window's multisampling.
         render_target.blit(0, s.target.?.id, size.width, size.height, render_target.color_buffer_bit);
@@ -430,7 +436,8 @@ pub const Screen = struct {
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlEnableColorBlend();
     }
-    pub fn begin(s: *const Screen, background: rl.Color) void {
+    pub fn begin(s: *Screen, background: rl.Color) void {
+        s.title_font = null;
         rl.beginTextureMode(s.target.?);
         rl.clearBackground(background);
     }
@@ -446,22 +453,39 @@ pub const Screen = struct {
         const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
         s.presentAt(settings, seconds, dest);
     }
+
+    pub fn presentScene(s: *Screen, settings: *const Settings, seconds: f32, desaturation: f32) !void {
+        try s.prepareFilm(settings, desaturation);
+        const direct = !settings.active();
+        if (direct) {
+            try s.retainDirect();
+            rl.gl.rlDisableColorBlend();
+        }
+        const window = Size.window();
+        const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
+        s.presentLayer(settings, seconds, dest, 0, 0, 1, desaturation);
+        if (direct) {
+            rl.gl.rlDrawRenderBatchActive();
+            rl.gl.rlEnableColorBlend();
+        }
+    }
+
     pub fn presentAt(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle) void {
         const clock = seconds * title_speed;
-        s.presentLayer(settings, seconds, dest, @mod(clock, title_cycle), @mod(@floor(clock / title_cycle), 97), 1);
+        s.presentLayer(settings, seconds, dest, @mod(clock, title_cycle), @mod(@floor(clock / title_cycle), 97), 1, 0);
     }
 
     pub fn presentDissolvingTitle(s: *Screen, dest: rl.Rectangle, progress: f32, opacity: f32) void {
-        s.presentLayer(&.{}, 0, dest, 5.7 * @sqrt(progress), 0, opacity);
+        s.presentLayer(&.{}, 0, dest, 5.7 * @sqrt(progress), 0, opacity, 0);
     }
 
-    fn presentLayer(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, phase: f32, seed: f32, opacity: f32) void {
+    fn presentLayer(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, phase: f32, seed: f32, opacity: f32, desaturation: f32) void {
         const texture = s.target.?.texture;
         const source = rl.Rectangle.init(0, 0, @floatFromInt(texture.width), -@as(f32, @floatFromInt(texture.height)));
-        const filtered = s.needsFilm(settings);
+        const filtered = s.needsFilm(settings, desaturation);
         if (filtered) {
             const film = &s.film.?;
-            film.bind(settings, .{ .width = texture.width, .height = texture.height }, seconds);
+            film.bind(settings, .{ .width = texture.width, .height = texture.height }, seconds, desaturation);
             if (s.title) {
                 film.uniforms.put(film.shader, .titlePhase, phase);
                 film.uniforms.put(film.shader, .titleSeed, seed);

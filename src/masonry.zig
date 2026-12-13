@@ -3,8 +3,13 @@ const rl = @import("raylib");
 const P = rl.Vector2;
 const V = rl.Vector3;
 const p = P.init;
+const Lean = @import("trunks.zig").Lean;
 pub const floor_y: f32 = -0.015;
 pub const body_height: f32 = 1.8;
+
+pub fn bodyBand(feet: f32, lift: f32) [2]f32 {
+    return .{ floor_y + feet - lift, body_height + feet - lift };
+}
 pub const max_stones: usize = @max(2 * (1 + arch_shaft_rows + 1) + voussoirs, 4 + 3 * pier_drums, wall_stone_count);
 const arch_shaft_rows = 4;
 const wall_courses = [_]struct { end: f32, stones: usize }{
@@ -107,6 +112,75 @@ pub const Block = struct {
     pub fn extentZ(b: Block) f32 {
         return @abs(b.turn.s) * b.w + @abs(b.turn.c) * b.d;
     }
+
+    pub fn tilted(b: Block, foot: P, height: f32, lean: Lean) Prism {
+        var prism = Prism{ .origin = foot, .turn = b.turn, .vertices = undefined };
+        const corners = [_]P{ b.world(-b.w, -b.d), b.world(b.w, -b.d), b.world(b.w, b.d), b.world(-b.w, b.d) };
+        for (corners, 0..) |corner, i| {
+            for ([_]f32{ b.bottom, b.top }, 0..) |y, side| {
+                prism.vertices[side * 4 + i] = tiltPoint(foot, height, lean, V.init(corner.x, y, corner.y));
+            }
+        }
+        return prism;
+    }
+};
+
+fn tiltPoint(foot: P, height: f32, lean: Lean, point: V) V {
+    if (lean.angle == 0) return point;
+    const offset = lean.apply(V.init(point.x - foot.x, point.y - height, point.z - foot.y));
+    return V.init(foot.x + offset.x, height + offset.y, foot.y + offset.z);
+}
+
+pub const Prism = struct {
+    origin: P,
+    turn: Turn,
+    vertices: [8]V,
+
+    pub fn band(prism: Prism, low: f32, high: f32) ?Block {
+        const Range = struct {
+            min: P = p(std.math.inf(f32), std.math.inf(f32)),
+            max: P = p(-std.math.inf(f32), -std.math.inf(f32)),
+
+            fn include(range: *@This(), shape: *const Prism, at: V) void {
+                const local = shape.turn.undo(at.x - shape.origin.x, at.z - shape.origin.y);
+                range.min = p(@min(range.min.x, local.x), @min(range.min.y, local.y));
+                range.max = p(@max(range.max.x, local.x), @max(range.max.y, local.y));
+            }
+
+            fn edge(range: *@This(), shape: *const Prism, a: V, b: V, y: f32) void {
+                if ((a.y < y) == (b.y < y)) return;
+                range.include(shape, rl.math.vector3Lerp(a, b, (y - a.y) / (b.y - a.y)));
+            }
+        };
+        var range = Range{};
+        var bottom = std.math.inf(f32);
+        var top = -bottom;
+        for (prism.vertices, 0..) |a, i| {
+            bottom = @min(bottom, a.y);
+            top = @max(top, a.y);
+            if (a.y >= low and a.y <= high) range.include(&prism, a);
+            const next = prism.vertices[(i & 4) + (i + 1) % 4];
+            for ([_]f32{ low, high }) |y| {
+                range.edge(&prism, a, next, y);
+                if (i < 4) range.edge(&prism, a, prism.vertices[i + 4], y);
+            }
+        }
+        if (bottom > high or top <= low or range.min.x >= range.max.x or range.min.y >= range.max.y) return null;
+        const center = prism.turn.apply((range.min.x + range.max.x) / 2, (range.min.y + range.max.y) / 2);
+        return .{
+            .x = prism.origin.x + center.x,
+            .z = prism.origin.y + center.y,
+            .w = (range.max.x - range.min.x) / 2,
+            .d = (range.max.y - range.min.y) / 2,
+            .top = top,
+            .bottom = bottom,
+            .turn = prism.turn,
+        };
+    }
+
+    pub fn bounds(prism: Prism) Block {
+        return prism.band(-std.math.inf(f32), std.math.inf(f32)).?;
+    }
 };
 
 // A cut stone is a convex elevation extruded between two parallel wall faces, in its ruin's frame.
@@ -180,9 +254,39 @@ pub const Site = struct {
     missing: usize = 0,
     // Raises the built stones; `Fabric.build` stays on the floor and callers shift by it.
     lift: f32 = 0,
+    lean: Lean = .{},
 
     pub fn bounds(s: Site) Block {
         return .{ .x = s.x, .z = s.z, .w = s.w, .d = s.d, .top = s.top, .turn = .of(s.yaw) };
+    }
+
+    pub fn pose(s: Site, point: V) V {
+        const at = tiltPoint(p(s.x, s.z), floor_y, s.lean, point);
+        return V.init(at.x, at.y + s.lift, at.z);
+    }
+
+    pub fn unpose(s: Site, point: V) V {
+        var inverse = s.lean;
+        inverse.angle = -inverse.angle;
+        return tiltPoint(p(s.x, s.z), floor_y, inverse, V.init(point.x, point.y - s.lift, point.z));
+    }
+
+    pub fn prism(s: Site, stone: Stone) Prism {
+        var shape = Prism{ .origin = p(s.x, s.z), .turn = stone.turn, .vertices = undefined };
+        for (stone.profile, 0..) |point, i| {
+            shape.vertices[i] = s.pose(stone.vertex(point, -1));
+            shape.vertices[i + 4] = s.pose(stone.vertex(point, 1));
+        }
+        return shape;
+    }
+
+    pub fn bodyBox(s: Site, stone: Stone, feet: f32) ?Block {
+        if (s.lean.angle != 0) {
+            const low, const high = bodyBand(feet, 0);
+            return s.prism(stone).band(low, high);
+        }
+        const low, const high = bodyBand(feet, s.lift);
+        return stone.place(stone.localBand(low, high) orelse return null);
     }
 };
 const arch_inner: f32 = 0.61;

@@ -72,6 +72,10 @@ pub const Sheet = struct {
     pub fn addScreen(s: *Sheet, source: ?rl.Rectangle, index: usize) !void {
         const frame = try readScreen();
         defer rl.unloadImage(frame);
+        s.addImage(frame, source, index);
+    }
+
+    pub fn addImage(s: *Sheet, frame: rl.Image, source: ?rl.Rectangle, index: usize) void {
         const from = source orelse rl.Rectangle.init(0, 0, @floatFromInt(frame.width), @floatFromInt(frame.height));
         const x = @as(f32, @floatFromInt(index % s.columns)) * s.cell.x;
         const y = @as(f32, @floatFromInt(index / s.columns)) * s.cell.y;

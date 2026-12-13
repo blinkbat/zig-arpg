@@ -29,19 +29,36 @@ fn transmission(occlusion: f32) f32 {
 pub const SightBlocks = struct {
     const capacity = arena.max_sight_blocks + max_trees;
     pub const max_words = Bits.wordsFor(capacity);
-    masks: [max_words]u64,
+    const Word = std.math.IntFittingRange(0, max_words);
+    const word_bits = @bitSizeOf(u64);
+    const Range = struct { first: Word, end: Word };
 
-    word_count: usize,
+    masks: [max_words]u64,
+    first: Word,
+    end: Word,
 
     pub fn initEmpty(n: usize) SightBlocks {
         var s: SightBlocks = undefined;
-        s.word_count = Bits.wordsFor(n);
-        @memset(s.masks[0..s.word_count], 0);
+        s.first = @intCast(Bits.wordsFor(n));
+        s.end = 0;
+        @memset(s.masks[0..s.first], 0);
         return s;
     }
 
-    fn words(s: *const SightBlocks) []const u64 {
-        return s.masks[0..s.word_count];
+    fn include(s: *SightBlocks, word: Word) void {
+        s.first = @min(s.first, word);
+        s.end = @max(s.end, word + 1);
+    }
+
+    fn set(s: *SightBlocks, index: usize) void {
+        Bits.set(&s.masks, index);
+        s.include(@intCast(index / word_bits));
+    }
+
+    fn overlap(a: *const SightBlocks, b: *const SightBlocks) ?Range {
+        const first = @max(a.first, b.first);
+        const end = @min(a.end, b.end);
+        return if (first < end) .{ .first = first, .end = end } else null;
     }
 };
 
@@ -232,12 +249,12 @@ pub const EyeSection = struct {
         var candidates = SightBlocks.initEmpty(all.len + self.trees.len);
         for (all, 0..) |box, i| {
             if (axis == .x and !spansEye(box.bottom, box.top, self.eye)) continue;
-            if (boxOnAxis(box, axis, midpoint, half)) Bits.set(&candidates.masks, i);
+            if (boxOnAxis(box, axis, midpoint, half)) candidates.set(i);
         }
         const first_tree = self.blocks.len;
         for (self.trees, 0..) |tree, i| {
             if (axis == .x and !spansEye(floor_y + tree.lift, self.trunk_tops[i], self.eye)) continue;
-            if (treeOnAxis(tree, axis, midpoint, half)) Bits.set(&candidates.masks, first_tree + i);
+            if (treeOnAxis(tree, axis, midpoint, half)) candidates.set(first_tree + i);
         }
         return candidates;
     }
@@ -247,7 +264,13 @@ pub const EyeSection = struct {
         const x = self.sightBlocks(.x, @min(from.x, low.x) - pad, @max(from.x, high.x) + pad);
         const z = self.sightBlocks(.z, @min(from.z, low.z) - pad, @max(from.z, high.z) + pad);
         var candidates = SightBlocks.initEmpty(self.blocks.len + self.trees.len);
-        for (x.words(), z.words(), candidates.masks[0..candidates.word_count]) |a, b, *out| out.* = a & b;
+        const shared = x.overlap(&z) orelse return candidates;
+        for (shared.first..shared.end) |word| {
+            const common = x.masks[word] & z.masks[word];
+            if (common == 0) continue;
+            candidates.masks[word] = common;
+            candidates.include(@intCast(word));
+        }
         return candidates;
     }
 
@@ -255,27 +278,33 @@ pub const EyeSection = struct {
         const half = (to - from) * 0.5;
         const midpoint = from + half;
         var result = SightBlocks.initEmpty(self.blocks.len + self.trees.len);
-        var it = Bits.iterate(candidates.words());
-        while (it.next()) |i| {
+        if (candidates.first >= candidates.end) return result;
+        var it = Bits.iterate(candidates.masks[candidates.first..candidates.end]);
+        const base = @as(usize, candidates.first) * SightBlocks.word_bits;
+        while (it.next()) |bit| {
+            const i = base + bit;
             const overlaps = if (i < self.blocks.len)
                 boxOnAxis(self.blocks[i], axis, midpoint, half)
             else
                 treeOnAxis(self.trees[i - self.blocks.len], axis, midpoint, half);
-            if (overlaps) Bits.set(&result.masks, i);
+            if (overlaps) result.set(i);
         }
         return result;
     }
 
     pub fn gridSightCoverage(self: EyeSection, a: V, b: V, columns: *const SightBlocks, rows: *const SightBlocks) Coverage {
-        var it = Bits.intersections(columns.words(), rows.words());
-        var i = it.next() orelse return .{};
+        const shared = columns.overlap(rows) orelse return .{};
+        var it = Bits.intersections(columns.masks[shared.first..shared.end], rows.masks[shared.first..shared.end]);
+        var bit = it.next() orelse return .{};
         var line = SightLine.init(a, b);
         if (line.half_length < 0.001) return .{};
         const first_tree = self.blocks.len;
+        const base = @as(usize, shared.first) * SightBlocks.word_bits;
         while (true) {
+            const i = base + bit;
             if (i < first_tree) line.consider(self.blocks[i]) else line.considerTree(self.trees[i - first_tree]);
             if (line.object >= 1 and line.ground >= 1) return .{ .ground = 0, .object = 0 };
-            i = it.next() orelse break;
+            bit = it.next() orelse break;
         }
         return line.coverage();
     }
@@ -346,6 +375,24 @@ test "shared sight blockers are visited in order across empty mask words" {
     var shared = Bits.intersections(&.{ 0b1011, 0b0010, 0b1001 }, &.{ 0b1110, 0b0100, 0b1001 });
     for ([_]usize{ 1, 3, 128, 131 }) |expected| try std.testing.expectEqual(expected, shared.next().?);
     try std.testing.expectEqual(@as(?usize, null), shared.next());
+}
+
+test "narrowed sight masks still index blockers past the first word" {
+    const post = Block{ .x = 0, .z = 2, .w = 0.3, .d = 0.3, .top = 2 };
+    var blocks: [129]Block = @splat(.{ .x = 40, .z = 40, .w = 0.3, .d = 0.3, .top = 2 });
+    blocks[128] = post;
+    const section = EyeSection{ .eye = 1, .blocks = &blocks, .trees = &.{}, .trunk_tops = &.{} };
+    const a = v(0, 0, 0);
+    const b = v(0, 0, 6);
+    const candidates = section.revealCandidates(a, a, b);
+    const columns = section.revealAxis(.x, a.x, b.x, &candidates);
+    const rows = section.revealAxis(.z, a.z, b.z, &candidates);
+    const overlap = columns.overlap(&rows).?;
+    try std.testing.expectEqual(@as(usize, 2), overlap.first);
+    try std.testing.expectEqual(@as(usize, 3), overlap.end);
+    const direct = section.transmission(a, b);
+    try std.testing.expect(direct.ground < 1);
+    try std.testing.expectEqual(direct, section.gridSightCoverage(a, b, &columns, &rows));
 }
 
 test "a post casts a dense contact shadow and a wider penumbra behind it" {

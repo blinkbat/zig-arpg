@@ -30,7 +30,9 @@ const gl = rl.gl;
 const paper = @import("paper.zig");
 pub const Vertex = paper.Vertex;
 // One placement's run of vertices; the editor hides an item while its object draws live.
-pub const Item = struct { center: V, radius: f32, first: u32, count: u32, id: u32 = world_file.unplaced_id, hidden: bool = false, footing: ?Footing = null, joint: Joint = .whole };
+pub const Item = struct { center: V, radius: f32, first: u32, count: u32, id: u32 = world_file.unplaced_id, hidden: bool = false, footing: ?Footing = null, joint: Joint = .whole, animated: bool = false };
+pub const debris_pitch: f32 = 0.033;
+pub const debris_bob: f32 = 0.045;
 const Joint = union(enum) { whole, segment: u8, crown: u8 };
 const max_tree_parts = 2 * trunk_mesh.max_nodes;
 const TreeParts = std.BoundedArray(Item, max_tree_parts);
@@ -47,7 +49,7 @@ pub const View = union(enum) {
     pub fn sees(view: View, item: Item) bool {
         return switch (view) {
             .all => true,
-            .ortho => |projection| projection.sphere(item.center, item.radius).reaches(Ortho.clip_low, Ortho.clip_high),
+            .ortho => |projection| projection.sphere(item.center, item.radius).reaches(projection.low, projection.high),
             .lamp => |face| face.sees(item.center, item.radius),
         };
     }
@@ -146,9 +148,11 @@ pub const Mesh = struct {
     cuts: wardrobe.Cuts,
     world: World,
     ground_serial: u64 = 0,
+    ground_matches_world: bool = false,
 
     pub fn adoptTerrain(m: *Mesh, map: *const World) void {
         m.world.terrain = map.terrain;
+        m.ground_matches_world = false;
     }
 
     const Emit = fn (*Builder, world_file.Placement, *const terrain.Ground, usize) anyerror!?Item;
@@ -182,8 +186,8 @@ pub const Mesh = struct {
         }
         try b.ruin(p);
         if (p.lean != 0 or p.lift != 0) {
-            const placing = Placing.of(p);
-            for (b.list.items[first..]) |*vertex| vertex.p = placing.tilt(vertex.p);
+            const site = arena.siteOf(p);
+            for (b.list.items[first..]) |*vertex| vertex.p = site.pose(vertex.p);
         }
         return b.item(first, p.id);
     }
@@ -205,8 +209,14 @@ pub const Mesh = struct {
         var item = b.item(first, p.id);
         const floating = floatingAnchor(raw, p, ground);
         if (floating.z < 0) {
-            for (b.list.items[first..]) |*vertex| vertex.anchor = .{ floating.x, floating.y, floating.z };
-            item.radius += 0.12 * p.scale;
+            var arm: f32 = 0;
+            for (b.list.items[first..]) |*vertex| {
+                vertex.anchor = .{ floating.x, floating.y, floating.z };
+                arm = @max(arm, @abs(vertex.p.x - floating.x) + @abs(vertex.p.z - floating.y));
+            }
+            const motion = -floating.z;
+            item.animated = true;
+            item.radius += @max(0.12 * p.scale, debris_bob * motion + debris_pitch * @min(motion, 1) * arm);
         }
         return item;
     }
@@ -246,6 +256,7 @@ pub const Mesh = struct {
             slot.* = batch;
         };
         mesh.ground_serial = ground.serial;
+        mesh.ground_matches_world = false;
     }
 
     pub fn changedBatches(m: *const Mesh, next: *const Mesh) BatchSet {
@@ -265,7 +276,7 @@ pub const Mesh = struct {
 
     fn nextPlacement(items: *[]const world_file.Placement, comptime kind: ?BatchKind) ?*const world_file.Placement {
         for (items.*, 0..) |*p, i| {
-            if (if (kind) |k| batchOfPlacement(p) != k else !p.kind.landform()) continue;
+            if (if (kind) |k| batchOfPlacement(p) != k else !p.kind.affectsTerrain()) continue;
             items.* = items.*[i + 1 ..];
             return p;
         }
@@ -277,6 +288,10 @@ pub const Mesh = struct {
         var after: []const world_file.Placement = next.world.placements.items;
         while (nextPlacement(&before, kind)) |old| {
             const new = nextPlacement(&after, kind) orelse return false;
+            if (kind == null and old.kind.cliff() and new.kind.cliff()) {
+                if (old.x != new.x or old.z != new.z) return false;
+                continue;
+            }
             if (!std.meta.eql(old.*, new.*)) return false;
             if (kind != null) {
                 const old_coords: [2]f32 = .{ old.x, old.z };
@@ -308,9 +323,14 @@ pub const Mesh = struct {
     pub fn init(w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, ground: *const terrain.Ground) !Mesh {
         var mesh = try snapshot(w, recipes, cuts);
         errdefer mesh.deinit();
+        try mesh.buildUploaded(ground);
+        mesh.ground_matches_world = true;
+        return mesh;
+    }
+
+    fn buildUploaded(mesh: *Mesh, ground: *const terrain.Ground) !void {
         try mesh.generateOn(ground);
         try mesh.upload();
-        return mesh;
     }
 
     pub fn batches(m: *Mesh) [batch_kinds.len]*Batch {
@@ -335,10 +355,31 @@ pub const Mesh = struct {
     }
 
     pub fn rebuild(m: *Mesh, w: *const World, cuts: *const wardrobe.Cuts, ground: *const terrain.Ground) !void {
-        var next = try init(w, m.recipes, cuts, ground);
-        errdefer next.deinit();
+        const next = try init(w, m.recipes, cuts, ground);
         m.deinit();
         m.* = next;
+        m.ground_matches_world = false;
+    }
+
+    pub fn rebuildWithRecipes(m: *Mesh, w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts, ground: *const terrain.Ground) !void {
+        var next = try snapshot(w, recipes, cuts);
+        errdefer next.deinit();
+        if (m.canReuseWorldBake(&next)) {
+            next.retainBatches(m, .initEmpty());
+            next.ground_serial = ground.serial;
+        } else try next.buildUploaded(ground);
+        next.ground_matches_world = true;
+        m.deinit();
+        m.* = next;
+    }
+
+    fn canReuseWorldBake(m: *Mesh, next: *const Mesh) bool {
+        if (!m.ground_matches_world or !std.meta.eql(m.recipes, next.recipes) or
+            !std.meta.eql(m.cuts, next.cuts) or m.changedBatches(next).count() != 0) return false;
+        for (m.batches()) |batch| for (batch.items) |*item| {
+            if (item.hidden) return false;
+        };
+        return true;
     }
 
     pub fn apply(m: *Mesh, recipes: gen.Recipes, active_ground: *const terrain.Ground) !bool {
@@ -379,15 +420,6 @@ pub const Mesh = struct {
             }
         }
         if (list.len != 0) drawBatches(shader, view, list.constSlice(), {});
-    }
-
-    pub fn hasMovingShadows(m: *const Mesh) bool {
-        inline for (batch_kinds) |kind| {
-            if (comptime kind.shadowPass() == .moving_shadows) {
-                if (@field(m, @tagName(kind)).items.len != 0) return true;
-            }
-        }
-        return false;
     }
 
     pub const BoulderPose = struct { id: u32 = 0, transform: ?rl.Matrix = null, opacity: f32 = 1, rolling: bool = false };
@@ -489,6 +521,49 @@ test "a fixture-only bake keeps all geometry and a tree edit replaces only the t
     after.world.get(tree).?.seed += 1;
     try std.testing.expectEqual(BatchSet.initOne(.trees), before.changedBatches(&after));
     after.world.terrain.levels[0] = 1;
+    try std.testing.expectEqual(BatchSet.initFull(), before.changedBatches(&after));
+}
+
+test "a playable map rebuild keeps the equivalent world bake" {
+    var w = World{};
+    defer w.deinit();
+    _ = try w.add(.{ .kind = .grass, .x = 1, .z = 0 });
+    var mesh = try Mesh.generate(&w, .{}, &.{});
+    defer mesh.deinit();
+    mesh.ground_matches_world = true;
+    const items = mesh.grass.items.ptr;
+    try std.testing.expect(mesh.grass.items.len != 0);
+    const ground = try groundOf(&w);
+    defer gpa.destroy(ground);
+    try mesh.rebuildWithRecipes(&w, .{}, &.{}, ground);
+    try std.testing.expectEqual(items, mesh.grass.items.ptr);
+    try std.testing.expectEqual(ground.serial, mesh.ground_serial);
+
+    var next = try Mesh.snapshot(&w, .{}, &.{});
+    defer next.deinit();
+    next.world.terrain.levels[0] = 1;
+    try std.testing.expect(!mesh.canReuseWorldBake(&next));
+    next.world.terrain.levels[0] = 0;
+    mesh.grass.items[0].hidden = true;
+    try std.testing.expect(!mesh.canReuseWorldBake(&next));
+    mesh.grass.items[0].hidden = false;
+    try std.testing.expect(mesh.canReuseWorldBake(&next));
+    mesh.adoptTerrain(&w);
+    try std.testing.expect(!mesh.canReuseWorldBake(&next));
+}
+
+test "moving a cliff attachment can invalidate every scenery footing" {
+    var w = world_file.World{};
+    defer w.deinit();
+    const door = try w.add(.{ .kind = .cave, .x = 0.125, .z = -0.25 });
+    var before = try Mesh.snapshot(&w, .{}, &.{});
+    defer before.deinit();
+    var after = try Mesh.snapshot(&w, .{}, &.{});
+    defer after.deinit();
+    const p = after.world.get(door).?;
+    p.seed += 1;
+    try std.testing.expectEqual(BatchSet.initEmpty(), before.changedBatches(&after));
+    p.x += 0.5;
     try std.testing.expectEqual(BatchSet.initFull(), before.changedBatches(&after));
 }
 
@@ -841,7 +916,9 @@ fn grow(r: Random, from: V, start: V, length: f32, segments: usize, r0: f32, r1:
 
 // `r` is the stream later limbs follow, so its draws stay fixed; `look` varies only this lump's shape.
 fn lump(comptime build_mesh: bool, b: *Builder, r: Random, look: Random, center: V, radius: f32, base_height: f32, color: Color) void {
-    const sides = 6;
+    const corners = 6;
+    const sides = 2 * corners;
+    const corner_cut = 0.10;
     const phase = r.float(f32) * tau;
     const puff: f32 = if (build_mesh) between(look, 0.88, 1.18) else 1;
     const taper: f32 = if (build_mesh) between(look, 0.45, 0.8) else 0.62;
@@ -849,13 +926,20 @@ fn lump(comptime build_mesh: bool, b: *Builder, r: Random, look: Random, center:
     const levels = [_][2]f32{ .{ 0.82, 0 }, .{ puff, 0.32 }, .{ taper, 0.74 } };
     var rings: [levels.len][sides]V = undefined;
     for (&rings, levels) |*ring, level| {
-        for (ring, 0..) |*p, k| {
+        var rim: [corners]V = undefined;
+        for (&rim, 0..) |*p, k| {
             const wobble = radius * level[0] * between(r, 0.84, 1.14);
             const jitter = between(r, -0.04, 0.04);
             if (build_mesh) {
-                const a = phase + tau * @as(f32, @floatFromInt(k)) / sides;
+                const a = phase + tau * @as(f32, @floatFromInt(k)) / corners;
                 const stretch = 0.18 * @cos(a - phase) * wobble;
                 p.* = v(center.x + @cos(a) * wobble + @cos(phase) * stretch, center.y + height * level[1] + jitter * height, center.z + @sin(a) * wobble + @sin(phase) * stretch);
+            }
+        }
+        if (build_mesh) {
+            for (rim, 0..) |p, k| {
+                ring[2 * k] = vec.vector3Lerp(p, rim[(k + corners - 1) % corners], corner_cut);
+                ring[2 * k + 1] = vec.vector3Lerp(p, rim[(k + 1) % corners], corner_cut);
             }
         }
     }
@@ -1170,12 +1254,6 @@ pub const Placing = struct {
         const offset = pl.lean.afterTurn(pl.turn, vec.vector3Scale(local, pl.scale));
         return vec.vector3Add(v(pl.x, arena.floor_y + pl.lift, pl.z), offset);
     }
-
-    pub fn tilt(pl: Placing, p: V) V {
-        var out = pl.lean.about(pl.x, pl.z, p);
-        out.y += pl.lift;
-        return out;
-    }
 };
 
 pub fn baked(kind: world_file.Kind) bool {
@@ -1258,6 +1336,7 @@ test "floating debris seats at its draft and shares its baked and live transform
         if (p.kind.debris()) try testing.expect(castsShadow(p.kind));
     }
     for (mesh.floating.items) |item| {
+        try testing.expect(item.animated);
         const p = map.at(item.id).?;
         const bed = ground.rise(p.x, p.z);
         const water = ground.top(p.x, p.z);
@@ -1290,6 +1369,7 @@ test "floating debris seats at its draft and shares its baked and live transform
     try mesh.generateOn(ground);
     for (mesh.floating.vertices) |vertex| try testing.expectEqual(@as(f32, 0), vertex.anchor[2]);
     for (mesh.floating.items) |item| {
+        try testing.expect(!item.animated);
         const p = map.at(item.id).?;
         try testing.expectApproxEqAbs(ground.rise(p.x, p.z), ground.seat(p).lift, 0.00001);
         try testing.expectEqual(v(0, 0, 0), floatingAnchor(p, ground.seat(p), ground));

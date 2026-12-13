@@ -20,6 +20,33 @@ const mesh = blk: {
     break :blk points;
 };
 
+const Facet = struct { normal: rl.Vector3, gold: rl.Color };
+const Lighting = struct {
+    light: rl.Vector3,
+    facets: [segments][sides]Facet,
+
+    fn init() Lighting {
+        var prepared: Lighting = .{ .light = math.vector3Normalize(v(-0.55, 0.85, 0.72)), .facets = undefined };
+        for (&prepared.facets, 0..) |*row, i| {
+            const next = (i + 1) % segments;
+            for (row, 0..) |*facet, j| {
+                const k = (j + 1) % sides;
+                const a = mesh[i][j];
+                const b = mesh[next][j];
+                const c = mesh[next][k];
+                const normal = math.vector3Normalize(math.vector3CrossProduct(math.vector3Subtract(b, a), math.vector3Subtract(c, a)));
+                const diffuse = (1 + math.vector3DotProduct(normal, prepared.light)) * 0.5;
+                facet.* = .{
+                    .normal = normal,
+                    .gold = rl.colorLerp(rl.Color.init(91, 48, 18, 255), rl.Color.init(239, 184, 81, 255), diffuse * diffuse),
+                };
+            }
+        }
+        return prepared;
+    }
+};
+var lighting: ?Lighting = null;
+
 pub fn draw(icon: *retro.Screen, settings: *const retro.Settings, dest: rl.Rectangle, seconds: f32) !void {
     try icon.prepareGraphic(settings, dest);
     const angle = seconds * (std.math.tau / 4.0) + 0.56;
@@ -28,8 +55,9 @@ pub fn draw(icon: *retro.Screen, settings: *const retro.Settings, dest: rl.Recta
     icon.setFocus(camera, camera.target);
     icon.begin(.blank);
     rl.beginMode3D(camera);
-    const light = math.vector3Normalize(v(-0.55, 0.85, 0.72));
-    const halfway = math.vector3Normalize(math.vector3Add(light, math.vector3Normalize(eye)));
+    if (lighting == null) lighting = Lighting.init();
+    const prepared = &lighting.?;
+    const halfway = math.vector3Normalize(math.vector3Add(prepared.light, math.vector3Normalize(eye)));
     for (0..segments) |i| {
         const next = (i + 1) % segments;
         for (0..sides) |j| {
@@ -37,11 +65,9 @@ pub fn draw(icon: *retro.Screen, settings: *const retro.Settings, dest: rl.Recta
             const a = mesh[i][j];
             const b = mesh[next][j];
             const c = mesh[next][k];
-            const normal = math.vector3Normalize(math.vector3CrossProduct(math.vector3Subtract(b, a), math.vector3Subtract(c, a)));
-            const diffuse = (1 + math.vector3DotProduct(normal, light)) * 0.5;
-            const spec = @max(0, math.vector3DotProduct(normal, halfway));
-            const gold = rl.colorLerp(rl.Color.init(91, 48, 18, 255), rl.Color.init(239, 184, 81, 255), diffuse * diffuse);
-            const color = rl.colorLerp(gold, rl.Color.init(255, 248, 208, 255), std.math.pow(f32, spec, 18));
+            const facet = prepared.facets[i][j];
+            const spec = @max(0, math.vector3DotProduct(facet.normal, halfway));
+            const color = rl.colorLerp(facet.gold, rl.Color.init(255, 248, 208, 255), std.math.pow(f32, spec, 18));
             rl.drawTriangle3D(a, b, c, color);
             rl.drawTriangle3D(a, c, mesh[i][k], color);
         }

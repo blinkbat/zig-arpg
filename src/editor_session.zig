@@ -82,7 +82,7 @@ test "quitting protects both editor files and does not require a playable map" {
     defer session.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
-    const context = Session.Context{ .store = &store, .saved = &saved, .phase = 0, .renderer = undefined, .play_map = undefined, .viewer = undefined };
+    const context = Session.Context{ .store = &store, .saved = &saved, .renderer = undefined, .viewer = undefined };
 
     try std.testing.expect(try session.requestQuit(saved));
     session.draft.cape.green ^= 1;
@@ -106,16 +106,21 @@ test "quitting protects both editor files and does not require a playable map" {
     try std.testing.expectEqual(@as(f32, 28), written.floor_w);
 }
 
-test "leaving the editor asks for confirmation even with a clean map" {
+test "leaving the editor asks for confirmation without requiring a playable start" {
     const area = try arena.testArena();
     defer area.destroy();
     var store = looks_store.Store{ .root = null };
     var saved = Looks{};
     var session = Session{ .editor = editor.Editor.init(null) };
     defer session.deinit();
-    const context = Session.Context{ .store = &store, .saved = &saved, .phase = 0, .renderer = undefined, .play_map = undefined, .viewer = undefined };
+    const context = Session.Context{ .store = &store, .saved = &saved, .renderer = undefined, .viewer = undefined };
+    session.editor.reset(try world.loadBundled(world.terrain_fixture), world.terrain_fixture);
+    session.editor.map.start = .{ .x = 0, .z = -7 };
+    try std.testing.expectError(error.BlockedStart, area.loadPlayable(&session.editor.map, null));
     try std.testing.expect(!try session.handle(.{ .transition = .leave }, context, area));
     try std.testing.expectEqual(.leave, std.meta.activeTag(session.panel.prompt.?));
+    session.panel.deinit();
+    try std.testing.expect(try session.handle(.leave, context, area));
     session.draft.cape.green ^= 1;
     try std.testing.expect(!try session.handle(.{ .transition = .leave }, context, area));
     try std.testing.expectEqual(.leave, session.panel.prompt.?.unsaved);
@@ -160,12 +165,12 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
     try session.view.frame(e, &renderer, session.draft, 0, area);
     const version = area.version();
     e.orbit.target = sim.v(0, 0, -7);
-    try session.startPlaytest(&renderer, editor_view.day_phase, area);
+    session.startPlaytest(&renderer, area);
     try std.testing.expect(session.playtest == null and renderer.scene != null);
     try std.testing.expectEqual(version, area.version());
 
     e.orbit.target = sim.v(-11, 0, -11);
-    try session.startPlaytest(&renderer, editor_view.day_phase, area);
+    session.startPlaytest(&renderer, area);
     try std.testing.expect(renderer.scene == null);
     const play_start = sim.v(-11, arena.terrain.step, -11);
     try std.testing.expectEqual(play_start, session.playtest.?.pos);
@@ -173,11 +178,11 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
     session.playtest.?.pos = sim.zero;
     session.playtest.?.state = .dead;
     session.playtest.?.time = 25;
-    try std.testing.expect(!try session.update(&renderer, undefined, undefined, undefined, rl.Vector2.init(1280, 720), 0, editor_view.day_phase, .{ .restart = true }, undefined, undefined, area));
+    try std.testing.expect(!try session.update(&renderer, undefined, undefined, undefined, rl.Vector2.init(1280, 720), 0, .{ .restart = true }, undefined, area));
     try std.testing.expectEqual(play_version, area.version());
     try std.testing.expectEqual(play_start, session.playtest.?.pos);
     try std.testing.expectEqual(@as(f32, 25), session.playtest.?.time);
-    try session.endPlaytest(&renderer, 0, area);
+    try std.testing.expect(!try session.update(&renderer, undefined, undefined, undefined, rl.Vector2.init(1280, 720), 0, .{ .menu = .{ .pause = true } }, undefined, area));
     try std.testing.expect(area.version() > play_version);
     try std.testing.expect(session.playtest == null and renderer.scene.?.props.ground == &e.ground);
     try std.testing.expect(e.selected(id));
@@ -189,13 +194,13 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
     const point = sim.v(-11, 0, -11);
     _ = try session.handle(.{ .play_here = point }, .{
         .renderer = &renderer,
-        .phase = editor_view.day_phase,
         .store = undefined,
         .saved = undefined,
-        .play_map = undefined,
         .viewer = undefined,
     }, area);
     try std.testing.expectEqual(play_start, session.playtest.?.pos);
+    try std.testing.expectEqual(editor_view.day_phase, session.playtest_phase);
+    try std.testing.expectEqual(@as(f32, 0), session.playtest.?.time);
     try std.testing.expect(session.playtest.?.script.wake == null);
     try session.endPlaytest(&renderer, 0, area);
     try std.testing.expectEqual(stored_start, e.map.start);
@@ -219,7 +224,7 @@ test "F5 flushes a pending bake and Esc preserves the selected edit" {
     try session.view.frame(e, &renderer, session.draft, editor_view.bake_delay, area);
     try std.testing.expect(session.view.bake != null);
     e.orbit.target = sim.zero;
-    try session.startPlaytest(&renderer, editor_view.day_phase, area);
+    session.startPlaytest(&renderer, area);
     try std.testing.expect(session.playtest != null and session.view.bake == null);
     try std.testing.expectEqual(@as(usize, 1), session.view.bakes);
     try session.endPlaytest(&renderer, 0, area);
@@ -244,7 +249,7 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
     renderer.grove = try @import("grove.zig").Mesh.generate(source, .{}, &.{});
     defer renderer.grove.deinit();
     try session.view.adopt(&session.editor, &renderer, area);
-    try session.startPlaytest(&renderer, editor_view.day_phase, area);
+    session.startPlaytest(&renderer, area);
     const g = &session.playtest.?;
     try g.caves.append(sim.Cave.init(.{
         .kind = .cave,
@@ -274,7 +279,7 @@ test "open and new protect pending map edits while keeping look edits in the dra
     var saved = Looks{};
     var session = Session{ .editor = editor.Editor.init(tmp.dir) };
     defer session.deinit();
-    const c = Session.Context{ .store = &store, .saved = &saved, .phase = 0, .renderer = undefined, .play_map = undefined, .viewer = undefined };
+    const c = Session.Context{ .store = &store, .saved = &saved, .renderer = undefined, .viewer = undefined };
     session.draft.cape.green ^= 1;
     _ = try session.handle(.{ .transition = .open }, c, area);
     try std.testing.expect(session.panel.prompt.? == .open);
@@ -333,9 +338,13 @@ pub const Session = struct {
         s.view.deinit();
     }
 
-    pub fn cancelInteraction(s: *Session) !void {
+    fn finishGesture(s: *Session) !void {
         try s.tool.finishGesture(&s.editor);
         s.panel.dropGauge();
+    }
+
+    pub fn cancelInteraction(s: *Session) !void {
+        try s.finishGesture();
         try s.look.settle(&s.editor);
         s.look.cancelInteraction();
         try s.editor.bankLooks();
@@ -374,37 +383,12 @@ pub const Session = struct {
         return false;
     }
 
-    // Back to play on the map as last saved; unsaved edits were saved or discarded by the prompt.
-    // False when the edited map can't be played, which leaves the editor open with the reason.
-    fn leave(s: *Session, play_map: *world.World, renderer: *lighting.Renderer, area: *arena.Arena) !bool {
-        if (!s.flushEditor(renderer, area)) return false;
-        std.debug.assert(!s.editor.dirty);
-        var next = try s.editor.map.clone();
-        defer next.deinit();
-        area.loadPlayableWithRecipes(&next, null, s.draft.generators) catch |err| {
-            s.editor.say("Can't play this map: {s}", .{@errorName(err)});
-            return false;
-        };
-        s.handToPlay(renderer, area);
-        // A terrain edit that changed nothing baked did not need a grove bake.
-        renderer.adoptTerrain(&next);
-        std.mem.swap(world.World, play_map, &next);
-        return true;
-    }
-
     fn flushEditor(s: *Session, renderer: *lighting.Renderer, area: *arena.Arena) bool {
         s.view.flush(&s.editor, renderer, s.draft.generators, area) catch |err| {
             s.editor.say("Can't finish the map: {s}", .{@errorName(err)});
             return false;
         };
         return true;
-    }
-
-    fn handToPlay(s: *Session, renderer: *lighting.Renderer, area: *arena.Arena) void {
-        renderer.dropCachedShadows();
-        area.applyTrunks(s.draft.generators);
-        renderer.scene = null;
-        s.look.setIsolated(false);
     }
 
     fn rememberMap(s: *Session) !void {
@@ -464,29 +448,33 @@ pub const Session = struct {
         return true;
     }
 
-    fn startPlaytest(s: *Session, renderer: *lighting.Renderer, phase: f32, area: *arena.Arena) !void {
-        try s.playFrom(renderer, phase, area, s.editor.orbit.target);
+    fn startPlaytest(s: *Session, renderer: *lighting.Renderer, area: *arena.Arena) void {
+        s.playFrom(renderer, area, s.editor.orbit.target);
     }
 
-    fn playFrom(s: *Session, renderer: *lighting.Renderer, phase: f32, area: *arena.Arena, target: sim.V) !void {
+    fn playFrom(s: *Session, renderer: *lighting.Renderer, area: *arena.Arena, target: sim.V) void {
         if (!s.flushEditor(renderer, area)) return;
         area.loadPlayableWithRecipes(&s.editor.map, target, s.draft.generators) catch |err| {
             if (err == error.BlockedStart) return s.editor.say("Choose open ground to playtest", .{});
             return s.editor.say("Can't playtest: {s}", .{@errorName(err)});
         };
-        s.handToPlay(renderer, area);
+        renderer.dropCachedShadows();
+        renderer.adoptTerrain(&s.editor.map);
+        area.applyTrunks(s.draft.generators);
+        renderer.scene = null;
+        s.look.setIsolated(false);
+        s.playtest_phase = editor_view.day_phase;
         s.playtest = @as(sim.Game, undefined);
-        driver.restart(&s.playtest.?, phase, area);
+        driver.restart(&s.playtest.?, s.playtest_phase, area);
         driver.restoreStartingCharacter(&s.playtest.?, driver.initialCharacter(s.editor.name.constSlice()));
         driver.startScript(&s.playtest.?, &s.editor.map, area);
-        s.playtest_phase = phase;
         s.driver = .{};
     }
 
     fn endPlaytest(s: *Session, renderer: *lighting.Renderer, dt: f32, area: *arena.Arena) !void {
         if (s.travel.visits.items.len > 0) {
             try s.view.rebuildMap(&s.editor, renderer, area);
-        } else try area.loadEditorOn(&s.editor.map, s.editor.groundNow());
+        } else try s.view.loadLayout(&s.editor.map, s.editor.groundNow(), area);
         renderer.dropCachedShadows();
         s.playtest = null;
         s.character = null;
@@ -524,7 +512,7 @@ pub const Session = struct {
         s.look.selectModel(.of(p.kind));
     }
 
-    pub fn update(s: *Session, renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, viewer: *Viewer, size: rl.Vector2, dt: f32, phase: f32, frame: controls.Frame, filter: *const retro.Settings, play_map: *world.World, area: *arena.Arena) !bool {
+    pub fn update(s: *Session, renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, viewer: *Viewer, size: rl.Vector2, dt: f32, frame: controls.Frame, filter: *const retro.Settings, area: *arena.Arena) !bool {
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
             if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area) or
@@ -534,7 +522,7 @@ pub const Session = struct {
                 return false;
             }
             if (s.character) |*panel| {
-                if (panel.update(g, frame.menu, rl.getMousePosition(), size, dt)) s.character = null;
+                if (panel.update(g, frame.menu, frame.pointer, size, dt)) s.character = null;
                 return false;
             }
             const tome = frame.menu.tome or frame.menu.help;
@@ -548,7 +536,7 @@ pub const Session = struct {
                 return false;
             }
             if (frame.restart and g.state == .dead) {
-                driver.rise(g, s.playtest_phase, area);
+                s.travel.rise(g, s.playtest_phase, &s.editor.map, renderer, area);
                 s.driver = .{};
                 return false;
             }
@@ -559,13 +547,13 @@ pub const Session = struct {
         const menu_input = frame.menu;
         const before_draft = s.draft;
         const prompt_was_open = s.panel.prompt != null;
-        const context = Context{ .renderer = renderer, .store = store, .saved = saved, .phase = phase, .play_map = play_map, .viewer = viewer };
+        const context = Context{ .renderer = renderer, .store = store, .saved = saved, .viewer = viewer };
         if (s.script.open and !prompt_was_open) {
             switch (try s.script.update(&s.editor, &s.draft, frame, size, dt)) {
                 .none => {},
                 .save => _ = try s.handle(.{ .save = .{} }, context, area),
                 .playtest => {
-                    try s.startPlaytest(renderer, phase, area);
+                    s.startPlaytest(renderer, area);
                     if (s.playtest == null) s.script.open = false;
                 },
             }
@@ -579,7 +567,7 @@ pub const Session = struct {
         }
         const was_adjusting_water = s.panel.adjustingWater();
         const playtest_save_as = s.playtest != null and s.panel.prompt != null and s.panel.prompt.? == .new;
-        const request = try s.panel.update(&s.editor, &s.look, &s.draft, menu_input, size, rl.getMousePosition(), dt, area);
+        const request = try s.panel.update(&s.editor, &s.look, &s.draft, frame, size, dt, area);
         const look_changed = !std.meta.eql(before_draft, s.draft);
         if (look_changed) s.editor.changeLooks(before_draft, s.draft);
         if (was_adjusting_water and !s.panel.adjustingWater()) try s.editor.bankLooks();
@@ -590,7 +578,7 @@ pub const Session = struct {
         const modal = prompt_was_open or s.panel.prompt != null;
         if (!modal) {
             const arrows_taken = s.panel.tab == .look and s.look.tuning;
-            const in = editor_input.Input.sample(s.editor.orbit.camera(), s.view.filter(filter).*, menu_input, s.panel.overUi(view, rl.getMousePosition()), arrows_taken, dt);
+            const in = editor_input.Input.sample(s.editor.orbit.camera(), s.view.filter(filter).*, frame, size, s.panel.overUi(view, frame.pointer), arrows_taken, dt);
             if (s.look.isolated) {
                 if (in.escape or in.has(.isolate)) {
                     s.look.setIsolated(false);
@@ -599,7 +587,7 @@ pub const Session = struct {
                 } else if (in.has(.undo) or in.has(.redo)) {
                     if (try s.editor.stepHistory(in.has(.undo), in.has(.redo))) |l| s.draft = l.after;
                 } else {
-                    s.look.orbitIsolated(menu_input, view.toView(rl.getMousePosition()), view, dt);
+                    s.look.orbitIsolated(menu_input, view.toView(frame.pointer), view, dt);
                     viewer.animate(s.look.model, s.look.clip, dt);
                 }
             } else switch (try s.tool.update(&s.editor, in)) {
@@ -624,31 +612,29 @@ pub const Session = struct {
         viewer.reset(s.look.clip);
     }
 
-    const Context = struct { renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, phase: f32, play_map: *world.World, viewer: *Viewer };
+    const Context = struct { renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, viewer: *Viewer };
 
     fn handle(s: *Session, request: editor_panel.Request, c: Context, area: *arena.Arena) !bool {
-        if (request != .none and request != .opened) {
-            try s.tool.finishGesture(&s.editor);
-            s.panel.dropGauge();
+        switch (request) {
+            .none, .opened => {},
+            .script => try s.cancelInteraction(),
+            else => try s.finishGesture(),
         }
         switch (request) {
             .none => {},
             .opened => try s.rememberMap(),
             .save_as => s.askMapName(.{}, null),
-            .leave => return s.proceed(.leave, c, area),
+            .leave => return s.proceed(.leave),
             .save => |req| {
                 if (try s.save(c.store, c.saved, req)) {
-                    if (req.then) |dest| return s.proceed(dest, c, area);
+                    if (req.then) |dest| return s.proceed(dest);
                 } else if (req.then == .quit and s.panel.prompt == null) {
                     s.panel.openPrompt(.{ .unsaved = .quit });
                 }
             },
-            .playtest => try s.startPlaytest(c.renderer, c.phase, area),
-            .play_here => |target| try s.playFrom(c.renderer, c.phase, area, target),
-            .script => {
-                try s.cancelInteraction();
-                s.script.show(&s.editor);
-            },
+            .playtest => s.startPlaytest(c.renderer, area),
+            .play_here => |target| s.playFrom(c.renderer, area, target),
+            .script => s.script.show(&s.editor),
             .isolate => try s.isolate(c.viewer),
             .transition => |dest| {
                 const dirty = if (dest.includesLooks()) s.unsaved(c.saved.*) else s.editor.dirty;
@@ -656,19 +642,23 @@ pub const Session = struct {
                     s.panel.openPrompt(.{ .unsaved = dest });
                 } else if (dest == .leave) {
                     s.panel.openPrompt(.leave);
-                } else return s.proceed(dest, c, area);
+                } else return s.proceed(dest);
             },
             .discard => |dest| {
                 if (dest == .leave) try s.discard(c.saved.*);
-                return s.proceed(dest, c, area);
+                return s.proceed(dest);
             },
         }
         return false;
     }
 
-    fn proceed(s: *Session, destination: editor_panel.Destination, c: Context, area: *arena.Arena) !bool {
+    fn proceed(s: *Session, destination: editor_panel.Destination) bool {
         switch (destination) {
-            .leave => return s.leave(c.play_map, c.renderer, area),
+            .leave => {
+                s.view.dropBake();
+                s.look.setIsolated(false);
+                return true;
+            },
             .quit => s.quit = true,
             .new, .open => s.panel.chooseMap(&s.editor, destination),
         }
@@ -680,7 +670,7 @@ pub const Session = struct {
         if (s.playtest) |*g| {
             const camera = cameraFor(g);
             try renderer.draw(g, camera, s.playtest_phase, settings, @floatCast(rl.getTime()), s.draft, area);
-            hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, performance, area);
+            try hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, performance, area, &renderer.menu_title);
             if (s.character) |*panel| panel.draw(font, g, pad);
             const active_map = s.travel.map(&s.editor.map);
             if (s.character == null and s.panel.prompt == null) {
@@ -692,12 +682,16 @@ pub const Session = struct {
             try viewer.draw(s.look.model, s.look.slot, s.look.orbit, s.draft, s.look.shoot_detail);
         } else {
             const camera = s.editor.orbit.camera();
-            try s.view.outlines.track(&s.editor, s.tool.hover);
+            try s.view.outlines.track(&s.editor, s.tool.hover, area.bridges());
             renderer.scene.?.overlay = .{ .ctx = s, .draw = drawOverlays };
             defer renderer.scene.?.overlay = null;
             try s.view.draw(renderer, camera, s.draft, settings, @floatCast(rl.getTime()), area);
         }
-        if (s.script.preview == null) s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad);
+        if (s.script.preview == null) {
+            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad);
+        } else {
+            s.panel.drawModal(&s.editor, font);
+        }
         if (s.script.open and s.panel.prompt == null) s.script.draw(&s.editor.map, font, viewer, s.draft, pad);
     }
 

@@ -36,20 +36,19 @@ pub const ankle_out: f32 = 0.023;
 const leg = Motion.leg_length;
 const degrees = std.math.degreesToRadians;
 pub const strafe_stance: f32 = 0.52;
-pub const strafe_reach: f32 = leg * @sin(degrees(19.0));
+pub const strafe_reach: f32 = leg * @sin(degrees(16.5));
 pub const strafe_cycle: f32 = 2 * strafe_reach / strafe_stance;
-pub const strafe_cross: f32 = degrees(22.0);
-pub const strafe_behind: f32 = degrees(10.0);
-pub const strafe_land: f32 = degrees(5.0);
-pub const strafe_clear: f32 = 0.05 * leg;
-const strafe_sink: f32 = 0.008 * leg;
+pub const strafe_cross: f32 = degrees(12.0);
+pub const strafe_behind: f32 = degrees(7.0);
+pub const strafe_land: f32 = degrees(4.0);
+pub const strafe_clear: f32 = 0.03 * leg;
+const strafe_sink: f32 = 0.016 * leg;
 const strafe_out = strafe_reach + knee_out + ankle_out;
 const strafe_fore = leg * @sin(strafe_land);
 pub const strafe_dip: f32 =@sqrt(leg * leg - (knee_out + ankle_out) * (knee_out + ankle_out)) - @sqrt((leg - strafe_sink) * (leg - strafe_sink) - strafe_out * strafe_out - strafe_fore * strafe_fore);
 
 pub const StrafeFoot = struct { offset: f32, arc: f32, swing: bool, travel: f32 };
 
-// One foot of the sidestep grapevine: planted it sweeps from +reach to -reach at body speed, then swings back.
 pub fn strafeFoot(phase: f32) StrafeFoot {
     const q = @mod(phase, 1);
     if (q < strafe_stance) return .{ .offset = strafe_reach * (1 - 2 * q / strafe_stance), .arc = 0, .swing = false, .travel = q / strafe_stance };
@@ -130,8 +129,8 @@ pub const Motion = struct {
     lateral: f32 = 0,
     look_up: f32 = 0,
 
-    pub const thigh_length: f32 = 0.345;
-    pub const shin_length: f32 = 0.339;
+    pub const thigh_length: f32 = 0.325;
+    pub const shin_length: f32 = 0.320;
     pub const leg_length = thigh_length + shin_length;
 
     pub fn trackElevation(m: *Motion, elevation: f32, dt: f32) void {
@@ -224,7 +223,7 @@ pub const Motion = struct {
     }
 };
 
-test "a grapevine foot's sweep and hip flex never jump across the cycle" {
+test "a sidestep foot's sweep and hip flex never jump across the cycle" {
     const samples = 2000;
     const step = strafe_cycle / samples;
     for ([_]bool{ false, true }) |crossing| {

@@ -2,6 +2,7 @@ in vec2 fragTexCoord;
 uniform sampler2D texture0;
 uniform vec2 resolution;
 uniform float time;
+uniform float desaturation;
 uniform float titlePhase;
 uniform float titleSeed;
 uniform float titleOpacity;
@@ -283,5 +284,5 @@ void main(){
     vec2 edge = 2.0*fragTexCoord-1.0;
     col *= 1.0-0.75*fVignette*smoothstep(0.28,1.82,dot(edge,edge));
   }
-  finalColor = vec4(col, baseTex.a * titleAlpha);
+  finalColor = vec4(mix(col, vec3(luma(col)), desaturation), baseTex.a * titleAlpha);
 }

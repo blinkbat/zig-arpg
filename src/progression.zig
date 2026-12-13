@@ -1,4 +1,5 @@
 const std = @import("std");
+const calc = @import("calc.zig");
 
 pub const Hand = enum { right, left };
 
@@ -84,8 +85,22 @@ pub const Loadout = struct {
         if (i == l.slot(hand)) l.last_swapped = hand;
     }
 
+    pub fn cycleItem(l: *Loadout, hand: Hand, i: Slot, access: GearAccess, forward: bool) void {
+        if (access == .unarmed) return;
+        var gear = calc.cycle(Item, l.item(hand, i), forward);
+        while (!access.allows(gear)) gear = calc.cycle(Item, gear, forward);
+        if (access == .sword and gear == .sword) {
+            for (slots) |entry| {
+                const other_hand, const other_slot = entry;
+                if (l.item(other_hand, other_slot) == .sword) l.put(other_hand, other_slot, .empty);
+            }
+        }
+        l.put(hand, i, gear);
+    }
+
     pub fn cycle(l: *Loadout, hand: Hand) void {
-        l.select(hand, l.slot(hand) +% 1);
+        const next = l.slot(hand) +% 1;
+        if (l.item(hand, next) != .empty) l.select(hand, next);
     }
 
     pub fn select(l: *Loadout, hand: Hand, i: Slot) void {

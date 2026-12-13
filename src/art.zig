@@ -142,7 +142,8 @@ fn gateBlock(face: ?LampFace, box: arena.Block, sample: [2]u8, fitting: wardrobe
 }
 
 fn gate(face: ?LampFace, at: arena.Gate) void {
-    for (at.stones()) |box| gateBlock(face, box, variationSample(at.seed), at.fitting);
+    if (at.iron) return;
+    for (at.frame().constSlice()) |box| gateBlock(face, box, variationSample(at.seed), at.fitting);
 }
 
 fn brazierIn(face: ?LampFace, bowl: arena.Brazier, sample: [2]u8) void {
@@ -202,9 +203,10 @@ fn torchIn(face: ?LampFace, torch: arena.Brazier, sample: [2]u8) void {
     const cup = posedRing(6, torch, head, 0.105);
     paper.strip(pen, &neck, &cup, null, Part.bowl.color());
     if (wall) {
-        const back = torch.world(v(0, 0.92, 0.015));
+        const mount = arena.Brazier.wall_plate_height;
+        const back = torch.world(v(0, mount, 0.015));
         const plate = paper.section(8, back, torch.axis_x, torch.axis_y, 0.105 * torch.scale, 0.14 * torch.scale);
-        paper.fan(pen, torch.world(v(0, 0.92, 0.05)), &plate, Part.bowl.color());
+        paper.fan(pen, torch.world(v(0, mount, 0.05)), &plate, Part.bowl.color());
         const axis = torch.axis_z;
         const arm = paper.section(5, back, torch.axis_x, torch.axis_y, 0.032 * torch.scale, 0.032 * torch.scale);
         var end = arm;
@@ -260,8 +262,9 @@ const GatewayMesh = struct {
 fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item)) !void {
     const gpa = std.heap.page_allocator;
     for (gates) |at| {
+        if (at.iron) continue;
         const first = list.items.len;
-        for (at.stones()) |box| try list.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
+        for (at.frame().constSlice()) |box| try list.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
         try items.append(gpa, grove_mesh.itemOver(list.items, first, list.items.len - first));
     }
     for (braziers) |b| {
@@ -284,8 +287,12 @@ pub fn releaseGateway() void {
 }
 
 fn bakedGateway(scene: Props) ?*const grove_mesh.Batch {
-    if (!gateway_mesh.holds(scene)) {
-        const next = GatewayMesh.bake(scene) catch return null;
+    var gateways: std.BoundedArray(arena.Gate, arena.max_drawn_gates) = .{};
+    for (scene.gates) |at| if (!at.iron) gateways.appendAssumeCapacity(at);
+    var stone_scene = scene;
+    stone_scene.gates = gateways.constSlice();
+    if (!gateway_mesh.holds(stone_scene)) {
+        const next = GatewayMesh.bake(stone_scene) catch return null;
         gateway_mesh.release();
         gateway_mesh = next;
     }
@@ -309,7 +316,7 @@ test "a baked gateway holds exactly the vertices each fixture draws, one item pe
     const gpa = std.heap.page_allocator;
     var drawn = std.ArrayListUnmanaged(StoneVertex){};
     defer drawn.deinit(gpa);
-    for (gates) |at| for (at.stones()) |box| try drawn.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
+    for (gates) |at| for (at.frame().constSlice()) |box| try drawn.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
     for (braziers) |b| try canvas.record(&drawn, brazierIn, .{ null, b, variationSample(b.seed) });
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(gpa);
@@ -319,7 +326,7 @@ test "a baked gateway holds exactly the vertices each fixture draws, one item pe
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(drawn.items), std.mem.sliceAsBytes(list.items));
     try std.testing.expectEqual(gates.len + braziers.len, items.items.len);
     for (items.items) |item| for (list.items[item.first..][0..item.count]) |vertex| try std.testing.expect(rl.math.vector3Distance(vertex.p, item.center) <= item.radius + 1e-4);
-    for (gates) |at| for (at.stones()) |box| for (gateBlockVertices(box, variationSample(at.seed), at.fitting)) |vertex| {
+    for (gates) |at| for (at.frame().constSlice()) |box| for (gateBlockVertices(box, variationSample(at.seed), at.fitting)) |vertex| {
         try std.testing.expectEqual(stoneUV(vertex.p.x, vertex.p.z, box, variationSample(at.seed)), vertex.uv);
         try std.testing.expectEqual(at.fitting.solidAlpha(.stone), vertex.c.a);
     };
@@ -503,10 +510,10 @@ pub fn passView(scene: Props) grove_mesh.View {
     return if (scene.cull and rl.gl.rlGetMatrixProjection().m15 == 1) .{ .ortho = .init(render_target.activeViewProjection()) } else .all;
 }
 
-pub fn world(grove: *const grove_mesh.Mesh, pass: Pass, shader: rl.Shader, scene: Props) void {
+pub fn world(grove: *const grove_mesh.Mesh, view: grove_mesh.View, pass: Pass, shader: rl.Shader, scene: Props) void {
     // Raylib's untextured triangles inherit the last UV, including during shadow passes.
     rl.gl.rlTexCoord2f(0, 0);
-    drawWorldCasters(grove, passView(scene), pass == .sun, shader, scene);
+    drawWorldCasters(grove, view, pass == .sun, shader, scene);
 }
 
 fn drawWorldCasters(grove: *const grove_mesh.Mesh, view: grove_mesh.View, casting: bool, shader: rl.Shader, scene: Props) void {
@@ -689,23 +696,30 @@ fn slimePose(foe: game.Foe, time: f32) slime.Pose {
     pose.shut = foe.wince();
     if (foe.slain) |seconds| {
         pose.crown_glow *= 1 - calc.ease(seconds, 0, slime.shudder_time);
-        pose.shudder(seconds, foe.fate);
+        pose.slay(seconds, foe.fate);
     }
     if (pose.jiggle == 0) pose.clock = 0;
     return pose;
 }
 
-test "a settled slime reuses its pose throughout the visibility fade" {
+test "a slain slime shudders before it sinks during the fade" {
     var foe = game.Foe.spawn(.slime, v(0, 0, 0));
     foe.hp = 0;
-    foe.slain = slime.shudder_time;
-    const settled = slimePose(foe, 0);
-    foe.slain = slime.shudder_time + game.corpse_fade / 2;
-    try std.testing.expect(foe.corpseShown() > 0 and foe.corpseShown() < 1);
-    try std.testing.expectEqualDeep(settled, slimePose(foe, 1));
     foe.slain = slime.shudder_time * 0.5;
     const active = slimePose(foe, 0);
     try std.testing.expect(active.jiggle > 0 and active.clock > 0);
+    try std.testing.expectEqual(@as(f32, 1), foe.corpseShown());
+    foe.slain = slime.shudder_time;
+    const settled = slimePose(foe, 0);
+    try std.testing.expectEqual(active.height_scale, settled.height_scale);
+    foe.slain = slime.shudder_time + slime.sink_time / 2;
+    const sinking = slimePose(foe, 1);
+    try std.testing.expect(sinking.height_scale < settled.height_scale);
+    try std.testing.expectEqual(@as(f32, 0), sinking.jiggle);
+    try std.testing.expect(foe.corpseShown() > 0 and foe.corpseShown() < 1);
+    foe.slain = slime.shudder_time + slime.sink_time;
+    try std.testing.expect(slimePose(foe, 2).height_scale < sinking.height_scale);
+    try std.testing.expectEqual(@as(f32, 0), foe.corpseShown());
 }
 
 test "a regal slime scrunches through its cast and springs back after the pulse" {
@@ -736,7 +750,7 @@ test "the regal slime's meshes stay within bounds through movement, a lunge, hea
             foe.stride = tau * progress;
             foe.pace = 1;
             foe.heal_glow = if (state == .idle) calc.arch(progress) else 0;
-            foe.slain = if (state == .fallen) slime.shudder_time * progress else null;
+            foe.slain = if (state == .fallen) (slime.shudder_time + slime.sink_time) * progress else null;
             if (state == .windup) foe.setWindupProgress(progress);
             if (state == .recover) foe.setRecoverProgress(progress);
             const pose = slimePose(foe, progress);
@@ -917,11 +931,60 @@ const cave = game.cave_model;
 const crystal_model = @import("crystal.zig");
 const weather = @import("weather.zig");
 
+pub const IronGate = struct {
+    at: arena.Gate,
+    opacity: f32,
+
+    pub fn append(gate_pose: IronGate, mesh: *paper.Mesh) void {
+        const at = gate_pose.at;
+        const box = at.panel().?;
+        const iron = 0x727c81;
+        const rails = 0x556068;
+        var figure = (paper.Figure(paper.Fixture){
+            .map = .{ .foot = v(at.x, arena.floor_y + at.y, at.z), .turn = at.turn },
+            .mesh = mesh,
+            .alpha = calc.toByte(gate_pose.opacity),
+            .shadow_opacity = gate_pose.opacity,
+        }).banded(wardrobe.steel_band);
+        for (at.pillars()) |post| {
+            const x = at.turn.undo(post.x - at.x, post.z - at.z).x;
+            const top = post.top - post.bottom;
+            const neck = top - 0.16;
+            figure.rod(v(x, 0, 0), v(x, neck, 0), post.w, post.w, rails);
+            figure.rod(v(x, neck, 0), v(x, top, 0), post.w, 0.02, iron);
+        }
+        figure.map.foot.y = box.bottom;
+        const h = box.top - box.bottom;
+        for (0..9) |i| {
+            const x = box.w * (@as(f32, @floatFromInt(i)) / 4 - 1);
+            figure.rod(v(x, 0, 0), v(x, h, 0), 0.038, 0.038, iron);
+        }
+        for ([_]f32{ 0.18, h * 0.54, h - 0.12 }) |y| {
+            figure.rod(v(-box.w, y, 0), v(box.w, y, 0), box.d, box.d, rails);
+        }
+        const latch_y = h * 0.54;
+        figure.rod(v(-0.17, latch_y, -box.d), v(0.17, latch_y + 0.13, -box.d), 0.034, 0.034, 0x9b896a);
+    }
+};
+
+fn distantGolemEye(g: *const game.Game, foe: *const game.Foe, body_opacity: f32, area: *arena.Arena) ?golem.IrisGlow {
+    const reach = @import("vision.zig").day_radius;
+    if (foe.hp == 0 or foe.family() != .golem or body_opacity >= 1 or calc.distSquaredXZ(g.pos, foe.pos) >= reach * reach) return null;
+    const darkness = 1 - calc.ease(g.vision.reach, reach - 3, reach);
+    const distance = 1 - calc.ease(calc.distXZ(g.pos, foe.pos), reach * 0.7, reach);
+    const opacity = darkness * distance * (1 - body_opacity);
+    if (opacity <= 0) return null;
+    const eye = v(g.pos.x, g.pos.y + arena.terrain.eye_lift, g.pos.z);
+    const glow = golem.distantIris(golem.of(foe.*, g.time), eye, opacity) orelse return null;
+    return if (area.clearStrike(eye, glow.center)) glow else null;
+}
+
 pub const Actors = struct {
     birds: [game.flock_capacity]?BirdPose = @splat(null),
     rats: [game.pack_capacity]?RatPose = @splat(null),
     chests: [game.chest_capacity]?ChestPose = @splat(null),
     bridges: [bridge_capacity]?BridgePose = @splat(null),
+    iron_gates: [arena.max_drawn_gates]?IronGate = @splat(null),
     boulders: [arena.max_props]grove_mesh.Mesh.BoulderPose = @splat(.{}),
     boulder_count: usize = 0,
     mouths: [game.cave_capacity]?cave.Pose = @splat(null),
@@ -938,7 +1001,9 @@ pub const Actors = struct {
         return result;
     }
 
-    pub fn prepare(result: *Actors, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, preview: ?[]const arena.bridge.Span, area: *arena.Arena) void {
+    pub const Preview = struct { bridges: []const arena.bridge.Span, gates: []const arena.Gate };
+
+    pub fn prepare(result: *Actors, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, preview: ?Preview, area: *arena.Arena) void {
         const hero = prepareHero(g, area);
         result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
         for (&result.foes, &result.visibility, &g.foes) |*pose, *opacity, *foe| {
@@ -962,7 +1027,12 @@ pub const Actors = struct {
             if (pose.shadow_opacity > 0) result.rats[i] = pose;
         }
         for (g.chests.constSlice(), 0..) |c, i| result.chests[i] = .{ .pos = v(c.at.x, arena.floor_y + c.at.y, c.at.z), .turn = c.at.turn, .open = c.lid(g.time) };
-        for (preview orelse area.bridges(), 0..) |span, i| {
+        for (if (preview) |edit| edit.gates else area.gates(), 0..) |at, i| {
+            if (!at.iron) continue;
+            const opacity = if (preview != null) 1 else g.vision.renderOpacity(g.pos, v(at.x, at.y, at.z), fade, area);
+            if (opacity > 0) result.iron_gates[i] = .{ .at = at, .opacity = opacity };
+        }
+        for (if (preview) |edit| edit.bridges else area.bridges(), 0..) |span, i| {
             var pose = BridgePose.of(span, if (preview == null) span.fall orelse 0 else 1);
             if (preview != null) {
                 result.bridges[i] = pose;
@@ -1018,7 +1088,7 @@ pub const Actors = struct {
         solidShadows(shader, uniforms);
         _ = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
         const hero_visible = face == null or a.hero.inView(face.?);
-        const faded = [_]*const paper.Mesh{ &figures.birds.mesh, &figures.rats.mesh, &figures.bridges.mesh, &figures.mouths.mesh, &figures.vines.mesh };
+        const faded = [_]*const paper.Mesh{ &figures.birds.mesh, &figures.rats.mesh, &figures.bridges.mesh, &figures.iron_gates.mesh, &figures.mouths.mesh, &figures.vines.mesh };
         const has_faded = for (faded) |mesh| {
             if (mesh.uploaded != 0) break true;
         } else false;
@@ -1105,9 +1175,12 @@ pub const Figures = struct {
     fish: paper.Mesh = .{},
     chests: Fixtures(ChestPose, game.chest_capacity, ChestPose.append) = .{},
     bridges: Fixtures(BridgePose, bridge_capacity, BridgePose.append) = .{},
+    iron_gates: Fixtures(IronGate, arena.max_drawn_gates, IronGate.append) = .{},
+    golem_eyes: paper.Mesh = .{},
     mouths: Fixtures(cave.Pose, game.cave_capacity, cave.mouth) = .{},
     vines: Fixtures(cave.Pose, game.cave_capacity, cave.vines) = .{},
     hero: paper.Mesh = .{},
+    hero_bounds: ?rl.BoundingBox = null,
     foes: [game.foe_slots]paper.Mesh = @splat(.{}),
     membranes: [game.foe_slots]paper.Mesh = @splat(.{}),
     built: Built = .{},
@@ -1167,18 +1240,43 @@ pub const Figures = struct {
         try figures.birds.build(&a.birds);
         try figures.rats.build(&a.rats);
         try figures.flyers.build(&weather.flyover(g.weather));
-        const school = figures.fish.start();
-        @import("fish.zig").appendAll(g.schools.constSlice(), g.time, &g.vision, a.fade, school);
-        try school.upload();
         try figures.chests.build(&a.chests);
         try figures.bridges.build(&a.bridges);
+        try figures.iron_gates.build(&a.iron_gates);
         try figures.mouths.build(&a.mouths);
         try figures.vines.build(&a.vines);
         try figures.built.update(figures, a, g);
     }
 
+    pub fn buildFish(figures: *Figures, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, region: ?*const Region) !void {
+        const mesh = figures.fish.start();
+        @import("fish.zig").appendAll(g.schools.constSlice(), g.time, &g.vision, fade, region, mesh);
+        try mesh.upload();
+    }
+
     fn buildHero(figures: *Figures, hero: *const Hero) !void {
         try hero_model.build(&hero.rig, hero.flash, &figures.hero);
+        const vertices = figures.hero.vertices.items;
+        if (vertices.len == 0) {
+            figures.hero_bounds = null;
+            return;
+        }
+        var lo = vertices[0].p;
+        var hi = lo;
+        for (vertices[1..]) |*vertex| {
+            const p = vertex.p;
+            lo = v(@min(lo.x, p.x), @min(lo.y, p.y), @min(lo.z, p.z));
+            hi = v(@max(hi.x, p.x), @max(hi.y, p.y), @max(hi.z, p.z));
+        }
+        figures.hero_bounds = .{ .min = lo, .max = hi };
+    }
+
+    pub fn buildGolemEyes(figures: *Figures, g: *const game.Game, actors: *const Actors, area: *arena.Arena) !void {
+        const mesh = figures.golem_eyes.start();
+        for (&g.foes, &actors.visibility) |*foe, opacity| {
+            if (distantGolemEye(g, foe, opacity, area)) |glow| glow.append(mesh);
+        }
+        try mesh.upload();
     }
 
     fn uploadFoe(figures: *Figures, i: usize) !void {
@@ -1192,6 +1290,8 @@ pub const Figures = struct {
         figures.fish.deinit();
         figures.chests.mesh.deinit();
         figures.bridges.mesh.deinit();
+        figures.iron_gates.mesh.deinit();
+        figures.golem_eyes.deinit();
         figures.mouths.mesh.deinit();
         figures.vines.mesh.deinit();
         figures.hero.deinit();
@@ -1199,6 +1299,33 @@ pub const Figures = struct {
         for (&figures.membranes) |*mesh| mesh.deinit();
     }
 };
+
+test "a golem eye glows beyond the lantern when the observer can see its face" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = game.Game.fresh(area);
+    g.vision.setPhase(@import("vision.zig").midnight, null);
+    const foe = game.Foe.spawn(.golem, v(0, 0, -8));
+    try std.testing.expectEqual(@as(f32, 0), g.vision.renderOpacity(g.pos, foe.pos, null, area));
+    const glow = distantGolemEye(&g, &foe, 0, area).?;
+    try std.testing.expect(glow.opacity > 0.5);
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    glow.append(mesh.start());
+    for (mesh.vertices.items) |vertex| {
+        try std.testing.expectEqual(@as(i32, wardrobe.golem_iris_band), wardrobe.bandAt(vertex.uv.x));
+    }
+    const beyond = game.Foe.spawn(.golem, v(0, 0, -12));
+    const faint = distantGolemEye(&g, &beyond, 0, area).?;
+    try std.testing.expect(faint.opacity > 0 and faint.opacity < glow.opacity);
+
+    _ = try map.add(.{ .kind = .wall, .x = 0, .z = -4, .shape = .{ .w = 3, .d = 0.5, .top = 4 } });
+    try area.load(&map);
+    try std.testing.expect(distantGolemEye(&g, &foe, 0, area) == null);
+}
 
 test "a felled bridge keeps its terrain coverage beyond the lantern" {
     const map_file = @import("world.zig");
@@ -1408,7 +1535,7 @@ fn facesEye(corners: [3]V, inside: V, forward: V) bool {
 
 fn facet(corners: [3]V, colors: [3]Color, inside: V, forward: V) void {
     if (!facesEye(corners, inside, forward)) return;
-    for (corners, colors) |p, color| vaporVertex(p, color);
+    for (corners, colors) |p, color| paper.colorVertex(p, color);
 }
 
 test "a puff shows only the facets that face the eye, whatever their winding" {
@@ -1684,11 +1811,6 @@ pub fn previewSwoosh(g: *const game.Game, camera: rl.Camera3D) void {
     paintLayers(layers.items, forward, null);
 }
 
-fn vaporVertex(at: V, color: Color) void {
-    rl.gl.rlColor4ub(color.r, color.g, color.b, color.a);
-    rl.gl.rlVertex3f(at.x, at.y, at.z);
-}
-
 fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
     const vapor_rim = comptime rim: {
         var directions: [9]rl.Vector2 = undefined;
@@ -1713,30 +1835,20 @@ fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
             const right = rl.math.vector3Subtract(p[1], center);
             const c = layer.color;
             const center_color = tint(c, 0.82);
-            var clear = c;
-            clear.a = 0;
-            var rim: [vapor_rim.len]struct { inner: V, outer: V, light: Color } = undefined;
+            var rim: [vapor_rim.len]paper.FeatherEdge = undefined;
             for (&rim, vapor_rim) |*vertex, d| {
                 const edge = rl.math.vector3Add(rl.math.vector3Scale(right, d.x), rl.math.vector3Scale(up, d.y));
                 const sun = 0.55 * d.y - 0.35 * d.x;
                 vertex.* = .{
                     .inner = paper.along(center, edge, 0.57 + 0.11 * d.x * d.y),
                     .outer = rl.math.vector3Add(center, edge),
-                    .light = tint(c, 1.0 + 0.38 * sun),
+                    .color = tint(c, 1.0 + 0.38 * sun),
                 };
-                vertex.light.a = @intFromFloat(f(c.a) * (0.76 + 0.21 * sun));
+                vertex.color.a = @intFromFloat(f(c.a) * (0.76 + 0.21 * sun));
             }
             gl.rlBegin(gl.rl_triangles);
             for (rim[0 .. rim.len - 1], rim[1..]) |a, b| {
-                vaporVertex(center, center_color);
-                vaporVertex(a.inner, a.light);
-                vaporVertex(b.inner, b.light);
-                vaporVertex(a.inner, a.light);
-                vaporVertex(a.outer, clear);
-                vaporVertex(b.outer, clear);
-                vaporVertex(a.inner, a.light);
-                vaporVertex(b.outer, clear);
-                vaporVertex(b.inner, b.light);
+                paper.featheredSector(center, center_color, c, a, b);
             }
             gl.rlEnd();
         },
@@ -1760,7 +1872,7 @@ pub const EffectLayers = struct {
     const wisp_width_pulse: f32 = 0.12;
     buffer: [arena.max_drawn_braziers * puffs_per_fire + (1 + game.foe_slots) * trail_segments + game.gas_slots * wisps + Effects.particle_capacity]Layer = undefined,
     fire_motes: std.BoundedArray(FireMotes, arena.max_drawn_braziers),
-    particles: std.BoundedArray(usize, Effects.particle_capacity),
+    particles: std.BoundedArray(VisibleParticle, Effects.particle_capacity),
     stains: std.BoundedArray(usize, @typeInfo(@FieldType(Effects, "stains")).array.len),
     count: usize = 0,
     forward: V = v(0, 0, 1),
@@ -1817,7 +1929,8 @@ pub const EffectLayers = struct {
                 });
                 const density = calc.between(densities, 0.16, 0.90);
                 const opacity = density * (0.84 + 0.16 * @cos(roll)) * (1 - 0.23 * reach);
-                color.a = calc.toByte(opacity * dissipate);
+                const sight = g.vision.renderOpacity(g.pos, p, fade, area);
+                color.a = calc.toByte(opacity * dissipate * sight);
                 if (color.a == 0) continue;
                 layers.appendAssumeCapacity(Layer.init(.{ .vapor = .{ rl.math.vector3Add(p, dy), rl.math.vector3Add(p, dx), rl.math.vector3Subtract(p, dy), rl.math.vector3Subtract(p, dx) } }, color, forward));
             }
@@ -1825,7 +1938,12 @@ pub const EffectLayers = struct {
         for (&g.fx.particles, 0..) |*p, i| {
             if (p.life <= 0) continue;
             if (p.kind != .cave_smoke) {
-                effects.particles.appendAssumeCapacity(i);
+                const fade_in = if (p.kind == .landing_dust or p.kind == .stone_chip)
+                    calc.ease(p.max_life - p.life, 0, 0.045)
+                else
+                    1;
+                const opacity = fade_in * g.vision.renderOpacity(g.pos, p.pos, fade, area);
+                if (opacity > 0) effects.particles.appendAssumeCapacity(.{ .index = i, .opacity = opacity });
                 continue;
             }
             const age = p.max_life - p.life;
@@ -1861,7 +1979,7 @@ pub const EffectLayers = struct {
         drawFirebolts(g, region, fade, area);
         const glint = g.bowGlint();
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
-        drawParticles(g, effects.particles.constSlice(), area, effects.forward, region, fade);
+        drawParticles(g, effects.particles.constSlice(), area, effects.forward, region);
         drawRegalHealing(g, actors, area, effects.forward, region);
         for (effects.fire_motes.constSlice()) |*motes| motes.draw(region);
         paintLayers(effects.buffer[0..effects.count], effects.forward, region);
@@ -1984,6 +2102,7 @@ test "a foe's fast blow leaves the hero's swipe trail behind its striking edge, 
         .{ .kind = .golem, .blow = game.GolemBlow.whack.index(), .fast_from = game.golemCommit(.whack) },
         .{ .kind = .golem, .blow = game.GolemBlow.sweep.index(), .fast_from = game.golemCommit(.sweep) },
         .{ .kind = .golem, .blow = game.GolemBlow.slam.index(), .fast_from = game.golemCommit(.slam) },
+        .{ .kind = .golem, .blow = game.GolemBlow.punch.index(), .fast_from = game.golemCommit(.punch) },
     }) |case| {
         var foe = game.Foe.spawn(case.kind, v(2, 0, 3));
         foe.state = .windup;
@@ -2024,6 +2143,7 @@ test "a recovering pib charge does not leave a chop trail" {
 
 test "fading gas submits only wisps with visible opacity" {
     var g = game.Game{};
+    g.vision.revealAll();
     g.gas[0] = .{ .remaining = game.GasCloud.lifetime };
     const camera = game.playCamera(g.pos, 10);
     const area = try arena.testArena();
@@ -2043,6 +2163,7 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
     const camera = game.playCamera(v(0, 0, 0), 10);
     const region = Region{ .projection = .init(rl.math.matrixIdentity()), .low = .init(-1, -1), .high = .init(1, 1) };
     var g = game.Game{};
+    g.vision.revealAll();
     var effects: EffectLayers = undefined;
     const ticks = game.GasCloud.lifetime;
     for ([_]u16{ ticks, ticks * 7 / 8, ticks / 2, ticks / 4 }, 0..) |remaining, seed| {
@@ -2056,6 +2177,32 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
         }
         effects.prepare(&g, camera, &.{}, &@splat(1), area, &region, null);
         try std.testing.expectEqual(@as(usize, 0), effects.count);
+    }
+}
+
+test "gas wisps track intermediate sight opacity in both directions" {
+    const Fade = @import("vision.zig").TerrainFade;
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game{};
+    g.gas[0] = .{ .remaining = game.GasCloud.lifetime };
+    const camera = game.playCamera(g.pos, 10);
+    var effects: EffectLayers = undefined;
+    var mask: Fade = .{};
+    var full: [EffectLayers.wisps]u8 = undefined;
+    for ([_]u8{ 255, 128, 0, 128, 255 }) |sight| {
+        @memset(&mask.pixels, .{ .r = 0, .g = 0, .b = 0, .a = sight });
+        effects.prepare(&g, camera, &.{}, &@splat(1), area, null, &mask);
+        if (sight == 0) {
+            try std.testing.expectEqual(@as(usize, 0), effects.count);
+            continue;
+        }
+        try std.testing.expectEqual(full.len, effects.count);
+        for (effects.buffer[0..effects.count], &full) |layer, *a| {
+            if (sight == 255) a.* = layer.color.a else {
+                try std.testing.expect(layer.color.a > 0 and layer.color.a < a.*);
+            }
+        }
     }
 }
 
@@ -2196,9 +2343,9 @@ fn drawSpines(g: *const game.Game, region: ?*const Region, fade: ?*const @import
         const faint = wardrobe.hexColor(0xffcd6b, calc.toByte(0.62 * alpha));
         const gl = rl.gl;
         gl.rlBegin(gl.rl_triangles);
-        vaporVertex(base.subtract(wing), faint);
-        vaporVertex(base.add(wing), faint);
-        vaporVertex(streak, wardrobe.hexColor(0xffcd6b, 0));
+        paper.colorVertex(base.subtract(wing), faint);
+        paper.colorVertex(base.add(wing), faint);
+        paper.colorVertex(streak, wardrobe.hexColor(0xffcd6b, 0));
         gl.rlEnd();
     }
 }
@@ -2216,42 +2363,30 @@ pub fn shownCrystals(g: *const game.Game, fade: ?*const @import("vision.zig").Te
     return shown;
 }
 
-pub fn drawCrystalGems(shown: []const ShownCrystal, eye: V) void {
-    for (shown) |*c| crystal_model.drawGem(&c.pose, c.glow, c.opacity, eye);
+pub fn drawCrystalGems(shown: []ShownCrystal, camera: rl.Camera3D) void {
+    const Depth = struct {
+        fn farther(forward: V, a: ShownCrystal, b: ShownCrystal) bool {
+            return a.pose.center.dotProduct(forward) > b.pose.center.dotProduct(forward);
+        }
+    };
+    std.mem.sort(ShownCrystal, shown, render_target.cameraForward(camera), Depth.farther);
+    for (shown) |*c| crystal_model.drawGem(&c.pose, c.glow, c.opacity, camera.position);
 }
 
-pub fn drawCrystalHalos(shown: []const ShownCrystal, time: f32) void {
-    for (shown) |*c| crystal_model.drawHalo(&c.pose, time, c.glow, c.opacity);
+pub fn drawCrystalMotes(shown: []const ShownCrystal, time: f32) void {
+    for (shown) |*c| crystal_model.drawMotes(&c.pose, time, c.glow, c.opacity);
 }
 
 pub fn crackedSoulCenter(foot: V) V {
     return v(foot.x, foot.y + 0.32, foot.z);
 }
 
-pub fn drawCrackedSouls(lights: []const rl.Vector4, time: f32) void {
+pub fn drawPickupGlows(lights: []const rl.Vector4, time: f32) void {
     for (lights) |light| drawCrackedSoul(v(light.x, light.y, light.z), time, light.w);
 }
 
 pub fn visibleOpacity(g: *const game.Game, at: V, opacity: f32, fade: ?*const @import("vision.zig").TerrainFade, area: *arena.Arena) f32 {
     return if (opacity == 0) 0 else opacity * g.vision.renderOpacity(g.pos, at, fade, area);
-}
-
-pub const ShownChestSword = struct { pos: V, turn: arena.masonry.Turn, opacity: f32 };
-
-pub fn drawChestSwords(swords: []const ShownChestSword) void {
-    for (swords) |sword| {
-        const axis = v(sword.turn.c, 0, -sword.turn.s);
-        const across = v(sword.turn.s, 0, sword.turn.c);
-        const base = sword.pos.subtract(axis.scale(0.18));
-        const tip = sword.pos.add(axis.scale(0.37));
-        const ridge = base.add(v(0, 0.03, 0));
-        const edge = across.scale(0.037);
-        const ink = TranslucentInk{ .alpha = calc.toByte(sword.opacity) };
-        paper.rod(ink, 4, base.subtract(axis.scale(0.18)), base, 0.027, 0.024, 0x63442e);
-        paper.rod(ink, 4, base.subtract(across.scale(0.080)), base.add(across.scale(0.080)), 0.017, 0.017, 0xb99554);
-        ink.tri(base.add(edge), ridge, tip, 0xcbd7cb);
-        ink.tri(ridge, base.subtract(edge), tip, 0x91a6a3);
-    }
 }
 
 pub fn drawCrackedSoul(center: V, time: f32, opacity: f32) void {
@@ -2404,9 +2539,31 @@ fn drawRegalHealing(g: *const game.Game, actors: *const Actors, area: *arena.Are
     }
 }
 
-fn drawParticles(g: *const game.Game, active: []const usize, area: *arena.Arena, forward: V, region: ?*const Region, fade: ?*const @import("vision.zig").TerrainFade) void {
-    for (active) |i| {
-        const p = &g.fx.particles[i];
+const VisibleParticle = struct { index: usize, opacity: f32 };
+
+test "combat particles fade at their own position and disappear beyond sight" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    const map = @import("world.zig").World{};
+    try area.load(&map);
+    var g = game.Game.fresh(area);
+    g.vision.setPhase(@import("vision.zig").midnight, null);
+    const near = g.pos.add(v(0, 0.4, -0.8 * g.vision.reach));
+    const far = g.pos.add(v(0, 0.4, -g.vision.reach - 1));
+    g.vision.reveal(g.pos, area);
+    g.fx.particles[0] = .{ .kind = .blood, .pos = near, .life = 0.5 };
+    g.fx.particles[1] = .{ .kind = .spark, .pos = far, .life = 0.5 };
+    var effects: EffectLayers = undefined;
+    effects.prepare(&g, game.playCamera(g.pos, 13), &.{}, &@as([game.foe_slots]f32, @splat(0)), area, null, null);
+    const visible = effects.particles.constSlice();
+    try std.testing.expectEqual(@as(usize, 1), visible.len);
+    try std.testing.expectEqual(@as(usize, 0), visible[0].index);
+    try std.testing.expect(visible[0].opacity > 0 and visible[0].opacity < 1);
+}
+
+fn drawParticles(g: *const game.Game, active: []const VisibleParticle, area: *arena.Arena, forward: V, region: ?*const Region) void {
+    for (active) |entry| {
+        const p = &g.fx.particles[entry.index];
         const age = p.life / p.max_life;
         const size = p.size * (0.60 + 0.40 * age);
         const radius = switch (p.kind) {
@@ -2444,12 +2601,8 @@ fn drawParticles(g: *const game.Game, active: []const usize, area: *arena.Arena,
             .cave_smoke => unreachable,
         };
         var color = particleColor(base, p.visualLife(area));
-        if (p.kind == .landing_dust or p.kind == .stone_chip) {
-            const fade_in = calc.ease(p.max_life - p.life, 0, 0.045);
-            const sight = g.vision.renderOpacity(g.pos, p.pos, fade, area);
-            color.a = calc.toByte(calc.fromByte(color.a) * fade_in * sight);
-            if (color.a == 0) continue;
-        }
+        color.a = calc.toByte(calc.fromByte(color.a) * entry.opacity);
+        if (color.a == 0) continue;
         if (end) |tail| {
             rl.drawCylinderEx(p.pos, tail, radius, 0, if (p.kind == .ichor) 6 else 3, color);
         } else if (p.kind == .membrane) {

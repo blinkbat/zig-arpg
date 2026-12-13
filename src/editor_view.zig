@@ -94,6 +94,29 @@ fn seatHash(e: *const editor.Editor) u64 {
 const Draw = struct { array: ?paper.VertexArray, run: paper.Run, matrix: rl.Matrix, casts_shadow: bool, debris_anchor: V = v(0, 0, 0) };
 const Caster = struct { vao: u32, run: paper.Run, matrix: rl.Matrix };
 const Specimen = struct { batch: grove.Batch, used: u64 };
+const LayoutRevision = struct {
+    map: u32,
+    scene: editor.SceneRevision,
+    placements: usize,
+    arena_sight: arena.Arena.SightRevision,
+    boulder_script_revision: u64,
+
+    fn of(e: *const editor.Editor, area: *const arena.Arena) LayoutRevision {
+        return .{
+            .map = e.map_serial,
+            .scene = e.sceneRevision(),
+            .placements = e.map.placements.items.len,
+            .arena_sight = area.sightRevision(),
+            .boulder_script_revision = if (area.dropBoulders().len != 0) e.history.map_revision else 0,
+        };
+    }
+
+    fn matches(revision: LayoutRevision, current: LayoutRevision) bool {
+        return revision.map == current.map and revision.placements == current.placements and
+            revision.boulder_script_revision == current.boulder_script_revision and
+            std.meta.eql(revision.scene, current.scene) and revision.arena_sight.eql(current.arena_sight);
+    }
+};
 const CollectionInputs = struct {
     revision: editor.SceneRevision,
     cuts_serial: u64,
@@ -165,8 +188,10 @@ const Bake = struct {
     }
 
     fn generate(b: *Bake) !void {
-        b.ground = try grove.groundOf(&b.mesh.world);
-        try b.mesh.generateSelectedOn(b.ground.?, b.replacements);
+        const ground = try gpa.create(arena.terrain.Ground);
+        b.ground = ground;
+        ground.buildEditorSurface(&b.mesh.world);
+        try b.mesh.generateSelectedOn(ground, b.replacements);
     }
 
     fn destroy(b: *Bake) void {
@@ -210,6 +235,9 @@ pub const View = struct {
     bakes: usize = 0,
     recipes: gen.Recipes = .{},
     ground_serial: u64 = 0,
+    layout_ground_serial: u64 = 0,
+    layout_area_serial: u64 = 0,
+    layout_revision: ?LayoutRevision = null,
     map_serial: u32 = 0,
     seats: u64 = 0,
     rim: Rim = .{},
@@ -220,7 +248,7 @@ pub const View = struct {
         view.since_edit = 0;
     }
 
-    fn dropBake(view: *View) void {
+    pub fn dropBake(view: *View) void {
         const b = view.bake orelse return;
         b.wait();
         b.destroy();
@@ -283,7 +311,7 @@ pub const View = struct {
     // The renderer already holds the baked grove for this map.
     pub fn adopt(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         const ground = e.groundNow();
-        try area.loadEditorOn(&e.map, ground);
+        _ = try view.stageLayout(e, ground, area, true);
         renderer.dropCachedShadows();
         view.last_collection = null;
         view.map_serial = e.map_serial;
@@ -298,6 +326,26 @@ pub const View = struct {
         view.seats = seatHash(e);
     }
 
+    pub fn loadLayout(view: *View, map: *const world.World, ground: *const arena.terrain.Ground, area: *arena.Arena) !void {
+        try area.loadEditorOn(map, ground);
+        view.layout_ground_serial = ground.serial;
+        view.layout_area_serial = area.groundMap().serial;
+        view.layout_revision = null;
+    }
+
+    fn stageLayout(view: *View, e: *const editor.Editor, ground: *const arena.terrain.Ground, area: *arena.Arena, copy_surface: bool) !bool {
+        const same_geometry = if (copy_surface) loaded: {
+            try view.loadLayout(&e.map, ground, area);
+            break :loaded false;
+        } else try area.refreshEditorLayout(&e.map);
+        view.layout_revision = LayoutRevision.of(e, area);
+        return same_geometry;
+    }
+
+    fn matchesLayoutGround(view: *const View, ground: *const arena.terrain.Ground, area: *const arena.Arena) bool {
+        return view.layout_ground_serial == ground.serial and view.layout_area_serial == area.groundMap().serial;
+    }
+
     pub fn rebuildMap(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         view.dropBake();
         try area.syncCuts(e.map.placements.items);
@@ -310,9 +358,14 @@ pub const View = struct {
         var it = e.changes.iterator();
         var shadows_moved = e.floor_changed;
         var went_live = false;
+        var layout_changed = false;
         while (it.next()) |entry| {
             const id = entry.key_ptr.*;
             const kind = entry.value_ptr.*;
+            switch (kind.group()) {
+                .trunk, .ruin, .fixture, .landform, .cliff, .container, .shrine, .prop, .bridge => layout_changed = true,
+                else => {},
+            }
             if (!grove.baked(kind)) switch (kind.group()) {
                 .fixture, .landform, .container, .shrine => {},
                 else => continue,
@@ -320,26 +373,29 @@ pub const View = struct {
             view.stamp += 1;
             const slot = try view.live.getOrPut(gpa, id);
             slot.value_ptr.* = view.stamp;
-            // A live id is already hidden in the current bake; the cached sun and lantern depth still holds
-            // the baked copy once, and gates and braziers draw into it directly on every move.
             if (!slot.found_existing) {
                 went_live = true;
                 if (grove.castsShadow(kind)) shadows_moved = true;
             }
-            if (kind.fixture()) shadows_moved = true;
+            if (staticFixture(kind)) shadows_moved = true;
             view.markStale();
         }
-        e.changes.clearRetainingCapacity();
         if (went_live) renderer.grove.hide(&view.live);
         // New ground under baked objects re-seats them on the next bake; a stroke that moves none of them needs none.
         if (view.groundChanged(e, &renderer.grove)) shadows_moved = true;
+        if (view.fixtureGhostMoved(e.ghost)) shadows_moved = true;
+        if (shadows_moved) renderer.dropCachedShadows();
+        const ground = e.builtGround();
+        if (!view.matchesLayoutGround(ground, area)) {
+            _ = try view.stageLayout(e, ground, area, true);
+        } else if (layout_changed) {
+            const before = area.sightRevision();
+            if (try view.stageLayout(e, ground, area, false)) renderer.keepMapUpload(before, area.sightRevision());
+        }
+        e.changes.clearRetainingCapacity();
         if (e.floor_changed) {
             e.floor_changed = false;
             view.markStale();
-        }
-        if (view.fixtureGhostMoved(e.ghost)) shadows_moved = true;
-        if (shadows_moved) {
-            renderer.dropCachedShadows();
         }
     }
 
@@ -358,10 +414,14 @@ pub const View = struct {
     }
 
     fn fixtureGhostMoved(view: *View, ghost: ?Placement) bool {
-        const fixture = if (ghost != null and ghost.?.kind.fixture()) ghost else null;
+        const fixture = if (ghost != null and staticFixture(ghost.?.kind)) ghost else null;
         const moved = !std.meta.eql(view.fixture_ghost, fixture);
         view.fixture_ghost = fixture;
         return moved;
+    }
+
+    fn staticFixture(kind: world.Kind) bool {
+        return kind.fixture() and kind != .iron_gate;
     }
 
     fn startBake(view: *View, e: *const editor.Editor, previous: *const grove.Mesh, recipes: gen.Recipes, area: *arena.Arena) !void {
@@ -403,12 +463,13 @@ pub const View = struct {
         try b.result;
         try b.mesh.upload();
         const ground = e.groundNow();
-        const baked_ground = b.ground orelse if (ground.serial == b.ground_serial) ground else from_snapshot: {
-            b.ground = try grove.groundOf(&b.mesh.world);
-            break :from_snapshot b.ground.?;
-        };
-        try area.loadEditorOn(&b.mesh.world, baked_ground);
-        b.mesh.ground_serial = area.groundMap().serial;
+        const copy_surface = !view.matchesLayoutGround(ground, area) or ground.cover_version != area.groundMap().cover_version;
+        const same_layout = if (view.layout_revision) |revision| revision.matches(LayoutRevision.of(e, area)) else false;
+        if (copy_surface or !same_layout) {
+            _ = try view.stageLayout(e, ground, area, copy_surface);
+        }
+        area.applyTrunks(b.mesh.recipes);
+        if (ground.serial == b.ground_serial) b.mesh.ground_serial = area.groundMap().serial;
         renderer.dropCachedShadows();
         b.mesh.retainBatches(&renderer.grove, b.replacements);
         std.mem.swap(grove.Mesh, &renderer.grove, &b.mesh);
@@ -459,7 +520,7 @@ pub const View = struct {
         };
     }
 
-    // The cached sun map already holds last frame's live casters, so it only redraws when they change.
+    // Live casters are added after copying the cached static sun map.
     fn trackCasters(view: *View) !void {
         var n: usize = 0;
         for (view.draws.items) |d| {
@@ -480,7 +541,7 @@ pub const View = struct {
         }
     }
 
-    fn collect(view: *View, e: *const editor.Editor, recipes: gen.Recipes, area: *arena.Arena) !void {
+    fn collect(view: *View, e: *editor.Editor, recipes: gen.Recipes, area: *arena.Arena) !void {
         const inputs = CollectionInputs{ .revision = e.sceneRevision(), .cuts_serial = e.cuts_serial, .arena_serial = area.groundMap().serial, .ghost = e.ghost, .recipes = recipes };
         var sync_cuts = true;
         var kept_actors: ?Base = null;
@@ -510,7 +571,7 @@ pub const View = struct {
         var c = Collection{ .recipes = recipes };
         for (e.map.placements.items) |p| try view.collectOne(p, e.builtGround(), &c, area, kept_actors == null);
         const base = view.measure();
-        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area, true);
+        try view.collectPreview(e, &c, area);
         view.trimSpecimens(c.specimens_used);
         view.poseHero(e);
         if (kept_actors == null or (previous_ghost != null and previous_ghost.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
@@ -527,19 +588,28 @@ pub const View = struct {
         return .{ .draws = view.draws.items.len, .actors = actors };
     }
 
-    fn collectGhost(view: *View, e: *const editor.Editor, base: Base, inputs: CollectionInputs, previous: ?Placement, area: *arena.Arena) !void {
+    fn collectGhost(view: *View, e: *editor.Editor, base: Base, inputs: CollectionInputs, previous: ?Placement, area: *arena.Arena) !void {
         view.last_collection = null;
         view.base = null;
         view.draws.shrinkRetainingCapacity(base.draws);
         inline for (actor_caps) |cap| actorList(view, cap).len = base.actors.get(cap);
         var c = Collection{ .recipes = inputs.recipes };
-        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area, true);
+        try view.collectPreview(e, &c, area);
         if ((previous != null and previous.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
             view.game.placeFoes(view.spawns.constSlice());
         }
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
+    }
+
+    fn collectPreview(view: *View, e: *editor.Editor, c: *Collection, area: *arena.Arena) !void {
+        const p = e.ghost orelse return;
+        if (p.kind.cliff()) {
+            if (e.prospectiveCliff(p)) |at| actorList(view, .caves).append(.init(at)) catch {};
+            return;
+        }
+        try view.collectOne(p, e.builtGround(), c, area, true);
     }
 
     fn trimSpecimens(view: *View, active: usize) void {
@@ -647,8 +717,24 @@ fn drawLive(ctx: *const anyopaque, shader: rl.Shader, pass: lighting.Renderer.Li
 
 const Segment = struct { a: V, b: V, color: rl.Color };
 
+fn directionArrow(from: V, to: V, color: rl.Color) [3]Segment {
+    const dx = to.x - from.x;
+    const dz = to.z - from.z;
+    const length = @sqrt(dx * dx + dz * dz);
+    const size = @min(0.38, length * 0.42);
+    const back = rl.math.vector3Lerp(to, from, size / length);
+    const wing = v(dz, 0, -dx).scale(0.64 * size / length);
+    return .{
+        .{ .a = from, .b = to, .color = color },
+        .{ .a = back.add(wing), .b = to, .color = color },
+        .{ .a = back.subtract(wing), .b = to, .color = color },
+    };
+}
+
 // Outline geometry samples the ground per corner, so it is rebuilt only when what it outlines changes.
 pub const Outlines = struct {
+    const Span = arena.bridge.Span;
+
     segments: std.ArrayListUnmanaged(Segment) = .{},
     selection_end: usize = 0,
     ghost_from: usize = 0,
@@ -659,7 +745,7 @@ pub const Outlines = struct {
     const Selection = struct { revision: editor.SceneRevision, ids: u64 };
     const Of = struct { selection: Selection, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
 
-    pub fn track(o: *Outlines, e: *const editor.Editor, hover: ?u32) !void {
+    pub fn track(o: *Outlines, e: *const editor.Editor, hover: ?u32, bridges: []const Span) !void {
         const of = Of{
             .selection = .{ .revision = e.sceneRevision(), .ids = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selection.items)) },
             .hover = hover,
@@ -675,45 +761,79 @@ pub const Outlines = struct {
             o.segments.clearRetainingCapacity();
             o.selection_builds += 1;
             for (e.map.placements.items) |*p| {
-                if (p.kind == .location and !e.selected(p.id)) try o.outline(e, p.*, ui.water_blue);
+                if (p.kind == .location and !e.selected(p.id)) try o.outline(e, p.*, null, ui.water_blue);
+                if (p.kind.bridge() or p.kind == .iron_gate or p.roll_to != null) {
+                    try o.direction(e, p.*, bridgeSpan(e, p.*, bridges), if (e.selected(p.id)) ui.chosen else ui.water_blue);
+                }
             }
             for (e.selection.items) |id| {
                 const p = e.map.at(id) orelse continue;
-                try o.outline(e, p, ui.chosen);
+                try o.outline(e, p, bridgeSpan(e, p, bridges), ui.chosen);
             }
             o.selection_end = o.segments.items.len;
         }
         if (selection_changed or previous.?.hover != hover) {
             o.segments.shrinkRetainingCapacity(o.selection_end);
-            if (hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| try o.outline(e, p, ui.hover_ring);
+            if (hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| try o.outline(e, p, bridgeSpan(e, p, bridges), ui.hover_ring);
             o.ghost_from = o.segments.items.len;
         }
         o.segments.shrinkRetainingCapacity(o.ghost_from);
-        if (e.ghost) |g| try o.outline(e, g, if (e.ghost_state == .ok) ui.ghost_white else ui.refused);
+        if (e.ghost) |g| {
+            const color = if (e.ghost_state == .ok) ui.ghost_white else ui.refused;
+            const span = bridgeSpan(e, g, &.{});
+            try o.outline(e, g, span, color);
+            try o.direction(e, g, span, color);
+        }
         o.of = of;
     }
 
-    fn outline(o: *Outlines, e: *const editor.Editor, p: Placement, color: rl.Color) !void {
+    fn bridgeSpan(e: *const editor.Editor, p: Placement, bridges: []const Span) ?Span {
+        if (!p.kind.bridge()) return null;
+        for (bridges) |*span| if (span.id == p.id) return span.*;
+        return Span.of(p, e.builtGround(), .{});
+    }
+
+    fn direction(o: *Outlines, e: *const editor.Editor, p: Placement, bridge: ?Span, color: rl.Color) !void {
+        if (bridge) |span| {
+            const lift = v(0, arena.floor_y + 0.065, 0);
+            const from = span.deck(0, 0.08).add(lift);
+            const to = span.deck(0, @min(0.46, 0.08 + 1.6 / span.run)).add(lift);
+            try o.segments.appendSlice(gpa, &directionArrow(from, to, if (span.usable) color else ui.refused));
+        } else if (p.kind == .iron_gate) {
+            const facing = arena.masonry.Turn.of(p.yaw).forward();
+            const approach = facing.scale(arena.Gate.opening_side);
+            const near: f32 = 0.475;
+            const far = near + 1.2;
+            const from = e.overlayPoint(p.x + approach.x * far, p.z + approach.y * far).add(v(0, 0.06, 0));
+            const to = e.overlayPoint(p.x + approach.x * near, p.z + approach.y * near).add(v(0, 0.06, 0));
+            try o.segments.appendSlice(gpa, &directionArrow(from, to, color));
+        } else if (p.isDropBoulder()) {
+            const target = arena.DropBoulder.rollTarget(&p, e.builtGround().floor()) orelse return;
+            if (@abs(target[0] - p.x) + @abs(target[1] - p.z) <= arena.touch_eps) return;
+            const lift = v(0, 0.08, 0);
+            const from = e.overlayPoint(p.x, p.z).add(lift);
+            const to = e.overlayPoint(target[0], target[1]).add(lift);
+            try o.segments.appendSlice(gpa, &directionArrow(from, to, color));
+        }
+    }
+
+    fn outline(o: *Outlines, e: *const editor.Editor, p: Placement, bridge: ?Span, color: rl.Color) !void {
         if (p.kind == .location) {
             const r = p.region();
             return eachSide(&[_][2]f32{ .{ r.x0, r.z0 }, .{ r.x1, r.z0 }, .{ r.x1, r.z1 }, .{ r.x0, r.z1 } }, Unplaced{}, LocationOutline{ .e = e, .listed = .{ .outlines = o, .color = color } });
         }
-        if (p.kind.bridge()) {
-            const span = arena.bridge.Span.of(p, e.builtGround(), .{});
+        if (bridge) |span| {
             const shade = if (span.usable) color else ui.refused;
             const lift = v(0, arena.floor_y + 0.035, 0);
             const a = span.deck(-span.widthAt(0), 0).add(lift);
             const b = span.deck(span.widthAt(0), 0).add(lift);
             const c = span.deck(span.widthAt(1), 1).add(lift);
             const d = span.deck(-span.widthAt(1), 1).add(lift);
-            const arrow = span.deck(0, @min(0.28, 0.8 / span.run)).add(lift);
             try o.segments.appendSlice(gpa, &.{
-                .{ .a = a, .b = b, .color = ui.chosen },
+                .{ .a = a, .b = b, .color = shade },
                 .{ .a = b, .b = c, .color = shade },
                 .{ .a = c, .b = d, .color = shade },
                 .{ .a = d, .b = a, .color = shade },
-                .{ .a = a, .b = arrow, .color = ui.chosen },
-                .{ .a = b, .b = arrow, .color = ui.chosen },
             });
             return;
         }
@@ -760,7 +880,7 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     try eachSide(&unit_circle, Flat{ .center = marker, .radius = editor.start_marker.ring_radius }, Drawn{ .color = marker_color });
     const facing = sim.facingOf(e.map.start.yaw);
     const reach = editor.start_marker.facing_length;
-    rl.drawLine3D(marker, v(marker.x + facing.x * reach, marker.y, marker.z + facing.z * reach), marker_color);
+    Outlines.draw(&directionArrow(marker, v(marker.x + facing.x * reach, marker.y, marker.z + facing.z * reach), marker_color));
     Outlines.draw(outlines[view.outlines.ghost_from..]);
     const rim = view.rim.constSlice();
     if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| rl.drawLine3D(a, b, ui.floor_edge);
@@ -918,6 +1038,109 @@ test "a fixture-only bake reuses the current surface and refreshes arena cache i
     const arena_serial = area.groundMap().serial;
     try std.testing.expect(arena_serial != editor_serial and arena_serial != previous_serial);
     try std.testing.expectEqual(arena_serial, renderer.grove.ground_serial);
+
+    e.map.get(gate).?.x += 1;
+    e.touchGeometry(gate, .gate);
+    try view.sync(&e, &renderer, area);
+    const staged_version = area.version();
+    try view.startBake(&e, &renderer.grove, .{}, area);
+    view.finishBake(&e, &renderer, area);
+    try std.testing.expectEqual(@as(usize, 2), view.bakes);
+    try std.testing.expectEqual(staged_version, area.version());
+    try std.testing.expectEqual(@as(f32, 3), area.gates()[0].x);
+
+    e.arm(.{ .cover = .dirt });
+    e.paint(0.25, 0.25, false);
+    try std.testing.expect(e.builtGround().cover_version != area.groundMap().cover_version);
+    try view.startBake(&e, &renderer.grove, .{}, area);
+    view.finishBake(&e, &renderer, area);
+    try std.testing.expectEqual(@as(usize, 3), view.bakes);
+    try std.testing.expectEqual(staged_version + 1, area.version());
+    try std.testing.expectEqual(e.builtGround().cover_version, area.groundMap().cover_version);
+}
+
+test "live yaw and lean refresh sight and shadows while an older bake finishes" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .wall, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 0.25, .top = 3 } });
+    var renderer: lighting.Renderer = undefined;
+    renderer.grove = try grove.Mesh.generate(&e.map, .{}, area.cuts());
+    defer renderer.grove.deinit();
+    var view = View{};
+    defer view.deinit();
+    try view.adopt(&e, &renderer, area);
+
+    const wall = e.map.at(id).?;
+    var collection = Collection{ .recipes = .{} };
+    try view.specimens.put(gpa, Key.of(wall, &collection, area), .{
+        .batch = try grove.localBatch(wall, .{}, area.cuts().fitting(wall)),
+        .used = 0,
+    });
+
+    const Probe = struct {
+        fn blocks(area_: *arena.Arena, x: f32, z: f32) bool {
+            for (area_.sightBlocksAt(1.6, .observer)) |box| if (box.contains(x, z)) return true;
+            return false;
+        }
+
+        fn turn(_: void, p: *Placement) void {
+            p.yaw = 90;
+        }
+
+        fn tilt(_: void, p: *Placement) void {
+            p.lean = 30;
+            p.lean_dir = 90;
+        }
+    };
+    const ground = area.groundMap().serial;
+    const first = area.sightRevision();
+    const across: f32 = 0.7;
+    try std.testing.expect(!Probe.blocks(area, 0, across) and Probe.blocks(area, across, 0));
+
+    e.select(id, false);
+    try e.beginGesture();
+    e.editSelection({}, Probe.turn);
+    try view.frame(&e, &renderer, .{}, 0, area);
+    try std.testing.expect(!area.sightRevision().eql(first));
+    try std.testing.expectEqual(ground, area.groundMap().serial);
+    try std.testing.expect(Probe.blocks(area, 0, across) and !Probe.blocks(area, across, 0));
+    const stand = v(0.93, 0, across);
+    try std.testing.expectEqual(@as(?V, stand), area.playtestStart(stand));
+    try std.testing.expect(renderer.scene.?.moved);
+    const turned = view.casters.items[0].matrix;
+    try e.endGesture();
+    const snapshot = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    const bake = try gpa.create(Bake);
+    bake.* = .{
+        .mesh = snapshot,
+        .replacements = .initEmpty(),
+        .stamp = view.stamp,
+        .ground_serial = e.builtGround().serial,
+        .result = {},
+        .done = .init(true),
+    };
+    view.bake = bake;
+
+    try e.beginGesture();
+    e.editSelection({}, Probe.tilt);
+    try view.frame(&e, &renderer, .{}, 0, area);
+    try std.testing.expectEqual(@as(usize, 1), view.bakes);
+    try std.testing.expectEqual(ground, area.groundMap().serial);
+    try std.testing.expect(view.live.contains(id));
+    try std.testing.expect(!Probe.blocks(area, 0, across) and Probe.blocks(area, stand.x, across));
+    try std.testing.expect(renderer.scene.?.moved);
+    try std.testing.expect(!std.meta.eql(turned, view.casters.items[0].matrix));
+    const x = stand.x;
+    try std.testing.expect(!area.clearStrike(v(x, 1.6, -3), v(x, 1.6, 3)));
+    try std.testing.expect(area.clearStrike(v(0, 1.6, -3), v(0, 1.6, 3)));
+    const adjusted = area.playtestStart(stand);
+    try std.testing.expect(adjusted == null or !std.meta.eql(adjusted.?, stand));
+    try e.endGesture();
+    _ = try e.undo();
+    try view.frame(&e, &renderer, .{}, 0, area);
+    try std.testing.expect(Probe.blocks(area, 0, across) and !Probe.blocks(area, stand.x, across));
 }
 
 test "moving the hero start and placing a foe updates the posed actors without a grove bake" {
@@ -1032,7 +1255,7 @@ test "placing a location updates outlines without reloading the arena or baking"
 
     _ = try e.place(.{ .kind = .location, .x = 3, .z = 4, .shape = .{ .w = 4, .d = 2 } });
     try view.frame(&e, &renderer, .{}, bake_delay, area);
-    try view.outlines.track(&e, null);
+    try view.outlines.track(&e, null, &.{});
     try std.testing.expectEqual(@as(usize, 4), view.outlines.segments.items.len);
     try std.testing.expect(view.bake == null and !view.stale and view.live.count() == 0);
     try view.flush(&e, &renderer, .{}, area);
@@ -1049,20 +1272,20 @@ test "outlines rebuild only when the selection, hover, ghost or scene changes" {
     var o = Outlines{};
     defer o.segments.deinit(gpa);
     e.select(a, false);
-    try o.track(&e, null);
+    try o.track(&e, null, &.{});
     const arch_only = o.segments.items.len;
     try std.testing.expect(arch_only > 0 and o.ghost_from == arch_only);
-    try o.track(&e, null);
+    try o.track(&e, null, &.{});
     try std.testing.expectEqual(@as(usize, 1), o.builds);
-    try o.track(&e, a);
+    try o.track(&e, a, &.{});
     try std.testing.expectEqual(arch_only, o.segments.items.len);
-    try o.track(&e, b);
+    try o.track(&e, b, &.{});
     try std.testing.expectEqual(arch_only + ring_segments, o.segments.items.len);
     e.ghost = .{ .kind = .tree, .x = -6, .z = 0 };
-    try o.track(&e, b);
+    try o.track(&e, b, &.{});
     try std.testing.expectEqual(arch_only + 2 * ring_segments, o.segments.items.len);
     try std.testing.expectEqual(arch_only + ring_segments, o.ghost_from);
-    try o.track(&e, b);
+    try o.track(&e, b, &.{});
     try std.testing.expectEqual(@as(usize, 4), o.builds);
     try std.testing.expectEqual(@as(usize, 1), o.selection_builds);
     e.editSelection(@as(f32, 2), struct {
@@ -1070,9 +1293,53 @@ test "outlines rebuild only when the selection, hover, ghost or scene changes" {
             p.x = x;
         }
     }.move);
-    try o.track(&e, b);
+    try o.track(&e, b, &.{});
     try std.testing.expectEqual(@as(usize, 5), o.builds);
     try std.testing.expectEqual(@as(usize, 2), o.selection_builds);
+}
+
+test "an unselected iron gate shows its approach arrow and reversing the opening side updates it" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .iron_gate, .x = 2, .z = 3, .yaw = 360 * (1 << 25) });
+    _ = e.groundNow();
+    var outlines = Outlines{};
+    defer outlines.segments.deinit(gpa);
+    try outlines.track(&e, null, &.{});
+    try std.testing.expectEqual(@as(usize, 3), outlines.segments.items.len);
+    const approach = outlines.segments.items[0];
+    try std.testing.expect(approach.a.z < approach.b.z and approach.b.z < 3);
+
+    const menu = e.menu(.{ .x = 0, .y = 0 }, id, null).?;
+    try std.testing.expect(std.mem.indexOfScalar(editor.Action, menu.actions.constSlice(), .reverse_gate) != null);
+    try menu.choose(&e, .reverse_gate);
+    try outlines.track(&e, null, &.{});
+    const reversed = outlines.segments.items[0];
+    try std.testing.expect(reversed.a.z > reversed.b.z and reversed.b.z > 3);
+    _ = try e.undo();
+    try outlines.track(&e, null, &.{});
+    try std.testing.expectEqual(approach.a, outlines.segments.items[0].a);
+    try std.testing.expectEqual(approach.b, outlines.segments.items[0].b);
+}
+
+test "a rolling boulder arrow points to its impact inside the playable floor" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const location = world.boundedName("fall");
+    _ = try e.place(.{ .kind = .location, .x = 2, .z = 3, .location_name = location });
+    const id = try e.place(.{ .kind = .boulder, .x = 2, .z = 3, .location_name = location, .roll_to = .{ 48, 3 } });
+    _ = e.groundNow();
+    var outlines = Outlines{};
+    defer outlines.segments.deinit(gpa);
+    try outlines.direction(&e, e.map.at(id).?, null, .white);
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&e.map);
+    const impact = scene.dropBoulders()[0].impactPoint();
+    const arrow = outlines.segments.items[0];
+    try std.testing.expect(impact.x < 48);
+    try std.testing.expectEqual(impact.x, arrow.b.x);
+    try std.testing.expectEqual(impact.z, arrow.b.z);
 }
 
 test "a flat location uses one segment per edge and raised terrain retains the samples" {
@@ -1081,7 +1348,7 @@ test "a flat location uses one segment per edge and raised terrain retains the s
     _ = try e.place(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 20, .d = 20 } });
     var outlines = Outlines{};
     defer outlines.segments.deinit(gpa);
-    try outlines.track(&e, null);
+    try outlines.track(&e, null, &.{});
     try std.testing.expectEqual(@as(usize, 4), outlines.segments.items.len);
     const corners = [_]V{ e.overlayPoint(-10, -10), e.overlayPoint(10, -10), e.overlayPoint(10, 10), e.overlayPoint(-10, 10) };
     for (outlines.segments.items, 0..) |segment, i| {
@@ -1091,7 +1358,7 @@ test "a flat location uses one segment per edge and raised terrain retains the s
     arena.terrain.paint(&e.map, -0.5, 0.5, -10.5, -9.5, 1);
     e.ground_stale = true;
     _ = e.groundNow();
-    try outlines.track(&e, null);
+    try outlines.track(&e, null, &.{});
     try std.testing.expectEqual(4 * arena.terrain.halfCellSteps(20, 0), outlines.segments.items.len);
     try std.testing.expect(outlines.segments.items[40].a.y > corners[0].y);
 }
@@ -1183,6 +1450,9 @@ test "fixture ghosts invalidate cached shadows when placed, moved or removed" {
         try std.testing.expect(!view.fixtureGhostMoved(null));
     }
     try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = .tree, .x = 1, .z = 2 }));
+    try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = .iron_gate, .x = 1, .z = 2 }));
+    try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = .iron_gate, .x = 2, .z = 2 }));
+    try std.testing.expect(!view.fixtureGhostMoved(null));
 }
 
 test "terrain edits compare object heights and plant footings to the latest bake" {
@@ -1208,6 +1478,8 @@ test "terrain edits compare object heights and plant footings to the latest bake
     try std.testing.expectEqual(e.map.at(id).?, worker.mesh.world.at(id).?);
     var baked = try grove.Mesh.generate(&e.map, .{}, &.{});
     defer baked.deinit();
+    try std.testing.expectEqual(baked.trees.vertices.len, worker.mesh.trees.vertices.len);
+    for (baked.trees.vertices, worker.mesh.trees.vertices) |expected, actual| try std.testing.expectEqual(expected, actual);
     try std.testing.expect(flat != view.seats and !view.stale);
     e.paint(-15.25, 0.25, false);
     try std.testing.expect(view.groundChanged(&e, &baked) and !view.stale);

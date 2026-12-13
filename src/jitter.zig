@@ -62,7 +62,7 @@ fn scaleRange(kind: Kind) Range {
 
 pub fn bounds(kind: Kind) Bounds {
     return .{
-        .yaw = if (kind.turns() and !kind.landform() and !kind.cliff() and !kind.bridge()) .{ .lo = 0, .hi = 360 } else still,
+        .yaw = if (kind.turns() and !kind.affectsTerrain() and !kind.bridge() and kind != .iron_gate) .{ .lo = 0, .hi = 360 } else still,
         .lean = .{ .lo = 0, .hi = leanLimit(kind) },
         .scale = scaleRange(kind),
     };
@@ -104,7 +104,7 @@ pub fn newSeed(random: std.Random) u64 {
 pub fn reroll(p: Placement, random: std.Random) Placement {
     const fresh = roll(p.kind, random, p.x, p.z);
     var next = p;
-    if (!p.kind.sited() and !p.kind.bridge()) next.yaw = fresh.yaw;
+    if (!p.kind.sited() and !p.kind.bridge() and p.kind != .iron_gate) next.yaw = fresh.yaw;
     next.lean = fresh.lean;
     next.lean_dir = fresh.lean_dir;
     next.scale = fresh.scale;
@@ -136,7 +136,7 @@ pub const Shape = union(enum) {
 };
 
 pub const Footprint = struct {
-    shapes: [@max(masonry.max_stones, arena.Gate.pillar_count)]Shape = undefined,
+    shapes: [@max(masonry.max_stones, arena.Gate.pillar_count + 1)]Shape = undefined,
     len: usize = 0,
 
     fn add(f: *Footprint, s: Shape) void {
@@ -203,13 +203,25 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });
         },
-        .arch => {
-            var boxes: std.BoundedArray(arena.Block, masonry.max_stones) = .{};
-            arena.addFabric(&boxes, &masonry.Fabric.build(arena.siteOf(p)), p.lift) catch unreachable;
-            for (boxes.constSlice()) |box| f.add(.{ .box = box });
+        .arch, .pier, .wall => {
+            const site = arena.siteOf(p);
+            if (site.lean.angle != 0) {
+                const fabric = masonry.Fabric.build(site);
+                for (fabric.stones[0..fabric.count]) |stone| {
+                    const box = site.bodyBox(stone, 0) orelse continue;
+                    f.add(.{ .box = box });
+                }
+            } else if (p.kind == .arch) {
+                var boxes: std.BoundedArray(arena.Block, masonry.max_stones) = .{};
+                arena.addFabric(&boxes, &masonry.Fabric.build(site), p.lift) catch unreachable;
+                for (boxes.constSlice()) |box| f.add(.{ .box = box });
+            } else f.add(.{ .box = site.bounds() });
         },
-        .pier, .wall => f.add(.{ .box = arena.siteOf(p).bounds() }),
-        .gate => for (arena.gateOf(p).pillars()) |pillar| f.add(.{ .box = pillar }),
+        .gate, .iron_gate => {
+            const gate = arena.gateOf(p);
+            for (gate.pillars()) |pillar| f.add(.{ .box = pillar });
+            if (gate.panel()) |panel| f.add(.{ .box = panel });
+        },
         // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
         .ramp, .ladder, .fish, .trunk_bridge, .snag_bridge, .location => {},
         .plank, .floating_plank, .floating_crate, .floating_barrel => {},

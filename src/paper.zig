@@ -50,8 +50,8 @@ pub const Fixture = struct {
     }
 
     // Every vertex carries the ground-fixture tag, so the terrain pass shades it by its own colors.
-    pub fn uv(_: Fixture, _: u8, _: V) rl.Vector2 {
-        return .{ .x = 0, .y = @import("ground_art.zig").plain_tag };
+    pub fn uv(_: Fixture, band: u8, at: V) rl.Vector2 {
+        return if (band == 0) .{ .x = 0, .y = @import("ground_art.zig").plain_tag } else file.uv(band, at);
     }
 };
 
@@ -67,6 +67,7 @@ pub const Motes = struct {
     rise: f32,
     drop: f32,
     curl: f32 = 0,
+    angle_step: f32 = @import("calc.zig").golden_angle,
     floored: bool = false,
     width: f32,
     shrink: f32,
@@ -92,7 +93,7 @@ pub const Motes = struct {
             const age = @mod(clock + k / n, 1);
             const shown = opacity * calc.ease(age, 0, m.fade_in) * (1 - age * age);
             if (shown <= 0) continue;
-            const angle = spin + k * calc.golden_angle;
+            const angle = spin + k * m.angle_step;
             const head_width = m.width * (1 - m.shrink * age);
             var spine: [segments + 1]V = undefined;
             for (&spine, 0..) |*p, s| p.* = m.at(center, base_y, angle, age - span * @as(f32, @floatFromInt(s)) / segments);
@@ -314,6 +315,27 @@ pub fn strip(p: anytype, low: []const V, high: []const V, cap: ?V, color: Pigmen
 
 pub fn fan(p: anytype, center: V, edge: []const V, color: Pigment(@TypeOf(p))) void {
     for (edge, 0..) |a, i| p.tri(center, a, edge[(i + 1) % edge.len], color);
+}
+
+pub const FeatherEdge = struct { inner: V, outer: V, color: rl.Color };
+
+pub inline fn featheredSector(center: V, center_color: rl.Color, edge_color: rl.Color, a: FeatherEdge, b: FeatherEdge) void {
+    var clear = edge_color;
+    clear.a = 0;
+    colorVertex(center, center_color);
+    colorVertex(a.inner, a.color);
+    colorVertex(b.inner, b.color);
+    colorVertex(a.inner, a.color);
+    colorVertex(a.outer, clear);
+    colorVertex(b.outer, clear);
+    colorVertex(a.inner, a.color);
+    colorVertex(b.outer, clear);
+    colorVertex(b.inner, b.color);
+}
+
+pub inline fn colorVertex(at: V, color: rl.Color) void {
+    gl.rlColor4ub(color.r, color.g, color.b, color.a);
+    gl.rlVertex3f(at.x, at.y, at.z);
 }
 
 pub fn oval(p: anytype, center: V, radii: V, color: Pigment(@TypeOf(p))) void {

@@ -307,13 +307,23 @@ const ObstacleSamples = struct {
 fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) ?arena.Block {
     const radius = actor_radius - touch_eps;
     for (c.gates.constSlice()) |gate| {
-        const box = gate.lintel();
-        var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
-        while (samples.next(ground)) |point| {
-            if (crossesBox(point, point, box, radius) and gate.lintelAtFeet(point.y) != null) return box;
+        for (gate.overhead()) |obstacle| {
+            const box = obstacle orelse continue;
+            var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
+            while (samples.next(ground)) |point| {
+                if (!arena.Gate.spansBody(box, point.y) or !crossesBox(point, point, box, radius)) continue;
+                if (!gate.iron) return box;
+                var frame = box;
+                frame.w = arena.Gate.iron_half_span;
+                frame.d = @max(box.d, arena.Gate.iron_post_half);
+                return frame;
+            }
         }
     }
-    for (c.uneven_ruins.constSlice()) |i| {
+    if (c.uneven_ruins.count() == 0) return null;
+    var nearby_ruins = c.ruinsNear(a, b, radius);
+    while (nearby_ruins.next()) |i| {
+        if (!c.uneven_ruins.isSet(i)) continue;
         const ruin = &c.ruins.constSlice()[i];
         const box = ruin.bounds;
         var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
@@ -616,6 +626,31 @@ test "pursuit rejects a shorter waypoint behind a cliff" {
     try std.testing.expect(ground.direct(.{ from.x, from.y, from.z }, .{ first.x, first.z }));
 }
 
+test "pursuit walks around a closed iron gate and through an open one" {
+    var map = world.World{ .floor_w = 12, .floor_d = 12 };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .iron_gate, .x = 0, .z = 0 });
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+
+    const from = v(0, 0, -2);
+    const goal = v(0, 0, 2);
+    const stride: f32 = 0.05;
+    var pos = from;
+    for (0..800) |_| {
+        const next = scene.pursuitTarget(pos, goal, false, null);
+        const step = calc.dirXZ(pos, next).scale(@min(stride, distXZ(pos, next)));
+        pos = scene.move(pos, pos.add(step));
+        if (distXZ(pos, goal) <= stride) break;
+    }
+    try std.testing.expect(distXZ(pos, goal) <= stride);
+
+    scene.openGate(0);
+    scene.advanceGates(arena.Gate.lift_time);
+    try std.testing.expectEqual(goal, scene.pursuitTarget(from, goal, false, null));
+}
+
 test "pursuit routes around successive walls on uneven terrain" {
     var map = world.World{ .floor_w = 12, .floor_d = 12 };
     defer map.deinit();
@@ -627,7 +662,7 @@ test "pursuit routes around successive walls on uneven terrain" {
     const scene = try arena.Arena.create();
     defer scene.destroy();
     try scene.load(&map);
-    try std.testing.expectEqual(@as(usize, 2), scene.loaded_layout.uneven_ruins.len);
+    try std.testing.expectEqual(@as(usize, 2), scene.loaded_layout.uneven_ruins.count());
 
     var pos = v(0, 0, -4);
     const goal = v(0, 0, 4);

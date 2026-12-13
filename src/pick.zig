@@ -52,6 +52,7 @@ pub fn placementBound(p: Placement) Bound {
         .arch, .pier, .wall => .{ p.shape.top, @max(p.shape.w, p.shape.top / 2) },
         .brazier => .{ 0.75 * s, 0.5 * s },
         .gate => .{ arena.lintel_y + arena.lintel_size.y / 2, arena.pillar_x + arena.pillar_width / 2 },
+        .iron_gate => .{ arena.Gate.iron_post_height, arena.Gate.iron_half_span },
         .ramp => .{ 0.6, @max(p.shape.w, p.shape.d) },
         .location => .{ 0, 0.3 },
         .ladder => .{ 1.6, 0.45 },

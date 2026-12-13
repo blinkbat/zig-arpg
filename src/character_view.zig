@@ -1,3 +1,7 @@
+const prompts = @import("prompt_text.zig");
+const Icon = prompts.Icon;
+const vertical = Icon.up.text() ++ " " ++ Icon.down.text();
+const horizontal = Icon.west.text() ++ " " ++ Icon.east.text();
 const std = @import("std");
 const rl = @import("raylib");
 const game = @import("game.zig");
@@ -117,7 +121,11 @@ pub const State = struct {
         const fade_step = dt / fade_seconds;
         s.closing = s.closing or input.back or input.pause or input.tome or pressed(input, mouse, panel.back());
         s.opacity = calc.approach(s.opacity, if (s.closing) 0 else 1, fade_step, fade_step);
-        if (s.closing) return s.opacity == 0;
+        if (s.closing) {
+            if (s.opacity > 0) return false;
+            if (s.page.isTome()) g.finishTome();
+            return true;
+        }
         s.advancePage(fade_step);
         const tabs = s.page.tabs();
         for (tabs, 0..) |page, i| {
@@ -143,17 +151,9 @@ pub const State = struct {
                 if (activate or rotate) {
                     var loadout = g.configuredLoadout();
                     if (activate and loadout.slot(hand) != slot) loadout.select(hand, slot);
-                    if (rotate and g.gear_access != .unarmed) {
+                    if (rotate) {
                         const forward = if (clicked) next else !input.left;
-                        var item = calc.cycle(rules.Item, loadout.item(hand, slot), forward);
-                        while (!g.gear_access.allows(item)) item = calc.cycle(rules.Item, item, forward);
-                        if (g.gear_access == .sword and item == .sword) {
-                            for (gear_slots) |entry| {
-                                const old_hand, const old_slot = entry;
-                                if (loadout.item(old_hand, old_slot) == .sword) loadout.put(old_hand, old_slot, .empty);
-                            }
-                        }
-                        loadout.put(hand, slot, item);
+                        loadout.cycleItem(hand, slot, g.gear_access, forward);
                     }
                     g.editLoadout(loadout);
                 }
@@ -272,8 +272,8 @@ pub const State = struct {
                 const hint = std.fmt.bufPrintZ(&buf, "Activate slot ({s})", .{controls.bindings.model.hint(pad)}) catch unreachable;
                 button(font, p.equip(), if (current) "Slot selected" else hint, !current, alpha);
                 const gear_hint = if (g.gear_access == .unarmed)
-                    (if (pad) "D-pad   Select slot" else "Up / Down   Select slot")
-                else if (pad) "D-pad   Select slot / Change item" else "Up / Down   Select slot     Left / Right   Change item";
+                    (if (pad) comptime Icon.dpad.text() ++ "   Select slot" else vertical ++ "   Select slot")
+                else if (pad) comptime Icon.dpad.text() ++ "   Select slot / Change item" else vertical ++ "   Select slot     " ++ horizontal ++ "   Change item";
                 hud.label(font, gear_hint, p.x + 45, p.y + 400, 18, 0, dim);
             },
             .passives => s.drawTree(font, g, p, pad, alpha),

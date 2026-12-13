@@ -1,3 +1,4 @@
+const prompts = @import("prompt_text.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const V = rl.Vector2;
@@ -47,6 +48,10 @@ fn loadPanelPaper() !rl.Texture2D {
 }
 
 pub fn panel(bounds: R, fill: C) void {
+    paper(bounds, faded(fill, 0.9));
+}
+
+pub fn paper(bounds: R, fill: C) void {
     if (fill.a == 0 or bounds.width <= 0 or bounds.height <= 0) return;
     const ink_color = C.init(fill.r *| 2 +| 8, fill.g *| 2 +| 8, fill.b *| 2 +| 8, fill.a);
     const grain_scale = 0.9;
@@ -55,20 +60,27 @@ pub fn panel(bounds: R, fill: C) void {
 }
 
 pub fn panelBorder(bounds: R, alpha: u8) void {
-    if (alpha == 0 or bounds.width <= 0 or bounds.height <= 0) return;
+    drawBorder(bounds, C.init(255, 255, 255, alpha), false);
+}
+
+pub fn smallBorder(bounds: R, tint: C) void {
+    drawBorder(bounds, tint, true);
+}
+
+fn drawBorder(bounds: R, tint: C, force_small: bool) void {
+    if (tint.a == 0 or bounds.width <= 0 or bounds.height <= 0) return;
     const transform = rl.gl.rlGetMatrixModelview();
     const scale = if (transform.m0 > 0) transform.m0 else 1;
     const x = @round(bounds.x * scale + transform.m12);
     const y = @round(bounds.y * scale + transform.m13);
     const w = @round((bounds.x + bounds.width) * scale + transform.m12) - x;
     const h = @round((bounds.y + bounds.height) * scale + transform.m13) - y;
-    const ornate = w >= 64 and h >= 48;
+    const ornate = !force_small and w >= 64 and h >= 48;
     const tex = if (ornate) large else small;
     const corner: f32 = if (ornate) 9 else 4;
     if (w < 2 * corner or h < 2 * corner) return;
     const cols = FrameAxis.init(@floatFromInt(tex.width), w, corner);
     const rows = FrameAxis.init(@floatFromInt(tex.height), h, corner);
-    const tint = C.init(255, 255, 255, alpha);
     for (0..3) |row| for (0..3) |col| {
         if (row == 1 and col == 1) continue;
         var dy: f32 = 0;
@@ -169,10 +181,6 @@ pub fn flaskIcon(fill: C, cx: f32, cy: f32, span: f32, filled: f32, opacity: f32
     }
 }
 
-pub fn equipmentSize() V {
-    return V.init(@floatFromInt(large.width), @floatFromInt(large.height));
-}
-
 pub fn frame(cx: f32, cy: f32, ornate: bool, opacity: f32) void {
     const tex = if (ornate) large else small;
     const w: f32 = @floatFromInt(tex.width);
@@ -196,11 +204,13 @@ fn ink(color: C, t: f32) C {
 }
 
 pub const Align = enum {
+    left,
     center,
     right,
 
     fn share(a: Align) f32 {
         return switch (a) {
+            .left => 0,
             .center => 0.5,
             .right => 1,
         };
@@ -208,7 +218,7 @@ pub const Align = enum {
 };
 
 pub fn alignX(font: rl.Font, s: [:0]const u8, x: f32, size: f32, spacing: f32, a: Align) f32 {
-    return x - rl.measureTextEx(font, s, size, spacing).x * a.share();
+    return x - prompts.width(font, s, size, spacing) * a.share();
 }
 
 pub fn engraved(font: rl.Font, s: [:0]const u8, cx: f32, y: f32, size: f32, spacing: f32, color: C) void {
@@ -217,6 +227,7 @@ pub fn engraved(font: rl.Font, s: [:0]const u8, cx: f32, y: f32, size: f32, spac
 
 pub fn engravedAt(font: rl.Font, s: [:0]const u8, at: f32, anchor: Align, y: f32, size: f32, spacing: f32, color: C) void {
     var x = alignX(font, s, at, size, spacing, anchor);
+    if (prompts.has(s)) return prompts.draw(font, s, V.init(x, y), size, spacing, color, C.init(0, 0, 0, @intCast(@as(u16, color.a) * 200 / 255)));
     shadow(font, s, x, y, size, spacing, color);
     const scale = size / @as(f32, @floatFromInt(font.baseSize));
     const tw: f32 = @floatFromInt(font.texture.width);

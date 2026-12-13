@@ -1,3 +1,5 @@
+const prompts = @import("prompt_text.zig");
+const Icon = prompts.Icon;
 const arena = @import("arena.zig");
 const std = @import("std");
 const rl = @import("raylib");
@@ -264,7 +266,6 @@ pub const palette = [_]Entry{
     .nested(.arch),
     .nested(.pier),
     .nested(.wall),
-    .nested(.gate),
     .place(.brazier),
     .nested(.standing_torch),
     .nested(.wall_torch),
@@ -275,11 +276,10 @@ pub const palette = [_]Entry{
     .nested(.ramp),
     .nested(.ladder),
     .nested(.cave),
-    .nested(.vine_cave),
     .nested(.cliff_vines),
-    .nested(.cave_exit),
     .nested(.location),
     .place(.chest),
+    .place(.iron_gate),
     .place(.crystal),
     .place(.cracked_soul),
 };
@@ -303,11 +303,15 @@ test "each rail menu fits above the group controls and file buttons" {
     try std.testing.expect(last_row.y + last_row.height < fileButton(view, .new).y);
 }
 
-test "the palette places every kind once" {
+test "the palette lists one cave door and each other placeable kind once" {
     for (std.enums.values(Kind)) |kind| {
         var n: usize = 0;
         for (palette) |entry| n += @intFromBool(std.meta.eql(entry.armed, editor.Armed{ .kind = kind }));
-        try std.testing.expectEqual(@as(usize, 1), n);
+        const count: usize = switch (kind) {
+            .gate, .vine_cave, .cave_exit => 0,
+            else => 1,
+        };
+        try std.testing.expectEqual(count, n);
     }
 }
 
@@ -382,7 +386,18 @@ fn groupStep(row: rl.Rectangle, plus: bool) rl.Rectangle {
 }
 
 fn backButton(view: hud.View) rl.Rectangle {
-    return ui.railRow(ui.footerY(view), ui.back_button_height);
+    var row = ui.railRow(ui.footerY(view), ui.back_button_height);
+    row.width = 64;
+    return row;
+}
+
+fn playButton(view: hud.View) rl.Rectangle {
+    const back = backButton(view);
+    const inset = back.width + file_gap;
+    var row = ui.railRow(back.y, back.height);
+    row.x += inset;
+    row.width -= inset;
+    return row;
 }
 
 pub const Tab = enum { object, look, script };
@@ -394,14 +409,14 @@ fn tabButton(view: hud.View, t: Tab) rl.Rectangle {
 const Unselected = struct {
     heading: [:0]const u8 = "Nothing selected",
     settings: []const Setting = &.{},
-    hint: [2][:0]const u8 = .{ "Pick a kind on the left to place,", "or click an object to select it." },
+    hint: [2][:0]const u8 = .{ "Pick a kind on the left to place,", Icon.left.text() ++ " Select an object." },
 };
 
 fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
-        .water => .{ .heading = armedLabel(armed).?, .hint = .{ "Click a basin to fill it to its rim,", "Shift+click water to drain it." } },
+        .water => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " Fill basin", comptime controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Drain water" } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
         .none, .kind, .start => .{},
     };
@@ -495,7 +510,7 @@ const LinkFields = struct {
     }
 
     fn optionNames(d: *const LinkFields, e: *const editor.Editor, field: usize) ![][]const u8 {
-        if (d.mode == .link_door and field == 0) return e.store.list(gpa);
+        if (d.mode == .link_door and field == 0) return e.store.listDestinations(gpa);
         const map = d.values[0].constSlice();
         const local = d.mode == .drop_on_location or e.localDestination(map);
         var remote: world.World = undefined;
@@ -661,27 +676,28 @@ pub const Panel = struct {
         } } });
     }
 
-    pub fn update(p: *Panel, e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, menu: controls.MenuInput, size: rl.Vector2, pointer: rl.Vector2, dt: f32, area: *arena.Arena) !Request {
+    pub fn update(p: *Panel, e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, frame: controls.Frame, size: rl.Vector2, dt: f32, area: *arena.Arena) !Request {
         const view = ui.view(size);
-        const mouse = view.toView(pointer);
+        const mouse = view.toView(frame.pointer);
+        const menu = frame.menu;
         const click = menu.mouse_pressed;
         if (click) try look.settle(e);
-        if (p.prompt != null) return p.updatePrompt(e, view, editor_input.Input.sample(e.orbit.camera(), .{}, menu, true, false, dt), area);
+        if (p.prompt != null) return p.updatePrompt(e, view, editor_input.Input.sample(e.orbit.camera(), .{}, frame, size, true, false, dt), area);
         if (p.gauge) |*g| {
             const water = g.gauge.water();
             if (menu.mouse_down) {
                 const gauges = gaugesFor(e);
                 const i = g.gauge.index(gauges.constSlice()) orelse {
-                    p.gauge = null;
                     if (!water) try e.endGesture();
+                    p.dropGauge();
                     return .none;
                 };
                 const track = gaugeTrack(view, i);
                 if (!g.started and editor_tool.dragged(mouse.x - g.press_x, 0)) g.started = true;
                 if (g.started) setGauge(e, draft, g.gauge, ui.valueAt(g.gauge.range(e.leadKind()), track, mouse.x));
             } else {
-                p.gauge = null;
                 if (!water) try e.endGesture();
+                p.dropGauge();
             }
             return .none;
         }
@@ -733,6 +749,7 @@ pub const Panel = struct {
             .save_as => return .save_as,
         };
         if (rl.checkCollisionPointRec(mouse, backButton(view))) return .{ .transition = .leave };
+        if (rl.checkCollisionPointRec(mouse, playButton(view))) return .playtest;
         for (std.enums.values(Tab)) |t| if (rl.checkCollisionPointRec(mouse, tabButton(view, t))) {
             if (t == .script) return .script;
             if (t == .object) look.setIsolated(false);
@@ -854,14 +871,10 @@ pub const Panel = struct {
                 };
             },
             .new => |*n| {
-                for (in.typed.constSlice()) |c| {
-                    if (!world.validMapNameByte(c) or n.name.len == n.name.capacity()) continue;
-                    n.name.appendAssumeCapacity(std.ascii.toLower(c));
-                    n.name_error = null;
-                }
-                if (in.backspace and n.name.len > 0) {
-                    n.name.len -= 1;
-                    n.name_error = null;
+                if (in.typed.len != 0 or in.backspace) {
+                    const previous = n.name;
+                    editName(&n.name, in, .filename);
+                    if (!std.mem.eql(u8, previous.constSlice(), n.name.constSlice())) n.name_error = null;
                 }
                 for (std.enums.values(Dimension), 0..) |setting, i| {
                     const track = promptTrack(box, i);
@@ -893,7 +906,7 @@ pub const Panel = struct {
                 if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
             },
             .title => |*value| {
-                editName(value, in, false);
+                editName(value, in, .title);
                 if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
                     try e.setMapTitle(value.constSlice());
                     p.closePrompt();
@@ -958,7 +971,7 @@ pub const Panel = struct {
                         return .none;
                     };
                 } else if (in.typed.len != 0 or in.backspace) {
-                    editName(&d.values[0], in, true);
+                    editName(&d.values[0], in, .identifier);
                     d.message = null;
                 }
                 if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
@@ -1009,11 +1022,10 @@ pub const Panel = struct {
         defer rl.endMode2D();
         hud.borderedPanel(rl.Rectangle.init(0, 0, rail, view.h), forest);
         text(font, "Map Editor", rail_x, 14, Size.title, pale);
-        const modified = "  *";
-        var buf: [world.name_capacity + modified.len + 1]u8 = undefined;
+        var buf: MapTitleText = undefined;
         const name = if (e.map.name.len > 0) e.map.name.constSlice() else if (e.name.len > 0) e.name.constSlice() else "Name map";
-        const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ name, if (e.dirty) modified else "" }) catch unreachable;
-        ui.labeledTile(font, map_title_button, hud.fitText(font, title, map_title_button.width - 16, Size.body), 8, ui.railColors(false), Size.body);
+        const title = shownMapTitle(font, &buf, name, e.dirty);
+        ui.labeledTile(font, map_title_button, title, 8, ui.railColors(false), Size.body);
         button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         for (std.enums.values(Group)) |g| {
             const on = g == look.model.group();
@@ -1037,16 +1049,16 @@ pub const Panel = struct {
         }
         for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), if (action == .save_as) "Save As" else ui.tagTitle(action), if (action == .save) .{ .fill = confirm, .ink = forest } else ui.railColors(false), Size.tab);
         button(font, backButton(view), "Back", ui.railColors(false), Size.body);
+        button(font, playButton(view), editor.Action.play_here.label(), ui.accent, Size.body);
         drawMessage(e, font, view);
         if (look.isolated) {
-            text(font, "Drag to orbit", viewport_text_x, 12, Size.body, pen);
+            text(font, comptime Icon.left.text() ++ " Drag to orbit", viewport_text_x, 12, Size.body, pen);
         } else if (e.armed == .cover) {
-            text(font, "Drag to paint    Shift+drag to restore " ++ comptime wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
+            text(font, comptime Icon.left.text() ++ " Paint    " ++ controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
         } else if (e.armed == .kind and e.armed.kind == .location) {
-            text(font, "Drag to draw a location", viewport_text_x, 12, Size.body, pale);
+            text(font, comptime Icon.left.text() ++ " Drag to draw a location", viewport_text_x, 12, Size.body, pale);
         } else {
-            text(font, key_hints[0], viewport_text_x, 12, Size.hint, pale);
-            text(font, key_hints[1], viewport_text_x, 30, Size.hint, pale);
+            drawKeyHints(font, inspectorX(view) - 12);
         }
         if (tool.box) |b| {
             const r = editor_tool.BoxSelect.span(view.toView(b.from), view.toView(b.to));
@@ -1236,7 +1248,7 @@ test "the cave context menu names a door and picks its remote destination" {
     _ = try panel.updatePrompt(&e, view, clickAt(view, name_row), area);
     try std.testing.expectEqual(.name_door, panel.prompt.?.link.mode);
     var in = clickAt(view, linkInput(promptBox(view), 0));
-    try in.typed.appendSlice("outer");
+    try in.typed.appendSlice("oéuter");
     in.enter = true;
     _ = try panel.updatePrompt(&e, view, in, area);
     try std.testing.expectEqualStrings("outer", e.map.at(id).?.door_name.constSlice());
@@ -1262,6 +1274,20 @@ test "the cave context menu names a door and picks its remote destination" {
     try std.testing.expectEqual(@as(usize, 0), e.map.at(id).?.destination.len);
     _ = try e.undo();
     try std.testing.expectEqualStrings(world.first_cave, e.map.at(id).?.destination.constSlice());
+
+    for ([_]editor.Action{ .add_door_vines, .remove_door_vines }, [_]Kind{ .vine_cave, .cave }) |action, kind| {
+        const menu = e.menu(v2(40, 40), id, null).?;
+        panel.openPrompt(.{ .menu = menu });
+        const row = menuRow(view, menu, std.mem.indexOfScalar(editor.Action, menu.actions.constSlice(), action).?);
+        _ = try panel.updatePrompt(&e, view, clickAt(view, row), area);
+        const edited = e.map.at(id).?;
+        try std.testing.expectEqual(kind, edited.kind);
+        try std.testing.expectEqualStrings("outer", edited.door_name.constSlice());
+        try std.testing.expectEqualStrings(world.first_cave, edited.destination.constSlice());
+        try std.testing.expectEqualStrings("entrance", edited.target_door.constSlice());
+    }
+    _ = try e.undo();
+    try std.testing.expectEqual(.vine_cave, e.map.at(id).?.kind);
 }
 
 fn chooseLinkOption(panel: *Panel, e: *editor.Editor, view: hud.View, area: *arena.Arena, field: usize, name: []const u8) !void {
@@ -1303,14 +1329,53 @@ test "location dropdowns link and unlink boulders and map titles have their own 
     }
     panel.openPrompt(.{ .title = .{} });
     var typing = apply;
-    try typing.typed.appendSlice("The Coast");
+    try typing.typed.appendSlice("Côte");
     _ = try panel.updatePrompt(&e, view, typing, area);
-    try std.testing.expectEqualStrings("The Coast", e.map.name.constSlice());
+    try std.testing.expectEqualStrings("Côte", e.map.name.constSlice());
     try std.testing.expectEqualStrings("test_title", e.name.constSlice());
     _ = try e.undo();
     try std.testing.expectEqualStrings("test_title", e.map.name.constSlice());
     _ = try e.undo();
     try std.testing.expectEqualStrings("bridge", e.map.at(boulder).?.location_name.constSlice());
+}
+
+test "map title entry keeps complete UTF-8 characters at the byte limit" {
+    const view = ui.view(hud.View.reference);
+    var input = clickAt(view, map_title_button);
+    const prefix = "a" ** (world.name_capacity - 2);
+    var title = world.boundedName(prefix);
+    try input.typed.appendSlice("éx");
+    editName(&title, input, .title);
+    try std.testing.expectEqualStrings(prefix ++ "é", title.constSlice());
+
+    input.backspace = true;
+    input.typed.len = 0;
+    try input.typed.appendSlice("€");
+    editName(&title, input, .title);
+    try std.testing.expectEqualStrings(prefix, title.constSlice());
+}
+
+test "a fitted map title keeps its unsaved marker" {
+    var glyph = std.mem.zeroes(rl.GlyphInfo);
+    glyph.value = '?';
+    glyph.advanceX = 20;
+    var glyphs = [_]rl.GlyphInfo{glyph};
+    var rects = [_]rl.Rectangle{rl.Rectangle.init(0, 0, 20, 20)};
+    const font = rl.Font{
+        .baseSize = @intFromFloat(Size.body),
+        .glyphCount = 1,
+        .glyphPadding = 0,
+        .texture = .{ .id = 1, .width = 20, .height = 20, .mipmaps = 1, .format = .uncompressed_r8g8b8a8 },
+        .recs = &rects,
+        .glyphs = &glyphs,
+    };
+    var buf: MapTitleText = undefined;
+    const name = "é" ** (world.name_capacity / 2);
+    const shown = shownMapTitle(font, &buf, name, true);
+    try std.testing.expect(std.mem.endsWith(u8, shown, modified_title_mark));
+    try std.testing.expect(std.unicode.utf8ValidateSlice(shown));
+    try std.testing.expect(hud.width(font, shown, Size.body, 0) <= map_title_button.width - 16);
+    try std.testing.expectEqualStrings("Côte", shownMapTitle(font, &buf, "Côte", false));
 }
 
 test "leaving Look during a held adjustment banks one undoable object edit" {
@@ -1327,9 +1392,9 @@ test "leaving Look during a held adjustment banks one undoable object edit" {
     var draft = wardrobe.Looks{};
     const size = v2(1280, 720);
     const view = ui.view(size);
-    _ = try panel.update(&e, &look, &draft, .{ .right = true, .right_held = true }, size, v2(0, 0), 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .right = true, .right_held = true }, .pointer = v2(0, 0) }, size, 0, area);
     try std.testing.expect(e.gesture != null);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true, .right_held = true }, size, clickAt(view, tabButton(view, .object)).mouse, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .right_held = true }, .pointer = clickAt(view, tabButton(view, .object)).mouse }, size, 0, area);
     try std.testing.expect(panel.tab == .object and e.gesture == null);
     try std.testing.expect(!e.map.get(tree).?.tailoring.empty());
     _ = try e.undo();
@@ -1403,6 +1468,44 @@ test "new map and save as refuse an existing map name even if the file is malfor
     try std.testing.expectEqualStrings("malformed", try tmp.dir.readFile(path, &buffer));
 }
 
+test "save as edits a prefilled UTF-8 name and only clears errors when the name changes" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var panel = Panel{};
+    defer panel.deinit();
+    panel.openPrompt(.{ .new = .{
+        .name = world.boundedName("map_é"),
+        .save_as = .{},
+        .name_error = error.MapNameInUse,
+    } });
+    const view = ui.view(hud.View.reference);
+    var in = clickAt(view, promptBox(view));
+    in.pressed = false;
+    try in.typed.appendSlice("é!");
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("map_é", panel.prompt.?.new.name.constSlice());
+    try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), panel.prompt.?.new.name_error);
+
+    in.typed = .{};
+    try in.typed.append('A');
+    in.backspace = true;
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("map_é", panel.prompt.?.new.name.constSlice());
+    try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), panel.prompt.?.new.name_error);
+
+    in.typed = .{};
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("map_", panel.prompt.?.new.name.constSlice());
+    try std.testing.expectEqual(@as(?anyerror, null), panel.prompt.?.new.name_error);
+
+    in.backspace = false;
+    try in.typed.appendSlice("B-2");
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("map_b-2", panel.prompt.?.new.name.constSlice());
+}
+
 const key_verbs = std.EnumArray(editor_input.Key, [:0]const u8).init(.{
     .delete = "delete",
     .copy = "copy",
@@ -1440,9 +1543,30 @@ fn keyHints(comptime row: []const editor_input.Key) [:0]const u8 {
 }
 
 const key_hints = [2][:0]const u8{
-    "Click place   Shift+click add   " ++ keyHints(key_rows[0]),
-    editor_tool.wheel_hint ++ "   RMB drag look, click menu   " ++ controls.direction_letters ++ "/arrows pan   " ++ keyHints(key_rows[1]),
+    Icon.left.text() ++ " Place   " ++ controls.keyGlyph(.left_shift) ++ "+" ++ Icon.left.text() ++ " Add   " ++ keyHints(key_rows[0]),
+    editor_tool.wheel_hint ++ "   " ++ Icon.right.text() ++ " Look / menu   " ++ controls.direction_glyphs ++ "/" ++ Icon.arrows.text() ++ " Pan   " ++ keyHints(key_rows[1]),
 };
+fn drawKeyHints(font: rl.Font, right: f32) void {
+    var y: f32 = 12;
+    var buf: [96]u8 = undefined;
+    const gap = hud.width(font, "   ", Size.hint, 0);
+    for (key_hints) |row| {
+        var x = viewport_text_x;
+        var groups = std.mem.splitSequence(u8, row, "   ");
+        while (groups.next()) |group| {
+            const label = hud.copyText(&buf, group);
+            const w = hud.width(font, label, Size.hint, 0);
+            if (x > viewport_text_x and x + w > right) {
+                x = viewport_text_x;
+                y += 18;
+            }
+            text(font, label, x, y, Size.hint, pale);
+            x += w + gap;
+        }
+        y += 18;
+    }
+}
+
 fn drawInspector(font: rl.Font, view: hud.View, active: Tab) void {
     const bounds = rl.Rectangle.init(view.w - inspector, 0, inspector, view.h);
     rl.drawRectangleRec(bounds, pale);
@@ -1471,13 +1595,31 @@ test "Reset to Game View restores gameplay framing at the edited spot from eithe
         e.orbit = .{ .target = .init(3, -7, 4), .yaw = 1, .pitch = -0.3, .dist = 65 };
         const at = inside(ui.view(size), game_view_button);
         try std.testing.expect(panel.overUi(ui.view(size), at));
-        _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, at, 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = at }, size, 0, area);
         const sim = @import("game.zig");
         try std.testing.expect(!look.isolated);
         try std.testing.expectEqual((editor.Orbit{}).yaw, e.orbit.yaw);
         try std.testing.expectEqual((editor.Orbit{}).pitch, e.orbit.pitch);
         try std.testing.expectEqual(rl.Vector3.init(3, @import("terrain.zig").step + sim.focus_y, 4), e.orbit.target);
         try std.testing.expectApproxEqAbs(sim.playViewHeight(size.x / size.y), e.orbit.camera().fovy, 0.0001);
+    }
+}
+
+test "Play from here requests the F5 playtest from either map editor tab" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var look = editor_look.Look{};
+    var draft = wardrobe.Looks{};
+    const size = @import("menu.zig").min_window;
+    const view = ui.view(size);
+    for ([_]Tab{ .object, .look }) |tab| {
+        var panel = Panel{ .tab = tab };
+        const at = inside(view, playButton(view));
+        try std.testing.expect(panel.overUi(view, at));
+        const request = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = at }, size, 0, area);
+        try std.testing.expectEqual(.playtest, std.meta.activeTag(request));
     }
 }
 
@@ -1493,18 +1635,18 @@ test "terrain palette selects materials and paints each brush footprint" {
     const view = ui.view(size);
     const click = controls.MenuInput{ .mouse_pressed = true };
     for ([_]rl.Rectangle{ groupTab(.ground), coverButton(view, .red_clay) }) |box| {
-        _ = try panel.update(&e, &look, &draft, click, size, inside(view, box), 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, box) }, size, 0, area);
     }
     try std.testing.expectEqual(Tab.object, panel.tab);
     try std.testing.expectEqual(Cover.red_clay, e.armed.cover);
-    try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, click, size, inside(view, previewTileButton(view)), 0, area));
+    try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, previewTileButton(view)) }, size, 0, area));
     try std.testing.expectEqual(wardrobe.Part.red_clay, look.slot);
     const border = borderButton(view, std.mem.indexOfScalar(terrain.Border, borders, .jagged).?);
-    _ = try panel.update(&e, &look, &draft, click, size, inside(view, border), 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, border) }, size, 0, area);
     e.brush.radius = 1.5;
     for (std.enums.values(editor.Brush.Shape), [_]usize{ 29, 49, 25 }) |shape, expected| {
         const box = shapeButton(view, shape, 1);
-        _ = try panel.update(&e, &look, &draft, click, size, inside(view, box), 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, box) }, size, 0, area);
         e.paint(0.25, 0.25, false);
         try std.testing.expectEqual(terrain.Border.jagged, (&e.groundNow().cells)[terrain.cellAt(0.25, 0.25).?].border);
         try std.testing.expectEqual(expected, std.mem.count(Cover, &e.map.terrain.cover, &.{.red_clay}));
@@ -1515,7 +1657,7 @@ test "terrain palette selects materials and paints each brush footprint" {
         panel.tab = .look;
         look.setIsolated(true);
         const row = paletteRow(.ground, i).?;
-        _ = try panel.update(&e, &look, &draft, click, size, clickAt(view, row).mouse, 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = clickAt(view, row).mouse }, size, 0, area);
         try std.testing.expect(panel.tab == .object and !look.isolated);
     }
 }
@@ -1533,7 +1675,7 @@ test "the water tool opens shared appearance sliders without editing terrain" {
     const view = ui.view(size);
     for (palette, 0..) |entry, i| {
         if (entry.armed != .water) continue;
-        _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, inside(view, paletteRow(.ground, i).?), 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, paletteRow(.ground, i).?) }, size, 0, area);
         break;
     }
     try std.testing.expect(panel.tab == .object and e.armed == .water);
@@ -1542,10 +1684,10 @@ test "the water tool opens shared appearance sliders without editing terrain" {
     const track = gaugeTrack(view, i);
     const mid = inside(view, track);
     const right = pixels(view, track.x + track.width, track.y + track.height * 0.5);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true, .mouse_down = true }, size, mid, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = mid }, size, 0, area);
     try std.testing.expect(panel.adjustingWater());
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_down = true }, size, right, 0, area);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_released = true }, size, right, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_down = true }, .pointer = right }, size, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = right }, size, 0, area);
     try std.testing.expectEqual(@as(f32, 100), draft.water.transparency);
     try std.testing.expectEqual((wardrobe.WaterLook{}).reflection, draft.water.reflection);
     try std.testing.expect(!panel.adjustingWater() and !e.dirty and e.gesture == null);
@@ -1557,7 +1699,8 @@ test "the group rotation button orbits both props in one undo step" {
     var e = editor.Editor{};
     defer e.deinit();
     const a = try e.place(.{ .kind = .bush, .x = -1, .z = 0 });
-    const b = try e.place(.{ .kind = .tree, .x = 1, .z = 0 });
+    const imported_yaw: f32 = 360 * (1 << 25);
+    const b = try e.place(.{ .kind = .tree, .x = 1, .z = 0, .yaw = imported_yaw });
     e.select(a, false);
     e.select(b, true);
     var panel = Panel{};
@@ -1567,11 +1710,12 @@ test "the group rotation button orbits both props in one undo step" {
     const view = ui.view(size);
     const box = groupStep(groupRow(view, @intFromEnum(editor.Editor.GroupEdit.rotate)), true);
     const mouse = inside(view, box);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, mouse, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = mouse }, size, 0, area);
     try std.testing.expect(e.map.at(a).?.z > 0 and e.map.at(b).?.z < 0);
+    try std.testing.expectEqual(editor.Editor.group_turn, e.map.at(b).?.yaw);
     _ = try e.undo();
     try std.testing.expectEqual(@as(f32, 0), e.map.at(a).?.z);
-    try std.testing.expectEqual(@as(f32, 0), e.map.at(b).?.yaw);
+    try std.testing.expectEqual(imported_yaw, e.map.at(b).?.yaw);
 }
 
 test "New seed on a tree-led selection leaves a ramp in it unseeded" {
@@ -1589,7 +1733,7 @@ test "New seed on a tree-led selection leaves a ramp in it unseeded" {
     const size = hud.View.reference;
     const view = ui.view(size);
     const b = extraButton(view, std.mem.indexOfScalar(editor.Action, extrasFor(&e), .new_seed).?, gaugesFor(&e).len);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, inside(view, b), 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, b) }, size, 0, area);
     try std.testing.expect(e.map.at(tree).?.seed != 1);
     try std.testing.expectEqual(@as(u64, 0), e.map.at(ramp).?.seed);
 }
@@ -1612,7 +1756,7 @@ test "clicking a tree's generator row steps it forward from the right half and b
     const crown = std.meta.fieldIndex(gen.Override(gen.Tree), "crown").?;
     const box = detailRow(view, crown, gaugesFor(&e).len, extrasFor(&e).len);
     for ([_]f32{ box.x + box.width - 4, box.x + 4, box.x + 4 }, [_]?gen.Style{ .{ .tree = .{ .crown = .natural } }, null, .{ .tree = .{ .crown = .weeping } } }) |x, want| {
-        _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, pixels(view, x, box.y + 10), 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = pixels(view, x, box.y + 10) }, size, 0, area);
         try std.testing.expectEqual(want, e.map.at(tree).?.style);
     }
 }
@@ -1680,15 +1824,44 @@ fn freeNames(names: [][]const u8) void {
     gpa.free(names);
 }
 
-fn editName(value: *world.Name, in: editor_input.Input, identifier: bool) void {
-    if (in.backspace and value.len > 0) {
-        value.len -= 1;
-        while (value.len > 0 and value.buffer[value.len] & 0xc0 == 0x80) value.len -= 1;
+const NameEntry = enum { filename, identifier, title };
+
+fn backspaceName(value: *world.Name) void {
+    if (value.len == 0) return;
+    value.len -= 1;
+    while (value.len > 0 and value.buffer[value.len] & 0xc0 == 0x80) value.len -= 1;
+}
+
+fn editName(value: *world.Name, in: editor_input.Input, entry: NameEntry) void {
+    if (in.backspace and entry != .filename) backspaceName(value);
+    const typed = in.typed.constSlice();
+    if (entry != .title) {
+        for (typed) |c| {
+            if (!world.validMapNameByte(c)) continue;
+            value.append(if (entry == .filename) std.ascii.toLower(c) else c) catch break;
+        }
+        if (in.backspace and entry == .filename) backspaceName(value);
+        return;
     }
-    for (in.typed.constSlice()) |c| {
-        if (value.len == value.capacity()) break;
-        if (if (identifier) world.validMapNameByte(c) else std.ascii.isPrint(c)) value.appendAssumeCapacity(c);
+    var chars = (std.unicode.Utf8View.init(typed) catch return).iterator();
+    while (chars.nextCodepointSlice()) |bytes| {
+        const point = std.unicode.utf8Decode(bytes) catch unreachable;
+        if (point < ' ' or (point >= 0x7f and point < 0xa0)) continue;
+        value.appendSlice(bytes) catch break;
     }
+}
+
+const modified_title_mark = "  *";
+const MapTitleText = [world.name_capacity + modified_title_mark.len + 1]u8;
+
+fn shownMapTitle(font: rl.Font, buffer: *MapTitleText, name: []const u8, dirty: bool) [:0]const u8 {
+    const suffix = if (dirty) modified_title_mark else "";
+    const width = map_title_button.width - 16 - hud.width(font, suffix, Size.body, 0);
+    const title = hud.fitText(font, hud.copyText(buffer, name), width, Size.body);
+    @memcpy(buffer[title.len..][0..suffix.len], suffix);
+    const end = title.len + suffix.len;
+    buffer[end] = 0;
+    return buffer[0..end :0];
 }
 
 const prompt_w: f32 = 420;
@@ -1871,7 +2044,7 @@ test "a Look key during another control's gesture leaves that gesture open to ca
     const serial = e.openGesture().?;
     e.map.get(tree).?.x = 3;
     e.touchGeometry(tree, .tree);
-    _ = try panel.update(&e, &look, &draft, .{ .pattern = true, .mouse_down = true }, size, v2(0, 0), 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .pattern = true, .mouse_down = true }, .pointer = v2(0, 0) }, size, 0, area);
     try std.testing.expect(e.continuesGesture(serial));
     try std.testing.expect(e.map.at(tree).?.tailoring.of(look.slot).empty());
     try e.cancelGesture();
@@ -1894,38 +2067,38 @@ test "the map's Look tab edits the selection's own look, and its defaults button
     const view = ui.view(size);
     const release = controls.MenuInput{ .mouse_pressed = true, .mouse_released = true };
     const red = editor_look.sliderTrack(view, .red);
-    _ = try panel.update(&e, &look, &draft, release, size, pixels(view, red.x + red.width, red.y), 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pixels(view, red.x + red.width, red.y) }, size, 0, area);
     try std.testing.expectEqual(wardrobe.Looks{}, draft);
     const own = e.map.at(tree).?.tailoring.of(.leaves);
     try std.testing.expect(own.set.count() == 1 and own.set.contains(.red) and own.values.red == 255);
     try std.testing.expect(e.gesture == null);
 
     const b = editor_look.defaultsButton(view);
-    try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, inside(view, b), 0, area));
+    try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, b) }, size, 0, area));
     look.isolated = true;
     const green = editor_look.sliderTrack(view, .green);
     const green_end = pixels(view, green.x + green.width, green.y);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true, .mouse_down = true }, size, green_end, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = green_end }, size, 0, area);
     try std.testing.expectEqual(@as(u8, 255), draft.leaves.green);
     try std.testing.expect(look.dragging());
     look.setIsolated(false);
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_down = true }, size, green_end, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_down = true }, .pointer = green_end }, size, 0, area);
     try std.testing.expectEqual(own, e.map.at(tree).?.tailoring.of(.leaves));
     look.setIsolated(true);
     const object = clickAt(view, tabButton(view, .object)).mouse;
-    _ = try panel.update(&e, &look, &draft, release, size, object, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = object }, size, 0, area);
     try std.testing.expect(panel.tab == .object and !look.isolated);
     try std.testing.expectEqual(tree, e.lead().?);
     panel.tab = .look;
     look.isolated = true;
-    _ = try panel.update(&e, &look, &draft, .{ .mouse_pressed = true }, size, inside(view, b), 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, b) }, size, 0, area);
     try std.testing.expect(!look.isolated);
     for ([_]wardrobe.Model{ .cracked_soul, .chest }) |model| {
         look.selectModel(model);
         const pointer = inside(view, b);
-        try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, release, size, pointer, 0, area));
+        try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));
         look.isolated = true;
-        try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, release, size, pointer, 0, area));
+        try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));
         try std.testing.expect(!look.isolated);
     }
 }
