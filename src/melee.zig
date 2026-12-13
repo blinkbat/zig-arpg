@@ -80,10 +80,11 @@ pub const Stroke = struct {
         const a = s.axis();
         return v(0.40 + 0.16 * a.x, 0.88 + 0.23 * a.y, 0.14 + 0.30 * a.z);
     }
-    pub fn fittedGrip(s: Stroke, left: bool, breath: f32) V {
+    pub fn fittedBlade(s: Stroke, left: bool, breath: f32) FittedBlade {
         const side: f32 = if (left) -1 else 1;
         const shoulder = torsoPoint(shoulderSocket(side), .of(s.bend), .of(side * s.twist), breath);
-        return fitGrip(shoulder, inHand(s.grip(), left), inHand(s.axis(), left));
+        const direction = inHand(s.axis(), left);
+        return .{ .grip = fitGrip(shoulder, inHand(s.grip(), left), direction), .axis = direction, .reach = s.reach };
     }
     pub fn localEdge(s: Stroke, fraction: f32) V {
         return bladeAt(s.grip(), s.axis(), s.reach, fraction);
@@ -91,6 +92,16 @@ pub const Stroke = struct {
     pub fn edgeDirection(s: Stroke) V {
         const f = calc.frame(s.yaw, s.pitch);
         return rl.math.vector3Add(rl.math.vector3Scale(f.up, -@cos(s.roll)), rl.math.vector3Scale(f.right, @sin(s.roll)));
+    }
+};
+
+const FittedBlade = struct {
+    grip: V,
+    axis: V,
+    reach: f32,
+
+    pub fn point(blade: FittedBlade, fraction: f32) V {
+        return bladeAt(blade.grip, blade.axis, blade.reach, fraction);
     }
 };
 
@@ -289,12 +300,11 @@ pub const CuttingEdge = struct {
 
     fn fromStroke(pos: V, facing: V, s: Stroke, left: bool, breath: f32) CuttingEdge {
         const frame = bodyFrame(pos, facing, s.tilt, -s.dip);
-        const grip = s.fittedGrip(left, breath);
-        const axis = inHand(s.axis(), left);
+        const blade = s.fittedBlade(left, breath);
         return .{
-            .from = frame.point(bladeAt(grip, axis, s.reach, 0)),
-            .to = frame.point(bladeAt(grip, axis, s.reach, 1)),
-            .hand = frame.point(grip),
+            .from = frame.point(blade.point(0)),
+            .to = frame.point(blade.point(1)),
+            .hand = frame.point(blade.grip),
             .shoulder = v(pos.x, pos.y + strike_shoulder_y, pos.z),
         };
     }

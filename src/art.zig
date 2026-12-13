@@ -1018,13 +1018,13 @@ pub const Actors = struct {
         solidShadows(shader, uniforms);
         _ = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
         const hero_visible = face == null or a.hero.inView(face.?);
-        if (hero_visible or figures.birds.mesh.uploaded != 0 or figures.rats.mesh.uploaded != 0 or figures.mouths.mesh.uploaded != 0 or figures.vines.mesh.uploaded != 0 or figures.bridges.mesh.uploaded != 0) {
+        const faded = [_]*const paper.Mesh{ &figures.birds.mesh, &figures.rats.mesh, &figures.bridges.mesh, &figures.mouths.mesh, &figures.vines.mesh };
+        const has_faded = for (faded) |mesh| {
+            if (mesh.uploaded != 0) break true;
+        } else false;
+        if (hero_visible or has_faded) {
             uniforms.put(shader, .vertexOpacity, true);
-            figures.birds.mesh.drawBound();
-            figures.rats.mesh.drawBound();
-            figures.bridges.mesh.drawBound();
-            figures.mouths.mesh.drawBound();
-            figures.vines.mesh.drawBound();
+            for (faded) |mesh| mesh.drawBound();
             if (hero_visible) figures.hero.drawBound();
             uniforms.put(shader, .vertexOpacity, false);
         }
@@ -1602,10 +1602,9 @@ fn appendSwoosh(g: *const game.Game, forward: V, layers: *std.ArrayListUnmanaged
         stroke.reach = melee.swipeReach(g.attack_weapon, stroke.reach);
         var body = heroBody(g, earlier, stroke);
         if (space == .world and i > 0) body.pos = g.attackRootAt(earlier);
-        const grip = stroke.fittedGrip(g.attack_left, breath);
-        const axis = melee.inHand(stroke.axis(), g.attack_left);
+        const blade = stroke.fittedBlade(g.attack_left, breath);
         for (edge, [_]f32{ trail_inner, 1 }) |*out, fraction| {
-            out.* = body.pt(melee.bladeAt(grip, axis, stroke.reach, fraction));
+            out.* = body.pt(blade.point(fraction));
         }
     }
     appendTrail(&edges, calc.window(t, start, start + 0.025, end - 0.038, end), forward, layers);
@@ -1699,7 +1698,7 @@ fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
         }
         break :rim directions;
     };
-    for (layers) |layer| if (Region.reaches(region, layer.bounds())) switch (layer.shape) {
+    for (layers) |layer| if (region == null or Region.reaches(region, layer.bounds())) switch (layer.shape) {
         .quad => |p| quad(p[0], p[1], p[2], p[3], layer.color),
         .puff => |puff| {
             const points = blob(2, 5, puff.center, puff.radii, puff.turn);
@@ -2282,9 +2281,9 @@ fn cornerBounds(corners: []const V) paper.Bounds {
     var center = v(0, 0, 0);
     for (corners) |p| center = rl.math.vector3Add(center, p);
     center = rl.math.vector3Scale(center, 1 / f(corners.len));
-    var radius: f32 = 0;
-    for (corners) |p| radius = @max(radius, rl.math.vector3Distance(p, center));
-    return .{ .center = center, .radius = radius };
+    var radius_sq: f32 = 0;
+    for (corners) |p| radius_sq = @max(radius_sq, rl.math.vector3DistanceSqr(p, center));
+    return .{ .center = center, .radius = @sqrt(radius_sq) };
 }
 
 pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier, region: ?*const Region) void {
@@ -2292,7 +2291,7 @@ pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier, region: 
     rl.gl.rlBegin(rl.gl.rl_quads);
     for (braziers) |bowl| {
         const corners = flameCorners(view.right, view.up, bowl);
-        if (!Region.reaches(region, cornerBounds(&corners))) continue;
+        if (region != null and !Region.reaches(region, cornerBounds(&corners))) continue;
         rl.gl.rlColor4ub(@truncate(bowl.seed), 255, 255, 255);
         for (flame_uvs, corners) |uv, at| {
             rl.gl.rlTexCoord2f(uv[0], uv[1]);

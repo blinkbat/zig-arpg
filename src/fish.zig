@@ -359,6 +359,8 @@ test "fish on a shallow ramp stay between the ramp and the surface" {
     try std.testing.expect(ground.surfaceY(shore, 0.25) - bedY(ground, .{ shore, 0.25 }) < bed_clearance);
     try std.testing.expect(ground.submergedSegment(.{ 4.5, 0.25 }, .{ shore, 0.25 }));
     try std.testing.expect(!ground.submergedSegment(.{ 4.5, 0.25 }, .{ shore + 0.02, 0.25 }));
+    try std.testing.expect(ground.submergedSegment(.{ shore - 0.02, 0.25 }, .{ shore, 0.25 }));
+    try std.testing.expect(!ground.submergedSegment(.{ shore - 0.02, 0.25 }, .{ shore + 0.02, 0.25 }));
 
     const sim = @import("game.zig");
     var school = School.spawn(.{ .kind = .fish, .x = shore, .z = 0.25, .seed = 3 }, ground).?;

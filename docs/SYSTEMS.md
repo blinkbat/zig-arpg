@@ -31,7 +31,7 @@ Defeating a foe awards its soul payout immediately. A foe with an item drop also
 
 The `Stats` type in [game.zig](../src/game.zig) owns the starting attributes and scaling formulas. The same file defines moves, foe rewards, and the combat paths that use them. The resource meters in [hud.zig](../src/hud.zig) read their maximums from the active hero.
 
-The shared node table in [progression.zig](../src/progression.zig) drives the diagram, node details, connectivity and derived attributes. Resting at a crystal writes that run's checkpoint to its slot in the Wanderer app-data folder. Continue restores the traveler at the crystal and resumes that map's chest, pickup, cleared-vine, cave-in, dialogue, trigger and return-door progress. Each saved allocation refers to a stable node ID. Map travel keeps visited maps in memory for the current play session. Editor playtests keep their own progression and skip checkpoint saves.
+The shared node table in `progression.zig` drives the diagram, node details, connectivity and derived attributes. Resting at a crystal writes the run's checkpoint to its slot in the Wanderer app-data folder. Changes to your equipment, passives and memorized spell while seated also update that checkpoint. Continue restores the traveler at the crystal and resumes that map's chest, pickup, cleared-vine, bridge, cave-in, dialogue, trigger and return-door progress. Each saved allocation refers to a stable node ID. Map travel keeps visited maps in memory for the current play session. Editor playtests keep their own progression and skip checkpoint saves. [Progression code](../src/progression.zig)
 
 ## Equipment and passives
 

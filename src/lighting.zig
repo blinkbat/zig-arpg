@@ -1305,20 +1305,18 @@ pub const Renderer = struct {
     }
 
     fn drawGelAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const art.EffectLayers, area: *arena.Arena, region: ?*const art.Region) void {
-        paper.translucent(drawOpaqueFoeMembranes, .{ r, actors, region });
+        paper.translucent(drawOpaqueFoeMeshes, .{ r, actors, &r.figures.membranes, region });
         r.set(.solidFoe, false);
         gl.rlColorMask(true, true, true, false);
         paper.translucent(art.EffectLayers.draw, .{ effects, g, area, region, actors });
     }
 
-    fn drawOpaqueFoeMembranes(r: *Renderer, actors: *const art.Actors, region: ?*const art.Region) void {
+    fn drawOpaqueFoeMeshes(r: *Renderer, actors: *const art.Actors, meshes: *const [game.foe_slots]paper.Mesh, region: ?*const art.Region) void {
         var bound = false;
         defer if (bound) paper.endVertexArrays();
-        for (actors.visibility, 0..) |opacity, i| {
-            const mesh = &r.figures.membranes[i];
+        for (&actors.visibility, meshes, &actors.foes) |opacity, *mesh, *pose| {
             if (opacity < 1 or mesh.uploaded == 0) continue;
-            const pose = actors.foes[i].?;
-            if (!art.Region.reaches(region, pose.bounds())) continue;
+            if (region) |clip| if (!art.Region.reaches(clip, pose.*.?.bounds())) continue;
             if (!bound) {
                 _ = paper.beginVertexArrays(r.surface, r.paper.id);
                 bound = true;
@@ -1335,19 +1333,7 @@ pub const Renderer = struct {
 
     fn drawFoesAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, camera: rl.Camera3D, faded: *const FadedFoes, area: *arena.Arena) void {
         r.set(.solidFoe, true);
-        {
-            var bound = false;
-            defer if (bound) paper.endVertexArrays();
-            for (actors.visibility, 0..) |opacity, i| {
-                const mesh = &r.figures.foes[i];
-                if (opacity < 1 or mesh.uploaded == 0) continue;
-                if (!bound) {
-                    _ = paper.beginVertexArrays(r.surface, r.paper.id);
-                    bound = true;
-                }
-                mesh.drawBound();
-            }
-        }
+        r.drawOpaqueFoeMeshes(actors, &r.figures.foes, null);
         var effects: art.EffectLayers = undefined;
         const screen = screenRegion(camera);
         effects.prepare(g, camera, r.props(area).braziers, &actors.visibility, area, if (screen) |*s| s else null, actors.fade);
@@ -1895,7 +1881,7 @@ test "the opaque membrane pass skips hidden, faded, empty and clipped meshes wit
     actors.foes = @splat(null);
     actors.visibility = @splat(0);
 
-    r.drawOpaqueFoeMembranes(&actors, null);
+    r.drawOpaqueFoeMeshes(&actors, &r.figures.membranes, null);
 
     r.figures.membranes[0].uploaded = 3;
     r.figures.membranes[1].uploaded = 3;
@@ -1910,7 +1896,7 @@ test "the opaque membrane pass skips hidden, faded, empty and clipped meshes wit
     const region = art.Region{ .projection = projection, .low = .init(-1, -1), .high = .init(1, 1) };
     try std.testing.expect(art.Region.reaches(&region, actors.foes[1].?.bounds()));
     try std.testing.expect(!art.Region.reaches(&region, actors.foes[3].?.bounds()));
-    r.drawOpaqueFoeMembranes(&actors, &region);
+    r.drawOpaqueFoeMeshes(&actors, &r.figures.membranes, &region);
 }
 
 test "fade layer clips orthographic silhouettes in framebuffer pixels" {

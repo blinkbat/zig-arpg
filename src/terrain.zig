@@ -1096,9 +1096,14 @@ pub const Ground = struct {
 
     pub fn sample(g: *const Ground, x: f32, z: f32) ?Sample {
         if (g.flat) return null;
-        const c = g.surfaceCell(x, z) orelse return null;
+        const base = floorCell(x, z, g.hx, g.hz) orelse return null;
+        return g.sampleInCell(base, .{ x, z });
+    }
+
+    fn sampleInCell(g: *const Ground, base: usize, point: Point) Sample {
+        const c = g.bentCell(base, point);
         const k = g.cells[c];
-        return .{ .k = k, .y = k.at(c, x, z) };
+        return .{ .k = k, .y = k.at(c, point[0], point[1]) };
     }
 
     pub fn rise(g: *const Ground, x: f32, z: f32) f32 {
@@ -1120,11 +1125,14 @@ pub const Ground = struct {
     }
 
     pub fn submergedSegment(g: *const Ground, from: Point, to: Point) bool {
-        if (!g.wet(from[0], from[1])) return false;
-        if (@reduce(.And, from == to)) return true;
-        if (!g.wet(to[0], to[1])) return false;
+        if (g.flat) return false;
+        const first = floorCell(from[0], from[1], g.hx, g.hz) orelse return false;
+        if (@reduce(.And, from == to)) return g.sampleInCell(first, from).submerged();
+        const last = floorCell(to[0], to[1], g.hx, g.hz) orelse return false;
+        if (first == last and g.corners[first] == 0) return g.submergedInCell(first, from, to);
+        if (!g.sampleInCell(first, from).submerged() or !g.sampleInCell(last, to).submerged()) return false;
         const delta = to - from;
-        var i, var j = coords(floorCell(from[0], from[1], g.hx, g.hz).?);
+        var i, var j = coords(first);
         var at = from;
         var fraction: f32 = 0;
         while (true) {
@@ -1150,7 +1158,7 @@ pub const Ground = struct {
     fn submergedInCell(g: *const Ground, c: usize, from: Point, to: Point) bool {
         if (g.corners[c] == 0) {
             const k = g.cells[c];
-            return k.wet and (!k.sloped() or @max(k.at(c, from[0], from[1]), k.at(c, to[0], to[1])) < k.water);
+            return k.wet and (if (k.sloped()) @max(k.at(c, from[0], from[1]), k.at(c, to[0], to[1])) else k.y) < k.water;
         }
         var splits = std.BoundedArray(f32, 2 * turns.len + 2){};
         splits.appendAssumeCapacity(0);

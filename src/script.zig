@@ -1,5 +1,6 @@
 const std = @import("std");
 const allocator = std.heap.page_allocator;
+const wire_options: std.json.StringifyOptions = .{ .emit_null_optional_fields = false };
 
 pub const Id = u16;
 pub const max_lines = 96;
@@ -128,6 +129,7 @@ pub const Action = struct {
     seconds: u8 = 1,
     text: Label = .{},
     location: LocationName = .{},
+    use_trigger_location: ?bool = null,
 
     fn startsRun(action: *const Action) bool {
         return switch (action.kind) {
@@ -139,7 +141,7 @@ pub const Action = struct {
 
     pub fn boulderLocation(action: *const Action, rule: *const Trigger) []const u8 {
         if (action.location.items().len != 0) return action.location.items();
-        return if (rule.event.usesLocation()) rule.location.items() else "";
+        return if ((action.use_trigger_location orelse true) and rule.event.usesLocation()) rule.location.items() else "";
     }
 };
 pub const Trigger = struct {
@@ -167,7 +169,10 @@ pub const Trigger = struct {
         if (old.len == 0) return;
         if (std.ascii.eqlIgnoreCase(rule.location.items(), old)) rule.location = name;
         for (rule.actions.values.slice()) |*a| {
-            if (a.kind.usesBoulders() and std.ascii.eqlIgnoreCase(a.location.items(), old)) a.location = name;
+            if (a.kind.usesBoulders() and std.ascii.eqlIgnoreCase(a.location.items(), old)) {
+                a.location = name;
+                a.use_trigger_location = if (name.items().len == 0) false else null;
+            }
         }
     }
 };
@@ -267,7 +272,7 @@ pub const Script = struct {
     fn writeRecords(comptime record: Record, rows: anytype, out: anytype) !void {
         for (rows) |*row| {
             try out.writeAll(@tagName(record) ++ ": ");
-            try std.json.stringify(row.*, .{}, out);
+            try std.json.stringify(row.*, wire_options, out);
             try out.writeByte('\n');
         }
     }
@@ -345,6 +350,7 @@ pub const Script = struct {
         if (location.len == 0) return false;
         for (s.triggers.items) |*rule| {
             if (!rule.enabled) continue;
+            if (rule.event == .boulders_landed and std.ascii.eqlIgnoreCase(rule.location.items(), location)) continue;
             for (rule.actions.items()) |*a| {
                 if (a.kind == .collapse_boulders and std.ascii.eqlIgnoreCase(a.boulderLocation(rule), location)) return true;
             }
@@ -478,10 +484,24 @@ pub const Runtime = struct {
             action: usize,
             delay: f32,
             chest: ?ArenaChest.Anchor,
+            signature: ?u64 = null,
         };
 
         const ArenaChest = @import("arena.zig").Chest;
         const Chest = @import("game.zig").Chest;
+
+        fn signature(rule: *const Trigger) u64 {
+            const Hasher = std.hash.Wyhash;
+            const Writer = std.io.Writer(*Hasher, error{}, struct {
+                fn write(hash: *Hasher, bytes: []const u8) error{}!usize {
+                    hash.update(bytes);
+                    return bytes.len;
+                }
+            }.write);
+            var hash = Hasher.init(0);
+            std.json.stringify(.{ .event = rule.event, .location = rule.location, .actions = rule.actions }, wire_options, Writer{ .context = &hash }) catch unreachable;
+            return hash.final();
+        }
 
         pub fn capture(rt: *const Runtime, s: *const Script, chests: []const Chest) Checkpoint {
             var state = Checkpoint{ .first_movement_pending = rt.first_movement_pending };
@@ -500,7 +520,7 @@ pub const Runtime = struct {
                         if (index >= chests.len) break :at null;
                         break :at chests[index].at.anchor();
                     } else null;
-                    state.steps[i] = .{ .trigger = rule.id, .action = action, .delay = run.delay, .chest = chest };
+                    state.steps[i] = .{ .trigger = rule.id, .action = action, .delay = run.delay, .chest = chest, .signature = signature(&rule) };
                 }
             }
             return state;
@@ -521,6 +541,7 @@ pub const Runtime = struct {
                     const saved = step orelse continue;
                     if (rule.id != saved.trigger or !rule.enabled or saved.action > rule.actions.items().len) continue;
                     if (!std.math.isFinite(saved.delay) or saved.delay < 0) continue;
+                    if (saved.signature) |expected| if (signature(&rule) != expected) continue;
                     run.action = saved.action;
                     run.delay = saved.delay;
                     if (saved.chest) |anchor| {
@@ -771,6 +792,29 @@ test "an imported maximum script ID leaves unused IDs available" {
     try script.validate();
 }
 
+test "clearing an explicit boulder location does not fall back to the trigger location" {
+    var rule = Trigger{ .location = try LocationName.fromSlice("approach") };
+    try rule.actions.values.append(.{ .kind = .collapse_boulders, .location = try LocationName.fromSlice("collapse") });
+    try std.testing.expectEqualStrings("collapse", rule.actions.items()[0].boulderLocation(&rule));
+    rule.renameLocation("collapse", .{});
+    try std.testing.expectEqualStrings("", rule.actions.items()[0].boulderLocation(&rule));
+    try rule.actions.values.append(.{ .kind = .collapse_boulders });
+    try std.testing.expectEqualStrings("approach", rule.actions.items()[1].boulderLocation(&rule));
+}
+
+test "a boulder settle rule leaves its prerequisite group free to fall" {
+    var authored = Script{};
+    defer authored.deinit();
+    _ = try authored.addTrigger();
+    const rule = &authored.triggers.items[0];
+    rule.event = .boulders_landed;
+    rule.location = try LocationName.fromSlice("approach");
+    try rule.actions.values.append(.{ .kind = .collapse_boulders });
+    try rule.actions.values.append(.{ .kind = .collapse_boulders, .location = try LocationName.fromSlice("exit") });
+    try std.testing.expect(!authored.controlsBoulders("approach"));
+    try std.testing.expect(authored.controlsBoulders("exit"));
+}
+
 test "interaction opens a branch and ordered actions resume after dialogue and wait" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.fixtureName("dialogue"));
@@ -869,6 +913,13 @@ test "a checkpoint resumes the next action of a one-shot script after its remain
     try std.testing.expect(!resumed.flags.isSet(0));
     resumed.tick(&map, 0, 0, false, 0.5, null);
     try std.testing.expect(resumed.flags.isSet(0));
+
+    try rule.actions.values.insert(0, .{ .kind = .wait });
+    var revised = Runtime{};
+    saved.restore(&revised, &map.script, &.{});
+    revised.tick(&map, 0, 0, false, 10, null);
+    try std.testing.expect(!revised.flags.isSet(0));
+    try std.testing.expect(revised.runs[0].action == null);
 }
 
 test "equal priority triggers run in file order and observe earlier actions" {

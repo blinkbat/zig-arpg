@@ -155,11 +155,17 @@ fn emitTops(g: *const terrain.Ground) void {
     const fy = arena.floor_y;
     const moss = rgb(ground_color);
     const win = floorWindow(g);
+    const shaped = if (g.geometryWindow()) |shapes| shapes.grow(1) else win;
+    const left, const right = terrain.cellSpan(win.i0, win.i1 + 1, hx);
     texCoord(0, ground_tag);
     if (g.flat) {
         quad(v(-hx, fy, -hz), v(-hx, fy, hz), v(hx, fy, hz), v(hx, fy, -hz), moss);
     } else for (win.j0..win.j1 + 1) |j| {
         const z0, const z1 = terrain.cellSpan(j, j + 1, hz);
+        if (j < shaped.j0 or j > shaped.j1) {
+            quad(v(left, fy, z0), v(left, fy, z1), v(right, fy, z1), v(right, fy, z0), moss);
+            continue;
+        }
         var runs = Runs{ .g = g, .sheet = .tops, .j = j, .i = win.i0, .last = win.i1 };
         while (runs.next()) |run| {
             const c = terrain.index(run[0], j);
@@ -602,6 +608,29 @@ test "bounded wall tiles emit the same vertices and draw items as a full floor" 
         try std.testing.expectEqualDeep(full.items, bounded.items);
         try std.testing.expectEqualDeep(full_items.items, bounded_items.items);
     }
+}
+
+test "flat rows outside the terrain window emit the same top mesh" {
+    const maps = @import("world.zig");
+    const gpa = std.heap.page_allocator;
+    var map = try maps.loadBundled(maps.startingName().?);
+    defer map.deinit();
+    const g = try gpa.create(terrain.Ground);
+    defer gpa.destroy(g);
+    g.buildEditorSurface(&map);
+    const floor = floorWindow(g);
+    const shaped = g.geometryWindow().?.grow(1).clip(floor);
+    const skip_rows = floor.j1 - floor.j0 - (shaped.j1 - shaped.j0);
+    try std.testing.expect(skip_rows > 0);
+    std.debug.print("Terrain top cells skipped: {d}\n", .{skip_rows * (floor.i1 - floor.i0 + 1)});
+    var bounded = std.ArrayListUnmanaged(StoneVertex){};
+    defer bounded.deinit(gpa);
+    var full = std.ArrayListUnmanaged(StoneVertex){};
+    defer full.deinit(gpa);
+    try canvas.record(&bounded, emitTops, .{g});
+    g.shape_window = floor;
+    try canvas.record(&full, emitTops, .{g});
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(full.items), std.mem.sliceAsBytes(bounded.items));
 }
 
 test "the fixture pond and its bed meet all four faceted banks" {

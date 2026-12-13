@@ -119,15 +119,7 @@ const Base = struct {
     actors: std.EnumArray(arena.PlacementCap, usize),
 };
 
-const ActorOwner = enum { view, game };
-
-fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
-    return switch (cap) {
-        .gates, .braziers, .spawns, .bridges => .view,
-        .items, .chests, .crystals, .birds, .rats, .schools, .caves => .game,
-        .ramps, .ladders, .trees, .ruins, .props, .locations => null,
-    };
-}
+const actorOwner = editor.actorOwner;
 
 const actor_caps = caps: {
     const caps = std.enums.values(arena.PlacementCap);
@@ -491,6 +483,8 @@ pub const View = struct {
     fn collect(view: *View, e: *const editor.Editor, recipes: gen.Recipes, area: *arena.Arena) !void {
         const inputs = CollectionInputs{ .revision = e.sceneRevision(), .cuts_serial = e.cuts_serial, .arena_serial = area.groundMap().serial, .ghost = e.ghost, .recipes = recipes };
         var sync_cuts = true;
+        var kept_actors: ?Base = null;
+        var previous_ghost: ?Placement = null;
         if (view.last_collection) |previous| {
             if (std.meta.eql(inputs, previous)) return;
             if (view.base) |base| if (inputs.sameBesidesStartAndGhost(previous)) {
@@ -500,20 +494,28 @@ pub const View = struct {
                 return;
             };
             sync_cuts = !inputs.sameCuts(previous);
+            if (!sync_cuts and inputs.revision.actors == previous.revision.actors and
+                inputs.revision.geometry.ground == previous.revision.geometry.ground) kept_actors = view.base;
+            previous_ghost = previous.ghost;
         }
         view.last_collection = null;
         view.base = null;
         if (sync_cuts) try area.syncCuts(e.map.placements.items);
         view.draws.clearRetainingCapacity();
         view.collected += 1;
-        inline for (actor_caps) |cap| actorList(view, cap).* = .{};
+        inline for (actor_caps) |cap| {
+            const list = actorList(view, cap);
+            if (kept_actors) |base| list.len = base.actors.get(cap) else list.* = .{};
+        }
         var c = Collection{ .recipes = recipes };
-        for (e.map.placements.items) |p| try view.collectOne(p, e.builtGround(), &c, area);
+        for (e.map.placements.items) |p| try view.collectOne(p, e.builtGround(), &c, area, kept_actors == null);
         const base = view.measure();
-        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
+        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area, true);
         view.trimSpecimens(c.specimens_used);
         view.poseHero(e);
-        view.game.placeFoes(view.spawns.constSlice());
+        if (kept_actors == null or (previous_ghost != null and previous_ghost.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
+            view.game.placeFoes(view.spawns.constSlice());
+        }
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
@@ -531,7 +533,7 @@ pub const View = struct {
         view.draws.shrinkRetainingCapacity(base.draws);
         inline for (actor_caps) |cap| actorList(view, cap).len = base.actors.get(cap);
         var c = Collection{ .recipes = inputs.recipes };
-        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area);
+        if (e.ghost) |p| try view.collectOne(p, e.builtGround(), &c, area, true);
         if ((previous != null and previous.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
             view.game.placeFoes(view.spawns.constSlice());
         }
@@ -548,17 +550,19 @@ pub const View = struct {
         view.sweep_at = @max(max_specimens, view.specimens.count() + max_specimens / 4);
     }
 
-    fn collectOne(view: *View, p: Placement, ground: *const arena.terrain.Ground, c: *Collection, area: *arena.Arena) !void {
-        if (p.kind == .location) return;
-        if (p.kind.bridge()) {
-            actorList(view, .bridges).append(arena.bridge.Span.layout(p, ground, area.cuts().fitting(p))) catch {};
-            return;
+    fn collectOne(view: *View, p: Placement, ground: *const arena.terrain.Ground, c: *Collection, area: *arena.Arena, collect_actors: bool) !void {
+        if (!grove.baked(p.kind)) {
+            if (!collect_actors or p.kind == .location) return;
+            if (p.kind.bridge()) {
+                actorList(view, .bridges).append(arena.bridge.Span.layout(p, ground, area.cuts().fitting(p))) catch {};
+                return;
+            }
+            if (p.kind.cliff()) {
+                if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(at)) catch {};
+                return;
+            }
+            return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), ground);
         }
-        if (p.kind.cliff()) {
-            if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(at)) catch {};
-            return;
-        }
-        if (!grove.baked(p.kind)) return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), ground);
         if (p.id != world.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
         var posed = p;
@@ -851,7 +855,7 @@ test "moving and posing a live tree reuses its specimen for every surface and sh
         const batch = try grove.localBatch(p, c.recipes, area.cuts().fitting(p));
         try view.specimens.put(gpa, key, .{ .batch = batch, .used = 0 });
         const ground = area.groundMap();
-        try view.collectOne(p, ground, &c, area);
+        try view.collectOne(p, ground, &c, area, true);
         try view.trackCasters();
         try std.testing.expect(view.draws.items.len > 1);
         view.live_moved = false;
@@ -864,7 +868,7 @@ test "moving and posing a live tree reuses its specimen for every surface and sh
         p.scale = 0.8;
         p.lift = 0.5;
         try std.testing.expect(KeyContext.eql(.{}, key, Key.of(p, &c, area)));
-        try view.collectOne(p, ground, &c, area);
+        try view.collectOne(p, ground, &c, area, true);
         try view.trackCasters();
         try std.testing.expect(view.live_moved);
         try std.testing.expectEqual(@as(usize, 1), view.specimens.count());
@@ -1124,6 +1128,29 @@ test "a moving ghost re-collected alone matches a full collection" {
             if (a.hp > 0) try std.testing.expect(std.meta.eql(a, b));
         }
     }
+}
+
+test "a baked placement move keeps unrelated actors until their inputs change" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const tree = try e.place(.{ .kind = .tree, .x = -3, .z = 0 });
+    const bird = try e.place(.{ .kind = .bird, .x = 3, .z = 0 });
+    _ = e.groundNow();
+    var view = View{};
+    defer view.deinit();
+    try view.collect(&e, .{}, area);
+    view.game.birds.slice()[0].flight = 0.5;
+    e.map.get(tree).?.x -= 1;
+    e.touchGeometry(tree, .tree);
+    try view.collect(&e, .{}, area);
+    try std.testing.expectEqual(@as(?f32, 0.5), view.game.birds.constSlice()[0].flight);
+    e.map.get(bird).?.x += 1;
+    e.touchGeometry(bird, .bird);
+    try view.collect(&e, .{}, area);
+    try std.testing.expectEqual(@as(?f32, null), view.game.birds.constSlice()[0].flight);
+    try std.testing.expectEqual(@as(f32, 4), view.game.birds.constSlice()[0].pos.x);
 }
 
 test "a full map still poses the next chest ghost" {

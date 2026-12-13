@@ -39,7 +39,7 @@ Docs and comments never restate tuning or game rules: no damage, health, speeds,
 ## Editor (`editor*.zig`, `jitter.zig`)
 
 - Transform edits reuse a local specimen and hide the baked `grove` item. `grove.liveMatrices` poses tree and snag segments on the pinned trunk and gives other objects a single matrix. `editor_view` rebakes on a worker once edits settle (`editor_view.bake_delay`).
-- Every map mutation goes through `Editor` so it lands in `changes` for the live tier. Undo is per gesture: `beginGesture` banks the selection, `endGesture` pushes one entry; a refused drag uses `cancelGesture`.
+- Route map mutations through `Editor`. Use `changes` to invalidate affected placement meshes in the live tier. Undo is per gesture. `beginGesture` banks the selection, `endGesture` pushes one entry, and a refused drag uses `cancelGesture`.
 - `Editor.changeLooks` groups live Look edits. `bankLooks` adds them to the shared undo stack when they settle or before the next map action. Ctrl+S saves the map and `looks.json` separately, each by its own location rules.
 - Play and F5 validate the start against the active trunk recipes before activation.
 - Stone UVs pack the fog point in their fraction and the variation sample in whole steps of `art.stone_uv_step` (`art.stoneUV`); the surface shader unpacks both.

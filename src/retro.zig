@@ -216,7 +216,9 @@ pub const Settings = struct {
     }
 
     pub fn rayAt(s: *const Settings, camera: rl.Camera3D, pixel: rl.Vector2, size: rl.Vector2) rl.Ray {
-        return rl.getScreenToWorldRay(s.curvePointer(pixel, size.x, size.y), camera);
+        const w = @round(size.x);
+        const h = @round(size.y);
+        return rl.getScreenToWorldRayEx(s.curvePointer(pixel, w, h), camera, @intFromFloat(w), @intFromFloat(h));
     }
 
     pub fn projectWorld(s: *const Settings, world: rl.Vector3, camera: rl.Camera3D, size: rl.Vector2) rl.Vector2 {
@@ -530,6 +532,11 @@ test "a reused projector matches raylib for both camera modes and tube settings"
                 const actual = projector.project(point);
                 try std.testing.expectApproxEqAbs(expected.x, actual.x, 0.001);
                 try std.testing.expectApproxEqAbs(expected.y, actual.y, 0.001);
+                if (actual.x >= 0 and actual.x <= size.x and actual.y >= 0 and actual.y <= size.y) {
+                    const ray = settings.rayAt(camera, actual, size);
+                    const along = rl.math.vector3DotProduct(point.subtract(ray.position), ray.direction);
+                    try std.testing.expect(rl.math.vector3Distance(point, ray.position.add(ray.direction.scale(along))) < 0.005);
+                }
             }
         }
     }

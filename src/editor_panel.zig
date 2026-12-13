@@ -1013,7 +1013,7 @@ pub const Panel = struct {
         var buf: [world.name_capacity + modified.len + 1]u8 = undefined;
         const name = if (e.map.name.len > 0) e.map.name.constSlice() else if (e.name.len > 0) e.name.constSlice() else "Name map";
         const title = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ name, if (e.dirty) modified else "" }) catch unreachable;
-        ui.labeledTile(font, map_title_button, fitText(font, &buf, title.len, map_title_button.width - 16, Size.body), 8, ui.railColors(false), Size.body);
+        ui.labeledTile(font, map_title_button, hud.fitText(font, title, map_title_button.width - 16, Size.body), 8, ui.railColors(false), Size.body);
         button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         for (std.enums.values(Group)) |g| {
             const on = g == look.model.group();
@@ -1144,9 +1144,9 @@ pub const Panel = struct {
             },
             .destination => {
                 text(font, "Cave door", x, heading_y, Size.body, pen);
-                button(font, first, if (at.door_name.len == 0) editor.Action.name_door.label() else nullTerminated(&buf, at.door_name.constSlice()), ui.rowColors(false), Size.body);
+                button(font, first, if (at.door_name.len == 0) editor.Action.name_door.label() else hud.copyText(&buf, at.door_name.constSlice()), ui.rowColors(false), Size.body);
                 const destination = if (at.target_door.len != 0) at.target_door.constSlice() else at.destination.constSlice();
-                button(font, detailRow(view, 1, fields.len, extras.len), if (destination.len == 0) editor.Action.link_door.label() else nullTerminated(&buf, destination), ui.rowColors(false), Size.body);
+                button(font, detailRow(view, 1, fields.len, extras.len), if (destination.len == 0) editor.Action.link_door.label() else hud.copyText(&buf, destination), ui.rowColors(false), Size.body);
             },
             .generator => |model| {
                 const rows = gen.Style.rows(model);
@@ -1168,7 +1168,7 @@ fn drawMessage(e: *const editor.Editor, font: rl.Font, view: hud.View) void {
     const opacity = e.messageOpacity();
     if (opacity <= 0) return;
     var buf: [editor.message_capacity + 1]u8 = undefined;
-    text(font, nullTerminated(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale.fade(opacity));
+    text(font, hud.copyText(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale.fade(opacity));
 }
 
 const FileAction = enum { new, open, save, save_as };
@@ -1675,23 +1675,6 @@ fn setField(e: *editor.Editor, field: Field, value: f32) void {
     e.editFields(Shift{ .field = field, .delta = delta }, Shift.apply);
 }
 
-fn nullTerminated(buf: []u8, s: []const u8) [:0]const u8 {
-    const n = @min(s.len, buf.len - 1);
-    @memcpy(buf[0..n], s[0..n]);
-    buf[n] = 0;
-    return buf[0..n :0];
-}
-
-fn fitText(font: rl.Font, buf: []u8, len: usize, width: f32, size: f32) [:0]const u8 {
-    var end = len;
-    while (end > 0 and hud.width(font, buf[0..end :0], size, 0) > width) {
-        end -= 1;
-        while (end > 0 and buf[end] & 0xc0 == 0x80) end -= 1;
-        buf[end] = 0;
-    }
-    return buf[0..end :0];
-}
-
 fn freeNames(names: [][]const u8) void {
     for (names) |name| gpa.free(name);
     gpa.free(names);
@@ -1813,7 +1796,7 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             promptTitle(font, box, "Open map");
             for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
                 const row = listRow(box, i);
-                ui.labeledTile(font, row, nullTerminated(&buf, name), 8, .{ .fill = row_fill, .ink = pen }, Size.body);
+                ui.labeledTile(font, row, hud.copyText(&buf, name), 8, .{ .fill = row_fill, .ink = pen }, Size.body);
             }
             if (o.names.len == 0) text(font, "No maps yet. Make one with New.", box.x + prompt_inset, box.y + 60, Size.body, moss_ink);
             button(font, openCancel(box), "Cancel", ui.quiet, Size.button);
@@ -1831,8 +1814,8 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
                 text(font, label, row.x, row.y - ui.label_rise, Size.body, pen);
                 if (d.selecting()) {
                     const name = d.values[i].constSlice();
-                    const shown = nullTerminated(&buf, if (name.len == 0) d.emptyLabel(i) else name);
-                    ui.labeledTile(font, row, fitText(font, &buf, shown.len, row.width - 46, Size.value), 8, ui.rowColors(false), Size.value);
+                    const shown = hud.copyText(&buf, if (name.len == 0) d.emptyLabel(i) else name);
+                    ui.labeledTile(font, row, hud.fitText(font, shown, row.width - 46, Size.value), 8, ui.rowColors(false), Size.value);
                     const right = row.x + row.width - 12;
                     const mid = row.y + row.height / 2;
                     rl.drawTriangle(v2(right - 10, mid - 3), v2(right - 5, mid + 3), v2(right, mid - 3), pen);
@@ -1844,9 +1827,9 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             if (d.picker) |pick| for (0..pick.visible()) |i| {
                 const row = pick.row(box, view, i);
                 const name = pick.name(i);
-                const shown = nullTerminated(&buf, if (name.len == 0) d.emptyLabel(pick.field) else name);
+                const shown = hud.copyText(&buf, if (name.len == 0) d.emptyLabel(pick.field) else name);
                 const selected = std.mem.eql(u8, name, d.values[pick.field].constSlice());
-                ui.labeledTile(font, row, fitText(font, &buf, shown.len, row.width - 16, Size.body), 8, ui.rowColors(selected), Size.body);
+                ui.labeledTile(font, row, hud.fitText(font, shown, row.width - 16, Size.body), 8, ui.rowColors(selected), Size.body);
             };
         },
         .menu => unreachable,

@@ -632,7 +632,8 @@ pub const Workspace = struct {
         }
         if (branch) p.button(R(bounds.x, bounds.y + bounds.height + 6, bounds.width, row_height), "+ New line and link", if (data.lines.items.len < script.max_lines) .new_branch else null, true);
         var options = ChoiceList{};
-        var seconds: [12][20]u8 = undefined;
+        const delays = [_]Id{ 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30 };
+        var seconds: [delays.len][20]u8 = undefined;
         switch (pick.kind) {
             .line, .branch, .choice_branch => {
                 if (pick.kind != .line) options.add(0, "End conversation");
@@ -662,7 +663,7 @@ pub const Workspace = struct {
                     if (placement.kind == .location and placement.location_name.len > 0) options.add(placement.id, placement.location_name.constSlice());
                 }
             },
-            .delay => for ([_]Id{ 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30 }, 0..) |delay, i| {
+            .delay => for (delays, 0..) |delay, i| {
                 options.add(delay, std.fmt.bufPrint(&seconds[i], "{d} seconds", .{delay}) catch unreachable);
             },
         }
@@ -884,7 +885,7 @@ const Pass = struct {
         const heading = p.font orelse return;
         const font = if (size >= 26) heading else art.data;
         var buf: dialogue.TextBuffer = undefined;
-        const shown = dialogue.az(&buf, value);
+        const shown = hud.copyText(&buf, value);
         const actual = dialogue.fit(font, shown, size, box.width);
         ui.text(font, shown, box.x, ui.middleY(box, actual), actual, color);
     }
@@ -898,9 +899,9 @@ const Pass = struct {
         const lines = dialogue.wrap(font, prose, size, box.width, &rows);
         for (lines[0..@min(count, lines.len)], 0..) |line, i| {
             const shown = if (i + 1 == count and count < lines.len)
-                std.fmt.bufPrintZ(&buf, "{s} …", .{line}) catch dialogue.az(&buf, line)
+                std.fmt.bufPrintZ(&buf, "{s} …", .{line}) catch hud.copyText(&buf, line)
             else
-                dialogue.az(&buf, line);
+                hud.copyText(&buf, line);
             ui.text(font, shown, box.x, box.y + @as(f32, @floatFromInt(i)) * (size + 2), size, ui.pen);
         }
     }
@@ -1018,7 +1019,7 @@ const Edit = struct {
         if (ctrl and rl.isKeyPressed(.a)) e.all = true;
         if (ctrl and (rl.isKeyPressed(.c) or rl.isKeyPressed(.x))) {
             var buf: dialogue.TextBuffer = undefined;
-            rl.setClipboardText(dialogue.az(&buf, e.bytes.constSlice()));
+            rl.setClipboardText(hud.copyText(&buf, e.bytes.constSlice()));
             if (rl.isKeyPressed(.x)) {
                 e.all = true;
                 e.remove(0, 0);
@@ -1096,9 +1097,9 @@ const Edit = struct {
                 const at = @intFromPtr(line.ptr) - @intFromPtr(value.ptr);
                 const y = field.y + 8 + @as(f32, @floatFromInt(i - first)) * 28;
                 const base = field.x + 10;
-                const cursor_x = if (i == active) hud.width(font, dialogue.az(&buf, line[0..@min(line.len, e.cursor - at)]), size, 0) else 0;
+                const cursor_x = if (i == active) hud.width(font, hud.copyText(&buf, line[0..@min(line.len, e.cursor - at)]), size, 0) else 0;
                 const x = if (long) base else base - @max(0, cursor_x - field.width + 22);
-                ui.text(font, dialogue.az(&buf, line), x, y, size, ui.pen);
+                ui.text(font, hud.copyText(&buf, line), x, y, size, ui.pen);
                 if (i == active and !e.all) rl.drawRectangleRec(R(x + cursor_x + 1, y, 2, 26), ui.moss_ink);
             }
             p.unclip();
@@ -1146,7 +1147,11 @@ fn setTrigger(w: *const World, rule: *script.Trigger, pick: Pick, value: u32) vo
             if (rule.event.oneShot()) rule.repeat = false;
         },
         .location => rule.location = Workspace.locationName(w, value),
-        .action_location => rule.actions.values.slice()[pick.index].location = Workspace.locationName(w, value),
+        .action_location => {
+            const action = &rule.actions.values.slice()[pick.index];
+            action.location = Workspace.locationName(w, value);
+            action.use_trigger_location = null;
+        },
         .condition_kind => rule.conditions.values.slice()[pick.index] = .{ .kind = @enumFromInt(value) },
         .condition_target => rule.conditions.values.slice()[pick.index].target = @intCast(value),
         .action_kind => rule.actions.values.slice()[pick.index] = .{ .kind = @enumFromInt(value) },

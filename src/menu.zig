@@ -19,6 +19,9 @@ const title_rows: []const Row = &.{ .start, .continue_game, .debug, .controls, .
 const SlotMode = enum { new_game, continue_game };
 const Launch = struct { mode: SlotMode, slot: saves.Slot };
 const debug_rows = std.enums.values(DebugRow);
+fn debugRowIndex(row: DebugRow) usize {
+    return std.mem.indexOfScalar(DebugRow, debug_rows, row).?;
+}
 const v2 = rl.Vector2.init;
 pub const min_window = v2(760, 480);
 const filters_title = "Retro Filters";
@@ -145,6 +148,15 @@ const Layout = struct {
     fn pointed(l: Layout, mouse: rl.Vector2, count: usize) ?usize {
         for (0..count) |i| if (rl.checkCollisionPointRec(mouse, l.rowAt(i))) return i;
         return null;
+    }
+    fn selectRow(l: Layout, current: ?usize, count: usize, input: MenuInput, pad: bool, mouse: rl.Vector2) struct { row: ?usize, clicked: bool } {
+        const pointed_row = if (pointing(input, pad)) l.pointed(mouse, count) else null;
+        if (pointed_row != null and input.mouse_pressed) return .{ .row = pointed_row, .clicked = true };
+        const row = pointed_row orelse current;
+        return .{
+            .row = if (input.down != input.up) calc.wrapStep(row orelse 0, count, input.down) else row,
+            .clicked = false,
+        };
     }
     fn drawRow(bounds: rl.Rectangle, font: rl.Font, text: [:0]const u8, selected: bool) void {
         if (selected) hud.panel(bounds, row_fill);
@@ -275,17 +287,14 @@ pub const State = struct {
         }
         if (s.screen == .debug) {
             const layout = Layout.withRows(view, debug_rows.len);
-            var clicked = false;
-            if (pointing(input, pad)) if (layout.pointed(mouse, debug_rows.len)) |i| {
-                s.debug_row = @enumFromInt(i);
-                clicked = input.mouse_pressed;
-            };
-            if (!clicked and input.down != input.up) s.debug_row = cycle(DebugRow, s.debug_row, input.down);
+            const selection = layout.selectRow(debugRowIndex(s.debug_row), debug_rows.len, input, pad, mouse);
+            s.debug_row = debug_rows[selection.row.?];
+            const clicked = selection.clicked;
             const activate = clicked or input.confirm;
             if (input.back or input.pause or (activate and s.debug_row == .back)) {
                 s.screen = s.debug_from;
             } else if (s.debug_row == .filter) {
-                const bounds = layout.rowAt(@intFromEnum(DebugRow.filter));
+                const bounds = layout.rowAt(debugRowIndex(.filter));
                 const right = bounds.x + bounds.width;
                 const previous = (clicked and Layout.arrows.previousHit(right, mouse.x)) or (!clicked and input.left and !input.right);
                 const next = (clicked and Layout.arrows.nextHit(right, mouse.x)) or (!clicked and input.right and !input.left);
@@ -318,16 +327,9 @@ pub const State = struct {
 
         const rows = if (s.screen == .title) title_rows else pause_rows;
         const layout = Layout.withRows(view, rows.len);
-        var clicked = false;
-        if (pointing(input, pad)) if (layout.pointed(mouse, rows.len)) |i| {
-            s.selected = rows[i];
-            clicked = input.mouse_pressed;
-        };
-        if (!clicked and (input.down != input.up)) {
-            const at = std.mem.indexOfScalar(Row, rows, s.selected) orelse 0;
-            s.selected = rows[calc.wrapStep(at, rows.len, input.down)];
-        }
-        if (!input.confirm and !clicked) return false;
+        const selection = layout.selectRow(std.mem.indexOfScalar(Row, rows, s.selected), rows.len, input, pad, mouse);
+        if (selection.row) |i| s.selected = rows[i];
+        if (!input.confirm and !selection.clicked) return false;
         switch (s.selected) {
             .start => if (s.screen == .title) s.showSlots(.new_game) else {
                 s.screen = .playing;
@@ -370,13 +372,9 @@ pub const State = struct {
     fn updateSlots(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View) void {
         const n = s.slotRows();
         const layout = Layout.withRows(view, n);
-        var clicked = false;
-        if (pointing(input, pad)) if (layout.pointed(mouse, n)) |i| {
-            s.slot_row = i;
-            clicked = input.mouse_pressed;
-        };
-        if (!clicked and input.down != input.up) s.slot_row = calc.wrapStep(s.slot_row, n, input.down);
-        const activate = input.confirm or clicked;
+        const selection = layout.selectRow(s.slot_row, n, input, pad, mouse);
+        s.slot_row = selection.row.?;
+        const activate = input.confirm or selection.clicked;
         const back = input.back or input.pause or (activate and s.slot_row == n - 1);
         if (s.replace_slot) |slot| {
             if (back) {
@@ -542,7 +540,7 @@ pub const State = struct {
         hud.borderedPanel(rl.Rectangle.init(box.x, box.y, Layout.width, height), hud.ink);
         var heading: [32]u8 = undefined;
         const title: [:0]const u8 = if (s.replace_slot) |slot|
-            std.fmt.bufPrintZ(&heading, "Replace slot {d}?", .{@intFromEnum(slot) + 1}) catch unreachable
+            std.fmt.bufPrintZ(&heading, "Replace slot {d}?", .{slot.number()}) catch unreachable
         else if (s.slot_mode == .new_game) "New Game" else "Continue";
         hud.label(font, title, box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
         hud.rule(box.x + Layout.inset, box.y + 76, box.x + Layout.width - Layout.inset, hud.bronze);
@@ -551,31 +549,21 @@ pub const State = struct {
             Layout.drawRow(box.rowAt(1), font, "Cancel", s.slot_row == 1);
         } else {
             for (s.slots, 0..) |status, i| {
+                const slot: saves.Slot = @enumFromInt(i);
                 var label: [12]u8 = undefined;
                 const row = box.rowAt(i);
-                Layout.drawRow(row, font, std.fmt.bufPrintZ(&label, "Slot {d}", .{i + 1}) catch unreachable, s.slot_row == i);
+                Layout.drawRow(row, font, std.fmt.bufPrintZ(&label, "Slot {d}", .{slot.number()}) catch unreachable, s.slot_row == i);
                 var name: [@import("world.zig").name_capacity + 1]u8 = undefined;
                 const detail: [:0]const u8 = switch (status) {
                     .empty => "Empty",
                     .unreadable => "Unreadable",
-                    .ready => |map| clippedSlotName(font, &name, map.constSlice(), row.width - 115),
+                    .ready => |map| hud.fitText(font, hud.copyText(&name, map.constSlice()), row.width - 115, 20),
                 };
                 hud.right(font, detail, row.x + row.width - 16, row.y + 10, 20, 0, hud.gild);
             }
             Layout.drawRow(box.rowAt(saves.count), font, "Back", s.slot_row == saves.count);
         }
         hud.label(font, s.slot_error orelse controls.byPad(pad, titleHint), box.x + Layout.inset, box.y + height - 40, 17, 0, hud.gild);
-    }
-
-    fn clippedSlotName(font: rl.Font, buffer: []u8, name: []const u8, width: f32) [:0]const u8 {
-        @memcpy(buffer[0..name.len], name);
-        var n = name.len;
-        buffer[n] = 0;
-        while (n > 0 and hud.width(font, buffer[0..n :0], 20, 0) > width) {
-            n -= 1;
-            buffer[n] = 0;
-        }
-        return buffer[0..n :0];
     }
 
     fn titleHint(comptime pad: bool) [:0]const u8 {
@@ -639,7 +627,7 @@ pub const State = struct {
             .title => Layout.withRows(view, title_rows.len).rowAt(std.mem.indexOfScalar(Row, title_rows, s.selected) orelse 0),
             .paused => Layout.withRows(view, pause_rows.len).rowAt(std.mem.indexOfScalar(Row, pause_rows, s.selected) orelse 0),
             .slots => Layout.withRows(view, s.slotRows()).rowAt(s.slot_row),
-            .debug => Layout.withRows(view, debug_rows.len).rowAt(@intFromEnum(s.debug_row)),
+            .debug => Layout.withRows(view, debug_rows.len).rowAt(debugRowIndex(s.debug_row)),
             .filters => FilterPanel.init(view).row(s.filter_row),
             else => return,
         };
@@ -772,7 +760,7 @@ test "debug menu centers its own rows and accepts clicks at their displayed posi
     const bottom = box.y + @as(f32, @floatFromInt(Layout.heightFor(debug_rows.len)));
     try std.testing.expectApproxEqAbs(box.y, view.h - bottom, 0.001);
     var state = State{ .screen = .debug, .debug_from = .paused };
-    const back = box.rowAt(@intFromEnum(DebugRow.back));
+    const back = box.rowAt(debugRowIndex(.back));
     const pointer = v2((back.x + back.width / 2) * view.scale, (back.y + back.height / 2) * view.scale);
     try std.testing.expect(!state.update(.{ .mouse_pressed = true }, false, pointer, min_window, 0));
     try std.testing.expectEqual(Screen.paused, state.screen);
@@ -807,7 +795,7 @@ test "title, pause, controls, and filter retain their context" {
 test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
     const size = v2(960, 540);
     const view = hud.View.fromPixels(size);
-    const r = Layout.withRows(view, debug_rows.len).rowAt(@intFromEnum(DebugRow.filter));
+    const r = Layout.withRows(view, debug_rows.len).rowAt(debugRowIndex(.filter));
     const left = v2((Layout.arrows.previousStart(r.x + r.width) + Layout.arrows.previous_width / 2) * view.scale, (r.y + 20) * view.scale);
     var s = State{ .screen = .debug };
     _ = s.update(.{ .mouse_pressed = true }, false, left, size, @import("driver.zig").frame_dt);

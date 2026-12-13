@@ -42,7 +42,16 @@ fn appearing(present: []Record) !Entry {
 }
 pub const Header = struct { floor_w: f32, floor_d: f32, start: world.Start };
 pub const PlacementRevision = struct { placements: u64, ground: u64 };
-pub const SceneRevision = struct { geometry: PlacementRevision, start: world.Start };
+pub const SceneRevision = struct { geometry: PlacementRevision, actors: u64, start: world.Start };
+pub const ActorOwner = enum { view, game };
+
+pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
+    return switch (cap) {
+        .gates, .braziers, .spawns, .bridges => .view,
+        .items, .chests, .crystals, .birds, .rats, .schools, .caves => .game,
+        .ramps, .ladders, .trees, .ruins, .props, .locations => null,
+    };
+}
 pub const LookChange = struct { before: wardrobe.Looks, after: wardrobe.Looks };
 pub const CellEdit = struct { index: terrain.CellId, layer: terrain.Grid.Layer, before: i8, after: i8 };
 
@@ -440,6 +449,7 @@ pub const Editor = struct {
     // Ids whose geometry or transform changed since the view last looked; the view keeps them live until its next bake.
     changes: std.AutoArrayHashMapUnmanaged(u32, world.Kind) = .{},
     placement_serial: u64 = 0,
+    actor_serial: u64 = 0,
     cuts_serial: u64 = 0,
     floor_changed: bool = false,
     message: std.BoundedArray(u8, message_capacity) = .{},
@@ -667,6 +677,9 @@ pub const Editor = struct {
 
     pub fn touchGeometry(e: *Editor, id: u32, kind: world.Kind) void {
         e.placement_serial +%= 1;
+        if (arena.PlacementCap.of(kind)) |cap| {
+            if (actorOwner(cap) != null) e.actor_serial +%= 1;
+        }
         e.changes.put(gpa, id, kind) catch {
             e.map_serial +%= 1;
         };
@@ -675,7 +688,7 @@ pub const Editor = struct {
     }
 
     pub fn sceneRevision(e: *const Editor) SceneRevision {
-        return .{ .geometry = .{ .placements = e.placement_serial, .ground = e.ground.serial }, .start = e.map.start };
+        return .{ .geometry = .{ .placements = e.placement_serial, .ground = e.ground.serial }, .actors = e.actor_serial, .start = e.map.start };
     }
 
     pub fn selected(e: *const Editor, id: u32) bool {
@@ -1728,11 +1741,12 @@ pub const Editor = struct {
 
     pub fn orient(e: *Editor, g: *Placement) void {
         const ground = e.groundNow();
-        const yaw = switch (g.kind) {
-            .ladder, .cave, .vine_cave, .cliff_vines, .cave_exit => terrain.facingUp(ground, g.x, g.z),
-            .ramp => terrain.rampYaw(ground, g.x, g.z, g.shape.w + terrain.cell),
-            else => null,
-        };
+        const yaw = if (g.kind == .ladder or g.kind.cliff())
+            terrain.facingUp(ground, g.x, g.z)
+        else if (g.kind == .ramp)
+            terrain.rampYaw(ground, g.x, g.z, g.shape.w + terrain.cell)
+        else
+            null;
         if (yaw) |y| g.yaw = y;
     }
 

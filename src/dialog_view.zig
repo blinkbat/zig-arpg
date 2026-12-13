@@ -25,13 +25,6 @@ const choice_prefix_len = std.fmt.count("{d}.  ", .{@FieldType(script.Line, "cho
 pub const TextBuffer = [@max(script.max_text, script.Caption.max + choice_prefix_len) + 1]u8;
 pub const WrappedRows = [script.Prose.max + 1][]const u8;
 
-pub fn az(buf: []u8, s: []const u8) [:0]const u8 {
-    const len = @min(buf.len - 1, s.len);
-    @memcpy(buf[0..len], s[0..len]);
-    buf[len] = 0;
-    return buf[0..len :0];
-}
-
 pub fn fit(font: rl.Font, s: [:0]const u8, size: f32, width: f32) f32 {
     return @min(size, size * width / @max(1, hud.width(font, s, size, 0)));
 }
@@ -55,16 +48,16 @@ pub fn wrap(font: rl.Font, value: []const u8, size: f32, width: f32, out: [][]co
             if (next > value.len) break;
             const measured = if (scale) |factor| measured: {
                 const codepoint = std.unicode.utf8Decode(value[end..next]) catch unreachable;
-                const index: usize = @intCast(rl.getGlyphIndex(font, codepoint));
+                const index = art.glyphIndex(font, codepoint);
                 const glyph = font.glyphs[index];
                 advance += if (glyph.advanceX > 0)
                     @floatFromInt(glyph.advanceX)
                 else
                     font.recs[index].width + @as(f32, @floatFromInt(glyph.offsetX));
                 break :measured @max(0, advance) * factor;
-            } else hud.width(font, az(&buf, value[pos..next]), size, 0);
+            } else hud.width(font, hud.copyText(&buf, value[pos..next]), size, 0);
             if (measured > width and end > pos) {
-                if (space > pos) end = space;
+                if (value[end] != ' ' and space > pos) end = space;
                 break;
             }
             if (value[end] == ' ') space = end;
@@ -180,13 +173,13 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
     hud.borderedPanel(l.plate, backing.fade(alpha));
     if (portrait) |image| drawPortrait(image, l.picture, alpha);
     var buf: TextBuffer = undefined;
-    const speaker = az(&buf, line.speaker.items());
+    const speaker = hud.copyText(&buf, line.speaker.items());
     hud.label(font, speaker, l.copy.x, l.copy.y, fit(font, speaker, 26, l.copy.width), 0, gold.fade(alpha));
     const prose_font = art.data;
     const max_scroll = lines.len -| visible_rows;
     rt.scroll = @min(rt.scroll, max_scroll);
     for (lines[rt.scroll..][0..@min(lines.len - rt.scroll, visible_rows)], 0..) |row, i| {
-        hud.label(prose_font, az(&buf, row), l.copy.x, l.body_y + @as(f32, @floatFromInt(i)) * line_height, body_size, 0, ink.fade(alpha));
+        hud.label(prose_font, hud.copyText(&buf, row), l.copy.x, l.body_y + @as(f32, @floatFromInt(i)) * line_height, body_size, 0, ink.fade(alpha));
     }
     const options = line.choices.items();
     for (0..@max(options.len, 1)) |i| {
@@ -235,6 +228,10 @@ test "dialogue wrap matches Raylib prefix width at a line break" {
     try std.testing.expectEqual(@as(usize, 2), exact.len);
     try std.testing.expectEqualStrings("a \xc3\xa9", exact[0]);
     try std.testing.expectEqualStrings("a", exact[1]);
+    const space_break = wrap(font, "a \xc3\xa9 a", size, width, &rows);
+    try std.testing.expectEqual(@as(usize, 2), space_break.len);
+    try std.testing.expectEqualStrings("a \xc3\xa9", space_break[0]);
+    try std.testing.expectEqualStrings("a", space_break[1]);
     const just_narrower: f32 = @bitCast(@as(u32, @bitCast(width)) - 1);
     const wrapped = wrap(font, value, size, just_narrower, &rows);
     try std.testing.expectEqual(@as(usize, 3), wrapped.len);

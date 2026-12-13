@@ -39,6 +39,7 @@ const perimeter = perimeter: {
 };
 
 pub const Span = struct {
+    id: u32 = world.unplaced_id,
     root: V,
     tip: V,
     turn: masonry.Turn,
@@ -67,6 +68,7 @@ pub const Span = struct {
         const bz = p.z + half.y;
         var prng = std.Random.DefaultPrng.init(p.seed);
         return .{
+            .id = p.id,
             .root = v(ax, ground.top(ax, az) + bank_lip, az),
             .tip = v(bx, ground.top(bx, bz) + bank_lip, bz),
             .turn = turn,

@@ -164,7 +164,8 @@ pub fn terrainHit(ray: rl.Ray, ground: *const terrain.Ground, target: TerrainTar
         }
         prev = t;
     }
-    return heightHit(ray, arena.floor_y);
+    const datum = heightHit(ray, arena.floor_y) orelse return null;
+    return if (ground.floor().contains(datum.x, datum.z)) null else datum;
 }
 
 pub fn mapGroundHit(ray: rl.Ray, ground: *const terrain.Ground) ?V {
@@ -203,6 +204,20 @@ test "a descending ray below the flat datum picks the basin below it" {
     const ray = rl.Ray{ .position = v(0.25, arena.floor_y - terrain.step, 0.25), .direction = v(0, -1, 0) };
     const hit = groundHit(ray, ground).?;
     try std.testing.expectApproxEqAbs(ground.surfaceY(hit.x, hit.z), hit.y, 0.001);
+}
+
+test "a ray through the datum can miss a lowered floor edge" {
+    var map = world.World{ .floor_w = 8, .floor_d = 8 };
+    defer map.deinit();
+    terrain.paint(&map, 2, 6, -2, 2, -1);
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.build(&map);
+    const diagonal = @sqrt(@as(f32, 0.5));
+    const ray = rl.Ray{ .position = v(2.75, arena.floor_y + 1, 0.25), .direction = v(diagonal, -diagonal, 0) };
+    try std.testing.expect(ground.floor().contains(heightHit(ray, arena.floor_y).?.x, ray.position.z));
+    try std.testing.expect(groundHit(ray, ground) == null);
+    try std.testing.expect(mapGroundHit(ray, ground) == null);
 }
 
 test "a hovering bloat's pick sphere holds its body and a torch's holds its flame" {

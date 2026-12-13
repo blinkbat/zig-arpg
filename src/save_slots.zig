@@ -6,11 +6,26 @@ const travel = @import("cave_travel.zig");
 const driver = @import("driver.zig");
 const calc = @import("calc.zig");
 
-pub const count = 3;
-pub const Slot = enum(usize) { one, two, three };
+pub const Slot = enum(usize) {
+    one = 0,
+    two = 1,
+    three = 2,
+
+    pub fn number(slot: Slot) usize {
+        return @intFromEnum(slot) + 1;
+    }
+
+    fn path(slot: Slot) []const u8 {
+        return switch (slot) {
+            inline else => |which| comptime std.fmt.comptimePrint("save-{d}.json", .{which.number()}),
+        };
+    }
+};
+pub const count = std.enums.values(Slot).len;
 pub const Status = union(enum) { empty, ready: world.Name, unreadable };
 const version = 1;
-const byte_limit = 128 * 1024;
+const byte_limit = 512 * 1024;
+const bridge_capacity = arena.PlacementCap.bridges.limit();
 
 const Chest = struct {
     x: f32,
@@ -33,6 +48,23 @@ const Boulder = struct {
 };
 
 const Vine = struct { x: f32, z: f32, kind: world.Kind, seed: u64 };
+const Bridge = struct {
+    x: f32,
+    z: f32,
+    yaw: f32,
+    w: f32,
+    d: f32,
+    kind: world.Kind,
+    seed: u64,
+    fell_from_far: bool,
+    progress: f32,
+
+    fn matches(saved: Bridge, p: *const world.Placement) bool {
+        return saved.x == p.x and saved.z == p.z and saved.yaw == p.yaw and
+            saved.w == p.shape.w and saved.d == p.shape.d and saved.kind == p.kind and
+            saved.seed == p.seed and saved.fell_from_far == p.fell_from_far;
+    }
+};
 
 pub const Checkpoint = struct {
     version: u16 = version,
@@ -48,6 +80,7 @@ pub const Checkpoint = struct {
     cleared_vines: [sim.cave_capacity]u32 = @splat(world.unplaced_id),
     vine_sites: [sim.cave_capacity]?Vine = @splat(null),
     boulders: [arena.max_props]?Boulder = @splat(null),
+    bridges: [bridge_capacity]?Bridge = @splat(null),
     script: @import("script.zig").Runtime.Checkpoint = .{},
 
     pub fn capture(g: *const sim.Game, map: *const world.World, name: []const u8, phase: f32, routes: *const travel.Travel, area: *const arena.Arena) !Checkpoint {
@@ -82,7 +115,38 @@ pub const Checkpoint = struct {
             const source = map.at(boulder.id) orelse continue;
             state.boulders[i] = .{ .x = source.x, .z = source.z, .seed = source.seed, .group = source.location_name, .age = age };
         }
+        for (area.bridges(), 0..) |*span, i| {
+            const progress = span.fall orelse continue;
+            const placement = map.at(span.id) orelse continue;
+            state.bridges[i] = .{
+                .x = placement.x,
+                .z = placement.z,
+                .yaw = placement.yaw,
+                .w = placement.shape.w,
+                .d = placement.shape.d,
+                .kind = placement.kind,
+                .seed = placement.seed,
+                .fell_from_far = placement.fell_from_far,
+                .progress = progress,
+            };
+        }
         return state;
+    }
+
+    pub fn bridgeFalls(state: *const Checkpoint, map: *const world.World) !arena.BridgeFalls {
+        var falls: arena.BridgeFalls = .{};
+        var matched = std.StaticBitSet(bridge_capacity).initEmpty();
+        for (map.placements.items) |*placement| {
+            if (placement.kind.group() != .bridge) continue;
+            const progress: ?f32 = for (&state.bridges, 0..) |entry, i| {
+                const saved = entry orelse continue;
+                if (matched.isSet(i) or !saved.matches(placement)) continue;
+                matched.set(i);
+                break saved.progress;
+            } else null;
+            try falls.append(progress);
+        }
+        return falls;
     }
 
     pub fn boulderFalls(state: *const Checkpoint, map: *const world.World) !arena.BoulderFalls {
@@ -141,21 +205,13 @@ pub const Checkpoint = struct {
             }
         }
         state.script.restore(&g.script, &map.script, g.chests.constSlice());
-        routes.restoreReturns(g, state.links);
+        routes.restoreReturns(g, &state.links, map);
         driver.prime(g, state.phase, area);
     }
 };
 
-fn path(slot: Slot) []const u8 {
-    return switch (slot) {
-        .one => "save-1.json",
-        .two => "save-2.json",
-        .three => "save-3.json",
-    };
-}
-
 fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
-    const bytes = try dir.readFileAlloc(std.heap.page_allocator, path(slot), byte_limit);
+    const bytes = try dir.readFileAlloc(std.heap.page_allocator, slot.path(), byte_limit);
     defer std.heap.page_allocator.free(bytes);
     const parsed = try std.json.parseFromSlice(Checkpoint, std.heap.page_allocator, bytes, .{});
     defer parsed.deinit();
@@ -172,6 +228,9 @@ fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
     for (&state.boulders) |entry| if (entry) |boulder| {
         if (!std.math.isFinite(boulder.age) or boulder.age < 0 or boulder.group.len > boulder.group.capacity()) return error.InvalidCheckpointBoulder;
     };
+    for (&state.bridges) |entry| if (entry) |bridge| {
+        if (!std.math.isFinite(bridge.progress) or bridge.progress < 0 or bridge.progress > 1) return error.InvalidCheckpointBridge;
+    };
     return state.*;
 }
 
@@ -182,7 +241,7 @@ pub fn load(slot: Slot) !Checkpoint {
 }
 
 fn write(dir: std.fs.Dir, slot: Slot, state: *const Checkpoint) !void {
-    try world.writeJsonAtomic(dir, path(slot), state, byte_limit);
+    try world.writeJsonAtomic(dir, slot.path(), state, byte_limit);
 }
 
 pub fn save(slot: Slot, state: *const Checkpoint) !void {
@@ -193,7 +252,8 @@ pub fn save(slot: Slot, state: *const Checkpoint) !void {
 
 pub fn scan() [count]Status {
     var result: [count]Status = undefined;
-    for (std.enums.values(Slot), &result) |slot, *status| {
+    for (std.enums.values(Slot)) |slot| {
+        const status = &result[@intFromEnum(slot)];
         const state = load(slot) catch |err| {
             status.* = if (err == error.FileNotFound) .empty else .unreadable;
             continue;
@@ -273,4 +333,57 @@ test "a checkpoint restores landed boulder collision before seating the hero" {
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
     try std.testing.expect(!std.meta.eql(state.spawn.pos, g.pos));
     try std.testing.expect(area.fitsAt(g.pos, arena.actor_radius));
+}
+
+test "a checkpoint restores the fallen bridge before seating the hero on its deck" {
+    const lighting = @import("lighting.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    var reversed = for (map.placements.items) |placement| {
+        if (placement.kind == .trunk_bridge) break placement;
+    } else unreachable;
+    reversed.fell_from_far = !reversed.fell_from_far;
+    _ = try map.add(reversed);
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    const bridge_index = area.bridges().len - 1;
+    area.fellBridge(bridge_index);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const seat = area.bridges()[bridge_index].deck(0, 0.5);
+    g.respawn = .{ .pos = seat, .face = g.face };
+    try std.testing.expect(area.rise(seat.x, seat.z) < seat.y);
+    var routes = travel.Travel{};
+    defer routes.deinit();
+    const state = try Checkpoint.capture(&g, &map, world.bridge_fixture, 0.4, &routes, area);
+    try write(tmp.dir, .one, &state);
+    const saved = try read(tmp.dir, .one);
+    const falls = try saved.bridgeFalls(&map);
+    _ = try lighting.Renderer.loadPlayableMap(null, &map, .{ .target = saved.spawn.pos, .bridge_falls = falls.constSlice() }, area);
+    saved.restore(&g, &map, &routes, area);
+    try std.testing.expect(!area.bridges()[0].landed());
+    try std.testing.expect(area.bridges()[bridge_index].landed());
+    try std.testing.expectEqual(seat, g.pos);
+}
+
+test "a full group of triggered boulders fits in a save slot" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var state = Checkpoint{
+        .map = world.boundedName("capacity"),
+        .spawn = .{ .pos = sim.zero, .face = sim.facingOf(0) },
+        .phase = 0.4,
+        .character = .{},
+        .arrows = 0,
+        .lantern = false,
+    };
+    for (&state.boulders, 0..) |*entry, i| {
+        entry.* = .{ .x = @floatFromInt(i % 16), .z = @floatFromInt(i / 16), .seed = i, .group = world.boundedName("a"), .age = 1 };
+    }
+    try write(tmp.dir, .one, &state);
+    const saved = try read(tmp.dir, .one);
+    try std.testing.expectEqualDeep(state.boulders, saved.boulders);
 }

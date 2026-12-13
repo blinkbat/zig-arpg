@@ -261,6 +261,7 @@ pub const Viewer = struct {
         if (viewer.portrait_target == null) viewer.portrait_target = try rl.loadRenderTexture(portrait_size, portrait_size);
         const target = viewer.portrait_target.?;
         if (viewer.portrait_model != model or !std.meta.eql(viewer.portrait_looks, looks)) {
+            viewer.portrait_model = null;
             rl.beginTextureMode(target);
             defer rl.endTextureMode();
             const close: Framing = switch (which) {

@@ -40,6 +40,27 @@ pub fn label(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing:
 pub fn width(font: rl.Font, s: [:0]const u8, size: f32, spacing: f32) f32 {
     return rl.measureTextEx(font, s, size, spacing).x;
 }
+
+pub fn copyText(buffer: []u8, value: []const u8) [:0]u8 {
+    var end = @min(buffer.len - 1, value.len);
+    if (end < value.len) {
+        while (end > 0 and value[end] & 0xc0 == 0x80) end -= 1;
+    }
+    @memcpy(buffer[0..end], value[0..end]);
+    buffer[end] = 0;
+    return buffer[0..end :0];
+}
+
+pub fn fitText(font: rl.Font, text: [:0]u8, max_width: f32, size: f32) [:0]const u8 {
+    var end = text.len;
+    while (end > 0 and width(font, text[0..end :0], size, 0) > max_width) {
+        end -= 1;
+        while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
+        text[end] = 0;
+    }
+    return text[0..end :0];
+}
+
 pub const alignX = art.alignX;
 pub fn right(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, c: rl.Color) void {
     label(font, s, alignX(font, s, x, size, spacing, .right), y, size, spacing, c);

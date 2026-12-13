@@ -40,7 +40,7 @@ const SaveNotice = struct {
         const view = hud.View.begin();
         defer rl.endMode2D();
         var buffer: [32]u8 = undefined;
-        const label = std.fmt.bufPrintZ(&buffer, "{s} slot {d}", .{ if (n.failed) "Could not save to" else "Saved to", @intFromEnum(n.slot) + 1 }) catch unreachable;
+        const label = std.fmt.bufPrintZ(&buffer, "{s} slot {d}", .{ if (n.failed) "Could not save to" else "Saved to", n.slot.number() }) catch unreachable;
         hud.center(font, label, view.w / 2, view.h * 0.73, 24, 0, hud.ivory.fade(alpha));
     }
 };
@@ -56,8 +56,10 @@ fn loadRun(maps: world.Store, path: ?[]const u8, name: []const u8, checkpoint: ?
         world.World{};
     errdefer next.deinit();
     const falls = if (checkpoint) |saved| try saved.boulderFalls(&next) else arena.BoulderFalls{};
+    const bridges = if (checkpoint) |saved| try saved.bridgeFalls(&next) else arena.BridgeFalls{};
     _ = try lighting.Renderer.loadPlayableMap(renderer, &next, .{
         .target = if (checkpoint) |saved| saved.spawn.pos else null,
+        .bridge_falls = bridges.constSlice(),
         .boulder_falls = falls.constSlice(),
         .recipes = looks.generators,
     }, area);
@@ -189,7 +191,9 @@ pub fn main() !void {
         const toggle_fullscreen = focused and rl.isKeyPressed(controls.bindings.confirm.key) and controls.altDown();
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         const dt = std.math.clamp(rl.getFrameTime(), 0, step.max_frame_dt);
-        if (save_notice) |*notice| notice.age += dt;
+        if (ui.screen == .playing or ui.screen == .character) {
+            if (save_notice) |*notice| notice.age += dt;
+        }
         const playtesting = ui.screen == .map and session.playtest != null;
         if (was_focused and !focused and ui.screen == .map and !playtesting) {
             try session.cancelInteraction();
@@ -232,7 +236,13 @@ pub fn main() !void {
         } else if (focused) {
             const previous = ui.screen;
             if (ui.screen == .character) {
+                const before = g.character();
                 ui.updateCharacter(&g, frame.menu, rl.getMousePosition(), size, dt);
+                if (active_slot) |slot| {
+                    if (g.atCrystal() and !std.meta.eql(before, g.character())) {
+                        save_notice = saveCheckpoint(slot, &g, &map, root_name, phase, &travel, &ui, area);
+                    }
+                }
             } else {
                 if (ui.update(frame.menu, pad.using_pad, rl.getMousePosition(), size, dt)) break;
                 if (previous == .playing) ui.openProgression(&g, frame.menu);
@@ -285,11 +295,7 @@ pub fn main() !void {
                 travel.run(&driver, &g, &phase, dt, frame.input, frame.advance, &map, area);
                 if (!renewed and g.resting != null and g.resting.?.renewed) {
                     if (active_slot) |slot| {
-                        save_notice = .{ .slot = slot };
-                        saveCheckpoint(slot, &g, &map, root_name, phase, &travel, &ui, area) catch |err| {
-                            save_notice.?.failed = true;
-                            std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
-                        };
+                        save_notice = saveCheckpoint(slot, &g, &map, root_name, phase, &travel, &ui, area);
                     }
                 }
                 pad.rumble(g.motor_low, g.motor_high);
@@ -339,16 +345,26 @@ pub fn main() !void {
             const active_map = travel.map(&map);
             try dialogue.drawPlay(&g, active_map, &viewer, ui.looks, font, pad.using_pad, &renderer.menu_title);
             travel.draw(font);
+        }
+        if (ui.screen == .playing or ui.screen == .character) {
             if (save_notice) |notice| notice.draw(font);
         }
         frame_watch.lap(.overlay);
     }
 }
 
-fn saveCheckpoint(slot: save_slots.Slot, g: *const @import("game.zig").Game, root: *const world.World, root_name: []const u8, phase: f32, travel: *const @import("cave_travel.zig").Travel, ui: *menu.State, area: *const arena.Arena) !void {
-    const state = try save_slots.Checkpoint.capture(g, travel.map(root), travel.name(root_name), phase, travel, area);
-    try save_slots.save(slot, &state);
-    ui.slots[@intFromEnum(slot)] = .{ .ready = state.map };
+fn saveCheckpoint(slot: save_slots.Slot, g: *const @import("game.zig").Game, root: *const world.World, root_name: []const u8, phase: f32, travel: *const @import("cave_travel.zig").Travel, ui: *menu.State, area: *const arena.Arena) SaveNotice {
+    const result: anyerror!world.Name = attempt: {
+        const state = save_slots.Checkpoint.capture(g, travel.map(root), travel.name(root_name), phase, travel, area) catch |err| break :attempt err;
+        save_slots.save(slot, &state) catch |err| break :attempt err;
+        break :attempt state.map;
+    };
+    const name = result catch |err| {
+        std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
+        return .{ .slot = slot, .failed = true };
+    };
+    ui.slots[@intFromEnum(slot)] = .{ .ready = name };
+    return .{ .slot = slot };
 }
 
 test {

@@ -52,13 +52,41 @@ const Visit = struct {
     returns: Returns = .{},
 };
 
+const DoorAnchor = struct {
+    name: @import("script.zig").LocationName,
+    kind: world.Kind,
+    x: f32,
+    z: f32,
+    seed: u64,
+
+    fn capture(map_: *const world.World, id: u32) ?DoorAnchor {
+        const p = map_.at(id) orelse return null;
+        return .{
+            .name = @import("script.zig").LocationName.fromSlice(p.door_name.constSlice()) catch unreachable,
+            .kind = p.kind,
+            .x = p.x,
+            .z = p.z,
+            .seed = p.seed,
+        };
+    }
+
+    fn resolve(anchor: DoorAnchor, map_: *const world.World) ?u32 {
+        if (map_.namedDoor(anchor.name.items())) |id| return id;
+        for (map_.placements.items) |*p| {
+            if (anchor.kind == p.kind and anchor.x == p.x and anchor.z == p.z and anchor.seed == p.seed) return p.id;
+        }
+        return null;
+    }
+};
+
 const BackLink = struct {
     map: world.Name,
     door: u32,
+    anchor: ?DoorAnchor = null,
 };
 
 pub const Returns = struct {
-    const Route = struct { arrival: u32, source: BackLink };
+    const Route = struct { arrival: u32, source: BackLink, anchor: ?DoorAnchor = null };
 
     doors: [sim.cave_capacity]?Route = @splat(null),
     map_start: ?BackLink = null,
@@ -71,7 +99,7 @@ pub const Returns = struct {
         return if (site.kind == .cave_exit) links.map_start else null;
     }
 
-    fn remember(links: *Returns, arrival: ?u32, back: BackLink) void {
+    fn remember(links: *Returns, arrival: ?u32, anchor: ?DoorAnchor, back: BackLink) void {
         const door = arrival orelse {
             links.map_start = back;
             return;
@@ -80,7 +108,7 @@ pub const Returns = struct {
             if (entry.*) |route| {
                 if (route.arrival != door) continue;
             }
-            entry.* = .{ .arrival = door, .source = back };
+            entry.* = .{ .arrival = door, .source = back, .anchor = anchor };
             break;
         }
     }
@@ -131,8 +159,13 @@ pub const Travel = struct {
         return if (t.current) |here| here.returns else t.root_returns;
     }
 
-    pub fn restoreReturns(t: *Travel, g: *sim.Game, links: Returns) void {
-        t.root_returns = links;
+    pub fn restoreReturns(t: *Travel, g: *sim.Game, links: *const Returns, map_: *const world.World) void {
+        t.root_returns = .{ .map_start = links.map_start };
+        for (&links.doors) |entry| {
+            const route = entry orelse break;
+            const id = if (route.anchor) |anchor| anchor.resolve(map_) orelse continue else route.arrival;
+            t.root_returns.remember(id, route.anchor, route.source);
+        }
         showReturns(g, &t.root_returns);
     }
 
@@ -202,7 +235,9 @@ pub const Travel = struct {
             break :take visit;
         };
         const next_map = if (next) |visit| @as(*const world.World, visit.map) else root;
-        const door_id: ?u32 = if (back) |link| link.door else if (at.target_door.len != 0)
+        const door_id: ?u32 = if (back) |link|
+            (if (link.anchor) |anchor| anchor.resolve(next_map) orelse return error.MissingDoor else link.door)
+        else if (at.target_door.len != 0)
             next_map.namedDoor(at.target_door.constSlice()) orelse return error.MissingDoor
         else
             null;
@@ -253,7 +288,11 @@ pub const Travel = struct {
         g.fall = 0;
         g.velocity = sim.zero;
         const links = if (next) |visit| &visit.returns else &t.root_returns;
-        if (at.id != world.unplaced_id) links.remember(door_id, .{ .map = world.boundedName(t.name(root_name)), .door = at.id });
+        if (at.id != world.unplaced_id) links.remember(door_id, if (door_id) |id| DoorAnchor.capture(next_map, id) else null, .{
+            .map = world.boundedName(t.name(root_name)),
+            .door = at.id,
+            .anchor = DoorAnchor.capture(t.map(root), at.id),
+        });
         showReturns(g, links);
         driver.prime(g, phase, area);
         driver.startScript(g, next_map, area);
@@ -288,7 +327,7 @@ test "cave travel swaps at full black and opens over subsequent frames" {
     try std.testing.expectEqual(.open, curtain.phase);
 }
 
-test "a resumed cave keeps its return entrance even when the source map has to load again" {
+test "a resumed cave finds its return entrance after the source placement order changes" {
     var root = try world.loadBundled(world.cave_fixture);
     defer root.deinit();
     const area = try arena.Arena.create();
@@ -304,11 +343,15 @@ test "a resumed cave keeps its return entrance even when the source map has to l
     try travel.cross(&g, entrance, 0, &root, world.cave_fixture, store, null, area);
     const links = travel.returnLinks();
     travel.deinit();
+    const shuffled = root.placements.items;
+    const entrance_index = root.indexOf(entrance.id).?;
+    std.mem.swap(world.Placement, &shuffled[0], &shuffled[entrance_index]);
+    try store.save(&root, world.cave_fixture);
     var cave = try world.loadBundled(world.default_cave);
     defer cave.deinit();
     try area.loadPlayable(&cave, null);
     g = driver.freshGame(0, area);
-    travel.restoreReturns(&g, links);
+    travel.restoreReturns(&g, &links, &cave);
     try std.testing.expect(g.caves.constSlice()[0].returnable);
     try travel.cross(&g, g.caves.constSlice()[0].at, 0, &cave, world.default_cave, store, null, area);
     try std.testing.expectEqualStrings(world.cave_fixture, travel.name(world.default_cave));
@@ -384,11 +427,14 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     const route = &travel.current.?.returns.doors[0].?;
     try std.testing.expectEqual(leave.id, route.arrival);
     const back = &route.source;
+    const source_anchor = back.anchor;
     const source_door = back.door;
+    back.anchor = null;
     back.door = std.math.maxInt(u32);
     try std.testing.expectError(error.MissingDoor, travel.cross(&g, leave, 0, &root, root_name, store, null, area));
     try std.testing.expect(travel.root_game == parked_root and travel.current.?.parked == null and area.underground());
     back.door = source_door;
+    back.anchor = source_anchor;
     try travel.cross(&g, leave, 0, &root, root_name, store, null, area);
     try std.testing.expect(travel.root_game == null and g.caves.constSlice()[1].hp == 0);
 }

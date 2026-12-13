@@ -5,6 +5,9 @@ const R = rl.Rectangle;
 const C = rl.Color;
 pub const bronze = C.init(129, 105, 71, 255);
 pub const gild = C.init(218, 186, 127, 255);
+const ascii_first = ' ';
+const ascii_last = '~';
+const ascii_count = ascii_last - ascii_first + 1;
 
 var small: rl.Texture2D = undefined;
 var large: rl.Texture2D = undefined;
@@ -100,13 +103,23 @@ const FrameAxis = struct {
 
 pub fn loadFont(bytes: []const u8) !rl.Font {
     const punctuation = [_]i32{ 0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2026, 0x2191, 0x2212 };
-    var glyphs: [191 + punctuation.len]i32 = undefined;
-    for (glyphs[0..95], 32..) |*glyph, i| glyph.* = @intCast(i);
-    for (glyphs[95..191], 160..) |*glyph, i| glyph.* = @intCast(i);
-    @memcpy(glyphs[191..], &punctuation);
+    const latin_count = 96;
+    const alphabet_count = ascii_count + latin_count;
+    var glyphs: [alphabet_count + punctuation.len]i32 = undefined;
+    for (glyphs[0..ascii_count], ascii_first..) |*glyph, i| glyph.* = @intCast(i);
+    for (glyphs[ascii_count..alphabet_count], 160..) |*glyph, i| glyph.* = @intCast(i);
+    @memcpy(glyphs[alphabet_count..], &punctuation);
     var font = try rl.loadFontFromMemory(".ttf", bytes, 64, &glyphs);
     mipmap(&font.texture);
     return font;
+}
+
+pub fn glyphIndex(font: rl.Font, codepoint: i32) usize {
+    if (codepoint >= ascii_first and codepoint <= ascii_last) {
+        const index = codepoint - ascii_first;
+        if (index < font.glyphCount and font.glyphs[@intCast(index)].value == codepoint) return @intCast(index);
+    }
+    return @intCast(rl.getGlyphIndex(font, codepoint));
 }
 
 pub fn deinit() void {

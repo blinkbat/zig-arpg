@@ -1827,6 +1827,14 @@ fn clearOfPropsAbove(c: *const Layout, p: V, deck: ?f32, radius: f32) bool {
 }
 
 fn startIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
+    if (c.walkable().contains(target.x, target.z)) {
+        if (bridgeSupport(c, target, target.y)) |deck| {
+            const p = v(target.x, deck, target.z);
+            if (@abs(deck - target.y) <= touch_eps and
+                ground.clearsAboveWithRadius(p.x, p.z, p.y, actor_radius) and
+                clearOfPropsAbove(c, p, deck, actor_radius)) return p;
+        }
+    }
     var x = target.x;
     var z = target.z;
     c.walkable().clamp(&x, &z);
