@@ -4,7 +4,7 @@ const builtin = @import("builtin");
 pub const version = 6;
 const wide_grid_version = 4;
 const ruin_missing_version = 4;
-const gpa = std.heap.page_allocator;
+pub const gpa = std.heap.page_allocator;
 const terrain = @import("terrain.zig");
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -240,14 +240,19 @@ pub const Item = enum {
     staff,
     buckler,
     spear,
+    arrows,
 
     pub fn name(i: Item) [:0]const u8 {
-        return if (i.equipment()) |gear| gear.name() else "Cracked Soul";
+        return switch (i) {
+            .cracked_soul => "Cracked Soul",
+            .arrows => "Arrows",
+            else => i.equipment().?.name(),
+        };
     }
 
     pub fn equipment(i: Item) ?@import("progression.zig").Item {
         return switch (i) {
-            .cracked_soul => null,
+            .cracked_soul, .arrows => null,
             inline else => |gear| @field(@import("progression.zig").Item, @tagName(gear)),
         };
     }
@@ -260,6 +265,72 @@ comptime {
         }
     }
 }
+
+pub const Loot = struct {
+    pub const items = std.enums.values(Item);
+    pub const default = one(.cracked_soul);
+    const Counts = std.enums.EnumFieldStruct(Item, u8, 0);
+    counts: Counts = .{},
+
+    pub fn one(item: Item) Loot {
+        var loot = Loot{};
+        loot.set(item, 1);
+        return loot;
+    }
+
+    pub fn count(loot: Loot, item: Item) u8 {
+        return switch (item) {
+            inline else => |tag| @field(loot.counts, @tagName(tag)),
+        };
+    }
+
+    pub fn set(loot: *Loot, item: Item, quantity: u8) void {
+        switch (item) {
+            inline else => |tag| @field(loot.counts, @tagName(tag)) = quantity,
+        }
+    }
+
+    pub fn total(loot: Loot) u16 {
+        var quantity: u16 = 0;
+        inline for (items) |item| quantity += loot.count(item);
+        return quantity;
+    }
+
+    pub fn first(loot: Loot) ?Item {
+        for (items) |item| if (loot.count(item) != 0) return item;
+        return null;
+    }
+
+    pub fn eql(a: Loot, b: Loot) bool {
+        return std.meta.eql(a.counts, b.counts);
+    }
+
+    fn read(text: []const u8) ParseError!Loot {
+        var loot = Loot{};
+        var entries = std.mem.splitScalar(u8, text, ',');
+        while (entries.next()) |entry| {
+            if (entry.len == 0) return error.MissingValue;
+            const star = std.mem.indexOfScalar(u8, entry, '*') orelse entry.len;
+            const item = std.meta.stringToEnum(Item, entry[0..star]) orelse return error.UnknownOption;
+            const quantity = if (star == entry.len) 1 else try std.fmt.parseInt(u8, entry[star + 1 ..], 10);
+            if (quantity == 0 or loot.count(item) != 0) return error.ValueOutOfRange;
+            loot.set(item, quantity);
+        }
+        return loot;
+    }
+
+    fn write(loot: Loot, out: anytype) !void {
+        var comma = false;
+        for (items) |item| {
+            const quantity = loot.count(item);
+            if (quantity == 0) continue;
+            if (comma) try out.writeByte(',');
+            try out.writeAll(@tagName(item));
+            if (quantity != 1) try out.print("*{d}", .{quantity});
+            comma = true;
+        }
+    }
+};
 
 pub const Shape = struct {
     w: f32 = 0,
@@ -286,7 +357,7 @@ pub const Placement = struct {
     shape: Shape = .{},
     style: ?gen.Style = null,
     tailoring: wardrobe.Tailoring = .{},
-    item: Item = .cracked_soul,
+    loot: Loot = .default,
     destination: Name = no_name,
     door_name: Name = no_name,
     target_door: Name = no_name,
@@ -388,7 +459,10 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
         .fell_from_far => if (p.fell_from_far) try out.print(" {s}=1", .{name}),
         .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
-        .item => if (p.item != default.item) try out.print(" {s}={s}", .{ name, @tagName(p.item) }),
+        .item => if (!p.loot.eql(default.loot)) {
+            try out.print(" {s}=", .{name});
+            try p.loot.write(out);
+        },
         inline .destination, .door_name, .target_door, .location_name => |f| {
             const value = &@field(p, @tagName(f));
             if (value.len != 0) try out.print(" {s}={s}", .{ name, value.constSlice() });
@@ -420,7 +494,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
             if (!largest_floor.contains(at[0], at[1])) return error.ValueOutOfRange;
             p.roll_to = at;
         },
-        .item => p.item = std.meta.stringToEnum(Item, text) orelse return error.UnknownOption,
+        .item => p.loot = try Loot.read(text),
         inline .destination, .door_name, .target_door, .location_name => |f| {
             if (!validDestination(text)) return error.ValueOutOfRange;
             @field(p, @tagName(f)) = boundedName(text);
@@ -616,10 +690,16 @@ pub const World = struct {
     }
 
     pub fn clone(w: *const World) !World {
+        var copy = try w.cloneGeometry();
+        errdefer copy.deinit();
+        copy.script = try w.script.clone();
+        return copy;
+    }
+
+    pub fn cloneGeometry(w: *const World) !World {
         var copy = w.*;
         copy.placements = try w.placements.clone(gpa);
-        errdefer copy.placements.deinit(gpa);
-        copy.script = try w.script.clone();
+        copy.script = .{};
         return copy;
     }
 
@@ -975,7 +1055,9 @@ test "incoming link updates preserve the rest of the map file exactly" {
     try store.saveNew(&map, source);
 
     var path_buffer: Store.Path = undefined;
-    const path = try Store.relative(&path_buffer, incoming);
+    const standard_path = try Store.relative(&path_buffer, incoming);
+    if (builtin.os.tag == .windows) _ = std.ascii.upperString(path_buffer[standard_path.len - map_files.extension.len .. standard_path.len], map_files.extension);
+    const path = path_buffer[0..standard_path.len];
     const header = "\xEF\xBB\xBFversion: 5\r\n# Keep the old road clear\r\n\r\n";
     const placement = "\tat:\tcave 0.00 2 90  ";
     const tail = "  seed=42\t\r\n# end";
@@ -1034,6 +1116,7 @@ pub fn setNumber(p: *Placement, field: Field, value: f32) void {
 pub fn accepted(p: Placement) bool {
     if (!std.math.isFinite(p.yaw) or !std.math.isFinite(p.lean_dir)) return false;
     if (!largest_floor.contains(p.x, p.z) or !within(scale_limits, p.scale)) return false;
+    if (p.kind.holdsItem() and p.loot.total() == 0) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
     inline for (std.meta.fields(Placement)) |info| if (info.type == Name) {
@@ -1227,6 +1310,10 @@ pub const Store = struct {
 
     pub fn contains(s: *const Store, name: []const u8) !bool {
         if (bundled(name) != null) return true;
+        return s.containsFile(name);
+    }
+
+    pub fn containsFile(s: *const Store, name: []const u8) !bool {
         var buffer: Path = undefined;
         const path = try relative(&buffer, name);
         var dir = s.base(false) catch |err| switch (err) {
@@ -1438,19 +1525,27 @@ pub const Store = struct {
             }
         };
 
-        fn writeLinked(data: []const u8, placements: []const Placement, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename, out: anytype) !void {
-            var next: usize = 0;
-            var lines = std.mem.splitScalar(u8, data, '\n');
-            while (lines.next()) |line| {
-                if (placementTokens(line)) |fields| {
-                    var tokens = fields;
-                    const edit = LinkEdit.of(&placements[next], source, renamed, doors);
-                    try edit.write(line, &tokens, out);
-                    next += 1;
-                } else try out.writeAll(line);
-                if (lines.index != null) try out.writeByte('\n');
+        const Rewrite = struct {
+            data: []const u8,
+            placements: []const Placement,
+            source: []const u8,
+            renamed: ?[]const u8,
+            doors: []const DoorRename,
+
+            fn write(r: Rewrite, out: anytype) !void {
+                var next: usize = 0;
+                var lines = std.mem.splitScalar(u8, r.data, '\n');
+                while (lines.next()) |line| {
+                    if (placementTokens(line)) |fields| {
+                        var tokens = fields;
+                        const edit = LinkEdit.of(&r.placements[next], r.source, r.renamed, r.doors);
+                        try edit.write(line, &tokens, out);
+                        next += 1;
+                    } else try out.writeAll(line);
+                    if (lines.index != null) try out.writeByte('\n');
+                }
             }
-        }
+        };
 
         fn stage(dir: std.fs.Dir, path: []const u8, name: []const u8, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) !?LinkUpdate {
             const disk = dir.readFileAlloc(gpa, path, max_bytes) catch |err| switch (err) {
@@ -1472,10 +1567,7 @@ pub const Store = struct {
             errdefer gpa.free(owned_path);
             var after = try dir.atomicFile(owned_path, .{});
             errdefer after.deinit();
-            var buffered = std.io.bufferedWriter(after.file.writer());
-            try writeLinked(data, map.placements.items, source, renamed, doors, buffered.writer());
-            try buffered.flush();
-            if (try after.file.getEndPos() > max_bytes) return error.FileTooBig;
+            try fillAtomic(&after, Rewrite{ .data = data, .placements = map.placements.items, .source = source, .renamed = renamed, .doors = doors }, Rewrite.write, max_bytes);
             var before: ?std.fs.AtomicFile = null;
             errdefer if (before) |*backup| backup.deinit();
             if (disk != null) {
@@ -1599,10 +1691,29 @@ test "a chest saves its default item silently and an unknown item is a load erro
     for (w.placements.items, back.placements.items) |a, b| try std.testing.expect(a.same(b));
     var stocked = try parse("version: 4\nat: chest 0 0 0 item=sword\n");
     defer stocked.deinit();
-    try std.testing.expectEqual(Item.sword, stocked.placements.items[0].item);
+    try std.testing.expect(stocked.placements.items[0].loot.eql(.one(.sword)));
     try std.testing.expectError(error.UnknownOption, parse("version: 4\nat: chest 0 0 0 item=flask\n"));
     try std.testing.expectError(error.UnknownField, parse("version: 4\nat: tree 0 0 0 1 item=cracked_soul\n"));
     try std.testing.expectError(error.ExtraValue, parse("version: 4\nat: chest 0 0 0 1\n"));
+}
+
+test "both loot placements round trip mixed items and arrow quantities" {
+    var map = try parse("version: 6\nat: cracked_soul 0 0 item=arrows*12,bow,cracked_soul*2\nat: chest 1 0 item=sword,arrows\n");
+    defer map.deinit();
+    const ground = map.placements.items[0].loot;
+    try std.testing.expectEqual(@as(u8, 12), ground.count(.arrows));
+    try std.testing.expectEqual(@as(u8, 1), ground.count(.bow));
+    try std.testing.expectEqual(@as(u8, 2), ground.count(.cracked_soul));
+    try std.testing.expectEqual(@as(u16, 2), map.placements.items[1].loot.total());
+    const written = try map.text();
+    defer gpa.free(written);
+    var reopened = try parse(written);
+    defer reopened.deinit();
+    for (reopened.placements.items, map.placements.items) |a, b| try std.testing.expect(a.same(b));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 6\nat: chest 0 0 item=arrows*0\n"));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 6\nat: chest 0 0 item=arrows,arrows\n"));
+    try std.testing.expectError(error.Overflow, parse("version: 6\nat: chest 0 0 item=arrows*256\n"));
+    try std.testing.expectError(error.MissingValue, parse("version: 6\nat: chest 0 0 item=arrows,\n"));
 }
 
 test "legacy terrain stays at its world coordinates inside the expanded floor" {

@@ -860,22 +860,31 @@ pub const Ground = struct {
         g.hz = w.halfZ();
         var water_window = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
         var shape_window = water_window;
-        for (&g.cells, &grid.levels, &grid.water, &grid.cover, &grid.border, 0..) |*k, *level, *water, *cover, *border, c| {
-            const y = levelRise(level.*);
-            const filled = water.* != dry;
-            const surface = if (filled) waterRise(WaterKind.storedLevel(water.*)) else -std.math.inf(f32);
-            k.* = .{ .y = y, .water = surface, .wet = filled and surface > y, .water_kind = WaterKind.fromStored(water.*), .cover = cover.*, .border = border.* };
-            if (filled or y != 0) {
-                const i, const j = coords(c);
+        const base_levels: [side]i8 = @splat(0);
+        const base_water: [side]i8 = @splat(dry);
+        const base_cover: [side]Cover = @splat(Cover.base);
+        const base_border: [side]Border = @splat(.inherit);
+        const base_cells: [side]Cell = @splat(.{});
+        for (0..side) |j| {
+            const samples = row(&g.cells, j);
+            const levels = row(&grid.levels, j);
+            const waters = row(&grid.water, j);
+            const covers = row(&grid.cover, j);
+            const borders = row(&grid.border, j);
+            const painted = !std.mem.eql(Cover, covers, &base_cover) or !std.mem.eql(Border, borders, &base_border);
+            if (painted) g.painted_cover_rows.set(j);
+            if (!painted and std.mem.eql(i8, levels, &base_levels) and std.mem.eql(i8, waters, &base_water)) {
+                @memcpy(samples, &base_cells);
+                continue;
+            }
+            for (samples, levels, waters, covers, borders, 0..) |*k, level, water, cover, border, i| {
+                const y = levelRise(level);
+                const filled = water != dry;
+                const surface = if (filled) waterRise(WaterKind.storedLevel(water)) else -std.math.inf(f32);
+                k.* = .{ .y = y, .water = surface, .wet = filled and surface > y, .water_kind = WaterKind.fromStored(water), .cover = cover, .border = border };
                 if (filled) water_window.include(i, j);
                 if (y != 0) shape_window.include(i, j);
             }
-        }
-        const base_cover: [side]Cover = @splat(Cover.base);
-        const base_border: [side]Border = @splat(.inherit);
-        for (0..side) |j| {
-            if (!std.mem.eql(Cover, row(&grid.cover, j), &base_cover) or
-                !std.mem.eql(Border, row(&grid.border, j), &base_border)) g.painted_cover_rows.set(j);
         }
         for (w.placements.items) |p| {
             if (p.kind != .ramp) continue;
@@ -1293,7 +1302,8 @@ pub const Ground = struct {
         const c = g.surfaceCell(x, z) orelse return false;
         const k = g.cells[c];
         const height = k.at(c, x, z);
-        if (k.wet and height < k.water) {
+        const surface = Sample{ .k = k, .y = height };
+        if (surface.submerged()) {
             if (k.water_kind == kind) return true;
             var s = Spread{};
             s.run(g, c, k.water, true);
@@ -1374,8 +1384,12 @@ pub const Ground = struct {
     }
 
     pub fn wet(g: *const Ground, x: f32, z: f32) bool {
-        const s = g.sample(x, z) orelse return false;
-        return s.submerged();
+        return g.waterKindAt(x, z) != null;
+    }
+
+    pub fn waterKindAt(g: *const Ground, x: f32, z: f32) ?WaterKind {
+        const s = g.sample(x, z) orelse return null;
+        return if (s.submerged()) s.k.water_kind else null;
     }
 
     pub fn submergedSegment(g: *const Ground, from: Point, to: Point) bool {
@@ -1842,7 +1856,6 @@ pub const Paths = struct {
     }
 
     fn stride(g: *const Ground, a: usize, b: usize) bool {
-        if (!open(g, b)) return false;
         const ma = center(a);
         const mb = center(b);
         const x = (ma[0] + mb[0]) / 2;
@@ -1866,17 +1879,21 @@ pub const Paths = struct {
 
     fn move(g: *const Ground, a: usize, di: isize, dj: isize) ?usize {
         const b = neighbor(a, di, dj) orelse return null;
-        if (!stride(g, a, b)) return null;
+        return if (open(g, b) and canMoveBetween(g, a, b, di, dj)) b else null;
+    }
+
+    fn canMoveBetween(g: *const Ground, a: usize, b: usize, di: isize, dj: isize) bool {
+        if (!stride(g, a, b)) return false;
         if (di != 0 and dj != 0) {
-            if (move(g, a, di, 0) == null or move(g, a, 0, dj) == null) return null;
+            if (move(g, a, di, 0) == null or move(g, a, 0, dj) == null) return false;
             if ((g.corners[a] != 0 and g.bend(a, turnOf(di, dj)) != null) or
                 (g.corners[b] != 0 and g.bend(b, turnOf(-di, -dj)) != null))
             {
                 const from = g.routePoint(a);
-                if (!g.direct(.{ from[0], g.rise(from[0], from[1]), from[1] }, g.routePoint(b))) return null;
+                if (!g.direct(.{ from[0], g.rise(from[0], from[1]), from[1] }, g.routePoint(b))) return false;
             }
         }
-        return b;
+        return true;
     }
 
     pub fn start(paths: *Paths, g: *const Ground, goal: usize, ladders: bool) error{OutOfMemory}!void {
@@ -1931,13 +1948,15 @@ pub const Paths = struct {
             if (item.d > paths.dist[b]) continue;
             if (spare) |s| s.* -= 1;
             paths.final.set(b);
-            for (0..grid_moves) |k| {
-                const di, const dj = gridMove(k) orelse continue;
-                const a = neighbor(b, di, dj) orelse continue;
-                if (paths.final.isSet(a) or !open(g, a)) continue;
-                if (move(g, a, -di, -dj) != b) continue;
-                const cost: f32 = if (di != 0 and dj != 0) std.math.sqrt2 else 1;
-                try paths.relax(a, b, item.d + cost, -1);
+            if (open(g, b)) {
+                for (0..grid_moves) |k| {
+                    const di, const dj = gridMove(k) orelse continue;
+                    const a = neighbor(b, di, dj) orelse continue;
+                    if (paths.final.isSet(a) or !open(g, a)) continue;
+                    if (!canMoveBetween(g, a, b, -di, -dj)) continue;
+                    const cost: f32 = if (di != 0 and dj != 0) std.math.sqrt2 else 1;
+                    try paths.relax(a, b, item.d + cost, -1);
+                }
             }
             if (!paths.ladders or !g.ladder_cells.isSet(b)) continue;
             for (g.ladders.constSlice(), 0..) |l, n| {

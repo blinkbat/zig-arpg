@@ -70,7 +70,7 @@ pub fn extents(kind: Kind) Extents {
         .tall_grass => .{ .height = 1.0, .reach = 0.3 },
         .cattails => .{ .height = 1.45, .reach = 0.3 },
         .flowers => .{ .height = 0.45, .reach = 0.24 },
-        else => unreachable,
+        inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery extents for " ++ @tagName(k)) else unreachable,
     };
 }
 
@@ -87,8 +87,12 @@ pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
         .tall_grass => tallGrass(sink, r),
         .cattails => cattails(sink, r),
         .flowers => flowers(sink, r, petalTone(seed), recipe),
-        else => unreachable,
+        inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery build for " ++ @tagName(k)) else unreachable,
     }
+}
+
+fn builtHere(kind: Kind) bool {
+    return kind.scenery() and wreck.pieceOf(kind) == null;
 }
 
 fn facet(sink: anytype, r: std.Random, part: Part, a: V, b: V, c: V) void {

@@ -121,7 +121,6 @@ const poison = col(118, 166, 84, 255);
 const endurance = col(112, 136, 58, 255);
 const panel_fill = col(25, 22, 20, 225);
 const button_fill = col(46, 44, 41, 255);
-const option_gap = "   /   ";
 const foe_bar = struct {
     const width: f32 = 54;
     const height: f32 = 5;
@@ -418,13 +417,18 @@ fn equipmentIcon(item: sim.Weapon) ?art.Icon {
 }
 
 fn itemIcon(item: sim.Item) ?art.Icon {
-    return if (item.equipment()) |gear| equipmentIcon(gear) else .soul;
+    return switch (item) {
+        .cracked_soul => .soul,
+        .arrows => .arrows,
+        else => equipmentIcon(item.equipment().?),
+    };
 }
 
-fn itemGain(item: sim.Item) [:0]const u8 {
-    return switch (item) {
-        .cracked_soul => std.fmt.comptimePrint("+{d} souls", .{sim.cracked_soul_value}),
-        else => "Equipment",
+fn itemGain(entry: sim.LootNotices.Entry, buf: []u8) [:0]const u8 {
+    return switch (entry.item) {
+        .cracked_soul => std.fmt.bufPrintZ(buf, "+{d} souls", .{entry.souls}) catch unreachable,
+        .arrows => std.fmt.bufPrintZ(buf, "+{d} {s}", .{ entry.count, if (entry.count == 1) "arrow" else "arrows" }) catch unreachable,
+        else => if (entry.count == 1) "Equipment" else std.fmt.bufPrintZ(buf, "Equipment x{d}", .{entry.count}) catch unreachable,
     };
 }
 
@@ -522,18 +526,19 @@ test "the title rule emerges from the sides and is brightest at the middle when 
     try std.testing.expectApproxEqAbs(@as(f32, 1), ruleReveal(1, 1), 0.0001);
 }
 
-fn acquiredBanner(font: rl.Font, item: sim.Item, r: rl.Rectangle, k: f32) void {
+fn acquiredBanner(font: rl.Font, entry: sim.LootNotices.Entry, r: rl.Rectangle, k: f32) void {
     const scale = r.height / loot_banner_height;
     borderedPanel(r, art.faded(panel_fill, k));
     var text_x = r.x + r.width / 2;
-    if (itemIcon(item)) |mark| {
+    if (itemIcon(entry.item)) |mark| {
         const icon_x = r.x + 44 * scale;
         art.icon(mark, icon_x, r.y + r.height / 2, 62 * scale, k);
         if (scale == 1) art.frame(icon_x, r.y + r.height / 2, true, k);
         text_x += 34 * scale;
     }
-    art.engraved(font, item.name(), text_x, r.y + 11 * scale, 28 * scale, 0.6 * scale, art.faded(ivory, k));
-    art.engraved(art.data, itemGain(item), text_x, r.y + 44 * scale, 18 * scale, 0, art.faded(parchment, k));
+    art.engraved(font, entry.item.name(), text_x, r.y + 11 * scale, 28 * scale, 0.6 * scale, art.faded(ivory, k));
+    var buffer: [24]u8 = undefined;
+    art.engraved(art.data, itemGain(entry, &buffer), text_x, r.y + 44 * scale, 18 * scale, 0, art.faded(parchment, k));
 }
 
 const loot_banner_width = 380;
@@ -649,7 +654,7 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
         const entry = g.loot_notices.popups.constSlice()[i];
         const alpha = entry.opacity(g.loot_notices.time);
         if (alpha == 0) continue;
-        acquiredBanner(font, entry.item, layout.bannerBounds(banners), alpha);
+        acquiredBanner(font, entry, layout.bannerBounds(banners), alpha);
         banners += 1;
         banner_alpha = @max(banner_alpha, alpha);
     }
@@ -671,7 +676,7 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
             text_x = x + 47;
         }
         label(font, entry.item.name(), text_x, toast_y + 12 * toast_scale, 22 * toast_scale, 0.3, art.faded(ivory, alpha));
-        if (entry.count > 1) {
+        if (entry.count > 1 or entry.item == .arrows) {
             var buffer: [12]u8 = undefined;
             const count = std.fmt.bufPrintZ(&buffer, "x{d}", .{entry.count}) catch unreachable;
             art.engravedAt(art.data, count, x + loot_toast_width - 13, .right, toast_y + 15 * toast_scale, 17 * toast_scale, 0, art.faded(parchment, alpha));
@@ -736,6 +741,13 @@ const dodge_tip_height = 294;
 const tip_body_size = 32;
 const tip_title_size = 40;
 const tip_leading = 38;
+const tip_inset = 32;
+const tip_paragraph = 90;
+const tip_icon = v2(52, 46);
+
+fn tipHeading(font: rl.Font, box: rl.Rectangle, title: [:0]const u8, color: rl.Color) void {
+    label(font, title, box.x + 90, box.y + 24, tip_title_size, 0, color);
+}
 
 fn tipPanel(w: f32, h: f32, height: f32) rl.Rectangle {
     const panel_width = 620;
@@ -772,7 +784,7 @@ pub fn stepTutorialTip(g: *sim.Game, input: controls.MenuInput, pointer: rl.Vect
 fn stepTip(active: *bool, opacity: *f32, input: controls.MenuInput, pointer: rl.Vector2, size: rl.Vector2, height: f32, dt: f32) bool {
     const was_active = active.*;
     if (!was_active and opacity.* == 0) return false;
-    if (input.confirm or input.back or input.pause) active.* = false;
+    if (input.confirm or input.backRequested()) active.* = false;
     if (active.* and input.mouse_pressed) {
         if (rl.checkCollisionPointRec(pointer, tipButton(tipPanel(size.x, size.y, height)))) active.* = false;
     }
@@ -796,8 +808,8 @@ test "a sword tip only dismisses clicks inside its drawn button" {
 fn swordTip(font: rl.Font, view: View, pad: bool, hand: ?sim.progression.Hand, alpha: f32) void {
     if (alpha == 0) return;
     const box = tipFrame(view, sword_tip_height, alpha);
-    art.icon(.sword, box.x + 52, box.y + 46, 52, alpha);
-    label(font, if (hand == null) "Sword found" else "Sword equipped", box.x + 90, box.y + 24, tip_title_size, 0, art.faded(ivory, alpha));
+    art.icon(.sword, box.x + tip_icon.x, box.y + tip_icon.y, 52, alpha);
+    tipHeading(font, box, if (hand == null) "Sword found" else "Sword equipped", art.faded(ivory, alpha));
     const prompts_for_input = struct {
         fn tome(comptime gamepad: bool) [:0]const u8 {
             return "Open the Tome with " ++ bindings.tome.hint(gamepad) ++ ".";
@@ -808,7 +820,7 @@ fn swordTip(font: rl.Font, view: View, pad: bool, hand: ?sim.progression.Hand, a
         }
     };
     const text_color = art.faded(ivory, alpha);
-    const x = box.x + 32;
+    const x = box.x + tip_inset;
     const y = box.y + 86;
     if (hand) |wielding| {
         var buffer: [128]u8 = undefined;
@@ -818,14 +830,14 @@ fn swordTip(font: rl.Font, view: View, pad: bool, hand: ?sim.progression.Hand, a
         const light = if (wielding == .right) bindings.attack else bindings.guard;
         const strong = if (wielding == .right) bindings.heavy else bindings.parry;
         const swing = std.fmt.bufPrintZ(&buffer, "Swing it quickly with {s},", .{light.hint(pad)}) catch unreachable;
-        label(art.data, swing, x, y + 90, tip_body_size, 0, text_color);
+        label(art.data, swing, x, y + tip_paragraph, tip_body_size, 0, text_color);
         const strong_swing = std.fmt.bufPrintZ(&buffer, "or press {s} for a stronger attack.", .{strong.hint(pad)}) catch unreachable;
-        label(art.data, strong_swing, x, y + 90 + tip_leading, tip_body_size, 0, text_color);
+        label(art.data, strong_swing, x, y + tip_paragraph + tip_leading, tip_body_size, 0, text_color);
     } else {
         label(art.data, controls.byPad(pad, prompts_for_input.tome), x, y, tip_body_size, 0, text_color);
         label(art.data, controls.byPad(pad, prompts_for_input.equipment), x, y + tip_leading, tip_body_size, 0, text_color);
-        label(art.data, "Use the slot arrows to equip Sword to either hand.", x, y + 90, tip_body_size, 0, text_color);
-        label(art.data, "Activate the slot if needed.", x, y + 90 + tip_leading, tip_body_size, 0, text_color);
+        label(art.data, "Use the slot arrows to equip Sword to either hand.", x, y + tip_paragraph, tip_body_size, 0, text_color);
+        label(art.data, "Activate the slot if needed.", x, y + tip_paragraph + tip_leading, tip_body_size, 0, text_color);
     }
     tipDismiss(box, pad, alpha);
 }
@@ -843,7 +855,7 @@ fn tipDismiss(box: rl.Rectangle, pad: bool, alpha: f32) void {
     smallBorder(button, art.faded(.white, alpha));
     const hint = struct {
         fn text(comptime gamepad: bool) [:0]const u8 {
-            return bindings.confirm.hint(gamepad) ++ "   Dismiss";
+            return bindings.confirm.hint(gamepad) ++ controls.hint_gap ++ "Dismiss";
         }
     };
     const size = 26;
@@ -863,7 +875,7 @@ fn dodgeTip(view: View, pad: bool, alpha: f32) void {
         }
     };
     const color = art.faded(ivory, alpha);
-    const x = box.x + 32;
+    const x = box.x + tip_inset;
     const y = box.y + 39;
     label(art.data, controls.byPad(pad, copy.roll), x, y, tip_body_size, 0, color);
     label(art.data, "You have invincibility frames while rolling.", x, y + tip_leading, tip_body_size, 0, color);
@@ -875,20 +887,22 @@ fn dodgeTip(view: View, pad: bool, alpha: f32) void {
 fn damageTip(font: rl.Font, view: View, pad: bool, flask: sim.Flask, alpha: f32) void {
     if (alpha == 0) return;
     const box = tipFrame(view, damageTipHeight(flask), alpha);
-    art.flaskIcon(blood_edge, box.x + 52, box.y + 46, 42, 1, alpha);
+    art.flaskIcon(blood_edge, box.x + tip_icon.x, box.y + tip_icon.y, 42, 1, alpha);
     const text_color = art.faded(ivory, alpha);
-    label(font, "You've taken damage.", box.x + 90, box.y + 24, tip_title_size, 0, text_color);
+    tipHeading(font, box, "You've taken damage.", text_color);
     var buffer: [128]u8 = undefined;
     const swap = bindings.cycle_flask.hint(pad);
     const use = bindings.drink_flask.hint(pad);
+    const x = box.x + tip_inset;
+    const y = box.y + 90;
     if (flask == .mana) {
         const line = std.fmt.bufPrintZ(&buffer, "Switch to your Life flask by pressing {s},", .{swap}) catch unreachable;
-        label(art.data, line, box.x + 32, box.y + 90, tip_body_size, 0, text_color);
+        label(art.data, line, x, y, tip_body_size, 0, text_color);
         const follow = std.fmt.bufPrintZ(&buffer, "then use it with {s}.", .{use}) catch unreachable;
-        label(art.data, follow, box.x + 32, box.y + 90 + tip_leading, tip_body_size, 0, text_color);
+        label(art.data, follow, x, y + tip_leading, tip_body_size, 0, text_color);
     } else {
         const line = std.fmt.bufPrintZ(&buffer, "You can use a flask by pressing {s}.", .{use}) catch unreachable;
-        label(art.data, line, box.x + 32, box.y + 90, tip_body_size, 0, text_color);
+        label(art.data, line, x, y, tip_body_size, 0, text_color);
     }
     tipDismiss(box, pad, alpha);
 }
@@ -1126,7 +1140,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     }
 
     const action: ?[]const u8 = if (g.state != .playing) null else if (g.reachable(area)) |reach| switch (reach) {
-        .item, .chest_item => "Take item",
+        .item, .chest_item => "Take loot",
         .chest => "Open chest",
         .crystal => "Rest",
         .bridge => "Fell trunk",
@@ -1137,11 +1151,11 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         .ladder => "Mount ladder",
     } else if (g.resting) |r| (if (r.listening()) "Rise" else null) else if (g.script.prompt_ready and !g.script.active and g.script.fade == 0) "Interact" else null;
     const prompt_text = if (g.climb != null)
-        (if (pad) comptime prompts.Icon.ls.text() ++ " Up / Down   Climb" else comptime controls.arrow_glyphs.vertical ++ "   Climb")
+        (if (pad) comptime prompts.Icon.ls.text() ++ " Up / Down" ++ controls.hint_gap ++ "Climb" else comptime controls.arrow_glyphs.vertical ++ controls.hint_gap ++ "Climb")
     else if (g.atCrystal())
-        std.fmt.bufPrint(&buf, "{s}   Rise     {s}   Progression", .{ bindings.interact.hint(pad), bindings.panel.hint(pad) }) catch unreachable
+        std.fmt.bufPrint(&buf, "{s}" ++ controls.hint_gap ++ "Rise     {s}" ++ controls.hint_gap ++ "Progression", .{ bindings.interact.hint(pad), bindings.panel.hint(pad) }) catch unreachable
     else if (action) |a|
-        std.fmt.bufPrint(&buf, "{s}   {s}", .{ bindings.interact.hint(pad), a }) catch unreachable
+        std.fmt.bufPrint(&buf, "{s}" ++ controls.hint_gap ++ "{s}", .{ bindings.interact.hint(pad), a }) catch unreachable
     else
         "";
     const prompt = interaction_prompt.update(g, prompt_text) * (1 - g.script.fade);
@@ -1219,7 +1233,14 @@ fn hudManaFlash(time: f32) rl.Color {
     return flashAmber(calc.ramp(time, 0, sim.stamina_flash_time));
 }
 
-const listed = [_]@import("controls.zig").Binding{ bindings.attack, bindings.heavy, bindings.swap_weapon, bindings.swap_left, bindings.guard, bindings.parry, bindings.roll, bindings.drink_flask, bindings.cycle_flask, bindings.interact, bindings.advance, bindings.tome, bindings.pause };
+const listed = blk: {
+    var list: []const controls.Binding = &.{};
+    for (controls.action_bindings) |a| {
+        if (a.field != .toggle_lock) list = list ++ .{a.binding};
+    }
+    const all = list ++ .{ bindings.advance, bindings.tome, bindings.pause };
+    break :blk all[0..all.len].*;
+};
 const title_height: f32 = 60;
 fn moveHint(pad: bool) [:0]const u8 {
     return bindings.move.hint(pad);
@@ -1265,14 +1286,14 @@ pub fn controlsPanel(font: rl.Font, w: f32, h: f32, pad: bool, phase: f32) void 
     row += rule_gap;
     bindingRow(font, x, y + row, bindings.lock.name, bindings.lock.hint(pad));
     row += lock_step;
-    bindingRow(font, x, y + row, "Switch target", bindings.target.hint(pad));
+    bindingRow(font, x, y + row, bindings.target.name, bindings.target.hint(pad));
     row += hour_step;
     const hour: u32 = @intFromFloat(vision.hourOf(phase));
     var buf: [24]u8 = undefined;
     label(font, std.fmt.bufPrintZ(&buf, "Hour   {d:0>2}", .{hour}) catch unreachable, x + panel_inset, y + row, 17, 0, gild);
     const back = backButton(w, h);
     rl.drawRectangleRec(back, button_fill);
-    center(font, bindings.back.prompt(option_gap, pad), back.x + back.width / 2, back.y + 5, 19, 0, ivory);
+    center(font, bindings.back.prompt(pad), back.x + back.width / 2, back.y + 5, 19, 0, ivory);
 }
 
 fn bindingRow(font: rl.Font, x: f32, y: f32, name: [:0]const u8, hint: [:0]const u8) void {

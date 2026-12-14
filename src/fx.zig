@@ -137,6 +137,7 @@ pub const Stain = struct {
 };
 
 const stain_lift: f32 = 0.004;
+const drip_life: f32 = 1.3;
 
 pub const Effects = struct {
     pub const particle_capacity = 160;
@@ -190,11 +191,10 @@ pub const Effects = struct {
         const shape = styles.getPtrConst(fluidKind(fluid)).drip;
         var grow = shape.swell * swell;
         if (shape.cubed) grow = grow * swell * swell;
-        const life: f32 = 1.3;
         e.push(.{
             .kind = fluidKind(fluid), .pos = v(pos.x + e.between(-0.16, 0.16), pos.y + height - e.between(0, 0.08), pos.z + e.between(-0.16, 0.16)),
             .velocity = v(e.between(-0.12, 0.12), -e.between(0.02, 0.45), e.between(-0.12, 0.12)),
-            .size = shape.base + grow, .life = life, .max_life = life,
+            .size = shape.base + grow, .life = drip_life, .max_life = drip_life,
         });
     }
 
@@ -277,7 +277,7 @@ pub const Effects = struct {
         e.leaveStain(pos, direction, size, fluid, .splash, area);
     }
 
-    pub fn mucus(e: *Effects, last: ?MucusPoint, pos: V, direction: V, scale: f32, time: f32, area: *const arena.Arena) ?MucusPoint {
+    pub fn mucus(e: *Effects, last: ?MucusPoint, pos: V, direction: V, scale: f32, fluid: Stain.Fluid, time: f32, area: *const arena.Arena) ?MucusPoint {
         const clearance = area.floorClearance(pos);
         const ground = area.groundMap();
         if (clearance <= 0 or ground.wet(pos.x, pos.z)) return null;
@@ -297,7 +297,7 @@ pub const Effects = struct {
         if (area.floorClearance(center) < radius or !ground.supportsStain(center.x, center.z, radius, level) or
             ground.submergedSegment(.{ from.pos.x, from.pos.z }, .{ to.pos.x, to.pos.z })) return tip;
         e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
-            .fluid = .goo,
+            .fluid = fluid,
             .mark = .mucus,
             .life = Stain.lifetime,
             .pos = center,

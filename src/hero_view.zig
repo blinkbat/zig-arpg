@@ -343,7 +343,7 @@ pub const Viewer = struct {
             const middle = rl.colorLerp(top, bottom, 0.55);
             rl.clearBackground(bottom);
             rl.drawRectangleGradientEx(canvas, top, bottom, bottom, middle);
-            rl.drawCircleGradient(104, 72, 144, rl.colorLerp(top, rl.Color.white, 0.24).fade(0.5), top.fade(0));
+            rl.drawCircleGradient(portrait_size * 13 / 32, portrait_size * 9 / 32, portrait_size * 9 / 16,rl.colorLerp(top, rl.Color.white, 0.24).fade(0.5), top.fade(0));
         } else {
             rl.clearBackground(rl.Color.init(225, 215, 193, 255));
             rl.drawTexturePro(m.texture, canvas, canvas, rl.Vector2.init(0, 0), 0, rl.Color.init(200, 187, 164, 100));

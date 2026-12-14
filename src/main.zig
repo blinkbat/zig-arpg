@@ -53,20 +53,54 @@ fn loadAdventure(maps: world.Store, path: ?[]const u8, name: []const u8) !world.
     return .{};
 }
 
-fn loadRun(maps: world.Store, path: ?[]const u8, name: []const u8, checkpoint: ?*const save_slots.Checkpoint, renderer: *lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
+fn loadRun(maps: world.Store, path: ?[]const u8, name: []const u8, checkpoint: ?*const save_slots.Checkpoint, renderer: ?*lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
     var next = if (checkpoint) |saved| try maps.load(saved.map.constSlice()) else try loadAdventure(maps, path, name);
     errdefer next.deinit();
-    const falls = if (checkpoint) |saved| try saved.boulderFalls(&next) else arena.BoulderFalls{};
-    const bridges = if (checkpoint) |saved| try saved.bridgeFalls(&next) else arena.BridgeFalls{};
-    const gates = if (checkpoint) |saved| try saved.gateLifts(&next) else arena.GateLifts{};
+    const progress = if (checkpoint) |saved| try saved.layoutProgress(&next) else null;
+    const target = if (checkpoint) |saved| saved.spawn.pos else null;
     _ = try lighting.Renderer.loadPlayableMap(renderer, &next, .{
-        .target = if (checkpoint) |saved| saved.spawn.pos else null,
-        .bridge_falls = bridges.constSlice(),
-        .gate_lifts = gates.constSlice(),
-        .boulder_falls = falls.constSlice(),
+        .target = target,
+        .fallback_target = target,
+        .progress = if (progress) |*saved| saved else null,
         .recipes = looks.generators,
     }, area);
     return next;
+}
+
+test "continue finds clear ground when restored map progress blocks the checkpoint seat" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const maps = world.Store{ .root = tmp.dir };
+    var map = world.World{};
+    defer map.deinit();
+    const edge = map.floor().hx - arena.actor_radius - 0.15;
+    const seat = @import("game.zig").v(edge, 0, 9);
+    const group = world.boundedName("collapse");
+    const trigger = try map.add(.{ .kind = .location, .x = 5, .z = 5, .shape = .{ .w = 2, .d = 2 }, .location_name = group });
+    _ = try map.add(.{ .kind = .boulder, .x = edge - 0.35, .z = seat.z, .location_name = group });
+    try maps.save(&map, world.fixture_map);
+
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = freshGame(step.new_game_phase, area);
+    defer g.deinit();
+    g.respawn = .{ .pos = seat, .face = g.face };
+    try std.testing.expect(area.startBoulders(trigger));
+    _ = area.advanceBoulders(null, arena.DropBoulder.fall_time);
+    try std.testing.expect(area.playtestStart(seat) == null);
+    const clear = area.nearestGround(seat).?;
+    var travel = @import("cave_travel.zig").Travel{};
+    defer travel.deinit();
+    var checkpoint = try save_slots.Checkpoint.capture(&g, &map, world.fixture_map, step.new_game_phase, &travel, area);
+    defer checkpoint.deinit();
+
+    var loaded = try loadRun(maps, null, "", &checkpoint, null, area, .{});
+    defer loaded.deinit();
+    checkpoint.restore(&g, &loaded, &travel, area);
+    try std.testing.expectEqual(clear, g.pos);
+    try std.testing.expectEqual(clear, g.respawn.?.pos);
+    try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
 }
 
 pub fn main() !void {
@@ -175,10 +209,11 @@ pub fn main() !void {
         }
         const root_name = active_name.constSlice();
         const display_name = displayName(root_name, map_path);
-        if (ui.watch != frame_watch.on) {
-            if (ui.watch) frame_watch.start(store.root, travel.name(display_name)) catch |err| {
+        const watch_enabled = ui.debug_options.contains(.watch);
+        if (watch_enabled != frame_watch.on) {
+            if (watch_enabled) frame_watch.start(store.root, travel.name(display_name)) catch |err| {
                 std.log.warn("frame watch could not start ({s})", .{@errorName(err)});
-                ui.watch = false;
+                ui.debug_options.remove(.watch);
             } else frame_watch.stop();
         } else frame_watch.beginFrame();
         if (rl.isKeyPressed(frame_watch.mark_key)) frame_watch.mark();
@@ -316,9 +351,9 @@ pub fn main() !void {
         rl.beginDrawing();
         defer rl.endDrawing();
         const fade_step = dt / hud.ui_fade;
-        coordinate_alpha = calc.approach(coordinate_alpha, if (ui.coordinates) 1 else 0, fade_step, fade_step);
+        coordinate_alpha = calc.approach(coordinate_alpha, if (ui.debug_options.contains(.coordinates)) 1 else 0, fade_step, fade_step);
         if (ui.screen == .map) {
-            try session.draw(&renderer, &viewer, font, &ui.filter, pad.using_pad, ui.performance, area);
+            try session.draw(&renderer, &viewer, font, &ui.filter, pad.using_pad, ui.debug_options.contains(.performance), area);
             if (coordinate_alpha > 0) {
                 if (session.playtest) |*play| {
                     if (session.character == null) {

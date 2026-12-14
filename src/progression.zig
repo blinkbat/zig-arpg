@@ -102,6 +102,11 @@ pub const Loadout = struct {
         l.put(hand, i, gear);
     }
 
+    pub fn allowedBy(l: Loadout, access: GearAccess) bool {
+        for (slots) |entry| if (!access.allows(l.item(entry[0], entry[1]))) return false;
+        return true;
+    }
+
     pub fn cycle(l: *Loadout, hand: Hand) void {
         const next = l.slot(hand) +% 1;
         if (l.item(hand, next) != .empty) l.select(hand, next);
@@ -290,8 +295,14 @@ pub const GearAccess = enum(u8) {
     all = std.math.maxInt(u8),
     _,
 
+    comptime {
+        for (std.enums.values(Item)) |item| {
+            if (item != .empty and @intFromEnum(item) >= @bitSizeOf(u8)) @compileError("GearAccess has no bit for " ++ @tagName(item));
+        }
+    }
+
     fn equipmentBit(item: Item) u8 {
-        return @as(u8, 1) << @as(u3, @intCast(@intFromEnum(item)));
+        return @as(u8, 1) << @as(std.math.Log2Int(u8), @intCast(@intFromEnum(item)));
     }
 
     pub fn allows(access: GearAccess, item: Item) bool {

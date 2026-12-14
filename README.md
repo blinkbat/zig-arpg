@@ -10,17 +10,19 @@ Choose **New Game** and a slot, then press a button to wake beside the shipwreck
 
 | Action | Keyboard and mouse | Controller |
 | --- | --- | --- |
-| Move | WASD or arrows | Left stick |
+| Move | WASD or arrows. Hold Shift to run. | Left stick. Hold B to run. |
 | Aim | Point at the ground with a mouse attack or guard | Right stick |
-| Light strike, quick shot or cast | J or left click | RB / R1 |
-| Heavy strike or charge bow or spell | K or Shift+left click | RT / R2 |
-| Cycle right or left hand | E or F | D-pad right or left |
+| Light strike / Quick shot / Cast | J or left click | RB / R1 |
+| Heavy / Charge bow or spell | K or Shift+left click | RT / R2 |
+| Cycle right hand | E | D-pad right |
+| Cycle left hand | F | D-pad left |
 | Toggle lock-on | Tab or middle click | Right stick click |
-| Switch locked target | Z / C or mouse wheel | Flick right stick |
-| Guard or use left-hand weapon | L or right mouse | LB / L1 |
-| Parry or heavy left-hand sword strike | U | LT / L2 |
-| Dodge / Run | Space / Hold Shift while moving | Press B / Hold B while moving |
-| Drink / Cycle flask | Q / R | X / D-pad down |
+| Switch target | Z / C or mouse wheel | Flick right stick |
+| Guard / Use left-hand weapon | L or right mouse | LB / L1 |
+| Parry / Heavy left-hand sword strike | U | LT / L2 |
+| Dodge | Space | B |
+| Drink selected flask | Q | X |
+| Cycle flask | R | D-pad down |
 | Interact | Y | Y |
 | Game menu | Esc | Select |
 | Tome | F2 | Start |
@@ -40,7 +42,7 @@ Hold the heavy action to charge a bow shot or spell, then release to fire. Quick
 
 Use ramps and ladders to change height, or walk off a ledge to drop. **Interact** mounts a ladder, then hold up or down to climb. Higher ground fades into view as you climb. Ponds block walking and ruin openings allow passage and sight. At night, lanterns and braziers light the way. Remembered terrain stays dim and unexplored ground fades to black.
 
-**Interact** opens a chest, then collects its contents. The sword pickup shows how to equip it in the Tome. Close the Tome with the sword equipped to see that hand's attack controls. **Interact** also picks up a Cracked Soul, uses a cave entrance and rests at a crystal. From its marked bank, fell a bridge trunk with a melee strike or use **Interact** with a weapon equipped. Inspect a vine-covered door before cutting its vines with one sword hit.
+**Interact** opens a chest, then collects all its contents. The sword pickup shows how to equip it in the Tome. Close the Tome with the sword equipped to see that hand's attack controls. **Interact** also collects ground loot, uses a cave entrance and rests at a crystal. From its marked bank, fell a bridge trunk with a melee strike or use **Interact** with a weapon equipped. Inspect a vine-covered door before cutting its vines with one sword hit.
 
 | Foe | What to watch for |
 | --- | --- |
@@ -81,7 +83,7 @@ Open **Editor** from the title or game menu. Choose from **Units**, **Props**, *
 - **Terrain.** In **Ground**, use **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. Set edges with **Stroke border**, open the shared material with **Preview & edit tile**, or resize with **Floor dimensions**. [Pond tools and drainage](docs/WATER.md#editing)
 - **Props and wildlife.** Place **Fish** in ponds, mount a **Wall torch** on a wall or pier and use **Fell from this end** to set a bridge's starting bank. [Placement rules and bridges](docs/MAP_EDITOR.md#placement)
 - **Iron gates.** Place from **Interactables**. The arrow points from the opening side toward the gate. Right-click for **Reverse opening side**. [Placement rules](docs/MAP_EDITOR.md#placement)
-- **Loot.** Place a **Pickup** or **Chest** from **Interactables**. Right-click for **Set item** or **Set contents**. Both offer Cracked Soul and all equipment. [Placement rules](docs/MAP_EDITOR.md#placement)
+- **Loot.** Place a **Pickup** or **Chest** from **Interactables**. Right-click for **Set items** or **Set contents** to mix Cracked Souls, equipment and Arrows on one prop. [Placement rules](docs/MAP_EDITOR.md#placement)
 - **Materials.** **Look** edits selected instances. **Edit &lt;Model&gt; defaults** or I opens shared materials and any **Generator**. Trees, snags and flowers support per-object recipes. [Materials, recipes and undo](docs/MAP_EDITOR.md#materials-and-undo)
 - **Caves and scripts.** Place cave doors, vines and locations through **Ground**. Use **Script** for conversations and triggers. [Cave travel](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers)
 

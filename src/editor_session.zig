@@ -296,20 +296,29 @@ test "open and new protect pending map edits while keeping look edits in the dra
     _ = try session.handle(.{ .discard = .new }, c, area);
     session.panel.deinit();
     try std.testing.expect(session.editor.dirty and session.editor.map.floor_w == 30);
+    const terrain = arena.terrain;
+    const pond = terrain.cellAt(11.75, 0.25).?;
+    session.editor.map.terrain.levels[pond] = -1;
+    session.editor.map.terrain.water[pond] = 0;
     _ = try session.handle(.{ .save = .{ .then = .open } }, c, area);
     const save_as = session.panel.prompt.?.new.save_as.?;
     try std.testing.expect(save_as.then == .open);
     session.panel.deinit();
-    session.editor.rename("forbidden_in_tests");
-    _ = try session.handle(.{ .save = save_as }, c, area);
+    _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = world.boundedName("forbidden_in_tests"), .w = 24, .d = 26 } } }, c, area);
     try std.testing.expect(session.editor.dirty and session.panel.prompt == null);
-    session.editor.rename(world.fixtureName("before_open"));
-    _ = try session.handle(.{ .save = save_as }, c, area);
+    try std.testing.expectEqual(@as(usize, 0), session.editor.name.len);
+    try std.testing.expectEqual(@as(f32, 30), session.editor.map.floor_w);
+    try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water[pond]);
+    _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = world.boundedName(world.fixtureName("before_open")), .w = 24, .d = 26 } } }, c, area);
     try std.testing.expect(!session.editor.dirty and session.panel.prompt.? == .open);
     try std.testing.expect(!std.meta.eql(saved, session.draft));
     var written = try session.editor.store.load(world.fixtureName("before_open"));
     defer written.deinit();
-    try std.testing.expectEqual(@as(f32, 30), written.floor_w);
+    try std.testing.expectEqual(@as(f32, 24), written.floor_w);
+    try std.testing.expectEqual(terrain.dry, written.terrain.water[pond]);
+    _ = try session.editor.undo();
+    try std.testing.expectEqual(@as(f32, 30), session.editor.map.floor_w);
+    try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water[pond]);
 }
 
 pub const Session = struct {
@@ -408,11 +417,12 @@ pub const Session = struct {
     }
 
     fn askMapName(s: *Session, request: editor_panel.Save, name_error: ?anyerror) void {
+        const copy = request.copy orelse editor_panel.Save.Copy{ .name = s.editor.name, .w = s.editor.map.floor_w, .d = s.editor.map.floor_d };
         s.panel.openPrompt(.{ .new = .{
-            .name = s.editor.name,
-            .w = s.editor.map.floor_w,
-            .d = s.editor.map.floor_d,
-            .save_as = request,
+            .name = copy.name,
+            .w = copy.w,
+            .d = copy.d,
+            .save_as = .{ .then = request.then },
             .name_error = name_error,
         } });
     }
@@ -428,16 +438,17 @@ pub const Session = struct {
                 s.editor.say("Saving looks failed: {s}", .{@errorName(err)});
             }
         }
-        if (!s.editor.dirty) {
+        if (!s.editor.dirty and request.copy == null) {
             if (looks_failed != null) return false;
             if (looks_dirty) s.editor.say("Saved the models", .{}) else s.editor.say("No changes to save", .{});
             return true;
         }
-        if (s.editor.name.len == 0) {
+        if (s.editor.name.len == 0 and request.copy == null) {
             s.askMapName(request, null);
             return false;
         }
-        s.editor.save() catch |err| {
+        const result = if (request.copy) |copy| s.editor.saveAs(copy.name, copy.w, copy.d) else s.editor.save();
+        result catch |err| {
             if (err == error.MapNameInUse) s.askMapName(request, err) else s.editor.say("Save failed: {s}", .{@errorName(err)});
             return false;
         };
@@ -477,7 +488,7 @@ pub const Session = struct {
     fn endPlaytest(s: *Session, renderer: *lighting.Renderer, dt: f32, area: *arena.Arena) !void {
         if (s.travel.visits.items.len > 0) {
             try s.view.rebuildMap(&s.editor, renderer, area);
-        } else _ = try s.view.loadLayout(&s.editor.map, s.editor.groundNow(), area);
+        } else _ = try s.view.loadLayout(&s.editor.map, s.editor.groundNow(), area, .sync);
         renderer.dropCachedShadows();
         s.playtest.?.deinit();
         s.playtest = null;
@@ -576,7 +587,7 @@ pub const Session = struct {
         if (look_changed) s.editor.changeLooks(before_draft, s.draft);
         if (was_adjusting_water and !s.panel.adjustingWater()) try s.editor.bankLooks();
         if (try s.handle(request, context, area)) return true;
-        if (playtest_save_as and request == .save and !s.quit) try s.endPlaytest(renderer, dt, area);
+        if (playtest_save_as and request == .save and !s.editor.dirty and !s.quit) try s.endPlaytest(renderer, dt, area);
         if (s.playtest != null or s.quit) return false;
         const view = editor_ui.view(size);
         const modal = prompt_was_open or s.panel.prompt != null;
@@ -589,7 +600,7 @@ pub const Session = struct {
                 } else if (editor_tool.sessionKey(in)) |r| {
                     if (try s.handle(r, context, area)) return true;
                 } else if (in.has(.undo) or in.has(.redo)) {
-                    if (try s.editor.stepHistory(in.has(.undo), in.has(.redo))) |l| s.draft = l.after;
+                    if (try s.editor.stepHistory(in.has(.undo), in.has(.redo))) |looks| s.draft = looks;
                 } else {
                     s.look.orbitIsolated(menu_input, view.toView(frame.pointer), view, dt);
                     viewer.animate(s.look.model, s.look.clip, dt);

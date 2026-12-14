@@ -32,9 +32,7 @@ const tri = canvas.tri;
 const texCoord = canvas.texCoord;
 const quad = canvas.quad;
 const tint = paper.tint;
-fn f(i: anytype) f32 {
-    return @floatFromInt(i);
-}
+const f = @import("masonry.zig").number;
 fn ring(c: V, radius: f32, angle: f32) V {
     return v(c.x + @cos(angle) * radius, c.y, c.z + @sin(angle) * radius);
 }
@@ -266,12 +264,12 @@ fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list
         if (at.iron) continue;
         const first = list.items.len;
         for (at.frame().constSlice()) |box| try list.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
-        try items.append(gpa, grove_mesh.itemOver(list.items, first, list.items.len - first));
+        try items.append(gpa, grove_mesh.itemFrom(list.items, first).?);
     }
     for (braziers) |b| {
         const first = list.items.len;
         brazierIn(null, b, variationSample(b.seed));
-        if (list.items.len > first) try items.append(gpa, grove_mesh.itemOver(list.items, first, list.items.len - first));
+        if (grove_mesh.itemFrom(list.items, first)) |item| try items.append(gpa, item);
     }
 }
 
@@ -615,8 +613,7 @@ fn heroStroke(g: *const game.Game, t: f32) Stroke {
     const ready = melee.blend(carry, melee.heroPose(v(0.41, 0.75, -0.10), 1.76, -0.34, 0.18), g.motion.guard);
     if (g.seated() > 0) return melee.blend(ready, hero_model.Rig.Seat.stroke, g.seated());
     const attack = switch (g.action) {
-        .heavy => if (g.attack_weapon == .spear) melee.thrust(t, true) else melee.heavy(t),
-        .swing => if (g.attack_weapon == .spear) melee.thrust(t, false) else melee.light(t, g.cut),
+        .heavy, .swing => melee.attackStroke(g.attack_weapon, t, g.action == .heavy, g.cut),
         .cast => return melee.blend(ready, melee.heroPose(v(0.34, 1.10, 0.42), 0.13, 0.26, 0), calc.arch(t)),
         else => return ready,
     };
@@ -865,10 +862,6 @@ pub const FoePose = union(game.FoeFamily) {
         };
     }
 
-    fn inView(p: FoePose, face: LampFace) bool {
-        return seen(p.bounds(), face);
-    }
-
     fn meshLook(p: FoePose, look: FoeLook) FoeLook {
         return switch (p) {
             .bloat => .{},
@@ -998,9 +991,18 @@ pub const Actors = struct {
     vines: [game.cave_capacity]?cave.Pose = @splat(null),
     hero: Pose,
     rig: hero_model.Rig,
-    foes: [game.foe_slots]?FoePose,
+    foes: [game.foe_slots]?Foe,
     visibility: [game.foe_slots]f32,
     fade: ?*const @import("vision.zig").TerrainFade = null,
+
+    pub const Foe = struct {
+        pose: FoePose,
+        bounds: paper.Bounds,
+
+        pub fn at(pose: FoePose) Foe {
+            return .{ .pose = pose, .bounds = pose.bounds() };
+        }
+    };
 
     pub fn init(g: *const game.Game, area: *arena.Arena) Actors {
         var result: Actors = undefined;
@@ -1013,9 +1015,11 @@ pub const Actors = struct {
     pub fn prepare(result: *Actors, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, preview: ?Preview, area: *arena.Arena) void {
         const hero = prepareHero(g, area);
         result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
-        for (&result.foes, &result.visibility, &g.foes) |*pose, *opacity, *foe| {
+        for (&result.foes, &result.visibility, &g.foes) |*actor, *opacity, *foe| {
             opacity.* = visibleOpacity(g, foe.pos, foe.bodyShown(), fade, area);
-            pose.* = if (opacity.* == 0) null else switch (foe.family()) {
+            actor.* = null;
+            if (opacity.* == 0) continue;
+            const pose: FoePose = switch (foe.family()) {
                 .slime => .{ .slime = slimePose(foe.*, g.time) },
                 .pib => .{ .pib = pibPose(foe.*, area) },
                 .bloat => .{ .bloat = .{ .pos = foe.pos, .face = foe.face, .phase = 2.6 * g.time + 0.4 * foe.stride, .swell = foe.attackProgress(), .fitting = foe.fitting } },
@@ -1023,6 +1027,7 @@ pub const Actors = struct {
                 .spine_spitter => .{ .spine_spitter = foe.spitterPose(g.time) },
                 .twinned_centipede => .{ .twinned_centipede = foe.centipedePose() },
             };
+            actor.* = .at(pose);
         }
         for (g.birds.constSlice(), 0..) |perched, i| {
             var pose = perched.pose(g.time) orelse continue;
@@ -1118,8 +1123,8 @@ pub const Actors = struct {
             uniforms.put(shader, .vertexOpacity, false);
         }
         for (&a.foes, 0..) |*optional, i| {
-            const pose = optional.* orelse continue;
-            if (face) |view| if (!pose.inView(view)) continue;
+            const actor = if (optional.*) |*foe| foe else continue;
+            if (face) |view| if (!seen(actor.bounds, view)) continue;
             uniforms.put(shader, .opacity, a.visibility[i]);
             figures.foes[i].drawBound();
             if (figures.membranes[i].uploaded != 0) {
@@ -1218,7 +1223,7 @@ pub const Figures = struct {
             }
             var changed: Changed = .{};
             for (&a.foes, &cache.foes, 0..) |*optional, *last, i| {
-                const pose = optional.* orelse continue;
+                const pose = if (optional.*) |*actor| actor.pose else continue;
                 const look = pose.meshLook(Actors.look(g, i));
                 const foe = Foe{ .pose = pose, .flash = look.flash, .tell = look.tell };
                 if (last.*) |previous| if (std.meta.eql(previous, foe)) continue;
@@ -1488,7 +1493,9 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
     try std.testing.expectEqual([2]usize{ 1, 1 }, uploads.foes);
 
     g.foes[0].flash = 1;
-    actors.foes[1].?.pib.pos.z += 1;
+    var moved = actors.foes[1].?.pose;
+    moved.pib.pos.z += 1;
+    actors.foes[1] = .at(moved);
     uploads.fail = true;
     try std.testing.expectError(error.UploadFailed, cache.update(&uploads, &actors, &g));
     try std.testing.expect(cache.foes[1] == null);
@@ -1865,13 +1872,14 @@ fn appendFoeSwooshes(g: *const game.Game, visibility: *const [game.foe_slots]f32
         if (shown == 0) continue;
         const swing = foeSwing(foe.*) orelse continue;
         var edges: [pincer_trails]TrailEdges = undefined;
+        var count: usize = pincer_trails;
         for (0..trail_segments + 1) |i| {
             const back = @min(swing.into, f(i) / trail_segments * swing.trail);
             const at = foeEdges(swing.family, rewound(foe.*, back), motion.previous(foe, back), g.time - back, area);
+            count = @min(count, at.len);
             for (at.constSlice(), 0..) |edge, j| edges[j][i] = edge;
         }
         const opacity = calc.ramp(swing.into, 0, swing.trail) * (1 - calc.ramp(swing.after, 0, swing.trail));
-        const count: usize = if (swing.family == .twinned_centipede) pincer_trails else 1;
         for (edges[0..count]) |*edge| appendTrail(edge, shown * opacity, forward, layers);
     }
 }
@@ -1990,6 +1998,31 @@ fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
     };
 }
 
+const VisibleProjectile = struct {
+    index: usize,
+    bounds: paper.Bounds,
+    opacity: f32,
+
+    fn List(comptime field: []const u8) type {
+        return std.BoundedArray(VisibleProjectile, @typeInfo(@FieldType(@FieldType(game.Game, field), "buffer")).array.len);
+    }
+
+    fn prepare(out: anytype, shots: anytype, comptime shape: enum { spine, arrow, firebolt }, g: *const game.Game, area: *arena.Arena, region: ?*const Region, fade: ?*const @import("vision.zig").TerrainFade) void {
+        out.len = 0;
+        for (shots, 0..) |*shot, i| {
+            const tip = shot.flight.tip;
+            const bounds = switch (shape) {
+                .spine => paper.Bounds{ .center = tip, .radius = spine_streak_length },
+                .arrow => paper.Bounds{ .center = tip, .radius = bow.arrow_length },
+                .firebolt => cylinderBounds(tip, fireboltTail(shot), 0.105),
+            };
+            if (!Region.reaches(region, bounds)) continue;
+            const opacity = visibleOpacity(g, tip, shot.opacity(), fade, area);
+            if (opacity > 0) out.appendAssumeCapacity(.{ .index = i, .bounds = bounds, .opacity = opacity });
+        }
+    }
+};
+
 pub const EffectLayers = struct {
     const Effects = @import("fx.zig").Effects;
     const puffs_per_fire = 6;
@@ -2009,6 +2042,9 @@ pub const EffectLayers = struct {
     fire_motes: std.BoundedArray(FireMotes, arena.max_drawn_braziers),
     particles: std.BoundedArray(VisibleParticle, Effects.particle_capacity),
     stains: std.BoundedArray(usize, @typeInfo(@FieldType(Effects, "stains")).array.len),
+    spines: VisibleProjectile.List("spines"),
+    arrows: VisibleProjectile.List("shots"),
+    firebolts: VisibleProjectile.List("firebolts"),
     count: usize = 0,
     forward: V = v(0, 0, 1),
 
@@ -2026,6 +2062,9 @@ pub const EffectLayers = struct {
         effects.fire_motes.len = 0;
         effects.particles.len = 0;
         effects.stains.len = 0;
+        VisibleProjectile.prepare(&effects.spines, g.spines.constSlice(), .spine, g, area, region, fade);
+        VisibleProjectile.prepare(&effects.arrows, g.shots.constSlice(), .arrow, g, area, region, fade);
+        VisibleProjectile.prepare(&effects.firebolts, g.firebolts.constSlice(), .firebolt, g, area, region, fade);
         for (&g.fx.stains, 0..) |*stain, i| {
             if (stain.life <= 0) continue;
             effects.stains.appendAssumeCapacity(i);
@@ -2113,9 +2152,9 @@ pub const EffectLayers = struct {
     pub fn draw(effects: *const EffectLayers, g: *const game.Game, area: *arena.Arena, region: ?*const Region, actors: *const Actors) void {
         const fade = actors.fade;
         drawStains(g, effects.stains.constSlice(), region, fade);
-        drawSpines(g, region, fade, effects.forward, area);
-        drawArrows(g, region, fade, area);
-        drawFirebolts(g, region, fade, area);
+        drawSpines(g, effects.spines.constSlice(), region, effects.forward);
+        drawArrows(g, effects.arrows.constSlice(), region);
+        drawFirebolts(g, effects.firebolts.constSlice(), region);
         const glint = g.bowGlint();
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
         drawParticles(g, effects.particles.constSlice(), effects.forward, region);
@@ -2424,11 +2463,21 @@ test "the slam's mud imprint has an irregular rim inside the original support wi
     try std.testing.expectApproxEqAbs(original_area, area, 0.00001);
 }
 
+fn stainPigment(fluid: @import("fx.zig").Stain.Fluid) u24 {
+    return switch (fluid) {
+        .goo => 0x4f8f7a,
+        .ichor => 0x865784,
+        .blood => 0x73332f,
+        .mud => 0x4a3a2b,
+        .hemolymph => 0x86a873,
+    };
+}
+
 fn drawMucus(g: *const game.Game, stain: *const @import("fx.zig").Stain, fade: ?*const @import("vision.zig").TerrainFade) void {
     const streak = stain.streak orelse return;
     const from = streak.from;
     const to = streak.to;
-    const pigment = rgb(0x9bd2b3);
+    const pigment = rgb(if (stain.fluid == .goo) 0x9bd2b3 else stainPigment(stain.fluid));
     const start = pigment.fade(g.vision.groundRenderOpacity(from.pos, fade) * stain.opacityAt(stain.life - (to.time - from.time)));
     const end = pigment.fade(g.vision.groundRenderOpacity(to.pos, fade) * stain.opacity());
     if (start.a == 0 and end.a == 0) return;
@@ -2454,14 +2503,7 @@ fn drawStains(g: *const game.Game, active: []const usize, region: ?*const Region
             continue;
         }
         const p = s.pos;
-        const pigment: u24 = switch (s.fluid) {
-            .goo => 0x4f8f7a,
-            .ichor => 0x865784,
-            .blood => 0x73332f,
-            .mud => 0x4a3a2b,
-            .hemolymph => 0x86a873,
-        };
-        var color = tint(rgb(pigment), 0.77 + 0.23 * s.shade);
+        var color = tint(rgb(stainPigment(s.fluid)), 0.77 + 0.23 * s.shade);
         color.a = calc.toByte(s.opacity() * g.vision.groundRenderOpacity(p, fade));
         if (color.a == 0) continue;
         const variant = @min(splash_rims.len - 1, @as(usize, @intFromFloat(s.shade * splash_rims.len)));
@@ -2488,25 +2530,25 @@ const TranslucentInk = struct {
     }
 };
 
-fn drawArrows(g: *const game.Game, region: ?*const Region, fade: ?*const @import("vision.zig").TerrainFade, area: *arena.Arena) void {
-    for (g.shots.constSlice()) |arrow| {
-        const flight = arrow.flight;
-        if (!Region.reaches(region, .{ .center = flight.tip, .radius = bow.arrow_length })) continue;
-        const opacity = visibleOpacity(g, flight.tip, arrow.opacity(), fade, area);
-        if (opacity <= 0) continue;
-        bow.arrow(TranslucentInk{ .alpha = calc.toByte(opacity) }, flight.tip, flight.dir, @min(bow.arrow_length, flight.distance));
+fn drawArrows(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region) void {
+    for (visible) |shot| {
+        if (!Region.reaches(region, shot.bounds)) continue;
+        const flight = g.shots.constSlice()[shot.index].flight;
+        bow.arrow(TranslucentInk{ .alpha = calc.toByte(shot.opacity) }, flight.tip, flight.dir, @min(bow.arrow_length, flight.distance));
     }
 }
 
-fn drawFirebolts(g: *const game.Game, region: ?*const Region, fade: ?*const @import("vision.zig").TerrainFade, area: *arena.Arena) void {
-    for (g.firebolts.constSlice()) |bolt| {
-        const flight = bolt.flight;
-        const tail = flight.tip.subtract(flight.dir.scale(@min(0.48, flight.distance)));
-        if (!Region.reaches(region, cylinderBounds(flight.tip, tail, 0.105))) continue;
-        const opacity = visibleOpacity(g, flight.tip, bolt.opacity(), fade, area);
-        if (opacity <= 0) continue;
-        rl.drawCylinderEx(flight.tip, tail, 0.094, 0, 5, rgb(0xef7b35).fade(0.72 * opacity));
-        rl.drawSphereEx(flight.tip, 0.075, 3, 5, rgb(0xffd99a).fade(opacity));
+fn fireboltTail(bolt: *const game.Firebolt) V {
+    const flight = bolt.flight;
+    return flight.tip.subtract(flight.dir.scale(@min(0.48, flight.distance)));
+}
+
+fn drawFirebolts(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region) void {
+    for (visible) |shot| {
+        if (!Region.reaches(region, shot.bounds)) continue;
+        const bolt = &g.firebolts.constSlice()[shot.index];
+        rl.drawCylinderEx(bolt.flight.tip, fireboltTail(bolt), 0.094, 0, 5, rgb(0xef7b35).fade(0.72 * shot.opacity));
+        rl.drawSphereEx(bolt.flight.tip, 0.075, 3, 5, rgb(0xffd99a).fade(shot.opacity));
     }
 }
 
@@ -2524,13 +2566,15 @@ fn drawBowGlint(alpha: f32, at: V, forward: V, region: ?*const Region) void {
     canvas.quad(at.subtract(wide.scale(size * 0.75)), at.add(tall.scale(size * 0.095)), at.add(wide.scale(size * 0.75)), at.subtract(tall.scale(size * 0.095)), pale);
 }
 
-fn drawSpines(g: *const game.Game, region: ?*const Region, fade: ?*const @import("vision.zig").TerrainFade, forward: V, area: *arena.Arena) void {
-    const streak_length: f32 = 1.55;
+const spine_streak_length: f32 = 1.55;
+
+fn drawSpines(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region, forward: V) void {
     const radius: f32 = 0.13;
-    for (g.spines.constSlice()) |spine| {
+    for (visible) |shot| {
+        if (!Region.reaches(region, shot.bounds)) continue;
+        const spine = g.spines.constSlice()[shot.index];
         const flight = spine.flight;
-        if (!Region.reaches(region, .{ .center = flight.tip, .radius = streak_length })) continue;
-        const alpha = visibleOpacity(g, flight.tip, spine.opacity(), fade, area);
+        const alpha = shot.opacity;
         const a8 = calc.toByte(alpha);
         if (a8 == 0) continue;
         const tail = flight.tip.subtract(flight.dir.scale(spine.span()));
@@ -2544,7 +2588,7 @@ fn drawSpines(g: *const game.Game, region: ?*const Region, fade: ?*const @import
             tri(a, b, flight.tip, wardrobe.hexColor(pigment, a8));
             tri(b, a, tail, wardrobe.hexColor(0xe9a950, a8));
         }
-        const streak = flight.tip.subtract(flight.dir.scale(@min(streak_length, flight.distance)));
+        const streak = flight.tip.subtract(flight.dir.scale(@min(spine_streak_length, flight.distance)));
         const wing = rl.math.vector3Normalize(rl.math.vector3CrossProduct(flight.dir, forward)).scale(0.085 * alpha);
         const faint = wardrobe.hexColor(0xffcd6b, calc.toByte(0.62 * alpha));
         const gl = rl.gl;
@@ -2727,7 +2771,7 @@ fn drawCentipedeEyes(actors: *const Actors, forward: V, region: ?*const Region) 
     const frame = paper.basis(forward, v(0, 1, 0), 0.95);
     const spread = 0.15;
     for (&actors.foes, &actors.visibility) |*maybe, shown| {
-        const foe = maybe.* orelse continue;
+        const foe = if (maybe.*) |*actor| actor.pose else continue;
         if (foe != .twinned_centipede) continue;
         const glow = shown * foe.twinned_centipede.eyeGlow();
         if (glow == 0) continue;
@@ -2744,7 +2788,7 @@ fn drawCentipedeEyes(actors: *const Actors, forward: V, region: ?*const Region) 
 fn drawRegalHealing(g: *const game.Game, actors: *const Actors, area: *arena.Arena, forward: V, region: ?*const Region) void {
     const frame = paper.basis(forward, v(0, 1, 0), 0.95);
     for (&actors.foes, &actors.visibility) |*maybe, shown| {
-        const foe = maybe.* orelse continue;
+        const foe = if (maybe.*) |*actor| actor.pose else continue;
         if (foe != .slime) continue;
         const pose = foe.slime;
         if (pose.regal and pose.crown_glow > 0) {
@@ -2952,7 +2996,7 @@ test "the textured heavy blade agrees with gameplay contact geometry through imp
         for ([_]f32{ 0.47, 0.58, 0.72 }) |t| {
             g.timer = g.duration * (1 - t);
             const rig = Actors.init(&g, area).rig;
-            const contact = melee.CuttingEdge.init(g.pos, g.face, t, left, g.motion.breathLift());
+            const contact = melee.CuttingEdge.forAttack(g.pos, g.face, g.attack_weapon, t, true, left, g.motion.breathLift()).?;
             try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(0)), contact.from) < 0.0001);
             try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(1)), contact.to) < 0.0001);
         }
@@ -2973,7 +3017,7 @@ test "spear thrusts keep the model, trail and hit segment together at contact" {
         const t = melee.thrustContact(strong);
         g.timer = g.duration * (1 - t);
         const rig = Actors.init(&g, area).rig;
-        const impact = melee.CuttingEdge.spear(g.pos, g.face, g.actionProgress(), strong, g.motion.breathLift());
+        const impact = melee.CuttingEdge.forAttack(g.pos, g.face, g.attack_weapon, g.actionProgress(), strong, g.attack_left, g.motion.breathLift()).?;
         const tip = rig.point(rig.bladePoint(1));
         try std.testing.expect(rl.math.vector3Distance(rig.point(rig.bladePoint(0)), impact.from) < 0.0001);
         try std.testing.expect(rl.math.vector3Distance(tip, impact.to) < 0.0001);

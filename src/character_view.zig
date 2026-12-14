@@ -130,7 +130,7 @@ pub const State = struct {
         const mouse = view.toView(pointer);
         const panel = Panel.init(view);
         const fade_step = dt / hud.ui_fade;
-        s.closing = s.closing or input.back or input.pause or input.tome or pressed(input, mouse, panel.back());
+        s.closing = s.closing or input.backRequested() or input.tome or pressed(input, mouse, panel.back());
         s.opacity = calc.approach(s.opacity, if (s.closing) 0 else 1, fade_step, fade_step);
         if (s.closing) {
             if (s.opacity > 0) return false;
@@ -238,7 +238,7 @@ pub const State = struct {
         hud.rule(p.left(), p.y + 84, p.edge(), faded(hud.bronze, alpha));
         button(font, p.back(), "Back", true, alpha);
         var hint: [36]u8 = undefined;
-        const tab_hint = std.fmt.bufPrintZ(&hint, "{s}   Switch page", .{controls.bindings.part.hint(pad)}) catch unreachable;
+        const tab_hint = std.fmt.bufPrintZ(&hint, "{s}" ++ controls.hint_gap ++ "Switch page", .{controls.bindings.part.hint(pad)}) catch unreachable;
         hud.right(font, tab_hint, p.edge(), p.back().y + 10, 19, 0, faded(hud.dim, alpha));
         s.drawPage(shown, font, g, p, pad, alpha * s.page_opacity);
     }
@@ -283,8 +283,8 @@ pub const State = struct {
                 const hint = std.fmt.bufPrintZ(&buf, "Activate slot ({s})", .{controls.bindings.model.hint(pad)}) catch unreachable;
                 button(font, p.equip(), if (current) "Slot selected" else hint, !current, alpha);
                 const gear_hint = if (g.gear_access == .unarmed)
-                    (if (pad) comptime Icon.dpad.text() ++ "   Select slot" else controls.arrow_glyphs.vertical ++ "   Select slot")
-                else if (pad) comptime Icon.dpad.text() ++ "   Select slot / Change item" else controls.arrow_glyphs.vertical ++ "   Select slot     " ++ controls.arrow_glyphs.horizontal ++ "   Change item";
+                    (if (pad) comptime Icon.dpad.text() ++ controls.hint_gap ++ "Select slot" else controls.arrow_glyphs.vertical ++ controls.hint_gap ++ "Select slot")
+                else if (pad) comptime Icon.dpad.text() ++ controls.hint_gap ++ "Select slot / Change item" else controls.arrow_glyphs.vertical ++ controls.hint_gap ++ "Select slot     " ++ controls.arrow_glyphs.horizontal ++ controls.hint_gap ++ "Change item";
                 hud.label(font, gear_hint, p.left(), p.y + 400, 18, 0, dim);
             },
             .passives => s.drawTree(font, g, p, pad, alpha),

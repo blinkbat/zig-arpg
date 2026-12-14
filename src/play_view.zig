@@ -102,7 +102,7 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
         try renderer.draw(g, camera, phase, &ui.filter, fx_time, ui.looks, area);
     }
     switch (ui.screen) {
-        .playing => try hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.performance, area, &renderer.menu_title),
+        .playing => try hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.debug_options.contains(.performance), area, &renderer.menu_title),
         .character => ui.character.draw(font, g, pad),
         else => ui.draw(font, pad, phase),
     }

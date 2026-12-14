@@ -96,8 +96,12 @@ const row_height = 34;
 const gutter = 8;
 const row_gap = 6;
 const row_step = row_height + row_gap;
-const muted_ink = rl.Color.init(103, 105, 86, 255);
-const error_ink = rl.Color.init(145, 58, 43, 255);
+const muted_ink = ui.muted_ink;
+const error_ink = ui.error_ink;
+const remove_width = 38;
+const remove_reserve = remove_width + gutter;
+const move_width = 36;
+const action_buttons_width = 81;
 
 const Layout = struct {
     bounds: rl.Rectangle,
@@ -176,7 +180,7 @@ pub const Workspace = struct {
     pub fn update(s: *Workspace, e: *Editor, looks: *Looks, frame: control.Frame, size: rl.Vector2, dt: f32) !Request {
         const w = &e.map;
         if (s.preview) |*rt| {
-            if (frame.menu.pause or frame.menu.back) rt.active = false;
+            if (frame.menu.backRequested()) rt.active = false;
             dialogue.update(rt, &w.script, frame, size, dt, true);
             if (!rt.active and rt.fade == 0) s.preview = null;
             return .none;
@@ -200,7 +204,7 @@ pub const Workspace = struct {
             const redo = keys.contains(.redo);
             const undo = keys.contains(.undo) and !redo;
             if (undo or redo) {
-                if (try e.stepHistory(undo, redo)) |change| looks.* = change.after;
+                if (try e.stepHistory(undo, redo)) |after| looks.* = after;
                 s.normalize(&w.script);
                 s.notice = null;
             }
@@ -517,8 +521,7 @@ pub const Workspace = struct {
         s.detail_scroll = p.scrollbar(l.right, details, s.detail_scroll);
         const bottom = R(header, l.bounds.y + l.bounds.height - 43, l.bounds.width - inset * 2, 28);
         if (p.font != null) rl.drawRectangleRec(R(bottom.x, bottom.y - 5, bottom.width, 1), ui.rule);
-        const Key = editor_input.Key;
-        const hints = comptime Key.save.hint() ++ " Save     " ++ Key.playtest.hint() ++ " Playtest     " ++ Key.undo.hint() ++ " Undo";
+        const hints = comptime ui.keyHint(.save, .title) ++ "     " ++ ui.keyHint(.playtest, .title) ++ "     " ++ ui.keyHint(.undo, .title);
         p.text(s.notice orelse hints, bottom, 18, if (s.notice != null) error_ink else muted_ink);
         p.click = click and modal;
         if (modal and p.font != null) rl.drawRectangleRec(R(0, 0, p.view.w, p.view.h), rl.Color.black.fade(0.47));
@@ -604,9 +607,9 @@ pub const Workspace = struct {
         p.button(cell(choices_title, 3, 2), "+ Response", if (line.choices.items().len < line.choices.values.capacity()) .add_choice else null, false);
         for (line.choices.items(), 0..) |*choice, i| {
             const row = col.row();
-            const fields_width = row.width - 46;
+            const fields_width = row.width - remove_reserve;
             p.button(R(row.x, row.y, fields_width, row.height), named(choice.text.items(), "Write response"), .{ .text = .{ .kind = .choice, .index = i } }, false);
-            p.button(R(row.x + fields_width + gutter, row.y, 38, row.height), "×", .{ .remove_choice = i }, false);
+            p.button(R(row.x + fields_width + gutter, row.y, remove_width, row.height), "×", .{ .remove_choice = i }, false);
             const links = col.row();
             var target: [96]u8 = undefined;
             var flag: [96]u8 = undefined;
@@ -650,17 +653,17 @@ pub const Workspace = struct {
         col.section(p, "All conditions", "+ Condition", if (rule.conditions.items().len < rule.conditions.values.capacity()) .add_condition else null);
         for (rule.conditions.items(), 0..) |condition, i| {
             const row = col.row();
-            const fields = R(row.x, row.y, row.width - 46, row.height);
+            const fields = R(row.x, row.y, row.width - remove_reserve, row.height);
             p.button(cell(fields, 2, 0), condition_names.get(condition.kind), .{ .pick = .{ .kind = .condition_kind, .index = i } }, false);
             const target_name = targetName(data, condition.kind.targetKind(), condition.target);
             p.button(cell(fields, 2, 1), target_name, .{ .pick = .{ .kind = .condition_target, .index = i } }, false);
-            p.button(R(row.x + row.width - 38, row.y, 38, row.height), "×", .{ .remove_condition = i }, false);
+            p.button(R(row.x + row.width - remove_width, row.y, remove_width, row.height), "×", .{ .remove_condition = i }, false);
         }
         if (rule.conditions.items().len == 0 and rule.event == .conditions_match) p.text("Add a condition for this event to fire.", col.row(), 18, error_ink);
         col.section(p, "Then do", "+ Action", if (rule.actions.items().len < rule.actions.values.capacity()) .add_action else null);
         for (rule.actions.items(), 0..) |action, i| {
             const row = col.row();
-            const fields = R(row.x, row.y, row.width - 89, row.height);
+            const fields = R(row.x, row.y, row.width - (action_buttons_width + gutter), row.height);
             p.button(cell(fields, 2, 0), action_names.get(action.kind), .{ .pick = .{ .kind = .action_kind, .index = i } }, false);
             var seconds: SecondsLabel = undefined;
             const parameter: ?struct { label: []const u8, command: Command } = switch (action.kind.parameter()) {
@@ -683,8 +686,8 @@ pub const Workspace = struct {
                 .none => null,
             };
             if (parameter) |field| p.button(cell(fields, 2, 1), field.label, field.command, false);
-            p.button(R(row.x + row.width - 81, row.y, 36, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
-            p.button(R(row.x + row.width - 38, row.y, 38, row.height), "×", .{ .remove_action = i }, false);
+            p.button(R(row.x + row.width - action_buttons_width, row.y, move_width, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
+            p.button(R(row.x + row.width - remove_width, row.y, remove_width, row.height), "×", .{ .remove_action = i }, false);
         }
         if (rule.actions.items().len == 0) p.text("Add an action to make this trigger do something.", col.row(), 18, muted_ink);
         p.button(cell(col.row(), 2, 0), "Delete trigger", .delete, false);
@@ -903,8 +906,8 @@ fn portraitLight(p: *Pass, row: rl.Rectangle, field: PortraitLight, value: i16) 
     const label = std.fmt.bufPrint(&buffer, "{s}  {d}{s}", .{ field.label(), value, if (field == .key_angle) "°" else "%" }) catch unreachable;
     p.text(label, R(row.x, row.y, row.width - 2 * (button_width + gutter), row.height), 18, ui.pen);
     const right = row.x + row.width;
-    p.button(R(right - 2 * button_width - gutter, row.y, button_width, row.height), "-", if (value > limits.low) .{ .portrait_light = .{ .field = field, .direction = -1 } } else null, false);
-    p.button(R(right - button_width, row.y, button_width, row.height), "+", if (value < limits.high) .{ .portrait_light = .{ .field = field, .direction = 1 } } else null, false);
+    p.button(R(right - 2 * button_width - gutter, row.y, button_width, row.height), ui.stepLabel(false), if (value > limits.low) .{ .portrait_light = .{ .field = field, .direction = -1 } } else null, false);
+    p.button(R(right - button_width, row.y, button_width, row.height), ui.stepLabel(true), if (value < limits.high) .{ .portrait_light = .{ .field = field, .direction = 1 } } else null, false);
 }
 
 const Column = struct {
@@ -1260,8 +1263,8 @@ fn storeText(line: *script.Line, edit: *const Edit) void {
     switch (edit.field.kind) {
         .name => line.name = script.label(bytes),
         .speaker => line.speaker = script.label(bytes),
-        .prose => line.text.values = @FieldType(script.Prose, "values").fromSlice(bytes) catch unreachable,
-        .choice => line.choices.values.slice()[edit.field.index].text.values = @FieldType(script.Caption, "values").fromSlice(bytes) catch unreachable,
+        .prose => line.text = script.Prose.fromSlice(bytes) catch unreachable,
+        .choice => line.choices.values.slice()[edit.field.index].text = script.Caption.fromSlice(bytes) catch unreachable,
         .background_top, .background_bottom => |kind| {
             var style = line.style();
             const color = parseBackground(bytes) orelse unreachable;
@@ -1288,13 +1291,39 @@ fn setTrigger(w: *const World, rule: *script.Trigger, pick: Pick, value: u32) vo
             action.location = Workspace.locationName(w, value);
             action.use_trigger_location = null;
         },
-        .condition_kind => rule.conditions.values.slice()[pick.index] = .{ .kind = @enumFromInt(value) },
+        .condition_kind => {
+            const condition = &rule.conditions.values.slice()[pick.index];
+            const kind: script.ConditionKind = @enumFromInt(value);
+            if (condition.kind != kind) condition.* = .{ .kind = kind };
+        },
         .condition_target => rule.conditions.values.slice()[pick.index].target = @intCast(value),
-        .action_kind => rule.actions.values.slice()[pick.index] = .{ .kind = @enumFromInt(value) },
+        .action_kind => {
+            const action = &rule.actions.values.slice()[pick.index];
+            const kind: script.ActionKind = @enumFromInt(value);
+            if (action.kind != kind) action.* = .{ .kind = kind };
+        },
         .action_target => rule.actions.values.slice()[pick.index].target = @intCast(value),
         .delay => rule.actions.values.slice()[pick.index].seconds = @intCast(value),
         .line, .portrait, .branch, .choice_branch, .choice_flag => unreachable,
     }
+}
+
+test "reselecting a script kind preserves its settings" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const flag = try e.map.script.addFlag();
+    const trigger = try e.map.script.addTrigger();
+    const rule = &e.map.script.triggers.items[0];
+    try rule.conditions.values.append(.{ .kind = .flag_on, .target = flag });
+    try rule.actions.values.append(.{ .kind = .wait, .seconds = 5 });
+    var s = Workspace{ .page = .triggers, .selected = trigger };
+    try s.apply(&e, .{ .pick = .{ .kind = .condition_kind } });
+    try s.apply(&e, .{ .value = @intFromEnum(script.ConditionKind.flag_on) });
+    try s.apply(&e, .{ .pick = .{ .kind = .action_kind } });
+    try s.apply(&e, .{ .value = @intFromEnum(script.ActionKind.wait) });
+    try std.testing.expectEqual(flag, e.map.script.triggers.items[0].conditions.items()[0].target);
+    try std.testing.expectEqual(@as(u8, 5), e.map.script.triggers.items[0].actions.items()[0].seconds);
+    try std.testing.expect(!e.dirty);
 }
 
 test "authoring a location conversation is undoable with the placement's rename" {

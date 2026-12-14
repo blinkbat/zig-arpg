@@ -127,7 +127,7 @@ pub fn update(rt: *script.Runtime, s: *const script.Script, frame: controls.Fram
     const line = rt.currentLine(s) orelse return;
     const count = @max(line.choices.items().len, 1);
     const input = frame.menu;
-    if (input.back or input.pause) {
+    if (input.backRequested()) {
         rt.active = false;
         return;
     }
@@ -203,7 +203,11 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
     }
     const footer = l.plate.y + l.plate.height - 26;
     if (preview) {
-        const back = if (pad) comptime controls.bindings.back.hint(true) ++ " Return to editor" else comptime controls.bindings.back.hint(false) ++ " Return to editor";
+        const back = controls.byPad(pad, struct {
+            fn text(comptime on_pad: bool) [:0]const u8 {
+                return comptime controls.bindings.back.hint(on_pad) ++ " Return to editor";
+            }
+        }.text);
         hud.label(font, back, l.copy.x, footer, 16, 0, gold.fade(alpha));
     }
     if (max_scroll > 0) {

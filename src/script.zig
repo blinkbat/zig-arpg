@@ -19,6 +19,10 @@ pub fn List(comptime T: type, comptime capacity: usize) type {
             return self.values.constSlice();
         }
 
+        fn sameScriptList(a: *const Self, b: *const Self) bool {
+            return Script.sameRows(a.items(), b.items());
+        }
+
         pub fn fromSlice(data: Wire) !Self {
             var list = Self{};
             list.values.appendSlice(data) catch return error.LengthMismatch;
@@ -87,23 +91,13 @@ pub const Line = struct {
     }
 };
 
-pub const bridge_thought: Line = .{
-    .speaker = label("Wanderer"),
-    .portrait = .hero,
-    .text = Prose.fromSlice("I bet I could fell this tree with a weapon...") catch unreachable,
-};
+fn thought(text: []const u8) Line {
+    return .{ .speaker = label("Wanderer"), .portrait = .hero, .text = Prose.fromSlice(text) catch unreachable };
+}
 
-pub const vines_thought: Line = .{
-    .speaker = label("Wanderer"),
-    .portrait = .hero,
-    .text = Prose.fromSlice("Dense vines block the way. Hmm...") catch unreachable,
-};
-
-pub const gate_thought: Line = .{
-    .speaker = label("Wanderer"),
-    .portrait = .hero,
-    .text = Prose.fromSlice("This won't open from this side.") catch unreachable,
-};
+pub const bridge_thought = thought("I bet I could fell this tree with a weapon...");
+pub const vines_thought = thought("Dense vines block the way. Hmm...");
+pub const gate_thought = thought("This won't open from this side.");
 
 pub const Event = enum {
     new_game,
@@ -188,11 +182,15 @@ pub const Action = struct {
     location: LocationName = .{},
     use_trigger_location: ?bool = null,
 
-    fn startsRun(action: *const Action) bool {
-        return switch (action.kind.parameter()) {
-            .delay => action.seconds > 0,
-            .dialog, .flag => action.target != 0,
-            .boulder_location, .title, .none => true,
+    fn isConfigured(action: *const Action, s: *const Script, event: Event, boulder_location: ?u32) bool {
+        return switch (action.kind) {
+            .wait => action.seconds > 0,
+            .open_dialog => s.isDialog(action.target),
+            .set_flag, .clear_flag => Script.index(s.flags.items, action.target) != null,
+            .collapse_boulders, .face_boulders => boulder_location != null,
+            .show_title => action.text.items().len != 0,
+            .collect_chest_item => event == .chest_opened,
+            .clear_equipment, .wake_hero => true,
         };
     }
 
@@ -292,6 +290,27 @@ pub const Script = struct {
         out.triggers = try s.triggers.clone(allocator);
         out.flags = try s.flags.clone(allocator);
         return out;
+    }
+
+    pub fn sameRecords(a: *const Script, b: *const Script) bool {
+        return sameRows(a.lines.items, b.lines.items) and sameRows(a.triggers.items, b.triggers.items) and sameRows(a.flags.items, b.flags.items);
+    }
+
+    fn sameRows(a: anytype, b: @TypeOf(a)) bool {
+        if (std.meta.Elem(@TypeOf(a)) == u8) return std.mem.eql(u8, a, b);
+        if (a.len != b.len) return false;
+        for (a, b) |*left, *right| if (!sameValue(left, right)) return false;
+        return true;
+    }
+
+    fn sameValue(a: anytype, b: @TypeOf(a)) bool {
+        const T = @TypeOf(a.*);
+        if (@typeInfo(T) != .@"struct") return std.meta.eql(a.*, b.*);
+        if (@hasDecl(T, "sameScriptList")) return a.sameScriptList(b);
+        inline for (std.meta.fields(T)) |field| {
+            if (!sameValue(&@field(a.*, field.name), &@field(b.*, field.name))) return false;
+        }
+        return true;
     }
 
     pub fn mergeIdHistory(s: *Script, other: *const Script) void {
@@ -549,6 +568,7 @@ const Schedule = struct {
                 .flag_off => needed.off.set(Script.index(s.flags.items, condition.target) orelse return null),
                 .finished_dialog => needed.finished.set(Script.index(s.lines.items, condition.target) orelse return null),
             };
+            if (needed.on.intersectWith(needed.off).count() != 0) return null;
             return needed;
         }
     };
@@ -556,6 +576,7 @@ const Schedule = struct {
     const Entry = struct {
         index: usize,
         location: ?Location,
+        actions: std.StaticBitSet(@FieldType(Trigger, "actions").max),
         boulders: [@FieldType(Trigger, "actions").max]?u32,
         actionable: bool,
         conditions: ?Requirements,
@@ -571,6 +592,14 @@ const Schedule = struct {
     map: *const World,
     entries: std.BoundedArray(Entry, max_triggers) = .{},
 
+    fn boulderLocationId(w: *const World, name: []const u8) ?u32 {
+        const spot = w.namedLocation(name) orelse return null;
+        for (w.placements.items) |*p| {
+            if (p.isDropBoulder() and sameLabel(p.location_name.constSlice(), name)) return spot.id;
+        }
+        return null;
+    }
+
     fn init(w: *const World) Schedule {
         var schedule = Schedule{ .map = w };
         const rules = w.script.triggers.items;
@@ -578,12 +607,12 @@ const Schedule = struct {
             const placement = rule.eventLocation(w);
             const location: ?Location = if (placement) |p| .{ .id = p.id, .region = p.region() } else null;
             var boulders: @FieldType(Entry, "boulders") = @splat(null);
-            var actionable = false;
+            var actions = @FieldType(Entry, "actions").initEmpty();
             for (rule.actions.items(), 0..) |*action, action_index| {
-                actionable = actionable or action.startsRun();
                 if (action.kind.usesBoulders()) {
-                    if (w.namedLocation(action.boulderLocation(rule))) |spot| boulders[action_index] = spot.id;
+                    boulders[action_index] = boulderLocationId(w, action.boulderLocation(rule));
                 }
+                actions.setValue(action_index, action.isConfigured(&w.script, rule.event, boulders[action_index]));
             }
             var at = i;
             const entries = &schedule.entries.buffer;
@@ -591,8 +620,9 @@ const Schedule = struct {
             entries[at] = .{
                 .index = i,
                 .location = location,
+                .actions = actions,
                 .boulders = boulders,
-                .actionable = actionable and rule.canSchedule(location != null),
+                .actionable = actions.count() != 0 and rule.canSchedule(location != null),
                 .conditions = Requirements.resolve(&w.script, rule.conditions.items()),
             };
         }
@@ -662,19 +692,19 @@ pub const Runtime = struct {
             for (s.flags.items, 0..) |flag, i| if (rt.flags.isSet(i)) {
                 state.flags[i] = flag.id;
             };
-            for (s.lines.items, 0..) |line, i| if (rt.finished.isSet(i)) {
+            for (s.lines.items, 0..) |*line, i| if (rt.finished.isSet(i)) {
                 state.conversations[i] = line.id;
             };
-            for (s.triggers.items, 0..) |rule, i| {
+            for (s.triggers.items, 0..) |*rule, i| {
                 const run = &rt.runs[i];
                 if (run.fired) state.triggers[i] = rule.id;
                 if (run.was_ready) state.ready[i] = rule.id;
                 if (run.action) |action| {
                     const chest: ?ArenaChest.Anchor = if (run.chest) |index| at: {
                         if (index >= chests.len) break :at null;
-                        break :at chests[index].at.anchor();
+                        break :at chests[index].checkpointAnchor(chests);
                     } else null;
-                    state.steps[i] = .{ .trigger = rule.id, .action = action, .delay = run.delay, .chest = chest, .signature = signature(&rule) };
+                    state.steps[i] = .{ .trigger = rule.id, .action = action, .delay = run.delay, .chest = chest, .signature = signature(rule) };
                 }
             }
             return state;
@@ -685,8 +715,8 @@ pub const Runtime = struct {
             rt.started = true;
             rt.first_movement_pending = state.first_movement_pending;
             for (s.flags.items, 0..) |flag, i| rt.flags.setValue(i, std.mem.indexOfScalar(Id, &state.flags, flag.id) != null);
-            for (s.lines.items, 0..) |line, i| rt.finished.setValue(i, std.mem.indexOfScalar(Id, &state.conversations, line.id) != null);
-            for (s.triggers.items, 0..) |rule, i| {
+            for (s.lines.items, 0..) |*line, i| rt.finished.setValue(i, std.mem.indexOfScalar(Id, &state.conversations, line.id) != null);
+            for (s.triggers.items, 0..) |*rule, i| {
                 const run = &rt.runs[i];
                 run.* = .{
                     .fired = std.mem.indexOfScalar(Id, &state.triggers, rule.id) != null,
@@ -696,7 +726,7 @@ pub const Runtime = struct {
                     const saved = step orelse continue;
                     if (rule.id != saved.trigger or !rule.enabled or saved.action > rule.actions.items().len) continue;
                     if (!std.math.isFinite(saved.delay) or saved.delay < 0) continue;
-                    if (saved.signature) |expected| if (signature(&rule) != expected) continue;
+                    if (saved.signature) |expected| if (signature(rule) != expected) continue;
                     run.action = saved.action;
                     run.delay = saved.delay;
                     if (saved.chest) |anchor| {
@@ -863,8 +893,9 @@ pub const Runtime = struct {
         if (run.delay > 0) return;
         const actions = rule.actions.items();
         while (i < actions.len) : (i += 1) {
-            const action = actions[i];
             run.action = i + 1;
+            if (!entry.actions.isSet(i)) continue;
+            const action = &actions[i];
             switch (action.kind) {
                 .wake_hero => if (scene) |play| {
                     play.hero.holdForScript();
@@ -876,15 +907,15 @@ pub const Runtime = struct {
                     return;
                 },
                 .show_title => if (scene != null) {
-                    if (action.text.items().len != 0) rt.title = .{ .text = action.text };
+                    rt.title = .{ .text = action.text };
                 },
                 .set_flag, .clear_flag => rt.set(s, action.target, action.kind == .set_flag),
                 .clear_equipment => if (scene) |play| play.hero.clearEquipment(),
                 .collect_chest_item => if (scene) |play| {
-                    if (run.chest) |chest| if (chest < play.hero.chests.len) play.hero.collectChestItem(chest);
+                    if (run.chest) |chest| if (chest < play.hero.chests.len) play.hero.collectChestLoot(chest);
                 },
                 .collapse_boulders => if (scene) |play| {
-                    const location = entry.boulders[i] orelse continue;
+                    const location = entry.boulders[i].?;
                     if (play.area.boulderState(location) == .pending) {
                         if (play.area.startBoulders(location)) {
                             const center = play.area.boulderCenter(location).?;
@@ -896,7 +927,7 @@ pub const Runtime = struct {
                     }
                 },
                 .face_boulders => if (scene) |play| {
-                    const location = entry.boulders[i] orelse continue;
+                    const location = entry.boulders[i].?;
                     const center = play.area.boulderCenter(location) orelse continue;
                     if (run.turn == null) {
                         const from = play.hero.face;
@@ -914,11 +945,11 @@ pub const Runtime = struct {
                     }
                     run.turn = null;
                 },
-                .open_dialog => if (s.isDialog(action.target)) {
+                .open_dialog => {
                     rt.open(action.target);
                     return;
                 },
-                .wait => if (action.seconds > 0) {
+                .wait => {
                     run.delay = @floatFromInt(action.seconds);
                     return;
                 },
@@ -934,7 +965,7 @@ test "script records survive a map round trip with UTF-8, paragraph breaks and l
     var source = try world.loadBundled(world.fixtureName("dialogue"));
     defer source.deinit();
     const encoded = try source.text();
-    defer allocator.free(encoded);
+    defer world.gpa.free(encoded);
     var result = try world.parse(encoded);
     defer result.deinit();
     const line = result.script.line(1).?;
@@ -955,7 +986,7 @@ test "script IDs above the old limit survive save and reload without reusing del
     try std.testing.expectEqual(@as(Id, 65536), id);
     map.script.removeLine(id);
     const encoded = try map.text();
-    defer allocator.free(encoded);
+    defer world.gpa.free(encoded);
     var reopened = try world.parse(encoded);
     defer reopened.deinit();
     try std.testing.expectEqual(@as(Id, 65537), try reopened.script.addLine(0));
@@ -978,13 +1009,13 @@ test "deleted script IDs remain reserved after a map round trip" {
     try std.testing.expect(checkpoint.flags[0] == 12 and checkpoint.conversations[0] == 4 and checkpoint.triggers[0] == 7);
 
     const before = try map.text();
-    defer allocator.free(before);
+    defer world.gpa.free(before);
     try std.testing.expect(std.mem.indexOf(u8, before, "script_ids:") == null);
     map.script.removeLine(4);
     map.script.removeFlag(12);
     _ = map.script.triggers.orderedRemove(0);
     const encoded = try map.text();
-    defer allocator.free(encoded);
+    defer world.gpa.free(encoded);
     try std.testing.expect(std.mem.indexOf(u8, encoded, "script_ids:") != null);
     var reopened = try world.parse(encoded);
     defer reopened.deinit();
@@ -1028,6 +1059,32 @@ test "a boulder settle rule leaves its prerequisite group free to fall" {
     try std.testing.expect(!controlsBoulders(&map, "exit"));
     rule.event = .conditions_match;
     try std.testing.expect(!controlsBoulders(&map, "exit"));
+}
+
+test "interact requires an action that can run for the trigger" {
+    const world = @import("world.zig");
+    var map = World{};
+    defer map.deinit();
+    const name = "approach";
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName(name) });
+    _ = try map.script.addTrigger();
+    const rule = &map.script.triggers.items[0];
+    rule.event = .interact;
+    rule.location = try LocationName.fromSlice(name);
+    try rule.actions.values.append(.{ .kind = .show_title });
+    try rule.actions.values.append(.{ .kind = .collect_chest_item });
+    try rule.actions.values.append(.{ .kind = .collapse_boulders });
+    var rt = Runtime{};
+    try std.testing.expect(!rt.canInteract(&map, 0, 0));
+
+    rule.actions.values.slice()[0].text = label("Coast");
+    rt = .{};
+    try std.testing.expect(rt.canInteract(&map, 0, 0));
+
+    rule.actions.values.slice()[0].text = .{};
+    _ = try map.add(.{ .kind = .boulder, .x = 3, .z = 0, .location_name = world.boundedName(name) });
+    rt = .{};
+    try std.testing.expect(rt.canInteract(&map, 0, 0));
 }
 
 test "interaction opens a branch and ordered actions resume after dialogue and wait" {

@@ -398,9 +398,14 @@ var timing_gpu = false;
 var gpu_checked = false;
 var log_file: ?std.fs.File = null;
 var writer_pool: ?std.Thread.Pool = null;
-var log_lock: std.Thread.Mutex = .{};
-var writes: std.Thread.WaitGroup = .{};
 const capture_allocator = std.heap.smp_allocator;
+const CaptureQueue = std.fifo.LinearFifo(Capture, .Dynamic);
+var queued = CaptureQueue.init(capture_allocator);
+var queue_lock: std.Thread.Mutex = .{};
+var draining = false;
+var writes: std.Thread.WaitGroup = .{};
+var written = std.atomic.Value(u32).init(0);
+var failure_reported = std.atomic.Value(bool).init(false);
 
 pub fn start(root: ?std.fs.Dir, map_name: []const u8) !void {
     const shots = @import("capture.zig").dir;
@@ -435,6 +440,8 @@ pub fn start(root: ?std.fs.Dir, map_name: []const u8) !void {
         writer_pool = null;
     };
     log_file = file;
+    written.store(0, .monotonic);
+    failure_reported.store(false, .monotonic);
     watch.begin(clock.read());
     if (timing_gpu) queries.open(0);
     on = true;
@@ -444,14 +451,21 @@ pub fn stop() void {
     if (!on) return;
     on = false;
     const capture = if (log_file != null) closeFrame() else null;
-    writes.wait();
-    writes.reset();
+    waitWrites();
     if (writer_pool) |*pool| pool.deinit();
     writer_pool = null;
+    queued.deinit();
+    queued = CaptureQueue.init(capture_allocator);
     const file = log_file orelse return;
     if (capture) |c| save(c);
     if (timing_gpu) for (watch.examined..watch.next) |n| queries.collect(n, watch.get(n));
-    while (watch.flush(capture_allocator) catch null) |c| save(c);
+    while (true) {
+        const snapshot = watch.flush(capture_allocator) catch |err| {
+            reportError("capture a frame-watch snapshot", err);
+            continue;
+        };
+        save(snapshot orelse break);
+    }
     file.writer().print("watched {d:.1} s; slow {d}, judder {d}, marked {d}; worst frame {d:.1} ms at {d:.2} s\n", .{
         nanosToSeconds(clock.read() - watch.origin),
         watch.found[@intFromEnum(Reason.slow)],
@@ -459,7 +473,7 @@ pub fn stop() void {
         watch.found[@intFromEnum(Reason.marked)],
         nanosToMs(watch.worst.span),
         nanosToSeconds(watch.worst.at),
-    }) catch {};
+    }) catch |err| reportError("write the frame-watch log", err);
     file.close();
     log_file = null;
 }
@@ -484,9 +498,7 @@ pub fn mark() void {
 }
 
 pub fn captures() u32 {
-    var total: u32 = 0;
-    for (watch.found) |n| total += n;
-    return total;
+    return written.load(.monotonic);
 }
 
 pub fn recent(out: *[graph_frames]f32) []const f32 {
@@ -505,9 +517,37 @@ pub fn beginFrame() void {
     if (!on) return;
     const capture = closeFrame();
     if (timing_gpu) queries.open(watch.next);
-    if (capture) |c| {
-        if (writer_pool) |*pool| pool.spawnWg(&writes, save, .{c}) else save(c);
+    if (capture) |c| enqueue(c);
+}
+
+fn enqueue(c: Capture) void {
+    const pool = if (writer_pool) |*p| p else return save(c);
+    queue_lock.lock();
+    queued.writeItem(c) catch {
+        queue_lock.unlock();
+        waitWrites();
+        save(c);
+        return;
+    };
+    const start_worker = !draining;
+    draining = true;
+    queue_lock.unlock();
+    if (start_worker) pool.spawnWg(&writes, drain, .{});
+}
+
+fn drain() void {
+    while (true) {
+        queue_lock.lock();
+        const capture = queued.readItem();
+        if (capture == null) draining = false;
+        queue_lock.unlock();
+        save(capture orelse return);
     }
+}
+
+fn waitWrites() void {
+    writes.wait();
+    writes.reset();
 }
 
 fn closeFrame() ?Capture {
@@ -517,20 +557,79 @@ fn closeFrame() ?Capture {
         queries.stamp(closing, .present);
         if (closing >= gpu_lag) queries.collect(closing - gpu_lag, watch.get(closing - gpu_lag));
     }
-    return watch.closeAt(t, capture_allocator) catch null;
+    return watch.closeAt(t, capture_allocator) catch |err| {
+        reportError("capture a frame-watch snapshot", err);
+        return null;
+    };
 }
 
 fn save(c: Capture) void {
     defer capture_allocator.free(c.frames);
-    log_lock.lock();
-    defer log_lock.unlock();
     const file = log_file orelse return;
     var buffered = std.io.bufferedWriter(file.writer());
-    writeCapture(buffered.writer(), &c) catch return;
-    buffered.flush() catch {};
+    writeCapture(buffered.writer(), &c) catch |err| return reportError("write the frame-watch log", err);
+    buffered.flush() catch |err| return reportError("write the frame-watch log", err);
+    _ = written.fetchAdd(1, .monotonic);
+}
+
+fn reportError(comptime operation: []const u8, err: anyerror) void {
+    if (failure_reported.swap(true, .monotonic)) return;
+    std.log.warn("Could not " ++ operation ++ " ({s})", .{@errorName(err)});
 }
 
 const test_frame: u64 = budget_ns;
+
+test "the frame watch writes queued captures in chronological order" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile("frame-watch.log", .{ .read = true });
+    defer file.close();
+    log_file = file;
+    defer log_file = null;
+    written.store(0, .monotonic);
+    defer written.store(0, .monotonic);
+    writer_pool = @as(std.Thread.Pool, undefined);
+    const writer = &writer_pool.?;
+    writer.init(.{ .allocator = capture_allocator, .n_jobs = 1 }) catch |err| {
+        writer_pool = null;
+        return err;
+    };
+    defer {
+        waitWrites();
+        writer.deinit();
+        writer_pool = null;
+        queued.deinit();
+        queued = CaptureQueue.init(capture_allocator);
+    }
+    var started: std.Thread.ResetEvent = .{};
+    var release: std.Thread.ResetEvent = .{};
+    const Block = struct {
+        fn run(ready: *std.Thread.ResetEvent, done: *std.Thread.ResetEvent) void {
+            ready.set();
+            done.wait();
+        }
+    };
+    try queued.ensureUnusedCapacity(3);
+    try writer.spawn(Block.run, .{ &started, &release });
+    defer release.set();
+    started.wait();
+    for (10..13) |frame| {
+        const frames = try capture_allocator.alloc(Frame, 1);
+        frames[0] = .{};
+        enqueue(.{ .first = frame, .first_trigger = frame, .frames = frames, .triggers = .{} });
+    }
+    release.set();
+    waitWrites();
+    try std.testing.expectEqual(@as(u32, 3), captures());
+    try file.seekTo(0);
+    const log = try file.readToEndAlloc(std.testing.allocator, 4096);
+    defer std.testing.allocator.free(log);
+    var offset: usize = 0;
+    inline for (10..13) |frame| {
+        const row = std.fmt.comptimePrint("\n {d:>7} ", .{frame});
+        offset = (std.mem.indexOfPos(u8, log, offset, row) orelse return error.MissingCapture) + row.len;
+    }
+}
 
 fn steadyFrame(w: *Watch, t: *u64, span: u64, ticks: ?u8) !?Capture {
     if (ticks) |n| w.ticked(n);

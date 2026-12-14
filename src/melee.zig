@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const Item = @import("progression.zig").Item;
 const Rotation = calc.Rotation;
 const along = @import("paper.zig").along;
 const V = rl.Vector3;
@@ -114,7 +115,7 @@ pub fn bladeAt(grip: V, axis: V, reach: f32, fraction: f32) V {
     return rl.math.vector3Add(grip, rl.math.vector3Scale(axis, blade_base_offset + reach * fraction));
 }
 
-pub fn swipeReach(item: @import("progression.zig").Item, sword_reach: f32) f32 {
+pub fn swipeReach(item: Item, sword_reach: f32) f32 {
     return switch (item) {
         .mace => mace_head_end - blade_base_offset,
         .poleaxe => poleaxe_head_end - blade_base_offset + poleaxe_swipe_allowance,
@@ -280,6 +281,11 @@ pub fn thrust(t: f32, strong: bool) Stroke {
     return stroke;
 }
 
+pub fn attackStroke(weapon: Item, t: f32, strong: bool, cut: Cut) Stroke {
+    if (weapon == .spear) return thrust(t, strong);
+    return if (strong) heavy(t) else light(t, cut);
+}
+
 pub fn posePoint(local: V, tilt: f32) V {
     return calc.Rotation.of(tilt).pitchAbout(local, pitch_pivot_y);
 }
@@ -293,19 +299,12 @@ pub const CuttingEdge = struct {
     hand: V,
     shoulder: V,
 
-    pub fn init(pos: V, facing: V, t: f32, left: bool, breath: f32) CuttingEdge {
-        return fromStroke(pos, facing, heavy(t), left, breath);
-    }
-
-    pub fn spear(pos: V, facing: V, t: f32, strong: bool, breath: f32) CuttingEdge {
-        var s = thrust(t, strong);
-        s.reach = swipeReach(.spear, s.reach);
-        return fromStroke(pos, facing, s, false, breath);
-    }
-
-    fn fromStroke(pos: V, facing: V, s: Stroke, left: bool, breath: f32) CuttingEdge {
+    pub fn forAttack(pos: V, facing: V, weapon: Item, t: f32, strong: bool, left: bool, breath: f32) ?CuttingEdge {
+        if (weapon != .spear and !(weapon == .sword and strong)) return null;
+        var s = attackStroke(weapon, t, strong, .fore);
+        s.reach = swipeReach(weapon, s.reach);
         const frame = bodyFrame(pos, facing, s.tilt, -s.dip);
-        const blade = s.fittedBlade(left, breath);
+        const blade = s.fittedBlade(weapon != .spear and left, breath);
         return .{
             .from = frame.point(blade.point(0)),
             .to = frame.point(blade.point(1)),

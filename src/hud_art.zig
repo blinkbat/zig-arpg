@@ -141,7 +141,7 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, bow, soul };
+pub const Icon = enum { shield, sword, bow, soul, arrows };
 
 // `c` with its own alpha scaled by `k`, unlike `Color.fade`, which replaces it.
 pub fn faded(c: C, k: f32) C {
@@ -154,6 +154,7 @@ pub fn icon(which: Icon, cx: f32, cy: f32, span: f32, opacity: f32) void {
         .sword => .{ ".......##", "......###", ".....###.", "....###..", ".#.###...", "..###....", "..####...", ".##..#...", "##......." },
         .bow => .{ "...####..", "...#...#.", "...#....#", "...#....#", ".########", "..##....#", "...#....#", "...#...#.", "...####.." },
         .soul => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
+        .arrows => .{ ".....####", "......###", "......#.#", ".....#..#", "....#....", "..##.....", ".##......", ".###.....", "#........" },
     };
     drawGlyph(glyph, cx, cy, @max(1, @floor(span / 12)), faded(gild, opacity));
 }

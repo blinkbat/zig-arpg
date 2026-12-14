@@ -14,14 +14,38 @@ const saves = @import("save_slots.zig");
 
 pub const Screen = enum { title, slots, playing, paused, controls, filters, debug, map, character };
 pub const Row = enum { start, debug, controls, editor, quit, continue_game };
-const DebugRow = enum { coordinates, filter, performance, watch, clock, back };
+const DebugOption = enum {
+    coordinates,
+    performance,
+    watch,
+
+    fn label(option: DebugOption) [:0]const u8 {
+        return switch (option) {
+            .coordinates => "Coordinates",
+            .performance => "Frame timing",
+            .watch => "Frame watch",
+        };
+    }
+};
+const DebugOptions = std.EnumSet(DebugOption);
+const DebugRow = union(enum) { toggle: DebugOption, filter, clock, back };
 const pause_rows: []const Row = &.{ .start, .debug, .controls, .editor, .quit };
 const title_rows: []const Row = &.{ .start, .continue_game, .debug, .controls, .editor, .quit };
 const SlotMode = enum { new_game, continue_game };
 const Launch = struct { mode: SlotMode, slot: saves.Slot };
-const debug_rows = std.enums.values(DebugRow);
+const debug_rows = [_]DebugRow{ .{ .toggle = .coordinates }, .filter, .{ .toggle = .performance }, .{ .toggle = .watch }, .clock, .back };
+comptime {
+    var options = DebugOptions.initEmpty();
+    for (debug_rows) |row| {
+        if (row != .toggle) continue;
+        if (options.contains(row.toggle)) @compileError("Duplicate debug option " ++ @tagName(row.toggle));
+        options.insert(row.toggle);
+    }
+    if (options.count() != std.meta.fields(DebugOption).len) @compileError("Every debug option needs a row");
+}
 fn debugRowIndex(row: DebugRow) usize {
-    return std.mem.indexOfScalar(DebugRow, debug_rows, row).?;
+    for (debug_rows, 0..) |entry, i| if (std.meta.eql(entry, row)) return i;
+    unreachable;
 }
 const v2 = rl.Vector2.init;
 pub const min_window = v2(760, 480);
@@ -192,7 +216,7 @@ pub const FrozenOverlay = union(enum) {
     paused: Row,
     controls,
     filters: usize,
-    debug: struct { row: DebugRow, coordinates: bool, performance: bool, watch: bool, preset: Filter },
+    debug: struct { row: DebugRow, options: DebugOptions, preset: Filter },
 };
 
 pub const pause_panel_right: f32 = Layout.left + Layout.width;
@@ -203,10 +227,8 @@ pub const State = struct {
     selected: Row = .start,
     return_to: Screen = .title,
     debug_from: Screen = .title,
-    debug_row: DebugRow = .coordinates,
-    coordinates: bool = false,
-    performance: bool = true,
-    watch: bool = false,
+    debug_row: DebugRow = debug_rows[0],
+    debug_options: DebugOptions = .initOne(.performance),
     advance_clock: bool = false,
     slots: [saves.count]saves.Status = @splat(.empty),
     slot_mode: SlotMode = .new_game,
@@ -228,7 +250,7 @@ pub const State = struct {
             .paused => .{ .paused = s.selected },
             .controls => .controls,
             .filters => .{ .filters = s.filter_row },
-            .debug => .{ .debug = .{ .row = s.debug_row, .coordinates = s.coordinates, .performance = s.performance, .watch = s.watch, .preset = s.filter.preset } },
+            .debug => .{ .debug = .{ .row = s.debug_row, .options = s.debug_options, .preset = s.filter.preset } },
             .title, .slots, .playing, .map, .character => null,
         };
     }
@@ -289,7 +311,7 @@ pub const State = struct {
         }
         if (s.screen == .controls) {
             const click_back = input.mouse_pressed and rl.checkCollisionPointRec(mouse, hud.backButton(view.w, view.h));
-            if (input.back or input.pause or input.help or click_back) s.screen = s.return_to;
+            if (input.backRequested() or input.help or click_back) s.screen = s.return_to;
             return false;
         }
         if (input.help) {
@@ -307,7 +329,7 @@ pub const State = struct {
             s.debug_row = debug_rows[selection.row.?];
             const clicked = selection.clicked;
             const activate = clicked or input.confirm;
-            if (input.back or input.pause or (activate and s.debug_row == .back)) {
+            if (input.backRequested() or (activate and s.debug_row == .back)) {
                 s.screen = s.debug_from;
             } else if (s.debug_row == .filter) {
                 const bounds = layout.rowAt(debugRowIndex(.filter));
@@ -322,16 +344,14 @@ pub const State = struct {
                     s.cancelInteraction();
                 }
             } else if (activate) switch (s.debug_row) {
-                .coordinates => s.coordinates = !s.coordinates,
-                .performance => s.performance = !s.performance,
-                .watch => s.watch = !s.watch,
+                .toggle => |option| s.debug_options.toggle(option),
                 .clock => s.advance_clock = true,
                 .filter, .back => unreachable,
             };
             return false;
         }
         if (s.screen == .paused) {
-            if (input.back or input.pause) {
+            if (input.backRequested()) {
                 s.screen = .playing;
                 return false;
             }
@@ -359,7 +379,7 @@ pub const State = struct {
             .debug => {
                 s.debug_from = s.screen;
                 s.screen = .debug;
-                s.debug_row = .coordinates;
+                s.debug_row = debug_rows[0];
             },
             .quit => return true,
         }
@@ -391,7 +411,7 @@ pub const State = struct {
         const selection = layout.selectRow(s.slot_row, n, input, pad, mouse);
         s.slot_row = selection.row.?;
         const activate = input.confirm or selection.clicked;
-        const back = input.back or input.pause or (activate and s.slot_row == n - 1);
+        const back = input.backRequested() or (activate and s.slot_row == n - 1);
         if (s.replace_slot) |slot| {
             if (back) {
                 s.replace_slot = null;
@@ -423,7 +443,7 @@ pub const State = struct {
     }
 
     fn updateFilters(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View, dt: f32) void {
-        if (input.back or input.pause) {
+        if (input.backRequested()) {
             s.screen = .debug;
             s.cancelInteraction();
             return;
@@ -511,13 +531,13 @@ pub const State = struct {
             for (debug_rows, 0..) |r, i| {
                 const bounds = box.rowAt(i);
                 Layout.drawRow(bounds, font, switch (r) {
-                    .coordinates => "Coordinates", .filter => filters_title, .performance => "Frame timing", .watch => "Frame watch",
-                    .clock => bindings.advance.name, .back => bindings.back.name,
-                }, s.debug_row == r);
+                    .toggle => |option| option.label(),
+                    .filter => filters_title,
+                    .clock => bindings.advance.name,
+                    .back => bindings.back.name,
+                }, std.meta.eql(s.debug_row, r));
                 const value: ?[:0]const u8 = switch (r) {
-                    .coordinates => if (s.coordinates) "On" else "Off",
-                    .performance => if (s.performance) "On" else "Off",
-                    .watch => if (s.watch) "On" else "Off",
+                    .toggle => |option| if (s.debug_options.contains(option)) "On" else "Off",
                     else => null,
                 };
                 if (value) |status| hud.right(font, status, bounds.x + bounds.width - 16, bounds.y + 8, 23, 0, hud.gild);
@@ -592,7 +612,7 @@ pub const State = struct {
     }
 
     fn filterHint(comptime pad: bool) [:0]const u8 {
-        return comptime (if (pad) Icon.dpad.text() else controls.arrow_glyphs.horizontal) ++ "   Adjust      " ++ bindings.coarse.hint(pad) ++ std.fmt.comptimePrint("   {d}% steps      ", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))}) ++ bindings.back.hint(pad) ++ "   Close";
+        return comptime (if (pad) Icon.dpad.text() else controls.arrow_glyphs.horizontal) ++ controls.hint_gap ++ "Adjust      Hold " ++ bindings.coarse.hint(pad) ++ controls.hint_gap ++ std.fmt.comptimePrint("{d}% steps      ", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))}) ++ bindings.back.hint(pad) ++ controls.hint_gap ++ "Close";
     }
 
 
@@ -699,11 +719,11 @@ test "coordinates toggle from the pause menu survives resuming play" {
     _ = s.update(.{ .confirm = true }, true, pos, min_window, 0);
     try std.testing.expectEqual(.debug, s.screen);
     _ = s.update(.{ .confirm = true }, true, pos, min_window, 0);
-    try std.testing.expect(s.coordinates);
+    try std.testing.expect(s.debug_options.contains(.coordinates));
     _ = s.update(.{ .back = true }, true, pos, min_window, 0);
     try std.testing.expectEqual(.paused, s.screen);
     _ = s.update(.{ .back = true }, true, pos, min_window, 0);
-    try std.testing.expect(s.screen == .playing and s.coordinates);
+    try std.testing.expect(s.screen == .playing and s.debug_options.contains(.coordinates));
 }
 
 test "the progression shortcut opens only while resting in play" {

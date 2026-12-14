@@ -404,7 +404,7 @@ pub const Fabric = struct {
     }
 };
 
-fn number(i: usize) f32 {
+pub fn number(i: anytype) f32 {
     return @floatFromInt(i);
 }
 
@@ -416,8 +416,8 @@ test "large yaw values retain the angle within their last turn" {
 test "the largest ruin's stones exactly fill the fabric" {
     const world = @import("world.zig");
     var largest: usize = 0;
-    for ([_]Kind{ .arch, .pier, .wall }) |kind| for (0..world.max_missing + 1) |missing| {
-        const shape = @import("jitter.zig").defaultShape(.arch);
+    inline for (comptime std.enums.values(Kind)) |kind| for (0..world.max_missing + 1) |missing| {
+        const shape = @import("jitter.zig").defaultShape(@field(world.Kind, @tagName(kind)));
         const fabric = Fabric.build(.{ .kind = kind, .x = 0, .z = 0, .w = shape.w, .d = shape.d, .top = shape.top, .missing = missing });
         largest = @max(largest, fabric.count);
     };

@@ -18,7 +18,7 @@ const Placement = world.Placement;
 const Kind = world.Kind;
 const V = rl.Vector3;
 const v = V.init;
-const gpa = std.heap.page_allocator;
+const gpa = world.gpa;
 
 // The start marker is selected and dragged like an object; never a placement's id.
 pub const start_id: u32 = std.math.maxInt(u32);
@@ -212,6 +212,10 @@ pub const Orbit = struct {
     pub const zoom_step: f32 = 0.12;
     // Shallower than this, the orthographic near plane cuts the ground off the bottom of the view.
     pub const max_pitch: f32 = -0.3;
+    const min_dist: f32 = 2;
+    const max_dist: f32 = 120;
+    const look_per_pixel: f32 = 0.008;
+    const pan_speed: f32 = 1.2;
 
     pub fn eye(o: Orbit) V {
         return o.target.subtract(calc.heading(o.yaw, o.pitch).scale(o.dist));
@@ -222,17 +226,17 @@ pub const Orbit = struct {
     }
 
     pub fn zoom(o: *Orbit, wheel: f32) void {
-        o.dist = std.math.clamp(o.dist * (1 - zoom_step * wheel), 2, 120);
+        o.dist = std.math.clamp(o.dist * (1 - zoom_step * wheel), min_dist, max_dist);
     }
 
     pub fn look(o: *Orbit, dx: f32, dy: f32) void {
-        o.yaw -= dx * 0.008;
-        o.pitch = std.math.clamp(o.pitch - dy * 0.008, min_pitch, max_pitch);
+        o.yaw -= dx * look_per_pixel;
+        o.pitch = std.math.clamp(o.pitch - dy * look_per_pixel, min_pitch, max_pitch);
     }
 
     pub fn pan(o: *Orbit, right: f32, forward: f32, dt: f32) void {
         const ahead = calc.heading(o.yaw, 0);
-        o.target = o.target.add(ahead.scale(forward).add(calc.leftXZ(ahead).scale(right)).scale(o.dist * 1.2 * dt));
+        o.target = o.target.add(ahead.scale(forward).add(calc.leftXZ(ahead).scale(right)).scale(o.dist * pan_speed * dt));
     }
 };
 
@@ -355,6 +359,15 @@ pub fn listed(fields: []const Field, f: Field) bool {
     return std.mem.indexOfScalar(Field, fields, f) != null;
 }
 
+pub const FieldShift = struct {
+    field: Field,
+    delta: f32,
+
+    pub fn apply(s: FieldShift, p: *Placement, fields: []const Field) void {
+        if (listed(fields, s.field)) s.field.shift(p, s.delta);
+    }
+};
+
 // Row order is the panel's; the set must match what the kind saves (`world.fieldsOf`) and bakes.
 pub fn kindFields(kind: Kind) []const Field {
     return switch (kind) {
@@ -418,6 +431,25 @@ test "cliff entrances snap, save a destination and undo destination changes" {
     try testing.expectEqualStrings(world.terrain_fixture, e.map.get(id).?.destination.constSlice());
 }
 
+test "a group rotation keeps cliff entrances facing their cliff" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -5, 5, -5, 0, 1);
+    e.arm(.{ .kind = .vine_cave });
+    e.rollGhost(-0.75, 0.25);
+    const left = (try e.placeGhost()).?;
+    e.arm(.{ .kind = .vine_cave });
+    e.rollGhost(0.75, 0.25);
+    const right = (try e.placeGhost()).?;
+    e.select(left, false);
+    e.select(right, true);
+    const before = e.map.get(left).?.*;
+    try e.transformGroup(.rotate, true);
+    try testing.expect(e.map.get(left).?.z != before.z);
+    try testing.expectEqual(@as(f32, 180), e.map.get(left).?.yaw);
+    try testing.expectEqual(@as(f32, 180), e.map.get(right).?.yaw);
+}
+
 test "resizing the floor refreshes the cliff footprints used by the ghost" {
     var e = Editor{ .map = .{ .floor_w = world.min_floor + 1 } };
     defer e.deinit();
@@ -448,6 +480,7 @@ pub const Editor = struct {
     pending_looks: ?LookChange = null,
     selection: std.ArrayListUnmanaged(u32) = .{},
     clipboard: std.ArrayListUnmanaged(Placement) = .{},
+    clipboard_map: world.Name = world.no_name,
     armed: Armed = .none,
     ghost: ?Placement = null,
     ghost_rolled_yaw: f32 = 0,
@@ -560,6 +593,9 @@ pub const Editor = struct {
         return v(p.x, e.fishHeight(p) orelse arena.floor_y + e.seated(p).lift, p.z);
     }
 
+    const cave_pick_out: f32 = 0.16;
+    const cave_pick_radius: f32 = 0.78;
+
     pub fn bound(e: *const Editor, p: Placement) pick.Bound {
         if (p.kind.bridge()) {
             const span = e.bridgeLayout(p);
@@ -567,7 +603,7 @@ pub const Editor = struct {
             return .{ .center = v(mid.x, mid.y + arena.floor_y, mid.z), .radius = span.run / 2 };
         }
         if (p.kind.cliff() and !e.ground_stale) if (@import("cave.zig").site(p, &e.ground)) |at| {
-            return .{ .center = at.point(0, arena.floor_y + @import("cave.zig").height / 2, 0.16), .radius = @max(at.half, 0.78) };
+            return .{ .center = at.point(0, arena.floor_y + @import("cave.zig").height / 2, cave_pick_out), .radius = @max(at.half, cave_pick_radius) };
         };
         var result = pick.placementBound(e.seated(p));
         result.center.y = e.fishHeight(p) orelse result.center.y;
@@ -723,7 +759,11 @@ pub const Editor = struct {
             if (add) _ = e.selection.orderedRemove(i);
             return;
         }
-        e.selection.append(gpa, id) catch {};
+        e.appendToSelection(id) catch {};
+    }
+
+    pub fn appendToSelection(e: *Editor, id: u32) !void {
+        try e.selection.append(gpa, id);
     }
 
     pub fn deselect(e: *Editor) void {
@@ -861,21 +901,25 @@ pub const Editor = struct {
     fn drainStranded(e: *Editor, edits: ?[]CellEdit) !?[]CellEdit {
         const g = e.groundNow();
         if (!g.stranded_water) return edits;
-        var list = std.ArrayListUnmanaged(CellEdit){};
-        defer list.deinit(gpa);
-        if (edits) |t| try list.appendSlice(gpa, t);
-        const kept = list.items.len;
-        var stored = g.water_window.?.cells();
-        while (stored.next()) |c| {
-            const water = e.map.terrain.water[c];
-            if (water == terrain.dry or g.cells[c].wet) continue;
-            try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = water, .after = terrain.dry });
-        }
-        const out = try list.toOwnedSlice(gpa);
-        for (out[kept..]) |edit| e.map.terrain.water[edit.index] = terrain.dry;
+        const out = try strandedEdits(&e.map, g, edits);
+        const kept = if (edits) |t| t.len else 0;
+        for (out[kept..]) |edit| e.map.terrain.water[edit.index] = edit.after;
         e.ground_stale = true;
         if (edits) |t| gpa.free(t);
         return out;
+    }
+
+    fn strandedEdits(map: *const World, g: *const terrain.Ground, edits: ?[]const CellEdit) ![]CellEdit {
+        var list = std.ArrayListUnmanaged(CellEdit){};
+        defer list.deinit(gpa);
+        if (edits) |t| try list.appendSlice(gpa, t);
+        var stored = g.water_window.?.cells();
+        while (stored.next()) |c| {
+            const water = map.terrain.water[c];
+            if (water == terrain.dry or g.cells[c].wet) continue;
+            try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = water, .after = terrain.dry });
+        }
+        return list.toOwnedSlice(gpa);
     }
 
     pub fn undo(e: *Editor) !?LookChange {
@@ -883,6 +927,7 @@ pub const Editor = struct {
     }
 
     pub fn replaceScript(e: *Editor, next: *scripting.Script) !void {
+        if (next.sameRecords(&e.map.script)) return;
         try next.validate();
         try e.reserveEdit();
         e.recordEdit(.{ .script = e.map.script });
@@ -895,9 +940,9 @@ pub const Editor = struct {
         return e.step(true);
     }
 
-    pub fn stepHistory(e: *Editor, undo_pressed: bool, redo_pressed: bool) !?LookChange {
-        if (undo_pressed) if (try e.undo()) |l| return l;
-        if (redo_pressed) if (try e.redo()) |l| return l;
+    pub fn stepHistory(e: *Editor, undo_pressed: bool, redo_pressed: bool) !?wardrobe.Looks {
+        if (undo_pressed) if (try e.undo()) |l| return l.after;
+        if (redo_pressed) if (try e.redo()) |l| return l.after;
         return null;
     }
 
@@ -947,7 +992,10 @@ pub const Editor = struct {
 
     pub fn pour(e: *Editor, x: f32, z: f32, kind: ?terrain.WaterKind) !void {
         if (!e.map.floor().contains(x, z)) return;
-        if (kind == null and !e.groundNow().wet(x, z)) return;
+        if (e.groundNow().waterKindAt(x, z) == kind) {
+            if (kind != null) try e.endStroke();
+            return;
+        }
         try e.beginStroke();
         e.stroke.?.before.water = e.map.terrain.water;
         e.stroke.?.rows.set(.water, .initFull());
@@ -1022,12 +1070,10 @@ pub const Editor = struct {
     }
 
     pub fn place(e: *Editor, p: Placement) !u32 {
-        const first = e.map.placements.items.len;
-        const next_id = e.map.next_id;
-        errdefer e.rollbackAppend(first, next_id);
-        try e.reserveEdit();
+        var appending = Appending.begin(e);
+        defer appending.end(e);
         const id = try e.appendPlacement(p);
-        try e.commitAppended(first);
+        try appending.commit(e);
         return id;
     }
 
@@ -1037,25 +1083,38 @@ pub const Editor = struct {
         return id;
     }
 
-    fn rollbackAppend(e: *Editor, first: usize, next_id: u32) void {
-        for (e.map.placements.items[first..]) |p| {
-            if (p.kind.affectsTerrain()) e.ground_stale = true;
-        }
-        e.map.placements.shrinkRetainingCapacity(first);
-        e.map.next_id = next_id;
-    }
+    const Appending = struct {
+        first: usize,
+        next_id: u32,
+        committed: bool = false,
 
-    fn commitAppended(e: *Editor, first: usize) !void {
-        const added = e.map.placements.items[first..];
-        const records = try gpa.alloc(Record, added.len);
-        for (records, added) |*saved, p| saved.* = .{ .id = p.id, .placement = p };
-        var edit = try appearing(records);
-        errdefer edit.deinit();
-        try e.commitReserved(&edit);
-        const ground_stale = e.ground_stale;
-        for (added) |p| e.touch(p.id, p.kind);
-        e.ground_stale = ground_stale;
-    }
+        fn begin(e: *const Editor) Appending {
+            return .{ .first = e.map.placements.items.len, .next_id = e.map.next_id };
+        }
+
+        fn commit(a: *Appending, e: *Editor) !void {
+            try e.reserveEdit();
+            const added = e.map.placements.items[a.first..];
+            const records = try gpa.alloc(Record, added.len);
+            for (records, added) |*saved, p| saved.* = .{ .id = p.id, .placement = p };
+            var edit = try appearing(records);
+            errdefer edit.deinit();
+            try e.commitReserved(&edit);
+            const ground_stale = e.ground_stale;
+            for (added) |p| e.touch(p.id, p.kind);
+            e.ground_stale = ground_stale;
+            a.committed = true;
+        }
+
+        fn end(a: Appending, e: *Editor) void {
+            if (a.committed) return;
+            for (e.map.placements.items[a.first..]) |p| {
+                if (p.kind.affectsTerrain()) e.ground_stale = true;
+            }
+            e.map.placements.shrinkRetainingCapacity(a.first);
+            e.map.next_id = a.next_id;
+        }
+    };
 
     fn selectAppended(e: *Editor, first: usize) void {
         e.deselect();
@@ -1142,6 +1201,7 @@ pub const Editor = struct {
             p.x -= center.x / count;
             p.z -= center.z / count;
         }
+        e.clipboard_map = e.name;
         e.say("Copied {d}", .{e.clipboard.items.len});
     }
 
@@ -1153,10 +1213,8 @@ pub const Editor = struct {
     pub fn pasteAt(e: *Editor, at: V) !void {
         if (e.clipboard.items.len == 0) return;
         try e.selection.ensureTotalCapacity(gpa, e.clipboard.items.len);
-        const first = e.map.placements.items.len;
-        const next_id = e.map.next_id;
-        var committed = false;
-        defer if (!committed) e.rollbackAppend(first, next_id);
+        var appending = Appending.begin(e);
+        defer appending.end(e);
         var standing = try jitter.Standing.init(gpa, &e.map, &.{});
         defer standing.deinit(gpa);
         for (e.clipboard.items) |source| {
@@ -1170,15 +1228,16 @@ pub const Editor = struct {
             _ = try e.appendPlacement(p);
             standing.census.add(p.kind);
         }
-        for (e.map.placements.items[first..]) |p| {
+        for (e.map.placements.items[appending.first..]) |p| {
+            if (p.isDropBoulder() and e.map.namedLocation(p.location_name.constSlice()) == null) {
+                return e.say("Paste the boulder with its named location", .{});
+            }
             const refusal = e.wetOr(p, .ok);
             if (refusal != .ok) return e.refuse(refusal, p.kind);
         }
         if (!e.looksFit()) return e.say(too_many_looks, .{wardrobe.max_cuts});
-        try e.reserveEdit();
-        try e.commitAppended(first);
-        committed = true;
-        e.selectAppended(first);
+        try appending.commit(e);
+        e.selectAppended(appending.first);
         e.arm(.none);
     }
 
@@ -1214,7 +1273,7 @@ pub const Editor = struct {
             p.x = x;
             p.z = z;
             const fields = kindFields(p.kind);
-            if (listed(fields, .yaw)) Field.yaw.shift(p, angle);
+            if (!p.kind.cliff() and listed(fields, .yaw)) Field.yaw.shift(p, angle);
             if (listed(fields, .lean_dir)) Field.lean_dir.shift(p, angle);
             if (listed(fields, .scale)) p.scale *= scale;
             for (world.fieldsOf(p.kind)) |f| switch (f) {
@@ -1228,14 +1287,17 @@ pub const Editor = struct {
             world.clampFields(p);
             e.touchGeometry(id, p.kind);
         }
+        for (e.selection.items) |id| {
+            const p = e.map.get(id) orelse continue;
+            if (p.kind.cliff()) e.orient(p);
+        }
         try e.finishPlacementGesture();
     }
 
     pub fn duplicateSelection(e: *Editor) !void {
         if (e.selection.items.len == 0) return;
-        const first = e.map.placements.items.len;
-        const next_id = e.map.next_id;
-        errdefer e.rollbackAppend(first, next_id);
+        var appending = Appending.begin(e);
+        defer appending.end(e);
         var census = jitter.Census.of(&e.map);
         for (e.selection.items) |id| {
             const original = (e.map.get(id) orelse continue).*;
@@ -1253,10 +1315,9 @@ pub const Editor = struct {
             _ = try e.appendPlacement(placement);
             census.add(original.kind);
         }
-        if (first == e.map.placements.items.len) return;
-        try e.reserveEdit();
-        try e.commitAppended(first);
-        e.selectAppended(first);
+        if (appending.first == e.map.placements.items.len) return;
+        try appending.commit(e);
+        e.selectAppended(appending.first);
     }
 
     pub fn rerollSelection(e: *Editor) !void {
@@ -1402,11 +1463,7 @@ pub const Editor = struct {
         const named = world.boundedName(name);
         for (entry.after) |*after| after.placement.?.location_name = named;
         try e.commit(entry);
-        for (entry.after) |after| {
-            const p = after.placement.?;
-            e.map.get(after.id).?.* = p;
-            e.touchGeometry(after.id, p.kind);
-        }
+        e.replacePresent(entry.after);
         if (entry.script != null) {
             const location_name = scripting.LocationName.fromSlice(name) catch unreachable;
             e.renameScriptLocation(old.location_name.constSlice(), location_name);
@@ -1571,9 +1628,9 @@ pub const Editor = struct {
                         m.placement_id = id;
                         m.actions.appendAssumeCapacity(if (p.kind == .location) .name_location else .drop_on_location);
                     }
-                    if (p.kind.holdsItem()) {
+                    if (Action.forLoot(p.kind)) |action| {
                         m.placement_id = id;
-                        m.actions.appendAssumeCapacity(if (p.kind == .chest) .set_contents else .set_item);
+                        m.actions.appendAssumeCapacity(action);
                     }
                     if (p.kind.bridge() and ground != null) {
                         m.bridge_id = id;
@@ -1660,25 +1717,20 @@ pub const Editor = struct {
         try e.changeSelected(.required, End{ .id = id, .far = far }, End.change);
     }
 
-    pub fn stepItem(e: *Editor, forward: bool) !void {
-        const first = e.firstPlacement() orelse return;
-        if (!first.kind.holdsItem()) return;
-        try e.setItem(null, calc.cycle(world.Item, first.item, forward));
-    }
-
-    pub fn setItem(e: *Editor, id: ?u32, item: world.Item) !void {
+    pub fn setLoot(e: *Editor, id: ?u32, loot: world.Loot) !void {
+        if (loot.total() == 0) return;
         const Stock = struct {
             id: ?u32,
-            item: world.Item,
+            loot: world.Loot,
 
             fn change(next: @This(), p: *Placement) bool {
-                if (!p.kind.holdsItem() or p.item == next.item) return false;
+                if (!p.kind.holdsItem() or p.loot.eql(next.loot)) return false;
                 if (next.id) |target| if (p.id != target) return false;
-                p.item = next.item;
+                p.loot = next.loot;
                 return true;
             }
         };
-        try e.changeSelected(.unchanged, Stock{ .id = id, .item = item }, Stock.change);
+        try e.changeSelected(.unchanged, Stock{ .id = id, .loot = loot }, Stock.change);
     }
 
     pub fn stepStyle(e: *Editor, row: usize, forward: bool) !void {
@@ -2004,7 +2056,7 @@ pub const Editor = struct {
         if (map.name.len == 0 or std.mem.eql(u8, map.name.constSlice(), previous)) map.setName(next);
     }
 
-    pub fn rename(e: *Editor, name: []const u8) void {
+    fn rebaseName(e: *Editor, name: []const u8, moved_file: bool) void {
         const old_title = e.map.name;
         followFilename(&e.map, e.name.constSlice(), name);
         if (!std.mem.eql(u8, old_title.constSlice(), e.map.name.constSlice())) {
@@ -2023,15 +2075,12 @@ pub const Editor = struct {
                 rebaseDoors(entry.before, from.constSlice(), e.name);
                 rebaseDoors(entry.after, from.constSlice(), e.name);
             }
-            if (e.gesture) |*g| rebaseDoors(g.before, from.constSlice(), e.name);
+            const copied_here = map_files.sameName(e.clipboard_map.constSlice(), from.constSlice());
+            if (moved_file or copied_here) {
+                for (e.clipboard.items) |*p| _ = rebaseDoor(p, from.constSlice(), e.name);
+            }
+            if (copied_here) e.clipboard_map = e.name;
         }
-        e.new_name = true;
-        if (e.gesture) |*g| {
-            g.freeSaved();
-            g.saved = null;
-        }
-        e.history.saved_revision = null;
-        e.dirty = true;
     }
 
     fn rebaseDoor(p: *Placement, from: []const u8, to: world.Name) bool {
@@ -2091,24 +2140,20 @@ pub const Editor = struct {
     }
 
     pub fn canRenameFile(e: *const Editor) bool {
-        return !e.new_name and world.validName(e.name);
+        return !e.new_name and world.validName(e.name) and (e.store.containsFile(e.name.constSlice()) catch false);
     }
 
     pub fn renameFile(e: *Editor, name: []const u8) !void {
         if (!e.canRenameFile()) return error.NoRenamableMap;
         if (!world.validDestination(name)) return error.InvalidMapName;
         const previous = e.name.constSlice();
-        if (std.mem.eql(u8, name, previous)) return;
+        if (map_files.sameName(name, previous)) return;
         if (e.gesture != null) try e.endGesture();
-        const next = world.boundedName(name);
-        var copy = try e.map.clone();
+        var copy = try e.copyForFilename(world.boundedName(name));
         defer copy.deinit();
-        followFilename(&copy, previous, name);
-        for (copy.placements.items) |*p| _ = rebaseDoor(p, previous, next);
         const doors = e.renamedDoors();
         try e.store.saveLinked(&copy, previous, name, doors.constSlice());
-        for (e.clipboard.items) |*p| _ = rebaseDoor(p, previous, next);
-        e.rename(name);
+        e.rebaseName(name, true);
         e.markSaved(null);
         e.say("Renamed map file to {s}", .{name});
     }
@@ -2124,6 +2169,51 @@ pub const Editor = struct {
             try e.store.saveLinked(&e.map, e.name.constSlice(), null, doors.constSlice());
         } else try e.store.save(&e.map, e.name.constSlice());
         e.markSaved(pending);
+    }
+
+    pub fn saveAs(e: *Editor, name: world.Name, width: f32, depth: f32) !void {
+        if (!e.fitsFloor(width, depth)) return error.FloorDoesNotFit;
+        if (e.gesture != null) try e.endGesture();
+        const before = e.header();
+        const after = Header{ .floor_w = world.clampFloor(width), .floor_d = world.clampFloor(depth), .start = before.start };
+        const resized = !std.meta.eql(before, after);
+        var copy = try e.copyForFilename(name);
+        defer copy.deinit();
+
+        var edit = Entry{};
+        errdefer edit.deinit();
+        if (resized) {
+            edit.header_before = before;
+            edit.header_after = after;
+            copy.floor_w = after.floor_w;
+            copy.floor_d = after.floor_d;
+            var ground: terrain.Ground = undefined;
+            ground.buildEditorSurface(&copy);
+            if (ground.stranded_water) {
+                const cells = try strandedEdits(&copy, &ground, null);
+                edit.terrain = cells;
+                for (cells) |cell| copy.terrain.water[cell.index] = cell.after;
+            }
+            try e.reserveEdit();
+        }
+        try e.store.saveNew(&copy, name.constSlice());
+        e.rebaseName(name.constSlice(), false);
+        if (resized) {
+            e.setHeader(after);
+            if (edit.terrain) |cells| e.setTerrain(cells, true);
+            e.recordEdit(edit);
+        }
+        e.markSaved(null);
+    }
+
+    fn copyForFilename(e: *const Editor, name: world.Name) !World {
+        var copy = try e.map.clone();
+        const source = e.name.constSlice();
+        followFilename(&copy, source, name.constSlice());
+        if (source.len != 0) {
+            for (copy.placements.items) |*p| _ = rebaseDoor(p, source, name);
+        }
+        return copy;
     }
 
     fn markSaved(e: *Editor, pending: ?[]Record) void {
@@ -2162,6 +2252,11 @@ pub const Action = enum {
     set_item,
     set_contents,
 
+    pub fn forLoot(kind: Kind) ?Action {
+        if (!kind.holdsItem()) return null;
+        return if (kind == .chest) .set_contents else .set_item;
+    }
+
     pub fn label(a: Action) [:0]const u8 {
         return switch (a) {
             .reroll => "Re-roll",
@@ -2179,7 +2274,7 @@ pub const Action = enum {
             .link_door => "Set destination",
             .name_location => "Name location",
             .drop_on_location => "Drop on location",
-            .set_item => "Set item",
+            .set_item => "Set items",
             .set_contents => "Set contents",
             .delete, .duplicate, .new_seed, .mirror, .focus => ui.tagTitle(a),
         };
@@ -2559,10 +2654,30 @@ test "undo and redo track the saved map through look changes and branched histor
     _ = try e.redo();
     try testing.expect(e.dirty);
     try e.save();
-    e.rename(world.fixtureName("renamed"));
+    try e.saveAs(world.boundedName(world.fixtureName("renamed")), e.map.floor_w, e.map.floor_d);
     _ = try e.undo();
     _ = try e.redo();
-    try testing.expect(e.dirty);
+    try testing.expect(!e.dirty);
+}
+
+test "an unchanged script records no edit and keeps redo" {
+    var e = Editor{};
+    defer e.deinit();
+    _ = try e.map.script.addFlag();
+    var next = try e.map.script.clone();
+    defer next.deinit();
+    _ = try next.addFlag();
+    try e.replaceScript(&next);
+    _ = try e.undo();
+    e.dirty = false;
+    var same = try e.map.script.clone();
+    defer same.deinit();
+    const name = &same.flags.items[0].name;
+    name.values.buffer[name.items().len] ^= 1;
+    try e.replaceScript(&same);
+    try testing.expect(!e.dirty);
+    try testing.expectEqual(@as(usize, 0), e.history.cursor);
+    try testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
 }
 
 test "a script record added after undo gets a new ID" {
@@ -2631,6 +2746,23 @@ test "fish are pickable at their swim depth in a deep pond" {
         const ray = rl.Ray{ .position = target.subtract(direction.scale(10)), .direction = direction };
         try testing.expect(pick.rayHitsSphere(ray, bounds.center, bounds.radius) != null);
     }
+}
+
+test "pouring the existing water kind keeps the ground build and history" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    try e.pour(0.25, 0.25, .clear);
+    const serial = e.groundNow().serial;
+    const edits = e.history.entries.items.len;
+    try e.pour(0.25, 0.25, .clear);
+    try testing.expectEqual(serial, e.groundNow().serial);
+    try testing.expectEqual(edits, e.history.entries.items.len);
+
+    try e.pour(0.25, 0.25, .murkwater);
+    try testing.expectEqual(@as(?terrain.WaterKind, .murkwater), e.groundNow().waterKindAt(0.25, 0.25));
+    try testing.expectEqual(edits + 1, e.history.entries.items.len);
 }
 
 test "undoing a pond refuses a stationary water placement ghost" {
@@ -2791,6 +2923,54 @@ test "group paste preserves recipes and spacing, refuses a partial paste, and ro
     e.deselect();
     try e.copySelection();
     try testing.expectEqual(@as(usize, 1), e.clipboard.items.len);
+}
+
+test "a group move seats a cliff fixture against the moved ramp in either selection order" {
+    for ([_]bool{ false, true }) |ramp_first| {
+        var e = Editor{};
+        defer e.deinit();
+        terrain.paint(&e.map, -5, 5, 0, 5, 1);
+        terrain.paint(&e.map, 0, 5, -5, 5, 1);
+        const vines = try e.map.add(.{ .kind = .cliff_vines, .x = -1.75, .z = -0.25 });
+        const ramp = try e.map.add(.{ .kind = .ramp, .x = 0.25, .z = -0.25, .shape = .{ .w = 1.5, .d = 0.75 } });
+        _ = e.groundNow();
+        e.select(if (ramp_first) ramp else vines, false);
+        e.select(if (ramp_first) vines else ramp, true);
+        try e.transformGroup(.move_x, true);
+        try testing.expectEqual(@as(f32, -1.25), e.map.at(vines).?.x);
+        try testing.expectEqual(@as(f32, 0), e.map.at(vines).?.yaw);
+        try testing.expectEqual(@as(f32, 0.75), e.map.at(ramp).?.x);
+    }
+}
+
+test "pasting a linked boulder requires its location in the paste or on the destination map" {
+    var e = Editor{};
+    defer e.deinit();
+    const name = world.boundedName("collapse");
+    const boulder = try e.map.add(.{ .kind = .boulder, .x = 1, .z = 0, .location_name = name });
+    const location = try e.map.add(.{ .kind = .location, .x = -1, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
+    var original = try e.map.clone();
+    defer original.deinit();
+    e.select(boulder, false);
+    try e.copySelection();
+    e.reset(.{}, "test_destination");
+    try e.pasteAt(v(0, 0, 3));
+    try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+    try testing.expect(!e.dirty);
+    _ = try e.map.add(.{ .kind = .location, .x = -1, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
+    try e.pasteAt(v(0, 0, 3));
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+
+    e.reset(original, "test_source");
+    original = .{};
+    e.select(boulder, false);
+    e.select(location, true);
+    try e.copySelection();
+    e.reset(.{}, "test_destination");
+    try e.pasteAt(v(0, 0, 3));
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    try testing.expectEqualStrings(name.constSlice(), e.map.placements.items[0].location_name.constSlice());
+    try testing.expect(e.map.namedLocation(name.constSlice()) != null);
 }
 
 test "a refused mixed paste leaves the ground at its original height" {
@@ -2998,8 +3178,11 @@ test "renaming a door retargets both local link forms and undoes together" {
 }
 
 test "Save As rebases qualified local doors through undo and redo" {
-    var e = Editor{};
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
     defer e.deinit();
+    const name = world.fixtureName("rebase_doors");
     e.setName("old");
     const target = world.boundedName("ending");
     _ = try e.place(.{ .kind = .cave, .x = 1, .z = 0, .door_name = target });
@@ -3007,16 +3190,35 @@ test "Save As rebases qualified local doors through undo and redo" {
     const remote = try e.place(.{ .kind = .cave, .x = 3, .z = 0, .destination = world.boundedName("other") });
     e.select(linked, false);
     try e.editDoor(linked, .{ .link = .{ .map = "old", .door = "" } });
-    e.rename("new");
-    try testing.expectEqualStrings("new", e.map.at(linked).?.destination.constSlice());
+    try e.copySelection();
+    try e.saveAs(world.boundedName(name), e.map.floor_w, e.map.floor_d);
+    var written = try e.store.load(name);
+    defer written.deinit();
+    try testing.expectEqualStrings(name, written.placements.items[1].destination.constSlice());
+    try testing.expectEqualStrings(name, e.map.at(linked).?.destination.constSlice());
+    try testing.expectEqualStrings(name, e.clipboard.items[0].destination.constSlice());
     try testing.expectEqualStrings("other", e.map.at(remote).?.destination.constSlice());
     try testing.expectEqual(@as(usize, 0), e.map.at(linked).?.target_door.len);
     _ = try e.undo();
-    try testing.expectEqualStrings("new", e.map.at(linked).?.destination.constSlice());
+    try testing.expectEqualStrings(name, e.map.at(linked).?.destination.constSlice());
     try testing.expectEqual(target, e.map.at(linked).?.target_door);
     _ = try e.redo();
-    try testing.expectEqualStrings("new", e.map.at(linked).?.destination.constSlice());
+    try testing.expectEqualStrings(name, e.map.at(linked).?.destination.constSlice());
     try testing.expectEqual(@as(usize, 0), e.map.at(linked).?.target_door.len);
+}
+
+test "Save As preserves a copied door's destination in another map" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.setName("source");
+    const linked = try e.place(.{ .kind = .cave, .x = 2, .z = 0, .destination = world.boundedName("target") });
+    e.select(linked, false);
+    try e.copySelection();
+    e.reset(.{}, "target");
+    try e.saveAs(world.boundedName(world.fixtureName("target_copy")), e.map.floor_w, e.map.floor_d);
+    try testing.expectEqualStrings("target", e.clipboard.items[0].destination.constSlice());
 }
 
 test "saving door renames and renaming a map file retarget incoming doors" {
@@ -3100,14 +3302,16 @@ test "a generator row step sets the lead's choice on each selected tree as one e
 }
 
 test "naming an unsaved map keeps its placements and a look-only edit leaves the map clean" {
-    var e = Editor{};
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
     defer e.deinit();
+    const name = world.fixtureName("meadow");
     _ = try e.place(jitter.roll(.tree, e.prng.random(), 2, 2));
-    e.rename("meadow");
+    try e.saveAs(world.boundedName(name), e.map.floor_w, e.map.floor_d);
     try testing.expectEqual(@as(usize, 1), e.map.placements.items.len);
-    try testing.expectEqualStrings("meadow", e.map.name.constSlice());
-    try testing.expectEqualStrings("meadow", e.name.constSlice());
-    e.dirty = false;
+    try testing.expectEqualStrings(name, e.map.name.constSlice());
+    try testing.expectEqualStrings(name, e.name.constSlice());
     var after = wardrobe.Looks{};
     after.leaves.red = 17;
     e.changeLooks(.{}, after);

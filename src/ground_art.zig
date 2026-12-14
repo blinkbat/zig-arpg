@@ -458,11 +458,26 @@ const Sheet = enum { tops, walls, water };
 const Openings = std.BoundedArray(cave.OpeningCut, arena.PlacementCap.caves.limit());
 pub const WaterLevels = std.StaticBitSet(terrain.level_count);
 
+const WaterTile = struct {
+    levels: WaterLevels = .initEmpty(),
+    has_clear: bool = false,
+
+    fn fromVertices(vertices: []const StoneVertex) WaterTile {
+        var tile = WaterTile{};
+        for (vertices) |*vertex| {
+            const rise = vertex.p.y - arena.floor_y - terrain.waterRise(0);
+            tile.levels.set(terrain.levelIndex(@intFromFloat(@round(rise / terrain.step))));
+            tile.has_clear = tile.has_clear or vertex.uv.y == water_tag;
+        }
+        return tile;
+    }
+};
+
 const GroundMesh = struct {
     serial: u64 = 0,
     openings: Openings = .{},
     sheets: std.EnumArray(Sheet, grove_mesh.Batch) = .initFill(.{ .vertices = &.{}, .items = &.{} }),
-    water_levels: []WaterLevels = &.{},
+    water_tiles: []WaterTile = &.{},
 
     fn sheet(m: *const GroundMesh, s: Sheet) *const grove_mesh.Batch {
         return m.sheets.getPtrConst(s);
@@ -470,7 +485,7 @@ const GroundMesh = struct {
 
     fn release(m: *GroundMesh) void {
         for (&m.sheets.values) |batch| batch.deinit();
-        std.heap.page_allocator.free(m.water_levels);
+        std.heap.page_allocator.free(m.water_tiles);
         m.* = .{};
     }
 };
@@ -479,11 +494,6 @@ var ground_mesh: GroundMesh = .{};
 
 pub fn releaseGround() void {
     ground_mesh.release();
-}
-
-fn closeItem(list: []const StoneVertex, first: usize) ?grove_mesh.Item {
-    if (list.len == first) return null;
-    return grove_mesh.itemOver(list, first, list.len - first);
 }
 
 fn emitTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item), active: Window, comptime emit: anytype, args: anytype) !void {
@@ -497,7 +507,7 @@ fn emitTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex
             const first = list.items.len;
             const tile = Window{ .i0 = i, .i1 = @min(i + ground_tile - 1, floor.i1), .j0 = j, .j1 = @min(j + ground_tile - 1, floor.j1) };
             @call(.auto, emit, .{ g, tile } ++ args);
-            if (closeItem(list.items, first)) |item| try items.append(std.heap.page_allocator, item);
+            if (grove_mesh.itemFrom(list.items, first)) |item| try items.append(std.heap.page_allocator, item);
         }
     }
 }
@@ -512,7 +522,7 @@ fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanag
     switch (sheet) {
         .tops => {
             emitTops(g);
-            if (closeItem(list.items, 0)) |item| try items.append(gpa, item);
+            if (grove_mesh.itemFrom(list.items, 0)) |item| try items.append(gpa, item);
         },
         .water => if (!g.flat) try emitWaterTiles(g, list, items),
         .walls => {
@@ -520,13 +530,13 @@ fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanag
             for (g.ladders.constSlice()) |l| {
                 const first = list.items.len;
                 emitLadder(l);
-                if (closeItem(list.items, first)) |item| try items.append(gpa, item);
+                if (grove_mesh.itemFrom(list.items, first)) |item| try items.append(gpa, item);
             }
         },
     }
 }
 
-fn bakeBatch(g: *const terrain.Ground, sheet: Sheet, water_levels: *[]WaterLevels, openings: []const cave.OpeningCut) !grove_mesh.Batch {
+fn bakeBatch(g: *const terrain.Ground, sheet: Sheet, water_tiles: *[]WaterTile, openings: []const cave.OpeningCut) !grove_mesh.Batch {
     const gpa = std.heap.page_allocator;
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(gpa);
@@ -537,17 +547,11 @@ fn bakeBatch(g: *const terrain.Ground, sheet: Sheet, water_levels: *[]WaterLevel
     var batch = try grove_mesh.Batch.take(&list, &items);
     errdefer batch.deinit();
     if (sheet == .water) {
-        const masks = try gpa.alloc(WaterLevels, batch.items.len);
-        errdefer gpa.free(masks);
-        for (batch.items, masks) |item, *levels| {
-            levels.* = WaterLevels.initEmpty();
-            for (batch.vertices[item.first..][0..item.count]) |vertex| {
-                const rise = vertex.p.y - arena.floor_y - terrain.waterRise(0);
-                levels.set(terrain.levelIndex(@intFromFloat(@round(rise / terrain.step))));
-            }
-        }
+        const tiles = try gpa.alloc(WaterTile, batch.items.len);
+        errdefer gpa.free(tiles);
+        for (batch.items, tiles) |item, *tile| tile.* = .fromVertices(batch.vertices[item.first..][0..item.count]);
         try batch.upload();
-        water_levels.* = masks;
+        water_tiles.* = tiles;
         return batch;
     }
     try batch.upload();
@@ -561,7 +565,7 @@ pub fn bakeGround(g: *const terrain.Ground, sites: []const cave.Site) !bool {
     };
     if (ground_mesh.serial == g.serial) {
         if (sameOpenings(ground_mesh.openings.constSlice(), openings.constSlice())) return false;
-        const walls = try bakeBatch(g, .walls, &ground_mesh.water_levels, openings.constSlice());
+        const walls = try bakeBatch(g, .walls, &ground_mesh.water_tiles, openings.constSlice());
         ground_mesh.sheets.getPtr(.walls).deinit();
         ground_mesh.sheets.set(.walls, walls);
         ground_mesh.openings = openings;
@@ -569,7 +573,7 @@ pub fn bakeGround(g: *const terrain.Ground, sites: []const cave.Site) !bool {
     }
     var next = GroundMesh{ .serial = g.serial, .openings = openings };
     errdefer next.release();
-    for (std.enums.values(Sheet)) |sheet| next.sheets.set(sheet, try bakeBatch(g, sheet, &next.water_levels, openings.constSlice()));
+    for (std.enums.values(Sheet)) |sheet| next.sheets.set(sheet, try bakeBatch(g, sheet, &next.water_tiles, openings.constSlice()));
     ground_mesh.release();
     ground_mesh = next;
     return true;
@@ -609,6 +613,7 @@ pub const VisibleWater = struct {
 
     levels: WaterLevels = .initEmpty(),
     bounds: [terrain.level_count]?ClipBounds = @splat(null),
+    has_clear: bool = false,
 
     fn include(seen: *VisibleWater, levels: WaterLevels, clip: ClipBounds) void {
         var wet = levels.iterator(.{});
@@ -622,18 +627,23 @@ pub const VisibleWater = struct {
 };
 
 pub fn waterInView(g: *const terrain.Ground, view: grove_mesh.View) VisibleWater {
+    const sheet = waterSheet(g) orelse return .{};
+    return visibleTiles(sheet.items, ground_mesh.water_tiles, view);
+}
+
+fn visibleTiles(items: []const grove_mesh.Item, tiles: []const WaterTile, view: grove_mesh.View) VisibleWater {
     var seen = VisibleWater{};
-    const sheet = waterSheet(g) orelse return seen;
-    for (sheet.items, ground_mesh.water_levels) |item, levels| {
+    for (items, tiles) |item, tile| {
         if (view == .ortho) {
             const bounds = view.ortho.sphere(item.center, item.radius);
             if (!bounds.reaches(view.ortho.low, view.ortho.high)) continue;
-            seen.include(levels, .{
+            seen.include(tile.levels, .{
                 .low = .init(bounds.x - bounds.rx, bounds.y - bounds.ry),
                 .high = .init(bounds.x + bounds.rx, bounds.y + bounds.ry),
             });
         } else if (!view.sees(item)) continue;
-        seen.levels.setUnion(levels);
+        seen.levels.setUnion(tile.levels);
+        seen.has_clear = seen.has_clear or tile.has_clear;
     }
     return seen;
 }
@@ -643,18 +653,18 @@ pub fn waterHeight(index: usize) f32 {
 }
 
 const WaterPlane = struct {
-    levels: []const WaterLevels,
+    tiles: []const WaterTile,
     index: usize,
 
     pub fn includes(plane: WaterPlane, item: usize) bool {
-        return plane.levels[item].isSet(plane.index);
+        return plane.tiles[item].levels.isSet(plane.index);
     }
 };
 
 pub fn water(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader, plane: ?usize) void {
     const sheet = waterSheet(g) orelse return;
     const index = plane orelse return grove_mesh.drawBatches(shader, view, &.{sheet}, {});
-    grove_mesh.drawBatches(shader, view, &.{sheet}, WaterPlane{ .levels = ground_mesh.water_levels, .index = index });
+    grove_mesh.drawBatches(shader, view, &.{sheet}, WaterPlane{ .tiles = ground_mesh.water_tiles, .index = index });
 }
 
 test "mirror crops union only the tiles belonging to each water level" {
@@ -674,17 +684,33 @@ test "mirror crops union only the tiles belonging to each water level" {
     try std.testing.expectEqual(right, visible.bounds[2].?);
 }
 
+test "only visible tiles with clear water request a backdrop" {
+    const murk = StoneVertex{ .p = v(0, waterHeight(terrain.levelIndex(0)), 0), .c = .white, .uv = .init(0, murkwater_tag) };
+    var clear = murk;
+    clear.uv.y = water_tag;
+    const tiles = [_]WaterTile{ .fromVertices(&.{murk}), .fromVertices(&.{ murk, clear }) };
+    const items = [_]grove_mesh.Item{
+        .{ .center = v(0, 0, -1), .radius = 1, .first = 0, .count = 1 },
+        .{ .center = v(20, 0, -1), .radius = 1, .first = 1, .count = 2 },
+    };
+    const projection = rl.math.matrixOrtho(-8, 8, -8, 8, 0.1, 100);
+    const near = visibleTiles(&items, &tiles, .{ .ortho = .init(projection) });
+    try std.testing.expectEqual(@as(usize, 1), near.levels.count());
+    try std.testing.expect(!near.has_clear);
+    try std.testing.expect(visibleTiles(&items, &tiles, .all).has_clear);
+}
+
 test "reflection runs submit only matching water tiles and keep mixed tiles" {
-    var masks = [_]WaterLevels{ .initEmpty(), .initEmpty(), .initEmpty(), .initEmpty() };
-    masks[0].set(0);
-    masks[1].set(0);
-    masks[1].set(1);
-    masks[2].set(1);
-    masks[3].set(2);
-    var items: [masks.len]grove_mesh.Item = undefined;
+    var tiles: [4]WaterTile = @splat(.{});
+    tiles[0].levels.set(0);
+    tiles[1].levels.set(0);
+    tiles[1].levels.set(1);
+    tiles[2].levels.set(1);
+    tiles[3].levels.set(2);
+    var items: [tiles.len]grove_mesh.Item = undefined;
     for (&items, 0..) |*item, i| item.* = .{ .center = v(0, 0, 0), .radius = 1, .first = @intCast(i * 6), .count = 6 };
     for ([_]paper.Run{ .{ .first = 0, .count = 12 }, .{ .first = 6, .count = 12 }, .{ .first = 18, .count = 6 } }, 0..) |expected, i| {
-        var runs = grove_mesh.SeenRuns(WaterPlane){ .items = &items, .view = .all, .selection = .{ .levels = &masks, .index = i } };
+        var runs = grove_mesh.SeenRuns(WaterPlane){ .items = &items, .view = .all, .selection = .{ .tiles = &tiles, .index = i } };
         try std.testing.expectEqual(expected, runs.next().?);
         try std.testing.expectEqual(@as(?paper.Run, null), runs.next());
     }

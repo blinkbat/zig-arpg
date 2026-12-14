@@ -233,7 +233,7 @@ pub const Mesh = struct {
     }
 
     pub fn snapshot(w: *const World, recipes: gen.Recipes, cuts: *const wardrobe.Cuts) !Mesh {
-        return .{ .world = try w.clone(), .recipes = recipes, .cuts = cuts.* };
+        return .{ .world = try w.cloneGeometry(), .recipes = recipes, .cuts = cuts.* };
     }
 
     pub fn generateBatches(mesh: *Mesh) !void {
@@ -846,6 +846,11 @@ fn footingSig(ground: *const terrain.Ground, win: terrain.Window, level: f32) u6
     return @max(1, h.final());
 }
 
+pub fn itemFrom(list: []const Vertex, first: usize) ?Item {
+    if (list.len == first) return null;
+    return itemOver(list, first, list.len - first);
+}
+
 pub fn itemOver(list: []const Vertex, first: usize, count: usize) Item {
     const run = list[first..][0..count];
     var lo = run[0].p;
@@ -866,9 +871,9 @@ fn toward(color: Color, target: Color, t: f32) Color {
 }
 
 const between = calc.between;
-const heading = trunk_mesh.heading;
+const headingFromX = trunk_mesh.headingFromX;
 const elevationOf = trunk_mesh.elevationOf;
-const azimuthOf = trunk_mesh.azimuthOf;
+const azimuthFromX = trunk_mesh.azimuthFromX;
 
 const trunk_mesh = @import("trunks.zig");
 const Limb = trunk_mesh.Limb;
@@ -915,7 +920,7 @@ fn tube(b: *Builder, limb: *const Limb, comptime sides: usize, color: Color, poi
 fn grow(r: Random, from: V, start: V, length: f32, segments: usize, r0: f32, r1: f32, bend: f32, kink: f32, rise: f32) Limb {
     var limb = Limb{};
     limb.add(from, r0);
-    var azimuth = azimuthOf(start);
+    var azimuth = azimuthFromX(start);
     var elevation = elevationOf(start);
     var p = from;
     const step = length / @as(f32, @floatFromInt(segments));
@@ -923,7 +928,7 @@ fn grow(r: Random, from: V, start: V, length: f32, segments: usize, r0: f32, r1:
         const zig = if (i % 2 == 0) @as(f32, 1) else -1;
         azimuth += between(r, -bend, bend) + zig * kink;
         elevation = std.math.clamp(elevation + rise + between(r, -bend, bend) * 0.6, -0.6, 1.45);
-        p = paper.along(p, heading(azimuth, elevation), step * between(r, 0.8, 1.2));
+        p = paper.along(p, headingFromX(azimuth, elevation), step * between(r, 0.8, 1.2));
         const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(segments));
         limb.add(p, std.math.lerp(r0, r1, t));
     }
@@ -1009,7 +1014,7 @@ const Profile = struct { along: f32, width: f32 };
 fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r: Random) void {
     const shape = b.recipes.tree.leaf_shape;
     if (shape == .pads) {
-        const center = paper.along(at, heading(angle, lift), length * 0.43);
+        const center = paper.along(at, headingFromX(angle, lift), length * 0.43);
         return lump(true, b, r, r, center, length * 0.47, length * 0.20, color);
     }
     const outline: []const Profile = switch (shape) {
@@ -1019,8 +1024,8 @@ fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r:
         .fan => &.{ .{ .along = 0.23, .width = 0.055 }, .{ .along = 0.60, .width = 0.34 }, .{ .along = 0.86, .width = 0.48 }, .{ .along = 0.97, .width = 0.31 } },
         .pads => unreachable,
     };
-    const axis = vec.vector3Scale(heading(angle, lift), length);
-    const side = vec.vector3Scale(calc.leftXZ(heading(angle, 0)), length * between(r, 0.83, 1.17));
+    const axis = vec.vector3Scale(headingFromX(angle, lift), length);
+    const side = vec.vector3Scale(calc.leftXZ(headingFromX(angle, 0)), length * between(r, 0.83, 1.17));
     const curl = between(r, 0.06, 0.20);
     const sweep = between(r, -0.15, 0.15);
     var left = at;
@@ -1063,8 +1068,8 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
     pad(false, b, r, at, size, leaves);
     var prng = b.nextShoot();
     const rng = prng.random();
-    const angle = if (@abs(direction.y) > 0.9) rng.float(f32) * tau else azimuthOf(direction);
-    const axis = vec.vector3Scale(heading(angle, 0.24), base_size * 1.2);
+    const angle = if (@abs(direction.y) > 0.9) rng.float(f32) * tau else azimuthFromX(direction);
+    const axis = vec.vector3Scale(headingFromX(angle, 0.24), base_size * 1.2);
     const clustered = style.arrangement == .tip_cluster;
     const nodes: usize = switch (style.fullness) {
         .sparse => 2,
@@ -1144,7 +1149,7 @@ fn leafy(b: *Builder, trunk: Limb, lean: f32, r: Random, parts: *TreeParts) void
             if (style.branching == .spiral) spin += golden_angle + between(r, -0.3, 0.3) else spin = lean + @as(f32, @floatFromInt(i)) * 1.45 + tau * @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(forks));
             const node = trunk.nodes[i];
             const reach = between(r, 1.3, 2.0) * (1.25 - 0.1 * @as(f32, @floatFromInt(i)));
-            var branch = grow(r, v(0, 0, 0), heading(spin, between(r, 0.15, 0.45)), reach, 3, node.r * 0.55, 0.035, 0.25, 0, 0.16);
+            var branch = grow(r, v(0, 0, 0), headingFromX(spin, between(r, 0.15, 0.45)), reach, 3, node.r * 0.55, 0.035, 0.25, 0, 0.16);
             crownLimb(&branch, style);
             tube(b, &branch, 4, bark, false);
             const first = b.list.items.len;
@@ -1152,7 +1157,7 @@ fn leafy(b: *Builder, trunk: Limb, lean: f32, r: Random, parts: *TreeParts) void
             if (b.detail == null) b.detail = b.close(first);
             if (r.float(f32) < 0.45) {
                 const mid = branch.nodes[1];
-                var twig = grow(r, mid.p, heading(spin + between(r, 0.6, 1.1) * (if (r.boolean()) @as(f32, 1) else -1), 0.45), reach * 0.55, 2, mid.r * 0.6, 0.025, 0.25, 0, 0.2);
+                var twig = grow(r, mid.p, headingFromX(spin + between(r, 0.6, 1.1) * (if (r.boolean()) @as(f32, 1) else -1), 0.45), reach * 0.55, 2, mid.r * 0.6, 0.025, 0.25, 0, 0.2);
                 crownLimb(&twig, style);
                 tube(b, &twig, 3, bark, false);
                 foliage(b, r, twig.tip(), twig.direction(twig.len - 1), between(r, 0.4, 0.55), leaves);
@@ -1215,7 +1220,7 @@ fn snag(b: *Builder, trunk: Limb, radius: f32, r: Random, parts: *TreeParts) voi
             spin += golden_angle + between(r, -0.4, 0.4);
             const node = trunk.nodes[i];
             const reach = between(r, 0.9, 1.6) * (1.2 - 0.1 * @as(f32, @floatFromInt(i)));
-            var branch = grow(r, v(0, 0, 0), heading(spin, between(r, 0.05, 0.45)), reach, 5, node.r * 0.5, 0.012, 0.25, 0.45, 0.17);
+            var branch = grow(r, v(0, 0, 0), headingFromX(spin, between(r, 0.05, 0.45)), reach, 5, node.r * 0.5, 0.012, 0.25, 0.45, 0.17);
             switch (style.limbs) {
                 .jagged => {},
                 .reaching => shapeLimb(&branch, 1.15, 0.85),
@@ -1224,7 +1229,7 @@ fn snag(b: *Builder, trunk: Limb, radius: f32, r: Random, parts: *TreeParts) voi
             tube(b, &branch, 4, wood, true);
             if (r.float(f32) < 0.6) {
                 const mid = branch.nodes[2];
-                const twig = grow(r, mid.p, heading(spin + between(r, 0.5, 1.0) * (if (r.boolean()) @as(f32, 1) else -1), 0.7), reach * 0.45, 3, mid.r * 0.7, 0.01, 0.3, 0.4, 0.15);
+                const twig = grow(r, mid.p, headingFromX(spin + between(r, 0.5, 1.0) * (if (r.boolean()) @as(f32, 1) else -1), 0.7), reach * 0.45, 3, mid.r * 0.7, 0.01, 0.3, 0.4, 0.15);
                 tube(b, &twig, 3, wood, true);
             }
         }
@@ -1240,7 +1245,7 @@ fn prongs(comptime build_mesh: bool, b: *Builder, r: Random, crown: @FieldType(g
     };
     for (0..count) |_| {
         spin.* += tau / @as(f32, @floatFromInt(count)) + between(r, -0.5, 0.5);
-        const prong = grow(r, at, heading(spin.*, between(r, 0.95, 1.3)), between(r, 0.6, 1.1), 4, radius * 0.8, 0.012, 0.3, 0.35, 0.02);
+        const prong = grow(r, at, headingFromX(spin.*, between(r, 0.95, 1.3)), between(r, 0.6, 1.1), 4, radius * 0.8, 0.012, 0.3, 0.35, 0.02);
         if (build_mesh) tube(b, &prong, 4, Part.wood.color(), true);
     }
 }

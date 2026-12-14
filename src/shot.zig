@@ -45,6 +45,7 @@ pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(checkMurkwaterReflection, .{ renderer, area });
     try step(captureCentipede, .{ renderer, looks, area });
     try step(captureSnagShadows, .{ renderer, looks, area });
     try step(captureWeather, .{ renderer, font, looks, area });
@@ -135,7 +136,7 @@ fn saveOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, g: *co
     rl.beginDrawing();
     defer rl.endDrawing();
     var play = playing(looks);
-    play.performance = false;
+    play.debug_options.remove(.performance);
     _ = try draw(renderer, font, g, phase, false, &play, g.time, .live, area);
     try hud.drawScriptOverlay(font, g, &renderer.menu_title);
     try capture_image.saveScreen(name);
@@ -191,7 +192,8 @@ fn saveCaveIn(comptime name: []const u8, renderer: *lighting.Renderer, viewer: *
 fn captureDialogue(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var map = try world.loadBundled(world.fixtureName("dialogue"));
     defer map.deinit();
-    _ = try sceneOn(renderer, &map, area, false);
+    var staged = try sceneOn(renderer, &map, area, false);
+    staged.deinit();
     defer reloadFixture(renderer, area);
     var session = EditorSession{ .editor = editor.Editor.init(null) };
     defer session.closeFixture(renderer);
@@ -539,11 +541,15 @@ fn captureEquipmentHud(renderer: *lighting.Renderer, font: rl.Font, looks: Looks
     try capture(renderer, font, &g, vision.noon, ui, "hud-resource-flash.png", area);
 }
 
+fn restage(scene: *sim.Game, next: sim.Game) void {
+    scene.deinit();
+    scene.* = next;
+}
+
 noinline fn capture(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, ui: menu.State, comptime name: []const u8, area: *arena.Arena) !void {
     rl.beginDrawing();
     defer rl.endDrawing();
-    var sample = g.*;
-    sample.vision = try g.vision.clone();
+    var sample = try g.clone();
     defer sample.deinit();
     driver.prime(&sample, phase, area);
     _ = try draw(renderer, font, &sample, phase, false, &ui, g.time, .live, area);
@@ -636,14 +642,16 @@ fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     defer camp.deinit();
     camp.start.z = 1.6;
     _ = try camp.add(.{ .kind = .chest, .x = -1.3, .z = -0.4, .yaw = 15 });
-    _ = try camp.add(.{ .kind = .chest, .x = 1.3, .z = -0.4, .yaw = -20, .item = .sword });
+    var starting_loot = sim.Loot.one(.sword);
+    starting_loot.set(.arrows, 12);
+    _ = try camp.add(.{ .kind = .chest, .x = 1.3, .z = -0.4, .yaw = -20, .loot = starting_loot });
     for ([_]sim.Item{ .sword, .cracked_soul, .cracked_soul }, 0..) |item, i| {
-        _ = try camp.add(.{ .kind = .chest, .x = 15 + 2 * @as(f32, @floatFromInt(i)), .z = -8, .item = item });
+        _ = try camp.add(.{ .kind = .chest, .x = 15 + 2 * @as(f32, @floatFromInt(i)), .z = -8, .loot = .one(item) });
     }
     var extra_x: f32 = 11;
     for (std.enums.values(sim.Item)) |item| {
         if (item == .sword or item == .cracked_soul) continue;
-        for ([_]f32{ -10, -12 }) |z| _ = try camp.add(.{ .kind = .chest, .x = extra_x, .z = z, .item = item });
+        for ([_]f32{ -10, -12 }) |z| _ = try camp.add(.{ .kind = .chest, .x = extra_x, .z = z, .loot = .one(item) });
         extra_x += 2;
     }
     try renderer.loadMap(&camp, area);
@@ -678,7 +686,7 @@ fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
         for (g.chests.slice(), 0..) |*other, i| {
             if (other.collected != null) continue;
             other.opened = g.time - size.open_time;
-            g.collectChestItem(i);
+            g.collectChestLoot(i);
         }
         for (0..sim.ticksOf(sim.LootNotices.fade)) |_| {
             g.advanceNotices(sim.tick);
@@ -1064,7 +1072,7 @@ fn captureGroundStains(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         const angle = std.math.lerp(@as(f32, -1.1), 0.58, @as(f32, @floatFromInt(i)) / length);
         const pos = sim.v(2.5 * @sin(angle), 0, 1.1 - 2.5 * @cos(angle));
         const direction = sim.v(@cos(angle), 0, @sin(angle));
-        tail = g.fx.mucus(tail, pos, direction, scale, g.time, area);
+        tail = g.fx.mucus(tail, pos, direction, scale, sim.tuning(.spine_spitter).fluid, g.time, area);
         g.fx.update(0.06, area);
         g.time += 0.06;
         if (i == length) {
@@ -1155,7 +1163,7 @@ fn capturePlayerDeath(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     for (presets, 0..) |preset, row| {
         var play = playing(looks);
         play.filter.selectPreset(preset);
-        play.performance = false;
+        play.debug_options.remove(.performance);
         var g = sim.Game.fresh(area);
         defer g.deinit();
         g.clearFoes();
@@ -1199,7 +1207,7 @@ fn captureBirds(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area:
     const play = playing(looks);
     for (0..600) |_| {
         g.update(.{}, area);
-        if (g.birds.get(0).pose(g.time).?.peck > 0.9) break;
+        if (g.birds.constSlice()[0].pose(g.time).?.peck > 0.9) break;
     }
     try capture(renderer, font, &g, vision.early_afternoon, play, "birds-foraging.png", area);
     g.pos.z = -2;
@@ -1310,7 +1318,7 @@ fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
     }
     g.weather = clear;
     var play = playing(looks);
-    play.performance = false;
+    play.debug_options.remove(.performance);
     try capture(renderer, font, &g, vision.early_afternoon, play, "weather-clear-day.png", area);
     g.weather = .{ .phase = .moderate, .age = 30, .duration = 60, .seed = 42 };
     try capture(renderer, font, &g, vision.early_afternoon, play, "weather-rain-day.png", area);
@@ -1849,20 +1857,63 @@ fn dyeChanged(before: rl.Color, after: rl.Color) bool {
     return @abs(@as(i16, before.r) - after.r) > 1;
 }
 
-fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+fn reflectionPond(kind: arena.terrain.WaterKind) !world.World {
     var map = world.World{ .floor_w = 24, .floor_d = 24, .start = .{ .z = 4 } };
-    defer map.deinit();
+    errdefer map.deinit();
     const terrain = arena.terrain;
     terrain.paint(&map, -4, 4, -3, 3, -1);
     for (&map.terrain.levels, &map.terrain.water) |level, *water| {
-        if (level == -1) water.* = 0;
+        if (level == -1) water.* = kind.store(0);
     }
     _ = try map.add(.{ .kind = .tree, .x = 0, .z = -3.5, .seed = 7 });
+    return map;
+}
+
+fn reflectionCamera() rl.Camera3D {
+    return lookFrom(sim.v(0, 5, 8), sim.v(0, 0, -1), 9);
+}
+
+fn checkMurkwaterReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    var map = try reflectionPond(.murkwater);
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    const retained = renderer.takeBackdrop();
+    defer {
+        if (renderer.backdrop) |*created| created.deinit();
+        renderer.backdrop = retained;
+    }
+    const camera = reflectionCamera();
+    var looks = Looks{};
+    looks.water.fade_height = wardrobe.WaterLook.Control.fade_height.range().hi;
+    var frames: [4]rl.Image = undefined;
+    var captured: usize = 0;
+    defer for (frames[0..captured]) |frame| rl.unloadImage(frame);
+    for (&frames, 0..) |*frame, i| {
+        looks.water.reflection = if (i < 2) 100 else 0;
+        looks.leaves.red = if (i % 2 == 0) 0 else 255;
+        frame.* = try captureScene(renderer, &g, camera, looks, area);
+        captured += 1;
+        if (renderer.backdrop != null) return error.MurkwaterUsedBackdrop;
+        if (i < 2 and renderer.water_mirror == null) return error.MissingWaterMirror;
+        if (frame.width != frames[0].width or frame.height != frames[0].height) return error.CaptureSizeChanged;
+    }
+    var changed: usize = 0;
+    for (rgbaPixels(frames[0]), rgbaPixels(frames[1]), rgbaPixels(frames[2]), rgbaPixels(frames[3])) |reflected_a, reflected_b, still_a, still_b| {
+        if (!pixelChanged(still_a, still_b) and dyeChanged(reflected_a, reflected_b)) changed += 1;
+    }
+    if (changed < 50) return error.MurkwaterReflectionNotVisible;
+}
+
+fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    var map = try reflectionPond(.clear);
+    defer map.deinit();
     _ = try map.add(.{ .kind = .pier, .x = 9, .z = -2, .shape = .{ .w = 0.7, .d = 0.7, .top = 3 } });
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    const camera = lookFrom(sim.v(0, 5, 8), sim.v(0, 0, -1), 9);
+    const camera = reflectionCamera();
     var looks = Looks{};
     looks.leaves.red = 0;
     try drawSceneFrame(renderer, &g, camera, looks, area);
@@ -2214,7 +2265,7 @@ fn captureBloat(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, a
     for (0..310) |_| scene.update(.{}, area);
     if (scene.foes[0].hp != 0 or scene.gas[0].remaining == 0) return error.MissingBloatBurst;
     try capture(renderer, font, &scene, vision.morning, play, "caustic-gas.png", area);
-    scene = sim.Game.fresh(area);
+    restage(&scene, sim.Game.fresh(area));
     scene.clearFoes();
     scene.foes[0] = .spawn(.bloat, sim.v(-1.8, 0, scene.pos.z - 0.6));
     scene.foes[1] = .spawn(.bloat, sim.v(1.8, 0, scene.pos.z - 4.55));
@@ -2240,20 +2291,20 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     const slime = try fixtureSpawn(.slime, area);
     var g = sim.Game.fresh(area);
     defer g.deinit();
-    var scene = g;
+    var scene = try g.clone();
     defer scene.deinit();
     scene.stamina = 0;
     scene.update(.{ .attack = true }, area);
     try capture(renderer, font, &scene, vision.morning, play, "stamina-denied.png", area);
-    scene = g;
+    restage(&scene, try g.clone());
     scene.update(.{ .toggle_lock = true }, area);
     for (0..45) |_| scene.update(.{ .move = sim.v(-1, 0, 0) }, area);
     try capture(renderer, font, &scene, vision.morning, play, "lock-on.png", area);
-    scene = g;
+    restage(&scene, try g.clone());
     scene.update(.{ .attack = true, .aim = sim.v(1, 0, 0) }, area);
     while (scene.action == .swing and scene.actionProgress() < sim.light_strike.contact) scene.update(.{}, area);
     try capture(renderer, font, &scene, vision.morning, play, "slash.png", area);
-    scene = g;
+    restage(&scene, try g.clone());
     scene.pos = sim.v(0, 0, 0);
     scene.foes[slime].pos = sim.v(4.84, 0, 0);
     try capture(renderer, font, &scene, vision.midnight, play, "lantern-edge-night.png", area);
@@ -2267,10 +2318,10 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     lens.filter.set(.bloom, 0.75);
     lens.filter.set(.vignette, 0.45);
     try capture(renderer, font, &scene, vision.afternoon, lens, "lens.png", area);
-    scene = sim.Game.with(.{ .pos = try fixtureSpot(sim.v(6.8, 0, 2.2), area) }, area);
+    restage(&scene, sim.Game.with(.{ .pos = try fixtureSpot(sim.v(6.8, 0, 2.2), area) }, area));
     for (0..18) |_| scene.update(.{ .move = sim.v(-0.55, 0, 0.75) }, area);
     try capture(renderer, font, &scene, vision.morning, play, "hero-in-game.png", area);
-    scene = sim.Game.with(.{ .pos = try fixtureSpot(grove_view, area) }, area);
+    restage(&scene, sim.Game.with(.{ .pos = try fixtureSpot(grove_view, area) }, area));
     scene.clearFoes();
     try capture(renderer, font, &scene, vision.morning, play, "grove.png", area);
     var edited = play;
@@ -2280,7 +2331,7 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
         .snag = .{ .trunk = .leaning, .crown = .splintered },
     };
     try capture(renderer, font, &scene, vision.morning, edited, "grove-edited.png", area);
-    scene = sim.Game.fresh(area);
+    restage(&scene, sim.Game.fresh(area));
     scene.clearFoes();
     const attacker = &scene.foes[0];
     attacker.* = .spawn(.pib, sim.v(1.2, 0, 2.5));
@@ -2292,7 +2343,7 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     walker.stride = 0.9;
     walker.face = sim.v(0.6, 0, 0.8);
     try capture(renderer, font, &scene, vision.morning, play, "pib.png", area);
-    scene = sim.Game.fresh(area);
+    restage(&scene, sim.Game.fresh(area));
     scene.clearFoes();
     scene.foes[0] = .spawn(.slime, sim.v(1.2, 0, 2.3));
     scene.foes[0].face = calc.dirXZ(scene.foes[0].pos, scene.pos);
@@ -2326,8 +2377,7 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     splash_camera.target.y += 0.5;
     try saveScene(renderer, &scene, splash_camera, looks, area, "slime-particles.png");
     const arch = try firstRuin(.arch, false, area);
-    scene.deinit();
-    scene = sim.Game.with(.{ .pos = sim.v(arch.x - arch.w + 0.3, 0, arch.z - arch.d - 0.45) }, area);
+    restage(&scene, sim.Game.with(.{ .pos = sim.v(arch.x - arch.w + 0.3, 0, arch.z - arch.d - 0.45) }, area));
     scene.clearFoes();
     try capture(renderer, font, &scene, vision.morning, play, "hidden-hero.png", area);
     const broken_arch = try firstRuin(.arch, true, area);
@@ -2366,7 +2416,7 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     for (0..5) |_| g.update(.{}, area);
     try capture(renderer, font, &g, vision.afternoon, play, "heavy-impact.png", area);
 
-    g = sim.Game.fresh(area);
+    restage(&g, sim.Game.fresh(area));
     duel.stage(&g, slime);
     for (0..150) |_| {
         const incoming = g.foes[slime].state == .windup and g.foes[slime].timer < 0.08;

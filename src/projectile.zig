@@ -141,39 +141,42 @@ pub const Arrow = struct {
     }
 };
 
-pub fn foeContact(tip: V, next: V, foe: *const Foe) ?f32 {
+const FoeContact = struct { fraction: f32, pos: V };
+
+pub fn foeContact(tip: V, next: V, foe: *const Foe) ?FoeContact {
     const girth = if (foe.family() == .slime) slime_model.shellRadius(foe.tune().size) else foe.tune().girth;
     const marks = foe.marks();
-    var first: ?f32 = null;
+    var first: ?FoeContact = null;
     for (foe.contacts()) |pos| {
         if (!arena.segmentNear(tip, next, pos.x, pos.z, girth, girth)) continue;
         const from = tip.subtract(pos);
         const to = next.subtract(pos);
         var interval = arena.Interval{};
         if (interval.slab(from.y, to.y, @max(0, marks.bottom()), marks.bar) and
-            interval.octagon(from.x, from.z, to.x, to.z, girth, girth)) first = @min(first orelse 1, interval.low);
+            interval.octagon(from.x, from.z, to.x, to.z, girth, girth) and
+            (first == null or interval.low < first.?.fraction)) first = .{ .fraction = interval.low, .pos = pos };
     }
     return first;
 }
 
-const ProjectileHit = struct { index: usize, fraction: f32 };
+const ProjectileHit = struct { index: usize, contact: FoeContact };
 
 fn nearestProjectileHit(foes: []const Foe, from: V, to: V) ?ProjectileHit {
     var hit: ?ProjectileHit = null;
     for (foes, 0..) |*foe, i| {
         if (foe.hp == 0) continue;
-        const at = foeContact(from, to, foe) orelse continue;
-        if (hit == null or at < hit.?.fraction) hit = .{ .index = i, .fraction = at };
+        const contact = foeContact(from, to, foe) orelse continue;
+        if (hit == null or contact.fraction < hit.?.contact.fraction) hit = .{ .index = i, .contact = contact };
     }
     return hit;
 }
 
-const Impact = union(enum) { clear, cover, foe: usize };
+const Impact = union(enum) { clear, cover, foe: ProjectileHit };
 
 fn advanceHero(flight: *Flight, step: Flight.Step, foes: []const Foe, area: *arena.Arena) Impact {
     const hit = nearestProjectileHit(foes, flight.tip, step.to);
-    if (!flight.advance(step, if (hit) |contact| contact.fraction else null, area)) return .cover;
-    return if (hit) |contact| .{ .foe = contact.index } else .clear;
+    if (!flight.advance(step, if (hit) |landed| landed.contact.fraction else null, area)) return .cover;
+    return if (hit) |landed| .{ .foe = landed } else .clear;
 }
 
 pub fn nextFlying(list: anytype, index: *usize, fade_time: f32) ?*std.meta.Elem(@TypeOf(list.slice())) {

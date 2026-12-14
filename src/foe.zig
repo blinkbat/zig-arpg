@@ -262,14 +262,15 @@ pub const Centipede = struct {
         .lunge = .{ .trigger = 2.95, .near = 1.10, .reach = 1.02, .zone = .{ .arc = 0.88 }, .tell = 0.36, .recover = 0.36, .lunge = 2.2, .damage = 26, .cooldown = 1.3 },
     });
 
-    pub const burrow_cooldown: f32 = 20;
-    // Badly hurt, it dives again this soon after surfacing.
-    pub const desperate_cooldown: f32 = 7;
+    pub const burrow_cooldown: f32 = 10;
+    pub const mend_health_percent: u16 = 60;
     pub const burrow_heal: u8 = 8;
+    pub const mend_limit: u8 = 2;
     pub const ambush_range: f32 = 3.6;
     pub const breach_range: f32 = 1.1;
     pub const breach_tell: f32 = 0.5;
-    pub const tunnel_limit: f32 = 5;
+    pub const tunnel_min: f32 = 3;
+    pub const tunnel_limit: f32 = 7;
     pub const writhe_speed: f32 = 1.2;
     pub const eruption = struct {
         pub const radius: f32 = 1.9;
@@ -288,7 +289,8 @@ pub const Centipede = struct {
     blocked: bool = false,
     burrow: centipede.Burrow = .under,
     burrow_ticks: usize = 0,
-    burrow_wait: f32 = 0,
+    burrow_wait: usize = 0,
+    mends_left: u8 = mend_limit,
     // Bursting out folded, heads first, rather than rising flat.
     erupting: bool = false,
 
@@ -301,9 +303,8 @@ pub const Centipede = struct {
             .chase, .recover, .stagger => true,
             .idle, .returning, .windup, .stunned, .crouch, .dash, .fallen => false,
         };
-        const desperate = 2 * @as(u16, f.hp) <= f.max_hp;
-        const rested = c.burrow_wait == 0 or (desperate and c.burrow_wait <= burrow_cooldown - desperate_cooldown);
-        return free and rested and f.hp +| burrow_heal <= f.max_hp;
+        const wounded = @as(u16, f.hp) * 100 < @as(u16, f.max_hp) * mend_health_percent;
+        return free and wounded and c.burrow_wait == 0 and c.mends_left != 0;
     }
 
     // Slain mid-burrow, it rises the rest of the way from however deep it is.
@@ -638,6 +639,13 @@ pub const Foe = struct {
         f.blow = blow;
         f.state = .windup;
         f.timer = f.attack().tell;
+    }
+
+    pub fn finishWindup(f: *Foe, blow: Blow) void {
+        f.recharge[f.blow] = blow.cooldown;
+        if (f.state != .windup) return;
+        f.state = .recover;
+        f.timer = blow.recover;
     }
 
     pub fn attackProgress(f: Foe) f32 {

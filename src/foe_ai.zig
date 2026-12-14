@@ -34,6 +34,7 @@ const torsoStrike = combat.torsoStrike;
 pub const pib_trip_stun: f32 = 0.25;
 
 pub const aggro_range: f32 = 4.85;
+const spitter_aggro_margin: f32 = 0.5;
 pub const leash_radius: f32 = 18;
 pub const leash_grace: f32 = 2;
 pub const return_timeout: f32 = 20;
@@ -86,7 +87,7 @@ pub fn acquireTarget(f: *Foe, hero: V, distance: f32, outside: bool, area: *aren
     if ((f.state == .idle and !outside) or
         (f.return_left > 0 and (f.state == .returning or f.state == .chase)))
     {
-        const spotted = distance < if (f.kind == .spine_spitter) spine_blow.trigger + 0.5 else aggro_range;
+        const spotted = distance < if (f.kind == .spine_spitter) spine_blow.trigger + spitter_aggro_margin else aggro_range;
         const sees_hero = spotted and
             (if (f.tune().sac) clearTorso(f.pos, hero, area) else area.sight().sightCoverage(f.pos, hero) > 0);
         if (sees_hero and f.state != .chase) {

@@ -218,7 +218,7 @@ pub const Pose = struct {
     }
 
     // `fate` shuffles when and where each piece goes.
-    fn fallApart(p: *Pose, seconds: f32, fate: u32) void {
+    fn fallApart(p: *Pose, seconds: f32, fate: u32, gone: f32) void {
         var prng = std.Random.DefaultPrng.init(fate);
         const r = prng.random();
         for (std.enums.values(Shard)) |s| {
@@ -234,7 +234,7 @@ pub const Pose = struct {
         }
         p.crumble = calc.ramp(seconds, 0, crumble_time);
         p.wave += wave_rate * (crumble_time * (p.crumble - p.crumble * p.crumble / 2) - seconds);
-        p.melt = calc.ease(seconds, crumble_time, crumble_hold + foes.corpse_fade);
+        p.melt = calc.ease(seconds, crumble_time, gone);
         p.hop *= 1 - p.crumble;
         p.wince = 1;
     }
@@ -460,7 +460,7 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
     const lowest_fist = knuckle + 0.035;
     if (pose.fist().y < lowest_fist and blow != .slam and (foe.state == .windup or foe.state == .recover))
         pose.rise = std.math.asin(std.math.clamp((lowest_fist - pose.shoulder().y) / pose.length, -1, 1));
-    if (foe.slain) |seconds| pose.fallApart(seconds, foe.fate);
+    if (foe.slain) |seconds| pose.fallApart(seconds, foe.fate, foe.corpseHold() + foe.corpseFade());
     return pose;
 }
 
@@ -1253,7 +1253,7 @@ test "a dissolving golem's heaps lie still and sink into flat puddles as it fade
     const killed: f32 = 5;
     var tops: [2]f32 = .{ 0, 0 };
     var waves: [2]f32 = undefined;
-    for ([_]f32{ crumble_time, crumble_hold + foes.corpse_fade }, &tops, &waves) |seconds, *top, *wave| {
+    for ([_]f32{ crumble_time, foe.corpseHold() + foe.corpseFade() }, &tops, &waves) |seconds, *top, *wave| {
         foe.slain = seconds;
         const pose = of(foe, killed + seconds);
         wave.* = pose.wave;
@@ -1276,7 +1276,7 @@ test "each fate breaks the golem apart in its own order, every heap low and insi
         foe.fate = @intCast(fate);
         var first: ?Shard = null;
         for (0..12) |i| {
-            foe.slain = (crumble_hold + foes.corpse_fade) * @as(f32, @floatFromInt(i)) / 11;
+            foe.slain = (foe.corpseHold() + foe.corpseFade()) * @as(f32, @floatFromInt(i)) / 11;
             const pose = of(foe, 1.3);
             const box = pose.bounds();
             for (vertices(pose, &mesh)) |vertex| try std.testing.expect(box.contains(vertex.p) and vertex.p.y >= foe.pos.y);

@@ -23,11 +23,11 @@ At a crystal, open **Progression** to memorize Firebolt in **Spells** or buy a p
 
 ## Rest, death and saves
 
-Touch a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears poison and bleeding, and returns foes to their posts. The crystal's blue motes brighten while you rest.
+Use **Interact** at a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears poison and bleeding, and returns foes to their posts. The crystal's blue motes brighten while you rest.
 
-Death fades the scene to grayscale and animates “YOU DIED” like the area title. You lose your souls and return to the last touched crystal, even across maps, or to the map start if you have yet to touch one. Opened chests, collected items and explored terrain persist in the run.
+Death fades the scene to grayscale and animates “YOU DIED” like the area title. You lose your souls and return to the last crystal you rested at, even across maps, or to the map start if you have yet to rest at one. Opened chests, collected items and explored terrain persist in the run.
 
-A crystal rest and seated gear, passive or spell changes write the active slot to Wanderer app data. **Continue** restores the traveler, clock, map progress and return-door links. Map progress includes chests, pickups, cleared vines, gates, bridges, cave-ins, dialogue and triggers. If the current map or a required return map is unnamed, the previous checkpoint stays. Other visited maps persist for the session. Editor playtests use a separate character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
+A crystal rest and seated gear, passive or spell changes write the active slot to Wanderer app data. **Continue** restores the traveler, clock, map progress and return-door links. If the saved seat is blocked, the traveler resumes at nearby clear ground. Map progress includes chests, pickups, cleared vines, gates, bridges, cave-ins, dialogue and triggers. If the current map or a required return map is unnamed, the previous checkpoint stays. Other visited maps persist for the session. Editor playtests use a separate character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
 
 ## Foe pursuit and rewards
 
@@ -35,6 +35,6 @@ Foe territory starts at spawn. Split slimes inherit their parent's home. When th
 
 Defeats award souls immediately and roll eligible item drops separately, using Luck. Collect successful drops from the ground. Placed pickups and chest contents come from the map. [Combat simulation](../src/game.zig) · [Foe development](FOES.md)
 
-Use **Take item** on ground and chest loot. The first pickup of each item shows a popup. Later pickups show a toast above the souls counter. Both stack, and repeat toasts show a count. **Enter** or **A** dismisses the oldest popup, then the oldest toast. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
+Use **Take loot** to collect everything in one ground pickup or open chest. Arrows refill bow ammunition. The first pickup of each item shows a popup. Later pickups show a toast above the souls counter. Both stack, and repeat toasts show a count. **Enter** or **A** dismisses the oldest popup, then the oldest toast. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
 
 Area titles fade during pause. Pickup and save notices can expire while a menu is open. [Notice timing](../src/main.zig)

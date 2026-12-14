@@ -66,18 +66,56 @@ fn displayArea(map: ?*const world.World, name: []const u8) world.Name {
 const version = 1;
 const byte_limit = 512 * 1024;
 const bridge_capacity = arena.PlacementCap.bridges.limit();
+const legacy_pickup_item: world.Item = .cracked_soul;
 
 const Chest = struct {
     x: f32,
     z: f32,
     item: world.Item,
     y: ?f32 = null,
+    loot: ?world.Loot = null,
+    turn: ?arena.masonry.Turn = null,
     collected: bool,
 
     fn anchor(c: Chest) arena.Chest.Anchor {
-        return .{ .x = c.x, .z = c.z, .item = c.item, .y = c.y };
+        return .{ .x = c.x, .z = c.z, .item = c.item, .y = c.y, .loot = c.loot, .turn = c.turn };
+    }
+
+    fn matches(saved: Chest, at: arena.Chest) bool {
+        return saved.anchor().matches(at);
     }
 };
+
+const Pickup = struct {
+    pos: [2]f32,
+    loot: world.Loot,
+
+    fn matches(saved: Pickup, item: *const sim.GroundPickup) bool {
+        return saved.pos[0] == item.pos.x and saved.pos[1] == item.pos.z and saved.loot.eql(item.loot);
+    }
+};
+
+fn Claims(comptime Entries: type) type {
+    const Saved = @typeInfo(@typeInfo(Entries).array.child).optional.child;
+    return struct {
+        entries: *const Entries,
+        taken: std.StaticBitSet(@typeInfo(Entries).array.len) = .initEmpty(),
+
+        fn take(c: *@This(), key: anytype) ?Saved {
+            for (c.entries, 0..) |entry, i| {
+                const saved = entry orelse continue;
+                if (c.taken.isSet(i) or !saved.matches(key)) continue;
+                c.taken.set(i);
+                return saved;
+            }
+            return null;
+        }
+    };
+}
+
+fn claims(entries: anytype) Claims(@TypeOf(entries.*)) {
+    return .{ .entries = entries };
+}
 
 const Boulder = struct {
     x: f32,
@@ -114,8 +152,37 @@ const Boulder = struct {
     }
 };
 
-const Vine = struct { x: f32, z: f32, kind: world.Kind, seed: u64 };
-const Gate = struct { x: f32, z: f32, yaw: f32, seed: u64, lift: f32 };
+const Vine = struct {
+    x: f32,
+    z: f32,
+    kind: world.Kind,
+    seed: u64,
+
+    fn of(p: *const world.Placement) Vine {
+        return .{ .x = p.x, .z = p.z, .kind = p.kind, .seed = p.seed };
+    }
+
+    fn matches(saved: Vine, p: *const world.Placement) bool {
+        return std.meta.eql(saved, of(p));
+    }
+};
+
+const Gate = struct {
+    x: f32,
+    z: f32,
+    yaw: f32,
+    seed: u64,
+    lift: f32,
+
+    fn of(p: *const world.Placement, lift: f32) Gate {
+        return .{ .x = p.x, .z = p.z, .yaw = p.yaw, .seed = p.seed, .lift = lift };
+    }
+
+    fn matches(saved: Gate, p: *const world.Placement) bool {
+        return std.meta.eql(saved, of(p, saved.lift));
+    }
+};
+
 const Bridge = struct {
     x: f32,
     z: f32,
@@ -127,10 +194,22 @@ const Bridge = struct {
     fell_from_far: bool,
     progress: f32,
 
+    fn of(p: *const world.Placement, progress: f32) Bridge {
+        return .{
+            .x = p.x,
+            .z = p.z,
+            .yaw = p.yaw,
+            .w = p.shape.w,
+            .d = p.shape.d,
+            .kind = p.kind,
+            .seed = p.seed,
+            .fell_from_far = p.fell_from_far,
+            .progress = progress,
+        };
+    }
+
     fn matches(saved: Bridge, p: *const world.Placement) bool {
-        return saved.x == p.x and saved.z == p.z and saved.yaw == p.yaw and
-            saved.w == p.shape.w and saved.d == p.shape.d and saved.kind == p.kind and
-            saved.seed == p.seed and saved.fell_from_far == p.fell_from_far;
+        return std.meta.eql(saved, of(p, saved.progress));
     }
 };
 
@@ -178,6 +257,7 @@ pub const Checkpoint = struct {
     chests: [sim.chest_capacity]?Chest = @splat(null),
     pickups: [arena.max_items]?[2]f32 = @splat(null),
     pickup_items: ?[arena.max_items]world.Item = null,
+    pickup_loot: ?[arena.max_items]?world.Loot = null,
     cleared_vines: [sim.cave_capacity]u32 = @splat(world.unplaced_id),
     vine_sites: [sim.cave_capacity]?Vine = @splat(null),
     boulders: [arena.max_props]?Boulder = @splat(null),
@@ -207,21 +287,26 @@ pub const Checkpoint = struct {
         state.seen_items = seen_items;
         for (g.chests.constSlice(), 0..) |*c, i| {
             if (c.opened == null) continue;
-            state.chests[i] = .{ .x = c.at.x, .z = c.at.z, .item = c.at.item, .y = c.at.y, .collected = c.collected != null };
+            const anchor = c.checkpointAnchor(g.chests.constSlice());
+            state.chests[i] = .{ .x = anchor.x, .z = anchor.z, .item = anchor.item, .y = anchor.y, .loot = anchor.loot, .turn = anchor.turn, .collected = c.collected != null };
         }
         var n: usize = 0;
-        var pickup_items: [arena.max_items]world.Item = @splat(sim.ground_item);
+        var pickup_items: [arena.max_items]world.Item = @splat(legacy_pickup_item);
         for (g.items.constSlice()) |*item| {
             if (item.dropped or item.collected == null) continue;
             state.pickups[n] = .{ item.pos.x, item.pos.z };
-            pickup_items[n] = item.item;
+            pickup_items[n] = item.loot.first().?;
+            if (item.loot.total() != 1) {
+                if (state.pickup_loot == null) state.pickup_loot = @as([arena.max_items]?world.Loot, @splat(null));
+                state.pickup_loot.?[n] = item.loot;
+            }
             n += 1;
         }
         if (n != 0) state.pickup_items = pickup_items;
         for (g.caves.constSlice(), 0..) |*c, i| {
             if (c.hp != 0 or !c.at.hasVines()) continue;
             const source = map.at(c.at.id) orelse continue;
-            state.vine_sites[i] = .{ .x = source.x, .z = source.z, .kind = source.kind, .seed = source.seed };
+            state.vine_sites[i] = .of(&source);
         }
         for (area.dropBoulders(), 0..) |*boulder, i| {
             const age = boulder.age orelse continue;
@@ -238,22 +323,12 @@ pub const Checkpoint = struct {
         for (area.bridges(), 0..) |*span, i| {
             const progress = span.fall orelse continue;
             const placement = map.at(span.id) orelse continue;
-            state.bridges[i] = .{
-                .x = placement.x,
-                .z = placement.z,
-                .yaw = placement.yaw,
-                .w = placement.shape.w,
-                .d = placement.shape.d,
-                .kind = placement.kind,
-                .seed = placement.seed,
-                .fell_from_far = placement.fell_from_far,
-                .progress = progress,
-            };
+            state.bridges[i] = .of(&placement, progress);
         }
         for (area.gates(), 0..) |gate, i| {
             const lift = gate.lift orelse continue;
             const p = map.at(gate.id) orelse continue;
-            state.gates[i] = .{ .x = p.x, .z = p.z, .yaw = p.yaw, .seed = p.seed, .lift = lift };
+            state.gates[i] = .of(&p, lift);
         }
         state.return_maps = try routes.checkpointReturnMaps(root_name, &state.links);
         return state;
@@ -274,56 +349,51 @@ pub const Checkpoint = struct {
         return .{ .area = area, .play_seconds = state.play_seconds };
     }
 
-    pub fn bridgeFalls(state: *const Checkpoint, map: *const world.World) !arena.BridgeFalls {
+    pub fn layoutProgress(state: *const Checkpoint, map: *const world.World) !arena.LayoutProgress {
+        return .{
+            .boulders = try state.boulderFalls(map),
+            .bridges = try state.bridgeFalls(map),
+            .gates = try state.gateLifts(map),
+        };
+    }
+
+    fn bridgeFalls(state: *const Checkpoint, map: *const world.World) !arena.BridgeFalls {
         var falls: arena.BridgeFalls = .{};
-        var matched = std.StaticBitSet(bridge_capacity).initEmpty();
+        var saved = claims(&state.bridges);
         for (map.placements.items) |*placement| {
             if (arena.PlacementCap.of(placement.kind) != .bridges) continue;
-            const progress: ?f32 = for (&state.bridges, 0..) |entry, i| {
-                const saved = entry orelse continue;
-                if (matched.isSet(i) or !saved.matches(placement)) continue;
-                matched.set(i);
-                break saved.progress;
-            } else null;
-            try falls.append(progress);
+            try falls.append(if (saved.take(placement)) |bridge| bridge.progress else null);
         }
         return falls;
     }
 
-    pub fn boulderFalls(state: *const Checkpoint, map: *const world.World) !arena.BoulderFalls {
+    fn boulderFalls(state: *const Checkpoint, map: *const world.World) !arena.BoulderFalls {
         var falls: arena.BoulderFalls = .{};
-        var matched = std.StaticBitSet(arena.max_props).initEmpty();
+        var saved = claims(&state.boulders);
         for (map.placements.items) |*placement| {
             if (!placement.isDropBoulder()) continue;
-            for (&state.boulders, 0..) |entry, i| {
-                const saved = entry orelse continue;
-                if (matched.isSet(i) or !saved.matches(placement)) continue;
-                matched.set(i);
-                try falls.append(.{ .id = placement.id, .age = saved.age });
-                break;
-            }
+            if (saved.take(placement)) |boulder| try falls.append(.{ .id = placement.id, .age = boulder.age });
         }
         return falls;
     }
 
-    pub fn gateLifts(state: *const Checkpoint, map: *const world.World) !arena.GateLifts {
+    fn gateLifts(state: *const Checkpoint, map: *const world.World) !arena.GateLifts {
         var lifts: arena.GateLifts = .{};
-        var matched = std.StaticBitSet(arena.max_gates).initEmpty();
+        var saved = claims(&state.gates);
         for (map.placements.items) |*p| {
             if (arena.PlacementCap.of(p.kind) != .gates) continue;
             if (p.kind == .gate) {
                 try lifts.append(null);
                 continue;
             }
-            const lift: ?f32 = for (&state.gates, 0..) |entry, i| {
-                const saved = entry orelse continue;
-                if (matched.isSet(i) or saved.x != p.x or saved.z != p.z or saved.yaw != p.yaw or saved.seed != p.seed) continue;
-                matched.set(i);
-                break saved.lift;
-            } else null;
-            try lifts.append(lift);
+            try lifts.append(if (saved.take(p)) |gate| gate.lift else null);
         }
         return lifts;
+    }
+
+    fn pickupContents(state: *const Checkpoint, i: usize) world.Loot {
+        if (state.pickup_loot) |*loot| if (loot[i]) |contents| return contents;
+        return .one(if (state.pickup_items) |*items| items[i] else legacy_pickup_item);
     }
 
     pub fn restore(state: *Checkpoint, g: *sim.Game, map: *const world.World, routes: *travel.Travel, area: *arena.Arena) void {
@@ -345,36 +415,30 @@ pub const Checkpoint = struct {
             if (state.character.gear_access != .all and state.character.gear_access.allows(.sword)) g.loot_notices.seen.insert(.sword);
             for (&state.chests) |entry| {
                 const chest = entry orelse continue;
-                if (chest.collected) g.loot_notices.seen.insert(chest.item);
+                if (!chest.collected) continue;
+                const loot = chest.anchor().contents();
+                for (std.enums.values(world.Item)) |item| if (loot.count(item) != 0) g.loot_notices.seen.insert(item);
             }
             for (&state.pickups, 0..) |entry, i| {
                 if (entry == null) continue;
-                g.loot_notices.seen.insert(if (state.pickup_items) |*items| items[i] else sim.ground_item);
+                const loot = state.pickupContents(i);
+                for (std.enums.values(world.Item)) |item| if (loot.count(item) != 0) g.loot_notices.seen.insert(item);
             }
         }
         const past = g.time - @max(@import("chest.zig").open_time, @import("vision.zig").TerrainFade.seconds);
-        var matched_chests = std.StaticBitSet(sim.chest_capacity).initEmpty();
+        var chests = claims(&state.chests);
         for (g.chests.slice()) |*c| {
-            for (&state.chests, 0..) |entry, i| {
-                const saved = entry orelse continue;
-                if (matched_chests.isSet(i) or !saved.anchor().matches(c.at)) continue;
-                c.opened = past;
-                if (saved.collected) c.collected = past;
-                matched_chests.set(i);
-                break;
-            }
+            const saved = chests.take(c.at) orelse continue;
+            c.opened = past;
+            if (saved.collected) c.collected = past;
         }
-        var matched = std.StaticBitSet(arena.max_items).initEmpty();
+        var pickups: [arena.max_items]?Pickup = undefined;
+        for (&state.pickups, &pickups, 0..) |entry, *pickup, i| {
+            pickup.* = if (entry) |pos| .{ .pos = pos, .loot = state.pickupContents(i) } else null;
+        }
+        var unclaimed = claims(&pickups);
         for (g.items.slice()) |*item| {
-            for (&state.pickups, 0..) |entry, i| {
-                const saved = entry orelse continue;
-                if (matched.isSet(i) or saved[0] != item.pos.x or saved[1] != item.pos.z) continue;
-                const saved_item = if (state.pickup_items) |*items| items[i] else sim.ground_item;
-                if (saved_item != item.item) continue;
-                item.collected = past;
-                matched.set(i);
-                break;
-            }
+            if (unclaimed.take(item) != null) item.collected = past;
         }
         for (g.caves.slice()) |*c| {
             if (!c.at.hasVines() or c.at.id == world.unplaced_id) continue;
@@ -382,7 +446,7 @@ pub const Checkpoint = struct {
             const placement = map.at(c.at.id) orelse continue;
             for (&state.vine_sites) |entry| {
                 const saved = entry orelse continue;
-                if (saved.x != placement.x or saved.z != placement.z or saved.kind != placement.kind or saved.seed != placement.seed) continue;
+                if (!saved.matches(&placement)) continue;
                 c.hp = 0;
                 break;
             }
@@ -395,13 +459,14 @@ pub const Checkpoint = struct {
 };
 
 fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
-    const bytes = try dir.readFileAlloc(std.heap.page_allocator, slot.path(), byte_limit);
-    defer std.heap.page_allocator.free(bytes);
-    var parsed = try std.json.parseFromSlice(Checkpoint, std.heap.page_allocator, bytes, .{});
+    const bytes = try dir.readFileAlloc(world.gpa, slot.path(), byte_limit);
+    defer world.gpa.free(bytes);
+    var parsed = try std.json.parseFromSlice(Checkpoint, world.gpa, bytes, .{});
     defer parsed.deinit();
     const state = &parsed.value;
     if (state.version != version) return error.UnsupportedSaveVersion;
     if (!state.character.tree.valid()) return error.InvalidPassiveTree;
+    if (!state.character.loadout.allowedBy(state.character.gear_access)) return error.InvalidLoadout;
     if (!world.validName(state.map)) return error.InvalidCheckpointMap;
     if (state.display_area) |name| if (!validArea(name)) {
         state.display_area = null;
@@ -464,14 +529,17 @@ test "crystal checkpoints round trip independently and restore collected chests 
     defer area.destroy();
     var map = world.World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .item = .sword });
+    _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .loot = .one(.sword) });
+    _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .yaw = 180, .loot = .one(.sword) });
+    const separate = try map.add(.{ .kind = .chest, .x = 4, .z = 4 });
     _ = try map.add(.{ .kind = .cracked_soul, .x = -3, .z = 3 });
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     g.respawn = .{ .pos = sim.v(-2, 0, -3), .face = sim.facingOf(90) };
-    g.chests.slice()[0].opened = g.time;
-    g.collectChestItem(0);
+    g.chests.slice()[1].opened = g.time;
+    g.collectChestLoot(1);
+    g.chests.slice()[2].opened = g.time;
     const hud = @import("hud.zig");
     try std.testing.expect(hud.stepSwordTip(&g, .{ .confirm = true }, .zero(), hud.View.reference, 0.2));
     g.pos = g.items.constSlice()[0].pos;
@@ -499,6 +567,7 @@ test "crystal checkpoints round trip independently and restore collected chests 
     try std.testing.expectEqualStrings("1:05:25", summary.playTime(&duration));
     const longest = Summary{ .area = summary.area, .play_seconds = std.math.maxInt(u64) };
     try std.testing.expectEqualStrings("5124095576030431:00:15", longest.playTime(&duration));
+    map.get(separate).?.yaw = 90;
     try area.loadPlayable(&map, saved.spawn.pos);
     saved.restore(&g, &map, &routes, area);
     try std.testing.expectEqual(saved.spawn.pos, g.pos);
@@ -512,7 +581,9 @@ test "crystal checkpoints round trip independently and restore collected chests 
     try std.testing.expect(g.items.constSlice()[0].collected != null);
     g.pos = g.items.constSlice()[0].pos;
     try std.testing.expect(g.reachable(area) == null);
-    try std.testing.expect(!g.lantern and g.chests.constSlice()[0].collected != null and g.script.started);
+    try std.testing.expect(!g.lantern and g.chests.constSlice()[1].collected != null and g.script.started);
+    try std.testing.expect(g.chests.constSlice()[0].opened == null);
+    try std.testing.expect(g.chests.constSlice()[2].opened != null);
     var tutorial = saved;
     tutorial.character = .new_game;
     tutorial.dodge_tip_seen = null;
@@ -537,21 +608,31 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     defer area.destroy();
     var map = world.World{};
     defer map.deinit();
-    const pickup = try map.add(.{ .kind = .cracked_soul, .x = -3, .z = 3, .item = .buckler });
-    _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .item = .spear });
+    var ground = world.Loot.one(.buckler);
+    ground.set(.arrows, 12);
+    const pickup = try map.add(.{ .kind = .cracked_soul, .x = -3, .z = 3, .loot = ground });
+    var chest = world.Loot.one(.spear);
+    chest.set(.arrows, 20);
+    chest.set(.cracked_soul, 3);
+    _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .loot = chest });
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     g.restoreCharacter(.new_game);
+    g.arrows = 0;
     g.respawn = .{ .pos = g.pos, .face = g.face };
     g.pos = g.items.constSlice()[0].pos;
     g.update(.{ .interact = true }, area);
+    try std.testing.expectEqual(@as(u8, 12), g.arrows);
     g.chests.slice()[0].opened = g.time;
-    g.collectChestItem(0);
+    g.collectChestLoot(0);
+    g.collectChestLoot(0);
     try std.testing.expect(g.gear_access.allows(.buckler) and g.gear_access.allows(.spear));
     try std.testing.expect(!g.gear_access.allows(.sword));
-    try std.testing.expectEqual(@as(u16, 0), g.souls);
+    try std.testing.expectEqual(@as(u8, 32), g.arrows);
+    try std.testing.expectEqual(@as(u16, 3 * sim.cracked_soul_value), g.souls);
     try std.testing.expect(g.loot_notices.seen.contains(.buckler) and g.loot_notices.seen.contains(.spear));
+    try std.testing.expectEqual(@as(u16, 20), g.loot_notices.toasts.constSlice()[0].count);
 
     var routes = travel.Travel{};
     defer routes.deinit();
@@ -563,10 +644,11 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     try std.testing.expect(g.gear_access.allows(.buckler) and g.gear_access.allows(.spear));
     try std.testing.expect(g.items.constSlice()[0].collected != null);
     try std.testing.expect(g.chests.constSlice()[0].collected != null);
-    map.get(pickup).?.item = .bow;
+    try std.testing.expectEqual(@as(u8, 32), g.arrows);
+    map.get(pickup).?.loot.set(.arrows, 13);
     try area.loadPlayable(&map, saved.spawn.pos);
     saved.restore(&g, &map, &routes, area);
-    try std.testing.expectEqual(world.Item.bow, g.items.constSlice()[0].item);
+    try std.testing.expectEqual(@as(u8, 13), g.items.constSlice()[0].loot.count(.arrows));
     try std.testing.expect(g.items.constSlice()[0].collected == null);
 }
 
@@ -638,8 +720,8 @@ test "a checkpoint restores landed boulder collision before seating the hero" {
     var state = try Checkpoint.capture(&g, &map, world.fixture_map, 0.4, &routes, area);
     area.resetBoulders();
 
-    const falls = try state.boulderFalls(&map);
-    _ = try lighting.Renderer.loadPlayableMap(null, &map, .{ .target = state.spawn.pos, .boulder_falls = falls.constSlice() }, area);
+    const progress = try state.layoutProgress(&map);
+    _ = try lighting.Renderer.loadPlayableMap(null, &map, .{ .target = state.spawn.pos, .progress = &progress }, area);
     state.restore(&g, &map, &routes, area);
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
     try std.testing.expect(!std.meta.eql(state.spawn.pos, g.pos));
@@ -675,8 +757,8 @@ test "checkpoint boulders with a shared origin keep distinct fall ages after reo
     try store.save(&map, revised_name);
     var revised = try store.load(revised_name);
     defer revised.deinit();
-    const falls = try saved.boulderFalls(&revised);
-    _ = try @import("lighting.zig").Renderer.loadPlayableMap(null, &revised, .{ .target = saved.spawn.pos, .boulder_falls = falls.constSlice() }, area);
+    const progress = try saved.layoutProgress(&revised);
+    _ = try @import("lighting.zig").Renderer.loadPlayableMap(null, &revised, .{ .target = saved.spawn.pos, .progress = &progress }, area);
     try std.testing.expect(area.dropBoulders()[0].landed());
     try std.testing.expect(!area.dropBoulders()[1].landed());
 
@@ -810,8 +892,8 @@ test "an open iron gate is restored before checkpoint spawn validation" {
     defer revised.deinit();
     try area.loadPlayable(&revised, sim.v(-1, 0, 0));
     try std.testing.expect(!area.fitsAt(saved.spawn.pos, arena.actor_radius));
-    const lifts = try saved.gateLifts(&revised);
-    _ = try @import("lighting.zig").Renderer.loadPlayableMap(null, &revised, .{ .target = saved.spawn.pos, .gate_lifts = lifts.constSlice() }, area);
+    const progress = try saved.layoutProgress(&revised);
+    _ = try @import("lighting.zig").Renderer.loadPlayableMap(null, &revised, .{ .target = saved.spawn.pos, .progress = &progress }, area);
     try std.testing.expectEqual(saved.spawn.pos, area.heroStart());
     try std.testing.expectEqual(@as(?f32, 1), area.gates()[0].lift);
     try std.testing.expect(area.gates()[1].lift == null);
@@ -844,8 +926,8 @@ test "a checkpoint restores the fallen bridge before seating the hero on its dec
     const state = try Checkpoint.capture(&g, &map, world.bridge_fixture, 0.4, &routes, area);
     try write(tmp.dir, .one, &state);
     var saved = try read(tmp.dir, .one);
-    const falls = try saved.bridgeFalls(&map);
-    _ = try lighting.Renderer.loadPlayableMap(null, &map, .{ .target = saved.spawn.pos, .bridge_falls = falls.constSlice() }, area);
+    const progress = try saved.layoutProgress(&map);
+    _ = try lighting.Renderer.loadPlayableMap(null, &map, .{ .target = saved.spawn.pos, .progress = &progress }, area);
     saved.restore(&g, &map, &routes, area);
     try std.testing.expect(!area.bridges()[0].landed());
     try std.testing.expect(area.bridges()[bridge_index].landed());

@@ -184,8 +184,8 @@ pub const Wheel = struct {
     amount: f32,
 
     fn edit(w: Wheel, p: *Placement, fields: []const Field) void {
-        if (!listed(fields, w.field)) return;
-        if (w.field == .scale) p.scale *= 1 + w.amount else w.field.shift(p, w.amount);
+        if (w.field != .scale) return editor.FieldShift.apply(.{ .field = w.field, .delta = w.amount }, p, fields);
+        if (listed(fields, .scale)) p.scale *= 1 + w.amount;
     }
 };
 
@@ -434,7 +434,7 @@ pub const Tool = struct {
             try t.endPaint(e);
             try t.endWheel(e);
         }
-        if (try e.stepHistory(in.has(.undo), in.has(.redo))) |l| return .{ .looks = l.after };
+        if (try e.stepHistory(in.has(.undo), in.has(.redo))) |looks| return .{ .looks = looks };
         if (e.gesture == null) inline for (entry_keys) |key| if (in.has(key)) switch (key) {
             .copy => try e.copySelection(),
             .paste => if (t.cursor) |at| try e.pasteAt(at),
@@ -488,10 +488,10 @@ pub const Tool = struct {
         for (e.map.placements.items) |p| {
             const point = projector.projectClipped(e.groundPoint(p)) orelse continue;
             if (BoxSelect.contains(bounds, point) and std.mem.indexOfScalar(u32, e.selection.items[0..existing], p.id) == null)
-                try e.selection.append(gpa, p.id);
+                try e.appendToSelection(p.id);
         }
         const start = projector.projectClipped(e.startMarker()) orelse return;
-        if (BoxSelect.contains(bounds, start) and !e.selected(start_id)) try e.selection.append(gpa, start_id);
+        if (BoxSelect.contains(bounds, start) and !e.selected(start_id)) try e.appendToSelection(start_id);
     }
 
 };
@@ -544,7 +544,7 @@ test "location drag endpoints stay inside the active map" {
     const location = e.map.at(e.lead() orelse return error.NoSelectedLocation).?;
     try testing.expectEqual(world.Region{ .x0 = -floor.hx, .z0 = -floor.hz, .x1 = floor.hx, .z1 = floor.hz }, location.region());
     const data = try e.map.text();
-    defer std.heap.page_allocator.free(data);
+    defer world.gpa.free(data);
     var roundtrip = try world.parse(data);
     roundtrip.deinit();
 }

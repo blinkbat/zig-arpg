@@ -93,29 +93,44 @@ pub fn Buckets(comptime capacity: usize) type {
         }
 
         pub fn near(b: *const Self, x0: f32, z0: f32, x1: f32, z1: f32, pad: f32, count: usize) Near {
+            if (!b.built) return .{ .all = count };
+            const Collect = struct {
+                fn add(found: *Near, index: usize) bool {
+                    if (found.len == listed) return true;
+                    found.ids[found.len] = @intCast(index);
+                    found.len += 1;
+                    return false;
+                }
+            };
             var found = Near{};
-            if (!b.built) {
+            const bounds = Rect{ .x0 = x0, .z0 = z0, .x1 = x1, .z1 = z1 };
+            if (b.visitNear(bounds, pad, &found, Collect.add)) {
                 found.all = count;
-                return found;
+            } else {
+                std.sort.insertion(u16, found.ids[0..found.len], {}, std.sort.asc(u16));
             }
+            return found;
+        }
+
+        pub fn anyNear(b: *const Self, bounds: Rect, pad: f32, count: usize, context: anytype, comptime hit: fn (@TypeOf(context), usize) bool) bool {
+            if (b.built) return b.visitNear(bounds, pad, context, hit);
+            for (0..count) |i| if (hit(context, i)) return true;
+            return false;
+        }
+
+        inline fn visitNear(b: *const Self, bounds: Rect, pad: f32, context: anytype, comptime stopAt: fn (@TypeOf(context), usize) bool) bool {
             const margin = pad + slack;
-            const cx0 = column(x0 - margin);
-            const cz0 = column(z0 - margin);
-            for (cz0..column(z1 + margin) + 1) |cz| for (cx0..column(x1 + margin) + 1) |cx| {
+            const cx0 = column(bounds.x0 - margin);
+            const cz0 = column(bounds.z0 - margin);
+            for (cz0..column(bounds.z1 + margin) + 1) |cz| for (cx0..column(bounds.x1 + margin) + 1) |cx| {
                 const c = lattice.index(cx, cz);
                 for (b.entries[b.starts[c]..b.starts[c + 1]]) |e| {
                     const first = b.first_cell[e];
                     if (cx != @max(cx0, first.x) or cz != @max(cz0, first.z)) continue;
-                    if (found.len == listed) {
-                        found.all = count;
-                        return found;
-                    }
-                    found.ids[found.len] = e;
-                    found.len += 1;
+                    if (stopAt(context, e)) return true;
                 }
             };
-            std.sort.insertion(u16, found.ids[0..found.len], {}, std.sort.asc(u16));
-            return found;
+            return false;
         }
     };
 }
@@ -124,8 +139,9 @@ pub fn Buckets(comptime capacity: usize) type {
 const slack: f32 = 1e-3;
 
 test "repeated bucket entries do not exhaust the local candidate list" {
-    var grid: Buckets(256) = .{};
-    var rects: [256]Rect = @splat(.{ .x0 = 60, .x1 = 60.25, .z0 = 60, .z1 = 60.25 });
+    const count = 256;
+    var grid: Buckets(count) = .{};
+    var rects: [count]Rect = @splat(.{ .x0 = 60, .x1 = 60.25, .z0 = 60, .z1 = 60.25 });
     for (rects[0..25], 0..) |*rect, i| {
         const x = @as(f32, @floatFromInt(i % 5)) * cell - 2 * cell;
         const z = @as(f32, @floatFromInt(i / 5)) * cell - 2 * cell;
@@ -141,6 +157,16 @@ test "repeated bucket entries do not exhaust the local candidate list" {
     for (0..25) |i| try std.testing.expectEqual(@as(?usize, i), found.next());
     try std.testing.expectEqual(@as(?usize, null), found.next());
     try std.testing.expectEqual(@as(?usize, rects.len), grid.near(-65, -65, 65, 65, 0, rects.len).all);
+    const Visit = struct {
+        fn mark(hits: *[count]u8, i: usize) bool {
+            hits[i] += 1;
+            return false;
+        }
+    };
+    var hits: [count]u8 = @splat(0);
+    const bounds = Rect{ .x0 = -65, .z0 = -65, .x1 = 65, .z1 = 65 };
+    try std.testing.expect(!grid.anyNear(bounds, 0, rects.len, &hits, Visit.mark));
+    for (hits) |visits| try std.testing.expectEqual(@as(u8, 1), visits);
 }
 
 test "a near query finds every rectangle that overlaps it, built or not" {

@@ -139,7 +139,7 @@ pub const Limb = struct {
 
 const seed_mix = @import("calc.zig").seed_mix;
 
-pub fn heading(azimuth: f32, elevation: f32) V {
+pub fn headingFromX(azimuth: f32, elevation: f32) V {
     return v(@cos(elevation) * @cos(azimuth), @sin(elevation), @cos(elevation) * @sin(azimuth));
 }
 
@@ -147,7 +147,7 @@ pub fn elevationOf(d: V) f32 {
     return std.math.asin(std.math.clamp(d.y, -1, 1));
 }
 
-pub fn azimuthOf(d: V) f32 {
+pub fn azimuthFromX(d: V) f32 {
     return std.math.atan2(d.z, d.x);
 }
 
@@ -259,7 +259,7 @@ const Stem = struct {
         for (2..stem.segments + 1) |i| {
             azimuth += between(r, -stem.swing, stem.swing);
             tilt = std.math.clamp(tilt + between(r, stem.tilt_low, stem.tilt_high) + stem.tilt_drift, stem.tilt_min, stem.tilt_max);
-            p = vec.vector3Add(p, vec.vector3Scale(heading(azimuth, std.math.pi / 2.0 - tilt), length / segments));
+            p = vec.vector3Add(p, vec.vector3Scale(headingFromX(azimuth, std.math.pi / 2.0 - tilt), length / segments));
             const k = @as(f32, @floatFromInt(i)) / segments;
             trunk.add(p, t.radius() * std.math.lerp(stem.taper_start, stem.taper_end, k));
         }

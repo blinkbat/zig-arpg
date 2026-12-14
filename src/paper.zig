@@ -597,7 +597,9 @@ pub fn colorOnly(comptime draw: anytype, args: anytype) void {
 }
 
 pub fn translucentColor(comptime draw: anytype, args: anytype) void {
-    colorOnly(translucent, .{ draw, args });
+    gl.rlColorMask(true, true, true, false);
+    translucent(draw, args);
+    gl.rlColorMask(true, true, true, true);
 }
 
 threadlocal var rest_build: Mesh = .{};

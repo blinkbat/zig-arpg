@@ -203,7 +203,7 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
         },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
-        .boulder, .rock, .stump, .crate, .barrel => f.add(.{ .box = scenery.block(p).? }),
+        .boulder, .rock, .stump, .crate, .barrel => if (scenery.block(p)) |box| f.add(.{ .box = box }),
         .shipwreck => {
             const prop = arena.propOf(p);
             f.add(.{ .box = prop.box });

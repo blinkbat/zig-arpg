@@ -14,14 +14,16 @@ pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
 pub const new_game_phase = vision.phaseAtHour(9);
 const continuous_controls = [_]sim.Input.Field{ .move, .run, .aim, .guard, .heavy_held };
-const latest_controls = [_]sim.Input.Field{ .combat_press, .flick_target, .cycle_target, .heavy_release_aim, .guard_release_aim };
-
-comptime {
-    var buffered = [_]u8{0} ** std.meta.fields(sim.Input).len;
-    for (continuous_controls ++ latest_controls ++ sim.Input.latched_presses ++ sim.Input.toggled_presses) |field| buffered[@intFromEnum(field)] += 1;
-    for (sim.Input.combat_presses) |press| buffered[@intFromEnum(press.field)] += 1;
-    for (buffered, 0..) |count, i| if (count != 1) @compileError("The driver must buffer Input." ++ @tagName(@as(sim.Input.Field, @enumFromInt(i))) ++ " exactly once");
-}
+const ordinary_controls = blk: {
+    var fields = continuous_controls ++ sim.Input.latched_presses ++ sim.Input.toggled_presses ++ [_]sim.Input.Field{undefined} ** sim.Input.combat_presses.len;
+    for (sim.Input.combat_presses, fields[fields.len - sim.Input.combat_presses.len ..]) |press, *field| field.* = press.field;
+    var buffered = std.EnumSet(sim.Input.Field).initEmpty();
+    for (fields) |field| {
+        if (buffered.contains(field)) @compileError("The driver buffers Input." ++ @tagName(field) ++ " more than once");
+        buffered.insert(field);
+    }
+    break :blk buffered;
+};
 
 pub const first_cave_in = struct {
     pub const approach = "sword_approach";
@@ -65,8 +67,31 @@ pub const Driver = struct {
 
     fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: sim.Input, map: ?*const world.World, area: *arena.Arena) void {
         d.lag += @min(elapsed, max_frame_dt);
-        if (d.pending.heavy_release_aim == null and d.pending.heavy_held and !input.heavy_held) d.pending.heavy_release_aim = input.aim;
-        if (d.pending.guard_release_aim == null and d.pending.guard and !input.guard) d.pending.guard_release_aim = input.guard_release_aim orelse input.aim;
+        inline for (comptime std.enums.values(sim.Input.Field)) |field| {
+            if (comptime ordinary_controls.contains(field)) continue;
+            switch (field) {
+                .heavy_release_aim => if (d.pending.heavy_release_aim == null and d.pending.heavy_held and !input.heavy_held) {
+                    d.pending.heavy_release_aim = input.aim;
+                },
+                .guard_release_aim => if (d.pending.guard_release_aim == null and d.pending.guard and !input.guard) {
+                    d.pending.guard_release_aim = input.guard_release_aim orelse input.aim;
+                },
+                .flick_target => if (input.flick_target) |flick| {
+                    d.pending.flick_target = flick;
+                },
+                .cycle_target => if (input.cycle_target != 0) {
+                    d.pending.cycle_target = input.cycle_target;
+                },
+                .combat_press => if (input.requestedAction() != .idle) {
+                    inline for (sim.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
+                    d.pending.combat_press = .{
+                        .direction = calc.directionOrFacing(input.combatDirection(), g.face),
+                        .moving_roll = input.movingRoll(),
+                    };
+                },
+                else => @compileError("The driver must buffer Input." ++ @tagName(field)),
+            }
+        }
         var held = sim.Input{};
         inline for (continuous_controls) |field| {
             const name = @tagName(field);
@@ -77,18 +102,9 @@ pub const Driver = struct {
             const name = @tagName(press);
             if (@field(input, name)) @field(d.pending, name) = !@field(d.pending, name);
         }
-        if (input.flick_target) |flick| d.pending.flick_target = flick;
-        if (input.cycle_target != 0) d.pending.cycle_target = input.cycle_target;
         if (input.guard_pressed) {
             const aim = input.facingDirection();
             d.pending.aim = calc.directionOrFacing(aim, g.face);
-        }
-        if (input.requestedAction() != .idle) {
-            inline for (sim.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
-            d.pending.combat_press = .{
-                .direction = calc.directionOrFacing(input.combatDirection(), g.face),
-                .moving_roll = input.movingRoll(),
-            };
         }
         inline for (sim.Input.latched_presses) |press| {
             const name = @tagName(press);

@@ -73,34 +73,30 @@ test "every slider has a row on some panel" {
 }
 
 fn variationHeading(model: Model) ?[:0]const u8 {
-    for (model.parts()) |part| {
-        if (part.varied()) break;
-    } else return null;
     return switch (model) {
-        .grass => "Across tufts",
-        .snag => "Across snags",
-        .ruins => "Across ruins",
-        .brazier => "Across braziers",
-        .tree => "Across trees",
-        .trunk_bridge, .snag_bridge => "Across bridges",
-        .rocks => "Across rocks",
-        .small_rocks => "Across small rocks",
-        .stump => "Across stumps",
-        .tall_grass => "Across tall grass",
-        .cattails => "Across cattails",
-        .flowers => "Across flowers",
-        .shipwreck => "Across wrecks",
-        .debris => "Across debris",
-        else => unreachable,
+        inline else => |m| if (comptime !hasVariedPart(m)) null else switch (m) {
+            .grass => "Across tufts",
+            .snag => "Across snags",
+            .ruins => "Across ruins",
+            .brazier => "Across braziers",
+            .tree => "Across trees",
+            .trunk_bridge, .snag_bridge => "Across bridges",
+            .rocks => "Across rocks",
+            .small_rocks => "Across small rocks",
+            .stump => "Across stumps",
+            .tall_grass => "Across tall grass",
+            .cattails => "Across cattails",
+            .flowers => "Across flowers",
+            .shipwreck => "Across wrecks",
+            .debris => "Across debris",
+            else => @compileError("no Variation heading for " ++ @tagName(m)),
+        },
     };
 }
 
-test "every model with a varied part has a Variation heading" {
-    for (std.enums.values(Model)) |model| {
-        var varied = false;
-        for (model.parts()) |part| varied = varied or part.varied();
-        try testing.expectEqual(varied, variationHeading(model) != null);
-    }
+fn hasVariedPart(model: Model) bool {
+    for (model.parts()) |part| if (part.varied()) return true;
+    return false;
 }
 
 pub const leaf_spray_pitch: f32 = 0.72;
@@ -204,8 +200,10 @@ fn sliderRow(view: hud.View, slider: Slider) rl.Rectangle {
 
 pub fn sliderTrack(view: hud.View, slider: Slider) rl.Rectangle {
     const b = sliderRow(view, slider);
-    return rl.Rectangle.init(b.x + 8, b.y + 31, b.width - 16, 5);
+    return rl.Rectangle.init(b.x + track_inset, b.y + 31, b.width - 2 * track_inset, 5);
 }
+
+const track_inset = 8;
 
 fn resetButton(view: hud.View) rl.Rectangle {
     return ui.inspectorRow(view, rgb_group.end() + 26, clear_height);
@@ -347,15 +345,19 @@ pub const Look = struct {
         if (l.materialEdit(draft.*, input, mouse, view, dt)) |edit| edit.applyToLook(draft, l.slot);
     }
 
-    pub fn orbitIsolated(l: *Look, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
+    const key_turn_speed: f32 = 2;
+    const key_tilt_speed: f32 = 1.5;
+    const drag_turn_per_pixel: f32 = 0.009;
+
+    pub fn orbitIsolated(l: *Look,input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
         if (!l.tuning) {
             const dx = controls.axisStep(input.right_held or input.right, input.left_held or input.left);
             const dy = controls.axisStep(input.up_held or input.up, input.down_held or input.down);
-            l.orbit.turn(@as(f32, @floatFromInt(dx)) * dt * 2, @as(f32, @floatFromInt(dy)) * dt * 1.5);
+            l.orbit.turn(@as(f32, @floatFromInt(dx)) * dt * key_turn_speed, @as(f32, @floatFromInt(dy)) * dt * key_tilt_speed);
         }
         if (input.mouse_pressed and ui.inViewport(view, mouse.x)) l.orbit_pointer = mouse;
         if (l.orbit_pointer) |prev| {
-            if (input.mouse_down or input.mouse_released) l.orbit.turn((prev.x - mouse.x) * 0.009, (mouse.y - prev.y) * 0.009);
+            if (input.mouse_down or input.mouse_released) l.orbit.turn((prev.x - mouse.x) * drag_turn_per_pixel, (mouse.y - prev.y) * drag_turn_per_pixel);
             l.orbit_pointer = if (input.mouse_down) mouse else null;
         }
     }

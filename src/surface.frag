@@ -680,6 +680,7 @@ float causticFocus(vec2 p, float depth) {
 
 uniform mat4 mvp;
 uniform mat4 worldFromClip;
+uniform vec2 sceneSize;
 uniform sampler2D belowColor;
 uniform sampler2D belowDepth;
 uniform sampler2D mirrorColor;
@@ -1093,6 +1094,7 @@ void shade() {
     lighting += itemColor * itemLight + crystalColor * crystalLight;
     if (lanternEnabled) lighting += firelight(lantern, n, lanternPower, true, facet);
     // Glints skip the highlight knee below, so the brightest facets reach full white.
+    float reflection = water ? waterReflectionGain * waterReflection() * (murkwater ? 0.26 : 1.0) : 0.0;
     vec3 glints = vec3(0.0);
     ivec2 fires = tileFires(position.xz);
     for (int k = fires.x; k < fires.x + fires.y; ++k) {
@@ -1100,7 +1102,7 @@ void shade() {
         if (!fireReaches(source.xyz)) continue;
         float power = brazierIntensity(source.xyz) * source.w;
         lighting += firelight(source.xyz, n, power, false, facet);
-        if (!water) continue;
+        if (reflection <= 0.0) continue;
         vec3 fire = source.xyz - position;
         glints += waterGlint(normalize(fire), n, reflected, fireColor * fireStrength(fire, power));
     }
@@ -1112,12 +1114,11 @@ void shade() {
         linear += flash * (0.14 * sheen * strike * strikeVisibility);
     }
     if (water) {
-        float reflection = waterReflectionGain * waterReflection() * (murkwater ? 0.26 : 1.0);
         vec4 scene = vec4(0.0);
         float coverage = 0.0;
         bool floating = false;
         if (reflection > 0.0) {
-            vec2 straight = gl_FragCoord.xy / vec2(textureSize(belowColor, 0));
+            vec2 straight = gl_FragCoord.xy / sceneSize;
             vec2 mirrorUV = disturbedMirrorUV(straight, view, waveSlope, shore);
             scene = texture(mirrorColor, mirrorUV);
             floating = scene.a > 0.5;
@@ -1133,10 +1134,12 @@ void shade() {
         float body = alpha * (1.0 - scenery - openSky);
         alpha = body + scenery + openSky;
         linear = (linear * body + pow(scene.rgb, vec3(displayGamma)) * scenery + sky * openSky) / max(alpha, 0.0001);
-        glints += waterGlint(lightDirection, n, reflected, directColor * visibility);
-        if (lightning.w > 0.0) glints += waterGlint(lightning.xyz, n, reflected, flash * (0.66 * strikeVisibility));
-        if (lanternEnabled) glints += waterGlint(normalize(lamp), n, reflected, fireColor * fireStrength(lamp, lanternPower));
-        glints *= reflection * (1.0 - foam);
+        if (reflection > 0.0) {
+            glints += waterGlint(lightDirection, n, reflected, directColor * visibility);
+            if (lightning.w > 0.0) glints += waterGlint(lightning.xyz, n, reflected, flash * (0.66 * strikeVisibility));
+            if (lanternEnabled) glints += waterGlint(normalize(lamp), n, reflected, fireColor * fireStrength(lamp, lanternPower));
+            glints *= reflection * (1.0 - foam);
+        }
         alpha = max(alpha, foam);
         linear = mix(linear, pow(foamColor, vec3(displayGamma)) * max(lighting, 0.0), foam);
     }

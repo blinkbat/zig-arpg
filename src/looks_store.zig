@@ -8,7 +8,7 @@ const normalizeRanges = wardrobe.normalizeRanges;
 
 const file_name = "looks.json";
 const max_looks_bytes = 256 * 1024;
-const allocator = std.heap.page_allocator;
+const allocator = world.gpa;
 
 fn saveTo(looks: Looks, dir: std.fs.Dir) !void {
     try world.writeJsonAtomic(dir, file_name, looks, max_looks_bytes);

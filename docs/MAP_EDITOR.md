@@ -16,7 +16,7 @@ at: arch 9.8 -2.8 0 1 w=1.68 d=0.46 top=3.03 missing=4
 at: pib -11.5 2 90
 ```
 
-`world.fieldsOf` defines the fields shared by the writer, parser and Object gauges. Unknown keys or invalid values fail loading. Ruins and ramps use half-extents for `w` and `d`, while bridges and locations use full dimensions. Ramps, bridges and locations require both keys, and ruins require them plus `top`. Pickups and chests store `item=sword` or another item and default to a Cracked Soul. Ground loot uses the existing `cracked_soul` placement kind. Runtime placement IDs survive gestures and undo and are reassigned on load.
+`world.fieldsOf` defines the fields shared by the writer, parser and Object gauges. Unknown keys or invalid values fail loading. Ruins and ramps use half-extents for `w` and `d`, while bridges and locations use full dimensions. Ramps, bridges and locations require both keys, and ruins require them plus `top`. Pickups and chests use `item=sword` for a single item or `item=bow,arrows*12` for a bundle. Omit the quantity for one unit. With no `item` field, the prop holds one Cracked Soul. Ground loot uses the existing `cracked_soul` placement kind. Runtime placement IDs survive gestures and undo and are reassigned on load.
 
 `ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the version's grid width. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level. Version 6 adds `murk/-1` for murkwater at level −1. Omitted rows default to level, dry moss with a soft border. [Parser and fields](../src/world.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
 
@@ -28,7 +28,7 @@ Versions 2, 3, 4 and 5 added height and water, cover, the wider centered grid an
 
 Maps save under `worlds/<name>.world` in the checkout or Wanderer app data. By-name loads prefer the disk copy and fall back to the bundled map only when the file is missing. The build separates bundled `test_` fixtures from shipping maps. Tests may write only `test_` map paths. Play defaults to `start`, the first bundled shipping map in name order, or an empty floor, in that order. [Map store](../src/world.zig) · [Naming and fixture rules](../src/map_files.zig)
 
-For a map saved on disk, open the map title and choose **Rename map file**. **Rename and save** moves the file and updates incoming links in other maps, preserving their comments and formatting. An embedded copy under the old filename stays available in the running build. **Save As** creates a separate map and keeps its local links pointing within the copy.
+For a map saved on disk, open the map title and choose **Rename map file**. **Rename and save** moves the file and updates incoming links in other maps, preserving their comments and formatting. An embedded copy under the old filename stays available in the running build. **Save As** creates a separate map and keeps its local links pointing within the copy. The editor switches to the new filename and floor dimensions after the copy is saved.
 
 Shared Look settings save to `src/assets/looks.json` in a checkout or `looks.json` in app data. Checkout discovery searches upwards from the working directory, then the executable directory, for `build.zig.zon` and `src/wardrobe.zig`. `applySavedFields` fills missing fields from embedded checkout defaults. A legacy `hero.json` can supply the outfit. An unreadable `looks.json` uses bundled defaults and blocks saving over the file. [Look store](../src/looks_store.zig)
 
@@ -44,7 +44,7 @@ An `iron_gate` opens from opposite its yaw direction. The editor arrow points fr
 
 Other editor arrows show bridge fall direction, boulder destinations and the hero's starting facing.
 
-Right-click a placed pickup for **Set item** or a chest for **Set contents**. Choose Cracked Soul or any piece of equipment. One undo restores the clicked placement's previous item.
+Right-click a placed pickup for **Set items** or a chest for **Set contents**. Use **+** and **-** to set quantities of Cracked Souls, equipment and Arrows, then choose **Apply**. One undo restores the previous contents. The same editor is available in the **Object** panel for selected props.
 
 ## Live edits and baking
 
@@ -52,11 +52,11 @@ Editor and game derive faceted cliff corners and terrace joins from saved levels
 
 A changed placement hides its baked range and draws a cached specimen. `grove.liveMatrices` keeps trunk feet pinned and supplies live shadow transforms. After the gesture settles, a worker rebakes affected batches. The main thread swaps the result and keeps newer edits live. Fixture-only edits reuse scenery, as do terrain edits that preserve placement heights and plant fog anchors. [Editor view](../src/editor_view.zig) · [Scenery batches](../src/grove.zig)
 
-Transform-only edits refresh collision and sight on built ground before the mesh bake. Editor bakes skip pursuit routing. Terrain caches use the ground build serial. `Arena.sightRevision` tracks layout and trunk recipes. Ground cover IDs map to `wardrobe.Part` names in the ground texture. [Arena loads and sight](../src/arena.zig) · [Lighting](../src/lighting.zig)
+Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse the material cuts while the loaded arena and the map's material overrides match. Editor bakes skip pursuit routing. Terrain caches use the ground build serial. `Arena.sightRevision` tracks layout and trunk recipes. Ground cover IDs map to `wardrobe.Part` names in the ground texture. [Arena loads and sight](../src/arena.zig) · [Lighting](../src/lighting.zig)
 
 Editor transforms and terrain sculpting reuse the shader's map upload while the ordered opaque blocks, landed boulders and gate lintels match. The renderer still checks fire data and updates the ground textures. Flat ground packs trunks and eye-height sections during play. Verify that moving a tree or sculpting away from the stones advances the sight revision while leaving map texture bytes identical, then move a pier and check that it invalidates the upload. [Editor layout refresh](../src/editor_view.zig) · [Shader map cache tests](../src/lighting.zig)
 
-F5 and both **Play from here** actions flush edits, validate the start against active trunk recipes and build pursuit routing. Invalid starts keep the editor open. Playtests use a separate character and draft map. Esc restores selection, camera and undo. **New Game** validates the adventure map's saved start. A blocked start at application startup opens the editor for repair. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
+F5 and both **Play from here** actions flush edits, validate the start against active trunk recipes and prepare terrain routing. Maps with foes build obstacle waypoints on entry. Foe-free maps build them if a route needs a detour. Invalid starts keep the editor open. Playtests use a separate character and draft map. Esc restores selection, camera and undo. **New Game** validates the adventure map's saved start. A blocked start at application startup opens the editor for repair. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
 
 ## Materials and undo
 
@@ -72,13 +72,13 @@ Place **Cave door** at a cliff foot to recess it into the rock. Use **Add door v
 
 Right-click for **Name door**, then use **Set destination** on the source to pick a map and named door or **Hero start**. **This map** links within the current map. Records use `doorName=`, `destination=` (filename stem) and `targetDoor=`. Names accept letters, digits, hyphens and underscores and are unique per map, ignoring case. A door rename updates local incoming links immediately and saves updates to other maps when you save the renamed door. Clearing a name removes its incoming links. Deleting a door removes its local incoming links.
 
-An arrival door without a destination returns to the source entrance. Unlinked, unnamed entrances use the Undercroft. When an arrival goes to **Hero start**, an unlinked `cave_exit` can return to the source entrance. `climate: cave` sets lantern-lit visibility. Travel fades through black and preserves visited map state for the session. [Travel and return links](../src/cave_travel.zig)
+An arrival door without a destination returns to the source entrance. Unlinked, unnamed entrances use the Undercroft. When an arrival goes to **Hero start**, an unlinked `cave_exit` can return to the source entrance. `climate: cave` sets lantern-lit visibility. Travel fades through black and preserves visited map state for the session. A return to the map just left can reuse its waypoint graph when obstacle geometry still matches. [Travel and return links](../src/cave_travel.zig)
 
 ## Cave-ins
 
-Draw and name a rectangle with **Ground → Location**. It stores dimensions and `locationName=` and has no collision. Place and select the boulders, then use **Drop on location** to link them to the rectangle. `rollTo=x,z` rolls a linked boulder from its authored position to that point. Landed boulders block movement, strikes and sight.
+Draw and name a rectangle with **Ground → Location**. It stores dimensions and `locationName=` and has no collision. Place and select the boulders, then use **Drop on location** to link them to the rectangle. When pasting a linked boulder into another map, include its named location in the selection or use a map that already has the location. `rollTo=x,z` rolls a linked boulder from its authored position to that point. Landed boulders block movement, strikes and sight.
 
-A group normally drops on location entry. A trigger with all of its condition targets assigned can take over that group with **Collapse linked boulders**, which starts the fall and waits for it to settle. Follow with **Turn toward boulders** or **Open dialogue**. **Hold hero** suppresses gameplay input while letting the hero clear a blocked landing. **Linked boulders settle** can trigger another sequence after landing. [First cave example](../worlds/first_cave.world)
+A group normally drops on location entry. A trigger can take over that group with **Collapse linked boulders**, which starts the fall and waits for it to settle. Assign all of the trigger's condition targets and require only one state for each flag. Follow with **Turn toward boulders** or **Open dialogue**. **Hold hero** suppresses gameplay input while letting the hero clear a blocked landing. **Linked boulders settle** can trigger another sequence after landing. [First cave example](../worlds/first_cave.world)
 
 ## Dialogue and triggers
 

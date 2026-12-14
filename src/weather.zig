@@ -386,9 +386,13 @@ fn unit(seed: u32) f32 {
     return @as(f32, @floatFromInt((h ^ (h >> 15)) >> 8)) / 16777216;
 }
 
-fn tint(r: u8, g: u8, b: u8, alpha: f32) rl.Color {
-    return .{ .r = r, .g = g, .b = b, .a = @intFromFloat(alpha) };
+fn tint(rgb: [3]u8, alpha: f32) rl.Color {
+    return .{ .r = rgb[0], .g = rgb[1], .b = rgb[2], .a = @intFromFloat(alpha) };
 }
+
+const splash_tint = [3]u8{ 183, 204, 212 };
+const streak_tint = [3]u8{ 174, 194, 202 };
+const mote_tint = [3]u8{ 255, 228, 170 };
 
 const fall_end: f32 = 0.6;
 const splash_seconds: f32 = 0.14;
@@ -471,10 +475,10 @@ fn shower(w: Weather, s: Shower, strength: f32, eye: V, camera: rl.Camera3D, fla
         if (alpha < 1) continue;
         const landing = v(x, ground.surfaceY(x, z) + 0.018, z);
         if (splashing) {
-            drawSplash(landing, event, progress, right, view.up, tint(183, 204, 212, alpha));
+            drawSplash(landing, event, progress, right, view.up, tint(splash_tint, alpha));
             continue;
         }
-        const color = fx.particleColor(tint(174, 194, 202, alpha), 1 - t / fall_end);
+        const color = fx.particleColor(tint(streak_tint, alpha), 1 - t / fall_end);
         if (color.a == 0) continue;
         const height = (fall_end - t) * 7;
         const length = s.streak + 0.20 * unit(salted(event, DropSalt.length));
@@ -576,7 +580,7 @@ fn beams(spell: SunbeamSpell, seed: u32, sun: V, camera: rl.Camera3D, fog: *cons
             const mote = ray.beam.mote(spell.age, ray.seed +% (@as(u32, @intCast(j + 1)) *% seed_step));
             const opacity = 78 * mote.opacity * @min(ray.opacity, spell.opacity * fog.groundRenderOpacity(mote.pos, fade));
             if (opacity < 1) continue;
-            diamond(mote.pos, view.right, view.up, mote.size, mote.size, tint(255, 228, 170, opacity));
+            diamond(mote.pos, view.right, view.up, mote.size, mote.size, tint(mote_tint, opacity));
         }
     }
 }

@@ -19,6 +19,11 @@ const actor_radius = arena.actor_radius;
 const touch_eps = arena.touch_eps;
 const segmentNear = arena.segmentNear;
 const corner_margin = 0.04;
+const trunk_margin = 0.05;
+const trunk_overshoot = 0.1;
+const trunk_sidestep = 0.5;
+const trunk_graze = 0.001;
+const trunk_centered = 1e-6;
 
 // A chaser's plan: the next stretch of its terrain route. It is followed with no search until it is walked,
 // the chaser loses the straight walk to it, or the quarry strays from its goal by more than a share of the route.
@@ -138,12 +143,12 @@ pub const Navigation = struct {
         const cx = t.x - from.x;
         const cz = t.z - from.z;
         const d = distXZ(from, v(t.x, 0, t.z));
-        const r = t.footRadius() / wood.apothem_ratio + actor_radius + 0.05;
-        if (d < 1e-6) return v(from.x + r, 0, from.z);
+        const r = t.footRadius() / wood.apothem_ratio + actor_radius + trunk_margin;
+        if (d < trunk_centered) return v(from.x + r, 0, from.z);
         const side: f32 = if (cx * (target.z - from.z) - cz * (target.x - from.x) >= 0) 1 else -1;
-        if (d <= r + 0.001) return v(from.x - side * cz / d * 0.5, 0, from.z + side * cx / d * 0.5);
+        if (d <= r + trunk_graze) return v(from.x - side * cz / d * trunk_sidestep, 0, from.z + side * cx / d * trunk_sidestep);
         const angle = side * std.math.asin(r / d);
-        const reach = @sqrt(d * d - r * r) + 0.1;
+        const reach = @sqrt(d * d - r * r) + trunk_overshoot;
         const ux = (cx * @cos(angle) - cz * @sin(angle)) / d;
         const uz = (cx * @sin(angle) + cz * @cos(angle)) / d;
         return v(from.x + ux * reach, 0, from.z + uz * reach);
@@ -264,14 +269,22 @@ fn clearWalk(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32, ruins: enum 
         const reach = bowl.radius + r;
         if (bowl.blocksWalkAbove(deck) and segmentNear(a, b, bowl.contact.x, bowl.contact.z, reach, reach) and crossesCircle(a, b, bowl.contact.x, bowl.contact.z, reach)) return false;
     }
-    var candidates = c.blocksNear(a, b, r);
-    while (candidates.next()) |i| {
-        if (ruins == .level_only and c.uneven_ruin_blocks.isSet(i)) continue;
-        const box = c.blocks.constSlice()[i];
-        if (!arena.blocksAboveDeck(box.top, deck)) continue;
-        if (crossesBox(a, b, box, r)) return false;
-    }
-    return true;
+    const BlockCheck = struct {
+        layout: *const Layout,
+        from: V,
+        to: V,
+        deck: ?f32,
+        radius: f32,
+        level_only: bool,
+
+        fn hit(check: @This(), i: usize) bool {
+            if (check.level_only and check.layout.uneven_ruin_blocks.isSet(i)) return false;
+            const box = check.layout.blocks.constSlice()[i];
+            return arena.blocksAboveDeck(box.top, check.deck) and crossesBox(check.from, check.to, box, check.radius);
+        }
+    };
+    const check = BlockCheck{ .layout = c, .from = a, .to = b, .deck = deck, .radius = r, .level_only = ruins == .level_only };
+    return !c.anyBlockNear(a, b, r, check, BlockCheck.hit);
 }
 
 fn crossesBox(a: V, b: V, box: arena.Block, radius: f32) bool {
@@ -309,17 +322,15 @@ const ObstacleSamples = struct {
 fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) ?arena.Block {
     const radius = actor_radius - touch_eps;
     for (c.gates.constSlice()) |gate| {
-        for (gate.overhead()) |obstacle| {
-            const box = obstacle orelse continue;
-            var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
-            while (samples.next(ground)) |point| {
-                if (!arena.Gate.spansBody(box, point.y) or !crossesBox(point, point, box, radius)) continue;
-                if (!gate.iron) return box;
-                var frame = box;
-                frame.w = arena.Gate.iron_half_span;
-                frame.d = @max(box.d, arena.Gate.iron_post_half);
-                return frame;
-            }
+        const box = gate.overhead();
+        var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
+        while (samples.next(ground)) |point| {
+            if (!arena.Gate.spansBody(box, point.y) or !crossesBox(point, point, box, radius)) continue;
+            if (!gate.iron) return box;
+            var frame = box;
+            frame.w = arena.Gate.iron_half_span;
+            frame.d = @max(box.d, arena.Gate.iron_post_half);
+            return frame;
         }
     }
     if (c.uneven_ruins.count() == 0) return null;

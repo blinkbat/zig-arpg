@@ -158,6 +158,8 @@ pub const Mouse = enum {
     }
 };
 
+pub const hint_gap = "   ";
+
 pub const Binding = struct {
     name: [:0]const u8,
     key: rl.KeyboardKey,
@@ -173,7 +175,6 @@ pub const Binding = struct {
         mouse: ?Mouse = null,
         button: Button,
         show_alias: bool = false,
-        pad_suffix: [:0]const u8 = "",
     };
 
     fn of(comptime s: Spec) Binding {
@@ -183,7 +184,7 @@ pub const Binding = struct {
             .keys = comptime keyGlyph(s.display_key orelse s.key) ++ (if (s.mouse) |m| " / " ++ m.glyph() else ""),
             .mouse = s.mouse,
             .button = s.button,
-            .buttons = comptime buttonGlyph(s.button) ++ (if (s.show_alias) buttonAlias(s.button) else "") ++ s.pad_suffix,
+            .buttons = comptime buttonGlyph(s.button) ++ (if (s.show_alias) buttonAlias(s.button) else ""),
         };
     }
 
@@ -203,10 +204,10 @@ pub const Binding = struct {
         return if (b.mouse) |m| m.released() else false;
     }
 
-    pub fn prompt(comptime b: Binding, comptime gap: [:0]const u8, pad: bool) [:0]const u8 {
+    pub fn prompt(comptime b: Binding, pad: bool) [:0]const u8 {
         return byPad(pad, struct {
             fn text(comptime on_pad: bool) [:0]const u8 {
-                return comptime b.hint(on_pad) ++ gap ++ b.name;
+                return comptime b.hint(on_pad) ++ hint_gap ++ b.name;
             }
         }.text);
     }
@@ -218,6 +219,7 @@ pub fn byPad(pad: bool, comptime text: anytype) [:0]const u8 {
 pub const bindings = struct {
     pub const lock = Binding.of(.{ .name = "Toggle lock-on", .key = .tab, .mouse = .middle_click, .button = .R3 });
     pub const target = struct {
+        pub const name = "Switch target";
         pub const previous_key: rl.KeyboardKey = .z;
         pub const next_key: rl.KeyboardKey = .c;
 
@@ -260,7 +262,7 @@ pub const bindings = struct {
     pub const advance = Binding.of(.{ .name = "Advance time", .key = .t, .button = .@"D-pad up" });
     pub const pause = Binding.of(.{ .name = "Game menu", .key = .escape, .button = .Select });
     pub const tome = Binding.of(.{ .name = "Tome", .key = .f2, .button = .Start });
-    pub const help = Binding.of(.{ .name = "View controls", .key = .f1, .button = pause.button, .pad_suffix = ", then Controls" });
+    pub const help = Binding.of(.{ .name = "View controls", .key = .f1, .button = pause.button });
     pub const restart = Binding.of(.{ .name = "Rise again", .key = .r, .button = .A });
     pub const model = Binding.of(.{ .name = "Model", .key = .m, .button = .RT });
     pub const panel = Binding.of(.{ .name = "Switch panel", .key = .c, .button = .R3 });
@@ -293,6 +295,10 @@ pub const MenuInput = struct {
     mouse_pressed: bool = false,
     mouse_down: bool = false,
     mouse_released: bool = false,
+
+    pub fn backRequested(input: MenuInput) bool {
+        return input.back or input.pause;
+    }
 };
 
 pub const Frame = struct {
@@ -447,18 +453,18 @@ const menu_presses = .{ "panel", "model", "part", "pattern", "tune", "confirm", 
 const frame_presses = .{ "advance", "restart" };
 
 const ActionBinding = struct { field: sim.Input.Field, binding: Binding, held: bool = false };
-const action_bindings = [_]ActionBinding{
+pub const action_bindings = [_]ActionBinding{
     .{ .field = .attack, .binding = bindings.attack },
     .{ .field = .heavy, .binding = bindings.heavy },
     .{ .field = .swap_weapon, .binding = bindings.swap_weapon },
     .{ .field = .swap_left, .binding = bindings.swap_left },
-    .{ .field = .parry, .binding = bindings.parry },
     .{ .field = .guard, .binding = bindings.guard, .held = true },
+    .{ .field = .parry, .binding = bindings.parry },
     .{ .field = .roll, .binding = bindings.roll },
-    .{ .field = .toggle_lock, .binding = bindings.lock },
-    .{ .field = .interact, .binding = bindings.interact },
     .{ .field = .drink_flask, .binding = bindings.drink_flask },
     .{ .field = .cycle_flask, .binding = bindings.cycle_flask },
+    .{ .field = .interact, .binding = bindings.interact },
+    .{ .field = .toggle_lock, .binding = bindings.lock },
 };
 
 fn desktopActions(input: *sim.Input, shift: bool) void {

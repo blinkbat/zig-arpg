@@ -188,7 +188,6 @@ const Bake = struct {
     replacements: grove.BatchSet = .initFull(),
     stamp: u64,
     ground_serial: u64,
-    ground: ?*arena.terrain.Ground = null,
     result: anyerror!void = error.BakePending,
     done: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
@@ -200,14 +199,13 @@ const Bake = struct {
 
     fn generate(b: *Bake) !void {
         const ground = try gpa.create(arena.terrain.Ground);
-        b.ground = ground;
+        defer gpa.destroy(ground);
         ground.buildEditorSurface(&b.mesh.world);
         try b.mesh.generateSelectedOn(ground, b.replacements);
     }
 
     fn destroy(b: *Bake) void {
         b.mesh.deinit();
-        if (b.ground) |ground| gpa.destroy(ground);
         gpa.destroy(b);
     }
 
@@ -337,8 +335,8 @@ pub const View = struct {
         view.seats = seatHash(e);
     }
 
-    pub fn loadLayout(view: *View, map: *const world.World, ground: *const arena.terrain.Ground, area: *arena.Arena) !bool {
-        const same_geometry = try area.loadEditorOn(map, ground);
+    pub fn loadLayout(view: *View, map: *const world.World, ground: *const arena.terrain.Ground, area: *arena.Arena, cuts_state: arena.CutState) !bool {
+        const same_geometry = try area.loadEditorOn(map, ground, cuts_state);
         view.layout_ground_serial = ground.serial;
         view.layout_area_serial = area.groundMap().serial;
         view.layout_revision = null;
@@ -346,10 +344,11 @@ pub const View = struct {
     }
 
     fn stageLayout(view: *View, e: *const editor.Editor, ground: *const arena.terrain.Ground, area: *arena.Arena, copy_surface: bool) !bool {
+        const cuts_state: arena.CutState = if (view.cutsCurrent(CutsRevision.of(e, area))) .current else .sync;
         const same_geometry = if (copy_surface)
-            try view.loadLayout(&e.map, ground, area)
+            try view.loadLayout(&e.map, ground, area, cuts_state)
         else
-            try area.refreshEditorLayout(&e.map);
+            try area.refreshEditorLayout(&e.map, cuts_state);
         view.layout_revision = LayoutRevision.of(e, area);
         view.synced_cuts = CutsRevision.of(e, area);
         return same_geometry;
@@ -357,9 +356,13 @@ pub const View = struct {
 
     fn syncCuts(view: *View, e: *const editor.Editor, area: *arena.Arena) !void {
         const revision = CutsRevision.of(e, area);
-        if (view.synced_cuts) |synced| if (std.meta.eql(synced, revision)) return;
+        if (view.cutsCurrent(revision)) return;
         try area.syncCuts(e.map.placements.items);
         view.synced_cuts = revision;
+    }
+
+    fn cutsCurrent(view: *const View, revision: CutsRevision) bool {
+        return if (view.synced_cuts) |synced| std.meta.eql(synced, revision) else false;
     }
 
     fn matchesLayoutGround(view: *const View, ground: *const arena.terrain.Ground, area: *const arena.Arena) bool {
@@ -594,7 +597,19 @@ pub const View = struct {
             if (kept_actors) |base| list.len = base.actors.get(cap) else list.* = .{};
         }
         var c = Collection{ .recipes = recipes };
-        for (e.map.placements.items) |p| try view.collectOne(p, e.builtGround(), &c, area, kept_actors == null);
+        const ground = e.builtGround();
+        const live = view.live.keys();
+        var sorted_ids: [32]u32 = undefined;
+        if (kept_actors != null and live.len <= @min(sorted_ids.len, e.map.placements.items.len / 16)) {
+            const ids = sorted_ids[0..live.len];
+            @memcpy(ids, live);
+            std.mem.sort(u32, ids, {}, std.sort.asc(u32));
+            for (ids) |id| {
+                if (e.map.at(id)) |p| try view.collectOne(p, ground, &c, area, false);
+            }
+        } else {
+            for (e.map.placements.items) |p| try view.collectOne(p, ground, &c, area, kept_actors == null);
+        }
         const base = view.measure();
         try view.collectPreview(e, &c, area);
         view.trimSpecimens(c.specimens_used);
@@ -650,16 +665,15 @@ pub const View = struct {
 
     fn collectOne(view: *View, p: Placement, ground: *const arena.terrain.Ground, c: *Collection, area: *arena.Arena, collect_actors: bool) !void {
         if (!grove.baked(p.kind)) {
-            if (!collect_actors or p.kind == .location) return;
-            if (p.kind.bridge()) {
-                actorList(view, .bridges).append(arena.bridge.Span.layout(p, ground, area.cuts().fitting(p))) catch {};
-                return;
+            if (!collect_actors) return;
+            const cap = arena.PlacementCap.of(p.kind) orelse return;
+            if (actorOwner(cap) == null) return;
+            switch (cap) {
+                .bridges => actorList(view, .bridges).append(arena.bridge.Span.layout(p, ground, area.cuts().fitting(p))) catch {},
+                .caves => if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(at)) catch {},
+                else => view.collectActor(cap, ground.seat(p), area.cuts().fitting(p), ground),
             }
-            if (p.kind.cliff()) {
-                if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(at)) catch {};
-                return;
-            }
-            return view.collectActor(arena.PlacementCap.of(p.kind).?, ground.seat(p), area.cuts().fitting(p), ground);
+            return;
         }
         if (p.id != world.unplaced_id and !view.live.contains(p.id)) return;
         const batch = try view.specimen(p, c, area);
@@ -690,8 +704,7 @@ pub const View = struct {
             .gates => actorList(view, .gates).append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
             .braziers => actorList(view, .braziers).append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
             .spawns => actorList(view, .spawns).append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
-            .ramps, .ladders => {},
-            .trees, .ruins, .props, .caves, .bridges, .locations => unreachable,
+            .ramps, .ladders, .trees, .ruins, .props, .caves, .bridges, .locations => unreachable,
         }
     }
 
@@ -887,11 +900,15 @@ const LocationOutline = struct {
 
     fn side(o: LocationOutline, a: [2]f32, b: [2]f32) !void {
         const steps = edgeSteps(o.e, a, b);
+        const first = o.listed.outlines.segments.items.len;
         var from = o.e.overlayPoint(a[0], a[1]);
         for (1..steps + 1) |i| {
             const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
             const to = o.e.overlayPoint(std.math.lerp(a[0], b[0], t), std.math.lerp(a[1], b[1], t));
-            try o.listed.side(from, to);
+            const segments = o.listed.outlines.segments.items;
+            if (segments.len > first and segments[segments.len - 1].a.y == to.y and from.y == to.y) {
+                segments[segments.len - 1].b = to;
+            } else try o.listed.side(from, to);
             from = to;
         }
     }
@@ -1061,7 +1078,8 @@ test "a fixture-only bake reuses the current surface and refreshes arena cache i
     defer view.deinit();
     const previous_serial = area.groundMap().serial;
     try view.startBake(&e, &renderer.grove, .{}, area);
-    try std.testing.expect(view.bake.?.thread == null and view.bake.?.ground == null);
+    try std.testing.expect(view.bake.?.thread == null);
+    try std.testing.expectEqual(@as(usize, 0), view.bake.?.replacements.count());
     view.finishBake(&e, &renderer, area);
     try std.testing.expectEqual(@as(usize, 1), view.bakes);
     try std.testing.expectEqual(@as(f32, 2), area.gates()[0].x);
@@ -1377,7 +1395,7 @@ test "a rolling boulder arrow points to its impact inside the playable floor" {
     try std.testing.expectEqual(impact.z, arrow.b.z);
 }
 
-test "a flat location uses one segment per edge and raised terrain retains the samples" {
+test "location outlines merge level spans and preserve height transitions" {
     var e = editor.Editor.init(null);
     defer e.deinit();
     _ = try e.place(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 20, .d = 20 } });
@@ -1394,8 +1412,16 @@ test "a flat location uses one segment per edge and raised terrain retains the s
     e.ground_stale = true;
     _ = e.groundNow();
     try outlines.track(&e, null, &.{});
-    try std.testing.expectEqual(4 * arena.terrain.halfCellSteps(20, 0), outlines.segments.items.len);
-    try std.testing.expect(outlines.segments.items[40].a.y > corners[0].y);
+    try std.testing.expect(outlines.segments.items.len <= 8);
+    const raised = e.overlayPoint(0, -10).y;
+    try std.testing.expect(raised > corners[0].y);
+    var reached_raise = false;
+    for (outlines.segments.items, 0..) |segment, i| {
+        const next = outlines.segments.items[(i + 1) % outlines.segments.items.len];
+        try std.testing.expectEqual(segment.b, next.a);
+        reached_raise = reached_raise or segment.a.y == raised;
+    }
+    try std.testing.expect(reached_raise);
 }
 
 test "a moving ghost re-collected alone matches a full collection" {
@@ -1438,16 +1464,33 @@ test "a baked placement move keeps unrelated actors until their inputs change" {
     var e = editor.Editor{};
     defer e.deinit();
     const tree = try e.place(.{ .kind = .tree, .x = -3, .z = 0 });
+    const snag = try e.place(.{ .kind = .snag, .x = -6, .z = 0 });
     const bird = try e.place(.{ .kind = .bird, .x = 3, .z = 0 });
+    for (0..29) |_| _ = try e.map.add(.{ .kind = .grass, .x = 2, .z = 3 });
     _ = e.groundNow();
     var view = View{};
     defer view.deinit();
     try view.collect(&e, .{}, area);
     view.game.birds.slice()[0].flight = 0.5;
-    e.map.get(tree).?.x -= 1;
-    e.touchGeometry(tree, .tree);
+    var collection = Collection{ .recipes = .{} };
+    for ([_]u32{ snag, tree }) |id| {
+        const p = e.map.get(id).?;
+        p.x -= 1;
+        e.touchGeometry(id, p.kind);
+        try view.live.put(gpa, id, 1);
+        const key = Key.of(p.*, &collection, area);
+        const batch = try grove.localBatch(p.*, collection.recipes, area.cuts().fitting(p.*));
+        try view.specimens.put(gpa, key, .{ .batch = batch, .used = 0 });
+    }
     try view.collect(&e, .{}, area);
     try std.testing.expectEqual(@as(?f32, 0.5), view.game.birds.constSlice()[0].flight);
+    const sparse = try std.testing.allocator.dupe(Draw, view.draws.items);
+    defer std.testing.allocator.free(sparse);
+    try std.testing.expect(sparse.len > 1);
+    view.last_collection = null;
+    try view.collect(&e, .{}, area);
+    try std.testing.expectEqualDeep(sparse, view.draws.items);
+    view.game.birds.slice()[0].flight = 0.5;
     e.map.get(bird).?.x += 1;
     e.touchGeometry(bird, .bird);
     try view.collect(&e, .{}, area);

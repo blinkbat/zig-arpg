@@ -25,6 +25,7 @@ const wood = @import("trunks.zig");
 const scenery = @import("scenery.zig");
 const foes = @import("foe_kind.zig");
 const wardrobe = @import("wardrobe.zig");
+const cave = @import("cave.zig");
 pub const bridge = @import("bridge.zig");
 pub const floor_y = masonry.floor_y;
 pub const pillar_x: f32 = 1.4;
@@ -73,7 +74,13 @@ pub const BridgeFalls = std.BoundedArray(?f32, PlacementCap.limit(.bridges));
 pub const GateLifts = std.BoundedArray(?f32, max_gates);
 const BoulderFall = struct { id: u32, age: f32 };
 pub const BoulderFalls = std.BoundedArray(BoulderFall, max_props);
+pub const LayoutProgress = struct {
+    bridges: BridgeFalls = .{},
+    gates: GateLifts = .{},
+    boulders: BoulderFalls = .{},
+};
 pub const OccupiedLadders = std.StaticBitSet(terrain.max_ladders);
+pub const CutState = enum { sync, current };
 
 pub const PlacementCap = enum {
     gates, braziers, ruins, trees, spawns, ramps, ladders, birds, schools, rats, items, chests, crystals, props, caves, bridges, locations,
@@ -190,19 +197,20 @@ pub const Gate = struct {
     }
 
     pub fn lintel(g: Gate) ?Block {
-        if (g.iron) return null;
-        const c = g.lintelCenter();
-        return .{ .x = c.x, .z = c.z, .w = lintel_size.x / 2, .d = lintel_size.z / 2, .top = c.y + lintel_size.y / 2, .bottom = c.y - lintel_size.y / 2, .turn = g.turn };
+        return if (g.iron) null else g.overhead();
     }
 
     pub fn panel(g: Gate) ?Block {
-        if (!g.iron) return null;
-        const bottom = floor_y + g.y + iron_height * ease(g.lift orelse 0, 0, 1);
-        return .{ .x = g.x, .z = g.z, .w = iron_width, .d = 0.075, .top = bottom + iron_height, .bottom = bottom, .turn = g.turn };
+        return if (g.iron) g.overhead() else null;
     }
 
-    pub fn overhead(g: Gate) [2]?Block {
-        return .{ g.lintel(), g.panel() };
+    pub fn overhead(g: Gate) Block {
+        if (g.iron) {
+            const bottom = floor_y + g.y + iron_height * ease(g.lift orelse 0, 0, 1);
+            return .{ .x = g.x, .z = g.z, .w = iron_width, .d = 0.075, .top = bottom + iron_height, .bottom = bottom, .turn = g.turn };
+        }
+        const c = g.lintelCenter();
+        return .{ .x = c.x, .z = c.z, .w = lintel_size.x / 2, .d = lintel_size.z / 2, .top = c.y + lintel_size.y / 2, .bottom = c.y - lintel_size.y / 2, .turn = g.turn };
     }
 
     pub fn spansBody(box: Block, feet: f32) bool {
@@ -217,10 +225,8 @@ pub const Gate = struct {
         return blocks;
     }
 
-    fn solids(g: Gate) std.BoundedArray(Block, stone_count) {
-        var blocks = g.frame();
-        if (g.panel()) |box| blocks.appendAssumeCapacity(box);
-        return blocks;
+    fn solids(g: Gate) [stone_count]Block {
+        return g.pillars() ++ [1]Block{g.overhead()};
     }
 };
 
@@ -245,6 +251,7 @@ pub const Brazier = struct {
     const bowl_fire = Fire{ .light = 1, .smoke = 1, .flame_width = 0.83, .flame_rise = 0.59 };
     const torch_fire = Fire{ .light = 0.42, .smoke = 0.48, .flame_width = 0.235, .flame_rise = 0.38 };
     const torch_strike_half: f32 = 0.065;
+    const torch_radius: f32 = 0.09;
 
     pub fn fire(b: Brazier) Fire {
         return switch (b.kind) {
@@ -286,7 +293,7 @@ pub const Brazier = struct {
     }
 
     pub fn world(b: Brazier, p: V) V {
-        const math = @import("raylib").math;
+        const math = rl.math;
         const up = math.vector3Scale(b.axis_y, (p.y - floor_y) * b.scale);
         const side = math.vector3Scale(b.axis_x, p.x * b.scale);
         const forward = math.vector3Scale(b.axis_z, p.z * b.scale);
@@ -294,7 +301,7 @@ pub const Brazier = struct {
     }
 
     fn local(b: Brazier, p: V) V {
-        const math = @import("raylib").math;
+        const math = rl.math;
         const d = math.vector3Scale(math.vector3Subtract(p, b.foot), 1 / b.scale);
         return v(math.vector3DotProduct(d, b.axis_x), floor_y + math.vector3DotProduct(d, b.axis_y), math.vector3DotProduct(d, b.axis_z));
     }
@@ -333,10 +340,10 @@ pub const Ruin = struct {
 
 pub const Pickup = struct {
     pos: V,
-    item: world.Item,
+    loot: world.Loot,
 
     pub fn of(p: world.Placement) Pickup {
-        return .{ .pos = standing(p), .item = p.item };
+        return .{ .pos = standing(p), .loot = p.loot };
     }
 };
 
@@ -346,21 +353,29 @@ pub const Chest = struct {
     // The ground it stands on, above the floor.
     y: f32 = 0,
     turn: masonry.Turn = .{},
-    item: world.Item = .cracked_soul,
+    loot: world.Loot = .default,
 
     pub const Anchor = struct {
         x: f32,
         z: f32,
         item: world.Item,
         y: ?f32 = null,
+        loot: ?world.Loot = null,
+        turn: ?masonry.Turn = null,
+
+        pub fn contents(a: Anchor) world.Loot {
+            return a.loot orelse .one(a.item);
+        }
 
         pub fn matches(a: Anchor, c: Chest) bool {
-            return c.x == a.x and c.z == a.z and c.item == a.item and (a.y == null or c.y == a.y.?);
+            if (c.x != a.x or c.z != a.z or !a.contents().eql(c.loot) or (a.y != null and c.y != a.y.?)) return false;
+            const turn = a.turn orelse return true;
+            return std.math.approxEqAbs(f32, c.turn.c, turn.c, 0.000001) and std.math.approxEqAbs(f32, c.turn.s, turn.s, 0.000001);
         }
     };
 
     pub fn anchor(c: Chest) Anchor {
-        return .{ .x = c.x, .z = c.z, .item = c.item, .y = c.y };
+        return .{ .x = c.x, .z = c.z, .item = c.loot.first().?, .y = c.y, .loot = if (c.loot.total() == 1) null else c.loot };
     }
 
     pub fn block(c: Chest) Block {
@@ -594,6 +609,7 @@ test "solid boulder landings rebuild waypoints only when pursuit needs a detour"
     const group = try map.add(.{ .kind = .location, .x = 0, .z = 4, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
     _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .location_name = name });
     _ = try map.add(.{ .kind = .boulder, .x = 3, .z = 0, .lift = -1, .scale = 0.2, .location_name = name });
+    _ = try map.add(.{ .kind = .pib, .x = 8, .z = 8 });
     const area = try Arena.create();
     defer area.destroy();
     try area.load(&map);
@@ -632,8 +648,8 @@ test "restoring boulder falls seats the start against landed collision" {
     _ = area.advanceBoulders(v(4, 0, 0), DropBoulder.fall_time);
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
     try std.testing.expectEqual(@as(f32, 0), area.dropBoulders()[1].lift());
-    const falls = area.boulderFalls();
-    _ = try area.loadPlayablePrepared(&map, .{ .boulder_falls = falls.constSlice() }, {}, struct {
+    const progress = area.layoutProgress();
+    _ = try area.loadPlayablePrepared(&map, .{ .progress = &progress }, {}, struct {
         fn run(_: void, _: *const wardrobe.Cuts, _: *const terrain.Ground) !void {}
     }.run);
     try std.testing.expect(!std.meta.eql(original, area.heroStart()));
@@ -656,19 +672,25 @@ test "only an enabled collapse rule overrides a boulder's location trigger" {
     defer area.destroy();
     try area.loadPlayable(&map, null);
     try std.testing.expect(!area.advanceBoulders(v(4, 0, 0), DropBoulder.fall_time).isSet(0));
+    const flag = try map.script.addFlag();
+    rule.conditions.values.appendAssumeCapacity(.{ .kind = .flag_on, .target = flag });
+    rule.conditions.values.appendAssumeCapacity(.{ .kind = .flag_off, .target = flag });
+    try area.loadPlayable(&map, null);
+    try std.testing.expect(area.advanceBoulders(v(4, 0, 0), DropBoulder.fall_time).isSet(0));
+    rule.conditions.values.len = 0;
     rule.enabled = false;
     try area.loadPlayable(&map, null);
     try std.testing.expect(area.advanceBoulders(v(4, 0, 0), DropBoulder.fall_time).isSet(0));
 }
 
 pub fn chestOf(p: world.Placement) Chest {
-    return .{ .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .item = p.item };
+    return .{ .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .loot = p.loot };
 }
 
 pub const Layout = struct {
     showers: bool = false,
     underground: bool = false,
-    caves: std.BoundedArray(@import("cave.zig").Site, PlacementCap.limit(.caves)) = .{},
+    caves: std.BoundedArray(cave.Site, PlacementCap.limit(.caves)) = .{},
     floor: world.Floor = .of(world.default_floor, world.default_floor),
     start: V = v(0, 0, 0),
     start_yaw: f32 = 0,
@@ -761,12 +783,21 @@ pub const Layout = struct {
         }
     }
 
+    fn nearBounds(a: V, b: V) buckets.Rect {
+        return .{ .x0 = @min(a.x, b.x), .z0 = @min(a.z, b.z), .x1 = @max(a.x, b.x), .z1 = @max(a.z, b.z) };
+    }
+
     fn nearIn(cells: anytype, count: usize, a: V, b: V, pad: f32) buckets.Near {
-        return cells.near(@min(a.x, b.x), @min(a.z, b.z), @max(a.x, b.x), @max(a.z, b.z), pad, count);
+        const bounds = nearBounds(a, b);
+        return cells.near(bounds.x0, bounds.z0, bounds.x1, bounds.z1, pad, count);
     }
 
     pub fn blocksNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
         return nearIn(&c.block_cells, c.blocks.len, a, b, pad);
+    }
+
+    pub fn anyBlockNear(c: *const Layout, a: V, b: V, pad: f32, context: anytype, comptime hit: fn (@TypeOf(context), usize) bool) bool {
+        return c.block_cells.anyNear(nearBounds(a, b), pad, c.blocks.len, context, hit);
     }
 
     pub fn treesNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
@@ -897,7 +928,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
     if (p.kind != .brazier) {
         const head = b.torchHead();
         b.pos = b.world(head);
-        b.radius = 0.09 * p.scale;
+        b.radius = Brazier.torch_radius * p.scale;
         b.contact = b.pos;
         const bottom = b.world(b.torchFoot());
         const half = Brazier.torch_strike_half * b.scale;
@@ -1131,7 +1162,7 @@ pub const Arena = struct {
         return self.loaded_layout.underground;
     }
 
-    pub fn caves(self: *const Arena) []const @import("cave.zig").Site {
+    pub fn caves(self: *const Arena) []const cave.Site {
         return self.loaded_layout.caves.constSlice();
     }
 
@@ -1199,7 +1230,7 @@ pub const Arena = struct {
         if (moved) self.refreshLadders();
     }
 
-    pub fn gateLifts(self: *const Arena) GateLifts {
+    fn gateLifts(self: *const Arena) GateLifts {
         var lifts: GateLifts = .{};
         for (self.gates()) |gate| lifts.appendAssumeCapacity(gate.lift);
         return lifts;
@@ -1271,7 +1302,7 @@ pub const Arena = struct {
         return if (count == 0) null else sum.scale(1 / count);
     }
 
-    pub fn boulderFalls(self: *const Arena) BoulderFalls {
+    fn boulderFalls(self: *const Arena) BoulderFalls {
         var falls: BoulderFalls = .{};
         for (self.dropBoulders()) |*b| {
             if (b.age) |age| falls.appendAssumeCapacity(.{ .id = b.id, .age = age });
@@ -1425,8 +1456,8 @@ pub const Arena = struct {
     fn noMapPrepare(_: void, _: *const wardrobe.Cuts, _: *const terrain.Ground) !void {}
 
     pub fn loadPrepared(self: *Arena, w: *const world.World, recipes: Recipes, context: anytype, comptime prepare: anytype) !void {
-        try self.stageUsing(w, null, &self.loaded_layout.cuts, recipes);
-        try self.activatePrepared(recipes, true, context, prepare);
+        try self.stageUsing(w, null, &self.loaded_layout.cuts, recipes, .sync);
+        try self.activatePrepared(recipes, true, null, context, prepare);
     }
 
     pub fn loadPlayable(self: *Arena, w: *const world.World, target: ?V) !void {
@@ -1447,35 +1478,25 @@ pub const Arena = struct {
         retained: ?*const wardrobe.Cuts = null,
         recipes: ?Recipes = null,
         door: ?u32 = null,
-        bridge_falls: []const ?f32 = &.{},
-        gate_lifts: []const ?f32 = &.{},
-        boulder_falls: []const BoulderFall = &.{},
+        progress: ?*const LayoutProgress = null,
+        routes: ?RouteHandoff = null,
         prepare_navigation: bool = true,
     };
 
-    pub fn loadPlayablePrepared(self: *Arena, w: *const world.World, options: PlayableOptions, context: anytype, comptime prepare: anytype) !?@import("cave.zig").Site {
+    pub const RouteHandoff = struct {
+        returning: ?*Routes,
+        departing: *?Routes,
+    };
+
+    pub fn layoutProgress(self: *const Arena) LayoutProgress {
+        return .{ .bridges = self.bridgeFalls(), .gates = self.gateLifts(), .boulders = self.boulderFalls() };
+    }
+
+    pub fn loadPlayablePrepared(self: *Arena, w: *const world.World, options: PlayableOptions, context: anytype, comptime prepare: anytype) !?cave.Site {
         const recipes = options.recipes orelse self.trunk_recipes;
-        try self.stageUsing(w, null, options.retained orelse &self.loaded_layout.cuts, recipes);
+        try self.stageUsing(w, null, options.retained orelse &self.loaded_layout.cuts, recipes, .sync);
         const ground = self.stagingGround();
-        const dropped = self.staging.drop_boulders.slice();
-        if (options.boulder_falls.len != 0) {
-            for (dropped) |*boulder| {
-                for (options.boulder_falls) |fall| {
-                    if (boulder.id != fall.id) continue;
-                    boulder.age = fall.age;
-                    break;
-                }
-            }
-            self.staging.syncBoulders();
-        }
-        if (options.bridge_falls.len != 0) {
-            std.debug.assert(self.staging.bridges.len == options.bridge_falls.len);
-            _ = self.staging.restoreBridgeFalls(options.bridge_falls);
-        }
-        self.staging.restoreGateLifts(options.gate_lifts);
-        if (options.boulder_falls.len != 0 or options.bridge_falls.len != 0 or options.gate_lifts.len != 0) {
-            _ = ground.closeLadders(@as(*const Layout, self.staging), clearOfProps);
-        }
+        if (options.progress) |progress| self.restoreLayoutProgress(progress, ground);
         const door = if (options.door) |id| try doorIn(self.staging, id) else null;
         const start = startIn(self.staging, ground, options.target orelse self.staging.start) orelse
             if (options.fallback_target) |fallback|
@@ -1486,23 +1507,56 @@ pub const Arena = struct {
             site.landing()
         else
             return error.BlockedStart;
-        try self.activatePrepared(recipes, options.prepare_navigation, context, prepare);
+        try self.activatePrepared(recipes, options.prepare_navigation, options.routes, context, prepare);
         return door;
     }
 
-    fn activatePrepared(self: *Arena, recipes: Recipes, prepare_navigation: bool, context: anytype, comptime prepare: anytype) !void {
-        var routes: Routes = if (prepare_navigation) try self.prepareRoutes() else .{};
-        errdefer routes.deinit();
-        try prepare(context, &self.staging.cuts, self.stagingGround());
-        self.trunk_recipes = recipes;
-        self.activate(routes);
+    fn restoreLayoutProgress(self: *Arena, progress: *const LayoutProgress, ground: *terrain.Ground) void {
+        const staged = self.staging;
+        if (progress.boulders.len != 0) {
+            for (staged.drop_boulders.slice()) |*boulder| {
+                for (progress.boulders.constSlice()) |fall| {
+                    if (boulder.id != fall.id) continue;
+                    boulder.age = fall.age;
+                    break;
+                }
+            }
+            staged.syncBoulders();
+        }
+        if (progress.bridges.len != 0) {
+            std.debug.assert(staged.bridges.len == progress.bridges.len);
+            _ = staged.restoreBridgeFalls(progress.bridges.constSlice());
+        }
+        staged.restoreGateLifts(progress.gates.constSlice());
+        if (progress.boulders.len != 0 or progress.bridges.len != 0 or progress.gates.len != 0) {
+            _ = ground.closeLadders(@as(*const Layout, staged), clearOfProps);
+        }
     }
 
-    pub fn arrivalDoor(self: *const Arena, id: u32) !@import("cave.zig").Site {
+    fn activatePrepared(self: *Arena, recipes: Recipes, prepare_navigation: bool, handoff: ?RouteHandoff, context: anytype, comptime prepare: anytype) !void {
+        if (prepare_navigation) self.stagingGround().prepareRoutes();
+        const prepare_waypoints = prepare_navigation and self.staging.spawns.len != 0;
+        const returning = if (prepare_navigation and handoff != null) handoff.?.returning else null;
+        var routes: Routes = if (returning) |cached| cached.* else if (prepare_waypoints) try Routes.build(self.staging) else .{};
+        errdefer if (returning == null) routes.deinit();
+        try prepare(context, &self.staging.cuts, self.stagingGround());
+        if (returning) |cached| cached.* = .{};
+        if (handoff) |swap| {
+            if (!self.navigation.routes_dirty and self.navigation.routes.points.len != 0) {
+                swap.departing.* = self.navigation.routes;
+                self.navigation.routes = .{};
+            }
+        }
+        self.trunk_recipes = recipes;
+        self.activate(routes);
+        if (prepare_navigation and !prepare_waypoints and returning == null) self.navigation.invalidateRoutes();
+    }
+
+    pub fn arrivalDoor(self: *const Arena, id: u32) !cave.Site {
         return doorIn(self.loaded_layout, id);
     }
 
-    fn doorIn(layout: *const Layout, id: u32) !@import("cave.zig").Site {
+    fn doorIn(layout: *const Layout, id: u32) !cave.Site {
         for (layout.caves.constSlice()) |*site| {
             if (site.id != id or !site.hasMouth()) continue;
             if (!clearOfProps(layout, site.landing())) return error.BlockedDoor;
@@ -1516,24 +1570,24 @@ pub const Arena = struct {
     }
 
     pub fn loadEditorWithRecipes(self: *Arena, w: *const world.World, recipes: Recipes) !void {
-        _ = try self.loadEditorSurface(w, null, recipes);
+        _ = try self.loadEditorSurface(w, null, recipes, .sync);
     }
 
-    pub fn loadEditorOn(self: *Arena, w: *const world.World, built: *const terrain.Ground) !bool {
-        return self.loadEditorSurface(w, built, self.trunk_recipes);
+    pub fn loadEditorOn(self: *Arena, w: *const world.World, built: *const terrain.Ground, cuts_state: CutState) !bool {
+        return self.loadEditorSurface(w, built, self.trunk_recipes, cuts_state);
     }
 
-    fn loadEditorSurface(self: *Arena, w: *const world.World, built: ?*const terrain.Ground, recipes: Recipes) !bool {
-        try self.stageUsing(w, built, &self.loaded_layout.cuts, recipes);
+    fn loadEditorSurface(self: *Arena, w: *const world.World, built: ?*const terrain.Ground, recipes: Recipes, cuts_state: CutState) !bool {
+        try self.stageUsing(w, built, &self.loaded_layout.cuts, recipes, cuts_state);
         const same_map_geometry = self.staging.sameStoneGeometry(self.loaded_layout);
         self.trunk_recipes = recipes;
         self.activate(.{});
         return same_map_geometry;
     }
 
-    pub fn refreshEditorLayout(self: *Arena, w: *const world.World) !bool {
+    pub fn refreshEditorLayout(self: *Arena, w: *const world.World, cuts_state: CutState) !bool {
         const ground = &self.grounds[self.current_ground];
-        try self.stageLayout(w, ground, &self.loaded_layout.cuts, self.trunk_recipes);
+        try self.stageLayout(w, ground, &self.loaded_layout.cuts, self.trunk_recipes, cuts_state);
         _ = ground.closeLadders(@as(*const Layout, self.staging), clearOfProps);
         const same_map_geometry = self.staging.sameStoneGeometry(self.loaded_layout);
         self.activateLayout(.{});
@@ -1541,24 +1595,33 @@ pub const Arena = struct {
     }
 
     pub fn validateEditor(self: *Arena, w: *const world.World) !void {
-        try self.stageUsing(w, null, &self.loaded_layout.cuts, self.trunk_recipes);
+        try self.stageUsing(w, null, &self.loaded_layout.cuts, self.trunk_recipes, .sync);
     }
 
     fn stagingGround(self: *Arena) *terrain.Ground {
         return &self.grounds[1 - self.current_ground];
     }
 
-    fn stageUsing(self: *Arena, w: *const world.World, built: ?*const terrain.Ground, retained: *const wardrobe.Cuts, recipes: Recipes) !void {
+    fn stageUsing(self: *Arena, w: *const world.World, built: ?*const terrain.Ground, retained: *const wardrobe.Cuts, recipes: Recipes, cuts_state: CutState) !void {
         const ground = self.stagingGround();
         if (built) |surface| ground.copySurface(surface) else ground.buildSurface(w);
-        try self.stageLayout(w, ground, retained, recipes);
+        try self.stageLayout(w, ground, retained, recipes, cuts_state);
         _ = ground.closeLadders(@as(*const Layout, self.staging), clearOfProps);
     }
 
-    fn stageLayout(self: *Arena, w: *const world.World, ground: *const terrain.Ground, retained: *const wardrobe.Cuts, recipes: Recipes) !void {
-        if (w.count(.ladder) > PlacementCap.limit(.ladders)) return error.TooManyLadders;
-        if (w.count(.ramp) > PlacementCap.limit(.ramps)) return error.TooManyRamps;
-        if (w.count(.location) > PlacementCap.limit(.locations)) return error.TooManyLocations;
+    fn stageLayout(self: *Arena, w: *const world.World, ground: *const terrain.Ground, retained: *const wardrobe.Cuts, recipes: Recipes, cuts_state: CutState) !void {
+        var ladders: usize = 0;
+        var ramps: usize = 0;
+        var locations: usize = 0;
+        for (w.placements.items) |*p| switch (p.kind) {
+            .ladder => ladders += 1,
+            .ramp => ramps += 1,
+            .location => locations += 1,
+            else => {},
+        };
+        if (ladders > PlacementCap.limit(.ladders)) return error.TooManyLadders;
+        if (ramps > PlacementCap.limit(.ramps)) return error.TooManyRamps;
+        if (locations > PlacementCap.limit(.locations)) return error.TooManyLocations;
         const next = self.staging;
         next.* = .{ .floor = ground.floor(), .start = ground.startPosition(w.start), .start_yaw = w.start.yaw, .cuts = retained.* };
         next.showers = w.climate == .showers;
@@ -1566,7 +1629,7 @@ pub const Arena = struct {
         var cave_count: usize = 0;
         const DropTrigger = struct { name: []const u8, placement: ?*const world.Placement, scripted: bool };
         var drop_triggers: std.BoundedArray(DropTrigger, max_props) = .{};
-        try next.cuts.sync(w.placements.items);
+        if (cuts_state == .sync) try next.cuts.sync(w.placements.items);
         for (w.placements.items) |*record| {
             const raw = record.*;
             const cap = PlacementCap.of(raw.kind) orelse continue;
@@ -1612,7 +1675,7 @@ pub const Arena = struct {
                 .caves => {
                     cave_count += 1;
                     if (cave_count > PlacementCap.limit(.caves)) return error.TooManyCaves;
-                    if (@import("cave.zig").site(raw, ground)) |at| next.caves.appendAssumeCapacity(at);
+                    if (cave.site(raw, ground)) |at| next.caves.appendAssumeCapacity(at);
                 },
                 .ramps, .ladders, .locations => {},
             }
@@ -1651,11 +1714,6 @@ pub const Arena = struct {
         for (next.braziers.constSlice()) |b| next.solids_front = @max(next.solids_front, b.contact.z + b.radius);
         for (next.blocks.constSlice()) |box| next.solids_front = @max(next.solids_front, box.z + box.extentZ());
         next.index();
-    }
-
-    fn prepareRoutes(self: *Arena) !Routes {
-        self.stagingGround().prepareRoutes();
-        return Routes.build(self.staging);
     }
 
     fn activate(self: *Arena, next_routes: Routes) void {
@@ -1705,7 +1763,7 @@ pub const Arena = struct {
     pub fn flightFloor(self: *Arena, p: V) f32 {
         var height = self.groundMap().top(p.x, p.z);
         for (self.gates()) |gate| {
-            for (gate.solids().constSlice()) |box| {
+            for (gate.solids()) |box| {
                 if (box.within(p.x, p.z, actor_radius)) height = @max(height, box.top - floor_y);
             }
         }
@@ -1859,7 +1917,7 @@ pub const Arena = struct {
             if (bridgeContact(a, b, span.collisionPose(), 0) != null) return false;
         }
         for (self.loaded_layout.gates.constSlice()) |gate| {
-            for (gate.solids().constSlice()) |box| {
+            for (gate.solids()) |box| {
                 var t = Interval{};
                 if (t.solid(a, b, box)) return false;
             }
@@ -2026,10 +2084,8 @@ fn pushFromBox(p: *V, box: Block, radius: f32) bool {
 fn pushFromOverhead(c: *const Layout, p: *V, feet: f32, radius: f32) bool {
     var pushed = false;
     for (c.gates.constSlice()) |gate| {
-        for (gate.overhead()) |obstacle| {
-            const box = obstacle orelse continue;
-            if (Gate.spansBody(box, feet) and pushFromBox(p, box, radius)) pushed = true;
-        }
+        const box = gate.overhead();
+        if (Gate.spansBody(box, feet) and pushFromBox(p, box, radius)) pushed = true;
     }
     var uneven = c.uneven_ruins.iterator(.{});
     while (uneven.next()) |i| {
@@ -2043,7 +2099,9 @@ fn pushFromOverhead(c: *const Layout, p: *V, feet: f32, radius: f32) bool {
     return pushed;
 }
 
-fn avoidProps(c: *const Layout, point: V, from_height: f32, radius: f32) ?V {
+const Supported = struct { pos: V, deck: ?f32 };
+
+fn avoidProps(c: *const Layout, point: V, from_height: f32, radius: f32) ?Supported {
     var p = point;
     var corrected = false;
     for (c.bridges.constSlice()) |span| {
@@ -2087,7 +2145,7 @@ fn avoidProps(c: *const Layout, point: V, from_height: f32, radius: f32) ?V {
         blocks.skipBelow(i + 1);
     }
     if (corrected and !clearOfPropsAbove(c, p, deck, radius)) return null;
-    return p;
+    return .{ .pos = p, .deck = deck };
 }
 
 fn clearOfProps(c: *const Layout, p: V) bool {
@@ -2160,9 +2218,9 @@ fn displaced(a: V, b: V) bool {
 }
 
 fn moveStep(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, radius: f32) V {
-    const p = slide(c, ground, from, next, radius);
-    if (bridgeSupport(c, p, from.y) != null) return p;
-    return landing(c, ground, from, p, radius) orelse from;
+    const step = slide(c, ground, from, next, radius) orelse Supported{ .pos = from, .deck = bridgeSupport(c, from, from.y) };
+    if (step.deck != null) return step.pos;
+    return landing(c, ground, from, step.pos, radius) orelse from;
 }
 
 fn bridgeSupport(c: *const Layout, p: V, height: f32) ?f32 {
@@ -2190,30 +2248,34 @@ fn landing(c: *const Layout, ground: *const terrain.Ground, from: V, p: V, radiu
     return q;
 }
 
-fn slide(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, radius: f32) V {
-    var p = avoidProps(c, next, from.y, radius) orelse return from;
+fn slide(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, radius: f32) ?Supported {
+    var support = avoidProps(c, next, from.y, radius) orelse return null;
+    var p = support.pos;
     const walkable = c.floor.inset(radius);
-    if (bridgeSupport(c, p, from.y)) |deck| {
-        if (!walkable.contains(p.x, p.z) or !ground.clearsAboveWithRadius(p.x, p.z, deck, radius)) return from;
-        return p;
+    if (support.deck) |deck| {
+        if (!walkable.contains(p.x, p.z) or !ground.clearsAboveWithRadius(p.x, p.z, deck, radius)) return null;
+        return support;
     }
     if (!ground.flat) {
         const props = p;
         const clear = ground.push(&p.x, &p.z, radius, from.y + terrain.climb);
-        if (!clear and !ground.fitsBodyWithRadius(p.x, p.z, from.y, radius)) return from;
+        if (!clear and !ground.fitsBodyWithRadius(p.x, p.z, from.y, radius)) return null;
         if (props.x != next.x or props.z != next.z or props.x != p.x or props.z != p.z) {
-            const again = avoidProps(c, p, from.y, radius) orelse return from;
-            if (displaced(again, p)) {
-                if (!ground.fitsBodyWithRadius(again.x, again.z, from.y, radius)) return from;
-                p = again;
+            const again = avoidProps(c, p, from.y, radius) orelse return null;
+            if (displaced(again.pos, p)) {
+                if (!ground.fitsBodyWithRadius(again.pos.x, again.pos.z, from.y, radius)) return null;
+                p = again.pos;
             }
+            support = again;
         }
     }
-    if (walkable.contains(p.x, p.z)) return p;
-    walkable.clamp(&p.x, &p.z);
-    if (!ground.fitsBodyWithRadius(p.x, p.z, from.y, radius)) return from;
-    if (!clearOfPropsAbove(c, p, null, radius)) return from;
-    return p;
+    if (!walkable.contains(p.x, p.z)) {
+        walkable.clamp(&p.x, &p.z);
+        if (!ground.fitsBodyWithRadius(p.x, p.z, from.y, radius)) return null;
+        if (!clearOfPropsAbove(c, p, null, radius)) return null;
+    }
+    if (support.pos.x == p.x and support.pos.z == p.z) return support;
+    return .{ .pos = p, .deck = bridgeSupport(c, p, from.y) };
 }
 
 // A negative signed distance lies inside a convex solid's face.
@@ -2236,7 +2298,7 @@ pub const Interval = struct {
 
     const ProfilePadding = struct { x_axis: V, y_axis: V, scale_gradient: V, radius: f32 };
 
-    fn clipProfile(t: *Interval, profile: []const @import("raylib").Vector2, a: @import("raylib").Vector2, b: @import("raylib").Vector2, scale_a: f32, scale_b: f32, comptime winding: enum { cw, ccw }, padding: ?ProfilePadding) bool {
+    fn clipProfile(t: *Interval, profile: []const rl.Vector2, a: rl.Vector2, b: rl.Vector2, scale_a: f32, scale_b: f32, comptime winding: enum { cw, ccw }, padding: ?ProfilePadding) bool {
         const sign: f32 = if (winding == .cw) -1 else 1;
         for (profile, 0..) |u, i| {
             const edge = profile[(i + 1) % profile.len].subtract(u);
@@ -2664,7 +2726,7 @@ test "a ladder needs room to step off on the floor before a body can mount or ro
     try scene.load(&w);
     try std.testing.expect(scene.ladderStart(from, v(1, 0, 0)) != null);
     try std.testing.expect(!std.meta.eql(from, scene.pursuitTarget(from, goal, true, null)));
-    const ladder = scene.groundMap().ladders.get(0);
+    const ladder = scene.groundMap().ladders.constSlice()[0];
     for ([_]V{ ladder.endpoint(.foot), ladder.endpoint(.top) }) |at| {
         _ = try w.add(.{ .kind = .pier, .x = at.x, .z = at.z, .shape = .{ .w = 0.5, .d = 0.4, .top = 2 } });
         try scene.load(&w);
@@ -2831,6 +2893,7 @@ test "the title validates and seats the hero before gameplay prepares routes" {
     defer scene.destroy();
     var map = try world.loadBundled(world.terrain_fixture);
     defer map.deinit();
+    _ = try map.add(.{ .kind = .pib, .x = 4, .z = 4 });
     map.start = .{ .x = 0, .z = -7 };
     try std.testing.expectError(error.BlockedStart, scene.loadTitle(&map, .{}));
     map.start = .{ .x = 3, .z = 4 };
@@ -2842,6 +2905,24 @@ test "the title validates and seats the hero before gameplay prepares routes" {
     try scene.loadPlayable(&map, null);
     try std.testing.expectEqual(title_start, scene.heroStart());
     try std.testing.expect(scene.navigation.routes.points.len > 0);
+}
+
+test "a foe-free playable map builds waypoints only when needed for a detour" {
+    var map = world.World{ .start = .{ .x = -4 } };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .brazier, .x = 0, .z = 0 });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.loadPlayable(&map, null);
+    try std.testing.expect(scene.navigation.routes_dirty and scene.navigation.routes.points.len == 0);
+
+    const clear = v(4, 0, 4);
+    try std.testing.expectEqual(clear, scene.pursuitTarget(v(-4, 0, 4), clear, false, null));
+    try std.testing.expect(scene.navigation.routes_dirty and scene.navigation.routes.points.len == 0);
+
+    const blocked = v(4, 0, 0);
+    try std.testing.expect(!std.meta.eql(blocked, scene.pursuitTarget(scene.heroStart(), blocked, false, null)));
+    try std.testing.expect(!scene.navigation.routes_dirty and scene.navigation.routes.points.len > 0);
 }
 
 test "arches admit a standing body, sight and blade through the doorway and block each at the jamb" {
@@ -2958,7 +3039,7 @@ test "solid scenery stops blades and sets flight clearance" {
     const scene = try Arena.create();
     defer scene.destroy();
     try scene.load(&map);
-    const box = scene.loaded_layout.props.get(0).box;
+    const box = scene.loaded_layout.props.constSlice()[0].box;
     const mid = (box.bottom + box.top) / 2;
     try std.testing.expect(!scene.clearStrike(v(2, mid, 0), v(6, mid, 0)));
     try std.testing.expect(scene.clearStrike(v(2, box.top + 0.1, 0), v(6, box.top + 0.1, 0)));

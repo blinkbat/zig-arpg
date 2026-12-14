@@ -113,6 +113,8 @@ pub const confirm = col(210, 222, 167, 255);
 pub const chosen = col(240, 206, 120, 255);
 pub const muted = col(187, 199, 180, 255);
 pub const warn = col(196, 84, 62, 255);
+pub const muted_ink = col(103, 105, 86, 255);
+pub const error_ink = col(145, 58, 43, 255);
 pub const water_blue = col(120, 190, 240, 255);
 pub const ghost_white = col(255, 255, 255, 220);
 pub const refused = col(230, 60, 50, 255);
@@ -139,8 +141,10 @@ pub fn text(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, color: rl
     @import("prompt_text.zig").draw(font, s, v2(x, y), size, 0, color, null);
 }
 
+const line_pitch = 22;
+
 pub fn lines(font: rl.Font, rows: [2][:0]const u8, x: f32, y: f32, size: f32, color: rl.Color) void {
-    for (rows, 0..) |s, i| text(font, s, x, y + 22 * @as(f32, @floatFromInt(i)), size, color);
+    for (rows, 0..) |s, i| text(font, s, x, y + line_pitch * @as(f32, @floatFromInt(i)), size, color);
 }
 
 pub fn centeredX(font: rl.Font, box: rl.Rectangle, s: [:0]const u8, size: f32) f32 {
@@ -203,13 +207,46 @@ pub fn tabColors(active: bool) RowColors {
 
 const step_signs = [_]bool{ false, true };
 
+pub fn stepLabel(plus: bool) [:0]const u8 {
+    return if (plus) "+" else "-";
+}
+
 pub fn stepButtons(font: rl.Font, context: anytype, comptime rect: fn (@TypeOf(context), bool) rl.Rectangle, colors: RowColors) void {
-    for (step_signs) |plus| button(font, rect(context, plus), if (plus) "+" else "-", colors, Size.button);
+    for (step_signs) |plus| button(font, rect(context, plus), stepLabel(plus), colors, Size.button);
 }
 
 pub fn stepAt(mouse: rl.Vector2, context: anytype, comptime rect: fn (@TypeOf(context), bool) rl.Rectangle) ?bool {
     for (step_signs) |plus| if (rl.checkCollisionPointRec(mouse, rect(context, plus))) return plus;
     return null;
+}
+
+const Key = @import("editor_input.zig").Key;
+
+const key_verbs = std.EnumArray(Key, [:0]const u8).init(.{
+    .delete = "delete",
+    .copy = "copy",
+    .paste = "paste",
+    .duplicate = "duplicate",
+    .reroll = "re-roll",
+    .undo = "undo",
+    .redo = "redo",
+    .save = "save",
+    .focus = "focus",
+    .playtest = "playtest",
+    .preview = "preview",
+    .isolate = "isolate",
+});
+
+pub const VerbCase = enum { lower, title };
+
+pub fn keyHint(comptime k: Key, comptime case: VerbCase) [:0]const u8 {
+    comptime {
+        const verb = key_verbs.get(k);
+        return switch (case) {
+            .lower => std.fmt.comptimePrint("{s} {s}", .{ k.hint(), verb }),
+            .title => std.fmt.comptimePrint("{s} {c}{s}", .{ k.hint(), std.ascii.toUpper(verb[0]), verb[1..] }),
+        };
+    }
 }
 
 pub fn choiceRect(v: hud.View, top: f32, i: usize) rl.Rectangle {

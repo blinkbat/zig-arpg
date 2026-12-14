@@ -9,7 +9,8 @@ const lighting = @import("lighting.zig");
 const wardrobe = @import("wardrobe.zig");
 const hud = @import("hud.zig");
 const calc = @import("calc.zig");
-pub const allocator = std.heap.page_allocator;
+const Routes = @import("arena_navigation.zig").Routes;
+pub const allocator = world.gpa;
 
 const fade_seconds: f32 = 0.32;
 const message_seconds: f32 = 3;
@@ -41,9 +42,7 @@ const Parked = struct {
     game: sim.Game,
     cuts: wardrobe.Cuts,
     start: sim.V,
-    bridge_falls: arena.BridgeFalls,
-    gate_lifts: arena.GateLifts,
-    boulder_falls: arena.BoulderFalls,
+    progress: arena.LayoutProgress,
 
     fn destroy(state: *Parked) void {
         state.game.deinit();
@@ -210,12 +209,14 @@ pub const Travel = struct {
     visits: std.ArrayListUnmanaged(*Visit) = .{},
     current: ?*Visit = null,
     root_game: ?*Parked = null,
+    route_cache: ?struct { owner: *Parked, routes: Routes } = null,
     root_returns: Returns = .{},
     pending_returns: []const ReturnMap = &.{},
     last_crystal: ?struct { visit: ?*Visit } = null,
     message_left: f32 = 0,
 
     pub fn deinit(t: *Travel) void {
+        if (t.route_cache) |*cache| cache.routes.deinit();
         for (t.visits.items) |visit| visit.destroy();
         t.visits.deinit(allocator);
         if (t.root_game) |state| state.destroy();
@@ -417,21 +418,22 @@ pub const Travel = struct {
         const next_map = if (next) |visit| @as(*const world.World, visit.map) else root;
         const cuts = area.cuts().*;
         const start = area.heroStart();
-        const bridge_falls = area.bridgeFalls();
-        const gate_lifts = area.gateLifts();
-        const boulder_falls = area.boulderFalls();
+        const progress = area.layoutProgress();
         const crystal = if (arrival == .crystal and next_state != null) next_state.?.game.respawn else null;
         const to_hero_start = arrival == .passage and arrival.passage == null;
+        const returning = if (t.route_cache) |*cache| if (cache.owner == next_state) &cache.routes else null else null;
+        var departing: ?Routes = null;
         const landing = try lighting.Renderer.loadPlayableMap(renderer, next_map, .{
             .target = if (!to_hero_start and next_state != null) next_state.?.start else null,
             .fallback_target = if (crystal) |saved| saved.pos else null,
             .retained = if (next_state) |saved| &saved.cuts else null,
             .door = if (arrival == .passage) arrival.passage else null,
-            .bridge_falls = if (next_state) |saved| saved.bridge_falls.constSlice() else &.{},
-            .gate_lifts = if (next_state) |saved| saved.gate_lifts.constSlice() else &.{},
-            .boulder_falls = if (next_state) |saved| saved.boulder_falls.constSlice() else &.{},
+            .progress = if (next_state) |saved| &saved.progress else null,
+            .routes = .{ .returning = returning, .departing = &departing },
         }, area);
-        state.* = .{ .game = g.*, .cuts = cuts, .start = start, .bridge_falls = bridge_falls, .gate_lifts = gate_lifts, .boulder_falls = boulder_falls };
+        state.* = .{ .game = g.*, .cuts = cuts, .start = start, .progress = progress };
+        if (t.route_cache) |*cache| cache.routes.deinit();
+        t.route_cache = if (departing) |routes| .{ .owner = state, .routes = routes } else null;
         g.vision = .{};
         state.game.script.title = null;
         source_slot.* = state;
@@ -522,6 +524,8 @@ test "a resumed cave finds its unnamed return entrance after reordering and a vi
 test "returning preserves the source entrance and revisiting preserves the cave" {
     var root = try world.loadBundled(world.cave_fixture);
     defer root.deinit();
+    _ = try root.add(.{ .kind = .pib, .x = 6, .z = 4 });
+    _ = try root.add(.{ .kind = .pier, .x = 5, .z = 4, .shape = .{ .w = 0.6, .d = 0.6, .top = 2 } });
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.loadPlayable(&root, null);
@@ -552,6 +556,8 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     outbound.destination = world.boundedName(automatic_return_fixture);
     const entered_from = entrance.landing();
     const surface_fog = g.vision.pixels.ptr;
+    const surface_routes = area.navigation.routes.points;
+    try std.testing.expect(surface_routes.len > 0);
 
     try travel.cross(&g, outbound, 0, &root, root_name, store, null, area);
     try std.testing.expectEqual(@as(usize, 1), g.caves.len);
@@ -559,6 +565,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expect(g.script.title == null);
     try std.testing.expect(travel.current.?.parked == null);
     try std.testing.expect(travel.root_game.?.game.vision.pixels.ptr == surface_fog);
+    try std.testing.expect(travel.route_cache.?.routes.points.ptr == surface_routes.ptr);
     const cave_fog = g.vision.pixels.ptr;
     const explored_at = g.pos;
     const explored = g.vision.pixelAt(explored_at).r;
@@ -584,6 +591,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expect(g.script.title == null);
     try std.testing.expect(travel.root_game == null);
     try std.testing.expect(g.vision.pixels.ptr == surface_fog);
+    try std.testing.expect(area.navigation.routes.points.ptr == surface_routes.ptr);
     try std.testing.expectEqual(entered_from, g.pos);
     try std.testing.expect(g.rest == 0 and !g.sprint_exhausted and !g.compact_body);
     try std.testing.expectEqual(@as(u16, 35), g.souls);
@@ -614,6 +622,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     back.door = std.math.maxInt(u32);
     try std.testing.expectError(error.MissingDoor, travel.cross(&g, leave, 0, &root, root_name, store, null, area));
     try std.testing.expect(travel.root_game == parked_root and travel.current.?.parked == null and area.underground());
+    try std.testing.expect(travel.route_cache.?.routes.points.ptr == surface_routes.ptr);
     back.door = source_door;
     back.anchor = source_anchor;
     try travel.cross(&g, leave, 0, &root, root_name, store, null, area);
