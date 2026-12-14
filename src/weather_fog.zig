@@ -73,8 +73,7 @@ const View = struct {
         const d2 = calc.distSquaredXZ(view.hero, point);
         const shape = calc.ease(d2, 0.5 * 0.5, 2 * 2) * (1 - calc.ease(d2, 10 * 10, reach * reach));
         if (shape == 0) return 0;
-        const edge = @min(view.ground.hx - @abs(point.x), view.ground.hz - @abs(point.z));
-        const contained = calc.ease(edge, 0, 1);
+        const contained = view.ground.floor().edgeFade(point.x, point.z);
         if (contained == 0) return 0;
         return calc.toByte(view.strength * shape * contained * view.sight.groundRenderOpacity(point, view.fade));
     }

@@ -582,7 +582,7 @@ pub const Prompt = union(enum) {
     menu: editor.Menu,
 
     pub const NewMap = struct {
-        name: world.Name = .{},
+        name: world.Name = world.no_name,
         w: f32 = world.default_floor,
         d: f32 = world.default_floor,
         save_as: ?Save = null,
@@ -1845,7 +1845,7 @@ fn editName(value: *world.Name, in: editor_input.Input, entry: NameEntry) void {
     var chars = (std.unicode.Utf8View.init(typed) catch return).iterator();
     while (chars.nextCodepointSlice()) |bytes| {
         const point = std.unicode.utf8Decode(bytes) catch unreachable;
-        if (point < ' ' or (point >= 0x7f and point < 0xa0)) continue;
+        if (!editor_input.printable(point)) continue;
         value.appendSlice(bytes) catch break;
     }
 }

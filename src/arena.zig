@@ -55,6 +55,9 @@ pub const max_drawn_gates = PlacementCap.gates.drawn();
 pub const max_drawn_braziers = PlacementCap.braziers.drawn();
 pub const max_ruins = 128;
 pub const max_props = 256;
+const max_caves = 64;
+const max_bridges = 32;
+const max_locations = 64;
 const wreck = @import("wreck.zig");
 pub const max_blocks = max_gates * Gate.pillar_count + max_ruins * masonry.max_stones + max_chests + max_crystals + max_props * (1 + wreck.bow_blocks);
 pub const max_sight_blocks = max_blocks + max_gates * (Gate.stone_count - Gate.pillar_count);
@@ -119,9 +122,9 @@ pub const PlacementCap = enum {
             .props => max_props,
             .ramps => terrain.max_ramps,
             .ladders => terrain.max_ladders,
-            .caves => 64,
-            .bridges => 32,
-            .locations => 64,
+            .caves => max_caves,
+            .bridges => max_bridges,
+            .locations => max_locations,
         };
     }
 
@@ -253,6 +256,13 @@ pub const Brazier = struct {
         return if (b.grounded()) v(0, floor_y, 0) else v(0, head.y - 0.48, head.z - 0.10);
     }
 
+    // Local z of the torch shaft's center line at height `y`.
+    pub fn torchShaftZ(b: Brazier, y: f32) f32 {
+        const head = b.torchHead();
+        const foot = b.torchFoot();
+        return std.math.lerp(foot.z, head.z, (y - foot.y) / (head.y - foot.y));
+    }
+
     pub fn grounded(b: Brazier) bool {
         return switch (b.kind) {
             .wall_torch => false,
@@ -291,6 +301,7 @@ pub const Ruin = struct {
     fn init(site: Site, seat: f32) Ruin {
         var ruin = Ruin{ .site = site, .fabric = masonry.Fabric.build(site), .bounds = site.bounds(), .seat = seat };
         ruin.bounds.bottom += site.lift;
+        ruin.bounds.top += site.lift;
         if (site.lean.angle != 0) {
             for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| {
                 const box = site.prism(stone).bounds();
@@ -298,6 +309,7 @@ pub const Ruin = struct {
                 ruin.bounds.w = @max(ruin.bounds.w, @abs(center.x) + box.w);
                 ruin.bounds.d = @max(ruin.bounds.d, @abs(center.y) + box.d);
                 ruin.bounds.bottom = @min(ruin.bounds.bottom, box.bottom);
+                ruin.bounds.top = @max(ruin.bounds.top, box.top);
             }
         }
         return ruin;
@@ -437,6 +449,16 @@ pub const DropBoulder = struct {
         return v(box.x, box.bottom, box.z);
     }
 
+    const roll_split: f32 = 0.80;
+    const roll_share: f32 = 0.96;
+
+    fn landingBlocked(b: *const DropBoulder, hero: ?V, feet: []const V) bool {
+        if (!b.solid) return false;
+        if (hero) |at| if (b.obstructs(at)) return true;
+        for (feet) |at| if (b.blocksLadderFoot(at)) return true;
+        return false;
+    }
+
     pub fn pose(b: *const DropBoulder, ground: *const terrain.Ground) Pose {
         const at = b.impactPoint();
         const roll = b.roll orelse {
@@ -444,17 +466,17 @@ pub const DropBoulder = struct {
             return .{ .foot = at.add(v(0, y, 0)), .transform = rl.math.matrixTranslate(0, y, 0) };
         };
         const time = calc.ramp(b.age orelse 0, roll.delay, b.duration());
-        const progress = if (time < 0.80)
-            0.96 * calc.ease(time, 0, 0.80)
+        const progress = if (time < roll_split)
+            roll_share * calc.ease(time, 0, roll_split)
         else
-            0.96 + 0.04 * calc.ease(time, 0.80, 1);
+            roll_share + (1 - roll_share) * calc.ease(time, roll_split, 1);
         if (progress == 0) return .{ .foot = roll.from, .transform = rl.math.matrixIdentity() };
         var foot = rl.math.vector3Lerp(roll.from, at, progress);
         const radius = (b.prop.box.top - at.y) * 0.5;
-        const hop = if (time < 0.80)
-            0.82 * calc.arch(time / 0.80)
+        const hop = if (time < roll_split)
+            0.82 * calc.arch(time / roll_split)
         else
-            0.24 * calc.arch((time - 0.80) / 0.20);
+            0.24 * calc.arch((time - roll_split) / (1 - roll_split));
         const support = floor_y + ground.rise(foot.x, foot.z) + roll.lift;
         foot.y = @max(foot.y, support) + hop * radius;
         const from = roll.from.add(v(0, radius, 0));
@@ -497,11 +519,7 @@ pub const DropBoulder = struct {
         const next = b.age.? + dt;
         const end = b.duration();
         if (next >= end) {
-            const blocked = b.solid and holds: {
-                if (hero) |at| if (b.obstructs(at)) break :holds true;
-                for (reserved_feet) |at| if (b.blocksLadderFoot(at)) break :holds true;
-                break :holds false;
-            };
+            const blocked = b.landingBlocked(hero, reserved_feet);
             if (blocked) {
                 b.age = @max(b.age.?, end - 0.02);
                 return false;
@@ -723,16 +741,20 @@ pub const Layout = struct {
         }
     }
 
+    fn nearIn(cells: anytype, count: usize, a: V, b: V, pad: f32) buckets.Near {
+        return cells.near(@min(a.x, b.x), @min(a.z, b.z), @max(a.x, b.x), @max(a.z, b.z), pad, count);
+    }
+
     pub fn blocksNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
-        return c.block_cells.near(@min(a.x, b.x), @min(a.z, b.z), @max(a.x, b.x), @max(a.z, b.z), pad, c.blocks.len);
+        return nearIn(&c.block_cells, c.blocks.len, a, b, pad);
     }
 
     pub fn treesNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
-        return c.tree_cells.near(@min(a.x, b.x), @min(a.z, b.z), @max(a.x, b.x), @max(a.z, b.z), pad, c.trees.len);
+        return nearIn(&c.tree_cells, c.trees.len, a, b, pad);
     }
 
     pub fn ruinsNear(c: *const Layout, a: V, b: V, pad: f32) buckets.Near {
-        return c.ruin_cells.near(@min(a.x, b.x), @min(a.z, b.z), @max(a.x, b.x), @max(a.z, b.z), pad, c.ruins.len);
+        return nearIn(&c.ruin_cells, c.ruins.len, a, b, pad);
     }
 
     fn recordTrunkBurial(c: *Layout, i: usize, t: Tree, profile: *const wood.Limb, ground: *const terrain.Ground) void {
@@ -863,7 +885,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
         b.pos = b.world(head);
         b.radius = 0.09 * p.scale;
         b.contact = b.pos;
-        const bottom = b.world(v(0, b.torchFoot().y, head.z));
+        const bottom = b.world(b.torchFoot());
         const half = Brazier.torch_strike_half * b.scale;
         b.strike_top = @max(b.pos.y, bottom.y) + half * (@abs(b.axis_x.y) + @abs(b.axis_z.y));
         const dx = half * (@abs(b.axis_x.x) + @abs(b.axis_z.x)) + touch_eps;
@@ -1199,8 +1221,8 @@ pub const Arena = struct {
                 const trigger = boulder.trigger orelse continue;
                 if (!trigger.contains(hero.x, hero.z)) continue;
             }
-            if (boulder.solid and (boulder.obstructs(hero) or
-                (ladder_foot != null and boulder.blocksLadderFoot(ladder_foot.?)))) return .escape;
+            const feet: []const V = if (ladder_foot) |*foot| foot[0..1] else &.{};
+            if (boulder.landingBlocked(hero, feet)) return .escape;
             hold = .hold;
         }
         return hold;
@@ -1834,8 +1856,10 @@ pub const Arena = struct {
             if (brazier.kind != .brazier) {
                 const head = brazier.torchHead();
                 const half = Brazier.torch_strike_half;
+                const za = start.z - brazier.torchShaftZ(start.y);
+                const zb = end.z - brazier.torchShaftZ(end.y);
                 if (t.slab(start.y, end.y, brazier.torchFoot().y, head.y) and t.slab(start.x, end.x, -half, half) and
-                    t.slab(start.z, end.z, head.z - half, head.z + half)) return false;
+                    t.slab(za, zb, -half, half)) return false;
                 continue;
             }
             if (!t.slab(start.y, end.y, floor_y, brazier_lip_y)) continue;
@@ -3133,8 +3157,9 @@ test "a leaning torch's strike bounds include the full posed shaft" {
         const head = torch.torchHead();
         const half = Brazier.torch_strike_half;
         for ([_]f32{ torch.torchFoot().y, head.y }) |y| {
+            const shaft = torch.torchShaftZ(y);
             for ([_]f32{ -half, half }) |x| {
-                for ([_]f32{ head.z - half, head.z + half }) |z| {
+                for ([_]f32{ shaft - half, shaft + half }) |z| {
                     const corner = torch.world(v(x, y, z));
                     try std.testing.expect(corner.x >= bounds.x0 and corner.x <= bounds.x1);
                     try std.testing.expect(corner.z >= bounds.z0 and corner.z <= bounds.z1);

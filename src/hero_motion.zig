@@ -109,6 +109,9 @@ pub fn stride(phase: f32, run: f32) Stride {
 
 pub const fold_rows = 2;
 pub const fold_weights = [fold_rows]f32{ 0.35, 1 };
+const fold_stiffness = [fold_rows]f32{ 175, 69 };
+const fold_stiffness_falloff = [fold_rows]f32{ 0, 4 };
+const fold_lengths = [fold_rows]f32{ 0.38, 0.80 };
 pub const fold_columns = 4;
 pub const Folds = [fold_rows][fold_columns]V;
 const Node = struct { side: Spring = .{}, trail: Spring = .{} };
@@ -204,7 +207,7 @@ pub const Motion = struct {
             const sail = 0.012 * @sin(clock * 2.7 + j * 0.62) + 0.009 * @sin(clock * 4.2 - j * 0.48);
             const side = weight * (-vx * 0.050 + turn * 0.024 + sail) + 0.55 * parent.side.value;
             const trail = weight * (@max(0, vz) * 0.092 + @abs(turn) * 0.009 + tumble * 0.34 + 0.026 + sail) + 0.55 * parent.trail.value;
-            const k: f32 = if (row == 0) 175 else 69 - j * 4;
+            const k = fold_stiffness[row] - j * fold_stiffness_falloff[row];
             node.side.step(std.math.clamp(side, -0.40, 0.40), k, dt);
             node.trail.step(std.math.clamp(trail, 0, 0.72), k, dt);
         };
@@ -212,8 +215,7 @@ pub const Motion = struct {
 
     pub fn folds(m: *const Motion) Folds {
         var out: Folds = undefined;
-        for (&out, m.nodes, 0..) |*strip, nodes, row| {
-            const length: f32 = if (row == 0) 0.38 else 0.80;
+        for (&out, m.nodes, fold_lengths) |*strip, nodes, length| {
             for (strip, nodes) |*p, node| {
                 const roll = std.math.clamp(node.side.value / length, -0.72, 0.72);
                 const pitch = std.math.clamp(node.trail.value / length, 0, 1.08);

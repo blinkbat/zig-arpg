@@ -31,7 +31,8 @@ const gear_slots = rules.Loadout.slots;
 const node_ids = std.enums.values(rules.NodeId);
 const panel_w: f32 = 860;
 const panel_h: f32 = 570;
-const fade_seconds: f32 = 0.14;
+const column_inset: f32 = 45;
+const right_column: f32 = 536;
 
 fn pageName(page: Page) [:0]const u8 {
     return switch (page) {
@@ -55,12 +56,24 @@ const Panel = struct {
         return v(p.x + 273 + point[0] * 224, p.y + 322 + point[1] * 229);
     }
 
+    fn left(p: Panel) f32 {
+        return p.x + column_inset;
+    }
+
+    fn right(p: Panel) f32 {
+        return p.x + right_column;
+    }
+
+    fn edge(p: Panel) f32 {
+        return p.x + panel_w - column_inset;
+    }
+
     fn tab(p: Panel, i: usize) rl.Rectangle {
         return .init(p.x + 537 + 143 * @as(f32, @floatFromInt(i)), p.y + 30, 135, 39);
     }
 
     fn row(p: Panel, i: usize) rl.Rectangle {
-        return .init(p.x + 45, p.y + 112 + 65 * @as(f32, @floatFromInt(i)), 405, 52);
+        return .init(p.left(), p.y + 112 + 65 * @as(f32, @floatFromInt(i)), 405, 52);
     }
 
     fn gearArrow(bounds: rl.Rectangle, forward: bool) rl.Rectangle {
@@ -69,19 +82,19 @@ const Panel = struct {
     }
 
     fn buy(p: Panel) rl.Rectangle {
-        return .init(p.x + 536, p.y + 343, 278, 44);
+        return .init(p.right(), p.y + 343, 278, 44);
     }
 
     fn nodeAction(p: Panel) rl.Rectangle {
-        return .init(p.x + 536, p.y + 398, 278, 44);
+        return .init(p.right(), p.y + 398, 278, 44);
     }
 
     fn equip(p: Panel) rl.Rectangle {
-        return .init(p.x + 536, p.y + 289, 278, 44);
+        return .init(p.right(), p.y + 289, 278, 44);
     }
 
     fn back(p: Panel) rl.Rectangle {
-        return .init(p.x + 45, p.y + panel_h - 65, 135, 39);
+        return .init(p.left(), p.y + panel_h - 65, 135, 39);
     }
 };
 
@@ -118,7 +131,7 @@ pub const State = struct {
         const view = hud.View.fromPixels(size);
         const mouse = view.toView(pointer);
         const panel = Panel.init(view);
-        const fade_step = dt / fade_seconds;
+        const fade_step = dt / hud.ui_fade;
         s.closing = s.closing or input.back or input.pause or input.tome or pressed(input, mouse, panel.back());
         s.opacity = calc.approach(s.opacity, if (s.closing) 0 else 1, fade_step, fade_step);
         if (s.closing) {
@@ -221,14 +234,14 @@ pub const State = struct {
         hud.rect(0, 0, view.w, view.h, rl.Color.black.fade(0.72 * alpha));
         const bounds = rl.Rectangle.init(p.x, p.y, panel_w, panel_h);
         hud.borderedPanel(bounds, faded(hud.ink, alpha));
-        hud.label(font, if (s.page.isTome()) "Tome" else "Progression", p.x + 45, p.y + 23, 42, 0, faded(hud.ivory, alpha));
+        hud.label(font, if (s.page.isTome()) "Tome" else "Progression", p.left(), p.y + 23, 42, 0, faded(hud.ivory, alpha));
         const shown = s.outgoing orelse s.page;
         for (s.page.tabs(), 0..) |page, i| button(font, p.tab(i), pageName(page), page == shown, alpha);
-        hud.rule(p.x + 45, p.y + 84, p.x + panel_w - 45, faded(hud.bronze, alpha));
+        hud.rule(p.left(), p.y + 84, p.edge(), faded(hud.bronze, alpha));
         button(font, p.back(), "Back", true, alpha);
         var hint: [36]u8 = undefined;
         const tab_hint = std.fmt.bufPrintZ(&hint, "{s}   Switch page", .{controls.bindings.part.hint(pad)}) catch unreachable;
-        hud.right(font, tab_hint, p.x + panel_w - 45, p.back().y + 10, 19, 0, faded(hud.dim, alpha));
+        hud.right(font, tab_hint, p.edge(), p.back().y + 10, 19, 0, faded(hud.dim, alpha));
         s.drawPage(shown, font, g, p, pad, alpha * s.page_opacity);
     }
 
@@ -247,7 +260,7 @@ pub const State = struct {
                     const selected = loadout.slot(hand) == slot;
                     const equipped = selected and loadout.wielded(hand) != null;
                     const item = loadout.item(hand, slot);
-                    const fill = if (i == s.row) hud.bronze.fade(0.40 * alpha) else rl.Color.black.fade(0.22 * alpha);
+                    const fill = fillFor(i == s.row, alpha);
                     rl.drawRectangleRec(b, fill);
                     var label: [32]u8 = undefined;
                     const key = std.fmt.bufPrintZ(&label, "{s}   {d}", .{ if (hand == .left) "Left" else "Right", @as(u8, slot) + 1 }) catch unreachable;
@@ -262,19 +275,19 @@ pub const State = struct {
                 var buf: [64]u8 = undefined;
                 const hand, const slot = gear_slots[s.row];
                 const item = loadout.item(hand, slot);
-                hud.label(font, item.name(), p.x + 536, p.y + 138, 32, 0, ivory);
-                if (item != .empty) hud.label(font, if (item.twoHanded()) "Two-handed" else "One-handed", p.x + 536, p.y + 187, 21, 0, dim);
+                hud.label(font, item.name(), p.right(), p.y + 138, 32, 0, ivory);
+                if (item != .empty) hud.label(font, if (item.twoHanded()) "Two-handed" else "One-handed", p.right(), p.y + 187, 21, 0, dim);
                 if (item.scaling()) |attr| {
                     const scaling = std.fmt.bufPrintZ(&buf, "Scales with {s}", .{attributeName(attr)}) catch unreachable;
-                    hud.label(font, scaling, p.x + 536, p.y + 225, 21, 0, dim);
-                } else if (item == .buckler) hud.label(font, "Guard and parry", p.x + 536, p.y + 225, 21, 0, dim);
+                    hud.label(font, scaling, p.right(), p.y + 225, 21, 0, dim);
+                } else if (item == .buckler) hud.label(font, "Guard and parry", p.right(), p.y + 225, 21, 0, dim);
                 const current = loadout.slot(hand) == slot;
                 const hint = std.fmt.bufPrintZ(&buf, "Activate slot ({s})", .{controls.bindings.model.hint(pad)}) catch unreachable;
                 button(font, p.equip(), if (current) "Slot selected" else hint, !current, alpha);
                 const gear_hint = if (g.gear_access == .unarmed)
                     (if (pad) comptime Icon.dpad.text() ++ "   Select slot" else vertical ++ "   Select slot")
                 else if (pad) comptime Icon.dpad.text() ++ "   Select slot / Change item" else vertical ++ "   Select slot     " ++ horizontal ++ "   Change item";
-                hud.label(font, gear_hint, p.x + 45, p.y + 400, 18, 0, dim);
+                hud.label(font, gear_hint, p.left(), p.y + 400, 18, 0, dim);
             },
             .passives => s.drawTree(font, g, p, pad, alpha),
             .spells => {
@@ -302,19 +315,19 @@ pub const State = struct {
             rl.drawCircleV(at, radius, faded(if (owned) branch else rl.Color.init(33, 31, 41, 255), alpha));
             rl.drawCircleLinesV(at, radius, faded(if (owned or reached) branch else hud.dim, alpha));
             if (s.focus == id) rl.drawCircleLinesV(at, radius + 5, faded(hud.ivory, alpha));
-            if (id != .root) hud.center(font, attributeInitial(node.attribute), at.x, at.y - 10, 18, 0, faded(if (owned) hud.ink else hud.ivory, alpha));
+            if (node.bonus) |b| hud.center(font, attributeInitial(b.attribute), at.x, at.y - 10, 18, 0, faded(if (owned) hud.ink else hud.ivory, alpha));
         }
         var summary: [64]u8 = undefined;
         const text = std.fmt.bufPrintZ(&summary, "{d} souls  /  {d} unspent", .{ g.souls, g.passives.unspent }) catch unreachable;
-        hud.label(font, text, p.x + 536, p.y + 120, 24, 0, faded(hud.gild, alpha));
+        hud.label(font, text, p.right(), p.y + 120, 24, 0, faded(hud.gild, alpha));
         const node = rules.nodes.get(s.focus);
-        hud.label(font, node.label, p.x + 536, p.y + 185, 32, 0, faded(hud.ivory, alpha));
+        hud.label(font, node.label, p.right(), p.y + 185, 32, 0, faded(hud.ivory, alpha));
         var bonus: [52]u8 = undefined;
-        const detail = if (s.focus == .root) "Starting point" else std.fmt.bufPrintZ(&bonus, "+{d} {s}", .{ node.gain, attributeName(node.attribute) }) catch unreachable;
-        hud.label(font, detail, p.x + 536, p.y + 232, 23, 0, faded(hud.ivory, alpha));
+        const detail = if (node.bonus) |b| std.fmt.bufPrintZ(&bonus, "+{d} {s}", .{ b.gain, attributeName(b.attribute) }) catch unreachable else "Starting point";
+        hud.label(font, detail, p.right(), p.y + 232, 23, 0, faded(hud.ivory, alpha));
         const owned = g.passives.has(s.focus);
         const status: [:0]const u8 = if (owned) "Owned" else if (g.passives.reachable(s.focus)) "Reachable" else "Requires a connected node";
-        hud.label(font, status, p.x + 536, p.y + 270, 22, 0, faded(hud.dim, alpha));
+        hud.label(font, status, p.right(), p.y + 270, 22, 0, faded(hud.dim, alpha));
         const at_crystal = g.atCrystal();
         var cost: [56]u8 = undefined;
         const label = std.fmt.bufPrintZ(&cost, "Buy point  /  {d} souls  ({s})", .{ game.Game.passive_price, controls.bindings.model.hint(pad) }) catch unreachable;
@@ -322,21 +335,21 @@ pub const State = struct {
         if (s.focus != .root) button(font, p.nodeAction(), if (owned) "Refund" else "Allocate",
             (if (owned) g.canRefundPassive(s.focus) else g.canAllocatePassive(s.focus)), alpha);
         if (s.message) |msg| {
-            hud.label(font, msg, p.x + 536, p.y + 462, 19, 0, faded(hud.gild, alpha));
-        } else if (!at_crystal) hud.label(font, "Rest at a crystal to make changes", p.x + 536, p.y + 462, 19, 0, faded(hud.dim, alpha));
+            hud.label(font, msg, p.right(), p.y + 462, 19, 0, faded(hud.gild, alpha));
+        } else if (!at_crystal) hud.label(font, "Rest at a crystal to make changes", p.right(), p.y + 462, 19, 0, faded(hud.dim, alpha));
     }
 };
 
 fn drawStats(font: rl.Font, g: *const game.Game, p: Panel, alpha: f32) void {
-    const left = p.x + 45;
-    const right = p.x + 536;
+    const left = p.left();
+    const right = p.right();
     hud.label(font, "Attributes", left, p.y + 111, 24, 0, faded(hud.gild, alpha));
     hud.label(font, "Resources", right, p.y + 111, 24, 0, faded(hud.gild, alpha));
     const attrs = comptime std.enums.values(rules.Attribute);
     inline for (attrs, 0..) |attr, i| {
         statLine(font, left, right - 86, p.y + 151 + 49 * @as(f32, @floatFromInt(i)), attributeName(attr), "{d}", .{@field(g.stats, @tagName(attr))}, alpha);
     }
-    const edge = p.x + panel_w - 45;
+    const edge = p.edge();
     statLine(font, right, edge, p.y + 151, "Health", "{d} / {d}", .{ g.hp, g.stats.maxHp() }, alpha);
     statLine(font, right, edge, p.y + 200, "Stamina", "{d:.0} / {d:.0}", .{ g.stamina, g.stats.maxStamina() }, alpha);
     statLine(font, right, edge, p.y + 249, "Mana", "{d:.0} / {d:.0}", .{ g.mana, g.stats.maxMana() }, alpha);
@@ -355,13 +368,17 @@ fn pressed(input: controls.MenuInput, mouse: V, bounds: rl.Rectangle) bool {
     return input.mouse_pressed and rl.checkCollisionPointRec(mouse, bounds);
 }
 
+fn fillFor(active: bool, alpha: f32) rl.Color {
+    return if (active) hud.bronze.fade(0.40 * alpha) else rl.Color.black.fade(0.22 * alpha);
+}
+
 fn button(font: rl.Font, bounds: rl.Rectangle, text: [:0]const u8, active: bool, alpha: f32) void {
-    rl.drawRectangleRec(bounds, if (active) hud.bronze.fade(0.40 * alpha) else rl.Color.black.fade(0.22 * alpha));
+    rl.drawRectangleRec(bounds, fillFor(active, alpha));
     hud.center(font, text, bounds.x + bounds.width / 2, bounds.y + (bounds.height - 23) / 2, 21, 0, faded(if (active) hud.ivory else hud.dim, alpha));
 }
 
 fn nodeRadius(id: rules.NodeId) f32 {
-    return if (id == .root or rules.nodes.get(id).gain >= 4) 18 else 14;
+    return if (rules.nodes.get(id).bonus) |b| (if (b.gain >= 4) 18 else 14) else 18;
 }
 
 fn stepNode(p: Panel, from: rules.NodeId, move: V) rules.NodeId {
@@ -394,12 +411,7 @@ fn branchColor(branch: rules.Branch) rl.Color {
 
 fn attributeInitial(attribute: rules.Attribute) [:0]const u8 {
     return switch (attribute) {
-        .strength => "S",
-        .dexterity => "D",
-        .intelligence => "I",
-        .vitality => "V",
-        .endurance => "E",
-        .luck => "L",
+        inline else => |a| comptime std.fmt.comptimePrint("{c}", .{attributeName(a)[0]}),
     };
 }
 
@@ -427,7 +439,7 @@ test "Tome tabs switch by key and pointer while the pages and panel fade" {
     const p = Panel.init(view);
     const stats = p.tab(0);
     const pointer = v(stats.x + stats.width / 2, stats.y + stats.height / 2).scale(view.scale);
-    const half = fade_seconds / 2;
+    const half = hud.ui_fade / 2;
     var s = State{};
     var g = game.Game{};
 
@@ -454,14 +466,14 @@ test "equipment navigation and arrow clicks reach the selected hand slot" {
     const panel = Panel.init(hud.View.fromPixels(size));
     var g = game.Game{};
     var state = State{ .page = .equipment };
-    _ = state.update(&g, .{ .up = true }, v(0, 0), size, fade_seconds);
+    _ = state.update(&g, .{ .up = true }, v(0, 0), size, hud.ui_fade);
     try std.testing.expectEqual(gear_slots.len - 1, state.row);
     const bounds = panel.row(state.row);
     const next = Panel.gearArrow(bounds, true);
-    _ = state.update(&g, .{ .mouse_pressed = true }, v(next.x + 10, next.y + next.height / 2), size, fade_seconds);
+    _ = state.update(&g, .{ .mouse_pressed = true }, v(next.x + 10, next.y + next.height / 2), size, hud.ui_fade);
     try std.testing.expectEqual(rules.Item.staff, g.loadout.item(.left, 1));
     const previous = Panel.gearArrow(bounds, false);
-    _ = state.update(&g, .{ .mouse_pressed = true }, v(previous.x + 10, previous.y + previous.height / 2), size, fade_seconds);
+    _ = state.update(&g, .{ .mouse_pressed = true }, v(previous.x + 10, previous.y + previous.height / 2), size, hud.ui_fade);
     try std.testing.expectEqual(rules.Loadout{}, g.loadout);
 }
 
@@ -475,7 +487,7 @@ test "an equipment edit keeps a drawn bow equipped through release" {
     const arrows = g.arrows;
 
     var state = State{ .page = .equipment, .row = 1 };
-    _ = state.update(&g, .{ .right = true }, v(0, 0), hud.View.reference, fade_seconds);
+    _ = state.update(&g, .{ .right = true }, v(0, 0), hud.View.reference, hud.ui_fade);
     const next = calc.cycle(rules.Item, .bow, true);
     try std.testing.expectEqual(next, g.character().loadout.item(.right, 1));
     for (0..@as(usize, @intFromFloat(1 / game.tick))) |_| {
@@ -495,18 +507,18 @@ test "pointer inspection does not spend a point and controller actions require a
     const p = Panel.init(hud.View.fromPixels(size));
     var g = game.Game{ .souls = 2 * game.Game.passive_price };
     var s = State{ .page = .passives };
-    _ = s.update(&g, .{ .right = true }, v(0, 0), size, fade_seconds);
+    _ = s.update(&g, .{ .right = true }, v(0, 0), size, hud.ui_fade);
     try std.testing.expectEqual(rules.NodeId.dexterity, s.focus);
-    _ = s.update(&g, .{ .model = true }, v(0, 0), size, fade_seconds);
+    _ = s.update(&g, .{ .model = true }, v(0, 0), size, hud.ui_fade);
     try std.testing.expectEqual(@as(u8, 0), g.passives.unspent);
     g.resting = .{ .crystal = 0, .from = game.zero, .seat = game.zero, .face_from = game.zero, .face_to = game.zero, .age = 8, .renewed = true };
-    _ = s.update(&g, .{ .model = true }, v(0, 0), size, fade_seconds);
+    _ = s.update(&g, .{ .model = true }, v(0, 0), size, hud.ui_fade);
     try std.testing.expectEqual(@as(u8, 1), g.passives.unspent);
-    _ = s.update(&g, .{ .mouse_pressed = true }, p.node(.strength), size, fade_seconds);
+    _ = s.update(&g, .{ .mouse_pressed = true }, p.node(.strength), size, hud.ui_fade);
     try std.testing.expectEqual(rules.NodeId.strength, s.focus);
     try std.testing.expectEqual(@as(u8, 1), g.passives.unspent);
-    _ = s.update(&g, .{ .confirm = true }, v(0, 0), size, fade_seconds);
+    _ = s.update(&g, .{ .confirm = true }, v(0, 0), size, hud.ui_fade);
     try std.testing.expect(g.passives.has(.strength));
-    _ = s.update(&g, .{ .mouse_pressed = true }, v(p.nodeAction().x + 1, p.nodeAction().y + 1), size, fade_seconds);
+    _ = s.update(&g, .{ .mouse_pressed = true }, v(p.nodeAction().x + 1, p.nodeAction().y + 1), size, hud.ui_fade);
     try std.testing.expect(!g.passives.has(.strength) and g.passives.unspent == 1);
 }

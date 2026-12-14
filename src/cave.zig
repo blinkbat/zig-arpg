@@ -28,9 +28,9 @@ pub const Site = struct {
     into: V,
     half: f32,
     seed: u64,
-    door_name: world.Name = .{},
-    destination: world.Name = .{},
-    target_door: world.Name = .{},
+    door_name: world.Name = world.no_name,
+    destination: world.Name = world.no_name,
+    target_door: world.Name = world.no_name,
 
     pub fn point(s: Site, x: f32, y: f32, out: f32) V {
         return framePoint(s.foot, s.into, x, y, out);
@@ -321,7 +321,7 @@ test "cave geometry replays a seed and carries fade opacity into shadows" {
         .into = v(0, 0, 1),
         .half = half_width,
         .seed = 8,
-        .destination = .{},
+        .destination = world.no_name,
     }, .opacity = 127 };
     vines(pose, &a);
     vines(pose, &b);

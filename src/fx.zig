@@ -63,7 +63,7 @@ pub fn fluidKind(fluid: Stain.Fluid) Kind {
 
 comptime {
     for (std.enums.values(Stain.Fluid)) |fluid| {
-        if (styles.get(fluidKind(fluid)).fluid != fluid) @compileError("fluid particle does not stain its own fluid");
+        if (styles.getPtrConst(fluidKind(fluid)).fluid != fluid) @compileError("fluid particle does not stain its own fluid");
     }
 }
 
@@ -80,7 +80,7 @@ pub const Particle = struct {
 
     pub fn visualLife(p: Particle, area: *arena.Arena) f32 {
         const remaining = p.life / p.max_life;
-        if (p.velocity.y >= 0 or (styles.get(p.kind).bounce != null and !p.bounced) or area.floorClearance(p.pos) <= 0) return remaining;
+        if (p.velocity.y >= 0 or (styles.getPtrConst(p.kind).bounce != null and !p.bounced) or area.floorClearance(p.pos) <= 0) return remaining;
         const above = p.pos.y - area.floorAt(p.pos.x, p.pos.z);
         if (above < 0) return remaining;
         return @min(remaining, above / (-p.velocity.y * 0.16));
@@ -183,7 +183,7 @@ pub const Effects = struct {
 
     pub fn drip(e: *Effects, pos: V, height: f32, fluid: Stain.Fluid) void {
         const swell = e.between(0, 1);
-        const shape = styles.get(fluidKind(fluid)).drip;
+        const shape = styles.getPtrConst(fluidKind(fluid)).drip;
         var grow = shape.swell * swell;
         if (shape.cubed) grow = grow * swell * swell;
         const life: f32 = 1.3;
@@ -201,7 +201,7 @@ pub const Effects = struct {
             const skin = i % 3 == 0;
             const a = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle + e.between(-0.14, 0.14);
             const speed = e.between(1.6, if (skin) 3.6 else 5.2);
-            const y = e.between(-0.32, 0.38);
+            const y = radius * e.between(-0.68, 0.8);
             const rim = @sqrt(radius * radius - y * y);
             const life = e.between(0.65, 1.15);
             e.push(.{
@@ -220,7 +220,7 @@ pub const Effects = struct {
     }
 
     pub fn burstScaled(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32) void {
-        e.scatter(kind, origin, direction, count, power, size_scale, styles.get(kind).height);
+        e.scatter(kind, origin, direction, count, power, size_scale, styles.getPtrConst(kind).height);
     }
 
     pub fn burstAt(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32) void {
@@ -228,7 +228,7 @@ pub const Effects = struct {
     }
 
     fn scatter(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32, lift: Range) void {
-        const style = styles.get(kind);
+        const style = styles.getPtrConst(kind);
         const pieces: usize = @intFromFloat(@ceil(@as(f32, @floatFromInt(count)) * style.share));
         for (0..pieces) |_| {
             const angle = e.between(0, std.math.tau);
@@ -281,8 +281,8 @@ pub const Effects = struct {
         return to;
     }
 
-    pub fn slamStain(e: *Effects, pos: V, direction: V, size: f32, area: *arena.Arena) void {
-        e.leaveStain(pos, direction, size, .mud, .slam, area);
+    pub fn slamStain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, area: *arena.Arena) void {
+        e.leaveStain(pos, direction, size, fluid, .slam, area);
     }
 
     fn leaveStain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, mark: Stain.Mark, area: *arena.Arena) void {
@@ -309,7 +309,7 @@ pub const Effects = struct {
         for (&e.particles) |*p| {
             if (p.life <= 0) continue;
             p.life = @max(0, p.life - dt);
-            const style = styles.get(p.kind);
+            const style = styles.getPtrConst(p.kind);
             p.velocity.y -= style.gravity * dt;
             if (style.drifts) {
                 const keep = 1 / (1 + 3.5 * dt);

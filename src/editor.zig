@@ -27,7 +27,8 @@ pub const start_marker = struct {
     pub const ring_radius: f32 = 0.55;
     pub const facing_length: f32 = 0.9;
 };
-pub const message_capacity = 96;
+const message_prose_capacity = 64;
+pub const message_capacity = map_files.dir_name.len + 1 + map_files.max_name + map_files.extension.len + message_prose_capacity;
 
 pub const Record = struct { id: u32, placement: ?Placement };
 
@@ -276,7 +277,7 @@ pub const Field = enum {
             .d => return "Half width",
             else => {},
         };
-        if (kind != null and kind.?.bridge()) switch (f) {
+        if (kind != null and kind.?.fullExtent()) switch (f) {
             .w => return "Length",
             .d => return "Width",
             else => {},
@@ -438,7 +439,7 @@ test "resizing the floor refreshes the cliff footprints used by the ghost" {
 
 pub const Editor = struct {
     map: World = .{},
-    name: world.Name = .{},
+    name: world.Name = world.no_name,
     new_name: bool = false,
     store: world.Store = .{ .root = null },
     dirty: bool = false,
@@ -1091,7 +1092,7 @@ pub const Editor = struct {
         for (removal.after[0..deleting]) |*change| change.placement = null;
         for (removal.after[deleting..]) |*change| {
             const p = &change.placement.?;
-            if (p.isDropBoulder()) p.location_name = .{} else retargetDoor(p, .{});
+            if (p.isDropBoulder()) p.location_name = world.no_name else retargetDoor(p, world.no_name);
         }
         for (locations.items) |name| {
             removal.script = try e.scriptBeforeLocationEdit(name.constSlice());
@@ -1142,8 +1143,8 @@ pub const Editor = struct {
     }
 
     fn clearCopiedNames(e: *const Editor, p: *Placement) void {
-        if (e.map.namedDoor(p.door_name.constSlice()) != null) p.door_name = world.boundedName("");
-        if (p.kind == .location and e.map.namedLocation(p.location_name.constSlice()) != null) p.location_name = world.boundedName("");
+        if (e.map.namedDoor(p.door_name.constSlice()) != null) p.door_name = world.no_name;
+        if (p.kind == .location and e.map.namedLocation(p.location_name.constSlice()) != null) p.location_name = world.no_name;
     }
 
     pub fn pasteAt(e: *Editor, at: V) !void {
@@ -1337,11 +1338,7 @@ pub const Editor = struct {
         entry.after[0].placement = next;
         for (entry.after[1..]) |*change| retargetDoor(&change.placement.?, next.door_name);
         try e.commit(entry);
-        for (entry.after) |change| {
-            const p = change.placement.?;
-            e.map.get(change.id).?.* = p;
-            e.touch(change.id, p.kind);
-        }
+        e.replacePresent(entry.after);
     }
 
     fn targetsLocalDoor(e: *const Editor, p: *const Placement, name: []const u8) bool {
@@ -1351,7 +1348,7 @@ pub const Editor = struct {
 
     fn retargetDoor(p: *Placement, target: world.Name) void {
         p.target_door = target;
-        if (target.len == 0) p.destination = .{};
+        if (target.len == 0) p.destination = world.no_name;
     }
 
     fn scriptBeforeLocationEdit(e: *const Editor, old_name: []const u8) !?scripting.Script {
@@ -1988,7 +1985,14 @@ pub const Editor = struct {
     }
 
     pub fn rename(e: *Editor, name: []const u8) void {
+        const old_title = e.map.name;
         if (e.map.name.len == 0 or std.mem.eql(u8, e.map.name.constSlice(), e.name.constSlice())) e.map.setName(name);
+        if (!std.mem.eql(u8, old_title.constSlice(), e.map.name.constSlice())) {
+            for (e.history.entries.items) |*entry| if (entry.title) |*title| {
+                if (std.mem.eql(u8, title.before.constSlice(), old_title.constSlice())) title.before = e.map.name;
+                if (std.mem.eql(u8, title.after.constSlice(), old_title.constSlice())) title.after = e.map.name;
+            };
+        }
         const from = e.name;
         e.setName(name);
         if (from.len != 0 and !std.mem.eql(u8, from.constSlice(), e.name.constSlice())) {

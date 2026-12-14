@@ -45,7 +45,7 @@ pub const Input = struct {
         return pressed;
     }
 
-    fn sampleTyped() std.BoundedArray(u8, typed_capacity) {
+    pub fn sampleTyped() std.BoundedArray(u8, typed_capacity) {
         var typed = std.BoundedArray(u8, typed_capacity){};
         var key = rl.getCharPressed();
         while (key > 0) : (key = rl.getCharPressed()) {
@@ -98,6 +98,10 @@ pub const Input = struct {
         };
     }
 };
+
+pub fn printable(point: u21) bool {
+    return point >= ' ' and !(point >= 0x7f and point < 0xa0);
+}
 
 pub const Chord = struct {
     key: rl.KeyboardKey,

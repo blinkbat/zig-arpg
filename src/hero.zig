@@ -178,8 +178,8 @@ pub const Rig = struct {
             .left_attack = left_attack,
             .off_axis = off_ready_axis,
             .off_edge = undefined,
-            .bow_forward = v(0, 0, 1),
-            .bow_up = v(0, 1, 0),
+            .bow_forward = rest_bow_forward,
+            .bow_up = rest_bow_up,
             .bow_draw = 0,
             .nock_opacity = 0,
         };
@@ -447,6 +447,8 @@ pub const Rig = struct {
 
     const ready_hand = v(-0.405, 0.855, 0.155);
     const off_ready_axis = v(-0.43, 0.03, 0.90);
+    const rest_bow_forward = v(0, 0, 1);
+    const rest_bow_up = v(0, 1, 0);
     const ready_shield_yaw: f32 = -0.95;
     const ready_shield_pitch: f32 = 0.08;
 
@@ -463,10 +465,12 @@ pub const Rig = struct {
         rest.hold(melee.carry);
         rest.reach = melee.carry.reach;
         rest.hand = ready_hand;
-        if (rest.off_weapon != null) {
-            rest.off_axis = off_ready_axis;
-            rest.off_edge = paper.basis(rest.off_axis, v(0, 1, 0), 0.85).x;
-        }
+        rest.off_axis = off_ready_axis;
+        rest.off_edge = paper.basis(rest.off_axis, v(0, 1, 0), 0.85).x;
+        rest.bow_forward = rest_bow_forward;
+        rest.bow_up = rest_bow_up;
+        rest.bow_draw = 0;
+        rest.weapon_opacity = 1;
         rest.shield_yaw = ready_shield_yaw;
         rest.shield_pitch = ready_shield_pitch;
         rest.bend = .{};
@@ -789,7 +793,7 @@ const Arm = struct {
         const wrist = rl.math.vector3Lerp(rl.math.vector3Lerp(melee.wristAt(shoulder, hand, axis), relaxed, hands.relax), planted, plant);
         const reach = wrist.subtract(shoulder);
         const distance = rl.math.vector3Length(reach);
-        const span = std.math.clamp(distance, 0.095, melee.max_arm_span);
+        const span = melee.armSpan(distance);
         const actual = along(shoulder, reach, span / distance);
         const support_pole = across.add(hands.up.scale(0.46)).subtract(hands.forward.scale(0.34));
         return .{ .arm = at(shoulder, actual, rl.math.vector3Lerp(pole(side), support_pole, plant)), .palm = hand.add(actual.subtract(wrist)) };

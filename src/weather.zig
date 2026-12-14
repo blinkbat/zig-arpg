@@ -58,6 +58,7 @@ const Salt = enum(u32) {
     rain_ramp = 131,
     cloud = 137,
     flock_shade = 0x100,
+    beams = 0x200,
 };
 const StrikeSalt = enum(u32) { time = 103, direction = 107, height = 109, power = 113 };
 
@@ -182,8 +183,7 @@ pub const Weather = struct {
             else => return null,
         }
         const duration = @min(w.duration, std.math.lerp(18, 28, unit(salted(w.seed, Salt.beam_duration))));
-        const start = (w.duration - duration) * std.math.lerp(0.2, 0.7, unit(salted(w.seed, Salt.beam_start)));
-        return .{ .start = start, .duration = duration };
+        return w.placeWindow(duration, 0.2, 0.7, Salt.beam_start);
     }
 
     fn sunbeams(w: Weather, elevation: f32) ?SunbeamSpell {
@@ -191,7 +191,7 @@ pub const Weather = struct {
         if (daylight == 0) return null;
         const window = w.sunbeamWindow() orelse return null;
         const age = w.age - window.start;
-        const opacity = daylight * spellEnvelope(age, window.duration);
+        const opacity = daylight * windowEnvelope(age, window.duration, spell_ramp);
         if (opacity == 0) return null;
         return .{ .age = age, .opacity = opacity, .anchor = if (window.start == 0) w.anchor else w.sunbeam_anchor };
     }
@@ -205,14 +205,19 @@ pub const Weather = struct {
         }
         const bounds = durations.get(.fog);
         const duration = @min(w.duration * 0.8, std.math.lerp(bounds[0], bounds[1], unit(salted(w.seed, Salt.fog_duration))));
-        const start = (w.duration - duration) * std.math.lerp(0.12, 0.81, unit(salted(w.seed, Salt.fog_start)));
+        return w.placeWindow(duration, 0.12, 0.81, Salt.fog_start);
+    }
+
+    // Places a window of `duration` at a seeded share, between `lo` and `hi`, of the spell's spare time.
+    fn placeWindow(w: Weather, duration: f32, lo: f32, hi: f32, salt: Salt) WeatherWindow {
+        const start = (w.duration - duration) * std.math.lerp(lo, hi, unit(salted(w.seed, salt)));
         return .{ .start = start, .duration = duration };
     }
 
     pub fn fogCover(w: Weather, phase: f32) f32 {
         const window = w.fogWindow() orelse return 0;
         const age = w.age - window.start;
-        const opacity = calc.ease(@min(age, window.duration - age), 0, fog_ramp);
+        const opacity = windowEnvelope(age, window.duration, fog_ramp);
         if (opacity == 0) return 0;
         const hour = vision.hourOf(phase);
         const night = @max(1 - calc.ease(hour, 7, 11), calc.ease(hour, 18, 23));
@@ -263,7 +268,7 @@ pub const Weather = struct {
     }
 
     fn envelope(w: Weather) f32 {
-        return spellEnvelope(w.age, w.duration);
+        return windowEnvelope(w.age, w.duration, spell_ramp);
     }
 
     fn cloudCoverAt(w: Weather, age: f32) f32 {
@@ -364,8 +369,15 @@ pub const Weather = struct {
     }
 };
 
-fn spellEnvelope(age: f32, duration: f32) f32 {
-    return calc.ease(@min(age, duration - age), 0, spell_ramp);
+fn windowEnvelope(age: f32, duration: f32, ramp: f32) f32 {
+    return calc.ease(@min(age, duration - age), 0, ramp);
+}
+
+fn diamond(point: V, right: V, up: V, half_width: f32, half_height: f32, color: rl.Color) void {
+    paper.colorVertex(paper.along(point, right, -half_width), color);
+    paper.colorVertex(paper.along(point, up, -half_height), color);
+    paper.colorVertex(paper.along(point, right, half_width), color);
+    paper.colorVertex(paper.along(point, up, half_height), color);
 }
 
 fn unit(seed: u32) f32 {
@@ -417,11 +429,7 @@ fn drawSplash(landing: V, event: u32, progress: f32, right: V, up: V, color: rl.
     const width = 0.023 * (1 - 0.40 * progress);
     for (points, [_]f32{ 1, 0.72 }) |point, size| {
         const x = width * size;
-        const y = x * 1.35;
-        paper.colorVertex(paper.along(point, right, -x), color);
-        paper.colorVertex(paper.along(point, up, -y), color);
-        paper.colorVertex(paper.along(point, right, x), color);
-        paper.colorVertex(paper.along(point, up, y), color);
+        diamond(point, right, up, x, x * 1.35, color);
     }
 }
 
@@ -438,8 +446,7 @@ fn shower(w: Weather, s: Shower, strength: f32, eye: V, camera: rl.Camera3D, fla
     const wind = w.wind(s.slant);
     const rise = v(-wind.x, 1, -wind.z);
     const glimmer = 1 + 0.38 * flash;
-    const hx = area.halfX();
-    const hz = area.halfZ();
+    const floor = ground.floor();
     gl.rlBegin(gl.rl_quads);
     defer gl.rlEnd();
     for (0..span) |j| for (0..span) |i| {
@@ -457,8 +464,9 @@ fn shower(w: Weather, s: Shower, strength: f32, eye: V, camera: rl.Camera3D, fla
         if (envelope == 0) continue;
         const x = size * (@as(f32, @floatFromInt(cx)) + unit(salted(event, DropSalt.x)));
         const z = size * (@as(f32, @floatFromInt(cz)) + unit(salted(event, DropSalt.z)));
-        if (@abs(x) >= hx or @abs(z) >= hz) continue;
-        const opacity = strength * presence * envelope * fog.groundRenderOpacity(v(x, 0, z), fade);
+        const contained = floor.edgeFade(x, z);
+        if (contained == 0) continue;
+        const opacity = strength * presence * envelope * contained * fog.groundRenderOpacity(v(x, 0, z), fade);
         const alpha = (if (splashing) @as(f32, 48) else 76) * opacity * glimmer;
         if (alpha < 1) continue;
         const landing = v(x, ground.surfaceY(x, z) + 0.018, z);
@@ -541,12 +549,13 @@ fn beams(spell: SunbeamSpell, seed: u32, sun: V, camera: rl.Camera3D, fog: *cons
     const axis = rl.math.vector3Normalize(v(sun.x * 0.18, sun.y, sun.z * 0.18));
     var shown: std.BoundedArray(struct { beam: Beam, opacity: f32, seed: u32 }, max_beams) = .{};
     for (0..@min(max_beams, @as(usize, @intFromFloat(b.count)))) |i| {
-        const n = seed +% @as(u32, @intCast(i)) *% beam_stride;
+        const n = salted(seed, Salt.beams) +% @as(u32, @intCast(i)) *% beam_stride;
         const x = spell.anchor.x + (unit(salted(n, BeamSalt.x)) - 0.5) * b.spread + b.drift * spell.age;
         const z = spell.anchor.z + (unit(salted(n, BeamSalt.z)) - 0.5) * 9;
-        if (@abs(x) >= area.halfX() or @abs(z) >= area.halfZ()) continue;
+        const contained = ground.floor().edgeFade(x, z);
+        if (contained == 0) continue;
         const foot = v(x, ground.surfaceY(x, z), z);
-        const visible = spell.opacity * fog.groundRenderOpacity(foot, fade);
+        const visible = spell.opacity * contained * fog.groundRenderOpacity(foot, fade);
         if (visible == 0) continue;
         const beam = Beam{ .foot = foot, .axis = axis, .width = 0.62 + 0.85 * unit(salted(n, BeamSalt.width)) };
         shown.appendAssumeCapacity(.{ .beam = beam, .opacity = visible, .seed = n });
@@ -567,11 +576,7 @@ fn beams(spell: SunbeamSpell, seed: u32, sun: V, camera: rl.Camera3D, fog: *cons
             const mote = ray.beam.mote(spell.age, ray.seed +% (@as(u32, @intCast(j + 1)) *% seed_step));
             const opacity = 78 * mote.opacity * @min(ray.opacity, spell.opacity * fog.groundRenderOpacity(mote.pos, fade));
             if (opacity < 1) continue;
-            const color = tint(255, 228, 170, opacity);
-            paper.colorVertex(paper.along(mote.pos, view.right, -mote.size), color);
-            paper.colorVertex(paper.along(mote.pos, view.up, -mote.size), color);
-            paper.colorVertex(paper.along(mote.pos, view.right, mote.size), color);
-            paper.colorVertex(paper.along(mote.pos, view.up, mote.size), color);
+            diamond(mote.pos, view.right, view.up, mote.size, mote.size, tint(255, 228, 170, opacity));
         }
     }
 }

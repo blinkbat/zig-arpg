@@ -153,24 +153,25 @@ pub const Node = struct {
     branch: Branch,
     point: [2]f32,
     links: []const NodeId,
-    attribute: Attribute = .strength,
-    gain: u8 = 0,
+    bonus: ?Bonus = null,
 };
+
+pub const Bonus = struct { attribute: Attribute, gain: u8 };
 
 pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .root = .{ .label = "Root", .branch = .root, .point = .{ 0, 0 }, .links = &.{} },
-    .strength = .{ .label = "Strength", .branch = .strength, .point = .{ -0.27, 0.16 }, .links = &.{.root}, .attribute = .strength, .gain = 2 },
-    .vitality = .{ .label = "Vitality", .branch = .strength, .point = .{ -0.55, 0.32 }, .links = &.{.strength}, .attribute = .vitality, .gain = 2 },
-    .strength_mastery = .{ .label = "Strength mastery", .branch = .strength, .point = .{ -0.83, 0.48 }, .links = &.{.vitality}, .attribute = .strength, .gain = 4 },
-    .dexterity = .{ .label = "Dexterity", .branch = .dexterity, .point = .{ 0.27, 0.16 }, .links = &.{.root}, .attribute = .dexterity, .gain = 2 },
-    .endurance = .{ .label = "Endurance", .branch = .dexterity, .point = .{ 0.55, 0.32 }, .links = &.{.dexterity}, .attribute = .endurance, .gain = 2 },
-    .dexterity_mastery = .{ .label = "Dexterity mastery", .branch = .dexterity, .point = .{ 0.83, 0.48 }, .links = &.{.endurance}, .attribute = .dexterity, .gain = 4 },
-    .intelligence = .{ .label = "Intelligence", .branch = .intelligence, .point = .{ 0, -0.29 }, .links = &.{.root}, .attribute = .intelligence, .gain = 2 },
-    .luck = .{ .label = "Luck", .branch = .intelligence, .point = .{ 0, -0.58 }, .links = &.{.intelligence}, .attribute = .luck, .gain = 2 },
-    .intelligence_mastery = .{ .label = "Intelligence mastery", .branch = .intelligence, .point = .{ 0, -0.87 }, .links = &.{.luck}, .attribute = .intelligence, .gain = 4 },
-    .fortitude = .{ .label = "Fortitude", .branch = .strength, .point = .{ 0, 0.57 }, .links = &.{ .vitality, .endurance }, .attribute = .vitality, .gain = 2 },
-    .agility = .{ .label = "Agility", .branch = .dexterity, .point = .{ 0.55, -0.31 }, .links = &.{ .endurance, .luck }, .attribute = .endurance, .gain = 2 },
-    .intuition = .{ .label = "Intuition", .branch = .intelligence, .point = .{ -0.55, -0.31 }, .links = &.{ .luck, .vitality }, .attribute = .luck, .gain = 2 },
+    .strength = .{ .label = "Strength", .branch = .strength, .point = .{ -0.27, 0.16 }, .links = &.{.root}, .bonus = .{ .attribute = .strength, .gain = 2 } },
+    .vitality = .{ .label = "Vitality", .branch = .strength, .point = .{ -0.55, 0.32 }, .links = &.{.strength}, .bonus = .{ .attribute = .vitality, .gain = 2 } },
+    .strength_mastery = .{ .label = "Strength mastery", .branch = .strength, .point = .{ -0.83, 0.48 }, .links = &.{.vitality}, .bonus = .{ .attribute = .strength, .gain = 4 } },
+    .dexterity = .{ .label = "Dexterity", .branch = .dexterity, .point = .{ 0.27, 0.16 }, .links = &.{.root}, .bonus = .{ .attribute = .dexterity, .gain = 2 } },
+    .endurance = .{ .label = "Endurance", .branch = .dexterity, .point = .{ 0.55, 0.32 }, .links = &.{.dexterity}, .bonus = .{ .attribute = .endurance, .gain = 2 } },
+    .dexterity_mastery = .{ .label = "Dexterity mastery", .branch = .dexterity, .point = .{ 0.83, 0.48 }, .links = &.{.endurance}, .bonus = .{ .attribute = .dexterity, .gain = 4 } },
+    .intelligence = .{ .label = "Intelligence", .branch = .intelligence, .point = .{ 0, -0.29 }, .links = &.{.root}, .bonus = .{ .attribute = .intelligence, .gain = 2 } },
+    .luck = .{ .label = "Luck", .branch = .intelligence, .point = .{ 0, -0.58 }, .links = &.{.intelligence}, .bonus = .{ .attribute = .luck, .gain = 2 } },
+    .intelligence_mastery = .{ .label = "Intelligence mastery", .branch = .intelligence, .point = .{ 0, -0.87 }, .links = &.{.luck}, .bonus = .{ .attribute = .intelligence, .gain = 4 } },
+    .fortitude = .{ .label = "Fortitude", .branch = .strength, .point = .{ 0, 0.57 }, .links = &.{ .vitality, .endurance }, .bonus = .{ .attribute = .vitality, .gain = 2 } },
+    .agility = .{ .label = "Agility", .branch = .dexterity, .point = .{ 0.55, -0.31 }, .links = &.{ .endurance, .luck }, .bonus = .{ .attribute = .endurance, .gain = 2 } },
+    .intuition = .{ .label = "Intuition", .branch = .intelligence, .point = .{ -0.55, -0.31 }, .links = &.{ .luck, .vitality }, .bonus = .{ .attribute = .luck, .gain = 2 } },
 });
 
 const ids = std.enums.values(NodeId);
@@ -261,7 +262,9 @@ pub const Tree = struct {
         var gain: u8 = 0;
         for (ids) |id| {
             const node = nodes.get(id);
-            if (node.attribute == attribute and t.has(id)) gain += node.gain;
+            if (node.bonus) |b| if (b.attribute == attribute and t.has(id)) {
+            gain += b.gain;
+        };
         }
         return gain;
     }

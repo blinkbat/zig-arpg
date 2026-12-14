@@ -90,6 +90,7 @@ const PresetArrows = struct {
 const title_scrim = rl.Color.init(11, 16, 19, 99);
 const filters_scrim = rl.Color.init(10, 9, 8, 120);
 const row_fill = rl.Color.init(51, 49, 43, 255);
+const filter_row_fill = rl.Color.init(64, 53, 36, 245);
 const filters_ink = rl.Color.init(188, 177, 155, 255);
 
 fn pointing(input: MenuInput, pad: bool) bool {
@@ -602,7 +603,7 @@ pub const State = struct {
             const b = p.row(i);
             const selected = i == s.filter_row;
             if (selected) {
-                hud.panel(b, rl.Color.init(64, 53, 36, 245));
+                hud.panel(b, filter_row_fill);
                 hud.rule(b.x, b.y, b.x + b.width, hud.bronze);
                 hud.rule(b.x, b.y + b.height - 1, b.x + b.width, hud.bronze);
             }

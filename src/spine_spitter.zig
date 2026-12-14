@@ -51,11 +51,17 @@ pub const Pose = struct {
     }
 
     fn motion(p: Pose) Motion {
-        var m = Motion{};
+        var m = p.liveMotion();
         if (p.slain) |age| {
-            m.slump = calc.ease(age, 0, 0.32);
-            return m;
+            const slump = calc.ease(age, 0, 0.32);
+            inline for (std.meta.fields(Motion)) |field| @field(m, field.name) *= 1 - slump;
+            m.slump = slump;
         }
+        return m;
+    }
+
+    fn liveMotion(p: Pose) Motion {
+        var m = Motion{};
         switch (p.shot) {
             .idle => {},
             .windup => |t| {
@@ -383,6 +389,20 @@ test "spitter poses stay grounded and in bounds and the crumble settles" {
     for (end, mesh.vertices.items) |a, b| {
         if (!std.meta.eql(a.p, b.p)) break;
     } else return error.IdenticalCrumble;
+}
+
+test "a spitter slain mid-windup slumps from its live pose" {
+    var pose = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .pace = 1, .stride = 0.8, .clock = 2, .shot = .{ .windup = 0.6 } };
+    const live = pose.muzzle();
+    pose.slain = 0;
+    try std.testing.expectEqual(live, pose.muzzle());
+    pose.slain = 0.02;
+    try std.testing.expect(pose.muzzle().distance(live) < 0.02);
+    pose.slain = settle_time;
+    const slumped = pose.muzzle();
+    pose.shot = .idle;
+    pose.pace = 0;
+    try std.testing.expectEqual(slumped, pose.muzzle());
 }
 
 test "the whole spitter braces, thrusts into the shot and recoils without a pose jump" {

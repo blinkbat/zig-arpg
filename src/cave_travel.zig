@@ -9,7 +9,7 @@ const lighting = @import("lighting.zig");
 const wardrobe = @import("wardrobe.zig");
 const hud = @import("hud.zig");
 const calc = @import("calc.zig");
-const allocator = std.heap.page_allocator;
+pub const allocator = std.heap.page_allocator;
 
 const fade_seconds: f32 = 0.32;
 const message_seconds: f32 = 3;
@@ -51,6 +51,13 @@ const Visit = struct {
     map: *world.World,
     parked: ?*Parked = null,
     returns: Returns = .{},
+
+    fn destroy(visit: *Visit) void {
+        if (visit.parked) |state| allocator.destroy(state);
+        visit.map.deinit();
+        allocator.destroy(visit.map);
+        allocator.destroy(visit);
+    }
 };
 
 const DoorAnchor = struct {
@@ -141,8 +148,7 @@ pub const Returns = struct {
     }
 
     fn validBack(back: BackLink) bool {
-        return back.door != world.unplaced_id and back.map.len <= back.map.capacity() and
-            (back.map.len == 0 or world.validDestination(back.map.constSlice()));
+        return back.door != world.unplaced_id and (back.map.len == 0 or world.validName(back.map));
     }
 
     fn forCheckpoint(links: *const Returns, caves: []const sim.Cave) !Returns {
@@ -178,7 +184,7 @@ pub const ReturnMap = struct {
     links: Returns,
 
     pub fn valid(entry: *const ReturnMap) bool {
-        return entry.map.len <= entry.map.capacity() and world.validDestination(entry.map.constSlice()) and entry.links.valid();
+        return world.validName(entry.map) and entry.links.valid();
     }
 
     fn find(entries: []const ReturnMap, name_: []const u8) ?*const Returns {
@@ -200,12 +206,7 @@ pub const Travel = struct {
     message_left: f32 = 0,
 
     pub fn deinit(t: *Travel) void {
-        for (t.visits.items) |visit| {
-            if (visit.parked) |state| allocator.destroy(state);
-            visit.map.deinit();
-            allocator.destroy(visit.map);
-            allocator.destroy(visit);
-        }
+        for (t.visits.items) |visit| visit.destroy();
         t.visits.deinit(allocator);
         if (t.root_game) |state| allocator.destroy(state);
         allocator.free(t.pending_returns);
@@ -337,11 +338,7 @@ pub const Travel = struct {
         const from = if (here) |visit| &visit.returns else &t.root_returns;
         const back = from.source(&at);
         var created: ?*Visit = null;
-        errdefer if (created) |visit| {
-            visit.map.deinit();
-            allocator.destroy(visit.map);
-            allocator.destroy(visit);
-        };
+        errdefer if (created) |visit| visit.destroy();
         const next = take: {
             const destination = if (back) |link| link.map.constSlice() else direct: {
                 if (!at.travels(false)) return error.NoDestination;

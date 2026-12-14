@@ -218,8 +218,10 @@ pub const Navigation = struct {
         if (clear_height and clearWalkAbove(layout, from, to, null, actor_radius)) return to;
         if (self.routes_dirty) {
             self.routes.deinit();
-            self.routes = Routes.build(layout) catch .{};
-            self.routes_dirty = false;
+            if (Routes.build(layout)) |routes| {
+                self.routes = routes;
+                self.routes_dirty = false;
+            } else |_| self.routes = .{};
         }
         const graph = &self.routes;
         const to_goal = graph.toGoal(layout, to);

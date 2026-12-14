@@ -123,6 +123,12 @@ pub const Flask = enum { life, mana };
 pub const drink_time: f32 = 0.46;
 const roll_cost: f32 = 20;
 const block_cost: f32 = 20;
+const parry_refund: f32 = 12;
+const sprint_rest: f32 = 0.55;
+const block_rest: f32 = 0.6;
+const feedback_hold: f32 = 0.38;
+const max_firebolts = 12;
+const refused_kick = Jolt{ .shake = 0, .low = 0, .high = 0.08 };
 const sprint_recovery: f32 = 16;
 const flask_heal: u8 = 55;
 const flask_mana_fraction: f32 = 0.5;
@@ -454,7 +460,7 @@ pub const GolemBlow = enum {
     punch,
 
     pub fn index(blow: GolemBlow) u8 {
-        return @intCast(std.enums.EnumIndexer(GolemBlow).indexOf(blow));
+        return blowIndex(GolemBlow, blow);
     }
 
     pub fn move(blow: GolemBlow) GolemMove {
@@ -652,7 +658,21 @@ pub const Tuning = struct {
     drop_odds: ?u8 = null,
 };
 
-pub fn tuning(kind: FoeKind) Tuning {
+fn blowIndex(comptime E: type, blow: E) u8 {
+    return @intCast(std.enums.EnumIndexer(E).indexOf(blow));
+}
+
+const tunings = tunings: {
+    var table: std.EnumArray(FoeKind, Tuning) = undefined;
+    for (std.enums.values(FoeKind)) |kind| table.set(kind, tuningOf(kind));
+    break :tunings table;
+};
+
+pub fn tuning(kind: FoeKind) *const Tuning {
+    return tunings.getPtrConst(kind);
+}
+
+fn tuningOf(kind: FoeKind) Tuning {
     return switch (kind) {
         .bloat => .{ .hp = 1, .speed = 1.55, .cadence = 5, .souls = 15, .sac = true, .fluid = .ichor, .blows = &.{
             .{ .trigger = 1.2, .reach = 0, .tell = 0.65, .recover = 0, .lunge = 0, .damage = 0 },
@@ -702,7 +722,7 @@ const Centipede = struct {
     });
 
     fn index(blow: Move) u8 {
-        return @intCast(std.enums.EnumIndexer(Move).indexOf(blow));
+        return blowIndex(Move, blow);
     }
 
     body: centipede.Body,
@@ -944,7 +964,7 @@ pub const Foe = struct {
         return 1.7 * f.hop() + 0.12;
     }
 
-    pub fn tune(f: Foe) Tuning {
+    pub fn tune(f: Foe) *const Tuning {
         return tuning(f.kind);
     }
 
@@ -1036,27 +1056,26 @@ pub const Foe = struct {
         return f.drip_distance <= 0;
     }
 
+    fn bodyReach(f: *const Foe, radius: f32) f32 {
+        return radius + f.tune().girth - arena.touch_eps;
+    }
+
     pub fn recoverProgress(f: Foe) f32 {
         return 1 - calc.ramp(f.timer, 0, f.attack().recover);
     }
 
     pub fn spitterPose(f: Foe, clock: f32) spitter.Pose {
-        if (f.slain) |age| return .{
-            .pos = f.pos,
-            .face = f.face,
-            .fitting = f.fitting,
-            .slain = @min(age, spitter.settle_time),
-            .fate = f.fate,
-        };
         return .{
             .pos = f.pos,
             .face = f.face,
             .fitting = f.fitting,
             .stride = f.stride,
             .pace = f.pace,
-            .clock = clock,
+            .clock = if (f.slain) |age| (if (age < spitter.settle_time) clock else 0) else clock,
             .pitch = f.spine_pitch,
             .shot = f.strike(),
+            .slain = if (f.slain) |age| @min(age, spitter.settle_time) else null,
+            .fate = f.fate,
         };
     }
 
@@ -1782,7 +1801,7 @@ pub const Game = struct {
     held_main: HeldItem = starting_items.main,
     held_off: HeldItem = starting_items.off,
     bow_direction: V = v(0, 0, -1),
-    firebolts: std.BoundedArray(Firebolt, 12) = .{},
+    firebolts: std.BoundedArray(Firebolt, max_firebolts) = .{},
     dry_bow: f32 = 0,
     souls: u16 = 0,
     state: enum { playing, dead } = .playing,
@@ -2309,8 +2328,12 @@ pub const Game = struct {
     }
 
     fn warnStamina(g: *Game) void {
-        g.stamina_flash = stamina_flash_time;
-        g.jolt(.{ .shake = 0, .low = 0.17, .high = 0.19 });
+        g.refuse(&g.stamina_flash, .{ .shake = 0, .low = 0.17, .high = 0.19 });
+    }
+
+    fn refuse(g: *Game, flash: *f32, kick: Jolt) void {
+        flash.* = stamina_flash_time;
+        g.jolt(kick);
     }
 
     pub fn focusPoint(g: *const Game) V {
@@ -2473,7 +2496,7 @@ pub const Game = struct {
     }
 
     fn sit(g: *Game, i: usize, area: *arena.Arena) void {
-        const foot = g.crystals.get(i).at.site().foot;
+        const foot = g.crystals.constSlice()[i].at.site().foot;
         const toward = faceToward(foot, g.pos, g.face);
         var candidate = g.moveHero(g.pos, offset(v(foot.x, g.pos.y, foot.z), toward, crystal_model.seat_gap), area);
         candidate.y = area.walkingHeight(candidate);
@@ -2504,7 +2527,7 @@ pub const Game = struct {
         var i = g.items.len;
         while (i > 0) {
             i -= 1;
-            if (g.items.get(i).dropped) _ = g.items.swapRemove(i);
+            if (g.items.constSlice()[i].dropped) _ = g.items.swapRemove(i);
         }
         g.placeFoes(area.spawns());
     }
@@ -2646,7 +2669,7 @@ pub const Game = struct {
         var stop: f32 = 1;
         for (&g.foes) |*foe| {
             if (foe.hp == 0) continue;
-            const reach = radius + foe.tune().girth - arena.touch_eps;
+            const reach = foe.bodyReach(radius);
             for (foe.contacts()) |pos| {
                 if (@abs(from.y - pos.y) >= body_height) continue;
                 const gap = from.subtract(pos);
@@ -2669,7 +2692,7 @@ pub const Game = struct {
         if (!area.fitsAt(candidate, arena.actor_radius)) return;
         for (&g.foes) |*foe| {
             if (foe.hp == 0) continue;
-            const reach = arena.actor_radius + foe.tune().girth - arena.touch_eps;
+            const reach = foe.bodyReach(arena.actor_radius);
             for (foe.contacts()) |pos| {
                 if (@abs(candidate.y - pos.y) < body_height and calc.distSquaredXZ(candidate, pos) < reach * reach) return;
             }
@@ -2911,13 +2934,11 @@ pub const Game = struct {
         } else if (g.action == .idle or g.action == .drink) {
             g.face = calc.directionOrFacing(aim, g.face);
             if (g.queued.shot() != null and g.arrows == 0) {
-                g.dry_bow = stamina_flash_time;
-                g.jolt(.{ .shake = 0, .low = 0, .high = 0.08 });
+                g.refuse(&g.dry_bow, refused_kick);
                 g.clearQueue();
             }
             if (g.queued == .cast and (g.memorized == null or g.mana < cast_mana or g.firebolts.len == g.firebolts.capacity())) {
-                g.mana_flash = stamina_flash_time;
-                g.jolt(.{ .shake = 0, .low = 0, .high = 0.08 });
+                g.refuse(&g.mana_flash, refused_kick);
                 g.clearQueue();
             }
             const stamina_cost = cost(g.queued, g.queued_weapon);
@@ -2939,7 +2960,7 @@ pub const Game = struct {
                     const distance = distXZ(g.pos, next);
                     if (distance > arena.touch_eps) {
                         g.stamina = @max(0, g.stamina - distance * (run_cost / hero_motion.sprint_speed));
-                        g.rest = 0.55;
+                        g.rest = sprint_rest;
                     }
                 }
                 g.pos = next;
@@ -3885,7 +3906,7 @@ pub const Game = struct {
         const front = g.guard and facing;
         if (facing and !crushing and g.parryActive()) {
             g.parry_spent = true;
-            g.stamina = @min(g.stats.maxStamina(), g.stamina + 12);
+            g.stamina = @min(g.stats.maxStamina(), g.stamina + parry_refund);
             if (attacker) |f| {
                 f.state = .stagger;
                 f.timer = parry_reel;
@@ -3896,7 +3917,7 @@ pub const Game = struct {
             g.impact(.parry);
         } else if (front and !crushing and g.stamina >= block_cost) {
             g.stamina -= block_cost;
-            g.rest = 0.6;
+            g.rest = block_rest;
             g.velocity = offset(g.velocity, away, 3.3);
             g.fx.burst(.spark, offset(g.pos, g.face, 0.4), away, 14, 0.8);
             g.motion.react(.block);
@@ -3987,7 +4008,7 @@ pub const Game = struct {
         };
         if (priority(feedback) >= priority(g.feedback) or g.feedback_time == 0) {
             g.feedback = feedback;
-            g.feedback_time = 0.38;
+            g.feedback_time = feedback_hold;
         }
         g.jolt(kick);
     }

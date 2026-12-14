@@ -176,12 +176,9 @@ pub const Workspace = struct {
     pub fn update(s: *Workspace, e: *Editor, looks: *Looks, frame: control.Frame, size: rl.Vector2, dt: f32) !Request {
         const w = &e.map;
         if (s.preview) |*rt| {
-            if (frame.menu.pause or frame.menu.back) {
-                s.preview = null;
-            } else {
-                dialogue.update(rt, &w.script, frame, size, dt, true);
-                if (!rt.active and rt.fade == 0) s.preview = null;
-            }
+            if (frame.menu.pause or frame.menu.back) rt.active = false;
+            dialogue.update(rt, &w.script, frame, size, dt, true);
+            if (!rt.active and rt.fade == 0) s.preview = null;
             return .none;
         }
         if (s.edit) |*edit| {
@@ -661,10 +658,10 @@ pub const Workspace = struct {
             const row = col.row();
             const fields = R(row.x, row.y, row.width - 89, row.height);
             p.button(cell(fields, 2, 0), action_names.get(action.kind), .{ .pick = .{ .kind = .action_kind, .index = i } }, false);
-            var seconds: [28]u8 = undefined;
+            var seconds: SecondsLabel = undefined;
             const parameter: ?struct { label: []const u8, command: Command } = switch (action.kind.parameter()) {
                 .delay => .{
-                    .label = std.fmt.bufPrint(&seconds, "{d} seconds", .{action.seconds}) catch unreachable,
+                    .label = secondsLabel(&seconds, action.seconds),
                     .command = .{ .pick = .{ .kind = .delay, .index = i } },
                 },
                 .dialog, .flag => .{
@@ -709,8 +706,8 @@ pub const Workspace = struct {
         }
         if (branch) p.button(R(bounds.x, bounds.y + bounds.height + 6, bounds.width, row_height), "+ New line and link", if (data.lines.items.len < script.max_lines) .new_branch else null, true);
         var options = ChoiceList{};
-        const delays = [_]Id{ 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30 };
-        var seconds: [delays.len][20]u8 = undefined;
+        const delays = [_]Seconds{ 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30 };
+        var seconds: [delays.len]SecondsLabel = undefined;
         switch (pick.kind) {
             .line, .branch, .choice_branch => {
                 if (pick.kind != .line) options.add(0, "End conversation");
@@ -741,7 +738,7 @@ pub const Workspace = struct {
                 }
             },
             .delay => for (delays, 0..) |delay, i| {
-                options.add(delay, std.fmt.bufPrint(&seconds[i], "{d} seconds", .{delay}) catch unreachable);
+                options.add(delay, secondsLabel(&seconds[i], delay));
             },
         }
         p.clip(bounds);
@@ -1108,7 +1105,7 @@ const Edit = struct {
     }
 
     fn accept(e: *Edit, point: u21) void {
-        if (point < ' ' and !(point == '\n' and e.field.kind == .prose)) return;
+        if (!editor_input.printable(point) and !(point == '\n' and e.field.kind == .prose)) return;
         var bytes: [4]u8 = undefined;
         const length = std.unicode.utf8Encode(point, &bytes) catch return;
         e.insert(bytes[0..length]);
@@ -1153,11 +1150,9 @@ const Edit = struct {
         }
         if (pressed(.backspace)) e.remove(e.prev(), e.cursor);
         if (pressed(.delete)) e.remove(e.cursor, e.next());
-        while (true) {
-            const char = rl.getCharPressed();
-            if (char <= 0) break;
-            if (!ctrl) e.accept(@intCast(char));
-        }
+        const typed = editor_input.Input.sampleTyped();
+        var chars = std.unicode.Utf8View.initUnchecked(typed.constSlice()).iterator();
+        while (chars.nextCodepoint()) |point| e.accept(point);
         return false;
     }
 
@@ -1210,13 +1205,21 @@ const Edit = struct {
             p.unclip();
         }
         const footer = R(panel.x + 22, panel.y + panel.height - 54, panel.width - 44, row_height);
-        const apply = comptime @import("controls.zig").keyGlyph(.enter) ++ " Apply";
+        const apply = comptime editor_input.Chord.hint(.{ .key = .enter }) ++ " Apply";
+        const long_apply = comptime editor_input.Chord.hint(.{ .key = .enter, .ctrl = true }) ++ " Apply";
         const valid_text = e.valid();
-        p.text(if (!valid_text) "Use #RRGGBB" else if (long) comptime @import("controls.zig").keyGlyph(.left_control) ++ "+" ++ apply else apply, cell(footer, 2, 0), 18, if (valid_text) muted_ink else error_ink);
+        p.text(if (!valid_text) "Use #RRGGBB" else if (long) long_apply else apply, cell(footer, 2, 0), 18, if (valid_text) muted_ink else error_ink);
         p.button(cell(footer, 4, 2), "Cancel", .dismiss, false);
         p.button(cell(footer, 4, 3), "Apply", if (valid_text) .apply_text else null, true);
     }
 };
+
+const Seconds = @FieldType(script.Action, "seconds");
+const SecondsLabel = [std.fmt.count("{d} seconds", .{std.math.maxInt(Seconds)})]u8;
+
+fn secondsLabel(buffer: *SecondsLabel, seconds: Seconds) []const u8 {
+    return std.fmt.bufPrint(buffer, "{d} seconds", .{seconds}) catch unreachable;
+}
 
 fn pressed(key: rl.KeyboardKey) bool {
     return rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key);

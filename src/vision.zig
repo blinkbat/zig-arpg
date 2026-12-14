@@ -616,18 +616,20 @@ pub const Vision = struct {
                 @abs(self.observer_eye - eye) < cell_size * 0.5
             else
                 distance > 0 or self.observer_eye == eye;
-            if (same_eye and self.revealed_revision.eql(area.sightRevision()) and distance < cell_size * cell_size and
-                @abs(self.revealed_reach - self.reach) < reach_tolerance) return;
+            if (same_eye and distance < cell_size * cell_size and self.revealedCurrent(area.sightRevision())) return;
         }
         self.reveal(pos, area);
+    }
+
+    fn revealedCurrent(self: *const Vision, revision: anytype) bool {
+        return self.revealed_revision.eql(revision) and @abs(self.revealed_reach - self.reach) < reach_tolerance;
     }
 
     pub fn reveal(self: *Vision, pos: V, area: *arena.Arena) void {
         const last = self.observer orelse pos;
         const eye = self.eyeHeight(pos, area);
         const revision = area.sightRevision();
-        if (self.observer != null and self.revealed_revision.eql(revision) and last.x == pos.x and last.z == pos.z and self.observer_eye == eye and
-            @abs(self.revealed_reach - self.reach) < reach_tolerance) return;
+        if (self.observer != null and last.x == pos.x and last.z == pos.z and self.observer_eye == eye and self.revealedCurrent(revision)) return;
         self.observer = pos;
         self.observer_eye = eye;
         self.revealed_reach = self.reach;

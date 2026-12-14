@@ -675,7 +675,7 @@ pub const Material = struct {
         var color: [3]u8 = undefined;
         for (m.grade(), &color) |row, *out| {
             const channel_value = row.x * rgb[0] + row.y * rgb[1] + row.z * rgb[2] + row.w;
-            out.* = @import("calc.zig").toByte(std.math.clamp(channel_value, 0, 1));
+            out.* = @import("calc.zig").toByte(channel_value);
         }
         return rl.Color.init(color[0], color[1], color[2], 255);
     }

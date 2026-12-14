@@ -24,6 +24,11 @@ pub const upper_arm_length: f32 = 0.261;
 pub const forearm_length: f32 = 0.249;
 pub const wrist_to_grip: f32 = 0.082;
 pub const max_arm_span = upper_arm_length + forearm_length - 0.009;
+const min_arm_span: f32 = 0.095;
+
+pub fn armSpan(distance: f32) f32 {
+    return std.math.clamp(distance, min_arm_span, max_arm_span);
+}
 pub const chest_pivot = v(0, 0.82, 0);
 pub const pitch_pivot_y: f32 = 0.79;
 
@@ -52,7 +57,7 @@ pub fn fitGrip(shoulder: V, grip: V, axis: V) V {
     for (0..2) |_| {
         const offset = wristAt(shoulder, hand, axis).subtract(shoulder);
         const distance = rl.math.vector3Length(offset);
-        const span = std.math.clamp(distance, 0.095, max_arm_span);
+        const span = armSpan(distance);
         if (span == distance) break;
         const direction = if (distance > 0.0001) offset.scale(1 / distance) else v(0, -1, 0);
         hand = along(hand, direction, span - distance);

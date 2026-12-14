@@ -360,14 +360,19 @@ pub const Script = struct {
         last.* = @max(last.*, parsed.value.id);
     }
 
+    const listed = [_]struct { record: Record, list: []const u8 }{
+        .{ .record = .dialog_line, .list = "lines" },
+        .{ .record = .trigger, .list = "triggers" },
+        .{ .record = .script_flag, .list = "flags" },
+    };
+
     pub fn write(s: *const Script, out: anytype) !void {
-        try writeRecords(.dialog_line, s.lines.items, out);
-        try writeRecords(.trigger, s.triggers.items, out);
-        try writeRecords(.script_flag, s.flags.items, out);
+        inline for (listed) |l| try writeRecords(l.record, @field(s, l.list).items, out);
         var history = s.id_history;
-        if (history.dialog_line <= highestId(s.lines.items)) history.dialog_line = 0;
-        if (history.trigger <= highestId(s.triggers.items)) history.trigger = 0;
-        if (history.script_flag <= highestId(s.flags.items)) history.script_flag = 0;
+        inline for (listed) |l| {
+            const last = &@field(history, @tagName(l.record));
+            if (last.* <= highestId(@field(s, l.list).items)) last.* = 0;
+        }
         if (!std.meta.eql(history, IdHistory{})) try writeRecords(.script_ids, &[_]IdHistory{history}, out);
     }
 

@@ -51,10 +51,15 @@ const ladder_color = 0x6e5539;
 const base_y: f32 = -1.26;
 const plinth_inset: f32 = 0.64;
 
-fn facing(a: V, b: V, c: V, d: V, toward: V, color: Color) void {
+fn faced(a: V, b: V, c: V, d: V, toward: V) [4]V {
     const first = paper.triNormal(a, b, c).dotProduct(toward);
     const facing_amount = if (first != 0) first else paper.triNormal(a, c, d).dotProduct(toward);
-    if (facing_amount >= 0) quad(a, b, c, d, color) else quad(d, c, b, a, color);
+    return if (facing_amount >= 0) .{ a, b, c, d } else .{ d, c, b, a };
+}
+
+fn facing(a: V, b: V, c: V, d: V, toward: V, color: Color) void {
+    const face = faced(a, b, c, d, toward);
+    quad(face[0], face[1], face[2], face[3], color);
 }
 
 fn slab(center: V, size: V, color: Color) void {
@@ -395,9 +400,7 @@ fn wallStrip(a0: V, a1: V, b0: V, b1: V, out: V, color: Color, openings: []const
     if (openings.len == 0) {
         facing(a0, a1, b1, b0, toward, color);
     } else {
-        const first = paper.triNormal(a0, a1, b1).dotProduct(toward);
-        const facing_amount = if (first != 0) first else paper.triNormal(a0, b1, b0).dotProduct(toward);
-        const face = if (facing_amount >= 0) [4]V{ a0, a1, b1, b0 } else [4]V{ b0, b1, a1, a0 };
+        const face = faced(a0, a1, b1, b0, toward);
         wallAroundOpenings(&face, toward, openings, color);
     }
 }
@@ -453,8 +456,7 @@ const ground_tile = 8;
 // frame with none in view skips the backdrop copy water refracts.
 const Sheet = enum { tops, walls, water };
 const Openings = std.BoundedArray(cave.OpeningCut, arena.PlacementCap.caves.limit());
-const water_level_count = terrain.max_level - terrain.min_level + 1;
-pub const WaterLevels = std.StaticBitSet(water_level_count);
+pub const WaterLevels = std.StaticBitSet(terrain.level_count);
 
 const GroundMesh = struct {
     serial: u64 = 0,
@@ -541,8 +543,7 @@ fn bakeBatch(g: *const terrain.Ground, sheet: Sheet, water_levels: *[]WaterLevel
             levels.* = WaterLevels.initEmpty();
             for (batch.vertices[item.first..][0..item.count]) |vertex| {
                 const rise = vertex.p.y - arena.floor_y - terrain.waterRise(0);
-                const index = @round(rise / terrain.step) - @as(f32, terrain.min_level);
-                levels.set(@intFromFloat(index));
+                levels.set(terrain.levelIndex(@intFromFloat(@round(rise / terrain.step))));
             }
         }
         try batch.upload();
@@ -607,7 +608,7 @@ pub const VisibleWater = struct {
     const ClipBounds = struct { low: rl.Vector2, high: rl.Vector2 };
 
     levels: WaterLevels = .initEmpty(),
-    bounds: [water_level_count]?ClipBounds = @splat(null),
+    bounds: [terrain.level_count]?ClipBounds = @splat(null),
 
     fn include(seen: *VisibleWater, levels: WaterLevels, clip: ClipBounds) void {
         var wet = levels.iterator(.{});
@@ -638,8 +639,7 @@ pub fn waterInView(g: *const terrain.Ground, view: grove_mesh.View) VisibleWater
 }
 
 pub fn waterHeight(index: usize) f32 {
-    const level = @as(i8, @intCast(index)) + terrain.min_level;
-    return arena.floor_y + terrain.waterRise(level);
+    return arena.floor_y + terrain.waterRise(terrain.levelOfIndex(index));
 }
 
 const WaterPlane = struct {

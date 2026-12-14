@@ -18,7 +18,7 @@ pub fn ease(t: f32, lo: f32, hi: f32) f32 {
 }
 
 pub fn toByte(unit: f32) u8 {
-    return @intFromFloat(@round(255 * unit));
+    return @intFromFloat(@round(255 * std.math.clamp(unit, 0, 1)));
 }
 
 pub fn fromByte(n: u8) f32 {

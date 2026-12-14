@@ -256,7 +256,7 @@ pub const Checkpoint = struct {
     }
 
     pub fn deinit(state: *const Checkpoint) void {
-        std.heap.page_allocator.free(state.return_maps);
+        travel.allocator.free(state.return_maps);
     }
 
     pub fn summary(state: *const Checkpoint, maps: ?*const world.Store) Summary {
@@ -397,7 +397,7 @@ fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
     const state = &parsed.value;
     if (state.version != version) return error.UnsupportedSaveVersion;
     if (!state.character.tree.valid()) return error.InvalidPassiveTree;
-    if (state.map.len > state.map.capacity() or !world.validDestination(state.map.constSlice())) return error.InvalidCheckpointMap;
+    if (!world.validName(state.map)) return error.InvalidCheckpointMap;
     if (state.display_area) |name| if (!validArea(name)) {
         state.display_area = null;
     };
@@ -418,7 +418,7 @@ fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
         if (!std.math.isFinite(gate.lift) or gate.lift < 0 or gate.lift > 1) return error.InvalidCheckpointGate;
     };
     var checkpoint = state.*;
-    checkpoint.return_maps = try std.heap.page_allocator.dupe(travel.ReturnMap, state.return_maps);
+    checkpoint.return_maps = try travel.allocator.dupe(travel.ReturnMap, state.return_maps);
     return checkpoint;
 }
 

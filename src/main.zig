@@ -36,7 +36,7 @@ const SaveNotice = struct {
     const duration = 2.6;
 
     fn draw(n: SaveNotice, font: rl.Font) void {
-        const fade = vision.TerrainFade.seconds;
+        const fade = hud.ui_fade;
         const alpha = calc.window(n.age, 0, fade, duration - fade, duration);
         if (alpha == 0) return;
         const view = hud.View.begin();
@@ -173,7 +173,7 @@ pub fn main() !void {
             if (ui.screen != .map or try session.requestQuit(ui.looks)) break;
         }
         const root_name = active_name.constSlice();
-        const display_name = if (root_name.len == 0 and map_path != null) std.fs.path.stem(map_path.?) else root_name;
+        const display_name = displayName(root_name, map_path);
         if (ui.watch != frame_watch.on) {
             if (ui.watch) frame_watch.start(store.root, travel.name(display_name)) catch |err| {
                 std.log.warn("frame watch could not start ({s})", .{@errorName(err)});
@@ -297,7 +297,7 @@ pub fn main() !void {
                 travel.run(&driver, &g, &phase, dt, frame.input, frame.advance, &map, area);
                 if (!renewed and g.resting != null and g.resting.?.renewed) {
                     if (active_slot) |slot| {
-                        save_notice = saveCheckpoint(slot, &g, &map, root_name, phase, &travel, &ui, area, play_time_ns / std.time.ns_per_s);
+                        save_notice = saveCheckpoint(slot, &g, &map, active_name.constSlice(), phase, &travel, &ui, area, play_time_ns / std.time.ns_per_s);
                     }
                 }
                 pad.rumble(g.motor_low, g.motor_high);
@@ -314,7 +314,7 @@ pub fn main() !void {
         frame_watch.lap(.update);
         rl.beginDrawing();
         defer rl.endDrawing();
-        const fade_step = dt / vision.TerrainFade.seconds;
+        const fade_step = dt / hud.ui_fade;
         coordinate_alpha = calc.approach(coordinate_alpha, if (ui.coordinates) 1 else 0, fade_step, fade_step);
         if (ui.screen == .map) {
             try session.draw(&renderer, &viewer, font, &ui.filter, pad.using_pad, ui.performance, area);
@@ -341,7 +341,7 @@ pub fn main() !void {
         const retained = try draw(&renderer, font, &g, phase, pad.using_pad, &ui, @floatCast(rl.getTime()), mode, area);
         frozen = if (retained) next else null;
         if (coordinate_alpha > 0 and (ui.screen == .playing or ui.screen == .paused or (ui.screen == .debug and ui.debug_from == .paused))) {
-            _ = debug_view.draw(font, .play, travel.name(if (active_name.len == 0) display_name else active_name.constSlice()), travel.map(&map).placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
+            _ = debug_view.draw(font, .play, travel.name(displayName(active_name.constSlice(), map_path)), travel.map(&map).placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
         }
         if (ui.screen == .playing) {
             const active_map = travel.map(&map);
@@ -355,6 +355,10 @@ pub fn main() !void {
         }
         frame_watch.lap(.overlay);
     }
+}
+
+fn displayName(root_name: []const u8, map_path: ?[]const u8) []const u8 {
+    return if (root_name.len == 0 and map_path != null) std.fs.path.stem(map_path.?) else root_name;
 }
 
 fn saveCheckpoint(slot: save_slots.Slot, g: *const @import("game.zig").Game, root: *const world.World, root_name: []const u8, phase: f32, travel: *const @import("cave_travel.zig").Travel, ui: *menu.State, area: *const arena.Arena, play_seconds: u64) SaveNotice {

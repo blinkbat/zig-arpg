@@ -139,12 +139,22 @@ pub const eye_lift = stride_reach;
 pub const march_step: f32 = cell * 0.4;
 pub const min_level: i8 = -4;
 pub const max_level: i8 = 4;
+pub const level_count = max_level - min_level + 1;
 pub const dry: i8 = std.math.minInt(i8);
+
+pub fn levelIndex(level: i8) usize {
+    return @intCast(level - min_level);
+}
+
+pub fn levelOfIndex(slot: usize) i8 {
+    return @as(i8, @intCast(slot)) + min_level;
+}
+
 pub const WaterKind = enum {
     clear,
     murkwater,
 
-    const offset = max_level - min_level + 1;
+    const offset = level_count;
 
     pub fn store(kind: WaterKind, level: i8) i8 {
         return if (kind == .murkwater) level + offset else level;
@@ -1128,14 +1138,16 @@ pub const Ground = struct {
         }
     };
 
+    fn cornerWindow(g: *const Ground) Window {
+        const columns = interiorCorners(g.hx);
+        const rows = interiorCorners(g.hz);
+        return .{ .i0 = columns.first, .i1 = columns.end - 1, .j0 = rows.first, .j1 = rows.end - 1 };
+    }
+
     pub fn protectCliff(g: *Ground, p: world.Placement) CliffCorners {
         var edit = CliffCorners{};
         if (g.flat) return edit;
-        const columns = interiorCorners(g.hx);
-        const rows = interiorCorners(g.hz);
-        var corners_ = Window.around(p.x, p.z, cliff_reach, cliff_reach).clip(.{
-            .i0 = columns.first, .i1 = columns.end - 1, .j0 = rows.first, .j1 = rows.end - 1,
-        }).cells();
+        var corners_ = Window.around(p.x, p.z, cliff_reach, cliff_reach).clip(g.cornerWindow()).cells();
         while (corners_.next()) |c| {
             const i, const j = coords(c);
             if (!protectsCorner(p, i, j)) continue;
@@ -1161,11 +1173,7 @@ pub const Ground = struct {
         @memset(&g.corners, 0);
         if (g.flat) return;
         const shaped = g.geometryWindow() orelse return;
-        const columns = interiorCorners(g.hx);
-        const rows = interiorCorners(g.hz);
-        const candidates = (Window{ .i0 = shaped.i0, .i1 = shaped.i1 + 1, .j0 = shaped.j0, .j1 = shaped.j1 + 1 }).clip(.{
-            .i0 = columns.first, .i1 = columns.end - 1, .j0 = rows.first, .j1 = rows.end - 1,
-        });
+        const candidates = (Window{ .i0 = shaped.i0, .i1 = shaped.i1 + 1, .j0 = shaped.j0, .j1 = shaped.j1 + 1 }).clip(g.cornerWindow());
         if (candidates.isEmpty()) return;
         const protected = cliffAttachmentCorners(placements);
         var ladder_corners = CellSet.empty;

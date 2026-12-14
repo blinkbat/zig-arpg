@@ -121,7 +121,6 @@ const poison = col(118, 166, 84, 255);
 const endurance = col(112, 136, 58, 255);
 const panel_fill = col(25, 22, 20, 225);
 const button_fill = col(46, 44, 41, 255);
-const indicator_fill = col(46, 45, 42, 255);
 const option_gap = "   /   ";
 const foe_bar = struct {
     const width: f32 = 54;
@@ -293,22 +292,22 @@ fn dialProgress(phase: f32) struct { sun: f32, moon: f32 } {
 fn dayDial(phase: f32) void {
     const daylight = calc.ease(vision.sunElevation(phase), -0.08, 0.08);
     const progress = dialProgress(phase);
-    rl.drawCircleV(dial_center, dial_radius, indicator_fill);
-    const rim = rl.colorLerp(indicator_fill, gild, 0.86);
+    rl.drawCircleV(dial_center, dial_radius, button_fill);
+    const rim = rl.colorLerp(button_fill, gild, 0.86);
     drawDialArc(rim);
     rl.drawRing(dial_center, dial_radius - dial_stroke, dial_radius, 0, 360, 64, rim);
 
     if (daylight < 1) {
         const at = dialPoint(progress.moon);
         const moon = 1 - daylight;
-        rl.drawCircleV(at, 6.6, art.faded(indicator_fill, moon));
+        rl.drawCircleV(at, 6.6, art.faded(button_fill, moon));
         rl.drawCircleV(at, 5.2, art.faded(gild, moon));
-        rl.drawCircleV(at.add(v2(2.5, -1.8)), 4.6, art.faded(indicator_fill, moon));
+        rl.drawCircleV(at.add(v2(2.5, -1.8)), 4.6, art.faded(button_fill, moon));
     }
     if (daylight > 0) {
         const at = dialPoint(progress.sun);
         const sun = art.faded(gild, daylight);
-        rl.drawCircleV(at, 7.3, art.faded(indicator_fill, daylight));
+        rl.drawCircleV(at, 7.3, art.faded(button_fill, daylight));
         rl.drawCircleV(at, 3, sun);
         for (0..8) |i| {
             const angle = std.math.tau * @as(f32, @floatFromInt(i)) / 8;
@@ -530,6 +529,28 @@ const loot_toast_width = 254;
 const loot_toast_height = 46;
 const loot_toast_gap = 6;
 
+const purse_margin: f32 = 30;
+const purse_rise: f32 = 56;
+const purse_height: f32 = 30;
+const loot_hint_rise: f32 = 23;
+
+fn purseRect(w: f32, h: f32, souls_width: f32) rl.Rectangle {
+    const purse_width = @max(62, souls_width + 41);
+    return .init(w - purse_margin - purse_width, h - purse_rise, purse_width, purse_height);
+}
+
+fn lootHintY(purse: rl.Rectangle) f32 {
+    return purse.y - loot_hint_rise;
+}
+
+fn firstToastY(purse: rl.Rectangle) f32 {
+    return lootHintY(purse) - loot_toast_gap - loot_toast_height;
+}
+
+fn toastTop(purse: rl.Rectangle) f32 {
+    return firstToastY(purse) - (sim.LootNotices.item_count - 1) * (loot_toast_height + loot_toast_gap);
+}
+
 fn lootBannerBottom(view: View, toast_top: f32, edge: f32) f32 {
     const left = (view.w - loot_banner_width) / 2;
     const right_edge = left + loot_banner_width;
@@ -547,9 +568,8 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
         }
     }.hint);
     const edge = purse.x + purse.width;
-    const hint_y = purse.y - 23;
-    const first_toast = hint_y - loot_toast_gap - loot_toast_height;
-    const toast_top = first_toast - (sim.LootNotices.item_count - 1) * (loot_toast_height + loot_toast_gap);
+    const hint_y = lootHintY(purse);
+    const toast_top = toastTop(purse);
     const banner_bottom = lootBannerBottom(view, toast_top, edge);
     var banner_y = banner_bottom;
     var banner_alpha: f32 = 0;
@@ -566,7 +586,7 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
     }
     if (banner_alpha > 0) center(font, dismiss, view.w / 2, banner_bottom + 3, 16, 0, art.faded(parchment, banner_alpha));
 
-    var toast_y = first_toast;
+    var toast_y = firstToastY(purse);
     var toast_alpha: f32 = 0;
     for (g.loot_notices.toasts.constSlice()) |entry| {
         const alpha = entry.opacity(g.loot_notices.time);
@@ -589,12 +609,21 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
 
 test "loot banners and dismiss hints fit above the lower HUD at minimum window size" {
     const size = @import("menu.zig").min_window;
-    const view = View{ .w = size.x, .h = size.y, .scale = 1 };
-    const toast_top = view.h - 56 - 23 - sim.LootNotices.item_count * (loot_toast_height + loot_toast_gap);
-    const bottom = lootBannerBottom(view, toast_top, view.w - 30);
-    try std.testing.expect(bottom + 19 <= @min(toast_top, equipmentSlot(view.h, 2).y));
-    try std.testing.expect(bottom - 2 * loot_banner_height - 8 > mana_bar.y + mana_bar.height);
-    try std.testing.expectEqual(@as(f32, 572), lootBannerBottom(.{ .w = 1280, .h = 720, .scale = 1 }, toast_top + 240, 1250));
+    for ([_]View{ .{ .w = size.x, .h = size.y, .scale = 1 }, .{ .w = 1280, .h = 720, .scale = 1 } }) |view| {
+        const purse = purseRect(view.w, view.h, 0);
+        const toast_top = toastTop(purse);
+        const edge = purse.x + purse.width;
+        const bottom = lootBannerBottom(view, toast_top, edge);
+        const top = bottom - 2 * loot_banner_height - 8;
+        const banner = rl.Rectangle.init((view.w - loot_banner_width) / 2, top, loot_banner_width, bottom + 19 - top);
+        const toasts = rl.Rectangle.init(edge - loot_toast_width, toast_top, loot_toast_width, purse.y - toast_top);
+        try std.testing.expect(!overlaps(banner, toasts) and !overlaps(banner, equipmentSlot(view.h, 2)));
+        try std.testing.expect(top > mana_bar.y + mana_bar.height);
+    }
+}
+
+fn overlaps(a: rl.Rectangle, b: rl.Rectangle) bool {
+    return a.x < b.x + b.width and b.x < a.x + a.width and a.y < b.y + b.height and b.y < a.y + a.height;
 }
 
 const sword_tip_height = 326;
@@ -759,7 +788,7 @@ fn damageTip(font: rl.Font, view: View, pad: bool, flask: sim.Flask, alpha: f32)
     tipDismiss(box, pad, alpha);
 }
 
-const ui_fade: f32 = 0.15;
+pub const ui_fade: f32 = 0.15;
 
 // Eases an element in and out on the game's clock; a new game or a rewound clock starts it settled.
 const Reveal = struct {
@@ -867,10 +896,10 @@ test "interaction text fades through zero before the next action appears" {
     var game: sim.Game = .{};
     game.time = 3;
     var prompt = Prompt{};
-    try std.testing.expectEqual(@as(f32, 1), prompt.update(&game, "Open Chest"));
+    try std.testing.expectEqual(@as(f32, 1), prompt.update(&game, "Open chest"));
     game.time += ui_fade / 2;
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), prompt.update(&game, "Interact"), 0.001);
-    try std.testing.expectEqualStrings("Open Chest", prompt.text.constSlice());
+    try std.testing.expectEqualStrings("Open chest", prompt.text.constSlice());
     game.time += ui_fade;
     try std.testing.expectEqual(@as(f32, 0), prompt.update(&game, "Interact"));
     game.time += ui_fade / 2;
@@ -941,9 +970,8 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     const dying = death_reveal.update(g);
     equipment(font, g, pad, h, 1 - dying);
     const souls = std.fmt.bufPrintZ(&buf, "{d}", .{g.souls}) catch unreachable;
-    const purse_width = @max(62, width(art.data, souls, 21, 0) + 41);
-    const purse = rl.Rectangle.init(w - 30 - purse_width, h - 56, purse_width, 30);
-    panel(purse, indicator_fill);
+    const purse = purseRect(w, h, width(art.data, souls, 21, 0));
+    panel(purse, button_fill);
     smallBorder(purse, .white);
     art.icon(.soul, purse.x + 16, purse.y + 15, 26, 1);
     art.engravedAt(art.data, souls, purse.x + purse.width - 10, .right, purse.y + 4, 21, 0, parchment);
@@ -960,9 +988,9 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
 
     const action: ?[]const u8 = if (g.state != .playing) null else if (g.reachable(area)) |reach| switch (reach) {
         .item, .chest_item => "Take item",
-        .chest => "Open Chest",
+        .chest => "Open chest",
         .crystal => "Rest",
-        .bridge => "Fell Trunk",
+        .bridge => "Fell trunk",
         .gate => "Open gate",
         .inspect_gate => "Inspect gate",
         .cave => "Traverse",

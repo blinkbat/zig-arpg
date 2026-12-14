@@ -506,7 +506,7 @@ const Crumble = struct {
     spread: f32,
 
     fn of(p: *const Pose, s: Shard) ?Crumble {
-        const b = p.scatter.get(s);
+        const b = p.scatter.getPtrConst(s);
         const u = calc.ramp(p.crumble, b.start, b.start + shard_fall);
         if (u == 0) return null;
         const fallen = u * u;
@@ -1025,8 +1025,9 @@ pub fn slamImpact(foe: game.Foe, time: f32, effects: *@import("fx.zig").Effects,
     }
     const ground = area.grounded(pose.worldFist());
     effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
-    effects.burst(.mud, ground, foe.face, 18, 1.25);
-    effects.slamStain(ground, foe.face, slam_stain, area);
+    const fluid = foe.tune().fluid;
+    effects.burst(@import("fx.zig").fluidKind(fluid), ground, foe.face, 18, 1.25);
+    effects.slamStain(ground, foe.face, slam_stain, fluid, area);
     return .{ .pose = pose, .arm = arm };
 }
 
@@ -1278,7 +1279,7 @@ test "each fate breaks the golem apart in its own order, every heap low and insi
             const box = pose.bounds();
             for (vertices(pose, &mesh)) |vertex| try std.testing.expect(box.contains(vertex.p) and vertex.p.y >= foe.pos.y);
             if (first == null) for (std.enums.values(Shard)) |s| {
-                if (Crumble.of(&pose, s) != null and (first == null or pose.scatter.get(s).start < pose.scatter.get(first.?).start)) first = s;
+                if (Crumble.of(&pose, s) != null and (first == null or pose.scatter.getPtrConst(s).start < pose.scatter.getPtrConst(first.?).start)) first = s;
             };
             if (foe.slain.? >= crumble_time) {
                 var highest: f32 = 0;

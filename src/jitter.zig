@@ -38,7 +38,7 @@ fn leanLimit(kind: Kind) f32 {
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
         .small_rocks => 6,
         .tall_grass, .cattails, .flowers => 10,
-        else => unreachable,
+        inline else => |k| if (comptime k.has(.lean)) @compileError("Missing jitter lean limit for " ++ @tagName(k)) else 0,
     };
 }
 
@@ -141,7 +141,7 @@ pub const Shape = union(enum) {
 };
 
 pub const Footprint = struct {
-    shapes: [@max(masonry.max_stones, arena.Gate.pillar_count + 1, centipede.joint_count)]Shape = undefined,
+    shapes: [@max(masonry.max_stones, arena.Gate.pillar_count + 1, centipede.joint_count, 1 + @import("wreck.zig").bow_blocks)]Shape = undefined,
     len: usize = 0,
 
     fn add(f: *Footprint, s: Shape) void {
@@ -378,10 +378,6 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
     };
     for (map.placements.items) |p| {
         if (p.id == candidate.id) continue;
-        if (p.kind == .arch) {
-            const bounds_shape = Shape{ .box = arena.siteOf(p).bounds() };
-            if (!mine.reach.overlaps(bounds_shape.extent())) continue;
-        }
         const theirs = footprint(p, floor);
         const reach = theirs.extent();
         if (!mine.reach.overlaps(reach)) continue;

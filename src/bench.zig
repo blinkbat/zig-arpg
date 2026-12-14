@@ -138,7 +138,7 @@ fn benchmarkGame(start: sim.V, area: *arena.Arena) sim.Game {
     var g = sim.Game.with(.{ .pos = start }, area);
     g.dodge_tip.seen = true;
     g.damage_tip.seen = true;
-    if (area.hasShowers()) g.weather = full_shower;
+    g.weather = if (area.hasShowers()) full_shower else .clearSkies(shot.weather_seed);
     return g;
 }
 

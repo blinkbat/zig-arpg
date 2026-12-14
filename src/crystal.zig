@@ -215,7 +215,7 @@ fn facetColor(tri: Tri, glow: f32, opacity: f32, eye: V, side: Side) rl.Color {
     var c = rl.Color.init(0, 0, 0, calc.toByte(opacity * alpha));
     inline for (.{ "r", "g", "b" }) |ch| {
         const tone = std.math.lerp(calc.fromByte(@field(dim_body, ch)), calc.fromByte(@field(lit_body, ch)), glow);
-        @field(c, ch) = calc.toByte(@min(1, tone * shade + sheen));
+        @field(c, ch) = calc.toByte(tone * shade + sheen);
     }
     return c;
 }

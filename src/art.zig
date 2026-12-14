@@ -1596,17 +1596,19 @@ const FireMotes = struct {
     bounds: paper.Bounds,
     cubes: [FireMote.count]struct { bounds: paper.Bounds, size: V, color: Color },
 
-    fn prepare(bowl: arena.Brazier, time: f32, region: ?*const Region) ?FireMotes {
+    fn prepare(bowl: arena.Brazier, time: f32, sight: f32, region: ?*const Region) ?FireMotes {
         const bounds = FireMote.bounds(bowl);
         if (!Region.reaches(region, bounds)) return null;
         var motes = FireMotes{ .bounds = bounds, .cubes = undefined };
         const clock = fireClock(time, bowl);
         for (&motes.cubes, 0..) |*cube, j| {
             const mote = FireMote.at(bowl, clock, j);
+            var color = particleColor(rgb(if (j % 3 == 0) 0xffce62 else 0xff8939), calc.arch(mote.progress));
+            color.a = calc.toByte(calc.fromByte(color.a) * sight);
             cube.* = .{
                 .bounds = cubeBounds(mote.point, mote.size),
                 .size = mote.size,
-                .color = particleColor(rgb(if (j % 3 == 0) 0xffce62 else 0xff8939), calc.arch(mote.progress)),
+                .color = color,
             };
         }
         return motes;
@@ -2026,8 +2028,10 @@ pub const EffectLayers = struct {
             layers.appendAssumeCapacity(Layer.init(.{ .vapor = .{ p.pos.add(dy), p.pos.add(dx), p.pos.subtract(dy), p.pos.subtract(dx) } }, color, forward));
         }
         for (braziers) |bowl| {
-            if (region == null or Region.reaches(region, smokeBounds(bowl))) appendSmoke(bowl, g.time, forward, &layers);
-            if (FireMotes.prepare(bowl, g.time, region)) |motes| effects.fire_motes.appendAssumeCapacity(motes);
+            const sight = g.vision.renderOpacity(g.pos, bowl.pos, fade, area);
+            if (sight == 0) continue;
+            if (region == null or Region.reaches(region, smokeBounds(bowl))) appendSmoke(bowl, g.time, sight, forward, &layers);
+            if (FireMotes.prepare(bowl, g.time, sight, region)) |motes| effects.fire_motes.appendAssumeCapacity(motes);
         }
         appendSwoosh(g, forward, &layers, .world);
         appendFoeSwooshes(g, foe_visibility, forward, &layers, area);
@@ -2081,7 +2085,7 @@ pub const EffectLayers = struct {
         };
     }
 
-    fn appendSmoke(bowl: arena.Brazier, time: f32, forward: V, layers: *std.ArrayListUnmanaged(Layer)) void {
+    fn appendSmoke(bowl: arena.Brazier, time: f32, sight: f32, forward: V, layers: *std.ArrayListUnmanaged(Layer)) void {
         var prng = std.Random.DefaultPrng.init(bowl.seed +% 1);
         const rng = prng.random();
         const clock = fireClock(time, bowl);
@@ -2100,7 +2104,7 @@ pub const EffectLayers = struct {
                 source.z * billow + life * life * smoke_drift.z - sway * smoke_sway_depth,
             );
             var color = if (seed < 0.3) smoke_hot else if (seed < 0.65) smoke_warm else smoke_cold;
-            color.a = calc.toByte(smoke_opacity * calc.ease(life, 0, 0.1) * (1 - calc.ease(life, 0.22, 0.9)));
+            color.a = calc.toByte(sight * smoke_opacity * calc.ease(life, 0, 0.1) * (1 - calc.ease(life, 0.22, 0.9)));
             if (color.a == 0) continue;
             const radii = rl.math.vector3Scale(shape, billow * smoke_scale * bowl.scale * bowl.fire().smoke);
             layers.appendAssumeCapacity(Layer.init(.{ .puff = .{ .center = smokePoint(bowl, local), .radii = radii, .turn = turn } }, color, forward));
@@ -2149,7 +2153,7 @@ test "a fire's smoke bounds enclose every puff throughout its cycle" {
             const bounds = EffectLayers.smokeBounds(bowl);
             for (0..60) |sample| {
                 layers.clearRetainingCapacity();
-                EffectLayers.appendSmoke(bowl, f(sample) / 12, v(0, 0, 1), &layers);
+                EffectLayers.appendSmoke(bowl, f(sample) / 12, 1, v(0, 0, 1), &layers);
                 for (layers.items) |layer| {
                     const puff = layer.bounds();
                     try std.testing.expect(rl.math.vector3Distance(puff.center, bounds.center) + puff.radius <= bounds.radius);
@@ -2381,7 +2385,7 @@ fn drawStains(g: *const game.Game, active: []const usize, region: ?*const Region
             .mud => 0x4a3a2b,
         };
         var color = tint(rgb(pigment), 0.77 + 0.23 * s.shade);
-        color.a = calc.toByte(s.opacity());
+        color.a = calc.toByte(s.opacity() * g.vision.groundRenderOpacity(p, fade));
         if (color.a == 0) continue;
         const variant = @min(splash_rims.len - 1, @as(usize, @intFromFloat(s.shade * splash_rims.len)));
         const rim: []const V = if (s.mark == .slam) &slam_rim else &splash_rims[variant];

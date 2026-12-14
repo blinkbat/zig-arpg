@@ -200,7 +200,7 @@ fn fishBounds(f: Fish, scale: f32) paper.Bounds {
 fn appendFish(f: Fish, scale: f32, time: f32, opacity: f32, mesh: *paper.Mesh) void {
     const size = length * scale * f.size;
     const wag = 0.45 * @sin(time * 13 + f.phase);
-    const alpha = calc.toByte(std.math.clamp(opacity, 0, 1));
+    const alpha = calc.toByte(opacity);
     const axes = calc.frame(f.yaw, 0);
     const body = paper.Frame{ .origin = v(f.pos[0], f.y + belly_drop * size, f.pos[1]), .x = axes.right, .y = v(0, 1, 0), .z = axes.forward };
     const nose = body.point(v(0, 0, 0.5 * size));
@@ -441,8 +441,8 @@ test "fish in a school vary in color around one hue and each swims at its own de
         var distinct: usize = 0;
         var depths: usize = 0;
         for (s.fish.constSlice(), 0..) |f, i| {
-            distinct += @intFromBool(i == 0 or f.color != s.fish.get(i - 1).color);
-            depths += @intFromBool(i == 0 or f.depth != s.fish.get(i - 1).depth);
+            distinct += @intFromBool(i == 0 or f.color != s.fish.constSlice()[i - 1].color);
+            depths += @intFromBool(i == 0 or f.depth != s.fish.constSlice()[i - 1].depth);
         }
         try std.testing.expect(distinct > s.fish.len / 2);
         try std.testing.expectEqual(s.fish.len, depths);

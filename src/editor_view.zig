@@ -876,12 +876,17 @@ pub const Outlines = struct {
     }
 };
 
+// Segments for an edge that follows the ground between two floor points.
+fn edgeSteps(e: *const editor.Editor, a: [2]f32, b: [2]f32) usize {
+    return if (e.ground_stale or e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
+}
+
 const LocationOutline = struct {
     e: *const editor.Editor,
     listed: Listed,
 
     fn side(o: LocationOutline, a: [2]f32, b: [2]f32) !void {
-        const steps = if (o.e.ground_stale or o.e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
+        const steps = edgeSteps(o.e, a, b);
         var from = o.e.overlayPoint(a[0], a[1]);
         for (1..steps + 1) |i| {
             const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
@@ -925,7 +930,7 @@ const RimPoints = struct {
     e: *const editor.Editor,
 
     fn side(r: RimPoints, a: [2]f32, b: [2]f32) error{}!void {
-        const steps: usize = if (r.e.builtGround().flat) 1 else arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]);
+        const steps = edgeSteps(r.e, a, b);
         if (r.points.len == 0) r.points.appendAssumeCapacity(r.e.overlayPoint(a[0] * rim_inset, a[1] * rim_inset));
         for (1..steps + 1) |k| {
             const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));

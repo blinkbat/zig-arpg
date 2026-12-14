@@ -149,6 +149,11 @@ pub const Kind = enum {
         return k.group() == .bridge;
     }
 
+    // Bridges and locations store their full size in `w` and `d`; other shapes store half extents.
+    pub fn fullExtent(k: Kind) bool {
+        return k.bridge() or k == .location;
+    }
+
     pub fn scaled(k: Kind) bool {
         return !k.foe() and !k.affectsTerrain() and !k.bridge() and k != .location and k.group() != .item and k.group() != .container and k.group() != .shrine;
     }
@@ -247,10 +252,10 @@ pub const Placement = struct {
     style: ?gen.Style = null,
     tailoring: wardrobe.Tailoring = .{},
     item: Item = .cracked_soul,
-    destination: Name = .{ .buffer = @splat(0) },
-    door_name: Name = .{ .buffer = @splat(0) },
-    target_door: Name = .{ .buffer = @splat(0) },
-    location_name: Name = .{ .buffer = @splat(0) },
+    destination: Name = no_name,
+    door_name: Name = no_name,
+    target_door: Name = no_name,
+    location_name: Name = no_name,
     roll_to: ?[2]f32 = null,
     fell_from_far: bool = false,
 
@@ -504,6 +509,11 @@ pub const Floor = struct {
         return @min(f.hx - @abs(x), f.hz - @abs(z));
     }
 
+    // Opacity for weather drawn near the floor's edge: 1 inside, easing to 0 at the edge.
+    pub fn edgeFade(f: Floor, x: f32, z: f32) f32 {
+        return @import("calc.zig").ease(f.clearance(x, z), 0, 1);
+    }
+
     pub fn clamp(f: Floor, x: *f32, z: *f32) void {
         x.* = std.math.clamp(x.*, -f.hx, f.hx);
         z.* = std.math.clamp(z.*, -f.hz, f.hz);
@@ -515,11 +525,17 @@ pub const largest_floor = Floor.of(max_floor, max_floor);
 
 pub const name_capacity = map_files.max_name;
 pub const Name = std.BoundedArray(u8, name_capacity);
+pub const no_name = Name{ .buffer = @splat(0) };
 pub const default_cave = "undercroft";
 pub const first_cave = "first_cave";
 
 pub fn validMapNameByte(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
+}
+
+// A name read from a save or map, whose length nothing has checked yet.
+pub fn validName(name: Name) bool {
+    return name.len <= name.capacity() and validDestination(name.constSlice());
 }
 
 pub fn validDestination(name: []const u8) bool {
@@ -536,7 +552,7 @@ pub fn titleName(text: []const u8) Name {
 
 pub fn boundedName(name: []const u8) Name {
     const end = @import("calc.zig").charStart(name, @min(name.len, name_capacity));
-    var bounded = Name{ .buffer = @splat(0) };
+    var bounded = no_name;
     bounded.appendSliceAssumeCapacity(name[0..end]);
     return bounded;
 }
@@ -549,7 +565,7 @@ test "a long name is cut at a character boundary" {
 
 pub const World = struct {
     climate: enum { clear, showers, cave } = .clear,
-    name: Name = .{},
+    name: Name = no_name,
     floor_w: f32 = default_floor,
     floor_d: f32 = default_floor,
     start: Start = .{},

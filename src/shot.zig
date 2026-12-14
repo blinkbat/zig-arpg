@@ -32,6 +32,7 @@ pub const crowd_spot = sim.v(9, 0, -7.5);
 const terrain_spot = sim.v(-4, 0, 1);
 const grove_view = sim.v(grove_spot.x, 0, grove_spot.z + 0.4);
 pub const weather_seed: u32 = 97;
+const harness_wait: f32 = 5;
 const menu_frames = 96;
 const menu_margin = 8;
 
@@ -108,7 +109,7 @@ fn captureOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
     var phase = driver.new_game_phase;
     var g: sim.Game = undefined;
     driver.beginNewGame(&g, &map, start, phase, area);
-    if (area.hasShowers()) g.weather = .showers(weather_seed);
+    g.weather = if (area.hasShowers()) .showers(weather_seed) else .clearSkies(weather_seed);
     if (!driver.advanceWake(&g, 2, false)) return error.MissingWakeUp;
     try saveOpening(renderer, font, looks, &g, phase, "opening-shore.png", area);
     _ = driver.advanceWake(&g, frame_dt, true);
@@ -244,13 +245,19 @@ fn captureBow(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, are
     g.clearFoes();
     driver.prime(&g, vision.morning, area);
     g.update(.{ .swap_weapon = true }, area);
-    while (g.held_main.item != .bow or g.held_main.opacity < 1) g.update(.{}, area);
+    for (0..sim.ticksOf(harness_wait)) |_| {
+        if (g.held_main.item == .bow and g.held_main.opacity >= 1) break;
+        g.update(.{}, area);
+    } else return error.BowCaptureMissedSwap;
     try capture(renderer, font, &g, vision.morning, play, "bow-equipped.png", area);
     g.update(.{ .attack = true }, area);
     while (g.shots.len == 0 and g.action == .quick_shot) g.update(.{}, area);
     if (g.shots.len == 0) return error.BowCaptureMissedRelease;
     try capture(renderer, font, &g, vision.morning, play, "bow-quick-shot.png", area);
-    while (g.action != .idle) g.update(.{}, area);
+    for (0..sim.ticksOf(harness_wait)) |_| {
+        if (g.action == .idle) break;
+        g.update(.{}, area);
+    } else return error.BowCaptureMissedRecovery;
     g.update(.{ .heavy = true }, area);
     while (g.bowGlint() < 0.9 and g.action == .charged_shot) g.update(.{}, area);
     if (g.bowGlint() < 0.9) return error.BowCaptureMissedGlint;
@@ -533,9 +540,8 @@ noinline fn capture(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.G
 fn captureCaves(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var cliffs = try world.loadBundled(world.cave_fixture);
     defer cliffs.deinit();
-    var fixture = try world.loadBundled(world.fixture_map);
-    defer fixture.deinit();
     try renderer.loadMap(&cliffs, area);
+    defer reloadFixture(renderer, area);
     var g = driver.freshGame(vision.noon, area);
     const vine_index = for (g.caves.constSlice(), 0..) |cave, i| {
         if (cave.at.kind == .vine_cave) break i;
@@ -585,7 +591,6 @@ fn captureCaves(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, lo
     if (!area.underground()) return error.FixtureCaveTravelFailed;
     try captureCurtain(renderer, font, &g, play, &travel, "cave-fade-in.png", area);
     try capture(renderer, font, &g, vision.noon, play, "cave-interior.png", area);
-    try renderer.loadMap(&fixture, area);
 }
 
 fn captureCurtain(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, play: menu.State, travel: *const @import("cave_travel.zig").Travel, comptime name: []const u8, area: *arena.Arena) !void {
@@ -1054,7 +1059,10 @@ fn capturePlayerDeath(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
                 1...falls.len => {
                     g.hp = 0;
                     g.state = .dead;
-                    while (g.fallProgress() < falls[col - 1]) g.update(.{}, area);
+                    for (0..sim.ticksOf(harness_wait)) |_| {
+                        if (g.fallProgress() >= falls[col - 1]) break;
+                        g.update(.{}, area);
+                    } else return error.DeathCaptureMissedFall;
                 },
                 falls.len + 1 => {
                     g.rise(area);
@@ -1701,6 +1709,20 @@ fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     if (revealed < 50) return error.CanopyMissingInsideFloorFog;
 }
 
+fn countPixels(first: rl.Image, second: rl.Image, comptime counts: fn (rl.Color, rl.Color) bool) !usize {
+    const a = try rl.loadImageColors(first);
+    defer rl.unloadImageColors(a);
+    const b = try rl.loadImageColors(second);
+    defer rl.unloadImageColors(b);
+    var total: usize = 0;
+    for (a, b) |x, y| total += @intFromBool(counts(x, y));
+    return total;
+}
+
+fn pixelChanged(before: rl.Color, after: rl.Color) bool {
+    return !std.meta.eql(before, after);
+}
+
 fn dyeChanged(before: rl.Color, after: rl.Color) bool {
     return @abs(@as(i16, before.r) - after.r) > 1;
 }
@@ -1728,12 +1750,7 @@ fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void
     try drawSceneFrame(renderer, &g, camera, looks, area);
     const after = try rl.loadImageFromTexture(mirror.texture);
     defer rl.unloadImage(after);
-    const cold = try rl.loadImageColors(before);
-    defer rl.unloadImageColors(cold);
-    const warm = try rl.loadImageColors(after);
-    defer rl.unloadImageColors(warm);
-    var changed: usize = 0;
-    for (cold, warm) |a, b| changed += @intFromBool(dyeChanged(a, b));
+    const changed = try countPixels(before, after, dyeChanged);
     std.debug.print("Reflected canopy dye changed {d} pixels\n", .{changed});
     if (changed < 50) return error.CanopyMissingFromWaterMirror;
     try checkReflectionWarp(renderer, &g, camera, area);
@@ -1754,12 +1771,7 @@ fn captureGroundFog(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.Camer
     g.weather.age = 20;
     const fog = try captureSceneAt(renderer, g, camera, phase, looks, area);
     defer rl.unloadImage(fog);
-    const before = try rl.loadImageColors(clear);
-    defer rl.unloadImageColors(before);
-    const during = try rl.loadImageColors(fog);
-    defer rl.unloadImageColors(during);
-    var changed: usize = 0;
-    for (before, during) |a, b| changed += @intFromBool(!std.meta.eql(a, b));
+    const changed = try countPixels(clear, fog, pixelChanged);
     if (changed < 1000) return error.GroundFogNotVisible;
     g.weather.age = g.weather.duration;
     const after = try captureSceneAt(renderer, g, camera, phase, looks, area);
@@ -2008,8 +2020,10 @@ fn checkSlashExposure(renderer: *lighting.Renderer, font: rl.Font, area: *arena.
         var ui = menu.State{ .screen = .playing, .filter = retro.Settings.fromPreset(preset) };
         var first: ?f32 = null;
         var frame_index: usize = 0;
+        var swung = false;
         while (frame_index < 2 or g.action == .swing) : (frame_index += 1) {
             g.update(.{ .attack = frame_index == 1, .aim = sim.v(0, 0, -1) }, area);
+            swung = swung or g.action == .swing;
             rl.beginDrawing();
             defer rl.endDrawing();
             g.vision.reveal(g.pos, area);
@@ -2030,6 +2044,7 @@ fn checkSlashExposure(renderer: *lighting.Renderer, font: rl.Font, area: *arena.
             if (@abs(exposure - (first orelse exposure)) > 5) return error.SlashChangedSceneExposure;
             if (first == null) first = exposure;
         }
+        if (!swung) return error.SlashNeverSwung;
     }
 }
 

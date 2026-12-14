@@ -473,11 +473,12 @@ const surface_fragment = blk: {
         std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, fireReach = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
             arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.fire_reach, vision.falloff_fraction, vision.murk_reach,
         });
+    const deep_water = wardrobe.hexColor(ground_art.deep_water, 255);
     const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, groundTag = {d}, cliffTag = {d}, waterTag = {d}, murkwaterTag = {d}, landTagTolerance = {d};\n", .{
         atlas_columns, arena.floor_y, ground_art.ground_tag, ground_art.cliff_tag, ground_art.water_tag, ground_art.murkwater_tag, ground_art.land_tag_tolerance,
     }) ++ std.fmt.comptimePrint("const vec3 deepWater = vec3({d}, {d}, {d}), shallowWater = vec3({d}, {d}, {d}), foamColor = vec3({d}, {d}, {d});\n", .{
-        calc.fromByte(ground_art.deep_water >> 16), calc.fromByte((ground_art.deep_water >> 8) & 0xff), calc.fromByte(ground_art.deep_water & 0xff),
-        ground_art.shallow_water[0],                ground_art.shallow_water[1],                        ground_art.shallow_water[2],
+        calc.fromByte(deep_water.r),  calc.fromByte(deep_water.g),  calc.fromByte(deep_water.b),
+        ground_art.shallow_water[0], ground_art.shallow_water[1], ground_art.shallow_water[2],
         ground_art.water_foam[0],                   ground_art.water_foam[1],                           ground_art.water_foam[2],
     }) ++ art.stone_uv_glsl ++ cube_glsl;
     const golden = calc.golden_angle;
@@ -1455,9 +1456,9 @@ pub const Renderer = struct {
 
     fn drawGelAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const art.EffectLayers, area: *arena.Arena, region: ?*const art.Region) void {
         paper.translucent(drawOpaqueFoeMeshes, .{ r, actors, &r.figures.membranes, region });
-        r.set(.solidFoe, false);
         gl.rlColorMask(true, true, true, false);
         paper.translucent(art.EffectLayers.draw, .{ effects, g, area, region, actors });
+        r.set(.solidFoe, false);
     }
 
     fn drawOpaqueFoeMeshes(r: *Renderer, actors: *const art.Actors, meshes: *const [game.foe_slots]paper.Mesh, region: ?*const art.Region) void {

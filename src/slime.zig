@@ -27,6 +27,7 @@ pub const sink_time: f32 = 0.75;
 const sunk_height: f32 = 0.15;
 const shudder_rate: f32 = 38;
 const shudder_squash: f32 = 0.12;
+const death_settle_time: f32 = 0.12;
 pub const spit_interval: f32 = 0.15;
 pub const spit_count = 4;
 pub const spit_power: f32 = 0.7;
@@ -121,11 +122,13 @@ pub const Pose = struct {
         const phase = r.float(f32) * tau;
         const pace = 0.8 + 0.4 * r.float(f32);
         const quiver = 1 - calc.ease(seconds, 0, shudder_time);
+        const settled = calc.ease(seconds, 0, death_settle_time);
         p.jiggle = quiver;
         p.shut = 1;
-        p.hop = 0;
+        p.hop *= 1 - settled;
         p.clock = seconds * pace + phase;
-        p.stretch = 1 - shudder_squash * (1 + quiver * @sin(seconds * shudder_rate * pace + phase));
+        const shudder = 1 - shudder_squash * (1 + quiver * @sin(seconds * shudder_rate * pace + phase));
+        p.stretch = std.math.lerp(p.stretch, shudder, settled);
         p.height_scale = std.math.lerp(1, sunk_height, calc.ease(seconds, shudder_time, shudder_time + sink_time));
     }
 
@@ -484,4 +487,15 @@ test "a slain slime quivers differently by fate and sinks to the ground" {
         try std.testing.expect(b.bounds().contains(b.point(sample)));
     }
     try std.testing.expect(distinct >= 9);
+}
+
+test "a slime slain mid-hop settles from its live height and stretch" {
+    const airborne = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .hop = 1, .stretch = 1.2 };
+    var slain = airborne;
+    slain.slay(0, 5);
+    try std.testing.expectEqual(airborne.hop, slain.hop);
+    try std.testing.expectEqual(airborne.stretch, slain.stretch);
+    slain = airborne;
+    slain.slay(death_settle_time, 5);
+    try std.testing.expectEqual(@as(f32, 0), slain.hop);
 }
