@@ -2,7 +2,7 @@
 
 ## Equipment and attributes
 
-Open the Tome for **Stats** and **Equipment**. Each hand has its own active slot, and cycling during play skips empty slots. A two-handed weapon stows the other hand's item until you switch away. The Equipment page shows which slots are active and stowed. [Tome and progression panels](../src/character_view.zig)
+Open the Tome for **Stats** and **Equipment**. Each hand has an active slot, and cycling skips empty slots. Bows, poleaxes, spears and staves stow the other hand's item until you switch away. The Tome shows active and stowed slots. [Tome and progression panels](../src/character_view.zig)
 
 | Attribute | Affects |
 | --- | --- |
@@ -13,30 +13,28 @@ Open the Tome for **Stats** and **Equipment**. Each hand has its own active slot
 | Intelligence | Firebolt damage, maximum mana and mana recovery |
 | Luck | Eligible item drops, including the Pib's Cracked Soul |
 
-Bows, poleaxes, spears and staves use both hands. A wand leaves a hand free and a staff increases spell potency. The weapon determines the scaling attribute and the move determines its base damage, stamina cost, stun and knockback. A heavy sword swing still scales with Dexterity. Casting spends mana as well as stamina. Firebolt stops at the first foe or solid cover. [Attributes and combat](../src/game.zig) · [Gear and grips](../src/progression.zig)
+A wand leaves a hand free and a staff boosts spell potency. The weapon sets the scaling attribute for all its moves. Each move sets base damage, stamina cost, stun and knockback. Casting also spends mana. Firebolt stops at the first foe or solid cover. [Attributes and combat](../src/game.zig) · [Gear and grips](../src/progression.zig)
 
-Running, attacks, dodges and blocks draw from the same stamina pool. Recovery pauses after exertion and slows while guarding. A successful parry restores stamina. Life and mana flasks restore their respective resources when the drink finishes. Rolling or being staggered interrupts the drink and preserves the charge. Shortly after you first take damage, a tutorial pauses the game and shows how to use your Life flask. Bow arrows carry through crystal rests and death.
-
-Slime poison lingers after combat, slowly draining health until it wears off or you rest at a crystal.
+Running, attacks, dodges and blocks spend stamina. Recovery pauses after exertion and slows during guard. A successful parry restores stamina. Flasks restore life or mana when you finish drinking. A roll or stagger interrupts the drink and preserves the charge. The first-damage tutorial pauses play to show the Life flask control. Arrows carry through rests and death. Slime poison drains health until it expires or you rest at a crystal.
 
 ## Progression
 
-While resting at a crystal, open **Progression** to memorize Firebolt in **Spells** or spend souls on a point in **Passives**. Allocate points on nodes connected to the root through owned nodes. A refund returns the point to the unspent pool if every remaining node still connects to the root. The shared node table drives the diagram, prerequisites and attribute bonuses. Saves identify nodes by stable IDs. [Passive tree](../src/progression.zig)
+At a crystal, open **Progression** to memorize Firebolt in **Spells** or buy a point with souls in **Passives**. Unlock nodes connected to the root through owned nodes. Refund a point to the unspent pool if the remaining nodes stay connected. The shared node table drives the diagram, prerequisites and bonuses. Saves use stable node IDs. [Passive tree](../src/progression.zig)
 
 ## Rest, death and saves
 
-Touching a crystal sets your respawn point as you sit down. Resting replenishes resources and flasks, clears poison and returns foes to their posts. The crystal hovers above its base shards and glows from within. Faint blue motes drift around it and brighten during a rest.
+Touch a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears poison and bleeding, and returns foes to their posts. The crystal's blue motes brighten while you rest.
 
-After death, the scene fades to grayscale. “YOU DIED” fades in, then warps and partially disintegrates like the area title. You automatically return to the last crystal you touched, even across maps. If you have yet to touch a crystal, you return to the map start. Death costs your souls and keeps opened chests, collected items and explored terrain in the current run.
+Death fades the scene to grayscale and animates “YOU DIED” like the area title. You lose your souls and return to the last touched crystal, even across maps, or to the map start if you have yet to touch one. Opened chests, collected items and explored terrain persist in the run.
 
-A crystal rest writes the active slot to Wanderer app data. Equipment, passive and spell changes made while seated also update the checkpoint. Continue restores the traveler and clock at the checkpoint and resumes that map's chests, pickups, cleared vines, gates, bridges, cave-ins, dialogue and trigger state, along with return-door links. The previous checkpoint is kept if the current map or a required return map has no saved name. Other visited maps are retained in memory for the current session. Editor playtests use their own character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
+A crystal rest and seated gear, passive or spell changes write the active slot to Wanderer app data. **Continue** restores the traveler, clock, map progress and return-door links. Map progress includes chests, pickups, cleared vines, gates, bridges, cave-ins, dialogue and triggers. If the current map or a required return map is unnamed, the previous checkpoint stays. Other visited maps persist for the session. Editor playtests use a separate character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
 
 ## Foe pursuit and rewards
 
-Foe territory starts at the spawn. Split slimes inherit their parent's home. When the hero escapes its territory, the foe can finish its committed move before returning with its remaining health. It chases again if it rediscovers the hero nearby. Ground foes route around obstacles, flying foes fly home, and a foe that runs out of return time settles where it stops.
+Foe territory starts at spawn. Split slimes inherit their parent's home. When the hero escapes, foes can finish committed moves before returning with their current health. They resume pursuit if they rediscover the hero nearby. Ground foes route around obstacles, fliers fly home and a return timeout makes a foe settle where it stops.
 
-A defeat awards the foe's souls immediately. An eligible item rolls separately, with Luck affecting the chance. A successful drop must be collected. Placed pickups and chest contents come from the map. [Combat simulation](../src/game.zig) · [Foe development](FOES.md)
+Defeats award souls immediately and roll eligible item drops separately, using Luck. Collect successful drops from the ground. Placed pickups and chest contents come from the map. [Combat simulation](../src/game.zig) · [Foe development](FOES.md)
 
-Chest contents use the standard pickup glow. Ground and chest pickups use **Take item**. The first pickup of each item shows a popup, and later pickups show a toast above the souls counter. Both can stack, and repeat toasts of the same item show a count. Press **Enter** or **A** to dismiss the oldest popup, or the oldest toast when there are no popups. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
+Use **Take item** on ground and chest loot. The first pickup of each item shows a popup. Later pickups show a toast above the souls counter. Both stack, and repeat toasts show a count. **Enter** or **A** dismisses the oldest popup, then the oldest toast. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
 
 Area titles fade during pause. Pickup and save notices can expire while a menu is open. [Notice timing](../src/main.zig)

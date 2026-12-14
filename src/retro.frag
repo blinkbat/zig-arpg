@@ -144,7 +144,7 @@ void main(){
     flare = crest*upper;
     meltSplit = heat*melt*(0.010+0.009*drip)+0.012*flare;
     uv.y += heat*(0.025+melt*(0.020+0.08*drip*drip));
-    float burn = smoothstep(3.7,5.5,t)*(1.0-smoothstep(5.8,7.4,t));
+    float burn = smoothstep(titleBurn.x,titleBurn.y,t)*(1.0-smoothstep(titleBurn.z,titleBurn.w,t));
     if (burn > 0.0 && upper > 0.0) {
       vec2 p = mat2(0.8,0.6,-0.6,0.8)*(tube*resolution*0.25);
       p += titleSeed*vec2(17.0,29.0);

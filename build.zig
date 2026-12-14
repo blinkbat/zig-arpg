@@ -38,7 +38,6 @@ pub fn build(b: *std.Build) void {
 fn addGame(b: *std.Build, root: *std.Build.Module) *std.Build.Step.Compile {
     const exe = b.addExecutable(.{ .name = "wanderer", .root_module = root });
     if (root.resolved_target.?.result.os.tag == .windows) exe.subsystem = .Windows;
-    // Each Game carries its fog grid by value, and the capture harness keeps several alive.
     exe.stack_size = 512 * 1024 * 1024;
     return exe;
 }

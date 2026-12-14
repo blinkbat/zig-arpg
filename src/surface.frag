@@ -18,6 +18,7 @@ uniform float overcast;
 uniform vec3 lantern;
 uniform bool lanternEnabled;
 uniform sampler2D visionMask;
+uniform vec2 visionScale;
 uniform vec3 sightCircle;
 uniform bool solidFoe;
 uniform float boulderOpacity;
@@ -786,6 +787,12 @@ vec2 visionUV(vec2 world) {
     return world / visionSpan + visionOrigin;
 }
 
+vec4 visionCoverage(vec2 uv) {
+    uv = (uv - visionOrigin) * visionScale + visionOrigin;
+    if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1)))) return vec4(0);
+    return texture(visionMask, uv);
+}
+
 // Trace from the floor toward this plant. The highest stone hit is the surface
 // behind the foliage on screen. Sample it at the same inset as art.stoneUV.
 bool plantFogPoint(vec3 leaf, vec3 towardEye, out vec2 fogAt) {
@@ -946,7 +953,7 @@ void shade() {
         if (dot(outward.xz, outward.xz) > 0.01) fogAt += normalize(outward.xz) * 0.03;
     }
     vec2 mapUV = stone ? stoneMapUV(uv) : visionUV(fogAt);
-    vec4 coverage = playView ? texture(visionMask, mapUV) : vec4(1.0);
+    vec4 coverage = playView ? visionCoverage(mapUV) : vec4(1.0);
     if (playView && !solidFoe && (any(lessThan(mapUV, vec2(0))) || any(greaterThan(mapUV, vec2(1))))) discard;
     bool ground = landform && landTagged(groundTag);
     bool floorFog = landform || (plant && !overStone);
@@ -960,14 +967,14 @@ void shade() {
     if (plant && !overStone && filtered.g < 1.0) {
         // A wall also hides a wedge of floor beyond its footprint. A branch
         // on the visible side can project into that wedge from above.
-        float physical = objectSight(texture(visionMask, visionUV(position.xz))).y;
+        float physical = objectSight(visionCoverage(visionUV(position.xz))).y;
         float branchSight = min(physical, sightRange(fogAt, false));
         if (branchSight > filtered.g && (!groundFlat || (live >= 0.0 ? live : floorSight(fogAt)) < branchSight))
             filtered = max(filtered, vec2(branchSight));
     }
     if (footing > 0.0 && !overStone) {
         // Over floor better known than its plant, a footed part dissolves into that floor instead of darkening against it.
-        vec2 foot = objectSight(texture(visionMask, visionUV(anchor.xy)));
+        vec2 foot = objectSight(visionCoverage(visionUV(anchor.xy)));
         float held = mix(filtered.x, foot.x, footing);
         float shown = max(held, filtered.x);
         if (held < shown) ditherCoverage(held / shown);
@@ -1148,8 +1155,10 @@ void shade() {
         float hot = smoothstep(0.84, 0.98, pigment.r) * smoothstep(0.18, 0.45, pigment.g-pigment.b);
         lit = mix(lit, max(lit, pigment.rgb), hot);
     }
-    if (!terrainPass && band == golemIrisBand)
-        lit = max(lit, vec3(1.0, 0.61, 0.23) * (1.0 - smoothstep(0.15, 0.85, daylight)));
+    if (!terrainPass && band == eyeGlowBand) {
+        vec3 glow = vec3(1.0, 0.61, 0.23) * (1.0 - smoothstep(0.15, 0.85, daylight));
+        lit = mix(lit, max(lit, glow), clamp(paperUV.y, 0.0, 1.0));
+    }
     // The haze fades the slab's skirt; it starts under the deepest ground, so sunken floors stay clear.
     float below = max(floorY + groundLowest - position.y - 0.7, 0.0);
     float density = below*0.22 + (playView ? max(distance(position,eye)-30.0,0.0)*0.04 : 0.0);

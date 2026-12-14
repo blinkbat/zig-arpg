@@ -1,7 +1,17 @@
 const std = @import("std");
 const rl = @import("raylib");
 const gen = @import("generation.zig");
+const foe_kinds = @import("foe_kind.zig");
 const render_target = @import("render_target.zig");
+
+const foe_models = models: {
+    var models = std.EnumArray(Model, ?foe_kinds.Kind).initFill(null);
+    for (foe_kinds.placeable) |kind| {
+        if (!@hasField(Model, @tagName(kind))) @compileError("missing Look model for " ++ @tagName(kind));
+        models.set(@field(Model, @tagName(kind)), kind);
+    }
+    break :models models;
+};
 
 pub const Pattern = enum {
     ash,
@@ -75,9 +85,9 @@ pub const Model = enum {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
             .iron_gate => .iron_gate,
-            .ramp, .ladder, .cave, .vine_cave, .cliff_vines, .cave_exit, .location => .floor,
+            .location => .floor,
             .boulder, .rock => .rocks,
-            inline else => |k| comptime if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
+            inline else => |k| comptime if (k.affectsTerrain()) .floor else if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
         };
     }
 
@@ -91,12 +101,17 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .bird, .fish, .rat => .units,
+            .hero, .bird, .fish, .rat => .units,
             .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
             .grass, .small_rocks, .tall_grass, .cattails, .flowers => .decor,
             .floor => .ground,
             .chest, .cracked_soul, .crystal, .iron_gate => .interactables,
+            inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
         };
+    }
+
+    pub fn foeKind(m: Model) ?foe_kinds.Kind {
+        return foe_models.get(m);
     }
 
     pub fn sceneryKinds(m: Model) []const world.Kind {
@@ -377,7 +392,7 @@ pub fn hexOf(c: rl.Color) u24 {
 const hero_parts: u8 = Model.hero.parts().len;
 const prop_band_start: u8 = 6;
 const part_count = std.meta.fields(Part).len;
-pub const golem_iris_band = prop_band_start + part_count - hero_parts;
+pub const eye_glow_band = prop_band_start + part_count - hero_parts;
 comptime {
     if (golem_tooth_band < first_cloth_band + hero_parts or golem_tooth_band >= prop_band_start or golem_tooth_band == steel_band) @compileError("golem teeth share a material band");
     if (steel_band >= first_cloth_band and steel_band < first_cloth_band + hero_parts) @compileError("steel shares a cloth band");
@@ -404,12 +419,12 @@ pub const shader_material_data = blk: {
     @setEvalBranchQuota(100_000);
     const fmt = std.fmt.comptimePrint;
     const source = fmt(
-        "const int clothStart = {d}, heroParts = {d}, partCount = {d}, propBandStart = {d}, steelBand = {d}, bandStride = {d}, tileSide = {d}, tilePhaseBits = {d}, golemIrisBand = {d}, inkBits = {d}, inkMask = {d};\n" ++
+        "const int clothStart = {d}, heroParts = {d}, partCount = {d}, propBandStart = {d}, steelBand = {d}, bandStride = {d}, tileSide = {d}, tilePhaseBits = {d}, eyeGlowBand = {d}, inkBits = {d}, inkMask = {d};\n" ++
             "const int cutBandStart = {d}, maxCuts = {d}, uncutAlpha = {d}, solidPartCount = {d};\n" ++
             "const int settingsRow = {d}, dyeRow = {d}, rangeRow = {d}, gradeRow = {d};\n" ++
             "const float inkNeutral = {s}, inkVariance = {s};\n",
         .{
-            first_cloth_band, hero_parts, part_count, prop_band_start, steel_band, band_stride, tile_side, std.math.log2_int(usize, tile_side), golem_iris_band, ink_bits, ink_mask,
+            first_cloth_band, hero_parts, part_count, prop_band_start, steel_band, band_stride, tile_side, std.math.log2_int(usize, tile_side), eye_glow_band, ink_bits, ink_mask,
             cut_band_start, max_cuts, uncut_alpha, solid_parts.len,
             @intFromEnum(MaterialRow.settings), @intFromEnum(MaterialRow.dye), @intFromEnum(MaterialRow.range), @intFromEnum(MaterialRow.grade),
             render_target.glslFloat(ink_neutral), render_target.glslFloat(ink_variance),
@@ -767,6 +782,13 @@ pub const WaterLook = struct {
             };
         }
 
+        pub fn valueFormat(comptime c: Control) []const u8 {
+            return switch (c) {
+                .reflection, .transparency, .refraction, .ripples => "{d:.0}%",
+                .fade_height => "{d:.1} m",
+            };
+        }
+
         pub fn channel(c: Control, look: anytype) @TypeOf(&look.reflection) {
             return switch (c) {
                 inline else => |tag| &@field(look, @tagName(tag)),
@@ -896,7 +918,8 @@ pub fn tailorable(kind: world.Kind) bool {
 }
 
 pub fn tailoredParts(kind: world.Kind) []const Part {
-    return if (tailorable(kind)) Model.of(kind).parts() else &.{};
+    const model = Model.of(kind);
+    return if (model.tailored()) model.parts() else &.{};
 }
 
 pub const max_tailored_parts = blk: {
@@ -971,7 +994,7 @@ pub const solid_parts = [_]Part{ .stone, .rock };
 fn uncutAlphaOf(part: Part) u8 {
     return uncut_alpha - @as(u8, @intCast(std.mem.indexOfScalar(Part, &solid_parts, part).?));
 }
-const cut_band_start: u8 = golem_iris_band + 1;
+const cut_band_start: u8 = eye_glow_band + 1;
 pub const max_cuts = @as(usize, std.math.maxInt(u8)) + 1 - cut_band_start;
 
 // The distinct own settings a map's objects wear, each at a stable slot the shader reads after the parts.

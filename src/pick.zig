@@ -57,9 +57,10 @@ pub fn placementBound(p: Placement) Bound {
         .location => .{ 0, 0.3 },
         .ladder => .{ 1.6, 0.45 },
         .trunk_bridge, .snag_bridge => .{ 0, p.shape.w / 2 },
-        .cave, .vine_cave, .cliff_vines, .cave_exit => .{ @import("cave.zig").height, @import("cave.zig").half_width },
         .standing_torch, .wall_torch => unreachable,
-        inline else => |k| if (comptime k.foe()) unreachable else if (comptime k.scenery()) extent: {
+        inline else => |k| if (comptime k.foe()) unreachable else if (comptime k.cliff())
+            .{ @import("cave.zig").height, @import("cave.zig").half_width }
+        else if (comptime k.scenery()) extent: {
             const size = scenery.extents(k);
             break :extent .{ size.height * s, size.reach * s };
         } else @compileError("no pick bound for " ++ @tagName(k)),

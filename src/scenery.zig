@@ -58,6 +58,10 @@ const stump_height: f32 = 0.78;
 const stump_rim: f32 = 0.09;
 
 pub fn extents(kind: Kind) Extents {
+    if (wreck.pieceOf(kind)) |piece| {
+        const size = wreck.size(piece);
+        return .{ .height = size.height, .reach = size.reach };
+    }
     return switch (kind.base()) {
         .boulder => boulder_lump.extents(),
         .rock => rock_lump.extents(),
@@ -66,10 +70,6 @@ pub fn extents(kind: Kind) Extents {
         .tall_grass => .{ .height = 1.0, .reach = 0.3 },
         .cattails => .{ .height = 1.45, .reach = 0.3 },
         .flowers => .{ .height = 0.45, .reach = 0.24 },
-        .shipwreck, .plank, .crate, .barrel => size: {
-            const size = wreck.size(kind);
-            break :size .{ .height = size.height, .reach = size.reach };
-        },
         else => unreachable,
     };
 }
@@ -78,8 +78,8 @@ pub fn extents(kind: Kind) Extents {
 pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    const base = kind.base();
-    switch (base) {
+    if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
+    switch (kind.base()) {
         .boulder => lump(sink, r, 8, &boulder_profile, boulder_lump),
         .rock => lump(sink, r, 6, &rock_profile, rock_lump),
         .small_rocks => pebbles(sink, r),
@@ -87,7 +87,6 @@ pub fn build(kind: Kind, seed: u64, recipe: Flowers, sink: anytype) void {
         .tall_grass => tallGrass(sink, r),
         .cattails => cattails(sink, r),
         .flowers => flowers(sink, r, petalTone(seed), recipe),
-        .shipwreck, .plank, .crate, .barrel => wreck.build(base, r, sink),
         else => unreachable,
     }
 }

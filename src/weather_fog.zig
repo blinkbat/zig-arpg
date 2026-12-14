@@ -183,15 +183,17 @@ test "ground fog height blends across the surface below a drifting bank" {
 test "ground fog takes the terrain sight fade and leaves clear space around the hero" {
     const area = try arena.testArena();
     defer area.destroy();
-    var sight = vision.Vision{};
+    const sight = vision.Vision{ .bounds = .forGround(area.groundMap()) };
     var fade = vision.TerrainFade{};
+    defer fade.deinit();
+    _ = fade.update(&sight, 0, 0);
     const view = View{ .hero = v(0, 0, 0), .strength = 0.2, .color = .white, .sight = &sight, .fade = &fade, .ground = area.groundMap() };
     const sample = v(4, 0.4, 0);
     try std.testing.expectEqual(@as(u8, 0), view.alpha(sample));
-    @memset(&fade.pixels, .{ .r = 128, .g = 128, .b = 128, .a = 128 });
+    @memset(fade.pixels, .{ .r = 128, .g = 128, .b = 128, .a = 128 });
     const fading = view.alpha(sample);
     try std.testing.expect(fading > 0);
-    @memset(&fade.pixels, .white);
+    @memset(fade.pixels, .white);
     try std.testing.expect(view.alpha(sample) > fading);
     try std.testing.expectEqual(@as(u8, 0), view.alpha(view.hero));
     try std.testing.expectEqual(@as(u8, 0), view.alpha(v(reach + 1, 0, 0)));

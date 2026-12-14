@@ -441,6 +441,7 @@ pub const Editor = struct {
     map: World = .{},
     name: world.Name = world.no_name,
     new_name: bool = false,
+    saved_doors: std.BoundedArray(SavedDoor, arena.PlacementCap.limit(.caves)) = .{},
     store: world.Store = .{ .root = null },
     dirty: bool = false,
     history: History = .{},
@@ -489,6 +490,8 @@ pub const Editor = struct {
             return .{ .map = e.map_serial, .placements = e.placement_serial, .len = e.map.placements.items.len, .next_id = e.map.next_id, .floor = e.map.floor() };
         }
     };
+
+    const SavedDoor = struct { id: u32, name: world.Name };
 
     const FootingEdit = struct { gesture: u32, map: FootingOf };
 
@@ -1561,12 +1564,16 @@ pub const Editor = struct {
                 if (e.map.at(id)) |p| {
                     m.actions.appendSliceAssumeCapacity(extras(p.kind));
                     if (p.kind.has(.destination)) {
-                        m.named_id = id;
+                        m.placement_id = id;
                         m.actions.appendSliceAssumeCapacity(&.{ .name_door, .link_door });
                     }
                     if (p.kind.has(.location_name)) {
-                        m.named_id = id;
+                        m.placement_id = id;
                         m.actions.appendAssumeCapacity(if (p.kind == .location) .name_location else .drop_on_location);
+                    }
+                    if (p.kind.holdsItem()) {
+                        m.placement_id = id;
+                        m.actions.appendAssumeCapacity(if (p.kind == .chest) .set_contents else .set_item);
                     }
                     if (p.kind.bridge() and ground != null) {
                         m.bridge_id = id;
@@ -1631,7 +1638,7 @@ pub const Editor = struct {
                 };
                 try e.changeSelected(.unchanged, {}, Reverse.change);
             },
-            .play_here, .fell_here, .name_door, .link_door, .name_location, .drop_on_location => unreachable,
+            .play_here, .fell_here, .name_door, .link_door, .name_location, .drop_on_location, .set_item, .set_contents => unreachable,
         }
     }
 
@@ -1656,14 +1663,22 @@ pub const Editor = struct {
     pub fn stepItem(e: *Editor, forward: bool) !void {
         const first = e.firstPlacement() orelse return;
         if (!first.kind.holdsItem()) return;
+        try e.setItem(null, calc.cycle(world.Item, first.item, forward));
+    }
+
+    pub fn setItem(e: *Editor, id: ?u32, item: world.Item) !void {
         const Stock = struct {
-            fn change(next: world.Item, p: *Placement) bool {
-                if (!p.kind.holdsItem()) return false;
-                p.item = next;
+            id: ?u32,
+            item: world.Item,
+
+            fn change(next: @This(), p: *Placement) bool {
+                if (!p.kind.holdsItem() or p.item == next.item) return false;
+                if (next.id) |target| if (p.id != target) return false;
+                p.item = next.item;
                 return true;
             }
         };
-        try e.changeSelected(.unchanged, calc.cycle(world.Item, first.item, forward), Stock.change);
+        try e.changeSelected(.unchanged, Stock{ .id = id, .item = item }, Stock.change);
     }
 
     pub fn stepStyle(e: *Editor, row: usize, forward: bool) !void {
@@ -1969,6 +1984,7 @@ pub const Editor = struct {
         e.ground_stale = true;
         e.setName(name);
         e.new_name = false;
+        e.rememberDoorNames();
         e.history.deinit();
         e.pending_looks = null;
         e.deselect();
@@ -1984,9 +2000,13 @@ pub const Editor = struct {
         e.name = world.boundedName(name);
     }
 
+    fn followFilename(map: *World, previous: []const u8, next: []const u8) void {
+        if (map.name.len == 0 or std.mem.eql(u8, map.name.constSlice(), previous)) map.setName(next);
+    }
+
     pub fn rename(e: *Editor, name: []const u8) void {
         const old_title = e.map.name;
-        if (e.map.name.len == 0 or std.mem.eql(u8, e.map.name.constSlice(), e.name.constSlice())) e.map.setName(name);
+        followFilename(&e.map, e.name.constSlice(), name);
         if (!std.mem.eql(u8, old_title.constSlice(), e.map.name.constSlice())) {
             for (e.history.entries.items) |*entry| if (entry.title) |*title| {
                 if (std.mem.eql(u8, title.before.constSlice(), old_title.constSlice())) title.before = e.map.name;
@@ -2015,7 +2035,7 @@ pub const Editor = struct {
     }
 
     fn rebaseDoor(p: *Placement, from: []const u8, to: world.Name) bool {
-        if (!map_files.sameName(p.destination.constSlice(), from)) return false;
+        if (!p.kind.has(.destination) or !map_files.sameName(p.destination.constSlice(), from)) return false;
         p.destination = to;
         return true;
     }
@@ -2053,12 +2073,62 @@ pub const Editor = struct {
         e.reset(map, name);
     }
 
+    fn rememberDoorNames(e: *Editor) void {
+        e.saved_doors.len = 0;
+        for (e.map.placements.items) |*p| {
+            if (p.kind.has(.door_name) and p.door_name.len != 0) e.saved_doors.appendAssumeCapacity(.{ .id = p.id, .name = p.door_name });
+        }
+    }
+
+    fn renamedDoors(e: *const Editor) std.BoundedArray(world.Store.DoorRename, arena.PlacementCap.limit(.caves)) {
+        var doors: std.BoundedArray(world.Store.DoorRename, arena.PlacementCap.limit(.caves)) = .{};
+        for (e.saved_doors.constSlice()) |saved| {
+            const p = e.map.at(saved.id) orelse continue;
+            if (std.mem.eql(u8, saved.name.constSlice(), p.door_name.constSlice())) continue;
+            doors.appendAssumeCapacity(.{ .before = saved.name, .after = p.door_name });
+        }
+        return doors;
+    }
+
+    pub fn canRenameFile(e: *const Editor) bool {
+        return !e.new_name and world.validName(e.name);
+    }
+
+    pub fn renameFile(e: *Editor, name: []const u8) !void {
+        if (!e.canRenameFile()) return error.NoRenamableMap;
+        if (!world.validDestination(name)) return error.InvalidMapName;
+        const previous = e.name.constSlice();
+        if (std.mem.eql(u8, name, previous)) return;
+        if (e.gesture != null) try e.endGesture();
+        const next = world.boundedName(name);
+        var copy = try e.map.clone();
+        defer copy.deinit();
+        followFilename(&copy, previous, name);
+        for (copy.placements.items) |*p| _ = rebaseDoor(p, previous, next);
+        const doors = e.renamedDoors();
+        try e.store.saveLinked(&copy, previous, name, doors.constSlice());
+        for (e.clipboard.items) |*p| _ = rebaseDoor(p, previous, next);
+        e.rename(name);
+        e.markSaved(null);
+        e.say("Renamed map file to {s}", .{name});
+    }
+
     pub fn save(e: *Editor) !void {
         if (e.name.len == 0) return error.UnnamedMap;
         const pending = if (e.gesture) |g| if (g.differs(e)) try e.resnapshot(g.before) else null else null;
         errdefer if (pending) |records| gpa.free(records);
-        if (e.new_name) try e.store.saveNew(&e.map, e.name.constSlice()) else try e.store.save(&e.map, e.name.constSlice());
+        const doors = e.renamedDoors();
+        if (e.new_name) {
+            try e.store.saveNew(&e.map, e.name.constSlice());
+        } else if (doors.len != 0) {
+            try e.store.saveLinked(&e.map, e.name.constSlice(), null, doors.constSlice());
+        } else try e.store.save(&e.map, e.name.constSlice());
+        e.markSaved(pending);
+    }
+
+    fn markSaved(e: *Editor, pending: ?[]Record) void {
         e.new_name = false;
+        e.rememberDoorNames();
         if (e.gesture) |*g| {
             g.freeSaved();
             g.saved = if (pending) |records| .{ .records = records, .header = e.header() } else null;
@@ -2089,6 +2159,8 @@ pub const Action = enum {
     link_door,
     name_location,
     drop_on_location,
+    set_item,
+    set_contents,
 
     pub fn label(a: Action) [:0]const u8 {
         return switch (a) {
@@ -2107,6 +2179,8 @@ pub const Action = enum {
             .link_door => "Set destination",
             .name_location => "Name location",
             .drop_on_location => "Drop on location",
+            .set_item => "Set item",
+            .set_contents => "Set contents",
             .delete, .duplicate, .new_seed, .mirror, .focus => ui.tagTitle(a),
         };
     }
@@ -2125,6 +2199,7 @@ pub fn firstOfKind(placements: []const Placement, kind: Kind) ?usize {
 
 pub fn kindLabel(kind: Kind) [:0]const u8 {
     return switch (kind) {
+        .cracked_soul => "Pickup",
         .cave, .vine_cave, .cave_exit => "Cave door",
         .cliff_vines => "Cliff vines",
         .location => "Location",
@@ -2144,7 +2219,7 @@ pub const Menu = struct {
     screen: rl.Vector2,
     at: ?V,
     bridge_id: ?u32 = null,
-    named_id: ?u32 = null,
+    placement_id: ?u32 = null,
     actions: std.BoundedArray(Action, std.enums.values(Action).len) = .{},
 
     pub fn choose(m: Menu, e: *Editor, action: Action) !void {
@@ -2942,6 +3017,63 @@ test "Save As rebases qualified local doors through undo and redo" {
     _ = try e.redo();
     try testing.expectEqualStrings("new", e.map.at(linked).?.destination.constSlice());
     try testing.expectEqual(@as(usize, 0), e.map.at(linked).?.target_door.len);
+}
+
+test "saving door renames and renaming a map file retarget incoming doors" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source = world.fixtureName("rename_source");
+    const incoming = world.fixtureName("rename_incoming");
+    const renamed = world.fixtureName("rename_result");
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(source, 40, 40);
+    const target = try e.place(.{ .kind = .cave, .x = 1, .z = 0, .door_name = world.boundedName("entry") });
+    const local = try e.place(.{ .kind = .cave, .x = 4, .z = 0, .destination = world.boundedName(source), .target_door = world.boundedName("entry") });
+    try e.save();
+    var external = World{};
+    defer external.deinit();
+    _ = try external.add(.{ .kind = .cave, .x = 1, .z = 1, .destination = world.boundedName(source), .target_door = world.boundedName("ENTRY") });
+    _ = try external.add(.{ .kind = .cave, .x = 4, .z = 1, .destination = world.boundedName(source) });
+    _ = try external.add(.{ .kind = .cave, .x = 7, .z = 1, .target_door = world.boundedName("entry") });
+    try e.store.saveNew(&external, incoming);
+
+    e.select(target, false);
+    try e.editDoor(target, .{ .name = "temporary" });
+    _ = try e.undo();
+    try e.editDoor(target, .{ .name = "arrival" });
+    try e.save();
+    var linked = try e.store.load(incoming);
+    defer linked.deinit();
+    try testing.expectEqualStrings("arrival", linked.placements.items[0].target_door.constSlice());
+    try testing.expectEqualStrings("entry", linked.placements.items[2].target_door.constSlice());
+    try testing.expectEqualStrings("arrival", e.map.at(local).?.target_door.constSlice());
+
+    _ = try e.undo();
+    try testing.expectError(error.MapNameInUse, e.renameFile(incoming));
+    try testing.expect(e.dirty);
+    try testing.expectEqualStrings(source, e.name.constSlice());
+    try e.renameFile(renamed);
+    try testing.expect(!e.dirty);
+    try testing.expect(!try e.store.contains(source));
+    try testing.expectEqualStrings(renamed, e.map.at(local).?.destination.constSlice());
+    var reopened = try e.store.load(renamed);
+    defer reopened.deinit();
+    try testing.expectEqualStrings(renamed, reopened.name.constSlice());
+    try testing.expectEqualStrings(renamed, reopened.placements.items[1].destination.constSlice());
+    linked.deinit();
+    linked = try e.store.load(incoming);
+    try testing.expectEqualStrings(renamed, linked.placements.items[0].destination.constSlice());
+    try testing.expectEqualStrings("entry", linked.placements.items[0].target_door.constSlice());
+    try testing.expectEqualStrings(renamed, linked.placements.items[1].destination.constSlice());
+    try testing.expectEqual(@as(usize, 0), linked.placements.items[1].target_door.len);
+    try testing.expectEqual(@as(usize, 0), linked.placements.items[2].destination.len);
+    _ = try e.redo();
+    try testing.expectEqualStrings(renamed, e.map.at(local).?.destination.constSlice());
+    try e.save();
+    linked.deinit();
+    linked = try e.store.load(incoming);
+    try testing.expectEqualStrings("arrival", linked.placements.items[0].target_door.constSlice());
 }
 
 test "a generator row step sets the lead's choice on each selected tree as one entry, keeps their other rows and survives a re-roll" {

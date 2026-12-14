@@ -2,6 +2,7 @@ const prompts = @import("prompt_text.zig");
 const Icon = prompts.Icon;
 const arena = @import("arena.zig");
 const std = @import("std");
+const foes = @import("foe_kind.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
 const world = @import("world.zig");
@@ -228,15 +229,17 @@ fn borderSample(x: f32, y: f32, border: terrain.Border) void {
     }
 }
 
-pub const palette = [_]Entry{
-    .{ .armed = .start, .model = .hero },
-    .place(.pib),
-    .place(.slime),
-    .place(.regal_slime),
-    .place(.bloat),
-    .place(.golem),
-    .place(.spine_spitter),
-    .place(.twinned_centipede),
+const foe_entries = entries: {
+    var entries: [foes.placeable.len]Entry = undefined;
+    for (foes.placeable, 0..) |kind, i| {
+        const entry = Entry.place(@field(Kind, @tagName(kind)));
+        if (entry.model.group() != .units) @compileError("missing Units model for " ++ @tagName(kind));
+        entries[i] = entry;
+    }
+    break :entries entries;
+};
+
+pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entries ++ [_]Entry{
     .place(.bird),
     .place(.fish),
     .place(.rat),
@@ -577,8 +580,10 @@ pub const Prompt = union(enum) {
     leave,
     new: NewMap,
     title: world.Name,
+    rename_file: FileRename,
     open: struct { names: [][]const u8, scroll: usize = 0 },
     link: LinkFields,
+    item: struct { id: u32, action: editor.Action },
     menu: editor.Menu,
 
     pub const NewMap = struct {
@@ -592,6 +597,16 @@ pub const Prompt = union(enum) {
             return dimension.in(n);
         }
     };
+};
+
+const FileRename = struct {
+    name: world.Name,
+    title_draft: world.Name,
+    failure: ?anyerror = null,
+
+    fn changed(rename: FileRename, e: *const editor.Editor) bool {
+        return rename.name.len != 0 and !std.mem.eql(u8, rename.name.constSlice(), e.name.constSlice());
+    }
 };
 
 const floor_settings = blk: {
@@ -837,7 +852,7 @@ pub const Panel = struct {
     }
 
     fn updatePrompt(p: *Panel, e: *editor.Editor, view: hud.View, in: editor_input.Input, area: *arena.Arena) !Request {
-        if (in.escape or (p.prompt.? == .menu and in.look_pressed)) {
+        if (in.escape or ((p.prompt.? == .menu or p.prompt.? == .item) and in.look_pressed)) {
             if (p.prompt.? == .link) {
                 const d = &p.prompt.?.link;
                 if (d.picker) |pick| {
@@ -911,7 +926,27 @@ pub const Panel = struct {
                 if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
                     try e.setMapTitle(value.constSlice());
                     p.closePrompt();
-                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) {
+                    p.closePrompt();
+                } else if (click and e.canRenameFile() and rl.checkCollisionPointRec(mouse, renameFileButton(box))) {
+                    p.openPrompt(.{ .rename_file = .{ .name = e.name, .title_draft = value.* } });
+                }
+            },
+            .rename_file => |*rename| {
+                const previous = rename.name;
+                editName(&rename.name, in, .filename);
+                if (!std.mem.eql(u8, previous.constSlice(), rename.name.constSlice())) rename.failure = null;
+                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                    if (!rename.changed(e)) return .none;
+                    e.renameFile(rename.name.constSlice()) catch |err| {
+                        rename.failure = err;
+                        return .none;
+                    };
+                    p.closePrompt();
+                    return .opened;
+                }
+                if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel)))
+                    p.openPrompt(.{ .title = rename.title_draft });
             },
             .open => |*o| {
                 if (in.wheel < 0 and o.scroll + open_rows < o.names.len) o.scroll += 1;
@@ -926,6 +961,16 @@ pub const Panel = struct {
                     };
                     p.closePrompt();
                     return .opened;
+                }
+                if (rl.checkCollisionPointRec(mouse, openCancel(box))) p.closePrompt();
+            },
+            .item => |pick| {
+                if (!click) return .none;
+                for (std.enums.values(world.Item), 0..) |item, i| {
+                    if (!rl.checkCollisionPointRec(mouse, itemButton(box, i))) continue;
+                    try e.setItem(pick.id, item);
+                    p.closePrompt();
+                    return .none;
                 }
                 if (rl.checkCollisionPointRec(mouse, openCancel(box))) p.closePrompt();
             },
@@ -1000,7 +1045,8 @@ pub const Panel = struct {
                 for (m.actions.constSlice(), 0..) |action, i| if (rl.checkCollisionPointRec(mouse, menuRow(view, m, i))) {
                     switch (action) {
                         .play_here => return .{ .play_here = m.at.? },
-                        inline .name_door, .link_door, .name_location, .drop_on_location => |link| p.openLink(e, m.named_id.?, @field(LinkFields.Mode, @tagName(link))),
+                        inline .name_door, .link_door, .name_location, .drop_on_location => |link| p.openLink(e, m.placement_id.?, @field(LinkFields.Mode, @tagName(link))),
+                        .set_item, .set_contents => p.openPrompt(.{ .item = .{ .id = m.placement_id.?, .action = action } }),
                         else => try m.choose(e, action),
                     }
                     return .none;
@@ -1098,12 +1144,7 @@ pub const Panel = struct {
         text(font, heading, x, 62, Size.heading, pen);
         const gauges = gaugesFor(e);
         const fields = gauges.constSlice();
-        if (fields.len == 0) {
-            if (e.leadKind() == .cracked_soul) {
-                var reward: [40]u8 = undefined;
-                text(font, std.fmt.bufPrintZ(&reward, "Grants {d} souls", .{@import("game.zig").cracked_soul_value}) catch unreachable, x, inspector_body_y, Size.body, pen);
-                return;
-            }
+        if (fields.len == 0 and e.leadKind() != .cracked_soul) {
             const hint = if (e.lead() == null) empty.hint else (Unselected{}).hint;
             ui.lines(font, hint, x, inspector_body_y, Size.small, moss_ink);
             return;
@@ -1112,10 +1153,9 @@ pub const Panel = struct {
             const row = gaugeRow(view, i);
             const value = gaugeValue(e, &draft.water, gauge);
             const r = gauge.range(e.leadKind());
-            const shown = if (!gauge.water()) ui.valueText(&buf, r.step, value) else if (gauge.setting.water == .fade_height)
-                std.fmt.bufPrintZ(&buf, "{d:.1} m", .{value}) catch unreachable
-            else
-                std.fmt.bufPrintZ(&buf, "{d:.0}%", .{value}) catch unreachable;
+            const shown = if (!gauge.water()) ui.valueText(&buf, r.step, value) else switch (gauge.setting.water) {
+                inline else => |control| std.fmt.bufPrintZ(&buf, comptime control.valueFormat(), .{value}) catch unreachable,
+            };
             ui.rowText(font, row, gauge.label(e.leadKind()), shown, gauge_text);
             ui.stepButtons(font, GaugeAt{ .view = view, .i = i }, GaugeAt.step, ui.rowColors(false));
             ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
@@ -1151,8 +1191,12 @@ pub const Panel = struct {
         switch (DetailRows.of(at.kind)) {
             .none => {},
             .item => {
-                text(font, "Contents", x, heading_y, Size.body, pen);
+                if (at.kind == .chest) text(font, "Contents", x, heading_y, Size.body, pen);
                 ui.choiceRow(font, first, "Item", at.item.name(), ui.rowColors(false), .compact);
+                if (at.kind == .cracked_soul and at.item == .cracked_soul) {
+                    const reward = std.fmt.comptimePrint("Grants {d} souls", .{@import("game.zig").cracked_soul_value});
+                    text(font, reward, x, first.y + first.height + 8, Size.body, pen);
+                }
             },
             .destination => {
                 text(font, "Cave door", x, heading_y, Size.body, pen);
@@ -1228,6 +1272,44 @@ fn inside(view: hud.View, box: rl.Rectangle) rl.Vector2 {
 fn clickAt(view: hud.View, box: rl.Rectangle) editor_input.Input {
     const camera = (editor.Orbit{}).camera();
     return .{ .camera = camera, .ray = .{ .position = camera.position, .direction = .{ .x = 0, .y = -1, .z = 0 } }, .mouse = inside(view, box), .pressed = true };
+}
+
+test "right-click loot offers the full item pool on both placement kinds" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const pickup = try e.place(.{ .kind = .cracked_soul, .x = -3, .z = 2 });
+    const chest = try e.place(.{ .kind = .chest, .x = 3, .z = 2 });
+    e.select(pickup, false);
+    e.select(chest, true);
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(hud.View.reference);
+    const box = promptBox(view);
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]u32{ pickup, chest }, [_]editor.Action{ .set_item, .set_contents }) |id, action| {
+        const m = e.menu(v2(40, 40), id, null).?;
+        const row = std.mem.indexOfScalar(editor.Action, m.actions.constSlice(), action).?;
+        for (std.enums.values(world.Item), 0..) |item, i| {
+            const option = itemButton(box, i);
+            try std.testing.expect(option.y + option.height <= openCancel(box).y);
+            panel.openPrompt(.{ .menu = m });
+            _ = try panel.updatePrompt(&e, view, clickAt(view, menuRow(view, m, row)), area);
+            try std.testing.expectEqual(id, panel.prompt.?.item.id);
+            _ = try panel.updatePrompt(&e, view, clickAt(view, option), area);
+            try std.testing.expect(panel.prompt == null);
+            try std.testing.expectEqual(item, e.map.at(id).?.item);
+        }
+    }
+    _ = try e.undo();
+    try std.testing.expectEqual(world.Item.spear, e.map.at(pickup).?.item);
+    try std.testing.expectEqual(world.Item.buckler, e.map.at(chest).?.item);
+    const written = try e.map.text();
+    defer gpa.free(written);
+    var loaded = try world.parse(written);
+    defer loaded.deinit();
+    try std.testing.expectEqual(world.Item.spear, loaded.placements.items[0].item);
+    try std.testing.expectEqual(world.Item.buckler, loaded.placements.items[1].item);
 }
 
 test "the cave context menu names a door and picks its remote destination" {
@@ -1892,6 +1974,14 @@ fn listRow(box: rl.Rectangle, i: usize) rl.Rectangle {
     return ui.stack(promptRow(box, box.y + 56, 25), 28, i);
 }
 
+fn itemButton(box: rl.Rectangle, i: usize) rl.Rectangle {
+    return ui.cell(listRow(box, i / 2), 8, 2, i % 2);
+}
+
+fn renameFileButton(box: rl.Rectangle) rl.Rectangle {
+    return promptRow(box, box.y + 158, ui.large_button_height);
+}
+
 const menu_row_w: f32 = 220;
 const menu_row_h: f32 = 30;
 
@@ -1976,8 +2066,35 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
         .title => |value| {
             promptTitle(font, box, "Map title");
             drawName(font, linkInput(box, 0), value.constSlice(), &buf);
+            if (e.canRenameFile()) button(font, renameFileButton(box), "Rename map file", ui.quiet, Size.button);
             button(font, newButton(box, .create), "Apply", .{ .fill = confirm, .ink = pen }, Size.button);
             button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
+        },
+        .rename_file => |rename| {
+            promptTitle(font, box, "Rename map file");
+            drawName(font, linkInput(box, 0), rename.name.constSlice(), &buf);
+            text(font, "Saves this map and updates linked doors.", box.x + prompt_inset, box.y + 148, Size.body, pen);
+            if (rename.failure) |err| {
+                const message = switch (err) {
+                    error.MapNameInUse => "That filename is already used.",
+                    error.MapFileMissing => "Save a map file before renaming it.",
+                    error.LinkRollbackFailed => "Some linked maps could not be restored.",
+                    else => std.fmt.bufPrintZ(&buf, "Rename failed ({s})", .{@errorName(err)}) catch "Rename failed",
+                };
+                text(font, message, box.x + prompt_inset, box.y + 205, Size.body, warn);
+            }
+            const colors = if (rename.changed(e)) ui.RowColors{ .fill = confirm, .ink = pen } else ui.quiet;
+            button(font, newButton(box, .create), "Rename and save", colors, Size.button);
+            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
+        },
+        .item => |pick| {
+            promptTitle(font, box, pick.action.label());
+            const placed = e.map.at(pick.id);
+            for (std.enums.values(world.Item), 0..) |item, i| {
+                const selected = if (placed) |record| record.item == item else false;
+                ui.labeledTile(font, itemButton(box, i), item.name(), 8, ui.rowColors(selected), Size.body);
+            }
+            button(font, openCancel(box), "Cancel", ui.quiet, Size.button);
         },
         .link => |d| {
             promptTitle(font, box, d.title());

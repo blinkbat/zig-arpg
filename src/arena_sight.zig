@@ -209,7 +209,7 @@ pub const Geometry = struct {
 
     pub fn atEye(self: Geometry, relative_eye: f32, source: SightSource) EyeSection {
         const eye = floor_y + relative_eye;
-        return .{ .eye = eye, .blocks = self.area.sightBlocksAt(eye, source), .trees = self.area.trees(), .trunk_tops = self.trunk_tops, .layout = &self.area.loaded_layout };
+        return .{ .eye = eye, .blocks = self.area.sightBlocksAt(eye, source), .trees = self.area.trees(), .trunk_tops = self.trunk_tops, .layout = self.area.loaded_layout };
     }
 
     pub fn sightTransmission(self: Geometry, a: V, b: V) Coverage {

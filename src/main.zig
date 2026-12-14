@@ -114,7 +114,7 @@ pub fn main() !void {
         try area.loadWithRecipes(&map, looks.generators);
         break :loaded false;
     } else loaded: {
-        area.loadPlayableWithRecipes(&map, null, looks.generators) catch |err| {
+        area.loadTitle(&map, looks.generators) catch |err| {
             if (err != error.BlockedStart) return err;
             try area.loadEditorWithRecipes(&map, looks.generators);
             break :loaded true;
@@ -145,6 +145,7 @@ pub fn main() !void {
 
     var phase: f32 = step.new_game_phase;
     var g = freshGame(phase, area);
+    defer g.deinit();
     const new_run_name = world.boundedName(if (map_path) |path| maps.nameOf(path) orelse "" else starting orelse "");
     var active_name = new_run_name;
     var active_slot: ?save_slots.Slot = null;
@@ -429,6 +430,7 @@ test {
     _ = @import("editor_view.zig");
     _ = @import("editor_panel.zig");
     _ = @import("game.zig");
+    _ = @import("projectile.zig");
     _ = @import("controls.zig");
     _ = @import("driver.zig");
     _ = @import("play_view.zig");
@@ -441,4 +443,7 @@ test {
     _ = @import("workers.zig");
     _ = @import("frame_watch.zig");
     _ = @import("bench.zig");
+    _ = @import("canvas.zig");
+    _ = @import("arena_buckets.zig");
+    _ = dialogue;
 }

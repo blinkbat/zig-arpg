@@ -849,6 +849,8 @@ test "a pib shivers through its lunge and stands still when idle" {
     try std.testing.expectEqual(@as(f32, 0), pibPose(foe, area).shiver);
 }
 
+const FoeLook = struct { flash: bool = false, tell: bool = false };
+
 pub const FoePose = union(game.FoeFamily) {
     pib: pib.Pose,
     slime: slime.Pose,
@@ -867,10 +869,11 @@ pub const FoePose = union(game.FoeFamily) {
         return seen(p.bounds(), face);
     }
 
-    pub fn showsLook(p: FoePose) bool {
+    fn meshLook(p: FoePose, look: FoeLook) FoeLook {
         return switch (p) {
-            .bloat => false,
-            .pib, .golem, .slime, .spine_spitter, .twinned_centipede => true,
+            .bloat => .{},
+            .spine_spitter => .{ .flash = look.flash },
+            .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
 
@@ -986,6 +989,7 @@ pub const Actors = struct {
     birds: [game.flock_capacity]?BirdPose = @splat(null),
     rats: [game.pack_capacity]?RatPose = @splat(null),
     chests: [game.chest_capacity]?ChestPose = @splat(null),
+    chest_shadows: bool = false,
     bridges: [bridge_capacity]?BridgePose = @splat(null),
     iron_gates: [arena.max_drawn_gates]?IronGate = @splat(null),
     boulders: [arena.max_props]grove_mesh.Mesh.BoulderPose = @splat(.{}),
@@ -1010,7 +1014,7 @@ pub const Actors = struct {
         const hero = prepareHero(g, area);
         result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
         for (&result.foes, &result.visibility, &g.foes) |*pose, *opacity, *foe| {
-            opacity.* = visibleOpacity(g, foe.pos, foe.corpseShown(), fade, area);
+            opacity.* = visibleOpacity(g, foe.pos, foe.bodyShown(), fade, area);
             pose.* = if (opacity.* == 0) null else switch (foe.family()) {
                 .slime => .{ .slime = slimePose(foe.*, g.time) },
                 .pib => .{ .pib = pibPose(foe.*, area) },
@@ -1030,7 +1034,17 @@ pub const Actors = struct {
             pose.shadow_opacity = g.vision.renderOpacity(g.pos, pose.pos, fade, area);
             if (pose.shadow_opacity > 0) result.rats[i] = pose;
         }
-        for (g.chests.constSlice(), 0..) |c, i| result.chests[i] = .{ .pos = v(c.at.x, arena.floor_y + c.at.y, c.at.z), .turn = c.at.turn, .open = c.lid(g.time) };
+        for (g.chests.constSlice(), 0..) |c, i| {
+            const foot = v(c.at.x, c.at.y, c.at.z);
+            const shadow_opacity = if (preview != null) 1 else g.vision.renderOpacity(g.pos, foot, fade, area);
+            result.chest_shadows = result.chest_shadows or shadow_opacity > 0;
+            result.chests[i] = .{
+                .pos = foot.add(v(0, arena.floor_y, 0)),
+                .turn = c.at.turn,
+                .open = c.lid(g.time),
+                .shadow_opacity = shadow_opacity,
+            };
+        }
         for (if (preview) |edit| edit.gates else area.gates(), 0..) |at, i| {
             if (!at.iron) continue;
             const opacity = if (preview != null) 1 else g.vision.renderOpacity(g.pos, v(at.x, at.y, at.z), fade, area);
@@ -1096,13 +1110,13 @@ pub const Actors = struct {
         const has_faded = for (faded) |mesh| {
             if (mesh.uploaded != 0) break true;
         } else false;
-        if (hero_visible or has_faded) {
+        if (hero_visible or has_faded or a.chest_shadows) {
             uniforms.put(shader, .vertexOpacity, true);
             for (faded) |mesh| mesh.drawBound();
+            if (a.chest_shadows) figures.chests.mesh.drawBound();
             if (hero_visible) figures.hero.drawBound();
             uniforms.put(shader, .vertexOpacity, false);
         }
-        figures.chests.mesh.drawBound();
         for (&a.foes, 0..) |*optional, i| {
             const pose = optional.* orelse continue;
             if (face) |view| if (!pose.inView(view)) continue;
@@ -1117,7 +1131,7 @@ pub const Actors = struct {
         solidShadows(shader, uniforms);
     }
 
-    fn look(g: *const game.Game, i: usize) struct { flash: bool, tell: bool } {
+    fn look(g: *const game.Game, i: usize) FoeLook {
         const foe = g.foes[i];
         return .{ .flash = foe.flashing(), .tell = foe.hp > 0 and (foe.state == .crouch or (foe.state == .windup and foe.attackProgress() > 0.26)) };
     }
@@ -1205,8 +1219,8 @@ pub const Figures = struct {
             var changed: Changed = .{};
             for (&a.foes, &cache.foes, 0..) |*optional, *last, i| {
                 const pose = optional.* orelse continue;
-                const look = Actors.look(g, i);
-                const foe = Foe{ .pose = pose, .flash = pose.showsLook() and look.flash, .tell = pose.showsLook() and look.tell };
+                const look = pose.meshLook(Actors.look(g, i));
+                const foe = Foe{ .pose = pose, .flash = look.flash, .tell = look.tell };
                 if (last.*) |previous| if (std.meta.eql(previous, foe)) continue;
                 last.* = null;
                 changed.foes[i] = foe;
@@ -1320,7 +1334,7 @@ test "a golem eye glows beyond the lantern when the observer can see its face" {
     defer mesh.deinit();
     glow.append(mesh.start());
     for (mesh.vertices.items) |vertex| {
-        try std.testing.expectEqual(@as(i32, wardrobe.golem_iris_band), wardrobe.bandAt(vertex.uv.x));
+        try std.testing.expectEqual(@as(i32, wardrobe.eye_glow_band), wardrobe.bandAt(vertex.uv.x));
     }
     const beyond = game.Foe.spawn(.golem, v(0, 0, -12));
     const faint = distantGolemEye(&g, &beyond, 0, area).?;
@@ -1329,6 +1343,53 @@ test "a golem eye glows beyond the lantern when the observer can see its face" {
     _ = try map.add(.{ .kind = .wall, .x = 0, .z = -4, .shape = .{ .w = 3, .d = 0.5, .top = 4 } });
     try area.load(&map);
     try std.testing.expect(distantGolemEye(&g, &foe, 0, area) == null);
+}
+
+test "chest vertices fade their shadow with sight and keep their surface color" {
+    const map_file = @import("world.zig");
+    var map = try map_file.parse("version: 6\nfloor: 32 32\nstart: 0 2\nat: chest 0 0\n");
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    const vision = @import("vision.zig");
+    g.vision.setPhase(vision.midnight, null);
+    const nearby = g.pos;
+    const distant = v(0, 0, 13);
+    g.pos = distant;
+    g.vision.reveal(g.pos, area);
+    var fade = vision.TerrainFade{};
+    defer fade.deinit();
+    _ = fade.update(&g.vision, 0, area.version());
+    var actors: Actors = undefined;
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var time: f32 = 0;
+    for ([_]V{ nearby, distant }, [_]f32{ 1, 0 }) |pos, expected| {
+        actors.prepare(&g, &fade, null, area);
+        const before = actors.chests[0].?.shadow_opacity;
+        g.pos = pos;
+        g.vision.reveal(g.pos, area);
+        time += vision.TerrainFade.seconds / 2;
+        _ = fade.update(&g.vision, time, area.version());
+        actors.prepare(&g, &fade, null, area);
+        const step = actors.chests[0].?;
+        try std.testing.expect(step.shadow_opacity > 0 and step.shadow_opacity < 1);
+        try std.testing.expect(actors.chest_shadows);
+        try std.testing.expect(@abs(step.shadow_opacity - expected) < @abs(before - expected));
+        step.append(mesh.start());
+        for (mesh.vertices.items) |vertex| {
+            try std.testing.expectEqual(@as(u8, 255), vertex.c.a);
+            try std.testing.expectEqual(paper.shadow_anchor_offset + step.shadow_opacity, vertex.anchor[2]);
+        }
+        time += vision.TerrainFade.seconds;
+        _ = fade.update(&g.vision, time, area.version());
+        actors.prepare(&g, &fade, null, area);
+        try std.testing.expectEqual(expected, actors.chests[0].?.shadow_opacity);
+        try std.testing.expectEqual(expected > 0, actors.chest_shadows);
+    }
 }
 
 test "a felled bridge keeps its terrain coverage beyond the lantern" {
@@ -1341,11 +1402,13 @@ test "a felled bridge keeps its terrain coverage beyond the lantern" {
     const span = area.bridges()[0];
     const center = span.deck(0, 0.5);
     var g = game.Game.with(.{ .pos = center }, area);
+    defer g.deinit();
     area.restoreBridgeFalls(&.{ 1, null });
     const vision = @import("vision.zig");
     g.vision.setPhase(vision.midnight, null);
     g.vision.reveal(g.pos, area);
     var fade = vision.TerrainFade{};
+    defer fade.deinit();
     _ = fade.update(&g.vision, 0, area.version());
     const lit = fade.opacity(center);
     try std.testing.expect(lit > 0);
@@ -1362,7 +1425,7 @@ test "a felled bridge keeps its terrain coverage beyond the lantern" {
     }
     try std.testing.expectEqual(@as(f32, 0), fade.opacity(center));
     const texel = arena.terrain.CenteredGrid(vision.side, vision.cell_size).cellAt(center.x, center.z).?;
-    try std.testing.expect(fade.pixels[texel].r > 0);
+    try std.testing.expect(fade.pixels[fade.bounds.index(texel % vision.side, texel / vision.side)].r > 0);
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     actors.bridges[0].?.append(&mesh);
@@ -1382,6 +1445,7 @@ test "a passing flock leaves the shadow casters untouched" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = game.Game.with(.{}, area);
+    defer g.deinit();
     g.vision.revealAll();
     const clear = Actors.init(&g, area);
     g.weather = .{ .phase = .birds, .age = 5, .duration = 10, .anchor = g.pos };
@@ -1409,6 +1473,7 @@ test "figure uploads follow individual poses and retry only unfinished meshes" {
         }
     };
     var g = game.Game.with(.{}, area);
+    defer g.deinit();
     g.clearFoes();
     g.vision.revealAll();
     for (g.foes[0..2], 0..) |*foe, i| foe.* = .spawn(.pib, v(@floatFromInt(i), 0, 2));
@@ -1668,6 +1733,11 @@ const Layer = struct {
         };
         return .{ .shape = shape, .color = color, .depth = depth };
     }
+
+    fn vapor(center: V, right: V, up: V, color: Color, forward: V) Layer {
+        return init(.{ .vapor = .{ center.add(up), center.add(right), center.subtract(up), center.subtract(right) } }, color, forward);
+    }
+
     fn backFirst(_: void, a: Layer, b: Layer) bool {
         return a.depth > b.depth;
     }
@@ -1689,6 +1759,7 @@ const trail_alpha: f32 = 145;
 
 // A swing's edge at each trail sample, newest first: inner then outer world point.
 const TrailEdges = [trail_segments + 1][2]V;
+const pincer_trails = @typeInfo(@typeInfo(@TypeOf(centipede.Pose.pincers)).@"fn".return_type.?).array.len;
 
 fn appendTrail(edges: *const TrailEdges, opacity: f32, forward: V, layers: *std.ArrayListUnmanaged(Layer)) void {
     if (opacity <= 0) return;
@@ -1733,12 +1804,12 @@ const FoeSwing = struct { family: game.SwipeFamily, into: f32, after: f32, trail
 fn foeSwing(foe: game.Foe) ?FoeSwing {
     const swipe = foe.swipe() orelse return null;
     const family = swipe.family;
+    const blow = foe.attack();
     const fast_from: f32 = switch (family) {
         .pib => pib_slam_start,
         .golem => game.golemCommit(foe.golemBlow().?),
-        .twinned_centipede => centipede.snap_start,
+        .twinned_centipede => centipede.snapStart(blow.lunge > 0),
     };
-    const blow = foe.attack();
     const trail = game.trail_fraction * blow.tell;
     const swing = blow.tell * (1 - fast_from);
     return switch (swipe.phase) {
@@ -1768,44 +1839,39 @@ fn rewound(foe: game.Foe, seconds: f32) game.Foe {
     return past;
 }
 
-fn foeEdges(family: game.SwipeFamily, foe: game.Foe, side: usize, time: f32, area: *arena.Arena) [2]V {
+fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head, time: f32, area: *arena.Arena) std.BoundedArray([2]V, pincer_trails) {
     const fractions = [2]f32{ trail_inner, 1 };
-    return switch (family) {
-        .pib => pibPose(foe, area).bladePoints(fractions),
-        .golem => golem.swingPoints(golem.of(foe, time), foe.golemBlow().?, fractions),
-        .twinned_centipede => jaw: {
+    var edges = std.BoundedArray([2]V, pincer_trails){};
+    var past = foe;
+    if (anchor) |at| {
+        past.pos = at.pos;
+        past.face = at.face;
+    }
+    switch (family) {
+        .pib => edges.appendAssumeCapacity(pibPose(past, area).bladePoints(fractions)),
+        .golem => edges.appendAssumeCapacity(golem.swingPoints(golem.of(past, time), past.golemBlow().?, fractions)),
+        .twinned_centipede => {
             const pose = foe.centipedePose();
-            const points = pose.pincers(foe.centipedeHead(), pose.lead)[side];
-            break :jaw pincerEdge(points);
+            for (pose.pincers(anchor orelse foe.centipedeHead(), pose.lead)) |jaw| {
+                edges.appendAssumeCapacity(.{ rl.math.vector3Lerp(jaw[1], jaw[2], 0.52), jaw[2] });
+            }
         },
-    };
-}
-
-fn pincerEdge(jaw: centipede.Jaw) [2]V {
-    return .{ rl.math.vector3Lerp(jaw[1], jaw[2], 0.52), jaw[2] };
+    }
+    return edges;
 }
 
 fn appendFoeSwooshes(g: *const game.Game, visibility: *const [game.foe_slots]f32, forward: V, layers: *std.ArrayListUnmanaged(Layer), area: *arena.Arena) void {
     for (&g.foes, visibility, &g.foe_trails) |*foe, shown, *motion| {
         if (shown == 0) continue;
         const swing = foeSwing(foe.*) orelse continue;
-        var edges: [2]TrailEdges = undefined;
+        var edges: [pincer_trails]TrailEdges = undefined;
         for (0..trail_segments + 1) |i| {
             const back = @min(swing.into, f(i) / trail_segments * swing.trail);
-            var past = rewound(foe.*, back);
-            const anchor = motion.previous(foe, back);
-            const time = g.time - back;
-            if (swing.family == .twinned_centipede) {
-                const pose = past.centipedePose();
-                for (pose.pincers(anchor, pose.lead), 0..) |jaw, j| edges[j][i] = pincerEdge(jaw);
-            } else {
-                past.pos = anchor.pos;
-                past.face = anchor.face;
-                edges[0][i] = foeEdges(swing.family, past, 0, time, area);
-            }
+            const at = foeEdges(swing.family, rewound(foe.*, back), motion.previous(foe, back), g.time - back, area);
+            for (at.constSlice(), 0..) |edge, j| edges[j][i] = edge;
         }
         const opacity = calc.ramp(swing.into, 0, swing.trail) * (1 - calc.ramp(swing.after, 0, swing.trail));
-        const count: usize = if (swing.family == .twinned_centipede) 2 else 1;
+        const count: usize = if (swing.family == .twinned_centipede) pincer_trails else 1;
         for (edges[0..count]) |*edge| appendTrail(edge, shown * opacity, forward, layers);
     }
 }
@@ -1814,6 +1880,7 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = game.Game.fresh(area);
+    defer g.deinit();
     g.clearFoes();
     const foe = &g.foes[0];
     foe.* = .spawn(.twinned_centipede, g.pos);
@@ -1822,7 +1889,7 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     var buffer: [2 * trail_segments]Layer = undefined;
     var layers = std.ArrayListUnmanaged(Layer).initBuffer(&buffer);
     const forward = v(0, 0, 1);
-    foe.setWindupProgress(centipede.snap_start);
+    foe.setWindupProgress(centipede.snapStart(false));
     visibility[0] = 1;
     appendFoeSwooshes(&g, &visibility, forward, &layers, area);
     try std.testing.expectEqual(@as(usize, 0), layers.items.len);
@@ -1831,8 +1898,8 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     try std.testing.expectEqual(2 * trail_segments, layers.items.len);
     const alpha = layers.items[0].color.a;
     try std.testing.expect(alpha > 0);
-    for (0..2) |side| {
-        const edge = foeEdges(.twinned_centipede, foe.*, side, g.time, area);
+    const tips = foeEdges(.twinned_centipede, foe.*, null, g.time, area);
+    for (tips.constSlice(), 0..) |edge, side| {
         try std.testing.expectEqual(edge[1], layers.items[side * trail_segments].shape.quad[1]);
     }
     layers.clearRetainingCapacity();
@@ -1846,6 +1913,7 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     try std.testing.expectEqual(@as(usize, 0), layers.items.len);
     const vision = @import("vision.zig");
     var fade = vision.TerrainFade{};
+    defer fade.deinit();
     var actors: Actors = undefined;
     g.vision.fillRows(0, vision.side, .blank);
     _ = fade.update(&g.vision, 0, 1);
@@ -1863,9 +1931,9 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), actors.visibility[0], 0.005);
     g.vision.revealAll();
     foe.hp = 0;
-    foe.slain = centipede.corpse_hold + game.corpse_fade / 2;
+    foe.slain = centipede.corpse_hold + centipede.fade_time / 2;
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), Actors.init(&g, area).visibility[0], 0.001);
-    foe.slain = centipede.corpse_hold + game.corpse_fade;
+    foe.slain = centipede.corpse_hold + centipede.fade_time;
     try std.testing.expect(Actors.init(&g, area).foes[0] == null);
 }
 
@@ -1937,7 +2005,7 @@ pub const EffectLayers = struct {
     const wisp_height_pulse: f32 = 0.17;
     const wisp_width: f32 = 1.18;
     const wisp_width_pulse: f32 = 0.12;
-    buffer: [arena.max_drawn_braziers * puffs_per_fire + (1 + 2 * game.foe_slots) * trail_segments + game.gas_slots * wisps + Effects.particle_capacity]Layer = undefined,
+    buffer: [arena.max_drawn_braziers * puffs_per_fire + (1 + pincer_trails * game.foe_slots) * trail_segments + game.gas_slots * wisps + Effects.particle_capacity]Layer = undefined,
     fire_motes: std.BoundedArray(FireMotes, arena.max_drawn_braziers),
     particles: std.BoundedArray(VisibleParticle, Effects.particle_capacity),
     stains: std.BoundedArray(usize, @typeInfo(@FieldType(Effects, "stains")).array.len),
@@ -1999,7 +2067,7 @@ pub const EffectLayers = struct {
                 const sight = g.vision.renderOpacity(g.pos, p, fade, area);
                 color.a = calc.toByte(opacity * dissipate * sight);
                 if (color.a == 0) continue;
-                layers.appendAssumeCapacity(Layer.init(.{ .vapor = .{ rl.math.vector3Add(p, dy), rl.math.vector3Add(p, dx), rl.math.vector3Subtract(p, dy), rl.math.vector3Subtract(p, dx) } }, color, forward));
+                layers.appendAssumeCapacity(Layer.vapor(p, dx, dy, color, forward));
             }
         }
         for (&g.fx.particles, 0..) |*p, i| {
@@ -2010,7 +2078,9 @@ pub const EffectLayers = struct {
                 else
                     1;
                 const opacity = fade_in * g.vision.renderOpacity(g.pos, p.pos, fade, area);
-                if (opacity > 0) effects.particles.appendAssumeCapacity(.{ .index = i, .opacity = opacity });
+                if (opacity > 0) {
+                    if (VisibleParticle.prepare(i, p, opacity, area, region)) |visible| effects.particles.appendAssumeCapacity(visible);
+                }
                 continue;
             }
             const age = p.max_life - p.life;
@@ -2025,7 +2095,7 @@ pub const EffectLayers = struct {
             if (color.a == 0) continue;
             const dx = right.scale(size);
             const dy = up.scale(size * (0.66 + 0.12 * @sin(p.seed)));
-            layers.appendAssumeCapacity(Layer.init(.{ .vapor = .{ p.pos.add(dy), p.pos.add(dx), p.pos.subtract(dy), p.pos.subtract(dx) } }, color, forward));
+            layers.appendAssumeCapacity(Layer.vapor(p.pos, dx, dy, color, forward));
         }
         for (braziers) |bowl| {
             const sight = g.vision.renderOpacity(g.pos, bowl.pos, fade, area);
@@ -2048,8 +2118,9 @@ pub const EffectLayers = struct {
         drawFirebolts(g, region, fade, area);
         const glint = g.bowGlint();
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
-        drawParticles(g, effects.particles.constSlice(), area, effects.forward, region);
+        drawParticles(g, effects.particles.constSlice(), effects.forward, region);
         drawRegalHealing(g, actors, area, effects.forward, region);
+        drawCentipedeEyes(actors, effects.forward, region);
         for (effects.fire_motes.constSlice()) |*motes| motes.draw(region);
         paintLayers(effects.buffer[0..effects.count], effects.forward, region);
     }
@@ -2193,7 +2264,8 @@ test "a foe's fast blow leaves the hero's swipe trail behind its striking edge, 
             alpha.* = 0;
             for (effects.buffer[0..effects.count]) |layer| alpha.* = @max(alpha.*, layer.color.a);
             if (i == 2) {
-                const outer = foeEdges(foe.swipe().?.family, foe, 0, g.time, area)[1];
+                const edges = foeEdges(foe.swipe().?.family, foe, null, g.time, area);
+                const outer = edges.constSlice()[0][1];
                 var touches = false;
                 for (effects.buffer[0..effects.count]) |layer| touches = touches or rl.math.vector3Distance(layer.shape.quad[1], outer) < 1e-4;
                 try std.testing.expect(touches);
@@ -2217,6 +2289,7 @@ test "a recovering pib charge does not leave a chop trail" {
 
 test "fading gas submits only wisps with visible opacity" {
     var g = game.Game{};
+    defer g.deinit();
     g.vision.revealAll();
     g.gas[0] = .{ .remaining = game.GasCloud.lifetime };
     const camera = game.playCamera(g.pos, 10);
@@ -2237,6 +2310,7 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
     const camera = game.playCamera(v(0, 0, 0), 10);
     const region = Region{ .projection = .init(rl.math.matrixIdentity()), .low = .init(-1, -1), .high = .init(1, 1) };
     var g = game.Game{};
+    defer g.deinit();
     g.vision.revealAll();
     var effects: EffectLayers = undefined;
     const ticks = game.GasCloud.lifetime;
@@ -2263,9 +2337,11 @@ test "gas wisps track intermediate sight opacity in both directions" {
     const camera = game.playCamera(g.pos, 10);
     var effects: EffectLayers = undefined;
     var mask: Fade = .{};
+    defer mask.deinit();
+    _ = mask.update(&g.vision, 0, 0);
     var full: [EffectLayers.wisps]u8 = undefined;
     for ([_]u8{ 255, 128, 0, 128, 255 }) |sight| {
-        @memset(&mask.pixels, .{ .r = 0, .g = 0, .b = 0, .a = sight });
+        @memset(mask.pixels, .{ .r = 0, .g = 0, .b = 0, .a = sight });
         effects.prepare(&g, camera, &.{}, &@splat(1), area, null, &mask);
         if (sight == 0) {
             try std.testing.expectEqual(@as(usize, 0), effects.count);
@@ -2383,6 +2459,7 @@ fn drawStains(g: *const game.Game, active: []const usize, region: ?*const Region
             .ichor => 0x865784,
             .blood => 0x73332f,
             .mud => 0x4a3a2b,
+            .hemolymph => 0x86a873,
         };
         var color = tint(rgb(pigment), 0.77 + 0.23 * s.shade);
         color.a = calc.toByte(s.opacity() * g.vision.groundRenderOpacity(p, fade));
@@ -2646,6 +2723,24 @@ test "a droplet is a round, lumpy bead inside its reach, unlike its neighbors an
     try std.testing.expect(spans[1] > 1.3 * spans[0]);
 }
 
+fn drawCentipedeEyes(actors: *const Actors, forward: V, region: ?*const Region) void {
+    const frame = paper.basis(forward, v(0, 1, 0), 0.95);
+    const spread = 0.15;
+    for (&actors.foes, &actors.visibility) |*maybe, shown| {
+        const foe = maybe.* orelse continue;
+        if (foe != .twinned_centipede) continue;
+        const glow = shown * foe.twinned_centipede.eyeGlow();
+        if (glow == 0) continue;
+        for (centipede.eyes(foe.twinned_centipede)) |eye| {
+            if (!Region.reaches(region, .{ .center = eye, .radius = spread })) continue;
+            const right = frame.x.scale(spread);
+            const up = frame.y.scale(spread);
+            const halo = Layer.vapor(eye, right, up, rgb(0xffb84a).fade(0.45 * glow), forward);
+            paintLayers(&.{halo}, forward, region);
+        }
+    }
+}
+
 fn drawRegalHealing(g: *const game.Game, actors: *const Actors, area: *arena.Arena, forward: V, region: ?*const Region) void {
     const frame = paper.basis(forward, v(0, 1, 0), 0.95);
     for (&actors.foes, &actors.visibility) |*maybe, shown| {
@@ -2658,9 +2753,7 @@ fn drawRegalHealing(g: *const game.Game, actors: *const Actors, area: *arena.Are
             const spread = (0.33 + 0.16 * glow) * pose.size;
             const right = frame.x.scale(spread);
             const up = frame.y.scale(spread * 1.12);
-            const halo = Layer.init(.{ .vapor = .{
-                center.add(up), center.add(right), center.subtract(up), center.subtract(right),
-            } }, rgb(0x61d2ff).fade(0.42 * glow * shown), forward);
+            const halo = Layer.vapor(center, right, up, rgb(0x61d2ff).fade(0.42 * glow * shown), forward);
             paintLayers(&.{halo}, forward, region);
         }
         if (pose.heal_motes == 0) continue;
@@ -2679,37 +2772,21 @@ fn drawRegalHealing(g: *const game.Game, actors: *const Actors, area: *arena.Are
     }
 }
 
-const VisibleParticle = struct { index: usize, opacity: f32 };
+const VisibleParticle = struct {
+    index: usize,
+    radius: f32,
+    end: ?V,
+    bounds: paper.Bounds,
+    color: Color,
 
-test "combat particles fade at their own position and disappear beyond sight" {
-    const area = try arena.Arena.create();
-    defer area.destroy();
-    const map = @import("world.zig").World{};
-    try area.load(&map);
-    var g = game.Game.fresh(area);
-    g.vision.setPhase(@import("vision.zig").midnight, null);
-    const near = g.pos.add(v(0, 0.4, -0.8 * g.vision.reach));
-    const far = g.pos.add(v(0, 0.4, -g.vision.reach - 1));
-    g.vision.reveal(g.pos, area);
-    g.fx.particles[0] = .{ .kind = .blood, .pos = near, .life = 0.5 };
-    g.fx.particles[1] = .{ .kind = .spark, .pos = far, .life = 0.5 };
-    var effects: EffectLayers = undefined;
-    effects.prepare(&g, game.playCamera(g.pos, 13), &.{}, &@as([game.foe_slots]f32, @splat(0)), area, null, null);
-    const visible = effects.particles.constSlice();
-    try std.testing.expectEqual(@as(usize, 1), visible.len);
-    try std.testing.expectEqual(@as(usize, 0), visible[0].index);
-    try std.testing.expect(visible[0].opacity > 0 and visible[0].opacity < 1);
-}
-
-fn drawParticles(g: *const game.Game, active: []const VisibleParticle, area: *arena.Arena, forward: V, region: ?*const Region) void {
-    for (active) |entry| {
-        const p = &g.fx.particles[entry.index];
+    fn prepare(index: usize, p: *const @import("fx.zig").Particle, opacity: f32, area: *arena.Arena, region: ?*const Region) ?VisibleParticle {
         const age = p.life / p.max_life;
         const size = p.size * (0.60 + 0.40 * age);
         const radius = switch (p.kind) {
             .ichor, .membrane => size,
             .blood => size * 0.42,
-            .goo, .mud => size * 0.6,
+            .bleed => size * 0.6,
+            .goo, .mud, .hemolymph => size * 0.6,
             .bubble => 0.5 * p.size * (1.4 - age),
             .dust, .landing_dust, .ember, .heal, .spore, .spark => 0.55 * size,
             .stone_chip => size,
@@ -2718,21 +2795,24 @@ fn drawParticles(g: *const game.Game, active: []const VisibleParticle, area: *ar
         const end: ?V = switch (p.kind) {
             .ichor => rl.math.vector3Subtract(p.pos, rl.math.vector3Scale(p.velocity, 0.035)),
             .spark => rl.math.vector3Subtract(p.pos, rl.math.vector3Scale(p.velocity, 0.025)),
+            .bleed => rl.math.vector3Subtract(p.pos, rl.math.vector3Scale(p.velocity, 0.03)),
             else => null,
         };
         const bounds = if (end) |tail| cylinderBounds(p.pos, tail, radius) else paper.Bounds{
             .center = p.pos,
             .radius = if (p.kind == .membrane) radius else dropletReach(radius, p.velocity),
         };
-        if (!Region.reaches(region, bounds)) continue;
+        if (!Region.reaches(region, bounds)) return null;
         const base = switch (p.kind) {
             .blood => rgb(0xab3533),
+            .bleed => rgb(0xc41e2c),
             .spark => rgb(0xffc563),
             .dust, .landing_dust => rgb(0xb3a18c),
             .ember => rgb(0xff8f3b),
             .heal => rgb(0xb7e2a8),
             .goo => rgb(0x7fcdb1),
             .ichor => rgb(0xd397c4),
+            .hemolymph => rgb(0xc4e6a6),
             .membrane => rgb(0xb87da2),
             .mud => rgb(0x6b5641),
             .spore => if (@mod(p.life * 9 + p.pos.x * 3, 2) < 1) rgb(0xd6a4c6) else rgb(wardrobe.Part.veins.pigment()),
@@ -2741,9 +2821,42 @@ fn drawParticles(g: *const game.Game, active: []const VisibleParticle, area: *ar
             .cave_smoke => unreachable,
         };
         var color = particleColor(base, p.visualLife(area));
-        color.a = calc.toByte(calc.fromByte(color.a) * entry.opacity);
-        if (color.a == 0) continue;
-        if (end) |tail| {
+        color.a = calc.toByte(calc.fromByte(color.a) * opacity);
+        return if (color.a == 0) null else .{ .index = index, .radius = radius, .end = end, .bounds = bounds, .color = color };
+    }
+};
+
+test "combat particles fade at their own position and disappear beyond sight" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    const map = @import("world.zig").World{};
+    try area.load(&map);
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.setPhase(@import("vision.zig").midnight, null);
+    const near = g.pos.add(v(0, 0.4, -0.8 * g.vision.reach));
+    const far = g.pos.add(v(0, 0.4, -g.vision.reach - 1));
+    g.vision.reveal(g.pos, area);
+    g.fx.particles[0] = .{ .kind = .blood, .pos = near, .life = 0.5, .size = 0.1 };
+    g.fx.particles[1] = .{ .kind = .spark, .pos = far, .life = 0.5 };
+    var effects: EffectLayers = undefined;
+    effects.prepare(&g, game.playCamera(g.pos, 13), &.{}, &@as([game.foe_slots]f32, @splat(0)), area, null, null);
+    const visible = effects.particles.constSlice();
+    try std.testing.expectEqual(@as(usize, 1), visible.len);
+    try std.testing.expectEqual(@as(usize, 0), visible[0].index);
+    const full = particleColor(rgb(0xab3533), g.fx.particles[0].visualLife(area)).a;
+    try std.testing.expect(visible[0].color.a > 0 and visible[0].color.a < full);
+    try std.testing.expectEqual(near, visible[0].bounds.center);
+    try std.testing.expect(visible[0].bounds.radius >= visible[0].radius and visible[0].radius > 0);
+}
+
+fn drawParticles(g: *const game.Game, active: []const VisibleParticle, forward: V, region: ?*const Region) void {
+    for (active) |*entry| {
+        if (!Region.reaches(region, entry.bounds)) continue;
+        const p = &g.fx.particles[entry.index];
+        const radius = entry.radius;
+        const color = entry.color;
+        if (entry.end) |tail| {
             rl.drawCylinderEx(p.pos, tail, radius, 0, if (p.kind == .ichor) 6 else 3, color);
         } else if (p.kind == .membrane) {
             const spin = (p.max_life - p.life) * 12 + p.velocity.x;

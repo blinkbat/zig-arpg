@@ -57,10 +57,10 @@ pub const Pose = struct {
     heal_phase: f32 = 0,
 
     fn bodyRadius(p: Pose) f32 {
-        return 0.46 * p.size;
+        return body_share * p.size;
     }
     fn height(p: Pose) f32 {
-        return 0.7 * p.size;
+        return height_share * p.size;
     }
 
     fn lift(p: Pose) f32 {
@@ -84,7 +84,7 @@ pub const Pose = struct {
 
     fn shellSpan(p: Pose) f32 {
         const across = (1 + 0.09 * p.jiggle) / @sqrt(@max(0.3, p.stretch));
-        return p.bodyRadius() * gel_spread * (1 + lump_depth + flank_bulge) * across;
+        return shellRadius(p.size) * across;
     }
 
     pub fn healMoteFringe(p: Pose, mote: HealMote, right: V) f32 {
@@ -160,6 +160,16 @@ fn hash(i: i32, j: i32) f32 {
 }
 
 const gel_spread: f32 = 1.25;
+const body_share: f32 = 0.46;
+const height_share: f32 = 0.7;
+
+pub fn shellRadius(size: f32) f32 {
+    return body_share * size * gel_spread * (1 + lump_depth + flank_bulge);
+}
+
+pub fn spitHeight(size: f32) f32 {
+    return 0.5 * height_share * size;
+}
 const gel_rise: f32 = 1.15;
 const lump_depth: f32 = 0.11;
 const flank_bulge: f32 = 0.06;
@@ -443,10 +453,10 @@ test "the gel shell stays in bounds and above its lift through squash, stretch a
 }
 
 test "every slime size keeps its eye and veins inside the gel at rest" {
-    const game = @import("game.zig");
-    var kind: ?game.FoeKind = .slime;
-    while (kind) |k| : (kind = game.tuning(k).splits) {
-        const size = game.tuning(k).size;
+    const foes = @import("foe.zig");
+    var kind: ?foes.FoeKind = .slime;
+    while (kind) |k| : (kind = k.split()) {
+        const size = foes.tuning(k).size;
         const pose = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .size = size };
         // The thinnest the shell gets anywhere: deepest lump on the narrow flank.
         const shell = struct {

@@ -1057,6 +1057,40 @@ test "the murkwater tool fills, converts and drains a single pond with undo" {
     try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
 }
 
+test "filling the Undercroft pool from the editor leaves the chamber floor dry" {
+    var e = Editor{ .map = try world.loadBundled(world.default_cave) };
+    defer e.deinit();
+    @memset(&e.map.terrain.water, terrain.dry);
+    var t = Tool{};
+    defer t.deinit();
+    const x: f32 = 2.25;
+    const z: f32 = 2.25;
+    const pool = terrain.cellAt(x, z).?;
+    const chamber = terrain.cellAt(0, -3.75).?;
+    try testing.expectEqual(@as(i8, -1), e.map.terrain.levels[pool]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels[chamber]);
+    var input = frameAt(x, z, .{ .x = 100, .y = 100 });
+    input.pressed = true;
+    e.arm(.water);
+    _ = try t.update(&e, input);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[pool]);
+    try testing.expect(e.groundNow().wet(x, z));
+    try testing.expect(!e.groundNow().wet(0, -3.75));
+    const taken = e.history.entries.items.len;
+    _ = try t.update(&e, input);
+    try testing.expectEqual(taken, e.history.entries.items.len);
+    e.arm(.murkwater);
+    _ = try t.update(&e, input);
+    try testing.expectEqual(terrain.WaterKind.murkwater.store(0), e.map.terrain.water[pool]);
+    for (&e.map.terrain.water, &e.map.terrain.levels) |water, level| {
+        if (water != terrain.dry) try testing.expectEqual(@as(i8, -1), level);
+    }
+    _ = try e.undo();
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[pool]);
+    _ = try e.undo();
+    try testing.expectEqual(terrain.dry, e.map.terrain.water[pool]);
+}
+
 test "an oblique cover stroke hits the pond bed beneath the cursor" {
     var e = Editor{};
     defer e.deinit();

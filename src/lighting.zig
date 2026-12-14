@@ -71,6 +71,36 @@ const PixelRect = struct {
     width: i32,
     height: i32,
 
+    fn init(x: i32, y: i32, width: i32, height: i32) PixelRect {
+        return .{ .x = x, .y = y, .width = width, .height = height };
+    }
+
+    fn right(rect: PixelRect) i32 {
+        return rect.x + rect.width;
+    }
+
+    fn top(rect: PixelRect) i32 {
+        return rect.y + rect.height;
+    }
+
+    fn contains(rect: PixelRect, x: i32, y: i32) bool {
+        return x >= rect.x and x < rect.right() and y >= rect.y and y < rect.top();
+    }
+
+    fn enclosing(a: PixelRect, b: PixelRect) PixelRect {
+        const x = @min(a.x, b.x);
+        const y = @min(a.y, b.y);
+        return init(x, y, @max(a.right(), b.right()) - x, @max(a.top(), b.top()) - y);
+    }
+
+    fn area(rect: PixelRect) u64 {
+        return @as(u64, @intCast(rect.width)) * @as(u64, @intCast(rect.height));
+    }
+
+    fn uniform(rect: PixelRect) [4]i32 {
+        return .{ rect.x, rect.y, rect.right(), rect.top() };
+    }
+
     fn edge(ndc: f32, size: i32, upper: bool) i32 {
         const extent: f32 = @floatFromInt(size);
         const pixel = (ndc + 1) * (extent * 0.5);
@@ -89,14 +119,14 @@ const PixelRect = struct {
     fn fromClipBounds(low: rl.Vector2, high: rl.Vector2, width: i32, height: i32) ?PixelRect {
         const x = edge(low.x, width, false);
         const y = edge(low.y, height, false);
-        const right = edge(high.x, width, true);
-        const top = edge(high.y, height, true);
-        if (x >= right or y >= top) return null;
-        return .{ .x = x, .y = y, .width = right - x, .height = top - y };
+        const x1 = edge(high.x, width, true);
+        const y1 = edge(high.y, height, true);
+        if (x >= x1 or y >= y1) return null;
+        return init(x, y, x1 - x, y1 - y);
     }
 
     fn overlaps(a: PixelRect, b: PixelRect) bool {
-        return a.x < b.x + b.width and b.x < a.x + a.width and a.y < b.y + b.height and b.y < a.y + a.height;
+        return a.x < b.right() and b.x < a.right() and a.y < b.top() and b.y < a.top();
     }
 
     fn region(rect: PixelRect, projection: render_target.OrthoProjection, width: i32, height: i32) art.Region {
@@ -105,7 +135,7 @@ const PixelRect = struct {
         return .{
             .projection = projection,
             .low = .init(2 * @as(f32, @floatFromInt(rect.x)) / w - 1, 2 * @as(f32, @floatFromInt(rect.y)) / h - 1),
-            .high = .init(2 * @as(f32, @floatFromInt(rect.x + rect.width)) / w - 1, 2 * @as(f32, @floatFromInt(rect.y + rect.height)) / h - 1),
+            .high = .init(2 * @as(f32, @floatFromInt(rect.right())) / w - 1, 2 * @as(f32, @floatFromInt(rect.top())) / h - 1),
         };
     }
 };
@@ -184,16 +214,16 @@ const FadedFoes = struct {
     }
 };
 
-fn compositeRanks(rectangles: []const [4]i32) usize {
+fn compositeRanks(rectangles: []const PixelRect) usize {
     if (rectangles.len < 2) return rectangles.len;
     var ranks: usize = 0;
     for (rectangles) |a| for (rectangles) |b| {
-        const x = a[0];
-        const y = b[1];
-        if (x >= b[2] or x < b[0] or y >= a[3] or y < a[1]) continue;
+        const x = a.x;
+        const y = b.y;
+        if (!a.contains(x, y) or !b.contains(x, y)) continue;
         var sharing: usize = 0;
         for (rectangles) |rect| {
-            sharing += @intFromBool(x >= rect[0] and x < rect[2] and y >= rect[1] and y < rect[3]);
+            sharing += @intFromBool(rect.contains(x, y));
         }
         if (sharing == rectangles.len) return sharing;
         ranks = @max(ranks, sharing);
@@ -201,35 +231,32 @@ fn compositeRanks(rectangles: []const [4]i32) usize {
     return ranks;
 }
 
-fn splitFoeScissors(rectangles: []const [4]i32, bounds: [4]i32) bool {
+fn splitFoeScissors(rectangles: []const PixelRect, bounds: PixelRect) bool {
     if (rectangles.len < 2) return false;
     const minimum_saved_per_draw = 8192;
-    const area = struct {
-        fn of(box: [4]i32) u64 {
-            return @as(u64, @intCast(box[2] - box[0])) * @as(u64, @intCast(box[3] - box[1]));
-        }
-    }.of;
-    const total = area(bounds);
+    const total = bounds.area();
     var covered: u64 = 0;
-    for (rectangles) |rect| covered += area(rect);
+    for (rectangles) |rect| covered += rect.area();
     return covered <= total / 2 and total - covered >= minimum_saved_per_draw * (rectangles.len - 1);
 }
 
 test "faded foe passes equal the largest number of rectangles sharing a pixel" {
-    const rect = [4]i32{ 0, 0, 10, 10 };
-    const touching = [4]i32{ 10, 2, 20, 12 };
-    const away = [4]i32{ 0, 10, 10, 20 };
+    const rect = PixelRect.init(0, 0, 10, 10);
+    const touching = PixelRect.init(10, 2, 10, 10);
+    const away = PixelRect.init(0, 10, 10, 10);
+    const small = PixelRect.init(8, 3, 2, 6);
     try std.testing.expectEqual(@as(usize, 1), compositeRanks(&.{ rect, touching, away }));
-    try std.testing.expectEqual(@as(usize, 2), compositeRanks(&.{ rect, touching, .{ 8, 3, 10, 9 } }));
-    try std.testing.expectEqual(@as(usize, 3), compositeRanks(&.{ rect, .{ 9, 4, 12, 11 }, .{ 8, 3, 10, 9 } }));
-    try std.testing.expectEqual(@as(usize, 2), compositeRanks(&.{ rect, .{ 0, 0, 4, 4 }, .{ 6, 6, 10, 10 } }));
-    try std.testing.expectEqual(@as(usize, 3), compositeRanks(&.{ .{ 0, 3, 10, 7 }, .{ 3, 0, 7, 10 }, .{ 2, 2, 8, 8 } }));
+    try std.testing.expectEqual(@as(usize, 2), compositeRanks(&.{ rect, touching, small }));
+    try std.testing.expectEqual(@as(usize, 3), compositeRanks(&.{ rect, PixelRect.init(9, 4, 3, 7), small }));
+    try std.testing.expectEqual(@as(usize, 2), compositeRanks(&.{ rect, PixelRect.init(0, 0, 4, 4), PixelRect.init(6, 6, 4, 4) }));
+    try std.testing.expectEqual(@as(usize, 3), compositeRanks(&.{ PixelRect.init(0, 3, 10, 4), PixelRect.init(3, 0, 4, 10), PixelRect.init(2, 2, 6, 6) }));
 }
 
 test "a disjoint faded foe pass splits only when it skips substantial empty area" {
-    try std.testing.expect(splitFoeScissors(&.{ .{ 0, 0, 160, 220 }, .{ 1760, 0, 1920, 220 } }, .{ 0, 0, 1920, 220 }));
-    try std.testing.expect(!splitFoeScissors(&.{ .{ 0, 0, 160, 220 }, .{ 160, 0, 320, 220 } }, .{ 0, 0, 320, 220 }));
-    try std.testing.expect(!splitFoeScissors(&.{ .{ 0, 0, 10, 10 }, .{ 160, 0, 170, 10 } }, .{ 0, 0, 170, 10 }));
+    const first = PixelRect.init(0, 0, 160, 220);
+    try std.testing.expect(splitFoeScissors(&.{ first, PixelRect.init(1760, 0, 160, 220) }, PixelRect.init(0, 0, 1920, 220)));
+    try std.testing.expect(!splitFoeScissors(&.{ first, PixelRect.init(160, 0, 160, 220) }, PixelRect.init(0, 0, 320, 220)));
+    try std.testing.expect(!splitFoeScissors(&.{ PixelRect.init(0, 0, 10, 10), PixelRect.init(160, 0, 10, 10) }, PixelRect.init(0, 0, 170, 10)));
 }
 
 const Air = struct {
@@ -297,7 +324,7 @@ fn sunTarget(direction: V, focus: V) V {
     return rl.math.vector3Add(rl.math.vector3Add(rl.math.vector3Scale(right, x), rl.math.vector3Scale(up, y)), rl.math.vector3Scale(direction, depth));
 }
 
-const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, @"itemLights[0]", crystalCount, @"crystalLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, groundFlat, groundLowest, groundExtent, groundBlockCount, trunkCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, debrisTime, liveDebrisAnchor, mirrorPass, waterPlane, waterLook, reflectionFadeHeight };
+const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, @"itemLights[0]", crystalCount, @"crystalLights[0]", sightCircle, solidFoe, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, groundFlat, groundLowest, groundExtent, visionScale, groundBlockCount, trunkCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, debrisTime, liveDebrisAnchor, mirrorPass, waterPlane, waterLook, reflectionFadeHeight };
 const Uniforms = render_target.Locations(Uniform);
 const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
 
@@ -766,6 +793,7 @@ const map_count_names = blk: {
 };
 
 const FireRow = std.BoundedArray([4]f32, arena.max_drawn_braziers);
+const MapPacking = enum { play, editor };
 
 fn fireRow(fires: []const arena.Brazier) FireRow {
     var row = FireRow{};
@@ -780,17 +808,21 @@ fn sameFireBins(a: []const [4]f32, b: []const [4]f32) bool {
 }
 
 // Stone footprints at body height, then each gate's lintel, whose span starts above the floor.
-fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow) !struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts } {
+fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow, packing: MapPacking) !struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts } {
     const blocks = area.opaqueBlocks();
     const landed = area.landedBoulderBlocks();
     const gates = area.gates();
-    const trees = area.trees();
     const flat = area.groundMap().flat;
-    const sight_blocks = if (flat) area.sightBlocksAt(flat_sight_eye, .observer) else blocks;
+    const pack_trunks = packing == .play and flat;
+    const trees = if (pack_trunks) area.trees() else &.{};
+    const sight_blocks = switch (packing) {
+        .editor => &.{},
+        .play => if (flat) area.sightBlocksAt(flat_sight_eye, .observer) else blocks,
+    };
     var lintels: std.BoundedArray(arena.Block, arena.max_gates) = .{};
     for (gates) |gate| if (gate.lintel()) |box| lintels.appendAssumeCapacity(box);
     const stones = blocks.len + landed.len + lintels.len;
-    const width = @max(arena.max_drawn_braziers, stones, sight_blocks.len, if (flat) trees.len else 0, min_map_width);
+    const width = @max(arena.max_drawn_braziers, stones, sight_blocks.len, trees.len, min_map_width);
     const boxes = try allocator.alloc(arena.Block, stones);
     defer allocator.free(boxes);
     @memcpy(boxes[0..blocks.len], blocks);
@@ -819,9 +851,14 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
             return &mapRow(t, w, row)[i];
         }
     }.cell;
+    const footprint = struct {
+        fn pack(box: arena.Block) [4]f32 {
+            return .{ box.x, box.z, box.w, box.d };
+        }
+    }.pack;
     const stone = struct {
         fn write(t: [][4]f32, w: usize, i: usize, box: arena.Block) void {
-            at(t, w, .footprint, i).* = .{ box.x, box.z, box.w, box.d };
+            at(t, w, .footprint, i).* = footprint(box);
             at(t, w, .span, i).* = .{ box.top, box.bottom, 0, 0 };
             const inset = art.stoneFogInset(box);
             at(t, w, .axis, i).* = .{ box.turn.c, box.turn.s, inset.x, inset.y };
@@ -831,12 +868,12 @@ fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const Fir
     var block_count: usize = 0;
     for (sight_blocks) |box| {
         if (!arena.visibility.spansEye(box.bottom, box.top, flat_sight_eye)) continue;
-        at(texels, width, .sight_footprint, block_count).* = .{ box.x, box.z, box.w, box.d };
+        at(texels, width, .sight_footprint, block_count).* = footprint(box);
         at(texels, width, .sight_axis, block_count).* = .{ box.turn.c, box.turn.s, 0, 0 };
         block_count += 1;
     }
     var trunk_count: usize = 0;
-    if (flat) {
+    if (trees.len != 0) {
         for (trees, area.sight().trunk_tops) |tree, top| {
             if (!arena.visibility.spansEye(arena.floor_y + tree.lift, top, flat_sight_eye)) continue;
             at(texels, width, .trunk, trunk_count).* = .{ tree.x, tree.z, tree.footRadius(), 0 };
@@ -922,6 +959,7 @@ pub const Renderer = struct {
     shaped_rows: ?GroundRows = null,
     cover_version: u64 = 0,
     map_revision: arena.Arena.SightRevision = .{},
+    map_packing: MapPacking = .play,
     uploaded_fires: FireRow = .{},
     // The editor's floor, props and live objects; null in play.
     scene: ?Scene = null,
@@ -965,7 +1003,7 @@ pub const Renderer = struct {
         }
         const grain = try @import("hero.zig").loadPaper();
         errdefer rl.unloadTexture(grain);
-        const blank = rl.genImageColor(vision.side, vision.side, .blank);
+        const blank = rl.genImageColor(1, 1, .blank);
         defer rl.unloadImage(blank);
         const visibility = try rl.loadTextureFromImage(blank);
         errdefer rl.unloadTexture(visibility);
@@ -974,21 +1012,23 @@ pub const Renderer = struct {
         try render_target.bindSamplers(SceneSampler, surface);
         const uniforms = try render_target.requireLocations(Uniform, surface);
         uniforms.put(surface, .model, rl.math.matrixIdentity());
+        uniforms.put(surface, .visionScale, rl.Vector2.init(1, 1));
         return .{ .visibility = visibility, .grove = grove, .sun = sun, .sun_static = sun_static, .lamp = lamp, .surface = surface, .paper = grain, .uniforms = uniforms, .materials = try .require(surface), .shadow = shadow, .shadow_uniforms = try render_target.requireLocations(art.ShadowUniform, shadow), .composite = composite, .layer_uniforms = try render_target.requireLocations(LayerUniform, composite) };
     }
 
-    fn mapIsCurrent(r: *const Renderer, revision: arena.Arena.SightRevision) bool {
-        return r.map_data != null and r.map_revision.eql(revision);
+    fn mapIsCurrent(r: *const Renderer, revision: arena.Arena.SightRevision, packing: MapPacking) bool {
+        return r.map_data != null and r.map_packing == packing and r.map_revision.eql(revision);
     }
 
     pub fn keepMapUpload(r: *Renderer, before: arena.Arena.SightRevision, after: arena.Arena.SightRevision) void {
-        if (r.mapIsCurrent(before)) r.map_revision = after;
+        if (r.mapIsCurrent(before, .editor)) r.map_revision = after;
     }
 
     fn uploadMap(r: *Renderer, area: *arena.Arena) !void {
         const fires = fireRow(r.props(area).braziers);
         const revision = area.sightRevision();
-        const current = r.mapIsCurrent(revision);
+        const packing: MapPacking = if (r.scene == null) .play else .editor;
+        const current = r.mapIsCurrent(revision, packing);
         if (current) {
             const old = r.uploaded_fires.constSlice();
             const next = fires.constSlice();
@@ -1000,13 +1040,14 @@ pub const Renderer = struct {
                 return;
             }
         }
-        const data = try mapTexels(std.heap.page_allocator, area, &fires);
+        const data = try mapTexels(std.heap.page_allocator, area, &fires, packing);
         defer std.heap.page_allocator.free(data.texels);
         try render_target.uploadFloat(&r.map_data, data.texels.ptr, @intCast(data.width), @intCast(data.height));
         r.uploaded_fires = fires;
         inline for (comptime std.meta.fieldNames(MapCounts)) |name| r.set(@field(Uniform, name), @field(data.counts, name));
         if (current) return;
         r.map_revision = revision;
+        r.map_packing = packing;
         if (r.scene == null) r.dropCachedShadows();
     }
 
@@ -1084,6 +1125,7 @@ pub const Renderer = struct {
 
         rl.unloadShader(r.shadow);
         rl.unloadTexture(r.paper);
+        r.terrain_fade.deinit();
         rl.unloadTexture(r.visibility);
         r.screen.deinit();
         r.menu_icon.deinit();
@@ -1498,19 +1540,21 @@ pub const Renderer = struct {
 
     fn compositeFoes(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const art.EffectLayers, batch: []const FadedFoes.Entry, area: *arena.Arena) void {
         const scene = gl.rlGetActiveFramebuffer();
+        var rectangles: [max_layers]PixelRect = undefined;
         var limits: [max_layers][4]i32 = undefined;
         var opacities: [max_layers]f32 = undefined;
         const count = batch.len;
-        var region: [4]i32 = .{ std.math.maxInt(i32), std.math.maxInt(i32), 0, 0 };
+        var region = batch[0].rect;
         gl.rlEnableScissorTest();
         defer gl.rlDisableScissorTest();
         for (batch, 0..) |entry, index| {
             const rect = entry.rect;
             const foe = entry.foe;
             const layer = r.layers[index].?.target;
-            limits[index] = .{ rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
+            rectangles[index] = rect;
+            limits[index] = rect.uniform();
             opacities[index] = actors.visibility[foe];
-            region = .{ @min(region[0], rect.x), @min(region[1], rect.y), @max(region[2], rect.x + rect.width), @max(region[3], rect.y + rect.height) };
+            region = region.enclosing(rect);
             gl.rlScissor(rect.x, rect.y, rect.width, rect.height);
             gl.rlEnableFramebuffer(layer.id);
             gl.rlColorMask(true, true, true, true);
@@ -1536,7 +1580,7 @@ pub const Renderer = struct {
             r.set(.premultiply, false);
         }
         gl.rlEnableFramebuffer(scene);
-        gl.rlScissor(region[0], region[1], region[2] - region[0], region[3] - region[1]);
+        gl.rlScissor(region.x, region.y, region.width, region.height);
         rl.beginShaderMode(r.composite);
         const active: i32 = @intCast(count);
         r.layer_uniforms.put(r.composite, .layerCount, active);
@@ -1549,9 +1593,8 @@ pub const Renderer = struct {
         // Each rank still tests against opaque scene geometry. Foe layers
         // blend back-to-front in the order of their actual surfaces at this pixel.
         gl.rlDisableDepthMask();
-        const rectangles = limits[0..count];
-        const ranks = compositeRanks(rectangles);
-        if (ranks == 1 and splitFoeScissors(rectangles, region)) {
+        const ranks = compositeRanks(rectangles[0..count]);
+        if (ranks == 1 and splitFoeScissors(rectangles[0..count], region)) {
             r.layer_uniforms.put(r.composite, .rank, @as(i32, 0));
             for (batch) |entry| {
                 const rect = entry.rect;
@@ -1572,21 +1615,36 @@ pub const Renderer = struct {
         gl.rlDrawRenderBatchActive();
     }
 
-    fn updateVisibility(r: *Renderer, g: *const Game, area: *arena.Arena) ?*const vision.TerrainFade {
+    fn updateVisibility(r: *Renderer, g: *const Game, area: *arena.Arena) !?*const vision.TerrainFade {
+        if (r.scene != null) return null;
         const ground = area.groundMap();
-        const fades = r.scene == null and !ground.flat;
-        const map = if (fades) ground.serial else 0;
-        if (r.terrain_fade.update(&g.vision, if (fades) g.time else 0, map)) |rect|
-            uploadVisibility(r.visibility, &r.terrain_fade.pixels, rect);
-        return if (fades) &r.terrain_fade else null;
-    }
-
-    fn uploadVisibility(texture: rl.Texture2D, pixels: *const vision.Pixels, bounds: vision.PixelRect) void {
-        const width = bounds.x1 - bounds.x0;
-        const rect = rl.Rectangle.init(@floatFromInt(bounds.x0), @floatFromInt(bounds.y0), @floatFromInt(width), @floatFromInt(bounds.y1 - bounds.y0));
-        if (width != vision.side) render_target.unpackRowLength(vision.side);
-        defer if (width != vision.side) render_target.unpackRowLength(0);
-        rl.updateTextureRec(texture, rect, &pixels[bounds.y0 * vision.side + bounds.x0]);
+        const fades = !ground.flat;
+        const dirty = r.terrain_fade.update(&g.vision, if (fades) g.time else 0, ground.serial);
+        const mask = &r.terrain_fade;
+        const bounds = mask.bounds;
+        const width = bounds.width();
+        const height = bounds.height();
+        if (r.visibility.width != width or r.visibility.height != height) {
+            const next = try rl.loadTextureFromImage(.{
+                .data = mask.pixels.ptr,
+                .width = @intCast(width),
+                .height = @intCast(height),
+                .mipmaps = 1,
+                .format = .uncompressed_r8g8b8a8,
+            });
+            rl.setTextureFilter(next, .bilinear);
+            rl.setTextureWrap(next, .clamp);
+            rl.unloadTexture(r.visibility);
+            r.visibility = next;
+            r.set(.visionScale, rl.Vector2.init(@as(f32, vision.side) / @as(f32, @floatFromInt(width)), @as(f32, vision.side) / @as(f32, @floatFromInt(height))));
+        } else if (dirty) |box| {
+            const columns = box.x1 - box.x0;
+            const rect = rl.Rectangle.init(@floatFromInt(box.x0 - bounds.x0), @floatFromInt(box.y0 - bounds.y0), @floatFromInt(columns), @floatFromInt(box.y1 - box.y0));
+            if (columns != width) render_target.unpackRowLength(@intCast(width));
+            defer if (columns != width) render_target.unpackRowLength(0);
+            rl.updateTextureRec(r.visibility, rect, &mask.pixels[bounds.index(box.x0, box.y0)]);
+        }
+        return if (fades) mask else null;
     }
 
     pub fn presentFrozen(r: *Renderer, settings: *const retro.Settings, fx_time: f32, desaturation: f32) !void {
@@ -1612,7 +1670,7 @@ pub const Renderer = struct {
         const outdoors = r.scene == null and !area.underground();
         const overcast = if (outdoors) g.weather.cloudCover() else 0;
         const air = environment(phase).underClouds(overcast);
-        const fade = r.updateVisibility(g, area);
+        const fade = try r.updateVisibility(g, area);
         var actors: art.Actors = undefined;
         actors.prepare(g, fade, if (r.scene) |scene| .{ .bridges = scene.bridges, .gates = scene.props.gates } else null, area);
         try r.figures.build(&actors, g);
@@ -2254,7 +2312,7 @@ test "flat floor sight passes below lifted masonry and trunks" {
     for ([_]f32{ -3, 9, 0, 6 }, [_]f32{ 0, 0, 1, 1 }) |x, expected| {
         try std.testing.expectEqual(expected, area.sight().sightTransmission(v(x, 0, -1), v(x, 0, 3)).object);
     }
-    const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()));
+    const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()), .play);
     defer std.testing.allocator.free(data.texels);
     try std.testing.expectEqual(@as(i32, 1), data.counts.groundBlockCount);
     try std.testing.expectEqual(@as(f32, 9), mapRow(data.texels, data.width, .sight_footprint)[0][0]);
@@ -2278,11 +2336,46 @@ test "the flat-floor sight texture uses the eye section of a leaned boulder" {
     const posed = area.sightBlocksAt(flat_sight_eye, .observer)[0];
     try std.testing.expect(posed.x > upright.x);
     try std.testing.expect(posed.turn.s != upright.turn.s);
-    const data = try mapTexels(std.testing.allocator, area, &.{});
+    const data = try mapTexels(std.testing.allocator, area, &.{}, .play);
     defer std.testing.allocator.free(data.texels);
     try std.testing.expectEqual(@as(i32, 1), data.counts.groundBlockCount);
     try std.testing.expectEqual([4]f32{ posed.x, posed.z, posed.w, posed.d }, mapRow(data.texels, data.width, .sight_footprint)[0]);
     try std.testing.expectEqual([4]f32{ posed.turn.c, posed.turn.s, 0, 0 }, mapRow(data.texels, data.width, .sight_axis)[0]);
+}
+
+test "editor map packing skips sight and keeps stone and fire data" {
+    var map = world.World{};
+    defer map.deinit();
+    const tree = try map.add(.{ .kind = .tree, .x = -3, .z = 0 });
+    _ = try map.add(.{ .kind = .pier, .x = 2, .z = 0, .shape = .{ .w = 0.5, .d = 0.5, .top = 3 } });
+    _ = try map.add(.{ .kind = .brazier, .x = 3, .z = 2 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&map);
+    const fires = fireRow(area.braziers());
+    const editor_data = try mapTexels(std.testing.allocator, area, &fires, .editor);
+    defer std.testing.allocator.free(editor_data.texels);
+    try std.testing.expect(!area.trunks_ready);
+    try std.testing.expectEqual(MapCounts{ .groundBlockCount = 0, .trunkCount = 0 }, editor_data.counts);
+    var r: Renderer = undefined;
+    r.map_data = std.mem.zeroes(rl.Texture2D);
+    r.map_packing = .editor;
+    const before = area.sightRevision();
+    r.map_revision = before;
+    map.get(tree).?.x += 0.5;
+    try std.testing.expect(try area.refreshEditorLayout(&map));
+    r.keepMapUpload(before, area.sightRevision());
+    try std.testing.expect(r.mapIsCurrent(area.sightRevision(), .editor));
+    try std.testing.expect(!r.mapIsCurrent(area.sightRevision(), .play));
+
+    const play_data = try mapTexels(std.testing.allocator, area, &fires, .play);
+    defer std.testing.allocator.free(play_data.texels);
+    try std.testing.expect(area.trunks_ready);
+    try std.testing.expect(play_data.counts.groundBlockCount > 0 and play_data.counts.trunkCount > 0);
+    for ([_]MapRow{ .footprint, .span, .axis, .brazier }) |row| {
+        const width = @min(editor_data.width, play_data.width);
+        try std.testing.expectEqualSlices([4]f32, mapRow(play_data.texels, play_data.width, row)[0..width], mapRow(editor_data.texels, editor_data.width, row)[0..width]);
+    }
 }
 
 test "every stone a plant's trace crosses is binned in a tile the trace covers" {
@@ -2295,7 +2388,7 @@ test "every stone a plant's trace crosses is binned in a tile the trace covers" 
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.loadEditor(&w);
-    const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()));
+    const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()), .play);
     defer std.testing.allocator.free(data.texels);
     const stones = area.opaqueBlocks().len + area.gates().len;
     try std.testing.expect(stones > 40);
@@ -2343,7 +2436,7 @@ test "every fire that can light or reveal a point is binned in that point's tile
     try area.loadEditor(&w);
     const fires = fireRow(area.braziers());
     try std.testing.expect(fires.len > 20);
-    const data = try mapTexels(std.testing.allocator, area, &fires);
+    const data = try mapTexels(std.testing.allocator, area, &fires, .play);
     defer std.testing.allocator.free(data.texels);
     const row = mapRow(data.texels, data.width, .brazier);
     var reached: usize = 0;
@@ -2377,17 +2470,19 @@ test "the map texture cache distinguishes arenas and changed trunk recipes" {
     try std.testing.expectEqual(first.version(), second.version());
     var r: Renderer = undefined;
     r.map_data = std.mem.zeroes(rl.Texture2D);
+    r.map_packing = .play;
     for ([_]*arena.Arena{ first, second }) |cached| {
         r.map_revision = cached.sightRevision();
-        try std.testing.expect(r.mapIsCurrent(cached.sightRevision()));
+        try std.testing.expect(r.mapIsCurrent(cached.sightRevision(), .play));
+        try std.testing.expect(!r.mapIsCurrent(cached.sightRevision(), .editor));
         const other = if (cached == first) second else first;
-        try std.testing.expect(!r.mapIsCurrent(other.sightRevision()));
+        try std.testing.expect(!r.mapIsCurrent(other.sightRevision(), .play));
     }
     second.applyTrunks(.{ .tree = .{ .seed_variation = 19 } });
-    try std.testing.expect(!r.mapIsCurrent(second.sightRevision()));
+    try std.testing.expect(!r.mapIsCurrent(second.sightRevision(), .play));
 }
 
-test "moving foliage on raised ground preserves the map texture while moving a pier invalidates it" {
+test "raised ground edits reuse stone texels until the stone geometry moves" {
     const area = try arena.Arena.create();
     defer area.destroy();
     var map = world.World{};
@@ -2400,20 +2495,47 @@ test "moving foliage on raised ground preserves the map texture while moving a p
     r.map_data = std.mem.zeroes(rl.Texture2D);
     const before = area.sightRevision();
     r.map_revision = before;
-    const old = try mapTexels(std.testing.allocator, area, &.{});
+    r.map_packing = .editor;
+    const old = try mapTexels(std.testing.allocator, area, &.{}, .editor);
     defer std.testing.allocator.free(old.texels);
+    const loaded_layout = area.loaded_layout;
     map.get(tree).?.x += 0.5;
     try std.testing.expect(try area.refreshEditorLayout(&map));
+    try std.testing.expect(area.loaded_layout != loaded_layout);
     try std.testing.expect(!before.eql(area.sightRevision()));
     r.keepMapUpload(before, area.sightRevision());
-    try std.testing.expect(r.mapIsCurrent(area.sightRevision()));
-    const new = try mapTexels(std.testing.allocator, area, &.{});
+    try std.testing.expect(r.mapIsCurrent(area.sightRevision(), .editor));
+    const new = try mapTexels(std.testing.allocator, area, &.{}, .editor);
     defer std.testing.allocator.free(new.texels);
     try std.testing.expectEqual(old.counts, new.counts);
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(old.texels), std.mem.sliceAsBytes(new.texels));
+
+    const sculpted = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(sculpted);
+    arena.terrain.paint(&map, 8, 9, 8, 9, 1);
+    sculpted.buildEditorSurface(&map);
+    const before_sculpt = area.sightRevision();
+    try std.testing.expect(try area.loadEditorOn(&map, sculpted));
+    try std.testing.expectEqual(loaded_layout, area.loaded_layout);
+    try std.testing.expect(before_sculpt.ground_serial != area.sightRevision().ground_serial);
+    r.keepMapUpload(before_sculpt, area.sightRevision());
+    try std.testing.expect(r.mapIsCurrent(area.sightRevision(), .editor));
+    const sculpted_texels = try mapTexels(std.testing.allocator, area, &.{}, .editor);
+    defer std.testing.allocator.free(sculpted_texels.texels);
+    try std.testing.expectEqual(old.counts, sculpted_texels.counts);
+    try std.testing.expectEqualSlices([4]f32, old.texels, sculpted_texels.texels);
+
     map.get(pier).?.z += 1;
     try std.testing.expect(!try area.refreshEditorLayout(&map));
-    try std.testing.expect(!r.mapIsCurrent(area.sightRevision()));
+    try std.testing.expect(!r.mapIsCurrent(area.sightRevision(), .editor));
+    const moved = try mapTexels(std.testing.allocator, area, &.{}, .editor);
+    defer std.testing.allocator.free(moved.texels);
+    @memset(&map.terrain.levels, 0);
+    sculpted.buildEditorSurface(&map);
+    try std.testing.expect(try area.loadEditorOn(&map, sculpted));
+    const flat = try mapTexels(std.testing.allocator, area, &.{}, .editor);
+    defer std.testing.allocator.free(flat.texels);
+    try std.testing.expectEqualSlices([4]f32, moved.texels, flat.texels);
 }
 
 test "equal numbers of landed boulders with different footprints invalidate the map texture" {
@@ -2434,6 +2556,7 @@ test "equal numbers of landed boulders with different footprints invalidate the 
     _ = area.advanceBoulders(null, arena.DropBoulder.fall_time);
     var r: Renderer = undefined;
     r.map_data = std.mem.zeroes(rl.Texture2D);
+    r.map_packing = .play;
     r.map_revision = area.sightRevision();
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
     try std.testing.expectEqual(@as(f32, -2), area.sightBlocksAt(flat_sight_eye, .observer)[0].x);
@@ -2444,7 +2567,7 @@ test "equal numbers of landed boulders with different footprints invalidate the 
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
     try std.testing.expectEqual(serial, area.groundMap().serial);
     try std.testing.expectEqual(@as(f32, 2), area.sightBlocksAt(flat_sight_eye, .observer)[0].x);
-    try std.testing.expect(!r.mapIsCurrent(area.sightRevision()));
+    try std.testing.expect(!r.mapIsCurrent(area.sightRevision(), .play));
 }
 
 test "a fire can move within its tile span with only the fire row changing" {
@@ -2456,9 +2579,9 @@ test "a fire can move within its tile span with only the fire row changing" {
     moved.slice()[0][0] += 0.05;
     moved.slice()[0][1] += 0.5;
     try std.testing.expect(sameFireBins(old.constSlice(), moved.constSlice()));
-    const before = try mapTexels(std.testing.allocator, area, &old);
+    const before = try mapTexels(std.testing.allocator, area, &old, .play);
     defer std.testing.allocator.free(before.texels);
-    const after = try mapTexels(std.testing.allocator, area, &moved);
+    const after = try mapTexels(std.testing.allocator, area, &moved, .play);
     defer std.testing.allocator.free(after.texels);
     try std.testing.expectEqual(before.width, after.width);
     try std.testing.expectEqual(before.height, after.height);
@@ -2487,7 +2610,7 @@ test "map light texels follow a moved editor fixture and the extra ghost, then r
     props.braziers = &live;
     r.scene = .{ .props = props };
     const editor_fires = fireRow(r.props(area).braziers);
-    const data = try mapTexels(std.testing.allocator, area, &editor_fires);
+    const data = try mapTexels(std.testing.allocator, area, &editor_fires, .editor);
     defer std.testing.allocator.free(data.texels);
     const row = mapRow(data.texels, data.width, .brazier);
     try std.testing.expectEqual(play.get(0)[0] + 2, row[0][0]);

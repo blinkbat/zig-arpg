@@ -1,7 +1,5 @@
 const prompts = @import("prompt_text.zig");
 const Icon = prompts.Icon;
-const vertical = Icon.up.text() ++ " " ++ Icon.down.text();
-const horizontal = Icon.west.text() ++ " " ++ Icon.east.text();
 const std = @import("std");
 const rl = @import("raylib");
 const game = @import("game.zig");
@@ -285,8 +283,8 @@ pub const State = struct {
                 const hint = std.fmt.bufPrintZ(&buf, "Activate slot ({s})", .{controls.bindings.model.hint(pad)}) catch unreachable;
                 button(font, p.equip(), if (current) "Slot selected" else hint, !current, alpha);
                 const gear_hint = if (g.gear_access == .unarmed)
-                    (if (pad) comptime Icon.dpad.text() ++ "   Select slot" else vertical ++ "   Select slot")
-                else if (pad) comptime Icon.dpad.text() ++ "   Select slot / Change item" else vertical ++ "   Select slot     " ++ horizontal ++ "   Change item";
+                    (if (pad) comptime Icon.dpad.text() ++ "   Select slot" else controls.arrow_glyphs.vertical ++ "   Select slot")
+                else if (pad) comptime Icon.dpad.text() ++ "   Select slot / Change item" else controls.arrow_glyphs.vertical ++ "   Select slot     " ++ controls.arrow_glyphs.horizontal ++ "   Change item";
                 hud.label(font, gear_hint, p.left(), p.y + 400, 18, 0, dim);
             },
             .passives => s.drawTree(font, g, p, pad, alpha),

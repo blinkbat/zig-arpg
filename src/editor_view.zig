@@ -14,6 +14,7 @@ const editor = @import("editor.zig");
 const editor_tool = @import("editor_tool.zig");
 const ui = @import("editor_ui.zig");
 const jitter = @import("jitter.zig");
+const vision = @import("vision.zig");
 const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
@@ -21,7 +22,7 @@ const gl = rl.gl;
 const gpa = std.heap.page_allocator;
 
 pub const bake_delay: f32 = 0.25;
-pub const day_phase: f32 = 0.3;
+pub const day_phase = vision.early_afternoon;
 // Draws the floor's outline a hair inside its edge, where the ground still has a height.
 const rim_inset: f32 = 0.9999;
 
@@ -241,7 +242,6 @@ pub const View = struct {
     bake_failure: ?anyerror = null,
     preview: bool = false,
     game: sim.Game = .{},
-    revealed: bool = false,
     bakes: usize = 0,
     recipes: gen.Recipes = .{},
     ground_serial: u64 = 0,
@@ -337,18 +337,19 @@ pub const View = struct {
         view.seats = seatHash(e);
     }
 
-    pub fn loadLayout(view: *View, map: *const world.World, ground: *const arena.terrain.Ground, area: *arena.Arena) !void {
-        try area.loadEditorOn(map, ground);
+    pub fn loadLayout(view: *View, map: *const world.World, ground: *const arena.terrain.Ground, area: *arena.Arena) !bool {
+        const same_geometry = try area.loadEditorOn(map, ground);
         view.layout_ground_serial = ground.serial;
         view.layout_area_serial = area.groundMap().serial;
         view.layout_revision = null;
+        return same_geometry;
     }
 
     fn stageLayout(view: *View, e: *const editor.Editor, ground: *const arena.terrain.Ground, area: *arena.Arena, copy_surface: bool) !bool {
-        const same_geometry = if (copy_surface) loaded: {
-            try view.loadLayout(&e.map, ground, area);
-            break :loaded false;
-        } else try area.refreshEditorLayout(&e.map);
+        const same_geometry = if (copy_surface)
+            try view.loadLayout(&e.map, ground, area)
+        else
+            try area.refreshEditorLayout(&e.map);
         view.layout_revision = LayoutRevision.of(e, area);
         view.synced_cuts = CutsRevision.of(e, area);
         return same_geometry;
@@ -405,11 +406,10 @@ pub const View = struct {
         if (view.fixtureGhostMoved(e.ghost)) shadows_moved = true;
         if (shadows_moved) renderer.dropCachedShadows();
         const ground = e.builtGround();
-        if (!view.matchesLayoutGround(ground, area)) {
-            _ = try view.stageLayout(e, ground, area, true);
-        } else if (layout_changed) {
+        const copy_surface = !view.matchesLayoutGround(ground, area);
+        if (copy_surface or layout_changed) {
             const before = area.sightRevision();
-            if (try view.stageLayout(e, ground, area, false)) renderer.keepMapUpload(before, area.sightRevision());
+            if (try view.stageLayout(e, ground, area, copy_surface)) renderer.keepMapUpload(before, area.sightRevision());
         }
         e.changes.clearRetainingCapacity();
         if (e.floor_changed) {
@@ -599,9 +599,7 @@ pub const View = struct {
         try view.collectPreview(e, &c, area);
         view.trimSpecimens(c.specimens_used);
         view.poseHero(e);
-        if (kept_actors == null or (previous_ghost != null and previous_ghost.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
-            view.game.placeFoes(view.spawns.constSlice());
-        }
+        if (kept_actors == null) view.game.placeFoes(view.spawns.constSlice()) else view.updatePreviewFoe(base, previous_ghost, e.ghost);
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
@@ -620,12 +618,17 @@ pub const View = struct {
         inline for (actor_caps) |cap| actorList(view, cap).len = base.actors.get(cap);
         var c = Collection{ .recipes = inputs.recipes };
         try view.collectPreview(e, &c, area);
-        if ((previous != null and previous.?.kind.foe()) or (e.ghost != null and e.ghost.?.kind.foe())) {
-            view.game.placeFoes(view.spawns.constSlice());
-        }
+        view.updatePreviewFoe(base, previous, e.ghost);
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
+    }
+
+    fn updatePreviewFoe(view: *View, base: Base, previous: ?Placement, next: ?Placement) void {
+        if ((previous == null or !previous.?.kind.foe()) and (next == null or !next.?.kind.foe())) return;
+        const i = base.actors.get(.spawns);
+        const spawns = view.spawns.constSlice();
+        view.game.placePreviewFoe(i, if (i < spawns.len) spawns[i] else null);
     }
 
     fn collectPreview(view: *View, e: *editor.Editor, c: *Collection, area: *arena.Arena) !void {
@@ -678,7 +681,7 @@ pub const View = struct {
 
     fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, ground: *const arena.terrain.Ground) void {
         switch (cap) {
-            .items => actorList(view, .items).append(.{ .pos = arena.standing(seated) }) catch {},
+            .items => actorList(view, .items).append(.fromPlacement(.of(seated), null)) catch {},
             .chests => actorList(view, .chests).append(.{ .at = arena.chestOf(seated) }) catch {},
             .crystals => actorList(view, .crystals).append(.{ .at = arena.crystalOf(seated) }) catch {},
             .birds => actorList(view, .birds).append(sim.Bird.spawn(seated, fitting)) catch {},
@@ -694,10 +697,7 @@ pub const View = struct {
 
     fn poseHero(view: *View, e: *const editor.Editor) void {
         const g = &view.game;
-        if (!view.revealed) {
-            g.vision.revealAll();
-            view.revealed = true;
-        }
+        g.vision.everything = true;
         g.pos = e.startPosition();
         g.face = sim.facingOf(e.map.start.yaw);
     }
@@ -1051,6 +1051,7 @@ test "a fixture-only bake reuses the current surface and refreshes arena cache i
     const gate = try e.place(.{ .kind = .gate, .x = 1, .z = 2 });
     const editor_serial = e.groundNow().serial;
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
     defer renderer.grove.deinit();
     e.map.get(gate).?.x += 1;
@@ -1096,6 +1097,7 @@ test "live yaw and lean refresh sight and shadows while an older bake finishes" 
     defer e.deinit();
     const id = try e.place(.{ .kind = .wall, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 0.25, .top = 3 } });
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try grove.Mesh.generate(&e.map, .{}, area.cuts());
     defer renderer.grove.deinit();
     var view = View{};
@@ -1187,6 +1189,7 @@ test "moving the hero start and placing a foe updates the posed actors without a
     pib.tailoring.at(.hide).values.red = 120;
     const id = try e.place(pib);
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     try view.sync(&e, &renderer, area);
     try view.collect(&e, .{}, area);
     try std.testing.expect(!view.stale and view.live.count() == 0);
@@ -1245,6 +1248,7 @@ test "bird and pickup edits reach the editor and playtest without rebaking the g
     var view = View{};
     defer view.deinit();
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
     defer renderer.grove.deinit();
     try view.adopt(&e, &renderer, area);
@@ -1278,6 +1282,7 @@ test "placing a location updates outlines without reloading the arena or baking"
     var view = View{};
     defer view.deinit();
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
     defer renderer.grove.deinit();
     try view.adopt(&e, &renderer, area);
@@ -1406,7 +1411,7 @@ test "a moving ghost re-collected alone matches a full collection" {
     defer moving.deinit();
     try moving.collect(&e, .{}, area);
     const full_collects = moving.collected;
-    for ([_]world.Kind{ .pib, .pib, .chest, .gate, .brazier, .bird, .rat, .crystal, .cracked_soul }, 0..) |kind, i| {
+    for ([_]world.Kind{ .pib, .pib, .twinned_centipede, .chest, .gate, .brazier, .bird, .rat, .crystal, .cracked_soul }, 0..) |kind, i| {
         e.ghost = .{ .kind = kind, .x = @as(f32, @floatFromInt(i)) - 4, .z = -3 };
         try moving.collect(&e, .{}, area);
         var fresh = View{};
@@ -1651,6 +1656,7 @@ test "a failed bake keeps its cause until the input changes or a flush retries i
     var view = View{};
     defer view.deinit();
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try grove.Mesh.generate(&e.map, .{}, &.{});
     defer renderer.grove.deinit();
     try view.adopt(&e, &renderer, area);

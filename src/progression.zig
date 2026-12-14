@@ -3,16 +3,17 @@ const calc = @import("calc.zig");
 
 pub const Hand = enum { right, left };
 
-pub const Item = enum {
-    sword,
-    bow,
-    mace,
-    poleaxe,
-    wand,
-    staff,
-    buckler,
-    spear,
-    empty,
+// Checkpoints store these equipment values as bit positions in GearAccess.
+pub const Item = enum(u4) {
+    sword = 0,
+    bow = 1,
+    mace = 2,
+    poleaxe = 3,
+    wand = 4,
+    staff = 5,
+    buckler = 6,
+    spear = 7,
+    empty = 8,
 
     pub fn name(item: Item) [:0]const u8 {
         return switch (item) {
@@ -29,7 +30,10 @@ pub const Item = enum {
     }
 
     pub fn twoHanded(item: Item) bool {
-        return item == .bow or item == .poleaxe or item == .staff or item == .spear;
+        return switch (item) {
+            .bow, .poleaxe, .staff, .spear => true,
+            .sword, .mace, .wand, .buckler, .empty => false,
+        };
     }
 
     pub fn scaling(item: Item) ?Attribute {
@@ -89,10 +93,10 @@ pub const Loadout = struct {
         if (access == .unarmed) return;
         var gear = calc.cycle(Item, l.item(hand, i), forward);
         while (!access.allows(gear)) gear = calc.cycle(Item, gear, forward);
-        if (access == .sword and gear == .sword) {
+        if (access != .all and gear != .empty) {
             for (slots) |entry| {
                 const other_hand, const other_slot = entry;
-                if (l.item(other_hand, other_slot) == .sword) l.put(other_hand, other_slot, .empty);
+                if (l.item(other_hand, other_slot) == gear) l.put(other_hand, other_slot, .empty);
             }
         }
         l.put(hand, i, gear);
@@ -280,13 +284,22 @@ pub const Character = struct {
     gear_access: GearAccess = .all,
 };
 
-pub const GearAccess = enum {
-    all,
-    unarmed,
-    sword,
+pub const GearAccess = enum(u8) {
+    unarmed = 0,
+    sword = equipmentBit(.sword),
+    all = std.math.maxInt(u8),
+    _,
+
+    fn equipmentBit(item: Item) u8 {
+        return @as(u8, 1) << @as(u3, @intCast(@intFromEnum(item)));
+    }
 
     pub fn allows(access: GearAccess, item: Item) bool {
-        return item == .empty or access == .all or (access == .sword and item == .sword);
+        return item == .empty or @intFromEnum(access) & equipmentBit(item) != 0;
+    }
+
+    pub fn unlock(access: GearAccess, item: Item) GearAccess {
+        return if (item == .empty) access else @enumFromInt(@intFromEnum(access) | equipmentBit(item));
     }
 };
 

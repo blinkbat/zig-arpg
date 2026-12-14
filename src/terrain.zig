@@ -1286,24 +1286,25 @@ pub const Ground = struct {
 
     // Fills the basin under `at` to the highest level its rim holds; false when none holds.
     pub fn fill(g: *const Ground, grid: *Grid, at: usize) bool {
-        return g.fillAbove(grid, at, g.cells[at].y, .clear);
+        return g.fillAbove(grid, at, g.cells[at].y, .clear, .brim);
     }
 
     pub fn fillAt(g: *const Ground, grid: *Grid, x: f32, z: f32, kind: WaterKind) bool {
         const c = g.surfaceCell(x, z) orelse return false;
         const k = g.cells[c];
         const height = k.at(c, x, z);
-        if (k.wet and height < k.water and k.water_kind != kind) {
+        if (k.wet and height < k.water) {
+            if (k.water_kind == kind) return true;
             var s = Spread{};
             s.run(g, c, k.water, true);
             const value = kind.store(WaterKind.storedLevel(grid.water[c]));
             for (s.body()) |b| grid.water[b] = value;
             return true;
         }
-        return g.fillAbove(grid, c, height, kind);
+        return g.fillAbove(grid, c, height, kind, .lowest);
     }
 
-    fn fillAbove(g: *const Ground, grid: *Grid, at: usize, height: f32, kind: WaterKind) bool {
+    fn fillAbove(g: *const Ground, grid: *Grid, at: usize, height: f32, kind: WaterKind, comptime limit: enum { lowest, brim }) bool {
         var s = Spread{};
         var best: ?i8 = null;
         var level = min_level;
@@ -1313,10 +1314,11 @@ pub const Ground = struct {
             s.run(g, at, surface, false);
             if (s.leaked) break;
             best = level;
+            if (limit == .lowest) break;
         }
-        const brim = best orelse return false;
-        s.run(g, at, waterRise(brim), false);
-        for (s.body()) |c| grid.water[c] = kind.store(brim);
+        const chosen = best orelse return false;
+        if (limit == .brim) s.run(g, at, waterRise(chosen), false);
+        for (s.body()) |c| grid.water[c] = kind.store(chosen);
         return true;
     }
 
@@ -1638,8 +1640,16 @@ pub const Ground = struct {
         var h = a[1];
         var line = March.init(.{ a[0], a[2] }, b);
         while (line.next()) |p| {
-            if (cellAt(p[0], p[1])) |c| if (g.route_blocked.isSet(c)) return false;
-            const r: f32 = if (g.sample(p[0], p[1])) |s| height: {
+            const raw = cellAt(p[0], p[1]);
+            if (raw) |c| if (g.route_blocked.isSet(c)) return false;
+            const base = if (p[0] == g.hx or p[1] == g.hz)
+                floorCell(p[0], p[1], g.hx, g.hz)
+            else if (@abs(p[0]) <= g.hx and @abs(p[1]) <= g.hz)
+                raw
+            else
+                null;
+            const r: f32 = if (base) |c| height: {
+                const s = g.sampleInCell(c, p);
                 if (s.submerged()) return false;
                 break :height s.y;
             } else 0;
@@ -2451,6 +2461,39 @@ test "a diagonal route cannot cross the low bevel between raised cells" {
     try std.testing.expect(!g.direct(.{ -0.25, step, -0.25 }, .{ 0.25, 0.25 }));
     try std.testing.expectEqual(@as(?usize, null), Paths.move(g, a, 1, 1));
     try std.testing.expectEqual(@as(?usize, null), Paths.move(g, b, -1, -1));
+}
+
+test "direct walkers share grid indices without changing terrain or floor-edge sampling" {
+    var map = world.World{ .floor_w = 16, .floor_d = 16 };
+    defer map.deinit();
+    paint(&map, -3, 3, -3, 3, -1);
+    paint(&map, 4, 8, 4, 8, 1);
+    _ = try map.add(.{ .kind = .ramp, .x = 4, .z = 6, .shape = .{ .w = 2, .d = 1 } });
+    const g = testGround(&map);
+    defer std.testing.allocator.destroy(g);
+    try std.testing.expect(g.fillAt(&map.terrain, 0, 0, .clear));
+    g.build(&map);
+    g.route_blocked.set(cellAt(-5, -5).?);
+
+    const Reference = struct {
+        fn direct(ground: *const Ground, from: [3]f32, to: [2]f32) bool {
+            var height = from[1];
+            var line = March.init(.{ from[0], from[2] }, to);
+            while (line.next()) |p| {
+                if (cellAt(p[0], p[1])) |c| if (ground.route_blocked.isSet(c)) return false;
+                const sample = ground.sample(p[0], p[1]);
+                const next = if (sample) |s| s.y else 0;
+                if (next > height + stride_reach or (sample != null and sample.?.submerged())) return false;
+                height = next;
+            }
+            return true;
+        }
+    };
+    const points = [_][2]f32{ .{ -8, -8 }, .{ -7.2, -7.2 }, .{ -4.8, -5.5 }, .{ 0, 0 }, .{ 4, 4 }, .{ 6.5, 7.5 }, .{ 8, 8 }, .{ 8, 6 }, .{ 6, 8 }, .{ 10, 8 } };
+    for (points) |a| {
+        const start = [3]f32{ a[0], g.rise(a[0], a[1]), a[1] };
+        for (points) |b| try std.testing.expectEqual(Reference.direct(g, start, b), g.direct(start, b));
+    }
 }
 
 test "a body on the dry strip of a flooded ramp cell routes from the open cell level with it" {

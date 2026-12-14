@@ -6,7 +6,10 @@ const V = rl.Vector3;
 const file = @This();
 
 pub fn uv(band: u8, point: V) rl.Vector2 {
-    return .{ .x = wardrobe.bandOffset(band) + point.x * 1.15 + point.z * 0.63, .y = point.y * 1.15 - point.z * 0.89 };
+    return .{
+        .x = wardrobe.bandOffset(band) + point.x * 1.15 + point.z * 0.63,
+        .y = if (band == wardrobe.eye_glow_band) 1 else point.y * 1.15 - point.z * 0.89,
+    };
 }
 
 pub const flash_color: u24 = 0xffc39e;

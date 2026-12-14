@@ -6,6 +6,7 @@ const driver = @import("driver.zig");
 const golem_model = @import("golem.zig");
 const spitter_scale = @import("spine_spitter.zig").scale;
 const sim = @import("game.zig");
+const FoeFamily = @import("foe_kind.zig").Family;
 const wardrobe = @import("wardrobe.zig");
 const grove = @import("grove.zig");
 const arena = @import("arena.zig");
@@ -147,7 +148,10 @@ fn previewArena() *arena.Arena {
     const Preview = struct {
         var floor: arena.Arena = .{};
     };
-    if (Preview.floor.version() == 0) Preview.floor.loadEditor(&.{}) catch unreachable;
+    if (Preview.floor.version() == 0) {
+        Preview.floor.init();
+        Preview.floor.loadEditor(&.{}) catch unreachable;
+    }
     return &Preview.floor;
 }
 
@@ -387,21 +391,6 @@ pub const Viewer = struct {
                     try viewer.drawStill(m, model, Pose{ .pos = preview_origin, .yaw = 0.8 }, Pose.append);
                 },
                 .fish => try viewer.drawStill(m, model, preview_origin, @import("fish.zig").appendPreview),
-                inline .slime, .regal_slime, .pib, .bloat, .golem, .spine_spitter, .twinned_centipede => |foe| {
-                    const kind = @field(sim.FoeKind, @tagName(foe));
-                    const family = comptime sim.FoeFamily.of(kind);
-                    var pose = if (family == .slime)
-                        art.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = kind == .regal_slime, .size = sim.tuning(kind).size } }
-                    else
-                        @unionInit(art.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
-                    if (family == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
-                    if (viewer.figure_model != model or family == .golem) {
-                        viewer.figure_model = null;
-                        try pose.build(false, false, &viewer.figure, &viewer.shell);
-                        viewer.figure_model = model;
-                    }
-                    viewer.drawFigure(m, viewer.shell.uploaded != 0);
-                },
                 .trunk_bridge, .snag_bridge => {
                     const run: f32 = 3.6;
                     const turn = arena.masonry.Turn.of(67);
@@ -423,7 +412,20 @@ pub const Viewer = struct {
                 .brazier => art.brazier(V(0, arena.brazier_y, 0)),
                 .floor => ground_art.previewFloor(part),
                 inline else => |kind| {
-                    if (comptime kind.generator() != null) {
+                    if (comptime kind.foeKind()) |foe| {
+                        const family = comptime FoeFamily.of(foe);
+                        var pose = if (family == .slime)
+                            art.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = sim.tuning(foe).size } }
+                        else
+                            @unionInit(art.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
+                        if (family == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
+                        if (viewer.figure_model != model or family == .golem) {
+                            viewer.figure_model = null;
+                            try pose.build(false, false, &viewer.figure, &viewer.shell);
+                            viewer.figure_model = model;
+                        }
+                        viewer.drawFigure(m, viewer.shell.uploaded != 0);
+                    } else if (comptime kind.generator() != null) {
                         viewer.plant.?.draw(m.cloth, inspecting);
                     } else if (comptime kind.scenery()) {
                         const mesh = viewer.scenery.?;

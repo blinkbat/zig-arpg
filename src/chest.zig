@@ -29,6 +29,7 @@ pub const Pose = struct {
     pos: V,
     turn: masonry.Turn = .{},
     open: f32 = 0,
+    shadow_opacity: f32 = 1,
 
     const Pen = paper.Figure(paper.Fixture);
 
@@ -52,7 +53,7 @@ pub const Pose = struct {
     }
 
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
-        const p = Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn } };
+        const p = Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn }, .shadow_opacity = s.shadow_opacity };
         const w = half_width;
         const d = half_depth;
         const h = body_height;

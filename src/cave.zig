@@ -12,10 +12,19 @@ pub const half_width: f32 = 0.84;
 pub const height: f32 = 2.15;
 pub const reach: f32 = 1.3;
 pub const cliff_vines_hp: u8 = 2;
+pub const vine_cave_hp: u8 = 1;
 pub const vine_fade: f32 = 0.45;
 const edge_gap: f32 = 0.035;
 const approach: f32 = 0.55;
 const recess_depth: f32 = 0.42;
+
+pub fn vinesHp(kind: world.Kind) u8 {
+    return switch (kind) {
+        .vine_cave => vine_cave_hp,
+        .cliff_vines => cliff_vines_hp,
+        else => 0,
+    };
+}
 
 fn framePoint(foot: V, into: V, x: f32, y: f32, out: f32) V {
     return v(foot.x + into.z * x - into.x * out, foot.y + y, foot.z - into.x * x - into.z * out);
@@ -45,11 +54,11 @@ pub const Site = struct {
     }
 
     pub fn hasVines(s: Site) bool {
-        return s.kind == .vine_cave or s.kind == .cliff_vines;
+        return vinesHp(s.kind) > 0;
     }
 
     pub fn hasMouth(s: Site) bool {
-        return s.kind != .cliff_vines;
+        return s.kind.has(.door_name);
     }
 
     pub fn openingCut(s: Site) OpeningCut {

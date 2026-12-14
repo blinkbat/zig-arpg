@@ -1,7 +1,7 @@
 const std = @import("std");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
-const sim = @import("game.zig");
+const foes = @import("foe_kind.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const wood = @import("trunks.zig");
@@ -425,7 +425,7 @@ pub const Routes = struct {
     between: []f32 = &.{},
     distances: []f32 = &.{},
     candidates: []Candidate = &.{},
-    goals: [sim.foe_slots]?Goal = @splat(null),
+    goals: [foes.slots]?Goal = @splat(null),
     queries: u64 = 0,
 
     const Goal = struct { x: f32, z: f32, used: u64 };
@@ -571,7 +571,7 @@ test "a detour around blocks takes the shortest clear approach, the lowest waypo
     var w = try world.loadBundled(world.fixture_map);
     defer w.deinit();
     try scene.load(&w);
-    const layout = &scene.loaded_layout;
+    const layout = scene.loaded_layout;
     const nav = &scene.navigation;
     const pillar = scene.gates()[0].pillars()[0];
     var detours: usize = 0;
@@ -606,7 +606,7 @@ test "pursuit sees the uphill edge of an arch before its center" {
     const from = v(0, scene.rise(0, 1.5), 1.5);
     const to = v(0, scene.rise(0, -1.5), -1.5);
     try std.testing.expect(scene.groundMap().direct(.{ from.x, from.y, from.z }, .{ to.x, to.z }));
-    try std.testing.expect(raisedObstruction(&scene.loaded_layout, scene.groundMap(), from, to) != null);
+    try std.testing.expect(raisedObstruction(scene.loaded_layout, scene.groundMap(), from, to) != null);
     try std.testing.expect(!std.meta.eql(to, scene.pursuitTarget(from, to, false, null)));
 }
 
@@ -849,7 +849,7 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
     defer std.testing.allocator.free(pairs);
     for (scene.navigation.routes.points, 0..) |a, i| {
         for (scene.navigation.routes.points, pairs[i * n ..][0..n]) |b, *d| {
-            d.* = if (clearWalkIn(&scene.loaded_layout, a, b)) distXZ(a, b) else std.math.inf(f32);
+            d.* = if (clearWalkIn(scene.loaded_layout, a, b)) distXZ(a, b) else std.math.inf(f32);
         }
     }
     for (0..n) |k| {
@@ -866,20 +866,20 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
     const inside = v(pillar.x, 0, face - 0.001);
     const outside = v(pillar.x, 0, face + 0.001);
     try std.testing.expectEqual(terrain.cellAt(inside.x, inside.z), terrain.cellAt(outside.x, outside.z));
-    const inner = scene.navigation.routes.toGoal(&scene.loaded_layout, inside);
+    const inner = scene.navigation.routes.toGoal(scene.loaded_layout, inside);
     for (inner) |d| try std.testing.expect(std.math.isInf(d));
-    const outer = scene.navigation.routes.toGoal(&scene.loaded_layout, outside);
+    const outer = scene.navigation.routes.toGoal(scene.loaded_layout, outside);
     try std.testing.expect(std.mem.min(f32, outer) < std.math.inf(f32));
     for (outer, 0..) |actual, i| {
         var expected = std.math.inf(f32);
         for (scene.navigation.routes.points, pairs[i * n ..][0..n]) |p, cost| {
-            if (clearWalkIn(&scene.loaded_layout, p, outside)) expected = @min(expected, cost + distXZ(p, outside));
+            if (clearWalkIn(scene.loaded_layout, p, outside)) expected = @min(expected, cost + distXZ(p, outside));
         }
         if (std.math.isInf(expected)) try std.testing.expect(std.math.isInf(actual)) else
             try std.testing.expectApproxEqAbs(expected, actual, 0.0001);
     }
     try std.testing.expect(inner.ptr != outer.ptr);
-    try std.testing.expect(inner.ptr == scene.navigation.routes.toGoal(&scene.loaded_layout, inside).ptr);
-    try std.testing.expect(outer.ptr == scene.navigation.routes.toGoal(&scene.loaded_layout, outside).ptr);
+    try std.testing.expect(inner.ptr == scene.navigation.routes.toGoal(scene.loaded_layout, inside).ptr);
+    try std.testing.expect(outer.ptr == scene.navigation.routes.toGoal(scene.loaded_layout, outside).ptr);
     try std.testing.expect(scene.navigation.routes.goals[2] == null);
 }

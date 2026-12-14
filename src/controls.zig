@@ -397,6 +397,14 @@ pub const direction_keys = struct {
         return keys[1..];
     }
 };
+pub const arrow_glyphs = struct {
+    pub const vertical = pair(direction_keys.up, direction_keys.down);
+    pub const horizontal = pair(direction_keys.left, direction_keys.right);
+
+    fn pair(comptime first: Keys, comptime second: Keys) [:0]const u8 {
+        return comptime keyGlyph(direction_keys.arrow(first)[0]) ++ " " ++ keyGlyph(direction_keys.arrow(second)[0]);
+    }
+};
 pub const direction_glyphs: [:0]const u8 = blk: {
     var glyphs: [:0]const u8 = "";
     for ([_]Keys{ direction_keys.up, direction_keys.left, direction_keys.down, direction_keys.right }) |keys| {

@@ -12,22 +12,30 @@ const Part = wardrobe.Part;
 const between = calc.between;
 const lerp = rl.math.vector3Lerp;
 
-pub fn size(kind: world.Kind) struct { height: f32, reach: f32 } {
-    return switch (kind.base()) {
+pub const Piece = enum { shipwreck, plank, crate, barrel };
+
+comptime {
+    for (std.enums.values(world.Debris)) |d| if (!@hasField(Piece, @tagName(d))) @compileError("debris without a wreck piece: " ++ @tagName(d));
+}
+
+pub fn pieceOf(kind: world.Kind) ?Piece {
+    return world.sameTag(Piece, kind.base());
+}
+
+pub fn size(p: Piece) struct { height: f32, reach: f32 } {
+    return switch (p) {
         .shipwreck => .{ .height = 2.8, .reach = 3.5 },
         .plank => .{ .height = 0.21, .reach = 0.96 },
         .crate => .{ .height = 0.72, .reach = 0.57 },
         .barrel => .{ .height = 0.78, .reach = 0.39 },
-        else => unreachable,
     };
 }
 
 pub fn draft(kind: world.Kind) f32 {
-    return switch (kind.base()) {
+    return switch (world.sameTag(world.Debris, kind.base()).?) {
         .plank => 0.077,
         .crate => 0.29,
         .barrel => 0.39,
-        else => unreachable,
     };
 }
 
@@ -60,19 +68,18 @@ pub fn bowBlocks(p: world.Placement) [bow_blocks]masonry.Block {
             .d = 0.5 * calc.lengthXZ(delta) + 0.12 * p.scale,
             .bottom = foot.y,
             .top = @max(foot.y + hull_top * p.scale, a.y, b.y),
-            .turn = if (calc.lengthXZ(delta) > 0.001) .of(std.math.radiansToDegrees(calc.yawOf(delta))) else turn,
+            .turn = if (calc.lengthXZ(delta) > 0.001) .of(masonry.Turn.yawFacing(delta.x, delta.z)) else turn,
         };
     }
     return result;
 }
 
-pub fn build(kind: world.Kind, random: std.Random, sink: anytype) void {
-    switch (kind) {
+pub fn build(p: Piece, random: std.Random, sink: anytype) void {
+    switch (p) {
         .shipwreck => hull(sink, random),
         .plank => plank(sink, random),
         .crate => crate(sink, random),
         .barrel => barrel(sink, random),
-        else => unreachable,
     }
 }
 

@@ -116,9 +116,14 @@ const tube = struct {
 };
 const title_cycle: f32 = 8;
 const title_speed: f32 = 0.8;
+const title_burn = [4]f32{ 3.7, 5.5, 5.8, 7.4 };
+const title_dissolved: f32 = 5.7;
+comptime {
+    std.debug.assert(title_burn[1] <= title_dissolved and title_dissolved <= title_burn[2]);
+}
 const Lens = extern struct { near: f32 = 0, far: f32 = 1, focus: f32 = 1, perspective: f32 = 0 };
 const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ render_target.glslChannels(Lens, "lens") ++ tube.glsl ++ effect_uniform_glsl ++
-    std.fmt.comptimePrint("const float titleCycle = {d:.1};\n", .{title_cycle}) ++ @embedFile("retro.frag");
+    std.fmt.comptimePrint("const float titleCycle = {d:.1};\nconst vec4 titleBurn = vec4({d:.1},{d:.1},{d:.1},{d:.1});\n", .{ title_cycle, title_burn[0], title_burn[1], title_burn[2], title_burn[3] }) ++ @embedFile("retro.frag");
 
 pub const Settings = struct {
     preset: Filter = .original,
@@ -476,7 +481,7 @@ pub const Screen = struct {
     }
 
     pub fn presentDissolvingTitle(s: *Screen, dest: rl.Rectangle, progress: f32, opacity: f32) void {
-        s.presentLayer(&.{}, 0, dest, 5.7 * @sqrt(progress), 0, opacity, 0);
+        s.presentLayer(&.{}, 0, dest, title_dissolved * @sqrt(progress), 0, opacity, 0);
     }
 
     fn presentLayer(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, phase: f32, seed: f32, opacity: f32, desaturation: f32) void {

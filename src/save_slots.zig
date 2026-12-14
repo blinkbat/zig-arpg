@@ -177,6 +177,7 @@ pub const Checkpoint = struct {
     return_maps: []const travel.ReturnMap = &.{},
     chests: [sim.chest_capacity]?Chest = @splat(null),
     pickups: [arena.max_items]?[2]f32 = @splat(null),
+    pickup_items: ?[arena.max_items]world.Item = null,
     cleared_vines: [sim.cave_capacity]u32 = @splat(world.unplaced_id),
     vine_sites: [sim.cave_capacity]?Vine = @splat(null),
     boulders: [arena.max_props]?Boulder = @splat(null),
@@ -209,11 +210,14 @@ pub const Checkpoint = struct {
             state.chests[i] = .{ .x = c.at.x, .z = c.at.z, .item = c.at.item, .y = c.at.y, .collected = c.collected != null };
         }
         var n: usize = 0;
+        var pickup_items: [arena.max_items]world.Item = @splat(sim.ground_item);
         for (g.items.constSlice()) |*item| {
             if (item.dropped or item.collected == null) continue;
             state.pickups[n] = .{ item.pos.x, item.pos.z };
+            pickup_items[n] = item.item;
             n += 1;
         }
+        if (n != 0) state.pickup_items = pickup_items;
         for (g.caves.constSlice(), 0..) |*c, i| {
             if (c.hp != 0 or !c.at.hasVines()) continue;
             const source = map.at(c.at.id) orelse continue;
@@ -338,15 +342,14 @@ pub const Checkpoint = struct {
                 if (@field(items, @tagName(item))) g.loot_notices.seen.insert(item);
             }
         } else {
-            if (state.character.gear_access == .sword) g.loot_notices.seen.insert(.sword);
+            if (state.character.gear_access != .all and state.character.gear_access.allows(.sword)) g.loot_notices.seen.insert(.sword);
             for (&state.chests) |entry| {
                 const chest = entry orelse continue;
                 if (chest.collected) g.loot_notices.seen.insert(chest.item);
             }
-            for (&state.pickups) |entry| {
+            for (&state.pickups, 0..) |entry, i| {
                 if (entry == null) continue;
-                g.loot_notices.seen.insert(sim.ground_item);
-                break;
+                g.loot_notices.seen.insert(if (state.pickup_items) |*items| items[i] else sim.ground_item);
             }
         }
         const past = g.time - @max(@import("chest.zig").open_time, @import("vision.zig").TerrainFade.seconds);
@@ -366,6 +369,8 @@ pub const Checkpoint = struct {
             for (&state.pickups, 0..) |entry, i| {
                 const saved = entry orelse continue;
                 if (matched.isSet(i) or saved[0] != item.pos.x or saved[1] != item.pos.z) continue;
+                const saved_item = if (state.pickup_items) |*items| items[i] else sim.ground_item;
+                if (saved_item != item.item) continue;
                 item.collected = past;
                 matched.set(i);
                 break;
@@ -463,6 +468,7 @@ test "crystal checkpoints round trip independently and restore collected chests 
     _ = try map.add(.{ .kind = .cracked_soul, .x = -3, .z = 3 });
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     g.respawn = .{ .pos = sim.v(-2, 0, -3), .face = sim.facingOf(90) };
     g.chests.slice()[0].opened = g.time;
     g.collectChestItem(0);
@@ -518,6 +524,50 @@ test "crystal checkpoints round trip independently and restore collected chests 
     state.spawn.face = sim.zero;
     try write(tmp.dir, .two, &state);
     try std.testing.expectError(error.InvalidCheckpointPosition, read(tmp.dir, .two));
+    state.spawn.face = saved.spawn.face;
+    state.links.doors[1] = .{ .arrival = 1, .source = .{ .map = state.map, .door = 2 } };
+    try write(tmp.dir, .two, &state);
+    try std.testing.expectError(error.InvalidCheckpointLinks, read(tmp.dir, .two));
+}
+
+test "custom ground and chest loot grants equipment and survives checkpoints" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const area = try arena.testArena();
+    defer area.destroy();
+    var map = world.World{};
+    defer map.deinit();
+    const pickup = try map.add(.{ .kind = .cracked_soul, .x = -3, .z = 3, .item = .buckler });
+    _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .item = .spear });
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.restoreCharacter(.new_game);
+    g.respawn = .{ .pos = g.pos, .face = g.face };
+    g.pos = g.items.constSlice()[0].pos;
+    g.update(.{ .interact = true }, area);
+    g.chests.slice()[0].opened = g.time;
+    g.collectChestItem(0);
+    try std.testing.expect(g.gear_access.allows(.buckler) and g.gear_access.allows(.spear));
+    try std.testing.expect(!g.gear_access.allows(.sword));
+    try std.testing.expectEqual(@as(u16, 0), g.souls);
+    try std.testing.expect(g.loot_notices.seen.contains(.buckler) and g.loot_notices.seen.contains(.spear));
+
+    var routes = travel.Travel{};
+    defer routes.deinit();
+    const state = try Checkpoint.capture(&g, &map, world.fixture_map, 0.4, &routes, area);
+    try std.testing.expectEqual(@as(u8, 0xc0), @intFromEnum(state.character.gear_access));
+    try write(tmp.dir, .one, &state);
+    var saved = try read(tmp.dir, .one);
+    saved.restore(&g, &map, &routes, area);
+    try std.testing.expect(g.gear_access.allows(.buckler) and g.gear_access.allows(.spear));
+    try std.testing.expect(g.items.constSlice()[0].collected != null);
+    try std.testing.expect(g.chests.constSlice()[0].collected != null);
+    map.get(pickup).?.item = .bow;
+    try area.loadPlayable(&map, saved.spawn.pos);
+    saved.restore(&g, &map, &routes, area);
+    try std.testing.expectEqual(world.Item.bow, g.items.constSlice()[0].item);
+    try std.testing.expect(g.items.constSlice()[0].collected == null);
 }
 
 test "older checkpoints get the authored area title and an unknown playtime" {
@@ -579,6 +629,7 @@ test "a checkpoint restores landed boulder collision before seating the hero" {
     _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .location_name = collapse });
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     g.respawn = .{ .pos = g.pos, .face = g.face };
     try std.testing.expect(area.startBoulders(location));
     _ = area.advanceBoulders(null, arena.DropBoulder.fall_time);
@@ -609,6 +660,7 @@ test "checkpoint boulders with a shared origin keep distinct fall ages after reo
     }
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     g.respawn = .{ .pos = g.pos, .face = g.face };
     try std.testing.expect(area.startBoulders(trigger));
     const landings = area.advanceBoulders(sim.v(3, 0, 0), 2);
@@ -663,6 +715,7 @@ test "a nested cave checkpoint preserves return routes through maps loaded after
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     const root_landing = g.caves.constSlice()[0].at.landing();
     var routes = travel.Travel{};
     defer routes.deinit();
@@ -702,8 +755,10 @@ test "a cave checkpoint requires a named source for its automatic return" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const store = world.Store{ .root = tmp.dir };
+    try travel.saveAutomaticReturnFixture(&store);
     var root = try world.loadBundled(world.cave_fixture);
     defer root.deinit();
+    root.placements.items[0].destination = world.boundedName(travel.automatic_return_fixture);
     const area = try arena.Arena.create();
     defer area.destroy();
     var routes = travel.Travel{};
@@ -711,16 +766,18 @@ test "a cave checkpoint requires a named source for its automatic return" {
     for ([_][]const u8{ "", world.cave_fixture }) |root_name| {
         try area.loadPlayable(&root, null);
         var g = sim.Game.fresh(area);
+        defer g.deinit();
         g.cave_request = 0;
         routes.begin(&g);
         for (0..3) |_| _ = routes.step(&g, 1, 0.4, &root, root_name, store, null, area);
+        try std.testing.expectEqual(@as(usize, 1), g.caves.len);
         try std.testing.expect(area.underground() and g.caves.constSlice()[0].returnable);
         g.respawn = .{ .pos = g.pos, .face = g.face };
         const saved = Checkpoint.capture(&g, routes.map(&root), root_name, 0.4, &routes, area);
         if (root_name.len == 0) {
             try std.testing.expectError(error.UnnamedCheckpointReturnMap, saved);
         } else {
-            try std.testing.expectEqualStrings(world.default_cave, (try saved).map.constSlice());
+            try std.testing.expectEqualStrings(travel.automatic_return_fixture, (try saved).map.constSlice());
         }
         g.cave_request = 0;
         routes.begin(&g);
@@ -739,6 +796,7 @@ test "an open iron gate is restored before checkpoint spawn validation" {
     defer area.destroy();
     try area.loadPlayable(&map, sim.v(-1, 0, 0));
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     area.openGate(1);
     area.advanceGates(arena.Gate.lift_time);
     g.respawn = .{ .pos = sim.v(0, 0, 0), .face = g.face };
@@ -774,6 +832,7 @@ test "a checkpoint restores the fallen bridge before seating the hero on its dec
     _ = try map.add(reversed);
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     const bridge_index = area.bridges().len - 1;
     area.fellBridge(bridge_index);
     _ = area.advanceBridges(arena.bridge.fall_time);

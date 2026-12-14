@@ -44,6 +44,11 @@ const Parked = struct {
     bridge_falls: arena.BridgeFalls,
     gate_lifts: arena.GateLifts,
     boulder_falls: arena.BoulderFalls,
+
+    fn destroy(state: *Parked) void {
+        state.game.deinit();
+        allocator.destroy(state);
+    }
 };
 
 const Visit = struct {
@@ -53,7 +58,7 @@ const Visit = struct {
     returns: Returns = .{},
 
     fn destroy(visit: *Visit) void {
-        if (visit.parked) |state| allocator.destroy(state);
+        if (visit.parked) |state| state.destroy();
         visit.map.deinit();
         allocator.destroy(visit.map);
         allocator.destroy(visit);
@@ -141,8 +146,13 @@ pub const Returns = struct {
 
     pub fn valid(links: *const Returns) bool {
         if (links.map_start) |back| if (!validBack(back)) return false;
+        var ended = false;
         for (&links.doors) |entry| {
-            if (entry) |route| if (route.arrival == world.unplaced_id or !validBack(route.source)) return false;
+            if (entry) |route| {
+                if (ended or route.arrival == world.unplaced_id or !validBack(route.source)) return false;
+            } else {
+                ended = true;
+            }
         }
         return true;
     }
@@ -208,7 +218,7 @@ pub const Travel = struct {
     pub fn deinit(t: *Travel) void {
         for (t.visits.items) |visit| visit.destroy();
         t.visits.deinit(allocator);
-        if (t.root_game) |state| allocator.destroy(state);
+        if (t.root_game) |state| state.destroy();
         allocator.free(t.pending_returns);
         t.* = .{};
     }
@@ -422,6 +432,7 @@ pub const Travel = struct {
             .boulder_falls = if (next_state) |saved| saved.boulder_falls.constSlice() else &.{},
         }, area);
         state.* = .{ .game = g.*, .cuts = cuts, .start = start, .bridge_falls = bridge_falls, .gate_lifts = gate_lifts, .boulder_falls = boulder_falls };
+        g.vision = .{};
         state.game.script.title = null;
         source_slot.* = state;
         if (next_state) |saved| {
@@ -460,16 +471,29 @@ test "cave travel swaps at full black and opens over subsequent frames" {
     try std.testing.expectEqual(.open, curtain.phase);
 }
 
+pub const automatic_return_fixture = world.fixtureName("automatic_return");
+
+pub fn saveAutomaticReturnFixture(store: *const world.Store) !void {
+    var cave = world.World{ .floor_w = 25, .floor_d = 18, .climate = .cave, .start = .{ .x = 0, .z = -3.75 } };
+    defer cave.deinit();
+    arena.terrain.paint(&cave, -4, 4, -8, -5, 1);
+    _ = try cave.add(.{ .kind = .cave_exit, .x = 0, .z = -4.75, .yaw = 180, .seed = 6817 });
+    try store.save(&cave, automatic_return_fixture);
+}
+
 test "a resumed cave finds its unnamed return entrance after reordering and a vine edit" {
     var root = try world.loadBundled(world.cave_fixture);
     defer root.deinit();
+    root.placements.items[1].destination = world.boundedName(automatic_return_fixture);
     const area = try arena.Arena.create();
     defer area.destroy();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const store = world.Store{ .root = tmp.dir };
+    try saveAutomaticReturnFixture(&store);
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     var travel = Travel{};
     defer travel.deinit();
     const entrance = g.caves.constSlice()[1].at;
@@ -482,14 +506,16 @@ test "a resumed cave finds its unnamed return entrance after reordering and a vi
     shuffled[entrance_index].kind = if (entrance.kind == .cave) .vine_cave else .cave;
     std.mem.swap(world.Placement, &shuffled[0], &shuffled[entrance_index]);
     try store.save(&root, world.cave_fixture);
-    var cave = try world.loadBundled(world.default_cave);
+    var cave = try store.load(automatic_return_fixture);
     defer cave.deinit();
     try area.loadPlayable(&cave, null);
+    g.deinit();
     g = driver.freshGame(0, area);
     travel.restoreReturns(&g, &links, &cave);
+    try std.testing.expectEqual(@as(usize, 1), g.caves.len);
     try std.testing.expect(g.caves.constSlice()[0].returnable);
-    try travel.cross(&g, g.caves.constSlice()[0].at, 0, &cave, world.default_cave, store, null, area);
-    try std.testing.expectEqualStrings(world.cave_fixture, travel.name(world.default_cave));
+    try travel.cross(&g, g.caves.constSlice()[0].at, 0, &cave, automatic_return_fixture, store, null, area);
+    try std.testing.expectEqualStrings(world.cave_fixture, travel.name(automatic_return_fixture));
     try std.testing.expectEqual(entrance.landing(), g.pos);
 }
 
@@ -500,12 +526,14 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     var travel = Travel{};
     defer travel.deinit();
     const root_name = world.cave_fixture;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const store = world.Store{ .root = tmp.dir };
+    try saveAutomaticReturnFixture(&store);
     g.caves.slice()[1].hp = 0;
     var character = sim.progression.Character{ .souls = 30, .memorized = .firebolt };
     character.tree.unspent = 1;
@@ -514,21 +542,33 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     g.restoreCharacter(character);
     g.stamina = 1;
     g.rest = 0.25;
+    g.ailments.bleeding = 2;
+    g.ailments.spurt = 0.25;
     g.sprint_exhausted = true;
     g.compact_body = true;
     g.script.title = .{ .text = try @import("script.zig").Label.fromSlice("Surface"), .age = 2 };
     const entrance = g.caves.constSlice()[1].at;
+    var outbound = entrance;
+    outbound.destination = world.boundedName(automatic_return_fixture);
     const entered_from = entrance.landing();
+    const surface_fog = g.vision.pixels.ptr;
 
-    try travel.cross(&g, entrance, 0, &root, root_name, store, null, area);
+    try travel.cross(&g, outbound, 0, &root, root_name, store, null, area);
+    try std.testing.expectEqual(@as(usize, 1), g.caves.len);
     try std.testing.expect(area.underground() and g.caves.constSlice()[0].returnable);
     try std.testing.expect(g.script.title == null);
     try std.testing.expect(travel.current.?.parked == null);
+    try std.testing.expect(travel.root_game.?.game.vision.pixels.ptr == surface_fog);
+    const cave_fog = g.vision.pixels.ptr;
+    const explored_at = g.pos;
+    const explored = g.vision.pixelAt(explored_at).r;
+    try std.testing.expect(explored > 0);
+    try std.testing.expectEqual(@as(usize, 410 * 354), g.vision.pixels.len);
     try std.testing.expectEqual(area.heroStart(), g.pos);
     try std.testing.expectEqual(@as(u16, 30), g.souls);
     try std.testing.expectEqualDeep(character, g.character());
     try std.testing.expect(g.stamina == 1 and g.rest == 0.25 and g.sprint_exhausted and !g.compact_body);
-    try std.testing.expectEqual(@as(usize, 1), g.caves.len);
+    try std.testing.expect(g.ailments.bleeding == 2 and g.ailments.spurt == 0.25);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(?usize, 0), g.cave_request);
     const leave = g.caves.constSlice()[0].at;
@@ -543,6 +583,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expect(!area.underground() and g.caves.constSlice()[1].returnable);
     try std.testing.expect(g.script.title == null);
     try std.testing.expect(travel.root_game == null);
+    try std.testing.expect(g.vision.pixels.ptr == surface_fog);
     try std.testing.expectEqual(entered_from, g.pos);
     try std.testing.expect(g.rest == 0 and !g.sprint_exhausted and !g.compact_body);
     try std.testing.expectEqual(@as(u16, 35), g.souls);
@@ -558,6 +599,8 @@ test "returning preserves the source entrance and revisiting preserves the cave"
 
     try travel.cross(&g, entrance, 0, &root, root_name, store, null, area);
     try std.testing.expectEqual(@as(f32, 7), g.time);
+    try std.testing.expect(g.vision.pixels.ptr == cave_fog);
+    try std.testing.expectEqual(explored, g.vision.pixelAt(explored_at).r);
     try std.testing.expectEqual(@as(usize, 1), travel.visits.items.len);
     try std.testing.expect(travel.current.?.parked == null);
 
@@ -592,6 +635,7 @@ test "the death fade returns to a clear crystal even when a cave-in blocks the o
     try area.loadPlayable(&root, null);
     var phase: f32 = 0;
     var g = driver.freshGame(phase, area);
+    defer g.deinit();
     const old_start = g.pos;
     g.pos = sim.v(0, 0, root.start.z);
     var travel = Travel{};
@@ -643,6 +687,7 @@ test "cross-map respawn finds clear ground when the start and crystal seat are b
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     g.respawn = .{ .pos = seat, .face = g.face };
     var travel = Travel{};
     defer travel.deinit();
@@ -672,6 +717,7 @@ test "the coast entrance reaches the first sword cave and returns without a new 
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(phase, area);
+    defer g.deinit();
     var saved = sim.progression.Character{ .souls = 41, .memorized = .firebolt };
     saved.loadout.put(.left, 1, .staff);
     driver.restoreStartingCharacter(&g, saved);
@@ -724,6 +770,7 @@ test "target doors support local travel and return without resetting map state" 
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     const west = g.caves.constSlice()[0].at;
     const east = g.caves.constSlice()[1].at;
     const store = world.Store{ .root = null };
@@ -749,6 +796,7 @@ test "same-map cave travel clears a default landing covered by a cave-in" {
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     var travel = Travel{};
     defer travel.deinit();
     const entrance = g.caves.constSlice()[0].at;
@@ -780,6 +828,7 @@ test "cave travel to Hero start uses the authored position after spawning elsewh
     defer area.destroy();
     try area.loadPlayable(&root, sim.v(3, 0, 3));
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     var travel = Travel{};
     defer travel.deinit();
     const authored = sim.v(root.start.x, area.rise(root.start.x, root.start.z), root.start.z);
@@ -820,6 +869,7 @@ test "nested cave travel preserves the most recent return from each arrival door
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     var travel = Travel{};
     defer travel.deinit();
     const first = g.caves.constSlice()[0].at;
@@ -865,6 +915,7 @@ test "named cross-map links land at each door and keep the fallen boulders on th
     defer area.destroy();
     try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
+    defer g.deinit();
     var travel = Travel{};
     defer travel.deinit();
     const entrance = g.caves.constSlice()[0].at;

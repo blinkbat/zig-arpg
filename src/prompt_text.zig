@@ -1,5 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
+const calc = @import("calc.zig");
 const art = @import("prompt_icon.zig");
 
 const open = "\x1e";
@@ -92,7 +93,7 @@ fn layout(font: rl.Font, text: [:0]const u8, size: f32, spacing: f32, ink: ?Ink)
         const token = std.fmt.bufPrintZ(&buf, "{s}", .{rest[marker + 1 .. end]}) catch break;
         const glyph = icon(token);
         const advance: f32 = @floatFromInt(glyph.width(font, height) + 2);
-        if (ink) |paint| glyph.draw(font, @intFromFloat(@round(paint.at.x + offset + advance / 2)), @intFromFloat(@round(paint.at.y + size / 2)), height, @as(f32, @floatFromInt(paint.color.a)) / 255);
+        if (ink) |paint| glyph.draw(font, @intFromFloat(@round(paint.at.x + offset + advance / 2)), @intFromFloat(@round(paint.at.y + size / 2)), height, calc.fromByte(paint.color.a));
         offset += advance;
         rest = rest[end + 1 ..];
     }

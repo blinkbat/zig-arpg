@@ -94,7 +94,7 @@ test "quitting protects both editor files and does not require a playable map" {
 
     const name = world.fixtureName("quit");
     session.editor.newMap(name, 28, 30);
-    session.playtest = @as(sim.Game, undefined);
+    session.playtest = sim.Game{};
     session.playtest.?.time = 17;
     try std.testing.expect(!try session.requestQuit(saved));
     try std.testing.expectEqual(@as(f32, 17), session.playtest.?.time);
@@ -154,6 +154,7 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
     const e = &session.editor;
     e.reset(try world.loadBundled(world.terrain_fixture), world.terrain_fixture);
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try @import("grove.zig").Mesh.generate(&e.map, session.draft.generators, &.{});
     defer renderer.grove.deinit();
     try session.view.adopt(e, &renderer, area);
@@ -216,6 +217,7 @@ test "F5 flushes a pending bake and Esc preserves the selected edit" {
     defer session.deinit();
     const e = &session.editor;
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try @import("grove.zig").Mesh.generate(&e.map, .{}, &.{});
     defer renderer.grove.deinit();
     try session.view.adopt(e, &renderer, area);
@@ -246,6 +248,7 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
     const name = world.fixtureName("editor_cave");
     try session.editor.store.save(&.{ .climate = .cave, .floor_w = 16 }, name);
     var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
     renderer.grove = try @import("grove.zig").Mesh.generate(source, .{}, &.{});
     defer renderer.grove.deinit();
     try session.view.adopt(&session.editor, &renderer, area);
@@ -330,6 +333,7 @@ pub const Session = struct {
     driver: Driver = .{},
 
     pub fn deinit(s: *Session) void {
+        if (s.playtest) |*playtest| playtest.deinit();
         s.travel.deinit();
         s.saved_map.deinit();
         s.editor.deinit();
@@ -464,8 +468,7 @@ pub const Session = struct {
         renderer.scene = null;
         s.look.setIsolated(false);
         s.playtest_phase = editor_view.day_phase;
-        s.playtest = @as(sim.Game, undefined);
-        driver.restart(&s.playtest.?, s.playtest_phase, area);
+        s.playtest = driver.freshGame(s.playtest_phase, area);
         driver.restoreStartingCharacter(&s.playtest.?, driver.initialCharacter(s.editor.name.constSlice()));
         driver.startScript(&s.playtest.?, &s.editor.map, area);
         s.driver = .{};
@@ -474,8 +477,9 @@ pub const Session = struct {
     fn endPlaytest(s: *Session, renderer: *lighting.Renderer, dt: f32, area: *arena.Arena) !void {
         if (s.travel.visits.items.len > 0) {
             try s.view.rebuildMap(&s.editor, renderer, area);
-        } else try s.view.loadLayout(&s.editor.map, s.editor.groundNow(), area);
+        } else _ = try s.view.loadLayout(&s.editor.map, s.editor.groundNow(), area);
         renderer.dropCachedShadows();
+        s.playtest.?.deinit();
         s.playtest = null;
         s.character = null;
         s.travel.deinit();

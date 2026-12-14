@@ -1,4 +1,4 @@
-version: 5
+version: 6
 name: start
 floor: 256 256
 climate: showers
@@ -2018,7 +2018,6 @@ at: standing_torch 0.5595865 -33.73345 136 1 seed=2788038537
 at: standing_torch 0.7895227 -40.574852 6 1 seed=3969180362
 at: standing_torch -3.6699274 -46.67308 22 1 seed=309709757
 at: standing_torch -9.204304 -41.79879 89 1 seed=1242682203
-at: golem -3.8541536 -42.82081 16
 at: pib 2.1097617 -54.31138 174
 at: pib 3.280649 -53.962074 31
 at: pib 2.4149604 -52.452522 304
@@ -2181,7 +2180,7 @@ at: flowers 23.15235 28.19725 238 1.0447938 lean=5.2688446 leanDir=99 seed=28126
 at: flowers 22.66968 28.294653 45 0.920029 lean=5.1824903 leanDir=81 seed=1889045952
 at: flowers 22.176426 24.89035 355 1.0634667 lean=2.531752 leanDir=328 seed=3485251602
 at: small_rocks 26.192831 23.370691 148 0.74509835 lean=3.956593 leanDir=113 seed=1480659451
-at: cave -1.629462 -33.723362 180 seed=4201451065 destination=undercroft
+at: cave -1.629462 -33.723362 180 seed=4201451065 destination=undercroft doorName=undercroft targetDoor=exit
 at: boulder -2.87944 -33.537125 114 0.8182394 lean=2.2158804 leanDir=274 seed=2252275006
 at: rock -0.38231847 -33.95535 215 1.0201186 lean=0.5660903 leanDir=162 seed=2475190736
 at: small_rocks 0.33095354 -33.739346 5 0.85278314 lean=5.780531 leanDir=226 seed=2691684921
@@ -2399,5 +2398,6 @@ at: grass 42.6241 24.087435 86 1.0872175 lean=7.8819723 leanDir=111 seed=1079604
 at: grass 39.646767 30.165743 352 0.95776504 lean=1.7572591 leanDir=134 seed=2785162438
 at: grass 49.517597 38.849056 356 1.2296174 lean=2.4892735 leanDir=218 seed=3773227838
 at: grass 49.80278 37.897366 311 0.91494083 lean=8.717789 leanDir=242 seed=3681607474
+at: twinned_centipede -3.5807767 -42.53447 245
 trigger: {"id":1,"name":"Wake by the wreck","event":"new_game","location":"","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"wake_hero","target":0,"seconds":1,"text":"","location":""}]}
 trigger: {"id":2,"name":"Mirevein Coast title","event":"first_movement","location":"","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"show_title","target":0,"seconds":1,"text":"Mirevein Coast","location":""}]}

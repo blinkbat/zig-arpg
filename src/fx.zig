@@ -6,7 +6,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = v(0, 0, 0);
 
-pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip };
+pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph };
 
 pub fn particleColor(base: rl.Color, remaining: f32) rl.Color {
     const life = std.math.clamp(remaining, 0, 1);
@@ -40,6 +40,7 @@ const Drip = struct { base: f32, swell: f32, cubed: bool };
 
 const styles = std.EnumArray(Kind, Style).init(.{
     .blood = .{ .size = .{ 0.03, 0.06 }, .gravity = 14, .fluid = .blood },
+    .bleed = .{ .life = .{ 0.55, 0.85 }, .size = .{ 0.05, 0.08 }, .gravity = 12, .fluid = .blood },
     .spark = .{ .size = .{ 0.035, 0.085 }, .gravity = 14, .bounce = .{ .up = 0.38, .keep = 0.58 } },
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
     .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drifts = true },
@@ -51,6 +52,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .spore = .{ .life = .{ 1.4, 2.6 }, .height = .{ 0.3, 0.75 }, .size = .{ 0.018, 0.034 }, .gravity = -0.35, .drifts = true, .rise_cap = 0.45 },
     .bubble = .{ .life = .{ 0.6, 1.0 }, .height = .{ 0.3, 1.2 }, .size = .{ 0.03, 0.055 }, .gravity = -1.6, .drifts = true },
     .ichor = .{ .gravity = 11, .fluid = .ichor },
+    .hemolymph = .{ .size = .{ 0.04, 0.09 }, .gravity = 11, .fluid = .hemolymph, .drip = .{ .base = 0.04, .swell = 0.05, .cubed = false } },
     .membrane = .{ .gravity = 10 },
     .mud = .{ .size = .{ 0.045, 0.1 }, .gravity = 15, .fluid = .mud, .drip = .{ .base = 0.055, .swell = 0.035, .cubed = false } },
 });
@@ -111,7 +113,7 @@ pub const MucusPoint = struct { pos: V, side: V, time: f32 };
 
 pub const Stain = struct {
     pub const lifetime: f32 = 15;
-    pub const Fluid = enum { blood, goo, ichor, mud };
+    pub const Fluid = enum { blood, goo, ichor, mud, hemolymph };
     pub const Mark = enum { splash, mucus, slam };
     fluid: Fluid = .blood,
     life: f32 = 0,
@@ -133,6 +135,8 @@ pub const Stain = struct {
         return (if (s.mark == .mucus) @as(f32, 0.46) else 0.72) * appear * fade;
     }
 };
+
+const stain_lift: f32 = 0.004;
 
 pub const Effects = struct {
     pub const particle_capacity = 160;
@@ -192,6 +196,28 @@ pub const Effects = struct {
             .velocity = v(e.between(-0.12, 0.12), -e.between(0.02, 0.45), e.between(-0.12, 0.12)),
             .size = shape.base + grow, .life = life, .max_life = life,
         });
+    }
+
+    pub const spurt_drops = 7;
+
+    // One heartbeat from an open wound: a thin jet arcing out to one side.
+    pub fn spurt(e: *Effects, wound: V, direction: V, strength: f32) void {
+        const style = styles.getPtrConst(.bleed);
+        const side = calc.leftXZ(direction);
+        for (0..spurt_drops) |i| {
+            const along: f32 = @floatFromInt(i);
+            const speed = strength * (1.1 + 0.32 * along) * e.between(0.9, 1.1);
+            const sway = e.between(-0.18, 0.18);
+            const life = e.between(style.life[0], style.life[1]);
+            e.push(.{
+                .kind = .bleed,
+                .pos = wound,
+                .velocity = direction.scale(speed).add(side.scale(sway)).add(v(0, strength * (1.0 + 0.18 * along), 0)),
+                .size = e.between(style.size[0], style.size[1]) * (1.25 - 0.1 * along),
+                .life = life,
+                .max_life = life,
+            });
+        }
     }
 
     pub fn rupture(e: *Effects, origin: V, height: f32, radius: f32) void {
@@ -256,7 +282,7 @@ pub const Effects = struct {
         const ground = area.groundMap();
         if (clearance <= 0 or ground.wet(pos.x, pos.z)) return null;
         const level = ground.rise(pos.x, pos.z);
-        const tip = MucusPoint{ .pos = v(pos.x, arena.floor_y + level + 0.004, pos.z), .side = zero, .time = time };
+        const tip = MucusPoint{ .pos = v(pos.x, arena.floor_y + level + stain_lift, pos.z), .side = zero, .time = time };
         const from = last orelse return tip;
         const distance = calc.distXZ(from.pos, tip.pos);
         if (distance <= arena.touch_eps) return from;
@@ -296,7 +322,7 @@ pub const Effects = struct {
             .fluid = fluid,
             .mark = mark,
             .life = Stain.lifetime,
-            .pos = v(pos.x, arena.floor_y + level + 0.004, pos.z),
+            .pos = v(pos.x, arena.floor_y + level + stain_lift, pos.z),
             .size = fitted,
             .angle = calc.yawOf(direction) + e.between(-0.3, 0.3),
             .stretch = stretch,

@@ -80,6 +80,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         };
         measured = true;
         var g = benchmarkGame(start, area);
+        defer g.deinit();
         if (s.crowd) {
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.kind == .pib) {
@@ -96,11 +97,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             for (&g.foes) |*f| if (f.hp > 0) {
                 const angle = k * 2.4;
                 const pos = area.grounded(sim.v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
-                if (area.fitsAt(pos, f.tune().girth)) {
-                    f.pos = pos.add(sim.v(0, f.pos.y - f.home.y, 0));
-                    f.home = pos;
-                    f.flight_anchor = pos.y;
-                }
+                if (area.fitsAt(pos, f.tune().girth)) placePursuer(f, pos, area);
                 k += 1;
             };
         }
@@ -126,7 +123,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
             draw_time.add(i, draw_lap);
             frame_time.add(i, sim_lap + draw_lap);
         }
-        const late = overBudget(sim_time.mean() + draw_time.mean());
+        const late = overBudget(frame_time.mean());
         over = over or late;
         std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
     }
@@ -142,10 +139,34 @@ fn benchmarkGame(start: sim.V, area: *arena.Arena) sim.Game {
     return g;
 }
 
+fn placePursuer(foe: *sim.Foe, pos: sim.V, area: *const arena.Arena) void {
+    foe.pos = pos.add(sim.v(0, foe.pos.y - foe.home.y, 0));
+    foe.home = pos;
+    foe.flight_anchor = pos.y;
+    if (foe.kind == .twinned_centipede) foe.centipede_motion = sim.Centipede.init(foe, area);
+}
+
+test "relocating a centipede for the benchmark moves its settled body" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .twinned_centipede, .x = -5, .z = 0 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = benchmarkGame(sim.zero, area);
+    defer g.deinit();
+    const foe = &g.foes[0];
+    const pos = sim.v(5, 0, 0);
+    placePursuer(foe, pos, area);
+    foe.centipede_motion.?.settle(foe, area);
+    try std.testing.expectEqual(pos, foe.pos);
+}
+
 test "a benchmark keeps simulating after the first hit" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = benchmarkGame(sim.zero, area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = .spawn(.pib, sim.v(0, 0, -0.9));
     var stepper = Driver{};

@@ -8,14 +8,56 @@ const v = V.init;
 
 pub const marks: paper.Marks = .{ .bar = 0.94, .lock = 0.44 };
 pub const girth: f32 = 0.32;
-pub const settle_time: f32 = 0.48;
-pub const corpse_hold: f32 = 1.5;
-pub const snap_start: f32 = 0.74;
+pub const writhe_time: f32 = 1.8;
+pub const curl_time: f32 = 0.9;
+pub const corpse_hold: f32 = writhe_time + curl_time + 0.5;
+pub const fade_time: f32 = 0.9;
+const curl_turn: f32 = 1.15;
+// Shares of the curl by which the legs are tucked and the roll begins, so no leg digs in.
+const tuck_share: f32 = 0.5;
+const roll_delay: f32 = 0.25;
+const roll_axis: f32 = 0.22;
+const head_lay: f32 = 0.46;
+pub const snap_hit_progress: f32 = 0.34;
+pub const charge_launch_progress: f32 = 0.16;
 pub const spacing: f32 = 0.39;
 pub const joint_count = 9;
 pub const middle = joint_count / 2;
 pub const Body = [joint_count]V;
 const up = v(0, 1, 0);
+pub const dive_time: f32 = 0.7;
+pub const rise_time: f32 = 0.85;
+const buried_depth: f32 = 0.66;
+// Each half's angle from upright while folded.
+const fold_lean: f32 = 0.42;
+// Share of the eruption spent bursting up before it unfolds.
+const emerge_split: f32 = 0.38;
+
+pub const Burrow = enum {
+    surface,
+    diving,
+    under,
+    breaching,
+    rising,
+
+    // 0 above ground, 1 out of sight below it.
+    pub fn sink(burrow: Burrow, time: f32) f32 {
+        return switch (burrow) {
+            .surface => 0,
+            .diving => calc.ease(time, 0, dive_time),
+            .under, .breaching => 1,
+            .rising => 1 - calc.ease(time, 0, rise_time),
+        };
+    }
+};
+
+pub fn snapStart(charging: bool) f32 {
+    return if (charging) 0.74 else 0.85;
+}
+
+pub fn snapProgress(progress: f32, charging: bool) f32 {
+    return calc.ramp(progress, snapStart(charging), 1);
+}
 
 pub const End = enum {
     front,
@@ -30,10 +72,37 @@ pub const End = enum {
     }
 
     pub fn frame(end: End, body: *const Body) Head {
-        const pos = body[end.index(0)];
-        return .{ .pos = pos, .face = calc.dirXZ(body[end.index(1)], pos) };
+        const head = body[end.index(0)];
+        for (1..joint_count) |i| {
+            const frame_ = Head.between(body[end.index(i)], head);
+            if (frame_.face.x != 0 or frame_.face.z != 0) return frame_;
+        }
+        return .{ .pos = head, .face = v(0, 0, if (end == .front) 1 else -1) };
+    }
+
+    // Joints on this end's side of the break once the body splits.
+    pub fn half(end: End) usize {
+        return if (end == .front) middle + 1 else joint_count - middle - 1;
     }
 };
+
+// Blends a split half toward an arc from its break, each link turned `turn` from the one nearer the break.
+fn coil(body: *Body, end: End, amount: f32, turn: f32) void {
+    const straight = body.*;
+    var first: ?f32 = null;
+    for (1..end.half()) |step| {
+        const i = end.index(end.half() - 1 - step);
+        const behind = end.index(end.half() - step);
+        const link = straight[i].subtract(straight[behind]);
+        const heading = std.math.atan2(link.z, link.x);
+        const base = first orelse heading;
+        first = base;
+        const off = base + turn * @as(f32, @floatFromInt(step - 1)) - heading;
+        const angle = heading + amount * std.math.atan2(@sin(off), @cos(off));
+        const reach = calc.lengthXZ(link);
+        body[i] = body[behind].add(v(@cos(angle) * reach, link.y, @sin(angle) * reach));
+    }
+}
 
 pub fn restingBody(pos: V, face: V) Body {
     const bends = [joint_count - 1]f32{ 0, 0.85, 1.02, 0.80, 0.80, 1.02, 0.85, 0 };
@@ -57,7 +126,7 @@ pub const Arc = struct {
     angle: f32 = 0,
 
     const aspect: f32 = 1.42;
-    pub const min_short: f32 = 1.30;
+    pub const min_short: f32 = 0.82;
     pub const minimum_radius = min_short / aspect;
 
     fn tangent(arc: Arc, angle: f32) V {
@@ -80,10 +149,33 @@ pub const Arc = struct {
 pub const Head = struct {
     pos: V,
     face: V,
+    // Raises the front above level.
+    pitch: f32 = 0,
+    // Turns it about its length, a quarter turn laying it on the flank `lay` out from its middle.
+    roll: f32 = 0,
+    lay: f32 = 0,
+    emission: f32 = 1,
     pub const rod_sides = 4;
 
     pub fn point(head: Head, local: V) V {
-        return @import("melee.zig").worldPoint(head.pos, head.face, 0, local);
+        const rc = @cos(head.roll);
+        const rs = @sin(head.roll);
+        const rise = local.y - roll_axis;
+        const rolled = v(local.x * rc - rise * rs, local.x * rs + rise * rc + head.lay * @abs(rs) + roll_axis * @abs(rc), local.z);
+        const c = @cos(head.pitch);
+        const s = @sin(head.pitch);
+        const tilted = v(rolled.x, rolled.y * c + rolled.z * s, rolled.z * c - rolled.y * s);
+        return @import("melee.zig").worldPoint(head.pos, head.face, 0, tilted);
+    }
+
+    fn between(behind: V, ahead: V) Head {
+        return .{ .pos = ahead, .face = calc.dirXZ(behind, ahead), .pitch = std.math.atan2(ahead.y - behind.y, calc.distXZ(behind, ahead)) };
+    }
+
+    pub fn uv(head: Head, band: u8, local: V) rl.Vector2 {
+        var coords = paper.uv(band, local);
+        if (band == wardrobe.eye_glow_band) coords.y = head.emission;
+        return coords;
     }
 };
 
@@ -105,35 +197,97 @@ pub const Pose = struct {
     stride: f32 = 0,
     pace: f32 = 0,
     snap: paper.Strike = .idle,
+    charging: bool = false,
     slain: f32 = 0,
     fate: u32 = 0,
     fitting: wardrobe.Fitting = .{},
+    sink: f32 = 0,
+    split: bool = false,
+    // Bursting out, 0 to 1: folded at the buried middle with both heads up, then laid flat.
+    emerge: ?f32 = null,
 
     fn joints(p: Pose) Body {
-        return p.body orelse restingBody(p.pos, p.face);
+        var body = p.body orelse restingBody(p.pos, p.face);
+        for (&body) |*joint| joint.y -= p.sink * buried_depth;
+        const coiled = p.curl();
+        if (coiled > 0) for ([_]End{ .front, .back }) |end| coil(&body, end, coiled, curl_turn * p.curlSide(end));
+        const r = p.emerge orelse return body;
+        const pivot = body[middle];
+        const unfold = calc.ease(r, emerge_split, 1);
+        const pivot_lift = -(@as(f32, middle) * spacing * @cos(fold_lean) + 0.25) * (1 - calc.ease(r, 0, emerge_split));
+        for (&body, 0..) |*joint, i| {
+            const reach = @abs(@as(f32, @floatFromInt(i)) - middle) * spacing;
+            const out = if (i == middle) v(0, 0, 0) else calc.dirXZ(pivot, joint.*);
+            const folded = pivot.add(out.scale(reach * @sin(fold_lean))).add(v(0, reach * @cos(fold_lean) + pivot_lift, 0));
+            joint.* = rl.math.vector3Lerp(folded, joint.*, unfold);
+        }
+        return body;
+    }
+
+    // Dims out as the slain halves stop writhing.
+    pub fn eyeGlow(p: Pose) f32 {
+        return if (p.split) 1 - calc.ease(p.slain, 0, writhe_time) else 1;
+    }
+
+    fn curl(p: Pose) f32 {
+        return if (p.split) calc.ease(p.slain, writhe_time, writhe_time + curl_time) else 0;
     }
 
     fn collapse(p: Pose) f32 {
-        return calc.ease(p.slain, 0, settle_time);
+        return if (p.split) calc.ease(p.slain, writhe_time, writhe_time + curl_time * tuck_share) else 0;
+    }
+
+    // Away from the other head, so the heads never curl toward each other.
+    fn curlSide(p: Pose, end: End) f32 {
+        const body = p.body orelse restingBody(p.pos, p.face);
+        const stump = body[end.index(end.half() - 1)];
+        const along = calc.dirXZ(stump, body[end.index(end.half() - 2)]);
+        return if (calc.dotXZ(calc.leftXZ(along), body[end.other().index(0)].subtract(stump)) > 0) -1 else 1;
+    }
+
+    // Belly into the curl; `travel` is 1 for a frame facing from the break toward the head.
+    fn roll(p: Pose, end: End, travel: f32) f32 {
+        const rolled = calc.ease(p.slain, writhe_time + curl_time * roll_delay, writhe_time + curl_time);
+        return if (p.split) -travel * p.curlSide(end) * rolled * std.math.pi / 2 else 0;
+    }
+
+    fn headFrame(p: Pose, body: *const Body, end: End) Head {
+        var head = end.frame(body);
+        head.roll = p.roll(end, 1);
+        head.lay = head_lay;
+        return head;
+    }
+
+    fn scrunch(p: Pose) f32 {
+        if (!p.charging) return 0;
+        const crouch = switch (p.snap) {
+            .windup => |progress| calc.window(progress, 0.08, 0.54, 0.66, snapStart(true)),
+            else => 0,
+        };
+        return if (p.split) crouch * (1 - calc.ease(p.slain, 0, 0.2)) else crouch;
+    }
+
+    fn closure(p: Pose, progress: f32) f32 {
+        return calc.ease(snapProgress(progress, p.charging), 0, 1);
     }
 
     fn opening(p: Pose, end: End) f32 {
         const rest = 0.23 + 0.08 * p.pace * @sin(p.stride * 0.7 + @as(f32, if (end == .front) 0 else 2.4));
         const amount = if (end != p.lead) rest else switch (p.snap) {
             .idle => rest,
-            .windup => |t| std.math.lerp(rest, 1, calc.ease(t, 0, 0.49)) * (1 - calc.ease(t, snap_start, 1)),
+            .windup => |t| std.math.lerp(rest, 1, calc.ease(t, 0, 0.49)) * (1 - p.closure(t)),
             .recover => |t| rest * calc.ease(t, 0.16, 1),
         };
-        return std.math.lerp(amount, 0.45, p.collapse());
+        return std.math.lerp(amount, 0, p.collapse());
     }
 
     fn headLift(p: Pose, end: End) f32 {
         const raise = if (end != p.lead) 0 else switch (p.snap) {
             .idle => 0,
-            .windup => |t| 0.12 * calc.ease(t, 0, 0.55) - 0.18 * calc.ease(t, snap_start, 1),
+            .windup => |t| 0.12 * calc.ease(t, 0, 0.55) - 0.18 * p.closure(t),
             .recover => |t| -0.06 * (1 - calc.ease(t, 0, 0.7)),
         };
-        return std.math.lerp(raise, -0.14, p.collapse());
+        return std.math.lerp(raise - 0.16 * p.scrunch(), -0.14, p.collapse());
     }
 
     pub fn pincers(p: Pose, head: Head, end: End) [2]Jaw {
@@ -158,6 +312,7 @@ const Figure = paper.Figure(Head);
 const shell = wardrobe.Part.centipede_shell.pigment();
 const legs = wardrobe.Part.centipede_legs.pigment();
 const pincer_color = wardrobe.Part.centipede_pincers.pigment();
+const wound: u24 = 0xb4d896;
 
 fn plate(p: Figure, lift: f32, width: f32, length: f32, height: f32, color: u24) void {
     const bottom = @max(0.01, lift + 0.10);
@@ -170,48 +325,137 @@ fn plate(p: Figure, lift: f32, width: f32, length: f32, height: f32, color: u24)
     p.fan(v(0, bottom - 0.01, 0), &foot, paper.tintHex(color, 0.54));
 }
 
+const jaw_sides = 6;
+const jaw_segments = 4;
+const eye_color: u24 = 0xffc24a;
+const dull_eye: u24 = 0x8a6d45;
+
+// A curved mandible through the jaw's base, knuckle and tip.
+fn mandible(points: Jaw, t: f32) V {
+    const base = points[0].scale(2 * t * t - 3 * t + 1);
+    const knuckle = points[1].scale(4 * t - 4 * t * t);
+    return base.add(knuckle).add(points[2].scale(2 * t * t - t));
+}
+
+fn mandibleRadius(t: f32) f32 {
+    return if (t < 0.5) std.math.lerp(0.12, 0.105, 2 * t) else std.math.lerp(0.10, 0.024, 2 * t - 1);
+}
+
+fn eyeCenter(side: f32, lift: f32) V {
+    return v(side * 0.238, 0.452 + lift, 0.185);
+}
+
 fn appendHead(p: Figure, pose: Pose, end: End, tell: bool) void {
     const lift = pose.headLift(end);
     plate(p.painted(.centipede_shell), lift, 0.39, 0.34, 0.49, paper.tintHex(shell, 1.16));
+    const glow = pose.eyeGlow();
+    var iris = p.banded(wardrobe.eye_glow_band);
+    iris.map.emission = glow;
+    const pigment = rl.colorLerp(wardrobe.hexColor(dull_eye, 255), wardrobe.hexColor(eye_color, 255), glow);
+    const iris_color = if (tell and end == pose.lead) paper.tell_glow else wardrobe.hexOf(pigment);
     for ([_]f32{ -1, 1 }) |side| {
         const points = jaw(side, pose.opening(end), lift);
         const claw = p.painted(.centipede_pincers);
-        claw.rod(points[0], points[1], 0.12, 0.105, pincer_color);
-        claw.rod(points[1], points[2], 0.10, 0.024, paper.tintHex(pincer_color, 1.32));
-        p.plain().rod(v(side * 0.218, 0.438 + lift, 0.17), v(side * 0.258, 0.465 + lift, 0.20), 0.071, 0.042,
-            if (tell and end == pose.lead) paper.tell_glow else 0xe4b369);
+        for (0..jaw_segments) |k| {
+            const a: f32 = @as(f32, @floatFromInt(k)) / jaw_segments;
+            const b: f32 = @as(f32, @floatFromInt(k + 1)) / jaw_segments;
+            const color = if (a < 0.5) pincer_color else paper.tintHex(pincer_color, 1.32);
+            paper.rod(claw, jaw_sides, mandible(points, a), mandible(points, b), mandibleRadius(a), mandibleRadius(b), color);
+        }
+        const eye = eyeCenter(side, lift);
+        iris.rod(eye.add(v(-side * 0.02, -0.014, -0.015)), eye.add(v(side * 0.02, 0.013, 0.015)), 0.071, 0.042, iris_color);
     }
+}
+
+// Where each head's eyes shine, for the glow drawn around them.
+pub fn eyes(pose: Pose) [4]V {
+    const body = pose.joints();
+    var points: [4]V = undefined;
+    for ([_]End{ .front, .back }, 0..) |end, e| {
+        const head = pose.headFrame(&body, end);
+        for ([_]f32{ -1, 1 }, 0..) |side, s| points[2 * e + s] = head.point(eyeCenter(side, pose.headLift(end)));
+    }
+    return points;
 }
 
 pub fn dress(pose: Pose, flash: bool, tell: bool, mesh: *paper.Mesh) void {
     _ = mesh.start();
     const body = pose.joints();
     const joints = pose.collapse();
-    const pace = pose.pace * (1 - joints);
+    const scrunch = pose.scrunch();
+    const tuck = @max(joints, 0.62 * scrunch);
+    const pace = pose.pace * (1 - @max(joints, scrunch));
     const fall_side: f32 = if (pose.fate & 1 == 0) 1 else -1;
     for (body[1 .. joint_count - 1], 1..) |pos, i| {
-        const face = calc.dirXZ(body[i + 1], body[i - 1]);
-        const p = Figure{ .map = .{ .pos = pos, .face = face }, .mesh = mesh, .flash = flash, .fitting = pose.fitting };
+        const broken_ahead = pose.split and i == middle + 1;
+        const broken_behind = pose.split and i == middle;
+        var map = Head.between(body[if (broken_behind) i else i + 1], body[if (broken_ahead) i else i - 1]);
         const n: f32 = @floatFromInt(i);
-        const phase = pose.stride - n * 1.34;
-        const lift = 0.035 * pace * @sin(phase) - 0.09 * joints;
         const width = 0.255 + 0.054 * @sin(n * std.math.pi / (joint_count - 1));
+        map.pos = pos;
+        map.roll = if (i <= middle) pose.roll(.front, 1) else pose.roll(.back, -1);
+        map.lay = width;
+        const p = Figure{ .map = map, .mesh = mesh, .flash = flash, .fitting = pose.fitting };
+        const phase = pose.stride - n * 1.34;
+        const lift = 0.035 * pace * @sin(phase) - 0.09 * joints - 0.11 * scrunch;
         plate(p.painted(.centipede_shell), lift, width, 0.295, 0.36, paper.tintHex(shell, 0.91 + 0.07 * @cos(n * 2.6)));
+        if (broken_ahead or broken_behind) {
+            const toward: f32 = if (broken_ahead) 1 else -1;
+            p.plain().rod(v(0, 0.19 + lift, 0.11 * toward), v(0, 0.19 + lift, 0.19 * toward), 0.16, 0.12, wound);
+        }
         const leg = p.painted(.centipede_legs);
         for ([_]f32{ -1, 1 }) |side| {
             const cycle = phase + (if (side < 0) @as(f32, std.math.pi) else 0);
             const step = @cos(cycle) * 0.20 * pace;
             const hip = v(side * (width - 0.06), 0.20 + lift, 0.035);
-            const knee = v(side * (width + 0.20 - 0.05 * joints), 0.23 - 0.14 * joints, -0.06 + step * 0.65);
-            const toe = v(side * (width + 0.34 - 0.17 * joints), 0.015 + @max(0, @sin(cycle)) * 0.13 * pace, -0.19 + step + joints * fall_side * side * 0.14);
+            const knee = v(side * (width + 0.20 - 0.24 * tuck), 0.23 - 0.19 * tuck, -0.06 + step * 0.65);
+            const toe = v(side * (width + 0.34 - 0.46 * tuck), 0.015 + @max(0, @sin(cycle)) * 0.13 * pace, -0.19 + step + joints * fall_side * side * 0.14);
             leg.rod(hip, knee, 0.049, 0.034, legs);
             leg.rod(knee, toe, 0.038, 0.012, paper.tintHex(legs, 0.78));
         }
     }
     for ([_]End{ .front, .back }) |end| {
-        const p = Figure{ .map = end.frame(&body), .mesh = mesh, .flash = flash, .fitting = pose.fitting };
+        const p = Figure{ .map = pose.headFrame(&body, end), .mesh = mesh, .flash = flash, .fitting = pose.fitting };
         appendHead(p, pose, end, tell);
     }
+}
+
+test "twinned centipede pincer contacts pitch with either drawn head on a slope" {
+    var body = restingBody(v(0, 0, 0), v(0, 0, 1));
+    body[End.front.index(0)].y += 0.2;
+    body[End.back.index(0)].y -= 0.2;
+    const pose = Pose{ .pos = body[middle], .face = v(0, 0, 1), .body = body };
+    for ([_]End{ .front, .back }, [_]f32{ 1, -1 }) |end, sign| {
+        const head = end.frame(&body);
+        try std.testing.expect(head.pitch * sign > 0);
+        const jaws = pose.pincers(head, end);
+        const rendered = pose.pincers(pose.headFrame(&body, end), end);
+        try std.testing.expectEqual(rendered, jaws);
+    }
+}
+
+test "a twinned centipede charge scrunches before its jaws begin to close" {
+    var bite = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .snap = .{ .windup = 0.6 } };
+    var charge = bite;
+    charge.charging = true;
+    try std.testing.expectEqual(@as(f32, 0), bite.scrunch());
+    try std.testing.expectEqual(@as(f32, 1), charge.scrunch());
+    try std.testing.expect(charge.headLift(.front) < bite.headLift(.front) - 0.1);
+    try std.testing.expectEqual(@as(f32, 1), charge.opening(.front));
+    var slain = charge;
+    slain.split = true;
+    try std.testing.expectEqual(charge.scrunch(), slain.scrunch());
+    slain.slain = 0.1;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), slain.scrunch(), 0.0001);
+    slain.slain = 0.2;
+    try std.testing.expectEqual(@as(f32, 0), slain.scrunch());
+    charge.snap = .{ .windup = snapStart(true) };
+    try std.testing.expectEqual(@as(f32, 0), charge.scrunch());
+    try std.testing.expectEqual(@as(f32, 1), charge.opening(.front));
+    charge.snap = .{ .windup = 1 };
+    bite.snap = .{ .windup = 1 };
+    try std.testing.expectEqual(@as(f32, 0), charge.opening(.front));
+    try std.testing.expectEqual(@as(f32, 0), bite.opening(.front));
 }
 
 test "twinned centipede ellipse has a bounded radius and joins its reverse curve tangentially" {
@@ -235,6 +479,76 @@ test "twinned centipede ellipse has a bounded radius and joins its reverse curve
     try std.testing.expect(calc.dotXZ(calc.leftXZ(previous_face), next.subtract(previous_pos)) < 0);
 }
 
+test "twinned centipede erupts folded with both heads up, then unfolds flat" {
+    const pos = v(1, 0.5, 2);
+    const flat = Pose{ .pos = pos, .face = v(0, 0, 1) };
+    const resting = flat.joints();
+    var pose = flat;
+    pose.emerge = 0;
+    for (pose.joints()) |joint| try std.testing.expect(joint.y < pos.y);
+    pose.emerge = emerge_split;
+    const folded = pose.joints();
+    for ([_]End{ .front, .back }) |end| try std.testing.expect(folded[end.index(0)].y > pos.y + 1);
+    try std.testing.expect(folded[middle].y <= pos.y + 0.0001);
+    try std.testing.expect(calc.distXZ(folded[0], folded[joint_count - 1]) < calc.distXZ(resting[0], resting[joint_count - 1]) / 2);
+    pose.emerge = 1;
+    for (pose.joints(), resting) |joint, rest| try std.testing.expect(rl.math.vector3Distance(joint, rest) < 0.0001);
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    for ([_]f32{ 0.2, emerge_split, 0.7 }) |r| {
+        pose.emerge = r;
+        dress(pose, false, false, &mesh);
+        for (mesh.vertices.items) |vertex| try std.testing.expect(pose.bounds().contains(vertex.p));
+    }
+}
+
+test "slain twinned centipede iris emission and color fade together" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var pose = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .split = true };
+    var previous_emission: f32 = 2;
+    var previous_red: u16 = 256;
+    for ([_]f32{ 0, 0.49, 0.51, 1 }) |fraction| {
+        pose.slain = fraction * writhe_time;
+        dress(pose, false, false, &mesh);
+        const expected = pose.eyeGlow();
+        for (mesh.vertices.items) |vertex| {
+            if (wardrobe.bandAt(vertex.uv.x) != wardrobe.eye_glow_band) continue;
+            try std.testing.expectEqual(expected, vertex.uv.y);
+            try std.testing.expect(vertex.uv.y < previous_emission and vertex.c.r < previous_red);
+            previous_emission = vertex.uv.y;
+            previous_red = vertex.c.r;
+            break;
+        } else return error.MissingCentipedeEye;
+    }
+}
+
+test "slain twinned centipede halves curl up on their sides, bellies inward and away from each other" {
+    const bent = restingBody(v(3, 1, -2), v(0.6, 0, 0.8));
+    var crossed = bent;
+    for (crossed[middle + 1 ..]) |*joint| joint.* = joint.add(v(0, 0, 1.4));
+    for ([_]Body{ bent, crossed, restingBody(v(-1, 0, 4), v(-1, 0, 0)) }) |body| {
+        var pose = Pose{ .pos = body[middle], .face = v(0, 0, 1), .body = body, .split = true, .slain = writhe_time };
+        const straight = pose.joints();
+        pose.slain = corpse_hold;
+        const curled = pose.joints();
+        for ([_]End{ .front, .back }) |end| {
+            const stump = end.index(end.half() - 1);
+            try std.testing.expect(calc.distXZ(curled[end.index(0)], curled[stump]) < 0.8 * calc.distXZ(straight[end.index(0)], straight[stump]));
+            const far = end.other();
+            const left = calc.leftXZ(calc.dirXZ(straight[stump], straight[end.index(end.half() - 2)]));
+            const toward_other = calc.dotXZ(left, straight[far.index(0)].subtract(straight[stump]));
+            try std.testing.expect(toward_other * calc.dotXZ(left, curled[end.index(0)].subtract(curled[stump])) < 0);
+            var center = v(0, 0, 0);
+            for (0..end.half()) |d| center = center.add(curled[end.index(d)].scale(1 / @as(f32, @floatFromInt(end.half()))));
+            const head = pose.headFrame(&curled, end);
+            const belly = head.point(v(0, 0, 0.1)).subtract(head.point(v(0, 0.4, 0.1)));
+            try std.testing.expect(@abs(belly.y) < 0.001);
+            try std.testing.expect(calc.dotXZ(belly, center.subtract(head.pos)) > 0);
+        }
+    }
+}
+
 test "twinned centipede bounds cover both sets of pincers, legs and the settled body" {
     const pos = v(6, 2, -4);
     const test_face = v(0.6, 0, 0.8);
@@ -249,9 +563,10 @@ test "twinned centipede bounds cover both sets of pincers, legs and the settled 
         const closed = pose.pincers(head, end);
         try std.testing.expect(calc.distXZ(open[0][2], open[1][2]) > 0.8);
         try std.testing.expect(calc.distXZ(closed[0][2], closed[1][2]) < 0.15);
-        for ([_]f32{ 0, 0.2, settle_time }) |age| {
+        for ([_]f32{ 0, 0.2, writhe_time, writhe_time + curl_time * 0.3, writhe_time + curl_time * 0.6, corpse_hold }) |age| {
             pose.slain = age;
-            pose.fate = @intFromEnum(end);
+            pose.split = age > 0;
+            pose.fate = @as(u32, @intFromEnum(end)) * 13;
             dress(pose, false, true, &mesh);
             try std.testing.expect(mesh.vertices.items.len > 0);
             for (mesh.vertices.items) |vertex| {

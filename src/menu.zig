@@ -168,6 +168,10 @@ const Layout = struct {
             .clicked = false,
         };
     }
+    fn drawHeading(l: Layout, font: rl.Font, text: ?[:0]const u8, panel_width: f32) void {
+        if (text) |t| hud.label(font, t, l.x + inset, l.y + 20, 43, 0, hud.ivory);
+        hud.rule(l.x + inset, l.y + 76, l.x + panel_width - inset, hud.bronze);
+    }
     fn drawRow(bounds: rl.Rectangle, font: rl.Font, text: [:0]const u8, selected: bool) void {
         if (selected) hud.panel(bounds, row_fill);
         hud.label(font, text, bounds.x + row_inset, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
@@ -337,7 +341,7 @@ pub const State = struct {
             }
         }
 
-        const rows = if (s.screen == .title) title_rows else pause_rows;
+        const rows = s.menuRows();
         const layout = Layout.withRows(view, rows.len);
         const selection = layout.selectRow(std.mem.indexOfScalar(Row, rows, s.selected), rows.len, input, pad, mouse);
         if (selection.row) |i| s.selected = rows[i];
@@ -497,14 +501,12 @@ pub const State = struct {
         hud.rect(0, 0, view.w, view.h, title_scrim);
         if (s.screen == .slots) return s.drawSlots(font, view);
         const debug = s.screen == .debug;
-        const rows = if (s.screen == .title) title_rows else pause_rows;
+        const rows = s.menuRows();
         const count = if (debug) debug_rows.len else rows.len;
         const height: f32 = @floatFromInt(Layout.heightFor(count));
         const box = Layout.withRows(view, count);
         hud.borderedPanel(rl.Rectangle.init(box.x, box.y, Layout.width, height), hud.ink);
-        if (debug) hud.label(font, "Debug", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
-        if (s.screen == .paused) hud.label(font, "Paused", box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
-        hud.rule(box.x + Layout.inset, box.y + 76, box.x + Layout.width - Layout.inset, hud.bronze);
+        box.drawHeading(font, if (debug) rowName(.debug, false) else if (s.screen == .paused) "Paused" else null, Layout.width);
         if (debug) {
             for (debug_rows, 0..) |r, i| {
                 const bounds = box.rowAt(i);
@@ -532,16 +534,24 @@ pub const State = struct {
             }
         } else {
             for (rows, 0..) |r, i| {
-                Layout.drawRow(box.rowAt(i), font, switch (r) {
-                    .start => if (s.screen == .title) "New Game" else "Resume",
-                    .continue_game => "Continue",
-                    .controls => "Controls",
-                    .debug => "Debug",
-                    .editor => "Editor",
-                    .quit => "Quit",
-                }, r == s.selected);
+                Layout.drawRow(box.rowAt(i), font, rowName(r, s.screen == .title), r == s.selected);
             }
         }
+    }
+
+    fn rowName(r: Row, title: bool) [:0]const u8 {
+        return switch (r) {
+            .start => if (title) "New Game" else "Resume",
+            .continue_game => "Continue",
+            .controls => "Controls",
+            .debug => "Debug",
+            .editor => "Editor",
+            .quit => "Quit",
+        };
+    }
+
+    fn menuRows(s: *const State) []const Row {
+        return if (s.screen == .title) title_rows else pause_rows;
     }
 
     fn drawSlots(s: *const State, font: rl.Font, view: hud.View) void {
@@ -552,9 +562,8 @@ pub const State = struct {
         var heading: [32]u8 = undefined;
         const title: [:0]const u8 = if (s.replace_slot) |slot|
             std.fmt.bufPrintZ(&heading, "Replace slot {d}?", .{slot.number()}) catch unreachable
-        else if (s.slot_mode == .new_game) "New Game" else "Continue";
-        hud.label(font, title, box.x + Layout.inset, box.y + 20, 43, 0, hud.ivory);
-        hud.rule(box.x + Layout.inset, box.y + 76, box.x + box.panel_width - Layout.inset, hud.bronze);
+        else rowName(if (s.slot_mode == .new_game) .start else .continue_game, true);
+        box.drawHeading(font, title, box.panel_width);
         if (s.replace_slot != null) {
             Layout.drawRow(box.rowAt(0), font, "Start New Game", s.slot_row == 0);
             Layout.drawRow(box.rowAt(1), font, "Cancel", s.slot_row == 1);
@@ -577,13 +586,13 @@ pub const State = struct {
                     },
                 }
             }
-            Layout.drawRow(box.rowAt(saves.count), font, "Back", s.slot_row == saves.count);
+            Layout.drawRow(box.rowAt(saves.count), font, bindings.back.name, s.slot_row == saves.count);
         }
         if (s.slot_error) |err| hud.label(font, err, box.x + Layout.inset, box.y + height - 33, 17, 0, hud.gild);
     }
 
     fn filterHint(comptime pad: bool) [:0]const u8 {
-        return comptime (if (pad) Icon.dpad.text() else Icon.west.text() ++ " " ++ Icon.east.text()) ++ "   Adjust      " ++ bindings.coarse.hint(pad) ++ std.fmt.comptimePrint("   {d}% steps      ", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))}) ++ bindings.back.hint(pad) ++ "   Close";
+        return comptime (if (pad) Icon.dpad.text() else controls.arrow_glyphs.horizontal) ++ "   Adjust      " ++ bindings.coarse.hint(pad) ++ std.fmt.comptimePrint("   {d}% steps      ", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))}) ++ bindings.back.hint(pad) ++ "   Close";
     }
 
 
@@ -636,8 +645,7 @@ pub const State = struct {
     pub fn drawCursor(s: *const State, icon: *retro.Screen, seconds: f32) !void {
         const view = hud.View.screen();
         const row = switch (s.screen) {
-            .title => Layout.withRows(view, title_rows.len).rowAt(std.mem.indexOfScalar(Row, title_rows, s.selected) orelse 0),
-            .paused => Layout.withRows(view, pause_rows.len).rowAt(std.mem.indexOfScalar(Row, pause_rows, s.selected) orelse 0),
+            .title, .paused => Layout.withRows(view, s.menuRows().len).rowAt(std.mem.indexOfScalar(Row, s.menuRows(), s.selected) orelse 0),
             .slots => Layout.slots(view, s.slotRows()).rowAt(s.slot_row),
             .debug => Layout.withRows(view, debug_rows.len).rowAt(debugRowIndex(s.debug_row)),
             .filters => FilterPanel.init(view).row(s.filter_row),

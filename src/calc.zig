@@ -84,6 +84,14 @@ pub fn directionOrFacing(direction: V, fallback: V) V {
     return if (length > 0.08) v(direction.x / length, 0, direction.z / length) else fallback;
 }
 
+pub fn faceToward(from: V, to: V, fallback: V) V {
+    return directionOrFacing(dirXZ(from, to), fallback);
+}
+
+pub fn offsetXZ(p: V, dir: V, distance: f32) V {
+    return v(p.x + dir.x * distance, p.y, p.z + dir.z * distance);
+}
+
 // A quarter turn of `d` to its left on the ground, opposite `frame().right`.
 pub fn leftXZ(d: V) V {
     return v(-d.z, 0, d.x);
@@ -133,6 +141,12 @@ pub fn dotXZ(a: V, b: V) f32 {
 
 pub fn angleXZ(from: V, to: V) f32 {
     return std.math.atan2(from.x * to.z - from.z * to.x, from.x * to.x + from.z * to.z);
+}
+
+pub fn turnToward(from: V, to: V, max_turn: f32) V {
+    const turn = std.math.clamp(angleXZ(from, to), -max_turn, max_turn);
+    const turned = Rotation.of(-turn).yaw(from);
+    return v(turned.x, 0, turned.z);
 }
 
 pub fn apothem(sides: comptime_int) f32 {

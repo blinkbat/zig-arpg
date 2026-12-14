@@ -149,6 +149,7 @@ test "a flask cycle press is buffered until a tick and handled once" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     var d = Driver{};
     g.mana = 0;
 
@@ -176,7 +177,7 @@ pub fn restoreStartingCharacter(g: *sim.Game, character: sim.progression.Charact
 }
 
 pub fn freshGame(phase: f32, area: *arena.Arena) sim.Game {
-    var g: sim.Game = undefined;
+    var g = sim.Game{};
     restart(&g, phase, area);
     return g;
 }
@@ -220,6 +221,7 @@ test "a new game wakes by the wreck and reveals the coast on the first step" {
     var phase = new_game_phase;
     try std.testing.expectEqual(@as(f32, 9), vision.hourOf(phase));
     var g = freshGame(phase, area);
+    defer g.deinit();
     restoreStartingCharacter(&g, initialCharacter(name));
     const start = g.pos;
     for (map.placements.items) |placement| {
@@ -294,6 +296,7 @@ test "a slow frame's catch-up ticks share one pursuit search budget" {
     defer area.destroy();
     try area.load(&w);
     var g = sim.Game.with(.{ .pos = sim.v(60, 0, 0.25) }, area);
+    defer g.deinit();
     g.clearFoes();
     g.foes[0] = .spawn(.pib, sim.v(-60, 0, 0.25));
     g.foes[0].state = .chase;
@@ -319,6 +322,7 @@ test "a catch-up frame detects a location crossed between its endpoints" {
     defer area.destroy();
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     var d = Driver{};
     const region = map.namedLocation("gate").?.region();
     try std.testing.expect(!region.contains(g.pos.x, g.pos.z));
@@ -352,6 +356,7 @@ test "a held cave-in allows just enough movement to clear a blocked landing" {
     defer area.destroy();
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     var d = Driver{};
     const start = g.pos;
     const move = sim.v(1, 0, 0);
@@ -395,6 +400,7 @@ test "a held cave-in lets a climber release a reserved ladder foot" {
     defer area.destroy();
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     g.pos = sim.v(foot, 0, 0.25);
     g.face = sim.v(1, 0, 0);
     g.update(.{ .interact = true }, area);
@@ -416,6 +422,7 @@ test "the first cave seals the approach before the Wanderer reacts" {
     defer area.destroy();
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     const trigger = map.namedLocation(first_cave_in.approach).?;
     const cave_in = map.namedLocation(first_cave_in.boulders).?;
     try std.testing.expectEqual(@as(usize, 4), area.dropBoulders().len);
@@ -552,6 +559,7 @@ test "a sub-tick attack preserves its direction and is spent once" {
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     d.advance(&g, sim.tick * 0.4, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
     try std.testing.expectEqual(.idle, g.action);
     d.advance(&g, sim.tick * 0.7, .{}, null, area);
@@ -563,6 +571,7 @@ test "a sub-tick bow swap reaches the next attack once across catch-up ticks" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     var d = Driver{};
     d.advance(&g, sim.tick * 0.3, .{ .swap_weapon = true }, null, area);
     try std.testing.expectEqual(sim.Weapon.sword, g.weapon());
@@ -574,6 +583,7 @@ test "a charged bow sees held input on every catch-up tick and fires on release"
     const area = try arena.testArena();
     defer area.destroy();
     var g = sim.Game.with(.{ .arrows = @as(u8, 2), .loadout = sim.progression.Loadout{ .right_slot = 1 } }, area);
+    defer g.deinit();
     g.clearFoes();
     var d = Driver{};
     d.advance(&g, sim.tick / 2, .{ .heavy = true, .heavy_held = true }, null, area);
@@ -593,6 +603,7 @@ test "an off-hand tap commits the cast even if the next press is held" {
     var loadout = sim.progression.Loadout{};
     loadout.put(.left, 0, .wand);
     var g = sim.Game.with(.{ .pos = sim.zero, .loadout = loadout, .memorized = sim.progression.Spell.firebolt }, area);
+    defer g.deinit();
     g.clearFoes();
     var d = Driver{};
     d.advance(&g, sim.tick * 0.4, .{ .guard = true, .guard_pressed = true }, null, area);
@@ -613,6 +624,7 @@ test "a later guard press leaves a buffered strike aimed at its target" {
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, null, area);
     try std.testing.expectEqual(.swing, g.action);
@@ -624,6 +636,7 @@ test "an unaffordable strike stays queued toward its target while guarding elsew
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.with(.{ .stamina = 0 }, area);
+    defer g.deinit();
     d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, null, area);
     try std.testing.expectEqual(.idle, g.action);
@@ -636,6 +649,7 @@ test "latest combat sample wins and simultaneous attacks keep simulation priorit
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.fresh(area);
+    defer g.deinit();
     d.advance(&g, sim.tick * 0.3, .{ .roll = true, .move = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .attack = true, .aim = sim.v(0, 0, -1) }, null, area);
     try std.testing.expectEqual(.heavy, g.action);
@@ -647,6 +661,7 @@ test "a stationary roll uses the target acquired in the same tick" {
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.with(.{ .pos = sim.zero }, area);
+    defer g.deinit();
     g.foes[0].pos = sim.v(2, 0, 0);
     d.advance(&g, sim.tick, .{ .toggle_lock = true, .roll = true }, null, area);
     try std.testing.expect(g.target == 0 and g.action == .roll and g.roll_heading.x > 0.99);
@@ -657,6 +672,7 @@ test "a sub-tick sideways dodge keeps its direction under lock" {
     defer area.destroy();
     var d = Driver{};
     var g = sim.Game.with(.{ .target = 0 }, area);
+    defer g.deinit();
     d.advance(&g, sim.tick * 0.4, .{ .roll = true, .move = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.7, .{}, null, area);
     try std.testing.expectEqual(.roll, g.action);

@@ -9,6 +9,16 @@ const terrain = @import("terrain.zig");
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const scripting = @import("script.zig");
+const foe_kinds = @import("foe_kind.zig");
+
+const spawn_kinds = kinds: {
+    var kinds = std.EnumArray(Kind, ?foe_kinds.Kind).initFill(null);
+    for (foe_kinds.placeable) |kind| {
+        if (!@hasField(Kind, @tagName(kind))) @compileError("missing map kind for " ++ @tagName(kind));
+        kinds.set(@field(Kind, @tagName(kind)), kind);
+    }
+    break :kinds kinds;
+};
 
 pub const Kind = enum {
     tree,
@@ -72,13 +82,13 @@ pub const Kind = enum {
             .crystal => .shrine,
             .arch, .pier, .wall => .ruin,
             .brazier, .standing_torch, .wall_torch, .gate, .iron_gate => .fixture,
-            .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime, .twinned_centipede => .foe,
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
             .boulder, .rock, .stump, .shipwreck, .crate, .barrel => .prop,
             .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel => .decor,
             .trunk_bridge, .snag_bridge => .bridge,
+            inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
         };
     }
 
@@ -103,7 +113,11 @@ pub const Kind = enum {
     }
 
     pub fn foe(k: Kind) bool {
-        return k.group() == .foe;
+        return k.spawnKind() != null;
+    }
+
+    pub fn spawnKind(k: Kind) ?foe_kinds.Kind {
+        return spawn_kinds.get(k);
     }
 
     pub fn fixture(k: Kind) bool {
@@ -123,7 +137,10 @@ pub const Kind = enum {
     }
 
     pub fn affectsTerrain(k: Kind) bool {
-        return k.landform() or k.cliff();
+        return switch (k.group()) {
+            .landform, .cliff => true,
+            else => false,
+        };
     }
 
     pub fn sited(k: Kind) bool {
@@ -139,10 +156,7 @@ pub const Kind = enum {
     }
 
     pub fn debris(k: Kind) bool {
-        return switch (k.base()) {
-            .plank, .crate, .barrel => true,
-            else => false,
-        };
+        return sameTag(Debris, k.base()) != null;
     }
 
     pub fn bridge(k: Kind) bool {
@@ -208,6 +222,8 @@ pub const Kind = enum {
     }
 };
 
+pub const Debris = enum { plank, crate, barrel };
+
 pub fn sameTag(comptime Target: type, value: anytype) ?Target {
     return switch (value) {
         inline else => |tag| if (@hasField(Target, @tagName(tag))) @field(Target, @tagName(tag)) else null,
@@ -217,14 +233,33 @@ pub fn sameTag(comptime Target: type, value: anytype) ?Target {
 pub const Item = enum {
     cracked_soul,
     sword,
+    bow,
+    mace,
+    poleaxe,
+    wand,
+    staff,
+    buckler,
+    spear,
 
     pub fn name(i: Item) [:0]const u8 {
+        return if (i.equipment()) |gear| gear.name() else "Cracked Soul";
+    }
+
+    pub fn equipment(i: Item) ?@import("progression.zig").Item {
         return switch (i) {
-            .cracked_soul => "Cracked Soul",
-            .sword => "Sword",
+            .cracked_soul => null,
+            inline else => |gear| @field(@import("progression.zig").Item, @tagName(gear)),
         };
     }
 };
+
+comptime {
+    for (std.enums.values(@import("progression.zig").Item)) |gear| {
+        if (gear != .empty and !@hasField(Item, @tagName(gear))) {
+            @compileError("equipment has no map loot tag: " ++ @tagName(gear));
+        }
+    }
+}
 
 pub const Shape = struct {
     w: f32 = 0,
@@ -311,18 +346,18 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .arch => &.{ .w, .d, .top, .missing, .mirror, .lean, .lean_dir, .lift, .seed },
         .pier, .wall => &.{ .w, .d, .top, .mirror, .lean, .lean_dir, .lift, .seed },
         .gate, .iron_gate => &.{.seed},
-        .cracked_soul => &.{},
-        .chest => &.{.item},
+        .cracked_soul, .chest => &.{.item},
         .bird => &.{ .lift, .seed },
         .rat => &.{.seed},
         .fish => &.{.seed},
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
         .crystal, .cliff_vines => &.{.seed},
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
-        .pib, .slime, .bloat, .golem, .spine_spitter, .regal_slime, .twinned_centipede, .ladder => &.{},
+        .ladder => &.{},
         .ramp => &.{ .w, .d },
         .location => &.{ .w, .d, .location_name },
         .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
+        inline else => |k| if (comptime k.foe()) &.{} else @compileError("missing map fields for " ++ @tagName(k)),
     };
 }
 
@@ -707,6 +742,15 @@ pub const ParseError = error{
 
 const Header = enum { version, name, floor, climate, start, at };
 const spacing = " \t";
+const murk_prefix = "murk/";
+const dry_water_token = "_";
+
+fn recordFields(raw: []const u8) ParseError!?struct { key: []const u8, value: []const u8 } {
+    const line = std.mem.trim(u8, raw, spacing ++ "\r");
+    if (line.len == 0 or line[0] == '#') return null;
+    const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.UnknownKey;
+    return .{ .key = line[0..colon], .value = std.mem.trim(u8, line[colon + 1 ..], spacing) };
+}
 
 fn keyed(comptime key: Header, comptime format: []const u8) []const u8 {
     return @tagName(key) ++ ": " ++ format;
@@ -723,11 +767,9 @@ pub fn parse(source: []const u8) ParseError!World {
     const bom = "\xEF\xBB\xBF";
     var lines = std.mem.splitScalar(u8, if (std.mem.startsWith(u8, source, bom)) source[bom.len..] else source, '\n');
     while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, spacing ++ "\r");
-        if (line.len == 0 or line[0] == '#') continue;
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.UnknownKey;
-        const key = line[0..colon];
-        const rest = std.mem.trim(u8, line[colon + 1 ..], spacing);
+        const record = (try recordFields(raw)) orelse continue;
+        const key = record.key;
+        const rest = record.value;
         const header = std.meta.stringToEnum(Header, key);
         if (file_version == 0) {
             if (header != .version) return error.MissingVersion;
@@ -762,8 +804,8 @@ pub fn parse(source: []const u8) ParseError!World {
             },
         } else if (layerOf(key)) |layer| switch (layer) {
             inline else => |l| try parseRow(&@field(w.terrain, @tagName(l)), &tokens, if (file_version < wide_grid_version) terrain.legacy_side else terrain.side, cellParser(l)),
-        } else if (std.meta.stringToEnum(scripting.Record, key)) |record| {
-            try w.script.parse(record, rest);
+        } else if (std.meta.stringToEnum(scripting.Record, key)) |script_record| {
+            try w.script.parse(script_record, rest);
         } else return error.UnknownKey;
     }
     if (file_version == 0) return error.MissingVersion;
@@ -783,9 +825,9 @@ fn writeRow(out: anytype, comptime layer: terrain.Grid.Layer, row: anytype, j: u
         if (@typeInfo(T) == .@"enum") {
             try out.print(" {s}", .{@tagName(row[i])});
         } else if (layer == .water and row[i] == terrain.dry) {
-            try out.writeAll(" _");
+            try out.writeAll(" " ++ dry_water_token);
         } else if (layer == .water and terrain.WaterKind.fromStored(row[i]) == .murkwater) {
-            try out.print(" murk/{d}", .{terrain.WaterKind.storedLevel(row[i])});
+            try out.print(" " ++ murk_prefix ++ "{d}", .{terrain.WaterKind.storedLevel(row[i])});
         } else try out.print(" {d}", .{row[i]});
         if (n > 1) try out.print("*{d}", .{n});
         i += n;
@@ -818,9 +860,8 @@ fn parseLevel(text: []const u8) ParseError!i8 {
 }
 
 fn parseWater(text: []const u8) ParseError!i8 {
-    const prefix = "murk/";
-    if (std.mem.startsWith(u8, text, prefix)) return terrain.WaterKind.murkwater.store(try parseLevel(text[prefix.len..]));
-    return if (std.mem.eql(u8, text, "_")) terrain.dry else parseLevel(text);
+    if (std.mem.startsWith(u8, text, murk_prefix)) return terrain.WaterKind.murkwater.store(try parseLevel(text[murk_prefix.len..]));
+    return if (std.mem.eql(u8, text, dry_water_token)) terrain.dry else parseLevel(text);
 }
 
 fn parseName(comptime E: type) fn ([]const u8) ParseError!E {
@@ -897,6 +938,62 @@ test "a repeated placement field cannot hide an invalid value" {
     var map = try parse("version: 5\nat: tree 0 0 lean=1 lean=2\n");
     defer map.deinit();
     try std.testing.expectEqual(@as(f32, 2), map.placements.items[0].lean);
+}
+
+test "linked saves ignore damaged maps without an incoming destination" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = Store{ .root = tmp.dir };
+    const source = comptime fixtureName("linked_source");
+    const damaged = fixtureName("linked_damaged");
+    const renamed = fixtureName("linked_renamed");
+    var map = World{};
+    defer map.deinit();
+    try store.saveNew(&map, source);
+
+    var path_buffer: Store.Path = undefined;
+    const path = try Store.relative(&path_buffer, damaged);
+    const door = Store.DoorRename{ .before = boundedName("entry"), .after = boundedName("return") };
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = "version: 6\nname: " ++ source ++ "\nat: cave 0 0 destination=" ++ source ++ " destination=" ++ source ++ "_other targetDoor=entry\nat: cave 2 2 destination=" ++ source ++ " targetDoor=other\ninvalid\n" });
+    try store.saveLinked(&map, source, null, &.{door});
+
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = "version: 6\n\tat:\tcave 0 0 destination=" ++ source ++ "\r\ninvalid\n" });
+    try std.testing.expectError(error.UnknownKey, store.saveLinked(&map, source, renamed, &.{}));
+    try std.testing.expect(try store.contains(source));
+    try std.testing.expect(!try store.contains(renamed));
+}
+
+test "incoming link updates preserve the rest of the map file exactly" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = Store{ .root = tmp.dir };
+    const source = comptime fixtureName("preserved_source");
+    const incoming = fixtureName("preserved_incoming");
+    const renamed = comptime fixtureName("preserved_renamed");
+    var map = World{};
+    defer map.deinit();
+    try store.saveNew(&map, source);
+
+    var path_buffer: Store.Path = undefined;
+    const path = try Store.relative(&path_buffer, incoming);
+    const header = "\xEF\xBB\xBFversion: 5\r\n# Keep the old road clear\r\n\r\n";
+    const placement = "\tat:\tcave 0.00 2 90  ";
+    const tail = "  seed=42\t\r\n# end";
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = header ++ placement ++ "destination=" ++ source ++ "\ttargetDoor=entry" ++ tail });
+    const door = Store.DoorRename{ .before = boundedName("entry"), .after = boundedName("return") };
+    try store.saveLinked(&map, source, renamed, &.{door});
+
+    const changed = try tmp.dir.readFileAlloc(std.testing.allocator, path, max_bytes);
+    defer std.testing.allocator.free(changed);
+    try std.testing.expectEqualStrings(header ++ placement ++ "destination=" ++ renamed ++ "\ttargetDoor=return" ++ tail, changed);
+
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = header ++ placement ++ "destination=legacy destination=" ++ renamed ++ " targetDoor=old targetDoor=return" ++ tail });
+    const removed = Store.DoorRename{ .before = boundedName("return"), .after = no_name };
+    try store.saveLinked(&map, renamed, null, &.{removed});
+    var reopened = try store.load(incoming);
+    defer reopened.deinit();
+    try std.testing.expectEqual(@as(usize, 0), reopened.placements.items[0].destination.len);
+    try std.testing.expectEqual(@as(usize, 0), reopened.placements.items[0].target_door.len);
 }
 
 const scale_limits = [2]f32{ min_scale, max_scale };
@@ -1028,10 +1125,18 @@ fn writeJson(value: anytype, out: anytype) !void {
 fn publishFile(dir: std.fs.Dir, path: []const u8, context: anytype, comptime fill: anytype, limit: u64, publication: Publication) !void {
     var file = try dir.atomicFile(path, .{});
     defer file.deinit();
+    try fillAtomic(&file, context, fill, limit);
+    try finishFile(&file, publication);
+}
+
+fn fillAtomic(file: *std.fs.AtomicFile, context: anytype, comptime fill: anytype, limit: u64) !void {
     var buffered = std.io.bufferedWriter(file.file.writer());
     try fill(context, buffered.writer());
     try buffered.flush();
     if (try file.file.getEndPos() > limit) return error.FileTooBig;
+}
+
+fn finishFile(file: *std.fs.AtomicFile, publication: Publication) !void {
     if (publication == .replace) return file.finish();
     file.file.close();
     file.file_open = false;
@@ -1189,6 +1294,207 @@ pub const Store = struct {
             else => return err,
         };
     }
+
+    pub const DoorRename = struct { before: Name, after: Name };
+
+    pub fn saveLinked(s: *const Store, w: *const World, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) !void {
+        const dest = renamed orelse source;
+        const names = try s.list(gpa);
+        defer {
+            for (names) |name| gpa.free(name);
+            gpa.free(names);
+        }
+        var root = try s.base(true);
+        defer root.close();
+        try root.makePath(dir_name);
+        var dir = try root.openDir(dir_name, .{});
+        defer dir.close();
+        var source_buf: Path = undefined;
+        const source_path = std.fs.path.basename(try relative(&source_buf, source));
+        var dest_buf: Path = undefined;
+        const dest_path = std.fs.path.basename(try relative(&dest_buf, dest));
+        if (builtin.is_test and (!isTestMap(source_path) or !isTestMap(dest_path))) return error.TestsWriteOnlyTestMaps;
+        if (renamed != null) {
+            if (try s.contains(dest)) return error.MapNameInUse;
+            dir.access(source_path, .{}) catch |err| switch (err) {
+                error.FileNotFound => return error.MapFileMissing,
+                else => return err,
+            };
+        }
+
+        var updates: std.ArrayListUnmanaged(LinkUpdate) = .{};
+        defer {
+            for (updates.items) |*update| update.deinit();
+            updates.deinit(gpa);
+        }
+        for (names) |name| {
+            if (map_files.sameName(name, source) or map_files.sameName(name, dest)) continue;
+            var path_buf: Path = undefined;
+            const path = std.fs.path.basename(try relative(&path_buf, name));
+            try updates.ensureUnusedCapacity(gpa, 1);
+            if (try LinkUpdate.stage(dir, path, name, source, renamed, doors)) |update| updates.appendAssumeCapacity(update);
+        }
+
+        var saved = try dir.atomicFile(dest_path, .{});
+        defer saved.deinit();
+        try fillAtomic(&saved, w, World.write, max_bytes);
+        if (renamed != null) finishFile(&saved, .create) catch |err| switch (err) {
+            error.PathAlreadyExists => return error.MapNameInUse,
+            else => return err,
+        };
+        var published: usize = 0;
+        const result = blk: {
+            for (updates.items) |*update| {
+                update.after.finish() catch |err| break :blk err;
+                published += 1;
+            }
+            break :blk if (renamed != null) dir.deleteFile(source_path) else saved.finish();
+        };
+        result catch |err| {
+            var rollback_failed = false;
+            while (published > 0) {
+                published -= 1;
+                updates.items[published].restore(dir) catch {
+                    rollback_failed = true;
+                };
+            }
+            if (renamed != null and !rollback_failed) dir.deleteFile(dest_path) catch {
+                rollback_failed = true;
+            };
+            return if (rollback_failed) error.LinkRollbackFailed else err;
+        };
+    }
+
+    const LinkUpdate = struct {
+        path: []const u8,
+        before: ?std.fs.AtomicFile,
+        after: std.fs.AtomicFile,
+
+        const destination_field = field_names.get(.destination) ++ "=";
+        const target_field = field_names.get(.target_door) ++ "=";
+
+        fn placementTokens(line: []const u8) ?std.mem.TokenIterator(u8, .any) {
+            const record = (recordFields(line) catch return null) orelse return null;
+            if (!std.mem.eql(u8, record.key, @tagName(Header.at))) return null;
+            return std.mem.tokenizeAny(u8, record.value, spacing);
+        }
+
+        fn mayEdit(data: []const u8, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) bool {
+            var lines = std.mem.splitScalar(u8, data, '\n');
+            while (lines.next()) |line| {
+                var tokens = placementTokens(line) orelse continue;
+                const kind = std.meta.stringToEnum(Kind, tokens.next() orelse continue) orelse continue;
+                if (!kind.has(.destination)) continue;
+                var destination: []const u8 = "";
+                var target: []const u8 = "";
+                while (tokens.next()) |token| {
+                    if (std.mem.startsWith(u8, token, destination_field)) destination = token[destination_field.len..];
+                    if (std.mem.startsWith(u8, token, target_field)) target = token[target_field.len..];
+                }
+                if (LinkEdit.resolve(destination, target, source, renamed, doors).needed()) return true;
+            }
+            return false;
+        }
+
+        const LinkEdit = struct {
+            destination: ?[]const u8,
+            target: ?[]const u8,
+
+            fn needed(edit: LinkEdit) bool {
+                return edit.destination != null or edit.target != null;
+            }
+
+            fn of(p: *const Placement, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) LinkEdit {
+                if (!p.kind.has(.destination)) return .{ .destination = null, .target = null };
+                return resolve(p.destination.constSlice(), p.target_door.constSlice(), source, renamed, doors);
+            }
+
+            fn resolve(destination: []const u8, target: []const u8, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) LinkEdit {
+                if (!map_files.sameName(destination, source)) return .{ .destination = null, .target = null };
+                for (doors) |*door| {
+                    if (!sameLabel(target, door.before.constSlice())) continue;
+                    return .{ .destination = if (door.after.len == 0) "" else renamed, .target = door.after.constSlice() };
+                }
+                return .{ .destination = renamed, .target = null };
+            }
+
+            fn write(edit: LinkEdit, line: []const u8, tokens: *std.mem.TokenIterator(u8, .any), out: anytype) !void {
+                if (!edit.needed()) return out.writeAll(line);
+                var written: usize = 0;
+                while (tokens.next()) |token| {
+                    const field, const edited = if (std.mem.startsWith(u8, token, destination_field))
+                        .{ destination_field, edit.destination }
+                    else if (std.mem.startsWith(u8, token, target_field))
+                        .{ target_field, edit.target }
+                    else
+                        continue;
+                    const value = edited orelse continue;
+                    const start = @intFromPtr(token.ptr) - @intFromPtr(line.ptr);
+                    try out.writeAll(line[written..start]);
+                    if (value.len != 0) try out.print("{s}{s}", .{ field, value });
+                    written = start + token.len;
+                }
+                try out.writeAll(line[written..]);
+            }
+        };
+
+        fn writeLinked(data: []const u8, placements: []const Placement, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename, out: anytype) !void {
+            var next: usize = 0;
+            var lines = std.mem.splitScalar(u8, data, '\n');
+            while (lines.next()) |line| {
+                if (placementTokens(line)) |fields| {
+                    var tokens = fields;
+                    const edit = LinkEdit.of(&placements[next], source, renamed, doors);
+                    try edit.write(line, &tokens, out);
+                    next += 1;
+                } else try out.writeAll(line);
+                if (lines.index != null) try out.writeByte('\n');
+            }
+        }
+
+        fn stage(dir: std.fs.Dir, path: []const u8, name: []const u8, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) !?LinkUpdate {
+            const disk = dir.readFileAlloc(gpa, path, max_bytes) catch |err| switch (err) {
+                error.FileNotFound => null,
+                else => return err,
+            };
+            defer if (disk) |data| gpa.free(data);
+            const data = disk orelse bundled(name) orelse return error.FileNotFound;
+            if (!mayEdit(data, source, renamed, doors)) return null;
+            var map = try parse(data);
+            defer map.deinit();
+            const changed = for (map.placements.items) |*p| {
+                const edit = LinkEdit.of(p, source, renamed, doors);
+                if (edit.needed()) break true;
+            } else false;
+            if (!changed) return null;
+            if (builtin.is_test and !isTestMap(path)) return error.TestsWriteOnlyTestMaps;
+            const owned_path = try gpa.dupe(u8, path);
+            errdefer gpa.free(owned_path);
+            var after = try dir.atomicFile(owned_path, .{});
+            errdefer after.deinit();
+            var buffered = std.io.bufferedWriter(after.file.writer());
+            try writeLinked(data, map.placements.items, source, renamed, doors, buffered.writer());
+            try buffered.flush();
+            if (try after.file.getEndPos() > max_bytes) return error.FileTooBig;
+            var before: ?std.fs.AtomicFile = null;
+            errdefer if (before) |*backup| backup.deinit();
+            if (disk != null) {
+                before = try dir.atomicFile(owned_path, .{});
+                try before.?.file.writeAll(data);
+            }
+            return .{ .path = owned_path, .before = before, .after = after };
+        }
+
+        fn deinit(update: *LinkUpdate) void {
+            if (update.before) |*backup| backup.deinit();
+            update.after.deinit();
+            gpa.free(update.path);
+        }
+
+        fn restore(update: *LinkUpdate, dir: std.fs.Dir) !void {
+            if (update.before) |*backup| try backup.finish() else try dir.deleteFile(update.path);
+        }
+    };
 
     fn write(s: *const Store, w: *const World, name: []const u8, publication: Publication) !void {
         var buffer: Path = undefined;

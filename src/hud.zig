@@ -36,7 +36,7 @@ pub fn rule(x: f32, y: f32, end: f32, c: rl.Color) void {
     rect(x, y, end - x, 1, c);
 }
 pub fn label(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, c: rl.Color) void {
-    prompts.draw(font, s, v2(x, y), size, spacing, c, art.faded(shadow, @as(f32, @floatFromInt(c.a)) / 255));
+    prompts.draw(font, s, v2(x, y), size, spacing, c, art.faded(shadow, calc.fromByte(c.a)));
 }
 pub fn width(font: rl.Font, s: [:0]const u8, size: f32, spacing: f32) f32 {
     return prompts.width(font, s, size, spacing);
@@ -164,17 +164,17 @@ fn stars(over: rl.Vector2, time: f32, visibility: f32) void {
 
 const meter_border_pad = 4;
 
-fn meter(r: rl.Rectangle, fraction: f32, color: rl.Color, chip: f32) void {
+fn meter(r: rl.Rectangle, fraction: f32, color: rl.Color, chip: f32, opacity: f32) void {
     const frame = outset(r, meter_border_pad);
-    panel(frame, panel_fill);
-    smallBorder(frame, .white);
+    panel(frame, art.faded(panel_fill, opacity));
+    smallBorder(frame, art.faded(.white, opacity));
     const end = r.width * std.math.clamp(fraction, 0, 1);
-    if (chip * r.width > end) rect(r.x + end, r.y, chip * r.width - end, r.height, col(180, 98, 58, 226));
-    rect(r.x, r.y, end, r.height, color);
-    art.paper(.init(r.x, r.y, end, r.height), art.faded(color, 0.7));
-    rect(r.x, r.y + r.height * 0.70, end, r.height * 0.30, col(0, 0, 0, 89));
-    rect(r.x, r.y, end, 1, rl.colorLerp(color, .white, 0.30));
-    if (end >= 2 and end < r.width) rect(r.x + end - 2, r.y, 2, r.height, withAlpha(parchment, 100));
+    if (chip * r.width > end) rect(r.x + end, r.y, chip * r.width - end, r.height, art.faded(col(180, 98, 58, 226), opacity));
+    rect(r.x, r.y, end, r.height, art.faded(color, opacity));
+    art.paper(.init(r.x, r.y, end, r.height), art.faded(color, 0.7 * opacity));
+    rect(r.x, r.y + r.height * 0.70, end, r.height * 0.30, art.faded(col(0, 0, 0, 89), opacity));
+    rect(r.x, r.y, end, 1, art.faded(rl.colorLerp(color, .white, 0.30), opacity));
+    if (end >= 2 and end < r.width) rect(r.x + end - 2, r.y, 2, r.height, art.faded(withAlpha(parchment, 100), opacity));
 }
 
 const Chip = struct {
@@ -368,13 +368,7 @@ fn equipment(font: rl.Font, g: *const sim.Game, pad: bool, h: f32, prompts_opaci
             if (held.hand != hand or held.opacity == 0) continue;
             const item = held.item orelse continue;
             const opacity = held.opacity;
-            const icon: ?art.Icon = switch (item) {
-                .sword => .sword,
-                .buckler => .shield,
-                .bow => .bow,
-                else => null,
-            };
-            if (icon) |mark| {
+            if (equipmentIcon(item)) |mark| {
                 art.icon(mark, ix, r.y + equipment_icon_y, equipment_icon_size, opacity);
             } else art.engraved(font, item.name(), ix, r.y + 32, 17, 0, art.faded(ivory, opacity));
             if (item == .bow) {
@@ -414,17 +408,23 @@ fn slotCount(bounds: rl.Rectangle, value: u8, tint: rl.Color, opacity: f32) void
     art.engravedAt(art.data, count, bounds.x + bounds.width - equipment_footer_inset, .right, bounds.y + bounds.height - 25, 20, 0, art.faded(tint, opacity));
 }
 
-fn itemIcon(item: sim.Item) art.Icon {
+fn equipmentIcon(item: sim.Weapon) ?art.Icon {
     return switch (item) {
-        .cracked_soul => .soul,
         .sword => .sword,
+        .bow => .bow,
+        .buckler => .shield,
+        else => null,
     };
+}
+
+fn itemIcon(item: sim.Item) ?art.Icon {
+    return if (item.equipment()) |gear| equipmentIcon(gear) else .soul;
 }
 
 fn itemGain(item: sim.Item) [:0]const u8 {
     return switch (item) {
         .cracked_soul => std.fmt.comptimePrint("+{d} souls", .{sim.cracked_soul_value}),
-        .sword => "Equipment",
+        else => "Equipment",
     };
 }
 
@@ -444,10 +444,10 @@ pub fn drawAreaTitle(font: rl.Font, title: @import("script.zig").Title, layer: *
     const view = View.screen();
     const size: f32 = 58;
     const spacing: f32 = 2.6;
-    const padding: f32 = 24;
-    const text_width = rl.measureTextEx(font, text, size, spacing).x;
+    const padding = title_padding;
+    const text_width = width(font, text, size, spacing);
     const available_width = view.w - left;
-    const scale = @min(1, available_width * 0.8 / @max(1, text_width));
+    const scale = titleFit(available_width, text_width);
     const half_line = @min(available_width * 0.46, text_width * scale * 0.62 + 12);
     const canvas_w = 2 * (half_line + padding);
     const canvas_h = size * scale + 2 * padding;
@@ -458,9 +458,19 @@ pub fn drawAreaTitle(font: rl.Font, title: @import("script.zig").Title, layer: *
     rl.drawTextEx(font, text, v2(x + 1, padding + 4), size * scale, spacing * scale, col(0, 0, 0, 174));
     art.engraved(font, text, canvas_w / 2, padding, size * scale, spacing * scale, ivory);
     titleRule(canvas_w / 2, padding + size * scale - 4, half_line, title.reveal());
+    endTitleGraphic(layer, dest, title.dissolve(), opacity);
+}
+
+const title_padding: f32 = 24;
+
+fn titleFit(available: f32, text_width: f32) f32 {
+    return @min(1, available * 0.8 / @max(1, text_width));
+}
+
+fn endTitleGraphic(layer: *retro.Screen, dest: rl.Rectangle, dissolve: f32, opacity: f32) void {
     rl.endMode2D();
     rl.endTextureMode();
-    layer.presentDissolvingTitle(dest, title.dissolve(), opacity);
+    layer.presentDissolvingTitle(dest, dissolve, opacity);
 }
 
 fn beginTitleGraphic(layer: *retro.Screen, dest: rl.Rectangle, w: f32, h: f32) !void {
@@ -474,17 +484,15 @@ fn drawDeathTitle(font: rl.Font, w: f32, h: f32, layer: *retro.Screen, opacity: 
     const text = "YOU DIED";
     const size: f32 = 64;
     const spacing: f32 = 5;
-    const padding: f32 = 24;
+    const padding = title_padding;
     const text_width = width(font, text, size, spacing);
-    const scale = @min(1, w * 0.8 / @max(1, text_width));
+    const scale = titleFit(w, text_width);
     const canvas_w = text_width * scale + 2 * padding;
     const canvas_h = size * scale + 2 * padding;
     const dest = rl.Rectangle.init((w - canvas_w) / 2, (h - canvas_h) / 2, canvas_w, canvas_h);
     try beginTitleGraphic(layer, dest, canvas_w, canvas_h);
     art.engraved(font, text, canvas_w / 2, padding, size * scale, spacing * scale, col(205, 83, 65, 255));
-    rl.endMode2D();
-    rl.endTextureMode();
-    layer.presentDissolvingTitle(dest, dissolve, opacity);
+    endTitleGraphic(layer, dest, dissolve, opacity);
 }
 
 fn ruleReveal(progress: f32, inward: f32) f32 {
@@ -515,16 +523,22 @@ test "the title rule emerges from the sides and is brightest at the middle when 
 }
 
 fn acquiredBanner(font: rl.Font, item: sim.Item, r: rl.Rectangle, k: f32) void {
+    const scale = r.height / loot_banner_height;
     borderedPanel(r, art.faded(panel_fill, k));
-    art.icon(itemIcon(item), r.x + 44, r.y + r.height / 2, 62, k);
-    const text_x = r.x + 84 + (r.width - 100) / 2;
-    art.engraved(font, item.name(), text_x, r.y + 11, 28, 0.6, art.faded(ivory, k));
-    art.engraved(art.data, itemGain(item), text_x, r.y + 44, 18, 0, art.faded(parchment, k));
-    art.frame(r.x + 44, r.y + r.height / 2, true, k);
+    var text_x = r.x + r.width / 2;
+    if (itemIcon(item)) |mark| {
+        const icon_x = r.x + 44 * scale;
+        art.icon(mark, icon_x, r.y + r.height / 2, 62 * scale, k);
+        if (scale == 1) art.frame(icon_x, r.y + r.height / 2, true, k);
+        text_x += 34 * scale;
+    }
+    art.engraved(font, item.name(), text_x, r.y + 11 * scale, 28 * scale, 0.6 * scale, art.faded(ivory, k));
+    art.engraved(art.data, itemGain(item), text_x, r.y + 44 * scale, 18 * scale, 0, art.faded(parchment, k));
 }
 
 const loot_banner_width = 380;
 const loot_banner_height = 74;
+const loot_banner_gap = 8;
 const loot_toast_width = 254;
 const loot_toast_height = 46;
 const loot_toast_gap = 6;
@@ -547,18 +561,75 @@ fn firstToastY(purse: rl.Rectangle) f32 {
     return lootHintY(purse) - loot_toast_gap - loot_toast_height;
 }
 
-fn toastTop(purse: rl.Rectangle) f32 {
-    return firstToastY(purse) - (sim.LootNotices.item_count - 1) * (loot_toast_height + loot_toast_gap);
+fn lootStackExtent(count: usize, size: f32, gap: f32) f32 {
+    return @max(0, @as(f32, @floatFromInt(count)) * (size + gap) - gap);
 }
 
-fn lootBannerBottom(view: View, toast_top: f32, edge: f32) f32 {
-    const left = (view.w - loot_banner_width) / 2;
-    const right_edge = left + loot_banner_width;
+const LootLayout = struct {
+    banner_x: f32,
+    banner_bottom: f32,
+    banner_scale: f32,
+    banner_columns: usize,
+    toast_bottom: f32,
+    toast_scale: f32,
+
+    fn bannerBounds(layout: LootLayout, index: usize) rl.Rectangle {
+        const banner_width = loot_banner_width * layout.banner_scale;
+        const height = loot_banner_height * layout.banner_scale;
+        const left = layout.banner_x - lootStackExtent(layout.banner_columns, banner_width, loot_banner_gap) / 2;
+        const column: f32 = @floatFromInt(index % layout.banner_columns);
+        const row: f32 = @floatFromInt(index / layout.banner_columns);
+        return .init(left + column * (banner_width + loot_banner_gap), layout.banner_bottom - height - row * (height + loot_banner_gap * layout.banner_scale), banner_width, height);
+    }
+};
+
+fn lootLayout(view: View, purse: rl.Rectangle, popups: usize, toasts: usize) LootLayout {
+    const top = mana_bar.y + mana_bar.height + 8;
+    const toast_left = purse.x + purse.width - loot_toast_width;
+    const toast_bottom = firstToastY(purse) + loot_toast_height;
+    const toast_height = lootStackExtent(toasts, loot_toast_height, loot_toast_gap);
+    const toast_scale = @min(1, (toast_bottom - top) / @max(1, toast_height));
+    const toast_top = toast_bottom - toast_height * toast_scale;
+    const banner_height = lootStackExtent(popups, loot_banner_height, loot_banner_gap);
+    var x = view.w / 2;
     const slot = equipmentSlot(view.h, 2);
     var bottom = view.h - 148;
-    if (left < slot.x + slot.width) bottom = @min(bottom, slot.y - 23);
-    if (right_edge > edge - loot_toast_width) bottom = @min(bottom, toast_top - 23);
-    return bottom;
+    if (x - loot_banner_width / 2 < slot.x + slot.width) bottom = @min(bottom, slot.y - 23);
+    if (toasts > 0 and x + loot_banner_width / 2 > toast_left) {
+        const above_toasts = toast_top - 23;
+        if (above_toasts - banner_height >= top) {
+            bottom = @min(bottom, above_toasts);
+        } else {
+            x = toast_left - 8 - loot_banner_width / 2;
+            bottom = @min(bottom, slot.y - 23);
+        }
+    }
+    const columns: usize = if (banner_height > 2 * (bottom - top)) 2 else 1;
+    const rows = (popups + columns - 1) / columns;
+    const row_height = lootStackExtent(rows, loot_banner_height, loot_banner_gap);
+    const width_scale = (loot_banner_width - lootStackExtent(columns, 0, loot_banner_gap)) / (loot_banner_width * @as(f32, @floatFromInt(columns)));
+    return .{
+        .banner_x = x,
+        .banner_bottom = bottom,
+        .banner_scale = @min(width_scale, (bottom - top) / @max(1, row_height)),
+        .banner_columns = columns,
+        .toast_bottom = toast_bottom,
+        .toast_scale = toast_scale,
+    };
+}
+
+fn interactionLayout(view: View, purse: rl.Rectangle, toast_prompt_width: ?f32) struct { x: f32, scale: f32 } {
+    const center_x = view.w / 2;
+    const text_width = toast_prompt_width orelse return .{ .x = center_x, .scale = 1 };
+    const gap: f32 = 8;
+    const toast_left = purse.x + purse.width - loot_toast_width - gap;
+    if (center_x + text_width / 2 <= toast_left) return .{ .x = center_x, .scale = 1 };
+    const equipment_slot = equipmentSlot(view.h, 2);
+    const left = equipment_slot.x + equipment_slot.width + gap;
+    const available = toast_left - left;
+    if (available <= 0) return .{ .x = center_x, .scale = 1 };
+    if (text_width > available) return .{ .x = left + available / 2, .scale = available / text_width };
+    return .{ .x = toast_left - text_width / 2, .scale = 1 };
 }
 
 fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, purse: rl.Rectangle) void {
@@ -569,9 +640,8 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
     }.hint);
     const edge = purse.x + purse.width;
     const hint_y = lootHintY(purse);
-    const toast_top = toastTop(purse);
-    const banner_bottom = lootBannerBottom(view, toast_top, edge);
-    var banner_y = banner_bottom;
+    const layout = lootLayout(view, purse, g.loot_notices.popups.len, g.loot_notices.toasts.len);
+    var banners: usize = 0;
     var banner_alpha: f32 = 0;
     var i = g.loot_notices.popups.len;
     while (i > 0) {
@@ -579,46 +649,81 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
         const entry = g.loot_notices.popups.constSlice()[i];
         const alpha = entry.opacity(g.loot_notices.time);
         if (alpha == 0) continue;
-        banner_y -= loot_banner_height;
-        acquiredBanner(font, entry.item, .init((view.w - loot_banner_width) / 2, banner_y, loot_banner_width, loot_banner_height), alpha);
-        banner_y -= 8;
+        acquiredBanner(font, entry.item, layout.bannerBounds(banners), alpha);
+        banners += 1;
         banner_alpha = @max(banner_alpha, alpha);
     }
-    if (banner_alpha > 0) center(font, dismiss, view.w / 2, banner_bottom + 3, 16, 0, art.faded(parchment, banner_alpha));
+    if (banner_alpha > 0) center(font, dismiss, layout.banner_x, layout.banner_bottom + 3, 16, 0, art.faded(parchment, banner_alpha));
 
-    var toast_y = firstToastY(purse);
+    const toast_scale = layout.toast_scale;
+    const toast_height = loot_toast_height * toast_scale;
+    var toast_y = layout.toast_bottom - toast_height;
     var toast_alpha: f32 = 0;
     for (g.loot_notices.toasts.constSlice()) |entry| {
         const alpha = entry.opacity(g.loot_notices.time);
         if (alpha == 0) continue;
         const slide = 1 - calc.ease(g.loot_notices.time - entry.at, 0, sim.LootNotices.fade);
         const x = std.math.lerp(edge - loot_toast_width, view.w, slide);
-        borderedPanel(.init(x, toast_y, loot_toast_width, loot_toast_height), art.faded(panel_fill, alpha));
-        art.icon(itemIcon(entry.item), x + 24, toast_y + 23, 33, alpha);
-        label(font, entry.item.name(), x + 47, toast_y + 12, 22, 0.3, art.faded(ivory, alpha));
+        borderedPanel(.init(x, toast_y, loot_toast_width, toast_height), art.faded(panel_fill, alpha));
+        var text_x = x + 13;
+        if (itemIcon(entry.item)) |mark| {
+            art.icon(mark, x + 24, toast_y + toast_height / 2, 33 * toast_scale, alpha);
+            text_x = x + 47;
+        }
+        label(font, entry.item.name(), text_x, toast_y + 12 * toast_scale, 22 * toast_scale, 0.3, art.faded(ivory, alpha));
         if (entry.count > 1) {
             var buffer: [12]u8 = undefined;
             const count = std.fmt.bufPrintZ(&buffer, "x{d}", .{entry.count}) catch unreachable;
-            art.engravedAt(art.data, count, x + loot_toast_width - 13, .right, toast_y + 15, 17, 0, art.faded(parchment, alpha));
+            art.engravedAt(art.data, count, x + loot_toast_width - 13, .right, toast_y + 15 * toast_scale, 17 * toast_scale, 0, art.faded(parchment, alpha));
         }
-        toast_y -= loot_toast_height + loot_toast_gap;
+        toast_y -= (loot_toast_height + loot_toast_gap) * toast_scale;
         toast_alpha = @max(toast_alpha, alpha);
     }
     if (banner_alpha == 0 and toast_alpha > 0) right(font, dismiss, edge, hint_y, 16, 0, art.faded(parchment, toast_alpha));
 }
 
-test "loot banners and dismiss hints fit above the lower HUD at minimum window size" {
+test "loot banners, interaction prompts and status meters fit the lower HUD" {
     const size = @import("menu.zig").min_window;
     for ([_]View{ .{ .w = size.x, .h = size.y, .scale = 1 }, .{ .w = 1280, .h = 720, .scale = 1 } }) |view| {
         const purse = purseRect(view.w, view.h, 0);
-        const toast_top = toastTop(purse);
         const edge = purse.x + purse.width;
-        const bottom = lootBannerBottom(view, toast_top, edge);
-        const top = bottom - 2 * loot_banner_height - 8;
-        const banner = rl.Rectangle.init((view.w - loot_banner_width) / 2, top, loot_banner_width, bottom + 19 - top);
-        const toasts = rl.Rectangle.init(edge - loot_toast_width, toast_top, loot_toast_width, purse.y - toast_top);
-        try std.testing.expect(!overlaps(banner, toasts) and !overlaps(banner, equipmentSlot(view.h, 2)));
-        try std.testing.expect(top > mana_bar.y + mana_bar.height);
+        const poison_area = rl.Rectangle.init(
+            view.w / 2 - status_width / 2 - meter_border_pad,
+            view.h - poison_rise - status_label_rise,
+            status_width + 2 * meter_border_pad,
+            status_label_rise + status_height + meter_border_pad,
+        );
+        const bleed_area = rl.Rectangle.init(poison_area.x + bleed_offset, view.h - bleed_rise - status_label_rise, poison_area.width, poison_area.height);
+        for ([_]struct { popups: usize, toasts: usize }{
+            .{ .popups = 2, .toasts = 0 },
+            .{ .popups = 2, .toasts = 2 },
+            .{ .popups = 2, .toasts = sim.LootNotices.item_count },
+            .{ .popups = sim.LootNotices.item_count, .toasts = sim.LootNotices.item_count },
+        }) |count| {
+            const layout = lootLayout(view, purse, count.popups, count.toasts);
+            const text_width: f32 = 254;
+            const prompt = interactionLayout(view, purse, if (count.toasts > 0) text_width else null);
+            const prompt_width = text_width * prompt.scale;
+            const interaction = rl.Rectangle.init(prompt.x - prompt_width / 2, view.h - interaction_rise, prompt_width, 25);
+            const first = layout.bannerBounds(0);
+            const top = layout.bannerBounds(count.popups - 1).y;
+            const right_card = layout.bannerBounds(layout.banner_columns - 1);
+            const banner = rl.Rectangle.init(first.x, top, right_card.x + right_card.width - first.x, layout.banner_bottom + 19 - top);
+            try std.testing.expect(banner.x >= 0 and banner.y > mana_bar.y + mana_bar.height);
+            try std.testing.expect(!overlaps(banner, equipmentSlot(view.h, 2)) and !overlaps(banner, interaction));
+            try std.testing.expect(layout.banner_scale >= 0.45);
+            if (count.toasts > 0) {
+                const toast_height = lootStackExtent(count.toasts, loot_toast_height, loot_toast_gap) * layout.toast_scale;
+                const toasts = rl.Rectangle.init(edge - loot_toast_width, layout.toast_bottom - toast_height, loot_toast_width, toast_height);
+                try std.testing.expect(toasts.y > mana_bar.y + mana_bar.height);
+                try std.testing.expect(!overlaps(banner, toasts) and !overlaps(interaction, toasts));
+            }
+            try std.testing.expect(!overlaps(interaction, poison_area) and !overlaps(interaction, bleed_area));
+            try std.testing.expect(!overlaps(interaction, equipmentSlot(view.h, 2)));
+        }
+        try std.testing.expect(!overlaps(poison_area, bleed_area));
+        try std.testing.expect(firstToastY(purse) + loot_toast_height <= bleed_area.y);
+        try std.testing.expect(!overlaps(bleed_area, purse) and !overlaps(poison_area, equipmentSlot(view.h, 2)));
     }
 }
 
@@ -691,7 +796,7 @@ test "a sword tip only dismisses clicks inside its drawn button" {
 fn swordTip(font: rl.Font, view: View, pad: bool, hand: ?sim.progression.Hand, alpha: f32) void {
     if (alpha == 0) return;
     const box = tipFrame(view, sword_tip_height, alpha);
-    art.icon(itemIcon(.sword), box.x + 52, box.y + 46, 52, alpha);
+    art.icon(.sword, box.x + 52, box.y + 46, 52, alpha);
     label(font, if (hand == null) "Sword found" else "Sword equipped", box.x + 90, box.y + 24, tip_title_size, 0, art.faded(ivory, alpha));
     const prompts_for_input = struct {
         fn tome(comptime gamepad: bool) [:0]const u8 {
@@ -808,6 +913,37 @@ const Reveal = struct {
         return r.value;
     }
 };
+
+const StatusMeter = struct {
+    reveal: Reveal = .{},
+    fraction: f32 = 0,
+    text: [:0]const u8 = "",
+
+    fn update(status: *StatusMeter, g: *const sim.Game, text: ?[:0]const u8, fraction: f32) f32 {
+        const opacity = status.reveal.update(g, text != null);
+        if (text) |value| {
+            status.text = value;
+            status.fraction = fraction;
+        }
+        return opacity;
+    }
+
+    fn draw(status: *const StatusMeter, font: rl.Font, x: f32, y: f32, color: rl.Color, opacity: f32) void {
+        if (opacity == 0) return;
+        meter(rl.Rectangle.init(x - status_width / 2, y, status_width, status_height), status.fraction, color, 0, opacity);
+        art.engraved(font, status.text, x, y - status_label_rise, 19, 0.5, art.faded(parchment, opacity));
+    }
+};
+
+const status_width: f32 = 144;
+const status_height: f32 = 7;
+const status_label_rise: f32 = 25;
+const poison_rise: f32 = 62;
+const bleed_rise: f32 = 57;
+const bleed_offset = status_width + 16;
+const interaction_rise: f32 = 119;
+var poison_status = StatusMeter{};
+var bleed_status = StatusMeter{};
 
 const DeathReveal = struct {
     fade: Reveal = .{},
@@ -945,16 +1081,16 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     const h = view.h;
     dayDial(phase);
     const hp = @as(f32, @floatFromInt(g.hp)) / @as(f32, @floatFromInt(g.stats.maxHp()));
-    meter(health_bar, hp, if (g.poisoned()) poison else blood, health_chip.update(g, hp));
+    meter(health_bar, hp, if (g.poisoned()) poison else blood, health_chip.update(g, hp), 1);
     const sb = stamina_bar;
-    meter(sb, g.stamina / g.stats.maxStamina(), endurance, 0);
-    meter(mana_bar, g.mana / g.stats.maxMana(), mana_tint, 0);
+    meter(sb, g.stamina / g.stats.maxStamina(), endurance, 0, 1);
+    meter(mana_bar, g.mana / g.stats.maxMana(), mana_tint, 0, 1);
     if (g.mana_flash > 0 or g.stamina_flash > 0) {
         const stamina_fade = calc.ramp(g.stamina_flash, 0, sim.stamina_flash_time);
         rl.beginBlendMode(.additive);
         if (g.mana_flash > 0) smallBorder(outset(mana_bar, meter_border_pad), hudManaFlash(g.mana_flash));
         if (g.stamina_flash > 0) {
-            const amber = flashAmber(235.0 / 255.0 * stamina_fade);
+            const amber = flashAmber(calc.fromByte(235) * stamina_fade);
             smallBorder(outset(sb, meter_border_pad), amber);
         }
         rl.endBlendMode();
@@ -975,12 +1111,15 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     smallBorder(purse, .white);
     art.icon(.soul, purse.x + 16, purse.y + 15, 26, 1);
     art.engravedAt(art.data, souls, purse.x + purse.width - 10, .right, purse.y + 4, 21, 0, parchment);
-    if (g.state == .playing and g.poisoned()) {
-        const gas = g.gassed > 0;
-        const fraction = if (gas) 1 else g.poison / g.venom.duration;
-        meter(rl.Rectangle.init(w / 2 - 72, h - 62, 144, 7), fraction, poison, 0);
-        art.engraved(font, if (gas) "Poison gas" else "Poison", w / 2, h - 87, 19, 0.5, parchment);
-    }
+    const poisoned = g.state == .playing and g.poisoned();
+    const bleeding = g.state == .playing and g.ailments.bleeding > 0;
+    const gas = g.ailments.gassed > 0;
+    const poison_text: ?[:0]const u8 = if (!poisoned) null else if (gas) "Poison gas" else "Poison";
+    const poison_fraction = if (gas) 1 else if (poisoned) g.ailments.poison / g.ailments.venom.duration else 0;
+    const poison_alpha = poison_status.update(g, poison_text, poison_fraction);
+    const bleed_alpha = bleed_status.update(g, if (bleeding) "Bleeding" else null, if (bleeding) g.ailments.bleeding / g.ailments.gash.duration else 0);
+    poison_status.draw(font, w / 2, h - poison_rise, poison, poison_alpha);
+    bleed_status.draw(font, w / 2 + bleed_offset, h - bleed_rise, blood_edge, bleed_alpha);
     const hint_alpha = playtest_hint_reveal.update(g, context == .playtest and g.script.wake == null) * (1 - dying);
     if (hint_alpha > 0) {
         art.engraved(font, controls.byPad(pad, playtestHint), w / 2, h - 39, 19, 0.3, art.faded(parchment, hint_alpha));
@@ -998,7 +1137,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         .ladder => "Mount ladder",
     } else if (g.resting) |r| (if (r.listening()) "Rise" else null) else if (g.script.prompt_ready and !g.script.active and g.script.fade == 0) "Interact" else null;
     const prompt_text = if (g.climb != null)
-        (if (pad) comptime prompts.Icon.ls.text() ++ " Up / Down   Climb" else comptime controls.keyGlyph(.up) ++ " " ++ controls.keyGlyph(.down) ++ "   Climb")
+        (if (pad) comptime prompts.Icon.ls.text() ++ " Up / Down   Climb" else comptime controls.arrow_glyphs.vertical ++ "   Climb")
     else if (g.atCrystal())
         std.fmt.bufPrint(&buf, "{s}   Rise     {s}   Progression", .{ bindings.interact.hint(pad), bindings.panel.hint(pad) }) catch unreachable
     else if (action) |a|
@@ -1008,7 +1147,10 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     const prompt = interaction_prompt.update(g, prompt_text) * (1 - g.script.fade);
     if (prompt > 0) {
         const shown = std.fmt.bufPrintZ(&buf, "{s}", .{interaction_prompt.text.constSlice()}) catch unreachable;
-        art.engraved(font, shown, w / 2, h - 119, 23, 0.5, art.faded(ivory, prompt));
+        const size = 23;
+        const spacing = 0.5;
+        const layout = interactionLayout(view, purse, if (g.loot_notices.toasts.len != 0) width(font, shown, size, spacing) else null);
+        art.engraved(font, shown, layout.x, h - interaction_rise, size * layout.scale, spacing * layout.scale, art.faded(ivory, prompt));
     }
     if (g.state == .playing) drawLootNotices(font, g, pad, view, purse);
     var projector: ?retro.Projector = null;

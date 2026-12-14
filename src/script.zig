@@ -2,7 +2,7 @@ const std = @import("std");
 const allocator = std.heap.page_allocator;
 const wire_options: std.json.StringifyOptions = .{ .emit_null_optional_fields = false };
 
-pub const Id = u16;
+pub const Id = u32;
 pub const max_lines = 96;
 pub const max_triggers = 48;
 pub const max_flags = 32;
@@ -244,12 +244,26 @@ pub const Trigger = struct {
 };
 
 pub const Flag = struct { id: Id = 0, name: Label = .{} };
-pub const Record = enum { dialog_line, trigger, script_flag, script_ids };
+pub const Record = enum {
+    dialog_line,
+    trigger,
+    script_flag,
+    script_ids,
+
+    fn storage(comptime kind: Record) struct { field: []const u8, limit: usize } {
+        return switch (kind) {
+            .dialog_line => .{ .field = "lines", .limit = max_lines },
+            .trigger => .{ .field = "triggers", .limit = max_triggers },
+            .script_flag => .{ .field = "flags", .limit = max_flags },
+            .script_ids => @compileError("Script ID history does not store rows"),
+        };
+    }
+};
 
 const IdHistory = struct {
-    dialog_line: u32 = 0,
-    trigger: u32 = 0,
-    script_flag: u32 = 0,
+    dialog_line: Id = 0,
+    trigger: Id = 0,
+    script_flag: Id = 0,
 
     fn merge(history: *IdHistory, other: IdHistory) void {
         inline for (comptime std.meta.fieldNames(IdHistory)) |field| {
@@ -301,28 +315,25 @@ pub const Script = struct {
     }
 
     pub fn addLine(s: *Script, dialog: Id) !Id {
-        return s.issue(.dialog_line, &s.lines, max_lines, Line{ .dialog = dialog, .name = label(if (dialog == 0) "New conversation" else "New line") });
+        return s.issue(.dialog_line, Line{ .dialog = dialog, .name = label(if (dialog == 0) "New conversation" else "New line") });
     }
 
     pub fn addTrigger(s: *Script) !Id {
-        return s.issue(.trigger, &s.triggers, max_triggers, Trigger{ .name = label("New trigger") });
+        return s.issue(.trigger, Trigger{ .name = label("New trigger") });
     }
 
     pub fn addFlag(s: *Script) !Id {
-        return s.issue(.script_flag, &s.flags, max_flags, Flag{ .name = label("New flag") });
+        return s.issue(.script_flag, Flag{ .name = label("New flag") });
     }
 
-    fn issue(s: *Script, comptime kind: Record, records: anytype, limit: usize, record: anytype) !Id {
+    fn issue(s: *Script, comptime kind: Record, record: anytype) !Id {
+        const spec = comptime kind.storage();
+        const records = &@field(s, spec.field);
         const last = &@field(s.id_history, @tagName(kind));
-        var candidate = @max(last.*, highestId(records.items));
         var next = record;
-        while (true) {
-            candidate = std.math.add(u32, candidate, 1) catch return error.ScriptLimit;
-            next.id = @intCast(1 + (candidate - 1) % std.math.maxInt(Id));
-            if (index(records.items, next.id) == null) break;
-        }
-        try append(records, limit, next);
-        last.* = candidate;
+        next.id = std.math.add(Id, @max(last.*, highestId(records.items)), 1) catch return error.ScriptLimit;
+        try append(records, spec.limit, next);
+        last.* = next.id;
         return next.id;
     }
 
@@ -334,14 +345,12 @@ pub const Script = struct {
 
     pub fn parse(s: *Script, record: Record, raw: []const u8) !void {
         switch (record) {
-            .dialog_line => try s.parseRecord(.dialog_line, Line, &s.lines, max_lines, raw),
-            .trigger => try s.parseRecord(.trigger, Trigger, &s.triggers, max_triggers, raw),
-            .script_flag => try s.parseRecord(.script_flag, Flag, &s.flags, max_flags, raw),
             .script_ids => {
                 const parsed = try parseJson(IdHistory, raw);
                 defer parsed.deinit();
                 s.id_history.merge(parsed.value);
             },
+            inline else => |kind| try s.parseRecord(kind, raw),
         }
     }
 
@@ -352,26 +361,25 @@ pub const Script = struct {
         };
     }
 
-    fn parseRecord(s: *Script, comptime kind: Record, comptime T: type, rows: *std.ArrayListUnmanaged(T), limit: usize, raw: []const u8) !void {
-        const parsed = try parseJson(T, raw);
+    fn parseRecord(s: *Script, comptime kind: Record, raw: []const u8) !void {
+        const spec = comptime kind.storage();
+        const rows = &@field(s, spec.field);
+        const parsed = try parseJson(@TypeOf(rows.items[0]), raw);
         defer parsed.deinit();
-        try append(rows, limit, parsed.value);
+        try append(rows, spec.limit, parsed.value);
         const last = &@field(s.id_history, @tagName(kind));
         last.* = @max(last.*, parsed.value.id);
     }
 
-    const listed = [_]struct { record: Record, list: []const u8 }{
-        .{ .record = .dialog_line, .list = "lines" },
-        .{ .record = .trigger, .list = "triggers" },
-        .{ .record = .script_flag, .list = "flags" },
-    };
-
     pub fn write(s: *const Script, out: anytype) !void {
-        inline for (listed) |l| try writeRecords(l.record, @field(s, l.list).items, out);
         var history = s.id_history;
-        inline for (listed) |l| {
-            const last = &@field(history, @tagName(l.record));
-            if (last.* <= highestId(@field(s, l.list).items)) last.* = 0;
+        inline for (comptime std.enums.values(Record)) |kind| {
+            if (kind == .script_ids) continue;
+            const spec = comptime kind.storage();
+            const rows = @field(s, spec.field).items;
+            try writeRecords(kind, rows, out);
+            const last = &@field(history, @tagName(kind));
+            if (last.* <= highestId(rows)) last.* = 0;
         }
         if (!std.meta.eql(history, IdHistory{})) try writeRecords(.script_ids, &[_]IdHistory{history}, out);
     }
@@ -481,7 +489,8 @@ pub fn controlsBoulders(w: *const World, location: []const u8) bool {
         if (rule.event == .boulders_landed and sameLabel(rule.location.items(), location)) continue;
         for (rule.actions.items()) |*a| {
             if (a.kind != .collapse_boulders or !sameLabel(a.boulderLocation(rule), location)) continue;
-            if (rule.canSchedule(rule.eventLocation(w) != null)) return true;
+            if (rule.canSchedule(rule.eventLocation(w) != null) and
+                Schedule.Requirements.resolve(&w.script, rule.conditions.items()) != null) return true;
             break;
         }
     }
@@ -937,18 +946,19 @@ test "script records survive a map round trip with UTF-8, paragraph breaks and l
     try std.testing.expectError(error.InvalidScript, world.parse("version: 5\ndialog_line: {\"id\":1,\"next\":2}\n"));
 }
 
-test "an imported maximum script ID leaves unused IDs available" {
+test "script IDs above the old limit survive save and reload without reusing deleted IDs" {
     const world = @import("world.zig");
     var map = try world.parse("version: 5\ndialog_line: {\"id\":65535}\ndialog_line: {\"id\":1}\n");
     defer map.deinit();
+    map.script.removeLine(1);
     const id = try map.script.addLine(0);
-    try std.testing.expectEqual(@as(Id, 2), id);
+    try std.testing.expectEqual(@as(Id, 65536), id);
     map.script.removeLine(id);
     const encoded = try map.text();
     defer allocator.free(encoded);
     var reopened = try world.parse(encoded);
     defer reopened.deinit();
-    try std.testing.expectEqual(@as(Id, 3), try reopened.script.addLine(0));
+    try std.testing.expectEqual(@as(Id, 65537), try reopened.script.addLine(0));
 }
 
 test "deleted script IDs remain reserved after a map round trip" {
@@ -1011,6 +1021,9 @@ test "a boulder settle rule leaves its prerequisite group free to fall" {
     try rule.actions.values.append(.{ .kind = .collapse_boulders, .location = try LocationName.fromSlice("exit") });
     try std.testing.expect(!controlsBoulders(&map, "approach"));
     try std.testing.expect(controlsBoulders(&map, "exit"));
+    try rule.conditions.values.append(.{ .kind = .flag_on, .target = 0 });
+    try std.testing.expect(!controlsBoulders(&map, "exit"));
+    rule.conditions.values.len = 0;
     rule.renameLocation("approach", .{});
     try std.testing.expect(!controlsBoulders(&map, "exit"));
     rule.event = .conditions_match;

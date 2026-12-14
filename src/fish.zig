@@ -271,6 +271,7 @@ test "fish on either side of a sight boundary use their own water visibility" {
     const area = try arena.testArena();
     defer area.destroy();
     var sight = vision.Vision{};
+    defer sight.deinit();
     sight.setPhase(vision.midnight, null);
     const reach = sight.reach;
     const dark = reach + 0.5;

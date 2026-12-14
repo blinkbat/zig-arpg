@@ -5,7 +5,8 @@ const arena = @import("arena.zig");
 const terrain = arena.terrain;
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
-const sim = @import("game.zig");
+const foe_model = @import("foe.zig");
+const foes = @import("foe_kind.zig");
 const centipede = @import("twinned_centipede.zig");
 const Kind = world.Kind;
 const cave = @import("cave.zig");
@@ -75,6 +76,7 @@ pub fn bounds(kind: Kind) Bounds {
 
 // Ruins are sized by their shape, so every stone stays one size across ruins.
 pub fn defaultShape(kind: Kind) world.Shape {
+    @setEvalBranchQuota(5000);
     return switch (kind) {
         .arch => .{ .w = 1.7, .d = 0.46, .top = 3.1 },
         .pier => .{ .w = 0.75, .d = 0.7, .top = 2.4 },
@@ -197,7 +199,7 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
         .rat => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 * p.scale } }),
         .twinned_centipede => {
-            for (centipede.restingBody(sim.v(p.x, 0, p.z), sim.facingOf(p.yaw))) |joint|
+            for (centipede.restingBody(.init(p.x, 0, p.z), arena.facingOf(p.yaw))) |joint|
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
         },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
@@ -232,9 +234,9 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
             if (gate.panel()) |panel| f.add(.{ .box = panel });
         },
         // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
-        .ramp, .ladder, .fish, .trunk_bridge, .snag_bridge, .location => {},
+        .fish, .trunk_bridge, .snag_bridge, .location => {},
         .plank, .floating_plank, .floating_crate, .floating_barrel => {},
-        .cave, .vine_cave, .cliff_vines, .cave_exit => {
+        inline else => |k| if (comptime k.landform()) {} else if (comptime k.cliff()) {
             const edge = terrain.cliffCells(p, floor.hx, floor.hz) orelse return f;
             const x, const z = edge.pointAt(p.x, p.z);
             f.add(.{ .box = .{
@@ -245,9 +247,8 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
                 .top = cave.height,
                 .turn = .{ .s = edge.dx, .c = edge.dz },
             } });
-        },
-        inline else => |k| if (comptime arena.foeKind(k)) |foe|
-            f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = sim.tuning(foe).girth } })
+        } else if (comptime arena.foeKind(k)) |foe|
+            f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = foe_model.tuning(foe).girth } })
         else
             @compileError("no placement footprint for " ++ @tagName(k)),
     }
@@ -335,13 +336,13 @@ pub const Census = struct {
     pub fn add(c: *Census, kind: Kind) void {
         const cap = arena.PlacementCap.of(kind) orelse return;
         c.counts.getPtr(cap).* += 1;
-        if (arena.foeKind(kind)) |foe| c.bodies += sim.slotsFor(foe);
+        if (arena.foeKind(kind)) |foe| c.bodies += foe.slotsNeeded();
     }
 
     pub fn full(c: *const Census, kind: Kind) bool {
         const cap = arena.PlacementCap.of(kind) orelse return false;
-        const bodies = if (arena.foeKind(kind)) |foe| c.bodies + sim.slotsFor(foe) else 0;
-        return c.counts.get(cap) + 1 > cap.limit() or bodies > sim.foe_slots;
+        const bodies = if (arena.foeKind(kind)) |foe| c.bodies + foe.slotsNeeded() else 0;
+        return c.counts.get(cap) + 1 > cap.limit() or bodies > foes.slots;
     }
 };
 
@@ -548,12 +549,13 @@ test "a census refuses exactly what counting the map refuses" {
     defer map.deinit();
     for (0..arena.max_braziers - 1) |i| _ = try map.add(.{ .kind = .brazier, .x = @as(f32, @floatFromInt(i)) * 2, .z = 0 });
     var spawns: usize = 0;
-    while (spawns + sim.slotsFor(.slime) <= sim.foe_slots - 1) : (spawns += sim.slotsFor(.slime)) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 4 });
+    const slime_slots = foes.Kind.slime.slotsNeeded();
+    while (spawns + slime_slots <= foes.slots - 1) : (spawns += slime_slots) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 4 });
     var census = Census.of(&map);
     for (std.enums.values(Kind)) |kind| {
         var counted = map.placements.items.len;
         for (map.placements.items) |p| counted -= @intFromBool(arena.PlacementCap.of(p.kind) != arena.PlacementCap.of(kind) or arena.PlacementCap.of(kind) == null);
-        const by_hand = if (arena.PlacementCap.of(kind)) |cap| counted + 1 > cap.limit() or (cap == .spawns and spawns + sim.slotsFor(arena.foeKind(kind).?) > sim.foe_slots) else false;
+        const by_hand = if (arena.PlacementCap.of(kind)) |cap| counted + 1 > cap.limit() or (cap == .spawns and spawns + arena.foeKind(kind).?.slotsNeeded() > foes.slots) else false;
         try std.testing.expectEqual(by_hand, census.full(kind));
     }
     _ = try map.add(.{ .kind = .brazier, .x = 40, .z = 0 });
@@ -583,6 +585,6 @@ test "foes are refused once their splits would overflow the foe slots" {
     while (!Census.of(&map).full(.slime)) _ = try map.add(.{ .kind = .slime, .x = 0, .z = 0 });
     var spawns: std.BoundedArray(arena.Spawn, arena.max_spawns) = .{};
     for (map.placements.items) |p| try spawns.append(arena.spawnOf(p));
-    try std.testing.expect(sim.slotsNeeded(spawns.constSlice()) <= sim.foe_slots);
-    try std.testing.expect(sim.slotsNeeded(spawns.constSlice()) + sim.slotsNeeded(&.{spawns.get(0)}) > sim.foe_slots);
+    try std.testing.expect(arena.spawnSlotsNeeded(spawns.constSlice()) <= foes.slots);
+    try std.testing.expect(arena.spawnSlotsNeeded(spawns.constSlice()) + spawns.get(0).kind.slotsNeeded() > foes.slots);
 }

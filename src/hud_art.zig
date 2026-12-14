@@ -190,7 +190,11 @@ pub fn frame(cx: f32, cy: f32, ornate: bool, opacity: f32) void {
 
 fn shadow(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, color: C) void {
     const offset = @max(1, @floor(size / 14)) + 1;
-    rl.drawTextEx(font, s, V.init(x + offset, y + offset), size, spacing, C.init(0, 0, 0, @intCast(@as(u16, color.a) * 200 / 255)));
+    rl.drawTextEx(font, s, V.init(x + offset, y + offset), size, spacing, shadowColor(color));
+}
+
+fn shadowColor(color: C) C {
+    return C.init(0, 0, 0, @intCast(@as(u16, color.a) * 200 / 255));
 }
 
 // Engraved glyphs brighten above this fraction of their size and darken below it.
@@ -227,7 +231,7 @@ pub fn engraved(font: rl.Font, s: [:0]const u8, cx: f32, y: f32, size: f32, spac
 
 pub fn engravedAt(font: rl.Font, s: [:0]const u8, at: f32, anchor: Align, y: f32, size: f32, spacing: f32, color: C) void {
     var x = alignX(font, s, at, size, spacing, anchor);
-    if (prompts.has(s)) return prompts.draw(font, s, V.init(x, y), size, spacing, color, C.init(0, 0, 0, @intCast(@as(u16, color.a) * 200 / 255)));
+    if (prompts.has(s)) return prompts.draw(font, s, V.init(x, y), size, spacing, color, shadowColor(color));
     shadow(font, s, x, y, size, spacing, color);
     const scale = size / @as(f32, @floatFromInt(font.baseSize));
     const tw: f32 = @floatFromInt(font.texture.width);

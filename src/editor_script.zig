@@ -49,7 +49,7 @@ const Pick = struct {
     fn searchable(pick: Pick) bool {
         return switch (pick.kind) {
             .line, .portrait, .branch, .choice_branch, .choice_flag, .location, .action_location, .condition_target, .action_target => true,
-            else => false,
+            .event, .condition_kind, .action_kind, .delay => false,
         };
     }
 };
@@ -187,7 +187,7 @@ pub const Workspace = struct {
                 return .none;
             }
             if (edit.update(control.ctrlDown())) {
-                if (edit.valid()) try s.apply(e, .apply_text);
+                if (edit.valid()) s.applyNoticed(e, .apply_text);
                 return .none;
             }
         } else if (frame.menu.pause or (frame.menu.back and !(s.picker != null and rl.isKeyPressed(.backspace)))) {
@@ -225,16 +225,20 @@ pub const Workspace = struct {
         if (!frame.menu.mouse_pressed and !choose_match) return .none;
         var pass = Pass{ .view = view, .pointer = pointer, .click = frame.menu.mouse_pressed, .confirm_match = choose_match };
         s.paint(w, &pass, null);
-        if (pass.command) |command| s.apply(e, command) catch |err| {
+        if (pass.command) |command| s.applyNoticed(e, command);
+        return .none;
+    }
+
+    fn applyNoticed(s: *Workspace, e: *Editor, command: Command) void {
+        s.apply(e, command) catch |err| {
             s.notice = switch (err) {
                 error.ScriptLimit, error.Overflow => "This map has reached its script limit.",
                 else => "The script change could not be applied.",
             };
         };
-        return .none;
     }
 
-    fn fieldText(s: *const Workspace, data: *const script.Script, field: Field, color: *[7]u8) []const u8 {
+    fn fieldText(s: *const Workspace, data: *const script.Script, field: Field, color: *ColorText) []const u8 {
         return switch (s.page) {
             .dialogue => source(data.line(s.line_id).?, field, color),
             .triggers => triggerText(&data.triggers.items[script.Script.index(data.triggers.items, s.selected).?], field),
@@ -287,7 +291,7 @@ pub const Workspace = struct {
                 return;
             },
             .text => |field| {
-                var color: [7]u8 = undefined;
+                var color: ColorText = undefined;
                 s.edit = Edit.init(field, s.fieldText(&e.map.script, field, &color));
                 if (isBackground(field)) s.edit.?.all = true;
                 while (rl.getCharPressed() > 0) {}
@@ -310,7 +314,7 @@ pub const Workspace = struct {
         }
         if (command == .apply_text) {
             const edit = &s.edit.?;
-            var color: [7]u8 = undefined;
+            var color: ColorText = undefined;
             if (std.mem.eql(u8, s.fieldText(&e.map.script, edit.field, &color), edit.bytes.constSlice())) {
                 s.edit = null;
                 return;
@@ -383,7 +387,7 @@ pub const Workspace = struct {
                             .branch => line.next = @intCast(v),
                             .choice_branch => line.choices.values.slice()[s.picker.?.index].next = @intCast(v),
                             .choice_flag => line.choices.values.slice()[s.picker.?.index].set_flag = @intCast(v),
-                            else => unreachable,
+                            .line, .event, .location, .action_location, .condition_kind, .condition_target, .action_kind, .action_target, .delay => unreachable,
                         },
                         else => unreachable,
                     }
@@ -1066,7 +1070,7 @@ const Edit = struct {
             .name, .speaker, .title => script.Label.max,
             .prose => script.Prose.max,
             .choice => script.Caption.max,
-            .background_top, .background_bottom => 7,
+            .background_top, .background_bottom => @typeInfo(ColorText).array.len,
         };
     }
 
@@ -1215,6 +1219,8 @@ const Edit = struct {
 };
 
 const Seconds = @FieldType(script.Action, "seconds");
+const color_format = "#{X:0>6}";
+const ColorText = [std.fmt.count(color_format, .{std.math.maxInt(u24)})]u8;
 const SecondsLabel = [std.fmt.count("{d} seconds", .{std.math.maxInt(Seconds)})]u8;
 
 fn secondsLabel(buffer: *SecondsLabel, seconds: Seconds) []const u8 {
@@ -1238,13 +1244,13 @@ fn parseBackground(input: []const u8) ?u24 {
     return std.fmt.parseInt(u24, digits, 16) catch null;
 }
 
-fn source(line: *const script.Line, field: Field, color: *[7]u8) []const u8 {
+fn source(line: *const script.Line, field: Field, color: *ColorText) []const u8 {
     return switch (field.kind) {
         .name => line.name.items(),
         .speaker => line.speaker.items(),
         .prose => line.text.items(),
         .choice => line.choices.items()[field.index].text.items(),
-        .background_top, .background_bottom => |kind| std.fmt.bufPrint(color, "#{X:0>6}", .{if (kind == .background_top) line.style().background_top else line.style().background_bottom}) catch unreachable,
+        .background_top, .background_bottom => |kind| std.fmt.bufPrint(color, color_format, .{if (kind == .background_top) line.style().background_top else line.style().background_bottom}) catch unreachable,
         .title => unreachable,
     };
 }
@@ -1287,7 +1293,7 @@ fn setTrigger(w: *const World, rule: *script.Trigger, pick: Pick, value: u32) vo
         .action_kind => rule.actions.values.slice()[pick.index] = .{ .kind = @enumFromInt(value) },
         .action_target => rule.actions.values.slice()[pick.index].target = @intCast(value),
         .delay => rule.actions.values.slice()[pick.index].seconds = @intCast(value),
-        else => unreachable,
+        .line, .portrait, .branch, .choice_branch, .choice_flag => unreachable,
     }
 }
 
@@ -1372,7 +1378,7 @@ test "location links use the current name and the full placement ID" {
     const world = @import("world.zig");
     var e = Editor.init(null);
     defer e.deinit();
-    e.map.next_id = @as(u32, std.math.maxInt(Id)) + 1;
+    e.map.next_id = 65_536;
     const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .shape = .{ .w = 3, .d = 2 }, .location_name = world.boundedName("crossing") });
     e.select(id, false);
     try e.editLocationName(id, "bridge");
