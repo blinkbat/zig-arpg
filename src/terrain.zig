@@ -155,20 +155,41 @@ pub const WaterKind = enum {
     murkwater,
 
     const offset = level_count;
+    const clear_shallows = dry + 1;
+    const murk_shallows = dry + 2;
 
     pub fn store(kind: WaterKind, level: i8) i8 {
         return if (kind == .murkwater) level + offset else level;
     }
 
-    pub fn fromStored(value: i8) WaterKind {
-        return if (value > max_level) .murkwater else .clear;
+    pub const Stored = union(enum) {
+        dry,
+        pond: struct { kind: WaterKind, level: i8 },
+        shallow: WaterKind,
+    };
+
+    pub fn decode(value: i8) Stored {
+        return switch (value) {
+            dry => .dry,
+            clear_shallows => .{ .shallow = .clear },
+            murk_shallows => .{ .shallow = .murkwater },
+            else => if (value > max_level)
+                .{ .pond = .{ .kind = .murkwater, .level = value - offset } }
+            else
+                .{ .pond = .{ .kind = .clear, .level = value } },
+        };
     }
 
-    pub fn storedLevel(value: i8) i8 {
-        return if (fromStored(value) == .murkwater) value - offset else value;
+    pub fn storeShallow(kind: WaterKind) i8 {
+        return if (kind == .clear) clear_shallows else murk_shallows;
+    }
+
+    pub fn isShallow(value: i8) bool {
+        return decode(value) == .shallow;
     }
 };
-pub const water_drop: f32 = 0.25;
+pub const water_drop: f32 = 0.35;
+pub const shallow_depth: f32 = 0.15;
 pub const max_ramps = 64;
 pub const max_ladders = 32;
 pub const LadderId = i8;
@@ -506,32 +527,49 @@ pub fn cliffCells(p: world.Placement, hx: f32, hz: f32) ?CliffEdge {
     return .{ .foot = foot, .top = top, .dx = dx, .dz = dz };
 }
 
-fn placementHeight(w: *const world.World, ground: ?*const Ground, c: usize) f32 {
-    if (ground) |g| return g.cells[c].y;
-    const at = center(c);
-    var n = w.placements.items.len;
-    while (n > 0) {
-        n -= 1;
-        const p = &w.placements.items[n];
+const cliff_cells = 1 + grid_steps.len;
+
+fn placementHeights(w: *const world.World, ground: ?*const Ground, cells: [cliff_cells]?usize) [cliff_cells]f32 {
+    var heights: [cliff_cells]f32 = @splat(0);
+    if (ground) |g| {
+        for (cells, &heights) |cell_index, *height| {
+            height.* = if (cell_index) |c| g.cells[c].y else 0;
+        }
+        return heights;
+    }
+    var points: [cliff_cells]?Point = @splat(null);
+    for (cells, &points, &heights) |cell_index, *point, *height| {
+        const c = cell_index orelse continue;
+        point.* = center(c);
+        height.* = bedHeight(levelRise(w.terrain.levels[c]), WaterKind.isShallow(w.terrain.water[c]));
+    }
+    for (w.placements.items) |*p| {
         if (p.kind != .ramp) continue;
         const box = Ramp.footprint(p);
-        if (!box.contains(at[0], at[1])) continue;
-        const ramp = Ramp.fromFootprint(&w.terrain, box) orelse continue;
-        return ramp.rise(at);
+        var ramp: ?Ramp = null;
+        for (points, &heights) |point, *height| {
+            const at = point orelse continue;
+            if (!box.contains(at[0], at[1])) continue;
+            if (ramp == null) ramp = Ramp.fromFootprint(&w.terrain, box) orelse break;
+            height.* = ramp.?.rise(at);
+        }
     }
-    return levelRise(w.terrain.levels[c]);
+    return heights;
 }
 
 pub fn facingUp(w: *const world.World, ground: ?*const Ground, x: f32, z: f32) ?f32 {
     const here = floorCell(x, z, w.halfX(), w.halfZ()) orelse return null;
     const m = center(here);
-    const height = placementHeight(w, ground, here);
+    var cells: [cliff_cells]?usize = undefined;
+    cells[0] = here;
+    for (grid_steps, cells[1..]) |step_ij, *nearby| nearby.* = neighbor(here, step_ij[0], step_ij[1]);
+    const heights = placementHeights(w, ground, cells);
     var best: ?f32 = null;
     var score: f32 = climb;
-    for (grid_steps) |step_ij| {
-        const n = neighbor(here, step_ij[0], step_ij[1]) orelse continue;
+    for (grid_steps, cells[1..], heights[1..]) |step_ij, nearby, top_height| {
+        if (nearby == null) continue;
         const d = [2]f32{ @floatFromInt(step_ij[0]), @floatFromInt(step_ij[1]) };
-        const lift = placementHeight(w, ground, n) - height;
+        const lift = top_height - heights[0];
         // Nearer edges win ties, so the ladder faces the wall under the cursor.
         const near = 0.01 * ((x - m[0]) * d[0] + (z - m[1]) * d[1]);
         if (lift + near > score) {
@@ -540,6 +578,26 @@ pub fn facingUp(w: *const world.World, ground: ?*const Ground, x: f32, z: f32) ?
         }
     }
     return best;
+}
+
+fn bedHeight(authored_height: f32, shallow: bool) f32 {
+    return if (shallow) authored_height - shallow_depth else authored_height;
+}
+
+test "cliff placement before a terrain rebuild accounts for the shallow bed" {
+    var map = world.World{};
+    defer map.deinit();
+    const east = cellAt(0.75, 0.25).?;
+    const north = cellAt(0.25, 0.75).?;
+    map.terrain.levels[east] = 1;
+    map.terrain.levels[north] = 1;
+    map.terrain.water[east] = WaterKind.clear.storeShallow();
+    const ground = try std.testing.allocator.create(Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.buildEditorSurface(&map);
+    const rebuilt = facingUp(&map, ground, 0.25, 0.25);
+    try std.testing.expectEqual(masonry.Turn.yawFacing(0, 1), rebuilt.?);
+    try std.testing.expectEqual(rebuilt, facingUp(&map, null, 0.25, 0.25));
 }
 
 pub fn rampYaw(g: *const Ground, x: f32, z: f32, reach: f32) ?f32 {
@@ -555,6 +613,7 @@ pub const Cell = struct {
     gz: f32 = 0,
     water: f32 = -std.math.inf(f32),
     wet: bool = false,
+    shallow: bool = false,
     water_kind: WaterKind = .clear,
     cover: Cover = .base,
     border: Border = .inherit,
@@ -566,6 +625,10 @@ pub const Cell = struct {
 
     pub fn sloped(k: Cell) bool {
         return k.gx != 0 or k.gz != 0;
+    }
+
+    fn flooded(k: Cell) bool {
+        return k.wet and !k.shallow;
     }
 
     pub fn low(k: Cell) f32 {
@@ -603,11 +666,11 @@ const Spread = struct {
     leaked: bool = false,
 
     fn joins(a: Cell, b: Cell, d: [2]isize, surface: f32) bool {
-        if (!a.sloped() and !b.sloped()) return b.y < surface;
+        if (!a.sloped() and !b.sloped()) return (if (b.shallow) b.water else b.y) < surface;
         const along_x = d[0] != 0;
         const offset = @as(f32, @floatFromInt(if (along_x) d[0] else d[1])) * (cell / 2);
         const first = a.edge(along_x, offset);
-        const second = b.edge(along_x, -offset);
+        const second = if (b.shallow) [2]f32{ b.water, b.water } else b.edge(along_x, -offset);
         if ((first[0] < surface and second[0] < surface) or (first[1] < surface and second[1] < surface)) return true;
         if (@min(first[0], first[1]) >= surface or @min(second[0], second[1]) >= surface) return false;
         const a_crossing = (surface - first[0]) / (first[1] - first[0]);
@@ -654,7 +717,11 @@ const Spread = struct {
                 const m = next orelse continue;
                 const k = g.cells[m];
                 if (!joins(from_cell, k, d, surface)) continue;
-                if (!only_body or (k.wet and k.water == surface)) {
+                if (!only_body and k.shallow) {
+                    s.leaked = true;
+                    return;
+                }
+                if (!only_body or (k.flooded() and k.water == surface)) {
                     if (s.seen.isSet(m)) continue;
                     s.seen.set(m);
                     s.cells[s.len] = @intCast(m);
@@ -860,6 +927,8 @@ pub const Ground = struct {
         g.hz = w.halfZ();
         var water_window = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
         var shape_window = water_window;
+        var pond_seeds = CellSet.empty;
+        var has_ponds = false;
         const base_levels: [side]i8 = @splat(0);
         const base_water: [side]i8 = @splat(dry);
         const base_cover: [side]Cover = @splat(Cover.base);
@@ -877,13 +946,23 @@ pub const Ground = struct {
                 @memcpy(samples, &base_cells);
                 continue;
             }
-            for (samples, levels, waters, covers, borders, 0..) |*k, level, water, cover, border, i| {
+            for (samples, levels, waters, covers, borders, 0..) |*k, level, stored, cover, border, i| {
                 const y = levelRise(level);
-                const filled = water != dry;
-                const surface = if (filled) waterRise(WaterKind.storedLevel(water)) else -std.math.inf(f32);
-                k.* = .{ .y = y, .water = surface, .wet = filled and surface > y, .water_kind = WaterKind.fromStored(water), .cover = cover, .border = border };
-                if (filled) water_window.include(i, j);
-                if (y != 0) shape_window.include(i, j);
+                const water = WaterKind.decode(stored);
+                const shallow = water == .shallow;
+                const bed = bedHeight(y, shallow);
+                const surface, const kind = switch (water) {
+                    .dry => .{ -std.math.inf(f32), WaterKind.clear },
+                    .pond => |pond| surface: {
+                        pond_seeds.set(index(i, j));
+                        has_ponds = true;
+                        break :surface .{ waterRise(pond.level), pond.kind };
+                    },
+                    .shallow => |kind| .{ y, kind },
+                };
+                k.* = .{ .y = bed, .water = surface, .wet = surface > bed, .shallow = shallow, .water_kind = kind, .cover = cover, .border = border };
+                if (water != .dry) water_window.include(i, j);
+                if (bed != 0) shape_window.include(i, j);
             }
         }
         for (w.placements.items) |p| {
@@ -892,6 +971,10 @@ pub const Ground = struct {
             var it = r.cells();
             while (it.next()) |c| {
                 const k = &g.cells[c];
+                if (k.shallow) {
+                    k.shallow = false;
+                    k.water = -std.math.inf(f32);
+                }
                 k.y = r.rise(center(c));
                 k.gx = if (r.axis == .x) r.slope() else 0;
                 k.gz = if (r.axis == .z) r.slope() else 0;
@@ -902,7 +985,7 @@ pub const Ground = struct {
         }
         g.water_window = if (water_window.isEmpty()) null else water_window;
         g.shape_window = if (shape_window.isEmpty()) null else shape_window;
-        g.stranded_water = if (g.water_window) |window| g.drainLeaks(window, &grid.water) else false;
+        g.stranded_water = has_ponds and g.drainLeaks(&pond_seeds);
         g.flat = true;
         g.lowest = 0;
         g.highest = 0;
@@ -1068,7 +1151,7 @@ pub const Ground = struct {
         var cells = Window.floor(g.hx, g.hz).cells();
         while (cells.next()) |c| {
             const m = center(c);
-            if (g.cells[c].wet or !onFloor(c, g.hx, g.hz)) continue;
+            if (g.cells[c].flooded() or !onFloor(c, g.hx, g.hz)) continue;
             if (walkable.contains(m[0], m[1])) {
                 const i, const j = coords(c);
                 if (i < shaped.i0 or i > shaped.i1 or j < shaped.j0 or j > shaped.j1 or !g.routeObstacles(c)) continue;
@@ -1271,12 +1354,12 @@ pub const Ground = struct {
     }
 
     // Water stands only where ground holds it on every side; a body that runs off dries whole.
-    fn drainLeaks(g: *Ground, window: Window, water: *const [count]i8) bool {
+    fn drainLeaks(g: *Ground, seeds: *const CellSet) bool {
         var s = Spread{};
-        var cells = window.cells();
+        var cells = seeds.bits.iterator(.{});
         var stranded = false;
         while (cells.next()) |c| {
-            if (water[c] == dry or s.seen.isSet(c)) continue;
+            if (s.seen.isSet(c)) continue;
             const k = g.cells[c];
             if (!k.wet) {
                 stranded = true;
@@ -1300,14 +1383,16 @@ pub const Ground = struct {
 
     pub fn fillAt(g: *const Ground, grid: *Grid, x: f32, z: f32, kind: WaterKind) bool {
         const c = g.surfaceCell(x, z) orelse return false;
+        const water = WaterKind.decode(grid.water[c]);
+        if (water == .shallow) return false;
         const k = g.cells[c];
         const height = k.at(c, x, z);
         const surface = Sample{ .k = k, .y = height };
-        if (surface.submerged()) {
+        if (water == .pond and surface.submerged()) {
             if (k.water_kind == kind) return true;
             var s = Spread{};
             s.run(g, c, k.water, true);
-            const value = kind.store(WaterKind.storedLevel(grid.water[c]));
+            const value = kind.store(water.pond.level);
             for (s.body()) |b| grid.water[b] = value;
             return true;
         }
@@ -1315,6 +1400,7 @@ pub const Ground = struct {
     }
 
     fn fillAbove(g: *const Ground, grid: *Grid, at: usize, height: f32, kind: WaterKind, comptime limit: enum { lowest, brim }) bool {
+        if (WaterKind.isShallow(grid.water[at])) return false;
         var s = Spread{};
         var best: ?i8 = null;
         var level = min_level;
@@ -1334,7 +1420,7 @@ pub const Ground = struct {
 
     pub fn drain(g: *const Ground, grid: *Grid, at: usize) bool {
         const k = g.cells[at];
-        if (!k.wet) return false;
+        if (!k.flooded()) return false;
         var s = Spread{};
         s.run(g, at, k.water, true);
         for (s.body()) |c| grid.water[c] = dry;
@@ -1347,6 +1433,10 @@ pub const Ground = struct {
 
         fn submerged(s: Sample) bool {
             return s.k.wet and s.y < s.k.water;
+        }
+
+        fn flooded(s: Sample) bool {
+            return !s.k.shallow and s.submerged();
         }
 
         pub fn top(s: Sample) f32 {
@@ -1387,9 +1477,22 @@ pub const Ground = struct {
         return g.waterKindAt(x, z) != null;
     }
 
+    pub fn deepWaterAt(g: *const Ground, x: f32, z: f32) bool {
+        const s = g.sample(x, z) orelse return false;
+        return s.flooded();
+    }
+
     pub fn waterKindAt(g: *const Ground, x: f32, z: f32) ?WaterKind {
         const s = g.sample(x, z) orelse return null;
         return if (s.submerged()) s.k.water_kind else null;
+    }
+
+    pub const Shallows = struct { kind: WaterKind, surface: f32 };
+
+    pub fn shallowsAt(g: *const Ground, x: f32, z: f32) ?Shallows {
+        if (g.water_window == null) return null;
+        const s = g.sample(x, z) orelse return null;
+        return if (s.k.shallow) .{ .kind = s.k.water_kind, .surface = s.k.water } else null;
     }
 
     pub fn submergedSegment(g: *const Ground, from: Point, to: Point) bool {
@@ -1470,7 +1573,7 @@ pub const Ground = struct {
         const limit = g.cells[c].y + climb;
         for (j -| 1..@min(side, j + 2)) |z| {
             for (row(&g.cells, z)[i -| 1..@min(side, i + 2)]) |k| {
-                if (k.wet or k.upperBound() > limit) return true;
+                if (k.flooded() or k.upperBound() > limit) return true;
             }
         }
         return false;
@@ -1485,7 +1588,7 @@ pub const Ground = struct {
     pub fn seat(g: *const Ground, p: world.Placement) world.Placement {
         var out = p;
         if (g.sample(p.x, p.z)) |s| {
-            out.lift += if (p.kind.floating()) @max(s.y, s.top() - @import("wreck.zig").draft(p.kind) * p.scale) else s.y;
+            out.lift += if (p.kind == .fireflies) s.top() else if (p.kind.floating()) @max(s.y, s.top() - @import("wreck.zig").draft(p.kind) * p.scale) else s.y;
         }
         return out;
     }
@@ -1559,12 +1662,12 @@ pub const Ground = struct {
 
     fn contact(g: *const Ground, c: usize, x: *f32, z: *f32, radius: f32, height: f32, comptime mode: ContactMode) bool {
         const k = g.cells[c];
-        if (mode == .walk and k.wet and k.sloped()) {
+        if (mode == .walk and k.flooded() and k.sloped()) {
             if (clippedCell(k, c, k.water, true)) |flooded| {
                 if (pushOut(x, z, radius, flooded)) return true;
             }
         }
-        const limit = if (mode == .walk and k.wet and !k.sloped()) -std.math.inf(f32) else height;
+        const limit = if (mode == .walk and k.flooded() and !k.sloped()) -std.math.inf(f32) else height;
         const rect = clippedCell(k, c, limit, mode == .below);
         if (g.corners[c] == 0) return pushOut(x, z, radius, rect orelse return false);
         var rim: std.BoundedArray(Point, max_rim_points) = .{};
@@ -1572,7 +1675,7 @@ pub const Ground = struct {
             if (g.bend(c, n)) |b| {
                 const outer = g.cells[b.outside];
                 const outer_contact = switch (mode) {
-                    .walk => outer.wet or outer.y > height,
+                    .walk => outer.flooded() or outer.y > height,
                     .below => outer.y < height,
                     .above => outer.y > height,
                 };
@@ -1648,7 +1751,7 @@ pub const Ground = struct {
         return false;
     }
 
-    // A walker starting at `a.y` can follow the straight line to `b`: no rise past its stride and no water.
+    // A walker starting at `a.y` can follow the straight line to `b` without a steep rise or deep water.
     pub fn direct(g: *const Ground, a: [3]f32, b: [2]f32) bool {
         if (g.flat) return true;
         var h = a[1];
@@ -1664,7 +1767,7 @@ pub const Ground = struct {
                 null;
             const r: f32 = if (base) |c| height: {
                 const s = g.sampleInCell(c, p);
-                if (s.submerged()) return false;
+                if (s.flooded()) return false;
                 break :height s.y;
             } else 0;
             if (r > h + stride_reach) return false;
@@ -1832,7 +1935,7 @@ pub const Paths = struct {
     }
 
     fn open(g: *const Ground, c: usize) bool {
-        return onFloor(c, g.hx, g.hz) and !g.cells[c].wet and !g.route_blocked.isSet(c);
+        return onFloor(c, g.hx, g.hz) and !g.cells[c].flooded() and !g.route_blocked.isSet(c);
     }
 
     // A body can stand over the dry strip of a closed ramp cell: it routes from the open neighbour level with it.
@@ -2211,6 +2314,17 @@ pub fn paint(w: *world.World, x0: f32, x1: f32, z0: f32, z1: f32, level: i8) voi
     };
 }
 
+// Where ground climbing along x between `lo` and `hi` on row `z` meets the waterline of a pond at `level`.
+pub fn waterlineX(g: *const Ground, z: f32, lo: f32, hi: f32, level: i8) f32 {
+    var below = lo;
+    var above = hi;
+    for (0..32) |_| {
+        const mid = (below + above) / 2;
+        if (g.rise(mid, z) < waterRise(level)) below = mid else above = mid;
+    }
+    return (below + above) / 2;
+}
+
 test "editor surface skips sight bounds and keeps ramp, cliff and water data" {
     var map = try world.loadBundled(world.terrain_fixture);
     defer map.deinit();
@@ -2445,13 +2559,15 @@ test "a ramp emerges from water within a cell for picking, clearance and routing
     _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
     const g = testGround(&w);
     defer std.testing.allocator.destroy(g);
-    const wet_x = 5.1;
-    const dry_x = 5.35;
+    const shore = waterlineX(g, 0.25, 4, 6, 0);
+    const c = cellAt(shore, 0.25).?;
+    const wet_x = shore - (shore - (center(c)[0] - cell / 2)) / 4;
+    const dry_x = (shore + center(c)[0] + cell / 2) / 2;
     try std.testing.expect(!g.fillAt(&w.terrain, dry_x, 0.25, .clear));
     try std.testing.expect(g.fillAt(&w.terrain, wet_x, 0.25, .clear));
     g.build(&w);
-    const c = cellAt(dry_x, 0.25).?;
     try std.testing.expectEqual(c, cellAt(wet_x, 0.25).?);
+    try std.testing.expectEqual(c, cellAt(dry_x, 0.25).?);
     try std.testing.expect(g.wet(wet_x, 0.25) and !g.wet(dry_x, 0.25));
     try std.testing.expectEqual(waterRise(0), g.top(wet_x, 0.25));
     try std.testing.expectEqual(g.rise(dry_x, 0.25), g.top(dry_x, 0.25));
@@ -2460,7 +2576,7 @@ test "a ramp emerges from water within a cell for picking, clearance and routing
     var x: f32 = wet_x;
     var z: f32 = 0.25;
     _ = g.push(&x, &z, 0.02, climb);
-    try std.testing.expectApproxEqAbs(@as(f32, 5.1875 + 0.02), x, 0.0001);
+    try std.testing.expectApproxEqAbs(shore + 0.02, x, 0.0001);
     const m = center(c);
     try std.testing.expect(!g.clear(m[0], m[1], test_radius, climb));
     try std.testing.expect(!Paths.open(g, c));
@@ -2519,20 +2635,23 @@ test "a body on the dry strip of a flooded ramp cell routes from the open cell l
     var w = world.World{};
     defer w.deinit();
     paint(&w, -4, 4, -3, 3, -1);
-    _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 1 } });
+    _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
     const g = testGround(&w);
     defer std.testing.allocator.destroy(g);
     try std.testing.expect(g.fillAt(&w.terrain, 0, 0, .clear));
     g.build(&w);
     const radius = test_radius;
-    const body = [3]f32{ 5.96, 0, 0.25 };
+    const shore = waterlineX(g, 0.25, 4, 7, 0);
+    const edge = center(cellAt(shore, 0.25).?)[0] + cell / 2;
+    const body = [3]f32{ edge - 0.04, 0, 0.25 };
+    try std.testing.expect(body[0] - shore > radius);
     const here = [3]f32{ body[0], g.rise(body[0], body[2]), body[2] };
     try std.testing.expect(g.clear(here[0], here[2], radius, climb));
     const raw = cellAt(here[0], here[2]).?;
     try std.testing.expect(!Paths.open(g, raw));
     const anchor = Paths.cellOf(g, here).?;
     try std.testing.expect(Paths.open(g, anchor));
-    try std.testing.expectEqual(cellAt(6.25, 0.25).?, anchor);
+    try std.testing.expectEqual(cellAt(edge + cell / 2, 0.25).?, anchor);
     var route = Paths{};
     defer route.deinit();
     try route.build(g, cellAt(7.75, 2.25).?, false);
@@ -2788,7 +2907,7 @@ test "a ramp holds a pond below its dry crest at the floor rim" {
     g.build(&w);
     try std.testing.expect(g.wet(2.75, -0.25) and !g.wet(3, -0.25));
 
-    w.floor_w = 5.75;
+    w.floor_w = 2 * (waterlineX(g, -0.25, 1.5, 3, 2) - cell / 8);
     g.build(&w);
     try std.testing.expect(g.stranded_water and !g.wet(2.75, -0.25));
 }

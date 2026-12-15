@@ -11,6 +11,7 @@ const sim = @import("game.zig");
 const chest_model = @import("chest.zig");
 const crystal_model = @import("crystal.zig");
 const fish = @import("fish.zig");
+const firefly = @import("firefly.zig");
 const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
@@ -49,6 +50,7 @@ pub fn placementBound(p: Placement) Bound {
         .bird => .{ 0.64 * s, 0.54 * s },
         .rat => .{ 0.2 * s, 0.3 * s },
         .fish => .{ 0.3, fish.tether * s },
+        .fireflies => .{ 2 * firefly.flight_height, @max(0.35, firefly.flight_radius * s) },
         .arch, .pier, .wall => .{ p.shape.top, @max(p.shape.w, p.shape.top / 2) },
         .brazier => .{ 0.75 * s, 0.5 * s },
         .gate => .{ arena.lintel_y + arena.lintel_size.y / 2, arena.pillar_x + arena.pillar_width / 2 },

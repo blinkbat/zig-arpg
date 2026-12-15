@@ -45,6 +45,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
         .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
         .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
+        .fireflies => .{ .target_y = 0.55, .height = 1.65, .width = 2.5 },
         .bloat => .{ .target_y = 1.26, .height = 2.1, .width = 2.3 },
         .golem => .{ .target_y = 1.2 * golem_model.scale, .height = 2.8 * golem_model.scale, .width = 3.3 * golem_model.scale },
         .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
@@ -376,7 +377,7 @@ pub const Viewer = struct {
                     try hero.build(&rig, false, &viewer.figure);
                     viewer.drawFigure(m, false);
                 },
-                .cracked_soul, .crystal => {},
+                .cracked_soul, .crystal, .fireflies => {},
                 .iron_gate => try viewer.drawStill(m, model, art.IronGate{ .at = .{ .x = 0, .y = -arena.floor_y, .z = 0, .iron = true }, .opacity = 1 }, art.IronGate.append),
                 .chest => {
                     viewer.figure_model = null;
@@ -435,6 +436,7 @@ pub const Viewer = struct {
             }
         }
         if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1) });
+        if (model == .fireflies) paper.translucent(@import("firefly.zig").preview, .{@as(f32, @floatCast(rl.getTime()))});
         if (model == .hero and close == null) paper.translucent(art.previewSwoosh, .{ &viewer.game, camera });
         if (model == .crystal) {
             const time: f32 = @floatCast(rl.getTime());

@@ -66,6 +66,7 @@ pub const max_trees = 1024;
 pub const max_birds = 64;
 pub const max_rats = 64;
 pub const max_schools = 96;
+pub const max_firefly_groups = 32;
 pub const max_spawns = 96;
 pub const max_chests = 32;
 pub const max_crystals = 16;
@@ -83,7 +84,7 @@ pub const OccupiedLadders = std.StaticBitSet(terrain.max_ladders);
 pub const CutState = enum { sync, current };
 
 pub const PlacementCap = enum {
-    gates, braziers, ruins, trees, spawns, ramps, ladders, birds, schools, rats, items, chests, crystals, props, caves, bridges, locations,
+    gates, braziers, ruins, trees, spawns, ramps, ladders, birds, schools, rats, items, chests, crystals, props, caves, bridges, locations, fireflies,
 
     pub fn of(kind: world.Kind) ?PlacementCap {
         return switch (kind) {
@@ -107,6 +108,7 @@ pub const PlacementCap = enum {
                     .fish => .schools,
                     .rat => .rats,
                     .bird => .birds,
+                    .fireflies => .fireflies,
                     else => @compileError("No placement cap for " ++ @tagName(k)),
                 },
             },
@@ -123,6 +125,7 @@ pub const PlacementCap = enum {
             .birds => max_birds,
             .rats => max_rats,
             .schools => max_schools,
+            .fireflies => max_firefly_groups,
             .items => max_items,
             .chests => max_chests,
             .crystals => max_crystals,
@@ -145,7 +148,18 @@ pub const Block = masonry.Block;
 pub const Site = masonry.Site;
 pub const Tree = wood.Tree;
 pub const FoeKind = foes.Kind;
-pub const Spawn = struct { kind: FoeKind, pos: V, yaw: f32 = 0, fitting: wardrobe.Fitting = .{} };
+pub const Spawn = struct { kind: FoeKind, pos: V, yaw: f32 = 0, fitting: wardrobe.Fitting = .{}, time: world.SpawnTime = .always };
+
+pub const FireflyGroup = struct {
+    pos: V,
+    scale: f32 = 1,
+    seed: u64 = 0,
+    time: world.SpawnTime = .dusk_night,
+
+    pub fn of(p: world.Placement) FireflyGroup {
+        return .{ .pos = v(p.x, floor_y + p.lift, p.z), .scale = p.scale, .seed = p.seed, .time = p.spawnTime() };
+    }
+};
 
 pub fn facingOf(degrees: f32) V {
     const forward = masonry.Turn.of(degrees).forward();
@@ -701,6 +715,7 @@ pub const Layout = struct {
     birds: std.BoundedArray(world.Placement, PlacementCap.limit(.birds)) = .{},
     rats: std.BoundedArray(world.Placement, PlacementCap.limit(.rats)) = .{},
     schools: std.BoundedArray(world.Placement, PlacementCap.limit(.schools)) = .{},
+    fireflies: std.BoundedArray(FireflyGroup, PlacementCap.limit(.fireflies)) = .{},
     braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
     ruins: std.BoundedArray(Ruin, PlacementCap.limit(.ruins)) = .{},
     uneven_ruins: std.StaticBitSet(max_ruins) = .initEmpty(),
@@ -886,7 +901,7 @@ pub fn standing(p: world.Placement) V {
 }
 
 pub fn spawnOf(p: world.Placement) Spawn {
-    return .{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw };
+    return .{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime() };
 }
 
 pub fn fitted(value: anytype, fitting: wardrobe.Fitting) @TypeOf(value) {
@@ -1395,6 +1410,10 @@ pub const Arena = struct {
         return self.loaded_layout.birds.constSlice();
     }
 
+    pub fn fireflies(self: *const Arena) []const FireflyGroup {
+        return self.loaded_layout.fireflies.constSlice();
+    }
+
     pub fn rats(self: *const Arena) []const world.Placement {
         return self.loaded_layout.rats.constSlice();
     }
@@ -1475,12 +1494,18 @@ pub const Arena = struct {
     pub const PlayableOptions = struct {
         target: ?V = null,
         fallback_target: ?V = null,
+        landing: ?V = null,
         retained: ?*const wardrobe.Cuts = null,
         recipes: ?Recipes = null,
         door: ?u32 = null,
         progress: ?*const LayoutProgress = null,
         routes: ?RouteHandoff = null,
         prepare_navigation: bool = true,
+    };
+
+    pub const PlayableArrival = struct {
+        door: ?cave.Site,
+        landing: ?V,
     };
 
     pub const RouteHandoff = struct {
@@ -1492,23 +1517,30 @@ pub const Arena = struct {
         return .{ .bridges = self.bridgeFalls(), .gates = self.gateLifts(), .boulders = self.boulderFalls() };
     }
 
-    pub fn loadPlayablePrepared(self: *Arena, w: *const world.World, options: PlayableOptions, context: anytype, comptime prepare: anytype) !?cave.Site {
+    pub fn loadPlayablePrepared(self: *Arena, w: *const world.World, options: PlayableOptions, context: anytype, comptime prepare: anytype) !PlayableArrival {
         const recipes = options.recipes orelse self.trunk_recipes;
         try self.stageUsing(w, null, options.retained orelse &self.loaded_layout.cuts, recipes, .sync);
         const ground = self.stagingGround();
         if (options.progress) |progress| self.restoreLayoutProgress(progress, ground);
         const door = if (options.door) |id| try doorIn(self.staging, id) else null;
-        const start = startIn(self.staging, ground, options.target orelse self.staging.start) orelse
+        const resolved_landing = if (options.landing) |target|
+            startNear(self.staging, ground, target) orelse return error.BlockedStart
+        else
+            null;
+        const start_target = options.target orelse self.staging.start;
+        const start = startIn(self.staging, ground, start_target) orelse
             if (options.fallback_target) |fallback|
-                startIn(self.staging, ground, fallback) orelse nearestGroundIn(self.staging, ground, fallback)
+                startNear(self.staging, ground, fallback)
             else
                 null;
-        self.staging.start = start orelse if (door) |site|
+        self.staging.start = start orelse if (resolved_landing) |warp_landing|
+            nearestGroundIn(self.staging, ground, start_target) orelse warp_landing
+        else if (door) |site|
             site.landing()
         else
             return error.BlockedStart;
         try self.activatePrepared(recipes, options.prepare_navigation, options.routes, context, prepare);
-        return door;
+        return .{ .door = door, .landing = resolved_landing };
     }
 
     fn restoreLayoutProgress(self: *Arena, progress: *const LayoutProgress, ground: *terrain.Ground) void {
@@ -1654,6 +1686,7 @@ pub const Arena = struct {
                 .birds => next.birds.append(p) catch return error.TooManyBirds,
                 .rats => next.rats.append(p) catch return error.TooManyRats,
                 .schools => next.schools.append(p) catch return error.TooManySchools,
+                .fireflies => next.fireflies.append(.of(p)) catch return error.TooManyFireflyGroups,
                 .props => {
                     if (next.props.len + next.drop_boulders.len == max_props) return error.TooManyProps;
                     if (raw.isDropBoulder()) {
@@ -1845,6 +1878,10 @@ pub const Arena = struct {
 
     pub fn playtestStart(self: *const Arena, target: V) ?V {
         return startIn(self.loaded_layout, self.groundMap(), target);
+    }
+
+    pub fn playtestStartNear(self: *const Arena, target: V) ?V {
+        return startNear(self.loaded_layout, self.groundMap(), target);
     }
 
     pub fn nearestGround(self: *const Arena, target: V) ?V {
@@ -2159,6 +2196,10 @@ fn fitsIn(c: *const Layout, ground: *const terrain.Ground, p: V, radius: f32) bo
         if (!ground.clearsAboveWithRadius(p.x, p.z, y, radius)) return false;
     } else if (!ground.fitsBodyWithRadius(p.x, p.z, p.y, radius)) return false;
     return clearOfPropsAbove(c, p, deck, radius);
+}
+
+fn startNear(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
+    return startIn(c, ground, target) orelse nearestGroundIn(c, ground, target);
 }
 
 fn nearestGroundIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {

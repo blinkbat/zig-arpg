@@ -55,6 +55,7 @@ fn scaleRange(kind: Kind) Range {
         .bird => .{ .lo = 0.6, .hi = 0.72 },
         .rat => .{ .lo = 0.88, .hi = 1.14 },
         .fish => .{ .lo = 0.8, .hi = 1.2 },
+        .fireflies => .{ .lo = 0.8, .hi = 1.2 },
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
         .standing_torch, .wall_torch => unscaled,
@@ -234,7 +235,7 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
             if (gate.panel()) |panel| f.add(.{ .box = panel });
         },
         // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
-        .fish, .trunk_bridge, .snag_bridge, .location => {},
+        .fish, .fireflies, .trunk_bridge, .snag_bridge, .location => {},
         .plank, .floating_plank, .floating_crate, .floating_barrel => {},
         inline else => |k| if (comptime k.landform()) {} else if (comptime k.cliff()) {
             const edge = terrain.cliffCells(p, floor.hx, floor.hz) orelse return f;

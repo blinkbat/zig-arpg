@@ -42,7 +42,7 @@ void main() {
     int cover = part >= 0 ? partTraits[part].cover : -1;
     if (cover >= 0) color = groundCover(cover, surface.xz) * shade;
     else color = partMaterial(color, material, band, paperUV, surface, normal, bandLocal(paperUV, band), restPattern);
-    color = specialPart(color, color, part, band, pigment, paperUV, normal,
+    color = litMaterial(color, color, part, band, pigment, paperUV, normal, materialFinish(material),
                         PartLight(viewDir, keyLight, vec3(1), vec3(0.85, 0.92, 1.0), delta, vec3(0.97, 0.89, 0.98), lanternEnabled ? previewLampReach : 0.0, false));
     finalColor = vec4(color + rim * (0.35 + 0.65 * pigment), opacity);
 }

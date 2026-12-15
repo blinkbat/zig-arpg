@@ -10,7 +10,8 @@ const script = @import("script.zig");
 const dialogue = @import("dialog_view.zig");
 const art = @import("hud_art.zig");
 const Editor = @import("editor.zig").Editor;
-const World = @import("world.zig").World;
+const world_map = @import("world.zig");
+const World = world_map.World;
 const Viewer = @import("hero_view.zig").Viewer;
 const Looks = @import("wardrobe.zig").Looks;
 const R = rl.Rectangle.init;
@@ -41,7 +42,7 @@ const PortraitLight = enum {
             .{ .low = 0, .high = script.PortraitStyle.max_intensity, .step = 5 };
     }
 };
-const PickKind = enum { line, portrait, branch, choice_branch, choice_flag, event, location, action_location, condition_kind, condition_target, action_kind, action_target, delay };
+const PickKind = enum { line, portrait, branch, choice_branch, choice_flag, event, location, edge, settle_time, action_location, condition_kind, condition_target, action_kind, action_target, delay };
 const Pick = struct {
     kind: PickKind,
     index: usize = 0,
@@ -49,7 +50,7 @@ const Pick = struct {
     fn searchable(pick: Pick) bool {
         return switch (pick.kind) {
             .line, .portrait, .branch, .choice_branch, .choice_flag, .location, .action_location, .condition_target, .action_target => true,
-            .event, .condition_kind, .action_kind, .delay => false,
+            .event, .edge, .settle_time, .condition_kind, .action_kind, .delay => false,
         };
     }
 };
@@ -152,7 +153,9 @@ pub const Workspace = struct {
     }
 
     fn locationName(w: *const World, id: ?u32) script.LocationName {
-        const placement = w.at(id orelse return .{}) orelse return .{};
+        const value = id orelse return .{};
+        if (w.areas.indexOf(value)) |i| return script.LocationName.fromSlice(w.areas.faces.items[i].title.constSlice()) catch unreachable;
+        const placement = w.at(value) orelse return .{};
         return if (placement.kind == .location) script.LocationName.fromSlice(placement.location_name.constSlice()) catch unreachable else .{};
     }
 
@@ -391,7 +394,7 @@ pub const Workspace = struct {
                             .branch => line.next = @intCast(v),
                             .choice_branch => line.choices.values.slice()[s.picker.?.index].next = @intCast(v),
                             .choice_flag => line.choices.values.slice()[s.picker.?.index].set_flag = @intCast(v),
-                            .line, .event, .location, .action_location, .condition_kind, .condition_target, .action_kind, .action_target, .delay => unreachable,
+                            .line, .event, .location, .edge, .settle_time, .action_location, .condition_kind, .condition_target, .action_kind, .action_target, .delay => unreachable,
                         },
                         else => unreachable,
                     }
@@ -632,12 +635,18 @@ pub const Workspace = struct {
         col.field(p, "When", event_names.get(rule.event), .{ .pick = .{ .kind = .event } });
         if (rule.event.usesLocation()) {
             col.field(p, "Location", named(rule.location.items(), "Choose a named location"), .{ .pick = .{ .kind = .location } });
-            if (w.namedLocation(rule.location.items()) == null) p.text(
+            if (!rule.hasEventLocation(w)) p.text(
                 if (rule.location.items().len == 0) "Name a location in the map editor, then choose it here." else "Location missing. Choose another location.",
                 col.row(),
                 18,
                 error_ink,
             );
+        }
+        if (rule.event.hasLocationBoundary()) {
+            const edge_label = if (rule.event == .enter_location) "From edge" else "Through edge";
+            col.field(p, edge_label, if (rule.edge) |edge| edge_names.get(edge) else any_edge, .{ .pick = .{ .kind = .edge } });
+            var time: SettleLabel = undefined;
+            col.field(p, "Settle time", settleLabel(&time, rule.settle_ms orelse 0), .{ .pick = .{ .kind = .settle_time } });
         }
         const options = col.row();
         p.button(cell(options, 3, 0), if (rule.enabled) "Enabled" else "Disabled", .enable, rule.enabled);
@@ -676,7 +685,7 @@ pub const Workspace = struct {
                     .command = .{ .pick = .{ .kind = .action_target, .index = i } },
                 },
                 .boulder_location => .{
-                    .label = named(action.boulderLocation(rule), "Choose a location"),
+                    .label = if (w.namedLocation(action.boulderLocation(rule))) |loc| loc.location_name.constSlice() else "Choose a location",
                     .command = .{ .pick = .{ .kind = .action_location, .index = i } },
                 },
                 .title => .{
@@ -715,6 +724,8 @@ pub const Workspace = struct {
         var options = ChoiceList{};
         const delays = [_]Seconds{ 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30 };
         var seconds: [delays.len]SecondsLabel = undefined;
+        const settle_times = [_]u16{ 0, 250, 500, 750, 1000, 1500, 2000 };
+        var settle_labels: [settle_times.len]SettleLabel = undefined;
         switch (pick.kind) {
             .line, .branch, .choice_branch => {
                 if (pick.kind != .line) options.add(0, "End conversation");
@@ -724,6 +735,11 @@ pub const Workspace = struct {
             },
             .portrait => for (std.enums.values(script.Portrait)) |value| options.add(@intFromEnum(value), portraitName(value)),
             .event => options.addEnum(script.Event, event_names),
+            .edge => {
+                options.add(no_edge, any_edge);
+                options.addEnum(script.LocationEdge, edge_names);
+            },
+            .settle_time => for (settle_times, 0..) |ms, i| options.add(ms, settleLabel(&settle_labels[i], ms)),
             .condition_kind => options.addEnum(script.ConditionKind, condition_names),
             .action_kind => options.addEnum(script.ActionKind, action_names),
             .choice_flag => {
@@ -739,7 +755,15 @@ pub const Workspace = struct {
                 options.addTargets(data, rule.actions.items()[pick.index].kind.targetKind());
             },
             .location, .action_location => {
-                if (pick.kind == .action_location) options.add(@import("world.zig").unplaced_id, "Use trigger location");
+                const rule = &data.triggers.items[script.Script.index(data.triggers.items, s.selected).?];
+                if (pick.kind == .action_location and rule.event.usesLocation() and w.namedLocation(rule.location.items()) != null) {
+                    options.add(world_map.unplaced_id, "Use trigger location");
+                }
+                if (pick.kind == .location) {
+                    if (rule.event.locationKind() == .named) for (w.areas.faces.items, 0..) |*face, i| {
+                        options.add(world_map.area_map.id(i), face.title.constSlice());
+                    };
+                }
                 for (w.placements.items) |*placement| {
                     if (placement.kind == .location and placement.location_name.len > 0) options.add(placement.id, placement.location_name.constSlice());
                 }
@@ -789,6 +813,15 @@ const event_names = std.EnumArray(script.Event, []const u8).init(.{
     .conditions_match = "Conditions become true",
     .boulders_landed = "Linked boulders settle",
     .chest_opened = "Open a chest at a location",
+    .exit_location = "Exit a location",
+});
+const no_edge = std.math.maxInt(u32);
+const any_edge = "Any edge";
+const edge_names = std.EnumArray(script.LocationEdge, []const u8).init(.{
+    .north = "North",
+    .east = "East",
+    .south = "South",
+    .west = "West",
 });
 const condition_names = std.EnumArray(script.ConditionKind, []const u8).init(.{
     .flag_on = "Flag is set",
@@ -816,6 +849,8 @@ fn pickTitle(kind: PickKind) []const u8 {
         .choice_flag, .condition_target, .action_target => "Choose target",
         .event => "Trigger event",
         .location => "Named location",
+        .edge => "Location edge",
+        .settle_time => "Settle time",
         .action_location => "Boulder location",
         .condition_kind => "Condition",
         .action_kind => "Action",
@@ -867,7 +902,7 @@ fn targetName(data: *const script.Script, kind: script.TargetKind, id: Id) []con
 }
 
 const ChoiceList = struct {
-    const capacity = 1 + @max(script.max_lines, script.max_flags, @import("arena.zig").PlacementCap.locations.limit());
+    const capacity = 1 + @max(script.max_lines, script.max_flags, @import("arena.zig").PlacementCap.locations.limit() + world_map.area_map.max_areas);
     items: std.BoundedArray(Item, capacity) = .{},
 
     fn add(list: *ChoiceList, value: u32, label: []const u8) void {
@@ -1225,9 +1260,14 @@ const Seconds = @FieldType(script.Action, "seconds");
 const color_format = "#{X:0>6}";
 const ColorText = [std.fmt.count(color_format, .{std.math.maxInt(u24)})]u8;
 const SecondsLabel = [std.fmt.count("{d} seconds", .{std.math.maxInt(Seconds)})]u8;
+const SettleLabel = [std.fmt.count("{d} ms", .{std.math.maxInt(u16)})]u8;
 
 fn secondsLabel(buffer: *SecondsLabel, seconds: Seconds) []const u8 {
     return std.fmt.bufPrint(buffer, "{d} seconds", .{seconds}) catch unreachable;
+}
+
+fn settleLabel(buffer: *SettleLabel, ms: u16) []const u8 {
+    return if (ms == 0) "Immediate" else std.fmt.bufPrint(buffer, "{d} ms", .{ms}) catch unreachable;
 }
 
 fn pressed(key: rl.KeyboardKey) bool {
@@ -1286,6 +1326,8 @@ fn setTrigger(w: *const World, rule: *script.Trigger, pick: Pick, value: u32) vo
             if (rule.event.oneShot()) rule.repeat = false;
         },
         .location => rule.location = Workspace.locationName(w, value),
+        .edge => rule.edge = if (value == no_edge) null else @enumFromInt(value),
+        .settle_time => rule.settle_ms = if (value == 0) null else @intCast(value),
         .action_location => {
             const action = &rule.actions.values.slice()[pick.index];
             action.location = Workspace.locationName(w, value);

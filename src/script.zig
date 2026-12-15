@@ -42,6 +42,9 @@ pub fn List(comptime T: type, comptime capacity: usize) type {
 
 pub const Label = List(u8, 64);
 pub const LocationName = List(u8, @import("map_files.zig").max_name);
+comptime {
+    if (LocationName.max > Label.max) @compileError("Area titles must fit the title banner");
+}
 pub const Prose = List(u8, 512);
 pub const Caption = List(u8, 112);
 pub const max_text = @max(Label.max, Prose.max, Caption.max);
@@ -108,21 +111,125 @@ pub const Event = enum {
     conditions_match,
     boulders_landed,
     chest_opened,
+    exit_location,
+
+    pub const LocationKind = enum { none, rectangle, named };
+
+    pub fn locationKind(event: Event) LocationKind {
+        return switch (event) {
+            .enter_location, .exit_location, .interact, .chest_opened => .named,
+            .boulders_landed => .rectangle,
+            .new_game, .first_movement, .map_start, .conditions_match => .none,
+        };
+    }
 
     pub fn usesLocation(event: Event) bool {
-        return switch (event) {
-            .enter_location, .interact, .boulders_landed, .chest_opened => true,
-            .new_game, .first_movement, .map_start, .conditions_match => false,
-        };
+        return event.locationKind() != .none;
     }
 
     pub fn oneShot(event: Event) bool {
         return switch (event) {
             .new_game, .first_movement, .map_start => true,
-            .enter_location, .interact, .conditions_match, .boulders_landed, .chest_opened => false,
+            .enter_location, .exit_location, .interact, .conditions_match, .boulders_landed, .chest_opened => false,
         };
     }
+
+    pub fn hasLocationBoundary(event: Event) bool {
+        return event == .enter_location or event == .exit_location;
+    }
 };
+
+const LocationPoint = @import("areas.zig").Point;
+const Region = @import("world.zig").Region;
+pub const LocationEdge = @import("areas.zig").Direction;
+
+fn rectangleCrossing(region: Region, outside: LocationPoint, inside: LocationPoint) LocationEdge {
+    const x_edge: LocationEdge = if (outside[0] < region.x0) .west else .east;
+    const z_edge: LocationEdge = if (outside[1] < region.z0) .north else .south;
+    if (outside[0] >= region.x0 and outside[0] <= region.x1) return z_edge;
+    if (outside[1] >= region.z0 and outside[1] <= region.z1) return x_edge;
+    const edge_x = if (x_edge == .west) region.x0 else region.x1;
+    const edge_z = if (z_edge == .north) region.z0 else region.z1;
+    const cross_x = (edge_x - outside[0]) / (inside[0] - outside[0]);
+    const cross_z = (edge_z - outside[1]) / (inside[1] - outside[1]);
+    return if (cross_x > cross_z) x_edge else z_edge;
+}
+
+test "directional location triggers debounce both sides of a crossing" {
+    var map = try @import("world.zig").parse(
+        \\version: 7
+        \\name: Boundary fixture
+        \\floor: 16 16
+        \\at: location 0 0 0 w=4 d=4 locationName=gate
+        \\trigger: {"id":1,"event":"enter_location","location":"gate","edge":"north","settle_ms":500,"repeat":true,"actions":[{"kind":"set_flag","target":1}]}
+        \\trigger: {"id":2,"event":"exit_location","location":"gate","edge":"north","settle_ms":500,"repeat":true,"actions":[{"kind":"set_flag","target":2}]}
+        \\script_flag: {"id":1,"name":"Entered"}
+        \\script_flag: {"id":2,"name":"Exited"}
+    );
+    defer map.deinit();
+    var rt = Runtime{};
+
+    rt.tick(&map, -4, -3, false, 0, null);
+    rt.tick(&map, -1, 0, false, 0, null);
+    rt.tick(&map, -1, 0, false, 0.5, null);
+    rt.tick(&map, -4, -3, false, 0, null);
+    rt.tick(&map, -4, -3, false, 0.5, null);
+    try std.testing.expectEqual(@as(usize, 0), rt.flags.count());
+
+    rt.tick(&map, 0, -3, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0.25, null);
+    rt.tick(&map, 0, -3, false, 0, null);
+    rt.tick(&map, 0, -3, false, 0.5, null);
+    try std.testing.expectEqual(@as(usize, 0), rt.flags.count());
+
+    rt.tick(&map, 0, -1, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0.25, null);
+    try std.testing.expect(!rt.flags.isSet(0));
+    rt.tick(&map, 0, -1, false, 0.25, null);
+    try std.testing.expect(rt.flags.isSet(0) and !rt.flags.isSet(1));
+    rt.tick(&map, 0, -3, false, 0, null);
+    rt.tick(&map, 0, -3, false, 0.25, null);
+    try std.testing.expect(!rt.flags.isSet(1));
+    rt.tick(&map, 0, -3, false, 0.25, null);
+    try std.testing.expect(rt.flags.isSet(1));
+}
+test "polygon triggers and titles use the shared border and settle on the destination side" {
+    var map = try @import("world.zig").parse(
+        \\version: 8
+        \\floor: 16 16
+        \\area_title: Coast
+        \\area_border: {"title":"Quarry","path":[[-8,0],[0,-3],[8,0]],"side":"second"}
+        \\trigger: {"id":1,"event":"enter_location","location":"Quarry","edge":"south","settle_ms":500,"repeat":true,"actions":[{"kind":"set_flag","target":1}]}
+        \\trigger: {"id":2,"event":"exit_location","location":"Quarry","edge":"south","repeat":true,"actions":[{"kind":"clear_flag","target":1}]}
+        \\trigger: {"id":3,"event":"interact","location":"Quarry","actions":[{"kind":"set_flag","target":2}]}
+        \\script_flag: {"id":1,"name":"In quarry"}
+        \\script_flag: {"id":2,"name":"Interacted in quarry"}
+    );
+    defer map.deinit();
+    var rt = Runtime{};
+
+    rt.tick(&map, 1, -1, false, 0, null);
+    rt.tick(&map, 1, -4, false, 0, null);
+    rt.tick(&map, 1, -4, false, 0.25, null);
+    rt.tick(&map, 1, -1, false, 0, null);
+    try std.testing.expect(!rt.flags.isSet(0) and rt.title == null);
+
+    rt.tick(&map, 1, -4, false, 0, null);
+    rt.tick(&map, 1, -4, false, 0.5, null);
+    try std.testing.expect(rt.flags.isSet(0));
+    try std.testing.expectEqualStrings("Quarry", rt.title.?.text.items());
+    rt.tick(&map, 1, -1, false, 0, null);
+    try std.testing.expect(!rt.flags.isSet(0));
+    rt.tick(&map, 1, -1, false, 0.5, null);
+    try std.testing.expectEqualStrings("Coast", rt.title.?.text.items());
+    try std.testing.expect(!rt.canInteract(&map, 1, -1));
+    try std.testing.expect(rt.canInteract(&map, 1, -4));
+    rt.tick(&map, 1, -4, true, 0, null);
+    try std.testing.expect(rt.flags.isSet(1));
+    try std.testing.expect(!rt.canInteract(&map, 1, -4));
+}
+
 pub const TargetKind = enum { flag, dialog, none };
 pub const ConditionKind = enum {
     flag_on,
@@ -204,6 +311,8 @@ pub const Trigger = struct {
     name: Label = .{},
     event: Event = .enter_location,
     location: LocationName = .{},
+    edge: ?LocationEdge = null,
+    settle_ms: ?u16 = null,
     enabled: bool = true,
     repeat: bool = false,
     priority: i8 = 0,
@@ -211,13 +320,28 @@ pub const Trigger = struct {
     conditions: List(Condition, 6) = .{},
     actions: List(Action, 8) = .{},
 
-    fn eventLocation(rule: *const Trigger, w: *const World) ?*const @import("world.zig").Placement {
-        return if (rule.event.usesLocation()) w.namedLocation(rule.location.items()) else null;
+    fn eventLocation(rule: *const Trigger, w: *const World) ?Schedule.Location {
+        const name = rule.location.items();
+        switch (rule.event.locationKind()) {
+            .none => return null,
+            .rectangle => {},
+            .named => if (w.areas.named(name)) |index| return .{ .area = index },
+        }
+        const placement = w.namedLocation(name) orelse return null;
+        return .{ .rectangle = .{ .id = placement.id, .region = placement.region() } };
+    }
+
+    pub fn hasEventLocation(rule: *const Trigger, w: *const World) bool {
+        return rule.eventLocation(w) != null;
     }
 
     fn canSchedule(rule: *const Trigger, has_location: bool) bool {
         return rule.enabled and (!rule.event.usesLocation() or has_location) and
             (rule.event != .conditions_match or rule.conditions.items().len != 0);
+    }
+
+    fn tracksBoundary(rule: *const Trigger) bool {
+        return rule.event == .exit_location or (rule.event == .enter_location and (rule.edge != null or (rule.settle_ms orelse 0) > 0));
     }
 
     pub fn linkedTo(rule: *const Trigger, name: []const u8) bool {
@@ -522,6 +646,7 @@ const turn_time: f32 = 0.32;
 pub const Title = struct {
     text: Label,
     age: f32 = 0,
+    area: bool = false,
 
     const fade_in: f32 = 0.85;
     const fade_out_start: f32 = 3;
@@ -541,17 +666,55 @@ pub const Title = struct {
 };
 
 const Run = struct {
+    const Boundary = struct {
+        inside: bool,
+        pending: ?struct { matches: bool, remaining: f32 } = null,
+    };
+
     was_ready: bool = false,
     fired: bool = false,
     action: ?usize = null,
     delay: f32 = 0,
     turn: ?struct { from: V, angle: f32, elapsed: f32 = 0 } = null,
     chest: ?usize = null,
+    boundary: ?Boundary = null,
 
     fn start(run: *Run, chest: ?usize) void {
         run.action = 0;
         run.fired = true;
         run.chest = chest;
+    }
+
+    fn crossedBoundary(run: *Run, rule: *const Trigger, location: Schedule.Location, w: *const World, area: ?usize, previous: ?LocationPoint, pos: LocationPoint, dt: f32) bool {
+        const inside = location.contains(pos, area);
+        if (run.boundary == null) {
+            run.boundary = .{ .inside = inside };
+            return false;
+        }
+        const state = &run.boundary.?;
+        if (inside == state.inside) {
+            state.pending = null;
+            return false;
+        }
+
+        if (state.pending) |*change| {
+            change.remaining -= dt;
+        } else {
+            const from = previous orelse return false;
+            var matches = inside == (rule.event == .enter_location);
+            if (matches) if (rule.edge) |edge| {
+                matches = edge == location.crossing(w, if (inside) from else pos, if (inside) pos else from);
+            };
+            state.pending = .{
+                .matches = matches,
+                .remaining = @as(f32, @floatFromInt(rule.settle_ms orelse 0)) / std.time.ms_per_s,
+            };
+        }
+        const change = state.pending.?;
+        if (change.remaining > 0) return false;
+        state.inside = inside;
+        state.pending = null;
+        return change.matches;
     }
 };
 
@@ -581,13 +744,38 @@ const Schedule = struct {
         actionable: bool,
         conditions: ?Requirements,
 
-        fn contains(entry: *const Entry, x: f32, z: f32) bool {
+        fn contains(entry: *const Entry, pos: LocationPoint, area: ?usize) bool {
             const location = entry.location orelse return false;
-            return location.region.contains(x, z);
+            return location.contains(pos, area);
+        }
+
+        fn rectangle(entry: *const Entry) ?Location.Rectangle {
+            return switch (entry.location orelse return null) {
+                .rectangle => |rect| rect,
+                .area => null,
+            };
         }
     };
 
-    const Location = struct { id: u32, region: @import("world.zig").Region };
+    const Location = union(enum) {
+        rectangle: Rectangle,
+        area: usize,
+        const Rectangle = struct { id: u32, region: Region };
+
+        fn contains(l: Location, point: LocationPoint, area: ?usize) bool {
+            return switch (l) {
+                .rectangle => |rect| rect.region.contains(point[0], point[1]),
+                .area => |index| area == index,
+            };
+        }
+
+        fn crossing(l: Location, w: *const World, outside: LocationPoint, inside: LocationPoint) LocationEdge {
+            return switch (l) {
+                .rectangle => |rect| rectangleCrossing(rect.region, outside, inside),
+                .area => |index| w.areas.faces.items[index].outline.crossedEdge(outside, inside),
+            };
+        }
+    };
 
     map: *const World,
     entries: std.BoundedArray(Entry, max_triggers) = .{},
@@ -604,8 +792,7 @@ const Schedule = struct {
         var schedule = Schedule{ .map = w };
         const rules = w.script.triggers.items;
         for (rules, 0..) |*rule, i| {
-            const placement = rule.eventLocation(w);
-            const location: ?Location = if (placement) |p| .{ .id = p.id, .region = p.region() } else null;
+            const location = rule.eventLocation(w);
             var boulders: @FieldType(Entry, "boulders") = @splat(null);
             var actions = @FieldType(Entry, "actions").initEmpty();
             for (rule.actions.items(), 0..) |*action, action_index| {
@@ -633,6 +820,7 @@ const Schedule = struct {
 
 pub const Runtime = struct {
     schedule: ?Schedule = null,
+    grounded_position: ?LocationPoint = null,
     runs: [max_triggers]Run = @splat(.{}),
     flags: std.StaticBitSet(max_flags) = .initEmpty(),
     finished: std.StaticBitSet(max_lines) = .initEmpty(),
@@ -647,6 +835,48 @@ pub const Runtime = struct {
     first_movement_pending: bool = false,
     wake: ?@import("hero_motion.zig").Wake = null,
     title: ?Title = null,
+    current_area: ?usize = null,
+    area_crossing: ?struct { index: usize, remaining: f32 } = null,
+
+    const area_settle_seconds: f32 = 0.5;
+
+    pub fn resetLocationTracking(rt: *Runtime) void {
+        rt.grounded_position = null;
+        rt.current_area = null;
+        rt.area_crossing = null;
+        if (rt.title) |title| if (title.area) {
+            rt.title = null;
+        };
+        for (&rt.runs) |*run| run.boundary = null;
+    }
+
+    fn showArea(rt: *Runtime, w: *const World, index: usize) void {
+        rt.title = .{ .text = Label.fromSlice(w.areas.faces.items[index].title.constSlice()) catch unreachable, .area = true };
+    }
+
+    fn trackArea(rt: *Runtime, w: *const World, area: ?usize, dt: f32) void {
+        const index = area orelse {
+            rt.area_crossing = null;
+            return;
+        };
+        const current = rt.current_area orelse {
+            rt.current_area = index;
+            return;
+        };
+        if (index == current) {
+            rt.area_crossing = null;
+            return;
+        }
+        if (rt.area_crossing == null or rt.area_crossing.?.index != index) {
+            rt.area_crossing = .{ .index = index, .remaining = area_settle_seconds };
+            return;
+        }
+        rt.area_crossing.?.remaining -= dt;
+        if (rt.area_crossing.?.remaining > 0) return;
+        rt.current_area = index;
+        rt.area_crossing = null;
+        rt.showArea(w, index);
+    }
 
     pub fn advanceTitle(rt: *Runtime, dt: f32) void {
         if (rt.title) |*title| {
@@ -683,7 +913,13 @@ pub const Runtime = struct {
                 }
             }.write);
             var hash = Hasher.init(0);
-            std.json.stringify(.{ .event = rule.event, .location = rule.location, .actions = rule.actions }, wire_options, Writer{ .context = &hash }) catch unreachable;
+            std.json.stringify(.{
+                .event = rule.event,
+                .location = rule.location,
+                .actions = rule.actions,
+                .edge = rule.edge,
+                .settle_ms = rule.settle_ms,
+            }, wire_options, Writer{ .context = &hash }) catch unreachable;
             return hash.final();
         }
 
@@ -712,6 +948,7 @@ pub const Runtime = struct {
 
         pub fn restore(state: *const Checkpoint, rt: *Runtime, s: *const Script, chests: []const Chest) void {
             rt.schedule = null;
+            rt.resetLocationTracking();
             rt.started = true;
             rt.first_movement_pending = state.first_movement_pending;
             for (s.flags.items, 0..) |flag, i| rt.flags.setValue(i, std.mem.indexOfScalar(Id, &state.flags, flag.id) != null);
@@ -795,9 +1032,14 @@ pub const Runtime = struct {
     }
 
     pub fn canInteract(rt: *Runtime, w: *const World, x: f32, z: f32) bool {
+        const point = LocationPoint{ x, z };
+        var area: ?struct { index: ?usize } = null;
         for (rt.scheduleFor(w)) |*entry| {
             const rule = &w.script.triggers.items[entry.index];
-            if (rule.event == .interact and available(rule, entry, &rt.runs[entry.index]) and entry.contains(x, z) and rt.holds(entry)) return true;
+            if (rule.event != .interact or !available(rule, entry, &rt.runs[entry.index]) or !rt.holds(entry)) continue;
+            const location = entry.location orelse continue;
+            if (location == .area and area == null) area = .{ .index = w.areas.containing(point) };
+            if (location.contains(point, if (area) |found| found.index else null)) return true;
         }
         return false;
     }
@@ -818,8 +1060,8 @@ pub const Runtime = struct {
                 break :running .hold;
             } else waiting: {
                 if (rule.event != .boulders_landed or !available(rule, entry, run) or !rt.holds(entry)) continue;
-                const location = entry.location orelse continue;
-                if (!entry.contains(hero.x, hero.z)) continue;
+                const location = entry.rectangle() orelse continue;
+                if (!location.region.contains(hero.x, hero.z)) continue;
                 break :waiting area.boulderHold(location.id, hero, climb);
             };
             if (hold == .escape) return .escape;
@@ -843,16 +1085,23 @@ pub const Runtime = struct {
         if (!rt.first_movement_pending) return;
         rt.first_movement_pending = false;
         rt.fire(w, .first_movement, null, scene);
+        if (rt.title == null) {
+            if (rt.current_area orelse w.areas.containing(.{ scene.hero.pos.x, scene.hero.pos.z })) |index| {
+                rt.current_area = index;
+                rt.showArea(w, index);
+            }
+        }
     }
 
     const OpenedChest = struct { index: usize, at: @import("arena.zig").Chest };
 
     fn fire(rt: *Runtime, w: *const World, event: Event, chest: ?OpenedChest, scene: ?Scene) void {
+        const chest_area = if (chest) |opened| w.areas.containing(.{ opened.at.x, opened.at.z }) else null;
         for (rt.scheduleFor(w)) |*entry| {
             const rule = &w.script.triggers.items[entry.index];
             const run = &rt.runs[entry.index];
             if (rule.event != event or !available(rule, entry, run) or !rt.holds(entry)) continue;
-            if (chest) |opened| if (!entry.contains(opened.at.x, opened.at.z)) continue;
+            if (chest) |opened| if (!entry.contains(.{ opened.at.x, opened.at.z }, chest_area)) continue;
             run.start(if (chest) |opened| opened.index else null);
             rt.advance(&w.script, run, rule, entry, 0, scene);
         }
@@ -866,18 +1115,32 @@ pub const Runtime = struct {
         rt.startMap(w, scene);
         if (rt.active or rt.wake != null) return;
         const s = &w.script;
+        const grounded = if (scene) |play| play.hero.climb == null and play.hero.fall == 0 else true;
+        const previous = rt.grounded_position;
+        const pos = LocationPoint{ x, z };
+        const area = w.areas.containing(pos);
+        if (grounded) {
+            rt.grounded_position = pos;
+            rt.trackArea(w, area, dt);
+        }
         var pressed = interact;
         for (rt.scheduleFor(w)) |*entry| {
             const rule = &s.triggers.items[entry.index];
             const run = &rt.runs[entry.index];
+            const area_boundary = rule.event.hasLocationBoundary() and entry.location != null and entry.location.? == .area;
+            const boundary = area_boundary or rule.tracksBoundary();
             const event = switch (rule.event) {
                 .new_game, .first_movement, .map_start, .chest_opened => false,
-                .enter_location, .interact => entry.contains(x, z),
+                .enter_location, .exit_location => if (boundary) gate: {
+                    const location = entry.location orelse break :gate false;
+                    break :gate grounded and run.crossedBoundary(rule, location, w, area, previous, pos, dt);
+                } else entry.contains(pos, area),
+                .interact => entry.contains(pos, area),
                 .conditions_match => rule.conditions.items().len > 0 and rt.holds(entry),
-                .boulders_landed => if (scene) |sweep| if (entry.location) |loc| sweep.area.boulderState(loc.id) == .landed else false else false,
+                .boulders_landed => if (scene) |sweep| if (entry.rectangle()) |loc| sweep.area.boulderState(loc.id) == .landed else false else false,
             };
-            const start = event and (if (rule.event == .interact) pressed else !run.was_ready);
-            run.was_ready = event;
+            const start = event and (if (rule.event == .interact) pressed else boundary or !run.was_ready);
+            run.was_ready = event and !boundary;
             if (start and available(rule, entry, run) and (rule.event == .conditions_match or rt.holds(entry))) {
                 run.start(null);
                 if (rule.event == .interact) pressed = false;

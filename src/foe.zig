@@ -155,8 +155,8 @@ pub const Dash = struct {
     },
 };
 
-pub const Poison = struct { chance: f32, per_second: f32, duration: f32 };
-pub const Bleed = struct { chance: f32, per_second: f32, duration: f32 };
+pub const Poison = struct { per_second: f32, duration: f32 };
+pub const Bleed = struct { per_second: f32, duration: f32 };
 
 pub const Tuning = struct {
     hp: u8,
@@ -213,13 +213,13 @@ fn tuningOf(kind: FoeKind) Tuning {
         } },
         .slime => slimy(.{ .hp = 20, .speed = 1.45, .cadence = 5.5, .souls = 10, .blows = &.{
             .{ .trigger = 1.65, .reach = 1.95, .tell = 0.52, .recover = 0.62, .lunge = 3.6, .damage = 12 },
-        }, .poison = .{ .chance = 0.35, .per_second = 0.375, .duration = 32 } }),
+        }, .poison = .{ .per_second = 0.4375, .duration = 32 } }),
         .slime_half => slimy(.{ .hp = 8, .speed = 1.8, .cadence = 6.5, .souls = 6, .blows = &.{
             .{ .trigger = 1.32, .reach = 1.58, .tell = 0.42, .recover = 0.46, .lunge = 3.1, .damage = 8 },
-        }, .poison = .{ .chance = 0.3, .per_second = 0.3125, .duration = 28 }, .size = 0.72 }),
+        }, .poison = .{ .per_second = 0.375, .duration = 28 }, .size = 0.72 }),
         .slime_quarter => slimy(.{ .hp = 4, .speed = 2.15, .cadence = 7.5, .souls = 4, .blows = &.{
             .{ .trigger = 1.08, .reach = 1.28, .tell = 0.35, .recover = 0.38, .lunge = 2.65, .damage = 5 },
-        }, .poison = .{ .chance = 0.25, .per_second = 0.25, .duration = 24 }, .size = 0.5 }),
+        }, .poison = .{ .per_second = 0.3125, .duration = 24 }, .size = 0.5 }),
         .regal_slime => slimy(.{
             .hp = 26,
             .speed = 1.55,
@@ -258,7 +258,7 @@ const golem_speed: f32 = 1.6;
 pub const Centipede = struct {
     const Move = enum { bite, lunge };
     pub const blows = std.EnumArray(Move, Blow).init(.{
-        .bite = .{ .trigger = 0.95, .reach = 1.02, .zone = .{ .arc = 0.45 }, .tell = 0.68, .recover = 0.28, .lunge = 0, .damage = 18, .cooldown = 0.5, .bleed = .{ .chance = 0.5, .per_second = 8, .duration = 3 } },
+        .bite = .{ .trigger = 0.95, .reach = 1.02, .zone = .{ .arc = 0.45 }, .tell = 0.68, .recover = 0.28, .lunge = 0, .damage = 18, .cooldown = 0.5, .bleed = .{ .per_second = 6, .duration = 4.5 } },
         .lunge = .{ .trigger = 2.95, .near = 1.10, .reach = 1.02, .zone = .{ .arc = 0.88 }, .tell = 0.36, .recover = 0.36, .lunge = 2.2, .damage = 26, .cooldown = 1.3 },
     });
 
@@ -400,6 +400,7 @@ pub const Foe = struct {
     timer: f32 = 0,
     flash: f32 = 0,
     stride: f32 = 0,
+    splash_distance: f32 = 0,
     // 0 standing, 1 in full stride.
     pace: f32 = 0,
     // The current or last blow, an index into its tuning's `blows`.

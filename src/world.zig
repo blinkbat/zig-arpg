@@ -1,7 +1,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const version = 6;
+pub const area_map = @import("areas.zig");
+pub const version = area_map.introduced_in_version;
 const wide_grid_version = 4;
 const ruin_missing_version = 4;
 pub const gpa = std.heap.page_allocator;
@@ -69,6 +70,7 @@ pub const Kind = enum {
     floating_barrel,
     regal_slime,
     twinned_centipede,
+    fireflies,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -76,7 +78,7 @@ pub const Kind = enum {
         return switch (k) {
             .tree, .bush, .snag => .trunk,
             .grass => .tuft,
-            .bird, .fish, .rat => .wildlife,
+            .bird, .fish, .rat, .fireflies => .wildlife,
             .cracked_soul => .item,
             .chest => .container,
             .crystal => .shrine,
@@ -173,7 +175,7 @@ pub const Kind = enum {
     }
 
     pub fn turns(k: Kind) bool {
-        return k != .gate and k != .cracked_soul and k != .location;
+        return k != .gate and k != .cracked_soul and k != .location and k != .fireflies;
     }
 
     // Ruins and gates write a scale column but are sized by their shape, never by scale.
@@ -364,6 +366,11 @@ pub const Placement = struct {
     location_name: Name = no_name,
     roll_to: ?[2]f32 = null,
     fell_from_far: bool = false,
+    spawn_time: ?SpawnTime = null,
+
+    pub fn spawnTime(p: Placement) SpawnTime {
+        return p.spawn_time orelse if (p.kind == .fireflies) .dusk_night else .always;
+    }
 
     pub fn same(a: Placement, b: Placement) bool {
         var x = a;
@@ -401,7 +408,40 @@ pub const Region = struct {
 
 pub const Start = struct { x: f32 = 0, z: f32 = 0, yaw: f32 = 0 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, roll_to, fell_from_far };
+pub const SpawnTime = enum {
+    always,
+    dawn,
+    day,
+    dusk,
+    night,
+    dusk_night,
+
+    pub fn label(t: SpawnTime) [:0]const u8 {
+        return switch (t) {
+            .always => "Any time",
+            .dawn => "Dawn",
+            .day => "Day",
+            .dusk => "Dusk",
+            .night => "Night",
+            .dusk_night => "Dusk and night",
+        };
+    }
+
+    pub fn weight(t: SpawnTime, hour: f32) f32 {
+        const start: f32, const end: f32 = switch (t) {
+            .always => return 1,
+            .dawn => .{ 5, 7 },
+            .day => .{ 7, 17 },
+            .dusk => .{ 17, 19 },
+            .night => .{ 19, 29 },
+            .dusk_night => .{ 17, 29 },
+        };
+        const elapsed = @mod(hour - start, 24);
+        return @import("calc.zig").window(elapsed, 0, 0.35, end - start - 0.35, end - start);
+    }
+};
+
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, roll_to, fell_from_far, spawn_time };
 
 const field_names = names: {
     var names = std.EnumArray(Field, []const u8).initUndefined();
@@ -418,9 +458,8 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .pier, .wall => &.{ .w, .d, .top, .mirror, .lean, .lean_dir, .lift, .seed },
         .gate, .iron_gate => &.{.seed},
         .cracked_soul, .chest => &.{.item},
-        .bird => &.{ .lift, .seed },
-        .rat => &.{.seed},
-        .fish => &.{.seed},
+        .bird, .fireflies => &.{ .lift, .seed, .spawn_time },
+        .rat, .fish => &.{ .seed, .spawn_time },
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
         .crystal, .cliff_vines => &.{.seed},
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
@@ -428,7 +467,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .ramp => &.{ .w, .d },
         .location => &.{ .w, .d, .location_name },
         .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
-        inline else => |k| if (comptime k.foe()) &.{} else @compileError("missing map fields for " ++ @tagName(k)),
+        inline else => |k| if (comptime k.foe()) &.{.spawn_time} else @compileError("missing map fields for " ++ @tagName(k)),
     };
 }
 
@@ -436,7 +475,7 @@ pub fn floatOf(p: *Placement, field: Field) ?*f32 {
     return switch (field) {
         inline .lean, .lean_dir, .lift => |f| &@field(p, @tagName(f)),
         inline .w, .d, .top => |f| &@field(p.shape, @tagName(f)),
-        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far => null,
+        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far, .spawn_time => null,
     };
 }
 
@@ -458,6 +497,7 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         .missing => if (p.shape.missing != 0) try out.print(" {s}={d}", .{ name, p.shape.missing }),
         .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
         .fell_from_far => if (p.fell_from_far) try out.print(" {s}=1", .{name}),
+        .spawn_time => if (p.spawn_time) |time| try out.print(" {s}={s}", .{ name, @tagName(time) }),
         .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
         .item => if (!p.loot.eql(default.loot)) {
             try out.print(" {s}=", .{name});
@@ -488,6 +528,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         },
         .mirror => p.shape.mirror = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .fell_from_far => p.fell_from_far = (try std.fmt.parseInt(u1, text, 10)) == 1,
+        .spawn_time => p.spawn_time = try parseName(SpawnTime)(text),
         .roll_to => {
             const comma = std.mem.indexOfScalar(u8, text, ',') orelse return error.ValueOutOfRange;
             const at = [2]f32{ try std.fmt.parseFloat(f32, text[0..comma]), try std.fmt.parseFloat(f32, text[comma + 1 ..]) };
@@ -680,12 +721,14 @@ pub const World = struct {
     start: Start = .{},
     placements: std.ArrayListUnmanaged(Placement) = .{},
     script: scripting.Script = .{},
+    areas: area_map.Set = .{},
     next_id: u32 = unplaced_id + 1,
     terrain: terrain.Grid = .{},
 
     pub fn deinit(w: *World) void {
         w.placements.deinit(gpa);
         w.script.deinit();
+        w.areas.deinit();
         w.* = .{};
     }
 
@@ -693,6 +736,7 @@ pub const World = struct {
         var copy = try w.cloneGeometry();
         errdefer copy.deinit();
         copy.script = try w.script.clone();
+        copy.areas = try w.areas.clone();
         return copy;
     }
 
@@ -700,6 +744,7 @@ pub const World = struct {
         var copy = w.*;
         copy.placements = try w.placements.clone(gpa);
         copy.script = .{};
+        copy.areas = .{};
         return copy;
     }
 
@@ -770,6 +815,10 @@ pub const World = struct {
         return null;
     }
 
+    pub fn hasLocation(w: *const World, name: []const u8) bool {
+        return w.areas.named(name) != null or w.namedLocation(name) != null;
+    }
+
     pub fn write(w: *const World, out: anytype) !void {
         try out.print(keyed(.version, "{d}\n"), .{version});
         if (w.name.len > 0) try out.print(keyed(.name, "{s}\n"), .{w.name.constSlice()});
@@ -789,6 +838,7 @@ pub const World = struct {
             try writeTailoring(p, out);
             try out.writeByte('\n');
         }
+        try w.areas.write(w.floor(), out);
         try w.script.write(out);
     }
 
@@ -816,6 +866,7 @@ pub const ParseError = error{
     OutOfMemory,
     InvalidCharacter,
     InvalidScript,
+    InvalidArea,
     ScriptLimit,
     Overflow,
 };
@@ -823,6 +874,8 @@ pub const ParseError = error{
 const Header = enum { version, name, floor, climate, start, at };
 const spacing = " \t";
 const murk_prefix = "murk/";
+const shallow_token = "shallow";
+const murk_shallow_token = "murk-shallow";
 const dry_water_token = "_";
 
 fn recordFields(raw: []const u8) ParseError!?struct { key: []const u8, value: []const u8 } {
@@ -843,6 +896,7 @@ fn nextNumber(tokens: *std.mem.TokenIterator(u8, .any)) ![]const u8 {
 pub fn parse(source: []const u8) ParseError!World {
     var w = World{};
     errdefer w.deinit();
+    var area_borders: std.BoundedArray([]const u8, area_map.max_areas - 1) = .{};
     var file_version: u32 = 0;
     const bom = "\xEF\xBB\xBF";
     var lines = std.mem.splitScalar(u8, if (std.mem.startsWith(u8, source, bom)) source[bom.len..] else source, '\n');
@@ -882,6 +936,15 @@ pub fn parse(source: []const u8) ParseError!World {
                 if (p.kind == .location and w.namedLocation(p.location_name.constSlice()) != null) return error.DuplicateLocationName;
                 _ = try w.add(p);
             },
+        } else if (std.meta.stringToEnum(area_map.Record, key)) |area_record| {
+            if (file_version < area_map.introduced_in_version) return error.InvalidArea;
+            switch (area_record) {
+                .area_title => {
+                    if (w.areas.base.len != 0 or !area_map.Set.validTitle(rest)) return error.InvalidArea;
+                    w.areas.base = boundedName(rest);
+                },
+                .area_border => area_borders.append(rest) catch return error.InvalidArea,
+            }
         } else if (layerOf(key)) |layer| switch (layer) {
             inline else => |l| try parseRow(&@field(w.terrain, @tagName(l)), &tokens, if (file_version < wide_grid_version) terrain.legacy_side else terrain.side, cellParser(l)),
         } else if (std.meta.stringToEnum(scripting.Record, key)) |script_record| {
@@ -889,8 +952,40 @@ pub fn parse(source: []const u8) ParseError!World {
         } else return error.UnknownKey;
     }
     if (file_version == 0) return error.MissingVersion;
+    for (area_borders.constSlice()) |border| w.areas.readBorder(border, w.floor()) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.DuplicateLocationName => return error.DuplicateLocationName,
+        else => return error.InvalidArea,
+    };
+    w.areas.rebuild(w.floor()) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidArea,
+    };
+    for (w.areas.faces.items) |*face| {
+        if (w.namedLocation(face.title.constSlice()) != null) return error.DuplicateLocationName;
+    }
     try w.script.validate();
     return w;
+}
+
+test "area borders round trip and reject duplicate and incomplete locations" {
+    const source =
+        \\version: 8
+        \\floor: 20 20
+        \\area_title: Coast
+        \\area_border: {"title":"Murkwater Quarry","path":[[-10,0],[0,-2],[10,0]],"side":"second"}
+    ;
+    var map = try parse(source);
+    defer map.deinit();
+    const data = try map.text();
+    defer gpa.free(data);
+    var reopened = try parse(data);
+    defer reopened.deinit();
+    try std.testing.expect(reopened.hasLocation("murkwater quarry"));
+    try std.testing.expectEqualStrings("Coast", reopened.areas.titleAt(.{ 4, 4 }).?.constSlice());
+    try std.testing.expectEqualStrings("Murkwater Quarry", reopened.areas.titleAt(.{ 4, -4 }).?.constSlice());
+    try std.testing.expectError(error.DuplicateLocationName, parse(source ++ "\nat: location 0 0 w=4 d=4 locationName=Coast\n"));
+    try std.testing.expectError(error.InvalidArea, parse("version: 8\narea_title: Coast\narea_border: {\"title\":\"Quarry\",\"path\":[[0,0],[0,1]],\"side\":\"first\"}\n"));
 }
 
 // A row of cells as runs: `value*count`, with `_` for no water and covers by name.
@@ -904,10 +999,12 @@ fn writeRow(out: anytype, comptime layer: terrain.Grid.Layer, row: anytype, j: u
         while (i + n < row.len and row[i + n] == row[i]) n += 1;
         if (@typeInfo(T) == .@"enum") {
             try out.print(" {s}", .{@tagName(row[i])});
-        } else if (layer == .water and row[i] == terrain.dry) {
-            try out.writeAll(" " ++ dry_water_token);
-        } else if (layer == .water and terrain.WaterKind.fromStored(row[i]) == .murkwater) {
-            try out.print(" " ++ murk_prefix ++ "{d}", .{terrain.WaterKind.storedLevel(row[i])});
+        } else if (layer == .water) {
+            switch (terrain.WaterKind.decode(row[i])) {
+                .dry => try out.writeAll(" " ++ dry_water_token),
+                .shallow => |kind| try out.writeAll(if (kind == .murkwater) " " ++ murk_shallow_token else " " ++ shallow_token),
+                .pond => |pond| try out.print(" {s}{d}", .{ if (pond.kind == .murkwater) murk_prefix else "", pond.level }),
+            }
         } else try out.print(" {d}", .{row[i]});
         if (n > 1) try out.print("*{d}", .{n});
         i += n;
@@ -941,6 +1038,8 @@ fn parseLevel(text: []const u8) ParseError!i8 {
 
 fn parseWater(text: []const u8) ParseError!i8 {
     if (std.mem.startsWith(u8, text, murk_prefix)) return terrain.WaterKind.murkwater.store(try parseLevel(text[murk_prefix.len..]));
+    if (std.mem.eql(u8, text, shallow_token)) return terrain.WaterKind.clear.storeShallow();
+    if (std.mem.eql(u8, text, murk_shallow_token)) return terrain.WaterKind.murkwater.storeShallow();
     return if (std.mem.eql(u8, text, dry_water_token)) terrain.dry else parseLevel(text);
 }
 
@@ -1101,7 +1200,7 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .d => .{ 0.2, 4.5 },
         .top => .{ 0.8, 16 },
         .missing => .{ 0, max_missing },
-        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far => null,
+        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far, .spawn_time => null,
     };
 }
 
@@ -1117,6 +1216,7 @@ pub fn accepted(p: Placement) bool {
     if (!std.math.isFinite(p.yaw) or !std.math.isFinite(p.lean_dir)) return false;
     if (!largest_floor.contains(p.x, p.z) or !within(scale_limits, p.scale)) return false;
     if (p.kind.holdsItem() and p.loot.total() == 0) return false;
+    if (p.spawn_time != null and !p.kind.has(.spawn_time)) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
     inline for (std.meta.fields(Placement)) |info| if (info.type == Name) {
@@ -1659,7 +1759,7 @@ test "an object's own look round-trips as part.trait keys and foreign parts or t
     var w = World{};
     defer w.deinit();
     var tree = Placement{ .kind = .tree, .x = 1, .z = 2, .seed = 4 };
-    tree.tailoring.at(.leaves).adopt(.{ .red = 0, .green = 0, .blue = 0 }, .{ .red = 120, .green = 0, .blue = 0, .pattern = .moss, .hue_low = 40 });
+    tree.tailoring.at(.leaves).adopt(.{ .red = 0, .green = 0, .blue = 0 }, .{ .red = 120, .green = 0, .blue = 0, .pattern = .moss, .hue_low = 40, .metalness = 38, .shininess = 175 });
     var bloat = Placement{ .kind = .bloat, .x = -1, .z = 0 };
     bloat.tailoring.at(.bloat_eye).adopt(.{ .red = 0, .green = 0, .blue = 0 }, .{ .red = 0, .green = 9, .blue = 0 });
     _ = try w.add(tree);
@@ -1667,7 +1767,7 @@ test "an object's own look round-trips as part.trait keys and foreign parts or t
     _ = try w.add(.{ .kind = .gate, .x = 0, .z = -7, .seed = 3 });
     const written = try w.text();
     defer gpa.free(written);
-    try std.testing.expect(std.mem.indexOf(u8, written, " seed=4 leaves.pattern=moss leaves.red=120 leaves.hueLow=40\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, " seed=4 leaves.pattern=moss leaves.red=120 leaves.hueLow=40 leaves.metalness=38 leaves.shininess=175\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "at: bloat -1 0 0 bloatEye.green=9\n") != null);
     var back = try parse(written);
     defer back.deinit();
@@ -1738,6 +1838,8 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     w.terrain.levels[terrain.index(0, terrain.side - 1)] = terrain.min_level;
     for (30..40) |i| w.terrain.water[terrain.index(i, 6)] = 0;
     for (40..44) |i| w.terrain.water[terrain.index(i, 6)] = terrain.WaterKind.murkwater.store(-2);
+    w.terrain.water[terrain.index(4, 7)] = terrain.WaterKind.clear.storeShallow();
+    w.terrain.water[terrain.index(5, 7)] = terrain.WaterKind.murkwater.storeShallow();
     for (2..6) |i| w.terrain.cover[terrain.index(i, 7)] = .dark_dirt;
     w.terrain.cover[terrain.index(6, 7)] = .light_grass;
     for (std.enums.values(terrain.Cover), 0..) |cover, i| w.terrain.cover[terrain.index(i, 9)] = cover;
@@ -1748,6 +1850,7 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, "ground: 5 0*10 1*10 0*492\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "water: 6 _*30 0*10 murk/-2*4 _*468\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "water: 7 _*4 shallow murk-shallow _*506\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "cover: 7 moss*2 dark_dirt*4 light_grass moss*505\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "cover: 8") == null);
     var back = try parse(written);

@@ -1,0 +1,178 @@
+const std = @import("std");
+const rl = @import("raylib");
+const arena = @import("arena.zig");
+const OrthoProjection = @import("render_target.zig").OrthoProjection;
+const calc = @import("calc.zig");
+const paper = @import("paper.zig");
+const V = rl.Vector3;
+const v = V.init;
+
+const fade_from = 8.0;
+const reach = 12.5;
+const max_group = 4;
+pub const capacity = arena.PlacementCap.fireflies.drawn() * max_group;
+pub const light_radius = 1.15;
+pub const light_power = 0.20;
+pub const light_color = [3]f32{ 0.75, 1.0, 0.34 };
+pub const flight_radius = 1.3;
+pub const flight_height = 0.55;
+const glow_color = rl.Color{ .r = 234, .g = 255, .b = 147, .a = 255 };
+pub const Flies = std.BoundedArray(rl.Vector4, capacity);
+
+pub fn lightBounds(lights: []const rl.Vector4) ?rl.Vector4 {
+    if (lights.len == 0) return null;
+    var min_x = lights[0].x;
+    var min_z = lights[0].z;
+    var max_x = min_x;
+    var max_z = min_z;
+    for (lights[1..]) |light| {
+        min_x = @min(min_x, light.x);
+        min_z = @min(min_z, light.z);
+        max_x = @max(max_x, light.x);
+        max_z = @max(max_z, light.z);
+    }
+    const radius = light_radius + arena.touch_eps;
+    return .init(min_x - radius, min_z - radius, max_x + radius, max_z + radius);
+}
+
+const Fly = struct {
+    phase: V,
+    speed: V,
+    altitude: f32,
+    period: f32,
+    blink: f32,
+
+    fn init(random: std.Random) Fly {
+        return .{
+            .phase = v(calc.between(random, 0, std.math.tau), calc.between(random, 0, std.math.tau), calc.between(random, 0, std.math.tau)),
+            .speed = v(calc.between(random, 0.28, 0.59), calc.between(random, 0.44, 0.82), calc.between(random, 0.28, 0.59)),
+            .altitude = calc.between(random, 0.37, 0.68),
+            .period = calc.between(random, 3.6, 6.2),
+            .blink = random.float(f32),
+        };
+    }
+
+    fn position(f: Fly, group: arena.FireflyGroup, time: f32) V {
+        const a = f.phase.add(f.speed.scale(time));
+        return group.pos.add(v(
+            group.scale * (0.68 * @sin(a.x) + 0.23 * @sin(a.z + a.y)),
+            f.altitude + 0.16 * @sin(a.y),
+            group.scale * (0.68 * @sin(a.z) + 0.23 * @cos(a.x - a.y)),
+        ));
+    }
+
+    fn pulse(f: Fly, time: f32) f32 {
+        const age = @mod(time / f.period + f.blink, 1);
+        return calc.window(age, 0.0, 0.18, 0.25, 0.62);
+    }
+};
+
+pub fn gather(groups: []const arena.FireflyGroup, observer: ?V, time: f32, hour: f32, area: *arena.Arena, screen: ?*const OrthoProjection) Flies {
+    var flies = Flies{};
+    if (groups.len == 0) return flies;
+    const ground = area.groundMap();
+    const floor = ground.floor();
+    const eye = if (observer) |pos| area.walkingEye(pos) else 0;
+    const sight = if (observer != null) area.sight().atEye(eye, .observer) else null;
+    for (groups) |group| {
+        const active = if (observer != null) group.time.weight(hour) else 1;
+        const extent = flight_radius * group.scale;
+        if (active == 0 or !OrthoProjection.seesSphere(screen, group.pos.add(v(0, flight_height, 0)), extent + light_radius)) continue;
+        if (observer) |pos| {
+            const limit = reach + extent;
+            if (calc.distSquaredXZ(pos, group.pos) >= limit * limit) continue;
+        }
+        var animation = animate(group, time, if (observer == null) 0.22 else 0);
+        for (animation.slice()) |*fly| {
+            const at = v(fly.x, fly.y, fly.z);
+            if (!OrthoProjection.seesSphere(screen, at, light_radius)) continue;
+            const edge = floor.edgeFade(at.x, at.z);
+            if (edge == 0) continue;
+            if (observer) |pos| {
+                const distance = 1 - calc.ease(@sqrt(calc.distSquaredXZ(pos, at)), fade_from, reach);
+                if (distance == 0 or !ground.overlooks(.{ pos.x, pos.z }, .{ at.x, at.z }, eye)) continue;
+                const clearance = calc.ease(at.y - (arena.floor_y + area.flightFloor(at)), 0.02, 0.23);
+                fly.w *= distance * clearance * sight.?.transmission(pos, at).object;
+            }
+            fly.w *= active * edge;
+            if (fly.w > 0) flies.appendAssumeCapacity(fly.*);
+        }
+    }
+    return flies;
+}
+
+fn animate(group: arena.FireflyGroup, time: f32, minimum: f32) std.BoundedArray(rl.Vector4, max_group) {
+    var result: std.BoundedArray(rl.Vector4, max_group) = .{};
+    var prng = std.Random.DefaultPrng.init(group.seed ^ 0xf17ef1);
+    const random = prng.random();
+    const count = random.intRangeAtMost(usize, 2, max_group);
+    for (0..count) |_| {
+        const fly = Fly.init(random);
+        const opacity = std.math.lerp(minimum, 1, fly.pulse(time));
+        if (opacity == 0) continue;
+        const at = fly.position(group, time);
+        result.appendAssumeCapacity(.init(at.x, at.y, at.z, opacity));
+    }
+    return result;
+}
+
+pub fn preview(time: f32) void {
+    const flies = animate(.{ .pos = v(0, 0, 0), .seed = 17 }, time, 0.22);
+    draw(flies.constSlice());
+}
+
+pub fn draw(flies: []const rl.Vector4) void {
+    for (flies) |fly| {
+        const at = v(fly.x, fly.y, fly.z);
+        paper.glowShells(at, &.{ 0.027, 0.066 }, &.{ 0.85, 0.10 }, 1, glow_color, fly.w);
+    }
+}
+
+test "firefly pulses fade in and out independently of smooth local flight" {
+    var prng = std.Random.DefaultPrng.init(17);
+    const fly = Fly.init(prng.random());
+    const peak = (0.22 - fly.blink) * fly.period;
+    try std.testing.expectApproxEqAbs(@as(f32, 1), fly.pulse(peak), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), fly.pulse((0.09 - fly.blink) * fly.period), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), fly.pulse((0.435 - fly.blink) * fly.period), 1e-6);
+    try std.testing.expectEqual(@as(f32, 0), fly.pulse((0.8 - fly.blink) * fly.period));
+    const group = arena.FireflyGroup{ .pos = v(3, 1, -3) };
+    const start = fly.position(group, 0);
+    var moved: f32 = 0;
+    for (0..120) |i| {
+        const t = @as(f32, @floatFromInt(i)) * 0.05;
+        const at = fly.position(group, t);
+        try std.testing.expect(calc.distSquaredXZ(at, group.pos) < flight_radius * flight_radius);
+        try std.testing.expect(at.distance(fly.position(group, t + 0.05)) < 0.055);
+        moved = @max(moved, at.distance(start));
+    }
+    try std.testing.expect(moved > 0.7);
+}
+
+test "placed fireflies fade at dusk and stay visible beyond ordinary night sight" {
+    const vision = @import("vision.zig");
+    var map = try @import("world.zig").parse("version: 7\nat: fireflies 7 0 seed=17\n");
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const at = v(0, 0, 0);
+    const time = 3.2;
+    try std.testing.expectEqual(@as(usize, 1), area.fireflies().len);
+    const night = gather(area.fireflies(), at, time, 0, area, null);
+    try std.testing.expect(night.len > 0);
+    try std.testing.expectEqualSlices(rl.Vector4, night.constSlice(), gather(area.fireflies(), at, time, 0, area, null).constSlice());
+    const twilight = gather(area.fireflies(), at, time, 17.175, area, null);
+    try std.testing.expectEqual(night.len, twilight.len);
+    var distant = false;
+    const lantern_reach = vision.sightReach(vision.midnight);
+    for (night.constSlice(), twilight.constSlice()) |full, partial| {
+        const pos = v(full.x, full.y, full.z);
+        try std.testing.expectEqual(pos, v(partial.x, partial.y, partial.z));
+        try std.testing.expectApproxEqAbs(full.w * 0.5, partial.w, 1e-5);
+        distant = distant or (full.w > 0.1 and calc.distSquaredXZ(at, pos) > lantern_reach * lantern_reach);
+    }
+    try std.testing.expect(distant);
+    try std.testing.expectEqual(@as(usize, 0), gather(area.fireflies(), at, time, 12, area, null).len);
+    try std.testing.expect(gather(area.fireflies(), null, time, 12, area, null).len >= 2);
+}

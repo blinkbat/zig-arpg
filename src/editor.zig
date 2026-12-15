@@ -48,7 +48,7 @@ pub const ActorOwner = enum { view, game };
 
 pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
     return switch (cap) {
-        .gates, .braziers, .spawns, .bridges => .view,
+        .gates, .braziers, .spawns, .bridges, .fireflies => .view,
         .items, .chests, .crystals, .birds, .rats, .schools, .caves => .game,
         .ramps, .ladders, .trees, .ruins, .props, .locations => null,
     };
@@ -79,11 +79,12 @@ pub const Entry = struct {
     looks: ?LookChange = null,
     terrain: ?[]CellEdit = null,
     script: ?scripting.Script = null,
+    areas: ?world.area_map.Set = null,
     before_revision: u64 = 0,
     after_revision: u64 = 0,
 
     fn touchesMap(e: Entry) bool {
-        return e.touchesGeometry() or e.title != null or e.script != null;
+        return e.touchesGeometry() or e.title != null or e.script != null or e.areas != null;
     }
 
     fn touchesGeometry(e: Entry) bool {
@@ -95,6 +96,10 @@ pub const Entry = struct {
         gpa.free(e.after);
         if (e.terrain) |t| gpa.free(t);
         if (e.script) |s| {
+            var stored = s;
+            stored.deinit();
+        }
+        if (e.areas) |s| {
             var stored = s;
             stored.deinit();
         }
@@ -153,7 +158,10 @@ pub const Armed = union(enum) {
     ground,
     water,
     murkwater,
+    shallows,
+    murk_shallows,
     cover: terrain.Cover,
+    area_border,
 
     pub fn paints(a: Armed) bool {
         return a.brushes() or a.waterKind() != null;
@@ -168,11 +176,33 @@ pub const Armed = union(enum) {
     }
 
     pub fn brushes(a: Armed) bool {
-        return a == .ground or a == .cover;
+        return a == .ground or a == .cover or a.shallowKind() != null;
+    }
+
+    pub fn shallowKind(a: Armed) ?terrain.WaterKind {
+        return switch (a) {
+            .shallows => .clear,
+            .murk_shallows => .murkwater,
+            else => null,
+        };
     }
 
     pub fn drivesPanel(a: Armed) bool {
-        return a == .floor or a.paints();
+        return a == .floor or a == .area_border or a.paints();
+    }
+};
+
+pub const AreaEdit = union(enum) {
+    name_floor,
+    add: struct { path: world.area_map.Path, side: world.area_map.Side },
+    rename: usize,
+
+    pub fn initialTitle(edit: AreaEdit, map: *const World) world.Name {
+        return switch (edit) {
+            .name_floor => map.name,
+            .add => .{},
+            .rename => |index| map.areas.faces.items[index].title,
+        };
     }
 };
 
@@ -274,6 +304,7 @@ pub const Field = enum {
     d,
     top,
     missing,
+    spawn_time,
 
     pub fn label(f: Field, kind: ?Kind) [:0]const u8 {
         if (kind != null and kind.? == .ramp) switch (f) {
@@ -293,6 +324,7 @@ pub const Field = enum {
             .d => "Half thickness",
             .top => "Height",
             .missing => "Missing stones",
+            .spawn_time => "Spawn time",
         };
     }
 
@@ -303,6 +335,7 @@ pub const Field = enum {
             .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
             .lean => bounded(kind, f, 0.5),
             .missing => bounded(kind, f, 1),
+            .spawn_time => .{ .lo = 0, .hi = @floatFromInt(std.enums.values(world.SpawnTime).len - 1), .step = 1 },
             .lift, .w, .d, .top => bounded(kind, f, 0.01),
         };
     }
@@ -340,6 +373,7 @@ pub const Field = enum {
             .lean_dir => @mod(p.lean_dir, 360),
             .scale => p.scale,
             .seed => @floatFromInt(p.seed % seed_span),
+            .spawn_time => @floatFromInt(@intFromEnum(p.spawnTime())),
             else => world.numberOf(p, f.saved().?),
         };
     }
@@ -350,6 +384,7 @@ pub const Field = enum {
             .yaw, .lean_dir => f.float(p).?.* = @mod(f.get(p.*) + delta, 360),
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
             .missing => world.setNumber(p, .missing, f.range(p.kind).clamp(f.get(p.*) + delta)),
+            .spawn_time => p.spawn_time = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
             else => f.float(p).?.* += delta,
         }
     }
@@ -717,7 +752,14 @@ pub const Editor = struct {
         return .{ .floor_w = e.map.floor_w, .floor_d = e.map.floor_d, .start = e.map.start };
     }
 
-    fn setHeader(e: *Editor, h: Header) void {
+    fn setHeader(e: *Editor, h: Header) !void {
+        if (h.floor_w != e.map.floor_w or h.floor_d != e.map.floor_d) {
+            try e.map.areas.rebuild(world.Floor.of(h.floor_w, h.floor_d));
+        }
+        e.applyHeader(h);
+    }
+
+    fn applyHeader(e: *Editor, h: Header) void {
         if (h.floor_w != e.map.floor_w or h.floor_d != e.map.floor_d) {
             e.ground_stale = true;
             e.floor_changed = true;
@@ -916,7 +958,7 @@ pub const Editor = struct {
         var stored = g.water_window.?.cells();
         while (stored.next()) |c| {
             const water = map.terrain.water[c];
-            if (water == terrain.dry or g.cells[c].wet) continue;
+            if (water == terrain.dry or terrain.WaterKind.isShallow(water) or g.cells[c].wet) continue;
             try list.append(gpa, .{ .index = @intCast(c), .layer = .water, .before = water, .after = terrain.dry });
         }
         return list.toOwnedSlice(gpa);
@@ -936,6 +978,60 @@ pub const Editor = struct {
         next.* = .{};
     }
 
+    fn startingAreaName(e: *const Editor, new_title: []const u8) world.Name {
+        const name = e.map.name.constSlice();
+        if (world.area_map.Set.validTitle(name) and !world.sameLabel(name, new_title) and e.map.namedLocation(name) == null) return e.map.name;
+        const untitled = "Untitled area";
+        if (!world.sameLabel(new_title, untitled) and e.map.namedLocation(untitled) == null) return world.boundedName(untitled);
+        var number: usize = 2;
+        while (true) : (number += 1) {
+            var buf: [world.name_capacity]u8 = undefined;
+            const candidate = std.fmt.bufPrint(&buf, "{s} {d}", .{ untitled, number }) catch unreachable;
+            if (!world.sameLabel(new_title, candidate) and e.map.namedLocation(candidate) == null) return world.boundedName(candidate);
+        }
+    }
+
+    pub fn editArea(e: *Editor, edit: AreaEdit, title: world.Name) !void {
+        const name = title.constSlice();
+        const areas = &e.map.areas;
+        if (!world.area_map.Set.validTitle(name)) return error.InvalidAreaTitle;
+        if (e.map.namedLocation(name) != null) return error.DuplicateLocationName;
+        if (areas.named(name)) |other| {
+            if (edit != .rename or edit.rename != other) return error.DuplicateLocationName;
+        }
+        var next = try areas.clone();
+        errdefer next.deinit();
+        var script_before: ?scripting.Script = null;
+        errdefer if (script_before) |*before| before.deinit();
+        var old_title: world.Name = .{};
+        switch (edit) {
+            .name_floor => {
+                if (next.base.len != 0) return error.InvalidAreaTitle;
+                next.base = title;
+                try next.rebuild(e.map.floor());
+            },
+            .add => |add| {
+                if (next.base.len == 0) next.base = e.startingAreaName(name);
+                try next.add(e.map.floor(), title, add.path, add.side);
+                try next.rebuild(e.map.floor());
+            },
+            .rename => |index| {
+                if (index >= next.faces.items.len) return error.InvalidAreaTitle;
+                old_title = next.faces.items[index].title;
+                if (std.mem.eql(u8, old_title.constSlice(), name)) {
+                    next.deinit();
+                    return;
+                }
+                script_before = try e.scriptBeforeLocationEdit(old_title.constSlice());
+                next.rename(index, title);
+            },
+        }
+        try e.reserveEdit();
+        e.recordEdit(.{ .areas = areas.*, .script = script_before });
+        areas.* = next;
+        if (script_before != null) e.renameScriptLocation(old_title.constSlice(), scripting.LocationName.fromSlice(name) catch unreachable);
+    }
+
     pub fn redo(e: *Editor) !?LookChange {
         return e.step(true);
     }
@@ -953,13 +1049,14 @@ pub const Editor = struct {
         const entry = &e.history.entries.items[index];
         try e.applyRecords(if (forward) entry.after else entry.before, true);
         e.history.cursor = if (forward) index + 1 else index;
-        if (if (forward) entry.header_after else entry.header_before) |h| e.setHeader(h);
+        if (if (forward) entry.header_after else entry.header_before) |h| e.setHeader(h) catch unreachable;
         if (entry.title) |title| e.map.name = if (forward) title.after else title.before;
         if (entry.terrain) |t| e.setTerrain(t, forward);
         if (entry.script) |*saved| {
             std.mem.swap(scripting.Script, saved, &e.map.script);
             e.map.script.mergeIdHistory(saved);
         }
+        if (entry.areas) |*saved| std.mem.swap(world.area_map.Set, saved, &e.map.areas);
         if (entry.touchesMap()) {
             e.history.map_revision = if (forward) entry.after_revision else entry.before_revision;
             e.dirty = e.history.saved_revision != e.history.map_revision;
@@ -986,13 +1083,16 @@ pub const Editor = struct {
 
     pub fn beginStroke(e: *Editor) !void {
         try e.endStroke();
+        if (e.armed.shallowKind() != null) _ = e.groundNow();
         if (e.stroke_buffer == null) e.stroke_buffer = try gpa.create(terrain.Grid);
         e.stroke = .{ .before = e.stroke_buffer.? };
     }
 
     pub fn pour(e: *Editor, x: f32, z: f32, kind: ?terrain.WaterKind) !void {
         if (!e.map.floor().contains(x, z)) return;
-        if (e.groundNow().waterKindAt(x, z) == kind) {
+        const ground = e.groundNow();
+        if (ground.shallowsAt(x, z) != null) return;
+        if (ground.waterKindAt(x, z) == kind) {
             if (kind != null) try e.endStroke();
             return;
         }
@@ -1007,19 +1107,19 @@ pub const Editor = struct {
     }
 
     pub fn paint(e: *Editor, x: f32, z: f32, erase: bool) void {
-        e.paintWith(switch (e.armed) {
-            .cover => |cover| cover,
-            else => null,
-        }, x, z, erase);
+        switch (e.armed) {
+            .cover => |cover| e.paintLayer(.cover, @intFromEnum(if (erase) terrain.Cover.base else cover), x, z, erase),
+            .shallows, .murk_shallows => e.paintLayer(.water, if (erase) terrain.dry else e.armed.shallowKind().?.storeShallow(), x, z, erase),
+            else => e.paintHeight(x, z, erase),
+        }
     }
 
-    // Paints `cover`, or levels when it is null.
-    fn paintWith(e: *Editor, cover: ?terrain.Cover, x: f32, z: f32, erase: bool) void {
+    fn paintHeight(e: *Editor, x: f32, z: f32, erase: bool) void {
+        e.paintLayer(.levels, if (erase) 0 else e.brush.level, x, z, erase);
+    }
+
+    fn paintLayer(e: *Editor, layer: terrain.Grid.Layer, value: i8, x: f32, z: f32, erase: bool) void {
         if (!e.map.floor().contains(x, z)) return;
-        const layer: terrain.Grid.Layer, const value: i8 = if (cover) |c|
-            .{ .cover, @intFromEnum(if (erase) terrain.Cover.base else c) }
-        else
-            .{ .levels, if (erase) 0 else e.brush.level };
         const grid = &e.map.terrain;
         const under = terrain.floorCell(x, z, e.map.halfX(), e.map.halfZ());
         const win = terrain.Window.around(x, z, e.brush.radius, e.brush.radius).clip(terrain.Window.floor(e.map.halfX(), e.map.halfZ()));
@@ -1029,8 +1129,14 @@ pub const Editor = struct {
             const dx = m[0] - x;
             const dz = m[1] - z;
             if (c != under and !e.brush.shape.contains(dx, dz, e.brush.radius)) continue;
+            if (layer == .water) {
+                const shallow = terrain.WaterKind.isShallow(grid.water[c]);
+                if (erase) {
+                    if (!shallow) continue;
+                } else if (e.ground.cells[c].sloped() or (!shallow and grid.water[c] != terrain.dry)) continue;
+            }
             if (grid.get(layer, c) != value) e.setCell(layer, c, value);
-            if (cover != null) {
+            if (layer == .cover) {
                 const border: terrain.Border = if (erase) .inherit else e.brush.border;
                 if (grid.border[c] != border) e.setCell(.border, c, @intFromEnum(border));
             }
@@ -1207,7 +1313,7 @@ pub const Editor = struct {
 
     fn clearCopiedNames(e: *const Editor, p: *Placement) void {
         if (e.map.namedDoor(p.door_name.constSlice()) != null) p.door_name = world.no_name;
-        if (p.kind == .location and e.map.namedLocation(p.location_name.constSlice()) != null) p.location_name = world.no_name;
+        if (p.kind == .location and e.map.hasLocation(p.location_name.constSlice())) p.location_name = world.no_name;
     }
 
     pub fn pasteAt(e: *Editor, at: V) !void {
@@ -1278,7 +1384,7 @@ pub const Editor = struct {
             if (listed(fields, .scale)) p.scale *= scale;
             for (world.fieldsOf(p.kind)) |f| switch (f) {
                 .w, .d, .top => world.floatOf(p, f).?.* *= scale,
-                .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far => {},
+                .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far, .spawn_time => {},
             };
             if (!world.accepted(p.*)) {
                 try e.cancelGesture();
@@ -1434,6 +1540,7 @@ pub const Editor = struct {
         if (name.len != 0 and !world.validDestination(name)) return error.InvalidLocationName;
         if (old.kind == .location) {
             if (std.mem.eql(u8, old.location_name.constSlice(), name)) return;
+            if (e.map.areas.named(name) != null) return error.DuplicateLocationName;
             if (e.map.namedLocation(name)) |other| if (other.id != id) return error.DuplicateLocationName;
         } else if (name.len != 0 and e.map.namedLocation(name) == null) return error.UnknownLocation;
         var affected: std.ArrayListUnmanaged(u32) = .{};
@@ -1606,7 +1713,7 @@ pub const Editor = struct {
         e.gesture = null;
         defer gpa.free(g.before);
         defer g.freeSaved();
-        e.setHeader(g.header_before);
+        e.setHeader(g.header_before) catch unreachable;
         e.dirty = e.dirty or g.saved != null;
     }
 
@@ -1681,7 +1788,7 @@ pub const Editor = struct {
             .fill, .drain => if (at) |p| try e.pour(p.x, p.z, if (action == .drain) null else .clear),
             .paint, .flatten => if (at) |p| {
                 try e.beginStroke();
-                e.paintWith(null, p.x, p.z, action == .flatten);
+                e.paintHeight(p.x, p.z, action == .flatten);
                 try e.endStroke();
             },
             .start_here => if (at) |p| try e.placeStart(p.x, p.z),
@@ -2010,7 +2117,7 @@ pub const Editor = struct {
         return id;
     }
 
-    pub fn fitsFloor(e: *const Editor, w: f32, d: f32) bool {
+    fn objectsFitFloor(e: *const Editor, w: f32, d: f32) bool {
         const width = world.clampFloor(w);
         const depth = world.clampFloor(d);
         if (width >= e.map.floor_w and depth >= e.map.floor_d) return true;
@@ -2022,9 +2129,18 @@ pub const Editor = struct {
         return true;
     }
 
+    pub fn fitsFloor(e: *const Editor, w: f32, d: f32) bool {
+        const width = world.clampFloor(w);
+        const depth = world.clampFloor(d);
+        if (width == e.map.floor_w and depth == e.map.floor_d) return true;
+        return e.objectsFitFloor(width, depth) and e.map.areas.fits(world.Floor.of(width, depth));
+    }
+
     pub fn setFloor(e: *Editor, w: f32, d: f32) void {
-        if (!e.fitsFloor(w, d)) return e.say("Move the objects and hero start inside the smaller floor first", .{});
-        e.setHeader(.{ .floor_w = world.clampFloor(w), .floor_d = world.clampFloor(d), .start = e.map.start });
+        if (!e.objectsFitFloor(w, d)) return e.say("Move the objects and hero start inside the smaller floor first", .{});
+        const width = world.clampFloor(w);
+        const depth = world.clampFloor(d);
+        e.setHeader(.{ .floor_w = width, .floor_d = depth, .start = e.map.start }) catch e.say("Area borders must fit inside the floor", .{});
     }
 
     pub fn reset(e: *Editor, map: World, name: []const u8) void {
@@ -2172,8 +2288,11 @@ pub const Editor = struct {
     }
 
     pub fn saveAs(e: *Editor, name: world.Name, width: f32, depth: f32) !void {
-        if (!e.fitsFloor(width, depth)) return error.FloorDoesNotFit;
-        if (e.gesture != null) try e.endGesture();
+        if (!e.objectsFitFloor(width, depth)) return error.FloorDoesNotFit;
+        if (e.gesture != null) {
+            if (!e.fitsFloor(width, depth)) return error.FloorDoesNotFit;
+            try e.endGesture();
+        }
         const before = e.header();
         const after = Header{ .floor_w = world.clampFloor(width), .floor_d = world.clampFloor(depth), .start = before.start };
         const resized = !std.meta.eql(before, after);
@@ -2187,6 +2306,10 @@ pub const Editor = struct {
             edit.header_after = after;
             copy.floor_w = after.floor_w;
             copy.floor_d = after.floor_d;
+            copy.areas.rebuild(copy.floor()) catch |err| switch (err) {
+                error.InvalidAreaBorder => return error.FloorDoesNotFit,
+                else => return err,
+            };
             var ground: terrain.Ground = undefined;
             ground.buildEditorSurface(&copy);
             if (ground.stranded_water) {
@@ -2199,7 +2322,8 @@ pub const Editor = struct {
         try e.store.saveNew(&copy, name.constSlice());
         e.rebaseName(name.constSlice(), false);
         if (resized) {
-            e.setHeader(after);
+            std.mem.swap(world.area_map.Set, &e.map.areas, &copy.areas);
+            e.applyHeader(after);
             if (edit.terrain) |cells| e.setTerrain(cells, true);
             e.recordEdit(edit);
         }
@@ -2543,12 +2667,13 @@ test "the right-click menu offers what lies under the cursor and each pick is on
     const dry_pit = e.menu(.{ .x = 0, .y = 0 }, null, v(0, 0, 0)).?;
     try testing.expectEqualSlices(Action, &.{ .fill, .paint, .flatten, .start_here, .play_here }, dry_pit.actions.constSlice());
     const entries = e.history.entries.items.len;
-    try e.pour(3.35, 0.25, .clear);
+    const shore = terrain.waterlineX(e.groundNow(), 0.25, 2, 5, 0);
+    try e.pour(shore + 0.1, 0.25, .clear);
     try testing.expect(!e.groundNow().wet(0, 0));
     try e.perform(.fill, dry_pit.at);
     try testing.expect(e.groundNow().wet(0, 0));
-    try testing.expect(e.groundNow().wet(3.1, 0.25) and !e.groundNow().wet(3.35, 0.25));
-    try e.pour(3.35, 0.25, null);
+    try testing.expect(e.groundNow().wet(shore - 0.1, 0.25) and !e.groundNow().wet(shore + 0.1, 0.25));
+    try e.pour(shore + 0.1, 0.25, null);
     try testing.expect(e.groundNow().wet(0, 0));
     try testing.expectEqual(Action.drain, e.menu(.{ .x = 0, .y = 0 }, null, v(0, 0, 0)).?.actions.get(0));
     try e.perform(.drain, v(0, 0, 0));
@@ -3128,6 +3253,42 @@ test "duplicating a named door and location keeps the map reloadable" {
     try testing.expectEqual(door, reloaded.namedDoor("entrance").?);
     try testing.expectEqual(location, reloaded.namedLocation("crossing").?.id);
     try testing.expectEqualStrings("other", reloaded.placements.items[2].destination.constSlice());
+}
+
+test "area edits preserve trigger references through resize, undo, redo and reload" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const map = try world.parse(
+        \\version: 8
+        \\name: Coast
+        \\floor: 20 20
+        \\at: location 0 0 w=2 d=2 locationName=Coast
+        \\script_flag: {"id":1,"name":"In quarry"}
+        \\trigger: {"id":1,"event":"enter_location","location":"Quarry","actions":[{"kind":"set_flag","target":1}]}
+    );
+    e.reset(map, "test_areas");
+    const path = try world.area_map.Path.fromSlice(&.{ .{ -10, 0 }, .{ 0, -3 }, .{ 10, 0 } });
+    try e.editArea(.{ .add = .{ .path = path, .side = .second } }, world.boundedName("Quarry"));
+    try std.testing.expectEqualStrings("Untitled area", e.map.areas.titleAt(.{ 0, 4 }).?.constSlice());
+    try e.editArea(.{ .rename = 1 }, world.boundedName("Mine"));
+    const trigger = struct {
+        fn location(editor: *const Editor) []const u8 {
+            return editor.map.script.triggers.items[0].location.items();
+        }
+    }.location;
+    try std.testing.expectEqualStrings("Mine", trigger(&e));
+    _ = try e.undo();
+    try std.testing.expectEqualStrings("Quarry", trigger(&e));
+    try std.testing.expectEqualStrings("Quarry", e.map.areas.titleAt(.{ 0, -4 }).?.constSlice());
+    _ = try e.redo();
+    try std.testing.expectEqualStrings("Mine", trigger(&e));
+    e.setFloor(24, 24);
+    try std.testing.expectEqualStrings("Mine", e.map.areas.titleAt(.{ 11, -1 }).?.constSlice());
+    const encoded = try e.map.text();
+    defer world.gpa.free(encoded);
+    var decoded = try world.parse(encoded);
+    defer decoded.deinit();
+    try std.testing.expectEqualStrings("Mine", decoded.areas.titleAt(.{ 11, -1 }).?.constSlice());
 }
 
 test "renaming a door retargets both local link forms and undoes together" {

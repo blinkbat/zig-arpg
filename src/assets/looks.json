@@ -14,7 +14,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "coat": {
     "pattern": "moss",
@@ -31,7 +33,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "cape": {
     "pattern": "ash",
@@ -48,7 +52,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "hide": {
     "pattern": "ash",
@@ -65,7 +71,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "trousers": {
     "pattern": "peat",
@@ -82,7 +90,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "bark": {
     "pattern": "peat",
@@ -99,7 +109,9 @@
     "hue_low": 125,
     "hue_high": 131,
     "value_low": 118,
-    "value_high": 138
+    "value_high": 138,
+    "metalness": 0,
+    "shininess": 0
   },
   "leaves": {
     "pattern": "moss",
@@ -116,7 +128,9 @@
     "hue_low": 88,
     "hue_high": 164,
     "value_low": 115,
-    "value_high": 141
+    "value_high": 141,
+    "metalness": 0,
+    "shininess": 0
   },
   "wood": {
     "pattern": "ash",
@@ -133,7 +147,9 @@
     "hue_low": 126,
     "hue_high": 130,
     "value_low": 116,
-    "value_high": 140
+    "value_high": 140,
+    "metalness": 0,
+    "shininess": 0
   },
   "blades": {
     "pattern": "ash",
@@ -150,7 +166,9 @@
     "hue_low": 124,
     "hue_high": 132,
     "value_low": 111,
-    "value_high": 145
+    "value_high": 145,
+    "metalness": 0,
+    "shininess": 0
   },
   "stone": {
     "pattern": "brick",
@@ -167,7 +185,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "bowl": {
     "pattern": "ash",
@@ -184,7 +204,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "moss": {
     "pattern": "moss",
@@ -201,7 +223,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "sac": {
     "pattern": "ash",
@@ -218,7 +242,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 128
   },
   "tendrils": {
     "pattern": "ash",
@@ -235,7 +261,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "gel": {
     "pattern": "ash",
@@ -252,7 +280,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 241
   },
   "veins": {
     "pattern": "ash",
@@ -269,7 +299,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "bloat_eye": {
     "pattern": "ash",
@@ -286,7 +318,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "cliff": {
     "pattern": "moss",
@@ -303,7 +337,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "plumage": {
     "pattern": "ash",
@@ -320,7 +356,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "loam": {
     "pattern": "ash",
@@ -337,7 +375,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "dirt": {
     "pattern": "ash",
@@ -354,7 +394,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "dark_dirt": {
     "pattern": "pebbles",
@@ -371,7 +413,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "light_grass": {
     "pattern": "rough_grass",
@@ -388,7 +432,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "mud": {
     "pattern": "moss",
@@ -405,7 +451,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 47
   },
   "drips": {
     "pattern": "peat",
@@ -422,7 +470,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "sand": {
     "pattern": "ash",
@@ -439,7 +489,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "river_gravel": {
     "pattern": "pebbles",
@@ -456,7 +508,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "red_clay": {
     "pattern": "peat",
@@ -473,7 +527,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "pine_duff": {
     "pattern": "wood_grain",
@@ -490,7 +546,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "dry_grass": {
     "pattern": "rough_grass",
@@ -507,7 +565,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "lichen": {
     "pattern": "moss",
@@ -524,7 +584,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "rock": {
     "pattern": "pebbles",
@@ -541,7 +603,9 @@
     "hue_low": 114,
     "hue_high": 142,
     "value_low": 114,
-    "value_high": 142
+    "value_high": 142,
+    "metalness": 0,
+    "shininess": 0
   },
   "pebble": {
     "pattern": "pebbles",
@@ -558,7 +622,9 @@
     "hue_low": 114,
     "hue_high": 142,
     "value_low": 114,
-    "value_high": 142
+    "value_high": 142,
+    "metalness": 0,
+    "shininess": 0
   },
   "stump_bark": {
     "pattern": "ash",
@@ -575,7 +641,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "heartwood": {
     "pattern": "wood_grain",
@@ -592,7 +660,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "tall_blades": {
     "pattern": "ash",
@@ -609,7 +679,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "reeds": {
     "pattern": "ash",
@@ -626,7 +698,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "cattail_heads": {
     "pattern": "ash",
@@ -643,7 +717,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "stems": {
     "pattern": "ash",
@@ -660,7 +736,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "petals": {
     "pattern": "ash",
@@ -677,7 +755,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "fur": {
     "pattern": "ash",
@@ -694,7 +774,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "snail_flesh": {
     "pattern": "ash",
@@ -711,7 +793,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "snail_shell": {
     "pattern": "ash",
@@ -728,7 +812,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 128
   },
   "snail_spines": {
     "pattern": "ash",
@@ -745,7 +831,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 128
   },
   "wreck_wood": {
     "pattern": "wood_grain",
@@ -762,7 +850,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "debris_wood": {
     "pattern": "wood_grain",
@@ -779,7 +869,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "regal_gel": {
     "pattern": "ash",
@@ -796,7 +888,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 255
   },
   "regal_veins": {
     "pattern": "ash",
@@ -813,7 +907,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "crown_gold": {
     "pattern": "ash",
@@ -830,7 +926,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "crown_crystal": {
     "pattern": "ash",
@@ -847,12 +945,14 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "centipede_shell": {
-    "pattern": "ash",
+    "pattern": "moss",
     "smoothness": 0,
-    "variance": 68,
+    "variance": 67,
     "size": 0,
     "red": 130,
     "green": 73,
@@ -864,7 +964,9 @@
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 117,
+    "shininess": 198
   },
   "centipede_legs": {
     "pattern": "twill",
@@ -874,14 +976,16 @@
     "red": 173,
     "green": 115,
     "blue": 82,
-    "hue": 128,
-    "saturation": 173,
+    "hue": 132,
+    "saturation": 161,
     "contrast": 128,
     "brightness": 143,
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 0,
+    "shininess": 0
   },
   "centipede_pincers": {
     "pattern": "ash",
@@ -892,13 +996,15 @@
     "green": 66,
     "blue": 55,
     "hue": 96,
-    "saturation": 82,
-    "contrast": 128,
+    "saturation": 85,
+    "contrast": 159,
     "brightness": 141,
     "hue_low": 128,
     "hue_high": 128,
     "value_low": 128,
-    "value_high": 128
+    "value_high": 128,
+    "metalness": 24,
+    "shininess": 255
   },
   "generators": {
     "tree": {

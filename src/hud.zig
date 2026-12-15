@@ -1127,11 +1127,10 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     art.engravedAt(art.data, souls, purse.x + purse.width - 10, .right, purse.y + 4, 21, 0, parchment);
     const poisoned = g.state == .playing and g.poisoned();
     const bleeding = g.state == .playing and g.ailments.bleeding > 0;
-    const gas = g.ailments.gassed > 0;
-    const poison_text: ?[:0]const u8 = if (!poisoned) null else if (gas) "Poison gas" else "Poison";
-    const poison_fraction = if (gas) 1 else if (poisoned) g.ailments.poison / g.ailments.venom.duration else 0;
-    const poison_alpha = poison_status.update(g, poison_text, poison_fraction);
-    const bleed_alpha = bleed_status.update(g, if (bleeding) "Bleeding" else null, if (bleeding) g.ailments.bleeding / g.ailments.gash.duration else 0);
+    const poison_buildup = g.ailments.poison_buildup.fraction;
+    const bleed_buildup = g.ailments.bleed_buildup.fraction;
+    const poison_alpha = poison_status.update(g, if (poisoned) "Poisoned" else if (g.state == .playing and poison_buildup > 0) "Poison buildup" else null, if (poisoned) g.ailments.poison / g.ailments.venom.duration else poison_buildup);
+    const bleed_alpha = bleed_status.update(g, if (bleeding) "Bleeding" else if (g.state == .playing and bleed_buildup > 0) "Bleed buildup" else null, if (bleeding) g.ailments.bleeding / g.ailments.gash.duration else bleed_buildup);
     poison_status.draw(font, w / 2, h - poison_rise, poison, poison_alpha);
     bleed_status.draw(font, w / 2 + bleed_offset, h - bleed_rise, blood_edge, bleed_alpha);
     const hint_alpha = playtest_hint_reveal.update(g, context == .playtest and g.script.wake == null) * (1 - dying);

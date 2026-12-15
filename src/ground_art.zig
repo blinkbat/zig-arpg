@@ -132,6 +132,7 @@ const Runs = struct {
     j: usize,
     i: usize,
     last: usize,
+    shaped_columns: ?[2]usize = null,
 
     // The first and last column of the next run; a sloped top is a run of its own.
     fn next(r: *Runs) ?[2]usize {
@@ -148,7 +149,14 @@ const Runs = struct {
                 .water => if (!k.wet) continue,
                 else => if (k.sloped()) return .{ first, first },
             }
+            if (r.shaped_columns) |shaped| r.i = @max(r.i, shaped[0]);
             while (r.i <= r.last) : (r.i += 1) {
+                if (r.shaped_columns) |shaped| {
+                    if (r.i > shaped[1]) {
+                        if (k.y == 0) r.i = r.last + 1;
+                        break;
+                    }
+                }
                 const n = terrain.index(r.i, r.j);
                 if (r.g.corners[n] != 0 or !joins(r.sheet, k, r.g.cells[n])) break;
             }
@@ -165,24 +173,26 @@ const Runs = struct {
     }
 };
 
-fn emitTops(g: *const terrain.Ground) void {
+fn emitTops(g: *const terrain.Ground, win: Window) void {
     const hx = g.hx;
     const hz = g.hz;
     const fy = arena.floor_y;
     const moss = rgb(ground_color);
-    const win = floorWindow(g);
-    const shaped = if (g.geometryWindow()) |shapes| shapes.grow(1) else win;
+    const shaped = if (g.geometryWindow()) |shapes| shapes.grow(1).clip(win) else win;
     const left, const right = terrain.cellSpan(win.i0, win.i1 + 1, hx);
     texCoord(0, ground_tag);
-    if (g.flat) {
-        quad(v(-hx, fy, -hz), v(-hx, fy, hz), v(hx, fy, hz), v(hx, fy, -hz), moss);
-    } else for (win.j0..win.j1 + 1) |j| {
+    if (g.flat or shaped.isEmpty()) {
+        const z0, const z1 = terrain.cellSpan(win.j0, win.j1 + 1, hz);
+        quad(v(left, fy, z0), v(left, fy, z1), v(right, fy, z1), v(right, fy, z0), moss);
+        return;
+    }
+    for (win.j0..win.j1 + 1) |j| {
         const z0, const z1 = terrain.cellSpan(j, j + 1, hz);
         if (j < shaped.j0 or j > shaped.j1) {
             quad(v(left, fy, z0), v(left, fy, z1), v(right, fy, z1), v(right, fy, z0), moss);
             continue;
         }
-        var runs = Runs{ .g = g, .sheet = .tops, .j = j, .i = win.i0, .last = win.i1 };
+        var runs = Runs{ .g = g, .sheet = .tops, .j = j, .i = win.i0, .last = win.i1, .shaped_columns = .{ shaped.i0, shaped.i1 } };
         while (runs.next()) |run| {
             const c = terrain.index(run[0], j);
             const k = g.cells[c];
@@ -192,7 +202,6 @@ fn emitTops(g: *const terrain.Ground) void {
             } else quad(v(x0, fy + k.y, z0), v(x0, fy + k.y, z1), v(x1, fy + k.y, z1), v(x1, fy + k.y, z0), moss);
         }
     }
-    emitSkirt(g, win);
 }
 
 fn emitSkirt(g: *const terrain.Ground, win: Window) void {
@@ -262,7 +271,7 @@ fn emitWalls(g: *const terrain.Ground, tile: Window, openings: []const cave.Open
             const bend = g.bend(a, corner) orelse continue;
             const other = g.cells[bend.outside];
             if (ka.y == other.y) continue;
-            texCoord(0, cliff_tag);
+            texCoord(0, faceTag(ka, other, @abs(ka.y - other.y)));
             const points = bend.points(corner);
             const sign: f32 = if (ka.y > other.y) 1 else -1;
             const toward = v(sign * bend.sign[0], 0, sign * bend.sign[1]);
@@ -307,13 +316,23 @@ fn cellWall(g: *const terrain.Ground, a: usize, b: usize, ends: [2]terrain.Point
     const kb = g.cells[b];
     const p, const q = ends;
     const fy = arena.floor_y;
-    wallStrip(
-        planePoint(p, fy + ka.at(a, p[0], p[1])),
-        planePoint(q, fy + ka.at(a, q[0], q[1])),
-        planePoint(p, fy + kb.at(b, p[0], p[1])),
-        planePoint(q, fy + kb.at(b, q[0], q[1])),
-        out, cliff, openings,
-    );
+    const a0 = planePoint(p, fy + ka.at(a, p[0], p[1]));
+    const a1 = planePoint(q, fy + ka.at(a, q[0], q[1]));
+    const b0 = planePoint(p, fy + kb.at(b, p[0], p[1]));
+    const b1 = planePoint(q, fy + kb.at(b, q[0], q[1]));
+    wallStrip(a0, a1, b0, b1, out, cliff, faceTag(ka, kb, @max(@abs(a0.y - b0.y), @abs(a1.y - b1.y))), openings);
+}
+
+// A shallow bed's lip is stridden over like ground, so it takes the ground cover instead of cliff earth.
+fn faceTag(ka: terrain.Cell, kb: terrain.Cell, drop: f32) f32 {
+    return if ((ka.shallow or kb.shallow) and drop <= terrain.climb) ground_tag else cliff_tag;
+}
+
+test "a shallow bed's lip is ground and a taller drop stays cliff" {
+    const shallow = terrain.Cell{ .y = -terrain.shallow_depth, .shallow = true };
+    try std.testing.expectEqual(ground_tag, faceTag(shallow, .{}, terrain.shallow_depth));
+    try std.testing.expectEqual(cliff_tag, faceTag(shallow, .{ .y = -terrain.step }, terrain.step - terrain.shallow_depth));
+    try std.testing.expectEqual(cliff_tag, faceTag(.{}, .{ .y = -0.2 }, 0.2));
 }
 
 const WallPolygon = std.BoundedArray(V, 4 + cave.OpeningCut.vertex_count);
@@ -379,11 +398,11 @@ fn wallAroundOpenings(face: []const V, toward: V, openings: []const cave.Opening
     for (face[1 .. face.len - 1], face[2..]) |p, q| tri(face[0], p, q, color);
 }
 
-fn wallStrip(a0: V, a1: V, b0: V, b1: V, out: V, color: Color, openings: []const cave.OpeningCut) void {
+fn wallStrip(a0: V, a1: V, b0: V, b1: V, out: V, color: Color, tag: f32, openings: []const cave.OpeningCut) void {
     const d0 = a0.y - b0.y;
     const d1 = a1.y - b1.y;
     if (@max(@abs(d0), @abs(d1)) <= 0.0001) return;
-    texCoord(0, cliff_tag);
+    texCoord(0, tag);
     if (d0 * d1 < 0) {
         const middle = rl.math.vector3Lerp(a0, a1, d0 / (d0 - d1));
         const toward = if (d0 > 0) out else out.negate();
@@ -409,7 +428,7 @@ test "crossing wall heights meet at a shared point with opposite faces" {
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
     const openings: []const cave.OpeningCut = &.{};
-    try canvas.record(&list, wallStrip, .{ v(0, 0, 0), v(1, 3, 0), v(0, 1, 0), v(1, 1, 0), v(0, 0, 1), rgb(cliff_color), openings });
+    try canvas.record(&list, wallStrip, .{ v(0, 0, 0), v(1, 3, 0), v(0, 1, 0), v(1, 1, 0), v(0, 0, 1), rgb(cliff_color), cliff_tag, openings });
     try std.testing.expectEqual(6, list.items.len);
     const faces = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items));
     for (faces, 0..) |face, i| {
@@ -423,7 +442,7 @@ test "crossing wall heights meet at a shared point with opposite faces" {
         }
     }
     list.clearRetainingCapacity();
-    try canvas.record(&list, wallStrip, .{ v(0, 1, 0), v(1, 0, 0), v(0, 0, 0), v(1, 0, 0), v(0, 0, 1), rgb(cliff_color), openings });
+    try canvas.record(&list, wallStrip, .{ v(0, 1, 0), v(1, 0, 0), v(0, 0, 0), v(1, 0, 0), v(0, 0, 1), rgb(cliff_color), cliff_tag, openings });
     const tip = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items));
     var nonzero: usize = 0;
     for (tip) |face| {
@@ -449,25 +468,24 @@ fn emitLadder(l: terrain.Ladder) void {
     while (y < high - 0.1) : (y += terrain.Ladder.rung_spacing) slab(v(at[0], y, at[1]), v(@abs(across.x) * 2 * half + @abs(l.dx) * 0.04, terrain.Ladder.rung_thickness, @abs(across.z) * 2 * half + @abs(l.dz) * 0.04), wood);
 }
 
-// Cells per side of one culled run of wall or water faces.
+const top_tile = 64;
 const ground_tile = 8;
 
-// Tops and skirt in one item; walls by tile and each ladder as items the lamp faces cull; ponds by tile, so a
-// frame with none in view skips the backdrop copy water refracts.
 const Sheet = enum { tops, walls, water };
 const Openings = std.BoundedArray(cave.OpeningCut, arena.PlacementCap.caves.limit());
-pub const WaterLevels = std.StaticBitSet(terrain.level_count);
+const water_plane_count = 2 * terrain.level_count;
+pub const WaterLevels = std.StaticBitSet(water_plane_count);
 
 const WaterTile = struct {
     levels: WaterLevels = .initEmpty(),
-    has_clear: bool = false,
 
     fn fromVertices(vertices: []const StoneVertex) WaterTile {
         var tile = WaterTile{};
         for (vertices) |*vertex| {
-            const rise = vertex.p.y - arena.floor_y - terrain.waterRise(0);
-            tile.levels.set(terrain.levelIndex(@intFromFloat(@round(rise / terrain.step))));
-            tile.has_clear = tile.has_clear or vertex.uv.y == water_tag;
+            const rise = vertex.p.y - arena.floor_y;
+            const level: i8 = @intFromFloat(@round(rise / terrain.step));
+            const shallow = @abs(rise - terrain.levelRise(level)) < terrain.water_drop / 2;
+            tile.levels.set(terrain.levelIndex(level) + if (shallow) @as(usize, terrain.level_count) else 0);
         }
         return tile;
     }
@@ -496,16 +514,16 @@ pub fn releaseGround() void {
     ground_mesh.release();
 }
 
-fn emitTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item), active: Window, comptime emit: anytype, args: anytype) !void {
+fn emitTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item), active: Window, comptime tile_side: usize, comptime emit: anytype, args: anytype) !void {
     const floor = floorWindow(g);
     const draw = active.clip(floor);
     if (draw.isEmpty()) return;
-    var j = draw.j0 - (draw.j0 - floor.j0) % ground_tile;
-    while (j <= draw.j1) : (j += ground_tile) {
-        var i = draw.i0 - (draw.i0 - floor.i0) % ground_tile;
-        while (i <= draw.i1) : (i += ground_tile) {
+    var j = draw.j0 - (draw.j0 - floor.j0) % tile_side;
+    while (j <= draw.j1) : (j += tile_side) {
+        var i = draw.i0 - (draw.i0 - floor.i0) % tile_side;
+        while (i <= draw.i1) : (i += tile_side) {
             const first = list.items.len;
-            const tile = Window{ .i0 = i, .i1 = @min(i + ground_tile - 1, floor.i1), .j0 = j, .j1 = @min(j + ground_tile - 1, floor.j1) };
+            const tile = Window{ .i0 = i, .i1 = @min(i + tile_side - 1, floor.i1), .j0 = j, .j1 = @min(j + tile_side - 1, floor.j1) };
             @call(.auto, emit, .{ g, tile } ++ args);
             if (grove_mesh.itemFrom(list.items, first)) |item| try items.append(std.heap.page_allocator, item);
         }
@@ -514,19 +532,25 @@ fn emitTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex
 
 fn emitWaterTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item)) !void {
     const wet = g.water_window orelse return;
-    try emitTiles(g, list, items, wet.grow(1), emitWater, .{});
+    try emitTiles(g, list, items, wet.grow(1), ground_tile, emitWater, .{});
 }
 
 fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item), openings: []const cave.OpeningCut) !void {
     const gpa = std.heap.page_allocator;
     switch (sheet) {
         .tops => {
-            emitTops(g);
-            if (grove_mesh.itemFrom(list.items, 0)) |item| try items.append(gpa, item);
+            const floor = floorWindow(g);
+            if (g.flat) {
+                emitTops(g, floor);
+                if (grove_mesh.itemFrom(list.items, 0)) |item| try items.append(gpa, item);
+            } else try emitTiles(g, list, items, floor, top_tile, emitTops, .{});
+            const first = list.items.len;
+            emitSkirt(g, floor);
+            if (grove_mesh.itemFrom(list.items, first)) |item| try items.append(gpa, item);
         },
         .water => if (!g.flat) try emitWaterTiles(g, list, items),
         .walls => {
-            if (g.shape_window) |shape| try emitTiles(g, list, items, shape.grow(1), emitWalls, .{openings});
+            if (g.shape_window) |shape| try emitTiles(g, list, items, shape.grow(1), ground_tile, emitWalls, .{openings});
             for (g.ladders.constSlice()) |l| {
                 const first = list.items.len;
                 emitLadder(l);
@@ -612,8 +636,7 @@ pub const VisibleWater = struct {
     const ClipBounds = struct { low: rl.Vector2, high: rl.Vector2 };
 
     levels: WaterLevels = .initEmpty(),
-    bounds: [terrain.level_count]?ClipBounds = @splat(null),
-    has_clear: bool = false,
+    bounds: [water_plane_count]?ClipBounds = @splat(null),
 
     fn include(seen: *VisibleWater, levels: WaterLevels, clip: ClipBounds) void {
         var wet = levels.iterator(.{});
@@ -643,13 +666,13 @@ fn visibleTiles(items: []const grove_mesh.Item, tiles: []const WaterTile, view: 
             });
         } else if (!view.sees(item)) continue;
         seen.levels.setUnion(tile.levels);
-        seen.has_clear = seen.has_clear or tile.has_clear;
     }
     return seen;
 }
 
 pub fn waterHeight(index: usize) f32 {
-    return arena.floor_y + terrain.waterRise(terrain.levelOfIndex(index));
+    const level = terrain.levelOfIndex(index % terrain.level_count);
+    return arena.floor_y + if (index < terrain.level_count) terrain.waterRise(level) else terrain.levelRise(level);
 }
 
 const WaterPlane = struct {
@@ -684,11 +707,11 @@ test "mirror crops union only the tiles belonging to each water level" {
     try std.testing.expectEqual(right, visible.bounds[2].?);
 }
 
-test "only visible tiles with clear water request a backdrop" {
+test "only visible water tiles report their levels" {
     const murk = StoneVertex{ .p = v(0, waterHeight(terrain.levelIndex(0)), 0), .c = .white, .uv = .init(0, murkwater_tag) };
-    var clear = murk;
-    clear.uv.y = water_tag;
-    const tiles = [_]WaterTile{ .fromVertices(&.{murk}), .fromVertices(&.{ murk, clear }) };
+    var shallow = murk;
+    shallow.p.y = waterHeight(terrain.levelIndex(0) + terrain.level_count);
+    const tiles = [_]WaterTile{ .fromVertices(&.{murk}), .fromVertices(&.{shallow}) };
     const items = [_]grove_mesh.Item{
         .{ .center = v(0, 0, -1), .radius = 1, .first = 0, .count = 1 },
         .{ .center = v(20, 0, -1), .radius = 1, .first = 1, .count = 2 },
@@ -696,8 +719,8 @@ test "only visible tiles with clear water request a backdrop" {
     const projection = rl.math.matrixOrtho(-8, 8, -8, 8, 0.1, 100);
     const near = visibleTiles(&items, &tiles, .{ .ortho = .init(projection) });
     try std.testing.expectEqual(@as(usize, 1), near.levels.count());
-    try std.testing.expect(!near.has_clear);
-    try std.testing.expect(visibleTiles(&items, &tiles, .all).has_clear);
+    try std.testing.expect(near.levels.isSet(terrain.levelIndex(0)));
+    try std.testing.expectEqual(@as(usize, 2), visibleTiles(&items, &tiles, .all).levels.count());
 }
 
 test "reflection runs submit only matching water tiles and keep mixed tiles" {
@@ -771,15 +794,15 @@ test "bounded wall tiles emit the same vertices and draw items as a full floor" 
         var bounded_items = std.ArrayListUnmanaged(grove_mesh.Item){};
         defer bounded_items.deinit(gpa);
         const openings: []const cave.OpeningCut = &.{};
-        try canvas.record(&full, emitTiles, .{ g, &full, &full_items, floorWindow(g), emitWalls, .{openings} });
-        try canvas.record(&bounded, emitTiles, .{ g, &bounded, &bounded_items, g.shape_window.?.grow(1), emitWalls, .{openings} });
+        try canvas.record(&full, emitTiles, .{ g, &full, &full_items, floorWindow(g), ground_tile, emitWalls, .{openings} });
+        try canvas.record(&bounded, emitTiles, .{ g, &bounded, &bounded_items, g.shape_window.?.grow(1), ground_tile, emitWalls, .{openings} });
         try std.testing.expect(full.items.len != 0);
         try std.testing.expectEqualDeep(full.items, bounded.items);
         try std.testing.expectEqualDeep(full_items.items, bounded_items.items);
     }
 }
 
-test "flat rows outside the terrain window emit the same top mesh" {
+test "skipping flat cells outside the terrain window preserves top runs" {
     const maps = @import("world.zig");
     const gpa = std.heap.page_allocator;
     var map = try maps.loadBundled(maps.startingName().?);
@@ -796,10 +819,45 @@ test "flat rows outside the terrain window emit the same top mesh" {
     defer bounded.deinit(gpa);
     var full = std.ArrayListUnmanaged(StoneVertex){};
     defer full.deinit(gpa);
-    try canvas.record(&bounded, emitTops, .{g});
+    try canvas.record(&bounded, emitTops, .{ g, floor });
     g.shape_window = floor;
-    try canvas.record(&full, emitTops, .{g});
+    try canvas.record(&full, emitTops, .{ g, floor });
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(full.items), std.mem.sliceAsBytes(bounded.items));
+}
+
+test "the start-map camera submits only nearby top tiles" {
+    const maps = @import("world.zig");
+    const game = @import("game.zig");
+    const OrthoProjection = @import("render_target.zig").OrthoProjection;
+    const gpa = std.heap.page_allocator;
+    var map = try maps.loadBundled(maps.startingName().?);
+    defer map.deinit();
+    const g = try gpa.create(terrain.Ground);
+    defer gpa.destroy(g);
+    g.buildEditorSurface(&map);
+
+    var whole = std.ArrayListUnmanaged(StoneVertex){};
+    defer whole.deinit(gpa);
+    const floor = floorWindow(g);
+    try canvas.record(&whole, emitTops, .{ g, floor });
+    var tiled = std.ArrayListUnmanaged(StoneVertex){};
+    defer tiled.deinit(gpa);
+    var items = std.ArrayListUnmanaged(grove_mesh.Item){};
+    defer items.deinit(gpa);
+    try canvas.record(&tiled, emitTiles, .{ g, &tiled, &items, floor, top_tile, emitTops, .{} });
+
+    const aspect: f32 = 16.0 / 9.0;
+    const camera = game.playCamera(g.startPosition(map.start).add(v(0, game.focus_y, 0)), game.playViewHeight(aspect));
+    const half_h = camera.fovy / 2;
+    const half_w = half_h * aspect;
+    const matrix = rl.math.matrixMultiply(rl.math.matrixLookAt(camera.position, camera.target, camera.up), rl.math.matrixOrtho(-half_w, half_w, -half_h, half_h, 0.1, 1000));
+    const view = grove_mesh.View{ .ortho = OrthoProjection.init(matrix) };
+    var visible: usize = 0;
+    for (items.items) |item| if (view.sees(item)) {
+        visible += item.count;
+    };
+    try std.testing.expect(visible > 0 and visible * 3 < whole.items.len);
+    std.debug.print("Start-map top vertices submitted: {d} of {d} with tiling ({d} untiled)\n", .{ visible, tiled.items.len, whole.items.len });
 }
 
 test "the fixture pond and its bed meet all four faceted banks" {
@@ -829,7 +887,7 @@ test "the fixture pond and its bed meet all four faceted banks" {
     for ([_]Sheet{ .tops, .water }) |sheet| {
         var list = std.ArrayListUnmanaged(StoneVertex){};
         defer list.deinit(gpa);
-        if (sheet == .tops) try canvas.record(&list, emitTops, .{g}) else try canvas.record(&list, emitWater, .{ g, floorWindow(g) });
+        if (sheet == .tops) try canvas.record(&list, emitTops, .{ g, floorWindow(g) }) else try canvas.record(&list, emitWater, .{ g, floorWindow(g) });
         var area: f32 = 0;
         for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
             const c = rl.math.vector3Scale(rl.math.vector3Add(rl.math.vector3Add(t[0].p, t[1].p), t[2].p), 1.0 / 3.0);
@@ -885,7 +943,7 @@ test "rounded terrace tops and walls cover the change between all three levels" 
     g.buildEditorSurface(&w);
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    try canvas.record(&list, emitTops, .{g});
+    try canvas.record(&list, emitTops, .{ g, floorWindow(g) });
     var area: f32 = 0;
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
         if (t[0].uv.y != ground_tag) continue;
@@ -945,7 +1003,7 @@ test "ponds baked tile by tile cover exactly the water one pass over the whole f
     whole.clearRetainingCapacity();
     var full_items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer full_items.deinit(gpa);
-    try canvas.record(&whole, emitTiles, .{ g, &whole, &full_items, floorWindow(g), emitWater, .{} });
+    try canvas.record(&whole, emitTiles, .{ g, &whole, &full_items, floorWindow(g), ground_tile, emitWater, .{} });
     try std.testing.expectEqualSlices(StoneVertex, whole.items, tiled.items);
     try std.testing.expectEqualSlices(grove_mesh.Item, full_items.items, items.items);
     for (items.items) |item| {
@@ -969,7 +1027,7 @@ test "walls baked tile by tile are the faces one pass over the whole floor emits
     defer tiled.deinit(gpa);
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer items.deinit(gpa);
-    try canvas.record(&tiled, emitTiles, .{ g, &tiled, &items, floorWindow(g), emitWalls, .{openings} });
+    try canvas.record(&tiled, emitTiles, .{ g, &tiled, &items, floorWindow(g), ground_tile, emitWalls, .{openings} });
     try std.testing.expect(items.items.len > 1);
     try std.testing.expect(whole.items.len > 0);
     const Order = struct {

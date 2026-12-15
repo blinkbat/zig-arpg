@@ -269,6 +269,7 @@ pub const bindings = struct {
     pub const part = Binding.of(.{ .name = "Part", .key = .tab, .button = .RB });
     pub const pattern = Binding.of(.{ .name = "Pattern", .key = .e, .button = .X });
     pub const tune = Binding.of(.{ .name = "Adjust sliders", .key = .g, .button = .LB });
+    pub const next_map = Binding.of(.{ .name = "Next map", .key = .tab, .button = .RB });
 };
 
 pub const MenuInput = struct {
@@ -277,6 +278,7 @@ pub const MenuInput = struct {
     part: bool = false,
     pattern: bool = false,
     tune: bool = false,
+    next_map: bool = false,
     coarse: bool = false,
     up: bool = false,
     down: bool = false,
@@ -308,6 +310,7 @@ pub const Frame = struct {
     pointer: rl.Vector2 = .{ .x = 0, .y = 0 },
     mouse_delta: rl.Vector2 = .{ .x = 0, .y = 0 },
     wheel: f32 = 0,
+    right_stick_y: f32 = 0,
     any_button: bool = false,
     dodge_down: bool = false,
     restart: bool = false,
@@ -449,7 +452,7 @@ pub fn keyAxis(pos: Keys, neg: Keys) f32 {
     return std.math.clamp(total, -1, 1);
 }
 
-const menu_presses = .{ "panel", "model", "part", "pattern", "tune", "confirm", "back", "pause", "tome" };
+const menu_presses = .{ "panel", "model", "part", "pattern", "tune", "next_map", "confirm", "back", "pause", "tome" };
 const frame_presses = .{ "advance", "restart" };
 
 const ActionBinding = struct { field: sim.Input.Field, binding: Binding, held: bool = false };
@@ -588,6 +591,7 @@ pub const Controls = struct {
         if (c.previous == null and c.generic == null) c.using_pad = false;
         if (pad.input.moving()) frame.input.move = pad.input.move;
         if (calc.lengthXZ(pad.input.aim) != 0) frame.input.aim = pad.input.aim;
+        frame.right_stick_y = pad.input.aim.z;
         inline for (action_bindings) |binding| {
             const field = @tagName(binding.field);
             @field(frame.input, field) = @field(frame.input, field) or @field(pad.input, field);
@@ -1059,7 +1063,7 @@ test "controller-only menu and combat drive the selected XInput motors through i
     const up = @intFromEnum(Button.@"D-pad up");
     const down = @intFromEnum(Button.@"D-pad down");
     const right = @intFromEnum(Button.@"D-pad right");
-    for ([_]u16{ confirm, down, 0, down, confirm, down, right, confirm, down, 0, down, right, back, 0, back, down, confirm, back, up, 0, up, 0, up, confirm, 0, confirm }) |buttons| {
+    for ([_]u16{ confirm, up, 0, up, confirm, down, right, confirm, down, 0, down, right, back, 0, back, up, 0, up, 0, up, confirm, back, up, 0, confirm, 0, confirm }) |buttons| {
         const frame = Pad.sample(&c, buttons, 0);
         try std.testing.expect(!ui.update(frame.menu, true, mouse, size, sim.tick));
     }

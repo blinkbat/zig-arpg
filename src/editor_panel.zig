@@ -151,6 +151,9 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
         .ground => "Sculpt height",
         .water => "Water",
         .murkwater => "Murkwater",
+        .shallows => "Water shallows",
+        .murk_shallows => "Murkwater shallows",
+        .area_border => "Area borders",
         .none => null,
     };
 }
@@ -257,6 +260,7 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .place(.tall_grass),
     .place(.cattails),
     .place(.flowers),
+    .place(.fireflies),
     .place(.small_rocks),
     .{ .armed = .none, .model = .debris },
     .nested(.plank),
@@ -277,11 +281,14 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .ground, .model = .floor, .indent = true },
     .{ .armed = .water, .model = .floor, .indent = true },
     .{ .armed = .murkwater, .model = .floor, .indent = true },
+    .{ .armed = .shallows, .model = .floor, .indent = true },
+    .{ .armed = .murk_shallows, .model = .floor, .indent = true },
     .nested(.ramp),
     .nested(.ladder),
     .nested(.cave),
     .nested(.cliff_vines),
     .nested(.location),
+    .{ .armed = .area_border, .model = .floor, .indent = true },
     .place(.chest),
     .place(.iron_gate),
     .place(.crystal),
@@ -421,7 +428,9 @@ fn unselected(armed: editor.Armed) Unselected {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
         .water, .murkwater => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " " ++ editor.Action.fill.label(), comptime controls.Mouse.shift_left_click.glyph() ++ " " ++ editor.Action.drain.label() } },
+        .shallows, .murk_shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ comptime Icon.left.text() ++ " Paint shallows", comptime controls.Mouse.shift_left_click.glyph() ++ " Erase shallows" } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
+        .area_border => .{ .heading = "Area borders", .hint = .{ "Draw a border between areas.", "" } },
         .none, .kind, .start => .{},
     };
 }
@@ -595,6 +604,7 @@ pub const Prompt = union(enum) {
     leave,
     new: NewMap,
     title: Title,
+    area: struct { edit: editor.AreaEdit, title: world.Name = .{}, message: ?[:0]const u8 = null },
     rename_file: FileRename,
     open: struct { names: [][]const u8, scroll: usize = 0 },
     link: LinkFields,
@@ -609,9 +619,21 @@ pub const Prompt = union(enum) {
         d: f32 = world.default_floor,
         save_as: ?Save = null,
         name_error: ?anyerror = null,
+        floor_fit: ?struct { floor: world.Floor, fits: bool } = null,
 
         fn floor(n: *NewMap, dimension: Dimension) *f32 {
             return dimension.in(n);
+        }
+
+        pub fn refreshFit(n: *NewMap, e: *const editor.Editor) void {
+            if (n.save_as == null) return;
+            const proposed = world.Floor.of(n.w, n.d);
+            if (n.floor_fit) |cached| if (std.meta.eql(cached.floor, proposed)) return;
+            n.floor_fit = .{ .floor = proposed, .fits = e.fitsFloor(n.w, n.d) };
+        }
+
+        fn floorFits(n: *const NewMap) bool {
+            return if (n.floor_fit) |cached| cached.fits else true;
         }
     };
 };
@@ -772,7 +794,7 @@ pub const Panel = struct {
                 p.selectPaint(e, look);
                 return .none;
             }
-            if (entry.armed.waterKind() != null or (look.isolated and entry.armed.drivesPanel())) {
+            if (entry.armed.waterKind() != null or entry.armed.shallowKind() != null or (look.isolated and entry.armed.drivesPanel())) {
                 look.setIsolated(false);
                 p.tab = .object;
             }
@@ -894,6 +916,25 @@ pub const Panel = struct {
         const mouse = view.toView(in.mouse);
         const click = in.pressed;
         switch (p.prompt.?) {
+            .area => |*edit| {
+                if (in.typed.len != 0 or in.backspace) {
+                    editName(&edit.title, in, .title);
+                    edit.message = null;
+                }
+                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                    e.editArea(edit.edit, world.titleName(edit.title.constSlice())) catch |err| {
+                        edit.message = switch (err) {
+                            error.InvalidAreaTitle => "Enter an area name.",
+                            error.DuplicateLocationName => "That location name is already used.",
+                            error.InvalidAreaBorder => "The border must divide one area.",
+                            error.TooManyAreas => "This map has reached its area limit.",
+                            else => return err,
+                        };
+                        return .none;
+                    };
+                    p.closePrompt();
+                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+            },
             .leave => {
                 if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
                     p.closePrompt();
@@ -924,6 +965,7 @@ pub const Panel = struct {
                         n.floor(setting).* = ui.valueAt(setting.range(), track, mouse.x);
                     }
                 }
+                n.refreshFit(e);
                 const create = in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)));
                 if (create and n.name.len > 0) {
                     const exists = e.store.contains(n.name.constSlice()) catch |err| {
@@ -935,7 +977,7 @@ pub const Panel = struct {
                         return .none;
                     }
                     if (n.save_as) |save| {
-                        if (!e.fitsFloor(n.w, n.d)) return .none;
+                        if (!n.floorFits()) return .none;
                         const request = Save{ .then = save.then, .copy = .{ .name = n.name, .w = n.w, .d = n.d } };
                         p.closePrompt();
                         return .{ .save = request };
@@ -1143,6 +1185,20 @@ pub const Panel = struct {
             text(font, comptime Icon.left.text() ++ " Paint    " ++ controls.Mouse.shift_left_click.glyph() ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
         } else if (e.armed == .kind and e.armed.kind == .location) {
             text(font, comptime Icon.left.text() ++ " Drag to draw a location", viewport_text_x, 12, Size.body, pale);
+        } else if (e.armed == .area_border) {
+            const hint: [:0]const u8 = switch (tool.border) {
+                .choose => comptime Icon.left.text() ++ " Choose the new area",
+                .draw => comptime Icon.left.text() ++ " Add points and end on a border",
+                .begin => if (e.map.areas.faces.items.len == 0)
+                    comptime Icon.left.text() ++ " Start on a border    " ++ Icon.right.text() ++ " Name floor"
+                else
+                    comptime Icon.left.text() ++ " Start on a border    " ++ Icon.right.text() ++ " Rename area",
+            };
+            text(font, hint, viewport_text_x, 12, Size.body, pale);
+            if (tool.cursor) |cursor| if (e.map.areas.titleAt(.{ cursor.x, cursor.z })) |area_title| {
+                var area_buf: [world.name_capacity + 1]u8 = undefined;
+                text(font, hud.copyText(&area_buf, area_title.constSlice()), viewport_text_x, 39, Size.body, pale);
+            };
         } else {
             drawKeyHints(font, inspectorX(view) - 12);
         }
@@ -1192,9 +1248,14 @@ pub const Panel = struct {
             const row = gaugeRow(view, i);
             const value = gaugeValue(e, &draft.water, gauge);
             const r = gauge.range(e.leadKind());
-            const shown = if (!gauge.water()) ui.valueText(&buf, r.step, value) else switch (gauge.setting.water) {
-                inline else => |control| std.fmt.bufPrintZ(&buf, comptime control.valueFormat(), .{value}) catch unreachable,
-            };
+            const shown = if (gauge == .field and gauge.field == .spawn_time)
+                std.enums.values(world.SpawnTime)[@intFromFloat(value)].label()
+            else if (gauge.water())
+                switch (gauge.setting.water) {
+                    inline else => |control| std.fmt.bufPrintZ(&buf, comptime control.valueFormat(), .{value}) catch unreachable,
+                }
+            else
+                ui.valueText(&buf, r.step, value);
             ui.rowText(font, row, gauge.label(e.leadKind()), shown, gauge_text);
             ui.stepButtons(font, GaugeAt{ .view = view, .i = i }, GaugeAt.step, ui.rowColors(false));
             ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
@@ -1205,6 +1266,7 @@ pub const Panel = struct {
             for (std.enums.values(editor.Brush.Shape)) |shape| {
                 ui.toggleButton(font, shapeButton(view, shape, fields.len), ui.tagTitle(shape), e.brush.shape == shape, Size.small);
             }
+            if (e.armed.shallowKind() != null) ui.lines(font, empty.hint, x, shapeButton(view, .round, fields.len).y + 39, Size.small, moss_ink);
             if (e.armed == .cover) {
                 text(font, "Terrain material", x, cover_grid_y - section_gap, Size.section, pen);
                 for (std.enums.values(Cover)) |cover| {
@@ -2086,11 +2148,11 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
                 text(font, label, track.x, track.y - ui.label_rise, Size.body, pen);
                 ui.gauge(track, r.fraction(value), moss_ink);
             }
-            const fits = n.save_as == null or e.fitsFloor(n.w, n.d);
+            const fits = n.floorFits();
             if (n.name_error) |err| {
                 const message: [:0]const u8 = if (err == error.MapNameInUse) "A map already uses that name." else std.fmt.bufPrintZ(&buf, "Could not check the name ({s}).", .{@errorName(err)}) catch "Could not check the name.";
                 text(font, message, box.x + prompt_inset, box.y + 251, Size.caption, warn);
-            } else if (!fits) text(font, "An object or the hero start is outside this floor.", box.x + prompt_inset, box.y + 251, Size.caption, warn);
+            } else if (!fits) text(font, "Objects, area borders and the hero start must fit.", box.x + prompt_inset, box.y + 251, Size.caption, warn);
             button(font, newButton(box, .create), if (n.save_as == null) "Create" else "Save", if (n.name.len > 0 and fits) .{ .fill = confirm, .ink = pen } else ui.quiet, Size.button);
             button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
         },
@@ -2108,6 +2170,13 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
             drawName(font, linkInput(box, 0), value.text.constSlice(), &buf);
             if (value.can_rename) button(font, renameFileButton(box), "Rename map file", ui.quiet, Size.button);
             button(font, newButton(box, .create), "Apply", .{ .fill = confirm, .ink = pen }, Size.button);
+            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
+        },
+        .area => |value| {
+            promptTitle(font, box, if (value.edit == .rename) "Rename area" else "Name area");
+            drawName(font, linkInput(box, 0), value.title.constSlice(), &buf);
+            if (value.message) |message| text(font, message, box.x + prompt_inset, box.y + 188, Size.body, warn);
+            button(font, newButton(box, .create), "Apply", if (value.title.len > 0) .{ .fill = confirm, .ink = pen } else ui.quiet, Size.button);
             button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
         },
         .rename_file => |rename| {

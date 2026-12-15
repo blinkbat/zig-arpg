@@ -49,7 +49,7 @@ pub const View = union(enum) {
     pub fn sees(view: View, item: Item) bool {
         return switch (view) {
             .all => true,
-            .ortho => |projection| projection.sphere(item.center, item.radius).reaches(projection.low, projection.high),
+            .ortho => |*projection| Ortho.seesSphere(projection, item.center, item.radius),
             .lamp => |face| face.sees(item.center, item.radius),
         };
     }

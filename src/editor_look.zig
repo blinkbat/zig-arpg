@@ -34,18 +34,20 @@ const top: f32 = 72;
 pub const Panel = enum {
     color,
     texture,
+    finish,
     variation,
     strata,
 
     fn available(part: Part) []const Panel {
-        if (part.varied()) return &.{ .color, .texture, .variation };
-        return if (part.layered()) &.{ .color, .texture, .strata } else &.{ .color, .texture };
+        if (part.varied()) return &.{ .color, .texture, .finish, .variation };
+        return if (part.layered()) &.{ .color, .texture, .finish, .strata } else &.{ .color, .texture, .finish };
     }
 
     fn groups(p: Panel) []const SliderGroup {
         return switch (p) {
             .color => &.{ grade_group, rgb_group },
             .texture => &.{texture_group},
+            .finish => &.{finish_group},
             .variation => &.{variation_group},
             .strata => &.{strata_group},
         };
@@ -128,6 +130,7 @@ const grade_step = 3;
 const swatch_columns = 2;
 const surface_heading_y = swatch_top + swatch_pitch * ui.gridRows(patterns.len, swatch_columns) + 10;
 const texture_group = SliderGroup{ .sliders = &wardrobe.texture_sliders, .first = surface_heading_y + 31, .pitch = 51 };
+const finish_group = SliderGroup{ .sliders = &wardrobe.finish_sliders, .first = heading_y + 30, .pitch = 51 };
 const variation_group = SliderGroup{ .sliders = &wardrobe.variation_sliders, .first = heading_y + 34, .pitch = 54 };
 const chips_heading_y = variation_group.end() + 16;
 const strata_group = SliderGroup{ .sliders = &wardrobe.strata_sliders, .first = variation_group.first, .pitch = variation_group.pitch };
@@ -433,7 +436,7 @@ pub const Look = struct {
             const next: u8 = @intCast(std.math.clamp(@as(i16, value) + dir * step, 0, 255));
             const neutral = wardrobe.neutral;
             const crosses_zero = (value < neutral and next > neutral) or (value > neutral and next < neutral);
-            return .{ .slider = .{ .which = l.active_slider, .value = if (l.panel != .texture and crosses_zero) neutral else next } };
+            return .{ .slider = .{ .which = l.active_slider, .value = if (l.panel != .texture and l.panel != .finish and crosses_zero) neutral else next } };
         }
         return null;
     }
@@ -622,7 +625,7 @@ pub const Look = struct {
                 const v = @as(f32, @floatFromInt(row));
                 hud.rect(x + 18 * h, chips_heading_y + 36 + 10 * v, 18, 10, material.variantChip(h / (chip_columns - 1), 1 - v / (chip_rows - 1)));
             };
-        } else {
+        } else if (l.panel == .texture) {
             text(font, "Pattern", x, heading_y, Size.section, pen);
             if (own.set.contains(.pattern)) ownMark(x, heading_y, 22);
             const inks = material.inks(l.slot);
@@ -698,6 +701,16 @@ test "assigning the lead's existing color or grade still edits the other selecte
     try testing.expectEqual(@as(u8, 81), e.map.at(second).?.tailoring.of(.bark).values.hue);
     _ = try e.undo();
     try testing.expectEqual(other.tailoring, e.map.at(second).?.tailoring);
+
+    const finish_tab = panelButton(view, .finish, .bark);
+    try l.updateObject(&e, defaults, click, v2(finish_tab.x + 1, finish_tab.y + 1), view, 0);
+    const metalness = sliderTrack(view, .metalness);
+    try l.updateObject(&e, defaults, click, v2(metalness.x + metalness.width, metalness.y), view, 0);
+    try testing.expectEqual(@as(u8, 255), e.map.at(lead).?.tailoring.of(.bark).values.metalness);
+    try testing.expectEqual(@as(u8, 255), e.map.at(second).?.tailoring.of(.bark).values.metalness);
+    try testing.expect(e.map.at(second).?.tailoring.of(.leaves).empty());
+    _ = try e.undo();
+    try testing.expectEqual(other.tailoring, e.map.at(second).?.tailoring);
 }
 
 test "the Look tab edits the selected part and generator rows of the draft only" {
@@ -718,6 +731,15 @@ test "the Look tab edits the selected part and generator rows of the draft only"
     var expected = original;
     expected.red = 255;
     try testing.expectEqual(expected, draft.leaves);
+    for (0..2) |_| l.update(&draft, .{ .panel = true }, v2(0, 0), view, 0);
+    try testing.expectEqual(.finish, l.panel);
+    l.tuning = false;
+    l.update(&draft, .{ .tune = true }, v2(0, 0), view, 0);
+    l.update(&draft, .{ .right = true }, v2(0, 0), view, 0);
+    l.update(&draft, .{ .down = true }, v2(0, 0), view, 0);
+    l.update(&draft, .{ .right = true }, v2(0, 0), view, 0);
+    try testing.expectEqual(@as(u8, grade_step), draft.leaves.metalness);
+    try testing.expectEqual(@as(u8, grade_step), draft.leaves.shininess);
     try testing.expectEqual((Looks{}).bark, draft.bark);
     const tab = generatorTab(view, .tree);
     l.update(&draft, .{ .mouse_pressed = true }, v2(tab.x + 2, tab.y + 2), view, 0);

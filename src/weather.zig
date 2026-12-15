@@ -301,6 +301,18 @@ pub const Weather = struct {
     }
 
     const OverlappingRain = struct { weather: Weather, shower: Shower, strength: f32 };
+    const RainTransition = struct {
+        shower: Shower,
+        strength: f32,
+        blend: f32,
+        previous: ?OverlappingRain,
+    };
+
+    fn rainTransition(w: Weather) ?RainTransition {
+        const shower_now = w.rainfall() orelse return null;
+        const blend = w.rainBlend();
+        return .{ .shower = shower_now, .strength = w.rainStrength(shower_now, blend), .blend = blend, .previous = w.overlappingRain(blend) };
+    }
 
     fn overlappingRain(w: Weather, blend: f32) ?OverlappingRain {
         const previous = w.previous_rain orelse return null;
@@ -350,22 +362,22 @@ pub const Weather = struct {
 
     pub const Landing = extern struct { strength: f32 = 0, density: f32 = 0, ripple: f32 = 0 };
 
-    pub fn landing(w: Weather) Landing {
-        const s = w.rainfall() orelse return .{};
-        const blend = w.rainBlend();
-        const strength = w.rainStrength(s, blend);
+    fn landingDensity(w: Weather, s: Shower) f32 {
         const size = w.dropSize();
-        const density_ = w.density(s) * s.fall / (size * size);
-        if (w.overlappingRain(blend)) |old| {
-            const previous_size = old.weather.dropSize();
-            const previous_density = old.weather.density(old.shower) * old.shower.fall / (previous_size * previous_size);
+        return w.density(s) * s.fall / (size * size);
+    }
+
+    pub fn landing(w: Weather) Landing {
+        const rain = w.rainTransition() orelse return .{};
+        const density_ = w.landingDensity(rain.shower);
+        if (rain.previous) |old| {
             return .{
-                .strength = strength + old.strength,
-                .density = std.math.lerp(previous_density, density_, blend),
-                .ripple = std.math.lerp(old.shower.ripple, s.ripple, blend),
+                .strength = rain.strength + old.strength,
+                .density = std.math.lerp(old.weather.landingDensity(old.shower), density_, rain.blend),
+                .ripple = std.math.lerp(old.shower.ripple, rain.shower.ripple, rain.blend),
             };
         }
-        return .{ .strength = strength, .density = density_, .ripple = s.ripple };
+        return .{ .strength = rain.strength, .density = density_, .ripple = rain.shower.ripple };
     }
 };
 
@@ -624,13 +636,11 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
 }
 
 pub fn draw(w: Weather, pos: V, camera: rl.Camera3D, flash: f32, fog: *const vision.Vision, fade: ?*const vision.TerrainFade, sun: V, elevation: f32, area: *arena.Arena) void {
-    if (w.rainfall()) |s| {
-        const blend = w.rainBlend();
-        const strength = w.rainStrength(s, blend);
-        if (w.overlappingRain(blend)) |old| {
+    if (w.rainTransition()) |rain| {
+        if (rain.previous) |old| {
             paper.translucentColor(shower, .{ old.weather, old.shower, old.strength, pos, camera, flash, fog, fade, area });
         }
-        if (strength > 0) paper.translucentColor(shower, .{ w, s, strength, pos, camera, flash, fog, fade, area });
+        if (rain.strength > 0) paper.translucentColor(shower, .{ w, rain.shower, rain.strength, pos, camera, flash, fog, fade, area });
         return;
     }
     if (w.sunbeams(elevation)) |spell| paper.translucentColor(beams, .{ spell, w.seed, sun, camera, fog, fade, area });

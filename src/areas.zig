@@ -1,0 +1,459 @@
+const std = @import("std");
+const world = @import("world.zig");
+const gpa = world.gpa;
+
+pub const Point = [2]f32;
+pub const Path = std.BoundedArray(Point, 32);
+pub const max_areas = 32;
+pub const introduced_in_version = 8;
+pub const Record = enum { area_title, area_border };
+const base_id: u32 = 0x8000_0000;
+const epsilon: f64 = 0.0001;
+const max_vertices = 128;
+
+pub const Side = enum { first, second };
+pub const Direction = enum { north, east, south, west };
+
+fn cross(a: Point, b: Point, p: Point) f64 {
+    const dx = @as(f64, b[0]) - a[0];
+    const dz = @as(f64, b[1]) - a[1];
+    return dx * (@as(f64, p[1]) - a[1]) - dz * (@as(f64, p[0]) - a[0]);
+}
+
+fn distanceSq(a: Point, b: Point) f64 {
+    const x = @as(f64, a[0]) - b[0];
+    const z = @as(f64, a[1]) - b[1];
+    return x * x + z * z;
+}
+
+fn onSegment(a: Point, b: Point, p: Point) bool {
+    const dx = @as(f64, b[0]) - a[0];
+    const dz = @as(f64, b[1]) - a[1];
+    return @abs(cross(a, b, p)) <= epsilon * (@abs(dx) + @abs(dz)) and
+        p[0] >= @min(a[0], b[0]) - epsilon and p[0] <= @max(a[0], b[0]) + epsilon and
+        p[1] >= @min(a[1], b[1]) - epsilon and p[1] <= @max(a[1], b[1]) + epsilon;
+}
+
+fn intersects(a: Point, b: Point, c: Point, d: Point) bool {
+    const c_side = cross(a, b, c);
+    const d_side = cross(a, b, d);
+    const a_side = cross(c, d, a);
+    const b_side = cross(c, d, b);
+    return (c_side * d_side < 0 and a_side * b_side < 0) or
+        onSegment(a, b, c) or onSegment(a, b, d) or onSegment(c, d, a) or onSegment(c, d, b);
+}
+
+const EdgeHit = struct { index: usize, t: f64, point: Point, distance: f64 };
+
+pub const Polygon = struct {
+    const Vertices = std.BoundedArray(Point, max_vertices);
+    vertices: Vertices = .{},
+
+    pub fn floor(f: world.Floor) Polygon {
+        return .{ .vertices = Vertices.fromSlice(&.{ .{ -f.hx, -f.hz }, .{ f.hx, -f.hz }, .{ f.hx, f.hz }, .{ -f.hx, f.hz } }) catch unreachable };
+    }
+
+    pub fn points(p: *const Polygon) []const Point {
+        return p.vertices.constSlice();
+    }
+
+    pub fn contains(p: *const Polygon, point: Point) bool {
+        const all = p.points();
+        var inside = false;
+        for (all, 0..) |a, i| {
+            const b = all[(i + 1) % all.len];
+            if (onSegment(a, b, point)) return true;
+            if ((a[1] > point[1]) == (b[1] > point[1])) continue;
+            if ((cross(a, b, point) > 0) == (b[1] > a[1])) inside = !inside;
+        }
+        return inside;
+    }
+
+    fn nearest(p: *const Polygon, point: Point) EdgeHit {
+        var best: EdgeHit = .{ .index = 0, .t = 0, .point = undefined, .distance = std.math.inf(f64) };
+        const all = p.points();
+        for (all, 0..) |a, i| {
+            const j = (i + 1) % all.len;
+            const b = all[j];
+            const dx = @as(f64, b[0]) - a[0];
+            const dz = @as(f64, b[1]) - a[1];
+            const t = std.math.clamp(((@as(f64, point[0]) - a[0]) * dx + (@as(f64, point[1]) - a[1]) * dz) / (dx * dx + dz * dz), 0, 1);
+            const hit: Point = .{ @floatCast(a[0] + t * dx), @floatCast(a[1] + t * dz) };
+            const distance = distanceSq(hit, point);
+            if (distance >= best.distance) continue;
+            const at_end = distanceSq(hit, b) == 0;
+            best = .{ .index = if (at_end) j else i, .t = if (at_end or distanceSq(hit, a) == 0) 0 else t, .point = hit, .distance = distance };
+        }
+        return best;
+    }
+
+    pub fn crossedEdge(p: *const Polygon, outside: Point, inside: Point) Direction {
+        var crossing_edge: ?usize = null;
+        var latest: f64 = -1;
+        const all = p.points();
+        for (all, 0..) |a, i| {
+            const b = all[(i + 1) % all.len];
+            const from = cross(a, b, outside);
+            const to = cross(a, b, inside);
+            if (to < 0 or to <= from) continue;
+            const t = if (onSegment(a, b, outside)) 0 else crossing: {
+                if (from >= 0 or !intersects(a, b, outside, inside)) continue;
+                break :crossing from / (from - to);
+            };
+            if (t > latest) {
+                crossing_edge = i;
+                latest = t;
+            }
+        }
+        const index = crossing_edge orelse p.nearest(inside).index;
+        const a = all[index];
+        const b = all[(index + 1) % all.len];
+        const x = b[1] - a[1];
+        const z = a[0] - b[0];
+        if (@abs(x) > @abs(z)) return if (x > 0) .east else .west;
+        return if (z > 0) .south else .north;
+    }
+
+    fn area(p: *const Polygon) f64 {
+        const all = p.points();
+        var sum: f64 = 0;
+        for (all, 0..) |a, i| {
+            const b = all[(i + 1) % all.len];
+            sum += @as(f64, a[0]) * b[1] - @as(f64, b[0]) * a[1];
+        }
+        return sum / 2;
+    }
+};
+
+pub const Face = struct {
+    title: world.Name,
+    outline: Polygon,
+};
+
+pub fn id(index: usize) u32 {
+    return base_id + @as(u32, @intCast(index));
+}
+
+const Anchor = enum(u2) {
+    interior = 0,
+    x = 1,
+    z = 2,
+    corner = 3,
+
+    fn of(point: Point, floor: world.Floor) Anchor {
+        const on_x = @abs(@abs(point[0]) - floor.hx) <= epsilon;
+        const on_z = @abs(@abs(point[1]) - floor.hz) <= epsilon;
+        return @enumFromInt(@as(u2, @intFromBool(on_x)) + 2 * @as(u2, @intFromBool(on_z)));
+    }
+
+    fn fits(a: Anchor, inferred: Anchor) bool {
+        return @intFromEnum(a) & @intFromEnum(inferred) == @intFromEnum(a);
+    }
+
+    fn apply(a: Anchor, point: Point, floor: world.Floor) Point {
+        return .{
+            if (a == .x or a == .corner) std.math.copysign(floor.hx, point[0]) else point[0],
+            if (a == .z or a == .corner) std.math.copysign(floor.hz, point[1]) else point[1],
+        };
+    }
+};
+
+const Cut = struct {
+    title: world.Name,
+    path: Path,
+    side: Side,
+    anchors: [2]Anchor,
+
+    fn inferAnchors(path: Path, floor: world.Floor) [2]Anchor {
+        return .{ .of(path.buffer[0], floor), .of(path.buffer[path.len - 1], floor) };
+    }
+
+    fn atFloor(c: *const Cut, floor: world.Floor) Path {
+        var path = c.path;
+        path.buffer[0] = c.anchors[0].apply(path.buffer[0], floor);
+        path.buffer[path.len - 1] = c.anchors[1].apply(path.buffer[path.len - 1], floor);
+        return path;
+    }
+};
+
+pub const Split = struct {
+    parent: usize,
+    first: Polygon,
+    second: Polygon,
+
+    pub fn side(s: *const Split, point: Point) ?Side {
+        const first = s.first.contains(point);
+        const second = s.second.contains(point);
+        if (first == second) return null;
+        return if (first) .first else .second;
+    }
+};
+
+fn faceFrom(path: []const Point, ring: []const Point, to: usize, from: usize, comptime reverse: bool) !Polygon {
+    var p = Polygon{};
+    for (0..path.len) |i| try p.vertices.append(path[if (reverse) path.len - 1 - i else i]);
+    var i = (to + 1) % ring.len;
+    while (i != from) : (i = (i + 1) % ring.len) try p.vertices.append(ring[i]);
+    if (p.area() <= epsilon) return error.InvalidAreaBorder;
+    return p;
+}
+
+fn divide(p: *const Polygon, path: []const Point, parent: usize) !Split {
+    var snapped = try Path.fromSlice(path);
+    if (snapped.len < 2) return error.InvalidAreaBorder;
+    const start = p.nearest(path[0]);
+    const end = p.nearest(path[path.len - 1]);
+    if (start.distance > epsilon * epsilon or end.distance > epsilon * epsilon or distanceSq(start.point, end.point) <= epsilon * epsilon) return error.InvalidAreaBorder;
+    snapped.buffer[0] = start.point;
+    snapped.buffer[snapped.len - 1] = end.point;
+    const line = snapped.constSlice();
+    const all = p.points();
+
+    for (line[1 .. line.len - 1]) |point| {
+        if (!p.contains(point) or p.nearest(point).distance <= epsilon * epsilon) return error.InvalidAreaBorder;
+    }
+    for (line[0 .. line.len - 1], line[1..], 0..) |a, b, j| {
+        if (distanceSq(a, b) <= epsilon * epsilon) return error.InvalidAreaBorder;
+        const middle: Point = .{ (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5 };
+        if (!p.contains(middle) or p.nearest(middle).distance <= epsilon * epsilon) return error.InvalidAreaBorder;
+        for (all, 0..) |c, i| {
+            const d = all[(i + 1) % all.len];
+            if ((j == 0 and onSegment(c, d, a)) or (j == line.len - 2 and onSegment(c, d, b))) continue;
+            if (intersects(a, b, c, d)) return error.InvalidAreaBorder;
+        }
+        if (j > 0 and (onSegment(line[j - 1], a, b) or onSegment(a, b, line[j - 1]))) return error.InvalidAreaBorder;
+        for (0..j -| 1) |i| if (intersects(a, b, line[i], line[i + 1])) return error.InvalidAreaBorder;
+    }
+
+    var augmented: std.BoundedArray(Point, max_vertices + 2) = .{};
+    var indices: [2]usize = undefined;
+    const ordered = if (start.index == end.index and start.t > end.t) [2]usize{ 1, 0 } else .{ 0, 1 };
+    const hits = [2]EdgeHit{ start, end };
+    for (all, 0..) |vertex, i| {
+        const index = augmented.len;
+        augmented.appendAssumeCapacity(vertex);
+        for (ordered) |which| {
+            const hit = hits[which];
+            if (hit.index != i) continue;
+            indices[which] = if (hit.t == 0) index else augmented.len;
+            if (hit.t != 0) augmented.appendAssumeCapacity(hit.point);
+        }
+    }
+    return .{
+        .parent = parent,
+        .first = try faceFrom(line, augmented.constSlice(), indices[1], indices[0], false),
+        .second = try faceFrom(line, augmented.constSlice(), indices[0], indices[1], true),
+    };
+}
+
+pub const Set = struct {
+    base: world.Name = .{},
+    cuts: std.ArrayListUnmanaged(Cut) = .{},
+    faces: std.ArrayListUnmanaged(Face) = .{},
+
+    pub fn deinit(s: *Set) void {
+        s.cuts.deinit(gpa);
+        s.faces.deinit(gpa);
+        s.* = .{};
+    }
+
+    pub fn clone(s: *const Set) !Set {
+        var copy = Set{ .base = s.base };
+        errdefer copy.deinit();
+        copy.cuts = try s.cuts.clone(gpa);
+        copy.faces = try s.faces.clone(gpa);
+        return copy;
+    }
+
+    pub fn named(s: *const Set, title: []const u8) ?usize {
+        for (s.faces.items, 0..) |*face, i| if (world.sameLabel(face.title.constSlice(), title)) return i;
+        return null;
+    }
+
+    pub fn indexOf(s: *const Set, value: u32) ?usize {
+        if (value < base_id or value - base_id >= s.faces.items.len) return null;
+        return value - base_id;
+    }
+
+    pub fn containing(s: *const Set, point: Point) ?usize {
+        var i = s.faces.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (s.faces.items[i].outline.contains(point)) return i;
+        }
+        return null;
+    }
+
+    pub fn titleAt(s: *const Set, point: Point) ?world.Name {
+        return s.faces.items[s.containing(point) orelse return null].title;
+    }
+
+    pub fn snap(s: *const Set, floor: world.Floor, point: Point, reach: f32) ?Point {
+        const outer = Polygon.floor(floor);
+        var best = outer.nearest(point);
+        for (s.faces.items) |*face| {
+            const next = face.outline.nearest(point);
+            if (next.distance < best.distance) best = next;
+        }
+        return if (best.distance <= @as(f64, reach) * reach) best.point else null;
+    }
+
+    fn split(faces: []const Face, path: []const Point) !Split {
+        for (faces, 0..) |*face, i| if (divide(&face.outline, path, i)) |match| return match else |_| {};
+        return error.InvalidAreaBorder;
+    }
+
+    pub fn preview(s: *const Set, floor: world.Floor, path: []const Point) !Split {
+        if (s.faces.items.len == 0) return divide(&Polygon.floor(floor), path, 0);
+        return split(s.faces.items, path);
+    }
+
+    pub fn add(s: *Set, floor: world.Floor, title: world.Name, path: Path, side: Side) !void {
+        try s.addCut(floor, title, path, side, null);
+    }
+
+    fn addCut(s: *Set, floor: world.Floor, title: world.Name, path: Path, side: Side, anchors: ?[2]Anchor) !void {
+        if (s.base.len == 0 or !validTitle(title.constSlice()) or path.len < 2) return error.InvalidAreaBorder;
+        for (path.constSlice()) |point| if (!world.largest_floor.contains(point[0], point[1])) return error.InvalidAreaBorder;
+        const inferred = Cut.inferAnchors(path, floor);
+        if (anchors) |stored| for (stored, inferred) |anchor, boundary| {
+            if (!anchor.fits(boundary)) return error.InvalidAreaBorder;
+        };
+        if (s.cuts.items.len == max_areas - 1) return error.TooManyAreas;
+        if (world.sameLabel(s.base.constSlice(), title.constSlice())) return error.DuplicateLocationName;
+        for (s.cuts.items) |*c| if (world.sameLabel(c.title.constSlice(), title.constSlice())) return error.DuplicateLocationName;
+        try s.cuts.append(gpa, .{
+            .title = title,
+            .path = path,
+            .side = side,
+            .anchors = anchors orelse inferred,
+        });
+    }
+
+    const Faces = std.BoundedArray(Face, max_areas);
+
+    fn build(s: *const Set, floor: world.Floor) !Faces {
+        var faces = Faces{};
+        if (s.base.len == 0) {
+            if (s.cuts.items.len != 0) return error.InvalidAreaBorder;
+            return faces;
+        }
+        faces.appendAssumeCapacity(.{ .title = s.base, .outline = .floor(floor) });
+        for (s.cuts.items) |*cut| {
+            const path = cut.atFloor(floor);
+            const result = try split(faces.constSlice(), path.constSlice());
+            faces.buffer[result.parent].outline = if (cut.side == .first) result.second else result.first;
+            faces.appendAssumeCapacity(.{ .title = cut.title, .outline = if (cut.side == .first) result.first else result.second });
+        }
+        return faces;
+    }
+
+    pub fn fits(s: *const Set, floor: world.Floor) bool {
+        if (s.base.len == 0) return true;
+        _ = s.build(floor) catch return false;
+        return true;
+    }
+
+    pub fn borderPath(s: *const Set, index: usize, floor: world.Floor) Path {
+        return s.cuts.items[index].atFloor(floor);
+    }
+
+    pub fn rebuild(s: *Set, floor: world.Floor) !void {
+        const faces = try s.build(floor);
+        try s.faces.resize(gpa, faces.len);
+        @memcpy(s.faces.items, faces.constSlice());
+    }
+
+    pub fn rename(s: *Set, index: usize, title: world.Name) void {
+        if (index == 0) s.base = title else s.cuts.items[index - 1].title = title;
+        s.faces.items[index].title = title;
+    }
+
+    pub fn validTitle(text: []const u8) bool {
+        if (text.len == 0 or text.len > world.name_capacity or !std.unicode.utf8ValidateSlice(text)) return false;
+        if (std.mem.trim(u8, text, " ").len != text.len) return false;
+        for (text) |byte| if (std.ascii.isControl(byte)) return false;
+        return true;
+    }
+
+    const BorderRecord = struct { title: []const u8, path: []const Point, side: Side, anchors: ?[2]Anchor = null };
+
+    pub fn readBorder(s: *Set, raw: []const u8, floor: world.Floor) !void {
+        const parsed = try std.json.parseFromSlice(BorderRecord, gpa, raw, .{});
+        defer parsed.deinit();
+        if (!validTitle(parsed.value.title)) return error.InvalidAreaBorder;
+        try s.addCut(floor, world.boundedName(parsed.value.title), try Path.fromSlice(parsed.value.path), parsed.value.side, parsed.value.anchors);
+    }
+
+    pub fn write(s: *const Set, floor: world.Floor, out: anytype) !void {
+        if (s.base.len == 0) return;
+        try out.print(@tagName(Record.area_title) ++ ": {s}\n", .{s.base.constSlice()});
+        for (s.cuts.items) |*cut| {
+            const path = cut.atFloor(floor);
+            try out.writeAll(@tagName(Record.area_border) ++ ": ");
+            const inferred = Cut.inferAnchors(path, floor);
+            try std.json.stringify(BorderRecord{
+                .title = cut.title.constSlice(),
+                .path = path.constSlice(),
+                .side = cut.side,
+                .anchors = if (std.meta.eql(inferred, cut.anchors)) null else cut.anchors,
+            }, .{ .emit_null_optional_fields = false }, out);
+            try out.writeByte('\n');
+        }
+    }
+};
+
+test "shared borders divide the entire floor and can end on an earlier border" {
+    const floor = world.Floor.of(20, 20);
+    var s = Set{ .base = world.boundedName("Coast") };
+    defer s.deinit();
+    const first = try Path.fromSlice(&.{ .{ -10, 0 }, .{ 0, -2 }, .{ 10, 0 } });
+    try s.add(floor, world.boundedName("Quarry"), first, .second);
+    try s.rebuild(floor);
+    try std.testing.expectEqualStrings("Quarry", s.titleAt(.{ 1, -4 }).?.constSlice());
+    try std.testing.expectEqualStrings("Coast", s.titleAt(.{ 1, 4 }).?.constSlice());
+    const junction = try Path.fromSlice(&.{ .{ 0, -2 }, .{ 0, -10 } });
+    try s.add(floor, world.boundedName("Mine"), junction, .first);
+    try s.rebuild(floor);
+    var total: f64 = 0;
+    for (s.faces.items) |*face| total += face.outline.area();
+    try std.testing.expectApproxEqAbs(@as(f64, 400), total, epsilon);
+    for (0..21) |i| for (0..21) |j| {
+        const point: Point = .{ @as(f32, @floatFromInt(i)) - 10, @as(f32, @floatFromInt(j)) - 10 };
+        try std.testing.expect(s.containing(point) != null);
+    };
+}
+
+test "an interior junction stays fixed when a resized floor is saved and reopened" {
+    var map = try world.parse(
+        \\version: 8
+        \\floor: 20 20
+        \\area_title: Coast
+        \\area_border: {"title":"Quarry","path":[[-10,0],[10,0]],"side":"second"}
+        \\area_border: {"title":"Mine","path":[[5,0],[0,-10]],"side":"first"}
+    );
+    defer map.deinit();
+    map.floor_w = 10;
+    try map.areas.rebuild(map.floor());
+    const text = try map.text();
+    defer world.gpa.free(text);
+    var saved = try world.parse(text);
+    defer saved.deinit();
+    saved.floor_w = 20;
+    try saved.areas.rebuild(saved.floor());
+    try std.testing.expectEqual(Point{ 5, 0 }, saved.areas.borderPath(1, saved.floor()).buffer[0]);
+}
+
+test "crossing from an exact shared edge uses that edge as the direction" {
+    const polygon = Polygon{ .vertices = try Polygon.Vertices.fromSlice(&.{ .{ -10, 0 }, .{ 0, 0 }, .{ 0, 10 }, .{ -10, 10 } }) };
+    for ([_]f32{ 0, @floatCast(-epsilon / 2) }) |x| {
+        try std.testing.expectEqual(Direction.east, polygon.crossedEdge(.{ x, 0.1 }, .{ -0.15, 0.01 }));
+    }
+}
+
+test "a projection that rounds to a vertex uses the vertex index" {
+    const polygon = Polygon{ .vertices = try Polygon.Vertices.fromSlice(&.{ .{ 50, 128 }, .{ 70, 117 }, .{ 128, 128 } }) };
+    const hit = polygon.nearest(.{ 49.999996, 127.999992 });
+    try std.testing.expectEqual(@as(usize, 0), hit.index);
+    try std.testing.expectEqual(@as(f64, 0), hit.t);
+}

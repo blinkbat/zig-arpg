@@ -61,7 +61,8 @@ pub const Driver = struct {
         frame_watch.lap(.update);
         phase.* = passTime(phase.*, elapsed, advance_clock);
         g.vision.setPhase(lightPhase(phase.*, area), elapsed);
-        const scripted = if (map) |w| if (w.script.triggers.items.len > 0) w else null else null;
+        g.advanceTimedUnits(phase.*, area);
+        const scripted = if (map) |w| if (w.script.triggers.items.len != 0 or w.areas.faces.items.len != 0) w else null else null;
         d.advance(g, elapsed, input, scripted, area);
     }
 
@@ -299,8 +300,88 @@ test "a new game wakes by the wreck and reveals the coast on the first step" {
     try std.testing.expectEqual(paused_pos, g.pos);
 }
 
+test "the driver shows area titles on a map without script triggers" {
+    var map = try world.parse(
+        \\version: 8
+        \\area_title: Coast
+        \\area_border: {"title":"Quarry","path":[[-27,0],[27,0]],"side":"second"}
+    );
+    defer map.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    var d = Driver{};
+    var phase = new_game_phase;
+    g.pos = sim.v(0, 0, 2);
+    d.run(&g, &phase, sim.tick, .{}, false, &map, area);
+    try std.testing.expect(g.script.title == null);
+    g.pos.z = -2;
+    g.script.first_movement_pending = true;
+    g.script.firstMovement(&map, .{ .hero = &g, .area = area });
+    try std.testing.expectEqualStrings("Coast", g.script.title.?.text.items());
+    for (0..sim.ticksOf(0.6)) |_| d.run(&g, &phase, sim.tick, .{}, false, &map, area);
+    try std.testing.expectEqualStrings("Quarry", (g.script.title orelse return error.MissingAreaTitle).text.items());
+    g.script.resetLocationTracking();
+    try std.testing.expect(g.script.title == null);
+    g.script.title = .{ .text = try @import("script.zig").Label.fromSlice("A scripted title") };
+    g.script.resetLocationTracking();
+    try std.testing.expectEqualStrings("A scripted title", g.script.title.?.text.items());
+}
+
+test "the quarry gate shows the destination title after each ladder crossing settles" {
+    var map = try world.loadBundled("start");
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayableWithRecipes(&map, null, (@import("wardrobe.zig").Looks{}).generators);
+    const ladder = for (area.groundMap().ladders.constSlice()) |l| {
+        if (l.x == 13.75 and l.z == -63.5) break l;
+    } else return error.MissingQuarryLadder;
+    try std.testing.expect(ladder.usable);
+
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    g.pos = ladder.endpoint(.top);
+    var d = Driver{};
+    const up = sim.Input{ .move = sim.v(0, 0, -1) };
+    const down = sim.Input{ .move = sim.v(0, 0, 1) };
+
+    d.advance(&g, sim.tick, .{ .interact = true }, &map, area);
+    try std.testing.expect(g.climb != null);
+    d.advance(&g, sim.tick, down, &map, area);
+    d.advance(&g, sim.tick, up, &map, area);
+    try std.testing.expect(g.climb == null and g.script.title == null);
+
+    const climb_ticks = sim.ticksOf((ladder.high - ladder.low) / terrain.climb_speed) + 2;
+    const settle_ticks = sim.ticksOf(0.5);
+    for ([_]bool{ false, true, false, true }) |ascending| {
+        d.advance(&g, sim.tick, .{}, &map, area);
+        try std.testing.expect(g.script.title == null);
+        d.advance(&g, sim.tick, .{ .interact = true }, &map, area);
+        try std.testing.expect(g.climb != null);
+        for (0..climb_ticks) |_| {
+            try std.testing.expect(g.script.title == null);
+            d.advance(&g, sim.tick, if (ascending) up else down, &map, area);
+            if (g.climb == null) break;
+        }
+        try std.testing.expect(g.climb == null);
+        for (0..settle_ticks) |_| {
+            d.advance(&g, sim.tick, .{}, &map, area);
+            try std.testing.expect(g.script.title == null);
+        }
+        for (0..3) |_| d.advance(&g, sim.tick, .{}, &map, area);
+        const title = g.script.title orelse return error.MissingLandingTitle;
+        try std.testing.expectEqualStrings(if (ascending) "Murkwater Quarry" else "Mirevein Coast", title.text.items());
+        g.script.title = null;
+    }
+}
+
 pub fn prime(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     g.vision.setPhase(lightPhase(phase, area), null);
+    g.advanceTimedUnits(phase, area);
     g.vision.reveal(g.pos, area);
 }
 

@@ -183,6 +183,11 @@ pub const OrthoProjection = struct {
         };
     }
 
+    pub fn seesSphere(p: ?*const OrthoProjection, at: rl.Vector3, radius: f32) bool {
+        const projection = p orelse return true;
+        return projection.sphere(at, radius).reaches(projection.low, projection.high);
+    }
+
     pub fn box(p: OrthoProjection, bounds: rl.BoundingBox) Ellipse {
         const m = p.matrix;
         const half = bounds.max.subtract(bounds.min).scale(0.5);

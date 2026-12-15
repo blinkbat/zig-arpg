@@ -36,7 +36,7 @@ For CPU previews, compare positioned pixels to the original slices at compact an
 
 Verify CPU-only on David's desktop unless he requests GPU use. Hidden raylib modes can activate the NVIDIA overlay.
 
-For a software OpenGL capture, place Mesa's `opengl32.dll` and `libgallium_wgl.dll` beside a temporary game executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for the process. Run on a separate Windows desktop without switching to it and confirm `llvmpipe` in the renderer log. [Mesa for Windows](https://github.com/pal1000/mesa-dist-win/)
+For a software OpenGL capture, place Mesa's `opengl32.dll` and `libgallium_wgl.dll` beside a temporary game executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for the process. Run on a separate Windows desktop without switching to it and confirm `llvmpipe` in the renderer log. A full `--shot` run takes minutes, so wait for the process to exit rather than for one image. Its exit code also checks capture scene setup, which no unit test covers. Software frame times measure the rasterizer, so benchmark on the GPU. [Mesa for Windows](https://github.com/pal1000/mesa-dist-win/)
 
 - `shot.cmd` writes game, model and editor captures to `shots/`. `.\run.cmd -- --ground-examples` generates terrain and brush scenes.
 - `bench.cmd` covers gameplay on a fixture and the bundled start map, plus editor dragging and sculpting. Keep both maps in the default run. Mean frame cost includes graphics completion and excludes buffer swap. `.\run.cmd -- --bench --map worlds/test_terrain.world` selects a gameplay map. `--map` also works in normal play. Use only one of `--shot`, `--bench` and `--ground-examples`. [Benchmark](../src/bench.zig) · [Argument handling](../src/main.zig)

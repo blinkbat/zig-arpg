@@ -418,13 +418,15 @@ pub const Session = struct {
 
     fn askMapName(s: *Session, request: editor_panel.Save, name_error: ?anyerror) void {
         const copy = request.copy orelse editor_panel.Save.Copy{ .name = s.editor.name, .w = s.editor.map.floor_w, .d = s.editor.map.floor_d };
-        s.panel.openPrompt(.{ .new = .{
+        var prompt = editor_panel.Prompt.NewMap{
             .name = copy.name,
             .w = copy.w,
             .d = copy.d,
             .save_as = .{ .then = request.then },
             .name_error = name_error,
-        } });
+        };
+        prompt.refreshFit(&s.editor);
+        s.panel.openPrompt(.{ .new = prompt });
     }
 
     fn save(s: *Session, store: *looks_store.Store, saved: *Looks, request: editor_panel.Save) !bool {
@@ -610,6 +612,10 @@ pub const Session = struct {
                 .looks => |after| s.draft = after,
                 .preview => s.view.preview = !s.view.preview,
                 .menu => |m| s.panel.openPrompt(.{ .menu = m }),
+                .area => |edit| s.panel.openPrompt(.{ .area = .{
+                    .edit = edit,
+                    .title = edit.initialTitle(&s.editor.map),
+                } }),
                 .session => |r| if (try s.handle(r, context, area)) return true,
             }
             if (s.editor.lead() != previous_selection) s.followSelection();
@@ -698,6 +704,7 @@ pub const Session = struct {
         } else {
             const camera = s.editor.orbit.camera();
             try s.view.outlines.track(&s.editor, s.tool.hover, area.bridges());
+            try s.view.outlines.draft.track(&s.editor, &s.tool);
             renderer.scene.?.overlay = .{ .ctx = s, .draw = drawOverlays };
             defer renderer.scene.?.overlay = null;
             try s.view.draw(renderer, camera, s.draft, settings, @floatCast(rl.getTime()), area);

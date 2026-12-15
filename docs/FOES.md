@@ -26,7 +26,7 @@ Combine `bodyShown` with sight opacity for bodies, swipes and shadows. Use `mark
 
 ### Twinned Centipede
 
-The leading head traces tight S-curves along alternating elliptical arcs and the joints follow. It can switch ends when blocked or when the other head has a clear bite. A regular bite raises and holds its open pincers before the snap. The centipede lowers its shell and tucks its legs before lunging along a committed heading. Contact follows the posed jaws during the closing part of either attack. The moving pincer edges leave trails. Bites can cause fast bleeding with heartbeat spurts.
+The leading head traces tight S-curves along alternating elliptical arcs and the joints follow. It can switch ends when blocked or when the other head has a clear bite. A regular bite raises and holds its open pincers before the snap. The centipede lowers its shell and tucks its legs before lunging along a committed heading. Contact follows the posed jaws during the closing part of either attack. The moving pincer edges leave trails. Bites build toward a bleeding wound with heartbeat spurts.
 
 It starts buried and erupts on approach. Below 60% health, it can dive from chase, recovery or stagger, heal a fixed amount and tunnel after the hero under a dust trail. Each spawn gets at most two healing dives, with a 10-second cooldown starting each time it fully surfaces. A dust ring marks the eruption radius. Guard and parry fail against the eruption, while solid cover stops the hit. The centipede bursts out heads first in a V, throws rocks, then unfolds. Sink controls drawing and `Foe.buried`, which disables contacts, marks and lock-on.
 

@@ -15,6 +15,10 @@ vec4 materialTexel(int material, int row) {
     return texelFetch(materialData, ivec2(material, row), 0);
 }
 
+vec2 materialFinish(int material) {
+    return material < 0 ? vec2(0.0) : materialTexel(material, finishRow).xy;
+}
+
 int bandMaterial(int band) {
     if (band >= clothStart && band < clothStart + heroParts) return band - clothStart;
     if (band >= propBandStart && band < propBandStart + partCount - heroParts) return band - propBandStart + heroParts;
@@ -58,10 +62,10 @@ uint patchHash(ivec2 cell) {
     return h ^ (h >> 16);
 }
 
-vec3 sacSheen(vec3 n, vec3 view, vec3 light, vec3 lightColor) {
+vec3 sacSheen(vec3 n, vec3 view, vec3 light, vec3 lightColor, float focus) {
     float h = max(dot(n, normalize(view + light)), 0.0);
     float rim = pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 3.0);
-    return lightColor * (0.24 * pow(h, 8.0) + 0.92 * pow(h, 56.0)) + vec3(0.13, 0.075, 0.12) * rim;
+    return lightColor * (0.24 * pow(h, 8.0 * focus) + 0.92 * pow(h, 56.0 * focus)) + vec3(0.13, 0.075, 0.12) * rim;
 }
 
 float paperGrain(sampler2D paper, vec2 p, vec2 dx, vec2 dy) {
@@ -244,18 +248,27 @@ vec3 gloss(vec3 n, PartLight light, float strength, float focus) {
     return strength * (light.sheen * key + light.sky * sky + lampSheen * lamp);
 }
 
-vec3 specialPart(vec3 lit, vec3 glow, int part, int band, vec3 tint, vec2 uv, vec3 n, PartLight light) {
+vec3 litMaterial(vec3 lit, vec3 base, int part, int band, vec3 tint, vec2 uv, vec3 n, vec2 finish, PartLight light) {
     if (band == steelBand) return polishedSteel(tint, uv, n, light.view, light.key, light.keyColor, light.sky, light.toLamp, light.lampReach > 0.0);
-    if (part == snailShellPart) return lit + gloss(n, light, 0.62, 16.0);
-    if (part == snailSpinesPart) return lit + gloss(n, light, 1.30, 23.0);
     if (band == golemToothBand) return lit + gloss(n, light, 0.92, 20.0);
+    if (part == bloatEyePart) lit = light.litEye ? max(lit, base) : base;
+    float metal = finish.x, shine = finish.y;
+    if (metal == 0.0 && shine == 0.0) return lit;
+    vec3 reflectionColor = mix(vec3(1.0), clamp(base, 0.0, 1.0), 0.85 * metal);
+    lit *= 1.0 - 0.44 * metal;
+    float authored = shine / authoredShininess;
+    float focusScale = 0.55 + 0.45 * authored;
+    if (part == snailShellPart || part == snailSpinesPart) {
+        vec2 sheen = part == snailShellPart ? vec2(0.62, 16.0) : vec2(1.30, 23.0);
+        return lit + reflectionColor * gloss(n, light, sheen.x * authored + 0.64 * metal, sheen.y * focusScale);
+    }
     if (part == sacPart) {
         vec3 view = normalize(light.view);
-        lit += sacSheen(n, view, normalize(light.key), light.sheen);
+        vec3 sheen = sacSheen(n, view, normalize(light.key), light.sheen, focusScale);
         if (light.lampReach > 0.0)
-            lit += sacSheen(n, view, normalize(light.toLamp), lampSheen) * max(0.0, 1.0 - length(light.toLamp) / light.lampReach);
-        return lit;
+            sheen += sacSheen(n, view, normalize(light.toLamp), lampSheen, focusScale) * max(0.0, 1.0 - length(light.toLamp) / light.lampReach);
+        return lit + reflectionColor * sheen * (authored + 0.44 * metal);
     }
-    if (part == bloatEyePart) return light.litEye ? max(lit, glow) : glow;
-    return lit;
+    float focus = mix(7.0, 76.0, shine * shine);
+    return lit + reflectionColor * gloss(n, light, 0.82 * shine + 0.64 * metal, focus);
 }

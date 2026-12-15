@@ -15,7 +15,11 @@ Open the Tome for **Stats** and **Equipment**. Each hand has an active slot, and
 
 A wand leaves a hand free and a staff boosts spell potency. The weapon sets the scaling attribute for all its moves. Each move sets base damage, stamina cost, stun and knockback. Casting also spends mana. Firebolt stops at the first foe or solid cover. [Attributes and combat](../src/game.zig) · [Gear and grips](../src/progression.zig)
 
-Running, attacks, dodges and blocks spend stamina. Recovery pauses after exertion and slows during guard. A successful parry restores stamina. Flasks restore life or mana when you finish drinking. A roll or stagger interrupts the drink and preserves the charge. The first-damage tutorial pauses play to show the Life flask control. Arrows carry through rests and death. Slime poison drains health until it expires or you rest at a crystal.
+Running, attacks, dodges and blocks spend stamina. Recovery pauses after exertion and slows during guard. A successful parry restores stamina. Flasks restore life or mana when you finish drinking. A roll or stagger interrupts the drink and preserves the charge. The first-damage tutorial pauses play to show the Life flask control. Arrows carry through rests and death.
+
+The hero's cape billows with each running stride. The hem lifts in staggered folds and settles as the hero slows. [Hero motion](../src/hero_motion.zig)
+
+Slime hits and centipede bites give a large dose of poison or bleed buildup. Each bloat gas pulse deals damage and adds poison buildup. Standing in murkwater shallows gradually builds up poison. Filling a meter starts the corresponding health drain. Partial buildup fades after exposure ends. Resting at a crystal clears buildup and active effects.
 
 ## Progression
 
@@ -27,7 +31,7 @@ Use **Interact** at a crystal to sit and set your respawn point. Resting repleni
 
 Death fades the scene to grayscale and animates “YOU DIED” like the area title. You lose your souls and return to the last crystal you rested at, even across maps, or to the map start if you have yet to rest at one. Opened chests, collected items and explored terrain persist in the run.
 
-A crystal rest and seated gear, passive or spell changes write the active slot to Wanderer app data. **Continue** restores the traveler, clock, map progress and return-door links. If the saved seat is blocked, the traveler resumes at nearby clear ground. Map progress includes chests, pickups, cleared vines, gates, bridges, cave-ins, dialogue and triggers. If the current map or a required return map is unnamed, the previous checkpoint stays. Other visited maps persist for the session. Editor playtests use a separate character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
+A crystal rest and seated gear, passive or spell changes write the active slot to Wanderer app data. **Continue** restores the traveler, clock, map progress and return-door links. If the saved seat is blocked, the traveler resumes at nearby clear ground. A save that equips gear its character has not unlocked fails to load. Map progress includes chests, pickups, cleared vines, gates, bridges, cave-ins, dialogue and triggers. If the current map or a required return map is unnamed, the previous checkpoint stays. Other visited maps persist for the session. Editor playtests use a separate character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
 
 ## Foe pursuit and rewards
 

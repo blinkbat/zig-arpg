@@ -1556,7 +1556,7 @@ fn coalBounds(bowl: arena.Brazier) paper.Bounds {
 
 pub fn drawCoals(time: f32, braziers: []const arena.Brazier, region: ?*const Region) void {
     for (braziers) |bowl| {
-        if (bowl.kind != .brazier or !Region.reaches(region, coalBounds(bowl))) continue;
+        if (bowl.kind != .brazier or !reachesRegion(region, coalBounds(bowl))) continue;
         const clock = fireClock(time, bowl);
         for (0..coal_count) |i| {
             const angle = f(i) * calc.golden_angle;
@@ -1670,7 +1670,7 @@ const FireMotes = struct {
 
     fn prepare(bowl: arena.Brazier, time: f32, sight: f32, region: ?*const Region) ?FireMotes {
         const bounds = FireMote.bounds(bowl);
-        if (!Region.reaches(region, bounds)) return null;
+        if (!reachesRegion(region, bounds)) return null;
         var motes = FireMotes{ .bounds = bounds, .cubes = undefined };
         const clock = fireClock(time, bowl);
         for (&motes.cubes, 0..) |*cube, j| {
@@ -1687,9 +1687,9 @@ const FireMotes = struct {
     }
 
     fn draw(motes: *const FireMotes, region: ?*const Region) void {
-        if (!Region.reaches(region, motes.bounds)) return;
+        if (!reachesRegion(region, motes.bounds)) return;
         for (&motes.cubes) |*cube| {
-            if (Region.reaches(region, cube.bounds)) rl.drawCubeV(cube.bounds.center, cube.size, cube.color);
+            if (reachesRegion(region, cube.bounds)) rl.drawCubeV(cube.bounds.center, cube.size, cube.color);
         }
     }
 };
@@ -1708,17 +1708,11 @@ fn cubeBounds(center: V, size: V) paper.Bounds {
     return .{ .center = center, .radius = 0.5 * rl.math.vector3Length(size) };
 }
 
-// One faded foe's layer rectangle in clip space. Effects that project outside it never reach that layer.
-pub const Region = struct {
-    projection: render_target.OrthoProjection,
-    low: rl.Vector2,
-    high: rl.Vector2,
+const Region = render_target.OrthoProjection;
 
-    pub fn reaches(region: ?*const Region, b: paper.Bounds) bool {
-        const r = region orelse return true;
-        return r.projection.sphere(b.center, b.radius).reaches(r.low, r.high);
-    }
-};
+pub fn reachesRegion(region: ?*const Region, b: paper.Bounds) bool {
+    return Region.seesSphere(region, b.center, b.radius);
+}
 
 const Puff = struct { center: V, radii: V, turn: f32 };
 
@@ -1727,7 +1721,7 @@ const Layer = struct {
     color: Color,
     depth: f32,
 
-    const Shape = union(enum) { quad: [4]V, vapor: [4]V, puff: Puff };
+    const Shape = union(enum) { quad: [4]V, vapor: [4]V, puff: Puff, bubble: Puff };
 
     fn init(shape: Shape, color: Color, forward: V) Layer {
         const depth = switch (shape) {
@@ -1736,7 +1730,7 @@ const Layer = struct {
                 for (points) |p| depth += rl.math.vector3DotProduct(p, forward);
                 break :sum depth * 0.25;
             },
-            .puff => |puff| rl.math.vector3DotProduct(puff.center, forward),
+            .puff, .bubble => |puff| rl.math.vector3DotProduct(puff.center, forward),
         };
         return .{ .shape = shape, .color = color, .depth = depth };
     }
@@ -1752,7 +1746,7 @@ const Layer = struct {
     fn bounds(layer: Layer) paper.Bounds {
         return switch (layer.shape) {
             .quad, .vapor => |points| cornerBounds(&points),
-            .puff => |puff| .{ .center = puff.center, .radius = @max(puff.radii.x, puff.radii.y, puff.radii.z) },
+            .puff, .bubble => |puff| .{ .center = puff.center, .radius = @max(puff.radii.x, puff.radii.y, puff.radii.z) },
         };
     }
 };
@@ -1963,7 +1957,7 @@ fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
         }
         break :rim directions;
     };
-    for (layers) |layer| if (region == null or Region.reaches(region, layer.bounds())) switch (layer.shape) {
+    for (layers) |layer| if (region == null or reachesRegion(region, layer.bounds())) switch (layer.shape) {
         .quad => |p| quad(p[0], p[1], p[2], p[3], layer.color),
         .puff => |puff| {
             const points = blob(2, 5, puff.center, puff.radii, puff.turn);
@@ -1971,6 +1965,7 @@ fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
             solid(points.len, points[0].len, &points, @splat(layer.color), forward);
             rl.gl.rlEnd();
         },
+        .bubble => |bubble| @call(.never_inline, paintWaterBubble, .{ bubble, calc.fromByte(layer.color.a), forward }),
         .vapor => |p| {
             const gl = rl.gl;
             const center = rl.math.vector3Scale(rl.math.vector3Add(p[0], p[2]), 0.5);
@@ -1998,6 +1993,42 @@ fn paintLayers(layers: []const Layer, forward: V, region: ?*const Region) void {
     };
 }
 
+fn paintWaterBubble(bubble: Puff, opacity: f32, forward: V) void {
+    const sides = 12;
+    const rows = 4;
+    const points = blob(2 * (rows - 1), sides, bubble.center, bubble.radii, bubble.turn);
+    const toward_eye = forward.scale(-1);
+    const shine = rl.math.vector3Normalize(toward_eye.add(v(-0.56, 0.92, 0.25)));
+    var shades: [rows][sides]Color = undefined;
+    for (&shades, points[0..rows]) |*strip, positions| for (strip, positions) |*color, point| {
+        const d = point.subtract(bubble.center);
+        const r = bubble.radii;
+        const normal = rl.math.vector3Normalize(v(d.x / (r.x * r.x), d.y / (r.y * r.y), d.z / (r.z * r.z)));
+        const rim = calc.ease(1 - rl.math.vector3DotProduct(normal, toward_eye), 0.30, 1);
+        const highlight = calc.ease(rl.math.vector3DotProduct(normal, shine), 0.80, 1);
+        const light = @max(0.55 * rim, highlight);
+        color.* = Color.init(
+            calc.toByte(std.math.lerp(0.30, 0.92, light)),
+            calc.toByte(std.math.lerp(0.44, 0.94, light)),
+            calc.toByte(std.math.lerp(0.27, 0.74, light)),
+            calc.toByte(opacity * (0.16 + 0.33 * rim + 0.52 * highlight)),
+        );
+    };
+    rl.gl.rlBegin(rl.gl.rl_triangles);
+    defer rl.gl.rlEnd();
+    for (0..rows - 1) |i| {
+        const top = &points[i];
+        const bottom = &points[i + 1];
+        const upper = &shades[i];
+        const lower = &shades[i + 1];
+        for (0..sides) |j| {
+            const k = (j + 1) % sides;
+            facet(.{ top[j], top[k], bottom[k] }, .{ upper[j], upper[k], lower[k] }, bubble.center, forward);
+            facet(.{ top[j], bottom[k], bottom[j] }, .{ upper[j], lower[k], lower[j] }, bubble.center, forward);
+        }
+    }
+}
+
 const VisibleProjectile = struct {
     index: usize,
     bounds: paper.Bounds,
@@ -2016,10 +2047,25 @@ const VisibleProjectile = struct {
                 .arrow => paper.Bounds{ .center = tip, .radius = bow.arrow_length },
                 .firebolt => cylinderBounds(tip, fireboltTail(shot), 0.105),
             };
-            if (!Region.reaches(region, bounds)) continue;
+            if (!reachesRegion(region, bounds)) continue;
             const opacity = visibleOpacity(g, tip, shot.opacity(), fade, area);
             if (opacity > 0) out.appendAssumeCapacity(.{ .index = i, .bounds = bounds, .opacity = opacity });
         }
+    }
+};
+
+const Vapor = struct {
+    peak: f32,
+    rise: f32,
+    fade_fraction: f32 = 0.78,
+    shades: [3]u24,
+
+    fn of(kind: @import("fx.zig").Kind) ?Vapor {
+        return switch (kind) {
+            .cave_smoke => .{ .peak = 0.42, .rise = 0.14, .shades = .{ 0xa89a89, 0x786f65, 0x978271 } },
+            .murk_gas => .{ .peak = 0.34, .rise = 0.09, .fade_fraction = 0.37, .shades = .{ 0xc6cc87, 0x9da765, 0xb1bd73 } },
+            else => null,
+        };
     }
 };
 
@@ -2038,7 +2084,7 @@ pub const EffectLayers = struct {
     const wisp_height_pulse: f32 = 0.17;
     const wisp_width: f32 = 1.18;
     const wisp_width_pulse: f32 = 0.12;
-    buffer: [arena.max_drawn_braziers * puffs_per_fire + (1 + pincer_trails * game.foe_slots) * trail_segments + game.gas_slots * wisps + Effects.particle_capacity]Layer = undefined,
+    buffer: [arena.max_drawn_braziers * puffs_per_fire + (1 + pincer_trails * game.foe_slots) * trail_segments + game.gas_slots * wisps + Effects.particle_capacity + Effects.belch_capacity]Layer = undefined,
     fire_motes: std.BoundedArray(FireMotes, arena.max_drawn_braziers),
     particles: std.BoundedArray(VisibleParticle, Effects.particle_capacity),
     stains: std.BoundedArray(usize, @typeInfo(@FieldType(Effects, "stains")).array.len),
@@ -2073,11 +2119,20 @@ pub const EffectLayers = struct {
         const forward = view.forward;
         const right = view.right;
         const up = view.up;
+        for (&g.fx.belches) |*b| {
+            if (b.life <= 0) continue;
+            const progress = b.progress();
+            const size = b.size * std.math.lerp(0.18, 1, calc.ease(progress, 0, 1));
+            if (!reachesRegion(region, .{ .center = b.pos, .radius = size })) continue;
+            const visible = visibleOpacity(g, b.pos, calc.ease(progress, 0, 0.22), fade, area);
+            const color = Color.init(255, 255, 255, calc.toByte(visible));
+            if (color.a != 0) layers.appendAssumeCapacity(Layer.init(.{ .bubble = .{ .center = b.pos, .radii = v(size, size * 0.73, size * 0.92), .turn = b.pos.x + b.pos.z } }, color, forward));
+        }
         for (&g.gas) |*cloud| {
             if (cloud.remaining == 0) continue;
             const age = cloud.age();
             const spread = cloud.radius();
-            if (region != null and !Region.reaches(region, gasBounds(cloud.pos, spread))) continue;
+            if (region != null and !reachesRegion(region, gasBounds(cloud.pos, spread))) continue;
             const settle = 1 / (1 + age * age * 3);
             const remaining = cloud.timeLeft();
             var prng = std.Random.DefaultPrng.init(cloud.seed);
@@ -2111,7 +2166,7 @@ pub const EffectLayers = struct {
         }
         for (&g.fx.particles, 0..) |*p, i| {
             if (p.life <= 0) continue;
-            if (p.kind != .cave_smoke) {
+            const vapor = Vapor.of(p.kind) orelse {
                 const fade_in = if (p.kind == .landing_dust or p.kind == .stone_chip)
                     calc.ease(p.max_life - p.life, 0, 0.045)
                 else
@@ -2121,15 +2176,15 @@ pub const EffectLayers = struct {
                     if (VisibleParticle.prepare(i, p, opacity, area, region)) |visible| effects.particles.appendAssumeCapacity(visible);
                 }
                 continue;
-            }
+            };
             const age = p.max_life - p.life;
             const progress = age / p.max_life;
             const size = p.size * (0.52 + 1.26 * progress);
             const bounds = paper.Bounds{ .center = p.pos, .radius = size };
-            if (!Region.reaches(region, bounds)) continue;
+            if (!reachesRegion(region, bounds)) continue;
             const sight = g.vision.renderOpacity(g.pos, p.pos, fade, area);
-            const opacity = 0.42 * calc.ease(age, 0, 0.14) * calc.ease(1 - progress, 0, 0.78) * sight;
-            var color = rgb(if (p.seed < 2.2) 0xa89a89 else if (p.seed < 4.4) 0x786f65 else 0x978271);
+            const opacity = vapor.peak * calc.ease(age, 0, vapor.rise) * calc.ease(1 - progress, 0, vapor.fade_fraction) * sight;
+            var color = rgb(vapor.shades[if (p.seed < 2.2) 0 else if (p.seed < 4.4) 1 else 2]);
             color.a = calc.toByte(opacity);
             if (color.a == 0) continue;
             const dx = right.scale(size);
@@ -2139,7 +2194,7 @@ pub const EffectLayers = struct {
         for (braziers) |bowl| {
             const sight = g.vision.renderOpacity(g.pos, bowl.pos, fade, area);
             if (sight == 0) continue;
-            if (region == null or Region.reaches(region, smokeBounds(bowl))) appendSmoke(bowl, g.time, sight, forward, &layers);
+            if (region == null or reachesRegion(region, smokeBounds(bowl))) appendSmoke(bowl, g.time, sight, forward, &layers);
             if (FireMotes.prepare(bowl, g.time, sight, region)) |motes| effects.fire_motes.appendAssumeCapacity(motes);
         }
         appendSwoosh(g, forward, &layers, .world);
@@ -2234,7 +2289,7 @@ test "every effect layer's bounds hold the points it paints" {
     for (effects.buffer[0..effects.count]) |layer| {
         const b = layer.bounds();
         switch (layer.shape) {
-            .puff => |puff| {
+            .puff, .bubble => |puff| {
                 puffs += 1;
                 for (blob(2, 5, puff.center, puff.radii, puff.turn)) |row| for (row) |p| try std.testing.expect(rl.math.vector3Distance(p, b.center) <= b.radius + 1e-5);
             },
@@ -2347,7 +2402,7 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
     const area = try arena.testArena();
     defer area.destroy();
     const camera = game.playCamera(v(0, 0, 0), 10);
-    const region = Region{ .projection = .init(rl.math.matrixIdentity()), .low = .init(-1, -1), .high = .init(1, 1) };
+    const region = Region.init(rl.math.matrixIdentity());
     var g = game.Game{};
     defer g.deinit();
     g.vision.revealAll();
@@ -2497,7 +2552,7 @@ fn drawMucus(g: *const game.Game, stain: *const @import("fx.zig").Stain, fade: ?
 fn drawStains(g: *const game.Game, active: []const usize, region: ?*const Region, fade: ?*const @import("vision.zig").TerrainFade) void {
     for (active) |i| {
         const s = &g.fx.stains[i];
-        if (!Region.reaches(region, .{ .center = s.pos, .radius = s.size * @max(1, s.stretch) })) continue;
+        if (!reachesRegion(region, .{ .center = s.pos, .radius = s.size * @max(1, s.stretch) })) continue;
         if (s.mark == .mucus) {
             drawMucus(g, s, fade);
             continue;
@@ -2522,6 +2577,7 @@ fn drawStains(g: *const game.Game, active: []const usize, region: ?*const Region
     }
 }
 
+
 const TranslucentInk = struct {
     alpha: u8,
 
@@ -2532,7 +2588,7 @@ const TranslucentInk = struct {
 
 fn drawArrows(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region) void {
     for (visible) |shot| {
-        if (!Region.reaches(region, shot.bounds)) continue;
+        if (!reachesRegion(region, shot.bounds)) continue;
         const flight = g.shots.constSlice()[shot.index].flight;
         bow.arrow(TranslucentInk{ .alpha = calc.toByte(shot.opacity) }, flight.tip, flight.dir, @min(bow.arrow_length, flight.distance));
     }
@@ -2545,7 +2601,7 @@ fn fireboltTail(bolt: *const game.Firebolt) V {
 
 fn drawFirebolts(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region) void {
     for (visible) |shot| {
-        if (!Region.reaches(region, shot.bounds)) continue;
+        if (!reachesRegion(region, shot.bounds)) continue;
         const bolt = &g.firebolts.constSlice()[shot.index];
         rl.drawCylinderEx(bolt.flight.tip, fireboltTail(bolt), 0.094, 0, 5, rgb(0xef7b35).fade(0.72 * shot.opacity));
         rl.drawSphereEx(bolt.flight.tip, 0.075, 3, 5, rgb(0xffd99a).fade(shot.opacity));
@@ -2554,7 +2610,7 @@ fn drawFirebolts(g: *const game.Game, visible: []const VisibleProjectile, region
 
 fn drawBowGlint(alpha: f32, at: V, forward: V, region: ?*const Region) void {
     const radius: f32 = 0.27;
-    if (!Region.reaches(region, .{ .center = at, .radius = radius })) return;
+    if (!reachesRegion(region, .{ .center = at, .radius = radius })) return;
     const plane = paper.basis(forward, v(0, 1, 0), 0.95);
     const spin = 0.18 + 0.45 * alpha;
     const wide = plane.x.scale(@cos(spin)).add(plane.y.scale(@sin(spin)));
@@ -2571,7 +2627,7 @@ const spine_streak_length: f32 = 1.55;
 fn drawSpines(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region, forward: V) void {
     const radius: f32 = 0.13;
     for (visible) |shot| {
-        if (!Region.reaches(region, shot.bounds)) continue;
+        if (!reachesRegion(region, shot.bounds)) continue;
         const spine = g.spines.constSlice()[shot.index];
         const flight = spine.flight;
         const alpha = shot.opacity;
@@ -2687,7 +2743,7 @@ pub fn drawFlames(camera: rl.Camera3D, braziers: []const arena.Brazier, region: 
     rl.gl.rlBegin(rl.gl.rl_quads);
     for (braziers) |bowl| {
         const corners = flameCorners(view.right, view.up, bowl);
-        if (region != null and !Region.reaches(region, cornerBounds(&corners))) continue;
+        if (region != null and !reachesRegion(region, cornerBounds(&corners))) continue;
         rl.gl.rlColor4ub(@truncate(bowl.seed), 255, 255, 255);
         for (flame_uvs, corners) |uv, at| {
             rl.gl.rlTexCoord2f(uv[0], uv[1]);
@@ -2776,7 +2832,7 @@ fn drawCentipedeEyes(actors: *const Actors, forward: V, region: ?*const Region) 
         const glow = shown * foe.twinned_centipede.eyeGlow();
         if (glow == 0) continue;
         for (centipede.eyes(foe.twinned_centipede)) |eye| {
-            if (!Region.reaches(region, .{ .center = eye, .radius = spread })) continue;
+            if (!reachesRegion(region, .{ .center = eye, .radius = spread })) continue;
             const right = frame.x.scale(spread);
             const up = frame.y.scale(spread);
             const halo = Layer.vapor(eye, right, up, rgb(0xffb84a).fade(0.45 * glow), forward);
@@ -2804,7 +2860,7 @@ fn drawRegalHealing(g: *const game.Game, actors: *const Actors, area: *arena.Are
         for (0..slime.heal_mote_count) |i| {
             const mote = pose.healMote(i);
             const fringe = mote.opacity * pose.healMoteFringe(mote, frame.x);
-            if (fringe == 0 or !Region.reaches(region, .{ .center = mote.pos, .radius = 2.2 * mote.span })) continue;
+            if (fringe == 0 or !reachesRegion(region, .{ .center = mote.pos, .radius = 2.2 * mote.span })) continue;
             const sight = @min(shown, g.vision.renderOpacity(g.pos, mote.pos, actors.fade, area));
             const opacity = fringe * sight;
             if (opacity == 0) continue;
@@ -2830,11 +2886,11 @@ const VisibleParticle = struct {
             .ichor, .membrane => size,
             .blood => size * 0.42,
             .bleed => size * 0.6,
-            .goo, .mud, .hemolymph => size * 0.6,
+            .goo, .mud, .hemolymph, .splash, .murk_splash => size * 0.6,
             .bubble => 0.5 * p.size * (1.4 - age),
             .dust, .landing_dust, .ember, .heal, .spore, .spark => 0.55 * size,
             .stone_chip => size,
-            .cave_smoke => unreachable,
+            .cave_smoke, .murk_gas => unreachable,
         };
         const end: ?V = switch (p.kind) {
             .ichor => rl.math.vector3Subtract(p.pos, rl.math.vector3Scale(p.velocity, 0.035)),
@@ -2846,7 +2902,7 @@ const VisibleParticle = struct {
             .center = p.pos,
             .radius = if (p.kind == .membrane) radius else dropletReach(radius, p.velocity),
         };
-        if (!Region.reaches(region, bounds)) return null;
+        if (!reachesRegion(region, bounds)) return null;
         const base = switch (p.kind) {
             .blood => rgb(0xab3533),
             .bleed => rgb(0xc41e2c),
@@ -2861,14 +2917,44 @@ const VisibleParticle = struct {
             .mud => rgb(0x6b5641),
             .spore => if (@mod(p.life * 9 + p.pos.x * 3, 2) < 1) rgb(0xd6a4c6) else rgb(wardrobe.Part.veins.pigment()),
             .bubble => rgb(0x9fe07a),
+            .splash => rgb(0xc8e8eb),
+            .murk_splash => rgb(0xa3b972),
             .stone_chip => rgb(0x776958),
-            .cave_smoke => unreachable,
+            .cave_smoke, .murk_gas => unreachable,
         };
         var color = particleColor(base, p.visualLife(area));
-        color.a = calc.toByte(calc.fromByte(color.a) * opacity);
+        const fade_in = switch (p.kind) {
+            .splash, .murk_splash => calc.ease(1 - age, 0, 0.16),
+            else => 1,
+        };
+        color.a = calc.toByte(calc.fromByte(color.a) * opacity * fade_in);
         return if (color.a == 0) null else .{ .index = index, .radius = radius, .end = end, .bounds = bounds, .color = color };
     }
 };
+
+test "only visible swelling water bubbles submit a translucent dome" {
+    const vision = @import("vision.zig");
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.setPhase(vision.midnight, null);
+    g.vision.reveal(g.pos, area);
+    const near = g.pos.add(v(g.vision.reach * 0.8, 0, 0));
+    g.fx.belch(near);
+    g.fx.belch(g.pos.add(v(g.vision.reach + 1, 0, 0)));
+    const camera = game.playCamera(g.pos, game.view_height);
+    var effects: EffectLayers = undefined;
+    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null);
+    try std.testing.expectEqual(@as(usize, 0), effects.count);
+
+    g.fx.update(0.25, area);
+    effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null);
+    const layers = effects.buffer[0..effects.count];
+    try std.testing.expectEqual(@as(usize, 1), layers.len);
+    try std.testing.expectEqual(near, layers[0].shape.bubble.center);
+    try std.testing.expect(layers[0].color.a > 0 and layers[0].color.a < 255);
+}
 
 test "combat particles fade at their own position and disappear beyond sight" {
     const area = try arena.Arena.create();
@@ -2896,7 +2982,7 @@ test "combat particles fade at their own position and disappear beyond sight" {
 
 fn drawParticles(g: *const game.Game, active: []const VisibleParticle, forward: V, region: ?*const Region) void {
     for (active) |*entry| {
-        if (!Region.reaches(region, entry.bounds)) continue;
+        if (!reachesRegion(region, entry.bounds)) continue;
         const p = &g.fx.particles[entry.index];
         const radius = entry.radius;
         const color = entry.color;

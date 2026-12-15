@@ -55,13 +55,14 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede, fireflies,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
             .bird => "Bird",
             .rat => "Rat",
             .fish => "Fish",
+            .fireflies => "Fireflies",
             .cracked_soul => world.Item.cracked_soul.name(),
             .chest => "Chest",
             .crystal => "Crystal",
@@ -103,7 +104,7 @@ pub const Model = enum {
         return switch (m) {
             .hero, .bird, .fish, .rat => .units,
             .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers => .decor,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .fireflies => .decor,
             .floor => .ground,
             .chest, .cracked_soul, .crystal, .iron_gate => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
@@ -133,7 +134,7 @@ pub const Model = enum {
 
     pub fn parts(m: Model) []const Part {
         return switch (m) {
-            .cracked_soul, .chest, .fish, .crystal, .iron_gate => &.{},
+            .cracked_soul, .chest, .fish, .crystal, .iron_gate, .fireflies => &.{},
             .bird => &.{.plumage},
             .rat => &.{.fur},
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
@@ -292,6 +293,10 @@ pub const Part = enum {
 
     fn defaults(p: Part) Material {
         var m = Material.fromPigment(p.pigment());
+        m.shininess = switch (p) {
+            .sac, .snail_shell, .snail_spines => neutral,
+            else => 0,
+        };
         if (p.cover()) |c| {
             const look = cover_looks.get(c);
             m.pattern = look.pattern;
@@ -421,12 +426,14 @@ pub const shader_material_data = blk: {
     const source = fmt(
         "const int clothStart = {d}, heroParts = {d}, partCount = {d}, propBandStart = {d}, steelBand = {d}, bandStride = {d}, tileSide = {d}, tilePhaseBits = {d}, eyeGlowBand = {d}, inkBits = {d}, inkMask = {d};\n" ++
             "const int cutBandStart = {d}, maxCuts = {d}, uncutAlpha = {d}, solidPartCount = {d};\n" ++
-            "const int settingsRow = {d}, dyeRow = {d}, rangeRow = {d}, gradeRow = {d};\n" ++
+            "const int settingsRow = {d}, dyeRow = {d}, rangeRow = {d}, finishRow = {d}, gradeRow = {d};\n" ++
+            "const float authoredShininess = {s};\n" ++
             "const float inkNeutral = {s}, inkVariance = {s};\n",
         .{
             first_cloth_band, hero_parts, part_count, prop_band_start, steel_band, band_stride, tile_side, std.math.log2_int(usize, tile_side), eye_glow_band, ink_bits, ink_mask,
             cut_band_start, max_cuts, uncut_alpha, solid_parts.len,
-            @intFromEnum(MaterialRow.settings), @intFromEnum(MaterialRow.dye), @intFromEnum(MaterialRow.range), @intFromEnum(MaterialRow.grade),
+            @intFromEnum(MaterialRow.settings), @intFromEnum(MaterialRow.dye), @intFromEnum(MaterialRow.range), @intFromEnum(MaterialRow.finish), @intFromEnum(MaterialRow.grade),
+            render_target.glslFloat(unit(neutral)),
             render_target.glslFloat(ink_neutral), render_target.glslFloat(ink_variance),
         },
     );
@@ -440,7 +447,7 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec3({d},{d},{d})", .{ c.red, c.green, c.blue });
         density.* = render_target.glslFloat(part.density());
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
-            .cracked_soul, .chest, .fish, .crystal, .iron_gate => unreachable,
+            .cracked_soul, .chest, .fish, .crystal, .iron_gate, .fireflies => unreachable,
             .hero, .pib, .golem => .paper,
             .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter, .twinned_centipede => .local,
             .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => .world,
@@ -513,7 +520,7 @@ const grade_luma = [3]f32{ 0.2126, 0.7152, 0.0722 };
 
 pub const Slider = enum {
     hue, saturation, contrast, brightness, red, green, blue, smoothness, variance, size, hue_low, hue_high, value_low, value_high,
-    spacing, banding, waviness, grit,
+    spacing, banding, waviness, grit, metalness, shininess,
 
     pub fn name(s: Slider) [:0]const u8 {
         return switch (s) {
@@ -523,6 +530,7 @@ pub const Slider = enum {
             .value_low => "Minimum brightness", .value_high => "Maximum brightness",
             .red => "Red", .green => "Green", .blue => "Blue",
             .spacing => "Band spacing", .banding => "Band contrast", .waviness => "Band waviness", .grit => "Grit",
+            .metalness => "Metalness", .shininess => "Shininess",
         };
     }
 
@@ -546,7 +554,7 @@ pub const Slider = enum {
             .hue, .hue_low, .hue_high => .{ amount * 180, " deg" },
             .saturation, .contrast => .{ (1 + amount) * 100, "%" },
             .brightness, .value_low, .value_high => .{ amount * 100, "%" },
-            .smoothness, .variance, .size => .{ unit(value) * 100, "%" },
+            .smoothness, .variance, .size, .metalness, .shininess => .{ unit(value) * 100, "%" },
             .red, .green, .blue, .spacing, .banding, .waviness, .grit => unreachable,
         };
         const n: i32 = @intFromFloat(@round(shown[0]));
@@ -557,6 +565,7 @@ pub const Slider = enum {
 pub const grade_sliders = [_]Slider{ .hue, .saturation, .contrast, .brightness };
 pub const rgb_sliders = [_]Slider{ .red, .green, .blue };
 pub const texture_sliders = [_]Slider{ .smoothness, .variance, .size };
+pub const finish_sliders = [_]Slider{ .metalness, .shininess };
 pub const strata_sliders = [_]Slider{ .spacing, .banding, .waviness, .grit };
 const range_pairs = [_][2]Slider{ .{ .hue_low, .hue_high }, .{ .value_low, .value_high } };
 pub const variation_sliders = blk: {
@@ -567,7 +576,7 @@ pub const variation_sliders = blk: {
 
 comptime {
     var seen = std.EnumSet(Slider).initEmpty();
-    for (grade_sliders ++ rgb_sliders ++ texture_sliders ++ variation_sliders ++ strata_sliders) |slider| {
+    for (grade_sliders ++ rgb_sliders ++ texture_sliders ++ finish_sliders ++ variation_sliders ++ strata_sliders) |slider| {
         if (seen.contains(slider)) @compileError("Repeated slider: " ++ @tagName(slider));
         seen.insert(slider);
     }
@@ -593,6 +602,8 @@ pub const Material = struct {
     hue_high: u8 = neutral,
     value_low: u8 = neutral,
     value_high: u8 = neutral,
+    metalness: u8 = 0,
+    shininess: u8 = 0,
 
     fn fromPigment(hex: u24) Material {
         const c = hexColor(hex, 255);
@@ -1059,7 +1070,7 @@ pub const Cuts = struct {
     };
 };
 
-const MaterialRow = enum { settings, dye, range, grade };
+const MaterialRow = enum { settings, dye, range, finish, grade };
 const grade_rows = 3;
 const material_rows = @as(usize, @intFromEnum(MaterialRow.grade)) + grade_rows;
 const material_columns = part_count + max_cuts;
@@ -1079,6 +1090,7 @@ fn writeMaterial(texels: *MaterialTexels, column: usize, part: Part, m: Material
     texels[@intFromEnum(MaterialRow.settings)][column] = @bitCast(settings);
     texels[@intFromEnum(MaterialRow.dye)][column] = .{ dye[0], dye[1], dye[2], @floatFromInt(@intFromEnum(part)) };
     texels[@intFromEnum(MaterialRow.range)][column] = @bitCast(m.variationRange());
+    texels[@intFromEnum(MaterialRow.finish)][column] = .{ unit(m.metalness), unit(m.shininess), 0, 0 };
     for (m.grade(), 0..) |g, i| texels[@intFromEnum(MaterialRow.grade) + i][column] = .{ g.x, g.y, g.z, g.w };
 }
 

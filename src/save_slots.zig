@@ -41,8 +41,9 @@ fn validArea(area: world.Name) bool {
     return area.len <= area.capacity() and std.unicode.utf8ValidateSlice(area.constSlice());
 }
 
-fn displayArea(map: ?*const world.World, name: []const u8) world.Name {
+fn displayArea(map: ?*const world.World, name: []const u8, pos: sim.V) world.Name {
     if (map) |w| {
+        if (w.areas.titleAt(.{ pos.x, pos.z })) |title| return title;
         const label = w.name.constSlice();
         if (label.len != 0 and validArea(w.name) and !@import("map_files.zig").sameName(label, name)) return w.name;
         for (w.script.triggers.items) |*trigger| {
@@ -268,10 +269,11 @@ pub const Checkpoint = struct {
     pub fn capture(g: *const sim.Game, map: *const world.World, root_name: []const u8, phase: f32, routes: *const travel.Travel, area: *const arena.Arena) !Checkpoint {
         const name = routes.name(root_name);
         if (!world.validDestination(name)) return error.UnnamedCheckpointMap;
+        const spawn = g.respawn orelse return error.NoCheckpoint;
         var state = Checkpoint{
             .map = world.boundedName(name),
-            .display_area = displayArea(map, name),
-            .spawn = g.respawn orelse return error.NoCheckpoint,
+            .display_area = displayArea(map, name, spawn.pos),
+            .spawn = spawn,
             .phase = phase,
             .character = g.character(),
             .arrows = g.arrows,
@@ -341,10 +343,10 @@ pub const Checkpoint = struct {
     pub fn summary(state: *const Checkpoint, maps: ?*const world.Store) Summary {
         const name = state.map.constSlice();
         const area = state.display_area orelse area: {
-            const store = maps orelse break :area displayArea(null, name);
-            var map = store.load(name) catch break :area displayArea(null, name);
+            const store = maps orelse break :area displayArea(null, name, state.spawn.pos);
+            var map = store.load(name) catch break :area displayArea(null, name, state.spawn.pos);
             defer map.deinit();
-            break :area displayArea(&map, name);
+            break :area displayArea(&map, name, state.spawn.pos);
         };
         return .{ .area = area, .play_seconds = state.play_seconds };
     }
@@ -656,7 +658,8 @@ test "older checkpoints get the authored area title and an unknown playtime" {
     const start = world.startingName() orelse return error.MissingStartingMap;
     var map = try world.loadBundled(start);
     defer map.deinit();
-    try std.testing.expectEqualStrings("Mirevein Coast", displayArea(&map, start).constSlice());
+    try std.testing.expectEqualStrings("Mirevein Coast", displayArea(&map, start, sim.zero).constSlice());
+    try std.testing.expectEqualStrings("Murkwater Quarry", displayArea(&map, start, sim.v(2.33, 0, -94.7)).constSlice());
 
     const legacy = struct {
         map: world.Name,
@@ -674,7 +677,7 @@ test "older checkpoints get the authored area title and an unknown playtime" {
     try std.testing.expectEqual(@as(?u64, null), parsed.value.play_seconds);
     try std.testing.expectEqual(@as(?world.Name, null), parsed.value.display_area);
     var buffer: Summary.PlayTimeBuffer = undefined;
-    const summary = Summary{ .area = displayArea(&map, parsed.value.map.constSlice()), .play_seconds = parsed.value.play_seconds };
+    const summary = Summary{ .area = displayArea(&map, parsed.value.map.constSlice(), parsed.value.spawn.pos), .play_seconds = parsed.value.play_seconds };
     try std.testing.expectEqualStrings("Mirevein Coast", summary.area.constSlice());
     try std.testing.expectEqualStrings("—", summary.playTime(&buffer));
 }
@@ -697,7 +700,7 @@ test "a legacy map label with invalid UTF-8 does not make the checkpoint unreada
     const saved = try read(tmp.dir, .one);
     const summary = saved.summary(&.{ .root = tmp.dir });
     try std.testing.expectEqualStrings("Test Coast", summary.area.constSlice());
-    try std.testing.expectEqualStrings("Test Coast", displayArea(&map, state.map.constSlice()).constSlice());
+    try std.testing.expectEqualStrings("Test Coast", displayArea(&map, state.map.constSlice(), state.spawn.pos).constSlice());
 }
 
 test "a checkpoint restores landed boulder collision before seating the hero" {

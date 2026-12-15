@@ -27,6 +27,7 @@ const bench = @import("bench.zig");
 const debug_view = @import("debug_view.zig");
 const frame_watch = @import("frame_watch.zig");
 const save_slots = @import("save_slots.zig");
+const warp_view = @import("warp_view.zig");
 
 const SaveNotice = struct {
     slot: save_slots.Slot,
@@ -192,6 +193,8 @@ pub fn main() !void {
     defer pad.stop();
     var ui = menu.State{ .looks = looks, .slots = save_slots.scan(&maps) };
     var frozen: ?FrozenFrame = null;
+    var warp: ?warp_view.Warp = null;
+    defer if (warp) |*w| w.deinit();
     var coordinate_alpha: f32 = 0;
     var session = EditorSession{ .editor = editor.Editor.init(maps.root) };
     defer session.deinit();
@@ -245,16 +248,8 @@ pub fn main() !void {
         var frame = pad.read(dt, pad_game, cameraFor(pad_game), &ui.filter, size, (ui.screen == .playing or playtesting) and focused, ui.screen == .map and !playtesting);
         if (toggle_fullscreen) frame.menu.confirm = false;
         if (ui.screen == .map and !toggle_fullscreen and focused and try session.update(&renderer, &store, &ui.looks, &viewer, size, dt, frame, &ui.filter, area)) {
-            renderer.scene = null;
-            try renderer.loadMapWithRecipes(&map, ui.looks.generators, area);
-            ui.screen = .title;
-            ui.selected = .start;
+            try returnToTitle(&renderer, &map, &ui, &travel, &g, &phase, &active_slot, &save_notice, area);
             frame.menu = .{};
-            travel.deinit();
-            active_slot = null;
-            save_notice = null;
-            phase = step.new_game_phase;
-            step.restart(&g, phase, area);
         }
         if (session.quit) break;
         if (ui.screen == .map) {
@@ -272,7 +267,26 @@ pub fn main() !void {
             pad.stop();
         } else if (focused) {
             const previous = ui.screen;
-            if (ui.screen == .character) {
+            if (ui.screen == .warp) {
+                if (warp == null) warp = warp_view.Warp.open(travel.name(root_name), travel.map(&map), area.groundMap(), .{ g.pos.x, g.pos.z }, maps, pad.using_pad) catch |err| none: {
+                    std.log.warn("warp map could not open ({s})", .{@errorName(err)});
+                    ui.screen = .debug;
+                    break :none null;
+                };
+                if (warp) |*w| if (w.update(frame, size, dt)) |action| {
+                    switch (action) {
+                        .back => ui.screen = .debug,
+                        .warp => |target| {
+                            travel.warp(&g, target.map, target.crystal, phase, &map, root_name, maps, &renderer, area) catch |err| {
+                                std.log.warn("warp failed ({s})", .{@errorName(err)});
+                            };
+                            ui.screen = .playing;
+                        },
+                    }
+                    w.deinit();
+                    warp = null;
+                };
+            } else if (ui.screen == .character) {
                 const before = g.character();
                 ui.updateCharacter(&g, frame.menu, frame.pointer, size, dt);
                 if (active_slot) |slot| {
@@ -283,6 +297,10 @@ pub fn main() !void {
             } else {
                 if (ui.update(frame.menu, pad.using_pad, frame.pointer, size, dt)) break;
                 if (previous == .playing) ui.openProgression(&g, frame.menu);
+                if (ui.to_title) {
+                    ui.to_title = false;
+                    try returnToTitle(&renderer, &map, &ui, &travel, &g, &phase, &active_slot, &save_notice, area);
+                }
             }
             if (ui.advance_clock) {
                 ui.advance_clock = false;
@@ -345,6 +363,7 @@ pub fn main() !void {
         } else {
             driver = .{};
             ui.cancelInteraction();
+            if (warp) |*w| w.cancelInteraction();
             pad.stop();
         }
         frame_watch.lap(.update);
@@ -372,6 +391,13 @@ pub fn main() !void {
             frozen = null;
             continue;
         }
+        if (ui.screen == .warp) {
+            rl.clearBackground(.black);
+            if (warp) |*w| w.draw(font, pad.using_pad);
+            frozen = null;
+            frame_watch.lap(.overlay);
+            continue;
+        }
         const next = FrozenFrame.forMenu(&ui, size, .{ rl.getRenderWidth(), rl.getRenderHeight() }, pad.using_pad, phase);
         const mode: SceneDraw = if (next == null) .live else if (std.meta.eql(next, frozen)) .reuse else .freeze;
         const retained = try draw(&renderer, font, &g, phase, pad.using_pad, &ui, @floatCast(rl.getTime()), mode, area);
@@ -391,6 +417,18 @@ pub fn main() !void {
         }
         frame_watch.lap(.overlay);
     }
+}
+
+fn returnToTitle(renderer: *lighting.Renderer, map: *const world.World, ui: *menu.State, travel: *@import("cave_travel.zig").Travel, g: *@import("game.zig").Game, phase: *f32, active_slot: *?save_slots.Slot, save_notice: *?SaveNotice, area: *arena.Arena) !void {
+    renderer.scene = null;
+    try renderer.loadMapWithRecipes(map, ui.looks.generators, area);
+    ui.screen = .title;
+    ui.selected = .start;
+    travel.deinit();
+    active_slot.* = null;
+    save_notice.* = null;
+    phase.* = step.new_game_phase;
+    step.restart(g, phase.*, area);
 }
 
 fn displayName(root_name: []const u8, map_path: ?[]const u8) []const u8 {
@@ -414,6 +452,7 @@ fn saveCheckpoint(slot: save_slots.Slot, g: *const @import("game.zig").Game, roo
 }
 
 test {
+    _ = @import("areas.zig");
     _ = @import("script.zig");
     _ = @import("editor_script.zig");
     _ = @import("art.zig");
@@ -422,6 +461,7 @@ test {
     _ = @import("character_view.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
+    _ = @import("firefly.zig");
     _ = @import("rat.zig");
     _ = @import("fish.zig");
     _ = @import("calc.zig");
@@ -472,6 +512,7 @@ test {
     _ = @import("editor_session.zig");
     _ = @import("lighting.zig");
     _ = @import("menu.zig");
+    _ = warp_view;
     _ = @import("retro.zig");
     _ = @import("render_target.zig");
     _ = @import("hud.zig");

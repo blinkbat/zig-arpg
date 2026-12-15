@@ -12,8 +12,8 @@ const Game = @import("game.zig").Game;
 const character_view = @import("character_view.zig");
 const saves = @import("save_slots.zig");
 
-pub const Screen = enum { title, slots, playing, paused, controls, filters, debug, map, character };
-pub const Row = enum { start, debug, controls, editor, quit, continue_game };
+pub const Screen = enum { title, slots, playing, paused, controls, filters, debug, warp, map, character };
+pub const Row = enum { start, debug, controls, editor, quit, main_menu, continue_game };
 const DebugOption = enum {
     coordinates,
     performance,
@@ -28,12 +28,20 @@ const DebugOption = enum {
     }
 };
 const DebugOptions = std.EnumSet(DebugOption);
-const DebugRow = union(enum) { toggle: DebugOption, filter, clock, back };
-const pause_rows: []const Row = &.{ .start, .debug, .controls, .editor, .quit };
-const title_rows: []const Row = &.{ .start, .continue_game, .debug, .controls, .editor, .quit };
+const DebugRow = union(enum) { toggle: DebugOption, filter, clock, warp, back };
+const pause_rows: []const Row = &.{ .start, .controls, .editor, .main_menu, .debug };
+const title_rows: []const Row = &.{ .continue_game, .start, .controls, .editor, .quit, .debug };
 const SlotMode = enum { new_game, continue_game };
 const Launch = struct { mode: SlotMode, slot: saves.Slot };
-const debug_rows = [_]DebugRow{ .{ .toggle = .coordinates }, .filter, .{ .toggle = .performance }, .{ .toggle = .watch }, .clock, .back };
+const debug_rows = [_]DebugRow{ .{ .toggle = .coordinates }, .filter, .{ .toggle = .performance }, .{ .toggle = .watch }, .clock, .warp, .back };
+// Warping needs a game in progress.
+const title_debug_rows = rows: {
+    var rows: []const DebugRow = &.{};
+    for (debug_rows) |row| {
+        if (row != .warp) rows = rows ++ [_]DebugRow{row};
+    }
+    break :rows rows[0..].*;
+};
 comptime {
     var options = DebugOptions.initEmpty();
     for (debug_rows) |row| {
@@ -43,13 +51,14 @@ comptime {
     }
     if (options.count() != std.meta.fields(DebugOption).len) @compileError("Every debug option needs a row");
 }
-fn debugRowIndex(row: DebugRow) usize {
-    for (debug_rows, 0..) |entry, i| if (std.meta.eql(entry, row)) return i;
+fn debugRowIndex(rows: []const DebugRow, row: DebugRow) usize {
+    for (rows, 0..) |entry, i| if (std.meta.eql(entry, row)) return i;
     unreachable;
 }
 const v2 = rl.Vector2.init;
 pub const min_window = v2(760, 480);
 const filters_title = "Retro Filters";
+pub const warp_title = "Warp to crystal";
 
 const wardrobe = @import("wardrobe.zig");
 const cycle = calc.cycle;
@@ -230,7 +239,8 @@ pub const State = struct {
     debug_row: DebugRow = debug_rows[0],
     debug_options: DebugOptions = .initOne(.performance),
     advance_clock: bool = false,
-    slots: [saves.count]saves.Status = @splat(.empty),
+    to_title: bool = false,
+    slots:[saves.count]saves.Status = @splat(.empty),
     slot_mode: SlotMode = .new_game,
     slot_row: usize = 0,
     replace_slot: ?saves.Slot = null,
@@ -251,8 +261,12 @@ pub const State = struct {
             .controls => .controls,
             .filters => .{ .filters = s.filter_row },
             .debug => .{ .debug = .{ .row = s.debug_row, .options = s.debug_options, .preset = s.filter.preset } },
-            .title, .slots, .playing, .map, .character => null,
+            .title, .slots, .playing, .warp, .map, .character => null,
         };
+    }
+
+    fn debugRows(s: *const State) []const DebugRow {
+        return if (s.debug_from == .title) &title_debug_rows else &debug_rows;
     }
 
     pub fn cancelInteraction(s: *State) void {
@@ -290,7 +304,7 @@ pub const State = struct {
     }
 
     pub fn update(s: *State, input: MenuInput, pad: bool, pointer: rl.Vector2, size: rl.Vector2, dt: f32) bool {
-        if (s.screen == .map or s.screen == .character) return false;
+        if (s.screen == .map or s.screen == .character or s.screen == .warp) return false;
         if (s.screen == .playing) {
             if (input.help) {
                 s.showControls();
@@ -324,15 +338,16 @@ pub const State = struct {
             return false;
         }
         if (s.screen == .debug) {
-            const layout = Layout.withRows(view, debug_rows.len);
-            const selection = layout.selectRow(debugRowIndex(s.debug_row), debug_rows.len, input, pad, mouse);
-            s.debug_row = debug_rows[selection.row.?];
+            const rows = s.debugRows();
+            const layout = Layout.withRows(view, rows.len);
+            const selection = layout.selectRow(debugRowIndex(rows, s.debug_row), rows.len, input, pad, mouse);
+            s.debug_row = rows[selection.row.?];
             const clicked = selection.clicked;
             const activate = clicked or input.confirm;
             if (input.backRequested() or (activate and s.debug_row == .back)) {
                 s.screen = s.debug_from;
             } else if (s.debug_row == .filter) {
-                const bounds = layout.rowAt(debugRowIndex(.filter));
+                const bounds = layout.rowAt(debugRowIndex(rows, .filter));
                 const right = bounds.x + bounds.width;
                 const previous = (clicked and Layout.arrows.previousHit(right, mouse.x)) or (!clicked and input.left and !input.right);
                 const next = (clicked and Layout.arrows.nextHit(right, mouse.x)) or (!clicked and input.right and !input.left);
@@ -346,6 +361,10 @@ pub const State = struct {
             } else if (activate) switch (s.debug_row) {
                 .toggle => |option| s.debug_options.toggle(option),
                 .clock => s.advance_clock = true,
+                .warp => {
+                    s.screen = .warp;
+                    s.cancelInteraction();
+                },
                 .filter, .back => unreachable,
             };
             return false;
@@ -382,6 +401,7 @@ pub const State = struct {
                 s.debug_row = debug_rows[0];
             },
             .quit => return true,
+            .main_menu => s.to_title = true,
         }
         return false;
     }
@@ -506,7 +526,7 @@ pub const State = struct {
     }
 
     pub fn draw(s: *const State, font: rl.Font, pad: bool, phase: f32) void {
-        if (s.screen == .playing or s.screen == .map or s.screen == .character) return;
+        if (s.screen == .playing or s.screen == .warp or s.screen == .map or s.screen == .character) return;
         const view = hud.View.begin();
         defer rl.endMode2D();
         if (s.screen == .controls) {
@@ -522,18 +542,19 @@ pub const State = struct {
         if (s.screen == .slots) return s.drawSlots(font, view);
         const debug = s.screen == .debug;
         const rows = s.menuRows();
-        const count = if (debug) debug_rows.len else rows.len;
+        const count = if (debug) s.debugRows().len else rows.len;
         const height: f32 = @floatFromInt(Layout.heightFor(count));
         const box = Layout.withRows(view, count);
         hud.borderedPanel(rl.Rectangle.init(box.x, box.y, Layout.width, height), hud.ink);
         box.drawHeading(font, if (debug) rowName(.debug, false) else if (s.screen == .paused) "Paused" else null, Layout.width);
         if (debug) {
-            for (debug_rows, 0..) |r, i| {
+            for (s.debugRows(), 0..) |r, i| {
                 const bounds = box.rowAt(i);
                 Layout.drawRow(bounds, font, switch (r) {
                     .toggle => |option| option.label(),
                     .filter => filters_title,
                     .clock => bindings.advance.name,
+                    .warp => warp_title,
                     .back => bindings.back.name,
                 }, std.meta.eql(s.debug_row, r));
                 const value: ?[:0]const u8 = switch (r) {
@@ -567,6 +588,7 @@ pub const State = struct {
             .debug => "Debug",
             .editor => "Editor",
             .quit => "Quit",
+            .main_menu => "Quit to Main Menu",
         };
     }
 
@@ -667,7 +689,7 @@ pub const State = struct {
         const row = switch (s.screen) {
             .title, .paused => Layout.withRows(view, s.menuRows().len).rowAt(std.mem.indexOfScalar(Row, s.menuRows(), s.selected) orelse 0),
             .slots => Layout.slots(view, s.slotRows()).rowAt(s.slot_row),
-            .debug => Layout.withRows(view, debug_rows.len).rowAt(debugRowIndex(s.debug_row)),
+            .debug => Layout.withRows(view, s.debugRows().len).rowAt(debugRowIndex(s.debugRows(), s.debug_row)),
             .filters => FilterPanel.init(view).row(s.filter_row),
             else => return,
         };
@@ -772,6 +794,23 @@ test "Editor is available directly from the title and pause menus" {
     }
 }
 
+test "warping to a crystal is offered only with a game in progress" {
+    const pos = v2(0, 0);
+    for ((State{ .debug_from = .title }).debugRows()) |row| try std.testing.expect(row != .warp);
+    var s = State{ .screen = .debug, .debug_from = .paused, .debug_row = .warp };
+    _ = s.update(.{ .confirm = true }, true, pos, min_window, 0);
+    try std.testing.expectEqual(Screen.warp, s.screen);
+    try std.testing.expect(!s.update(.{ .back = true }, true, pos, min_window, 0));
+    try std.testing.expectEqual(Screen.warp, s.screen);
+}
+
+test "the game menu returns to the title instead of quitting" {
+    var s = State{ .screen = .paused, .selected = .main_menu };
+    try std.testing.expect(std.mem.indexOfScalar(Row, pause_rows, .quit) == null);
+    try std.testing.expect(!s.update(.{ .confirm = true }, true, v2(0, 0), min_window, 0));
+    try std.testing.expect(s.to_title);
+}
+
 test "new game and continue select separate slots and replacing asks for confirmation" {
     var s = State{};
     s.slots[0] = .{ .ready = .{ .area = @import("world.zig").boundedName("Mirevein Coast") } };
@@ -790,7 +829,7 @@ test "new game and continue select separate slots and replacing asks for confirm
     _ = s.update(.{ .back = true }, true, pos, min_window, 0);
     try std.testing.expect(s.replace_slot == null);
     _ = s.update(.{ .back = true }, true, pos, min_window, 0);
-    _ = s.update(.{ .down = true }, true, pos, min_window, 0);
+    _ = s.update(.{ .up = true }, true, pos, min_window, 0);
     _ = s.update(select, true, pos, min_window, 0);
     try std.testing.expectEqual(@as(usize, 0), s.slot_row);
     _ = s.update(select, true, pos, min_window, 0);
@@ -803,7 +842,7 @@ test "debug menu centers its own rows and accepts clicks at their displayed posi
     const bottom = box.y + @as(f32, @floatFromInt(Layout.heightFor(debug_rows.len)));
     try std.testing.expectApproxEqAbs(box.y, view.h - bottom, 0.001);
     var state = State{ .screen = .debug, .debug_from = .paused };
-    const back = box.rowAt(debugRowIndex(.back));
+    const back = box.rowAt(debugRowIndex(&debug_rows, .back));
     const pointer = v2((back.x + back.width / 2) * view.scale, (back.y + back.height / 2) * view.scale);
     try std.testing.expect(!state.update(.{ .mouse_pressed = true }, false, pointer, min_window, 0));
     try std.testing.expectEqual(Screen.paused, state.screen);
@@ -814,8 +853,8 @@ test "title, pause, controls, and filter retain their context" {
     const size = v2(1280, 720);
     const pos = v2(0, 0);
     var s = State{};
-    _ = s.update(.{ .down = true }, true, pos, size, @import("driver.zig").frame_dt);
-    _ = s.update(.{ .down = true }, true, pos, size, 0);
+    _ = s.update(.{ .up = true }, true, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .up = true }, true, pos, size, 0);
     _ = s.update(.{ .confirm = true }, true, pos, size, 0);
     _ = s.update(.{ .down = true }, true, pos, size, 0);
     _ = s.update(.{ .left = true }, true, pos, size, 0);
@@ -838,7 +877,7 @@ test "title, pause, controls, and filter retain their context" {
 test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
     const size = v2(960, 540);
     const view = hud.View.fromPixels(size);
-    const r = Layout.withRows(view, debug_rows.len).rowAt(debugRowIndex(.filter));
+    const r = Layout.withRows(view, title_debug_rows.len).rowAt(debugRowIndex(&title_debug_rows, .filter));
     const left = v2((Layout.arrows.previousStart(r.x + r.width) + Layout.arrows.previous_width / 2) * view.scale, (r.y + 20) * view.scale);
     var s = State{ .screen = .debug };
     _ = s.update(.{ .mouse_pressed = true }, false, left, size, @import("driver.zig").frame_dt);

@@ -27,7 +27,7 @@ const pick_math = @import("pick.zig");
 const heightHit = pick_math.heightHit;
 const groundHit = pick_math.groundHit;
 
-pub const Request = union(enum) { none, preview, looks: wardrobe.Looks, menu: Menu, session: SessionRequest };
+pub const Request = union(enum) { none, preview, looks: wardrobe.Looks, menu: Menu, session: SessionRequest, area: editor.AreaEdit };
 
 const SessionRequest = @import("editor_panel.zig").Request;
 
@@ -218,10 +218,26 @@ pub fn wheelEdit(wheel: f32, shift: bool, alt: bool, ctrl: bool) Wheel {
 
 const Stamp = struct { x: f32, z: f32, brush: editor.Brush, armed: editor.Armed, erase: bool, floor: world.Floor };
 
+const BorderDraft = union(enum) {
+    begin,
+    draw: world.area_map.Path,
+    choose: struct { path: world.area_map.Path, split: world.area_map.Split },
+
+    pub fn points(draft: *const BorderDraft) []const world.area_map.Point {
+        return switch (draft.*) {
+            .begin => &.{},
+            .draw => |*path| path.constSlice(),
+            .choose => |*ready| ready.path.constSlice(),
+        };
+    }
+};
+
 pub const Tool = struct {
     drag: ?Drag = null,
     box: ?BoxSelect = null,
     location_from: ?V = null,
+    border: BorderDraft = .begin,
+    border_revision: u64 = 0,
     hover: ?u32 = null,
     wheel_idle: f32 = 0,
     wheel_mode: ?Field = null,
@@ -294,6 +310,7 @@ pub const Tool = struct {
         if (t.location_from != null) e.ghost = null;
         t.location_from = null;
         t.right_press = null;
+        t.clearBorder();
     }
 
     fn beginDrag(t: *Tool, e: *Editor) !void {
@@ -324,6 +341,12 @@ pub const Tool = struct {
         const hit = t.hitGround(in.ray, e.groundNow(), pick_layer);
         const last_cursor = t.cursor;
         t.cursor = if (in.over_ui) null else hit;
+        if (e.armed == .area_border) {
+            if (t.wheel_mode != null or t.drag != null or t.box != null or t.painting or t.location_from != null) try t.finishGesture(e);
+            t.hover = null;
+            return t.updateBorder(e, in);
+        }
+        t.clearBorder();
         t.hover = if (in.over_ui) null else t.pickAt(e, in.ray, hit);
         if (hit) |h| e.rollGhost(h.x, h.z) else e.ghost = null;
         if (!std.meta.eql(e.armed, editor.Armed{ .kind = .location })) t.location_from = null;
@@ -412,13 +435,14 @@ pub const Tool = struct {
                         t.location_from = from;
                     }
                 } else if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
-                .ground, .cover => if (hit) |h| {
+                .ground, .cover, .shallows, .murk_shallows => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
                     t.stamp(e, h, in.shift);
                 },
                 .water, .murkwater => if (hit) |h| try e.pour(h.x, h.z, if (in.shift) null else e.armed.waterKind()),
                 .start => if (hit) |h| try e.placeStart(h.x, h.z),
+                .area_border => unreachable,
                 .none, .floor => if (t.hover) |id| {
                     if (in.shift) e.select(id, true) else if (!e.selected(id)) e.select(id, false);
                     if (e.selected(id)) if (hit) |h| {
@@ -479,6 +503,74 @@ pub const Tool = struct {
         return .none;
     }
 
+    fn clearBorder(t: *Tool) void {
+        if (t.border != .begin) t.setBorder(.begin);
+    }
+
+    fn setBorder(t: *Tool, draft: BorderDraft) void {
+        t.border = draft;
+        t.border_revision +%= 1;
+    }
+
+    pub fn borderSnap(e: *const Editor, point: world.area_map.Point) ?world.area_map.Point {
+        return e.map.areas.snap(e.map.floor(), point, @max(0.2, e.orbit.dist * 0.015));
+    }
+
+    fn updateBorder(t: *Tool, e: *Editor, in: Input) !Request {
+        if (in.escape) {
+            if (t.border == .begin) e.arm(.none);
+            t.clearBorder();
+            return .none;
+        }
+        if (in.has(.undo) or in.has(.redo)) {
+            t.clearBorder();
+            if (try e.stepHistory(in.has(.undo), in.has(.redo))) |looks| return .{ .looks = looks };
+        }
+        if (sessionKey(in)) |request| return .{ .session = request };
+        if (in.has(.preview)) return .preview;
+        if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel);
+        if (in.look_pressed) t.right_press = if (in.over_ui) null else in.mouse;
+        if (t.right_press) |press| {
+            if (dragged(in.mouse.x - press.x, in.mouse.y - press.y)) t.right_press = null;
+        }
+        const rename = in.look_released and t.right_press != null and t.border == .begin;
+        if (in.look_released) t.right_press = null;
+        const cursor = t.cursor orelse return .none;
+        const point: world.area_map.Point = .{ cursor.x, cursor.z };
+        if (rename) {
+            if (e.map.areas.containing(point)) |index| return .{ .area = .{ .rename = index } };
+            if (e.map.areas.faces.items.len == 0 and e.map.floor().contains(point[0], point[1])) return .{ .area = .name_floor };
+            return .none;
+        }
+        if (!in.pressed) return .none;
+        if (t.border == .choose) {
+            const side = t.border.choose.split.side(point) orelse return .none;
+            const path = t.border.choose.path;
+            t.clearBorder();
+            return .{ .area = .{ .add = .{ .path = path, .side = side } } };
+        }
+        const floor = e.map.floor();
+        const hit = borderSnap(e, point);
+        if (t.border == .begin and hit == null) {
+            e.say("Start on a map edge or area border", .{});
+            return .none;
+        }
+        var path = if (t.border == .draw) t.border.draw else world.area_map.Path{};
+        if (hit == null and !floor.contains(point[0], point[1])) return .none;
+        path.append(hit orelse point) catch {
+            e.say("This border has too many points", .{});
+            return .none;
+        };
+        if (hit != null and path.len > 1) {
+            const split = e.map.areas.preview(floor, path.constSlice()) catch {
+                e.say("Draw the border through one area", .{});
+                return .none;
+            };
+            t.setBorder(.{ .choose = .{ .path = path, .split = split } });
+        } else t.setBorder(.{ .draw = path });
+        return .none;
+    }
+
     fn selectBox(e: *Editor, b: BoxSelect, in: Input, size: rl.Vector2) !void {
         if (!b.add) e.deselect();
         const existing = e.selection.items.len;
@@ -525,6 +617,48 @@ test "dragging a location creates one selectable rectangle and one undo entry" {
     try testing.expectEqual(id, t.pickAt(&e, downAt(3, 4), v(3, 0, 4)).?);
     _ = try e.undo();
     try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+}
+
+test "area tool draws along shared edges, chooses a side and requests a rename" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var tool = Tool{};
+    defer tool.deinit();
+    e.arm(.area_border);
+    const wall = e.map.halfX();
+    var click = frameAt(0, 0, .{ .x = 100, .y = 100 });
+    click.look_pressed = true;
+    try testing.expect(try tool.update(&e, click) == .none);
+    click.look_pressed = false;
+    click.look_released = true;
+    const name_floor = try tool.update(&e, click);
+    try testing.expect(name_floor == .area and name_floor.area == .name_floor);
+    try e.editArea(name_floor.area, world.boundedName("Coast"));
+    try testing.expectEqualStrings("Coast", e.map.areas.titleAt(.{ -wall, 0 }).?.constSlice());
+    _ = try e.undo();
+    try testing.expect(e.map.areas.titleAt(.{ -wall, 0 }) == null);
+    _ = try e.redo();
+    click.look_released = false;
+    click.ray = downAt(-wall, 0);
+    click.pressed = true;
+    try testing.expect(try tool.update(&e, click) == .none);
+    click.ray = downAt(0, -3);
+    try testing.expect(try tool.update(&e, click) == .none);
+    click.ray = downAt(wall, 0);
+    try testing.expect(try tool.update(&e, click) == .none);
+    try testing.expect(tool.border == .choose);
+    click.ray = downAt(0, -5);
+    const place = try tool.update(&e, click);
+    try testing.expect(place == .area and place.area == .add);
+    try e.editArea(place.area, world.boundedName("Quarry"));
+    try testing.expectEqualStrings("Quarry", e.map.areas.titleAt(.{ 0, -5 }).?.constSlice());
+    click.pressed = false;
+    click.look_pressed = true;
+    try testing.expect(try tool.update(&e, click) == .none);
+    click.look_pressed = false;
+    click.look_released = true;
+    const rename = try tool.update(&e, click);
+    try testing.expect(rename == .area and rename.area == .rename and rename.area.rename == 1);
 }
 
 test "location drag endpoints stay inside the active map" {
@@ -1022,6 +1156,45 @@ test "a held brush at a fixed point responds to changes in the brush and Shift" 
     try std.testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
     _ = try e.undo();
     try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
+}
+
+test "the shallows brushes paint level ground, recolor it and erase with undo" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    e.brush.radius = 0.25;
+    e.arm(.shallows);
+    var in = frameAt(0.25, 0.25, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    in.down = true;
+    _ = try t.update(&e, in);
+    try t.finishGesture(&e);
+    const ground = e.groundNow();
+    try testing.expect(!ground.stranded_water);
+    try testing.expectEqual(@as(f32, 0), ground.top(0.25, 0.25));
+    try testing.expectEqual(-terrain.shallow_depth, ground.rise(0.25, 0.25));
+    try testing.expect(ground.direct(.{ 0.75, 0, 0.25 }, .{ 0.25, 0.25 }));
+    try testing.expect(ground.direct(.{ 0.25, -terrain.shallow_depth, 0.25 }, .{ 0.75, 0.25 }));
+    const shallow = terrain.cellAt(0.25, 0.25).?;
+    const dry = terrain.cellAt(0.75, 0.25).?;
+    var paths = terrain.Paths{};
+    defer paths.deinit();
+    try paths.start(ground, shallow, false);
+    try testing.expect(try paths.reach(dry, null));
+    try testing.expectEqual(shallow, paths.next[dry]);
+    e.arm(.murk_shallows);
+    _ = try t.update(&e, in);
+    try t.finishGesture(&e);
+    try testing.expectEqual(terrain.WaterKind.murkwater, e.groundNow().shallowsAt(0.25, 0.25).?.kind);
+    in.shift = true;
+    _ = try t.update(&e, in);
+    try t.finishGesture(&e);
+    try testing.expect(!e.groundNow().wet(0.25, 0.25));
+    _ = try e.undo();
+    try testing.expectEqual(terrain.WaterKind.murkwater, e.groundNow().shallowsAt(0.25, 0.25).?.kind);
+    _ = try e.undo();
+    try testing.expectEqual(terrain.WaterKind.clear, e.groundNow().shallowsAt(0.25, 0.25).?.kind);
 }
 
 test "the murkwater tool fills, converts and drains a single pond with undo" {

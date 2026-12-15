@@ -98,7 +98,7 @@ pub const Span = struct {
         if (ground.flat or @abs(s.root.y - s.tip.y) > s.run * max_grade) return false;
         const bounds = terrain.walkableOf(ground.floor());
         for ([_]V{ s.root, s.tip }) |end| {
-            if (!bounds.contains(end.x, end.z) or ground.wet(end.x, end.z) or
+            if (!bounds.contains(end.x, end.z) or ground.deepWaterAt(end.x, end.z) or
                 !ground.fitsBody(end.x, end.z, end.y - bank_lip)) return false;
         }
         var gap = false;
@@ -109,7 +109,7 @@ pub const Span = struct {
                 const p = s.deck(side * s.widthAt(t), t);
                 const bed = ground.top(p.x, p.z);
                 if (bed > p.y + terrain.touch_eps) return false;
-                if (side == 0 and (ground.wet(p.x, p.z) or p.y - bed > terrain.stride_reach)) gap = true;
+                if (side == 0 and (ground.deepWaterAt(p.x, p.z) or p.y - bed > terrain.stride_reach)) gap = true;
             }
         }
         return gap;

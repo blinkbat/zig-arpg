@@ -200,17 +200,26 @@ pub const Motion = struct {
         const step_sway = m.stepSway();
         m.lamp_side.step(std.math.clamp(lamp_side_rest - 0.045 * vx + 0.018 * turn + 0.28 * step_sway, -0.25, 0.64), 120, dt);
         m.lamp_fore.step(std.math.clamp(lamp_fore_rest - 0.025 * vz + 0.11 * step_sway + 0.67 * tumble, 0.04, 0.92), 96, dt);
-        for (&m.nodes, 0..) |*strip, row| for (strip, 0..) |*node, col| {
-            const j: f32 = @floatFromInt(col);
+        const sprint = m.run() * m.moving;
+        const phase = m.gait * std.math.tau;
+        const drag = @max(0, vz) * (0.092 - 0.033 * sprint);
+        for (&m.nodes, 0..) |*strip, row| {
             const weight = fold_weights[row];
-            const parent = if (row == 0) Node{} else m.nodes[0][col];
-            const sail = 0.012 * @sin(clock * 2.7 + j * 0.62) + 0.009 * @sin(clock * 4.2 - j * 0.48);
-            const side = weight * (-vx * 0.050 + turn * 0.024 + sail) + 0.55 * parent.side.value;
-            const trail = weight * (@max(0, vz) * 0.092 + @abs(turn) * 0.009 + tumble * 0.34 + 0.026 + sail) + 0.55 * parent.trail.value;
-            const k = fold_stiffness[row] - j * fold_stiffness_falloff[row];
-            node.side.step(std.math.clamp(side, -0.40, 0.40), k, dt);
-            node.trail.step(std.math.clamp(trail, 0, 0.72), k, dt);
-        };
+            const wave = phase - 1.3 * weight;
+            const sway = if (sprint > 0) 0.145 * sprint * @sin(wave + 0.15 * weight) else 0;
+            const pulse = if (sprint > 0) 0.07 * sprint * @sin(2 * phase - 2 * weight) else 0;
+            for (strip, 0..) |*node, col| {
+                const j: f32 = @floatFromInt(col);
+                const parent = if (row == 0) Node{} else m.nodes[0][col];
+                const sail = 0.012 * @sin(clock * 2.7 + j * 0.62) + 0.009 * @sin(clock * 4.2 - j * 0.48);
+                const billow = if (sprint > 0) pulse + 0.25 * sprint * @sin(wave - 0.6 * j) else 0;
+                const side = weight * (-vx * 0.050 + turn * 0.024 + sail + sway) + 0.55 * parent.side.value;
+                const trail = weight * (drag + @abs(turn) * 0.009 + tumble * 0.34 + 0.026 + sail + billow) + 0.55 * parent.trail.value;
+                const k = fold_stiffness[row] - j * fold_stiffness_falloff[row] + 34 * sprint * weight;
+                node.side.step(std.math.clamp(side, -0.40, 0.40), k, dt);
+                node.trail.step(std.math.clamp(trail, 0, 0.72), k, dt);
+            }
+        }
     }
 
     pub fn folds(m: *const Motion) Folds {
@@ -225,6 +234,39 @@ pub const Motion = struct {
         return out;
     }
 };
+
+test "at a steady sprint the cape billows across the hem and settles after stopping" {
+    const dt = @import("sim_time.zig").tick;
+    const face = V.init(0, 0, 1);
+    const stride_step = V.init(0, 0, sprint_speed * dt);
+    const zero = V.init(0, 0, 0);
+    const hem = fold_rows - 1;
+    var motion = Motion{};
+    var low = std.math.inf(f32);
+    var high = -low;
+    var left_high = false;
+    var right_high = false;
+    var clock: f32 = 0;
+    for (0..240) |frame| {
+        clock += dt;
+        motion.step(stride_step, face, face, true, false, 0, clock, dt);
+        if (frame < 60) continue;
+        const folds = motion.folds();
+        low = @min(low, folds[hem][1].y);
+        high = @max(high, folds[hem][1].y);
+        const tilt = folds[hem][0].y - folds[hem][fold_columns - 1].y;
+        left_high = left_high or tilt > 0.06;
+        right_high = right_high or tilt < -0.06;
+    }
+    try std.testing.expect(high - low > 0.12);
+    try std.testing.expect(left_high and right_high);
+
+    for (0..120) |_| {
+        clock += dt;
+        motion.step(zero, face, face, false, false, 0, clock, dt);
+    }
+    for (motion.folds()[hem]) |edge| try std.testing.expect(edge.y < 0.02);
+}
 
 test "a sidestep foot's sweep and hip flex never jump across the cycle" {
     const samples = 2000;

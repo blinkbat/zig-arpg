@@ -254,13 +254,16 @@ test "a legacy hero outfit without finish settings keeps the bundled ones" {
     try std.testing.expectEqual(expected, try readFrom(tmp.dir));
 }
 
-test "old looks inherit the bundled strata and water appearance" {
+test "old looks inherit bundled strata, water and material finishes" {
     const bundled = try bundledLooks();
     const old = try parseLooks("{}");
     try std.testing.expectEqual(bundled.strata, old.strata);
     try std.testing.expectEqual(bundled.water, old.water);
-    const customized = try parseLooks("{\"water\":{\"reflection\":0,\"transparency\":200}}");
+    const customized = try parseLooks("{\"water\":{\"reflection\":0,\"transparency\":200},\"snail_shell\":{\"red\":144,\"green\":115,\"blue\":87},\"cape\":{\"red\":145,\"green\":162,\"blue\":115,\"metalness\":23,\"shininess\":171}}");
     try std.testing.expectEqual(@as(f32, 0), customized.water.reflection);
     try std.testing.expectEqual(@as(f32, 100), customized.water.transparency);
     try std.testing.expectEqual(bundled.water.fade_height, customized.water.fade_height);
+    try std.testing.expectEqual(wardrobe.neutral, customized.snail_shell.shininess);
+    try std.testing.expectEqual(@as(u8, 23), customized.cape.metalness);
+    try std.testing.expectEqual(@as(u8, 171), customized.cape.shininess);
 }

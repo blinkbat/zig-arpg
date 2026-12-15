@@ -18,6 +18,7 @@ const golem_model = @import("golem.zig");
 const slime_model = @import("slime.zig");
 const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
+const world_file = @import("world.zig");
 pub const progression = @import("progression.zig");
 
 pub const V = rl.Vector3;
@@ -389,22 +390,69 @@ pub const Poison = foe_model.Poison;
 pub const Bleed = foe_model.Bleed;
 const Afflictions = struct { poison: ?Poison = null, bleed: ?Bleed = null };
 
+const hit_buildup: f32 = 0.6;
+const environmental_poison = Poison{ .per_second = 1.25, .duration = 12 };
+const murkwater_buildup_per_second: f32 = 0.25;
+const splash_spacing: f32 = 0.4;
+const belch_reach: f32 = 9;
+// Large murkwater bubbles per square metre of murkwater per second.
+const belch_rate: f32 = 1.0 / 400.0;
+
+const Buildup = struct {
+    fraction: f32 = 0,
+    delay: f32 = 0,
+
+    fn add(b: *Buildup, dose: f32) bool {
+        b.fraction += dose;
+        if (b.fraction >= 1 - 0.00001) {
+            b.* = .{};
+            return true;
+        }
+        b.delay = 2;
+        return false;
+    }
+
+    fn decay(b: *Buildup) void {
+        if (b.delay > 0) {
+            countDown(&b.delay);
+        } else if (b.fraction > 0) {
+            b.fraction = @max(0, b.fraction - 0.125 * tick);
+        }
+    }
+};
+
 const AilmentState = struct {
     poison: f32 = 0,
-    venom: Poison = .{ .chance = 0, .per_second = 0, .duration = 0 },
+    venom: Poison = .{ .per_second = 0, .duration = 0 },
+    poison_buildup: Buildup = .{},
     poison_debt: f32 = 0,
-    gassed: f32 = 0,
     bleeding: f32 = 0,
-    gash: Bleed = .{ .chance = 0, .per_second = 0, .duration = 0 },
+    gash: Bleed = .{ .per_second = 0, .duration = 0 },
+    bleed_buildup: Buildup = .{},
     bleed_debt: f32 = 0,
     spurt: f32 = 0,
+
+    fn addPoison(a: *AilmentState, poison: Poison, dose: f32) void {
+        if (a.poison == 0 and a.poison_buildup.add(dose)) {
+            a.venom = poison;
+            a.poison = poison.duration;
+        }
+    }
+
+    fn addBleed(a: *AilmentState, bleed: Bleed) void {
+        if (a.bleeding == 0 and a.bleed_buildup.add(hit_buildup)) {
+            a.gash = bleed;
+            a.bleeding = bleed.duration;
+        }
+    }
 };
 
 pub const GasCloud = struct {
     pub const lifetime: u16 = ticksOf(8);
     const interval: u16 = ticksOf(0.5);
-    const exposure: f32 = 0.6;
-    const poison_rate: f32 = 7;
+    const damage: u8 = 3;
+    const foe_damage: u8 = 1;
+    const poison_dose: f32 = 0.2;
     seed: u32 = 0,
     pos: V = zero,
     remaining: u16 = 0,
@@ -1084,12 +1132,17 @@ pub const Game = struct {
     face: V = v(0, 0, -1),
     velocity: V = zero,
     foes: [foe_slots]Foe = @splat(empty_slot),
+    pending_foes: std.StaticBitSet(foe_slots) = .initEmpty(),
+    pending_birds: std.StaticBitSet(arena.max_birds) = .initEmpty(),
+    pending_rats: std.StaticBitSet(arena.max_rats) = .initEmpty(),
+    pending_schools: std.StaticBitSet(arena.max_schools) = .initEmpty(),
     foe_trails: [foe_slots]FoeTrail = @splat(.{}),
     gas: [gas_slots]GasCloud = @splat(.{}),
     spines: std.BoundedArray(Spine, foe_slots * Spine.slots_per_spitter) = .{},
     shots: std.BoundedArray(Arrow, arrow_capacity) = .{},
     luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x7069622d74726970),
     ailments: AilmentState = .{},
+    murk_stir: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x6d75726b),
     target: ?usize = null,
     target_hidden_since: ?f32 = null,
     vision: @import("vision.zig").Vision = .{},
@@ -1485,9 +1538,16 @@ pub const Game = struct {
         for (area.crystals()) |c| g.crystals.appendAssumeCapacity(.{ .at = c });
         for (area.caves()) |c| g.caves.appendAssumeCapacity(.init(c));
         g.placeLiveFoes(area);
-        for (area.birds()) |p| g.birds.appendAssumeCapacity(Bird.spawn(p, area.cuts().fitting(p)));
-        for (area.rats()) |p| g.rats.appendAssumeCapacity(Rat.spawn(p, area.cuts().fitting(p)));
-        for (area.schools()) |p| if (School.spawn(p, area.groundMap())) |s| g.schools.appendAssumeCapacity(s);
+        inline for (comptime std.enums.values(Wildlife)) |kind| {
+            const name = @tagName(kind);
+            for (@field(arena.Arena, name)(area), 0..) |p, i| {
+                if (p.spawnTime() == .always) {
+                    g.placeWildlife(kind, p, area);
+                } else {
+                    @field(g, "pending_" ++ name).set(i);
+                }
+            }
+        }
     }
 
     // The leading slots take `spawns`; the rest stay empty for split halves.
@@ -1503,10 +1563,58 @@ pub const Game = struct {
     }
 
     fn placeLiveFoes(g: *Game, area: *const arena.Arena) void {
-        const spawns = area.spawns();
-        g.placeFoes(spawns);
-        for (g.foes[0..@min(spawns.len, foe_slots)]) |*f| {
-            if (f.kind == .twinned_centipede) f.centipede_motion = Centipede.init(f, area);
+        g.clearFoes();
+        for (area.spawns(), 0..) |spawn, i| {
+            if (spawn.time == .always) {
+                g.placeLiveFoe(i, spawn, area);
+            } else {
+                g.pending_foes.set(i);
+            }
+        }
+    }
+
+    fn placeLiveFoe(g: *Game, i: usize, spawn: arena.Spawn, area: *const arena.Arena) void {
+        const foe = &g.foes[i];
+        foe.* = .fromSpawn(spawn);
+        if (foe.kind == .twinned_centipede) foe.centipede_motion = Centipede.init(foe, area);
+    }
+
+    const Wildlife = enum { birds, rats, schools };
+
+    fn placeWildlife(g: *Game, comptime kind: Wildlife, p: world_file.Placement, area: *const arena.Arena) void {
+        switch (kind) {
+            .birds => g.birds.appendAssumeCapacity(Bird.spawn(p, area.cuts().fitting(p))),
+            .rats => g.rats.appendAssumeCapacity(Rat.spawn(p, area.cuts().fitting(p))),
+            .schools => if (School.spawn(p, area.groundMap())) |school| g.schools.appendAssumeCapacity(school),
+        }
+    }
+
+    fn spawnOutsideView(g: *const Game, x: f32, z: f32) bool {
+        const distance = @import("vision.zig").day_radius + 3;
+        return calc.distSquaredXZ(g.pos, v(x, 0, z)) >= distance * distance;
+    }
+
+    pub fn advanceTimedUnits(g: *Game, phase: f32, area: *const arena.Arena) void {
+        if (g.state != .playing) return;
+        const hour = @import("vision.zig").hourOf(phase);
+        var pending = g.pending_foes.iterator(.{});
+        while (pending.next()) |i| {
+            const spawn = area.spawns()[i];
+            if (spawn.time.weight(hour) == 0 or !g.spawnOutsideView(spawn.pos.x, spawn.pos.z)) continue;
+            g.placeLiveFoe(i, spawn, area);
+            g.pending_foes.unset(i);
+        }
+        inline for (comptime std.enums.values(Wildlife)) |kind| {
+            const name = @tagName(kind);
+            const waiting = &@field(g, "pending_" ++ name);
+            const placements = @field(arena.Arena, name)(area);
+            var wildlife = waiting.iterator(.{});
+            while (wildlife.next()) |i| {
+                const p = placements[i];
+                if (p.spawnTime().weight(hour) == 0 or !g.spawnOutsideView(p.x, p.z)) continue;
+                g.placeWildlife(kind, p, area);
+                waiting.unset(i);
+            }
         }
     }
 
@@ -1565,11 +1673,12 @@ pub const Game = struct {
     }
 
     pub fn poisoned(g: *const Game) bool {
-        return g.ailments.poison > 0 or g.ailments.gassed > 0;
+        return g.ailments.poison > 0;
     }
 
     pub fn clearFoes(g: *Game) void {
         g.spines.len = 0;
+        g.pending_foes = .initEmpty();
         for (&g.foes, &g.foe_trails) |*f, *trail| {
             f.hp = 0;
             f.slain = null;
@@ -1909,6 +2018,7 @@ pub const Game = struct {
             @field(g, field.name) = field.defaultValue().?;
         }
         g.pos = spot.pos;
+        g.script.resetLocationTracking();
         g.vision.climbing = false;
         g.face = spot.face;
         g.compact_body = !area.fitsAt(g.pos, arena.actor_radius);
@@ -1925,7 +2035,7 @@ pub const Game = struct {
     };
     const persists_death = persists: {
         @setEvalBranchQuota(10_000);
-        break :persists std.EnumSet(Field).initMany(&.{ .items, .chests, .crystals, .caves, .respawn, .drop_luck, .loot_notices, .sword_tip, .dodge_tip, .damage_tip, .birds, .rats, .schools, .luck, .vision, .time, .weather, .fx, .arrows, .loadout, .gear_access, .lantern, .selected_flask, .passives, .memorized, .stats, .script });
+        break :persists std.EnumSet(Field).initMany(&.{ .items, .chests, .crystals, .caves, .respawn, .drop_luck, .loot_notices, .sword_tip, .dodge_tip, .damage_tip, .birds, .rats, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .fx, .arrows, .loadout, .gear_access, .lantern, .selected_flask, .passives, .memorized, .stats, .script });
     };
 
     fn acquire(g: *Game, loot: Loot) void {
@@ -2086,11 +2196,15 @@ pub const Game = struct {
         const before = g.pos;
         const heading = g.face;
         var walking = false;
-        defer g.motion.step(v(g.pos.x - before.x, 0, g.pos.z - before.z), g.face, heading, walking, g.guard, if (g.action == .roll) calc.arch(g.actionProgress()) else 0, g.time, tick);
-        defer if (g.climb == null) {
-            area.settle(&g.pos, &g.fall, tick);
-            g.restoreBody(area);
-        };
+        defer {
+            if (g.climb == null) {
+                area.settle(&g.pos, &g.fall, tick);
+                g.restoreBody(area);
+            }
+            const gait_before = g.motion.gait;
+            g.motion.step(v(g.pos.x - before.x, 0, g.pos.z - before.z), g.face, heading, walking, g.guard, if (g.action == .roll) calc.arch(g.actionProgress()) else 0, g.time, tick);
+            if (g.climb == null and g.state == .playing and g.resting == null) g.heroWade(before, gait_before, area);
+        }
         if (g.climb != null) g.velocity = zero;
         g.time += tick;
         area.advanceGates(tick);
@@ -2113,6 +2227,7 @@ pub const Game = struct {
         for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
         for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
         for (g.schools.slice()) |*school| school.update(area.groundMap());
+        g.stirMurk(area);
         g.fx.update(tick, area);
         countDown(&g.flash);
         countDown(&g.stamina_flash);
@@ -2208,9 +2323,14 @@ pub const Game = struct {
                 return;
             }
         }
+        g.ailments.poison_buildup.decay();
+        g.ailments.bleed_buildup.decay();
         g.sufferPoison();
         g.sufferBleeding();
         if (g.state != .playing) return;
+        if (wadingAt(g.pos, area)) |water| {
+            if (water.kind == .murkwater) g.ailments.addPoison(environmental_poison, murkwater_buildup_per_second * tick);
+        }
         g.advanceGas(area);
         if (g.state != .playing) return;
         if (input.interact and g.climb == null) {
@@ -2347,6 +2467,7 @@ pub const Game = struct {
             g.advanceFoe(f, area);
             if (g.state != .playing) return;
             if (f.hp == 0) continue;
+            g.wadeSplash(&f.splash_distance, from, f.pos, area);
             const striding = if (f.kind == .twinned_centipede)
                 f.stride != stride
             else
@@ -2583,12 +2704,8 @@ pub const Game = struct {
         f.wound(damage);
         f.velocity = offset(f.velocity, direction, effect.knockback * t.knockback_scale);
         f.climb = null;
-        if (f.hp == 0) {
-            g.defeat(f, area);
-        } else {
-            f.daze(effect.stun);
-            _ = g.split(index, direction, area);
-        }
+        if (f.hp != 0) f.daze(effect.stun);
+        _ = g.resolveWound(index, direction, area);
         g.fx.burst(fx.fluidKind(t.fluid), f.pos, direction, effect.spray, effect.spray_power);
         if (f.centipede_motion != null) {
             for (0..4) |_| g.fx.drip(contact, 0.3, t.fluid);
@@ -2721,18 +2838,81 @@ pub const Game = struct {
         }
     }
 
+    fn wadingAt(pos: V, area: *const arena.Arena) ?arena.terrain.Ground.Shallows {
+        const water = area.groundMap().shallowsAt(pos.x, pos.z) orelse return null;
+        return if (pos.y < water.surface - 0.01) water else null;
+    }
+
+    fn heroWade(g: *Game, before: V, gait_before: f32, area: *const arena.Arena) void {
+        const water = wadingAt(g.pos, area) orelse return;
+        const direction = calc.dirXZ(before, g.pos);
+        if (direction.x == 0 and direction.z == 0 and before.y - g.pos.y <= arena.touch_eps) return;
+        const entered = wadingAt(before, area) == null;
+        const gait = g.motion.gait;
+        const planted = gait < gait_before or (gait_before < 0.5 and gait >= 0.5);
+        if (!entered and !planted) return;
+        const side: f32 = if (gait < 0.5) 1 else -1;
+        const foot = g.pos.add(calc.leftXZ(g.face).scale(side * 0.17)).add(direction.scale(0.18));
+        if (wadingAt(foot, area)) |underfoot| {
+            g.fx.wade(v(foot.x, arena.floor_y + underfoot.surface, foot.z), underfoot.kind);
+        } else if (entered) {
+            g.fx.wade(v(g.pos.x, arena.floor_y + water.surface, g.pos.z), water.kind);
+        }
+    }
+
+    fn wadeSplash(g: *Game, next_step: *f32, before: V, pos: V, area: *const arena.Arena) void {
+        if (before.x == pos.x and before.y == pos.y and before.z == pos.z) return;
+        const water = wadingAt(pos, area) orelse {
+            next_step.* = 0;
+            return;
+        };
+        const distance = distXZ(before, pos);
+        if (distance <= arena.touch_eps and before.y - pos.y <= arena.touch_eps) return;
+        if (wadingAt(before, area) == null) next_step.* = 0;
+        next_step.* -= distance;
+        if (next_step.* > 0) return;
+        next_step.* = splash_spacing;
+        g.fx.wade(v(pos.x, arena.floor_y + water.surface, pos.z), water.kind);
+    }
+
+    fn murkSurface(ground: *const arena.terrain.Ground, x: f32, z: f32) ?f32 {
+        return if (ground.waterKindAt(x, z) == .murkwater) ground.top(x, z) else null;
+    }
+
+    // Samples one spot near the hero each tick, so bubbles come at `belch_rate` over the murkwater in reach.
+    fn stirMurk(g: *Game, area: *const arena.Arena) void {
+        const rng = g.murk_stir.random();
+        if (rng.float(f32) >= belch_rate * std.math.pi * belch_reach * belch_reach * tick) return;
+        const angle = calc.between(rng, 0, std.math.tau);
+        const r = belch_reach * @sqrt(rng.float(f32));
+        const x = g.pos.x + r * @cos(angle);
+        const z = g.pos.z + r * @sin(angle);
+        const ground = area.groundMap();
+        const surface = murkSurface(ground, x, z) orelse return;
+        const clear = fx.Belch.sizes[1] * 1.3;
+        for ([_][2]f32{ .{ clear, 0 }, .{ -clear, 0 }, .{ 0, clear }, .{ 0, -clear } }) |o| {
+            const edge = murkSurface(ground, x + o[0], z + o[1]) orelse return;
+            if (edge != surface) return;
+        }
+        g.fx.belch(v(x, arena.floor_y + surface, z));
+    }
+
     fn advanceGas(g: *Game, area: *arena.Arena) void {
         for (&g.gas) |*cloud| {
             if (cloud.remaining == 0) continue;
             cloud.remaining -= 1;
             if (cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
-            if (cloud.covers(g.pos, area)) g.ailments.gassed = GasCloud.exposure;
+            if (g.hp != 0 and cloud.covers(g.pos, area)) {
+                g.loseHealth(GasCloud.damage);
+                g.ailments.addPoison(environmental_poison, GasCloud.poison_dose);
+                if (g.hp == 0) g.die();
+            }
             var newborn = std.StaticBitSet(foe_slots).initEmpty();
             for (&g.foes, 0..) |*foe, i| {
                 if (foe.hp == 0 or newborn.isSet(i)) continue;
                 for (foe.contacts()) |contact| {
                     if (!cloud.covers(contact, area)) continue;
-                    if (g.hurtFoeFrom(i, 1, cloud.pos, area)) |child| newborn.set(child);
+                    if (g.hurtFoeFrom(i, GasCloud.foe_damage, cloud.pos, area)) |child| newborn.set(child);
                     break;
                 }
             }
@@ -2742,20 +2922,23 @@ pub const Game = struct {
     fn hurtFoeFrom(g: *Game, i: usize, damage: u8, source: V, area: *arena.Arena) ?usize {
         const foe = &g.foes[i];
         foe.wound(damage);
+        return g.resolveWound(i, faceToward(source, foe.pos, foe.face), area);
+    }
+
+    fn resolveWound(g: *Game, i: usize, direction: V, area: *arena.Arena) ?usize {
+        const foe = &g.foes[i];
         if (foe.hp == 0) {
             g.defeat(foe, area);
             return null;
         }
-        return g.split(i, faceToward(source, foe.pos, foe.face), area);
+        return g.split(i, direction, area);
     }
 
     fn sufferPoison(g: *Game) void {
         if (!g.poisoned()) return;
         const ailments = &g.ailments;
-        const rate = @max(if (ailments.poison > 0) ailments.venom.per_second else 0, if (ailments.gassed > 0) GasCloud.poison_rate else 0);
         countDown(&ailments.poison);
-        countDown(&ailments.gassed);
-        g.loseHealth(accrue(&ailments.poison_debt, rate));
+        g.loseHealth(accrue(&ailments.poison_debt, ailments.venom.per_second));
         if (@mod(g.time, 0.16) < tick) g.fx.burst(.bubble, g.pos, zero, 1, 0.25);
         if (!g.poisoned()) ailments.poison_debt = 0;
         if (g.hp == 0) g.die();
@@ -2817,7 +3000,7 @@ pub const Game = struct {
 
     fn vacantSlot(g: *const Game, splitting: *const Foe, faded: bool) ?usize {
         for (&g.foes, 0..) |*other, i| {
-            if (other.hp == 0 and other != splitting and g.target != i and (!faded or other.slain == null)) return i;
+            if (other.hp == 0 and other != splitting and g.target != i and !g.pending_foes.isSet(i) and (!faded or other.slain == null)) return i;
         }
         return null;
     }
@@ -3166,14 +3349,8 @@ pub const Game = struct {
             }
             g.loseHealth(damage);
             g.climb = null;
-            if (afflictions.poison) |poison| if (g.luck.random().float(f32) < poison.chance) {
-                g.ailments.poison = poison.duration;
-                g.ailments.venom = poison;
-            };
-            if (afflictions.bleed) |bleed| if (g.luck.random().float(f32) < bleed.chance) {
-                g.ailments.bleeding = bleed.duration;
-                g.ailments.gash = bleed;
-            };
+            if (afflictions.poison) |poison| g.ailments.addPoison(poison, hit_buildup);
+            if (afflictions.bleed) |bleed| g.ailments.addBleed(bleed);
             g.flash = hurt_flash;
             g.clearQueue();
             g.start(.stagger);
@@ -3254,6 +3431,37 @@ pub const Game = struct {
         g.jolt(kick);
     }
 };
+
+test "timed unit placements wait for their window and for the hero to leave" {
+    const vision = @import("vision.zig");
+    var map = try world_file.parse(
+        \\version: 7
+        \\at: pib 3 0 spawnTime=night
+        \\at: slime 4 2
+        \\at: bird 3 2 spawnTime=dusk_night
+        \\at: rat 3 -2 spawnTime=dawn
+    );
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    try std.testing.expect(g.foes[0].hp == 0 and g.foes[1].hp > 0);
+    try std.testing.expectEqual(@as(?usize, 2), g.vacantSlot(&g.foes[1], true));
+
+    g.advanceTimedUnits(vision.midnight, area);
+    try std.testing.expect(g.foes[0].hp == 0 and g.birds.len == 0);
+    g.pos.x = -20;
+    g.advanceTimedUnits(vision.noon, area);
+    try std.testing.expect(g.foes[0].hp == 0 and g.birds.len == 0 and g.rats.len == 0);
+    g.advanceTimedUnits(vision.midnight, area);
+    try std.testing.expect(g.foes[0].hp > 0 and g.birds.len == 1 and g.rats.len == 0);
+    g.foes[0].hp = 0;
+    g.advanceTimedUnits(vision.phaseAtHour(6), area);
+    g.advanceTimedUnits(vision.midnight, area);
+    try std.testing.expect(g.foes[0].hp == 0 and g.birds.len == 1 and g.rats.len == 1);
+}
 
 test "rewinding a moving foe uses its earlier root and heading" {
     var foe = Foe.spawn(.golem, v(2, 0, 3));
@@ -3652,9 +3860,10 @@ test "a bleeding wound drains its full dose within seconds in pulsing spurts" {
     defer area.destroy();
     var g = Game.fresh(area);
     g.clearFoes();
-    var bleed = Centipede.blows.get(.bite).bleed.?;
-    try std.testing.expect(bleed.chance > 0 and bleed.chance < 1);
-    bleed.chance = 1;
+    const bleed = Centipede.blows.get(.bite).bleed.?;
+    g.receiveHit(null, 0, v(1, 0, 0), true, .{ .bleed = bleed }, area);
+    try std.testing.expectEqual(hit_buildup, g.ailments.bleed_buildup.fraction);
+    try std.testing.expectEqual(@as(f32, 0), g.ailments.bleeding);
     g.receiveHit(null, 0, v(1, 0, 0), true, .{ .bleed = bleed }, area);
     try std.testing.expectEqual(bleed.duration, g.ailments.bleeding);
     const before = g.hp;
@@ -6068,18 +6277,114 @@ test "slime poison does little damage up front and lingers until the full dose e
     }
 }
 
-test "gas poisons at its own rate while a weaker slime poison is running" {
+test "environmental poison drains fifteen health over its full dose" {
+    var g = Game{};
+    defer g.deinit();
+    const before = g.hp;
+    g.ailments.addPoison(environmental_poison, 1);
+    for (0..ticksOf(environmental_poison.duration) + 1) |_| {
+        g.time += tick;
+        g.sufferPoison();
+    }
+    try std.testing.expectEqual(@as(u8, 15), before - g.hp);
+    try std.testing.expect(!g.poisoned());
+}
+
+test "bloat gas pulses deal immediate damage and fill the poison meter" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = loneSlime(.slime, area);
     g.foes[0].hp = 0;
-    g.ailments.venom = tuning(.slime).poison.?;
-    g.ailments.poison = g.ailments.venom.duration;
     g.gas[0] = .{ .pos = g.pos, .remaining = GasCloud.lifetime };
-    advance(&g, 240, .{}, area);
-    const slime_ticks: f32 = GasCloud.interval - 1;
-    const expected = (g.ailments.venom.per_second * slime_ticks + GasCloud.poison_rate * (240 - slime_ticks)) * tick;
-    try std.testing.expectApproxEqAbs(expected, @as(f32, @floatFromInt(max_hp - g.hp)), 1);
+    for (0..GasCloud.interval) |_| g.advanceGas(area);
+    try std.testing.expectEqual(@as(u8, max_hp - GasCloud.damage), g.hp);
+    try std.testing.expectEqual(GasCloud.poison_dose, g.ailments.poison_buildup.fraction);
+    try std.testing.expect(!g.poisoned());
+    for (0..4 * GasCloud.interval) |_| g.advanceGas(area);
+    try std.testing.expectEqual(@as(u8, max_hp - 5 * GasCloud.damage), g.hp);
+    try std.testing.expect(g.poisoned());
+    g.ailments.venom = tuning(.slime).poison.?;
+    for (0..GasCloud.interval) |_| g.advanceGas(area);
+    try std.testing.expectEqual(@as(u8, max_hp - 6 * GasCloud.damage), g.hp);
+    try std.testing.expectEqual(tuning(.slime).poison.?, g.ailments.venom);
+}
+
+test "large bubbles rise now and then on murkwater only, clear of its shore" {
+    var map = @import("world.zig").World{ .floor_w = 24, .floor_d = 24, .start = .{ .x = 0, .z = 5 } };
+    defer map.deinit();
+    terrain.paint(&map, -7, -1, -3, 3, -1);
+    terrain.paint(&map, 1, 7, -3, 3, -1);
+    for (&map.terrain.levels, &map.terrain.water, 0..) |level, *water, c| {
+        if (level != -1) continue;
+        const x, _ = terrain.center(c);
+        water.* = (if (x < 0) terrain.WaterKind.murkwater else terrain.WaterKind.clear).store(0);
+    }
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const ground = area.groundMap();
+    var risen: usize = 0;
+    for (0..ticksOf(60)) |_| {
+        advance(&g, 1, .{}, area);
+        for (&g.fx.belches) |*b| {
+            if (b.life <= 0 or b.life < b.span - 1.5 * tick) continue;
+            risen += 1;
+            const surface = Game.murkSurface(ground, b.pos.x, b.pos.z) orelse return error.BubbleOffMurkwater;
+            try std.testing.expectApproxEqAbs(arena.floor_y + surface, b.pos.y, 0.0001);
+            for ([_][2]f32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } }) |o| {
+                try std.testing.expect(Game.murkSurface(ground, b.pos.x + o[0] * b.size, b.pos.z + o[1] * b.size) != null);
+            }
+        }
+    }
+    try std.testing.expect(risen > 0);
+}
+
+test "walking into shallows splashes and only murkwater builds poison" {
+    var map = @import("world.zig").World{ .start = .{ .x = -1.7, .z = 0.25 } };
+    defer map.deinit();
+    for (&map.terrain.water, 0..) |*water, c| {
+        const x, const z = terrain.center(c);
+        if (@abs(z) > 1 or @abs(x) >= 1.5) continue;
+        water.* = (if (x < 0) terrain.WaterKind.clear else terrain.WaterKind.murkwater).storeShallow();
+    }
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const east = Input{ .move = v(1, 0, 0) };
+    advance(&g, ticksOf(0.15), east, area);
+    try std.testing.expectApproxEqAbs(-terrain.shallow_depth, g.pos.y, 0.0001);
+    try std.testing.expectEqual(@as(f32, 0), g.ailments.poison_buildup.fraction);
+    var clear_splash = false;
+    for (&g.fx.particles) |*p| clear_splash = clear_splash or (p.life > 0 and p.kind == .splash);
+    try std.testing.expect(clear_splash);
+    var clear_ripple = false;
+    for (&g.fx.ripples) |*r| clear_ripple = clear_ripple or (r.life > 0 and @abs(r.pos.y - arena.floor_y) < 0.01);
+    try std.testing.expect(clear_ripple);
+
+    advance(&g, ticksOf(0.4), east, area);
+    try std.testing.expectEqual(terrain.WaterKind.murkwater, Game.wadingAt(g.pos, area).?.kind);
+    var murk_splash = false;
+    for (&g.fx.particles) |*p| murk_splash = murk_splash or (p.life > 0 and p.kind == .murk_splash);
+    try std.testing.expect(murk_splash);
+    advance(&g, ticksOf(1), .{}, area);
+    try std.testing.expect(g.ailments.poison_buildup.fraction >= murkwater_buildup_per_second);
+    try std.testing.expect(!g.poisoned());
+    try std.testing.expectEqual(max_hp, g.hp);
+    for (&g.fx.particles) |*p| try std.testing.expect(p.life == 0 or p.kind != .murk_splash);
+
+    advance(&g, ticksOf(0.5), east, area);
+    try std.testing.expect(g.pos.x > 1.5);
+    try std.testing.expectEqual(@as(f32, 0), g.pos.y);
+    const dose = g.ailments.poison_buildup.fraction;
+    advance(&g, ticksOf(3), .{}, area);
+    try std.testing.expect(g.ailments.poison_buildup.fraction < dose);
+    g.pos = area.grounded(v(0.75, 0, 0.25));
+    advance(&g, ticksOf(4), .{}, area);
+    try std.testing.expect(g.poisoned());
 }
 
 test "a lethal blow never splits and a quarter slime never splits" {
@@ -6128,33 +6433,29 @@ test "ambient slime spores preserve the combat random stream" {
     try std.testing.expectEqual(expected.random().int(u64), g.luck.random().int(u64));
 }
 
-test "a slime hit can poison the hero, who then loses health over time" {
+test "a slime hit builds up poison and a second dose causes damage over time" {
     const area = try arena.testArena();
     defer area.destroy();
-    var poisoned = false;
-    for (0..32) |seed| {
-        var g = loneSlime(.slime, area);
-        g.luck = std.Random.DefaultPrng.init(seed);
-        g.foes[0].face = v(0, 0, 1);
-        g.foes[0].state = .windup;
-        g.foes[0].timer = tick;
-        g.update(.{}, area);
-        const struck = max_hp - tuning(.slime).blows[0].damage;
-        try std.testing.expectEqual(@as(u8, struck), g.hp);
-        if (g.ailments.poison == 0) continue;
-        poisoned = true;
-        g.foes[0].hp = 0;
-        const poison = tuning(.slime).poison.?;
-        advance(&g, ticksOf(poison.duration) + 2, .{}, area);
-        const lost = struck - g.hp;
-        try std.testing.expectApproxEqAbs(poison.per_second * poison.duration, @as(f32, @floatFromInt(lost)), 1);
-        try std.testing.expectEqual(@as(f32, 0), g.ailments.poison);
-        const settled = g.hp;
-        advance(&g, 240, .{}, area);
-        try std.testing.expectEqual(settled, g.hp);
-        break;
-    }
-    try std.testing.expect(poisoned);
+    var g = loneSlime(.slime, area);
+    g.foes[0].face = v(0, 0, 1);
+    g.foes[0].state = .windup;
+    g.foes[0].timer = tick;
+    g.update(.{}, area);
+    const struck = max_hp - tuning(.slime).blows[0].damage;
+    try std.testing.expectEqual(@as(u8, struck), g.hp);
+    try std.testing.expectEqual(hit_buildup, g.ailments.poison_buildup.fraction);
+    try std.testing.expect(!g.poisoned());
+    g.foes[0].hp = 0;
+    const poison = tuning(.slime).poison.?;
+    g.receiveHit(null, 0, v(1, 0, 0), true, .{ .poison = poison }, area);
+    try std.testing.expect(g.poisoned());
+    advance(&g, ticksOf(poison.duration) + 2, .{}, area);
+    const lost = struck - g.hp;
+    try std.testing.expectApproxEqAbs(poison.per_second * poison.duration, @as(f32, @floatFromInt(lost)), 1);
+    try std.testing.expectEqual(@as(f32, 0), g.ailments.poison);
+    const settled = g.hp;
+    advance(&g, 240, .{}, area);
+    try std.testing.expectEqual(settled, g.hp);
 }
 
 fn loneGolem(distance: f32, area: *arena.Arena) Game {

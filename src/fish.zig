@@ -5,7 +5,7 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
-const Region = @import("art.zig").Region;
+const Region = @import("render_target.zig").OrthoProjection;
 const terrain = arena.terrain;
 const tick = @import("game.zig").tick;
 const V = rl.Vector3;
@@ -233,7 +233,7 @@ pub fn appendAll(schools: []const School, time: f32, sight: *const vision.Vision
     for (schools) |*s| {
         for (s.fish.constSlice()) |f| {
             const bounds = fishBounds(f, s.scale);
-            if (!Region.reaches(region, bounds)) continue;
+            if (!Region.seesSphere(region, bounds.center, bounds.radius)) continue;
             const opacity = sight.groundRenderOpacity(bounds.center, fade);
             if (opacity > 0) appendFish(f, s.scale, time, opacity, mesh);
         }
@@ -261,7 +261,7 @@ test "fish geometry outside the orthographic viewport is skipped" {
             try std.testing.expect(rl.math.vector3Distance(vertex.p, bounds.center) <= bounds.radius);
         }
     }
-    const region = Region{ .projection = .init(rl.math.matrixIdentity()), .low = .init(-1, -1), .high = .init(1, 1) };
+    const region = Region.init(rl.math.matrixIdentity());
     _ = mesh.start();
     appendAll(&.{school}, 0, &sight, null, &region, &mesh);
     try std.testing.expectEqual(@as(usize, 2 * vertices_per_fish), mesh.vertices.items.len);
@@ -408,7 +408,7 @@ test "fish on a shallow ramp stay between the ramp and the surface" {
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
     ground.build(&w);
-    const shore: f32 = 5.185;
+    const shore = terrain.waterlineX(ground, 0.25, 4, 6, 0) - 0.0025;
     try std.testing.expect(ground.fillAt(&w.terrain, shore, 0.25, .clear));
     ground.build(&w);
     try std.testing.expect(ground.surfaceY(shore, 0.25) - bedY(ground, .{ shore, 0.25 }) < bed_clearance);
