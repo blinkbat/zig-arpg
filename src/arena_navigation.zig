@@ -6,6 +6,7 @@ const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const wood = @import("trunks.zig");
 const workers = @import("workers.zig");
+const terrain_paths = @import("terrain_paths.zig");
 const V = @import("raylib").Vector3;
 const v = V.init;
 const gpa = std.heap.page_allocator;
@@ -25,11 +26,9 @@ const trunk_sidestep = 0.5;
 const trunk_graze = 0.001;
 const trunk_centered = 1e-6;
 
-// A chaser's plan: the next stretch of its terrain route. It is followed with no search until it is walked,
-// the chaser loses the straight walk to it, or the quarry strays from its goal by more than a share of the route.
+// Followed without a search until it is walked, its straight walk is lost, or the quarry strays too far from its goal.
 pub const Pursuit = struct {
     points: std.BoundedArray([2]f32, plan_points) = .{},
-    // The route goes on past the last point, so reaching it needs a new plan.
     more: bool = false,
     next: usize = 0,
     goal: usize = 0,
@@ -37,7 +36,6 @@ pub const Pursuit = struct {
 
     const Use = enum { fresh, current, stale };
 
-    // The farthest point ahead still in a straight walk; null when the plan is broken, or spent unless stale.
     fn follow(p: *Pursuit, ground: *const terrain.Ground, here: [3]f32, use: Use) ?[2]f32 {
         const points = p.points.constSlice();
         if (p.next >= points.len) return null;
@@ -49,7 +47,7 @@ pub const Pursuit = struct {
         return last;
     }
 
-    fn chart(p: *Pursuit, ground: *const terrain.Ground, route: *const terrain.Paths, start: usize, goal: usize) void {
+    fn chart(p: *Pursuit, ground: *const terrain.Ground, route: *const terrain_paths.Paths, start: usize, goal: usize) void {
         p.* = .{ .goal = goal, .slack = route.dist[start] * replan_share };
         var c = start;
         for (0..plan_points) |_| {
@@ -71,10 +69,10 @@ const replan_share: f32 = 1.0 / 8.0;
 pub const search_budget = 4096;
 
 const TerrainSearch = struct {
-    paths: terrain.Paths = .{},
+    paths: terrain_paths.Paths = .{},
     goal: ?usize = null,
     // Classified after the first route that fails, so later unreachable goals cost no search.
-    regions: terrain.Regions = .{},
+    regions: terrain_paths.Regions = .{},
     classify: enum { unneeded, pending, ready } = .unneeded,
 
     fn classified(search: *TerrainSearch, ground: *const terrain.Ground, spare: ?*usize) bool {
@@ -167,8 +165,8 @@ pub const Navigation = struct {
     fn terrainWaypoint(self: *Navigation, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) ?V {
         const here = [3]f32{ from.x, from.y, from.z };
         if (ground.direct(here, .{ to.x, to.z })) return to;
-        const goal = terrain.Paths.cellOf(ground, .{ to.x, to.y, to.z }) orelse return to;
-        const start = terrain.Paths.cellOf(ground, here) orelse return to;
+        const goal = terrain_paths.Paths.cellOf(ground, .{ to.x, to.y, to.z }) orelse return to;
+        const start = terrain_paths.Paths.cellOf(ground, here) orelse return to;
         const search = &self.searches[@intFromBool(ladders)];
         const spare: ?*usize = if (pursuit != null) &self.spare else null;
         if (search.classified(ground, spare) and !search.regions.reaches(ground, start, goal)) return null;
@@ -179,10 +177,10 @@ pub const Navigation = struct {
                 return v(p[0], y, p[1]);
             }
         }.point;
-        if (plan.points.len > 0 and terrain.gridDistance(goal, plan.goal) <= plan.slack) {
+        if (plan.points.len > 0 and terrain_paths.gridDistance(goal, plan.goal) <= plan.slack) {
             if (plan.follow(ground, here, .current)) |w| return at(w, from.y);
         }
-        const slack = if (plan.points.len > 0) plan.slack else terrain.gridDistance(start, goal) * replan_share;
+        const slack = if (plan.points.len > 0) plan.slack else terrain_paths.gridDistance(start, goal) * replan_share;
         const aim = sharedGoal(ground, search.goal, goal, to, slack);
         const route = &search.paths;
         const can_retarget = spare == null or spare.?.* > 0;
@@ -209,11 +207,10 @@ pub const Navigation = struct {
         return at(plan.follow(ground, here, .fresh) orelse return to, from.y);
     }
 
-    // A search already aimed near the quarry serves a chaser that tolerates that much drift, if the quarry
-    // can walk straight to the search's goal and back, so both have the same routes in.
+    // Reuse a search aimed near the quarry only if it can walk straight to that goal and back, so both share the same routes in.
     fn sharedGoal(ground: *const terrain.Ground, held: ?usize, goal: usize, to: V, slack: f32) usize {
         const aim = held orelse return goal;
-        if (aim == goal or terrain.gridDistance(aim, goal) > slack) return goal;
+        if (aim == goal or terrain_paths.gridDistance(aim, goal) > slack) return goal;
         const m = ground.routePoint(aim);
         if (!ground.direct(.{ to.x, to.y, to.z }, m) or !ground.direct(.{ m[0], ground.rise(m[0], m[1]), m[1] }, .{ to.x, to.z })) return goal;
         return aim;
@@ -321,6 +318,13 @@ const ObstacleSamples = struct {
 
 fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) ?arena.Block {
     const radius = actor_radius - touch_eps;
+    for (c.bridges.constSlice()) |span| {
+        if (span.landed()) continue;
+        const center = span.trunkCenter();
+        const reach = span.half_width + radius;
+        if (segmentNear(a, b, center.x, center.z, reach, reach) and crossesCircle(a, b, center.x, center.z, reach))
+            return .{ .x = center.x, .z = center.z, .w = reach, .d = span.half_width, .top = center.y + span.run, .turn = span.turn };
+    }
     for (c.gates.constSlice()) |gate| {
         const box = gate.overhead();
         var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
@@ -341,8 +345,8 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
         const box = ruin.bounds;
         var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
         while (samples.next(ground)) |point| {
-            for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| {
-                if (ruin.bodyBox(stone, point.y)) |piece| {
+            for (0..ruin.fabric.count) |index| {
+                if (ruin.bodyBox(index, point.y)) |piece| {
                     if (crossesBox(point, point, piece, radius)) return box;
                 }
             }
@@ -496,26 +500,27 @@ pub const Routes = struct {
         graph.distances = try gpa.alloc(f32, n * graph.goals.len);
         graph.candidates = try gpa.alloc(Candidate, n);
         const edges = Edges{ .graph = &graph, .layout = c };
-        if (n >= Edges.parallel_min) {
-            workers.split(n, 16, &edges, Edges.fill);
-            workers.split(n, 32, &edges, Edges.mirror);
-        } else {
-            edges.fill(0, n);
-            edges.mirror(0, n);
-        }
+        if (n >= Edges.parallel_min) workers.split(n, 16, &edges, Edges.fill) else edges.fill(0, n);
+        graph.shortestPaths();
+        if (n >= Edges.parallel_min) workers.split(n, 32, &edges, Edges.mirror) else edges.mirror(0, n);
+        return graph;
+    }
+
+    fn shortestPaths(graph: *Routes) void {
+        const n = graph.points.len;
         const lane_count = 8;
         const Lane = @Vector(lane_count, f32);
-        const lane_end = n - n % lane_count;
         for (0..n) |k| {
             const through = graph.betweenRow(k);
+            for (through[0..k], 0..) |*d, i| d.* = graph.betweenRow(i)[k];
             for (0..n) |i| {
                 if (i == k) continue;
                 const to_k = through[i];
                 if (std.math.isInf(to_k)) continue;
                 const row = graph.betweenRow(i);
                 const base: Lane = @splat(to_k);
-                var j: usize = 0;
-                while (j < lane_end) : (j += lane_count) {
+                var j = i + 1;
+                while (n - j >= lane_count) : (j += lane_count) {
                     const prior: Lane = row[j..][0..lane_count].*;
                     const onward: Lane = through[j..][0..lane_count].*;
                     row[j..][0..lane_count].* = @min(prior, base + onward);
@@ -523,7 +528,6 @@ pub const Routes = struct {
                 for (row[j..], through[j..]) |*d, from_k| d.* = @min(d.*, to_k + from_k);
             }
         }
-        return graph;
     }
 
     pub fn deinit(graph: *Routes) void {
@@ -574,6 +578,53 @@ fn crossesTrunk(a: V, b: V, t: Tree) bool {
         if (crossesCircle(a, b, p.x, p.z, pad) or crossesCircle(p, q, a.x, a.z, pad) or crossesCircle(p, q, b.x, b.z, pad)) return true;
     }
     return false;
+}
+
+test "pursuit rounds a standing bridge trunk until it lands" {
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const scene = try arena.Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const center = scene.bridges()[0].trunkCenter();
+    const from = center.add(v(0, 0, -2));
+    const to = center.add(v(0, 0, 2));
+    const near_water = center.add(v(0.217, 0, -0.963));
+    for ([_]V{ from, to, near_water }) |start| {
+        try std.testing.expect(scene.fitsAt(start, actor_radius));
+        var at = start;
+        const goal = if (start.z > center.z) from else to;
+        for (0..160) |_| {
+            if (distXZ(at, goal) < 0.1) break;
+            const waypoint = scene.pursuitTarget(at, goal, false, null);
+            at = scene.moveAlong(at, calc.dirXZ(at, waypoint), 0.05);
+        }
+        try std.testing.expect(distXZ(at, goal) < 0.1);
+    }
+    scene.fellBridge(0);
+    _ = scene.advanceBridges(arena.bridge.fall_time);
+    try std.testing.expectEqual(to, scene.pursuitTarget(from, to, false, null));
+}
+
+test "undirected waypoint distances match a full search across lanes and disconnected islands" {
+    const n = 23;
+    var points: [n]V = undefined;
+    var distances: [n * n]f32 = undefined;
+    var routes = Routes{ .points = &points, .between = &distances };
+    var expected: [n][n]f32 = undefined;
+    for (0..n) |i| {
+        for (i..n) |j| {
+            const weight: f32 = if (i == j) 0 else if (j == n - 1 or (i + j) % 3 == 0) std.math.inf(f32) else @floatFromInt(1 + (i * 7 + j * 11) % 17);
+            routes.betweenRow(i)[j] = weight;
+            expected[i][j] = weight;
+            expected[j][i] = weight;
+        }
+    }
+    for (0..n) |k| for (0..n) |i| for (0..n) |j| {
+        expected[i][j] = @min(expected[i][j], expected[i][k] + expected[k][j]);
+    };
+    routes.shortestPaths();
+    for (0..n) |i| try std.testing.expectEqualSlices(f32, expected[i][i..], routes.betweenRow(i)[i..]);
 }
 
 test "a detour around blocks takes the shortest clear approach, the lowest waypoint on a tie" {

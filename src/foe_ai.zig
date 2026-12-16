@@ -143,7 +143,7 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
         const traveled = distXZ(before, f.pos);
         if (f.family() == .golem and f.dripDue(traveled)) {
             const fist = golem_model.of(f.*, clock).worldFist();
-            effects.drip(fist, -golem_model.drip_drop, .mud);
+            effects.drip(fist, -golem_model.drip_drop, t.fluid);
             f.drip_distance = calc.between(effects.random(), 0.78, 1.43);
         }
         if (t.ladders and f.fall == 0) f.climb = area.ladderStart(f.pos, f.face);
@@ -259,7 +259,7 @@ pub fn flyBloat(f: *Foe, goal: V, hero: V, area: *arena.Arena, random: std.Rando
     f.stride += tick * t.cadence;
     if (f.state == .chase and f.flight_lift == 0 and sameLevel(f.pos, goal)) if (chooseBlow(f, hero, distance, area, random)) |i| f.windUp(i);
     if (f.dripDue(distXZ(before, f.pos))) {
-        effects.drip(offset(f.pos, f.face, -bloat_model.drip_back), bloat_model.drip_height, .ichor);
+        effects.drip(offset(f.pos, f.face, -bloat_model.drip_back), bloat_model.drip_height, t.fluid);
         const gap = effects.random().float(f32);
         f.drip_distance = 0.25 + 1.5 * gap * gap;
     }
@@ -300,7 +300,7 @@ pub fn regalStep(f: *Foe, hero: V, distance: f32, peers: []Foe, area: *arena.Are
         const step = t.speed * f.hopDrive() * tick;
         for ([_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0 }) |turn| {
             const dir = calc.Rotation.of(turn).yaw(away);
-            const next = area.moveWithRadius(f.pos, offset(f.pos, dir, step), t.girth);
+            const next = area.move(f.pos, offset(f.pos, dir, step));
             if (distXZ(next, hero) < distance + step * 0.25 or distXZ(next, f.home) > leash_radius) continue;
             f.heal_charge = 0;
             f.pos = next;
@@ -359,19 +359,138 @@ pub fn centipedeCrawl(f: *Foe, goal: V, area: *arena.Arena, random: std.Random) 
         };
         c.speed = calc.between(random, 0.79, 1.28);
     }
-    const next = c.arc.?.advance(f.tune().speed * c.speed * tick);
+    const step = f.tune().speed * c.speed * tick;
+    const next = c.arc.?.advance(step);
     if (!c.move(next, area)) {
+        if (c.burrow == .surface and c.blocked and steerCentipede(f, head, goal, step, area)) {
+            finishCentipedeStep(f, head.pos, goal);
+            return;
+        }
         c.reverse(f);
         c.blocked = true;
+        c.trackCrawl(goal, true);
         return;
     }
-    c.blocked = false;
     f.face = c.arc.?.heading();
+    finishCentipedeStep(f, head.pos, goal);
+}
+
+const centipede_turns = [_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0, std.math.pi / 2.0, -std.math.pi / 2.0, 3.0 * std.math.pi / 4.0, -3.0 * std.math.pi / 4.0, std.math.pi };
+
+fn steerCentipede(f: *Foe, head: centipede.Head, goal: V, distance: f32, area: *arena.Arena) bool {
+    const c = &f.centipede_motion.?;
+    const target = area.pursuitTarget(head.pos, goal, false, &f.pursuit);
+    const toward = faceToward(head.pos, target, head.face);
+    for (centipede_turns) |turn| {
+        const face = calc.Rotation.of(turn).yaw(toward);
+        if (!c.move(offset(head.pos, face, distance), area)) continue;
+        f.face = face;
+        c.arc = null;
+        return true;
+    }
+    return false;
+}
+
+fn finishCentipedeStep(f: *Foe, previous_head: V, goal: V) void {
+    const c = &f.centipede_motion.?;
+    c.blocked = false;
+    c.trackCrawl(goal, false);
     f.pos = c.body[centipede.middle];
-    f.stride += distXZ(head.pos, next) * f.tune().cadence;
+    f.stride += distXZ(previous_head, c.body[c.lead.index(0)]) * f.tune().cadence;
+}
+
+pub fn centipedeEscape(f: *const Foe, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    const preferred = offset(f.pos, faceToward(f.pos, goal, f.face), @min(5.5, distXZ(f.pos, goal)));
+    const nearby = arena.terrain.Window.around(preferred.x, preferred.z, 5, 5);
+    const near_goal = arena.terrain.Window.around(goal.x, goal.z, 3, 3);
+    return findCentipedeLanding(nearby, .{}, preferred, f.pos, 2, goal, hero, area) orelse
+        findCentipedeLanding(near_goal, .{}, goal, f.pos, 1, goal, hero, area) orelse
+        findFarCentipedeLanding(preferred, f.pos, goal, hero, area);
+}
+
+const Ring = struct { inner: f32 = 0, outer: f32 = std.math.inf(f32) };
+
+fn findFarCentipedeLanding(preferred: V, origin: V, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    const floor = area.groundMap().floor();
+    const whole = arena.terrain.Window.floor(floor.hx, floor.hz);
+    var ring = Ring{ .outer = 8 };
+    while (ring.outer < 2 * (floor.hx + floor.hz)) : (ring = .{ .inner = ring.outer, .outer = 2 * ring.outer }) {
+        const window = arena.terrain.Window.around(preferred.x, preferred.z, ring.outer, ring.outer).clip(whole);
+        if (findCentipedeLanding(window, ring, preferred, origin, 1, goal, hero, area)) |body| return body;
+    }
+    return findCentipedeLanding(whole, .{ .inner = ring.inner }, preferred, origin, 1, goal, hero, area);
+}
+
+fn findCentipedeLanding(window: arena.terrain.Window, ring: Ring, preferred: V, origin: V, minimum_travel: f32, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    var cells = window.cells();
+    var nearest = ring.outer * ring.outer;
+    var landing: ?centipede.Body = null;
+    while (cells.next()) |index| {
+        const x, const z = arena.terrain.center(index);
+        const point = v(x, 0, z);
+        const distance = calc.distSquaredXZ(point, preferred);
+        if (distance >= nearest or distance < ring.inner * ring.inner or calc.distSquaredXZ(point, origin) < minimum_travel * minimum_travel) continue;
+        const at = area.landingSurface(point);
+        if (!area.fitsAt(at, centipede.girth)) continue;
+        const body = centipedeLandingAt(at, faceToward(at, goal, v(0, 0, 1)), hero, area) orelse continue;
+        nearest = distance;
+        landing = body;
+    }
+    return landing;
+}
+
+fn centipedeLandingAt(at: V, toward: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    for ([_]f32{ 1, 0.55 }) |length| {
+        for (centipede_turns) |turn| {
+            const face = calc.Rotation.of(turn).yaw(toward);
+            var body = centipede.restingBody(at, face);
+            for (&body) |*joint| joint.* = area.landingSurface(at.lerp(joint.*, length));
+            if (centipedeLandingFits(&body, hero, area)) return body;
+        }
+    }
+    return null;
+}
+
+pub fn centipedeBodyFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) bool {
+    const push = centipede.girth + arena.actor_radius;
+    for (body) |joint| {
+        if (!area.fitsAt(joint, centipede.girth)) return false;
+        if (hero) |pos| if (sameLevel(joint, pos) and calc.distSquaredXZ(joint, pos) < push * push) return false;
+    }
+    return true;
+}
+
+pub fn centipedeLandingFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) bool {
+    if (!centipedeBodyFits(body, hero, area)) return false;
+    const head = centipede.End.front.frame(body);
+    var probe = Centipede{ .body = body.* };
+    return probe.move(offset(head.pos, head.face, centipede.spacing / 2), area);
 }
 
 pub fn pincerSight(from: V, target: V, area: *arena.Arena) bool {
     return area.clearStrike(from.add(v(0, 0.30, 0)), target.add(v(0, 0.38, 0)));
 }
 
+test "a far centipede landing matches a scan of the whole floor" {
+    const world = @import("world.zig");
+    var map = world.World{ .floor_w = 120, .floor_d = 120 };
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    const origin = V.init(0, 0, 0);
+    for ([_]f32{ 10, 25 }) |half| {
+        var ridge = -half;
+        while (ridge < half) : (ridge += 2 * arena.terrain.cell) {
+            arena.terrain.paint(&map, ridge, ridge + arena.terrain.cell, -half, half, 4);
+        }
+        try area.loadEditor(&map);
+        for ([_]V{ origin, .init(4.2, 0, -3.1), .init(half - 2, 0, 1) }) |preferred| {
+            const floor = area.groundMap().floor();
+            const whole = arena.terrain.Window.floor(floor.hx, floor.hz);
+            const expected = findCentipedeLanding(whole, .{}, preferred, origin, 1, origin, origin, area);
+            const found = findFarCentipedeLanding(preferred, origin, origin, origin, area);
+            try std.testing.expect(expected != null);
+            try std.testing.expectEqual(expected, found);
+        }
+    }
+}

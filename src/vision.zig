@@ -9,13 +9,11 @@ const V = rl.Vector3;
 pub const side = 2 * @as(comptime_int, @intFromFloat(@ceil(@import("world.zig").max_floor / 2 / cell_size))) + 4;
 pub const cell_size = 0.125;
 pub const span: f32 = side * cell_size;
-// Where world zero lands in the fog texture's UV.
 pub const uv_origin: f32 = 0.5;
 const lattice = terrain.CenteredGrid(side, cell_size);
 pub const day_radius: f32 = 13;
 pub const fire_reach: f32 = 4.5;
 pub const falloff_fraction: f32 = 0.5;
-// Unexplored floor keeps a faint local fog color out to this multiple of the sight reach.
 pub const murk_reach: f32 = 1.22;
 const lantern_radius: f32 = 5.5;
 
@@ -71,7 +69,6 @@ pub const TerrainFade = struct {
     bounds: Bounds = .{},
     versions: RowVersions = undefined,
     pending: [side]bool = @splat(false),
-    // The chunks of a pending row that still differed from its unchanged target when last compared.
     unsettled: [side][2]u16 = undefined,
     source: ?*const Vision = null,
     map: u64 = 0,
@@ -215,7 +212,6 @@ const CellRange = struct {
     }
 };
 
-// Columns of a row that either the previous or the current sight circle can reach.
 fn circleSpan(a: V, b: V, z: f32, radius: f32) ?CellRange {
     var lo: f32 = std.math.inf(f32);
     var hi: f32 = -std.math.inf(f32);
@@ -422,7 +418,6 @@ var overlooked_from: [2]f32 = .{ std.math.nan(f32), 0 };
 var overlooked_height: f32 = 0;
 var overlooked_map: u64 = 0;
 var nearby_cliffs: bool = false;
-// The nearest and farthest cliff among each ray's blended neighbours, once every ray from `overlooked_from` is sampled.
 const CliffWindow = struct { near: f32, far: f32 };
 var cliff_windows: [ray_count]CliffWindow = undefined;
 var cliff_quadrants: [4]CliffWindow = undefined;
@@ -468,8 +463,7 @@ fn overlook(origin: V, height: f32, area: *arena.Arena) void {
     windows_ready = false;
 }
 
-// A reveal reaches out along every ray, so it samples them all up front; a point short of every cliff its
-// blend reads is in plain view, and one past them all is hidden.
+// A point short of every cliff its blend reads is in plain view; one past them all is hidden.
 fn overlookAll(origin: V, height: f32, area: *arena.Arena) void {
     overlook(origin, height, area);
     if (!nearby_cliffs or windows_ready) return;
@@ -538,13 +532,12 @@ fn cachedTerrainCoverage(origin: V, at: V, height: f32, d2: f32, area: *arena.Ar
 }
 
 fn sight(origin: V, at: V, reach: f32, grid: ?Grid, area: *arena.Arena) Sight {
-    return sightAtEye(origin, at, reach, grid, if (grid == null) area.walkingEye(origin) else 0, area);
+    return sightAtEye(origin, at, reach, grid, null, area);
 }
 
-fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer_eye: f32, area: *arena.Arena) Sight {
+fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Vision, area: *arena.Arena) Sight {
     const d2 = calc.distSquaredXZ(origin, at);
     if (d2 >= day_radius * day_radius) return .{};
-    const eye = if (grid) |g| g.terrain_eye else area.groundMap().occludableEye(observer_eye);
     const braziers = area.braziers();
     const near_fires = if (grid) |g| masked: {
         const row = g.fire_row.near;
@@ -557,6 +550,8 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer_eye: f32, area
     };
     const beyond_reach = d2 >= reach * reach;
     if (beyond_reach and near_fires.count() == 0) return .{};
+    const observer_eye = if (grid != null) 0 else if (observer) |fog| fog.eyeHeight(origin, area) else area.walkingEye(origin);
+    const eye = if (grid) |g| g.terrain_eye else area.groundMap().occludableEye(observer_eye);
     const exposure: f32 = if (eye) |height| exposure: {
         if (beyond_reach) {
             var candidates = near_fires.iterator(.{});
@@ -718,6 +713,7 @@ pub const Vision = struct {
     }
 
     pub fn reveal(self: *Vision, pos: V, area: *arena.Arena) void {
+        if (self.everything) return;
         const last = self.observer orelse pos;
         const eye = self.eyeHeight(pos, area);
         const revision = area.sightRevision();
@@ -742,9 +738,12 @@ pub const Vision = struct {
         const rows = CellRange.swept(last.z, pos.z, swept_radius).intersection(.{ .start = self.bounds.y0, .end = self.bounds.y1 }) orelse return;
         self.makePixels();
         const version = next_version.fetchAdd(1, .monotonic);
-        // Rays to a column share the same X bounds, and rays to a row share the same Z bounds.
         const column_blocks = &scratch_columns;
-        const terrain_eye = area.groundMap().occludableEye(eye);
+        const ground = area.groundMap();
+        const terrain_eye = if (ground.occludableEye(eye)) |height|
+            if (radius < day_radius and !ground.mayRiseAbove(pos.x, pos.z, radius + cell_size, height)) null else height
+        else
+            null;
         const scene = area.sight();
         const geometry = scene.atEye(eye, .observer);
         if (terrain_eye) |height| overlookAll(pos, height, area);
@@ -782,10 +781,10 @@ pub const Vision = struct {
     pub fn visibility(self: *const Vision, pos: V, target: V, area: *arena.Arena) f32 {
         if (self.everything) return 1;
         if (pixelIndex(target) == null) return 0;
-        return calc.fromByte(sightAtEye(pos, target, self.reach, null, self.eyeHeight(pos, area), area).object);
+        return calc.fromByte(sightAtEye(pos, target, self.reach, null, self, area).object);
     }
 
-    fn eyeHeight(self: *const Vision, pos: V, area: *arena.Arena) f32 {
+    pub fn eyeHeight(self: *const Vision, pos: V, area: *const arena.Arena) f32 {
         return if (self.climbing) pos.y + terrain.eye_lift else area.walkingEye(pos);
     }
 
@@ -794,6 +793,17 @@ pub const Vision = struct {
         return calc.fromByte(@field(self.pixelAt(target), ground_channels.live));
     }
 };
+
+test "priming a fully revealed capture leaves every fog channel visible" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var fog = Vision{ .bounds = .forGround(area.groundMap()) };
+    defer fog.deinit();
+    fog.revealAll();
+    fog.setPhase(midnight, null);
+    fog.reveal(area.heroStart(), area);
+    for (fog.pixels) |pixel| try std.testing.expectEqual(rl.Color.white, pixel);
+}
 
 test "changed fog rows follow copied games, resets and alternating captures" {
     const area = try arena.testArena();
@@ -1322,6 +1332,40 @@ test "night brazier pools revealed with per-column masks match the unmasked sigh
         try std.testing.expectEqualSlices(u8, std.mem.asBytes(&reference), std.mem.sliceAsBytes(fog.pixels));
     }
     try std.testing.expect(lit > 0);
+}
+
+test "cliffs beyond lantern light need no ray sweep until daylight or a nearby fire" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var w = @import("world.zig").World{};
+    defer w.deinit();
+    var bank = terrain.Window.around(9, 0, 0.5, 2).cells();
+    while (bank.next()) |c| w.terrain.levels[c] = 2;
+    try area.loadEditor(&w);
+    const origin = V.init(0, 0, 0);
+    const behind = V.init(10, 0, 0);
+    var fog = Vision{};
+    defer fog.deinit();
+    const cached_map = overlooked_map;
+    fog.setPhase(midnight, null);
+    fog.reveal(origin, area);
+    try std.testing.expectEqual(cached_map, overlooked_map);
+    try std.testing.expect(fog.groundVisibility(V.init(2, 0, 0)) > 0);
+    fog.setPhase(noon, null);
+    fog.reveal(origin, area);
+    try std.testing.expectEqual(area.groundMap().serial, overlooked_map);
+    try std.testing.expect(windows_ready);
+    try std.testing.expectEqual(@as(f32, 0), fog.groundVisibility(behind));
+    try std.testing.expect(fog.groundVisibility(V.init(7, 0, 0)) > 0);
+    fog.setPhase(midnight, null);
+    fog.reveal(origin, area);
+    try std.testing.expectEqual(@as(f32, 0), fog.groundVisibility(V.init(7, 0, 0)));
+    _ = try w.add(.{ .kind = .brazier, .x = 11, .z = 0 });
+    try area.loadEditor(&w);
+    fog.reveal(origin, area);
+    try std.testing.expectEqual(area.groundMap().serial, overlooked_map);
+    try std.testing.expect(windows_ready);
+    try std.testing.expectEqual(@as(f32, 0), fog.groundVisibility(behind));
 }
 
 test "a dark point between night lights needs no cliff rays" {

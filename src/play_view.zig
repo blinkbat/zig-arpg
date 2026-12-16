@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const sim = @import("game.zig");
+const play_camera = @import("play_camera.zig");
 const hud = @import("hud.zig");
 const lighting = @import("lighting.zig");
 const menu = @import("menu.zig");
@@ -26,7 +27,7 @@ pub fn cameraFor(g: *const sim.Game) rl.Camera3D {
 }
 
 fn heroCamera(g: *const sim.Game, aspect: f32) rl.Camera3D {
-    var camera = sim.playCamera(g.cameraFocus(), sim.playViewHeight(aspect) + 0.12 * g.shake);
+    var camera = play_camera.at(g.cameraFocus(), play_camera.viewHeight(aspect) + 0.12 * g.feel.shake);
     if (g.cameraKick()) |kick| {
         const frame = render_target.cameraBasis(camera);
         const offset = frame.right.scale(kick.x).add(frame.up.scale(kick.y));
@@ -50,7 +51,7 @@ test "the editor opens on the play camera" {
 
 test "the noon sight pool fades out near the edges of a wide screen" {
     const aspect = 16.0 / 9.0;
-    const half_width = sim.playViewHeight(aspect) * aspect / 2;
+    const half_width = play_camera.viewHeight(aspect) * aspect / 2;
     const half_light = vision.sightReach(vision.noon) * (1 - vision.falloff_fraction / 2);
     try std.testing.expect(half_light > 0.8 * half_width and half_light < half_width);
 }
@@ -58,16 +59,15 @@ test "the noon sight pool fades out near the edges of a wide screen" {
 test "the camera centers the hero at the rim, under lock-on and during impacts" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = sim.Game.with(.{ .target = 0, .shake = 1 }, area);
+    var g = sim.Game.with(.{ .target = 0, .feel = sim.Feel{ .shake = 1 } }, area);
     for ([_]sim.V{ sim.v(-26,0,1), sim.v(0,0,0), sim.v(20,0,15) }) |pos| {
         g.pos = pos;
         const camera = heroCamera(&g, 16.0/9.0);
-        try std.testing.expectEqual(sim.v(pos.x, pos.y + sim.focus_y, pos.z), camera.target);
+        try std.testing.expectEqual(sim.v(pos.x, pos.y + play_camera.focus_y, pos.z), camera.target);
     }
 }
 
-// Filtered menus retain the scene beneath the live film and overlay.
-// Direct rendering retains the final multisampled menu, including its input hints.
+// Filtered menus keep the scene beneath the live film; direct rendering keeps the final multisampled menu.
 pub const FrozenFrame = struct {
     window: rl.Vector2,
     looks: Looks,
@@ -103,7 +103,7 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
     }
     switch (ui.screen) {
         .playing => try hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.debug_options.contains(.performance), area, &renderer.menu_title),
-        .character => ui.character.draw(font, g, pad),
+        .character => try ui.character.draw(font, g, pad, &renderer.passive_board, &ui.filter, fx_time),
         else => ui.draw(font, pad, phase),
     }
     var retained = mode != .live;

@@ -3,6 +3,7 @@ const rl = @import("raylib");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const masonry = @import("masonry.zig");
+const wardrobe = @import("wardrobe.zig");
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
@@ -33,11 +34,9 @@ const ring_skew: f32 = 0.3;
 const gem_bottom = ring_length[1] - growth_sink + hover;
 
 pub const height = gem_bottom + 1.1 * (gem_keel + gem_crown) + bob_height;
-// The resting hero's clearance from the cluster's corner.
 const seat_clearance: f32 = 0.42;
 pub const seat_gap: f32 = cluster_half * std.math.sqrt2 + seat_clearance;
 pub const reach: f32 = seat_gap + 0.55;
-// How brightly an unattended crystal glows and lights its surroundings, as a share of its kindled glow.
 pub const idle_light: f32 = 0.28;
 pub const light_reach: f32 = 4.5 * size;
 pub const light_power: f32 = 22;
@@ -50,13 +49,11 @@ const core_edge = rl.Color.init(0x32, 0xa2, 0xff, 0);
 const key_light = v(-0.41, 0.80, 0.44);
 
 const Finish = struct {
-    // How much the reflected sky lifts a facet, from looking at the ground to looking at the sky.
     ground: f32 = 0.90,
     sky: f32 = 1.18,
     shininess: f32 = 18,
     highlight: f32 = 1.02,
     rim: f32 = 0.58,
-    // Opacity of the near faces, from face-on to grazing, and of the far faces seen through them.
     clear: f32 = 0.48,
     grazing: f32 = 0.77,
     inside: f32 = 0.44,
@@ -162,7 +159,6 @@ fn outward(tri: Tri, inside: V) Tri {
 
 const growth_facets = 3 * growth_sides;
 
-// A pointed prism rising from a level footing just under the ground, squared to its own axis above it.
 fn growthFacets(s: Site, growth: Growth) [growth_facets]Tri {
     const base = growth.base();
     const along = growth.axis();
@@ -200,7 +196,6 @@ fn middle(tri: Tri) V {
 
 const Side = enum { near, far };
 
-// A mirror-like facet: the sky or ground it reflects toward `eye`, a hard highlight off the key light and a bright rim.
 fn facetColor(tri: Tri, glow: f32, opacity: f32, eye: V, side: Side) rl.Color {
     const n = facetNormal(tri);
     const view = vm.vector3Normalize(vm.vector3Subtract(eye, middle(tri)));
@@ -220,24 +215,25 @@ fn facetColor(tri: Tri, glow: f32, opacity: f32, eye: V, side: Side) rl.Color {
     return c;
 }
 
-fn triangles(tris: []const Tri, glow: f32, opacity: f32, eye: V, side: Side) void {
+fn triangles(tris: []const Tri, glow: f32, opacity: f32, eye: V, side: Side, look: wardrobe.ColorLook) void {
     for (tris) |t| {
-        const color = facetColor(t, glow, opacity, eye, side);
+        const color = look.apply(facetColor(t, glow, opacity, eye, side));
         if (color.a != 0) rl.drawTriangle3D(t[0], t[1], t[2], color);
     }
 }
 
-fn glowCore(center: V, radius: rl.Vector2, across: V, up: V, strength: f32) void {
+fn glowCore(center: V, radius: rl.Vector2, across: V, up: V, strength: f32, look: wardrobe.ColorLook) void {
     const gl = rl.gl;
     const sides = 12;
-    const color = core_light.fade(strength);
+    const color = look.apply(core_light).fade(strength);
+    const edge_color = look.apply(core_edge);
     if (color.a == 0) return;
     gl.rlBegin(gl.rl_triangles);
     defer gl.rlEnd();
     for (0..sides) |i| {
         gl.rlColor4ub(color.r, color.g, color.b, color.a);
         gl.rlVertex3f(center.x, center.y, center.z);
-        gl.rlColor4ub(core_edge.r, core_edge.g, core_edge.b, core_edge.a);
+        gl.rlColor4ub(edge_color.r, edge_color.g, edge_color.b, edge_color.a);
         for (i..i + 2) |j| {
             const angle = tau * @as(f32, @floatFromInt(j)) / sides;
             const edge = center.add(across.scale(radius.x * @cos(angle))).add(up.scale(radius.y * @sin(angle)));
@@ -246,24 +242,24 @@ fn glowCore(center: V, radius: rl.Vector2, across: V, up: V, strength: f32) void
     }
 }
 
-fn drawCores(pose: *const Pose, eye: V, glow: f32, opacity: f32) void {
+fn drawCores(pose: *const Pose, eye: V, glow: f32, opacity: f32, look: wardrobe.ColorLook) void {
     const toward = vm.vector3Normalize(eye.subtract(pose.center));
     const upright = if (@abs(toward.y) > 0.98) v(0, 0, 1) else v(0, 1, 0);
     const across = vm.vector3Normalize(vm.vector3CrossProduct(upright, toward));
     const up = vm.vector3CrossProduct(toward, across);
-    glowCore(pose.center, .init(0.78 * gem_waist, 0.64 * @min(pose.shape.keel, pose.shape.crown)), across, up, opacity * std.math.lerp(0.34, 0.9, glow));
+    glowCore(pose.center, .init(0.78 * gem_waist, 0.64 * @min(pose.shape.keel, pose.shape.crown)), across, up, opacity * std.math.lerp(0.34, 0.9, glow), look);
     for (pose.shape.growths) |shard| {
         const mid = paper.along(shard.base(), shard.axis(), 0.40 * shard.length);
-        glowCore(pose.site.point(mid), .init(0.63 * shard.width, 0.75 * shard.width), across, up, opacity * std.math.lerp(0.18, 0.63, glow));
+        glowCore(pose.site.point(mid), .init(0.63 * shard.width, 0.75 * shard.width), across, up, opacity * std.math.lerp(0.18, 0.63, glow), look);
     }
 }
 
-fn drawFacets(gem: []const Tri, growth: *const [growth_count][growth_facets]Tri, glow: f32, opacity: f32, eye: V, side: Side) void {
-    triangles(gem, glow, opacity, eye, side);
-    for (growth) |*faces| triangles(faces, glow, opacity, eye, side);
+fn drawFacets(gem: []const Tri, growth: *const [growth_count][growth_facets]Tri, glow: f32, opacity: f32, eye: V, side: Side, look: wardrobe.ColorLook) void {
+    triangles(gem, glow, opacity, eye, side, look);
+    for (growth) |*faces| triangles(faces, glow, opacity, eye, side, look);
 }
 
-pub fn drawGem(pose: *const Pose, glow: f32, opacity: f32, eye: V) void {
+pub fn drawGem(pose: *const Pose, glow: f32, opacity: f32, eye: V, body: wardrobe.ColorLook, light: wardrobe.ColorLook) void {
     if (opacity <= 0) return;
     const gem = gemFacets(pose.shape, pose.center, pose.spin);
     var growth: [growth_count][growth_facets]Tri = undefined;
@@ -272,23 +268,24 @@ pub fn drawGem(pose: *const Pose, glow: f32, opacity: f32, eye: V) void {
     rl.gl.rlDrawRenderBatchActive();
     rl.gl.rlEnableBackfaceCulling();
     rl.gl.rlSetCullFace(@intFromEnum(rl.gl.rlCullMode.rl_cull_face_front));
-    paper.translucent(drawFacets, .{ &gem, &growth, lit, opacity, eye, .far });
+    paper.translucent(drawFacets, .{ &gem, &growth, lit, opacity, eye, .far, body });
     rl.gl.rlDisableBackfaceCulling();
-    paper.translucent(drawCores, .{ pose, eye, glow, opacity });
+    paper.translucent(drawCores, .{ pose, eye, glow, opacity, light });
     rl.gl.rlSetCullFace(@intFromEnum(rl.gl.rlCullMode.rl_cull_face_back));
     rl.gl.rlEnableBackfaceCulling();
-    paper.translucent(drawFacets, .{ &gem, &growth, lit, opacity, eye, .near });
+    paper.translucent(drawFacets, .{ &gem, &growth, lit, opacity, eye, .near, body });
     rl.gl.rlDisableBackfaceCulling();
 }
 
-pub fn drawMotes(pose: *const Pose, time: f32, glow: f32, opacity: f32) void {
+pub fn drawMotes(pose: *const Pose, time: f32, glow: f32, opacity: f32, look: wardrobe.ColorLook) void {
     const strength = opacity * std.math.lerp(0.13, 0.32, glow);
     if (strength <= 0) return;
     var prng = std.Random.DefaultPrng.init(pose.site.seed ^ 0x63727973746d6f74);
     const random = prng.random();
+    const tint = look.apply(rl.Color.init(0xa5, 0xce, 0xf5, 255));
     for (0..12) |_| {
         const mote = sampleMote(pose, random, time);
-        const color = rl.Color.init(0xa5, 0xce, 0xf5, 255).fade(strength * mote.opacity);
+        const color = tint.fade(strength * mote.opacity);
         if (color.a != 0) rl.drawSphereEx(mote.pos, mote.radius, 3, 5, color);
     }
 }

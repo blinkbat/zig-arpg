@@ -138,92 +138,77 @@ pub const Loadout = struct {
 };
 
 pub const Spell = enum { firebolt };
-pub const Attribute = enum { strength, dexterity, intelligence, vitality, endurance, luck };
-pub const Branch = enum { root, strength, dexterity, intelligence };
+const passives = @import("passive_nodes.zig");
+pub const Attribute = passives.Attribute;
+pub const Branch = passives.Branch;
+pub const NodeId = passives.NodeId;
+pub const Modifier = passives.Modifier;
+pub const Capstone = passives.Capstone;
+pub const nodes = passives.nodes;
+pub const node_ids = std.enums.values(NodeId);
 
-pub const NodeId = enum(u8) {
-    root = 0,
-    strength = 1,
-    vitality = 2,
-    strength_mastery = 3,
-    dexterity = 4,
-    endurance = 5,
-    dexterity_mastery = 6,
-    intelligence = 7,
-    luck = 8,
-    intelligence_mastery = 9,
-    fortitude = 10,
-    agility = 11,
-    intuition = 12,
-};
-
-pub const Node = struct {
-    label: [:0]const u8,
-    branch: Branch,
-    point: [2]f32,
-    links: []const NodeId,
-    bonus: ?Bonus = null,
-};
-
-pub const Bonus = struct { attribute: Attribute, gain: u8 };
-
-pub const nodes = std.EnumArray(NodeId, Node).init(.{
-    .root = .{ .label = "Root", .branch = .root, .point = .{ 0, 0 }, .links = &.{} },
-    .strength = .{ .label = "Strength", .branch = .strength, .point = .{ -0.27, 0.16 }, .links = &.{.root}, .bonus = .{ .attribute = .strength, .gain = 2 } },
-    .vitality = .{ .label = "Vitality", .branch = .strength, .point = .{ -0.55, 0.32 }, .links = &.{.strength}, .bonus = .{ .attribute = .vitality, .gain = 2 } },
-    .strength_mastery = .{ .label = "Strength mastery", .branch = .strength, .point = .{ -0.83, 0.48 }, .links = &.{.vitality}, .bonus = .{ .attribute = .strength, .gain = 4 } },
-    .dexterity = .{ .label = "Dexterity", .branch = .dexterity, .point = .{ 0.27, 0.16 }, .links = &.{.root}, .bonus = .{ .attribute = .dexterity, .gain = 2 } },
-    .endurance = .{ .label = "Endurance", .branch = .dexterity, .point = .{ 0.55, 0.32 }, .links = &.{.dexterity}, .bonus = .{ .attribute = .endurance, .gain = 2 } },
-    .dexterity_mastery = .{ .label = "Dexterity mastery", .branch = .dexterity, .point = .{ 0.83, 0.48 }, .links = &.{.endurance}, .bonus = .{ .attribute = .dexterity, .gain = 4 } },
-    .intelligence = .{ .label = "Intelligence", .branch = .intelligence, .point = .{ 0, -0.29 }, .links = &.{.root}, .bonus = .{ .attribute = .intelligence, .gain = 2 } },
-    .luck = .{ .label = "Luck", .branch = .intelligence, .point = .{ 0, -0.58 }, .links = &.{.intelligence}, .bonus = .{ .attribute = .luck, .gain = 2 } },
-    .intelligence_mastery = .{ .label = "Intelligence mastery", .branch = .intelligence, .point = .{ 0, -0.87 }, .links = &.{.luck}, .bonus = .{ .attribute = .intelligence, .gain = 4 } },
-    .fortitude = .{ .label = "Fortitude", .branch = .strength, .point = .{ 0, 0.57 }, .links = &.{ .vitality, .endurance }, .bonus = .{ .attribute = .vitality, .gain = 2 } },
-    .agility = .{ .label = "Agility", .branch = .dexterity, .point = .{ 0.55, -0.31 }, .links = &.{ .endurance, .luck }, .bonus = .{ .attribute = .endurance, .gain = 2 } },
-    .intuition = .{ .label = "Intuition", .branch = .intelligence, .point = .{ -0.55, -0.31 }, .links = &.{ .luck, .vitality }, .bonus = .{ .attribute = .luck, .gain = 2 } },
-});
-
-const ids = std.enums.values(NodeId);
-const mask = bit(.root);
-const valid_bits = valid: {
-    var all: u32 = 0;
-    for (ids) |id| all |= bit(id);
-    break :valid all & ~mask;
-};
-
-fn bit(id: NodeId) u32 {
-    return @as(u32, 1) << @intCast(@intFromEnum(id));
-}
-
-fn connected(owned: u32) bool {
-    const all = owned | mask;
-    var reached = mask;
-    while (reached != all) {
-        const before = reached;
-        for (ids) |id| {
-            const here = bit(id);
-            if (all & here == 0) continue;
-            for (nodes.get(id).links) |link| {
-                const there = bit(link);
-                if (all & there != 0 and reached & (here | there) != 0) reached |= here | there;
-            }
-        }
-        if (reached == before) return false;
+const NodeMask = u128;
+const root_bit = bit(.root);
+const available = mask: {
+    var all: NodeMask = 0;
+    for (node_ids) |id| {
+        if (id != .root and !nodes.get(id).planned()) all |= bit(id);
     }
-    return true;
+    break :mask all;
+};
+
+const neighbors = table: {
+    @setEvalBranchQuota(5000);
+    var links = std.EnumArray(NodeId, NodeMask).initFill(0);
+    for (node_ids) |id| for (nodes.get(id).links) |other| {
+        links.getPtr(id).* |= bit(other);
+        links.getPtr(other).* |= bit(id);
+    };
+    break :table links;
+};
+
+fn bit(id: NodeId) NodeMask {
+    return @as(NodeMask, 1) << @intCast(@intFromEnum(id));
 }
+
+fn connected(owned: NodeMask) bool {
+    var remaining = owned;
+    var frontier = root_bit;
+    while (frontier != 0) {
+        const here: NodeId = @enumFromInt(@ctz(frontier));
+        frontier &= frontier - 1;
+        const discovered = remaining & neighbors.get(here);
+        remaining &= ~discovered;
+        frontier |= discovered;
+    }
+    return remaining == 0;
+}
+
+pub const Bonuses = struct {
+    attributes: std.EnumArray(Attribute, u8) = .initFill(0),
+    modifiers: std.EnumArray(Modifier, u8) = .initFill(0),
+};
+
+pub const maximum_bonuses = totals: {
+    @setEvalBranchQuota(5000);
+    break :totals (Tree{ .owned = available }).bonuses();
+};
 
 pub const Tree = struct {
-    const point_capacity = ids.len - 1;
-    owned: u32 = 0,
+    pub const point_capacity = @popCount(available);
+    owned: NodeMask = 0,
     unspent: u8 = 0,
 
     pub fn has(t: Tree, id: NodeId) bool {
         return id == .root or t.owned & bit(id) != 0;
     }
 
+    pub fn hasCapstone(t: Tree, comptime capstone: Capstone) bool {
+        return t.has(passives.capstoneNode(capstone));
+    }
+
     pub fn valid(t: Tree) bool {
-        return t.owned & ~valid_bits == 0 and t.pointCount() <= point_capacity and connected(t.owned);
+        return t.owned & ~available == 0 and t.pointCount() <= point_capacity and connected(t.owned);
     }
 
     pub fn canBuy(t: Tree, souls: u16, price: u16) bool {
@@ -231,7 +216,7 @@ pub const Tree = struct {
     }
 
     fn pointCount(t: Tree) usize {
-        return t.unspent + @as(usize, @popCount(t.owned));
+        return @as(usize, t.unspent) + @popCount(t.owned);
     }
 
     pub fn buy(t: *Tree, souls: *u16, price: u16) bool {
@@ -242,7 +227,7 @@ pub const Tree = struct {
     }
 
     pub fn reachable(t: Tree, id: NodeId) bool {
-        return connected(t.owned | (bit(id) & ~mask));
+        return t.has(id) or (t.owned | root_bit) & neighbors.get(id) != 0;
     }
 
     pub fn allocate(t: *Tree, id: NodeId) bool {
@@ -253,7 +238,21 @@ pub const Tree = struct {
     }
 
     pub fn canAllocate(t: Tree, id: NodeId) bool {
-        return t.unspent > 0 and !t.has(id) and t.reachable(id);
+        return t.unspent > 0 and t.open(id);
+    }
+
+    fn open(t: Tree, id: NodeId) bool {
+        return available & bit(id) != 0 and !t.has(id) and t.reachable(id);
+    }
+
+    pub fn canTake(t: Tree, id: NodeId, souls: u16, price: u16) bool {
+        return t.open(id) and (t.unspent > 0 or t.canBuy(souls, price));
+    }
+
+    pub fn take(t: *Tree, id: NodeId, souls: *u16, price: u16) bool {
+        if (!t.canTake(id, souls.*, price)) return false;
+        if (t.unspent == 0 and !t.buy(souls, price)) unreachable;
+        return t.allocate(id);
     }
 
     pub fn canRefund(t: Tree, id: NodeId) bool {
@@ -267,17 +266,23 @@ pub const Tree = struct {
         return true;
     }
 
-    pub fn bonus(t: Tree, attribute: Attribute) u8 {
-        var gain: u8 = 0;
-        for (ids) |id| {
-            const node = nodes.get(id);
-            if (node.bonus) |b| if (b.attribute == attribute and t.has(id)) {
-            gain += b.gain;
-        };
+    pub fn bonuses(t: Tree) Bonuses {
+        var total = Bonuses{};
+        for (node_ids) |id| {
+            if (!t.has(id)) continue;
+            const b = nodes.get(id).bonus orelse continue;
+            switch (b.effect) {
+                .attribute => |attr| total.attributes.getPtr(attr).* += b.gain,
+                .modifier => |effect| total.modifiers.getPtr(effect).* += b.gain,
+                .planned => {},
+            }
         }
-        return gain;
+        return total;
     }
 };
+
+pub const default_life_flasks: u8 = 2;
+pub const flask_pool: u8 = 3;
 
 pub const Character = struct {
     pub const new_game: Character = .{ .loadout = .unarmed, .gear_access = .unarmed };
@@ -287,6 +292,7 @@ pub const Character = struct {
     tree: Tree = .{},
     memorized: ?Spell = null,
     gear_access: GearAccess = .all,
+    flask_life: u8 = default_life_flasks,
 };
 
 pub const GearAccess = enum(u8) {
@@ -351,6 +357,56 @@ test "tree purchases and refunds preserve the pool and root connectivity" {
     try std.testing.expect(t.refund(.strength));
     try std.testing.expectEqual(@as(u8, 1), t.unspent);
     try std.testing.expectEqual(@as(u16, 0), souls);
-    try std.testing.expectEqual(@as(u8, 4), t.bonus(.vitality));
+    try std.testing.expectEqual(@as(u8, 4), t.bonuses().attributes.get(.vitality));
     try std.testing.expect(t.valid());
+}
+
+test "the expanded tree preserves legacy IDs and round trips the upper ownership bits" {
+    const allocator = std.testing.allocator;
+    const old = try std.json.parseFromSlice(Tree, allocator, "{\"owned\":1030,\"unspent\":1}", .{});
+    defer old.deinit();
+    try std.testing.expect(old.value.valid());
+    try std.testing.expect(old.value.has(.strength) and old.value.has(.vitality) and old.value.has(.fortitude));
+    try std.testing.expectEqual(@as(u8, 1), old.value.unspent);
+
+    var tree = Tree{ .unspent = Tree.point_capacity };
+    for ([_]NodeId{ .intelligence, .steady_hands, .short_incantation, .quick_thought, .fortunate_sign }) |id| try std.testing.expect(tree.allocate(id));
+    try std.testing.expect(tree.reachable(.heat_ward));
+    const unspent_before = tree.unspent;
+    try std.testing.expect(!tree.allocate(.heat_ward));
+    try std.testing.expectEqual(unspent_before, tree.unspent);
+    var remaining: usize = tree.unspent;
+    while (remaining > 0) {
+        for (node_ids) |id| _ = tree.allocate(id);
+        try std.testing.expect(tree.unspent < remaining);
+        remaining = tree.unspent;
+    }
+    try std.testing.expect(tree.valid());
+    try std.testing.expect(tree.has(.wellspring));
+    try std.testing.expect(!tree.has(.storm_ward));
+    const bytes = try std.json.stringifyAlloc(allocator, tree, .{});
+    defer allocator.free(bytes);
+    const expanded = try std.json.parseFromSlice(Tree, allocator, bytes, .{});
+    defer expanded.deinit();
+    try std.testing.expectEqual(tree, expanded.value);
+    try std.testing.expectEqual(maximum_bonuses, tree.bonuses());
+}
+
+test "all three branches have the same number of crown settings" {
+    var counts = std.EnumArray(Branch, u8).initFill(0);
+    var live: u8 = 0;
+    for (node_ids) |id| {
+        const node = nodes.get(id);
+        const capstone = node.capstone orelse continue;
+        counts.getPtr(node.branch).* += 1;
+        try std.testing.expect(node.major);
+        if (capstone != .planned) {
+            try std.testing.expect(!node.planned());
+            live += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(u8, 7), counts.get(.strength));
+    try std.testing.expectEqual(counts.get(.strength), counts.get(.dexterity));
+    try std.testing.expectEqual(counts.get(.strength), counts.get(.intelligence));
+    try std.testing.expectEqual(@as(u8, 8), live);
 }

@@ -290,14 +290,12 @@ pub const Action = struct {
     use_trigger_location: ?bool = null,
 
     fn isConfigured(action: *const Action, s: *const Script, event: Event, boulder_location: ?u32) bool {
-        return switch (action.kind) {
-            .wait => action.seconds > 0,
-            .open_dialog => s.isDialog(action.target),
-            .set_flag, .clear_flag => Script.index(s.flags.items, action.target) != null,
-            .collapse_boulders, .face_boulders => boulder_location != null,
-            .show_title => action.text.items().len != 0,
-            .collect_chest_item => event == .chest_opened,
-            .clear_equipment, .wake_hero => true,
+        return switch (action.kind.parameter()) {
+            .delay => action.seconds > 0,
+            .dialog, .flag => action.target != 0 and s.validTarget(action.kind.targetKind(), action.target),
+            .boulder_location => boulder_location != null,
+            .title => action.text.items().len != 0,
+            .none => action.kind != .collect_chest_item or event == .chest_opened,
         };
     }
 
@@ -307,6 +305,8 @@ pub const Action = struct {
     }
 };
 pub const Trigger = struct {
+    const action_limit = 8;
+
     id: Id = 0,
     name: Label = .{},
     event: Event = .enter_location,
@@ -318,7 +318,7 @@ pub const Trigger = struct {
     priority: i8 = 0,
     hold_for_boulders: bool = false,
     conditions: List(Condition, 6) = .{},
-    actions: List(Action, 8) = .{},
+    actions: List(Action, action_limit) = .{},
 
     fn eventLocation(rule: *const Trigger, w: *const World) ?Schedule.Location {
         const name = rule.location.items();
@@ -344,23 +344,28 @@ pub const Trigger = struct {
         return rule.event == .exit_location or (rule.event == .enter_location and (rule.edge != null or (rule.settle_ms orelse 0) > 0));
     }
 
-    pub fn linkedTo(rule: *const Trigger, name: []const u8) bool {
-        if (name.len == 0) return false;
-        if (sameLabel(rule.location.items(), name)) return true;
-        for (rule.actions.items()) |*a| {
-            if (a.kind.usesBoulders() and sameLabel(a.location.items(), name)) return true;
+    fn locationLinks(rule: *const Trigger, name: []const u8) struct { event: bool = false, actions: std.StaticBitSet(action_limit) = .initEmpty() } {
+        if (name.len == 0) return .{};
+        var actions = std.StaticBitSet(action_limit).initEmpty();
+        for (rule.actions.items(), 0..) |*a, i| {
+            if (a.kind.usesBoulders() and sameLabel(a.location.items(), name)) actions.set(i);
         }
-        return false;
+        return .{ .event = sameLabel(rule.location.items(), name), .actions = actions };
+    }
+
+    pub fn linkedTo(rule: *const Trigger, name: []const u8) bool {
+        const links = rule.locationLinks(name);
+        return links.event or links.actions.count() != 0;
     }
 
     pub fn renameLocation(rule: *Trigger, old: []const u8, name: LocationName) void {
-        if (old.len == 0) return;
-        if (sameLabel(rule.location.items(), old)) rule.location = name;
-        for (rule.actions.values.slice()) |*a| {
-            if (a.kind.usesBoulders() and sameLabel(a.location.items(), old)) {
-                a.location = name;
-                a.use_trigger_location = if (name.items().len == 0) false else null;
-            }
+        const links = rule.locationLinks(old);
+        if (links.event) rule.location = name;
+        var actions = links.actions.iterator(.{});
+        while (actions.next()) |i| {
+            const a = &rule.actions.values.slice()[i];
+            a.location = name;
+            a.use_trigger_location = if (name.items().len == 0) false else null;
         }
     }
 };
@@ -371,6 +376,14 @@ pub const Record = enum {
     trigger,
     script_flag,
     script_ids,
+
+    const row_kinds = blk: {
+        var list: []const Record = &.{};
+        for (std.enums.values(Record)) |kind| {
+            if (kind != .script_ids) list = list ++ .{kind};
+        }
+        break :blk list;
+    };
 
     fn storage(comptime kind: Record) struct { field: []const u8, limit: usize } {
         return switch (kind) {
@@ -401,23 +414,26 @@ pub const Script = struct {
     id_history: IdHistory = .{},
 
     pub fn deinit(s: *Script) void {
-        s.lines.deinit(allocator);
-        s.triggers.deinit(allocator);
-        s.flags.deinit(allocator);
+        inline for (Record.row_kinds) |kind| @field(s, kind.storage().field).deinit(allocator);
         s.* = .{};
     }
 
     pub fn clone(s: *const Script) !Script {
         var out = Script{ .id_history = s.id_history };
         errdefer out.deinit();
-        out.lines = try s.lines.clone(allocator);
-        out.triggers = try s.triggers.clone(allocator);
-        out.flags = try s.flags.clone(allocator);
+        inline for (Record.row_kinds) |kind| {
+            const field = comptime kind.storage().field;
+            @field(out, field) = try @field(s, field).clone(allocator);
+        }
         return out;
     }
 
     pub fn sameRecords(a: *const Script, b: *const Script) bool {
-        return sameRows(a.lines.items, b.lines.items) and sameRows(a.triggers.items, b.triggers.items) and sameRows(a.flags.items, b.flags.items);
+        inline for (Record.row_kinds) |kind| {
+            const field = comptime kind.storage().field;
+            if (!sameRows(@field(a, field).items, @field(b, field).items)) return false;
+        }
+        return true;
     }
 
     fn sameRows(a: anytype, b: @TypeOf(a)) bool {
@@ -516,8 +532,7 @@ pub const Script = struct {
 
     pub fn write(s: *const Script, out: anytype) !void {
         var history = s.id_history;
-        inline for (comptime std.enums.values(Record)) |kind| {
-            if (kind == .script_ids) continue;
+        inline for (Record.row_kinds) |kind| {
             const spec = comptime kind.storage();
             const rows = @field(s, spec.field).items;
             try writeRecords(kind, rows, out);
@@ -902,7 +917,7 @@ pub const Runtime = struct {
         };
 
         const ArenaChest = @import("arena.zig").Chest;
-        const Chest = @import("game.zig").Chest;
+        const Chest = @import("loot.zig").Chest;
 
         fn signature(rule: *const Trigger) u64 {
             const Hasher = std.hash.Wyhash;
@@ -1405,7 +1420,7 @@ test "chest rules resume in priority order after a wake action" {
     const scene = Scene{ .hero = &g, .area = area };
     g.script.chestOpened(&map, 0, scene);
     try std.testing.expect(g.script.wake != null and !g.script.flags.isSet(0));
-    try std.testing.expect(g.action == .idle and g.motion.guard == 0);
+    try std.testing.expect(g.current.action == .idle and g.motion.guard == 0);
     g.script.wake = null;
     g.script.tick(&map, g.pos.x, g.pos.z, false, 0, scene);
     try std.testing.expect(g.script.flags.isSet(0));

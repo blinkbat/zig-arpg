@@ -7,7 +7,7 @@ const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const scenery = @import("scenery.zig");
 const trunks = @import("trunks.zig");
-const sim = @import("game.zig");
+const Foe = @import("foe.zig").Foe;
 const chest_model = @import("chest.zig");
 const crystal_model = @import("crystal.zig");
 const fish = @import("fish.zig");
@@ -18,14 +18,13 @@ const v = V.init;
 
 pub const Bound = struct { center: V, radius: f32 };
 
-// An upright object's sphere reaches this share of the way from its middle to its top.
 const upright_share = 0.6;
 
 // `p` is already seated on the ground.
 pub fn placementBound(p: Placement) Bound {
     const s = p.scale;
     if (p.kind.foe()) {
-        const foe = sim.Foe.fromSpawn(arena.spawnOf(p));
+        const foe = Foe.fromSpawn(arena.spawnOf(p));
         const marks = foe.marks();
         return .{ .center = marks.lockPoint(foe.pos), .radius = marks.radius() };
     }
@@ -226,9 +225,9 @@ test "a ray through the datum can miss a lowered floor edge" {
 
 test "a hovering bloat's pick sphere holds its body and a torch's holds its flame" {
     const bloat = placementBound(.{ .kind = .bloat, .x = 0, .z = 0 });
-    const marks = sim.Foe.spawn(.bloat, v(0, 0, 0)).marks();
+    const marks = Foe.spawn(.bloat, v(0, 0, 0)).marks();
     try std.testing.expect(bloat.center.y - bloat.radius > 0);
-    try std.testing.expect(bloat.center.y + bloat.radius >= sim.Foe.spawn(.bloat, v(0, 0, 0)).pos.y + marks.bar - 1e-4);
+    try std.testing.expect(bloat.center.y + bloat.radius >= Foe.spawn(.bloat, v(0, 0, 0)).pos.y + marks.bar - 1e-4);
     for ([_]world.Kind{ .standing_torch, .wall_torch }) |kind| {
         const p = Placement{ .kind = kind, .x = 0, .z = 0 };
         const torch = arena.brazierOf(p);

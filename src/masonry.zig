@@ -26,7 +26,6 @@ const wall_stone_count = count: {
 };
 pub const voussoirs = 9;
 const keystone = voussoirs / 2;
-// The voussoirs over the right post, which falls once they are all missing.
 const right_half = voussoirs - 1 - keystone;
 const chipped_voussoirs = [_]usize{ 2, 7 };
 pub const tones = [_]u24{ 0x939383, 0x878b7d, 0x969386, 0x808777, 0xa09a89, 0x929489, 0x899182, 0x989688, 0x828779, 0x9c9989, 0x8b887c };
@@ -136,7 +135,7 @@ pub const Prism = struct {
     turn: Turn,
     vertices: [8]V,
 
-    pub fn band(prism: Prism, low: f32, high: f32) ?Block {
+    pub fn band(prism: *const Prism, low: f32, high: f32) ?Block {
         const Range = struct {
             min: P = p(std.math.inf(f32), std.math.inf(f32)),
             max: P = p(-std.math.inf(f32), -std.math.inf(f32)),
@@ -155,14 +154,14 @@ pub const Prism = struct {
         var range = Range{};
         var bottom = std.math.inf(f32);
         var top = -bottom;
-        for (prism.vertices, 0..) |a, i| {
+        for (&prism.vertices, 0..) |a, i| {
             bottom = @min(bottom, a.y);
             top = @max(top, a.y);
-            if (a.y >= low and a.y <= high) range.include(&prism, a);
+            if (a.y >= low and a.y <= high) range.include(prism, a);
             const next = prism.vertices[(i & 4) + (i + 1) % 4];
             for ([_]f32{ low, high }) |y| {
-                range.edge(&prism, a, next, y);
-                if (i < 4) range.edge(&prism, a, prism.vertices[i + 4], y);
+                range.edge(prism, a, next, y);
+                if (i < 4) range.edge(prism, a, prism.vertices[i + 4], y);
             }
         }
         if (bottom > high or top <= low or range.min.x >= range.max.x or range.min.y >= range.max.y) return null;
@@ -178,7 +177,7 @@ pub const Prism = struct {
         };
     }
 
-    pub fn bounds(prism: Prism) Block {
+    pub fn bounds(prism: *const Prism) Block {
         return prism.band(-std.math.inf(f32), std.math.inf(f32)).?;
     }
 };
@@ -197,7 +196,6 @@ pub const Stone = struct {
         return V.init(s.origin.x + o.x, point.y, s.origin.y + o.y);
     }
 
-    // World x/z into the stone's elevation axis and its offset from the wall's center plane.
     pub fn local(s: Stone, x: f32, z: f32) struct { along: f32, across: f32 } {
         const l = s.turn.undo(x - s.origin.x, z - s.origin.y);
         return .{ .along = l.x, .across = l.y - s.across };
@@ -303,7 +301,6 @@ const pier_plinth = 0.19;
 const pier_drum = 0.166;
 const pier_drums = 4;
 const pier_capital = 0.92;
-// Below this springing height the shaft courses invert.
 const arch_min_spring: f32 = 0.55;
 
 pub fn archMinTop(w: f32) f32 {

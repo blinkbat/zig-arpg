@@ -5,9 +5,11 @@ const controls = @import("controls.zig");
 const hud = @import("hud.zig");
 const lighting = @import("lighting.zig");
 const retro = @import("retro.zig");
+const editor_overlay = @import("editor_overlay.zig");
 const Viewer = @import("hero_view.zig").Viewer;
 const capture_image = @import("capture.zig");
 const world = @import("world.zig");
+const map_files = @import("map_files.zig");
 const arena = @import("arena.zig");
 const editor = @import("editor.zig");
 const editor_tool = @import("editor_tool.zig");
@@ -49,6 +51,12 @@ test "saving only looks preserves the on-disk map, and discard restores the last
     try session.discard(saved);
     try std.testing.expectEqualStrings(world.fixtureName("saved"), session.editor.name.constSlice());
     try std.testing.expectEqual(@as(f32, 28), session.editor.map.floor_w);
+    var backdrop = world.World{ .floor_w = 48 };
+    defer backdrop.deinit();
+    try session.refreshSaved(&backdrop, world.fixtureName("other"));
+    try std.testing.expectEqual(@as(f32, 48), backdrop.floor_w);
+    try session.refreshSaved(&backdrop, world.fixtureName("saved"));
+    try std.testing.expectEqual(@as(f32, 28), backdrop.floor_w);
 }
 
 test "a map saved by another session before the first save prompts for a new name" {
@@ -104,6 +112,34 @@ test "quitting protects both editor files and does not require a playable map" {
     var written = try session.editor.store.load(name);
     defer written.deinit();
     try std.testing.expectEqual(@as(f32, 28), written.floor_w);
+}
+
+test "a failed edit drops the gesture and keeps the unsaved map open to save" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = looks_store.Store{ .root = tmp.dir };
+    var saved = Looks{};
+    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    defer session.deinit();
+    const e = &session.editor;
+    const name = world.fixtureName("survives");
+    e.newMap(name, 28, 30);
+    const id = try e.map.add(.{ .kind = .rock, .x = 2, .z = 3 });
+    e.select(id, false);
+    try e.beginGesture();
+    e.dragSelection(4, 0, {}, struct {
+        fn skip(_: void, _: *const editor.Editor, _: usize, _: *const world.Placement) void {}
+    }.skip);
+    try std.testing.expect(e.map.get(id).?.x != 2);
+
+    try std.testing.expect(!session.survive(error.OutOfMemory));
+    try std.testing.expect(e.gesture == null and !session.quit);
+    try std.testing.expectEqual(@as(f32, 2), e.map.get(id).?.x);
+    try std.testing.expect(std.mem.indexOf(u8, e.message.constSlice(), "OutOfMemory") != null);
+    try std.testing.expect(try session.save(&store, &saved, .{}));
+    var disk = try e.store.load(name);
+    defer disk.deinit();
+    try std.testing.expectEqual(@as(usize, 1), disk.placements.items.len);
 }
 
 test "leaving the editor asks for confirmation without requiring a playable start" {
@@ -357,10 +393,24 @@ pub const Session = struct {
     }
 
     pub fn cancelInteraction(s: *Session) !void {
+        if (s.character) |*panel| panel.cancelInteraction();
         try s.finishGesture();
         try s.look.settle(&s.editor);
         s.look.cancelInteraction();
         try s.editor.bankLooks();
+    }
+
+    pub fn loseFocus(s: *Session, renderer: *lighting.Renderer, dt: f32, area: *arena.Arena) !void {
+        try s.cancelInteraction();
+        try s.view.frame(&s.editor, renderer, s.draft, dt, area);
+    }
+
+    // Keeps unsaved work open after a failed edit or draw, instead of letting the error end the game.
+    pub fn survive(s: *Session, err: anyerror) bool {
+        s.editor.cancelGesture() catch {};
+        s.tool.drag = null;
+        s.editor.say("Can't finish that: {s}", .{@errorName(err)});
+        return false;
     }
 
     pub fn closeFixture(s: *Session, renderer: *lighting.Renderer) void {
@@ -409,6 +459,13 @@ pub const Session = struct {
         s.saved_map.deinit();
         s.saved_map = next;
         s.saved_name = s.editor.name;
+    }
+
+    pub fn refreshSaved(s: *const Session, map: *world.World, name: []const u8) !void {
+        if (!map_files.sameName(s.saved_name.constSlice(), name)) return;
+        const next = try s.saved_map.clone();
+        map.deinit();
+        map.* = next;
     }
 
     fn discard(s: *Session, saved: Looks) !void {
@@ -533,18 +590,20 @@ pub const Session = struct {
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
             if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area) or
-                play_view.advanceModal(g, s.travel.map(&s.editor.map), frame, size, dt, true, s.character == null, area))
+                (!g.atCrystal() and play_view.advanceModal(g, s.travel.map(&s.editor.map), frame, size, dt, true, s.character == null, area)))
             {
                 s.driver.pause(g);
                 return false;
             }
             if (s.character) |*panel| {
-                if (panel.update(g, frame.menu, frame.pointer, size, dt)) s.character = null;
+                const closed = panel.update(g, frame, size, filter, dt);
+                _ = panel.applyWait(g, &s.playtest_phase, area);
+                if (closed) s.character = null;
                 return false;
             }
             const tome = frame.menu.tome or frame.menu.help;
-            if (tome or (g.atCrystal() and frame.menu.panel)) {
-                s.character = .{ .page = if (tome) .stats else .passives };
+            if (g.atCrystal() or tome) {
+                s.character = .{ .page = if (g.atCrystal()) .crystal else .stats };
                 s.driver.pause(g);
                 return false;
             }
@@ -557,7 +616,7 @@ pub const Session = struct {
                 s.driver = .{};
                 return false;
             }
-            s.travel.run(&s.driver, g, &s.playtest_phase, dt, frame.input, frame.advance, &s.editor.map, area);
+            s.travel.run(&s.driver, g, &s.playtest_phase, dt, if (g.resting == null) frame.input else .{}, frame.advance and g.resting == null, &s.editor.map, area);
             return false;
         }
         s.editor.fadeMessage(dt);
@@ -688,37 +747,42 @@ pub const Session = struct {
 
     pub fn draw(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, performance: bool, area: *arena.Arena) !void {
         rl.clearBackground(.black);
-        if (s.playtest) |*g| {
-            const camera = cameraFor(g);
-            try renderer.draw(g, camera, s.playtest_phase, settings, @floatCast(rl.getTime()), s.draft, area);
-            try hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, performance, area, &renderer.menu_title);
-            if (s.character) |*panel| panel.draw(font, g, pad);
-            const active_map = s.travel.map(&s.editor.map);
-            if (s.character == null and s.panel.prompt == null) {
-                try dialogue.drawPlay(g, active_map, viewer, s.draft, font, pad, &renderer.menu_title);
-            }
-            return;
-        }
-        if (s.look.isolated) {
-            try viewer.draw(s.look.model, s.look.slot, s.look.orbit, s.draft, s.look.shoot_detail);
-        } else {
-            const camera = s.editor.orbit.camera();
-            try s.view.outlines.track(&s.editor, s.tool.hover, area.bridges());
-            try s.view.outlines.draft.track(&s.editor, &s.tool);
-            renderer.scene.?.overlay = .{ .ctx = s, .draw = drawOverlays };
-            defer renderer.scene.?.overlay = null;
-            try s.view.draw(renderer, camera, s.draft, settings, @floatCast(rl.getTime()), area);
-        }
+        if (s.playtest != null) return s.drawPlaytest(renderer, viewer, font, settings, pad, performance, area);
+        // The panels draw even when the scene can't, so the map can still be saved.
+        const scene = s.drawScene(renderer, viewer, settings, area);
         if (s.script.preview == null) {
             s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad);
         } else {
             s.panel.drawModal(&s.editor, font);
         }
         if (s.script.open and s.panel.prompt == null) s.script.draw(&s.editor.map, font, viewer, s.draft, pad);
+        return scene;
+    }
+
+    fn drawPlaytest(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, performance: bool, area: *arena.Arena) !void {
+        const g = &s.playtest.?;
+        const camera = cameraFor(g);
+        try renderer.draw(g, camera, s.playtest_phase, settings, @floatCast(rl.getTime()), s.draft, area);
+        try hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, performance, area, &renderer.menu_title);
+        if (s.character) |*panel| try panel.draw(font, g, pad, &renderer.passive_board, settings, @floatCast(rl.getTime()));
+        const active_map = s.travel.map(&s.editor.map);
+        if (s.character == null and s.panel.prompt == null) {
+            try dialogue.drawPlay(g, active_map, viewer, s.draft, font, pad, &renderer.menu_title);
+        }
+    }
+
+    fn drawScene(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, settings: *const retro.Settings, area: *arena.Arena) !void {
+        if (s.look.isolated) return viewer.draw(s.look.model, s.look.slot, s.look.orbit, s.draft, s.look.shoot_detail);
+        const scene = if (renderer.scene) |*scene| scene else return;
+        try s.view.outlines.track(&s.editor, s.tool.hover, area.bridges());
+        try s.view.outlines.draft.track(&s.editor, &s.tool);
+        scene.overlay = .{ .ctx = s, .draw = drawOverlays };
+        defer scene.overlay = null;
+        try s.view.draw(renderer, s.editor.orbit.camera(), s.draft, settings, @floatCast(rl.getTime()), area);
     }
 
     fn drawOverlays(ctx: *const anyopaque) void {
         const s: *const Session = @ptrCast(@alignCast(ctx));
-        editor_view.drawOverlays(&s.view, &s.editor, &s.tool);
+        editor_overlay.drawOverlays(&s.view, &s.editor, &s.tool);
     }
 };

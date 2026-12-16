@@ -44,7 +44,7 @@ pub const Bird = struct {
             b.flight = 0;
         }
         const t = b.flight.?;
-        if (t >= escape_time) return;
+        if (b.escaped()) return;
         b.flight = t + dt;
         const stride = @min(5.8, 0.45 + 6 * t) * dt;
         b.yaw = calc.turnYaw(b.yaw, b.departure_yaw, 12 * dt);
@@ -58,10 +58,14 @@ pub const Bird = struct {
         }
     }
 
+    pub fn escaped(b: Bird) bool {
+        return (b.flight orelse 0) >= escape_time;
+    }
+
     pub fn pose(b: Bird, time: f32) ?Pose {
+        if (b.escaped()) return null;
         const t = time + b.phase;
         if (b.flight) |age| {
-            if (age >= escape_time) return null;
             return .{ .pos = b.pos, .yaw = b.yaw, .scale = b.scale, .shade = b.shade, .spread = @min(1, age * 7), .flap = @sin(age * 17 + 0.18), .fitting = b.fitting, .opacity = calc.ramp(escape_time - age, 0, fade_time) };
         }
         const step = @max(0, @sin(t * 1.43));
@@ -79,7 +83,7 @@ test "a bird starts at its wrapped map heading even after many revolutions" {
 }
 
 test "a placed bird shifts and pecks, then climbs away once startled" {
-    const tick = @import("game.zig").tick;
+    const tick = @import("sim_time.zig").tick;
     const area = try arena.testArena();
     defer area.destroy();
     var bird = Bird.spawn(.{ .kind = .bird, .x = 1, .z = 1, .yaw = 90, .seed = 17 }, .{});

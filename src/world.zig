@@ -2,9 +2,10 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub const area_map = @import("areas.zig");
-pub const version = area_map.introduced_in_version;
+pub const version = 8;
 const wide_grid_version = 4;
 const ruin_missing_version = 4;
+const area_border_version = 8;
 pub const gpa = std.heap.page_allocator;
 const terrain = @import("terrain.zig");
 const gen = @import("generation.zig");
@@ -342,7 +343,6 @@ pub const Shape = struct {
     mirror: bool = false,
 };
 
-// A placement not yet in a map, such as the editor's ghost.
 pub const unplaced_id: u32 = 0;
 
 pub const Placement = struct {
@@ -544,7 +544,6 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
     }
 }
 
-// A style row's key in an `at:` record, in the file's camelCase.
 fn styleKey(comptime row: []const u8) []const u8 {
     comptime {
         var key: []const u8 = "";
@@ -569,7 +568,6 @@ fn writeStyle(style: ?gen.Style, out: anytype) !void {
     }
 }
 
-// An object's own look as `part.trait=value`, both keys camelCase, in its model's part order.
 fn writeTailoring(p: Placement, out: anytype) !void {
     for (wardrobe.tailoredParts(p.kind)) |part| {
         const t = p.tailoring.of(part);
@@ -631,7 +629,6 @@ pub const max_lean: f32 = 30;
 pub const min_scale: f32 = 0.2;
 pub const max_scale: f32 = 12;
 pub const max_lift: f32 = 1;
-// An arch may lose all its voussoirs but one.
 pub const max_missing: u8 = masonry.voussoirs - 1;
 const masonry = @import("masonry.zig");
 
@@ -659,7 +656,6 @@ pub const Floor = struct {
         return @min(f.hx - @abs(x), f.hz - @abs(z));
     }
 
-    // Opacity for weather drawn near the floor's edge: 1 inside, easing to 0 at the edge.
     pub fn edgeFade(f: Floor, x: f32, z: f32) f32 {
         return @import("calc.zig").ease(f.clearance(x, z), 0, 1);
     }
@@ -683,7 +679,6 @@ pub fn validMapNameByte(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
 }
 
-// A name read from a save or map, whose length nothing has checked yet.
 pub fn validName(name: Name) bool {
     return name.len <= name.capacity() and validDestination(name.constSlice());
 }
@@ -937,7 +932,7 @@ pub fn parse(source: []const u8) ParseError!World {
                 _ = try w.add(p);
             },
         } else if (std.meta.stringToEnum(area_map.Record, key)) |area_record| {
-            if (file_version < area_map.introduced_in_version) return error.InvalidArea;
+            if (file_version < area_border_version) return error.InvalidArea;
             switch (area_record) {
                 .area_title => {
                     if (w.areas.base.len != 0 or !area_map.Set.validTitle(rest)) return error.InvalidArea;
@@ -988,7 +983,6 @@ test "area borders round trip and reject duplicate and incomplete locations" {
     try std.testing.expectError(error.InvalidArea, parse("version: 8\narea_title: Coast\narea_border: {\"title\":\"Quarry\",\"path\":[[0,0],[0,1]],\"side\":\"first\"}\n"));
 }
 
-// A row of cells as runs: `value*count`, with `_` for no water and covers by name.
 fn writeRow(out: anytype, comptime layer: terrain.Grid.Layer, row: anytype, j: usize, blank: std.meta.Elem(@TypeOf(row))) !void {
     const T = @TypeOf(blank);
     if (std.mem.allEqual(T, row, blank)) return;
@@ -1179,7 +1173,6 @@ test "incoming link updates preserve the rest of the map file exactly" {
 
 const scale_limits = [2]f32{ min_scale, max_scale };
 
-// Bounds for the numeric fields; the editor's gauges clamp to the same ones.
 pub fn limits(kind: Kind, field: Field) ?[2]f32 {
     if (kind == .location and (field == .w or field == .d)) return .{ 0.25, max_floor };
     if (kind.bridge()) return switch (field) {
@@ -1226,7 +1219,6 @@ pub fn accepted(p: Placement) bool {
     return !(p.kind == .arch and p.shape.top < masonry.archMinTop(p.shape.w));
 }
 
-// Pulls every value `accepted` checks, but the position, back inside its range; the angles wrap.
 pub fn clampFields(p: *Placement) void {
     p.yaw = @mod(p.yaw, 360);
     p.lean_dir = @mod(p.lean_dir, 360);
@@ -1288,7 +1280,7 @@ pub fn writeFile(w: *const World, dir: std.fs.Dir, path: []const u8) !void {
     try writeMap(w, dir, path, .replace);
 }
 
-const Publication = enum { create, replace };
+pub const Publication = enum { create, replace };
 
 fn writeMap(w: *const World, dir: std.fs.Dir, path: []const u8, publication: Publication) !void {
     if (builtin.is_test and !isTestMap(path)) return error.TestsWriteOnlyTestMaps;
@@ -1296,8 +1288,8 @@ fn writeMap(w: *const World, dir: std.fs.Dir, path: []const u8, publication: Pub
     try publishFile(dir, path, w, World.write, max_bytes, publication);
 }
 
-pub fn writeJsonAtomic(dir: std.fs.Dir, path: []const u8, value: anytype, limit: u64) !void {
-    try publishFile(dir, path, value, writeJson, limit, .replace);
+pub fn writeJsonAtomic(dir: std.fs.Dir, path: []const u8, value: anytype, limit: u64, publication: Publication) !void {
+    try publishFile(dir, path, value, writeJson, limit, publication);
 }
 
 fn writeJson(value: anytype, out: anytype) !void {
@@ -1355,7 +1347,6 @@ test "an oversized save preserves the readable map and an exact fit succeeds" {
     try std.testing.expectEqualStrings("Modified", saved.name.constSlice());
 }
 
-// `sub` inside the checkout when running from one, the app-data folder otherwise.
 pub fn storeDir(root: ?std.fs.Dir, sub: []const u8, create: bool) !std.fs.Dir {
     const r = root orelse return appDataDir(create);
     if (create) try r.makePath(sub);
@@ -1382,7 +1373,6 @@ pub const Store = struct {
         return std.fmt.bufPrint(buffer, map_files.path_format, .{name});
     }
 
-    // The store's name for the map file at `path`, or null when that file is not the one the name saves to.
     pub fn nameOf(s: *const Store, path: []const u8) ?[]const u8 {
         const name = std.fs.path.stem(path);
         var buffer: Path = undefined;
@@ -1487,10 +1477,7 @@ pub const Store = struct {
     pub fn saveLinked(s: *const Store, w: *const World, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) !void {
         const dest = renamed orelse source;
         const names = try s.list(gpa);
-        defer {
-            for (names) |name| gpa.free(name);
-            gpa.free(names);
-        }
+        defer map_files.freeNames(gpa, names);
         var root = try s.base(true);
         defer root.close();
         try root.makePath(dir_name);
@@ -1716,8 +1703,7 @@ test "listing maps reports an unusable worlds directory" {
     try tmp.dir.writeFile(.{ .sub_path = dir_name, .data = "" });
     const store = Store{ .root = tmp.dir };
     if (store.list(std.testing.allocator)) |names| {
-        defer std.testing.allocator.free(names);
-        for (names) |name| std.testing.allocator.free(name);
+        map_files.freeNames(std.testing.allocator, names);
         return error.ExpectedDirectoryError;
     } else |err| try std.testing.expect(err != error.FileNotFound);
 }
@@ -1814,6 +1800,27 @@ test "both loot placements round trip mixed items and arrow quantities" {
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 6\nat: chest 0 0 item=arrows,arrows\n"));
     try std.testing.expectError(error.Overflow, parse("version: 6\nat: chest 0 0 item=arrows*256\n"));
     try std.testing.expectError(error.MissingValue, parse("version: 6\nat: chest 0 0 item=arrows,\n"));
+}
+
+test "placed interactables round trip their Look overrides" {
+    var map = try parse(
+        "version: 8\n" ++
+            "at: chest 0 0 chestWood.red=200 chestTrim.blue=180\n" ++
+            "at: cracked_soul 2 0 pickupGlow.red=192\n" ++
+            "at: crystal 4 0 restCrystal.green=190 restGlow.blue=196\n" ++
+            "at: iron_gate 6 0 gateIron.red=156\n" ++
+            "at: vine_cave 8 0 caveStone.red=154 doorVines.green=162\n" ++
+            "at: ladder 10 0 ladderWood.red=148\n",
+    );
+    defer map.deinit();
+    const written = try map.text();
+    defer gpa.free(written);
+    var reopened = try parse(written);
+    defer reopened.deinit();
+    for (reopened.placements.items, map.placements.items) |after, before| {
+        try std.testing.expect(!after.tailoring.empty());
+        try std.testing.expect(after.same(before));
+    }
 }
 
 test "legacy terrain stays at its world coordinates inside the expanded floor" {

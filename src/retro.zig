@@ -468,7 +468,7 @@ pub const Screen = struct {
         }
         const window = Size.window();
         const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
-        s.presentLayer(settings, seconds, dest, 0, 0, 1, desaturation);
+        s.presentLayer(settings, seconds, dest, 0, 0, 1, desaturation, .white);
         if (direct) {
             rl.gl.rlDrawRenderBatchActive();
             rl.gl.rlEnableColorBlend();
@@ -477,14 +477,18 @@ pub const Screen = struct {
 
     pub fn presentAt(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle) void {
         const clock = seconds * title_speed;
-        s.presentLayer(settings, seconds, dest, @mod(clock, title_cycle), @mod(@floor(clock / title_cycle), 97), 1, 0);
+        s.presentLayer(settings, seconds, dest, @mod(clock, title_cycle), @mod(@floor(clock / title_cycle), 97), 1, 0, .white);
+    }
+
+    pub fn presentGraphic(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, opacity: f32) void {
+        s.presentLayer(settings, seconds, dest, 0, 0, 1, 0, rl.Color.white.fade(opacity));
     }
 
     pub fn presentDissolvingTitle(s: *Screen, dest: rl.Rectangle, progress: f32, opacity: f32) void {
-        s.presentLayer(&.{}, 0, dest, title_dissolved * @sqrt(progress), 0, opacity, 0);
+        s.presentLayer(&.{}, 0, dest, title_dissolved * @sqrt(progress), 0, opacity, 0, .white);
     }
 
-    fn presentLayer(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, phase: f32, seed: f32, opacity: f32, desaturation: f32) void {
+    fn presentLayer(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, phase: f32, seed: f32, opacity: f32, desaturation: f32, tint: rl.Color) void {
         const texture = s.target.?.texture;
         const source = rl.Rectangle.init(0, 0, @floatFromInt(texture.width), -@as(f32, @floatFromInt(texture.height)));
         const filtered = s.needsFilm(settings, desaturation);
@@ -501,7 +505,7 @@ pub const Screen = struct {
                 rl.setShaderValueTexture(film.shader, film.uniforms.get(.sceneDepth), s.target.?.depth);
             }
         }
-        rl.drawTexturePro(texture, source, dest, rl.Vector2.init(0, 0), 0, .white);
+        rl.drawTexturePro(texture, source, dest, rl.Vector2.init(0, 0), 0, tint);
         if (filtered) rl.endShaderMode();
     }
     pub fn deinit(s: *Screen) void {

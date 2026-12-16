@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const paper = @import("paper.zig");
 const masonry = @import("masonry.zig");
+const wardrobe = @import("wardrobe.zig");
 const V = rl.Vector3;
 const v = V.init;
 
@@ -30,6 +31,7 @@ pub const Pose = struct {
     turn: masonry.Turn = .{},
     open: f32 = 0,
     shadow_opacity: f32 = 1,
+    fitting: wardrobe.Fitting = .{},
 
     const Pen = paper.Figure(paper.Fixture);
 
@@ -53,14 +55,15 @@ pub const Pose = struct {
     }
 
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
-        const p = Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn }, .shadow_opacity = s.shadow_opacity };
+        const p = (Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn }, .shadow_opacity = s.shadow_opacity, .fitting = s.fitting }).painted(.chest_wood);
+        const trim = p.painted(.chest_trim);
         const w = half_width;
         const d = half_depth;
         const h = body_height;
         p.quad(v(-w, 0, d), v(w, 0, d), v(w, h, d), v(-w, h, d), wood);
         p.quad(v(-w, 0, -d), v(-w, h, -d), v(w, h, -d), v(w, 0, -d), wood);
         for ([_]f32{ -1, 1 }) |side| p.quad(v(side * w, 0, -d), v(side * w, 0, d), v(side * w, h, d), v(side * w, h, -d), wood);
-        p.quad(v(-w, 0.08, -d), v(w, 0.08, -d), v(w, 0.08, d), v(-w, 0.08, d), hollow);
+        p.banded(0).quad(v(-w, 0.08, -d), v(w, 0.08, -d), v(w, 0.08, d), v(-w, 0.08, d), hollow);
         for ([_]f32{ 0.15, 0.3 }) |y| {
             p.quad(v(-w, y - seam_half, d + proud), v(w, y - seam_half, d + proud), v(w, y + seam_half, d + proud), v(-w, y + seam_half, d + proud), seam);
             for ([_]f32{ -1, 1 }) |side| {
@@ -69,7 +72,7 @@ pub const Pose = struct {
             }
         }
         const latch = 0.06;
-        p.quad(v(-latch, h - 0.12, d + 2 * proud), v(latch, h - 0.12, d + 2 * proud), v(latch, h, d + 2 * proud), v(-latch, h, d + 2 * proud), gold);
+        trim.quad(v(-latch, h - 0.12, d + 2 * proud), v(latch, h - 0.12, d + 2 * proud), v(latch, h, d + 2 * proud), v(-latch, h, d + 2 * proud), gold);
         p.quad(v(-0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.045, d + 3 * proud), v(-0.028, h - 0.045, d + 3 * proud), seam);
 
         for (0..dome_facets) |k| {
@@ -88,12 +91,12 @@ pub const Pose = struct {
         }
         const band = 0.07;
         const lip = 0.012;
-        s.lidQuad(p, v(-w - lip, h, d + lip), v(w + lip, h, d + lip), v(w + lip, h + band, d + lip), v(-w - lip, h + band, d + lip), gold);
+        s.lidQuad(trim, v(-w - lip, h, d + lip), v(w + lip, h, d + lip), v(w + lip, h + band, d + lip), v(-w - lip, h + band, d + lip), gold);
         for ([_]f32{ -1, 1 }) |side| {
             const x = side * (w + lip);
-            s.lidQuad(p, v(x, h, -d - lip), v(x, h, d + lip), v(x, h + band, d + lip), v(x, h + band, -d - lip), gold);
+            s.lidQuad(trim, v(x, h, -d - lip), v(x, h, d + lip), v(x, h + band, d + lip), v(x, h + band, -d - lip), gold);
         }
-        s.lidQuad(p, v(-0.07, h, d + lip + proud), v(0.07, h, d + lip + proud), v(0.07, h + 0.075, d + lip + proud), v(-0.07, h + 0.075, d + lip + proud), gold);
+        s.lidQuad(trim, v(-0.07, h, d + lip + proud), v(0.07, h, d + lip + proud), v(0.07, h + 0.075, d + lip + proud), v(-0.07, h + 0.075, d + lip + proud), gold);
     }
 };
 
@@ -120,7 +123,8 @@ test "a chest's mesh is turned and placed by its pose" {
     for (mesh.vertices.items) |vertex| {
         lo = rl.math.vector3Min(lo, vertex.p);
         hi = rl.math.vector3Max(hi, vertex.p);
-        try std.testing.expectEqual(@as(f32, @import("ground_art.zig").plain_tag), vertex.uv.y);
+        const band = wardrobe.bandAt(vertex.uv.x);
+        try std.testing.expect(band == 0 or band == wardrobe.Part.chest_wood.band() or band == wardrobe.Part.chest_trim.band());
     }
     try std.testing.expectApproxEqAbs(@as(f32, 1), lo.y, 1e-5);
     try std.testing.expectApproxEqAbs(@as(f32, 1 + height), hi.y, 1e-5);

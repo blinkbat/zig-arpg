@@ -2,7 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const render_target = @import("render_target.zig");
 const driver = @import("driver.zig");
-const sim = @import("game.zig");
+const sim_time = @import("sim_time.zig");
 const world = @import("world.zig");
 
 pub const Stage = enum { update, sim, reveal, prep, shadows, world, water, figures, fires, foes, sky, film, overlay, present };
@@ -15,7 +15,7 @@ const fps = driver.frames_per_second;
 const budget_ns: u64 = std.time.ns_per_s / fps;
 const slow_share = 1.5;
 const slow_ns: u64 = @intFromFloat(slow_share * @as(f64, @floatFromInt(budget_ns)));
-const steady_ticks: u8 = @intFromFloat(@round(driver.frame_dt / sim.tick));
+const steady_ticks: u8 = @intFromFloat(@round(driver.frame_dt / sim_time.tick));
 const judder_window = fps;
 const judder_frames = 3;
 const before_slow = 2 * fps;
@@ -31,6 +31,7 @@ pub const mark_key: rl.KeyboardKey = .f8;
 
 comptime {
     std.debug.assert(before_mark + after <= longest);
+    std.debug.assert(judder_window + gpu_lag + 1 < ring);
 }
 
 pub const Frame = struct {
@@ -91,6 +92,7 @@ pub const Watch = struct {
     origin: u64 = 0,
     frame_start: u64 = 0,
     last_mark: u64 = 0,
+    irregular_frames: usize = 0,
     juddering: bool = false,
     pending: ?Pending = null,
     found: [@typeInfo(Reason).@"enum".fields.len]u32 = @splat(0),
@@ -131,7 +133,6 @@ pub const Watch = struct {
         w.open().marked = true;
     }
 
-    // Ends the open frame at `t`. A capture comes back once its last frame is `gpu_lag` frames old.
     pub fn closeAt(w: *Watch, t: u64, allocator: std.mem.Allocator) !?Capture {
         w.lapAt(.present, t);
         const n = w.next;
@@ -148,7 +149,9 @@ pub const Watch = struct {
         const f = w.get(e);
         if (f.span > w.worst.span) w.worst = f.*;
         if (f.span > slow_ns) w.trigger(e, .slow);
-        const shaky = w.irregularCount(e) >= judder_frames;
+        if (e >= judder_window and w.get(e - judder_window).irregular()) w.irregular_frames -= 1;
+        if (f.irregular()) w.irregular_frames += 1;
+        const shaky = w.irregular_frames >= judder_frames;
         if (shaky and !w.juddering) w.trigger(e, .judder);
         w.juddering = shaky;
         if (f.marked) w.trigger(e, .marked);
@@ -184,14 +187,6 @@ pub const Watch = struct {
         for (frames, first..) |*out, k| out.* = w.get(k).*;
         return .{ .first = first, .first_trigger = p.first_trigger, .frames = frames, .triggers = p.triggers, .unlisted = p.unlisted,
             .marks_before = if (w.pending) |pending| pending.first_trigger else end };
-    }
-
-    fn irregularCount(w: *Watch, e: u64) usize {
-        var n: usize = 0;
-        for ((e + 1) -| judder_window..e + 1) |k| {
-            if (w.get(k).irregular()) n += 1;
-        }
-        return n;
     }
 
     fn trigger(w: *Watch, e: u64, reason: Reason) void {
@@ -684,6 +679,30 @@ test "irregular tick counts at a steady frame time are judder; steady ticks are 
         }
         try std.testing.expectEqual(@as(usize, @intFromBool(shaky)), found);
     }
+}
+
+test "judder rearms as irregular frames age out across a ring wrap" {
+    const w = try std.testing.allocator.create(Watch);
+    defer std.testing.allocator.destroy(w);
+    var t: u64 = 0;
+    w.begin(t);
+    const first_burst = ring - 2;
+    const second_burst = first_burst + judder_window + 1;
+    var found: std.BoundedArray(Trigger, 2) = .{};
+    for (0..second_burst + judder_frames + after + gpu_lag) |n| {
+        const irregular = (n >= first_burst and n < first_burst + judder_frames) or
+            (n >= second_burst and n < second_burst + judder_frames);
+        const ticks = if (irregular) steady_ticks - 1 else steady_ticks;
+        if (try steadyFrame(w, &t, test_frame, ticks)) |c| {
+            defer std.testing.allocator.free(c.frames);
+            try found.appendSlice(c.triggers.constSlice());
+        }
+    }
+    const expected = [_]Trigger{
+        .{ .frame = first_burst + judder_frames - 1, .reason = .judder },
+        .{ .frame = second_burst + judder_frames - 1, .reason = .judder },
+    };
+    try std.testing.expectEqualSlices(Trigger, &expected, found.constSlice());
 }
 
 test "the verdict highlights the GPU timeline when its draw interval exceeds the budget" {

@@ -85,7 +85,6 @@ pub const Style = union(enum) {
         return if (std.meta.eql(own, Rows(m){})) null else @unionInit(Style, @tagName(m), own);
     }
 
-    // The style with one row stepped through its options, "follow the shared recipe" sitting between the last and the first.
     pub fn stepped(style: ?Style, model: Model, row: usize, forward: bool) ?Style {
         switch (model) {
             inline else => |m| {
@@ -119,7 +118,6 @@ pub const Style = union(enum) {
         }
     }
 
-    // The row's option as the placement grows it, and whether the placement sets it itself.
     pub fn shown(style: ?Style, recipes: Recipes, model: Model, row: usize, buf: []u8) Shown {
         switch (model) {
             inline else => |m| {

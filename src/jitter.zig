@@ -2,6 +2,7 @@ const std = @import("std");
 const world = @import("world.zig");
 const scenery = @import("scenery.zig");
 const arena = @import("arena.zig");
+const buckets = @import("arena_buckets.zig");
 const terrain = arena.terrain;
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
@@ -75,7 +76,6 @@ pub fn bounds(kind: Kind) Bounds {
     };
 }
 
-// Ruins are sized by their shape, so every stone stays one size across ruins.
 pub fn defaultShape(kind: Kind) world.Shape {
     @setEvalBranchQuota(5000);
     return switch (kind) {
@@ -185,6 +185,10 @@ const Extent = struct {
     fn overlaps(a: Extent, b: Extent) bool {
         return a.lo_x <= b.hi_x and b.lo_x <= a.hi_x and a.lo_z <= b.hi_z and b.lo_z <= a.hi_z;
     }
+
+    fn rect(e: Extent) buckets.Rect {
+        return .{ .x0 = e.lo_x, .x1 = e.hi_x, .z0 = e.lo_z, .z1 = e.hi_z };
+    }
 };
 
 pub const tuft_radius: f32 = 0.15;
@@ -278,7 +282,7 @@ test "cliff footprints at the positive floor edge use the last cell on the map" 
     var inside = edge;
     inside.x -= terrain.cell / 2;
     _ = try map.add(edge);
-    var standing = try Standing.init(std.testing.allocator, &map, &.{});
+    var standing = try Standing.init(std.testing.allocator, &map, &.{}, 1);
     defer standing.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(Refusal.overlap, check(&map, inside, &.{}));
@@ -287,7 +291,6 @@ test "cliff footprints at the positive floor edge use the last cell on the map" 
 
 const samples = 20;
 
-// The share of `next`'s footprint that `existing` already covers, sampled on a grid over each shape.
 fn coverage(existing: []const Shape, next: []const Shape) f32 {
     var inside: f64 = 0;
     var total: f64 = 0;
@@ -371,7 +374,6 @@ const Candidate = struct {
     }
 };
 
-// `ignore` lists ids that move with the candidate, such as the rest of a dragged selection.
 pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32) Refusal {
     const floor = map.floor();
     const mine = switch (Candidate.of(LiveCount{ .map = map }, candidate, floor)) {
@@ -389,24 +391,57 @@ pub fn check(map: *const world.World, candidate: Placement, ignore: []const u32)
     return .ok;
 }
 
-// The map's footprints, built once for checking many candidates that all move together.
 pub const Standing = struct {
     entries: std.ArrayListUnmanaged(Entry) = .{},
     shapes: std.ArrayListUnmanaged(Shape) = .{},
     ignored: []u32 = &.{},
     census: Census = .{},
     floor: world.Floor = world.largest_floor,
+    grid: ?*Grid = null,
 
-    const Entry = struct { id: u32, reach: Extent, first: usize, end: usize };
+    const min_indexed = 128;
+    const max_indexed = 4096;
+    const min_indexed_checks = 16;
+    const Grid = buckets.Buckets(max_indexed);
 
-    pub fn init(allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !Standing {
+    const Entry = struct {
+        id: u32,
+        reach: Extent,
+        first: usize,
+        end: usize,
+
+        fn rect(entry: Entry) buckets.Rect {
+            return entry.reach.rect();
+        }
+    };
+
+    const Overlap = struct {
+        standing: *const Standing,
+        mine: *const Candidate,
+        id: u32,
+
+        fn hit(q: Overlap, i: usize) bool {
+            const entry = &q.standing.entries.items[i];
+            return entry.id != q.id and q.mine.reach.overlaps(entry.reach) and
+                q.mine.sitsIn(q.standing.shapes.items[entry.first..entry.end]);
+        }
+    };
+
+    pub fn init(allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32, checks: usize) !Standing {
         var s = Standing{};
         errdefer s.deinit(allocator);
-        try s.refill(allocator, map, ignore);
+        try s.load(allocator, map, ignore);
+        if (checks >= min_indexed_checks) s.buildGrid(allocator);
         return s;
     }
 
     pub fn refill(s: *Standing, allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !void {
+        try s.load(allocator, map, ignore);
+        s.buildGrid(allocator);
+    }
+
+    fn load(s: *Standing, allocator: std.mem.Allocator, map: *const world.World, ignore: []const u32) !void {
+        if (s.grid) |grid| grid.built = false;
         try s.entries.ensureTotalCapacity(allocator, map.placements.items.len);
         if (s.ignored.len < ignore.len) {
             allocator.free(s.ignored);
@@ -431,6 +466,12 @@ pub const Standing = struct {
         }
     }
 
+    fn buildGrid(s: *Standing, allocator: std.mem.Allocator) void {
+        if (s.entries.items.len < min_indexed or s.entries.items.len > max_indexed) return;
+        if (s.grid == null) s.grid = allocator.create(Grid) catch return;
+        s.grid.?.build(s.entries.items, Entry.rect);
+    }
+
     fn orderId(id: u32, item: u32) std.math.Order {
         return std.math.order(id, item);
     }
@@ -439,6 +480,7 @@ pub const Standing = struct {
         s.entries.deinit(allocator);
         s.shapes.deinit(allocator);
         allocator.free(s.ignored);
+        if (s.grid) |grid| allocator.destroy(grid);
         s.* = .{};
     }
 
@@ -447,10 +489,11 @@ pub const Standing = struct {
             .done => |r| return r,
             .foot => |c| c,
         };
-        for (s.entries.items) |entry| {
-            if (entry.id == candidate.id or !mine.reach.overlaps(entry.reach)) continue;
-            if (mine.sitsIn(s.shapes.items[entry.first..entry.end])) return .overlap;
+        const overlap = Overlap{ .standing = s, .mine = &mine, .id = candidate.id };
+        if (s.grid) |grid| {
+            return if (grid.anyNear(mine.reach.rect(), 0, s.entries.items.len, overlap, Overlap.hit)) .overlap else .ok;
         }
+        for (0..s.entries.items.len) |i| if (overlap.hit(i)) return .overlap;
         return .ok;
     }
 };
@@ -522,16 +565,18 @@ test "footprints built once for a moving group refuse exactly what a fresh check
     const kinds = [_]Kind{ .tree, .arch, .grass, .rock, .pier, .gate, .brazier, .bush };
     var moving: std.ArrayListUnmanaged(u32) = .{};
     defer moving.deinit(std.testing.allocator);
-    for (0..120) |i| {
+    for (0..180) |i| {
         const at = [2]f32{ random.float(f32) * 16 - 8, random.float(f32) * 16 - 8 };
         const id = try map.add(roll(kinds[i % kinds.len], random, at[0], at[1]));
         if (i % 5 == 0) try moving.append(std.testing.allocator, id);
     }
-    var standing = try Standing.init(std.testing.allocator, &map, &.{});
+    var standing = try Standing.init(std.testing.allocator, &map, &.{}, 400);
     defer standing.deinit(std.testing.allocator);
     try standing.refill(std.testing.allocator, &map, moving.items);
-    var still_standing = try Standing.init(std.testing.allocator, &map, &.{});
+    try std.testing.expect(standing.grid.?.built);
+    var still_standing = try Standing.init(std.testing.allocator, &map, &.{}, 1);
     defer still_standing.deinit(std.testing.allocator);
+    try std.testing.expect(still_standing.grid == null);
     var refused: usize = 0;
     for (0..400) |i| {
         var p = roll(kinds[i % kinds.len], random, random.float(f32) * 16 - 8, random.float(f32) * 16 - 8);
@@ -543,6 +588,12 @@ test "footprints built once for a moving group refuse exactly what a fresh check
         try std.testing.expectEqual(check(&map, p, &.{}), still_standing.check(p));
     }
     try std.testing.expect(refused > 0);
+    for (map.placements.items.len..Standing.max_indexed + 1) |_| {
+        _ = try map.add(.{ .kind = .grass, .x = 15, .z = 15 });
+    }
+    try standing.refill(std.testing.allocator, &map, &.{});
+    try std.testing.expect(!standing.grid.?.built);
+    try std.testing.expectEqual(Refusal.overlap, standing.check(.{ .kind = .grass, .x = 15, .z = 15 }));
 }
 
 test "a census refuses exactly what counting the map refuses" {

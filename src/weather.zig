@@ -57,6 +57,7 @@ const Salt = enum(u32) {
     fog_density = 127,
     rain_ramp = 131,
     cloud = 137,
+    flock_direction = 139,
     flock_shade = 0x100,
     beams = 0x200,
 };
@@ -208,7 +209,6 @@ pub const Weather = struct {
         return w.placeWindow(duration, 0.12, 0.81, Salt.fog_start);
     }
 
-    // Places a window of `duration` at a seeded share, between `lo` and `hi`, of the spell's spare time.
     fn placeWindow(w: Weather, duration: f32, lo: f32, hi: f32, salt: Salt) WeatherWindow {
         const start = (w.duration - duration) * std.math.lerp(lo, hi, unit(salted(w.seed, salt)));
         return .{ .start = start, .duration = duration };
@@ -613,7 +613,7 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
     const t = w.age / w.duration;
     const opacity = calc.ramp(@min(w.age, w.duration - w.age), 0, bird.fade_time);
     const f = vary(Flock, flock_bounds, w.seed);
-    const direction: f32 = if (unit(w.seed) < 0.5) -1 else 1;
+    const direction: f32 = if (unit(salted(w.seed, Salt.flock_direction)) < 0.5) -1 else 1;
     const count = 1 + @as(usize, @intFromFloat(flyover_slots * unit(salted(w.seed, Salt.flock_count))));
     for (0..count) |i| {
         const n: f32 = @floatFromInt(i);
@@ -718,6 +718,7 @@ test "seeded showers build and ease along different routes with scattered flocks
     var easing: usize = 0;
     var flocks: usize = 0;
     var no_flock: usize = 0;
+    var eastbound: usize = 0;
     for (0..500) |_| {
         const previous = w.phase;
         w.advance(w.duration - w.age, v(1, 2, 3));
@@ -732,7 +733,10 @@ test "seeded showers build and ease along different routes with scattered flocks
         if (previous == .clearing) {
             if (w.phase == .birds) flocks += 1 else no_flock += 1;
         }
-        if (w.phase == .birds) try std.testing.expectEqual(Phase.clearing, previous);
+        if (w.phase == .birds) {
+            try std.testing.expectEqual(Phase.clearing, previous);
+            if (flyover(w)[0].?.yaw > 0) eastbound += 1;
+        }
         if (w.phase == .clearing) try std.testing.expect(previous.rainy());
         w.advance(w.duration / 2, w.anchor);
         const landing = w.landing();
@@ -742,6 +746,7 @@ test "seeded showers build and ease along different routes with scattered flocks
     try std.testing.expect(moderate > 0 and moderate < light);
     try std.testing.expect(storms > 0 and storms < moderate);
     try std.testing.expect(easing > 0 and flocks > 0 and no_flock > flocks);
+    try std.testing.expect(eastbound > 0 and eastbound < flocks);
 }
 
 test "overcast builds through stronger rain and fades after the storm" {

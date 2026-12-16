@@ -7,17 +7,18 @@ const navigation = @import("arena_navigation.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const frame_watch = @import("frame_watch.zig");
+const hero_action = @import("hero_action.zig");
 
 const cycle_seconds: f32 = 8 * 60 + 30;
 pub const frames_per_second = 60;
 pub const frame_dt: f32 = 1.0 / @as(f32, frames_per_second);
 pub const max_frame_dt: f32 = 0.1;
 pub const new_game_phase = vision.phaseAtHour(9);
-const continuous_controls = [_]sim.Input.Field{ .move, .run, .aim, .guard, .heavy_held };
+const continuous_controls = [_]hero_action.Input.Field{ .move, .run, .aim, .guard, .heavy_held };
 const ordinary_controls = blk: {
-    var fields = continuous_controls ++ sim.Input.latched_presses ++ sim.Input.toggled_presses ++ [_]sim.Input.Field{undefined} ** sim.Input.combat_presses.len;
-    for (sim.Input.combat_presses, fields[fields.len - sim.Input.combat_presses.len ..]) |press, *field| field.* = press.field;
-    var buffered = std.EnumSet(sim.Input.Field).initEmpty();
+    var fields = continuous_controls ++ hero_action.Input.latched_presses ++ hero_action.Input.toggled_presses ++ [_]hero_action.Input.Field{undefined} ** hero_action.Input.combat_presses.len;
+    for (hero_action.Input.combat_presses, fields[fields.len - hero_action.Input.combat_presses.len ..]) |press, *field| field.* = press.field;
+    var buffered = std.EnumSet(hero_action.Input.Field).initEmpty();
     for (fields) |field| {
         if (buffered.contains(field)) @compileError("The driver buffers Input." ++ @tagName(field) ++ " more than once");
         buffered.insert(field);
@@ -48,15 +49,14 @@ test "the play clock advances by elapsed time and wraps a six-hour jump" {
 
 pub const Driver = struct {
     lag: f32 = 0,
-    pending: sim.Input = .{},
+    pending: hero_action.Input = .{},
 
     pub fn pause(d: *Driver, g: *sim.Game) void {
         d.* = .{};
-        g.motor_low = 0;
-        g.motor_high = 0;
+        g.feel.stillMotors();
     }
 
-    pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: sim.Input, advance_clock: bool, map: ?*const world.World, area: *arena.Arena) void {
+    pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: hero_action.Input, advance_clock: bool, map: ?*const world.World, area: *arena.Arena) void {
         if (g.tutorialPauses()) return d.pause(g);
         frame_watch.lap(.update);
         phase.* = passTime(phase.*, elapsed, advance_clock);
@@ -66,9 +66,9 @@ pub const Driver = struct {
         d.advance(g, elapsed, input, scripted, area);
     }
 
-    fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: sim.Input, map: ?*const world.World, area: *arena.Arena) void {
+    fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: hero_action.Input, map: ?*const world.World, area: *arena.Arena) void {
         d.lag += @min(elapsed, max_frame_dt);
-        inline for (comptime std.enums.values(sim.Input.Field)) |field| {
+        inline for (comptime std.enums.values(hero_action.Input.Field)) |field| {
             if (comptime ordinary_controls.contains(field)) continue;
             switch (field) {
                 .heavy_release_aim => if (d.pending.heavy_release_aim == null and d.pending.heavy_held and !input.heavy_held) {
@@ -84,7 +84,7 @@ pub const Driver = struct {
                     d.pending.cycle_target = input.cycle_target;
                 },
                 .combat_press => if (input.requestedAction() != .idle) {
-                    inline for (sim.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
+                    inline for (hero_action.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
                     d.pending.combat_press = .{
                         .direction = calc.directionOrFacing(input.combatDirection(), g.face),
                         .moving_roll = input.movingRoll(),
@@ -93,13 +93,13 @@ pub const Driver = struct {
                 else => @compileError("The driver must buffer Input." ++ @tagName(field)),
             }
         }
-        var held = sim.Input{};
+        var held = hero_action.Input{};
         inline for (continuous_controls) |field| {
             const name = @tagName(field);
             @field(held, name) = @field(input, name);
             if (field != .aim or !d.pending.guard_pressed) @field(d.pending, name) = @field(held, name);
         }
-        inline for (sim.Input.toggled_presses) |press| {
+        inline for (hero_action.Input.toggled_presses) |press| {
             const name = @tagName(press);
             if (@field(input, name)) @field(d.pending, name) = !@field(d.pending, name);
         }
@@ -107,7 +107,7 @@ pub const Driver = struct {
             const aim = input.facingDirection();
             d.pending.aim = calc.directionOrFacing(aim, g.face);
         }
-        inline for (sim.Input.latched_presses) |press| {
+        inline for (hero_action.Input.latched_presses) |press| {
             const name = @tagName(press);
             @field(d.pending, name) = @field(d.pending, name) or @field(input, name);
         }
@@ -171,11 +171,11 @@ test "a flask cycle press is buffered until a tick and handled once" {
     g.mana = 0;
 
     d.advance(&g, sim.tick / 2, .{ .cycle_flask = true }, null, area);
-    try std.testing.expectEqual(sim.Flask.life, g.selected_flask);
+    try std.testing.expectEqual(hero_action.Flask.life, g.selected_flask);
     d.advance(&g, 2 * sim.tick, .{ .drink_flask = true }, null, area);
-    try std.testing.expectEqual(sim.Flask.mana, g.selected_flask);
-    try std.testing.expectEqual(sim.Flask.mana, g.drinking.?);
-    for (0..sim.ticksOf(sim.drink_time)) |_| d.advance(&g, sim.tick, .{}, null, area);
+    try std.testing.expectEqual(hero_action.Flask.mana, g.selected_flask);
+    try std.testing.expectEqual(hero_action.Flask.mana, g.drinking.?);
+    for (0..sim.ticksOf(hero_action.drink_time)) |_| d.advance(&g, sim.tick, .{}, null, area);
     try std.testing.expectEqual(@as(u8, 0), g.flaskCharges(.mana));
 }
 
@@ -190,7 +190,7 @@ pub fn initialCharacter(map_name: []const u8) sim.progression.Character {
 pub fn restoreStartingCharacter(g: *sim.Game, character: sim.progression.Character) void {
     g.restoreCharacter(character);
     g.lantern = true;
-    g.arrows = if (character.gear_access == .all) sim.starting_arrows else 0;
+    g.arrows = if (character.gear_access == .all) hero_action.starting_arrows else 0;
 }
 
 pub fn freshGame(phase: f32, area: *arena.Arena) sim.Game {
@@ -330,7 +330,7 @@ test "the driver shows area titles on a map without script triggers" {
     try std.testing.expectEqualStrings("A scripted title", g.script.title.?.text.items());
 }
 
-test "the quarry gate shows the destination title after each ladder crossing settles" {
+test "the basin gate shows the destination title after each ladder crossing settles" {
     var map = try world.loadBundled("start");
     defer map.deinit();
     const area = try arena.Arena.create();
@@ -338,7 +338,7 @@ test "the quarry gate shows the destination title after each ladder crossing set
     try area.loadPlayableWithRecipes(&map, null, (@import("wardrobe.zig").Looks{}).generators);
     const ladder = for (area.groundMap().ladders.constSlice()) |l| {
         if (l.x == 13.75 and l.z == -63.5) break l;
-    } else return error.MissingQuarryLadder;
+    } else return error.MissingBasinLadder;
     try std.testing.expect(ladder.usable);
 
     var g = sim.Game.fresh(area);
@@ -346,8 +346,8 @@ test "the quarry gate shows the destination title after each ladder crossing set
     g.clearFoes();
     g.pos = ladder.endpoint(.top);
     var d = Driver{};
-    const up = sim.Input{ .move = sim.v(0, 0, -1) };
-    const down = sim.Input{ .move = sim.v(0, 0, 1) };
+    const up = hero_action.Input{ .move = sim.v(0, 0, -1) };
+    const down = hero_action.Input{ .move = sim.v(0, 0, 1) };
 
     d.advance(&g, sim.tick, .{ .interact = true }, &map, area);
     try std.testing.expect(g.climb != null);
@@ -374,7 +374,7 @@ test "the quarry gate shows the destination title after each ladder crossing set
         }
         for (0..3) |_| d.advance(&g, sim.tick, .{}, &map, area);
         const title = g.script.title orelse return error.MissingLandingTitle;
-        try std.testing.expectEqualStrings(if (ascending) "Murkwater Quarry" else "Mirevein Coast", title.text.items());
+        try std.testing.expectEqualStrings(if (ascending) "Murkwater Basin" else "Mirevein Coast", title.text.items());
         g.script.title = null;
     }
 }
@@ -465,9 +465,9 @@ test "a held cave-in allows just enough movement to clear a blocked landing" {
     for (0..sim.ticksOf(arena.DropBoulder.fall_time + 0.1)) |_| d.advance(&g, sim.tick, .{}, &map, area);
     try std.testing.expectEqual(.pending, area.boulderState(id));
     try std.testing.expect(!g.script.flags.isSet(0));
-    g.action = .roll;
+    g.current.action = .roll;
     d.advance(&g, sim.tick, .{ .move = move, .roll = true }, &map, area);
-    try std.testing.expectEqual(.idle, g.action);
+    try std.testing.expectEqual(.idle, g.current.action);
     for (0..sim.ticksOf(2)) |_| {
         d.advance(&g, sim.tick, .{ .move = move }, &map, area);
         if (g.script.flags.isSet(0)) break;
@@ -563,7 +563,7 @@ test "the first cave seals the approach before the Wanderer reacts" {
             saw_turn = true;
         }
         if (!boulder.landed() and boulder.pose(area.groundMap()).foot.x > -9.45) saw_motion = true;
-        felt_impact = felt_impact or g.shake > 0.3;
+        felt_impact = felt_impact or g.feel.shake > 0.3;
         for (&g.fx.particles) |*p| if (p.life > 0) {
             effects.insert(p.kind);
         };
@@ -658,9 +658,9 @@ test "a sub-tick attack preserves its direction and is spent once" {
     var g = sim.Game.fresh(area);
     defer g.deinit();
     d.advance(&g, sim.tick * 0.4, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
-    try std.testing.expectEqual(.idle, g.action);
+    try std.testing.expectEqual(.idle, g.current.action);
     d.advance(&g, sim.tick * 0.7, .{}, null, area);
-    try std.testing.expectEqual(.swing, g.action);
+    try std.testing.expectEqual(.swing, g.current.action);
     try std.testing.expect(g.face.x > 0.99 and !d.pending.attack);
 }
 
@@ -671,9 +671,9 @@ test "a sub-tick bow swap reaches the next attack once across catch-up ticks" {
     defer g.deinit();
     var d = Driver{};
     d.advance(&g, sim.tick * 0.3, .{ .swap_weapon = true }, null, area);
-    try std.testing.expectEqual(sim.Weapon.sword, g.weapon());
+    try std.testing.expectEqual(hero_action.Weapon.sword, g.weapon());
     d.advance(&g, sim.tick * 2.2, .{ .attack = true }, null, area);
-    try std.testing.expect(g.weapon() == .bow and g.action == .quick_shot and !d.pending.swap_weapon);
+    try std.testing.expect(g.weapon() == .bow and g.current.action == .quick_shot and !d.pending.swap_weapon);
 }
 
 test "a charged bow sees held input on every catch-up tick and fires on release" {
@@ -685,12 +685,12 @@ test "a charged bow sees held input on every catch-up tick and fires on release"
     var d = Driver{};
     d.advance(&g, sim.tick / 2, .{ .heavy = true, .heavy_held = true }, null, area);
     for (0..20) |_| d.advance(&g, max_frame_dt, .{ .heavy_held = true }, null, area);
-    try std.testing.expect(g.action == .charged_shot and g.holdsCharge() and g.arrows == 2);
+    try std.testing.expect(g.current.action == .charged_shot and g.holdsCharge() and g.arrows == 2);
     d.lag = 0;
     d.advance(&g, sim.tick * 0.35, .{ .aim = sim.v(1, 0, 0) }, null, area);
     try std.testing.expect(g.arrows == 2);
     d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .heavy_held = true }, null, area);
-    try std.testing.expect(!g.holdsCharge() and g.arrows == 1 and g.queued == .charged_shot);
+    try std.testing.expect(!g.holdsCharge() and g.arrows == 1 and g.queue.action == .charged_shot);
     try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
 }
 
@@ -705,7 +705,7 @@ test "an off-hand tap commits the cast even if the next press is held" {
     var d = Driver{};
     d.advance(&g, sim.tick * 0.4, .{ .guard = true, .guard_pressed = true }, null, area);
     d.advance(&g, sim.tick * 0.7, .{ .guard_release_aim = sim.v(1, 0, 0) }, null, area);
-    try std.testing.expect(g.action == .cast and !g.holdsCharge());
+    try std.testing.expect(g.current.action == .cast and !g.holdsCharge());
     try std.testing.expectApproxEqAbs(@as(f32, 1), g.face.x, 0.001);
     d.advance(&g, sim.tick, .{ .guard = true, .guard_pressed = true }, null, area);
     d.advance(&g, max_frame_dt, .{ .guard = true }, null, area);
@@ -724,7 +724,7 @@ test "a later guard press leaves a buffered strike aimed at its target" {
     defer g.deinit();
     d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, null, area);
-    try std.testing.expectEqual(.swing, g.action);
+    try std.testing.expectEqual(.swing, g.current.action);
     try std.testing.expect(g.face.x > 0.99);
 }
 
@@ -736,9 +736,9 @@ test "an unaffordable strike stays queued toward its target while guarding elsew
     defer g.deinit();
     d.advance(&g, sim.tick * 0.3, .{ .attack = true, .aim = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.8, .{ .guard_pressed = true, .aim = sim.v(0, 0, -1) }, null, area);
-    try std.testing.expectEqual(.idle, g.action);
-    try std.testing.expectEqual(.swing, g.queued);
-    try std.testing.expect(g.queue_direction.x > 0.99 and g.guard and g.face.z < -0.99);
+    try std.testing.expectEqual(.idle, g.current.action);
+    try std.testing.expectEqual(.swing, g.queue.action);
+    try std.testing.expect(g.queue.direction.x > 0.99 and g.guard and g.face.z < -0.99);
 }
 
 test "latest combat sample wins and simultaneous attacks keep simulation priority" {
@@ -749,7 +749,7 @@ test "latest combat sample wins and simultaneous attacks keep simulation priorit
     defer g.deinit();
     d.advance(&g, sim.tick * 0.3, .{ .roll = true, .move = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.8, .{ .heavy = true, .attack = true, .aim = sim.v(0, 0, -1) }, null, area);
-    try std.testing.expectEqual(.heavy, g.action);
+    try std.testing.expectEqual(.heavy, g.current.action);
     try std.testing.expect(g.face.z < -0.99);
 }
 
@@ -761,7 +761,7 @@ test "a stationary roll uses the target acquired in the same tick" {
     defer g.deinit();
     g.foes[0].pos = sim.v(2, 0, 0);
     d.advance(&g, sim.tick, .{ .toggle_lock = true, .roll = true }, null, area);
-    try std.testing.expect(g.target == 0 and g.action == .roll and g.roll_heading.x > 0.99);
+    try std.testing.expect(g.target == 0 and g.current.action == .roll and g.current.roll_heading.x > 0.99);
 }
 
 test "a sub-tick sideways dodge keeps its direction under lock" {
@@ -772,6 +772,6 @@ test "a sub-tick sideways dodge keeps its direction under lock" {
     defer g.deinit();
     d.advance(&g, sim.tick * 0.4, .{ .roll = true, .move = sim.v(1, 0, 0) }, null, area);
     d.advance(&g, sim.tick * 0.7, .{}, null, area);
-    try std.testing.expectEqual(.roll, g.action);
+    try std.testing.expectEqual(.roll, g.current.action);
     try std.testing.expect(g.face.x > 0.99);
 }

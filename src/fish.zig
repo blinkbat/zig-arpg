@@ -7,13 +7,12 @@ const paper = @import("paper.zig");
 const vision = @import("vision.zig");
 const Region = @import("render_target.zig").OrthoProjection;
 const terrain = arena.terrain;
-const tick = @import("game.zig").tick;
+const tick = @import("sim_time.zig").tick;
 const V = rl.Vector3;
 const v = V.init;
 
 pub const max_fish = 6;
 const min_fish = 3;
-// The school darts about inside this reach of where it was placed.
 pub const tether: f32 = 1.8;
 const spread: f32 = 0.4;
 const dash_speed: f32 = 2.4;
@@ -50,7 +49,6 @@ pub const School = struct {
     random: std.Random.DefaultPrng,
     fish: std.BoundedArray(Fish, max_fish) = .{},
 
-    // A school placed on dry ground has nowhere to swim.
     pub fn spawn(p: world.Placement, ground: *const terrain.Ground) ?School {
         if (!ground.wet(p.x, p.z)) return null;
         var random = p.prng();
@@ -185,7 +183,6 @@ fn bedY(ground: *const terrain.Ground, at: [2]f32) f32 {
     return arena.floor_y + ground.rise(at[0], at[1]);
 }
 
-// Warm hues and the odd silver school stand out against the water's blues and greens.
 fn scaleColor(r: std.Random, hue: f32, silver: bool) u24 {
     const h = @mod(hue + calc.between(r, -18, 18), 360);
     const sat = if (silver) calc.between(r, 0.05, 0.18) else calc.between(r, 0.5, 0.85);
@@ -309,7 +306,7 @@ test "a school only spawns in water and darts about within its tether without le
     var dashes: usize = 0;
     var was_resting = s.rest > 0;
     const seconds = 60;
-    for (0..@import("game.zig").ticksOf(seconds)) |_| {
+    for (0..@import("sim_time.zig").ticksOf(seconds)) |_| {
         s.update(ground);
         farthest = @max(farthest, @sqrt((s.center[0] - 4) * (s.center[0] - 4) + (s.center[1] - 4) * (s.center[1] - 4)));
         dashes += @intFromBool(was_resting and s.rest <= 0);
@@ -341,7 +338,7 @@ test "a school cannot spawn or swim across a bank into a separate pond" {
 
     var school = School.spawn(.{ .kind = .fish, .x = home[0], .z = home[1], .scale = world.max_scale, .seed = 0 }, ground).?;
     try std.testing.expectEqual(home, school.fish.constSlice()[0].pos);
-    for (0..@import("game.zig").ticksOf(4)) |_| {
+    for (0..@import("sim_time.zig").ticksOf(4)) |_| {
         school.update(ground);
         for (school.fish.constSlice()) |fish| try std.testing.expect(fish.pos[1] < 1);
     }
@@ -392,7 +389,7 @@ test "a school whose dash is blocked by dry ground picks another target" {
     s.target = .{ -2, 0 };
     var dashes: usize = 0;
     var was_resting = false;
-    for (0..@import("game.zig").ticksOf(10)) |_| {
+    for (0..@import("sim_time.zig").ticksOf(10)) |_| {
         s.update(ground);
         dashes += @intFromBool(was_resting and s.rest <= 0);
         was_resting = s.rest > 0;
@@ -417,7 +414,7 @@ test "fish on a shallow ramp stay between the ramp and the surface" {
     try std.testing.expect(ground.submergedSegment(.{ shore - 0.02, 0.25 }, .{ shore, 0.25 }));
     try std.testing.expect(!ground.submergedSegment(.{ shore - 0.02, 0.25 }, .{ shore + 0.02, 0.25 }));
 
-    const sim = @import("game.zig");
+    const sim = @import("sim_time.zig");
     var school = School.spawn(.{ .kind = .fish, .x = shore, .z = 0.25, .seed = 3 }, ground).?;
     for (0..sim.ticksOf(10)) |_| {
         for (school.fish.constSlice()) |f| {

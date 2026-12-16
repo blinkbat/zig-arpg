@@ -39,6 +39,7 @@ pub const Panel = enum {
     strata,
 
     fn available(part: Part) []const Panel {
+        if (part.colorOnly()) return &.{.color};
         if (part.varied()) return &.{ .color, .texture, .finish, .variation };
         return if (part.layered()) &.{ .color, .texture, .finish, .strata } else &.{ .color, .texture, .finish };
     }
@@ -240,7 +241,6 @@ pub const Look = struct {
     orbit_pointer: ?rl.Vector2 = null,
     clip: Clip = .idle,
     isolated: bool = false,
-    // The editor gesture this tab's own-look edits opened; it ends when the edit settles.
     tailor_gesture: ?u32 = null,
 
     pub fn cancelInteraction(l: *Look) void {
@@ -473,7 +473,7 @@ pub const Look = struct {
     }
 
     fn editObject(l: *Look, e: *editor.Editor, defaults: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !void {
-        const p = l.wearer(e) orelse return;
+        const p = l.wearer(e) orelse return l.cancelInteraction();
         if (l.generating) l.selectSlot(defaultSlot(l.model));
         l.toggleTuning(input);
         const click = input.mouse_pressed;

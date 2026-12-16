@@ -5,7 +5,7 @@ const gl = rl.gl;
 const V = rl.Vector3;
 const file = @This();
 
-pub fn uv(band: u8, point: V) rl.Vector2 {
+pub fn uv(band: wardrobe.Band, point: V) rl.Vector2 {
     return .{
         .x = wardrobe.bandOffset(band) + point.x * 1.15 + point.z * 0.63,
         .y = if (band == wardrobe.eye_glow_band) 1 else point.y * 1.15 - point.z * 0.89,
@@ -23,7 +23,6 @@ pub fn tint(color: rl.Color, factor: f32) rl.Color {
     return .{ .r = tintChannel(color.r, factor), .g = tintChannel(color.g, factor), .b = tintChannel(color.b, factor), .a = color.a };
 }
 
-// A small creature posed by yaw and scale, optionally leaning its body over sideways.
 pub const Critter = struct {
     pos: V,
     scale: f32,
@@ -41,7 +40,6 @@ pub const Critter = struct {
     }
 };
 
-// A fixture turned about its foot on the ground.
 pub const Fixture = struct {
     foot: V,
     turn: @import("masonry.zig").Turn,
@@ -53,7 +51,7 @@ pub const Fixture = struct {
     }
 
     // Every vertex carries the ground-fixture tag, so the terrain pass shades it by its own colors.
-    pub fn uv(_: Fixture, band: u8, at: V) rl.Vector2 {
+    pub fn uv(_: Fixture, band: wardrobe.Band, at: V) rl.Vector2 {
         return if (band == 0) .{ .x = 0, .y = @import("ground_art.zig").plain_tag } else file.uv(band, at);
     }
 };
@@ -62,7 +60,6 @@ pub fn glowShells(center: V, radii: []const f32, alphas: []const f32, scale: f32
     for (radii, alphas) |radius, alpha| rl.drawSphereEx(center, radius * scale, 4, 8, color.fade(alpha * opacity));
 }
 
-// Sparks spiralling up from a light and fading as they rise.
 pub const Motes = struct {
     count: usize,
     base_radius: f32,
@@ -180,7 +177,6 @@ pub fn section(comptime n: usize, center: V, x: V, y: V, width: f32, depth: f32)
     return contour;
 }
 
-// What a lid closing from the top covers of a `section`: nothing at `shut` 0, all of it at 1. Fan it from `center`.
 pub fn lid(comptime n: usize, center: V, x: V, y: V, width: f32, depth: f32, shut: f32) struct { center: V, edge: [n]V } {
     const line = depth * (1 - 2 * shut);
     var edge: [n]V = undefined;
@@ -228,7 +224,6 @@ pub fn basis(axis: V, ref: V, limit: ?f32) Basis {
     return .{ .x = x, .y = rl.math.vector3CrossProduct(axis, x) };
 }
 
-// The middle joint of a two-bone limb from `root` toward `aim`, `span` apart, bowed toward `out`.
 pub fn bendPoint(root: V, aim: V, span: f32, upper: f32, lower: f32, out: V) V {
     const projected = (span * span + upper * upper - lower * lower) / (2 * span);
     return along(along(root, aim, projected), out, @sqrt(@max(0, upper * upper - projected * projected)));
@@ -240,7 +235,6 @@ pub fn orthogonal(ref: V, axis: V) V {
 
 pub const TwoBone = struct { middle: V, end: V };
 
-// A two-bone limb from `root` reaching for `target`, bowed toward `pole`; out of reach it straightens toward it.
 pub fn twoBone(root: V, target: V, upper: f32, lower: f32, pole: V) TwoBone {
     const line = rl.math.vector3Subtract(target, root);
     const aim = rl.math.vector3Normalize(line);
@@ -277,7 +271,6 @@ pub const Marks = struct {
     }
 };
 
-// Shape helpers over any writer `p` that has `tri(a, b, c, color)`.
 fn WriterType(comptime P: type) type {
     return switch (@typeInfo(P)) {
         .pointer => |info| info.child,
@@ -370,7 +363,7 @@ pub fn Figure(comptime Map: type) type {
         map: Map,
         mesh: *Mesh,
         flash: bool = false,
-        band: u8 = 0,
+        band: wardrobe.Band = 0,
         alpha: u8 = 255,
         shadow_opacity: f32 = 0,
         fitting: wardrobe.Fitting = .{},
@@ -381,7 +374,7 @@ pub fn Figure(comptime Map: type) type {
             return p.banded(p.fitting.band(part));
         }
 
-        pub fn banded(p: Self, band: u8) Self {
+        pub fn banded(p: Self, band: wardrobe.Band) Self {
             var q = p;
             q.band = if (p.flash) 0 else band;
             return q;
@@ -436,7 +429,7 @@ test "a batched figure quad emits the same posed vertices as two triangles" {
             return a.add(V.init(2, 3, 4));
         }
 
-        pub fn uv(_: @This(), band: u8, a: V) rl.Vector2 {
+        pub fn uv(_: @This(), band: wardrobe.Band, a: V) rl.Vector2 {
             return .init(a.x + @as(f32, @floatFromInt(band)), a.z - a.y);
         }
     };
@@ -588,7 +581,6 @@ pub fn translucent(comptime draw: anytype, args: anytype) void {
     gl.rlEnableDepthMask();
 }
 
-// Leaves the target's alpha untouched.
 pub fn colorOnly(comptime draw: anytype, args: anytype) void {
     gl.rlColorMask(true, true, true, false);
     @call(.auto, draw, args);
@@ -604,12 +596,10 @@ pub fn translucentColor(comptime draw: anytype, args: anytype) void {
 
 threadlocal var rest_build: Mesh = .{};
 
-// Where a figure is built again at its rest pose, vertex for vertex, before `drape`.
 pub fn restLayout() *Mesh {
     return rest_build.start();
 }
 
-// Lays the texture out on the rest build, so it stays painted on every part however the posed build moves.
 pub fn drape(mesh: *Mesh) void {
     mesh.out_of_memory = mesh.out_of_memory or rest_build.out_of_memory;
     if (mesh.out_of_memory) return;
@@ -636,7 +626,7 @@ pub fn expectPaintedOn(rest: []const Vertex, posed: []const Vertex) !void {
     try std.testing.expect(moved > rest.len / 10);
 }
 
-fn nextBand(comptime Pose: type, poses: *[]const ?Pose) ?u8 {
+fn nextBand(comptime Pose: type, poses: *[]const ?Pose) ?wardrobe.Band {
     while (poses.len > 0) {
         const head = poses.*[0];
         poses.* = poses.*[1..];
@@ -662,7 +652,6 @@ pub fn appendCrowd(comptime Pose: type, poses: []const ?Pose, previous: ?[]const
     mesh.cacheDrape(key);
 }
 
-// Built once per frame and replayed by every shadow and view pass.
 pub const Mesh = struct {
     pub const LayoutKey = struct {
         shape: enum { hero, pib, golem, bloat_core, bloat_membrane, flock, rats },

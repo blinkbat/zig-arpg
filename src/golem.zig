@@ -57,7 +57,6 @@ const tell_glow = paper.tell_glow;
 const crumble_time: f32 = 0.9;
 const heap_time: f32 = 1.0;
 pub const crumble_hold = crumble_time + heap_time;
-// The share of the crumble each piece spends falling.
 const shard_fall: f32 = 0.6;
 const slump: f32 = 0.45;
 const heap_core: f32 = 0.4;
@@ -136,7 +135,6 @@ pub const Pose = struct {
     hop: f32 = 0,
     tilt: f32 = 0,
     drop: f32 = 0,
-    // The right foot leads and the left trails by this share of a planted step.
     brace: f32 = 0,
     // The pillar arm from its shoulder: yaw toward the right, rise above level, and length.
     swing: f32 = rest_swing,
@@ -148,6 +146,8 @@ pub const Pose = struct {
     // 1 with teeth bared through a blow; 1 with the jaw dropped and eye shut when hit.
     grit: f32 = 0,
     wince: f32 = 0,
+    look_yaw: f32 = 0,
+    look_roll: f32 = 0,
     // 0 standing, 1 slumped into heaps of mud.
     crumble: f32 = 0,
     // 0 heaped, 1 sunk into flat puddles as the body fades.
@@ -204,7 +204,6 @@ pub const Pose = struct {
         return p.world(p.fist());
     }
 
-    // Sets the pillar so its fist rests at `target`, in body space.
     fn aim(p: *Pose, target: V) void {
         const r = vm.vector3Subtract(target, p.shoulder());
         p.length = vm.vector3Length(r);
@@ -217,7 +216,6 @@ pub const Pose = struct {
         return Map.init(&p).world(a);
     }
 
-    // `fate` shuffles when and where each piece goes.
     fn fallApart(p: *Pose, seconds: f32, fate: u32, gone: f32) void {
         var prng = std.Random.DefaultPrng.init(fate);
         const r = prng.random();
@@ -239,7 +237,6 @@ pub const Pose = struct {
         p.wince = 1;
     }
 
-    // The body-space point each piece falls about and lands on.
     fn shardBase(p: Pose, s: Shard) V {
         return switch (s) {
             .left_leg => v(-stance_x, 0, 0),
@@ -275,7 +272,7 @@ fn mix(a: Pose, b: Pose, u: f32) Pose {
         switch (field) {
             .pivot, .twist, .tilt, .roll, .drop, .brace, .swing, .rise, .length => @field(out, name) = std.math.lerp(@field(a, name), @field(b, name), u),
             .hand => out.hand = vm.vector3Lerp(a.hand, b.hand, u),
-            .pos, .face, .stride, .pace, .hop, .wave, .grit, .wince, .crumble, .melt, .scatter, .fitting => {},
+            .pos, .face, .stride, .pace, .hop, .wave, .grit, .wince, .look_yaw, .look_roll, .crumble, .melt, .scatter, .fitting => {},
         }
     }
     return out;
@@ -286,7 +283,6 @@ const Blow = foes.GolemBlow;
 
 const contact = fist_radius + arena.actor_radius;
 
-// How far out a blow's fist travels so its edge meets an opponent standing at `reach`.
 fn fistReach(reach: f32) f32 {
     return reach - contact;
 }
@@ -296,7 +292,6 @@ const sweep_radius = fistReach(foes.golem_blows.get(.sweep).reach);
 pub const sweep_edge = std.math.acos(@as(f32, foes.golem_blows.get(.sweep).zone.sweep)) - std.math.asin(contact / sweep_radius);
 const sweep_trail: f32 = 0.1;
 
-// The body-space point on the sweep's circle `angle` from the facing, at the opponent's torso.
 fn sweepTarget(p: Pose, angle: f32) V {
     const ahead = vm.vector3Scale(calc.frame(angle, 0).forward, sweep_radius / scale);
     const body = Rotation.of(-p.pivot).yaw(v(ahead.x, torso_y / scale, ahead.z));
@@ -457,6 +452,17 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
         .idle, .chase, .returning, .fallen => base,
     };
     pose.wince = foe.wince();
+    const idle = foe.idleBlend() * (1 - foe.pace) * (1 - calc.ease(foe.slain orelse 0, 0, 0.4));
+    if (idle > 0) {
+        const clock = foe.idleClock(time);
+        const phase = @mod(clock, 7.5);
+        const double_take = calc.window(phase, 3.7, 4.15, 4.37, 5.1);
+        pose.look_yaw = idle * (0.62 * @sin(clock * 0.91) - 0.30 * double_take);
+        pose.look_roll = idle * (0.12 * @cos(clock * 0.91) + 0.18 * double_take);
+        pose.roll += idle * 0.10 * @sin(clock * 0.91 - 0.5);
+        pose.hand.y += idle * 0.15 * double_take;
+        pose.wince = @max(pose.wince, idle * calc.window(phase, 4.42, 4.53, 4.57, 4.76));
+    }
     const lowest_fist = knuckle + 0.035;
     if (pose.fist().y < lowest_fist and blow != .slam and (foe.state == .windup or foe.state == .recover))
         pose.rise = std.math.asin(std.math.clamp((lowest_fist - pose.shoulder().y) / pose.length, -1, 1));
@@ -464,13 +470,12 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
     return pose;
 }
 
-const Space = enum { body, torso };
+const Space = enum { body, torso, head };
 
 const Shard = enum { left_leg, right_leg, torso, head, short_arm, pillar };
 
 const Topple = struct { toward: V, tip: f32 };
 
-// When a piece lets go, how far it slides and the height its base settles at; an arm with no topple lays itself flat along its own heading.
 const Break = struct { start: f32, fly: V, rest: f32, topple: ?Topple = null };
 
 const breaks = std.EnumArray(Shard, Break).init(.{
@@ -492,7 +497,6 @@ fn toppling(t: Topple) Hinge {
     return .{ .axis = vm.vector3Normalize(vm.vector3CrossProduct(v(0, 1, 0), t.toward)), .angle = t.tip };
 }
 
-// Swings the arm from `root` toward `end` level with the ground, outward when it hangs straight.
 fn laying(root: V, end: V) Hinge {
     const along_arm = vm.vector3Normalize(vm.vector3Subtract(end, root));
     const heading = v(along_arm.x, 0, along_arm.z);
@@ -538,6 +542,8 @@ const Map = struct {
     twist: Rotation,
     tilt: Rotation,
     roll: Rotation,
+    look_yaw: Rotation,
+    look_roll: Rotation,
     surge: f32,
     bob: f32,
 
@@ -547,6 +553,7 @@ const Map = struct {
         return .{
             .pose = p, .pivot = .of(p.pivot), .twist = .of(p.twist), .tilt = .of(p.tilt),
             .roll = .of(p.roll - weak_side * hobble_lean * p.favor()), .surge = p.surge(), .bob = p.bob(),
+            .look_yaw = .of(p.look_yaw), .look_roll = .of(p.look_roll),
         };
     }
 
@@ -572,7 +579,11 @@ const Map = struct {
     }
 
     pub fn point(m: Map, a: V) V {
-        const q = if (m.space == .torso) m.torso(a) else a;
+        const q = switch (m.space) {
+            .body => a,
+            .torso => m.torso(a),
+            .head => m.torso(head_center.add(m.look_roll.rollAbout(m.look_yaw.yaw(a.subtract(head_center)), 0))),
+        };
         return m.world(if (m.shard) |c| c.apply(q) else q);
     }
 };
@@ -591,7 +602,6 @@ fn broken(p: Paper, s: Shard) Paper {
     return q;
 }
 
-// A smooth swell over a direction, so lumps hold still as the figure moves.
 fn lump(d: V, seed: f32) f32 {
     return 1 + 0.075 * @sin(5.1 * d.x + seed) * @cos(4.3 * d.y - 1.7 * seed) + 0.055 * @sin(6.7 * d.z + 2.3 * seed);
 }
@@ -630,7 +640,6 @@ fn blob(p: Paper, center: V, f: Frame, radii: V, seed: f32, color: u24, shade: u
     p.fan(along(center, f.y, radii.y * lump(f.y, seed)), &previous, color);
 }
 
-// A point on a blob's surface along local direction `d`, lifted a little so ink sits proud of the facets.
 fn onBlob(center: V, f: Frame, radii: V, seed: f32, d: V) V {
     const n = vm.vector3Normalize(d);
     const k = 1.07 * lump(n, seed);
@@ -756,7 +765,7 @@ fn trunk(whole: Paper) void {
         previous = ring;
     }
     skin.fan(v(-0.05, 1.92, 0), &previous, mud);
-    blob(broken(whole, .head).painted(.mud), head_center, level_frame, head_radii, head_seed, mud_light, mud);
+    blob(in(broken(whole, .head), .head).painted(.mud), head_center, level_frame, head_radii, head_seed, mud_light, mud);
     const shelf = paper.ring(7, v(-0.67, 2.18, -0.05), 0.32, 0.27);
     const ledge = paper.ring(7, v(-0.64, 2.06, -0.04), 0.42, 0.36);
     const under = paper.ring(7, v(-0.57, 1.72, -0.02), 0.38, 0.34);
@@ -808,7 +817,8 @@ pub const IrisGlow = struct {
 
 pub fn distantIris(pose: Pose, observer: V, opacity: f32) ?IrisGlow {
     const eye = Eye.of();
-    const map = Map.init(&pose);
+    var map = Map.init(&pose);
+    map.space = .head;
     const center = map.point(along(eye.iris, eye.normal, 0.006));
     const outward = map.point(along(eye.iris, eye.normal, 1)).subtract(center);
     const facing = vm.vector3DotProduct(vm.vector3Normalize(outward), vm.vector3Normalize(observer.subtract(center)));
@@ -892,7 +902,6 @@ fn mouth(p: Paper) void {
     stroke(p, &lower, 0.017);
 }
 
-// The torso's front surface at (x, y), lifted so ink rides over its facets.
 fn torsoFront(x: f32, y: f32) f32 {
     var i: usize = 0;
     while (i + 2 < torso_levels.len and torso_levels[i + 1][0] < y) i += 1;
@@ -1025,7 +1034,8 @@ pub fn slamImpact(foe: foes.Foe, time: f32, effects: *@import("fx.zig").Effects,
         const outward = rl.math.vector3Scale(calc.leftXZ(foe.face), -side);
         effects.burstScaled(.dust, area.grounded(pose.world(point)), outward, 11, 1.2, 2.4);
     }
-    const ground = area.grounded(pose.worldFist());
+    const fist = pose.worldFist();
+    const ground = v(fist.x, area.walkingHeight(fist), fist.z);
     effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
     const fluid = foe.tune().fluid;
     effects.burst(@import("fx.zig").fluidKind(fluid), ground, foe.face, 18, 1.25);
@@ -1033,7 +1043,6 @@ pub fn slamImpact(foe: foes.Foe, time: f32, effects: *@import("fx.zig").Effects,
     return .{ .pose = pose, .arm = arm };
 }
 
-// Whether the swinging arm passes over `target` between progress `from` and the foe's current progress.
 pub fn sweepContact(foe: foes.Foe, from: f32, time: f32, target: V) bool {
     const hold = foes.golemCommit(.sweep);
     const to = foe.attackProgress();
@@ -1055,7 +1064,6 @@ pub fn sweepContact(foe: foes.Foe, from: f32, time: f32, target: V) bool {
     return arcTouches(foe.pos, first, last, target);
 }
 
-// Whether `target` meets a fist carried along the circle about `center` from `a` to `b`, the shorter way.
 fn arcTouches(center: V, a: V, b: V, target: V) bool {
     const from = vm.vector3Subtract(a, center);
     const to = vm.vector3Subtract(b, center);
@@ -1091,7 +1099,7 @@ fn pillar(p: Paper) void {
 fn emit(p: Paper, glare: bool) void {
     legs(p);
     trunk(p);
-    face(broken(p, .head), glare);
+    face(in(broken(p, .head), .head), glare);
     mouth(broken(p, .torso));
     shortArm(broken(p, .short_arm));
     pillar(broken(p, .pillar));

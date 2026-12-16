@@ -221,7 +221,7 @@ pub const Pose = struct {
 };
 
 test "a rat pokes around its spot until the hero comes near, then bolts and settles further off" {
-    const tick = @import("game.zig").tick;
+    const tick = @import("sim_time.zig").tick;
     const area = try arena.testArena();
     defer area.destroy();
     var rat = Rat.spawn(.{ .kind = .rat, .x = 1, .z = 1, .seed = 5 }, .{});
@@ -244,7 +244,7 @@ test "a rat pokes around its spot until the hero comes near, then bolts and sett
 }
 
 test "a rat only notices a hero within reach across terrain levels" {
-    const tick = @import("game.zig").tick;
+    const tick = @import("sim_time.zig").tick;
     const area = try arena.Arena.create();
     defer area.destroy();
     var rat = Rat.spawn(.{ .kind = .rat, .x = 0, .z = 0 }, .{});

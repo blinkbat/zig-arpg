@@ -44,7 +44,6 @@ pub const Near = struct {
     }
 };
 
-// The items whose rectangles reach each cell; any rectangle that overlaps a query's lands in a cell the query visits.
 pub fn Buckets(comptime capacity: usize) type {
     return struct {
         const Self = @This();

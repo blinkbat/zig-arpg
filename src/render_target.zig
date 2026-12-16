@@ -379,7 +379,7 @@ pub fn uploadFloat(texture: *?rl.Texture2D, texels: *anyopaque, w: i32, h: i32) 
     texture.* = next;
 }
 
-// Keeps `target` when it already has this size, otherwise replaces it, keeping the caller's framebuffer bound.
+// Keeps the caller's framebuffer bound.
 pub fn ensure(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool) !bool {
     if (target.*) |t| if (matchesExtent(t, w, h)) return false;
     target.* = try replaceTarget(target.*, w, h, color_layer, null);
@@ -398,7 +398,6 @@ pub fn matchesExtent(target: rl.RenderTexture2D, w: i32, h: i32) bool {
     return target.depth.width == w and target.depth.height == h;
 }
 
-// The sampled depth texture replaces raylib's normal renderbuffer attachment.
 pub fn depthTarget(w: i32, h: i32, color_layer: bool) !rl.RenderTexture2D {
     return framebuffer(w, h, gl.rlLoadTextureDepth(w, h, false), color_layer);
 }

@@ -1,0 +1,193 @@
+const std = @import("std");
+const rl = @import("raylib");
+const sim = @import("game.zig");
+const play_camera = @import("play_camera.zig");
+const lighting = @import("lighting.zig");
+const menu = @import("menu.zig");
+const vision = @import("vision.zig");
+const capture_image = @import("capture.zig");
+const world = @import("world.zig");
+const arena = @import("arena.zig");
+const wardrobe = @import("wardrobe.zig");
+const driver = @import("driver.zig");
+const play_view = @import("play_view.zig");
+
+const Looks = wardrobe.Looks;
+const draw = play_view.draw;
+
+pub const grove_spot = sim.v(-11, 0, 9);
+pub const crowd_spot = sim.v(9, 0, -7.5);
+pub const terrain_spot = sim.v(-4, 0, 1);
+pub const grove_view = sim.v(grove_spot.x, 0, grove_spot.z + 0.4);
+pub const weather_seed: u32 = 97;
+pub const harness_wait: f32 = 5;
+
+pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
+    const open = area.playtestStart(at) orelse return error.FixtureSpotBlocked;
+    if (!std.meta.eql(open, at)) return error.FixtureSpotBlocked;
+    return at;
+}
+
+// Every step holds whole Games by value; inlined together their frames outgrow the stack.
+pub fn step(comptime f: anytype, args: anytype) !void {
+    return @call(.never_inline, f, args);
+}
+
+pub fn restage(scene: *sim.Game, next: sim.Game) void {
+    scene.deinit();
+    scene.* = next;
+}
+
+pub noinline fn capture(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, ui: menu.State, comptime name: []const u8, area: *arena.Arena) !void {
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    var sample = try g.clone();
+    defer sample.deinit();
+    area.applyTrunks(ui.looks.generators);
+    driver.prime(&sample, phase, area);
+    @import("hud.zig").resetTransitions();
+    _ = try draw(renderer, font, &sample, phase, false, &ui, g.time, .live, area);
+    try capture_image.saveScreen(name);
+}
+
+pub fn terrainGame(area: *arena.Arena) !sim.Game {
+    var g = sim.Game.fresh(area);
+    g.clearFoes();
+    g.pos = try fixtureSpot(terrain_spot, area);
+    return g;
+}
+
+pub fn stockPond(g: *sim.Game, area: *arena.Arena) !void {
+    const ground = area.groundMap();
+    var dz: f32 = -2.5;
+    while (dz > -9 and g.schools.len < 3) : (dz -= 0.5) for ([_]f32{ -2.5, 0, 2.5 }) |dx| {
+        const x = g.pos.x + dx;
+        const z = g.pos.z + dz;
+        const apart = for (g.schools.constSlice()) |s| {
+            if (@abs(s.home[0] - x) + @abs(s.home[1] - z) < 2) break false;
+        } else true;
+        if (!apart or g.schools.len == 3) continue;
+        const school = sim.School.spawn(.{ .kind = .fish, .x = x, .z = z, .seed = g.schools.len * 31 + 5 }, ground) orelse continue;
+        try g.schools.append(school);
+    };
+    if (g.schools.len == 0) return error.FixtureMissingPond;
+    for (0..90) |_| for (g.schools.slice()) |*s| s.update(ground);
+}
+
+pub fn screenHash() !u64 {
+    const frame = try capture_image.readScreen();
+    defer rl.unloadImage(frame);
+    return imageHash(frame);
+}
+
+pub fn rgbaPixels(frame: rl.Image) []const rl.Color {
+    std.debug.assert(frame.format == .uncompressed_r8g8b8a8);
+    const pixels: [*]const rl.Color = @ptrCast(frame.data);
+    const width: usize = @intCast(frame.width);
+    const height: usize = @intCast(frame.height);
+    return pixels[0 .. width * height];
+}
+
+pub fn imageHash(frame: rl.Image) u64 {
+    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(rgbaPixels(frame)));
+}
+
+pub fn fixtureSpawn(kind: arena.FoeKind, area: *arena.Arena) !usize {
+    return area.firstSpawn(kind) orelse error.FixtureMissingFoe;
+}
+
+pub fn prepareCentipede(g: *sim.Game, area: *arena.Arena) !*sim.Foe {
+    const foe = &g.foes[try fixtureSpawn(.twinned_centipede, area)];
+    if (foe.centipede_motion == null) return error.FixtureMissingCentipedeMotion;
+    g.tips.dodge.seen = true;
+    g.tips.damage.seen = true;
+    g.vision.revealAll();
+    return foe;
+}
+
+pub fn firstBrazier(area: *const arena.Arena) !arena.Brazier {
+    const bowls = area.braziers();
+    if (bowls.len == 0) return error.FixtureMissingBrazier;
+    return bowls[0];
+}
+
+pub fn firstTree(snag: bool, area: *arena.Arena) !arena.Tree {
+    for (area.trees()) |t| if (t.snag == snag) return t;
+    return error.FixtureMissingTree;
+}
+
+pub fn firstRuin(kind: @import("masonry.zig").Kind, broken: bool, area: *arena.Arena) !arena.Site {
+    for (area.ruins()) |r| if (r.site.kind == kind and (r.site.missing > 0) == broken) return r.site;
+    return error.FixtureMissingRuin;
+}
+
+pub fn infront(x: f32, z: f32) sim.V {
+    return sim.v(x, 0, z + 2);
+}
+
+// A foe-free game on a throwaway map; the caller reloads the fixture when done.
+pub fn sceneOn(renderer: *lighting.Renderer, map: *const world.World, area: *arena.Arena, reveal: bool) !sim.Game {
+    try renderer.loadMap(map, area);
+    var g = sim.Game.fresh(area);
+    g.clearFoes();
+    if (reveal) g.vision.revealAll();
+    return g;
+}
+
+pub fn lookFrom(eye: sim.V, target: sim.V, fovy: f32) rl.Camera3D {
+    var camera = play_camera.at(target, fovy);
+    camera.position = eye;
+    return camera;
+}
+
+pub fn reloadFixture(renderer: *lighting.Renderer, area: *arena.Arena) void {
+    var fixture = world.loadBundled(world.fixture_map) catch |err| std.debug.panic("Reloading the fixture: {s}", .{@errorName(err)});
+    defer fixture.deinit();
+    renderer.loadMap(&fixture, area) catch |err| std.debug.panic("Reloading the fixture: {s}", .{@errorName(err)});
+}
+
+pub fn drawScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, fx_time: f32, looks: Looks, area: *arena.Arena) !void {
+    rl.clearBackground(.black);
+    try renderer.draw(g, camera, phase, &.{}, fx_time, looks, area);
+}
+
+pub fn drawSceneFrame(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    try drawScene(renderer, g, camera, vision.noon, 0, looks, area);
+}
+
+pub fn captureScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !rl.Image {
+    return captureSceneAt(renderer, g, camera, vision.noon, looks, area);
+}
+
+pub fn captureSceneAt(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, looks: Looks, area: *arena.Arena) !rl.Image {
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    try drawScene(renderer, g, camera, phase, 0, looks, area);
+    return capture_image.readScreen();
+}
+
+pub fn saveScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena, name: []const u8) !void {
+    const frame = try captureScene(renderer, g, camera, looks, area);
+    defer rl.unloadImage(frame);
+    try capture_image.saveImage(frame, name);
+}
+
+pub fn countPixels(first: rl.Image, second: rl.Image, comptime counts: fn (rl.Color, rl.Color) bool) !usize {
+    const a = try rl.loadImageColors(first);
+    defer rl.unloadImageColors(a);
+    const b = try rl.loadImageColors(second);
+    defer rl.unloadImageColors(b);
+    var total: usize = 0;
+    for (a, b) |x, y| total += @intFromBool(counts(x, y));
+    return total;
+}
+
+pub fn pixelChanged(before: rl.Color, after: rl.Color) bool {
+    return !std.meta.eql(before, after);
+}
+
+pub fn dyeChanged(before: rl.Color, after: rl.Color) bool {
+    return @abs(@as(i16, before.r) - after.r) > 1;
+}

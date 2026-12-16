@@ -1,4 +1,5 @@
 in vec2 fragTexCoord;
+in vec4 fragColor;
 uniform sampler2D texture0;
 uniform vec2 resolution;
 uniform float time;
@@ -26,14 +27,17 @@ vec2 clampTexel(vec2 uv){
 vec2 diskAspect(){
   return vec2(resolution.y/resolution.x, 1.0);
 }
-vec4 sourceTap(vec2 p){
+vec2 sourceUV(vec2 p){
   // A colour-fringe or VHS tap can cross an edge independently of the tube.
   vec2 reflected = 1.0 - abs(mod(p, 2.0) - 1.0);
-  return texture(texture0, clampTexel(reflected));
+  return clampTexel(reflected);
+}
+vec4 sourceTap(vec2 p){
+  return texture(texture0, sourceUV(p));
 }
 
 float viewDepth(vec2 uv) {
-  float depth = texture(sceneDepth, clampTexel(uv)).r;
+  float depth = texture(sceneDepth, uv).r;
   return lens[lens_perspective] == 0.0 ? mix(lens[lens_near], lens[lens_far], depth)
                                        : linearDepth(depth, lens[lens_near], lens[lens_far]);
 }
@@ -45,7 +49,7 @@ const vec2 disk[12] = vec2[12](
   vec2(-0.26,0.88), vec2(0.26,-0.88), vec2(0.89,-0.40), vec2(-0.89,0.40));
 
 vec3 depthBlur(vec2 uv, vec3 center) {
-  float z = viewDepth(uv);
+  float z = viewDepth(sourceUV(uv));
   float amount = smoothstep(0.65, 5.0, abs(z-lens[lens_focus])) * fDepthBlur;
   vec2 fromCenter = (fragTexCoord - 0.5) * resolution / min(resolution.x, resolution.y);
   amount *= mix(0.20, 1.0, smoothstep(0.08, 0.50, length(fromCenter)));
@@ -54,10 +58,10 @@ vec3 depthBlur(vec2 uv, vec3 center) {
   vec3 sum = center * 2.0;
   float total = 2.0;
   for (int i=0; i<disk.length(); ++i) {
-    vec2 sampleUV = uv + disk[i]*radius;
+    vec2 sampleUV = sourceUV(uv + disk[i]*radius);
     // Keep sharply focused foreground silhouettes out of background samples.
     float weight = 1.0-smoothstep(0.45,1.75,z-viewDepth(sampleUV));
-    sum += weight*sourceTap(sampleUV).rgb;
+    sum += weight*texture(texture0, sampleUV).rgb;
     total += weight;
   }
   return mix(center,sum/total,smoothstep(0.0,0.22,amount));
@@ -85,7 +89,6 @@ const float bayer[16] = float[16](
     12.0,  4.0, 14.0,  6.0,
      3.0, 11.0,  1.0,  9.0,
     15.0,  7.0, 13.0,  5.0);
-// Dark to light.
 const vec3 gbRamp[4] = vec3[4](
     vec3(0.055, 0.149, 0.055),
     vec3(0.188, 0.384, 0.188),
@@ -266,7 +269,6 @@ void main(){
     // Integrate the beam profile over one output pixel, including the stretched corners.
     float span = max(fwidth(beam)*3.14159265, 0.001);
     float wave = cos(6.28318531*beam)*sin(span)/span;
-    // A brighter beam fills more of the space between neighboring raster lines.
     float power = smoothstep(0.10, 0.83, luma(baseTex.rgb));
     float valley = 0.5 - 0.5*wave;
     float gap = mix(valley, valley*valley, power);
@@ -284,5 +286,5 @@ void main(){
     vec2 edge = 2.0*fragTexCoord-1.0;
     col *= 1.0-0.75*fVignette*smoothstep(0.28,1.82,dot(edge,edge));
   }
-  finalColor = vec4(mix(col, vec3(luma(col)), desaturation), baseTex.a * titleAlpha);
+  finalColor = vec4(mix(col, vec3(luma(col)), desaturation), baseTex.a * titleAlpha * fragColor.a);
 }

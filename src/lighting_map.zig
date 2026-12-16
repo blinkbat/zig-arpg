@@ -1,0 +1,447 @@
+const std = @import("std");
+const rl = @import("raylib");
+const arena = @import("arena.zig");
+const vision = @import("vision.zig");
+const world = @import("world.zig");
+const stone_art = @import("stone_art.zig");
+
+const terrain = arena.terrain;
+const V = rl.Vector3;
+const v = V.init;
+pub const fire_range = 7.5;
+
+pub const MapRow = enum(u8) { footprint, span, axis, sight_footprint, sight_axis, trunk, brazier, pickup_light, crystal_light, firefly_light, wake };
+pub const map_rows = @typeInfo(MapRow).@"enum".fields.len;
+
+// Below the rows, each tile's run of stones, then its run of fires, then the runs themselves, so a pixel reads only what can reach it.
+pub const bin_tile: f32 = 2;
+pub const bin_tiles: usize = @intFromFloat(2 * terrain.half / bin_tile);
+pub const run_texels = bin_tiles * bin_tiles / 2;
+pub const BinTable = enum { stones, fires };
+pub const bin_tables = @typeInfo(BinTable).@"enum".fields.len;
+
+pub fn binTable(binned: []f32, table: BinTable) []f32 {
+    return binned[4 * run_texels * @as(usize, @intFromEnum(table)) ..][0 .. 4 * run_texels];
+}
+
+pub fn binEntries(binned: []f32) []f32 {
+    return binned[4 * bin_tables * run_texels ..];
+}
+pub const min_map_width = 256;
+pub const fire_bin_reach = @max(fire_range, vision.fire_reach);
+
+pub const binTile = terrain.CenteredGrid(bin_tiles, bin_tile).clampedCoord;
+
+const TileSpan = struct { x0: usize, x1: usize, z0: usize, z1: usize };
+
+fn tileSpan(x: f32, z: f32, ex: f32, ez: f32) TileSpan {
+    const margin = 0.01;
+    return .{ .x0 = binTile(x - ex - margin), .x1 = binTile(x + ex + margin), .z0 = binTile(z - ez - margin), .z1 = binTile(z + ez + margin) };
+}
+
+fn blockSpan(box: arena.Block) TileSpan {
+    return tileSpan(box.x, box.z, box.extentX(), box.extentZ());
+}
+
+fn fireSpan(fire: [4]f32) TileSpan {
+    return tileSpan(fire[0], fire[2], fire_bin_reach, fire_bin_reach);
+}
+
+const Bins = struct {
+    runs: []u32,
+
+    fn init(allocator: std.mem.Allocator, spans: []const TileSpan) !Bins {
+        const runs = try allocator.alloc(u32, bin_tiles * bin_tiles + 1);
+        @memset(runs, 0);
+        for (spans) |span| for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
+            runs[tz * bin_tiles + tx + 1] += 1;
+        };
+        for (1..runs.len) |i| runs[i] += runs[i - 1];
+        return .{ .runs = runs };
+    }
+
+    fn deinit(b: Bins, allocator: std.mem.Allocator) void {
+        allocator.free(b.runs);
+    }
+
+    fn listed(b: Bins) u32 {
+        return b.runs[b.runs.len - 1];
+    }
+
+    fn write(b: Bins, spans: []const TileSpan, table: []f32, entries: []f32, base: u32) void {
+        for (table[0 .. 2 * bin_tiles * bin_tiles], 0..) |*value, i| value.* = @floatFromInt(if (i % 2 == 0) base + b.runs[i / 2] else b.runs[i / 2 + 1] - b.runs[i / 2]);
+        const cursor = b.runs[0 .. b.runs.len - 1];
+        for (spans, 0..) |span, i| for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
+            const tile = tz * bin_tiles + tx;
+            entries[base + cursor[tile]] = @floatFromInt(i);
+            cursor[tile] += 1;
+        };
+    }
+};
+
+pub fn mapRow(texels: [][4]f32, width: usize, row: MapRow) [][4]f32 {
+    return texels[@as(usize, @intFromEnum(row)) * width ..][0..width];
+}
+// Below every ground level: marks a cell with no pond in the ground texture.
+pub const dry_water: f32 = -1e6;
+
+// The ground texture stacks one side-square block of texels per plane: the cell's shape, then its cover.
+pub const GroundPlane = enum {
+    shape,
+    cover,
+
+    pub fn rowOffset(plane: GroundPlane) usize {
+        return @as(usize, @intFromEnum(plane)) * terrain.side;
+    }
+};
+pub const ground_planes = @typeInfo(GroundPlane).@"enum".fields.len;
+pub const GroundRows = struct {
+    first: usize,
+    end: usize,
+
+    fn withCoverNeighbors(rows: GroundRows) GroundRows {
+        return .{ .first = rows.first -| cover_radius, .end = @min(terrain.side, rows.end + cover_radius) };
+    }
+
+    pub fn enclosing(a: ?GroundRows, b: ?GroundRows) ?GroundRows {
+        const left = a orelse return b;
+        const right = b orelse return a;
+        return .{ .first = @min(left.first, right.first), .end = @max(left.end, right.end) };
+    }
+};
+
+pub const ShapeTexel = extern struct {
+    level: f32,
+    x_or_corners: f32,
+    z_or_corner_flag: f32,
+    water: f32,
+};
+
+// Ramps slope on one axis, so two occupied slope channels mark a flat cell with rounded corners.
+pub fn groundTexel(k: terrain.Cell, corners: u32) [4]f32 {
+    return @bitCast(ShapeTexel{
+        .level = k.y,
+        .x_or_corners = if (corners == 0) k.gx else @floatFromInt(corners),
+        .z_or_corner_flag = if (corners == 0) k.gz else 1,
+        .water = if (k.wet) k.water else dry_water,
+    });
+}
+
+pub fn shapeRows(g: *const terrain.Ground) ?GroundRows {
+    const shape = (g.geometryWindow() orelse return null).grow(1);
+    return .{ .first = shape.j0, .end = shape.j1 + 1 };
+}
+
+test "every nondefault shape texel lies inside the upload rows for terrain fixtures" {
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    const default_texel = groundTexel(.{}, 0);
+    for ([_][]const u8{ world.terrain_fixture, world.cliffs_fixture, world.shore_fixture }) |fixture| {
+        var map = try world.loadBundled(fixture);
+        defer map.deinit();
+        ground.buildSurface(&map);
+        const rows = shapeRows(ground).?;
+        try std.testing.expect(rows.end - rows.first < terrain.side);
+        for (0..terrain.side) |j| {
+            if (j >= rows.first and j < rows.end) continue;
+            for (terrain.row(&ground.cells, j), terrain.row(&ground.corners, j)) |cell, corners| {
+                try std.testing.expectEqual(default_texel, groundTexel(cell, corners));
+            }
+        }
+        ground.buildSurface(&.{});
+        try std.testing.expectEqual(@as(?GroundRows, null), shapeRows(ground));
+        try std.testing.expectEqual(@as(?GroundRows, rows), GroundRows.enclosing(rows, shapeRows(ground)));
+    }
+}
+
+pub const cover_radius = 1;
+
+pub const CoverTexel = extern struct {
+    material: f32,
+    border: f32,
+    settled: f32 = 0,
+    unused: f32 = 0,
+
+    fn fromCell(cell: *const terrain.Cell) CoverTexel {
+        return .{ .material = @floatFromInt(@intFromEnum(cell.cover)), .border = @floatFromInt(@intFromEnum(cell.border)) };
+    }
+};
+
+pub fn coverTexel(g: *const terrain.Ground, index: usize) [4]f32 {
+    const k = &g.cells[index];
+    const x, const y = terrain.coords(index);
+    const uniform = uniform: {
+        if (x < cover_radius or y < cover_radius or x + cover_radius >= terrain.side or y + cover_radius >= terrain.side) break :uniform false;
+        for (y - cover_radius..y + cover_radius + 1) |row| {
+            const first = terrain.index(x - cover_radius, row);
+            for (g.cells[first..][0 .. 2 * cover_radius + 1]) |neighbor| if (neighbor.cover != k.cover) break :uniform false;
+        }
+        break :uniform true;
+    };
+    var texel = CoverTexel.fromCell(k);
+    texel.settled = @floatFromInt(@intFromBool(uniform));
+    return @bitCast(texel);
+}
+
+pub fn coverUploadRows(g: *const terrain.Ground, version: u64) ?GroundRows {
+    const rows = g.coverRowsSince(version) orelse return null;
+    return (GroundRows{ .first = rows.first, .end = rows.end }).withCoverNeighbors();
+}
+
+fn coverRowChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f32, row: usize) bool {
+    const first = row * terrain.side;
+    for (g.cells[first..][0..terrain.side], mirror[first..][0..terrain.side]) |*cell, *held| {
+        const old: CoverTexel = @bitCast(held.*);
+        const next = CoverTexel.fromCell(cell);
+        if (old.material != next.material or old.border != next.border) return true;
+    }
+    return false;
+}
+
+pub fn coverRowsChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f32, prior: terrain.CoverRows) ?GroundRows {
+    const candidates = g.painted_cover_rows.unionWith(prior);
+    var front = candidates.iterator(.{});
+    const first = while (front.next()) |row| {
+        if (coverRowChanged(g, mirror, row)) break row;
+    } else return null;
+    var back = candidates.iterator(.{ .direction = .reverse });
+    const end = while (back.next()) |row| {
+        if (row <= first or coverRowChanged(g, mirror, row)) break row + 1;
+    } else unreachable;
+    return (GroundRows{ .first = first, .end = end }).withCoverNeighbors();
+}
+
+test "rebaking ground height alone keeps the cover plane and cover changes include neighbors" {
+    var map = world.World{};
+    defer map.deinit();
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    ground.buildSurface(&map);
+    const cover = try std.testing.allocator.create([terrain.count][4]f32);
+    defer std.testing.allocator.destroy(cover);
+    for (cover, 0..) |*texel, i| texel.* = coverTexel(ground, i);
+    const original = ground.painted_cover_rows;
+
+    terrain.paint(&map, -2, 2, -2, 2, 1);
+    ground.buildSurface(&map);
+    try std.testing.expect(coverRowsChanged(ground, cover, original) == null);
+
+    const center = terrain.side / 2;
+    ground.setCover(terrain.index(center, center), .moss, .tiled);
+    ground.setCover(terrain.index(center, center + 1), .dirt, .inherit);
+    const changed = GroundRows{ .first = center - cover_radius, .end = center + 2 + cover_radius };
+    try std.testing.expectEqual(changed, coverRowsChanged(ground, cover, original).?);
+    const painted = ground.painted_cover_rows;
+    for (cover, 0..) |*texel, i| texel.* = coverTexel(ground, i);
+    ground.buildSurface(&map);
+    try std.testing.expectEqual(changed, coverRowsChanged(ground, cover, painted).?);
+}
+
+test "painting cover invalidates the surrounding uniform neighborhoods and undo restores them" {
+    const g = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(g);
+    g.buildSurface(&.{});
+    const middle = terrain.side / 2;
+    const center = terrain.index(middle, middle);
+    try std.testing.expectEqual(@as(f32, 1), coverTexel(g, center)[2]);
+    g.setCover(center, .dirt, .tiled);
+    const rows = coverUploadRows(g, 0).?;
+    try std.testing.expectEqual(@as(usize, middle - 1), rows.first);
+    try std.testing.expectEqual(@as(usize, middle + 2), rows.end);
+    const texel = coverTexel(g, center);
+    try std.testing.expectEqual(@as(f32, @intFromEnum(terrain.Cover.dirt)), texel[0]);
+    try std.testing.expectEqual(@as(f32, @intFromEnum(terrain.Border.tiled)), texel[1]);
+    for (middle - 2..middle + 3) |y| for (middle - 2..middle + 3) |x| {
+        const mixed = x >= middle - 1 and x <= middle + 1 and y >= middle - 1 and y <= middle + 1;
+        try std.testing.expectEqual(!mixed, coverTexel(g, terrain.index(x, y))[2] == 1);
+    };
+    g.setCover(center, .moss, .tiled);
+    for (middle - 1..middle + 2) |y| for (middle - 1..middle + 2) |x| {
+        try std.testing.expectEqual(@as(f32, 1), coverTexel(g, terrain.index(x, y))[2]);
+    };
+    for ([_]usize{ 0, terrain.side - 1 }) |edge| {
+        const version = g.cover_version;
+        try std.testing.expectEqual(@as(f32, 0), coverTexel(g, terrain.index(edge, middle))[2]);
+        try std.testing.expectEqual(@as(f32, 0), coverTexel(g, terrain.index(middle, edge))[2]);
+        g.setCover(terrain.index(middle, edge), .sand, .inherit);
+        const clipped = coverUploadRows(g, version).?;
+        try std.testing.expectEqual(edge -| 1, clipped.first);
+        try std.testing.expectEqual(@min(terrain.side, edge + 2), clipped.end);
+    }
+}
+
+// Named as the surface shader's count uniforms, which are declared from these names.
+pub const MapCounts = struct { groundBlockCount: i32, trunkCount: i32, brazierCount: i32 };
+pub const flat_sight_eye = arena.floor_y + terrain.eye_lift;
+pub const map_count_names = blk: {
+    var names: []const u8 = "";
+    for (std.meta.fieldNames(MapCounts), 0..) |name, i| names = names ++ (if (i == 0) "" else ", ") ++ name;
+    break :blk names;
+};
+
+pub const FireRow = std.BoundedArray([4]f32, arena.max_drawn_braziers);
+pub const MapPacking = enum { play, editor };
+
+pub fn fireRow(fires: []const arena.Brazier) FireRow {
+    var row = FireRow{};
+    for (fires) |fire| row.appendAssumeCapacity(.{ fire.pos.x, fire.pos.y, fire.pos.z, fire.fire().light });
+    return row;
+}
+
+pub fn sameFireBins(a: []const [4]f32, b: []const [4]f32) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |old, new| if (!std.meta.eql(fireSpan(old), fireSpan(new))) return false;
+    return true;
+}
+
+pub fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow, packing: MapPacking) !struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts } {
+    const geometry = area.stoneGeometry();
+    const groups = geometry.groups();
+    const flat = area.groundMap().flat;
+    const pack_trunks = packing == .play and flat;
+    const trees = if (pack_trunks) area.trees() else &.{};
+    const sight_blocks = switch (packing) {
+        .editor => &.{},
+        .play => if (flat) area.sightBlocksAt(flat_sight_eye, .observer) else geometry.opaque_blocks,
+    };
+    var stones: usize = 0;
+    for (groups) |group| stones += group.len;
+    const width = @max(arena.max_drawn_braziers, stones, sight_blocks.len, trees.len, min_map_width);
+    const stone_spans = try allocator.alloc(TileSpan, stones);
+    defer allocator.free(stone_spans);
+    var stone_index: usize = 0;
+    for (groups) |group| {
+        for (group) |box| {
+            stone_spans[stone_index] = blockSpan(box);
+            stone_index += 1;
+        }
+    }
+    var fire_spans: std.BoundedArray(TileSpan, arena.max_drawn_braziers) = .{};
+    for (fires.constSlice()) |fire| fire_spans.appendAssumeCapacity(fireSpan(fire));
+    const stone_bins = try Bins.init(allocator, stone_spans);
+    defer stone_bins.deinit(allocator);
+    const fire_bins = try Bins.init(allocator, fire_spans.constSlice());
+    defer fire_bins.deinit(allocator);
+    const stones_listed = stone_bins.listed();
+    const listed = stones_listed + fire_bins.listed();
+    const height = map_rows + (bin_tables * run_texels + (listed + 3) / 4 + width - 1) / width;
+    const texels = try allocator.alloc([4]f32, width * height);
+    @memset(texels, .{ 0, 0, 0, 0 });
+    const binned = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(texels[width * map_rows ..]));
+    const entries = binEntries(binned)[0..listed];
+    stone_bins.write(stone_spans, binTable(binned, .stones), entries, 0);
+    fire_bins.write(fire_spans.constSlice(), binTable(binned, .fires), entries, stones_listed);
+    const at = struct {
+        fn cell(t: [][4]f32, w: usize, row: MapRow, i: usize) *[4]f32 {
+            return &mapRow(t, w, row)[i];
+        }
+    }.cell;
+    const footprint = struct {
+        fn pack(box: arena.Block) [4]f32 {
+            return .{ box.x, box.z, box.w, box.d };
+        }
+    }.pack;
+    const stone = struct {
+        fn write(t: [][4]f32, w: usize, i: usize, box: arena.Block) void {
+            at(t, w, .footprint, i).* = footprint(box);
+            at(t, w, .span, i).* = .{ box.top, box.bottom, 0, 0 };
+            const inset = stone_art.stoneFogInset(box);
+            at(t, w, .axis, i).* = .{ box.turn.c, box.turn.s, inset.x, inset.y };
+        }
+    }.write;
+    stone_index = 0;
+    for (groups) |group| {
+        for (group) |box| {
+            stone(texels, width, stone_index, box);
+            stone_index += 1;
+        }
+    }
+    var block_count: usize = 0;
+    for (sight_blocks) |box| {
+        if (!arena.visibility.spansEye(box.bottom, box.top, flat_sight_eye)) continue;
+        at(texels, width, .sight_footprint, block_count).* = footprint(box);
+        at(texels, width, .sight_axis, block_count).* = .{ box.turn.c, box.turn.s, 0, 0 };
+        block_count += 1;
+    }
+    var trunk_count: usize = 0;
+    if (trees.len != 0) {
+        for (trees, area.sight().trunk_tops) |tree, top| {
+            if (!arena.visibility.spansEye(arena.floor_y + tree.lift, top, flat_sight_eye)) continue;
+            at(texels, width, .trunk, trunk_count).* = .{ tree.x, tree.z, tree.footRadius(), 0 };
+            trunk_count += 1;
+        }
+    }
+    @memcpy(mapRow(texels, width, .brazier)[0..fires.len], fires.constSlice());
+    return .{ .texels = texels, .width = width, .height = height, .counts = .{
+        .groundBlockCount = @intCast(block_count),
+        .trunkCount = @intCast(trunk_count),
+        .brazierCount = @intCast(fires.len),
+    } };
+}
+
+test "flat floor sight passes below lifted masonry and trunks" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var w = world.World{};
+    defer w.deinit();
+    _ = try w.add(.{ .kind = .tree, .x = 3, .z = 1, .scale = world.min_scale, .lift = -world.max_lift });
+    _ = try w.add(.{ .kind = .tree, .x = -3, .z = 1 });
+    _ = try w.add(.{ .kind = .tree, .x = 0, .z = 1, .lift = world.max_lift });
+    _ = try w.add(.{ .kind = .pier, .x = 6, .z = 1, .lift = world.max_lift, .shape = .{ .w = 0.7, .d = 0.5, .top = 2 } });
+    _ = try w.add(.{ .kind = .pier, .x = 9, .z = 1, .shape = .{ .w = 0.7, .d = 0.5, .top = 2 } });
+    try area.loadEditor(&w);
+    for ([_]f32{ -3, 9, 0, 6 }, [_]f32{ 0, 0, 1, 1 }) |x, expected| {
+        try std.testing.expectEqual(expected, area.sight().sightTransmission(v(x, 0, -1), v(x, 0, 3)).object);
+    }
+    const data = try mapTexels(std.testing.allocator, area, &fireRow(area.braziers()), .play);
+    defer std.testing.allocator.free(data.texels);
+    try std.testing.expectEqual(@as(i32, 1), data.counts.groundBlockCount);
+    try std.testing.expectEqual(@as(f32, 9), mapRow(data.texels, data.width, .sight_footprint)[0][0]);
+    try std.testing.expectEqual(@as(i32, 1), data.counts.trunkCount);
+    try std.testing.expectEqual(@as(f32, -3), mapRow(data.texels, data.width, .trunk)[0][0]);
+}
+
+test "the flat-floor sight texture uses the eye section of a leaned boulder" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var map = world.World{};
+    defer map.deinit();
+    const id = try map.add(.{ .kind = .boulder, .x = 0, .z = 0 });
+    try area.loadEditor(&map);
+    const upright = area.sightBlocksAt(flat_sight_eye, .observer)[0];
+    const p = map.get(id).?;
+    p.yaw = 33;
+    p.lean = world.max_lean;
+    p.lean_dir = 90;
+    try std.testing.expect(!try area.refreshEditorLayout(&map, .sync));
+    const posed = area.sightBlocksAt(flat_sight_eye, .observer)[0];
+    try std.testing.expect(posed.x > upright.x);
+    try std.testing.expect(posed.turn.s != upright.turn.s);
+    const data = try mapTexels(std.testing.allocator, area, &.{}, .play);
+    defer std.testing.allocator.free(data.texels);
+    try std.testing.expectEqual(@as(i32, 1), data.counts.groundBlockCount);
+    try std.testing.expectEqual([4]f32{ posed.x, posed.z, posed.w, posed.d }, mapRow(data.texels, data.width, .sight_footprint)[0]);
+    try std.testing.expectEqual([4]f32{ posed.turn.c, posed.turn.s, 0, 0 }, mapRow(data.texels, data.width, .sight_axis)[0]);
+}
+
+test "a fire can move within its tile span with only the fire row changing" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&.{});
+    const old = try FireRow.fromSlice(&.{.{ 0.25, 0, 0.25, 1 }});
+    var moved = old;
+    moved.slice()[0][0] += 0.05;
+    moved.slice()[0][1] += 0.5;
+    try std.testing.expect(sameFireBins(old.constSlice(), moved.constSlice()));
+    const before = try mapTexels(std.testing.allocator, area, &old, .play);
+    defer std.testing.allocator.free(before.texels);
+    const after = try mapTexels(std.testing.allocator, area, &moved, .play);
+    defer std.testing.allocator.free(after.texels);
+    try std.testing.expectEqual(before.width, after.width);
+    try std.testing.expectEqual(before.height, after.height);
+    try std.testing.expectEqual(before.counts, after.counts);
+    @memcpy(mapRow(before.texels, before.width, .brazier)[0..moved.len], moved.constSlice());
+    try std.testing.expectEqualSlices([4]f32, before.texels, after.texels);
+    moved.slice()[0][0] += bin_tile;
+    try std.testing.expect(!sameFireBins(old.constSlice(), moved.constSlice()));
+}

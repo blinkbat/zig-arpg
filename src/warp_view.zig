@@ -5,7 +5,7 @@ const terrain = @import("terrain.zig");
 const hud = @import("hud.zig");
 const controls = @import("controls.zig");
 const calc = @import("calc.zig");
-const sim = @import("game.zig");
+const arena = @import("arena.zig");
 const map_files = @import("map_files.zig");
 const crystal_model = @import("crystal.zig");
 const Icon = @import("prompt_text.zig").Icon;
@@ -48,8 +48,8 @@ pub const Map = struct {
     name: world.Name,
     floor: world.Floor,
     window: terrain.Window,
-    crystals: std.BoundedArray(Site, sim.crystal_capacity) = .{},
-    caves: std.BoundedArray(Site, sim.cave_capacity) = .{},
+    crystals: std.BoundedArray(Site, arena.PlacementCap.crystals.drawn()) = .{},
+    caves: std.BoundedArray(Site, arena.PlacementCap.caves.drawn()) = .{},
     texture: ?rl.Texture2D = null,
 
     pub fn of(name: []const u8, w: *const world.World) Map {
@@ -81,7 +81,6 @@ pub const Map = struct {
         m.texture = try rl.loadTextureFromImage(image);
     }
 
-    // Ground covered by the baked cells, which snap outward to whole cells.
     fn cellBounds(m: *const Map) [2]Site {
         const x0, const z0 = terrain.center(terrain.index(m.window.i0, m.window.j0));
         const half = terrain.cell / 2;
@@ -124,7 +123,7 @@ pub fn fitScale(area: rl.Rectangle, floor: world.Floor) f32 {
     return @min(area.width / (2 * floor.hx), area.height / (2 * floor.hz));
 }
 
-pub const Target = struct { map: []const u8, crystal: sim.V };
+pub const Target = struct { map: []const u8, crystal: rl.Vector3 };
 pub const Action = union(enum) { back, warp: Target };
 
 pub const Warp = struct {
@@ -137,16 +136,12 @@ pub const Warp = struct {
     drag: ?rl.Vector2 = null,
     dragged: bool = false,
 
-    // The current map comes first; other maps in the store join when they hold a crystal.
     pub fn open(current: []const u8, here: *const world.World, ground: *const terrain.Ground, hero: Site, store: world.Store, pad: bool) !Warp {
         var w = Warp{ .hero = hero, .center = hero, .pointing = !pad };
         errdefer w.deinit();
         try w.add(Map.of(current, here), here, ground);
         const names = try store.listDestinations(allocator);
-        defer {
-            for (names) |name| allocator.free(name);
-            allocator.free(names);
-        }
+        defer map_files.freeNames(allocator, names);
         var scratch_ground: ?*terrain.Ground = null;
         defer if (scratch_ground) |scratch| allocator.destroy(scratch);
         for (names) |name| {
@@ -192,7 +187,6 @@ pub const Warp = struct {
         w.center = .{ std.math.clamp(w.center[0], -floor.hx, floor.hx), std.math.clamp(w.center[1], -floor.hz, floor.hz) };
     }
 
-    // Under the pointer with a mouse, otherwise inside the reticle at the middle of the map.
     pub fn picked(w: *const Warp, view: hud.View, mouse: rl.Vector2) ?usize {
         const l = w.lens(view);
         const aim = if (w.pointing) mouse else l.middle();
@@ -213,7 +207,7 @@ pub const Warp = struct {
 
     fn target(w: *const Warp, crystal: usize) Action {
         const c = w.map().crystals.constSlice()[crystal];
-        return .{ .warp = .{ .map = w.map().name.constSlice(), .crystal = sim.v(c[0], 0, c[1]) } };
+        return .{ .warp = .{ .map = w.map().name.constSlice(), .crystal = rl.Vector3.init(c[0], 0, c[1]) } };
     }
 
     pub fn cancelInteraction(w: *Warp) void {
@@ -435,10 +429,10 @@ test "a click on a crystal warps there and a drag pans instead" {
     const moved = w.lens(view).screen(.{ 6, 4 });
     try std.testing.expectApproxEqAbs(on.x - 120 / view.scale, moved.x, 0.01);
     try std.testing.expectApproxEqAbs(on.y - 60 / view.scale, moved.y, 0.01);
-    _ = w.update(.{ .pointer = drop, .input = .{ .aim = sim.v(0, 0, -1) }, .menu = .{ .mouse_pressed = true, .mouse_down = true } }, test_size, 0.016);
+    _ = w.update(.{ .pointer = drop, .input = .{ .aim = rl.Vector3.init(0, 0, -1) }, .menu = .{ .mouse_pressed = true, .mouse_down = true } }, test_size, 0.016);
     const action = w.update(.{ .pointer = drop, .menu = .{ .mouse_released = true } }, test_size, 0.016) orelse return error.NoWarp;
     try std.testing.expectEqualStrings("isle", action.warp.map);
-    try std.testing.expectEqual(sim.v(6, 0, 4), action.warp.crystal);
+    try std.testing.expectEqual(rl.Vector3.init(6, 0, 4), action.warp.crystal);
     try std.testing.expectEqual(@as(f32, 3), w.zoom);
 }
 
@@ -456,14 +450,14 @@ test "stick panning picks the crystal inside the reticle and cycling maps resets
     try std.testing.expectEqual(Site{ 0, 0 }, w.center);
     const dt: f32 = 0.05;
     for (0..40) |_| {
-        _ = w.update(.{ .input = .{ .move = sim.v(1, 0, 0) } }, test_size, dt);
+        _ = w.update(.{ .input = .{ .move = rl.Vector3.init(1, 0, 0) } }, test_size, dt);
         const view = hud.View.fromPixels(test_size);
         if (w.picked(view, v2(0, 0)) != null) break;
     }
     try std.testing.expect(!w.pointing);
     const action = w.update(.{ .menu = .{ .confirm = true } }, test_size, dt) orelse return error.NoWarp;
     try std.testing.expectEqualStrings("cave", action.warp.map);
-    try std.testing.expectEqual(sim.v(2, 0, 0), action.warp.crystal);
+    try std.testing.expectEqual(rl.Vector3.init(2, 0, 0), action.warp.crystal);
     _ = w.update(.{ .menu = .{ .next_map = true } }, test_size, dt);
     try std.testing.expect(w.shown == 0 and w.zoom == 1);
     try std.testing.expectEqual(Site{ 5, 5 }, w.center);

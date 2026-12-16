@@ -34,7 +34,6 @@ pub fn hidesSight(kind: Kind) bool {
     return kind == .boulder;
 }
 
-// Collision, strikes and sight use this upright box at the placement's yaw and seated lift.
 pub fn block(p: world.Placement) ?masonry.Block {
     return (collision(p) orelse return null).box;
 }

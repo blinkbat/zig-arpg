@@ -1,11 +1,12 @@
 const std = @import("std");
+const stone_art = @import("stone_art.zig");
 const gpa = std.heap.page_allocator;
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const art = @import("art.zig");
 const scenery = @import("scenery.zig");
-const LampFace = art.LampFace;
+const LampFace = stone_art.LampFace;
 const V = rl.Vector3;
 const v = V.init;
 const Color = rl.Color;
@@ -29,14 +30,12 @@ const Part = wardrobe.Part;
 const gl = rl.gl;
 const paper = @import("paper.zig");
 pub const Vertex = paper.Vertex;
-// One placement's run of vertices; the editor hides an item while its object draws live.
 pub const Item = struct { center: V, radius: f32, first: u32, count: u32, id: u32 = world_file.unplaced_id, hidden: bool = false, footing: ?Footing = null, joint: Joint = .whole, animated: bool = false };
 pub const debris_pitch: f32 = 0.033;
 pub const debris_bob: f32 = 0.045;
 const Joint = union(enum) { whole, segment: u8, crown: u8 };
 const max_tree_parts = 2 * trunk_mesh.max_nodes;
 const TreeParts = std.BoundedArray(Item, max_tree_parts);
-// The ground a plant's fog anchor was read from, so new terrain can tell whether it changed.
 pub const Footing = struct { window: terrain.Window, level: f32, sig: u64 };
 
 const Ortho = @import("render_target.zig").OrthoProjection;
@@ -247,17 +246,24 @@ pub const Mesh = struct {
     }
 
     pub fn generateSelectedOn(mesh: *Mesh, ground: *const terrain.Ground, selection: BatchSet) !void {
+        try mesh.replaceSelected(ground, mesh.recipes, selection, false);
+        mesh.ground_serial = ground.serial;
+        mesh.ground_matches_world = false;
+    }
+
+    fn replaceSelected(mesh: *Mesh, ground: *const terrain.Ground, recipes: gen.Recipes, selection: BatchSet, comptime upload_now: bool) !void {
         var generated: [batch_kinds.len]?Batch = @splat(null);
         errdefer for (generated) |maybe| if (maybe) |batch| batch.deinit();
         inline for (batch_kinds, 0..) |kind, i| {
-            if (selection.contains(kind)) generated[i] = try mesh.generateBatch(ground, mesh.recipes, kind);
+            if (selection.contains(kind)) {
+                generated[i] = try mesh.generateBatch(ground, recipes, kind);
+                if (upload_now) try generated[i].?.upload();
+            }
         }
         for (mesh.batches(), generated) |slot, maybe| if (maybe) |batch| {
             slot.deinit();
             slot.* = batch;
         };
-        mesh.ground_serial = ground.serial;
-        mesh.ground_matches_world = false;
     }
 
     pub fn changedBatches(m: *const Mesh, next: *const Mesh) BatchSet {
@@ -398,19 +404,11 @@ pub const Mesh = struct {
         if (std.meta.eql(m.recipes, recipes)) return false;
         const owned = if (m.ground_serial == active_ground.serial) null else try groundOf(&m.world);
         defer if (owned) |ground| gpa.destroy(ground);
-        const ground = owned orelse active_ground;
-        var generated: [batch_kinds.len]?Batch = @splat(null);
-        errdefer for (generated) |maybe| if (maybe) |batch| batch.deinit();
-        inline for (batch_kinds, 0..) |kind, i| {
-            if (!kind.sameRecipes(m.recipes, recipes)) {
-                generated[i] = try m.generateBatch(ground, recipes, kind);
-                try generated[i].?.upload();
-            }
+        var selection = BatchSet.initEmpty();
+        inline for (batch_kinds) |kind| {
+            if (!kind.sameRecipes(m.recipes, recipes)) selection.insert(kind);
         }
-        for (m.batches(), generated) |slot, maybe| if (maybe) |batch| {
-            slot.deinit();
-            slot.* = batch;
-        };
+        try m.replaceSelected(owned orelse active_ground, recipes, selection, true);
         m.recipes = recipes;
         return true;
     }
@@ -671,7 +669,6 @@ const Builder = struct {
     detail: ?Item = null,
     list: std.ArrayListUnmanaged(Vertex) = .{},
     anchor_rim: std.ArrayListUnmanaged([2]f32) = .{},
-    // Set by a triangle that could not be stored; `toOwned` reports it.
     failed: bool = false,
 
     fn nextShoot(b: *Builder) Random.DefaultPrng {
@@ -711,7 +708,7 @@ const Builder = struct {
 
     fn ruin(b: *Builder, p: world_file.Placement) !void {
         const fabric = arena.masonry.Fabric.build(arena.siteOf(p));
-        try art.ruin(&fabric, &b.list, art.variationSample(p.seed), b.fitting, .world);
+        try stone_art.ruin(&fabric, &b.list, stone_art.variationSample(p.seed), b.fitting, .world);
     }
 
     pub fn tri(b: *Builder, p: V, q: V, r: V, c: Color) void {
@@ -754,13 +751,12 @@ const anchor_margin = terrain.cell + vision.cell_size;
 const anchor_blend = vision.day_radius * vision.falloff_fraction;
 
 fn fogSamples(p: V, base: f32) [2][2]f32 {
-    const eye = @import("game.zig").view_offset;
+    const eye = @import("play_camera.zig").offset;
     const drop = p.y - base;
     return .{ .{ p.x, p.z }, .{ p.x - eye.x / eye.y * drop, p.z - eye.z / eye.y * drop } };
 }
 
-// A plant part's fog follows the floor under and behind it, unless that floor nears other ground levels:
-// there it eases over to the fog of the plant's foot, so no cliff line cuts across the plant.
+// Follows the floor under and behind the part, easing to the foot's fog near other levels so no cliff line crosses the plant.
 fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32, rim: *std.ArrayListUnmanaged([2]f32)) !Footing {
     rim.clearRetainingCapacity();
     const level = ground.rise(x, z);
@@ -1009,7 +1005,6 @@ fn pad(comptime build_mesh: bool, b: *Builder, r: Random, at: V, size: f32, leav
     }
 }
 
-// Width along the midrib, from the petiole to the tip.
 const Profile = struct { along: f32, width: f32 };
 fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r: Random) void {
     const shape = b.recipes.tree.leaf_shape;
@@ -1436,19 +1431,18 @@ const ScenerySink = struct {
             s.b.part = part;
             return s.b.tri(corners[0], corners[1], corners[2], color);
         };
-        for (corners) |q| s.b.list.append(gpa, art.solidVertex(q, color, box, s.b.sample, s.b.fitting, part)) catch {
+        for (corners) |q| s.b.list.append(gpa, stone_art.solidVertex(q, color, box, s.b.sample, s.b.fitting, part)) catch {
             s.b.failed = true;
         };
     }
 };
 
 fn placeScenery(b: *Builder, p: world_file.Placement, space: enum { world, local }) void {
-    b.sample = art.variationSample(p.seed);
+    b.sample = stone_art.variationSample(p.seed);
     const fog = if (space == .world and scenery.hidesSight(p.kind)) scenery.block(p) else null;
     scenery.build(p.kind, p.seed, b.recipes.with(p.style).flowers, ScenerySink{ .b = b, .placing = .of(p), .fog = fog });
 }
 
-// Every kind the model dresses, side by side along x.
 pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
     var b = Builder{};
     defer b.list.deinit(gpa);
@@ -1469,7 +1463,7 @@ pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
 
 fn placeTuft(b: *Builder, p: world_file.Placement) void {
     var prng = Random.DefaultPrng.init(p.seed);
-    b.sample = art.variationSample(p.seed);
+    b.sample = stone_art.variationSample(p.seed);
     const first = b.list.items.len;
     tuft(false, b, &prng, v(0, arena.floor_y, 0), Part.blades.color());
     const placing = Placing.of(p);
@@ -1801,7 +1795,7 @@ test "an object's own look bakes into its cut's band, and a ruin's into its ston
     try std.testing.expect(own_leaves != Part.leaves.band());
     var counts = [2]usize{ 0, 0 };
     for (mesh.trees.vertices) |vertex| {
-        const band: u8 = @intCast(wardrobe.bandAt(vertex.uv.x));
+        const band: wardrobe.Band = @intCast(wardrobe.bandAt(vertex.uv.x));
         try std.testing.expect(band != Part.leaves.band());
         if (band == own_leaves) counts[0] += 1;
         if (band == Part.bark.band()) counts[1] += 1;

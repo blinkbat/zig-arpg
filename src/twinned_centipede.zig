@@ -8,12 +8,11 @@ const v = V.init;
 
 pub const marks: paper.Marks = .{ .bar = 0.94, .lock = 0.44 };
 pub const girth: f32 = 0.32;
-pub const writhe_time: f32 = 1.8;
+pub const writhe_time: f32 = 1.2;
 pub const curl_time: f32 = 0.9;
 pub const corpse_hold: f32 = writhe_time + curl_time + 0.5;
 pub const fade_time: f32 = 0.9;
 const curl_turn: f32 = 1.15;
-// Shares of the curl by which the legs are tucked and the roll begins, so no leg digs in.
 const tuck_share: f32 = 0.5;
 const roll_delay: f32 = 0.25;
 const roll_axis: f32 = 0.22;
@@ -28,9 +27,7 @@ const up = v(0, 1, 0);
 pub const dive_time: f32 = 0.7;
 pub const rise_time: f32 = 0.85;
 const buried_depth: f32 = 0.66;
-// Each half's angle from upright while folded.
 const fold_lean: f32 = 0.42;
-// Share of the eruption spent bursting up before it unfolds.
 const emerge_split: f32 = 0.38;
 
 pub const Burrow = enum {
@@ -80,13 +77,11 @@ pub const End = enum {
         return .{ .pos = head, .face = v(0, 0, if (end == .front) 1 else -1) };
     }
 
-    // Joints on this end's side of the break once the body splits.
     pub fn half(end: End) usize {
         return if (end == .front) middle + 1 else joint_count - middle - 1;
     }
 };
 
-// Blends a split half toward an arc from its break, each link turned `turn` from the one nearer the break.
 fn coil(body: *Body, end: End, amount: f32, turn: f32) void {
     const straight = body.*;
     var first: ?f32 = null;
@@ -151,7 +146,6 @@ pub const Head = struct {
     face: V,
     // Raises the front above level.
     pitch: f32 = 0,
-    // Turns it about its length, a quarter turn laying it on the flank `lay` out from its middle.
     roll: f32 = 0,
     lay: f32 = 0,
     emission: f32 = 1,
@@ -172,7 +166,7 @@ pub const Head = struct {
         return .{ .pos = ahead, .face = calc.dirXZ(behind, ahead), .pitch = std.math.atan2(ahead.y - behind.y, calc.distXZ(behind, ahead)) };
     }
 
-    pub fn uv(head: Head, band: u8, local: V) rl.Vector2 {
+    pub fn uv(head: Head, band: wardrobe.Band, local: V) rl.Vector2 {
         var coords = paper.uv(band, local);
         if (band == wardrobe.eye_glow_band) coords.y = head.emission;
         return coords;
@@ -224,7 +218,6 @@ pub const Pose = struct {
         return body;
     }
 
-    // Dims out as the slain halves stop writhing.
     pub fn eyeGlow(p: Pose) f32 {
         return if (p.split) 1 - calc.ease(p.slain, 0, writhe_time) else 1;
     }
@@ -237,7 +230,6 @@ pub const Pose = struct {
         return if (p.split) calc.ease(p.slain, writhe_time, writhe_time + curl_time * tuck_share) else 0;
     }
 
-    // Away from the other head, so the heads never curl toward each other.
     fn curlSide(p: Pose, end: End) f32 {
         const body = p.body orelse restingBody(p.pos, p.face);
         const stump = body[end.index(end.half() - 1)];
@@ -245,7 +237,6 @@ pub const Pose = struct {
         return if (calc.dotXZ(calc.leftXZ(along), body[end.other().index(0)].subtract(stump)) > 0) -1 else 1;
     }
 
-    // Belly into the curl; `travel` is 1 for a frame facing from the break toward the head.
     fn roll(p: Pose, end: End, travel: f32) f32 {
         const rolled = calc.ease(p.slain, writhe_time + curl_time * roll_delay, writhe_time + curl_time);
         return if (p.split) -travel * p.curlSide(end) * rolled * std.math.pi / 2 else 0;
@@ -330,7 +321,6 @@ const jaw_segments = 4;
 const eye_color: u24 = 0xffc24a;
 const dull_eye: u24 = 0x8a6d45;
 
-// A curved mandible through the jaw's base, knuckle and tip.
 fn mandible(points: Jaw, t: f32) V {
     const base = points[0].scale(2 * t * t - 3 * t + 1);
     const knuckle = points[1].scale(4 * t - 4 * t * t);
@@ -367,7 +357,6 @@ fn appendHead(p: Figure, pose: Pose, end: End, tell: bool) void {
     }
 }
 
-// Where each head's eyes shine, for the glow drawn around them.
 pub fn eyes(pose: Pose) [4]V {
     const body = pose.joints();
     var points: [4]V = undefined;

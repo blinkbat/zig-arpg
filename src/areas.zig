@@ -5,7 +5,6 @@ const gpa = world.gpa;
 pub const Point = [2]f32;
 pub const Path = std.BoundedArray(Point, 32);
 pub const max_areas = 32;
-pub const introduced_in_version = 8;
 pub const Record = enum { area_title, area_border };
 const base_id: u32 = 0x8000_0000;
 const epsilon: f64 = 0.0001;

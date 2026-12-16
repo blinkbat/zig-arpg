@@ -1,6 +1,6 @@
 # UI wording
 
-Let the scene, icons, counts and placement carry meaning. Give players just enough text to identify the item, understand the state or act. Match UI terms and casing. Use fragments for labels and ordinary punctuation for sentences and questions.
+Let the scene, icons, counts and placement carry meaning, and add only the text needed to identify the item, understand the state or act. Match UI terms and casing. Use fragments for labels and ordinary punctuation for sentences and questions.
 
 ## Items and equipment
 
@@ -16,6 +16,6 @@ Take gameplay hints from `controls.bindings` and editor shortcuts from `editor_i
 
 Name the result (`Point refunded`) or next step (`Rest at a crystal to refund`). In confirmations, name the change and label the choices, as in `Replace slot 1?` with `Start New Game` and `Cancel`. [Progression](../src/character_view.zig) · [Save slots](../src/menu.zig)
 
-Give first-time tips in action order and state the consequence in warnings. Use short sentences and visible control and screen names. Keep dialogue and thoughts in the speaker’s voice and put input hints in the surrounding UI. [Tutorials](../src/hud.zig) · [World dialogue](../src/script.zig)
+Give first-time tips in action order and state the consequence in warnings. Name controls and screens as they appear. Keep dialogue and thoughts in the speaker’s voice and put input hints in the surrounding UI. [Tutorials](../src/hud.zig) · [World dialogue](../src/script.zig)
 
-Use exact on-screen names in player docs. Keep the full binding list in the controls reference and name individual inputs when a step depends on them. [Project and controls](../README.md#play)
+Player docs follow the same names. Keep the full binding list in the [README](../README.md#play) and name an input elsewhere only when a step depends on it.

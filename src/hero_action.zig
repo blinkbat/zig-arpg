@@ -1,0 +1,366 @@
+const std = @import("std");
+const rl = @import("raylib");
+const arena = @import("arena.zig");
+const projectiles = @import("projectile.zig");
+const combat = @import("combat.zig");
+const calc = @import("calc.zig");
+const melee = @import("melee.zig");
+const hero_motion = @import("hero_motion.zig");
+const progression = @import("progression.zig");
+
+const V = rl.Vector3;
+const Weight = combat.Weight;
+const HitEffect = combat.HitEffect;
+const BowShot = projectiles.BowShot;
+const lengthXZ = calc.lengthXZ;
+
+const zero = V.init(0, 0, 0);
+
+pub const attack_time: f32 = 0.36;
+pub const heavy_time: f32 = 0.66;
+pub const roll_radius: f32 = arena.actor_radius * 0.5;
+pub const max_hp = 100;
+pub const max_stamina = 125;
+const base_mana = 40;
+// Stamina per second.
+pub const run_cost: f32 = 14;
+const stamina_regen: f32 = 42;
+const guard_regen: f32 = 10;
+
+pub const Stats = struct {
+    const starting = 10;
+
+    vitality: u8 = starting,
+    endurance: u8 = starting,
+    strength: u8 = starting,
+    dexterity: u8 = starting,
+    intelligence: u8 = starting,
+    luck: u8 = starting,
+    modifiers: std.EnumArray(progression.Modifier, u8) = .initFill(0),
+
+    pub fn fromTree(tree: progression.Tree) Stats {
+        const bonuses = tree.bonuses();
+        var stats = Stats{};
+        inline for (comptime std.enums.values(progression.Attribute)) |attr| {
+            @field(stats, @tagName(attr)) += bonuses.attributes.get(attr);
+        }
+        stats.modifiers = bonuses.modifiers;
+        return stats;
+    }
+
+    pub fn modifier(s: Stats, effect: progression.Modifier) f32 {
+        return @floatFromInt(s.modifiers.get(effect));
+    }
+
+    pub fn factor(s: Stats, effect: progression.Modifier) f32 {
+        const fraction = s.modifier(effect) / 100;
+        return if (effect.reduces()) 1 - fraction else 1 + fraction;
+    }
+
+    pub fn ailmentBuildup(s: Stats, effect: progression.Modifier, dose: f32) f32 {
+        return dose * (1 - (s.modifier(.status_resist) + s.modifier(effect)) / 100);
+    }
+
+    pub fn maxHp(s: Stats) u16 {
+        return max_hp + 5 * @as(u16, s.vitality) - 5 * starting;
+    }
+
+    pub fn maxStamina(s: Stats) f32 {
+        return max_stamina + 5 * (@as(f32, @floatFromInt(s.endurance)) - starting);
+    }
+
+    pub fn staminaRegen(s: Stats, guarding: bool) f32 {
+        const base = if (guarding) guard_regen else stamina_regen;
+        return base * (1 + (@as(f32, @floatFromInt(s.endurance)) - starting) * 0.02);
+    }
+
+    pub fn maxMana(s: Stats) f32 {
+        return base_mana + 3 * (@as(f32, @floatFromInt(s.intelligence)) - starting);
+    }
+
+    pub fn manaRegen(s: Stats) f32 {
+        return (1.8 + 0.20 * (@as(f32, @floatFromInt(s.intelligence)) - starting)) * s.factor(.mana_regen);
+    }
+
+    pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) u8 {
+        const stat = switch (weapon.scaling().?) {
+            inline else => |attribute| @field(s, @tagName(attribute)),
+        };
+        const bonus: u32 = s.modifiers.get(switch (weapon) {
+            .bow => .bow_damage,
+            .wand, .staff => .spell_damage,
+            else => .melee_damage,
+        });
+        const scaled = @as(u32, base) * (starting + @as(u32, stat)) * (100 + bonus);
+        return @intCast(@min(255, (scaled + 100 * starting) / (200 * starting)));
+    }
+
+    pub fn rollsDrop(s: Stats, odds: u8, random: std.Random) bool {
+        return random.uintLessThan(u16, @as(u16, odds) * (2 * starting)) < starting + @as(u16, s.luck);
+    }
+};
+pub const light_strike = Weight{ .time = attack_time, .cost = 16, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 2, .hit = .{ .stun = 0.2, .knockback = 3.2, .spray = 2, .spray_power = 0.55, .stain = 0.055 } };
+pub const heavy_strike = Weight{ .time = heavy_time, .cost = 29, .contact = 0.58, .advance = 0.74, .rumble = 0.30, .damage = 3, .hit = .{ .stun = 0.5, .knockback = 8.8, .spray = 4, .spray_power = 0.8, .stain = 0.09 } };
+pub const light_reach: f32 = 1.85;
+const poleaxe_extra_reach: f32 = 0.55;
+
+pub fn strikeReach(weapon: Weapon) f32 {
+    return if (weapon == .poleaxe) light_reach + poleaxe_extra_reach else light_reach;
+}
+pub const light_projectile_hit = HitEffect{ .stun = 0.10, .knockback = 1.1, .spray = 2, .spray_power = 0.4, .stain = 0.035 };
+pub const quick_shot = BowShot{
+    .weight = .{ .time = 0.43, .cost = 12, .contact = 0.52, .advance = 0, .rumble = 0.16, .damage = 1, .hit = light_projectile_hit },
+    .pull = 0.26,
+    .speed = 23,
+    .reach = 12,
+    .feedback = .hit,
+};
+pub const charged_shot = BowShot{
+    .weight = .{ .time = 0.91, .cost = 23, .contact = 0.76, .advance = 0, .rumble = 0.26, .damage = 3, .hit = .{ .stun = 0.28, .knockback = 2.8, .spray = 3, .spray_power = 0.55, .stain = 0.055 } },
+    .pull = 0.39,
+    .speed = 30,
+    .reach = 18,
+    .feedback = .heavy_hit,
+};
+
+pub const Input = struct {
+    move: V = zero,
+    aim: V = zero,
+    combat_press: ?struct { direction: V, moving_roll: bool } = null,
+    toggle_lock: bool = false,
+    cycle_target: i8 = 0,
+    flick_target: ?V = null,
+    attack: bool = false,
+    heavy: bool = false,
+    heavy_held: bool = false,
+    heavy_release_aim: ?V = null,
+    swap_weapon: bool = false,
+    swap_left: bool = false,
+    roll: bool = false,
+    run: bool = false,
+    guard: bool = false,
+    parry: bool = false,
+    guard_pressed: bool = false,
+    guard_release_aim: ?V = null,
+    drink_flask: bool = false,
+    cycle_flask: bool = false,
+    interact: bool = false,
+
+    pub fn moving(input: Input) bool {
+        return input.move.x != 0 or input.move.z != 0;
+    }
+
+    pub fn guardActive(input: Input) bool {
+        return input.guard or input.guard_pressed;
+    }
+
+    pub fn moveVelocity(input: Input, guarding: bool, can_run: bool) V {
+        const speed: f32 = if (guarding) hero_motion.guard_speed else if (input.run and can_run) hero_motion.sprint_speed else hero_motion.walk_speed;
+        return input.velocityAt(speed);
+    }
+
+    pub fn velocityAt(input: Input, speed: f32) V {
+        return rl.math.vector3Scale(input.move, speed / @max(1, lengthXZ(input.move)));
+    }
+
+    pub fn movingRoll(input: Input) bool {
+        return input.roll and lengthXZ(input.move) > 0.1;
+    }
+
+    pub fn combatDirection(input: Input) V {
+        return if (input.movingRoll()) input.move else input.facingDirection();
+    }
+
+    pub fn facingDirection(input: Input) V {
+        return if (lengthXZ(input.aim) > 0.12) input.aim else input.move;
+    }
+
+    pub const Field = std.meta.FieldEnum(Input);
+    pub const CombatPress = struct { field: Field, action: Action };
+    pub const latched_presses = [_]Field{ .guard_pressed, .interact, .drink_flask };
+    pub const toggled_presses = [_]Field{ .toggle_lock, .swap_weapon, .swap_left, .cycle_flask };
+
+    // Highest priority first.
+    pub const combat_presses = [_]CombatPress{
+        .{ .field = .roll, .action = .roll },
+        .{ .field = .heavy, .action = .heavy },
+        .{ .field = .attack, .action = .swing },
+        .{ .field = .parry, .action = .parry },
+    };
+
+    pub fn requestedAction(input: Input) Action {
+        inline for (combat_presses) |press| if (@field(input, @tagName(press.field))) return press.action;
+        return .idle;
+    }
+};
+
+pub const Action = enum {
+    idle,
+    swing,
+    heavy,
+    quick_shot,
+    charged_shot,
+    cast,
+    parry,
+    roll,
+    drink,
+    stagger,
+
+    pub fn strike(a: Action) ?Weight {
+        return switch (a) {
+            .swing => light_strike,
+            .heavy => heavy_strike,
+            else => null,
+        };
+    }
+
+    pub fn shot(a: Action) ?*const BowShot {
+        return switch (a) {
+            .quick_shot => &quick_shot,
+            .charged_shot => &charged_shot,
+            else => null,
+        };
+    }
+};
+
+pub const Weapon = progression.Item;
+
+pub const HeldItem = struct {
+    item: ?Weapon,
+    hand: progression.Hand,
+    opacity: f32 = 1,
+
+    pub fn update(held: *HeldItem, next: HeldItem, step: f32) void {
+        if (held.item == next.item) {
+            held.hand = next.hand;
+            held.opacity = @min(1, held.opacity + step);
+        } else {
+            held.opacity = @max(0, held.opacity - step);
+            if (held.opacity == 0) {
+                held.item = next.item;
+                held.hand = next.hand;
+            }
+        }
+    }
+};
+
+pub fn posedItems(loadout: progression.Loadout) struct { main: HeldItem, off: HeldItem } {
+    const right = loadout.wielded(.right);
+    const left = loadout.wielded(.left);
+    const left_uses_both = if (left) |item| item.twoHanded() else false;
+    return .{
+        .main = .{ .item = if (left_uses_both) left else right, .hand = if (left_uses_both) .left else .right },
+        .off = .{ .item = if (left_uses_both) null else left, .hand = .left },
+    };
+}
+
+pub const starting_items = posedItems(.{});
+
+pub fn strikeWeight(item: Weapon, action: Action) ?Weight {
+    var weight = action.strike() orelse return null;
+    switch (item) {
+        .mace => {
+            weight.time = if (action == .heavy) 0.72 else 0.43;
+            weight.damage += 2;
+            weight.cost += 4;
+            weight.advance *= 0.82;
+            weight.hit.stun *= 1.5;
+        },
+        .poleaxe => {
+            weight.time = if (action == .heavy) 0.80 else 0.52;
+            weight.damage += 3;
+            weight.cost += 7;
+            weight.advance *= 1.12;
+            weight.hit.knockback *= 1.3;
+        },
+        .spear => {
+            weight.damage += if (action == .heavy) @as(u8, 2) else 1;
+            weight.advance *= 1.2;
+            weight.contact = melee.thrustContact(action == .heavy);
+        },
+        else => {},
+    }
+    return weight;
+}
+pub const Charge = struct {
+    pub const Source = enum { heavy, off_hand };
+    pub const Phase = enum { drawing, committed, held };
+    source: Source,
+    phase: Phase = .drawing,
+
+    pub fn releaseAim(charge: Charge, input: Input) ?V {
+        return switch (charge.source) {
+            .heavy => input.heavy_release_aim,
+            .off_hand => input.guard_release_aim,
+        };
+    }
+
+    pub fn held(charge: Charge, input: Input) bool {
+        return switch (charge.source) {
+            .heavy => input.heavy_held,
+            .off_hand => input.guard,
+        };
+    }
+
+    pub fn released(charge: Charge, input: Input) bool {
+        return charge.releaseAim(input) != null or !charge.held(input);
+    }
+};
+
+test "allocations reach every derived character attribute" {
+    const path = [_]progression.NodeId{ .strength, .vitality, .dexterity, .endurance, .intelligence, .luck };
+    var tree = progression.Tree{ .unspent = path.len };
+    for (path) |node| try std.testing.expect(tree.allocate(node));
+    const stats = Stats.fromTree(tree);
+    const base = Stats{};
+    inline for (comptime std.enums.values(progression.Attribute)) |attr| {
+        try std.testing.expect(@field(stats, @tagName(attr)) > @field(base, @tagName(attr)));
+    }
+    try std.testing.expect(stats.maxMana() > base.maxMana());
+    try std.testing.expect(stats.manaRegen() > base.manaRegen());
+}
+
+test "luck increases an eligible foe's drop probability" {
+    var seed = std.Random.DefaultPrng.init(42);
+    var boosted = seed;
+    const stats = Stats{ .luck = 30 };
+    var base_count: usize = 0;
+    var boosted_count: usize = 0;
+    for (0..4096) |_| {
+        if ((Stats{}).rollsDrop(4, seed.random())) base_count += 1;
+        if (stats.rollsDrop(4, boosted.random())) boosted_count += 1;
+    }
+    try std.testing.expect(base_count > 900 and base_count < 1150);
+    try std.testing.expect(boosted_count > 1900 and boosted_count < 2200);
+}
+
+pub const roll_time: f32 = 0.46;
+pub const roll_recovery_start: f32 = 0.68;
+pub const starting_life_flasks = progression.default_life_flasks;
+pub const starting_mana_flasks = progression.flask_pool - starting_life_flasks;
+pub const Flask = enum { life, mana };
+pub const drink_time: f32 = 0.46;
+pub const roll_cost: f32 = 20;
+pub const block_cost: f32 = 20;
+pub const parry_refund: f32 = 12;
+pub const sprint_recovery: f32 = 16;
+pub const flask_heal: u8 = 55;
+pub const flask_mana_fraction: f32 = 0.5;
+pub const queue_window: f32 = 0.15;
+pub const chain_window: f32 = 0.25;
+pub const parry_duration: f32 = 0.40;
+pub const parry_open: f32 = 0.05 / parry_duration;
+pub const parry_close: f32 = parry_open + 0.145 / parry_duration;
+pub const parry_reel: f32 = 1.16;
+// Stun is measured in parries: a foe of unit poise is stunned by one.
+pub const parry_stun: f32 = 1;
+pub const starting_arrows: u8 = 10;
+pub const wand_bolt_damage: u8 = 5;
+pub const staff_bolt_damage: u8 = 8;
+
+pub const cast_time: f32 = 0.48;
+pub const cast_release: f32 = 0.55;
+pub const bow_ready_share: f32 = 0.75;
+pub const action_recovery_delay: f32 = 0.28;
+pub const cast_stamina: f32 = 12;
+pub const cast_mana: f32 = 9;

@@ -1,6 +1,10 @@
 const std = @import("std");
 const rl = @import("raylib");
 const hero = @import("hero.zig");
+const stone_art = @import("stone_art.zig");
+const figure_pose = @import("figure_pose.zig");
+const effects_art = @import("effects_art.zig");
+const hero_action = @import("hero_action.zig");
 const Wake = @import("hero_motion.zig").Wake;
 const driver = @import("driver.zig");
 const golem_model = @import("golem.zig");
@@ -18,6 +22,8 @@ const capture_image = @import("capture.zig");
 const render_target = @import("render_target.zig");
 const V = rl.Vector3.init;
 const crystal_model = @import("crystal.zig");
+const soul_bud = @import("soul_bud.zig");
+const cave_model = @import("cave.zig");
 
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
 
@@ -42,6 +48,9 @@ pub fn framing(model: wardrobe.Model) Framing {
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
         .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
         .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
+        .soul_bud => .{ .target_y = 0.68, .height = 1.9, .width = 2.1, .pitch = 0.3 },
+        .cave => .{ .target_y = 1, .height = 2.8, .width = 3.1, .pitch = 0.22 },
+        .ladder => .{ .target_y = 1, .height = 2.6, .width = 2.7, .pitch = 0.2 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
         .rat => .{ .target_y = 0.09, .height = 0.45, .width = 0.85, .pitch = 0.32 },
         .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
@@ -54,7 +63,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
         .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
         .grass => .{ .target_y = 0.23, .height = 1.0, .width = 1.9, .pitch = 0.32 },
-        .ruins => .{ .target_y = art.preview_ruins[0].top / 2, .height = 4.8, .width = 8.8, .pitch = 0.27 },
+        .ruins => .{ .target_y = stone_art.preview_ruins[0].top / 2, .height = 4.8, .width = 8.8, .pitch = 0.27 },
         .brazier => .{ .target_y = 0.32, .height = 1.28, .width = 1.8, .pitch = 0.32 },
         .floor => .{ .target_y = 0, .height = 4.9, .width = 7.4, .pitch = 0.84 },
         .rocks => .{ .target_y = 0.8, .height = 2.5, .width = 4.4, .pitch = 0.27 },
@@ -210,7 +219,7 @@ pub const Viewer = struct {
             }
             const phase = viewer.ticks % preview_loop_ticks;
             const cue = phase == 15;
-            var input = sim.Input{ .aim = V(0, 0, 1) };
+            var input = hero_action.Input{ .aim = V(0, 0, 1) };
             switch (clip) {
                 .idle => {},
                 .walk, .run => {
@@ -326,7 +335,7 @@ pub const Viewer = struct {
                 camera.fovy = bounds.radius * @max(2.16, 3.8 * height / width);
             }
         }
-        if (model == .ruins and viewer.ruin == null) viewer.ruin = try art.previewRuin();
+        if (model == .ruins and viewer.ruin == null) viewer.ruin = try stone_art.previewRuin();
         if (model.generator() == null and model.scenery() and viewer.scenery_model != model) {
             const next = try grove.sceneryPreview(model);
             if (viewer.scenery) |mesh| mesh.deinit();
@@ -371,13 +380,18 @@ pub const Viewer = struct {
             switch (model) {
                 .hero => {
                     viewer.figure_model = null;
-                    const rig = art.heroRig(if (close != null) &portrait_pose else &viewer.game, previewArena());
+                    const rig = figure_pose.heroRig(if (close != null) &portrait_pose else &viewer.game, previewArena());
                     m.uniforms.put(m.cloth, .lanternPos, rig.lampCenter());
                     m.uniforms.put(m.cloth, .lanternEnabled, rig.lantern);
                     try hero.build(&rig, false, &viewer.figure);
                     viewer.drawFigure(m, false);
                 },
-                .cracked_soul, .crystal, .fireflies => {},
+                .cracked_soul, .crystal, .fireflies, .soul_bud => {},
+                .ladder => ground_art.previewLadder(),
+                .cave => try viewer.drawStill(m, model, cave_model.Pose{
+                    .at = .{ .kind = .vine_cave, .foot = V(0, -arena.floor_y, 0), .into = V(0, 0, -1), .half = cave_model.half_width, .seed = 7 },
+                    .opacity = 255,
+                }, cave_model.preview),
                 .iron_gate => try viewer.drawStill(m, model, art.IronGate{ .at = .{ .x = 0, .y = -arena.floor_y, .z = 0, .iron = true }, .opacity = 1 }, art.IronGate.append),
                 .chest => {
                     viewer.figure_model = null;
@@ -410,15 +424,15 @@ pub const Viewer = struct {
                     try viewer.drawStill(m, model, Pose.of(span, 1), Pose.append);
                 },
                 .ruins => viewer.ruin.?.drawRange(m.cloth, rl.gl.rlGetTextureIdDefault(), 0, viewer.ruin.?.count),
-                .brazier => art.brazier(V(0, arena.brazier_y, 0)),
+                .brazier => stone_art.brazier(V(0, arena.brazier_y, 0)),
                 .floor => ground_art.previewFloor(part),
                 inline else => |kind| {
                     if (comptime kind.foeKind()) |foe| {
                         const family = comptime FoeFamily.of(foe);
                         var pose = if (family == .slime)
-                            art.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = sim.tuning(foe).size } }
+                            figure_pose.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = sim.tuning(foe).size } }
                         else
-                            @unionInit(art.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
+                            @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
                         if (family == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
                         if (viewer.figure_model != model or family == .golem) {
                             viewer.figure_model = null;
@@ -435,15 +449,21 @@ pub const Viewer = struct {
                 },
             }
         }
-        if (model == .cracked_soul) paper.translucent(art.drawCrackedSoul, .{ art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1) });
+        if (model == .cracked_soul) paper.translucent(effects_art.drawCrackedSoul, .{ effects_art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
+        if (model == .soul_bud) {
+            const style_ = soul_bud.Look.of(&looks);
+            soul_bud.drawModel(preview_origin, 1, 1, style_);
+            paper.translucent(soul_bud.drawMotes, .{ preview_origin, @as(f32, @floatCast(rl.getTime())), @as(f32, 1), style_.motes });
+        }
         if (model == .fireflies) paper.translucent(@import("firefly.zig").preview, .{@as(f32, @floatCast(rl.getTime()))});
-        if (model == .hero and close == null) paper.translucent(art.previewSwoosh, .{ &viewer.game, camera });
+        if (model == .hero and close == null) paper.translucent(effects_art.previewSwoosh, .{ &viewer.game, camera });
         if (model == .crystal) {
             const time: f32 = @floatCast(rl.getTime());
             const glow = 0.5 - 0.5 * @cos(time * 0.7);
             const pose = preview_crystal.pose(time);
-            crystal_model.drawGem(&pose, glow, 1, camera.position);
-            paper.translucent(crystal_model.drawMotes, .{ &pose, time, glow, @as(f32, 1) });
+            const light = wardrobe.ColorLook.of(.rest_glow, looks.rest_glow);
+            crystal_model.drawGem(&pose, glow, 1, camera.position, .of(.rest_crystal, looks.rest_crystal), light);
+            paper.translucent(crystal_model.drawMotes, .{ &pose, time, glow, @as(f32, 1), light });
         }
     }
 
@@ -581,7 +601,7 @@ test "viewer plays live game actions and advances cloth independently of render 
     try std.testing.expect(folds[1][3].z < folds[0][3].z and folds[0][3].z < 0);
     try std.testing.expectEqual(preview_origin, b.game.pos);
     for (0..35) |_| b.advance(.heavy, sim.tick);
-    try std.testing.expectEqual(.heavy, b.game.action);
+    try std.testing.expectEqual(.heavy, b.game.current.action);
     b.reset(.idle);
     try std.testing.expectEqual(@as(f32, 0), b.game.motion.moving);
 }
@@ -610,7 +630,7 @@ test "shield studies receive the same hit as a held or timed gameplay guard" {
     for ([_]Clip{ .block, .parry }) |clip| {
         var viewer = Viewer{};
         for (0..54) |_| viewer.advance(clip, sim.tick);
-        try std.testing.expectEqual(if (clip == .block) sim.Feedback.block else sim.Feedback.parry, viewer.game.feedback);
+        try std.testing.expectEqual(if (clip == .block) sim.Feedback.block else sim.Feedback.parry, viewer.game.feel.feedback);
         try std.testing.expectEqual(clip == .block, viewer.game.guard);
         try std.testing.expectEqual(raised_ground, area.groundMap());
         try std.testing.expect(area.blocks().len > 0);
@@ -622,7 +642,7 @@ test "running keeps the gaze within six degrees of horizontal" {
     for (0..180) |_| {
         viewer.advance(.run, sim.tick);
         const actors = art.Actors.init(&viewer.game, previewArena());
-        const r = art.heroRig(&viewer.game, previewArena());
+        const r = figure_pose.heroRig(&viewer.game, previewArena());
         try std.testing.expectEqualDeep(actors.rig, r);
         const pitch = actors.hero.body.tilt + r.bend.radians() + r.head.radians();
         try std.testing.expect(@abs(pitch) < std.math.degreesToRadians(@as(f32, 6)));

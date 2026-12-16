@@ -27,6 +27,7 @@ pub const Pose = struct {
     face: V = v(0, 0, 1),
     phase: f32 = 0,
     swell: f32 = 0,
+    shut: f32 = 0,
     fitting: @import("wardrobe.zig").Fitting = .{},
 
     fn bob(p: Pose) f32 {
@@ -92,9 +93,13 @@ fn core(p: Paper) void {
     lobe(tendrils, v(-0.11, 1.14, 0.02), v(0.22, 0.29, 0.19), 0x6b385f);
     lobe(tendrils, v(0.16, 1.34, -0.08), v(0.16, 0.20, 0.15), 0x915674);
     lobe(tendrils, v(0, 0.88, 0.34), v(0.19, 0.17, 0.13), 0x352039);
+    const closed = p.map.pose.shut;
+    const open = 1 - closed;
     const eye = p.painted(.bloat_eye);
-    lobe(eye, v(0, eye_y, 0.43), v(0.13, 0.12, 0.095), Part.bloat_eye.pigment());
-    lobe(eye, v(-0.025, 0.92, 0.50), v(0.045, 0.043, 0.027), 0xeaffdf);
+    lobe(eye, v(0, eye_y, 0.43 - 0.035 * closed), v(0.13, 0.12 * open + 0.005, 0.095 * open), Part.bloat_eye.pigment());
+    lobe(eye, v(-0.025, eye_y + 0.03 * open, 0.50 - 0.11 * closed), v(0.045 * open, 0.043 * open, 0.027 * open), 0xeaffdf);
+    const lid = paper.lid(10, v(0, eye_y, 0.52), v(1, 0, 0), v(0, 1, 0), 0.14, 0.124, closed);
+    tendrils.fan(lid.center, &lid.edge, 0x673653);
 }
 
 const glow_segments = 16;
@@ -117,7 +122,7 @@ fn membrane(p: Paper) void {
     const glow = p.painted(.bloat_eye);
     const eye = v(0, eye_y, 0.525);
     for (0..glow_segments) |k| {
-        glow.mesh.tint(Part.bloat_eye.pigment(), 94);
+        glow.mesh.tint(Part.bloat_eye.pigment(), @import("calc.zig").toByte((1 - p.map.pose.shut) * (94.0 / 255.0)));
         glow.vertex(eye);
         glow.mesh.tint(Part.bloat_eye.pigment(), 0);
         for (k..k + 2) |i| {

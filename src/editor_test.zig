@@ -1,0 +1,1389 @@
+const std = @import("std");
+const scripting = @import("script.zig");
+const rl = @import("raylib");
+const world = @import("world.zig");
+const jitter = @import("jitter.zig");
+const arena = @import("arena.zig");
+const calc = @import("calc.zig");
+const gen = @import("generation.zig");
+const wardrobe = @import("wardrobe.zig");
+const pick = @import("pick.zig");
+const editor = @import("editor.zig");
+
+const terrain = arena.terrain;
+const World = world.World;
+const Placement = world.Placement;
+const Kind = world.Kind;
+const V = rl.Vector3;
+const v = V.init;
+const gpa = world.gpa;
+const testing = std.testing;
+const start_id = editor.start_id;
+const Orbit = editor.Orbit;
+const Editor = editor.Editor;
+const Action = editor.Action;
+
+test "cliff entrances snap, save a destination and undo destination changes" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -5, 5, -5, 0, 1);
+    e.arm(.{ .kind = .vine_cave });
+    e.rollGhost(0, 3);
+    try testing.expectEqual(jitter.Refusal.cliff, e.ghost_state);
+    e.rollGhost(0, 0.25);
+    try testing.expectEqual(@as(f32, 180), e.ghost.?.yaw);
+    const id = (try e.placeGhost()).?;
+    e.select(id, false);
+    try e.editDoor(id, .{ .name = "entrance" });
+    try e.editDoor(id, .{ .link = .{ .map = world.terrain_fixture, .door = "other_end" } });
+    try testing.expectEqualStrings(world.terrain_fixture, e.map.get(id).?.destination.constSlice());
+    const data = try e.map.text();
+    defer gpa.free(data);
+    var reopened = try world.parse(data);
+    defer reopened.deinit();
+    try testing.expectEqualStrings("entrance", reopened.placements.items[0].door_name.constSlice());
+    try testing.expectEqualStrings("other_end", reopened.placements.items[0].target_door.constSlice());
+    _ = try e.undo();
+    try testing.expectEqual(@as(usize, 0), e.map.get(id).?.destination.len);
+    _ = try e.redo();
+    try testing.expectEqualStrings(world.terrain_fixture, e.map.get(id).?.destination.constSlice());
+}
+
+test "a group rotation keeps cliff entrances facing their cliff" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -5, 5, -5, 0, 1);
+    e.arm(.{ .kind = .vine_cave });
+    e.rollGhost(-0.75, 0.25);
+    const left = (try e.placeGhost()).?;
+    e.arm(.{ .kind = .vine_cave });
+    e.rollGhost(0.75, 0.25);
+    const right = (try e.placeGhost()).?;
+    e.select(left, false);
+    e.select(right, true);
+    const before = e.map.get(left).?.*;
+    try e.transformGroup(.rotate, true);
+    try testing.expect(e.map.get(left).?.z != before.z);
+    try testing.expectEqual(@as(f32, 180), e.map.get(left).?.yaw);
+    try testing.expectEqual(@as(f32, 180), e.map.get(right).?.yaw);
+}
+
+test "resizing the floor updates the ground bounds through undo and redo" {
+    var e = Editor{};
+    defer e.deinit();
+    const old = e.groundNow().hx;
+    try e.beginGesture();
+    e.setFloor(16, 20);
+    try e.endGesture();
+    try testing.expectEqual(@as(f32, 8), e.groundNow().hx);
+    _ = try e.undo();
+    try testing.expectEqual(old, e.groundNow().hx);
+    _ = try e.redo();
+    try testing.expectEqual(@as(f32, 10), e.groundNow().hz);
+}
+
+test "focus follows a lifted placement on raised ground" {
+    var e = Editor{};
+    defer e.deinit();
+    e.map.terrain.levels[terrain.cellAt(1.25, 2.25).?] = 1;
+    const id = try e.place(.{ .kind = .tree, .x = 1.25, .z = 2.25, .lift = 0.4 });
+    e.select(id, false);
+    e.focus();
+    try testing.expectApproxEqAbs(arena.floor_y + terrain.step + 0.4, e.orbit.target.y, 0.0001);
+}
+
+test "a smaller floor must include every placement and the hero start" {
+    var e = Editor{};
+    defer e.deinit();
+    const before = e.header();
+    const id = try e.place(.{ .kind = .tree, .x = -10, .z = 0 });
+    const entries = e.history.entries.items.len;
+    try e.beginGesture();
+    e.setFloor(18, 18);
+    try e.endGesture();
+    try testing.expectEqual(entries, e.history.entries.items.len);
+    try testing.expectEqual(before, e.header());
+    e.map.get(id).?.x = -9;
+    e.map.start.z = 10;
+    e.setFloor(18, 18);
+    try testing.expectEqual(before.floor_d, e.map.floor_d);
+    e.setFloor(18, 20);
+    try testing.expectEqual(@as(f32, 18), e.map.floor_w);
+    try testing.expectEqual(@as(f32, 20), e.map.floor_d);
+}
+
+test "placing in a test map writes, reloads and round-trips every field" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(world.fixtureName("place"), 30, 24);
+    e.armed = .{ .kind = .tree };
+    e.rollGhost(3, 4);
+    const tree = (try e.placeGhost()).?;
+    e.armed = .{ .kind = .arch };
+    e.rollGhost(-5, 2);
+    _ = (try e.placeGhost()).?;
+    e.armed = .{ .kind = .slime };
+    e.rollGhost(8, -6);
+    _ = (try e.placeGhost()).?;
+    e.map.get(tree).?.lift = -0.05;
+    e.map.start = .{ .x = 1, .z = 2, .yaw = 45 };
+    try e.save();
+    try testing.expect(!e.dirty);
+    var back = try world.readFile(tmp.dir, std.fmt.comptimePrint(@import("map_files.zig").path_format, .{comptime world.fixtureName("place")}));
+    defer back.deinit();
+    try testing.expectEqual(e.map.floor_w, back.floor_w);
+    try testing.expectEqual(e.map.floor_d, back.floor_d);
+    try testing.expectEqual(e.map.start, back.start);
+    try testing.expectEqualStrings(world.fixtureName("place"), back.name.constSlice());
+    try testing.expectEqual(e.map.placements.items.len, back.placements.items.len);
+    for (e.map.placements.items, back.placements.items) |a, b| try testing.expect(a.same(b));
+    try e.open(world.fixtureName("place"), area);
+    try testing.expectEqual(@as(usize, 3), e.map.placements.items.len);
+}
+
+test "each gesture is one undo entry and undo restores deletes at their index" {
+    var e = Editor{};
+    defer e.deinit();
+    const a = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    const b = try e.place(.{ .kind = .tree, .x = 5, .z = 0 });
+    const c = try e.place(.{ .kind = .tree, .x = 10, .z = 0 });
+    e.select(b, false);
+    try e.beginGesture();
+    const Shift = struct {
+        fn by(dx: f32, p: *Placement) void {
+            p.x += dx;
+        }
+    };
+    for (0..30) |_| e.editSelection(@as(f32, 0.1), Shift.by);
+    try e.endGesture();
+    try testing.expectEqual(@as(usize, 4), e.history.entries.items.len);
+    try testing.expectApproxEqAbs(@as(f32, 8), e.map.get(b).?.x, 0.001);
+    _ = try e.undo();
+    try testing.expectEqual(@as(f32, 5), e.map.get(b).?.x);
+    e.select(b, false);
+    try e.deleteSelection();
+    try testing.expect(e.map.get(b) == null);
+    _ = try e.undo();
+    try testing.expectEqual(b, e.map.placements.items[1].id);
+    _ = try e.redo();
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    _ = try e.undo();
+    _ = try e.undo();
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    try testing.expectEqual(a, e.map.placements.items[0].id);
+    try testing.expectEqual(b, e.map.placements.items[1].id);
+    try testing.expect(e.map.get(c) == null);
+}
+
+test "deleting a scattered selection and undoing it restores every placement in order" {
+    var e = Editor{};
+    defer e.deinit();
+    for (0..60) |i| _ = try e.map.add(.{ .kind = .grass, .x = @floatFromInt(i % 10), .z = @floatFromInt(i / 10) });
+    const original = try gpa.dupe(Placement, e.map.placements.items);
+    defer gpa.free(original);
+    var prng = std.Random.DefaultPrng.init(3);
+    for (original) |p| if (prng.random().boolean()) try e.selection.append(gpa, p.id);
+    std.mem.reverse(u32, e.selection.items);
+    try e.selection.append(gpa, start_id);
+    const doomed = e.selection.items.len - 1;
+    try e.deleteSelection();
+    try testing.expectEqual(original.len - doomed, e.map.placements.items.len);
+    try testing.expectEqualSlices(u32, &.{start_id}, e.selection.items);
+    for (e.map.placements.items[1..], e.map.placements.items[0 .. e.map.placements.items.len - 1]) |p, before| try testing.expect(p.id > before.id);
+    _ = try e.undo();
+    try testing.expectEqualSlices(Placement, original, e.map.placements.items);
+    _ = try e.redo();
+    try testing.expectEqual(original.len - doomed, e.map.placements.items.len);
+}
+
+test "deleting named locations clears their surviving boulder and script links in one undo step" {
+    var e = Editor{};
+    defer e.deinit();
+    const crossing = world.boundedName("Crossing");
+    const ledge = world.boundedName("Ledge");
+    const keep = world.boundedName("Keep");
+    const first = try e.map.add(.{ .kind = .location, .x = -4, .z = 0, .shape = jitter.defaultShape(.location), .location_name = crossing });
+    const second = try e.map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = jitter.defaultShape(.location), .location_name = ledge });
+    _ = try e.map.add(.{ .kind = .location, .x = 0, .z = -4, .shape = jitter.defaultShape(.location), .location_name = keep });
+    const linked = try e.map.add(.{ .kind = .boulder, .x = -3, .z = 1, .location_name = world.boundedName("crossing") });
+    const also_deleted = try e.map.add(.{ .kind = .boulder, .x = 3, .z = 1, .location_name = ledge });
+    const unrelated = try e.map.add(.{ .kind = .boulder, .x = 0, .z = -3, .location_name = keep });
+    var authored = scripting.Script{};
+    defer authored.deinit();
+    _ = try authored.addTrigger();
+    const rule = &authored.triggers.items[0];
+    rule.location = try scripting.LocationName.fromSlice("Crossing");
+    try rule.actions.values.append(.{ .kind = .collapse_boulders, .location = try scripting.LocationName.fromSlice("LEDGE") });
+    try rule.actions.values.append(.{ .kind = .face_boulders, .location = try scripting.LocationName.fromSlice("Keep") });
+    try e.replaceScript(&authored);
+
+    e.select(first, false);
+    e.select(second, true);
+    e.select(also_deleted, true);
+    e.select(start_id, true);
+    try e.deleteSelection();
+    try testing.expectEqual(@as(usize, 2), e.history.cursor);
+    try testing.expect(e.map.at(first) == null and e.map.at(second) == null and e.map.at(also_deleted) == null);
+    try testing.expectEqualSlices(u32, &.{start_id}, e.selection.items);
+    try testing.expect(!e.map.at(linked).?.isDropBoulder());
+    try testing.expectEqual(keep, e.map.at(unrelated).?.location_name);
+    const cleared = &e.map.script.triggers.items[0];
+    try testing.expectEqualStrings("", cleared.location.items());
+    try testing.expectEqualStrings("", cleared.actions.items()[0].location.items());
+    try testing.expectEqualStrings("Keep", cleared.actions.items()[1].location.items());
+
+    _ = try e.undo();
+    try testing.expect(e.map.at(first) != null and e.map.at(second) != null and e.map.at(also_deleted) != null);
+    try testing.expectEqualStrings("crossing", e.map.at(linked).?.location_name.constSlice());
+    try testing.expectEqualStrings("Crossing", e.map.script.triggers.items[0].location.items());
+    try testing.expectEqualStrings("LEDGE", e.map.script.triggers.items[0].actions.items()[0].location.items());
+    _ = try e.undo();
+    try testing.expectEqual(@as(usize, 0), e.map.script.triggers.items.len);
+    _ = try e.redo();
+    _ = try e.redo();
+    try testing.expect(!e.map.at(linked).?.isDropBoulder());
+    try testing.expectEqualStrings("", e.map.script.triggers.items[0].actions.items()[0].location.items());
+}
+
+test "the right-click menu offers what lies under the cursor and each pick is one undo entry" {
+    var e = Editor{};
+    defer e.deinit();
+    const arch = try e.place(.{ .kind = .arch, .x = 8, .z = 8, .shape = jitter.defaultShape(.arch) });
+    const tree = try e.place(.{ .kind = .tree, .x = -8, .z = 8 });
+    e.select(tree, false);
+    const on_arch = e.menu(.{ .x = 0, .y = 0 }, arch, null).?;
+    try testing.expectEqualSlices(Action, &.{ .delete, .duplicate, .reroll, .new_seed, .mirror, .focus }, on_arch.actions.constSlice());
+    try testing.expect(e.selected(arch) and !e.selected(tree));
+    try testing.expectEqualSlices(Action, &.{.focus}, e.menu(.{ .x = 0, .y = 0 }, start_id, null).?.actions.constSlice());
+    terrain.paint(&e.map, -2, 2, -2, 2, -1);
+    _ = try e.map.add(.{ .kind = .ramp, .x = 2, .z = 0, .shape = jitter.defaultShape(.ramp) });
+    e.ground_stale = true;
+    const dry_pit = e.menu(.{ .x = 0, .y = 0 }, null, v(0, 0, 0)).?;
+    try testing.expectEqualSlices(Action, &.{ .fill, .paint, .flatten, .start_here, .play_here }, dry_pit.actions.constSlice());
+    const entries = e.history.entries.items.len;
+    const shore = terrain.waterlineX(e.groundNow(), 0.25, 2, 5, 0);
+    try e.pour(shore + 0.1, 0.25, .clear);
+    try testing.expect(!e.groundNow().wet(0, 0));
+    try e.perform(.fill, dry_pit.at);
+    try testing.expect(e.groundNow().wet(0, 0));
+    try testing.expect(e.groundNow().wet(shore - 0.1, 0.25) and !e.groundNow().wet(shore + 0.1, 0.25));
+    try e.pour(shore + 0.1, 0.25, null);
+    try testing.expect(e.groundNow().wet(0, 0));
+    try testing.expectEqual(Action.drain, e.menu(.{ .x = 0, .y = 0 }, null, v(0, 0, 0)).?.actions.get(0));
+    try e.perform(.drain, v(0, 0, 0));
+    try testing.expect(!e.groundNow().wet(0, 0));
+    try e.perform(.start_here, v(5, 0, -5));
+    try testing.expectEqual(world.Start{ .x = 5, .z = -5 }, e.map.start);
+    try testing.expectEqual(entries + 3, e.history.entries.items.len);
+    try testing.expect(e.menu(.{ .x = 0, .y = 0 }, null, null) == null);
+}
+
+test "painted shallows offer ground actions without pond commands" {
+    var e = Editor{};
+    defer e.deinit();
+    for ([_]terrain.WaterKind{ .clear, .murkwater }) |kind| {
+        e.armed = .{ .shallows = kind };
+        try e.beginStroke();
+        e.paint(2, 2, false);
+        try e.endStroke();
+        try testing.expectEqual(kind, e.groundNow().shallowsAt(2, 2).?.kind);
+        const m = e.menu(.zero(), null, v(2, 0, 2)).?;
+        try testing.expectEqualSlices(Action, &.{ .paint, .flatten, .start_here, .play_here }, m.actions.constSlice());
+    }
+}
+
+test "a right-click on an object removed in the same frame selects nothing" {
+    var e = Editor{};
+    defer e.deinit();
+    const tree = try e.place(.{ .kind = .tree, .x = -8, .z = 8 });
+    const other = try e.place(.{ .kind = .tree, .x = 8, .z = 8 });
+    e.select(tree, false);
+    try e.deleteSelection();
+    const ground = e.menu(.{ .x = 0, .y = 0 }, tree, v(0, 0, 0)).?;
+    try testing.expect(ground.at != null and !e.selected(tree));
+    e.select(other, false);
+    e.select(start_id, true);
+    try e.transformGroup(.move_x, true);
+    try testing.expectEqual(8 + Editor.group_shift, e.map.at(other).?.x);
+}
+
+test "a refused ghost does not place and a cancelled drag leaves no entry" {
+    var e = Editor{};
+    defer e.deinit();
+    e.armed = .{ .kind = .tree };
+    e.rollGhost(0, 0);
+    _ = (try e.placeGhost()).?;
+    e.ghost.?.x = 0;
+    e.ghost.?.z = 0;
+    try testing.expect(try e.placeGhost() == null);
+    try testing.expectEqual(jitter.Refusal.overlap, e.ghost_state);
+    const id = e.map.placements.items[0].id;
+    e.select(id, false);
+    e.dirty = false;
+    const entries = e.history.entries.items.len;
+    try e.beginGesture();
+    e.map.get(id).?.x = 4;
+    try e.cancelGesture();
+    try testing.expectEqual(@as(f32, 0), e.map.get(id).?.x);
+    try testing.expectEqual(entries, e.history.entries.items.len);
+    try testing.expect(!e.dirty);
+}
+
+test "cancelling restores a change written by a mid-gesture save" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(world.fixtureName("saved_gesture"), 30, 30);
+    try e.beginGesture();
+    e.setFloor(40, 30);
+    try e.save();
+    try e.cancelGesture();
+    try testing.expect(e.dirty);
+    try testing.expectEqual(@as(f32, 30), e.map.floor_w);
+}
+
+test "a gesture that ends where it began after a mid-gesture save leaves the map dirty" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(world.fixtureName("saved_gesture"), 30, 30);
+    try e.beginGesture();
+    e.setFloor(40, 30);
+    try e.save();
+    e.setFloor(30, 30);
+    try e.endGesture();
+    try testing.expect(e.dirty);
+}
+
+test "undo and redo track the saved map through look changes and branched history" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(world.fixtureName("checkpoint"), 30, 30);
+    _ = try e.place(.{ .kind = .tree, .x = 1, .z = 2 });
+    _ = try e.undo();
+    try testing.expect(e.dirty);
+    _ = try e.redo();
+    try e.save();
+    var changed = wardrobe.Looks{};
+    changed.leaves.red = 17;
+    e.changeLooks(.{}, changed);
+    try e.bankLooks();
+    _ = try e.place(.{ .kind = .bird, .x = 0, .z = 0 });
+    _ = try e.undo();
+    try testing.expect(!e.dirty);
+    try testing.expect(try e.undo() != null);
+    try testing.expect(!e.dirty);
+    _ = try e.undo();
+    try testing.expect(e.dirty);
+    _ = try e.redo();
+    try testing.expect(!e.dirty);
+    _ = try e.undo();
+    _ = try e.place(.{ .kind = .chest, .x = 0, .z = 0 });
+    _ = try e.undo();
+    _ = try e.redo();
+    try testing.expect(e.dirty);
+    try e.save();
+    try e.saveAs(world.boundedName(world.fixtureName("renamed")), e.map.floor_w, e.map.floor_d);
+    _ = try e.undo();
+    _ = try e.redo();
+    try testing.expect(!e.dirty);
+}
+
+test "an unchanged script records no edit and keeps redo" {
+    var e = Editor{};
+    defer e.deinit();
+    _ = try e.map.script.addFlag();
+    var next = try e.map.script.clone();
+    defer next.deinit();
+    _ = try next.addFlag();
+    try e.replaceScript(&next);
+    _ = try e.undo();
+    e.dirty = false;
+    var same = try e.map.script.clone();
+    defer same.deinit();
+    const name = &same.flags.items[0].name;
+    name.values.buffer[name.items().len] ^= 1;
+    try e.replaceScript(&same);
+    try testing.expect(!e.dirty);
+    try testing.expectEqual(@as(usize, 0), e.history.cursor);
+    try testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
+}
+
+test "a script record added after undo gets a new ID" {
+    var e = Editor{};
+    defer e.deinit();
+    var next = try e.map.script.clone();
+    defer next.deinit();
+    const abandoned_line = try next.addLine(0);
+    const abandoned_trigger = try next.addTrigger();
+    try e.replaceScript(&next);
+    _ = try e.undo();
+    try testing.expectEqual(@as(usize, 0), e.map.script.lines.items.len);
+    try testing.expectEqual(@as(usize, 0), e.map.script.triggers.items.len);
+    next = try e.map.script.clone();
+    try testing.expect((try next.addLine(0)) > abandoned_line);
+    try testing.expect((try next.addTrigger()) > abandoned_trigger);
+}
+
+test "a school of fish is refused on dry ground and placed in a pond" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    _ = e.groundNow();
+    try testing.expect(e.ground.fill(&e.map.terrain, terrain.cellAt(0.25, 0.25).?));
+    e.ground_stale = true;
+    try testing.expectEqual(jitter.Refusal.dry, e.check(.{ .kind = .fish, .x = 5, .z = 0 }, &.{}));
+    try testing.expectEqual(jitter.Refusal.ok, e.check(.{ .kind = .fish, .x = 1, .z = 1 }, &.{}));
+    const school = try e.place(.{ .kind = .fish, .x = 1, .z = 1 });
+    e.select(school, false);
+    const Move = struct {
+        fn to(x: f32, p: *Placement) void {
+            p.x = x;
+        }
+    };
+    e.editSelection(@as(f32, 5), Move.to);
+    try testing.expectEqual(@as(f32, 1), e.map.get(school).?.x);
+    e.editSelection(@as(f32, 1.5), Move.to);
+    try testing.expectEqual(@as(f32, 1.5), e.map.get(school).?.x);
+}
+
+test "rolling boulder bounds stay at the rock's authored height" {
+    var e = Editor{};
+    defer e.deinit();
+    const rock = Placement{ .kind = .boulder, .x = 1, .z = 1 };
+    var linked = rock;
+    linked.location_name = world.boundedName("collapse");
+    try testing.expectEqual(e.bound(rock).center.y + arena.DropBoulder.height, e.bound(linked).center.y);
+    linked.roll_to = .{ 3, 1 };
+    try testing.expectEqual(e.bound(rock), e.bound(linked));
+}
+
+test "fish are pickable at their swim depth in a deep pond" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -2);
+    e.ground_stale = true;
+    try e.pour(0.25, 0.25, .clear);
+    const p = Placement{ .kind = .fish, .x = 0.25, .z = 0.25 };
+    const school = @import("fish.zig").School.spawn(p, e.groundNow()).?;
+    const direction = v(0, -@sin(0.3), @cos(0.3));
+    const bounds = e.bound(p);
+    try testing.expectEqual(bounds.center, e.groundPoint(p));
+    for (school.fish.constSlice()) |fish| {
+        const target = v(fish.pos[0], fish.y, fish.pos[1]);
+        const ray = rl.Ray{ .position = target.subtract(direction.scale(10)), .direction = direction };
+        try testing.expect(pick.rayHitsSphere(ray, bounds.center, bounds.radius) != null);
+    }
+}
+
+test "pouring the existing water kind keeps the ground build and history" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    try e.pour(0.25, 0.25, .clear);
+    const serial = e.groundNow().serial;
+    const edits = e.history.entries.items.len;
+    try e.pour(0.25, 0.25, .clear);
+    try testing.expectEqual(serial, e.groundNow().serial);
+    try testing.expectEqual(edits, e.history.entries.items.len);
+
+    try e.pour(0.25, 0.25, .murkwater);
+    try testing.expectEqual(@as(?terrain.WaterKind, .murkwater), e.groundNow().waterKindAt(0.25, 0.25));
+    try testing.expectEqual(edits + 1, e.history.entries.items.len);
+}
+
+test "undoing a pond refuses a stationary water placement ghost" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    try e.pour(0.25, 0.25, .clear);
+    for ([_]Kind{ .fish, .floating_plank, .floating_crate, .floating_barrel }) |kind| {
+        e.armed = .{ .kind = kind };
+        e.rollGhost(1, 1);
+        try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+        _ = try e.undo();
+        e.rollGhost(1, 1);
+        try testing.expectEqual(jitter.Refusal.dry, e.ghost_state);
+        _ = try e.redo();
+        e.rollGhost(1, 1);
+        try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+    }
+}
+
+test "floating debris left by a drained pond can only be duplicated after refilling" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    e.ground_stale = true;
+    const x = 0.25;
+    const z = 0.25;
+    try e.pour(x, z, .clear);
+    const original = try e.place(.{ .kind = .floating_crate, .x = x, .z = z });
+    e.select(original, false);
+    try e.pour(x, z, null);
+    try e.duplicateSelection();
+    try testing.expectEqual(@as(usize, 1), e.map.count(.floating_crate));
+    try testing.expect(e.selected(original));
+
+    try e.pour(x, z, .clear);
+    try e.duplicateSelection();
+    try testing.expectEqual(@as(usize, 2), e.map.count(.floating_crate));
+}
+
+test "a mid-gesture save becomes a clean redo point when the gesture ends at the saved position" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(world.fixtureName("gesture_checkpoint"), 30, 30);
+    const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    e.select(tree, false);
+    try e.beginGesture();
+    e.map.get(tree).?.x = 2;
+    try e.save();
+    e.map.get(tree).?.x = 3;
+    e.map.get(tree).?.x = 2;
+    try e.endGesture();
+    try testing.expect(!e.dirty);
+    _ = try e.undo();
+    try testing.expect(e.dirty);
+    _ = try e.redo();
+    try testing.expect(!e.dirty);
+}
+
+test "open centres the orbit at the hero's ground height" {
+    var e = Editor{};
+    defer e.deinit();
+    var map = World{};
+    map.terrain.levels[terrain.cellAt(0.25, 0.25).?] = 2;
+    map.start.x = 0.25;
+    map.start.z = 0.25;
+    e.reset(map, world.fixtureName("raised_start"));
+    try testing.expectEqual(terrain.levelRise(2), e.orbit.target.y);
+}
+
+test "an unsettled look edit precedes the next map action in history" {
+    var e = Editor{};
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    e.select(id, false);
+    const before = wardrobe.Looks{};
+    var after = before;
+    after.coat.green ^= 1;
+    e.changeLooks(before, after);
+    try e.deleteSelection();
+    try testing.expect((try e.undo()) == null);
+    try testing.expect(e.map.at(id) != null);
+    try testing.expectEqual(before, (try e.undo()).?.after);
+}
+
+test "undo updates a stationary ghost and rebuilds the ground only for landforms" {
+    var e = Editor{};
+    defer e.deinit();
+    e.armed = .{ .kind = .tree };
+    const serial = e.groundNow().serial;
+    e.rollGhost(0, 0);
+    _ = (try e.placeGhost()).?;
+    try testing.expectEqual(jitter.Refusal.overlap, e.ghost_state);
+    _ = try e.undo();
+    e.rollGhost(0, 0);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+    _ = try e.redo();
+    e.rollGhost(0, 0);
+    try testing.expectEqual(jitter.Refusal.overlap, e.ghost_state);
+    try testing.expectEqual(serial, e.groundNow().serial);
+    _ = try e.place(.{ .kind = .ladder, .x = 2, .z = 0 });
+    _ = e.groundNow();
+    _ = try e.undo();
+    try testing.expect(e.ground_stale);
+    _ = e.groundNow();
+    _ = try e.redo();
+    try testing.expect(e.ground_stale);
+}
+
+test "group paste preserves recipes and spacing, refuses a partial paste, and rotates about the center" {
+    var e = Editor{};
+    defer e.deinit();
+    const left = try e.place(.{ .kind = .bush, .x = -2, .z = 0, .seed = 37, .style = .{ .tree = .{ .bough_height = .low } } });
+    const right = try e.place(.{ .kind = .cracked_soul, .x = 2, .z = 0 });
+    e.select(left, false);
+    e.select(right, true);
+    try e.copySelection();
+    try e.pasteAt(v(e.map.halfX(), 0, 6));
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    try e.pasteAt(v(0, 0, 6));
+    const copies = [2]u32{ e.selection.items[0], e.selection.items[1] };
+    try testing.expect(copies[0] != left and copies[1] != right);
+    const bush = e.map.at(copies[0]).?;
+    try testing.expectEqual(@as(u64, 37), bush.seed);
+    try testing.expectEqual(e.map.at(left).?.style, bush.style);
+    try testing.expectEqual(@as(f32, 6), bush.z);
+    try e.transformGroup(.rotate, true);
+    const a = e.map.at(copies[0]).?;
+    const b = e.map.at(copies[1]).?;
+    try testing.expectApproxEqAbs(@as(f32, 12), a.z + b.z, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 4), calc.distXZ(v(a.x, 0, a.z), v(b.x, 0, b.z)), 0.0001);
+    try testing.expect(a.z > 6 and a.yaw == Editor.group_turn);
+    _ = try e.undo();
+    try testing.expectEqual(bush, e.map.at(copies[0]).?);
+    _ = try e.undo();
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    _ = try e.redo();
+    try testing.expectEqual(bush, e.map.at(copies[0]).?);
+    e.select(copies[0], false);
+    e.select(copies[1], true);
+    try e.transformGroup(.move_x, true);
+    try testing.expectEqual(bush.x + Editor.group_shift, e.map.at(copies[0]).?.x);
+    try e.transformGroup(.scale, true);
+    try testing.expectApproxEqAbs(4 * Editor.group_scale, e.map.at(copies[1]).?.x - e.map.at(copies[0]).?.x, 0.0001);
+    try testing.expectApproxEqAbs(Editor.group_scale, e.map.at(copies[0]).?.scale, 0.0001);
+    e.select(copies[0], false);
+    try e.copySelection();
+    try e.deleteSelection();
+    try e.pasteAt(v(-5, 0, -3));
+    try testing.expectEqual(@as(usize, 1), e.selection.items.len);
+    const single = e.map.at(e.selection.items[0]).?;
+    try testing.expectEqual(@as(f32, -5), single.x);
+    try testing.expectEqual(@as(f32, -3), single.z);
+    try testing.expectEqual(bush.style, single.style);
+    e.deselect();
+    try e.copySelection();
+    try testing.expectEqual(@as(usize, 1), e.clipboard.items.len);
+}
+
+test "a group move seats a cliff fixture against the moved ramp in either selection order" {
+    for ([_]bool{ false, true }) |ramp_first| {
+        var e = Editor{};
+        defer e.deinit();
+        terrain.paint(&e.map, -5, 5, 0, 5, 1);
+        terrain.paint(&e.map, 0, 5, -5, 5, 1);
+        const vines = try e.map.add(.{ .kind = .cliff_vines, .x = -1.75, .z = -0.25 });
+        const ramp = try e.map.add(.{ .kind = .ramp, .x = 0.25, .z = -0.25, .shape = .{ .w = 1.5, .d = 0.75 } });
+        _ = e.groundNow();
+        e.select(if (ramp_first) ramp else vines, false);
+        e.select(if (ramp_first) vines else ramp, true);
+        try e.transformGroup(.move_x, true);
+        try testing.expectEqual(@as(f32, -1.25), e.map.at(vines).?.x);
+        try testing.expectEqual(@as(f32, 0), e.map.at(vines).?.yaw);
+        try testing.expectEqual(@as(f32, 0.75), e.map.at(ramp).?.x);
+    }
+}
+
+test "pasting a linked boulder requires its location in the paste or on the destination map" {
+    var e = Editor{};
+    defer e.deinit();
+    const name = world.boundedName("collapse");
+    const boulder = try e.map.add(.{ .kind = .boulder, .x = 1, .z = 0, .location_name = name });
+    const location = try e.map.add(.{ .kind = .location, .x = -1, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
+    var original = try e.map.clone();
+    defer original.deinit();
+    e.select(boulder, false);
+    try e.copySelection();
+    e.reset(.{}, "test_destination");
+    try e.pasteAt(v(0, 0, 3));
+    try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+    try testing.expect(!e.dirty);
+    _ = try e.map.add(.{ .kind = .location, .x = -1, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
+    try e.pasteAt(v(0, 0, 3));
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+
+    e.reset(original, "test_source");
+    original = .{};
+    e.select(boulder, false);
+    e.select(location, true);
+    try e.copySelection();
+    e.reset(.{}, "test_destination");
+    try e.pasteAt(v(0, 0, 3));
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    try testing.expectEqualStrings(name.constSlice(), e.map.placements.items[0].location_name.constSlice());
+    try testing.expect(e.map.namedLocation(name.constSlice()) != null);
+}
+
+test "pasting a linked door keeps its local link only while the target door exists" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -10, 10, 0, 3, 4);
+    const foot: f32 = -0.25;
+    const source = try e.map.add(.{ .kind = .cave, .x = -6.25, .z = foot, .target_door = world.boundedName("east") });
+    const target = try e.map.add(.{ .kind = .cave, .x = -2.25, .z = foot, .door_name = world.boundedName("east") });
+    e.select(source, false);
+    try e.copySelection();
+    try e.pasteAt(v(1.75, 0, foot));
+    const placed = &e.map.placements;
+    try testing.expectEqual(@as(usize, 3), placed.items.len);
+    try testing.expectEqualStrings("east", placed.items[2].target_door.constSlice());
+    e.select(target, false);
+    try e.deleteSelection();
+    try e.pasteAt(v(5.75, 0, foot));
+    try testing.expectEqual(@as(usize, 3), placed.items.len);
+    try testing.expectEqual(@as(usize, 0), placed.items[2].target_door.len);
+}
+
+test "a refused mixed paste leaves the ground at its original height" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, 0, 5, -2, 2, 1);
+    try e.clipboard.appendSlice(gpa, &.{
+        .{ .kind = .ramp, .x = 0, .z = 0, .shape = .{ .w = 1.5, .d = 1 } },
+        .{ .kind = .fish, .x = 0, .z = 3 },
+    });
+
+    try e.pasteAt(v(0, 0, 0));
+    try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+    try testing.expectEqual(terrain.step, e.groundNow().rise(0.25, 0.25));
+}
+
+test "group moves and pastes check cave footing against the final ramp layout" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -8, 8, 0, 8, 1);
+    const cave = Placement{ .kind = .cave, .x = 0.25, .z = -0.25 };
+    const ramp = Placement{ .kind = .ramp, .x = 1.75, .z = 0, .yaw = 90, .shape = .{ .w = 1.5, .d = 0.25 } };
+    const cave_id = try e.place(cave);
+    const ramp_id = try e.place(ramp);
+    e.select(cave_id, false);
+    e.select(ramp_id, true);
+    try e.transformGroup(.move_x, true);
+    try testing.expectEqual(cave.x + Editor.group_shift, e.map.at(cave_id).?.x);
+    try testing.expectEqual(ramp.x + Editor.group_shift, e.map.at(ramp_id).?.x);
+    _ = try e.undo();
+    try testing.expectEqual(cave.x, e.map.at(cave_id).?.x);
+    try testing.expectEqual(ramp.x, e.map.at(ramp_id).?.x);
+
+    try e.deleteSelection();
+    var shifted_cave = cave;
+    shifted_cave.x += Editor.group_shift;
+    try testing.expectEqual(jitter.Refusal.ok, e.check(shifted_cave, &.{}));
+    try e.clipboard.appendSlice(gpa, &.{ shifted_cave, ramp });
+    try e.pasteAt(v(0, 0, 0));
+    try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+    try testing.expectEqual(jitter.Refusal.ok, e.check(shifted_cave, &.{}));
+}
+
+test "the gesture footprint cache follows selected edits and refreshes for other edits and selections" {
+    var e = Editor{};
+    defer e.deinit();
+    const moving = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    const blocker = try e.place(.{ .kind = .tree, .x = 5, .z = 0 });
+    const Move = struct {
+        fn to(x: f32, p: *Placement) void {
+            p.x = x;
+        }
+    };
+    e.select(moving, false);
+    try e.beginGesture();
+    e.editSelection(@as(f32, 1), Move.to);
+    const gesture = e.footing_of.?.gesture;
+    e.editSelection(@as(f32, 2), Move.to);
+    try testing.expectEqual(gesture, e.footing_of.?.gesture);
+    try testing.expectEqual(e.placement_serial, e.footing_of.?.map.placements);
+
+    e.map.get(blocker).?.x = 3;
+    e.touchGeometry(blocker, .tree);
+    e.editSelection(@as(f32, 3), Move.to);
+    try testing.expectEqual(@as(f32, 2), e.map.at(moving).?.x);
+
+    e.select(blocker, false);
+    e.editSelection(@as(f32, 2), Move.to);
+    try testing.expectEqual(@as(f32, 3), e.map.at(blocker).?.x);
+    try testing.expect(e.footing_of == null);
+    try e.endGesture();
+}
+
+test "resizing during a gesture refreshes the surrounding cliff footprints" {
+    var e = Editor{ .map = .{ .floor_w = world.min_floor + 1 } };
+    defer e.deinit();
+    const edge = world.min_floor / 2;
+    terrain.paint(&e.map, -edge, edge - terrain.cell, -edge, edge, 1);
+    _ = try e.place(.{ .kind = .cliff_vines, .x = edge, .z = 0.25, .yaw = 270 });
+    const moving = try e.place(.{ .kind = .cliff_vines, .x = edge - terrain.cell / 2, .z = 3, .yaw = 270 });
+    const Move = struct {
+        fn to(z: f32, p: *Placement) void {
+            p.z = z;
+        }
+    };
+    e.select(moving, false);
+    try e.beginGesture();
+    e.editSelection(@as(f32, 2.75), Move.to);
+    try testing.expectEqual(@as(f32, 2.75), e.map.at(moving).?.z);
+    e.setFloor(world.min_floor, e.map.floor_d);
+    e.editSelection(@as(f32, 0.25), Move.to);
+    try testing.expectEqual(@as(f32, 2.75), e.map.at(moving).?.z);
+    try e.endGesture();
+}
+
+test "an edit that leaves a placement unchanged marks nothing for rebaking" {
+    var e = Editor{};
+    defer e.deinit();
+    const id = try e.place(jitter.roll(.arch, e.prng.random(), 1, 1));
+    e.select(id, false);
+    e.changes.clearRetainingCapacity();
+    const Same = struct {
+        fn apply(_: void, _: *Placement) void {}
+    };
+    e.editSelection({}, Same.apply);
+    try testing.expectEqual(@as(usize, 0), e.changes.count());
+}
+
+test "re-roll changes jitter as one entry and duplicates land in place with fresh seeds" {
+    var e = Editor{};
+    defer e.deinit();
+    var tree = jitter.roll(.tree, e.prng.random(), 2, 2);
+    tree.tailoring.at(.leaves).set.insert(.red);
+    const id = try e.place(tree);
+    e.select(id, false);
+    const before = e.map.get(id).?.*;
+    try e.rerollSelection();
+    const after = e.map.get(id).?.*;
+    try testing.expect(after.seed != before.seed and after.x == before.x and after.z == before.z);
+    try testing.expectEqual(before.tailoring, after.tailoring);
+    try testing.expectEqual(@as(usize, 2), e.history.entries.items.len);
+    try e.duplicateSelection();
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    const copy = e.map.get(e.selection.items[0]).?.*;
+    try testing.expect(copy.id != id and copy.x == after.x and copy.seed != after.seed);
+    try testing.expectEqual(after.tailoring, copy.tailoring);
+}
+
+test "duplicating a named door and location keeps the map reloadable" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -8, 8, 0, 8, 1);
+    const door = try e.map.add(.{
+        .kind = .cave,
+        .x = 0.25,
+        .z = -0.25,
+        .door_name = world.boundedName("entrance"),
+        .destination = world.boundedName("other"),
+    });
+    const location = try e.map.add(.{
+        .kind = .location,
+        .x = -2,
+        .z = -2,
+        .shape = .{ .w = 2, .d = 2 },
+        .location_name = world.boundedName("crossing"),
+    });
+    e.select(door, false);
+    e.select(location, true);
+    try e.duplicateSelection();
+    const bytes = try e.map.text();
+    defer gpa.free(bytes);
+    var reloaded = try world.parse(bytes);
+    defer reloaded.deinit();
+    try testing.expectEqual(@as(usize, 4), reloaded.placements.items.len);
+    try testing.expectEqual(door, reloaded.namedDoor("entrance").?);
+    try testing.expectEqual(location, reloaded.namedLocation("crossing").?.id);
+    try testing.expectEqualStrings("other", reloaded.placements.items[2].destination.constSlice());
+}
+
+test "area edits preserve trigger references through resize, undo, redo and reload" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const map = try world.parse(
+        \\version: 8
+        \\name: Coast
+        \\floor: 20 20
+        \\at: location 0 0 w=2 d=2 locationName=Coast
+        \\script_flag: {"id":1,"name":"In quarry"}
+        \\trigger: {"id":1,"event":"enter_location","location":"Quarry","actions":[{"kind":"set_flag","target":1}]}
+    );
+    e.reset(map, "test_areas");
+    const path = try world.area_map.Path.fromSlice(&.{ .{ -10, 0 }, .{ 0, -3 }, .{ 10, 0 } });
+    try e.editArea(.{ .add = .{ .path = path, .side = .second } }, world.boundedName("Quarry"));
+    try std.testing.expectEqualStrings("Untitled area", e.map.areas.titleAt(.{ 0, 4 }).?.constSlice());
+    try e.editArea(.{ .rename = 1 }, world.boundedName("Mine"));
+    const trigger = struct {
+        fn location(edited: *const Editor) []const u8 {
+            return edited.map.script.triggers.items[0].location.items();
+        }
+    }.location;
+    try std.testing.expectEqualStrings("Mine", trigger(&e));
+    _ = try e.undo();
+    try std.testing.expectEqualStrings("Quarry", trigger(&e));
+    try std.testing.expectEqualStrings("Quarry", e.map.areas.titleAt(.{ 0, -4 }).?.constSlice());
+    _ = try e.redo();
+    try std.testing.expectEqualStrings("Mine", trigger(&e));
+    e.setFloor(24, 24);
+    try std.testing.expectEqualStrings("Mine", e.map.areas.titleAt(.{ 11, -1 }).?.constSlice());
+    const encoded = try e.map.text();
+    defer world.gpa.free(encoded);
+    var decoded = try world.parse(encoded);
+    defer decoded.deinit();
+    try std.testing.expectEqualStrings("Mine", decoded.areas.titleAt(.{ 11, -1 }).?.constSlice());
+}
+
+test "saving door renames and renaming a map file retarget incoming doors" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source = world.fixtureName("rename_source");
+    const incoming = world.fixtureName("rename_incoming");
+    const renamed = world.fixtureName("rename_result");
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(source, 40, 40);
+    const target = try e.place(.{ .kind = .cave, .x = 1, .z = 0, .door_name = world.boundedName("entry") });
+    const local = try e.place(.{ .kind = .cave, .x = 4, .z = 0, .destination = world.boundedName(source), .target_door = world.boundedName("entry") });
+    try e.save();
+    var external = World{};
+    defer external.deinit();
+    _ = try external.add(.{ .kind = .cave, .x = 1, .z = 1, .destination = world.boundedName(source), .target_door = world.boundedName("ENTRY") });
+    _ = try external.add(.{ .kind = .cave, .x = 4, .z = 1, .destination = world.boundedName(source) });
+    _ = try external.add(.{ .kind = .cave, .x = 7, .z = 1, .target_door = world.boundedName("entry") });
+    try e.store.saveNew(&external, incoming);
+
+    e.select(target, false);
+    try e.editDoor(target, .{ .name = "temporary" });
+    _ = try e.undo();
+    try e.editDoor(target, .{ .name = "arrival" });
+    try e.save();
+    var linked = try e.store.load(incoming);
+    defer linked.deinit();
+    try testing.expectEqualStrings("arrival", linked.placements.items[0].target_door.constSlice());
+    try testing.expectEqualStrings("entry", linked.placements.items[2].target_door.constSlice());
+    try testing.expectEqualStrings("arrival", e.map.at(local).?.target_door.constSlice());
+
+    _ = try e.undo();
+    try testing.expectError(error.MapNameInUse, e.renameFile(incoming));
+    try testing.expect(e.dirty);
+    try testing.expectEqualStrings(source, e.name.constSlice());
+    try e.renameFile(renamed);
+    try testing.expect(!e.dirty);
+    try testing.expect(!try e.store.contains(source));
+    try testing.expectEqualStrings(renamed, e.map.at(local).?.destination.constSlice());
+    var reopened = try e.store.load(renamed);
+    defer reopened.deinit();
+    try testing.expectEqualStrings(renamed, reopened.name.constSlice());
+    try testing.expectEqualStrings(renamed, reopened.placements.items[1].destination.constSlice());
+    linked.deinit();
+    linked = try e.store.load(incoming);
+    try testing.expectEqualStrings(renamed, linked.placements.items[0].destination.constSlice());
+    try testing.expectEqualStrings("entry", linked.placements.items[0].target_door.constSlice());
+    try testing.expectEqualStrings(renamed, linked.placements.items[1].destination.constSlice());
+    try testing.expectEqual(@as(usize, 0), linked.placements.items[1].target_door.len);
+    try testing.expectEqual(@as(usize, 0), linked.placements.items[2].destination.len);
+    _ = try e.redo();
+    try testing.expectEqualStrings(renamed, e.map.at(local).?.destination.constSlice());
+    try e.save();
+    linked.deinit();
+    linked = try e.store.load(incoming);
+    try testing.expectEqualStrings("arrival", linked.placements.items[0].target_door.constSlice());
+}
+
+test "a generator row step sets the lead's choice on each selected tree as one entry, keeps their other rows and survives a re-roll" {
+    var e = Editor{};
+    defer e.deinit();
+    const crown = std.meta.fieldIndex(gen.Override(gen.Tree), "crown").?;
+    const lead = try e.place(.{ .kind = .tree, .x = 0, .z = 0, .seed = 1 });
+    const other = try e.place(.{ .kind = .tree, .x = 5, .z = 0, .seed = 2, .style = .{ .tree = .{ .fullness = .dense } } });
+    const snag = try e.place(.{ .kind = .snag, .x = -5, .z = 0, .seed = 3 });
+    for ([_]u32{ lead, other, snag }) |id| e.select(id, true);
+    const entries = e.history.entries.items.len;
+    try e.stepStyle(crown, true);
+    try testing.expectEqual(entries + 1, e.history.entries.items.len);
+    try testing.expectEqual(@as(?gen.Style, .{ .tree = .{ .crown = .natural } }), e.map.at(lead).?.style);
+    try testing.expectEqual(@as(?gen.Style, .{ .tree = .{ .crown = .natural, .fullness = .dense } }), e.map.at(other).?.style);
+    try testing.expectEqual(@as(?gen.Style, null), e.map.at(snag).?.style);
+    try testing.expect(e.changes.contains(lead) and e.changes.contains(other));
+    try e.rerollSelection();
+    try testing.expectEqual(@as(?gen.Style, .{ .tree = .{ .crown = .natural } }), e.map.at(lead).?.style);
+    _ = try e.undo();
+    _ = try e.undo();
+    try testing.expectEqual(@as(?gen.Style, null), e.map.at(lead).?.style);
+    try testing.expectEqual(@as(?gen.Style, .{ .tree = .{ .fullness = .dense } }), e.map.at(other).?.style);
+}
+
+test "naming an unsaved map keeps its placements and a look-only edit leaves the map clean" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = Editor.init(tmp.dir);
+    defer e.deinit();
+    const name = world.fixtureName("meadow");
+    _ = try e.place(jitter.roll(.tree, e.prng.random(), 2, 2));
+    try e.saveAs(world.boundedName(name), e.map.floor_w, e.map.floor_d);
+    try testing.expectEqual(@as(usize, 1), e.map.placements.items.len);
+    try testing.expectEqualStrings(name, e.map.name.constSlice());
+    try testing.expectEqualStrings(name, e.name.constSlice());
+    var after = wardrobe.Looks{};
+    after.leaves.red = 17;
+    e.changeLooks(.{}, after);
+    try e.bankLooks();
+    _ = try e.undo();
+    _ = try e.redo();
+    try testing.expect(!e.dirty);
+}
+
+test "an edit pulls every bounded field back to its load limits" {
+    var e = Editor{};
+    defer e.deinit();
+    const ramp = try e.place(.{ .kind = .ramp, .x = 0, .z = 0, .shape = jitter.defaultShape(.ramp) });
+    const tree = try e.place(.{ .kind = .tree, .x = 6, .z = 0 });
+    for ([_]u32{ ramp, tree }) |id| e.select(id, true);
+    const Push = struct {
+        fn far(_: void, p: *Placement) void {
+            p.lean += 1000;
+            p.lift += 1000;
+            p.shape.w += 1000;
+        }
+    };
+    e.editSelection({}, Push.far);
+    try testing.expectEqual(world.limits(.tree, .lean).?[1], e.map.get(tree).?.lean);
+    try testing.expectEqual(world.limits(.tree, .lift).?[1], e.map.get(tree).?.lift);
+    try testing.expectEqual(world.limits(.ramp, .w).?[1], e.map.get(ramp).?.shape.w);
+}
+
+test "duplicating at a cap is refused" {
+    var e = Editor{};
+    defer e.deinit();
+    for (0..arena.max_braziers) |i| _ = try e.place(.{ .kind = .brazier, .x = @as(f32, @floatFromInt(i)) * 2, .z = 0 });
+    e.select(e.map.placements.items[0].id, false);
+    try e.duplicateSelection();
+    try testing.expectEqual(@as(usize, arena.max_braziers), e.map.count(.brazier));
+}
+
+test "undoing a Color slider gesture restores the looks exactly, on the same stack as map edits" {
+    var e = Editor{};
+    defer e.deinit();
+    const before = wardrobe.Looks{};
+    var after = before;
+    after.leaves.red = 17;
+    after.leaves.hue = 201;
+    _ = try e.place(.{ .kind = .tree, .x = 1, .z = 1 });
+    e.changeLooks(before, after);
+    try e.bankLooks();
+    e.changeLooks(after, after);
+    try e.bankLooks();
+    try testing.expectEqual(@as(usize, 2), e.history.entries.items.len);
+    const undone = (try e.undo()).?;
+    try testing.expectEqual(before, undone.after);
+    try testing.expectEqual(@as(usize, 1), e.map.placements.items.len);
+    const redone = (try e.redo()).?;
+    try testing.expectEqual(after, redone.after);
+    _ = try e.undo();
+    try testing.expect(try e.undo() == null);
+    try testing.expectEqual(@as(usize, 0), e.map.placements.items.len);
+}
+
+test "the orbit camera keeps its pitch inside the clamp and zooms by one step a notch" {
+    var o = Orbit{};
+    o.look(0, -10000);
+    try testing.expectEqual(Orbit.max_pitch, o.pitch);
+    o.look(0, 10000);
+    try testing.expectEqual(Orbit.min_pitch, o.pitch);
+    const d = o.dist;
+    o.zoom(1);
+    try testing.expectApproxEqAbs(d * (1 - Orbit.zoom_step), o.dist, 0.0001);
+    try testing.expect(o.eye().y > o.target.y);
+    o.look(0, -10000);
+    const c = o.camera();
+    try testing.expect(o.dist * @sin(-o.pitch) > @cos(o.pitch) * c.fovy / 2);
+}
+
+test "camera pan travels the same distance over one second at different frame rates" {
+    for ([_]usize{ 30, 60, 120 }) |fps| {
+        var orbit = Orbit{ .yaw = 0, .dist = 10 };
+        const dt = 1 / @as(f32, @floatFromInt(fps));
+        for (0..fps) |_| orbit.pan(1, 1, dt);
+        try testing.expectApproxEqAbs(@as(f32, -12), orbit.target.x, 0.0001);
+        try testing.expectApproxEqAbs(@as(f32, 12), orbit.target.z, 0.0001);
+    }
+}
+
+test "a ground brush paints the visible part of an edge cell and skips cells beyond the floor" {
+    var e = Editor{};
+    defer e.deinit();
+    e.setFloor(8.25, 8);
+    try e.beginStroke();
+    e.paint(4.2, 0, false);
+    try e.endStroke();
+    try testing.expect(!e.dirty);
+    try e.beginStroke();
+    e.paint(4.1, 3.9, false);
+    try e.endStroke();
+    const levels = &e.map.terrain.levels;
+    try testing.expectEqual(e.brush.level, levels[terrain.cellAt(4.1, 3.9).?]);
+    try testing.expectEqual(@as(i8, 0), levels[terrain.cellAt(4.6, 3.9).?]);
+    try testing.expectEqual(@as(i8, 0), levels[terrain.cellAt(4.1, 4.1).?]);
+}
+
+test "a brush remembers only edited rows and retains their first values" {
+    var e = Editor{};
+    defer e.deinit();
+    e.arm(.{ .cover = .dirt });
+    e.brush.radius = 0.25;
+    const cell = terrain.cellAt(0.25, 0.25).?;
+    e.map.terrain.cover[cell] = .loam;
+    try e.beginStroke();
+    e.paint(0.25, 0.25, false);
+    e.paint(0.25, 0.25, true);
+    e.paint(0.25, 0.25, false);
+    const rows = &e.stroke.?.rows;
+    try testing.expectEqual(@as(usize, 1), rows.get(.cover).count());
+    try testing.expectEqual(@as(usize, 1), rows.get(.border).count());
+    try testing.expectEqual(@as(usize, 0), rows.get(.levels).count() + rows.get(.water).count());
+    try e.endStroke();
+    _ = try e.undo();
+    try testing.expectEqual(terrain.Cover.loam, e.map.terrain.cover[cell]);
+    try testing.expectEqual(terrain.Border.inherit, e.map.terrain.border[cell]);
+    _ = try e.redo();
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[cell]);
+    try testing.expectEqual(e.brush.border, e.map.terrain.border[cell]);
+    const buffer = e.stroke_buffer.?;
+    try e.beginStroke();
+    try testing.expect(e.stroke.?.before == buffer);
+    try testing.expectEqual(@as(usize, 0), e.stroke.?.rows.get(.cover).count());
+}
+
+test "the ground menu's Paint ground changes levels while a cover is armed" {
+    var e = Editor{};
+    defer e.deinit();
+    e.armed = .{ .cover = .dirt };
+    e.brush = .{ .level = 2, .radius = 0.25 };
+    try e.perform(.paint, v(1.25, 0, 2.25));
+    const c = terrain.cellAt(1.25, 2.25).?;
+    try testing.expectEqual(@as(i8, 2), e.map.terrain.levels[c]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[c]);
+}
+
+test "a sculpt stroke rounds a terrace junction and undo restores the old ground" {
+    var e = Editor{};
+    defer e.deinit();
+    e.brush.radius = 0.25;
+    for ([_]struct { x: f32, z: f32, level: i8 }{
+        .{ .x = 0.25, .z = -0.25, .level = 2 },
+        .{ .x = 0.25, .z = 0.25, .level = 3 },
+    }) |stroke| {
+        e.brush.level = stroke.level;
+        try e.perform(.paint, v(stroke.x, 0, stroke.z));
+    }
+    const tip = terrain.cellAt(0.25, 0.25).?;
+    try std.testing.expectEqual(@as(i8, 3), e.map.terrain.levels[tip]);
+    try std.testing.expectEqual(2 * terrain.step, e.groundNow().rise(0.01, 0.01));
+    try std.testing.expectEqual(3 * terrain.step, e.groundNow().rise(0.25, 0.25));
+    _ = try e.undo();
+    try std.testing.expectEqual(@as(f32, 0), e.groundNow().rise(0.01, 0.01));
+    _ = try e.redo();
+    try std.testing.expectEqual(2 * terrain.step, e.groundNow().rise(0.01, 0.01));
+}
+
+test "a map edit drains leaked and buried water together and undo restores both" {
+    var e = Editor{};
+    defer e.deinit();
+    const buried = terrain.cellAt(0.25, 0.25).?;
+    const leaked = terrain.cellAt(2.25, 0.25).?;
+    const pond = terrain.cellAt(4.25, 0.25).?;
+    e.map.terrain.water[buried] = 0;
+    e.map.terrain.water[leaked] = 1;
+    e.map.terrain.levels[pond] = -1;
+    e.map.terrain.water[pond] = 0;
+    try testing.expect(e.groundNow().stranded_water);
+    _ = try e.place(.{ .kind = .grass, .x = 0, .z = 0 });
+    try testing.expect(!e.groundNow().stranded_water);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water[buried]);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[pond]);
+    _ = try e.undo();
+    try testing.expect(e.groundNow().stranded_water);
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.water[buried]);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+}
+
+test "map title and script edits leave authored water alone" {
+    var e = Editor{};
+    defer e.deinit();
+    const leaked = terrain.cellAt(2.25, 0.25).?;
+    e.map.terrain.water[leaked] = 1;
+    try testing.expect(e.groundNow().stranded_water);
+
+    try e.setMapTitle("New title");
+    var script = scripting.Script{};
+    defer script.deinit();
+    _ = try script.addFlag();
+    try e.replaceScript(&script);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+
+    _ = try e.undo();
+    _ = try e.undo();
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    try testing.expectEqual(@as(usize, 0), e.map.script.flags.items.len);
+    try testing.expectEqual(@as(usize, 0), e.map.name.len);
+}
+
+test "a wall torch snaps outward on a rotated wall and both torch lights survive a map round trip" {
+    var e = Editor{};
+    defer e.deinit();
+    const wall = Placement{ .kind = .wall, .x = 2, .z = 3, .yaw = 90, .shape = .{ .w = 1.6, .d = 0.4, .top = 2 } };
+    _ = try e.place(wall);
+    const box = arena.siteOf(wall).bounds();
+    const at = box.world(0.5, box.d + 0.15);
+    e.arm(.{ .kind = .wall_torch });
+    e.rollGhost(at.x, at.y);
+    const mount = e.ghost.?;
+    const next = arena.brazierOf(mount);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+    try testing.expectApproxEqAbs(box.d, box.local(mount.x, mount.z).y, 0.0001);
+    try testing.expect(box.local(next.pos.x, next.pos.z).y > box.d + 0.25);
+    _ = try e.place(mount);
+    _ = try e.place(.{ .kind = .standing_torch, .x = -2, .z = -2 });
+    const saved = try e.map.text();
+    defer gpa.free(saved);
+    var loaded = try world.parse(saved);
+    defer loaded.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    try area.load(&loaded);
+    try testing.expectEqual(@as(usize, 2), area.braziers().len);
+    try testing.expectEqual(arena.FireKind.wall_torch, area.braziers()[0].kind);
+    try testing.expectEqual(arena.FireKind.standing_torch, area.braziers()[1].kind);
+}
+
+test "a cave ghost gets the same cliff corner as the placed mouth" {
+    const cave = @import("cave.zig");
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -2, 1, 0, 2, 1);
+    terrain.paint(&e.map, 1, 2, 0, 2, -1);
+    e.arm(.{ .kind = .cave });
+    e.rollGhost(0.125, -0.25);
+    const ghost = e.ghost.?;
+    const before = e.builtGround().rise(0.965, 0.035);
+    try testing.expect(cave.site(ghost, e.builtGround()) == null);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+    var preview = e.prospectiveCliff(ghost).?;
+    try testing.expectEqual(before, e.builtGround().rise(0.965, 0.035));
+    const id = (try e.placeGhost()).?;
+    const placed = cave.site(e.map.at(id).?, e.groundNow()).?;
+    preview.id = id;
+    try testing.expectEqual(preview, placed);
+}
+
+test "a wall torch plate rests against a leaned wall" {
+    var e = Editor{};
+    defer e.deinit();
+    const wall = Placement{ .kind = .wall, .x = 0, .z = 0, .lean = 30, .shape = .{ .w = 1.6, .d = 0.35, .top = 2.5 } };
+    _ = try e.place(wall);
+    const site = arena.siteOf(wall);
+    const plate = site.pose(v(0, arena.Brazier.wall_plate_height, site.d));
+    e.arm(.{ .kind = .wall_torch });
+    e.rollGhost(plate.x, plate.z + 0.1);
+    const torch = arena.brazierOf(e.ghost.?);
+    const contact = torch.world(v(0, arena.Brazier.wall_plate_height, 0));
+    const unposed = site.unpose(contact);
+    try testing.expectApproxEqAbs(site.d, unposed.z, 0.0001);
+    try testing.expectApproxEqAbs(arena.Brazier.wall_plate_height, unposed.y, 0.0001);
+}
+
+test "re-rolling or duplicating a mounted wall torch keeps it facing out from the wall" {
+    var e = Editor{};
+    defer e.deinit();
+    const wall = Placement{ .kind = .wall, .x = 2, .z = 3, .yaw = 90, .shape = .{ .w = 1.6, .d = 0.4, .top = 2 } };
+    _ = try e.place(wall);
+    const box = arena.siteOf(wall).bounds();
+    const at = box.world(0.5, box.d + 0.15);
+    e.arm(.{ .kind = .wall_torch });
+    e.rollGhost(at.x, at.y);
+    const mount = e.ghost.?;
+    const torch = try e.place(mount);
+    e.select(torch, false);
+    try e.rerollSelection();
+    try testing.expectEqual(mount.yaw, e.map.get(torch).?.yaw);
+    try e.duplicateSelection();
+    try testing.expectEqual(mount.yaw, e.map.get(e.selection.items[0]).?.yaw);
+}
+
+test "wall torch snapping stays on the floor and releases the wall's pose" {
+    var e = Editor{};
+    defer e.deinit();
+    e.map.floor_d = world.max_floor;
+    const edge = e.map.halfZ();
+    _ = try e.place(.{ .kind = .wall, .x = 0, .z = edge - 0.1, .lift = 0.75, .shape = .{ .w = 1.6, .d = 0.4, .top = 2 } });
+    e.arm(.{ .kind = .wall_torch });
+    e.rollGhost(0, 0);
+    const free_yaw = e.ghost.?.yaw;
+    e.rollGhost(0, edge - 0.6);
+    try testing.expectEqual(@as(f32, 0.75), e.ghost.?.lift);
+    e.rollGhost(0, edge);
+    try testing.expectEqual(edge, e.ghost.?.z);
+    try testing.expectEqual(@as(f32, 0), e.ghost.?.lift);
+    try testing.expectEqual(free_yaw, e.ghost.?.yaw);
+    try testing.expect(world.accepted(e.ghost.?));
+}
+
+test "restyling a dirt border without changing its cover supports undo and redo" {
+    var e = Editor{};
+    defer e.deinit();
+    e.armed = .{ .cover = .dirt };
+    const c = terrain.cellAt(0.25, 0.25).?;
+    for ([_]terrain.Border{ .straight, .frayed }) |border| {
+        e.brush.border = border;
+        try e.beginStroke();
+        e.paint(0.25, 0.25, false);
+        try e.endStroke();
+    }
+    _ = try e.undo();
+    try testing.expectEqual(terrain.Border.straight, e.groundNow().cells[c].border);
+    _ = try e.redo();
+    try testing.expectEqual(terrain.Border.frayed, e.groundNow().cells[c].border);
+    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[c].cover);
+}
+
+test "an own look reaches the selected objects of the lead's model as one undo step" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = Editor{};
+    defer e.deinit();
+    const a = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    const b = try e.place(.{ .kind = .tree, .x = 6, .z = 0 });
+    const snag = try e.place(.{ .kind = .snag, .x = -6, .z = 0 });
+    e.select(a, false);
+    e.select(b, true);
+    e.select(snag, true);
+    const before = (wardrobe.Looks{}).leaves;
+    for ([_]u8{ 9, 11 }) |red| {
+        try std.testing.expect(try e.tailor(.leaves, before, .{ .slider = .{ .which = .red, .value = red } }));
+    }
+    try e.endGesture();
+    for ([_]u32{ a, b }) |id| {
+        const own = e.map.at(id).?.tailoring.of(.leaves);
+        try std.testing.expectEqual(@as(usize, 1), own.set.count());
+        try std.testing.expectEqual(@as(u8, 11), own.over(before).red);
+    }
+    try std.testing.expect(e.map.at(snag).?.tailoring.empty());
+    _ = try e.undo();
+    for ([_]u32{ a, b }) |id| try std.testing.expect(e.map.at(id).?.tailoring.empty());
+    _ = try e.redo();
+    try std.testing.expect(!e.map.at(b).?.tailoring.empty());
+    try e.untailor(.leaves);
+    for ([_]u32{ a, b }) |id| try std.testing.expect(e.map.at(id).?.tailoring.empty());
+}
+
+test "an own look the shader has no room for is refused and leaves the map as it was" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = Editor{};
+    defer e.deinit();
+    for (0..wardrobe.max_cuts) |i| {
+        var p = Placement{ .kind = .grass, .x = 0, .z = 0 };
+        const own = p.tailoring.at(.blades);
+        own.set = .initMany(&.{ .red, .green });
+        own.values.red = @intCast(i % 256);
+        own.values.green = @intCast(i / 256);
+        _ = try e.map.add(p);
+    }
+    const plain = try e.map.add(.{ .kind = .grass, .x = 1, .z = 0 });
+    e.select(plain, false);
+    const before = (wardrobe.Looks{}).blades;
+    try std.testing.expect(!try e.tailor(.blades, before, .{ .slider = .{ .which = .blue, .value = before.blue +% 1 } }));
+    try std.testing.expect(e.map.at(plain).?.tailoring.empty() and e.gesture == null);
+    try std.testing.expect(std.mem.startsWith(u8, e.message.constSlice(), "Refused"));
+}

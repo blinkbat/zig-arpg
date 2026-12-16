@@ -62,16 +62,15 @@ pub const SwipeFamily = foe_kind.SwipeFamily;
 pub const FoeSwipe = struct { family: SwipeFamily, phase: enum { windup, recover } };
 
 pub const Zone = union(enum) {
-    // A wedge: the cosine of its half-angle.
+    // The cosine of the wedge's half-angle.
     arc: f32,
     pillar,
-    // An arm swung across a wedge, striking whatever it passes: the cosine of the wedge's half-angle.
+    // The cosine of the wedge's half-angle.
     sweep: f32,
     spine,
 };
 
 pub const Blow = struct {
-    // Begun when the opponent stands between `near` and `trigger`.
     trigger: f32,
     near: f32 = 0,
     reach: f32,
@@ -80,9 +79,7 @@ pub const Blow = struct {
     recover: f32,
     lunge: f32,
     damage: u8,
-    // Not chosen again until this long after it lands.
     cooldown: f32 = 0,
-    // Breaks through guard and parry.
     crushing: bool = false,
     bleed: ?Bleed = null,
 };
@@ -155,8 +152,9 @@ pub const Dash = struct {
     },
 };
 
-pub const Poison = struct { per_second: f32, duration: f32 };
-pub const Bleed = struct { per_second: f32, duration: f32 };
+pub const Ailment = struct { per_second: f32, duration: f32 };
+pub const Poison = Ailment;
+pub const Bleed = Ailment;
 
 pub const Tuning = struct {
     hp: u8,
@@ -164,7 +162,6 @@ pub const Tuning = struct {
     cadence: f32,
     blows: []const Blow,
     souls: u16,
-    // How far its body reaches out from its center: strikes and shoves meet it there.
     girth: f32 = arena.actor_radius,
     dash: ?Dash = null,
     poison: ?Poison = null,
@@ -173,7 +170,6 @@ pub const Tuning = struct {
     spores: bool = false,
     fluid: fx.Stain.Fluid = .blood,
     sac: bool = false,
-    // Humanoids climb ladders; every foe takes ramps and drops.
     ladders: bool = false,
     poise: f32 = 1,
     knockback_scale: f32 = 1,
@@ -271,7 +267,9 @@ pub const Centipede = struct {
     pub const breach_tell: f32 = 0.5;
     pub const tunnel_min: f32 = 3;
     pub const tunnel_limit: f32 = 7;
-    pub const writhe_speed: f32 = 1.2;
+    pub const escape_delay: f32 = 1.4;
+    pub const escape_underground: f32 = 0.35;
+    pub const writhe_speed: f32 = 1.8;
     pub const eruption = struct {
         pub const radius: f32 = 1.9;
         pub const damage: u8 = 16;
@@ -287,12 +285,53 @@ pub const Centipede = struct {
     arc: ?centipede.Arc = null,
     speed: f32 = 1,
     blocked: bool = false,
+    obstruction: ?Obstruction = null,
+    escaping: bool = false,
+    resting_dive: bool = false,
+    escape_landing: ?centipede.Body = null,
     burrow: centipede.Burrow = .under,
     burrow_ticks: usize = 0,
     burrow_wait: usize = 0,
     mends_left: u8 = mend_limit,
-    // Bursting out folded, heads first, rather than rising flat.
     erupting: bool = false,
+
+    const Obstruction = struct { origin: V, ticks: usize = 0 };
+
+    pub fn trackCrawl(c: *Centipede, goal: V, blocked: bool) void {
+        if (c.burrow != .surface) return;
+        const center = c.body[centipede.middle];
+        if (c.obstruction) |stalled| {
+            if (distXZ(stalled.origin, goal) - distXZ(center, goal) >= 3 * centipede.spacing) c.obstruction = null;
+        }
+        if (c.obstruction == null and blocked) c.obstruction = .{ .origin = center };
+        if (c.obstruction) |*stalled| stalled.ticks += 1;
+    }
+
+    pub fn needsEscape(c: *const Centipede) bool {
+        const stalled = c.obstruction orelse return false;
+        return stalled.ticks >= ticksOf(escape_delay);
+    }
+
+    pub fn dive(c: *Centipede, escaping: bool) void {
+        c.escaping = escaping;
+        c.resting_dive = false;
+        c.escape_landing = null;
+        c.obstruction = null;
+        if (escaping) {
+            c.arc = null;
+            c.blocked = false;
+        }
+        c.enter(.diving);
+    }
+
+    pub fn emergeAt(c: *Centipede, f: *Foe, body: centipede.Body) void {
+        c.body = body;
+        c.falls = @splat(0);
+        c.lead = .front;
+        c.escape_landing = null;
+        f.pos = body[centipede.middle];
+        f.face = c.lead.frame(&c.body).face;
+    }
 
     pub fn sink(c: *const Centipede) f32 {
         return c.burrow.sink(@as(f32, @floatFromInt(c.burrow_ticks)) * tick);
@@ -307,7 +346,6 @@ pub const Centipede = struct {
         return free and wounded and c.burrow_wait == 0 and c.mends_left != 0;
     }
 
-    // Slain mid-burrow, it rises the rest of the way from however deep it is.
     pub fn surface(c: *Centipede) void {
         if (c.burrow == .surface) return;
         if (c.burrow != .rising) {
@@ -321,6 +359,7 @@ pub const Centipede = struct {
 
     pub fn enter(c: *Centipede, burrow: centipede.Burrow) void {
         c.burrow = burrow;
+        if (burrow != .diving and burrow != .under) c.resting_dive = false;
         c.burrow_ticks = 0;
         c.erupting = false;
     }
@@ -403,6 +442,7 @@ pub const Foe = struct {
     splash_distance: f32 = 0,
     // 0 standing, 1 in full stride.
     pace: f32 = 0,
+    idle_weight: ?f32 = null,
     // The current or last blow, an index into its tuning's `blows`.
     blow: u8 = 0,
     return_sweep: bool = false,
@@ -425,12 +465,12 @@ pub const Foe = struct {
     climb: ?arena.Climb = null,
     pursuit: arena.Pursuit = .{},
     stun: f32 = 0,
+    stun_duration_scale: f32 = 1,
     pressure: f32 = 0,
     stuns: u8 = 0,
     fitting: @import("wardrobe.zig").Fitting = .{},
     // Seconds since it was slain, while its body still shows.
     slain: ?f32 = null,
-    // Rolled when slain, so each body falls its own way.
     fate: u32 = 0,
 
     pub fn spawn(kind: FoeKind, pos: V) Foe {
@@ -449,7 +489,6 @@ pub const Foe = struct {
         return f.flash > hit_flash - foe_flash_visible;
     }
 
-    // Seconds a slain body lies in full view before it fades.
     pub fn corpseHold(f: Foe) f32 {
         return switch (f.family()) {
             .pib => pib_model.slain_hold,
@@ -479,7 +518,6 @@ pub const Foe = struct {
         return f.corpseShown() * (1 - calc.ease(f.sink(), 0.75, 1));
     }
 
-    // Its health and stun marks, which fade as soon as it falls or burrows.
     pub fn marksShown(f: *const Foe) f32 {
         if (f.hp > 0) return 1 - calc.ease(f.sink(), 0, 0.5);
         return 1 - calc.ramp(f.slain orelse return 0, 0, corpse_fade);
@@ -489,7 +527,10 @@ pub const Foe = struct {
         return if (f.centipede_motion) |*c| c.sink() else 0;
     }
 
-    // Below ground, out of reach of blows, bodies and lock-on.
+    pub fn burrowing(f: *const Foe) bool {
+        return if (f.centipede_motion) |*c| c.burrow != .surface else false;
+    }
+
     pub fn buried(f: *const Foe) bool {
         return f.sink() > 0.5;
     }
@@ -498,10 +539,24 @@ pub const Foe = struct {
         return .of(f.kind);
     }
 
+    pub fn idleBlend(f: Foe) f32 {
+        return f.idle_weight orelse if (f.state == .idle) 1 else 0;
+    }
+
+    pub fn idleClock(f: Foe, clock: f32) f32 {
+        return clock + f.home.x * 0.79 + f.home.z * 1.23;
+    }
+
     pub fn marks(f: Foe) @import("paper.zig").Marks {
         return switch (f.family()) {
             .pib => pib_model.marks,
-            .slime => slime_model.marks(f.tune().size, f.kind == .regal_slime),
+            .slime => blk: {
+                var mark = slime_model.marks(f.tune().size, f.kind == .regal_slime);
+                const height = std.math.lerp(1.0, slime_model.rest_stretch, f.idleBlend());
+                mark.lock *= height;
+                mark.bar *= if (f.kind == .regal_slime) std.math.lerp(height, 1, 0.35) else height;
+                break :blk mark;
+            },
             .bloat => bloat_model.marks,
             .golem => golem_model.marks,
             .spine_spitter => spitter.marks,
@@ -556,7 +611,6 @@ pub const Foe = struct {
         return calc.ramp(f.flash, 0, hit_flash);
     }
 
-    // 1 while reeling, fading with the hit flash otherwise.
     pub fn wince(f: Foe) f32 {
         return if (f.state.disrupted()) 1 else f.flashLevel();
     }
@@ -591,15 +645,20 @@ pub const Foe = struct {
 
     // Keyed to the draining bar, so a stunned foe sways the same however it drifts.
     pub fn stunSway(f: Foe) f32 {
-        return @sin(f.stunLevel() * stun_time * stun_sway_rate);
+        return @sin(f.stunLevel() * stun_time * f.stun_duration_scale * stun_sway_rate);
     }
 
     pub fn daze(f: *Foe, amount: f32) void {
+        f.dazeFor(amount, 1);
+    }
+
+    pub fn dazeFor(f: *Foe, amount: f32, duration_scale: f32) void {
         if (f.state == .stunned) return;
         f.pressure = pressure_time;
         f.stun = @min(f.stunThreshold(), f.stun + amount);
         if (f.stun < f.stunThreshold()) return;
         f.state = .stunned;
+        f.stun_duration_scale = duration_scale;
         f.climb = null;
     }
 
@@ -616,7 +675,7 @@ pub const Foe = struct {
     pub fn settleStun(f: *Foe) void {
         countDown(&f.pressure);
         if (f.state == .stunned) {
-            f.stun -= f.stunThreshold() / stun_time * tick;
+            f.stun -= f.stunThreshold() / (stun_time * f.stun_duration_scale) * tick;
             if (f.stun > 0) return;
             f.stun = 0;
             f.stuns +|= 1;
@@ -684,6 +743,7 @@ pub const Foe = struct {
             .stride = f.stride,
             .pace = f.pace,
             .clock = if (f.slain) |age| (if (age < spitter.settle_time) clock else 0) else clock,
+            .retract = f.idleBlend(),
             .pitch = f.spine_pitch,
             .shot = f.strike(),
             .slain = if (f.slain) |age| @min(age, spitter.settle_time) else null,
@@ -703,7 +763,7 @@ pub const Foe = struct {
         f.timer = (1 - progress) * f.attack().recover;
     }
 
-    // 0 standing, 1 flat on the ground: a quick topple, then a slower scramble up.
+    // 0 standing, 1 flat on the ground.
     pub fn fallProgress(f: Foe) f32 {
         if (f.state != .fallen) return 0;
         const total = f.tune().dash.?.finish.charge.fallen_time;

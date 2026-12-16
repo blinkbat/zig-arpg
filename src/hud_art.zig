@@ -143,7 +143,6 @@ pub fn deinit() void {
 
 pub const Icon = enum { shield, sword, bow, soul, arrows };
 
-// `c` with its own alpha scaled by `k`, unlike `Color.fade`, which replaces it.
 pub fn faded(c: C, k: f32) C {
     return C.init(c.r, c.g, c.b, @intFromFloat(@as(f32, @floatFromInt(c.a)) * std.math.clamp(k, 0, 1)));
 }
@@ -198,7 +197,6 @@ fn shadowColor(color: C) C {
     return C.init(0, 0, 0, @intCast(@as(u16, color.a) * 200 / 255));
 }
 
-// Engraved glyphs brighten above this fraction of their size and darken below it.
 const highlight_line: f32 = 0.45;
 
 fn ink(color: C, t: f32) C {

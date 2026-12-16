@@ -2,6 +2,8 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const std = @import("std");
 const rl = @import("raylib");
+const hero_action = @import("hero_action.zig");
+const rest_model = @import("rest.zig");
 const V = rl.Vector3;
 const v = V.init;
 
@@ -82,9 +84,9 @@ pub const Rig = struct {
     head: Rotation,
     look: Rotation,
     breath: f32,
-    weapon: ?sim.Weapon,
+    weapon: ?hero_action.Weapon,
     weapon_opacity: f32,
-    off_weapon: ?sim.Weapon,
+    off_weapon: ?hero_action.Weapon,
     off_opacity: f32,
     left_attack: bool,
     off_axis: V,
@@ -93,12 +95,12 @@ pub const Rig = struct {
     bow_up: V,
     bow_draw: f32,
     nock_opacity: f32,
-    flask: ?struct { kind: sim.Flask, opacity: f32 } = null,
+    flask: ?struct { kind: hero_action.Flask, opacity: f32 } = null,
     wake_hands: ?struct { forward: V, up: V, plant: f32, relax: f32 } = null,
 
     pub fn init(g: *const sim.Game, tilt: f32, bob: f32, stroke: melee.Stroke, area: *arena.Arena) Rig {
         const t = g.actionProgress();
-        const tuck = if (g.action == .roll) calc.window(t, 0, 0.19, 0.43, 0.86) else 0;
+        const tuck = if (g.current.action == .roll) calc.window(t, 0, 0.19, 0.43, 0.86) else 0;
         const c = @cos(tilt);
         const s = @sin(tilt);
         const f = g.face;
@@ -106,9 +108,9 @@ pub const Rig = struct {
         const climb = arena.Climb.pose(g.climb, area);
         const swing = m.armSwing();
         const run = m.run();
-        const striking = g.action.strike() != null;
-        const left_attack = g.attack_left and (striking or g.action == .cast);
-        const parrying = g.action == .parry;
+        const striking = g.current.action.strike() != null;
+        const left_attack = g.current.left and (striking or g.current.action == .cast);
+        const parrying = g.current.action == .parry;
         var main = g.held_main;
         var off = g.held_off;
         const swap_for_chop = main.item != .sword or main.hand != .right;
@@ -117,29 +119,29 @@ pub const Rig = struct {
             off.opacity *= 1 - calc.ramp(g.chop_equip, 0, 0.5);
             if (g.chop_equip >= 0.5) main = .{ .item = .sword, .hand = .right, .opacity = calc.ramp(g.chop_equip, 0.5, 1) };
         }
-        const spear_thrust = striking and g.attack_weapon == .spear;
+        const spear_thrust = striking and g.current.weapon == .spear;
         const right_shield = main.item == .buckler and off.item != .buckler;
         const shield_side: f32 = if (right_shield) -1 else 1;
-        const parry = if (parrying) calc.window(t, 0, sim.parry_open, sim.parry_close, 1) else 0;
+        const parry = if (parrying) calc.window(t, 0, hero_action.parry_open, hero_action.parry_close, 1) else 0;
         const guard = @max(m.guard, parry);
         const impact = m.reaction_age;
         const u = calc.ramp(impact, 0, motion.reaction_time);
         const w = calc.ramp(u, 0.33, 1);
         const recoil = calc.ease(u, 0, 0.33) * (1 - w) * (1 - w) * @cos(std.math.tau * 0.75 * w) * guard;
         const block = if (m.reaction == .block) recoil else 0;
-        const sweep = if (parrying) (2 * calc.ease(t, sim.parry_open, sim.parry_close) - calc.ease(t, 0, sim.parry_open)) * parry else 0;
+        const sweep = if (parrying) (2 * calc.ease(t, hero_action.parry_open, hero_action.parry_close) - calc.ease(t, 0, hero_action.parry_open)) * parry else 0;
         const hurt = g.staggerArc();
         const fall = g.slump();
         const bend = if (striking) stroke.bend else 0.76 * tuck + std.math.lerp(0.052 * m.forward, 0.419, run) * m.moving + 0.07 * guard - 0.15 * block - 0.22 * hurt + 0.977 * fall;
-        const landing_roll = g.action == .roll and t >= RollFlip.end;
-        const gait_blend: f32 = if (landing_roll) calc.ease(t, RollFlip.end, sim.roll_exit_end) else if (g.action == .idle and g.state == .playing and !g.guard) 1 else 0;
+        const landing_roll = g.current.action == .roll and t >= RollFlip.end;
+        const gait_blend: f32 = if (landing_roll) calc.ease(t, RollFlip.end, sim.roll_exit_end) else if (g.current.action == .idle and g.state == .playing) 1 - m.guard else 0;
         const upright_tilt = if (landing_roll) tilt - std.math.tau else tilt;
-        const lift = if (g.action == .heavy and !spear_thrust) calc.window(t, 0.015, 0.29, 0.42, 0.62) else 0;
-        const slash = if (g.action == .swing and !spear_thrust) calc.window(t, 0.03, 0.26, 0.32, 0.55) else 0;
+        const lift = if (g.current.action == .heavy and !spear_thrust) calc.window(t, 0.015, 0.29, 0.42, 0.62) else 0;
+        const slash = if (g.current.action == .swing and !spear_thrust) calc.window(t, 0.03, 0.26, 0.32, 0.55) else 0;
         const look_up = m.look_up * (1 - @max(tuck, lift, slash, fall, climb.weight));
         const head_pitch = 0.45 * fall - 0.39 * lift - gait_blend * @max(0, upright_tilt + bend - 0.075) - look_up - 0.19 * g.startled;
         const look = 0.98 * lift - 0.22 * slash;
-        const twist: f32 = switch (g.action) {
+        const twist: f32 = switch (g.current.action) {
             .swing, .heavy => if (left_attack) -stroke.twist else stroke.twist,
             .roll => -0.28 * tuck,
             else => 0.061 * m.stepSway() + shield_side * (0.33 * guard - 0.18 * block - 0.60 * sweep) + 0.21 * fall + 0.31 * g.bowRaise(),
@@ -198,7 +200,7 @@ pub const Rig = struct {
                 }
             }
         }
-        if (g.action == .roll) {
+        if (g.current.action == .roll) {
             const bank = 0.46 * calc.window(t, 0, 0.19, 0.44, 0.79);
             const body = &r.frame;
             const old_y = body.y;
@@ -212,7 +214,7 @@ pub const Rig = struct {
             var hand = r.hand;
             hand.y += 0.075 * lift + 0.045 * slash;
             hand.x -= 0.055 * lift;
-            if (g.action == .swing and !spear_thrust) hand.z -= 0.19 * calc.window(t, melee.light_start, 0.51, melee.light_recover, 1);
+            if (g.current.action == .swing and !spear_thrust) hand.z -= 0.19 * calc.window(t, melee.light_start, 0.51, melee.light_recover, 1);
             r.hand = r.chest(hand);
             r.shield_yaw += stroke.twist;
             r.shield_pitch -= 0.22 * lift + 0.16 * slash;
@@ -239,7 +241,7 @@ pub const Rig = struct {
             const shin_length = motion.Motion.shin_length;
             const ankle_pitch = foot_angle + std.math.lerp(shin, 0.18 * shin + upright_tilt, gait_blend);
             leg.* = .{ .hip = hip, .knee = knee, .ankle = ankle, .pitch = sagittal * ankle_pitch + 0.65 * tuck };
-            if (g.action != .roll or landing_roll) {
+            if (g.current.action != .roll or landing_roll) {
                 const pitch = leg.pitch - tilt;
                 const sole = sole_drop * @cos(pitch) + @max(heel_length * @sin(pitch), -toe_length * @sin(pitch));
                 const walk_height = @max(sole, r.point(ankle).y - g.pos.y);
@@ -285,7 +287,7 @@ pub const Rig = struct {
             r.grip = rl.math.vector3Lerp(r.grip, v(0.16, 1.39, 0.30), raise);
             const bottle_axis = rl.math.vector3Normalize(v(-0.35 * sip, 1 - 0.9 * sip, -0.8 * sip));
             r.axis = rl.math.vector3Normalize(rl.math.vector3Lerp(r.mainHandAxis(), bottle_axis, raise));
-            r.head = .of(-0.16 * sip);
+            r.head = .of(r.head.radians() - 0.16 * sip);
             const opacity = calc.window(t, 0, 0.18, 0.78, 1);
             r.flask = .{ .kind = kind, .opacity = opacity };
             r.weapon_opacity *= 1 - opacity;
@@ -452,7 +454,6 @@ pub const Rig = struct {
     const ready_shield_yaw: f32 = -0.95;
     const ready_shield_pitch: f32 = 0.08;
 
-    // The hero standing still with the sword at carry: where its texture is laid out.
     fn resting(r: Rig) Rig {
         var rest = r;
         rest.wake_hands = null;
@@ -503,7 +504,6 @@ pub const Rig = struct {
         return r.frame.point(a);
     }
 
-    // The sword's reach stays with the rig; only its grip and orientation follow `s`.
     fn hold(r: *Rig, s: melee.Stroke) void {
         r.grip = s.grip();
         r.axis = s.axis();
@@ -512,7 +512,7 @@ pub const Rig = struct {
 
     fn holdBow(r: *Rig, g: *const sim.Game, seat: f32) void {
         const raise = g.bowRaise();
-        const shot = g.action.shot();
+        const shot = g.current.action.shot();
         const t = g.actionProgress();
         const contact = if (shot) |profile| profile.weight.contact else 1;
         const drawn = if (shot) |profile| profile.pull else bow.rest_pull;
@@ -545,7 +545,7 @@ pub const Rig = struct {
         return melee.bladeAt(r.grip, r.axis, r.edgeReach(r.weapon), fraction);
     }
 
-    fn edgeReach(r: *const Rig, item: ?sim.Weapon) f32 {
+    fn edgeReach(r: *const Rig, item: ?hero_action.Weapon) f32 {
         return if (item) |held| melee.swipeReach(held, r.reach) else r.reach;
     }
 };
@@ -578,7 +578,7 @@ const Map = struct {
         return if (rise > 0) add(a, v(0, deficit / rise, 0)) else a;
     }
 
-    pub fn uv(m: Map, band: u8, a: V) rl.Vector2 {
+    pub fn uv(m: Map, band: wardrobe.Band, a: V) rl.Vector2 {
         if (band != wardrobe.steel_band) return paper.uv(band, a);
         const r = m.rig;
         const local = difference(a, if (m.offhand) r.hand else r.grip);
@@ -940,7 +940,7 @@ fn longbow(p: Paper) void {
     bow.arrow(shaft, nock.add(r.bow_forward.scale(bow.arrow_length)), r.bow_forward, bow.arrow_length);
 }
 
-fn handGear(p: Paper, item: sim.Weapon, grip: V, axis: V, offhand: bool) void {
+fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool) void {
     const r = p.map.rig;
     const wood: u24 = 0x8f603b;
     var steel = p.banded(wardrobe.steel_band);
@@ -1194,6 +1194,25 @@ test "the wake-up lifts the hero from the ground and settles the head shake back
     try std.testing.expectApproxEqAbs(idle.look.radians(), standing.look.radians(), 0.0001);
 }
 
+test "raising a flask or the guard eases the head from its current pose" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    g.motion.look_up = 0.5;
+    const raised = Rig.init(&g, 0, 0, melee.carry, area).head.radians();
+    g.start(.drink);
+    g.drinking = .life;
+    try std.testing.expectApproxEqAbs(raised, Rig.init(&g, 0, 0, melee.carry, area).head.radians(), 0.001);
+
+    g = sim.Game.fresh(area);
+    const lean = 0.5;
+    const running = Rig.init(&g, lean, 0, melee.carry, area).head.radians();
+    g.guard = true;
+    try std.testing.expectApproxEqAbs(running, Rig.init(&g, lean, 0, melee.carry, area).head.radians(), 0.001);
+    g.motion.guard = 1;
+    try std.testing.expect(Rig.init(&g, lean, 0, melee.carry, area).head.radians() > running + 0.2);
+}
+
 test "the bow clears the ground from standing to seated at a crystal" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1203,7 +1222,7 @@ test "the bow clears the ground from standing to seated at a crystal" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     for (0..9) |sample| {
-        g.resting.?.age = @as(f32, @floatFromInt(sample)) / 8 * sim.sit_time;
+        g.resting.?.age = @as(f32, @floatFromInt(sample)) / 8 * rest_model.sit_time;
         const rig = @import("art.zig").Actors.init(&g, area).rig;
         dress(&rig, false, &mesh);
         for (mesh.vertices.items) |vertex| try std.testing.expect(vertex.p.y >= -0.003);
@@ -1322,9 +1341,9 @@ test "sitting cross-legged keeps bones rigid, crosses the shins and keeps boots,
     defer area.destroy();
     const art = @import("art.zig");
     const forward = v(0, 0, 1);
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = forward, .resting = sim.Rest{ .crystal = 0, .from = sim.zero, .seat = sim.zero, .face_from = forward, .face_to = forward } }, area);
+    var g = sim.Game.with(.{ .pos = sim.zero, .face = forward, .resting = rest_model.Rest{ .crystal = 0, .from = sim.zero, .seat = sim.zero, .face_from = forward, .face_to = forward } }, area);
     for (0..21) |i| {
-        g.resting.?.age = @as(f32, @floatFromInt(i)) / 20 * sim.sit_time;
+        g.resting.?.age = @as(f32, @floatFromInt(i)) / 20 * rest_model.sit_time;
         const r = art.Actors.init(&g, area).rig;
         for (r.legs) |leg| {
             try std.testing.expectApproxEqAbs(motion.Motion.thigh_length, rl.math.vector3Distance(leg.hip, leg.knee), 0.0001);
@@ -1374,10 +1393,10 @@ test "guard and parry extend the buckler in either hand" {
     defer area.destroy();
     const art = @import("art.zig");
     var g = sim.Game.fresh(area);
-    for ([_]sim.Action{ .idle, .parry }) |action| {
-        g.action = action;
-        g.duration = 1;
-        g.timer = 1 - sim.parry_open;
+    for ([_]hero_action.Action{ .idle, .parry }) |action| {
+        g.current.action = action;
+        g.current.duration = 1;
+        g.current.timer = 1 - hero_action.parry_open;
         g.motion.guard = if (action == .idle) 1 else 0;
 
         g.restoreCharacter(.{});
@@ -1403,19 +1422,19 @@ test "a sole left weapon is drawn and used in its owning hand" {
     var g = sim.Game.with(.{ .loadout = sim.progression.Loadout{ .right = @splat(.empty), .left = .{ .sword, .buckler } } }, area);
     g.clearFoes();
     const idle = actors.init(&g, area).rig;
-    try std.testing.expectEqual(@as(?sim.Weapon, null), idle.weapon);
-    try std.testing.expectEqual(@as(?sim.Weapon, .sword), idle.off_weapon);
+    try std.testing.expectEqual(@as(?hero_action.Weapon, null), idle.weapon);
+    try std.testing.expectEqual(@as(?hero_action.Weapon, .sword), idle.off_weapon);
 
     g.update(.{ .attack = true }, area);
     const swinging = actors.init(&g, area).rig;
-    try std.testing.expect(g.action == .swing and swinging.left_attack);
-    try std.testing.expectEqual(@as(?sim.Weapon, .sword), swinging.off_weapon);
+    try std.testing.expect(g.current.action == .swing and swinging.left_attack);
+    try std.testing.expectEqual(@as(?hero_action.Weapon, .sword), swinging.off_weapon);
 
     g = sim.Game.with(.{ .loadout = sim.progression.Loadout{ .right = @splat(.empty), .left = .{ .buckler, .sword } } }, area);
     for (0..24) |_| g.update(.{ .guard = true }, area);
     const guarding = actors.init(&g, area).rig;
-    try std.testing.expectEqual(@as(?sim.Weapon, null), guarding.weapon);
-    try std.testing.expectEqual(@as(?sim.Weapon, .buckler), guarding.off_weapon);
+    try std.testing.expectEqual(@as(?hero_action.Weapon, null), guarding.weapon);
+    try std.testing.expectEqual(@as(?hero_action.Weapon, .buckler), guarding.off_weapon);
     try std.testing.expect(guarding.hand.z > guarding.grip.z);
 }
 
@@ -1423,22 +1442,22 @@ test "left sword swings mirror the shoulder rotation and preserve arm lengths" {
     const area = try arena.testArena();
     defer area.destroy();
     const art = @import("art.zig");
-    var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1), .duration = 1 }, area);
-    const samples = [_]struct { action: sim.Action, cut: melee.Cut, progress: f32 }{
+    var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .duration = 1 } }, area);
+    const samples = [_]struct { action: hero_action.Action, cut: melee.Cut, progress: f32 }{
         .{ .action = .swing, .cut = .fore, .progress = 0.45 },
         .{ .action = .swing, .cut = .back, .progress = 0.63 },
         .{ .action = .heavy, .cut = .fore, .progress = 0.54 },
     };
     for (samples) |sample| {
-        g.action = sample.action;
-        g.cut = sample.cut;
-        g.timer = 1 - sample.progress;
+        g.current.action = sample.action;
+        g.current.cut = sample.cut;
+        g.current.timer = 1 - sample.progress;
         g.restoreCharacter(.{});
-        g.attack_left = false;
+        g.current.left = false;
         const right = art.Actors.init(&g, area).rig;
 
         g.restoreCharacter(.{ .loadout = .{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } } });
-        g.attack_left = true;
+        g.current.left = true;
         const left = art.Actors.init(&g, area).rig;
         const shoulder = left.torso(melee.shoulderSocket(-1));
         const mirrored_shoulder = melee.inHand(right.torso(melee.shoulderSocket(1)), true);
@@ -1455,16 +1474,16 @@ test "off-hand sword geometry follows contact and its steel keeps the rest layou
     const art = @import("art.zig");
     var g = sim.Game.with(.{
         .loadout = sim.progression.Loadout{ .right = .{ .buckler, .bow }, .left = .{ .sword, .wand } },
-        .duration = 1,
+        .current = sim.CurrentAction{ .duration = 1 },
     }, area);
     var idle_mesh = paper.Mesh{};
     defer idle_mesh.deinit();
     const idle = art.Actors.init(&g, area).rig;
     dress(&idle, false, &idle_mesh);
 
-    g.action = .heavy;
-    g.attack_left = true;
-    g.timer = 0.42;
+    g.current.action = .heavy;
+    g.current.left = true;
+    g.current.timer = 0.42;
     const active = art.Actors.init(&g, area).rig;
     var active_mesh = paper.Mesh{};
     defer active_mesh.deinit();
@@ -1494,11 +1513,11 @@ test "arms keep their bone lengths and the blade clears the floor and buckler du
     const area = try arena.testArena();
     defer area.destroy();
     const art = @import("art.zig");
-    for ([_]sim.Action{ .idle, .swing, .heavy, .roll }) |action| {
-        var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1), .action = action, .duration = 1 }, area);
+    for ([_]hero_action.Action{ .idle, .swing, .heavy, .roll }) |action| {
+        var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1), .current = sim.CurrentAction{ .action = action, .duration = 1 } }, area);
         for (0..101) |i| {
             const t = @as(f32, @floatFromInt(i)) / 100;
-            g.timer = 1 - t;
+            g.current.timer = 1 - t;
             g.motion.guard = if (action == .idle) t else 0;
             const actors = art.Actors.init(&g, area);
             const rig = &actors.rig;
@@ -1533,16 +1552,16 @@ test "heavy weapons stay within the reach of both arms through a swing" {
     const area = try arena.testArena();
     defer area.destroy();
     const actors = @import("art.zig").Actors;
-    for ([_]sim.Weapon{ .mace, .spear, .poleaxe }) |weapon| {
+    for ([_]hero_action.Weapon{ .mace, .spear, .poleaxe }) |weapon| {
         var g = sim.Game.with(.{
             .loadout = sim.progression.Loadout{ .right = .{ weapon, .empty }, .left = @splat(.empty) },
-            .attack_weapon = weapon,
+            .current = sim.CurrentAction{ .weapon = weapon },
         }, area);
-        for ([_]sim.Action{ .idle, .swing, .heavy }) |action| {
-            g.action = action;
-            g.duration = 1;
+        for ([_]hero_action.Action{ .idle, .swing, .heavy }) |action| {
+            g.current.action = action;
+            g.current.duration = 1;
             for (0..101) |i| {
-                g.timer = @as(f32, @floatFromInt(i)) / 100;
+                g.current.timer = @as(f32, @floatFromInt(i)) / 100;
                 const rig = actors.init(&g, area).rig;
                 const angles = [_]V{ rig.mainHandAxis(), rig.offHandAxis() };
                 const grips = [_]V{ rig.grip, rig.hand };
@@ -1612,9 +1631,9 @@ test "the heavy swing clears the hat through the lift and follow-through" {
         const fan = paper.fan;
         const join = paper.join;
     };
-    var g = sim.Game.with(.{ .action = .heavy, .duration = 1 }, area);
+    var g = sim.Game.with(.{ .current = sim.CurrentAction{ .action = .heavy, .duration = 1 } }, area);
     for (0..201) |i| {
-        g.timer = 1 - @as(f32, @floatFromInt(i)) / 200;
+        g.current.timer = 1 - @as(f32, @floatFromInt(i)) / 200;
         const r = @import("art.zig").Actors.init(&g, area).rig;
         var probe = Probe{ .rig = &r };
         hat(&probe, plum);
@@ -1648,7 +1667,7 @@ test "the hat clears the ground during a roll out of a guarded strafe" {
     g.clearFoes();
     for (0..68) |_| g.update(.{ .guard = true, .move = v(1, 0, 0), .aim = v(0, 0, 1) }, area);
     g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
-    while (g.action == .roll) {
+    while (g.current.action == .roll) {
         const r = @import("art.zig").Actors.init(&g, area).rig;
         var probe = FloorProbe{ .rig = &r };
         hat(&probe, plum);

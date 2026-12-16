@@ -55,7 +55,7 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede, fireflies,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede, fireflies, cave, ladder, soul_bud,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -79,6 +79,9 @@ pub const Model = enum {
             .trunk_bridge => "Trunk bridge",
             .snag_bridge => "Snag bridge",
             .iron_gate => "Iron gate",
+            .cave => "Cave door",
+            .ladder => "Ladder",
+            .soul_bud => "Crystal bud",
         };
     }
 
@@ -86,6 +89,8 @@ pub const Model = enum {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
             .iron_gate => .iron_gate,
+            .cave, .vine_cave, .cave_exit => .cave,
+            .ladder => .ladder,
             .location => .floor,
             .boulder, .rock => .rocks,
             inline else => |k| comptime if (k.affectsTerrain()) .floor else if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
@@ -105,8 +110,8 @@ pub const Model = enum {
             .hero, .bird, .fish, .rat => .units,
             .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
             .grass, .small_rocks, .tall_grass, .cattails, .flowers, .fireflies => .decor,
-            .floor => .ground,
-            .chest, .cracked_soul, .crystal, .iron_gate => .interactables,
+            .floor, .cave, .ladder => .ground,
+            .chest, .cracked_soul, .crystal, .iron_gate, .soul_bud => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
         };
     }
@@ -127,14 +132,20 @@ pub const Model = enum {
         return world.sameTag(gen.Kind, m);
     }
 
-    // The hero and the ground have one look each; every other placed object may wear its own.
     pub fn tailored(m: Model) bool {
-        return m.parts().len != 0 and m != .hero and m != .floor;
+        return m.parts().len != 0 and m != .hero and m != .floor and m != .soul_bud;
     }
 
     pub fn parts(m: Model) []const Part {
         return switch (m) {
-            .cracked_soul, .chest, .fish, .crystal, .iron_gate, .fireflies => &.{},
+            .fish, .fireflies => &.{},
+            .cracked_soul => &.{.pickup_glow},
+            .chest => &.{ .chest_wood, .chest_trim },
+            .crystal => &.{ .rest_crystal, .rest_glow },
+            .iron_gate => &.{.gate_iron},
+            .cave => &.{ .cave_stone, .door_vines },
+            .ladder => &.{.ladder_wood},
+            .soul_bud => &.{ .bud_crystal, .bud_stem, .bud_motes },
             .bird => &.{.plumage},
             .rat => &.{.fur},
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
@@ -192,6 +203,8 @@ pub const Part = enum {
     wreck_wood, debris_wood,
     regal_gel, regal_veins, crown_gold, crown_crystal,
     centipede_shell, centipede_legs, centipede_pincers,
+    chest_wood, chest_trim, gate_iron, cave_stone, door_vines, ladder_wood,
+    pickup_glow, rest_crystal, rest_glow, bud_crystal, bud_stem, bud_motes,
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
@@ -212,6 +225,15 @@ pub const Part = enum {
             .rock => "Rock", .pebble => "Pebbles", .stump_bark => "Bark", .heartwood => "Rings", .tall_blades => "Blades", .reeds => "Reeds", .cattail_heads => "Heads",
             .stems => "Stems", .petals => "Petals",
             .wreck_wood, .debris_wood => "Timber",
+            .chest_wood, .ladder_wood => "Wood",
+            .chest_trim => "Trim",
+            .gate_iron => "Iron",
+            .cave_stone => "Stone",
+            .door_vines => "Vines",
+            .pickup_glow, .rest_glow => "Glow",
+            .rest_crystal, .bud_crystal => "Crystal",
+            .bud_stem => "Plant",
+            .bud_motes => "Motes",
         };
     }
 
@@ -222,13 +244,19 @@ pub const Part = enum {
         };
     }
 
-    // Each object's seed picks its point in the part's Variation range.
     pub fn varied(p: Part) bool {
         return p.procedural() or p == .stone or p == .bowl or part_models.get(p).scenery();
     }
 
     pub fn layered(p: Part) bool {
         return p == .cliff;
+    }
+
+    pub fn colorOnly(p: Part) bool {
+        return switch (p) {
+            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes => true,
+            else => false,
+        };
     }
 
     pub fn cover(p: Part) ?terrain.Cover {
@@ -264,6 +292,18 @@ pub const Part = enum {
             .cattail_heads => 0x6b472c, .stems => 0x5d8c46, .petals => 0xf0cf62,
             .wreck_wood => 0x917252,
             .debris_wood => 0xa17d53,
+            .chest_wood => 0xa87c50,
+            .chest_trim => 0xf1e28a,
+            .gate_iron => 0x727c81,
+            .cave_stone => 0x77776d,
+            .door_vines => 0x66844c,
+            .ladder_wood => 0x6e5539,
+            .pickup_glow => 0xffffff,
+            .rest_crystal => 0x618cbc,
+            .rest_glow => 0xa5cef5,
+            .bud_crystal => 0x6ab7f4,
+            .bud_stem => 0x71985b,
+            .bud_motes => 0xa1dcff,
         };
     }
 
@@ -272,7 +312,7 @@ pub const Part = enum {
     }
 
     // Hero cloth keeps the bands from `first_cloth_band` beside the steel band; scene parts follow it.
-    pub fn band(p: Part) u8 {
+    pub fn band(p: Part) Band {
         const i: u8 = @intFromEnum(p);
         return if (p.onHero()) first_cloth_band + i else prop_band_start + i - hero_parts;
     }
@@ -353,6 +393,7 @@ const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
 });
 
 const part_models = blk: {
+    @setEvalBranchQuota(2_000);
     var owners = std.EnumArray(Part, Model).initUndefined();
     var assigned = std.EnumSet(Part).initEmpty();
     for (std.enums.values(Model)) |model| {
@@ -375,16 +416,16 @@ const first_cloth_band: u8 = 1;
 pub const golem_tooth_band: u8 = 4;
 pub const steel_band: u8 = 5;
 const band_stride: u8 = 8;
+pub const Band = u16;
 
 pub fn bandAt(u: f32) i32 {
     return @intFromFloat(@floor(u / band_stride + 0.5));
 }
 
-pub fn bandOffset(band: u8) f32 {
-    return @floatFromInt(@as(u16, band) * band_stride);
+pub fn bandOffset(band: Band) f32 {
+    return @floatFromInt(@as(u32, band) * band_stride);
 }
 
-// The sample at the middle of every Variation range: no hue or brightness shift.
 pub const neutral_sample = [2]u8{ neutral, neutral };
 
 pub fn hexColor(hex: u24, alpha: u8) rl.Color {
@@ -447,7 +488,9 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec3({d},{d},{d})", .{ c.red, c.green, c.blue });
         density.* = render_target.glslFloat(part.density());
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
-            .cracked_soul, .chest, .fish, .crystal, .iron_gate, .fireflies => unreachable,
+            .fish, .fireflies => unreachable,
+            .cracked_soul, .crystal, .soul_bud, .chest, .iron_gate, .cave => .local,
+            .ladder => .world,
             .hero, .pib, .golem => .paper,
             .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter, .twinned_centipede => .local,
             .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => .world,
@@ -614,8 +657,7 @@ pub const Material = struct {
         for (grade_sliders) |slider| m.channel(slider).* = neutral;
     }
 
-    // Rotate around the RGB gray axis, then apply saturation, contrast and brightness.
-    // The shaders use these same three affine rows for every painted texel.
+    // The shaders apply these same affine rows to every painted texel.
     fn grade(m: Material) [3]rl.Vector4 {
         const angle = signedUnit(m.hue) * std.math.pi;
         const c = @cos(angle);
@@ -681,7 +723,6 @@ pub const Material = struct {
         m.orderRanges(Edited{ .slider = slider });
     }
 
-    // Puts each variation range back in order: a bound `owner` set gives way to one it didn't; otherwise the two swap.
     pub fn orderRanges(m: *Material, owner: anytype) void {
         for (range_pairs) |pair| {
             const low = m.channel(pair[0]);
@@ -735,7 +776,6 @@ fn fieldOf(owner: anytype, s: Slider) *u8 {
     unreachable;
 }
 
-// How the cliff part's soil bands lie; every slider's midpoint is the authored look.
 pub const Strata = struct {
     spacing: u8 = neutral,
     banding: u8 = neutral,
@@ -746,7 +786,6 @@ pub const Strata = struct {
         return fieldOf(s, slider);
     }
 
-    // The multiplier the shader applies: spacing widens the bands geometrically, the others scale from none to double.
     pub fn factor(slider: Slider, value: u8) f32 {
         const amount = signedUnit(value);
         return if (slider == .spacing) std.math.exp2(spacing_octaves * amount) else 1 + amount;
@@ -861,6 +900,35 @@ pub fn materialOf(looks: Looks, part: Part) Material {
     };
 }
 
+pub const ColorLook = struct {
+    gain: [3]f32,
+    grade: [3]rl.Vector4,
+
+    pub fn of(part: Part, m: Material) ColorLook {
+        const base = part.color();
+        return .{
+            .gain = .{
+                @as(f32, @floatFromInt(m.red)) / @as(f32, @floatFromInt(base.r)),
+                @as(f32, @floatFromInt(m.green)) / @as(f32, @floatFromInt(base.g)),
+                @as(f32, @floatFromInt(m.blue)) / @as(f32, @floatFromInt(base.b)),
+            },
+            .grade = m.grade(),
+        };
+    }
+
+    pub fn apply(look: ColorLook, color: rl.Color) rl.Color {
+        const r = unit(color.r) * look.gain[0];
+        const g = unit(color.g) * look.gain[1];
+        const b = unit(color.b) * look.gain[2];
+        const x, const y, const z = look.grade;
+        return .init(colorByte(x.x * r + x.y * g + x.z * b + x.w), colorByte(y.x * r + y.y * g + y.z * b + y.w), colorByte(z.x * r + z.y * g + z.z * b + z.w), color.a);
+    }
+
+    fn colorByte(x: f32) u8 {
+        return @intFromFloat(@round(255 * std.math.clamp(x, 0, 1)));
+    }
+};
+
 pub const MaterialEdit = union(enum) {
     pattern: Pattern,
     reset_grade,
@@ -883,7 +951,6 @@ pub const MaterialEdit = union(enum) {
 
 pub const Trait = std.meta.FieldEnum(Material);
 
-// One part's own settings on a placed object; the traits it leaves unset follow the model's look.
 pub const Tailor = struct {
     set: std.EnumSet(Trait) = .initEmpty(),
     values: Material = .blank,
@@ -970,7 +1037,6 @@ pub const Tailoring = struct {
     }
 };
 
-// The cut each part of one object wears; null wears the model's look.
 pub const Fitting = struct {
     cuts: [max_tailored_parts]?u8 = @splat(null),
 
@@ -979,7 +1045,7 @@ pub const Fitting = struct {
         return if (i < f.cuts.len) f.cuts[i] else null;
     }
 
-    pub fn band(f: Fitting, part: Part) u8 {
+    pub fn band(f: Fitting, part: Part) Band {
         return if (f.cutOf(part)) |cut| cut_band_start + cut else part.band();
     }
 
@@ -1005,16 +1071,31 @@ pub const solid_parts = [_]Part{ .stone, .rock };
 fn uncutAlphaOf(part: Part) u8 {
     return uncut_alpha - @as(u8, @intCast(std.mem.indexOfScalar(Part, &solid_parts, part).?));
 }
-const cut_band_start: u8 = eye_glow_band + 1;
-pub const max_cuts = @as(usize, std.math.maxInt(u8)) + 1 - cut_band_start;
+const cut_band_start: Band = eye_glow_band + 1;
+pub const max_cuts = 199;
 
-// The distinct own settings a map's objects wear, each at a stable slot the shader reads after the parts.
 pub const Cuts = struct {
     slots: [max_cuts]?Cut = @splat(null),
 
     fn find(c: *const Cuts, cut: Cut) ?u8 {
         for (&c.slots, 0..) |*slot, i| if (slot.*) |s| if (std.meta.eql(s, cut)) return @intCast(i);
         return null;
+    }
+
+    pub fn bandFor(c: *const Cuts, part: Part, tailor: Tailor) Band {
+        if (tailor.empty()) return part.band();
+        const cut = c.find(.{ .part = part, .tailor = tailor }) orelse return part.band();
+        return cut_band_start + cut;
+    }
+
+    pub fn colorLook(c: *const Cuts, fit: Fitting, part: Part, looks: *const Looks) ColorLook {
+        var m = switch (part) {
+            inline else => |p| @field(looks, @tagName(p)),
+        };
+        if (fit.cutOf(part)) |i| if (c.slots[i]) |cut| {
+            m = cut.tailor.over(m);
+        };
+        return ColorLook.of(part, m);
     }
 
     // Cuts still worn keep their slots, so meshes baked before an edit keep drawing right.
@@ -1110,7 +1191,6 @@ fn sameMaterials(a: *const Looks, b: *const Looks) bool {
     return true;
 }
 
-// Every part's material and every cut's, in the `materialData` texture the material GLSL reads, and the cliff strata.
 pub const Finishes = struct {
     uniforms: render_target.Locations(Uniform),
     texture: ?rl.Texture2D = null,
@@ -1158,7 +1238,6 @@ test "material texture inputs ignore generator, water, and strata edits" {
 
 pub const unit = @import("calc.zig").fromByte;
 
-// The slider midpoint: no adjustment.
 pub const neutral: u8 = 128;
 
 fn signedUnit(n: u8) f32 {
@@ -1336,6 +1415,6 @@ test "a map wearing more distinct looks than the shader holds is refused" {
     }
     var cuts = Cuts{};
     try cuts.sync(crowd[0..max_cuts]);
-    try std.testing.expectEqual(@as(u8, std.math.maxInt(u8)), cuts.fitting(crowd[max_cuts - 1]).band(.blades));
+    try std.testing.expectEqual(cut_band_start + max_cuts - 1, cuts.fitting(crowd[max_cuts - 1]).band(.blades));
     try std.testing.expectError(error.TooManyLooks, cuts.sync(&crowd));
 }

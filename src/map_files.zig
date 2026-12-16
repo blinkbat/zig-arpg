@@ -32,7 +32,6 @@ pub fn storedNameLess(_: void, a: []const u8, b: []const u8) bool {
     return if (order == .eq) std.mem.lessThan(u8, a, b) else order == .lt;
 }
 
-// Appends the name of every map file in `root`'s worlds folder up to `max_len` bytes long; no folder adds none.
 pub fn appendNames(root: std.fs.Dir, allocator: std.mem.Allocator, names: *std.ArrayList([]const u8), max_len: usize) !void {
     var dir = root.openDir(dir_name, .{ .iterate = true }) catch |err| {
         if (err == error.FileNotFound) return;
@@ -47,6 +46,11 @@ pub fn appendNames(root: std.fs.Dir, allocator: std.mem.Allocator, names: *std.A
         try names.ensureUnusedCapacity(1);
         names.appendAssumeCapacity(try allocator.dupe(u8, name));
     }
+}
+
+pub fn freeNames(allocator: std.mem.Allocator, names: [][]const u8) void {
+    for (names) |name| allocator.free(name);
+    allocator.free(names);
 }
 
 pub fn sortNames(names: [][]const u8) void {

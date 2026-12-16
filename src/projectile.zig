@@ -125,6 +125,8 @@ pub const Firebolt = struct {
 };
 
 pub const Arrow = struct {
+    reach_scale: f32 = 1,
+    speed_scale: f32 = 1,
     flight: Flight,
     shot: *const BowShot,
 
@@ -136,7 +138,7 @@ pub const Arrow = struct {
 
     pub fn advance(a: *Arrow, foes: []const Foe, area: *arena.Arena) Impact {
         const lead = if (a.flight.distance == 0) bow.arrow_length else 0;
-        const next = a.flight.step(a.shot.speed * tick + lead, a.shot.reach);
+        const next = a.flight.step(a.shot.speed * a.speed_scale * tick + lead, a.shot.reach * a.reach_scale);
         return advanceHero(&a.flight, next, foes, area);
     }
 };
@@ -144,7 +146,10 @@ pub const Arrow = struct {
 const FoeContact = struct { fraction: f32, pos: V };
 
 pub fn foeContact(tip: V, next: V, foe: *const Foe) ?FoeContact {
-    const girth = if (foe.family() == .slime) slime_model.shellRadius(foe.tune().size) else foe.tune().girth;
+    const girth = if (foe.family() == .slime)
+        slime_model.shellRadius(foe.tune().size) / @sqrt(std.math.lerp(1.0, slime_model.rest_stretch, foe.idleBlend()))
+    else
+        foe.tune().girth;
     const marks = foe.marks();
     var first: ?FoeContact = null;
     for (foe.contacts()) |pos| {

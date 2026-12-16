@@ -11,10 +11,12 @@ const retro = @import("retro.zig");
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const editor = @import("editor.zig");
-const editor_tool = @import("editor_tool.zig");
 const ui = @import("editor_ui.zig");
 const jitter = @import("jitter.zig");
 const vision = @import("vision.zig");
+const editor_overlay = @import("editor_overlay.zig");
+const editor_history = @import("editor_history.zig");
+
 const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
@@ -23,8 +25,6 @@ const gpa = std.heap.page_allocator;
 
 pub const bake_delay: f32 = 0.25;
 pub const day_phase = vision.early_afternoon;
-// Draws the floor's outline a hair inside its edge, where the ground still has a height.
-const rim_inset: f32 = 0.9999;
 
 const Key = struct {
     kind: world.Kind,
@@ -79,7 +79,6 @@ const KeyContext = struct {
     }
 };
 
-// A change in ground height moves both baked meshes and the fixtures used for lighting.
 fn seatHash(e: *const editor.Editor) u64 {
     var h = std.hash.Wyhash.init(1);
     const ground = e.builtGround();
@@ -97,7 +96,7 @@ const Caster = struct { vao: u32, run: paper.Run, matrix: rl.Matrix };
 const Specimen = struct { batch: grove.Batch, used: u64 };
 const LayoutRevision = struct {
     map: u32,
-    scene: editor.SceneRevision,
+    scene: editor_history.SceneRevision,
     placements: usize,
     arena_sight: arena.Arena.SightRevision,
     boulder_script_revision: u64,
@@ -119,7 +118,7 @@ const LayoutRevision = struct {
     }
 };
 const CollectionInputs = struct {
-    revision: editor.SceneRevision,
+    revision: editor_history.SceneRevision,
     cuts_serial: u64,
     arena_serial: u64,
     ghost: ?Placement,
@@ -216,7 +215,6 @@ const Bake = struct {
 };
 
 pub const View = struct {
-    // Ids edited since the last bake, with the edit stamp that made them live.
     live: std.AutoArrayHashMapUnmanaged(u32, u64) = .{},
     stamp: u64 = 0,
     specimens: std.HashMapUnmanaged(Key, Specimen, KeyContext, 80) = .{},
@@ -233,7 +231,7 @@ pub const View = struct {
     bridges: std.BoundedArray(arena.bridge.Span, arena.PlacementCap.bridges.drawn()) = .{},
     fireflies: std.BoundedArray(arena.FireflyGroup, arena.PlacementCap.fireflies.drawn()) = .{},
     base: ?Base = null,
-    outlines: Outlines = .{},
+    outlines: editor_overlay.Outlines = .{},
     fixture_ghost: ?Placement = null,
     bake: ?*Bake = null,
     since_edit: f32 = 0,
@@ -250,7 +248,7 @@ pub const View = struct {
     synced_cuts: ?CutsRevision = null,
     map_serial: u32 = 0,
     seats: u64 = 0,
-    rim: Rim = .{},
+    rim: editor_overlay.Rim = .{},
 
     fn markStale(view: *View) void {
         view.stale = true;
@@ -333,7 +331,7 @@ pub const View = struct {
         e.changes.clearRetainingCapacity();
         e.floor_changed = false;
         view.ground_serial = ground.serial;
-        buildRim(&view.rim, e);
+        editor_overlay.buildRim(&view.rim, e);
         view.seats = seatHash(e);
     }
 
@@ -429,7 +427,7 @@ pub const View = struct {
         const previous = area.groundMap();
         const have_previous = view.bake_failure == null and view.layout_ground_serial == view.ground_serial and view.layout_area_serial == previous.serial;
         view.ground_serial = ground.serial;
-        buildRim(&view.rim, e);
+        editor_overlay.buildRim(&view.rim, e);
         const seats = seatHash(e);
         // While a bake runs, the drawn grove predates it; its swap checks the footings against the ground then.
         const needs_bake = seats != view.seats or footing: {
@@ -471,7 +469,6 @@ pub const View = struct {
         view.bake_failure = null;
     }
 
-    // Swaps a finished bake in; anything edited after the bake started stays live.
     fn finishBake(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) void {
         const b = view.bake orelse return;
         if (!b.done.load(.acquire)) return;
@@ -673,7 +670,7 @@ pub const View = struct {
             if (actorOwner(cap) == null) return;
             switch (cap) {
                 .bridges => actorList(view, .bridges).append(arena.bridge.Span.of(p, ground, area.cuts().fitting(p))) catch {},
-                .caves => if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(at)) catch {},
+                .caves => if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(arena.fitted(at, area.cuts().fitting(p)))) catch {},
                 else => view.collectActor(cap, ground.seat(p), area.cuts().fitting(p), ground),
             }
             return;
@@ -698,9 +695,9 @@ pub const View = struct {
 
     fn collectActor(view: *View, cap: arena.PlacementCap, seated: Placement, fitting: wardrobe.Fitting, ground: *const arena.terrain.Ground) void {
         switch (cap) {
-            .items => actorList(view, .items).append(.fromPlacement(.of(seated), null)) catch {},
-            .chests => actorList(view, .chests).append(.{ .at = arena.chestOf(seated) }) catch {},
-            .crystals => actorList(view, .crystals).append(.{ .at = arena.crystalOf(seated) }) catch {},
+            .items => actorList(view, .items).append(.fromPlacement(arena.fitted(arena.Pickup.of(seated), fitting), null)) catch {},
+            .chests => actorList(view, .chests).append(.{ .at = arena.fitted(arena.chestOf(seated), fitting) }) catch {},
+            .crystals => actorList(view, .crystals).append(.{ .at = arena.fitted(arena.crystalOf(seated), fitting) }) catch {},
             .birds => actorList(view, .birds).append(sim.Bird.spawn(seated, fitting)) catch {},
             .rats => actorList(view, .rats).append(sim.Rat.spawn(seated, fitting)) catch {},
             .schools => if (sim.School.spawn(seated, ground)) |s| actorList(view, .schools).append(s) catch {},
@@ -755,354 +752,6 @@ fn drawLive(ctx: *const anyopaque, shader: rl.Shader, pass: lighting.Renderer.Li
         const clear = v(0, 0, 0);
         gl.rlSetUniform(pass.surface.debris_anchor, &clear, @intFromEnum(rl.ShaderUniformDataType.vec3), 1);
     }
-}
-
-const Segment = struct { a: V, b: V, color: rl.Color };
-
-fn directionArrow(from: V, to: V, color: rl.Color) [3]Segment {
-    const dx = to.x - from.x;
-    const dz = to.z - from.z;
-    const length = @sqrt(dx * dx + dz * dz);
-    const size = @min(0.38, length * 0.42);
-    const back = rl.math.vector3Lerp(to, from, size / length);
-    const wing = v(dz, 0, -dx).scale(0.64 * size / length);
-    return .{
-        .{ .a = from, .b = to, .color = color },
-        .{ .a = back.add(wing), .b = to, .color = color },
-        .{ .a = back.subtract(wing), .b = to, .color = color },
-    };
-}
-
-// Outline geometry samples the ground per corner, so it is rebuilt only when what it outlines changes.
-pub const Outlines = struct {
-    const Span = arena.bridge.Span;
-
-    segments: std.ArrayListUnmanaged(Segment) = .{},
-    area_from: usize = 0,
-    selection_end: usize = 0,
-    ghost_from: usize = 0,
-    of: ?Of = null,
-    builds: usize = 0,
-    selection_builds: usize = 0,
-    draft: DraftOutline = .{},
-
-    const Selection = struct { revision: editor.SceneRevision, ids: u64, areas_revision: ?u64 };
-    const Of = struct { selection: Selection, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
-
-    pub fn track(o: *Outlines, e: *const editor.Editor, hover: ?u32, bridges: []const Span) !void {
-        const of = Of{
-            .selection = .{
-                .revision = e.sceneRevision(),
-                .ids = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selection.items)),
-                .areas_revision = if (e.armed == .area_border) e.history.map_revision else null,
-            },
-            .hover = hover,
-            .ghost = e.ghost,
-            .ghost_ok = e.ghost_state == .ok,
-        };
-        const previous = o.of;
-        if (previous) |cached| if (std.meta.eql(cached, of)) return;
-        o.of = null;
-        o.builds += 1;
-        const selection_changed = previous == null or !std.meta.eql(previous.?.selection, of.selection);
-        if (selection_changed) {
-            o.segments.clearRetainingCapacity();
-            o.selection_builds += 1;
-            for (e.map.placements.items) |*p| {
-                if (p.kind == .location and !e.selected(p.id)) try o.outline(e, p.*, null, ui.water_blue);
-                if (p.kind.bridge() or p.kind == .iron_gate or p.roll_to != null) {
-                    try o.direction(e, p.*, bridgeSpan(e, p.*, bridges), if (e.selected(p.id)) ui.chosen else ui.water_blue);
-                }
-            }
-            for (e.selection.items) |id| {
-                const p = e.map.at(id) orelse continue;
-                try o.outline(e, p, bridgeSpan(e, p, bridges), ui.chosen);
-            }
-            o.area_from = o.segments.items.len;
-            if (of.selection.areas_revision != null) {
-                const line = GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = ui.water_blue } };
-                for (0..e.map.areas.cuts.items.len) |i| {
-                    const path = e.map.areas.borderPath(i, e.map.floor());
-                    try line.path(path.constSlice());
-                }
-            }
-            o.selection_end = o.segments.items.len;
-        }
-        if (selection_changed or previous.?.hover != hover) {
-            o.segments.shrinkRetainingCapacity(o.selection_end);
-            if (hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| try o.outline(e, p, bridgeSpan(e, p, bridges), ui.hover_ring);
-            o.ghost_from = o.segments.items.len;
-        }
-        o.segments.shrinkRetainingCapacity(o.ghost_from);
-        if (e.ghost) |g| {
-            const color = if (e.ghost_state == .ok) ui.ghost_white else ui.refused;
-            const span = bridgeSpan(e, g, &.{});
-            try o.outline(e, g, span, color);
-            try o.direction(e, g, span, color);
-        }
-        o.of = of;
-    }
-
-    fn bridgeSpan(e: *const editor.Editor, p: Placement, bridges: []const Span) ?Span {
-        if (!p.kind.bridge()) return null;
-        for (bridges) |*span| if (span.id == p.id) return span.*;
-        return Span.of(p, e.builtGround(), .{});
-    }
-
-    fn direction(o: *Outlines, e: *const editor.Editor, p: Placement, bridge: ?Span, color: rl.Color) !void {
-        if (bridge) |span| {
-            const lift = v(0, arena.floor_y + 0.065, 0);
-            const from = span.deck(0, 0.08).add(lift);
-            const to = span.deck(0, @min(0.46, 0.08 + 1.6 / span.run)).add(lift);
-            try o.segments.appendSlice(gpa, &directionArrow(from, to, if (span.usable) color else ui.refused));
-        } else if (p.kind == .iron_gate) {
-            const facing = arena.masonry.Turn.of(p.yaw).forward();
-            const approach = facing.scale(arena.Gate.opening_side);
-            const near: f32 = 0.475;
-            const far = near + 1.2;
-            const from = e.overlayPoint(p.x + approach.x * far, p.z + approach.y * far).add(v(0, 0.06, 0));
-            const to = e.overlayPoint(p.x + approach.x * near, p.z + approach.y * near).add(v(0, 0.06, 0));
-            try o.segments.appendSlice(gpa, &directionArrow(from, to, color));
-        } else if (p.isDropBoulder()) {
-            const target = arena.DropBoulder.rollTarget(&p, e.builtGround().floor()) orelse return;
-            if (@abs(target[0] - p.x) + @abs(target[1] - p.z) <= arena.touch_eps) return;
-            const lift = v(0, 0.08, 0);
-            const from = e.overlayPoint(p.x, p.z).add(lift);
-            const to = e.overlayPoint(target[0], target[1]).add(lift);
-            try o.segments.appendSlice(gpa, &directionArrow(from, to, color));
-        }
-    }
-
-    fn outline(o: *Outlines, e: *const editor.Editor, p: Placement, bridge: ?Span, color: rl.Color) !void {
-        if (p.kind == .location) {
-            const r = p.region();
-            return eachSide(&[_][2]f32{ .{ r.x0, r.z0 }, .{ r.x1, r.z0 }, .{ r.x1, r.z1 }, .{ r.x0, r.z1 } }, Unplaced{}, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = color } });
-        }
-        if (bridge) |span| {
-            const shade = if (span.usable) color else ui.refused;
-            const lift = v(0, arena.floor_y + 0.035, 0);
-            const a = span.deck(-span.widthAt(0), 0).add(lift);
-            const b = span.deck(span.widthAt(0), 0).add(lift);
-            const c = span.deck(span.widthAt(1), 1).add(lift);
-            const d = span.deck(-span.widthAt(1), 1).add(lift);
-            try o.segments.appendSlice(gpa, &.{
-                .{ .a = a, .b = b, .color = shade },
-                .{ .a = b, .b = c, .color = shade },
-                .{ .a = c, .b = d, .color = shade },
-                .{ .a = d, .b = a, .color = shade },
-            });
-            return;
-        }
-        const out = Listed{ .segments = &o.segments, .color = color };
-        const footprint = jitter.footprint(p, e.map.floor());
-        if (footprint.len == 0) return eachSide(&unit_circle, Flat{ .center = e.overlayPoint(p.x, p.z), .radius = @max(0.35, e.bound(p).radius * 0.45) }, out);
-        for (footprint.shapes[0..footprint.len]) |shape| switch (shape) {
-            .circle => |c| try eachSide(&unit_circle, Flat{ .center = e.overlayPoint(c.x, c.z), .radius = c.r }, out),
-            .box => |b| try eachSide(&[_]rl.Vector2{ b.world(-b.w, -b.d), b.world(b.w, -b.d), b.world(b.w, b.d), b.world(-b.w, b.d) }, Overlay{ .e = e }, out),
-        };
-    }
-
-    fn draw(segments: []const Segment) void {
-        for (segments) |s| rl.drawLine3D(s.a, s.b, s.color);
-    }
-};
-
-// Segments for an edge that follows the ground between two floor points.
-fn edgeSteps(e: *const editor.Editor, a: [2]f32, b: [2]f32) usize {
-    return if (e.ground_stale or e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
-}
-
-fn GroundLine(comptime Output: type) type {
-    return struct {
-        e: *const editor.Editor,
-        out: Output,
-        const Line = @This();
-
-        fn side(o: Line, a: [2]f32, b: [2]f32) @typeInfo(@TypeOf(Output.side)).@"fn".return_type.? {
-            const steps = edgeSteps(o.e, a, b);
-            var from = o.e.overlayPoint(a[0], a[1]);
-            var last = from;
-            for (1..steps + 1) |i| {
-                const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
-                const next = o.e.overlayPoint(std.math.lerp(a[0], b[0], t), std.math.lerp(a[1], b[1], t));
-                if (from.y != last.y or last.y != next.y) {
-                    if (i > 1) try o.out.side(from, last);
-                    from = last;
-                }
-                last = next;
-            }
-            try o.out.side(from, last);
-        }
-
-        fn path(o: Line, points: []const [2]f32) @typeInfo(@TypeOf(Output.side)).@"fn".return_type.? {
-            if (points.len < 2) return;
-            for (points[0 .. points.len - 1], points[1..]) |a, b| try o.side(a, b);
-        }
-    };
-}
-
-const DraftOutline = struct {
-    segments: std.ArrayListUnmanaged(Segment) = .{},
-    fixed_end: usize = 0,
-    key: ?DraftKey = null,
-    cursor: ?Cursor = null,
-    snap: ?[2]f32 = null,
-
-    const DraftKey = struct { ground: u64, stale: bool, areas_revision: u64, draft: u64, side: ?world.area_map.Side };
-    const Cursor = struct { point: [2]f32, distance: f32 };
-
-    pub fn track(draft: *DraftOutline, e: *const editor.Editor, tool: *const editor_tool.Tool) !void {
-        if (e.armed != .area_border) return;
-        const point: ?[2]f32 = if (tool.cursor) |cursor| .{ cursor.x, cursor.z } else null;
-        const side = if (tool.border == .choose and point != null) tool.border.choose.split.side(point.?) else null;
-        const next = DraftKey{
-            .ground = e.sceneRevision().geometry.ground,
-            .stale = e.ground_stale,
-            .areas_revision = e.history.map_revision,
-            .draft = tool.border_revision,
-            .side = side,
-        };
-        const line = GroundLine(Listed){ .e = e, .out = .{ .segments = &draft.segments, .color = ui.chosen } };
-        const points = tool.border.points();
-        if (!std.meta.eql(draft.key, @as(?DraftKey, next))) {
-            draft.key = null;
-            draft.cursor = null;
-            draft.snap = null;
-            draft.segments.clearRetainingCapacity();
-            if (side) |active| {
-                const split = &tool.border.choose.split;
-                const face = if (active == .first) &split.first else &split.second;
-                try eachSide(face.points(), Unplaced{}, line);
-            } else try line.path(points);
-            draft.fixed_end = draft.segments.items.len;
-            draft.key = next;
-        }
-
-        const cursor: ?Cursor = if (tool.border != .choose and point != null) .{ .point = point.?, .distance = e.orbit.dist } else null;
-        if (std.meta.eql(cursor, draft.cursor)) return;
-        draft.cursor = null;
-        draft.snap = null;
-        draft.segments.shrinkRetainingCapacity(draft.fixed_end);
-        errdefer {
-            draft.segments.shrinkRetainingCapacity(draft.fixed_end);
-            draft.snap = null;
-        }
-        if (cursor) |active| {
-            draft.snap = editor_tool.Tool.borderSnap(e, active.point);
-            if (points.len != 0) try line.side(points[points.len - 1], draft.snap orelse active.point);
-        }
-        draft.cursor = cursor;
-    }
-
-    fn draw(draft: *const DraftOutline, e: *const editor.Editor) void {
-        Outlines.draw(draft.segments.items);
-        if (draft.snap) |at| {
-            const marker = Flat{ .center = e.overlayPoint(at[0], at[1]), .radius = @max(0.2, e.orbit.dist * 0.008) };
-            try eachSide(&unit_circle, marker, Drawn{ .color = ui.chosen });
-        }
-    }
-};
-
-test "a stationary area snap follows a border through undo and redo" {
-    var e = editor.Editor.init(null);
-    defer e.deinit();
-    e.arm(.area_border);
-    var tool = editor_tool.Tool{ .cursor = v(0, 0, 0) };
-    defer tool.deinit();
-    var draft = DraftOutline{};
-    defer draft.segments.deinit(gpa);
-    try draft.track(&e, &tool);
-    try std.testing.expect(draft.snap == null);
-
-    const wall = e.map.halfX();
-    const path = try world.area_map.Path.fromSlice(&.{ .{ -wall, 0 }, .{ wall, 0 } });
-    try e.editArea(.{ .add = .{ .path = path, .side = .second } }, world.boundedName("Quarry"));
-    try draft.track(&e, &tool);
-    try std.testing.expectEqual([2]f32{ 0, 0 }, draft.snap.?);
-
-    _ = try e.undo();
-    try draft.track(&e, &tool);
-    try std.testing.expect(draft.snap == null);
-    _ = try e.redo();
-    try draft.track(&e, &tool);
-    try std.testing.expectEqual([2]f32{ 0, 0 }, draft.snap.?);
-}
-
-pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const editor_tool.Tool) void {
-    const outlines = &view.outlines;
-    const segments = outlines.segments.items;
-    Outlines.draw(segments[0..outlines.area_from]);
-    Outlines.draw(segments[outlines.selection_end..outlines.ghost_from]);
-    if (e.armed.paints()) if (tool.cursor) |c| {
-        if (e.armed.waterKind() != null) {
-            try eachSide(&unit_circle, Flat{ .center = e.overlayPoint(c.x, c.z), .radius = arena.terrain.cell / 2 }, Drawn{ .color = ui.water_blue });
-        } else try eachSide(&unit_circle, BrushEdge{ .e = e, .center = c, .camera = e.orbit.camera() }, Drawn{ .color = if (e.armed.shallowKind() != null) ui.water_blue else ui.ghost_white });
-    };
-    const marker = e.startMarker();
-    const marker_color = if (e.selected(editor.start_id)) ui.chosen else ui.water_blue;
-    try eachSide(&unit_circle, Flat{ .center = marker, .radius = editor.start_marker.ring_radius }, Drawn{ .color = marker_color });
-    const facing = sim.facingOf(e.map.start.yaw);
-    const reach = editor.start_marker.facing_length;
-    Outlines.draw(&directionArrow(marker, v(marker.x + facing.x * reach, marker.y, marker.z + facing.z * reach), marker_color));
-    Outlines.draw(segments[outlines.ghost_from..]);
-    const rim = view.rim.constSlice();
-    if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| rl.drawLine3D(a, b, ui.floor_edge);
-    if (e.armed == .area_border) {
-        rl.gl.rlDrawRenderBatchActive();
-        rl.gl.rlDisableDepthTest();
-        Outlines.draw(segments[outlines.area_from..outlines.selection_end]);
-        outlines.draft.draw(e);
-        rl.gl.rlDrawRenderBatchActive();
-        rl.gl.rlEnableDepthTest();
-    }
-}
-
-const Rim = std.BoundedArray(V, 1 + 4 * arena.terrain.halfCellSteps(world.max_floor, 0));
-
-fn buildRim(points: *Rim, e: *const editor.Editor) void {
-    points.len = 0;
-    const hx = e.map.halfX();
-    const hz = e.map.halfZ();
-    try eachSide(&[_][2]f32{ .{ -hx, -hz }, .{ hx, -hz }, .{ hx, hz }, .{ -hx, hz } }, Unplaced{}, RimPoints{ .points = points, .e = e });
-}
-
-const RimPoints = struct {
-    points: *Rim,
-    e: *const editor.Editor,
-
-    fn side(r: RimPoints, a: [2]f32, b: [2]f32) error{}!void {
-        const steps = edgeSteps(r.e, a, b);
-        if (r.points.len == 0) r.points.appendAssumeCapacity(r.e.overlayPoint(a[0] * rim_inset, a[1] * rim_inset));
-        for (1..steps + 1) |k| {
-            const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
-            const next = r.e.overlayPoint(std.math.lerp(a[0], b[0], t) * rim_inset, std.math.lerp(a[1], b[1], t) * rim_inset);
-            const drawn = r.points.constSlice();
-            if (k > 1 and drawn[drawn.len - 1].y == next.y and drawn[drawn.len - 2].y == next.y) {
-                r.points.buffer[r.points.len - 1] = next;
-            } else r.points.appendAssumeCapacity(next);
-        }
-    }
-};
-
-test "a large sculpted floor draws four rim segments until an edge changes height" {
-    var e = editor.Editor{};
-    defer e.deinit();
-    e.map.floor_w = world.max_floor;
-    e.map.floor_d = world.max_floor;
-    arena.terrain.paint(&e.map, -1, 1, -1, 1, 1);
-    var rim = Rim{};
-    _ = e.groundNow();
-    try std.testing.expect(!e.ground.flat);
-    buildRim(&rim, &e);
-    try std.testing.expectEqual(@as(usize, 5), rim.len);
-    try std.testing.expectEqual(rim.get(0), rim.get(4));
-    arena.terrain.paint(&e.map, -2, 2, -e.map.halfZ() - 1, -e.map.halfZ() + 1, 1);
-    e.ground_stale = true;
-    _ = e.groundNow();
-    buildRim(&rim, &e);
-    try std.testing.expect(rim.len > 5);
-    for (rim.constSlice()) |at| if (at.y >= arena.terrain.step) return;
-    return error.MissingRaisedEdge;
 }
 
 test "a generator rule change marks only that model's specimens dirty" {
@@ -1440,41 +1089,6 @@ test "placing a location updates outlines without reloading the arena or baking"
     try std.testing.expectEqual(arena_serial, area.groundMap().serial);
 }
 
-test "outlines rebuild only when the selection, hover, ghost or scene changes" {
-    var e = editor.Editor{};
-    defer e.deinit();
-    const a = try e.place(.{ .kind = .arch, .x = 0, .z = 0, .shape = jitter.defaultShape(.arch) });
-    const b = try e.place(.{ .kind = .tree, .x = 6, .z = 0 });
-    _ = e.groundNow();
-    var o = Outlines{};
-    defer o.segments.deinit(gpa);
-    e.select(a, false);
-    try o.track(&e, null, &.{});
-    const arch_only = o.segments.items.len;
-    try std.testing.expect(arch_only > 0 and o.ghost_from == arch_only);
-    try o.track(&e, null, &.{});
-    try std.testing.expectEqual(@as(usize, 1), o.builds);
-    try o.track(&e, a, &.{});
-    try std.testing.expectEqual(arch_only, o.segments.items.len);
-    try o.track(&e, b, &.{});
-    try std.testing.expectEqual(arch_only + ring_segments, o.segments.items.len);
-    e.ghost = .{ .kind = .tree, .x = -6, .z = 0 };
-    try o.track(&e, b, &.{});
-    try std.testing.expectEqual(arch_only + 2 * ring_segments, o.segments.items.len);
-    try std.testing.expectEqual(arch_only + ring_segments, o.ghost_from);
-    try o.track(&e, b, &.{});
-    try std.testing.expectEqual(@as(usize, 4), o.builds);
-    try std.testing.expectEqual(@as(usize, 1), o.selection_builds);
-    e.editSelection(@as(f32, 2), struct {
-        fn move(x: f32, p: *Placement) void {
-            p.x = x;
-        }
-    }.move);
-    try o.track(&e, b, &.{});
-    try std.testing.expectEqual(@as(usize, 5), o.builds);
-    try std.testing.expectEqual(@as(usize, 2), o.selection_builds);
-}
-
 test "a placed bridge keeps its valid outline when a bank is painted shallow" {
     var e = editor.Editor{};
     defer e.deinit();
@@ -1484,7 +1098,7 @@ test "a placed bridge keeps its valid outline when a bank is painted shallow" {
     try area.loadEditor(&e.map);
     const bridge = area.bridges()[0];
     try std.testing.expect(bridge.usable);
-    e.arm(.shallows);
+    e.arm(.{ .shallows = .clear });
     e.brush.radius = 0.5;
     try e.beginStroke();
     e.paint(bridge.root.x, bridge.root.z, false);
@@ -1499,79 +1113,6 @@ test "a placed bridge keeps its valid outline when a bank is painted shallow" {
     try std.testing.expect(area.bridges()[0].usable and spans[0].usable);
     try view.outlines.track(&e, null, spans);
     try std.testing.expectEqual(ui.water_blue, view.outlines.segments.items[0].color);
-}
-
-test "an unselected iron gate shows its approach arrow and reversing the opening side updates it" {
-    var e = editor.Editor.init(null);
-    defer e.deinit();
-    const id = try e.place(.{ .kind = .iron_gate, .x = 2, .z = 3, .yaw = 360 * (1 << 25) });
-    _ = e.groundNow();
-    var outlines = Outlines{};
-    defer outlines.segments.deinit(gpa);
-    try outlines.track(&e, null, &.{});
-    try std.testing.expectEqual(@as(usize, 3), outlines.segments.items.len);
-    const approach = outlines.segments.items[0];
-    try std.testing.expect(approach.a.z < approach.b.z and approach.b.z < 3);
-
-    const menu = e.menu(.{ .x = 0, .y = 0 }, id, null).?;
-    try std.testing.expect(std.mem.indexOfScalar(editor.Action, menu.actions.constSlice(), .reverse_gate) != null);
-    try menu.choose(&e, .reverse_gate);
-    try outlines.track(&e, null, &.{});
-    const reversed = outlines.segments.items[0];
-    try std.testing.expect(reversed.a.z > reversed.b.z and reversed.b.z > 3);
-    _ = try e.undo();
-    try outlines.track(&e, null, &.{});
-    try std.testing.expectEqual(approach.a, outlines.segments.items[0].a);
-    try std.testing.expectEqual(approach.b, outlines.segments.items[0].b);
-}
-
-test "a rolling boulder arrow points to its impact inside the playable floor" {
-    var e = editor.Editor.init(null);
-    defer e.deinit();
-    const location = world.boundedName("fall");
-    _ = try e.place(.{ .kind = .location, .x = 2, .z = 3, .location_name = location });
-    const id = try e.place(.{ .kind = .boulder, .x = 2, .z = 3, .location_name = location, .roll_to = .{ 48, 3 } });
-    _ = e.groundNow();
-    var outlines = Outlines{};
-    defer outlines.segments.deinit(gpa);
-    try outlines.direction(&e, e.map.at(id).?, null, .white);
-    const scene = try arena.Arena.create();
-    defer scene.destroy();
-    try scene.load(&e.map);
-    const impact = scene.dropBoulders()[0].impactPoint();
-    const arrow = outlines.segments.items[0];
-    try std.testing.expect(impact.x < 48);
-    try std.testing.expectEqual(impact.x, arrow.b.x);
-    try std.testing.expectEqual(impact.z, arrow.b.z);
-}
-
-test "location outlines merge level spans and preserve height transitions" {
-    var e = editor.Editor.init(null);
-    defer e.deinit();
-    _ = try e.place(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 20, .d = 20 } });
-    var outlines = Outlines{};
-    defer outlines.segments.deinit(gpa);
-    try outlines.track(&e, null, &.{});
-    try std.testing.expectEqual(@as(usize, 4), outlines.segments.items.len);
-    const corners = [_]V{ e.overlayPoint(-10, -10), e.overlayPoint(10, -10), e.overlayPoint(10, 10), e.overlayPoint(-10, 10) };
-    for (outlines.segments.items, 0..) |segment, i| {
-        try std.testing.expectEqualDeep(Segment{ .a = corners[i], .b = corners[(i + 1) % corners.len], .color = ui.water_blue }, segment);
-    }
-
-    arena.terrain.paint(&e.map, -0.5, 0.5, -10.5, -9.5, 1);
-    e.ground_stale = true;
-    _ = e.groundNow();
-    try outlines.track(&e, null, &.{});
-    try std.testing.expect(outlines.segments.items.len <= 8);
-    const raised = e.overlayPoint(0, -10).y;
-    try std.testing.expect(raised > corners[0].y);
-    var reached_raise = false;
-    for (outlines.segments.items, 0..) |segment, i| {
-        const next = outlines.segments.items[(i + 1) % outlines.segments.items.len];
-        try std.testing.expectEqual(segment.b, next.a);
-        reached_raise = reached_raise or segment.a.y == raised;
-    }
-    try std.testing.expect(reached_raise);
 }
 
 test "a moving ghost re-collected alone matches a full collection" {
@@ -1766,80 +1307,6 @@ test "an idle specimen cache retains active entries and eventually frees entries
     view.trimSpecimens(0);
     try std.testing.expectEqual(@as(usize, 0), view.specimens.count());
 }
-
-const ring_segments = 40;
-const unit_circle = blk: {
-    var points: [ring_segments][2]f32 = undefined;
-    for (&points, 0..) |*point, i| {
-        const a = std.math.tau * @as(f32, @floatFromInt(i)) / ring_segments;
-        point.* = .{ @cos(a), @sin(a) };
-    }
-    break :blk points;
-};
-
-fn eachSide(points: anytype, place: anytype, out: anytype) !void {
-    for (points, 0..) |a, i| try out.side(place.at(a), place.at(points[(i + 1) % points.len]));
-}
-
-const Unplaced = struct {
-    fn at(_: Unplaced, p: anytype) @TypeOf(p) {
-        return p;
-    }
-};
-
-const Flat = struct {
-    center: V,
-    radius: f32,
-
-    fn at(f: Flat, p: [2]f32) V {
-        return v(f.center.x + p[0] * f.radius, f.center.y, f.center.z + p[1] * f.radius);
-    }
-};
-
-const Overlay = struct {
-    e: *const editor.Editor,
-
-    fn at(o: Overlay, p: rl.Vector2) V {
-        return o.e.overlayPoint(p.x, p.y);
-    }
-};
-
-const BrushEdge = struct {
-    e: *const editor.Editor,
-    center: V,
-    camera: rl.Camera3D,
-
-    fn at(b: BrushEdge, p: [2]f32) V {
-        const r = b.e.brush.radius / (b.e.brush.shape.polygonDistance(p[0], p[1]) orelse 1);
-        const x = b.center.x + p[0] * r;
-        const z = b.center.z + p[1] * r;
-        const top = b.e.overlayPoint(x, z);
-        if (b.e.armed != .cover) return top;
-        const rise = b.e.riseAt(x, z);
-        if (b.e.topAt(x, z) - rise <= 0.001) return top;
-        const bed = v(x, arena.floor_y + rise, z);
-        const toward = if (b.camera.projection == .orthographic) b.camera.position.subtract(b.camera.target) else b.camera.position.subtract(bed);
-        if (toward.y <= 0) return top;
-        return bed.add(toward.scale((top.y - bed.y) / toward.y));
-    }
-};
-
-const Drawn = struct {
-    color: rl.Color,
-
-    fn side(d: Drawn, a: V, b: V) error{}!void {
-        rl.drawLine3D(a, b, d.color);
-    }
-};
-
-const Listed = struct {
-    segments: *std.ArrayListUnmanaged(Segment),
-    color: rl.Color,
-
-    fn side(l: Listed, a: V, b: V) !void {
-        try l.segments.append(gpa, .{ .a = a, .b = b, .color = l.color });
-    }
-};
 
 test "a failed bake keeps its cause until the input changes or a flush retries it" {
     const area = try arena.testArena();

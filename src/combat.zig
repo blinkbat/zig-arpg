@@ -40,7 +40,6 @@ pub const Feedback = enum {
     }
 };
 
-// Bodies further apart in height than this can't trade blows.
 pub const level_reach: f32 = 0.9;
 
 pub fn sameLevel(a: V, b: V) bool {

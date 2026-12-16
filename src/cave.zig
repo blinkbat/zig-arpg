@@ -1,10 +1,12 @@
 const std = @import("std");
+const wardrobe = @import("wardrobe.zig");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
 const paper = @import("paper.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
+const hero_action = @import("hero_action.zig");
 const V = rl.Vector3;
 const v = V.init;
 
@@ -37,6 +39,7 @@ pub const Site = struct {
     into: V,
     half: f32,
     seed: u64,
+    fitting: wardrobe.Fitting = .{},
     door_name: world.Name = world.no_name,
     destination: world.Name = world.no_name,
     target_door: world.Name = world.no_name,
@@ -119,6 +122,11 @@ pub const Pose = struct {
     flash: bool = false,
 };
 
+pub fn preview(p: Pose, mesh: *paper.Mesh) void {
+    mouth(p, mesh);
+    vines(p, mesh);
+}
+
 const opening = [_]struct { x: f32, y: f32, out: f32, rim: u24, recess: u24 }{
     .{ .x = -0.73, .y = 0, .out = 0.21, .rim = 0x63523f, .recess = 0x3c3329 },
     .{ .x = -0.84, .y = 0.38, .out = 0.22, .rim = 0x594938, .recess = 0x352c25 },
@@ -179,20 +187,21 @@ fn drawPoint(s: Site, x: f32, y: f32, out: f32) V {
     return v(p.x, masonry.floor_y + p.y, p.z);
 }
 
-fn tri(mesh: *paper.Mesh, color: u24, alpha: u8, a: V, b: V, c: V) void {
-    facet(mesh, alpha, .{ a, b, c }, @splat(color));
+fn tri(mesh: *paper.Mesh, color: u24, alpha: u8, band: wardrobe.Band, a: V, b: V, c: V) void {
+    facet(mesh, alpha, band, .{ a, b, c }, @splat(color));
 }
 
-fn facet(mesh: *paper.Mesh, alpha: u8, points: [3]V, colors: [3]u24) void {
+fn facet(mesh: *paper.Mesh, alpha: u8, band: wardrobe.Band, points: [3]V, colors: [3]u24) void {
     const uv = [3]rl.Vector2{ .init(0.12, 0.13), .init(0.38, 0.16), .init(0.21, 0.42) };
     for (points, colors, uv) |point, color, texcoord| {
         mesh.tint(color, alpha);
-        mesh.coveredVertex(texcoord, point);
+        mesh.coveredVertex(.init(wardrobe.bandOffset(band) + texcoord.x, texcoord.y), point);
     }
 }
 
 pub fn mouth(p: Pose, mesh: *paper.Mesh) void {
     const s = p.at;
+    const band = s.fitting.band(.cave_stone);
     var prng = std.Random.DefaultPrng.init(s.seed);
     const rng = prng.random();
     var outer: [opening.len]V = undefined;
@@ -212,16 +221,16 @@ pub fn mouth(p: Pose, mesh: *paper.Mesh) void {
         const j = (i + 1) % opening.len;
         const next = opening[j];
         if (j != 0) {
-            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p.opacity, outer[i], outer[j], lip[j]);
-            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p.opacity, outer[i], lip[j], lip[i]);
+            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p.opacity, band, outer[i], outer[j], lip[j]);
+            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p.opacity, band, outer[i], lip[j], lip[i]);
         }
         const shade = paper.tintHex(row.recess, 0.47);
         const next_shade = paper.tintHex(next.recess, 0.47);
-        facet(mesh, p.opacity, .{ lip[i], lip[j], inner[j] }, .{ row.rim, next.rim, next.recess });
-        facet(mesh, p.opacity, .{ lip[i], inner[j], inner[i] }, .{ row.rim, next.recess, row.recess });
-        facet(mesh, p.opacity, .{ inner[i], inner[j], throat[j] }, .{ row.recess, next.recess, next_shade });
-        facet(mesh, p.opacity, .{ inner[i], throat[j], throat[i] }, .{ row.recess, next_shade, shade });
-        facet(mesh, p.opacity, .{ throat[i], throat[j], dark }, .{ shade, next_shade, 0x0c0b0a });
+        facet(mesh, p.opacity, band, .{ lip[i], lip[j], inner[j] }, .{ row.rim, next.rim, next.recess });
+        facet(mesh, p.opacity, band, .{ lip[i], inner[j], inner[i] }, .{ row.rim, next.recess, row.recess });
+        facet(mesh, p.opacity, band, .{ inner[i], inner[j], throat[j] }, .{ row.recess, next.recess, next_shade });
+        facet(mesh, p.opacity, band, .{ inner[i], throat[j], throat[i] }, .{ row.recess, next_shade, shade });
+        facet(mesh, p.opacity, band, .{ throat[i], throat[j], dark }, .{ shade, next_shade, 0x0c0b0a });
     }
 }
 
@@ -230,6 +239,7 @@ pub fn vines(p: Pose, mesh: *paper.Mesh) void {
     var prng = std.Random.DefaultPrng.init(s.seed ^ 0x76696e6573);
     const rng = prng.random();
     const cover = s.kind == .vine_cave;
+    const band = if (cover and !p.flash) s.fitting.band(.door_vines) else 0;
     const sprigs: []const VineSprig = if (cover) &cave_sprigs else &cliff_sprigs;
     const hand: f32 = if (rng.boolean()) 1 else -1;
     const width_scale = s.half / half_width;
@@ -252,12 +262,12 @@ pub fn vines(p: Pose, mesh: *paper.Mesh) void {
             const tip = spine[j + 1];
             const a = v(sides[j] * width_scale, 0, 0);
             const b = v(sides[j + 1] * width_scale, 0, 0);
-            tri(mesh, stem_color, p.opacity, vinePoint(s, root.subtract(a)), vinePoint(s, root.add(a)), vinePoint(s, tip.add(b)));
-            tri(mesh, stem_color, p.opacity, vinePoint(s, root.subtract(a)), vinePoint(s, tip.add(b)), vinePoint(s, tip.subtract(b)));
+            tri(mesh, stem_color, p.opacity, band, vinePoint(s, root.subtract(a)), vinePoint(s, root.add(a)), vinePoint(s, tip.add(b)));
+            tri(mesh, stem_color, p.opacity, band, vinePoint(s, root.subtract(a)), vinePoint(s, tip.add(b)), vinePoint(s, tip.subtract(b)));
             if (side == 0) continue;
             const t = calc.between(rng, 0.25, 0.68);
             const base = root.add(tip.subtract(root).scale(t));
-            leaf(p, mesh, rng, base, hand * side, width_scale);
+            leaf(p, mesh, rng, base, hand * side, width_scale, band);
         }
     }
 }
@@ -266,7 +276,7 @@ fn vinePoint(s: Site, local: V) V {
     return drawPoint(s, local.x, @max(0.025, local.y), local.z);
 }
 
-fn leaf(p: Pose, mesh: *paper.Mesh, rng: std.Random, base: V, side: f32, width_scale: f32) void {
+fn leaf(p: Pose, mesh: *paper.Mesh, rng: std.Random, base: V, side: f32, width_scale: f32, band: wardrobe.Band) void {
     const s = p.at;
     const x = side * width_scale * calc.between(rng, 0.27, 0.43);
     const y = calc.between(rng, -0.25, 0.025);
@@ -279,11 +289,11 @@ fn leaf(p: Pose, mesh: *paper.Mesh, rng: std.Random, base: V, side: f32, width_s
     const color = if (p.flash) 0xa89b6b else tint;
     const shade = paper.tintHex(color, 0.84);
     if (side > 0) {
-        tri(mesh, color, p.opacity, a, upper, tip);
-        tri(mesh, shade, p.opacity, a, tip, lower);
+        tri(mesh, color, p.opacity, band, a, upper, tip);
+        tri(mesh, shade, p.opacity, band, a, tip, lower);
     } else {
-        tri(mesh, color, p.opacity, a, tip, upper);
-        tri(mesh, shade, p.opacity, a, lower, tip);
+        tri(mesh, color, p.opacity, band, a, tip, upper);
+        tri(mesh, shade, p.opacity, band, a, lower, tip);
     }
 }
 
@@ -383,7 +393,7 @@ test "sword swings clear vines and only cave entrances can request travel" {
     g.script.choose(&map.script, 0);
     const aim = v(0, 0, -1);
     g.update(.{ .attack = true, .aim = aim }, area);
-    for (0..sim.ticksOf(sim.attack_time) + 1) |_| g.update(.{}, area);
+    for (0..sim.ticksOf(hero_action.attack_time) + 1) |_| g.update(.{}, area);
     const entrance = g.caves.constSlice()[1];
     try std.testing.expectEqual(@as(u8, 0), entrance.hp);
     const intermediate = entrance.vinesShown(entrance.hit.? + vine_fade / 2);
@@ -396,7 +406,17 @@ test "sword swings clear vines and only cave entrances can request travel" {
     g.reset(area);
     g.pos = g.caves.constSlice()[2].at.landing();
     g.update(.{ .heavy = true, .aim = aim }, area);
-    for (0..sim.ticksOf(sim.heavy_time) + 1) |_| g.update(.{}, area);
+    for (0..sim.ticksOf(hero_action.heavy_time) + 1) |_| g.update(.{}, area);
     try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[2].hp);
     try std.testing.expect(g.reachable(area) == null);
+
+    for ([_]hero_action.Weapon{ .sword, .poleaxe }, [_]u8{ cliff_vines_hp, cliff_vines_hp - 1 }) |weapon, left| {
+        g.reset(area);
+        g.loadout.put(.right, 0, weapon);
+        const growth = g.caves.constSlice()[2].at;
+        g.pos = area.grounded(growth.target().subtract(growth.into.scale(hero_action.light_reach + 0.4)));
+        g.update(.{ .attack = true, .aim = growth.into }, area);
+        for (0..sim.ticksOf(hero_action.strikeWeight(weapon, .swing).?.time) + 1) |_| g.update(.{}, area);
+        try std.testing.expectEqual(left, g.caves.constSlice()[2].hp);
+    }
 }

@@ -25,7 +25,7 @@ fn transmission(occlusion: f32) f32 {
     return ease(1 - occlusion, 0, 1);
 }
 
-// Candidate sight blockers: blocks first, then trees. Only the words covering the loaded layout are touched.
+// Blocks first, then trees; only the words covering the loaded layout are touched.
 pub const SightBlocks = struct {
     const capacity = arena.max_sight_blocks + max_trees;
     pub const max_words = Bits.wordsFor(capacity);
@@ -92,7 +92,6 @@ const SightLine = struct {
         return .{ .end = b, .hx = hx, .hz = hz, .mid_x = a.x + hx, .mid_z = a.z + hz, .half_length = @sqrt(hx * hx + hz * hz) };
     }
 
-    // Separating axes for a sight segment and a rectangular post, in the post's own frame.
     fn consider(line: *SightLine, box: Block) void {
         const w = box.w;
         const d = box.d;
@@ -128,7 +127,6 @@ const SightLine = struct {
     }
 
     fn record(line: *SightLine, penetration: f32, feather: f32, past_face: f32, mx: f32, mz: f32, axial_support: f32) void {
-        // The penumbra starts at the back face and widens with the receiver's distance behind it.
         const extent = axial_support / line.half_length;
         const mid_offset = (mx * line.hx + mz * line.hz) / line.half_length;
         const behind = @max(0, line.half_length + mid_offset - extent);

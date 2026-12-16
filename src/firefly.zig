@@ -67,31 +67,32 @@ const Fly = struct {
     }
 };
 
-pub fn gather(groups: []const arena.FireflyGroup, observer: ?V, time: f32, hour: f32, area: *arena.Arena, screen: ?*const OrthoProjection) Flies {
+pub fn gather(groups: []const arena.FireflyGroup, observer_eye: ?V, time: f32, hour: f32, area: *arena.Arena, screen: ?*const OrthoProjection) Flies {
     var flies = Flies{};
     if (groups.len == 0) return flies;
     const ground = area.groundMap();
     const floor = ground.floor();
-    const eye = if (observer) |pos| area.walkingEye(pos) else 0;
-    const sight = if (observer != null) area.sight().atEye(eye, .observer) else null;
+    var sight: ?arena.visibility.EyeSection = null;
     for (groups) |group| {
-        const active = if (observer != null) group.time.weight(hour) else 1;
+        const active = if (observer_eye != null) group.time.weight(hour) else 1;
         const extent = flight_radius * group.scale;
         if (active == 0 or !OrthoProjection.seesSphere(screen, group.pos.add(v(0, flight_height, 0)), extent + light_radius)) continue;
-        if (observer) |pos| {
+        if (observer_eye) |pos| {
             const limit = reach + extent;
             if (calc.distSquaredXZ(pos, group.pos) >= limit * limit) continue;
         }
-        var animation = animate(group, time, if (observer == null) 0.22 else 0);
+        var animation = animate(group, time, if (observer_eye == null) 0.22 else 0);
         for (animation.slice()) |*fly| {
             const at = v(fly.x, fly.y, fly.z);
             if (!OrthoProjection.seesSphere(screen, at, light_radius)) continue;
             const edge = floor.edgeFade(at.x, at.z);
             if (edge == 0) continue;
-            if (observer) |pos| {
+            if (observer_eye) |pos| {
                 const distance = 1 - calc.ease(@sqrt(calc.distSquaredXZ(pos, at)), fade_from, reach);
-                if (distance == 0 or !ground.overlooks(.{ pos.x, pos.z }, .{ at.x, at.z }, eye)) continue;
+                if (distance == 0 or !ground.overlooks(.{ pos.x, pos.z }, .{ at.x, at.z }, pos.y)) continue;
                 const clearance = calc.ease(at.y - (arena.floor_y + area.flightFloor(at)), 0.02, 0.23);
+                if (clearance == 0) continue;
+                if (sight == null) sight = area.sight().atEye(pos.y, .observer);
                 fly.w *= distance * clearance * sight.?.transmission(pos, at).object;
             }
             fly.w *= active * edge;
@@ -151,16 +152,20 @@ test "firefly pulses fade in and out independently of smooth local flight" {
 
 test "placed fireflies fade at dusk and stay visible beyond ordinary night sight" {
     const vision = @import("vision.zig");
-    var map = try @import("world.zig").parse("version: 7\nat: fireflies 7 0 seed=17\n");
+    var map = try @import("world.zig").parse("version: 7\nat: fireflies 7 0 seed=17\nat: pier 0 10 w=0.5 d=0.5 top=2\n");
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.load(&map);
-    const at = v(0, 0, 0);
+    const at = v(0, area.walkingEye(v(0, 0, 0)), 0);
     const time = 3.2;
     try std.testing.expectEqual(@as(usize, 1), area.fireflies().len);
+    const sight_uses = area.sight_uses;
+    try std.testing.expectEqual(@as(usize, 0), gather(area.fireflies(), at, time, 12, area, null).len);
+    try std.testing.expectEqual(sight_uses, area.sight_uses);
     const night = gather(area.fireflies(), at, time, 0, area, null);
     try std.testing.expect(night.len > 0);
+    try std.testing.expectEqual(sight_uses + 1, area.sight_uses);
     try std.testing.expectEqualSlices(rl.Vector4, night.constSlice(), gather(area.fireflies(), at, time, 0, area, null).constSlice());
     const twilight = gather(area.fireflies(), at, time, 17.175, area, null);
     try std.testing.expectEqual(night.len, twilight.len);
@@ -173,6 +178,23 @@ test "placed fireflies fade at dusk and stay visible beyond ordinary night sight
         distant = distant or (full.w > 0.1 and calc.distSquaredXZ(at, pos) > lantern_reach * lantern_reach);
     }
     try std.testing.expect(distant);
-    try std.testing.expectEqual(@as(usize, 0), gather(area.fireflies(), at, time, 12, area, null).len);
     try std.testing.expect(gather(area.fireflies(), null, time, 12, area, null).len >= 2);
+}
+
+test "fireflies above a cliff come into view at the climbing hero's eye height" {
+    const terrain = arena.terrain;
+    const vision = @import("vision.zig");
+    var map = try @import("world.zig").parse("version: 7\nat: fireflies 3 0 seed=17\n");
+    defer map.deinit();
+    terrain.paint(&map, 0, 10, -10, 10, 1);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const foot = v(-0.8, terrain.step - 0.05, 0);
+    var fog = vision.Vision{};
+    const walking = v(foot.x, fog.eyeHeight(foot, area), foot.z);
+    fog.climbing = true;
+    const climbing = v(foot.x, fog.eyeHeight(foot, area), foot.z);
+    try std.testing.expectEqual(@as(usize, 0), gather(area.fireflies(), walking, 3.2, 0, area, null).len);
+    try std.testing.expect(gather(area.fireflies(), climbing, 3.2, 0, area, null).len > 0);
 }

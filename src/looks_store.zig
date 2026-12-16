@@ -11,7 +11,7 @@ const max_looks_bytes = 256 * 1024;
 const allocator = world.gpa;
 
 fn saveTo(looks: Looks, dir: std.fs.Dir) !void {
-    try world.writeJsonAtomic(dir, file_name, looks, max_looks_bytes);
+    try world.writeJsonAtomic(dir, file_name, looks, max_looks_bytes, .replace);
 }
 
 fn readFrom(dir: std.fs.Dir) !Looks {

@@ -19,7 +19,6 @@ pub fn shared() ?*std.Thread.Pool {
     }
 }
 
-// Runs `job(context, first, end)` over `0..count` in bands, on the workers and this thread.
 pub fn split(count: usize, band: usize, context: anytype, comptime job: fn (@TypeOf(context), usize, usize) void) void {
     if (count <= band) return job(context, 0, count);
     const workers = shared() orelse return job(context, 0, count);

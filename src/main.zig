@@ -6,6 +6,7 @@ const controls = @import("controls.zig");
 const hud = @import("hud.zig");
 const lighting = @import("lighting.zig");
 const menu = @import("menu.zig");
+const shot_ground = @import("shot_ground.zig");
 const Viewer = @import("hero_view.zig").Viewer;
 const vision = @import("vision.zig");
 const world = @import("world.zig");
@@ -28,6 +29,8 @@ const debug_view = @import("debug_view.zig");
 const frame_watch = @import("frame_watch.zig");
 const save_slots = @import("save_slots.zig");
 const warp_view = @import("warp_view.zig");
+const sim = @import("game.zig");
+const Travel = @import("cave_travel.zig").Travel;
 
 const SaveNotice = struct {
     slot: save_slots.Slot,
@@ -75,7 +78,7 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
     var map = world.World{};
     defer map.deinit();
     const edge = map.floor().hx - arena.actor_radius - 0.15;
-    const seat = @import("game.zig").v(edge, 0, 9);
+    const seat = sim.v(edge, 0, 9);
     const group = world.boundedName("collapse");
     const trigger = try map.add(.{ .kind = .location, .x = 5, .z = 5, .shape = .{ .w = 2, .d = 2 }, .location_name = group });
     _ = try map.add(.{ .kind = .boulder, .x = edge - 0.35, .z = seat.z, .location_name = group });
@@ -91,7 +94,7 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
     _ = area.advanceBoulders(null, arena.DropBoulder.fall_time);
     try std.testing.expect(area.playtestStart(seat) == null);
     const clear = area.nearestGround(seat).?;
-    var travel = @import("cave_travel.zig").Travel{};
+    var travel = Travel{};
     defer travel.deinit();
     var checkpoint = try save_slots.Checkpoint.capture(&g, &map, world.fixture_map, step.new_game_phase, &travel, area);
     defer checkpoint.deinit();
@@ -104,35 +107,46 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
 }
 
+const Options = struct {
+    const Mode = enum { play, shot, bench, ground_examples };
+
+    mode: Mode = .play,
+    map_path: ?[]const u8 = null,
+
+    fn parse(args: *std.process.ArgIterator) !Options {
+        var options = Options{};
+        _ = args.next();
+        while (args.next()) |a| {
+            const mode: ?Mode = inline for (comptime std.enums.values(Mode)) |m| {
+                if (m == .play) continue;
+                const flag = comptime blk: {
+                    var name = @tagName(m)[0..].*;
+                    std.mem.replaceScalar(u8, &name, '_', '-');
+                    break :blk "--" ++ name;
+                };
+                if (std.mem.eql(u8, a, flag)) break m;
+            } else null;
+            if (mode) |m| {
+                if (options.mode != .play) return error.RepeatedArgument;
+                options.mode = m;
+            } else if (std.mem.eql(u8, a, "--map")) {
+                if (options.map_path != null) return error.RepeatedArgument;
+                const path = args.next() orelse return error.MissingMapPath;
+                if (path.len == 0 or std.mem.startsWith(u8, path, "--")) return error.MissingMapPath;
+                options.map_path = path;
+            } else return error.UnknownArgument;
+        }
+        if (options.mode != .play and options.mode != .bench and options.map_path != null) return error.MapRequiresPlayOrBench;
+        return options;
+    }
+};
+
 pub fn main() !void {
     var args = try std.process.argsWithAllocator(std.heap.page_allocator);
     defer args.deinit();
-    _ = args.next();
-    const Mode = enum { play, shot, bench, ground_examples };
-    var run: Mode = .play;
-    var map_path: ?[]const u8 = null;
-    while (args.next()) |a| {
-        const mode: ?Mode = inline for (comptime std.enums.values(Mode)) |m| {
-            if (m == .play) continue;
-            const flag = comptime blk: {
-                var name = @tagName(m)[0..].*;
-                std.mem.replaceScalar(u8, &name, '_', '-');
-                break :blk "--" ++ name;
-            };
-            if (std.mem.eql(u8, a, flag)) break m;
-        } else null;
-        if (mode) |m| {
-            if (run != .play) return error.RepeatedArgument;
-            run = m;
-        } else if (std.mem.eql(u8, a, "--map")) {
-            if (map_path != null) return error.RepeatedArgument;
-            const path = args.next() orelse return error.MissingMapPath;
-            if (path.len == 0 or std.mem.startsWith(u8, path, "--")) return error.MissingMapPath;
-            map_path = path;
-        } else return error.UnknownArgument;
-    }
-    const hidden = run != .play;
-    if (hidden and run != .bench and map_path != null) return error.MapRequiresPlayOrBench;
+    const options = try Options.parse(&args);
+    const map_path = options.map_path;
+    const hidden = options.mode != .play;
     var store = try looks_store.Store.init();
     defer store.deinit();
     const maps = world.Store{ .root = store.root };
@@ -168,295 +182,423 @@ pub fn main() !void {
     defer rl.unloadFont(font);
     var viewer = Viewer{};
     defer viewer.deinit();
-    switch (run) {
+    switch (options.mode) {
         .play => {},
         .bench => return bench.run(&renderer, &viewer, font, looks, area, map_path),
-        .ground_examples => return shot.captureGroundExamples(&renderer, &viewer, font, looks, area),
+        .ground_examples => return shot_ground.captureGroundExamples(&renderer, &viewer, font, looks, area),
         .shot => return shot.run(&renderer, &viewer, font, looks, area),
     }
     rl.setExitKey(.null);
     rl.setWindowMinSize(@intFromFloat(menu.min_window.x), @intFromFloat(menu.min_window.y));
     rl.setTargetFPS(step.frames_per_second);
 
-    var phase: f32 = step.new_game_phase;
-    var g = freshGame(phase, area);
-    defer g.deinit();
-    const new_run_name = world.boundedName(if (map_path) |path| maps.nameOf(path) orelse "" else starting orelse "");
-    var active_name = new_run_name;
-    var active_slot: ?save_slots.Slot = null;
-    var play_time_ns: u64 = 0;
-    var save_notice: ?SaveNotice = null;
-    var driver = Driver{};
-    var travel = @import("cave_travel.zig").Travel{};
-    defer travel.deinit();
-    var pad = controls.Controls{};
-    defer pad.stop();
-    var ui = menu.State{ .looks = looks, .slots = save_slots.scan(&maps) };
-    var frozen: ?FrozenFrame = null;
-    var warp: ?warp_view.Warp = null;
-    defer if (warp) |*w| w.deinit();
-    var coordinate_alpha: f32 = 0;
-    var session = EditorSession{ .editor = editor.Editor.init(maps.root) };
-    defer session.deinit();
-    if (repair_start) {
-        ui.screen = .map;
-        try session.enter(&map, active_name.constSlice(), &renderer, ui.looks, area, false);
-        try session.view.frame(&session.editor, &renderer, session.draft, 0, area);
-        session.editor.say("Move the hero start to open ground", .{});
+    const run_name = world.boundedName(if (map_path) |path| maps.nameOf(path) orelse "" else starting orelse "");
+    var app = App{
+        .maps = maps,
+        .map_path = map_path,
+        .store = &store,
+        .map = &map,
+        .area = area,
+        .renderer = &renderer,
+        .viewer = &viewer,
+        .font = font,
+        .new_run_name = run_name,
+        .active_name = run_name,
+        .g = freshGame(step.new_game_phase, area),
+        .ui = .{ .looks = looks, .slots = save_slots.scan(&maps) },
+        .session = .{ .editor = editor.Editor.init(maps.root) },
+    };
+    defer app.deinit();
+    if (repair_start) try app.repairStart();
+    app.was_focused = rl.isWindowFocused();
+    while (try app.update()) try app.drawFrame();
+}
+
+const App = struct {
+    maps: world.Store,
+    map_path: ?[]const u8,
+    store: *looks_store.Store,
+    map: *world.World,
+    area: *arena.Arena,
+    renderer: *lighting.Renderer,
+    viewer: *Viewer,
+    font: rl.Font,
+    new_run_name: world.Name,
+    active_name: world.Name,
+    active_slot: ?save_slots.ActiveSlot = null,
+    play_time_ns: u64 = 0,
+    save_notice: ?SaveNotice = null,
+    phase: f32 = step.new_game_phase,
+    g: sim.Game,
+    driver: Driver = .{},
+    travel: Travel = .{},
+    pad: controls.Controls = .{},
+    ui: menu.State,
+    frozen: ?FrozenFrame = null,
+    warp: ?warp_view.Warp = null,
+    coordinate_alpha: f32 = 0,
+    session: EditorSession,
+    was_focused: bool = false,
+    dt: f32 = 0,
+
+    fn deinit(app: *App) void {
+        frame_watch.stop();
+        app.session.deinit();
+        if (app.warp) |*w| w.deinit();
+        app.pad.stop();
+        app.travel.deinit();
+        app.g.deinit();
     }
-    defer frame_watch.stop();
-    var was_focused = rl.isWindowFocused();
-    while (true) {
+
+    fn rootName(app: *const App) []const u8 {
+        return app.active_name.constSlice();
+    }
+
+    fn mapName(app: *const App) []const u8 {
+        return app.travel.name(displayName(app.rootName(), app.map_path));
+    }
+
+    fn activeMap(app: *const App) *const world.World {
+        return app.travel.map(app.map);
+    }
+
+    fn playtesting(app: *const App) bool {
+        return app.ui.screen == .map and app.session.playtest != null;
+    }
+
+    fn repairStart(app: *App) !void {
+        app.ui.screen = .map;
+        try app.enterEditor(false);
+        app.session.editor.say("Move the hero start to open ground", .{});
+    }
+
+    fn enterEditor(app: *App, from_cave: bool) !void {
+        try app.session.enter(app.map, app.rootName(), app.renderer, app.ui.looks, app.area, from_cave);
+        try app.session.view.frame(&app.session.editor, app.renderer, app.session.draft, 0, app.area);
+    }
+
+    // Returns whether the game keeps running.
+    fn update(app: *App) !bool {
         if (rl.windowShouldClose()) {
-            if (ui.screen != .map or try session.requestQuit(ui.looks)) break;
+            if (app.ui.screen != .map or app.session.requestQuit(app.ui.looks) catch |err| app.session.survive(err)) return false;
         }
-        const root_name = active_name.constSlice();
-        const display_name = displayName(root_name, map_path);
-        const watch_enabled = ui.debug_options.contains(.watch);
-        if (watch_enabled != frame_watch.on) {
-            if (watch_enabled) frame_watch.start(store.root, travel.name(display_name)) catch |err| {
+        app.watchFrame();
+        const focused = rl.isWindowFocused();
+        if (!focused) frame_watch.count(.unfocused, 1);
+        if (app.ui.screen == .map) frame_watch.count(.editor, 1);
+        const toggle_fullscreen = focused and rl.isKeyPressed(controls.bindings.confirm.key) and controls.altDown();
+        if (toggle_fullscreen) rl.toggleBorderlessWindowed();
+        app.passTime(focused);
+        const size = render_target.windowPixels();
+        var frame = app.pad.read(app.dt, app.padGame(), cameraFor(app.padGame()), &app.ui.filter, size, (app.ui.screen == .playing or app.playtesting()) and focused, app.ui.screen == .map and !app.playtesting());
+        if (toggle_fullscreen) frame.menu.confirm = false;
+        if (app.ui.screen == .map and !toggle_fullscreen and focused and app.session.update(app.renderer, app.store, &app.ui.looks, app.viewer, size, app.dt, frame, &app.ui.filter, app.area) catch |err| app.session.survive(err)) {
+            try app.session.refreshSaved(app.map, app.rootName());
+            try app.returnToTitle();
+            frame.menu = .{};
+        }
+        if (app.session.quit) return false;
+        if (app.ui.screen == .map) {
+            app.feelPlaytest(focused);
+        } else if (!focused) {
+            app.driver = .{};
+            app.ui.cancelInteraction();
+            if (app.warp) |*w| w.cancelInteraction();
+            app.pad.stop();
+        } else if (app.heldByModal(frame, size, !toggle_fullscreen)) {
+            app.driver.pause(&app.g);
+            app.pad.stop();
+        } else {
+            const previous = app.ui.screen;
+            if (!try app.updateScreen(frame, size)) return false;
+            if (app.ui.screen == .playing and previous == .playing) {
+                app.play(frame);
+            } else {
+                app.driver = .{};
+                app.pad.stop();
+                if (app.ui.screen == .title) app.g.time += app.dt;
+            }
+        }
+        frame_watch.lap(.update);
+        return true;
+    }
+
+    fn watchFrame(app: *App) void {
+        const enabled = app.ui.debug_options.contains(.watch);
+        if (enabled != frame_watch.on) {
+            if (enabled) frame_watch.start(app.store.root, app.mapName()) catch |err| {
                 std.log.warn("frame watch could not start ({s})", .{@errorName(err)});
-                ui.debug_options.remove(.watch);
+                app.ui.debug_options.remove(.watch);
             } else frame_watch.stop();
         } else frame_watch.beginFrame();
         if (rl.isKeyPressed(frame_watch.mark_key)) frame_watch.mark();
         if (rl.isWindowResized()) frame_watch.count(.resized, 1);
-        const focused = rl.isWindowFocused();
-        if (!focused) frame_watch.count(.unfocused, 1);
-        if (ui.screen == .map) frame_watch.count(.editor, 1);
-        const toggle_fullscreen = focused and rl.isKeyPressed(controls.bindings.confirm.key) and controls.altDown();
-        if (toggle_fullscreen) rl.toggleBorderlessWindowed();
+    }
+
+    fn passTime(app: *App, focused: bool) void {
         const elapsed = rl.getFrameTime();
-        if (was_focused and focused and ui.screen == .playing and !g.tutorialPauses() and active_slot != null and elapsed > 0) {
-            play_time_ns +|= @intFromFloat(@as(f64, elapsed) * std.time.ns_per_s);
+        if (app.was_focused and focused and app.ui.screen == .playing and !app.g.tutorialPauses() and app.active_slot != null and elapsed > 0) {
+            app.play_time_ns +|= @intFromFloat(@as(f64, elapsed) * std.time.ns_per_s);
         }
-        const dt = std.math.clamp(elapsed, 0, step.max_frame_dt);
+        app.dt = std.math.clamp(elapsed, 0, step.max_frame_dt);
         const notice_dt = @max(0, elapsed);
-        if (save_notice) |*notice| {
+        if (app.save_notice) |*notice| {
             notice.age += notice_dt;
-            if (notice.age >= SaveNotice.duration) save_notice = null;
+            if (notice.age >= SaveNotice.duration) app.save_notice = null;
         }
-        const playtesting = ui.screen == .map and session.playtest != null;
-        if (was_focused and !focused and ui.screen == .map and !playtesting) {
-            try session.cancelInteraction();
-            try session.view.frame(&session.editor, &renderer, session.draft, dt, area);
+        if (app.was_focused and !focused and app.ui.screen == .map and !app.playtesting()) {
+            app.session.loseFocus(app.renderer, app.dt, app.area) catch |err| {
+                _ = app.session.survive(err);
+            };
         }
-        was_focused = focused;
-        const pad_game = if (playtesting) &session.playtest.? else &g;
-        pad_game.advanceNotices(notice_dt);
-        const size = render_target.windowPixels();
-        var frame = pad.read(dt, pad_game, cameraFor(pad_game), &ui.filter, size, (ui.screen == .playing or playtesting) and focused, ui.screen == .map and !playtesting);
-        if (toggle_fullscreen) frame.menu.confirm = false;
-        if (ui.screen == .map and !toggle_fullscreen and focused and try session.update(&renderer, &store, &ui.looks, &viewer, size, dt, frame, &ui.filter, area)) {
-            try returnToTitle(&renderer, &map, &ui, &travel, &g, &phase, &active_slot, &save_notice, area);
-            frame.menu = .{};
-        }
-        if (session.quit) break;
-        if (ui.screen == .map) {
-            if (focused and session.playtest != null and session.panel.prompt == null) {
-                const game = &session.playtest.?;
-                pad.rumble(game.motor_low, game.motor_high);
-            } else {
-                session.driver = .{};
-                pad.stop();
-            }
-        } else if (focused and (travel.step(&g, dt, phase, &map, root_name, maps, &renderer, area) or
-            (ui.screen == .playing and play_view.advanceModal(&g, travel.map(&map), frame, size, dt, !toggle_fullscreen, true, area))))
-        {
-            driver.pause(&g);
-            pad.stop();
-        } else if (focused) {
-            const previous = ui.screen;
-            if (ui.screen == .warp) {
-                if (warp == null) warp = warp_view.Warp.open(travel.name(root_name), travel.map(&map), area.groundMap(), .{ g.pos.x, g.pos.z }, maps, pad.using_pad) catch |err| none: {
-                    std.log.warn("warp map could not open ({s})", .{@errorName(err)});
-                    ui.screen = .debug;
-                    break :none null;
-                };
-                if (warp) |*w| if (w.update(frame, size, dt)) |action| {
-                    switch (action) {
-                        .back => ui.screen = .debug,
-                        .warp => |target| {
-                            travel.warp(&g, target.map, target.crystal, phase, &map, root_name, maps, &renderer, area) catch |err| {
-                                std.log.warn("warp failed ({s})", .{@errorName(err)});
-                            };
-                            ui.screen = .playing;
-                        },
-                    }
-                    w.deinit();
-                    warp = null;
-                };
-            } else if (ui.screen == .character) {
-                const before = g.character();
-                ui.updateCharacter(&g, frame.menu, frame.pointer, size, dt);
-                if (active_slot) |slot| {
-                    if (g.atCrystal() and !std.meta.eql(before, g.character())) {
-                        save_notice = saveCheckpoint(slot, &g, &map, root_name, phase, &travel, &ui, area, play_time_ns / std.time.ns_per_s);
-                    }
-                }
-            } else {
-                if (ui.update(frame.menu, pad.using_pad, frame.pointer, size, dt)) break;
-                if (previous == .playing) ui.openProgression(&g, frame.menu);
-                if (ui.to_title) {
-                    ui.to_title = false;
-                    try returnToTitle(&renderer, &map, &ui, &travel, &g, &phase, &active_slot, &save_notice, area);
-                }
-            }
-            if (ui.advance_clock) {
-                ui.advance_clock = false;
-                phase = step.passTime(phase, 0, true);
-                step.prime(&g, phase, area);
-            }
-            if (ui.screen == .map) {
-                try session.enter(&map, root_name, &renderer, ui.looks, area, travel.current != null);
-                try session.view.frame(&session.editor, &renderer, session.draft, 0, area);
-            }
-            if (ui.launch) |launch| attempt: {
-                ui.launch = null;
-                var checkpoint: ?save_slots.Checkpoint = if (launch.mode == .continue_game) save_slots.load(launch.slot) catch |err| {
-                    std.log.warn("Cannot load slot ({s})", .{@errorName(err)});
-                    ui.slot_error = "Could not read this save.";
-                    break :attempt;
-                } else null;
-                defer if (checkpoint) |*saved| saved.deinit();
-                const next = loadRun(maps, map_path, new_run_name.constSlice(), if (checkpoint) |*saved| saved else null, &renderer, area, ui.looks) catch |err| {
-                    std.log.warn("Cannot start game ({s})", .{@errorName(err)});
-                    ui.slot_error = "Could not load the map or spawn point.";
-                    break :attempt;
-                };
-                travel.deinit();
-                map.deinit();
-                map = next;
-                if (checkpoint) |*saved| {
-                    active_name = saved.map;
-                    phase = saved.phase;
-                    saved.restore(&g, &map, &travel, area);
-                } else {
-                    active_name = new_run_name;
-                    phase = step.new_game_phase;
-                    step.beginNewGame(&g, &map, new_run_name.constSlice(), phase, area);
-                }
-                active_slot = launch.slot;
-                play_time_ns = (if (checkpoint) |*saved| saved.play_seconds orelse 0 else 0) *| std.time.ns_per_s;
-                save_notice = null;
-                ui.screen = .playing;
-            }
-            if (ui.screen == .playing and previous == .playing) {
-                if (frame.restart and g.state == .dead) {
-                    travel.rise(&g, phase, &map, &renderer, area);
-                    driver = .{};
-                    pad.stop();
-                }
-                const renewed = if (g.resting) |rest| rest.renewed else false;
-                travel.run(&driver, &g, &phase, dt, frame.input, frame.advance, &map, area);
-                if (!renewed and g.resting != null and g.resting.?.renewed) {
-                    if (active_slot) |slot| {
-                        save_notice = saveCheckpoint(slot, &g, &map, active_name.constSlice(), phase, &travel, &ui, area, play_time_ns / std.time.ns_per_s);
-                    }
-                }
-                pad.rumble(g.motor_low, g.motor_high);
-            } else {
-                driver = .{};
-                pad.stop();
-                if (ui.screen == .title) g.time += dt;
-            }
+        app.was_focused = focused;
+        app.padGame().advanceNotices(notice_dt);
+    }
+
+    fn padGame(app: *App) *sim.Game {
+        return if (app.playtesting()) &app.session.playtest.? else &app.g;
+    }
+
+    fn feelPlaytest(app: *App, focused: bool) void {
+        if (focused and app.session.playtest != null and app.session.panel.prompt == null) {
+            const game = &app.session.playtest.?;
+            app.pad.rumble(game.feel.motor_low, game.feel.motor_high);
         } else {
-            driver = .{};
-            ui.cancelInteraction();
-            if (warp) |*w| w.cancelInteraction();
-            pad.stop();
+            app.session.driver = .{};
+            app.pad.stop();
         }
-        frame_watch.lap(.update);
+    }
+
+    fn heldByModal(app: *App, frame: controls.Frame, size: rl.Vector2, allow_wake_press: bool) bool {
+        return app.travel.step(&app.g, app.dt, app.phase, app.map, app.rootName(), app.maps, app.renderer, app.area) or
+            (app.ui.screen == .playing and !app.g.atCrystal() and play_view.advanceModal(&app.g, app.activeMap(), frame, size, app.dt, allow_wake_press, true, app.area));
+    }
+
+    // Returns whether the game keeps running.
+    fn updateScreen(app: *App, frame: controls.Frame, size: rl.Vector2) !bool {
+        switch (app.ui.screen) {
+            .warp => app.updateWarp(frame, size),
+            .character => app.updateCharacter(frame, size),
+            else => {
+                if (!app.ui.openCrystal(&app.g) and app.ui.update(frame.menu, app.pad.using_pad, frame.pointer, size, app.dt)) return false;
+                if (app.ui.to_title) {
+                    app.ui.to_title = false;
+                    try app.returnToTitle();
+                }
+            },
+        }
+        if (app.ui.advance_clock) {
+            app.ui.advance_clock = false;
+            app.phase = step.passTime(app.phase, 0, true);
+            step.prime(&app.g, app.phase, app.area);
+        }
+        if (app.ui.screen == .map) try app.enterEditor(app.travel.current != null);
+        if (app.ui.launch) |launch| {
+            app.ui.launch = null;
+            app.startRun(launch);
+        }
+        return true;
+    }
+
+    fn updateWarp(app: *App, frame: controls.Frame, size: rl.Vector2) void {
+        if (app.warp == null) app.warp = warp_view.Warp.open(app.travel.name(app.rootName()), app.activeMap(), app.area.groundMap(), .{ app.g.pos.x, app.g.pos.z }, app.maps, app.pad.using_pad) catch |err| none: {
+            std.log.warn("warp map could not open ({s})", .{@errorName(err)});
+            app.ui.screen = .debug;
+            break :none null;
+        };
+        const w = if (app.warp) |*open| open else return;
+        const action = w.update(frame, size, app.dt) orelse return;
+        switch (action) {
+            .back => app.ui.screen = .debug,
+            .warp => |target| {
+                app.travel.warp(&app.g, target.map, target.crystal, app.phase, app.map, app.rootName(), app.maps, app.renderer, app.area) catch |err| {
+                    std.log.warn("warp failed ({s})", .{@errorName(err)});
+                };
+                app.ui.screen = .playing;
+            },
+        }
+        w.deinit();
+        app.warp = null;
+    }
+
+    fn updateCharacter(app: *App, frame: controls.Frame, size: rl.Vector2) void {
+        const before = tomeCheckpoint(&app.g);
+        app.ui.updateCharacter(&app.g, frame, size, app.dt);
+        const waited = app.ui.character.applyWait(&app.g, &app.phase, app.area);
+        if (waited or (app.g.atCrystal() and !std.meta.eql(before, tomeCheckpoint(&app.g)))) app.saveCheckpoint();
+    }
+
+    fn startRun(app: *App, launch: menu.Launch) void {
+        var checkpoint: ?save_slots.Checkpoint = if (launch == .continue_game) save_slots.load(launch.continue_game) catch |err| {
+            std.log.warn("Cannot load slot ({s})", .{@errorName(err)});
+            app.ui.slot_error = "Could not read this save.";
+            return;
+        } else null;
+        defer if (checkpoint) |*saved| saved.deinit();
+        const next = loadRun(app.maps, app.map_path, app.new_run_name.constSlice(), if (checkpoint) |*saved| saved else null, app.renderer, app.area, app.ui.looks) catch |err| {
+            std.log.warn("Cannot start game ({s})", .{@errorName(err)});
+            app.ui.slot_error = "Could not load the map or spawn point.";
+            return;
+        };
+        app.travel.deinit();
+        app.map.deinit();
+        app.map.* = next;
+        if (checkpoint) |*saved| {
+            app.active_name = saved.map;
+            app.phase = saved.phase;
+            saved.restore(&app.g, app.map, &app.travel, app.area);
+        } else {
+            app.active_name = app.new_run_name;
+            app.phase = step.new_game_phase;
+            step.beginNewGame(&app.g, app.map, app.new_run_name.constSlice(), app.phase, app.area);
+        }
+        app.active_slot = launch.activeSlot();
+        app.play_time_ns = (if (checkpoint) |*saved| saved.play_seconds orelse 0 else 0) *| std.time.ns_per_s;
+        app.save_notice = null;
+        app.ui.screen = .playing;
+    }
+
+    fn play(app: *App, frame: controls.Frame) void {
+        const g = &app.g;
+        if (frame.restart and g.state == .dead) {
+            app.travel.rise(g, app.phase, app.map, app.renderer, app.area);
+            app.driver = .{};
+            app.pad.stop();
+        }
+        const renewed = if (g.resting) |rest| rest.renewed else false;
+        app.travel.run(&app.driver, g, &app.phase, app.dt, if (g.resting == null) frame.input else .{}, frame.advance and g.resting == null, app.map, app.area);
+        if (!renewed and g.resting != null and g.resting.?.renewed) app.saveCheckpoint();
+        app.pad.rumble(g.feel.motor_low, g.feel.motor_high);
+    }
+
+    fn returnToTitle(app: *App) !void {
+        app.renderer.scene = null;
+        try app.renderer.loadMapWithRecipes(app.map, app.ui.looks.generators, app.area);
+        app.ui.screen = .title;
+        app.ui.selected = .start;
+        app.travel.deinit();
+        app.active_slot = null;
+        app.save_notice = null;
+        app.phase = step.new_game_phase;
+        step.restart(&app.g, app.phase, app.area);
+    }
+
+    fn saveCheckpoint(app: *App) void {
+        const active = if (app.active_slot) |*slot| slot else return;
+        const slot = active.slot;
+        const result: anyerror!save_slots.Summary = attempt: {
+            var state = save_slots.Checkpoint.capture(&app.g, app.activeMap(), app.rootName(), app.phase, &app.travel, app.area) catch |err| break :attempt err;
+            defer state.deinit();
+            state.play_seconds = app.play_time_ns / std.time.ns_per_s;
+            active.save(&state) catch |err| break :attempt err;
+            break :attempt state.summary(null);
+        };
+        const summary = result catch |err| {
+            std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
+            app.save_notice = .{ .slot = slot, .failed = true };
+            return;
+        };
+        app.ui.slots[@intFromEnum(slot)] = .{ .ready = summary };
+        app.save_notice = .{ .slot = slot };
+    }
+
+    fn drawFrame(app: *App) !void {
         rl.beginDrawing();
         defer rl.endDrawing();
-        const fade_step = dt / hud.ui_fade;
-        coordinate_alpha = calc.approach(coordinate_alpha, if (ui.debug_options.contains(.coordinates)) 1 else 0, fade_step, fade_step);
-        if (ui.screen == .map) {
-            try session.draw(&renderer, &viewer, font, &ui.filter, pad.using_pad, ui.debug_options.contains(.performance), area);
-            if (coordinate_alpha > 0) {
-                if (session.playtest) |*play| {
-                    if (session.character == null) {
-                        const name = session.editor.name.constSlice();
-                        _ = debug_view.draw(font, .playtest, session.travel.name(name), session.travel.map(&session.editor.map).placements.items, play.pos, cameraFor(play), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
-                    }
-                } else if (!session.look.isolated and !session.script.open) {
-                    debug_view.drawEditor(font, &session.editor, session.view.filter(&ui.filter), rl.getMousePosition(), coordinate_alpha);
-                }
-            }
-            if (session.playtest != null) {
-                session.travel.draw(font);
-                session.panel.drawModal(&session.editor, font);
-            }
-            frame_watch.lap(.overlay);
-            frozen = null;
-            continue;
+        defer frame_watch.lap(.overlay);
+        const fade_step = app.dt / hud.ui_fade;
+        app.coordinate_alpha = calc.approach(app.coordinate_alpha, if (app.ui.debug_options.contains(.coordinates)) 1 else 0, fade_step, fade_step);
+        switch (app.ui.screen) {
+            .map => {
+                app.drawEditor();
+                app.frozen = null;
+            },
+            .warp => {
+                rl.clearBackground(.black);
+                if (app.warp) |*w| w.draw(app.font, app.pad.using_pad);
+                app.frozen = null;
+            },
+            else => try app.drawGame(),
         }
-        if (ui.screen == .warp) {
-            rl.clearBackground(.black);
-            if (warp) |*w| w.draw(font, pad.using_pad);
-            frozen = null;
-            frame_watch.lap(.overlay);
-            continue;
-        }
-        const next = FrozenFrame.forMenu(&ui, size, .{ rl.getRenderWidth(), rl.getRenderHeight() }, pad.using_pad, phase);
-        const mode: SceneDraw = if (next == null) .live else if (std.meta.eql(next, frozen)) .reuse else .freeze;
-        const retained = try draw(&renderer, font, &g, phase, pad.using_pad, &ui, @floatCast(rl.getTime()), mode, area);
-        frozen = if (retained) next else null;
-        if (coordinate_alpha > 0 and (ui.screen == .playing or ui.screen == .paused or (ui.screen == .debug and ui.debug_from == .paused))) {
-            _ = debug_view.draw(font, .play, travel.name(displayName(active_name.constSlice(), map_path)), travel.map(&map).placements.items, g.pos, cameraFor(&g), &ui.filter, area.groundMap(), rl.getMousePosition(), coordinate_alpha);
-        }
-        if (ui.screen == .playing) {
-            const active_map = travel.map(&map);
-            try dialogue.drawPlay(&g, active_map, &viewer, ui.looks, font, pad.using_pad, &renderer.menu_title);
-            travel.draw(font);
-        } else if (ui.screen == .paused) {
-            if (g.script.title) |title| try hud.drawAreaTitle(font, title, &renderer.menu_title, menu.pause_panel_right);
-        }
-        if (ui.screen == .playing or ui.screen == .character) {
-            if (save_notice) |notice| notice.draw(font);
-        }
-        frame_watch.lap(.overlay);
     }
+
+    fn drawEditor(app: *App) void {
+        const s = &app.session;
+        s.draw(app.renderer, app.viewer, app.font, &app.ui.filter, app.pad.using_pad, app.ui.debug_options.contains(.performance), app.area) catch |err| {
+            _ = s.survive(err);
+        };
+        if (app.coordinate_alpha > 0) {
+            if (s.playtest) |*play_game| {
+                if (s.character == null) {
+                    _ = debug_view.draw(app.font, .playtest, s.travel.name(s.editor.name.constSlice()), s.travel.map(&s.editor.map).placements.items, play_game.pos, cameraFor(play_game), &app.ui.filter, app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
+                }
+            } else if (!s.look.isolated and !s.script.open) {
+                debug_view.drawEditor(app.font, &s.editor, s.view.filter(&app.ui.filter), rl.getMousePosition(), app.coordinate_alpha);
+            }
+        }
+        if (s.playtest != null) {
+            s.travel.draw(app.font);
+            s.panel.drawModal(&s.editor, app.font);
+        }
+    }
+
+    fn drawGame(app: *App) !void {
+        const g = &app.g;
+        const screen = app.ui.screen;
+        const next = FrozenFrame.forMenu(&app.ui, render_target.windowPixels(), .{ rl.getRenderWidth(), rl.getRenderHeight() }, app.pad.using_pad, app.phase);
+        const mode: SceneDraw = if (next == null) .live else if (std.meta.eql(next, app.frozen)) .reuse else .freeze;
+        const retained = try draw(app.renderer, app.font, g, app.phase, app.pad.using_pad, &app.ui, @floatCast(rl.getTime()), mode, app.area);
+        app.frozen = if (retained) next else null;
+        if (app.coordinate_alpha > 0 and (screen == .playing or screen == .paused or (screen == .debug and app.ui.debug_from == .paused))) {
+            _ = debug_view.draw(app.font, .play, app.mapName(), app.activeMap().placements.items, g.pos, cameraFor(g), &app.ui.filter, app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
+        }
+        if (screen == .playing) {
+            try dialogue.drawPlay(g, app.activeMap(), app.viewer, app.ui.looks, app.font, app.pad.using_pad, &app.renderer.menu_title);
+            app.travel.draw(app.font);
+        } else if (screen == .paused) {
+            if (g.script.title) |title| try hud.drawAreaTitle(app.font, title, &app.renderer.menu_title, menu.pause_panel_right);
+        }
+        if (screen == .playing or screen == .character) {
+            if (app.save_notice) |notice| notice.draw(app.font);
+        }
+    }
+};
+
+fn tomeCheckpoint(g: *const sim.Game) struct { @import("progression.zig").Character, bool } {
+    return .{ g.character(), g.tips.sword.waiting_for_equip };
 }
 
-fn returnToTitle(renderer: *lighting.Renderer, map: *const world.World, ui: *menu.State, travel: *@import("cave_travel.zig").Travel, g: *@import("game.zig").Game, phase: *f32, active_slot: *?save_slots.Slot, save_notice: *?SaveNotice, area: *arena.Arena) !void {
-    renderer.scene = null;
-    try renderer.loadMapWithRecipes(map, ui.looks.generators, area);
-    ui.screen = .title;
-    ui.selected = .start;
-    travel.deinit();
-    active_slot.* = null;
-    save_notice.* = null;
-    phase.* = step.new_game_phase;
-    step.restart(g, phase.*, area);
+test "closing the Tome after equipping a sword updates the seated checkpoint" {
+    var g = sim.Game{ .tips = .{ .sword = .{ .waiting_for_equip = true } } };
+    const before = tomeCheckpoint(&g);
+    g.finishTome();
+    try std.testing.expect(g.tips.sword.active);
+    try std.testing.expect(!std.meta.eql(before, tomeCheckpoint(&g)));
 }
 
 fn displayName(root_name: []const u8, map_path: ?[]const u8) []const u8 {
     return if (root_name.len == 0 and map_path != null) std.fs.path.stem(map_path.?) else root_name;
 }
 
-fn saveCheckpoint(slot: save_slots.Slot, g: *const @import("game.zig").Game, root: *const world.World, root_name: []const u8, phase: f32, travel: *const @import("cave_travel.zig").Travel, ui: *menu.State, area: *const arena.Arena, play_seconds: u64) SaveNotice {
-    const result: anyerror!save_slots.Summary = attempt: {
-        var state = save_slots.Checkpoint.capture(g, travel.map(root), root_name, phase, travel, area) catch |err| break :attempt err;
-        defer state.deinit();
-        state.play_seconds = play_seconds;
-        save_slots.save(slot, &state) catch |err| break :attempt err;
-        break :attempt state.summary(null);
-    };
-    const summary = result catch |err| {
-        std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
-        return .{ .slot = slot, .failed = true };
-    };
-    ui.slots[@intFromEnum(slot)] = .{ .ready = summary };
-    return .{ .slot = slot };
-}
-
 test {
+    _ = @import("hero_action.zig");
+    _ = @import("ailments.zig");
+    _ = @import("loot.zig");
+    _ = @import("editor_fields.zig");
+    _ = @import("stone_art.zig");
+    _ = @import("figure_pose.zig");
+    _ = @import("effects_art.zig");
+    _ = @import("foe_layers.zig");
+    _ = @import("foe_ai.zig");
+    _ = @import("lighting_map.zig");
+    _ = @import("editor_overlay.zig");
+    _ = @import("arena_props.zig");
     _ = @import("areas.zig");
     _ = @import("script.zig");
     _ = @import("editor_script.zig");
     _ = @import("art.zig");
     _ = @import("progression.zig");
+    _ = @import("passive_board.zig");
     _ = @import("save_slots.zig");
     _ = @import("character_view.zig");
     _ = @import("ground_art.zig");
@@ -471,6 +613,7 @@ test {
     _ = @import("bridge.zig");
     _ = @import("cave.zig");
     _ = @import("cave_travel.zig");
+    _ = @import("soul_bud.zig");
     _ = @import("crystal.zig");
     _ = @import("fx.zig");
     _ = @import("generation.zig");
@@ -499,15 +642,18 @@ test {
     _ = @import("terrain.zig");
     _ = @import("jitter.zig");
     _ = @import("editor.zig");
+    _ = @import("editor_test.zig");
     _ = @import("editor_tool.zig");
     _ = @import("pick.zig");
     _ = @import("editor_look.zig");
     _ = @import("editor_view.zig");
     _ = @import("editor_panel.zig");
     _ = @import("game.zig");
+    _ = @import("game_test.zig");
     _ = @import("projectile.zig");
     _ = @import("controls.zig");
     _ = @import("driver.zig");
+    _ = @import("replay.zig");
     _ = @import("play_view.zig");
     _ = @import("editor_session.zig");
     _ = @import("lighting.zig");

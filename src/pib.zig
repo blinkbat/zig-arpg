@@ -50,7 +50,6 @@ const bounce_time: f32 = 0.22;
 const limb_lag = [2]f32{ 0.1, 0.8 };
 const limb_settle = [2]f32{ 0.25, 0.6 };
 const knife_spin: f32 = 0.6;
-// Boxes the limbs and knife come to rest in, before the body tips over onto its back.
 const foot_sprawl = [2]V{ v(0.18, 0.02, -0.18), v(0.34, 0.02, 0) };
 const hand_sprawl = [2]V{ v(0.3, 0.55, -0.28), v(0.62, 1.0, -0.16) };
 const knife_spot = [2]V{ v(0.35, collar_radius, -0.5), v(0.55, collar_radius, -0.15) };
@@ -74,13 +73,14 @@ pub const Pose = struct {
     drop: f32 = 0,
     fall: f32 = 0,
     shiver: f32 = 0,
+    head_turn: f32 = 0,
+    knife_check: f32 = 0,
+    knife_turn: f32 = 0,
     // 0 standing, 1 lying where it fell when slain.
     death: f32 = 0,
     prone: bool = false,
-    // Each foot then each hand: where it comes to rest when slain, and how far it has gone.
     sprawl: [4]V = @splat(v(0, 0, 0)),
     limp: [4]f32 = @splat(0),
-    // How far the knife it let go of has fallen.
     dropped: f32 = 0,
     release: Knife = knife_rest,
     rest: Knife = knife_rest,
@@ -92,7 +92,6 @@ pub const Pose = struct {
         return .{ .center = v(p.pos.x + p.face.x * forward, p.pos.y + 0.7 - 0.4 * @abs(down), p.pos.z + p.face.z * forward), .radius = 1.5 };
     }
 
-    // Collapses `seconds` after the killing blow, letting go of the knife as it was held then; `fate` picks how.
     pub fn slay(p: *Pose, seconds: f32, fate: u32) void {
         var prng = std.Random.DefaultPrng.init(fate);
         const r = prng.random();
@@ -104,7 +103,7 @@ pub const Pose = struct {
         const topple = calc.ramp(seconds, start, impact);
         const bounce = calc.between(r, 0, max_bounce) * calc.arch(calc.ramp(seconds, impact, impact + bounce_time));
         p.death = topple * topple - bounce;
-        inline for (.{ "tilt", "raise", "chop", "lunge", "drop", "shiver" }) |name| @field(p, name) *= 1 - p.death;
+        inline for (.{ "tilt", "raise", "chop", "lunge", "drop", "shiver", "head_turn", "knife_check", "knife_turn" }) |name| @field(p, name) *= 1 - p.death;
         p.drop += calc.between(r, 0, max_buckle) * calc.arch(calc.ramp(seconds, 0, impact));
         p.face = Rotation.of(calc.between(r, -max_twist, max_twist) * calc.ease(seconds, start, impact + bounce_time)).yaw(p.face);
         for (&p.sprawl, &p.limp, 0..) |*at, *weight, i| {
@@ -183,7 +182,6 @@ pub const Pose = struct {
         };
     }
 
-    // The knife's flight from the hand to the ground beside the body, unposed by the body's lean.
     fn looseKnife(p: Pose) Knife {
         const k = p.dropped * p.dropped;
         return .{
@@ -198,7 +196,8 @@ pub const Pose = struct {
         const raised = v(0.06, 1.42, -0.02);
         const chopped = v(0, 0.6, 0.48);
         const thrust = v(0.1, 0.7, 0.5);
-        const hand = vm.vector3Lerp(vm.vector3Lerp(vm.vector3Lerp(rest, raised, p.raise), chopped, p.chop), thrust, p.lunge);
+        const hold = vm.vector3Lerp(rest, v(0.14, 0.83, 0.42), p.knife_check);
+        const hand = vm.vector3Lerp(vm.vector3Lerp(vm.vector3Lerp(hold, raised, p.raise), chopped, p.chop), thrust, p.lunge);
         return vm.vector3Lerp(hand, v(0.32, 0.68 + 0.15 * p.climb.rungOffset(-1), 0.21), p.climb.weight);
     }
 
@@ -207,7 +206,8 @@ pub const Pose = struct {
         const raised = v(0.05, 0.55, -0.85);
         const chopped = v(-0.05, -0.47, 0.88);
         const thrust = v(0, 0.05, 1);
-        const axis = vm.vector3Lerp(vm.vector3Lerp(vm.vector3Lerp(rest, raised, p.raise), chopped, p.chop), thrust, p.lunge);
+        const hold = Rotation.of(p.knife_turn).yaw(vm.vector3Lerp(rest, v(-0.69, 0.48, 0.52), p.knife_check));
+        const axis = vm.vector3Lerp(vm.vector3Lerp(vm.vector3Lerp(hold, raised, p.raise), chopped, p.chop), thrust, p.lunge);
         return vm.vector3Normalize(vm.vector3Lerp(axis, v(0.24, 0.97, 0), p.climb.weight));
     }
 
@@ -245,11 +245,13 @@ const Map = struct {
     lean: Pose.Lean,
     grounded: bool = false,
     loose: bool = false,
+    head_turn: ?Rotation = null,
 
     pub const rod_sides = 6;
 
     pub fn point(m: Map, a: V) V {
-        return if (m.loose) m.pose.body(a) else m.pose.point(a, m.grounded, m.lean);
+        const q = if (m.head_turn) |turn| a.lerp(turn.yaw(a), calc.ramp(a.y, 0.82, 1.01)) else a;
+        return if (m.loose) m.pose.body(q) else m.pose.point(q, m.grounded, m.lean);
     }
 };
 
@@ -458,8 +460,10 @@ test "texture rides with the pib's legs, arms and sword instead of sliding over 
 
 fn emit(p: Paper, glint: bool) void {
     legs(p);
-    body(p);
-    face(p);
+    var upper = p;
+    if (p.map.pose.head_turn != 0) upper.map.head_turn = .of(p.map.pose.head_turn);
+    body(upper);
+    face(upper);
     arms(p, glint);
     tail(p);
 }

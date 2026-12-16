@@ -20,6 +20,7 @@ const throat = 0x181914;
 const lip = 0x51443a;
 const eye = 0x25251a;
 pub const scale: f32 = 0.54;
+pub const trail_spacing: f32 = 0.24 * scale;
 pub const marks = paper.Marks{ .bar = 2.48 * scale, .lock = 1.03 * scale };
 pub const crumble_hold: f32 = 1.48;
 pub const settle_time: f32 = crumble_hold - 0.12;
@@ -30,6 +31,7 @@ pub const Pose = struct {
     fitting: Fitting = .{},
     stride: f32 = 0,
     pace: f32 = 0,
+    retract: f32 = 0,
     shot: paper.Strike = .idle,
     pitch: f32 = 0,
     clock: f32 = 0,
@@ -47,6 +49,7 @@ pub const Pose = struct {
     pub fn releaseMuzzle(p: Pose) V {
         var release = p;
         release.shot = .{ .recover = 0 };
+        release.retract = 0;
         return release.muzzle();
     }
 
@@ -61,7 +64,7 @@ pub const Pose = struct {
     }
 
     fn liveMotion(p: Pose) Motion {
-        var m = Motion{};
+        var m = Motion{ .retract = p.retract };
         switch (p.shot) {
             .idle => {},
             .windup => |t| {
@@ -90,6 +93,7 @@ pub const Pose = struct {
             .pos = p.pos,
             .turn = calc.Rotation.of(calc.yawOf(p.face)),
             .sink = std.math.lerp(1, 0.045, calc.ease(p.slain orelse 0, 0.18, settle_time)),
+            .retract = p.retract,
         };
     }
 };
@@ -105,6 +109,7 @@ const Motion = struct {
     tail: f32 = 0,
     breath: f32 = 0,
     slump: f32 = 0,
+    retract: f32 = 0,
 
     fn mouth(m: Motion) V {
         const height = 0.49 + 0.40 * m.charge - 0.035 * m.thrust - 0.085 * m.kick + 0.10 * m.neck + 0.025 * m.breath - 0.18 * m.slump;
@@ -116,7 +121,7 @@ const Motion = struct {
         return .{
             .roll = .of(0.085 * m.belly + 0.11 * m.slump),
             .pitch = .of(-0.12 * m.belly - 0.22 * m.charge + 0.13 * m.thrust - 0.12 * m.kick + 0.20 * m.slump),
-            .shift = v(0.035 * m.belly, 0.085 * m.belly + 0.064 * m.charge - 0.09 * m.kick - 0.17 * m.slump, 0.09 * m.belly - 0.19 * m.charge + 0.15 * m.thrust - 0.14 * m.kick),
+            .shift = v(0.035 * m.belly, 0.085 * m.belly + 0.064 * m.charge - 0.09 * m.kick - 0.17 * m.slump - 0.21 * m.retract, 0.09 * m.belly - 0.19 * m.charge + 0.15 * m.thrust - 0.14 * m.kick),
         };
     }
 };
@@ -136,6 +141,7 @@ const Map = struct {
     pos: V,
     turn: calc.Rotation,
     sink: f32,
+    retract: f32 = 0,
     shell: ?ShellMotion = null,
     shard: ?Shard = null,
     pub const rod_sides = 5;
@@ -144,7 +150,11 @@ const Map = struct {
         const local = if (m.shell) |shell_motion| blk: {
             const posed = shell_motion.point(a);
             break :blk if (m.shard) |shard| shard.point(posed) else v(posed.x, @max(0.018, posed.y), posed.z);
-        } else v(a.x, a.y * m.sink, a.z);
+        } else blk: {
+            const tuck = v(0, 0.26, -0.34).add(a.subtract(v(0, 0.2, -0.34)).scale(0.33));
+            const body = a.lerp(tuck, m.retract);
+            break :blk v(body.x, body.y * m.sink, body.z);
+        };
         return m.pos.add(m.turn.yaw(local.scale(scale)));
     }
 };
@@ -364,6 +374,13 @@ test "spitter poses stay grounded and in bounds and the crumble settles" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     var pose = Pose{ .pos = v(2, 1, -1), .face = v(0.6, 0, 0.8), .pace = 1, .stride = 1.3 };
+    dress(.{ .pos = pose.pos, .face = pose.face, .retract = 1 }, false, &mesh);
+    var bottom = std.math.inf(f32);
+    for (mesh.vertices.items) |vertex| {
+        try std.testing.expect(pose.bounds().contains(vertex.p));
+        bottom = @min(bottom, vertex.p.y);
+    }
+    try std.testing.expect(bottom >= pose.pos.y and bottom < pose.pos.y + 0.025);
     try std.testing.expectApproxEqAbs(scale * pose.motion().mouth().length(), pose.muzzle().subtract(pose.pos).length(), 1e-5);
     for (0..32) |seed| {
         pose.fate = @intCast(seed);

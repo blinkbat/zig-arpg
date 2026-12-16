@@ -18,13 +18,13 @@ area_title: Coast
 area_border: {"title":"Quarry","path":[[-27,0],[0,-6],[27,0]],"side":"second"}
 ```
 
-`world.fieldsOf` defines the fields shared by the writer, parser and Object gauges. Unknown keys or invalid values fail loading. Ruins and ramps use half-extents for `w` and `d`, while bridges and locations use full dimensions. Ramps, bridges and locations require both keys, and ruins require them plus `top`. Pickups and chests use `item=sword` for a single item or `item=bow,arrows*12` for a bundle. Omit the quantity for one unit. With no `item` field, the prop holds one Cracked Soul. Ground loot uses the existing `cracked_soul` placement kind. Runtime placement IDs survive gestures and undo and are reassigned on load.
+`world.fieldsOf` defines the fields shared by the writer, parser and Object gauges. Unknown keys or invalid values fail loading. Ruins and ramps use half-extents for `w` and `d`, while bridges and locations use full dimensions. Ramps, bridges and locations require both keys, and ruins require them plus `top`. Pickups and chests use `item=sword` for a single item or `item=bow,arrows*12` for a bundle. With no `item` field, the prop holds one Cracked Soul. Ground loot uses the `cracked_soul` placement kind. Runtime placement IDs survive gestures and undo and are reassigned on load.
 
-`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the version's grid width. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level. Version 6 adds `murk/-1` for murkwater at level −1. Version 7 adds `shallow` and `murk-shallow` for permanently filled shallows at the local ground level. Omitted rows default to level, dry moss with a soft border. [Parser and fields](../src/world.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
+`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the version's grid width. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, and `shallow` and `murk-shallow` are permanently filled at the local ground level. Omitted rows default to level, dry moss with a soft border. [Parser and fields](../src/world.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
 
-Versions 2, 3, 4 and 5 added height and water, cover, the wider centered grid and border styles, respectively. Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
+Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
 
-`climate: showers` enables shifting winds, rain and occasional lightning. Cloud cover darkens, cools and desaturates outdoor light. Fair weather can bring birds or sunbeams. Low fog favors dry nights and dawn. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
+`climate: showers` enables changing weather and `climate: cave` sets lantern-lit visibility. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
 
 ### Saving and loading
 
@@ -46,11 +46,11 @@ An `iron_gate` opens from opposite its yaw direction. The editor arrow points fr
 
 Other editor arrows show bridge fall direction, boulder destinations and the hero's starting facing.
 
-Right-click a placed pickup for **Set items** or a chest for **Set contents**. Use **+** and **-** to set quantities of Cracked Souls, equipment and Arrows, then choose **Apply**. One undo restores the previous contents. The same editor is available in the **Object** panel for selected props.
+Right-click a placed pickup for **Set items** or a chest for **Set contents**, or use the **Object** panel. One prop can mix Cracked Souls, equipment and Arrows.
 
 ### Spawn times
 
-Place **Fireflies** under **Decor**. Each placement anchors a group of two to four fireflies. **Scale** adjusts their roaming area, **Lift** sets the height above the ground or water, and **Seed** varies their flight and pulses. They default to **Dusk and night** and fade at the edges of their window.
+Each **Fireflies** placement anchors a small group. **Scale** adjusts their roaming area, **Lift** sets the height above the ground or water, and **Seed** varies their flight and pulses. They default to **Dusk and night** and fade at the edges of their window.
 
 **Spawn time** in **Object** also applies to foes, birds, rats and fish. **Any time** places units when the map loads. For other settings, the unit appears once its window opens and the hero is out of range. It stays active after the window closes. Resting or rising rearms timed foes along with the usual foe reset.
 
@@ -64,13 +64,15 @@ A changed placement hides its baked range and draws a cached specimen. `grove.li
 
 Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse the material cuts while the loaded arena and the map's material overrides match. Editor bakes skip pursuit routing. Terrain caches use the ground build serial. `Arena.sightRevision` tracks layout and trunk recipes. Ground cover IDs map to `wardrobe.Part` names in the ground texture. [Arena loads and sight](../src/arena.zig) · [Lighting](../src/lighting.zig)
 
-Editor transforms and terrain sculpting reuse the shader's map upload while the ordered opaque blocks, landed boulders and gate lintels match. The renderer still checks fire data and updates the ground textures. Flat ground packs trunks and eye-height sections during play. Verify that moving a tree or sculpting away from the stones advances the sight revision while leaving map texture bytes identical, then move a pier and check that it invalidates the upload. [Editor layout refresh](../src/editor_view.zig) · [Shader map cache tests](../src/lighting.zig)
+Editor transforms and terrain sculpting reuse the shader's map upload while the ordered opaque blocks, landed boulders and gate lintels match. The renderer still checks fire data and updates the ground textures. Flat ground packs trunks and eye-height sections during play. [Editor layout refresh](../src/editor_view.zig) · [Shader map packing](../src/lighting_map.zig)
 
 F5 and both **Play from here** actions flush edits, validate the start against active trunk recipes and prepare terrain routing. Maps with foes build obstacle waypoints on entry. Foe-free maps build them if a route needs a detour. Invalid starts keep the editor open. Playtests use a separate character and draft map. Esc restores selection, camera and undo. **New Game** validates the adventure map's saved start. A blocked start at application startup opens the editor for repair. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
 
 ## Materials and undo
 
-**Look** edits selected objects of the lead model. Isolation edits shared defaults. Select a part and open **Finish** to change **Metalness**, which tints highlights with the material's color, and **Shininess**, which controls their strength and focus. Placements store explicit overrides such as `leaves.red=120` or `crown=weeping`. **Use the default** clears a part's overrides. Step past the last generator option to restore the shared recipe for that row. Generator rebuilds keep the previous mesh visible. **Inspect leaf spray** shows one branch. In isolation, M cycles models, Tab cycles parts and the Generator, C or right stick click switches material panels, G or LB enables slider editing and E cycles patterns. [Generator recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
+**Look** edits selected objects of the lead model. Isolation edits shared defaults. Placements store explicit overrides such as `leaves.red=120` or `crown=weeping`. **Use the default** clears a part's overrides. Step past the last generator option to restore the shared recipe for that row. In isolation, M cycles models, Tab cycles parts and the Generator, C or right stick click switches material panels, G or LB enables slider editing and E cycles patterns. [Generator recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
+
+Select a chest, pickup, crystal, iron gate, cave door, ladder or bridge to edit its Look. Under **Interactables**, **Crystal bud** opens shared defaults for buds that grow on death. Adjust the crystal, stalk and petals, or motes in the preview.
 
 `wardrobe.Cuts` keeps each active part override in a stable slot. Material edits update `materialData` and roll back if slots run out. Stone carries its slot in vertex alpha because its UVs encode fog and variation. Falling bridge geometry bakes in wood and cut-face patterns. [Materials](../src/wardrobe.zig)
 
@@ -80,9 +82,9 @@ Gestures and Look edits share one undo stack. Placement undo preserves touched r
 
 Place **Cave door** at a cliff foot to recess it into the rock. Dragging or a group transform turns a moved cliff entrance to face its new cliff. Use **Add door vines** or **Remove door vines** from **Object** or the right-click menu. **Cliff vines** are a separate decoration. The seed varies the entrance or vegetation. Removing the cliff preserves the placement.
 
-Right-click for **Name door**, then use **Set destination** on the source to pick a map and named door or **Hero start**. **This map** links within the current map. Records use `doorName=`, `destination=` (filename stem) and `targetDoor=`. Names accept letters, digits, hyphens and underscores and are unique per map, ignoring case. A door rename updates local incoming links immediately and saves updates to other maps when you save the renamed door. Clearing a name removes its incoming links. Deleting a door removes its local incoming links.
+Right-click for **Name door**, then use **Set destination** on the source to pick a map and named door or **Hero start**. **This map** links within the current map. Records use `doorName=`, `destination=` (filename stem) and `targetDoor=`. Names accept letters, digits, hyphens and underscores and are unique per map, ignoring case. A door rename updates local incoming links immediately and saves updates to other maps when you save the renamed door. Clearing a name removes its incoming links. Deleting a door removes its local incoming links. A pasted door keeps its **This map** link only if the map has a door with that name.
 
-An arrival door without a destination returns to the source entrance. Unlinked, unnamed entrances use the Undercroft. When an arrival goes to **Hero start**, an unlinked `cave_exit` can return to the source entrance. `climate: cave` sets lantern-lit visibility. Travel fades through black and preserves visited map state for the session. A return to the map just left can reuse its waypoint graph when obstacle geometry still matches. [Travel and return links](../src/cave_travel.zig)
+An arrival door without a destination returns to the source entrance. Unlinked, unnamed entrances use the Undercroft. When an arrival goes to **Hero start**, an unlinked `cave_exit` can return to the source entrance. Visited map state lasts for the session. A return to the map just left can reuse its waypoint graph when obstacle geometry still matches. [Travel and return links](../src/cave_travel.zig)
 
 ## Cave-ins
 
@@ -92,20 +94,18 @@ A group normally drops on location entry. A trigger can take over that group wit
 
 ## Area borders
 
-Open **Ground → Area borders**. Click a map edge or an existing border to start, click inside one area to add corners, then click its boundary to finish. Click the side you want to name and enter its title. The other side keeps its title. Right-click inside an area to rename it or give a blank map its first area title. Renaming updates the map's trigger references. Area edits save and undo with the map.
+Open **Ground → Area borders**. Click a map edge or an existing border to start, click inside one area to add corners, then click its boundary to finish. Click the side you want to name and enter its title. The other side keeps its title. Right-click inside an area to rename it or give a blank map its first area title. Renaming updates the map's trigger references.
 
 Version 8 stores a starting `area_title` for the whole floor and one `area_border` record per split. Each path lists X/Z coordinates. The first side follows the drawn path and returns along the polygon perimeter. The second follows the path in reverse. Every split covers the same space as its parent, with the newer area taking priority on the shared edge. Floor-edge endpoints follow an edge when the floor resizes. An optional `anchors` pair preserves endpoints whose original attachment differs from the current floor, with values `interior`, `x`, `z` or `corner`. Script actions can still show a title, including on maps with area borders.
 
-Area titles follow the hero's grounded position. A new game shows the starting area's title on first movement. On a crossing, the destination title appears after the hero stays on that side for half a second. The Murkwater Quarry border crosses the north ladder, so the title changes after the hero steps off and settles. New checkpoint labels use the area at the hero's saved respawn position. [Area geometry](../src/areas.zig) · [Coast map](../worlds/start.world)
+Area titles follow the hero's grounded position. A new game shows the starting area's title on first movement. On a crossing, the destination title appears after the hero stays on that side for half a second. New checkpoint labels use the area at the hero's saved respawn position. [Area geometry](../src/areas.zig) · [Coast map](../worlds/start.world)
 
 ## Dialogue and triggers
 
 Use **Script → Dialogue** for lines, speakers, portraits and response links. Responses can set flags or end dialogue. **Preview** starts at the selected line. **Add trigger** can bind a conversation to interaction at a named location. Events also include map load, location entry, chest opening and conditions becoming true. Conditions can check flags and completed conversations. Actions run in order. On simultaneous events, higher-priority rules start first. Repeating entry rules rearm on exit.
 
-Each line's **Portrait settings** control gradient colors, key direction and key, fill and rim strengths. **Reset portrait** restores the defaults.
-
 Use **Enter a location** or **Exit a location** with a named area or rectangular location. Choose an edge to limit the direction of travel and a **Settle time** to require the hero to stay on the new side before the trigger fires. Crossing back before that time cancels the transition. Area crossings, rectangular exits and rectangular entries with an edge or settle time use the hero's grounded position, so ladder crossings count when the hero steps off. An entry into a rectangular location with any edge and zero settle time fires as soon as the hero is inside. Interaction uses the hero's current position and chest opening uses the chest's position. Both can reference areas. **Linked boulders settle** and boulder action targets use rectangular locations.
 
 The coast intro uses **New game starts** with **Wake hero**. **Clear equipment** removes the loadout, arrows and memorized spell and locks Tome equipment changes. Collecting equipment unlocks that item in the Tome. **Open a chest at a location** matches the chest position, and **Collect chest contents** grants the loot from the triggering chest.
 
-Script edits save and undo with the map as `dialog_line:`, `trigger:` and `script_flag:` records. An edit that leaves the records unchanged adds no undo step and keeps redo. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test_dialogue.world) · [Coast example](../worlds/start.world)
+Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test_dialogue.world) · [Coast example](../worlds/start.world)

@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const foes = @import("foe.zig");
 const V = rl.Vector3;
 const v = V.init;
 const zero = v(0, 0, 0);
@@ -31,7 +32,6 @@ const Style = struct {
     fluid: ?Stain.Fluid = null,
     // Bounces once off the floor, keeping these fractions of its vertical and ground speed.
     bounce: ?struct { up: f32, keep: f32 } = null,
-    // The share of a burst's pieces it throws.
     share: f32 = 1,
     drip: Drip = .{ .base = 0.018, .swell = 0.06, .cubed = true },
 };
@@ -82,7 +82,6 @@ pub const Particle = struct {
     max_life: f32 = 1,
     kind: Kind = .dust,
     bounced: bool = false,
-    // Keeps its shape's lumps steady for its whole life.
     seed: f32 = 0,
 
     pub fn visualLife(p: Particle, area: *arena.Arena) f32 {
@@ -169,7 +168,6 @@ pub const Ripple = struct {
     }
 };
 
-// A large murkwater bubble that swells on the surface, then pops into a ring and a puff of gas.
 pub const Belch = struct {
     pub const sizes = [2]f32{ 0.3, 0.46 };
     pub const swell_time = [2]f32{ 1.6, 2.6 };
@@ -192,8 +190,12 @@ pub const Effects = struct {
     pub const particle_capacity = 160;
     pub const ripple_capacity = 24;
     pub const belch_capacity = 4;
+    const splash_stains = 96;
+    const full_trails = 4;
+    const trail_stains: usize = @intFromFloat(@ceil(Stain.lifetime * foes.tuning(.spine_spitter).speed / @import("spine_spitter.zig").trail_spacing));
+    pub const stain_capacity = splash_stains + full_trails * trail_stains;
     particles: [particle_capacity]Particle = @splat(.{}),
-    stains: [96]Stain = @splat(.{}),
+    stains: [stain_capacity]Stain = @splat(.{}),
     ripples: [ripple_capacity]Ripple = @splat(.{}),
     belches: [belch_capacity]Belch = @splat(.{}),
     next_particle: usize = 0,
@@ -210,7 +212,6 @@ pub const Effects = struct {
         return calc.between(e.random(), lo, hi);
     }
 
-    // A full pool replaces whatever is closest to gone rather than something still plainly visible.
     fn claim(items: anytype, cursor: *usize, comptime remaining: fn (@TypeOf(items[0])) f32) usize {
         var weakest = cursor.*;
         var weakest_left = remaining(items[weakest]);
@@ -307,7 +308,6 @@ pub const Effects = struct {
 
     pub const spurt_drops = 7;
 
-    // One heartbeat from an open wound: a thin jet arcing out to one side.
     pub fn spurt(e: *Effects, wound: V, direction: V, strength: f32) void {
         const style = styles.getPtrConst(.bleed);
         const side = calc.leftXZ(direction);
@@ -327,7 +327,7 @@ pub const Effects = struct {
         }
     }
 
-    pub fn rupture(e: *Effects, origin: V, height: f32, radius: f32) void {
+    pub fn rupture(e: *Effects, origin: V, height: f32, radius: f32, fluid: Stain.Fluid) void {
         const phase = e.between(0, std.math.tau);
         const center_y = origin.y + height;
         for (0..30) |i| {
@@ -338,7 +338,7 @@ pub const Effects = struct {
             const rim = @sqrt(radius * radius - y * y);
             const life = e.between(0.65, 1.15);
             e.push(.{
-                .kind = if (skin) .membrane else .ichor,
+                .kind = if (skin) .membrane else fluidKind(fluid),
                 .pos = v(origin.x + rim * @cos(a), center_y + y, origin.z + rim * @sin(a)),
                 .velocity = v(speed * @cos(a), 4 * y + e.between(0.2, 2.1), speed * @sin(a)),
                 .size = if (skin) e.between(0.11, 0.20) else e.between(0.025, 0.07),
@@ -353,24 +353,28 @@ pub const Effects = struct {
     }
 
     pub fn wade(e: *Effects, surface: V, water: arena.terrain.WaterKind) void {
+        e.splash(surface, water, 9, 1);
+    }
+
+    pub fn splash(e: *Effects, surface: V, water: arena.terrain.WaterKind, count: usize, power: f32) void {
         const kind: Kind = if (water == .clear) .splash else .murk_splash;
         const phase = e.between(0, std.math.tau);
-        for (0..9) |i| {
+        for (0..count) |i| {
             const angle = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle;
             const direction = v(@cos(angle), 0, @sin(angle));
             const height = e.between(splash_style.height[0], splash_style.height[1]);
-            const rise = e.between(0.9, 1.4);
+            const rise = e.between(0.9, 1.4) * power;
             const life = (rise + @sqrt(rise * rise + 2 * splash_style.gravity * height)) / splash_style.gravity;
             e.push(.{
                 .kind = kind,
                 .pos = surface.add(direction.scale(e.between(0.035, 0.115))).add(v(0, height, 0)),
-                .velocity = direction.scale(e.between(0.8, 1.6)).add(v(0, rise, 0)),
-                .size = e.between(splash_style.size[0], splash_style.size[1]),
+                .velocity = direction.scale(e.between(0.8, 1.6) * power).add(v(0, rise, 0)),
+                .size = e.between(splash_style.size[0], splash_style.size[1]) * power,
                 .life = life,
                 .max_life = life,
             });
         }
-        e.ripple(surface, 0.86, .footstep);
+        e.ripple(surface, 0.86 * power, .footstep);
     }
 
     pub fn burstScaled(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32) void {
@@ -445,6 +449,7 @@ pub const Effects = struct {
         const stretch = e.between(1.1, 2.0);
         const fitted = @min(size, clearance / stretch);
         const level = area.rise(pos.x, pos.z);
+        if (surfaceUnder(pos, area) > arena.floor_y + level) return;
         if (!area.groundMap().supportsStain(pos.x, pos.z, fitted * stretch, level)) return;
         e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
             .fluid = fluid,
@@ -481,13 +486,13 @@ pub const Effects = struct {
             p.pos.x += p.velocity.x * dt;
             p.pos.y += p.velocity.y * dt;
             p.pos.z += p.velocity.z * dt;
-            const floor = area.floorAt(p.pos.x, p.pos.z);
+            const floor = surfaceUnder(v(p.pos.x, old.y, p.pos.z), area);
             if (p.pos.y > floor) continue;
-            const start_floor = area.floorAt(old.x, old.z);
+            const start_floor = surfaceUnder(old, area);
             if (old.y < start_floor) continue;
             const contact = floorContact(old, p.pos, start_floor, floor, area);
             if (area.floorClearance(contact) < 0) continue;
-            const surface = area.floorAt(contact.x, contact.z);
+            const surface = surfaceUnder(v(contact.x, old.y, contact.z), area);
             if (contact.y < surface - 0.002) {
                 p.life = 0;
                 continue;
@@ -501,7 +506,8 @@ pub const Effects = struct {
                 const b = style.bounce.?;
                 p.bounced = true;
                 const g = area.groundMap();
-                const slope_speed = if (g.surfaceCell(contact.x, contact.z)) |i|
+                const on_deck = surface > area.floorAt(contact.x, contact.z);
+                const slope_speed = if (on_deck) 0 else if (g.surfaceCell(contact.x, contact.z)) |i|
                     g.cells[i].gx * p.velocity.x + g.cells[i].gz * p.velocity.z
                 else
                     0;
@@ -512,6 +518,11 @@ pub const Effects = struct {
         }
     }
 };
+
+fn surfaceUnder(p: V, area: *const arena.Arena) f32 {
+    const deck = area.walkingHeight(v(p.x, p.y - arena.terrain.climb + arena.touch_eps, p.z));
+    return if (deck > area.rise(p.x, p.z)) deck else area.floorAt(p.x, p.z);
+}
 
 fn floorContact(from: V, to: V, start_floor: f32, end_floor: f32, area: *arena.Arena) V {
     const lerp = rl.math.vector3Lerp;
@@ -524,9 +535,38 @@ fn floorContact(from: V, to: V, start_floor: f32, end_floor: f32, area: *arena.A
     for (0..12) |_| {
         const mid = (lo + hi) * 0.5;
         const p = lerp(from, to, mid);
-        if (p.y > area.floorAt(p.x, p.z)) lo = mid else hi = mid;
+        if (p.y > surfaceUnder(v(p.x, from.y, p.z), area)) lo = mid else hi = mid;
     }
     return lerp(from, to, hi);
+}
+
+test "a bridge deck catches spray instead of staining the ground below" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    area.fellBridge(0);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const deck = area.bridges()[0].deck(0, 0.5);
+    const ground = area.floorAt(deck.x, deck.z);
+    try std.testing.expect(deck.y > ground + 1);
+    var e = Effects{};
+    e.stain(deck, v(1, 0, 0), 0.06, .blood, area);
+    try std.testing.expectEqual(@as(usize, 0), e.next_stain);
+    const falling = Particle{ .kind = .blood, .pos = deck.add(v(0, 0.01, 0)), .velocity = v(0, -5, 0), .life = 1, .size = 0.06 };
+    e.particles[0] = falling;
+    e.particles[1] = falling;
+    e.particles[1].kind = .spark;
+    e.particles[2] = falling;
+    e.particles[2].pos.y = ground + 0.01;
+    e.update(0.02, area);
+    try std.testing.expectEqual(@as(f32, 0), e.particles[0].life);
+    try std.testing.expect(e.particles[1].bounced);
+    try std.testing.expectApproxEqAbs(deck.y, e.particles[1].pos.y, 0.001);
+    try std.testing.expectEqual(@as(usize, 1), e.next_stain);
+    try std.testing.expectApproxEqAbs(ground + stain_lift, e.stains[0].pos.y, 0.001);
 }
 
 test "an uphill spark bounces where its flight meets the ramp" {
@@ -634,7 +674,7 @@ test "clear and murky shallows throw visible low droplets and a footstep ring" {
 test "a popped murkwater bubble releases gas that rises and spreads before it dissipates" {
     const area = try arena.testArena();
     defer area.destroy();
-    const dt = @import("game.zig").tick;
+    const dt = @import("sim_time.zig").tick;
     var e = Effects{};
     e.belch(zero);
     const swelling = e.belches[0].progress();
@@ -663,7 +703,7 @@ test "a popped murkwater bubble releases gas that rises and spreads before it di
 }
 
 test "every stain starts transparent and grows during its first frames" {
-    const dt = @import("game.zig").tick;
+    const dt = @import("sim_time.zig").tick;
     for (std.enums.values(Stain.Mark)) |mark| {
         var stain = Stain{ .mark = mark, .life = Stain.lifetime };
         try std.testing.expectEqual(@as(f32, 0), stain.opacity());
@@ -687,7 +727,7 @@ test "particles sample the rim at the instant they cross the floor" {
             .size = 0.08,
         };
     }
-    e.update(@import("game.zig").tick, area);
+    e.update(@import("sim_time.zig").tick, area);
     try std.testing.expectEqual(@as(usize, 1), e.next_stain);
     try std.testing.expectEqual(@as(f32, 0), e.particles[0].life);
     try std.testing.expect(e.stains[0].pos.x < area.halfX() and e.particles[1].pos.y < arena.floor_y);

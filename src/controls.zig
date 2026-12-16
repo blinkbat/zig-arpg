@@ -1,4 +1,5 @@
 const prompts = @import("prompt_text.zig");
+const hero_action = @import("hero_action.zig");
 const Icon = prompts.Icon;
 const arena = @import("arena.zig");
 const std = @import("std");
@@ -217,7 +218,7 @@ pub fn byPad(pad: bool, comptime text: anytype) [:0]const u8 {
     return if (pad) comptime text(true) else comptime text(false);
 }
 pub const bindings = struct {
-    pub const lock = Binding.of(.{ .name = "Toggle lock-on", .key = .tab, .mouse = .middle_click, .button = .R3 });
+    pub const toggle_lock = Binding.of(.{ .name = "Toggle lock-on", .key = .tab, .mouse = .middle_click, .button = .R3 });
     pub const target = struct {
         pub const name = "Switch target";
         pub const previous_key: rl.KeyboardKey = .z;
@@ -304,13 +305,17 @@ pub const MenuInput = struct {
 };
 
 pub const Frame = struct {
-    input: sim.Input = .{},
+    input: hero_action.Input = .{},
     menu: MenuInput = .{},
     dialogue: DialogueInput = .{},
     pointer: rl.Vector2 = .{ .x = 0, .y = 0 },
     mouse_delta: rl.Vector2 = .{ .x = 0, .y = 0 },
     wheel: f32 = 0,
     right_stick_y: f32 = 0,
+    right_stick_x: f32 = 0,
+    left_stick: rl.Vector2 = .init(0, 0),
+    tree_keys: rl.Vector2 = .init(0, 0),
+    tree_zoom: i8 = 0,
     any_button: bool = false,
     dodge_down: bool = false,
     restart: bool = false,
@@ -445,6 +450,13 @@ fn anyPressed(keys: Keys) bool {
     return false;
 }
 
+fn anyMenuPressed(keys: Keys) bool {
+    for (keys) |key| {
+        if (rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key)) return true;
+    }
+    return false;
+}
+
 pub fn keyAxis(pos: Keys, neg: Keys) f32 {
     var total: f32 = 0;
     for (pos) |key| total += @floatFromInt(@intFromBool(rl.isKeyDown(key)));
@@ -455,22 +467,30 @@ pub fn keyAxis(pos: Keys, neg: Keys) f32 {
 const menu_presses = .{ "panel", "model", "part", "pattern", "tune", "next_map", "confirm", "back", "pause", "tome" };
 const frame_presses = .{ "advance", "restart" };
 
-const ActionBinding = struct { field: sim.Input.Field, binding: Binding, held: bool = false };
-pub const action_bindings = [_]ActionBinding{
-    .{ .field = .attack, .binding = bindings.attack },
-    .{ .field = .heavy, .binding = bindings.heavy },
-    .{ .field = .swap_weapon, .binding = bindings.swap_weapon },
-    .{ .field = .swap_left, .binding = bindings.swap_left },
-    .{ .field = .guard, .binding = bindings.guard, .held = true },
-    .{ .field = .parry, .binding = bindings.parry },
-    .{ .field = .roll, .binding = bindings.roll },
-    .{ .field = .drink_flask, .binding = bindings.drink_flask },
-    .{ .field = .cycle_flask, .binding = bindings.cycle_flask },
-    .{ .field = .interact, .binding = bindings.interact },
-    .{ .field = .toggle_lock, .binding = bindings.lock },
+pub const action_bindings = blk: {
+    const order = [_]hero_action.Input.Field{
+        .attack, .heavy,       .swap_weapon, .swap_left, .guard,       .parry,
+        .roll,   .drink_flask, .cycle_flask, .interact,  .toggle_lock,
+    };
+    var list: [order.len]struct { field: hero_action.Input.Field, binding: Binding, held: bool } = undefined;
+    var seen = std.EnumSet(hero_action.Input.Field).initEmpty();
+    for (order, &list) |field, *entry| {
+        if (seen.contains(field)) @compileError("Duplicate action binding " ++ @tagName(field));
+        seen.insert(field);
+        entry.* = .{ .field = field, .binding = @field(bindings, @tagName(field)), .held = field == .guard };
+    }
+    for (std.meta.fields(hero_action.Input)) |field| {
+        if (field.type != bool) continue;
+        const action = @field(hero_action.Input.Field, field.name);
+        switch (action) {
+            .run, .heavy_held, .guard_pressed => {},
+            else => if (!seen.contains(action)) @compileError("Missing action binding " ++ field.name),
+        }
+    }
+    break :blk list;
 };
 
-fn desktopActions(input: *sim.Input, shift: bool) void {
+fn desktopActions(input: *hero_action.Input, shift: bool) void {
     inline for (action_bindings) |a| {
         const key = if (a.held) rl.isKeyDown(a.binding.key) else rl.isKeyPressed(a.binding.key);
         const mouse = if (a.held) a.binding.mouseDown() else a.binding.mousePressed(shift);
@@ -524,6 +544,10 @@ pub const Controls = struct {
             .pointer = rl.getMousePosition(),
             .mouse_delta = mouse_delta,
             .wheel = wheel,
+            .tree_keys = .init(
+                @floatFromInt(axisStep(anyMenuPressed(direction_keys.right), anyMenuPressed(direction_keys.left))),
+                @floatFromInt(axisStep(anyMenuPressed(direction_keys.down), anyMenuPressed(direction_keys.up))),
+            ),
             .input = .{
                 .move = sim.v(keyAxis(direction_keys.right, direction_keys.left), 0, keyAxis(direction_keys.down, direction_keys.up)),
                 .run = shift,
@@ -592,6 +616,9 @@ pub const Controls = struct {
         if (pad.input.moving()) frame.input.move = pad.input.move;
         if (calc.lengthXZ(pad.input.aim) != 0) frame.input.aim = pad.input.aim;
         frame.right_stick_y = pad.input.aim.z;
+        frame.right_stick_x = pad.input.aim.x;
+        frame.left_stick = .init(pad.input.move.x, pad.input.move.z);
+        frame.tree_zoom = pad.tree_zoom;
         inline for (action_bindings) |binding| {
             const field = @tagName(binding.field);
             @field(frame.input, field) = @field(frame.input, field) or @field(pad.input, field);
@@ -713,6 +740,7 @@ fn padButtons(move: sim.V, aim: sim.V, buttons: anytype) Frame {
     var frame = Frame{
         .input = .{ .move = move, .aim = aim },
         .dodge_down = buttons.down(bindings.roll.button),
+        .tree_zoom = axisStep(buttons.down(.@"D-pad up"), buttons.down(.@"D-pad down")),
         .menu = .{ .coarse = buttons.down(bindings.coarse.button) },
     };
     inline for (comptime std.enums.values(Button)) |button| {
@@ -1047,8 +1075,8 @@ test "controller-only menu and combat drive the selected XInput motors through i
             try std.testing.expectEqual(xi.Vibration{ .left = left, .right = right }, last);
         }
         fn expectFelt(game: *const sim.Game) !void {
-            try std.testing.expect(game.motor_low > 0 or game.motor_high > 0);
-            try expectMotors(motorSpeed(game.motor_low), motorSpeed(game.motor_high));
+            try std.testing.expect(game.feel.motor_low > 0 or game.feel.motor_high > 0);
+            try expectMotors(motorSpeed(game.feel.motor_low), motorSpeed(game.feel.motor_high));
         }
     };
     Pad.connected = true;
@@ -1068,7 +1096,7 @@ test "controller-only menu and combat drive the selected XInput motors through i
         try std.testing.expect(!ui.update(frame.menu, true, mouse, size, sim.tick));
     }
     try std.testing.expect(ui.screen == .slots and ui.filter.preset == .pixel and ui.filter.isCustom());
-    try std.testing.expect(ui.launch != null and ui.launch.?.mode == .new_game and ui.launch.?.slot == .one);
+    try std.testing.expect(ui.launch != null and ui.launch.? == .start_empty and ui.launch.?.start_empty == .one);
     ui.launch = null;
     ui.screen = .playing;
 
@@ -1079,17 +1107,17 @@ test "controller-only menu and combat drive the selected XInput motors through i
     Pad.raw.left_trigger = 255;
     for (0..11) |_| {
         g.update(Pad.sample(&c, 0, 0).input, area);
-        if (g.feedback == .parry) break;
+        if (g.feel.feedback == .parry) break;
     }
-    try std.testing.expectEqual(.parry, g.feedback);
-    c.rumble(g.motor_low, g.motor_high);
+    try std.testing.expectEqual(.parry, g.feel.feedback);
+    c.rumble(g.feel.motor_low, g.feel.motor_high);
     try Pad.expectFelt(&g);
     const peak = Pad.last;
     const peak_writes = Pad.writes;
-    c.rumble(g.motor_low, g.motor_high);
+    c.rumble(g.feel.motor_low, g.feel.motor_high);
     try std.testing.expectEqual(peak_writes, Pad.writes);
     g.update(Pad.sample(&c, 0, 0).input, area);
-    c.rumble(g.motor_low, g.motor_high);
+    c.rumble(g.feel.motor_low, g.feel.motor_high);
     try Pad.expectFelt(&g);
     try std.testing.expect(Pad.last.left < peak.left and Pad.last.right < peak.right);
 
@@ -1099,36 +1127,36 @@ test "controller-only menu and combat drive the selected XInput motors through i
     try Pad.expectMotors(0, 0);
     _ = ui.update(Pad.sample(&c, back, 0).menu, true, mouse, size, sim.tick);
     try std.testing.expectEqual(.playing, ui.screen);
-    while (g.action == .parry) g.update(Pad.sample(&c, 0, 0).input, area);
+    while (g.current.action == .parry) g.update(Pad.sample(&c, 0, 0).input, area);
     for (0..100) |_| {
         g.update(Pad.sample(&c, 0, 255).input, area);
-        c.rumble(g.motor_low, g.motor_high);
-        if (g.feedback == .heavy_hit) break;
+        c.rumble(g.feel.motor_low, g.feel.motor_high);
+        if (g.feel.feedback == .heavy_hit) break;
     }
-    try std.testing.expect(g.foes[0].hp == 0 and g.feedback == .heavy_hit);
+    try std.testing.expect(g.foes[0].hp == 0 and g.feel.feedback == .heavy_hit);
     try Pad.expectFelt(&g);
 
     Pad.connected = false;
     _ = c.readPad(sim.tick, Pad);
     try Pad.expectMotors(0, 0);
     const stopped = Pad.writes;
-    c.rumble(g.motor_low, g.motor_high);
+    c.rumble(g.feel.motor_low, g.feel.motor_high);
     try std.testing.expect(c.generic != null and Pad.writes == stopped);
 
     Pad.connected = true;
     _ = c.readPad(0.8, Pad);
     {
         defer c.stop();
-        c.rumble(g.motor_low, g.motor_high);
+        c.rumble(g.feel.motor_low, g.feel.motor_high);
         try Pad.expectFelt(&g);
     }
     try Pad.expectMotors(0, 0);
     for (0..60) |_| {
         g.update(Pad.sample(&c, 0, 0).input, area);
-        c.rumble(g.motor_low, g.motor_high);
+        c.rumble(g.feel.motor_low, g.feel.motor_high);
     }
-    try std.testing.expectEqual(@as(f32, 0), g.motor_low);
-    try std.testing.expectEqual(@as(f32, 0), g.motor_high);
+    try std.testing.expectEqual(@as(f32, 0), g.feel.motor_low);
+    try std.testing.expectEqual(@as(f32, 0), g.feel.motor_high);
     try Pad.expectMotors(0, 0);
 }
 
@@ -1160,17 +1188,17 @@ test "B launches on the first tick, holds through landing and releases without a
     var press = nativeFrame(raw, idle);
     c.runButton(&press, true);
     g.update(press.input, area);
-    try std.testing.expect(press.input.roll and g.action == .roll and g.pos.x > 0.09);
+    try std.testing.expect(press.input.roll and g.current.action == .roll and g.pos.x > 0.09);
     for (0..75) |_| {
         var held = Frame{ .input = .{ .move = sim.v(1, 0, 0) }, .dodge_down = true };
         c.runButton(&held, true);
         const before = g.pos;
-        const running = g.action == .idle;
+        const running = g.current.action == .idle;
         g.update(held.input, area);
         try std.testing.expect(held.input.run and !held.input.roll);
         if (running) try std.testing.expectApproxEqAbs(@import("hero_motion.zig").sprint_speed * sim.tick, g.pos.x - before.x, 0.00001);
     }
-    try std.testing.expect(g.action == .idle);
+    try std.testing.expect(g.current.action == .idle);
     var released = Frame{};
     c.runButton(&released, true);
     try std.testing.expect(!released.input.roll and !released.input.run);

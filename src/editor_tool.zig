@@ -1,4 +1,6 @@
 const prompts = @import("prompt_text.zig");
+const editor_history = @import("editor_history.zig");
+const editor_fields = @import("editor_fields.zig");
 const Icon = prompts.Icon;
 const std = @import("std");
 const rl = @import("raylib");
@@ -10,10 +12,10 @@ const wardrobe = @import("wardrobe.zig");
 const editor = @import("editor.zig");
 const Editor = editor.Editor;
 const Orbit = editor.Orbit;
-const Field = editor.Field;
+const Field = editor_fields.Field;
 const Menu = editor.Menu;
-const SceneRevision = editor.SceneRevision;
-const listed = editor.listed;
+const SceneRevision = editor_history.SceneRevision;
+const listed = editor_fields.listed;
 const start_id = editor.start_id;
 const settle_seconds = editor.settle_seconds;
 const editor_input = @import("editor_input.zig");
@@ -73,7 +75,6 @@ pub const BoxSelect = struct {
     }
 };
 
-// The placement under the cursor: the sphere the ray passes closest to the centre of, relative to its size.
 fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []pick_math.Bound, rebuild: bool) ?u32 {
     var near = pick_math.Nearest{};
     var location: ?u32 = null;
@@ -184,7 +185,7 @@ pub const Wheel = struct {
     amount: f32,
 
     fn edit(w: Wheel, p: *Placement, fields: []const Field) void {
-        if (w.field != .scale) return editor.FieldShift.apply(.{ .field = w.field, .delta = w.amount }, p, fields);
+        if (w.field != .scale) return editor_fields.FieldShift.apply(.{ .field = w.field, .delta = w.amount }, p, fields);
         if (listed(fields, .scale)) p.scale *= 1 + w.amount;
     }
 };
@@ -249,7 +250,7 @@ pub const Tool = struct {
     ground_hit: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
     pick_hit: ?struct { ray: rl.Ray, revision: SceneRevision, surface: ?V, id: ?u32 } = null,
     pick_bounds: std.ArrayListUnmanaged(pick_math.Bound) = .{},
-    pick_bounds_revision: ?editor.PlacementRevision = null,
+    pick_bounds_revision: ?editor_history.PlacementRevision = null,
 
     fn hitGround(t: *Tool, ray: rl.Ray, ground: *const terrain.Ground, target: pick_math.TerrainTarget) ?V {
         if (t.ground_hit) |hit| {
@@ -269,7 +270,7 @@ pub const Tool = struct {
         if (t.pick_hit) |hit| {
             if (std.meta.eql(revision, hit.revision) and std.meta.eql(ray, hit.ray) and std.meta.eql(surface, hit.surface)) return hit.id;
         }
-        const rebuild = !std.meta.eql(t.pick_bounds_revision, @as(?editor.PlacementRevision, revision.geometry));
+        const rebuild = !std.meta.eql(t.pick_bounds_revision, @as(?editor_history.PlacementRevision, revision.geometry));
         if (rebuild) {
             const count = e.map.placements.items.len;
             t.pick_bounds.resize(gpa, count) catch t.pick_bounds.clearRetainingCapacity();
@@ -323,7 +324,7 @@ pub const Tool = struct {
 
     fn moveDrag(t: *Tool, e: *Editor, dx: f32, dz: f32) void {
         const revision = e.sceneRevision().geometry;
-        const refresh_bounds = !e.ground_stale and std.meta.eql(t.pick_bounds_revision, @as(?editor.PlacementRevision, revision));
+        const refresh_bounds = !e.ground_stale and std.meta.eql(t.pick_bounds_revision, @as(?editor_history.PlacementRevision, revision));
         const bounds = if (refresh_bounds) t.pick_bounds.items else null;
         e.dragSelection(dx, dz, bounds, refreshDragBound);
         if (refresh_bounds and !e.ground_stale) t.pick_bounds_revision = e.sceneRevision().geometry;
@@ -435,12 +436,12 @@ pub const Tool = struct {
                         t.location_from = from;
                     }
                 } else if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
-                .ground, .cover, .shallows, .murk_shallows => if (hit) |h| {
+                .ground, .cover, .shallows => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
                     t.stamp(e, h, in.shift);
                 },
-                .water, .murkwater => if (hit) |h| try e.pour(h.x, h.z, if (in.shift) null else e.armed.waterKind()),
+                .water => |kind| if (hit) |h| try e.pour(h.x, h.z, if (in.shift) null else kind),
                 .start => if (hit) |h| try e.placeStart(h.x, h.z),
                 .area_border => unreachable,
                 .none, .floor => if (t.hover) |id| {
@@ -465,12 +466,7 @@ pub const Tool = struct {
             else => try e.perform(comptime world.sameTag(editor.Action, key) orelse @compileError("entry key " ++ @tagName(key) ++ " has no handler"), null),
         };
         if (in.has(.focus)) try e.perform(comptime world.sameTag(editor.Action, editor_input.Key.focus).?, null);
-        if (in.look_pressed) t.right_press = if (in.over_ui) null else in.mouse;
-        if (t.right_press) |p| {
-            if (dragged(in.mouse.x - p.x, in.mouse.y - p.y)) t.right_press = null;
-        }
-        if (in.look_released and t.right_press != null) {
-            t.right_press = null;
+        if (t.rightClicked(in)) {
             const idle = t.drag == null and t.box == null and !t.painting;
             if (idle and !in.over_ui) {
                 try t.endWheel(e);
@@ -503,6 +499,17 @@ pub const Tool = struct {
         return .none;
     }
 
+    fn rightClicked(t: *Tool, in: Input) bool {
+        if (in.look_pressed) t.right_press = if (in.over_ui) null else in.mouse;
+        if (t.right_press) |press| {
+            if (dragged(in.mouse.x - press.x, in.mouse.y - press.y)) t.right_press = null;
+        }
+        if (!in.look_released) return false;
+        const clicked = t.right_press != null;
+        t.right_press = null;
+        return clicked;
+    }
+
     fn clearBorder(t: *Tool) void {
         if (t.border != .begin) t.setBorder(.begin);
     }
@@ -529,12 +536,7 @@ pub const Tool = struct {
         if (sessionKey(in)) |request| return .{ .session = request };
         if (in.has(.preview)) return .preview;
         if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel);
-        if (in.look_pressed) t.right_press = if (in.over_ui) null else in.mouse;
-        if (t.right_press) |press| {
-            if (dragged(in.mouse.x - press.x, in.mouse.y - press.y)) t.right_press = null;
-        }
-        const rename = in.look_released and t.right_press != null and t.border == .begin;
-        if (in.look_released) t.right_press = null;
+        const rename = t.rightClicked(in) and t.border == .begin;
         const cursor = t.cursor orelse return .none;
         const point: world.area_map.Point = .{ cursor.x, cursor.z };
         if (rename) {
@@ -1164,7 +1166,7 @@ test "the shallows brushes paint level ground, recolor it and erase with undo" {
     var t = Tool{};
     defer t.deinit();
     e.brush.radius = 0.25;
-    e.arm(.shallows);
+    e.arm(.{ .shallows = .clear });
     var in = frameAt(0.25, 0.25, .{ .x = 100, .y = 100 });
     in.pressed = true;
     in.down = true;
@@ -1183,7 +1185,7 @@ test "the shallows brushes paint level ground, recolor it and erase with undo" {
     try paths.start(ground, shallow, false);
     try testing.expect(try paths.reach(dry, null));
     try testing.expectEqual(shallow, paths.next[dry]);
-    e.arm(.murk_shallows);
+    e.arm(.{ .shallows = .murkwater });
     _ = try t.update(&e, in);
     try t.finishGesture(&e);
     try testing.expectEqual(terrain.WaterKind.murkwater, e.groundNow().shallowsAt(0.25, 0.25).?.kind);
@@ -1204,7 +1206,7 @@ test "the murkwater tool fills, converts and drains a single pond with undo" {
     defer t.deinit();
     terrain.paint(&e.map, -2, 2, -2, 2, -1);
     terrain.paint(&e.map, 5, 7, -2, 2, -1);
-    e.arm(.murkwater);
+    e.arm(.{ .water = .murkwater });
     var in = frameAt(0.25, 0.25, .{ .x = 100, .y = 100 });
     in.pressed = true;
     _ = try t.update(&e, in);
@@ -1215,14 +1217,14 @@ test "the murkwater tool fills, converts and drains a single pond with undo" {
     try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
     try testing.expect(!e.groundNow().wet(5.75, 0.25));
     const height = e.groundNow().surfaceY(0.25, 0.25);
-    e.arm(.water);
+    e.arm(.{ .water = .clear });
     _ = try t.update(&e, in);
     try testing.expectEqual(@as(i8, 0), e.map.terrain.water[cell]);
     try testing.expectEqual(@as(i8, 0), e.map.terrain.water[far_bank]);
     try testing.expectEqual(height, e.groundNow().surfaceY(0.25, 0.25));
     _ = try e.undo();
     try testing.expectEqual(murkwater, e.map.terrain.water[far_bank]);
-    e.arm(.murkwater);
+    e.arm(.{ .water = .murkwater });
     in.shift = true;
     _ = try t.update(&e, in);
     try testing.expect(!e.groundNow().wet(-1.25, 1.25));
@@ -1244,7 +1246,7 @@ test "filling the Undercroft pool from the editor leaves the chamber floor dry" 
     try testing.expectEqual(@as(i8, 0), e.map.terrain.levels[chamber]);
     var input = frameAt(x, z, .{ .x = 100, .y = 100 });
     input.pressed = true;
-    e.arm(.water);
+    e.arm(.{ .water = .clear });
     _ = try t.update(&e, input);
     try testing.expectEqual(@as(i8, 0), e.map.terrain.water[pool]);
     try testing.expect(e.groundNow().wet(x, z));
@@ -1252,7 +1254,7 @@ test "filling the Undercroft pool from the editor leaves the chamber floor dry" 
     const taken = e.history.entries.items.len;
     _ = try t.update(&e, input);
     try testing.expectEqual(taken, e.history.entries.items.len);
-    e.arm(.murkwater);
+    e.arm(.{ .water = .murkwater });
     _ = try t.update(&e, input);
     try testing.expectEqual(terrain.WaterKind.murkwater.store(0), e.map.terrain.water[pool]);
     for (&e.map.terrain.water, &e.map.terrain.levels) |water, level| {

@@ -162,8 +162,7 @@ fn bump(t: f32, lo: f32, hi: f32) f32 {
     return calc.window(t, lo, mid, mid, hi);
 }
 
-// Soulslike's shoulder-to-wrist rotation chain, mirrored into the paper rig's
-// sword-side +X and evaluated at this character's arm lengths.
+// Soulslike's shoulder-to-wrist rotation chain, mirrored to sword-side +X at this character's arm lengths.
 const SwordArm = struct {
     shoulder: rl.Matrix,
     elbow: f32,
@@ -183,8 +182,7 @@ const SwordArm = struct {
         const elbow = rl.math.vector3Add(socket, transform(v(0, -upper_arm_length, 0), upper));
         const hand = rl.math.vector3Add(rl.math.vector3Add(elbow, transform(v(0, -forearm_length, 0), fore)), transform(v(0, -0.065, 0.008), wrist));
         const held = mul(rx(a.grip_turn), wrist);
-        // Retarget the resting grip in wrist space so the recovery can cross
-        // the back of the body without interpolating opposing blade directions.
+        // Retarget the resting grip in wrist space so the recovery never interpolates opposing blade directions.
         const inverse_rest = mul(rz(-9), rx(6));
         const rest_axis = transform(carry.axis(), inverse_rest);
         const dir = rl.math.vector3Normalize(transform(rl.math.vector3Lerp(rest_axis, blade_axis, weight), held));
@@ -290,7 +288,6 @@ pub fn posePoint(local: V, tilt: f32) V {
     return calc.Rotation.of(tilt).pitchAbout(local, pitch_pivot_y);
 }
 
-// How far past a body's girth the heavy's edge still connects.
 const edge_slop: f32 = 0.13;
 
 pub const CuttingEdge = struct {

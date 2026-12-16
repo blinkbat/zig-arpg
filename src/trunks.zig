@@ -43,7 +43,6 @@ pub const Lean = struct {
         return l.apply(v(xz.x, d.y, xz.y));
     }
 
-    // The local x, y and z axes of something `scale` times its size, turned and then leaned.
     pub fn axes(l: Lean, turn: masonry.Turn, scale: f32) [3]V {
         return .{ l.afterTurn(turn, v(scale, 0, 0)), l.apply(v(0, scale, 0)), l.afterTurn(turn, v(0, 0, scale)) };
     }
@@ -93,7 +92,6 @@ pub const apothem_ratio: f32 = @import("calc.zig").apothem(rim.len);
 pub const rim = [_]V{ v(1, 0, corner), v(corner, 0, 1), v(-corner, 0, 1), v(-1, 0, corner), v(-1, 0, -corner), v(-corner, 0, -1), v(corner, 0, -1), v(1, 0, -corner) };
 pub const diagonal: f32 = 1.0 / std.math.sqrt2;
 
-// One outward normal per pair of opposite rim faces.
 pub const normals = blk: {
     var out: [rim.len / 2]V = undefined;
     for (&out, rim[0..out.len], rim[1 .. out.len + 1]) |*n, a, b| {
@@ -103,14 +101,12 @@ pub const normals = blk: {
     break :blk out;
 };
 
-// How far out (dx, dz) lies in units of the octagon's apothem.
 pub fn gauge(dx: f32, dz: f32) f32 {
     var most: f32 = 0;
     for (normals) |n| most = @max(most, @abs(dx * n.x + dz * n.z));
     return most;
 }
 
-// The unit octagon's support along (dx, dz).
 pub fn support(dx: f32, dz: f32) f32 {
     var most: f32 = 0;
     for (rim[0 .. rim.len / 2]) |p| most = @max(most, @abs(dx * p.x + dz * p.z));
@@ -178,8 +174,7 @@ pub fn grow(t: Tree, shared: gen.Recipes) Growth {
     return .{ .trunk = limb, .prng = prng, .seed = seed, .sample = sample, .leaf_sample = leaves, .bearing = bearing };
 }
 
-// The basal flare contains the entire bole at walking height. Bending and leaning resume above it and never droop back into it.
-// Its horizontal octagon is consequently the exact standing-body projection for every recipe.
+// The flare contains the whole bole at walking height, so its octagon is the exact standing-body projection.
 fn pin(t: Tree, limb: *Limb) void {
     limb.nodes[0].p = v(t.x, masonry.floor_y, t.z);
     limb.nodes[0].r = t.footRadius();
@@ -248,7 +243,6 @@ const Stem = struct {
     taper_start: f32,
     taper_end: f32,
 
-    // Returns the final azimuth after the bole has wandered up from the flare.
     fn climb(stem: Stem, trunk: *Limb, t: Tree, r: Random, base: V, length: f32, azimuth_start: f32, tilt_start: f32) f32 {
         var azimuth = azimuth_start;
         var tilt = tilt_start;

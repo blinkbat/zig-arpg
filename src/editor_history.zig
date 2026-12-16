@@ -1,0 +1,110 @@
+const std = @import("std");
+const scripting = @import("script.zig");
+const world = @import("world.zig");
+const arena = @import("arena.zig");
+const wardrobe = @import("wardrobe.zig");
+
+const terrain = arena.terrain;
+const Placement = world.Placement;
+const gpa = world.gpa;
+
+pub const Record = struct { id: u32, placement: ?Placement };
+pub const Header = struct { floor_w: f32, floor_d: f32, start: world.Start };
+pub const PlacementRevision = struct { placements: u64, ground: u64 };
+pub const SceneRevision = struct { geometry: PlacementRevision, actors: u64, start: world.Start };
+pub const LookChange = struct { before: wardrobe.Looks, after: wardrobe.Looks };
+pub const CellEdit = struct { index: terrain.CellId, layer: terrain.Grid.Layer, before: i8, after: i8 };
+
+pub const Stroke = struct {
+    before: *terrain.Grid,
+    rows: std.EnumArray(terrain.Grid.Layer, std.StaticBitSet(terrain.side)) = .initFill(.initEmpty()),
+
+    pub fn remember(s: *Stroke, grid: *const terrain.Grid, layer: terrain.Grid.Layer, j: usize) void {
+        const rows = s.rows.getPtr(layer);
+        if (rows.isSet(j)) return;
+        switch (layer) {
+            inline else => |l| @memcpy(terrain.row(&@field(s.before, @tagName(l)), j), terrain.row(&@field(grid, @tagName(l)), j)),
+        }
+        rows.set(j);
+    }
+};
+
+pub const Entry = struct {
+    before: []Record = &.{},
+    after: []Record = &.{},
+    header_before: ?Header = null,
+    header_after: ?Header = null,
+    title: ?struct { before: world.Name, after: world.Name } = null,
+    looks: ?LookChange = null,
+    terrain: ?[]CellEdit = null,
+    script: ?scripting.Script = null,
+    areas: ?world.area_map.Set = null,
+    before_revision: u64 = 0,
+    after_revision: u64 = 0,
+
+    pub fn touchesMap(e: Entry) bool {
+        return e.touchesGeometry() or e.title != null or e.script != null or e.areas != null;
+    }
+
+    pub fn touchesGeometry(e: Entry) bool {
+        return e.before.len > 0 or e.after.len > 0 or e.header_before != null or e.header_after != null or e.terrain != null;
+    }
+
+    pub fn deinit(e: Entry) void {
+        gpa.free(e.before);
+        gpa.free(e.after);
+        if (e.terrain) |t| gpa.free(t);
+        if (e.script) |s| {
+            var stored = s;
+            stored.deinit();
+        }
+        if (e.areas) |s| {
+            var stored = s;
+            stored.deinit();
+        }
+    }
+};
+
+pub const History = struct {
+    entries: std.ArrayListUnmanaged(Entry) = .{},
+    cursor: usize = 0,
+    map_revision: u64 = 0,
+    latest_revision: u64 = 0,
+    saved_revision: ?u64 = 0,
+    const limit = 512;
+
+    pub fn deinit(h: *History) void {
+        for (h.entries.items) |e| e.deinit();
+        h.entries.deinit(gpa);
+        h.* = .{};
+    }
+
+    pub fn push(h: *History, e: Entry) !void {
+        try h.reserve();
+        h.pushAssumeCapacity(e);
+    }
+
+    pub fn reserve(h: *History) !void {
+        try h.entries.ensureTotalCapacity(gpa, @min(h.cursor + 1, limit));
+    }
+
+    pub fn pushAssumeCapacity(h: *History, e: Entry) void {
+        for (h.entries.items[h.cursor..]) |old| old.deinit();
+        h.entries.shrinkRetainingCapacity(h.cursor);
+        if (h.entries.items.len == limit) {
+            h.entries.items[0].deinit();
+            _ = h.entries.orderedRemove(0);
+        }
+        var entry = e;
+        if (e.touchesMap()) {
+            entry.before_revision = h.map_revision;
+            entry.after_revision = h.latest_revision + 1;
+        }
+        h.entries.appendAssumeCapacity(entry);
+        if (e.touchesMap()) {
+            h.latest_revision = entry.after_revision;
+            h.map_revision = entry.after_revision;
+        }
+        h.cursor = h.entries.items.len;
+    }
+};

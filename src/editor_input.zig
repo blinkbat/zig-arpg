@@ -2,7 +2,6 @@ const std = @import("std");
 const rl = @import("raylib");
 const controls = @import("controls.zig");
 
-// One frame of mouse and keyboard, sampled by the caller so the editor's rules stay testable.
 pub const Input = struct {
     camera: rl.Camera3D,
     filter: @import("retro.zig").Settings = .{},

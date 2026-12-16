@@ -32,9 +32,31 @@ const DebugRow = union(enum) { toggle: DebugOption, filter, clock, warp, back };
 const pause_rows: []const Row = &.{ .start, .controls, .editor, .main_menu, .debug };
 const title_rows: []const Row = &.{ .continue_game, .start, .controls, .editor, .quit, .debug };
 const SlotMode = enum { new_game, continue_game };
-const Launch = struct { mode: SlotMode, slot: saves.Slot };
+pub const Launch = union(enum) {
+    start_empty: saves.Slot,
+    replace: saves.Slot,
+    continue_game: saves.Slot,
+
+    pub fn activeSlot(launch: Launch) saves.ActiveSlot {
+        return switch (launch) {
+            .start_empty => |slot| .{ .slot = slot, .publication = .create },
+            .replace, .continue_game => |slot| .{ .slot = slot, .publication = .replace },
+        };
+    }
+};
+const ReplaceChoice = enum(usize) {
+    start,
+    cancel,
+
+    fn label(choice: ReplaceChoice) [:0]const u8 {
+        return switch (choice) {
+            .start => "Start New Game",
+            .cancel => "Cancel",
+        };
+    }
+};
+const replace_choices = std.enums.values(ReplaceChoice);
 const debug_rows = [_]DebugRow{ .{ .toggle = .coordinates }, .filter, .{ .toggle = .performance }, .{ .toggle = .watch }, .clock, .warp, .back };
-// Warping needs a game in progress.
 const title_debug_rows = rows: {
     var rows: []const DebugRow = &.{};
     for (debug_rows) |row| {
@@ -271,6 +293,7 @@ pub const State = struct {
 
     pub fn cancelInteraction(s: *State) void {
         s.drag = null;
+        s.character.cancelInteraction();
         s.vertical = .{};
         s.resetDial();
     }
@@ -291,16 +314,18 @@ pub const State = struct {
         s.character = .{ .page = page };
     }
 
-    pub fn openProgression(s: *State, g: *const Game, input: MenuInput) void {
-        if (s.screen == .playing and input.panel and g.atCrystal()) s.showCharacter(.passives);
+    pub fn openCrystal(s: *State, g: *const Game) bool {
+        if (s.screen != .playing or !g.atCrystal()) return false;
+        s.showCharacter(.crystal);
+        return true;
     }
 
-    pub fn updateCharacter(s: *State, g: *Game, input: MenuInput, pointer: rl.Vector2, size: rl.Vector2, dt: f32) void {
-        if (input.pause and s.character_from == .playing) {
+    pub fn updateCharacter(s: *State, g: *Game, frame: controls.Frame, size: rl.Vector2, dt: f32) void {
+        if (frame.menu.pause and s.character.page.isTome() and s.character_from == .playing) {
             s.character_from = .paused;
             s.selected = .start;
         }
-        if (s.character.update(g, input, pointer, size, dt)) s.screen = s.character_from;
+        if (s.character.update(g, frame, size, &s.filter, dt)) s.screen = s.character_from;
     }
 
     pub fn update(s: *State, input: MenuInput, pad: bool, pointer: rl.Vector2, size: rl.Vector2, dt: f32) bool {
@@ -422,7 +447,7 @@ pub const State = struct {
     }
 
     fn slotRows(s: *const State) usize {
-        return if (s.replace_slot != null) 2 else saves.count + 1;
+        return if (s.replace_slot != null) replace_choices.len else saves.count + 1;
     }
 
     fn updateSlots(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View) void {
@@ -431,17 +456,17 @@ pub const State = struct {
         const selection = layout.selectRow(s.slot_row, n, input, pad, mouse);
         s.slot_row = selection.row.?;
         const activate = input.confirm or selection.clicked;
-        const back = input.backRequested() or (activate and s.slot_row == n - 1);
         if (s.replace_slot) |slot| {
-            if (back) {
+            const choice: ReplaceChoice = @enumFromInt(s.slot_row);
+            if (input.backRequested() or (activate and choice == .cancel)) {
                 s.replace_slot = null;
                 s.slot_row = @intFromEnum(slot);
             } else if (activate) {
-                s.launch = .{ .mode = .new_game, .slot = slot };
+                s.launch = .{ .replace = slot };
             }
             return;
         }
-        if (back) {
+        if (input.backRequested() or (activate and s.slot_row == saves.count)) {
             s.screen = .title;
             return;
         }
@@ -451,13 +476,13 @@ pub const State = struct {
         s.slot_error = null;
         switch (s.slot_mode) {
             .continue_game => if (status == .ready) {
-                s.launch = .{ .mode = .continue_game, .slot = slot };
+                s.launch = .{ .continue_game = slot };
             },
             .new_game => if (status == .empty) {
-                s.launch = .{ .mode = .new_game, .slot = slot };
+                s.launch = .{ .start_empty = slot };
             } else {
                 s.replace_slot = slot;
-                s.slot_row = 1;
+                s.slot_row = @intFromEnum(ReplaceChoice.cancel);
             },
         }
     }
@@ -607,8 +632,10 @@ pub const State = struct {
         else rowName(if (s.slot_mode == .new_game) .start else .continue_game, true);
         box.drawHeading(font, title, box.panel_width);
         if (s.replace_slot != null) {
-            Layout.drawRow(box.rowAt(0), font, "Start New Game", s.slot_row == 0);
-            Layout.drawRow(box.rowAt(1), font, "Cancel", s.slot_row == 1);
+            for (replace_choices) |choice| {
+                const row = @intFromEnum(choice);
+                Layout.drawRow(box.rowAt(row), font, choice.label(), s.slot_row == row);
+            }
         } else {
             for (s.slots, 0..) |status, i| {
                 const slot: saves.Slot = @enumFromInt(i);
@@ -748,21 +775,28 @@ test "coordinates toggle from the pause menu survives resuming play" {
     try std.testing.expect(s.screen == .playing and s.debug_options.contains(.coordinates));
 }
 
-test "the progression shortcut opens only while resting in play" {
+test "the crystal menu opens when seated and backing out of a submenu stays seated" {
     const area = try @import("arena.zig").testArena();
     defer area.destroy();
     var g = Game.fresh(area);
     var s = State{ .screen = .playing };
-    s.openProgression(&g, .{ .panel = true });
+    try std.testing.expect(!s.openCrystal(&g));
     try std.testing.expectEqual(Screen.playing, s.screen);
     const zero = @import("game.zig").zero;
     g.resting = .{ .crystal = 0, .from = zero, .seat = zero, .face_from = zero, .face_to = zero, .age = 8, .renewed = true };
     s.screen = .paused;
-    s.openProgression(&g, .{ .panel = true });
+    try std.testing.expect(!s.openCrystal(&g));
     try std.testing.expectEqual(Screen.paused, s.screen);
     s.screen = .playing;
-    s.openProgression(&g, .{ .panel = true });
-    try std.testing.expect(s.screen == .character and s.character.page == .passives);
+    try std.testing.expect(s.openCrystal(&g));
+    try std.testing.expect(s.screen == .character and s.character.page == .crystal);
+    s.updateCharacter(&g, .{ .menu = .{ .confirm = true } }, min_window, 0.25);
+    try std.testing.expectEqual(character_view.Page.passives, s.character.page);
+    s.updateCharacter(&g, .{ .menu = .{ .back = true } }, min_window, 0.25);
+    try std.testing.expect(s.character.page == .crystal and g.atCrystal());
+    s.updateCharacter(&g, .{ .menu = .{ .back = true } }, min_window, 0.25);
+    try std.testing.expect(s.screen == .playing and g.resting.?.rising != null);
+    try std.testing.expect(!s.openCrystal(&g));
 }
 
 test "the Tome shortcut returns to play or opens the game menu on Select" {
@@ -774,15 +808,15 @@ test "the Tome shortcut returns to play or opens the game menu on Select" {
     _ = s.update(.{ .tome = true }, true, pointer, min_window, 0);
     try std.testing.expect(s.screen == .character and s.character.page == .stats);
     s.character.opacity = 1;
-    s.updateCharacter(&g, .{ .tome = true }, pointer, min_window, 0.2);
+    s.updateCharacter(&g, .{ .menu = .{ .tome = true }, .pointer = pointer }, min_window, 0.2);
     try std.testing.expectEqual(Screen.playing, s.screen);
     _ = s.update(.{ .tome = true }, true, pointer, min_window, 0);
     s.character.opacity = 1;
-    s.updateCharacter(&g, .{ .pause = true }, pointer, min_window, 0.2);
+    s.updateCharacter(&g, .{ .menu = .{ .pause = true }, .pointer = pointer }, min_window, 0.2);
     try std.testing.expect(s.screen == .paused and s.selected == .start);
     _ = s.update(.{ .tome = true }, true, pointer, min_window, 0);
     s.character.opacity = 1;
-    s.updateCharacter(&g, .{ .back = true }, pointer, min_window, 0.2);
+    s.updateCharacter(&g, .{ .menu = .{ .back = true }, .pointer = pointer }, min_window, 0.2);
     try std.testing.expectEqual(Screen.paused, s.screen);
 }
 
@@ -819,13 +853,19 @@ test "new game and continue select separate slots and replacing asks for confirm
     _ = s.update(select, true, pos, min_window, 0);
     try std.testing.expectEqual(@as(usize, 1), s.slot_row);
     _ = s.update(select, true, pos, min_window, 0);
-    try std.testing.expectEqual(Launch{ .mode = .new_game, .slot = .two }, s.launch.?);
+    try std.testing.expectEqual(Launch{ .start_empty = .two }, s.launch.?);
+    try std.testing.expectEqual(saves.ActiveSlot{ .slot = .two, .publication = .create }, s.launch.?.activeSlot());
     s.launch = null;
     _ = s.update(.{ .up = true }, true, pos, min_window, 0);
     _ = s.update(select, true, pos, min_window, 0);
     try std.testing.expectEqual(saves.Slot.one, s.replace_slot.?);
-    try std.testing.expectEqual(@as(usize, 1), s.slot_row);
+    try std.testing.expectEqual(@intFromEnum(ReplaceChoice.cancel), s.slot_row);
     try std.testing.expect(s.launch == null);
+    _ = s.update(.{ .up = true }, true, pos, min_window, 0);
+    _ = s.update(select, true, pos, min_window, 0);
+    try std.testing.expectEqual(Launch{ .replace = .one }, s.launch.?);
+    try std.testing.expectEqual(saves.ActiveSlot{ .slot = .one, .publication = .replace }, s.launch.?.activeSlot());
+    s.launch = null;
     _ = s.update(.{ .back = true }, true, pos, min_window, 0);
     try std.testing.expect(s.replace_slot == null);
     _ = s.update(.{ .back = true }, true, pos, min_window, 0);
@@ -833,7 +873,8 @@ test "new game and continue select separate slots and replacing asks for confirm
     _ = s.update(select, true, pos, min_window, 0);
     try std.testing.expectEqual(@as(usize, 0), s.slot_row);
     _ = s.update(select, true, pos, min_window, 0);
-    try std.testing.expectEqual(Launch{ .mode = .continue_game, .slot = .one }, s.launch.?);
+    try std.testing.expectEqual(Launch{ .continue_game = .one }, s.launch.?);
+    try std.testing.expectEqual(saves.ActiveSlot{ .slot = .one, .publication = .replace }, s.launch.?.activeSlot());
 }
 
 test "debug menu centers its own rows and accepts clicks at their displayed positions" {

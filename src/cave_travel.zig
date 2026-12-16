@@ -9,6 +9,7 @@ const lighting = @import("lighting.zig");
 const wardrobe = @import("wardrobe.zig");
 const hud = @import("hud.zig");
 const calc = @import("calc.zig");
+const hero_action = @import("hero_action.zig");
 const Routes = @import("arena_navigation.zig").Routes;
 pub const allocator = world.gpa;
 
@@ -237,8 +238,7 @@ pub const Travel = struct {
     }
 
     pub fn checkpointLinks(t: *const Travel, caves: []const sim.Cave) !Returns {
-        const links = if (t.current) |here| &here.returns else &t.root_returns;
-        return links.forCheckpoint(caves);
+        return t.returnLinks().forCheckpoint(caves);
     }
 
     pub fn checkpointReturnMaps(t: *const Travel, root_name: []const u8, current: *const Returns) ![]const ReturnMap {
@@ -304,7 +304,7 @@ pub const Travel = struct {
         t.last_crystal = .{ .visit = t.current };
     }
 
-    pub fn run(t: *Travel, d: *driver.Driver, g: *sim.Game, phase: *f32, dt: f32, input: sim.Input, advance_clock: bool, root: *const world.World, area: *arena.Arena) void {
+    pub fn run(t: *Travel, d: *driver.Driver, g: *sim.Game, phase: *f32, dt: f32, input: hero_action.Input, advance_clock: bool, root: *const world.World, area: *arena.Arena) void {
         d.run(g, phase, dt, input, advance_clock, t.map(root), area);
         if (g.resting != null and g.state == .playing) t.rememberCrystal();
         t.begin(g);
@@ -361,7 +361,6 @@ pub const Travel = struct {
         return .{ .next = visit, .created = visit };
     }
 
-    // Debug travel straight to clear ground beside a crystal on any map, loading it if needed.
     pub fn warp(t: *Travel, g: *sim.Game, destination: []const u8, crystal: sim.V, phase: f32, root: *const world.World, root_name: []const u8, store: world.Store, renderer: ?*lighting.Renderer, area: *arena.Arena) !void {
         if (g.state != .playing) return error.TravelerUnavailable;
         const found = try t.visitFor(destination, root_name, store);
@@ -371,20 +370,19 @@ pub const Travel = struct {
             area.playtestStartNear(seat) orelse return error.BlockedStart
         else arrived: {
             const arrival = try t.swapMap(g, found.next, root, .{ .seat = seat }, renderer, area);
-            showReturns(g, if (found.next) |visit| &visit.returns else &t.root_returns);
+            showReturns(g, t.returnsOf(found.next));
             if (found.created) |visit| t.visits.appendAssumeCapacity(visit);
             t.current = found.next;
             break :arrived arrival.landing.?;
         };
         g.resting = null;
-        g.holdForScript();
         arrive(g, landing, calc.dirXZ(landing, crystal));
         driver.prime(g, phase, area);
     }
 
     fn cross(t: *Travel, g: *sim.Game, at: sim.cave_model.Site, phase: f32, root: *const world.World, root_name: []const u8, store: world.Store, renderer: ?*lighting.Renderer, area: *arena.Arena) !void {
         const here = t.current;
-        const from = if (here) |visit| &visit.returns else &t.root_returns;
+        const from = t.returnsOf(here);
         const back = from.source(&at);
         var created: ?*Visit = null;
         errdefer if (created) |visit| visit.destroy();
@@ -418,7 +416,7 @@ pub const Travel = struct {
         } else {
             arrive(g, local_start orelse area.heroStart(), sim.facingOf(area.heroStartYaw()));
         }
-        const links = if (next) |visit| &visit.returns else &t.root_returns;
+        const links = t.returnsOf(next);
         if (at.id != world.unplaced_id) links.remember(door_id, if (door_id) |id| DoorAnchor.capture(next_map, id) else null, .{
             .map = world.boundedName(t.name(root_name)),
             .door = at.id,
@@ -432,6 +430,7 @@ pub const Travel = struct {
     }
 
     fn arrive(g: *sim.Game, pos: sim.V, face: sim.V) void {
+        g.holdForScript();
         g.pos = pos;
         g.face = face;
         g.script.resetLocationTracking();
@@ -439,12 +438,19 @@ pub const Travel = struct {
         g.climb = null;
         g.vision.climbing = false;
         g.fall = 0;
-        g.velocity = sim.zero;
+    }
+
+    fn returnsOf(t: *Travel, visit: ?*Visit) *Returns {
+        return if (visit) |place| &place.returns else &t.root_returns;
+    }
+
+    fn parkedSlot(t: *Travel, visit: ?*Visit) *?*Parked {
+        return if (visit) |place| &place.parked else &t.root_game;
     }
 
     fn swapMap(t: *Travel, g: *sim.Game, next: ?*Visit, root: *const world.World, arrival: Arrival, renderer: ?*lighting.Renderer, area: *arena.Arena) !arena.Arena.PlayableArrival {
-        const source_slot = if (t.current) |visit| &visit.parked else &t.root_game;
-        const next_slot = if (next) |visit| &visit.parked else &t.root_game;
+        const source_slot = t.parkedSlot(t.current);
+        const next_slot = t.parkedSlot(next);
         std.debug.assert(source_slot.* == null);
         const state = try allocator.create(Parked);
         errdefer allocator.destroy(state);
@@ -479,6 +485,10 @@ pub const Travel = struct {
             allocator.destroy(saved);
         } else g.reset(area);
         g.takeTraveler(&state.game);
+        state.game.bud = null;
+        state.game.fading_bud = null;
+        g.map_name = if (next) |visit| visit.name else null;
+        g.seatBud(area);
         return landing;
     }
 
@@ -495,7 +505,6 @@ pub const Travel = struct {
     }
 };
 
-// The camera side of a crystal, so the warped hero stands in view of it.
 fn crystalSeat(crystal: sim.V) sim.V {
     return sim.v(crystal.x, crystal.y, crystal.z + @import("crystal.zig").seat_gap);
 }
@@ -587,7 +596,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     g.restoreCharacter(character);
     g.stamina = 1;
     g.rest = 0.25;
-    g.ailments.bleeding = 2;
+    g.ailments.bleed.remaining = 2;
     g.ailments.spurt = 0.25;
     g.sprint_exhausted = true;
     g.compact_body = true;
@@ -616,7 +625,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expectEqual(@as(u16, 30), g.souls);
     try std.testing.expectEqualDeep(character, g.character());
     try std.testing.expect(g.stamina == 1 and g.rest == 0.25 and g.sprint_exhausted and !g.compact_body);
-    try std.testing.expect(g.ailments.bleeding == 2 and g.ailments.spurt == 0.25);
+    try std.testing.expect(g.ailments.bleed.remaining == 2 and g.ailments.spurt == 0.25);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(?usize, 0), g.cave_request);
     const leave = g.caves.constSlice()[0].at;
@@ -636,7 +645,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expectEqual(entered_from, g.pos);
     try std.testing.expect(g.rest == 0 and !g.sprint_exhausted and !g.compact_body);
     try std.testing.expectEqual(@as(u16, 35), g.souls);
-    try std.testing.expectEqual(sim.Weapon.staff, g.weapon());
+    try std.testing.expectEqual(hero_action.Weapon.staff, g.weapon());
     try std.testing.expect(g.passives.has(.intelligence) and g.memorized == .firebolt);
     try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[1].hp);
 
@@ -704,8 +713,9 @@ test "the death fade returns to a clear crystal even when a cave-in blocks the o
     try travel.cross(&g, g.caves.constSlice()[0].at, phase, &root, world.cave_fixture, store, null, area);
     try std.testing.expect(area.underground() and g.respawn == null);
     g.hp = 0;
-    g.state = .dead;
     g.souls = 25;
+    g.update(.{}, area);
+    const bud = g.localBud() orelse return error.MissingSoulBud;
     while (g.fallProgress() < 1) travel.run(&stepper, &g, &phase, driver.frame_dt, .{}, false, &root, area);
     try std.testing.expect(!travel.busy());
     for (0..60) |_| {
@@ -719,6 +729,24 @@ test "the death fade returns to a clear crystal even when a cave-in blocks the o
     try std.testing.expectEqual(seat.face, g.face);
     try std.testing.expectEqual(@as(u32, 0), g.souls);
     try std.testing.expectEqual(@as(f32, 0), g.fallProgress());
+    try std.testing.expect(g.localBud() == null and g.bud != null);
+    try travel.cross(&g, g.caves.constSlice()[0].at, phase, &root, world.cave_fixture, store, null, area);
+    try std.testing.expectEqual(bud.pos, g.localBud().?.pos);
+    g.pos = bud.pos;
+    g.update(.{ .interact = true }, area);
+    try std.testing.expectEqual(@as(u16, 25), g.souls);
+    try std.testing.expect(g.bud == null);
+
+    g.hp = 0;
+    g.update(.{}, area);
+    try std.testing.expectEqual(@as(u16, 25), g.localBud().?.souls);
+    travel.rise(&g, phase, &root, null, area);
+    g.hp = 0;
+    g.update(.{}, area);
+    try std.testing.expect(g.bud == null);
+    travel.rise(&g, phase, &root, null, area);
+    try travel.cross(&g, g.caves.constSlice()[0].at, phase, &root, world.cave_fixture, store, null, area);
+    try std.testing.expect(g.bud == null and g.localBud() == null);
 }
 
 test "a debug warp lands facing a crystal on another map and back on the root map" {
@@ -750,9 +778,9 @@ test "a debug warp lands facing a crystal on another map and back on the root ma
     try std.testing.expectEqual(away_start, area.heroStart());
     g.rise(area);
     try std.testing.expectEqual(away_start, g.pos);
-    g.action = .roll;
+    g.current.action = .roll;
     try travel.warp(&g, away_name, far, 0, &root, world.cave_fixture, store, null, area);
-    try std.testing.expect(g.action == .idle);
+    try std.testing.expect(g.current.action == .idle);
     g.state = .dead;
     g.hp = 0;
     try std.testing.expectError(error.TravelerUnavailable, travel.warp(&g, world.cave_fixture, home, 0, &root, world.cave_fixture, store, null, area));
@@ -833,7 +861,7 @@ test "the coast entrance reaches the first sword cave and returns without a new 
     try std.testing.expectEqual(saved, g.character());
     try std.testing.expectEqual(@as(u8, 1), g.life_flasks);
     try std.testing.expectEqual(@as(u8, 0), g.mana_flasks);
-    try std.testing.expectEqual(sim.Flask.mana, g.selected_flask);
+    try std.testing.expectEqual(hero_action.Flask.mana, g.selected_flask);
     const cave = try area.arrivalDoor(travel.map(&root).namedDoor("entrance").?);
     try std.testing.expectEqual(cave.landing(), g.pos);
     try std.testing.expect(g.script.wake == null);
@@ -869,7 +897,10 @@ test "target doors support local travel and return without resetting map state" 
     const store = world.Store{ .root = null };
     g.caves.slice()[1].hp = 0;
     g.time = 9;
+    g.current.chain = @import("hero_action.zig").chain_window;
+    g.queue.action = .swing;
     try travel.cross(&g, west, 0, &root, world.cave_fixture, store, null, area);
+    try std.testing.expect(g.current.chain == 0 and g.queue.action == .idle);
     try std.testing.expectEqual(east.landing(), g.pos);
     try travel.cross(&g, east, 0, &root, world.cave_fixture, store, null, area);
     try std.testing.expectEqual(west.landing(), g.pos);

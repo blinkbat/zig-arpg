@@ -1153,6 +1153,13 @@ const Edit = struct {
         e.insert(bytes[0..length]);
     }
 
+    fn paste(e: *Edit, text: [*c]const u8) void {
+        if (text == null) return;
+        const utf8 = std.unicode.Utf8View.init(std.mem.span(text)) catch return;
+        var chars = utf8.iterator();
+        while (chars.nextCodepoint()) |cp| e.accept(cp);
+    }
+
     fn update(e: *Edit, ctrl: bool) bool {
         if (pressed(.enter)) {
             if (ctrl or e.field.kind != .prose) return true;
@@ -1167,13 +1174,7 @@ const Edit = struct {
                 e.remove(0, 0);
             }
         }
-        if (ctrl and rl.isKeyPressed(.v)) {
-            const paste = rl.getClipboardText();
-            if (std.unicode.Utf8View.init(paste)) |utf8| {
-                var chars = utf8.iterator();
-                while (chars.nextCodepoint()) |cp| e.accept(cp);
-            } else |_| {}
-        }
+        if (ctrl and rl.isKeyPressed(.v)) e.paste(rl.cdef.GetClipboardText());
         if (pressed(.left)) {
             e.cursor = if (e.all) 0 else e.prev();
             e.all = false;
@@ -1348,6 +1349,17 @@ fn setTrigger(w: *const World, rule: *script.Trigger, pick: Pick, value: u32) vo
         .delay => rule.actions.values.slice()[pick.index].seconds = @intCast(value),
         .line, .portrait, .branch, .choice_branch, .choice_flag => unreachable,
     }
+}
+
+test "script paste preserves selected text when the clipboard has no usable text" {
+    var e = Edit.init(.{ .kind = .prose }, "original");
+    e.all = true;
+    e.paste(null);
+    e.paste("bad\xff");
+    try std.testing.expect(e.all);
+    try std.testing.expectEqualStrings("original", e.bytes.constSlice());
+    e.paste("Café\r\nMire");
+    try std.testing.expectEqualStrings("Café\nMire", e.bytes.constSlice());
 }
 
 test "reselecting a script kind preserves its settings" {

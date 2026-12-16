@@ -33,6 +33,7 @@ pub const spit_count = 4;
 pub const spit_power: f32 = 0.7;
 pub const spit_chunk: f32 = 1.5;
 pub const heal_mote_time: f32 = 0.94;
+pub const rest_stretch: f32 = 0.75;
 pub const heal_mote_count = 12;
 const crystal_glow_center = v(0.14, 0.30, 0.14);
 const crown_roll = calc.Rotation.of(-0.19);
@@ -139,7 +140,6 @@ pub const Pose = struct {
         };
     }
 
-    // Rest-pose body coordinates in meters deform with the squash, lean and jiggle.
     fn point(p: Pose, a: V) V {
         const h = p.height();
         const up = std.math.clamp(a.y / h, 0, 1.2);
@@ -458,7 +458,6 @@ test "every slime size keeps its eye and veins inside the gel at rest" {
     while (kind) |k| : (kind = k.split()) {
         const size = foes.tuning(k).size;
         const pose = Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .size = size };
-        // The thinnest the shell gets anywhere: deepest lump on the narrow flank.
         const shell = struct {
             fn inner(p: Pose, phi: f32) f32 {
                 return domePoint(p, phi, 0, -lump_depth, gel_spread).x / (1 + flank_bulge * @cos(flank_phase)) * (1 - flank_bulge);

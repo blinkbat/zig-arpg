@@ -1,4 +1,6 @@
 const prompts = @import("prompt_text.zig");
+const loot_model = @import("loot.zig");
+const editor_fields = @import("editor_fields.zig");
 const Icon = prompts.Icon;
 const arena = @import("arena.zig");
 const std = @import("std");
@@ -16,7 +18,7 @@ const controls = @import("controls.zig");
 const Placement = world.Placement;
 const Kind = world.Kind;
 const Model = wardrobe.Model;
-const Field = editor.Field;
+const Field = editor_fields.Field;
 const terrain = @import("terrain.zig");
 const WaterControl = wardrobe.WaterLook.Control;
 const water_controls = std.enums.values(WaterControl);
@@ -149,10 +151,14 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
         .start => "Hero start",
         .floor => "Floor dimensions",
         .ground => "Sculpt height",
-        .water => "Water",
-        .murkwater => "Murkwater",
-        .shallows => "Water shallows",
-        .murk_shallows => "Murkwater shallows",
+        .water => |kind| switch (kind) {
+            .clear => "Water",
+            .murkwater => "Murkwater",
+        },
+        .shallows => |kind| switch (kind) {
+            .clear => "Water shallows",
+            .murkwater => "Murkwater shallows",
+        },
         .area_border => "Area borders",
         .none => null,
     };
@@ -279,10 +285,10 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .floor, .model = .floor },
     .{ .armed = .{ .cover = .base }, .model = .floor },
     .{ .armed = .ground, .model = .floor, .indent = true },
-    .{ .armed = .water, .model = .floor, .indent = true },
-    .{ .armed = .murkwater, .model = .floor, .indent = true },
-    .{ .armed = .shallows, .model = .floor, .indent = true },
-    .{ .armed = .murk_shallows, .model = .floor, .indent = true },
+    .{ .armed = .{ .water = .clear }, .model = .floor, .indent = true },
+    .{ .armed = .{ .water = .murkwater }, .model = .floor, .indent = true },
+    .{ .armed = .{ .shallows = .clear }, .model = .floor, .indent = true },
+    .{ .armed = .{ .shallows = .murkwater }, .model = .floor, .indent = true },
     .nested(.ramp),
     .nested(.ladder),
     .nested(.cave),
@@ -293,6 +299,7 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .place(.iron_gate),
     .place(.crystal),
     .place(.cracked_soul),
+    .{ .armed = .none, .model = .soul_bud },
 };
 
 test "each rail menu fits above the group controls and file buttons" {
@@ -427,8 +434,8 @@ fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
-        .water, .murkwater => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " " ++ editor.Action.fill.label(), comptime controls.Mouse.shift_left_click.glyph() ++ " " ++ editor.Action.drain.label() } },
-        .shallows, .murk_shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ comptime Icon.left.text() ++ " Paint shallows", comptime controls.Mouse.shift_left_click.glyph() ++ " Erase shallows" } },
+        .water => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " " ++ editor.Action.fill.label(), comptime controls.Mouse.shift_left_click.glyph() ++ " " ++ editor.Action.drain.label() } },
+        .shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ comptime Icon.left.text() ++ " Paint shallows", comptime controls.Mouse.shift_left_click.glyph() ++ " Erase shallows" } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
         .area_border => .{ .heading = "Area borders", .hint = .{ "Draw a border between areas.", "" } },
         .none, .kind, .start => .{},
@@ -437,7 +444,7 @@ fn unselected(armed: editor.Armed) Unselected {
 
 pub fn gaugesFor(e: *const editor.Editor) Gauges {
     const lead = e.lead() orelse {
-        if (e.armed != .water) return settings(unselected(e.armed).settings);
+        if (e.armed != .water or e.armed.water != .clear) return settings(unselected(e.armed).settings);
         var out = Gauges{};
         for (water_controls) |control| out.appendAssumeCapacity(.{ .setting = .{ .water = control } });
         return out;
@@ -660,6 +667,14 @@ fn newButton(box: rl.Rectangle, choice: NewChoice) rl.Rectangle {
     return promptButton(box, @intFromEnum(choice), std.enums.values(NewChoice).len);
 }
 
+fn promptAnswer(in: editor_input.Input, mouse: rl.Vector2, box: rl.Rectangle) ?NewChoice {
+    if (in.enter) return .create;
+    if (in.pressed) for (std.enums.values(NewChoice)) |choice| {
+        if (rl.checkCollisionPointRec(mouse, newButton(box, choice))) return choice;
+    };
+    return null;
+}
+
 pub const Destination = enum {
     leave,
     quit,
@@ -703,8 +718,8 @@ pub const Panel = struct {
 
     fn closePrompt(p: *Panel) void {
         if (p.prompt) |pr| switch (pr) {
-            .open => |o| freeNames(o.names),
-            .link => |d| if (d.picker) |pick| freeNames(pick.names),
+            .open => |o| map_files.freeNames(gpa, o.names),
+            .link => |d| if (d.picker) |pick| map_files.freeNames(gpa, pick.names),
             else => {},
         };
         p.prompt = null;
@@ -794,12 +809,16 @@ pub const Panel = struct {
                 p.selectPaint(e, look);
                 return .none;
             }
-            if (entry.armed.waterKind() != null or entry.armed.shallowKind() != null or (look.isolated and entry.armed.drivesPanel())) {
+            if (entry.armed == .water or entry.armed == .shallows or (look.isolated and entry.armed.drivesPanel())) {
                 look.setIsolated(false);
                 p.tab = .object;
             }
             e.arm(entry.armed);
             look.selectModel(entry.model);
+            if (entry.model == .soul_bud) {
+                p.tab = .look;
+                return .isolate;
+            }
             return .none;
         }
         for (std.enums.values(FileAction)) |action| if (rl.checkCollisionPointRec(mouse, fileButton(view, action))) switch (action) {
@@ -904,7 +923,7 @@ pub const Panel = struct {
             if (p.prompt.? == .link) {
                 const d = &p.prompt.?.link;
                 if (d.picker) |pick| {
-                    freeNames(pick.names);
+                    map_files.freeNames(gpa, pick.names);
                     d.picker = null;
                     return .none;
                 }
@@ -915,13 +934,14 @@ pub const Panel = struct {
         const box = promptBox(view);
         const mouse = view.toView(in.mouse);
         const click = in.pressed;
+        const answer = promptAnswer(in, mouse, box);
         switch (p.prompt.?) {
             .area => |*edit| {
                 if (in.typed.len != 0 or in.backspace) {
                     editName(&edit.title, in, .title);
                     edit.message = null;
                 }
-                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                if (answer == .create) {
                     e.editArea(edit.edit, world.titleName(edit.title.constSlice())) catch |err| {
                         edit.message = switch (err) {
                             error.InvalidAreaTitle => "Enter an area name.",
@@ -933,14 +953,14 @@ pub const Panel = struct {
                         return .none;
                     };
                     p.closePrompt();
-                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+                } else if (answer == .cancel) p.closePrompt();
             },
             .leave => {
-                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                if (answer == .create) {
                     p.closePrompt();
                     return .leave;
                 }
-                if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+                if (answer == .cancel) p.closePrompt();
             },
             .unsaved => |destination| {
                 if (!click) return .none;
@@ -966,8 +986,7 @@ pub const Panel = struct {
                     }
                 }
                 n.refreshFit(e);
-                const create = in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)));
-                if (create and n.name.len > 0) {
+                if (answer == .create and n.name.len > 0) {
                     const exists = e.store.contains(n.name.constSlice()) catch |err| {
                         n.name_error = err;
                         return .none;
@@ -986,14 +1005,14 @@ pub const Panel = struct {
                     p.closePrompt();
                     return .none;
                 }
-                if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+                if (answer == .cancel) p.closePrompt();
             },
             .title => |*value| {
                 editName(&value.text, in, .title);
-                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                if (answer == .create) {
                     try e.setMapTitle(value.text.constSlice());
                     p.closePrompt();
-                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) {
+                } else if (answer == .cancel) {
                     p.closePrompt();
                 } else if (click and value.can_rename and rl.checkCollisionPointRec(mouse, renameFileButton(box))) {
                     p.openPrompt(.{ .rename_file = .{ .name = e.name, .title_draft = value.* } });
@@ -1003,7 +1022,7 @@ pub const Panel = struct {
                 const previous = rename.name;
                 editName(&rename.name, in, .filename);
                 if (!std.mem.eql(u8, previous.constSlice(), rename.name.constSlice())) rename.failure = null;
-                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                if (answer == .create) {
                     if (!rename.changed(e)) return .none;
                     e.renameFile(rename.name.constSlice()) catch |err| {
                         rename.failure = err;
@@ -1012,7 +1031,7 @@ pub const Panel = struct {
                     p.closePrompt();
                     return .opened;
                 }
-                if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel)))
+                if (answer == .cancel)
                     p.openPrompt(.{ .title = rename.title_draft });
             },
             .open => |*o| {
@@ -1032,7 +1051,7 @@ pub const Panel = struct {
                 if (rl.checkCollisionPointRec(mouse, openCancel(box))) p.closePrompt();
             },
             .item => |*pick| {
-                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                if (answer == .create) {
                     if (pick.loot.total() != 0) {
                         try e.setLoot(pick.id, pick.loot);
                         p.closePrompt();
@@ -1040,7 +1059,7 @@ pub const Panel = struct {
                     return .none;
                 }
                 if (!click) return .none;
-                if (rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) {
+                if (answer == .cancel) {
                     p.closePrompt();
                     return .none;
                 }
@@ -1057,7 +1076,7 @@ pub const Panel = struct {
                     if (in.wheel > 0 and pick.scroll > 0) pick.scroll -= 1;
                     if (!click) return .none;
                     defer {
-                        freeNames(pick.names);
+                        map_files.freeNames(gpa, pick.names);
                         d.picker = null;
                     }
                     for (0..pick.visible()) |i| {
@@ -1097,7 +1116,7 @@ pub const Panel = struct {
                     editName(&d.values[0], in, .identifier);
                     d.message = null;
                 }
-                if (in.enter or (click and rl.checkCollisionPointRec(mouse, newButton(box, .create)))) {
+                if (answer == .create) {
                     const value = d.values[0].constSlice();
                     const edited = switch (d.mode) {
                         .name_door => e.editDoor(d.id, .{ .name = value }),
@@ -1114,7 +1133,7 @@ pub const Panel = struct {
                         return .none;
                     };
                     p.closePrompt();
-                } else if (click and rl.checkCollisionPointRec(mouse, newButton(box, .cancel))) p.closePrompt();
+                } else if (answer == .cancel) p.closePrompt();
             },
             .menu => |m| {
                 if (!click) return .none;
@@ -1161,11 +1180,12 @@ pub const Panel = struct {
         }
         for (palette, 0..) |entry, i| {
             const box = paletteRow(look.model.group(), i) orelse continue;
-            const armed = if (entry.armed == .cover) e.armed == .cover else std.meta.eql(e.armed, entry.armed) and entry.armed != .none;
+            const armed = if (entry.model == .soul_bud) look.model == .soul_bud else std.meta.eql(e.armed, entry.armed) and entry.armed != .none;
+            const clickable = entry.armed != .none or entry.model == .soul_bud;
             const colors = ui.railColors(armed);
             rl.drawRectangleRec(box, colors.fill);
-            text(font, entry.text(), box.x + 10, ui.middleY(box, Size.small), Size.small, if (!armed and entry.armed == .none) muted else colors.ink);
-            if (entry.armed != .none) ui.hoverOutline(box);
+            text(font, entry.text(), box.x + 10, ui.middleY(box, Size.small), Size.small, if (clickable) colors.ink else muted);
+            if (clickable) ui.hoverOutline(box);
         }
         if (!look.isolated and e.selection.items.len > 1) {
             text(font, "Group transform", rail_x, groupHeadingY(view), Size.section, pale);
@@ -1260,13 +1280,13 @@ pub const Panel = struct {
             ui.stepButtons(font, GaugeAt{ .view = view, .i = i }, GaugeAt.step, ui.rowColors(false));
             ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
         }
-        if (e.lead() == null and e.armed == .water) ui.lines(font, empty.hint, x, gaugeRow(view, fields.len).y + 6, Size.small, moss_ink);
+        if (e.lead() == null and e.armed == .water and e.armed.water == .clear) ui.lines(font, empty.hint, x, gaugeRow(view, fields.len).y + 6, Size.small, moss_ink);
         const extras = extrasFor(e);
         if (e.lead() == null and e.armed.brushes()) {
             for (std.enums.values(editor.Brush.Shape)) |shape| {
                 ui.toggleButton(font, shapeButton(view, shape, fields.len), ui.tagTitle(shape), e.brush.shape == shape, Size.small);
             }
-            if (e.armed.shallowKind() != null) ui.lines(font, empty.hint, x, shapeButton(view, .round, fields.len).y + 39, Size.small, moss_ink);
+            if (e.armed == .shallows) ui.lines(font, empty.hint, x, shapeButton(view, .round, fields.len).y + 39, Size.small, moss_ink);
             if (e.armed == .cover) {
                 text(font, "Terrain material", x, cover_grid_y - section_gap, Size.section, pen);
                 for (std.enums.values(Cover)) |cover| {
@@ -1296,7 +1316,7 @@ pub const Panel = struct {
                 text(font, title, x, heading_y, Size.body, pen);
                 button(font, first, action.label(), ui.rowColors(false), Size.body);
                 if (at.kind == .cracked_soul and at.loot.eql(.default)) {
-                    const reward = std.fmt.comptimePrint("Grants {d} souls", .{@import("game.zig").cracked_soul_value});
+                    const reward = std.fmt.comptimePrint("Grants {d} souls", .{loot_model.cracked_soul_value});
                     text(font, reward, x, first.y + first.height + 8, Size.body, pen);
                 }
             },
@@ -1783,12 +1803,12 @@ test "Reset to Game View restores gameplay framing at the edited spot from eithe
         const at = inside(ui.view(size), game_view_button);
         try std.testing.expect(panel.overUi(ui.view(size), at));
         _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = at }, size, 0, area);
-        const sim = @import("game.zig");
+        const play_camera = @import("play_camera.zig");
         try std.testing.expect(!look.isolated);
         try std.testing.expectEqual((editor.Orbit{}).yaw, e.orbit.yaw);
         try std.testing.expectEqual((editor.Orbit{}).pitch, e.orbit.pitch);
-        try std.testing.expectEqual(rl.Vector3.init(3, @import("terrain.zig").step + sim.focus_y, 4), e.orbit.target);
-        try std.testing.expectApproxEqAbs(sim.playViewHeight(size.x / size.y), e.orbit.camera().fovy, 0.0001);
+        try std.testing.expectEqual(rl.Vector3.init(3, @import("terrain.zig").step + play_camera.focus_y, 4), e.orbit.target);
+        try std.testing.expectApproxEqAbs(play_camera.viewHeight(size.x / size.y), e.orbit.camera().fovy, 0.0001);
     }
 }
 
@@ -1861,11 +1881,11 @@ test "the water tool opens shared appearance sliders without editing terrain" {
     const size = hud.View.reference;
     const view = ui.view(size);
     for (palette, 0..) |entry, i| {
-        if (entry.armed != .water) continue;
+        if (entry.armed != .water or entry.armed.water != .clear) continue;
         _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, paletteRow(.ground, i).?) }, size, 0, area);
         break;
     }
-    try std.testing.expect(panel.tab == .object and e.armed == .water);
+    try std.testing.expect(panel.tab == .object and e.armed == .water and e.armed.water == .clear);
     const gauges = gaugesFor(&e);
     const i = (Gauge{ .setting = .{ .water = .transparency } }).index(gauges.constSlice()).?;
     const track = gaugeTrack(view, i);
@@ -1991,17 +2011,11 @@ fn setGauge(e: *editor.Editor, draft: *wardrobe.Looks, gauge: Gauge, value: f32)
     }
 }
 
-// With several objects selected, every one shifts by the change made to the first.
 fn setField(e: *editor.Editor, field: Field, value: f32) void {
     const at = e.placementOf(e.lead() orelse return) orelse return;
     const delta = value - field.get(at);
     if (delta == 0) return;
-    e.editFields(editor.FieldShift{ .field = field, .delta = delta }, editor.FieldShift.apply);
-}
-
-fn freeNames(names: [][]const u8) void {
-    for (names) |name| gpa.free(name);
-    gpa.free(names);
+    e.editFields(editor_fields.FieldShift{ .field = field, .delta = delta }, editor_fields.FieldShift.apply);
 }
 
 const NameEntry = enum { filename, identifier, title };
@@ -2306,6 +2320,14 @@ test "the map's Look tab edits the selection's own look, and its defaults button
     try std.testing.expect(own.set.count() == 1 and own.set.contains(.red) and own.values.red == 255);
     try std.testing.expect(e.gesture == null);
 
+    const red_end = pixels(view, red.x + red.width, red.y);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = red_end }, size, 0, area);
+    try std.testing.expect(look.dragging());
+    e.deselect();
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_down = true }, .pointer = red_end }, size, 0, area);
+    try std.testing.expect(!look.dragging() and e.gesture == null);
+    e.select(tree, false);
+
     const b = editor_look.defaultsButton(view);
     try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, b) }, size, 0, area));
     look.isolated = true;
@@ -2326,10 +2348,10 @@ test "the map's Look tab edits the selection's own look, and its defaults button
     look.isolated = true;
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, b) }, size, 0, area);
     try std.testing.expect(!look.isolated);
-    for ([_]wardrobe.Model{ .cracked_soul, .chest }) |model| {
+    for ([_]wardrobe.Model{ .cracked_soul, .chest, .crystal, .iron_gate, .cave, .ladder, .soul_bud }) |model| {
         look.selectModel(model);
         const pointer = inside(view, b);
-        try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));
+        try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));
         look.isolated = true;
         try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));
         try std.testing.expect(!look.isolated);

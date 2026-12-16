@@ -42,7 +42,6 @@ int stoneMaterial(float alpha) {
     return solid < solidPartCount ? solidParts[solid] : partCount + cut;
 }
 
-// Keeps firelight finite at its source.
 const float fireSoftening = 0.4;
 const float paperScale = 0.75;
 vec2 grainUV(vec2 uv, int band) {
@@ -76,7 +75,6 @@ float paperGrain(sampler2D paper, vec2 p, vec2 dx, vec2 dy) {
 }
 
 vec3 tileInk(ivec2 cell, int pattern) {
-    // Change orientation and phase by patch, keeping every painted texel intact.
     uint seed = patchHash(ivec2(floor(vec2(cell) / float(2 * tileSide))));
     if ((seed & 1u) != 0u) cell = cell.yx;
     if ((seed & 2u) != 0u) cell.x = -cell.x;
@@ -142,7 +140,6 @@ vec3 plantDye(int material, vec2 sampleUV) {
     return value * mix(vec3(1), wheel, hsv.y);
 }
 
-// Pattern cells per unit of the part's coordinates, after its Pixel size slider.
 float patternScale(int part, int material) {
     return patternDensity[part] * exp2(-2.0 * materialTexel(material, settingsRow)[material_size]);
 }
@@ -197,7 +194,6 @@ vec3 polishedSteel(vec3 tint, vec2 uv, vec3 n, vec3 viewDir, vec3 lightDir,
 }
 
 
-// Seeded clumps, `density` per meter: lit crowns and dark loam in the gaps between them.
 float tuftShade(vec2 at, float density) {
     if (density <= 0.0) return 1.0;
     vec2 q = at * density;
@@ -229,7 +225,6 @@ struct PartLight {
     vec3 sheen;
     // Zero disables lantern reflections.
     float lampReach;
-    // Whether scene light can brighten the eye past its own glow.
     bool litEye;
 };
 
