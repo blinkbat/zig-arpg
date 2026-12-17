@@ -2,6 +2,8 @@
 
 A top-down 3D action RPG and map editor built with Zig 0.14.1 and raylib. Explore the Mirevein Coast or build your own map.
 
+Proprietary. All rights reserved. See LICENSE.
+
 ## Play
 
 Build and play with `.\run.cmd`, or launch the installed `zig-out/bin/wanderer.exe`. The build wrapper finds Zig in the sibling `.zigtoolchain` directory or on PATH.
