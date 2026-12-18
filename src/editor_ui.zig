@@ -419,7 +419,7 @@ pub const Scrollbar = struct {
     }
 };
 
-const list_bar = Scrollbar{ .width = 6, .min_thumb = 14, .track_color = forest, .thumb_color = chosen };
+pub const list_bar = Scrollbar{ .width = 6, .min_thumb = 14, .track_color = forest, .thumb_color = chosen };
 const prefix_seconds = 0.85;
 
 pub const ListFocus = struct {

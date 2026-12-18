@@ -13,6 +13,7 @@ const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
 const mother_lantern = @import("mother_lantern.zig");
 const larva = @import("larva.zig");
+const toad = @import("great_twinned_toad.zig");
 const melee = @import("melee.zig");
 const stone_art = @import("stone_art.zig");
 const canvas = @import("canvas.zig");
@@ -429,7 +430,7 @@ pub const FoePose = union(game.FoeFamily) {
     twinned_centipede: centipede.Pose,
     mother_lantern: mother_lantern.Pose,
     larva: larva.Pose,
-    great_twinned_toad: @import("great_twinned_toad.zig").Pose,
+    great_twinned_toad: toad.Pose,
 
     pub fn bounds(p: FoePose) paper.Bounds {
         return switch (p) {
@@ -456,7 +457,7 @@ pub const FoePose = union(game.FoeFamily) {
             .twinned_centipede => |pose| centipede.dress(pose, flash, tell, body),
             .mother_lantern => |pose| mother_lantern.dress(pose, flash, body),
             .larva => |pose| larva.dress(pose, flash, body),
-            .great_twinned_toad => |pose| @import("great_twinned_toad.zig").dress(pose, flash, body),
+            .great_twinned_toad => |pose| toad.dress(pose, flash, body),
             .slime => |pose| slime.dress(pose, flash, tell, body, membrane),
         }
     }

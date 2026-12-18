@@ -335,7 +335,7 @@ pub const Weather = struct {
         const seed = salted(w.seed, Salt.wind);
         const turn_period = std.math.lerp(12, 22, unit(seed));
         const cycle = w.age / turn_period;
-        const turn_seed = seed +% (@as(u32, @intFromFloat(cycle)) *% seed_step);
+        const turn_seed = nthSeed(seed, @intFromFloat(cycle));
         const from = heading(turn_seed);
         const to = heading(turn_seed +% seed_step);
         const arc = calc.wrapAngle(to - from);
@@ -346,7 +346,7 @@ pub const Weather = struct {
     pub fn lightning(w: Weather) Lightning {
         if (w.phase != .storm) return .{};
         const cycle = @floor(w.age / strike_interval);
-        const seed = w.seed +% (@as(u32, @intFromFloat(cycle)) *% seed_step);
+        const seed = nthSeed(w.seed, @intFromFloat(cycle));
         const t = w.age - (cycle * strike_interval + strikeStart(seed));
         if (t <= 0 or t >= strike_attack + strike_tail) return .{};
         const angle = heading(salted(seed, StrikeSalt.direction));
@@ -402,6 +402,10 @@ fn unit(seed: u32) f32 {
     return @as(f32, @floatFromInt((h ^ (h >> 15)) >> 8)) / 16777216;
 }
 
+fn nthSeed(seed: u32, n: u32) u32 {
+    return seed +% n *% seed_step;
+}
+
 fn tint(rgb: [3]u8, alpha: f32) rl.Color {
     return .{ .r = rgb[0], .g = rgb[1], .b = rgb[2], .a = @intFromFloat(alpha) };
 }
@@ -425,7 +429,7 @@ const TileDrop = struct {
     fn at(w: Weather, s: Shower, density: f32, cx: i32, cz: i32) TileDrop {
         const tile = w.seed +% (@as(u32, @bitCast(cx)) *% 73856093) +% (@as(u32, @bitCast(cz)) *% 19349663);
         const clock = w.age * s.fall + unit(tile);
-        const event = tile +% (@as(u32, @intFromFloat(clock)) *% seed_step);
+        const event = nthSeed(tile, @intFromFloat(clock));
         return .{ .clock = clock, .event = event, .presence = calc.ease(density - unit(salted(event, DropSalt.presence)), 0, density_feather) };
     }
 };
@@ -593,7 +597,7 @@ fn beams(spell: SunbeamSpell, seed: u32, sun: V, camera: rl.Camera3D, fog: *cons
     defer gl.rlEnd();
     for (shown.constSlice()) |ray| {
         for (0..10) |j| {
-            const mote = ray.beam.mote(spell.age, ray.seed +% (@as(u32, @intCast(j + 1)) *% seed_step));
+            const mote = ray.beam.mote(spell.age, nthSeed(ray.seed, @intCast(j + 1)));
             const opacity = 78 * mote.opacity * @min(ray.opacity, spell.opacity * fog.groundRenderOpacity(mote.pos, fade));
             if (opacity < 1) continue;
             diamond(mote.pos, view.right, view.up, mote.size, mote.size, tint(mote_tint, opacity));

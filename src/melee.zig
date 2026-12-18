@@ -13,6 +13,13 @@ pub const light_recover: f32 = 0.62;
 pub const heavy_start: f32 = 0.38;
 pub const heavy_active_start: f32 = 0.47;
 pub const heavy_end: f32 = 0.62;
+
+pub const Swing = struct { start: f32, end: f32 };
+
+pub fn swing(strong: bool) Swing {
+    return if (strong) .{ .start = heavy_start, .end = heavy_end } else .{ .start = light_start, .end = light_end };
+}
+
 pub const shoulder_y: f32 = 1.14;
 const strike_shoulder_y: f32 = 1.1;
 pub const blade_base_offset: f32 = 0.17;
@@ -266,7 +273,7 @@ pub fn thrustContact(strong: bool) f32 {
 }
 
 pub fn thrust(t: f32, strong: bool) Stroke {
-    const release = if (strong) heavy_start else light_start;
+    const release = swing(strong).start;
     const contact = thrustContact(strong);
     const draw = calc.window(t, 0, release, release, contact);
     const drive = calc.window(t, release, contact, contact + 0.045, 0.93);
@@ -338,7 +345,7 @@ pub fn localPoint(pos: V, face: V, at: V) V {
 }
 
 pub fn groundFrame(pos: V, face: V) @import("paper.zig").Frame {
-    return .{ .origin = pos, .x = v(face.z, 0, -face.x), .y = v(0, 1, 0), .z = face };
+    return .{ .origin = pos, .x = calc.rightXZ(face), .y = v(0, 1, 0), .z = face };
 }
 
 pub fn bodyFrame(pos: V, face: V, tilt: f32, bob: f32) @import("paper.zig").Frame {

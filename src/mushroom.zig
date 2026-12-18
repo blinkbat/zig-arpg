@@ -4,7 +4,8 @@ const Kind = @import("world.zig").Kind;
 const wardrobe = @import("wardrobe.zig");
 const Part = wardrobe.Part;
 const tint = @import("paper.zig").tint;
-const stand = @import("scenery.zig").stand;
+const scenery = @import("scenery.zig");
+const stand = scenery.stand;
 const between = @import("calc.zig").between;
 const V = rl.Vector3;
 const v = V.init;
@@ -31,14 +32,19 @@ fn landmark(kind: Kind) ?Cap {
     };
 }
 
-pub fn foot(kind: Kind) ?struct { half: f32, height: f32 } {
+pub fn grows(kind: Kind) bool {
+    return landmark(kind) != null or switch (kind) {
+        .mushroom_cluster, .puffballs, .shelf_fungus => true,
+        else => false,
+    };
+}
+
+pub fn foot(kind: Kind) ?scenery.Solid {
     const spec = landmark(kind) orelse return null;
     return .{ .half = spec.stem * 1.1, .height = spec.stalk - spec.dome * 0.32 };
 }
 
-pub const Extents = struct { height: f32, reach: f32 };
-
-pub fn extents(kind: Kind) Extents {
+pub fn extents(kind: Kind) scenery.Extents {
     if (landmark(kind)) |spec| return .{
         .height = spec.stalk * 1.10 + spec.dome * 1.18,
         .reach = @max(1.10 * (spec.sweep + spec.radius * 1.11), spec.radius * 1.24),
@@ -131,7 +137,8 @@ fn ring(points: Sectors, center: V, radius: f32, ripple: f32) Ring {
 fn stem(sink: anytype, r: std.Random, root: V, head: V, yaw: f32, radius: f32, color: u24) void {
     const points = sectors(r, yaw, 0.96);
     const rise = head.subtract(root);
-    const heel = ring(points, root.add(v(0, -0.055, 0)), radius * 1.38, 0);
+    const sole = root.add(v(0, -0.055, 0));
+    const heel = ring(points, sole, radius * 1.38, 0);
     const ankle = ring(points, root.add(v(0, rise.y * 0.18, 0)), radius, radius * 0.3);
     const waist = ring(points, root.add(v(rise.x * 0.38, rise.y * 0.65, rise.z * 0.38)), radius * 0.73, radius);
     const neck = ring(points, head, radius * 0.97, 0);
@@ -140,7 +147,7 @@ fn stem(sink: anytype, r: std.Random, root: V, head: V, yaw: f32, radius: f32, c
     band(sink, r, .fungus_stalk, skin, ankle, waist, false);
     band(sink, r, .fungus_stalk, tint(skin, 1.07), waist, neck, false);
     fan(sink, r, .fungus_stalk, skin, neck, head, true);
-    fan(sink, r, .fungus_stalk, skin, heel, root.add(v(0, -0.055, 0)), false);
+    fan(sink, r, .fungus_stalk, skin, heel, sole, false);
 }
 
 fn crown(sink: anytype, r: std.Random, center: V, yaw: f32, radius: f32, dome: f32, shoulder: f32, stretch: f32, color: u24, gilled: bool) void {
@@ -194,7 +201,8 @@ test "mushroom silhouettes stay within placement bounds across seeds" {
             m.min_area = @min(m.min_area, rl.math.vector3Length(cross));
         }
     };
-    for ([_]Kind{ .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap }) |kind| {
+    for (std.enums.values(Kind)) |kind| {
+        if (!grows(kind)) continue;
         const limit = extents(kind);
         for (0..128) |seed| {
             var prng = std.Random.DefaultPrng.init(seed);

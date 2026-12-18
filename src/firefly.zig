@@ -5,6 +5,7 @@ const ground_art = @import("ground_art.zig");
 const OrthoProjection = @import("render_target.zig").OrthoProjection;
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
+const vision = @import("vision.zig");
 const V = rl.Vector3;
 const v = V.init;
 
@@ -63,7 +64,6 @@ pub fn gather(groups: []const arena.FireflyGroup, observer: ?Observer, time: f32
     if (groups.len == 0) return flies;
     const observer_eye = if (observer) |o| o.eye else null;
     const blindness = if (observer) |o| o.blindness else 0;
-    const vision = @import("vision.zig");
     const far = std.math.lerp(reach, vision.blind_radius, blindness);
     const near = std.math.lerp(fade_from, vision.blind_radius * (1 - vision.falloff_fraction), blindness);
     const ground = area.groundMap();
@@ -163,7 +163,6 @@ test "a bank outside the screen keeps its firefly light in visible water" {
 }
 
 test "placed fireflies fade at dusk and stay visible beyond ordinary night sight" {
-    const vision = @import("vision.zig");
     var map = try @import("world.zig").parse("version: 7\nat: fireflies 7 0 seed=17\nat: pier 0 10 w=0.5 d=0.5 top=2\n");
     defer map.deinit();
     const area = try arena.Arena.create();
@@ -200,7 +199,6 @@ test "placed fireflies fade at dusk and stay visible beyond ordinary night sight
 
 test "fireflies above a cliff come into view at the climbing hero's eye height" {
     const terrain = arena.terrain;
-    const vision = @import("vision.zig");
     var map = try @import("world.zig").parse("version: 7\nat: fireflies 3 0 seed=17\n");
     defer map.deinit();
     terrain.paint(&map, 0, 10, -10, 10, 1);

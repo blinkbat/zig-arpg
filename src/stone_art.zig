@@ -4,6 +4,7 @@ const arena = @import("arena.zig");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
 const canvas = @import("canvas.zig");
+const calc = @import("calc.zig");
 const fog = @import("vision.zig");
 const grove_mesh = @import("grove.zig");
 
@@ -122,8 +123,12 @@ fn gateBlock(face: ?LampFace, box: arena.Block, sample: [2]u8, fitting: wardrobe
     rl.gl.rlEnd();
 }
 
+fn stoneGate(at: arena.Gate) bool {
+    return !at.iron and at.fog == null;
+}
+
 fn gate(face: ?LampFace, at: arena.Gate) void {
-    if (at.iron) return;
+    if (!stoneGate(at)) return;
     for (at.frame().constSlice()) |box| gateBlock(face, box, variationSample(at.seed), at.fitting);
 }
 
@@ -211,7 +216,7 @@ const GatewayMesh = struct {
     baked: bool = false,
 
     fn holds(m: *const GatewayMesh, scene: Props) bool {
-        return m.baked and sameFixtures(arena.Gate, m.gates, scene.gates) and sameFixtures(arena.Brazier, m.braziers, scene.braziers);
+        return m.baked and calc.sameItems(arena.Gate, m.gates, scene.gates) and calc.sameItems(arena.Brazier, m.braziers, scene.braziers);
     }
 
     fn release(m: *GatewayMesh) void {
@@ -242,7 +247,7 @@ const GatewayMesh = struct {
 fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item)) !void {
     const gpa = std.heap.page_allocator;
     for (gates) |at| {
-        if (at.iron) continue;
+        if (!stoneGate(at)) continue;
         const first = list.items.len;
         for (at.frame().constSlice()) |box| try list.appendSlice(gpa, &gateBlockVertices(box, variationSample(at.seed), at.fitting));
         try items.append(gpa, grove_mesh.itemFrom(list.items, first).?);
@@ -254,12 +259,6 @@ fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list
     }
 }
 
-fn sameFixtures(comptime T: type, held: []const T, now: []const T) bool {
-    if (held.len != now.len) return false;
-    for (held, now) |a, b| if (!std.meta.eql(a, b)) return false;
-    return true;
-}
-
 var gateway_mesh: GatewayMesh = .{};
 
 pub fn releaseGateway() void {
@@ -269,7 +268,7 @@ pub fn releaseGateway() void {
 fn bakedGateway(scene: Props) ?*const grove_mesh.Batch {
     var gateways: std.BoundedArray(arena.Gate, arena.max_drawn_gates) = .{};
     for (scene.gates) |at| {
-        if (at.iron or at.fog != null) continue;
+        if (!stoneGate(at)) continue;
         gateways.appendAssumeCapacity(at);
     }
     var stone_scene = scene;

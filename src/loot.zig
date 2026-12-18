@@ -10,6 +10,13 @@ const Item = @import("world.zig").Item;
 const Loot = @import("world.zig").Loot;
 
 pub const cracked_soul_value = 20;
+pub const collect_fade = @import("vision.zig").TerrainFade.seconds;
+
+fn leaving(collected: ?f32, time: f32) f32 {
+    const at = collected orelse return 1;
+    return 1 - calc.ease(time - at, 0, collect_fade);
+}
+
 pub const GroundPickup = struct {
     pos: V,
     loot: Loot = .default,
@@ -24,10 +31,9 @@ pub const GroundPickup = struct {
     }
 
     pub fn opacity(p: GroundPickup, time: f32) f32 {
-        const duration = @import("vision.zig").TerrainFade.seconds;
         const end = p.collected orelse time;
-        const shown = if (p.born) |start| calc.ease(end - start, 0, duration) else 1;
-        return if (p.collected != null) shown * (1 - calc.ease(time - end, 0, duration)) else shown;
+        const shown = if (p.born) |start| calc.ease(end - start, 0, collect_fade) else 1;
+        return shown * leaving(p.collected, time);
     }
 };
 // From the front face, so the hero's body fits between it and the chest.
@@ -54,9 +60,7 @@ pub const Chest = struct {
     }
 
     pub fn itemOpacity(c: Chest, time: f32) f32 {
-        const revealed = calc.ease(c.lid(time), 0.5, 1);
-        const left = if (c.collected) |at| 1 - calc.ease(time - at, 0, @import("vision.zig").TerrainFade.seconds) else 1;
-        return revealed * left;
+        return calc.ease(c.lid(time), 0.5, 1) * leaving(c.collected, time);
     }
 };
 

@@ -122,6 +122,7 @@ pub const Mouse = enum {
     left_click,
     shift_left_click,
     right_mouse,
+    shift_right_click,
     middle_click,
 
     pub fn glyph(comptime m: Mouse) [:0]const u8 {
@@ -129,6 +130,7 @@ pub const Mouse = enum {
             .left_click => Icon.left.text(),
             .shift_left_click => keyGlyph(.left_shift) ++ "+" ++ Icon.left.text(),
             .right_mouse => Icon.right.text(),
+            .shift_right_click => keyGlyph(.left_shift) ++ "+" ++ Icon.right.text(),
             .middle_click => Icon.middle.text(),
         };
     }
@@ -136,7 +138,7 @@ pub const Mouse = enum {
     fn button(m: Mouse) rl.MouseButton {
         return switch (m) {
             .left_click, .shift_left_click => .left,
-            .right_mouse => .right,
+            .right_mouse, .shift_right_click => .right,
             .middle_click => .middle,
         };
     }
@@ -144,7 +146,7 @@ pub const Mouse = enum {
     fn pressed(m: Mouse, shift: bool) bool {
         const wants_shift = switch (m) {
             .left_click => false,
-            .shift_left_click => true,
+            .shift_left_click, .shift_right_click => true,
             .right_mouse, .middle_click => shift,
         };
         return rl.isMouseButtonPressed(m.button()) and shift == wants_shift;
@@ -270,19 +272,15 @@ pub const bindings = struct {
     };
     pub const attack = Binding.of(.{ .name = "Light strike / Quick shot / Cast", .key = .j, .mouse = .left_click, .button = .RB, .show_alias = true });
     pub const heavy = Binding.of(.{ .name = "Heavy / Charge bow or spell", .key = .k, .mouse = .shift_left_click, .button = .RT, .show_alias = true });
-    pub const swap_weapon = Binding.of(.{ .name = "Cycle right hand", .key = .e, .button = .@"D-pad right" });
-    pub const swap_left = Binding.of(.{ .name = "Cycle left hand", .key = .f, .button = .@"D-pad left" });
+    pub const swap_weapon = Binding.of(.{ .name = "Cycle right hand", .key = .two, .button = .@"D-pad right" });
+    pub const swap_left = Binding.of(.{ .name = "Cycle left hand", .key = .one, .button = .@"D-pad left" });
     pub const guard = Binding.of(.{ .name = "Guard / Use left-hand weapon", .key = .l, .mouse = .right_mouse, .button = .LB, .show_alias = true });
-    pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand sword strike", .key = .u, .button = .LT, .show_alias = true });
+    pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand sword strike", .key = .u, .mouse = .shift_right_click, .button = .LT, .show_alias = true });
     pub const roll = Binding.of(.{ .name = "Dodge", .key = .space, .button = .B });
-    pub const run = struct {
-        pub fn hint(pad: bool) [:0]const u8 {
-            return if (pad) roll.hint(true) else keyGlyph(shift_keys[0]);
-        }
-    };
+    pub const run = roll;
     pub const drink_flask = Binding.of(.{ .name = "Drink selected flask", .key = .q, .button = .X });
     pub const cycle_flask = Binding.of(.{ .name = "Cycle flask", .key = .r, .button = .@"D-pad down" });
-    pub const interact = Binding.of(.{ .name = "Interact", .key = .y, .button = .Y });
+    pub const interact = Binding.of(.{ .name = "Interact", .key = .e, .button = .Y });
     pub const advance = Binding.of(.{ .name = "Advance time", .key = .t, .button = .@"D-pad up" });
     pub const pause = Binding.of(.{ .name = "Game menu", .key = .escape, .button = .Select });
     pub const tome = Binding.of(.{ .name = "Tome", .key = .f2, .button = .Start });
@@ -503,9 +501,13 @@ fn anyPressed(keys: Keys) bool {
     return false;
 }
 
+pub fn pressedOrRepeat(key: rl.KeyboardKey) bool {
+    return rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key);
+}
+
 fn anyMenuPressed(keys: Keys) bool {
     for (keys) |key| {
-        if (rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key)) return true;
+        if (pressedOrRepeat(key)) return true;
     }
     return false;
 }
@@ -569,8 +571,18 @@ fn desktopMenuPresses(menu: *MenuInput, editing: bool, ctrl: bool, pressed: anyt
     }
 }
 
+// The dodge button dodges when pressed and runs while it stays held.
+fn holdToRun(held: *bool, input: *hero_action.Input, down: bool, playing: bool) void {
+    input.roll = playing and input.roll;
+    held.* = playing and down and (held.* or input.roll);
+    input.run = held.*;
+}
+
 pub const Controls = struct {
     sprint_held: bool = false,
+    key_sprint: bool = false,
+    parry_mouse: bool = false,
+    guard_mouse: bool = false,
     flick_ready: bool = false,
     previous: ?xi.Sample = null,
     discover: f32 = 0,
@@ -603,7 +615,6 @@ pub const Controls = struct {
             ),
             .input = .{
                 .move = sim.v(keyAxis(direction_keys.right, direction_keys.left), 0, keyAxis(direction_keys.down, direction_keys.up)),
-                .run = shift,
                 .cycle_target = axisStep(rl.isKeyPressed(bindings.target.next_key) or wheel < 0, rl.isKeyPressed(bindings.target.previous_key) or wheel > 0),
             },
             .menu = .{
@@ -622,14 +633,18 @@ pub const Controls = struct {
             }
         }
         desktopActions(&frame.input, shift);
+        holdToRun(&c.key_sprint, &frame.input, rl.isKeyDown(bindings.roll.key), playing);
+        c.parry_mouse = bindings.parry.mouseDown() and (c.parry_mouse or (playing and bindings.parry.mousePressed(shift)));
+        if (c.parry_mouse) frame.input.guard = rl.isKeyDown(bindings.guard.key);
         const releasing_heavy = c.heavy_mouse and bindings.heavy.mouseReleased();
-        const releasing_guard = playing and bindings.guard.mouseReleased();
+        const releasing_guard = playing and c.guard_mouse and bindings.guard.mouseReleased();
+        c.guard_mouse = mouse_guard and !c.parry_mouse;
         c.heavy_mouse = bindings.heavy.mouseDown() and (c.heavy_mouse or (playing and mouse_heavy));
         frame.input.heavy_held = rl.isKeyDown(bindings.heavy.key) or c.heavy_mouse;
         inline for (frame_presses) |name| @field(frame, name) = rl.isKeyPressed(@field(bindings, name).key);
         desktopDirections(&frame.menu, editing, anyPressed, anyDown);
         desktopMenuPresses(&frame.menu, editing, ctrlDown(), rl.isKeyPressed);
-        const aim_mouse = mouse_light or mouse_heavy or mouse_guard or c.heavy_mouse or releasing_heavy;
+        const aim_mouse = mouse_light or mouse_heavy or c.guard_mouse or c.heavy_mouse or releasing_heavy;
         if (aim_mouse or releasing_guard) {
             const ray = settings.rayAt(camera, frame.pointer, size);
             if (calc.heightHit(ray.position, ray.direction, g.pos.y)) |p| {
@@ -647,9 +662,7 @@ pub const Controls = struct {
     }
 
     fn runButton(c: *Controls, pad: *Frame, playing: bool) void {
-        pad.input.roll = playing and pad.input.roll;
-        c.sprint_held = playing and pad.dodge_down and (c.sprint_held or pad.input.roll);
-        pad.input.run = c.sprint_held;
+        holdToRun(&c.sprint_held, &pad.input, pad.dodge_down, playing);
     }
 
     fn targetFlick(c: *Controls, pad: *Frame, locked: bool) void {
@@ -771,6 +784,28 @@ fn active(f: Frame) bool {
     inline for (action_bindings) |binding| if (@field(i, @tagName(binding.field))) return true;
     inline for (frame_presses) |name| if (@field(f, name)) return true;
     return f.dialogue.active() or f.wheel != 0 or i.heavy_held or i.cycle_target != 0 or i.moving() or calc.lengthXZ(i.aim) > 0;
+}
+
+test "every play action has its own key and a held dodge key runs" {
+    const keys = comptime blk: {
+        var list: []const rl.KeyboardKey = &.{ bindings.target.next_key, bindings.target.previous_key, bindings.advance.key };
+        for (action_bindings) |a| list = list ++ .{a.binding.key};
+        break :blk list;
+    };
+    inline for (keys, 0..) |key, i| inline for (keys[i + 1 ..]) |other| try std.testing.expect(key != other);
+    var held = false;
+    var input = hero_action.Input{ .roll = true };
+    holdToRun(&held, &input, true, true);
+    try std.testing.expect(input.roll and input.run);
+    input = .{};
+    holdToRun(&held, &input, true, true);
+    try std.testing.expect(!input.roll and input.run);
+    input = .{};
+    holdToRun(&held, &input, false, true);
+    try std.testing.expect(!input.run);
+    input = .{ .roll = true };
+    holdToRun(&held, &input, true, false);
+    try std.testing.expect(!input.roll and !input.run);
 }
 
 test "each dialogue choice key shows its choice number" {

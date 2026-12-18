@@ -123,7 +123,7 @@ const jitter = @import("jitter.zig");
 const gen = @import("generation.zig");
 
 const v2 = rl.Vector2.init;
-const gpa = std.heap.page_allocator;
+const gpa = world.gpa;
 
 const ui = @import("editor_ui.zig");
 const Size = ui.Size;
@@ -432,11 +432,9 @@ const PaletteLayout = struct {
 
 fn favoriteRow(i: usize) rl.Rectangle {
     var row = ui.stack(favoriteTrack(), palette_pitch, i);
-    row.width -= favorites_bar_w + ui.tab_gap;
+    row.width -= ui.list_bar.width + ui.tab_gap;
     return row;
 }
-
-const favorites_bar_w = 6;
 
 fn favoriteTrack() rl.Rectangle {
     return ui.railRow(palette_top, palette_pitch - ui.tab_gap);
@@ -532,13 +530,13 @@ fn unselected(armed: editor.Armed) Unselected {
             .{ "Fill an enclosed basin", "with murkwater." } },
         .shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ "Shallows follow the", "ground height." } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
-        .area_border => .{ .heading = "Area borders", .hint = .{ "Draw a border between areas.", "Drag its points to reshape it." } },
-        .kind => |kind| .{ .heading = editor.kindLabel(kind), .hint = if (kind == .location)
+        .area_border => .{ .heading = armedLabel(armed).?, .hint = .{ "Draw a border between areas.", "Drag its points to reshape it." } },
+        .kind => |kind| .{ .heading = armedLabel(armed).?, .hint = if (kind == .location)
             .{ "Drag to mark a rectangle.", "Name it from its menu." }
         else
             .{ "Click to place a copy.", esc ++ " Stop placing" } },
         .favorite => .{ .heading = "Favorite", .hint = .{ "Each copy keeps the", "saved settings." } },
-        .start => .{ .heading = "Hero start", .hint = .{ "Click to move the", "starting point." } },
+        .start => .{ .heading = armedLabel(armed).?, .hint = .{ "Click to move the", "starting point." } },
         .none => .{},
     };
 }
@@ -619,17 +617,9 @@ const LinkFields = struct {
         return name;
     }
 
-    fn applyBoss(e: *editor.Editor, id: u32, label: []const u8) !void {
-        if (label.len == 0) return e.setBoss(id, null);
-        for (e.map.placements.items) |*at| {
-            if (!at.kind.foe() or !at.kind.has(.boss)) continue;
-            if (std.mem.eql(u8, bossLabel(at).constSlice(), label)) return e.setBoss(id, at.id);
-        }
-        return error.UnknownBoss;
-    }
-
     id: u32,
     mode: Mode,
+    boss_id: ?u32 = null,
     values: [2]world.Name = @splat(.{}),
     picker: ?LinkPicker = null,
     message: ?[:0]const u8 = null,
@@ -678,12 +668,7 @@ const LinkFields = struct {
             names.deinit();
         }
         for (w.placements.items) |*at| {
-            var boss: world.Name = undefined;
-            const name = if (d.mode == .set_boss) choice: {
-                if (!at.kind.foe() or !at.kind.has(.boss)) continue;
-                boss = bossLabel(at);
-                break :choice boss.constSlice();
-            } else if (d.mode == .drop_on_location) location: {
+            const name = if (d.mode == .drop_on_location) location: {
                 if (at.kind != .location) continue;
                 break :location at.location_name.constSlice();
             } else door: {
@@ -700,7 +685,10 @@ const LinkFields = struct {
 
     fn dropPicker(d: *LinkFields) void {
         const pick = d.picker orelse return;
-        map_files.freeNames(gpa, pick.names);
+        if (pick.bosses) |bosses| {
+            gpa.free(bosses);
+            gpa.free(pick.names);
+        } else map_files.freeNames(gpa, pick.names);
         d.picker = null;
     }
 
@@ -739,6 +727,7 @@ const LinkFields = struct {
                     }
                 }
                 if (d.mapField(pick.field) and !d.matches(pick.field, name)) d.values[1] = .{};
+                if (d.mode == .set_boss) d.boss_id = pick.bossId(pick.focus.first + i);
                 d.values[pick.field] = world.boundedName(name);
                 d.message = null;
             }
@@ -747,14 +736,13 @@ const LinkFields = struct {
         if (d.selecting()) {
             if (c.in.pressed) for (0..d.labels().len) |i| {
                 if (!rl.checkCollisionPointRec(c.mouse, linkInput(c.box, i))) continue;
-                const names = d.optionNames(e, i) catch |err| {
+                d.picker = LinkPicker.open(d, e, i) catch |err| {
                     e.say("Could not list targets: {s}", .{@errorName(err)});
                     return .none;
                 };
-                d.picker = .{ .field = i, .names = names };
                 const pick = &d.picker.?;
-                for (names, 1..) |name, index| {
-                    if (d.matches(i, name)) {
+                for (1..pick.names.len + 1) |index| {
+                    if (pick.selected(d, index)) {
                         pick.focus.reveal(index, pick.visible());
                         break;
                     }
@@ -772,7 +760,7 @@ const LinkFields = struct {
                 .name_door => e.editDoor(d.id, .{ .name = value }),
                 .link_door => e.editDoor(d.id, .{ .link = .{ .map = value, .door = d.values[1].constSlice() } }),
                 .name_location, .drop_on_location => e.editLocationName(d.id, value),
-                .set_boss => applyBoss(e, d.id, value),
+                .set_boss => e.setBoss(d.id, d.boss_id),
             };
             edited catch |err| {
                 d.message = switch (err) {
@@ -817,7 +805,7 @@ const LinkFields = struct {
                 const shown = hud.copyText(&buf, if (name.len == 0) d.emptyLabel(pick.field) else name);
                 const focused = pick.focus.index == pick.focus.first + i;
                 ui.labeledTile(c.font, row, hud.fitText(c.font, shown, row.width - 28, Size.body), 12, ui.rowColors(focused), Size.body);
-                if (d.matches(pick.field, name)) ui.currentMark(row, 3, 4, focused);
+                if (pick.selected(d, pick.focus.first + i)) ui.currentMark(row, 3, 4, focused);
             }
             const footer = ui.stack(first, LinkPicker.pitch, pick.visible());
             rl.drawRectangleRec(hud.outset(footer, 2), moss_ink);
@@ -833,7 +821,41 @@ const ListFocus = ui.ListFocus;
 const LinkPicker = struct {
     field: usize,
     names: [][]const u8,
+    bosses: ?[]Boss = null,
     focus: ListFocus = .{},
+
+    const Boss = struct {
+        id: u32,
+        label: world.Name,
+
+        fn less(_: void, a: Boss, b: Boss) bool {
+            return std.mem.lessThan(u8, a.label.constSlice(), b.label.constSlice());
+        }
+    };
+
+    fn open(d: *const LinkFields, e: *const editor.Editor, field: usize) !LinkPicker {
+        if (d.mode != .set_boss) return .{ .field = field, .names = try d.optionNames(e, field) };
+        var options = std.ArrayList(Boss).init(gpa);
+        defer options.deinit();
+        for (e.map.placements.items) |*at| {
+            if (editor.bossCandidate(at.kind)) try options.append(.{ .id = at.id, .label = LinkFields.bossLabel(at) });
+        }
+        std.mem.sort(Boss, options.items, {}, Boss.less);
+        const names = try gpa.alloc([]const u8, options.items.len);
+        errdefer gpa.free(names);
+        const bosses = try options.toOwnedSlice();
+        for (names, bosses) |*name_, *boss| name_.* = boss.label.constSlice();
+        return .{ .field = field, .names = names, .bosses = bosses };
+    }
+
+    fn bossId(p: LinkPicker, index: usize) ?u32 {
+        return if (index == 0) null else p.bosses.?[index - 1].id;
+    }
+
+    fn selected(p: LinkPicker, d: *const LinkFields, index: usize) bool {
+        if (p.bosses != null) return d.boss_id == p.bossId(index);
+        return d.matches(p.field, if (index == 0) "" else p.names[index - 1]);
+    }
 
     const rows = 7;
     const pitch = 34;
@@ -1444,12 +1466,13 @@ pub const Panel = struct {
 
     fn openLink(p: *Panel, e: *const editor.Editor, id: u32, mode: LinkFields.Mode) void {
         const at = e.map.at(id) orelse return;
-        p.openPrompt(.{ .link = .{ .id = id, .mode = mode, .values = switch (mode) {
+        const boss = if (mode == .set_boss) e.map.bossPlacement(at.boss) else null;
+        p.openPrompt(.{ .link = .{ .id = id, .mode = mode, .boss_id = if (boss) |b| b.id else null, .values = switch (mode) {
             .name_crystal => .{ at.crystal_name, .{} },
             .name_door => .{ at.door_name, .{} },
             .link_door => .{ at.destination, at.target_door },
             .name_location, .drop_on_location => .{ at.location_name, .{} },
-            .set_boss => .{ if (e.map.bossPlacement(at.boss)) |boss| LinkFields.bossLabel(boss) else .{}, .{} },
+            .set_boss => .{ if (boss) |b| LinkFields.bossLabel(b) else .{}, .{} },
         } } });
     }
 
@@ -2290,6 +2313,8 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
     const name = LinkFields.bossLabel(e.map.get(boss).?);
     try chooseLinkOption(&panel, &e, view, area, 0, name.constSlice());
     try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
+    try std.testing.expectEqual(boss, panel.prompt.?.link.boss_id.?);
+    panel.prompt.?.link.values[0] = world.boundedName("Updated caption");
     const apply = clickAt(view, newButton(promptBox(view), .create));
     _ = try panel.updatePrompt(&e, view, apply, area);
     const key = e.map.at(id).?.boss;
@@ -2301,6 +2326,7 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
     try std.testing.expectEqual(@as(f32, 8), loaded.bossPlacement(loaded.placements.items[0].boss).?.x);
     panel.openLink(&e, id, .set_boss);
     try std.testing.expectEqualStrings(name.constSlice(), panel.prompt.?.link.values[0].constSlice());
+    try std.testing.expectEqual(boss, panel.prompt.?.link.boss_id.?);
     try chooseLinkOption(&panel, &e, view, area, 0, "");
     _ = try panel.updatePrompt(&e, view, apply, area);
     try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
@@ -2487,6 +2513,12 @@ test "dark editor text and button states keep small text contrast" {
         fn luminance(c: rl.Color) f32 {
             return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
         }
+
+        fn ratio(x: rl.Color, y: rl.Color) f32 {
+            const a = luminance(x);
+            const b = luminance(y);
+            return (@max(a, b) + 0.05) / (@min(a, b) + 0.05);
+        }
     };
     for ([_]ui.RowColors{
         ui.accent,
@@ -2506,15 +2538,9 @@ test "dark editor text and button states keep small text contrast" {
         .{ .ink = ui.muted, .fill = forest },
         .{ .ink = ui.muted, .fill = ui.tile },
         .{ .ink = ui.chosen, .fill = forest },
-    }) |pair| {
-        const a = colors.luminance(pair.ink);
-        const b = colors.luminance(pair.fill);
-        try std.testing.expect((@max(a, b) + 0.05) / (@min(a, b) + 0.05) >= 4.5);
-    }
+    }) |pair| try std.testing.expect(colors.ratio(pair.ink, pair.fill) >= 4.5);
     for ([_]rl.Color{ ui.field_edge, ui.chosen, warn }) |edge| {
-        for ([_]rl.Color{ forest, ui.surface, ui.tile }) |fill| {
-            try std.testing.expect((colors.luminance(edge) + 0.05) / (colors.luminance(fill) + 0.05) >= 3);
-        }
+        for ([_]rl.Color{ forest, ui.surface, ui.tile }) |fill| try std.testing.expect(colors.ratio(edge, fill) >= 3);
     }
 }
 

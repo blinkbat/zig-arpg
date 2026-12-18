@@ -60,6 +60,10 @@ pub fn chargeTravel(progress: f32) f32 {
     return calc.ease(progress, charge_launch_progress, 1);
 }
 
+fn chargeDip(progress: f32) f32 {
+    return calc.window(progress, charge_launch_progress, 0.63, 0.83, 1);
+}
+
 pub const End = enum {
     front,
     back,
@@ -270,12 +274,12 @@ pub const Pose = struct {
             const tilt: f32 = switch (p.snap) {
                 .idle => 0,
                 .windup => |t| if (p.charging)
-                    -0.19 * calc.window(t, charge_launch_progress, 0.63, 0.83, 1)
+                    -0.19 * chargeDip(t)
                 else
                     0.26 * calc.ease(t, 0.05, 0.52) - 0.45 * p.closure(t),
                 .recover => |t| if (p.charging) 0 else -0.19 * (1 - calc.ease(t, 0, 0.66)),
             };
-            head.pitch += tilt * (if (p.split) 1 - calc.ease(p.slain, 0, 0.2) else 1);
+            head.pitch += tilt * p.strikeLeft();
         }
         return head;
     }
@@ -295,7 +299,11 @@ pub const Pose = struct {
             .windup => |progress| calc.window(progress, 0.04, 0.35, charge_launch_progress, snapStart(true)),
             else => 0,
         };
-        return if (p.split) crouch * (1 - calc.ease(p.slain, 0, 0.2)) else crouch;
+        return crouch * p.strikeLeft();
+    }
+
+    fn strikeLeft(p: Pose) f32 {
+        return if (p.split) 1 - calc.ease(p.slain, 0, 0.2) else 1;
     }
 
     fn scrunchLift(p: Pose, along: f32) f32 {
@@ -325,7 +333,7 @@ pub const Pose = struct {
         const raise = if (end != p.lead) 0 else switch (p.snap) {
             .idle => 0,
             .windup => |t| if (p.charging)
-                -0.08 * calc.window(t, charge_launch_progress, 0.63, 0.83, 1)
+                -0.08 * chargeDip(t)
             else
                 0.13 * calc.ease(t, 0.03, 0.52) - 0.12 * p.closure(t),
             .recover => |t| if (p.charging) 0 else 0.01 * (1 - calc.ease(t, 0, 0.7)),

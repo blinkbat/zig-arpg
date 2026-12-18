@@ -124,8 +124,9 @@ pub const Outlines = struct {
             const approach = facing.scale(arena.Gate.opening_side);
             const near: f32 = 0.475;
             const far = near + 1.2;
-            const from = e.overlayPoint(p.x + approach.x * far, p.z + approach.y * far).add(v(0, 0.06, 0));
-            const to = e.overlayPoint(p.x + approach.x * near, p.z + approach.y * near).add(v(0, 0.06, 0));
+            const lift = v(0, 0.06, 0);
+            const from = e.overlayPoint(p.x + approach.x * far, p.z + approach.y * far).add(lift);
+            const to = e.overlayPoint(p.x + approach.x * near, p.z + approach.y * near).add(lift);
             try o.segments.appendSlice(gpa, &directionArrow(from, to, color));
         } else if (p.isDropBoulder()) {
             const target = arena.DropBoulder.rollTarget(&p, e.builtGround().floor()) orelse return;
@@ -179,13 +180,9 @@ fn cellEdges(e: *const editor.Editor, out: anytype) !void {
     var selected = terrain.CellSet.empty;
     for (cells) |c| selected.set(c);
     for (cells) |c| {
-        const ij = terrain.coords(c);
         const m = terrain.center(c);
-        for ([_][2]i32{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } }) |step| {
-            const i = @as(i64, @intCast(ij[0])) + step[0];
-            const j = @as(i64, @intCast(ij[1])) + step[1];
-            const inside = i >= 0 and j >= 0 and i < terrain.side and j < terrain.side;
-            if (inside and selected.isSet(terrain.index(@intCast(i), @intCast(j)))) continue;
+        for ([_][2]isize{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } }) |step| {
+            if (terrain.neighbor(c, step[0], step[1])) |n| if (selected.isSet(n)) continue;
             const dx: f32 = @floatFromInt(step[0]);
             const dz: f32 = @floatFromInt(step[1]);
             const mid = [2]f32{ m[0] + dx * half, m[1] + dz * half };

@@ -24,7 +24,8 @@ const Lantern = foe_model.Lantern;
 const Move = lantern.Move;
 const tick = time.tick;
 const ticksOf = time.ticksOf;
-const directions = 8;
+const directions = fixture.compass_points;
+const angleOf = fixture.compassAngle;
 
 const pit =
     \\version: 5
@@ -101,10 +102,6 @@ const Pit = struct {
     }
 };
 
-fn angleOf(i: usize) f32 {
-    return std.math.tau * @as(f32, @floatFromInt(i)) / directions;
-}
-
 test "an awake Lantern cannot attack through a fog door" {
     var p: Pit = undefined;
     try p.open(pit ++ "\nat: fog_door 0 3 w=1.7 top=2.4\n");
@@ -115,6 +112,8 @@ test "an awake Lantern cannot attack through a fog door" {
     try std.testing.expect(p.boss().state == .chase);
     p.attack(.stab);
     try std.testing.expectEqual(hp, p.g.traveler.hp);
+    p.attack(.spit);
+    try std.testing.expectEqual(@as(usize, 0), p.g.hazards.gobs.len);
     p.attack(.threads);
     try std.testing.expectEqual(@as(usize, 0), p.g.hazards.threads.len);
     p.face(v(0, 0, 2.5));
@@ -303,7 +302,7 @@ test "her snap can be parried, her sweep blocked and her stab neither" {
         p.g.traveler.hp = 100;
         p.g.feel.flash = 0;
         while (f.state == .windup) {
-            p.g.current = .{ .action = .parry, .duration = 1, .timer = 1 - 0.5 * (hero_action.parry_open + hero_action.parry_close) };
+            fixture.holdParry(&p.g);
             p.g.advanceFoe(f, p.area);
         }
         try std.testing.expectEqual(move != .stab, f.state.disrupted());
@@ -334,7 +333,7 @@ test "both quick jabs land on a hero who stands still for less than one full sna
     p.begin(.jab);
     p.g.feel.flash = 0;
     while (f.state == .windup) {
-        p.g.current = .{ .action = .parry, .duration = 1, .timer = 1 - 0.5 * (hero_action.parry_open + hero_action.parry_close) };
+        fixture.holdParry(&p.g);
         p.g.advanceFoe(f, p.area);
     }
     try std.testing.expect(f.state.disrupted());
@@ -382,7 +381,7 @@ test "every tell leaves time to react after its weapon flares" {
     for (std.enums.values(Move)) |move| {
         if (!move.armed()) continue;
         const tell = Lantern.blows.get(move).tell;
-        try std.testing.expect(lantern.fastFrom(move) * tell >= 0.35);
+        try std.testing.expect(lantern.fastFrom(move) * tell >= fixture.min_tell);
         const flare = flare: {
             for (0..1000) |i| {
                 const t = @as(f32, @floatFromInt(i)) / 1000;
@@ -391,15 +390,15 @@ test "every tell leaves time to react after its weapon flares" {
             }
             unreachable;
         };
-        try std.testing.expect((1 - flare) * tell >= 0.2);
+        try std.testing.expect((1 - flare) * tell >= fixture.min_flare_lead);
         if (move == .jab) {
             var f = Foe.spawn(.mother_lantern, v(0, 0, 0));
             f.lantern_motion = .init(&f);
             f.windUpLantern(.jab);
             try std.testing.expect(lantern_ai.follows(&f, v(0, 0, 2)));
             const second = f.attack().tell;
-            try std.testing.expect(lantern.fastFrom(move) * second >= 0.35);
-            try std.testing.expect((1 - lantern.timings.get(move).commit.?) * second >= 0.2);
+            try std.testing.expect(lantern.fastFrom(move) * second >= fixture.min_tell);
+            try std.testing.expect((1 - lantern.timings.get(move).commit.?) * second >= fixture.min_flare_lead);
             try std.testing.expect(flare < lantern.fastFrom(move));
         }
     }
@@ -496,7 +495,7 @@ test "locked Arc follows the chosen part even when the tail drops" {
     p.g.target = 0;
     p.g.target_tail = true;
     p.g.face = calc.dirXZ(p.g.pos, p.boss().aimPoint(true));
-    const tip = p.g.pos.add(v(0, combat.torso_y, 0)).add(p.g.face.scale(0.55));
+    const tip = p.g.castPoint();
     const cast = @import("arc.zig").discharge(&p.g, tip, false, p.g.fx.random(), p.area);
     try std.testing.expectEqual(@as(usize, 1), cast.strikes.len);
     try std.testing.expectEqual(foe_model.Contact.Part.weak, cast.strikes.constSlice()[0].contact.part);
@@ -659,7 +658,7 @@ test "a stun that stops the flash makes her wait before charging it again" {
     f.state = .stunned;
     f.stun = f.stunThreshold();
     p.g.advanceFoe(f, p.area);
-    try std.testing.expect(f.lanternWait(Move.flash).* >= 0.5 * f.lantern_motion.?.blow(.flash).cooldown - tick);
+    try std.testing.expect(f.lanternWait(Move.flash).* >= lantern_ai.interrupted_wait * f.lantern_motion.?.blow(.flash).cooldown - tick);
 }
 
 test "her pose stays continuous and inside projectile bounds through every move" {
@@ -697,6 +696,12 @@ fn brood(g: *const Game) usize {
     var count: usize = 0;
     for (&g.foes) |*f| count += @intFromBool(f.kind == .larva and f.hp != 0);
     return count;
+}
+
+fn firstLarva(g: *const Game) usize {
+    return for (&g.foes, 0..) |*f, i| {
+        if (f.kind == .larva and f.hp != 0) break i;
+    } else unreachable;
 }
 
 test "she spits only at a hero in view, and a rock takes the gob" {
@@ -865,9 +870,8 @@ test "her brood pays no souls and fades in from inside the hole" {
     defer p.close();
     p.face(p.at(0, 6));
     p.attack(.brood);
-    const larva = for (&p.g.foes) |*f| {
-        if (f.kind == .larva and f.hp != 0) break f;
-    } else unreachable;
+    const index = firstLarva(&p.g);
+    const larva = &p.g.foes[index];
     p.boss().state = .stagger;
     p.boss().timer = 100;
     var between = false;
@@ -880,7 +884,6 @@ test "her brood pays no souls and fades in from inside the hole" {
     }
     try std.testing.expect(between and shown == 1);
     const souls = p.g.traveler.souls;
-    const index = (@intFromPtr(larva) - @intFromPtr(&p.g.foes)) / @sizeOf(Foe);
     p.g.landWeaponHit(index, hero_action.light_strike.hit, 200, larva.ownBody(), v(0, 0, 1), .hit, p.area);
     try std.testing.expect(larva.hp == 0);
     try std.testing.expectEqual(souls, p.g.traveler.souls);
@@ -972,10 +975,8 @@ test "a strike aimed at a larva that died with her pays nothing and leaves its c
     var p: Pit = undefined;
     try p.open(pit ++ "\nat: larva 3 0");
     defer p.close();
-    const larva = for (&p.g.foes) |*f| {
-        if (f.kind == .larva and f.hp != 0) break f;
-    } else unreachable;
-    const index = (@intFromPtr(larva) - @intFromPtr(&p.g.foes)) / @sizeOf(Foe);
+    const index = firstLarva(&p.g);
+    const larva = &p.g.foes[index];
     const before = p.g.traveler.souls;
     const body = larva.ownBody();
     p.boss().hp = 1;

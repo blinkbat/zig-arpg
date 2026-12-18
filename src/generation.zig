@@ -100,7 +100,7 @@ pub const Style = union(enum) {
 
     pub fn rows(model: Model) []const [:0]const u8 {
         return switch (model) {
-            inline else => |m| std.meta.fieldNames(@FieldType(Style, @tagName(m))),
+            inline else => |m| std.meta.fieldNames(Rows(m)),
         };
     }
 

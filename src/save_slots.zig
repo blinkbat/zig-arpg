@@ -66,7 +66,7 @@ fn displayArea(map: ?*const world.World, name: []const u8, pos: sim.V) world.Nam
     if (map) |w| {
         if (w.areas.titleAt(.{ pos.x, pos.z })) |title| return title;
         const label = w.name.constSlice();
-        if (label.len != 0 and validArea(w.name) and !@import("map_files.zig").sameName(label, name)) return w.name;
+        if (label.len != 0 and validArea(w.name) and !map_files.sameName(label, name)) return w.name;
         for (w.script.triggers.items) |*trigger| {
             if (!trigger.enabled or !trigger.event.oneShot()) continue;
             for (trigger.actions.items()) |*action| {
@@ -494,7 +494,7 @@ pub const Checkpoint = struct {
                 if (entry != null) g.traveler.loot_notices.see(state.pickupContents(i));
             }
         }
-        const past = g.time - @max(@import("chest.zig").open_time, @import("vision.zig").TerrainFade.seconds);
+        const past = g.time - @max(@import("chest.zig").open_time, loot_model.collect_fade);
         var chests = claims(&state.chests.items);
         for (g.chests.slice()) |*c| {
             const saved = chests.take(c.at) orelse continue;

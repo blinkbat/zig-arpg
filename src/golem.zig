@@ -466,7 +466,7 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
     const lowest_fist = knuckle + 0.035;
     if (pose.fist().y < lowest_fist and blow != .slam and (foe.state == .windup or foe.state == .recover))
         pose.rise = std.math.asin(std.math.clamp((lowest_fist - pose.shoulder().y) / pose.length, -1, 1));
-    if (foe.slain) |seconds| pose.fallApart(seconds, foe.fate, foe.corpseHold() + foe.corpseFade());
+    if (foe.slain) |seconds| pose.fallApart(seconds, foe.fate, foe.corpseLife());
     return pose;
 }
 
@@ -796,14 +796,16 @@ const Eye = struct {
         return .{ .center = center, .normal = normal, .frame = frame, .iris = along(along(center, normal, -0.005), frame.x, -0.01) };
     }
 
-    fn rim(e: Eye) [8]V {
-        return paper.section(8, e.iris, e.frame.x, e.frame.y, 0.055, 0.065);
+    fn rim(e: Eye) [iris_sides]V {
+        return paper.section(iris_sides, e.iris, e.frame.x, e.frame.y, 0.055, 0.065);
     }
 };
 
+const iris_sides = 8;
+
 pub const IrisGlow = struct {
     center: V,
-    rim: [8]V,
+    rim: [iris_sides]V,
     opacity: f32,
 
     pub fn append(glow: IrisGlow, mesh: *paper.Mesh) void {
@@ -971,9 +973,12 @@ fn shortArm(p: Paper) void {
     blob(skin, along(along(hand, grip.y, 0.1), grip.x, -0.08), grip, v(0.06, 0.06, 0.07), 8.1, mud, mud);
 }
 
+const pillar_stations = [_]f32{ 0, 0.19, 0.36, 0.45, 0.55, 0.73, 0.88, 1 };
+const pillar_widths = [pillar_stations.len]f32{ 0.34, 0.32, 0.26, 0.235, 0.255, 0.32, 0.335, 0.30 };
+
 const Pillar = struct {
-    points: [8]V,
-    radii: [8]f32,
+    points: [pillar_stations.len]V,
+    radii: [pillar_stations.len]f32,
     palm: V,
     frame: Frame,
 };
@@ -984,14 +989,12 @@ fn pillarShape(pose: Pose) Pillar {
     const arm = vm.vector3Subtract(fist, root);
     const f = frameAround(arm, pose.armFrame().right);
     const stretch = calc.ramp(pose.length - rest_length, 0, 2);
-    const stations = [_]f32{ 0, 0.19, 0.36, 0.45, 0.55, 0.73, 0.88, 1 };
-    const widths = [_]f32{ 0.34, 0.32, 0.26, 0.235, 0.255, 0.32, 0.335, 0.30 };
     const elbow = v(-0.42 + 0.047 * @sin(pose.wave - 2.5), 0.08 + 0.52 * stretch, -0.36);
     const palm = along(fist, f.x, 0.045);
     const wrist = along(palm, f.z, -0.19);
-    var points: [stations.len]V = undefined;
-    var radii: [stations.len]f32 = undefined;
-    for (&points, &radii, stations, widths) |*point, *radius, t, w| {
+    var points: [pillar_stations.len]V = undefined;
+    var radii: [pillar_stations.len]f32 = undefined;
+    for (&points, &radii, pillar_stations, pillar_widths) |*point, *radius, t, w| {
         const fold = if (t <= 0.47) t / 0.47 else (1 - t) / 0.53;
         point.* = along(vm.vector3Lerp(root, wrist, t), elbow, fold);
         radius.* = w * (1 - 0.27 * stretch * fold);
@@ -1225,6 +1228,8 @@ test "every vertex stays inside the bounds and above the ground through each blo
     };
 }
 
+const heap_limit = 0.45 * height;
+
 test "a slain golem falls apart into low heaps of mud inside its bounds" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
@@ -1242,7 +1247,7 @@ test "a slain golem falls apart into low heaps of mud inside its bounds" {
             }
         }
         std.debug.print("{s} {s} golem heaps reach {d:.3}\n", .{ @tagName(state), @tagName(blow), highest });
-        try std.testing.expect(highest < 0.45 * height);
+        try std.testing.expect(highest < heap_limit);
         const pose = of(foe, 1.3);
         const head = Crumble.of(&pose, .head).?.apply(pose.shardBase(.head));
         const torso = Crumble.of(&pose, .torso).?.apply(pose.shardBase(.torso));
@@ -1257,7 +1262,7 @@ test "a dissolving golem's heaps lie still and sink into flat puddles as it fade
     const killed: f32 = 5;
     var tops: [2]f32 = .{ 0, 0 };
     var waves: [2]f32 = undefined;
-    for ([_]f32{ crumble_time, foe.corpseHold() + foe.corpseFade() }, &tops, &waves) |seconds, *top, *wave| {
+    for ([_]f32{ crumble_time, foe.corpseLife() }, &tops, &waves) |seconds, *top, *wave| {
         foe.slain = seconds;
         const pose = of(foe, killed + seconds);
         wave.* = pose.wave;
@@ -1280,7 +1285,7 @@ test "each fate breaks the golem apart in its own order, every heap low and insi
         foe.fate = @intCast(fate);
         var first: ?Shard = null;
         for (0..12) |i| {
-            foe.slain = (foe.corpseHold() + foe.corpseFade()) * @as(f32, @floatFromInt(i)) / 11;
+            foe.slain = foe.corpseLife() * @as(f32, @floatFromInt(i)) / 11;
             const pose = of(foe, 1.3);
             const box = pose.bounds();
             for (vertices(pose, &mesh)) |vertex| try std.testing.expect(box.contains(vertex.p) and vertex.p.y >= foe.pos.y);
@@ -1290,7 +1295,7 @@ test "each fate breaks the golem apart in its own order, every heap low and insi
             if (foe.slain.? >= crumble_time) {
                 var highest: f32 = 0;
                 for (mesh.vertices.items) |vertex| highest = @max(highest, vertex.p.y - foe.pos.y);
-                try std.testing.expect(highest < 0.45 * height);
+                try std.testing.expect(highest < heap_limit);
             }
         }
         firsts.insert(first.?);

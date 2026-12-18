@@ -42,7 +42,6 @@ pub const start_marker = struct {
 const message_prose_capacity = 64;
 pub const message_capacity = map_files.dir_name.len + 1 + map_files.max_name + map_files.extension.len + message_prose_capacity;
 
-// Owns `present` even on failure.
 pub const CellCopy = struct {
     offset: [2]i32,
     values: std.EnumArray(terrain.Grid.Layer, i8),
@@ -78,6 +77,7 @@ pub const CellCopy = struct {
     }
 };
 
+// Owns `present` even on failure.
 fn appearing(present: []Record) !Entry {
     const empty = gpa.alloc(Record, present.len) catch |err| {
         gpa.free(present);
@@ -174,7 +174,7 @@ pub const Orbit = struct {
     const min_dist: f32 = 2;
     const max_dist: f32 = 120;
     const look_per_pixel: f32 = 0.008;
-    const pan_speed: f32 = 1.2;
+    pub const pan_speed: f32 = 1.2;
 
     pub fn eye(o: Orbit) V {
         return o.target.subtract(calc.heading(o.yaw, o.pitch).scale(o.dist));
@@ -776,12 +776,11 @@ pub const Editor = struct {
     fn startingAreaName(e: *const Editor, new_title: []const u8) world.Name {
         const name = e.map.name.constSlice();
         if (world.validTitle(name) and !world.sameLabel(name, new_title) and e.map.namedLocation(name) == null) return e.map.name;
-        const untitled = "Untitled area";
-        if (!world.sameLabel(new_title, untitled) and e.map.namedLocation(untitled) == null) return world.boundedName(untitled);
+        if (!world.sameLabel(new_title, untitled_area) and e.map.namedLocation(untitled_area) == null) return world.boundedName(untitled_area);
         var number: usize = 2;
         while (true) : (number += 1) {
             var buf: [world.name_capacity]u8 = undefined;
-            const candidate = std.fmt.bufPrint(&buf, "{s} {d}", .{ untitled, number }) catch unreachable;
+            const candidate = std.fmt.bufPrint(&buf, "{s} {d}", .{ untitled_area, number }) catch unreachable;
             if (!world.sameLabel(new_title, candidate) and e.map.namedLocation(candidate) == null) return world.boundedName(candidate);
         }
     }
@@ -955,9 +954,21 @@ pub const Editor = struct {
         }
     }
 
+    fn cancelStroke(e: *Editor) void {
+        const stroke = e.stroke orelse return;
+        inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
+            var rows = stroke.rows.getPtrConst(layer).iterator(.{});
+            while (rows.next()) |j| {
+                @memcpy(terrain.row(&@field(e.map.terrain, @tagName(layer)), j), terrain.row(&@field(stroke.before, @tagName(layer)), j));
+            }
+        }
+        e.ground_stale = true;
+        e.stroke = null;
+    }
+
     pub fn endStroke(e: *Editor) !void {
         const stroke = e.stroke orelse return;
-        errdefer e.stroke = null;
+        errdefer e.cancelStroke();
         var edits = std.ArrayListUnmanaged(CellEdit){};
         defer edits.deinit(gpa);
         inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
@@ -1383,7 +1394,7 @@ pub const Editor = struct {
         var key: u32 = 0;
         if (target) |boss_id| {
             const boss = e.map.at(boss_id) orelse return error.UnknownBoss;
-            if (!boss.kind.foe() or !boss.kind.has(.boss)) return error.UnknownBoss;
+            if (!bossCandidate(boss.kind)) return error.UnknownBoss;
             key = boss.boss;
             if (key == 0) {
                 key = e.unusedBossKey();
@@ -2373,6 +2384,10 @@ pub const Action = enum {
     }
 };
 
+pub fn bossCandidate(kind: Kind) bool {
+    return kind.foe() and kind.has(.boss);
+}
+
 pub fn firstOfKind(placements: []const Placement, kind: Kind) ?usize {
     for (placements, 0..) |p, i| if (p.kind == kind) return i;
     return null;
@@ -2412,6 +2427,7 @@ pub const Menu = struct {
 };
 
 pub const settle_seconds: f32 = 0.4;
+pub const untitled_area = "Untitled area";
 const message_seconds: f32 = 3;
 const message_fade = @import("vision.zig").TerrainFade.seconds;
 
@@ -2432,6 +2448,20 @@ test "editor messages fade in and out before expiring" {
 }
 
 const testing = std.testing;
+
+test "canceling an unrecorded stroke restores the map and its live surface" {
+    var e = Editor{};
+    defer e.deinit();
+    const cell = terrain.cellAt(0.25, 0.25).?;
+    try e.beginStroke();
+    e.setCell(.levels, cell, 1);
+    e.setCell(.cover, cell, @intFromEnum(terrain.Cover.dirt));
+    try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[cell].cover);
+    e.cancelStroke();
+    try testing.expect(e.stroke == null and !e.dirty and e.history.cursor == 0);
+    try testing.expectEqual(0, e.map.terrain.levels[cell]);
+    try testing.expectEqual(terrain.Cover.base, e.groundNow().cells[cell].cover);
+}
 
 test "renaming a door retargets both local link forms and undoes together" {
     var e = Editor{};

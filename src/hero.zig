@@ -291,7 +291,7 @@ pub const Rig = struct {
             r.off_axis = melee.inHand(r.axis, true);
             r.off_edge = melee.inHand(r.edge, true);
             r.hold(melee.carry);
-        } else r.off_edge = paper.basis(r.off_axis, v(0, 1, 0), 0.85).x;
+        } else r.off_edge = edgeAcross(r.off_axis);
         if (g.drinking) |kind| {
             const raise = calc.window(t, 0.05, 0.35, 0.63, 1);
             const sip = calc.window(t, 0.26, 0.43, 0.57, 0.79);
@@ -400,6 +400,10 @@ pub const Rig = struct {
         r.nock_opacity *= gear;
     }
 
+    fn edgeAcross(axis: V) V {
+        return paper.basis(axis, v(0, 1, 0), 0.85).x;
+    }
+
     fn localDelta(frame: Frame, delta: V) V {
         const dot = rl.math.vector3DotProduct;
         return v(dot(delta, frame.x), dot(delta, frame.y), dot(delta, frame.z));
@@ -478,7 +482,7 @@ pub const Rig = struct {
         rest.reach = melee.carry.reach;
         rest.hand = ready_hand;
         rest.off_axis = off_ready_axis;
-        rest.off_edge = paper.basis(rest.off_axis, v(0, 1, 0), 0.85).x;
+        rest.off_edge = edgeAcross(rest.off_axis);
         rest.bow_forward = rest_bow_forward;
         rest.bow_up = rest_bow_up;
         rest.bow_draw = 0;
@@ -549,8 +553,12 @@ pub const Rig = struct {
         return bow.nockAt(bow.shelfAt(r.hand), r.bow_forward, r.bow_draw);
     }
 
+    fn arrowTip(r: *const Rig) V {
+        return r.bowNock().add(r.bow_forward.scale(bow.arrow_length));
+    }
+
     pub fn bowGlintPoint(r: *const Rig) V {
-        return r.point(r.bowNock().add(r.bow_forward.scale(bow.arrow_length)));
+        return r.point(r.arrowTip());
     }
 
     pub fn bladePoint(r: *const Rig, fraction: f32) V {
@@ -947,10 +955,14 @@ fn longbow(p: Paper) void {
         p.rod(last, nock, 0.008, 0.008, 0xd6c397);
     }
     p.rod(r.hand.subtract(r.bow_up.scale(0.099)), r.hand.add(r.bow_up.scale(0.099)), 0.047, 0.046, leather);
-    var shaft = p;
-    shaft.alpha = calc.toByte(r.nock_opacity * r.weapon_opacity);
-    shaft.shadow_opacity = calc.fromByte(shaft.alpha);
-    bow.arrow(shaft, nock.add(r.bow_forward.scale(bow.arrow_length)), r.bow_forward, bow.arrow_length);
+    bow.arrow(faded(p, r.nock_opacity * r.weapon_opacity), r.arrowTip(), r.bow_forward, bow.arrow_length);
+}
+
+fn faded(figure: Paper, opacity: f32) Paper {
+    var p = figure;
+    p.alpha = calc.toByte(opacity);
+    p.shadow_opacity = calc.fromByte(p.alpha);
+    return p;
 }
 
 fn handGear(p: Paper, item: hero_action.Weapon, grip: V, axis: V, offhand: bool) void {
@@ -1102,15 +1114,10 @@ fn emit(figure: Paper) void {
     head(upper);
     hat(upper.painted(.hat), lavender);
     if (figure.map.rig.lantern) beltLantern(p);
-    p.alpha = calc.toByte(rig.weapon_opacity);
-    p.shadow_opacity = calc.fromByte(p.alpha);
-    if (rig.weapon) |weapon| handGear(p, weapon, grip, main_axis, false);
-    p.alpha = calc.toByte(rig.off_opacity);
-    p.shadow_opacity = calc.fromByte(p.alpha);
-    if (rig.off_weapon) |weapon| handGear(p, weapon, hand, off_axis, true);
+    if (rig.weapon) |weapon| handGear(faded(p, rig.weapon_opacity), weapon, grip, main_axis, false);
+    if (rig.off_weapon) |weapon| handGear(faded(p, rig.off_opacity), weapon, hand, off_axis, true);
     if (rig.flask) |flask| {
-        p.alpha = calc.toByte(flask.opacity);
-        p.shadow_opacity = calc.fromByte(p.alpha);
+        p = faded(p, flask.opacity);
         const pigment: u24 = if (flask.kind == .life) 0xae4739 else 0x427d9f;
         const bottom = along(grip, main_axis, -0.039);
         const shoulder = along(grip, main_axis, 0.060);

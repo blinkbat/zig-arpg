@@ -33,11 +33,6 @@ pub const Lean = struct {
         return v(d.x + shift * ux, -along * sl + d.y * cl, d.z + shift * uz);
     }
 
-    pub fn about(l: Lean, foot_x: f32, foot_z: f32, p: V) V {
-        const d = l.apply(v(p.x - foot_x, p.y - masonry.floor_y, p.z - foot_z));
-        return v(foot_x + d.x, masonry.floor_y + d.y, foot_z + d.z);
-    }
-
     pub fn afterTurn(l: Lean, turn: masonry.Turn, d: V) V {
         const xz = turn.apply(d.x, d.z);
         return l.apply(v(xz.x, d.y, xz.y));

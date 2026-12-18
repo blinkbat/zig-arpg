@@ -24,14 +24,34 @@ pub const scale = 0.64;
 const jump_lift = 5.36 * scale;
 
 const Motion = enum(u8) { breathe = 1, twitch, pair, single, pair_lid, single_lid, pair_drop, single_drop, held_pair_drop, held_single_drop, pair_eye, single_eye, held_eye };
+const motion_kinds = 16;
+const motion_phases = 16;
+pub const size_steps = 32;
+
+comptime {
+    for (std.enums.values(Motion)) |kind| {
+        std.debug.assert(@intFromEnum(kind) < motion_kinds);
+        const name = @tagName(kind);
+        if (std.mem.indexOf(u8, name, "pair") != null) std.debug.assert(@intFromEnum(kind) % 2 == 1);
+        if (std.mem.indexOf(u8, name, "single") != null) std.debug.assert(@intFromEnum(kind) % 2 == 0);
+    }
+}
+
+pub const motion_glsl = @import("render_target.zig").glslEnum(Motion, "toad") ++
+    std.fmt.comptimePrint("const int toadKinds = {d};\nconst float toadSizeSteps = {d}.0;\n", .{ motion_kinds, size_steps }) ++
+    @embedFile("toad_motion.glsl");
+
+pub fn scaledArm(motion: f32, size: f32) f32 {
+    return @ceil(motion) - size / size_steps;
+}
 
 pub fn travel(vertex: *const paper.Vertex) f32 {
-    const size = (@ceil(vertex.arm) - vertex.arm) * 32;
+    const size = (@ceil(vertex.arm) - vertex.arm) * size_steps;
     return 0.12 * size + v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
 }
 
 fn moving(vertex: *paper.Vertex, kind: Motion, seed: usize, delta: V) void {
-    vertex.arm = -@as(f32, @floatFromInt(16 * (seed % 16) + @intFromEnum(kind))) - 1.0 / 32.0;
+    vertex.arm = -@as(f32, @floatFromInt(motion_kinds * (seed % motion_phases) + @intFromEnum(kind))) - 1.0 / @as(f32, size_steps);
     vertex.stem = .{ @floatCast(delta.x), @floatCast(delta.y), @floatCast(delta.z) };
 }
 
@@ -202,7 +222,7 @@ fn headAt(a: Action, paired: bool, recipe: Recipe) Head {
     const center = if (paired) v(-1.26, 2.98 + a.nod, 0.16 + a.lean + 0.49 * a.air) else v(1.22, 2.59 - 0.65 * a.nod, 0.83 + a.lean + 0.47 * a.air);
     const yaw = if (paired) lerp(@as(f32, -0.49), 0.16, a.gape) else lerp(@as(f32, 0.17), -0.12, a.gape);
     const pitch = (if (paired) @as(f32, 0.48) else 0.36) - 0.24 * a.gape - 0.19 * a.air + 0.65 * a.pitch - 0.32 * a.sleep + a.nod * (if (paired) @as(f32, 0.7) else -0.46);
-    const frame = model.frameOf(center, v(@sin(yaw), 0, @cos(yaw)));
+    const frame = model.frameOf(center, calc.heading(yaw, 0));
     return .{ .pitch = pitch, .frame = .{
         .origin = center,
         .x = frame.x.scale(amount(recipe.heads, 0.08)),
@@ -355,7 +375,7 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     for (mesh.vertices.items) |*vertex| {
         const band: wardrobe.Band = @intCast(wardrobe.bandAt(vertex.uv.x));
         vertex.uv = .init(wardrobe.bandOffset(band) + calc.fromByte(sample[0]), calc.fromByte(sample[1]));
-        if (vertex.arm < 0) vertex.arm = @ceil(vertex.arm) - @min(pose.build.size, 31) / 32;
+        if (vertex.arm < 0) vertex.arm = scaledArm(vertex.arm, @min(pose.build.size, size_steps - 1));
         if (!flash and a.flare > 0 and a.gape == 0 and (band == toe or band == web or band == chest)) {
             const glow = a.flare * (if (band == chest) @as(f32, 0.56) else 0.9);
             vertex.c.r = @intFromFloat(lerp(@as(f32, @floatFromInt(vertex.c.r)), 255, glow));
@@ -578,7 +598,7 @@ fn jowl(p: Figure, side: f32, gape: f32) void {
 }
 
 fn eye(base: Figure, center: V, radius: f32, yaw: f32, idle: bool, sleep: f32) void {
-    const axes = model.frameOf(center, v(@sin(yaw), 0, @cos(yaw)));
+    const axes = model.frameOf(center, calc.heading(yaw, 0));
     const p = model.framed(base.painted(.toad_heads), .{ .origin = center, .x = axes.x.scale(radius), .y = up.scale(radius), .z = axes.z.scale(radius) });
     model.blob(p, .{ .center = v(0, 0.09, -0.37), .radii = v(1.27, 1.14, 1.14), .salt = 319, .rough = 0.04, .contrast = 0.11 }, skin);
     const eye_start = p.mesh.vertices.items.len;
@@ -910,7 +930,7 @@ test "Great Twinned Toad plants its feet and holds both drool roots while the ti
         for (subject.vertices) |*vertex| {
             if (vertex.arm >= 0) continue;
             const code: u32 = @intFromFloat(-vertex.arm);
-            const kind: Motion = @enumFromInt(code % 16);
+            const kind: Motion = @enumFromInt(code % motion_kinds);
             try std.testing.expect(vertex.p.y > @import("arena.zig").floor_y + 0.001);
             try std.testing.expect(travel(vertex) <= subject.bounds.sway);
             const movement = v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();

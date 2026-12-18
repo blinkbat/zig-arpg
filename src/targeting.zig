@@ -15,7 +15,7 @@ const faceToward = calc.faceToward;
 const acquire_range = 8.5;
 const release_range = 10.0;
 
-const lock_sight_grace: f32 = 2;
+pub const lock_sight_grace: f32 = 2;
 
 pub fn eligible(foe: *const Foe) bool {
     return foe.hp > 0 and !foe.buried();

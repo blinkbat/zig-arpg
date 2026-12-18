@@ -16,7 +16,6 @@ const distXZ = calc.distXZ;
 const dot = calc.dotXZ;
 const sameLevel = combat.sameLevel;
 const clearTorso = combat.clearTorso;
-const torso_y = combat.torso_y;
 
 pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, crystal: usize, soul_bud, cave: usize, inspect_vines, bridge: usize, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, ladder: arena.Climb, drop_ladder: usize };
 
@@ -105,8 +104,7 @@ pub fn nearbyBridge(g: *const Game, area: *arena.Arena, strike_arc: ?f32) ?usize
         if (strike_arc) |cosine| {
             if (calc.dotXZ(g.face, calc.dirXZ(g.pos, span.root)) < cosine) continue;
         }
-        const height = v(0, torso_y, 0);
-        if (!area.clearStrikeExceptBridge(g.pos.add(height), span.root.add(height), i)) continue;
+        if (!area.clearStrikeExceptBridge(combat.torso(g.pos), combat.torso(span.root), i)) continue;
         nearest = i;
         best = distance;
     }

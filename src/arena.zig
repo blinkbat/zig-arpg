@@ -48,6 +48,7 @@ pub const treeOf = arena_props.treeOf;
 pub const seatedTree = arena_props.seatedTree;
 pub const foeKind = arena_props.foeKind;
 pub const standing = arena_props.standing;
+pub const footOf = arena_props.footOf;
 pub const spawnOf = arena_props.spawnOf;
 pub const fitted = arena_props.fitted;
 pub const gateOf = arena_props.gateOf;
@@ -178,16 +179,27 @@ pub const StoneGeometry = struct {
     }
 
     fn eql(a: *const StoneGeometry, b: *const StoneGeometry) bool {
-        for (a.groups(), b.groups()) |left, right| {
-            if (left.len != right.len) return false;
-            for (left, right) |*one, *other| if (!std.meta.eql(one.*, other.*)) return false;
-        }
+        for (a.groups(), b.groups()) |left, right| if (!calc.sameItems(Block, left, right)) return false;
         return true;
     }
 };
 pub const Site = masonry.Site;
 pub const Tree = wood.Tree;
 pub const FoeKind = foes.Kind;
+
+test "a reset layout holds only its defaults" {
+    const scene = try testArena();
+    defer scene.destroy();
+    const layout = scene.loaded_layout;
+    try std.testing.expect(layout.blocks.len != 0 and layout.trees.len != 0 and layout.tree_cells.built);
+    layout.reset();
+    inline for (std.meta.fields(Layout)) |field| {
+        const slot = &@field(layout, field.name);
+        if (comptime @typeInfo(field.type) == .@"struct" and @hasDecl(field.type, "clear")) {
+            if (comptime @hasField(field.type, "len")) try std.testing.expectEqual(0, slot.len) else try std.testing.expect(!slot.built);
+        } else try std.testing.expect(std.meta.eql(slot.*, field.defaultValue().?));
+    }
+}
 
 test "location boulders fall once and close movement and strikes at touchdown" {
     var map = world.World{};
@@ -338,6 +350,14 @@ pub const Layout = struct {
     tree_cells: buckets.Buckets(max_trees) = .{},
     brazier_cells: buckets.Buckets(max_braziers) = .{},
     ruin_cells: buckets.Buckets(max_ruins) = .{},
+
+    // A whole-struct literal copies every list's unused capacity, megabytes per editor refresh.
+    fn reset(c: *Layout) void {
+        inline for (std.meta.fields(Layout)) |field| {
+            const slot = &@field(c, field.name);
+            if (comptime @typeInfo(field.type) == .@"struct" and @hasDecl(field.type, "clear")) slot.clear() else slot.* = field.defaultValue().?;
+        }
+    }
 
     fn opaqueBlocks(c: *const Layout) []const Block {
         return c.blocks.constSlice()[0..c.opaque_blocks];
@@ -496,8 +516,7 @@ fn bridgePassesBeside(ruin: *const Ruin, spans: []const bridge.Span) bool {
     const box = ruin.bounds;
     for (spans) |span| {
         if (!span.usable) continue;
-        const pad = actor_radius + span.half_width;
-        if (segmentNear(span.root, span.tip, box.x, box.z, box.extentX() + pad, box.extentZ() + pad)) return true;
+        if (segmentNearBox(span.root, span.tip, box, actor_radius + span.half_width)) return true;
     }
     return false;
 }
@@ -855,11 +874,13 @@ pub const Arena = struct {
         return if (found) .landed else .none;
     }
 
+    fn climberFoot(self: *const Arena, ladder: usize) ?V {
+        const ladders = self.groundMap().ladders.constSlice();
+        return if (ladder < ladders.len) ladders[ladder].endpoint(.foot) else null;
+    }
+
     pub fn boulderHold(self: *const Arena, trigger_id: u32, hero: V, climb: ?Climb) BoulderHold {
-        const ladder_foot = if (climb) |c| blk: {
-            const ladders = self.groundMap().ladders.constSlice();
-            break :blk if (c.ladder < ladders.len) ladders[c.ladder].endpoint(.foot) else null;
-        } else null;
+        const ladder_foot = if (climb) |c| self.climberFoot(c.ladder) else null;
         var hold: BoulderHold = .none;
         for (self.dropBoulders()) |*boulder| {
             if (boulder.trigger_id != trigger_id or boulder.landed()) continue;
@@ -912,9 +933,8 @@ pub const Arena = struct {
     pub fn advanceBouldersWithClimbers(self: *Arena, hero: ?V, occupied: OccupiedLadders, dt: f32) std.StaticBitSet(max_props) {
         var reserved_feet = std.BoundedArray(V, terrain.max_ladders){};
         var climbs = occupied.iterator(.{});
-        const ladders = self.groundMap().ladders.constSlice();
         while (climbs.next()) |i| {
-            if (i < ladders.len) reserved_feet.appendAssumeCapacity(ladders[i].endpoint(.foot));
+            if (self.climberFoot(i)) |foot| reserved_feet.appendAssumeCapacity(foot);
         }
         var landings = std.StaticBitSet(max_props).initEmpty();
         var collision_changed = false;
@@ -1000,8 +1020,8 @@ pub const Arena = struct {
 
     pub fn floorBelow(self: *const Arena, p: V) f32 {
         const ground = self.rise(p.x, p.z);
-        const deck = bridgeSupport(self.loaded_layout, p, p.y - terrain.climb + touch_eps) orelse ground;
-        return if (deck > ground) deck else floor_y + ground;
+        const deck = bridgeSupport(self.loaded_layout, p, p.y - floor_y - terrain.climb + touch_eps) orelse ground;
+        return floor_y + @max(deck, ground);
     }
 
     pub fn grounded(self: *const Arena, p: V) V {
@@ -1306,7 +1326,11 @@ pub const Arena = struct {
         if (ramps > PlacementCap.limit(.ramps)) return error.TooManyRamps;
         if (locations > PlacementCap.limit(.locations)) return error.TooManyLocations;
         const next = self.staging;
-        next.* = .{ .floor = ground.floor(), .start = ground.startPosition(w.start), .start_yaw = w.start.yaw, .cuts = retained.* };
+        next.reset();
+        next.floor = ground.floor();
+        next.start = ground.startPosition(w.start);
+        next.start_yaw = w.start.yaw;
+        next.cuts = retained.*;
         next.showers = w.climate == .showers;
         next.underground = w.climate == .cave;
         var cave_count: usize = 0;
@@ -2046,6 +2070,25 @@ fn slide(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, radi
     if (!ground.flat) {
         const props = p;
         const clear = ground.push(&p.x, &p.z, radius, from.y + terrain.climb);
+        for (c.bridges.constSlice()) |span| {
+            if (span.support(from.x, from.z, from.y) == null) continue;
+            const local = span.local(p.x, p.z);
+            const past_end = local.y < 0 or local.y > span.run;
+            if (clear and !displaced(props, p)) {
+                const delta = local.subtract(span.local(from.x, from.z));
+                if (past_end or @abs(delta.x) >= @abs(delta.y)) break;
+                const ahead = calc.offsetXZ(p, calc.dirXZ(from, p), radius);
+                if (!ground.touchesDeepWater(from, radius) and !ground.touchesDeepWater(ahead, radius)) break;
+            }
+            const reach = distXZ(from, next) + touch_eps;
+            const edge = span.slideAlongEdge(props);
+            const edge_in_reach = distXZ(from, edge) <= reach;
+            if (clear and (!edge_in_reach or past_end) and distXZ(from, p) <= reach) break;
+            if (!edge_in_reach) return null;
+            const deck = span.support(edge.x, edge.z, from.y) orelse return null;
+            if (!fitsIn(c, ground, edge, radius, null)) return null;
+            return .{ .pos = edge, .deck = deck };
+        }
         if (!clear and !ground.fitsBodyWithRadius(p.x, p.z, from.y, radius)) return null;
         if (props.x != next.x or props.z != next.z or props.x != p.x or props.z != p.z) {
             const again = avoidProps(c, ground, p, from, radius) orelse return null;
@@ -2130,6 +2173,10 @@ pub fn segmentNear(a: V, b: V, x: f32, z: f32, rx: f32, rz: f32) bool {
         @min(a.z, b.z) <= z + rz and @max(a.z, b.z) >= z - rz;
 }
 
+pub fn segmentNearBox(a: V, b: V, box: Block, pad: f32) bool {
+    return segmentNear(a, b, box.x, box.z, box.extentX() + pad, box.extentZ() + pad);
+}
+
 const clear_sight: f32 = 1;
 const blocked_sight: f32 = 0;
 
@@ -2201,7 +2248,6 @@ const ladder_reach: f32 = 0.45;
 const ladder_mount_foot = actor_radius + 0.2;
 const ladder_mount_top = actor_radius + 0.3;
 const ladder_mount_facing: f32 = 0.6;
-pub const ladder_approach: f32 = 0.6;
 const ground_skin: f32 = 0.01;
 
 test {
@@ -2389,6 +2435,51 @@ test "an overhead wall leaves the low bank open to movement and sight" {
     try std.testing.expectApproxEqAbs(to.z, scene.move(from, to).z, touch_eps);
     try std.testing.expectEqual(to, scene.pursuitTarget(from, to, false, null));
     try std.testing.expectEqual(@as(usize, 0), scene.sightBlocksAt(masonry.body_height, .observer).len);
+}
+
+test "a prop beyond a clear dry bank does not steer a step back onto the bridge" {
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .chest, .x = 4.2, .z = -1.75 });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    scene.fellBridge(0);
+    _ = scene.advanceBridges(bridge.fall_time);
+    const pond = scene.bridges()[0];
+    const from = v(3.12, pond.tip.y, -1.97);
+    const to = from.add(v(0.03, 0, 0.02));
+    try std.testing.expect(pond.support(from.x, from.z, from.y) != null);
+    try std.testing.expect(pond.support(to.x, to.z, to.y) == null);
+    try std.testing.expectEqual(to, scene.move(from, to));
+}
+
+test "a bridge allows a shore slide off the end and a drop into a dry trench" {
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    for ([_]f32{ 2.75, 3.25, 3.75, 4.25 }) |x| {
+        const cell = terrain.cellAt(x, -1.75).?;
+        map.terrain.levels[cell] = -1;
+        map.terrain.water[cell] = 0;
+    }
+    const scene = try Arena.create();
+    defer scene.destroy();
+    map.placements.items[0].z = -2.875;
+    try scene.load(&map);
+    scene.fellBridge(0);
+    scene.fellBridge(1);
+    _ = scene.advanceBridges(bridge.fall_time);
+    const pond = scene.bridges()[0];
+    const trench = scene.bridges()[1];
+    try std.testing.expect(pond.landed() and trench.landed());
+    const foot = pond.tip.add(v(-0.01, 0, 0.515));
+    const toward = foot.add(v(0.03, 0, 0.02));
+    const exit = scene.move(foot, toward);
+    try std.testing.expect(exit.x > pond.tip.x and scene.fitsAt(exit, actor_radius));
+    try std.testing.expect(distXZ(foot, exit) <= distXZ(foot, toward) + touch_eps);
+    const rim = trench.deck(trench.widthAt(0.5) - 0.01, 0.5);
+    const drop = scene.move(rim, rim.add(v(0, 0, 0.03)));
+    try std.testing.expect(scene.walkingHeight(drop) < rim.y - terrain.climb);
 }
 
 test "a landed bridge clears a chest below the deck but still meets one on the deck" {

@@ -162,6 +162,10 @@ pub fn triNormal(a: V, b: V, c: V) V {
     return rl.math.vector3CrossProduct(rl.math.vector3Subtract(b, a), rl.math.vector3Subtract(c, a));
 }
 
+pub fn triCenter(a: V, b: V, c: V) V {
+    return a.add(b).add(c).scale(1.0 / 3.0);
+}
+
 pub fn ring(comptime n: usize, center: V, rx: f32, rz: f32) [n]V {
     return section(n, center, V.init(1, 0, 0), V.init(0, 0, 1), rx, rz);
 }
@@ -308,6 +312,7 @@ pub fn quad(p: anytype, a: V, b: V, c: V, d: V, color: Pigment(@TypeOf(p))) void
 
 pub fn join(p: anytype, a: []const V, b: []const V, color: Pigment(@TypeOf(p))) void {
     std.debug.assert(a.len == b.len);
+    if (@hasDecl(WriterType(@TypeOf(p)), "emitBand")) return p.emitBand(.join, a, b, null, color);
     for (a, 0..) |point, i| {
         const j = (i + 1) % a.len;
         quad(p, point, a[j], b[j], b[i], color);
@@ -317,6 +322,7 @@ pub fn join(p: anytype, a: []const V, b: []const V, color: Pigment(@TypeOf(p))) 
 // The opposite winding to `join`: rings running counterclockwise seen from below face out. `cap` closes the top.
 pub fn strip(p: anytype, low: []const V, high: []const V, cap: ?V, color: Pigment(@TypeOf(p))) void {
     std.debug.assert(low.len == high.len);
+    if (@hasDecl(WriterType(@TypeOf(p)), "emitBand")) return p.emitBand(.strip, low, high, cap, color);
     for (low, high, 0..) |l, h, i| {
         const j = (i + 1) % low.len;
         quad(p, l, h, high[j], low[j], color);
@@ -325,12 +331,17 @@ pub fn strip(p: anytype, low: []const V, high: []const V, cap: ?V, color: Pigmen
 }
 
 pub fn fan(p: anytype, center: V, edge: []const V, color: Pigment(@TypeOf(p))) void {
+    if (@hasDecl(WriterType(@TypeOf(p)), "emitFan")) return p.emitFan(.forward, center, edge, color);
     for (edge, 0..) |a, i| p.tri(center, a, edge[(i + 1) % edge.len], color);
 }
 
 pub fn fanReversed(p: anytype, center: V, edge: []const V, color: Pigment(@TypeOf(p))) void {
+    if (@hasDecl(WriterType(@TypeOf(p)), "emitFan")) return p.emitFan(.reversed, center, edge, color);
     for (edge, 0..) |a, i| p.tri(center, edge[(i + 1) % edge.len], a, color);
 }
+
+const Band = enum { join, strip };
+const Turn = enum { forward, reversed };
 
 pub const FeatherEdge = struct { inner: V, outer: V, color: rl.Color };
 
@@ -433,6 +444,46 @@ pub fn Figure(comptime Map: type) type {
             p.mesh.appendVertices(&.{ first, second, third, first, third, fourth });
         }
 
+        // Poses each ring point once rather than once per face it touches.
+        fn emitBand(p: Self, comptime winding: Band, a: []const V, b: []const V, cap: ?V, color: u24) void {
+            if (a.len == 0) return;
+            p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
+            const top = if (cap) |at| p.posedVertex(at) else null;
+            const a0 = p.posedVertex(a[0]);
+            const b0 = p.posedVertex(b[0]);
+            var ai = a0;
+            var bi = b0;
+            for (1..a.len + 1) |k| {
+                const aj = if (k == a.len) a0 else p.posedVertex(a[k]);
+                const bj = if (k == a.len) b0 else p.posedVertex(b[k]);
+                switch (winding) {
+                    .join => p.mesh.appendVertices(&.{ ai, aj, bj, ai, bj, bi }),
+                    .strip => {
+                        p.mesh.appendVertices(&.{ ai, bi, bj, ai, bj, aj });
+                        if (top) |t| p.mesh.appendVertices(&.{ t, bj, bi });
+                    },
+                }
+                ai = aj;
+                bi = bj;
+            }
+        }
+
+        fn emitFan(p: Self, comptime turn: Turn, center: V, edge: []const V, color: u24) void {
+            if (edge.len == 0) return;
+            p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
+            const hub = p.posedVertex(center);
+            const first = p.posedVertex(edge[0]);
+            var near = first;
+            for (1..edge.len + 1) |k| {
+                const far = if (k == edge.len) first else p.posedVertex(edge[k]);
+                switch (turn) {
+                    .forward => p.mesh.appendVertices(&.{ hub, near, far }),
+                    .reversed => p.mesh.appendVertices(&.{ hub, far, near }),
+                }
+                near = far;
+            }
+        }
+
         pub const quad = file.quad;
         pub const join = file.join;
         pub const fan = file.fan;
@@ -468,6 +519,53 @@ test "a batched figure quad emits the same posed vertices as two triangles" {
         other.banded(2).tri(points[0], points[2], points[3], color);
         try std.testing.expectEqualDeep(reference.vertices.items, batched.vertices.items);
     }
+}
+
+test "ring emitters pose each point once and match face-by-face emission" {
+    const Map = struct {
+        posed: *usize,
+
+        pub fn point(m: @This(), a: V) V {
+            m.posed.* += 1;
+            return V.init(2 * a.x - a.z, a.y + 3, a.z + 0.5 * a.x);
+        }
+    };
+    const Faces = struct {
+        figure: Figure(Map),
+
+        fn tri(f: @This(), a: V, b: V, c: V, color: u24) void {
+            f.figure.tri(a, b, c, color);
+        }
+    };
+    var posed: usize = 0;
+    var rings = Mesh{};
+    defer rings.deinit();
+    var faces = Mesh{};
+    defer faces.deinit();
+    const low = ring(5, V.init(0, 0, 0), 1, 0.8);
+    const high = ring(5, V.init(0.1, 1, 0), 0.7, 0.6);
+    for ([_]bool{ false, true }) |flash| {
+        const figure = Figure(Map){ .map = .{ .posed = &posed }, .mesh = rings.start(), .flash = flash, .alpha = 201, .shadow_opacity = 0.3 };
+        const reference = Faces{ .figure = .{ .map = .{ .posed = &posed }, .mesh = faces.start(), .flash = flash, .alpha = 201, .shadow_opacity = 0.3 } };
+        inline for (.{ figure, reference }) |p| {
+            join(p, &low, &high, 0x8a6b4c);
+            strip(p, &low, &high, null, 0x4c6b8a);
+            strip(p, &low, &high, V.init(0, 1.4, 0), 0x6b8a4c);
+            fan(p, V.init(0, -0.2, 0), &low, 0x123456);
+            fanReversed(p, V.init(0, 1.2, 0), &high, 0x654321);
+        }
+        try std.testing.expectEqualSlices(Vertex, faces.vertices.items, rings.vertices.items);
+    }
+    posed = 0;
+    const figure = Figure(Map){ .map = .{ .posed = &posed }, .mesh = rings.start() };
+    join(figure, &low, &high, 0x8a6b4c);
+    try std.testing.expectEqual(2 * low.len, posed);
+    posed = 0;
+    strip(figure, &low, &high, V.init(0, 1.4, 0), 0x6b8a4c);
+    try std.testing.expectEqual(2 * low.len + 1, posed);
+    posed = 0;
+    fan(figure, V.init(0, -0.2, 0), &low, 0x123456);
+    try std.testing.expectEqual(low.len + 1, posed);
 }
 
 // Anchor Z selects debris motion, plant footing, or shadow coverage with optional baked material coordinates.

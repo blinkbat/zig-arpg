@@ -7,7 +7,7 @@ const calc = @import("calc.zig");
 const wardrobe = @import("wardrobe.zig");
 const V = rl.Vector3;
 const v = V.init;
-const plumage = @import("wardrobe.zig").Part.plumage.pigment();
+const plumage = wardrobe.Part.plumage.pigment();
 const orange = 0xe6a054;
 const escape_time = 4.5;
 pub const fade_time = @import("vision.zig").TerrainFade.seconds;
@@ -30,7 +30,7 @@ pub const Bird = struct {
     pub fn spawn(p: world.Placement, fitting: wardrobe.Fitting) Bird {
         var random = p.prng();
         const phase = calc.between(random.random(), 0, 24);
-        return .{ .pos = v(p.x, arena.floor_y + p.lift, p.z), .yaw = p.yawRadians(), .scale = p.scale, .phase = phase, .shade = brightness(random.random().float(f32)), .fitting = fitting };
+        return .{ .pos = arena.footOf(p), .yaw = p.yawRadians(), .scale = p.scale, .phase = phase, .shade = brightness(random.random().float(f32)), .fitting = fitting };
     }
 
     pub fn update(b: *Bird, player: V, dt: f32, area: *arena.Arena) void {

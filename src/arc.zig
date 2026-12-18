@@ -112,7 +112,7 @@ pub const Discharge = struct {
         }
         if (pool.footing(g.pos, area)) |foot| {
             d.shocks_hero = true;
-            d.bolts.appendAssumeCapacity(.{ .from = foot, .to = g.pos.add(v(0, combat.torso_y, 0)), .seed = random.int(u32), .delay = pool.delay(g.pos) });
+            d.bolts.appendAssumeCapacity(.{ .from = foot, .to = combat.torso(g.pos), .seed = random.int(u32), .delay = pool.delay(g.pos) });
         }
         for (0..@min(crackle_slots, pool.cells.len / cells_per_crackle + 1)) |_| {
             const c = pool.cells.constSlice()[random.uintLessThan(usize, pool.cells.len)];
@@ -315,7 +315,7 @@ const Basin = struct {
 
     fn cast(b: *Basin, g: *const Game, charged: bool) Discharge {
         var prng = std.Random.DefaultPrng.init(7);
-        return discharge(g, g.pos.add(v(0, combat.torso_y, 0.55)), charged, prng.random(), b.area);
+        return discharge(g, g.castPoint(), charged, prng.random(), b.area);
     }
 
     fn put(b: *Basin, g: *Game, i: usize, kind: arena.FoeKind, x: f32, z: f32) void {

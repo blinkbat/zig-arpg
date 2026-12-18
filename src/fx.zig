@@ -224,6 +224,10 @@ pub const Effects = struct {
         return calc.between(e.random(), lo, hi);
     }
 
+    fn pick(e: *Effects, range: Range) f32 {
+        return calc.pick(e.random(), range);
+    }
+
     fn claim(items: anytype, cursor: *usize, comptime remaining: fn (@TypeOf(items[0])) f32) usize {
         var weakest = cursor.*;
         var weakest_left = remaining(items[weakest]);
@@ -270,10 +274,10 @@ pub const Effects = struct {
     }
 
     pub fn belch(e: *Effects, surface: V) void {
-        const span = e.between(Belch.swell_time[0], Belch.swell_time[1]);
+        const span = e.pick(Belch.swell_time);
         e.belches[claim(&e.belches, &e.next_belch, belchLeft)] = .{
             .pos = surface,
-            .size = e.between(Belch.sizes[0], Belch.sizes[1]),
+            .size = e.pick(Belch.sizes),
             .life = span,
             .span = span,
         };
@@ -288,12 +292,12 @@ pub const Effects = struct {
             const angle = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle;
             const out = if (i == 0) 0 else b.size * e.between(0.26, 0.56);
             const spread = if (i == 0) 0 else e.between(0.45, 0.75);
-            const life = e.between(style.life[0], style.life[1]);
+            const life = e.pick(style.life);
             e.push(.{
                 .kind = .murk_gas,
-                .pos = v(b.pos.x + out * @cos(angle), b.pos.y + e.between(style.height[0], style.height[1]), b.pos.z + out * @sin(angle)),
+                .pos = v(b.pos.x + out * @cos(angle), b.pos.y + e.pick(style.height), b.pos.z + out * @sin(angle)),
                 .velocity = breeze.add(v(spread * @cos(angle), e.between(0.28, 0.53), spread * @sin(angle))),
-                .size = if (i == 0) style.size[1] else e.between(style.size[0], style.size[1]),
+                .size = if (i == 0) style.size[1] else e.pick(style.size),
                 .life = life,
                 .max_life = life,
             });
@@ -327,12 +331,12 @@ pub const Effects = struct {
             const along: f32 = @floatFromInt(i);
             const speed = strength * (1.1 + 0.32 * along) * e.between(0.9, 1.1);
             const sway = e.between(-0.18, 0.18);
-            const life = e.between(style.life[0], style.life[1]);
+            const life = e.pick(style.life);
             e.push(.{
                 .kind = .bleed,
                 .pos = wound,
                 .velocity = direction.scale(speed).add(side.scale(sway)).add(v(0, strength * (1.0 + 0.18 * along), 0)),
-                .size = e.between(style.size[0], style.size[1]) * (1.25 - 0.1 * along),
+                .size = e.pick(style.size) * (1.25 - 0.1 * along),
                 .life = life,
                 .max_life = life,
             });
@@ -364,24 +368,30 @@ pub const Effects = struct {
         e.burstScaled(kind, origin, direction, count, power, 1);
     }
 
+    const wade_drops = 9;
+
     pub fn wade(e: *Effects, surface: V, water: arena.terrain.WaterKind) void {
-        e.splash(surface, water, 9, 1);
+        e.splash(surface, water, wade_drops, 1);
+    }
+
+    fn splashKind(water: arena.terrain.WaterKind) Kind {
+        return if (water == .clear) .splash else .murk_splash;
     }
 
     pub fn splash(e: *Effects, surface: V, water: arena.terrain.WaterKind, count: usize, power: f32) void {
-        const kind: Kind = if (water == .clear) .splash else .murk_splash;
+        const kind = splashKind(water);
         const phase = e.between(0, std.math.tau);
         for (0..count) |i| {
             const angle = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle;
             const direction = v(@cos(angle), 0, @sin(angle));
-            const height = e.between(splash_style.height[0], splash_style.height[1]);
+            const height = e.pick(splash_style.height);
             const rise = e.between(0.9, 1.4) * power;
             const life = (rise + @sqrt(rise * rise + 2 * splash_style.gravity * height)) / splash_style.gravity;
             e.push(.{
                 .kind = kind,
                 .pos = surface.add(direction.scale(e.between(0.035, 0.115))).add(v(0, height, 0)),
                 .velocity = direction.scale(e.between(0.8, 1.6) * power).add(v(0, rise, 0)),
-                .size = e.between(splash_style.size[0], splash_style.size[1]) * power,
+                .size = e.pick(splash_style.size) * power,
                 .life = life,
                 .max_life = life,
             });
@@ -404,12 +414,12 @@ pub const Effects = struct {
             const angle = e.between(0, std.math.tau);
             const spread = e.between(0.3, 2.3) * power;
             const forward = e.between(0.4, 3.3) * power;
-            const duration = e.between(style.life[0], style.life[1]);
-            const height = e.between(lift[0], lift[1]);
+            const duration = e.pick(style.life);
+            const height = e.pick(lift);
             e.push(.{
                 .pos = v(origin.x + e.between(-0.08, 0.08), origin.y + height, origin.z + e.between(-0.08, 0.08)),
                 .velocity = v(@sin(angle) * spread + direction.x * forward, e.between(0.8, 3.5) * power, @cos(angle) * spread + direction.z * forward),
-                .size = size_scale * e.between(style.size[0], style.size[1]),
+                .size = size_scale * e.pick(style.size),
                 .life = duration,
                 .max_life = duration,
                 .kind = kind,
@@ -572,7 +582,7 @@ test "a bridge deck catches spray instead of staining the ground below" {
     e.update(0.02, area);
     try std.testing.expectEqual(@as(f32, 0), e.particles[0].life);
     try std.testing.expect(e.particles[1].bounced);
-    try std.testing.expectApproxEqAbs(deck.y, e.particles[1].pos.y, 0.001);
+    try std.testing.expectApproxEqAbs(arena.floor_y + deck.y, e.particles[1].pos.y, 0.001);
     try std.testing.expectEqual(@as(usize, 1), e.next_stain);
     try std.testing.expectApproxEqAbs(ground + stain_lift, e.stains[0].pos.y, 0.001);
 }
@@ -595,10 +605,10 @@ test "a sloped deck catches uphill spray and fades what lands on it" {
     e.particles[0] = .{ .kind = .spark, .pos = deck.add(v(0, 0.005, 0)), .velocity = v(forward.x, -0.5, forward.z), .life = 1, .size = 0.06 };
     e.update(0.02, area);
     const spark = e.particles[0];
-    try std.testing.expect(spark.bounced and spark.pos.y >= deck.y);
-    try std.testing.expectApproxEqAbs(area.walkingHeight(spark.pos), spark.pos.y, 0.001);
+    try std.testing.expect(spark.bounced and spark.pos.y >= arena.floor_y + deck.y);
+    try std.testing.expectApproxEqAbs(arena.floor_y + area.walkingHeight(spark.pos), spark.pos.y, 0.001);
 
-    const dust = Particle{ .kind = .dust, .pos = deck.add(v(0, 0.01, 0)), .velocity = v(0, -5, 0), .life = 1 };
+    const dust = Particle{ .kind = .dust, .pos = deck.add(v(0, arena.floor_y + 0.01, 0)), .velocity = v(0, -5, 0), .life = 1 };
     try std.testing.expectApproxEqAbs(@as(f32, 0.01 / (5 * 0.16)), dust.visualLife(area), 0.001);
 }
 
@@ -690,12 +700,11 @@ test "clear and murky shallows throw visible low droplets and a footstep ring" {
         for (&effects.particles) |*p| {
             if (p.life <= 0) continue;
             drops += 1;
-            const kind: Kind = if (water == .clear) .splash else .murk_splash;
-            try std.testing.expectEqual(kind, p.kind);
+            try std.testing.expectEqual(Effects.splashKind(water), p.kind);
             peak = @max(peak, p.pos.y + p.velocity.y * p.velocity.y / (2 * splash_style.gravity));
             try std.testing.expect(p.life < 0.25 and calc.dotXZ(p.pos, p.velocity) > 0);
         }
-        try std.testing.expectEqual(@as(usize, 9), drops);
+        try std.testing.expectEqual(@as(usize, Effects.wade_drops), drops);
         try std.testing.expect(peak > 0.06 and peak < 0.11);
         const ring = effects.ripples[0];
         try std.testing.expect(ring.source == .footstep and ring.strength >= 0.72);

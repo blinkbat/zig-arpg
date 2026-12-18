@@ -168,8 +168,12 @@ pub fn deinit() void {
 
 pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, firebolt, arc, soul, arrows };
 
+pub fn withAlpha(c: C, alpha: u8) C {
+    return C.init(c.r, c.g, c.b, alpha);
+}
+
 pub fn faded(c: C, k: f32) C {
-    return C.init(c.r, c.g, c.b, calc.fadeByte(c.a, std.math.clamp(k, 0, 1)));
+    return withAlpha(c, calc.fadeByte(c.a, std.math.clamp(k, 0, 1)));
 }
 
 pub fn icon(which: Icon, cx: f32, cy: f32, span: f32, opacity: f32) void {
@@ -217,10 +221,10 @@ pub fn slot(bounds: R, held: f32) void {
     const h = @round(bounds.height);
     rl.drawRectangleRec(R.init(x - 1, y - 1, w + 2, h + 2), C.init(0, 0, 0, between(outline_alpha, held)));
     const well = between(well_alpha, held);
-    rl.drawRectangleGradientV(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), @intFromFloat(h), C.init(well_top.r, well_top.g, well_top.b, well), C.init(well_bottom.r, well_bottom.g, well_bottom.b, well));
+    rl.drawRectangleGradientV(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), @intFromFloat(h), withAlpha(well_top, well), withAlpha(well_bottom, well));
     const lip = @min(@floor(h / 5), 9);
     rl.drawRectangleGradientV(@intFromFloat(x + 1), @intFromFloat(y + 1), @intFromFloat(w - 2), @intFromFloat(lip), C.init(0, 0, 0, 130), C.init(0, 0, 0, 0));
-    rl.drawRectangleRec(R.init(x + 2, y + h - 2, w - 4, 1), C.init(bronze.r, bronze.g, bronze.b, 56));
+    rl.drawRectangleRec(R.init(x + 2, y + h - 2, w - 4, 1), withAlpha(bronze, 56));
     if (held > 0) rl.drawCircleGradient(@intFromFloat(x + w / 2), @intFromFloat(y + h / 2), @min(w, h) * 0.55, faded(candle, held), faded(candle, 0));
     rl.drawRectangleLinesEx(R.init(x, y, w, h), 1, rl.colorLerp(rim_empty, rim_held, std.math.clamp(held, 0, 1)));
     if (held > 0) for ([_]V{ V.init(x, y), V.init(x + w, y), V.init(x, y + h), V.init(x + w, y + h) }) |corner| {
@@ -230,7 +234,7 @@ pub fn slot(bounds: R, held: f32) void {
 
 pub fn tallyShelf(bounds: R, opacity: f32) void {
     rl.drawRectangleRec(bounds, faded(C.init(0, 0, 0, 170), opacity));
-    rl.drawRectangleRec(R.init(bounds.x, bounds.y, bounds.width, 1), faded(C.init(bronze.r, bronze.g, bronze.b, 70), opacity));
+    rl.drawRectangleRec(R.init(bounds.x, bounds.y, bounds.width, 1), faded(withAlpha(bronze, 70), opacity));
 }
 
 fn drawGlyph(glyph: [9]*const [9]u8, cx: f32, cy: f32, step: f32, color: C) void {

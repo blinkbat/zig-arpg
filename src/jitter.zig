@@ -156,9 +156,7 @@ pub const Footprint = struct {
     }
 
     pub fn eql(a: *const Footprint, b: *const Footprint) bool {
-        if (a.len != b.len) return false;
-        for (a.shapes[0..a.len], b.shapes[0..b.len]) |x, y| if (!std.meta.eql(x, y)) return false;
-        return true;
+        return calc.sameItems(Shape, a.slice(), b.slice());
     }
 
     fn slice(f: *const Footprint) []const Shape {
@@ -198,7 +196,7 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
         },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
-        .great_twinned_toad => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 1.94 * @import("great_twinned_toad.zig").scale * p.scale } }),
+        .great_twinned_toad => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = foe_model.tuning(.great_twinned_toad).girth * p.scale } }),
         .boulder, .rock, .stump, .crate, .barrel, .broadcap, .bellcap, .tablecap => if (scenery.block(p)) |box| f.add(.{ .box = box }),
         .shipwreck => {
             const prop = arena.propOf(p);

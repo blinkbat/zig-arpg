@@ -140,6 +140,15 @@ pub const Span = struct {
         return if (height + terrain.climb >= y) y else null;
     }
 
+    pub fn slideAlongEdge(s: Span, target: V) V {
+        const inset = 0.0001;
+        const side = std.math.sign(s.local(target.x, target.z).x);
+        const a = s.deck(side * (s.widthAt(0) - inset), 0);
+        const b = s.deck(side * (s.widthAt(1) - inset), 1);
+        const edge = calc.closestPointXZ(a, b, target, inset / s.run, 1 - inset / s.run);
+        return v(edge.x, target.y, edge.z);
+    }
+
     fn fractionOnDeck(s: Span, across: f32, along: f32) ?f32 {
         if (along < 0 or along > s.run) return null;
         const t = along / s.run;

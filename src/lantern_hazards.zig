@@ -73,7 +73,7 @@ pub const Puddle = struct {
     }
 
     pub fn shown(p: Puddle) f32 {
-        return calc.ease(p.age, 0, 0.08) * (1 - calc.ease(p.age, life - fade, life));
+        return calc.window(p.age, 0, 0.08, life - fade, life);
     }
 
     pub fn burns(p: Puddle) bool {
@@ -88,6 +88,7 @@ pub const Puddle = struct {
 pub const Thread = struct {
     pub const glint: f32 = 1.1;
     pub const fall: f32 = 0.35;
+    pub const landed: f32 = glint + fall;
     pub const hang: f32 = 14;
     pub const wither: f32 = 0.7;
     pub const thickness: f32 = 0.14;
@@ -103,12 +104,12 @@ pub const Thread = struct {
     gone: ?f32 = null,
 
     pub fn glinting(t: Thread) f32 {
-        return calc.window(t.age, 0, 0.3, glint, glint + fall);
+        return calc.window(t.age, 0, 0.3, glint, landed);
     }
 
     // How much of the strand has come down, 0 to 1.
     pub fn dropped(t: Thread) f32 {
-        const u = calc.ramp(t.age, glint, glint + fall);
+        const u = calc.ramp(t.age, glint, landed);
         return u * u;
     }
 
@@ -117,7 +118,7 @@ pub const Thread = struct {
     }
 
     pub fn sticky(t: Thread) bool {
-        return t.gone == null and t.age >= glint + fall;
+        return t.gone == null and t.age >= landed;
     }
 };
 
@@ -157,7 +158,7 @@ pub const Hazards = struct {
     pub fn holdsFlash(h: *const Hazards) bool {
         if (h.rooted()) return true;
         for (h.threads.constSlice()) |thread| {
-            if (thread.gone == null and thread.age < Thread.glint + Thread.fall + flash_wait) return true;
+            if (thread.gone == null and thread.age < Thread.landed + flash_wait) return true;
         }
         return false;
     }
@@ -267,7 +268,7 @@ pub const Hazards = struct {
             const splashed = if (hero) |target| target.vulnerable and !blocked and combat.sameLevel(foot, target.pos) and distXZ(foot, target.pos) <= Gob.splash else false;
             if (struck or splashed) {
                 const pos = hero.?.pos;
-                if (area.clearStrike(now, v(pos.x, pos.y + combat.torso_y, pos.z))) out.struck = calc.dirXZ(gob.from, pos);
+                if (area.clearStrike(now, combat.torso(pos))) out.struck = calc.dirXZ(gob.from, pos);
             }
             if (area.floorClearance(foot) > 0) {
                 if (area.groundMap().wet(foot.x, foot.z)) effects.burst(.splash, foot, zero, 16, 0.9) else h.pool(foot, gob.seed, gob.fitting);
@@ -309,7 +310,7 @@ pub const Hazards = struct {
                 continue;
             }
             thread.age += tick;
-            if (thread.age >= Thread.glint + Thread.fall + Thread.hang) thread.gone = 0;
+            if (thread.age >= Thread.landed + Thread.hang) thread.gone = 0;
             if (!thread.sticky()) continue;
             for (h.puddles.constSlice()) |puddle| {
                 if (puddle.covers(thread.pos)) {
@@ -437,7 +438,7 @@ test "threads glint before they fall, catch only a hero who touches them and alw
     var y = try Yard.open();
     defer y.close();
     y.h.threads.appendAssumeCapacity(.{ .pos = zero, .seed = 0, .age = 0 });
-    try std.testing.expect(!y.run(bare(zero), Thread.glint + Thread.fall - 0.05).snared);
+    try std.testing.expect(!y.run(bare(zero), Thread.landed - 0.05).snared);
     try std.testing.expect(!y.run(bare(v(0.8, 0, 0)), 0.5).snared);
     var rolling = bare(zero);
     rolling.dodging = true;
@@ -455,8 +456,8 @@ test "struggling shortens a root, and a freed hero cannot be caught again at onc
     y.h.root = root_time;
     var presses: usize = 0;
     while (y.h.rooted()) : (presses += 1) y.h.struggle();
-    try std.testing.expectEqual(@as(usize, 6), presses);
-    y.h.threads.appendAssumeCapacity(.{ .pos = zero, .seed = 0, .age = Thread.glint + Thread.fall });
+    try std.testing.expectEqual(@as(usize, @intFromFloat(@ceil(root_time / struggle_step))), presses);
+    y.h.threads.appendAssumeCapacity(.{ .pos = zero, .seed = 0, .age = Thread.landed });
     try std.testing.expect(!y.run(bare(zero), root_grace - 0.1).snared);
     try std.testing.expect(y.run(bare(zero), 0.2).snared);
 }
@@ -465,7 +466,7 @@ test "a thread landing in goo dissolves before catching the hero" {
     var y = try Yard.open();
     defer y.close();
     y.h.pool(zero, 1, .{});
-    y.h.threads.appendAssumeCapacity(.{ .pos = zero, .seed = 0, .age = Thread.glint + Thread.fall - tick / 2 });
+    y.h.threads.appendAssumeCapacity(.{ .pos = zero, .seed = 0, .age = Thread.landed - tick / 2 });
     const out = y.h.step(bare(zero), y.area, &y.effects);
     try std.testing.expect(!out.snared and !y.h.rooted() and y.h.threads.constSlice()[0].gone != null);
 }

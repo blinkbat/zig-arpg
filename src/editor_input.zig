@@ -2,9 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const controls = @import("controls.zig");
 
-pub fn typingKey(key: rl.KeyboardKey) bool {
-    return rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key);
-}
+pub const typingKey = controls.pressedOrRepeat;
 
 pub const Input = struct {
     camera: rl.Camera3D,

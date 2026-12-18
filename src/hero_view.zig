@@ -93,7 +93,7 @@ pub const Orbit = struct {
     }
 
     fn camera(o: Orbit, model: wardrobe.Model, aspect: f32) rl.Camera3D {
-        const view = @import("calc.zig").frame(o.yaw, o.pitch);
+        const view = calc.frame(o.yaw, o.pitch);
         const frame = framing(model);
         const target = V(0, frame.target_y, 0);
         return .{ .position = rl.math.vector3Add(target, rl.math.vector3Scale(view.forward, 5)), .target = target, .up = view.up, .projection = .orthographic, .fovy = @max(frame.height, frame.width / aspect) };
@@ -114,7 +114,7 @@ const Material = struct {
     fn init() !Material {
         const texture = try hero.loadPaper();
         errdefer rl.unloadTexture(texture);
-        const cloth = try render_target.loadShader(render_target.glsl(paper.anchor_glsl ++ @embedFile("toad_motion.glsl") ++ @embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
+        const cloth = try render_target.loadShader(render_target.glsl(paper.anchor_glsl ++ @import("great_twinned_toad.zig").motion_glsl ++ @embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
         errdefer rl.unloadShader(cloth);
         try render_target.bindSamplers(ClothSampler, cloth);
         return .{ .texture = texture, .cloth = cloth, .finishes = try .require(cloth), .uniforms = try render_target.requireLocations(ClothUniform, cloth) };

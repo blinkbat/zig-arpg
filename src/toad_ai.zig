@@ -9,12 +9,11 @@ const toad = @import("great_twinned_toad.zig");
 const tick = @import("sim_time.zig").tick;
 const Foe = foes.Foe;
 const V = @import("raylib").Vector3;
-const Outcome = struct { hit: ?ai.Hit = null, tremor: ?ai.Tremor = null };
 
 pub fn choose(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) ?u8 {
     if (!combat.sameLevel(f.pos, hero) or !combat.clearTorso(f.pos, hero, area)) return null;
-    const lash = @intFromEnum(toad.Move.lash);
-    const slam = @intFromEnum(toad.Move.slam);
+    const lash = foes.toadIndex(.lash);
+    const slam = foes.toadIndex(.slam);
     if (f.recharge[lash] == 0 and distance <= foes.toad_blows.get(.lash).trigger * f.toad_build.size * toad.tongueLength(f.toad_recipe)) return lash;
     if (f.recharge[slam] == 0 and distance <= foes.toad_blows.get(.slam).trigger) return slam;
     return null;
@@ -97,7 +96,7 @@ pub fn impact(at: V, reach: f32, effects: *fx.Effects, area: *arena.Arena) void 
     }
 }
 
-pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) Outcome {
+pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) ai.Strike {
     const before = f.attackProgress();
     const blow = f.attack();
     f.timer -= tick;

@@ -37,6 +37,8 @@ const fury_pause: f32 = 0.7;
 const jab_chance: f32 = 0.4;
 const close_delay: f32 = 2;
 const quick_chance: f32 = 0.75;
+pub const interrupted_wait: f32 = 0.5;
+const lit_coverage: f32 = 0.5;
 
 pub const Outcome = struct {
     hit: ?foe_ai.Hit = null,
@@ -50,7 +52,11 @@ pub const Outcome = struct {
 };
 
 pub fn seesHero(f: *const Foe, hero: V, area: *arena.Arena) bool {
-    return area.sight().sightCoverage(f.pos, hero) >= 0.5;
+    return inView(f, hero, area);
+}
+
+fn inView(f: *const Foe, at: V, area: *arena.Arena) bool {
+    return area.sight().sightCoverage(f.pos, at) >= lit_coverage;
 }
 
 // Her light reaches a rock when nothing else stands before its near side.
@@ -58,7 +64,7 @@ pub fn lights(f: *const Foe, rock: arena.Block, area: *arena.Arena) bool {
     const at = v(rock.x, 0, rock.z);
     const near = distXZ(f.pos, at) - @max(rock.w, rock.d) * std.math.sqrt2 - 0.15;
     if (near > foe_ai.leash_radius) return false;
-    return near <= 0 or area.sight().sightCoverage(f.pos, calc.offsetXZ(f.pos, calc.dirXZ(f.pos, at), near)) >= 0.5;
+    return near <= 0 or inView(f, calc.offsetXZ(f.pos, calc.dirXZ(f.pos, at), near), area);
 }
 
 pub fn attends(mother: *const Foe, other: *const Foe) bool {
@@ -79,7 +85,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
     var out = Outcome{};
     if (m.interrupted(f)) |move| {
         const wait = f.lanternWait(move);
-        wait.* = @max(wait.*, 0.5 * m.blow(move).cooldown);
+        wait.* = @max(wait.*, interrupted_wait * m.blow(move).cooldown);
     }
     if (m.brood_due) |*due| {
         countDown(due);
@@ -156,7 +162,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
                 effects.burstAt(.spark, m.world(f, m.rig.lantern()), zero, if (out.flash) 40 else 3, 1.6);
             }
         },
-        .spit => if (f.timer == 0) {
+        .spit => if (f.timer == 0 and !combat.acrossMist(f.pos, prey.pos, area)) {
             out.spit = m.world(f, m.rig.mouth());
         },
         .brood => if (f.timer == 0) {
@@ -235,18 +241,17 @@ fn choose(f: *const Foe, prey: Prey, distance: f32, peers: []const Foe, area: *a
     const facing = calc.dotXZ(f.face, calc.faceToward(f.pos, hero, f.face));
     const spit = Lantern.blows.get(.spit);
     if (prey.silk == .held and f.lanternReady(.spit) and distance <= spit.trigger and
-        facing >= @cos(std.math.degreesToRadians(lantern.timings.get(.spit).facing)) and seesHero(f, hero, area)) return .spit;
+        faces(facing, .spit) and seesHero(f, hero, area)) return .spit;
     var specials = std.BoundedArray(Move, 2){};
     if (m.fury and f.lanternReady(.threads) and prey.silk == .clear) specials.appendAssumeCapacity(.threads);
     if (f.lanternReady(.brood) and finishesBeforeFlash(f, .brood) and broodRoom(f, peers, m.wave().call) > 0) specials.appendAssumeCapacity(.brood);
     if (pick(&specials, m.last, random)) |move| return move;
     var options = std.BoundedArray(Move, std.enums.values(Move).len){};
     for (std.enums.values(Move)) |move| {
-        const timing = lantern.timings.get(move);
-        if (!timing.regular) continue;
+        if (!lantern.timings.get(move).regular) continue;
         const blow = Lantern.blows.get(move);
         if (move == .spit and !seesHero(f, hero, area)) continue;
-        if (f.lanternReady(move) and distance >= blow.near and distance <= blow.trigger and facing >= @cos(std.math.degreesToRadians(timing.facing))) options.appendAssumeCapacity(move);
+        if (f.lanternReady(move) and distance >= blow.near and distance <= blow.trigger and faces(facing, move)) options.appendAssumeCapacity(move);
     }
     if (m.close_time >= close_delay and options.len > 1) {
         if (std.mem.indexOfScalar(Move, options.constSlice(), .snap)) |i| {
@@ -255,6 +260,10 @@ fn choose(f: *const Foe, prey: Prey, distance: f32, peers: []const Foe, area: *a
         }
     }
     return pick(&options, m.last, random);
+}
+
+fn faces(facing: f32, move: Move) bool {
+    return facing >= @cos(std.math.degreesToRadians(lantern.timings.get(move).facing));
 }
 
 fn pick(options: anytype, last: ?Move, random: std.Random) ?Move {

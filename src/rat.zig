@@ -24,10 +24,7 @@ const zig_time = [2]f32{ 0.2, 0.45 };
 const zig_swerve = 0.5;
 const dodge_swerve = 1.6;
 const shade_range = [2]f32{ 0.8, 1.08 };
-
-fn pick(random: std.Random, range: [2]f32) f32 {
-    return calc.between(random, range[0], range[1]);
-}
+const pick = calc.pick;
 
 pub const Rat = struct {
     pos: V,

@@ -25,8 +25,7 @@ const inArc = combat.inArc;
 
 const Prey = foe_ai.Prey;
 const Hit = foe_ai.Hit;
-const Tremor = foe_ai.Tremor;
-pub const Outcome = struct { tremor: ?Tremor = null, hit: ?Hit = null };
+const Outcome = foe_ai.Strike;
 
 pub fn considerMending(f: *Foe) void {
     const c = &f.centipede_motion.?;
@@ -127,7 +126,8 @@ fn finishStep(f: *Foe, previous_head: V, goal: V) void {
     f.stride += distXZ(previous_head, c.body[c.lead.index(0)]) * f.tune().cadence;
 }
 
-fn escapeBody(f: *const Foe, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+fn escapeBody(f: *const Foe, hero: V, area: *const arena.Arena) ?centipede.Body {
+    const goal = if (f.state == .returning) f.home else hero;
     const preferred = offset(f.pos, faceToward(f.pos, goal, f.face), @min(5.5, distXZ(f.pos, goal)));
     const nearby = arena.terrain.Window.around(preferred.x, preferred.z, 5, 5);
     const near_goal = arena.terrain.Window.around(goal.x, goal.z, 3, 3);
@@ -221,9 +221,8 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
         },
         .under => {
             if (c.escaping) {
-                const goal = if (f.state == .returning) f.home else prey.pos;
                 if (c.escape_landing == null and (c.burrow_ticks == 1 or c.burrow_ticks % ticksOf(Centipede.escape_delay) == 0)) {
-                    c.escape_landing = escapeBody(f, goal, prey.pos, area);
+                    c.escape_landing = escapeBody(f, prey.pos, area);
                     if (c.escape_landing != null) {
                         c.burrow_ticks = 1;
                     } else if (bodyFits(&c.body, null, area)) {
@@ -274,8 +273,7 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
             }
             if (c.burrow_ticks >= ticksOf(Centipede.breach_tell)) {
                 if (c.escaping and !landingFits(&c.body, null, area)) {
-                    const goal = if (f.state == .returning) f.home else prey.pos;
-                    if (escapeBody(f, goal, prey.pos, area)) |body| {
+                    if (escapeBody(f, prey.pos, area)) |body| {
                         c.emergeAt(f, body);
                         return breach(f);
                     }

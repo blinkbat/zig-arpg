@@ -24,13 +24,14 @@ const capture = shot_scene.capture;
 const sceneOn = shot_scene.sceneOn;
 const lookFrom = shot_scene.lookFrom;
 const reloadFixture = shot_scene.reloadFixture;
-const drawScene = shot_scene.drawScene;
 const sceneTile = shot_scene.sceneTile;
 const captureSceneAt = shot_scene.captureSceneAt;
 const saveScene = shot_scene.saveScene;
 const Looks = wardrobe.Looks;
 const EditorSession = @import("editor_session.zig").Session;
 const playing = play_view.playing;
+
+const pond_spot = sim.v(1.5, 0, -3.2);
 
 pub fn paintCoverBlocks(map: *world.World) void {
     const covers = std.enums.values(arena.terrain.Cover);
@@ -124,7 +125,7 @@ pub fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     var g = sim.Game.fresh(area);
     defer g.deinit();
     g.clearFoes();
-    g.pos = try fixtureSpot(sim.v(1.5, 0, -3.2), area);
+    g.pos = try fixtureSpot(pond_spot, area);
     g.face = sim.v(0, 0, -1);
     inline for (.{ .{ 23, "weather-sunbeams-in.png" }, .{ 33, "weather-sunbeams.png" }, .{ 45, "weather-sunbeams-out.png" } }) |study| {
         g.weather = .clearSkies(159);
@@ -187,7 +188,7 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
         try saveScene(renderer, &climb, ramp_camera, looks, area, "terrain-ramp-close.png");
         try renderer.loadMap(&map, area);
     }
-    g.pos = try fixtureSpot(sim.v(1.5, 0, -3.2), area);
+    g.pos = try fixtureSpot(pond_spot, area);
     g.face = sim.v(0, 0, -1);
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-water.png", area);
     try capture(renderer, font, &g, vision.midnight, play, "terrain-water-night.png", area);
@@ -478,13 +479,7 @@ pub fn captureSnagShadows(renderer: *lighting.Renderer, looks: Looks, area: *are
     const hours = [_]f32{ 7, 9, 12 };
     var strip = capture_image.Sheet.init(hours.len, hours.len, 500, 500);
     defer strip.deinit();
-    const crop = capture_image.squareView();
-    for (hours, 0..) |hour, i| {
-        rl.beginDrawing();
-        defer rl.endDrawing();
-        try drawScene(renderer, &g, camera, vision.phaseAtHour(hour), 0, looks, area);
-        try strip.addScreen(crop, i);
-    }
+    for (hours, 0..) |hour, i| try sceneTile(&strip, i, renderer, &g, camera, vision.phaseAtHour(hour), 0, looks, area);
     try strip.save("snag-shadows.png");
 }
 
@@ -500,17 +495,13 @@ pub fn captureRaisedCasters(renderer: *lighting.Renderer, looks: Looks, area: *a
     const times = [_]f32{ vision.morning, vision.afternoon, vision.midnight };
     var strip = capture_image.Sheet.init(times.len * 2, times.len, 380, 380);
     defer strip.deinit();
-    const crop = capture_image.squareView();
     for (0..2) |level| {
         if (level > 0) arena.terrain.paint(&map, -8, -1, -6, 3, 1);
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
         g.traveler.lantern = true;
         for (times, 0..) |phase, i| {
-            rl.beginDrawing();
-            defer rl.endDrawing();
-            try drawScene(renderer, &g, if (level > 0 and i == times.len - 1) low else camera, phase, 0, looks, area);
-            try strip.addScreen(crop, level * times.len + i);
+            try sceneTile(&strip, level * times.len + i, renderer, &g, if (level > 0 and i == times.len - 1) low else camera, phase, 0, looks, area);
         }
     }
     try strip.save("raised-casters.png");
@@ -547,7 +538,6 @@ pub fn captureFoliage(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     };
     var sheet = capture_image.Sheet.init(moments.len, 2, 700, 700);
     defer sheet.deinit();
-    const crop = capture_image.squareView();
     for (moments, 0..) |moment, i| {
         g.time = moment.time;
         g.pos = moment.at;
@@ -562,10 +552,7 @@ pub fn captureFoliage(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
                 g.time = time;
             }
         }
-        rl.beginDrawing();
-        defer rl.endDrawing();
-        try drawScene(renderer, &g, camera, vision.noon, 0, looks, area);
-        try sheet.addScreen(crop, i);
+        try sceneTile(&sheet, i, renderer, &g, camera, vision.noon, 0, looks, area);
     }
     try sheet.save("foliage.png");
 }

@@ -2,7 +2,9 @@ const std = @import("std");
 const rl = @import("raylib");
 const paper = @import("paper.zig");
 const melee = @import("melee.zig");
-const Part = @import("wardrobe.zig").Part;
+const calc = @import("calc.zig");
+const wardrobe = @import("wardrobe.zig");
+const Part = wardrobe.Part;
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
@@ -28,7 +30,7 @@ pub const Pose = struct {
     phase: f32 = 0,
     swell: f32 = 0,
     shut: f32 = 0,
-    fitting: @import("wardrobe.zig").Fitting = .{},
+    fitting: wardrobe.Fitting = .{},
 
     fn bob(p: Pose) f32 {
         return lift + 0.07 * scale * @sin(p.phase);
@@ -122,7 +124,7 @@ fn membrane(p: Paper) void {
     const glow = p.painted(.bloat_eye);
     const eye = v(0, eye_y, 0.525);
     for (0..glow_segments) |k| {
-        glow.mesh.tint(Part.bloat_eye.pigment(), @import("calc.zig").toByte((1 - p.map.pose.shut) * (94.0 / 255.0)));
+        glow.mesh.tint(Part.bloat_eye.pigment(), calc.toByte((1 - p.map.pose.shut) * (94.0 / 255.0)));
         glow.vertex(eye);
         glow.mesh.tint(Part.bloat_eye.pigment(), 0);
         for (k..k + 2) |i| {
@@ -152,7 +154,7 @@ const surface = blk: {
         var extent = 1 / @sqrt(ray.x * ray.x / (sac_radii.x * sac_radii.x) + ray.y * ray.y / (sac_radii.y * sac_radii.y) + ray.z * ray.z / (sac_radii.z * sac_radii.z));
         var color = Part.sac.pigment();
         for (0..9) |i| {
-            const angle = @as(f32, @floatFromInt(i)) * @import("calc.zig").golden_angle;
+            const angle = @as(f32, @floatFromInt(i)) * calc.golden_angle;
             const y = -0.58 + @as(f32, @floatFromInt(i)) * 0.17;
             const r = @sqrt(1 - y * y);
             const center = v(0.48 * r * @cos(angle), 0.53 * y, 0.45 * r * @sin(angle));

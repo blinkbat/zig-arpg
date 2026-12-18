@@ -242,7 +242,11 @@ pub const Travel = struct {
     }
 
     pub fn map(t: *const Travel, root: *const world.World) *const world.World {
-        return if (t.current) |here| here.map else root;
+        return mapOf(t.current, root);
+    }
+
+    fn mapOf(visit: ?*Visit, root: *const world.World) *const world.World {
+        return if (visit) |place| place.map else root;
     }
 
     pub fn name(t: *const Travel, root: []const u8) []const u8 {
@@ -431,7 +435,7 @@ pub const Travel = struct {
             created = found.created;
             break :take found.next;
         };
-        const next_map = if (next) |visit| @as(*const world.World, visit.map) else root;
+        const next_map = mapOf(next, root);
         const door_id: ?u32 = if (back) |link|
             (if (link.anchor) |anchor| anchor.resolve(next_map) orelse return error.MissingDoor else link.door)
         else if (at.target_door.len != 0)
@@ -468,6 +472,8 @@ pub const Travel = struct {
         g.script.resetLocationTracking();
         g.compact_body = false;
         g.climb = null;
+        g.crossing = null;
+        g.fog_grace = 0;
         g.vision.climbing = false;
         g.fall = 0;
     }
@@ -487,7 +493,7 @@ pub const Travel = struct {
         const state = try allocator.create(Parked);
         errdefer allocator.destroy(state);
         const next_state = next_slot.*;
-        const next_map = if (next) |visit| @as(*const world.World, visit.map) else root;
+        const next_map = mapOf(next, root);
         const cuts = area.cuts().*;
         const start = area.heroStart();
         const progress = area.layoutProgress();
@@ -822,6 +828,26 @@ test "rocks cracked and broken in a fight stay that way on a parked map" {
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
 }
 
+test "a debug warp cancels an unfinished fog crossing" {
+    const fixture = @import("game_fixture.zig");
+    var map = try world.parse(fixture.fog_door ++ "at: crystal 6 0\n");
+    defer map.deinit();
+    const area = try fixture.loadedArena(&map);
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    var travel = Travel{};
+    defer travel.deinit();
+    g.pos = sim.v(0, 0, -0.85);
+    g.update(.{ .interact = true }, area);
+    try std.testing.expect(g.crossing != null);
+    const crystal = sim.v(6, 0, 0);
+    try travel.warp(&g, world.fixture_map, crystal, 0, &map, world.fixture_map, .{ .root = null }, null, area);
+    g.update(.{}, area);
+    try std.testing.expectEqual(crystalSeat(crystal), g.pos);
+    try std.testing.expect(g.crossing == null and g.fog_grace == 0);
+}
+
 test "a debug warp lands facing a crystal on another map and back on the root map" {
     var root = try world.loadBundled(world.cave_fixture);
     defer root.deinit();
@@ -905,7 +931,7 @@ test "cross-map respawn finds clear ground when the start and crystal seat are b
 
 test "the coast entrance reaches the first sword cave and returns without a new intro" {
     const phase = @import("vision.zig").noon;
-    var root = try world.loadBundled("start");
+    var root = try world.loadBundled(world.intro_map);
     defer root.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -929,8 +955,8 @@ test "the coast entrance reaches the first sword cave and returns without a new 
     g.traveler.mana_flasks -= 1;
     g.traveler.selected_flask = .mana;
 
-    try travel.cross(&g, shore, phase, &root, "start", store, null, area);
-    try std.testing.expectEqualStrings(world.first_cave, travel.name("start"));
+    try travel.cross(&g, shore, phase, &root, world.intro_map, store, null, area);
+    try std.testing.expectEqualStrings(world.first_cave, travel.name(world.intro_map));
     try std.testing.expectEqual(saved, g.character());
     try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
     try std.testing.expectEqual(@as(u8, 0), g.traveler.mana_flasks);
@@ -939,8 +965,8 @@ test "the coast entrance reaches the first sword cave and returns without a new 
     try std.testing.expectEqual(cave.landing(), g.pos);
     try std.testing.expect(g.script.wake == null);
 
-    try travel.cross(&g, cave, phase, &root, "start", store, null, area);
-    try std.testing.expectEqualStrings("start", travel.name("start"));
+    try travel.cross(&g, cave, phase, &root, world.intro_map, store, null, area);
+    try std.testing.expectEqualStrings(world.intro_map, travel.name(world.intro_map));
     try std.testing.expectEqual(saved, g.character());
     try std.testing.expectEqual(@as(u8, 1), g.traveler.life_flasks);
     try std.testing.expectEqual(@as(u8, 0), g.traveler.mana_flasks);

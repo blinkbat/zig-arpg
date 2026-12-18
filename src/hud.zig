@@ -30,9 +30,7 @@ pub const ivory = col(242, 231, 208, 255);
 pub const dim = col(194, 190, 179, 255);
 pub const scrim = col(10, 13, 16, 154);
 
-pub fn withAlpha(c: rl.Color, alpha: u8) rl.Color {
-    return col(c.r, c.g, c.b, alpha);
-}
+pub const withAlpha = art.withAlpha;
 const shadow = col(9, 12, 16, 197);
 
 pub fn rect(x: f32, y: f32, w: f32, h: f32, c: rl.Color) void {
@@ -207,7 +205,7 @@ fn meter(r: rl.Rectangle, fraction: f32, color: rl.Color, chip: f32, opacity: f3
     panel(frame, art.faded(panel_fill, opacity));
     smallBorder(frame, art.faded(.white, opacity));
     const end = r.width * std.math.clamp(fraction, 0, 1);
-    if (chip * r.width > end) rect(r.x + end, r.y, chip * r.width - end, r.height, art.faded(col(180, 98, 58, 226), opacity));
+    if (chip * r.width > end) rect(r.x + end, r.y, chip * r.width - end, r.height, art.faded(chip_tint, opacity));
     rect(r.x, r.y, end, r.height, art.faded(color, opacity));
     art.paper(.init(r.x, r.y, end, r.height), art.faded(color, 0.7 * opacity));
     rect(r.x, r.y + r.height * 0.70, end, r.height * 0.30, art.faded(col(0, 0, 0, 89), opacity));
@@ -216,43 +214,58 @@ fn meter(r: rl.Rectangle, fraction: f32, color: rl.Color, chip: f32, opacity: f3
 }
 
 const Chip = struct {
+    // Bars that refill every tick let the fill rise into the shadow instead of clearing it.
+    regenerates: bool = false,
     game: ?*const sim.Game = null,
     time: f32 = 0,
     last: f32 = 0,
     value: f32 = 0,
     hold_until: f32 = 0,
-    max_hp: u16 = 0,
+    full: f32 = 0,
 
-    fn update(c: *Chip, g: *const sim.Game, hp: f32) f32 {
-        const max_hp = g.traveler.stats.maxHp();
-        if (c.game != g or g.time < c.time or hp > c.last or c.max_hp != max_hp) {
-            c.* = .{ .game = g, .time = g.time, .last = hp, .value = hp, .max_hp = max_hp };
+    fn update(c: *Chip, g: *const sim.Game, fraction: f32, full: f32) f32 {
+        if (c.game != g or g.time < c.time or (fraction > c.last and !c.regenerates) or c.full != full) {
+            c.* = .{ .regenerates = c.regenerates, .game = g, .time = g.time, .last = fraction, .value = fraction, .full = full };
         }
-        if (hp < c.last) c.hold_until = g.time + chip_hold;
-        c.value = @max(hp, c.value - chip_drain * @max(0, g.time - @max(c.time, c.hold_until)));
-        c.last = hp;
+        if (fraction < c.last) c.hold_until = g.time + chip_hold;
+        c.value = @max(fraction, c.value - chip_drain * @max(0, g.time - @max(c.time, c.hold_until)));
+        c.last = fraction;
         c.time = g.time;
         return c.value;
     }
 };
 const chip_hold: f32 = 0.42;
 const chip_drain: f32 = 0.55;
+const chip_tint = col(180, 98, 58, 226);
 
 test "lost health holds, then drains, and resets on healing, restart or a new maximum" {
     var game = sim.Game{ .time = 1 };
     var chip = Chip{};
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 1));
+    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 1, 100));
     game.time = 2;
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5));
+    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5, 100));
     game.time = 2 + chip_hold;
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5));
+    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5, 100));
     game.time += 0.2;
-    try std.testing.expectApproxEqAbs(1 - chip_drain * 0.2, chip.update(&game, 0.5), 0.0001);
-    try std.testing.expectEqual(@as(f32, 0.7), chip.update(&game, 0.7));
+    try std.testing.expectApproxEqAbs(1 - chip_drain * 0.2, chip.update(&game, 0.5, 100), 0.0001);
+    try std.testing.expectEqual(@as(f32, 0.7), chip.update(&game, 0.7, 100));
     game.time = 0;
-    try std.testing.expectEqual(@as(f32, 0.4), chip.update(&game, 0.4));
-    game.traveler.stats.vitality += 1;
-    try std.testing.expectEqual(@as(f32, 0.3), chip.update(&game, 0.3));
+    try std.testing.expectEqual(@as(f32, 0.4), chip.update(&game, 0.4, 100));
+    try std.testing.expectEqual(@as(f32, 0.3), chip.update(&game, 0.3, 105));
+}
+
+test "spent stamina leaves a shadow that regeneration fills into" {
+    var game = sim.Game{ .time = 1 };
+    var chip = Chip{ .regenerates = true };
+    _ = chip.update(&game, 1, 125);
+    game.time += sim.tick;
+    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.6, 125));
+    game.time += sim.tick;
+    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.62, 125));
+    game.time += chip_hold + 0.2;
+    try std.testing.expectApproxEqAbs(1 - chip_drain * (0.2 + sim.tick), chip.update(&game, 0.7, 125), 0.0001);
+    game.time += 1;
+    try std.testing.expectEqual(@as(f32, 0.8), chip.update(&game, 0.8, 125));
 }
 
 pub fn clockText(buf: *[8]u8, phase: f32) [:0]const u8 {
@@ -477,7 +490,7 @@ pub fn equipmentArea(h: f32) rl.Rectangle {
 test "the equipment cross staggers four frames that never overlap" {
     const size = @import("menu.zig").min_window;
     const slots = std.enums.values(EquipmentSlot);
-    for (slots, 0..) |a, i| for (slots[i + 1 ..]) |b| try std.testing.expect(!overlaps(equipmentSlot(size.y, a), equipmentSlot(size.y, b)));
+    for (slots, 0..) |a, i| for (slots[i + 1 ..]) |b| try std.testing.expect(!rl.checkCollisionRecs(equipmentSlot(size.y, a), equipmentSlot(size.y, b)));
     const spell = equipmentSlot(size.y, .spell);
     const left = equipmentSlot(size.y, .left);
     const east = equipmentSlot(size.y, .right);
@@ -551,22 +564,15 @@ fn slotCount(bounds: rl.Rectangle, value: u8, tint: rl.Color, opacity: f32) void
 
 fn equipmentIcon(item: hero_action.Weapon) ?art.Icon {
     return switch (item) {
-        .sword => .sword,
-        .bow => .bow,
-        .mace => .mace,
-        .poleaxe => .poleaxe,
-        .wand => .wand,
-        .staff => .staff,
         .buckler => .shield,
-        .spear => .spear,
         .empty => null,
+        inline else => |gear| @field(art.Icon, @tagName(gear)),
     };
 }
 
 fn spellIcon(spell: sim.progression.Spell) art.Icon {
     return switch (spell) {
-        .firebolt => .firebolt,
-        .arc => .arc,
+        inline else => |s| @field(art.Icon, @tagName(s)),
     };
 }
 
@@ -574,7 +580,7 @@ fn itemIcon(item: sim.Item) ?art.Icon {
     return switch (item) {
         .cracked_soul => .soul,
         .arrows => .arrows,
-        .sword, .bow, .mace, .poleaxe, .wand, .staff, .buckler, .spear => equipmentIcon(item.equipment().?),
+        else => equipmentIcon(item.equipment().?),
     };
 }
 
@@ -598,7 +604,7 @@ pub fn drawAreaTitle(font: rl.Font, title: @import("script.zig").Title, layer: *
     const opacity = title.opacity();
     if (opacity == 0) return;
     var buffer: [@import("script.zig").Label.max + 1]u8 = undefined;
-    const text = std.fmt.bufPrintZ(&buffer, "{s}", .{title.text.items()}) catch unreachable;
+    const text = copyText(&buffer, title.text.items());
     const view = View.screen();
     const size: f32 = 58;
     const spacing: f32 = 2.6;
@@ -794,8 +800,12 @@ fn belowEquipment(h: f32, left: f32, right_edge: f32, bottom: f32) f32 {
     return lowest;
 }
 
+fn healthFraction(f: *const sim.Foe) f32 {
+    return @as(f32, @floatFromInt(f.hp)) / @as(f32, @floatFromInt(f.max_hp));
+}
+
 fn overlapsEquipment(r: rl.Rectangle, h: f32) bool {
-    for (std.enums.values(EquipmentSlot)) |which| if (overlaps(r, equipmentSlot(h, which))) return true;
+    for (std.enums.values(EquipmentSlot)) |which| if (rl.checkCollisionRecs(r, equipmentSlot(h, which))) return true;
     return false;
 }
 
@@ -895,9 +905,9 @@ test "loot banners, interaction prompts and status meters fit the lower HUD" {
         );
         const bleed_area = rl.Rectangle.init(poison_area.x + bleed_offset, view.h - bleed_rise - status_label_rise, poison_area.width, poison_area.height);
         const blind_area = rl.Rectangle.init(poison_area.x - bleed_offset, bleed_area.y, poison_area.width, poison_area.height);
-        try std.testing.expect(!overlaps(blind_area, poison_area) and !overlapsEquipment(blind_area, view.h));
+        try std.testing.expect(!rl.checkCollisionRecs(blind_area, poison_area) and !overlapsEquipment(blind_area, view.h));
         const boss = outset(BossMeter.bounds(view), meter_border_pad);
-        for ([_]rl.Rectangle{ health_bar, stamina_bar, mana_bar }) |bar| try std.testing.expect(!overlaps(outset(bar, meter_border_pad), .init(boss.x, boss.y - boss_name_rise + meter_border_pad, boss.width, boss.height + boss_name_rise)));
+        for ([_]rl.Rectangle{ health_bar, stamina_bar, mana_bar }) |bar| try std.testing.expect(!rl.checkCollisionRecs(outset(bar, meter_border_pad), .init(boss.x, boss.y - boss_name_rise + meter_border_pad, boss.width, boss.height + boss_name_rise)));
         for ([_]struct { popups: usize, toasts: usize }{
             .{ .popups = 2, .toasts = 0 },
             .{ .popups = 2, .toasts = 2 },
@@ -914,26 +924,23 @@ test "loot banners, interaction prompts and status meters fit the lower HUD" {
             const right_card = layout.bannerBounds(layout.banner_columns - 1);
             const banner = rl.Rectangle.init(first.x, top, right_card.x + right_card.width - first.x, layout.banner_bottom + loot_hint_height - top);
             try std.testing.expect(banner.x >= 0 and banner.y > mana_bar.y + mana_bar.height);
-            try std.testing.expect(!overlapsEquipment(banner, view.h) and !overlaps(banner, interaction));
+            try std.testing.expect(!overlapsEquipment(banner, view.h) and !rl.checkCollisionRecs(banner, interaction));
             try std.testing.expect(loot_banner_title * layout.banner_scale >= legible_title);
             if (count.toasts > 0) {
                 const toast_height = lootStackExtent(count.toasts, loot_toast_height, loot_toast_gap) * layout.toast_scale;
                 const toasts = rl.Rectangle.init(edge - loot_toast_width, layout.toast_bottom - toast_height, loot_toast_width, toast_height);
                 try std.testing.expect(toasts.y > mana_bar.y + mana_bar.height);
-                try std.testing.expect(!overlaps(banner, toasts) and !overlaps(interaction, toasts));
+                try std.testing.expect(!rl.checkCollisionRecs(banner, toasts) and !rl.checkCollisionRecs(interaction, toasts));
             }
-            try std.testing.expect(!overlaps(interaction, poison_area) and !overlaps(interaction, bleed_area));
+            try std.testing.expect(!rl.checkCollisionRecs(interaction, poison_area) and !rl.checkCollisionRecs(interaction, bleed_area));
             try std.testing.expect(!overlapsEquipment(interaction, view.h));
         }
-        try std.testing.expect(!overlaps(poison_area, bleed_area));
+        try std.testing.expect(!rl.checkCollisionRecs(poison_area, bleed_area));
         try std.testing.expect(firstToastY(purse) + loot_toast_height <= bleed_area.y);
-        try std.testing.expect(!overlaps(bleed_area, purse) and !overlapsEquipment(poison_area, view.h));
+        try std.testing.expect(!rl.checkCollisionRecs(bleed_area, purse) and !overlapsEquipment(poison_area, view.h));
     }
 }
 
-fn overlaps(a: rl.Rectangle, b: rl.Rectangle) bool {
-    return a.x < b.x + b.width and b.x < a.x + a.width and a.y < b.y + b.height and b.y < a.y + a.height;
-}
 
 const sword_tip_height = 326;
 const dodge_tip_height = 294;
@@ -1195,6 +1202,7 @@ const BossMeter = struct {
     reveal: Reveal = .{},
     chip: Chip = .{},
     health: f32 = 1,
+    full: f32 = 0,
     stun: f32 = 0,
     stunned: bool = false,
     name: [:0]const u8 = "",
@@ -1206,7 +1214,8 @@ const BossMeter = struct {
             if (!f.tune().anchored and calc.distXZ(g.pos, f.pos) > @import("foe_ai.zig").leash_radius) continue;
             if (m.slot != i) m.chip = .{};
             m.slot = i;
-            m.health = @as(f32, @floatFromInt(f.hp)) / @as(f32, @floatFromInt(f.max_hp));
+            m.health = healthFraction(f);
+            m.full = @floatFromInt(f.max_hp);
             m.stun = f.stunLevel();
             m.stunned = f.state == .stunned;
             m.name = @import("world.zig").sameTag(wardrobe.Model, f.kind).?.name();
@@ -1233,7 +1242,7 @@ const BossMeter = struct {
 
     fn draw(m: *BossMeter, font: rl.Font, g: *const sim.Game, view: View) void {
         const opacity = m.update(g);
-        const chip = m.chip.update(g, m.health);
+        const chip = m.chip.update(g, m.health, m.full);
         if (opacity == 0) return;
         const bar = bounds(view);
         art.engraved(font, m.name, view.w / 2, bar.y - boss_name_rise, 24, 0.5, art.faded(parchment, opacity));
@@ -1287,7 +1296,7 @@ test "an earlier idle or slain boss does not hide the engaged boss meter" {
     g.foes[0].state = .chase;
     g.time += ui_fade;
     _ = boss.update(&g);
-    try std.testing.expectEqual(@as(f32, 1), boss.chip.update(&g, boss.health));
+    try std.testing.expectEqual(@as(f32, 1), boss.chip.update(&g, boss.health, boss.full));
     g.foes[0].hp = 0;
     g.foes[0].slain = 0;
     g.foes[1] = .spawn(.mother_lantern, sim.zero);
@@ -1295,15 +1304,62 @@ test "an earlier idle or slain boss does not hide the engaged boss meter" {
     g.foes[1].hp /= 2;
     g.time += ui_fade;
     try std.testing.expectEqual(@as(f32, 1), boss.update(&g));
-    try std.testing.expectEqual(boss.health, boss.chip.update(&g, boss.health));
+    try std.testing.expectEqual(boss.health, boss.chip.update(&g, boss.health, boss.full));
     try std.testing.expect(boss.health > 0 and boss.health < 1);
 }
 
 const boss_width: f32 = 400;
 const boss_name_rise: f32 = 30;
 
+const FoeMeter = struct {
+    chip: Chip = .{},
+    bar: Reveal = .{},
+    lock: Reveal = .{},
+
+    fn occupied(m: *FoeMeter, f: *const sim.Foe, previous: Reveal) bool {
+        if (f.hp == 0 and f.slain == null) {
+            if (m.chip.game != null) m.* = .{};
+            return false;
+        }
+        if (m.chip.game == null or (m.chip.last == 0 and f.hp > 0)) m.* = .{ .bar = previous, .lock = previous };
+        return true;
+    }
+};
+
+test "a foe meter fades with the corpse and resets before its slot is reused" {
+    var g = sim.Game{};
+    var foe_meter = FoeMeter{};
+    const f = &g.foes[0];
+    try std.testing.expect(!foe_meter.occupied(f, .{}));
+    f.* = sim.Foe.spawn(.pib, sim.zero);
+    try std.testing.expect(foe_meter.occupied(f, .{}));
+    _ = foe_meter.chip.update(&g, 1, @floatFromInt(f.max_hp));
+    _ = foe_meter.bar.update(&g, true);
+    _ = foe_meter.lock.update(&g, true);
+    f.hp = 0;
+    f.slain = 0;
+    const previous = Reveal{ .game = &g, .time = g.time };
+    try std.testing.expect(foe_meter.occupied(f, previous));
+    try std.testing.expectEqual(@as(f32, 1), foe_meter.bar.value);
+    _ = foe_meter.chip.update(&g, 0, @floatFromInt(f.max_hp));
+    var recycled = foe_meter;
+    f.slain = null;
+    try std.testing.expect(!foe_meter.occupied(f, previous));
+    try std.testing.expectEqual(FoeMeter{}, foe_meter);
+    f.* = sim.Foe.spawn(.golem, sim.zero);
+    g.time += ui_fade / 2;
+    for ([_]*FoeMeter{ &foe_meter, &recycled }) |m| {
+        try std.testing.expect(m.occupied(f, previous));
+        try std.testing.expectEqual(@as(f32, 0.5), m.lock.update(&g, true));
+    }
+}
+
 const Transitions = struct {
     health_chip: Chip = .{},
+    stamina_chip: Chip = .{ .regenerates = true },
+    mana_chip: Chip = .{ .regenerates = true },
+    foes: [sim.foe_slots]FoeMeter = @splat(.{}),
+    empty_foe: Reveal = .{},
     boss: BossMeter = .{},
     poison_status: StatusMeter = .{},
     bleed_status: StatusMeter = .{},
@@ -1320,8 +1376,6 @@ const Transitions = struct {
     spell_reveal: Reveal = .{},
     spell_ready_reveal: Reveal = .{},
     shown_spell: ?sim.progression.Spell = null,
-    bar_reveals: [sim.foe_slots]Reveal = @splat(.{}),
-    lock_reveals: [sim.foe_slots]Reveal = @splat(.{}),
 };
 
 var transitions = Transitions{};
@@ -1435,11 +1489,16 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     const h = view.h;
     if (g.feel.dazzle > 0) rect(0, 0, w, h, wardrobe.hexColor(mother_lantern.flash_tint, calc.toByte(0.92 * calc.ease(g.feel.dazzle, 0, 1))));
     dayDial(phase);
-    const hp = @as(f32, @floatFromInt(g.traveler.hp)) / @as(f32, @floatFromInt(g.traveler.stats.maxHp()));
-    meter(health_bar, hp, if (g.poisoned()) poison else blood, transitions.health_chip.update(g, hp), 1);
+    const max_hp: f32 = @floatFromInt(g.traveler.stats.maxHp());
+    const hp = @as(f32, @floatFromInt(g.traveler.hp)) / max_hp;
+    meter(health_bar, hp, if (g.poisoned()) poison else blood, transitions.health_chip.update(g, hp, max_hp), 1);
     const sb = stamina_bar;
-    meter(sb, g.traveler.stamina / g.traveler.stats.maxStamina(), endurance, 0, 1);
-    meter(mana_bar, g.traveler.mana / g.traveler.stats.maxMana(), mana_tint, 0, 1);
+    const max_stamina = g.traveler.stats.maxStamina();
+    const stamina = g.traveler.stamina / max_stamina;
+    meter(sb, stamina, endurance, transitions.stamina_chip.update(g, stamina, max_stamina), 1);
+    const max_mana = g.traveler.stats.maxMana();
+    const mana = g.traveler.mana / max_mana;
+    meter(mana_bar, mana, mana_tint, transitions.mana_chip.update(g, mana, max_mana), 1);
     if (g.feel.mana_flash > 0 or g.feel.stamina_flash > 0) {
         const stamina_fade = calc.ramp(g.feel.stamina_flash, 0, sim.stamina_flash_time);
         rl.beginBlendMode(.additive);
@@ -1503,7 +1562,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         "";
     const prompt = transitions.interaction_prompt.update(g, prompt_text) * (1 - g.script.fade);
     if (prompt > 0) {
-        const shown = std.fmt.bufPrintZ(&buf, "{s}", .{transitions.interaction_prompt.text.constSlice()}) catch unreachable;
+        const shown = copyText(&buf, transitions.interaction_prompt.text.constSlice());
         const size = 23;
         const spacing = 0.5;
         const layout = interactionLayout(view, purse, if (g.traveler.loot_notices.toasts.len != 0) width(font, shown, size, spacing) else null);
@@ -1511,11 +1570,14 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     }
     if (g.state == .playing) drawLootNotices(font, g, pad, view, purse);
     var projector: ?retro.Projector = null;
-    for (&g.foes, foe_visibility, &transitions.bar_reveals, &transitions.lock_reveals, 0..) |*f, shown, *bar_reveal, *lock_reveal, i| {
+    for (&g.foes, foe_visibility, &transitions.foes, 0..) |*f, shown, *foe_meter, i| {
+        if (!foe_meter.occupied(f, transitions.empty_foe)) continue;
+        const health = healthFraction(f);
+        const lost = foe_meter.chip.update(g, health, @floatFromInt(f.max_hp));
         const locked = g.state == .playing and g.target == i;
         const wanted = g.state == .playing and !f.tune().boss and (locked or f.hp != f.max_hp or f.stun != 0 or f.state.disrupted());
-        const bar = bar_reveal.update(g, wanted);
-        const lock = lock_reveal.update(g, locked);
+        const bar = foe_meter.bar.update(g, wanted);
+        const lock = foe_meter.lock.update(g, locked);
         const marked = shown * f.marksShown();
         const visibility = marked * bar;
         if (marked == 0 or (bar == 0 and lock == 0)) continue;
@@ -1534,13 +1596,16 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         if (bar == 0) continue;
         const b = foe_bar.border;
         rect(x, y, foe_bar.width, foe_bar.height, ink.fade(visibility));
-        const filled = (foe_bar.width - 2 * b) * @as(f32, @floatFromInt(f.hp)) / @as(f32, @floatFromInt(f.max_hp));
+        const inner = foe_bar.width - 2 * b;
+        const filled = inner * health;
+        rect(x + b + filled, y + b, inner * lost - filled, foe_bar.height - 2 * b, chip_tint.fade(visibility));
         rect(x + b, y + b, filled, foe_bar.height - 2 * b, blood.fade(visibility));
         rect(x + b, y + b, filled, 1, blood_edge.fade(visibility));
         const stunned = f.state == .stunned;
         stunBar(.init(x, y + foe_bar.height + foe_bar.gap, foe_bar.width, foe_bar.stun_height), f.stunLevel(), stunned, visibility);
         if (stunned) stars(top, g.time, visibility);
     }
+    transitions.empty_foe = .{ .game = g, .time = g.time };
     const banner_now = if (g.state == .playing and g.feel.feedback_time > 0) g.feel.feedback.banner() else null;
     if (banner_now) |s| transitions.banner_text = s;
     const banner = transitions.banner_reveal.update(g, banner_now != null);

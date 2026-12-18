@@ -19,6 +19,9 @@ pub const vine_fade: f32 = 0.45;
 const edge_gap: f32 = 0.035;
 const approach: f32 = 0.55;
 const recess_depth: f32 = 0.42;
+const rim_inset: f32 = 0.89;
+const throat_shift: f32 = 0.08;
+const throat_shade: f32 = 0.47;
 
 pub fn vinesHp(kind: world.Kind) u8 {
     return switch (kind) {
@@ -160,8 +163,8 @@ pub const OpeningCut = struct {
     pub fn rim(cut: OpeningCut, out: f32) [vertex_count]V {
         var points: [vertex_count]V = undefined;
         for (opening, &points) |row, *point| {
-            const x = row.x * cut.half * 0.89;
-            point.* = framePoint(cut.foot, cut.into, x, row.y * 0.89 + 0.025, out);
+            const x = row.x * cut.half * rim_inset;
+            point.* = framePoint(cut.foot, cut.into, x, row.y * rim_inset + 0.025, out);
             point.y += masonry.floor_y;
         }
         return points;
@@ -225,9 +228,9 @@ pub fn mouth(p: Pose, mesh: *paper.Mesh) void {
         const x = row.x * s.half;
         a.* = drawPoint(s, x * calc.between(rng, 1.06, 1.18), if (row.y == 0) 0 else row.y + calc.between(rng, 0.09, 0.22), edge_gap);
         b.* = drawPoint(s, x, row.y, row.out);
-        d.* = drawPoint(s, x * 0.58 + s.half * 0.08, row.y * 0.62 + 0.10, back);
+        d.* = drawPoint(s, x * 0.58 + s.half * throat_shift, row.y * 0.62 + 0.10, back);
     }
-    const dark = drawPoint(s, s.half * 0.08, 0.61, back);
+    const dark = drawPoint(s, s.half * throat_shift, 0.61, back);
     for (opening, 0..) |row, i| {
         const j = (i + 1) % opening.len;
         const next = opening[j];
@@ -235,8 +238,8 @@ pub fn mouth(p: Pose, mesh: *paper.Mesh) void {
             tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p, band, outer[i], outer[j], lip[j]);
             tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p, band, outer[i], lip[j], lip[i]);
         }
-        const shade = paper.tintHex(row.recess, 0.47);
-        const next_shade = paper.tintHex(next.recess, 0.47);
+        const shade = paper.tintHex(row.recess, throat_shade);
+        const next_shade = paper.tintHex(next.recess, throat_shade);
         facet(mesh, p, band, .{ lip[i], lip[j], inner[j] }, .{ row.rim, next.rim, next.recess });
         facet(mesh, p, band, .{ lip[i], inner[j], inner[i] }, .{ row.rim, next.recess, row.recess });
         facet(mesh, p, band, .{ inner[i], inner[j], throat[j] }, .{ row.recess, next.recess, next_shade });

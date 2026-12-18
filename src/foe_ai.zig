@@ -31,6 +31,7 @@ const torsoStrike = combat.torsoStrike;
 pub const Prey = struct { pos: V, radius: f32, vulnerable: bool, silk: enum { clear, falling, held } = .clear };
 pub const Hit = struct { damage: u8, away: V, crushing: bool, afflictions: foes.Afflictions = .{} };
 pub const Tremor = struct { at: V, strength: f32, duration: f32 = combat.quake_during };
+pub const Strike = struct { hit: ?Hit = null, tremor: ?Tremor = null };
 
 pub const pib_trip_stun: f32 = 0.25;
 

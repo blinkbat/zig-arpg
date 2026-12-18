@@ -39,6 +39,7 @@ pub const Portrait = struct {
     const fovy: f32 = 36;
     pub const subject_share: f32 = 0.72;
     pub const swing: f32 = 0.34;
+    pub const orbit_period: f32 = 120;
 
     eye: V,
     target: V,
@@ -48,7 +49,7 @@ pub const Portrait = struct {
     }
 
     pub fn orbit(p: Portrait, seconds: f32) Portrait {
-        const offset_xz = swung(p.eye.subtract(p.target), swing * @sin(seconds * std.math.tau / 120));
+        const offset_xz = swung(p.eye.subtract(p.target), swing * @sin(seconds * std.math.tau / orbit_period));
         return .{ .eye = V.init(p.target.x + offset_xz.x, p.eye.y, p.target.z + offset_xz.z), .target = p.target };
     }
 
@@ -69,8 +70,9 @@ test "the crystal portrait drifts slowly to either side without changing height 
     const p = Portrait{ .eye = V.init(7.5, 2, -1), .target = V.init(0, 1.45, -1) };
     const step = calc.distXZ(p.eye, p.orbit(1).eye);
     try std.testing.expect(step > 0 and step < 0.15);
-    try std.testing.expect(p.orbit(30).eye.z > p.eye.z and p.orbit(90).eye.z < p.eye.z);
-    for ([_]f32{ 0, 10, 30, 90, 120 }) |t| {
+    const period = Portrait.orbit_period;
+    try std.testing.expect(p.orbit(period / 4).eye.z > p.eye.z and p.orbit(3 * period / 4).eye.z < p.eye.z);
+    for ([_]f32{ 0, 10, period / 4, 3 * period / 4, period }) |t| {
         const q = p.orbit(t);
         try std.testing.expectEqual(p.eye.y, q.eye.y);
         try std.testing.expectApproxEqAbs(@as(f32, 7.5), calc.distXZ(q.eye, q.target), 0.0001);

@@ -218,9 +218,10 @@ pub const Paths = struct {
                     const di, const dj = gridMove(k) orelse continue;
                     const a = neighbor(b, di, dj) orelse continue;
                     if (paths.final.isSet(a) or !open(g, a)) continue;
-                    if (!canMoveBetween(g, a, b, -di, -dj)) continue;
                     const cost: f32 = if (di != 0 and dj != 0) std.math.sqrt2 else 1;
-                    try paths.relax(a, b, item.d + cost, -1);
+                    const d = item.d + cost;
+                    if (d >= paths.dist[a] or !canMoveBetween(g, a, b, -di, -dj)) continue;
+                    try paths.relax(a, b, d, -1);
                 }
             }
             if (!paths.ladders or !g.ladder_cells.isSet(b)) continue;

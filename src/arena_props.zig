@@ -59,7 +59,7 @@ pub const FireflyGroup = struct {
     time: world.SpawnTime = .dusk_night,
 
     pub fn of(p: world.Placement) FireflyGroup {
-        return .{ .pos = v(p.x, floor_y + p.lift, p.z), .scale = p.scale, .seed = p.seed, .time = p.spawnTime() };
+        return .{ .pos = footOf(p), .scale = p.scale, .seed = p.seed, .time = p.spawnTime() };
     }
 };
 
@@ -101,9 +101,12 @@ pub const Gate = struct {
         opacity: f32 = 1,
         warmth: f32 = 0,
 
+        const clear_time: f32 = 1.25;
+        const warm_time: f32 = 0.35;
+
         pub fn advance(m: *Mist, dt: f32) void {
-            m.opacity = calc.approach(m.opacity, if (m.cleared) 0 else 1, dt / 1.25, dt / 1.25);
-            m.warmth = calc.approach(m.warmth, if (m.locked) 1 else 0, dt / 0.35, dt / 0.35);
+            m.opacity = calc.approach(m.opacity, if (m.cleared) 0 else 1, dt / clear_time, dt / clear_time);
+            m.warmth = calc.approach(m.warmth, if (m.locked) 1 else 0, dt / warm_time, dt / warm_time);
         }
     };
 
@@ -117,7 +120,8 @@ pub const Gate = struct {
     pub const iron_half_span = iron_width + 2 * iron_post_half;
     pub const opening_side: f32 = -1;
     pub const iron_height: f32 = 2.12;
-    pub const iron_post_height = iron_height * 2 + 0.18;
+    pub const iron_post_top = iron_height * 2;
+    pub const iron_post_height = iron_post_top + 0.18;
 
     pub fn pillars(g: Gate) Pillars {
         var result: Pillars = .{};
@@ -415,7 +419,7 @@ pub const DropBoulder = struct {
     presence: f32 = 1,
 
     const Roll = struct { from: V, lift: f32, delay: f32 };
-    pub const Pose = struct { foot: V, transform: rl.Matrix };
+    pub const Pose = struct { foot: V, transform: rl.Matrix, radius_scale: f32 = 1 };
     pub const height: f32 = 3.5;
     const gravity: f32 = 19;
     pub const fall_time = @sqrt(2 * height / gravity);
@@ -437,7 +441,7 @@ pub const DropBoulder = struct {
     pub fn of(raw: world.Placement, ground: *const terrain.Ground, trigger: ?*const world.Placement) DropBoulder {
         var target = raw;
         const seated = ground.seat(raw);
-        const from = standing(seated).add(v(0, floor_y, 0));
+        const from = footOf(seated);
         var roll: ?Roll = null;
         if (rollTarget(&raw, ground.floor())) |at| {
             target.x = at[0];
@@ -517,18 +521,23 @@ pub const DropBoulder = struct {
     }
 
     // A cracked rock jolts and stays leaning. A broken one slumps as it goes.
-    fn strain(b: *const DropBoulder, foot: V) ?rl.Matrix {
-        if (b.cracks == 0) return null;
+    pub fn pose(b: *const DropBoulder, ground: *const terrain.Ground) Pose {
+        var motion = b.fallen(ground);
+        if (b.cracks == 0) return motion;
+        const foot = motion.foot;
         const slump = if (b.broken()) ease(1 - b.presence, 0, 1) else 0;
         const hit = ease(b.crack_age, 0, 0.12);
         const rattle = 0.02 * @exp(-6 * b.crack_age) * @sin(70 * b.crack_age);
         const size = b.prop.box.top - b.prop.box.bottom;
         const way = std.math.tau * @as(f32, @floatFromInt(b.seed % 97)) / 97;
         const lean = rl.math.matrixRotate(v(@cos(way), 0, @sin(way)), 0.055 * hit * @as(f32, @floatFromInt(b.cracks)) + rattle);
-        const squash = rl.math.matrixScale(1 + 0.3 * slump, 1 - 0.75 * slump, 1 + 0.3 * slump);
+        motion.radius_scale = 1 + 0.3 * slump;
+        const squash = rl.math.matrixScale(motion.radius_scale, 1 - 0.75 * slump, motion.radius_scale);
         const away = rl.math.matrixTranslate(-foot.x, -foot.y, -foot.z);
         const back = rl.math.matrixTranslate(foot.x, foot.y - 0.02 * size * hit, foot.z);
-        return rl.math.matrixMultiply(rl.math.matrixMultiply(away, rl.math.matrixMultiply(squash, lean)), back);
+        const strained = rl.math.matrixMultiply(rl.math.matrixMultiply(away, rl.math.matrixMultiply(squash, lean)), back);
+        motion.transform = rl.math.matrixMultiply(motion.transform, strained);
+        return motion;
     }
 
     pub fn impactPoint(b: *const DropBoulder) V {
@@ -544,12 +553,6 @@ pub const DropBoulder = struct {
         if (hero) |at| if (b.obstructs(at)) return true;
         for (feet) |at| if (b.blocksLadderFoot(at)) return true;
         return false;
-    }
-
-    pub fn pose(b: *const DropBoulder, ground: *const terrain.Ground) Pose {
-        var motion = b.fallen(ground);
-        if (b.strain(motion.foot)) |strained| motion.transform = rl.math.matrixMultiply(motion.transform, strained);
-        return motion;
     }
 
     fn fallen(b: *const DropBoulder, ground: *const terrain.Ground) Pose {
@@ -683,6 +686,10 @@ pub fn standing(p: world.Placement) V {
     return v(p.x, p.lift, p.z);
 }
 
+pub fn footOf(p: world.Placement) V {
+    return v(p.x, floor_y + p.lift, p.z);
+}
+
 pub fn spawnOf(p: world.Placement) Spawn {
     var spawn = Spawn{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime() };
     if (p.kind == .great_twinned_toad) spawn.toad = .{
@@ -721,7 +728,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
     var b = Brazier{
         .kind = world.sameTag(FireKind, p.kind).?,
         .pos = undefined,
-        .foot = v(p.x, floor_y + p.lift, p.z),
+        .foot = footOf(p),
         .scale = p.scale,
         .axis_x = axes[0],
         .axis_y = axes[1],

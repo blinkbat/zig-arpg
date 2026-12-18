@@ -1,5 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
+const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const masonry = @import("masonry.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -23,7 +24,7 @@ const seam_half: f32 = 0.017;
 const dome_facets = 4;
 
 pub fn lidAt(since: f32) f32 {
-    return @import("calc.zig").ease(since, 0, open_time);
+    return calc.ease(since, 0, open_time);
 }
 
 pub const Pose = struct {
@@ -36,7 +37,7 @@ pub const Pose = struct {
     const Pen = paper.Figure(paper.Fixture);
 
     fn hinged(s: Pose, a: V) V {
-        var p = @import("calc.zig").Rotation.of(-s.open * open_angle).pitchAbout(v(a.x, a.y, a.z + half_depth), body_height);
+        var p = calc.Rotation.of(-s.open * open_angle).pitchAbout(v(a.x, a.y, a.z + half_depth), body_height);
         p.z -= half_depth;
         return p;
     }

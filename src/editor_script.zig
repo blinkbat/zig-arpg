@@ -502,7 +502,7 @@ pub const Workspace = struct {
                 if (line.dialog == 0) p.button(list.row(), dialogLabel(line), .{ .select = line.id }, s.selected == line.id);
             },
             .triggers => for (data.triggers.items) |*rule| {
-                p.button(list.row(), named(rule.name.items(), "Untitled trigger"), .{ .select = rule.id }, s.selected == rule.id);
+                p.button(list.row(), triggerLabel(rule), .{ .select = rule.id }, s.selected == rule.id);
             },
             .flags => for (data.flags.items) |*flag| {
                 p.button(list.row(), flagLabel(flag), .{ .select = flag.id }, s.selected == flag.id);
@@ -556,7 +556,7 @@ pub const Workspace = struct {
             const panel = l.modal(510, 210);
             const item = switch (s.page) {
                 .dialogue => if (s.deletion == s.selected) dialogLabel(data.line(s.selected).?) else lineLabel(data.line(s.deletion.?).?),
-                .triggers => named(script.Script.find(data.triggers.items, s.selected).?.name.items(), "Untitled trigger"),
+                .triggers => triggerLabel(script.Script.find(data.triggers.items, s.selected).?),
                 .flags => flagName(data, s.selected, "Untitled flag"),
             };
             p.panel(panel);
@@ -642,7 +642,7 @@ pub const Workspace = struct {
             const row = col.row();
             const fields_width = row.width - remove_reserve;
             p.button(R(row.x, row.y, fields_width, row.height), named(choice.text.items(), "Write response"), .{ .text = .{ .kind = .choice, .index = i } }, false);
-            p.button(R(row.x + fields_width + gutter, row.y, remove_width, row.height), "×", .{ .remove_choice = i }, false);
+            p.button(removeButton(row), "×", .{ .remove_choice = i }, false);
             const links = col.row();
             var target: [96]u8 = undefined;
             var flag: [96]u8 = undefined;
@@ -698,7 +698,7 @@ pub const Workspace = struct {
             p.button(cell(fields, 2, 0), condition_names.get(condition.kind), .{ .pick = .{ .kind = .condition_kind, .index = i } }, false);
             const target_name = targetName(data, condition.kind.targetKind(), condition.target);
             p.button(cell(fields, 2, 1), target_name, .{ .pick = .{ .kind = .condition_target, .index = i } }, false);
-            p.button(R(row.x + row.width - remove_width, row.y, remove_width, row.height), "×", .{ .remove_condition = i }, false);
+            p.button(removeButton(row), "×", .{ .remove_condition = i }, false);
         }
         if (rule.conditions.items().len == 0 and rule.event == .conditions_match) p.text("Add a condition for this event to fire.", col.row(), Size.small, ui.warn);
         col.section(p, "Then do", "+ Action", if (rule.actions.items().len < rule.actions.values.capacity()) .add_action else null);
@@ -728,7 +728,7 @@ pub const Workspace = struct {
             };
             if (parameter) |field| p.button(cell(fields, 2, 1), field.label, field.command, false);
             p.button(R(row.x + row.width - action_buttons_width, row.y, move_width, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
-            p.button(R(row.x + row.width - remove_width, row.y, remove_width, row.height), "×", .{ .remove_action = i }, false);
+            p.button(removeButton(row), "×", .{ .remove_action = i }, false);
         }
         if (rule.actions.items().len == 0) p.text("Add an action to make this trigger do something.", col.row(), Size.small, ui.muted);
         p.button(cell(col.row(), 2, 0), "Delete trigger", .delete, false);
@@ -761,7 +761,7 @@ pub const Workspace = struct {
             .action_location => blk: {
                 const action = &rule.actions.items()[pick.index];
                 const spot = w.namedLocation(action.boulderLocation(rule)) orelse return null;
-                break :blk if (action.location.items().len == 0) world_map.unplaced_id else spot.id;
+                break :blk if (action.location.items().len == 0) trigger_location else spot.id;
             },
             else => unreachable,
         };
@@ -824,7 +824,7 @@ pub const Workspace = struct {
             .location, .action_location => {
                 const rule = script.Script.find(data.triggers.items, s.selected).?;
                 if (pick.kind == .action_location and w.namedLocation(rule.locationName()) != null) {
-                    options.add(world_map.unplaced_id, "Use trigger location");
+                    options.add(trigger_location, "Use trigger location");
                 }
                 if (pick.kind == .location) {
                     if (rule.event.locationKind() == .named) for (w.areas.faces.items, 0..) |*face, i| {
@@ -906,6 +906,8 @@ const event_names = std.EnumArray(script.Event, []const u8).init(.{
     .exit_location = "Exit a location",
 });
 const no_edge = std.math.maxInt(u32);
+// No placement has this ID, so the picker can offer the trigger's own location beside real ones.
+const trigger_location = world_map.unplaced_id;
 const any_edge = "Any edge";
 const edge_names = std.EnumArray(script.LocationEdge, []const u8).init(.{
     .north = "North",
@@ -966,6 +968,10 @@ fn dialogLabel(line: *const script.Line) []const u8 {
 
 fn flagLabel(flag: *const script.Flag) []const u8 {
     return named(flag.name.items(), "Untitled flag");
+}
+
+fn triggerLabel(rule: *const script.Trigger) []const u8 {
+    return named(rule.name.items(), "Untitled trigger");
 }
 
 fn lineName(data: *const script.Script, id: Id) []const u8 {
@@ -1033,6 +1039,10 @@ const ChoiceList = struct {
 
 fn cell(row: rl.Rectangle, n: usize, i: usize) rl.Rectangle {
     return ui.cell(row, gutter, n, i);
+}
+
+fn removeButton(row: rl.Rectangle) rl.Rectangle {
+    return R(row.x + row.width - remove_width, row.y, remove_width, row.height);
 }
 
 fn portraitLight(p: *Pass, row: rl.Rectangle, field: PortraitLight, value: i16) void {
@@ -1627,8 +1637,9 @@ test "portrait colors and lighting save per line and reset through undo" {
     try s.apply(&e, .{ .portrait_light = .{ .field = .rim, .direction = -1 } });
     const styled = e.map.script.line(second).?.style();
     try std.testing.expectEqual(@as(u24, 0x281c6a), styled.background_top);
-    try std.testing.expectEqual(@as(i16, -25), styled.key_angle);
-    try std.testing.expectEqual(@as(u8, 90), styled.rim);
+    const defaults = script.PortraitStyle{};
+    try std.testing.expectEqual(defaults.key_angle + PortraitLight.key_angle.limits().step, styled.key_angle);
+    try std.testing.expectEqual(defaults.rim - PortraitLight.rim.limits().step, styled.rim);
     try std.testing.expect(e.map.script.line(first).?.portrait_style == null);
     try std.testing.expect(!Edit.init(.{ .kind = .background_bottom }, "#24xxEE").valid());
 
@@ -1667,7 +1678,7 @@ test "trigger pickers resolve only locations accepted by the selected event and 
     try std.testing.expect(s.currentValue(&e.map, location) == null);
     setTrigger(&e.map, rule, location, id);
     try std.testing.expectEqual(id, s.currentValue(&e.map, location).?);
-    try std.testing.expectEqual(world_map.unplaced_id, s.currentValue(&e.map, action).?);
+    try std.testing.expectEqual(trigger_location, s.currentValue(&e.map, action).?);
 }
 
 test "location links use the current name and the full placement ID" {

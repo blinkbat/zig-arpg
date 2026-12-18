@@ -1,3 +1,4 @@
+const std = @import("std");
 const rl = @import("raylib");
 const world = @import("world.zig");
 const arena = @import("arena.zig");
@@ -116,7 +117,6 @@ fn groundBelow(center: V, dir: V, distance: f32, rise: f32, ceiling: f32, area: 
 }
 
 test "the crystal close-up comes in closer rather than drift into the hills around it" {
-    const std = @import("std");
     const area = try arena.Arena.create();
     defer area.destroy();
     var map = world.World{};
@@ -128,7 +128,7 @@ test "the crystal close-up comes in closer rather than drift into the hills arou
     const view = portraitOf(V.init(1.75, 0, 0), .zero(), area);
     try std.testing.expect(calc.distXZ(view.eye, view.target) > rim / 2);
     var seconds: f32 = 0;
-    while (seconds < 120) : (seconds += 1) {
+    while (seconds < play_camera.Portrait.orbit_period) : (seconds += 1) {
         const eye = view.orbit(seconds).eye;
         try std.testing.expect(eye.y > area.walkingHeight(eye));
     }
@@ -153,8 +153,7 @@ test "the crystal close-up checks the shifted camera through the whole orbit" {
 }
 
 fn checkOrbit(view: play_camera.Portrait, area: *arena.Arena) !void {
-    const std = @import("std");
-    for (0..120) |second| {
+    for (0..@as(usize, @intFromFloat(play_camera.Portrait.orbit_period))) |second| {
         const portrait = view.orbit(@floatFromInt(second));
         for (play_camera.screen_aspects) |aspect| {
             const eye = portrait.camera(aspect).position;
@@ -164,7 +163,6 @@ fn checkOrbit(view: play_camera.Portrait, area: *arena.Arena) !void {
 }
 
 test "the crystal close-up stays above the ground and clear of a cliff beside the seat" {
-    const std = @import("std");
     const area = try arena.Arena.create();
     defer area.destroy();
     const seat = V.init(1.75, 0, 0);
@@ -183,7 +181,6 @@ test "the crystal close-up stays above the ground and clear of a cliff beside th
 }
 
 test "leaving while the arrival curtain still lifts never jumps the curtain" {
-    const std = @import("std");
     const step = 1.0 / 60.0;
     for ([_]f32{ 0.1, 0.5, 0.9 }) |share| {
         const lifted = sit_time + curtain_down + share * curtain_up;

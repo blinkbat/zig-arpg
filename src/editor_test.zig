@@ -945,7 +945,7 @@ test "area edits preserve trigger references through resize, undo, redo and relo
     e.reset(map, "test_areas");
     const path = try world.area_map.Path.fromSlice(&.{ .{ -10, 0 }, .{ 0, -3 }, .{ 10, 0 } });
     try e.editArea(.{ .add = .{ .path = path, .side = .second } }, world.boundedName("Quarry"));
-    try std.testing.expectEqualStrings("Untitled area", e.map.areas.titleAt(.{ 0, 4 }).?.constSlice());
+    try std.testing.expectEqualStrings(editor.untitled_area, e.map.areas.titleAt(.{ 0, 4 }).?.constSlice());
     try e.editArea(.{ .rename = 1 }, world.boundedName("Mine"));
     const trigger = struct {
         fn location(edited: *const Editor) []const u8 {
@@ -1155,8 +1155,8 @@ test "camera pan travels the same distance over one second at different frame ra
         var orbit = Orbit{ .yaw = 0, .dist = 10 };
         const dt = 1 / @as(f32, @floatFromInt(fps));
         for (0..fps) |_| orbit.pan(1, 1, dt);
-        try testing.expectApproxEqAbs(@as(f32, -12), orbit.target.x, 0.0001);
-        try testing.expectApproxEqAbs(@as(f32, 12), orbit.target.z, 0.0001);
+        try testing.expectApproxEqAbs(-orbit.dist * Orbit.pan_speed, orbit.target.x, 0.0001);
+        try testing.expectApproxEqAbs(orbit.dist * Orbit.pan_speed, orbit.target.z, 0.0001);
     }
 }
 

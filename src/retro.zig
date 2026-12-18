@@ -315,6 +315,9 @@ const Size = struct {
         const pixels = render_target.windowPixels();
         return .{ .width = @intFromFloat(pixels.x), .height = @intFromFloat(pixels.y) };
     }
+    fn rect(s: Size) rl.Rectangle {
+        return .init(0, 0, @floatFromInt(s.width), @floatFromInt(s.height));
+    }
     fn aspect(s: Size) f32 {
         return @as(f32, @floatFromInt(s.width)) / @as(f32, @floatFromInt(s.height));
     }
@@ -500,9 +503,7 @@ pub const Screen = struct {
         rl.gl.rlSetMatrixProjection(projection);
     }
     pub fn present(s: *Screen, settings: *const Settings, seconds: f32) void {
-        const window = Size.window();
-        const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
-        s.presentAt(settings, seconds, dest);
+        s.presentAt(settings, seconds, Size.window().rect());
     }
 
     pub fn presentScene(s: *Screen, settings: *const Settings, seconds: f32, tone: SceneTone) !void {
@@ -512,9 +513,7 @@ pub const Screen = struct {
             try s.retainDirect();
             rl.gl.rlDisableColorBlend();
         }
-        const window = Size.window();
-        const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
-        s.presentLayer(settings, seconds, dest, 0, 0, 1, tone.desaturation, tone.tint);
+        s.presentLayer(settings, seconds, Size.window().rect(), 0, 0, 1, tone.desaturation, tone.tint);
         if (direct) {
             rl.gl.rlDrawRenderBatchActive();
             rl.gl.rlEnableColorBlend();

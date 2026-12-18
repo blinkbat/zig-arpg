@@ -57,7 +57,7 @@ Each attack needs three readable stages:
 - Every attack the player survives should earn something. Her stab sticks and her flash leaves the tail soft. A stun drops the tail within sword reach.
 - Make hits on a weak point feel different: heavy feedback, more spray from the spot that was struck, and a flinch. Ordinary hits get a smaller flinch.
 - Give heavy landings weight with dust and a tremor, which also announce the opening.
-- Aim the lock at the weak point while it is open.
+- Keep the player’s chosen lock point as the weak point opens and closes.
 
 ## Code
 
@@ -67,4 +67,4 @@ Each attack needs three readable stages:
 - Keep the boss's motion as plain fields on `Foe` so replays stay exact, and draw random numbers only when an effect is active. An unconditional draw each tick changes every other effect in the game.
 - Check every part at full stretch. Her glowing claw turned half black past 3.5 meters because its texture coordinate ran into the next material. `paper.uv` now keeps each part in its own material at any reach.
 - Use a separate test map and a separate test file that sets up the attacks directly. [Fight tests](../src/mother_lantern_test.zig)
-- Anchored bosses get the wide health bar through `hud.BossMeter`.
+- Set `Tuning.boss` for the wide health bar in `hud.BossMeter`. Anchored bosses keep the bar beyond the leash radius.

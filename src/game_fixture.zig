@@ -18,6 +18,8 @@ const Foe = foe_model.Foe;
 const zero = game.zero;
 const Game = game.Game;
 
+pub const fog_door = "version: 8\nat: fog_door 0 0 w=1.7 top=2.4\n";
+
 pub const burrow_yard =
     \\version: 5
     \\floor: 28 28
@@ -38,6 +40,18 @@ pub fn gateZ(area: *arena.Arena) f32 {
 
 pub fn advance(g: *Game, count: usize, input: hero_action.Input, area: *arena.Arena) void {
     for (0..count) |_| g.update(input, area);
+}
+
+pub const min_tell: f32 = 0.35;
+pub const min_flare_lead: f32 = 0.2;
+pub const compass_points = 8;
+
+pub fn compassAngle(i: usize) f32 {
+    return std.math.tau * @as(f32, @floatFromInt(i)) / compass_points;
+}
+
+pub fn holdParry(g: *Game) void {
+    g.current = .{ .action = .parry, .duration = 1, .timer = 1 - (hero_action.parry_open + hero_action.parry_close) / 2 };
 }
 
 pub fn parryDuelHit(g: *Game, area: *arena.Arena) void {

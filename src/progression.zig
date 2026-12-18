@@ -237,6 +237,10 @@ pub const Tree = struct {
         return souls >= t.price() and t.pointCount() < point_capacity;
     }
 
+    pub fn level(t: Tree) usize {
+        return @popCount(t.owned) + 1;
+    }
+
     fn pointCount(t: Tree) usize {
         return @as(usize, t.unspent) + @popCount(t.owned);
     }
@@ -488,5 +492,5 @@ test "all three branches have the same number of crown settings" {
     try std.testing.expectEqual(@as(u8, 7), counts.get(.strength));
     try std.testing.expectEqual(counts.get(.strength), counts.get(.dexterity));
     try std.testing.expectEqual(counts.get(.strength), counts.get(.intelligence));
-    try std.testing.expectEqual(@as(u8, 8), live);
+    try std.testing.expectEqual(std.enums.values(Capstone).len - 1, live);
 }

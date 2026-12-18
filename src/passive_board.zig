@@ -109,6 +109,12 @@ fn gemTurn(id: rules.NodeId) f32 {
     return 0.10 * @as(f32, @floatFromInt(@intFromEnum(id) % 7));
 }
 
+const gem_facets = 10;
+
+fn gemRing(at: V, radius: f32, turn: f32) [gem_facets]V {
+    return paper.ringFrom(gem_facets, at, radius, radius, turn);
+}
+
 pub fn pickRadius(id: rules.NodeId) f32 {
     return if (rules.nodes.get(id).capstone != null) gemRadius(id) + crown_tip else 11.5;
 }
@@ -468,15 +474,15 @@ const Paint = struct {
         const reachable = tree.reachable(id) and !node.planned();
         const pigment = branchPigment(node.branch);
         const turn = gemTurn(id);
-        const base = paper.ringFrom(10, at.add(v(0, -1.2, 0)), radius + 2.45, radius + 2.45, turn);
-        const lip = paper.ringFrom(10, at.add(v(0, 0.75, 0)), radius + 1.4, radius + 1.4, turn);
-        const seat = paper.ringFrom(10, at, radius - 0.35, radius - 0.35, turn);
+        const base = gemRing(at.add(v(0, -1.2, 0)), radius + 2.45, turn);
+        const lip = gemRing(at.add(v(0, 0.75, 0)), radius + 1.4, turn);
+        const seat = gemRing(at, radius - 0.35, turn);
         if (node.capstone != null) p.coronet(at, radius, strength);
         paper.strip(p, &base, &lip, null, .{ .color = paper.tintHex(pigment, std.math.lerp(0.38, 0.83, strength)), .polish = 0.20 });
         paper.strip(p, &lip, &seat, null, bevel.blend(rim, strength));
 
-        const round = paper.ringFrom(10, at.add(v(0, radius * 0.57, 0)), radius * 0.72, radius * 0.72, turn);
-        const crown = paper.ringFrom(10, at.add(v(0, radius * 0.83, 0)), radius * 0.38, radius * 0.38, turn);
+        const round = gemRing(at.add(v(0, radius * 0.57, 0)), radius * 0.72, turn);
+        const crown = gemRing(at.add(v(0, radius * 0.83, 0)), radius * 0.38, turn);
         const glass = (Finish{
             .color = paper.tintHex(pigment, if (reachable) 0.62 else if (node.planned()) 0.34 else 0.45),
             .polish = if (reachable) 0.32 else 0.20,
@@ -489,8 +495,8 @@ const Paint = struct {
         const at = atNode(id);
         const turn = gemTurn(id);
         const radius = gemRadius(id) + (if (rules.nodes.get(id).capstone != null) @as(f32, 7.35) else 4.85);
-        const outside = paper.ringFrom(10, at.add(v(0, -0.35, 0)), radius, radius, turn);
-        const inside = paper.ringFrom(10, at.add(v(0, 0.05, 0)), radius - 1.2, radius - 1.2, turn);
+        const outside = gemRing(at.add(v(0, -0.35, 0)), radius, turn);
+        const inside = gemRing(at.add(v(0, 0.05, 0)), radius - 1.2, turn);
         paper.strip(p, &outside, &inside, null, Finish{ .color = 0xffdd94, .polish = 0.49 });
     }
 };

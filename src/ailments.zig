@@ -41,7 +41,7 @@ const Buildup = struct {
         return false;
     }
 
-    pub fn decay(b: *Buildup) void {
+    fn decay(b: *Buildup) void {
         if (b.delay > 0) {
             countDown(&b.delay);
         } else if (b.fraction > 0) {
@@ -87,6 +87,12 @@ pub const AilmentState = struct {
     bleed: TimedAilment = .{},
     blinded: TimedAilment = .{},
     spurt: f32 = 0,
+
+    pub fn decayBuildup(a: *AilmentState) void {
+        inline for (std.meta.fields(AilmentState)) |field| {
+            if (field.type == TimedAilment) @field(a, field.name).buildup.decay();
+        }
+    }
 
     pub fn sightLoss(a: *const AilmentState) f32 {
         return calc.ease(a.blinded.remaining, 0, blindness_lift);

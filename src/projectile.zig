@@ -154,14 +154,16 @@ pub fn foeContact(tip: V, next: V, foe: *const Foe) ?FoeContact {
         slime_model.shellRadius(foe.tune().size) / @sqrt(foe.slimeStretch())
     else
         null;
-    const marks = foe.marks();
     var first: ?FoeContact = null;
     var bodies = foe.contacts();
     while (bodies.next()) |body| {
         const pos = body.pos;
         const girth = shell orelse body.radius;
-        const span = body.span orelse .{ @max(0, marks.bottom()), marks.bar };
         if (!arena.segmentNear(tip, next, pos.x, pos.z, girth, girth)) continue;
+        const span = body.span orelse height: {
+            const marks = foe.marks();
+            break :height .{ @max(0, marks.bottom()), marks.bar };
+        };
         const from = tip.subtract(pos);
         const to = next.subtract(pos);
         var interval = arena.Interval{};

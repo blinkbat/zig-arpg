@@ -80,10 +80,6 @@ const cellEdge = terrain.cellEdge;
 
 const Window = terrain.Window;
 
-fn floorWindow(g: *const terrain.Ground) Window {
-    return .floor(g.hx, g.hz);
-}
-
 fn planePoint(p: terrain.Point, y: f32) V {
     return v(p[0], y, p[1]);
 }
@@ -262,7 +258,7 @@ fn emitWalls(g: *const terrain.Ground, tile: Window, openings: []const cave.Open
     const hz = g.hz;
     const fy = arena.floor_y;
     const cliff = rgb(cliff_color);
-    const floor = floorWindow(g);
+    const floor = g.floorWindow();
     for (tile.j0..tile.j1 + 1) |j| for (tile.i0..tile.i1 + 1) |i| {
         const a = terrain.index(i, j);
         const ka = g.cells[a];
@@ -538,7 +534,7 @@ pub fn releaseGround() void {
 }
 
 fn emitTiles(g: *const terrain.Ground, list: *std.ArrayListUnmanaged(StoneVertex), items: *std.ArrayListUnmanaged(grove_mesh.Item), active: Window, comptime tile_side: usize, comptime emit: anytype, args: anytype) !void {
-    const floor = floorWindow(g);
+    const floor = g.floorWindow();
     const draw = active.clip(floor);
     if (draw.isEmpty()) return;
     var j = draw.j0 - (draw.j0 - floor.j0) % tile_side;
@@ -562,7 +558,7 @@ fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanag
     const gpa = std.heap.page_allocator;
     switch (sheet) {
         .tops => {
-            const floor = floorWindow(g);
+            const floor = g.floorWindow();
             if (g.flat) {
                 emitTops(g, floor);
                 if (grove_mesh.itemFrom(list.items, 0)) |item| try items.append(gpa, item);
@@ -620,7 +616,7 @@ pub fn bakeGround(g: *const terrain.Ground, sites: []const cave.Site, cuts: *con
         openings.appendAssumeCapacity(site.openingCut());
     };
     if (ground_mesh.serial == g.serial) {
-        if (sameOpenings(ground_mesh.openings.constSlice(), openings.constSlice())) return false;
+        if (calc.sameItems(cave.OpeningCut, ground_mesh.openings.constSlice(), openings.constSlice())) return false;
         const walls = try bakeBatch(g, .walls, &ground_mesh.water_tiles, openings.constSlice(), cuts);
         ground_mesh.sheets.getPtr(.walls).deinit();
         ground_mesh.sheets.set(.walls, walls);
@@ -632,14 +628,6 @@ pub fn bakeGround(g: *const terrain.Ground, sites: []const cave.Site, cuts: *con
     for (std.enums.values(Sheet)) |sheet| next.sheets.set(sheet, try bakeBatch(g, sheet, &next.water_tiles, openings.constSlice(), cuts));
     ground_mesh.release();
     ground_mesh = next;
-    return true;
-}
-
-fn sameOpenings(a: []const cave.OpeningCut, b: []const cave.OpeningCut) bool {
-    if (a.len != b.len) return false;
-    for (a, b) |left, right| {
-        if (!std.meta.eql(left, right)) return false;
-    }
     return true;
 }
 
@@ -841,7 +829,7 @@ test "the skirt merges flat edges into trapezoids and keeps raised edge runs sep
     var vertices = std.ArrayListUnmanaged(StoneVertex){};
     defer vertices.deinit(std.heap.page_allocator);
     g.buildEditorSurface(&map);
-    try canvas.record(&vertices, emitSkirt, .{ g, floorWindow(g) });
+    try canvas.record(&vertices, emitSkirt, .{ g, g.floorWindow() });
     try std.testing.expectEqual(@as(usize, 24), vertices.items.len);
     var surface: f32 = 0;
     const triangles = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(vertices.items));
@@ -859,7 +847,7 @@ test "the skirt merges flat edges into trapezoids and keeps raised edge runs sep
     map.terrain.levels[terrain.index(terrain.side / 2, 0)] = 1;
     g.buildEditorSurface(&map);
     vertices.clearRetainingCapacity();
-    try canvas.record(&vertices, emitSkirt, .{ g, floorWindow(g) });
+    try canvas.record(&vertices, emitSkirt, .{ g, g.floorWindow() });
     try std.testing.expectEqual(@as(usize, 36), vertices.items.len);
     var raised: usize = 0;
     for (vertices.items) |vertex| if (vertex.p.y == arena.floor_y + terrain.step) {
@@ -887,7 +875,7 @@ test "bounded wall tiles emit the same vertices and draw items as a full floor" 
         var bounded_items = std.ArrayListUnmanaged(grove_mesh.Item){};
         defer bounded_items.deinit(gpa);
         const openings: []const cave.OpeningCut = &.{};
-        try canvas.record(&full, emitTiles, .{ g, &full, &full_items, floorWindow(g), ground_tile, emitWalls, .{openings} });
+        try canvas.record(&full, emitTiles, .{ g, &full, &full_items, g.floorWindow(), ground_tile, emitWalls, .{openings} });
         try canvas.record(&bounded, emitTiles, .{ g, &bounded, &bounded_items, g.shape_window.?.grow(1), ground_tile, emitWalls, .{openings} });
         try std.testing.expect(full.items.len != 0);
         try std.testing.expectEqualDeep(full.items, bounded.items);
@@ -938,7 +926,7 @@ test "skipping flat cells outside the terrain window preserves top runs" {
     const g = try gpa.create(terrain.Ground);
     defer gpa.destroy(g);
     g.buildEditorSurface(&map);
-    const floor = floorWindow(g);
+    const floor = g.floorWindow();
     const shaped = g.geometryWindow().?.grow(1).clip(floor);
     const skip_rows = floor.j1 - floor.j0 - (shaped.j1 - shaped.j0);
     try std.testing.expect(skip_rows > 0);
@@ -966,7 +954,7 @@ test "the start-map camera submits only nearby top tiles" {
 
     var whole = std.ArrayListUnmanaged(StoneVertex){};
     defer whole.deinit(gpa);
-    const floor = floorWindow(g);
+    const floor = g.floorWindow();
     try canvas.record(&whole, emitTops, .{ g, floor });
     var tiled = std.ArrayListUnmanaged(StoneVertex){};
     defer tiled.deinit(gpa);
@@ -1015,7 +1003,7 @@ test "the fixture pond and its bed meet all four faceted banks" {
     for ([_]Sheet{ .tops, .water }) |sheet| {
         var list = std.ArrayListUnmanaged(StoneVertex){};
         defer list.deinit(gpa);
-        if (sheet == .tops) try canvas.record(&list, emitTops, .{ g, floorWindow(g) }) else try canvas.record(&list, emitWater, .{ g, floorWindow(g) });
+        if (sheet == .tops) try canvas.record(&list, emitTops, .{ g, g.floorWindow() }) else try canvas.record(&list, emitWater, .{ g, g.floorWindow() });
         var area: f32 = 0;
         for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
             const c = rl.math.vector3Scale(rl.math.vector3Add(rl.math.vector3Add(t[0].p, t[1].p), t[2].p), 1.0 / 3.0);
@@ -1044,7 +1032,7 @@ test "the island, inlet and narrow channel have a wall precisely between wet and
     g.build(&w);
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    try canvas.record(&list, emitWalls, .{ g, floorWindow(g), @as([]const cave.OpeningCut, &.{}) });
+    try canvas.record(&list, emitWalls, .{ g, g.floorWindow(), @as([]const cave.OpeningCut, &.{}) });
     var diagonal_faces: usize = 0;
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
         const a = t[0].p;
@@ -1071,7 +1059,7 @@ test "rounded terrace tops and walls cover the change between all three levels" 
     g.buildEditorSurface(&w);
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
-    try canvas.record(&list, emitTops, .{ g, floorWindow(g) });
+    try canvas.record(&list, emitTops, .{ g, g.floorWindow() });
     var area: f32 = 0;
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
         if (t[0].uv.y != ground_tag) continue;
@@ -1083,7 +1071,7 @@ test "rounded terrace tops and walls cover the change between all three levels" 
     try std.testing.expectApproxEqAbs(w.floor_w * w.floor_d, area, 0.0001);
 
     list.clearRetainingCapacity();
-    try canvas.record(&list, emitWalls, .{ g, floorWindow(g), @as([]const cave.OpeningCut, &.{}) });
+    try canvas.record(&list, emitWalls, .{ g, g.floorWindow(), @as([]const cave.OpeningCut, &.{}) });
     var seam_area: f32 = 0;
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
         const a, const b, const c = .{ t[0].p, t[1].p, t[2].p };
@@ -1109,7 +1097,7 @@ test "ponds baked tile by tile cover exactly the water one pass over the whole f
     const gpa = std.heap.page_allocator;
     var whole = std.ArrayListUnmanaged(StoneVertex){};
     defer whole.deinit(gpa);
-    try canvas.record(&whole, emitWater, .{ g, floorWindow(g) });
+    try canvas.record(&whole, emitWater, .{ g, g.floorWindow() });
     var tiled = std.ArrayListUnmanaged(StoneVertex){};
     defer tiled.deinit(gpa);
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
@@ -1131,7 +1119,7 @@ test "ponds baked tile by tile cover exactly the water one pass over the whole f
     whole.clearRetainingCapacity();
     var full_items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer full_items.deinit(gpa);
-    try canvas.record(&whole, emitTiles, .{ g, &whole, &full_items, floorWindow(g), ground_tile, emitWater, .{} });
+    try canvas.record(&whole, emitTiles, .{ g, &whole, &full_items, g.floorWindow(), ground_tile, emitWater, .{} });
     try std.testing.expectEqualSlices(StoneVertex, whole.items, tiled.items);
     try std.testing.expectEqualSlices(grove_mesh.Item, full_items.items, items.items);
     for (items.items) |item| {
@@ -1150,12 +1138,12 @@ test "walls baked tile by tile are the faces one pass over the whole floor emits
     var whole = std.ArrayListUnmanaged(StoneVertex){};
     defer whole.deinit(gpa);
     const openings: []const cave.OpeningCut = &.{};
-    try canvas.record(&whole, emitWalls, .{ g, floorWindow(g), openings });
+    try canvas.record(&whole, emitWalls, .{ g, g.floorWindow(), openings });
     var tiled = std.ArrayListUnmanaged(StoneVertex){};
     defer tiled.deinit(gpa);
     var items = std.ArrayListUnmanaged(grove_mesh.Item){};
     defer items.deinit(gpa);
-    try canvas.record(&tiled, emitTiles, .{ g, &tiled, &items, floorWindow(g), ground_tile, emitWalls, .{openings} });
+    try canvas.record(&tiled, emitTiles, .{ g, &tiled, &items, g.floorWindow(), ground_tile, emitWalls, .{openings} });
     try std.testing.expect(items.items.len > 1);
     try std.testing.expect(whole.items.len > 0);
     const Order = struct {
@@ -1193,10 +1181,10 @@ test "a cave door cuts its opening across the cliff wall strips" {
             return sum;
         }
     }.of;
-    try canvas.record(&wall, emitWalls, .{ g, floorWindow(g), whole });
+    try canvas.record(&wall, emitWalls, .{ g, g.floorWindow(), whole });
     const intact_area = area(wall.items);
     wall.clearRetainingCapacity();
-    try canvas.record(&wall, emitWalls, .{ g, floorWindow(g), openings });
+    try canvas.record(&wall, emitWalls, .{ g, g.floorWindow(), openings });
     const rim = cut.rim(0);
     var opening_area: f32 = 0;
     for (rim[1 .. rim.len - 1], rim[2..]) |a, b| {

@@ -28,8 +28,8 @@ class Playtest(unittest.TestCase):
 
             def binary(target, prefix):
                 path = folder / target
-                cpu = 0x100000C if target.startswith("aarch64") else 0x1000007
-                path.write_bytes(struct.pack("<4I", 0xFEEDFACF, cpu, 0, 2) + target.encode())
+                cpu = playtest.MACHO_CPU[playtest.arch(target)]
+                path.write_bytes(struct.pack("<4I", playtest.MACHO_MAGIC, cpu, 0, playtest.MACHO_EXECUTE) + target.encode())
                 return path
 
             label = "v1.2.3-build42.2-0123456789"
@@ -47,8 +47,8 @@ class Playtest(unittest.TestCase):
                 expected = {f"{root}/{file}" for file in (*playtest.NOTICES, "Play.txt")}
                 if system == "linux":
                     with tarfile.open(path) as tar:
-                        self.assertEqual({m.name for m in tar if m.isfile()}, expected | {f"{root}/wanderer"})
-                        self.assertTrue(tar.getmember(f"{root}/wanderer").mode & 0o111)
+                        self.assertEqual({m.name for m in tar if m.isfile()}, expected | {f"{root}/{playtest.EXE}"})
+                        self.assertTrue(tar.getmember(f"{root}/{playtest.EXE}").mode & 0o111)
                     continue
                 with zipfile.ZipFile(path) as package:
                     self.assertIsNone(package.testzip())
@@ -61,10 +61,11 @@ class Playtest(unittest.TestCase):
                     self.assertEqual(set(package.namelist()), expected | {exe, f"{app}/Info.plist"})
                     self.assertTrue((package.getinfo(exe).external_attr >> 16) & 0o111)
                     data = package.read(exe)
-                    self.assertEqual(struct.unpack_from(">II", data), (0xCAFEBABE, 2))
-                    for i, target in enumerate(playtest.TARGETS["macos"]):
+                    targets = playtest.TARGETS["macos"]
+                    self.assertEqual(struct.unpack_from(">II", data), (playtest.FAT_MAGIC, len(targets)))
+                    for i, target in enumerate(targets):
                         cpu, _, start, size, align = struct.unpack_from(">5I", data, 8 + 20 * i)
-                        self.assertEqual(cpu, (0x1000007, 0x100000C)[i])
+                        self.assertEqual(cpu, playtest.MACHO_CPU[playtest.arch(target)])
                         self.assertEqual(start % (1 << align), 0)
                         self.assertEqual(data[start:start + size], (folder / target).read_bytes())
 

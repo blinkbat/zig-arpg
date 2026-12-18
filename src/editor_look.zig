@@ -816,7 +816,7 @@ test "variation edits reach neutral in either direction" {
         draft.leaves.value_low = 0;
         draft.leaves.value_high = 255;
         for (0..comptime std.math.divCeil(u8, wardrobe.neutral, grade_step) catch unreachable) |_| l.update(&draft, .{ .right = lower, .left = !lower }, v2(0, 0), view, 0);
-        try testing.expectEqual(@as(u8, 128), draft.leaves.channel(slider).*);
+        try testing.expectEqual(wardrobe.neutral, draft.leaves.channel(slider).*);
     }
 }
 

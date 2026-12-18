@@ -617,7 +617,7 @@ pub const View = struct {
         try view.collectPreview(e, &c, area);
         view.trimSpecimens(c.specimens_used);
         view.poseHero(e);
-        if (kept_actors == null) view.game.placeFoes(view.spawns.constSlice()) else view.updatePreviewFoe(base, previous_ghost, e.ghost);
+        if (kept_actors == null) view.game.placeFoes(view.spawns.constSlice(), area) else view.updatePreviewFoe(base, previous_ghost, e.ghost, area);
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
@@ -636,17 +636,17 @@ pub const View = struct {
         inline for (actor_caps) |cap| actorList(view, cap).len = base.actors.get(cap);
         var c = Collection{ .recipes = inputs.recipes };
         try view.collectPreview(e, &c, area);
-        view.updatePreviewFoe(base, previous, e.ghost);
+        view.updatePreviewFoe(base, previous, e.ghost, area);
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
     }
 
-    fn updatePreviewFoe(view: *View, base: Base, previous: ?Placement, next: ?Placement) void {
+    fn updatePreviewFoe(view: *View, base: Base, previous: ?Placement, next: ?Placement, area: *const arena.Arena) void {
         if ((previous == null or !previous.?.kind.foe()) and (next == null or !next.?.kind.foe())) return;
         const i = base.actors.get(.spawns);
         const spawns = view.spawns.constSlice();
-        view.game.placePreviewFoe(i, if (i < spawns.len) spawns[i] else null);
+        view.game.placePreviewFoe(i, if (i < spawns.len) spawns[i] else null, area);
     }
 
     fn collectPreview(view: *View, e: *editor.Editor, c: *Collection, area: *arena.Arena) !void {

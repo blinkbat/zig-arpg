@@ -16,7 +16,7 @@ const Yard = struct {
     g: game.Game,
 
     fn open(y: *Yard) !void {
-        y.map = try world.loadBundled("test_great_twinned_toad");
+        y.map = try world.loadBundled(world.fixtureName("great_twinned_toad"));
         y.area = try fixture.loadedArena(&y.map);
         y.g = game.Game.fresh(y.area);
         y.g.traveler.tips.dodge.seen = true;
@@ -39,7 +39,7 @@ const Yard = struct {
         y.g.guard = false;
         y.g.traveler.hp = 100;
         y.g.traveler.stamina = 100;
-        f.windUp(@intFromEnum(move));
+        f.windUp(@import("foe.zig").toadIndex(move));
         return f;
     }
 
@@ -48,6 +48,20 @@ const Yard = struct {
         while (f.state == .windup) y.g.advanceFoe(f, y.area);
     }
 };
+
+test "placed preview toads wear their placement's Look" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .great_twinned_toad, .x = 0, .z = 0, .seed = 13, .style = .{ .great_twinned_toad = .{ .eyes = .huge } } });
+    const area = try fixture.loadedArena(&map);
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.placeFoes(area.spawns(), area);
+    try expect(g.foes[0].toad_recipe.eyes == .huge);
+    g.placePreviewFoe(0, area.spawns()[0], area);
+    try expect(g.foes[0].toad_recipe.eyes == .huge);
+}
 
 test "Toad ignores passers-by until struck, then lashes, jumps and returns to calm" {
     var y: Yard = undefined;
@@ -82,7 +96,7 @@ test "Toad tracks a crossing hero with both tongues then commits and recoils wit
     defer y.close();
     const g = &y.g;
     const f = y.begin(.lash, 3.9);
-    try expect(toad.snap * f.attack().tell >= 0.35);
+    try expect(toad.snap * f.attack().tell >= fixture.min_tell);
     while (f.attackProgress() < toad.snap) {
         g.pos.x += 4 * game.tick;
         g.advanceFoe(f, y.area);
@@ -156,7 +170,7 @@ test "Toad guard, parry and damage apply once per attack" {
         y.finish();
         try expect((g.traveler.hp == 100) == (move == .lash));
         _ = y.begin(move, 3);
-        g.current = .{ .action = .parry, .duration = 1, .timer = 1 - (hero.parry_open + hero.parry_close) / 2 };
+        fixture.holdParry(g);
         y.finish();
         try expect(f.state.disrupted() == (move == .lash));
         try expect(f.recharge[f.blow] > 0);
@@ -173,8 +187,8 @@ test "Toad reach follows the posed tongue and landing from all sides, including 
     var y: Yard = undefined;
     try y.open();
     defer y.close();
-    for (0..8) |i| {
-        const dir = calc.heading(@as(f32, @floatFromInt(i)) * std.math.tau / 8, 0);
+    for (0..fixture.compass_points) |i| {
+        const dir = calc.heading(fixture.compassAngle(i), 0);
         for ([_]toad.Move{ .lash, .slam }) |move| {
             for ([_]f32{ -0.1, 0.1 }) |margin| {
                 const f = y.begin(move, 4);

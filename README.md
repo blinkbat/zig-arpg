@@ -14,21 +14,21 @@ Choose **New Game** and a slot, then press a button to wake beside the shipwreck
 
 | Action | Keyboard and mouse | Controller |
 | --- | --- | --- |
-| Move | WASD or arrows. Hold Shift to run. | Left stick. Hold B to run. |
+| Move | WASD or arrows. Hold Space to run. | Left stick. Hold B to run. |
 | Aim | Point at the ground with a mouse attack or guard | Right stick |
 | Light strike / Quick shot / Cast | J or left click | RB / R1 |
 | Heavy / Charge bow or spell | K or Shift+left click | RT / R2 |
-| Cycle right hand | E | D-pad right |
-| Cycle left hand | F | D-pad left |
+| Cycle right hand | 2 | D-pad right |
+| Cycle left hand | 1 | D-pad left |
 | Toggle lock-on | Tab or middle click | Right stick click |
 | Switch target | Z / C or mouse wheel | Flick right stick |
 | Switch lock point on Mother Lantern | V | Left stick click |
 | Guard / Use left-hand weapon | L or right mouse | LB / L1 |
-| Parry / Heavy left-hand sword strike | U | LT / L2 |
+| Parry / Heavy left-hand sword strike | U or Shift+right click | LT / L2 |
 | Dodge | Space | B |
 | Drink selected flask | Q | X |
 | Cycle flask | R | D-pad down |
-| Interact | Y | Y |
+| Interact | E | Y |
 | Game menu | Esc | Select |
 | Tome | F2 | Start |
 | View controls | F1 | Select, then Controls |

@@ -57,11 +57,14 @@ pub fn torsoStrike(from: V, face: V, to: V, reach: f32, cosine: f32, area: *aren
     return inArc(from, face, to, reach, cosine) and clearTorso(from, to, area);
 }
 
+pub fn torso(p: V) V {
+    return v(p.x, p.y + torso_y, p.z);
+}
+
 pub fn clearTorso(from: V, to: V, area: *arena.Arena) bool {
-    return area.clearStrike(v(from.x, from.y + torso_y, from.z), v(to.x, to.y + torso_y, to.z));
+    return area.clearStrike(torso(from), torso(to));
 }
 
 pub fn acrossMist(from: V, to: V, area: *const arena.Arena) bool {
-    const lift = v(0, torso_y, 0);
-    return area.crossesMist(from.add(lift), to.add(lift));
+    return area.crossesMist(torso(from), torso(to));
 }

@@ -27,11 +27,7 @@ pub fn solid(kind: Kind) ?Solid {
         .stump => .{ .half = 0.27, .height = 0.7 },
         .crate => .{ .half = 0.27, .height = 0.54 },
         .barrel => .{ .half = 0.19, .height = 0.66 },
-        .broadcap, .bellcap, .tablecap => blk: {
-            const foot = mushroom.foot(kind).?;
-            break :blk .{ .half = foot.half, .height = foot.height };
-        },
-        else => null,
+        else => mushroom.foot(kind),
     };
 }
 
@@ -54,7 +50,7 @@ pub fn collision(p: world.Placement) ?struct { box: masonry.Block, prism: ?mason
     return .{ .box = tilted.bounds(), .prism = tilted };
 }
 
-const Extents = struct { height: f32, reach: f32 };
+pub const Extents = struct { height: f32, reach: f32 };
 const stump_radius: f32 = 0.34;
 const stump_root: f32 = 1.8;
 const stump_foot_scale: f32 = 1.3;
@@ -62,10 +58,8 @@ const stump_height: f32 = 0.78;
 const stump_rim: f32 = 0.09;
 
 pub fn extents(kind: Kind) Extents {
-    if (wreck.pieceOf(kind)) |piece| {
-        const size = wreck.size(piece);
-        return .{ .height = size.height, .reach = size.reach };
-    }
+    if (wreck.pieceOf(kind)) |piece| return wreck.size(piece);
+    if (mushroom.grows(kind)) return mushroom.extents(kind);
     return switch (kind.base()) {
         .boulder => widest(&boulders),
         .rock => widest(&rocks),
@@ -75,10 +69,6 @@ pub fn extents(kind: Kind) Extents {
         .cattails => .{ .height = 1.45, .reach = 0.3 },
         .flowers => .{ .height = 0.45, .reach = 0.24 },
         .great_twinned_toad => .{ .height = 7.6 * @import("great_twinned_toad.zig").scale, .reach = 5 * @import("great_twinned_toad.zig").scale },
-        .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => blk: {
-            const size = mushroom.extents(kind);
-            break :blk .{ .height = size.height, .reach = size.reach };
-        },
         inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery extents for " ++ @tagName(k)) else unreachable,
     };
 }
@@ -88,6 +78,7 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
+    if (mushroom.grows(kind)) return mushroom.build(kind, r, sink);
     switch (kind.base()) {
         .boulder => if (round) lump(sink, r, 8, &boulder_profile, boulders[0]) else lump(sink, r, 7, &crag_profile, boulders[1]),
         .rock => if (round) lump(sink, r, 6, &rock_profile, rocks[0]) else lump(sink, r, 6, &shard_profile, rocks[1]),
@@ -97,13 +88,12 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
         .cattails => cattails(sink, r),
         .flowers => flowers(sink, r, petalTone(seed), recipes.flowers),
         .great_twinned_toad => @import("great_twinned_toad.zig").place(recipes.great_twinned_toad, seed, sink),
-        .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => mushroom.build(kind, r, sink),
         inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery build for " ++ @tagName(k)) else unreachable,
     }
 }
 
 fn builtHere(kind: Kind) bool {
-    return kind.scenery() and wreck.pieceOf(kind) == null;
+    return kind.scenery() and wreck.pieceOf(kind) == null and !mushroom.grows(kind);
 }
 
 fn facet(sink: anytype, r: std.Random, part: Part, a: V, b: V, c: V) void {

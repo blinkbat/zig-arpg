@@ -627,10 +627,6 @@ pub const shader_material_data = blk: {
     var edge_scales: [covers.len][]const u8 = undefined;
     for (covers, &edge_scales) |c, *scale| scale.* = fmt("vec2({d}, {d})", .{ cover_looks.get(c).edge_scale[0], cover_looks.get(c).edge_scale[1] });
     const edge_scale_list = edge_scales;
-    var border_ids: []const u8 = "";
-    for (std.enums.values(terrain.Border)) |border| {
-        border_ids = border_ids ++ fmt("const int border_{s} = {d};\n", .{ @tagName(border), @intFromEnum(border) });
-    }
     for (covers, &cover_parts, &cover_tufts) |c, *part, *tuft| {
         part.* = fmt("{d}", .{@intFromEnum(Part.ofCover(c))});
         tuft.* = render_target.glslFloat(Part.ofCover(c).tufts());
@@ -662,7 +658,7 @@ pub const shader_material_data = blk: {
     const solid_part_list = solid_ids;
     const row_list = rows;
     const array = render_target.glslArray;
-    break :blk source ++ border_ids ++
+    break :blk source ++ render_target.glslEnum(terrain.Border, "border") ++
         array("vec3", "stains", fmt("{d}", .{stains.len}), &ink_list) ++
         array("vec3", "meanInk", fmt("{d}", .{patterns.len}), &mean_list) ++
         array("vec3", "baseDye", "partCount", &dye_list) ++
@@ -785,7 +781,7 @@ pub const Material = struct {
     }
 
     // The shaders apply these same affine rows to every painted texel.
-    fn grade(m: Material) [3]rl.Vector4 {
+    fn grade(m: Material) [grade_rows]rl.Vector4 {
         const angle = signedUnit(m.hue) * std.math.pi;
         const c = @cos(angle);
         const t = (1 - c) / 3;
@@ -794,7 +790,7 @@ pub const Material = struct {
         const gain = 1 + signedUnit(m.contrast);
         const bias = (1 - gain) * 0.5 + signedUnit(m.brightness);
         const rot = [3][3]f32{ .{ t+c,t-s,t+s }, .{ t+s,t+c,t-s }, .{ t-s,t+s,t+c } };
-        var rows: [3]rl.Vector4 = undefined;
+        var rows: [grade_rows]rl.Vector4 = undefined;
         for (rot, &rows) |row, *out| {
             out.* = .{
                 .x = gain * std.math.lerp(grade_luma[0], row[0], sat),
@@ -1005,20 +1001,22 @@ pub fn valueOf(looks: Looks, part: Part, s: Slider) u8 {
 }
 
 pub const Looks = blk: {
-    const Recipes = gen.Recipes;
-    const defaults = Recipes{};
-    const strata = Strata{};
-    const water = WaterLook{};
-    var fields: [part_count + 3]std.builtin.Type.StructField = undefined;
-    fields[part_count] = .{ .name = "generators", .type = Recipes, .default_value_ptr = &defaults, .is_comptime = false, .alignment = @alignOf(Recipes) };
-    fields[part_count + 1] = .{ .name = "strata", .type = Strata, .default_value_ptr = &strata, .is_comptime = false, .alignment = @alignOf(Strata) };
-    fields[part_count + 2] = .{ .name = "water", .type = WaterLook, .default_value_ptr = &water, .is_comptime = false, .alignment = @alignOf(WaterLook) };
-    for (std.enums.values(Part), fields[0..part_count]) |part, *field| {
-        const value: Material = part.defaults();
-        field.* = .{ .name = @tagName(part), .type = Material, .default_value_ptr = &value, .is_comptime = false, .alignment = @alignOf(Material) };
-    }
+    const shared = [_]std.builtin.Type.StructField{
+        lookField("generators", gen.Recipes{}),
+        lookField("strata", Strata{}),
+        lookField("water", WaterLook{}),
+    };
+    var fields: [part_count + shared.len]std.builtin.Type.StructField = undefined;
+    for (std.enums.values(Part), fields[0..part_count]) |part, *field| field.* = lookField(@tagName(part), part.defaults());
+    fields[part_count..].* = shared;
     break :blk @Type(.{ .@"struct" = .{ .layout = .auto, .fields = &fields, .decls = &.{}, .is_tuple = false } });
 };
+
+fn lookField(comptime name: [:0]const u8, comptime default: anytype) std.builtin.Type.StructField {
+    const T = @TypeOf(default);
+    const value: T = default;
+    return .{ .name = name, .type = T, .default_value_ptr = &value, .is_comptime = false, .alignment = @alignOf(T) };
+}
 
 pub fn material(looks: *Looks, part: Part) *Material {
     return switch (part) {
@@ -1034,7 +1032,7 @@ pub fn materialOf(looks: Looks, part: Part) Material {
 
 pub const ColorLook = struct {
     gain: [3]f32,
-    grade: [3]rl.Vector4,
+    grade: [grade_rows]rl.Vector4,
 
     pub fn of(part: Part, m: Material) ColorLook {
         const base = part.color();

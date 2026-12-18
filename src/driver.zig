@@ -30,7 +30,7 @@ pub const first_cave_in = struct {
     pub const approach = "sword_approach";
     pub const boulders = "cave_in";
 
-    pub fn lookout(entry: world.Placement) @TypeOf(sim.v(0, 0, 0)) {
+    pub fn lookout(entry: world.Placement) sim.V {
         return sim.v(entry.x + 1.8, 0, entry.z + entry.shape.d * 0.5 - 0.25);
     }
 };
@@ -65,7 +65,7 @@ pub const Driver = struct {
         d.advance(g, elapsed, input, scripted, area);
     }
 
-    fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: hero_action.Input, map: ?*const world.World, area: *arena.Arena) void {
+    pub fn advance(d: *Driver, g: *sim.Game, elapsed: f32, input: hero_action.Input, map: ?*const world.World, area: *arena.Arena) void {
         d.lag += @min(elapsed, max_frame_dt);
         inline for (comptime std.enums.values(hero_action.Input.Field)) |field| {
             if (comptime ordinary_controls.contains(field)) continue;
@@ -203,7 +203,7 @@ pub fn restart(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     prime(g, phase, area);
 }
 
-pub fn beginNewGame(g: *sim.Game, map: *const @import("world.zig").World, character: sim.progression.Character, phase: f32, area: *arena.Arena) void {
+pub fn beginNewGame(g: *sim.Game, map: *const world.World, character: sim.progression.Character, phase: f32, area: *arena.Arena) void {
     restart(g, phase, area);
     restoreStartingCharacter(g, character);
     startScript(g, map, area);
@@ -228,7 +228,7 @@ pub fn lightPhase(phase: f32, area: *const arena.Arena) f32 {
 
 test "a new game wakes by the wreck and reveals the coast on the first step" {
     const name = world.startingName().?;
-    try std.testing.expectEqualStrings("start", name);
+    try std.testing.expectEqualStrings(world.intro_map, name);
     var map = try world.loadBundled(name);
     defer map.deinit();
     const area = try arena.Arena.create();
@@ -330,7 +330,7 @@ test "the driver shows area titles on a map without script triggers" {
 }
 
 test "a ladder across an area border shows the destination title after each crossing settles" {
-    var map = try world.loadBundled("start");
+    var map = try world.loadBundled(world.startingName().?);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();

@@ -15,6 +15,7 @@ const centipede = @import("twinned_centipede.zig");
 const lantern = @import("mother_lantern.zig");
 const toad = @import("great_twinned_toad.zig");
 const larva_model = @import("larva.zig");
+const foe_ai = @import("foe_ai.zig");
 const rl = @import("raylib");
 
 const V = rl.Vector3;
@@ -190,6 +191,10 @@ fn blowIndex(comptime E: type, blow: E) u8 {
     return @intCast(std.enums.EnumIndexer(E).indexOf(blow));
 }
 
+fn blowOf(comptime E: type, index: u8) E {
+    return std.enums.EnumIndexer(E).keyForIndex(index);
+}
+
 const tunings = tunings: {
     var table: std.EnumArray(FoeKind, Tuning) = undefined;
     for (std.enums.values(FoeKind)) |kind| table.set(kind, tuningOf(kind));
@@ -271,6 +276,10 @@ fn slimy(t: Tuning) Tuning {
     return slime;
 }
 
+pub fn toadIndex(move: toad.Move) u8 {
+    return blowIndex(toad.Move, move);
+}
+
 pub const toad_blows = std.EnumArray(toad.Move, Blow).init(.{
     .lash = .{ .trigger = 4.95, .reach = toad.reach, .tell = 0.78, .recover = 0.86, .lunge = 0, .damage = 19, .cooldown = 1.55 },
     .slam = .{ .trigger = 8.2, .reach = toad.slam_radius, .zone = .pillar, .tell = 1.28, .recover = 1.36, .lunge = 0, .damage = 34, .crushing = true, .cooldown = 3.25 },
@@ -282,7 +291,7 @@ const golem_speed: f32 = 1.6;
 pub const Lantern = struct {
     const Rig = lantern.Rig;
     const Move = lantern.Move;
-    const leash = @import("foe_ai.zig").leash_radius;
+    const leash = foe_ai.leash_radius;
     const flash_gap: f32 = 5.6;
     const flash_recover = lantern.flash_recover;
     const stab_reach = lantern.stab_reach;
@@ -821,10 +830,15 @@ pub const Foe = struct {
         };
     }
 
+    pub fn corpseLife(f: Foe) f32 {
+        return f.corpseHold() + f.corpseFade();
+    }
+
     pub fn corpseShown(f: Foe) f32 {
         if (f.hp > 0) return 1;
+        const age = f.slain orelse return 0;
         const hold = f.corpseHold();
-        return 1 - calc.ramp(f.slain orelse return 0, hold, hold + f.corpseFade());
+        return 1 - calc.ramp(age, hold, hold + f.corpseFade());
     }
 
     pub fn bodyShown(f: *const Foe) f32 {
@@ -869,7 +883,7 @@ pub const Foe = struct {
         return std.math.lerp(1.0, slime_model.rest_stretch, f.idleBlend());
     }
 
-    pub fn marks(f: Foe) @import("paper.zig").Marks {
+    pub fn marks(f: Foe) paper.Marks {
         return switch (f.family()) {
             .pib => pib_model.marks,
             .slime => blk: {
@@ -992,7 +1006,7 @@ pub const Foe = struct {
     }
 
     pub fn toadMove(f: *const Foe) toad.Move {
-        return @enumFromInt(f.blow);
+        return blowOf(toad.Move, f.blow);
     }
 
     pub fn diving(f: *const Foe) bool {
@@ -1007,7 +1021,7 @@ pub const Foe = struct {
             .recover => .attack(f.toadMove(), 1, f.recoverProgress()),
             .stunned, .stagger => .{ .squat = 0.69, .lean = 0.3 },
             .chase, .returning => .hop(f.stride),
-            else => .{},
+            .crouch, .dash, .fallen => .{},
         };
     }
 
@@ -1057,12 +1071,12 @@ pub const Foe = struct {
         return .{ .poison = f.tune().poison, .bleed = blow.bleed };
     }
 
-    pub fn hitOf(f: *const Foe, blow: Blow, away: V) @import("foe_ai.zig").Hit {
+    pub fn hitOf(f: *const Foe, blow: Blow, away: V) foe_ai.Hit {
         return .{ .damage = blow.damage, .away = away, .crushing = blow.crushing, .afflictions = f.afflictions(blow) };
     }
 
     pub fn lanternMove(f: *const Foe) lantern.Move {
-        return std.enums.EnumIndexer(lantern.Move).keyForIndex(f.blow);
+        return blowOf(lantern.Move, f.blow);
     }
 
     pub fn lanternWait(f: *Foe, move: lantern.Move) *f32 {
@@ -1082,7 +1096,7 @@ pub const Foe = struct {
     }
 
     pub fn golemBlow(f: Foe) ?GolemBlow {
-        return if (f.family() == .golem) std.enums.EnumIndexer(GolemBlow).keyForIndex(f.blow) else null;
+        return if (f.family() == .golem) blowOf(GolemBlow, f.blow) else null;
     }
 
     pub fn stunThreshold(f: Foe) f32 {

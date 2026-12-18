@@ -8,6 +8,7 @@ pub const max_areas = 32;
 pub const Record = enum { area_title, area_border };
 const base_id: u32 = 0x8000_0000;
 const epsilon: f64 = 0.0001;
+const epsilon_sq = epsilon * epsilon;
 const max_vertices = 128;
 
 pub const Side = enum { first, second };
@@ -248,19 +249,19 @@ fn divide(p: *const Polygon, path: []const Point, parent: usize) !Split {
     if (snapped.len < 2) return error.InvalidAreaBorder;
     const start = p.nearest(path[0]);
     const end = p.nearest(path[path.len - 1]);
-    if (start.distance > epsilon * epsilon or end.distance > epsilon * epsilon or distanceSq(start.point, end.point) <= epsilon * epsilon) return error.InvalidAreaBorder;
+    if (start.distance > epsilon_sq or end.distance > epsilon_sq or distanceSq(start.point, end.point) <= epsilon_sq) return error.InvalidAreaBorder;
     snapped.buffer[0] = start.point;
     snapped.buffer[snapped.len - 1] = end.point;
     const line = snapped.constSlice();
     const all = p.points();
 
     for (line[1 .. line.len - 1]) |point| {
-        if (!p.contains(point) or p.nearest(point).distance <= epsilon * epsilon) return error.InvalidAreaBorder;
+        if (!p.contains(point) or p.nearest(point).distance <= epsilon_sq) return error.InvalidAreaBorder;
     }
     for (line[0 .. line.len - 1], line[1..], 0..) |a, b, j| {
-        if (distanceSq(a, b) <= epsilon * epsilon) return error.InvalidAreaBorder;
+        if (distanceSq(a, b) <= epsilon_sq) return error.InvalidAreaBorder;
         const middle: Point = .{ (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5 };
-        if (!p.contains(middle) or p.nearest(middle).distance <= epsilon * epsilon) return error.InvalidAreaBorder;
+        if (!p.contains(middle) or p.nearest(middle).distance <= epsilon_sq) return error.InvalidAreaBorder;
         for (all, 0..) |c, i| {
             const d = all[(i + 1) % all.len];
             if ((j == 0 and onSegment(c, d, a)) or (j == line.len - 2 and onSegment(c, d, b))) continue;
@@ -383,7 +384,7 @@ pub const Set = struct {
                 for (before.buffer[index..i], index..) |*was, j| {
                     const hit = nearestOn(was.constSlice(), .open, old.buffer[end]);
                     const now = next.borderPath(j, floor);
-                    if (hit.distance > epsilon * epsilon or samePath(was, &now)) continue;
+                    if (hit.distance > epsilon_sq or samePath(was, &now)) continue;
                     path.buffer[end] = carried(hit, was, &now);
                     break;
                 }

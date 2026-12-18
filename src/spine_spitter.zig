@@ -2,8 +2,9 @@ const std = @import("std");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
-const Part = @import("wardrobe.zig").Part;
-const Fitting = @import("wardrobe.zig").Fitting;
+const wardrobe = @import("wardrobe.zig");
+const Part = wardrobe.Part;
+const Fitting = wardrobe.Fitting;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -13,6 +14,8 @@ const shell_center = v(0, 0.96, -0.34);
 const shell_sectors = 10;
 const shell_rings = [_]f32{ 0, 0.44, 0.78, 1 };
 const shell_depths = [_]f32{ 0.625, 0.595, 0.445, 0 };
+const skin_floor: f32 = 0.014;
+const shell_floor: f32 = 0.018;
 const flesh = Part.snail_flesh.pigment();
 const shell = Part.snail_shell.pigment();
 const ivory = Part.snail_spines.pigment();
@@ -150,7 +153,7 @@ const Map = struct {
     pub fn point(m: Map, a: V) V {
         const local = if (m.shell) |shell_motion| blk: {
             const posed = shell_motion.point(a);
-            break :blk if (m.shard) |shard| shard.point(posed) else v(posed.x, @max(0.018, posed.y), posed.z);
+            break :blk if (m.shard) |shard| shard.point(posed) else v(posed.x, @max(shell_floor, posed.y), posed.z);
         } else blk: {
             const tuck = v(0, 0.26, -0.34).add(a.subtract(v(0, 0.2, -0.34)).scale(0.33));
             const body = a.lerp(tuck, m.retract);
@@ -168,7 +171,7 @@ const Shard = struct {
 
     fn point(s: Shard, a: V) V {
         const p = s.center.add(s.tilt.rollAbout(a.subtract(s.pivot), 0).scale(s.scale));
-        return v(p.x, @max(0.018, p.y), p.z);
+        return v(p.x, @max(shell_floor, p.y), p.z);
     }
 
     fn fall(age: f32, random: std.Random, spoke: V, sign: f32, shell_motion: ShellMotion) Shard {
@@ -240,7 +243,7 @@ fn dressBody(pose: Pose, m: Motion, p: Figure) void {
 fn footRing(center: V, width: f32, height: f32) [8]V {
     var ring = paper.section(8, center, side, up, width, height);
     for (&ring) |*p| {
-        p.y = @max(p.y + p.x * 0.12, 0.014);
+        p.y = @max(p.y + p.x * 0.12, skin_floor);
         p.z += 0.06 * p.x;
     }
     return ring;
@@ -255,7 +258,7 @@ fn mouthRing(center: V, tilt: calc.Rotation, depth: f32, width: f32, height: f32
     for (&ring, shape) |*point, a| {
         const local = v(point.x * a.x - 0.10 * point.y, point.y * a.y + 0.20 * point.x, a.z + depth);
         point.* = center.add(tilt.pitchAbout(local, 0));
-        point.y = @max(0.014, point.y);
+        point.y = @max(skin_floor, point.y);
     }
     return ring;
 }

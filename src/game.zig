@@ -7,6 +7,7 @@ const foe_kind = @import("foe_kind.zig");
 const foe_model = @import("foe.zig");
 const foe_ai = @import("foe_ai.zig");
 const centipede_ai = @import("centipede_ai.zig");
+const toad_ai = @import("toad_ai.zig");
 const lantern_ai = @import("mother_lantern_ai.zig");
 const mother_lantern = @import("mother_lantern.zig");
 pub const hazard_model = @import("lantern_hazards.zig");
@@ -33,6 +34,8 @@ const rest_model = @import("rest.zig");
 const targeting = @import("targeting.zig");
 const interaction = @import("interaction.zig");
 const soul_bud = @import("soul_bud.zig");
+const script = @import("script.zig");
+const vision = @import("vision.zig");
 
 const roll_time = hero_action.roll_time;
 const starting_life_flasks = hero_action.starting_life_flasks;
@@ -113,7 +116,8 @@ const EvergreenRecovery = struct {
 const feedback_hold: f32 = 0.38;
 const max_firebolts = 12;
 const bolt_pitch: f32 = -0.055;
-const refused_kick = Jolt{ .shake = 0, .low = 0, .high = 0.08 };
+const spell_reach: f32 = 0.55;
+const refused_kick = Jolt{ .high = 0.08 };
 pub const roll_turn_start: f32 = 0.65;
 pub const roll_exit_end: f32 = 0.96;
 const aggro_range = foe_ai.aggro_range;
@@ -295,7 +299,7 @@ const max_foe_girth = foe_model.max_foe_girth;
 pub const Firebolt = projectiles.Firebolt;
 pub const Arrow = projectiles.Arrow;
 
-const Jolt = struct { shake: f32, low: f32, high: f32 };
+const Jolt = struct { shake: f32 = 0, low: f32 = 0, high: f32 = 0 };
 const GroundJolt = struct { began: f32, strength: f32, duration: f32 };
 
 pub const Feedback = combat.Feedback;
@@ -327,8 +331,8 @@ pub const Pack = std.BoundedArray(Rat, pack_capacity);
 pub const School = @import("fish.zig").School;
 pub const school_capacity = arena.PlacementCap.schools.drawn();
 pub const Schools = std.BoundedArray(School, school_capacity);
-pub const Item = @import("world.zig").Item;
-pub const Loot = @import("world.zig").Loot;
+pub const Item = world_file.Item;
+pub const Loot = world_file.Loot;
 
 pub const crystal_capacity = arena.PlacementCap.crystals.drawn();
 const crystal_model = @import("crystal.zig");
@@ -576,10 +580,10 @@ pub const Game = struct {
     cave_request: ?usize = null,
     crossing: ?struct { gate: usize, from: V, to: V, age: f32 = 0 } = null,
     fog_grace: f32 = 0,
-    script: @import("script.zig").Runtime = .{},
+    script: script.Runtime = .{},
     resting: ?rest_model.Rest = null,
     respawn: ?Respawn = null,
-    map_name: ?@import("world.zig").Name = null,
+    map_name: ?world_file.Name = null,
     fading_bud: ?soul_bud.Fade = null,
     drop_luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     birds: Flock = .{},
@@ -603,7 +607,7 @@ pub const Game = struct {
     target: ?usize = null,
     target_tail: bool = false,
     target_hidden_since: ?f32 = null,
-    vision: @import("vision.zig").Vision = .{},
+    vision: vision.Vision = .{},
     sprint_denied: bool = false,
     drinking: ?Flask = null,
     pending_loadout: ?progression.Loadout = null,
@@ -883,7 +887,7 @@ pub const Game = struct {
             },
         }
         g.healBurst();
-        g.feel.motor_high = @max(g.feel.motor_high, 0.15);
+        g.jolt(.{ .high = 0.15 });
     }
 
     fn healBurst(g: *Game) void {
@@ -934,7 +938,7 @@ pub const Game = struct {
         g.queue.clear();
     }
 
-    fn think(g: *Game, comptime thought: *const @import("script.zig").Line) void {
+    fn think(g: *Game, comptime thought: *const script.Line) void {
         g.holdForScript();
         g.script.openStandalone(thought);
     }
@@ -1000,14 +1004,14 @@ pub const Game = struct {
     }
 
     // The leading slots take `spawns`; the rest stay empty for split halves.
-    pub fn placeFoes(g: *Game, spawns: []const arena.Spawn) void {
+    pub fn placeFoes(g: *Game, spawns: []const arena.Spawn, area: *const arena.Arena) void {
         g.clearFoes();
         const n = @min(spawns.len, foe_slots);
-        for (g.foes[0..n], spawns[0..n]) |*foe, spawn| foe.* = .fromSpawn(spawn);
+        for (spawns[0..n], 0..) |spawn, i| g.placeLiveFoe(i, spawn, area);
     }
 
-    pub fn placePreviewFoe(g: *Game, i: usize, spawn: ?arena.Spawn) void {
-        g.foes[i] = if (spawn) |at| .fromSpawn(at) else empty_slot;
+    pub fn placePreviewFoe(g: *Game, i: usize, spawn: ?arena.Spawn, area: *const arena.Arena) void {
+        if (spawn) |at| g.placeLiveFoe(i, at, area) else g.foes[i] = empty_slot;
         g.foe_trails[i].len = 0;
     }
 
@@ -1039,13 +1043,13 @@ pub const Game = struct {
     }
 
     fn spawnOutsideView(g: *const Game, x: f32, z: f32) bool {
-        const distance = @import("vision.zig").day_radius + 3;
+        const distance = vision.day_radius + 3;
         return calc.distSquaredXZ(g.pos, v(x, 0, z)) >= distance * distance;
     }
 
     pub fn advanceTimedUnits(g: *Game, phase: f32, area: *const arena.Arena) void {
         if (g.state != .playing) return;
-        const hour = @import("vision.zig").hourOf(phase);
+        const hour = vision.hourOf(phase);
         var pending = g.pending_foes.iterator(.{});
         var placed = false;
         while (pending.next()) |i| {
@@ -1170,7 +1174,7 @@ pub const Game = struct {
     }
 
     fn warnStamina(g: *Game) void {
-        g.refuse(&g.feel.stamina_flash, .{ .shake = 0, .low = 0.17, .high = 0.19 });
+        g.refuse(&g.feel.stamina_flash, .{ .low = 0.17, .high = 0.19 });
     }
 
     fn refuse(g: *Game, flash: *f32, kick: Jolt) void {
@@ -1373,7 +1377,7 @@ pub const Game = struct {
         g.acquire(c.at.loot);
     }
 
-    fn interact(g: *Game, area: *arena.Arena, map: ?*const @import("world.zig").World) void {
+    fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) void {
         switch (g.reachable(area) orelse return) {
             .soul_bud => {
                 const bud = g.traveler.bud.?;
@@ -1393,7 +1397,7 @@ pub const Game = struct {
             .chest_item => |i| g.collectChestLoot(i),
             .crystal => |i| g.sit(i, area),
             .cave => |i| g.cave_request = i,
-            .inspect_vines => g.think(&@import("script.zig").vines_thought),
+            .inspect_vines => g.think(&script.vines_thought),
             .gate => |i| area.openGate(i),
             .fog_door => |pass| {
                 g.crossing = .{ .gate = pass.gate, .from = g.pos, .to = pass.to };
@@ -1410,7 +1414,7 @@ pub const Game = struct {
                 const ladder = area.groundMap().ladders.constSlice()[climb.ladder];
                 g.face = v(ladder.dx, 0, ladder.dz);
             },
-            .inspect_gate => g.think(&@import("script.zig").gate_thought),
+            .inspect_gate => g.think(&script.gate_thought),
             .drop_ladder => |i| {
                 const ladder = area.groundMap().ladders.constSlice()[i];
                 g.velocity = zero;
@@ -1418,7 +1422,7 @@ pub const Game = struct {
                 area.dropLadder(i);
             },
             .bridge => |i| {
-                if (g.weapon().attack() == null) return g.think(&@import("script.zig").bridge_thought);
+                if (g.weapon().attack() == null) return g.think(&script.bridge_thought);
                 g.queue.clear();
                 g.velocity = zero;
                 g.face = faceToward(g.pos, area.bridges()[i].root, g.face);
@@ -1509,7 +1513,7 @@ pub const Game = struct {
         lock: ?struct { index: usize, hero: V, foe: V } = null,
     };
 
-    pub fn advanceScriptedTick(g: *Game, input: Input, area: *arena.Arena, map: ?*const @import("world.zig").World, held: bool) void {
+    pub fn advanceScriptedTick(g: *Game, input: Input, area: *arena.Arena, map: ?*const world_file.World, held: bool) void {
         g.recordAttackRoot();
         var step = Step{ .before = g.pos, .heading = g.face };
         defer {
@@ -1534,6 +1538,7 @@ pub const Game = struct {
             const duration = distXZ(pass.from, pass.to) / 2.65;
             g.pos = rl.math.vector3Lerp(pass.from, pass.to, calc.ease(pass.age, 0, duration));
             step.walking = true;
+            g.advanceGas(area);
             g.advanceProjectiles(step.before, area, true);
             g.advanceFoes(area);
             if (pass.age >= duration) {
@@ -1659,10 +1664,10 @@ pub const Game = struct {
                 g.fx.burstScaled(.landing_dust, at, zero, 19, 1.4, 1.4);
                 g.fx.burst(.stone_chip, at, zero, 12, 1.55);
                 g.fx.burst(.cave_smoke, at, zero, 12, 0.95);
-                g.groundImpact(at, 2.7, 0.48);
+                g.groundImpact(.{ .at = at, .strength = 2.7, .duration = 0.48 });
             } else {
                 g.fx.burst(.landing_dust, at, zero, 14, 0.7);
-                g.quake(at, 0.82);
+                g.groundImpact(.{ .at = at, .strength = 0.82 });
             }
         }
     }
@@ -1690,7 +1695,7 @@ pub const Game = struct {
                     const spit_age = @min(age.*, slime_model.shudder_time);
                     if (@floor(spit_age / slime_model.spit_interval) > @floor(previous_age / slime_model.spit_interval)) g.spitGoo(f);
                 }
-                if (age.* >= f.corpseHold() + f.corpseFade()) f.slain = null;
+                if (age.* >= f.corpseLife()) f.slain = null;
             }
             if (f.kind == .twinned_centipede) {
                 f.ensureMotion(area);
@@ -1734,9 +1739,7 @@ pub const Game = struct {
     }
 
     fn sufferAilments(g: *Game, area: *arena.Arena) bool {
-        g.traveler.ailments.poison.buildup.decay();
-        g.traveler.ailments.bleed.buildup.decay();
-        g.traveler.ailments.blinded.buildup.decay();
+        g.traveler.ailments.decayBuildup();
         _ = g.traveler.ailments.blinded.advance();
         const blur = g.traveler.ailments.sightLoss();
         if (blur > 0 and g.fx.random().float(f32) < mote_rate * tick * blur) {
@@ -1776,7 +1779,7 @@ pub const Game = struct {
         };
     }
 
-    fn advanceInteraction(g: *Game, input: Input, area: *arena.Arena, map: ?*const @import("world.zig").World) bool {
+    fn advanceInteraction(g: *Game, input: Input, area: *arena.Arena, map: ?*const world_file.World) bool {
         if (input.interact and g.climb == null) {
             g.interact(area, map);
             if (g.climb != null or g.crossing != null) return false;
@@ -1997,12 +2000,14 @@ pub const Game = struct {
         const max_spacing = foeSpacing(f.girth(), max_foe_girth);
         const jointed = f.centipede_motion != null or rule.anchored;
         for (g.foes[0..i]) |*other| {
-            if (other.hp == 0 or other.hatch > 0 or other.buried() or other.diving()) continue;
-            const other_jointed = other.centipede_motion != null or other.tune().anchored;
-            if (jointed and other_jointed) continue;
-            if (!jointed and !other_jointed and other.toad_build.size <= 1 and
-                (@abs(f.pos.x - other.pos.x) >= max_spacing or @abs(f.pos.z - other.pos.z) >= max_spacing)) continue;
+            if (other.hp == 0) continue;
             const their_rule = other.tune();
+            const other_jointed = other.centipede_motion != null or their_rule.anchored;
+            if (jointed and other_jointed) continue;
+            if (!jointed and !other_jointed and
+                (@abs(f.pos.x - other.pos.x) >= max_spacing or @abs(f.pos.z - other.pos.z) >= max_spacing) and
+                (other.kind != .great_twinned_toad or other.toad_build.size <= 1)) continue;
+            if (other.hatch > 0 or other.buried() or other.diving()) continue;
             const spacing = foeSpacing(f.girth(), other.girth());
             if (jointed) {
                 if (other.climb == null) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.sac, area, null);
@@ -2104,7 +2109,7 @@ pub const Game = struct {
             .stagger => stagger_time * g.traveler.stats.factor(.stagger_recovery),
             .drink => drink_time,
             .cast => hero_action.cast_time * g.traveler.stats.factor(.cast_time),
-            else => unreachable,
+            .idle, .swing, .heavy, .quick_shot, .charged_shot => unreachable,
         };
         const next = CurrentAction{
             .action = action,
@@ -2159,10 +2164,10 @@ pub const Game = struct {
                 if (push > 0) g.pos = g.moveHero(g.pos, offset(g.pos, g.face, w.advance * push), area);
                 const crossing = before < w.contact and progress >= w.contact;
                 if (crossing) {
-                    g.feel.motor_high = @max(g.feel.motor_high, w.rumble);
+                    g.jolt(.{ .high = w.rumble });
                     if (g.current.bridge_chop orelse g.nearbyBridge(area, swing_arc)) |i| {
                         area.fellBridge(i);
-                        g.jolt(.{ .shake = 0, .low = 0.45, .high = 0.55 });
+                        g.jolt(.{ .low = 0.45, .high = 0.55 });
                     }
                 }
                 const spear = g.current.weapon == .spear;
@@ -2292,7 +2297,7 @@ pub const Game = struct {
     fn fireArrow(g: *Game, shot: *const BowShot, area: *arena.Arena) void {
         if (g.traveler.arrows == 0) return;
         g.traveler.arrows -= 1;
-        g.feel.motor_high = @max(g.feel.motor_high, shot.weight.rumble);
+        g.jolt(.{ .high = shot.weight.rumble });
         const dir = g.bow_direction;
         const nock = bow.nockAt(g.bowShelf(), dir, shot.pull);
         const bore = v(g.pos.x, nock.y, g.pos.z);
@@ -2365,9 +2370,13 @@ pub const Game = struct {
         }
     }
 
+    pub fn castPoint(g: *const Game) V {
+        return combat.torso(g.pos).add(g.face.scale(spell_reach));
+    }
+
     fn spellTip(g: *Game, area: *arena.Arena) ?V {
-        const bore = g.pos.add(v(0, torso_y, 0));
-        const tip = bore.add(g.face.scale(0.55));
+        const bore = combat.torso(g.pos);
+        const tip = g.castPoint();
         if (area.clearStrike(bore, tip)) return tip;
         g.sparksAt(Flight.coveredTip(bore, tip, area), g.aimProjectile(tip, bolt_pitch).negate(), bolt_sparks);
         return null;
@@ -2488,10 +2497,14 @@ pub const Game = struct {
         const side: f32 = planted orelse if (g.motion.gait < 0.5) 1 else -1;
         const foot = g.pos.add(calc.leftXZ(g.face).scale(side * 0.17)).add(direction.scale(0.18));
         if (wadingAt(foot, area)) |underfoot| {
-            g.fx.wade(v(foot.x, arena.floor_y + underfoot.surface, foot.z), underfoot.kind);
+            g.wadeAt(foot, underfoot);
         } else if (entered) {
-            g.fx.wade(v(g.pos.x, arena.floor_y + water.surface, g.pos.z), water.kind);
+            g.wadeAt(g.pos, water);
         }
+    }
+
+    fn wadeAt(g: *Game, at: V, water: arena.terrain.Ground.Shallows) void {
+        g.fx.wade(v(at.x, arena.floor_y + water.surface, at.z), water.kind);
     }
 
     fn wadeSplash(g: *Game, next_step: *f32, before: V, pos: V, area: *const arena.Arena) void {
@@ -2506,7 +2519,7 @@ pub const Game = struct {
         next_step.* -= distance;
         if (next_step.* > 0) return;
         next_step.* = splash_spacing;
-        g.fx.wade(v(pos.x, arena.floor_y + water.surface, pos.z), water.kind);
+        g.wadeAt(pos, water);
     }
 
     fn murkSurface(ground: *const arena.terrain.Ground, x: f32, z: f32) ?f32 {
@@ -2536,7 +2549,7 @@ pub const Game = struct {
             if (cloud.remaining == 0) continue;
             cloud.remaining -= 1;
             if (cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
-            if (g.traveler.hp != 0 and cloud.covers(g.pos, area)) {
+            if (g.traveler.hp != 0 and !g.fogProtected() and cloud.covers(g.pos, area)) {
                 g.loseHealthFromHit(GasCloud.damage);
                 g.traveler.ailments.poison.add(environmental_poison, g.traveler.stats.ailmentBuildup(.poison_resist, GasCloud.poison_dose));
                 if (g.traveler.hp == 0) g.die(area);
@@ -2605,13 +2618,13 @@ pub const Game = struct {
             ailments.spurt += heartbeat;
             const angle = g.fx.random().float(f32) * std.math.tau;
             const side = v(@cos(angle), 0, @sin(angle));
-            g.fx.spurt(offset(g.pos, side, 0.16).add(v(0, torso_y, 0)), side, 0.9 + 0.8 * strength);
+            g.fx.spurt(combat.torso(offset(g.pos, side, 0.16)), side, 0.9 + 0.8 * strength);
         }
         if (!bleed.active()) ailments.spurt = 0;
     }
 
     fn loseHealth(g: *Game, damage: u8) void {
-        if (damage == 0 or g.traveler.hp == 0 or g.traveler.last_stand_grace > 0) return;
+        if (damage == 0 or g.traveler.hp == 0 or g.traveler.last_stand_grace > 0 or g.fogProtected()) return;
         if (damage >= g.traveler.hp and !g.traveler.last_stand_spent and g.traveler.passives.hasCapstone(.last_stand)) {
             g.traveler.hp = 1;
             g.traveler.last_stand_spent = true;
@@ -2710,12 +2723,7 @@ pub const Game = struct {
         if (foe_ai.climb(f, area)) return;
         if (f.centipede_motion) |*c| {
             centipede_ai.considerMending(f);
-            if (c.burrow != .surface) {
-                const outcome = centipede_ai.burrow(f, g.prey(), area, g.luck.random(), &g.fx);
-                if (outcome.tremor) |tremor| g.groundImpact(tremor.at, tremor.strength, tremor.duration);
-                if (outcome.hit) |hit| g.receiveFoeHit(f, hit, area);
-                return;
-            }
+            if (c.burrow != .surface) return g.feelOutcome(f, centipede_ai.burrow(f, g.prey(), area, g.luck.random(), &g.fx), area);
         }
         if (foe_ai.acquireTarget(f, g.pos, distance, outside, area)) return;
         if (regal and (f.state == .idle or f.state == .chase)) return foe_ai.regalStep(f, g.pos, distance, &g.foes, area, g.luck.random());
@@ -2729,7 +2737,7 @@ pub const Game = struct {
                     }
                     return;
                 };
-                if (f.kind == .great_twinned_toad) return @import("toad_ai.zig").pursue(f, goal, area, g.luck.random(), &g.fx);
+                if (f.kind == .great_twinned_toad) return toad_ai.pursue(f, goal, area, g.luck.random(), &g.fx);
                 if (t.sac) return foe_ai.flyBloat(f, goal, g.pos, area, g.luck.random(), &g.fx);
                 if (f.centipede_motion != null) return centipede_ai.pursue(f, goal, g.pos, area, g.luck.random());
                 foe_ai.groundChase(f, goal, g.pos, distance, area, g.luck.random(), &g.fx, g.time);
@@ -2737,9 +2745,7 @@ pub const Game = struct {
             .windup => {
                 if (f.kind == .twinned_centipede) return g.centipedeStrike(f, area);
                 if (f.kind == .great_twinned_toad) {
-                    const outcome = @import("toad_ai.zig").strike(f, g.prey(), area, &g.fx);
-                    if (outcome.tremor) |tremor| g.groundImpact(tremor.at, tremor.strength, tremor.duration);
-                    if (outcome.hit) |hit| g.receiveFoeHit(f, hit, area);
+                    g.feelOutcome(f, toad_ai.strike(f, g.prey(), area, &g.fx), area);
                     if (f.state != .windup or f.timer <= 0) f.finishWindup(f.attack());
                     return;
                 }
@@ -2792,7 +2798,7 @@ pub const Game = struct {
     fn advanceLantern(g: *Game, f: *Foe, area: *arena.Arena) void {
         f.ensureMotion(area);
         const outcome = lantern_ai.step(f, g.prey(), &g.foes, area, g.luck.random(), &g.fx);
-        if (outcome.tremor) |tremor| g.groundImpact(tremor.at, tremor.strength, tremor.duration);
+        if (outcome.tremor) |tremor| g.groundImpact(tremor);
         if (outcome.quit) g.forsake(f, false, area);
         if (outcome.spit) |from| g.hazards.spit(from, g.pos, calc.between(g.luck.random(), 0, std.math.tau), f.fitting);
         if (outcome.brood != 0) g.bear(f, outcome.brood, area);
@@ -2801,7 +2807,7 @@ pub const Game = struct {
             g.sufferFlash(f, area);
             if (f.lantern_motion.?.fury) g.crackRocks(f, area);
         }
-        if (f.state == .windup and f.lanternMove() == .flash) g.feel.motor_low = @max(g.feel.motor_low, 0.3 * f.attackProgress() * g.beacon(f, area));
+        if (f.state == .windup and f.lanternMove() == .flash) g.jolt(.{ .low = 0.3 * f.attackProgress() * g.beacon(f, area) });
         const struck = outcome.hit != null;
         if (outcome.hit) |hit| g.receiveFoeHit(f, hit, area);
         if (if (f.state == .windup) f.timer == 0 else struck) if (!lantern_ai.follows(f, g.pos)) f.finishWindup(f.attack());
@@ -2879,7 +2885,7 @@ pub const Game = struct {
                 g.fx.burstAt(.stone_chip, middle, away, 26, 1.9);
                 g.fx.burstScaled(.landing_dust, foot, zero, 20, 1.3, 1.5);
                 g.fx.burst(.cave_smoke, foot, zero, 12, 0.9);
-                g.groundImpact(foot, 1.1, 0.35);
+                g.groundImpact(.{ .at = foot, .strength = 1.1, .duration = 0.35 });
             } else {
                 g.fx.burstAt(.stone_chip, middle, away, 9, 1.1);
                 g.fx.burst(.landing_dust, foot, zero, 6, 0.6);
@@ -2914,6 +2920,11 @@ pub const Game = struct {
         g.receiveHit(f, hit.damage, hit.away, hit.crushing, hit.afflictions, area);
     }
 
+    fn feelOutcome(g: *Game, f: *Foe, outcome: foe_ai.Strike, area: *arena.Arena) void {
+        if (outcome.tremor) |tremor| g.groundImpact(tremor);
+        if (outcome.hit) |hit| g.receiveFoeHit(f, hit, area);
+    }
+
     // A parried blow must still start its cooldown, so the windup finishes after the hit lands.
     pub fn centipedeStrike(g: *Game, f: *Foe, area: *arena.Arena) void {
         if (centipede_ai.strike(f, g.prey(), area, &g.fx)) |hit| g.receiveFoeHit(f, hit, area);
@@ -2935,7 +2946,7 @@ pub const Game = struct {
 
     fn golemSlam(g: *Game, source: *const Foe, damage: u8, area: *arena.Arena) bool {
         const slam = golem_model.slamImpact(source.*, g.time, &g.fx, area);
-        g.quake(slam.pose.worldFist(), 1);
+        g.groundImpact(.{ .at = slam.pose.worldFist(), .strength = 1 });
         g.hurtFoesIn(.{ .slam = .{ .source = source, .impact = &slam } }, damage, area);
         return slamReaches(&slam, source.pos, g.pos, arena.actor_radius, area);
     }
@@ -3018,15 +3029,11 @@ pub const Game = struct {
             g.fx.burst(.landing_dust, v(at.x, area.floorAt(at.x, at.z), at.z), v(outward.x, 0, outward.y), 10, 0.55);
         }
         const nearest = calc.closestPointXZ(span.root, span.tip, g.pos, 0, 1);
-        g.quake(nearest, 0.78);
-    }
-
-    fn quake(g: *Game, at: V, strength: f32) void {
-        g.groundImpact(at, strength, quake_during);
+        g.groundImpact(.{ .at = nearest, .strength = 0.78 });
     }
 
     pub fn caveTremor(g: *Game, at: V) void {
-        g.groundImpact(at, 1.0, 0.68);
+        g.groundImpact(.{ .at = at, .strength = 1.0, .duration = 0.68 });
     }
 
     pub fn advanceReactionEffects(g: *Game, dt: f32, area: *arena.Arena) void {
@@ -3039,11 +3046,11 @@ pub const Game = struct {
         g.feel.shake = @max(0, g.feel.shake - shake_decay * dt);
     }
 
-    fn groundImpact(g: *Game, at: V, strength: f32, duration: f32) void {
-        const near = (1 - calc.ramp(distXZ(at, g.pos), 0, quake_reach)) * strength;
+    fn groundImpact(g: *Game, tremor: foe_ai.Tremor) void {
+        const near = (1 - calc.ramp(distXZ(tremor.at, g.pos), 0, quake_reach)) * tremor.strength;
         if (near <= 0) return;
         const current = if (g.feel.ground_jolt) |kick| kick.strength * (1 - calc.ramp(g.time - kick.began, 0, kick.duration)) else 0;
-        if (near >= current) g.feel.ground_jolt = .{ .began = g.time, .strength = near, .duration = duration };
+        if (near >= current) g.feel.ground_jolt = .{ .began = g.time, .strength = near, .duration = tremor.duration };
         g.jolt(.{ .shake = 0.26 * near, .low = 0.62 * near, .high = 0.14 * near });
     }
 
@@ -3139,11 +3146,10 @@ test "fog doors block sight and combat both ways, seal on entry and clear only f
 }
 
 test "a burning puddle keeps aging without hurting the hero during a fog crossing" {
-    var map = try world_file.parse("version: 8\nat: fog_door 0 0 w=1.7 top=2.4\n");
+    var map = try world_file.parse(game_fixture.fog_door);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = Game.fresh(area);
     defer g.deinit();
     g.pos = v(0, 0, -0.85);
@@ -3156,12 +3162,36 @@ test "a burning puddle keeps aging without hurting the hero during a fog crossin
     try std.testing.expect(g.hazards.puddles.constSlice()[0].age > 0.9 and g.hazards.burn == 0);
 }
 
-test "fog doors without a boss allow either approach but never walk through another obstacle" {
-    var map = try world_file.parse("version: 8\nat: fog_door 0 0 w=1.7 top=2.4\n");
+test "fog protection lets gas and ailments age without hurting the hero" {
+    var map = try world_file.parse(game_fixture.fog_door);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.pos = v(0, 0, -0.85);
+    g.update(.{ .interact = true }, area);
+    try std.testing.expect(g.crossing != null);
+    g.gas[0] = .{ .pos = g.pos, .remaining = GasCloud.interval + 1 };
+    g.update(.{}, area);
+    try std.testing.expectEqual(GasCloud.interval, g.gas[0].remaining);
+    advance(&g, ticksOf(1), .{}, area);
+    try std.testing.expect(g.crossing == null and g.fog_grace > 0);
+    g.gas[0] = .{ .pos = g.pos, .remaining = GasCloud.interval + 1 };
+    g.traveler.ailments.bleed.start(.{ .per_second = sim_time.ticks_per_second, .duration = 1 });
+    g.update(.{}, area);
+    try std.testing.expectEqual(max_hp, g.traveler.hp);
+    try std.testing.expectEqual(0, g.traveler.ailments.poison.buildup.fraction);
+    try std.testing.expect(g.traveler.ailments.bleed.remaining < 1);
+    advance(&g, ticksOf(0.4), .{}, area);
+    try std.testing.expect(g.traveler.hp < max_hp);
+}
+
+test "fog doors without a boss allow either approach but never walk through another obstacle" {
+    var map = try world_file.parse(game_fixture.fog_door);
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
     var g = Game.fresh(area);
     defer g.deinit();
     for ([_]f32{ -1, 1 }) |side| {
@@ -3194,7 +3224,6 @@ test "a fog door is only its veil, sized by its width and height" {
 }
 
 test "timed unit placements wait for their window and for the hero to leave" {
-    const vision = @import("vision.zig");
     var map = try world_file.parse(
         \\version: 7
         \\at: pib 3 0 spawnTime=night
@@ -3246,7 +3275,7 @@ test "rewinding a moving foe uses its earlier root and heading" {
 }
 
 test "twinned centipede bites with either head and commits a lunge along its heading" {
-    var yard = @import("world.zig").World{};
+    var yard = world_file.World{};
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -3325,7 +3354,7 @@ test "twinned centipede bites with either head and commits a lunge along its hea
 }
 
 test "ranged hits drip hemolymph from the contacted centipede segment" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -3365,7 +3394,7 @@ test "ranged hits drip hemolymph from the contacted centipede segment" {
 }
 
 test "resting bloats open their eyes and resting spine spitters unfurl when they spot the hero" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -3393,7 +3422,7 @@ test "resting bloats open their eyes and resting spine spitters unfurl when they
 }
 
 test "a returning centipede burrows to rest without healing or using a charge" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -3422,7 +3451,7 @@ test "a returning centipede burrows to rest without healing or using a charge" {
 }
 
 test "twinned centipede waits buried, erupts under a close hero and surfaces into reach" {
-    var yard = try @import("world.zig").parse(burrow_yard);
+    var yard = try world_file.parse(burrow_yard);
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -3472,7 +3501,7 @@ test "twinned centipede waits buried, erupts under a close hero and surfaces int
 }
 
 test "an escaping centipede chooses another landing if a blocker reaches its warning ring" {
-    var yard = @import("world.zig").World{ .start = .{ .x = 5, .z = 0 } };
+    var yard = world_file.World{ .start = .{ .x = 5, .z = 0 } };
     defer yard.deinit();
     _ = try yard.add(.{ .kind = .twinned_centipede, .x = 0, .z = 0 });
     const area = try loadedArena(&yard);
@@ -3498,7 +3527,7 @@ test "an escaping centipede chooses another landing if a blocker reaches its war
 }
 
 test "twinned centipede stays underground before breaching and can mend only twice" {
-    var yard = try @import("world.zig").parse(burrow_yard);
+    var yard = try world_file.parse(burrow_yard);
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -3581,7 +3610,7 @@ test "twinned centipede stays underground before breaching and can mend only twi
 }
 
 test "a slain twinned centipede splits and both halves crawl apart before curling up and sinking" {
-    var yard = try @import("world.zig").parse(burrow_yard);
+    var yard = try world_file.parse(burrow_yard);
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -3671,7 +3700,7 @@ test "spines stop at solid cover and remain spent after contact" {
 }
 
 test "a thrusting spitter cannot launch from the far side of a thin wall" {
-    var yard = try @import("world.zig").parse("version: 1\nname: Spine lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=1.5\n");
+    var yard = try world_file.parse("version: 1\nname: Spine lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=1.5\n");
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -3687,7 +3716,7 @@ test "a thrusting spitter cannot launch from the far side of a thin wall" {
 }
 
 test "the spitter paints a fading trail as it crawls and fades after the shell settles" {
-    var yard = @import("world.zig").World{};
+    var yard = world_file.World{};
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -3891,7 +3920,7 @@ test "pickup popups and toasts follow the traveler with their dismissal fades" {
 
 test "bow arrows keep bow scaling after a weapon swap and stop at the closest target or stone" {
     for ([_]bool{ false, true }) |blocked| {
-        var map = @import("world.zig").World{};
+        var map = world_file.World{};
         defer map.deinit();
         if (blocked) _ = try map.add(.{ .kind = .wall, .x = 0, .z = 2, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
         const area = try loadedArena(&map);
@@ -3915,7 +3944,7 @@ test "bow arrows keep bow scaling after a weapon swap and stop at the closest ta
 }
 
 test "bow at full draw points the nocked shaft through a locked foe above the hero" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -3936,7 +3965,7 @@ test "bow at full draw points the nocked shaft through a locked foe above the he
 }
 
 test "locked arrows and Firebolts hit a bloat directly overhead" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -3958,7 +3987,7 @@ test "locked arrows and Firebolts hit a bloat directly overhead" {
 }
 
 test "bow ammo survives an interrupted draw, a crystal rest and rising after death" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const area = try loadedArena(&map);
@@ -3978,7 +4007,7 @@ test "bow ammo survives an interrupted draw, a crystal rest and rising after dea
 
 test "Firebolt retains its staff potency after a hand swap and stops at stone or the nearest foe" {
     for ([_]bool{ false, true }) |blocked| {
-        var map = @import("world.zig").World{};
+        var map = world_file.World{};
         defer map.deinit();
         if (blocked) _ = try map.add(.{ .kind = .wall, .x = 0, .z = 2, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
         const area = try loadedArena(&map);
@@ -4006,7 +4035,7 @@ test "Firebolt retains its staff potency after a hand swap and stops at stone or
 }
 
 test "crystal gains, spells and loadout survive death while carried souls go to the bud" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const area = try loadedArena(&map);
@@ -4137,7 +4166,7 @@ test "a fully occupied floor holds the souls until the bud can grow" {
 }
 
 test "a later death replaces the bud on clear ground or clears it with no souls" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .wall, .x = 3, .z = 4, .shape = .{ .w = 0.8, .d = 0.35, .top = 2 } });
     const area = try loadedArena(&map);
@@ -4167,7 +4196,7 @@ test "a later death replaces the bud on clear ground or clears it with no souls"
 }
 
 test "renewing a crystal moves the seat clear of a mended rock" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const approach = map.start.z;
@@ -4191,7 +4220,7 @@ test "renewing a crystal moves the seat clear of a mended rock" {
 }
 
 test "resting at a crystal seats the hero, renews him under the curtain and rises on input once he can listen" {
-    var w = @import("world.zig").World{};
+    var w = world_file.World{};
     defer w.deinit();
     try crystalTestWorld(&w);
     const area = try loadedArena(&w);
@@ -4285,7 +4314,7 @@ test "respawn clears a start or crystal seat covered by a landed boulder" {
 }
 
 test "a brief escape resets the leash timer and a sustained escape sends foes home wounded" {
-    var map = @import("world.zig").World{ .floor_w = 64, .floor_d = 64 };
+    var map = world_file.World{ .floor_w = 64, .floor_d = 64 };
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -4317,7 +4346,7 @@ test "a brief escape resets the leash timer and a sustained escape sends foes ho
 }
 
 test "attack-moving home acquires beyond melee range, pursues, fights and resumes the home order" {
-    var map = @import("world.zig").World{ .floor_w = 96, .floor_d = 96 };
+    var map = world_file.World{ .floor_w = 96, .floor_d = 96 };
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -4348,7 +4377,7 @@ test "attack-moving home acquires beyond melee range, pursues, fights and resume
 }
 
 test "a foe that gives up on getting home still spots the hero where it stopped" {
-    var map = @import("world.zig").World{ .floor_w = 96, .floor_d = 96 };
+    var map = world_file.World{ .floor_w = 96, .floor_d = 96 };
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -4367,7 +4396,7 @@ test "a foe that gives up on getting home still spots the hero where it stopped"
 }
 
 test "a bloat that gives up on getting home keeps its cruise height above the ground" {
-    var map = @import("world.zig").World{ .floor_w = 96, .floor_d = 96 };
+    var map = world_file.World{ .floor_w = 96, .floor_d = 96 };
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -4440,7 +4469,7 @@ test "Pib drops follow the quarter chance and other foes leave no item" {
     for (0..32) |_| {
         var pib = Foe.spawn(.pib, zero);
         g.defeat(&pib, area);
-        if (rolls.random().uintLessThan(u16, 80) < 20) expected += 1;
+        if (g.traveler.stats.rollsDrop(tuning(.pib).drop_odds.?, rolls.random())) expected += 1;
     }
     try std.testing.expect(expected > 0 and expected < 32);
     var slime = Foe.spawn(.slime, zero);
@@ -4499,7 +4528,7 @@ test "rolling and taking a hit interrupt a flask drink without spending the char
 test "the first close enemy shows the dodge tip before dealing damage" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     try area.loadPlayable(&map, null);
     var g = Game.with(.{ .pos = zero }, area);
@@ -4618,7 +4647,7 @@ test "Earthshaker capstone extends a stun caused by the traveler" {
 }
 
 test "Bastion and Last Stand capstones use a held guard and replenish at a crystal" {
-    var w = @import("world.zig").World{};
+    var w = world_file.World{};
     defer w.deinit();
     try crystalTestWorld(&w);
     const area = try loadedArena(&w);
@@ -4670,7 +4699,7 @@ test "Windrunner capstone spends half as much on a sprint and recovers on the fi
     const run = Input{ .move = v(1, 0, 0), .run = true };
     g.traveler.rest = action_recovery_delay;
     advance(&g, 12, run, area);
-    const spent = hero_action.run_cost * g.traveler.stats.factor(.sprint_cost) * 0.5 * 12 * tick;
+    const spent = hero_action.run_cost * g.traveler.stats.factor(.sprint_cost) * windrunner_cost_scale * 12 * tick;
     try std.testing.expectApproxEqAbs(initial - spent, g.traveler.stamina, 0.001);
     g.update(.{}, area);
     try std.testing.expectApproxEqAbs(initial - spent + g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.001);
@@ -4691,7 +4720,7 @@ test "Deadeye capstone speeds up quick and charged arrows without changing their
         _ = arrow.advance(&.{}, area);
         const before = arrow.flight.distance;
         _ = arrow.advance(&.{}, area);
-        try std.testing.expectApproxEqAbs(shot.speed * 1.5 * tick, arrow.flight.distance - before, 0.0001);
+        try std.testing.expectApproxEqAbs(shot.speed * deadeye_speed_scale * tick, arrow.flight.distance - before, 0.0001);
     }
 }
 
@@ -4821,7 +4850,7 @@ test "a charging pib hits through the open doorway but stops dealing damage acro
 }
 
 test "a roll fits into a narrow corridor and the hero can walk out before standing" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     const half_gap = (arena.actor_radius + roll_radius) / 2;
     const wall_depth: f32 = 0.4;
@@ -5012,7 +5041,7 @@ test "a gas pulse splits a wounded slime once and both halves inherit its sword 
 }
 
 test "arrows and Firebolts preserve sword hit state when splitting a slime" {
-    var map = @import("world.zig").World{};
+    var map = world_file.World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -5087,7 +5116,7 @@ test "bloat gas pulses deal immediate damage and fill the poison meter" {
 }
 
 test "large bubbles rise now and then on murkwater only, clear of its shore" {
-    var map = @import("world.zig").World{ .floor_w = 24, .floor_d = 24, .start = .{ .x = 0, .z = 5 } };
+    var map = world_file.World{ .floor_w = 24, .floor_d = 24, .start = .{ .x = 0, .z = 5 } };
     defer map.deinit();
     terrain.paint(&map, -7, -1, -3, 3, -1);
     terrain.paint(&map, 1, 7, -3, 3, -1);
@@ -5119,7 +5148,7 @@ test "large bubbles rise now and then on murkwater only, clear of its shore" {
 }
 
 test "walking into shallows splashes and only murkwater builds poison" {
-    var map = @import("world.zig").World{ .start = .{ .x = -1.7, .z = 0.25 } };
+    var map = world_file.World{ .start = .{ .x = -1.7, .z = 0.25 } };
     defer map.deinit();
     for (&map.terrain.water, 0..) |*water, c| {
         const x, const z = terrain.center(c);
@@ -5237,7 +5266,7 @@ test "a slime hit builds up poison and a second dose causes damage over time" {
 
 test "the golem slam harms other foes once in its lane and respects cover and elevation" {
     for ([_]bool{ false, true }) |blocked| {
-        var map = @import("world.zig").World{};
+        var map = world_file.World{};
         defer map.deinit();
         if (blocked) _ = try map.add(.{ .kind = .wall, .x = 0, .z = -1.5, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
         const area = try loadedArena(&map);
@@ -5280,11 +5309,11 @@ test "a slam shakes and rumbles faintly, fading with distance" {
     const area = try arena.testArena();
     defer area.destroy();
     var near = Game.with(.{ .pos = zero }, area);
-    near.quake(v(0, 0, -3), 1);
+    near.groundImpact(.{ .at = v(0, 0, -3), .strength = 1 });
     var far = Game.with(.{ .pos = zero }, area);
-    far.quake(v(0, 0, -9), 1);
+    far.groundImpact(.{ .at = v(0, 0, -9), .strength = 1 });
     var beyond = Game.with(.{ .pos = zero }, area);
-    beyond.quake(v(0, 0, -quake_reach), 1);
+    beyond.groundImpact(.{ .at = v(0, 0, -quake_reach), .strength = 1 });
     try std.testing.expect(near.feel.shake > far.feel.shake and far.feel.shake > 0 and beyond.feel.shake == 0);
     try std.testing.expect(near.feel.motor_low > far.feel.motor_low and beyond.feel.motor_low == 0);
     near.time += quake_during / 4;
@@ -5341,7 +5370,7 @@ test "remembered ground cannot acquire a lock and an existing lock has two secon
     g.refreshTarget(area);
     try std.testing.expect(g.target == 0 and g.nearestTarget(area) == null);
     try std.testing.expect(@import("art.zig").Actors.init(&g, area).foes[0] == null);
-    g.time = 1.9;
+    g.time = targeting.lock_sight_grace - 0.1;
     g.refreshTarget(area);
     try std.testing.expectEqual(@as(?usize, 0), g.target);
     g.pos = visible;
@@ -5352,7 +5381,7 @@ test "remembered ground cannot acquire a lock and an existing lock has two secon
     g.vision.reveal(g.pos, area);
     g.time = 2;
     g.refreshTarget(area);
-    g.time = 4;
+    g.time += targeting.lock_sight_grace;
     g.refreshTarget(area);
     try std.testing.expect(g.target == null);
 }

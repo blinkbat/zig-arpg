@@ -13,6 +13,9 @@ comptime {
     for (std.enums.values(Kind)) |kind| {
         if (listed.contains(kind) != kind.canPlace()) @compileError("foe placement list disagrees for " ++ @tagName(kind));
     }
+    for (std.enums.values(SwipeFamily)) |family| {
+        if (!@hasField(Family, @tagName(family))) @compileError("swipe without a foe family: " ++ @tagName(family));
+    }
 }
 
 pub fn placementTable(comptime T: type) std.EnumArray(T, ?Kind) {
@@ -71,27 +74,14 @@ pub const Family = enum {
 
     pub fn of(kind: Kind) Family {
         return switch (kind) {
-            .pib => .pib,
-            .slime, .slime_half, .slime_quarter, .regal_slime => .slime,
-            .bloat => .bloat,
-            .golem => .golem,
-            .spine_spitter => .spine_spitter,
-            .twinned_centipede => .twinned_centipede,
-            .mother_lantern => .mother_lantern,
-            .larva => .larva,
-            .great_twinned_toad => .great_twinned_toad,
+            .slime_half, .slime_quarter, .regal_slime => .slime,
+            inline else => |k| @field(Family, @tagName(k)),
         };
     }
 
     pub fn swipe(family: Family) ?SwipeFamily {
         return switch (family) {
-            .pib => .pib,
-            .golem => .golem,
-            .twinned_centipede => .twinned_centipede,
-            .larva => .larva,
-            .great_twinned_toad => .great_twinned_toad,
-            .mother_lantern => .mother_lantern,
-            .slime, .bloat, .spine_spitter => null,
+            inline else => |f| if (@hasField(SwipeFamily, @tagName(f))) @field(SwipeFamily, @tagName(f)) else null,
         };
     }
 };

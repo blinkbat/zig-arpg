@@ -74,14 +74,14 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
     var measured = false;
     for (scenarios) |s| {
         const start = s.start orelse {
-            std.debug.print("{s:<28} skipped (no open start)\n", .{s.name});
+            std.debug.print(label ++ " skipped (no open start)\n", .{s.name});
             continue;
         };
         var g = benchmarkGame(start, area);
         defer g.deinit();
         driver.prime(&g, s.phase, area);
         if (s.crowd and !startCrowd(&g, area)) {
-            std.debug.print("{s:<28} skipped (no pibs in pursuit)\n", .{s.name});
+            std.debug.print(label ++ " skipped (no pibs in pursuit)\n", .{s.name});
             continue;
         }
         if (s.hunted or s.trailed) {
@@ -91,7 +91,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
                 chasing = true;
             };
             if (!chasing) {
-                std.debug.print("{s:<28} skipped (no active foes)\n", .{s.name});
+                std.debug.print(label ++ " skipped (no active foes)\n", .{s.name});
                 continue;
             }
         }
@@ -128,7 +128,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         }
         const late = overBudget(frame_time.mean());
         over = over or late;
-        std.debug.print("{s:<28} sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
+        std.debug.print(label ++ " sim {d:>6.3} ms   draw {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ s.name, sim_time.mean(), draw_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
     }
     if (!measured) return error.NoBenchmarkScenarios;
     return over;
@@ -252,6 +252,7 @@ const bench_frames = 360;
 const trail_ring = 8;
 const spawn_gap = 3;
 const bench_warmup = 30;
+const label = "{s:<28}";
 
 const Tally = struct {
     total: u64 = 0,
@@ -292,7 +293,7 @@ fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     try session.view.flush(e, renderer, looks.generators, area);
     const bake_ms = frame_watch.nanosToMs(timer.read());
     const late = overBudget(frame_time.mean());
-    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms   bake {d:>7.3} ms   bakes {d}   live left {d}{s}\n", .{
+    std.debug.print(label ++ " frame {d:>6.3} ms   worst {d:>6.3} ms   bake {d:>7.3} ms   bakes {d}   live left {d}{s}\n", .{
         "editor, dragging a tree",
         frame_time.mean(),
         frame_watch.nanosToMs(frame_time.worst),
@@ -343,6 +344,6 @@ fn benchSculpt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     const frame_time = try timeFixture(&session, renderer, viewer, font, area, Sculpt{ .e = e, .tree = tree });
     try e.endStroke();
     const late = overBudget(frame_time.mean());
-    std.debug.print("{s:<28} frame {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ "editor, sculpting", frame_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
+    std.debug.print(label ++ " frame {d:>6.3} ms   worst {d:>6.3} ms{s}\n", .{ "editor, sculpting", frame_time.mean(), frame_watch.nanosToMs(frame_time.worst), budgetNote(late) });
     return late;
 }

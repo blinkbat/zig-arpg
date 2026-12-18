@@ -42,7 +42,6 @@ const V = rl.Vector3;
 const v = V.init;
 const tick = sim_time.tick;
 const ticksOf = sim_time.ticksOf;
-const torso_y = combat.torso_y;
 const pib_trip_stun = foe_ai.pib_trip_stun;
 const pressure_time = foe_model.pressure_time;
 const stun_decay = foe_model.stun_decay;
@@ -102,8 +101,7 @@ test "a turned iron gate opens only from its approach side and lets walkers thro
     try std.testing.expect(area.gates()[0].lift == null);
     try std.testing.expect(area.move(far, approach).x > 0);
     try std.testing.expect(area.move(approach, far).x < 0);
-    const torso = v(0, torso_y, 0);
-    try std.testing.expect(!area.clearStrike(approach.add(torso), far.add(torso)));
+    try std.testing.expect(!area.clearStrike(combat.torso(approach), combat.torso(far)));
     g.script.choose(&map.script, 0);
 
     g.pos = approach;
@@ -116,7 +114,7 @@ test "a turned iron gate opens only from its approach side and lets walkers thro
     advance(&g, ticksOf(arena.Gate.lift_time), .{}, area);
     try std.testing.expectEqual(@as(?f32, 1), area.gates()[0].lift);
     try std.testing.expect(g.reachable(area) == null);
-    try std.testing.expect(area.clearStrike(approach.add(torso), far.add(torso)));
+    try std.testing.expect(area.clearStrike(combat.torso(approach), combat.torso(far)));
     try std.testing.expectApproxEqAbs(far.x, area.move(approach, far).x, 0.001);
     try std.testing.expectApproxEqAbs(approach.x, area.move(far, approach).x, 0.001);
 }
@@ -243,6 +241,39 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     try std.testing.expect(!area.bridges()[0].landed());
     area.restoreBridgeFalls(saved.constSlice());
     try std.testing.expect(area.bridges()[0].landed() and area.bridges()[1].landed());
+}
+
+test "horizontal and diagonal steps cross the coast snag without snapping to shore" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.intro_map);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    const snag = for (area.bridges(), 0..) |span, i| {
+        if (span.snag and span.usable) break i;
+    } else return error.MissingCoastBridge;
+    area.fellBridge(snag);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const span = area.bridges()[snag];
+    try std.testing.expect(span.landed());
+    for ([_]bool{ false, true }) |run| for ([_]f32{ -1, 1 }) |dir| for ([_]f32{ 0, dir }) |z| for ([_]f32{ 0, -0.4, 0.4 }) |side| {
+        const speed = if (run) hero_motion.sprint_speed else hero_motion.walk_speed;
+        const start: f32 = if (side == 0) 0 else 0.04;
+        g.pos = span.deck(side, if (dir < 0) start else 1 - start);
+        for (0..ticksOf(2)) |_| {
+            const before = g.pos;
+            g.update(.{ .move = v(dir, 0, z), .run = run }, area);
+            try std.testing.expect(calc.distXZ(before, g.pos) <= speed * tick + arena.touch_eps);
+            try std.testing.expect((g.pos.x - before.x) * dir > 0);
+            try std.testing.expect(area.fitsAt(g.pos, g.bodyRadius()) and g.fall == 0);
+            const along = span.local(g.pos.x, g.pos.z).y;
+            if (if (dir < 0) along > span.run + 0.2 else along < -0.2) break;
+        } else return error.BridgeCrossingBlocked;
+    };
 }
 
 test "a melee hit fells a bridge trunk on its marked bank" {
@@ -733,7 +764,7 @@ test "a parried centipede bite still starts its cooldown" {
     g.face = head.face.negate();
     centipede_ai.chase(f, g.pos, g.pos, area, g.luck.random());
     while (f.state == .windup) {
-        g.current = .{ .action = .parry, .duration = 1, .timer = 1 - (hero_action.parry_open + hero_action.parry_close) / 2 };
+        game_fixture.holdParry(&g);
         g.centipedeStrike(f, area);
     }
     try std.testing.expectEqual(FoeState.stunned, f.state);
@@ -810,7 +841,7 @@ test "a chest reveals its item before a separate collection from the front" {
     try std.testing.expectEqual(cracked_soul_value, g.traveler.souls);
     try std.testing.expectEqual(Item.cracked_soul, g.traveler.loot_notices.popups.constSlice()[0].item);
     const taken = g.chests.constSlice()[0];
-    const fading = taken.itemOpacity(g.time + @import("vision.zig").TerrainFade.seconds / 2);
+    const fading = taken.itemOpacity(g.time + loot_model.collect_fade / 2);
     try std.testing.expect(fading > 0 and fading < 1);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(cracked_soul_value, g.traveler.souls);
@@ -1385,7 +1416,7 @@ test "the spear reaches down its point and leaves foes beside the thrust alone" 
 }
 
 test "collecting a partially revealed pickup fades from its current brightness" {
-    const duration = @import("vision.zig").TerrainFade.seconds;
+    const duration = loot_model.collect_fade;
     var pickup = loot_model.GroundPickup{ .pos = zero, .born = 0 };
     try std.testing.expectEqual(@as(f32, 0), pickup.opacity(0));
     try std.testing.expectEqual(@as(f32, 1), pickup.opacity(duration));
@@ -1413,7 +1444,7 @@ test "a placed Cracked Soul waits for a nearby interact press and pays once" {
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(?usize, null), g.nearbyItem(area));
     try std.testing.expect(g.items.constSlice()[0].opacity(g.time) > 0);
-    advance(&g, ticksOf(@import("vision.zig").TerrainFade.seconds), .{}, area);
+    advance(&g, ticksOf(loot_model.collect_fade), .{}, area);
     try std.testing.expectEqual(@as(f32, 0), g.items.constSlice()[0].opacity(g.time));
     try std.testing.expect(g.nearbyItem(area) == null);
     try std.testing.expectEqual(@as(u16, cracked_soul_value), g.traveler.souls);

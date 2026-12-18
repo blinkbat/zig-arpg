@@ -41,7 +41,7 @@ pub fn List(comptime T: type, comptime capacity: usize) type {
 }
 
 pub const Label = List(u8, 64);
-pub const LocationName = List(u8, @import("map_files.zig").max_name);
+pub const LocationName = List(u8, @import("world.zig").name_capacity);
 comptime {
     if (LocationName.max > Label.max) @compileError("Area titles must fit the title banner");
 }
@@ -1046,12 +1046,16 @@ pub const Runtime = struct {
         return rule.enabled and entry.actionable and run.action == null and (!run.fired or (rule.repeat and !rule.event.oneShot()));
     }
 
+    fn startable(rt: *const Runtime, rule: *const Trigger, entry: *const Schedule.Entry, run: *const Run) bool {
+        return available(rule, entry, run) and rt.holds(entry);
+    }
+
     pub fn canInteract(rt: *Runtime, w: *const World, x: f32, z: f32) bool {
         const point = LocationPoint{ x, z };
         var area: ?struct { index: ?usize } = null;
         for (rt.scheduleFor(w)) |*entry| {
             const rule = &w.script.triggers.items[entry.index];
-            if (rule.event != .interact or !available(rule, entry, &rt.runs[entry.index]) or !rt.holds(entry)) continue;
+            if (rule.event != .interact or !rt.startable(rule, entry, &rt.runs[entry.index])) continue;
             const location = entry.location orelse continue;
             if (location == .area and area == null) area = .{ .index = w.areas.containing(point) };
             if (location.contains(point, if (area) |found| found.index else null)) return true;
@@ -1074,7 +1078,7 @@ pub const Runtime = struct {
                 }
                 break :running .hold;
             } else waiting: {
-                if (rule.event != .boulders_landed or !available(rule, entry, run) or !rt.holds(entry)) continue;
+                if (rule.event != .boulders_landed or !rt.startable(rule, entry, run)) continue;
                 const location = entry.rectangle() orelse continue;
                 if (!location.region.contains(hero.x, hero.z)) continue;
                 break :waiting area.boulderHold(location.id, hero, climb);
@@ -1115,7 +1119,7 @@ pub const Runtime = struct {
         for (rt.scheduleFor(w)) |*entry| {
             const rule = &w.script.triggers.items[entry.index];
             const run = &rt.runs[entry.index];
-            if (rule.event != event or !available(rule, entry, run) or !rt.holds(entry)) continue;
+            if (rule.event != event or !rt.startable(rule, entry, run)) continue;
             if (chest) |opened| if (!entry.contains(.{ opened.at.x, opened.at.z }, chest_area)) continue;
             run.start(if (chest) |opened| opened.index else null);
             rt.advance(&w.script, run, rule, entry, 0, scene);
@@ -1240,7 +1244,7 @@ pub const Runtime = struct {
 
 test "script records survive a map round trip with UTF-8, paragraph breaks and links" {
     const world = @import("world.zig");
-    var source = try world.loadBundled(world.fixtureName("dialogue"));
+    var source = try world.loadBundled(world.dialogue_fixture);
     defer source.deinit();
     const encoded = try source.text();
     defer world.gpa.free(encoded);
@@ -1367,7 +1371,7 @@ test "interact requires an action that can run for the trigger" {
 
 test "interaction opens a branch and ordered actions resume after dialogue and wait" {
     const world = @import("world.zig");
-    var map = try world.loadBundled(world.fixtureName("dialogue"));
+    var map = try world.loadBundled(world.dialogue_fixture);
     defer map.deinit();
     const data = &map.script;
     var rt = Runtime{};

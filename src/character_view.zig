@@ -101,6 +101,11 @@ const branch_titles = std.enums.EnumMap(rules.Branch, BranchTitle).init(.{
 });
 const column_inset: f32 = 45;
 const crystal_margin: f32 = 48;
+const button_width: f32 = 135;
+const button_height: f32 = 39;
+const tab_gap: f32 = 8;
+const side_width: f32 = 278;
+const action_height: f32 = 44;
 
 fn pageName(page: Page) [:0]const u8 {
     return switch (page) {
@@ -176,7 +181,7 @@ const Panel = struct {
     }
 
     fn tab(p: Panel, i: usize) rl.Rectangle {
-        return .init(p.edge() - 135 - 143 * @as(f32, @floatFromInt(tome_tabs.len - 1 - i)), p.y + 30, 135, 39);
+        return .init(p.edge() - button_width - (button_width + tab_gap) * @as(f32, @floatFromInt(tome_tabs.len - 1 - i)), p.y + 30, button_width, button_height);
     }
 
     fn row(p: Panel, i: usize) rl.Rectangle {
@@ -189,19 +194,23 @@ const Panel = struct {
     }
 
     fn nodeAction(p: Panel) rl.Rectangle {
-        return .init(p.right(), p.y + 398, 278, 44);
+        return .init(p.right(), p.y + 398, side_width, action_height);
     }
 
     fn equip(p: Panel) rl.Rectangle {
-        return .init(p.right(), p.y + 289, 278, 44);
+        return .init(p.right(), p.y + 289, side_width, action_height);
     }
 
     fn back(p: Panel) rl.Rectangle {
-        return .init(p.left(), p.y + p.h - 65, 135, 39);
+        return .init(p.left(), p.y + p.h - 65, button_width, button_height);
+    }
+
+    fn footer(p: Panel) f32 {
+        return p.back().y + 10;
     }
 
     fn fitTree(p: Panel) rl.Rectangle {
-        return .init(p.right(), p.y + 501, 278, 39);
+        return .init(p.right(), p.y + 501, side_width, button_height);
     }
 
     fn flaskArrow(p: Panel, forward: bool) rl.Rectangle {
@@ -210,7 +219,7 @@ const Panel = struct {
     }
 
     fn applyFlasks(p: Panel) rl.Rectangle {
-        return .init(p.edge() - 135, p.back().y, 135, p.back().height);
+        return .init(p.edge() - button_width, p.back().y, button_width, p.back().height);
     }
 };
 
@@ -247,7 +256,7 @@ const Purchase = struct {
     fn button(p: Panel, choice: Choice) rl.Rectangle {
         const b = frame(p);
         const width = (b.width - 3 * 28) / 2;
-        return .init(b.x + 28 + (width + 28) * @as(f32, @floatFromInt(@intFromEnum(choice))), b.y + b.height - 68, width, 44);
+        return .init(b.x + 28 + (width + 28) * @as(f32, @floatFromInt(@intFromEnum(choice))), b.y + b.height - 68, width, action_height);
     }
 
     fn step(buying: *Purchase, g: *game.Game, input: controls.MenuInput, mouse: V, p: Panel, fade: f32) bool {
@@ -606,12 +615,12 @@ pub const State = struct {
         hintedButton(font, p.back(), back, controls.bindings.back.hint(pad), true, alpha);
         if (shown.isTome()) {
             for (tome_tabs, 0..) |page, i| button(font, p.tab(i), pageName(page), page == shown, alpha);
-            hud.right(font, controls.bindings.part.with(pad, "Switch page"), p.edge(), p.back().y + 10, 19, 0, faded(hud.dim, alpha));
+            hud.right(font, controls.bindings.part.with(pad, "Switch page"), p.edge(), p.footer(), 19, 0, faded(hud.dim, alpha));
         } else if (shown == .crystal or shown == .waits or (shown == .spells and s.memory_pick)) {
             var hint: [36]u8 = undefined;
             const action = if (shown == .spells) (if (memory_rows[s.memory_row].spell == null) "Clear slot" else "Memorize") else "Select";
             const confirm = controls.printHint(&hint, controls.bindings.confirm.hint(pad), action);
-            hud.right(font, confirm, p.edge(), p.back().y + 10, 19, 0, faded(hud.dim, alpha));
+            hud.right(font, confirm, p.edge(), p.footer(), 19, 0, faded(hud.dim, alpha));
         }
         if (shown.isTree() and page_alpha > 0) {
             board.screen.presentGraphic(&film, seconds, p.board(), page_alpha);
@@ -702,12 +711,12 @@ pub const State = struct {
         const bounds = p.board();
         for (std.enums.values(rules.Branch)) |branch| {
             const t = branch_titles.get(branch) orelse continue;
-            hud.center(font, attributeName(t.attribute), bounds.x + t.x, p.back().y + 10, 17, 0, faded(@import("wardrobe.zig").hexColor(t.ink, 255), alpha));
+            hud.center(font, attributeName(t.attribute), bounds.x + t.x, p.footer(), 17, 0, faded(@import("wardrobe.zig").hexColor(t.ink, 255), alpha));
         }
         const inspect = if (pad) comptime controls.actionHint(Icon.ls.text(), "Select node") else comptime controls.actionHint(controls.direction_glyphs, "Select node");
         hud.label(font, inspect, p.right(), p.y + 365, 18, 0, faded(hud.dim, alpha));
         var summary: [64]u8 = undefined;
-        const text = std.fmt.bufPrintZ(&summary, "Level {d}   /   {d} souls", .{ @popCount(g.traveler.passives.owned) + 1, g.traveler.souls }) catch unreachable;
+        const text = std.fmt.bufPrintZ(&summary, "Level {d}   /   {d} souls", .{ g.traveler.passives.level(), g.traveler.souls }) catch unreachable;
         hud.label(font, text, p.right(), p.y + 120, 24, 0, faded(hud.gild, alpha));
         if (g.traveler.passives.unspent > 0) {
             var points: [36]u8 = undefined;

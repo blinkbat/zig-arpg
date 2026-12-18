@@ -14,6 +14,11 @@ const visit_ticks = sim_time.ticksOf(4);
 const intent_ticks = sim_time.ticksOf(0.3);
 
 fn leaves(value: anytype) u64 {
+    if (@TypeOf(value.*) == sim.FoeTrail and value.len == 0) return comptime hashLeaves(&sim.FoeTrail{});
+    return hashLeaves(value);
+}
+
+fn hashLeaves(value: anytype) u64 {
     var hash = std.hash.Wyhash.init(0);
     appendLeaves(&hash, value);
     return hash.final();
@@ -90,7 +95,9 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(ladders) }));
 }
 
-test "cached empty cooldowns and fittings retain the full replay digest" {
+test "cached empty trails, cooldowns and fittings retain the full replay digest" {
+    var trail = sim.FoeTrail{ .next = 1 };
+    try std.testing.expectEqual(hashLeaves(&trail), leaves(&trail));
     var foe = sim.Foe.spawn(.pib, sim.v(0, 0, 0));
     const empty = elements(&foe.recharge);
     try std.testing.expectEqual(digestItems(&foe.recharge), empty);
@@ -215,9 +222,7 @@ pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
             g.traveler.arrows = hero_action.starting_arrows;
         }
         g.cave_request = null;
-        g.traveler.tips.dodge.active = false;
-        g.traveler.tips.damage.active = false;
-        g.traveler.tips.sword.active = false;
+        inline for (std.meta.fields(@TypeOf(g.traveler.tips))) |tip| @field(g.traveler.tips, tip.name).active = false;
         d.run(&g, &phase, sim.tick, player.input(tick), false, null, area);
         mark.* = fingerprint(&g, area);
     }
@@ -239,7 +244,7 @@ fn visitFoe(g: *sim.Game, after: usize, area: *arena.Arena) usize {
 }
 
 test "the same inputs replay to the same state on every tick" {
-    inline for (.{ world.fixture_map, "test_twinned_centipede", "test_mother_lantern" }) |name| {
+    inline for (.{ world.fixture_map, world.centipede_fixture, world.lantern_fixture }) |name| {
         var map = try world.loadBundled(name);
         defer map.deinit();
         var traces: [2][6 * visit_ticks]u64 = undefined;

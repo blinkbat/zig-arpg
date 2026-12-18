@@ -501,6 +501,14 @@ fn countOf(p: *Placement, field: Field) ?*u8 {
     };
 }
 
+fn flagOf(p: *Placement, field: Field) ?*bool {
+    return switch (field) {
+        .mirror => &p.shape.mirror,
+        inline .fell_from_far, .round, .raised => |f| &@field(p, @tagName(f)),
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .brittle, .spawn_time, .boss => null,
+    };
+}
+
 fn floatValue(p: Placement, field: Field) f32 {
     var copy = p;
     return floatOf(&copy, field).?.*;
@@ -518,10 +526,7 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         .boss => if (p.boss != 0) try out.print(" {s}={d}", .{ name, p.boss }),
         .seed => if (p.seed != default.seed) try out.print(" {s}={d}", .{ name, p.seed }),
         .missing, .brittle => if (countOf(&copy, field).?.* != 0) try out.print(" {s}={d}", .{ name, countOf(&copy, field).?.* }),
-        .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
-        .fell_from_far => if (p.fell_from_far) try out.print(" {s}=1", .{name}),
-        .round => if (p.round) try out.print(" {s}=1", .{name}),
-        .raised => if (p.raised) try out.print(" {s}=1", .{name}),
+        .mirror, .fell_from_far, .round, .raised => if (flagOf(&copy, field).?.*) try out.print(" {s}=1", .{name}),
         .spawn_time => if (p.spawn_time) |time| try out.print(" {s}={s}", .{ name, @tagName(time) }),
         .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
         .crystal_name => if (p.crystal_name.len != 0) {
@@ -559,10 +564,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
             if (!within(limits(p.kind, field).?, @floatFromInt(parsed))) return error.ValueOutOfRange;
             countOf(p, field).?.* = parsed;
         },
-        .mirror => p.shape.mirror = (try std.fmt.parseInt(u1, text, 10)) == 1,
-        .fell_from_far => p.fell_from_far = (try std.fmt.parseInt(u1, text, 10)) == 1,
-        .round => p.round = (try std.fmt.parseInt(u1, text, 10)) == 1,
-        .raised => p.raised = (try std.fmt.parseInt(u1, text, 10)) == 1,
+        .mirror, .fell_from_far, .round, .raised => flagOf(p, field).?.* = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .spawn_time => p.spawn_time = try parseName(SpawnTime)(text),
         .roll_to => {
             const comma = std.mem.indexOfScalar(u8, text, ',') orelse return error.ValueOutOfRange;
@@ -1364,8 +1366,11 @@ pub const terrain_fixture = fixtureName("terrain");
 pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");
 pub const bridge_fixture = fixtureName("bridges");
+pub const lantern_fixture = fixtureName("mother_lantern");
+pub const centipede_fixture = fixtureName("twinned_centipede");
+pub const dialogue_fixture = fixtureName("dialogue");
 pub const cave_fixture = fixtureName("caves");
-const intro_map = "start";
+pub const intro_map = "start";
 
 pub fn isTutorialMap(name: []const u8) bool {
     return map_files.sameName(name, intro_map) or map_files.sameName(name, first_cave);

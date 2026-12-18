@@ -17,23 +17,40 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "zig-out" / "playtest"
+ZIG = os.getenv("ZIG", "zig")
+EXE = "wanderer"
+GLIBC = "2.31"
+MACOS = "11.0"
 TARGETS = {
     "windows": ("x86_64-windows-gnu",),
-    "linux": ("x86_64-linux-gnu.2.31",),
-    "macos": ("x86_64-macos.11.0", "aarch64-macos.11.0"),
+    "linux": (f"x86_64-linux-gnu.{GLIBC}",),
+    "macos": (f"x86_64-macos.{MACOS}", f"aarch64-macos.{MACOS}"),
 }
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "src/assets/Balthazar-OFL.txt",
            "src/assets/SourceSans3-OFL.txt")
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+FAT_MAGIC = 0xCAFEBABE
+MACHO_MAGIC = 0xFEEDFACF
+MACHO_EXECUTE = 2
+MACHO_CPU = {"x86_64": 0x1000007, "aarch64": 0x100000C}
+SLICE_ALIGN = 14
+
+
+def arch(target):
+    return target.split("-")[0]
 
 
 def output(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True, creationflags=HIDDEN).strip()
 
 
+def manifest(field):
+    text = (ROOT / "build.zig.zon").read_text(encoding="utf-8")
+    return re.search(rf'\.{field}\s*=\s*"([^"]+)"', text)[1]
+
+
 def version():
-    manifest = (ROOT / "build.zig.zon").read_text(encoding="utf-8")
-    base = re.search(r'\.version\s*=\s*"(\d+\.\d+\.\d+)"', manifest)[1]
+    base = manifest("version")
     commit = output("git", "rev-parse", "HEAD")[:10]
     if os.getenv("GITHUB_ACTIONS") == "true":
         number = os.environ["GITHUB_RUN_NUMBER"]
@@ -48,31 +65,32 @@ def version():
 
 def compile_game(target, linux_prefix):
     prefix = OUT / target.split(".")[0]
-    args = [os.getenv("ZIG", "zig"), "build", "install", f"-Dtarget={target}",
+    args = [ZIG, "build", "install", f"-Dtarget={target}",
             "-Dcpu=baseline", "-Doptimize=ReleaseFast", "-Dstrip=true", "--prefix", prefix]
     if "linux" in target:
         args.extend(["--search-prefix", linux_prefix])
     print(f"Building {target}", flush=True)
     subprocess.run(args, cwd=ROOT, creationflags=HIDDEN, check=True)
-    return prefix / "bin" / ("wanderer.exe" if "windows" in target else "wanderer")
+    return prefix / "bin" / (f"{EXE}.exe" if "windows" in target else EXE)
 
 
 def universal_mac(binaries, dest):
-    # A fat Mach-O header points to the two unchanged, 16 KiB-aligned executables.
+    # A fat Mach-O header points to the unchanged, 16 KiB-aligned executables.
+    align = (1 << SLICE_ALIGN) - 1
     with dest.open("wb") as file:
-        file.write(struct.pack(">II", 0xCAFEBABE, 2))
-        offset = 1 << 14
-        for i, (binary, expected) in enumerate(zip(binaries, (0x1000007, 0x100000C))):
+        file.write(struct.pack(">II", FAT_MAGIC, len(binaries)))
+        offset = align + 1
+        for i, (binary, target) in enumerate(zip(binaries, TARGETS["macos"])):
             with binary.open("rb") as source:
                 magic, cpu, subtype, kind = struct.unpack("<4I", source.read(16))
-                if (magic, cpu, kind) != (0xFEEDFACF, expected, 2):
+                if (magic, cpu, kind) != (MACHO_MAGIC, MACHO_CPU[arch(target)], MACHO_EXECUTE):
                     raise ValueError(f"Unexpected Mach-O executable: {binary}")
                 file.seek(8 + i * 20)
-                file.write(struct.pack(">5I", cpu, subtype, offset, binary.stat().st_size, 14))
+                file.write(struct.pack(">5I", cpu, subtype, offset, binary.stat().st_size, SLICE_ALIGN))
                 file.seek(offset)
                 source.seek(0)
                 shutil.copyfileobj(source, file)
-                offset = (file.tell() + 16383) & ~16383
+                offset = (file.tell() + align) & ~align
     dest.chmod(0o755)
 
 
@@ -88,7 +106,7 @@ def mac_app(app, binaries, base, number):
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": base,
         "CFBundleVersion": number,
-        "LSMinimumSystemVersion": "11.0",
+        "LSMinimumSystemVersion": MACOS,
     }))
     if sys.platform == "darwin":
         subprocess.run(["lipo", binary, "-verify_arch", "x86_64", "arm64"], check=True)
@@ -99,7 +117,7 @@ def mac_app(app, binaries, base, number):
 def archive(folder, dest, name):
     if dest.suffix == ".gz":
         def linux_mode(entry):
-            entry.mode = 0o755 if entry.isdir() or entry.name.endswith("/wanderer") else 0o644
+            entry.mode = 0o755 if entry.isdir() or entry.name.endswith(f"/{EXE}") else 0o644
             entry.uid = entry.gid = 0
             entry.uname = entry.gname = ""
             return entry
@@ -121,9 +139,9 @@ def archive(folder, dest, name):
 
 def package(system, version_info, linux_prefix):
     base, number, label = version_info
-    arch = "universal" if system == "macos" else "x86_64"
-    name = f"Wanderer-{label}-{system}-{arch}"
-    binaries = [compile_game(target, linux_prefix) for target in TARGETS[system]]
+    targets = TARGETS[system]
+    name = f"Wanderer-{label}-{system}-{'universal' if len(targets) > 1 else arch(targets[0])}"
+    binaries = [compile_game(target, linux_prefix) for target in targets]
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         folder = Path(tmp) / "game"
         for notice in NOTICES:
@@ -133,9 +151,8 @@ def package(system, version_info, linux_prefix):
             mac_app(folder / f"Wanderer-{label}.app", binaries, base, number)
             launch = "Open the Wanderer app. This playtest build is not notarized."
         elif system == "linux":
-            binary = folder / "wanderer"
-            shutil.copyfile(binaries[0], binary)
-            launch = "Run ./wanderer in this folder. Requires glibc 2.31+ and X11 or XWayland."
+            shutil.copyfile(binaries[0], folder / EXE)
+            launch = f"Run ./{EXE} in this folder. Requires glibc {GLIBC}+ and X11 or XWayland."
         else:
             exe = f"Wanderer-{label}.exe"
             shutil.copyfile(binaries[0], folder / exe)
@@ -159,8 +176,9 @@ def main():
                         help="Linux x86_64 prefix containing include/X11 and lib/libGLX.so")
     args = parser.parse_args()
     systems = TARGETS if args.platform == "all" else [args.platform]
-    if output(os.getenv("ZIG", "zig"), "version") != "0.14.1":
-        parser.error("Use Zig 0.14.1")
+    zig_version = manifest("minimum_zig_version")
+    if output(ZIG, "version") != zig_version:
+        parser.error(f"Use Zig {zig_version}")
     version_info = version()
     with tempfile.TemporaryDirectory() as tmp:
         linux = (args.linux_prefix or ROOT.parent / ".zigtoolchain" / "linux-x86_64").resolve()

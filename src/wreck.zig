@@ -22,7 +22,7 @@ pub fn pieceOf(kind: world.Kind) ?Piece {
     return world.sameTag(Piece, kind.base());
 }
 
-pub fn size(p: Piece) struct { height: f32, reach: f32 } {
+pub fn size(p: Piece) @import("scenery.zig").Extents {
     return switch (p) {
         .shipwreck => .{ .height = 2.8, .reach = 3.5 },
         .plank => .{ .height = 0.21, .reach = 0.96 },
@@ -253,23 +253,25 @@ fn barrel(sink: anytype, random: std.Random) void {
     const radius = between(random, 0.28, 0.36);
     const height = between(random, 0.58, 0.76);
     const n = 10;
+    const stave_gap = 0.024;
+    const recess = v(0, 0.043, 0);
     const base = paper.ringFrom(n, v(0, 0.015, 0), radius * 0.81, radius * 0.81, 0);
     const top = paper.ringFrom(n, v(0, height, 0), radius * 0.81, radius * 0.81, 0);
     const middle = paper.ringFrom(n, v(0, height * 0.50, 0), radius, radius, 0);
     const hoop = paper.tint(scrap.color(), 0.41);
-    const lid = v(0, height - 0.043, 0);
+    const lid = v(0, height, 0).subtract(recess);
     for (0..n) |i| {
         const j = (i + 1) % n;
         const tone = paper.tint(scrap.color(), between(random, 0.72, 1.12));
-        const a = lerp(base[i], base[j], 0.024);
-        const b = lerp(base[j], base[i], 0.024);
-        const c = lerp(middle[i], middle[j], 0.024);
-        const d = lerp(middle[j], middle[i], 0.024);
-        const e = lerp(top[i], top[j], 0.024);
-        const f = lerp(top[j], top[i], 0.024);
+        const a = lerp(base[i], base[j], stave_gap);
+        const b = lerp(base[j], base[i], stave_gap);
+        const c = lerp(middle[i], middle[j], stave_gap);
+        const d = lerp(middle[j], middle[i], stave_gap);
+        const e = lerp(top[i], top[j], stave_gap);
+        const f = lerp(top[j], top[i], stave_gap);
         const inset = v(-middle[i].x - middle[j].x, 0, -middle[i].z - middle[j].z).normalize().scale(0.036);
         board(sink, scrap, &.{ .{ .a = a, .b = b, .inset = inset }, .{ .a = c, .b = d, .inset = inset }, .{ .a = e, .b = f, .inset = inset } }, tone);
-        sink.face(scrap, lid, e.add(inset).subtract(v(0, 0.043, 0)), f.add(inset).subtract(v(0, 0.043, 0)), paper.tint(tone, 0.83));
+        sink.face(scrap, lid, e.add(inset).subtract(recess), f.add(inset).subtract(recess), paper.tint(tone, 0.83));
         sink.face(scrap, v(0, a.y, 0), b, a, tone);
         for ([_][4]V{ .{ base[i], base[j], middle[i], middle[j] }, .{ top[i], top[j], middle[i], middle[j] } }) |stave| {
             const rim = inset.scale(-0.54);

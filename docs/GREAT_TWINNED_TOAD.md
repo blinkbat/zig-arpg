@@ -67,7 +67,7 @@ The first pass uses normal foe stun and respawn rules, keeps wounds on return an
 
 ## Code
 
-The model uses negative `Vertex.arm` values for motion. The integer magnitude stores the seed phase and the `Motion` index. The fraction carries placement scale. `Vertex.stem` holds a displacement or the radius vector of the cornea. Keep the indices aligned with [toad_motion.glsl](../src/toad_motion.glsl). The world and preview use the same motion. The [surface shader](../src/surface.vert) samples light and shadows before applying idle motion so the toad stays aligned with his shadow as he breathes.
+The model uses negative `Vertex.arm` values for motion. The integer magnitude stores the seed phase and the `Motion` index. The fraction carries placement scale. `Vertex.stem` holds a displacement or the radius vector of the cornea. [toad_motion.glsl](../src/toad_motion.glsl) reads the `Motion` values and packing from `motion_glsl`. Pair kinds stay odd and single kinds even. The world and preview use the same motion. The [surface shader](../src/surface.vert) samples light and shadows before applying idle motion so the toad stays aligned with his shadow as he breathes.
 
 - The [boss meter](../src/hud.zig) uses the boss flag independently of anchoring. The toad can move and the meter fades as he retreats or gets too far away.
 - Night is the `night` spawn window in `world.SpawnTime.weight`, read with `vision.hourOf`.

@@ -23,19 +23,17 @@ const upright_share = 0.6;
 // `p` is already seated on the ground.
 pub fn placementBound(p: Placement) Bound {
     const s = p.scale;
-    if (p.kind.foe() and p.kind != .great_twinned_toad) {
+    if (p.kind == .great_twinned_toad) if (p.style) |style| if (style.great_twinned_toad.pose) |action| {
+        const pose = @import("great_twinned_toad.zig").Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .recipe = .{ .pose = action } };
+        const bounds = pose.bounds();
+        return .{ .center = @import("grove.zig").Placing.of(p).apply(bounds.center), .radius = bounds.radius * s };
+    };
+    if (p.kind.foe()) {
         const foe = Foe.fromSpawn(arena.spawnOf(p));
         const marks = foe.marks();
         return .{ .center = marks.lockPoint(foe.pos), .radius = marks.radius() };
     }
     switch (p.kind) {
-        .great_twinned_toad => if (p.style) |style| {
-            if (style.great_twinned_toad.pose) |action| {
-                const pose = @import("great_twinned_toad.zig").Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .recipe = .{ .pose = action } };
-                const bounds = pose.bounds();
-                return .{ .center = @import("grove.zig").Placing.of(p).apply(bounds.center), .radius = bounds.radius * s };
-            }
-        },
         .standing_torch, .wall_torch => {
             const torch = arena.brazierOf(p);
             const head = torch.torchHead();
@@ -76,7 +74,7 @@ pub fn placementBound(p: Placement) Bound {
     };
     const half = size[0] / 2;
     const tipped = trunks.Lean.degrees(p.lean, p.lean_dir).apply(v(0, half, 0));
-    return .{ .center = rl.math.vector3Add(v(p.x, arena.floor_y + p.lift, p.z), tipped), .radius = @max(size[1], half * upright_share) };
+    return .{ .center = rl.math.vector3Add(arena.footOf(p), tipped), .radius = @max(size[1], half * upright_share) };
 }
 
 pub fn rayHitsSphere(ray: rl.Ray, center: V, radius: f32) ?f32 {
@@ -229,6 +227,12 @@ test "a ray through the datum can miss a lowered floor edge" {
     try std.testing.expect(ground.floor().contains(heightHit(ray, arena.floor_y).?.x, ray.position.z));
     try std.testing.expect(groundHit(ray, ground) == null);
     try std.testing.expect(mapGroundHit(ray, ground) == null);
+}
+
+test "a toad without a pose override has a pick sphere" {
+    const bound = placementBound(.{ .kind = .great_twinned_toad, .x = 2, .z = 1 });
+    try std.testing.expect(bound.radius > 0);
+    try std.testing.expect(rayHitsSphere(.{ .position = v(2, 20, 1), .direction = v(0, -1, 0) }, bound.center, bound.radius) != null);
 }
 
 test "a hovering bloat's pick sphere holds its body and a torch's holds its flame" {

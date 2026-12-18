@@ -320,9 +320,9 @@ pub const Tool = struct {
 
     fn endPaint(t: *Tool, e: *Editor) !void {
         if (!t.painting) return;
-        try e.endStroke();
         t.painting = false;
         t.last_stamp = null;
+        try e.endStroke();
     }
 
     fn stamp(t: *Tool, e: *Editor, point: V, erase: bool) void {

@@ -220,7 +220,7 @@ pub const Warp = struct {
         const view = hud.View.fromPixels(size);
         const mouse = view.toView(frame.pointer);
         if (input.next_map and w.maps.items.len > 1) {
-            w.shown = (w.shown + 1) % w.maps.items.len;
+            w.shown = calc.wrapStep(w.shown, w.maps.items.len, true);
             w.center = if (w.shown == 0) w.hero else .{ 0, 0 };
             w.zoom = 1;
             w.cancelInteraction();

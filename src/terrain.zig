@@ -410,6 +410,8 @@ pub const Window = struct {
     j0: usize,
     j1: usize,
 
+    const empty = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
+
     fn include(w: *Window, i: usize, j: usize) void {
         w.i0 = @min(w.i0, i);
         w.i1 = @max(w.i1, i);
@@ -701,7 +703,7 @@ const Spread = struct {
         s.cells[0] = @intCast(from);
         s.len = 1;
         s.leaked = false;
-        const floor = Window.floor(g.hx, g.hz);
+        const floor = g.floorWindow();
         var head: usize = 0;
         while (head < s.len) : (head += 1) {
             const c = s.cells[head];
@@ -902,6 +904,10 @@ pub const profiles = blk: {
 pub const corner_bits = @bitSizeOf(std.math.IntFittingRange(0, profiles.len));
 pub const corner_mask: u32 = (1 << corner_bits) - 1;
 
+fn cornerShift(n: usize) u5 {
+    return @intCast(n * corner_bits);
+}
+
 pub const Bend = struct {
     corner: Point,
     sign: Point,
@@ -988,7 +994,7 @@ pub const Ground = struct {
         g.ladders = .{};
         g.hx = w.halfX();
         g.hz = w.halfZ();
-        var water_window = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
+        var water_window = Window.empty;
         var shape_window = water_window;
         var pond_seeds = CellSet.empty;
         var has_ponds = false;
@@ -1048,13 +1054,12 @@ pub const Ground = struct {
         }
         g.water_window = if (water_window.isEmpty()) null else water_window;
         g.shape_window = if (shape_window.isEmpty()) null else shape_window;
-        g.stranded_water = has_ponds and g.drainLeaks(&pond_seeds);
-        if (has_ponds) g.brimToShallows(&pond_seeds);
+        g.stranded_water = has_ponds and g.settlePonds(&pond_seeds);
         g.flat = true;
         g.lowest = 0;
         g.highest = 0;
         // Paint left past a shrunk floor stays in the grid; the floor and the ring its banks read decide the extremes.
-        const on_floor = Window.floor(g.hx, g.hz);
+        const on_floor = g.floorWindow();
         const counted = on_floor.grow(1);
         if (sight_bounds) {
             g.buildSurfaceBounds(counted);
@@ -1137,6 +1142,10 @@ pub const Ground = struct {
         return .{ .hx = g.hx, .hz = g.hz };
     }
 
+    pub fn floorWindow(g: *const Ground) Window {
+        return .floor(g.hx, g.hz);
+    }
+
     pub fn geometryWindow(g: *const Ground) ?Window {
         var shape = g.shape_window orelse return g.water_window;
         if (g.water_window) |water| {
@@ -1148,7 +1157,7 @@ pub const Ground = struct {
 
     // Like `mayRiseAbove`, each bound includes the surrounding cells for faceted corners and the floor's level past its edge.
     fn buildRiseBounds(g: *Ground, tiles: *const [rise_tiles * rise_tiles]TileRise) void {
-        const on_floor = Window.floor(g.hx, g.hz);
+        const on_floor = g.floorWindow();
         const last = rise_tiles - 1;
         for (0..rise_tiles) |tj| for (0..rise_tiles) |ti| {
             const around = riseWindow(ti, tj);
@@ -1213,7 +1222,7 @@ pub const Ground = struct {
         if (g.flat) return;
         const shaped = (g.geometryWindow() orelse return).grow(1);
         const walkable = g.walkableFloor();
-        var cells = Window.floor(g.hx, g.hz).cells();
+        var cells = g.floorWindow().cells();
         while (cells.next()) |c| {
             const m = center(c);
             if (g.cells[c].flooded() or !onFloor(c, g.hx, g.hz)) continue;
@@ -1311,7 +1320,7 @@ pub const Ground = struct {
             const around = junctionCells(i, j);
             var bent = false;
             for (around, 0..) |a, n| {
-                const bits = corner_mask << @as(u5, @intCast(n * corner_bits));
+                const bits = corner_mask << cornerShift(n);
                 if (g.corners[a] & bits == 0) continue;
                 bent = true;
                 break;
@@ -1319,7 +1328,7 @@ pub const Ground = struct {
             if (!bent) continue;
             for (around, 0..) |a, n| {
                 edit.original.appendAssumeCapacity(.{ .cell_index = a, .corners = g.corners[a] });
-                g.corners[a] &= ~(corner_mask << @as(u5, @intCast(n * corner_bits)));
+                g.corners[a] &= ~(corner_mask << cornerShift(n));
             }
             g.bendJunction(around, junctionVariation(i, j), false);
         }
@@ -1351,7 +1360,7 @@ pub const Ground = struct {
 
     fn setBend(g: *Ground, c: usize, n: usize, profile: usize) void {
         const code: u32 = @intCast(1 + profile);
-        g.corners[c] |= code << @intCast(n * corner_bits);
+        g.corners[c] |= code << cornerShift(n);
     }
 
     fn bendJunction(g: *Ground, around: [4]usize, variation: usize, can_round: bool) void {
@@ -1397,7 +1406,7 @@ pub const Ground = struct {
     }
 
     pub fn bend(g: *const Ground, c: usize, n: usize) ?Bend {
-        const code = (g.corners[c] >> @intCast(n * corner_bits)) & corner_mask;
+        const code = (g.corners[c] >> cornerShift(n)) & corner_mask;
         if (code == 0) return null;
         const profile = code - 1;
         const dx, const dz = turns[n];
@@ -1419,7 +1428,7 @@ pub const Ground = struct {
     }
 
     // Water stands only where ground holds it on every side; a body that runs off dries whole.
-    fn drainLeaks(g: *Ground, seeds: *const CellSet) bool {
+    fn settlePonds(g: *Ground, seeds: *const CellSet) bool {
         var s = Spread{};
         var cells = seeds.bits.iterator(.{});
         var stranded = false;
@@ -1431,36 +1440,27 @@ pub const Ground = struct {
                 continue;
             }
             s.run(g, c, k.water, true);
-            if (!s.leaked) continue;
-            stranded = true;
-            for (s.body()) |b| {
-                g.cells[b].wet = false;
-                g.cells[b].water = -std.math.inf(f32);
+            if (s.leaked) {
+                stranded = true;
+                for (s.body()) |b| {
+                    g.cells[b].wet = false;
+                    g.cells[b].water = -std.math.inf(f32);
+                }
+                continue;
             }
-        }
-        return stranded;
-    }
-
-    // A pond that meets shallows at its own level fills to their surface, so the two meet as one sheet.
-    fn brimToShallows(g: *Ground, seeds: *const CellSet) void {
-        var s = Spread{};
-        var cells = seeds.bits.iterator(.{});
-        while (cells.next()) |c| {
-            if (s.seen.isSet(c)) continue;
-            const k = g.cells[c];
-            if (!k.flooded()) continue;
-            s.run(g, c, k.water, true);
             const brim = g.shallowBrim(s.body(), k.water) orelse continue;
             var raised = Spread{};
             raised.run(g, c, brim, false);
             if (raised.leaked or raised.len != s.len) continue;
             for (s.body()) |b| g.cells[b].water = brim;
         }
+        return stranded;
     }
 
     fn shallowBrim(g: *const Ground, body: []const CellId, surface: f32) ?f32 {
         for (body) |c| for (grid_steps) |d| {
-            const n = g.cells[neighbor(c, d[0], d[1]) orelse continue];
+            const m = neighbor(c, d[0], d[1]) orelse continue;
+            const n = &g.cells[m];
             if (n.shallow and n.wet and @abs(n.water - surface - water_drop) < water_drop / 2) return n.water;
         };
         return null;
@@ -1727,6 +1727,10 @@ pub const Ground = struct {
             g.fitsBody(at.x, at.z, at.y);
     }
 
+    pub fn touchesDeepWater(g: *const Ground, p: Vector3, radius: f32) bool {
+        return !g.clear(p.x, p.z, radius - touch_eps, std.math.inf(f32));
+    }
+
     pub fn fitsBodyWithRadius(g: *const Ground, x: f32, z: f32, y: f32, radius: f32) bool {
         return g.clear(x, z, radius - touch_eps, y + climb);
     }
@@ -1802,7 +1806,7 @@ pub const Ground = struct {
 
     pub fn footingChanges(g: *const Ground, previous: *const Ground, max_cells: usize) ?Window {
         if (g.lowest != previous.lowest or g.highest != previous.highest) return null;
-        var changed = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
+        var changed = Window.empty;
         var shape = g.shape_window orelse previous.shape_window orelse return changed;
         if (previous.shape_window) |before| {
             shape.include(before.i0, before.j0);
@@ -2025,7 +2029,7 @@ test "each tile's rise bound is the highest cell in it and the ring around it, o
         _ = try w.add(.{ .kind = .ramp, .x = 4, .z = 0, .shape = .{ .w = 1.5, .d = 1 } });
         const g = testGround(&w);
         defer std.testing.allocator.destroy(g);
-        const on_floor = Window.floor(g.hx, g.hz);
+        const on_floor = g.floorWindow();
         for (0..rise_tiles) |tj| for (0..rise_tiles) |ti| {
             const around = Ground.riseWindow(ti, tj);
             const past_edge = around.i0 < on_floor.i0 or around.i1 > on_floor.i1 or around.j0 < on_floor.j0 or around.j1 > on_floor.j1;
@@ -2417,6 +2421,10 @@ test "a pond meeting shallows fills to their surface and a pond without them kee
         try std.testing.expectEqual(levelRise(0), g.top(-3, 0));
         try std.testing.expect(g.submergedSegment(.{ -3, 0 }, .{ 0, 0 }));
         try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(4, 0).?].water);
+        w.terrain.water[cellAt(4, 0).?] = dry;
+        g.build(&w);
+        try std.testing.expect(g.stranded_water and !g.wet(3, 0));
+        try std.testing.expectEqual(levelRise(0), (&g.cells)[cellAt(-3, 0).?].water);
     }
 }
 

@@ -8,6 +8,12 @@ pub fn charStart(bytes: []const u8, i: usize) usize {
     return at;
 }
 
+pub fn sameItems(comptime T: type, a: []const T, b: []const T) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |*x, *y| if (!std.meta.eql(x.*, y.*)) return false;
+    return true;
+}
+
 pub fn ramp(t: f32, lo: f32, hi: f32) f32 {
     return std.math.clamp((t - lo) / (hi - lo), 0, 1);
 }
@@ -41,6 +47,10 @@ pub fn scatter(i: usize) f32 {
 
 pub fn between(r: std.Random, lo: f32, hi: f32) f32 {
     return lo + r.float(f32) * (hi - lo);
+}
+
+pub fn pick(r: std.Random, range: [2]f32) f32 {
+    return between(r, range[0], range[1]);
 }
 
 // Yaw 0 faces +Z and turns toward +X; pitch raises toward +Y.

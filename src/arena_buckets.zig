@@ -58,6 +58,10 @@ pub fn Buckets(comptime capacity: usize) type {
         entries: [entry_capacity]u16 = undefined,
         first_cell: [capacity]struct { x: Coordinate, z: Coordinate } = undefined,
 
+        pub fn clear(b: *Self) void {
+            b.built = false;
+        }
+
         pub fn build(b: *Self, items: anytype, comptime rectOf: fn (@TypeOf(items[0])) Rect) void {
             b.built = false;
             @memset(&b.starts, 0);

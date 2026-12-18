@@ -84,7 +84,7 @@ pub const Pose = struct {
     dropped: f32 = 0,
     release: Knife = knife_rest,
     rest: Knife = knife_rest,
-    fitting: @import("wardrobe.zig").Fitting = .{},
+    fitting: wardrobe.Fitting = .{},
 
     pub fn bounds(p: Pose) paper.Bounds {
         const down = p.lying() / lie_angle;
@@ -97,7 +97,7 @@ pub const Pose = struct {
         const r = prng.random();
         p.release = p.heldKnife();
         p.prone = p.fall > 0 or r.float(f32) < prone_chance;
-        const length = collapse_time * calc.between(r, topple_share[0], topple_share[1]);
+        const length = collapse_time * calc.pick(r, topple_share);
         const start = calc.between(r, 0, collapse_time - length);
         const impact = start + length;
         const topple = calc.ramp(seconds, start, impact);
@@ -110,8 +110,8 @@ pub const Pose = struct {
             const box = if (i < 2) foot_sprawl else hand_sprawl;
             const spot = within(r, box);
             at.* = v(if (i % 2 == 1) spot.x else -spot.x, spot.y, spot.z);
-            const from = start + length * calc.between(r, limb_lag[0], limb_lag[1]);
-            weight.* = calc.ease(seconds, from, from + calc.between(r, limb_settle[0], limb_settle[1]));
+            const from = start + length * calc.pick(r, limb_lag);
+            weight.* = calc.ease(seconds, from, from + calc.pick(r, limb_settle));
         }
         const spin = Rotation.of(calc.between(r, -knife_spin, knife_spin));
         const grip_at = within(r, knife_spot);

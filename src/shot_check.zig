@@ -35,6 +35,8 @@ const cameraFor = play_view.cameraFor;
 const draw = play_view.draw;
 const SceneDraw = play_view.SceneDraw;
 
+const min_dyed_pixels = 50;
+
 pub fn checkBridgeMemory(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {
     g.pos = sim.v(10, 0, -8);
     g.vision.everything = false;
@@ -259,7 +261,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
         .{ .model = .soul_bud, .target = sim.v(0, 0.96, 2.5), .size = 2.65 },
     };
     for (samples) |sample| {
-        const camera = shot_scene.lookFrom(sample.target.add(sim.v(-1, 1.25, 5)), sample.target, sample.size);
+        const camera = lookFrom(sample.target.add(sim.v(-1, 1.25, 5)), sample.target, sample.size);
         const probe = SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera };
         try probe.checkParts(sample.model);
     }
@@ -285,8 +287,8 @@ fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wa
     defer g.deinit();
     defer reloadFixture(renderer, area);
     if (model == .great_twinned_toad) {
-        g.placeFoes(area.spawns());
-        g.foes[0].windUp(0);
+        g.placeFoes(area.spawns(), area);
+        g.foes[0].windUp(@import("foe.zig").toadIndex(.lash));
         g.foes[0].setWindupProgress(1);
     }
     const scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
@@ -352,7 +354,7 @@ pub fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
             revealed += 1;
         }
     }
-    if (revealed < 50) return error.CanopyMissingInsideFloorFog;
+    if (revealed < min_dyed_pixels) return error.CanopyMissingInsideFloorFog;
 }
 
 pub const Basin = enum { pond, puddle };
@@ -425,7 +427,7 @@ pub fn checkReflection(renderer: *lighting.Renderer, area: *arena.Arena, kind: a
         if (!shot_scene.pixelChanged(still_a, still_b) and dyeChanged(reflected_a, reflected_b)) changed += 1;
     }
     std.debug.print("Reflected {s} {s} dye changed {d} pixels\n", .{ @tagName(kind), @tagName(basin), changed });
-    if (changed < 50) return error.ReflectionNotVisible;
+    if (changed < min_dyed_pixels) return error.ReflectionNotVisible;
 }
 
 pub fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !void {
@@ -448,7 +450,7 @@ pub fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !
     defer rl.unloadImage(after);
     const changed = shot_scene.countPixels(before, after, dyeChanged);
     std.debug.print("Reflected canopy dye changed {d} pixels\n", .{changed});
-    if (changed < 50) return error.CanopyMissingFromWaterMirror;
+    if (changed < min_dyed_pixels) return error.CanopyMissingFromWaterMirror;
     try checkReflectionWarp(renderer, &g, camera, area);
     try checkMirrorCrop(renderer, &g, looks, area);
     g.weather = shot_scene.storm;
@@ -491,7 +493,7 @@ fn checkReflectionWarp(renderer: *lighting.Renderer, g: *const sim.Game, camera:
             const index = (y - top) * (right - left) + x - left;
             if (pass == 0) still.setValue(index, visible) else warped += @intFromBool(still.isSet(index) != visible);
         };
-        if (dyed < 50) return error.ReflectionWarpProbeMissedCanopy;
+        if (dyed < min_dyed_pixels) return error.ReflectionWarpProbeMissedCanopy;
         try capture_image.saveImage(high, name);
     }
     std.debug.print("Ripples changed the reflected canopy footprint at {d} pond pixels\n", .{warped});
@@ -567,7 +569,7 @@ pub fn checkCanopyOverRuin(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             leaves += @intFromBool(expected);
         }
     }
-    if (leaves < 50) return error.MissingRuinCanopyOverlap;
+    if (leaves < min_dyed_pixels) return error.MissingRuinCanopyOverlap;
 }
 
 pub fn checkExploration(renderer: *lighting.Renderer, area: *arena.Arena) !void {
@@ -677,14 +679,14 @@ pub fn smokeMovingShadows(renderer: *lighting.Renderer, looks: Looks, area: *are
     const filters = retro.Settings.fromPreset(.default);
     var g = sim.Game.with(.{ .pos = try shot_scene.fixtureSpot(shot_scene.grove_view, area) }, area);
     defer g.deinit();
-    for (0..360) |frame| {
+    g.traveler.tips.skipPausing();
+    var d = driver.Driver{};
+    for (0..6 * driver.frames_per_second) |frame| {
         const t = @as(f32, @floatFromInt(frame)) * frame_dt;
-        const input = hero_action.Input{ .move = sim.v(@cos(t), 0, @sin(t)), .run = true, .roll = frame % 120 == 0 };
-        g.update(input, area);
-        g.update(.{ .move = input.move, .run = true }, area);
+        const input = hero_action.Input{ .move = sim.v(@cos(t), 0, @sin(t)), .run = true, .roll = frame % (2 * driver.frames_per_second) == 0 };
         const phase = 0.2 + t * 0.1;
         g.vision.setPhase(phase, frame_dt);
-        g.vision.reveal(g.pos, area);
+        d.advance(&g, frame_dt, input, null, area);
         rl.beginDrawing();
         defer rl.endDrawing();
         try renderer.draw(&g, cameraFor(&g), phase, &filters, t, looks, area);

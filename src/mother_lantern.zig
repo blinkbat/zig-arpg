@@ -213,6 +213,10 @@ pub const Rig = struct {
         return bulbs[i].radius * (1 + swollen * r.swell);
     }
 
+    fn bulbNode(r: Rig, i: usize) Node {
+        return .{ .pos = r.bulb(i), .radius = r.bulbRadius(i), .bulb = true };
+    }
+
     pub fn lantern(r: Rig) V {
         return r.bulb(0).lerp(r.bulb(1), 0.5);
     }
@@ -248,7 +252,7 @@ pub const Rig = struct {
         // The tail stays inside its control hull. Allow the full spike beyond its tip.
         var reach = @max(3, calc.lengthXZ(r.head) + 2, calc.lengthXZ(r.tail[2]) + lantern_length + 1);
         for (r.tail[0..2]) |point_at| reach = @max(reach, calc.lengthXZ(point_at) + 1);
-        for (0..2) |i| {
+        for (0..r.claws.len) |i| {
             const bones = r.armBones(i, r.shoulderAt(i));
             const span = @max(calc.lengthXZ(bones.middle), calc.lengthXZ(bones.end));
             reach = @max(reach, span + claw_bend + 0.3);
@@ -258,7 +262,7 @@ pub const Rig = struct {
 
     pub fn nodes(r: Rig) Nodes {
         var out = Nodes{};
-        for (0..bulbs.len) |i| out.appendAssumeCapacity(.{ .pos = r.bulb(i), .radius = r.bulbRadius(i), .bulb = true });
+        for (0..bulbs.len) |i| out.appendAssumeCapacity(r.bulbNode(i));
         const spike = r.point();
         for (spike_samples) |t| out.appendAssumeCapacity(.{ .pos = spike[0].lerp(spike[1], t), .radius = lerp(0.17, 0.09, t) });
         const joints = r.tailJoints();
@@ -338,8 +342,8 @@ pub const toil_peak: f32 = 1.5;
 fn toil(clock: f32) struct { pull: f32, sag: f32 } {
     const t = @mod(clock, toil_period);
     return .{
-        .pull = calc.ease(t, 0.2, toil_peak) * (1 - calc.ease(t, 2.1, 2.5)),
-        .sag = calc.ease(t, 2.2, 3.1) * (1 - calc.ease(t, 5.0, 7.2)),
+        .pull = calc.window(t, 0.2, toil_peak, 2.1, 2.5),
+        .sag = calc.window(t, 2.2, 3.1, 5.0, 7.2),
     };
 }
 
@@ -362,7 +366,7 @@ pub fn rest(cue: Cue) Rig {
 }
 
 fn shudder(t: f32) f32 {
-    return calc.ease(t, 0, 0.09) * (1 - calc.ease(t, 0.09, 0.72)) * @sin(33 * t);
+    return calc.window(t, 0, 0.09, 0.09, 0.72) * @sin(33 * t);
 }
 
 fn poised(cue: Cue) Rig {
@@ -524,7 +528,7 @@ fn swelling(cue: Cue, t: f32) Rig {
 pub fn softBulbs(lay: f32) [bulbs.len]Node {
     const r = softened(.{ .lay = lay, .tail = if (lay < 0) -1 else 1 });
     var out: [bulbs.len]Node = undefined;
-    for (&out, 0..) |*node, i| node.* = .{ .pos = r.bulb(i), .radius = r.bulbRadius(i), .bulb = true };
+    for (&out, 0..) |*node, i| node.* = r.bulbNode(i);
     return out;
 }
 
@@ -803,8 +807,12 @@ pub const Look = struct {
         return .{
             .recipe = looks.generators.mother_lantern,
             .eyes = cuts.dyed(fitting, .lantern_eyes, looks),
-            .glow = cuts.dyed(fitting, .lantern_bulbs, looks),
+            .glow = glowOf(looks, cuts, fitting),
         };
+    }
+
+    pub fn glowOf(looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts, fitting: wardrobe.Fitting) u24 {
+        return cuts.dyed(fitting, .lantern_bulbs, looks);
     }
 };
 
@@ -854,11 +862,6 @@ pub const Pose = struct {
         return .{ .center = p.pos.add(center), .radius = radius };
     }
 
-    pub fn eyes(p: Pose) [2]V {
-        const r = p.rigged();
-        return .{ p.world(r.eye(-1)), p.world(r.eye(1)) };
-    }
-
     // The lights she sheds: each bulb, each eye, each weapon, then her mouth.
     pub fn glows(p: Pose) [glow_count]Glow {
         const r = p.rigged();
@@ -897,10 +900,6 @@ pub const Pose = struct {
             .halo = 0.5 + 0.9 * r.throat,
         };
         return out;
-    }
-
-    pub fn lantern(p: Pose) V {
-        return p.world(p.rigged().lantern());
     }
 
     pub fn clawEdge(p: Pose, side: f32, fractions: [2]f32) [2]V {
@@ -1541,13 +1540,13 @@ fn legHeft(look: Look) f32 {
     };
 }
 
-fn appendLeg(p: Figure, leg: Leg, angle: f32, lift: f32, r: Rig, heft: f32, salt: usize) void {
+fn legJoints(leg: Leg, angle: f32, lift: f32, r: Rig) [4]V {
     const tense = r.brace - r.slack;
     const hip = heading(angle + 0.5 * leg.crook, 0.86, -0.05 + 0.12 * tense);
     const knee = heading(angle + leg.crook, 0.72 * leg.reach + 0.12 * r.slack, leg.knee * (1 + 0.14 * tense) + 0.22 * lift);
     const shin = heading(angle + 0.3 * leg.crook, leg.reach * 0.97, 0.62 + 0.12 * tense + 0.2 * lift);
     const toe = heading(angle, leg.reach + 0.10 * r.slack, 0.005 + 0.2 * lift);
-    appendShank(p, .{ hip, knee, shin, toe }, heft, salt);
+    return .{ hip, knee, shin, toe };
 }
 
 fn appendShank(p: Figure, joints: [4]V, heft: f32, salt: usize) void {
@@ -1654,12 +1653,12 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     const heft = legHeft(look);
     for (legs, 0..) |leg, i| {
         const foot = footing(turn, i);
-        appendLeg(body, leg, leg.angle + foot.angle, foot.lift, r, heft, 1200 + 100 * i);
+        appendShank(body, legJoints(leg, leg.angle + foot.angle, foot.lift, r), heft, 1200 + 100 * i);
     }
     body.map.frame = pose.frame();
     appendThorax(body, r);
     appendHead(body, r, look, pose.clock);
-    for (0..2) |i| appendClaw(body, r, i, look);
+    for (0..r.claws.len) |i| appendClaw(body, r, i, look);
     appendTail(body, r, look);
 }
 
@@ -1701,7 +1700,7 @@ test "Mother Lantern's claw and foot tips darken their own materials" {
     dress(pose, false, &mesh);
     const r = pose.rigged();
     const foot = footing(turnOf(pose.face, pose.ground()), 0);
-    const toe = heading(legs[0].angle + foot.angle, legs[0].reach + 0.10 * r.slack, 0.005 + 0.2 * foot.lift);
+    const toe = legJoints(legs[0], legs[0].angle + foot.angle, foot.lift, r)[3];
     const tips = [_]V{
         pose.world(r.claw(0, 1)),
         pose.fixed(toe),

@@ -177,7 +177,7 @@ fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []con
         if (selected) |i| scene.tag(font, placements[i], i, true, &occupied, alpha);
     }
     var header_buf: [160]u8 = undefined;
-    const name = @import("world.zig").boundedName(map);
+    const name = world.boundedName(map);
     const header = std.fmt.bufPrintZ(&header_buf, "{s}  /  {s}", .{ @tagName(mode), if (name.len == 0) "Untitled" else name.constSlice() }) catch unreachable;
     var anchor_buf: [160]u8 = undefined;
     const location = coords(&anchor_buf, if (mode == .editor) "Focus" else "Hero", anchor);

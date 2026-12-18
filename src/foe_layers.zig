@@ -304,13 +304,12 @@ test "a fade layer's region keeps exactly the effects whose pixels can reach its
         const at = v(-3 + 0.2 * @as(f32, @floatFromInt(i)), 0.2 * @as(f32, @floatFromInt(j)), 0);
         const effect = paper.Bounds{ .center = at, .radius = 0.3 };
         const center = PixelRect.forSphere(m, at, 0, w, h).?;
-        const inside = center.x >= rect.x and center.x + center.width <= rect.x + rect.width and center.y >= rect.y and center.y + center.height <= rect.y + rect.height;
-        if (inside) {
+        if (std.meta.eql(rect.enclosing(center), rect)) {
             try std.testing.expect(effects_art.reachesRegion(&region, effect));
             kept += 1;
         }
         const pixels = PixelRect.forSphere(m, at, effect.radius, w, h).?;
-        if (pixels.x >= rect.x + rect.width or rect.x >= pixels.x + pixels.width or pixels.y >= rect.y + rect.height or rect.y >= pixels.y + pixels.height) {
+        if (!pixels.overlaps(rect)) {
             try std.testing.expect(!effects_art.reachesRegion(&region, effect));
             culled += 1;
         }

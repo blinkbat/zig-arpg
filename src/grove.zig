@@ -490,7 +490,21 @@ pub const Mesh = struct {
         if (list.len != 0) drawBatches(shader, view, list.constSlice(), {});
     }
 
-    pub const BoulderPose = struct { id: u32 = 0, transform: ?rl.Matrix = null, opacity: f32 = 1, rolling: bool = false, cracks: u8 = 0 };
+    pub const BoulderPose = struct {
+        id: u32 = 0,
+        transform: ?rl.Matrix = null,
+        radius_scale: f32 = 1,
+        opacity: f32 = 1,
+        rolling: bool = false,
+        cracks: u8 = 0,
+
+        fn bounds(pose: BoulderPose, item: Item, model: rl.Matrix) Item {
+            var moved = item;
+            moved.center = vec.vector3Transform(item.center, model);
+            moved.radius *= pose.radius_scale;
+            return moved;
+        }
+    };
     pub const BoulderPass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: art.ShadowUniforms };
 
     pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: []const BoulderPose, uniforms: art.ShadowUniforms) void {
@@ -515,9 +529,7 @@ pub const Mesh = struct {
             const pose = if (next < poses.len and poses[next].id == item.id) poses[next] else BoulderPose{};
             if (item.hidden or item.cracks > pose.cracks or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
             const model = pose.transform orelse rl.math.matrixTranslate(0, arena.DropBoulder.height, 0);
-            var lifted = item.*;
-            lifted.center = rl.math.vector3Transform(item.center, model);
-            if (!view.sees(lifted)) continue;
+            if (!view.sees(pose.bounds(item.*, model))) continue;
             switch (pass) {
                 .surface => |uniforms| {
                     const opacity: f32 = if (pose.rolling) pose.opacity else 0;
@@ -866,31 +878,109 @@ fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32, rim: *st
     if (rim.items.len == 0) return footing;
     row_starts.appendAssumeCapacity(rim.items.len);
     const rows = row_starts.constSlice();
+    // Unindexed triangles repeat each corner, so recently anchored points are reused.
+    var known: [anchor_memo]struct { p: [3]u32, hold: f32 } = undefined;
+    var filled = std.StaticBitSet(anchor_memo).initEmpty();
     for (run) |*vertex| {
-        const nearest = distance: {
-            var squared: f32 = reach * reach;
-            for (fogSamples(vertex.p, base)) |q| {
-                if (terrain.cellAt(q[0], q[1])) |c| if (ground.departs(c, level)) break :distance 0;
-                for (rows[0 .. rows.len - 1], rows[1..]) |first, end| {
-                    const row_z = rim.items[first][1];
-                    const dz = @max(0, @abs(q[1] - row_z) - terrain.cell / 2);
-                    const zz = dz * dz;
-                    if (zz >= squared) {
-                        if (row_z > q[1]) break;
-                        continue;
-                    }
-                    for (rim.items[first..end]) |point| {
-                        const dx = @max(0, @abs(q[0] - point[0]) - terrain.cell / 2);
-                        squared = @min(squared, dx * dx + zz);
-                        if (squared <= anchor_margin * anchor_margin) break :distance 0;
-                    }
+        const key: [3]u32 = @bitCast([3]f32{ vertex.p.x, vertex.p.y, vertex.p.z });
+        const slot = std.hash.Wyhash.hash(0, std.mem.asBytes(&key)) % anchor_memo;
+        if (!filled.isSet(slot) or !std.mem.eql(u32, &known[slot].p, &key)) {
+            const nearest = distance: {
+                var squared: f32 = reach * reach;
+                for (fogSamples(vertex.p, base)) |q| {
+                    if (terrain.cellAt(q[0], q[1])) |c| if (ground.departs(c, level)) break :distance 0;
+                    if (touchesRim(rim.items, rows, q, &squared)) break :distance 0;
                 }
-            }
-            break :distance @sqrt(squared);
-        };
-        vertex.anchor = .{ x, z, 1 - calc.ease(nearest, anchor_margin, reach) };
+                break :distance @sqrt(squared);
+            };
+            known[slot] = .{ .p = key, .hold = 1 - calc.ease(nearest, anchor_margin, reach) };
+            filled.set(slot);
+        }
+        vertex.anchor = .{ x, z, known[slot].hold };
     }
     return footing;
+}
+
+const anchor_memo = 512;
+
+// Rim rows run in increasing z and each row in increasing x, so only the points beside `q` in each row can be nearest.
+fn touchesRim(rim: []const [2]f32, rows: []const usize, q: [2]f32, squared: *f32) bool {
+    const starts = rows[0 .. rows.len - 1];
+    const Below = struct {
+        rim: []const [2]f32,
+        z: f32,
+        fn before(s: @This(), start: usize) bool {
+            return s.rim[start][1] < s.z;
+        }
+    };
+    const above = std.sort.partitionPoint(usize, starts, Below{ .rim = rim, .z = q[1] }, Below.before);
+    for (above..starts.len) |r| switch (rimRow(rim[rows[r]..rows[r + 1]], q, squared)) {
+        .beyond => break,
+        .clear => {},
+        .touching => return true,
+    };
+    var r = above;
+    while (r > 0) {
+        r -= 1;
+        switch (rimRow(rim[rows[r]..rows[r + 1]], q, squared)) {
+            .beyond => break,
+            .clear => {},
+            .touching => return true,
+        }
+    }
+    return false;
+}
+
+fn rimRow(row: []const [2]f32, q: [2]f32, squared: *f32) enum { beyond, clear, touching } {
+    const dz = @max(0, @abs(q[1] - row[0][1]) - terrain.cell / 2);
+    const zz = dz * dz;
+    if (zz >= squared.*) return .beyond;
+    const Left = struct {
+        fn of(x: f32, point: [2]f32) bool {
+            return point[0] < x;
+        }
+    };
+    const after = std.sort.partitionPoint([2]f32, row, q[0], Left.of);
+    for (row[after -| 1..@min(after + 1, row.len)]) |point| {
+        const dx = @max(0, @abs(q[0] - point[0]) - terrain.cell / 2);
+        squared.* = @min(squared.*, dx * dx + zz);
+        if (squared.* <= anchor_margin * anchor_margin) return .touching;
+    }
+    return .clear;
+}
+
+test "the rim search finds the same nearest edge as reading every rim point" {
+    var prng = Random.DefaultPrng.init(7);
+    const r = prng.random();
+    var rim = std.ArrayListUnmanaged([2]f32){};
+    defer rim.deinit(std.testing.allocator);
+    var rows = std.BoundedArray(usize, terrain.side + 1){};
+    for (0..400) |_| {
+        rim.clearRetainingCapacity();
+        rows.len = 0;
+        const win = terrain.Window.around(r.float(f32) * 20 - 10, r.float(f32) * 20 - 10, 8, 8);
+        var cells = win.cells();
+        while (cells.next()) |c| {
+            if (r.float(f32) > 0.08) continue;
+            const at = terrain.center(c);
+            if (rim.items.len == 0 or rim.items[rim.items.len - 1][1] != at[1]) rows.appendAssumeCapacity(rim.items.len);
+            try rim.append(std.testing.allocator, at);
+        }
+        if (rim.items.len == 0) continue;
+        rows.appendAssumeCapacity(rim.items.len);
+        const q = [2]f32{ r.float(f32) * 30 - 15, r.float(f32) * 30 - 15 };
+        const reach = anchor_margin + anchor_blend;
+        var expected: f32 = reach * reach;
+        for (rim.items) |point| {
+            const dx = @max(0, @abs(q[0] - point[0]) - terrain.cell / 2);
+            const dz = @max(0, @abs(q[1] - point[1]) - terrain.cell / 2);
+            expected = @min(expected, dx * dx + dz * dz);
+        }
+        var squared: f32 = reach * reach;
+        const touching = touchesRim(rim.items, rows.constSlice(), q, &squared);
+        try std.testing.expectEqual(expected <= anchor_margin * anchor_margin, touching);
+        if (!touching) try std.testing.expectEqual(expected, squared);
+    }
 }
 
 fn uniformFooting(ground: *const terrain.Ground, level: f32) bool {
@@ -1558,7 +1648,7 @@ const ScenerySink = struct {
         const items = s.b.list.items;
         const pl = s.placing;
         for (items[items.len - 3 ..], tri) |*vertex, source| {
-            vertex.arm = @ceil(source.arm) - pl.scale / 32;
+            vertex.arm = @import("great_twinned_toad.zig").scaledArm(source.arm, pl.scale);
             const axis = v(source.stem[0], source.stem[1], source.stem[2]);
             const d = pl.lean.afterTurn(pl.turn, axis.scale(pl.scale));
             vertex.stem = .{ @floatCast(d.x), @floatCast(d.y), @floatCast(d.z) };
@@ -1870,10 +1960,10 @@ test "a styled tree grows, bakes and stands exactly as the shared recipe with it
         defer expected.deinit();
         const got = try localBatch(styled, shared, .{});
         defer got.deinit();
-        try std.testing.expect(sameVertices(expected.vertices, got.vertices));
+        try std.testing.expect(calc.sameItems(Vertex, expected.vertices, got.vertices));
         const unstyled = try localBatch(plain, shared, .{});
         defer unstyled.deinit();
-        try std.testing.expect(!sameVertices(expected.vertices, unstyled.vertices));
+        try std.testing.expect(!calc.sameItems(Vertex, expected.vertices, unstyled.vertices));
 
         const profile = trunk_mesh.grow(arena.treeOf(styled), shared).trunk;
         const want = trunk_mesh.grow(arena.treeOf(plain), resolved).trunk;
@@ -1892,14 +1982,8 @@ test "a styled tree grows, bakes and stands exactly as the shared recipe with it
         _ = try reference.add(plain);
         var alone = try Mesh.generate(&reference, resolved, &.{});
         defer alone.deinit();
-        try std.testing.expect(sameVertices(alone.trees.vertices, mesh.trees.vertices[first.first..][0..first.count]));
+        try std.testing.expect(calc.sameItems(Vertex, alone.trees.vertices, mesh.trees.vertices[first.first..][0..first.count]));
     }
-}
-
-fn sameVertices(a: []const Vertex, b: []const Vertex) bool {
-    if (a.len != b.len) return false;
-    for (a, b) |x, y| if (!std.meta.eql(x, y)) return false;
-    return true;
 }
 
 test "a footing changes only when the departure mask in its window changes" {
@@ -1992,6 +2076,30 @@ test "plants that reach other ground levels take their whole fog from their foot
     defer plain.deinit();
     for ([_][]const Vertex{ plain.trees.vertices, plain.grass.vertices }) |list| {
         for (list) |vertex| try std.testing.expectEqual(@as(f32, 0), vertex.anchor[2]);
+    }
+}
+
+test "a collapsing boulder and its fissures stay inside their moving bounds" {
+    var map = World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .seed = 1185, .yaw = 210, .lean = 30, .lean_dir = 90, .brittle = 2 });
+    var mesh = try Mesh.generate(&map, .{}, &.{});
+    defer mesh.deinit();
+    const ground = try groundOf(&map);
+    defer gpa.destroy(ground);
+    var rock = arena.DropBoulder.of(map.placements.items[0], ground, null);
+    try std.testing.expectEqual(.cracked, rock.crack(.{}));
+    try std.testing.expectEqual(.broke, rock.crack(.{}));
+    try std.testing.expect(mesh.falling.items.len > 1);
+    while (rock.presence > 0) : (rock.weather(@import("sim_time.zig").tick)) {
+        const motion = rock.pose(ground);
+        const pose = Mesh.BoulderPose{ .radius_scale = motion.radius_scale };
+        for (mesh.falling.items) |item| {
+            const bounds = pose.bounds(item, motion.transform);
+            for (mesh.falling.vertices[item.first..][0..item.count]) |vertex| {
+                try std.testing.expect(vec.vector3Distance(bounds.center, vec.vector3Transform(vertex.p, motion.transform)) <= bounds.radius + arena.touch_eps);
+            }
+        }
     }
 }
 

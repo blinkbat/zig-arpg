@@ -61,6 +61,16 @@ pub fn glslChannels(comptime T: type, comptime prefix: []const u8) []const u8 {
     };
 }
 
+pub fn glslEnum(comptime E: type, comptime prefix: []const u8) []const u8 {
+    return comptime blk: {
+        var source: []const u8 = "";
+        for (std.enums.values(E)) |value| {
+            source = source ++ std.fmt.comptimePrint("const int {s}_{s} = {d};\n", .{ prefix, @tagName(value), @intFromEnum(value) });
+        }
+        break :blk source;
+    };
+}
+
 // raylib falls back to its default shader instead of failing.
 pub fn loadShader(vertex: ?[:0]const u8, fragment: ?[:0]const u8, failure: anyerror) !rl.Shader {
     const shader = try rl.loadShaderFromMemory(vertex, fragment);

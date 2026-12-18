@@ -106,6 +106,10 @@ const bridge_capacity = arena.PlacementCap.bridges.drawn();
 const cave = game.cave_model;
 const weather = @import("weather.zig");
 
+fn gateFixture(at: arena.Gate) paper.Fixture {
+    return .{ .foot = v(at.x, arena.floor_y + at.y, at.z), .turn = at.turn };
+}
+
 pub const FogDoor = struct {
     at: arena.Gate,
     opacity: f32,
@@ -117,7 +121,7 @@ pub const FogDoor = struct {
 
     fn figure(door: FogDoor, mesh: *paper.Mesh) Figure {
         const at = door.at;
-        return .{ .map = .{ .foot = v(at.x, arena.floor_y + at.y, at.z), .turn = at.turn }, .mesh = mesh, .fitting = at.fitting };
+        return .{ .map = gateFixture(at), .mesh = mesh, .fitting = at.fitting };
     }
 
     pub fn append(door: FogDoor, mesh: *paper.Mesh) void {
@@ -169,7 +173,7 @@ pub const IronGate = struct {
         const at = gate_pose.at;
         const box = at.panel().?;
         var figure = (Figure{
-            .map = .{ .foot = v(at.x, arena.floor_y + at.y, at.z), .turn = at.turn },
+            .map = gateFixture(at),
             .mesh = mesh,
             .alpha = calc.toByte(gate_pose.opacity),
             .shadow_opacity = gate_pose.opacity,
@@ -178,7 +182,7 @@ pub const IronGate = struct {
 
         const post_half = arena.Gate.iron_post_half;
         const top = arena.Gate.iron_post_height;
-        const post_top = 2 * arena.Gate.iron_height;
+        const post_top = arena.Gate.iron_post_top;
         const header_half = (top - post_top) / 2;
         for ([_]f32{ -1, 1 }) |side| {
             const x = side * (box.w + post_half);
@@ -393,8 +397,9 @@ pub const Actors = struct {
         const hero = figure_pose.prepareHero(g, area);
         result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
         for (&result.foes, &result.visibility, &g.foes) |*actor, *opacity, *foe| {
-            opacity.* = @max(effects_art.visibleOpacity(g, if (foe.bodyShown() == 0) foe.pos else g.nearestPart(foe), foe.bodyShown(), fade, area), foe.bodyShown() * g.beacon(foe, area));
             actor.* = null;
+            const shown = foe.bodyShown();
+            opacity.* = if (shown == 0) 0 else @max(effects_art.visibleOpacity(g, g.nearestPart(foe), shown, fade, area), shown * g.beacon(foe, area));
             if (opacity.* == 0) continue;
             const pose: FoePose = switch (foe.family()) {
                 .slime => .{ .slime = figure_pose.slimePose(foe.*, g.time) },
@@ -474,6 +479,7 @@ pub const Actors = struct {
             pose.* = .{
                 .id = b.id,
                 .transform = motion.transform,
+                .radius_scale = motion.radius_scale,
                 .rolling = b.roll != null or b.presence < 1,
                 .cracks = b.cracks,
                 .opacity = b.presence * if (preview == null) g.vision.renderOpacity(g.pos, sight.subtract(v(0, arena.floor_y, 0)), fade, area) else 1,
@@ -721,20 +727,16 @@ pub const Figures = struct {
     }
 
     pub fn deinit(figures: *Figures) void {
-        figures.birds.mesh.deinit();
-        figures.rats.mesh.deinit();
-        figures.flyers.mesh.deinit();
-        figures.fish.deinit();
-        figures.chests.mesh.deinit();
-        figures.bridges.mesh.deinit();
-        figures.iron_gates.mesh.deinit();
-        figures.fog_doors.mesh.deinit();
-        figures.golem_eyes.deinit();
-        figures.mouths.mesh.deinit();
-        figures.vines.mesh.deinit();
-        figures.hero.deinit();
-        for (&figures.foes) |*mesh| mesh.deinit();
-        for (&figures.membranes) |*mesh| mesh.deinit();
+        inline for (std.meta.fields(Figures)) |field| {
+            const member = &@field(figures, field.name);
+            if (field.type == paper.Mesh) {
+                member.deinit();
+            } else if (field.type == [game.foe_slots]paper.Mesh) {
+                for (member) |*mesh| mesh.deinit();
+            } else if (@typeInfo(field.type) == .@"struct" and @hasField(field.type, "mesh")) {
+                member.mesh.deinit();
+            }
+        }
     }
 };
 

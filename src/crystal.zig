@@ -101,10 +101,10 @@ pub const Shape = struct {
             growth.* = .{
                 .angle = angle,
                 .heading = angle + calc.between(r, -ring_skew, ring_skew),
-                .out = calc.between(r, ring_radius[0], ring_radius[1]),
-                .lean = calc.between(r, ring_lean[0], ring_lean[1]),
-                .length = calc.between(r, ring_length[0], ring_length[1]),
-                .width = calc.between(r, ring_width[0], ring_width[1]),
+                .out = calc.pick(r, ring_radius),
+                .lean = calc.pick(r, ring_lean),
+                .length = calc.pick(r, ring_length),
+                .width = calc.pick(r, ring_width),
                 .turn = r.float(f32) * tau,
             };
         }
@@ -191,7 +191,7 @@ fn facetNormal(tri: Tri) V {
 }
 
 fn middle(tri: Tri) V {
-    return vm.vector3Scale(vm.vector3Add(vm.vector3Add(tri[0], tri[1]), tri[2]), 1.0 / 3.0);
+    return paper.triCenter(tri[0], tri[1], tri[2]);
 }
 
 const Side = enum { near, far };
