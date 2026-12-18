@@ -1,0 +1,455 @@
+const std = @import("std");
+const arena = @import("arena.zig");
+const calc = @import("calc.zig");
+const combat = @import("combat.zig");
+const fx = @import("fx.zig");
+const foes = @import("foe.zig");
+const foe_ai = @import("foe_ai.zig");
+const centipede = @import("twinned_centipede.zig");
+const time = @import("sim_time.zig");
+
+const V = @import("raylib").Vector3;
+const v = V.init;
+const zero = v(0, 0, 0);
+const Foe = foes.Foe;
+const Centipede = foes.Centipede;
+const tick = time.tick;
+const ticksOf = time.ticksOf;
+const faceToward = calc.faceToward;
+const offset = calc.offsetXZ;
+const distXZ = calc.distXZ;
+const dot = calc.dotXZ;
+const sameLevel = combat.sameLevel;
+const clearTorso = combat.clearTorso;
+const inArc = combat.inArc;
+
+const Prey = foe_ai.Prey;
+const Hit = foe_ai.Hit;
+const Tremor = foe_ai.Tremor;
+pub const Outcome = struct { tremor: ?Tremor = null, hit: ?Hit = null };
+
+pub fn considerMending(f: *Foe) void {
+    const c = &f.centipede_motion.?;
+    if (c.burrow != .surface) return;
+    c.burrow_wait -|= 1;
+    if (!c.wantsToMend(f)) return;
+    c.mends_left -= 1;
+    c.dive(false);
+    f.state = .chase;
+}
+
+pub fn pursue(f: *Foe, goal: V, hero: V, area: *arena.Arena, random: std.Random) void {
+    chase(f, goal, hero, area, random);
+    const c = &f.centipede_motion.?;
+    if ((f.state == .chase or f.state == .returning) and c.needsEscape()) c.dive(true);
+}
+
+pub fn chase(f: *Foe, goal: V, hero: V, area: *arena.Arena, random: std.Random) void {
+    const c = &f.centipede_motion.?;
+    const head = c.lead.frame(&c.body);
+    if (f.state == .chase and !c.blocked) {
+        const bite = Centipede.blows.get(.bite);
+        if (f.recharge[Centipede.index(.bite)] == 0) {
+            for ([_]centipede.End{ c.lead, c.lead.other() }) |end| {
+                const candidate = end.frame(&c.body);
+                if (!inArc(candidate.pos, candidate.face, hero, bite.trigger, bite.zone.arc) or
+                    !pincerSight(candidate.pos, hero, area)) continue;
+                if (end != c.lead) c.reverse(f);
+                f.windUp(Centipede.index(.bite));
+                return;
+            }
+        }
+        const lunge = Centipede.blows.get(.lunge);
+        if (f.recharge[Centipede.index(.lunge)] == 0 and distXZ(head.pos, hero) >= lunge.near and
+            inArc(head.pos, f.face, hero, lunge.trigger, lunge.zone.arc) and pincerSight(head.pos, hero, area))
+        {
+            f.windUp(Centipede.index(.lunge));
+            return;
+        }
+    }
+    crawl(f, goal, area, random);
+}
+
+pub fn crawl(f: *Foe, goal: V, area: *arena.Arena, random: std.Random) void {
+    const c = &f.centipede_motion.?;
+    const head = c.lead.frame(&c.body);
+    if (c.arc == null or c.arc.?.angle >= c.arc.?.end) {
+        const target = area.pursuitTarget(head.pos, goal, false, &f.pursuit);
+        const side: f32 = if (dot(calc.leftXZ(f.face), calc.dirXZ(head.pos, target)) < 0) -1 else 1;
+        const turn = if (c.arc) |old| -old.turn else if (random.float(f32) < 0.9) side else -side;
+        const sweep: f32 = if (turn == side) 1.85 else 0.8;
+        c.arc = .{
+            .origin = head.pos,
+            .face = f.face,
+            .turn = turn,
+            .short = calc.between(random, centipede.Arc.min_short, 1.2),
+            .end = sweep + calc.between(random, -0.25, 0.44),
+        };
+        c.speed = calc.between(random, 0.79, 1.28);
+    }
+    const step = f.tune().speed * c.speed * tick;
+    const next = c.arc.?.advance(step);
+    if (!c.move(next, area)) {
+        if (c.burrow == .surface and c.blocked and steer(f, head, goal, step, area)) {
+            finishStep(f, head.pos, goal);
+            return;
+        }
+        c.reverse(f);
+        c.blocked = true;
+        c.trackCrawl(goal, true);
+        return;
+    }
+    f.face = c.arc.?.heading();
+    finishStep(f, head.pos, goal);
+}
+
+const turns = [_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0, std.math.pi / 2.0, -std.math.pi / 2.0, 3.0 * std.math.pi / 4.0, -3.0 * std.math.pi / 4.0, std.math.pi };
+
+fn steer(f: *Foe, head: centipede.Head, goal: V, distance: f32, area: *arena.Arena) bool {
+    const c = &f.centipede_motion.?;
+    const target = area.pursuitTarget(head.pos, goal, false, &f.pursuit);
+    const toward = faceToward(head.pos, target, head.face);
+    for (turns) |turn| {
+        const face = calc.Rotation.of(turn).yaw(toward);
+        if (!c.move(offset(head.pos, face, distance), area)) continue;
+        f.face = face;
+        c.arc = null;
+        return true;
+    }
+    return false;
+}
+
+fn finishStep(f: *Foe, previous_head: V, goal: V) void {
+    const c = &f.centipede_motion.?;
+    c.blocked = false;
+    c.trackCrawl(goal, false);
+    f.pos = c.body[centipede.middle];
+    f.stride += distXZ(previous_head, c.body[c.lead.index(0)]) * f.tune().cadence;
+}
+
+fn escapeBody(f: *const Foe, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    const preferred = offset(f.pos, faceToward(f.pos, goal, f.face), @min(5.5, distXZ(f.pos, goal)));
+    const nearby = arena.terrain.Window.around(preferred.x, preferred.z, 5, 5);
+    const near_goal = arena.terrain.Window.around(goal.x, goal.z, 3, 3);
+    return findLanding(nearby, .{}, preferred, f.pos, 2, goal, hero, area) orelse
+        findLanding(near_goal, .{}, goal, f.pos, 1, goal, hero, area) orelse
+        findFarLanding(preferred, f.pos, goal, hero, area);
+}
+
+const Ring = struct { inner: f32 = 0, outer: f32 = std.math.inf(f32) };
+
+fn findFarLanding(preferred: V, origin: V, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    const floor = area.groundMap().floor();
+    const whole = arena.terrain.Window.floor(floor.hx, floor.hz);
+    var ring = Ring{ .outer = 8 };
+    while (ring.outer < 2 * (floor.hx + floor.hz)) : (ring = .{ .inner = ring.outer, .outer = 2 * ring.outer }) {
+        const window = arena.terrain.Window.around(preferred.x, preferred.z, ring.outer, ring.outer).clip(whole);
+        if (findLanding(window, ring, preferred, origin, 1, goal, hero, area)) |body| return body;
+    }
+    return findLanding(whole, .{ .inner = ring.inner }, preferred, origin, 1, goal, hero, area);
+}
+
+fn findLanding(window: arena.terrain.Window, ring: Ring, preferred: V, origin: V, minimum_travel: f32, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    var cells = window.cells();
+    var nearest = ring.outer * ring.outer;
+    var landing: ?centipede.Body = null;
+    while (cells.next()) |index| {
+        const x, const z = arena.terrain.center(index);
+        const point = v(x, 0, z);
+        const distance = calc.distSquaredXZ(point, preferred);
+        if (distance >= nearest or distance < ring.inner * ring.inner or calc.distSquaredXZ(point, origin) < minimum_travel * minimum_travel) continue;
+        const at = area.landingSurface(point);
+        if (!area.fitsAt(at, centipede.girth)) continue;
+        const body = landingAt(at, faceToward(at, goal, v(0, 0, 1)), hero, area) orelse continue;
+        nearest = distance;
+        landing = body;
+    }
+    return landing;
+}
+
+fn landingAt(at: V, toward: V, hero: V, area: *const arena.Arena) ?centipede.Body {
+    for ([_]f32{ 1, 0.55 }) |length| {
+        for (turns) |turn| {
+            const face = calc.Rotation.of(turn).yaw(toward);
+            var body = centipede.restingBody(at, face);
+            for (&body) |*joint| joint.* = area.landingSurface(at.lerp(joint.*, length));
+            if (landingFits(&body, hero, area)) return body;
+        }
+    }
+    return null;
+}
+
+fn bodyFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) bool {
+    const push = centipede.girth + arena.actor_radius;
+    for (body) |joint| {
+        if (!area.fitsAt(joint, centipede.girth)) return false;
+        if (hero) |pos| if (sameLevel(joint, pos) and calc.distSquaredXZ(joint, pos) < push * push) return false;
+    }
+    return true;
+}
+
+fn landingFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) bool {
+    if (!bodyFits(body, hero, area)) return false;
+    const head = centipede.End.front.frame(body);
+    var probe = Centipede{ .body = body.* };
+    return probe.move(offset(head.pos, head.face, centipede.spacing / 2), area);
+}
+
+fn pincerSight(from: V, target: V, area: *arena.Arena) bool {
+    return area.clearStrike(from.add(v(0, 0.30, 0)), target.add(v(0, 0.38, 0)));
+}
+
+pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
+    const c = &f.centipede_motion.?;
+    c.burrow_ticks += 1;
+    const head = c.lead.frame(&c.body).pos;
+    const fold = c.body[centipede.middle];
+    const puff = c.burrow_ticks % ticksOf(0.07) == 0;
+    switch (c.burrow) {
+        .surface => unreachable,
+        .diving => {
+            if (f.state == .stunned) {
+                c.surface();
+                return .{};
+            }
+            const mending = !c.escaping and !c.resting_dive;
+            if (mending) crawl(f, prey.pos, area, random);
+            if (puff and !splash(effects, head, area, 6, 0.86)) effects.burst(.landing_dust, head, zero, 3, 0.45);
+            if (c.burrow_ticks < ticksOf(centipede.dive_time)) return .{};
+            c.enter(.under);
+            if (mending) f.hp = @min(f.max_hp, f.hp +| Centipede.burrow_heal);
+        },
+        .under => {
+            if (c.escaping) {
+                const goal = if (f.state == .returning) f.home else prey.pos;
+                if (c.escape_landing == null and (c.burrow_ticks == 1 or c.burrow_ticks % ticksOf(Centipede.escape_delay) == 0)) {
+                    c.escape_landing = escapeBody(f, goal, prey.pos, area);
+                    if (c.escape_landing != null) {
+                        c.burrow_ticks = 1;
+                    } else if (bodyFits(&c.body, null, area)) {
+                        c.enter(.rising);
+                        return .{};
+                    }
+                }
+                const landing = if (c.escape_landing) |*body| body else return .{};
+                if (puff and c.burrow_ticks > 1) {
+                    const age = @as(f32, @floatFromInt(c.burrow_ticks)) * tick;
+                    const at = fold.lerp(landing[centipede.middle], calc.ramp(age, 0, Centipede.escape_underground));
+                    trail(effects, area.walkingPoint(at), area);
+                }
+                if (c.burrow_ticks < ticksOf(Centipede.escape_underground)) return .{};
+                if (landingFits(landing, prey.pos, area)) {
+                    c.emergeAt(f, landing.*);
+                    return breach(f);
+                }
+                c.escape_landing = null;
+                return .{};
+            }
+            if (f.state == .idle or c.resting_dive) {
+                if (distXZ(fold, prey.pos) > Centipede.ambush_range or !sameLevel(fold, prey.pos)) return .{};
+                const other = c.lead.other().frame(&c.body).pos;
+                if (distXZ(other, prey.pos) < distXZ(head, prey.pos)) c.reverse(f);
+                return breach(f);
+            }
+            const hunting = f.state != .returning;
+            crawl(f, if (hunting) prey.pos else f.home, area, random);
+            if (puff) trail(effects, c.lead.frame(&c.body).pos, area);
+            if (c.burrow_ticks < ticksOf(Centipede.tunnel_min)) return .{};
+            const middle = c.body[centipede.middle];
+            const close = hunting and distXZ(middle, prey.pos) <= Centipede.breach_range and sameLevel(middle, prey.pos);
+            if (close or c.burrow_ticks >= ticksOf(Centipede.tunnel_limit)) return breach(f);
+        },
+        .breaching => {
+            if (puff) {
+                if (!splash(effects, fold, area, 7, 0.86)) {
+                    effects.burstScaled(.landing_dust, fold, zero, 5, 0.7, 1.3);
+                    effects.burstAt(.stone_chip, fold, zero, 4, 0.8);
+                }
+                const turn = @as(f32, @floatFromInt(c.burrow_ticks)) * 0.37;
+                for (0..4) |k| {
+                    const angle = turn + @as(f32, @floatFromInt(k)) * std.math.tau / 4.0;
+                    const rim = area.walkingPoint(fold.add(v(@cos(angle), 0, @sin(angle)).scale(Centipede.eruption.radius)));
+                    if (!splash(effects, rim, area, 3, 0.60)) effects.burstAt(.landing_dust, rim, zero, 3, 0.35);
+                }
+            }
+            if (c.burrow_ticks >= ticksOf(Centipede.breach_tell)) {
+                if (c.escaping and !landingFits(&c.body, null, area)) {
+                    const goal = if (f.state == .returning) f.home else prey.pos;
+                    if (escapeBody(f, goal, prey.pos, area)) |body| {
+                        c.emergeAt(f, body);
+                        return breach(f);
+                    }
+                    c.enter(.under);
+                } else return erupt(f, prey, area, effects);
+            }
+        },
+        .rising => {
+            if (c.burrow_ticks >= ticksOf(centipede.rise_time)) {
+                c.enter(.surface);
+                if (!c.escaping) c.burrow_wait = ticksOf(Centipede.burrow_cooldown);
+                c.escaping = false;
+                c.escape_landing = null;
+            }
+        },
+    }
+    return .{};
+}
+
+pub fn breach(f: *Foe) Outcome {
+    const c = &f.centipede_motion.?;
+    c.enter(.breaching);
+    c.arc = null;
+    if (!c.escaping) f.state = .chase;
+    f.pursuit = .{};
+    return .{ .tremor = .{ .at = c.body[centipede.middle], .strength = 0.35, .duration = Centipede.breach_tell } };
+}
+
+fn erupt(f: *Foe, prey: Prey, area: *arena.Arena, effects: *fx.Effects) Outcome {
+    const c = &f.centipede_motion.?;
+    c.enter(.rising);
+    c.erupting = true;
+    const at = c.body[centipede.middle];
+    if (!splash(effects, at, area, 26, 1.8)) {
+        effects.burstScaled(.landing_dust, at, zero, 26, 1.7, 1.7);
+        effects.burstScaled(.stone_chip, at, zero, 12, 2.1, 1.9);
+        effects.burst(.stone_chip, at, zero, 22, 1.8);
+        effects.burstScaled(.cave_smoke, at, zero, 12, 1.1, 1.3);
+    }
+    for (0..8) |k| {
+        const angle = @as(f32, @floatFromInt(k)) * std.math.tau / 8.0;
+        const out = v(@cos(angle), 0, @sin(angle));
+        const rim = area.walkingPoint(offset(at, out, 0.6 * Centipede.eruption.radius));
+        if (!splash(effects, rim, area, 4, 1.05)) effects.burstScaled(.landing_dust, rim, out, 4, 0.9, 1.3);
+    }
+    for (centipede.middle - 1..centipede.middle + 2) |i| {
+        const joint = c.body[i];
+        if (!splash(effects, joint, area, 5, 0.95)) {
+            effects.burstAt(.stone_chip, joint, zero, 4, 1.1);
+            effects.burstScaled(.landing_dust, joint, zero, 3, 0.8, 1.2);
+        }
+    }
+    const caught = !c.escaping and prey.vulnerable and sameLevel(at, prey.pos) and
+        distXZ(at, prey.pos) <= Centipede.eruption.radius + prey.radius and clearTorso(at, prey.pos, area);
+    return .{
+        .tremor = .{ .at = at, .strength = 1.15 },
+        .hit = if (caught) .{ .damage = Centipede.eruption.damage, .away = faceToward(at, prey.pos, f.face), .crushing = true } else null,
+    };
+}
+
+pub fn strike(f: *Foe, prey: Prey, area: *arena.Arena, effects: *fx.Effects) ?Hit {
+    const c = &f.centipede_motion.?;
+    const head = c.lead.frame(&c.body);
+    const before = f.attackProgress();
+    const blow = f.attack();
+    const charging = blow.lunge > 0;
+    f.timer -= tick;
+    const progress = f.attackProgress();
+    const snap = centipede.snapProgress(progress, charging);
+    var hit: ?Hit = null;
+    if (charging and !c.blocked and progress > centipede.charge_launch_progress) {
+        const previous = centipede.chargeTravel(before);
+        const step = centipede.chargeTravel(progress) - previous;
+        c.arc = null;
+        c.blocked = !c.move(offset(head.pos, f.face, blow.lunge * step), area);
+        f.pos = c.body[centipede.middle];
+        const traveled = distXZ(head.pos, c.body[c.lead.index(0)]);
+        f.stride += traveled * f.tune().cadence;
+        if (previous == 0 and traveled > 0 and !splash(effects, f.pos, area, 8, 0.8)) {
+            effects.burstScaled(.landing_dust, f.pos, f.face.scale(-1), 9, 0.85, 1.3);
+        }
+    }
+    if (snap >= centipede.snap_hit_progress and !f.landed and prey.vulnerable) {
+        const next = c.lead.frame(&c.body);
+        if (distXZ(next.pos, prey.pos) <= blow.reach and sameLevel(next.pos, prey.pos) and pincerSight(next.pos, prey.pos, area)) {
+            const pose = f.centipedePose();
+            var previous_pose = pose;
+            previous_pose.snap = .{ .windup = before };
+            const old = previous_pose.pincers(head, c.lead);
+            const jaws = pose.pincers(next, c.lead);
+            const radius = prey.radius + 0.04;
+            for (old, jaws) |previous, current| {
+                if (!calc.segmentReachesXZ(current[0], current[1], prey.pos, radius) and
+                    !calc.segmentReachesXZ(current[1], current[2], prey.pos, radius) and
+                    !calc.segmentReachesXZ(previous[2], current[2], prey.pos, radius)) continue;
+                f.landed = true;
+                hit = f.hitOf(blow, faceToward(next.pos, prey.pos, next.face));
+                break;
+            }
+        }
+    }
+    return hit;
+}
+
+pub fn writhe(f: *Foe, age: f32, area: *arena.Arena, effects: *fx.Effects) void {
+    const c = &f.centipede_motion.?;
+    const strength = 1 - calc.ramp(age, 0, centipede.writhe_time);
+    const breaks = [_]centipede.End{ .front, .back };
+    const fluid = f.tune().fluid;
+    c.surface();
+    if (age <= tick) {
+        const gap = c.body[centipede.middle].lerp(c.body[centipede.middle + 1], 0.5);
+        const across = calc.dirXZ(c.body[centipede.middle + 1], c.body[centipede.middle]);
+        for ([_]f32{ -1, 1 }) |side| effects.burst(fx.fluidKind(fluid), gap.add(v(0, 0.2, 0)), across.scale(side), 8, 0.7);
+        for (0..6) |_| effects.drip(gap, 0.24, fluid);
+        effects.stain(gap, across, 0.24, fluid, area);
+    }
+    if (strength == 0) return;
+    const speed = Centipede.writhe_speed * strength * strength;
+    for (breaks, 0..) |end, side| {
+        const head = end.frame(&c.body);
+        const sway: f32 = if ((f.fate >> @intCast(side)) & 1 == 0) 1 else -1;
+        const phase = @as(f32, @floatFromInt(f.fate % 13)) + 2.1 * @as(f32, @floatFromInt(side));
+        const heading = calc.Rotation.of(sway * 3.4 * @cos(age * 6.3 + phase) * tick).yaw(head.face);
+        const next = offset(head.pos, heading, speed * tick);
+        const reached = area.moveWithRadius(head.pos, next, centipede.girth);
+        if (distXZ(reached, next) > arena.touch_eps) continue;
+        c.body[end.index(0)] = v(next.x, reached.y, next.z);
+        for (1..end.half()) |distance| {
+            const i = end.index(distance);
+            if (Centipede.followChain(c.body[i], c.body[end.index(distance - 1)])) |behind| c.body[i] = area.moveWithRadius(c.body[i], behind, centipede.girth);
+        }
+        const stump = c.body[end.index(end.half() - 1)];
+        const beat = age + 0.09 * @as(f32, @floatFromInt(side));
+        if (@mod(beat, 0.18) < tick) effects.drip(stump, 0.2, fluid);
+        if (@mod(beat, 0.35) < tick) effects.stain(stump, heading, 0.07 + 0.06 * strength, fluid, area);
+    }
+    f.stride += speed * tick * f.tune().cadence;
+    f.pace = strength;
+}
+
+fn trail(effects: *fx.Effects, at: V, area: *const arena.Arena) void {
+    if (!splash(effects, at, area, 6, 0.86)) effects.burstScaled(.landing_dust, at, zero, 4, 0.4, 1.2);
+}
+
+fn splash(effects: *fx.Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
+    const ground = area.groundMap();
+    const kind = ground.waterKindAt(at.x, at.z) orelse return false;
+    const surface = ground.top(at.x, at.z);
+    if (!arena.terrain.underSurface(at, surface)) return false;
+    effects.splash(v(at.x, arena.floor_y + surface, at.z), kind, count, power);
+    return true;
+}
+
+test "a far centipede landing matches a scan of the whole floor" {
+    const world = @import("world.zig");
+    var map = world.World{ .floor_w = 120, .floor_d = 120 };
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    const origin = V.init(0, 0, 0);
+    for ([_]f32{ 10, 25 }) |half| {
+        var ridge = -half;
+        while (ridge < half) : (ridge += 2 * arena.terrain.cell) {
+            arena.terrain.paint(&map, ridge, ridge + arena.terrain.cell, -half, half, 4);
+        }
+        try area.loadEditor(&map);
+        for ([_]V{ origin, .init(4.2, 0, -3.1), .init(half - 2, 0, 1) }) |preferred| {
+            const floor = area.groundMap().floor();
+            const whole = arena.terrain.Window.floor(floor.hx, floor.hz);
+            const expected = findLanding(whole, .{}, preferred, origin, 1, origin, origin, area);
+            const found = findFarLanding(preferred, origin, origin, origin, area);
+            try std.testing.expect(expected != null);
+            try std.testing.expectEqual(expected, found);
+        }
+    }
+}

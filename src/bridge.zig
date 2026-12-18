@@ -12,7 +12,7 @@ const v = V.init;
 pub const fall_time: f32 = 0.85;
 pub const rebound_time: f32 = 0.24;
 const bank_lip: f32 = 0.045;
-const max_grade: f32 = 0.35;
+pub const max_grade: f32 = 0.35;
 const deck_taper: f32 = 0.84;
 const sections = 8;
 pub const profile = [_]rl.Vector2{
@@ -194,27 +194,29 @@ pub const Pose = struct {
         const turn = std.math.lerp(@as(f32, std.math.pi) / 2, angle, progress * progress) + std.math.atan2(hop, s.run);
         const c: f32 = if (progress == 0) 0 else @cos(turn);
         const h: f32 = if (progress == 0) 1 else @sin(turn);
+        const forward = s.turn.forward();
         return .{
             .span = s,
-            .axis = v(s.turn.s * c, h, s.turn.c * c),
-            .up = v(-s.turn.s * h, c, -s.turn.c * h),
+            .axis = v(forward.x * c, h, forward.y * c),
+            .up = v(-forward.x * h, c, -forward.y * h),
             .length = @sqrt(s.run * s.run + dy * dy),
         };
     }
 
     pub fn point(p: Pose, x: f32, y: f32, t: f32) V {
         const root = p.span.root;
+        const across = p.span.turn.apply(x, 0);
         return v(
-            root.x + p.span.turn.c * x + p.up.x * y + p.axis.x * p.length * t,
+            root.x + across.x + p.up.x * y + p.axis.x * p.length * t,
             masonry.floor_y + root.y + p.up.y * y + p.axis.y * p.length * t,
-            root.z - p.span.turn.s * x + p.up.z * y + p.axis.z * p.length * t,
+            root.z + across.y + p.up.z * y + p.axis.z * p.length * t,
         );
     }
 
     pub fn local(p: Pose, at: V) V {
         const delta = at.subtract(p.point(0, 0, 0));
         return v(
-            delta.x * p.span.turn.c - delta.z * p.span.turn.s,
+            p.span.turn.undo(delta.x, delta.z).x,
             rl.math.vector3DotProduct(delta, p.up),
             rl.math.vector3DotProduct(delta, p.axis),
         );

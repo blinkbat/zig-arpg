@@ -14,7 +14,8 @@ pub const reach: f32 = 1.25;
 pub const grow_time: f32 = 0.45;
 const fade_time: f32 = 0.32;
 pub const recovery_time: f32 = 0.53;
-const glow = rl.Color.init(161, 220, 255, 255);
+const glow = wardrobe.Part.bud_motes.color();
+const stalk: u24 = 0x42694c;
 const gem_center = v(0.09, 0.99, 0);
 
 pub const Look = struct {
@@ -63,7 +64,7 @@ pub const Fade = struct {
 };
 
 pub fn seat(area: *const arena.Arena, target: V) ?V {
-    const surface = v(target.x, area.walkingHeight(target), target.z);
+    const surface = area.walkingPoint(target);
     if (area.fitsAt(surface, arena.actor_radius)) return surface;
     return area.playtestStartNear(surface);
 }
@@ -105,9 +106,9 @@ fn drawPlant(m: Model) void {
         const radius = 0.065 - 0.003 * @as(f32, @floatFromInt(i));
         ring.* = paper.section(5, node, frame.x, frame.y, radius, radius);
     }
-    for (rings[0 .. rings.len - 1], rings[1..]) |*a, *b| paper.join(m, a, b, 0x42694c);
-    paper.fan(m, stem[0], &rings[0], 0x42694c);
-    paper.fan(m, stem[stem.len - 1], &rings[rings.len - 1], 0x42694c);
+    for (rings[0 .. rings.len - 1], rings[1..]) |*a, *b| paper.join(m, a, b, stalk);
+    paper.fan(m, stem[0], &rings[0], stalk);
+    paper.fan(m, stem[stem.len - 1], &rings[rings.len - 1], stalk);
     const leaves = [_]struct { from: V, to: V, width: f32 }{
         .{ .from = stem[1], .to = v(-0.68, 0.16, -0.01), .width = 0.095 },
         .{ .from = stem[4], .to = v(0.48, 0.51, 0.09), .width = 0.085 },
@@ -120,7 +121,7 @@ fn drawPlant(m: Model) void {
         const side = calc.leftXZ(calc.dirXZ(leaf.from, leaf.to)).scale(leaf.width);
         const middle = leaf.from.lerp(leaf.to, 0.53);
         const ridge = middle.add(v(0, 0.048, 0));
-        m.quad(leaf.from, middle.add(side), leaf.to, ridge, 0x71985b);
+        m.quad(leaf.from, middle.add(side), leaf.to, ridge, wardrobe.Part.bud_stem.pigment());
         m.quad(leaf.from, ridge, leaf.to, middle.subtract(side), 0x497952);
     }
 }
@@ -133,7 +134,7 @@ fn drawGem(m: Model) void {
     const across = along.crossProduct(side);
     const lower = paper.section(5, foot.lerp(tip, 0.25), side, across, 0.128, 0.104);
     const upper = paper.section(5, foot.lerp(tip, 0.80), side, across, 0.147, 0.117);
-    const sides = [_]u24{ 0xafe6ff, 0x4289d8, 0x244985, 0x6ab7f4, 0xd5f5ff };
+    const sides = [_]u24{ 0xafe6ff, 0x4289d8, 0x244985, wardrobe.Part.bud_crystal.pigment(), 0xd5f5ff };
     for (sides, 0..) |color, i| {
         const j = (i + 1) % sides.len;
         m.tri(foot, lower[j], lower[i], color);

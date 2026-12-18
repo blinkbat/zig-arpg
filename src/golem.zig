@@ -942,12 +942,7 @@ test "paired golem swing points match separate limb samples" {
         foe.face = v(0.8, 0, 0.6);
         const pose = of(foe, 1.5);
         for (swingPoints(pose, blow, fractions), fractions) |point, fraction| {
-            const root, const end, const past = if (blow == .whack or blow == .punch) arm: {
-                const bones = shortArmBones(pose);
-                break :arm .{ bones.middle, bones.end, hand_radii.z };
-            } else .{ pose.shoulder(), pose.fist(), knuckle };
-            const outer = along(end, vm.vector3Normalize(vm.vector3Subtract(end, root)), past);
-            try std.testing.expectEqual(pose.world(vm.vector3Lerp(root, outer, fraction)), point);
+            try std.testing.expectEqual(swingPoints(pose, blow, .{ fraction, 0 })[0], point);
         }
     }
 }
@@ -1032,10 +1027,11 @@ pub fn slamImpact(foe: foes.Foe, time: f32, effects: *@import("fx.zig").Effects,
     for (arm.points[1..], 1..) |point, i| {
         const side: f32 = if (i % 2 == 0) 1 else -1;
         const outward = rl.math.vector3Scale(calc.leftXZ(foe.face), -side);
-        effects.burstScaled(.dust, area.grounded(pose.world(point)), outward, 11, 1.2, 2.4);
+        const at = pose.world(point);
+        effects.burstScaled(.dust, area.walkingPoint(v(at.x, foe.pos.y, at.z)), outward, 11, 1.2, 2.4);
     }
     const fist = pose.worldFist();
-    const ground = v(fist.x, area.walkingHeight(fist), fist.z);
+    const ground = area.walkingPoint(fist);
     effects.burstScaled(.dust, ground, v(0, 0, 0), 48, 1.8, 3.2);
     const fluid = foe.tune().fluid;
     effects.burst(@import("fx.zig").fluidKind(fluid), ground, foe.face, 18, 1.25);
@@ -1345,6 +1341,28 @@ test "the slam hits along the posed arm and kicks up dust even on a miss" {
             splash += @intFromBool(piece.kind == .mud);
         }
         try std.testing.expect(dust >= 120 and splash > 0 and dust + splash == fx.next_particle);
+    }
+}
+
+test "a slam on a landed bridge raises its dust from the deck" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    area.fellBridge(0);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const span = &area.loaded_layout.bridges.slice()[0];
+    span.half_width = 3;
+    var foe = golemAt(.recover, .slam, 0);
+    foe.pos = span.deck(0, 0.3);
+    const along_span = span.tip.subtract(span.root);
+    foe.face = calc.directionOrFacing(along_span, along_span);
+    var fx = @import("fx.zig").Effects{};
+    _ = slamImpact(foe, 1.2, &fx, area);
+    for (fx.particles[0..fx.next_particle]) |piece| {
+        if (piece.kind == .dust) try std.testing.expect(piece.pos.y > foe.pos.y - arena.terrain.climb);
     }
 }
 

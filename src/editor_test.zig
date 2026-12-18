@@ -249,6 +249,22 @@ test "deleting named locations clears their surviving boulder and script links i
     try testing.expectEqualStrings("", e.map.script.triggers.items[0].actions.items()[0].location.items());
 }
 
+test "a rock's menu offers the shape it lacks, and a boulder that drops offers neither" {
+    var e = Editor{};
+    defer e.deinit();
+    const rock = try e.place(.{ .kind = .rock, .x = 0, .z = 0 });
+    const falling = try e.map.add(.{ .kind = .boulder, .x = 6, .z = 0, .location_name = world.boundedName("Fall") });
+    for ([_]Action{ .make_round, .make_angular }, [_]bool{ true, false }) |action, round| {
+        try testing.expect(std.mem.indexOfScalar(Action, editor.extras(&e.map.at(rock).?), action) != null);
+        e.select(rock, false);
+        try e.perform(action, null);
+        try testing.expectEqual(round, e.map.at(rock).?.isRound());
+    }
+    _ = try e.undo();
+    try testing.expect(e.map.at(rock).?.isRound());
+    try testing.expectEqualSlices(Action, &.{.new_seed}, editor.extras(&e.map.at(falling).?));
+}
+
 test "the right-click menu offers what lies under the cursor and each pick is one undo entry" {
     var e = Editor{};
     defer e.deinit();
@@ -256,7 +272,7 @@ test "the right-click menu offers what lies under the cursor and each pick is on
     const tree = try e.place(.{ .kind = .tree, .x = -8, .z = 8 });
     e.select(tree, false);
     const on_arch = e.menu(.{ .x = 0, .y = 0 }, arch, null).?;
-    try testing.expectEqualSlices(Action, &.{ .delete, .duplicate, .reroll, .new_seed, .mirror, .focus }, on_arch.actions.constSlice());
+    try testing.expectEqualSlices(Action, &.{ .delete, .duplicate, .reroll, .new_seed, .mirror, .add_favorite, .focus }, on_arch.actions.constSlice());
     try testing.expect(e.selected(arch) and !e.selected(tree));
     try testing.expectEqualSlices(Action, &.{.focus}, e.menu(.{ .x = 0, .y = 0 }, start_id, null).?.actions.constSlice());
     terrain.paint(&e.map, -2, 2, -2, 2, -1);
@@ -331,34 +347,6 @@ test "a refused ghost does not place and a cancelled drag leaves no entry" {
     try testing.expectEqual(@as(f32, 0), e.map.get(id).?.x);
     try testing.expectEqual(entries, e.history.entries.items.len);
     try testing.expect(!e.dirty);
-}
-
-test "cancelling restores a change written by a mid-gesture save" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var e = Editor.init(tmp.dir);
-    defer e.deinit();
-    e.newMap(world.fixtureName("saved_gesture"), 30, 30);
-    try e.beginGesture();
-    e.setFloor(40, 30);
-    try e.save();
-    try e.cancelGesture();
-    try testing.expect(e.dirty);
-    try testing.expectEqual(@as(f32, 30), e.map.floor_w);
-}
-
-test "a gesture that ends where it began after a mid-gesture save leaves the map dirty" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var e = Editor.init(tmp.dir);
-    defer e.deinit();
-    e.newMap(world.fixtureName("saved_gesture"), 30, 30);
-    try e.beginGesture();
-    e.setFloor(40, 30);
-    try e.save();
-    e.setFloor(30, 30);
-    try e.endGesture();
-    try testing.expect(e.dirty);
 }
 
 test "undo and redo track the saved map through look changes and branched history" {
@@ -541,7 +529,7 @@ test "floating debris left by a drained pond can only be duplicated after refill
     try testing.expectEqual(@as(usize, 2), e.map.count(.floating_crate));
 }
 
-test "a mid-gesture save becomes a clean redo point when the gesture ends at the saved position" {
+test "saving banks an open gesture as one undo step" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var e = Editor.init(tmp.dir);
@@ -552,14 +540,13 @@ test "a mid-gesture save becomes a clean redo point when the gesture ends at the
     try e.beginGesture();
     e.map.get(tree).?.x = 2;
     try e.save();
-    e.map.get(tree).?.x = 3;
-    e.map.get(tree).?.x = 2;
-    try e.endGesture();
-    try testing.expect(!e.dirty);
+    try testing.expect(e.gesture == null and !e.dirty);
     _ = try e.undo();
     try testing.expect(e.dirty);
+    try testing.expectEqual(@as(f32, 0), e.map.at(tree).?.x);
     _ = try e.redo();
     try testing.expect(!e.dirty);
+    try testing.expectEqual(@as(f32, 2), e.map.at(tree).?.x);
 }
 
 test "open centres the orbit at the hero's ground height" {
@@ -708,6 +695,21 @@ test "pasting a linked boulder requires its location in the paste or on the dest
     try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
     try testing.expectEqualStrings(name.constSlice(), e.map.placements.items[0].location_name.constSlice());
     try testing.expect(e.map.namedLocation(name.constSlice()) != null);
+}
+
+test "a pasted rolling boulder rolls the same way from its new place and stays on the floor" {
+    var e = Editor{};
+    defer e.deinit();
+    const name = world.boundedName("collapse");
+    _ = try e.map.add(.{ .kind = .location, .x = 0, .z = -4, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
+    const boulder = try e.map.add(.{ .kind = .boulder, .x = 1, .z = 0, .location_name = name, .roll_to = .{ 4, 2 } });
+    e.select(boulder, false);
+    try e.copySelection();
+    try e.pasteAt(v(-5, 0, 3));
+    try testing.expectEqual([2]f32{ -2, 5 }, e.map.at(e.selection.items[0]).?.roll_to.?);
+    const edge = e.map.floor().hx;
+    try e.pasteAt(v(edge - 1, 0, -3));
+    try testing.expectEqual(edge, e.map.at(e.selection.items[0]).?.roll_to.?[0]);
 }
 
 test "pasting a linked door keeps its local link only while the target door exists" {
@@ -1337,6 +1339,41 @@ test "restyling a dirt border without changing its cover supports undo and redo"
     try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[c].cover);
 }
 
+test "recoloring a cave keeps the ground while changing ladder wood rebuilds it" {
+    var e = Editor{};
+    defer e.deinit();
+    const cave = try e.place(.{ .kind = .cave, .x = 1, .z = 0 });
+    const ladder = try e.place(.{ .kind = .ladder, .x = 5, .z = 0 });
+    const serial = e.groundNow().serial;
+    const before = e.cuts_serial;
+    const looks = wardrobe.Looks{};
+    e.select(cave, false);
+    try std.testing.expect(try e.tailor(.cave_stone, looks.cave_stone, .{ .slider = .{ .which = .red, .value = 9 } }));
+    try e.endGesture();
+    try std.testing.expect(e.cuts_serial != before);
+    try std.testing.expectEqual(serial, e.groundNow().serial);
+    _ = try e.undo();
+    try std.testing.expectEqual(serial, e.groundNow().serial);
+    _ = try e.redo();
+    try e.untailor(.cave_stone);
+    try std.testing.expectEqual(serial, e.groundNow().serial);
+    const cuts = e.cuts_serial;
+    try e.beginGesture();
+    e.editSelection({}, struct {
+        fn turn(_: void, p: *Placement) void {
+            p.yaw = 90;
+        }
+    }.turn);
+    try e.endGesture();
+    try std.testing.expectEqual(@as(f32, 90), e.map.at(cave).?.yaw);
+    try std.testing.expectEqual(cuts, e.cuts_serial);
+    try std.testing.expectEqual(serial, e.groundNow().serial);
+    e.select(ladder, false);
+    try std.testing.expect(try e.tailor(.ladder_wood, looks.ladder_wood, .{ .slider = .{ .which = .red, .value = 9 } }));
+    try e.endGesture();
+    try std.testing.expect(e.groundNow().serial != serial);
+}
+
 test "an own look reaches the selected objects of the lead's model as one undo step" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1367,11 +1404,27 @@ test "an own look reaches the selected objects of the lead's model as one undo s
     for ([_]u32{ a, b }) |id| try std.testing.expect(e.map.at(id).?.tailoring.empty());
 }
 
-test "an own look the shader has no room for is refused and leaves the map as it was" {
+test "a favorite whose own look the shader has no room for is refused" {
     const area = try arena.testArena();
     defer area.destroy();
     var e = Editor{};
     defer e.deinit();
+    try fillLooks(&e);
+    var own = Placement{ .kind = .grass, .x = 0, .z = 0 };
+    own.tailoring.at(.blades).set.insert(.blue);
+    own.tailoring.at(.blades).values.blue = 9;
+    try e.favorites.add("Own", own);
+    e.arm(.{ .favorite = 0 });
+    e.rollGhost(5, 5);
+    const placed = e.map.placements.items.len;
+    try std.testing.expectEqual(@as(?u32, null), try e.placeGhost());
+    try std.testing.expectEqual(jitter.Refusal.looks, e.ghost_state);
+    try std.testing.expectEqual(placed, e.map.placements.items.len);
+    _ = e.map.placements.pop();
+    try std.testing.expect(try e.placeGhost() != null);
+}
+
+fn fillLooks(e: *Editor) !void {
     for (0..wardrobe.max_cuts) |i| {
         var p = Placement{ .kind = .grass, .x = 0, .z = 0 };
         const own = p.tailoring.at(.blades);
@@ -1380,6 +1433,14 @@ test "an own look the shader has no room for is refused and leaves the map as it
         own.values.green = @intCast(i / 256);
         _ = try e.map.add(p);
     }
+}
+
+test "an own look the shader has no room for is refused and leaves the map as it was" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = Editor{};
+    defer e.deinit();
+    try fillLooks(&e);
     const plain = try e.map.add(.{ .kind = .grass, .x = 1, .z = 0 });
     e.select(plain, false);
     const before = (wardrobe.Looks{}).blades;

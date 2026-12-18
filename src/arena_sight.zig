@@ -163,7 +163,7 @@ test "tree sight rejects wide gaps without changing coverage at the penumbra" {
     for ([_]f32{ 0, 0.37, 1 }) |slope| {
         const ray = SightLine.init(v(-5, 0, -5 * slope), v(5, 0, 5 * slope));
         const along = v(ray.hx / ray.half_length, 0, ray.hz / ray.half_length);
-        const across = v(along.z, 0, -along.x);
+        const across = calc.rightXZ(along);
         var tree = Tree{ .x = 0, .z = 0, .scale = 1.25, .seed = 0, .snag = false };
         const support = tree.footRadius() * wood.support(along.x, along.z);
         for ([_]f32{ -3, 0, 3 }) |offset| {

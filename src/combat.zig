@@ -4,6 +4,9 @@ const V = @import("raylib").Vector3;
 const v = V.init;
 
 pub const torso_y: f32 = 0.95;
+pub const hero_height: f32 = 1.6;
+pub const hero_torso_span = [2]f32{ 0.38, 1.44 };
+pub const quake_during: f32 = 0.20;
 
 pub const Weight = struct {
     time: f32,

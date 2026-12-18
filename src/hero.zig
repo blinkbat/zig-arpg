@@ -80,6 +80,7 @@ pub const Rig = struct {
     lamp: Frame,
     lantern: bool,
     bend: Rotation,
+    lean: Rotation,
     twist: Rotation,
     head: Rotation,
     look: Rotation,
@@ -132,7 +133,11 @@ pub const Rig = struct {
         const sweep = if (parrying) (2 * calc.ease(t, hero_action.parry_open, hero_action.parry_close) - calc.ease(t, 0, hero_action.parry_open)) * parry else 0;
         const hurt = g.staggerArc();
         const fall = g.slump();
-        const bend = if (striking) stroke.bend else 0.76 * tuck + std.math.lerp(0.052 * m.forward, 0.419, run) * m.moving + 0.07 * guard - 0.15 * block - 0.22 * hurt + 0.977 * fall;
+        const lateral = @abs(m.lateral) * m.moving;
+        const sidestep = motion.Sidestep.init(m.speed);
+        const crouch = lateral * (0.10 - 0.55 * sidestep.rise(m.gait));
+        const lean = if (g.current.action == .idle) m.lateral * m.moving * (1 - m.guard * 0.55) * (0.09 + 0.035 * @sin(std.math.tau * m.gait)) else 0;
+        const bend = if (striking) stroke.bend else 0.76 * tuck + std.math.lerp(0.052 * m.forward, 0.419, run) * m.moving + crouch + 0.07 * guard - 0.15 * block - 0.22 * hurt + 0.977 * fall;
         const landing_roll = g.current.action == .roll and t >= RollFlip.end;
         const gait_blend: f32 = if (landing_roll) calc.ease(t, RollFlip.end, sim.roll_exit_end) else if (g.current.action == .idle and g.state == .playing) 1 - m.guard else 0;
         const upright_tilt = if (landing_roll) tilt - std.math.tau else tilt;
@@ -163,8 +168,9 @@ pub const Rig = struct {
             .shield_yaw = std.math.lerp(ready_shield_yaw, -0.17, guard) - 0.64 * sweep,
             .shield_pitch = std.math.lerp(ready_shield_pitch, 0.18, guard) + 0.27 * block - 0.62 * fall,
             .lamp = .{ .origin = undefined, .x = v(cx, sx, 0), .y = v(-sx * cz, cx * cz, -sz), .z = v(-sx * sz, cx * sz, cz) },
-            .lantern = g.lantern,
+            .lantern = g.traveler.lantern,
             .bend = .of(bend),
+            .lean = .of(-lean),
             .twist = .of(twist),
             .head = .of(head_pitch),
             .look = .of(look),
@@ -192,11 +198,12 @@ pub const Rig = struct {
             r.hold(carry);
             r.hand = rl.math.vector3Lerp(r.hand, v(-0.25, climb.rung(1, 3), arena.terrain.Ladder.grip_reach), climb.weight);
             const phase = climb.travel * std.math.pi / arena.terrain.Ladder.rung_spacing;
-            for (&r.folds, motion.fold_weights) |*strip, length| {
+            for (&r.folds, motion.fold_tuning) |*strip, tuning| {
+                const weight = tuning.weight;
                 for (strip, 0..) |*fold, i| {
-                    const wave = phase + 0.48 * @as(f32, @floatFromInt(i)) - 0.8 * length;
-                    fold.x += length * climb.weight * (0.055 * @sin(wave) + 0.014 * @sin(4 * g.time));
-                    fold.z -= length * climb.weight * (0.033 + 0.020 * @cos(wave));
+                    const wave = phase + 0.48 * @as(f32, @floatFromInt(i)) - 0.8 * weight;
+                    fold.x += weight * climb.weight * (0.055 * @sin(wave) + 0.014 * @sin(4 * g.time));
+                    fold.z -= weight * climb.weight * (0.033 + 0.020 * @cos(wave));
                 }
             }
         }
@@ -227,11 +234,9 @@ pub const Rig = struct {
             const knee_angle = angles.knee;
             const foot_angle = angles.foot;
             const sagittal = m.moving * @abs(m.forward);
-            const strafe = motion.strafeFoot(phase);
-            const lateral = @abs(m.lateral) * m.moving;
-            const cross = strafe.offset * m.lateral * m.moving;
-            const side_lift = motion.strafe_clear * strafe.arc * lateral;
-            const flex = sagittal * hip_angle + motion.strafeFlex(strafe, side * m.lateral < 0) * lateral + tuck * (1.15 - side * 0.49) + brace * (0.18 - side * 0.20) + (1.134 - side * 0.087) * fall;
+            const strafe = sidestep.foot(m.gait, side * m.lateral > 0);
+            const cross = side * strafe.spread * lateral;
+            const flex = sagittal * hip_angle + strafe.flex * lateral + tuck * (1.15 - side * 0.49) + brace * (0.18 - side * 0.20) + (1.134 - side * 0.087) * fall;
             const shin = flex - (sagittal * knee_angle + (1.57 + side * 0.15) * tuck + brace * 0.24 + (1.833 - side * 0.087) * fall);
             const chain = legChain(side, flex, shin, cross);
             const hip = chain.hip;
@@ -240,12 +245,18 @@ pub const Rig = struct {
             const thigh = motion.Motion.thigh_length;
             const shin_length = motion.Motion.shin_length;
             const ankle_pitch = foot_angle + std.math.lerp(shin, 0.18 * shin + upright_tilt, gait_blend);
-            leg.* = .{ .hip = hip, .knee = knee, .ankle = ankle, .pitch = sagittal * ankle_pitch + 0.65 * tuck };
+            leg.* = .{
+                .hip = hip,
+                .knee = knee,
+                .ankle = ankle,
+                .pitch = sagittal * ankle_pitch + lateral * strafe.pitch + 0.65 * tuck,
+                .turn = side * lateral * strafe.turn,
+            };
             if (g.current.action != .roll or landing_roll) {
                 const pitch = leg.pitch - tilt;
                 const sole = sole_drop * @cos(pitch) + @max(heel_length * @sin(pitch), -toe_length * @sin(pitch));
                 const walk_height = @max(sole, r.point(ankle).y - g.pos.y);
-                const goal = g.pos.y + std.math.lerp(sole + side_lift, walk_height, sagittal);
+                const goal = g.pos.y + std.math.lerp(sole, walk_height, sagittal) + strafe.lift * lateral;
                 const plant = if (landing_roll) gait_blend else 1;
                 const dy = (goal - r.point(ankle).y) * plant;
                 leg.ankle.y += dy * c;
@@ -475,6 +486,7 @@ pub const Rig = struct {
         rest.shield_yaw = ready_shield_yaw;
         rest.shield_pitch = ready_shield_pitch;
         rest.bend = .{};
+        rest.lean = .{};
         rest.twist = .{};
         rest.head = .{};
         rest.look = .{};
@@ -491,7 +503,8 @@ pub const Rig = struct {
     }
 
     fn torso(r: *const Rig, a: V) V {
-        return melee.torsoPoint(a, r.bend, r.twist, r.breath);
+        const posed = melee.torsoPoint(a, r.bend, r.twist, r.breath);
+        return if (a.y > melee.chest_pivot.y) r.lean.rollAbout(posed, melee.chest_pivot.y) else posed;
     }
 
     const hook = v(0.244, 0.946, 0.222);
@@ -1263,57 +1276,58 @@ test "hip lantern stays suspended at fixed length as the hero moves and guards" 
     try std.testing.expectEqual(r.lampCenter(), same.lampCenter());
 }
 
-test "sidestep feet close with a shallow swing and stay fixed when planted" {
+test "sidestep pushes off the trailing boot, clears the ground and lands on the leading boot" {
     const area = try arena.testArena();
     defer area.destroy();
-    for ([_]f32{ -1, 1 }) |dir| for ([_]bool{ false, true }) |guard| {
+    for ([_]f32{ -1, 1 }) |dir| for ([_]f32{ motion.guard_speed, motion.walk_speed, motion.sprint_speed }) |speed| {
         var g = sim.Game.with(.{ .pos = sim.zero, .face = v(0, 0, 1) }, area);
-        const speed = if (guard) motion.guard_speed else motion.walk_speed;
+        const guard = speed == motion.guard_speed;
         const delta = v(dir * speed * sim.tick, 0, 0);
-        const ticks = 120;
+        const ticks = sim.ticksOf(1);
         var cycles: f32 = 0;
         var last_plant: [2]?V = .{ null, null };
-        var planted_ticks: usize = 0;
-        var narrowest_gap: f32 = std.math.inf(f32);
-        var opened = false;
-        var lift: f32 = 0;
-        var front: f32 = -1;
-        var back: f32 = 1;
+        var planted_ticks = [_]usize{ 0, 0 };
+        var contacts: usize = 0;
+        var flight: f32 = 0;
+        var widest: f32 = 0;
         for (0..ticks * 2) |i| {
             const before = g.motion.gait;
             g.pos = add(g.pos, delta);
             g.motion.step(delta, g.face, g.face, true, guard, 0, @as(f32, @floatFromInt(i)) * sim.tick, sim.tick);
             if (i < ticks) continue;
             cycles += @mod(g.motion.gait - before, 1);
-            const r = @import("art.zig").Actors.init(&g, area).rig;
+            const r = @import("figure_pose.zig").heroRig(&g, area);
+            try std.testing.expect(@abs(r.lean.radians()) < 0.13);
+            const touch = g.motion.footfall(before);
+            if (touch != null) contacts += 1;
             const gap = r.legs[1].ankle.x - r.legs[0].ankle.x;
-            if (gap > 2 * hip_x) opened = true;
-            narrowest_gap = @min(narrowest_gap, gap);
-            for (r.legs, [_]f32{ -1, 1 }, 0..) |leg, side, k| {
-                if (motion.strafeFoot(g.motion.gait + @as(f32, @floatFromInt(k)) * 0.5).arc < 0.97) continue;
-                const fore = leg.ankle.z - side * ankle_fore;
-                if (side * g.motion.lateral < 0) front = @max(front, fore) else back = @min(back, fore);
-            }
-            for (r.legs, &last_plant) |leg, *previous| {
+            try std.testing.expect(gap > 0.26);
+            widest = @max(widest, gap);
+            var lowest = std.math.inf(f32);
+            for (r.legs, &last_plant, 0..) |leg, *previous, k| {
                 var clearance = std.math.inf(f32);
                 for (bootRim(leg, -sole_drop)) |p| clearance = @min(clearance, r.point(p).y - g.pos.y);
                 try std.testing.expect(clearance >= -0.003);
-                lift = @max(lift, clearance);
+                lowest = @min(lowest, clearance);
                 const foot = r.point(leg.ankle);
-                if (@abs(clearance) < 0.0001) {
-                    if (previous.*) |before_foot| {
-                        try std.testing.expectApproxEqAbs(before_foot.x, foot.x, 0.002);
-                        planted_ticks += 1;
+                const phase = if (dir * leg.hip.x < 0) 1 - g.motion.gait else g.motion.gait;
+                if (touch == std.math.sign(leg.hip.x)) try std.testing.expect(phase <= motion.Sidestep.init(speed).stance);
+                if (phase <= motion.Sidestep.init(speed).stance) {
+                    try std.testing.expectApproxEqAbs(@as(f32, 0), clearance, 0.0001);
+                    if (previous.*) |anchor| {
+                        try std.testing.expectApproxEqAbs(anchor.x, foot.x, 0.002);
+                        planted_ticks[k] += 1;
                     }
                     previous.* = foot;
                 } else previous.* = null;
             }
+            flight = @max(flight, lowest);
         }
-        try std.testing.expectApproxEqAbs(speed * ticks * sim.tick / motion.strafe_cycle, cycles, 0.015);
-        try std.testing.expect(narrowest_gap > -0.01 and narrowest_gap < 0.02 and opened);
-        try std.testing.expect(front > 0.04 and back < 0.01 and front - back < 0.36);
-        try std.testing.expectApproxEqAbs(motion.strafe_clear, lift, 0.004);
-        try std.testing.expect(@as(f32, @floatFromInt(planted_ticks)) > 0.8 * 2 * ticks * motion.strafe_stance);
+        try std.testing.expect(cycles > 1.6 and cycles < 2.6);
+        try std.testing.expect(contacts >= 3 and contacts <= 6);
+        try std.testing.expect(widest > 0.62);
+        try std.testing.expect(if (guard) flight > 0.035 and flight < 0.08 else flight > 0.09 and flight < 0.13);
+        for (planted_ticks) |count| try std.testing.expect(count >= 6);
     };
 }
 

@@ -113,8 +113,8 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         for (0..bench_frames + bench_warmup) |i| {
             const angle = @as(f32, @floatFromInt(i)) * 0.012;
             const input = hero_action.Input{ .move = if (s.walk) sim.v(@cos(angle), 0, @sin(angle)) else sim.zero, .run = s.trailed };
-            g.hp = g.stats.maxHp();
-            g.stamina = g.stats.maxStamina();
+            g.traveler.hp = g.traveler.stats.maxHp();
+            g.traveler.stamina = g.traveler.stats.maxStamina();
             var timer = try std.time.Timer.start();
             stepper.run(&g, &phase, frame_dt, input, false, null, area);
             const sim_lap = timer.lap();
@@ -136,8 +136,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
 
 fn benchmarkGame(start: sim.V, area: *arena.Arena) sim.Game {
     var g = sim.Game.with(.{ .pos = start }, area);
-    g.tips.dodge.seen = true;
-    g.tips.damage.seen = true;
+    g.traveler.tips.skipPausing();
     g.weather = if (area.hasShowers()) full_shower else .clearSkies(shot_scene.weather_seed);
     return g;
 }
@@ -174,8 +173,7 @@ test "a benchmark crowd requires a pib in pursuit" {
 fn placePursuer(foe: *sim.Foe, pos: sim.V, area: *const arena.Arena) void {
     foe.pos = pos.add(sim.v(0, foe.pos.y - foe.home.y, 0));
     foe.home = pos;
-    foe.flight_anchor = pos.y;
-    if (foe.kind == .twinned_centipede) foe.centipede_motion = sim.Centipede.init(foe, area);
+    foe.initMotion(area);
 }
 
 test "relocating a centipede for the benchmark moves its settled body" {
@@ -203,12 +201,12 @@ test "a benchmark keeps simulating after the first hit" {
     g.foes[0] = .spawn(.pib, sim.v(0, 0, -0.9));
     var stepper = Driver{};
     var phase = vision.noon;
-    const hp = g.hp;
+    const hp = g.traveler.hp;
     for (0..sim.ticksOf(1)) |_| {
-        if (g.hp < hp) break;
+        if (g.traveler.hp < hp) break;
         stepper.run(&g, &phase, sim.tick, .{}, false, null, area);
     }
-    try std.testing.expect(g.hp < hp);
+    try std.testing.expect(g.traveler.hp < hp);
     const struck = g.time;
     stepper.run(&g, &phase, sim.tick, .{}, false, null, area);
     try std.testing.expect(g.time > struck and !g.tutorialPauses());

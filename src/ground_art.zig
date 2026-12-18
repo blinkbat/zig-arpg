@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
+const calc = @import("calc.zig");
 const terrain = arena.terrain;
 const grove_mesh = @import("grove.zig");
 const canvas = @import("canvas.zig");
@@ -48,7 +49,7 @@ const cliff_color = Part.cliff.pigment();
 pub const deep_water: u24 = 0x36576a;
 pub const shallow_water = [3]f32{ 0.37, 0.55, 0.52 };
 pub const water_foam = [3]f32{ 0.49, 0.59, 0.55 };
-const ladder_color = 0x6e5539;
+const ladder_color = Part.ladder_wood.pigment();
 const base_y: f32 = -1.26;
 const plinth_inset: f32 = 0.64;
 
@@ -354,7 +355,7 @@ fn splitWall(face: []const V, point: V, inward: V, inside: *WallPolygon, outside
 
 fn meetsOpening(face: []const V, toward: V, cut: cave.OpeningCut) bool {
     if (toward.dotProduct(cut.into) != -1 or toward.dotProduct(face[0].subtract(cut.foot)) != 0) return false;
-    const across = v(cut.into.z, 0, -cut.into.x);
+    const across = calc.rightXZ(cut.into);
     var left = std.math.inf(f32);
     var right = -left;
     var bottom = left;
@@ -624,7 +625,7 @@ pub fn ground(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader
     const mesh = groundMesh(g) orelse return;
     switch (view) {
         .all => grove_mesh.drawBatches(shader, null, &.{ mesh.sheet(.tops), mesh.sheet(.walls) }, {}),
-        .ortho => grove_mesh.drawBatches(shader, view, &.{ mesh.sheet(.tops), mesh.sheet(.walls) }, {}),
+        .ortho, .perspective => grove_mesh.drawBatches(shader, view, &.{ mesh.sheet(.tops), mesh.sheet(.walls) }, {}),
         .lamp => if (mesh.sheet(.walls).items.len != 0) grove_mesh.drawBatches(shader, view, &.{mesh.sheet(.walls)}, {}),
     }
 }

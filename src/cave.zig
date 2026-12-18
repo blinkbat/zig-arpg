@@ -29,7 +29,8 @@ pub fn vinesHp(kind: world.Kind) u8 {
 }
 
 fn framePoint(foot: V, into: V, x: f32, y: f32, out: f32) V {
-    return v(foot.x + into.z * x - into.x * out, foot.y + y, foot.z - into.x * x - into.z * out);
+    const right = calc.rightXZ(into);
+    return v(foot.x + right.x * x - into.x * out, foot.y + y, foot.z + right.z * x - into.z * out);
 }
 
 pub const Site = struct {
@@ -46,6 +47,15 @@ pub const Site = struct {
 
     pub fn point(s: Site, x: f32, y: f32, out: f32) V {
         return framePoint(s.foot, s.into, x, y, out);
+    }
+
+    pub fn across(s: Site, p: V) f32 {
+        return calc.dotXZ(p.subtract(s.foot), calc.rightXZ(s.into));
+    }
+
+    fn wallFog(s: Site, p: V) rl.Vector2 {
+        const at = s.point(s.across(p), 0, edge_gap);
+        return .init(at.x, at.z);
     }
 
     pub fn target(s: Site) V {
@@ -118,6 +128,7 @@ fn fitsWall(s: Site, g: *const terrain.Ground) bool {
 pub const Pose = struct {
     at: Site,
     opacity: u8,
+    shadow_opacity: u8 = 255,
     drop: f32 = 0,
     flash: bool = false,
 };
@@ -187,15 +198,15 @@ fn drawPoint(s: Site, x: f32, y: f32, out: f32) V {
     return v(p.x, masonry.floor_y + p.y, p.z);
 }
 
-fn tri(mesh: *paper.Mesh, color: u24, alpha: u8, band: wardrobe.Band, a: V, b: V, c: V) void {
-    facet(mesh, alpha, band, .{ a, b, c }, @splat(color));
+fn tri(mesh: *paper.Mesh, color: u24, p: Pose, band: wardrobe.Band, a: V, b: V, c: V) void {
+    facet(mesh, p, band, .{ a, b, c }, @splat(color));
 }
 
-fn facet(mesh: *paper.Mesh, alpha: u8, band: wardrobe.Band, points: [3]V, colors: [3]u24) void {
+fn facet(mesh: *paper.Mesh, p: Pose, band: wardrobe.Band, points: [3]V, colors: [3]u24) void {
     const uv = [3]rl.Vector2{ .init(0.12, 0.13), .init(0.38, 0.16), .init(0.21, 0.42) };
     for (points, colors, uv) |point, color, texcoord| {
-        mesh.tint(color, alpha);
-        mesh.coveredVertex(.init(wardrobe.bandOffset(band) + texcoord.x, texcoord.y), point);
+        mesh.tint(color, p.opacity);
+        mesh.foggedVertex(.init(wardrobe.bandOffset(band) + texcoord.x, texcoord.y), point, p.at.wallFog(point), p.shadow_opacity);
     }
 }
 
@@ -221,16 +232,16 @@ pub fn mouth(p: Pose, mesh: *paper.Mesh) void {
         const j = (i + 1) % opening.len;
         const next = opening[j];
         if (j != 0) {
-            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p.opacity, band, outer[i], outer[j], lip[j]);
-            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p.opacity, band, outer[i], lip[j], lip[i]);
+            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p, band, outer[i], outer[j], lip[j]);
+            tri(mesh, rock[rng.uintLessThan(usize, rock.len)], p, band, outer[i], lip[j], lip[i]);
         }
         const shade = paper.tintHex(row.recess, 0.47);
         const next_shade = paper.tintHex(next.recess, 0.47);
-        facet(mesh, p.opacity, band, .{ lip[i], lip[j], inner[j] }, .{ row.rim, next.rim, next.recess });
-        facet(mesh, p.opacity, band, .{ lip[i], inner[j], inner[i] }, .{ row.rim, next.recess, row.recess });
-        facet(mesh, p.opacity, band, .{ inner[i], inner[j], throat[j] }, .{ row.recess, next.recess, next_shade });
-        facet(mesh, p.opacity, band, .{ inner[i], throat[j], throat[i] }, .{ row.recess, next_shade, shade });
-        facet(mesh, p.opacity, band, .{ throat[i], throat[j], dark }, .{ shade, next_shade, 0x0c0b0a });
+        facet(mesh, p, band, .{ lip[i], lip[j], inner[j] }, .{ row.rim, next.rim, next.recess });
+        facet(mesh, p, band, .{ lip[i], inner[j], inner[i] }, .{ row.rim, next.recess, row.recess });
+        facet(mesh, p, band, .{ inner[i], inner[j], throat[j] }, .{ row.recess, next.recess, next_shade });
+        facet(mesh, p, band, .{ inner[i], throat[j], throat[i] }, .{ row.recess, next_shade, shade });
+        facet(mesh, p, band, .{ throat[i], throat[j], dark }, .{ shade, next_shade, 0x0c0b0a });
     }
 }
 
@@ -262,8 +273,8 @@ pub fn vines(p: Pose, mesh: *paper.Mesh) void {
             const tip = spine[j + 1];
             const a = v(sides[j] * width_scale, 0, 0);
             const b = v(sides[j + 1] * width_scale, 0, 0);
-            tri(mesh, stem_color, p.opacity, band, vinePoint(s, root.subtract(a)), vinePoint(s, root.add(a)), vinePoint(s, tip.add(b)));
-            tri(mesh, stem_color, p.opacity, band, vinePoint(s, root.subtract(a)), vinePoint(s, tip.add(b)), vinePoint(s, tip.subtract(b)));
+            tri(mesh, stem_color, p, band, vinePoint(s, root.subtract(a)), vinePoint(s, root.add(a)), vinePoint(s, tip.add(b)));
+            tri(mesh, stem_color, p, band, vinePoint(s, root.subtract(a)), vinePoint(s, tip.add(b)), vinePoint(s, tip.subtract(b)));
             if (side == 0) continue;
             const t = calc.between(rng, 0.25, 0.68);
             const base = root.add(tip.subtract(root).scale(t));
@@ -289,11 +300,11 @@ fn leaf(p: Pose, mesh: *paper.Mesh, rng: std.Random, base: V, side: f32, width_s
     const color = if (p.flash) 0xa89b6b else tint;
     const shade = paper.tintHex(color, 0.84);
     if (side > 0) {
-        tri(mesh, color, p.opacity, band, a, upper, tip);
-        tri(mesh, shade, p.opacity, band, a, tip, lower);
+        tri(mesh, color, p, band, a, upper, tip);
+        tri(mesh, shade, p, band, a, tip, lower);
     } else {
-        tri(mesh, color, p.opacity, band, a, tip, upper);
-        tri(mesh, shade, p.opacity, band, a, lower, tip);
+        tri(mesh, color, p, band, a, tip, upper);
+        tri(mesh, shade, p, band, a, lower, tip);
     }
 }
 
@@ -341,7 +352,7 @@ test "cave geometry replays a seed and carries fade opacity into shadows" {
         .half = half_width,
         .seed = 8,
         .destination = world.no_name,
-    }, .opacity = 127 };
+    }, .opacity = 127, .shadow_opacity = 90 };
     vines(pose, &a);
     vines(pose, &b);
     try std.testing.expect(a.vertices.items.len > 100 * 3);
@@ -372,7 +383,7 @@ test "cave geometry replays a seed and carries fade opacity into shadows" {
     for ([_][]const paper.Vertex{ a.vertices.items, b.vertices.items }) |vertices| {
         for (vertices) |vertex| {
             try std.testing.expectEqual(pose.opacity, vertex.c.a);
-            try std.testing.expectEqual(paper.shadowAnchor(calc.fromByte(pose.opacity)), vertex.anchor);
+            try std.testing.expectEqual(paper.shadowAnchor(calc.fromByte(pose.shadow_opacity))[2], vertex.anchor[2]);
         }
     }
 }
@@ -412,7 +423,7 @@ test "sword swings clear vines and only cave entrances can request travel" {
 
     for ([_]hero_action.Weapon{ .sword, .poleaxe }, [_]u8{ cliff_vines_hp, cliff_vines_hp - 1 }) |weapon, left| {
         g.reset(area);
-        g.loadout.put(.right, 0, weapon);
+        g.traveler.loadout.put(.right, 0, weapon);
         const growth = g.caves.constSlice()[2].at;
         g.pos = area.grounded(growth.target().subtract(growth.into.scale(hero_action.light_reach + 0.4)));
         g.update(.{ .attack = true, .aim = growth.into }, area);

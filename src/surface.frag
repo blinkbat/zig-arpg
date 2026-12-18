@@ -10,7 +10,11 @@ uniform vec3 lightDirection;
 uniform vec3 directColor;
 uniform vec4 lightning;
 uniform int itemCount;
+uniform vec4 itemBounds;
+uniform vec4 trunkBounds;
 uniform int crystalCount;
+uniform int glowCount;
+uniform vec4 glowBounds;
 uniform int fireflyCount;
 uniform vec4 fireflyBounds;
 uniform int wakeCount;
@@ -24,6 +28,7 @@ uniform sampler2D visionMask;
 uniform vec2 visionScale;
 uniform vec3 sightCircle;
 uniform bool solidFoe;
+uniform bool wallFog;
 uniform float boulderOpacity;
 uniform bool actorDither;
 uniform bool submergedFish;
@@ -32,6 +37,7 @@ uniform vec3 eye;
 uniform vec4 viewSource;
 uniform bool terrainPass;
 uniform bool playView;
+uniform vec4 portraitCrystal;
 uniform bool figureMask;
 uniform vec4 figureBounds;
 uniform sampler2D figureDepth;
@@ -70,20 +76,23 @@ float groundTransmission(vec2 origin, vec2 at) {
     }
     // Basal flares are octagons. Match the support distances in SightLine.considerTree.
     vec2 h = abs(halfRay);
-    vec2 diagonalHalf = abs(vec2(halfRay.x + halfRay.y, halfRay.x - halfRay.y)) * diagonalScale;
-    for (int i = 0; i < trunkCount; ++i) {
-        vec3 trunk = trunkAt(i);
-        vec2 offset = mid - trunk.xy;
-        float r = trunk.z;
-        vec2 gap = abs(offset) - h - r;
-        if (max(gap.x, gap.y) >= sightSourceRadius) continue;
-        vec2 diagonals = abs(vec2(offset.x + offset.y, offset.x - offset.y)) * diagonalScale - diagonalHalf - r;
-        float support = r * (max(h.x, h.y) + trunkCorner * min(h.x, h.y));
-        float normalGap = (abs(halfRay.y * offset.x - halfRay.x * offset.y) - support) / radius;
-        float depth = -max(max(gap.x, gap.y), max(normalGap, max(diagonals.x, diagonals.y)));
-        blocked = max(blocked, fogOcclusion(depth, min(featherCap, featherRatio * r),
-                                            radius, dot(offset, axis), support / radius));
-        if (blocked >= 1.0) return 0.0;
+    if (trunkCount > 0 && all(greaterThanEqual(mid + h + sightSourceRadius, trunkBounds.xy)) &&
+        all(lessThanEqual(mid - h - sightSourceRadius, trunkBounds.zw))) {
+        vec2 diagonalHalf = abs(vec2(halfRay.x + halfRay.y, halfRay.x - halfRay.y)) * diagonalScale;
+        for (int i = 0; i < trunkCount; ++i) {
+            vec3 trunk = trunkAt(i);
+            vec2 offset = mid - trunk.xy;
+            float r = trunk.z;
+            vec2 gap = abs(offset) - h - r;
+            if (max(gap.x, gap.y) >= sightSourceRadius) continue;
+            vec2 diagonals = abs(vec2(offset.x + offset.y, offset.x - offset.y)) * diagonalScale - diagonalHalf - r;
+            float support = r * (max(h.x, h.y) + trunkCorner * min(h.x, h.y));
+            float normalGap = (abs(halfRay.y * offset.x - halfRay.x * offset.y) - support) / radius;
+            float depth = -max(max(gap.x, gap.y), max(normalGap, max(diagonals.x, diagonals.y)));
+            blocked = max(blocked, fogOcclusion(depth, min(featherCap, featherRatio * r),
+                                                radius, dot(offset, axis), support / radius));
+            if (blocked >= 1.0) return 0.0;
+        }
     }
     return 1.0 - smoothstep(0.0, 1.0, blocked);
 }
@@ -96,10 +105,11 @@ float sightRange(vec2 at, bool testFireObstacles) {
     float d = distance(at, sightCircle.xy);
     float power = sightPower(d, sightCircle.z);
     if (power < 1.0 && sightCircle.z < dayReach) {
+        float limit = sightPower(d, dayReach) * clamp((sightCircle.z - blindReach) / (lanternReach - blindReach), 0.0, 1.0);
         ivec2 run = tileFires(at);
         for (int k = run.x; k < run.x + run.y; ++k) {
             vec2 fire = brazierAt(binnedEntry(k)).xz;
-            float lamp = sightPower(d, dayReach) * sightPower(distance(at, fire), fireReach);
+            float lamp = limit * sightPower(distance(at, fire), fireReach);
             if (lamp > power) power = max(power, lamp * (testFireObstacles ? groundTransmission(fire, at) : 1.0));
         }
     }
@@ -178,18 +188,18 @@ vec4 groundSurface(vec2 p) {
     return withLevel(k, cellRise(k, c, p));
 }
 
-vec3 sampleGroundCover(int cover, vec2 p, out vec2 finish) {
+vec3 sampleGroundCover(int cover, vec4 patternUV, out vec2 finish) {
     finish = materialFinish(coverParts[cover]);
-    return groundCover(cover, p);
+    return groundCover(cover, patternUV);
 }
 
-vec3 groundCoverAt(vec3 at, out vec2 finish) {
+vec3 groundCoverAt(vec3 at, vec4 patternUV, out vec2 finish) {
     vec2 p = at.xz;
     vec2 q = (p + groundHalf) / groundCell - 0.5;
     ivec2 home = ivec2(floor(q + 0.5));
     if (groundCellInside(home) && all(notEqual(p, groundExtent))) {
         vec4 paint = coverData(home);
-        if (coverSettled(paint)) return sampleGroundCover(coverMaterial(paint), p, finish);
+        if (coverSettled(paint)) return sampleGroundCover(coverMaterial(paint), patternUV, finish);
     }
     const int span = 2 * coverRadius + 1;
     int materials[span * span];
@@ -222,7 +232,7 @@ vec3 groundCoverAt(vec3 at, out vec2 finish) {
             style = border;
         }
     }
-    if (!mixed && first >= 0) return sampleGroundCover(first, p, finish);
+    if (!mixed && first >= 0) return sampleGroundCover(first, patternUV, finish);
     vec2 bend = vec2(smoothNoise(p * 0.91 + vec2(11, 3)), smoothNoise(p * 0.91 + vec2(-7, 23))) - 0.5;
     vec2 offset = 0.44 * bend;
     float sharpness = 2.0;
@@ -230,7 +240,7 @@ vec3 groundCoverAt(vec3 at, out vec2 finish) {
     if (style == border_natural) sharpness = 5.0;
     if (style == border_straight) { offset = vec2(0); sharpness = 18.0; }
     int centre = coverRadius * span + coverRadius;
-    if (style == border_tiled && materials[centre] >= 0) return sampleGroundCover(materials[centre], p, finish);
+    if (style == border_tiled && materials[centre] >= 0) return sampleGroundCover(materials[centre], patternUV, finish);
     if (style == border_frayed) {
         offset += 0.7 * (smoothNoise(p * vec2(13, 3)) - 0.5) * vec2(0.4, 1);
         sharpness = 9.0;
@@ -257,18 +267,18 @@ vec3 groundCoverAt(vec3 at, out vec2 finish) {
         share[material] += weight;
         total += weight;
     }
-    if (total == 0.0) return sampleGroundCover(groundCoverOf(groundSurfaceCell(at.xz)), p, finish);
+    if (total == 0.0) return sampleGroundCover(groundCoverOf(groundSurfaceCell(at.xz)), patternUV, finish);
     vec3 color = vec3(0);
     finish = vec2(0);
     float sum = 0.0;
     for (int t = 0; t < coverCount; ++t) {
         if (share[t] <= 0.0) continue;
-        if (share[t] >= total) return sampleGroundCover(t, p, finish);
+        if (share[t] >= total) return sampleGroundCover(t, patternUV, finish);
         vec2 edge = mat2(0.8, 0.6, -0.6, 0.8) * p * coverEdgeScale[t] + vec2(17, 31) * float(t);
         float grain = style == border_natural ? 0.55 + 0.9 * smoothNoise(edge) : 1.0;
         float weight = pow(share[t] / total * grain, sharpness);
         vec2 coverFinish;
-        color += weight * sampleGroundCover(t, p, coverFinish);
+        color += weight * sampleGroundCover(t, patternUV, coverFinish);
         finish += weight * coverFinish;
         sum += weight;
     }
@@ -594,27 +604,35 @@ vec2 ringSlope(vec2 d, float front, float fade) {
     return d / max(r, 0.0001) * (ringProfile(r - front) * fade);
 }
 
+float wakeField(vec4 first, vec4 second, int field) {
+    return (field < 4 ? first : second)[field % 4];
+}
+
 vec3 wakeRipples(vec3 p, float footprint) {
     float resolved = ringResolved(footprint);
     vec2 slope = vec2(0.0);
     float crest = 0.0;
     if (resolved <= 0.0) return vec3(0.0);
     for (int i = 0; i < wakeCount; ++i) {
-        vec4 origin = texelFetch(mapData, ivec2(i * wakeStride, wakeRow), 0);
-        if (abs(p.y - origin.y) > wakeSheet) continue;
-        vec2 d = p.xz - origin.xz;
+        int first = i * wakeStride;
+        const int heightTexel = wake_y / 4;
+        vec4 sheet = texelFetch(mapData, ivec2(first + heightTexel, wakeRow), 0);
+        if (abs(p.y - sheet[wake_y % 4]) > wakeSheet) continue;
+        vec4 remaining = texelFetch(mapData, ivec2(first + 1 - heightTexel, wakeRow), 0);
+        vec4 a0 = heightTexel == 0 ? sheet : remaining;
+        vec4 a1 = heightTexel == 0 ? remaining : sheet;
+        vec2 d = p.xz - vec2(wakeField(a0, a1, wake_x), wakeField(a0, a1, wake_z));
         float distanceSq = dot(d, d);
-        vec4 ring = texelFetch(mapData, ivec2(i * wakeStride + 1, wakeRow), 0);
-        float radius = ring.x;
+        float radius = wakeField(a0, a1, wake_radius);
         float bound = radius * (1.0 + wakeLobes.x + wakeLobes.y) + 3.0 * rippleRing;
         if (distanceSq > bound * bound) continue;
         float a = atan(d.y, d.x);
-        float seed = origin.w;
+        float seed = wakeField(a0, a1, wake_seed);
         float front = radius * (1.0 + wakeLobes.x * sin(3.0 * a + seed) + wakeLobes.y * sin(5.0 * a + 2.0 * seed));
         float distance = sqrt(distanceSq);
         float offset = distance - front;
-        float strength = ring.y;
-        float footstep = ring.z;
+        float strength = wakeField(a0, a1, wake_strength);
+        float footstep = wakeField(a0, a1, wake_footstep);
         slope += d / max(distance, 0.0001) * (ringProfile(offset) * strength * mix(1.0, footstepSlope, footstep));
         if (footstep > 0.0) {
             float ridge = 1.0 - smoothstep(0.01, footstepWidth + 0.3 * footprint, abs(offset));
@@ -950,11 +968,25 @@ vec4 flameColor(vec2 uv, float phase) {
     return vec4(mix(vec3(1.0, 0.35, 0.06), color, core), alpha);
 }
 
+bool insideLightBounds(vec4 bounds) {
+    return all(greaterThanEqual(position.xz, bounds.xy)) && all(lessThanEqual(position.xz, bounds.zw));
+}
+
 float diffusePower(vec4 light, vec3 n, float reach, out float d2) {
     vec3 delta = light.xyz - position;
     d2 = dot(delta, delta);
     if (d2 >= reach * reach) return 0.0;
     return light.w * max(dot(n, delta), 0.0) * inversesqrt(max(d2, 0.01));
+}
+
+float portraitBlocker(vec3 foot, float radius, float height) {
+    vec2 axis = foot.xz - eye.xz;
+    float depth = dot(position.xz - eye.xz, axis) / dot(axis, axis);
+    vec3 center = mix(eye, foot + vec3(0, height * 0.5, 0), depth);
+    vec2 extent = vec2(radius, height * 0.5) * max(0.0, depth);
+    vec2 gap = vec2(length(position.xz - center.xz), abs(position.y - center.y)) - extent;
+    float edge = max(gap.x, gap.y);
+    return (1.0 - smoothstep(0.65, 1.65, edge)) * (1.0 - smoothstep(0.95, 1.02, depth));
 }
 
 void shade() {
@@ -983,6 +1015,15 @@ void shade() {
     bool cliff = landform && landTagged(cliffTag);
     bool murkwater = landform && landTagged(murkwaterTag);
     bool water = murkwater || (landform && landTagged(waterTag));
+    if (landform) uv = vec2(0.0);
+    int band = materialBand(uv);
+    vec2 grain = grainUV(uv, band);
+    vec2 grainDx = dFdx(grain), grainDy = dFdy(grain);
+    // A stone's alpha carries its cut (wardrobe.Fitting.solidAlpha); stone is always opaque.
+    int material = stone ? stoneMaterial(pigment.a) : (cliff ? cliffPart : (landform ? -1 : bandMaterial(band)));
+    int part = materialPart(material);
+    bool bakedPattern = hasSurfaceMaterialAnchor(anchor.z);
+    vec4 patternUV = patternFootprint(part, band, uv, position, facet, vec3(anchor.xy, float(bakedPattern)));
     if (mirrorPass) {
         if (position.y < waterPlane) discard;
         n = -n;
@@ -995,14 +1036,10 @@ void shade() {
             hullOpacity = mix(1.0, 0.46, smoothstep(0.025, 0.16, submerged));
         }
     }
-    if (landform) uv = vec2(0.0);
     if (landform && !cliff && !water && abs(n.y) > 0.5) {
         vec3 eased = easedGroundNormal(position.xz);
         if (eased.y > 0.0) n = eased * sign(n.y);
     }
-    int band = materialBand(uv);
-    vec2 grain = grainUV(uv, band);
-    vec2 grainDx = dFdx(grain), grainDy = dFdy(grain);
     if (submergedFish) {
         vec4 bed = groundSurface(position.xz);
         float y = position.y - floorY;
@@ -1014,17 +1051,26 @@ void shade() {
         shore = rimDistance(position.xz, depth);
         shoreWidth = fwidth(shore);
     }
-    int taggedMaterial = bandMaterial(band);
-    int taggedPart = materialPart(taggedMaterial);
-    bool plant = terrainPass && taggedPart >= 0 && partTraits[taggedPart].plant;
-    bool bakedPattern = hasSurfaceMaterialAnchor(anchor.z);
+    bool plant = terrainPass && !wallFog && !stone && !landform && part >= 0 && partTraits[part].plant;
+    bool portrait = portraitCrystal.w > 0.0;
+    if (portrait && !mirrorPass && !water) {
+        vec3 seat = vec3(sightCircle.x, portraitCrystal.y, sightCircle.y);
+        float blocker = max(portraitBlocker(seat, 0.94, 1.8), portraitBlocker(portraitCrystal.xyz, 1.08, 3.35));
+        blocker = max(blocker, 1.0 - smoothstep(3.4, 4.6, distance(position.xz, eye.xz)));
+        if (landform) blocker *= smoothstep(0.01, 0.24, position.y - seat.y);
+        ditherCoverage(1.0 - blocker);
+    } else if (plant && playView && viewSource.w > 0.0) {
+        float clearing = distance(viewSource.xz, sightCircle.xy) - 1.4;
+        ditherCoverage(smoothstep(clearing - 0.9, clearing, distance(viewSource.xz, position.xz)));
+    }
     float footing = plant && playView && !bakedPattern ? clamp(anchor.z, 0.0, 1.0) : 0.0;
     vec2 fogAt = position.xz;
     bool overStone = false;
     vec3 towardEye = viewSource.xyz - position * viewSource.w;
-    if (plant && playView) {
+    // A perspective view can look level or up, where a leaf has no floor behind it to take its fog from.
+    if (plant && playView && viewSource.w == 0.0) {
         vec3 fogEye = towardEye;
-        if (mirrorPass) fogEye.y = 2.0 * (waterPlane - position.y) * viewSource.w - fogEye.y;
+        if (mirrorPass) fogEye.y = -fogEye.y;
         overStone = plantFogPoint(position, fogEye, fogAt);
     }
     // A cliff face takes its visibility from just outside the bank.
@@ -1032,11 +1078,13 @@ void shade() {
         vec3 outward = dot(n, towardEye) < 0.0 ? -n : n;
         if (dot(outward.xz, outward.xz) > 0.01) fogAt += normalize(outward.xz) * 0.03;
     }
+    if (wallFog) fogAt = anchor.xy;
+    bool earth = landform || wallFog;
     vec2 mapUV = stone ? stoneMapUV(uv) : visionUV(fogAt);
     vec4 coverage = playView ? visionCoverage(mapUV) : vec4(1.0);
     if (playView && !solidFoe && (any(lessThan(mapUV, vec2(0))) || any(greaterThan(mapUV, vec2(1))))) discard;
     bool ground = landform && landTagged(groundTag);
-    bool floorFog = landform || (plant && !overStone);
+    bool floorFog = earth || (plant && !overStone);
     vec2 filtered = solidFoe || boulderOpacity > 0.0 ? vec2(1.0) : (floorFog ? groundSight(coverage) : objectSight(coverage));
     // floorSight is never negative; -1 marks it not yet evaluated.
     float live = -1.0;
@@ -1060,7 +1108,7 @@ void shade() {
         filtered = vec2(shown, mix(filtered.y, foot.y, footing));
         fogAt = mix(fogAt, anchor.xy, footing);
     }
-    if (!landform && (filtered.r <= 0.001 || (!terrainPass && filtered.g <= 0.001))) discard;
+    if (!earth && (filtered.r <= 0.001 || (!terrainPass && filtered.g <= 0.001))) discard;
     if (flamePass) {
         finalColor = flameColor(paperUV, pigment.r * 37.0);
         finalColor.a *= filtered.g;
@@ -1069,9 +1117,11 @@ void shade() {
     }
     float itemLight = 0.0;
     float d2;
-    for (int i = 0; i < itemCount; ++i) {
-        float power = diffusePower(texelFetch(mapData, ivec2(i, pickupLightRow), 0), n, itemReach, d2);
-        itemLight += power * lightWindow(d2, itemReach);
+    if (itemCount > 0 && insideLightBounds(itemBounds)) {
+        for (int i = 0; i < itemCount; ++i) {
+            float power = diffusePower(texelFetch(mapData, ivec2(i, pickupLightRow), 0), n, itemReach, d2);
+            itemLight += power * lightWindow(d2, itemReach);
+        }
     }
     float crystalLight = 0.0;
     float crystalSpill = 0.0;
@@ -1083,18 +1133,34 @@ void shade() {
         crystalLight += lightAttenuation(crystalPower * power * lightWindow(d2, fireRange), d2);
     }
     float fireflyLight = 0.0;
-    if (fireflyCount > 0 && all(greaterThanEqual(position.xz, fireflyBounds.xy)) && all(lessThanEqual(position.xz, fireflyBounds.zw))) {
+    if (fireflyCount > 0 && insideLightBounds(fireflyBounds)) {
         for (int i = 0; i < fireflyCount; ++i) {
             float power = diffusePower(texelFetch(mapData, ivec2(i, fireflyLightRow), 0), n, fireflyReach, d2);
             fireflyLight += fireflyPower * power * lightWindow(d2, fireflyReach);
         }
     }
-    float glowLight = itemLight + crystalSpill + 1.7 * fireflyLight;
-    if (landform && glowLight > filtered.g)
+    vec3 glow = vec3(0.0);
+    float glowSpill = 0.0;
+    if (glowCount > 0 && insideLightBounds(glowBounds)) {
+        for (int i = 0; i < glowCount; ++i) {
+            vec4 tint = texelFetch(mapData, ivec2(i * glowStride + glowTint, glowLightRow), 0);
+            vec4 source = texelFetch(mapData, ivec2(i * glowStride + glowSource, glowLightRow), 0);
+            float reach = abs(tint.a);
+            float power = diffusePower(source, n, reach, d2);
+            if (power <= 0.0) continue;
+            float lit = lightAttenuation(power * lightWindow(d2, reach), d2);
+            // A negative reach marks a light that rocks shade.
+            if (earth && tint.a < 0.0) lit *= groundTransmission(source.xz, fogAt);
+            glow += tint.rgb * lit;
+            glowSpill += lit;
+        }
+    }
+    float glowLight = itemLight + crystalSpill + 1.7 * fireflyLight + glowSpill;
+    if (earth && glowLight > filtered.g)
         filtered = max(filtered, vec2(min(1.0, glowLight) * groundTransmission(sightCircle.xy, fogAt)));
     float range = distance(fogAt, sightCircle.xy) / sightCircle.z;
     vec3 murk = ambientColor * vec3(0.35, 0.32, 0.22) * (1.0 - smoothstep(0.75, murkReach, range));
-    if (landform && filtered.r <= 0.001) {
+    if (earth && filtered.r <= 0.001) {
         finalColor = vec4(murk, 1.0);
         return;
     }
@@ -1102,7 +1168,7 @@ void shade() {
     float sight = filtered.g;
     float submerged = submergedBy(ground || cliff, fogAt);
     vec2 finish;
-    vec3 base = ground ? groundCoverAt(position, finish) : pigment.rgb;
+    vec3 base = ground ? groundCoverAt(position, patternUV, finish) : pigment.rgb;
     if (ground) {
         if (submerged <= 0.0) {
             float farAmount = smoothstep(-1.0, 1.0, clipY * gl_FragCoord.w);
@@ -1110,12 +1176,9 @@ void shade() {
         }
         base *= max(0.6, 1.0 + 0.192 * (position.y - floorY) / groundStep);
     }
-    // A stone's alpha carries its cut (wardrobe.Fitting.solidAlpha); stone is always opaque.
-    int material = stone ? stoneMaterial(pigment.a) : (cliff ? cliffPart : (landform ? -1 : taggedMaterial));
-    int part = materialPart(material);
     if (!ground) finish = materialFinish(material);
     discardSacBack(part);
-    base = partMaterial(base, material, band, uv, position, n, stone ? stoneSample : bandLocal(uv, band), vec3(anchor.xy, float(bakedPattern)));
+    base = partMaterial(base, material, part, patternUV, position, n, stone ? stoneSample : bandLocal(uv, band));
     if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
     if (boulderOpacity > 0.0) ditherCoverage(boulderOpacity);
     if (actorDither) ditherCoverage(pigment.a * (terrainPass ? 1.0 : sight));
@@ -1188,7 +1251,7 @@ void shade() {
         if (strike > 0.0) strikeVisibility = lightningVisibility(lightningSample, lightningDx, lightningDy, strike);
         lighting += flash * (0.035 + 0.14 * overhead + 0.15 * strike) + flash * (1.95 * strike * strikeVisibility * focus);
     }
-    lighting += itemColor * itemLight + crystalColor * crystalLight + fireflyColor * fireflyLight;
+    lighting += itemColor * itemLight + crystalColor * crystalLight + fireflyColor * fireflyLight + glow;
     if (lanternEnabled) lighting += firelight(lantern, n, lanternPower, true, facet);
     // Glints skip the highlight knee below, so the brightest facets reach full white.
     float reflection = water ? ofKind(reflectionGain, murkwater) * waterReflection() * (murkwater ? 1.0 - 0.8 * murkiness : 1.0) : 0.0;
@@ -1256,13 +1319,19 @@ void shade() {
         lit = mix(lit, max(lit, pigment.rgb), hot);
     }
     if (!terrainPass && band == eyeGlowBand) {
-        vec3 glow = vec3(1.0, 0.61, 0.23) * (1.0 - smoothstep(0.15, 0.85, daylight));
+        vec3 glow = paperUV.y > 0.5 * (1.0 + ownGlow) ? pigment.rgb : vec3(1.0, 0.61, 0.23) * (1.0 - smoothstep(0.15, 0.85, daylight));
         lit = mix(lit, max(lit, glow), clamp(paperUV.y, 0.0, 1.0));
     }
     // The haze fades the slab's skirt; it starts under the deepest ground, so sunken floors stay clear.
     float below = max(floorY + groundLowest - position.y - 0.7, 0.0);
     float density = below*0.22 + (playView ? max(distance(position,eye)-30.0,0.0)*0.04 : 0.0);
     lit = mix(fogColor + 0.17 * flash, lit, exp(-density));
+    if (portrait) {
+        float distanceToSeat = distance(position.xz, sightCircle.xy);
+        float depth = 1.0 - exp(-max(0.0, distanceToSeat - 4.0) * 0.073);
+        lit *= 1.0 - depth * mix(0.78, 0.37, daylight);
+        lit = mix(lit, fogColor, depth * depth);
+    }
     if (terrainPass) {
         if (!mirrorPass && all(greaterThanEqual(gl_FragCoord.xy, figureBounds.xy)) && all(lessThan(gl_FragCoord.xy, figureBounds.zw))) {
             float figure = texelFetch(figureDepth, ivec2(gl_FragCoord.xy), 0).r;

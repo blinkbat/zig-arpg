@@ -6,6 +6,8 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const art = @import("art.zig");
 const scenery = @import("scenery.zig");
+const foliage_motion = @import("foliage.zig");
+const Flex = foliage_motion.Flex;
 const LampFace = stone_art.LampFace;
 const V = rl.Vector3;
 const v = V.init;
@@ -30,9 +32,10 @@ const Part = wardrobe.Part;
 const gl = rl.gl;
 const paper = @import("paper.zig");
 pub const Vertex = paper.Vertex;
-pub const Item = struct { center: V, radius: f32, first: u32, count: u32, id: u32 = world_file.unplaced_id, hidden: bool = false, footing: ?Footing = null, joint: Joint = .whole, animated: bool = false };
+pub const Item = struct { center: V, radius: f32, sway: f32 = 0, first: u32, count: u32, id: u32 = world_file.unplaced_id, hidden: bool = false, footing: ?Footing = null, joint: Joint = .whole, animated: bool = false, cracks: u8 = 0 };
 pub const debris_pitch: f32 = 0.033;
 pub const debris_bob: f32 = 0.045;
+const debris_clearance: f32 = 0.12;
 const Joint = union(enum) { whole, segment: u8, crown: u8 };
 const max_tree_parts = 2 * trunk_mesh.max_nodes;
 const TreeParts = std.BoundedArray(Item, max_tree_parts);
@@ -40,19 +43,64 @@ pub const Footing = struct { window: terrain.Window, level: f32, sig: u64 };
 
 const Ortho = @import("render_target.zig").OrthoProjection;
 
+const Perspective = struct {
+    planes: [4]rl.Vector4,
+
+    pub fn init(m: rl.Matrix) Perspective {
+        const row = rl.Vector4.init;
+        const x = row(m.m0, m.m4, m.m8, m.m12);
+        const y = row(m.m1, m.m5, m.m9, m.m13);
+        const w = row(m.m3, m.m7, m.m11, m.m15);
+        var result = Perspective{ .planes = .{ w.add(x), w.subtract(x), w.add(y), w.subtract(y) } };
+        for (&result.planes) |*plane| {
+            const length = vec.vector3Length(v(plane.x, plane.y, plane.z));
+            plane.* = plane.scale(1 / length);
+        }
+        return result;
+    }
+
+    fn seesSphere(projection: *const Perspective, center: V, radius: f32) bool {
+        for (projection.planes) |plane| {
+            if (vec.vector3DotProduct(v(plane.x, plane.y, plane.z), center) + plane.w < -radius) return false;
+        }
+        return true;
+    }
+};
+
 pub const View = union(enum) {
     all,
     ortho: Ortho,
+    perspective: Perspective,
     lamp: LampFace,
 
     pub fn sees(view: View, item: Item) bool {
-        return switch (view) {
+        const radius = if (view == .ortho or view == .perspective) item.radius + item.sway else item.radius;
+        return view.seesSphere(item.center, radius);
+    }
+
+    pub fn seesSphere(view: *const View, center: V, radius: f32) bool {
+        return switch (view.*) {
             .all => true,
-            .ortho => |*projection| Ortho.seesSphere(projection, item.center, item.radius),
-            .lamp => |face| face.sees(item.center, item.radius),
+            .ortho => |*projection| Ortho.seesSphere(projection, center, radius),
+            .perspective => |*projection| projection.seesSphere(center, radius),
+            .lamp => |face| face.sees(center, radius),
         };
     }
 };
+
+test "portrait and reflected views keep swaying edges and reject scenery behind the eye" {
+    const projection = vec.matrixPerspective(std.math.pi / 2.0, 2, 0.1, 100);
+    const view = View{ .perspective = .init(projection) };
+    const reflection = vec.matrixMultiply(vec.matrixScale(1, -1, 1), vec.matrixTranslate(0, 4, 0));
+    const mirror = View{ .perspective = .init(vec.matrixMultiply(reflection, projection)) };
+    try std.testing.expect(view.seesSphere(v(8, 0, -4), 0.1));
+    try std.testing.expect(!view.seesSphere(v(9, 0, -4), 0.1));
+    try std.testing.expect(!view.seesSphere(v(0, 0, 2), 0.1));
+    const item = Item{ .center = v(0, 5, -4), .radius = 0.2, .sway = 0.6, .first = 0, .count = 1 };
+    try std.testing.expect(!view.seesSphere(item.center, item.radius));
+    try std.testing.expect(view.sees(item));
+    try std.testing.expect(mirror.seesSphere(item.center, item.radius));
+}
 
 test "orthographic culling keeps distant and edge-straddling items inside a wide view" {
     const projection = rl.math.matrixOrtho(-40, 40, -8, 8, 0.1, 100);
@@ -65,6 +113,9 @@ test "orthographic culling keeps distant and edge-straddling items inside a wide
     try std.testing.expect(!view.sees(item));
     item.center = v(0, 9.5, -1);
     try std.testing.expect(!view.sees(item));
+    item.sway = 1;
+    try std.testing.expect(view.sees(item));
+    try std.testing.expect(!view.seesSphere(item.center, item.radius));
 }
 
 pub const Batch = struct {
@@ -119,9 +170,9 @@ pub fn SeenRuns(comptime Selection: type) type {
             var run: ?paper.Run = null;
             while (r.next_item < r.items.len) {
                 const index = r.next_item;
-                const item = r.items[index];
+                const item = &r.items[index];
                 r.next_item += 1;
-                if (!item.hidden and (Selection == void or r.selection.includes(index)) and r.view.sees(item)) {
+                if (!item.hidden and (Selection == void or r.selection.includes(index)) and r.view.sees(item.*)) {
                     if (run) |*open| open.count += item.count else run = .{ .first = item.first, .count = item.count };
                 } else if (run != null) return run;
             }
@@ -167,6 +218,13 @@ pub const Mesh = struct {
             const first = b.list.items.len;
             b.fitting = cuts.fitting(raw);
             try items.append(gpa, try emit(&b, raw, ground, first) orelse continue);
+            if (comptime kind == .falling) for (scenery.fissuresShown(raw.brittle, 0)..scenery.fissuresShown(raw.brittle, raw.brittle -| 1)) |line| {
+                const opened = b.list.items.len;
+                placeFissure(&b, ground.seat(raw), line, .world);
+                var item = b.item(opened, raw.id);
+                item.cracks = @intCast(line + 1 - scenery.fissuresShown(raw.brittle, 0));
+                try items.append(gpa, item);
+            };
         }
         if (b.failed) return error.OutOfMemory;
         return Batch.take(&b.list, &items);
@@ -216,7 +274,7 @@ pub const Mesh = struct {
             }
             const motion = -floating.z;
             item.animated = true;
-            item.radius += @max(0.12 * p.scale, debris_bob * motion + debris_pitch * @min(motion, 1) * arm);
+            item.radius += @max(debris_clearance * p.scale, debris_bob * motion + debris_pitch * @min(motion, 1) * arm);
         }
         return item;
     }
@@ -432,7 +490,7 @@ pub const Mesh = struct {
         if (list.len != 0) drawBatches(shader, view, list.constSlice(), {});
     }
 
-    pub const BoulderPose = struct { id: u32 = 0, transform: ?rl.Matrix = null, opacity: f32 = 1, rolling: bool = false };
+    pub const BoulderPose = struct { id: u32 = 0, transform: ?rl.Matrix = null, opacity: f32 = 1, rolling: bool = false, cracks: u8 = 0 };
     pub const BoulderPass = union(enum) { surface: struct { model: i32, opacity: i32 }, shadow: art.ShadowUniforms };
 
     pub fn drawMovingShadows(m: *const Mesh, shader: rl.Shader, view: View, poses: []const BoulderPose, uniforms: art.ShadowUniforms) void {
@@ -455,7 +513,7 @@ pub const Mesh = struct {
         for (batch.items) |*item| {
             while (next < poses.len and poses[next].id < item.id) next += 1;
             const pose = if (next < poses.len and poses[next].id == item.id) poses[next] else BoulderPose{};
-            if (item.hidden or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
+            if (item.hidden or item.cracks > pose.cracks or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
             const model = pose.transform orelse rl.math.matrixTranslate(0, arena.DropBoulder.height, 0);
             var lifted = item.*;
             lifted.center = rl.math.vector3Transform(item.center, model);
@@ -589,7 +647,7 @@ fn batchOf(kind: world_file.Kind) ?BatchKind {
 }
 
 fn batchOfPlacement(p: *const world_file.Placement) ?BatchKind {
-    return if (p.isDropBoulder()) .falling else batchOf(p.kind);
+    return if (p.isLooseBoulder()) .falling else batchOf(p.kind);
 }
 
 pub fn castsShadow(kind: world_file.Kind) bool {
@@ -627,6 +685,7 @@ pub const Specimen = struct {
         errdefer b.list.deinit(gpa);
         switch (kind) {
             .tree, .snag => b.tree(specimenTree(kind == .snag)),
+            .mother_lantern => unreachable,
             .flowers => placeScenery(&b, .{ .kind = .flowers, .x = 0, .z = 0, .seed = preview_seed }, .local),
             .grass => {
                 var prng = Random.DefaultPrng.init(preview_seed);
@@ -667,6 +726,8 @@ const Builder = struct {
     sample: [2]u8 = wardrobe.neutral_sample,
     leaf_sample: [2]u8 = wardrobe.neutral_sample,
     detail: ?Item = null,
+    // Where the stem being built is held.
+    root: V = v(0, 0, 0),
     list: std.ArrayListUnmanaged(Vertex) = .{},
     anchor_rim: std.ArrayListUnmanaged([2]f32) = .{},
     failed: bool = false,
@@ -680,7 +741,9 @@ const Builder = struct {
         const parts = b.treeParts(t);
         const transforms = treeMatrices(t, b.recipes, parts.constSlice());
         for (parts.constSlice(), transforms.constSlice()) |part, matrix| {
-            for (b.list.items[part.first..][0..part.count]) |*vertex| vertex.p = vec.vector3Transform(vertex.p, matrix);
+            for (b.list.items[part.first..][0..part.count]) |*vertex| {
+                vertex.p = vec.vector3Transform(vertex.p, matrix);
+            }
         }
         if (b.detail) |d| b.detail = b.span(d.first, d.count);
     }
@@ -718,10 +781,22 @@ const Builder = struct {
         };
     }
 
+    fn bendFrom(b: *Builder, first: usize, flex: Flex) void {
+        flex.apply(b.list.items[first..]);
+    }
+
+    fn limbTri(b: *Builder, a: V, p: V, q: V, color: Color, arms: [3]f32) void {
+        const first = b.list.items.len;
+        b.tri(a, p, q, color);
+        if (b.failed) return;
+        for (b.list.items[first..], arms) |*vertex, arm| vertex.arm = arm;
+    }
+
     const quad = paper.quad;
     const join = paper.join;
     const strip = paper.strip;
     const fan = paper.fan;
+    const fanReversed = paper.fanReversed;
 
     fn toOwned(b: *Builder) ![]Vertex {
         if (b.failed) return error.OutOfMemory;
@@ -851,11 +926,13 @@ pub fn itemOver(list: []const Vertex, first: usize, count: usize) Item {
     const run = list[first..][0..count];
     var lo = run[0].p;
     var hi = run[0].p;
-    for (run) |vertex| {
+    var sway: f32 = 0;
+    for (run) |*vertex| {
+        sway = @max(sway, foliage_motion.travel(vertex));
         lo = vec.vector3Min(lo, vertex.p);
         hi = vec.vector3Max(hi, vertex.p);
     }
-    return .{ .center = vec.vector3Lerp(lo, hi, 0.5), .radius = 0.5 * vec.vector3Distance(lo, hi), .first = @intCast(first), .count = @intCast(count) };
+    return .{ .center = vec.vector3Lerp(lo, hi, 0.5), .radius = 0.5 * vec.vector3Distance(lo, hi), .sway = sway, .first = @intCast(first), .count = @intCast(count) };
 }
 
 const shade = paper.tint;
@@ -890,8 +967,9 @@ fn drawTrunk(b: *Builder, limb: *const Limb, color: Color, parts: *TreeParts) vo
 }
 
 // Rings are carried along the limb so consecutive bands never twist.
-fn tube(b: *Builder, limb: *const Limb, comptime sides: usize, color: Color, pointed: bool) void {
+fn tube(b: *Builder, limb: *const Limb, comptime sides: usize, color: Color, pointed: bool, flex: ?Flex) void {
     var previous: [sides]V = undefined;
+    var prior_arm: f32 = 0;
     var axis = limb.direction(0);
     var u = vec.vector3Negate(paper.basis(axis, v(0, 1, 0), 0.9).x);
     const last = if (pointed) limb.len - 1 else limb.len;
@@ -907,10 +985,29 @@ fn tube(b: *Builder, limb: *const Limb, comptime sides: usize, color: Color, poi
             const a = tau * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(sides));
             p.* = vec.vector3Add(node.p, vec.vector3Add(vec.vector3Scale(u, @cos(a) * node.r), vec.vector3Scale(w, @sin(a) * node.r)));
         }
-        if (i > 0) b.join(&previous, &ring, shade(color, 0.92 + 0.08 * @as(f32, @floatFromInt(i % 2))));
+        const arm = if (flex) |f| f.arm(node.p) else 0;
+        const tint = shade(color, 0.92 + 0.08 * @as(f32, @floatFromInt(i % 2)));
+        for (0..sides) |k| {
+            const j = (k + 1) % sides;
+            if (i == 0) {
+                b.limbTri(node.p, ring[j], ring[k], color, @splat(arm));
+            } else {
+                b.limbTri(previous[k], previous[j], ring[j], tint, .{ prior_arm, prior_arm, arm });
+                b.limbTri(previous[k], ring[j], ring[k], tint, .{ prior_arm, arm, arm });
+            }
+        }
         previous = ring;
+        prior_arm = arm;
     }
-    b.fan(limb.tip(), &previous, color);
+    const tip_arm = if (flex) |f| f.arm(limb.tip()) else 0;
+    for (previous, 0..) |p, k| b.limbTri(limb.tip(), p, previous[(k + 1) % sides], color, .{ tip_arm, prior_arm, prior_arm });
+}
+
+// A tube that bends toward its tip, for whatever hangs from it.
+fn drawLimb(b: *Builder, l: *const Limb, comptime sides: usize, color: Color, pointed: bool, hold: f32) Flex {
+    const flex = Flex.limb(l, hold);
+    tube(b, l, sides, color, pointed, flex);
+    return flex;
 }
 
 fn grow(r: Random, from: V, start: V, length: f32, segments: usize, r0: f32, r1: f32, bend: f32, kink: f32, rise: f32) Limb {
@@ -932,7 +1029,7 @@ fn grow(r: Random, from: V, start: V, length: f32, segments: usize, r0: f32, r1:
 }
 
 // `r` is the stream later limbs follow, so its draws stay fixed; `look` varies only this lump's shape.
-fn lump(comptime build_mesh: bool, b: *Builder, r: Random, look: Random, center: V, radius: f32, base_height: f32, color: Color) void {
+fn lump(comptime build_mesh: bool, b: *Builder, r: Random, look: Random, at: V, center: V, radius: f32, base_height: f32, color: Color, flex: Flex) void {
     const corners = 6;
     const sides = 2 * corners;
     const corner_cut = 0.10;
@@ -962,8 +1059,18 @@ fn lump(comptime build_mesh: bool, b: *Builder, r: Random, look: Random, center:
     }
     const top = v(center.x + between(r, -0.15, 0.15) * radius, center.y + height, center.z + between(r, -0.15, 0.15) * radius);
     if (!build_mesh) return;
+    if (at.x != center.x or at.z != center.z) {
+        var stalk = Limb{};
+        stalk.add(at, radius * 0.05);
+        stalk.add(v(center.x, center.y + 0.32 * height, center.z), 0);
+        b.part = .bark;
+        tube(b, &stalk, 3, Part.bark.color(), true, flex);
+        b.part = .leaves;
+    }
+    const first = b.list.items.len;
+    defer b.bendFrom(first, flex);
     const bottom = v(center.x, center.y - 0.02, center.z);
-    for (0..sides) |k| b.tri(bottom, rings[0][(k + 1) % sides], rings[0][k], shade(color, 0.8));
+    b.fanReversed(bottom, &rings[0], shade(color, 0.8));
     b.join(&rings[0], &rings[1], shade(color, 0.94));
     b.join(&rings[1], &rings[2], color);
     b.fan(top, &rings[2], toward(color, Color.white, 0.06));
@@ -973,7 +1080,8 @@ fn leafTone(color: Color, warmth: f32) Color {
     return toward(color, if (warmth < 0.5) Color.init(76, 112, 108, 255) else Color.init(185, 159, 78, 255), 0.23 * @abs(2 * warmth - 1));
 }
 
-fn pad(comptime build_mesh: bool, b: *Builder, r: Random, at: V, size: f32, leaves: Color) void {
+fn pad(comptime build_mesh: bool, b: *Builder, r: Random, flex: Flex, size: f32, leaves: Color) void {
+    const at = flex.root;
     const previous = b.part;
     b.part = .leaves;
     defer b.part = previous;
@@ -988,12 +1096,12 @@ fn pad(comptime build_mesh: bool, b: *Builder, r: Random, at: V, size: f32, leav
         const jitter = between(r, -0.08, 0.1);
         const tint = between(r, 0.9, 1.07);
         if (!build_mesh) {
-            lump(false, b, r, look, at, radius, height, leaves);
+            lump(false, b, r, look, at, at, radius, height, leaves, flex);
             continue;
         }
         const grown = radius * between(look, 0.8, 1.25);
         const center = v(at.x + @cos(angle) * offset, at.y - 0.18 * height + (if (i == 0) 0 else jitter), at.z + @sin(angle) * offset);
-        lump(true, b, r, look, center, grown, height * grown / radius, leafTone(shade(leaves, tint * between(look, 0.92, 1.08)), look.float(f32)));
+        lump(true, b, r, look, at, center, grown, height * grown / radius, leafTone(shade(leaves, tint * between(look, 0.92, 1.08)), look.float(f32)), flex);
     }
     if (!build_mesh) return;
     for (0..look.uintLessThan(usize, 3)) |_| {
@@ -1001,17 +1109,19 @@ fn pad(comptime build_mesh: bool, b: *Builder, r: Random, at: V, size: f32, leav
         const offset = size * between(look, 0.35, 0.7);
         const radius = size * between(look, 0.3, 0.55);
         const center = v(at.x + @cos(angle) * offset, at.y + size * between(look, -0.25, 0.12), at.z + @sin(angle) * offset);
-        lump(true, b, look, look, center, radius, radius * between(look, 0.36, 0.56), leafTone(shade(leaves, between(look, 0.84, 1.1)), look.float(f32)));
+        lump(true, b, look, look, at, center, radius, radius * between(look, 0.36, 0.56), leafTone(shade(leaves, between(look, 0.84, 1.1)), look.float(f32)), flex);
     }
 }
 
 const Profile = struct { along: f32, width: f32 };
-fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r: Random) void {
+fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r: Random, flex: Flex) void {
     const shape = b.recipes.tree.leaf_shape;
     if (shape == .pads) {
         const center = paper.along(at, headingFromX(angle, lift), length * 0.43);
-        return lump(true, b, r, r, center, length * 0.47, length * 0.20, color);
+        return lump(true, b, r, r, at, center, length * 0.47, length * 0.20, color, flex);
     }
+    const first = b.list.items.len;
+    defer b.bendFrom(first, flex);
     const outline: []const Profile = switch (shape) {
         .oval => &.{ .{ .along = 0.18, .width = 0.21 }, .{ .along = 0.47, .width = 0.33 }, .{ .along = 0.77, .width = 0.23 } },
         .lance => &.{ .{ .along = 0.22, .width = 0.13 }, .{ .along = 0.55, .width = 0.11 }, .{ .along = 0.82, .width = 0.05 } },
@@ -1050,7 +1160,8 @@ fn leaf(b: *Builder, at: V, angle: f32, length: f32, lift: f32, color: Color, r:
     b.tri(ridge, tip, right, light);
 }
 
-fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: Color) void {
+fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: Color, hold: f32) void {
+    const flex = Flex.leaves(at, hold, base_size);
     const style = b.recipes.tree;
     const size = base_size * switch (style.leaf_size) {
         .small => @as(f32, 0.65),
@@ -1058,9 +1169,9 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
         .large => 1.45,
     };
     if (style.leaf_shape == .pads and style.arrangement == .tip_cluster and style.fullness == .natural)
-        return pad(true, b, r, at, size, leaves);
+        return pad(true, b, r, flex, size, leaves);
     // Advance the original pad's random stream so leaf edits cannot move later limbs.
-    pad(false, b, r, at, size, leaves);
+    pad(false, b, r, flex, size, leaves);
     var prng = b.nextShoot();
     const rng = prng.random();
     const angle = if (@abs(direction.y) > 0.9) rng.float(f32) * tau else azimuthFromX(direction);
@@ -1076,18 +1187,21 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
         .whorled => 3,
         else => 1,
     };
+    var stem = Limb{};
     if (!clustered) {
-        var stem = Limb{};
         stem.add(at, base_size * 0.04);
-        stem.add(vec.vector3Add(at, axis), base_size * 0.012);
-        tube(b, &stem, 3, Part.bark.color(), false);
+        for (1..nodes + 1) |i| {
+            const u = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(nodes));
+            stem.add(paper.along(at, axis, u), base_size * std.math.lerp(@as(f32, 0.04), 0.012, u));
+        }
+        tube(b, &stem, 3, Part.bark.color(), false, flex);
     }
     const previous = b.part;
     b.part = .leaves;
     defer b.part = previous;
     for (0..nodes) |i| {
         const u = @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(nodes));
-        const base = if (clustered) at else paper.along(at, axis, u);
+        const base = if (clustered) at else stem.nodes[i + 1].p;
         for (0..per_node) |j| {
             const yaw = angle + switch (style.arrangement) {
                 .tip_cluster => tau * u,
@@ -1097,7 +1211,7 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
             } + between(rng, -0.12, 0.12);
             const lift = between(rng, 0.02, 0.44) - (if (style.crown == .weeping) @as(f32, 0.65) else 0);
             const length = size * between(rng, 0.9, 1.25) * (if (clustered) @as(f32, 1.45) else 1.05 - 0.32 * u);
-            leaf(b, base, yaw, length, lift, leafTone(shade(leaves, between(rng, 0.86, 1.08)), rng.float(f32)), rng);
+            leaf(b, base, yaw, length, lift, leafTone(shade(leaves, between(rng, 0.86, 1.08)), rng.float(f32)), rng, flex);
         }
     }
 }
@@ -1130,7 +1244,7 @@ fn leafy(b: *Builder, trunk: Limb, lean: f32, r: Random, parts: *TreeParts) void
     const bark = Part.bark.color();
     const leaves = Part.leaves.color();
     const tip_first = b.list.items.len;
-    foliage(b, r, v(0, 0, 0), trunk.direction(trunk.len - 1), between(r, 0.72, 0.88), leaves);
+    foliage(b, r, v(0, 0, 0), trunk.direction(trunk.len - 1), between(r, 0.72, 0.88), leaves, 0);
     b.finishPart(parts, tip_first, .{ .crown = @intCast(segments) });
     var spin = r.float(f32) * tau;
     for (2..segments) |i| {
@@ -1146,16 +1260,16 @@ fn leafy(b: *Builder, trunk: Limb, lean: f32, r: Random, parts: *TreeParts) void
             const reach = between(r, 1.3, 2.0) * (1.25 - 0.1 * @as(f32, @floatFromInt(i)));
             var branch = grow(r, v(0, 0, 0), headingFromX(spin, between(r, 0.15, 0.45)), reach, 3, node.r * 0.55, 0.035, 0.25, 0, 0.16);
             crownLimb(&branch, style);
-            tube(b, &branch, 4, bark, false);
+            const flex = drawLimb(b, &branch, 4, bark, false, 0);
             const first = b.list.items.len;
-            foliage(b, r, branch.tip(), branch.direction(branch.len - 1), between(r, 0.55, 0.75), leaves);
+            foliage(b, r, branch.tip(), branch.direction(branch.len - 1), between(r, 0.55, 0.75), leaves, flex.arm(branch.tip()));
             if (b.detail == null) b.detail = b.close(first);
             if (r.float(f32) < 0.45) {
                 const mid = branch.nodes[1];
                 var twig = grow(r, mid.p, headingFromX(spin + between(r, 0.6, 1.1) * (if (r.boolean()) @as(f32, 1) else -1), 0.45), reach * 0.55, 2, mid.r * 0.6, 0.025, 0.25, 0, 0.2);
                 crownLimb(&twig, style);
-                tube(b, &twig, 3, bark, false);
-                foliage(b, r, twig.tip(), twig.direction(twig.len - 1), between(r, 0.4, 0.55), leaves);
+                const twig_flex = drawLimb(b, &twig, 3, bark, false, flex.arm(mid.p));
+                foliage(b, r, twig.tip(), twig.direction(twig.len - 1), between(r, 0.4, 0.55), leaves, twig_flex.arm(twig.tip()));
             }
         }
         b.finishPart(parts, branch_first, .{ .crown = @intCast(i) });
@@ -1173,6 +1287,7 @@ fn snag(b: *Builder, trunk: Limb, radius: f32, r: Random, parts: *TreeParts) voi
         spin += tau / @as(f32, @floatFromInt(roots)) + between(r, -0.4, 0.4);
         const from = v(@cos(spin) * radius * 0.6, 0.3, @sin(spin) * radius * 0.6);
         var root = Limb{};
+        root.add(v(0, 0.15, 0), radius * 0.35);
         root.add(from, radius * 0.45);
         const reach = between(r, 0.5, 0.95);
         var bend = spin;
@@ -1182,7 +1297,7 @@ fn snag(b: *Builder, trunk: Limb, radius: f32, r: Random, parts: *TreeParts) voi
             const lift = if (k == 3) 0.015 else between(r, 0.03, 0.12) * @as(f32, @floatFromInt(3 - k));
             root.add(v(from.x + @cos(bend) * along, lift, from.z + @sin(bend) * along), radius * std.math.lerp(0.45, 0.04, @as(f32, @floatFromInt(k)) / 3));
         }
-        for (root.nodes[0..root.len]) |*node| switch (style.roots) {
+        for (root.nodes[1..root.len]) |*node| switch (style.roots) {
             .natural => {},
             .buttressed => {
                 node.r *= 1.8;
@@ -1193,7 +1308,7 @@ fn snag(b: *Builder, trunk: Limb, radius: f32, r: Random, parts: *TreeParts) voi
                 node.p.y *= 0.55;
             },
         };
-        tube(b, &root, 4, shade(wood, 0.9), true);
+        tube(b, &root, 4, shade(wood, 0.9), true, null);
     }
     b.finishPart(parts, root_first, .{ .crown = 0 });
     const tip_first = b.list.items.len;
@@ -1221,11 +1336,11 @@ fn snag(b: *Builder, trunk: Limb, radius: f32, r: Random, parts: *TreeParts) voi
                 .reaching => shapeLimb(&branch, 1.15, 0.85),
                 .drooping => shapeLimb(&branch, 1.15, -0.9),
             }
-            tube(b, &branch, 4, wood, true);
+            const flex = drawLimb(b, &branch, 4, wood, true, 0);
             if (r.float(f32) < 0.6) {
                 const mid = branch.nodes[2];
                 const twig = grow(r, mid.p, headingFromX(spin + between(r, 0.5, 1.0) * (if (r.boolean()) @as(f32, 1) else -1), 0.7), reach * 0.45, 3, mid.r * 0.7, 0.01, 0.3, 0.4, 0.15);
-                tube(b, &twig, 3, wood, true);
+                _ = drawLimb(b, &twig, 3, wood, true, flex.arm(mid.p));
             }
         }
         b.finishPart(parts, branch_first, .{ .crown = @intCast(i) });
@@ -1241,7 +1356,7 @@ fn prongs(comptime build_mesh: bool, b: *Builder, r: Random, crown: @FieldType(g
     for (0..count) |_| {
         spin.* += tau / @as(f32, @floatFromInt(count)) + between(r, -0.5, 0.5);
         const prong = grow(r, at, headingFromX(spin.*, between(r, 0.95, 1.3)), between(r, 0.6, 1.1), 4, radius * 0.8, 0.012, 0.3, 0.35, 0.02);
-        if (build_mesh) tube(b, &prong, 4, Part.wood.color(), true);
+        if (build_mesh) _ = drawLimb(b, &prong, 4, Part.wood.color(), true, 0);
     }
 }
 
@@ -1278,14 +1393,21 @@ pub fn baked(kind: world_file.Kind) bool {
 
 pub fn floatingAnchor(raw: world_file.Placement, seated: world_file.Placement, ground: *const terrain.Ground) V {
     const clearance = seated.lift - (raw.lift + ground.rise(raw.x, raw.z));
-    const motion = @min(seated.scale, clearance / 0.12);
+    const motion = @min(seated.scale, clearance / debris_clearance);
     return if (motion > 0) v(raw.x, raw.z, -motion) else v(0, 0, 0);
 }
 
 pub fn localBatch(p: world_file.Placement, recipes: gen.Recipes, fitting: wardrobe.Fitting) !Batch {
     var b = Builder{ .recipes = recipes, .fitting = fitting };
     errdefer b.list.deinit(gpa);
-    const local = world_file.Placement{ .kind = p.kind, .x = 0, .z = 0, .seed = p.seed, .shape = p.shape, .style = p.style };
+    var local = p;
+    local.x = 0;
+    local.z = 0;
+    local.yaw = 0;
+    local.lean = 0;
+    local.lean_dir = 0;
+    local.scale = 1;
+    local.lift = 0;
     var parts = TreeParts{};
     switch (batchOf(p.kind) orelse unreachable) {
         .trees => parts = b.treeParts(arena.treeOf(local)),
@@ -1424,12 +1546,26 @@ const ScenerySink = struct {
     placing: Placing,
     // A sight-blocking prop shades like masonry: its UVs carry the fog point inside its box.
     fog: ?arena.Block,
+    supple: bool,
+
+    pub fn stand(s: ScenerySink, root: V) void {
+        s.b.root = root;
+    }
 
     pub fn face(s: ScenerySink, part: Part, a: V, b: V, c: V, color: Color) void {
         const corners = [3]V{ s.placing.apply(a), s.placing.apply(b), s.placing.apply(c) };
         const box = s.fog orelse {
+            const first = s.b.list.items.len;
             s.b.part = part;
-            return s.b.tri(corners[0], corners[1], corners[2], color);
+            s.b.tri(corners[0], corners[1], corners[2], color);
+            if (s.supple) {
+                const root = s.placing.apply(s.b.root);
+                for (s.b.list.items[first..], [_]V{ a, b, c }) |*vertex, local| {
+                    vertex.arm = foliage_motion.standingArm(local, s.placing.scale);
+                    vertex.stem = foliage_motion.stemFrom(root, vertex.p);
+                }
+            }
+            return;
         };
         for (corners) |q| s.b.list.append(gpa, stone_art.solidVertex(q, color, box, s.b.sample, s.b.fitting, part)) catch {
             s.b.failed = true;
@@ -1437,15 +1573,64 @@ const ScenerySink = struct {
     }
 };
 
-fn placeScenery(b: *Builder, p: world_file.Placement, space: enum { world, local }) void {
+const FissureSink = struct {
+    rock: ScenerySink,
+
+    pub fn seam(s: FissureSink, piece: scenery.Seam) void {
+        const q = piece.quad(1, scenery.fissure_lift);
+        const ink = paper.tint(Part.rock.color(), 0.16);
+        s.rock.face(.rock, q[0], q[1], q[2], ink);
+        s.rock.face(.rock, q[0], q[2], q[3], ink);
+    }
+};
+
+const Space = enum { world, local };
+
+fn fogOf(p: world_file.Placement, space: Space) @FieldType(ScenerySink, "fog") {
+    return if (space == .world and scenery.hidesSight(p.kind)) scenery.block(p) else null;
+}
+
+fn placeFissure(b: *Builder, p: world_file.Placement, line: usize, space: Space) void {
+    scenery.fissure(p.seed, p.isRound(), line, FissureSink{ .rock = .{ .b = b, .placing = .of(p), .fog = fogOf(p, space), .supple = false } });
+}
+
+// With the cracks a brittle rock starts with.
+fn placeScenery(b: *Builder, p: world_file.Placement, space: Space) void {
     b.sample = stone_art.variationSample(p.seed);
-    const fog = if (space == .world and scenery.hidesSight(p.kind)) scenery.block(p) else null;
-    scenery.build(p.kind, p.seed, b.recipes.with(p.style).flowers, ScenerySink{ .b = b, .placing = .of(p), .fog = fog });
+    const fog = fogOf(p, space);
+    scenery.build(p.kind, p.seed, p.isRound(), b.recipes.with(p.style).flowers, ScenerySink{ .b = b, .placing = .of(p), .fog = fog, .supple = foliage_motion.supple(p.kind) });
+    for (0..scenery.fissuresShown(p.brittle, 0)) |line| placeFissure(b, p, line, space);
+}
+
+pub fn treeArm(p: world_file.Placement) !f32 {
+    var b = Builder{};
+    defer b.list.deinit(gpa);
+    b.tree(arena.treeOf(p));
+    if (b.failed) return error.OutOfMemory;
+    var most: f32 = 0;
+    for (b.list.items) |vertex| most = @max(most, vertex.arm);
+    return most;
 }
 
 pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
     var b = Builder{};
     defer b.list.deinit(gpa);
+    if (model == .mushrooms) {
+        for ([_]world_file.Placement{
+            .{ .kind = .tablecap, .x = -2.1, .z = -0.6, .yaw = 120, .seed = preview_seed },
+            .{ .kind = .bellcap, .x = 0.1, .z = -1.0, .yaw = 80, .seed = preview_seed },
+            .{ .kind = .broadcap, .x = 2.15, .z = -0.55, .yaw = 240, .seed = preview_seed },
+            .{ .kind = .shelf_fungus, .x = -1.45, .z = 1.0, .scale = 1.2, .seed = preview_seed },
+            .{ .kind = .puffballs, .x = -0.1, .z = 1.4, .scale = 1.4, .seed = preview_seed },
+            .{ .kind = .mushroom_cluster, .x = 1.02, .z = 0.95, .seed = preview_seed },
+        }) |p| placeScenery(&b, p, .local);
+    } else placeSceneryPreview(&b, model);
+    const vertices = try b.toOwned();
+    defer gpa.free(vertices);
+    return paper.loadVertexArray(vertices.ptr, vertices.len, false);
+}
+
+fn placeSceneryPreview(b: *Builder, model: wardrobe.Model) void {
     const kinds = model.sceneryKinds();
     var width: f32 = 0;
     for (kinds) |kind| width += 3 * scenery.extents(kind).reach;
@@ -1453,12 +1638,9 @@ pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
     for (kinds) |kind| {
         const reach = 1.5 * scenery.extents(kind).reach;
         const yaw: f32 = if (kind == .shipwreck) -59 else 0;
-        placeScenery(&b, .{ .kind = kind, .x = x + reach, .z = 0, .yaw = yaw, .seed = preview_seed }, .local);
+        placeScenery(b, .{ .kind = kind, .x = x + reach, .z = 0, .yaw = yaw, .seed = preview_seed }, .local);
         x += 2 * reach;
     }
-    const vertices = try b.toOwned();
-    defer gpa.free(vertices);
-    return paper.loadVertexArray(vertices.ptr, vertices.len, false);
 }
 
 fn placeTuft(b: *Builder, p: world_file.Placement) void {
@@ -1467,7 +1649,13 @@ fn placeTuft(b: *Builder, p: world_file.Placement) void {
     const first = b.list.items.len;
     tuft(false, b, &prng, v(0, arena.floor_y, 0), Part.blades.color());
     const placing = Placing.of(p);
-    for (b.list.items[first..]) |*vertex| vertex.p = placing.apply(v(vertex.p.x, vertex.p.y - arena.floor_y, vertex.p.z));
+    for (b.list.items[first..]) |*vertex| {
+        const local = v(vertex.p.x, vertex.p.y - arena.floor_y, vertex.p.z);
+        const root = placing.apply(v(local.x - vertex.stem[0], 0, local.z - vertex.stem[2]));
+        vertex.arm = foliage_motion.standingArm(local, placing.scale);
+        vertex.p = placing.apply(local);
+        vertex.stem = foliage_motion.stemFrom(root, vertex.p);
+    }
 }
 
 fn tuft(comptime shared_stream: bool, b: *Builder, layout_rng: *Random.DefaultPrng, at: V, color: Color) void {
@@ -1522,8 +1710,10 @@ fn grassBlades(comptime build_mesh: bool, b: *Builder, r: Random, at: V, color: 
         const tip = vec.vector3Add(paper.along(root, dir, length), v(out.x * 0.22 * length, -0.06 * length, out.z * 0.22 * length));
         const narrow = vec.vector3Scale(side, 0.6);
         const blade = shade(color, tint);
+        const first = b.list.items.len;
         b.quad(vec.vector3Subtract(root, side), vec.vector3Add(root, side), vec.vector3Add(mid, narrow), vec.vector3Subtract(mid, narrow), shade(blade, 0.86));
         b.tri(vec.vector3Subtract(mid, narrow), vec.vector3Add(mid, narrow), tip, blade);
+        for (b.list.items[first..]) |*vertex| vertex.stem = foliage_motion.stemFrom(root, vertex.p);
     }
 }
 
@@ -1532,6 +1722,68 @@ test "leaf tones keep their base opacity at every warmth" {
         const warmth = @as(f32, @floatFromInt(i)) / 1000;
         try std.testing.expectEqual(@as(u8, 255), leafTone(Color.init(61, 97, 43, 255), warmth).a);
     }
+}
+
+test "limbs close every edge and share the wind motion of their attachment" {
+    var b = Builder{};
+    defer b.list.deinit(gpa);
+    var limb = Limb{};
+    limb.add(v(0.3, 0.1, 0.2), 0.08);
+    limb.add(v(0.7, 0.3, 0.5), 0.05);
+    limb.add(v(0.9, 0.8, 0.6), 0.02);
+    inline for (.{ 3, 4 }) |sides| for ([_]bool{ true, false }) |pointed| {
+        b.list.clearRetainingCapacity();
+        const flex = drawLimb(&b, &limb, sides, Part.bark.color(), pointed, 0.15);
+        const vertices = b.list.items;
+        var pinned: usize = 0;
+        for (vertices, 0..) |a, i| {
+            if (vec.vector3Distance(a.p, flex.root) < 0.1) {
+                try std.testing.expectEqual(flex.hold, a.arm);
+                pinned += 1;
+            }
+            const next = vertices[i - i % 3 + (i + 1) % 3];
+            var reverse: usize = 0;
+            for (vertices, 0..) |c, j| {
+                const d = vertices[j - j % 3 + (j + 1) % 3];
+                if (std.meta.eql(a.p, d.p) and a.arm == d.arm and std.meta.eql(next.p, c.p) and next.arm == c.arm) reverse += 1;
+            }
+            try std.testing.expectEqual(1, reverse);
+        }
+        try std.testing.expect(pinned > 0);
+    };
+}
+
+test "boughs and snag prongs meet the posed trunk even at maximum lean" {
+    const recipes = gen.Recipes{
+        .tree = .{ .branching = .whorled, .trunk = .windswept, .leaf_shape = .oval, .bough_height = .high },
+        .snag = .{ .trunk = .leaning, .crown = .splintered },
+    };
+    var b = Builder{ .recipes = recipes };
+    defer b.list.deinit(gpa);
+    for ([_]world_file.Kind{ .tree, .bush, .snag }) |kind| for ([_]f32{ world_file.min_scale, 1, world_file.max_scale }) |scale| {
+        const t = arena.treeOf(.{ .kind = kind, .x = 7, .z = -4, .seed = 51, .scale = scale, .yaw = 35, .lean = world_file.max_lean, .lean_dir = 135, .lift = -0.3 });
+        const trunk = trunk_mesh.grow(t, recipes).trunk;
+        b.list.clearRetainingCapacity();
+        b.tree(t);
+        const start: usize = if (t.snag) 1 else 2;
+        const end = if (t.snag) trunk.len else trunk.len - 1;
+        for (trunk.nodes[start..end], start..) |node, i| {
+            const joint = v(node.p.x, node.p.y + t.lift, node.p.z);
+            var joins: usize = 0;
+            for (b.list.items) |vertex| {
+                if (vec.vector3Distance(vertex.p, joint) > 0.0001) continue;
+                try std.testing.expectEqual(0, vertex.arm);
+                joins += 1;
+            }
+            if (!t.snag) {
+                try std.testing.expectEqual(3 * 4, joins);
+            } else if (i + 1 == trunk.len) {
+                try std.testing.expectEqual(6 * 4 + trunk_mesh.rim.len, joins);
+            } else {
+                try std.testing.expect(joins == 4 or joins == 8);
+            }
+        }
+    };
 }
 
 test "every tree and snag has geometry around its trunk and every tuft stands where it was placed" {
@@ -1734,6 +1986,9 @@ test "live object matrices reproduce baked vertices and pin each tree ring to it
         .{ .kind = .tree, .x = 32, .z = -12, .yaw = 22.5, .lean = 21, .lean_dir = 127, .scale = 0.43, .lift = 0.4, .seed = 51, .style = .{ .tree = .{ .trunk = .windswept } } },
         .{ .kind = .snag, .x = -9, .z = -7, .yaw = 63, .lean = -13, .lean_dir = 49, .scale = 1.8, .lift = -0.7, .seed = 75 },
         .{ .kind = .pier, .x = 2, .z = -6, .scale = 2, .shape = .{ .w = 0.5, .d = 0.5, .top = 2.4 } },
+        .{ .kind = .rock, .x = 3, .z = 2, .yaw = 40, .scale = 1.3, .seed = 4, .round = true },
+        .{ .kind = .boulder, .x = -3, .z = 2, .yaw = 70, .scale = 1.2, .seed = 9, .brittle = 1 },
+        .{ .kind = .boulder, .x = -3, .z = 5, .seed = 9, .location_name = world_file.boundedName("collapse"), .roll_to = .{ 3, 5 } },
     };
     const recipes = gen.Recipes{ .tree = .{ .leaf_shape = .oval }, .snag = .{ .roots = .shallow } };
     for (cases) |p| {
@@ -1745,7 +2000,7 @@ test "live object matrices reproduce baked vertices and pin each tree ring to it
         const batch = switch (p.kind) {
             .grass => &mesh.grass,
             .tree, .snag => &mesh.trees,
-            else => &mesh.ruins,
+            else => if (p.isLooseBoulder()) &mesh.falling else &mesh.ruins,
         };
         const local = try localBatch(p, recipes, .{});
         defer local.deinit();
@@ -1809,6 +2064,7 @@ test "an object's own look bakes into its cut's band, and a ruin's into its ston
 test "plant specimens tag whole triangles and include every editable part" {
     for (std.enums.values(wardrobe.Model)) |model| {
         const kind = model.generator() orelse continue;
+        if (!gen.plant(kind)) continue;
         const plant = try Specimen.init(kind, .{});
         defer plant.deinit();
         try std.testing.expectEqual(@as(usize, plant.bounds.count), plant.vertices.len);
@@ -1883,6 +2139,7 @@ test "a snag's crown choice leaves its side limbs where they were" {
 
 test "generator rules change model geometry reproducibly" {
     for (std.enums.values(gen.Kind)) |kind| {
+        if (!gen.plant(kind)) continue;
         const base = try Specimen.init(kind, .{});
         defer base.deinit();
         for (gen.rows(kind), 0..) |_, i| {

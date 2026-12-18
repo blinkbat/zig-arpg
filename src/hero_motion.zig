@@ -33,39 +33,60 @@ const jog_speed = walk_speed - 0.25;
 
 pub const knee_out: f32 = 0.015;
 pub const ankle_out: f32 = 0.023;
-const leg = Motion.leg_length;
-const degrees = std.math.degreesToRadians;
-pub const strafe_stance: f32 = 0.52;
-pub const strafe_reach: f32 = leg * @sin(degrees(16.5));
-pub const strafe_cycle: f32 = 2 * strafe_reach / strafe_stance;
-pub const strafe_cross: f32 = degrees(12.0);
-pub const strafe_behind: f32 = degrees(7.0);
-pub const strafe_land: f32 = degrees(4.0);
-pub const strafe_clear: f32 = 0.03 * leg;
-const strafe_sink: f32 = 0.016 * leg;
-const strafe_out = strafe_reach + knee_out + ankle_out;
-const strafe_fore = leg * @sin(strafe_land);
-pub const strafe_dip: f32 =@sqrt(leg * leg - (knee_out + ankle_out) * (knee_out + ankle_out)) - @sqrt((leg - strafe_sink) * (leg - strafe_sink) - strafe_out * strafe_out - strafe_fore * strafe_fore);
+pub const Sidestep = struct {
+    cycle: f32,
+    stance: f32,
+    spring: f32,
 
-pub const StrafeFoot = struct { offset: f32, arc: f32, swing: bool, travel: f32 };
+    pub fn init(speed: f32) Sidestep {
+        const cycle = @max(0.72 + 0.22 * speed, 0.40 * speed);
+        const spring = calc.ease(speed, 0.6, walk_speed);
+        return .{
+            .cycle = cycle,
+            .stance = @min(0.22, (0.23 + 0.03 * spring) / cycle),
+            .spring = spring,
+        };
+    }
 
-pub fn strafeFoot(phase: f32) StrafeFoot {
-    const q = @mod(phase, 1);
-    if (q < strafe_stance) return .{ .offset = strafe_reach * (1 - 2 * q / strafe_stance), .arc = 0, .swing = false, .travel = q / strafe_stance };
-    const swing_length = 1 - strafe_stance;
-    const w = calc.ramp(q, strafe_stance, 1);
-    const w2 = w * w;
-    const w3 = w2 * w;
-    const launch = -2 * strafe_reach * swing_length / strafe_stance;
-    const offset = -strafe_reach * (2 * w3 - 3 * w2 + 1) + launch * (w3 - 2 * w2 + w) + strafe_reach * (3 * w2 - 2 * w3);
-    return .{ .offset = offset, .arc = calc.arch(w), .swing = true, .travel = w };
-}
+    pub fn rise(step: Sidestep, phase: f32) f32 {
+        const flight = calc.arch(calc.ramp(phase, step.stance, 1 - step.stance));
+        return flight * flight * (0.016 + 0.054 * step.spring);
+    }
 
-pub fn strafeFlex(foot: StrafeFoot, crossing: bool) f32 {
-    if (!crossing) return -strafe_behind * foot.arc;
-    if (!foot.swing) return strafe_land * (1 - 2 * foot.travel);
-    return strafe_cross * foot.arc + strafe_land * (2 * foot.travel - 1);
-}
+    fn bob(step: Sidestep, phase: f32) f32 {
+        const load = 1 - calc.ease(@min(phase, 1 - phase), 0, step.stance);
+        return step.rise(phase) - 0.065 - 0.035 * step.spring - 0.016 * load;
+    }
+
+    const Foot = struct { spread: f32, lift: f32 = 0, flex: f32 = 0, pitch: f32 = 0, turn: f32 = 0 };
+
+    pub fn foot(step: Sidestep, phase: f32, leading: bool) Foot {
+        const q = if (leading) 1 - phase else phase;
+        const distance = q * step.cycle;
+        const gather = 0.02;
+        if (q <= step.stance) return .{ .spread = distance - gather };
+
+        const push = step.stance * step.cycle;
+        const travel = calc.ramp(q, step.stance, 1);
+        const swing = travel - 0.48 * travel * (1 - travel);
+        const arc = calc.arch(swing);
+        const fold = arc * arc * (0.35 + 0.65 * step.spring);
+        const spread = push * (1 - calc.ease(swing, 0, 1)) - gather + followThrough(distance - push) - followThrough(step.cycle - distance);
+        return .{
+            .spread = spread,
+            .lift = step.rise(phase) + fold * 0.065,
+            .flex = fold * (if (leading) @as(f32, 0.20) else -0.22),
+            .pitch = fold * (if (leading) @as(f32, 0.16) else -0.29),
+            .turn = fold * (if (leading) @as(f32, 0.27) else -0.10),
+        };
+    }
+
+    fn followThrough(distance: f32) f32 {
+        const remaining = 1 - calc.ramp(distance, 0, 0.12);
+        return distance * remaining * remaining;
+    }
+};
+
 pub const reaction_time: f32 = 0.32;
 
 const Spring = struct {
@@ -107,11 +128,11 @@ pub fn stride(phase: f32, run: f32) Stride {
     };
 }
 
-pub const fold_rows = 2;
-pub const fold_weights = [fold_rows]f32{ 0.35, 1 };
-const fold_stiffness = [fold_rows]f32{ 175, 69 };
-const fold_stiffness_falloff = [fold_rows]f32{ 0, 4 };
-const fold_lengths = [fold_rows]f32{ 0.38, 0.80 };
+pub const fold_tuning = [_]struct { weight: f32, stiffness: f32, falloff: f32, length: f32 }{
+    .{ .weight = 0.35, .stiffness = 175, .falloff = 0, .length = 0.38 },
+    .{ .weight = 1, .stiffness = 69, .falloff = 4, .length = 0.80 },
+};
+pub const fold_rows = fold_tuning.len;
 pub const fold_columns = 4;
 pub const Folds = [fold_rows][fold_columns]V;
 const Node = struct { side: Spring = .{}, trail: Spring = .{} };
@@ -159,11 +180,23 @@ pub const Motion = struct {
     }
 
     pub fn armSwing(m: *const Motion) f32 {
-        return @cos(m.gait * std.math.tau) * m.moving * m.forward;
+        const phase = m.gait * std.math.tau;
+        return (@cos(phase) * m.forward + 0.42 * @sin(phase) * m.lateral) * m.moving;
     }
 
     pub fn breathLift(m: *const Motion) f32 {
         return 0.009 * m.breath * (1 - m.moving);
+    }
+
+    pub fn footfall(m: *const Motion, before: f32) ?f32 {
+        if (@abs(m.lateral) > @abs(m.forward)) {
+            const leading = std.math.sign(m.lateral);
+            if (m.gait < before) return -leading;
+            const land = 1 - Sidestep.init(m.speed).stance;
+            return if (before < land and m.gait >= land) leading else null;
+        }
+        if (m.gait < before) return 1;
+        return if (before < 0.5 and m.gait >= 0.5) -1 else null;
     }
 
     pub fn bob(m: *const Motion) f32 {
@@ -171,7 +204,8 @@ pub const Motion = struct {
         const walk = -0.022 * @cos(phase);
         const bounce = 0.045 * (1 - @cos(phase - 0.4 * std.math.tau));
         const run_mix = m.run();
-        return m.moving * (@abs(m.forward) * std.math.lerp(walk, bounce, run_mix) - 0.108 * run_mix - strafe_dip * @abs(m.lateral)) - 0.04 * m.guard;
+        const side = Sidestep.init(m.speed).bob(m.gait);
+        return m.moving * (@abs(m.forward) * std.math.lerp(walk, bounce, run_mix) - 0.108 * run_mix + side * @abs(m.lateral)) - 0.04 * m.guard;
     }
 
     pub fn step(m: *Motion, delta: V, face: V, old_face: V, walk: bool, guarding: bool, tumble: f32, clock: f32, dt: f32) void {
@@ -189,13 +223,20 @@ pub const Motion = struct {
         const turn = std.math.clamp(calc.angleXZ(old_face, face) / dt, -16, 16);
         const stepping = walk and distance > dt * 0.05;
         const speed = if (stepping) distance / dt else 0;
+        if (stepping and m.moving == 0 and @abs(dx) > @abs(dz)) {
+            m.gait = 0;
+            m.forward = dz / distance;
+            m.lateral = dx / distance;
+        }
         m.speed = approach(m.speed, speed, 80 * dt, 80 * dt);
         m.moving = approach(m.moving, if (stepping) 1 else 0, 10 * dt, 10 * dt);
-        m.forward = approach(m.forward, if (stepping) dz / distance else 1, 22 * dt, 22 * dt);
-        m.lateral = approach(m.lateral, if (stepping) dx / distance else 0, 22 * dt, 22 * dt);
+        if (stepping or m.moving == 0) {
+            m.forward = approach(m.forward, if (stepping) dz / distance else 1, 22 * dt, 22 * dt);
+            m.lateral = approach(m.lateral, if (stepping) dx / distance else 0, 22 * dt, 22 * dt);
+        }
         if (stepping) {
             const sagittal = 1.56 * std.math.clamp(0.55 + 0.45 * distance / (dt * guard_speed), 0.8, 2.0) * (1 - 0.15 * @max(0, -m.forward));
-            m.gait = @mod(m.gait + distance / std.math.lerp(sagittal, strafe_cycle, @abs(m.lateral)), 1);
+            m.gait = @mod(m.gait + distance / std.math.lerp(sagittal, Sidestep.init(speed).cycle, @abs(m.lateral)), 1);
         }
         const step_sway = m.stepSway();
         m.lamp_side.step(std.math.clamp(lamp_side_rest - 0.045 * vx + 0.018 * turn + 0.28 * step_sway, -0.25, 0.64), 120, dt);
@@ -203,8 +244,8 @@ pub const Motion = struct {
         const sprint = m.run() * m.moving;
         const phase = m.gait * std.math.tau;
         const drag = @max(0, vz) * (0.092 - 0.033 * sprint);
-        for (&m.nodes, 0..) |*strip, row| {
-            const weight = fold_weights[row];
+        for (&m.nodes, fold_tuning, 0..) |*strip, tuning, row| {
+            const weight = tuning.weight;
             const wave = phase - 1.3 * weight;
             const sway = if (sprint > 0) 0.145 * sprint * @sin(wave + 0.15 * weight) else 0;
             const pulse = if (sprint > 0) 0.07 * sprint * @sin(2 * phase - 2 * weight) else 0;
@@ -215,7 +256,7 @@ pub const Motion = struct {
                 const billow = if (sprint > 0) pulse + 0.25 * sprint * @sin(wave - 0.6 * j) else 0;
                 const side = weight * (-vx * 0.050 + turn * 0.024 + sail + sway) + 0.55 * parent.side.value;
                 const trail = weight * (drag + @abs(turn) * 0.009 + tumble * 0.34 + 0.026 + sail + billow) + 0.55 * parent.trail.value;
-                const k = fold_stiffness[row] - j * fold_stiffness_falloff[row] + 34 * sprint * weight;
+                const k = tuning.stiffness - j * tuning.falloff + 34 * sprint * weight;
                 node.side.step(std.math.clamp(side, -0.40, 0.40), k, dt);
                 node.trail.step(std.math.clamp(trail, 0, 0.72), k, dt);
             }
@@ -224,7 +265,8 @@ pub const Motion = struct {
 
     pub fn folds(m: *const Motion) Folds {
         var out: Folds = undefined;
-        for (&out, m.nodes, fold_lengths) |*strip, nodes, length| {
+        for (&out, m.nodes, fold_tuning) |*strip, nodes, tuning| {
+            const length = tuning.length;
             for (strip, nodes) |*p, node| {
                 const roll = std.math.clamp(node.side.value / length, -0.72, 0.72);
                 const pitch = std.math.clamp(node.trail.value / length, 0, 1.08);
@@ -268,16 +310,31 @@ test "at a steady sprint the cape billows across the hem and settles after stopp
     for (motion.folds()[hem]) |edge| try std.testing.expect(edge.y < 0.02);
 }
 
-test "a sidestep foot's sweep and hip flex never jump across the cycle" {
+test "sidestep reaches with the lead foot before the trailing boot gathers" {
+    const step = Sidestep.init(walk_speed);
+    const reach = step.foot(0.33, true);
+    const gather = step.foot(0.67, false);
+    try std.testing.expect(reach.lift > step.foot(0.33, false).lift + 0.04);
+    try std.testing.expect(gather.lift > step.foot(0.67, true).lift + 0.04);
+    try std.testing.expect(reach.turn > 0.2 and reach.pitch > 0);
+    try std.testing.expect(gather.pitch < -0.2);
+}
+
+test "sidestep feet meet the ground continuously at every pace" {
     const samples = 2000;
-    const step = strafe_cycle / samples;
-    for ([_]bool{ false, true }) |crossing| {
-        var previous = strafeFoot(0);
-        for (1..samples + 1) |i| {
-            const foot = strafeFoot(@as(f32, @floatFromInt(i)) / samples);
-            try std.testing.expect(@abs(foot.offset - previous.offset) < 2 * step);
-            try std.testing.expect(@abs(strafeFlex(foot, crossing) - strafeFlex(previous, crossing)) < 0.005);
-            previous = foot;
+    for ([_]f32{ 0.5, guard_speed, walk_speed, sprint_speed }) |speed| {
+        const step = Sidestep.init(speed);
+        for ([_]bool{ false, true }) |leading| {
+            var previous = step.foot(0, leading);
+            for (1..samples + 1) |i| {
+                const foot = step.foot(@as(f32, @floatFromInt(i)) / samples, leading);
+                try std.testing.expect(@abs(foot.spread - previous.spread) < 1.1 * step.cycle / samples);
+                try std.testing.expect(@abs(foot.lift - previous.lift) < 0.001);
+                try std.testing.expect(@abs(foot.flex - previous.flex) < 0.001);
+                try std.testing.expect(@abs(foot.pitch - previous.pitch) < 0.001);
+                try std.testing.expect(@abs(foot.turn - previous.turn) < 0.001);
+                previous = foot;
+            }
         }
     }
 }

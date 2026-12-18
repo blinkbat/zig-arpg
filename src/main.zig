@@ -10,6 +10,7 @@ const shot_ground = @import("shot_ground.zig");
 const Viewer = @import("hero_view.zig").Viewer;
 const vision = @import("vision.zig");
 const world = @import("world.zig");
+const map_files = @import("map_files.zig");
 const arena = @import("arena.zig");
 const editor = @import("editor.zig");
 const looks_store = @import("looks_store.zig");
@@ -20,6 +21,7 @@ const Driver = step.Driver;
 const freshGame = step.freshGame;
 const play_view = @import("play_view.zig");
 const cameraFor = play_view.cameraFor;
+const filmFor = play_view.filmFor;
 const draw = play_view.draw;
 const FrozenFrame = play_view.FrozenFrame;
 const SceneDraw = play_view.SceneDraw;
@@ -43,22 +45,52 @@ const SaveNotice = struct {
         const fade = hud.ui_fade;
         const alpha = calc.window(n.age, 0, fade, duration - fade, duration);
         if (alpha == 0) return;
-        const view = hud.View.begin();
-        defer rl.endMode2D();
         var buffer: [32]u8 = undefined;
         const label = std.fmt.bufPrintZ(&buffer, "{s} slot {d}", .{ if (n.failed) "Could not save to" else "Saved to", n.slot.number() }) catch unreachable;
-        hud.center(font, label, view.w / 2, view.h * 0.73, 24, 0, hud.ivory.fade(alpha));
+        hud.drawNotice(font, label, 0.73, 24, 0, hud.ivory.fade(alpha));
     }
 };
 
-fn loadAdventure(maps: world.Store, path: ?[]const u8, name: []const u8) !world.World {
-    if (path) |file| return world.readFile(std.fs.cwd(), file);
-    if (name.len != 0) return maps.load(name);
-    return .{};
+const Adventure = struct {
+    name: world.Name = .{},
+    path: ?[]const u8 = null,
+    character: sim.progression.Character = .{},
+
+    fn load(a: Adventure, maps: world.Store) !world.World {
+        if (a.path) |file| return world.readFile(std.fs.cwd(), file);
+        if (a.name.len != 0) return maps.load(a.name.constSlice());
+        return .{};
+    }
+
+    fn rename(a: *Adventure, before: world.Name, after: world.Name) void {
+        if (map_files.follow(&a.name, before.constSlice(), after.constSlice())) a.path = null;
+    }
+};
+
+test "an explicit adventure can start again after its editor file is renamed" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const before = world.fixtureName("launch_before");
+    const after = world.fixtureName("launch_after");
+    var e = editor.Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(before, 40, 40);
+    try e.save();
+    var buffer: world.Store.Path = undefined;
+    const path = try tmp.dir.realpathAlloc(std.testing.allocator, try world.Store.relative(&buffer, before));
+    defer std.testing.allocator.free(path);
+    var adventure = Adventure{ .name = world.boundedName(e.store.nameOf(path).?), .path = path, .character = .new_game };
+    try e.renameFile(after);
+    adventure.rename(world.boundedName(before), e.name);
+    var reopened = try adventure.load(e.store);
+    defer reopened.deinit();
+    try std.testing.expectEqualStrings(after, reopened.name.constSlice());
+    try std.testing.expectEqual(sim.progression.Character.new_game, adventure.character);
+    try std.testing.expectError(error.FileNotFound, world.readFile(std.fs.cwd(), path));
 }
 
-fn loadRun(maps: world.Store, path: ?[]const u8, name: []const u8, checkpoint: ?*const save_slots.Checkpoint, renderer: ?*lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
-    var next = if (checkpoint) |saved| try maps.load(saved.map.constSlice()) else try loadAdventure(maps, path, name);
+fn loadRun(maps: world.Store, adventure: Adventure, checkpoint: ?*const save_slots.Checkpoint, renderer: ?*lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
+    var next = if (checkpoint) |saved| try maps.load(saved.map.constSlice()) else try adventure.load(maps);
     errdefer next.deinit();
     const progress = if (checkpoint) |saved| try saved.layoutProgress(&next) else null;
     const target = if (checkpoint) |saved| saved.spawn.pos else null;
@@ -99,7 +131,7 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
     var checkpoint = try save_slots.Checkpoint.capture(&g, &map, world.fixture_map, step.new_game_phase, &travel, area);
     defer checkpoint.deinit();
 
-    var loaded = try loadRun(maps, null, "", &checkpoint, null, area, .{});
+    var loaded = try loadRun(maps, .{}, &checkpoint, null, area, .{});
     defer loaded.deinit();
     checkpoint.restore(&g, &loaded, &travel, area);
     try std.testing.expectEqual(clear, g.pos);
@@ -151,10 +183,12 @@ pub fn main() !void {
     defer store.deinit();
     const maps = world.Store{ .root = store.root };
     const starting = if (map_path == null and !hidden) world.startingName() else null;
+    const name = if (map_path) |path| maps.nameOf(path) orelse "" else starting orelse "";
+    const adventure = Adventure{ .path = map_path, .name = world.boundedName(name), .character = step.initialCharacter(name) };
     var map = if (hidden and map_path == null)
         try world.loadBundled(world.fixture_map)
     else
-        try loadAdventure(maps, map_path, starting orelse "");
+        try adventure.load(maps);
     defer map.deinit();
     const looks = try store.load();
     const area = try arena.Arena.create();
@@ -192,23 +226,22 @@ pub fn main() !void {
     rl.setWindowMinSize(@intFromFloat(menu.min_window.x), @intFromFloat(menu.min_window.y));
     rl.setTargetFPS(step.frames_per_second);
 
-    const run_name = world.boundedName(if (map_path) |path| maps.nameOf(path) orelse "" else starting orelse "");
     var app = App{
         .maps = maps,
-        .map_path = map_path,
+        .adventure = adventure,
         .store = &store,
         .map = &map,
         .area = area,
         .renderer = &renderer,
         .viewer = &viewer,
         .font = font,
-        .new_run_name = run_name,
-        .active_name = run_name,
+        .active_name = adventure.name,
         .g = freshGame(step.new_game_phase, area),
         .ui = .{ .looks = looks, .slots = save_slots.scan(&maps) },
         .session = .{ .editor = editor.Editor.init(maps.root) },
     };
     defer app.deinit();
+    app.session.editor.favorites = .open(store.root);
     if (repair_start) try app.repairStart();
     app.was_focused = rl.isWindowFocused();
     while (try app.update()) try app.drawFrame();
@@ -216,18 +249,18 @@ pub fn main() !void {
 
 const App = struct {
     maps: world.Store,
-    map_path: ?[]const u8,
+    adventure: Adventure,
     store: *looks_store.Store,
     map: *world.World,
     area: *arena.Arena,
     renderer: *lighting.Renderer,
     viewer: *Viewer,
     font: rl.Font,
-    new_run_name: world.Name,
     active_name: world.Name,
     active_slot: ?save_slots.ActiveSlot = null,
     play_time_ns: u64 = 0,
     save_notice: ?SaveNotice = null,
+    pending_save: ?save_slots.Checkpoint = null,
     phase: f32 = step.new_game_phase,
     g: sim.Game,
     driver: Driver = .{},
@@ -243,6 +276,8 @@ const App = struct {
 
     fn deinit(app: *App) void {
         frame_watch.stop();
+        if (app.pending_save) |*state| state.deinit();
+        for (&app.ui.slots) |*status| status.deinit();
         app.session.deinit();
         if (app.warp) |*w| w.deinit();
         app.pad.stop();
@@ -255,7 +290,7 @@ const App = struct {
     }
 
     fn mapName(app: *const App) []const u8 {
-        return app.travel.name(displayName(app.rootName(), app.map_path));
+        return app.travel.name(displayName(app.rootName(), app.adventure.path));
     }
 
     fn activeMap(app: *const App) *const world.World {
@@ -290,12 +325,26 @@ const App = struct {
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         app.passTime(focused);
         const size = render_target.windowPixels();
-        var frame = app.pad.read(app.dt, app.padGame(), cameraFor(app.padGame()), &app.ui.filter, size, (app.ui.screen == .playing or app.playtesting()) and focused, app.ui.screen == .map and !app.playtesting());
+        var frame = app.pad.read(app.dt, app.padGame(), cameraFor(app.padGame()), filmFor(app.padGame(), &app.ui.filter), size, (app.ui.screen == .playing or app.playtesting()) and focused, app.ui.screen == .map and !app.playtesting());
         if (toggle_fullscreen) frame.menu.confirm = false;
-        if (app.ui.screen == .map and !toggle_fullscreen and focused and app.session.update(app.renderer, app.store, &app.ui.looks, app.viewer, size, app.dt, frame, &app.ui.filter, app.area) catch |err| app.session.survive(err)) {
-            try app.session.refreshSaved(app.map, app.rootName());
-            try app.returnToTitle();
-            frame.menu = .{};
+        if (app.ui.screen == .map and !toggle_fullscreen and focused) {
+            const leave = app.session.update(app.renderer, app.store, &app.ui.looks, app.viewer, size, app.dt, frame, &app.ui.filter, app.area) catch |err| app.session.survive(err);
+            if (app.session.renamed_map) |rename| {
+                app.session.renamed_map = null;
+                app.adventure.rename(rename.before, rename.after);
+                save_slots.renameMap(rename.before.constSlice(), rename.after.constSlice()) catch |err| {
+                    std.log.warn("Cannot update saves after a map rename ({s})", .{@errorName(err)});
+                    app.session.editor.say("Map renamed, but a save still uses the old filename", .{});
+                };
+                for (&app.ui.slots) |*status| status.deinit();
+                app.ui.slots = save_slots.scan(&app.maps);
+                if (map_files.follow(&app.active_name, rename.before.constSlice(), rename.after.constSlice())) try app.session.refreshSaved(app.map, app.rootName());
+            }
+            if (leave) {
+                try app.session.refreshSaved(app.map, app.rootName());
+                try app.returnToTitle();
+                frame.menu = .{};
+            }
         }
         if (app.session.quit) return false;
         if (app.ui.screen == .map) {
@@ -313,6 +362,9 @@ const App = struct {
             if (!try app.updateScreen(frame, size)) return false;
             if (app.ui.screen == .playing and previous == .playing) {
                 app.play(frame);
+            } else if (app.ui.atCrystalMenu(&app.g)) {
+                app.travel.runSeated(&app.driver, &app.g, app.phase, app.dt, app.map, app.area);
+                app.pad.stop();
             } else {
                 app.driver = .{};
                 app.pad.stop();
@@ -401,7 +453,7 @@ const App = struct {
     }
 
     fn updateWarp(app: *App, frame: controls.Frame, size: rl.Vector2) void {
-        if (app.warp == null) app.warp = warp_view.Warp.open(app.travel.name(app.rootName()), app.activeMap(), app.area.groundMap(), .{ app.g.pos.x, app.g.pos.z }, app.maps, app.pad.using_pad) catch |err| none: {
+        if (app.warp == null) app.warp = warp_view.Warp.open(app.travel.name(app.rootName()), app.mapName(), app.activeMap(), app.area.groundMap(), .{ app.g.pos.x, app.g.pos.z }, app.maps, app.pad.using_pad) catch |err| none: {
             std.log.warn("warp map could not open ({s})", .{@errorName(err)});
             app.ui.screen = .debug;
             break :none null;
@@ -411,9 +463,7 @@ const App = struct {
         switch (action) {
             .back => app.ui.screen = .debug,
             .warp => |target| {
-                app.travel.warp(&app.g, target.map, target.crystal, app.phase, app.map, app.rootName(), app.maps, app.renderer, app.area) catch |err| {
-                    std.log.warn("warp failed ({s})", .{@errorName(err)});
-                };
+                app.travel.warp(&app.g, target.map, target.crystal, app.phase, app.map, app.rootName(), app.maps, app.renderer, app.area) catch |err| app.travel.reportFailure("warp", err, 0);
                 app.ui.screen = .playing;
             },
         }
@@ -435,7 +485,7 @@ const App = struct {
             return;
         } else null;
         defer if (checkpoint) |*saved| saved.deinit();
-        const next = loadRun(app.maps, app.map_path, app.new_run_name.constSlice(), if (checkpoint) |*saved| saved else null, app.renderer, app.area, app.ui.looks) catch |err| {
+        const next = loadRun(app.maps, app.adventure, if (checkpoint) |*saved| saved else null, app.renderer, app.area, app.ui.looks) catch |err| {
             std.log.warn("Cannot start game ({s})", .{@errorName(err)});
             app.ui.slot_error = "Could not load the map or spawn point.";
             return;
@@ -448,9 +498,9 @@ const App = struct {
             app.phase = saved.phase;
             saved.restore(&app.g, app.map, &app.travel, app.area);
         } else {
-            app.active_name = app.new_run_name;
+            app.active_name = app.adventure.name;
             app.phase = step.new_game_phase;
-            step.beginNewGame(&app.g, app.map, app.new_run_name.constSlice(), app.phase, app.area);
+            step.beginNewGame(&app.g, app.map, app.adventure.character, app.phase, app.area);
         }
         app.active_slot = launch.activeSlot();
         app.play_time_ns = (if (checkpoint) |*saved| saved.play_seconds orelse 0 else 0) *| std.time.ns_per_s;
@@ -466,8 +516,11 @@ const App = struct {
             app.pad.stop();
         }
         const renewed = if (g.resting) |rest| rest.renewed else false;
-        app.travel.run(&app.driver, g, &app.phase, app.dt, if (g.resting == null) frame.input else .{}, frame.advance and g.resting == null, app.map, app.area);
-        if (!renewed and g.resting != null and g.resting.?.renewed) app.saveCheckpoint();
+        app.travel.run(&app.driver, g, &app.phase, app.dt, frame.input, frame.advance, app.map, app.area);
+        if (!renewed and g.resting != null and g.resting.?.renewed) {
+            app.renderer.tracks = .{};
+            app.saveCheckpoint();
+        }
         app.pad.rumble(g.feel.motor_low, g.feel.motor_high);
     }
 
@@ -484,21 +537,31 @@ const App = struct {
     }
 
     fn saveCheckpoint(app: *App) void {
-        const active = if (app.active_slot) |*slot| slot else return;
-        const slot = active.slot;
-        const result: anyerror!save_slots.Summary = attempt: {
-            var state = save_slots.Checkpoint.capture(&app.g, app.activeMap(), app.rootName(), app.phase, &app.travel, app.area) catch |err| break :attempt err;
-            defer state.deinit();
-            state.play_seconds = app.play_time_ns / std.time.ns_per_s;
-            active.save(&state) catch |err| break :attempt err;
-            break :attempt state.summary(null);
-        };
-        const summary = result catch |err| {
-            std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
-            app.save_notice = .{ .slot = slot, .failed = true };
-            return;
-        };
-        app.ui.slots[@intFromEnum(slot)] = .{ .ready = summary };
+        if (app.active_slot == null) return;
+        if (app.pending_save) |*stale| {
+            stale.deinit();
+            app.pending_save = null;
+        }
+        app.pending_save = save_slots.Checkpoint.capture(&app.g, app.activeMap(), app.rootName(), app.phase, &app.travel, app.area) catch |err| return app.saveFailed(err);
+        app.pending_save.?.play_seconds = app.play_time_ns / std.time.ns_per_s;
+    }
+
+    fn saveFailed(app: *App, err: anyerror) void {
+        std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
+        app.save_notice = .{ .slot = app.active_slot.?.slot, .failed = true };
+    }
+
+    fn publishCheckpoint(app: *App) void {
+        const state = if (app.pending_save) |*pending| pending else return;
+        defer {
+            state.deinit();
+            app.pending_save = null;
+        }
+        const slot = app.active_slot.?.slot;
+        app.active_slot.?.save(state) catch |err| return app.saveFailed(err);
+        const status = &app.ui.slots[@intFromEnum(slot)];
+        status.deinit();
+        status.* = .{ .ready = state.menuSummary(null) };
         app.save_notice = .{ .slot = slot };
     }
 
@@ -530,7 +593,7 @@ const App = struct {
         if (app.coordinate_alpha > 0) {
             if (s.playtest) |*play_game| {
                 if (s.character == null) {
-                    _ = debug_view.draw(app.font, .playtest, s.travel.name(s.editor.name.constSlice()), s.travel.map(&s.editor.map).placements.items, play_game.pos, cameraFor(play_game), &app.ui.filter, app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
+                    _ = debug_view.draw(app.font, .playtest, s.travel.name(s.editor.name.constSlice()), s.travel.map(&s.editor.map).placements.items, play_game.pos, cameraFor(play_game), filmFor(play_game, &app.ui.filter), app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
                 }
             } else if (!s.look.isolated and !s.script.open) {
                 debug_view.drawEditor(app.font, &s.editor, s.view.filter(&app.ui.filter), rl.getMousePosition(), app.coordinate_alpha);
@@ -545,12 +608,14 @@ const App = struct {
     fn drawGame(app: *App) !void {
         const g = &app.g;
         const screen = app.ui.screen;
-        const next = FrozenFrame.forMenu(&app.ui, render_target.windowPixels(), .{ rl.getRenderWidth(), rl.getRenderHeight() }, app.pad.using_pad, app.phase);
-        const mode: SceneDraw = if (next == null) .live else if (std.meta.eql(next, app.frozen)) .reuse else .freeze;
+        const next = FrozenFrame.forMenu(&app.ui, filmFor(g, &app.ui.filter), render_target.windowPixels(), .{ rl.getRenderWidth(), rl.getRenderHeight() }, app.pad.using_pad, app.phase);
+        const mode: SceneDraw = if (app.pending_save) |*state| .{ .checkpoint = &state.snapshot } else if (next == null) .live else if (std.meta.eql(next, app.frozen)) .reuse else .freeze;
+        errdefer app.publishCheckpoint();
         const retained = try draw(app.renderer, app.font, g, app.phase, app.pad.using_pad, &app.ui, @floatCast(rl.getTime()), mode, app.area);
+        app.publishCheckpoint();
         app.frozen = if (retained) next else null;
         if (app.coordinate_alpha > 0 and (screen == .playing or screen == .paused or (screen == .debug and app.ui.debug_from == .paused))) {
-            _ = debug_view.draw(app.font, .play, app.mapName(), app.activeMap().placements.items, g.pos, cameraFor(g), &app.ui.filter, app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
+            _ = debug_view.draw(app.font, .play, app.mapName(), app.activeMap().placements.items, g.pos, cameraFor(g), filmFor(g, &app.ui.filter), app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
         }
         if (screen == .playing) {
             try dialogue.drawPlay(g, app.activeMap(), app.viewer, app.ui.looks, app.font, app.pad.using_pad, &app.renderer.menu_title);
@@ -565,14 +630,14 @@ const App = struct {
 };
 
 fn tomeCheckpoint(g: *const sim.Game) struct { @import("progression.zig").Character, bool } {
-    return .{ g.character(), g.tips.sword.waiting_for_equip };
+    return .{ g.character(), g.traveler.tips.sword.waiting_for_equip };
 }
 
 test "closing the Tome after equipping a sword updates the seated checkpoint" {
-    var g = sim.Game{ .tips = .{ .sword = .{ .waiting_for_equip = true } } };
+    var g = sim.Game{ .traveler = .{ .tips = .{ .sword = .{ .waiting_for_equip = true } } } };
     const before = tomeCheckpoint(&g);
     g.finishTome();
-    try std.testing.expect(g.tips.sword.active);
+    try std.testing.expect(g.traveler.tips.sword.active);
     try std.testing.expect(!std.meta.eql(before, tomeCheckpoint(&g)));
 }
 
@@ -581,10 +646,15 @@ fn displayName(root_name: []const u8, map_path: ?[]const u8) []const u8 {
 }
 
 test {
+    _ = map_files;
     _ = @import("hero_action.zig");
+    _ = @import("arc.zig");
     _ = @import("ailments.zig");
     _ = @import("loot.zig");
+    _ = @import("editor_favorites.zig");
     _ = @import("editor_fields.zig");
+    _ = @import("play_camera.zig");
+    _ = @import("rest.zig");
     _ = @import("stone_art.zig");
     _ = @import("figure_pose.zig");
     _ = @import("effects_art.zig");
@@ -598,16 +668,20 @@ test {
     _ = @import("editor_script.zig");
     _ = @import("art.zig");
     _ = @import("progression.zig");
+    _ = @import("passive_nodes.zig");
     _ = @import("passive_board.zig");
     _ = @import("save_slots.zig");
+    _ = @import("save_preview.zig");
     _ = @import("character_view.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
     _ = @import("firefly.zig");
+    _ = @import("foliage.zig");
     _ = @import("rat.zig");
     _ = @import("fish.zig");
     _ = @import("calc.zig");
     _ = @import("scenery.zig");
+    _ = @import("mushroom.zig");
     _ = @import("bloat.zig");
     _ = @import("chest.zig");
     _ = @import("bridge.zig");
@@ -628,6 +702,13 @@ test {
     _ = @import("golem.zig");
     _ = @import("spine_spitter.zig");
     _ = @import("twinned_centipede.zig");
+    _ = @import("mother_lantern.zig");
+    _ = @import("larva.zig");
+    _ = @import("mother_lantern_ai.zig");
+    _ = @import("lantern_hazards.zig");
+    _ = @import("lantern_hazard_art.zig");
+    _ = @import("mother_lantern_test.zig");
+    _ = @import("centipede_ai.zig");
     _ = @import("slime.zig");
     _ = @import("trunks.zig");
     _ = @import("vision.zig");
@@ -662,6 +743,7 @@ test {
     _ = @import("retro.zig");
     _ = @import("render_target.zig");
     _ = @import("hud.zig");
+    _ = @import("hud_art.zig");
     _ = @import("workers.zig");
     _ = @import("frame_watch.zig");
     _ = @import("bench.zig");

@@ -1,6 +1,8 @@
 # AGENTS.md — Wanderer
 
-Before editing map data, placement, editor or surface code, ponds or foes, read the relevant guide. [Project and controls](README.md) · [Maps and editor](docs/MAP_EDITOR.md) · [Water](docs/WATER.md) · [Foes](docs/FOES.md)
+Read [Feeling and discovery](docs/DISCOVERY.md) before changing player-facing design, encounters, exploration or UI. Trust the player to discover tactics through the world and the consequences of their choices. Keep boss bars free of hints and preserve the player's target.
+
+Before editing map data, placement, editor or surface code, ponds or foes, read the relevant guide. [Project and controls](README.md) · [Maps and editor](docs/MAP_EDITOR.md) · [Water](docs/WATER.md) · [Foes](docs/FOES.md) · [Bosses](docs/BOSSES.md)
 
 Follow the [UI wording guide](docs/UI_COPY.md) for every on-screen text change and check control prompts on every supported input device.
 
@@ -22,8 +24,10 @@ Reuse existing helpers and prefer code without comments. Ask before making produ
 
 ## Rendering
 
+- Build every model for the in-game view. Judge it in a capture from the play camera at play zoom first, where its silhouette, parts and colors must read and look great, then check the close-up.
 - Fade elements into and out of view, including spawns, removals and UI effects. Pass sight opacity to models, effects, lights and shadows. Cull at zero and verify one intermediate frame in each direction.
 - Use broad, flat-shaded facets with stable variation in shape, proportions, color and texture scale. Use brown earth for cliffs and stone for ruins. Register each fast swing with the shared swipe trail. [Foe poses and strikes](docs/FOES.md#shape-and-combat)
 - Call `Renderer.dropCachedShadows` when static geometry changes. Preserve `grove.Batch` item order for contiguous visibility draws.
 - Index the shader's `mapData` rows through `lighting_map.MapRow`. Use an identity surface transform for baked geometry and explicit transforms for live meshes and falling boulders. `stone_art.stoneUV` packs fog position and variation. Keep `layer_fragment` reads unrolled for GLSL 330 constant sampler indices.
+- Give new plant geometry a `Vertex.arm`, zero where it is held and growing toward the tip, so wind moves it. Keep `arm` independent of tree scale. Plants rooted in the ground also need `Vertex.stem`, the offset from their own root, so footsteps lay them over. Scenery sinks set it through `stand`. Light and shadows use the resting shape. [Foliage motion](src/foliage.zig)
 - Preserve water pass order and original panel pixel cuts. [Water rendering](docs/WATER.md#rendering) · [Panel previews](docs/VERIFY.md#panel-previews)

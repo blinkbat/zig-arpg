@@ -137,11 +137,8 @@ const rail_w = ui.rail_w;
 const inspectorX = ui.inspectorX;
 const forest = ui.forest;
 const moss_ink = ui.moss_ink;
-const pale = ui.pale;
 const pen = ui.pen;
 const row_fill = ui.row_fill;
-const confirm = ui.confirm;
-const muted = ui.muted;
 const warn = ui.warn;
 
 fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
@@ -160,7 +157,7 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
             .murkwater => "Murkwater shallows",
         },
         .area_border => "Area borders",
-        .none => null,
+        .none, .favorite => null,
     };
 }
 
@@ -168,6 +165,12 @@ pub const Entry = struct {
     armed: editor.Armed,
     model: Model,
     indent: bool = false,
+
+    // One paint row stands for every cover.
+    fn lit(entry: Entry, armed: editor.Armed) bool {
+        if (entry.armed == .cover) return armed == .cover;
+        return entry.armed != .none and std.meta.eql(entry.armed, armed);
+    }
 
     fn text(entry: Entry) [:0]const u8 {
         return armedLabel(entry.armed) orelse entry.model.name();
@@ -230,11 +233,11 @@ fn borderSample(x: f32, y: f32, border: terrain.Border) void {
     const tall = 17;
     hud.rect(x, y, column * heights.len, tall, ui.moss_ink);
     for (heights, 0..) |height, i| {
-        const left = x + column * @as(f32, @floatFromInt(i));
+        const edge = x + column * @as(f32, @floatFromInt(i));
         const h: f32 = @floatFromInt(height);
-        hud.rect(left, y + h, column, tall - h, ui.chosen);
-        if (border == .blend) hud.rect(left, y + h - 2, column, 4, ui.confirm);
-        if (border == .speckle and i % 2 == 0) hud.rect(left, y + h - 3, 2, 2, ui.chosen);
+        hud.rect(edge, y + h, column, tall - h, ui.chosen);
+        if (border == .blend) hud.rect(edge, y + h - 2, column, 4, ui.confirm);
+        if (border == .speckle and i % 2 == 0) hud.rect(edge, y + h - 3, 2, 2, ui.chosen);
     }
 }
 
@@ -266,6 +269,13 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .place(.tall_grass),
     .place(.cattails),
     .place(.flowers),
+    .{ .armed = .none, .model = .mushrooms },
+    .nested(.mushroom_cluster),
+    .nested(.puffballs),
+    .nested(.shelf_fungus),
+    .nested(.broadcap),
+    .nested(.bellcap),
+    .nested(.tablecap),
     .place(.fireflies),
     .place(.small_rocks),
     .{ .armed = .none, .model = .debris },
@@ -304,21 +314,31 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
 
 test "each rail menu fits above the group controls and file buttons" {
     const view = ui.view(hud.View.reference);
-    for (std.enums.values(Group)) |g| {
-        var below: f32 = palette_top;
-        for (palette, 0..) |entry, i| {
-            const box = paletteRow(g, i) orelse {
-                try std.testing.expect(entry.model.group() != g);
-                continue;
-            };
-            try std.testing.expectEqual(below, box.y);
-            below = box.y + box.height + ui.tab_gap;
+    for ([_]bool{ false, true }) |multi| {
+        for (std.enums.values(Group)) |g| {
+            const layout = PaletteLayout.init(view, g, multi);
+            var below: f32 = palette_top;
+            for (palette, 0..) |entry, i| {
+                const box = layout.row(i) orelse {
+                    try std.testing.expect(entry.model.group() != g);
+                    continue;
+                };
+                try std.testing.expectEqual(below, box.y);
+                below = box.y + box.height + ui.tab_gap;
+            }
+            try std.testing.expect(below <= (if (multi) groupHeadingY(view) else fileButton(view, .new).y));
+            try std.testing.expect(layout.pitch >= 20);
+            try std.testing.expectEqual(g, firstOf(g).model.group());
         }
-        try std.testing.expect(below <= groupHeadingY(view));
-        try std.testing.expectEqual(g, firstOf(g).model.group());
     }
     const last_row = groupRow(view, group_edits.len - 1);
     try std.testing.expect(last_row.y + last_row.height < fileButton(view, .new).y);
+    var edge: f32 = 0;
+    for (std.enums.values(FileAction)) |action| {
+        const button_rect = fileButton(view, action);
+        try std.testing.expect(button_rect.x >= edge and button_rect.width > 0);
+        edge = button_rect.x + button_rect.width;
+    }
 }
 
 test "the palette lists one cave door and each other placeable kind once" {
@@ -335,29 +355,65 @@ test "the palette lists one cave door and each other placeable kind once" {
 
 const Group = Model.Group;
 const game_view_button = ui.railRow(78, ui.large_button_height);
-const map_title_button = ui.railRow(45, 28);
+const map_title_button = ui.railRow(43, 32);
 const group_top = 126;
-const palette_pitch = 26;
+const palette_pitch = 32;
 const group_columns = 2;
-const group_rows = ui.gridRows(std.enums.values(Group).len, group_columns);
+const favorites_tab = std.enums.values(Group).len;
+const group_rows = ui.gridRows(favorites_tab + 1, group_columns);
 const group_pitch = palette_pitch + ui.tab_gap;
 const palette_top = group_top + group_rows * group_pitch + 4;
 
 fn groupTab(g: Group) rl.Rectangle {
-    const i = @intFromEnum(g);
+    return railTab(@intFromEnum(g));
+}
+
+fn railTab(i: usize) rl.Rectangle {
     return ui.gridCell(ui.railRow(group_top, palette_pitch), group_pitch, ui.tab_gap, group_columns, i);
 }
 
-fn paletteRow(group: Group, i: usize) ?rl.Rectangle {
-    if (palette[i].model.group() != group) return null;
-    var row: f32 = 0;
-    for (palette[0..i]) |entry| row += @floatFromInt(@intFromBool(entry.model.group() == group));
-    const indent: f32 = if (palette[i].indent) 18 else 0;
-    const pitch: f32 = if (group == .props) 20 else palette_pitch;
-    var box = ui.railRow(palette_top + pitch * row, pitch - ui.tab_gap);
-    box.x += indent;
-    box.width -= indent;
-    return box;
+const PaletteLayout = struct {
+    group: Group,
+    pitch: f32,
+
+    fn init(view: hud.View, group: Group, multi: bool) PaletteLayout {
+        const counts = comptime blk: {
+            @setEvalBranchQuota(10000);
+            var by_group = std.EnumArray(Group, usize).initFill(0);
+            for (palette) |entry| by_group.getPtr(entry.model.group()).* += 1;
+            break :blk by_group;
+        };
+        const bottom = if (multi) groupHeadingY(view) else fileButton(view, .new).y;
+        const count: f32 = @floatFromInt(counts.get(group));
+        return .{ .group = group, .pitch = @min(palette_pitch, @floor((bottom - palette_top - 6) / count)) };
+    }
+
+    fn row(layout: PaletteLayout, i: usize) ?rl.Rectangle {
+        if (palette[i].model.group() != layout.group) return null;
+        var index: usize = 0;
+        for (palette[0..i]) |entry| index += @intFromBool(entry.model.group() == layout.group);
+        const indent: f32 = if (palette[i].indent) 15 else 0;
+        var box = ui.stack(ui.railRow(palette_top, layout.pitch - ui.tab_gap), layout.pitch, index);
+        box.x += indent;
+        box.width -= indent;
+        return box;
+    }
+};
+
+fn favoriteRow(i: usize) rl.Rectangle {
+    var row = ui.stack(favoriteTrack(), palette_pitch, i);
+    row.width -= favorites_bar_w + ui.tab_gap;
+    return row;
+}
+
+const favorites_bar_w = 6;
+
+fn favoriteTrack() rl.Rectangle {
+    return ui.railRow(palette_top, palette_pitch - ui.tab_gap);
+}
+
+fn favoriteRows(view: hud.View) usize {
+    return @intFromFloat((groupHeadingY(view) - palette_top) / palette_pitch);
 }
 
 fn firstOf(group: Group) Entry {
@@ -370,7 +426,13 @@ const file_gap = 10;
 
 fn fileButton(view: hud.View, action: FileAction) rl.Rectangle {
     const h = ui.file_button_height;
-    return ui.cell(ui.railRow(ui.footerY(view) - file_gap - h, h), 4, std.enums.values(FileAction).len, @intFromEnum(action));
+    const row = ui.railRow(ui.footerY(view) - file_gap - h, h);
+    const gap = 3;
+    const last = 62;
+    if (action == .save_as) return .init(row.x + row.width - last, row.y, last, h);
+    const regular = comptime std.enums.values(FileAction).len - 1;
+    comptime std.debug.assert(@intFromEnum(FileAction.save_as) == regular);
+    return ui.cell(.init(row.x, row.y, row.width - last - gap, h), gap, regular, @intFromEnum(action));
 }
 
 const group_edits = std.enums.values(editor.Editor.GroupEdit);
@@ -427,18 +489,27 @@ fn tabButton(view: hud.View, t: Tab) rl.Rectangle {
 const Unselected = struct {
     heading: [:0]const u8 = "Nothing selected",
     settings: []const Setting = &.{},
-    hint: [2][:0]const u8 = .{ "Pick a kind on the left to place,", Icon.left.text() ++ " Select an object." },
+    hint: [2][:0]const u8 = .{ "Pick a tool on the left or", "select an object on the map." },
 };
 
 fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
-        .water => .{ .heading = armedLabel(armed).?, .hint = .{ comptime Icon.left.text() ++ " " ++ editor.Action.fill.label(), comptime controls.Mouse.shift_left_click.glyph() ++ " " ++ editor.Action.drain.label() } },
-        .shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ comptime Icon.left.text() ++ " Paint shallows", comptime controls.Mouse.shift_left_click.glyph() ++ " Erase shallows" } },
+        .water => |kind| .{ .heading = armedLabel(armed).?, .hint = if (kind == .clear)
+            .{ "Water settings apply", "to every map." }
+        else
+            .{ "Fill an enclosed basin", "with murkwater." } },
+        .shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ "Shallows follow the", "ground height." } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
-        .area_border => .{ .heading = "Area borders", .hint = .{ "Draw a border between areas.", "" } },
-        .none, .kind, .start => .{},
+        .area_border => .{ .heading = "Area borders", .hint = .{ "Draw a border between areas.", "Drag its points to reshape it." } },
+        .kind => |kind| .{ .heading = editor.kindLabel(kind), .hint = if (kind == .location)
+            .{ "Drag to mark a rectangle.", "Name it from its menu." }
+        else
+            .{ "Click to place a copy.", esc ++ " Stop placing" } },
+        .favorite => .{ .heading = "Favorite", .hint = .{ "Each copy keeps the", "saved settings." } },
+        .start => .{ .heading = "Hero start", .hint = .{ "Click to move the", "starting point." } },
+        .none => .{},
     };
 }
 
@@ -486,12 +557,14 @@ fn extraButton(view: hud.View, i: usize, count: usize) rl.Rectangle {
 const DetailRows = union(enum) {
     none,
     item: editor.Action,
+    crystal_name,
     destination,
     generator: gen.Style.Model,
 
     fn of(kind: Kind) DetailRows {
         if (kind.styled()) |model| return .{ .generator = model };
         if (editor.Action.forLoot(kind)) |action| return .{ .item = action };
+        if (kind == .crystal) return .crystal_name;
         if (kind.has(.destination)) return .destination;
         return .none;
     }
@@ -499,8 +572,8 @@ const DetailRows = union(enum) {
 
 fn showsRows(e: *const editor.Editor, fields: []const Gauge) bool {
     if (fields.len != 0) return true;
-    const kind = e.leadKind() orelse return false;
-    return editor.extras(kind).len != 0 or DetailRows.of(kind) != .none;
+    const p = e.firstPlacement() orelse return false;
+    return editor.extras(&p).len != 0 or DetailRows.of(p.kind) != .none;
 }
 
 fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangle {
@@ -508,7 +581,7 @@ fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangl
 }
 
 const LinkFields = struct {
-    const Mode = enum { name_door, link_door, name_location, drop_on_location };
+    const Mode = enum { name_crystal, name_door, link_door, name_location, drop_on_location };
 
     id: u32,
     mode: Mode,
@@ -518,6 +591,7 @@ const LinkFields = struct {
 
     fn labels(d: *const LinkFields) []const [:0]const u8 {
         return switch (d.mode) {
+            .name_crystal => &.{"Crystal name"},
             .name_door => &.{"Door name"},
             .link_door => &.{ "Destination map", "Target door" },
             .name_location => &.{"Location name"},
@@ -573,20 +647,144 @@ const LinkFields = struct {
         return names.toOwnedSlice();
     }
 
+    fn dropPicker(d: *LinkFields) void {
+        const pick = d.picker orelse return;
+        map_files.freeNames(gpa, pick.names);
+        d.picker = null;
+    }
+
     fn title(d: *const LinkFields) [:0]const u8 {
         return switch (d.mode) {
             inline else => |mode| @field(editor.Action, @tagName(mode)).label(),
         };
     }
+
+    fn update(d: *LinkFields, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        if (d.picker) |*pick| {
+            pick.focus.update(c.in, pick.names, 1, pick.visible());
+            if (c.in.pressed and pick.focus.clickBar(c.mouse, pick.row(c.box, c.view, 0), pick.row(c.box, c.view, pick.visible() - 1), pick.names.len + 1, pick.visible())) return .none;
+            if (!ui.ListFocus.confirmed(c.in)) return .none;
+            defer d.dropPicker();
+            const rows = struct {
+                pick: @TypeOf(pick),
+                c: *const PromptInput,
+                pub fn row(r: @This(), i: usize) rl.Rectangle {
+                    return r.pick.row(r.c.box, r.c.view, i);
+                }
+            }{ .pick = pick, .c = c };
+            if (pick.focus.chosen(c.in, c.mouse, pick.visible(), rows)) |i| {
+                const name = pick.name(i);
+                if (d.mapField(pick.field) and name.len != 0) {
+                    if (!world.validDestination(name)) {
+                        d.message = "This filename cannot be used as a destination.";
+                        return .none;
+                    }
+                    if (!e.localDestination(name)) {
+                        var remote = e.store.load(name) catch |err| {
+                            e.say(open_failed, .{ name, @errorName(err) });
+                            return .none;
+                        };
+                        remote.deinit();
+                    }
+                }
+                if (d.mapField(pick.field) and !d.matches(pick.field, name)) d.values[1] = .{};
+                d.values[pick.field] = world.boundedName(name);
+                d.message = null;
+            }
+            return .none;
+        }
+        if (d.selecting()) {
+            if (c.in.pressed) for (0..d.labels().len) |i| {
+                if (!rl.checkCollisionPointRec(c.mouse, linkInput(c.box, i))) continue;
+                const names = d.optionNames(e, i) catch |err| {
+                    e.say("Could not list targets: {s}", .{@errorName(err)});
+                    return .none;
+                };
+                d.picker = .{ .field = i, .names = names };
+                const pick = &d.picker.?;
+                for (names, 1..) |name, index| {
+                    if (d.matches(i, name)) {
+                        pick.focus.reveal(index, pick.visible());
+                        break;
+                    }
+                }
+                return .none;
+            };
+        } else if (c.in.typed.len != 0 or c.in.backspace) {
+            editName(&d.values[0], c.in, if (d.mode == .name_crystal) .title else .identifier);
+            d.message = null;
+        }
+        if (c.answer == .create) {
+            const value = d.values[0].constSlice();
+            const edited = switch (d.mode) {
+                .name_crystal => e.editCrystalName(d.id, value),
+                .name_door => e.editDoor(d.id, .{ .name = value }),
+                .link_door => e.editDoor(d.id, .{ .link = .{ .map = value, .door = d.values[1].constSlice() } }),
+                .name_location, .drop_on_location => e.editLocationName(d.id, value),
+            };
+            edited catch |err| {
+                d.message = switch (err) {
+                    error.DuplicateDoorName => "That door name is already used on this map.",
+                    error.DuplicateLocationName => "That location name is already used on this map.",
+                    error.UnknownLocation => "There is no location with that name on this map.",
+                    else => return err,
+                };
+                return .none;
+            };
+            p.closePrompt();
+        } else if (c.answer == .cancel) p.closePrompt();
+        return .none;
+    }
+
+    fn draw(d: *const LinkFields, c: PromptPaint) void {
+        var buf: [prompt_text]u8 = undefined;
+        promptTitle(c.font, c.box, d.title());
+        for (d.labels(), 0..) |label, i| {
+            const row = linkInput(c.box, i);
+            text(c.font, label, row.x, row.y - ui.label_rise, Size.body, pen);
+            if (d.selecting()) {
+                const name = d.values[i].constSlice();
+                const shown = fitName(c.font, &buf, if (name.len == 0) d.emptyLabel(i) else name, row.width - ui.field_reserve, Size.value);
+                const expanded = d.picker != null and d.picker.?.field == i;
+                ui.fieldTile(c.font, row, shown, if (expanded) .expanded else .pick, Size.value);
+            } else {
+                drawName(c.font, row, d.values[i].constSlice(), &buf, d.message != null);
+                if (d.mode != .name_crystal) text(c.font, identifier_hint, row.x, row.y + row.height + 10, Size.small, ui.muted);
+            }
+        }
+        if (d.message) |message| text(c.font, message, c.box.x + prompt_inset, c.box.y + 228, Size.body, warn);
+        drawAnswers(c.font, c.box, "Apply", true);
+        if (d.picker) |pick| {
+            const first = pick.row(c.box, c.view, 0);
+            const last = pick.row(c.box, c.view, pick.visible() - 1);
+            const bounds = rl.Rectangle.init(first.x, first.y, first.width, last.y + last.height - first.y);
+            rl.drawRectangleRec(hud.outset(bounds, 2), moss_ink);
+            for (0..pick.visible()) |i| {
+                const row = pick.row(c.box, c.view, i);
+                const name = pick.name(i);
+                const shown = hud.copyText(&buf, if (name.len == 0) d.emptyLabel(pick.field) else name);
+                const focused = pick.focus.index == pick.focus.first + i;
+                ui.labeledTile(c.font, row, hud.fitText(c.font, shown, row.width - 28, Size.body), 12, ui.rowColors(focused), Size.body);
+                if (d.matches(pick.field, name)) ui.currentMark(row, 3, 4, focused);
+            }
+            const footer = ui.stack(first, LinkPicker.pitch, pick.visible());
+            rl.drawRectangleRec(hud.outset(footer, 2), moss_ink);
+            rl.drawRectangleRec(footer, forest);
+            c.listHint(pick.focus, "Choose", hud.outset(footer, -6));
+            pick.focus.drawBar(first, last, pick.names.len + 1, pick.visible());
+        }
+    }
 };
+
+const ListFocus = ui.ListFocus;
 
 const LinkPicker = struct {
     field: usize,
     names: [][]const u8,
-    scroll: usize = 0,
+    focus: ListFocus = .{},
 
     const rows = 7;
-    const pitch = 28;
+    const pitch = 34;
 
     fn visible(p: LinkPicker) usize {
         return @min(rows, p.names.len + 1);
@@ -594,15 +792,321 @@ const LinkPicker = struct {
 
     fn row(p: LinkPicker, box: rl.Rectangle, view: hud.View, i: usize) rl.Rectangle {
         const anchor = linkInput(box, p.field);
-        const height: f32 = @floatFromInt(p.visible() * pitch);
+        const height: f32 = @floatFromInt((p.visible() + 1) * pitch);
         const below = anchor.y + anchor.height + 2;
         const top = if (below + height <= view.h) below else anchor.y - height - 2;
         return ui.stack(rl.Rectangle.init(anchor.x, top, anchor.width, pitch), pitch, i);
     }
 
     fn name(p: LinkPicker, i: usize) []const u8 {
-        const index = p.scroll + i;
+        const index = p.focus.first + i;
         return if (index == 0) "" else p.names[index - 1];
+    }
+};
+
+const FavoriteAction = enum {
+    rename,
+    remove,
+
+    const all = std.enums.values(FavoriteAction);
+
+    fn label(a: FavoriteAction) [:0]const u8 {
+        return ui.tagTitle(a);
+    }
+};
+
+const FavoriteMenu = struct { screen: rl.Vector2, index: usize };
+
+const RemoveFavorite = struct {
+    index: usize,
+
+    fn update(f: *const RemoveFavorite, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        if (!c.in.pressed) return .none;
+        if (rl.checkCollisionPointRec(c.mouse, newButton(c.box, .create))) {
+            e.removeFavorite(f.index) catch |err| {
+                var buf: [editor.message_capacity]u8 = undefined;
+                e.say("{s}", .{favoriteFailure(&buf, err)});
+            };
+        } else if (!rl.checkCollisionPointRec(c.mouse, newButton(c.box, .cancel))) return .none;
+        p.closePrompt();
+        return .none;
+    }
+
+    fn draw(f: *const RemoveFavorite, c: PromptPaint) void {
+        var buf: [prompt_text]u8 = undefined;
+        promptTitle(c.font, c.box, "Remove from Favorites?");
+        const row = linkInput(c.box, 0);
+        const name = fitName(c.font, &buf, c.e.favorites.items()[f.index].name.constSlice(), row.width, Size.section);
+        text(c.font, name, row.x, row.y, Size.section, ui.chosen);
+        ui.lines(c.font, .{ "Placed copies stay on the map.", "Removal is permanent." }, row.x, row.y + 50, Size.body, pen);
+        button(c.font, newButton(c.box, .create), "Remove", ui.danger, Size.button);
+        button(c.font, newButton(c.box, .cancel), "Cancel", ui.secondary, Size.button);
+    }
+};
+
+const FavoriteName = struct {
+    target: union(enum) { add: u32, rename: usize },
+    name: world.Name = .{},
+    failure: ?anyerror = null,
+
+    fn apply(f: *const FavoriteName, e: *editor.Editor) !void {
+        switch (f.target) {
+            .add => |id| try e.addFavorite(id, f.name.constSlice()),
+            .rename => |index| try e.favorites.rename(index, f.name.constSlice()),
+        }
+    }
+
+    fn ready(edit: *const FavoriteName) bool {
+        return edit.name.len > 0;
+    }
+
+    fn update(edit: *FavoriteName, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        if (c.in.typed.len != 0 or c.in.backspace) {
+            editName(&edit.name, c.in, .title);
+            edit.failure = null;
+        }
+        if (c.answer == .create) {
+            edit.apply(e) catch |err| {
+                edit.failure = err;
+                return .none;
+            };
+            if (edit.target == .add) p.favorites_focus.first = e.favorites.items().len -| favoriteRows(c.view);
+            p.closePrompt();
+        } else if (c.answer == .cancel) p.closePrompt();
+        return .none;
+    }
+
+    fn draw(edit: *const FavoriteName, c: PromptPaint) void {
+        var buf: [prompt_text]u8 = undefined;
+        promptTitle(c.font, c.box, if (edit.target == .rename) "Rename favorite" else "Name favorite");
+        drawName(c.font, linkInput(c.box, 0), edit.name.constSlice(), &buf, edit.failure != null);
+        if (edit.failure) |err| text(c.font, favoriteFailure(&buf, err), c.box.x + prompt_inset, c.box.y + 148, Size.body, warn);
+        drawAnswers(c.font, c.box, "Apply", edit.ready() and edit.failure != @as(?anyerror, error.FavoriteNameInUse));
+    }
+};
+
+fn favoriteFailure(buf: []u8, err: anyerror) [:0]const u8 {
+    return switch (err) {
+        error.UnnamedFavorite => "Enter a name.",
+        error.FavoriteNameInUse => "A favorite already uses that name.",
+        error.UnreadableFavoritesOnDisk => "The favorites file could not be read.",
+        else => std.fmt.bufPrintZ(buf, "Could not save favorites ({s})", .{@errorName(err)}) catch "Could not save favorites",
+    };
+}
+
+const prompt_text = world.name_capacity + 32;
+const open_failed = "Could not open {s}: {s}";
+
+const PromptInput = struct {
+    in: editor_input.Input,
+    view: hud.View,
+    box: rl.Rectangle,
+    mouse: rl.Vector2,
+    answer: ?NewChoice,
+    area: *arena.Arena,
+};
+
+const PromptPaint = struct {
+    e: *const editor.Editor,
+    font: rl.Font,
+    view: hud.View,
+    box: rl.Rectangle,
+    pad: bool,
+
+    fn listHint(c: PromptPaint, focus: ListFocus, action: []const u8, row: rl.Rectangle) void {
+        var buf: [160]u8 = undefined;
+        const move = ui.browseGlyph(c.pad);
+        const prefix = if (c.pad) "" else if (focus.prefix.len != 0) focus.prefix.constSlice() else "Type to jump";
+        const hint = std.fmt.bufPrintZ(&buf, "{s} Browse   {s} {s}   {s}", .{ move, controls.bindings.confirm.hint(c.pad), action, prefix }) catch unreachable;
+        text(c.font, hud.fitText(c.font, hint, row.width - 8, Size.small), row.x, ui.middleY(row, Size.small), Size.small, ui.muted);
+    }
+};
+
+const AreaName = struct {
+    edit: editor.AreaEdit,
+    title: world.Name = .{},
+    message: ?[:0]const u8 = null,
+
+    fn ready(edit: *const AreaName) bool {
+        return edit.title.len > 0;
+    }
+
+    fn update(edit: *AreaName, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        if (c.in.typed.len != 0 or c.in.backspace) {
+            editName(&edit.title, c.in, .title);
+            edit.message = null;
+        }
+        if (c.answer == .create) {
+            e.editArea(edit.edit, world.titleName(edit.title.constSlice())) catch |err| {
+                edit.message = switch (err) {
+                    error.InvalidAreaTitle => "Enter an area name.",
+                    error.DuplicateLocationName => "That location name is already used.",
+                    error.InvalidAreaBorder => "The border must divide one area.",
+                    error.TooManyAreas => "This map has reached its area limit.",
+                    else => return err,
+                };
+                return .none;
+            };
+            p.closePrompt();
+        } else if (c.answer == .cancel) p.closePrompt();
+        return .none;
+    }
+
+    fn draw(edit: *const AreaName, c: PromptPaint) void {
+        var buf: [prompt_text]u8 = undefined;
+        promptTitle(c.font, c.box, if (edit.edit == .rename) "Rename area" else "Name area");
+        drawName(c.font, linkInput(c.box, 0), edit.title.constSlice(), &buf, edit.message != null);
+        if (edit.message) |message| text(c.font, message, c.box.x + prompt_inset, c.box.y + 188, Size.body, warn);
+        drawAnswers(c.font, c.box, "Apply", edit.ready());
+    }
+};
+
+const OpenMap = struct {
+    names: [][]const u8,
+    focus: ListFocus = .{},
+
+    fn update(o: *OpenMap, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        o.focus.update(c.in, o.names, 0, open_rows);
+        if (c.in.pressed and o.focus.clickBar(c.mouse, listRow(c.box, 0), listRow(c.box, open_rows - 1), o.names.len, open_rows)) return .none;
+        if (c.in.pressed and rl.checkCollisionPointRec(c.mouse, openCancel(c.box))) {
+            p.closePrompt();
+            return .none;
+        }
+        if (!ui.ListFocus.confirmed(c.in)) return .none;
+        const first = o.focus.first;
+        const rows = struct {
+            box: rl.Rectangle,
+            pub fn row(r: @This(), i: usize) rl.Rectangle {
+                return listRow(r.box, i);
+            }
+        }{ .box = c.box };
+        if (o.focus.chosen(c.in, c.mouse, @min(o.names.len, first + open_rows) - first, rows)) |i| {
+            const name = o.names[first + i];
+            e.open(name, c.area) catch |err| {
+                e.say(open_failed, .{ name, @errorName(err) });
+                p.closePrompt();
+                return .none;
+            };
+            p.closePrompt();
+            return .opened;
+        }
+        return .none;
+    }
+
+    fn draw(o: *const OpenMap, c: PromptPaint) void {
+        var buf: [prompt_text]u8 = undefined;
+        promptTitle(c.font, c.box, "Open map");
+        const first = o.focus.first;
+        const end = @min(o.names.len, first + open_rows);
+        if (o.names.len == 0) {
+            text(c.font, "No maps yet. Make one with New.", c.box.x + prompt_inset, c.box.y + 60, Size.body, moss_ink);
+        } else {
+            const count = ui.listCount(&buf, o.focus, o.names.len);
+            ui.textRight(c.font, count, c.box, prompt_inset, c.box.y + 23, Size.body, moss_ink);
+            for (o.names[first..end], 0..) |name, i| {
+                const row = listRow(c.box, i);
+                const shown = fitName(c.font, &buf, name, row.width - 24, Size.body);
+                ui.labeledTile(c.font, row, shown, 8, ui.rowColors(first + i == o.focus.index), Size.body);
+            }
+            o.focus.drawBar(listRow(c.box, 0), listRow(c.box, open_rows - 1), o.names.len, open_rows);
+            const cancel = openCancel(c.box);
+            c.listHint(o.focus, "Open", rl.Rectangle.init(c.box.x + prompt_inset, cancel.y, cancel.x - c.box.x - prompt_inset, cancel.height));
+        }
+        button(c.font, openCancel(c.box), "Cancel", ui.secondary, Size.button);
+    }
+};
+
+const ItemPick = struct {
+    id: ?u32,
+    action: editor.Action,
+    loot: world.Loot,
+
+    fn ready(pick: *const ItemPick) bool {
+        return pick.loot.total() != 0;
+    }
+
+    fn update(pick: *ItemPick, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        if (c.answer == .create) {
+            if (pick.ready()) {
+                try e.setLoot(pick.id, pick.loot);
+                p.closePrompt();
+            }
+            return .none;
+        }
+        if (!c.in.pressed) return .none;
+        if (c.answer == .cancel) {
+            p.closePrompt();
+            return .none;
+        }
+        for (std.enums.values(world.Item), 0..) |item, i| {
+            const plus = ui.stepAt(c.mouse, itemButton(c.box, i), lootStep) orelse continue;
+            const count = pick.loot.count(item);
+            pick.loot.set(item, if (plus) count +| 1 else count -| 1);
+            break;
+        }
+        return .none;
+    }
+
+    fn draw(pick: *const ItemPick, c: PromptPaint) void {
+        promptTitle(c.font, c.box, pick.action.label());
+        for (std.enums.values(world.Item), 0..) |item, i| {
+            const row = itemButton(c.box, i);
+            const count = pick.loot.count(item);
+            const colors = ui.rowColors(count != 0);
+            ui.labeledTile(c.font, row, item.name(), 8, colors, Size.body);
+            ui.stepButtons(c.font, row, lootStep, colors);
+            var count_buf: [4]u8 = undefined;
+            const label = std.fmt.bufPrintZ(&count_buf, "{d}", .{count}) catch unreachable;
+            const bounds = rl.Rectangle.init(row.x + row.width - 46, row.y, 22, row.height);
+            text(c.font, label, ui.centeredX(c.font, bounds, label, Size.small), ui.middleY(bounds, Size.small), Size.small, colors.ink);
+        }
+        drawAnswers(c.font, c.box, "Apply", pick.ready());
+    }
+};
+
+const UnsavedPrompt = struct {
+    fn update(destination: Destination, p: *Panel, c: *const PromptInput) Request {
+        if (!c.in.pressed) return .none;
+        for (std.enums.values(LeaveChoice), 0..) |choice, i| if (rl.checkCollisionPointRec(c.mouse, promptButton(c.box, i, leave_choices))) {
+            p.closePrompt();
+            return switch (choice) {
+                .save => .{ .save = .{ .then = destination } },
+                .discard => .{ .discard = destination },
+                .cancel => .none,
+            };
+        };
+        return .none;
+    }
+
+    fn draw(destination: Destination, c: PromptPaint) void {
+        promptTitle(c.font, c.box, if (destination == .leave) "Leave the editor?" else "Unsaved changes");
+        text(c.font, switch (destination) {
+            .leave => "Save the map and models before leaving?",
+            .quit => "Save the map and models before quitting?",
+            .open => "Save the current map before opening another?",
+            .new => "Save the current map before creating another?",
+        }, c.box.x + prompt_inset, c.box.y + 70, Size.body, moss_ink);
+        for (std.enums.values(LeaveChoice), 0..) |choice, i| button(c.font, promptButton(c.box, i, leave_choices), ui.tagTitle(choice), switch (choice) {
+            .save => ui.approve,
+            .discard => ui.danger,
+            .cancel => ui.quiet,
+        }, Size.button);
+    }
+};
+
+const LeavePrompt = struct {
+    fn update(p: *Panel, c: *const PromptInput) Request {
+        if (c.answer == .create) {
+            p.closePrompt();
+            return .leave;
+        }
+        if (c.answer == .cancel) p.closePrompt();
+        return .none;
+    }
+
+    fn draw(c: PromptPaint) void {
+        promptTitle(c.font, c.box, "Leave the editor?");
+        drawAnswers(c.font, c.box, "Return to menu", true);
     }
 };
 
@@ -611,14 +1115,45 @@ pub const Prompt = union(enum) {
     leave,
     new: NewMap,
     title: Title,
-    area: struct { edit: editor.AreaEdit, title: world.Name = .{}, message: ?[:0]const u8 = null },
+    area: AreaName,
     rename_file: FileRename,
-    open: struct { names: [][]const u8, scroll: usize = 0 },
+    open: OpenMap,
     link: LinkFields,
-    item: struct { id: ?u32, action: editor.Action, loot: world.Loot },
+    item: ItemPick,
     menu: editor.Menu,
+    favorite_name: FavoriteName,
+    favorite_menu: FavoriteMenu,
+    remove_favorite: RemoveFavorite,
 
-    const Title = struct { text: world.Name = .{}, can_rename: bool = false };
+    fn dismissible(p: Prompt) bool {
+        return p == .menu or p == .item or p == .favorite_menu;
+    }
+
+    const Title = struct {
+        text: world.Name = .{},
+        can_rename: bool = false,
+
+        fn update(value: *Title, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+            editName(&value.text, c.in, .title);
+            if (c.answer == .create) {
+                try e.setMapTitle(value.text.constSlice());
+                p.closePrompt();
+            } else if (c.answer == .cancel) {
+                p.closePrompt();
+            } else if (c.in.pressed and value.can_rename and rl.checkCollisionPointRec(c.mouse, renameFileButton(c.box))) {
+                p.openPrompt(.{ .rename_file = .{ .name = e.name, .title_draft = value.* } });
+            }
+            return .none;
+        }
+
+        fn draw(value: *const Title, c: PromptPaint) void {
+            var buf: [prompt_text]u8 = undefined;
+            promptTitle(c.font, c.box, "Map title");
+            drawName(c.font, linkInput(c.box, 0), value.text.constSlice(), &buf, false);
+            if (value.can_rename) button(c.font, renameFileButton(c.box), "Rename map file", ui.quiet, Size.button);
+            drawAnswers(c.font, c.box, "Apply", true);
+        }
+    };
 
     pub const NewMap = struct {
         name: world.Name = world.no_name,
@@ -626,6 +1161,7 @@ pub const Prompt = union(enum) {
         d: f32 = world.default_floor,
         save_as: ?Save = null,
         name_error: ?anyerror = null,
+        dragging: ?Dimension = null,
         floor_fit: ?struct { floor: world.Floor, fits: bool } = null,
 
         fn floor(n: *NewMap, dimension: Dimension) *f32 {
@@ -642,6 +1178,76 @@ pub const Prompt = union(enum) {
         fn floorFits(n: *const NewMap) bool {
             return if (n.floor_fit) |cached| cached.fits else true;
         }
+
+        fn ready(n: *const NewMap) bool {
+            return n.name.len > 0 and n.floorFits();
+        }
+
+        fn update(n: *NewMap, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+            if (c.in.typed.len != 0 or c.in.backspace) {
+                const previous = n.name;
+                editName(&n.name, c.in, .filename);
+                if (!std.mem.eql(u8, previous.constSlice(), n.name.constSlice())) n.name_error = null;
+            }
+            if (c.in.pressed) {
+                n.dragging = null;
+                for (std.enums.values(Dimension), 0..) |setting, i| {
+                    if (rl.checkCollisionPointRec(c.mouse, hud.outset(promptTrack(c.box, i), 10))) n.dragging = setting;
+                }
+            }
+            if (n.dragging) |setting| {
+                if (c.in.pressed or c.in.down or c.in.released) {
+                    const track = promptTrack(c.box, @intFromEnum(setting));
+                    n.floor(setting).* = ui.valueAt(setting.range(), track, c.mouse.x);
+                }
+                if (!c.in.down or c.in.released) n.dragging = null;
+            }
+            n.refreshFit(e);
+            if (c.answer == .create and n.ready()) {
+                const exists = e.store.contains(n.name.constSlice()) catch |err| {
+                    n.name_error = err;
+                    return .none;
+                };
+                if (exists) {
+                    n.name_error = error.MapNameInUse;
+                    return .none;
+                }
+                if (n.save_as) |save| {
+                    const request = Save{ .then = save.then, .copy = .{ .name = n.name, .w = n.w, .d = n.d } };
+                    p.closePrompt();
+                    return .{ .save = request };
+                }
+                e.newMap(n.name.constSlice(), n.w, n.d);
+                p.closePrompt();
+                return .none;
+            }
+            if (c.answer == .cancel) p.closePrompt();
+            return .none;
+        }
+
+        fn draw(n: *const NewMap, c: PromptPaint) void {
+            var buf: [prompt_text]u8 = undefined;
+            promptTitle(c.font, c.box, if (n.save_as == null) "New map" else "Save map as");
+            text(c.font, "Filename", c.box.x + prompt_inset, c.box.y + 62, Size.small, moss_ink);
+            drawName(c.font, promptRow(c.box, c.box.y + 84, ui.button_height), n.name.constSlice(), &buf, n.name_error != null);
+            const hint: [:0]const u8 = if (n.name_error) |err| switch (err) {
+                error.MapNameInUse => "Filename in use. Choose another name.",
+                else => "Could not check the filename. Try again.",
+            } else identifier_hint;
+            text(c.font, hint, c.box.x + prompt_inset, c.box.y + 124, Size.caption, if (n.name_error != null) warn else ui.muted);
+            var floors = n.*;
+            for (std.enums.values(Dimension), 0..) |setting, i| {
+                const track = promptTrack(c.box, i);
+                const value = floors.floor(setting).*;
+                const r = setting.range();
+                var number: [32]u8 = undefined;
+                const label = std.fmt.bufPrintZ(&buf, "{s}: {s} m", .{ setting.label(), ui.valueText(&number, r.step, value) }) catch unreachable;
+                text(c.font, label, track.x, track.y - ui.label_rise, Size.body, pen);
+                ui.gauge(track, r.fraction(value), moss_ink);
+            }
+            if (!n.floorFits()) text(c.font, "Objects, area borders and the hero start must fit.", c.box.x + prompt_inset, c.box.y + 251, Size.caption, warn);
+            drawAnswers(c.font, c.box, if (n.save_as == null) "Create" else "Save", n.ready() and n.name_error != @as(?anyerror, error.MapNameInUse));
+        }
     };
 };
 
@@ -652,6 +1258,45 @@ const FileRename = struct {
 
     fn changed(rename: FileRename, e: *const editor.Editor) bool {
         return rename.name.len != 0 and !map_files.sameName(rename.name.constSlice(), e.name.constSlice());
+    }
+
+    fn update(rename: *FileRename, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
+        const previous = rename.name;
+        editName(&rename.name, c.in, .filename);
+        if (!std.mem.eql(u8, previous.constSlice(), rename.name.constSlice())) rename.failure = null;
+        if (c.answer == .create) {
+            if (!rename.changed(e)) return .none;
+            const before = e.name;
+            const draft = rename.title_draft;
+            const retitled = !std.mem.eql(u8, draft.text.constSlice(), e.map.name.constSlice());
+            e.renameFile(rename.name.constSlice()) catch |err| {
+                rename.failure = err;
+                return .none;
+            };
+            if (retitled) p.openPrompt(.{ .title = draft }) else p.closePrompt();
+            return .{ .renamed = .{ .before = before, .after = e.name } };
+        }
+        if (c.answer == .cancel) p.openPrompt(.{ .title = rename.title_draft });
+        return .none;
+    }
+
+    fn draw(rename: *const FileRename, c: PromptPaint) void {
+        var buf: [prompt_text]u8 = undefined;
+        promptTitle(c.font, c.box, "Rename map file");
+        drawName(c.font, linkInput(c.box, 0), rename.name.constSlice(), &buf, rename.failure != null);
+        text(c.font, "Filename", c.box.x + prompt_inset, c.box.y + 65, Size.body, pen);
+        text(c.font, identifier_hint, c.box.x + prompt_inset, c.box.y + 136, Size.small, ui.muted);
+        text(c.font, "Saves this map and updates linked doors.", c.box.x + prompt_inset, c.box.y + 178, Size.body, pen);
+        if (rename.failure) |err| {
+            const message = switch (err) {
+                error.MapNameInUse => "That filename is already used.",
+                error.MapFileMissing => "Save a map file before renaming it.",
+                error.LinkRollbackFailed => "Some linked maps could not be restored.",
+                else => std.fmt.bufPrintZ(&buf, "Rename failed ({s})", .{@errorName(err)}) catch "Rename failed",
+            };
+            text(c.font, message, c.box.x + prompt_inset, c.box.y + 205, Size.body, warn);
+        }
+        drawAnswers(c.font, c.box, "Rename and save", rename.changed(c.e) and rename.failure != @as(?anyerror, error.MapNameInUse));
     }
 };
 
@@ -691,11 +1336,14 @@ pub const Save = struct {
 
     pub const Copy = struct { name: world.Name, w: f32, d: f32 };
 };
-pub const Request = union(enum) { none, opened, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, isolate, script };
+pub const MapRename = struct { before: world.Name, after: world.Name };
+pub const Request = union(enum) { none, opened, renamed: MapRename, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, isolate, script };
 
 pub const Panel = struct {
     paint_cover: Cover = .dirt,
     tab: Tab = .object,
+    favorites: bool = false,
+    favorites_focus: ListFocus = .{},
     gauge: ?struct { gauge: Gauge, press_x: f32, started: bool } = null,
     prompt: ?Prompt = null,
 
@@ -717,10 +1365,10 @@ pub const Panel = struct {
     }
 
     fn closePrompt(p: *Panel) void {
-        if (p.prompt) |pr| switch (pr) {
+        if (p.prompt) |*pr| switch (pr.*) {
             .open => |o| map_files.freeNames(gpa, o.names),
-            .link => |d| if (d.picker) |pick| map_files.freeNames(gpa, pick.names),
-            else => {},
+            .link => |*d| d.dropPicker(),
+            .unsaved, .leave, .new, .title, .area, .rename_file, .item, .menu, .favorite_name, .favorite_menu, .remove_favorite => {},
         };
         p.prompt = null;
     }
@@ -745,6 +1393,7 @@ pub const Panel = struct {
     fn openLink(p: *Panel, e: *const editor.Editor, id: u32, mode: LinkFields.Mode) void {
         const at = e.map.at(id) orelse return;
         p.openPrompt(.{ .link = .{ .id = id, .mode = mode, .values = switch (mode) {
+            .name_crystal => .{ at.crystal_name, .{} },
             .name_door => .{ at.door_name, .{} },
             .link_door => .{ at.destination, at.target_door },
             .name_location, .drop_on_location => .{ at.location_name, .{} },
@@ -760,7 +1409,7 @@ pub const Panel = struct {
         if (p.prompt != null) return p.updatePrompt(e, view, editor_input.Input.sample(e.orbit.camera(), .{}, frame, size, true, false, dt), area);
         if (p.gauge) |*g| {
             const water = g.gauge.water();
-            if (menu.mouse_down) {
+            if (menu.mouse_down or menu.mouse_released) {
                 const gauges = gaugesFor(e);
                 const i = g.gauge.index(gauges.constSlice()) orelse {
                     if (!water) try e.endGesture();
@@ -770,7 +1419,8 @@ pub const Panel = struct {
                 const track = gaugeTrack(view, i);
                 if (!g.started and editor_tool.dragged(mouse.x - g.press_x, 0)) g.started = true;
                 if (g.started) setGauge(e, draft, g.gauge, ui.valueAt(g.gauge.range(e.leadKind()), track, mouse.x));
-            } else {
+            }
+            if (!menu.mouse_down) {
                 if (!water) try e.endGesture();
                 p.dropGauge();
             }
@@ -782,6 +1432,7 @@ pub const Panel = struct {
                 return .none;
             };
         }
+        if (p.favorites and p.updateFavorites(e, look, view, frame, rl.isMouseButtonPressed(.right))) return .none;
         if (p.tab == .look and (!click or look.dragging())) return updateLook(e, look, draft, menu, mouse, view, dt);
         if (!click) return .none;
         if (rl.checkCollisionPointRec(mouse, game_view_button)) {
@@ -794,7 +1445,8 @@ pub const Panel = struct {
             return .none;
         }
         for (std.enums.values(Group)) |g| if (rl.checkCollisionPointRec(mouse, groupTab(g))) {
-            if (g == look.model.group()) return .none;
+            if (g == look.model.group() and !p.favorites) return .none;
+            p.favorites = false;
             look.selectModel(firstOf(g).model);
             if (g == .ground) {
                 p.selectPaint(e, look);
@@ -803,13 +1455,19 @@ pub const Panel = struct {
             e.arm(.none);
             return .none;
         };
-        for (palette, 0..) |entry, i| {
-            if (!rl.checkCollisionPointRec(mouse, paletteRow(look.model.group(), i) orelse continue)) continue;
+        if (rl.checkCollisionPointRec(mouse, railTab(favorites_tab))) {
+            if (!p.favorites) e.arm(.none);
+            p.favorites = true;
+            return .none;
+        }
+        const layout = PaletteLayout.init(view, look.model.group(), !look.isolated and e.selection.items.len > 1);
+        if (!p.favorites) for (palette, 0..) |entry, i| {
+            if (!rl.checkCollisionPointRec(mouse, layout.row(i) orelse continue)) continue;
             if (entry.armed == .cover) {
                 p.selectPaint(e, look);
                 return .none;
             }
-            if (entry.armed == .water or entry.armed == .shallows or (look.isolated and entry.armed.drivesPanel())) {
+            if (entry.armed.drivesPanel()) {
                 look.setIsolated(false);
                 p.tab = .object;
             }
@@ -820,7 +1478,7 @@ pub const Panel = struct {
                 return .isolate;
             }
             return .none;
-        }
+        };
         for (std.enums.values(FileAction)) |action| if (rl.checkCollisionPointRec(mouse, fileButton(view, action))) switch (action) {
             .new => return .{ .transition = .new },
             .open => return .{ .transition = .open },
@@ -893,6 +1551,7 @@ pub const Panel = struct {
                 const at = e.firstPlacement().?;
                 p.openPrompt(.{ .item = .{ .id = null, .action = action, .loot = at.loot } });
             },
+            .crystal_name => if (rl.checkCollisionPointRec(mouse, first)) p.openLink(e, e.lead().?, .name_crystal),
             .destination => {
                 if (rl.checkCollisionPointRec(mouse, first)) p.openLink(e, e.lead().?, .name_door);
                 const link = detailRow(view, 1, fields.len, extras.len);
@@ -908,6 +1567,61 @@ pub const Panel = struct {
         return .none;
     }
 
+    fn updateFavorites(p: *Panel, e: *editor.Editor, look: *editor_look.Look, view: hud.View, frame: controls.Frame, right_pressed: bool) bool {
+        const mouse = view.toView(frame.pointer);
+        const shown = p.shownFavorites(e, view);
+        const count = e.favorites.items().len;
+        const rows = favoriteRows(view);
+        const focus = &p.favorites_focus;
+        focus.first = shown.first;
+        if (mouse.x < rail and mouse.y >= palette_top and mouse.y < groupHeadingY(view)) {
+            _ = focus.navigate(.{ .wheel = frame.wheel }, count, rows);
+        }
+        if (!frame.menu.mouse_pressed and !right_pressed) return false;
+        if (frame.menu.mouse_pressed and focus.clickBar(mouse, favoriteTrack(), favoriteRow(rows - 1), count, rows)) return true;
+        for (shown.first..shown.end, 0..) |index, i| {
+            if (!rl.checkCollisionPointRec(mouse, favoriteRow(i))) continue;
+            if (right_pressed) {
+                p.openPrompt(.{ .favorite_menu = .{ .screen = frame.pointer, .index = index } });
+            } else {
+                look.setIsolated(false);
+                e.arm(.{ .favorite = index });
+                look.selectModel(Model.of(e.favorites.items()[index].placement.kind));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    fn shownFavorites(p: *const Panel, e: *const editor.Editor, view: hud.View) struct { first: usize, end: usize } {
+        const count = e.favorites.items().len;
+        const rows = favoriteRows(view);
+        const first = @min(p.favorites_focus.first, count -| rows);
+        return .{ .first = first, .end = @min(count, first + rows) };
+    }
+
+    fn drawFavorites(p: *const Panel, e: *const editor.Editor, font: rl.Font, view: hud.View) void {
+        const all = e.favorites.items();
+        if (all.len == 0) {
+            const hint: [2][:0]const u8 = if (e.favorites.home == .unreadable)
+                .{ "The favorites file", "could not be read." }
+            else
+                .{ "No favorites yet.", comptime Icon.right.text() ++ " Add an object." };
+            return ui.lines(font, hint, rail_x, palette_top + 6, Size.small, pen);
+        }
+        const shown = p.shownFavorites(e, view);
+        for (all[shown.first..shown.end], shown.first.., 0..) |*favorite, index, i| {
+            const box = favoriteRow(i);
+            var buf: [prompt_text]u8 = undefined;
+            const name = fitName(font, &buf, favorite.name.constSlice(), box.width - 20, Size.small);
+            ui.labeledTile(font, box, name, 10, ui.railColors(std.meta.eql(e.armed, editor.Armed{ .favorite = index })), Size.small);
+        }
+        if (shown.end - shown.first == all.len) return;
+        var focus = p.favorites_focus;
+        focus.first = shown.first;
+        focus.drawBar(favoriteTrack(), favoriteRow(shown.end - shown.first - 1), all.len, shown.end - shown.first);
+    }
+
     fn updateLook(e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, menu: controls.MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !Request {
         if (menu.mouse_pressed and !look.dragging() and rl.checkCollisionPointRec(mouse, editor_look.defaultsButton(view))) {
             if (!look.isolated) return if (look.model.parts().len > 0) .isolate else .none;
@@ -919,240 +1633,60 @@ pub const Panel = struct {
     }
 
     fn updatePrompt(p: *Panel, e: *editor.Editor, view: hud.View, in: editor_input.Input, area: *arena.Arena) !Request {
-        if (in.escape or ((p.prompt.? == .menu or p.prompt.? == .item) and in.look_pressed)) {
-            if (p.prompt.? == .link) {
-                const d = &p.prompt.?.link;
-                if (d.picker) |pick| {
-                    map_files.freeNames(gpa, pick.names);
-                    d.picker = null;
-                    return .none;
-                }
+        const browsing = p.prompt.? == .open or (p.prompt.? == .link and p.prompt.?.link.picker != null);
+        if (in.escape or (browsing and in.menu.backRequested() and !in.backspace) or (p.prompt.?.dismissible() and in.look_pressed)) {
+            if (p.prompt.? == .rename_file) {
+                p.openPrompt(.{ .title = p.prompt.?.rename_file.title_draft });
+                return .none;
+            }
+            if (p.prompt.? == .link and p.prompt.?.link.picker != null) {
+                p.prompt.?.link.dropPicker();
+                return .none;
             }
             p.closePrompt();
             return .none;
         }
         const box = promptBox(view);
         const mouse = view.toView(in.mouse);
-        const click = in.pressed;
-        const answer = promptAnswer(in, mouse, box);
-        switch (p.prompt.?) {
-            .area => |*edit| {
-                if (in.typed.len != 0 or in.backspace) {
-                    editName(&edit.title, in, .title);
-                    edit.message = null;
-                }
-                if (answer == .create) {
-                    e.editArea(edit.edit, world.titleName(edit.title.constSlice())) catch |err| {
-                        edit.message = switch (err) {
-                            error.InvalidAreaTitle => "Enter an area name.",
-                            error.DuplicateLocationName => "That location name is already used.",
-                            error.InvalidAreaBorder => "The border must divide one area.",
-                            error.TooManyAreas => "This map has reached its area limit.",
-                            else => return err,
-                        };
-                        return .none;
-                    };
-                    p.closePrompt();
-                } else if (answer == .cancel) p.closePrompt();
-            },
-            .leave => {
-                if (answer == .create) {
-                    p.closePrompt();
-                    return .leave;
-                }
-                if (answer == .cancel) p.closePrompt();
-            },
-            .unsaved => |destination| {
-                if (!click) return .none;
-                for (std.enums.values(LeaveChoice), 0..) |choice, i| if (rl.checkCollisionPointRec(mouse, promptButton(box, i, leave_choices))) {
-                    p.closePrompt();
-                    return switch (choice) {
-                        .save => .{ .save = .{ .then = destination } },
-                        .discard => .{ .discard = destination },
-                        .cancel => .none,
-                    };
-                };
-            },
-            .new => |*n| {
-                if (in.typed.len != 0 or in.backspace) {
-                    const previous = n.name;
-                    editName(&n.name, in, .filename);
-                    if (!std.mem.eql(u8, previous.constSlice(), n.name.constSlice())) n.name_error = null;
-                }
-                for (std.enums.values(Dimension), 0..) |setting, i| {
-                    const track = promptTrack(box, i);
-                    if (in.down and rl.checkCollisionPointRec(mouse, rl.Rectangle.init(track.x - 6, track.y - 10, track.width + 12, track.height + 20))) {
-                        n.floor(setting).* = ui.valueAt(setting.range(), track, mouse.x);
-                    }
-                }
-                n.refreshFit(e);
-                if (answer == .create and n.name.len > 0) {
-                    const exists = e.store.contains(n.name.constSlice()) catch |err| {
-                        n.name_error = err;
-                        return .none;
-                    };
-                    if (exists) {
-                        n.name_error = error.MapNameInUse;
-                        return .none;
-                    }
-                    if (n.save_as) |save| {
-                        if (!n.floorFits()) return .none;
-                        const request = Save{ .then = save.then, .copy = .{ .name = n.name, .w = n.w, .d = n.d } };
-                        p.closePrompt();
-                        return .{ .save = request };
-                    }
-                    e.newMap(n.name.constSlice(), n.w, n.d);
-                    p.closePrompt();
-                    return .none;
-                }
-                if (answer == .cancel) p.closePrompt();
-            },
-            .title => |*value| {
-                editName(&value.text, in, .title);
-                if (answer == .create) {
-                    try e.setMapTitle(value.text.constSlice());
-                    p.closePrompt();
-                } else if (answer == .cancel) {
-                    p.closePrompt();
-                } else if (click and value.can_rename and rl.checkCollisionPointRec(mouse, renameFileButton(box))) {
-                    p.openPrompt(.{ .rename_file = .{ .name = e.name, .title_draft = value.* } });
-                }
-            },
-            .rename_file => |*rename| {
-                const previous = rename.name;
-                editName(&rename.name, in, .filename);
-                if (!std.mem.eql(u8, previous.constSlice(), rename.name.constSlice())) rename.failure = null;
-                if (answer == .create) {
-                    if (!rename.changed(e)) return .none;
-                    e.renameFile(rename.name.constSlice()) catch |err| {
-                        rename.failure = err;
-                        return .none;
-                    };
-                    p.closePrompt();
-                    return .opened;
-                }
-                if (answer == .cancel)
-                    p.openPrompt(.{ .title = rename.title_draft });
-            },
-            .open => |*o| {
-                if (in.wheel < 0 and o.scroll + open_rows < o.names.len) o.scroll += 1;
-                if (in.wheel > 0 and o.scroll > 0) o.scroll -= 1;
-                if (!click) return .none;
-                for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
-                    if (!rl.checkCollisionPointRec(mouse, listRow(box, i))) continue;
-                    e.open(name, area) catch |err| {
-                        e.say("Could not open {s}: {s}", .{ name, @errorName(err) });
-                        p.closePrompt();
-                        return .none;
-                    };
-                    p.closePrompt();
-                    return .opened;
-                }
-                if (rl.checkCollisionPointRec(mouse, openCancel(box))) p.closePrompt();
-            },
-            .item => |*pick| {
-                if (answer == .create) {
-                    if (pick.loot.total() != 0) {
-                        try e.setLoot(pick.id, pick.loot);
-                        p.closePrompt();
-                    }
-                    return .none;
-                }
-                if (!click) return .none;
-                if (answer == .cancel) {
-                    p.closePrompt();
-                    return .none;
-                }
-                for (std.enums.values(world.Item), 0..) |item, i| {
-                    const plus = ui.stepAt(mouse, itemButton(box, i), lootStep) orelse continue;
-                    const count = pick.loot.count(item);
-                    pick.loot.set(item, if (plus) count +| 1 else count -| 1);
-                    break;
-                }
-            },
-            .link => |*d| {
-                if (d.picker) |*pick| {
-                    if (in.wheel < 0 and pick.scroll + pick.visible() < pick.names.len + 1) pick.scroll += 1;
-                    if (in.wheel > 0 and pick.scroll > 0) pick.scroll -= 1;
-                    if (!click) return .none;
-                    defer {
-                        map_files.freeNames(gpa, pick.names);
-                        d.picker = null;
-                    }
-                    for (0..pick.visible()) |i| {
-                        if (!rl.checkCollisionPointRec(mouse, pick.row(box, view, i))) continue;
-                        const name = pick.name(i);
-                        if (d.mapField(pick.field) and name.len != 0) {
-                            if (!world.validDestination(name)) {
-                                d.message = "This filename cannot be used as a destination.";
-                                return .none;
-                            }
-                            if (!e.localDestination(name)) {
-                                var remote = e.store.load(name) catch |err| {
-                                    e.say("Could not open {s}: {s}", .{ name, @errorName(err) });
-                                    return .none;
-                                };
-                                remote.deinit();
-                            }
-                        }
-                        if (d.mapField(pick.field) and !d.matches(pick.field, name)) d.values[1] = .{};
-                        d.values[pick.field] = world.boundedName(name);
-                        d.message = null;
-                        break;
-                    }
-                    return .none;
-                }
-                if (d.selecting()) {
-                    if (click) for (0..d.labels().len) |i| {
-                        if (!rl.checkCollisionPointRec(mouse, linkInput(box, i))) continue;
-                        const names = d.optionNames(e, i) catch |err| {
-                            e.say("Could not list targets: {s}", .{@errorName(err)});
-                            return .none;
-                        };
-                        d.picker = .{ .field = i, .names = names };
-                        return .none;
-                    };
-                } else if (in.typed.len != 0 or in.backspace) {
-                    editName(&d.values[0], in, .identifier);
-                    d.message = null;
-                }
-                if (answer == .create) {
-                    const value = d.values[0].constSlice();
-                    const edited = switch (d.mode) {
-                        .name_door => e.editDoor(d.id, .{ .name = value }),
-                        .link_door => e.editDoor(d.id, .{ .link = .{ .map = value, .door = d.values[1].constSlice() } }),
-                        .name_location, .drop_on_location => e.editLocationName(d.id, value),
-                    };
-                    edited catch |err| {
-                        d.message = switch (err) {
-                            error.DuplicateDoorName => "That door name is already used on this map.",
-                            error.DuplicateLocationName => "That location name is already used on this map.",
-                            error.UnknownLocation => "There is no location with that name on this map.",
-                            else => return err,
-                        };
-                        return .none;
-                    };
-                    p.closePrompt();
-                } else if (answer == .cancel) p.closePrompt();
-            },
-            .menu => |m| {
-                if (!click) return .none;
-                p.closePrompt();
-                for (m.actions.constSlice(), 0..) |action, i| if (rl.checkCollisionPointRec(mouse, menuRow(view, m, i))) {
-                    switch (action) {
-                        .play_here => return .{ .play_here = m.at.? },
-                        inline .name_door, .link_door, .name_location, .drop_on_location => |link| p.openLink(e, m.placement_id.?, @field(LinkFields.Mode, @tagName(link))),
-                        .set_item, .set_contents => {
-                            const id = m.placement_id.?;
-                            const at = e.map.at(id) orelse return .none;
-                            p.openPrompt(.{ .item = .{ .id = id, .action = action, .loot = at.loot } });
-                        },
-                        else => try m.choose(e, action),
-                    }
-                    return .none;
-                };
-            },
-        }
+        const c = PromptInput{ .in = in, .view = view, .box = box, .mouse = mouse, .answer = promptAnswer(in, mouse, box), .area = area };
+        return switch (p.prompt.?) {
+            .unsaved => |destination| UnsavedPrompt.update(destination, p, &c),
+            .leave => LeavePrompt.update(p, &c),
+            .menu => |*menu| p.chooseMenuAction(e, menu, &c),
+            .favorite_menu => |*menu| p.chooseFavoriteAction(e, menu, &c),
+            inline else => |*prompt| prompt.update(p, e, &c),
+        };
+    }
+
+    fn chooseMenuAction(p: *Panel, e: *editor.Editor, menu: *const editor.Menu, c: *const PromptInput) !Request {
+        if (!c.in.pressed) return .none;
+        const m = menu.*;
+        p.closePrompt();
+        for (m.actions.constSlice(), 0..) |action, i| if (rl.checkCollisionPointRec(c.mouse, menuRow(c.view, m, i))) {
+            switch (action) {
+                .play_here => return .{ .play_here = m.at.? },
+                inline .name_crystal, .name_door, .link_door, .name_location, .drop_on_location => |link| p.openLink(e, m.placement_id.?, @field(LinkFields.Mode, @tagName(link))),
+                .set_item, .set_contents => {
+                    const id = m.placement_id.?;
+                    const at = e.map.at(id) orelse return .none;
+                    p.openPrompt(.{ .item = .{ .id = id, .action = action, .loot = at.loot } });
+                },
+                .add_favorite => p.openPrompt(.{ .favorite_name = .{ .target = .{ .add = m.placement_id.? } } }),
+                .delete, .duplicate, .reroll, .new_seed, .mirror, .make_round, .make_angular, .add_door_vines, .remove_door_vines, .focus, .fill, .drain, .paint, .flatten, .start_here, .fell_here, .reverse_gate => try m.choose(e, action),
+            }
+            return .none;
+        };
+        return .none;
+    }
+
+    fn chooseFavoriteAction(p: *Panel, e: *editor.Editor, menu: *const FavoriteMenu, c: *const PromptInput) Request {
+        if (!c.in.pressed) return .none;
+        const m = menu.*;
+        p.closePrompt();
+        for (FavoriteAction.all, 0..) |action, i| if (rl.checkCollisionPointRec(c.mouse, menuCell(c.view, m.screen, FavoriteAction.all.len, i))) switch (action) {
+            .rename => p.openPrompt(.{ .favorite_name = .{ .target = .{ .rename = m.index }, .name = e.favorites.items()[m.index].name } }),
+            .remove => p.openPrompt(.{ .remove_favorite = .{ .index = m.index } }),
+        };
         return .none;
     }
 
@@ -1160,68 +1694,46 @@ pub const Panel = struct {
         const prompt = p.prompt orelse return;
         const view = ui.begin();
         defer rl.endMode2D();
-        drawPrompt(prompt, e, font, view);
+        drawPrompt(prompt, e, font, view, false);
         drawMessage(e, font, view);
     }
 
-    pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool) void {
+    pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool, script_open: bool) void {
         const view = ui.begin();
         defer rl.endMode2D();
         hud.borderedPanel(rl.Rectangle.init(0, 0, rail, view.h), forest);
-        text(font, "Map Editor", rail_x, 14, Size.title, pale);
+        text(font, "Map Editor", rail_x, 14, Size.title, pen);
         var buf: MapTitleText = undefined;
         const name = if (e.map.name.len > 0) e.map.name.constSlice() else if (e.name.len > 0) e.name.constSlice() else "Name map";
         const title = shownMapTitle(font, &buf, name, e.dirty);
-        ui.labeledTile(font, map_title_button, title, 8, ui.railColors(false), Size.body);
+        ui.fieldTile(font, map_title_button, title, .edit, Size.body);
         button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         for (std.enums.values(Group)) |g| {
-            const on = g == look.model.group();
+            const on = g == look.model.group() and !p.favorites;
             button(font, groupTab(g), ui.tagTitle(g), ui.railColors(on), Size.small);
         }
-        for (palette, 0..) |entry, i| {
-            const box = paletteRow(look.model.group(), i) orelse continue;
-            const armed = if (entry.model == .soul_bud) look.model == .soul_bud else std.meta.eql(e.armed, entry.armed) and entry.armed != .none;
-            const clickable = entry.armed != .none or entry.model == .soul_bud;
-            const colors = ui.railColors(armed);
-            rl.drawRectangleRec(box, colors.fill);
-            text(font, entry.text(), box.x + 10, ui.middleY(box, Size.small), Size.small, if (clickable) colors.ink else muted);
-            if (clickable) ui.hoverOutline(box);
+        button(font, railTab(favorites_tab), "Favorites", ui.railColors(p.favorites), Size.small);
+        const layout = PaletteLayout.init(view, look.model.group(), !look.isolated and e.selection.items.len > 1);
+        if (p.favorites) p.drawFavorites(e, font, view) else for (palette, 0..) |entry, i| {
+            const box = layout.row(i) orelse continue;
+            const armed = if (entry.model == .soul_bud) look.model == .soul_bud else entry.lit(e.armed);
+            const category = entry.armed == .none and entry.model != .soul_bud;
+            const colors = if (category) ui.category_row else ui.railColors(armed);
+            ui.labeledTile(font, box, entry.text(), if (category) 4 else 10, colors, Size.small);
         }
         if (!look.isolated and e.selection.items.len > 1) {
-            text(font, "Group transform", rail_x, groupHeadingY(view), Size.section, pale);
+            text(font, "Group transform", rail_x, groupHeadingY(view), Size.section, pen);
             for (group_edits, 0..) |action, i| {
                 const row = groupRow(view, i);
-                text(font, group_labels.get(action), row.x, ui.middleY(row, Size.body), Size.body, pale);
+                text(font, group_labels.get(action), row.x, ui.middleY(row, Size.body), Size.body, pen);
                 ui.stepButtons(font, row, groupStep, ui.railColors(false));
             }
         }
-        for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), if (action == .save_as) "Save As" else ui.tagTitle(action), if (action == .save) .{ .fill = confirm, .ink = forest } else ui.railColors(false), Size.tab);
+        for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), if (action == .save_as) "Save As" else ui.tagTitle(action), if (action == .save) ui.approve else ui.railColors(false), Size.tab);
         button(font, backButton(view), "Back", ui.railColors(false), Size.body);
         button(font, playButton(view), editor.Action.play_here.label(), ui.accent, Size.body);
-        drawMessage(e, font, view);
-        if (look.isolated) {
-            text(font, comptime Icon.left.text() ++ " Drag to orbit", viewport_text_x, 12, Size.body, pen);
-        } else if (e.armed == .cover) {
-            text(font, comptime Icon.left.text() ++ " Paint    " ++ controls.Mouse.shift_left_click.glyph() ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(), viewport_text_x, 12, Size.body, pale);
-        } else if (e.armed == .kind and e.armed.kind == .location) {
-            text(font, comptime Icon.left.text() ++ " Drag to draw a location", viewport_text_x, 12, Size.body, pale);
-        } else if (e.armed == .area_border) {
-            const hint: [:0]const u8 = switch (tool.border) {
-                .choose => comptime Icon.left.text() ++ " Choose the new area",
-                .draw => comptime Icon.left.text() ++ " Add points and end on a border",
-                .begin => if (e.map.areas.faces.items.len == 0)
-                    comptime Icon.left.text() ++ " Start on a border    " ++ Icon.right.text() ++ " Name floor"
-                else
-                    comptime Icon.left.text() ++ " Start on a border    " ++ Icon.right.text() ++ " Rename area",
-            };
-            text(font, hint, viewport_text_x, 12, Size.body, pale);
-            if (tool.cursor) |cursor| if (e.map.areas.titleAt(.{ cursor.x, cursor.z })) |area_title| {
-                var area_buf: [world.name_capacity + 1]u8 = undefined;
-                text(font, hud.copyText(&area_buf, area_title.constSlice()), viewport_text_x, 39, Size.body, pale);
-            };
-        } else {
-            drawKeyHints(font, inspectorX(view) - 12);
-        }
+        if (!script_open or p.prompt != null) drawMessage(e, font, view);
+        if (p.prompt == null and !script_open) drawHints(e, tool, look, font, view, pad, p.tab == .look and look.tuning);
         if (tool.box) |b| {
             const r = editor_tool.BoxSelect.span(view.toView(b.from), view.toView(b.to));
             rl.drawRectangleRec(r, hud.withAlpha(ui.chosen, 40));
@@ -1229,8 +1741,8 @@ pub const Panel = struct {
         }
 
         drawInspector(font, view, p.tab);
-        if (p.tab == .object) p.drawObject(e, draft, font, view) else if (look.isolated) look.draw(draft, font, view, pad) else look.drawObject(e, draft, font, view);
-        if (p.prompt) |pr| drawPrompt(pr, e, font, view);
+        if (p.tab == .object) drawObject(e, draft, font, view) else if (look.isolated) look.draw(draft, font, view, pad) else look.drawObject(e, draft, font, view);
+        if (p.prompt) |pr| drawPrompt(pr, e, font, view, pad);
     }
 
     fn selectPaint(p: *Panel, e: *editor.Editor, look: *editor_look.Look) void {
@@ -1241,8 +1753,7 @@ pub const Panel = struct {
         p.tab = .object;
     }
 
-    fn drawObject(p: *const Panel, e: *const editor.Editor, draft: wardrobe.Looks, font: rl.Font, view: hud.View) void {
-        _ = p;
+    fn drawObject(e: *const editor.Editor, draft: wardrobe.Looks, font: rl.Font, view: hud.View) void {
         const x = inspectorX(view);
         var buf: [world.name_capacity + 1]u8 = undefined;
         const empty = unselected(e.armed);
@@ -1256,7 +1767,8 @@ pub const Panel = struct {
             editor.kindLabel(first.kind)
         else
             "";
-        text(font, heading, x, 62, Size.heading, pen);
+        const heading_size = if (hud.width(font, heading, Size.heading, 0) <= ui.inspector_w) Size.heading else Size.section;
+        text(font, heading, x, 62, heading_size, pen);
         const gauges = gaugesFor(e);
         const fields = gauges.constSlice();
         if (!showsRows(e, fields)) {
@@ -1270,6 +1782,8 @@ pub const Panel = struct {
             const r = gauge.range(e.leadKind());
             const shown = if (gauge == .field and gauge.field == .spawn_time)
                 std.enums.values(world.SpawnTime)[@intFromFloat(value)].label()
+            else if (gauge == .field and gauge.field == .brittle and value == 0)
+                "Never"
             else if (gauge.water())
                 switch (gauge.setting.water) {
                     inline else => |control| std.fmt.bufPrintZ(&buf, comptime control.valueFormat(), .{value}) catch unreachable,
@@ -1320,11 +1834,17 @@ pub const Panel = struct {
                     text(font, reward, x, first.y + first.height + 8, Size.body, pen);
                 }
             },
-            .destination => {
+            .crystal_name, .destination => {
                 text(font, editor.kindLabel(at.kind), x, heading_y, Size.body, pen);
-                button(font, first, if (at.door_name.len == 0) editor.Action.name_door.label() else hud.copyText(&buf, at.door_name.constSlice()), ui.rowColors(false), Size.body);
+                const width = first.width - ui.field_reserve;
+                const title = if (at.kind == .crystal) &at.crystal_name else &at.door_name;
+                const action: editor.Action = if (at.kind == .crystal) .name_crystal else .name_door;
+                const name = if (title.len == 0) action.label() else fitName(font, &buf, title.constSlice(), width, Size.body);
+                ui.fieldTile(font, first, name, .edit, Size.body);
+                if (at.kind == .crystal) return;
                 const destination = if (at.target_door.len != 0) at.target_door.constSlice() else at.destination.constSlice();
-                button(font, detailRow(view, 1, fields.len, extras.len), if (destination.len == 0) editor.Action.link_door.label() else hud.copyText(&buf, destination), ui.rowColors(false), Size.body);
+                const target = if (destination.len == 0) editor.Action.link_door.label() else fitName(font, &buf, destination, width, Size.body);
+                ui.fieldTile(font, detailRow(view, 1, fields.len, extras.len), target, .pick, Size.body);
             },
             .generator => |model| {
                 const rows = gen.Style.rows(model);
@@ -1336,7 +1856,7 @@ pub const Panel = struct {
                     ui.choiceRow(font, detailRow(view, i, fields.len, extras.len), gen.display(row, &label), shown.label, ui.rowColors(shown.set), .compact);
                 }
                 const below = detailRow(view, rows.len, fields.len, extras.len).y;
-                ui.lines(font, .{ "Highlighted rows belong to this plant;", "the rest follow the Look tab." }, x, below, Size.small, moss_ink);
+                ui.lines(font, .{ "Highlighted rows override", "the shared defaults." }, x, below, Size.small, moss_ink);
             },
         }
     }
@@ -1346,7 +1866,10 @@ fn drawMessage(e: *const editor.Editor, font: rl.Font, view: hud.View) void {
     const opacity = e.messageOpacity();
     if (opacity <= 0) return;
     var buf: [editor.message_capacity + 1]u8 = undefined;
-    text(font, hud.copyText(&buf, e.message.constSlice()), viewport_text_x, view.h - 34, Size.body, pale.fade(opacity));
+    const width = ui.viewport(view, 1).width - 44;
+    const message = hud.fitText(font, hud.copyText(&buf, e.message.constSlice()), width, Size.body);
+    hud.rect(viewport_text_x - 7, view.h - 43, hud.width(font, message, Size.body, 0) + 16, 34, forest.fade(opacity));
+    text(font, message, viewport_text_x + 1, view.h - 36, Size.body, pen.fade(opacity));
 }
 
 const FileAction = enum { new, open, save, save_as };
@@ -1363,7 +1886,7 @@ const open_rows = rows: {
 
 test "a kind uses the Object tab's detail rows for at most one purpose" {
     for (std.enums.values(world.Kind)) |kind| {
-        const count = @as(usize, @intFromBool(kind.holdsItem())) + @intFromBool(kind.styled() != null) + @intFromBool(kind.has(.destination));
+        const count = @as(usize, @intFromBool(kind.holdsItem())) + @intFromBool(kind.styled() != null) + @intFromBool(kind.has(.destination)) + @intFromBool(kind == .crystal);
         try std.testing.expect(count <= 1);
     }
 }
@@ -1443,12 +1966,174 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
     try std.testing.expect(loaded.placements.items[1].loot.eql(.default));
 }
 
+test "a right-clicked object joins the Favorites tab by name and places identical copies" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var tree = Placement{ .kind = .tree, .x = -6, .z = 2, .yaw = 37, .scale = 1.2, .seed = 71, .style = .{ .tree = .{ .crown = .weeping } } };
+    tree.tailoring.at(.leaves).set.insert(.red);
+    tree.tailoring.at(.leaves).values.red = 120;
+    const id = try e.place(tree);
+    var panel = Panel{};
+    defer panel.deinit();
+    var look = editor_look.Look{};
+    var draft = wardrobe.Looks{};
+    const size = hud.View.reference;
+    const view = ui.view(size);
+    const apply = clickAt(view, newButton(promptBox(view), .create));
+
+    const m = e.menu(v2(400, 300), id, null).?;
+    const row = std.mem.indexOfScalar(editor.Action, m.actions.constSlice(), .add_favorite).?;
+    panel.openPrompt(.{ .menu = m });
+    _ = try panel.updatePrompt(&e, view, clickAt(view, menuRow(view, m, row)), area);
+    _ = try panel.updatePrompt(&e, view, apply, area);
+    try std.testing.expectEqual(@as(?anyerror, error.UnnamedFavorite), panel.prompt.?.favorite_name.failure);
+    var typed = editor_input.Input{ .camera = apply.camera, .ray = apply.ray };
+    try typed.typed.appendSlice("Big willow");
+    _ = try panel.updatePrompt(&e, view, typed, area);
+    _ = try panel.updatePrompt(&e, view, apply, area);
+    try std.testing.expect(panel.prompt == null);
+    try std.testing.expectEqualStrings("Big willow", e.favorites.items()[0].name.constSlice());
+
+    const Press = struct {
+        fn at(v: hud.View, box: rl.Rectangle) controls.Frame {
+            return .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(v, box) };
+        }
+    };
+    _ = try panel.update(&e, &look, &draft, Press.at(view, railTab(favorites_tab)), size, 0, area);
+    try std.testing.expect(panel.favorites);
+    _ = try panel.update(&e, &look, &draft, Press.at(view, favoriteRow(0)), size, 0, area);
+    try std.testing.expectEqual(editor.Armed{ .favorite = 0 }, e.armed);
+    try std.testing.expectEqual(Model.tree, look.model);
+    for ([_]f32{ 0, 8 }) |x| {
+        e.rollGhost(x, 3);
+        var want = tree;
+        want.x = x;
+        want.z = 3;
+        try std.testing.expect(e.map.at((try e.placeGhost()).?).?.same(want));
+    }
+
+    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = inside(view, favoriteRow(0)) }, true));
+    const screen = panel.prompt.?.favorite_menu.screen;
+    const remove = clickAt(view, menuCell(view, screen, FavoriteAction.all.len, @intFromEnum(FavoriteAction.remove)));
+    _ = try panel.updatePrompt(&e, view, remove, area);
+    var key = editor_input.Input{ .camera = apply.camera, .ray = apply.ray, .enter = true };
+    _ = try panel.updatePrompt(&e, view, key, area);
+    try std.testing.expect(panel.prompt.? == .remove_favorite);
+    key.enter = false;
+    key.escape = true;
+    _ = try panel.updatePrompt(&e, view, key, area);
+    try std.testing.expect(panel.prompt == null and e.armed == .favorite and e.favorites.items().len == 1);
+    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = screen }, true));
+    _ = try panel.updatePrompt(&e, view, remove, area);
+    _ = try panel.updatePrompt(&e, view, apply, area);
+    try std.testing.expect(panel.prompt == null and e.armed == .none and e.favorites.items().len == 0);
+    _ = try panel.update(&e, &look, &draft, Press.at(view, groupTab(.props)), size, 0, area);
+    try std.testing.expect(!panel.favorites);
+}
+
+test "the Favorites list scrolls to its last row and stops above the group controls" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const view = ui.view(hud.View.reference);
+    const rows = favoriteRows(view);
+    try std.testing.expect(favoriteRow(rows - 1).y + favoriteRow(rows - 1).height <= groupHeadingY(view));
+    for (0..rows + 3) |i| {
+        var buf: [16]u8 = undefined;
+        try e.favorites.add(try std.fmt.bufPrint(&buf, "Rock {d}", .{i}), .{ .kind = .rock, .x = 0, .z = 0 });
+    }
+    var panel = Panel{ .favorites = true };
+    defer panel.deinit();
+    var look = editor_look.Look{};
+    const over = inside(view, favoriteRow(0));
+    for (0..rows) |_| _ = panel.updateFavorites(&e, &look, view, .{ .pointer = over, .wheel = -1 }, false);
+    try std.testing.expectEqual(rows + 3, panel.shownFavorites(&e, view).end);
+    _ = panel.updateFavorites(&e, &look, view, .{ .pointer = over, .menu = .{ .mouse_pressed = true } }, false);
+    try std.testing.expectEqual(@as(usize, 3), e.armed.favorite);
+    try e.removeFavorite(0);
+    try std.testing.expectEqual(@as(usize, 2), e.armed.favorite);
+    try std.testing.expectEqualStrings("Rock 3", e.favorites.items()[e.armed.favorite].name.constSlice());
+    try std.testing.expectEqual(rows + 2, panel.shownFavorites(&e, view).end);
+    const track = favoriteTrack();
+    const top = pixels(view, track.x + track.width - 1, track.y + 1);
+    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = top, .menu = .{ .mouse_pressed = true } }, false));
+    try std.testing.expectEqual(@as(usize, 0), panel.shownFavorites(&e, view).first);
+    try std.testing.expectEqual(@as(usize, 2), e.armed.favorite);
+}
+
 test "the link picker matches door and location labels independently of filename casing" {
     const link = LinkFields{ .id = 1, .mode = .link_door, .values = .{ world.boundedName("Cave"), world.boundedName("Entrance") } };
     try std.testing.expectEqual(map_files.sameName("cave", "Cave"), link.matches(0, "cave"));
     try std.testing.expect(link.matches(1, "entrance"));
     const location = LinkFields{ .id = 1, .mode = .drop_on_location, .values = .{ world.boundedName("Collapse"), .{} } };
     try std.testing.expect(location.matches(0, "collapse"));
+}
+
+test "targeted loot history keeps the ground of an unchanged selected ramp" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = editor.Editor.init(tmp.dir);
+    defer e.deinit();
+    const chest = try e.place(.{ .kind = .chest, .x = 0, .z = 2 });
+    const ramp = try e.place(.{ .kind = .ramp, .x = -6, .z = -6, .shape = .{ .w = 1.5, .d = 1 } });
+    e.select(ramp, false);
+    e.select(chest, true);
+    const serial = e.groundNow().serial;
+    var contents = world.Loot.default;
+    contents.set(.cracked_soul, 3);
+    try e.setLoot(chest, contents);
+    _ = try e.undo();
+    try std.testing.expect(e.map.at(chest).?.loot.eql(world.Loot.default));
+    try std.testing.expectEqual(serial, e.groundNow().serial);
+    _ = try e.redo();
+    try std.testing.expect(e.map.at(chest).?.loot.eql(contents));
+    try std.testing.expectEqual(serial, e.groundNow().serial);
+}
+
+test "a crystal name belongs to one selected crystal and survives undo and map storage" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = editor.Editor.init(tmp.dir);
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .crystal, .x = 0, .z = 2 });
+    const other = try e.place(.{ .kind = .crystal, .x = 5, .z = 2 });
+    const ramp = try e.place(.{ .kind = .ramp, .x = -6, .z = -6, .shape = .{ .w = 1.5, .d = 1 } });
+    e.select(ramp, false);
+    e.select(other, true);
+    e.select(id, true);
+    const serial = e.groundNow().serial;
+    try std.testing.expect(e.selected(ramp) and e.selected(other));
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(hud.View.reference);
+    const area = try arena.testArena();
+    defer area.destroy();
+    const m = e.menu(v2(40, 40), id, null).?;
+    panel.openPrompt(.{ .menu = m });
+    const row = menuRow(view, m, std.mem.indexOfScalar(editor.Action, m.actions.constSlice(), .name_crystal).?);
+    _ = try panel.updatePrompt(&e, view, clickAt(view, row), area);
+    const title = "René's 50% Rock";
+    var in = clickAt(view, linkInput(promptBox(view), 0));
+    try in.typed.appendSlice(" " ++ title ++ " ");
+    in.enter = true;
+    _ = try panel.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings(title, e.map.at(id).?.crystal_name.constSlice());
+    try std.testing.expectEqualStrings("", e.map.at(other).?.crystal_name.constSlice());
+    try e.editCrystalName(id, " ");
+    try std.testing.expectEqualStrings("", e.map.at(id).?.crystal_name.constSlice());
+    _ = try e.undo();
+    const written = try e.map.text();
+    defer world.gpa.free(written);
+    var loaded = try world.parse(written);
+    defer loaded.deinit();
+    try std.testing.expectEqualStrings(title, loaded.placements.items[0].crystal_name.constSlice());
+    try std.testing.expectEqualStrings("", loaded.placements.items[1].crystal_name.constSlice());
+    _ = try e.redo();
+    try std.testing.expectEqualStrings("", e.map.at(id).?.crystal_name.constSlice());
+    try std.testing.expectEqual(serial, e.groundNow().serial);
 }
 
 test "the cave context menu names a door and picks its remote destination" {
@@ -1519,13 +2204,13 @@ fn chooseLinkOption(panel: *Panel, e: *editor.Editor, view: hud.View, area: *are
         if (std.mem.eql(u8, choice, name)) break i;
     } else return error.MissingOption;
     const scroll = @min(index, pick.names.len + 1 - pick.visible());
-    while (pick.scroll < scroll) {
+    while (pick.focus.first < scroll) {
         var input = clickAt(view, pick.row(box, view, 0));
         input.pressed = false;
         input.wheel = -1;
         _ = try panel.updatePrompt(e, view, input, area);
     }
-    _ = try panel.updatePrompt(e, view, clickAt(view, pick.row(box, view, index - pick.scroll)), area);
+    _ = try panel.updatePrompt(e, view, clickAt(view, pick.row(box, view, index - pick.focus.first)), area);
     try std.testing.expect(panel.prompt.?.link.picker == null);
 }
 
@@ -1560,6 +2245,117 @@ test "location dropdowns link and unlink boulders and map titles have their own 
     try std.testing.expectEqualStrings("bridge", e.map.at(boulder).?.location_name.constSlice());
 }
 
+test "list focus follows arrows, endpoints, typing and wheel without hiding the active row" {
+    const names = [_][]const u8{ "arch", "beach", "bridge", "brook", "cliff", "gate", "grove", "pond", "vale" };
+    var focus = ListFocus{};
+    var in = clickAt(ui.view(hud.View.reference), map_title_button);
+    in.end = true;
+    focus.update(in, &names, 0, 4);
+    try std.testing.expectEqual(@as(usize, 8), focus.index);
+    try std.testing.expectEqual(@as(usize, 5), focus.first);
+    in.end = false;
+    in.menu.up = true;
+    focus.update(in, &names, 0, 4);
+    try std.testing.expectEqual(@as(usize, 7), focus.index);
+    in.menu = .{};
+    try in.typed.appendSlice("BR");
+    focus.update(in, &names, 0, 4);
+    try std.testing.expectEqual(@as(usize, 2), focus.index);
+    in.typed = .{};
+    try in.typed.append('o');
+    focus.update(in, &names, 0, 4);
+    try std.testing.expectEqual(@as(usize, 3), focus.index);
+    in.typed = .{};
+    in.backspace = true;
+    focus.update(in, &names, 0, 4);
+    try std.testing.expectEqualStrings("BR", focus.prefix.constSlice());
+    try std.testing.expectEqual(@as(usize, 2), focus.index);
+    in.backspace = false;
+    in.wheel = -1;
+    for (0..12) |_| focus.update(in, &names, 0, 4);
+    try std.testing.expectEqual(@as(usize, 5), focus.index);
+    in.wheel = 0;
+    in.home = true;
+    focus.update(in, &names, 0, 4);
+    try std.testing.expectEqual(@as(usize, 0), focus.first);
+    try std.testing.expectEqual(@as(usize, 0), focus.index);
+    focus.update(in, &.{}, 0, 4);
+}
+
+test "a link picker reveals the current location and keeps navigation separate from Apply" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    for (0..10) |i| {
+        var buf: [8]u8 = undefined;
+        const name = try std.fmt.bufPrint(&buf, "site{d}", .{i});
+        _ = try e.map.add(.{ .kind = .location, .x = 1, .z = 0, .location_name = world.boundedName(name) });
+    }
+    const id = try e.map.add(.{ .kind = .boulder, .x = 3, .z = 4, .location_name = world.boundedName("site9") });
+    var p = Panel{};
+    defer p.deinit();
+    const view = ui.view(hud.View.reference);
+    const click = clickAt(view, linkInput(promptBox(view), 0));
+    e.select(id, false);
+    p.openLink(&e, id, .drop_on_location);
+    _ = try p.updatePrompt(&e, view, click, area);
+    const focus = p.prompt.?.link.picker.?.focus;
+    try std.testing.expectEqual(@as(usize, 10), focus.index);
+    try std.testing.expectEqual(@as(usize, 11 - LinkPicker.rows), focus.first);
+    const bar = p.prompt.?.link.picker.?.row(promptBox(view), view, 0);
+    var jump = click;
+    jump.mouse = pixels(view, bar.x + bar.width - 2, bar.y + 1);
+    _ = try p.updatePrompt(&e, view, jump, area);
+    try std.testing.expectEqual(@as(usize, 0), p.prompt.?.link.picker.?.focus.index);
+    try std.testing.expectEqualStrings("site9", p.prompt.?.link.values[0].constSlice());
+    var in = editor_input.Input{ .camera = click.camera, .ray = click.ray, .menu = .{ .up = true } };
+    _ = try p.updatePrompt(&e, view, in, area);
+    in.menu = .{ .back = true };
+    _ = try p.updatePrompt(&e, view, in, area);
+    try std.testing.expect(p.prompt.?.link.picker == null);
+    try std.testing.expectEqualStrings("site9", p.prompt.?.link.values[0].constSlice());
+    _ = try p.updatePrompt(&e, view, click, area);
+    in.menu = .{ .up = true };
+    _ = try p.updatePrompt(&e, view, in, area);
+    in.menu = .{ .confirm = true };
+    _ = try p.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("site8", p.prompt.?.link.values[0].constSlice());
+    try std.testing.expectEqualStrings("site9", e.map.at(id).?.location_name.constSlice());
+    in.menu = .{};
+    in.enter = true;
+    _ = try p.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqualStrings("site8", e.map.at(id).?.location_name.constSlice());
+}
+
+test "floor sliders capture a single dimension and ignore a release from another control" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var p = Panel{};
+    defer p.deinit();
+    p.openPrompt(.{ .new = .{} });
+    const view = ui.view(hud.View.reference);
+    const box = promptBox(view);
+    var in = clickAt(view, promptTrack(box, 1));
+    in.pressed = false;
+    in.released = true;
+    _ = try p.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqual(world.default_floor, p.prompt.?.new.d);
+    in = clickAt(view, promptTrack(box, 0));
+    in.down = true;
+    _ = try p.updatePrompt(&e, view, in, area);
+    in.pressed = false;
+    in.down = false;
+    in.released = true;
+    in.mouse = pixels(view, box.x + box.width, promptTrack(box, 1).y);
+    _ = try p.updatePrompt(&e, view, in, area);
+    try std.testing.expectEqual(world.max_floor, p.prompt.?.new.w);
+    try std.testing.expectEqual(world.default_floor, p.prompt.?.new.d);
+    try std.testing.expect(p.prompt.?.new.dragging == null);
+}
+
 test "map title entry keeps complete UTF-8 characters at the byte limit" {
     const view = ui.view(hud.View.reference);
     var input = clickAt(view, map_title_button);
@@ -1574,6 +2370,47 @@ test "map title entry keeps complete UTF-8 characters at the byte limit" {
     try input.typed.appendSlice("€");
     editName(&title, input, .title);
     try std.testing.expectEqualStrings(prefix, title.constSlice());
+}
+
+test "dark editor text and button states keep small text contrast" {
+    const colors = struct {
+        fn linear(byte: u8) f32 {
+            const c = @as(f32, @floatFromInt(byte)) / 255;
+            return if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4);
+        }
+
+        fn luminance(c: rl.Color) f32 {
+            return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+        }
+    };
+    for ([_]ui.RowColors{
+        ui.accent,
+        ui.quiet,
+        ui.secondary,
+        ui.approve,
+        ui.danger,
+        ui.menu_row,
+        ui.category_row,
+        ui.rowColors(true),
+        ui.rowColors(false),
+        ui.railColors(false),
+        .{ .ink = pen, .fill = ui.active_row },
+        .{ .ink = ui.muted, .fill = row_fill },
+        .{ .ink = moss_ink, .fill = ui.surface },
+        .{ .ink = warn, .fill = ui.surface },
+        .{ .ink = ui.muted, .fill = forest },
+        .{ .ink = ui.muted, .fill = ui.tile },
+        .{ .ink = ui.chosen, .fill = forest },
+    }) |pair| {
+        const a = colors.luminance(pair.ink);
+        const b = colors.luminance(pair.fill);
+        try std.testing.expect((@max(a, b) + 0.05) / (@min(a, b) + 0.05) >= 4.5);
+    }
+    for ([_]rl.Color{ ui.field_edge, ui.chosen, warn }) |edge| {
+        for ([_]rl.Color{ forest, ui.surface, ui.tile }) |fill| {
+            try std.testing.expect((colors.luminance(edge) + 0.05) / (colors.luminance(fill) + 0.05) >= 3);
+        }
+    }
 }
 
 test "a fitted map title keeps its unsaved marker" {
@@ -1593,9 +2430,9 @@ test "a fitted map title keeps its unsaved marker" {
     var buf: MapTitleText = undefined;
     const name = "é" ** (world.name_capacity / 2);
     const shown = shownMapTitle(font, &buf, name, true);
-    try std.testing.expect(std.mem.endsWith(u8, shown, modified_title_mark));
+    try std.testing.expect(std.mem.endsWith(u8, shown, "..." ++ modified_title_mark));
     try std.testing.expect(std.unicode.utf8ValidateSlice(shown));
-    try std.testing.expect(hud.width(font, shown, Size.body, 0) <= map_title_button.width - 16);
+    try std.testing.expect(hud.width(font, shown, Size.body, 0) <= map_title_button.width - ui.field_reserve);
     try std.testing.expectEqualStrings("Côte", shownMapTitle(font, &buf, "Côte", false));
 }
 
@@ -1646,8 +2483,8 @@ test "cancel and a failed replacement leave the current map intact" {
     const index = for (open.names, 0..) |name, i| {
         if (std.mem.eql(u8, name, world.fixtureName("bad_open"))) break i;
     } else return error.MissingTestMap;
-    open.scroll = index;
-    try std.testing.expect((try p.updatePrompt(&e, view, clickAt(view, listRow(box, 0)), area)) == .none);
+    open.focus.reveal(index, open_rows);
+    try std.testing.expect((try p.updatePrompt(&e, view, clickAt(view, listRow(box, index - open.focus.first)), area)) == .none);
     try std.testing.expect(e.dirty and e.map.floor_w == 42);
     try std.testing.expectEqualStrings(world.fixtureName("keep_me"), e.name.constSlice());
     var over_cap = world.World{};
@@ -1689,6 +2526,34 @@ test "new map and save as refuse an existing map name even if the file is malfor
     try std.testing.expectEqualStrings("malformed", try tmp.dir.readFile(path, &buffer));
 }
 
+test "renaming a map file reopens the title prompt only for an unapplied title" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var e = editor.Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(comptime world.fixtureName("rename_before"), 40, 40);
+    try e.setMapTitle("Coast");
+    try e.save();
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(hud.View.reference);
+    const apply = clickAt(view, newButton(promptBox(view), .create));
+    panel.openPrompt(.{ .rename_file = .{ .name = e.name, .title_draft = .{ .text = world.boundedName("Draft") } } });
+    _ = try panel.updatePrompt(&e, view, .{ .camera = apply.camera, .ray = apply.ray, .escape = true }, area);
+    try std.testing.expectEqualStrings("Draft", panel.prompt.?.title.text.constSlice());
+    for ([_][]const u8{ "Coast", "Quarry" }, [_][]const u8{ comptime world.fixtureName("rename_first"), comptime world.fixtureName("rename_second") }) |title, name| {
+        panel.openPrompt(.{ .rename_file = .{ .name = world.boundedName(name), .title_draft = .{ .text = world.boundedName(title), .can_rename = true } } });
+        const request = try panel.updatePrompt(&e, view, apply, area);
+        try std.testing.expectEqualStrings(name, request.renamed.after.constSlice());
+        try std.testing.expectEqualStrings("Coast", e.map.name.constSlice());
+        if (std.mem.eql(u8, title, "Coast")) {
+            try std.testing.expect(panel.prompt == null);
+        } else try std.testing.expectEqualStrings(title, panel.prompt.?.title.text.constSlice());
+    }
+}
+
 test "save as edits a prefilled UTF-8 name and only clears errors when the name changes" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1727,57 +2592,129 @@ test "save as edits a prefilled UTF-8 name and only clears errors when the name 
     try std.testing.expectEqualStrings("map_b-2", panel.prompt.?.new.name.constSlice());
 }
 
-const key_rows = [2][]const editor_input.Key{
-    &.{ .delete, .copy, .paste, .duplicate, .reroll, .undo, .redo, .playtest, .preview },
-    &.{ .focus, .save, .isolate },
+const Hints = struct {
+    font: rl.Font,
+    right: f32,
+    x: f32 = viewport_text_x,
+    y: f32 = 13,
+
+    const height = 27;
+    const gap = 16;
+
+    fn next(h: *Hints) void {
+        if (h.x == viewport_text_x) return;
+        h.x = viewport_text_x;
+        h.y += height;
+    }
+
+    fn add(h: *Hints, label: [:0]const u8) void {
+        const w = hud.width(h.font, label, Size.small, 0);
+        if (h.x + w > h.right) h.next();
+        hud.rect(h.x - gap / 2, h.y - 4, w + gap, height, hud.withAlpha(forest, 232));
+        text(h.font, label, h.x, h.y, Size.small, pen);
+        h.x += w + gap;
+    }
+
+    fn shortcut(h: *Hints, comptime key: editor_input.Key) void {
+        h.add(comptime ui.keyHint(key, .title));
+    }
+
+    fn control(h: *Hints, binding: controls.Binding, pad: bool, label: []const u8) void {
+        var buf: [80]u8 = undefined;
+        h.add(std.fmt.bufPrintZ(&buf, "{s} {s}", .{ binding.hint(pad), label }) catch unreachable);
+    }
 };
 
-comptime {
-    var seen = std.EnumSet(editor_input.Key).initEmpty();
-    for (key_rows) |row| for (row) |k| {
-        if (seen.contains(k)) @compileError("key hint listed twice: " ++ @tagName(k));
-        seen.insert(k);
+const esc = controls.keyGlyph(controls.bindings.pause.key);
+const left = Icon.left.text();
+const shifted = controls.Mouse.shift_left_click.glyph();
+
+fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.Tool, "border")), grip: ?world.area_map.Grip.Part, named: bool) [:0]const u8 {
+    return switch (armed) {
+        .none, .floor => left ++ " Select or drag    " ++ shifted ++ " Toggle selection",
+        .kind => |kind| if (kind == .location) left ++ " Drag to draw a location" else left ++ " Place",
+        .favorite => left ++ " Place favorite",
+        .start => left ++ " Move hero start",
+        .cover => comptime left ++ " Paint    " ++ shifted ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(),
+        .ground => left ++ " Sculpt height    " ++ shifted ++ " Flatten",
+        .water => comptime left ++ " " ++ editor.Action.fill.label() ++ "    " ++ shifted ++ " " ++ editor.Action.drain.label(),
+        .shallows => left ++ " Paint shallows    " ++ shifted ++ " Erase",
+        .area_border => switch (border) {
+            .choose => comptime left ++ " Choose the new area    " ++ Icon.right.text() ++ " Remove last point",
+            .draw => comptime left ++ " Add points and end on a border    " ++ Icon.right.text() ++ " Remove last point",
+            .shape => left ++ " Release to place the point",
+            .begin => if (grip) |part| switch (part) {
+                .point => comptime left ++ " Drag point    " ++ Icon.right.text() ++ " Delete point    " ++ shifted ++ " Start a border",
+                .end => comptime left ++ " Drag end along the edge    " ++ shifted ++ " Start a border",
+                .line => comptime left ++ " Add point    " ++ shifted ++ " Start a border    " ++ Icon.right.text() ++ " Rename area",
+            } else if (named)
+                comptime left ++ " Start on a map edge    " ++ shifted ++ " Start on a border    " ++ Icon.right.text() ++ " Rename area"
+            else
+                comptime left ++ " Start on a map edge    " ++ Icon.right.text() ++ " Name floor",
+        },
     };
-    for (std.enums.values(editor_input.Key)) |k| if (!seen.contains(k)) @compileError("key hint missing: " ++ @tagName(k));
 }
 
-fn keyHints(comptime row: []const editor_input.Key) [:0]const u8 {
-    comptime {
-        var s: [:0]const u8 = "";
-        for (row, 0..) |k, i| s = s ++ (if (i == 0) "" else "   ") ++ ui.keyHint(k, .lower);
-        return s;
-    }
-}
-
-const key_hints = [2][:0]const u8{
-    Icon.left.text() ++ " Place   " ++ controls.Mouse.shift_left_click.glyph() ++ " Add   " ++ keyHints(key_rows[0]),
-    editor_tool.wheel_hint ++ "   " ++ Icon.right.text() ++ " Look / menu   " ++ controls.direction_glyphs ++ "/" ++ Icon.arrows.text() ++ " Pan   " ++ keyHints(key_rows[1]),
-};
-fn drawKeyHints(font: rl.Font, right: f32) void {
-    var y: f32 = 12;
-    var buf: [96]u8 = undefined;
-    const gap = hud.width(font, "   ", Size.hint, 0);
-    for (key_hints) |row| {
-        var x = viewport_text_x;
-        var groups = std.mem.splitSequence(u8, row, "   ");
-        while (groups.next()) |group| {
-            const label = hud.copyText(&buf, group);
-            const w = hud.width(font, label, Size.hint, 0);
-            if (x > viewport_text_x and x + w > right) {
-                x = viewport_text_x;
-                y += 18;
+fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, font: rl.Font, view: hud.View, pad: bool, tuning: bool) void {
+    var h = Hints{ .font = font, .right = view.w - inspector - 16 };
+    if (look.isolated) {
+        const b = controls.bindings;
+        if (!pad) h.add(left ++ " Drag to orbit");
+        h.control(b.model, pad, "Model");
+        if (look.model.parts().len > 0) {
+            h.control(b.part, pad, "Part");
+            if (!look.generating and !look.slot.colorOnly()) {
+                h.control(b.panel, pad, "Panel");
+                h.control(b.pattern, pad, "Pattern");
             }
-            text(font, label, x, y, Size.hint, pale);
-            x += w + gap;
+            h.control(b.tune, pad, if (tuning) "Stop adjusting" else "Adjust");
         }
-        y += 18;
+        if (tuning) h.add(if (pad) comptime Icon.ls.text() ++ " Choose / change" else comptime Icon.arrows.text() ++ " Choose / change") else if (pad) h.add(comptime Icon.ls.text() ++ " Orbit");
+        return;
     }
+    h.add(mapAction(e.armed, std.meta.activeTag(tool.border), if (tool.border_grip) |grip| grip.part else null, e.map.areas.faces.items.len != 0));
+    if (tool.drag != null or tool.box != null or tool.location_from != null or tool.border != .begin) {
+        h.add(esc ++ " Cancel");
+        return;
+    }
+    if (tool.painting) return;
+    if (e.lead() != null) h.add(esc ++ " Deselect") else if (e.armed != .none) h.add(esc ++ " Stop");
+    if (e.armed == .area_border) {
+        if (tool.cursor) |cursor| if (e.map.areas.titleAt(.{ cursor.x, cursor.z })) |title| {
+            var buf: [world.name_capacity + 1]u8 = undefined;
+            h.add(hud.copyText(&buf, title.constSlice()));
+        };
+        return;
+    }
+    if (e.selection.items.len > 1 or e.leadKind() != null) {
+        h.shortcut(.copy);
+        h.shortcut(.duplicate);
+        h.shortcut(.reroll);
+        h.shortcut(.delete);
+    }
+    if (e.clipboard.items.len > 0 and tool.cursor != null) h.shortcut(.paste);
+    if (e.canUndo()) h.shortcut(.undo);
+    if (e.canRedo()) h.shortcut(.redo);
+    h.next();
+    if (tool.hover != null and e.selected(tool.hover.?)) {
+        const fields = e.editable(tool.hover.?);
+        for (editor_tool.wheel_hints) |hint| if (editor_fields.listed(fields, hint.field)) {
+            h.add(hint.text);
+        };
+    } else h.add(comptime Icon.wheel.text() ++ " Zoom");
+    h.add(comptime Icon.right.text() ++ " Menu / drag to orbit");
+    h.add(if (tuning) controls.direction_glyphs ++ " Pan" else comptime controls.direction_glyphs ++ "/" ++ Icon.arrows.text() ++ " Pan");
+    h.shortcut(.focus);
+    h.shortcut(.isolate);
+    h.shortcut(.save);
+    h.shortcut(.playtest);
+    h.shortcut(.preview);
 }
 
 fn drawInspector(font: rl.Font, view: hud.View, active: Tab) void {
     const bounds = rl.Rectangle.init(view.w - inspector, 0, inspector, view.h);
-    rl.drawRectangleRec(bounds, pale);
-    hud.panelBorder(bounds, pale.a);
+    rl.drawRectangleRec(bounds, ui.surface);
+    hud.panelBorder(bounds, pen.a);
     for (std.enums.values(Tab)) |t| ui.toggleButton(font, tabButton(view, t), ui.tagTitle(t), active == t, Size.button);
 }
 
@@ -1830,6 +2767,27 @@ test "Play from here requests the F5 playtest from either map editor tab" {
     }
 }
 
+test "the paint row stays lit for whichever cover it arms" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var panel = Panel{ .tab = .look };
+    var look = editor_look.Look{};
+    for (std.enums.values(Cover)) |cover| {
+        panel.paint_cover = cover;
+        panel.selectPaint(&e, &look);
+        var rows: usize = 0;
+        for (palette) |entry| if (entry.lit(e.armed)) {
+            try std.testing.expect(entry.armed == .cover);
+            rows += 1;
+        };
+        try std.testing.expectEqual(@as(usize, 1), rows);
+    }
+    e.arm(.none);
+    for (palette) |entry| try std.testing.expect(!entry.lit(e.armed));
+}
+
 test "terrain palette selects materials and paints each brush footprint" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1863,7 +2821,7 @@ test "terrain palette selects materials and paints each brush footprint" {
         if (!entry.armed.drivesPanel()) continue;
         panel.tab = .look;
         look.setIsolated(true);
-        const row = paletteRow(.ground, i).?;
+        const row = PaletteLayout.init(view, .ground, false).row(i).?;
         _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = clickAt(view, row).mouse }, size, 0, area);
         try std.testing.expect(panel.tab == .object and !look.isolated);
     }
@@ -1882,7 +2840,7 @@ test "the water tool opens shared appearance sliders without editing terrain" {
     const view = ui.view(size);
     for (palette, 0..) |entry, i| {
         if (entry.armed != .water or entry.armed.water != .clear) continue;
-        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, paletteRow(.ground, i).?) }, size, 0, area);
+        _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, PaletteLayout.init(view, .ground, false).row(i).?) }, size, 0, area);
         break;
     }
     try std.testing.expect(panel.tab == .object and e.armed == .water and e.armed.water == .clear);
@@ -1893,7 +2851,6 @@ test "the water tool opens shared appearance sliders without editing terrain" {
     const right = pixels(view, track.x + track.width, track.y + track.height * 0.5);
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = mid }, size, 0, area);
     try std.testing.expect(panel.adjustingWater());
-    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_down = true }, .pointer = right }, size, 0, area);
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = right }, size, 0, area);
     try std.testing.expectEqual(@as(f32, 100), draft.water.transparency);
     try std.testing.expectEqual((wardrobe.WaterLook{}).reflection, draft.water.reflection);
@@ -1977,7 +2934,7 @@ test "every palette group tab fits the rail above the first palette row" {
 }
 
 fn extrasFor(e: *const editor.Editor) []const editor.Action {
-    return editor.extras(e.leadKind() orelse return &.{});
+    return editor.extras(&(e.firstPlacement() orelse return &.{}));
 }
 
 fn gaugeValue(e: *const editor.Editor, water: *const wardrobe.WaterLook, gauge: Gauge) f32 {
@@ -2020,10 +2977,7 @@ fn setField(e: *editor.Editor, field: Field, value: f32) void {
 
 const NameEntry = enum { filename, identifier, title };
 
-fn backspaceName(value: *world.Name) void {
-    if (value.len == 0) return;
-    value.len = @intCast(@import("calc.zig").charStart(&value.buffer, value.len - 1));
-}
+const backspaceName = ui.backspaceName;
 
 fn editName(value: *world.Name, in: editor_input.Input, entry: NameEntry) void {
     if (in.backspace and entry != .filename) backspaceName(value);
@@ -2039,25 +2993,27 @@ fn editName(value: *world.Name, in: editor_input.Input, entry: NameEntry) void {
     var chars = (std.unicode.Utf8View.init(typed) catch return).iterator();
     while (chars.nextCodepointSlice()) |bytes| {
         const point = std.unicode.utf8Decode(bytes) catch unreachable;
-        if (!editor_input.printable(point)) continue;
+        if (!world.printable(point)) continue;
         value.appendSlice(bytes) catch break;
     }
 }
 
 const modified_title_mark = "  *";
-const MapTitleText = [world.name_capacity + modified_title_mark.len + 1]u8;
+const MapTitleText = [world.name_capacity + modified_title_mark.len + 4]u8;
+
+const fitName = ui.fitName;
 
 fn shownMapTitle(font: rl.Font, buffer: *MapTitleText, name: []const u8, dirty: bool) [:0]const u8 {
     const suffix = if (dirty) modified_title_mark else "";
-    const width = map_title_button.width - 16 - hud.width(font, suffix, Size.body, 0);
-    const title = hud.fitText(font, hud.copyText(buffer, name), width, Size.body);
+    const width = map_title_button.width - ui.field_reserve - hud.width(font, suffix, Size.body, 0);
+    const title = fitName(font, buffer, name, width, Size.body);
     @memcpy(buffer[title.len..][0..suffix.len], suffix);
     const end = title.len + suffix.len;
     buffer[end] = 0;
     return buffer[0..end :0];
 }
 
-const prompt_w: f32 = 420;
+const prompt_w: f32 = 500;
 const prompt_h: f32 = 340;
 
 const prompt_inset: f32 = 20;
@@ -2079,7 +3035,7 @@ fn promptButton(box: rl.Rectangle, i: usize, count: usize) rl.Rectangle {
 }
 
 fn promptTrack(box: rl.Rectangle, i: usize) rl.Rectangle {
-    return ui.stack(rl.Rectangle.init(box.x + 30, box.y + 160, box.width - 60, 10), 66, i);
+    return ui.stack(rl.Rectangle.init(box.x + 30, box.y + 177, box.width - 60, 10), 54, i);
 }
 
 fn listRow(box: rl.Rectangle, i: usize) rl.Rectangle {
@@ -2098,177 +3054,72 @@ fn renameFileButton(box: rl.Rectangle) rl.Rectangle {
     return promptRow(box, box.y + 158, ui.large_button_height);
 }
 
-const menu_row_w: f32 = 220;
-const menu_row_h: f32 = 30;
+const menu_row_w: f32 = 246;
+const menu_row_h: f32 = 36;
 
 fn menuRow(view: hud.View, m: editor.Menu, i: usize) rl.Rectangle {
-    const at = view.toView(m.screen);
-    const rows: f32 = @floatFromInt(m.actions.len);
+    return menuCell(view, m.screen, m.actions.len, i);
+}
+
+fn menuCell(view: hud.View, screen: rl.Vector2, count: usize, i: usize) rl.Rectangle {
+    const at = view.toView(screen);
+    const rows: f32 = @floatFromInt(count);
     const x = std.math.clamp(at.x, 0, view.w - menu_row_w);
     const y = std.math.clamp(at.y, 0, view.h - rows * menu_row_h);
     return ui.stack(rl.Rectangle.init(x, y, menu_row_w, menu_row_h), menu_row_h, i);
 }
 
-fn drawMenu(m: editor.Menu, font: rl.Font, view: hud.View) void {
-    for (m.actions.constSlice(), 0..) |action, i| {
-        const row = menuRow(view, m, i);
-        ui.labeledTile(font, row, action.label(), 10, .{ .fill = pale, .ink = pen }, Size.body);
-        if (action.hint()) |h| ui.textRight(font, h, row, 10, ui.middleY(row, Size.body), Size.body, moss_ink);
+fn drawMenu(actions: anytype, screen: rl.Vector2, font: rl.Font, view: hud.View) void {
+    for (actions, 0..) |action, i| {
+        const row = menuCell(view, screen, actions.len, i);
+        ui.labeledTile(font, row, action.label(), 10, ui.menu_row, Size.body);
+        if (@hasDecl(@TypeOf(action), "hint")) {
+            if (action.hint()) |h| ui.textRight(font, h, row, 10, ui.middleY(row, Size.body), Size.body, moss_ink);
+        }
     }
-    const first = menuRow(view, m, 0);
-    rl.drawRectangleLinesEx(rl.Rectangle.init(first.x, first.y, menu_row_w, menu_row_h * @as(f32, @floatFromInt(m.actions.len))), 1, pen);
+    const first = menuCell(view, screen, actions.len, 0);
+    rl.drawRectangleLinesEx(rl.Rectangle.init(first.x, first.y, menu_row_w, menu_row_h * @as(f32, @floatFromInt(actions.len))), 1, pen);
 }
 
-fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View) void {
-    if (pr == .menu) return drawMenu(pr.menu, font, view);
+fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View, pad: bool) void {
+    if (pr == .menu) return drawMenu(pr.menu.actions.constSlice(), pr.menu.screen, font, view);
+    if (pr == .favorite_menu) return drawMenu(FavoriteAction.all, pr.favorite_menu.screen, font, view);
     hud.rect(0, 0, view.w, view.h, hud.scrim);
     const box = promptBox(view);
-    rl.drawRectangleRec(box, pale);
-    hud.panelBorder(box, pale.a);
-    var buf: [world.name_capacity + 32]u8 = undefined;
+    rl.drawRectangleRec(box, ui.surface);
+    hud.panelBorder(box, pen.a);
+    const c = PromptPaint{ .e = e, .font = font, .view = view, .box = box, .pad = pad };
     switch (pr) {
-        .leave => {
-            promptTitle(font, box, "Leave the editor?");
-            button(font, newButton(box, .create), "Return to menu", .{ .fill = confirm, .ink = pen }, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
-        },
-        .unsaved => |destination| {
-            promptTitle(font, box, if (destination == .leave) "Leave the editor?" else "Unsaved changes");
-            text(font, switch (destination) {
-                .leave => "Save the map and models before leaving?",
-                .quit => "Save the map and models before quitting?",
-                .open => "Save the current map before opening another?",
-                .new => "Save the current map before creating another?",
-            }, box.x + prompt_inset, box.y + 70, Size.body, moss_ink);
-            for (std.enums.values(LeaveChoice), 0..) |choice, i| button(font, promptButton(box, i, leave_choices), ui.tagTitle(choice), switch (choice) {
-                .save => .{ .fill = confirm, .ink = pen },
-                .discard => .{ .fill = warn, .ink = pale },
-                .cancel => ui.quiet,
-            }, Size.button);
-        },
-        .new => |n| {
-            promptTitle(font, box, if (n.save_as == null) "New map" else "Save map as");
-            text(font, "Filename", box.x + prompt_inset, box.y + 62, Size.small, moss_ink);
-            const shown = std.fmt.bufPrintZ(&buf, "{s}_", .{n.name.constSlice()}) catch unreachable;
-            rl.drawRectangleRec(promptRow(box, box.y + 84, ui.button_height), row_fill);
-            text(font, shown, box.x + prompt_inset + 8, box.y + 90, Size.value, pen);
-            var floors = n;
-            for (std.enums.values(Dimension), 0..) |setting, i| {
-                const track = promptTrack(box, i);
-                const value = floors.floor(setting).*;
-                const r = setting.range();
-                var number: [32]u8 = undefined;
-                const label = std.fmt.bufPrintZ(&buf, "{s}: {s} m", .{ setting.label(), ui.valueText(&number, r.step, value) }) catch unreachable;
-                text(font, label, track.x, track.y - ui.label_rise, Size.body, pen);
-                ui.gauge(track, r.fraction(value), moss_ink);
-            }
-            const fits = n.floorFits();
-            if (n.name_error) |err| {
-                const message: [:0]const u8 = if (err == error.MapNameInUse) "A map already uses that name." else std.fmt.bufPrintZ(&buf, "Could not check the name ({s}).", .{@errorName(err)}) catch "Could not check the name.";
-                text(font, message, box.x + prompt_inset, box.y + 251, Size.caption, warn);
-            } else if (!fits) text(font, "Objects, area borders and the hero start must fit.", box.x + prompt_inset, box.y + 251, Size.caption, warn);
-            button(font, newButton(box, .create), if (n.save_as == null) "Create" else "Save", if (n.name.len > 0 and fits) .{ .fill = confirm, .ink = pen } else ui.quiet, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
-        },
-        .open => |o| {
-            promptTitle(font, box, "Open map");
-            for (o.names[o.scroll..@min(o.names.len, o.scroll + open_rows)], 0..) |name, i| {
-                const row = listRow(box, i);
-                ui.labeledTile(font, row, hud.copyText(&buf, name), 8, .{ .fill = row_fill, .ink = pen }, Size.body);
-            }
-            if (o.names.len == 0) text(font, "No maps yet. Make one with New.", box.x + prompt_inset, box.y + 60, Size.body, moss_ink);
-            button(font, openCancel(box), "Cancel", ui.quiet, Size.button);
-        },
-        .title => |value| {
-            promptTitle(font, box, "Map title");
-            drawName(font, linkInput(box, 0), value.text.constSlice(), &buf);
-            if (value.can_rename) button(font, renameFileButton(box), "Rename map file", ui.quiet, Size.button);
-            button(font, newButton(box, .create), "Apply", .{ .fill = confirm, .ink = pen }, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
-        },
-        .area => |value| {
-            promptTitle(font, box, if (value.edit == .rename) "Rename area" else "Name area");
-            drawName(font, linkInput(box, 0), value.title.constSlice(), &buf);
-            if (value.message) |message| text(font, message, box.x + prompt_inset, box.y + 188, Size.body, warn);
-            button(font, newButton(box, .create), "Apply", if (value.title.len > 0) .{ .fill = confirm, .ink = pen } else ui.quiet, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
-        },
-        .rename_file => |rename| {
-            promptTitle(font, box, "Rename map file");
-            drawName(font, linkInput(box, 0), rename.name.constSlice(), &buf);
-            text(font, "Saves this map and updates linked doors.", box.x + prompt_inset, box.y + 148, Size.body, pen);
-            if (rename.failure) |err| {
-                const message = switch (err) {
-                    error.MapNameInUse => "That filename is already used.",
-                    error.MapFileMissing => "Save a map file before renaming it.",
-                    error.LinkRollbackFailed => "Some linked maps could not be restored.",
-                    else => std.fmt.bufPrintZ(&buf, "Rename failed ({s})", .{@errorName(err)}) catch "Rename failed",
-                };
-                text(font, message, box.x + prompt_inset, box.y + 205, Size.body, warn);
-            }
-            const colors = if (rename.changed(e)) ui.RowColors{ .fill = confirm, .ink = pen } else ui.quiet;
-            button(font, newButton(box, .create), "Rename and save", colors, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
-        },
-        .item => |pick| {
-            promptTitle(font, box, pick.action.label());
-            for (std.enums.values(world.Item), 0..) |item, i| {
-                const row = itemButton(box, i);
-                const count = pick.loot.count(item);
-                const colors = ui.rowColors(count != 0);
-                ui.labeledTile(font, row, item.name(), 8, colors, Size.body);
-                ui.stepButtons(font, row, lootStep, colors);
-                var count_buf: [4]u8 = undefined;
-                const label = std.fmt.bufPrintZ(&count_buf, "{d}", .{count}) catch unreachable;
-                const bounds = rl.Rectangle.init(row.x + row.width - 46, row.y, 22, row.height);
-                text(font, label, ui.centeredX(font, bounds, label, Size.small), ui.middleY(bounds, Size.small), Size.small, colors.ink);
-            }
-            const colors = if (pick.loot.total() != 0) ui.RowColors{ .fill = confirm, .ink = pen } else ui.quiet;
-            button(font, newButton(box, .create), "Apply", colors, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
-        },
-        .link => |d| {
-            promptTitle(font, box, d.title());
-            for (d.labels(), 0..) |label, i| {
-                const row = linkInput(box, i);
-                text(font, label, row.x, row.y - ui.label_rise, Size.body, pen);
-                if (d.selecting()) {
-                    const name = d.values[i].constSlice();
-                    const shown = hud.copyText(&buf, if (name.len == 0) d.emptyLabel(i) else name);
-                    ui.labeledTile(font, row, hud.fitText(font, shown, row.width - 46, Size.value), 8, ui.rowColors(false), Size.value);
-                    const right = row.x + row.width - 12;
-                    const mid = row.y + row.height / 2;
-                    rl.drawTriangle(v2(right - 10, mid - 3), v2(right - 5, mid + 3), v2(right, mid - 3), pen);
-                } else drawName(font, row, d.values[i].constSlice(), &buf);
-            }
-            if (d.message) |message| text(font, message, box.x + prompt_inset, box.y + 228, Size.body, warn);
-            button(font, newButton(box, .create), "Apply", .{ .fill = confirm, .ink = pen }, Size.button);
-            button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
-            if (d.picker) |pick| for (0..pick.visible()) |i| {
-                const row = pick.row(box, view, i);
-                const name = pick.name(i);
-                const shown = hud.copyText(&buf, if (name.len == 0) d.emptyLabel(pick.field) else name);
-                const selected = d.matches(pick.field, name);
-                ui.labeledTile(font, row, hud.fitText(font, shown, row.width - 16, Size.body), 8, ui.rowColors(selected), Size.body);
-            };
-        },
-        .menu => unreachable,
+        .unsaved => |destination| UnsavedPrompt.draw(destination, c),
+        .leave => LeavePrompt.draw(c),
+        .menu, .favorite_menu => unreachable,
+        inline else => |*prompt| prompt.draw(c),
     }
 }
 
-fn drawName(font: rl.Font, row: rl.Rectangle, name: []const u8, buf: []u8) void {
-    rl.drawRectangleRec(row, row_fill);
-    rl.drawRectangleLinesEx(row, 1, moss_ink);
-    var shown = std.fmt.bufPrintZ(buf, "{s}_", .{name}) catch unreachable;
-    while (hud.width(font, shown, Size.value, 0) > row.width - 16 and shown.len > 1) {
-        const size = std.unicode.utf8ByteSequenceLength(shown[0]) catch 1;
-        shown = shown[size..];
-    }
-    text(font, shown, row.x + 8, ui.middleY(row, Size.value), Size.value, pen);
+fn drawAnswers(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, ready: bool) void {
+    button(font, newButton(box, .create), label, if (ready) ui.approve else ui.quiet, Size.button);
+    button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
 }
+
+const identifier_hint = "Use letters, numbers, hyphens or underscores.";
+
+fn drawName(font: rl.Font, row: rl.Rectangle, name: []const u8, buf: []u8, invalid: bool) void {
+    ui.fieldFrame(row, if (invalid) .invalid else .typing, false);
+    var shown = hud.copyText(buf, name);
+    while (hud.width(font, shown, Size.value, 0) > row.width - 2 * ui.field_inset - 4 and shown.len > 0) {
+        shown = shown[(std.unicode.utf8ByteSequenceLength(shown[0]) catch 1)..];
+    }
+    const x = row.x + ui.field_inset;
+    const y = ui.middleY(row, Size.value);
+    text(font, shown, x, y, Size.value, pen);
+    ui.caret(x + hud.width(font, shown, Size.value, 0), y, Size.value);
+}
+
+const open_footer_cells = 4;
 
 fn openCancel(box: rl.Rectangle) rl.Rectangle {
-    return promptButton(box, 0, 1);
+    return promptButton(box, open_footer_cells - 1, open_footer_cells);
 }
 
 fn linkInput(box: rl.Rectangle, i: usize) rl.Rectangle {

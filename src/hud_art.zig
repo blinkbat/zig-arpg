@@ -1,6 +1,7 @@
 const prompts = @import("prompt_text.zig");
 const std = @import("std");
 const rl = @import("raylib");
+const calc = @import("calc.zig");
 const V = rl.Vector2;
 const R = rl.Rectangle;
 const C = rl.Color;
@@ -113,14 +114,38 @@ const FrameAxis = struct {
     }
 };
 
+test "the small border's gold line runs unbroken between its corners" {
+    // Raylib logs to stdout, which carries the test runner's protocol.
+    rl.setTraceLogLevel(.none);
+    defer rl.setTraceLogLevel(.info);
+    const image = try rl.loadImageFromMemory(".png", @embedFile("assets/hud-border-small.png"));
+    defer rl.unloadImage(image);
+    const last_x = image.width - 2;
+    const last_y = image.height - 2;
+    var x: i32 = 1;
+    while (x <= last_x) : (x += 1) for ([_]i32{ 1, last_y }) |y| try expectGold(image, x, y);
+    var y: i32 = 1;
+    while (y <= last_y) : (y += 1) for ([_]i32{ 1, last_x }) |edge| try expectGold(image, edge, y);
+}
+
+fn expectGold(image: rl.Image, x: i32, y: i32) !void {
+    const c = rl.getImageColor(image, x, y);
+    try std.testing.expect(c.a == 255 and c.r >= bronze.r and c.g >= bronze.g);
+}
+
 pub fn loadFont(bytes: []const u8) !rl.Font {
-    const punctuation = [_]i32{ 0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2026, 0x2191, 0x2212 };
+    const extra = [_]i32{
+        'ı',  'Ł',  'ł',  'Œ',  'œ',  'Š',  'š',  'Ÿ',  'Ž',  'ž',  'ƒ',  'ˆ',  'ˇ',  '˘',
+        '˙',  '˚',  '˛',  '˜',  '˝',  'π',  '–', '—', '‘', '’', '‚', '“', '”', '„',
+        '†', '‡', '•', '…', '‰', '‹', '›', '⁄', '€', '™', 'Ω', '↑', '∂', '∆',
+        '∏', '∑', '−', '√', '∞', '∫', '≈', '≠', '≤', '≥', '◊', 'ﬁ', 'ﬂ',
+    };
     const latin_count = 96;
     const alphabet_count = ascii_count + latin_count;
-    var glyphs: [alphabet_count + punctuation.len]i32 = undefined;
+    var glyphs: [alphabet_count + extra.len]i32 = undefined;
     for (glyphs[0..ascii_count], ascii_first..) |*glyph, i| glyph.* = @intCast(i);
     for (glyphs[ascii_count..alphabet_count], 160..) |*glyph, i| glyph.* = @intCast(i);
-    @memcpy(glyphs[alphabet_count..], &punctuation);
+    @memcpy(glyphs[alphabet_count..], &extra);
     var font = try rl.loadFontFromMemory(".ttf", bytes, 64, &glyphs);
     mipmap(&font.texture);
     return font;
@@ -141,21 +166,71 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, bow, soul, arrows };
+pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, firebolt, arc, soul, arrows };
 
 pub fn faded(c: C, k: f32) C {
-    return C.init(c.r, c.g, c.b, @intFromFloat(@as(f32, @floatFromInt(c.a)) * std.math.clamp(k, 0, 1)));
+    return C.init(c.r, c.g, c.b, calc.fadeByte(c.a, std.math.clamp(k, 0, 1)));
 }
 
 pub fn icon(which: Icon, cx: f32, cy: f32, span: f32, opacity: f32) void {
-    const glyph: [9]*const [9]u8 = switch (which) {
+    iconIn(which, cx, cy, span, faded(gild, opacity));
+}
+
+pub fn iconIn(which: Icon, cx: f32, cy: f32, span: f32, color: C) void {
+    drawGlyph(glyphOf(which), cx, cy, @max(1, @floor(span / 12)), color);
+}
+
+fn glyphOf(which: Icon) [9]*const [9]u8 {
+    return switch (which) {
         .shield => .{ ".........", ".#######.", ".#######.", ".#######.", ".#######.", "..#####..", "...###...", "....#....", "........." },
         .sword => .{ ".......##", "......###", ".....###.", "....###..", ".#.###...", "..###....", "..####...", ".##..#...", "##......." },
         .bow => .{ "...####..", "...#...#.", "...#....#", "...#....#", ".########", "..##....#", "...#....#", "...#...#.", "...####.." },
+        .mace => .{ "......#..", ".....###.", "....#####", ".....###.", "....#.#..", "...#.....", "..#......", "##.......", "#........" },
+        .poleaxe => .{ "....#....", "....#.#..", "....####.", "...######", "....####.", "....#.#..", "....#....", "....#....", "....#...." },
+        .wand => .{ "........#", "......#..", ".....###.", "......#..", ".....#...", "....#....", "...#.....", "..#......", ".#......." },
+        .staff => .{ "...###...", "..#...#..", "..#.#.#..", "...###...", "....#....", "....#....", "....#....", "....#....", "...###..." },
+        .spear => .{ "....#....", "...###...", "...###...", "....#....", "...###...", "....#....", "....#....", "....#....", "....#...." },
+        .firebolt => .{ "....#....", "...##....", "...###...", "..####.#.", "..#####..", ".###.###.", ".##...##.", ".###.###.", "..#####.." },
+        .arc => .{ "....####.", "...####..", "..####...", ".#######.", "....###..", "...###...", "...##....", "..##.....", "..#......" },
         .soul => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
         .arrows => .{ ".....####", "......###", "......#.#", ".....#..#", "....#....", "..##.....", ".##......", ".###.....", "#........" },
     };
-    drawGlyph(glyph, cx, cy, @max(1, @floor(span / 12)), faded(gild, opacity));
+}
+
+const well_top = C.init(13, 11, 9, 255);
+const well_bottom = C.init(6, 5, 4, 255);
+const well_alpha = [2]f32{ 68, 148 };
+const outline_alpha = [2]f32{ 80, 150 };
+const rim_empty = C.init(124, 115, 98, 122);
+const rim_held = C.init(180, 168, 140, 240);
+const candle = C.init(255, 176, 90, 16);
+const jewel_radius: f32 = 2.4;
+
+fn between(range: [2]f32, k: f32) u8 {
+    return @intFromFloat(std.math.lerp(range[0], range[1], std.math.clamp(k, 0, 1)));
+}
+
+pub fn slot(bounds: R, held: f32) void {
+    const x = @round(bounds.x);
+    const y = @round(bounds.y);
+    const w = @round(bounds.width);
+    const h = @round(bounds.height);
+    rl.drawRectangleRec(R.init(x - 1, y - 1, w + 2, h + 2), C.init(0, 0, 0, between(outline_alpha, held)));
+    const well = between(well_alpha, held);
+    rl.drawRectangleGradientV(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), @intFromFloat(h), C.init(well_top.r, well_top.g, well_top.b, well), C.init(well_bottom.r, well_bottom.g, well_bottom.b, well));
+    const lip = @min(@floor(h / 5), 9);
+    rl.drawRectangleGradientV(@intFromFloat(x + 1), @intFromFloat(y + 1), @intFromFloat(w - 2), @intFromFloat(lip), C.init(0, 0, 0, 130), C.init(0, 0, 0, 0));
+    rl.drawRectangleRec(R.init(x + 2, y + h - 2, w - 4, 1), C.init(bronze.r, bronze.g, bronze.b, 56));
+    if (held > 0) rl.drawCircleGradient(@intFromFloat(x + w / 2), @intFromFloat(y + h / 2), @min(w, h) * 0.55, faded(candle, held), faded(candle, 0));
+    rl.drawRectangleLinesEx(R.init(x, y, w, h), 1, rl.colorLerp(rim_empty, rim_held, std.math.clamp(held, 0, 1)));
+    if (held > 0) for ([_]V{ V.init(x, y), V.init(x + w, y), V.init(x, y + h), V.init(x + w, y + h) }) |corner| {
+        rl.drawPoly(corner, 4, jewel_radius, 0, faded(bronze, held * 220.0 / 255.0));
+    };
+}
+
+pub fn tallyShelf(bounds: R, opacity: f32) void {
+    rl.drawRectangleRec(bounds, faded(C.init(0, 0, 0, 170), opacity));
+    rl.drawRectangleRec(R.init(bounds.x, bounds.y, bounds.width, 1), faded(C.init(bronze.r, bronze.g, bronze.b, 70), opacity));
 }
 
 fn drawGlyph(glyph: [9]*const [9]u8, cx: f32, cy: f32, step: f32, color: C) void {
@@ -181,11 +256,10 @@ pub fn flaskIcon(fill: C, cx: f32, cy: f32, span: f32, filled: f32, opacity: f32
     }
 }
 
-pub fn frame(cx: f32, cy: f32, ornate: bool, opacity: f32) void {
-    const tex = if (ornate) large else small;
-    const w: f32 = @floatFromInt(tex.width);
-    const h: f32 = @floatFromInt(tex.height);
-    rl.drawTextureV(tex, V.init(@round(cx - w / 2), @round(cy - h / 2)), faded(.white, opacity));
+pub fn frame(cx: f32, cy: f32, opacity: f32) void {
+    const w: f32 = @floatFromInt(large.width);
+    const h: f32 = @floatFromInt(large.height);
+    rl.drawTextureV(large, V.init(@round(cx - w / 2), @round(cy - h / 2)), faded(.white, opacity));
 }
 
 fn shadow(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, color: C) void {

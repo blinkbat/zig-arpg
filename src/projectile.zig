@@ -101,7 +101,7 @@ pub const Spine = struct {
         const b = next.subtract(hero);
         var t = arena.Interval{};
         const width = arena.actor_radius + contact_radius;
-        if (!t.slab(a.y, b.y, 0.38 - contact_radius, 1.44 + contact_radius) or
+        if (!t.slab(a.y, b.y, combat.hero_torso_span[0] - contact_radius, combat.hero_torso_span[1] + contact_radius) or
             !t.octagon(a.x, a.z, b.x, b.z, width, width)) return null;
         return t.low;
     }
@@ -143,23 +143,31 @@ pub const Arrow = struct {
     }
 };
 
-const FoeContact = struct { fraction: f32, pos: V };
+const FoeContact = struct { fraction: f32, body: foe_model.Contact };
 
 pub fn foeContact(tip: V, next: V, foe: *const Foe) ?FoeContact {
-    const girth = if (foe.family() == .slime)
-        slime_model.shellRadius(foe.tune().size) / @sqrt(std.math.lerp(1.0, slime_model.rest_stretch, foe.idleBlend()))
+    if (foe.lantern_motion) |*m| if (!arena.segmentNear(tip, next, foe.pos.x, foe.pos.z, foe_model.Lantern.span, foe_model.Lantern.span)) {
+        const reach = m.rig.contactReach();
+        if (!arena.segmentNear(tip, next, foe.pos.x, foe.pos.z, reach, reach)) return null;
+    };
+    const shell: ?f32 = if (foe.family() == .slime)
+        slime_model.shellRadius(foe.tune().size) / @sqrt(foe.slimeStretch())
     else
-        foe.tune().girth;
+        null;
     const marks = foe.marks();
     var first: ?FoeContact = null;
-    for (foe.contacts()) |pos| {
+    var bodies = foe.contacts();
+    while (bodies.next()) |body| {
+        const pos = body.pos;
+        const girth = shell orelse body.radius;
+        const span = body.span orelse .{ @max(0, marks.bottom()), marks.bar };
         if (!arena.segmentNear(tip, next, pos.x, pos.z, girth, girth)) continue;
         const from = tip.subtract(pos);
         const to = next.subtract(pos);
         var interval = arena.Interval{};
-        if (interval.slab(from.y, to.y, @max(0, marks.bottom()), marks.bar) and
+        if (interval.slab(from.y, to.y, span[0], span[1]) and
             interval.octagon(from.x, from.z, to.x, to.z, girth, girth) and
-            (first == null or interval.low < first.?.fraction)) first = .{ .fraction = interval.low, .pos = pos };
+            (first == null or interval.low < first.?.fraction)) first = .{ .fraction = interval.low, .body = body };
     }
     return first;
 }
@@ -181,7 +189,8 @@ const Impact = union(enum) { clear, cover, foe: ProjectileHit };
 fn advanceHero(flight: *Flight, step: Flight.Step, foes: []const Foe, area: *arena.Arena) Impact {
     const hit = nearestProjectileHit(foes, flight.tip, step.to);
     if (!flight.advance(step, if (hit) |landed| landed.contact.fraction else null, area)) return .cover;
-    return if (hit) |landed| .{ .foe = landed } else .clear;
+    const landed = hit orelse return .clear;
+    return if (landed.contact.body.isCover()) .cover else .{ .foe = landed };
 }
 
 pub fn nextFlying(list: anytype, index: *usize, fade_time: f32) ?*std.meta.Elem(@TypeOf(list.slice())) {

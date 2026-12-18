@@ -91,6 +91,13 @@ vec2 materialCoords(int part, int band, vec2 uv, vec3 position, vec3 n) {
     return face.y > 0.9 ? position.xz : (face.x > face.z ? position.zy : position.xy);
 }
 
+vec4 patternFootprint(int part, int band, vec2 uv, vec3 position, vec3 n, vec3 restPattern) {
+    vec2 coords = position.xz;
+    if (part >= 0 && partTraits[part].cover < 0)
+        coords = restPattern.z > 0.5 ? restPattern.xy : materialCoords(part, band, uv, position, n);
+    return vec4(coords, fwidth(coords));
+}
+
 float latticeNoise(vec2 at, uint levels) {
     ivec2 cell = ivec2(floor(at));
     vec2 f = fract(at);
@@ -140,22 +147,25 @@ vec3 plantDye(int material, vec2 sampleUV) {
     return value * mix(vec3(1), wheel, hsv.y);
 }
 
-float patternScale(int part, int material) {
-    return patternDensity[part] * exp2(-2.0 * materialTexel(material, settingsRow)[material_size]);
+vec3 filteredInk(vec4 cell, int pattern, float smoothing) {
+    float span = max(cell.z, cell.w);
+    if (span >= 2.0) return meanInk[pattern];
+    vec2 width = clamp(cell.zw, vec2(0.00001), vec2(1.0));
+    vec2 offset = cell.xy - 0.5;
+    ivec2 lo = ivec2(floor(offset));
+    vec2 edge = fract(offset) - 0.5;
+    vec2 blend = clamp(edge / max(width, vec2(smoothing)) + 0.5, 0.0, 1.0);
+    blend = mix(smoothstep(0.0, 1.0, blend), blend, smoothstep(0.0, max(smoothing, 0.00001), width));
+    vec3 ink = mix(mix(tileInk(lo, pattern), tileInk(lo + ivec2(1,0), pattern), blend.x),
+                   mix(tileInk(lo + ivec2(0,1), pattern), tileInk(lo + ivec2(1,1), pattern), blend.x), blend.y);
+    return mix(ink, meanInk[pattern], smoothstep(0.75, 2.0, span));
 }
 
-vec3 dyedMaterial(vec3 base, vec2 coords, int part, int material, vec2 sampleUV) {
+vec3 dyedMaterial(vec3 base, vec4 patternUV, int part, int material, vec2 sampleUV) {
     vec4 settings = materialTexel(material, settingsRow);
     int pattern = int(settings[material_pattern] + 0.5);
-    vec2 pos = coords * patternScale(part, material);
-    vec3 stain = tileInk(ivec2(floor(pos)), pattern);
-    float smoothing = settings[material_smoothness];
-    if (smoothing > 0.0) {
-        ivec2 lo = ivec2(floor(pos - 0.5));
-        vec2 blend = smoothstep(vec2(0.5 - 0.5 * smoothing), vec2(0.5 + 0.5 * smoothing), fract(pos - 0.5));
-        stain = mix(mix(tileInk(lo, pattern), tileInk(lo + ivec2(1,0), pattern), blend.x),
-                    mix(tileInk(lo + ivec2(0,1), pattern), tileInk(lo + ivec2(1,1), pattern), blend.x), blend.y);
-    }
+    float scale = patternDensity[part] * exp2(-2.0 * settings[material_size]);
+    vec3 stain = filteredInk(patternUV * scale, pattern, settings[material_smoothness]);
     vec3 ink = mix(vec3(inkNeutral), stain, inkVariance * settings[material_variance]);
     if (part >= heroParts) ink /= inkNeutral;
     vec3 dye = partTraits[part].varied ? plantDye(material, sampleUV) : materialTexel(material, dyeRow).xyz;
@@ -164,11 +174,9 @@ vec3 dyedMaterial(vec3 base, vec2 coords, int part, int material, vec2 sampleUV)
                              dot(materialTexel(material, gradeRow + 2), dyed)));
 }
 
-vec3 partMaterial(vec3 base, int material, int band, vec2 uv, vec3 position, vec3 n, vec2 sampleUV, vec3 restPattern) {
+vec3 partMaterial(vec3 base, int material, int part, vec4 patternUV, vec3 position, vec3 n, vec2 sampleUV) {
     if (material < 0) return base;
-    int part = materialPart(material);
-    vec2 coords = restPattern.z > 0.5 ? restPattern.xy : materialCoords(part, band, uv, position, n);
-    vec3 dyed = dyedMaterial(base, coords, part, material, sampleUV);
+    vec3 dyed = dyedMaterial(base, patternUV, part, material, sampleUV);
     if (part == stonePart) return weatheredStone(dyed, position, n);
     return part == cliffPart ? layeredSoil(dyed, position) : dyed;
 }
@@ -209,11 +217,12 @@ float tuftShade(vec2 at, float density) {
     return mix(1.065, 0.90, smoothstep(0.3, 1.0, nearest));
 }
 
-vec3 groundCover(int cover, vec2 world) {
+vec3 groundCover(int cover, vec4 patternUV) {
+    vec2 world = patternUV.xy;
     int part = coverParts[cover];
     float shade = 0.72 * smoothNoise(world * 0.56) + 0.28 * smoothNoise(world * 1.7);
     vec3 tone = baseDye[part] / 255.0 * mix(0.87, 1.13, shade) * tuftShade(world, coverTufts[cover]);
-    return dyedMaterial(tone, world, part, part, vec2(0));
+    return dyedMaterial(tone, patternUV, part, part, vec2(0));
 }
 
 struct PartLight {

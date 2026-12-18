@@ -21,10 +21,6 @@ const terrain = arena.terrain;
 
 const tau: f32 = std.math.tau;
 
-pub fn ring(c: V, radius: f32, angle: f32) V {
-    return v(c.x + @cos(angle) * radius, c.y, c.z + @sin(angle) * radius);
-}
-
 pub const LampFace = struct {
     origin: V,
     direction: V,
@@ -147,9 +143,9 @@ fn brazierIn(face: ?LampFace, bowl: arena.Brazier, sample: [2]u8) void {
     const iron = Part.bowl.color();
     for (0..3) |i| {
         const a = tau * f(i) / 3.0 + 0.3;
-        const foot = posedRing(5, bowl, ring(v(0, arena.floor_y, 0), arena.brazier_base_radius - 0.04, a), 0.04);
-        const knee = posedRing(5, bowl, ring(v(0, 0.09, 0), arena.brazier_base_radius - 0.057, a), 0.030);
-        const shoulder = posedRing(5, bowl, ring(v(0, lip - 0.16, 0), 0.19, a), 0.042);
+        const foot = posedRing(5, bowl, paper.circlePoint(v(0, arena.floor_y, 0), arena.brazier_base_radius - 0.04, a), 0.04);
+        const knee = posedRing(5, bowl, paper.circlePoint(v(0, 0.09, 0), arena.brazier_base_radius - 0.057, a), 0.030);
+        const shoulder = posedRing(5, bowl, paper.circlePoint(v(0, lip - 0.16, 0), 0.19, a), 0.042);
         paper.strip(pen, &foot, &knee, null, tint(iron, 0.78));
         paper.strip(pen, &knee, &shoulder, null, tint(iron, 0.86));
     }
@@ -287,7 +283,7 @@ pub fn drawGateway(view: grove_mesh.View, shader: rl.Shader, scene: Props) void 
     if (bakedGateway(scene)) |batch| return grove_mesh.drawBatches(shader, view, &.{batch}, {});
     gateway(switch (view) {
         .lamp => |face| face,
-        .all, .ortho => null,
+        .all, .ortho, .perspective => null,
     }, scene);
 }
 

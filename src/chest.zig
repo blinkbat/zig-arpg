@@ -15,9 +15,9 @@ pub const height = body_height + dome + proud;
 pub const open_time: f32 = 0.8;
 const open_angle: f32 = 1.9;
 
-const wood = 0xa87c50;
+const wood = wardrobe.Part.chest_wood.pigment();
 const seam = 0x6b2f2b;
-const gold = 0xf1e28a;
+const gold = wardrobe.Part.chest_trim.pigment();
 const hollow = 0x2e1e18;
 const seam_half: f32 = 0.017;
 const dome_facets = 4;

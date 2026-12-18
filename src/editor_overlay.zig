@@ -50,6 +50,11 @@ pub const Outlines = struct {
     const Selection = struct { revision: editor_history.PlacementRevision, ids: u64, areas_revision: ?u64 };
     const Of = struct { selection: Selection, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
 
+    pub fn deinit(o: *Outlines) void {
+        o.segments.deinit(gpa);
+        o.draft.segments.deinit(gpa);
+    }
+
     pub fn track(o: *Outlines, e: *const editor.Editor, hover: ?u32, bridges: []const Span) !void {
         const of = Of{
             .selection = .{
@@ -81,11 +86,7 @@ pub const Outlines = struct {
             }
             o.area_from = o.segments.items.len;
             if (of.selection.areas_revision != null) {
-                const line = GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = ui.water_blue } };
-                for (0..e.map.areas.cuts.items.len) |i| {
-                    const path = e.map.areas.borderPath(i, e.map.floor());
-                    try line.path(path.constSlice());
-                }
+                try eachBorder(&e.map.areas, e.map.floor(), GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = ui.water_blue } });
             }
             o.selection_end = o.segments.items.len;
         }
@@ -97,7 +98,7 @@ pub const Outlines = struct {
         o.segments.shrinkRetainingCapacity(o.ghost_from);
         if (e.ghost) |g| {
             const color = if (e.ghost_state == .ok) ui.ghost_white else ui.refused;
-            const span = bridgeSpan(e, g, &.{});
+            const span = bridgeSpan(e, g, bridges);
             try o.outline(e, g, span, color);
             try o.direction(e, g, span, color);
         }
@@ -137,7 +138,7 @@ pub const Outlines = struct {
     fn outline(o: *Outlines, e: *const editor.Editor, p: Placement, bridge: ?Span, color: rl.Color) !void {
         if (p.kind == .location) {
             const r = p.region();
-            return eachSide(&[_][2]f32{ .{ r.x0, r.z0 }, .{ r.x1, r.z0 }, .{ r.x1, r.z1 }, .{ r.x0, r.z1 } }, Unplaced{}, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = color } });
+            return eachSide(&rectCorners(r.x0, r.z0, r.x1, r.z1), Unplaced{}, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = color } });
         }
         if (bridge) |span| {
             const shade = if (span.usable) color else ui.refused;
@@ -170,6 +171,17 @@ pub const Outlines = struct {
 
 fn edgeSteps(e: *const editor.Editor, a: [2]f32, b: [2]f32) usize {
     return if (e.ground_stale or e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
+}
+
+fn rectCorners(x0: f32, z0: f32, x1: f32, z1: f32) [4][2]f32 {
+    return .{ .{ x0, z0 }, .{ x1, z0 }, .{ x1, z1 }, .{ x0, z1 } };
+}
+
+fn eachBorder(areas: *const world.area_map.Set, floor: world.Floor, out: anytype) @typeInfo(@TypeOf(@TypeOf(out).path)).@"fn".return_type.? {
+    for (0..areas.cuts.items.len) |i| {
+        const path = areas.borderPath(i, floor);
+        try out.path(path.constSlice());
+    }
 }
 
 fn GroundLine(comptime Output: type) type {
@@ -234,11 +246,12 @@ const DraftOutline = struct {
                 const face = if (active == .first) &split.first else &split.second;
                 try eachSide(face.points(), Unplaced{}, line);
             } else try line.path(points);
+            if (tool.border == .shape) try eachBorder(tool.shownAreas(e), e.map.floor(), line);
             draft.fixed_end = draft.segments.items.len;
             draft.key = next;
         }
 
-        const cursor: ?Cursor = if (tool.border != .choose and point != null) .{ .point = point.?, .distance = e.orbit.dist } else null;
+        const cursor: ?Cursor = if (tool.border != .choose and tool.border != .shape and point != null) .{ .point = point.?, .distance = e.orbit.dist } else null;
         if (std.meta.eql(cursor, draft.cursor)) return;
         draft.cursor = null;
         draft.snap = null;
@@ -254,12 +267,38 @@ const DraftOutline = struct {
         draft.cursor = cursor;
     }
 
-    fn draw(draft: *const DraftOutline, e: *const editor.Editor) void {
+    fn draw(draft: *const DraftOutline, e: *const editor.Editor, tool: *const editor_tool.Tool) void {
         Outlines.draw(draft.segments.items);
-        if (draft.snap) |at| {
-            const marker = Flat{ .center = e.overlayPoint(at[0], at[1]), .radius = @max(0.2, e.orbit.dist * 0.008) };
+        const radius = editor_tool.Tool.zoomedReach(e, handle_reach);
+        try eachBorder(tool.shownAreas(e), e.map.floor(), Handles{ .e = e, .half = radius * 0.5, .color = ui.water_blue });
+        for (tool.border.points()) |at| drawHandle(e, at, radius * 0.5, ui.chosen);
+        if (tool.border == .shape) {
+            const shape = &tool.border.shape;
+            drawHandle(e, shape.at(e.map.floor()), radius * 0.8, if (shape.blocked) ui.refused else ui.chosen);
+        } else if (tool.border_grip) |grip| {
+            drawHandle(e, grip.at, radius * 0.8, ui.chosen);
+        } else if (draft.snap) |at| {
+            const marker = Flat{ .center = e.overlayPoint(at[0], at[1]), .radius = radius };
             try eachSide(&unit_circle, marker, Drawn{ .color = ui.chosen });
         }
+    }
+
+    const handle_reach = 0.008;
+
+    const Handles = struct {
+        e: *const editor.Editor,
+        half: f32,
+        color: rl.Color,
+
+        fn path(h: Handles, points: []const world.area_map.Point) error{}!void {
+            for (points) |at| drawHandle(h.e, at, h.half, h.color);
+        }
+    };
+
+    fn drawHandle(e: *const editor.Editor, at: world.area_map.Point, half: f32, color: rl.Color) void {
+        const center = e.overlayPoint(at[0], at[1]);
+        rl.drawPlane(center, .init(2.6 * half, 2.6 * half), ui.handle_edge);
+        rl.drawPlane(center, .init(2 * half, 2 * half), color);
     }
 };
 
@@ -310,8 +349,8 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     if (e.armed == .area_border) {
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlDisableDepthTest();
-        Outlines.draw(segments[outlines.area_from..outlines.selection_end]);
-        outlines.draft.draw(e);
+        if (tool.border != .shape) Outlines.draw(segments[outlines.area_from..outlines.selection_end]);
+        outlines.draft.draw(e, tool);
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlEnableDepthTest();
     }
@@ -323,7 +362,7 @@ pub fn buildRim(points: *Rim, e: *const editor.Editor) void {
     points.len = 0;
     const hx = e.map.halfX();
     const hz = e.map.halfZ();
-    try eachSide(&[_][2]f32{ .{ -hx, -hz }, .{ hx, -hz }, .{ hx, hz }, .{ -hx, hz } }, Unplaced{}, RimPoints{ .points = points, .e = e });
+    try eachSide(&rectCorners(-hx, -hz, hx, hz), Unplaced{}, RimPoints{ .points = points, .e = e });
 }
 
 const RimPoints = struct {
@@ -402,6 +441,23 @@ test "outlines rebuild for placement changes but not for the hero start marker" 
     try o.track(&e, b, &.{});
     try std.testing.expectEqual(@as(usize, 5), o.builds);
     try std.testing.expectEqual(@as(usize, 2), o.selection_builds);
+}
+
+test "bridge ghost outlines use the preview span and fall back to the ground if absent" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    e.ghost = .{ .kind = .trunk_bridge, .x = 0, .z = 0, .shape = .{ .w = 7, .d = 1.25 } };
+    var preview = arena.bridge.Span.of(e.ghost.?, e.groundNow(), .{});
+    var placed = preview;
+    placed.id = 1;
+    preview.usable = true;
+    var outlines = Outlines{};
+    defer outlines.segments.deinit(gpa);
+    try outlines.track(&e, null, &.{ placed, preview });
+    try std.testing.expectEqual(ui.ghost_white, outlines.segments.items[outlines.ghost_from].color);
+    e.ghost.?.x += 1;
+    try outlines.track(&e, null, &.{placed});
+    try std.testing.expectEqual(ui.refused, outlines.segments.items[outlines.ghost_from].color);
 }
 
 test "an unselected iron gate shows its approach arrow and reversing the opening side updates it" {

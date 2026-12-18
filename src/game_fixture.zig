@@ -6,6 +6,9 @@ const sim_time = @import("sim_time.zig");
 const hero_action = @import("hero_action.zig");
 const crystal_model = @import("crystal.zig");
 const game = @import("game.zig");
+const world = @import("world.zig");
+const progression = @import("progression.zig");
+const cave_travel = @import("cave_travel.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -45,7 +48,7 @@ pub fn parryDuelHit(g: *Game, area: *arena.Arena) void {
     advance(g, 10, .{}, area);
 }
 
-pub fn crystalTestWorld(w: *@import("world.zig").World) !void {
+pub fn crystalTestWorld(w: *world.World) !void {
     w.start = .{ .x = 0, .z = crystal_model.seat_gap + 0.3 };
     _ = try w.add(.{ .kind = .crystal, .x = 0, .z = 0 });
     _ = try w.add(.{ .kind = .pib, .x = 9, .z = 0 });
@@ -59,7 +62,7 @@ pub fn restUntilRenewed(g: *Game, area: *arena.Arena) !void {
     while (!g.resting.?.renewed) g.update(.{}, area);
 }
 
-pub fn loadedArena(map: *@import("world.zig").World) !*arena.Arena {
+pub fn loadedArena(map: *world.World) !*arena.Arena {
     const area = try arena.Arena.create();
     errdefer area.destroy();
     try area.load(map);
@@ -71,6 +74,40 @@ pub fn loneSlime(kind: FoeKind, area: *arena.Arena) Game {
     g.clearFoes();
     g.foes[0] = .spawn(kind, v(0, 0, -1.2));
     return g;
+}
+
+pub fn duel(area: *arena.Arena) Game {
+    var g = Game.with(.{ .pos = zero }, area);
+    g.clearFoes();
+    g.foes[0] = .spawn(.pib, v(0, 0, -1.25));
+    g.foes[0].state = .windup;
+    g.foes[0].timer = tick;
+    g.foes[0].face = v(0, 0, 1);
+    g.traveler.souls = 2 * foe_model.tuning(.pib).souls;
+    return g;
+}
+
+pub fn treeWith(targets: []const progression.NodeId) !progression.Tree {
+    var tree = progression.Tree{};
+    for (targets) |target| {
+        const path = tree.pathTo(target);
+        tree.unspent += @intCast(path.len);
+        for (path.constSlice()) |id| try std.testing.expect(tree.allocate(id));
+        try std.testing.expect(tree.has(target));
+    }
+    return tree;
+}
+
+pub fn withNodes(g: *Game, targets: []const progression.NodeId) !void {
+    var traveler = g.character();
+    traveler.tree = try treeWith(targets);
+    g.restoreCharacter(traveler);
+}
+
+pub fn crossCave(t: *cave_travel.Travel, g: *Game, door: usize, phase: f32, map: *const world.World, name: []const u8, store: world.Store, area: *arena.Arena) void {
+    g.cave_request = door;
+    t.begin(g);
+    while (t.curtain.phase != .open) _ = t.step(g, 1, phase, map, name, store, null, area);
 }
 
 pub fn living(g: *const Game) usize {
@@ -88,8 +125,58 @@ pub fn loneGolem(distance: f32, area: *arena.Arena) Game {
 }
 
 pub fn onTerrainMap(area: *arena.Arena) !void {
-    const world = @import("world.zig");
     var w = try world.loadBundled(world.terrain_fixture);
     defer w.deinit();
     try area.load(&w);
+}
+
+pub const CaveChain = struct {
+    root: world.World,
+    middle: world.World,
+    end: world.World,
+    entry_door: u32,
+    other_door: u32,
+
+    pub fn init(middle_name: []const u8, end_name: []const u8) !CaveChain {
+        var root = try world.loadBundled(world.cave_fixture);
+        errdefer root.deinit();
+        const entry = try doorOf(&root, .cave);
+        const other = try doorOf(&root, .vine_cave);
+        var middle = try root.clone();
+        errdefer middle.deinit();
+        var end = try root.clone();
+        errdefer end.deinit();
+
+        const entrance = root.get(entry).?;
+        entrance.destination = world.boundedName(middle_name);
+        entrance.target_door = world.boundedName("middle_in");
+        middle.get(entry).?.door_name = entrance.target_door;
+        const exit = middle.get(other).?;
+        exit.kind = .cave;
+        exit.destination = world.boundedName(end_name);
+        exit.target_door = world.boundedName("end_in");
+        end.get(entry).?.door_name = exit.target_door;
+        return .{ .root = root, .middle = middle, .end = end, .entry_door = entry, .other_door = other };
+    }
+
+    pub fn deinit(chain: *CaveChain) void {
+        chain.root.deinit();
+        chain.middle.deinit();
+        chain.end.deinit();
+    }
+
+    fn doorOf(map: *const world.World, kind: world.Kind) !u32 {
+        var door: ?u32 = null;
+        for (map.placements.items) |*p| {
+            if (p.kind != kind) continue;
+            if (door != null) return error.AmbiguousFixtureDoor;
+            door = p.id;
+        }
+        return door orelse error.MissingFixtureDoor;
+    }
+};
+
+pub fn caveIndex(g: *const Game, id: u32) !usize {
+    for (g.caves.constSlice(), 0..) |*c, i| if (c.at.id == id) return i;
+    return error.MissingFixtureDoor;
 }

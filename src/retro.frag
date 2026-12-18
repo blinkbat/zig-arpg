@@ -155,7 +155,7 @@ void main(){
       float cutoff = 0.58*burn;
       titleAlpha = mix(1.0,smoothstep(cutoff-0.12,cutoff,field),upper);
     }
-    if (t > 2.7 && t < 7.4 && fragTexCoord.y < 0.86) {
+    if (t > titleEmbers && t < titleBurn.w && fragTexCoord.y < 0.86) {
       vec2 grid = vec2(60.0,18.0);
       float lane = floor(tube.x*grid.x);
       for (int i=-1; i<=1; ++i) {
@@ -163,7 +163,7 @@ void main(){
           vec2 seed = vec2(lane+float(i),float(j)+1.0);
           float rand = hash21(seed);
           vec2 origin = vec2((seed.x+0.5)/grid.x,0.50+0.22*hash21(seed+9.1));
-          float age = (t-2.7-1.3*origin.x-1.7*rand)/1.65;
+          float age = (t-titleEmbers-1.3*origin.x-1.7*rand)/1.65;
           if (age <= 0.0 || age >= 1.0) continue;
           vec2 offset = vec2((0.006+0.009*sin(age*4.0+rand*6.0))*age,
                              -(0.10+0.06*rand)*age);
@@ -286,5 +286,5 @@ void main(){
     vec2 edge = 2.0*fragTexCoord-1.0;
     col *= 1.0-0.75*fVignette*smoothstep(0.28,1.82,dot(edge,edge));
   }
-  finalColor = vec4(mix(col, vec3(luma(col)), desaturation), baseTex.a * titleAlpha * fragColor.a);
+  finalColor = vec4(mix(col, vec3(luma(col)), desaturation) * fragColor.rgb, baseTex.a * titleAlpha * fragColor.a);
 }

@@ -258,7 +258,14 @@ pub const Regions = struct {
     target: ?Target = null,
     walk: ?Walk = null,
 
-    const Walk = struct { root: usize = 0, top: usize = 0, held: usize = 0, next_rank: u32 = 1, regions: u32 = 0, paid: usize = 0 };
+    const Walk = struct {
+        roots: ?terrain.Window.Cells = null,
+        top: usize = 0,
+        held: usize = 0,
+        next_rank: u32 = 1,
+        regions: u32 = 0,
+        paid: usize = 0,
+    };
     const Target = union(enum) { region: CellId, closed: usize };
     const Call = struct { c: CellId, edge: u8 };
     comptime {
@@ -339,14 +346,14 @@ pub const Regions = struct {
     // Tarjan's strongly connected components, iterative and resumable; `spare` pays per cell's worth of moves tried.
     pub fn advance(r: *Regions, g: *const Ground, spare: ?*usize) error{OutOfMemory}!bool {
         const w = if (r.walk) |*w| w else return true;
+        if (w.roots == null) w.roots = terrain.Window.floor(g.hx, g.hz).cells();
+        const roots = &w.roots.?;
         const span = grid_moves + if (r.ladders) g.ladders.len else 0;
-        while (w.root < count) {
+        while (true) {
             if (w.top == 0) {
-                if (r.rank[w.root] != 0 or !Paths.open(g, w.root)) {
-                    w.root += 1;
-                    continue;
-                }
-                r.enter(w.root, w);
+                const root = roots.next() orelse break;
+                if (r.rank[root] != 0 or !Paths.open(g, root)) continue;
+                r.enter(root, w);
             }
             while (w.top > 0) {
                 const call = &r.calls[w.top - 1];

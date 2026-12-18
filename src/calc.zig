@@ -21,6 +21,10 @@ pub fn toByte(unit: f32) u8 {
     return @intFromFloat(@round(255 * std.math.clamp(unit, 0, 1)));
 }
 
+pub fn fadeByte(n: u8, k: f32) u8 {
+    return toByte(fromByte(n) * k);
+}
+
 pub fn fromByte(n: u8) f32 {
     return @as(f32, @floatFromInt(n)) / 255;
 }
@@ -28,6 +32,12 @@ pub fn fromByte(n: u8) f32 {
 // The golden-ratio increment that decorrelates derived seeds.
 pub const seed_mix: u64 = 0x9e3779b97f4a7c15;
 pub const golden_angle: f32 = 2.39996;
+
+// A stable pseudo-random fraction in [0, 1) for an index.
+pub fn scatter(i: usize) f32 {
+    const x = @sin(@as(f32, @floatFromInt(i)) * 12.9898 + 4.1) * 437.5453;
+    return x - @floor(x);
+}
 
 pub fn between(r: std.Random, lo: f32, hi: f32) f32 {
     return lo + r.float(f32) * (hi - lo);
@@ -95,6 +105,10 @@ pub fn offsetXZ(p: V, dir: V, distance: f32) V {
 // A quarter turn of `d` to its left on the ground, opposite `frame().right`.
 pub fn leftXZ(d: V) V {
     return v(-d.z, 0, d.x);
+}
+
+pub fn rightXZ(d: V) V {
+    return v(d.z, 0, -d.x);
 }
 
 pub fn heading(yaw: f32, pitch: f32) V {
@@ -203,8 +217,16 @@ pub fn closestPointXZ(a: V, b: V, point: V, lo: f32, hi: f32) V {
     return v(a.x + t * dx, a.y + t * (b.y - a.y), a.z + t * dz);
 }
 
+fn segmentGapSquaredXZ(a: V, b: V, target: V) f32 {
+    return distSquaredXZ(closestPointXZ(a, b, target, 0, 1), target);
+}
+
 pub fn segmentReachesXZ(a: V, b: V, target: V, radius: f32) bool {
-    return distSquaredXZ(closestPointXZ(a, b, target, 0, 1), target) <= radius * radius;
+    return segmentGapSquaredXZ(a, b, target) <= radius * radius;
+}
+
+pub fn segmentCrossesXZ(a: V, b: V, target: V, radius: f32) bool {
+    return segmentGapSquaredXZ(a, b, target) < radius * radius;
 }
 
 test "a descending ray hits a plane below its start and misses one above it" {

@@ -4,14 +4,7 @@ const gen = @import("generation.zig");
 const foe_kinds = @import("foe_kind.zig");
 const render_target = @import("render_target.zig");
 
-const foe_models = models: {
-    var models = std.EnumArray(Model, ?foe_kinds.Kind).initFill(null);
-    for (foe_kinds.placeable) |kind| {
-        if (!@hasField(Model, @tagName(kind))) @compileError("missing Look model for " ++ @tagName(kind));
-        models.set(@field(Model, @tagName(kind)), kind);
-    }
-    break :models models;
-};
+const foe_models = foe_kinds.placementTable(Model);
 
 pub const Pattern = enum {
     ash,
@@ -22,6 +15,14 @@ pub const Pattern = enum {
     wood_grain,
     pebbles,
     twill,
+    speckled,
+    mottled,
+    pitted,
+    flaked,
+    veined,
+    rippled,
+    crosshatch,
+    herringbone,
 
     pub fn name(p: Pattern) [:0]const u8 {
         return switch (p) {
@@ -33,11 +34,28 @@ pub const Pattern = enum {
             .wood_grain => "Wood grain",
             .pebbles => "Pebbles",
             .twill => "Twill",
+            .speckled => "Speckled",
+            .mottled => "Mottled",
+            .pitted => "Pitted",
+            .flaked => "Flaked",
+            .veined => "Veined",
+            .rippled => "Rippled",
+            .crosshatch => "Crosshatch",
+            .herringbone => "Herringbone",
         };
     }
 
     pub fn pixel(p: Pattern, x: usize, y: usize) u8 {
         return tiles.get(p)[y % tile_side][x % tile_side] - '0';
+    }
+
+    fn meanInk(p: Pattern) [3]f32 {
+        var sum = [3]f32{ 0, 0, 0 };
+        for (0..tile_side) |y| for (0..tile_side) |x| {
+            for (&sum, stains[p.pixel(x, y)]) |*total, value| total.* += value;
+        };
+        for (&sum) |*total| total.* /= tile_side * tile_side;
+        return sum;
     }
 };
 
@@ -52,10 +70,19 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
     .wood_grain = .{ "12211201", "12211201", "21221120", "20121120", "20321121", "20121120", "21221120", "12211201" },
     .pebbles = .{ "11211001", "23320122", "22210232", "01100221", "10221000", "02332122", "01221032", "10110021" },
     .twill = .{ "33211012", "23321101", "12332110", "01233211", "10123321", "11012332", "21101233", "32110123" },
+    .speckled = .{ "22223222", "23222232", "22232122", "23222202", "22223222", "21222223", "22302222", "32222312" },
+    .mottled = .{ "32221122", "33211123", "32210122", "22211122", "11222221", "01233321", "11223211", "22222211" },
+    .pitted = .{ "22232222", "23013222", "22102232", "22222302", "23222212", "20132222", "21122232", "22222201" },
+    .flaked = .{ "22222222", "22333222", "23332222", "23112232", "21122232", "22222312", "23222112", "21122222" },
+    .veined = .{ "23222222", "23322222", "22332222", "22233222", "22223322", "22232332", "22322233", "23222223" },
+    .rippled = .{ "32101223", "23210122", "22321012", "22321012", "23210122", "32101223", "32101223", "32101223" },
+    .crosshatch = .{ "12121212", "20222022", "12121212", "22202220", "12121212", "20222022", "12121212", "22202220" },
+    .herringbone = .{ "32100123", "03211032", "10322301", "21033012", "32100123", "03211032", "10322301", "21033012" },
 });
 
 pub const Model = enum {
-    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede, fireflies, cave, ladder, soul_bud,
+    hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede, fireflies, cave, ladder, soul_bud, mother_lantern, larva,
+    mushrooms,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -70,12 +97,15 @@ pub const Model = enum {
             .golem => "Mud Golem",
             .spine_spitter => "Spine Spitter",
             .twinned_centipede => "Twinned Centipede",
+            .mother_lantern => "Mother Lantern",
+            .larva => "Larva",
             .regal_slime => "Regal Slime",
             .hero => "Hero", .pib => "Pib", .slime => "Mold Slime", .tree => "Tree", .snag => "Snag",
             .grass => "Grass", .ruins => "Ruins", .brazier => "Brazier", .floor => "Ground",
             .rocks => "Rocks", .small_rocks => "Small rocks", .stump => "Stump", .tall_grass => "Tall grass", .cattails => "Cattails", .flowers => "Flowers",
             .shipwreck => "Shipwreck",
             .debris => "Debris",
+            .mushrooms => "Mushrooms",
             .trunk_bridge => "Trunk bridge",
             .snag_bridge => "Snag bridge",
             .iron_gate => "Iron gate",
@@ -93,6 +123,7 @@ pub const Model = enum {
             .ladder => .ladder,
             .location => .floor,
             .boulder, .rock => .rocks,
+            .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => .mushrooms,
             inline else => |k| comptime if (k.affectsTerrain()) .floor else if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
         };
     }
@@ -109,7 +140,7 @@ pub const Model = enum {
         return switch (m) {
             .hero, .bird, .fish, .rat => .units,
             .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .fireflies => .decor,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .fireflies, .mushrooms => .decor,
             .floor, .cave, .ladder => .ground,
             .chest, .cracked_soul, .crystal, .iron_gate, .soul_bud => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
@@ -152,6 +183,8 @@ pub const Model = enum {
             .golem => &.{ .mud, .drips },
             .spine_spitter => &.{ .snail_flesh, .snail_shell, .snail_spines },
             .twinned_centipede => &.{ .centipede_shell, .centipede_legs, .centipede_pincers },
+            .mother_lantern => &.{ .lantern_head, .lantern_eyes, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_bulbs, .lantern_slabs, .lantern_hole },
+            .larva => &.{ .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs, .larva_eyes },
             .hero => &.{ .hat, .coat, .cape },
             .pib => &.{ .hide, .trousers },
             .slime => &.{ .gel, .veins },
@@ -170,6 +203,7 @@ pub const Model = enum {
             .tall_grass => &.{.tall_blades},
             .cattails => &.{ .reeds, .cattail_heads },
             .flowers => &.{ .stems, .petals },
+            .mushrooms => &.{ .fungus_cap, .fungus_gills, .fungus_stalk },
             .shipwreck => &.{.wreck_wood},
             .debris => &.{.debris_wood},
         };
@@ -205,6 +239,9 @@ pub const Part = enum {
     centipede_shell, centipede_legs, centipede_pincers,
     chest_wood, chest_trim, gate_iron, cave_stone, door_vines, ladder_wood,
     pickup_glow, rest_crystal, rest_glow, bud_crystal, bud_stem, bud_motes,
+    lantern_head, lantern_eyes, lantern_antennae, lantern_thorax, lantern_body, lantern_legs, lantern_claws, lantern_tail, lantern_bulbs, lantern_slabs, lantern_hole,
+    larva_shell, larva_head, larva_lip, larva_teeth, larva_legs, larva_eyes,
+    fungus_cap, fungus_gills, fungus_stalk,
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
@@ -212,6 +249,9 @@ pub const Part = enum {
             .fur => "Fur",
             .snail_flesh => "Flesh", .snail_shell => "Shell", .snail_spines => "Spines",
             .centipede_shell => "Shell", .centipede_legs => "Legs", .centipede_pincers => "Pincers",
+            .lantern_head => "Head", .lantern_eyes => "Eyes", .lantern_antennae => "Antennae", .lantern_thorax => "Thorax", .lantern_body => "Body",
+            .lantern_legs => "Legs", .lantern_claws => "Claws", .lantern_tail => "Tail", .lantern_bulbs => "Bulbs", .lantern_slabs => "Slabs", .lantern_hole => "Hole",
+            .larva_shell => "Shell", .larva_head => "Head", .larva_lip => "Lip", .larva_teeth => "Teeth", .larva_legs => "Legs", .larva_eyes => "Eyes",
             .regal_gel => "Gel", .regal_veins => "Veins", .crown_gold => "Crown", .crown_crystal => "Crown crystal",
             .mud => "Mud", .drips => "Drips",
             .bloat_eye => "Eye",
@@ -234,6 +274,9 @@ pub const Part = enum {
             .rest_crystal, .bud_crystal => "Crystal",
             .bud_stem => "Plant",
             .bud_motes => "Motes",
+            .fungus_cap => "Caps",
+            .fungus_gills => "Gills",
+            .fungus_stalk => "Stalks",
         };
     }
 
@@ -254,7 +297,7 @@ pub const Part = enum {
 
     pub fn colorOnly(p: Part) bool {
         return switch (p) {
-            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes => true,
+            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes => true,
             else => false,
         };
     }
@@ -277,6 +320,9 @@ pub const Part = enum {
             .fur => 0x7b6d62,
             .snail_flesh => 0x777e61, .snail_shell => 0x907357, .snail_spines => 0xd5c3a1,
             .centipede_shell => 0x824940, .centipede_legs => 0xad7352, .centipede_pincers => 0x634237,
+            .lantern_head => 0x6d7b80, .lantern_eyes => 0x8dffe0, .lantern_antennae => 0x97a093, .lantern_thorax => 0x8d8d80, .lantern_body => 0xc4bfa8,
+            .lantern_legs => 0x80796a, .lantern_claws => 0x6a777c, .lantern_tail => 0x5c6a71, .lantern_bulbs => 0x9dffd2, .lantern_slabs => Part.rock.pigment(), .lantern_hole => 0x4b3c30,
+            .larva_shell => 0x71838a, .larva_head => 0xb8b29a, .larva_lip => 0xd2c4ab, .larva_teeth => 0xf2ecd6, .larva_legs => 0x59625f, .larva_eyes => Part.lantern_eyes.pigment(),
             .mud => 0x7a6450, .drips => 0x4f3e2f,
             .bloat_eye => 0xc9ffc2,
             .sac => 0xa97098, .tendrils => 0x382037, .gel => 0x84d0b6, .veins => 0xc28cae,
@@ -304,6 +350,9 @@ pub const Part = enum {
             .bud_crystal => 0x6ab7f4,
             .bud_stem => 0x71985b,
             .bud_motes => 0xa1dcff,
+            .fungus_cap => 0xa97e55,
+            .fungus_gills => 0xb9a587,
+            .fungus_stalk => 0xbda987,
         };
     }
 
@@ -357,13 +406,17 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 24;
             },
-            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers => {
+            .snail_flesh, .snail_shell, .snail_spines, .centipede_shell, .centipede_legs, .centipede_pincers, .lantern_head, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_hole, .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs => {
                 m.pattern = .ash;
                 m.variance = 32;
             },
-            .rock, .pebble => {
+            .rock, .pebble, .lantern_slabs => {
                 m.pattern = .pebbles;
                 m.variance = 30;
+            },
+            .fungus_cap, .fungus_gills, .fungus_stalk => {
+                m.pattern = .ash;
+                m.variance = 15;
             },
             .stump_bark, .heartwood, .wreck_wood, .debris_wood => {
                 m.pattern = .wood_grain;
@@ -426,6 +479,22 @@ pub fn bandOffset(band: Band) f32 {
     return @floatFromInt(@as(u32, band) * band_stride);
 }
 
+// Folds a pattern coordinate back at the band's edges, so a far-reaching part keeps its own material.
+pub fn withinBand(u: f32) f32 {
+    const edge = 0.49 * @as(f32, band_stride);
+    if (@abs(u) <= edge) return u;
+    return @abs(@mod(u - edge, 4 * edge) - 2 * edge) - edge;
+}
+
+test "a pattern coordinate stays in its band however far a part reaches" {
+    for (0..400) |i| {
+        const u = 0.1 * (@as(f32, @floatFromInt(i)) - 200);
+        try std.testing.expectEqual(@as(i32, eye_glow_band), bandAt(bandOffset(eye_glow_band) + withinBand(u)));
+        try std.testing.expect(@abs(withinBand(u + 0.1) - withinBand(u)) < 0.1001);
+        if (@abs(u) < 3.9) try std.testing.expectEqual(u, withinBand(u));
+    }
+}
+
 pub const neutral_sample = [2]u8{ neutral, neutral };
 
 pub fn hexColor(hex: u24, alpha: u8) rl.Color {
@@ -435,10 +504,16 @@ pub fn hexColor(hex: u24, alpha: u8) rl.Color {
 pub fn hexOf(c: rl.Color) u24 {
     return (@as(u24, c.r) << 16) | (@as(u24, c.g) << 8) | c.b;
 }
+
+pub fn blendHex(a: u24, b: u24, t: f32) u24 {
+    return hexOf(rl.colorLerp(hexColor(a, 255), hexColor(b, 255), std.math.clamp(t, 0, 1)));
+}
 const hero_parts: u8 = Model.hero.parts().len;
 const prop_band_start: u8 = 6;
 const part_count = std.meta.fields(Part).len;
 pub const eye_glow_band = prop_band_start + part_count - hero_parts;
+// An eye's v runs 0 to 1; at this v the band shines in the vertex color instead, day and night.
+pub const own_glow: f32 = 2;
 comptime {
     if (golem_tooth_band < first_cloth_band + hero_parts or golem_tooth_band >= prop_band_start or golem_tooth_band == steel_band) @compileError("golem teeth share a material band");
     if (steel_band >= first_cloth_band and steel_band < first_cloth_band + hero_parts) @compileError("steel shares a cloth band");
@@ -461,6 +536,24 @@ comptime {
 const ink_neutral: f32 = 0.82;
 const ink_variance: f32 = 1.38;
 
+test "minified ink preserves each tile's color across its repeated cells" {
+    for (std.enums.values(Pattern)) |pattern| {
+        var counts = [_]usize{0} ** ink_levels;
+        for (0..tile_side) |y| for (0..tile_side) |x| {
+            counts[pattern.pixel(x + 3, y + 5)] += 1;
+        };
+        for (pattern.meanInk(), 0..) |mean, component| {
+            var expected: f32 = 0;
+            for (counts, stains) |count, stain| expected += @as(f32, @floatFromInt(count)) * stain[component];
+            try std.testing.expectApproxEqAbs(expected / (tile_side * tile_side), mean, 0.000001);
+        }
+    }
+}
+
+fn glslInk(comptime c: [3]f32) []const u8 {
+    return std.fmt.comptimePrint("vec3({s},{s},{s})", .{ render_target.glslFloat(c[0]), render_target.glslFloat(c[1]), render_target.glslFloat(c[2]) });
+}
+
 pub const shader_material_data = blk: {
     @setEvalBranchQuota(100_000);
     const fmt = std.fmt.comptimePrint;
@@ -469,17 +562,17 @@ pub const shader_material_data = blk: {
             "const int cutBandStart = {d}, maxCuts = {d}, uncutAlpha = {d}, solidPartCount = {d};\n" ++
             "const int settingsRow = {d}, dyeRow = {d}, rangeRow = {d}, finishRow = {d}, gradeRow = {d};\n" ++
             "const float authoredShininess = {s};\n" ++
-            "const float inkNeutral = {s}, inkVariance = {s};\n",
+            "const float inkNeutral = {s}, inkVariance = {s}, ownGlow = {s};\n",
         .{
             first_cloth_band, hero_parts, part_count, prop_band_start, steel_band, band_stride, tile_side, std.math.log2_int(usize, tile_side), eye_glow_band, ink_bits, ink_mask,
             cut_band_start, max_cuts, uncut_alpha, solid_parts.len,
             @intFromEnum(MaterialRow.settings), @intFromEnum(MaterialRow.dye), @intFromEnum(MaterialRow.range), @intFromEnum(MaterialRow.finish), @intFromEnum(MaterialRow.grade),
             render_target.glslFloat(unit(neutral)),
-            render_target.glslFloat(ink_neutral), render_target.glslFloat(ink_variance),
+            render_target.glslFloat(ink_neutral), render_target.glslFloat(ink_variance), render_target.glslFloat(own_glow),
         },
     );
     var inks: [stains.len][]const u8 = undefined;
-    for (stains, &inks) |c, *ink| ink.* = fmt("vec3({s},{s},{s})", .{ render_target.glslFloat(c[0]), render_target.glslFloat(c[1]), render_target.glslFloat(c[2]) });
+    for (stains, &inks) |c, *ink| ink.* = glslInk(c);
     var dyes: [part_count][]const u8 = undefined;
     var densities: [part_count][]const u8 = undefined;
     var traits: [part_count][]const u8 = undefined;
@@ -492,8 +585,8 @@ pub const shader_material_data = blk: {
             .cracked_soul, .crystal, .soul_bud, .chest, .iron_gate, .cave => .local,
             .ladder => .world,
             .hero, .pib, .golem => .paper,
-            .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter, .twinned_centipede => .local,
-            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => .world,
+            .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
+            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushrooms => .world,
             .trunk_bridge, .snag_bridge => unreachable,
         };
         const cover_index: i32 = if (part.cover()) |painted| @intFromEnum(painted) else -1;
@@ -516,8 +609,10 @@ pub const shader_material_data = blk: {
     const cover_part_list = cover_parts;
     const cover_tuft_list = cover_tufts;
     const patterns = std.enums.values(Pattern);
+    var means: [patterns.len][]const u8 = undefined;
     var rows: [patterns.len * tile_side][]const u8 = undefined;
     for (patterns, 0..) |pattern, i| {
+        means[i] = glslInk(pattern.meanInk());
         for (0..tile_side) |y| {
             var bits: u16 = 0;
             for (0..tile_side) |x| {
@@ -529,6 +624,7 @@ pub const shader_material_data = blk: {
         }
     }
     const ink_list = inks;
+    const mean_list = means;
     const dye_list = dyes;
     const density_list = densities;
     const trait_list = traits;
@@ -539,6 +635,7 @@ pub const shader_material_data = blk: {
     const array = render_target.glslArray;
     break :blk source ++ border_ids ++
         array("vec3", "stains", fmt("{d}", .{stains.len}), &ink_list) ++
+        array("vec3", "meanInk", fmt("{d}", .{patterns.len}), &mean_list) ++
         array("vec3", "baseDye", "partCount", &dye_list) ++
         array("float", "patternDensity", "partCount", &density_list) ++
         fmt("const int stonePart = {d}, cliffPart = {d};\n", .{ @intFromEnum(Part.stone), @intFromEnum(Part.cliff) }) ++
@@ -753,10 +850,15 @@ pub const Material = struct {
         return result;
     }
 
+    fn textureVariance(m: Material, part: Part) f32 {
+        const amount = unit(m.variance);
+        return if (part_models.get(part) == .mother_lantern) amount * std.math.lerp(@as(f32, 0.25), 1, amount) else amount;
+    }
+
     fn swatch(m: Material, part: Part, level: u8) rl.Color {
         var color: [3]f32 = undefined;
         for (m.dyeUnit(), stains[level], &color) |channel_value, stain, *out| {
-            const factor = std.math.lerp(ink_neutral, stain, ink_variance * unit(m.variance));
+            const factor = std.math.lerp(ink_neutral, stain, ink_variance * m.textureVariance(part));
             out.* = channel_value * factor / (if (part.onHero()) @as(f32, 1) else ink_neutral);
         }
         return m.adjusted(color);
@@ -794,12 +896,9 @@ pub const Strata = struct {
     const Factors = extern struct { spacing: f32, banding: f32, waviness: f32, grit: f32 };
 
     fn factors(s: Strata) Factors {
-        return .{
-            .spacing = factor(.spacing, s.spacing),
-            .banding = factor(.banding, s.banding),
-            .waviness = factor(.waviness, s.waviness),
-            .grit = factor(.grit, s.grit),
-        };
+        var out: Factors = undefined;
+        inline for (strata_sliders) |slider| @field(out, @tagName(slider)) = factor(slider, @field(s, @tagName(slider)));
+        return out;
     }
 };
 const spacing_octaves: f32 = 1.5;
@@ -854,12 +953,9 @@ pub const WaterLook = struct {
     };
 
     pub fn factors(w: WaterLook) Factors {
-        return .{
-            .reflection = w.reflection / 100,
-            .transparency = w.transparency / 100,
-            .refraction = w.refraction / 100,
-            .ripples = w.ripples / 100,
-        };
+        var out: Factors = undefined;
+        inline for (@typeInfo(Factors).@"struct".fields) |field| @field(out, field.name) = @field(w, field.name) / 100;
+        return out;
     }
 };
 
@@ -921,11 +1017,8 @@ pub const ColorLook = struct {
         const g = unit(color.g) * look.gain[1];
         const b = unit(color.b) * look.gain[2];
         const x, const y, const z = look.grade;
-        return .init(colorByte(x.x * r + x.y * g + x.z * b + x.w), colorByte(y.x * r + y.y * g + y.z * b + y.w), colorByte(z.x * r + z.y * g + z.z * b + z.w), color.a);
-    }
-
-    fn colorByte(x: f32) u8 {
-        return @intFromFloat(@round(255 * std.math.clamp(x, 0, 1)));
+        const toByte = @import("calc.zig").toByte;
+        return .init(toByte(x.x * r + x.y * g + x.z * b + x.w), toByte(y.x * r + y.y * g + y.z * b + y.w), toByte(z.x * r + z.y * g + z.z * b + z.w), color.a);
     }
 };
 
@@ -1089,34 +1182,46 @@ pub const Cuts = struct {
     }
 
     pub fn colorLook(c: *const Cuts, fit: Fitting, part: Part, looks: *const Looks) ColorLook {
-        var m = switch (part) {
-            inline else => |p| @field(looks, @tagName(p)),
-        };
+        var m = materialOf(looks.*, part);
         if (fit.cutOf(part)) |i| if (c.slots[i]) |cut| {
             m = cut.tailor.over(m);
         };
         return ColorLook.of(part, m);
     }
 
+    pub fn dyed(c: *const Cuts, fit: Fitting, part: Part, looks: *const Looks) u24 {
+        return hexOf(c.colorLook(fit, part, looks).apply(part.color()));
+    }
+
     // Cuts still worn keep their slots, so meshes baked before an edit keep drawing right.
     pub fn sync(c: *Cuts, placements: []const world.Placement) error{TooManyLooks}!void {
         var next = c.*;
-        var worn = std.StaticBitSet(max_cuts).initEmpty();
+        var kept = std.StaticBitSet(max_cuts).initEmpty();
         var it = Worn{ .placements = placements };
-        while (it.next()) |cut| if (next.find(cut)) |i| worn.set(i);
-        for (&next.slots, 0..) |*slot, i| if (!worn.isSet(i)) {
+        while (it.next()) |cut| if (next.find(cut)) |i| kept.set(i);
+        for (&next.slots, 0..) |*slot, i| if (!kept.isSet(i)) {
             slot.* = null;
         };
-        it = .{ .placements = placements };
-        while (it.next()) |cut| if (next.find(cut) == null) {
-            for (&next.slots) |*slot| {
+        try next.wear(placements);
+        c.* = next;
+    }
+
+    pub fn wear(c: *Cuts, placements: []const world.Placement) error{TooManyLooks}!void {
+        var it = Worn{ .placements = placements };
+        while (it.next()) |cut| if (c.find(cut) == null) {
+            for (&c.slots) |*slot| {
                 if (slot.* == null) {
                     slot.* = cut;
                     break;
                 }
             } else return error.TooManyLooks;
         };
-        c.* = next;
+    }
+
+    pub fn worn(c: *const Cuts, placements: []const world.Placement) bool {
+        var it = Worn{ .placements = placements };
+        while (it.next()) |cut| if (c.find(cut) == null) return false;
+        return true;
     }
 
     pub fn fitting(c: *const Cuts, p: world.Placement) Fitting {
@@ -1135,7 +1240,7 @@ pub const Cuts = struct {
 
         fn next(w: *Worn) ?Cut {
             while (w.index < w.placements.len) {
-                const p = w.placements[w.index];
+                const p = &w.placements[w.index];
                 const parts = tailoredParts(p.kind);
                 if (w.part >= parts.len) {
                     w.index += 1;
@@ -1165,7 +1270,7 @@ fn writeMaterial(texels: *MaterialTexels, column: usize, part: Part, m: Material
     const settings = MaterialSettings{
         .pattern = @floatFromInt(@intFromEnum(m.pattern)),
         .smoothness = unit(m.smoothness),
-        .variance = unit(m.variance),
+        .variance = m.textureVariance(part),
         .size = unit(m.size),
     };
     texels[@intFromEnum(MaterialRow.settings)][column] = @bitCast(settings);
@@ -1223,6 +1328,22 @@ pub const Finishes = struct {
         if (materials_changed or strata_changed) f.uploaded = .{ .looks = looks, .cuts = cuts.* };
     }
 };
+
+test "Mother Lantern's texture is soft at low variance and keeps the full editing range" {
+    var m = Part.lantern_head.defaults();
+    var texels: MaterialTexels = undefined;
+    writeMaterial(&texels, 0, .lantern_head, m);
+    const settings: MaterialSettings = @bitCast(texels[@intFromEnum(MaterialRow.settings)][0]);
+    try std.testing.expect(settings.variance > 0 and settings.variance < unit(m.variance) * 0.4);
+    const shell = m.inks(.lantern_head);
+    const other = m.inks(.larva_shell);
+    try std.testing.expect(shell[3].r - shell[0].r < (other[3].r - other[0].r) / 2);
+    try std.testing.expectEqual(unit(m.variance), m.textureVariance(.larva_shell));
+    m.variance = 0;
+    try std.testing.expectEqual(0, m.textureVariance(.lantern_head));
+    m.variance = 255;
+    try std.testing.expectEqual(1, m.textureVariance(.lantern_head));
+}
 
 test "material texture inputs ignore generator, water, and strata edits" {
     const original = Looks{};

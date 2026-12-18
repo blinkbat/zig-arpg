@@ -34,7 +34,24 @@ pub const Flowers = struct {
     bloom_size: enum { small, medium, large } = .medium,
 };
 
+pub const MotherLantern = struct {
+    neck: enum { short, long, craning } = .long,
+    head: enum { narrow, broad, heavy } = .broad,
+    antennae: enum { sparse, wispy, lush } = .wispy,
+    legs: enum { spindly, thick, massive } = .thick,
+    claws: enum { slender, leaf, heavy } = .leaf,
+    tail: enum { gaunt, jointed, ringed } = .jointed,
+    bulbs: enum { smooth, lumpy, swollen } = .lumpy,
+    slabs: enum { sunken, broken, crushing } = .broken,
+    wear: enum { worn, battered, ruined } = .battered,
+    seed_variation: u16 = 0,
+};
+
 pub const Kind = std.meta.FieldEnum(Recipes);
+
+pub fn plant(kind: Kind) bool {
+    return kind != .mother_lantern;
+}
 
 const calc = @import("calc.zig");
 
@@ -140,6 +157,7 @@ pub const Recipes = struct {
     snag: Snag = .{},
     grass: Grass = .{},
     flowers: Flowers = .{},
+    mother_lantern: MotherLantern = .{},
 
     pub fn with(recipes: Recipes, style: ?Style) Recipes {
         var out = recipes;
@@ -215,6 +233,18 @@ pub const Recipes = struct {
             .flowers => switch (rowField(Flowers, row)) {
                 .petal_shape => "Choose the outline of each petal.",
                 .bloom_size => "Scale the bloom at the stem tip.",
+            },
+            .mother_lantern => switch (rowField(MotherLantern, row)) {
+                .neck => "Set how far the head\nstrains from the body.",
+                .head => "Change the width and\nweight of the head.",
+                .antennae => "Change the number of hairs\non each antenna.",
+                .legs => "Set the thickness of the\nlegs around the hole.",
+                .claws => "Change the breadth of\neach claw.",
+                .tail => "Change the girth and length\nof the tail segments.",
+                .bulbs => "Shape the two glowing bulbs.",
+                .slabs => "Set the height of the slabs\nthat pin the body.",
+                .wear => "Change how bent and\nchipped every part is.",
+                .seed_variation => "Vary the chips and dents.",
             },
             .grass => switch (rowField(Grass, row)) {
                 .tuft => "Choose a mix of tuft sizes\nor a single growth habit.",

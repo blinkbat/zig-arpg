@@ -100,33 +100,72 @@ pub fn tagTitle(value: anytype) [:0]const u8 {
     };
 }
 
-pub const forest = col(36, 47, 43, 255);
-pub const tile = col(52, 65, 58, 255);
-pub const moss_ink = col(75, 96, 73, 255);
-pub const pale = col(246, 240, 223, 255);
-pub const pen = col(48, 53, 44, 255);
-pub const rule = col(191, 184, 163, 255);
-pub const row_fill = col(231, 226, 208, 255);
-pub const active_row = col(224, 229, 207, 255);
-pub const soft_fill = col(228, 222, 202, 255);
-pub const confirm = col(210, 222, 167, 255);
+pub const forest = col(20, 28, 29, 255);
+pub const surface = col(29, 39, 40, 255);
+pub const tile = col(43, 56, 56, 255);
+pub const moss_ink = col(162, 208, 172, 255);
+pub const pen = col(246, 240, 223, 255);
+pub const rule = col(90, 107, 105, 255);
+pub const row_fill = col(49, 64, 64, 255);
+pub const active_row = col(63, 82, 79, 255);
+pub const soft_fill = col(57, 72, 71, 255);
+pub const confirm = col(167, 209, 161, 255);
 pub const chosen = col(240, 206, 120, 255);
-pub const muted = col(187, 199, 180, 255);
-pub const warn = col(196, 84, 62, 255);
-pub const muted_ink = col(103, 105, 86, 255);
-pub const error_ink = col(145, 58, 43, 255);
+pub const muted = col(190, 204, 199, 255);
+pub const warn = col(255, 157, 130, 255);
 pub const water_blue = col(120, 190, 240, 255);
 pub const ghost_white = col(255, 255, 255, 220);
 pub const refused = col(230, 60, 50, 255);
 pub const hover_ring = col(220, 220, 220, 160);
+pub const handle_edge = col(24, 28, 26, 255);
 pub const floor_edge = col(90, 96, 84, 255);
-pub const channel_red = col(169, 82, 68, 255);
-pub const channel_blue = col(79, 106, 144, 255);
-const hover_trim = col(160, 145, 93, 255);
+pub const channel_red = col(235, 133, 112, 255);
+pub const channel_blue = col(130, 182, 238, 255);
+const hover_trim = col(255, 228, 161, 255);
+pub const field_edge = col(128, 153, 148, 255);
+pub const field_inset = 10;
+pub const field_reserve = field_inset + 34;
+
+pub const FieldKind = enum { edit, pick, expanded, typing, invalid };
+
+pub fn fieldFrame(box: rl.Rectangle, kind: FieldKind, hover: bool) void {
+    const active = kind == .typing or kind == .invalid or kind == .expanded;
+    const edge = if (kind == .invalid) warn else if (active) chosen else if (hover) hover_trim else field_edge;
+    rl.drawRectangleRec(box, if (hover) tile else forest);
+    rl.drawRectangleLinesEx(box, if (active) 3 else if (hover) 2 else 1.5, edge);
+    const x = box.x + box.width - 18;
+    const y = box.y + @min(box.height, 36) / 2;
+    const ink = if (hover or active) edge else muted;
+    switch (kind) {
+        .edit => {
+            rl.drawLineEx(v2(x - 4, y + 4), v2(x + 4, y - 4), 4, ink);
+            rl.drawLineEx(v2(x + 5, y - 5), v2(x + 7, y - 7), 4, ink);
+            rl.drawTriangle(v2(x - 5, y + 3), v2(x - 7, y + 7), v2(x - 3, y + 5), ink);
+        },
+        .pick, .expanded => {
+            const d: f32 = if (kind == .expanded) -3 else 3;
+            rl.drawLineEx(v2(x - 6, y - d), v2(x, y + d), 3, ink);
+            rl.drawLineEx(v2(x, y + d), v2(x + 6, y - d), 3, ink);
+        },
+        .typing, .invalid => {},
+    }
+}
+
+pub const fitName = hud.fitName;
+
+pub fn fieldTile(font: rl.Font, box: rl.Rectangle, value: [:0]const u8, kind: FieldKind, size: f32) void {
+    fieldFrame(box, kind, hovered(box));
+    text(font, value, box.x + field_inset, middleY(box, size), size, pen);
+}
+
+pub fn caret(x: f32, y: f32, height: f32) void {
+    hud.rect(x + 1, y, 2, height, chosen);
+}
 
 pub const Size = struct {
     pub const title: f32 = 30;
     pub const heading: f32 = 27;
+    pub const subheading: f32 = 26;
     pub const section: f32 = 23;
     pub const value: f32 = 21;
     pub const button: f32 = 20;
@@ -134,7 +173,6 @@ pub const Size = struct {
     pub const small: f32 = 18;
     pub const caption: f32 = 17;
     pub const tab: f32 = 16;
-    pub const hint: f32 = 15;
 };
 
 pub fn text(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, color: rl.Color) void {
@@ -160,7 +198,7 @@ pub fn hovered(box: rl.Rectangle) bool {
 }
 
 pub fn hoverOutline(box: rl.Rectangle) void {
-    if (hovered(box)) hud.smallBorder(box, hover_trim);
+    if (hovered(box)) rl.drawRectangleLinesEx(box, 2, hover_trim);
 }
 
 pub fn middleY(box: rl.Rectangle, size: f32) f32 {
@@ -180,29 +218,33 @@ pub fn labeledTile(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, inset:
 }
 
 pub fn toggleButton(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, on: bool, size: f32) void {
-    button(font, box, label, if (on) .{ .fill = forest, .ink = pale } else quiet, size);
+    button(font, box, label, tabColors(on), size);
 }
 
 pub const RowColors = struct { fill: rl.Color, ink: rl.Color };
 
 pub const accent = RowColors{ .fill = chosen, .ink = forest };
-pub const quiet = RowColors{ .fill = rule, .ink = pen };
+pub const quiet = RowColors{ .fill = tile, .ink = muted };
 pub const secondary = RowColors{ .fill = soft_fill, .ink = pen };
+pub const approve = RowColors{ .fill = confirm, .ink = forest };
+pub const danger = RowColors{ .fill = warn, .ink = forest };
+pub const menu_row = RowColors{ .fill = surface, .ink = pen };
+pub const category_row = RowColors{ .fill = forest, .ink = moss_ink };
 
 pub fn rowColors(active: bool) RowColors {
-    return if (active) .{ .fill = moss_ink, .ink = pale } else .{ .fill = row_fill, .ink = pen };
+    return if (active) .{ .fill = moss_ink, .ink = forest } else .{ .fill = row_fill, .ink = pen };
 }
 
 pub fn railColors(active: bool) RowColors {
-    return if (active) .{ .fill = pale, .ink = forest } else .{ .fill = tile, .ink = pale };
+    return if (active) accent else .{ .fill = tile, .ink = pen };
 }
 
 pub fn tileColors(active: bool) RowColors {
-    return if (active) .{ .fill = forest, .ink = pale } else .{ .fill = row_fill, .ink = pen };
+    return if (active) accent else rowColors(false);
 }
 
 pub fn tabColors(active: bool) RowColors {
-    return .{ .fill = if (active) forest else tile, .ink = pale };
+    return if (active) accent else secondary;
 }
 
 const step_signs = [_]bool{ false, true };
@@ -262,8 +304,12 @@ pub fn choiceRow(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, option: 
     rl.drawRectangleRec(box, colors.fill);
     hoverOutline(box);
     if (layout == .compact) {
-        text(font, label, box.x + 6, middleY(box, Size.caption), Size.caption, colors.ink);
-        textRight(font, option, box, 8, middleY(box, Size.value), Size.value, colors.ink);
+        stepArrows(font, box, middleY(box, Size.value), Size.value, colors.ink);
+        const inset = 24;
+        const room = box.width - 2 * inset - 6;
+        const scale = @min(1, room / @max(1, hud.width(font, label, Size.caption, 0) + hud.width(font, option, Size.value, 0)));
+        text(font, label, box.x + inset, middleY(box, Size.caption * scale), Size.caption * scale, colors.ink);
+        textRight(font, option, box, inset, middleY(box, Size.value * scale), Size.value * scale, colors.ink);
         return;
     }
     text(font, label, box.x + 8, box.y + 3, Size.caption, colors.ink);
@@ -312,7 +358,9 @@ pub fn valueText(buf: []u8, step: f32, value: f32) [:0]const u8 {
 }
 
 pub fn knob(track: rl.Rectangle, t: f32) void {
-    hud.rect(track.x + track.width * t - 3, track.y - 5, 6, track.height + 10, pen);
+    const x = track.x + track.width * t;
+    hud.rect(x - 5, track.y - 6, 10, track.height + 12, forest);
+    hud.rect(x - 3, track.y - 4, 6, track.height + 8, pen);
 }
 
 pub fn gauge(track: rl.Rectangle, t: f32, fill: rl.Color) void {
@@ -320,3 +368,137 @@ pub fn gauge(track: rl.Rectangle, t: f32, fill: rl.Color) void {
     hud.rect(track.x, track.y, track.width * t, track.height, fill);
     knob(track, t);
 }
+
+const controls = @import("controls.zig");
+const editor_input = @import("editor_input.zig");
+const world = @import("world.zig");
+
+pub const Navigation = struct {
+    menu: controls.MenuInput = .{},
+    dt: f32 = 0,
+    home: bool = false,
+    end: bool = false,
+    wheel: f32 = 0,
+};
+
+pub fn browseGlyph(pad: bool) [:0]const u8 {
+    const Icon = @import("prompt_text.zig").Icon;
+    return if (pad) Icon.ls.text() else comptime Icon.up.text() ++ Icon.down.text();
+}
+
+pub fn backspaceName(value: *world.Name) void {
+    if (value.len == 0) return;
+    value.len = @intCast(calc.charStart(&value.buffer, value.len - 1));
+}
+
+pub fn currentMark(row: rl.Rectangle, x: f32, y: f32, focused: bool) void {
+    hud.rect(row.x + x, row.y + y, 4, row.height - 2 * y, if (focused) forest else chosen);
+}
+
+pub fn listCount(buf: []u8, focus: ListFocus, count: usize) [:0]const u8 {
+    return std.fmt.bufPrintZ(buf, "{d} / {d}", .{ focus.index + 1, count }) catch unreachable;
+}
+
+pub const Scrollbar = struct {
+    width: f32,
+    min_thumb: f32,
+    track_color: rl.Color,
+    thumb_color: rl.Color,
+
+    pub fn rail(s: Scrollbar, right: f32, y: f32, height: f32) rl.Rectangle {
+        return rl.Rectangle.init(right - s.width, y, s.width, height);
+    }
+
+    pub fn thumb(s: Scrollbar, height: f32, shown: f32, total: f32) f32 {
+        return @max(s.min_thumb, height * shown / total);
+    }
+
+    pub fn draw(s: Scrollbar, track: rl.Rectangle, thumb_height: f32, scrolled: f32, range: f32) void {
+        rl.drawRectangleRec(track, s.track_color);
+        hud.rect(track.x, track.y + (track.height - thumb_height) * scrolled / range, track.width, thumb_height, s.thumb_color);
+    }
+};
+
+const list_bar = Scrollbar{ .width = 6, .min_thumb = 14, .track_color = forest, .thumb_color = chosen };
+const prefix_seconds = 0.85;
+
+pub const ListFocus = struct {
+    first: usize = 0,
+    index: usize = 0,
+    repeat: controls.Repeat = .{},
+    prefix: world.Name = .{},
+    timeout: f32 = 0,
+
+    pub fn reveal(f: *ListFocus, index: usize, rows: usize) void {
+        f.index = index;
+        f.first = std.math.clamp(f.first, (index + 1) -| rows, index);
+    }
+
+    pub fn navigate(f: *ListFocus, nav: Navigation, count: usize, rows: usize) bool {
+        if (count == 0) return false;
+        const step = f.repeat.vertical(nav.menu, nav.dt);
+        if (!nav.home and !nav.end and step == 0 and nav.wheel == 0) return false;
+        f.prefix = .{};
+        if (nav.home) {
+            f.reveal(0, rows);
+        } else if (nav.end) {
+            f.reveal(count - 1, rows);
+        } else if (step != 0) {
+            f.reveal(if (step < 0) f.index -| 1 else @min(count - 1, f.index + 1), rows);
+        } else {
+            f.first = if (nav.wheel > 0) f.first -| 1 else @min(count -| rows, f.first + 1);
+            f.index = std.math.clamp(f.index, f.first, @min(count, f.first + rows) - 1);
+        }
+        return true;
+    }
+
+    pub fn update(f: *ListFocus, in: editor_input.Input, names: []const []const u8, extra: usize, rows: usize) void {
+        const count = names.len + extra;
+        if (count == 0 or f.navigate(.{ .menu = in.menu, .dt = in.dt, .home = in.home, .end = in.end, .wheel = in.wheel }, count, rows)) return;
+        f.timeout -= in.dt;
+        if (f.timeout <= 0) f.prefix = .{};
+        if (in.backspace and f.prefix.len > 0) {
+            backspaceName(&f.prefix);
+            f.timeout = prefix_seconds;
+            if (f.prefix.len == 0) return;
+        } else if (in.typed.len == 0 or in.ctrl or in.alt) return;
+        const old = f.prefix.len;
+        f.prefix.appendSlice(in.typed.constSlice()) catch return;
+        f.timeout = prefix_seconds;
+        for (names, extra..) |name, i| {
+            if (std.ascii.startsWithIgnoreCase(name, f.prefix.constSlice())) return f.reveal(i, rows);
+        }
+        f.prefix.len = old;
+    }
+
+    pub fn confirmed(in: editor_input.Input) bool {
+        return in.pressed or in.enter or in.menu.confirm;
+    }
+
+    // The visible row a click lands on, or the focused one on a keyboard confirm.
+    pub fn chosen(f: ListFocus, in: editor_input.Input, mouse: rl.Vector2, visible: usize, rows: anytype) ?usize {
+        for (0..visible) |i| {
+            if (if (in.pressed) rl.checkCollisionPointRec(mouse, rows.row(i)) else f.first + i == f.index) return i;
+        }
+        return null;
+    }
+
+    pub fn clickBar(f: *ListFocus, mouse: rl.Vector2, first: rl.Rectangle, last: rl.Rectangle, count: usize, rows: usize) bool {
+        if (count <= rows) return false;
+        const track = rl.Rectangle.init(first.x + first.width - 10, first.y, 10, last.y + last.height - first.y);
+        if (!rl.checkCollisionPointRec(mouse, track)) return false;
+        const t = (mouse.y - first.y) / track.height;
+        const index: usize = @intFromFloat(t * @as(f32, @floatFromInt(count)));
+        f.index = @min(count - 1, index);
+        f.first = @min(count - rows, f.index -| (rows / 2));
+        f.prefix = .{};
+        return true;
+    }
+
+    pub fn drawBar(f: ListFocus, first: rl.Rectangle, last: rl.Rectangle, count: usize, rows: usize) void {
+        if (count <= rows) return;
+        const height = last.y + last.height - first.y;
+        const thumb = list_bar.thumb(height, @floatFromInt(rows), @floatFromInt(count));
+        list_bar.draw(list_bar.rail(first.x + first.width, first.y, height), thumb, @floatFromInt(f.first), @floatFromInt(count - rows));
+    }
+};

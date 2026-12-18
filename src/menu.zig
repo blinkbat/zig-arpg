@@ -12,7 +12,25 @@ const Game = @import("game.zig").Game;
 const character_view = @import("character_view.zig");
 const saves = @import("save_slots.zig");
 
-pub const Screen = enum { title, slots, playing, paused, controls, filters, debug, warp, map, character };
+pub const Screen = enum {
+    title,
+    slots,
+    playing,
+    paused,
+    controls,
+    filters,
+    debug,
+    warp,
+    map,
+    character,
+
+    fn ownView(screen: Screen) bool {
+        return switch (screen) {
+            .warp, .map, .character => true,
+            .title, .slots, .playing, .paused, .controls, .filters, .debug => false,
+        };
+    }
+};
 pub const Row = enum { start, debug, controls, editor, quit, main_menu, continue_game };
 const DebugOption = enum {
     coordinates,
@@ -29,8 +47,8 @@ const DebugOption = enum {
 };
 const DebugOptions = std.EnumSet(DebugOption);
 const DebugRow = union(enum) { toggle: DebugOption, filter, clock, warp, back };
-const pause_rows: []const Row = &.{ .start, .controls, .editor, .main_menu, .debug };
-const title_rows: []const Row = &.{ .continue_game, .start, .controls, .editor, .quit, .debug };
+const pause_rows: []const Row = &.{ .start, .controls, .editor, .debug, .main_menu };
+const title_rows: []const Row = &.{ .continue_game, .start, .controls, .editor, .debug, .quit };
 const SlotMode = enum { new_game, continue_game };
 pub const Launch = union(enum) {
     start_empty: saves.Slot,
@@ -153,6 +171,8 @@ fn pointing(input: MenuInput, pad: bool) bool {
 }
 
 const arrow_size = 19;
+const debug_value_inset = 16;
+const preset_name_gap = 15;
 const track_arrow_size = 18;
 
 const FilterPanel = struct {
@@ -190,25 +210,27 @@ const FilterPanel = struct {
 const Layout = struct {
     x: f32,
     y: f32,
-    panel_width: f32 = width,
+    panel_width: f32,
+    height: f32,
+    pitch: f32,
     const width = 342;
     const left = 54;
-    const slots_width = 382;
+    const slots_width = 482;
+    const preview = @import("save_preview.zig");
+    const thumbnail_height = 60;
+    const thumbnail_width = thumbnail_height * preview.width / preview.height;
+    const slot_pitch = thumbnail_height + 16;
     const inset = 29;
     const row_inset = 19;
     const arrows = PresetArrows{ .previous_inset = 132, .next_inset = 23, .previous_padding = 9, .previous_width = 33, .next_padding = 8 };
     const rows_top = 91;
     const row_pitch = 49;
-    fn heightFor(count: usize) usize {
-        return rows_top + count * row_pitch + 39;
+    fn centered(view: hud.View, count: usize, panel_width: f32, pitch: f32) Layout {
+        const height = rows_top + @as(f32, @floatFromInt(count)) * pitch + 39;
+        return .{ .x = left, .y = (view.h - height) / 2, .panel_width = panel_width, .height = height, .pitch = pitch };
     }
     fn withRows(view: hud.View, count: usize) Layout {
-        return .{ .x = left, .y = (view.h - @as(f32, @floatFromInt(heightFor(count)))) / 2 };
-    }
-    fn slots(view: hud.View, count: usize) Layout {
-        var box = withRows(view, count);
-        box.panel_width = slots_width;
-        return box;
+        return centered(view, count, width, row_pitch);
     }
     fn pointed(l: Layout, mouse: rl.Vector2, count: usize) ?usize {
         for (0..count) |i| if (rl.checkCollisionPointRec(mouse, l.rowAt(i))) return i;
@@ -223,17 +245,18 @@ const Layout = struct {
             .clicked = false,
         };
     }
-    fn drawHeading(l: Layout, font: rl.Font, text: ?[:0]const u8, panel_width: f32) void {
+    fn drawHeading(l: Layout, font: rl.Font, text: ?[:0]const u8) void {
+        hud.borderedPanel(rl.Rectangle.init(l.x, l.y, l.panel_width, l.height), hud.ink);
         if (text) |t| hud.label(font, t, l.x + inset, l.y + 20, 43, 0, hud.ivory);
-        hud.rule(l.x + inset, l.y + 76, l.x + panel_width - inset, hud.bronze);
+        hud.rule(l.x + inset, l.y + 76, l.x + l.panel_width - inset, hud.bronze);
     }
     fn drawRow(bounds: rl.Rectangle, font: rl.Font, text: [:0]const u8, selected: bool) void {
         if (selected) hud.panel(bounds, row_fill);
-        hud.label(font, text, bounds.x + row_inset, bounds.y + 7, 26, 0, if (selected) hud.ivory else hud.dim);
+        hud.label(font, text, bounds.x + row_inset, bounds.y + @floor((bounds.height - 30) / 2), 26, 0, if (selected) hud.ivory else hud.dim);
     }
     fn rowAt(l: Layout, index: usize) rl.Rectangle {
         const i: f32 = @floatFromInt(index);
-        return .{ .x = l.x + row_inset, .y = l.y + rows_top + i * row_pitch, .width = l.panel_width - 2 * row_inset, .height = 44 };
+        return .{ .x = l.x + row_inset, .y = l.y + rows_top + i * l.pitch, .width = l.panel_width - 2 * row_inset, .height = l.pitch - 5 };
     }
 };
 
@@ -317,7 +340,12 @@ pub const State = struct {
     pub fn openCrystal(s: *State, g: *const Game) bool {
         if (s.screen != .playing or !g.atCrystal()) return false;
         s.showCharacter(.crystal);
+        s.character.opacity = 1;
         return true;
+    }
+
+    pub fn atCrystalMenu(s: *const State, g: *const Game) bool {
+        return s.screen == .character and !s.character.page.isTome() and g.resting != null;
     }
 
     pub fn updateCharacter(s: *State, g: *Game, frame: controls.Frame, size: rl.Vector2, dt: f32) void {
@@ -329,7 +357,7 @@ pub const State = struct {
     }
 
     pub fn update(s: *State, input: MenuInput, pad: bool, pointer: rl.Vector2, size: rl.Vector2, dt: f32) bool {
-        if (s.screen == .map or s.screen == .character or s.screen == .warp) return false;
+        if (s.screen.ownView()) return false;
         if (s.screen == .playing) {
             if (input.help) {
                 s.showControls();
@@ -450,9 +478,14 @@ pub const State = struct {
         return if (s.replace_slot != null) replace_choices.len else saves.count + 1;
     }
 
+    fn slotLayout(s: *const State, view: hud.View) Layout {
+        if (s.replace_slot != null) return Layout.withRows(view, s.slotRows());
+        return Layout.centered(view, s.slotRows(), Layout.slots_width, Layout.slot_pitch);
+    }
+
     fn updateSlots(s: *State, input: MenuInput, pad: bool, mouse: rl.Vector2, view: hud.View) void {
         const n = s.slotRows();
-        const layout = Layout.slots(view, n);
+        const layout = s.slotLayout(view);
         const selection = layout.selectRow(s.slot_row, n, input, pad, mouse);
         s.slot_row = selection.row.?;
         const activate = input.confirm or selection.clicked;
@@ -551,7 +584,7 @@ pub const State = struct {
     }
 
     pub fn draw(s: *const State, font: rl.Font, pad: bool, phase: f32) void {
-        if (s.screen == .playing or s.screen == .warp or s.screen == .map or s.screen == .character) return;
+        if (s.screen == .playing or s.screen.ownView()) return;
         const view = hud.View.begin();
         defer rl.endMode2D();
         if (s.screen == .controls) {
@@ -568,10 +601,8 @@ pub const State = struct {
         const debug = s.screen == .debug;
         const rows = s.menuRows();
         const count = if (debug) s.debugRows().len else rows.len;
-        const height: f32 = @floatFromInt(Layout.heightFor(count));
         const box = Layout.withRows(view, count);
-        hud.borderedPanel(rl.Rectangle.init(box.x, box.y, Layout.width, height), hud.ink);
-        box.drawHeading(font, if (debug) rowName(.debug, false) else if (s.screen == .paused) "Paused" else null, Layout.width);
+        box.drawHeading(font, if (debug) rowName(.debug, false) else if (s.screen == .paused) "Paused" else null);
         if (debug) {
             for (s.debugRows(), 0..) |r, i| {
                 const bounds = box.rowAt(i);
@@ -582,19 +613,17 @@ pub const State = struct {
                     .warp => warp_title,
                     .back => bindings.back.name,
                 }, std.meta.eql(s.debug_row, r));
+                var buf: [8]u8 = undefined;
                 const value: ?[:0]const u8 = switch (r) {
                     .toggle => |option| if (s.debug_options.contains(option)) "On" else "Off",
-                    else => null,
+                    .clock => hud.clockText(&buf, phase),
+                    .filter, .warp, .back => null,
                 };
-                if (value) |status| hud.right(font, status, bounds.x + bounds.width - 16, bounds.y + 8, 23, 0, hud.gild);
-                if (r == .clock) {
-                    var buf: [8]u8 = undefined;
-                    hud.right(font, hud.clockText(&buf, phase), bounds.x + bounds.width - 16, bounds.y + 8, 23, 0, hud.gild);
-                }
+                if (value) |status| hud.right(font, status, bounds.x + bounds.width - debug_value_inset, bounds.y + 8, 23, 0, hud.gild);
                 if (r == .filter) {
                     const right = bounds.x + bounds.width;
                     hud.label(font, "<", right - Layout.arrows.previous_inset, bounds.y + 11, arrow_size, 0, hud.gild);
-                    hud.right(font, s.filter.preset.displayName(), right - 38, bounds.y + 9, 22, 0, hud.gild);
+                    hud.right(font, s.filter.preset.displayName(), right - Layout.arrows.next_inset - preset_name_gap, bounds.y + 9, 22, 0, hud.gild);
                     hud.label(font, ">", right - Layout.arrows.next_inset, bounds.y + 11, arrow_size, 0, hud.gild);
                 }
             }
@@ -622,15 +651,12 @@ pub const State = struct {
     }
 
     fn drawSlots(s: *const State, font: rl.Font, view: hud.View) void {
-        const n = s.slotRows();
-        const box = Layout.slots(view, n);
-        const height: f32 = @floatFromInt(Layout.heightFor(n));
-        hud.borderedPanel(rl.Rectangle.init(box.x, box.y, box.panel_width, height), hud.ink);
+        const box = s.slotLayout(view);
         var heading: [32]u8 = undefined;
         const title: [:0]const u8 = if (s.replace_slot) |slot|
             std.fmt.bufPrintZ(&heading, "Replace slot {d}?", .{slot.number()}) catch unreachable
         else rowName(if (s.slot_mode == .new_game) .start else .continue_game, true);
-        box.drawHeading(font, title, box.panel_width);
+        box.drawHeading(font, title);
         if (s.replace_slot != null) {
             for (replace_choices) |choice| {
                 const row = @intFromEnum(choice);
@@ -642,26 +668,41 @@ pub const State = struct {
                 var label: [12]u8 = undefined;
                 const row = box.rowAt(i);
                 Layout.drawRow(row, font, std.fmt.bufPrintZ(&label, "Slot {d}", .{slot.number()}) catch unreachable, s.slot_row == i);
-                const right = row.x + row.width - 16;
+                var right = row.x + row.width - 16;
+                const middle = row.y + @floor(row.height / 2);
                 switch (status) {
-                    .empty => hud.right(font, "Empty", right, row.y + 10, 20, 0, hud.gild),
-                    .unreadable => hud.right(font, "Unreadable", right, row.y + 10, 20, 0, hud.gild),
+                    .empty => hud.right(font, "Empty", right, middle - 12, 20, 0, hud.gild),
+                    .unreadable => hud.right(font, "Unreadable", right, middle - 12, 20, 0, hud.gild),
                     .ready => |summary| {
-                        var area: [@import("world.zig").name_capacity + 1]u8 = undefined;
+                        if (summary.thumbnail) |image| {
+                            const dest = rl.Rectangle.init(right - Layout.thumbnail_width, middle - Layout.thumbnail_height / 2, Layout.thumbnail_width, Layout.thumbnail_height);
+                            const source = rl.Rectangle.init(0, 0, @floatFromInt(image.width), @floatFromInt(image.height));
+                            rl.drawTexturePro(image, source, dest, v2(0, 0), 0, .white);
+                            rl.drawRectangleLinesEx(dest, 1, hud.bronze);
+                            right = dest.x - 16;
+                        }
+                        var buf: [@import("world.zig").name_capacity + 4]u8 = undefined;
                         var time: saves.Summary.PlayTimeBuffer = undefined;
-                        const label_text = hud.fitText(font, hud.copyText(&area, summary.area.constSlice()), row.width - 115, 21);
-                        hud.right(font, label_text, right, row.y + 2, 21, 0, hud.gild);
-                        hud.right(font, summary.playTime(&time), right, row.y + 24, 16, 0, hud.dim);
+                        const width = right - row.x - 99;
+                        const named = summary.crystal_name.len != 0;
+                        const offset: f32 = if (named) 10 else 0;
+                        const area = hud.fitName(font, &buf, summary.area.constSlice(), width, 21);
+                        hud.right(font, area, right, middle - 22 - offset, 21, 0, hud.gild);
+                        if (named) {
+                            const crystal = hud.fitName(font, &buf, summary.crystal_name.constSlice(), width, 17);
+                            hud.right(font, crystal, right, middle - 8, 17, 0, hud.dim);
+                        }
+                        hud.right(font, summary.playTime(&time), right, middle + 2 + offset, 18, 0, hud.dim);
                     },
                 }
             }
             Layout.drawRow(box.rowAt(saves.count), font, bindings.back.name, s.slot_row == saves.count);
         }
-        if (s.slot_error) |err| hud.label(font, err, box.x + Layout.inset, box.y + height - 33, 17, 0, hud.gild);
+        if (s.slot_error) |err| hud.label(font, err, box.x + Layout.inset, box.y + box.height - 33, 17, 0, hud.gild);
     }
 
     fn filterHint(comptime pad: bool) [:0]const u8 {
-        return comptime (if (pad) Icon.dpad.text() else controls.arrow_glyphs.horizontal) ++ controls.hint_gap ++ "Adjust      Hold " ++ bindings.coarse.hint(pad) ++ controls.hint_gap ++ std.fmt.comptimePrint("{d}% steps      ", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))}) ++ bindings.back.hint(pad) ++ controls.hint_gap ++ "Close";
+        return comptime controls.actionHint(if (pad) Icon.dpad.text() else controls.arrow_glyphs.horizontal, "Adjust") ++ controls.hints_gap ++ "Hold " ++ bindings.coarse.with(pad, std.fmt.comptimePrint("{d}% steps", .{@as(u32, @intFromFloat(@round(coarse_step * 100)))})) ++ controls.hints_gap ++ bindings.back.with(pad, "Close");
     }
 
 
@@ -715,10 +756,10 @@ pub const State = struct {
         const view = hud.View.screen();
         const row = switch (s.screen) {
             .title, .paused => Layout.withRows(view, s.menuRows().len).rowAt(std.mem.indexOfScalar(Row, s.menuRows(), s.selected) orelse 0),
-            .slots => Layout.slots(view, s.slotRows()).rowAt(s.slot_row),
+            .slots => s.slotLayout(view).rowAt(s.slot_row),
             .debug => Layout.withRows(view, s.debugRows().len).rowAt(debugRowIndex(s.debugRows(), s.debug_row)),
             .filters => FilterPanel.init(view).row(s.filter_row),
-            else => return,
+            .playing, .controls, .warp, .map, .character => return,
         };
         const compact = s.screen == .filters;
         const size = if (compact) @min(21, row.height) else @as(f32, 28);
@@ -795,7 +836,10 @@ test "the crystal menu opens when seated and backing out of a submenu stays seat
     s.updateCharacter(&g, .{ .menu = .{ .back = true } }, min_window, 0.25);
     try std.testing.expect(s.character.page == .crystal and g.atCrystal());
     s.updateCharacter(&g, .{ .menu = .{ .back = true } }, min_window, 0.25);
-    try std.testing.expect(s.screen == .playing and g.resting.?.rising != null);
+    try std.testing.expect(s.screen == .character and g.resting.?.rising != null);
+    while (g.crystalCloseUp()) g.update(.{}, area);
+    s.updateCharacter(&g, .{}, min_window, 0.25);
+    try std.testing.expect(s.screen == .playing and g.restCurtain() > 0.99);
     try std.testing.expect(!s.openCrystal(&g));
 }
 
@@ -877,10 +921,25 @@ test "new game and continue select separate slots and replacing asks for confirm
     try std.testing.expectEqual(saves.ActiveSlot{ .slot = .one, .publication = .replace }, s.launch.?.activeSlot());
 }
 
+test "the slot image and text share a click target at compact and wide sizes" {
+    for ([_]rl.Vector2{ min_window, v2(1920, 1080) }) |size| {
+        const view = hud.View.fromPixels(size);
+        var s = State{ .screen = .slots, .slot_mode = .continue_game };
+        s.slots[1] = .{ .ready = .{ .area = @import("world.zig").boundedName("Mirevein Coast") } };
+        const box = s.slotLayout(view);
+        const row = box.rowAt(1);
+        try std.testing.expect(row.height >= Layout.thumbnail_height and row.x + row.width <= view.w);
+        try std.testing.expect(box.y >= 0 and box.rowAt(saves.count).y + row.height < view.h);
+        const pointer = v2((row.x + row.width - 35) * view.scale, (row.y + row.height - 10) * view.scale);
+        try std.testing.expect(!s.update(.{ .mouse_pressed = true }, false, pointer, size, 0));
+        try std.testing.expectEqual(Launch{ .continue_game = .two }, s.launch.?);
+    }
+}
+
 test "debug menu centers its own rows and accepts clicks at their displayed positions" {
     const view = hud.View.fromPixels(min_window);
     const box = Layout.withRows(view, debug_rows.len);
-    const bottom = box.y + @as(f32, @floatFromInt(Layout.heightFor(debug_rows.len)));
+    const bottom = box.y + box.height;
     try std.testing.expectApproxEqAbs(box.y, view.h - bottom, 0.001);
     var state = State{ .screen = .debug, .debug_from = .paused };
     const back = box.rowAt(debugRowIndex(&debug_rows, .back));
@@ -895,6 +954,7 @@ test "title, pause, controls, and filter retain their context" {
     const pos = v2(0, 0);
     var s = State{};
     _ = s.update(.{ .up = true }, true, pos, size, @import("driver.zig").frame_dt);
+    _ = s.update(.{ .up = true }, true, pos, size, 0);
     _ = s.update(.{ .up = true }, true, pos, size, 0);
     _ = s.update(.{ .confirm = true }, true, pos, size, 0);
     _ = s.update(.{ .down = true }, true, pos, size, 0);
@@ -953,7 +1013,7 @@ test "all effects are navigable and a held controller direction repeats after a 
     try std.testing.expectEqual(@as(f32, 0), s.filter.value(last));
     _ = s.update(.{ .down = true }, true, mouse, size, 0.01);
     _ = s.update(.{ .confirm = true }, true, mouse, size, 0.01);
-    try std.testing.expect(!s.filter.isCustom() and s.filter.preset == .ps1);
+    try std.testing.expectEqual(retro.Settings.fromPreset(.ps1), s.filter);
     s.filter_row = rowOf(.{ .preset = .default });
     _ = s.update(.{ .confirm = true }, true, mouse, size, 0.01);
     const startup = (State{}).filter;

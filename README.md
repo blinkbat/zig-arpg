@@ -20,6 +20,7 @@ Choose **New Game** and a slot, then press a button to wake beside the shipwreck
 | Cycle left hand | F | D-pad left |
 | Toggle lock-on | Tab or middle click | Right stick click |
 | Switch target | Z / C or mouse wheel | Flick right stick |
+| Switch lock point on Mother Lantern | V | Left stick click |
 | Guard / Use left-hand weapon | L or right mouse | LB / L1 |
 | Parry / Heavy left-hand sword strike | U | LT / L2 |
 | Dodge | Space | B |
@@ -33,9 +34,9 @@ Choose **New Game** and a slot, then press a button to wake beside the shipwreck
 | Advance time | T | D-pad up |
 | Rise after death | R | A |
 
-Windows XInput controllers support dual-motor rumble. Raylib handles other mapped controllers.
+The right stick has a wider deadzone than the left to ignore drift while aiming, panning or zooming. Windows XInput controllers support dual-motor rumble. Raylib handles other mapped controllers.
 
-The crystal menu opens when you sit. Use the menu to level up, memorize spells, allot flasks, or wait until morning or evening. [Crystal menu controls](docs/SYSTEMS.md#progression)
+The crystal menu opens beside a close view of the hero when you sit. Use the menu to level up, memorize spells, allot flasks, or wait until morning or evening. [Crystal menu controls](docs/SYSTEMS.md#progression)
 
 ### Combat and exploration
 
@@ -58,6 +59,8 @@ Use **Interact** at the crystal bud where you died to recover your souls. A seco
 | Mud Golem | Give its sweep room and watch for a dash followed by a punch. Dodge the leaping slam, which breaks guard and parry. |
 | Spine Spitter | Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
+| Larva | Flares its glowing shell and gapes before lunging to bite. |
+| Mother Lantern | Stays in her hole. The weapon that lights up strikes next. She cannot turn far from the stones that pin her. When she curls up and shuts her eyes, get behind a rock before the flash hurts and blinds you, then attack the fallen lantern as her brood crawls out. You can lock onto her body or tail tip at any time. Watch for spit if her web catches you. At half health she heaves, calls more larvae and drops sticky threads, and her flashes break cracked rocks. |
 
 ### Debug tools
 
@@ -73,7 +76,8 @@ Open **Editor** from the title or game menu. Choose from **Units**, **Props**, *
 
 | Task | Control |
 | --- | --- |
-| Select or add to selection | Click or Shift+click. Drag a box on empty floor and hold Shift to add. |
+| Select or change selection | Click to select. Shift+click toggles an object. Drag a box on empty floor and hold Shift to add. |
+| Deselect or stop placing | Esc clears the selection first. Press it again to put away the active tool. |
 | Move the selection | Drag it. **Group transform** offsets, rotates or scales around the group. |
 | Turn, scale or lean | Wheel over the selection. Hold Shift to scale, Alt to lean or Ctrl to turn the lean direction. Add Ctrl to Shift or Alt for finer steps. |
 | Pan, orbit, zoom or focus | WASD or arrows, right-drag, wheel away from the selection, or F |
@@ -82,20 +86,24 @@ Open **Editor** from the title or game menu. Choose from **Units**, **Props**, *
 | Re-roll or delete | R or Delete |
 | Undo or redo | Ctrl+Z or Ctrl+Y. Ctrl+Shift+Z also redoes. |
 | Save | Ctrl+S. Use **Save As** for a new file. |
+| Browse **Open map** or a destination list | Type the start of a name, use the wheel, press Up / Down or jump with Home / End. Enter chooses the row and Esc backs out. On a controller, use the left stick, A and B. |
+| Choose a **Script** value | Click a chevron field. Type part of a name where **Filter** appears. Use Up / Down and Enter or the left stick and A. Esc or B cancels. |
+| Edit **Script** text | Click a pencil field. Enter applies a single line. In dialogue text, Enter adds a line and Ctrl+Enter applies. |
 | Playtest | F5 or sidebar **Play from here** starts at the camera target. The ground menu starts at the clicked point. Esc returns to the editor. |
 | Toggle the editor's retro filters | P |
 
 **Reset to Game View** restores gameplay camera framing. Click the map title to edit it or rename the map file. **New**, **Open** and **Back** prompt for unsaved edits. [Map and Look storage](docs/MAP_EDITOR.md#saving-and-loading)
 
+- **Favorites.** Right-click an object, choose **Add to Favorites** and name it. Pick it from the **Favorites** tab to place copies on any map. Right-click its row to rename or remove it. Confirming **Remove** keeps the copies already on the map. [Favorites](docs/MAP_EDITOR.md#favorites)
 - **Terrain.** In **Ground**, use **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. Set edges with **Stroke border**, open the shared material with **Preview & edit tile**, or resize with **Floor dimensions**. [Pond tools and drainage](docs/WATER.md#editing)
 - **Props and wildlife.** Place **Fish** in ponds, mount a **Wall torch** on a wall or pier and use **Fell from this end** to set a bridge's starting bank. [Placement rules and bridges](docs/MAP_EDITOR.md#placement)
 - **Fireflies and timed units.** Place **Fireflies** under **Decor**. Set **Spawn time** in **Object** for fireflies, foes, birds, rats and fish. [Spawn times](docs/MAP_EDITOR.md#spawn-times)
 - **Gates and loot.** Place an **Iron gate**, **Pickup** or **Chest** from **Interactables**, then right-click it to set its opening side or contents. [Placement rules](docs/MAP_EDITOR.md#placement)
 - **Materials.** **Look** edits selected instances. **Edit &lt;Model&gt; defaults** or I opens shared materials and any **Generator**. Trees, snags and flowers support per-object recipes. [Materials, recipes and undo](docs/MAP_EDITOR.md#materials-and-undo)
-- **Areas, caves and scripts.** Draw shared boundaries with **Ground → Area borders** to name areas and use them in triggers. Place cave doors, vines and rectangular locations through **Ground**. Use **Script** for conversations and triggers. [Area borders](docs/MAP_EDITOR.md#area-borders) · [Cave travel](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers)
+- **Areas, caves and scripts.** Draw shared boundaries with **Ground → Area borders** to name areas and use them in triggers. Drag a border's points to reshape it, click a line to add a point and right-click a point to delete it. Place cave doors, vines and rectangular locations through **Ground**. Use **Script** for conversations and triggers. [Area borders](docs/MAP_EDITOR.md#area-borders) · [Cave travel](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers)
 
 ## Development
 
 The build, fixed-step loop, camera and XInput loader come from the LTTP sibling. The hero adapts the Soulslike sibling's gait and combat motion. The HUD uses Balthazar and Source Sans 3. [Balthazar license](src/assets/Balthazar-OFL.txt) · [Source Sans 3 license](src/assets/SourceSans3-OFL.txt)
 
-[Contributor instructions](AGENTS.md) · [Build and verification](docs/VERIFY.md) · [Map editor design](docs/MAP_EDITOR.md) · [Foe development](docs/FOES.md)
+[Contributor instructions](AGENTS.md) · [Build and verification](docs/VERIFY.md) · [Map editor design](docs/MAP_EDITOR.md) · [Foe development](docs/FOES.md) · [Boss lessons](docs/BOSSES.md)

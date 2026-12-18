@@ -104,27 +104,34 @@ pub const LootNotices = struct {
             n.popups.appendAssumeCapacity(entry);
             return;
         }
-        for (n.toasts.slice()) |*toast| {
+        for (n.toasts.slice(), 0..) |*toast, i| {
             if (toast.item != item) continue;
-            if (n.time < toast.end()) {
-                if (toast.dismissed != null or toast.expires - n.time < fade) {
-                    toast.fade_from = toast.opacity(n.time);
-                    toast.fade_at = n.time;
-                }
-                toast.count = if (toast.dismissed == null) toast.count +| count else count;
-                toast.souls = if (toast.dismissed == null) toast.souls +| souls else souls;
-                toast.dismissed = null;
-                toast.expires = entry.expires;
-            } else toast.* = entry;
+            if (toast.dismissed != null) {
+                entry.at = toast.at;
+                entry.fade_from = toast.opacity(n.time);
+                _ = n.toasts.orderedRemove(i);
+                break;
+            }
+            if (toast.expires - n.time < fade) {
+                toast.fade_from = toast.opacity(n.time);
+                toast.fade_at = n.time;
+            }
+            toast.count +|= count;
+            toast.souls +|= souls;
+            toast.expires = entry.expires;
             return;
         }
         n.toasts.appendAssumeCapacity(entry);
     }
 
+    pub fn see(n: *LootNotices, loot: Loot) void {
+        for (Loot.items) |item| if (loot.count(item) != 0) n.seen.insert(item);
+    }
+
     pub fn dismiss(n: *LootNotices) void {
         inline for (.{ &n.popups, &n.toasts }) |stack| {
             for (stack.slice()) |*entry| {
-                if (entry.end() - n.time <= fade or entry.opacity(n.time) == 0) continue;
+                if (entry.dismissed != null or entry.expires - n.time <= fade or entry.opacity(n.time) == 0) continue;
                 entry.dismissed = n.time;
                 return;
             }
@@ -161,6 +168,22 @@ test "repeat pickups extend a visible toast without replaying its entrance" {
     try std.testing.expectEqual(@as(f32, 1), toast.opacity(notices.time));
     notices.advance(0.5);
     try std.testing.expectEqual(@as(usize, 0), notices.toasts.len);
+}
+
+test "a pickup replacing a dismissed toast waits behind older notices" {
+    var notices = LootNotices{ .seen = .initFull() };
+    notices.gain(.arrows, 2, 0);
+    notices.gain(.cracked_soul, 1, cracked_soul_value);
+    notices.advance(1);
+    notices.dismiss();
+    notices.advance(LootNotices.fade / 2);
+    notices.gain(.arrows, 3, 0);
+    notices.dismiss();
+    const toasts = notices.toasts.constSlice();
+    try std.testing.expect(toasts[0].item == .cracked_soul and toasts[0].dismissed != null);
+    try std.testing.expect(toasts[1].item == .arrows and toasts[1].dismissed == null);
+    try std.testing.expectEqual(@as(u16, 3), toasts[1].count);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), toasts[1].opacity(notices.time), 0.001);
 }
 
 test "a toast renewed during its exit fades back from its current opacity" {

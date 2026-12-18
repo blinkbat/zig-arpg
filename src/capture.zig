@@ -82,7 +82,7 @@ pub const Sheet = struct {
         rl.imageDraw(&s.image, frame, from, rl.Rectangle.init(x, y, s.cell.x, s.cell.y), .white);
     }
 
-    pub fn save(s: Sheet, comptime name: []const u8) !void {
+    pub fn save(s: Sheet, name: []const u8) !void {
         try saveImage(s.image, name);
     }
 };

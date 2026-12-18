@@ -42,7 +42,9 @@ const ground_art = @import("ground_art.zig");
 pub const Pass = enum { view, sun };
 
 pub fn passView(scene: Props) grove_mesh.View {
-    return if (scene.cull and rl.gl.rlGetMatrixProjection().m15 == 1) .{ .ortho = .init(render_target.activeViewProjection()) } else .all;
+    if (!scene.cull) return .all;
+    const matrix = render_target.activeViewProjection();
+    return if (rl.gl.rlGetMatrixProjection().m15 == 1) .{ .ortho = .init(matrix) } else .{ .perspective = .init(matrix) };
 }
 
 pub fn world(grove: *const grove_mesh.Mesh, view: grove_mesh.View, pass: Pass, shader: rl.Shader, scene: Props) void {
@@ -86,7 +88,7 @@ test "the regal slime's meshes stay within bounds through movement, a lunge, hea
     }
 }
 
-pub const ShadowUniform = enum { opacity, vertexOpacity, debrisTime };
+pub const ShadowUniform = enum { opacity, vertexOpacity, sceneryTime };
 pub const ShadowUniforms = render_target.Locations(ShadowUniform);
 
 const membrane_shadow: f32 = 0.5;
@@ -108,45 +110,157 @@ pub const IronGate = struct {
     at: arena.Gate,
     opacity: f32,
 
+    const Figure = paper.Figure(paper.Fixture);
+    const iron = wardrobe.Part.gate_iron.pigment();
+    const frame = 0x49545a;
+    const collar = 0x656b6b;
+    const rivet = 0x9b8972;
+    const rivet_sides = 6;
+
     pub fn append(gate_pose: IronGate, mesh: *paper.Mesh) void {
+        if (gate_pose.opacity <= 0) return;
         const at = gate_pose.at;
         const box = at.panel().?;
-        const iron = 0x727c81;
-        const rails = 0x556068;
-        var figure = (paper.Figure(paper.Fixture){
+        var figure = (Figure{
             .map = .{ .foot = v(at.x, arena.floor_y + at.y, at.z), .turn = at.turn },
             .mesh = mesh,
             .alpha = calc.toByte(gate_pose.opacity),
             .shadow_opacity = gate_pose.opacity,
             .fitting = at.fitting,
         }).painted(.gate_iron);
-        for (at.pillars()) |post| {
-            const x = at.turn.undo(post.x - at.x, post.z - at.z).x;
-            const top = post.top - post.bottom;
-            const neck = top - 0.16;
-            figure.rod(v(x, 0, 0), v(x, neck, 0), post.w, post.w, rails);
-            figure.rod(v(x, neck, 0), v(x, top, 0), post.w, 0.02, iron);
+
+        const post_half = arena.Gate.iron_post_half;
+        const top = arena.Gate.iron_post_height;
+        const post_top = 2 * arena.Gate.iron_height;
+        const header_half = (top - post_top) / 2;
+        for ([_]f32{ -1, 1 }) |side| {
+            const x = side * (box.w + post_half);
+            beam(figure, v(x, post_top / 2, 0), v(post_half - 0.01, post_top / 2, post_half - 0.01), 0.026, frame);
+            beam(figure, v(x, 0.15, 0), v(post_half, 0.15, post_half), 0.012, collar);
+            beam(figure, v(x, post_top - 0.1, 0), v(post_half, 0.08, post_half), 0.012, collar);
+            for ([_]f32{ -1, 1 }) |face| brace(figure, side, face, box.w, box.d, post_top);
         }
+        beam(figure, v(0, top - header_half, 0), v(arena.Gate.iron_half_span, header_half, post_half), 0.032, collar);
+
         figure.map.foot.y = box.bottom;
         const h = box.top - box.bottom;
-        for (0..9) |i| {
-            const x = box.w * (@as(f32, @floatFromInt(i)) / 4 - 1);
-            figure.rod(v(x, 0, 0), v(x, h, 0), 0.038, 0.038, iron);
+        const latch_y = h * 0.56;
+        const picket_span = box.w * 0.78;
+        for ([_]f32{ -1, 1 }) |side| {
+            beam(figure, v(side * (box.w - 0.065), h * 0.54, 0), v(0.058, h * 0.45, 0.052), 0.014, frame);
         }
-        for ([_]f32{ 0.18, h * 0.54, h - 0.12 }) |y| {
-            figure.rod(v(-box.w, y, 0), v(box.w, y, 0), box.d, box.d, rails);
+        for (0..7) |i| {
+            const x = picket_span * (f(i) / 3 - 1);
+            const point = 0.025 + 0.035 * @abs(x);
+            const base = section(v(x, point + 0.23, 0), 0.061, 0.042, 0.014);
+            const shoulder = section(v(x, point + 0.34, 0), 0.049, 0.035, 0.011);
+            const crown = section(v(x, h - 0.035, 0), 0.049, 0.035, 0.011);
+            const color = paper.tintHex(iron, if (i % 2 == 0) 1 else 0.89);
+            figure.join(&base, &shoulder, color);
+            figure.join(&shoulder, &crown, color);
+            figure.fanReversed(v(x, point, 0), &base, color);
+            figure.fan(v(x, h - 0.035, 0), &crown, color);
         }
-        const latch_y = h * 0.54;
-        figure.rod(v(-0.17, latch_y, -box.d), v(0.17, latch_y + 0.13, -box.d), 0.034, 0.034, 0x9b896a);
+        for ([_]f32{ 0.44, latch_y, h - 0.09 }) |y| {
+            beam(figure, v(0, y, 0), v(box.w, 0.076, 0.058), 0.023, collar);
+            for ([_]f32{ -1, 1 }) |face| {
+                for ([_]f32{ -picket_span, 0, picket_span }) |x| {
+                    paper.rod(figure, rivet_sides, v(x, y, face * 0.055), v(x, y, face * box.d), 0.036, 0.025, rivet);
+                }
+            }
+        }
+        const latch_x = box.w * 0.58;
+        beam(figure, v(latch_x, latch_y + 0.055, -0.049), v(0.215, 0.134, 0.018), 0.012, frame);
+        beam(figure, v(latch_x, latch_y + 0.11, -0.066), v(0.14, 0.045, 0.009), 0.006, rivet);
+    }
+
+    fn section(center: V, w: f32, d: f32, cut: f32) [8]V {
+        return .{
+            center.add(v(-w, 0, -d + cut)), center.add(v(-w, 0, d - cut)),
+            center.add(v(-w + cut, 0, d)),  center.add(v(w - cut, 0, d)),
+            center.add(v(w, 0, d - cut)),   center.add(v(w, 0, -d + cut)),
+            center.add(v(w - cut, 0, -d)),  center.add(v(-w + cut, 0, -d)),
+        };
+    }
+
+    fn brace(figure: Figure, side: f32, face: f32, width: f32, depth: f32, top: f32) void {
+        const x = side * (width + 0.13);
+        const outer_z = face * (depth + 0.044);
+        const inner_z = face * (depth + 0.003);
+        var front = [3]V{
+            v(x, top - 0.57, outer_z),
+            v(x, top + 0.045, outer_z),
+            v(side * (width - 0.43), top + 0.045, outer_z),
+        };
+        if (side != face) std.mem.swap(V, &front[1], &front[2]);
+        var back = front;
+        for (&back) |*p| p.z = inner_z;
+        figure.tri(front[0], front[1], front[2], collar);
+        figure.tri(back[0], back[2], back[1], frame);
+        figure.join(&back, &front, frame);
+        const pin_x = side * (width - 0.025);
+        paper.rod(figure, rivet_sides, v(pin_x, top - 0.075, outer_z), v(pin_x, top - 0.075, outer_z + face * 0.017), 0.038, 0.026, rivet);
+    }
+
+    fn beam(figure: Figure, center: V, half: V, cut: f32, color: u24) void {
+        const bottom = center.subtract(v(0, half.y, 0));
+        const top = center.add(v(0, half.y, 0));
+        const low = section(bottom, half.x, half.z, cut);
+        const high = section(top, half.x, half.z, cut);
+        figure.join(&low, &high, color);
+        figure.fanReversed(bottom, &low, color);
+        figure.fan(top, &high, color);
     }
 };
+
+test "the iron gate raises its panel inside the fixed frame and fades the whole mesh" {
+    var gate = arena.Gate{ .iron = true, .x = -3, .y = 0.4, .z = 5, .turn = .of(155) };
+    var closed = paper.Mesh{};
+    defer closed.deinit();
+    (IronGate{ .at = gate, .opacity = 1 }).append(closed.start());
+
+    var posed = paper.Mesh{};
+    defer posed.deinit();
+    for ([_]f32{ 0.5, 1, 0.5 }) |lift| {
+        gate.lift = lift;
+        const box = gate.panel().?;
+        const rise = box.bottom - (arena.floor_y + gate.y);
+        (IronGate{ .at = gate, .opacity = lift }).append(posed.start());
+        try std.testing.expect(!closed.out_of_memory and !posed.out_of_memory);
+        try std.testing.expectEqual(closed.vertices.items.len, posed.vertices.items.len);
+        var fixed: usize = 0;
+        var raised: usize = 0;
+        for (closed.vertices.items, posed.vertices.items) |before, after| {
+            try std.testing.expectEqual(before.p.x, after.p.x);
+            try std.testing.expectEqual(before.p.z, after.p.z);
+            try std.testing.expectEqual(calc.toByte(lift), after.c.a);
+            try std.testing.expectEqual(paper.shadowAnchor(lift), after.anchor);
+            try std.testing.expectEqual(wardrobe.Part.gate_iron.band(), wardrobe.bandAt(after.uv.x));
+            const delta = after.p.y - before.p.y;
+            if (@abs(delta) < 0.0001) {
+                const local = gate.turn.undo(after.p.x - gate.x, after.p.z - gate.z);
+                if (@abs(local.x) < box.w - 0.0001 and @abs(local.y) < box.d - 0.0001) {
+                    try std.testing.expect(after.p.y >= box.top - 0.0001);
+                }
+                fixed += 1;
+            } else {
+                try std.testing.expectApproxEqAbs(rise, delta, 0.0001);
+                try std.testing.expect(after.p.y >= box.bottom and after.p.y <= box.top);
+                raised += 1;
+            }
+        }
+        try std.testing.expect(fixed > 0 and raised > 0);
+    }
+    (IronGate{ .at = gate, .opacity = 0 }).append(posed.start());
+    try std.testing.expectEqual(@as(usize, 0), posed.vertices.items.len);
+}
 
 fn distantGolemEye(g: *const game.Game, foe: *const game.Foe, body_opacity: f32, area: *arena.Arena) ?golem.IrisGlow {
     const reach = @import("vision.zig").day_radius;
     if (foe.hp == 0 or foe.family() != .golem or body_opacity >= 1 or calc.distSquaredXZ(g.pos, foe.pos) >= reach * reach) return null;
     const darkness = 1 - calc.ease(g.vision.reach, reach - 3, reach);
     const distance = 1 - calc.ease(calc.distXZ(g.pos, foe.pos), reach * 0.7, reach);
-    const opacity = darkness * distance * (1 - body_opacity);
+    const opacity = darkness * distance * (1 - body_opacity) * (1 - g.vision.blindness);
     if (opacity <= 0) return null;
     const eye = v(g.pos.x, g.pos.y + arena.terrain.eye_lift, g.pos.z);
     const glow = golem.distantIris(golem.of(foe.*, g.time), eye, opacity) orelse return null;
@@ -162,6 +276,8 @@ pub const Actors = struct {
     iron_gates: [arena.max_drawn_gates]?IronGate = @splat(null),
     boulders: [arena.max_props]grove_mesh.Mesh.BoulderPose = @splat(.{}),
     boulder_count: usize = 0,
+    goo_fitting: wardrobe.Fitting,
+    goo: u24,
     mouths: [game.cave_capacity]?cave.Pose = @splat(null),
     vines: [game.cave_capacity]?cave.Pose = @splat(null),
     hero: figure_pose.Pose,
@@ -189,9 +305,9 @@ pub const Actors = struct {
 
     pub fn prepare(result: *Actors, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, preview: ?Preview, area: *arena.Arena) void {
         const hero = figure_pose.prepareHero(g, area);
-        result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
+        result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade, .goo_fitting = .{}, .goo = wardrobe.Part.lantern_bulbs.pigment() };
         for (&result.foes, &result.visibility, &g.foes) |*actor, *opacity, *foe| {
-            opacity.* = effects_art.visibleOpacity(g, foe.pos, foe.bodyShown(), fade, area);
+            opacity.* = @max(effects_art.visibleOpacity(g, if (foe.bodyShown() == 0) foe.pos else g.nearestPart(foe), foe.bodyShown(), fade, area), foe.bodyShown() * g.beacon(foe, area));
             actor.* = null;
             if (opacity.* == 0) continue;
             const pose: FoePose = switch (foe.family()) {
@@ -201,6 +317,8 @@ pub const Actors = struct {
                 .golem => .{ .golem = golem.of(foe.*, g.time) },
                 .spine_spitter => .{ .spine_spitter = foe.spitterPose(g.time) },
                 .twinned_centipede => .{ .twinned_centipede = foe.centipedePose() },
+                .mother_lantern => .{ .mother_lantern = foe.lanternPose() },
+                .larva => .{ .larva = foe.larvaPose(g.time) },
             };
             actor.* = .at(pose);
         }
@@ -249,6 +367,9 @@ pub const Actors = struct {
             }
             if (visible) result.bridges[i] = pose;
         }
+        for (&g.foes) |*foe| {
+            if (foe.kind == .mother_lantern) result.goo_fitting = foe.fitting;
+        }
         const boulders = area.dropBoulders();
         result.boulder_count = boulders.len;
         for (boulders, result.boulders[0..boulders.len]) |*b, *pose| {
@@ -265,19 +386,32 @@ pub const Actors = struct {
             pose.* = .{
                 .id = b.id,
                 .transform = motion.transform,
-                .rolling = b.roll != null,
-                .opacity = if (preview == null) g.vision.renderOpacity(g.pos, sight.subtract(v(0, arena.floor_y, 0)), fade, area) else 1,
+                .rolling = b.roll != null or b.presence < 1,
+                .cracks = b.cracks,
+                .opacity = b.presence * if (preview == null) g.vision.renderOpacity(g.pos, sight.subtract(v(0, arena.floor_y, 0)), fade, area) else 1,
             };
         }
         for (g.caves.constSlice(), 0..) |c, i| {
             const sight = g.vision.renderOpacity(g.pos, c.at.target(), fade, area);
-            const mouth: u8 = @intFromFloat(@ceil(255 * sight));
-            if (mouth > 0 and c.at.hasMouth()) result.mouths[i] = .{ .at = c.at, .opacity = mouth };
-            const vine: u8 = @intFromFloat(@ceil(255 * sight * c.vinesShown(g.time)));
+            if (c.at.hasMouth()) result.mouths[i] = .{ .at = c.at, .opacity = 255, .shadow_opacity = @intFromFloat(@ceil(255 * sight)) };
+            const shown = c.vinesShown(g.time);
+            const vine: u8 = @intFromFloat(@ceil(255 * shown));
             if (vine == 0) continue;
             const drop = if (c.hp == 0) 0.42 * calc.ease(c.age(g.time), 0, cave.vine_fade) else 0;
-            result.vines[i] = .{ .at = c.at, .opacity = vine, .drop = drop, .flash = c.age(g.time) < 0.13 };
+            result.vines[i] = .{ .at = c.at, .opacity = vine, .shadow_opacity = @intFromFloat(@ceil(255 * sight * shown)), .drop = drop, .flash = c.age(g.time) < 0.13 };
         }
+    }
+
+    pub fn wear(a: *Actors, looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts) void {
+        a.goo = @import("mother_lantern.zig").Look.of(looks, cuts, a.goo_fitting).glow;
+        for (&a.foes) |*optional| if (optional.*) |*actor| switch (actor.pose) {
+            .mother_lantern => |*pose| {
+                pose.look = .of(looks, cuts, pose.fitting);
+                actor.bounds = pose.bounds();
+            },
+            .larva => |*pose| pose.eyes = cuts.dyed(pose.fitting, .larva_eyes, looks),
+            else => {},
+        };
     }
 
     pub fn lantern(a: *const Actors) V {
@@ -288,10 +422,10 @@ pub const Actors = struct {
         return a.boulders[0..a.boulder_count];
     }
 
-    pub fn castShadows(a: *const Actors, figures: *const Figures, face: ?LampFace, shader: rl.Shader, uniforms: ShadowUniforms) void {
+    pub fn castShadows(a: *const Actors, figures: *const Figures, view: grove_mesh.View, shader: rl.Shader, uniforms: ShadowUniforms) void {
         solidShadows(shader, uniforms);
         _ = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
-        const hero_visible = face == null or a.hero.inView(face.?);
+        const hero_visible = view != .lamp or a.hero.inView(view.lamp);
         const faded = [_]*const paper.Mesh{ &figures.birds.mesh, &figures.rats.mesh, &figures.bridges.mesh, &figures.iron_gates.mesh, &figures.mouths.mesh, &figures.vines.mesh };
         const has_faded = for (faded) |mesh| {
             if (mesh.uploaded != 0) break true;
@@ -305,7 +439,7 @@ pub const Actors = struct {
         }
         for (&a.foes, 0..) |*optional, i| {
             const actor = if (optional.*) |*foe| foe else continue;
-            if (face) |view| if (!figure_pose.seen(actor.bounds, view)) continue;
+            if (!view.seesSphere(actor.bounds.center, actor.bounds.radius)) continue;
             uniforms.put(shader, .opacity, a.visibility[i]);
             figures.foes[i].drawBound();
             if (figures.membranes[i].uploaded != 0) {
@@ -318,7 +452,7 @@ pub const Actors = struct {
     }
 
     fn look(g: *const game.Game, i: usize) figure_pose.FoeLook {
-        const foe = g.foes[i];
+        const foe = &g.foes[i];
         return .{ .flash = foe.flashing(), .tell = foe.hp > 0 and (foe.state == .crouch or (foe.state == .windup and foe.attackProgress() > 0.26)) };
     }
 
@@ -336,7 +470,7 @@ pub const Actors = struct {
         const view: grove_mesh.View = .{ .lamp = face };
         drawWorldCasters(grove, view, true, shader, scene);
         grove.drawMovingShadows(shader, view, a.boulderPoses(), uniforms);
-        a.castShadows(figures, face, shader, uniforms);
+        a.castShadows(figures, view, shader, uniforms);
     }
 };
 
@@ -525,6 +659,11 @@ test "a golem eye glows beyond the lantern when the observer can see its face" {
     const beyond = game.Foe.spawn(.golem, v(0, 0, -12));
     const faint = distantGolemEye(&g, &beyond, 0, area).?;
     try std.testing.expect(faint.opacity > 0 and faint.opacity < glow.opacity);
+    g.vision.blindness = 0.5;
+    try std.testing.expectApproxEqAbs(glow.opacity * 0.5, distantGolemEye(&g, &foe, 0, area).?.opacity, 0.001);
+    g.vision.blindness = 1;
+    try std.testing.expect(distantGolemEye(&g, &foe, 0, area) == null);
+    g.vision.blindness = 0;
 
     _ = try map.add(.{ .kind = .wall, .x = 0, .z = -4, .shape = .{ .w = 3, .d = 0.5, .top = 4 } });
     try area.load(&map);
@@ -576,6 +715,41 @@ test "chest vertices fade their shadow with sight and keep their surface color" 
         try std.testing.expectEqual(expected, actors.chests[0].?.shadow_opacity);
         try std.testing.expectEqual(expected > 0, actors.chest_shadows);
     }
+}
+
+test "a cave door and its vines stay whole out of sight and take their fog from the cliff around them" {
+    const map_file = @import("world.zig");
+    var map = try map_file.loadBundled(map_file.cave_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    const site = for (g.caves.constSlice()) |c| {
+        if (c.at.kind == .vine_cave) break c.at;
+    } else return error.FixtureMissingCaves;
+    g.vision.setPhase(@import("vision.zig").midnight, null);
+    g.pos = site.point(0, 0, 14);
+    try std.testing.expectEqual(@as(f32, 0), g.vision.renderOpacity(g.pos, site.target(), null, area));
+    var actors: Actors = undefined;
+    actors.prepare(&g, null, null, area);
+    var found: usize = 0;
+    for (actors.mouths, actors.vines) |mouth, vine| for ([_]?cave.Pose{ mouth, vine }, 0..) |optional, part| {
+        const pose = optional orelse continue;
+        if (pose.at.id != site.id) continue;
+        found += 1;
+        try std.testing.expect(pose.opacity == 255 and pose.shadow_opacity == 0);
+        var mesh = paper.Mesh{};
+        defer mesh.deinit();
+        if (part == 0) cave.mouth(pose, mesh.start()) else cave.vines(pose, mesh.start());
+        for (mesh.vertices.items) |vertex| {
+            const outward = calc.dotXZ(v(vertex.anchor[0], 0, vertex.anchor[1]).subtract(site.foot), site.into);
+            try std.testing.expectApproxEqAbs(@as(f32, -0.035), outward, 0.001);
+            try std.testing.expectEqual(paper.shadow_anchor_offset, vertex.anchor[2]);
+        }
+    };
+    try std.testing.expectEqual(@as(usize, 2), found);
 }
 
 test "a felled bridge keeps its terrain coverage beyond the lantern" {
@@ -789,7 +963,7 @@ test "every effect layer's bounds hold the points it paints" {
     const area = try arena.testArena();
     defer area.destroy();
     var effects: effects_art.EffectLayers = undefined;
-    effects.prepare(&g, camera, area.braziers(), &@splat(1), area, null, null);
+    effects.prepare(&g, camera, area.braziers(), &@splat(1), area, null, null, .{});
     var puffs: usize = 0;
     for (effects.buffer[0..effects.count]) |layer| {
         const b = layer.bounds();
@@ -814,7 +988,7 @@ test "every effect layer's bounds hold the points it paints" {
 }
 
 test "particle highlights cool and fade through the tail of a brief burst" {
-    const base = rgb(0xab3533);
+    const base = rgb(effects_art.blood_color);
     const start = particleColor(base, 1);
     const mid = particleColor(base, 0.5);
     const tail = particleColor(base, 0.02 / 0.14);

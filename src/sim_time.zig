@@ -2,7 +2,11 @@ pub const ticks_per_second: f32 = 120;
 pub const tick: f32 = 1 / ticks_per_second;
 
 pub fn countDown(timer: *f32) void {
-    timer.* = @max(0, timer.* - tick);
+    countDownBy(timer, 1);
+}
+
+pub fn countDownBy(timer: *f32, rate: f32) void {
+    timer.* = @max(0, timer.* - rate * tick);
 }
 
 pub fn ticksOf(seconds: f32) usize {

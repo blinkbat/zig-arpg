@@ -79,6 +79,7 @@ fn variationHeading(model: Model) ?[:0]const u8 {
     return switch (model) {
         inline else => |m| if (comptime !hasVariedPart(m)) null else switch (m) {
             .grass => "Across tufts",
+            .mushrooms => "Across mushrooms",
             .snag => "Across snags",
             .ruins => "Across ruins",
             .brazier => "Across braziers",
@@ -151,8 +152,21 @@ fn heading(font: rl.Font, x: f32, caption: [:0]const u8, title: [:0]const u8) vo
 pub fn partButton(view: hud.View, model: Model, isolated: bool, index: usize) rl.Rectangle {
     const y = 56;
     const height = 28;
-    if (model == .floor) return ui.inspectorRow(view, y, height);
-    return ui.tabStrip(view, y, height, tabCount(model, isolated), index);
+    if (!listed(model)) return ui.tabStrip(view, y, height, tabCount(model, isolated), index);
+    const row = ui.inspectorRow(view, y, height);
+    if (!isolated or model.generator() == null) return row;
+    const generator_width = @round(row.width * 0.36);
+    var picker = row;
+    picker.width -= generator_width + list_gap;
+    return if (index < model.parts().len) picker else .init(row.x + row.width - generator_width, y, generator_width, height);
+}
+
+const most_tabs = 6;
+const list_gap = 4;
+
+// A model with more parts than fit in a strip of tabs steps through them in one row.
+fn listed(model: Model) bool {
+    return model.parts().len > most_tabs;
 }
 
 pub fn generatorTab(view: hud.View, model: Model) rl.Rectangle {
@@ -218,7 +232,7 @@ pub fn previewAction(view: hud.View) rl.Rectangle {
 }
 
 fn ownMark(x: f32, y: f32, height: f32) void {
-    hud.rect(x - 10, y + 4, 4, height - 8, forest);
+    ui.currentMark(.init(x, y, 0, height), -10, 4, false);
 }
 
 const Repeat = controls.Repeat;
@@ -308,7 +322,7 @@ pub const Look = struct {
 
     fn clickedPart(l: *const Look, click: bool, mouse: rl.Vector2, view: hud.View, isolated: bool) ?Part {
         if (!click) return null;
-        if (l.model == .floor) {
+        if (listed(l.model)) {
             const box = partButton(view, l.model, isolated, 0);
             if (!rl.checkCollisionPointRec(mouse, box)) return null;
             return calc.stepIn(Part, l.model.parts(), l.slot, ui.choiceForward(box, mouse));
@@ -352,7 +366,7 @@ pub const Look = struct {
     const key_tilt_speed: f32 = 1.5;
     const drag_turn_per_pixel: f32 = 0.009;
 
-    pub fn orbitIsolated(l: *Look,input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
+    pub fn orbitIsolated(l: *Look, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
         if (!l.tuning) {
             const dx = controls.axisStep(input.right_held or input.right, input.left_held or input.left);
             const dy = controls.axisStep(input.up_held or input.up, input.down_held or input.down);
@@ -405,7 +419,7 @@ pub const Look = struct {
                 return .{ .pattern = pattern };
             }
         };
-        if (input.pattern) {
+        if (input.pattern and !l.slot.colorOnly()) {
             l.selectPanel(.texture);
             return .{ .pattern = calc.cycle(Pattern, wardrobe.materialOf(draft, l.slot).pattern, true) };
         }
@@ -499,13 +513,11 @@ pub const Look = struct {
     }
 
     fn drawParts(l: *const Look, looks: Looks, font: rl.Font, view: hud.View, defaults: bool) void {
-        if (l.model == .floor) {
+        if (listed(l.model)) {
             const box = partButton(view, l.model, defaults, 0);
-            button(font, box, l.slot.name(), ui.accent, Size.button);
-            ui.stepArrows(font, box, ui.middleY(box, Size.button), Size.button, forest);
-            return;
-        }
-        for (l.model.parts(), 0..) |slot, i| {
+            button(font, box, l.slot.name(), if (l.generating) ui.secondary else ui.accent, Size.button);
+            ui.stepArrows(font, box, ui.middleY(box, Size.button), Size.button, if (l.generating) pen else forest);
+        } else for (l.model.parts(), 0..) |slot, i| {
             const box = partButton(view, l.model, defaults, i);
             const selected = !l.generating and l.slot == slot;
             const labeled = 24 + hud.width(font, slot.name(), Size.tab, 0) <= box.width;
@@ -526,8 +538,9 @@ pub const Look = struct {
         text(font, hint, ix, footerRuleY(view) + footer_gap, Size.caption, moss_ink);
     }
 
-    fn drawBackFooter(font: rl.Font, view: hud.View) void {
-        drawFooter(font, view, "Back to the map", comptime editor_input.Key.isolate.hint() ++ " or " ++ controls.keyGlyph(controls.bindings.pause.key) ++ " also returns");
+    fn drawBackFooter(font: rl.Font, view: hud.View, pad: bool) void {
+        const hint = if (pad) comptime bindings.back.hint(true) ++ " Back" else comptime editor_input.Key.isolate.hint() ++ " / " ++ bindings.back.hint(false) ++ " Back";
+        drawFooter(font, view, "Back to the map", hint);
     }
 
     fn drawItem(l: *const Look, font: rl.Font, view: hud.View) bool {
@@ -548,9 +561,9 @@ pub const Look = struct {
         const p = l.wearer(e) orelse {
             heading(font, ix, "Own look", l.model.name());
             const hint: [2][:0]const u8 = if (l.model.tailored())
-                .{ "Select one to give it its own look;", "the rest wear the defaults." }
+                .{ "Select an object to edit", "its own look." }
             else
-                .{ "This model has a single look;", "edit it with the defaults below." };
+                .{ "Edit this model in the", "shared defaults below." };
             ui.lines(font, hint, ix, 160, Size.small, moss_ink);
             return;
         };
@@ -572,7 +585,7 @@ pub const Look = struct {
     }
 
     pub fn draw(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, pad: bool) void {
-        if (l.drawItem(font, view)) return drawBackFooter(font, view);
+        if (l.drawItem(font, view)) return drawBackFooter(font, view, pad);
         l.drawParts(draft, font, view, true);
         const ix = inspectorX(view);
         var title_buf: [48]u8 = undefined;
@@ -580,7 +593,7 @@ pub const Look = struct {
         var caption_buf: [48]u8 = undefined;
         heading(font, ix, std.fmt.bufPrintZ(&caption_buf, "{s} defaults", .{l.model.name()}) catch unreachable, title);
         if (l.generating) l.drawGenerator(draft, font, view) else l.drawMaterial(draft, font, view, .{});
-        drawBackFooter(font, view);
+        drawBackFooter(font, view, pad);
         if (l.previewActionOf()) |action| {
             var buf: [64]u8 = undefined;
             const name = switch (action) {
@@ -750,6 +763,36 @@ test "the Look tab edits the selected part and generator rows of the draft only"
         l.update(&draft, .{ .down = true }, v2(0, 0), view, 0);
     }
     try testing.expect(!draft.generators.matches((Looks{}).generators, .tree));
+}
+
+test "color-only parts ignore the pattern shortcut" {
+    var look = Look{};
+    look.selectModel(.soul_bud);
+    look.selectSlot(.bud_crystal);
+    var draft = Looks{};
+    look.update(&draft, .{ .pattern = true }, v2(0, 0), ui.view(hud.View.reference), 0);
+    try testing.expectEqual(Panel.color, look.panel);
+    try testing.expectEqualDeep(Looks{}, draft);
+}
+
+test "every texture swatch is selectable and leaves room for the surface controls" {
+    var l = Look{};
+    var draft = Looks{};
+    const view = ui.view(hud.View.reference);
+    l.selectPanel(.texture);
+
+    for (patterns) |pattern| {
+        const box = swatchButton(view, pattern);
+        try testing.expect(box.y + box.height < surface_heading_y);
+        l.update(&draft, .{ .mouse_pressed = true }, v2(box.x + 1, box.y + 1), view, 0);
+        try testing.expectEqual(pattern, draft.coat.pattern);
+    }
+    for (patterns) |pattern| {
+        l.update(&draft, .{ .pattern = true }, v2(0, 0), view, 0);
+        try testing.expectEqual(pattern, draft.coat.pattern);
+    }
+    const last_slider = sliderRow(view, .size);
+    try testing.expect(last_slider.y + last_slider.height < clearButton(view).y);
 }
 
 test "variation edits reach neutral in either direction" {

@@ -8,10 +8,11 @@ const hero_model = @import("hero.zig");
 const paper = @import("paper.zig");
 const pib = @import("pib.zig");
 const slime = @import("slime.zig");
-const bloat_model = @import("bloat.zig");
 const golem = @import("golem.zig");
 const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
+const mother_lantern = @import("mother_lantern.zig");
+const larva = @import("larva.zig");
 const melee = @import("melee.zig");
 const stone_art = @import("stone_art.zig");
 const canvas = @import("canvas.zig");
@@ -115,7 +116,7 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
     const attack = switch (g.current.action) {
         .heavy, .swing => melee.attackStroke(g.current.weapon, t, g.current.action == .heavy, g.current.cut),
         .cast => return melee.blend(ready, melee.heroPose(v(0.34, 1.10, 0.42), 0.13, 0.26, 0), calc.arch(t)),
-        else => return ready,
+        .idle, .quick_shot, .charged_shot, .parry, .roll, .drink, .stagger => return ready,
     };
     var posed = attack;
     const entry = 1 - calc.ease(t, 0, 0.12);
@@ -134,7 +135,7 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
             posed.yaw *= 1 + 0.22 * swing_weight;
             posed.pitch -= 0.16 * swing_weight;
         },
-        else => {},
+        .sword, .bow, .wand, .staff, .buckler, .spear, .empty => {},
     }
     return posed;
 }
@@ -260,6 +261,8 @@ test "both slime families flatten at every size and the regal crystal glows thro
 
 const pib_cock_start: f32 = 0.55;
 pub const pib_slam_start: f32 = 0.84;
+const pib_lunge = .{ .lunge = @as(f32, 1), .tilt = @as(f32, 0.38), .drop = @as(f32, 0.05) };
+const pib_lunge_settle: f32 = 0.4;
 const pib_shiver_roll: f32 = 0.02;
 const pib_shiver_pitch: f32 = 0.01;
 const pib_shiver_rate: f32 = 30;
@@ -282,7 +285,12 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
             pose.tilt = -0.2 * heave - 0.06 * cock + 0.32 * slam;
             pose.drop = 0.03 * heave * (1 - slam) + 0.08 * slam;
         },
-        .recover => {
+        .recover => if (foe.dash_recovery) {
+            const held = calc.ease(foe.timer, 0, pib_lunge_settle);
+            pose.lunge = pib_lunge.lunge * held;
+            pose.tilt = pib_lunge.tilt * held;
+            pose.drop = pib_lunge.drop * held;
+        } else {
             const lift = calc.ease(foe.recoverProgress(), 0.35, 1);
             pose.chop = 1 - lift;
             pose.tilt = 0.06 * (1 - lift);
@@ -296,13 +304,13 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
             pibShiver(&pose, foe.timer, set);
         },
         .dash => {
-            pose.lunge = 1;
-            pose.tilt = 0.38;
-            pose.drop = 0.05;
+            pose.lunge = pib_lunge.lunge;
+            pose.tilt = pib_lunge.tilt;
+            pose.drop = pib_lunge.drop;
             pibShiver(&pose, foe.timer, 1);
         },
         .fallen => {
-            pose.lunge = 1;
+            pose.lunge = pib_lunge.lunge * calc.ease(foe.timer, 0, pib_lunge_settle);
             pose.fall = foe.fallProgress();
         },
         .stagger => {
@@ -332,6 +340,44 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
     return pose;
 }
 
+test "a pib eases out of a finished lunge from the pose it landed in" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foe = game.Foe.spawn(.pib, v(0, 0, 0));
+    for ([_]f32{ foe.tune().dash.?.skid_time, foe.attack().recover }) |length| {
+        foe.state = .dash;
+        var previous = pibPose(foe, 0, area);
+        foe.state = .recover;
+        foe.dash_recovery = true;
+        foe.timer = length;
+        while (foe.timer > 0) : (foe.timer -= game.tick) {
+            const pose = pibPose(foe, 0, area);
+            try std.testing.expectEqual(@as(f32, 0), pose.chop);
+            try std.testing.expect(pose.lunge <= previous.lunge and previous.lunge - pose.lunge < 0.1);
+            try std.testing.expect(@abs(previous.tilt - pose.tilt) < 0.05);
+            previous = pose;
+        }
+        try std.testing.expect(previous.lunge < 0.05);
+    }
+}
+
+test "a tripped pib has lowered its knife by the time it stands" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foe = game.Foe.spawn(.pib, v(0, 0, 0));
+    foe.state = .fallen;
+    foe.timer = foe.tune().dash.?.finish.charge.fallen_time;
+    var previous = pibPose(foe, 0, area);
+    try std.testing.expectEqual(pib_lunge.lunge, previous.lunge);
+    while (foe.timer > 0) : (foe.timer -= game.tick) {
+        const pose = pibPose(foe, 0, area);
+        try std.testing.expect(pose.lunge <= previous.lunge and previous.lunge - pose.lunge < 0.1);
+        previous = pose;
+    }
+    foe.state = .chase;
+    try std.testing.expect(previous.lunge - pibPose(foe, 0, area).lunge < 0.05);
+}
+
 test "a pib shivers through its lunge and keeps its feet planted while handling the knife" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -344,7 +390,7 @@ test "a pib shivers through its lunge and keeps its feet planted while handling 
         const pose = pibPose(foe, 0, area);
         low = @min(low, pose.shiver);
         high = @max(high, pose.shiver);
-        try std.testing.expect(@abs(pose.tilt - 0.38) <= pib_shiver_pitch + 1e-6);
+        try std.testing.expect(@abs(pose.tilt - pib_lunge.tilt) <= pib_shiver_pitch + 1e-6);
     }
     try std.testing.expect(high - low > 1.5 * pib_shiver_roll);
     foe.state = .idle;
@@ -377,10 +423,12 @@ pub const FoeLook = struct { flash: bool = false, tell: bool = false };
 pub const FoePose = union(game.FoeFamily) {
     pib: pib.Pose,
     slime: slime.Pose,
-    bloat: bloat_model.Pose,
+    bloat: bloat.Pose,
     golem: golem.Pose,
     spine_spitter: spitter.Pose,
     twinned_centipede: centipede.Pose,
+    mother_lantern: mother_lantern.Pose,
+    larva: larva.Pose,
 
     pub fn bounds(p: FoePose) paper.Bounds {
         return switch (p) {
@@ -391,7 +439,7 @@ pub const FoePose = union(game.FoeFamily) {
     pub fn meshLook(p: FoePose, look: FoeLook) FoeLook {
         return switch (p) {
             .bloat => .{},
-            .spine_spitter => .{ .flash = look.flash },
+            .spine_spitter, .mother_lantern, .larva => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
@@ -400,11 +448,13 @@ pub const FoePose = union(game.FoeFamily) {
     pub fn dress(p: FoePose, flash: bool, tell: bool, body: *paper.Mesh, membrane: *paper.Mesh) void {
         _ = membrane.start();
         switch (p) {
-            .bloat => |pose| bloat_model.dress(pose, body, membrane),
+            .bloat => |pose| bloat.dress(pose, body, membrane),
             .pib => |pose| pib.dress(pose, flash, tell, body),
             .golem => |pose| golem.dress(pose, flash, tell, body),
             .spine_spitter => |pose| spitter.dress(pose, flash, body),
             .twinned_centipede => |pose| centipede.dress(pose, flash, tell, body),
+            .mother_lantern => |pose| mother_lantern.dress(pose, flash, body),
+            .larva => |pose| larva.dress(pose, flash, body),
             .slime => |pose| slime.dress(pose, flash, tell, body, membrane),
         }
     }

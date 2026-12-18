@@ -261,7 +261,8 @@ pub fn heavy(t: f32) Stroke {
 }
 
 pub fn thrustContact(strong: bool) f32 {
-    return if (strong) 0.58 else 0.43;
+    const strikes = @import("hero_action.zig");
+    return (if (strong) strikes.heavy_strike else strikes.light_strike).contact;
 }
 
 pub fn thrust(t: f32, strong: bool) Stroke {
@@ -288,6 +289,7 @@ pub fn posePoint(local: V, tilt: f32) V {
     return calc.Rotation.of(tilt).pitchAbout(local, pitch_pivot_y);
 }
 
+pub const body_span = [2]f32{ 0.04, 1.70 };
 const edge_slop: f32 = 0.13;
 
 pub const CuttingEdge = struct {
@@ -310,10 +312,11 @@ pub const CuttingEdge = struct {
         };
     }
 
-    pub fn touches(s: CuttingEdge, target: V, girth: f32, area: *arena.Arena) bool {
+    pub fn touches(s: CuttingEdge, target: V, girth: f32, span: ?[2]f32, area: *arena.Arena) bool {
         const dy = s.to.y - s.from.y;
-        const low = target.y + 0.04;
-        const high = target.y + 1.70;
+        const heights = span orelse body_span;
+        const low = target.y + heights[0];
+        const high = target.y + heights[1];
         const to_y = if (@abs(dy) > 0.00001) s.to.y else s.from.y;
         var height = arena.Interval{};
         if (!height.slab(s.from.y, to_y, low, high)) return false;
@@ -327,6 +330,15 @@ pub const CuttingEdge = struct {
 
 pub fn worldPoint(pos: V, face: V, bob: f32, p: V) V {
     return v(pos.x + p.x * face.z + p.z * face.x, pos.y + p.y + bob, pos.z + p.z * face.z - p.x * face.x);
+}
+
+pub fn localPoint(pos: V, face: V, at: V) V {
+    const d = at.subtract(pos);
+    return v(-calc.dotXZ(d, calc.leftXZ(face)), d.y, calc.dotXZ(d, face));
+}
+
+pub fn groundFrame(pos: V, face: V) @import("paper.zig").Frame {
+    return .{ .origin = pos, .x = v(face.z, 0, -face.x), .y = v(0, 1, 0), .z = face };
 }
 
 pub fn bodyFrame(pos: V, face: V, tilt: f32, bob: f32) @import("paper.zig").Frame {

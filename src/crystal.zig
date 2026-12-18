@@ -282,7 +282,7 @@ pub fn drawMotes(pose: *const Pose, time: f32, glow: f32, opacity: f32, look: wa
     if (strength <= 0) return;
     var prng = std.Random.DefaultPrng.init(pose.site.seed ^ 0x63727973746d6f74);
     const random = prng.random();
-    const tint = look.apply(rl.Color.init(0xa5, 0xce, 0xf5, 255));
+    const tint = look.apply(wardrobe.Part.rest_glow.color());
     for (0..12) |_| {
         const mote = sampleMote(pose, random, time);
         const color = tint.fade(strength * mote.opacity);

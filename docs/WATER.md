@@ -8,7 +8,7 @@ In **Ground**, use **Water** or **Murkwater** to fill the connected basin to the
 
 Both tools sample ramp height at the cursor. Dry portions support walking and wet portions can take fish. **Ground → Water** tunes both kinds. **Fade height** limits how far above the waterline reflected scenery stays visible, and **Transparency** sets the opacity of a one-level clear pond. Changes use Look undo and save in `looks.json`. [Look storage](MAP_EDITOR.md#saving-and-loading)
 
-Use **Water shallows** or **Murkwater shallows** to brush shallow water onto level ground. A painted cell has a walkable bed a small step below its waterline and stays filled without a surrounding rim. Paint with either tool to change the kind, or Shift-drag to erase. The ground menu omits pond commands over painted shallows. Ramps take precedence where they cross painted cells. Standing in murkwater builds up poison.
+Use **Water shallows** or **Murkwater shallows** to brush shallow water onto level ground. A painted cell has a walkable bed a small step below its waterline and stays filled without a surrounding rim. Paint with either tool to change the kind, or Shift-drag to erase. The ground menu omits pond commands over painted shallows. Ramps take precedence where they cross painted cells. [Murkwater and poison](SYSTEMS.md#equipment-and-attributes)
 
 ## Rendering
 

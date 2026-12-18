@@ -2,6 +2,8 @@ in vec3 vertexPosition;
 in vec4 vertexColor;
 in vec2 vertexTexCoord;
 in vec3 vertexTexCoord2;
+in float vertexTangent;
+in vec3 vertexNormal;
 out vec2 paperUV;
 out vec3 anchor;
 uniform mat4 mvp;
@@ -26,6 +28,7 @@ void main() {
     pigment = vertexColor;
     shadowClip = sunlightVP * vec4(position, 1.0);
     lightningSample = lightning.w > 0.0 ? (lightningVP * vec4(position, 1.0)).xyz * 0.5 + 0.5 : vec3(0.0);
-    gl_Position = mvp * vec4(position, 1.0);
+    // Shading and shadows read the plant at rest, so light never crawls over a moving leaf.
+    gl_Position = mvp * vec4(position + foliageOffset(position, vertexTangent, vertexNormal), 1.0);
     clipY = gl_Position.y;
 }

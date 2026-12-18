@@ -13,14 +13,7 @@ const wardrobe = @import("wardrobe.zig");
 const scripting = @import("script.zig");
 const foe_kinds = @import("foe_kind.zig");
 
-const spawn_kinds = kinds: {
-    var kinds = std.EnumArray(Kind, ?foe_kinds.Kind).initFill(null);
-    for (foe_kinds.placeable) |kind| {
-        if (!@hasField(Kind, @tagName(kind))) @compileError("missing map kind for " ++ @tagName(kind));
-        kinds.set(@field(Kind, @tagName(kind)), kind);
-    }
-    break :kinds kinds;
-};
+const spawn_kinds = foe_kinds.placementTable(Kind);
 
 pub const Kind = enum {
     tree,
@@ -71,7 +64,15 @@ pub const Kind = enum {
     floating_barrel,
     regal_slime,
     twinned_centipede,
+    mother_lantern,
+    larva,
     fireflies,
+    mushroom_cluster,
+    puffballs,
+    shelf_fungus,
+    broadcap,
+    bellcap,
+    tablecap,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -88,8 +89,8 @@ pub const Kind = enum {
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
-            .boulder, .rock, .stump, .shipwreck, .crate, .barrel => .prop,
-            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel => .decor,
+            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap => .prop,
+            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus => .decor,
             .trunk_bridge, .snag_bridge => .bridge,
             inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
         };
@@ -142,7 +143,7 @@ pub const Kind = enum {
     pub fn affectsTerrain(k: Kind) bool {
         return switch (k.group()) {
             .landform, .cliff => true,
-            else => false,
+            .trunk, .tuft, .ruin, .fixture, .foe, .wildlife, .item, .container, .shrine, .prop, .decor, .bridge, .location => false,
         };
     }
 
@@ -364,8 +365,11 @@ pub const Placement = struct {
     door_name: Name = no_name,
     target_door: Name = no_name,
     location_name: Name = no_name,
+    crystal_name: Name = no_name,
     roll_to: ?[2]f32 = null,
     fell_from_far: bool = false,
+    brittle: u8 = 0,
+    round: bool = false,
     spawn_time: ?SpawnTime = null,
 
     pub fn spawnTime(p: Placement) SpawnTime {
@@ -386,8 +390,17 @@ pub const Placement = struct {
         return p.kind == .boulder and p.location_name.len != 0;
     }
 
+    // Boulders that drop and roll are always round.
+    pub fn isRound(p: *const Placement) bool {
+        return p.round or p.isDropBoulder();
+    }
+
+    pub fn isLooseBoulder(p: *const Placement) bool {
+        return p.isDropBoulder() or p.brittle != 0;
+    }
+
     pub fn region(p: *const Placement) Region {
-        return .{ .x0 = p.x - p.shape.w / 2, .z0 = p.z - p.shape.d / 2, .x1 = p.x + p.shape.w / 2, .z1 = p.z + p.shape.d / 2 };
+        return Region.around(p.x, p.z, p.shape.w / 2, p.shape.d / 2);
     }
 
     pub fn yawRadians(p: Placement) f32 {
@@ -395,16 +408,7 @@ pub const Placement = struct {
     }
 };
 
-pub const Region = struct {
-    x0: f32,
-    z0: f32,
-    x1: f32,
-    z1: f32,
-
-    pub fn contains(r: Region, x: f32, z: f32) bool {
-        return x >= r.x0 and x <= r.x1 and z >= r.z0 and z <= r.z1;
-    }
-};
+pub const Region = terrain.Rect;
 
 pub const Start = struct { x: f32 = 0, z: f32 = 0, yaw: f32 = 0 };
 
@@ -441,7 +445,7 @@ pub const SpawnTime = enum {
     }
 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, roll_to, fell_from_far, spawn_time };
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, brittle, round, spawn_time };
 
 const field_names = names: {
     var names = std.EnumArray(Field, []const u8).initUndefined();
@@ -452,8 +456,9 @@ const field_names = names: {
 pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
         .standing_torch, .wall_torch => &.{ .lift, .seed },
-        .tree, .bush, .snag, .grass, .brazier, .rock, .small_rocks, .stump, .tall_grass, .cattails, .flowers => &.{ .lean, .lean_dir, .lift, .seed },
-        .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to },
+        .tree, .bush, .snag, .grass, .brazier, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => &.{ .lean, .lean_dir, .lift, .seed },
+        .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to, .brittle, .round },
+        .rock, .small_rocks => &.{ .lean, .lean_dir, .lift, .seed, .round },
         .arch => &.{ .w, .d, .top, .missing, .mirror, .lean, .lean_dir, .lift, .seed },
         .pier, .wall => &.{ .w, .d, .top, .mirror, .lean, .lean_dir, .lift, .seed },
         .gate, .iron_gate => &.{.seed},
@@ -461,7 +466,8 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .bird, .fireflies => &.{ .lift, .seed, .spawn_time },
         .rat, .fish => &.{ .seed, .spawn_time },
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
-        .crystal, .cliff_vines => &.{.seed},
+        .crystal => &.{ .seed, .crystal_name },
+        .cliff_vines => &.{.seed},
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
         .ladder => &.{},
         .ramp => &.{ .w, .d },
@@ -475,7 +481,15 @@ pub fn floatOf(p: *Placement, field: Field) ?*f32 {
     return switch (field) {
         inline .lean, .lean_dir, .lift => |f| &@field(p, @tagName(f)),
         inline .w, .d, .top => |f| &@field(p.shape, @tagName(f)),
-        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far, .spawn_time => null,
+        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .spawn_time => null,
+    };
+}
+
+fn countOf(p: *Placement, field: Field) ?*u8 {
+    return switch (field) {
+        .missing => &p.shape.missing,
+        .brittle => &p.brittle,
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .spawn_time => null,
     };
 }
 
@@ -494,11 +508,15 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
     }
     switch (field) {
         .seed => if (p.seed != default.seed) try out.print(" {s}={d}", .{ name, p.seed }),
-        .missing => if (p.shape.missing != 0) try out.print(" {s}={d}", .{ name, p.shape.missing }),
+        .missing, .brittle => if (countOf(&copy, field).?.* != 0) try out.print(" {s}={d}", .{ name, countOf(&copy, field).?.* }),
         .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
         .fell_from_far => if (p.fell_from_far) try out.print(" {s}=1", .{name}),
+        .round => if (p.round) try out.print(" {s}=1", .{name}),
         .spawn_time => if (p.spawn_time) |time| try out.print(" {s}={s}", .{ name, @tagName(time) }),
         .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
+        .crystal_name => if (p.crystal_name.len != 0) {
+            try out.print(" {s}={%}", .{ name, std.Uri.Component{ .raw = p.crystal_name.constSlice() } });
+        },
         .item => if (!p.loot.eql(default.loot)) {
             try out.print(" {s}=", .{name});
             try p.loot.write(out);
@@ -511,6 +529,10 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
     }
 }
 
+fn validPlacementName(field: Field, text: []const u8) bool {
+    return if (field == .crystal_name) validTitle(text) else validDestination(text);
+}
+
 fn readField(p: *Placement, field: Field, text: []const u8) !void {
     if (floatOf(p, field)) |value| {
         const parsed = try std.fmt.parseFloat(f32, text);
@@ -521,13 +543,14 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
     }
     switch (field) {
         .seed => p.seed = try std.fmt.parseInt(u64, text, 10),
-        .missing => {
+        .missing, .brittle => {
             const parsed = try std.fmt.parseInt(u8, text, 10);
-            if (parsed > max_missing) return error.ValueOutOfRange;
-            p.shape.missing = parsed;
+            if (!within(limits(p.kind, field).?, @floatFromInt(parsed))) return error.ValueOutOfRange;
+            countOf(p, field).?.* = parsed;
         },
         .mirror => p.shape.mirror = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .fell_from_far => p.fell_from_far = (try std.fmt.parseInt(u1, text, 10)) == 1,
+        .round => p.round = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .spawn_time => p.spawn_time = try parseName(SpawnTime)(text),
         .roll_to => {
             const comma = std.mem.indexOfScalar(u8, text, ',') orelse return error.ValueOutOfRange;
@@ -535,9 +558,16 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
             if (!largest_floor.contains(at[0], at[1])) return error.ValueOutOfRange;
             p.roll_to = at;
         },
+        .crystal_name => {
+            var buf: [3 * name_capacity]u8 = undefined;
+            if (text.len > buf.len) return error.ValueOutOfRange;
+            const title = std.Uri.percentDecodeBackwards(&buf, text);
+            if (!validPlacementName(field, title)) return error.ValueOutOfRange;
+            p.crystal_name = boundedName(title);
+        },
         .item => p.loot = try Loot.read(text),
         inline .destination, .door_name, .target_door, .location_name => |f| {
-            if (!validDestination(text)) return error.ValueOutOfRange;
+            if (!validPlacementName(field, text)) return error.ValueOutOfRange;
             @field(p, @tagName(f)) = boundedName(text);
         },
         .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
@@ -546,6 +576,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
 
 fn styleKey(comptime row: []const u8) []const u8 {
     comptime {
+        @setEvalBranchQuota(20_000);
         var key: []const u8 = "";
         var upper = false;
         for (row) |c| {
@@ -630,6 +661,7 @@ pub const min_scale: f32 = 0.2;
 pub const max_scale: f32 = 12;
 pub const max_lift: f32 = 1;
 pub const max_missing: u8 = masonry.voussoirs - 1;
+pub const max_brittle: u8 = 2;
 const masonry = @import("masonry.zig");
 
 pub fn clampFloor(extent: f32) f32 {
@@ -679,8 +711,12 @@ pub fn validMapNameByte(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
 }
 
+pub fn nameFits(name: Name) bool {
+    return name.len <= name.capacity();
+}
+
 pub fn validName(name: Name) bool {
-    return name.len <= name.capacity() and validDestination(name.constSlice());
+    return nameFits(name) and validDestination(name.constSlice());
 }
 
 pub fn validDestination(name: []const u8) bool {
@@ -690,6 +726,17 @@ pub fn validDestination(name: []const u8) bool {
 }
 
 pub const sameLabel = std.ascii.eqlIgnoreCase;
+
+pub fn printable(point: u21) bool {
+    return point >= ' ' and !(point >= 0x7f and point < 0xa0);
+}
+
+pub fn validTitle(text: []const u8) bool {
+    if (text.len == 0 or text.len > name_capacity or std.mem.trim(u8, text, " ").len != text.len) return false;
+    var chars = (std.unicode.Utf8View.init(text) catch return false).iterator();
+    while (chars.nextCodepoint()) |point| if (!printable(point)) return false;
+    return true;
+}
 
 pub fn titleName(text: []const u8) Name {
     return boundedName(std.mem.trim(u8, boundedName(text).constSlice(), spacing));
@@ -826,11 +873,8 @@ pub const World = struct {
             for (0..terrain.side) |j| try writeRow(out, layer, terrain.row(&@field(w.terrain, name), j), j, blank);
         }
         for (w.placements.items) |p| {
-            try out.print(keyed(.at, "{s} {d} {d} {d}"), .{ @tagName(p.kind), p.x, p.z, p.yaw });
-            if (p.kind.scaled()) try out.print(" {d}", .{p.scale});
-            for (fieldsOf(p.kind)) |field| try writeField(p, field, out);
-            try writeStyle(p.style, out);
-            try writeTailoring(p, out);
+            try out.writeAll(keyed(.at, ""));
+            try writePlacement(p, out);
             try out.writeByte('\n');
         }
         try w.areas.write(w.floor(), out);
@@ -844,6 +888,31 @@ pub const World = struct {
         return list.toOwnedSlice();
     }
 };
+
+fn writePlacement(p: Placement, out: anytype) !void {
+    try out.print("{s} {d} {d} {d}", .{ @tagName(p.kind), p.x, p.z, p.yaw });
+    if (p.kind.scaled()) try out.print(" {d}", .{p.scale});
+    for (fieldsOf(p.kind)) |field| try writeField(p, field, out);
+    try writeStyle(p.style, out);
+    try writeTailoring(p, out);
+}
+
+pub fn placementText(allocator: std.mem.Allocator, p: Placement) ![]u8 {
+    var list = std.ArrayList(u8).init(allocator);
+    errdefer list.deinit();
+    try writePlacement(p, list.writer());
+    return list.toOwnedSlice();
+}
+
+pub fn checkVersion(file_version: u32) ParseError!void {
+    if (file_version == 0 or file_version > version) return error.UnsupportedVersion;
+}
+
+pub fn parsePlacementText(record: []const u8, file_version: u32) ParseError!Placement {
+    try checkVersion(file_version);
+    var tokens = std.mem.tokenizeAny(u8, record, spacing);
+    return parsePlacement(&tokens, file_version);
+}
 
 pub const ParseError = error{
     DuplicateDoorName,
@@ -903,7 +972,7 @@ pub fn parse(source: []const u8) ParseError!World {
         if (file_version == 0) {
             if (header != .version) return error.MissingVersion;
             const v = try std.fmt.parseInt(u32, rest, 10);
-            if (v == 0 or v > version) return error.UnsupportedVersion;
+            try checkVersion(v);
             file_version = v;
             continue;
         }
@@ -935,7 +1004,7 @@ pub fn parse(source: []const u8) ParseError!World {
             if (file_version < area_border_version) return error.InvalidArea;
             switch (area_record) {
                 .area_title => {
-                    if (w.areas.base.len != 0 or !area_map.Set.validTitle(rest)) return error.InvalidArea;
+                    if (w.areas.base.len != 0 or !validTitle(rest)) return error.InvalidArea;
                     w.areas.base = boundedName(rest);
                 },
                 .area_border => area_borders.append(rest) catch return error.InvalidArea,
@@ -1104,6 +1173,14 @@ fn within(r: [2]f32, value: f32) bool {
     return value >= r[0] and value <= r[1];
 }
 
+test "crystal names reject control characters, invalid UTF-8 and oversized titles" {
+    for ([_][]const u8{ "%0A", "%C2%85", "%FF", "x" ** (name_capacity + 1), "%25" ** (name_capacity + 1) }) |bad| {
+        var buf: [256]u8 = undefined;
+        const record = try std.fmt.bufPrint(&buf, "crystal 1 1 crystalName={s}", .{bad});
+        try std.testing.expectError(error.ValueOutOfRange, parsePlacementText(record, version));
+    }
+}
+
 test "a repeated placement field cannot hide an invalid value" {
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: tree 0 0 lean=99 lean=1\n"));
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: tree 0 0 leanDir=nan leanDir=0\n"));
@@ -1193,16 +1270,18 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .d => .{ 0.2, 4.5 },
         .top => .{ 0.8, 16 },
         .missing => .{ 0, max_missing },
-        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far, .spawn_time => null,
+        .brittle => .{ 0, max_brittle },
+        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .spawn_time => null,
     };
 }
 
 pub fn numberOf(p: Placement, field: Field) f32 {
-    return if (field == .missing) @floatFromInt(p.shape.missing) else floatValue(p, field);
+    var copy = p;
+    return if (countOf(&copy, field)) |count| @floatFromInt(count.*) else floatValue(p, field);
 }
 
 pub fn setNumber(p: *Placement, field: Field, value: f32) void {
-    if (field == .missing) p.shape.missing = @intFromFloat(value) else floatOf(p, field).?.* = value;
+    if (countOf(p, field)) |count| count.* = @intFromFloat(value) else floatOf(p, field).?.* = value;
 }
 
 pub fn accepted(p: Placement) bool {
@@ -1210,11 +1289,16 @@ pub fn accepted(p: Placement) bool {
     if (!largest_floor.contains(p.x, p.z) or !within(scale_limits, p.scale)) return false;
     if (p.kind.holdsItem() and p.loot.total() == 0) return false;
     if (p.spawn_time != null and !p.kind.has(.spawn_time)) return false;
+    if (p.brittle > (if (p.kind.has(.brittle)) max_brittle else 0)) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
     inline for (std.meta.fields(Placement)) |info| if (info.type == Name) {
         const value = &@field(p, info.name);
-        if (value.len != 0 and (!p.kind.has(@field(Field, info.name)) or !validDestination(value.constSlice()))) return false;
+        if (value.len != 0) {
+            const field = @field(Field, info.name);
+            if (!p.kind.has(field) or !nameFits(value.*)) return false;
+            if (!validPlacementName(field, value.constSlice())) return false;
+        }
     };
     return !(p.kind == .arch and p.shape.top < masonry.archMinTop(p.shape.w));
 }
@@ -1234,6 +1318,7 @@ pub fn fixtureName(comptime name: []const u8) []const u8 {
 }
 
 pub const fixture_map = fixtureName("fixture");
+pub const mushroom_fixture = fixtureName("mushrooms");
 pub const terrain_fixture = fixtureName("terrain");
 pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");
@@ -1286,6 +1371,13 @@ fn writeMap(w: *const World, dir: std.fs.Dir, path: []const u8, publication: Pub
     if (builtin.is_test and !isTestMap(path)) return error.TestsWriteOnlyTestMaps;
     if (std.fs.path.dirname(path)) |parent| try dir.makePath(parent);
     try publishFile(dir, path, w, World.write, max_bytes, publication);
+}
+
+// A store whose file exists but fails to load must refuse later saves rather than replace it.
+pub fn unreadableOnDisk(file_name: []const u8, err: anyerror) bool {
+    if (err == error.FileNotFound) return false;
+    std.log.warn("unreadable {s} ({s}); it will not be overwritten", .{ file_name, @errorName(err) });
+    return true;
 }
 
 pub fn writeJsonAtomic(dir: std.fs.Dir, path: []const u8, value: anytype, limit: u64, publication: Publication) !void {
@@ -1905,6 +1997,31 @@ test "bridge wood and rings round-trip while old trunk leaves stay compatible" {
     var back = try parse(saved);
     defer back.deinit();
     try std.testing.expectEqualDeep(props, back.placements.items);
+}
+
+test "rocks save a round shape, and one that drops is round without it" {
+    var map = try parse("version: 5\nat: boulder 1 0 round=1\nat: rock 3 0\nat: small_rocks 4 0 round=1\nat: boulder 6 0 locationName=Fall\n");
+    defer map.deinit();
+    const saved = try map.text();
+    defer gpa.free(saved);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, saved, "round="));
+    var back = try parse(saved);
+    defer back.deinit();
+    for (back.placements.items, [_]bool{ true, false, true, true }) |*p, round| try std.testing.expectEqual(round, p.isRound());
+    try std.testing.expectError(error.UnknownField, parse("version: 5\nat: stump 1 0 round=1\n"));
+}
+
+test "brittle saves on boulders only, within its limit" {
+    var map = try parse("version: 5\nat: boulder 1 0 brittle=2\nat: boulder 3 0\n");
+    defer map.deinit();
+    const saved = try map.text();
+    defer gpa.free(saved);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, saved, "brittle="));
+    var back = try parse(saved);
+    defer back.deinit();
+    try std.testing.expectEqual(@as(u8, 2), back.placements.items[0].brittle);
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: boulder 1 0 brittle=3\n"));
+    try std.testing.expectError(error.UnknownField, parse("version: 5\nat: rock 1 0 brittle=1\n"));
 }
 
 test "legacy walls and piers load their unused missing count and save without it" {

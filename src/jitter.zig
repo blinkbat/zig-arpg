@@ -35,11 +35,11 @@ fn leanLimit(kind: Kind) f32 {
         .grass => 12,
         .arch, .pier, .wall => 2,
         .brazier => 3,
-        .boulder, .rock, .stump => 3,
+        .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap => 3,
         .shipwreck => 2,
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
         .small_rocks => 6,
-        .tall_grass, .cattails, .flowers => 10,
+        .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus => 10,
         inline else => |k| if (comptime k.has(.lean)) @compileError("Missing jitter lean limit for " ++ @tagName(k)) else 0,
     };
 }
@@ -53,6 +53,8 @@ fn scaleRange(kind: Kind) Range {
         .boulder, .rock, .small_rocks => .{ .lo = 0.7, .hi = 1.3 },
         .stump => .{ .lo = 0.8, .hi = 1.2 },
         .tall_grass, .cattails, .flowers => .{ .lo = 0.8, .hi = 1.25 },
+        .mushroom_cluster, .puffballs, .shelf_fungus => .{ .lo = 0.68, .hi = 1.28 },
+        .broadcap, .bellcap, .tablecap => .{ .lo = 0.82, .hi = 1.12 },
         .bird => .{ .lo = 0.6, .hi = 0.72 },
         .rat => .{ .lo = 0.88, .hi = 1.14 },
         .fish => .{ .lo = 0.8, .hi = 1.2 },
@@ -133,13 +135,13 @@ pub const Shape = union(enum) {
         };
     }
 
-    fn extent(s: Shape) Extent {
+    fn extent(s: Shape) Rect {
         const pad = 0.001;
         const x, const z, const ex, const ez = switch (s) {
             .circle => |c| .{ c.x, c.z, c.r, c.r },
             .box => |b| .{ b.x, b.z, b.extentX(), b.extentZ() },
         };
-        return .{ .lo_x = x - ex - pad, .hi_x = x + ex + pad, .lo_z = z - ez - pad, .hi_z = z + ez + pad };
+        return Rect.around(x, z, ex, ez).padded(pad, pad);
     }
 };
 
@@ -163,33 +165,20 @@ pub const Footprint = struct {
     }
 
     // Padded so rounding in a box's turn never drops a point `contains` would accept.
-    fn extent(f: *const Footprint) Extent {
-        var b = Extent{ .lo_x = std.math.inf(f32), .hi_x = -std.math.inf(f32), .lo_z = std.math.inf(f32), .hi_z = -std.math.inf(f32) };
+    fn extent(f: *const Footprint) Rect {
+        var b = Rect{ .x0 = std.math.inf(f32), .x1 = -std.math.inf(f32), .z0 = std.math.inf(f32), .z1 = -std.math.inf(f32) };
         for (f.shapes[0..f.len]) |s| {
             const part = s.extent();
-            b.lo_x = @min(b.lo_x, part.lo_x);
-            b.hi_x = @max(b.hi_x, part.hi_x);
-            b.lo_z = @min(b.lo_z, part.lo_z);
-            b.hi_z = @max(b.hi_z, part.hi_z);
+            b.x0 = @min(b.x0, part.x0);
+            b.x1 = @max(b.x1, part.x1);
+            b.z0 = @min(b.z0, part.z0);
+            b.z1 = @max(b.z1, part.z1);
         }
         return b;
     }
 };
 
-const Extent = struct {
-    lo_x: f32,
-    hi_x: f32,
-    lo_z: f32,
-    hi_z: f32,
-
-    fn overlaps(a: Extent, b: Extent) bool {
-        return a.lo_x <= b.hi_x and b.lo_x <= a.hi_x and a.lo_z <= b.hi_z and b.lo_z <= a.hi_z;
-    }
-
-    fn rect(e: Extent) buckets.Rect {
-        return .{ .x0 = e.lo_x, .x1 = e.hi_x, .z0 = e.lo_z, .z1 = e.hi_z };
-    }
-};
+const Rect = terrain.Rect;
 
 pub const tuft_radius: f32 = 0.15;
 
@@ -208,13 +197,13 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
         },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
-        .boulder, .rock, .stump, .crate, .barrel => if (scenery.block(p)) |box| f.add(.{ .box = box }),
+        .boulder, .rock, .stump, .crate, .barrel, .broadcap, .bellcap, .tablecap => if (scenery.block(p)) |box| f.add(.{ .box = box }),
         .shipwreck => {
             const prop = arena.propOf(p);
             f.add(.{ .box = prop.box });
             for (prop.bow.?) |box| f.add(.{ .box = box });
         },
-        .small_rocks, .tall_grass, .cattails, .flowers => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.extents(p.kind).reach * p.scale } }),
+        .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.extents(p.kind).reach * p.scale } }),
         .brazier, .standing_torch, .wall_torch => {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });
@@ -325,7 +314,7 @@ fn coverage(existing: []const Shape, next: []const Shape) f32 {
     return if (total == 0) 0 else @floatCast(inside / total);
 }
 
-pub const Refusal = enum { ok, overlap, full, dry, cliff };
+pub const Refusal = enum { ok, overlap, full, dry, cliff, looks };
 
 pub const Census = struct {
     counts: std.EnumArray(arena.PlacementCap, usize) = .initFill(0),
@@ -360,7 +349,7 @@ const LiveCount = struct {
 
 const Candidate = struct {
     foot: Footprint,
-    reach: Extent,
+    reach: Rect,
 
     fn of(crowd: anytype, p: Placement, floor: world.Floor) union(enum) { done: Refusal, foot: Candidate } {
         if (p.id == world.unplaced_id and crowd.full(p.kind)) return .{ .done = .full };
@@ -406,12 +395,12 @@ pub const Standing = struct {
 
     const Entry = struct {
         id: u32,
-        reach: Extent,
+        reach: Rect,
         first: usize,
         end: usize,
 
-        fn rect(entry: Entry) buckets.Rect {
-            return entry.reach.rect();
+        fn rect(entry: Entry) Rect {
+            return entry.reach;
         }
     };
 
@@ -491,7 +480,7 @@ pub const Standing = struct {
         };
         const overlap = Overlap{ .standing = s, .mine = &mine, .id = candidate.id };
         if (s.grid) |grid| {
-            return if (grid.anyNear(mine.reach.rect(), 0, s.entries.items.len, overlap, Overlap.hit)) .overlap else .ok;
+            return if (grid.anyNear(mine.reach, 0, s.entries.items.len, overlap, Overlap.hit)) .overlap else .ok;
         }
         for (0..s.entries.items.len) |i| if (overlap.hit(i)) return .overlap;
         return .ok;

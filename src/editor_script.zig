@@ -97,8 +97,8 @@ const row_height = 34;
 const gutter = 8;
 const row_gap = 6;
 const row_step = row_height + row_gap;
-const muted_ink = ui.muted_ink;
-const error_ink = ui.error_ink;
+const Size = ui.Size;
+const scroll_bar = ui.Scrollbar{ .width = 5, .min_thumb = 24, .track_color = ui.soft_fill, .thumb_color = ui.moss_ink };
 const remove_width = 38;
 const remove_reserve = remove_width + gutter;
 const move_width = 36;
@@ -135,7 +135,7 @@ pub const Workspace = struct {
     from_location: ?u32 = null,
     list_scroll: f32 = 0,
     detail_scroll: f32 = 0,
-    pick_scroll: f32 = 0,
+    pick_focus: ?ui.ListFocus = null,
     query: Edit = .{ .field = .{ .kind = .name }, .cursor = 0 },
     picker: ?Pick = null,
     edit: ?Edit = null,
@@ -202,7 +202,10 @@ pub const Workspace = struct {
             return .none;
         } else if (s.picker == null and s.deletion == null) {
             const keys = editor_input.Input.sampleKeys(control.ctrlDown(), control.shiftDown());
-            if (keys.contains(.save)) return .save;
+            if (keys.contains(.save)) {
+                s.notice = null;
+                return .save;
+            }
             if (keys.contains(.playtest)) return .playtest;
             const redo = keys.contains(.redo);
             const undo = keys.contains(.undo) and !redo;
@@ -216,22 +219,31 @@ pub const Workspace = struct {
         const l = Layout.init(view);
         const pointer = view.toView(frame.pointer);
         const wheel = frame.wheel;
-        var choose_match = false;
+        var pass = Pass{ .view = view, .pointer = pointer, .click = frame.menu.mouse_pressed };
+        s.normalize(&w.script);
         if (s.picker) |pick| {
             if (pick.searchable()) {
-                const before = s.query.bytes.len;
-                choose_match = s.query.update(control.ctrlDown());
-                if (before != s.query.bytes.len) s.pick_scroll = 0;
+                const before = s.query.bytes;
+                _ = s.query.update(control.ctrlDown());
+                if (!std.mem.eql(u8, before.constSlice(), s.query.bytes.constSlice())) s.pick_focus = null;
             }
-            s.pick_scroll = @max(0, s.pick_scroll - wheel * row_step * 2);
-        } else if (s.edit == null and s.deletion == null) {
-            if (rl.checkCollisionPointRec(pointer, l.left)) s.list_scroll = @max(0, s.list_scroll - wheel * row_step * 2);
-            if (rl.checkCollisionPointRec(pointer, l.right)) s.detail_scroll = @max(0, s.detail_scroll - wheel * row_step * 2);
+            const editing = pick.searchable() and s.query.bytes.len != 0;
+            pass.nav = .{
+                .menu = frame.menu,
+                .dt = dt,
+                .wheel = wheel,
+                .home = !editing and rl.isKeyPressed(.home),
+                .end = !editing and rl.isKeyPressed(.end),
+            };
+            s.paintPicker(w, &pass, l, pick);
+        } else {
+            if (s.edit == null and s.deletion == null) {
+                if (rl.checkCollisionPointRec(pointer, l.left)) s.list_scroll = @max(0, s.list_scroll - wheel * row_step * 2);
+                if (rl.checkCollisionPointRec(pointer, l.right)) s.detail_scroll = @max(0, s.detail_scroll - wheel * row_step * 2);
+            }
+            if (!pass.click) return .none;
+            s.paint(w, &pass, null);
         }
-        s.normalize(&w.script);
-        if (!frame.menu.mouse_pressed and !choose_match) return .none;
-        var pass = Pass{ .view = view, .pointer = pointer, .click = frame.menu.mouse_pressed, .confirm_match = choose_match };
-        s.paint(w, &pass, null);
         if (pass.command) |command| s.applyNoticed(e, command);
         return .none;
     }
@@ -248,8 +260,8 @@ pub const Workspace = struct {
     fn fieldText(s: *const Workspace, data: *const script.Script, field: Field, color: *ColorText) []const u8 {
         return switch (s.page) {
             .dialogue => source(data.line(s.line_id).?, field, color),
-            .triggers => triggerText(&data.triggers.items[script.Script.index(data.triggers.items, s.selected).?], field),
-            .flags => data.flags.items[script.Script.index(data.flags.items, s.selected).?].name.items(),
+            .triggers => triggerText(script.Script.find(data.triggers.items, s.selected).?, field),
+            .flags => script.Script.find(data.flags.items, s.selected).?.name.items(),
         };
     }
 
@@ -287,7 +299,7 @@ pub const Workspace = struct {
             },
             .pick => |pick| {
                 s.picker = pick;
-                s.pick_scroll = 0;
+                s.pick_focus = null;
                 s.query = Edit.init(.{ .kind = .name }, "");
                 return;
             },
@@ -359,7 +371,7 @@ pub const Workspace = struct {
             .dialogue => {
                 if (command == .add_line or command == .new_branch) {
                     current_line = try next.addLine(id);
-                    const previous = &next.lines.items[script.Script.index(next.lines.items, s.line_id).?];
+                    const previous = script.Script.find(next.lines.items, s.line_id).?;
                     const added = &next.lines.items[next.lines.items.len - 1];
                     added.speaker = previous.speaker;
                     added.portrait = previous.portrait;
@@ -370,7 +382,7 @@ pub const Workspace = struct {
                         previous.next = current_line;
                     }
                 } else {
-                    const line = &next.lines.items[script.Script.index(next.lines.items, s.line_id).?];
+                    const line = script.Script.find(next.lines.items, s.line_id).?;
                     switch (command) {
                         .apply_text => storeText(line, &s.edit.?),
                         .reset_portrait => line.portrait_style = null,
@@ -401,7 +413,7 @@ pub const Workspace = struct {
                 }
             },
             .triggers => {
-                const rule = &next.triggers.items[script.Script.index(next.triggers.items, id).?];
+                const rule = script.Script.find(next.triggers.items, id).?;
                 switch (command) {
                     .apply_text => {
                         const edit = &s.edit.?;
@@ -423,7 +435,7 @@ pub const Workspace = struct {
                     else => unreachable,
                 }
             },
-            .flags => next.flags.items[script.Script.index(next.flags.items, id).?].name = script.label(s.edit.?.bytes.constSlice()),
+            .flags => script.Script.find(next.flags.items, id).?.name = script.label(s.edit.?.bytes.constSlice()),
         }
         try e.replaceScript(&next);
         s.selected = selected;
@@ -437,12 +449,13 @@ pub const Workspace = struct {
         s.normalize(&e.map.script);
     }
 
-    pub fn draw(s: *Workspace, w: *const World, font: rl.Font, viewer: *Viewer, looks: Looks, pad: bool) void {
+    pub fn draw(s: *Workspace, e: *const Editor, font: rl.Font, viewer: *Viewer, looks: Looks, pad: bool) void {
+        const w = &e.map;
         if (s.preview) |*rt| return dialogue.draw(rt, &w.script, viewer, looks, font, pad, true);
         const current = if (s.page == .dialogue) w.script.line(s.line_id) else null;
         const image = if (current) |line| viewer.portrait(line.portrait, looks, line.style()) catch null else null;
         const view = hud.View.begin();
-        var pass = Pass{ .view = view, .pointer = view.toView(rl.getMousePosition()), .font = font };
+        var pass = Pass{ .view = view, .pointer = view.toView(rl.getMousePosition()), .font = font, .pad = pad, .editor = e };
         s.paint(w, &pass, image);
         rl.endMode2D();
     }
@@ -453,15 +466,16 @@ pub const Workspace = struct {
         const modal = s.edit != null or s.picker != null or s.deletion != null;
         const click = p.click;
         p.click = click and !modal;
+        p.blocked = modal;
         if (p.font != null) {
-            rl.drawRectangleRec(R(0, 0, p.view.w, p.view.h), rl.Color.black.fade(0.48));
-            rl.drawRectangleRec(l.bounds, ui.pale);
+            rl.drawRectangleRec(R(0, 0, p.view.w, p.view.h), hud.scrim);
+            rl.drawRectangleRec(l.bounds, ui.surface);
             hud.panelBorder(l.bounds, 255);
             rl.drawRectangleRec(R(l.bounds.x + 8, l.bounds.y + 8, l.bounds.width - 16, 93), ui.forest);
             rl.drawRectangleRec(R(l.left.x + l.left.width + 12, l.left.y, 1, l.left.height), ui.rule);
         }
         const header = l.bounds.x + inset;
-        p.text("Map Script", R(header, l.bounds.y + 16, 240, 33), 30, ui.pale);
+        p.text(if (p.editor != null and p.editor.?.dirty) "Map Script  *" else "Map Script", R(header, l.bounds.y + 16, 240, 33), Size.title, ui.pen);
         p.button(R(l.bounds.x + l.bounds.width - inset - 114, l.bounds.y + 19, 114, row_height), "Back to map", .close, false);
         for (std.enums.values(Page), 0..) |page, i| {
             p.button(R(header + @as(f32, @floatFromInt(i)) * 122, l.bounds.y + 58, 114, row_height), page_names.get(page), .{ .page = page }, page == s.page);
@@ -508,15 +522,15 @@ pub const Workspace = struct {
                 .dialogue => "Add a conversation to write its first line and choose a portrait.",
                 .triggers => "Add a trigger to make something happen in play.",
                 .flags => "Add a flag to record a response and check it in a trigger.",
-            }, details.row(), 21, muted_ink);
+            }, details.row(), Size.value, ui.muted);
         } else switch (s.page) {
             .dialogue => s.paintLine(data, p, &details, portrait),
             .triggers => s.paintTrigger(w, p, &details),
             .flags => {
-                const flag = &data.flags.items[script.Script.index(data.flags.items, s.selected).?];
+                const flag = script.Script.find(data.flags.items, s.selected).?;
                 details.title(p, "Flag");
                 details.field(p, "Name", named(flag.name.items(), "Name this flag"), .{ .text = .{ .kind = .name } });
-                p.text("Use this flag in a response or a trigger action.", details.row(), 19, muted_ink);
+                p.text("Use this flag in a response or a trigger action.", details.row(), Size.body, ui.muted);
                 p.button(details.take(34), "Delete flag", .delete, false);
             },
         }
@@ -524,22 +538,37 @@ pub const Workspace = struct {
         s.detail_scroll = p.scrollbar(l.right, details, s.detail_scroll);
         const bottom = R(header, l.bounds.y + l.bounds.height - 43, l.bounds.width - inset * 2, 28);
         if (p.font != null) rl.drawRectangleRec(R(bottom.x, bottom.y - 5, bottom.width, 1), ui.rule);
-        const hints = comptime ui.keyHint(.save, .title) ++ "     " ++ ui.keyHint(.playtest, .title) ++ "     " ++ ui.keyHint(.undo, .title);
-        p.text(s.notice orelse hints, bottom, 18, if (s.notice != null) error_ink else muted_ink);
+        if (!modal) {
+            const hints = comptime ui.keyHint(.save, .title) ++ control.hints_gap ++ ui.keyHint(.playtest, .title) ++ control.hints_gap ++ ui.keyHint(.undo, .title) ++ control.hints_gap ++ ui.keyHint(.redo, .title);
+            const opacity = if (p.editor) |e| e.messageOpacity() else 0;
+            if (s.notice) |notice| {
+                p.text(notice, bottom, Size.small, ui.warn);
+            } else if (opacity > 0) {
+                p.text(p.editor.?.message.constSlice(), bottom, Size.body, ui.pen.fade(opacity));
+            } else if (!p.pad) p.text(hints, bottom, Size.small, ui.muted);
+        }
         p.click = click and modal;
-        if (modal and p.font != null) rl.drawRectangleRec(R(0, 0, p.view.w, p.view.h), rl.Color.black.fade(0.47));
+        p.blocked = false;
+        if (modal and p.font != null) rl.drawRectangleRec(R(0, 0, p.view.w, p.view.h), hud.scrim);
         if (s.picker) |pick| s.paintPicker(w, p, l, pick);
         if (s.edit) |*edit| edit.paint(p, l);
         if (s.deletion != null) {
-            const panel = l.modal(470, 168);
+            const panel = l.modal(510, 210);
+            const item = switch (s.page) {
+                .dialogue => if (s.deletion == s.selected) dialogLabel(data.line(s.selected).?) else lineLabel(data.line(s.deletion.?).?),
+                .triggers => named(script.Script.find(data.triggers.items, s.selected).?.name.items(), "Untitled trigger"),
+                .flags => flagName(data, s.selected, "Untitled flag"),
+            };
             p.panel(panel);
             p.text(switch (s.page) {
                 .dialogue => if (s.deletion == s.selected) "Delete conversation?" else "Delete line?",
                 .triggers => "Delete trigger?",
                 .flags => "Delete flag?",
-            }, R(panel.x + 22, panel.y + 20, panel.width - 44, 42), 30, ui.pen);
-            p.text(if (s.page == .triggers) "You can undo this change." else "Links to this item will be cleared. You can undo this.", R(panel.x + 22, panel.y + 63, panel.width - 44, 28), 20, muted_ink);
-            const row = R(panel.x + 22, panel.y + 109, panel.width - 44, row_height);
+            }, R(panel.x + 22, panel.y + 20, panel.width - 44, 42), Size.title, ui.pen);
+            p.text(item, R(panel.x + 22, panel.y + 63, panel.width - 44, 30), 22, ui.chosen);
+            const warning = if (s.page == .triggers) "You can undo this change." else if (s.page == .dialogue and s.deletion == s.selected) "All lines and links will be removed. You can undo this." else "Links to this item will be cleared. You can undo this.";
+            p.text(warning, R(panel.x + 22, panel.y + 102, panel.width - 44, 28), Size.button, ui.muted);
+            const row = R(panel.x + 22, panel.y + 151, panel.width - 44, row_height);
             p.button(cell(row, 2, 0), "Cancel", .cancel_delete, true);
             p.button(cell(row, 2, 1), "Delete", .confirm_delete, false);
         }
@@ -549,7 +578,7 @@ pub const Workspace = struct {
         const line = data.line(s.line_id).?;
         const root = line.dialog == 0;
         const header = col.row();
-        p.text(if (root) "Opening line" else "Dialogue line", cell(header, 2, 0), 30, ui.pen);
+        p.text(if (root) "Opening line" else "Dialogue line", cell(header, 2, 0), Size.title, ui.pen);
         p.button(cell(header, 4, 2), "Preview", .preview, true);
         p.button(cell(header, 4, 3), "Add trigger", .link_trigger, false);
         const nav = col.row();
@@ -566,11 +595,12 @@ pub const Workspace = struct {
             if (p.visible(picture) and p.font != null) dialogue.drawPortrait(image, picture, 1);
         } else if (p.font != null and p.visible(picture)) {
             rl.drawRectangleRec(picture, ui.soft_fill);
-            p.text("None", R(picture.x + 13, picture.y + 22, 48, 24), 17, muted_ink);
+            p.text("None", R(picture.x + 13, picture.y + 22, 48, 24), Size.caption, ui.muted);
         }
         const picture_inset = picture_size + 14;
         const fields = R(portrait_row.x + picture_inset, portrait_row.y + 1, portrait_row.width - picture_inset, row_height);
-        p.button(fields, named(line.speaker.items(), "Speaker name"), .{ .text = .{ .kind = .speaker } }, false);
+        p.text("Speaker", R(fields.x, fields.y, 78, fields.height), Size.body, ui.pen);
+        p.button(R(fields.x + 84, fields.y, fields.width - 84, fields.height), named(line.speaker.items(), "Unnamed"), .{ .text = .{ .kind = .speaker } }, false);
         var portrait_label: [72]u8 = undefined;
         const portrait_name = std.fmt.bufPrint(&portrait_label, "Portrait  /  {s}", .{portraitName(line.portrait)}) catch unreachable;
         const portrait_controls = R(fields.x, fields.y + row_step, fields.width, row_height);
@@ -581,8 +611,8 @@ pub const Workspace = struct {
             var top: [24]u8 = undefined;
             var bottom: [24]u8 = undefined;
             const style = line.style();
-            p.button(cell(colors, 2, 0), std.fmt.bufPrint(&top, "Top  #{X:0>6}", .{style.background_top}) catch unreachable, .{ .text = .{ .kind = .background_top } }, false);
-            p.button(cell(colors, 2, 1), std.fmt.bufPrint(&bottom, "Bottom  #{X:0>6}", .{style.background_bottom}) catch unreachable, .{ .text = .{ .kind = .background_bottom } }, false);
+            p.button(cell(colors, 2, 0), std.fmt.bufPrint(&top, "Top  " ++ color_format, .{style.background_top}) catch unreachable, .{ .text = .{ .kind = .background_top } }, false);
+            p.button(cell(colors, 2, 1), std.fmt.bufPrint(&bottom, "Bottom  " ++ color_format, .{style.background_bottom}) catch unreachable, .{ .text = .{ .kind = .background_bottom } }, false);
             const light_row = col.row();
             portraitLight(p, cell(light_row, 2, 0), .key_angle, style.key_angle);
             portraitLight(p, cell(light_row, 2, 1), .key, style.key);
@@ -594,19 +624,19 @@ pub const Workspace = struct {
         }
         const prose = col.take(110);
         p.card(prose, .{ .text = .{ .kind = .prose } });
-        p.text("Dialogue text", R(prose.x + 12, prose.y + 7, prose.width - 24, 20), 16, muted_ink);
+        p.text("Dialogue text", R(prose.x + 12, prose.y + 7, prose.width - 24, 20), Size.tab, ui.muted);
         const body = R(prose.x + 12, prose.y + 30, prose.width - 24, 68);
         if (line.text.items().len > 0) {
-            p.paragraph(body, line.text.items(), 21, 3);
+            p.paragraph(body, line.text.items(), Size.value, 3);
         } else {
-            p.text(comptime Icon.left.text() ++ " Write line", R(body.x, body.y, body.width, 25), 21, ui.pen);
+            p.text(comptime Icon.left.text() ++ " Write line", R(body.x, body.y, body.width, 25), Size.value, ui.pen);
         }
         col.gap(4);
         if (line.choices.items().len == 0) {
             col.field(p, "Continue to", lineName(data, line.next), .{ .pick = .{ .kind = .branch } });
         }
         const choices_title = col.row();
-        p.text("Responses", cell(choices_title, 2, 0), 26, ui.pen);
+        p.text("Responses", cell(choices_title, 2, 0), Size.subheading, ui.pen);
         p.button(cell(choices_title, 3, 2), "+ Response", if (line.choices.items().len < line.choices.values.capacity()) .add_choice else null, false);
         for (line.choices.items(), 0..) |*choice, i| {
             const row = col.row();
@@ -622,14 +652,14 @@ pub const Workspace = struct {
             p.button(cell(links, 2, 1), flag_label, .{ .pick = .{ .kind = .choice_flag, .index = i } }, false);
             col.gap(7);
         }
-        if (line.choices.items().len == 0) p.text("Add responses to let the player choose a path.", col.row(), 18, muted_ink);
+        if (line.choices.items().len == 0) p.text("Add responses to let the player choose a path.", col.row(), Size.small, ui.muted);
         const footer = col.row();
         p.button(cell(footer, 2, 0), if (root) "Delete conversation" else "Delete line", if (root) .delete else .delete_line, false);
     }
 
     fn paintTrigger(s: *const Workspace, w: *const World, p: *Pass, col: *Column) void {
         const data = &w.script;
-        const rule = &data.triggers.items[script.Script.index(data.triggers.items, s.selected).?];
+        const rule = script.Script.find(data.triggers.items, s.selected).?;
         col.title(p, "Trigger");
         col.field(p, "Name", named(rule.name.items(), "Name this trigger"), .{ .text = .{ .kind = .name } });
         col.field(p, "When", event_names.get(rule.event), .{ .pick = .{ .kind = .event } });
@@ -638,8 +668,8 @@ pub const Workspace = struct {
             if (!rule.hasEventLocation(w)) p.text(
                 if (rule.location.items().len == 0) "Name a location in the map editor, then choose it here." else "Location missing. Choose another location.",
                 col.row(),
-                18,
-                error_ink,
+                Size.small,
+                ui.warn,
             );
         }
         if (rule.event.hasLocationBoundary()) {
@@ -649,14 +679,16 @@ pub const Workspace = struct {
             col.field(p, "Settle time", settleLabel(&time, rule.settle_ms orelse 0), .{ .pick = .{ .kind = .settle_time } });
         }
         const options = col.row();
-        p.button(cell(options, 3, 0), if (rule.enabled) "Enabled" else "Disabled", .enable, rule.enabled);
-        p.button(cell(options, 3, 1), if (rule.repeat and !rule.event.oneShot()) "Repeat" else "Once", if (rule.event.oneShot()) null else .repeat, rule.repeat and !rule.event.oneShot());
-        p.button(cell(options, 3, 2), "Hold hero", .hold_for_boulders, rule.hold_for_boulders);
+        p.toggle(cell(options, 3, 0), "Enabled", .enable, rule.enabled);
+        if (rule.event.oneShot()) {
+            p.text("Runs once", cell(options, 3, 1), Size.body, ui.muted);
+        } else p.toggle(cell(options, 3, 1), "Repeat", .repeat, rule.repeat);
+        p.toggle(cell(options, 3, 2), "Hold hero", .hold_for_boulders, rule.hold_for_boulders);
         const priority = col.row();
         const rank = cell(priority, 2, 1);
         var name: [32]u8 = undefined;
         const label = std.fmt.bufPrint(&name, "Priority  {d}", .{rule.priority}) catch unreachable;
-        p.text(label, cell(priority, 2, 0), 20, ui.pen);
+        p.text(label, cell(priority, 2, 0), Size.button, ui.pen);
         p.button(cell(rank, 2, 0), "−", .{ .priority = -1 }, false);
         p.button(cell(rank, 2, 1), "+", .{ .priority = 1 }, false);
         col.section(p, "All conditions", "+ Condition", if (rule.conditions.items().len < rule.conditions.values.capacity()) .add_condition else null);
@@ -668,7 +700,7 @@ pub const Workspace = struct {
             p.button(cell(fields, 2, 1), target_name, .{ .pick = .{ .kind = .condition_target, .index = i } }, false);
             p.button(R(row.x + row.width - remove_width, row.y, remove_width, row.height), "×", .{ .remove_condition = i }, false);
         }
-        if (rule.conditions.items().len == 0 and rule.event == .conditions_match) p.text("Add a condition for this event to fire.", col.row(), 18, error_ink);
+        if (rule.conditions.items().len == 0 and rule.event == .conditions_match) p.text("Add a condition for this event to fire.", col.row(), Size.small, ui.warn);
         col.section(p, "Then do", "+ Action", if (rule.actions.items().len < rule.actions.values.capacity()) .add_action else null);
         for (rule.actions.items(), 0..) |action, i| {
             const row = col.row();
@@ -698,29 +730,68 @@ pub const Workspace = struct {
             p.button(R(row.x + row.width - action_buttons_width, row.y, move_width, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
             p.button(R(row.x + row.width - remove_width, row.y, remove_width, row.height), "×", .{ .remove_action = i }, false);
         }
-        if (rule.actions.items().len == 0) p.text("Add an action to make this trigger do something.", col.row(), 18, muted_ink);
+        if (rule.actions.items().len == 0) p.text("Add an action to make this trigger do something.", col.row(), Size.small, ui.muted);
         p.button(cell(col.row(), 2, 0), "Delete trigger", .delete, false);
+    }
+
+    fn currentValue(s: *const Workspace, w: *const World, pick: Pick) ?u32 {
+        const data = &w.script;
+        if (s.page == .dialogue) {
+            const line = data.line(s.line_id).?;
+            return switch (pick.kind) {
+                .line => line.id,
+                .portrait => @intFromEnum(line.portrait),
+                .branch => line.next,
+                .choice_branch => line.choices.items()[pick.index].next,
+                .choice_flag => line.choices.items()[pick.index].set_flag,
+                else => unreachable,
+            };
+        }
+        const rule = script.Script.find(data.triggers.items, s.selected).?;
+        return switch (pick.kind) {
+            .event => @intFromEnum(rule.event),
+            .edge => if (rule.edge) |edge| @intFromEnum(edge) else no_edge,
+            .settle_time => rule.settle_ms orelse 0,
+            .condition_kind => @intFromEnum(rule.conditions.items()[pick.index].kind),
+            .condition_target => rule.conditions.items()[pick.index].target,
+            .action_kind => @intFromEnum(rule.actions.items()[pick.index].kind),
+            .action_target => rule.actions.items()[pick.index].target,
+            .delay => rule.actions.items()[pick.index].seconds,
+            .location => blk: {
+                const name = rule.location.items();
+                if (w.areas.named(name)) |i| break :blk world_map.area_map.id(i);
+                break :blk (w.namedLocation(name) orelse return null).id;
+            },
+            .action_location => blk: {
+                const action = &rule.actions.items()[pick.index];
+                if (action.location.items().len == 0) return if (action.use_trigger_location orelse true) world_map.unplaced_id else null;
+                break :blk (w.namedLocation(action.location.items()) orelse return null).id;
+            },
+            else => unreachable,
+        };
     }
 
     fn paintPicker(s: *Workspace, w: *const World, p: *Pass, l: Layout, pick: Pick) void {
         const data = &w.script;
         const panel = l.modal(454, @min(520, l.bounds.height - 56));
         p.panel(panel);
-        p.text(pickTitle(pick.kind), R(panel.x + 20, panel.y + 16, panel.width - 100, row_height), 26, ui.pen);
+        p.text(pickTitle(pick.kind), R(panel.x + 20, panel.y + 16, panel.width - 100, row_height), Size.subheading, ui.pen);
         p.button(R(panel.x + panel.width - 90, panel.y + 16, 70, row_height), "Close", .dismiss, false);
         const branch = pick.kind == .branch or pick.kind == .choice_branch;
         const search_height: f32 = if (pick.searchable()) row_step else 0;
-        const bounds = R(panel.x + 20, panel.y + 64 + search_height, panel.width - 40, panel.height - search_height - (if (branch) @as(f32, 126) else 82));
+        const footer = R(panel.x + 20, panel.y + panel.height - 48, panel.width - 40, row_height);
+        const top = panel.y + 64 + search_height;
+        const room = footer.y - top - (if (branch) @as(f32, row_step) else 0);
+        const rows: usize = @intFromFloat(@floor(room / row_step));
+        const first = R(footer.x, top, footer.width, row_height);
+        const last = ui.stack(first, row_step, rows - 1);
         const query = if (pick.searchable()) s.query.bytes.constSlice() else "";
         if (pick.searchable()) {
-            const search = R(bounds.x, bounds.y - row_step, bounds.width, row_height);
-            if (p.font != null) {
-                rl.drawRectangleRec(search, ui.active_row);
-                rl.drawRectangleLinesEx(search, 1, ui.moss_ink);
-            }
-            p.text(named(query, "Type to filter"), R(search.x + 9, search.y, search.width - 18, search.height), 19, if (query.len == 0) muted_ink else ui.pen);
+            const search = R(first.x + 62, first.y - row_step, first.width - 62, row_height);
+            p.text("Filter", R(first.x, search.y, 56, row_height), Size.body, ui.pen);
+            s.query.paintInput(p, search, Size.body);
         }
-        if (branch) p.button(R(bounds.x, bounds.y + bounds.height + 6, bounds.width, row_height), "+ New line and link", if (data.lines.items.len < script.max_lines) .new_branch else null, true);
+        if (branch) p.button(ui.stack(first, row_step, rows), "+ New line and link", if (data.lines.items.len < script.max_lines) .new_branch else null, false);
         var options = ChoiceList{};
         const delays = [_]Seconds{ 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30 };
         var seconds: [delays.len]SecondsLabel = undefined;
@@ -747,15 +818,15 @@ pub const Workspace = struct {
                 options.flags(data);
             },
             .condition_target => {
-                const rule = &data.triggers.items[script.Script.index(data.triggers.items, s.selected).?];
+                const rule = script.Script.find(data.triggers.items, s.selected).?;
                 options.addTargets(data, rule.conditions.items()[pick.index].kind.targetKind());
             },
             .action_target => {
-                const rule = &data.triggers.items[script.Script.index(data.triggers.items, s.selected).?];
+                const rule = script.Script.find(data.triggers.items, s.selected).?;
                 options.addTargets(data, rule.actions.items()[pick.index].kind.targetKind());
             },
             .location, .action_location => {
-                const rule = &data.triggers.items[script.Script.index(data.triggers.items, s.selected).?];
+                const rule = script.Script.find(data.triggers.items, s.selected).?;
                 if (pick.kind == .action_location and rule.event.usesLocation() and w.namedLocation(rule.location.items()) != null) {
                     options.add(world_map.unplaced_id, "Use trigger location");
                 }
@@ -772,30 +843,53 @@ pub const Workspace = struct {
                 options.add(delay, secondsLabel(&seconds[i], delay));
             },
         }
-        p.clip(bounds);
-        var col = Column.init(bounds, s.pick_scroll);
-        var matches: usize = 0;
-        var match: u32 = 0;
-        for (options.items.constSlice()) |option| {
-            if (std.ascii.indexOfIgnoreCase(option.label, query) == null) continue;
-            p.button(col.row(), option.label, .{ .value = option.value }, false);
-            matches += 1;
-            match = option.value;
+        const current = s.currentValue(w, pick);
+        const matches = options.filter(query);
+        if (matches.len == 0) {
+            p.text(if (options.items.len != 0)
+                "No matches. Try a shorter filter."
+            else if (pick.kind == .location or pick.kind == .action_location)
+                "Name a location in the map editor first."
+            else
+                "Create an item in its Script tab first.", first, Size.body, ui.muted);
+            return;
         }
-        if (p.confirm_match and matches == 1) p.command = .{ .value = match };
-        if (options.items.len == 0) p.text(
-            if (pick.kind == .location) "Name a location in the map editor first." else "Create an item in its Script tab first.",
-            col.row(),
-            19,
-            muted_ink,
-        ) else if (matches == 0) p.text(
-            "No matches",
-            col.row(),
-            19,
-            muted_ink,
-        );
-        p.unclip();
-        s.pick_scroll = p.scrollbar(bounds, col, s.pick_scroll);
+        if (s.pick_focus == null) {
+            s.pick_focus = .{};
+            for (matches, 0..) |item, i| if (item.value == current) {
+                s.pick_focus.?.reveal(i, rows);
+                break;
+            };
+        }
+        const focus = &s.pick_focus.?;
+        focus.reveal(@min(focus.index, matches.len - 1), rows);
+        focus.first = @min(focus.first, matches.len -| rows);
+        if (p.nav) |nav| {
+            _ = focus.navigate(nav, matches.len, rows);
+            if (p.click and focus.clickBar(p.pointer, first, last, matches.len, rows)) return;
+            if (!p.click and nav.menu.confirm) p.command = .{ .value = matches[focus.index].value };
+        }
+        const count = @min(matches.len - focus.first, rows);
+        for (matches[focus.first..][0..count], 0..) |item, i| {
+            var row = ui.stack(first, row_step, i);
+            if (matches.len > rows) row.width -= 12;
+            const focused = focus.first + i == focus.index;
+            if (p.click and p.hit(row)) p.command = .{ .value = item.value };
+            if (p.font == null) continue;
+            const colors = ui.rowColors(focused);
+            rl.drawRectangleRec(row, colors.fill);
+            if (p.hit(row)) rl.drawRectangleLinesEx(row, 2, if (focused) ui.forest else ui.chosen);
+            if (item.value == current) ui.currentMark(row, 4, 6, focused);
+            p.text(item.label, R(row.x + 14, row.y, row.width - 24, row.height), Size.button, colors.ink);
+        }
+        if (p.font != null) {
+            focus.drawBar(first, last, matches.len, rows);
+            var buf: [128]u8 = undefined;
+            const hint = std.fmt.bufPrint(&buf, "{s} Browse    {s} Choose    {s} Back", .{ ui.browseGlyph(p.pad), control.bindings.confirm.hint(p.pad), control.bindings.back.hint(p.pad) }) catch unreachable;
+            p.text(hint, R(footer.x, footer.y, footer.width - 88, footer.height), Size.small, ui.muted);
+            const total = ui.listCount(&buf, focus.*, matches.len);
+            ui.textRight(art.data, total, footer, 0, ui.middleY(footer, Size.small), Size.small, ui.moss_ink);
+        }
     }
 };
 
@@ -909,6 +1003,17 @@ const ChoiceList = struct {
         list.items.appendAssumeCapacity(.{ .value = value, .label = label });
     }
 
+    fn filter(list: *ChoiceList, query: []const u8) []const Item {
+        if (query.len == 0) return list.items.constSlice();
+        var count: usize = 0;
+        for (list.items.constSlice()) |item| {
+            if (std.ascii.indexOfIgnoreCase(item.label, query) == null) continue;
+            list.items.buffer[count] = item;
+            count += 1;
+        }
+        return list.items.constSlice()[0..count];
+    }
+
     fn addEnum(list: *ChoiceList, comptime E: type, names: std.EnumArray(E, []const u8)) void {
         for (std.enums.values(E)) |value| list.add(@intFromEnum(value), names.get(value));
     }
@@ -939,7 +1044,7 @@ fn portraitLight(p: *Pass, row: rl.Rectangle, field: PortraitLight, value: i16) 
     const limits = field.limits();
     var buffer: [40]u8 = undefined;
     const label = std.fmt.bufPrint(&buffer, "{s}  {d}{s}", .{ field.label(), value, if (field == .key_angle) "°" else "%" }) catch unreachable;
-    p.text(label, R(row.x, row.y, row.width - 2 * (button_width + gutter), row.height), 18, ui.pen);
+    p.text(label, R(row.x, row.y, row.width - 2 * (button_width + gutter), row.height), Size.small, ui.pen);
     const right = row.x + row.width;
     p.button(R(right - 2 * button_width - gutter, row.y, button_width, row.height), ui.stepLabel(false), if (value > limits.low) .{ .portrait_light = .{ .field = field, .direction = -1 } } else null, false);
     p.button(R(right - button_width, row.y, button_width, row.height), ui.stepLabel(true), if (value < limits.high) .{ .portrait_light = .{ .field = field, .direction = 1 } } else null, false);
@@ -970,19 +1075,19 @@ const Column = struct {
     }
 
     fn title(col: *Column, p: *Pass, value: []const u8) void {
-        p.text(value, col.row(), 30, ui.pen);
+        p.text(value, col.row(), Size.title, ui.pen);
     }
 
     fn section(col: *Column, p: *Pass, value: []const u8, add: []const u8, action: ?Command) void {
         col.gap(6);
         const box = col.row();
-        p.text(value, cell(box, 2, 0), 26, ui.pen);
+        p.text(value, cell(box, 2, 0), Size.subheading, ui.pen);
         p.button(cell(box, 3, 2), add, action, false);
     }
 
     fn field(col: *Column, p: *Pass, label: []const u8, value: []const u8, command: Command) void {
         const box = col.row();
-        p.text(label, cell(box, 3, 0), 20, ui.pen);
+        p.text(label, cell(box, 3, 0), Size.button, ui.pen);
         const selection = cell(box, 3, 1);
         p.button(R(selection.x, selection.y, selection.width * 2 + gutter, selection.height), value, command, false);
     }
@@ -992,7 +1097,10 @@ const Pass = struct {
     view: hud.View,
     pointer: rl.Vector2,
     click: bool = false,
-    confirm_match: bool = false,
+    nav: ?ui.Navigation = null,
+    blocked: bool = false,
+    pad: bool = false,
+    editor: ?*const Editor = null,
     font: ?rl.Font = null,
     command: ?Command = null,
     clip_box: ?rl.Rectangle = null,
@@ -1002,7 +1110,7 @@ const Pass = struct {
     }
 
     fn hit(p: *const Pass, box: rl.Rectangle) bool {
-        return rl.checkCollisionPointRec(p.pointer, box) and
+        return !p.blocked and rl.checkCollisionPointRec(p.pointer, box) and
             (p.clip_box == null or rl.checkCollisionPointRec(p.pointer, p.clip_box.?));
     }
 
@@ -1022,9 +1130,9 @@ const Pass = struct {
     fn text(p: *const Pass, value: []const u8, box: rl.Rectangle, size: f32, color: rl.Color) void {
         if (!p.visible(box)) return;
         const heading = p.font orelse return;
-        const font = if (size >= 26) heading else art.data;
+        const font = if (size >= Size.subheading) heading else art.data;
         var buf: dialogue.TextBuffer = undefined;
-        const shown = hud.copyText(&buf, value);
+        const shown = ui.fitName(font, &buf, value, box.width, @min(Size.small, size));
         const actual = dialogue.fit(font, shown, size, box.width);
         ui.text(font, shown, box.x, ui.middleY(box, actual), actual, color);
     }
@@ -1048,29 +1156,49 @@ const Pass = struct {
     fn button(p: *Pass, box: rl.Rectangle, value: []const u8, command: ?Command, selected: bool) void {
         if (!p.visible(box)) return;
         const hover = p.hit(box) and command != null;
-        if (p.font != null) {
-            rl.drawRectangleRec(box, if (selected) ui.chosen else if (hover) ui.active_row else ui.row_fill);
-            if (hover) rl.drawRectangleLinesEx(box, 1, ui.moss_ink);
-        }
         if (hover and p.click) p.command = command;
-        const picker = if (command) |operation| operation == .pick else false;
-        p.text(value, R(box.x + 9, box.y, box.width - (if (picker) @as(f32, 38) else 18), box.height), 20, if (command != null) ui.pen else muted_ink);
-        if (picker) p.text(">", R(box.x + box.width - 22, box.y, 14, box.height), 18, muted_ink);
+        const kind: ?ui.FieldKind = if (command) |op| switch (op) {
+            .pick => .pick,
+            .text => .edit,
+            else => null,
+        } else null;
+        if (kind) |field| {
+            if (p.font != null) ui.fieldFrame(box, field, hover);
+            p.text(value, R(box.x + ui.field_inset, box.y, box.width - ui.field_reserve, box.height), Size.button, ui.pen);
+            return;
+        }
+        const active = selected and command != null;
+        if (p.font != null) {
+            rl.drawRectangleRec(box, if (active) ui.chosen else if (hover) ui.active_row else if (command == null) ui.tile else ui.row_fill);
+            if (hover) rl.drawRectangleLinesEx(box, 2, if (active) ui.forest else ui.moss_ink);
+        }
+        p.text(value, R(box.x + 9, box.y, box.width - 18, box.height), Size.button, if (active) ui.forest else if (command != null) ui.pen else ui.muted);
+    }
+
+    fn toggle(p: *Pass, box: rl.Rectangle, label: []const u8, command: Command, on: bool) void {
+        if (!p.visible(box)) return;
+        const hover = p.hit(box);
+        if (hover and p.click) p.command = command;
+        if (p.font == null) return;
+        rl.drawRectangleRec(box, if (hover) ui.active_row else ui.row_fill);
+        if (hover) rl.drawRectangleLinesEx(box, 2, ui.moss_ink);
+        const track = R(box.x + box.width - 48, ui.middleY(box, 20), 38, 20);
+        rl.drawRectangleRec(track, if (on) ui.moss_ink else ui.forest);
+        if (!on) rl.drawRectangleLinesEx(track, 2, ui.muted);
+        hud.rect(track.x + (if (on) @as(f32, 21) else 3), track.y + 3, 14, 14, if (on) ui.forest else ui.muted);
+        p.text(label, R(box.x + 10, box.y, box.width - 66, box.height), Size.button, ui.pen);
     }
 
     fn card(p: *Pass, box: rl.Rectangle, command: Command) void {
         if (!p.visible(box)) return;
         const hover = p.hit(box);
-        if (p.font != null) {
-            rl.drawRectangleRec(box, if (hover) ui.active_row else ui.row_fill);
-            rl.drawRectangleLinesEx(box, 1, if (hover) ui.moss_ink else ui.rule);
-        }
+        if (p.font != null) ui.fieldFrame(box, .edit, hover);
         if (hover and p.click) p.command = command;
     }
 
     fn panel(p: *const Pass, box: rl.Rectangle) void {
         if (p.font != null) {
-            rl.drawRectangleRec(box, ui.pale);
+            rl.drawRectangleRec(box, ui.surface);
             hud.panelBorder(box, 255);
         }
     }
@@ -1080,12 +1208,9 @@ const Pass = struct {
         const max = @max(0, height - bounds.height);
         const offset = @min(current, max);
         if (max == 0) return 0;
-        const rail = R(bounds.x + bounds.width - 5, bounds.y, 5, bounds.height);
-        const bar = @max(24, bounds.height * bounds.height / height);
-        if (p.font != null) {
-            rl.drawRectangleRec(rail, ui.soft_fill);
-            rl.drawRectangleRec(R(rail.x, rail.y + offset / max * (bounds.height - bar), rail.width, bar), ui.moss_ink);
-        }
+        const rail = scroll_bar.rail(bounds.x + bounds.width, bounds.y, bounds.height);
+        const bar = scroll_bar.thumb(bounds.height, bounds.height, height);
+        if (p.font != null) scroll_bar.draw(rail, bar, offset, max);
         if (p.click and p.hit(hud.outset(rail, 2))) {
             return max * std.math.clamp((p.pointer.y - rail.y - bar / 2) / (rail.height - bar), 0, 1);
         }
@@ -1147,7 +1272,7 @@ const Edit = struct {
     }
 
     fn accept(e: *Edit, point: u21) void {
-        if (!editor_input.printable(point) and !(point == '\n' and e.field.kind == .prose)) return;
+        if (!world_map.printable(point) and !(point == '\n' and e.field.kind == .prose)) return;
         var bytes: [4]u8 = undefined;
         const length = std.unicode.utf8Encode(point, &bytes) catch return;
         e.insert(bytes[0..length]);
@@ -1199,25 +1324,11 @@ const Edit = struct {
         return false;
     }
 
-    fn paint(e: *const Edit, p: *Pass, l: Layout) void {
-        const long = e.field.kind == .prose;
-        const panel = l.modal(@min(700, l.bounds.width - 60), if (long) 398 else 196);
-        p.panel(panel);
-        p.text(switch (e.field.kind) {
-            .name => "Edit name",
-            .speaker => "Edit speaker name",
-            .prose => "Edit dialogue text",
-            .choice => "Edit response",
-            .title => "Edit title",
-            .background_top => "Top gradient color",
-            .background_bottom => "Bottom gradient color",
-        }, R(panel.x + 22, panel.y + 15, panel.width - 44, 38), 29, ui.pen);
-        const field = R(panel.x + 22, panel.y + 63, panel.width - 44, if (long) 246 else 42);
+    fn paintInput(e: *const Edit, p: *Pass, field: rl.Rectangle, size: f32) void {
         if (p.font != null) {
             const font = art.data;
-            rl.drawRectangleRec(field, if (e.all) ui.active_row else ui.row_fill);
-            rl.drawRectangleLinesEx(field, 1, ui.moss_ink);
-            const size = 24;
+            ui.fieldFrame(field, if (e.valid()) .typing else .invalid, false);
+            const long = e.field.kind == .prose;
             const value = e.bytes.constSlice();
             var rows: dialogue.WrappedRows = undefined;
             var lines = if (long) dialogue.wrap(font, value, size, field.width - 24, &rows) else rows[0..1];
@@ -1233,25 +1344,47 @@ const Edit = struct {
                 if (@intFromPtr(line.ptr) - @intFromPtr(value.ptr) > e.cursor) break;
                 active = i;
             }
-            p.clip(field);
+            p.clip(hud.outset(field, -4));
             var buf: dialogue.TextBuffer = undefined;
             const first = active -| 7;
             for (lines[first..][0..@min(8, lines.len - first)], first..) |line, i| {
                 const at = @intFromPtr(line.ptr) - @intFromPtr(value.ptr);
-                const y = field.y + 8 + @as(f32, @floatFromInt(i - first)) * 28;
+                const y = if (!long) ui.middleY(field, size) else field.y + 8 + @as(f32, @floatFromInt(i - first)) * 28;
                 const base = field.x + 10;
                 const cursor_x = if (i == active) hud.width(font, hud.copyText(&buf, line[0..@min(line.len, e.cursor - at)]), size, 0) else 0;
                 const x = if (long) base else base - @max(0, cursor_x - field.width + 22);
-                ui.text(font, hud.copyText(&buf, line), x, y, size, ui.pen);
-                if (i == active and !e.all) rl.drawRectangleRec(R(x + cursor_x + 1, y, 2, 26), ui.moss_ink);
+                const shown = hud.copyText(&buf, line);
+                if (e.all) hud.rect(x, y, hud.width(font, shown, size, 0), size + 2, ui.moss_ink);
+                ui.text(font, shown, x, y, size, if (e.all) ui.forest else ui.pen);
+                if (i == active and !e.all) ui.caret(x + cursor_x, y, size + 2);
             }
             p.unclip();
         }
+    }
+
+    fn paint(e: *const Edit, p: *Pass, l: Layout) void {
+        const long = e.field.kind == .prose;
+        const panel = l.modal(@min(700, l.bounds.width - 60), if (long) 398 else 196);
+        p.panel(panel);
+        p.text(switch (e.field.kind) {
+            .name => "Edit name",
+            .speaker => "Edit speaker name",
+            .prose => "Edit dialogue text",
+            .choice => "Edit response",
+            .title => "Edit title",
+            .background_top => "Top gradient color",
+            .background_bottom => "Bottom gradient color",
+        }, R(panel.x + 22, panel.y + 15, panel.width - 44, 38), 29, ui.pen);
+        const field = R(panel.x + 22, panel.y + 63, panel.width - 44, if (long) 246 else 42);
+        e.paintInput(p, field, 24);
         const footer = R(panel.x + 22, panel.y + panel.height - 54, panel.width - 44, row_height);
         const apply = comptime editor_input.Chord.hint(.{ .key = .enter }) ++ " Apply";
-        const long_apply = comptime editor_input.Chord.hint(.{ .key = .enter, .ctrl = true }) ++ " Apply";
+        const long_apply = comptime editor_input.Chord.hint(.{ .key = .enter }) ++ " New line    " ++ editor_input.Chord.hint(.{ .key = .enter, .ctrl = true }) ++ " Apply";
         const valid_text = e.valid();
-        p.text(if (!valid_text) "Use #RRGGBB" else if (long) long_apply else apply, cell(footer, 2, 0), 18, if (valid_text) muted_ink else error_ink);
+        if (e.bytes.len == e.limit() and !isBackground(e.field)) {
+            p.text("Text limit reached", R(field.x, field.y + field.height + 5, field.width, 20), Size.caption, ui.warn);
+        }
+        p.text(if (!valid_text) "Use #RRGGBB" else if (long) long_apply else apply, cell(footer, 2, 0), Size.small, if (valid_text) ui.muted else ui.warn);
         p.button(cell(footer, 4, 2), "Cancel", .dismiss, false);
         p.button(cell(footer, 4, 3), "Apply", if (valid_text) .apply_text else null, true);
     }
@@ -1271,9 +1404,7 @@ fn settleLabel(buffer: *SettleLabel, ms: u16) []const u8 {
     return if (ms == 0) "Immediate" else std.fmt.bufPrint(buffer, "{d} ms", .{ms}) catch unreachable;
 }
 
-fn pressed(key: rl.KeyboardKey) bool {
-    return rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key);
-}
+const pressed = editor_input.typingKey;
 
 fn isBackground(field: Field) bool {
     return field.kind == .background_top or field.kind == .background_bottom;
@@ -1407,6 +1538,69 @@ test "authoring a location conversation is undoable with the placement's rename"
     _ = try e.redo();
     _ = try e.redo();
     try std.testing.expectEqualStrings("bridge", e.map.script.triggers.items[0].location.items());
+}
+
+test "script pickers reveal the current row, filter and choose without changing a link during navigation" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const data = &e.map.script;
+    const root = try data.addLine(0);
+    var last: Id = 0;
+    for (0..18) |i| {
+        last = try data.addLine(root);
+        data.lines.items[i + 1].name = script.label(if (i < 2) "River" else "Hill");
+    }
+    data.lines.items[0].next = last;
+    var s = Workspace{};
+    s.show(&e);
+    const view = hud.View.fromPixels(@import("menu.zig").min_window);
+    const layout = Layout.init(view);
+    const pick = Pick{ .kind = .branch };
+    try s.apply(&e, .{ .pick = pick });
+    var pass = Pass{ .view = view, .pointer = .init(0, 0), .nav = .{} };
+    s.paintPicker(&e.map, &pass, layout, pick);
+    try std.testing.expectEqual(@as(usize, 19), s.pick_focus.?.index);
+    try std.testing.expect(s.pick_focus.?.first > 0);
+    pass.nav = .{ .menu = .{ .up = true } };
+    s.paintPicker(&e.map, &pass, layout, pick);
+    try std.testing.expectEqual(@as(usize, 18), s.pick_focus.?.index);
+    try std.testing.expectEqual(last, data.line(root).?.next);
+    try s.apply(&e, .dismiss);
+    try std.testing.expect(s.picker == null and !e.dirty);
+    try s.apply(&e, .{ .pick = pick });
+    s.query = Edit.init(.{ .kind = .name }, "missing");
+    pass.nav = .{ .menu = .{ .confirm = true } };
+    s.paintPicker(&e.map, &pass, layout, pick);
+    try std.testing.expect(pass.command == null);
+    s.query = Edit.init(.{ .kind = .name }, "RIV");
+    pass.nav = .{ .menu = .{ .down = true, .confirm = true } };
+    s.paintPicker(&e.map, &pass, layout, pick);
+    const second = data.lines.items[2].id;
+    try std.testing.expectEqual(second, pass.command.?.value);
+    try s.apply(&e, pass.command.?);
+    try std.testing.expectEqual(second, data.line(root).?.next);
+    _ = try e.undo();
+    try std.testing.expectEqual(last, data.line(root).?.next);
+}
+
+test "trigger picker handles a non-searchable list and only commits on confirmation" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var s = Workspace{ .open = true, .page = .triggers };
+    try s.apply(&e, .add);
+    try s.apply(&e, .add_action);
+    const pick = Pick{ .kind = .action_kind };
+    try s.apply(&e, .{ .pick = pick });
+    const view = hud.View.fromPixels(hud.View.reference);
+    var pass = Pass{ .view = view, .pointer = .init(0, 0), .nav = .{ .end = true } };
+    s.paintPicker(&e.map, &pass, Layout.init(view), pick);
+    try std.testing.expect(pass.command == null);
+    try std.testing.expectEqual(@intFromEnum(script.ActionKind.open_dialog), s.currentValue(&e.map, pick).?);
+    pass.nav = .{ .menu = .{ .confirm = true } };
+    s.paintPicker(&e.map, &pass, Layout.init(view), pick);
+    try s.apply(&e, pass.command.?);
+    const kinds = std.enums.values(script.ActionKind);
+    try std.testing.expectEqual(@intFromEnum(kinds[kinds.len - 1]), s.currentValue(&e.map, pick).?);
 }
 
 test "the script workspace fits its controls at the minimum window size" {

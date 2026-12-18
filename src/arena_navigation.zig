@@ -1,7 +1,9 @@
 const std = @import("std");
 const arena = @import("arena.zig");
+const arena_bits = @import("arena_bits.zig");
 const calc = @import("calc.zig");
 const foes = @import("foe_kind.zig");
+const masonry = @import("masonry.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const wood = @import("trunks.zig");
@@ -15,7 +17,6 @@ const Interval = arena.Interval;
 const Tree = wood.Tree;
 const distXZ = calc.distXZ;
 const distSquaredXZ = calc.distSquaredXZ;
-const closestPointXZ = calc.closestPointXZ;
 const actor_radius = arena.actor_radius;
 const touch_eps = arena.touch_eps;
 const segmentNear = arena.segmentNear;
@@ -128,7 +129,7 @@ pub const Navigation = struct {
         var best = std.math.inf(f32);
         var candidates = layout.treesNear(from, target, actor_radius);
         while (candidates.next()) |i| {
-            if (layout.buried_trunks.isSet(i)) continue;
+            if (arena_bits.isSet(&layout.buried_trunks.masks, i)) continue;
             const t = layout.trees.constSlice()[i];
             if (!crossesTrunk(from, target, t)) continue;
             const d = distSquaredXZ(from, v(t.x, 0, t.z));
@@ -144,12 +145,12 @@ pub const Navigation = struct {
         const r = t.footRadius() / wood.apothem_ratio + actor_radius + trunk_margin;
         if (d < trunk_centered) return v(from.x + r, 0, from.z);
         const side: f32 = if (cx * (target.z - from.z) - cz * (target.x - from.x) >= 0) 1 else -1;
-        if (d <= r + trunk_graze) return v(from.x - side * cz / d * trunk_sidestep, 0, from.z + side * cx / d * trunk_sidestep);
+        const left = calc.leftXZ(v(cx, 0, cz));
+        if (d <= r + trunk_graze) return v(from.x + side * left.x / d * trunk_sidestep, 0, from.z + side * left.z / d * trunk_sidestep);
         const angle = side * std.math.asin(r / d);
         const reach = @sqrt(d * d - r * r) + trunk_overshoot;
-        const ux = (cx * @cos(angle) - cz * @sin(angle)) / d;
-        const uz = (cx * @sin(angle) + cz * @cos(angle)) / d;
-        return v(from.x + ux * reach, 0, from.z + uz * reach);
+        const tangent = masonry.Turn.undo(.{ .c = @cos(angle), .s = @sin(angle) }, cx, cz);
+        return v(from.x + tangent.x / d * reach, 0, from.z + tangent.y / d * reach);
     }
 
     pub fn pursuitTarget(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, ladders: bool, pursuit: ?*Pursuit) V {
@@ -217,7 +218,7 @@ pub const Navigation = struct {
     }
 
     fn routeAroundBlocks(self: *Navigation, layout: *const Layout, ground: *const terrain.Ground, from: V, to: V, clear_height: bool) V {
-        if (clear_height and clearWalkAbove(layout, from, to, null, actor_radius)) return to;
+        if (clear_height and clearWalkAbove(layout, from, to, .{}, actor_radius)) return to;
         if (self.routes_dirty) {
             self.routes.deinit();
             if (Routes.build(layout)) |routes| {
@@ -245,42 +246,37 @@ pub const Navigation = struct {
 
 };
 
-pub fn crossesCircle(a: V, b: V, x: f32, z: f32, radius: f32) bool {
-    const center = v(x, 0, z);
-    return distSquaredXZ(closestPointXZ(a, b, center, 0, 1), center) < radius * radius;
-}
-
 pub fn clearWalkIn(c: *const Layout, a: V, b: V) bool {
-    return clearWalk(c, a, b, null, actor_radius, .all);
+    return clearWalk(c, a, b, .{}, actor_radius, .all);
 }
 
-pub fn clearWalkAbove(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32) bool {
-    return clearWalk(c, a, b, deck, radius, .level_only);
+pub fn clearWalkAbove(c: *const Layout, a: V, b: V, stance: arena.Stance, radius: f32) bool {
+    return clearWalk(c, a, b, stance, radius, .level_only);
 }
 
-fn clearWalk(c: *const Layout, a: V, b: V, deck: ?f32, radius: f32, ruins: enum { all, level_only }) bool {
+fn clearWalk(c: *const Layout, a: V, b: V, stance: arena.Stance, radius: f32, ruins: enum { all, level_only }) bool {
     if (@min(a.z, b.z) > c.solids_front + radius) return true;
     // Allow an actor touching a prop to walk away along its tangent.
     const r = radius - touch_eps;
-    for (c.braziers.constSlice()) |bowl| {
+    for (c.braziers.constSlice()) |*bowl| {
         const reach = bowl.radius + r;
-        if (bowl.blocksWalkAbove(deck) and segmentNear(a, b, bowl.contact.x, bowl.contact.z, reach, reach) and crossesCircle(a, b, bowl.contact.x, bowl.contact.z, reach)) return false;
+        if (segmentNear(a, b, bowl.contact.x, bowl.contact.z, reach, reach) and calc.segmentCrossesXZ(a, b, bowl.contact, reach) and bowl.blocksWalk(stance)) return false;
     }
     const BlockCheck = struct {
         layout: *const Layout,
         from: V,
         to: V,
-        deck: ?f32,
+        stance: arena.Stance,
         radius: f32,
         level_only: bool,
 
         fn hit(check: @This(), i: usize) bool {
-            if (check.level_only and check.layout.uneven_ruin_blocks.isSet(i)) return false;
+            if (check.level_only and arena_bits.isSet(&check.layout.uneven_ruin_blocks.masks, i)) return false;
             const box = check.layout.blocks.constSlice()[i];
-            return arena.blocksAboveDeck(box.top, check.deck) and crossesBox(check.from, check.to, box, check.radius);
+            return crossesBox(check.from, check.to, box, check.radius) and check.stance.meets(box.top, box.x, box.z);
         }
     };
-    const check = BlockCheck{ .layout = c, .from = a, .to = b, .deck = deck, .radius = r, .level_only = ruins == .level_only };
+    const check = BlockCheck{ .layout = c, .from = a, .to = b, .stance = stance, .radius = r, .level_only = ruins == .level_only };
     return !c.anyBlockNear(a, b, r, check, BlockCheck.hit);
 }
 
@@ -291,7 +287,7 @@ fn crossesBox(a: V, b: V, box: arena.Block, radius: f32) bool {
     if (wide.footprint(a, b, box, radius, 0) or deep.footprint(a, b, box, 0, radius)) return true;
     for ([_]f32{ -box.w, box.w }) |lx| for ([_]f32{ -box.d, box.d }) |lz| {
         const corner = box.world(lx, lz);
-        if (crossesCircle(a, b, corner.x, corner.y, radius)) return true;
+        if (calc.segmentCrossesXZ(a, b, v(corner.x, 0, corner.y), radius)) return true;
     };
     return false;
 }
@@ -322,7 +318,7 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
         if (span.landed()) continue;
         const center = span.trunkCenter();
         const reach = span.half_width + radius;
-        if (segmentNear(a, b, center.x, center.z, reach, reach) and crossesCircle(a, b, center.x, center.z, reach))
+        if (segmentNear(a, b, center.x, center.z, reach, reach) and calc.segmentCrossesXZ(a, b, center, reach))
             return .{ .x = center.x, .z = center.z, .w = reach, .d = span.half_width, .top = center.y + span.run, .turn = span.turn };
     }
     for (c.gates.constSlice()) |gate| {
@@ -340,7 +336,7 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
     if (c.uneven_ruins.count() == 0) return null;
     var nearby_ruins = c.ruinsNear(a, b, radius);
     while (nearby_ruins.next()) |i| {
-        if (!c.uneven_ruins.isSet(i)) continue;
+        if (!arena_bits.isSet(&c.uneven_ruins.masks, i)) continue;
         const ruin = &c.ruins.constSlice()[i];
         const box = ruin.bounds;
         var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
@@ -356,7 +352,7 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
 }
 
 fn clearRaisedLeg(c: *const Layout, ground: *const terrain.Ground, a: V, b: V) bool {
-    return clearWalkAbove(c, a, b, null, actor_radius) and ground.direct(.{ a.x, a.y, a.z }, .{ b.x, b.z }) and raisedObstruction(c, ground, a, b) == null;
+    return clearWalkAbove(c, a, b, .{}, actor_radius) and ground.direct(.{ a.x, a.y, a.z }, .{ b.x, b.z }) and raisedObstruction(c, ground, a, b) == null;
 }
 
 fn raisedDetour(c: *const Layout, ground: *const terrain.Ground, from: V, to: V, box: arena.Block) ?V {
@@ -439,11 +435,38 @@ pub const Routes = struct {
     // Shortest walk between every pair of waypoints, one row per waypoint.
     between: []f32 = &.{},
     distances: []f32 = &.{},
+    tails: []f32 = &.{},
     candidates: []Candidate = &.{},
     goals: [foes.slots]?Goal = @splat(null),
     queries: u64 = 0,
 
-    const Goal = struct { x: f32, z: f32, used: u64 };
+    const Goal = struct {
+        x: f32,
+        z: f32,
+        used: u64,
+
+        const Fill = struct {
+            graph: *const Routes,
+            layout: *const Layout,
+            to: V,
+            dist: []f32,
+
+            fn tails(fill: *const Fill, first: usize, end: usize) void {
+                for (fill.graph.points[first..end], fill.graph.tails[first..end]) |p, *tail| {
+                    tail.* = if (clearWalkIn(fill.layout, p, fill.to)) distXZ(p, fill.to) else std.math.inf(f32);
+                }
+            }
+
+            // `between` is symmetric once mirrored, so each goal distance reads its own row.
+            fn rows(fill: *const Fill, first: usize, end: usize) void {
+                for (first..end) |i| {
+                    var best = std.math.inf(f32);
+                    for (fill.graph.betweenRow(i), fill.graph.tails) |via, tail| best = @min(best, via + tail);
+                    fill.dist[i] = best;
+                }
+            }
+        };
+    };
 
     const Candidate = struct {
         length: f32,
@@ -498,6 +521,7 @@ pub const Routes = struct {
         const n = graph.points.len;
         graph.between = try gpa.alloc(f32, n * n);
         graph.distances = try gpa.alloc(f32, n * graph.goals.len);
+        graph.tails = try gpa.alloc(f32, n);
         graph.candidates = try gpa.alloc(Candidate, n);
         const edges = Edges{ .graph = &graph, .layout = c };
         if (n >= Edges.parallel_min) workers.split(n, 16, &edges, Edges.fill) else edges.fill(0, n);
@@ -534,6 +558,7 @@ pub const Routes = struct {
         gpa.free(graph.points);
         gpa.free(graph.between);
         gpa.free(graph.distances);
+        gpa.free(graph.tails);
         gpa.free(graph.candidates);
     }
 
@@ -554,14 +579,11 @@ pub const Routes = struct {
             }
         }
         graph.goals[slot] = .{ .x = to.x, .z = to.z, .used = graph.queries };
-        const dist = graph.goalRow(slot);
-        @memset(dist, std.math.inf(f32));
-        for (graph.points, 0..) |p, q| {
-            if (!clearWalkIn(c, p, to)) continue;
-            const tail = distXZ(p, to);
-            for (dist, graph.betweenRow(q)) |*d, via| d.* = @min(d.*, via + tail);
-        }
-        return dist;
+        const goal = Goal.Fill{ .graph = graph, .layout = c, .to = to, .dist = graph.goalRow(slot) };
+        const n = graph.points.len;
+        if (n >= Edges.parallel_min) workers.split(n, 32, &goal, Goal.Fill.tails) else goal.tails(0, n);
+        if (n >= Edges.parallel_min) workers.split(n, 32, &goal, Goal.Fill.rows) else goal.rows(0, n);
+        return goal.dist;
     }
 };
 
@@ -575,7 +597,7 @@ fn crossesTrunk(a: V, b: V, t: Tree) bool {
     for (0..wood.rim.len) |i| {
         const p = t.rimPoint(i);
         const q = t.rimPoint(i + 1);
-        if (crossesCircle(a, b, p.x, p.z, pad) or crossesCircle(p, q, a.x, a.z, pad) or crossesCircle(p, q, b.x, b.z, pad)) return true;
+        if (calc.segmentCrossesXZ(a, b, p, pad) or calc.segmentCrossesXZ(p, q, a, pad) or calc.segmentCrossesXZ(p, q, b, pad)) return true;
     }
     return false;
 }
@@ -937,8 +959,7 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
         for (scene.navigation.routes.points, pairs[i * n ..][0..n]) |p, cost| {
             if (clearWalkIn(scene.loaded_layout, p, outside)) expected = @min(expected, cost + distXZ(p, outside));
         }
-        if (std.math.isInf(expected)) try std.testing.expect(std.math.isInf(actual)) else
-            try std.testing.expectApproxEqAbs(expected, actual, 0.0001);
+        try std.testing.expectEqual(expected, actual);
     }
     try std.testing.expect(inner.ptr != outer.ptr);
     try std.testing.expect(inner.ptr == scene.navigation.routes.toGoal(scene.loaded_layout, inside).ptr);

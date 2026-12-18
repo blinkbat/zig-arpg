@@ -37,11 +37,12 @@ void main() {
     color += previewLampPower * fireColor * spill * spill * max(0.0, dot(normal, delta * inversesqrt(max(0.0001, dot(delta,delta)))));
     int material = bandMaterial(band);
     int part = materialPart(material);
+    vec4 patternUV = patternFootprint(part, band, paperUV, surface, normal, restPattern);
     discardSacBack(part);
     if (part == bloatEyePart) color = pigment;
     int cover = part >= 0 ? partTraits[part].cover : -1;
-    if (cover >= 0) color = groundCover(cover, surface.xz) * shade;
-    else color = partMaterial(color, material, band, paperUV, surface, normal, bandLocal(paperUV, band), restPattern);
+    if (cover >= 0) color = groundCover(cover, patternUV) * shade;
+    else color = partMaterial(color, material, part, patternUV, surface, normal, bandLocal(paperUV, band));
     color = litMaterial(color, color, part, band, pigment, paperUV, normal, materialFinish(material),
                         PartLight(viewDir, keyLight, vec3(1), vec3(0.85, 0.92, 1.0), delta, vec3(0.97, 0.89, 0.98), lanternEnabled ? previewLampReach : 0.0, false));
     finalColor = vec4(color + rim * (0.35 + 0.65 * pigment), opacity);

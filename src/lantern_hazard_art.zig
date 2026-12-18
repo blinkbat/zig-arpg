@@ -1,0 +1,772 @@
+const std = @import("std");
+const rl = @import("raylib");
+const arena = @import("arena.zig");
+const art = @import("art.zig");
+const calc = @import("calc.zig");
+const canvas = @import("canvas.zig");
+const effects_art = @import("effects_art.zig");
+const game = @import("game.zig");
+const hazards = @import("lantern_hazards.zig");
+const lantern = @import("mother_lantern.zig");
+const paper = @import("paper.zig");
+const grove = @import("grove.zig");
+const scenery = @import("scenery.zig");
+const vision = @import("vision.zig");
+const wardrobe = @import("wardrobe.zig");
+
+const V = rl.Vector3;
+const v = V.init;
+const Color = rl.Color;
+const Region = effects_art.Region;
+const Gob = hazards.Gob;
+const Puddle = hazards.Puddle;
+const Thread = hazards.Thread;
+const f = @import("masonry.zig").number;
+const tau = std.math.tau;
+const lerp = std.math.lerp;
+
+const strand_top: f32 = 4.6;
+const strand_rest: f32 = 0.06;
+const clump = 3;
+const clump_reach: f32 = 0.54;
+const drop_gap: f32 = 0.68;
+const creep: f32 = 0.035;
+const drop_count: usize = @intFromFloat(@ceil((strand_top + creep * (Thread.fall + Thread.hang)) / drop_gap));
+const damp_reach: f32 = Thread.thickness + arena.actor_radius;
+const holds = 5;
+const brim = struct {
+    const high: f32 = 1.55;
+    const reach: f32 = 0.56;
+};
+const silk_tone: u24 = 0xe1dfcf;
+const puddle_height: f32 = 0.45;
+const acid_tone: u24 = 0x86a01c;
+const scorch_tone: u24 = 0x0c0b08;
+const steam_tone: u24 = 0xa9b196;
+const sludge_tone: u24 = 0x10140a;
+const boils = 17;
+const spatter = 5;
+const splash_drops = 16;
+const splash_time: f32 = 0.55;
+const plumes = 16;
+const steam_rise: f32 = 2;
+
+pub const max_glows = game.hazard_model.Hazards.gob_capacity + game.hazard_model.Hazards.puddle_capacity;
+pub const Glows = std.BoundedArray(lantern.Glow, max_glows);
+
+fn puddleTone(color: u24) u24 {
+    const gray = calc.toByte(@import("render_target.zig").luma(wardrobe.hexColor(color, 255)));
+    return wardrobe.blendHex(color, wardrobe.hexOf(Color.init(gray, gray, gray, 255)), 0.28);
+}
+
+// Goo is its own light, so it shows past night sight like the lantern that made it.
+fn shownAt(g: *const game.Game, at: V, opacity: f32, fade: ?*const vision.TerrainFade, area: *arena.Arena) f32 {
+    if (opacity == 0) return 0;
+    const seen = effects_art.visibleOpacity(g, at, opacity, fade, area);
+    if (seen == opacity) return opacity;
+    return @max(seen, opacity * g.glowSeen(at, area));
+}
+
+pub const Visibility = struct {
+    const Lit = struct { shown: f32, color: u24 };
+    pixel: f32 = 0,
+    gobs: [hazards.Hazards.gob_capacity]Lit = undefined,
+    puddles: [hazards.Hazards.puddle_capacity]Lit = undefined,
+
+    pub fn prepare(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) Visibility {
+        var result = Visibility{};
+        for (g.hazards.gobs.constSlice(), 0..) |gob, i| result.gobs[i] = .{
+            .shown = shownAt(g, gob.pos(), gob.shown(), fade, area),
+            .color = area.cuts().dyed(gob.fitting, .lantern_bulbs, looks),
+        };
+        for (g.hazards.puddles.constSlice(), 0..) |puddle, i| result.puddles[i] = .{
+            .shown = shownAt(g, puddle.pos, puddle.shown(), fade, area),
+            .color = puddleTone(area.cuts().dyed(puddle.fitting, .lantern_bulbs, looks)),
+        };
+        return result;
+    }
+};
+
+pub fn glows(g: *const game.Game, visibility: *const Visibility) Glows {
+    var out = Glows{};
+    for (g.hazards.gobs.constSlice(), 0..) |gob, i| {
+        const at = gob.pos();
+        const lit = visibility.gobs[i];
+        const power = 4.5 * lit.shown;
+        if (power > 0) out.appendAssumeCapacity(.{ .at = at, .color = lit.color, .power = power, .reach = 4, .halo = 0.3 });
+    }
+    for (g.hazards.puddles.constSlice(), 0..) |puddle, i| {
+        const lit = visibility.puddles[i];
+        const power = (1.2 + 0.2 * @sin(g.time * 3.1 + puddle.seed)) * lit.shown;
+        if (power > 0) out.appendAssumeCapacity(.{ .at = puddle.pos.add(v(0, puddle_height, 0)), .color = lit.color, .power = power, .reach = 3.6, .halo = 0 });
+    }
+    return out;
+}
+
+const Ink = struct {
+    pixel: f32,
+    color: u24,
+    acid: u24 = acid_tone,
+    forward: V,
+    across: V,
+
+    fn at(ink: Ink, level: f32, alpha: f32) Color {
+        return wardrobe.hexColor(lantern.glowColor(ink.color, level), calc.toByte(alpha));
+    }
+
+    // Goo is her light gone sour.
+    fn bile(ink: Ink, level: f32, alpha: f32) Color {
+        return wardrobe.hexColor(lantern.glowColor(wardrobe.blendHex(ink.color, ink.acid, 0.5), level), calc.toByte(alpha));
+    }
+
+    fn sludge(ink: Ink, heat: f32, alpha: f32) Color {
+        return wardrobe.hexColor(wardrobe.blendHex(sludge_tone, wardrobe.blendHex(ink.color, ink.acid, 0.7), heat), calc.toByte(alpha));
+    }
+
+    // Clear slime lends her light only a little of its color.
+    fn silk(ink: Ink, level: f32, alpha: f32) Color {
+        return wardrobe.hexColor(paper.tintHex(wardrobe.blendHex(silk_tone, ink.color, 0.22), level), calc.toByte(alpha));
+    }
+};
+
+pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const Visibility, area: *arena.Arena, forward: V, region: ?*const Region) void {
+    const h = &g.hazards;
+    const breaching = for (area.dropBoulders()) |*boulder| {
+        if (breach(boulder) > 0) break true;
+    } else false;
+    if (!breaching and h.gobs.len + h.puddles.len + h.threads.len == 0 and h.held == 0) return;
+    canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
+    defer canvas.texCoord(0, 0);
+    const ink = Ink{ .color = actors.goo, .pixel = visibility.pixel, .forward = forward, .across = effects_art.facing(forward).x };
+    if (breaching) for (area.dropBoulders(), actors.boulderPoses()) |*boulder, pose| {
+        const heat = breach(boulder) * pose.opacity;
+        const box = boulder.prop.box;
+        if (heat == 0 or !effects_art.reachesRegion(region, .{ .center = v(box.x, 0.5 * (box.bottom + box.top), box.z), .radius = 1.6 * (box.top - box.bottom) })) continue;
+        for (0..scenery.fissuresShown(boulder.brittle, boulder.cracks)) |line| {
+            scenery.fissure(boulder.seed, boulder.round, line, BreachSink{ .placing = boulder.placing, .model = pose.transform.?, .heat = heat, .ink = ink });
+        }
+    };
+    var pool = ink;
+    pool.acid = puddleTone(ink.acid);
+    inline for (.{ .surface, .steam }) |pass| {
+        for (h.puddles.constSlice(), 0..) |puddle, i| {
+            const lit = visibility.puddles[i];
+            if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = puddle.pos.add(v(0, 0.5 * steam_rise, 0)), .radius = Puddle.radius + steam_rise })) continue;
+            pool.color = lit.color;
+            if (pass == .surface) drawPuddle(puddle, g.time, lit.shown, pool, area) else drawSteam(puddle, g.time, lit.shown, pool);
+        }
+    }
+    for (h.gobs.constSlice(), 0..) |gob, i| {
+        const at = gob.pos();
+        const lit = visibility.gobs[i];
+        if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = at, .radius = 1.6 })) continue;
+        var spit = ink;
+        spit.color = lit.color;
+        drawGob(gob, lit.shown, spit);
+    }
+    for (h.threads.constSlice()) |thread| {
+        const tall = 0.5 * strand_top;
+        if (!effects_art.reachesRegion(region, .{ .center = thread.pos.add(v(0, tall, 0)), .radius = tall + 0.6 })) continue;
+        const shown = effects_art.visibleOpacity(g, thread.pos, thread.shown(), actors.fade, area);
+        if (shown > 0) drawThread(thread, g.time, shown, ink, area);
+    }
+    if (h.held > 0) drawBonds(h, g.pos, g.time, ink);
+}
+
+// Her flash stays in a fresh crack for a moment.
+fn breach(boulder: *const arena.DropBoulder) f32 {
+    return if (boulder.cracks == 0) 0 else 1 - calc.ease(boulder.crack_age, 0.15, 1.5);
+}
+
+const BreachSink = struct {
+    placing: grove.Placing,
+    model: rl.Matrix,
+    heat: f32,
+    ink: Ink,
+
+    pub fn seam(s: BreachSink, piece: scenery.Seam) void {
+        for ([_]struct { spread: f32, level: f32, alpha: f32 }{ .{ .spread = 2.6, .level = 0.6, .alpha = 0.4 }, .{ .spread = 1.2, .level = 1, .alpha = 1 } }, 1..) |glow, layer| {
+            var q = piece.quad(glow.spread, (1 + 0.6 * f(layer)) * scenery.fissure_lift);
+            for (&q) |*p| p.* = rl.math.vector3Transform(s.placing.apply(p.*), s.model);
+            const color = s.ink.at(glow.level, glow.alpha * s.heat);
+            canvas.quad(q[0], q[1], q[2], q[3], color);
+        }
+    }
+};
+
+const rim_sides = 24;
+
+fn rim(puddle: Puddle, share: f32, clock: f32, lift: f32, area: *arena.Arena) [rim_sides]V {
+    var points: [rim_sides]V = undefined;
+    for (&points, 0..) |*at, i| {
+        const angle = tau * f(i) / rim_sides;
+        const lobes = 0.07 * @sin(3 * angle + puddle.seed) + 0.05 * @sin(5 * angle - 2 * puddle.seed) + 0.03 * @sin(8 * angle + 3 * puddle.seed) + 0.025 * @sin(4 * angle + 5 * clock);
+        const reach = puddle.size() * share * (0.96 + lobes);
+        const x = puddle.pos.x + @sin(angle) * reach;
+        const z = puddle.pos.z + @cos(angle) * reach;
+        at.* = v(x, area.floorAt(x, z) + lift, z);
+    }
+    return points;
+}
+
+fn fill(center: V, points: []const V, middle: Color, edge: Color) void {
+    rl.gl.rlBegin(rl.gl.rl_triangles);
+    defer rl.gl.rlEnd();
+    for (points, 0..) |a, i| {
+        paper.colorVertex(center, middle);
+        paper.colorVertex(a, edge);
+        paper.colorVertex(points[(i + 1) % points.len], edge);
+    }
+}
+
+fn band(inner: []const V, outer: []const V, near: Color, far: Color) void {
+    rl.gl.rlBegin(rl.gl.rl_triangles);
+    defer rl.gl.rlEnd();
+    for (0..inner.len) |i| {
+        const k = (i + 1) % inner.len;
+        for ([_]struct { V, Color }{ .{ inner[i], near }, .{ outer[i], far }, .{ outer[k], far }, .{ inner[i], near }, .{ outer[k], far }, .{ inner[k], near } }) |corner| paper.colorVertex(corner[0], corner[1]);
+    }
+}
+
+fn drawPuddle(puddle: Puddle, clock: f32, shown: f32, ink: Ink, area: *arena.Arena) void {
+    const pulse = 0.5 + 0.5 * @sin(clock * 3.1 + puddle.seed);
+    const skin = rim(puddle, 1, clock, 0.012, area);
+    const scorch = rim(puddle, 1.2, 0, 0.010, area);
+    const lip = rim(puddle, 0.9, clock, 0.016, area);
+    const core = rim(puddle, 0.6, 1.7 * clock + 2, 0.020, area);
+    const center = v(puddle.pos.x, area.floorAt(puddle.pos.x, puddle.pos.z) + 0.022, puddle.pos.z);
+    const char = wardrobe.hexColor(scorch_tone, calc.toByte(0.75 * shown));
+    band(&skin, &scorch, char, rl.colorAlpha(char, 0));
+    band(&lip, &skin, ink.sludge(0.16, 0.97 * shown), ink.sludge(0.6, 0.97 * shown));
+    fill(center, &lip, ink.sludge(0.26, 0.97 * shown), ink.sludge(0.16, 0.97 * shown));
+    fill(center, &core, ink.sludge(0.31 + 0.14 * pulse, 0.9 * shown), ink.sludge(0.16, 0));
+    for (0..boils) |i| drawBoil(Boil.of(puddle, i, clock), center.y, shown, ink);
+    if (puddle.age < splash_time) drawSplash(puddle, center, shown, ink);
+}
+
+// A bubble swells out of a new spot each time round, bursts and throws its skin into the air.
+const Boil = struct {
+    const bursts_at: f32 = 0.66;
+
+    at: V,
+    size: f32,
+    phase: f32,
+    grain: usize,
+
+    fn of(puddle: Puddle, i: usize, clock: f32) Boil {
+        const turns = clock * lerp(1.1, 2.1, calc.scatter(i + 11)) + 7 * calc.scatter(i + 29) + puddle.seed;
+        const grain = 31 * i + 17 * @as(usize, @intFromFloat(@mod(turns, 997)));
+        const bearing = tau * calc.scatter(grain);
+        const spot = calc.scatter(grain + 13);
+        const size = lerp(0.05, 0.31, spot * spot);
+        const reach = @max(0, puddle.size() * 0.9 - size) * @sqrt(calc.scatter(grain + 7));
+        return .{
+            .at = puddle.pos.add(v(@sin(bearing) * reach, 0, @cos(bearing) * reach)),
+            .size = size,
+            .phase = turns - @floor(turns),
+            .grain = grain,
+        };
+    }
+};
+
+fn drawBoil(boil: Boil, surface: f32, shown: f32, ink: Ink) void {
+    const base = v(boil.at.x, surface, boil.at.z);
+    const burst = calc.ramp(boil.phase, Boil.bursts_at, 1);
+    if (burst == 0) {
+        const swell = calc.ease(boil.phase, 0, Boil.bursts_at);
+        const size = boil.size * swell * (1 + 0.1 * swell * @sin(46 * boil.phase + f(boil.grain)));
+        if (size < 0.01) return;
+        glob(base.add(v(0, 0.35 * size, 0)), size, v(0, 0, 0), f(boil.grain), ink.sludge(lerp(0.3, 1, swell * swell), shown), ink.forward);
+        return;
+    }
+    var rings: [3][10]V = undefined;
+    const reach = boil.size * (0.9 + 1.1 * burst);
+    for (&rings, [_]f32{ 0.6, 0.85, 1.05 }) |*ring, share| for (ring, 0..) |*at, i| {
+        const angle = tau * f(i) / ring.len;
+        at.* = base.add(v(@sin(angle) * reach * share, 0.004, @cos(angle) * reach * share));
+    };
+    const fade = shown * (1 - burst);
+    band(&rings[0], &rings[1], ink.bile(0.8, 0), ink.bile(0.8, 0.8 * fade));
+    band(&rings[1], &rings[2], ink.bile(0.8, 0.8 * fade), ink.bile(0.8, 0));
+    const toss = 0.16 + 1.7 * boil.size;
+    for (0..spatter) |i| {
+        const angle = tau * (f(i) + calc.scatter(boil.grain + i)) / spatter;
+        const out = boil.size * (0.5 + 1.5 * burst);
+        const up = 4 * toss * (0.6 + 0.4 * calc.scatter(boil.grain + i + 40)) * burst * (1 - burst);
+        glob(base.add(v(@sin(angle) * out, up, @cos(angle) * out)), (0.02 + 0.13 * boil.size) * (1 - 0.6 * burst), v(@sin(angle), 2 - 4 * burst, @cos(angle)), f(i), ink.bile(0.7, shown), ink.forward);
+    }
+}
+
+fn drawSplash(puddle: Puddle, center: V, shown: f32, ink: Ink) void {
+    const t = puddle.age / splash_time;
+    for (0..splash_drops) |i| {
+        const grain = i + @as(usize, @intFromFloat(100 * puddle.seed));
+        const angle = tau * (f(i) + 0.8 * calc.scatter(grain)) / splash_drops;
+        const speed = lerp(0.5, 1.5, calc.scatter(grain + 20));
+        const high = lerp(0.5, 1.3, calc.scatter(grain + 50));
+        const at = center.add(v(@sin(angle) * speed * t, 4 * high * t * (1 - t), @cos(angle) * speed * t));
+        const size = lerp(0.05, 0.12, calc.scatter(grain + 70)) * (1 - 0.5 * t);
+        glob(at, size, v(@sin(angle) * speed, 4 * high * (1 - 2 * t), @cos(angle) * speed), f(i), ink.bile(0.66, shown * (1 - calc.ease(t, 0.8, 1))), ink.forward);
+    }
+}
+
+// Scalding steam rolls off goo, thickest as it lands.
+fn drawSteam(puddle: Puddle, clock: f32, shown: f32, ink: Ink) void {
+    const surge = 1 - calc.ease(puddle.age, 0.2, 1.6);
+    for (0..plumes) |i| {
+        const turns = clock * lerp(0.42, 0.7, calc.scatter(i + 5)) + f(i) / plumes + puddle.seed;
+        const t = turns - @floor(turns);
+        const grain = 23 * i + 11 * @as(usize, @intFromFloat(@mod(turns, 997)));
+        const bearing = tau * calc.scatter(grain);
+        const reach = 0.75 * puddle.size() * @sqrt(calc.scatter(grain + 3));
+        const curl = 0.16 * t * @sin(5 * t + f(i));
+        const at = puddle.pos.add(v(@sin(bearing) * reach * (1 - 0.35 * t) + curl, 0.12 + steam_rise * t * (1 + 0.5 * surge), @cos(bearing) * reach * (1 - 0.35 * t) + 0.6 * curl));
+        const size = lerp(0.14, 0.52, @sqrt(t)) * (1 + 0.35 * surge);
+        steam(at, size, shown * calc.ease(t, 0, 0.14) * (1 - calc.ease(t, 0.3, 1)) * lerp(0.5, 0.75, surge), t, ink);
+    }
+}
+
+fn steam(at: V, size: f32, alpha: f32, cooled: f32, ink: Ink) void {
+    const hue = wardrobe.blendHex(wardrobe.blendHex(steam_tone, ink.color, 0.3), steam_tone, cooled);
+    halo_(at, size, wardrobe.hexColor(hue, calc.toByte(alpha)), ink);
+}
+
+fn glob(center: V, radius: f32, velocity: V, seed: f32, color: Color, forward: V) void {
+    effects_art.paintDroplet(center, radius, velocity, seed, color, forward);
+}
+
+fn halo_(at: V, size: f32, color: Color, ink: Ink) void {
+    const up = rl.math.vector3CrossProduct(ink.across, ink.forward).scale(size);
+    effects_art.paintHalo(at, ink.across.scale(size), up, color, ink.forward, null);
+}
+
+fn drawGob(gob: Gob, shown: f32, ink: Ink) void {
+    const tail = 7;
+    for (0..tail) |i| {
+        const back = tail - i;
+        var past = gob;
+        past.age -= 0.032 * f(back);
+        if (past.age <= 0) continue;
+        const cold = f(back) / (tail + 1);
+        const size = Gob.radius * lerp(0.8, 0.12, cold);
+        const drop = v(0.09 * @sin(gob.seed + 3 * f(back)), -0.03 * f(back), 0.09 * @cos(gob.seed + 5 * f(back)));
+        steam(past.pos().add(v(0, 0.5 * cold, 0)), Gob.radius * lerp(0.9, 1.7, cold), shown * 0.4 * (1 - cold), cold, ink);
+        glob(past.pos().add(drop), size, past.velocity(), gob.seed + f(back), ink.sludge(lerp(0.75, 0.2, cold), shown), ink.forward);
+    }
+    halo_(gob.pos(), 2.2 * Gob.radius, ink.bile(0.6, 0.35 * shown), ink);
+    const writhe = 1 + 0.12 * @sin(34 * gob.age + gob.seed);
+    glob(gob.pos(), Gob.radius * writhe, gob.velocity(), gob.seed, ink.bile(0.62, shown), ink.forward);
+    for (0..3) |i| {
+        const turn = 19 * gob.age + tau * f(i) / 3;
+        glob(gob.pos().add(v(@sin(turn), @cos(1.3 * turn), @cos(turn)).scale(0.7 * Gob.radius)), 0.4 * Gob.radius * writhe, gob.velocity(), f(i), ink.sludge(0.85, shown), ink.forward);
+    }
+}
+
+// One of a clump's fine lines. The first reaches the ground and the rest stop short at their own heights.
+const Line = struct {
+    root: V,
+    rest: f32,
+    phase: f32,
+    slack: f32,
+
+    fn of(thread: Thread, k: usize) Line {
+        const turn = thread.seed + f(k) * calc.golden_angle;
+        const grain = @as(usize, @intFromFloat(100 * thread.seed)) + 17 * k;
+        const reach = if (k == 0) 0 else lerp(0.36, clump_reach, calc.scatter(grain));
+        return .{
+            .root = thread.pos.add(v(@sin(turn) * reach, 0, @cos(turn) * reach)),
+            .rest = if (k == 0) strand_rest else lerp(0.35, 2.7, calc.scatter(grain + 5)),
+            .phase = thread.seed + 0.8 * f(k),
+            .slack = calc.ease(thread.gone orelse 0, 0, Thread.wither),
+        };
+    }
+
+    fn branch(l: Line, spine: Line, high: f32, low: f32, clock: f32) V {
+        const t = calc.ramp(high, low, strand_top);
+        return spine.at(high, clock).lerp(l.at(high, clock), t * (1.65 - 0.65 * t));
+    }
+
+    fn at(l: Line, high: f32, clock: f32) V {
+        const loose = 1 - high / strand_top;
+        const drift = 0.06 * loose * (1 + 2.4 * l.slack);
+        const curl = 0.28 * l.slack * loose;
+        return l.root.add(v(
+            drift * @sin(clock * 0.8 + l.phase + 1.2 * loose) + curl * @sin(l.phase),
+            high * (1 - 0.2 * l.slack * loose),
+            drift * @cos(clock * 0.6 + 2 * l.phase + 1.5 * loose) + curl * @cos(l.phase),
+        ));
+    }
+};
+
+const Stroke = struct {
+    inner: f32,
+    outer: f32,
+    coverage: f32,
+
+    fn init(width: f32, pixel: f32) Stroke {
+        const span = @max(width, pixel);
+        return .{ .inner = 0.5 * (span - pixel), .outer = 0.5 * (span + pixel), .coverage = width / span };
+    }
+
+    fn peak(s: Stroke, color: Color) Color {
+        var result = color;
+        result.a = calc.fadeByte(color.a, s.coverage);
+        return result;
+    }
+};
+
+fn transparent(color: Color) Color {
+    var result = color;
+    result.a = 0;
+    return result;
+}
+
+fn ribbon(a: V, b: V, left: V, right: V, a0: Color, b0: Color, a1: Color, b1: Color) void {
+    paper.colorVertex(a.add(left), a0);
+    paper.colorVertex(b.add(left), b0);
+    paper.colorVertex(b.add(right), b1);
+    paper.colorVertex(a.add(left), a0);
+    paper.colorVertex(b.add(right), b1);
+    paper.colorVertex(a.add(right), a1);
+}
+
+fn strand(a: V, b: V, width: f32, from: Color, to: Color, ink: Ink) void {
+    if (from.a == 0 and to.a == 0) return;
+    const stroke = Stroke.init(width, ink.pixel);
+    const side = b.subtract(a).crossProduct(ink.forward).normalize();
+    const inner = side.scale(stroke.inner);
+    const outer = side.scale(stroke.outer);
+    const ca = stroke.peak(from);
+    const cb = stroke.peak(to);
+    rl.gl.rlBegin(rl.gl.rl_triangles);
+    defer rl.gl.rlEnd();
+    if (stroke.inner > 0) ribbon(a, b, inner.scale(-1), inner, ca, cb, ca, cb);
+    if (ink.pixel > 0) {
+        ribbon(a, b, outer.scale(-1), inner.scale(-1), transparent(from), transparent(to), ca, cb);
+        ribbon(a, b, inner, outer, ca, cb, transparent(from), transparent(to));
+    }
+}
+
+fn tear(at: V, along: V, width: f32, length: f32, shown: f32, ink: Ink) void {
+    if (shown <= 0) return;
+    const radius = 0.7 * width;
+    const side = along.crossProduct(ink.forward).normalize().scale(@max(radius, ink.pixel));
+    const up = along.normalize().scale(@max(length, 4 * ink.pixel));
+    const outline = [_]V{ at.add(up.scale(0.66)), at.add(side), at.subtract(up.scale(0.34)), at.subtract(side) };
+    const edge = ink.silk(0.62, 0);
+    const lit = ink.silk(1.1, shown * radius / @max(radius, ink.pixel));
+    rl.gl.rlBegin(rl.gl.rl_triangles);
+    defer rl.gl.rlEnd();
+    for (outline, 0..) |p, i| {
+        paper.colorVertex(at, lit);
+        paper.colorVertex(p, edge);
+        paper.colorVertex(outline[(i + 1) % outline.len], edge);
+    }
+}
+
+fn drawThread(thread: Thread, clock: f32, shown: f32, ink: Ink, area: *arena.Arena) void {
+    const glint = thread.glinting();
+    const down = thread.dropped();
+    drawDamp(thread, lerp(1, 0.85, down) * shown, ink, area);
+    if (glint > 0) {
+        const run = calc.ramp(thread.age, 0, Thread.glint);
+        const line = Line.of(thread, 0);
+        const head = lerp(strand_top, strand_rest, run);
+        const light = glint * shown;
+        const steps = 8;
+        for (0..steps) |i| {
+            const from = @min(strand_top, head + 1.75 * f(i + 1) / steps);
+            const to = @min(strand_top, head + 1.75 * f(i) / steps);
+            if (to == from) break;
+            strand(line.at(from, clock), line.at(to, clock), 0.055, ink.silk(1, light * (1 - f(i + 1) / steps)), ink.silk(1, light * (1 - f(i) / steps)), ink);
+        }
+        tear(line.at(head, clock), v(0, 1, 0), 0.09, 0.24, light, ink);
+    }
+    if (down == 0) return;
+    const spine = Line.of(thread, 0);
+    for (0..clump) |k| {
+        const line = Line.of(thread, k);
+        const low = lerp(strand_top, line.rest, down);
+        const length = strand_top - low;
+        const width: f32 = if (k == 0) 0.058 else 0.036;
+        const alpha = shown * @as(f32, if (k == 0) 0.86 else 0.44);
+        const spans = 10;
+        for (0..spans) |i| {
+            const from = strand_top - length * f(i) / spans;
+            const to = strand_top - length * f(i + 1) / spans;
+            const a = if (k == 0) spine.at(from, clock) else line.branch(spine, from, low, clock);
+            const b = if (k == 0) spine.at(to, clock) else line.branch(spine, to, low, clock);
+            strand(a, b, width, ink.silk(0.9, alpha * risen(from)), ink.silk(0.9, alpha * risen(to)), ink);
+        }
+        if (k != 0) {
+            const t = 0.42 + 0.11 * @sin(line.phase);
+            const high = low + t * length;
+            const color = ink.silk(0.88, alpha * risen(high));
+            scallop(line.branch(spine, high, low, clock), spine.at(high + 0.04 * length, clock), 0.19 * down, 0.034, color, ink);
+            continue;
+        }
+        const end = line.at(low, clock);
+        const along = line.at(low + 0.05, clock).subtract(end);
+        tear(end, along, 0.081, 0.20, alpha * risen(low), ink);
+        const grain = @as(usize, @intFromFloat(100 * thread.seed));
+        for (0..drop_count) |i| {
+            const gap = dropHeight(grain, i, thread.age);
+            if (gap >= length) break;
+            if (gap <= 0) continue;
+            const high = low + gap;
+            const size = lerp(0.6, 1.3, calc.scatter(grain + i + 233));
+            const here = line.at(high, clock);
+            const wet = shown * risen(high) * calc.ease(gap, 0, drop_gap);
+            tear(here, line.at(high + 0.05, clock).subtract(here), 0.038 * size, 0.09 * size, wet, ink);
+        }
+    }
+}
+
+fn dropHeight(grain: usize, index: usize, age: f32) f32 {
+    return (f(index) + 0.6 + 0.7 * calc.scatter(grain + index)) * drop_gap - creep * (age - Thread.glint);
+}
+
+// The roof they hang from is out of sight, so they come out of the dark.
+fn risen(high: f32) f32 {
+    return calc.ease(strand_top - high, 0, 1.6);
+}
+
+// Slime soaks the ground under a strand, marking where it catches.
+fn drawDamp(thread: Thread, shown: f32, ink: Ink, area: *arena.Arena) void {
+    if (shown == 0) return;
+    const center = v(thread.pos.x, area.floorAt(thread.pos.x, thread.pos.z) + 0.024, thread.pos.z);
+    const sides = 20;
+    var inner: [sides]V = undefined;
+    var outer: [sides]V = undefined;
+    for (&inner, &outer, 0..) |*near, *far, i| {
+        const angle = tau * f(i) / sides;
+        const reach = damp_reach * (1 + 0.1 * @sin(2 * angle + thread.seed) + 0.08 * @sin(3 * angle + 3 * thread.seed) + 0.05 * @cos(5 * angle - thread.seed));
+        const x = thread.pos.x + @sin(angle) * reach;
+        const z = thread.pos.z + @cos(angle) * reach;
+        far.* = v(x, area.floorAt(x, z) + 0.02, z);
+        near.* = center.lerp(far.*, 0.68);
+    }
+    const wet = ink.silk(0.8, 0.32 * shown);
+    fill(center, &inner, ink.silk(0.52, 0.68 * shown), wet);
+    band(&inner, &outer, wet, transparent(wet));
+    for (&inner, 0..) |a, i| {
+        const b = inner[(i + 1) % sides];
+        const phase = thread.seed + 2 * tau * f(i) / sides;
+        const shine = shown * calc.ease(@sin(phase), 0.38, 1);
+        const next = shown * calc.ease(@sin(phase + 2 * tau / f(sides)), 0.38, 1);
+        strand(a, b, 0.025, ink.silk(1, shine), ink.silk(1, next), ink);
+    }
+}
+
+// The snare that caught the hero: lines pulled taut from above, wound round the body and webbed together where they touch.
+const Web = struct {
+    hero: V,
+    shown: f32,
+    jerk: f32,
+    clock: f32,
+    ink: Ink,
+
+    fn init(hero: V, shown: f32, tug: f32, clock: f32, ink: Ink) Web {
+        const jerk = 0.055 * tug * @sin(tau * (1 - tug));
+        return .{ .hero = hero, .shown = shown, .jerk = jerk, .clock = clock, .ink = ink };
+    }
+
+    // Follows the hero's outline, cloak and all, so the web lies on it.
+    fn body(w: Web, angle: f32, high: f32) V {
+        const outline = [_][2]f32{ .{ 0.02, 0.24 }, .{ 0.24, 0.35 }, .{ 0.50, 0.49 }, .{ 0.95, 0.46 }, .{ 1.34, 0.38 } };
+        var reach: f32 = outline[0][1];
+        for (outline[0 .. outline.len - 1], outline[1..]) |a, b| {
+            if (high > a[0]) reach = lerp(a[1], b[1], calc.ramp(high, a[0], b[0]));
+        }
+        reach = reach * lerp(1.4, 1, w.shown) + 0.3 * w.jerk * @sin(9 * high);
+        return w.hero.add(v(@sin(angle) * reach, @max(0.03, high), @cos(angle) * reach));
+    }
+
+    fn turn(k: usize) f32 {
+        return tau * (f(k) + 0.48 * calc.scatter(k + 61)) / holds;
+    }
+
+    fn grip(k: usize) f32 {
+        return lerp(0.88, 1.24, calc.scatter(k + 73));
+    }
+
+    fn spoke(w: Web, k: usize, t: f32) V {
+        return w.body(turn(k) + 0.55 * (1 - t), lerp(0.12, grip(k), t));
+    }
+
+    fn hold(w: Web, k: usize, t: f32) V {
+        const high = lerp(grip(k), strand_top, t);
+        const root = w.spoke(k, 1).subtract(w.hero);
+        const inner = calc.lengthXZ(root);
+        const over = calc.ease(t, 0, 0.09) * (1 - calc.ease(@abs(high - brim.high), 0.1, 1.5));
+        const reach = @max(lerp(inner, lerp(0.35, 0.8, calc.scatter(k + 87)), t), lerp(inner, brim.reach, over));
+        const phase = 5 * t + f(k);
+        const shiver = (0.012 * @sin(7 * w.clock + phase) + w.jerk * @sin(phase)) * calc.arch(t);
+        return w.hero.add(v(@sin(turn(k)) * reach + shiver, high, @cos(turn(k)) * reach + 0.7 * shiver));
+    }
+};
+
+fn scallop(a: V, b: V, sag: f32, width: f32, color: Color, ink: Ink) void {
+    const steps = 5;
+    var last = a;
+    for (1..steps + 1) |i| {
+        const t = f(i) / steps;
+        const at = a.lerp(b, t).subtract(v(0, sag * calc.arch(t), 0));
+        strand(last, at, width, color, color, ink);
+        last = at;
+    }
+}
+
+fn drawBonds(h: *const hazards.Hazards, hero: V, clock: f32, ink: Ink) void {
+    const w = Web.init(hero, h.held, h.tug, clock, ink);
+    for (0..holds) |k| {
+        const next = (k + 1) % holds;
+        const bright = ink.silk(0.94, 0.85 * w.shown);
+        const steps = 8;
+        for (0..steps) |i| {
+            strand(w.spoke(k, f(i) / steps), w.spoke(k, f(i + 1) / steps), 0.047, bright, bright, ink);
+        }
+        for ([_]f32{ 0.39, 0.86 }) |level| {
+            var last = w.spoke(k, level);
+            const sag = lerp(0.08, 0.18, calc.scatter(k + 900));
+            const color = ink.silk(0.91, 0.72 * w.shown);
+            for (1..steps + 1) |i| {
+                const t = f(i) / steps;
+                const angle = lerp(Web.turn(k), Web.turn(next) + @as(f32, if (next == 0) tau else 0), t);
+                const high = lerp(0.12, lerp(Web.grip(k), Web.grip(next), t), level);
+                const at = w.body(angle + 0.55 * (1 - level), high - sag * calc.arch(t));
+                strand(last, at, 0.037, color, color, ink);
+                last = at;
+            }
+        }
+        const pieces = 12;
+        for (0..pieces) |i| {
+            const from = f(i) / pieces;
+            const to = f(i + 1) / pieces;
+            const a = 0.64 * w.shown * (1 - calc.ease(from, 0.15, 1));
+            const b = 0.64 * w.shown * (1 - calc.ease(to, 0.15, 1));
+            strand(w.hold(k, from), w.hold(k, to), lerp(0.042, 0.018, from), ink.silk(0.9, a), ink.silk(0.9, b), ink);
+        }
+        scallop(w.hold(k, 0.29), w.hold(next, 0.29), 0.2, 0.032, ink.silk(0.86, 0.5 * w.shown), ink);
+        tear(w.hold(k, 0.29), v(0, 1, 0), 0.045, 0.095, 0.75 * w.shown, ink);
+    }
+}
+
+test "silk keeps its total opacity across pixels as the camera moves" {
+    for ([_]f32{ 240, 480, 720, 1080 }) |height| {
+        const pixel = @import("play_camera.zig").height / height;
+        for ([_]f32{ 0.018, 0.034, 0.047, 0.058 }) |width| {
+            const stroke = Stroke.init(width, pixel);
+            const peak = calc.fromByte(stroke.peak(.white).a);
+            for (0..17) |step| {
+                const offset = pixel * f(step) / 16;
+                var total: f32 = 0;
+                for (0..12) |i| {
+                    const distance = @abs((f(i) - 5) * pixel - offset);
+                    total += peak * (1 - calc.ramp(distance, stroke.inner, stroke.outer));
+                }
+                try std.testing.expectApproxEqAbs(width / pixel, total, 0.002);
+            }
+            try std.testing.expectEqual(@as(u8, 0), stroke.peak(.blank).a);
+        }
+    }
+}
+
+test "drops keep their order and slide toward the tip through the fall and hang" {
+    const landing = Thread.glint + Thread.fall;
+    const tick = @import("sim_time.zig").tick;
+    for (0..clump) |k| {
+        const grain = 47 * k;
+        for ([_]f32{ Thread.glint, landing - tick, landing, landing + Thread.hang }) |age| {
+            for (0..drop_count) |i| {
+                const gap = dropHeight(grain, i, age);
+                try std.testing.expect(dropHeight(grain, i + 1, age) - gap > 0.29 * drop_gap);
+                try std.testing.expectApproxEqAbs(creep * tick, gap - dropHeight(grain, i, age + tick), 0.000001);
+            }
+            try std.testing.expect(dropHeight(grain, drop_count, age) > strand_top);
+        }
+    }
+}
+
+test "a tug moves the holding lines smoothly even late in the fight" {
+    const ink = Ink{ .pixel = 0.017, .color = silk_tone, .forward = v(0, 0, -1), .across = v(1, 0, 0) };
+    const hero = v(0, 0, 0);
+    for (0..holds) |k| {
+        var last = Web.init(hero, 1, 1, 600, ink).hold(k, 0.5);
+        for (1..28) |step| {
+            const tug = 1 - f(step) / 27;
+            const web = Web.init(hero, 1, tug, 600 + f(step) * @import("sim_time.zig").tick, ink);
+            const next = web.hold(k, 0.5);
+            try std.testing.expect(last.distance(next) < 0.017);
+            last = next;
+        }
+    }
+}
+
+test "each lantern's spit and fading puddle keep her own bulb color" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    for ([_]u8{ 24, 180 }, 0..) |red, i| {
+        _ = try map.add(.{ .kind = .mother_lantern, .x = if (i == 0) -5 else 5, .z = -7 });
+        const bulbs = map.placements.items[i].tailoring.at(.lantern_bulbs);
+        bulbs.set.insert(.red);
+        bulbs.values.red = red;
+    }
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.revealAll();
+    const looks = wardrobe.Looks{};
+    var colors: [2]u24 = undefined;
+    for (g.foes[0..2], &colors) |*mother, *color| {
+        color.* = lantern.Look.of(&looks, area.cuts(), mother.fitting).glow;
+        mother.windUpLantern(.spit);
+        mother.timer = 0;
+        g.advanceFoe(mother, area);
+    }
+    try std.testing.expect(colors[0] != colors[1]);
+    for (g.hazards.gobs.slice()) |*gob| gob.age = 0.2;
+    const flight = glows(&g, &.prepare(&g, null, area, &looks));
+    try std.testing.expectEqual(colors.len, flight.len);
+    for (flight.constSlice(), colors) |light, color| try std.testing.expectEqual(color, light.color);
+    for (0..game.ticksOf(1)) |_| _ = g.hazards.step(null, area, &g.fx);
+    g.hazards.quench();
+    for (g.hazards.puddles.slice()) |*pool| pool.age += Puddle.fade / 2;
+    const fading = glows(&g, &.prepare(&g, null, area, &looks));
+    try std.testing.expectEqual(colors.len, fading.len);
+    for (colors) |color| {
+        for (fading.constSlice()) |light| {
+            if (light.color == puddleTone(color)) break;
+        } else return error.MissingPuddleColor;
+    }
+}
+
+test "puddles and gobs shed light only while they show, and within the light budget" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    g.vision.revealAll();
+    const looks = wardrobe.Looks{};
+    const color = area.cuts().dyed(.{}, .lantern_bulbs, &looks);
+    for (0..hazards.Hazards.puddle_capacity) |i| g.hazards.pool(v(f(i), 0, 0), 1, .{});
+    for (0..hazards.Hazards.gob_capacity) |i| g.hazards.spit(v(0, 3, 0), v(f(i), 0, 2), 1, .{});
+    try std.testing.expectEqual(@as(usize, 0), glows(&g, &.prepare(&g, null, area, &looks)).len);
+    for (g.hazards.puddles.slice()) |*puddle| puddle.age = 1;
+    for (g.hazards.gobs.slice()) |*gob| gob.age = 0.2;
+    const full = glows(&g, &.prepare(&g, null, area, &looks));
+    try std.testing.expectEqual(@as(usize, max_glows), full.len);
+    try std.testing.expectEqual(color, full.constSlice()[0].color);
+    const gob = wardrobe.hexColor(color, 255);
+    const pool = wardrobe.hexColor(full.constSlice()[full.len - 1].color, 255);
+    try std.testing.expect(rl.colorToHSV(pool).y < rl.colorToHSV(gob).y);
+    const luma = @import("render_target.zig").luma;
+    try std.testing.expectApproxEqAbs(luma(gob), luma(pool), 0.005);
+    g.hazards.quench();
+    for (g.hazards.puddles.slice()) |*puddle| puddle.age = Puddle.life - 0.3 * Puddle.fade;
+    const fading = glows(&g, &.prepare(&g, null, area, &looks));
+    const last = fading.len - 1;
+    try std.testing.expect(fading.constSlice()[last].power > 0 and fading.constSlice()[last].power < 0.5 * full.constSlice()[full.len - 1].power);
+}

@@ -12,21 +12,29 @@ When `run.cmd` exits with an error, it prints the game's output and retains the 
 
 ## Simulation refactors
 
-The replay test feeds generated input to fixture maps twice and fails on the first tick where the states differ. Seed any new source of randomness in `replay.record`.
+The replay test feeds generated input to fixture maps twice and fails on the first tick with a different state fingerprint. Seed any new source of randomness in `replay.record`.
 
-To confirm a refactor leaves play unchanged, record traces with the old and new code and compare them tick by tick. Grouping fields into a struct keeps the fingerprint. Discard the traces afterwards, since tuning changes them. [Replay](../src/replay.zig)
+To confirm a refactor leaves play unchanged, record traces with the old and new code and compare them tick by tick. Grouping fields into a struct keeps the fingerprint when the field order stays the same. Discard the traces afterwards, since tuning changes them. [Replay](../src/replay.zig)
 
 ## Shader checks
 
 GLSL compiles at renderer startup. For a windowless Windows check, use an ANGLE EGL pbuffer with SwiftShader Vulkan. Rider's bundled JCEF supplies `libEGL.dll`, `libGLESv2.dll` and `vk_swiftshader_icd.json`.
 
-Pickup, crystal and firefly lights and wading wakes use rows in `mapData`. The shader reads the active entries from those rows to keep the fragment uniform count low on NVIDIA's OpenGL 3.3 driver. [Map texture layout](../src/lighting_map.zig) · [Surface shader](../src/surface.frag)
+Pickup, crystal, firefly and foe glow lights and wading wakes use rows in `mapData`. The shader reads the active entries from those rows to keep the fragment uniform count low on NVIDIA's OpenGL 3.3 driver. [Map texture layout](../src/lighting_map.zig) · [Surface shader](../src/surface.frag)
 
 1. Set `VK_ICD_FILENAMES` to the SwiftShader manifest for the probe. Request ANGLE Vulkan and the SwiftShader device. Confirm `GL_RENDERER` reports SwiftShader.
 2. Compile and link the assembled pair. For water, extract null-terminated GLSL beginning at `#version 330` from the installed executable. Adapt the probe copy to GLSL ES 3.10 with precision declarations and desktop uniform defaults.
 3. Draw known color and depth samples above and below water offscreen. Compare a waterline reference to its mirrored world position across pond elevations and camera angles, including overhead and grazing views.
 
 Report the probe as a software check of the adapted shader. Use a game capture for desktop OpenGL output or a benchmark for frame cost. [Shader assembly](../src/lighting.zig) · [Water rendering](WATER.md#rendering)
+
+### Pixel shimmer
+
+The window requests 4× multisampling. Filtered world views use a separate 4× color and depth buffer at the chosen raster size. Resolve both into the film textures before presentation so a paused scene can still switch depth blur on. If the framebuffer is unavailable, draw directly into the film textures. The Pixel grid, HUD and menu graphics keep their own sampling. [Scene buffers](../src/render_target.zig) · [Lens and edge check](../src/shot_check.zig)
+
+For a motion comparison, freeze time, weather and poses in the grove fixture. Move the play camera and target together along camera right in eight equal steps covering one scene pixel. Its width in metres is the orthographic view height divided by the scene raster height at the window aspect. Compare the same preset and resolution before and after. Count large frame-to-frame brightness jumps and inspect thin branches, grass, weapon edges and patterned surfaces. Check Original, Default and Pixel. At distant zoom, ink patterns should converge to their own average color. [Material sampling](../src/hero_material.glsl)
+
+For Original on Windows llvmpipe, resolve the window color into a texture before measuring it, as in `Screen.retainDirect`. With four window samples, reading the window directly returned black for a half-covered white edge. Reading the resolved texture returned 128. Filtered scenes already resolve before presentation.
 
 ### Shadow specks
 
@@ -38,16 +46,29 @@ Probe a lit face at grazing angles with and without a lantern blocker. Each tap 
 
 ## Panel previews
 
-Panel PNGs come from `zig-roguelike-scratch/assets/ui/`. For slice coordinates, see the sibling's `raster.frame` in `src/gfx/raster.zig`. Compare PNGs with `Get-FileHash` when either copy changes. Wanderer snaps to screen pixels, keeps native-size corners, crops the last rail repeat and leaves the backing visible at the center. For CPU previews, compare positioned pixels to the original slices at compact and large sizes, including scaled UI, and label the result as a static preview. [Panel renderer](../src/hud_art.zig)
+Panel PNGs come from `zig-roguelike-scratch/assets/ui/`. For slice coordinates, see the sibling's `raster.frame` in `src/gfx/raster.zig`. Compare PNGs with `Get-FileHash` when either copy changes. Wanderer's `hud-border-small.png` intentionally differs: its gold line has no dark pixels beside the corners. Wanderer snaps to screen pixels, keeps native-size corners, crops the last rail repeat and leaves the backing visible at the center. For CPU previews, compare positioned pixels to the original slices at compact and large sizes, including scaled UI, and label the result as a static preview. [Panel renderer](../src/hud_art.zig)
+
+## Editor UI
+
+- **Fields.** Check pencil and chevron shapes, switch positions, typing focus, selection and errors at map and Script scale. Aim for [3 to 1 contrast for control boundaries](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). Check that long names leave room for icons and the unsaved marker. In a Script picker, filter to several results, navigate, cancel and reopen. Confirm a result, undo it and check the save message in the footer. [W3C combobox keyboard guidance](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/#keyboardinteraction)
+
+- **Readability.** Use the color pairs in [editor_ui.zig](../src/editor_ui.zig). Check neutral, selected, warning, muted and hover states in both sidebars, Script and dialogs. The editor tests use the [W3C small-text contrast threshold](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) of 4.5 to 1 for representative solid pairs. Check translucent hints over bright sand, water and shadow as well. Use a backing that follows the text and fades with it. [Xbox guidance on contrast](https://learn.microsoft.com/en-us/xbox/accessibility/xbox-accessibility-guidelines/102)
+- **Layout.** Share rectangles between drawing and hit testing. Check the most crowded palette with one object and with **Group transform** visible at the reference size and widescreen. Fit long UTF-8 names before adding the unsaved marker. Keep complete key chords on one line. Check both mouse and controller glyphs where supported.
+- **Input.** Start a right drag in a sidebar and cross into the map. Try a small movement before a context click. Drag a dimension slider across the other track and release outside. Only the control that accepted the press should act. Cancel nested prompts one level at a time and verify the draft survives.
+- **Lists.** Test empty, one-page and overflowing lists, including an existing choice on the last page. Check arrow repeat, both ends, typing, the wheel and scrollbar clicks. Focus must stay visible. Moving focus must leave the stored value alone. Verify confirmation, cancellation and undo separately. [W3C listbox keyboard guidance](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/#keyboardinteraction)
+
+Use the fixtures in [editor_panel.zig](../src/editor_panel.zig), [editor_tool.zig](../src/editor_tool.zig) and [editor_look.zig](../src/editor_look.zig) for behavior. For visual changes, compare the map, group, water, Favorites, Look and Script captures in [shot.zig](../src/shot.zig).
 
 ## Game captures and timing
 
-Verify CPU-only on David's desktop unless he requests GPU use. Hidden raylib modes can activate the NVIDIA overlay.
+`captureRockShapes` shows every rock in both shapes. For the play camera capture of a new model, use `play_view.cameraFor` and stand the hero beside it for scale. `captureMotherLantern` is the pattern. [Captures](../src/shot.zig)
+
+The [CPU-only rule](../AGENTS.md#build-and-verify) covers hidden raylib modes too, because they can activate the NVIDIA overlay.
 
 For a software OpenGL capture, place Mesa's `opengl32.dll` and `libgallium_wgl.dll` beside a temporary game executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for the process. Run on a separate Windows desktop without switching to it and confirm `llvmpipe` in the renderer log. A full `--shot` run takes minutes, so wait for the process to exit rather than for one image. Its exit code also checks capture scene setup, which no unit test covers. Software frame times measure the rasterizer, so benchmark on the GPU. [Mesa for Windows](https://github.com/pal1000/mesa-dist-win/)
 
 - `shot.cmd` writes game, model and editor captures to `shots/`. `.\run.cmd -- --ground-examples` generates terrain and brush scenes.
-- `bench.cmd` covers gameplay on a fixture and the bundled start map, plus editor dragging and sculpting. Keep both maps in the default run. Mean frame cost includes graphics completion and excludes buffer swap. `.\run.cmd -- --bench --map worlds/test_terrain.world` selects a gameplay map. `--map` also works in normal play. Use only one of `--shot`, `--bench` and `--ground-examples`. [Benchmark](../src/bench.zig) · [Argument handling](../src/main.zig)
+- `bench.cmd` covers gameplay on a fixture and the bundled start map, plus editor dragging and sculpting. Keep both maps in the default run. Mean frame cost includes graphics completion and excludes buffer swap. `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test_terrain.world` selects a gameplay map. Both print timings as they run, which `run.cmd` shows only on failure. `--map` also works in normal play. Use only one of `--shot`, `--bench` and `--ground-examples`. [Benchmark](../src/bench.zig) · [Argument handling](../src/main.zig)
 - Verify simulation advances after the benchmarked event. A first-time tip pauses play, so the gameplay benchmark marks those tips as seen. Close encounters require an always-active spawn. The crowd scenario skips maps where no Pib spots the hero, and pursuit scenarios skip maps with no active foes.
 - [`shot_scene.capture`](../src/shot_scene.zig) starts each screenshot with settled HUD indicators and computes sight using the selected trunk recipes. To check a fade, draw consecutive frames of the same scene.
 - **Debug → Frame watch** logs slow frames, uneven ticks and F8 marks to `frame-watch-*.log` in checkout `shots/` or Wanderer app data. Its GPU intervals can include idle time. [Frame watch](../src/frame_watch.zig)

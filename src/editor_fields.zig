@@ -16,6 +16,7 @@ pub const Field = enum {
     d,
     top,
     missing,
+    brittle,
     spawn_time,
 
     pub fn label(f: Field, kind: ?Kind) [:0]const u8 {
@@ -36,6 +37,7 @@ pub const Field = enum {
             .d => "Half thickness",
             .top => "Height",
             .missing => "Missing stones",
+            .brittle => "Flashes to break",
             .spawn_time => "Spawn time",
         };
     }
@@ -46,7 +48,7 @@ pub const Field = enum {
             .scale => .{ .lo = world.min_scale, .hi = world.max_scale, .step = 0.01 },
             .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
             .lean => bounded(kind, f, 0.5),
-            .missing => bounded(kind, f, 1),
+            .missing, .brittle => bounded(kind, f, 1),
             .spawn_time => .{ .lo = 0, .hi = @floatFromInt(std.enums.values(world.SpawnTime).len - 1), .step = 1 },
             .lift, .w, .d, .top => bounded(kind, f, 0.01),
         };
@@ -66,7 +68,7 @@ pub const Field = enum {
 
     fn forSaved(f: world.Field) ?Field {
         return switch (f) {
-            .mirror, .item, .destination, .door_name, .target_door, .location_name, .roll_to, .fell_from_far => null,
+            .mirror, .round, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far => null,
             inline else => |tag| @field(Field, @tagName(tag)),
         };
     }
@@ -95,7 +97,7 @@ pub const Field = enum {
         switch (f) {
             .yaw, .lean_dir => f.float(p).?.* = @mod(f.get(p.*) + delta, 360),
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
-            .missing => world.setNumber(p, .missing, f.range(p.kind).clamp(f.get(p.*) + delta)),
+            .missing, .brittle => world.setNumber(p, f.saved().?, f.range(p.kind).clamp(f.get(p.*) + delta)),
             .spawn_time => p.spawn_time = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
             else => f.float(p).?.* += delta,
         }

@@ -8,6 +8,7 @@ const calc = @import("calc.zig");
 const arena = @import("arena.zig");
 const map_files = @import("map_files.zig");
 const crystal_model = @import("crystal.zig");
+const paper = @import("paper.zig");
 const Icon = @import("prompt_text.zig").Icon;
 const bindings = controls.bindings;
 
@@ -17,9 +18,8 @@ pub const Site = [2]f32;
 
 const max_zoom: f32 = 12;
 const wheel_zoom: f32 = 1.25;
-const stick_zoom: f32 = 2.2;
+const stick_zoom = controls.stick_zoom;
 const stick_pan: f32 = 0.8;
-const drag_threshold: f32 = 4;
 const pick_radius: f32 = 16;
 const reticle_radius: f32 = 36;
 const top: f32 = 78;
@@ -37,15 +37,13 @@ fn cellColor(level: i8, water: ?terrain.WaterKind) rl.Color {
         .murkwater => rl.Color.init(84, 96, 50, 255),
     };
     const light = std.math.clamp(1 + 0.16 * @as(f32, @floatFromInt(level)), 0.4, 1.8);
-    return rl.Color.init(shade(84, light), shade(98, light), shade(68, light), 255);
-}
-
-fn shade(channel: f32, light: f32) u8 {
-    return @intFromFloat(@min(255, channel * light));
+    return paper.tint(rl.Color.init(84, 98, 68, 255), light);
 }
 
 pub const Map = struct {
     name: world.Name,
+    // A map opened from outside the store has no name to travel by, so the heading reads this.
+    label: world.Name,
     floor: world.Floor,
     window: terrain.Window,
     crystals: std.BoundedArray(Site, arena.PlacementCap.crystals.drawn()) = .{},
@@ -54,7 +52,7 @@ pub const Map = struct {
 
     pub fn of(name: []const u8, w: *const world.World) Map {
         const floor = w.floor();
-        var m = Map{ .name = world.boundedName(name), .floor = floor, .window = terrain.Window.floor(floor.hx, floor.hz) };
+        var m = Map{ .name = world.boundedName(name), .label = world.boundedName(name), .floor = floor, .window = terrain.Window.floor(floor.hx, floor.hz) };
         for (w.placements.items) |p| {
             const at = Site{ p.x, p.z };
             if (p.kind == .crystal) m.crystals.append(at) catch {} else if (p.kind.has(.door_name)) m.caves.append(at) catch {};
@@ -136,10 +134,12 @@ pub const Warp = struct {
     drag: ?rl.Vector2 = null,
     dragged: bool = false,
 
-    pub fn open(current: []const u8, here: *const world.World, ground: *const terrain.Ground, hero: Site, store: world.Store, pad: bool) !Warp {
+    pub fn open(current: []const u8, label: []const u8, here: *const world.World, ground: *const terrain.Ground, hero: Site, store: world.Store, pad: bool) !Warp {
         var w = Warp{ .hero = hero, .center = hero, .pointing = !pad };
         errdefer w.deinit();
-        try w.add(Map.of(current, here), here, ground);
+        var shown = Map.of(current, here);
+        shown.label = world.boundedName(label);
+        try w.add(shown, here, ground);
         const names = try store.listDestinations(allocator);
         defer map_files.freeNames(allocator, names);
         var scratch_ground: ?*terrain.Ground = null;
@@ -227,8 +227,9 @@ pub const Warp = struct {
         }
         const move = frame.input.move;
         const stick = frame.right_stick_y;
-        if (input.mouse_moved or input.mouse_pressed or frame.wheel != 0) w.pointing = true;
+        if (input.mouse_moved or frame.wheel != 0) w.pointing = true;
         if (calc.lengthXZ(move) != 0 or stick != 0) w.pointing = false;
+        if (input.mouse_pressed or w.drag != null) w.pointing = true;
 
         const factor = std.math.pow(f32, wheel_zoom, frame.wheel) * @exp(-stick * stick_zoom * dt);
         if (factor != 1) {
@@ -248,7 +249,7 @@ pub const Warp = struct {
             w.dragged = false;
         }
         if (w.drag) |start| {
-            if (rl.math.vector2Distance(mouse, start) > drag_threshold) w.dragged = true;
+            if (controls.dragged(mouse.x - start.x, mouse.y - start.y)) w.dragged = true;
             if (w.dragged) {
                 w.center[0] -= frame.mouse_delta.x / view.scale / l.scale;
                 w.center[1] -= frame.mouse_delta.y / view.scale / l.scale;
@@ -266,13 +267,13 @@ pub const Warp = struct {
     }
 
     fn hints(comptime pad: bool, comptime maps: bool) [:0]const u8 {
-        const gap = "      ";
-        const pan = if (pad) Icon.ls.text() else controls.direction_glyphs ++ " / " ++ Icon.arrows.text() ++ " / Drag " ++ Icon.left.text();
+        const gap = controls.hints_gap;
+        const pan = if (pad) Icon.ls.text() else bindings.move.keys ++ " / Drag " ++ Icon.left.text();
         const zoom = if (pad) Icon.rs.text() else Icon.wheel.text();
         const pick = if (pad) bindings.confirm.hint(true) else bindings.confirm.hint(false) ++ " / " ++ Icon.left.text();
-        const next = if (maps) bindings.next_map.hint(pad) ++ controls.hint_gap ++ bindings.next_map.name ++ gap else "";
-        return comptime pan ++ controls.hint_gap ++ "Pan" ++ gap ++ zoom ++ controls.hint_gap ++ "Zoom" ++ gap ++ next ++
-            pick ++ controls.hint_gap ++ "Warp" ++ gap ++ bindings.back.hint(pad) ++ controls.hint_gap ++ bindings.back.name;
+        const next = if (maps) bindings.next_map.prompt(pad) ++ gap else "";
+        return comptime controls.actionHint(pan, "Pan") ++ gap ++ controls.actionHint(zoom, "Zoom") ++ gap ++ next ++
+            controls.actionHint(pick, "Warp") ++ gap ++ bindings.back.prompt(pad);
     }
 
     pub fn draw(w: *const Warp, font: rl.Font, pad: bool) void {
@@ -283,9 +284,9 @@ pub const Warp = struct {
         const m = w.map();
         var buffer: [world.name_capacity + 16]u8 = undefined;
         const heading = if (w.maps.items.len > 1)
-            std.fmt.bufPrintZ(&buffer, "{s}   {d}/{d}", .{ m.name.constSlice(), w.shown + 1, w.maps.items.len }) catch unreachable
+            std.fmt.bufPrintZ(&buffer, "{s}   {d}/{d}", .{ m.label.constSlice(), w.shown + 1, w.maps.items.len }) catch unreachable
         else
-            hud.copyText(&buffer, m.name.constSlice());
+            hud.copyText(&buffer, m.label.constSlice());
         hud.label(font, @import("menu.zig").warp_title, side, 18, 36, 0, hud.ivory);
         hud.right(font, heading, view.w - side, 26, 26, 0, hud.gild);
         hud.rule(side, top - 10, view.w - side, hud.bronze);
@@ -434,6 +435,22 @@ test "a click on a crystal warps there and a drag pans instead" {
     try std.testing.expectEqualStrings("isle", action.warp.map);
     try std.testing.expectEqual(rl.Vector3.init(6, 0, 4), action.warp.crystal);
     try std.testing.expectEqual(@as(f32, 3), w.zoom);
+}
+
+test "a warp click during a pan picks the pointer crystal instead of the reticle" {
+    var map = world.World{ .floor_w = 40, .floor_d = 30 };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .crystal, .x = 0, .z = 0 });
+    _ = try map.add(.{ .kind = .crystal, .x = 6, .z = 4 });
+    var w = try testWarp(&.{Map.of("isle", &map)}, .{ 0, 0 });
+    defer w.deinit();
+    const view = hud.View.fromPixels(test_size);
+    const pointer = w.lens(view).screen(.{ 6, 4 }).scale(view.scale);
+    var frame = controls.Frame{ .pointer = pointer, .input = .{ .move = .init(1, 0, 0) }, .menu = .{ .mouse_pressed = true, .mouse_down = true } };
+    _ = w.update(frame, test_size, 0.005);
+    frame.menu = .{ .mouse_released = true };
+    const action = w.update(frame, test_size, 0.005) orelse return error.NoWarp;
+    try std.testing.expectEqual(rl.Vector3.init(6, 0, 4), action.warp.crystal);
 }
 
 test "stick panning picks the crystal inside the reticle and cycling maps resets the view" {

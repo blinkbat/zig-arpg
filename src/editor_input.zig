@@ -2,6 +2,10 @@ const std = @import("std");
 const rl = @import("raylib");
 const controls = @import("controls.zig");
 
+pub fn typingKey(key: rl.KeyboardKey) bool {
+    return rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key);
+}
+
 pub const Input = struct {
     camera: rl.Camera3D,
     filter: @import("retro.zig").Settings = .{},
@@ -26,6 +30,9 @@ pub const Input = struct {
     enter: bool = false,
     backspace: bool = false,
     tab: bool = false,
+    menu: controls.MenuInput = .{},
+    home: bool = false,
+    end: bool = false,
     typed: std.BoundedArray(u8, typed_capacity) = .{},
     dt: f32 = 0,
 
@@ -90,17 +97,16 @@ pub const Input = struct {
             .keys = sampleKeys(ctrl, shift),
             .escape = rl.isKeyPressed(controls.bindings.pause.key),
             .enter = rl.isKeyPressed(controls.bindings.confirm.key),
-            .backspace = rl.isKeyPressed(.backspace),
+            .backspace = typingKey(.backspace),
             .tab = rl.isKeyPressed(.tab),
+            .menu = frame.menu,
+            .home = rl.isKeyPressed(.home),
+            .end = rl.isKeyPressed(.end),
             .typed = sampleTyped(),
             .dt = dt,
         };
     }
 };
-
-pub fn printable(point: u21) bool {
-    return point >= ' ' and !(point >= 0x7f and point < 0xa0);
-}
 
 pub const Chord = struct {
     key: rl.KeyboardKey,

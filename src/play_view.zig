@@ -18,7 +18,7 @@ pub fn advanceModal(g: *sim.Game, map: *const @import("world.zig").World, frame:
     if (!allow_overlays) return false;
     if (@import("dialog_view.zig").step(g, map, frame, size, dt, area) or
         hud.stepTutorialTip(g, frame.menu, frame.pointer, size, dt)) return true;
-    if (g.state == .playing and frame.menu.confirm) g.loot_notices.dismiss();
+    if (g.state == .playing and frame.menu.confirm) g.traveler.loot_notices.dismiss();
     return false;
 }
 
@@ -26,7 +26,12 @@ pub fn cameraFor(g: *const sim.Game) rl.Camera3D {
     return heroCamera(g, render_target.windowAspect());
 }
 
+pub fn filmFor(g: *const sim.Game, chosen: *const retro.Settings) *const retro.Settings {
+    return if (g.crystalCloseUp()) &retro.crystal_scene else chosen;
+}
+
 fn heroCamera(g: *const sim.Game, aspect: f32) rl.Camera3D {
+    if (g.portrait()) |portrait| return portrait.camera(aspect);
     var camera = play_camera.at(g.cameraFocus(), play_camera.viewHeight(aspect) + 0.12 * g.feel.shake);
     if (g.cameraKick()) |kick| {
         const frame = render_target.cameraBasis(camera);
@@ -56,6 +61,23 @@ test "the noon sight pool fades out near the edges of a wide screen" {
     try std.testing.expect(half_light > 0.8 * half_width and half_light < half_width);
 }
 
+test "the crystal close-up wears its own film and play returns to the chosen filter" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.with(.{}, area);
+    const chosen = retro.Settings.fromPreset(.vhs);
+    try std.testing.expectEqual(&chosen, filmFor(&g, &chosen));
+    g.resting = .{ .crystal = 0, .from = g.pos, .seat = g.pos, .face_from = g.face, .face_to = g.face };
+    const r = &g.resting.?;
+    const rest = @import("rest.zig");
+    try std.testing.expectEqual(&chosen, filmFor(&g, &chosen));
+    r.age = rest.sit_time + rest.curtain_down;
+    try std.testing.expect(filmFor(&g, &chosen) == &retro.crystal_scene and r.curtain() > 0.99);
+    r.rising = r.age;
+    r.age += rest.curtain_down;
+    try std.testing.expect(filmFor(&g, &chosen) == &chosen and r.curtain() > 0.99);
+}
+
 test "the camera centers the hero at the rim, under lock-on and during impacts" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -77,37 +99,46 @@ pub const FrozenFrame = struct {
         filtered: f32,
     },
 
-    pub fn forMenu(ui: *const menu.State, window: rl.Vector2, render_size: [2]i32, pad: bool, phase: f32) ?FrozenFrame {
+    pub fn forMenu(ui: *const menu.State, film: *const retro.Settings, window: rl.Vector2, render_size: [2]i32, pad: bool, phase: f32) ?FrozenFrame {
         const overlay = ui.frozenOverlay() orelse return null;
-        return .{ .window = window, .looks = ui.looks, .phase = phase, .content = if (ui.filter.active())
-            .{ .filtered = ui.filter.value(.pixelate) }
+        return .{ .window = window, .looks = ui.looks, .phase = phase, .content = if (film.active())
+            .{ .filtered = film.value(.pixelate) }
         else
             .{ .direct = .{ .overlay = overlay, .pad = pad, .render_size = render_size } } };
     }
 };
 
-pub const SceneDraw = enum { live, freeze, reuse };
+pub const SceneDraw = union(enum) { live, freeze, reuse, checkpoint: *[]const u8 };
 
 pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, ui: *const menu.State, fx_time: f32, mode: SceneDraw, area: *arena.Arena) !bool {
     rl.clearBackground(.black);
-    if (mode == .reuse and !ui.filter.active()) {
+    // A checkpoint pictures the crystal scene even when it is saved before the close-up shows.
+    const seated = if (mode == .checkpoint) (if (g.resting) |r| r.view() else null) else null;
+    const film = if (seated != null) &retro.crystal_scene else filmFor(g, &ui.filter);
+    if (mode == .reuse and !film.active()) {
         renderer.screen.presentDirect();
         try ui.drawCursor(&renderer.menu_icon, fx_time);
         return true;
     }
-    const camera = cameraFor(g);
+    const camera = if (seated) |portrait| portrait.camera(render_target.windowAspect()) else cameraFor(g);
     if (mode == .reuse) {
-        try renderer.presentFrozen(&ui.filter, fx_time, g.fallProgress());
+        try renderer.presentFrozen(film, fx_time, g);
     } else {
-        try renderer.draw(g, camera, phase, &ui.filter, fx_time, ui.looks, area);
+        try renderer.draw(g, camera, phase, film, fx_time, ui.looks, area);
+        if (mode == .checkpoint) {
+            mode.checkpoint.* = @import("save_preview.zig").capture(seated, film) catch |err| missing: {
+                std.log.warn("Could not capture save preview ({s})", .{@errorName(err)});
+                break :missing "";
+            };
+        }
     }
     switch (ui.screen) {
-        .playing => try hud.draw(font, g, phase, pad, camera, &ui.filter, renderer.foeVisibility(), .play, ui.debug_options.contains(.performance), area, &renderer.menu_title),
+        .playing => try hud.draw(font, g, phase, pad, camera, film, renderer.foeVisibility(), .play, ui.debug_options.contains(.performance), area, &renderer.menu_title),
         .character => try ui.character.draw(font, g, pad, &renderer.passive_board, &ui.filter, fx_time),
         else => ui.draw(font, pad, phase),
     }
-    var retained = mode != .live;
-    if (mode == .freeze and !ui.filter.active()) {
+    var retained = mode == .freeze or mode == .reuse;
+    if (mode == .freeze and !film.active()) {
         renderer.screen.retainDirect() catch {
             retained = false;
         };
@@ -126,31 +157,31 @@ test "frozen menu frames reuse the scene across film edits and invalidate on sce
     const size = rl.Vector2.init(1280, 720);
     const framebuffer = [2]i32{ 1280, 720 };
     var ui = menu.State{ .screen = .paused };
-    const initial = FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?;
-    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.dusk).?));
+    const initial = FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?;
+    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.dusk).?));
     ui.filter.set(.grain, 0.7);
-    try std.testing.expectEqual(initial, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?);
-    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, rl.Vector2.init(1440, 720), framebuffer, false, vision.noon).?));
+    try std.testing.expectEqual(initial, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?);
+    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, &ui.filter, rl.Vector2.init(1440, 720), framebuffer, false, vision.noon).?));
     ui.filter.set(.pixelate, 0.8);
-    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?));
+    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?));
     ui.filter = retro.Settings.fromPreset(.default);
     ui.looks.cape.green -= 1;
-    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?));
+    try std.testing.expect(!std.meta.eql(initial, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?));
     ui.looks = .{};
     ui.screen = .controls;
-    try std.testing.expectEqual(initial, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?);
+    try std.testing.expectEqual(initial, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?);
     ui.screen = .playing;
-    try std.testing.expect(FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon) == null);
+    try std.testing.expect(FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon) == null);
     ui.screen = .paused;
     ui.filter = .{};
-    const direct = FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?;
-    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, size, .{ 2560, 1440 }, false, vision.noon).?));
+    const direct = FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?;
+    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, &ui.filter, size, .{ 2560, 1440 }, false, vision.noon).?));
     ui.dial_held += 0.1;
-    try std.testing.expectEqual(direct, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?);
-    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, size, framebuffer, true, vision.noon).?));
+    try std.testing.expectEqual(direct, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?);
+    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, true, vision.noon).?));
     ui.selected = .debug;
-    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?));
+    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?));
     ui.selected = .start;
     ui.filter.set(.grain, 0.5);
-    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, size, framebuffer, false, vision.noon).?));
+    try std.testing.expect(!std.meta.eql(direct, FrozenFrame.forMenu(&ui, &ui.filter, size, framebuffer, false, vision.noon).?));
 }

@@ -19,6 +19,7 @@ const listed = editor_fields.listed;
 const start_id = editor.start_id;
 const settle_seconds = editor.settle_seconds;
 const editor_input = @import("editor_input.zig");
+const controls = @import("controls.zig");
 const Input = editor_input.Input;
 const Placement = world.Placement;
 const V = rl.Vector3;
@@ -39,15 +40,20 @@ pub fn sessionKey(in: Input) ?SessionRequest {
     return null;
 }
 
+fn keyRequest(in: Input) ?Request {
+    if (sessionKey(in)) |request| return .{ .session = request };
+    if (in.has(.preview)) return .preview;
+    return null;
+}
+
+const grip_reach = 0.015;
+
 // Each is its own undo entry, so none may land inside an open drag or slider gesture.
 const entry_keys = [_]editor_input.Key{ .delete, .copy, .paste, .duplicate, .reroll };
 const one_entry_keys = std.EnumSet(editor_input.Key).initMany(&(entry_keys ++ [_]editor_input.Key{ .undo, .redo }));
 
-pub const drag_threshold: f32 = 4;
-
-pub fn dragged(dx: f32, dy: f32) bool {
-    return dx * dx + dy * dy >= drag_threshold * drag_threshold;
-}
+const drag_threshold = controls.drag_threshold;
+pub const dragged = controls.dragged;
 
 pub const Drag = struct {
     from: V,
@@ -117,7 +123,7 @@ test "right-clicking a bridge tip sets only that bridge's felling bank and undoe
     in.look_pressed = false;
     in.look_released = true;
     const menu = (try tool.update(&e, in)).menu;
-    try std.testing.expectEqual(@as(?u32, a), menu.bridge_id);
+    try std.testing.expectEqual(@as(?u32, a), menu.placement_id);
     try std.testing.expect(std.mem.indexOfScalar(editor.Action, menu.actions.constSlice(), .fell_here) != null);
     try menu.choose(&e, .fell_here);
     try std.testing.expect(e.map.at(a).?.fell_from_far);
@@ -176,7 +182,7 @@ test "a bridge context menu picks from the ground after an undo on release" {
     in.look_released = true;
     in.keys.insert(.undo);
     const menu = (try tool.update(&e, in)).menu;
-    try std.testing.expectEqual(@as(?u32, id), menu.bridge_id);
+    try std.testing.expectEqual(@as(?u32, id), menu.placement_id);
     try std.testing.expectEqual(@as(f32, 0), e.builtGround().rise(-5, -5));
 }
 
@@ -202,10 +208,14 @@ const wheel_modes = std.EnumArray(Modifier, WheelMode).init(.{
     .Ctrl = .{ .field = .lean_dir, .name = "lean dir", .step = 10, .fine = 10 },
 });
 
-pub const wheel_hint = hint: {
-    var s: []const u8 = Icon.wheel.text() ++ " " ++ wheel_turn.name;
-    for (std.enums.values(Modifier)) |m| s = s ++ "   " ++ prompts.cap(@tagName(m)) ++ " " ++ wheel_modes.get(m).name;
-    break :hint s;
+pub const wheel_hints = hints: {
+    var rows: [1 + std.enums.values(Modifier).len]struct { field: Field, text: [:0]const u8 } = undefined;
+    rows[0] = .{ .field = wheel_turn.field, .text = Icon.wheel.text() ++ " " ++ wheel_turn.name };
+    for (std.enums.values(Modifier), 1..) |m, i| {
+        const mode = wheel_modes.get(m);
+        rows[i] = .{ .field = mode.field, .text = prompts.cap(@tagName(m)) ++ "+" ++ Icon.wheel.text() ++ " " ++ mode.name };
+    }
+    break :hints rows;
 };
 
 pub fn wheelEdit(wheel: f32, shift: bool, alt: bool, ctrl: bool) Wheel {
@@ -219,14 +229,37 @@ pub fn wheelEdit(wheel: f32, shift: bool, alt: bool, ctrl: bool) Wheel {
 
 const Stamp = struct { x: f32, z: f32, brush: editor.Brush, armed: editor.Armed, erase: bool, floor: world.Floor };
 
+const BorderShape = struct {
+    base: world.area_map.Set,
+    shown: world.area_map.Set,
+    cut: usize,
+    index: usize,
+    from: world.area_map.Point,
+    grab: world.area_map.Point,
+    press: rl.Vector2,
+    changed: bool,
+    moving: bool = false,
+    blocked: bool = false,
+
+    pub fn at(s: *const BorderShape, floor: world.Floor) world.area_map.Point {
+        return s.shown.borderPath(s.cut, floor).buffer[s.index];
+    }
+
+    fn deinit(s: *BorderShape) void {
+        s.base.deinit();
+        s.shown.deinit();
+    }
+};
+
 const BorderDraft = union(enum) {
     begin,
     draw: world.area_map.Path,
     choose: struct { path: world.area_map.Path, split: world.area_map.Split },
+    shape: BorderShape,
 
     pub fn points(draft: *const BorderDraft) []const world.area_map.Point {
         return switch (draft.*) {
-            .begin => &.{},
+            .begin, .shape => &.{},
             .draw => |*path| path.constSlice(),
             .choose => |*ready| ready.path.constSlice(),
         };
@@ -239,6 +272,7 @@ pub const Tool = struct {
     location_from: ?V = null,
     border: BorderDraft = .begin,
     border_revision: u64 = 0,
+    border_grip: ?world.area_map.Grip = null,
     hover: ?u32 = null,
     wheel_idle: f32 = 0,
     wheel_mode: ?Field = null,
@@ -247,6 +281,7 @@ pub const Tool = struct {
     last_stamp: ?Stamp = null,
     cursor: ?V = null,
     right_press: ?rl.Vector2 = null,
+    orbiting: bool = false,
     ground_hit: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
     pick_hit: ?struct { ray: rl.Ray, revision: SceneRevision, surface: ?V, id: ?u32 } = null,
     pick_bounds: std.ArrayListUnmanaged(pick_math.Bound) = .{},
@@ -262,6 +297,7 @@ pub const Tool = struct {
     }
 
     pub fn deinit(t: *Tool) void {
+        t.clearBorder();
         t.pick_bounds.deinit(gpa);
     }
 
@@ -301,6 +337,11 @@ pub const Tool = struct {
         t.wheel_mode = null;
     }
 
+    fn cancelLocation(t: *Tool, e: *Editor) void {
+        if (t.location_from != null) e.ghost = null;
+        t.location_from = null;
+    }
+
     pub fn finishGesture(t: *Tool, e: *Editor) !void {
         try t.endWheel(e);
         try t.endPaint(e);
@@ -308,9 +349,10 @@ pub const Tool = struct {
         try e.endGesture();
         t.drag = null;
         t.box = null;
-        if (t.location_from != null) e.ghost = null;
-        t.location_from = null;
+        t.cancelLocation(e);
         t.right_press = null;
+        t.orbiting = false;
+        try t.endShape(e);
         t.clearBorder();
     }
 
@@ -336,7 +378,22 @@ pub const Tool = struct {
     }
 
     pub fn update(t: *Tool, e: *Editor, in: Input) !Request {
-        if (in.look) e.orbit.look(in.mouse_delta.x, in.mouse_delta.y);
+        if (in.look_pressed) {
+            t.right_press = if (in.over_ui) null else in.mouse;
+            t.orbiting = false;
+        }
+        if (t.right_press) |press| {
+            if (dragged(in.mouse.x - press.x, in.mouse.y - press.y)) {
+                t.right_press = null;
+                t.orbiting = true;
+            }
+        }
+        if (in.look and t.orbiting) e.orbit.look(in.mouse_delta.x, in.mouse_delta.y);
+        const right_clicked = in.look_released and t.right_press != null;
+        if (in.look_released) {
+            t.right_press = null;
+            t.orbiting = false;
+        }
         if (in.pan.x != 0 or in.pan.y != 0) e.orbit.pan(in.pan.x, in.pan.y, in.dt);
         const pick_layer: pick_math.TerrainTarget = if (e.armed == .cover) .bed else .surface;
         const hit = t.hitGround(in.ray, e.groundNow(), pick_layer);
@@ -345,7 +402,7 @@ pub const Tool = struct {
         if (e.armed == .area_border) {
             if (t.wheel_mode != null or t.drag != null or t.box != null or t.painting or t.location_from != null) try t.finishGesture(e);
             t.hover = null;
-            return t.updateBorder(e, in);
+            return t.updateBorder(e, in, right_clicked);
         }
         t.clearBorder();
         t.hover = if (in.over_ui) null else t.pickAt(e, in.ray, hit);
@@ -353,8 +410,7 @@ pub const Tool = struct {
         if (!std.meta.eql(e.armed, editor.Armed{ .kind = .location })) t.location_from = null;
         if (t.location_from) |from| {
             if (in.escape) {
-                t.location_from = null;
-                e.ghost = null;
+                t.cancelLocation(e);
                 return .none;
             }
             if (t.cursor) |hit_point| if (e.ghost) |*g| {
@@ -366,13 +422,15 @@ pub const Tool = struct {
                 g.shape.d = @max(world.limits(.location, .d).?[0], @abs(from.z - to.z));
             };
             if (!in.down) {
-                t.location_from = null;
-                if (t.cursor != null and e.ghost != null) {
-                    if (try e.placeGhost()) |id| {
-                        e.arm(.none);
-                        e.select(id, false);
-                    } else e.refuse(e.ghost_state, .location);
+                if (t.cursor == null or e.ghost == null) {
+                    t.cancelLocation(e);
+                    return .none;
                 }
+                t.location_from = null;
+                if (try e.placeGhost()) |id| {
+                    e.arm(.none);
+                    e.select(id, false);
+                } else e.refuse(e.ghost_state, .location);
             }
             return .none;
         }
@@ -397,16 +455,17 @@ pub const Tool = struct {
         }
 
         if (t.drag) |*d| {
-            if (in.down) {
+            if (in.down or (in.released and !in.over_ui)) {
                 if (d.gesture == null and dragged(in.mouse.x - d.press.x, in.mouse.y - d.press.y)) try t.beginDrag(e);
                 const point = if (d.level) |y| heightHit(in.ray, y) else hit;
                 if (d.ownsGesture(e)) if (point) |h| t.moveDrag(e, h.x - d.from.x, h.z - d.from.z);
-            } else {
+            }
+            if (!in.down) {
                 if (d.ownsGesture(e)) try e.finishPlacementGesture();
                 t.drag = null;
             }
         } else if (t.painting) {
-            if (in.down) {
+            if (in.down or in.released) {
                 if (t.cursor) |h| {
                     if (last_cursor) |last| {
                         const dx = h.x - last.x;
@@ -419,7 +478,8 @@ pub const Tool = struct {
                     }
                     t.stamp(e, h, in.shift);
                 }
-            } else try t.endPaint(e);
+            }
+            if (!in.down) try t.endPaint(e);
         } else if (t.box) |*b| {
             b.to = in.mouse;
             if (!in.down) {
@@ -436,6 +496,7 @@ pub const Tool = struct {
                         t.location_from = from;
                     }
                 } else if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
+                .favorite => |i| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.favorites.items()[i].placement.kind),
                 .ground, .cover, .shallows => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
@@ -466,7 +527,7 @@ pub const Tool = struct {
             else => try e.perform(comptime world.sameTag(editor.Action, key) orelse @compileError("entry key " ++ @tagName(key) ++ " has no handler"), null),
         };
         if (in.has(.focus)) try e.perform(comptime world.sameTag(editor.Action, editor_input.Key.focus).?, null);
-        if (t.rightClicked(in)) {
+        if (right_clicked) {
             const idle = t.drag == null and t.box == null and !t.painting;
             if (idle and !in.over_ui) {
                 try t.endWheel(e);
@@ -479,8 +540,7 @@ pub const Tool = struct {
                 }
             }
         }
-        if (sessionKey(in)) |request| return .{ .session = request };
-        if (in.has(.preview)) return .preview;
+        if (keyRequest(in)) |request| return request;
         if (in.has(.isolate)) return .{ .session = .isolate };
         if (in.escape) {
             if (t.drag) |d| {
@@ -499,31 +559,106 @@ pub const Tool = struct {
         return .none;
     }
 
-    fn rightClicked(t: *Tool, in: Input) bool {
-        if (in.look_pressed) t.right_press = if (in.over_ui) null else in.mouse;
-        if (t.right_press) |press| {
-            if (dragged(in.mouse.x - press.x, in.mouse.y - press.y)) t.right_press = null;
-        }
-        if (!in.look_released) return false;
-        const clicked = t.right_press != null;
-        t.right_press = null;
-        return clicked;
-    }
-
     fn clearBorder(t: *Tool) void {
+        t.border_grip = null;
         if (t.border != .begin) t.setBorder(.begin);
     }
 
     fn setBorder(t: *Tool, draft: BorderDraft) void {
+        if (t.border == .shape) t.border.shape.deinit();
         t.border = draft;
         t.border_revision +%= 1;
     }
 
-    pub fn borderSnap(e: *const Editor, point: world.area_map.Point) ?world.area_map.Point {
-        return e.map.areas.snap(e.map.floor(), point, @max(0.2, e.orbit.dist * 0.015));
+    fn borderReach(e: *const Editor) f32 {
+        return zoomedReach(e, grip_reach);
     }
 
-    fn updateBorder(t: *Tool, e: *Editor, in: Input) !Request {
+    pub fn zoomedReach(e: *const Editor, per_distance: f32) f32 {
+        return @max(0.2, e.orbit.dist * per_distance);
+    }
+
+    pub fn borderSnap(e: *const Editor, point: world.area_map.Point) ?world.area_map.Point {
+        return e.map.areas.snap(e.map.floor(), point, borderReach(e));
+    }
+
+    pub fn shownAreas(t: *const Tool, e: *const Editor) *const world.area_map.Set {
+        return if (t.border == .shape) &t.border.shape.shown else &e.map.areas;
+    }
+
+    fn refuseShape(e: *Editor, err: anyerror) !void {
+        switch (err) {
+            error.TooManyPoints => e.say("This border has too many points", .{}),
+            error.InvalidAreaBorder => e.say("Area borders can meet but not cross", .{}),
+            else => return err,
+        }
+    }
+
+    fn beginShape(t: *Tool, e: *Editor, in: Input, grip: world.area_map.Grip, point: world.area_map.Point) !void {
+        const added = grip.part == .line;
+        const index = grip.index + @intFromBool(added);
+        var base = (if (added)
+            e.map.areas.reshape(e.map.floor(), grip.cut, .{ .insert = .{ .index = index, .at = grip.at } })
+        else
+            e.map.areas.clone()) catch |err| return refuseShape(e, err);
+        errdefer base.deinit();
+        t.setBorder(.{ .shape = .{
+            .base = base,
+            .shown = try base.clone(),
+            .cut = grip.cut,
+            .index = index,
+            .from = grip.at,
+            .grab = point,
+            .press = in.mouse,
+            .changed = added,
+        } });
+        t.border_grip = null;
+    }
+
+    fn dragShape(t: *Tool, e: *Editor, in: Input) !void {
+        const shape = &t.border.shape;
+        if (dragged(in.mouse.x - shape.press.x, in.mouse.y - shape.press.y)) shape.moving = true;
+        if (shape.moving and (in.down or in.released)) if (t.cursor) |cursor| {
+            const to: world.area_map.Point = .{ shape.from[0] + cursor.x - shape.grab[0], shape.from[1] + cursor.z - shape.grab[1] };
+            if (shape.base.reshape(e.map.floor(), shape.cut, .{ .move = .{ .index = shape.index, .to = to } })) |next| {
+                shape.shown.deinit();
+                shape.shown = next;
+                shape.changed = true;
+                shape.blocked = false;
+                t.border_revision +%= 1;
+            } else |err| {
+                if (err != error.InvalidAreaBorder) return err;
+                shape.blocked = true;
+            }
+        };
+        if (!in.down) try t.endShape(e);
+    }
+
+    fn endShape(t: *Tool, e: *Editor) !void {
+        if (t.border != .shape) return;
+        const shape = &t.border.shape;
+        if (shape.changed) {
+            try e.reshapeAreas(shape.shown);
+            shape.shown = .{};
+        }
+        t.clearBorder();
+    }
+
+    fn removeBorderPoint(t: *Tool, e: *Editor, grip: world.area_map.Grip) !void {
+        t.border_grip = null;
+        if (grip.part == .end) return e.say("Drag a border's end along the edge to move it", .{});
+        var next = e.map.areas.reshape(e.map.floor(), grip.cut, .{ .remove = grip.index }) catch |err| return refuseShape(e, err);
+        errdefer next.deinit();
+        try e.reshapeAreas(next);
+    }
+
+    fn takeBackPoint(t: *Tool) !void {
+        var path = try world.area_map.Path.fromSlice(t.border.points());
+        _ = path.pop();
+        t.setBorder(if (path.len == 0) .begin else .{ .draw = path });
+    }
+
+    fn updateBorder(t: *Tool, e: *Editor, in: Input, right_clicked: bool) !Request {
         if (in.escape) {
             if (t.border == .begin) e.arm(.none);
             t.clearBorder();
@@ -533,18 +668,34 @@ pub const Tool = struct {
             t.clearBorder();
             if (try e.stepHistory(in.has(.undo), in.has(.redo))) |looks| return .{ .looks = looks };
         }
-        if (sessionKey(in)) |request| return .{ .session = request };
-        if (in.has(.preview)) return .preview;
+        if (keyRequest(in)) |request| return request;
         if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel);
-        const rename = t.rightClicked(in) and t.border == .begin;
+        t.border_grip = null;
+        if (t.border == .shape) {
+            try t.dragShape(e, in);
+            return .none;
+        }
         const cursor = t.cursor orelse return .none;
         const point: world.area_map.Point = .{ cursor.x, cursor.z };
-        if (rename) {
+        if (t.border == .begin and !in.shift) t.border_grip = e.map.areas.grip(e.map.floor(), point, borderReach(e));
+        if (right_clicked) {
+            if (t.border != .begin) {
+                try t.takeBackPoint();
+                return .none;
+            }
+            if (t.border_grip) |grip| if (grip.part != .line) {
+                try t.removeBorderPoint(e, grip);
+                return .none;
+            };
             if (e.map.areas.containing(point)) |index| return .{ .area = .{ .rename = index } };
             if (e.map.areas.faces.items.len == 0 and e.map.floor().contains(point[0], point[1])) return .{ .area = .name_floor };
             return .none;
         }
         if (!in.pressed) return .none;
+        if (t.border_grip) |grip| {
+            try t.beginShape(e, in, grip, point);
+            return .none;
+        }
         if (t.border == .choose) {
             const side = t.border.choose.split.side(point) orelse return .none;
             const path = t.border.choose.path;
@@ -560,7 +711,7 @@ pub const Tool = struct {
         var path = if (t.border == .draw) t.border.draw else world.area_map.Path{};
         if (hit == null and !floor.contains(point[0], point[1])) return .none;
         path.append(hit orelse point) catch {
-            e.say("This border has too many points", .{});
+            try refuseShape(e, error.TooManyPoints);
             return .none;
         };
         if (hit != null and path.len > 1) {
@@ -587,7 +738,6 @@ pub const Tool = struct {
         const start = projector.projectClipped(e.startMarker()) orelse return;
         if (BoxSelect.contains(bounds, start) and !e.selected(start_id)) try e.appendToSelection(start_id);
     }
-
 };
 
 const testing = std.testing;
@@ -661,6 +811,88 @@ test "area tool draws along shared edges, chooses a side and requests a rename" 
     click.look_released = true;
     const rename = try tool.update(&e, click);
     try testing.expect(rename == .area and rename.area == .rename and rename.area.rename == 1);
+}
+
+test "area points drag, split a line and delete, each as one undo entry" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var tool = Tool{};
+    defer tool.deinit();
+    e.arm(.area_border);
+    const wall = e.map.halfX();
+    const floor = e.map.floor();
+    const path = try world.area_map.Path.fromSlice(&.{ .{ -wall, 0 }, .{ 0, 0 }, .{ wall, 0 } });
+    try e.editArea(.{ .add = .{ .path = path, .side = .second } }, world.boundedName("Quarry"));
+    const Pointer = struct {
+        fn drag(t: *Tool, target: *Editor, from: [2]f32, to: [2]f32) !void {
+            var in = frameAt(from[0], from[1], .{ .x = 100, .y = 100 });
+            in.pressed = true;
+            in.down = true;
+            _ = try t.update(target, in);
+            in = frameAt(to[0], to[1], if (std.meta.eql(from, to)) in.mouse else .{ .x = 200, .y = 200 });
+            in.down = true;
+            _ = try t.update(target, in);
+            in.down = false;
+            in.released = true;
+            _ = try t.update(target, in);
+        }
+
+        fn rightClick(t: *Tool, target: *Editor, at: [2]f32) !Request {
+            var in = frameAt(at[0], at[1], .{ .x = 100, .y = 100 });
+            in.look_pressed = true;
+            _ = try t.update(target, in);
+            in.look_pressed = false;
+            in.look_released = true;
+            return t.update(target, in);
+        }
+    };
+    const start = e.history.cursor;
+
+    try Pointer.drag(&tool, &e, .{ 0.1, 0 }, .{ 2.1, 3 });
+    try testing.expectEqual(start + 1, e.history.cursor);
+    try testing.expectApproxEqAbs(@as(f32, 2), e.map.areas.borderPath(0, floor).buffer[1][0], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 3), e.map.areas.borderPath(0, floor).buffer[1][1], 0.001);
+    try testing.expectEqualStrings("Quarry", e.map.areas.titleAt(.{ 2, 2 }).?.constSlice());
+    _ = try e.undo();
+    try testing.expectEqual(world.area_map.Point{ 0, 0 }, e.map.areas.borderPath(0, floor).buffer[1]);
+
+    try Pointer.drag(&tool, &e, .{ 4, 0 }, .{ 4, -3 });
+    try testing.expectEqual(start + 1, e.history.cursor);
+    try testing.expectEqual(@as(usize, 4), e.map.areas.borderPath(0, floor).len);
+    try testing.expectApproxEqAbs(@as(f32, -3), e.map.areas.borderPath(0, floor).buffer[2][1], 0.001);
+    try testing.expect(try Pointer.rightClick(&tool, &e, .{ 4, -3 }) == .none);
+    try testing.expectEqual(start + 2, e.history.cursor);
+    try testing.expectEqual(@as(usize, 3), e.map.areas.borderPath(0, floor).len);
+
+    try Pointer.drag(&tool, &e, .{ 0, 0 }, .{ 0, 0 });
+    try Pointer.drag(&tool, &e, .{ 0, 0 }, .{ 0, floor.hz + 5 });
+    try testing.expectEqual(start + 2, e.history.cursor);
+    try testing.expect(try Pointer.rightClick(&tool, &e, .{ -wall, 0 }) == .none);
+    try testing.expectEqual(start + 2, e.history.cursor);
+
+    var in = frameAt(0, 0, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    in.down = true;
+    _ = try tool.update(&e, in);
+    in.pressed = false;
+    in.mouse.x = 200;
+    in.ray = downAt(0, 5);
+    _ = try tool.update(&e, in);
+    in.escape = true;
+    _ = try tool.update(&e, in);
+    try testing.expect(tool.border == .begin);
+    try testing.expectEqual(start + 2, e.history.cursor);
+
+    in = frameAt(4, 0, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    in.shift = true;
+    _ = try tool.update(&e, in);
+    try testing.expect(tool.border == .draw);
+    in.ray = downAt(4, -4);
+    _ = try tool.update(&e, in);
+    try testing.expectEqual(@as(usize, 2), tool.border.draw.len);
+    try testing.expect(try Pointer.rightClick(&tool, &e, .{ 4, -4 }) == .none);
+    try testing.expectEqual(@as(usize, 1), tool.border.draw.len);
 }
 
 test "location drag endpoints stay inside the active map" {
@@ -817,6 +1049,28 @@ test "a ramp dragged across a step stays put under a held cursor" {
     for (positions[1..]) |x| try testing.expectEqual(positions[0], x);
 }
 
+test "right clicks and drags starting in a sidebar leave the camera still" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    const orbit = e.orbit;
+    var in = frameAt(4, 2, .{ .x = 100, .y = 100 });
+    in.look_pressed = true;
+    in.look = true;
+    in.over_ui = true;
+    in.mouse_delta = .init(10, 10);
+    _ = try t.update(&e, in);
+    in.look_pressed = false;
+    in.over_ui = false;
+    in.mouse.x += 200;
+    _ = try t.update(&e, in);
+    in.look = false;
+    in.look_released = true;
+    try testing.expect(try t.update(&e, in) == .none);
+    try testing.expectEqualDeep(orbit, e.orbit);
+}
+
 test "returning to the press point after orbiting does not open a menu" {
     var e = Editor{};
     defer e.deinit();
@@ -827,8 +1081,12 @@ test "returning to the press point after orbiting does not open a menu" {
     in.look = true;
     _ = try t.update(&e, in);
     in.look_pressed = false;
+    const orbit = e.orbit;
+    try testing.expect(!t.orbiting);
     in.mouse.x += drag_threshold;
+    in.mouse_delta.x = drag_threshold;
     _ = try t.update(&e, in);
+    try testing.expect(!std.meta.eql(orbit, e.orbit));
     in.mouse.x -= drag_threshold;
     in.look = false;
     in.look_released = true;
@@ -1014,6 +1272,40 @@ test "a drag that ends refused snaps back, a clear one is one entry, and wheel t
     try testing.expectApproxEqAbs(@mod(yaw + 4 * wheel_turn.step, 360), e.map.get(a).?.yaw, 0.001);
     for (0..40) |_| _ = try t.update(&e, frameAt(0, 3, .{ .x = 100, .y = 140 }));
     try testing.expectEqual(entries + 2, e.history.entries.items.len);
+}
+
+test "placement and paint gestures apply the release position before banking" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    const id = try e.place(.{ .kind = .tree, .x = 2, .z = 2 });
+    const entries = e.history.entries.items.len;
+    var press = frameAt(2, 2, .init(100, 100));
+    press.pressed = true;
+    press.down = true;
+    _ = try t.update(&e, press);
+    var release = frameAt(5, 2, .init(140, 100));
+    release.released = true;
+    _ = try t.update(&e, release);
+    try testing.expectEqual(@as(f32, 5), e.map.at(id).?.x);
+    try testing.expectEqual(entries + 1, e.history.entries.items.len);
+    _ = try e.stepHistory(true, false);
+    try testing.expectEqual(@as(f32, 2), e.map.at(id).?.x);
+
+    e.arm(.{ .cover = .dirt });
+    press = frameAt(-6.25, 2.25, .init(100, 100));
+    press.pressed = true;
+    press.down = true;
+    _ = try t.update(&e, press);
+    release = frameAt(-2.25, 2.25, .init(140, 100));
+    release.released = true;
+    _ = try t.update(&e, release);
+    const finish = terrain.cellAt(-2.25, 2.25).?;
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[finish]);
+    try testing.expectEqual(entries + 1, e.history.entries.items.len);
+    _ = try e.stepHistory(true, false);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[finish]);
 }
 
 test "a held drag cannot move or cancel a replacement gesture" {

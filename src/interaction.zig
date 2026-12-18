@@ -64,7 +64,7 @@ fn nearbyCrystal(g: *const Game, area: *arena.Arena) ?usize {
         const edge = v(std.math.clamp(l.x, -box.w, box.w), 0, std.math.clamp(l.y, -box.d, box.d));
         const out = calc.dirXZ(edge, v(l.x, 0, l.y));
         const face = box.world(edge.x + out.x * arena.touch_eps, edge.z + out.z * arena.touch_eps);
-        if (!area.clearStrike(v(g.pos.x, g.pos.y + torso_y, g.pos.z), v(face.x, g.pos.y + torso_y, face.y))) continue;
+        if (!clearTorso(g.pos, v(face.x, g.pos.y, face.y), area)) continue;
         nearest = i;
         best = distance;
     }
@@ -133,7 +133,7 @@ fn nearbyGate(g: *const Game, area: *arena.Arena) ?Reach {
 }
 
 pub fn reachable(g: *const Game, area: *arena.Arena) ?Reach {
-    if (g.resting != null or g.cave_request != null or g.climb != null or g.state == .dead) return null;
+    if (g.resting != null or g.cave_request != null or g.climb != null or g.state == .dead or g.hazards.rooted()) return null;
     if (g.localBud()) |bud| {
         if (levelWith(g, bud.pos.y) and distXZ(g.pos, bud.pos) <= soul_bud.reach and clearTorso(g.pos, bud.pos, area)) return .soul_bud;
     }

@@ -13,6 +13,7 @@ const wardrobe = @import("wardrobe.zig");
 const editor = @import("editor.zig");
 const ui = @import("editor_ui.zig");
 const jitter = @import("jitter.zig");
+const scenery = @import("scenery.zig");
 const vision = @import("vision.zig");
 const editor_overlay = @import("editor_overlay.zig");
 const editor_history = @import("editor_history.zig");
@@ -33,9 +34,11 @@ const Key = struct {
     recipe: u64 = 0,
     style: ?gen.Style = null,
     fitting: wardrobe.Fitting = .{},
+    round: bool = false,
+    fissures: usize = 0,
 
     fn of(p: Placement, batch: *Collection, area: *arena.Arena) Key {
-        var k = Key{ .kind = p.kind, .seed = p.seed, .style = p.style, .fitting = area.cuts().fitting(p) };
+        var k = Key{ .kind = p.kind, .seed = p.seed, .style = p.style, .fitting = area.cuts().fitting(p), .round = p.isRound(), .fissures = scenery.fissuresShown(p.brittle, 0) };
         if (p.kind.ruin()) {
             k.shape = p.shape;
         } else if (wardrobe.Model.of(p.kind).generator()) |generator| k.recipe = batch.recipeHash(generator);
@@ -85,8 +88,7 @@ fn seatHash(e: *const editor.Editor) u64 {
     for (e.map.placements.items) |p| {
         if (!grove.baked(p.kind) and !p.kind.fixture()) continue;
         std.hash.autoHash(&h, p.id);
-        std.hash.autoHash(&h, @as(u32, @bitCast(ground.rise(p.x, p.z))));
-        if (p.kind.floating()) std.hash.autoHash(&h, @as(u32, @bitCast(ground.top(p.x, p.z))));
+        std.hash.autoHash(&h, @as(u32, @bitCast(ground.seat(p).lift - p.lift)));
     }
     return h.final();
 }
@@ -271,8 +273,7 @@ pub const View = struct {
         view.live.deinit(gpa);
         view.draws.deinit(gpa);
         view.casters.deinit(gpa);
-        view.outlines.segments.deinit(gpa);
-        view.outlines.draft.segments.deinit(gpa);
+        view.outlines.deinit();
     }
 
     fn dropSpecimens(view: *View) void {
@@ -648,11 +649,16 @@ pub const View = struct {
 
     fn collectPreview(view: *View, e: *editor.Editor, c: *Collection, area: *arena.Arena) !void {
         const p = e.ghost orelse return;
+        area.fitGhost(e.map.placements.items, p);
         if (p.kind.cliff()) {
-            if (e.prospectiveCliff(p)) |at| actorList(view, .caves).append(.init(at)) catch {};
+            if (e.prospectiveCliff(p)) |at| view.collectCave(at, p, area);
             return;
         }
         try view.collectOne(p, e.builtGround(), c, area, true);
+    }
+
+    fn collectCave(view: *View, at: @import("cave.zig").Site, p: Placement, area: *arena.Arena) void {
+        actorList(view, .caves).append(.init(arena.fitted(at, area.cuts().fitting(p)))) catch {};
     }
 
     fn trimSpecimens(view: *View, active: usize) void {
@@ -670,7 +676,7 @@ pub const View = struct {
             if (actorOwner(cap) == null) return;
             switch (cap) {
                 .bridges => actorList(view, .bridges).append(arena.bridge.Span.of(p, ground, area.cuts().fitting(p))) catch {},
-                .caves => if (@import("cave.zig").site(p, ground)) |at| actorList(view, .caves).append(.init(arena.fitted(at, area.cuts().fitting(p)))) catch {},
+                .caves => if (@import("cave.zig").site(p, ground)) |at| view.collectCave(at, p, area),
                 else => view.collectActor(cap, ground.seat(p), area.cuts().fitting(p), ground),
             }
             return;
@@ -780,6 +786,12 @@ test "a tree's own style gives it its own specimen" {
     styled.style = .{ .tree = .{ .crown = .weeping } };
     try std.testing.expect(!KeyContext.eql(.{}, Key.of(plain, &c, area), Key.of(styled, &c, area)));
     try std.testing.expect(KeyContext.hash(.{}, Key.of(plain, &c, area)) != KeyContext.hash(.{}, Key.of(styled, &c, area)));
+    const rock = Placement{ .kind = .boulder, .x = 0, .z = 0, .seed = 7 };
+    var round = rock;
+    round.round = true;
+    var brittle = rock;
+    brittle.brittle = 1;
+    for ([_]Placement{ round, brittle }) |shaped| try std.testing.expect(!KeyContext.eql(.{}, Key.of(rock, &c, area), Key.of(shaped, &c, area)));
 }
 
 test "moving and posing a live tree reuses its specimen for every surface and shadow range" {
@@ -964,6 +976,50 @@ test "live yaw and lean refresh sight and shadows while an older bake finishes" 
     _ = try e.undo();
     try view.frame(&e, &renderer, .{}, 0, area);
     try std.testing.expect(Probe.blocks(area, 0, across) and !Probe.blocks(area, stand.x, across));
+}
+
+test "a ghost with its own look wears it before it is placed" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var view = View{};
+    defer view.deinit();
+    view.ground_serial = e.groundNow().serial;
+    try view.collect(&e, .{}, area);
+    for ([_]u8{ 120, 121 }) |red| {
+        var pib = Placement{ .kind = .pib, .x = 1, .z = 2 };
+        pib.tailoring.at(.hide).set.insert(.red);
+        pib.tailoring.at(.hide).values.red = red;
+        e.ghost = pib;
+        try view.collect(&e, .{}, area);
+        const fitting = area.cuts().fitting(pib);
+        try std.testing.expect(fitting.band(.hide) != wardrobe.Part.hide.band());
+        try std.testing.expectEqual(fitting, view.game.foes[0].fitting);
+    }
+}
+
+test "a cave ghost wears its own look before it is placed" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    arena.terrain.paint(&e.map, -2, 1, 0, 2, 1);
+    arena.terrain.paint(&e.map, 1, 2, 0, 2, -1);
+    e.arm(.{ .kind = .cave });
+    e.rollGhost(0.125, -0.25);
+    var ghost = e.ghost.?;
+    ghost.tailoring.at(.cave_stone).set.insert(.red);
+    ghost.tailoring.at(.cave_stone).values.red = 120;
+    e.ghost = ghost;
+    try std.testing.expect(e.prospectiveCliff(ghost) != null);
+    var view = View{};
+    defer view.deinit();
+    view.ground_serial = e.groundNow().serial;
+    try view.collect(&e, .{}, area);
+    const fitting = area.cuts().fitting(ghost);
+    try std.testing.expect(fitting.band(.cave_stone) != wardrobe.Part.cave_stone.band());
+    try std.testing.expectEqual(fitting, view.game.caves.constSlice()[0].at.fitting);
 }
 
 test "moving the hero start and placing a foe updates the posed actors without a grove bake" {

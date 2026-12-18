@@ -1,5 +1,9 @@
 # Character systems
 
+## Movement
+
+When aiming or locked on, the hero pushes off the trailing boot and lands on the leading boot to move sideways. Guarding keeps the step low. The hop only changes the pose. It gives no dodge protection and clears no obstacles. [Hero motion](../src/hero_motion.zig)
+
 ## Equipment and attributes
 
 Each hand has an active slot, and cycling skips empty slots. Bows, poleaxes, spears and staves stow the other hand's item until you switch away. [Tome and progression panels](../src/character_view.zig)
@@ -10,32 +14,41 @@ Each hand has an active slot, and cycling skips empty slots. Bows, poleaxes, spe
 | Endurance | Maximum stamina and recovery, including while guarding |
 | Strength | Mace and poleaxe damage |
 | Dexterity | Sword, spear and bow damage |
-| Intelligence | Firebolt damage, maximum mana and mana recovery |
+| Intelligence | Spell damage, maximum mana and mana recovery |
 | Luck | Eligible item drops, including the Pib's Cracked Soul |
 
-A wand leaves a hand free and a staff boosts spell potency. The weapon sets the scaling attribute for all its moves. Each move sets base damage, stamina cost, stun and knockback. Casting also spends mana. Firebolt stops at the first foe or solid cover. [Attributes and moves](../src/hero_action.zig) · [Gear and grips](../src/progression.zig)
+A wand leaves a hand free and a staff boosts spell potency. The weapon sets the scaling attribute for all its moves. Each move sets base damage, stamina cost, stun and knockback. Casting also spends mana. [Attributes and moves](../src/hero_action.zig) · [Gear and grips](../src/progression.zig)
 
-Running, attacks, dodges and blocks spend stamina. Recovery pauses after exertion and slows during guard. If you try an action you cannot afford, try to sprint while exhausted, or run out of stamina trying to block a hit, recovery starts right away. A successful parry restores stamina. Flasks restore life or mana when you finish drinking. A roll or stagger interrupts the drink and preserves the charge. Arrows carry through rests and death.
+| Spell | Cast | Charged |
+| --- | --- | --- |
+| Firebolt | Flies until it meets a foe or solid cover. | Holds the bolt until you release it. |
+| Arc | Strikes the nearest foe ahead, or your locked target, then jumps to one more nearby. Shorter reach than Firebolt. | Hits harder for extra mana. If the first strike hits a wading foe or open water, it shocks everyone wading nearby in that pool, including you. |
 
-Slime hits and centipede bites give a large dose of poison or bleed buildup. Each bloat gas pulse deals damage and adds poison buildup. Standing in murkwater shallows gradually builds up poison. Filling a meter starts the corresponding health drain. Partial buildup fades after exposure ends. [Ailments](../src/ailments.zig)
+With a wand in the left hand, tap to cast Arc or hold until it is ready to charge it. The charge follows connected water around corners but stops at dry ground, waterfalls and the edge of its range. [Arc](../src/arc.zig)
+
+Running, attacks, dodges and blocks spend stamina. Recovery pauses after exertion and slows during guard. If you try an action you cannot afford, try to sprint while exhausted, or run out of stamina trying to block a hit, recovery starts right away. A successful parry restores stamina. Flasks restore life or mana when you finish drinking. A stagger or any action you can afford interrupts the drink and preserves the charge. Arrows carry through rests and death.
+
+Mold Slime hits and centipede bites give a large dose of poison or bleed buildup. Each bloat gas pulse deals damage and adds poison buildup. Standing in murkwater shallows gradually builds up poison. Filling a meter starts the corresponding health drain. Partial buildup fades after exposure ends. Mother Lantern's flash wounds you and fills the **Blinded** meter in one burst unless a rock stands between you. Blinded cuts your sight to arm's length for several seconds, even beside a fire. Anything whose body reaches that close still shows. Her threads root you until they give way, and each action press shortens the hold. [Ailments](../src/ailments.zig)
 
 ## Progression
 
-The **Crystal** menu opens after you sit. Use the directional controls to choose a row and confirm with **Enter** or **A**. Back returns from a submenu and leaves the crystal from the main list.
+The screen fades out after you sit and returns with the **Crystal** menu on the left. The camera slowly turns around you and the crystal, and comes in closer where hills crowd the seat. The scene has its own retro filter, so your filter choice applies again when you leave. Objects in the way fade, and distant scenery stays visible beyond your usual sight without marking it explored. Outdoors, clouds and stars follow the time of day. The clock stays still while the menu is open. Leaving fades back to the play view as you stand.
 
-**Level up** opens the passive tree. Choose a connected gem and confirm to unlock it with souls. Legacy and refunded points are used first. You can refund a gem if the remaining owned nodes stay connected. [Passive tree](../src/progression.zig)
+Use the directional controls to choose a row and confirm with **Enter** or **A**. Back returns from a submenu and leaves the crystal from the main list.
 
-Use WASD, the arrow keys, the left stick, or a click to select a gem and center the camera on it. Drag with the mouse or use the right stick to pan. Scroll or hold D-pad up or down to zoom. **Fit view** shows all three branches. You can also inspect the tree in the **Tome**.
+**Level up** opens the passive tree. Choose a connected node and confirm in the prompt to unlock it with souls. Each point costs more souls than the last. Legacy and refunded points are used first, and a refund leaves the next price unchanged. You can refund a node if the remaining owned nodes stay connected. [Passive tree](../src/progression.zig)
 
-**Memorize spells** lets you fill or clear the Firebolt slot. **Allot flasks** moves charges between life and mana from the same pool. **Wait** sets the clock to morning or evening and leaves the crystal.
+Use WASD, the arrow keys, the left stick, or a click to select a node and center the camera on it. Drag with the mouse or use the right stick to pan. Scroll or hold D-pad up or down to zoom. **Fit view** shows all three branches. You can also inspect the tree in the **Tome**.
+
+**Memorize spells** puts Firebolt or Arc in your spell slot, or clears it. **Allot flasks** moves charges between life and mana from the same pool. **Wait** leaves the crystal and sets the clock to morning or evening while the screen is dark.
 
 | Branch | Attributes | Available bonuses |
 | --- | --- | --- |
 | Strength | Strength and Vitality | Life regeneration, melee damage, stun and knockback, stagger recovery, cheaper blocks, and less poison and bleed buildup |
-| Dexterity | Dexterity and Endurance | Bow damage and range, movement speed, dodge invulnerability, cheaper dodges and sprinting, and stamina from parries |
+| Dexterity | Dexterity and Endurance | Bow damage and range, movement speed, dodge invulnerability, cheaper dodges, sprinting and blocks, melee damage, and stamina from parries |
 | Intelligence | Intelligence, Dexterity, Luck, and Vitality | Spell damage, shorter casts, reduced mana costs, and mana regeneration |
 
-The crowned gems mark capstone positions in every branch. Owned gems and the links between them glow. The light over the board stays fixed as you pan. Gems marked **Planned effect** are available to inspect. Some crowned gems already grant their displayed stat bonus and show a planned capstone effect. [Passive bonuses and layout](../src/passive_nodes.zig)
+The crowned nodes mark capstone positions in every branch. Owned nodes and the links between them glow. The light over the board stays fixed as you pan. Nodes marked **Planned effect** are available to inspect. Some crowned nodes already grant their displayed stat bonus and show a planned capstone effect. [Passive bonuses and layout](../src/passive_nodes.zig)
 
 | Capstone | Effect |
 | --- | --- |
@@ -44,13 +57,15 @@ The crowned gems mark capstone positions in every branch. Owned gems and the lin
 | Bastion | Recover stamina at the normal rate while holding guard. |
 | Last Stand | Survive lethal damage at one life and briefly become immune to damage. Rest at a crystal to restore the charge. |
 | Windrunner | Sprint for less stamina. Recovery starts as soon as you stop sprinting. |
-| Slipstream | Dodge through foes. Terrain and solid obstacles still block the dodge. |
+| Slipstream | Dodge through mobile foes. Anchored bodies, terrain and solid obstacles still block the dodge. |
 | Deadeye | Quick and charged arrows travel faster. |
 | Wellspring | Mana keeps recovering while casting or holding a spell charge. |
 
 ## Rest, death and saves
 
-Use **Interact** at a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears poison and bleeding, and returns foes to their posts. [Resting](../src/rest.zig)
+Use **Interact** at a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears poison, bleeding and Blinded, and returns foes to their posts. [Resting](../src/rest.zig)
+
+The rest menu shows the crystal’s name, or **Crystal** if it has none. **Continue** and **New Game** show the area first, the crystal name underneath when available, and playtime beside a picture of the scene. The next rest updates an older save’s picture and crystal name.
 
 On death, a crystal bud holds your carried souls where you fell or on nearby walkable ground. You return to the last crystal you rested at, even across maps, or to the map start if you have yet to rest. Use **Interact** near the bud to recover your souls immediately. If you die again before recovering them, the old bud withers and its souls are lost. A death with no carried souls leaves no new bud. Opened chests, collected items and explored terrain persist in the run.
 

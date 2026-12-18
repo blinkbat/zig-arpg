@@ -1,14 +1,18 @@
 # Foes
 
+For a boss, read [Bosses](BOSSES.md) too.
+
 ## Adding a foe
 
 1. Register the spawn, family and split descendants in `foe_kind.zig` so the editor and arena reserve the same slots. For placeable foes, add matching `world.Kind` and `wardrobe.Model` tags and list the kind in `foe_kind.placeable` in palette order. The arena, **Units** palette and model viewer derive entries from these tags.
-2. Define tuning and named blows in `foe.zig`, with reach, windup time and a contact zone for each blow. Use `foe_ai.zig` for pursuit and attack decisions. The game tick checks contact and applies damage and effects.
+2. Define tuning and named blows in `foe.zig`, with reach, windup time and a contact zone for each blow. Use `foe_ai.zig` for pursuit and attack decisions. The game tick checks contact and applies damage and effects. A foe with its own movement and contact, like the Twinned Centipede, gets its own module that returns hits and tremors for the game tick to apply. [Centipede behavior](../src/centipede_ai.zig)
 3. Register Look parts in `wardrobe.zig`. Shared poses can use distinct materials, as with the Regal Slime.
 4. Define `Pose`, `bounds` and `dress` in the model file. Register the pose in `figure_pose.FoePose` and select it in `art.Actors.prepare`. Expose health-bar and lock-on heights through `Foe.marks`. Picking and projectile contact use the same marks for height bounds.
 5. Register death and fast swings, add model tests, capture new visuals, benchmark significant draw costs and add a row to the README foe table describing what to watch for. [Spawn registry](../src/foe_kind.zig) · [Foe tuning](../src/foe.zig) · [Foe table](../README.md#combat-and-exploration)
 
 ## Shape and combat
+
+Design each foe for the play view. The camera looks down steeply, so upright necks, horns and tails foreshorten and a head can hide the body under it. Spread the silhouette sideways, tilt faces and flat details up toward the camera, and keep thin parts thick enough to read at play zoom. Capture it from the play camera with the hero on all four sides and judge those images before the close-up. [Play camera](../src/play_camera.zig)
 
 Use broad, flat paper facets and derive stable variation from `Fitting` or `Foe.fate`. Keep `dress` local to its meshes for concurrent posing. Pass hit flash and tell flags from `art.Actors.look` through the drawing interface. Test mesh bounds and ground contact.
 
@@ -26,9 +30,13 @@ Pibs shift their weight, glance around and try the knife while their feet stay p
 
 Combine `bodyShown` with sight opacity for bodies, swipes and shadows. Use `marksShown` for the additional fade on health bars and lock-on marks. Cull at zero and use faded-foe layers for partial visibility. Independent particles sample fog at their own positions. A living Mud Golem's eye can glow beyond body sight range until solid cover hides it. Check intermediate opacity in both directions, including effects such as the Regal Slime's healing pulse. [Faded-foe layers](../src/foe_layers.zig) · [Verification](VERIFY.md)
 
+### Larva
+
+Two glossy wing cases meet along a narrow seam on the larva’s back. Each has a fine, forked vein. The wings part to reveal a bright strip as the larva draws back to bite, then close as its jaws snap shut. [Larva poses](../src/larva.zig)
+
 ### Twinned Centipede
 
-The leading head traces tight S-curves and the joints follow. It can switch ends when blocked or when the other head has a clear bite. A bite raises and holds open pincers before the snap, and a lunge lowers the shell and tucks the legs before committing to a heading. Contact follows the posed jaws while they close.
+The leading head traces tight S-curves and the joints follow. It can switch ends when blocked or when the other head has a clear bite. A biting head pulls back, raises and spreads its pincers, then thrusts forward as they snap shut. To charge, the centipede draws both ends inward, arches its middle and tucks its legs. It pushes off along its committed heading, accelerates through the snap and slows into recovery. Contact follows the posed jaws.
 
 If reversing fails, it can steer off its usual arc. When it stays boxed in, it dives and rises on clear ground near its route. An escape dive deals no eruption damage and uses no healing charge.
 

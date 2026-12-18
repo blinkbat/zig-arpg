@@ -12,6 +12,7 @@ const V = rl.Vector3;
 const v = V.init;
 
 pub const max_fish = 6;
+const hue_range = [2]f32{ -20, 55 };
 const min_fish = 3;
 pub const tether: f32 = 1.8;
 const spread: f32 = 0.4;
@@ -55,7 +56,7 @@ pub const School = struct {
         const r = random.random();
         var s = School{ .home = .{ p.x, p.z }, .scale = p.scale, .center = .{ p.x, p.z }, .target = .{ p.x, p.z }, .rest = calc.between(r, 0, 1), .random = undefined };
         const silver = r.float(f32) < 0.25;
-        const hue = calc.between(r, -20, 55);
+        const hue = calc.between(r, hue_range[0], hue_range[1]);
         const count = r.intRangeAtMost(usize, min_fish, max_fish);
         for (0..count) |i| {
             const offset = formation(i, count, p.scale);
@@ -149,7 +150,7 @@ fn formation(i: usize, count: usize, scale: f32) [2]f32 {
 pub fn appendPreview(origin: V, mesh: *paper.Mesh) void {
     var random = std.Random.DefaultPrng.init(7);
     const r = random.random();
-    const hue = calc.between(r, -20, 55);
+    const hue = calc.between(r, hue_range[0], hue_range[1]);
     const count = min_fish;
     for (0..count) |i| {
         const offset = formation(i, count, 1);

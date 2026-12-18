@@ -1,0 +1,38 @@
+version: 8
+name: Mushroom grove
+floor: 24 24
+start: 0 3 180
+at: mushroom_cluster -0.85 1.15 31 1.07 seed=423859
+at: tablecap -3.05 -1.2 132 1.03 seed=79335
+at: bellcap -0.8 -2.9 304 1.1 seed=442961
+at: broadcap 2.6 -0.9 232 1.18 seed=207717
+at: bellcap 3.9 -4.0 88 0.7 seed=7071
+at: broadcap -3.9 -4.4 45 0.66 seed=859342
+at: tablecap 0.95 -4.45 152 0.68 seed=610452
+at: mushroom_cluster -4.4 -0.25 69 0.96 seed=668512
+at: mushroom_cluster 1.5 1.45 164 0.78 seed=225112
+at: mushroom_cluster 4.35 -1.9 120 1.18 seed=137284
+at: puffballs -2.85 1.25 16 1.27 seed=410151
+at: puffballs 2.85 1.85 218 0.78 seed=98023
+at: puffballs 1.41 -1.3 71 1.24 seed=620462
+at: puffballs -1.4 -1.28 232 0.87 seed=985368
+at: shelf_fungus 4.0 1.35 302 1.05 seed=23329
+at: shelf_fungus -3.7 -2.85 120 0.86 seed=220518
+at: shelf_fungus -0.09 -4.84 42 0.74 seed=997410
+at: tree -5.7 -3.55 190 0.76 seed=9199
+at: snag 5.56 -3.4 60 0.76 seed=8812
+at: tree 3.95 -7.25 30 0.72 seed=9961
+at: tree -1.55 -7.48 132 0.89 seed=23704
+at: rock -4.35 1.15 33 0.68 seed=5892
+at: rock 4.6 -0.05 49 0.92 seed=18038
+at: small_rocks 2.65 0.72 204 0.8 seed=7340
+at: stump -4.9 -2.42 19 0.92 seed=13745
+at: tall_grass -3.99 0.88 240 0.86 seed=43086
+at: tall_grass 3.75 -0.36 47 0.7 seed=71633
+at: tall_grass -2.85 -3.67 158 0.85 seed=28111
+at: grass -1.94 1.88 173 0.88 seed=41880
+at: grass -1.66 1.64 21 0.7 seed=39347
+at: grass 2.1 2.28 254 1.04 seed=145
+at: grass 2.34 2.12 65 0.94 seed=33431
+at: grass -4.61 0.53 278 1.02 seed=46926
+at: grass 4.32 2.12 19 0.86 seed=37995

@@ -13,34 +13,49 @@ const Item = sim.progression.Item;
 const visit_ticks = sim_time.ticksOf(4);
 const intent_ticks = sim_time.ticksOf(0.3);
 
-// Sums the leaves of a value, so moving a field into a nested struct keeps the fingerprint.
 fn leaves(value: anytype) u64 {
+    var hash = std.hash.Wyhash.init(0);
+    appendLeaves(&hash, value);
+    return hash.final();
+}
+
+fn appendLeaves(hash: *std.hash.Wyhash, value: anytype) void {
     const T = @TypeOf(value.*);
-    if (T == vision.Vision) return leaves(&value.pixels);
+    if (T == vision.Vision) {
+        inline for (vision.Vision.sight_fields) |name| appendLeaves(hash, &@field(value, name));
+        return;
+    }
     if (T == sim.FoeTrail) {
-        var sum: u64 = value.len;
-        for (1..value.len + 1) |ticks_back| {
-            sum +%= std.hash.Wyhash.hash(ticks_back, std.mem.asBytes(&leaves(&value.sample(ticks_back))));
-        }
-        return sum;
+        hash.update(std.mem.asBytes(&@as(u64, value.len)));
+        for (1..value.len + 1) |ticks_back| appendLeaves(hash, &value.sample(ticks_back));
+        return;
     }
     switch (@typeInfo(T)) {
-        .void => return 0,
-        .bool, .int, .float, .@"enum" => return std.hash.Wyhash.hash(@sizeOf(T), std.mem.asBytes(value)),
-        .optional => return if (value.*) |*payload| leaves(payload) +% 1 else 2,
-        .array => return elements(value),
-        .pointer => |p| return if (p.size == .slice) elements(value.*) else 0,
+        .void => {},
+        .bool, .int, .float, .@"enum" => hash.update(std.mem.asBytes(value)),
+        .optional => {
+            hash.update(&.{@intFromBool(value.* != null)});
+            if (value.*) |*payload| appendLeaves(hash, payload);
+        },
+        .array => hash.update(std.mem.asBytes(&elements(value))),
+        .pointer => |p| if (p.size == .slice)
+            hash.update(std.mem.asBytes(&elements(value.*)))
+        else if (T == *const @import("projectile.zig").BowShot or T == *const @import("script.zig").Line)
+            appendLeaves(hash, value.*)
+        else if (T != *const world.World)
+            @compileError("No fingerprint for " ++ @typeName(T)),
         .@"union" => switch (value.*) {
-            inline else => |*payload, tag| return leaves(payload) +% std.hash.Wyhash.hash(3, @tagName(tag)),
+            inline else => |*payload, tag| {
+                hash.update(std.mem.asBytes(&@as(u64, @intFromEnum(tag))));
+                appendLeaves(hash, payload);
+            },
         },
         .@"struct" => |s| {
-            if (@hasDecl(T, "constSlice")) return elements(value.constSlice());
-            if (s.layout == .@"packed") return leaves(&@as(s.backing_integer.?, @bitCast(value.*)));
-            var sum: u64 = 0;
+            if (@hasDecl(T, "constSlice")) return hash.update(std.mem.asBytes(&elements(value.constSlice())));
+            if (s.layout == .@"packed") return appendLeaves(hash, &@as(s.backing_integer.?, @bitCast(value.*)));
             inline for (s.fields) |field| if (!field.is_comptime) {
-                sum +%= leaves(&@field(value, field.name));
+                appendLeaves(hash, &@field(value, field.name));
             };
-            return sum;
         },
         else => @compileError("No fingerprint for " ++ @typeName(T)),
     }
@@ -50,16 +65,42 @@ fn elements(items: anytype) u64 {
     if (@typeInfo(@TypeOf(items)).pointer.size == .slice and std.meta.hasUniqueRepresentation(std.meta.Elem(@TypeOf(items)))) {
         return std.hash.Wyhash.hash(items.len, std.mem.sliceAsBytes(items));
     }
-    var sum: u64 = items.len;
-    for (items, 0..) |*item, i| sum +%= std.hash.Wyhash.hash(i, std.mem.asBytes(&leaves(item)));
-    return sum;
+    var hash = std.hash.Wyhash.init(items.len);
+    for (items) |*item| hash.update(std.mem.asBytes(&leaves(item)));
+    return hash.final();
 }
 
 pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     const gates: []const arena.Gate = area.gates();
     const bridges = area.bridges();
     const boulders = area.dropBoulders();
-    return leaves(g) +% elements(gates) +% elements(bridges) +% elements(boulders);
+    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders) }));
+}
+
+test "replay fingerprints distinguish swapped fields and preserve grouping in traversal order" {
+    const flat = sim.v(1, 2, 3);
+    const grouped: struct { x: f32, rest: struct { y: f32, z: f32 } } = .{ .x = flat.x, .rest = .{ .y = flat.y, .z = flat.z } };
+    const swapped = sim.v(flat.z, flat.y, flat.x);
+    try std.testing.expectEqual(leaves(&flat), leaves(&grouped));
+    try std.testing.expect(leaves(&flat) != leaves(&swapped));
+}
+
+test "replay fingerprints include bow settings and sight independently of fog pixels" {
+    var arrow = @import("projectile.zig").Arrow{ .shot = &hero_action.quick_shot, .flight = .{ .tip = sim.zero, .dir = sim.facingOf(0) } };
+    const quick = leaves(&arrow);
+    var copy = hero_action.quick_shot;
+    arrow.shot = &copy;
+    try std.testing.expectEqual(quick, leaves(&arrow));
+    copy.speed += 1;
+    try std.testing.expect(quick != leaves(&arrow));
+
+    var sight = vision.Vision{};
+    const normal = leaves(&sight);
+    sight.reach = vision.blind_radius;
+    try std.testing.expect(normal != leaves(&sight));
+    const limited = leaves(&sight);
+    sight.everything = true;
+    try std.testing.expect(limited != leaves(&sight));
 }
 
 const Player = struct {
@@ -111,12 +152,8 @@ pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
     var phase = driver.new_game_phase;
     var g = driver.freshGame(phase, area);
     defer g.deinit();
-    if (!area.underground()) {
-        const weather_seed: u32 = @truncate(seed);
-        g.weather = if (area.hasShowers()) .showers(weather_seed) else .clearSkies(weather_seed);
-    }
+    if (!area.underground()) g.weather = .forArea(area, @truncate(seed));
     g.drop_luck = std.Random.DefaultPrng.init(seed);
-    g.memorized = .firebolt;
     var prng = std.Random.DefaultPrng.init(seed);
     var player = Player{ .random = prng.random() };
     var d = driver.Driver{};
@@ -126,17 +163,18 @@ pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
             g.leaveCrystal();
             if (g.readyToRise()) driver.rise(&g, phase, area);
             visited = visitFoe(&g, visited, area);
-            var loadout = g.loadout;
-            for ([_]*[2]Item{ &loadout.right, &loadout.left }) |hand| for (hand) |*item| {
+            var loadout = g.traveler.loadout;
+            for ([_]@TypeOf(&loadout.right){ &loadout.right, &loadout.left }) |hand| for (hand) |*item| {
                 item.* = player.random.enumValue(Item);
             };
             g.editLoadout(loadout);
-            g.arrows = hero_action.starting_arrows;
+            g.traveler.memorized = player.random.enumValue(sim.progression.Spell);
+            g.traveler.arrows = hero_action.starting_arrows;
         }
         g.cave_request = null;
-        g.tips.dodge.active = false;
-        g.tips.damage.active = false;
-        g.tips.sword.active = false;
+        g.traveler.tips.dodge.active = false;
+        g.traveler.tips.damage.active = false;
+        g.traveler.tips.sword.active = false;
         d.run(&g, &phase, sim.tick, player.input(tick), false, null, area);
         mark.* = fingerprint(&g, area);
     }
@@ -158,7 +196,7 @@ fn visitFoe(g: *sim.Game, after: usize, area: *arena.Arena) usize {
 }
 
 test "the same inputs replay to the same state on every tick" {
-    inline for (.{ world.fixture_map, "test_twinned_centipede" }) |name| {
+    inline for (.{ world.fixture_map, "test_twinned_centipede", "test_mother_lantern" }) |name| {
         var map = try world.loadBundled(name);
         defer map.deinit();
         var traces: [2][6 * visit_ticks]u64 = undefined;

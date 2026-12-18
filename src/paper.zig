@@ -7,7 +7,7 @@ const file = @This();
 
 pub fn uv(band: wardrobe.Band, point: V) rl.Vector2 {
     return .{
-        .x = wardrobe.bandOffset(band) + point.x * 1.15 + point.z * 0.63,
+        .x = wardrobe.bandOffset(band) + wardrobe.withinBand(point.x * 1.15 + point.z * 0.63),
         .y = if (band == wardrobe.eye_glow_band) 1 else point.y * 1.15 - point.z * 0.89,
     };
 }
@@ -171,6 +171,10 @@ pub fn ringFrom(comptime n: usize, center: V, rx: f32, rz: f32, start: f32) [n]V
     return contour;
 }
 
+pub fn circlePoint(center: V, radius: f32, a: f32) V {
+    return ellipsePoint(center, V.init(1, 0, 0), V.init(0, 0, 1), radius, radius, a);
+}
+
 pub fn section(comptime n: usize, center: V, x: V, y: V, width: f32, depth: f32) [n]V {
     var contour: [n]V = undefined;
     inline for (0..n) |i| contour[i] = ellipsePoint(center, x, y, width, depth, sectionAngle(n, i));
@@ -191,8 +195,11 @@ inline fn sectionAngle(comptime n: usize, i: usize) f32 {
     return (@as(f32, @floatFromInt(i)) + 0.5) * std.math.tau / @as(f32, @floatFromInt(n));
 }
 
+// Plain arithmetic rather than `along` so comptime tables can call it.
 inline fn ellipsePoint(center: V, x: V, y: V, width: f32, depth: f32, a: f32) V {
-    return along(along(center, x, width * @cos(a)), y, depth * @sin(a));
+    const across = width * @cos(a);
+    const deep = depth * @sin(a);
+    return V.init(center.x + x.x * across + y.x * deep, center.y + x.y * across + y.y * deep, center.z + x.z * across + y.z * deep);
 }
 
 pub const Basis = struct { x: V, y: V };
@@ -313,6 +320,10 @@ pub fn fan(p: anytype, center: V, edge: []const V, color: Pigment(@TypeOf(p))) v
     for (edge, 0..) |a, i| p.tri(center, a, edge[(i + 1) % edge.len], color);
 }
 
+pub fn fanReversed(p: anytype, center: V, edge: []const V, color: Pigment(@TypeOf(p))) void {
+    for (edge, 0..) |a, i| p.tri(center, edge[(i + 1) % edge.len], a, color);
+}
+
 pub const FeatherEdge = struct { inner: V, outer: V, color: rl.Color };
 
 pub inline fn featheredSector(center: V, center_color: rl.Color, edge_color: rl.Color, a: FeatherEdge, b: FeatherEdge) void {
@@ -367,6 +378,7 @@ pub fn Figure(comptime Map: type) type {
         alpha: u8 = 255,
         shadow_opacity: f32 = 0,
         fitting: wardrobe.Fitting = .{},
+        flash_tint: u24 = flash_color,
 
         const Self = @This();
 
@@ -400,12 +412,12 @@ pub fn Figure(comptime Map: type) type {
         }
 
         pub fn tri(p: Self, a: V, b: V, c: V, color: u24) void {
-            p.mesh.tint(if (p.flash) flash_color else color, p.alpha);
+            p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
             p.mesh.appendVertices(&.{ p.posedVertex(a), p.posedVertex(b), p.posedVertex(c) });
         }
 
         fn emitQuad(p: Self, a: V, b: V, c: V, d: V, color: u24) void {
-            p.mesh.tint(if (p.flash) flash_color else color, p.alpha);
+            p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
             const first = p.posedVertex(a);
             const second = p.posedVertex(b);
             const third = p.posedVertex(c);
@@ -416,6 +428,7 @@ pub fn Figure(comptime Map: type) type {
         pub const quad = file.quad;
         pub const join = file.join;
         pub const fan = file.fan;
+        pub const fanReversed = file.fanReversed;
 
         pub fn rod(p: Self, a: V, b: V, r0: f32, r1: f32, color: u24) void {
             file.rod(p, Map.rod_sides, a, b, r0, r1, color);
@@ -450,7 +463,11 @@ test "a batched figure quad emits the same posed vertices as two triangles" {
 }
 
 // Anchor Z selects debris motion, plant footing, or shadow coverage with optional baked material coordinates.
-pub const Vertex = extern struct { p: V, c: rl.Color, uv: rl.Vector2, anchor: [3]f32 = .{ 0, 0, 0 } };
+pub const Vertex = extern struct { p: V, c: rl.Color, uv: rl.Vector2, anchor: [3]f32 = .{ 0, 0, 0 }, arm: f32 = 0, stem: [3]f16 = .{ 0, 0, 0 }, unused: u16 = 0 };
+comptime {
+    // Vertex runs are compared as raw bytes, so none may go unset.
+    std.debug.assert(@sizeOf(Vertex) == @offsetOf(Vertex, "unused") + @sizeOf(u16));
+}
 const max_buffer_vertices: usize = std.math.maxInt(i32) / @sizeOf(Vertex);
 pub const shadow_anchor_offset: f32 = 2;
 pub const material_anchor_offset: f32 = 4;
@@ -464,9 +481,17 @@ pub fn shadowAnchor(opacity: f32) [3]f32 {
     return .{ 0, 0, shadow_anchor_offset + opacity };
 }
 
+// rlgl has no name for OpenGL's half float.
+const gl_half_float = 0x140B;
+
 fn bindVertexLayout() void {
     gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_texcoord2, 3, gl.rl_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "anchor"));
     gl.rlEnableVertexAttribute(gl.rl_default_shader_attrib_location_texcoord2);
+    // Tangent's location: raylib's own batches leave it at zero.
+    gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_tangent, 1, gl.rl_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "arm"));
+    gl.rlEnableVertexAttribute(gl.rl_default_shader_attrib_location_tangent);
+    gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_normal, 3, gl_half_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "stem"));
+    gl.rlEnableVertexAttribute(gl.rl_default_shader_attrib_location_normal);
     gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_position, 3, gl.rl_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "p"));
     gl.rlEnableVertexAttribute(gl.rl_default_shader_attrib_location_position);
     gl.rlSetVertexAttribute(gl.rl_default_shader_attrib_location_texcoord, 2, gl.rl_float, false, @sizeOf(Vertex), @offsetOf(Vertex, "uv"));
@@ -709,19 +734,19 @@ pub const Mesh = struct {
         m.anchoredVertex(t, p, .{ 0, 0, 0 });
     }
 
-    pub fn coveredVertex(m: *Mesh, t: rl.Vector2, p: V) void {
-        m.anchoredVertex(t, p, shadowAnchor(@import("calc.zig").fromByte(m.pen.a)));
-    }
-
     pub fn patternedVertex(m: *Mesh, t: rl.Vector2, p: V, pattern: rl.Vector2, shadow_opacity: u8) void {
         m.anchoredVertex(t, p, .{ pattern.x, pattern.y, material_anchor_offset + @import("calc.zig").fromByte(shadow_opacity) });
+    }
+
+    pub fn foggedVertex(m: *Mesh, t: rl.Vector2, p: V, fog: rl.Vector2, shadow_opacity: u8) void {
+        m.anchoredVertex(t, p, .{ fog.x, fog.y, shadow_anchor_offset + @import("calc.zig").fromByte(shadow_opacity) });
     }
 
     fn anchoredVertex(m: *Mesh, t: rl.Vector2, p: V, anchor: [3]f32) void {
         m.appendVertices(&.{.{ .p = p, .c = m.pen, .uv = t, .anchor = anchor }});
     }
 
-    fn appendVertices(m: *Mesh, vertices: []const Vertex) void {
+    pub fn appendVertices(m: *Mesh, vertices: []const Vertex) void {
         m.vertices.appendSlice(std.heap.page_allocator, vertices) catch {
             m.out_of_memory = true;
         };

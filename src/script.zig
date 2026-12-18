@@ -139,21 +139,10 @@ pub const Event = enum {
     }
 };
 
-const LocationPoint = @import("areas.zig").Point;
+const areas = @import("areas.zig");
+const LocationPoint = areas.Point;
 const Region = @import("world.zig").Region;
-pub const LocationEdge = @import("areas.zig").Direction;
-
-fn rectangleCrossing(region: Region, outside: LocationPoint, inside: LocationPoint) LocationEdge {
-    const x_edge: LocationEdge = if (outside[0] < region.x0) .west else .east;
-    const z_edge: LocationEdge = if (outside[1] < region.z0) .north else .south;
-    if (outside[0] >= region.x0 and outside[0] <= region.x1) return z_edge;
-    if (outside[1] >= region.z0 and outside[1] <= region.z1) return x_edge;
-    const edge_x = if (x_edge == .west) region.x0 else region.x1;
-    const edge_z = if (z_edge == .north) region.z0 else region.z1;
-    const cross_x = (edge_x - outside[0]) / (inside[0] - outside[0]);
-    const cross_z = (edge_z - outside[1]) / (inside[1] - outside[1]);
-    return if (cross_x > cross_z) x_edge else z_edge;
-}
+pub const LocationEdge = areas.Direction;
 
 test "directional location triggers debounce both sides of a crossing" {
     var map = try @import("world.zig").parse(
@@ -463,8 +452,12 @@ pub const Script = struct {
         return null;
     }
 
+    pub fn find(records: anytype, id: Id) ?@TypeOf(&records[0]) {
+        return &records[index(records, id) orelse return null];
+    }
+
     pub fn line(s: *const Script, id: Id) ?*const Line {
-        return &s.lines.items[index(s.lines.items, id) orelse return null];
+        return find(s.lines.items, id);
     }
 
     fn highestId(records: anytype) Id {
@@ -786,7 +779,7 @@ const Schedule = struct {
 
         fn crossing(l: Location, w: *const World, outside: LocationPoint, inside: LocationPoint) LocationEdge {
             return switch (l) {
-                .rectangle => |rect| rectangleCrossing(rect.region, outside, inside),
+                .rectangle => |rect| areas.Polygon.rectangle(rect.region.x0, rect.region.z0, rect.region.x1, rect.region.z1).crossedEdge(outside, inside),
                 .area => |index| w.areas.faces.items[index].outline.crossedEdge(outside, inside),
             };
         }
@@ -853,7 +846,7 @@ pub const Runtime = struct {
     current_area: ?usize = null,
     area_crossing: ?struct { index: usize, remaining: f32 } = null,
 
-    const area_settle_seconds: f32 = 0.5;
+    pub const area_settle_seconds: f32 = 0.5;
 
     pub fn resetLocationTracking(rt: *Runtime) void {
         rt.grounded_position = null;

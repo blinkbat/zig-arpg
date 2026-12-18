@@ -371,6 +371,7 @@ pub const Session = struct {
     quit: bool = false,
     saved_map: world.World = .{},
     saved_name: world.Name = world.no_name,
+    renamed_map: ?editor_panel.MapRename = null,
     playtest: ?sim.Game = null,
     character: ?@import("character_view.zig").State = null,
     playtest_phase: f32 = 0,
@@ -409,6 +410,7 @@ pub const Session = struct {
     pub fn survive(s: *Session, err: anyerror) bool {
         s.editor.cancelGesture() catch {};
         s.tool.drag = null;
+        s.panel.dropGauge();
         s.editor.say("Can't finish that: {s}", .{@errorName(err)});
         return false;
     }
@@ -532,7 +534,7 @@ pub const Session = struct {
             if (err == error.BlockedStart) return s.editor.say("Choose open ground to playtest", .{});
             return s.editor.say("Can't playtest: {s}", .{@errorName(err)});
         };
-        renderer.dropCachedShadows();
+        renderer.resetMapEffects();
         renderer.adoptTerrain(&s.editor.map);
         area.applyTrunks(s.draft.generators);
         renderer.scene = null;
@@ -598,12 +600,16 @@ pub const Session = struct {
             if (s.character) |*panel| {
                 const closed = panel.update(g, frame, size, filter, dt);
                 _ = panel.applyWait(g, &s.playtest_phase, area);
-                if (closed) s.character = null;
+                if (closed) {
+                    s.character = null;
+                } else if (!panel.page.isTome() and g.resting != null) {
+                    s.travel.runSeated(&s.driver, g, s.playtest_phase, dt, &s.editor.map, area);
+                }
                 return false;
             }
             const tome = frame.menu.tome or frame.menu.help;
             if (g.atCrystal() or tome) {
-                s.character = .{ .page = if (g.atCrystal()) .crystal else .stats };
+                s.character = if (g.atCrystal()) .{ .page = .crystal, .opacity = 1 } else .{ .page = .stats };
                 s.driver.pause(g);
                 return false;
             }
@@ -616,7 +622,8 @@ pub const Session = struct {
                 s.driver = .{};
                 return false;
             }
-            s.travel.run(&s.driver, g, &s.playtest_phase, dt, if (g.resting == null) frame.input else .{}, frame.advance and g.resting == null, &s.editor.map, area);
+            s.travel.run(&s.driver, g, &s.playtest_phase, dt, frame.input, frame.advance, &s.editor.map, area);
+            if (g.atCrystal()) renderer.tracks = .{};
             return false;
         }
         s.editor.fadeMessage(dt);
@@ -656,7 +663,7 @@ pub const Session = struct {
             const arrows_taken = s.panel.tab == .look and s.look.tuning;
             const in = editor_input.Input.sample(s.editor.orbit.camera(), s.view.filter(filter).*, frame, size, s.panel.overUi(view, frame.pointer), arrows_taken, dt);
             if (s.look.isolated) {
-                if (in.escape or in.has(.isolate)) {
+                if (in.escape or menu_input.back or in.has(.isolate)) {
                     s.look.setIsolated(false);
                 } else if (editor_tool.sessionKey(in)) |r| {
                     if (try s.handle(r, context, area)) return true;
@@ -696,13 +703,17 @@ pub const Session = struct {
 
     fn handle(s: *Session, request: editor_panel.Request, c: Context, area: *arena.Arena) !bool {
         switch (request) {
-            .none, .opened => {},
+            .none, .opened, .renamed => {},
             .script => try s.cancelInteraction(),
-            else => try s.finishGesture(),
+            .save, .save_as, .leave, .transition, .discard, .playtest, .play_here, .isolate => try s.finishGesture(),
         }
         switch (request) {
             .none => {},
             .opened => try s.rememberMap(),
+            .renamed => |rename| {
+                s.renamed_map = rename;
+                try s.rememberMap();
+            },
             .save_as => s.askMapName(.{}, null),
             .leave => return s.proceed(.leave),
             .save => |req| {
@@ -751,19 +762,20 @@ pub const Session = struct {
         // The panels draw even when the scene can't, so the map can still be saved.
         const scene = s.drawScene(renderer, viewer, settings, area);
         if (s.script.preview == null) {
-            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad);
+            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad, s.script.open);
         } else {
             s.panel.drawModal(&s.editor, font);
         }
-        if (s.script.open and s.panel.prompt == null) s.script.draw(&s.editor.map, font, viewer, s.draft, pad);
+        if (s.script.open and s.panel.prompt == null) s.script.draw(&s.editor, font, viewer, s.draft, pad);
         return scene;
     }
 
     fn drawPlaytest(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, performance: bool, area: *arena.Arena) !void {
         const g = &s.playtest.?;
         const camera = cameraFor(g);
-        try renderer.draw(g, camera, s.playtest_phase, settings, @floatCast(rl.getTime()), s.draft, area);
-        try hud.draw(font, g, s.playtest_phase, pad, camera, settings, renderer.foeVisibility(), .playtest, performance, area, &renderer.menu_title);
+        const film = play_view.filmFor(g, settings);
+        try renderer.draw(g, camera, s.playtest_phase, film, @floatCast(rl.getTime()), s.draft, area);
+        try hud.draw(font, g, s.playtest_phase, pad, camera, film, renderer.foeVisibility(), .playtest, performance, area, &renderer.menu_title);
         if (s.character) |*panel| try panel.draw(font, g, pad, &renderer.passive_board, settings, @floatCast(rl.getTime()));
         const active_map = s.travel.map(&s.editor.map);
         if (s.character == null and s.panel.prompt == null) {
@@ -774,7 +786,7 @@ pub const Session = struct {
     fn drawScene(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, settings: *const retro.Settings, area: *arena.Arena) !void {
         if (s.look.isolated) return viewer.draw(s.look.model, s.look.slot, s.look.orbit, s.draft, s.look.shoot_detail);
         const scene = if (renderer.scene) |*scene| scene else return;
-        try s.view.outlines.track(&s.editor, s.tool.hover, area.bridges());
+        try s.view.outlines.track(&s.editor, s.tool.hover, scene.bridges);
         try s.view.outlines.draft.track(&s.editor, &s.tool);
         scene.overlay = .{ .ctx = s, .draw = drawOverlays };
         defer scene.overlay = null;

@@ -166,7 +166,8 @@ pub const Modifier = enum {
         return switch (effect) {
             .stagger_recovery, .status_resist, .poison_resist, .bleed_resist, .guard_cost,
             .sprint_cost, .dodge_cost, .cast_time, .mana_cost => true,
-            else => false,
+            .life_regen, .melee_damage, .stun, .knockback, .bow_damage, .bow_reach,
+            .move_speed, .dodge_window, .parry_refund, .spell_damage, .mana_regen => false,
         };
     }
 };
@@ -263,13 +264,33 @@ pub const Node = struct {
     }
 };
 
-fn sector(branch: Branch, x: f32, y: f32) [2]f32 {
-    const diagonal = @sqrt(@as(f32, 0.75));
-    return switch (branch) {
-        .root, .intelligence => .{ x, -y },
-        .strength => .{ -0.5 * x - diagonal * y, -diagonal * x + 0.5 * y },
-        .dexterity => .{ -0.5 * x + diagonal * y, diagonal * x + 0.5 * y },
+const spokes = @typeInfo(Branch).@"enum".fields.len - 1;
+const spoke_turn = std.math.tau / @as(f32, spokes);
+const column_step: f32 = 27;
+const outer_column: f32 = 3;
+const ring_bend = column_step * spokes * (2 * outer_column + 1) / std.math.tau;
+
+fn heading(branch: Branch) f32 {
+    const spoke: f32 = switch (branch) {
+        .root, .intelligence => 0,
+        .dexterity => 1,
+        .strength => 2,
     };
+    return -std.math.pi / 2.0 + spoke_turn * spoke;
+}
+
+fn polar(angle: f32, radius: f32) [2]f32 {
+    return .{ radius * @cos(angle), radius * @sin(angle) };
+}
+
+fn sector(branch: Branch, comptime column: f32, y: f32) [2]f32 {
+    if (@abs(column) > outer_column) @compileError("passive node beyond the outer column");
+    if (y == 0) return .{ 0, 0 };
+    return polar(heading(branch) + column * column_step / @min(y, ring_bend), y);
+}
+
+fn seam(branch: Branch, radius: f32) [2]f32 {
+    return polar(heading(branch) + spoke_turn / 2, radius);
 }
 
 fn node(label: [:0]const u8, branch: Branch, point: [2]f32, links: []const NodeId, bonus: ?Bonus, major: bool) Node {
@@ -299,106 +320,125 @@ pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .intelligence = node("Intelligence", .intelligence, sector(.intelligence, 0, 29), &.{.root}, attr(.intelligence, 2), true),
     .luck = node("Luck", .intelligence, sector(.intelligence, 0, 58), &.{.intelligence}, attr(.luck, 2), false),
     .intelligence_mastery = node("Intelligence mastery", .intelligence, sector(.intelligence, 0, 87), &.{.luck}, attr(.intelligence, 4), true),
-    .fortitude = node("Fortitude", .strength, .{ 0, 67 }, &.{ .vitality, .endurance }, attr(.vitality, 2), false),
-    .agility = node("Agility", .dexterity, .{ 58, -33.5 }, &.{ .endurance, .luck }, attr(.endurance, 2), false),
-    .intuition = node("Intuition", .intelligence, .{ -58, -33.5 }, &.{ .luck, .vitality }, attr(.luck, 2), false),
+    .fortitude = node("Fortitude", .strength, seam(.dexterity, 67), &.{ .vitality, .endurance }, attr(.vitality, 2), false),
+    .agility = node("Agility", .dexterity, seam(.intelligence, 67), &.{ .endurance, .luck }, attr(.endurance, 2), false),
+    .intuition = node("Intuition", .intelligence, seam(.strength, 67), &.{ .luck, .vitality }, attr(.luck, 2), false),
     .iron_frame = node("Iron frame", .strength, sector(.strength, 0, 114), &.{ .strength_mastery, .deep_reserves, .battering_ram }, attr(.strength, 3), false),
     .heavy_hands = node("Heavy hands", .strength, sector(.strength, 0, 141), &.{ .iron_frame, .second_wind, .bone_breaker }, mod(.melee_damage, 8), false),
     .titan_grip = node("Titan grip", .strength, sector(.strength, 0, 168), &.{ .heavy_hands, .tough_hide, .shake_it_off }, attr(.strength, 4), false),
     .giants_might = node("Giant's might", .strength, sector(.strength, 0, 195), &.{.titan_grip}, mod(.melee_damage, 12), true).crown(.planned),
-    .hardy = node("Hardy", .strength, sector(.strength, -27, 50), &.{.strength}, attr(.vitality, 2), false),
-    .mending = node("Mending", .strength, sector(.strength, -27, 77), &.{.hardy}, mod(.life_regen, 1), false),
-    .deep_reserves = node("Deep reserves", .strength, sector(.strength, -27, 104), &.{.mending}, attr(.vitality, 3), false),
-    .second_wind = node("Second wind", .strength, sector(.strength, -27, 131), &.{.deep_reserves}, mod(.life_regen, 1), false),
-    .tough_hide = node("Tough hide", .strength, sector(.strength, -27, 158), &.{.second_wind}, attr(.vitality, 3), false),
-    .iron_blood = node("Iron blood", .strength, sector(.strength, -27, 185), &.{.tough_hide}, mod(.status_resist, 8), false),
-    .evergreen = node("Evergreen", .strength, sector(.strength, -27, 212), &.{.iron_blood}, mod(.life_regen, 2), true).crown(.evergreen),
-    .firm_grip = node("Firm grip", .strength, sector(.strength, 27, 50), &.{.strength}, attr(.strength, 2), false),
-    .concussion = node("Concussion", .strength, sector(.strength, 27, 77), &.{.firm_grip}, mod(.stun, 8), false),
-    .battering_ram = node("Battering ram", .strength, sector(.strength, 27, 104), &.{.concussion}, mod(.knockback, 8), false),
-    .bone_breaker = node("Bone breaker", .strength, sector(.strength, 27, 131), &.{.battering_ram}, mod(.stun, 12), false),
-    .shake_it_off = node("Shake it off", .strength, sector(.strength, 27, 158), &.{.bone_breaker}, mod(.stagger_recovery, 8), false),
-    .unyielding = node("Unyielding", .strength, sector(.strength, 27, 185), &.{.shake_it_off}, attr(.strength, 3), false),
-    .earthshaker = node("Earthshaker", .strength, sector(.strength, 27, 212), &.{.unyielding}, mod(.stun, 15), true).crown(.earthshaker),
-    .clean_blood = node("Clean blood", .strength, sector(.strength, -54, 99), &.{.deep_reserves}, mod(.status_resist, 5), false),
-    .antivenom = node("Antivenom", .strength, sector(.strength, -54, 126), &.{.clean_blood}, mod(.poison_resist, 8), false),
-    .clotting = node("Clotting", .strength, sector(.strength, -54, 153), &.{ .antivenom, .tough_hide }, mod(.bleed_resist, 8), false),
-    .purity = node("Purity", .strength, sector(.strength, -54, 180), &.{.clotting}, mod(.status_resist, 10), true).crown(.planned),
-    .steadfast = node("Steadfast", .strength, sector(.strength, 54, 99), &.{.battering_ram}, mod(.stagger_recovery, 5), false),
-    .brutal_force = node("Brutal force", .strength, sector(.strength, 54, 126), &.{.steadfast}, mod(.knockback, 12), false),
-    .iron_wall = node("Iron wall", .strength, sector(.strength, 54, 153), &.{ .brutal_force, .shake_it_off }, mod(.guard_cost, 10), false),
-    .bastion = node("Bastion", .strength, sector(.strength, 54, 180), &.{.iron_wall}, mod(.guard_cost, 15), true).crown(.bastion),
-    .scar_tissue = node("Scar tissue", .strength, sector(.strength, -81, 126), &.{.antivenom}, attr(.vitality, 2), false),
-    .bloodletting = node("Bloodletting", .strength, sector(.strength, -81, 153), &.{.scar_tissue}, stub(.life_leech, 1), false),
-    .sanguine = node("Sanguine", .strength, sector(.strength, -81, 180), &.{ .bloodletting, .purity }, stub(.life_leech, 2), true).crown(.planned),
-    .defiance = node("Defiance", .strength, sector(.strength, 81, 126), &.{.brutal_force}, attr(.vitality, 2), false),
-    .spoils_of_battle = node("Spoils of battle", .strength, sector(.strength, 81, 153), &.{.defiance}, stub(.life_on_kill, 2), false),
-    .last_stand = node("Last stand", .strength, sector(.strength, 81, 180), &.{ .spoils_of_battle, .bastion }, null, true).crown(.last_stand),
+    .hardy = node("Hardy", .strength, sector(.strength, -1, 50), &.{.strength}, attr(.vitality, 2), false),
+    .mending = node("Mending", .strength, sector(.strength, -1, 77), &.{.hardy}, mod(.life_regen, 1), false),
+    .deep_reserves = node("Deep reserves", .strength, sector(.strength, -1, 104), &.{.mending}, attr(.vitality, 3), false),
+    .second_wind = node("Second wind", .strength, sector(.strength, -1, 131), &.{.deep_reserves}, mod(.life_regen, 1), false),
+    .tough_hide = node("Tough hide", .strength, sector(.strength, -1, 158), &.{.second_wind}, attr(.vitality, 3), false),
+    .iron_blood = node("Iron blood", .strength, sector(.strength, -1, 185), &.{.tough_hide}, mod(.status_resist, 8), false),
+    .evergreen = node("Evergreen", .strength, sector(.strength, -1, 212), &.{.iron_blood}, mod(.life_regen, 2), true).crown(.evergreen),
+    .firm_grip = node("Firm grip", .strength, sector(.strength, 1, 50), &.{.strength}, attr(.strength, 2), false),
+    .concussion = node("Concussion", .strength, sector(.strength, 1, 77), &.{.firm_grip}, mod(.stun, 8), false),
+    .battering_ram = node("Battering ram", .strength, sector(.strength, 1, 104), &.{.concussion}, mod(.knockback, 8), false),
+    .bone_breaker = node("Bone breaker", .strength, sector(.strength, 1, 131), &.{.battering_ram}, mod(.stun, 12), false),
+    .shake_it_off = node("Shake it off", .strength, sector(.strength, 1, 158), &.{.bone_breaker}, mod(.stagger_recovery, 8), false),
+    .unyielding = node("Unyielding", .strength, sector(.strength, 1, 185), &.{.shake_it_off}, attr(.strength, 3), false),
+    .earthshaker = node("Earthshaker", .strength, sector(.strength, 1, 212), &.{.unyielding}, mod(.stun, 15), true).crown(.earthshaker),
+    .clean_blood = node("Clean blood", .strength, sector(.strength, -2, 99), &.{.deep_reserves}, mod(.status_resist, 5), false),
+    .antivenom = node("Antivenom", .strength, sector(.strength, -2, 126), &.{.clean_blood}, mod(.poison_resist, 8), false),
+    .clotting = node("Clotting", .strength, sector(.strength, -2, 153), &.{ .antivenom, .tough_hide }, mod(.bleed_resist, 8), false),
+    .purity = node("Purity", .strength, sector(.strength, -2, 180), &.{.clotting}, mod(.status_resist, 10), true).crown(.planned),
+    .steadfast = node("Steadfast", .strength, sector(.strength, 2, 99), &.{.battering_ram}, mod(.stagger_recovery, 5), false),
+    .brutal_force = node("Brutal force", .strength, sector(.strength, 2, 126), &.{.steadfast}, mod(.knockback, 12), false),
+    .iron_wall = node("Iron wall", .strength, sector(.strength, 2, 153), &.{ .brutal_force, .shake_it_off }, mod(.guard_cost, 10), false),
+    .bastion = node("Bastion", .strength, sector(.strength, 2, 180), &.{.iron_wall}, mod(.guard_cost, 15), true).crown(.bastion),
+    .scar_tissue = node("Scar tissue", .strength, sector(.strength, -3, 126), &.{ .antivenom, .vital_spots }, attr(.vitality, 2), false),
+    .bloodletting = node("Bloodletting", .strength, sector(.strength, -3, 153), &.{ .scar_tissue, .pinpoint }, stub(.life_leech, 1), false),
+    .sanguine = node("Sanguine", .strength, sector(.strength, -3, 180), &.{ .bloodletting, .purity }, stub(.life_leech, 2), true).crown(.planned),
+    .defiance = node("Defiance", .strength, sector(.strength, 3, 126), &.{.brutal_force}, attr(.vitality, 2), false),
+    .spoils_of_battle = node("Spoils of battle", .strength, sector(.strength, 3, 153), &.{.defiance}, stub(.life_on_kill, 2), false),
+    .last_stand = node("Last stand", .strength, sector(.strength, 3, 180), &.{ .spoils_of_battle, .bastion }, null, true).crown(.last_stand),
     .keen_eye = node("Keen eye", .dexterity, sector(.dexterity, 0, 114), &.{ .dexterity_mastery, .open_stride, .straight_flight }, attr(.dexterity, 3), false),
     .longshot = node("Longshot", .dexterity, sector(.dexterity, 0, 141), &.{ .keen_eye, .fleetfoot, .piercing_shot }, mod(.bow_reach, 8), false),
     .eagle_eye = node("Eagle eye", .dexterity, sector(.dexterity, 0, 168), &.{ .longshot, .track_runner, .keen_draw }, attr(.dexterity, 4), false),
     .deadeye = node("Deadeye", .dexterity, sector(.dexterity, 0, 195), &.{.eagle_eye}, mod(.bow_damage, 16), true).crown(.deadeye),
-    .sure_footed = node("Sure-footed", .dexterity, sector(.dexterity, -27, 50), &.{.dexterity}, attr(.endurance, 2), false),
-    .light_step = node("Light step", .dexterity, sector(.dexterity, -27, 77), &.{.sure_footed}, mod(.move_speed, 3), false),
-    .open_stride = node("Open stride", .dexterity, sector(.dexterity, -27, 104), &.{.light_step}, attr(.endurance, 3), false),
-    .fleetfoot = node("Fleetfoot", .dexterity, sector(.dexterity, -27, 131), &.{.open_stride}, mod(.move_speed, 4), false),
-    .track_runner = node("Track runner", .dexterity, sector(.dexterity, -27, 158), &.{.fleetfoot}, mod(.sprint_cost, 10), false),
-    .marathon = node("Marathon", .dexterity, sector(.dexterity, -27, 185), &.{.track_runner}, attr(.endurance, 3), false),
-    .windrunner = node("Windrunner", .dexterity, sector(.dexterity, -27, 212), &.{.marathon}, mod(.move_speed, 5), true).crown(.windrunner),
-    .fletching = node("Fletching", .dexterity, sector(.dexterity, 27, 50), &.{.dexterity}, attr(.dexterity, 2), false),
-    .marksman = node("Marksman", .dexterity, sector(.dexterity, 27, 77), &.{.fletching}, mod(.bow_damage, 8), false),
-    .straight_flight = node("Straight flight", .dexterity, sector(.dexterity, 27, 104), &.{.marksman}, mod(.bow_reach, 8), false),
-    .piercing_shot = node("Piercing shot", .dexterity, sector(.dexterity, 27, 131), &.{.straight_flight}, mod(.bow_damage, 12), false),
-    .keen_draw = node("Keen draw", .dexterity, sector(.dexterity, 27, 158), &.{.piercing_shot}, attr(.dexterity, 3), false),
-    .far_target = node("Far target", .dexterity, sector(.dexterity, 27, 185), &.{.keen_draw}, mod(.bow_reach, 12), false),
-    .bullseye = node("Bullseye", .dexterity, sector(.dexterity, 27, 212), &.{.far_target}, mod(.bow_damage, 16), true).crown(.planned),
-    .tumble = node("Tumble", .dexterity, sector(.dexterity, -54, 99), &.{.open_stride}, mod(.dodge_cost, 6), false),
-    .quickstep = node("Quickstep", .dexterity, sector(.dexterity, -54, 126), &.{.tumble}, mod(.dodge_window, 4), false),
-    .soft_landing = node("Soft landing", .dexterity, sector(.dexterity, -54, 153), &.{ .quickstep, .track_runner }, mod(.dodge_cost, 8), false),
-    .slipstream = node("Slipstream", .dexterity, sector(.dexterity, -54, 180), &.{.soft_landing}, mod(.dodge_window, 6), true).crown(.slipstream),
-    .blade_dance = node("Blade dance", .dexterity, sector(.dexterity, 54, 99), &.{.straight_flight}, attr(.dexterity, 2), false),
-    .finesse = node("Finesse", .dexterity, sector(.dexterity, 54, 126), &.{.blade_dance}, mod(.melee_damage, 6), false),
-    .swift_guard = node("Swift guard", .dexterity, sector(.dexterity, 54, 153), &.{ .finesse, .keen_draw }, mod(.guard_cost, 8), false),
-    .counterstep = node("Counterstep", .dexterity, sector(.dexterity, 54, 180), &.{.swift_guard}, mod(.parry_refund, 15), true).crown(.planned),
-    .trailcraft = node("Trailcraft", .dexterity, sector(.dexterity, -81, 126), &.{.quickstep}, attr(.endurance, 2), false),
-    .nimble = node("Nimble", .dexterity, sector(.dexterity, -81, 153), &.{.trailcraft}, mod(.sprint_cost, 10), false),
-    .unbound = node("Unbound", .dexterity, sector(.dexterity, -81, 180), &.{ .nimble, .slipstream }, mod(.dodge_cost, 12), true).crown(.planned),
-    .vital_spots = node("Vital spots", .dexterity, sector(.dexterity, 81, 126), &.{.finesse}, stub(.critical_chance, 3), false),
-    .pinpoint = node("Pinpoint", .dexterity, sector(.dexterity, 81, 153), &.{.vital_spots}, stub(.critical_damage, 10), false),
-    .perfect_shot = node("Perfect shot", .dexterity, sector(.dexterity, 81, 180), &.{ .pinpoint, .counterstep }, stub(.critical_chance, 5), true).crown(.planned),
+    .sure_footed = node("Sure-footed", .dexterity, sector(.dexterity, -1, 50), &.{.dexterity}, attr(.endurance, 2), false),
+    .light_step = node("Light step", .dexterity, sector(.dexterity, -1, 77), &.{.sure_footed}, mod(.move_speed, 3), false),
+    .open_stride = node("Open stride", .dexterity, sector(.dexterity, -1, 104), &.{.light_step}, attr(.endurance, 3), false),
+    .fleetfoot = node("Fleetfoot", .dexterity, sector(.dexterity, -1, 131), &.{.open_stride}, mod(.move_speed, 4), false),
+    .track_runner = node("Track runner", .dexterity, sector(.dexterity, -1, 158), &.{.fleetfoot}, mod(.sprint_cost, 10), false),
+    .marathon = node("Marathon", .dexterity, sector(.dexterity, -1, 185), &.{.track_runner}, attr(.endurance, 3), false),
+    .windrunner = node("Windrunner", .dexterity, sector(.dexterity, -1, 212), &.{.marathon}, mod(.move_speed, 5), true).crown(.windrunner),
+    .fletching = node("Fletching", .dexterity, sector(.dexterity, 1, 50), &.{.dexterity}, attr(.dexterity, 2), false),
+    .marksman = node("Marksman", .dexterity, sector(.dexterity, 1, 77), &.{.fletching}, mod(.bow_damage, 8), false),
+    .straight_flight = node("Straight flight", .dexterity, sector(.dexterity, 1, 104), &.{.marksman}, mod(.bow_reach, 8), false),
+    .piercing_shot = node("Piercing shot", .dexterity, sector(.dexterity, 1, 131), &.{.straight_flight}, mod(.bow_damage, 12), false),
+    .keen_draw = node("Keen draw", .dexterity, sector(.dexterity, 1, 158), &.{.piercing_shot}, attr(.dexterity, 3), false),
+    .far_target = node("Far target", .dexterity, sector(.dexterity, 1, 185), &.{.keen_draw}, mod(.bow_reach, 12), false),
+    .bullseye = node("Bullseye", .dexterity, sector(.dexterity, 1, 212), &.{.far_target}, mod(.bow_damage, 16), true).crown(.planned),
+    .tumble = node("Tumble", .dexterity, sector(.dexterity, -2, 99), &.{.open_stride}, mod(.dodge_cost, 6), false),
+    .quickstep = node("Quickstep", .dexterity, sector(.dexterity, -2, 126), &.{.tumble}, mod(.dodge_window, 4), false),
+    .soft_landing = node("Soft landing", .dexterity, sector(.dexterity, -2, 153), &.{ .quickstep, .track_runner }, mod(.dodge_cost, 8), false),
+    .slipstream = node("Slipstream", .dexterity, sector(.dexterity, -2, 180), &.{.soft_landing}, mod(.dodge_window, 6), true).crown(.slipstream),
+    .blade_dance = node("Blade dance", .dexterity, sector(.dexterity, 2, 99), &.{.straight_flight}, attr(.dexterity, 2), false),
+    .finesse = node("Finesse", .dexterity, sector(.dexterity, 2, 126), &.{.blade_dance}, mod(.melee_damage, 6), false),
+    .swift_guard = node("Swift guard", .dexterity, sector(.dexterity, 2, 153), &.{ .finesse, .keen_draw }, mod(.guard_cost, 8), false),
+    .counterstep = node("Counterstep", .dexterity, sector(.dexterity, 2, 180), &.{.swift_guard}, mod(.parry_refund, 15), true).crown(.planned),
+    .trailcraft = node("Trailcraft", .dexterity, sector(.dexterity, -3, 126), &.{ .quickstep, .thunder_ward }, attr(.endurance, 2), false),
+    .nimble = node("Nimble", .dexterity, sector(.dexterity, -3, 153), &.{ .trailcraft, .siphon }, mod(.sprint_cost, 10), false),
+    .unbound = node("Unbound", .dexterity, sector(.dexterity, -3, 180), &.{ .nimble, .slipstream }, mod(.dodge_cost, 12), true).crown(.planned),
+    .vital_spots = node("Vital spots", .dexterity, sector(.dexterity, 3, 126), &.{.finesse}, stub(.critical_chance, 3), false),
+    .pinpoint = node("Pinpoint", .dexterity, sector(.dexterity, 3, 153), &.{.vital_spots}, stub(.critical_damage, 10), false),
+    .perfect_shot = node("Perfect shot", .dexterity, sector(.dexterity, 3, 180), &.{ .pinpoint, .counterstep }, stub(.critical_chance, 5), true).crown(.planned),
     .focus = node("Focus", .intelligence, sector(.intelligence, 0, 114), &.{ .intelligence_mastery, .quick_thought, .font }, attr(.intelligence, 3), false),
     .spellcraft = node("Spellcraft", .intelligence, sector(.intelligence, 0, 141), &.{ .focus, .quick_cast, .deep_well }, mod(.spell_damage, 8), false),
     .lucidity = node("Lucidity", .intelligence, sector(.intelligence, 0, 168), &.{ .spellcraft, .serendipity, .channel }, attr(.intelligence, 4), false),
     .archmage = node("Archmage", .intelligence, sector(.intelligence, 0, 195), &.{.lucidity}, mod(.spell_damage, 14), true).crown(.planned),
-    .steady_hands = node("Steady hands", .intelligence, sector(.intelligence, -27, 50), &.{.intelligence}, attr(.dexterity, 2), false),
-    .short_incantation = node("Short incantation", .intelligence, sector(.intelligence, -27, 77), &.{.steady_hands}, mod(.cast_time, 5), false),
-    .quick_thought = node("Quick thought", .intelligence, sector(.intelligence, -27, 104), &.{.short_incantation}, attr(.intelligence, 2), false),
-    .quick_cast = node("Quick cast", .intelligence, sector(.intelligence, -27, 131), &.{.quick_thought}, mod(.cast_time, 7), false),
-    .serendipity = node("Serendipity", .intelligence, sector(.intelligence, -27, 158), &.{.quick_cast}, attr(.luck, 2), false),
-    .clear_mind = node("Clear mind", .intelligence, sector(.intelligence, -27, 185), &.{.serendipity}, attr(.intelligence, 3), false),
-    .effortless_cast = node("Effortless cast", .intelligence, sector(.intelligence, -27, 212), &.{.clear_mind}, mod(.cast_time, 10), true).crown(.planned),
-    .living_vessel = node("Living vessel", .intelligence, sector(.intelligence, 27, 50), &.{.intelligence}, attr(.vitality, 2), false),
-    .conservation = node("Conservation", .intelligence, sector(.intelligence, 27, 77), &.{.living_vessel}, mod(.mana_cost, 5), false),
-    .font = node("Font", .intelligence, sector(.intelligence, 27, 104), &.{.conservation}, mod(.mana_regen, 10), false),
-    .deep_well = node("Deep well", .intelligence, sector(.intelligence, 27, 131), &.{.font}, attr(.intelligence, 3), false),
-    .channel = node("Channel", .intelligence, sector(.intelligence, 27, 158), &.{.deep_well}, mod(.mana_regen, 15), false),
-    .economy = node("Economy", .intelligence, sector(.intelligence, 27, 185), &.{.channel}, mod(.mana_cost, 10), false),
-    .wellspring = node("Wellspring", .intelligence, sector(.intelligence, 27, 212), &.{.economy}, mod(.mana_regen, 20), true).crown(.wellspring),
-    .fortunate_sign = node("Fortunate sign", .intelligence, sector(.intelligence, -54, 99), &.{.quick_thought}, attr(.luck, 2), false),
-    .heat_ward = node("Heat ward", .intelligence, sector(.intelligence, -54, 126), &.{.fortunate_sign}, stub(.fire_resist, 8), false),
-    .frost_ward = node("Frost ward", .intelligence, sector(.intelligence, -54, 153), &.{ .heat_ward, .serendipity }, stub(.cold_resist, 8), false),
-    .prismatic_ward = node("Prismatic ward", .intelligence, sector(.intelligence, -54, 180), &.{.frost_ward}, stub(.elemental_resist, 8), true).crown(.planned),
-    .vigil = node("Vigil", .intelligence, sector(.intelligence, 54, 99), &.{.font}, attr(.vitality, 2), false),
-    .storm_ward = node("Storm ward", .intelligence, sector(.intelligence, 54, 126), &.{.vigil}, stub(.lightning_resist, 8), false),
-    .void_ward = node("Void ward", .intelligence, sector(.intelligence, 54, 153), &.{ .storm_ward, .channel }, stub(.chaos_resist, 8), false),
-    .aegis = node("Aegis", .intelligence, sector(.intelligence, 54, 180), &.{.void_ward}, stub(.elemental_resist, 10), true).crown(.planned),
-    .ember_ward = node("Ember ward", .intelligence, sector(.intelligence, -81, 126), &.{ .heat_ward, .fortunate_sign }, stub(.fire_resist, 12), false),
-    .winter_ward = node("Winter ward", .intelligence, sector(.intelligence, -81, 153), &.{.ember_ward}, stub(.cold_resist, 12), false),
-    .deep_ward = node("Deep ward", .intelligence, sector(.intelligence, -81, 180), &.{ .winter_ward, .prismatic_ward }, stub(.chaos_resist, 12), true).crown(.planned),
-    .thunder_ward = node("Thunder ward", .intelligence, sector(.intelligence, 81, 126), &.{ .storm_ward, .vigil }, stub(.lightning_resist, 12), false),
-    .siphon = node("Siphon", .intelligence, sector(.intelligence, 81, 153), &.{.thunder_ward}, stub(.mana_leech, 1), false),
-    .soul_font = node("Soul font", .intelligence, sector(.intelligence, 81, 180), &.{ .siphon, .aegis }, stub(.mana_on_kill, 2), true).crown(.planned),
+    .steady_hands = node("Steady hands", .intelligence, sector(.intelligence, -1, 50), &.{.intelligence}, attr(.dexterity, 2), false),
+    .short_incantation = node("Short incantation", .intelligence, sector(.intelligence, -1, 77), &.{.steady_hands}, mod(.cast_time, 5), false),
+    .quick_thought = node("Quick thought", .intelligence, sector(.intelligence, -1, 104), &.{.short_incantation}, attr(.intelligence, 2), false),
+    .quick_cast = node("Quick cast", .intelligence, sector(.intelligence, -1, 131), &.{.quick_thought}, mod(.cast_time, 7), false),
+    .serendipity = node("Serendipity", .intelligence, sector(.intelligence, -1, 158), &.{.quick_cast}, attr(.luck, 2), false),
+    .clear_mind = node("Clear mind", .intelligence, sector(.intelligence, -1, 185), &.{.serendipity}, attr(.intelligence, 3), false),
+    .effortless_cast = node("Effortless cast", .intelligence, sector(.intelligence, -1, 212), &.{.clear_mind}, mod(.cast_time, 10), true).crown(.planned),
+    .living_vessel = node("Living vessel", .intelligence, sector(.intelligence, 1, 50), &.{.intelligence}, attr(.vitality, 2), false),
+    .conservation = node("Conservation", .intelligence, sector(.intelligence, 1, 77), &.{.living_vessel}, mod(.mana_cost, 5), false),
+    .font = node("Font", .intelligence, sector(.intelligence, 1, 104), &.{.conservation}, mod(.mana_regen, 10), false),
+    .deep_well = node("Deep well", .intelligence, sector(.intelligence, 1, 131), &.{.font}, attr(.intelligence, 3), false),
+    .channel = node("Channel", .intelligence, sector(.intelligence, 1, 158), &.{.deep_well}, mod(.mana_regen, 15), false),
+    .economy = node("Economy", .intelligence, sector(.intelligence, 1, 185), &.{.channel}, mod(.mana_cost, 10), false),
+    .wellspring = node("Wellspring", .intelligence, sector(.intelligence, 1, 212), &.{.economy}, mod(.mana_regen, 20), true).crown(.wellspring),
+    .fortunate_sign = node("Fortunate sign", .intelligence, sector(.intelligence, -2, 99), &.{.quick_thought}, attr(.luck, 2), false),
+    .heat_ward = node("Heat ward", .intelligence, sector(.intelligence, -2, 126), &.{.fortunate_sign}, stub(.fire_resist, 8), false),
+    .frost_ward = node("Frost ward", .intelligence, sector(.intelligence, -2, 153), &.{ .heat_ward, .serendipity }, stub(.cold_resist, 8), false),
+    .prismatic_ward = node("Prismatic ward", .intelligence, sector(.intelligence, -2, 180), &.{.frost_ward}, stub(.elemental_resist, 8), true).crown(.planned),
+    .vigil = node("Vigil", .intelligence, sector(.intelligence, 2, 99), &.{.font}, attr(.vitality, 2), false),
+    .storm_ward = node("Storm ward", .intelligence, sector(.intelligence, 2, 126), &.{.vigil}, stub(.lightning_resist, 8), false),
+    .void_ward = node("Void ward", .intelligence, sector(.intelligence, 2, 153), &.{ .storm_ward, .channel }, stub(.chaos_resist, 8), false),
+    .aegis = node("Aegis", .intelligence, sector(.intelligence, 2, 180), &.{.void_ward}, stub(.elemental_resist, 10), true).crown(.planned),
+    .ember_ward = node("Ember ward", .intelligence, sector(.intelligence, -3, 126), &.{ .heat_ward, .fortunate_sign, .defiance }, stub(.fire_resist, 12), false),
+    .winter_ward = node("Winter ward", .intelligence, sector(.intelligence, -3, 153), &.{ .ember_ward, .spoils_of_battle }, stub(.cold_resist, 12), false),
+    .deep_ward = node("Deep ward", .intelligence, sector(.intelligence, -3, 180), &.{ .winter_ward, .prismatic_ward }, stub(.chaos_resist, 12), true).crown(.planned),
+    .thunder_ward = node("Thunder ward", .intelligence, sector(.intelligence, 3, 126), &.{ .storm_ward, .vigil }, stub(.lightning_resist, 12), false),
+    .siphon = node("Siphon", .intelligence, sector(.intelligence, 3, 153), &.{.thunder_ward}, stub(.mana_leech, 1), false),
+    .soul_font = node("Soul font", .intelligence, sector(.intelligence, 3, 180), &.{ .siphon, .aegis }, stub(.mana_on_kill, 2), true).crown(.planned),
 });
+
+test "outer columns ring the board evenly and passages join neighboring branches" {
+    const gap = struct {
+        fn of(a: NodeId, b: NodeId) f32 {
+            const p = nodes.get(a).point;
+            const q = nodes.get(b).point;
+            return std.math.hypot(p[0] - q[0], p[1] - q[1]);
+        }
+    }.of;
+    for ([_][3]NodeId{
+        .{ .spoils_of_battle, .iron_wall, .winter_ward },
+        .{ .siphon, .void_ward, .nimble },
+        .{ .pinpoint, .swift_guard, .bloodletting },
+    }) |row| {
+        try std.testing.expectApproxEqAbs(gap(row[0], row[1]), gap(row[0], row[2]), 0.01);
+        try std.testing.expect(nodes.get(row[0]).branch != nodes.get(row[2]).branch);
+        try std.testing.expect(std.mem.indexOfScalar(NodeId, nodes.get(row[2]).links, row[0]) != null);
+    }
+}
 
 pub fn capstoneNode(comptime capstone: Capstone) NodeId {
     return comptime lookup: {

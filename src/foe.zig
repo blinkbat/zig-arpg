@@ -2,6 +2,7 @@ const std = @import("std");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const fx = @import("fx.zig");
+const melee = @import("melee.zig");
 const paper = @import("paper.zig");
 const foe_kind = @import("foe_kind.zig");
 const time = @import("sim_time.zig");
@@ -11,6 +12,8 @@ const pib_model = @import("pib.zig");
 const slime_model = @import("slime.zig");
 const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
+const lantern = @import("mother_lantern.zig");
+const larva_model = @import("larva.zig");
 const rl = @import("raylib");
 
 const V = rl.Vector3;
@@ -155,9 +158,10 @@ pub const Dash = struct {
 pub const Ailment = struct { per_second: f32, duration: f32 };
 pub const Poison = Ailment;
 pub const Bleed = Ailment;
+pub const Afflictions = struct { poison: ?Poison = null, bleed: ?Bleed = null };
 
 pub const Tuning = struct {
-    hp: u8,
+    hp: u16,
     speed: f32,
     cadence: f32,
     blows: []const Blow,
@@ -169,11 +173,15 @@ pub const Tuning = struct {
     hops: bool = false,
     spores: bool = false,
     fluid: fx.Stain.Fluid = .blood,
+    wound_scale: f32 = 1,
     sac: bool = false,
     ladders: bool = false,
     poise: f32 = 1,
+    resistance_per_stun: f32 = stun_resistance,
+    stun_drain: f32 = stun_decay,
     knockback_scale: f32 = 1,
     drop_odds: ?u8 = null,
+    anchored: bool = false,
 };
 
 fn blowIndex(comptime E: type, blow: E) u8 {
@@ -238,6 +246,14 @@ fn tuningOf(kind: FoeKind) Tuning {
         } },
         .spine_spitter => .{ .hp = 11, .speed = 0.72, .cadence = 5.4, .souls = 20, .girth = 0.67 * spitter.scale, .fluid = .goo, .blows = &.{spine_blow} },
         .twinned_centipede => .{ .hp = 40, .speed = 5.3, .cadence = 6.7, .souls = 28, .girth = centipede.girth, .fluid = .hemolymph, .knockback_scale = 0, .blows = &Centipede.blows.values },
+        .mother_lantern => .{
+            .hp = 340, .speed = 0, .cadence = 1, .souls = 0, .girth = lantern.hole_radius, .fluid = .luminous, .wound_scale = 5,
+            .poise = 4, .resistance_per_stun = 0.125, .stun_drain = 0.08,
+            .knockback_scale = 0, .anchored = true, .blows = &Lantern.blows.values,
+        },
+        .larva => .{ .hp = 4, .speed = 2.9, .cadence = 17, .souls = 4, .girth = 0.34 * larva_model.scale, .fluid = .hemolymph, .poise = 0.8, .blows = &.{
+            .{ .trigger = 1.05, .reach = 1.25, .zone = .{ .arc = 0.35 }, .tell = 0.6, .recover = 0.7, .lunge = 2.6, .damage = 11 },
+        } },
     };
 }
 
@@ -251,11 +267,290 @@ fn slimy(t: Tuning) Tuning {
 
 const golem_speed: f32 = 1.6;
 
+// Her blows share their order with `lantern.Move`, so a blow index names the move.
+pub const Lantern = struct {
+    const Rig = lantern.Rig;
+    const Move = lantern.Move;
+    const leash = @import("foe_ai.zig").leash_radius;
+    const flash_gap: f32 = 5.6;
+    const flash_recover = lantern.flash_recover;
+    const stab_reach = lantern.stab_reach;
+    fn clawBlow(damage: u8, recover: f32) Blow {
+        return .{ .trigger = 2.9, .reach = lantern.claw_reach, .tell = 0.56, .recover = recover, .lunge = 0, .damage = damage };
+    }
+
+    pub const blows = std.EnumArray(Move, Blow).init(.{
+        .snap = clawBlow(25, 0.6),
+        .jab = clawBlow(11, 0.7),
+        .sweep = .{ .trigger = lantern.sweep_reach - 0.4, .reach = lantern.sweep_reach, .tell = 1.15, .recover = 0.9, .lunge = 0, .damage = 50 },
+        .stab = .{ .trigger = stab_reach, .near = lantern.stab_near, .reach = stab_reach, .tell = 0.92, .recover = 1.5, .lunge = 0, .damage = 82, .crushing = true },
+        .flash = .{ .trigger = leash, .reach = leash, .tell = 2.6, .recover = flash_recover, .lunge = 0, .damage = 36, .cooldown = flash_recover + flash_gap },
+        .spit = .{ .trigger = leash, .near = stab_reach, .reach = leash, .tell = 0.9, .recover = 0.8, .lunge = 0, .damage = 22, .cooldown = 3.2 },
+        .brood = .{ .trigger = leash, .reach = leash, .tell = 1.2, .recover = 0.6, .lunge = 0, .damage = 0, .cooldown = 16 },
+        .threads = .{ .trigger = leash, .reach = leash, .tell = 1.4, .recover = 0.5, .lunge = 0, .damage = 0, .cooldown = 9 },
+        .rouse = .{ .trigger = leash, .reach = leash, .tell = 1.7, .recover = 0.6, .lunge = 0, .damage = 0 },
+    });
+    const fury_flash_gap: f32 = 3.6;
+    const fury_flash_tell: f32 = 1.9;
+    // Just past the hero's hurt window, so both jabs can land.
+    const second_jab_tell: f32 = 0.5;
+    const brood_bite: u8 = 16;
+    pub const Wave = struct {
+        flash: u8,
+        call: u8,
+
+        pub fn cap(w: Wave) u8 {
+            return w.flash + w.call;
+        }
+    };
+    const calm_wave = Wave{ .flash = 2, .call = 4 };
+    const fury_wave = Wave{ .flash = 3, .call = 5 };
+    pub const brood_cap = @max(calm_wave.cap(), fury_wave.cap());
+    const soft_damage = 2.5;
+    const stuck_damage = 1.75;
+    pub const span: f32 = 6;
+    const low_part: f32 = 1;
+    const jolt_time: f32 = 0.35;
+
+    const Key = struct { beat: std.meta.Tag(lantern.Beat), move: ?Move = null, second: bool = false };
+
+    rooted: V,
+    tail: f32 = 1,
+    claw: f32 = 1,
+    mark: V,
+    lay: f32 = 1.3,
+    rig: Rig,
+    from: Rig,
+    since: f32 = 0,
+    blend: f32 = 0,
+    key: Key = .{ .beat = .rest },
+    clock: f32,
+    last: ?Move = null,
+    pause: f32 = 0,
+    jolt: f32 = 0,
+    // Half dead: flashes come faster, waves grow and threads fall.
+    fury: bool = false,
+    toil: f32 = 0,
+    close_time: f32 = 0,
+    // The other claw's half of a one-two.
+    second: bool = false,
+    brood_due: ?f32 = null,
+
+    pub fn init(f: *const Foe) Lantern {
+        const clock = f.idleClock(0);
+        const rig = lantern.rest(.{ .clock = clock });
+        return .{ .rooted = f.face, .mark = offset(f.pos, f.face, 3.2), .rig = rig, .from = rig, .clock = clock };
+    }
+
+    pub fn blow(m: *const Lantern, which: Move) Blow {
+        var b = blows.get(which);
+        if (m.fury and which == .flash) {
+            b.tell = fury_flash_tell;
+            b.cooldown = flash_recover + fury_flash_gap;
+        }
+        if (m.second and which == .jab) b.tell = second_jab_tell;
+        return b;
+    }
+
+    pub fn wave(m: *const Lantern) Wave {
+        return if (m.fury) fury_wave else calm_wave;
+    }
+
+    pub fn world(_: *const Lantern, f: *const Foe, at: V) V {
+        return melee.worldPoint(f.pos, f.face, 0, at);
+    }
+
+    pub fn local(_: *const Lantern, f: *const Foe, at: V) V {
+        return melee.localPoint(f.pos, f.face, at);
+    }
+
+    pub fn clawIndex(m: *const Lantern) usize {
+        return lantern.sideIndex(m.claw);
+    }
+
+    pub fn slab(m: *const Lantern, f: *const Foe, i: usize) struct { pos: V, radius: f32 } {
+        const foot = lantern.slabFoot(i);
+        return .{ .pos = melee.worldPoint(f.pos, m.rooted, 0, foot.pos), .radius = foot.radius };
+    }
+
+    pub fn slabNear(m: *const Lantern, f: *const Foe, at: V, margin: f32) bool {
+        return for (0..lantern.slab_count) |i| {
+            const stone = m.slab(f, i);
+            if (distXZ(at, stone.pos) < stone.radius + margin) break true;
+        } else false;
+    }
+
+    fn beat(f: *const Foe) lantern.Beat {
+        if (f.slain) |age| return .{ .slain = age };
+        return switch (f.state) {
+            .windup => .{ .windup = .{ .move = f.lanternMove(), .t = f.attackProgress() } },
+            .recover => .{ .recover = .{ .move = f.lanternMove(), .t = f.recoverProgress() } },
+            .stagger, .fallen => .reeling,
+            .stunned => .stunned,
+            .idle, .chase, .returning, .crouch, .dash => .rest,
+        };
+    }
+
+    fn keyOf(m: *const Lantern, b: lantern.Beat) Key {
+        return switch (b) {
+            .windup => |w| .{ .beat = .windup, .move = w.move, .second = m.second },
+            .recover => |w| .{ .beat = .recover, .move = w.move, .second = m.second },
+            else => .{ .beat = b },
+        };
+    }
+
+    pub fn interrupted(m: *const Lantern, f: *const Foe) ?Move {
+        return if (m.key.beat == .windup and f.state.disrupted()) m.key.move else null;
+    }
+
+    fn posed(m: *const Lantern, f: *const Foe) Rig {
+        const target = lantern.posed(.{
+            .beat = beat(f),
+            .tail = m.tail,
+            .claw = m.claw,
+            .mark = m.local(f, m.mark),
+            .lay = m.lay,
+            .clock = m.clock,
+            .toil = m.toil,
+        }, m.from);
+        var r = m.from.mix(target, if (m.blend == 0) 1 else calc.ease(m.since, 0, m.blend));
+        const kick = m.jolt * m.jolt;
+        r.glow += 0.9 * kick;
+        r.eyes += 0.8 * kick;
+        r.flare += 0.5 * kick;
+        r.head = r.head.add(v(0, 0.12 * kick, -0.22 * kick));
+        r.tail[2].y += 0.2 * kick;
+        lantern.keepOffSlabs(&r, lantern.turnOf(f.face, m.rooted));
+        return r;
+    }
+
+    fn blendInto(from: Key, to: Key) f32 {
+        return switch (to.beat) {
+            .windup => 0.2,
+            .recover => if (from.beat == .windup and from.move == to.move) 0 else 0.2,
+            .reeling => 0.12,
+            .stunned => 0.3,
+            .slain => 0,
+            .rest => if (from.beat == .recover) 0 else 0.4,
+        };
+    }
+
+    pub fn flinch(m: *Lantern, weak: bool) void {
+        m.jolt = @max(m.jolt, @as(f32, if (weak) 1 else 0.45));
+    }
+
+    pub fn follow(m: *Lantern, f: *const Foe) void {
+        time.countDownBy(&m.jolt, 1 / jolt_time);
+        const key = m.keyOf(beat(f));
+        m.clock += tick;
+        m.toil = calc.approach(m.toil, if (f.state == .idle) 1 else if (m.fury) 0.4 else 0, tick / 0.6, tick / 1.5);
+        if (std.meta.eql(key, m.key)) {
+            m.since += tick;
+        } else {
+            m.blend = blendInto(m.key, key);
+            m.from = m.rig;
+            m.since = 0;
+            m.key = key;
+            if (key.beat == .recover and key.move == .flash) m.tail = if (m.lay < 0) -1 else 1;
+        }
+        m.rig = m.posed(f);
+    }
+
+    pub fn rest(m: *Lantern, f: *Foe) void {
+        f.hp = f.max_hp;
+        f.stun = 0;
+        f.stuns = 0;
+        f.recharge = @splat(0);
+        f.outside_time = 0;
+        f.state = .idle;
+        m.last = null;
+        m.close_time = 0;
+        m.pause = 0;
+        m.fury = false;
+        m.brood_due = null;
+    }
+
+    const claw_samples = [_]f32{ 0.2, 0.55, 0.9 };
+    const max_contacts = 1 + lantern.slab_count + 1 + 2 * claw_samples.len + lantern.max_node_contacts;
+
+    fn bodies(m: *const Lantern, f: *const Foe, out: *Contacts, mode: Contacts.Mode) void {
+        const r = &m.rig;
+        out.put(.{ .pos = f.pos, .radius = lantern.hole_radius, .span = .{ 0, lantern.column_height }, .mark = lantern.marks.lockPoint(f.pos) });
+        for (0..lantern.slab_count) |i| {
+            const stone = m.slab(f, i);
+            out.put(.{ .pos = stone.pos, .radius = stone.radius, .span = .{ 0, lantern.slab_height }, .mark = stone.pos.add(v(0, 0.5 * lantern.slab_height, 0)), .part = .slab });
+        }
+        if (mode == .hard) return;
+        if (mode == .all) {
+            out.put(partAt(f, m.world(f, r.headFrame().point(v(0, 0.45, 0.25))), 0.85, .limb, false));
+            for (0..2) |side| for (claw_samples) |t| out.put(partAt(f, m.world(f, r.claw(side, t)), 0.28, .limb, false));
+        }
+        const nodes = r.nodes();
+        for (nodes.constSlice(), 0..) |node, i| {
+            if (!node.bulb and i % 2 == 0) continue;
+            const at = m.world(f, node.pos);
+            const solid = at.y - node.radius < f.pos.y + low_part;
+            if (mode == .all or solid) out.put(partAt(f, at, node.radius, if (node.bulb) .weak else .limb, solid));
+        }
+    }
+
+    fn partAt(f: *const Foe, at: V, radius: f32, part: Contact.Part, solid: bool) Contact {
+        const height = at.y - f.pos.y;
+        return .{ .pos = v(at.x, f.pos.y, at.z), .radius = radius, .span = .{ @max(0, height - radius), height + radius }, .mark = at, .part = part, .solid = solid };
+    }
+};
+
+pub const Contact = struct {
+    pub const Part = enum { body, limb, weak, slab };
+    pos: V,
+    radius: f32,
+    // Heights above `pos`; null keeps each weapon's own range.
+    span: ?[2]f32 = null,
+    mark: ?V = null,
+    part: Part = .body,
+    solid: bool = true,
+
+    pub fn isCover(c: Contact) bool {
+        return switch (c.part) {
+            .slab => true,
+            .body, .limb, .weak => false,
+        };
+    }
+
+    pub fn loose(c: Contact) bool {
+        return c.part == .limb or c.part == .weak;
+    }
+
+    pub fn withinBodyAt(c: Contact, feet: f32) bool {
+        const span = c.span orelse return true;
+        return c.pos.y + span[0] <= feet + melee.body_span[1] and c.pos.y + span[1] >= feet + melee.body_span[0];
+    }
+};
+
+pub const Contacts = struct {
+    pub const Mode = enum { all, solid, hard };
+
+    plain: []const V,
+    radius: f32,
+    parts: std.BoundedArray(Contact, Lantern.max_contacts),
+    at: usize,
+
+    fn put(c: *Contacts, contact: Contact) void {
+        c.parts.appendAssumeCapacity(contact);
+    }
+
+    pub fn next(c: *Contacts) ?Contact {
+        defer c.at += 1;
+        if (c.at < c.parts.len) return c.parts.constSlice()[c.at];
+        return if (c.at < c.plain.len) .{ .pos = c.plain[c.at], .radius = c.radius } else null;
+    }
+};
+
 pub const Centipede = struct {
     const Move = enum { bite, lunge };
     pub const blows = std.EnumArray(Move, Blow).init(.{
-        .bite = .{ .trigger = 0.95, .reach = 1.02, .zone = .{ .arc = 0.45 }, .tell = 0.68, .recover = 0.28, .lunge = 0, .damage = 18, .cooldown = 0.5, .bleed = .{ .per_second = 6, .duration = 4.5 } },
-        .lunge = .{ .trigger = 2.95, .near = 1.10, .reach = 1.02, .zone = .{ .arc = 0.88 }, .tell = 0.36, .recover = 0.36, .lunge = 2.2, .damage = 26, .cooldown = 1.3 },
+        .bite = .{ .trigger = 0.95, .reach = 1.18, .zone = .{ .arc = 0.45 }, .tell = 0.68, .recover = 0.28, .lunge = 0, .damage = 18, .cooldown = 0.5, .bleed = .{ .per_second = 6, .duration = 4.5 } },
+        .lunge = .{ .trigger = 3.75, .near = 1.10, .reach = 1.02, .zone = .{ .arc = 0.88 }, .tell = 0.92, .recover = 0.36, .lunge = 3.1, .damage = 26, .cooldown = 1.3 },
     });
 
     pub const burrow_cooldown: f32 = 10;
@@ -329,7 +624,7 @@ pub const Centipede = struct {
         c.falls = @splat(0);
         c.lead = .front;
         c.escape_landing = null;
-        f.pos = body[centipede.middle];
+        f.pos = c.body[centipede.middle];
         f.face = c.lead.frame(&c.body).face;
     }
 
@@ -384,18 +679,19 @@ pub const Centipede = struct {
         for (0..body.len) |distance| {
             const i = c.lead.index(distance);
             const from = body[i];
-            const next = if (distance == 0) head_next else follow: {
-                const ahead = body[c.lead.index(distance - 1)];
-                const gap = distXZ(from, ahead) - centipede.spacing;
-                if (gap <= 0) continue;
-                break :follow offset(from, calc.dirXZ(from, ahead), gap);
-            };
+            const next = if (distance == 0) head_next else followChain(from, body[c.lead.index(distance - 1)]) orelse continue;
             const reached = area.moveWithRadius(from, v(next.x, from.y, next.z), centipede.girth);
             if (distXZ(reached, next) > arena.touch_eps) return false;
             body[i] = v(next.x, reached.y, next.z);
         }
         c.body = body;
         return true;
+    }
+
+    // Where a joint moves to keep its spacing behind the one ahead, if it has fallen behind.
+    pub fn followChain(joint: V, ahead: V) ?V {
+        const gap = distXZ(joint, ahead) - centipede.spacing;
+        return if (gap <= 0) null else offset(joint, calc.dirXZ(joint, ahead), gap);
     }
 
     pub fn settle(c: *Centipede, f: *Foe, area: *const arena.Arena) void {
@@ -421,7 +717,9 @@ pub const max_blows = count: {
 
 pub const max_foe_girth = largest: {
     var girth: f32 = 0;
-    for (std.enums.values(FoeKind)) |kind| girth = @max(girth, tuning(kind).girth);
+    for (std.enums.values(FoeKind)) |kind| {
+        if (!tuning(kind).anchored) girth = @max(girth, tuning(kind).girth);
+    }
     break :largest girth;
 };
 
@@ -433,8 +731,8 @@ pub const Foe = struct {
     kind: FoeKind,
     velocity: V = zero,
     face: V = v(0, 0, 1),
-    hp: u8,
-    max_hp: u8,
+    hp: u16,
+    max_hp: u16,
     state: FoeState = .idle,
     timer: f32 = 0,
     flash: f32 = 0,
@@ -458,7 +756,7 @@ pub const Foe = struct {
     mucus_tail: ?fx.MucusPoint = null,
     spine_pitch: f32 = 0,
     centipede_motion: ?Centipede = null,
-    flight_anchor: f32 = 0,
+    lantern_motion: ?Lantern = null,
     flight_choice: f32 = 0,
     flight_lift: f32 = 0,
     fall: f32 = 0,
@@ -472,10 +770,13 @@ pub const Foe = struct {
     // Seconds since it was slain, while its body still shows.
     slain: ?f32 = null,
     fate: u32 = 0,
+    // Seconds left climbing out of her hole. One she bore pays no souls and dies with her.
+    hatch: f32 = 0,
+    brood: bool = false,
 
     pub fn spawn(kind: FoeKind, pos: V) Foe {
         const hp = tuning(kind).hp;
-        return .{ .pos = if (tuning(kind).sac) v(pos.x, pos.y + cruise_height, pos.z) else pos, .home = pos, .flight_anchor = pos.y, .kind = kind, .hp = hp, .max_hp = hp };
+        return .{ .pos = if (tuning(kind).sac) v(pos.x, pos.y + cruise_height, pos.z) else pos, .home = pos, .kind = kind, .hp = hp, .max_hp = hp };
     }
 
     pub fn fromSpawn(s: arena.Spawn) Foe {
@@ -483,6 +784,19 @@ pub const Foe = struct {
         foe.face = arena.facingOf(s.yaw);
         foe.fitting = s.fitting;
         return foe;
+    }
+
+    // Jointed and anchored foes carry motion built from where they stand.
+    pub fn initMotion(f: *Foe, area: *const arena.Arena) void {
+        switch (f.kind) {
+            .twinned_centipede => f.centipede_motion = .init(f, area),
+            .mother_lantern => f.lantern_motion = .init(f),
+            .pib, .slime, .slime_half, .slime_quarter, .regal_slime, .bloat, .golem, .spine_spitter, .larva => {},
+        }
+    }
+
+    pub fn ensureMotion(f: *Foe, area: *const arena.Arena) void {
+        if (f.centipede_motion == null and f.lantern_motion == null) f.initMotion(area);
     }
 
     pub fn flashing(f: Foe) bool {
@@ -495,6 +809,8 @@ pub const Foe = struct {
             .golem => golem_model.crumble_hold,
             .spine_spitter => spitter.crumble_hold,
             .twinned_centipede => centipede.corpse_hold,
+            .mother_lantern => lantern.corpse_hold,
+            .larva => larva_model.corpse_hold,
             .slime => slime_model.shudder_time,
             .bloat => 0,
         };
@@ -504,7 +820,8 @@ pub const Foe = struct {
         return switch (f.family()) {
             .slime => slime_model.sink_time,
             .twinned_centipede => centipede.fade_time,
-            else => corpse_fade,
+            .mother_lantern => lantern.fade_time,
+            .pib, .golem, .spine_spitter, .larva, .bloat => corpse_fade,
         };
     }
 
@@ -515,15 +832,20 @@ pub const Foe = struct {
     }
 
     pub fn bodyShown(f: *const Foe) f32 {
-        return f.corpseShown() * (1 - calc.ease(f.sink(), 0.75, 1));
+        // A hatching larva is hidden by the ground itself until its claws reach the rim.
+        const from: f32 = if (f.hatch > 0) 0.97 else 0.75;
+        return f.corpseShown() * (1 - calc.ease(f.sink(), from, 1));
     }
 
     pub fn marksShown(f: *const Foe) f32 {
-        if (f.hp > 0) return 1 - calc.ease(f.sink(), 0, 0.5);
-        return 1 - calc.ramp(f.slain orelse return 0, 0, corpse_fade);
+        const surfaced = 1 - calc.ease(f.sink(), 0, 0.5);
+        if (f.hp > 0) return surfaced;
+        const age = f.slain orelse return 0;
+        return if (age < 0) 0 else surfaced * (1 - calc.ramp(age, 0, corpse_fade));
     }
 
     pub fn sink(f: *const Foe) f32 {
+        if (f.hatch > 0) return @min(1, f.hatch / larva_model.hatch_time);
         return if (f.centipede_motion) |*c| c.sink() else 0;
     }
 
@@ -547,12 +869,16 @@ pub const Foe = struct {
         return clock + f.home.x * 0.79 + f.home.z * 1.23;
     }
 
+    pub fn slimeStretch(f: Foe) f32 {
+        return std.math.lerp(1.0, slime_model.rest_stretch, f.idleBlend());
+    }
+
     pub fn marks(f: Foe) @import("paper.zig").Marks {
         return switch (f.family()) {
             .pib => pib_model.marks,
             .slime => blk: {
                 var mark = slime_model.marks(f.tune().size, f.kind == .regal_slime);
-                const height = std.math.lerp(1.0, slime_model.rest_stretch, f.idleBlend());
+                const height = f.slimeStretch();
                 mark.lock *= height;
                 mark.bar *= if (f.kind == .regal_slime) std.math.lerp(height, 1, 0.35) else height;
                 break :blk mark;
@@ -561,12 +887,56 @@ pub const Foe = struct {
             .golem => golem_model.marks,
             .spine_spitter => spitter.marks,
             .twinned_centipede => centipede.marks,
+            .mother_lantern => lantern.marks,
+            .larva => larva_model.marks,
         };
     }
 
-    pub fn contacts(f: *const Foe) []const V {
-        if (f.buried()) return &.{};
-        return if (f.centipede_motion) |*c| &c.body else (&f.pos)[0..1];
+    pub fn contacts(f: *const Foe) Contacts {
+        return f.contactsFor(.all);
+    }
+
+    pub fn contactsFor(f: *const Foe, mode: Contacts.Mode) Contacts {
+        var out: Contacts = undefined;
+        out.parts.len = 0;
+        out.at = 0;
+        out.radius = f.tune().girth;
+        out.plain = if (f.buried() or f.lantern_motion != null) &.{} else if (f.centipede_motion) |*c| &c.body else (&f.pos)[0..1];
+        if (f.lantern_motion) |*m| m.bodies(f, &out, mode);
+        return out;
+    }
+
+    pub fn ownBody(f: *const Foe) Contact {
+        return .{ .pos = f.pos, .radius = f.tune().girth };
+    }
+
+    pub fn weakness(f: *const Foe) f32 {
+        if (f.lantern_motion == null) return 1;
+        if (f.hp == 0) return 1;
+        if (f.state == .stunned) return Lantern.stuck_damage;
+        if (f.state != .recover) return 1;
+        const t = f.recoverProgress();
+        const open = lantern.timings.get(f.lanternMove()).opening orelse return 1;
+        if (t < open.from or t >= open.until) return 1;
+        return if (open.stuck) Lantern.stuck_damage else Lantern.soft_damage;
+    }
+
+    pub fn coveredContact(f: *const Foe, from: V, body: Contact) bool {
+        return body.isCover() or f.screens(from, body.pos);
+    }
+
+    pub fn screens(f: *const Foe, from: V, to: V) bool {
+        const m = if (f.lantern_motion) |*motion| motion else return false;
+        for (0..lantern.slab_count) |i| {
+            const stone = m.slab(f, i);
+            if (calc.segmentReachesXZ(from, to, stone.pos, 0.75 * stone.radius)) return true;
+        }
+        return false;
+    }
+
+    pub fn aimPoint(f: *const Foe, tail: bool) V {
+        if (tail) if (f.lantern_motion) |*m| return m.world(f, m.rig.lantern());
+        return f.marks().lockPoint(f.pos);
     }
 
     pub fn centipedeHead(f: *const Foe) centipede.Head {
@@ -597,8 +967,32 @@ pub const Foe = struct {
         };
     }
 
+    pub fn lanternPose(f: *const Foe) lantern.Pose {
+        const m = f.lantern_motion orelse Lantern.init(f);
+        return .{ .pos = f.pos, .face = f.face, .rooted = m.rooted, .rig = m.posed(f), .clock = m.clock, .fate = f.fate, .fitting = f.fitting };
+    }
+
+    pub fn larvaPose(f: *const Foe, clock: f32) larva_model.Pose {
+        return .{
+            .pos = f.pos,
+            .face = f.face,
+            .fitting = f.fitting,
+            .seed = @truncate(std.hash.Wyhash.hash(0, std.mem.asBytes(&f.home)) % 1024),
+            .stride = f.stride,
+            .pace = f.pace,
+            .idle = f.idleBlend(),
+            .clock = f.idleClock(clock - std.math.clamp(f.slain orelse 0, 0, larva_model.settle_time)),
+            .shot = f.strike(),
+            .reel = if (f.state.disrupted()) 1 else 0,
+            .sway = if (f.state == .stunned) f.stunSway() else 0,
+            .slain = f.slain,
+            .fate = f.fate,
+            .hatch = 1 - f.sink(),
+        };
+    }
+
     pub fn swipe(f: *const Foe) ?FoeSwipe {
-        if (f.hp == 0) return null;
+        if (f.hp == 0 or (f.kind == .mother_lantern and !f.lanternMove().armed())) return null;
         const phase: @FieldType(FoeSwipe, "phase") = switch (f.state) {
             .windup => .windup,
             .recover => if (f.dash_recovery) return null else .recover,
@@ -628,7 +1022,38 @@ pub const Foe = struct {
     }
 
     pub fn attack(f: Foe) Blow {
-        return f.tune().blows[f.blow];
+        if (f.lantern_motion) |*m| return m.blow(f.lanternMove());
+        var blow = f.tune().blows[f.blow];
+        if (f.brood) blow.damage = Lantern.brood_bite;
+        return blow;
+    }
+
+    pub fn afflictions(f: *const Foe, blow: Blow) Afflictions {
+        return .{ .poison = f.tune().poison, .bleed = blow.bleed };
+    }
+
+    pub fn hitOf(f: *const Foe, blow: Blow, away: V) @import("foe_ai.zig").Hit {
+        return .{ .damage = blow.damage, .away = away, .crushing = blow.crushing, .afflictions = f.afflictions(blow) };
+    }
+
+    pub fn lanternMove(f: *const Foe) lantern.Move {
+        return std.enums.EnumIndexer(lantern.Move).keyForIndex(f.blow);
+    }
+
+    pub fn lanternWait(f: *Foe, move: lantern.Move) *f32 {
+        return &f.recharge[blowIndex(lantern.Move, move)];
+    }
+
+    pub fn lanternRecharge(f: *const Foe, move: lantern.Move) f32 {
+        return f.recharge[blowIndex(lantern.Move, move)];
+    }
+
+    pub fn lanternReady(f: *const Foe, move: lantern.Move) bool {
+        return f.lanternRecharge(move) == 0;
+    }
+
+    pub fn windUpLantern(f: *Foe, move: lantern.Move) void {
+        f.windUp(blowIndex(lantern.Move, move));
     }
 
     pub fn golemBlow(f: Foe) ?GolemBlow {
@@ -636,7 +1061,8 @@ pub const Foe = struct {
     }
 
     pub fn stunThreshold(f: Foe) f32 {
-        return f.tune().poise * (1 + stun_resistance * @as(f32, @floatFromInt(f.stuns)));
+        const t = f.tune();
+        return t.poise * (1 + t.resistance_per_stun * @as(f32, @floatFromInt(f.stuns)));
     }
 
     pub fn stunLevel(f: Foe) f32 {
@@ -662,7 +1088,7 @@ pub const Foe = struct {
         f.climb = null;
     }
 
-    pub fn wound(f: *Foe, damage: u8) void {
+    pub fn wound(f: *Foe, damage: u16) void {
         f.hp -|= if (f.state == .stunned) damage *| stun_damage else damage;
         f.flash = hit_flash;
         f.heal_charge = 0;
@@ -680,8 +1106,8 @@ pub const Foe = struct {
             f.stun = 0;
             f.stuns +|= 1;
             f.state = .chase;
-        } else if (f.pressure == 0) {
-            f.stun = @max(0, f.stun - stun_decay * f.stunThreshold() * tick);
+        } else if (f.pressure == 0 and f.stun > 0) {
+            f.stun = @max(0, f.stun - f.tune().stun_drain * f.stunThreshold() * tick);
         }
     }
 
@@ -725,10 +1151,6 @@ pub const Foe = struct {
         if (traveled == 0) return false;
         f.drip_distance -= traveled;
         return f.drip_distance <= 0;
-    }
-
-    pub fn bodyReach(f: *const Foe, radius: f32) f32 {
-        return radius + f.tune().girth - arena.touch_eps;
     }
 
     pub fn recoverProgress(f: Foe) f32 {

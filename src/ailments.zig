@@ -20,11 +20,12 @@ const Bleed = foe_model.Bleed;
 
 const zero = V.init(0, 0, 0);
 
-pub const Afflictions = struct { poison: ?Poison = null, bleed: ?Bleed = null };
-
 pub const hit_buildup: f32 = 0.6;
 pub const environmental_poison = Poison{ .per_second = 1.25, .duration = 12 };
 pub const murkwater_buildup_per_second: f32 = 0.25;
+pub const blindness = foe_model.Ailment{ .per_second = 0, .duration = 9.5 };
+pub const flash_dose: f32 = 1.5;
+const blindness_lift: f32 = 1.5;
 
 const Buildup = struct {
     fraction: f32 = 0,
@@ -44,7 +45,7 @@ const Buildup = struct {
         if (b.delay > 0) {
             countDown(&b.delay);
         } else if (b.fraction > 0) {
-            b.fraction = @max(0, b.fraction - 0.125 * tick);
+            sim_time.countDownBy(&b.fraction, 0.125);
         }
     }
 };
@@ -84,7 +85,12 @@ pub const TimedAilment = struct {
 pub const AilmentState = struct {
     poison: TimedAilment = .{},
     bleed: TimedAilment = .{},
+    blinded: TimedAilment = .{},
     spurt: f32 = 0,
+
+    pub fn sightLoss(a: *const AilmentState) f32 {
+        return calc.ease(a.blinded.remaining, 0, blindness_lift);
+    }
 };
 
 pub const GasCloud = struct {

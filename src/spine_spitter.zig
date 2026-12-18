@@ -208,7 +208,7 @@ fn dressBody(pose: Pose, m: Motion, p: Figure) void {
     const outer = mouthRing(mouth, tilt, -0.075, 0.385, gape + 0.095);
     const rim = mouthRing(mouth, tilt, 0, 0.287, gape);
     const inner = mouthRing(mouth, tilt, -0.17, 0.225, gape * 0.77);
-    for (heel, 0..) |a, i| skin.tri(tail, heel[(i + 1) % heel.len], a, flesh);
+    skin.fanReversed(tail, &heel, flesh);
     skin.join(&heel, &belly, flesh);
     skin.join(&belly, &shoulder, flesh);
     skin.join(&shoulder, &brow, flesh);

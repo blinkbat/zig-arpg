@@ -179,6 +179,28 @@ pub fn compositeRanks(rectangles: []const PixelRect) usize {
     return ranks;
 }
 
+pub fn overlapBounds(rectangles: []const PixelRect) ?PixelRect {
+    var bounds: ?PixelRect = null;
+    for (rectangles, 0..) |a, i| for (rectangles[0..i]) |b| {
+        if (!a.overlaps(b)) continue;
+        const x = @max(a.x, b.x);
+        const y = @max(a.y, b.y);
+        const overlap = PixelRect.init(x, y, @min(a.right(), b.right()) - x, @min(a.top(), b.top()) - y);
+        bounds = if (bounds) |old| old.enclosing(overlap) else overlap;
+    };
+    return bounds;
+}
+
+test "upper fade ranks only cover pixels shared by two or more rectangles" {
+    const a = PixelRect.init(0, 0, 160, 220);
+    const b = PixelRect.init(100, 0, 160, 220);
+    const far = PixelRect.init(1760, 0, 160, 220);
+    try std.testing.expect(overlapBounds(&.{ a, far }) == null);
+    try std.testing.expectEqual(PixelRect.init(100, 0, 60, 220), overlapBounds(&.{ a, b, far }).?);
+    const c = PixelRect.init(1750, 200, 30, 80);
+    try std.testing.expectEqual(PixelRect.init(100, 0, 1680, 220), overlapBounds(&.{ a, b, c, far }).?);
+}
+
 pub fn splitFoeScissors(rectangles: []const PixelRect, bounds: PixelRect) bool {
     if (rectangles.len < 2) return false;
     const minimum_saved_per_draw = 8192;

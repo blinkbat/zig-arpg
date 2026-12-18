@@ -10,7 +10,7 @@ const V = rl.Vector3;
 const v = V.init;
 pub const fire_range = 7.5;
 
-pub const MapRow = enum(u8) { footprint, span, axis, sight_footprint, sight_axis, trunk, brazier, pickup_light, crystal_light, firefly_light, wake };
+pub const MapRow = enum(u8) { footprint, span, axis, sight_footprint, sight_axis, trunk, brazier, pickup_light, crystal_light, firefly_light, glow_light, wake };
 pub const map_rows = @typeInfo(MapRow).@"enum".fields.len;
 
 // Below the rows, each tile's run of stones, then its run of fires, then the runs themselves, so a pixel reads only what can reach it.
@@ -294,19 +294,33 @@ pub fn sameFireBins(a: []const [4]f32, b: []const [4]f32) bool {
     return true;
 }
 
-pub fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow, packing: MapPacking) !struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts } {
+pub const Bounds = struct {
+    const inf = std.math.inf(f32);
+    rect: rl.Vector4 = .init(inf, inf, -inf, -inf),
+
+    pub fn include(b: *Bounds, x: f32, z: f32, reach: f32) void {
+        const r = reach + arena.touch_eps;
+        b.rect.x = @min(b.rect.x, x - r);
+        b.rect.y = @min(b.rect.y, z - r);
+        b.rect.z = @max(b.rect.z, x + r);
+        b.rect.w = @max(b.rect.w, z + r);
+    }
+};
+
+const MapData = struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts, trunk_bounds: Bounds };
+
+pub fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow, packing: MapPacking) !MapData {
+    return mapTexelsForLights(allocator, area, fires, packing, 0);
+}
+
+pub fn mapTexelsForLights(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow, packing: MapPacking, light_width: usize) !MapData {
     const geometry = area.stoneGeometry();
     const groups = geometry.groups();
-    const flat = area.groundMap().flat;
-    const pack_trunks = packing == .play and flat;
-    const trees = if (pack_trunks) area.trees() else &.{};
-    const sight_blocks = switch (packing) {
-        .editor => &.{},
-        .play => if (flat) area.sightBlocksAt(flat_sight_eye, .observer) else geometry.opaque_blocks,
-    };
+    const trees = if (packing == .play) area.trees() else &.{};
+    const sight_blocks = if (packing == .play) area.sightBlocksAt(flat_sight_eye, .observer) else &.{};
     var stones: usize = 0;
     for (groups) |group| stones += group.len;
-    const width = @max(arena.max_drawn_braziers, stones, sight_blocks.len, trees.len, min_map_width);
+    const width = @max(arena.max_drawn_braziers, stones, sight_blocks.len, trees.len, min_map_width, light_width);
     const stone_spans = try allocator.alloc(TileSpan, stones);
     defer allocator.free(stone_spans);
     var stone_index: usize = 0;
@@ -364,15 +378,17 @@ pub fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const
         block_count += 1;
     }
     var trunk_count: usize = 0;
+    var trunk_bounds = Bounds{};
     if (trees.len != 0) {
         for (trees, area.sight().trunk_tops) |tree, top| {
             if (!arena.visibility.spansEye(arena.floor_y + tree.lift, top, flat_sight_eye)) continue;
             at(texels, width, .trunk, trunk_count).* = .{ tree.x, tree.z, tree.footRadius(), 0 };
+            trunk_bounds.include(tree.x, tree.z, tree.footRadius());
             trunk_count += 1;
         }
     }
     @memcpy(mapRow(texels, width, .brazier)[0..fires.len], fires.constSlice());
-    return .{ .texels = texels, .width = width, .height = height, .counts = .{
+    return .{ .texels = texels, .width = width, .height = height, .trunk_bounds = trunk_bounds, .counts = .{
         .groundBlockCount = @intCast(block_count),
         .trunkCount = @intCast(trunk_count),
         .brazierCount = @intCast(fires.len),
@@ -399,6 +415,26 @@ test "flat floor sight passes below lifted masonry and trunks" {
     try std.testing.expectEqual(@as(f32, 9), mapRow(data.texels, data.width, .sight_footprint)[0][0]);
     try std.testing.expectEqual(@as(i32, 1), data.counts.trunkCount);
     try std.testing.expectEqual(@as(f32, -3), mapRow(data.texels, data.width, .trunk)[0][0]);
+    const rect = data.trunk_bounds.rect;
+    try std.testing.expect(rect.x < -3 and rect.z > -3 and rect.z < 0 and rect.y < 1 and rect.w > 1);
+}
+
+test "relief elsewhere on the map keeps the trees and loose rocks that shade light" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .tree, .x = -3, .z = 1 });
+    _ = try map.add(.{ .kind = .boulder, .x = 3, .z = 1, .brittle = 1 });
+    for ([_]bool{ false, true }) |raised| {
+        if (raised) terrain.paint(&map, 12, 16, 12, 16, 1);
+        try area.load(&map);
+        try std.testing.expectEqual(!raised, area.groundMap().flat);
+        const data = try mapTexels(std.testing.allocator, area, &.{}, .play);
+        defer std.testing.allocator.free(data.texels);
+        try std.testing.expectEqual(@as(i32, 1), data.counts.trunkCount);
+        try std.testing.expectEqual(@as(i32, 1), data.counts.groundBlockCount);
+    }
 }
 
 test "the flat-floor sight texture uses the eye section of a leaned boulder" {

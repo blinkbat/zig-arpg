@@ -7,7 +7,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = v(0, 0, 0);
 
-pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, splash, murk_splash, murk_gas };
+pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, shock, blind_mote };
 
 pub fn particleColor(base: rl.Color, remaining: f32) rl.Color {
     const life = std.math.clamp(remaining, 0, 1);
@@ -17,7 +17,7 @@ pub fn particleColor(base: rl.Color, remaining: f32) rl.Color {
         const lit = std.math.lerp(value * cool, value, life);
         @field(color, channel) = @intFromFloat(std.math.lerp(lit, @as(f32, light), 0.36 * life * life));
     }
-    color.a = @intFromFloat(@as(f32, @floatFromInt(base.a)) * calc.ease(life, 0, 0.48));
+    color.a = calc.fadeByte(base.a, calc.ease(life, 0, 0.48));
     return color;
 }
 
@@ -44,6 +44,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .blood = .{ .size = .{ 0.03, 0.06 }, .gravity = 14, .fluid = .blood },
     .bleed = .{ .life = .{ 0.55, 0.85 }, .size = .{ 0.05, 0.08 }, .gravity = 12, .fluid = .blood },
     .spark = .{ .size = .{ 0.035, 0.085 }, .gravity = 14, .bounce = .{ .up = 0.38, .keep = 0.58 } },
+    .shock = .{ .life = .{ 0.16, 0.34 }, .size = .{ 0.03, 0.065 }, .gravity = 6 },
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
     .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drag = air_drag },
     .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drag = air_drag, .rise_cap = 0.9 },
@@ -52,9 +53,11 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .heal = .{ .gravity = 2 },
     .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.1, 0.2 }, .gravity = 11, .fluid = .goo, .share = 0.3 },
     .spore = .{ .life = .{ 1.4, 2.6 }, .height = .{ 0.3, 0.75 }, .size = .{ 0.018, 0.034 }, .gravity = -0.35, .drag = air_drag, .rise_cap = 0.45 },
+    .blind_mote = .{ .life = .{ 0.7, 1.3 }, .height = .{ 0.15, 1.5 }, .size = .{ 0.07, 0.15 }, .gravity = -0.5, .drag = air_drag, .rise_cap = 0.5 },
     .bubble = .{ .life = .{ 0.6, 1.0 }, .height = .{ 0.3, 1.2 }, .size = .{ 0.03, 0.055 }, .gravity = -1.6, .drag = air_drag },
     .ichor = .{ .gravity = 11, .fluid = .ichor },
     .hemolymph = .{ .size = .{ 0.04, 0.09 }, .gravity = 11, .fluid = .hemolymph, .drip = .{ .base = 0.04, .swell = 0.05, .cubed = false } },
+    .luminous = .{ .life = .{ 0.5, 0.85 }, .size = .{ 0.09, 0.18 }, .gravity = 10, .fluid = .luminous, .share = 1.6, .drip = .{ .base = 0.06, .swell = 0.06, .cubed = false } },
     .membrane = .{ .gravity = 10 },
     .mud = .{ .size = .{ 0.045, 0.1 }, .gravity = 15, .fluid = .mud, .drip = .{ .base = 0.055, .swell = 0.035, .cubed = false } },
     .splash = splash_style,
@@ -87,7 +90,7 @@ pub const Particle = struct {
     pub fn visualLife(p: Particle, area: *arena.Arena) f32 {
         const remaining = p.life / p.max_life;
         if (p.velocity.y >= 0 or (styles.getPtrConst(p.kind).bounce != null and !p.bounced) or area.floorClearance(p.pos) <= 0) return remaining;
-        const above = p.pos.y - area.floorAt(p.pos.x, p.pos.z);
+        const above = p.pos.y - area.floorBelow(p.pos);
         if (above < 0) return remaining;
         return @min(remaining, above / (-p.velocity.y * 0.16));
     }
@@ -117,7 +120,7 @@ pub const MucusPoint = struct { pos: V, side: V, time: f32 };
 
 pub const Stain = struct {
     pub const lifetime: f32 = 15;
-    pub const Fluid = enum { blood, goo, ichor, mud, hemolymph };
+    pub const Fluid = enum { blood, goo, ichor, mud, hemolymph, luminous };
     pub const Mark = enum { splash, mucus, slam };
     fluid: Fluid = .blood,
     life: f32 = 0,
@@ -449,7 +452,7 @@ pub const Effects = struct {
         const stretch = e.between(1.1, 2.0);
         const fitted = @min(size, clearance / stretch);
         const level = area.rise(pos.x, pos.z);
-        if (surfaceUnder(pos, area) > arena.floor_y + level) return;
+        if (area.floorBelow(pos) > arena.floor_y + level) return;
         if (!area.groundMap().supportsStain(pos.x, pos.z, fitted * stretch, level)) return;
         e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
             .fluid = fluid,
@@ -486,13 +489,14 @@ pub const Effects = struct {
             p.pos.x += p.velocity.x * dt;
             p.pos.y += p.velocity.y * dt;
             p.pos.z += p.velocity.z * dt;
-            const floor = surfaceUnder(v(p.pos.x, old.y, p.pos.z), area);
+            const deck_limit = old.y + arena.bridge.max_grade * calc.distXZ(old, p.pos);
+            const floor = area.floorBelow(v(p.pos.x, deck_limit, p.pos.z));
             if (p.pos.y > floor) continue;
-            const start_floor = surfaceUnder(old, area);
+            const start_floor = area.floorBelow(old);
             if (old.y < start_floor) continue;
-            const contact = floorContact(old, p.pos, start_floor, floor, area);
+            const contact = floorContact(old, p.pos, start_floor, floor, deck_limit, area);
             if (area.floorClearance(contact) < 0) continue;
-            const surface = surfaceUnder(v(contact.x, old.y, contact.z), area);
+            const surface = area.floorBelow(v(contact.x, deck_limit, contact.z));
             if (contact.y < surface - 0.002) {
                 p.life = 0;
                 continue;
@@ -519,12 +523,7 @@ pub const Effects = struct {
     }
 };
 
-fn surfaceUnder(p: V, area: *const arena.Arena) f32 {
-    const deck = area.walkingHeight(v(p.x, p.y - arena.terrain.climb + arena.touch_eps, p.z));
-    return if (deck > area.rise(p.x, p.z)) deck else area.floorAt(p.x, p.z);
-}
-
-fn floorContact(from: V, to: V, start_floor: f32, end_floor: f32, area: *arena.Arena) V {
+fn floorContact(from: V, to: V, start_floor: f32, end_floor: f32, deck_limit: f32, area: *arena.Arena) V {
     const lerp = rl.math.vector3Lerp;
     if (start_floor == end_floor) {
         const fall = from.y - to.y;
@@ -535,7 +534,7 @@ fn floorContact(from: V, to: V, start_floor: f32, end_floor: f32, area: *arena.A
     for (0..12) |_| {
         const mid = (lo + hi) * 0.5;
         const p = lerp(from, to, mid);
-        if (p.y > surfaceUnder(v(p.x, from.y, p.z), area)) lo = mid else hi = mid;
+        if (p.y > area.floorBelow(v(p.x, deck_limit, p.z))) lo = mid else hi = mid;
     }
     return lerp(from, to, hi);
 }
@@ -567,6 +566,31 @@ test "a bridge deck catches spray instead of staining the ground below" {
     try std.testing.expectApproxEqAbs(deck.y, e.particles[1].pos.y, 0.001);
     try std.testing.expectEqual(@as(usize, 1), e.next_stain);
     try std.testing.expectApproxEqAbs(ground + stain_lift, e.stains[0].pos.y, 0.001);
+}
+
+test "a sloped deck catches uphill spray and fades what lands on it" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    area.fellBridge(0);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const span = &area.loaded_layout.bridges.slice()[0];
+    span.tip.y = span.root.y + span.run * arena.bridge.max_grade * 0.9;
+    const deck = span.deck(0, 0.5);
+    const uphill = span.deck(0, 1).subtract(span.deck(0, 0));
+    const forward = calc.directionOrFacing(uphill, uphill).scale(3);
+    var e = Effects{};
+    e.particles[0] = .{ .kind = .spark, .pos = deck.add(v(0, 0.005, 0)), .velocity = v(forward.x, -0.5, forward.z), .life = 1, .size = 0.06 };
+    e.update(0.02, area);
+    const spark = e.particles[0];
+    try std.testing.expect(spark.bounced and spark.pos.y >= deck.y);
+    try std.testing.expectApproxEqAbs(area.walkingHeight(spark.pos), spark.pos.y, 0.001);
+
+    const dust = Particle{ .kind = .dust, .pos = deck.add(v(0, 0.01, 0)), .velocity = v(0, -5, 0), .life = 1 };
+    try std.testing.expectApproxEqAbs(@as(f32, 0.01 / (5 * 0.16)), dust.visualLife(area), 0.001);
 }
 
 test "an uphill spark bounces where its flight meets the ramp" {

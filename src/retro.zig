@@ -117,13 +117,14 @@ const tube = struct {
 const title_cycle: f32 = 8;
 const title_speed: f32 = 0.8;
 const title_burn = [4]f32{ 3.7, 5.5, 5.8, 7.4 };
+const title_embers: f32 = 2.7;
 const title_dissolved: f32 = 5.7;
 comptime {
     std.debug.assert(title_burn[1] <= title_dissolved and title_dissolved <= title_burn[2]);
 }
 const Lens = extern struct { near: f32 = 0, far: f32 = 1, focus: f32 = 1, perspective: f32 = 0 };
 const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl ++ render_target.glslChannels(Lens, "lens") ++ tube.glsl ++ effect_uniform_glsl ++
-    std.fmt.comptimePrint("const float titleCycle = {d:.1};\nconst vec4 titleBurn = vec4({d:.1},{d:.1},{d:.1},{d:.1});\n", .{ title_cycle, title_burn[0], title_burn[1], title_burn[2], title_burn[3] }) ++ @embedFile("retro.frag");
+    std.fmt.comptimePrint("const float titleCycle = {d:.1}, titleEmbers = {d:.1};\nconst vec4 titleBurn = {s};\n", .{ title_cycle, title_embers, render_target.glslVec(title_burn) }) ++ @embedFile("retro.frag");
 
 pub const Settings = struct {
     preset: Filter = .original,
@@ -188,11 +189,6 @@ pub const Settings = struct {
     pub fn value(s: *const Settings, effect: Effect) f32 {
         return s.values.get(effect);
     }
-    pub fn isCustom(s: *const Settings) bool {
-        const defaults = fromPreset(s.preset);
-        for (s.values.values, defaults.values.values) |a, b| if (@abs(a - b) > 0.00001) return true;
-        return false;
-    }
     pub fn active(s: *const Settings) bool {
         for (s.values.values) |a| if (a > 0) return true;
         return false;
@@ -238,6 +234,30 @@ pub const Settings = struct {
         }
         return display;
     }
+};
+
+// The film over the crystal close-up, whatever filter is chosen for play.
+pub const crystal_scene = blk: {
+    @setEvalBranchQuota(10_000);
+    var s = Settings{};
+    s.set(.pixelate, 0.204);
+    s.set(.chroma, 0.355);
+    s.set(.posterize, 0.158);
+    s.set(.dither, 0.331);
+    s.set(.gameboy, 0.02);
+    s.set(.cga, 0.10);
+    s.set(.palette, 0.05);
+    s.set(.sepia, 0.03);
+    s.set(.amber, 0.10);
+    s.set(.edges, 0.15);
+    s.set(.scanlines, 0.30);
+    s.set(.curve, 0.60);
+    s.set(.depth_blur, 0.20);
+    s.set(.bloom, 0.846);
+    s.set(.vignette, 0.704);
+    s.set(.deep_shadows, 0.527);
+    s.set(.bright_highlights, 0.211);
+    break :blk s;
 };
 
 pub const Projector = struct {
@@ -362,6 +382,32 @@ const Film = struct {
     }
 };
 
+pub const SceneTone = struct {
+    desaturation: f32,
+    tint: rl.Color,
+
+    pub fn init(fall: f32, blindness: f32) SceneTone {
+        const light = @import("calc.zig").toByte(1 - 0.30 * blindness);
+        return .{
+            .desaturation = @max(fall, 0.65 * blindness),
+            .tint = .{ .r = light, .g = light, .b = light, .a = 255 },
+        };
+    }
+};
+
+test "blindness dims the scene and leaves some color until death" {
+    const clear = SceneTone.init(0, 0);
+    const lifting = SceneTone.init(0, 0.5);
+    const blind = SceneTone.init(0, 1);
+    try std.testing.expectEqual(rl.Color.white, clear.tint);
+    try std.testing.expectEqual(@as(f32, 0), clear.desaturation);
+    try std.testing.expect(blind.tint.r < 200 and blind.tint.r > 150 and blind.tint.a == 255);
+    try std.testing.expect(blind.desaturation > 0.5 and blind.desaturation < 0.8);
+    try std.testing.expect(lifting.tint.r > blind.tint.r and lifting.tint.r < clear.tint.r);
+    try std.testing.expectApproxEqAbs(blind.desaturation / 2, lifting.desaturation, 0.001);
+    try std.testing.expectEqual(@as(f32, 1), SceneTone.init(1, 1).desaturation);
+}
+
 pub const Screen = struct {
     title: bool = false,
     target: ?rl.RenderTexture2D = null,
@@ -459,8 +505,8 @@ pub const Screen = struct {
         s.presentAt(settings, seconds, dest);
     }
 
-    pub fn presentScene(s: *Screen, settings: *const Settings, seconds: f32, desaturation: f32) !void {
-        try s.prepareFilm(settings, desaturation);
+    pub fn presentScene(s: *Screen, settings: *const Settings, seconds: f32, tone: SceneTone) !void {
+        try s.prepareFilm(settings, tone.desaturation);
         const direct = !settings.active();
         if (direct) {
             try s.retainDirect();
@@ -468,7 +514,7 @@ pub const Screen = struct {
         }
         const window = Size.window();
         const dest = rl.Rectangle.init(0, 0, @floatFromInt(window.width), @floatFromInt(window.height));
-        s.presentLayer(settings, seconds, dest, 0, 0, 1, desaturation, .white);
+        s.presentLayer(settings, seconds, dest, 0, 0, 1, tone.desaturation, tone.tint);
         if (direct) {
             rl.gl.rlDrawRenderBatchActive();
             rl.gl.rlEnableColorBlend();
@@ -516,11 +562,11 @@ pub const Screen = struct {
 
 test "selecting a preset clears old effects; zero sliders restore the direct scene" {
     var s = Settings.fromPreset(.game_boy);
-    try std.testing.expect(s.active() and !s.isCustom());
+    try std.testing.expect(s.active());
     s.set(.amber, 1.2);
-    try std.testing.expect(s.isCustom() and s.value(.amber) == 1);
+    try std.testing.expect(s.value(.amber) == 1);
     s.selectPreset(.vhs);
-    try std.testing.expect(!s.isCustom() and s.value(.gameboy) == 0 and s.value(.amber) == 0);
+    try std.testing.expectEqual(Settings.fromPreset(.vhs), s);
     for (std.enums.values(Effect)) |effect| s.set(effect, 0);
     try std.testing.expect(!s.active());
     s.set(.posterize, 0.25);

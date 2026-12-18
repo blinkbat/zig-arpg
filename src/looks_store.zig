@@ -92,7 +92,12 @@ const asset_folder = "assets";
 pub const asset_dir = source_dir ++ "/" ++ asset_folder;
 const asset_file = asset_dir ++ "/" ++ file_name;
 const bundled_json = @embedFile(asset_folder ++ "/" ++ file_name);
-const project_markers = [_][]const u8{ "build.zig.zon", source_dir ++ "/wardrobe.zig" };
+const marker_source = "wardrobe.zig";
+const project_markers = [_][]const u8{ "build.zig.zon", source_dir ++ "/" ++ marker_source };
+
+comptime {
+    _ = @embedFile(marker_source);
+}
 
 fn isProject(dir: std.fs.Dir) bool {
     for (project_markers) |marker| dir.access(marker, .{}) catch return false;
@@ -126,13 +131,9 @@ pub const Store = struct {
         if (s.root) |*root| root.close();
     }
 
-    // A file on disk that fails to load must not be replaced by the bundled copy on the next save.
     pub fn load(s: *Store) !Looks {
         return s.read() catch |err| {
-            if (err != error.FileNotFound) {
-                std.log.warn("unreadable {s} ({s}); using the bundled models", .{ file_name, @errorName(err) });
-                s.unreadable = true;
-            }
+            s.unreadable = world.unreadableOnDisk(file_name, err);
             return bundledLooks();
         };
     }

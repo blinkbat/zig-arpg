@@ -339,9 +339,8 @@ const Finish = struct {
     emission: f32 = 0,
 
     fn blend(a: Finish, b: Finish, strength: f32) Finish {
-        const color = rl.colorLerp(wardrobe.hexColor(a.color, 255), wardrobe.hexColor(b.color, 255), strength);
         return .{
-            .color = wardrobe.hexOf(color),
+            .color = wardrobe.blendHex(a.color, b.color, strength),
             .polish = std.math.lerp(a.polish, b.polish, strength),
             .emission = std.math.lerp(a.emission, b.emission, strength),
         };
@@ -368,9 +367,7 @@ const Paint = struct {
         for (&vertices, points, light) |*vertex_out, point, strength| {
             vertex_out.* = .{ .p = point, .uv = .init(finish.polish, strength), .c = color, .anchor = .{ n.x, n.y, n.z } };
         }
-        p.mesh.vertices.appendSlice(std.heap.page_allocator, &vertices) catch {
-            p.mesh.out_of_memory = true;
-        };
+        p.mesh.appendVertices(&vertices);
     }
 
     fn board(p: Paint) void {
@@ -392,7 +389,7 @@ const Paint = struct {
 
     fn rail(p: Paint, a: V, b: V, half_width: f32, rise: f32, finish: Finish) void {
         const direction = b.subtract(a).normalize();
-        const side = v(-direction.z, 0, direction.x).scale(half_width);
+        const side = calc.leftXZ(direction).scale(half_width);
         const ridge = v(0, rise, 0);
         paper.quad(p, a.subtract(side), a.add(ridge), b.add(ridge), b.subtract(side), finish);
         paper.quad(p, a.add(ridge), a.add(side), b.add(side), b.add(ridge), finish);
@@ -406,7 +403,7 @@ const Paint = struct {
         const finish = Finish{ .color = 0xe7a452, .polish = -1 };
         const glow = 0.48 * strength;
         for ([_]f32{ -1, 1 }) |side| {
-            const edge = v(-dir.z, 0, dir.x).scale(side * 5.5);
+            const edge = calc.leftXZ(dir).scale(side * 5.5);
             const near = a.add(edge);
             const far = b.add(edge);
             if (side < 0) {
@@ -441,7 +438,7 @@ const Paint = struct {
         p.rail(a.add(offset), b.add(offset), std.math.lerp(1.4, 1.8, strength), 0.8, finish);
         if (rules.nodes.get(id).major and rules.nodes.get(other).major) {
             const dir = b.subtract(a).normalize();
-            const shoulder = v(-dir.z, 0, dir.x).scale(2.8);
+            const shoulder = calc.leftXZ(dir).scale(2.8);
             const from = a.add(dir.scale(5));
             const to = b.subtract(dir.scale(5));
             p.rail(from.add(shoulder), to.add(shoulder), 0.62, 0.35, finish);
@@ -455,7 +452,7 @@ const Paint = struct {
         const collar = paper.ringFrom(12, at.add(v(0, 0.78, 0)), radius + 2.35, radius + 2.35, 0);
         paper.strip(p, &feet, &collar, null, setting);
         for ([_]V{ v(0, 0, -1), v(1, 0, 0), v(0, 0, 1), v(-1, 0, 0) }) |dir| {
-            const side = v(-dir.z, 0, dir.x).scale(1.55);
+            const side = calc.leftXZ(dir).scale(1.55);
             const base = at.add(dir.scale(radius + 2.2)).add(v(0, 0.60, 0));
             const point = at.add(dir.scale(radius + crown_tip)).add(v(0, -0.30, 0));
             const peak = at.add(dir.scale(radius + 3.10)).add(v(0, 1.80, 0));

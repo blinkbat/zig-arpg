@@ -57,8 +57,9 @@ pub const Stats = struct {
         return if (effect.reduces()) 1 - fraction else 1 + fraction;
     }
 
-    pub fn ailmentBuildup(s: Stats, effect: progression.Modifier, dose: f32) f32 {
-        return dose * (1 - (s.modifier(.status_resist) + s.modifier(effect)) / 100);
+    pub fn ailmentBuildup(s: Stats, effect: ?progression.Modifier, dose: f32) f32 {
+        const specific = if (effect) |resist| s.modifier(resist) else 0;
+        return dose * (1 - (s.modifier(.status_resist) + specific) / 100);
     }
 
     pub fn maxHp(s: Stats) u16 {
@@ -89,7 +90,7 @@ pub const Stats = struct {
         const bonus: u32 = s.modifiers.get(switch (weapon) {
             .bow => .bow_damage,
             .wand, .staff => .spell_damage,
-            else => .melee_damage,
+            .sword, .mace, .poleaxe, .spear, .buckler, .empty => .melee_damage,
         });
         const scaled = @as(u32, base) * (starting + @as(u32, stat)) * (100 + bonus);
         return @intCast(@min(255, (scaled + 100 * starting) / (200 * starting)));
@@ -128,6 +129,7 @@ pub const Input = struct {
     aim: V = zero,
     combat_press: ?struct { direction: V, moving_roll: bool } = null,
     toggle_lock: bool = false,
+    switch_part: bool = false,
     cycle_target: i8 = 0,
     flick_target: ?V = null,
     attack: bool = false,
@@ -178,7 +180,7 @@ pub const Input = struct {
     pub const Field = std.meta.FieldEnum(Input);
     pub const CombatPress = struct { field: Field, action: Action };
     pub const latched_presses = [_]Field{ .guard_pressed, .interact, .drink_flask };
-    pub const toggled_presses = [_]Field{ .toggle_lock, .swap_weapon, .swap_left, .cycle_flask };
+    pub const toggled_presses = [_]Field{ .toggle_lock, .switch_part, .swap_weapon, .swap_left, .cycle_flask };
 
     // Highest priority first.
     pub const combat_presses = [_]CombatPress{
@@ -210,7 +212,7 @@ pub const Action = enum {
         return switch (a) {
             .swing => light_strike,
             .heavy => heavy_strike,
-            else => null,
+            .idle, .quick_shot, .charged_shot, .cast, .parry, .roll, .drink, .stagger => null,
         };
     }
 
@@ -218,7 +220,7 @@ pub const Action = enum {
         return switch (a) {
             .quick_shot => &quick_shot,
             .charged_shot => &charged_shot,
-            else => null,
+            .idle, .swing, .heavy, .cast, .parry, .roll, .drink, .stagger => null,
         };
     }
 };
@@ -276,9 +278,8 @@ pub fn strikeWeight(item: Weapon, action: Action) ?Weight {
         .spear => {
             weight.damage += if (action == .heavy) @as(u8, 2) else 1;
             weight.advance *= 1.2;
-            weight.contact = melee.thrustContact(action == .heavy);
         },
-        else => {},
+        .sword, .bow, .wand, .staff, .buckler, .empty => {},
     }
     return weight;
 }
@@ -308,9 +309,7 @@ pub const Charge = struct {
 };
 
 test "allocations reach every derived character attribute" {
-    const path = [_]progression.NodeId{ .strength, .vitality, .dexterity, .endurance, .intelligence, .luck };
-    var tree = progression.Tree{ .unspent = path.len };
-    for (path) |node| try std.testing.expect(tree.allocate(node));
+    const tree = try @import("game_fixture.zig").treeWith(&.{ .strength, .vitality, .dexterity, .endurance, .intelligence, .luck });
     const stats = Stats.fromTree(tree);
     const base = Stats{};
     inline for (comptime std.enums.values(progression.Attribute)) |attr| {
@@ -355,12 +354,38 @@ pub const parry_reel: f32 = 1.16;
 // Stun is measured in parries: a foe of unit poise is stunned by one.
 pub const parry_stun: f32 = 1;
 pub const starting_arrows: u8 = 10;
-pub const wand_bolt_damage: u8 = 5;
-pub const staff_bolt_damage: u8 = 8;
+
+pub const SpellTuning = struct {
+    const Potency = struct {
+        wand: u8,
+        staff: u8,
+
+        pub fn of(p: Potency, weapon: Weapon) u8 {
+            return if (weapon == .staff) p.staff else p.wand;
+        }
+    };
+
+    mana: f32,
+    damage: Potency,
+    hit: HitEffect = light_projectile_hit,
+};
+pub const firebolt = SpellTuning{ .mana = 9, .damage = .{ .wand = 5, .staff = 8 } };
+pub const arc = SpellTuning{ .mana = 7, .damage = .{ .wand = 3, .staff = 5 } };
+pub const charged_arc = SpellTuning{
+    .mana = arc.mana + 8,
+    .damage = .{ .wand = 5, .staff = 8 },
+    .hit = .{ .stun = 0.35, .knockback = 1.6, .spray = 3, .spray_power = 0.5, .stain = 0.04 },
+};
+
+pub fn spellTuning(spell: progression.Spell, charged: bool) *const SpellTuning {
+    return switch (spell) {
+        .firebolt => &firebolt,
+        .arc => if (charged) &charged_arc else &arc,
+    };
+}
 
 pub const cast_time: f32 = 0.48;
 pub const cast_release: f32 = 0.55;
 pub const bow_ready_share: f32 = 0.75;
 pub const action_recovery_delay: f32 = 0.28;
 pub const cast_stamina: f32 = 12;
-pub const cast_mana: f32 = 9;

@@ -11,6 +11,7 @@ const golem_model = @import("golem.zig");
 const spitter_scale = @import("spine_spitter.zig").scale;
 const sim = @import("game.zig");
 const FoeFamily = @import("foe_kind.zig").Family;
+const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const grove = @import("grove.zig");
 const arena = @import("arena.zig");
@@ -59,6 +60,8 @@ pub fn framing(model: wardrobe.Model) Framing {
         .golem => .{ .target_y = 1.2 * golem_model.scale, .height = 2.8 * golem_model.scale, .width = 3.3 * golem_model.scale },
         .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
         .twinned_centipede => .{ .target_y = 0.29, .height = 2.9, .width = 4.8, .pitch = 0.70 },
+        .mother_lantern => .{ .target_y = 2.9, .height = 8.6, .width = 9, .pitch = 0.3 },
+        .larva => .{ .target_y = 0.34, .height = 1.35, .width = 1.9, .pitch = 0.5 },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
         .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
         .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
@@ -72,6 +75,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .tall_grass => .{ .target_y = 0.55, .height = 1.5, .width = 1.7, .pitch = 0.2 },
         .cattails => .{ .target_y = 0.75, .height = 1.9, .width = 1.6, .pitch = 0.2 },
         .flowers => .{ .target_y = 0.25, .height = 0.8, .width = 1.1, .pitch = 0.32 },
+        .mushrooms => .{ .target_y = 1.5, .height = 4.85, .width = 9.8, .pitch = 0.40 },
         .shipwreck => .{ .target_y = 1.1, .height = 4.6, .width = 7.2, .pitch = 0.29 },
         .debris => .{ .target_y = 0.32, .height = 2.2, .width = 5.8, .pitch = 0.44 },
     };
@@ -248,7 +252,7 @@ pub const Viewer = struct {
                 .fallen => g.state = .dead,
                 .wake => unreachable,
             }
-            g.stamina = g.stats.maxStamina();
+            g.traveler.stamina = g.traveler.stats.maxStamina();
             g.update(input, area);
             if (clip == .block or clip == .parry) g.foes[0].hp = 0;
             g.pos = preview_origin;
@@ -271,7 +275,11 @@ pub const Viewer = struct {
     }
 
     pub fn draw(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool) !void {
-        try viewer.drawModel(model, part, orbit, looks, shoot_detail, null, .{});
+        try viewer.drawAt(model, part, orbit, looks, shoot_detail, rl.getTime());
+    }
+
+    pub fn drawAt(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, clock: f64) !void {
+        try viewer.drawModel(model, part, orbit, looks, shoot_detail, null, .{}, clock);
     }
 
     pub fn portrait(viewer: *Viewer, which: Portrait, looks: wardrobe.Looks, style: script.PortraitStyle) !?rl.Texture2D {
@@ -296,7 +304,7 @@ pub const Viewer = struct {
                     break :close_up frame;
                 },
             };
-            try viewer.drawModel(model, undefined, .{ .yaw = 0.23, .pitch = 0.06 }, looks, false, close, style);
+            try viewer.drawModel(model, undefined, .{ .yaw = 0.23, .pitch = 0.06 }, looks, false, close, style, rl.getTime());
             viewer.portrait_model = model;
             viewer.portrait_looks = looks;
             viewer.portrait_style = style;
@@ -304,7 +312,8 @@ pub const Viewer = struct {
         return target.texture;
     }
 
-    fn drawModel(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, close: ?Framing, style: script.PortraitStyle) !void {
+    fn drawModel(viewer: *Viewer, model: wardrobe.Model, part: wardrobe.Part, orbit: Orbit, looks: wardrobe.Looks, shoot_detail: bool, close: ?Framing, style: script.PortraitStyle, clock: f64) !void {
+        const time: f32 = @floatCast(clock);
         if (viewer.material == null) viewer.material = try Material.init();
         const m = &viewer.material.?;
         const window = if (close != null) rl.Vector2.init(portrait_size, portrait_size) else render_target.windowPixels();
@@ -318,7 +327,7 @@ pub const Viewer = struct {
             camera.fovy = @max(frame.height, frame.width);
         }
         const inspecting = shoot_detail and model == .tree;
-        if (model.generator()) |kind| {
+        if (model.generator()) |kind| if (gen.plant(kind)) {
             if (viewer.plant == null or viewer.plant.?.kind != kind or !viewer.plant.?.recipes.matches(looks.generators, kind)) {
                 var next = try grove.Specimen.init(kind, looks.generators);
                 errdefer next.deinit();
@@ -334,7 +343,7 @@ pub const Viewer = struct {
                 camera.position = rl.math.vector3Add(camera.target, offset);
                 camera.fovy = bounds.radius * @max(2.16, 3.8 * height / width);
             }
-        }
+        };
         if (model == .ruins and viewer.ruin == null) viewer.ruin = try stone_art.previewRuin();
         if (model.generator() == null and model.scenery() and viewer.scenery_model != model) {
             const next = try grove.sceneryPreview(model);
@@ -395,7 +404,7 @@ pub const Viewer = struct {
                 .iron_gate => try viewer.drawStill(m, model, art.IronGate{ .at = .{ .x = 0, .y = -arena.floor_y, .z = 0, .iron = true }, .opacity = 1 }, art.IronGate.append),
                 .chest => {
                     viewer.figure_model = null;
-                    const swing: f32 = @floatCast(0.5 - 0.5 * @cos(rl.getTime() * 1.6));
+                    const swing: f32 = @floatCast(0.5 - 0.5 * @cos(clock * 1.6));
                     const pose = @import("chest.zig").Pose{ .pos = preview_origin, .turn = .of(-30), .open = swing };
                     pose.append(viewer.figure.start());
                     try viewer.figure.upload();
@@ -434,7 +443,15 @@ pub const Viewer = struct {
                         else
                             @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
                         if (family == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
-                        if (viewer.figure_model != model or family == .golem) {
+                        if (family == .mother_lantern) {
+                            pose.mother_lantern.look = .of(&looks, &.{}, .{});
+                            pose.mother_lantern.clock = time;
+                        }
+                        if (family == .larva) {
+                            pose.larva.eyes = wardrobe.Cuts.dyed(&.{}, .{}, .larva_eyes, &looks);
+                            pose.larva.clock = time;
+                        }
+                        if (viewer.figure_model != model or family == .golem or family == .mother_lantern or family == .larva) {
                             viewer.figure_model = null;
                             try pose.build(false, false, &viewer.figure, &viewer.shell);
                             viewer.figure_model = model;
@@ -449,16 +466,15 @@ pub const Viewer = struct {
                 },
             }
         }
-        if (model == .cracked_soul) paper.translucent(effects_art.drawCrackedSoul, .{ effects_art.crackedSoulCenter(preview_origin), @as(f32, @floatCast(rl.getTime())), @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
+        if (model == .cracked_soul) paper.translucent(effects_art.drawCrackedSoul, .{ effects_art.crackedSoulCenter(preview_origin), time, @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
         if (model == .soul_bud) {
             const style_ = soul_bud.Look.of(&looks);
             soul_bud.drawModel(preview_origin, 1, 1, style_);
-            paper.translucent(soul_bud.drawMotes, .{ preview_origin, @as(f32, @floatCast(rl.getTime())), @as(f32, 1), style_.motes });
+            paper.translucent(soul_bud.drawMotes, .{ preview_origin, time, @as(f32, 1), style_.motes });
         }
-        if (model == .fireflies) paper.translucent(@import("firefly.zig").preview, .{@as(f32, @floatCast(rl.getTime()))});
+        if (model == .fireflies) paper.translucent(@import("firefly.zig").preview, .{time});
         if (model == .hero and close == null) paper.translucent(effects_art.previewSwoosh, .{ &viewer.game, camera });
         if (model == .crystal) {
-            const time: f32 = @floatCast(rl.getTime());
             const glow = 0.5 - 0.5 * @cos(time * 0.7);
             const pose = preview_crystal.pose(time);
             const light = wardrobe.ColorLook.of(.rest_glow, looks.rest_glow);

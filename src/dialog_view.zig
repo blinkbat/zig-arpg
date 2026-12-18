@@ -203,12 +203,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
     }
     const footer = l.plate.y + l.plate.height - 26;
     if (preview) {
-        const back = controls.byPad(pad, struct {
-            fn text(comptime on_pad: bool) [:0]const u8 {
-                return comptime controls.bindings.back.hint(on_pad) ++ " Return to editor";
-            }
-        }.text);
-        hud.label(font, back, l.copy.x, footer, 16, 0, gold.fade(alpha));
+        hud.label(font, controls.bindings.back.with(pad, "Return to editor"), l.copy.x, footer, 16, 0, gold.fade(alpha));
     }
     if (max_scroll > 0) {
         hud.right(font, controls.bindings.read_more.hint(pad), l.copy.x + l.copy.width, footer, 16, 0, gold.fade(alpha));

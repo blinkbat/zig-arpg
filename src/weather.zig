@@ -166,6 +166,10 @@ pub const Weather = struct {
         return .{ .phase = phase, .seed = seed, .duration = spellLength(phase, seed) };
     }
 
+    pub fn forArea(area: *const arena.Arena, seed: u32) Weather {
+        return if (area.hasShowers()) .showers(seed) else .clearSkies(seed);
+    }
+
     fn rainfall(w: Weather) ?Shower {
         return vary(Shower, showerBounds(w.phase) orelse return null, w.seed);
     }
@@ -181,7 +185,7 @@ pub const Weather = struct {
             .clearing => if (roll >= 0.70) return null,
             .fair => if (roll >= 0.65) return null,
             .clear => {},
-            else => return null,
+            .light, .moderate, .storm, .birds, .fog => return null,
         }
         const duration = @min(w.duration, std.math.lerp(18, 28, unit(salted(w.seed, Salt.beam_duration))));
         return w.placeWindow(duration, 0.2, 0.7, Salt.beam_start);
@@ -202,7 +206,7 @@ pub const Weather = struct {
         switch (w.phase) {
             .fog => return .{ .start = 0, .duration = w.duration },
             .clear, .clearing, .fair => {},
-            else => return null,
+            .light, .moderate, .storm, .birds => return null,
         }
         const bounds = durations.get(.fog);
         const duration = @min(w.duration * 0.8, std.math.lerp(bounds[0], bounds[1], unit(salted(w.seed, Salt.fog_duration))));
@@ -608,7 +612,7 @@ pub fn flyover(weather: Weather) [flyover_slots]?BirdPose {
             w.duration = spellLength(.birds, w.seed);
             if (w.age >= w.duration) return poses;
         },
-        else => return poses,
+        .clear, .light, .moderate, .storm, .clearing, .fog => return poses,
     }
     const t = w.age / w.duration;
     const opacity = calc.ramp(@min(w.age, w.duration - w.age), 0, bird.fade_time);

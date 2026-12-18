@@ -8,7 +8,7 @@ pub const color_buffer_bit: i32 = 0x4000;
 pub const glsl_version = "#version 330\n";
 pub const gl_callconv: std.builtin.CallingConvention = if (@import("builtin").os.tag == .windows) .winapi else .c;
 pub const luma_weights = [3]f32{ 0.299, 0.587, 0.114 };
-pub const luma_glsl = std.fmt.comptimePrint("float luma(vec3 c) {{ return dot(c, vec3({d}, {d}, {d})); }}\n", .{ luma_weights[0], luma_weights[1], luma_weights[2] });
+pub const luma_glsl = std.fmt.comptimePrint("float luma(vec3 c) {{ return dot(c, {s}); }}\n", .{glslVec(luma_weights)});
 
 pub const linear_depth_glsl = "float linearDepth(float d, float n, float f) { return n * f / (f - d * (f - n)); }\n";
 
@@ -19,6 +19,14 @@ pub fn luma(c: rl.Color) f32 {
 pub fn glslFloat(comptime x: f32) []const u8 {
     const digits = std.fmt.comptimePrint("{d}", .{x});
     return if (std.mem.indexOfAny(u8, digits, ".e") == null) digits ++ ".0" else digits;
+}
+
+pub fn glslVec(comptime v: anytype) []const u8 {
+    return comptime blk: {
+        var list: []const u8 = "";
+        for (v, 0..) |x, i| list = list ++ (if (i == 0) "" else ", ") ++ std.fmt.comptimePrint("{d}", .{x});
+        break :blk std.fmt.comptimePrint("vec{d}(", .{v.len}) ++ list ++ ")";
+    };
 }
 
 pub fn glslArray(comptime T: []const u8, comptime name: []const u8, comptime size: []const u8, comptime elements: []const []const u8) []const u8 {
@@ -234,6 +242,10 @@ extern var glad_glGenTextures: *const fn (i32, *u32) callconv(gl_callconv) void;
 extern var glad_glBindTexture: *const fn (u32, u32) callconv(gl_callconv) void;
 extern var glad_glTexImage2D: *const fn (u32, i32, i32, i32, i32, i32, u32, u32, ?*const anyopaque) callconv(gl_callconv) void;
 extern var glad_glPixelStorei: *const fn (u32, i32) callconv(gl_callconv) void;
+extern var glad_glGenRenderbuffers: *const fn (i32, *u32) callconv(gl_callconv) void;
+extern var glad_glBindRenderbuffer: *const fn (u32, u32) callconv(gl_callconv) void;
+extern var glad_glRenderbufferStorageMultisample: *const fn (u32, i32, u32, i32, i32) callconv(gl_callconv) void;
+extern var glad_glDeleteRenderbuffers: *const fn (i32, *const u32) callconv(gl_callconv) void;
 
 pub fn unpackRowLength(row_length: i32) void {
     glad_glPixelStorei(GL.unpack_row_length, row_length);
@@ -241,6 +253,8 @@ pub fn unpackRowLength(row_length: i32) void {
 
 const GL = struct {
     const none = 0;
+    const renderbuffer = 0x8D41;
+    const rgba8 = 0x8058;
     const unpack_row_length = 0x0CF2;
     const float = gl.rl_float;
     const unsigned_int = 0x1405;
@@ -317,6 +331,64 @@ pub const DepthFormat = struct {
 };
 
 var framebuffer_generation: u64 = 0;
+
+pub const SceneSamples = struct {
+    id: u32 = 0,
+    color: u32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+
+    pub fn begin(s: *SceneSamples, target: rl.RenderTexture2D, background: rl.Color) void {
+        rl.beginTextureMode(target);
+        if (!matchesExtent(target, s.width, s.height)) {
+            s.deinit();
+            s.* = .{ .width = target.texture.width, .height = target.texture.height };
+            s.allocate(target.id) catch |err| {
+                std.log.warn("Scene multisampling unavailable at {d}x{d} ({s})", .{ s.width, s.height, @errorName(err) });
+            };
+        }
+        gl.rlEnableFramebuffer(if (s.id != 0) s.id else target.id);
+        rl.clearBackground(background);
+    }
+
+    fn allocate(s: *SceneSamples, destination: u32) !void {
+        gl.rlEnableFramebuffer(destination);
+        const depth_format = try DepthFormat.active(destination);
+        const id = gl.rlLoadFramebuffer();
+        if (id == 0) return error.FramebufferFailed;
+        errdefer gl.rlUnloadFramebuffer(id);
+        _ = try s.attach(id, .rl_attachment_depth, @intCast(depth_format.internal));
+        const color = try s.attach(id, .rl_attachment_color_channel0, GL.rgba8);
+        errdefer glad_glDeleteRenderbuffers(1, &color);
+        if (!gl.rlFramebufferComplete(id)) return error.FramebufferFailed;
+        framebuffer_generation +%= 1;
+        s.id = id;
+        s.color = color;
+    }
+
+    fn attach(s: SceneSamples, id: u32, point: gl.rlFramebufferAttachType, format: u32) !u32 {
+        var buffer: u32 = 0;
+        glad_glGenRenderbuffers(1, &buffer);
+        if (buffer == 0) return error.RenderbufferFailed;
+        glad_glBindRenderbuffer(GL.renderbuffer, buffer);
+        glad_glRenderbufferStorageMultisample(GL.renderbuffer, 4, format, s.width, s.height);
+        glad_glBindRenderbuffer(GL.renderbuffer, 0);
+        gl.rlFramebufferAttach(id, buffer, @intCast(@intFromEnum(point)), @intFromEnum(gl.rlFramebufferAttachTextureType.rl_attachment_renderbuffer), 0);
+        return buffer;
+    }
+
+    pub fn end(s: SceneSamples, target: rl.RenderTexture2D) void {
+        rl.endTextureMode();
+        if (s.id != 0) blit(s.id, target.id, s.width, s.height, color_buffer_bit | depth_buffer_bit);
+    }
+
+    pub fn deinit(s: SceneSamples) void {
+        if (s.id == 0) return;
+        // rlgl releases the attached depth buffer with the framebuffer.
+        gl.rlUnloadFramebuffer(s.id);
+        glad_glDeleteRenderbuffers(1, &s.color);
+    }
+};
 
 pub const DepthSource = struct {
     id: u32,

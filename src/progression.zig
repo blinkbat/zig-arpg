@@ -137,7 +137,17 @@ pub const Loadout = struct {
     }
 };
 
-pub const Spell = enum { firebolt };
+pub const Spell = enum {
+    firebolt,
+    arc,
+
+    pub fn name(spell: Spell) [:0]const u8 {
+        return switch (spell) {
+            .firebolt => "Firebolt",
+            .arc => "Arc",
+        };
+    }
+};
 const passives = @import("passive_nodes.zig");
 pub const Attribute = passives.Attribute;
 pub const Branch = passives.Branch;
@@ -194,6 +204,9 @@ pub const maximum_bonuses = totals: {
     break :totals (Tree{ .owned = available }).bonuses();
 };
 
+pub const first_point_price: u16 = @import("loot.zig").cracked_soul_value;
+pub const point_price_step: u16 = 5;
+
 pub const Tree = struct {
     pub const point_capacity = @popCount(available);
     owned: NodeMask = 0,
@@ -211,23 +224,55 @@ pub const Tree = struct {
         return t.owned & ~available == 0 and t.pointCount() <= point_capacity and connected(t.owned);
     }
 
-    pub fn canBuy(t: Tree, souls: u16, price: u16) bool {
-        return souls >= price and t.pointCount() < point_capacity;
+    pub fn price(t: Tree) u16 {
+        return first_point_price + point_price_step * @as(u16, @intCast(t.pointCount()));
+    }
+
+    pub fn canBuy(t: Tree, souls: u16) bool {
+        return souls >= t.price() and t.pointCount() < point_capacity;
     }
 
     fn pointCount(t: Tree) usize {
         return @as(usize, t.unspent) + @popCount(t.owned);
     }
 
-    pub fn buy(t: *Tree, souls: *u16, price: u16) bool {
-        if (!t.canBuy(souls.*, price)) return false;
-        souls.* -= price;
+    pub fn buy(t: *Tree, souls: *u16) bool {
+        if (!t.canBuy(souls.*)) return false;
+        souls.* -= t.price();
         t.unspent += 1;
         return true;
     }
 
     pub fn reachable(t: Tree, id: NodeId) bool {
         return t.has(id) or (t.owned | root_bit) & neighbors.get(id) != 0;
+    }
+
+    pub fn pathTo(t: Tree, id: NodeId) std.BoundedArray(NodeId, point_capacity) {
+        var path = std.BoundedArray(NodeId, point_capacity){};
+        var parent = std.EnumArray(NodeId, NodeId).initFill(.root);
+        var queue: [node_ids.len]NodeId = undefined;
+        var queued: usize = 0;
+        var seen = t.owned | root_bit;
+        for (node_ids) |owned| if (t.has(owned)) {
+            queue[queued] = owned;
+            queued += 1;
+        };
+        var head: usize = 0;
+        while (head < queued and seen & bit(id) == 0) : (head += 1) {
+            var fresh = neighbors.get(queue[head]) & available & ~seen;
+            seen |= fresh;
+            while (fresh != 0) : (fresh &= fresh - 1) {
+                const next: NodeId = @enumFromInt(@ctz(fresh));
+                parent.set(next, queue[head]);
+                queue[queued] = next;
+                queued += 1;
+            }
+        }
+        if (seen & bit(id) == 0) return path;
+        var at = id;
+        while (!t.has(at)) : (at = parent.get(at)) path.appendAssumeCapacity(at);
+        std.mem.reverse(NodeId, path.slice());
+        return path;
     }
 
     pub fn allocate(t: *Tree, id: NodeId) bool {
@@ -245,13 +290,13 @@ pub const Tree = struct {
         return available & bit(id) != 0 and !t.has(id) and t.reachable(id);
     }
 
-    pub fn canTake(t: Tree, id: NodeId, souls: u16, price: u16) bool {
-        return t.open(id) and (t.unspent > 0 or t.canBuy(souls, price));
+    pub fn canTake(t: Tree, id: NodeId, souls: u16) bool {
+        return t.open(id) and (t.unspent > 0 or t.canBuy(souls));
     }
 
-    pub fn take(t: *Tree, id: NodeId, souls: *u16, price: u16) bool {
-        if (!t.canTake(id, souls.*, price)) return false;
-        if (t.unspent == 0 and !t.buy(souls, price)) unreachable;
+    pub fn take(t: *Tree, id: NodeId, souls: *u16) bool {
+        if (!t.canTake(id, souls.*)) return false;
+        if (t.unspent == 0 and !t.buy(souls)) unreachable;
         return t.allocate(id);
     }
 
@@ -341,12 +386,20 @@ test "hand slots cycle separately and two-handed gear puts the other item away" 
 
 test "tree purchases and refunds preserve the pool and root connectivity" {
     var t = Tree{};
-    var souls: u16 = 9;
-    try std.testing.expect(!t.buy(&souls, 10));
-    try std.testing.expectEqual(@as(u16, 9), souls);
+    var souls: u16 = first_point_price - 1;
+    try std.testing.expect(!t.buy(&souls));
+    try std.testing.expectEqual(first_point_price - 1, souls);
     try std.testing.expectEqual(@as(u8, 0), t.unspent);
-    souls = 50;
-    for (0..5) |_| try std.testing.expect(t.buy(&souls, 10));
+    for (0..5) |_| {
+        const price = t.price();
+        souls = price;
+        try std.testing.expect(t.buy(&souls) and souls == 0);
+        try std.testing.expect(t.price() > price);
+        souls = price;
+        try std.testing.expect(!t.buy(&souls));
+    }
+    souls = 0;
+    const owed = t.price();
     try std.testing.expect(!t.allocate(.vitality));
     try std.testing.expect(t.allocate(.strength));
     try std.testing.expect(t.allocate(.vitality));
@@ -356,6 +409,7 @@ test "tree purchases and refunds preserve the pool and root connectivity" {
     try std.testing.expect(t.allocate(.dexterity));
     try std.testing.expect(t.refund(.strength));
     try std.testing.expectEqual(@as(u8, 1), t.unspent);
+    try std.testing.expectEqual(owed, t.price());
     try std.testing.expectEqual(@as(u16, 0), souls);
     try std.testing.expectEqual(@as(u8, 4), t.bonuses().attributes.get(.vitality));
     try std.testing.expect(t.valid());
@@ -370,7 +424,8 @@ test "the expanded tree preserves legacy IDs and round trips the upper ownership
     try std.testing.expectEqual(@as(u8, 1), old.value.unspent);
 
     var tree = Tree{ .unspent = Tree.point_capacity };
-    for ([_]NodeId{ .intelligence, .steady_hands, .short_incantation, .quick_thought, .fortunate_sign }) |id| try std.testing.expect(tree.allocate(id));
+    const path = tree.pathTo(.fortunate_sign);
+    for (path.constSlice()) |id| try std.testing.expect(tree.allocate(id));
     try std.testing.expect(tree.reachable(.heat_ward));
     const unspent_before = tree.unspent;
     try std.testing.expect(!tree.allocate(.heat_ward));
@@ -390,6 +445,26 @@ test "the expanded tree preserves legacy IDs and round trips the upper ownership
     defer expanded.deinit();
     try std.testing.expectEqual(tree, expanded.value);
     try std.testing.expectEqual(maximum_bonuses, tree.bonuses());
+}
+
+test "a path to any open node is a shortest allocation order from the owned nodes" {
+    var distance = std.EnumArray(NodeId, usize).initFill(0);
+    for (node_ids) |id| {
+        const path = (Tree{}).pathTo(id);
+        if (available & bit(id) == 0) {
+            try std.testing.expectEqual(@as(usize, 0), path.len);
+            continue;
+        }
+        var tree = Tree{ .unspent = Tree.point_capacity };
+        for (path.constSlice()) |step| try std.testing.expect(tree.allocate(step));
+        try std.testing.expect(tree.has(id) and path.len == @popCount(tree.owned));
+        try std.testing.expectEqual(@as(usize, 0), tree.pathTo(id).len);
+        distance.set(id, path.len);
+    }
+    for (node_ids) |id| for (node_ids) |other| {
+        if (available & bit(id) == 0 or (available | root_bit) & neighbors.get(id) & bit(other) == 0) continue;
+        try std.testing.expect(distance.get(id) <= distance.get(other) + 1);
+    };
 }
 
 test "all three branches have the same number of crown settings" {

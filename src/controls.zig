@@ -63,6 +63,10 @@ pub fn keyLabel(comptime key: rl.KeyboardKey) [:0]const u8 {
         .delete => "Del",
         .escape => "Esc",
         .left_shift => "Shift",
+        .zero, .one, .two, .three, .four, .five, .six, .seven, .eight, .nine => digit: {
+            const digit = [_:0]u8{@intCast(@intFromEnum(key))};
+            break :digit &digit;
+        },
         else => label: {
             const tag = @tagName(key);
             const whole = tag.len == 1 or (tag[0] == 'f' and std.ascii.isDigit(tag[1]));
@@ -84,10 +88,6 @@ pub fn keyGlyph(comptime key: rl.KeyboardKey) [:0]const u8 {
         .left_alt, .right_alt => prompts.cap("Alt"),
         .page_up => prompts.cap("PgUp"),
         .page_down => prompts.cap("PgDn"),
-        .one => prompts.cap("1"),
-        .two => prompts.cap("2"),
-        .three => prompts.cap("3"),
-        .four => prompts.cap("4"),
         else => prompts.cap(keyLabel(key)),
     };
 }
@@ -160,6 +160,13 @@ pub const Mouse = enum {
 };
 
 pub const hint_gap = "   ";
+pub const hints_gap = "     ";
+pub const drag_threshold: f32 = 4;
+
+pub fn dragged(dx: f32, dy: f32) bool {
+    return dx * dx + dy * dy >= drag_threshold * drag_threshold;
+}
+pub const stick_zoom: f32 = 2.2;
 
 pub const Binding = struct {
     name: [:0]const u8,
@@ -170,7 +177,7 @@ pub const Binding = struct {
     buttons: [:0]const u8,
 
     const Spec = struct {
-        name: [:0]const u8,
+        name: [:0]const u8 = "",
         key: rl.KeyboardKey,
         display_key: ?rl.KeyboardKey = null,
         mouse: ?Mouse = null,
@@ -205,19 +212,33 @@ pub const Binding = struct {
         return if (b.mouse) |m| m.released() else false;
     }
 
-    pub fn prompt(comptime b: Binding, pad: bool) [:0]const u8 {
+    pub fn with(comptime b: Binding, pad: bool, comptime verb: [:0]const u8) [:0]const u8 {
         return byPad(pad, struct {
             fn text(comptime on_pad: bool) [:0]const u8 {
-                return comptime b.hint(on_pad) ++ hint_gap ++ b.name;
+                return actionHint(b.hint(on_pad), verb);
             }
         }.text);
     }
+
+    pub fn prompt(comptime b: Binding, pad: bool) [:0]const u8 {
+        if (b.name.len == 0) @compileError("This binding has no name to show");
+        return b.with(pad, b.name);
+    }
 };
+
+pub fn actionHint(comptime glyph: [:0]const u8, comptime verb: [:0]const u8) [:0]const u8 {
+    return comptime glyph ++ hint_gap ++ verb;
+}
+
+pub fn printHint(buf: []u8, glyph: []const u8, verb: []const u8) [:0]const u8 {
+    return std.fmt.bufPrintZ(buf, "{s}" ++ hint_gap ++ "{s}", .{ glyph, verb }) catch unreachable;
+}
 
 pub fn byPad(pad: bool, comptime text: anytype) [:0]const u8 {
     return if (pad) comptime text(true) else comptime text(false);
 }
 pub const bindings = struct {
+    pub const switch_part = Binding.of(.{ .name = "Switch lock point", .key = .v, .button = .L3 });
     pub const toggle_lock = Binding.of(.{ .name = "Toggle lock-on", .key = .tab, .mouse = .middle_click, .button = .R3 });
     pub const target = struct {
         pub const name = "Switch target";
@@ -233,16 +254,18 @@ pub const bindings = struct {
         pub const down_key: rl.KeyboardKey = .page_down;
 
         pub fn hint(pad: bool) [:0]const u8 {
-            return if (pad) comptime Icon.dl.text() ++ " " ++ Icon.dr.text() ++ " Read more" else comptime Icon.wheel.text() ++ " Read more";
+            return if (pad) comptime actionHint(dpad_glyphs.horizontal, "Read more") else comptime actionHint(Icon.wheel.text(), "Read more");
         }
     };
-    pub const confirm = Binding.of(.{ .name = "Confirm", .key = .enter, .button = .A });
+    pub const confirm = Binding.of(.{ .key = .enter, .button = .A });
     // Menus treat the pause key as back too, so the hint advertises Esc.
     pub const back = Binding.of(.{ .name = "Back", .key = .backspace, .display_key = pause.key, .button = .B });
-    pub const coarse = Binding.of(.{ .name = "Coarse step", .key = shift_keys[0], .button = .LB });
+    pub const coarse = Binding.of(.{ .key = shift_keys[0], .button = .LB });
     pub const move = struct {
+        pub const keys = direction_glyphs ++ " / " ++ Icon.arrows.text();
+
         pub fn hint(pad: bool) [:0]const u8 {
-            return if (pad) comptime Icon.ls.text() ++ " / Hold " ++ run.hint(true) ++ " to run" else comptime direction_glyphs ++ " / " ++ Icon.arrows.text() ++ " / " ++ run.hint(false) ++ " to run";
+            return if (pad) comptime Icon.ls.text() ++ " / Hold " ++ run.hint(true) ++ " to run" else comptime keys ++ " / Hold " ++ run.hint(false) ++ " to run";
         }
     };
     pub const attack = Binding.of(.{ .name = "Light strike / Quick shot / Cast", .key = .j, .mouse = .left_click, .button = .RB, .show_alias = true });
@@ -263,13 +286,13 @@ pub const bindings = struct {
     pub const advance = Binding.of(.{ .name = "Advance time", .key = .t, .button = .@"D-pad up" });
     pub const pause = Binding.of(.{ .name = "Game menu", .key = .escape, .button = .Select });
     pub const tome = Binding.of(.{ .name = "Tome", .key = .f2, .button = .Start });
-    pub const help = Binding.of(.{ .name = "View controls", .key = .f1, .button = pause.button });
-    pub const restart = Binding.of(.{ .name = "Rise again", .key = .r, .button = .A });
-    pub const model = Binding.of(.{ .name = "Model", .key = .m, .button = .RT });
-    pub const panel = Binding.of(.{ .name = "Switch panel", .key = .c, .button = .R3 });
-    pub const part = Binding.of(.{ .name = "Part", .key = .tab, .button = .RB });
-    pub const pattern = Binding.of(.{ .name = "Pattern", .key = .e, .button = .X });
-    pub const tune = Binding.of(.{ .name = "Adjust sliders", .key = .g, .button = .LB });
+    pub const help = Binding.of(.{ .key = .f1, .button = pause.button });
+    pub const restart = Binding.of(.{ .key = .r, .button = .A });
+    pub const model = Binding.of(.{ .key = .m, .button = .RT });
+    pub const panel = Binding.of(.{ .key = .c, .button = .R3 });
+    pub const part = Binding.of(.{ .key = .tab, .button = .RB });
+    pub const pattern = Binding.of(.{ .key = .e, .button = .X });
+    pub const tune = Binding.of(.{ .key = .g, .button = .LB });
     pub const next_map = Binding.of(.{ .name = "Next map", .key = .tab, .button = .RB });
 };
 
@@ -343,9 +366,10 @@ pub const DialogueInput = struct {
     }
 };
 
-const deadzone: f32 = 0.29;
+const left_deadzone: f32 = 0.29;
+const right_deadzone: f32 = 0.40;
 
-fn stick(x: f32, y: f32) sim.V {
+fn stick(x: f32, y: f32, deadzone: f32) sim.V {
     const radius = @sqrt(x * x + y * y);
     if (radius <= deadzone) return sim.zero;
     const strength = calc.ramp(radius, deadzone, 1);
@@ -353,10 +377,18 @@ fn stick(x: f32, y: f32) sim.V {
 }
 
 test "stick filters radial drift and scales smoothly to full strength" {
-    try std.testing.expectEqual(sim.zero, stick(0.19, -0.19));
-    try std.testing.expectEqual(sim.zero, stick(deadzone, 0));
-    try std.testing.expectApproxEqAbs(-0.01 / (1 - deadzone), stick(0, -(deadzone + 0.01)).z, 0.00001);
-    try std.testing.expectEqual(sim.v(1, 0, 0), stick(1, 0));
+    for ([_]f32{ left_deadzone, right_deadzone }) |deadzone| {
+        try std.testing.expectEqual(sim.zero, stick(0.19, -0.19, deadzone));
+        try std.testing.expectEqual(sim.zero, stick(deadzone, 0, deadzone));
+        try std.testing.expectApproxEqAbs(-0.01 / (1 - deadzone), stick(0, -(deadzone + 0.01), deadzone).z, 0.00001);
+        try std.testing.expectEqual(sim.v(1, 0, 0), stick(1, 0, deadzone));
+    }
+    var pad = std.mem.zeroes(xi.Gamepad);
+    pad.left_x = 11500;
+    pad.right_x = 11500;
+    const input = nativeFrame(pad, pad).input;
+    try std.testing.expect(input.move.x > 0);
+    try std.testing.expectEqual(sim.zero, input.aim);
 }
 
 pub fn axisStep(plus: bool, minus: bool) i8 {
@@ -411,13 +443,20 @@ pub const direction_keys = struct {
         return keys[1..];
     }
 };
+fn glyphPair(comptime first: [:0]const u8, comptime second: [:0]const u8) [:0]const u8 {
+    return comptime first ++ " " ++ second;
+}
 pub const arrow_glyphs = struct {
     pub const vertical = pair(direction_keys.up, direction_keys.down);
     pub const horizontal = pair(direction_keys.left, direction_keys.right);
 
     fn pair(comptime first: Keys, comptime second: Keys) [:0]const u8 {
-        return comptime keyGlyph(direction_keys.arrow(first)[0]) ++ " " ++ keyGlyph(direction_keys.arrow(second)[0]);
+        return glyphPair(keyGlyph(direction_keys.arrow(first)[0]), keyGlyph(direction_keys.arrow(second)[0]));
     }
+};
+pub const dpad_glyphs = struct {
+    pub const vertical = glyphPair(buttonGlyph(.@"D-pad up"), buttonGlyph(.@"D-pad down"));
+    pub const horizontal = glyphPair(buttonGlyph(.@"D-pad left"), buttonGlyph(.@"D-pad right"));
 };
 pub const direction_glyphs: [:0]const u8 = blk: {
     var glyphs: [:0]const u8 = "";
@@ -470,7 +509,7 @@ const frame_presses = .{ "advance", "restart" };
 pub const action_bindings = blk: {
     const order = [_]hero_action.Input.Field{
         .attack, .heavy,       .swap_weapon, .swap_left, .guard,       .parry,
-        .roll,   .drink_flask, .cycle_flask, .interact,  .toggle_lock,
+        .roll,   .drink_flask, .cycle_flask, .interact,  .toggle_lock, .switch_part,
     };
     var list: [order.len]struct { field: hero_action.Input.Field, binding: Binding, held: bool } = undefined;
     var seen = std.EnumSet(hero_action.Input.Field).initEmpty();
@@ -720,6 +759,12 @@ fn active(f: Frame) bool {
     return f.dialogue.active() or f.wheel != 0 or i.heavy_held or i.cycle_target != 0 or i.moving() or calc.lengthXZ(i.aim) > 0;
 }
 
+test "each dialogue choice key shows its choice number" {
+    inline for (DialogueInput.choice_keys, 1..) |key, number| {
+        try std.testing.expectEqualStrings(prompts.cap(std.fmt.comptimePrint("{d}", .{number})), keyGlyph(key));
+    }
+}
+
 test "a keyboard dialogue shortcut switches prompts from the idle controller" {
     var c = Controls{ .generic = 0, .using_pad = true };
     const frame = c.combine(.{ .dialogue = .{ .choice = 0 } }, .{});
@@ -768,7 +813,11 @@ const NativeButtons = struct {
     }
 };
 fn nativeFrame(p: xi.Gamepad, last: xi.Gamepad) Frame {
-    return padButtons(stick(axis(p.left_x), -axis(p.left_y)), stick(axis(p.right_x), -axis(p.right_y)), NativeButtons{ .current = p, .last = last });
+    return padButtons(
+        stick(axis(p.left_x), -axis(p.left_y), left_deadzone),
+        stick(axis(p.right_x), -axis(p.right_y), right_deadzone),
+        NativeButtons{ .current = p, .last = last },
+    );
 }
 const Glfw = struct {
     extern "c" fn glfwJoystickIsGamepad(slot: c_int) c_int;
@@ -816,8 +865,8 @@ const RaylibButtons = struct {
 };
 fn genericFrame(slot: i32) Frame {
     return padButtons(
-        stick(rl.getGamepadAxisMovement(slot, .left_x), rl.getGamepadAxisMovement(slot, .left_y)),
-        stick(rl.getGamepadAxisMovement(slot, .right_x), rl.getGamepadAxisMovement(slot, .right_y)),
+        stick(rl.getGamepadAxisMovement(slot, .left_x), rl.getGamepadAxisMovement(slot, .left_y), left_deadzone),
+        stick(rl.getGamepadAxisMovement(slot, .right_x), rl.getGamepadAxisMovement(slot, .right_y), right_deadzone),
         RaylibButtons{ .slot = slot },
     );
 }
@@ -838,6 +887,9 @@ test "controller edges, trigger threshold, and both motors" {
     try std.testing.expect(!nativeFrame(idle, p).input.heavy_held);
     try std.testing.expect(nativeFrame(p, idle).menu.model);
     try std.testing.expect(!nativeFrame(p, p).menu.model);
+    p.buttons = @intFromEnum(Button.L3);
+    try std.testing.expect(nativeFrame(p, idle).input.switch_part);
+    try std.testing.expect(!nativeFrame(p, p).input.switch_part);
     p.buttons = @intFromEnum(bindings.swap_weapon.button);
     const swap = nativeFrame(p, idle);
     try std.testing.expect(swap.input.swap_weapon and swap.input.cycle_target == 0 and swap.menu.right);
@@ -1091,17 +1143,18 @@ test "controller-only menu and combat drive the selected XInput motors through i
     const up = @intFromEnum(Button.@"D-pad up");
     const down = @intFromEnum(Button.@"D-pad down");
     const right = @intFromEnum(Button.@"D-pad right");
-    for ([_]u16{ confirm, up, 0, up, confirm, down, right, confirm, down, 0, down, right, back, 0, back, up, 0, up, 0, up, confirm, back, up, 0, confirm, 0, confirm }) |buttons| {
+    for ([_]u16{ confirm, up, 0, up, 0, up, confirm, down, right, confirm, down, 0, down, right, back, 0, back, up, 0, up, confirm, back, up, 0, confirm, 0, confirm }) |buttons| {
         const frame = Pad.sample(&c, buttons, 0);
         try std.testing.expect(!ui.update(frame.menu, true, mouse, size, sim.tick));
     }
-    try std.testing.expect(ui.screen == .slots and ui.filter.preset == .pixel and ui.filter.isCustom());
+    try std.testing.expect(ui.screen == .slots and ui.filter.preset == .pixel);
+    try std.testing.expect(!std.meta.eql(@import("retro.zig").Settings.fromPreset(.pixel), ui.filter));
     try std.testing.expect(ui.launch != null and ui.launch.? == .start_empty and ui.launch.?.start_empty == .one);
     ui.launch = null;
     ui.screen = .playing;
 
-    var g = sim.duel(area);
-    g.souls = 0;
+    var g = @import("game_fixture.zig").duel(area);
+    g.traveler.souls = 0;
     Pad.raw.right_y = 32767;
     g.foes[0].timer = 10 * sim.tick;
     Pad.raw.left_trigger = 255;

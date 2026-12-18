@@ -1,0 +1,14 @@
+version: 5
+name: test_mother_lantern
+floor: 28 28
+climate: cave
+start: 0 8 0
+at: mother_lantern 0 0
+at: larva 2.9 2.3 300
+at: larva -3.1 1.9 60
+at: larva 3.4 -1.3 240
+at: larva -2.6 -2.5 110
+at: larva 0.7 -3.6 180
+at: boulder -6.5 3.5 20 1.2 brittle=2
+at: boulder 6.2 4.5 140 1.1 brittle=1
+at: boulder 0.5 -7.5 260 1.2

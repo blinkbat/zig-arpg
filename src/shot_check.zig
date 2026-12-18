@@ -65,10 +65,7 @@ pub fn checkCrystalLight(renderer: *lighting.Renderer, g: *sim.Game, area: *aren
     for (&colors, 0..) |*color, i| {
         g.crystals.len = if (i == 0) 0 else count;
         crystal.glow = if (i == 2) 1 else 0;
-        rl.beginDrawing();
-        defer rl.endDrawing();
-        try shot_scene.drawScene(renderer, g, camera, vision.midnight, 0, .{}, area);
-        const image = try capture_image.readScreen();
+        const image = try shot_scene.captureSceneAt(renderer, g, camera, vision.midnight, .{}, area);
         defer rl.unloadImage(image);
         color.* = rl.getImageColor(image, @intFromFloat(pixel.x), @intFromFloat(pixel.y));
     }
@@ -142,7 +139,7 @@ pub const PreviewProbe = struct {
     part: wardrobe.Part = .moss,
 
     pub fn hash(p: PreviewProbe, looks: Looks) !u64 {
-        try p.viewer.draw(p.model, p.part, p.orbit, looks, false);
+        try p.viewer.drawAt(p.model, p.part, p.orbit, looks, false, 1.5);
         return screenHash();
     }
 };
@@ -186,7 +183,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
             .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris => {
+            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushrooms => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
             },
@@ -196,6 +193,8 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             .slime, .pib, .bloat => null,
             .golem => sim.v(2, 0, -1),
             .twinned_centipede => sim.v(2.3, 0, -1.2),
+            .mother_lantern => sim.v(3.2, 0, -2),
+            .larva => sim.v(1.4, 0, -0.8),
             .regal_slime, .spine_spitter => sim.v(1.75, 0, -1),
             .slime_half, .slime_quarter => unreachable,
         } else null;
@@ -244,7 +243,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
     defer g.deinit();
     defer reloadFixture(renderer, area);
     g.time = 3;
-    g.bud = .{ .pos = sim.v(0, 0, 2.5), .souls = 40 };
+    g.traveler.bud = .{ .pos = sim.v(0, 0, 2.5), .souls = 40 };
     if (area.groundMap().ladders.len == 0) return error.FixtureMissingLadder;
     const samples = [_]struct { model: wardrobe.Model, target: sim.V, size: f32 }{
         .{ .model = .chest, .target = sim.v(-6, 0.4, 4), .size = 2.3 },
@@ -263,7 +262,11 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
 }
 
 fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wardrobe.Model) !void {
-    const name = if (model == .shipwreck or model == .debris) world.wreck_fixture else world.fixture_map;
+    const name = switch (model) {
+        .shipwreck, .debris => world.wreck_fixture,
+        .mushrooms => world.mushroom_fixture,
+        else => world.fixture_map,
+    };
     var fixture = try world.loadBundled(name);
     defer fixture.deinit();
     var p = for (fixture.placements.items) |p| {
@@ -434,15 +437,13 @@ pub fn checkCanopyReflection(renderer: *lighting.Renderer, area: *arena.Arena) !
     try drawSceneFrame(renderer, &g, camera, looks, area);
     const after = try rl.loadImageFromTexture(mirror.texture);
     defer rl.unloadImage(after);
-    const changed = try shot_scene.countPixels(before, after, dyeChanged);
+    const changed = shot_scene.countPixels(before, after, dyeChanged);
     std.debug.print("Reflected canopy dye changed {d} pixels\n", .{changed});
     if (changed < 50) return error.CanopyMissingFromWaterMirror;
     try checkReflectionWarp(renderer, &g, camera, area);
     try checkMirrorCrop(renderer, &g, looks, area);
-    g.weather = .{ .phase = .storm, .age = 30, .duration = 60, .seed = shot_scene.weather_seed };
-    const target = sim.v(0.5, 0, -2.8);
-    const close = lookFrom(target.add(sim.v(2.8, 3.2, 4.8)), target, 4.5);
-    try shot_scene.saveScene(renderer, &g, close, .{}, area, "weather-rain-splash.png");
+    g.weather = shot_scene.storm;
+    try shot_scene.saveScene(renderer, &g, shot_scene.rainCloseUp(sim.v(0.5, 0, -2.8)), .{}, area, "weather-rain-splash.png");
     try shot_ground.captureGroundFog(renderer, &g, camera, .{}, area);
 }
 
@@ -471,10 +472,8 @@ fn checkReflectionWarp(renderer: *lighting.Renderer, g: *const sim.Game, camera:
         looks.leaves.red = 255;
         const high = try captureScene(renderer, g, camera, looks, area);
         defer rl.unloadImage(high);
-        const a = try rl.loadImageColors(low);
-        defer rl.unloadImageColors(a);
-        const b = try rl.loadImageColors(high);
-        defer rl.unloadImageColors(b);
+        const a = rgbaPixels(low);
+        const b = rgbaPixels(high);
         var dyed: usize = 0;
         for (top..bottom) |y| for (left..right) |x| {
             const pixel = y * stride + x;
@@ -515,17 +514,13 @@ fn checkMirrorCrop(renderer: *lighting.Renderer, g: *const sim.Game, looks: Look
         mirror.* = try rl.loadImageFromTexture(renderer.water_mirror.?.texture);
         captured += 1;
     }
-    const cropped = try rl.loadImageColors(mirrors[0]);
-    defer rl.unloadImageColors(cropped);
-    const full = try rl.loadImageColors(mirrors[1]);
-    defer rl.unloadImageColors(full);
+    const cropped = rgbaPixels(mirrors[0]);
+    const full = rgbaPixels(mirrors[1]);
     var omitted: usize = 0;
     for (cropped, full) |a, b| omitted += @intFromBool(std.meta.eql(a, stale) and b.a != 0);
     if (omitted == 0) return error.MirrorProbeMissedCrop;
-    const actual = try rl.loadImageColors(frames[0]);
-    defer rl.unloadImageColors(actual);
-    const expected = try rl.loadImageColors(frames[1]);
-    defer rl.unloadImageColors(expected);
+    const actual = rgbaPixels(frames[0]);
+    const expected = rgbaPixels(frames[1]);
     if (!std.mem.eql(u8, std.mem.sliceAsBytes(actual), std.mem.sliceAsBytes(expected))) return error.MirrorCropChangedVisiblePixels;
     std.debug.print("Pond-edge mirror omitted {d} shaded pixels with an identical final frame\n", .{omitted});
 }
@@ -695,14 +690,17 @@ pub fn checkLensEffects() !void {
     try screen.prepare(&settings);
     const camera = rl.Camera3D{ .position = sim.v(0, 0, 10), .target = sim.zero, .up = sim.v(0, 1, 0), .fovy = 4, .projection = .orthographic };
     screen.setFocus(camera, sim.zero);
-    screen.begin(rl.Color.init(48, 48, 48, 255));
+    var samples = render_target.SceneSamples{};
+    defer samples.deinit();
+    samples.begin(screen.target.?, rl.Color.init(48, 48, 48, 255));
+    rl.drawRectangleRec(.init(12.5, 16, 24, 12), .white);
     rl.beginMode3D(camera);
     const near = sim.v(-1, 0, 0);
     const far = sim.v(2.2, 0, -8);
     const far_center = sim.v(0, 0, -8);
     for ([_]sim.V{ near, far, far_center }) |p| rl.drawCube(p, 0.04, 0.55, 0.02, .white);
     rl.endMode3D();
-    rl.endTextureMode();
+    samples.end(screen.target.?);
     const left: i32 = @intFromFloat(rl.getWorldToScreen(near, camera).x);
     const right: i32 = @intFromFloat(rl.getWorldToScreen(far, camera).x);
     const y = @divTrunc(rl.getScreenHeight(), 2);
@@ -726,6 +724,10 @@ pub fn checkLensEffects() !void {
             .bloom => if (pixels[2] <= reference[2] +| 5 or pixels[3] != reference[3]) return error.BloomCaptureFailed,
             .vignette => if (pixels[3] >= reference[3] or pixels[0] != reference[0]) return error.VignetteCaptureFailed,
             else => unreachable,
-        } else reference = pixels;
+        } else {
+            reference = pixels;
+            const edge = rl.getImageColor(frame, 12, 20).r;
+            if (edge <= 48 or edge == 255) return error.SceneCoverageNotResolved;
+        }
     }
 }

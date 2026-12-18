@@ -105,7 +105,7 @@ test "a boulder can be picked on the exposed mesh beyond its collision width" {
         }
     };
     var probe = Probe{};
-    scenery.build(.boulder, 1, .{}, &probe);
+    scenery.build(.boulder, 1, false, .{}, &probe);
     try std.testing.expect(calc.lengthXZ(probe.outer) > scenery.solid(.boulder).?.half);
     const bound = placementBound(.{ .kind = .boulder, .x = 0, .z = 0 });
     const ray = rl.Ray{ .position = probe.outer.add(v(0, 5, 0)), .direction = v(0, -1, 0) };

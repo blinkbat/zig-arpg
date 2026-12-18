@@ -23,6 +23,28 @@ pub fn sameName(a: []const u8, b: []const u8) bool {
     return nameOrder(a, b) == .eq;
 }
 
+// Returns whether `name` held the old map name.
+pub fn follow(name: anytype, before: []const u8, after: []const u8) bool {
+    if (!sameName(name.constSlice(), before)) return false;
+    if (after.len > name.buffer.len) return false;
+    // Saves and placement comparisons read the whole buffer.
+    name.* = .{ .buffer = @splat(0) };
+    name.appendSliceAssumeCapacity(after);
+    return true;
+}
+
+test "a renamed map name keeps nothing of the old one past its end" {
+    const Name = std.BoundedArray(u8, 12);
+    var name = Name{ .buffer = @splat(0) };
+    name.appendSliceAssumeCapacity("old_harbour");
+    try std.testing.expect(!follow(&name, "other", "isle"));
+    try std.testing.expect(!follow(&name, "old_harbour", "a_name_too_long"));
+    try std.testing.expectEqualStrings("old_harbour", name.constSlice());
+    try std.testing.expect(follow(&name, "old_harbour", "isle"));
+    try std.testing.expectEqualStrings("isle", name.constSlice());
+    try std.testing.expect(std.mem.allEqual(u8, name.buffer[name.len..], 0));
+}
+
 fn nameOrder(a: []const u8, b: []const u8) std.math.Order {
     return if (@import("builtin").os.tag == .windows) std.ascii.orderIgnoreCase(a, b) else std.mem.order(u8, a, b);
 }

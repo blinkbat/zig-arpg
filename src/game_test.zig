@@ -4,6 +4,7 @@ const fx = @import("fx.zig");
 const arena = @import("arena.zig");
 const foe_model = @import("foe.zig");
 const foe_ai = @import("foe_ai.zig");
+const centipede_ai = @import("centipede_ai.zig");
 const projectiles = @import("projectile.zig");
 const combat = @import("combat.zig");
 const sim_time = @import("sim_time.zig");
@@ -28,7 +29,7 @@ const starting_mana_flasks = hero_action.starting_mana_flasks;
 const Flask = hero_action.Flask;
 const drink_time = hero_action.drink_time;
 const parry_stun = hero_action.parry_stun;
-const cast_mana = hero_action.cast_mana;
+const cast_mana = hero_action.firebolt.mana;
 const cracked_soul_value = loot_model.cracked_soul_value;
 const LootNotices = loot_model.LootNotices;
 const max_hp = hero_action.max_hp;
@@ -71,7 +72,7 @@ const zero = game.zero;
 const stamina_flash_time = game.stamina_flash_time;
 const item_capacity = game.item_capacity;
 const Game = game.Game;
-const duel = game.duel;
+const duel = game_fixture.duel;
 const sturdy_hp = game_fixture.sturdy_hp;
 const sturdy = game_fixture.sturdy;
 const gateZ = game_fixture.gateZ;
@@ -164,7 +165,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     try std.testing.expectEqual(@as(?f32, 0), area.bridges()[0].fall);
     try std.testing.expect(g.feel.motor_low > 0 and g.feel.motor_high > heavy_strike.rumble);
     try std.testing.expectEqual(@as(f32, 1), g.chop_equip);
-    try std.testing.expectEqual(loadout, g.loadout);
+    try std.testing.expectEqual(loadout, g.traveler.loadout);
     try std.testing.expectEqual(Weapon.bow, g.heldForHand(.right).?.item.?);
     const rig = @import("art.zig").Actors.init(&g, area).rig;
     try std.testing.expect(rig.weapon == .sword and rig.weapon_opacity == 1);
@@ -269,7 +270,7 @@ test "twinned centipede follows alternating bends and switches its leading head 
         const before = c.body;
         const turn = if (c.arc) |arc| arc.turn else 0;
         const lead = c.lead;
-        foe_ai.centipedeChase(f, g.pos, g.pos, area, g.luck.random());
+        centipede_ai.chase(f, g.pos, g.pos, area, g.luck.random());
         c.settle(f, area);
         if (c.lead != lead) {
             try std.testing.expectEqualDeep(before, c.body);
@@ -320,7 +321,7 @@ test "twinned centipede steers along a wall when its usual crawl arc is blocked"
     try std.testing.expect(!probe.move(original.advance(f.tune().speed * tick), area));
 
     var rng = std.Random.DefaultPrng.init(7);
-    foe_ai.centipedeCrawl(&f, v(0, 0, 4), area, rng.random());
+    centipede_ai.crawl(&f, v(0, 0, 4), area, rng.random());
     try std.testing.expect(motion.arc == null and !motion.blocked and !motion.escaping);
     try std.testing.expectEqual(centipede.End.front, motion.lead);
     try std.testing.expect(distXZ(head, motion.body[0]) > arena.touch_eps);
@@ -359,17 +360,46 @@ test "a wall blocks twinned centipede eruption damage but the centipede still ri
     defer area.destroy();
     var g = Game.fresh(area);
     defer g.deinit();
-    g.tips.dodge.seen = true;
-    g.tips.damage.seen = true;
+    g.traveler.tips.skipPausing();
     g.pos = v(1.8, 0, 0);
     const f = &g.foes[0];
     const start = f.centipede_motion.?.body[centipede.middle];
     try std.testing.expect(distXZ(start, g.pos) < Centipede.eruption.radius);
     try std.testing.expect(!clearTorso(start, g.pos, area));
-    const hp = g.hp;
+    const hp = g.traveler.hp;
     advance(&g, 1 + ticksOf(Centipede.breach_tell), .{}, area);
     try std.testing.expectEqual(centipede.Burrow.rising, f.centipede_motion.?.burrow);
-    try std.testing.expectEqual(hp, g.hp);
+    try std.testing.expectEqual(hp, g.traveler.hp);
+}
+
+test "a stun during a dive brings the twinned centipede back up without healing or erupting" {
+    var yard = try @import("world.zig").parse(
+        \\version: 8
+        \\floor: 28 28
+        \\start: 0 3
+        \\at: twinned_centipede 0 0
+    );
+    defer yard.deinit();
+    const area = try loadedArena(&yard);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    const c = &f.centipede_motion.?;
+    for ([_]bool{ false, true }) |resting| {
+        c.enter(.surface);
+        c.dive(false);
+        c.resting_dive = resting;
+        f.hp = f.max_hp / 2;
+        f.stun = f.stunThreshold();
+        f.state = .stunned;
+        const hp = f.hp;
+        for (0..ticksOf(centipede.dive_time + centipede.rise_time)) |_| {
+            g.update(.{}, area);
+            try std.testing.expect(f.state == .stunned and f.hp == hp and c.burrow != .under and c.burrow != .breaching);
+        }
+        try std.testing.expectEqual(centipede.Burrow.surface, c.burrow);
+    }
 }
 
 test "a boxed-in twinned centipede escapes to open ground after using both healing dives" {
@@ -388,8 +418,7 @@ test "a boxed-in twinned centipede escapes to open ground after using both heali
     defer area.destroy();
     var g = Game.fresh(area);
     defer g.deinit();
-    g.tips.dodge.seen = true;
-    g.tips.damage.seen = true;
+    g.traveler.tips.skipPausing();
     const f = &g.foes[0];
     const c = &f.centipede_motion.?;
     c.enter(.surface);
@@ -398,7 +427,7 @@ test "a boxed-in twinned centipede escapes to open ground after using both heali
     f.state = .chase;
     f.hp = 19;
     const trapped = f.pos;
-    const hero_hp = g.hp;
+    const hero_hp = g.traveler.hp;
     try std.testing.expect(!clearTorso(trapped, g.pos, area));
 
     for (0..ticksOf(4)) |_| {
@@ -422,7 +451,7 @@ test "a boxed-in twinned centipede escapes to open ground after using both heali
     try std.testing.expect(!c.escaping and f.pos.x > 2.5);
     try std.testing.expect(distXZ(f.pos, g.pos) < Centipede.eruption.radius);
     try std.testing.expect(clearTorso(f.pos, g.pos, area));
-    try std.testing.expectEqual(hero_hp, g.hp);
+    try std.testing.expectEqual(hero_hp, g.traveler.hp);
     try std.testing.expectEqual(@as(u8, 19), f.hp);
     try std.testing.expectEqual(@as(u8, 0), c.mends_left);
     for (c.body) |joint| try std.testing.expect(area.fitsAt(joint, centipede.girth));
@@ -478,6 +507,39 @@ test "twinned centipede splashes in clear and murky shallows while tunneling and
             }
         }
     }
+}
+
+test "an eruption warning on a landed bridge stays on the deck" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .twinned_centipede, .x = 0, .z = -2.5, .yaw = 90 });
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    area.fellBridge(0);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const f = &g.foes[0];
+    const c = &f.centipede_motion.?;
+    for (&c.body) |*joint| joint.* = area.walkingPoint(v(joint.x, arena.terrain.step, joint.z));
+    const fold = c.body[centipede.middle];
+    try std.testing.expect(fold.y > area.rise(fold.x, fold.z));
+    f.state = .chase;
+    c.enter(.breaching);
+    var warned: usize = 0;
+    for (0..ticksOf(Centipede.breach_tell)) |_| {
+        g.fx = .{};
+        g.update(.{}, area);
+        for (&g.fx.particles) |*particle| {
+            if (particle.life == 0) continue;
+            const onto = area.walkingPoint(v(particle.pos.x, fold.y, particle.pos.z));
+            if (onto.y == area.rise(onto.x, onto.z) or distXZ(particle.pos, fold) < 0.7 * Centipede.eruption.radius) continue;
+            try std.testing.expect(particle.pos.y > onto.y + arena.floor_y - arena.terrain.climb);
+            warned += 1;
+        }
+    }
+    try std.testing.expect(warned > 0);
 }
 
 test "the regal slime heals itself and nearby living slimes once per cast" {
@@ -564,7 +626,7 @@ test "the regal slime abandons a heal to retreat and lunges when backed against 
     try std.testing.expectEqual(FoeState.windup, f.state);
     advance(&g, ticksOf(f.attack().tell) + 1, .{}, area);
     try std.testing.expectEqual(FoeState.recover, f.state);
-    try std.testing.expectEqual(g.stats.maxHp() - f.attack().damage, g.hp);
+    try std.testing.expectEqual(g.traveler.stats.maxHp() - f.attack().damage, g.traveler.hp);
 }
 
 test "a spitter's committed shot hits a standing hero and a walk or roll can evade it" {
@@ -579,7 +641,7 @@ test "a spitter's committed shot hits a standing hero and a walk or roll can eva
         advance(&g, ticksOf(spine_blow.tell * spine_aim_lock) + 3, .{}, area);
         try std.testing.expect(f.state == .windup and f.attackProgress() >= spine_aim_lock);
         try std.testing.expectEqual(@as(usize, 0), g.spines.len);
-        try std.testing.expectEqual(@as(u16, max_hp), g.hp);
+        try std.testing.expectEqual(@as(u16, max_hp), g.traveler.hp);
         if (input.roll) {
             for (0..ticksOf(spine_blow.tell)) |_| {
                 g.update(.{}, area);
@@ -599,7 +661,7 @@ test "a spitter's committed shot hits a standing hero and a walk or roll can eva
         }
         advance(&g, ticksOf(spine_blow.reach / Spine.speed + Spine.vanish), if (input.roll) .{} else input, area);
         try std.testing.expectEqual(@as(usize, 0), g.spines.len);
-        try std.testing.expectEqual(@as(u16, max_hp) - if (input.roll or input.moving()) @as(u16, 0) else spine_blow.damage, g.hp);
+        try std.testing.expectEqual(@as(u16, max_hp) - if (input.roll or input.moving()) @as(u16, 0) else spine_blow.damage, g.traveler.hp);
     }
 }
 
@@ -610,7 +672,7 @@ test "a directional parry catches a frontal hit and stuns a fresh pib" {
     game_fixture.parryDuelHit(&g, area);
     try std.testing.expectEqual(Feedback.parry, g.feel.feedback);
     try std.testing.expectEqual(@as(?[:0]const u8, null), g.feel.feedback.banner());
-    try std.testing.expectEqual(@as(u8, max_hp), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp), g.traveler.hp);
     try std.testing.expectEqual(FoeState.stunned, g.foes[0].state);
     try std.testing.expectEqual(@as(f32, 1), g.foes[0].stunLevel());
     try std.testing.expect(g.feel.motor_high > 0.9 and g.feel.shake > 0.5);
@@ -619,8 +681,32 @@ test "a directional parry catches a frontal hit and stuns a fresh pib" {
     advance(&g, 55, .{}, area);
     try std.testing.expectEqual(Feedback.heavy_hit, g.feel.feedback);
     try std.testing.expectEqual(@as(u8, 0), g.foes[0].hp);
-    try std.testing.expectEqual(3 * tuning(.pib).souls, g.souls);
+    try std.testing.expectEqual(3 * tuning(.pib).souls, g.traveler.souls);
     try std.testing.expect(g.fx.stains[0].size > 0);
+}
+
+test "a parried centipede bite still starts its cooldown" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    const f = &g.foes[0];
+    f.* = .spawn(.twinned_centipede, zero);
+    f.centipede_motion = Centipede.init(f, area);
+    f.centipede_motion.?.burrow = .surface;
+    f.state = .chase;
+    const head = f.centipedeHead();
+    g.pos = offset(head.pos, head.face, 0.82);
+    g.face = head.face.negate();
+    centipede_ai.chase(f, g.pos, g.pos, area, g.luck.random());
+    while (f.state == .windup) {
+        g.current = .{ .action = .parry, .duration = 1, .timer = 1 - (hero_action.parry_open + hero_action.parry_close) / 2 };
+        g.centipedeStrike(f, area);
+    }
+    try std.testing.expectEqual(FoeState.stunned, f.state);
+    try std.testing.expectEqual(g.traveler.stats.maxHp(), g.traveler.hp);
+    try std.testing.expectEqual(Centipede.blows.get(.bite).cooldown, f.recharge[Centipede.index(.bite)]);
 }
 
 test "a boss needs more than one parry, and every foe resists each later stun" {
@@ -668,44 +754,44 @@ test "a chest reveals its item before a separate collection from the front" {
     const stand = chest_model.half_depth + arena.actor_radius + 0.1;
     g.pos = v(0, 0, -stand);
     g.update(.{ .interact = true }, area);
-    try std.testing.expect(g.chests.constSlice()[0].opened == null and g.loot_notices.popups.len == 0);
+    try std.testing.expect(g.chests.constSlice()[0].opened == null and g.traveler.loot_notices.popups.len == 0);
     g.pos = v(0, 0, stand);
-    const flasks = g.life_flasks;
+    const flasks = g.traveler.life_flasks;
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.chests.constSlice()[0].opened != null and g.chests.constSlice()[1].opened == null);
-    try std.testing.expectEqual(flasks, g.life_flasks);
+    try std.testing.expectEqual(flasks, g.traveler.life_flasks);
     const began = g.chests.constSlice()[0];
     try std.testing.expectEqual(@as(f32, 0), began.itemOpacity(g.time));
     const revealing = began.itemOpacity(g.time + 0.75 * chest_model.open_time);
     try std.testing.expect(revealing > 0 and revealing < 1);
     g.update(.{ .interact = true }, area);
-    try std.testing.expect(g.reachable(area) == null and g.souls == 0 and g.loot_notices.popups.len == 0);
+    try std.testing.expect(g.reachable(area) == null and g.traveler.souls == 0 and g.traveler.loot_notices.popups.len == 0);
     advance(&g, ticksOf(chest_model.open_time), .{}, area);
     try std.testing.expectEqual(@as(f32, 1), g.chests.constSlice()[0].lid(g.time));
     try std.testing.expectEqual(@as(f32, 1), g.chests.constSlice()[0].itemOpacity(g.time));
     g.pos = v(0, 0, -stand);
     g.update(.{ .interact = true }, area);
-    try std.testing.expect(g.souls == 0 and g.loot_notices.popups.len == 0);
+    try std.testing.expect(g.traveler.souls == 0 and g.traveler.loot_notices.popups.len == 0);
     g.pos = v(0, 0, stand);
     try std.testing.expectEqual(Reach{ .chest_item = 0 }, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(cracked_soul_value, g.souls);
-    try std.testing.expectEqual(Item.cracked_soul, g.loot_notices.popups.constSlice()[0].item);
+    try std.testing.expectEqual(cracked_soul_value, g.traveler.souls);
+    try std.testing.expectEqual(Item.cracked_soul, g.traveler.loot_notices.popups.constSlice()[0].item);
     const taken = g.chests.constSlice()[0];
     const fading = taken.itemOpacity(g.time + @import("vision.zig").TerrainFade.seconds / 2);
     try std.testing.expect(fading > 0 and fading < 1);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(cracked_soul_value, g.souls);
+    try std.testing.expectEqual(cracked_soul_value, g.traveler.souls);
     advance(&g, ticksOf(LootNotices.duration) + 1, .{}, area);
     g.advanceNotices(LootNotices.duration);
-    try std.testing.expect(g.loot_notices.popups.len == 0 and taken.itemOpacity(g.time) == 0);
+    try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and taken.itemOpacity(g.time) == 0);
     g.pos = v(4 + stand, 0, 0);
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.chests.constSlice()[1].opened != null and g.chests.constSlice()[1].collected == null);
-    try std.testing.expectEqual(cracked_soul_value, g.souls);
+    try std.testing.expectEqual(cracked_soul_value, g.traveler.souls);
     advance(&g, ticksOf(chest_model.open_time) + 1, .{}, area);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(2 * cracked_soul_value, g.souls);
+    try std.testing.expectEqual(2 * cracked_soul_value, g.traveler.souls);
     g.rise(area);
     g.pos = v(4 + stand, 0, 0);
     try std.testing.expect(g.chests.constSlice()[1].collected != null and g.reachable(area) == null);
@@ -731,10 +817,10 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     g.script.startMap(&map, .{ .hero = &g, .area = area });
     try std.testing.expectEqual(Weapon.empty, g.weapon());
     try std.testing.expect(g.heldForHand(.left) == null and g.heldForHand(.right) == null);
-    try std.testing.expect(g.arrows == 0 and g.lantern and g.memorized == null);
-    try std.testing.expectEqual(starting_life_flasks, g.life_flasks);
-    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
-    try std.testing.expectEqual(@as(u16, 11), g.souls);
+    try std.testing.expect(g.traveler.arrows == 0 and g.traveler.lantern and g.traveler.memorized == null);
+    try std.testing.expectEqual(starting_life_flasks, g.traveler.life_flasks);
+    try std.testing.expectEqual(starting_mana_flasks, g.traveler.mana_flasks);
+    try std.testing.expectEqual(@as(u16, 11), g.traveler.souls);
     g.update(.{ .attack = true, .swap_weapon = true }, area);
     try std.testing.expectEqual(Action.idle, g.current.action);
 
@@ -763,10 +849,10 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     g.advanceScriptedTick(.{ .interact = true }, area, &map, false);
     try std.testing.expect(g.chests.constSlice()[0].opened != null and g.chests.constSlice()[0].collected == null);
     try std.testing.expect(g.reachable(area) == null);
-    try std.testing.expect(!g.tips.sword.active);
+    try std.testing.expect(!g.traveler.tips.sword.active);
     for (0..ticksOf(chest_model.open_time) + 1) |_| g.advanceScriptedTick(.{}, area, &map, false);
     try std.testing.expectEqual(@as(f32, 1), g.chests.constSlice()[0].itemOpacity(g.time));
-    try std.testing.expect(!g.tips.sword.active);
+    try std.testing.expect(!g.traveler.tips.sword.active);
     try std.testing.expectEqual(progression.GearAccess.unarmed, g.character().gear_access);
     try std.testing.expectEqual(Reach{ .chest_item = 0 }, g.reachable(area).?);
 
@@ -775,20 +861,20 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     try std.testing.expectEqual(Weapon.empty, g.weapon());
     try std.testing.expectEqual(before, g.configuredLoadout());
     try std.testing.expectEqual(progression.GearAccess.sword, g.character().gear_access);
-    try std.testing.expect(g.tips.sword.active);
-    try std.testing.expectEqual(Item.sword, g.loot_notices.popups.constSlice()[0].item);
+    try std.testing.expect(g.traveler.tips.sword.active);
+    try std.testing.expectEqual(Item.sword, g.traveler.loot_notices.popups.constSlice()[0].item);
 
     const hud = @import("hud.zig");
     const size = hud.View.reference;
     const pointer = rl.Vector2.init(0, 0);
     try std.testing.expect(hud.stepSwordTip(&g, .{}, pointer, size, 0.075));
-    try std.testing.expect(g.tips.sword.opacity > 0 and g.tips.sword.opacity < 1);
+    try std.testing.expect(g.traveler.tips.sword.opacity > 0 and g.traveler.tips.sword.opacity < 1);
     _ = hud.stepSwordTip(&g, .{}, pointer, size, LootNotices.duration + 1);
-    try std.testing.expect(g.tips.sword.active and g.tips.sword.opacity == 1);
+    try std.testing.expect(g.traveler.tips.sword.active and g.traveler.tips.sword.opacity == 1);
     try std.testing.expect(hud.stepSwordTip(&g, .{ .confirm = true }, pointer, size, 0.075));
-    try std.testing.expect(!g.tips.sword.active and g.tips.sword.opacity > 0 and g.tips.sword.opacity < 1);
+    try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.opacity > 0 and g.traveler.tips.sword.opacity < 1);
     try std.testing.expect(!hud.stepSwordTip(&g, .{}, pointer, size, 0.2));
-    try std.testing.expectEqual(@as(f32, 0), g.tips.sword.opacity);
+    try std.testing.expectEqual(@as(f32, 0), g.traveler.tips.sword.opacity);
 
     const cave_index = for (g.caves.constSlice(), 0..) |c, i| {
         if (c.at.kind == .vine_cave) break i;
@@ -812,11 +898,11 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     menu.updateCharacter(&g, .{ .pointer = pointer }, size, 0.2);
     menu.updateCharacter(&g, .{ .menu = .{ .right = true, .model = true }, .pointer = pointer }, size, 0.2);
     try std.testing.expectEqual(Weapon.sword, g.weapon());
-    try std.testing.expect(!g.tips.sword.active and g.tips.sword.waiting_for_equip);
+    try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.waiting_for_equip);
     menu.updateCharacter(&g, .{ .menu = .{ .tome = true }, .pointer = pointer }, size, 0.2);
     try std.testing.expectEqual(.playing, menu.screen);
-    try std.testing.expect(g.tips.sword.active and !g.tips.sword.waiting_for_equip);
-    try std.testing.expectEqual(progression.Hand.right, g.tips.sword.hand.?);
+    try std.testing.expect(g.traveler.tips.sword.active and !g.traveler.tips.sword.waiting_for_equip);
+    try std.testing.expectEqual(progression.Hand.right, g.traveler.tips.sword.hand.?);
     try std.testing.expect(hud.stepSwordTip(&g, .{ .back = true }, pointer, size, 0.2));
 
     g.update(.{ .attack = true, .aim = door.into }, area);
@@ -837,13 +923,13 @@ test "a pickup beside an opening chest pays immediately and the repeat pickup to
     var g = Game.fresh(area);
     g.update(.{ .interact = true }, area);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(cracked_soul_value, g.souls);
-    try std.testing.expect(g.loot_notices.popups.len == 1 and g.loot_notices.toasts.len == 0);
+    try std.testing.expectEqual(cracked_soul_value, g.traveler.souls);
+    try std.testing.expect(g.traveler.loot_notices.popups.len == 1 and g.traveler.loot_notices.toasts.len == 0);
     advance(&g, ticksOf(chest_model.open_time) + 1, .{}, area);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(2 * cracked_soul_value, g.souls);
-    try std.testing.expect(g.loot_notices.popups.len == 1 and g.loot_notices.toasts.len == 1);
-    try std.testing.expectEqual(Item.cracked_soul, g.loot_notices.toasts.constSlice()[0].item);
+    try std.testing.expectEqual(2 * cracked_soul_value, g.traveler.souls);
+    try std.testing.expect(g.traveler.loot_notices.popups.len == 1 and g.traveler.loot_notices.toasts.len == 1);
+    try std.testing.expectEqual(Item.cracked_soul, g.traveler.loot_notices.toasts.constSlice()[0].item);
 }
 
 test "a wall between the hero and a chest blocks its prompt and interaction" {
@@ -874,9 +960,9 @@ test "bow quick and charged shots spend ammo at release and an empty quiver refu
     try std.testing.expect(g.weapon() == .bow and !g.guard);
     g.update(.{ .attack = true }, area);
     try std.testing.expectEqual(Action.quick_shot, g.current.action);
-    try std.testing.expectEqual(@as(u8, 2), g.arrows);
+    try std.testing.expectEqual(@as(u8, 2), g.traveler.arrows);
     advance(&g, ticksOf(hero_action.quick_shot.weight.time) + 1, .{}, area);
-    try std.testing.expectEqual(@as(u8, 1), g.arrows);
+    try std.testing.expectEqual(@as(u8, 1), g.traveler.arrows);
 
     g.update(.{ .heavy = true }, area);
     try std.testing.expectEqual(Action.charged_shot, g.current.action);
@@ -889,15 +975,15 @@ test "bow quick and charged shots spend ammo at release and an empty quiver refu
         if (alpha > 0 and alpha < 1) {
             if (saw_peak) saw_fall = true else saw_rise = true;
         }
-        if (g.actionProgress() < hero_action.charged_shot.weight.contact) try std.testing.expectEqual(@as(u8, 1), g.arrows);
+        if (g.actionProgress() < hero_action.charged_shot.weight.contact) try std.testing.expectEqual(@as(u8, 1), g.traveler.arrows);
         g.update(.{}, area);
     }
     try std.testing.expect(saw_rise and saw_peak and saw_fall);
-    try std.testing.expectEqual(@as(u8, 0), g.arrows);
-    const stamina = g.stamina;
+    try std.testing.expectEqual(@as(u8, 0), g.traveler.arrows);
+    const stamina = g.traveler.stamina;
     g.update(.{ .attack = true }, area);
     g.update(.{ .heavy = true }, area);
-    try std.testing.expect(g.current.action == .idle and g.arrows == 0 and g.feel.dry_bow > 0 and g.stamina >= stamina);
+    try std.testing.expect(g.current.action == .idle and g.traveler.arrows == 0 and g.feel.dry_bow > 0 and g.traveler.stamina >= stamina);
     g.update(.{ .swap_weapon = true, .attack = true }, area);
     try std.testing.expect(g.weapon() == .sword and g.current.action == .swing);
 }
@@ -907,25 +993,25 @@ test "a left-hand Firebolt request checks both resources before spending" {
     defer area.destroy();
     var g = Game.fresh(area);
     g.clearFoes();
-    g.loadout.cycle(.left);
-    g.memorized = .firebolt;
-    g.mana = cast_mana - 1;
+    g.traveler.loadout.cycle(.left);
+    g.traveler.memorized = .firebolt;
+    g.traveler.mana = cast_mana - 1;
     g.update(.{ .guard_pressed = true }, area);
     try std.testing.expectEqual(Action.idle, g.current.action);
-    try std.testing.expectEqual(g.stats.maxStamina(), g.stamina);
-    try std.testing.expectEqual(cast_mana - 1, g.mana);
-    g.mana = cast_mana;
-    g.stamina = hero_action.cast_stamina - 1;
-    g.rest = 1;
+    try std.testing.expectEqual(g.traveler.stats.maxStamina(), g.traveler.stamina);
+    try std.testing.expectEqual(cast_mana - 1, g.traveler.mana);
+    g.traveler.mana = cast_mana;
+    g.traveler.stamina = hero_action.cast_stamina - 1;
+    g.traveler.rest = 1;
     g.update(.{ .guard_pressed = true }, area);
     try std.testing.expectEqual(Action.idle, g.current.action);
-    try std.testing.expectEqual(cast_mana, g.mana);
-    g.stamina = hero_action.cast_stamina;
+    try std.testing.expectEqual(cast_mana, g.traveler.mana);
+    g.traveler.stamina = hero_action.cast_stamina;
     g.update(.{ .guard_pressed = true }, area);
     try std.testing.expectEqual(Action.cast, g.current.action);
     try std.testing.expect(g.current.left and g.current.weapon == .wand);
-    try std.testing.expectEqual(@as(f32, 0), g.mana);
-    try std.testing.expectEqual(@as(f32, 0), g.stamina);
+    try std.testing.expectEqual(@as(f32, 0), g.traveler.mana);
+    try std.testing.expectEqual(@as(f32, 0), g.traveler.stamina);
 }
 
 test "heavy bow and Firebolt hold their charge, move slowly, and fire once on release" {
@@ -940,16 +1026,16 @@ test "heavy bow and Firebolt hold their charge, move slowly, and fire once on re
         advance(&g, ticksOf(1), .{ .heavy_held = true }, area);
         try std.testing.expectEqual(projectile, g.current.action);
         try std.testing.expectEqual(hero_action.Charge.Phase.held, g.current.charge.?.phase);
-        try std.testing.expectEqual(@as(u8, 2), g.arrows);
+        try std.testing.expectEqual(@as(u8, 2), g.traveler.arrows);
         try std.testing.expectEqual(@as(usize, 0), g.firebolts.len);
         const timer = g.current.timer;
-        const stamina = g.stamina;
-        const mana = g.mana;
+        const stamina = g.traveler.stamina;
+        const mana = g.traveler.mana;
         const travel_ticks = 24;
         advance(&g, travel_ticks, .{ .heavy_held = true, .move = v(1, 0, 0), .run = true }, area);
         try std.testing.expectEqual(timer, g.current.timer);
-        try std.testing.expectEqual(stamina, g.stamina);
-        try std.testing.expectEqual(mana, g.mana);
+        try std.testing.expectEqual(stamina, g.traveler.stamina);
+        try std.testing.expectEqual(mana, g.traveler.mana);
         try std.testing.expectApproxEqAbs(hero_motion.guard_speed * tick * travel_ticks, g.pos.x, 0.001);
         try std.testing.expectEqual(v(0, 0, 1), g.face);
         if (item == .bow) {
@@ -959,10 +1045,10 @@ test "heavy bow and Firebolt hold their charge, move slowly, and fire once on re
         g.update(.{ .aim = v(1, 0, 0) }, area);
         try std.testing.expect(g.current.charge == null);
         try std.testing.expectEqual(v(1, 0, 0), g.face);
-        try std.testing.expectEqual(if (item == .bow) @as(u8, 1) else @as(u8, 2), g.arrows);
+        try std.testing.expectEqual(if (item == .bow) @as(u8, 1) else @as(u8, 2), g.traveler.arrows);
         if (item == .bow) try std.testing.expectEqual(@as(usize, 1), g.shots.len) else try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
         advance(&g, 8, .{ .heavy_held = true }, area);
-        if (item == .bow) try std.testing.expectEqual(@as(u8, 1), g.arrows) else try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
+        if (item == .bow) try std.testing.expectEqual(@as(u8, 1), g.traveler.arrows) else try std.testing.expectEqual(@as(usize, 1), g.firebolts.len);
     }
 }
 
@@ -975,12 +1061,12 @@ test "letting go of a heavy bow shot early commits the original release" {
     const release = v(1, 0, 0);
     g.update(.{ .heavy_release_aim = release }, area);
     try std.testing.expectEqual(hero_action.Charge.Phase.committed, g.current.charge.?.phase);
-    try std.testing.expectEqual(@as(u8, 2), g.arrows);
+    try std.testing.expectEqual(@as(u8, 2), g.traveler.arrows);
     for (0..ticksOf(hero_action.charged_shot.weight.time)) |_| {
         g.update(.{ .heavy_held = true, .aim = release.negate() }, area);
         if (g.shots.len != 0) break;
     }
-    try std.testing.expectEqual(@as(u8, 1), g.arrows);
+    try std.testing.expectEqual(@as(u8, 1), g.traveler.arrows);
     try std.testing.expectEqual(@as(usize, 1), g.shots.len);
     try std.testing.expect(g.shots.constSlice()[0].flight.dir.x > 0.99);
 }
@@ -997,24 +1083,90 @@ test "the left-hand action can hold Firebolt while the right hand keeps a sword"
     try std.testing.expect(g.firebolts.len == 1 and !g.holdsCharge());
 }
 
+fn arcCaster(loadout: progression.Loadout, area: *arena.Arena) Game {
+    var g = Game.with(.{ .pos = area.grounded(zero), .face = v(0, 0, 1), .memorized = @as(?progression.Spell, .arc), .loadout = loadout }, area);
+    g.clearFoes();
+    return g;
+}
+
+test "Arc pays for its charge on the heavy button, or once an off-hand wand has been held" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const right = progression.Loadout{ .right = .{ .wand, .empty } };
+    const left = progression.Loadout{ .left_slot = 1 };
+    const Press = struct { loadout: progression.Loadout, press: Input, hold: Input, charged: bool };
+    for ([_]Press{
+        .{ .loadout = right, .press = .{ .attack = true }, .hold = .{}, .charged = false },
+        .{ .loadout = right, .press = .{ .heavy = true }, .hold = .{}, .charged = true },
+        .{ .loadout = left, .press = .{ .guard_pressed = true }, .hold = .{}, .charged = false },
+        .{ .loadout = left, .press = .{ .guard_pressed = true, .guard = true }, .hold = .{ .guard = true }, .charged = true },
+    }) |case| {
+        var g = arcCaster(case.loadout, area);
+        const full = g.traveler.mana;
+        g.update(case.press, area);
+        try std.testing.expectEqual(Action.cast, g.current.action);
+        advance(&g, ticksOf(hero_action.cast_time * hero_action.cast_release) + 2, case.hold, area);
+        while (g.arcs.len == 0 and g.current.action == .cast) g.update(.{}, area);
+        try std.testing.expect(g.arcs.len > 0);
+        const cost = if (case.charged) hero_action.charged_arc.mana else hero_action.arc.mana;
+        try std.testing.expectApproxEqAbs(full - cost, g.traveler.mana, 0.001);
+        advance(&g, ticksOf(1), .{}, area);
+        try std.testing.expectEqual(@as(usize, 0), g.arcs.len);
+    }
+
+    var g = arcCaster(right, area);
+    g.traveler.mana = hero_action.charged_arc.mana - 1;
+    g.update(.{ .heavy = true }, area);
+    try std.testing.expectEqual(Action.idle, g.current.action);
+    g.update(.{ .attack = true }, area);
+    try std.testing.expectEqual(Action.cast, g.current.action);
+}
+
+test "charged Arc wounds every wader in its pool and staggers a wading caster" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    for (&map.terrain.water, 0..) |*water, c| {
+        const x, const z = terrain.center(c);
+        if (@abs(x) < 5 and z > 2 and z < 6) water.* = terrain.WaterKind.clear.storeShallow();
+    }
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    for ([_]f32{ 0, 2.75 }) |z| {
+        var g = arcCaster(.{ .right = .{ .wand, .empty } }, area);
+        g.pos = area.grounded(v(0, 0, z));
+        for ([_]V{ v(0, 0, z + 2.8), v(-4, 0, 5), v(4, 0, 3), v(-3.5, 0, 9.5) }, g.foes[0..4]) |at, *foe| foe.* = .spawn(.golem, area.grounded(at));
+        const hp = g.foes[0].hp;
+        const damage = g.traveler.stats.weaponDamage(.wand, hero_action.charged_arc.damage.wand);
+        g.start(.cast);
+        g.current.weapon = .wand;
+        g.current.charge = .{ .source = .heavy, .phase = .committed };
+        while (g.arcs.len == 0 and g.current.action == .cast) g.update(.{}, area);
+        for (g.foes[0..3]) |*foe| try std.testing.expectEqual(hp - damage, foe.hp);
+        try std.testing.expectEqual(hp, g.foes[3].hp);
+        const wading = z > 2;
+        try std.testing.expectEqual(g.traveler.stats.maxHp() - if (wading) @import("arc.zig").self_damage else 0, g.traveler.hp);
+        try std.testing.expectEqual(wading, g.current.action == .stagger);
+    }
+}
+
 test "hand swap inputs skip empty slots and can select gear from a saved empty slot" {
     const area = try arena.testArena();
     defer area.destroy();
     const loadout = progression.Loadout{ .right = .{ .sword, .empty }, .left = .{ .empty, .buckler } };
     var g = Game.with(.{ .loadout = loadout }, area);
     g.clearFoes();
-    g.stamina = 0;
+    g.traveler.stamina = 0;
     g.update(.{ .attack = true }, area);
     try std.testing.expectEqual(Action.swing, g.queue.action);
     g.update(.{ .swap_weapon = true }, area);
-    try std.testing.expectEqual(loadout, g.loadout);
+    try std.testing.expectEqual(loadout, g.traveler.loadout);
     try std.testing.expectEqual(Action.swing, g.queue.action);
     g.update(.{ .swap_left = true }, area);
-    try std.testing.expectEqual(Weapon.buckler, g.loadout.wielded(.left).?);
+    try std.testing.expectEqual(Weapon.buckler, g.traveler.loadout.wielded(.left).?);
     g.update(.{ .swap_weapon = true, .swap_left = true }, area);
-    try std.testing.expectEqual(Weapon.sword, g.loadout.wielded(.right).?);
-    try std.testing.expectEqual(Weapon.buckler, g.loadout.wielded(.left).?);
-    try std.testing.expectEqual(progression.Hand.left, g.loadout.last_swapped);
+    try std.testing.expectEqual(Weapon.sword, g.traveler.loadout.wielded(.right).?);
+    try std.testing.expectEqual(Weapon.buckler, g.traveler.loadout.wielded(.left).?);
+    try std.testing.expectEqual(progression.Hand.left, g.traveler.loadout.last_swapped);
 }
 
 test "equipment keeps its owning hand while fading and recognizes identical gear swapped between hands" {
@@ -1034,7 +1186,7 @@ test "equipment keeps its owning hand while fading and recognizes identical gear
     try std.testing.expectEqual(@as(f32, 1), g.heldForHand(.left).?.opacity);
     try std.testing.expect(g.heldForHand(.right) == null);
 
-    g.loadout.put(.right, 0, .staff);
+    g.traveler.loadout.put(.right, 0, .staff);
     g.update(.{}, area);
     try std.testing.expectEqual(Weapon.staff, g.heldForHand(.right).?.item.?);
     try std.testing.expectEqual(@as(f32, 1), g.heldForHand(.right).?.opacity);
@@ -1069,7 +1221,7 @@ test "the off-hand attack gets the hero up from a crystal" {
     while (!g.atCrystal()) g.update(.{}, area);
     g.update(.{ .guard_pressed = true }, area);
     try std.testing.expect(g.resting.?.rising == null);
-    g.loadout.put(.left, 0, .wand);
+    g.traveler.loadout.put(.left, 0, .wand);
     g.update(.{ .guard_pressed = true }, area);
     try std.testing.expect(g.resting.?.rising != null);
 }
@@ -1081,18 +1233,18 @@ test "death rises at the last crystal with souls lost and opened chests, gathere
     const area = try loadedArena(&w);
     defer area.destroy();
     var g = Game.fresh(area);
-    g.souls = 40;
-    g.hp = 0;
-    g.life_flasks = 0;
-    g.mana_flasks = 0;
-    g.selected_flask = .mana;
+    g.traveler.souls = 40;
+    g.traveler.hp = 0;
+    g.traveler.life_flasks = 0;
+    g.traveler.mana_flasks = 0;
+    g.traveler.selected_flask = .mana;
     g.pos = v(-3, 0, -3);
     g.rise(area);
     try std.testing.expectEqual(area.heroStart(), g.pos);
-    try std.testing.expectEqual(@as(u32, 0), g.souls);
-    try std.testing.expectEqual(starting_life_flasks, g.life_flasks);
-    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
-    try std.testing.expectEqual(Flask.mana, g.selected_flask);
+    try std.testing.expectEqual(@as(u32, 0), g.traveler.souls);
+    try std.testing.expectEqual(starting_life_flasks, g.traveler.life_flasks);
+    try std.testing.expectEqual(starting_mana_flasks, g.traveler.mana_flasks);
+    try std.testing.expectEqual(Flask.mana, g.traveler.selected_flask);
 
     try restUntilRenewed(&g, area);
     const spot = g.respawn.?;
@@ -1101,16 +1253,16 @@ test "death rises at the last crystal with souls lost and opened chests, gathere
     const placed = g.items.len;
     for (0..item_capacity * 2) |_| {
         g.items.appendAssumeCapacity(.{ .pos = v(3, 0, 3), .born = g.time, .dropped = true });
-        g.souls = 25;
-        g.hp = 0;
+        g.traveler.souls = 25;
+        g.traveler.hp = 0;
         g.pos = v(5, 0, 5);
         g.foes[0].hp = 0;
         g.rise(area);
     }
     try std.testing.expectEqual(spot.pos, g.pos);
     try std.testing.expectEqual(spot.face, g.face);
-    try std.testing.expectEqual(@as(u32, 0), g.souls);
-    try std.testing.expectEqual(g.stats.maxHp(), g.hp);
+    try std.testing.expectEqual(@as(u32, 0), g.traveler.souls);
+    try std.testing.expectEqual(g.traveler.stats.maxHp(), g.traveler.hp);
     try std.testing.expect(g.resting == null and g.crystals.constSlice()[0].glow == 0);
     try std.testing.expectEqual(placed, g.items.len);
     try std.testing.expect(g.chests.constSlice()[0].opened != null and g.items.constSlice()[0].collected != null);
@@ -1160,19 +1312,23 @@ test "vitality and endurance set resource pools, healing and guarded recovery" {
     defer area.destroy();
     var g = Game.with(.{ .stats = hero_action.Stats{ .vitality = 50, .endurance = 20 } }, area);
     g.clearFoes();
-    try std.testing.expectEqual(300, g.hp);
-    try std.testing.expectEqual(175, g.stamina);
-    g.hp -= 1;
+    const stats = g.traveler.stats;
+    const base = hero_action.Stats{};
+    try std.testing.expect(stats.maxHp() > base.maxHp() and stats.maxStamina() > base.maxStamina());
+    for ([_]bool{ false, true }) |guarding| try std.testing.expect(stats.staminaRegen(guarding) > base.staminaRegen(guarding));
+    try std.testing.expectEqual(stats.maxHp(), g.traveler.hp);
+    try std.testing.expectEqual(stats.maxStamina(), g.traveler.stamina);
+    g.traveler.hp -= 1;
     g.update(.{ .drink_flask = true }, area);
     advance(&g, ticksOf(drink_time), .{}, area);
-    try std.testing.expectEqual(300, g.hp);
-    try std.testing.expectEqual(starting_life_flasks - 1, g.life_flasks);
-    g.stamina = 150;
+    try std.testing.expectEqual(stats.maxHp(), g.traveler.hp);
+    try std.testing.expectEqual(starting_life_flasks - 1, g.traveler.life_flasks);
+    g.traveler.stamina = 150;
     g.update(.{}, area);
-    try std.testing.expectApproxEqAbs(150 + 50.4 * tick, g.stamina, 0.0001);
-    const before = g.stamina;
+    try std.testing.expectApproxEqAbs(150 + stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
+    const before = g.traveler.stamina;
     g.update(.{ .guard = true }, area);
-    try std.testing.expectApproxEqAbs(before + 12 * tick, g.stamina, 0.0001);
+    try std.testing.expectApproxEqAbs(before + stats.staminaRegen(true) * tick, g.traveler.stamina, 0.0001);
 }
 
 test "the spear reaches down its point and leaves foes beside the thrust alone" {
@@ -1220,7 +1376,7 @@ test "a placed Cracked Soul waits for a nearby interact press and pays once" {
     try std.testing.expectEqual(@as(usize, 1), g.items.len);
     g.pos = v(3, 0, 0);
     g.update(.{}, area);
-    try std.testing.expectEqual(@as(u16, 0), g.souls);
+    try std.testing.expectEqual(@as(u16, 0), g.traveler.souls);
     g.update(.{ .interact = true }, area);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(?usize, null), g.nearbyItem(area));
@@ -1228,21 +1384,21 @@ test "a placed Cracked Soul waits for a nearby interact press and pays once" {
     advance(&g, ticksOf(@import("vision.zig").TerrainFade.seconds), .{}, area);
     try std.testing.expectEqual(@as(f32, 0), g.items.constSlice()[0].opacity(g.time));
     try std.testing.expect(g.nearbyItem(area) == null);
-    try std.testing.expectEqual(@as(u16, cracked_soul_value), g.souls);
+    try std.testing.expectEqual(@as(u16, cracked_soul_value), g.traveler.souls);
 }
 
 test "a lethal blow awards the foe's souls and play carries on" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
-    g.souls = 0;
+    g.traveler.souls = 0;
     g.foes[0].hp = 2;
     g.foes[0].timer = tuning(.pib).blows[0].tell;
     g.update(.{ .attack = true }, area);
     advance(&g, 40, .{}, area);
     try std.testing.expectEqual(.playing, g.state);
     for (g.foes) |f| try std.testing.expectEqual(@as(u8, 0), f.hp);
-    try std.testing.expectEqual(tuning(.pib).souls, g.souls);
+    try std.testing.expectEqual(tuning(.pib).souls, g.traveler.souls);
 }
 
 test "holding guard spends stamina, depleted guard breaks and back attacks bypass it" {
@@ -1252,23 +1408,23 @@ test "holding guard spends stamina, depleted guard breaks and back attacks bypas
     g.foes[0].timer = 0.25;
     advance(&g, 32, .{ .guard = true }, area);
     try std.testing.expectEqual(Feedback.block, g.feel.feedback);
-    try std.testing.expectApproxEqAbs(hero_action.max_stamina - hero_action.block_cost, g.stamina, 0.01);
-    try std.testing.expect(g.velocity.z > 0 and g.hp == max_hp);
+    try std.testing.expectApproxEqAbs(hero_action.max_stamina - hero_action.block_cost, g.traveler.stamina, 0.01);
+    try std.testing.expect(g.velocity.z > 0 and g.traveler.hp == max_hp);
     g.foes[0].state = .windup;
     g.foes[0].timer = 0.001;
-    g.stamina = 4;
+    g.traveler.stamina = 4;
     g.update(.{ .guard = true }, area);
     try std.testing.expectEqual(Feedback.break_guard, g.feel.feedback);
     try std.testing.expectEqual(Action.stagger, g.current.action);
-    try std.testing.expect(g.hp == max_hp - tuning(.pib).blows[0].damage and g.stamina == 0);
+    try std.testing.expect(g.traveler.hp == max_hp - tuning(.pib).blows[0].damage and g.traveler.stamina == 0);
     g.update(.{ .guard = true }, area);
     try std.testing.expectEqual(Action.stagger, g.current.action);
-    try std.testing.expectApproxEqAbs(g.stats.staminaRegen(false) * tick, g.stamina, 0.0001);
+    try std.testing.expectApproxEqAbs(g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
 
     var back = duel(area);
     back.update(.{ .guard = true, .aim = v(0, 0, 1) }, area);
     try std.testing.expectEqual(Feedback.hurt, back.feel.feedback);
-    try std.testing.expectEqual(@as(u8, max_hp - tuning(.pib).blows[0].damage), back.hp);
+    try std.testing.expectEqual(@as(u8, max_hp - tuning(.pib).blows[0].damage), back.traveler.hp);
 }
 
 test "early roll avoids contact but roll recovery can be punished" {
@@ -1276,13 +1432,13 @@ test "early roll avoids contact but roll recovery can be punished" {
     defer area.destroy();
     var g = duel(area);
     g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
-    try std.testing.expect(g.hp == max_hp and g.pos.x > 0 and g.stamina == hero_action.max_stamina - hero_action.roll_cost);
+    try std.testing.expect(g.traveler.hp == max_hp and g.pos.x > 0 and g.traveler.stamina == hero_action.max_stamina - hero_action.roll_cost);
     g.current.action = .roll;
     g.current.timer = hero_action.roll_time * 0.2;
     g.foes[0].state = .windup;
     g.foes[0].timer = tick;
     g.update(.{}, area);
-    try std.testing.expect(g.hp == max_hp - tuning(.pib).blows[0].damage);
+    try std.testing.expect(g.traveler.hp == max_hp - tuning(.pib).blows[0].damage);
 }
 
 test "a heavy on a recovering foe leaves its recovery alone" {
@@ -1315,7 +1471,7 @@ test "hits never interrupt a tell, a light attack hits once, hits respect facing
         heavy.update(.{}, area);
         if (heavy.foes[0].hp < sturdy_hp) break;
     }
-    try std.testing.expectEqual(@as(u8, 2), heavy.foes[0].hp);
+    try std.testing.expectEqual(@as(u8, sturdy_hp - heavy_strike.damage), heavy.foes[0].hp);
     try std.testing.expectEqual(FoeState.windup, heavy.foes[0].state);
     try std.testing.expect(heavy.foes[0].velocity.z < -5);
     var light = duel(area);
@@ -1323,7 +1479,7 @@ test "hits never interrupt a tell, a light attack hits once, hits respect facing
     light.foes[0].timer = tuning(.pib).blows[0].tell;
     light.update(.{ .attack = true }, area);
     advance(&light, 45, .{}, area);
-    try std.testing.expectEqual(@as(u8, 3), light.foes[0].hp);
+    try std.testing.expectEqual(@as(u8, sturdy_hp - light_strike.damage), light.foes[0].hp);
     try std.testing.expectEqual(FoeState.windup, light.foes[0].state);
     var miss = duel(area);
     sturdy(&miss.foes[0]);
@@ -1355,16 +1511,16 @@ test "fatal hit freezes combat while its impact decays, and a fresh game restore
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
-    g.hp = tuning(.pib).blows[0].damage;
+    g.traveler.hp = tuning(.pib).blows[0].damage;
     g.update(.{}, area);
     try std.testing.expectEqual(.dead, g.state);
     try std.testing.expectEqual(.idle, g.current.action);
     try std.testing.expectEqual(.idle, g.queue.action);
     try std.testing.expect(g.feel.motor_low > 0);
     advance(&g, 160, .{ .drink_flask = true, .cycle_flask = true, .heavy = true }, area);
-    try std.testing.expect(g.hp == 0 and g.feel.motor_low == 0 and g.feel.shake == 0 and g.life_flasks == starting_life_flasks and g.mana_flasks == starting_mana_flasks);
+    try std.testing.expect(g.traveler.hp == 0 and g.feel.motor_low == 0 and g.feel.shake == 0 and g.traveler.life_flasks == starting_life_flasks and g.traveler.mana_flasks == starting_mana_flasks);
     g = Game.fresh(area);
-    try std.testing.expect(g.state == .playing and g.hp == max_hp and g.souls == 0 and g.life_flasks == starting_life_flasks and g.mana_flasks == starting_mana_flasks);
+    try std.testing.expect(g.state == .playing and g.traveler.hp == max_hp and g.traveler.souls == 0 and g.traveler.life_flasks == starting_life_flasks and g.traveler.mana_flasks == starting_mana_flasks);
 }
 
 test "movement respects analog magnitude and a flask restores health" {
@@ -1377,11 +1533,11 @@ test "movement respects analog magnitude and a flask restores health" {
     const before_run = g.pos.x;
     g.update(.{ .move = v(0.4, 0, 0), .run = true }, area);
     try std.testing.expectApproxEqAbs(0.4 * hero_motion.sprint_speed * tick, g.pos.x - before_run, 0.0001);
-    g.hp = 30;
+    g.traveler.hp = 30;
     g.update(.{ .drink_flask = true }, area);
-    try std.testing.expect(g.hp == 30 and g.life_flasks == starting_life_flasks);
+    try std.testing.expect(g.traveler.hp == 30 and g.traveler.life_flasks == starting_life_flasks);
     advance(&g, ticksOf(drink_time), .{}, area);
-    try std.testing.expect(g.hp == 30 + hero_action.flask_heal and g.life_flasks == 1);
+    try std.testing.expect(g.traveler.hp == 30 + hero_action.flask_heal and g.traveler.life_flasks == starting_life_flasks - 1);
     for (g.fx.particles) |p| {
         if (p.life > 0 and p.kind == .heal) break;
     } else return error.MissingHealingEffect;
@@ -1391,34 +1547,34 @@ test "cycling changes which flask the drink control uses" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
-    try std.testing.expectEqual(Flask.life, g.selected_flask);
-    g.hp = 30;
+    try std.testing.expectEqual(Flask.life, g.traveler.selected_flask);
+    g.traveler.hp = 30;
     g.update(.{ .cycle_flask = true, .drink_flask = true }, area);
-    try std.testing.expectEqual(Flask.mana, g.selected_flask);
-    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
-    try std.testing.expectEqual(@as(u8, 30), g.hp);
+    try std.testing.expectEqual(Flask.mana, g.traveler.selected_flask);
+    try std.testing.expectEqual(starting_mana_flasks, g.traveler.mana_flasks);
+    try std.testing.expectEqual(@as(u8, 30), g.traveler.hp);
 
-    g.mana = 0;
+    g.traveler.mana = 0;
     g.update(.{ .drink_flask = true }, area);
-    const regen = g.stats.manaRegen() * tick;
-    const recovered = g.stats.maxMana() * hero_action.flask_mana_fraction;
-    try std.testing.expectApproxEqAbs(regen, g.mana, 0.0001);
-    try std.testing.expectEqual(starting_mana_flasks, g.mana_flasks);
+    const regen = g.traveler.stats.manaRegen() * tick;
+    const recovered = g.traveler.stats.maxMana() * hero_action.flask_mana_fraction;
+    try std.testing.expectApproxEqAbs(regen, g.traveler.mana, 0.0001);
+    try std.testing.expectEqual(starting_mana_flasks, g.traveler.mana_flasks);
     var ticks: f32 = 1;
     while (g.current.action == .drink) : (ticks += 1) g.update(.{}, area);
-    try std.testing.expectApproxEqAbs(recovered + ticks * regen, g.mana, 0.0001);
-    try std.testing.expectEqual(@as(u8, 0), g.mana_flasks);
-    try std.testing.expectEqual(starting_life_flasks, g.life_flasks);
+    try std.testing.expectApproxEqAbs(recovered + ticks * regen, g.traveler.mana, 0.0001);
+    try std.testing.expectEqual(@as(u8, 0), g.traveler.mana_flasks);
+    try std.testing.expectEqual(starting_life_flasks, g.traveler.life_flasks);
 
     g.update(.{ .drink_flask = true }, area);
-    try std.testing.expectApproxEqAbs(recovered + (ticks + 1) * regen, g.mana, 0.0001);
-    try std.testing.expectEqual(@as(u8, 30), g.hp);
+    try std.testing.expectApproxEqAbs(recovered + (ticks + 1) * regen, g.traveler.mana, 0.0001);
+    try std.testing.expectEqual(@as(u8, 30), g.traveler.hp);
 
     g.update(.{ .cycle_flask = true, .drink_flask = true }, area);
-    try std.testing.expectEqual(Flask.life, g.selected_flask);
+    try std.testing.expectEqual(Flask.life, g.traveler.selected_flask);
     advance(&g, ticksOf(drink_time), .{}, area);
-    try std.testing.expectEqual(starting_life_flasks - 1, g.life_flasks);
-    try std.testing.expectEqual(@as(u8, 30) + hero_action.flask_heal, g.hp);
+    try std.testing.expectEqual(starting_life_flasks - 1, g.traveler.life_flasks);
+    try std.testing.expectEqual(@as(u8, 30) + hero_action.flask_heal, g.traveler.hp);
 }
 
 test "heavy contacts a body's width along the visible overhead sweep once" {
@@ -1432,7 +1588,7 @@ test "heavy contacts a body's width along the visible overhead sweep once" {
         g.foes[0].timer = 3;
         g.update(.{ .heavy = true }, area);
         advance(&g, 95, .{}, area);
-        try std.testing.expectEqual(@as(u8, if (x == 0) 2 else sturdy_hp), g.foes[0].hp);
+        try std.testing.expectEqual(@as(u8, if (x == 0) sturdy_hp - heavy_strike.damage else sturdy_hp), g.foes[0].hp);
     }
 }
 
@@ -1440,13 +1596,13 @@ test "a simultaneous hurt or heavy hit cannot erase a parry cue, and a stunned f
     const area = try arena.testArena();
     defer area.destroy();
     var g = duel(area);
-    g.souls = tuning(.pib).souls;
+    g.traveler.souls = tuning(.pib).souls;
     g.foes[1] = g.foes[0];
     g.foes[1].pos.x = 0.22;
     sturdy(&g.foes[1]);
     game_fixture.parryDuelHit(&g, area);
     try std.testing.expectEqual(Feedback.parry, g.feel.feedback);
-    try std.testing.expect(g.foes[0].state == .stunned and g.hp < max_hp);
+    try std.testing.expect(g.foes[0].state == .stunned and g.traveler.hp < max_hp);
 
     g.foes[0].pos = v(0.05, 0, -1.3);
     g.foes[1].pos = v(-0.05, 0, -1.3);
@@ -1491,7 +1647,7 @@ test "gateposts stop player and enemy strikes while a clear stroke beside a post
         g.foes[0].pos = foe;
         g.foes[0].face = v(-1, 0, 0);
         g.update(.{}, area);
-        try std.testing.expectEqual(clear, g.hp < max_hp);
+        try std.testing.expectEqual(clear, g.traveler.hp < max_hp);
     }
 }
 
@@ -1527,9 +1683,9 @@ test "slimes pursue a stationary opponent around posts and braziers from either 
             g.foes[0].state = .chase;
             for (0..ticksOf(5)) |_| {
                 g.update(.{}, area);
-                if (g.hp < max_hp) break;
+                if (g.traveler.hp < max_hp) break;
             }
-            try std.testing.expect(g.hp < max_hp);
+            try std.testing.expect(g.traveler.hp < max_hp);
         }
     }
 }
@@ -1564,13 +1720,7 @@ test "a rolling hero can clear a foe's flank or pass through with Slipstream" {
         const x = if (flank) girth + (arena.actor_radius + hero_action.roll_radius) / 2 else 0;
         var g = Game.with(.{ .pos = v(x, 0, -1.6) }, area);
         defer g.deinit();
-        if (route == .slipstream) {
-            const path = [_]progression.NodeId{ .dexterity, .sure_footed, .light_step, .open_stride, .tumble, .quickstep, .soft_landing, .slipstream };
-            var traveler = g.character();
-            traveler.tree.unspent = path.len;
-            for (path) |id| try std.testing.expect(traveler.tree.allocate(id));
-            g.restoreCharacter(traveler);
-        }
+        if (route == .slipstream) try game_fixture.withNodes(&g, &.{.slipstream});
         g.foes[0] = .spawn(.golem, zero);
         g.foes[0].state = .recover;
         g.foes[0].timer = 2;
@@ -1631,7 +1781,7 @@ test "a pib in lunge range crouches, charges along the locked heading and lands 
     advance(&g, ticksOf(dash.tell), .{}, area);
     try std.testing.expectEqual(FoeState.dash, g.foes[i].state);
     advance(&g, ticksOf(dash.duration), .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp - dash.finish.charge.damage), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp - dash.finish.charge.damage), g.traveler.hp);
     try std.testing.expect(g.foes[i].state == .recover);
     try std.testing.expectEqual(@as(f32, 0), g.foes[i].stun);
 }
@@ -1650,7 +1800,7 @@ test "a dodged lunge sometimes trips the pib, which then lies still until it get
         advance(&g, ticksOf(dash.tell), .{}, area);
         g.pos = v(3, 0, 0);
         advance(&g, ticksOf(dash.duration) + 1, .{}, area);
-        try std.testing.expectEqual(@as(u8, max_hp), g.hp);
+        try std.testing.expectEqual(@as(u8, max_hp), g.traveler.hp);
         switch (g.foes[i].state) {
             .fallen => {
                 trips += 1;
@@ -1696,7 +1846,7 @@ test "a pib winds up inside its trigger range and keeps chasing just beyond it" 
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.windup, g.foes[pib_index].state);
     advance(&g, ticksOf(tuning(.pib).blows[0].tell) + 2, .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp - tuning(.pib).blows[0].damage), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp - tuning(.pib).blows[0].damage), g.traveler.hp);
     g = lonePib(1.3, area);
     g.update(.{}, area);
     try std.testing.expectEqual(FoeState.chase, g.foes[pib_index].state);
@@ -1718,7 +1868,7 @@ test "each slime winds up at its new range and reaches a retreating hero" {
         g.pos.z = blow.reach - margin - trigger;
         advance(&g, ticksOf(blow.tell) + 1, .{}, area);
         try std.testing.expectEqual(FoeState.recover, foe.state);
-        try std.testing.expectEqual(max_hp - foe.attack().damage, g.hp);
+        try std.testing.expectEqual(max_hp - foe.attack().damage, g.traveler.hp);
     }
 }
 
@@ -1726,13 +1876,14 @@ test "a split half cannot be struck again by the swing that split it" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = game_fixture.loneSlime(.slime, area);
-    g.foes[0].hp = 8;
+    const whole: u8 = 8;
+    g.foes[0].hp = whole;
     g.foes[0].state = .stagger;
     g.foes[0].timer = 5;
     g.update(.{ .attack = true, .aim = v(0, 0, -1) }, area);
     advance(&g, 45, .{}, area);
     try std.testing.expectEqual(@as(usize, 2), game_fixture.living(&g));
-    for (g.foes) |f| if (f.hp > 0) try std.testing.expectEqual(@as(u8, 3), f.hp);
+    for (g.foes) |f| if (f.hp > 0) try std.testing.expectEqual(@as(u8, (whole - light_strike.damage) / 2), f.hp);
 }
 
 const golem_swing_distance: f32 = 4;
@@ -1790,9 +1941,9 @@ test "a golem dash closes the gap and only the quick punch deals damage" {
     try std.testing.expectEqual(FoeState.windup, foe.state);
     try std.testing.expectEqual(GolemBlow.punch, foe.golemBlow().?);
     try std.testing.expect(distXZ(foe.pos, g.pos) <= punch.trigger);
-    try std.testing.expectEqual(max_hp, g.hp);
+    try std.testing.expectEqual(max_hp, g.traveler.hp);
     advance(&g, ticksOf(punch.tell) + 1, .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp - punch.damage), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp - punch.damage), g.traveler.hp);
     try std.testing.expect(foe.dash_cooldown > 0);
 }
 
@@ -1816,7 +1967,7 @@ test "a golem skips the dash during cooldown and skips the punch when the hero s
     try std.testing.expectEqual(FoeState.recover, foe.state);
     try std.testing.expect(foe.dash_recovery);
     try std.testing.expectApproxEqAbs(@as(f32, 0), foe.pos.x, 0.001);
-    try std.testing.expectEqual(max_hp, g.hp);
+    try std.testing.expectEqual(max_hp, g.traveler.hp);
 }
 
 test "a sweep can stop after one hit or cross back once before recovery" {
@@ -1832,13 +1983,13 @@ test "a sweep can stop after one hit or cross back once before recovery" {
         while (f.state == .windup and !f.return_sweep) g.update(.{}, area);
         if (f.return_sweep) {
             const end = golem_model.of(f.*, g.time);
-            const hp = g.hp;
+            const hp = g.traveler.hp;
             while (f.state == .windup) g.update(.{}, area);
             const crossed = golem_model.of(f.*, g.time);
             const swept = calc.yawOf(rl.math.vector3Subtract(end.worldFist(), end.pos)) - calc.yawOf(end.face) -
                 (calc.yawOf(rl.math.vector3Subtract(crossed.worldFist(), crossed.pos)) - calc.yawOf(crossed.face));
             try std.testing.expectApproxEqAbs(2 * golem_model.sweep_edge, @abs(swept), 0.001);
-            try std.testing.expect(g.hp < hp);
+            try std.testing.expect(g.traveler.hp < hp);
             double = true;
         } else single = true;
         try std.testing.expectEqual(FoeState.recover, f.state);
@@ -1861,10 +2012,10 @@ test "the sweep strikes a hero once, as the arm passes over them" {
         g.pos = v(side * 2.5, 0, landed + 1.5);
         var hits: usize = 0;
         while (f.state == .windup and !f.return_sweep) {
-            const hp = g.hp;
+            const hp = g.traveler.hp;
             const before = f.attackProgress();
             g.update(.{}, area);
-            if (g.hp == hp) continue;
+            if (g.traveler.hp == hp) continue;
             hits += 1;
             when.* = before;
         }
@@ -1892,13 +2043,13 @@ test "the slam crushes down its lane, a step aside escapes it, and it recharges 
     defer area.destroy();
     const slam = golem_blows.get(.slam);
     var g = golemSwings(.slam, zero, .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp - slam.damage), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp - slam.damage), g.traveler.hp);
     try std.testing.expectEqual(FoeState.recover, g.foes[0].state);
     const aside = golemSwings(.slam, v(-1.2, 0, 0), .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp), aside.hp);
+    try std.testing.expectEqual(@as(u8, max_hp), aside.traveler.hp);
     const beyond = golemSwings(.slam, v(0, 0, slam.reach + GolemBlow.slam.move().leap - golem_swing_distance + 0.2), .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp), beyond.hp);
-    g.hp = max_hp;
+    try std.testing.expectEqual(@as(u8, max_hp), beyond.traveler.hp);
+    g.traveler.hp = max_hp;
     g.foes[0].dash_cooldown = tuning(.golem).dash.?.cooldown;
     advance(&g, ticksOf(slam.recover) + 1, .{}, area);
     const before = distXZ(g.pos, g.foes[0].pos);
@@ -1913,13 +2064,13 @@ test "the sweep catches a hero out at the golem's flank that the whack can't rea
     const landed = -golem_swing_distance + GolemBlow.sweep.move().leap;
     const flank = v(3, 0, landed + 0.2);
     const sweep = golemSwings(.sweep, flank, .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.sweep).damage), sweep.hp);
+    try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.sweep).damage), sweep.traveler.hp);
     const whack = golemSwings(.whack, flank, .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp), whack.hp);
+    try std.testing.expectEqual(@as(u8, max_hp), whack.traveler.hp);
     const behind = golemSwings(.sweep, v(3, 0, -golem_swing_distance - 0.2), .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp), behind.hp);
+    try std.testing.expectEqual(@as(u8, max_hp), behind.traveler.hp);
     const front = golemSwings(.whack, v(0, 0, -2.6), .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.whack).damage), front.hp);
+    try std.testing.expectEqual(@as(u8, max_hp - golem_blows.get(.whack).damage), front.traveler.hp);
 }
 
 test "a golem tracks a sidestep during the windup and a timed dodge escapes its committed slam" {
@@ -1935,7 +2086,7 @@ test "a golem tracks a sidestep during the windup and a timed dodge escapes its 
     g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
     advance(&g, ticksOf(g.foes[0].timer) + 1, .{}, area);
     try std.testing.expectEqual(face, g.foes[0].face);
-    try std.testing.expectEqual(@as(u8, max_hp), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp), g.traveler.hp);
 }
 
 test "a roll passes through a committed golem sweep while the arm actually intersects it" {
@@ -1954,12 +2105,12 @@ test "a roll passes through a committed golem sweep while the arm actually inter
     next.pos = offset(next.pos, next.face, (foe_model.golemFlight(.sweep, next.attackProgress()) - foe_model.golemFlight(.sweep, before)) * GolemBlow.sweep.move().leap);
     const fist = golem_model.of(next, g.time + tick).worldFist();
     g.pos = v(fist.x - 0.1, 0, fist.z);
-    const health = g.hp;
+    const health = g.traveler.hp;
     g.update(.{ .roll = true, .move = v(1, 0, 0) }, area);
     try std.testing.expect(inArc(foe.pos, foe.face, g.pos, foe.attack().reach, foe.attack().zone.sweep));
     try std.testing.expect(golem_model.sweepContact(foe.*, before, g.time, g.pos));
     advance(&g, 6, .{ .move = v(1, 0, 0) }, area);
-    try std.testing.expect(g.pos.x > fist.x and g.hp == health);
+    try std.testing.expect(g.pos.x > fist.x and g.traveler.hp == health);
 }
 
 test "the overhead golem slam breaks a held guard" {
@@ -1969,7 +2120,7 @@ test "the overhead golem slam breaks a held guard" {
     const outer_edge = slam.reach + GolemBlow.slam.move().leap - golem_swing_distance + 0.06;
     for ([_]V{ zero, v(0, 0, outer_edge) }) |pos| {
         const g = golemSwings(.slam, pos, .{ .guard = true, .aim = v(0, 0, -1) }, area);
-        try std.testing.expectEqual(@as(u8, max_hp - slam.damage), g.hp);
+        try std.testing.expectEqual(@as(u8, max_hp - slam.damage), g.traveler.hp);
         try std.testing.expectEqual(Feedback.break_guard, g.feel.feedback);
     }
 }
@@ -2016,7 +2167,7 @@ test "a sword hit bursts a bloat at impact and its last cloud can kill the hero"
     }
     try std.testing.expectEqual(at, g.gas[0].pos);
     try std.testing.expectEqual(@as(u8, 0), g.foes[0].hp);
-    try std.testing.expectEqual(tuning(.bloat).souls, g.souls);
+    try std.testing.expectEqual(tuning(.bloat).souls, g.traveler.souls);
     try std.testing.expectEqual(.playing, g.state);
     advance(&g, 240, .{ .guard = true }, area);
     try std.testing.expectEqual(.dead, g.state);
@@ -2060,14 +2211,14 @@ test "a proximity burst poisons nearby foes, chains another sac, and dissipates"
     g.foes[2].state = .stagger;
     g.foes[2].timer = 8;
     g.update(.{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp), g.traveler.hp);
     g.pos = v(0, 0, 8);
     advance(&g, ailment_model.GasCloud.interval + 1, .{}, area);
     try std.testing.expectEqual(@as(u8, 0), g.foes[1].hp);
     try std.testing.expect(g.gas[1].remaining > 0);
     try std.testing.expect(g.foes[2].hp < tuning(.pib).hp);
     advance(&g, ailment_model.GasCloud.lifetime + 1, .{}, area);
-    try std.testing.expectEqual(@as(u8, max_hp), g.hp);
+    try std.testing.expectEqual(@as(u8, max_hp), g.traveler.hp);
     for (g.gas) |cloud| try std.testing.expectEqual(@as(u16, 0), cloud.remaining);
     for (g.foes) |f| try std.testing.expectEqual(@as(u8, 0), f.hp);
 }
@@ -2192,23 +2343,24 @@ test "a light press early in a swing or just after it still chains the backhand"
 test "sprinting spends stamina according to ground covered and exhaustion returns to a walk" {
     const area = try arena.testArena();
     defer area.destroy();
-    var g = Game.with(.{ .pos = zero, .stamina = 14 }, area);
+    var g = Game.with(.{ .pos = zero, .stamina = hero_action.run_cost }, area);
     g.clearFoes();
     const run = Input{ .move = v(1, 0, 0), .run = true };
-    advance(&g, 60, run, area);
-    try std.testing.expectApproxEqAbs(@as(f32, 7), g.stamina, 0.01);
-    advance(&g, 64, run, area);
-    try std.testing.expect(g.sprint_exhausted);
+    const half = ticksOf(0.5);
+    advance(&g, half, run, area);
+    try std.testing.expectApproxEqAbs(hero_action.run_cost / 2, g.traveler.stamina, 0.01);
+    advance(&g, half + 4, run, area);
+    try std.testing.expect(g.traveler.sprint_exhausted);
     const before = g.pos;
-    const recovering = g.stamina;
+    const recovering = g.traveler.stamina;
     g.update(run, area);
     try std.testing.expectApproxEqAbs(hero_motion.walk_speed * tick, g.pos.x - before.x, 0.00001);
-    try std.testing.expectApproxEqAbs(recovering + g.stats.staminaRegen(false) * tick, g.stamina, 0.0001);
-    const spent = g.stamina;
+    try std.testing.expectApproxEqAbs(recovering + g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
+    const spent = g.traveler.stamina;
     g.update(.{ .run = true }, area);
-    try std.testing.expect(g.stamina >= spent);
+    try std.testing.expect(g.traveler.stamina >= spent);
     advance(&g, 170, .{ .run = true }, area);
-    try std.testing.expect(!g.sprint_exhausted and g.stamina > hero_action.sprint_recovery);
+    try std.testing.expect(!g.traveler.sprint_exhausted and g.traveler.stamina > hero_action.sprint_recovery);
 }
 
 test "locked directional switching skips hidden or opposite targets and preserves free aim" {
@@ -2259,7 +2411,7 @@ test "insufficient stamina pulses once per action press or exhausted sprint atte
         var g = Game.with(.{ .stamina = 0, .rest = 1 }, area);
         g.update(press, area);
         try std.testing.expectEqual(Action.idle, g.current.action);
-        try std.testing.expectApproxEqAbs(g.stats.staminaRegen(false) * tick, g.stamina, 0.0001);
+        try std.testing.expectApproxEqAbs(g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
         try std.testing.expectEqual(stamina_flash_time, g.feel.stamina_flash);
         try std.testing.expect(g.feel.motor_low > 0 and g.feel.motor_low < 0.25);
         g.update(.{}, area);
@@ -2269,7 +2421,7 @@ test "insufficient stamina pulses once per action press or exhausted sprint atte
     const run = Input{ .move = v(1, 0, 0), .run = true };
     g.update(run, area);
     try std.testing.expectEqual(stamina_flash_time, g.feel.stamina_flash);
-    try std.testing.expectApproxEqAbs(g.stats.staminaRegen(false) * tick, g.stamina, 0.0001);
+    try std.testing.expectApproxEqAbs(g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
     for (0..32) |_| g.update(run, area);
     try std.testing.expectEqual(@as(f32, 0), g.feel.stamina_flash);
     g.update(.{}, area);
@@ -2285,10 +2437,10 @@ test "a buffered dodge starts when stamina recovers enough to pay for it" {
     g.update(.{ .roll = true }, area);
     try std.testing.expectEqual(Action.idle, g.current.action);
     try std.testing.expectEqual(Action.roll, g.queue.action);
-    const recovered = g.stamina;
+    const recovered = g.traveler.stamina;
     g.update(.{}, area);
     try std.testing.expectEqual(Action.roll, g.current.action);
-    try std.testing.expectApproxEqAbs(recovered - hero_action.roll_cost, g.stamina, 0.0001);
+    try std.testing.expectApproxEqAbs(recovered - hero_action.roll_cost, g.traveler.stamina, 0.0001);
 }
 
 test "body separation leaves a mounted hero on the ladder" {

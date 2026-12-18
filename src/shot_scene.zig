@@ -20,6 +20,11 @@ pub const crowd_spot = sim.v(9, 0, -7.5);
 pub const terrain_spot = sim.v(-4, 0, 1);
 pub const grove_view = sim.v(grove_spot.x, 0, grove_spot.z + 0.4);
 pub const weather_seed: u32 = 97;
+pub const storm: @import("weather.zig").Weather = .{ .phase = .storm, .age = 30, .duration = 60, .seed = weather_seed };
+
+pub fn rainCloseUp(target: sim.V) rl.Camera3D {
+    return lookFrom(target.add(sim.v(2.8, 3.2, 4.8)), target, 4.5);
+}
 pub const harness_wait: f32 = 5;
 
 pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
@@ -38,7 +43,11 @@ pub fn restage(scene: *sim.Game, next: sim.Game) void {
     scene.* = next;
 }
 
-pub noinline fn capture(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, ui: menu.State, comptime name: []const u8, area: *arena.Arena) !void {
+pub fn capture(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, ui: menu.State, comptime name: []const u8, area: *arena.Arena) !void {
+    try captureDevice(renderer, font, g, phase, ui, false, name, area);
+}
+
+pub noinline fn captureDevice(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, ui: menu.State, pad: bool, comptime name: []const u8, area: *arena.Arena) !void {
     rl.beginDrawing();
     defer rl.endDrawing();
     var sample = try g.clone();
@@ -46,7 +55,7 @@ pub noinline fn capture(renderer: *lighting.Renderer, font: rl.Font, g: *const s
     area.applyTrunks(ui.looks.generators);
     driver.prime(&sample, phase, area);
     @import("hud.zig").resetTransitions();
-    _ = try draw(renderer, font, &sample, phase, false, &ui, g.time, .live, area);
+    _ = try draw(renderer, font, &sample, phase, pad, &ui, g.time, .live, area);
     try capture_image.saveScreen(name);
 }
 
@@ -99,8 +108,7 @@ pub fn fixtureSpawn(kind: arena.FoeKind, area: *arena.Arena) !usize {
 pub fn prepareCentipede(g: *sim.Game, area: *arena.Arena) !*sim.Foe {
     const foe = &g.foes[try fixtureSpawn(.twinned_centipede, area)];
     if (foe.centipede_motion == null) return error.FixtureMissingCentipedeMotion;
-    g.tips.dodge.seen = true;
-    g.tips.damage.seen = true;
+    g.traveler.tips.skipPausing();
     g.vision.revealAll();
     return foe;
 }
@@ -151,6 +159,13 @@ pub fn drawScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Ca
     try renderer.draw(g, camera, phase, &.{}, fx_time, looks, area);
 }
 
+pub fn sceneTile(sheet: *capture_image.Sheet, index: usize, renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, fx_time: f32, looks: Looks, area: *arena.Arena) !void {
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    try drawScene(renderer, g, camera, phase, fx_time, looks, area);
+    try sheet.addScreen(capture_image.squareView(), index);
+}
+
 pub fn drawSceneFrame(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !void {
     rl.beginDrawing();
     defer rl.endDrawing();
@@ -174,11 +189,9 @@ pub fn saveScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Ca
     try capture_image.saveImage(frame, name);
 }
 
-pub fn countPixels(first: rl.Image, second: rl.Image, comptime counts: fn (rl.Color, rl.Color) bool) !usize {
-    const a = try rl.loadImageColors(first);
-    defer rl.unloadImageColors(a);
-    const b = try rl.loadImageColors(second);
-    defer rl.unloadImageColors(b);
+pub fn countPixels(first: rl.Image, second: rl.Image, comptime counts: fn (rl.Color, rl.Color) bool) usize {
+    const a = rgbaPixels(first);
+    const b = rgbaPixels(second);
     var total: usize = 0;
     for (a, b) |x, y| total += @intFromBool(counts(x, y));
     return total;

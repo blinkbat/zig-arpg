@@ -10,6 +10,7 @@ const scenery = @import("scenery.zig");
 const foes = @import("foe_kind.zig");
 const wardrobe = @import("wardrobe.zig");
 const wreck = @import("wreck.zig");
+const Placing = @import("grove.zig").Placing;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -41,7 +42,7 @@ const brazier_taper = (brazier_radius - brazier_base_radius) / (brazier_lip_y - 
 pub fn brazierRadiusAt(y: f32) f32 {
     return brazier_base_radius + (y - floor_y) * brazier_taper;
 }
-pub const BoulderFall = struct { id: u32, age: f32 };
+pub const BoulderState = struct { id: u32, age: ?f32, cracks: u8 = 0, crack_age: f32 = 0 };
 pub const Spawn = struct { kind: FoeKind, pos: V, yaw: f32 = 0, fitting: wardrobe.Fitting = .{}, time: world.SpawnTime = .always };
 
 pub const FireflyGroup = struct {
@@ -195,8 +196,8 @@ pub const Brazier = struct {
         };
     }
 
-    pub fn blocksWalkAbove(b: Brazier, deck: ?f32) bool {
-        return b.grounded() and blocksAboveDeck(b.strike_top, deck);
+    pub fn blocksWalk(b: Brazier, stance: Stance) bool {
+        return b.grounded() and stance.meets(b.strike_top, b.contact.x, b.contact.z);
     }
 
     pub fn world(b: Brazier, p: V) V {
@@ -214,9 +215,20 @@ pub const Brazier = struct {
     }
 };
 
-pub fn blocksAboveDeck(top: f32, deck: ?f32) bool {
-    return if (deck) |height| top > floor_y + height else true;
-}
+// What a walking body stands on, and so which solids below its feet it walks past.
+pub const Stance = struct {
+    deck: ?f32 = null,
+    on: ?struct { ground: *const terrain.Ground, at: V } = null,
+
+    // A solid on the body's own slope still blocks it. One at the foot of a ledge meets only the body down there.
+    pub fn meets(s: Stance, top: f32, x: f32, z: f32) bool {
+        if (s.deck) |height| return top > floor_y + height;
+        const on = s.on orelse return true;
+        if (top > floor_y + on.at.y) return true;
+        return on.ground.direct(.{ x, on.ground.rise(x, z), z }, .{ on.at.x, on.at.z });
+    }
+};
+
 pub const Ruin = struct {
     site: Site,
     fabric: masonry.Fabric,
@@ -298,6 +310,7 @@ pub const Chest = struct {
 };
 
 pub const Crystal = struct {
+    name: world.Name = world.no_name,
     x: f32,
     z: f32,
     // The ground it stands on, above the floor.
@@ -317,7 +330,7 @@ pub const Crystal = struct {
 };
 
 pub fn crystalOf(p: world.Placement) Crystal {
-    return .{ .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .seed = p.seed };
+    return .{ .name = p.crystal_name, .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .seed = p.seed };
 }
 
 pub const Prop = struct {
@@ -332,6 +345,8 @@ pub const Prop = struct {
     }
 };
 
+pub const Breakage = enum { none, cracked, broke };
+
 pub const DropBoulder = struct {
     id: u32,
     prop: Prop,
@@ -340,6 +355,14 @@ pub const DropBoulder = struct {
     roll: ?Roll = null,
     solid: bool,
     age: ?f32 = null,
+    drops: bool = true,
+    placing: Placing,
+    seed: u64,
+    round: bool = true,
+    brittle: u8 = 0,
+    cracks: u8 = 0,
+    crack_age: f32 = 0,
+    presence: f32 = 1,
 
     const Roll = struct { from: V, lift: f32, delay: f32 };
     pub const Pose = struct { foot: V, transform: rl.Matrix };
@@ -347,12 +370,15 @@ pub const DropBoulder = struct {
     const gravity: f32 = 19;
     pub const fall_time = @sqrt(2 * height / gravity);
     const roll_time: f32 = 1.10;
+    const crumble_time: f32 = 0.7;
+    const mend_time: f32 = 1.2;
 
     pub fn editorLift(p: *const world.Placement) f32 {
         return if (p.isDropBoulder() and p.roll_to == null) height else 0;
     }
 
     pub fn rollTarget(p: *const world.Placement, floor: world.Floor) ?[2]f32 {
+        if (!p.isDropBoulder()) return null;
         var at = p.roll_to orelse return null;
         terrain.walkableOf(floor).clamp(&at[0], &at[1]);
         return at;
@@ -360,7 +386,8 @@ pub const DropBoulder = struct {
 
     pub fn of(raw: world.Placement, ground: *const terrain.Ground, trigger: ?*const world.Placement) DropBoulder {
         var target = raw;
-        const from = standing(ground.seat(raw)).add(v(0, floor_y, 0));
+        const seated = ground.seat(raw);
+        const from = standing(seated).add(v(0, floor_y, 0));
         var roll: ?Roll = null;
         if (rollTarget(&raw, ground.floor())) |at| {
             target.x = at[0];
@@ -376,10 +403,16 @@ pub const DropBoulder = struct {
             .trigger_id = if (trigger) |loc| loc.id else world.unplaced_id,
             .roll = roll,
             .solid = !belowGround(prop.box, ground),
+            .drops = raw.isDropBoulder(),
+            .placing = .of(seated),
+            .seed = raw.seed,
+            .round = raw.isRound(),
+            .brittle = raw.brittle,
         };
     }
 
     pub fn lift(b: *const DropBoulder) f32 {
+        if (!b.drops) return 0;
         const age = b.age orelse return height;
         if (age >= fall_time) return 0;
         return @max(0, height - 0.5 * gravity * age * age);
@@ -390,7 +423,59 @@ pub const DropBoulder = struct {
     }
 
     pub fn landed(b: *const DropBoulder) bool {
-        return (b.age orelse return false) >= b.duration();
+        return !b.drops or (b.age orelse return false) >= b.duration();
+    }
+
+    pub fn broken(b: *const DropBoulder) bool {
+        return b.brittle != 0 and b.cracks >= b.brittle;
+    }
+
+    pub fn stands(b: *const DropBoulder) bool {
+        return b.landed() and !b.broken();
+    }
+
+    pub fn crack(b: *DropBoulder) Breakage {
+        if (b.brittle == 0 or !b.stands()) return .none;
+        b.cracks += 1;
+        b.crack_age = 0;
+        return if (b.broken()) .broke else .cracked;
+    }
+
+    pub fn mend(b: *DropBoulder) void {
+        b.cracks = 0;
+        b.crack_age = 0;
+    }
+
+    pub fn state(b: *const DropBoulder) ?BoulderState {
+        if (b.age == null and b.cracks == 0) return null;
+        return .{ .id = b.id, .age = b.age, .cracks = b.cracks, .crack_age = b.crack_age };
+    }
+
+    pub fn restore(b: *DropBoulder, saved: BoulderState) void {
+        b.age = saved.age;
+        b.cracks = saved.cracks;
+        b.crack_age = saved.crack_age;
+        b.presence = if (b.broken()) 0 else 1;
+    }
+
+    pub fn weather(b: *DropBoulder, dt: f32) void {
+        b.crack_age += dt;
+        b.presence = calc.approach(b.presence, if (b.broken()) 0 else 1, dt / crumble_time, dt / mend_time);
+    }
+
+    // A cracked rock jolts and stays leaning. A broken one slumps as it goes.
+    fn strain(b: *const DropBoulder, foot: V) ?rl.Matrix {
+        if (b.cracks == 0) return null;
+        const slump = if (b.broken()) ease(1 - b.presence, 0, 1) else 0;
+        const hit = ease(b.crack_age, 0, 0.12);
+        const rattle = 0.02 * @exp(-6 * b.crack_age) * @sin(70 * b.crack_age);
+        const size = b.prop.box.top - b.prop.box.bottom;
+        const way = std.math.tau * @as(f32, @floatFromInt(b.seed % 97)) / 97;
+        const lean = rl.math.matrixRotate(v(@cos(way), 0, @sin(way)), 0.055 * hit * @as(f32, @floatFromInt(b.cracks)) + rattle);
+        const squash = rl.math.matrixScale(1 + 0.3 * slump, 1 - 0.75 * slump, 1 + 0.3 * slump);
+        const away = rl.math.matrixTranslate(-foot.x, -foot.y, -foot.z);
+        const back = rl.math.matrixTranslate(foot.x, foot.y - 0.02 * size * hit, foot.z);
+        return rl.math.matrixMultiply(rl.math.matrixMultiply(away, rl.math.matrixMultiply(squash, lean)), back);
     }
 
     pub fn impactPoint(b: *const DropBoulder) V {
@@ -409,6 +494,12 @@ pub const DropBoulder = struct {
     }
 
     pub fn pose(b: *const DropBoulder, ground: *const terrain.Ground) Pose {
+        var motion = b.fallen(ground);
+        if (b.strain(motion.foot)) |strained| motion.transform = rl.math.matrixMultiply(motion.transform, strained);
+        return motion;
+    }
+
+    fn fallen(b: *const DropBoulder, ground: *const terrain.Ground) Pose {
         const at = b.impactPoint();
         const roll = b.roll orelse {
             const y = b.lift();
@@ -589,12 +680,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
         b.strike_top = @max(b.pos.y, bottom.y) + half * (@abs(b.axis_x.y) + @abs(b.axis_z.y));
         const dx = half * (@abs(b.axis_x.x) + @abs(b.axis_z.x)) + touch_eps;
         const dz = half * (@abs(b.axis_x.z) + @abs(b.axis_z.z)) + touch_eps;
-        b.strike_bounds = .{
-            .x0 = @min(b.pos.x, bottom.x) - dx,
-            .x1 = @max(b.pos.x, bottom.x) + dx,
-            .z0 = @min(b.pos.z, bottom.z) - dz,
-            .z1 = @max(b.pos.z, bottom.z) + dz,
-        };
+        b.strike_bounds = terrain.Rect.spanning(b.pos, bottom).padded(dx, dz);
         return b;
     }
     b.pos = b.world(v(0, brazier_y, 0));
@@ -607,7 +693,7 @@ pub fn brazierOf(p: world.Placement) Brazier {
     const fraction = if (offset > 0) (b.radius - top) / offset else 0;
     b.contact = v(std.math.lerp(lip.x, b.foot.x, fraction), lip.y, std.math.lerp(lip.z, b.foot.z, fraction));
     const reach = b.radius + touch_eps;
-    b.strike_bounds = .{ .x0 = b.contact.x - reach, .x1 = b.contact.x + reach, .z0 = b.contact.z - reach, .z1 = b.contact.z + reach };
+    b.strike_bounds = .around(b.contact.x, b.contact.z, reach, reach);
     return b;
 }
 

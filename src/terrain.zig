@@ -444,7 +444,7 @@ pub const Window = struct {
         return if (w.isEmpty()) 0 else (w.i1 - w.i0 + 1) * (w.j1 - w.j0 + 1);
     }
 
-    fn containsCell(w: Window, c: usize) bool {
+    pub fn containsCell(w: Window, c: usize) bool {
         const i, const j = coords(c);
         return i >= w.i0 and i <= w.i1 and j >= w.j0 and j <= w.j1;
     }
@@ -616,6 +616,7 @@ pub const Cell = struct {
     border: Border = .inherit,
 
     pub fn at(k: Cell, c: usize, x: f32, z: f32) f32 {
+        if (!k.sloped()) return k.y;
         const m = center(c);
         return k.y + k.gx * (x - m[0]) + k.gz * (z - m[1]);
     }
@@ -626,6 +627,12 @@ pub const Cell = struct {
 
     pub fn flooded(k: Cell) bool {
         return k.wet and !k.shallow;
+    }
+
+    pub fn waterTouches(a: Cell, b: Cell, d: [2]isize) bool {
+        if (!a.wet or !b.wet) return false;
+        if (!a.sloped() and !b.sloped()) return true;
+        return submergedEdge(a, b, d, a.water, b.water);
     }
 
     pub fn low(k: Cell) f32 {
@@ -647,6 +654,18 @@ pub const Cell = struct {
         const span = along * (cell / 2);
         return .{ mid - span, mid + span };
     }
+
+    fn submergedEdge(a: Cell, b: Cell, d: [2]isize, surface_a: f32, surface_b: f32) bool {
+        const along_x = d[0] != 0;
+        const offset = @as(f32, @floatFromInt(if (along_x) d[0] else d[1])) * (cell / 2);
+        const first = a.edge(along_x, offset);
+        const second = b.edge(along_x, -offset);
+        if ((first[0] < surface_a and second[0] < surface_b) or (first[1] < surface_a and second[1] < surface_b)) return true;
+        if (@min(first[0], first[1]) >= surface_a or @min(second[0], second[1]) >= surface_b) return false;
+        const a_crossing = (surface_a - first[0]) / (first[1] - first[0]);
+        const b_crossing = (surface_b - second[0]) / (second[1] - second[0]);
+        return if (first[0] < surface_a) a_crossing > b_crossing else b_crossing > a_crossing;
+    }
 };
 
 pub fn onFloor(c: usize, hx: f32, hz: f32) bool {
@@ -663,15 +682,9 @@ const Spread = struct {
 
     fn joins(a: Cell, b: Cell, d: [2]isize, surface: f32) bool {
         if (!a.sloped() and !b.sloped()) return (if (b.shallow) b.water else b.y) < surface;
-        const along_x = d[0] != 0;
-        const offset = @as(f32, @floatFromInt(if (along_x) d[0] else d[1])) * (cell / 2);
-        const first = a.edge(along_x, offset);
-        const second = if (b.shallow) [2]f32{ b.water, b.water } else b.edge(along_x, -offset);
-        if ((first[0] < surface and second[0] < surface) or (first[1] < surface and second[1] < surface)) return true;
-        if (@min(first[0], first[1]) >= surface or @min(second[0], second[1]) >= surface) return false;
-        const a_crossing = (surface - first[0]) / (first[1] - first[0]);
-        const b_crossing = (surface - second[0]) / (second[1] - second[0]);
-        return if (first[0] < surface) a_crossing > b_crossing else b_crossing > a_crossing;
+        var bank = b;
+        if (bank.shallow) bank.y = bank.water;
+        return a.submergedEdge(bank, d, surface, surface);
     }
 
     fn reachesRim(k: Cell, c: usize, g: *const Ground, d: [2]isize, surface: f32) bool {
@@ -765,7 +778,32 @@ pub const Ladder = struct {
     }
 };
 
-pub const Rect = struct { x0: f32, x1: f32, z0: f32, z1: f32 };
+pub const Rect = struct {
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+
+    pub fn around(x: f32, z: f32, half_x: f32, half_z: f32) Rect {
+        return .{ .x0 = x - half_x, .x1 = x + half_x, .z0 = z - half_z, .z1 = z + half_z };
+    }
+
+    pub fn spanning(a: Vector3, b: Vector3) Rect {
+        return .{ .x0 = @min(a.x, b.x), .x1 = @max(a.x, b.x), .z0 = @min(a.z, b.z), .z1 = @max(a.z, b.z) };
+    }
+
+    pub fn padded(r: Rect, pad_x: f32, pad_z: f32) Rect {
+        return .{ .x0 = r.x0 - pad_x, .x1 = r.x1 + pad_x, .z0 = r.z0 - pad_z, .z1 = r.z1 + pad_z };
+    }
+
+    pub fn overlaps(a: Rect, b: Rect) bool {
+        return a.x0 <= b.x1 and b.x0 <= a.x1 and a.z0 <= b.z1 and b.z0 <= a.z1;
+    }
+
+    pub fn contains(r: Rect, x: f32, z: f32) bool {
+        return x >= r.x0 and x <= r.x1 and z >= r.z0 and z <= r.z1;
+    }
+};
 pub const bend_points = 3;
 pub const max_rim_points = turns.len * bend_points;
 
@@ -852,6 +890,10 @@ pub const Bend = struct {
     }
 };
 var builds = std.atomic.Value(u64).init(0);
+
+pub fn underSurface(pos: Vector3, surface: f32) bool {
+    return pos.y < surface - 0.01;
+}
 
 pub const Ground = struct {
     cells: [count]Cell,
@@ -1124,10 +1166,10 @@ pub const Ground = struct {
         return (edge - from) / d;
     }
 
-    pub fn closeLadders(g: *Ground, context: anytype, comptime clearAt: fn (@TypeOf(context), Vector3) bool) bool {
+    pub fn closeLadders(g: *Ground, context: anytype, comptime clearAt: fn (@TypeOf(context), *const Ground, Vector3) bool) bool {
         var changed = false;
         for (g.ladders.slice()) |*ladder| {
-            const usable = ladder.terrain_usable and clearAt(context, ladder.endpoint(.foot)) and clearAt(context, ladder.endpoint(.top));
+            const usable = ladder.terrain_usable and clearAt(context, g, ladder.endpoint(.foot)) and clearAt(context, g, ladder.endpoint(.top));
             changed = changed or usable != ladder.usable;
             ladder.usable = usable;
         }
@@ -1587,7 +1629,7 @@ pub const Ground = struct {
 
     fn clippedCell(k: Cell, c: usize, height: f32, comptime below: bool) ?Rect {
         const m = center(c);
-        var r = Rect{ .x0 = m[0] - cell / 2, .x1 = m[0] + cell / 2, .z0 = m[1] - cell / 2, .z1 = m[1] + cell / 2 };
+        var r = Rect.around(m[0], m[1], cell / 2, cell / 2);
         if (!k.sloped()) return if (if (below) k.y < height else k.y > height) r else null;
         if (k.gx != 0) {
             const cut = m[0] + (height - k.y) / k.gx;

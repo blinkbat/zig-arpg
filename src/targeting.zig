@@ -24,7 +24,7 @@ pub fn eligible(foe: *const Foe) bool {
 fn targetDistance(g: *const Game, foe: *const Foe, range: f32, area: *arena.Arena) ?f32 {
     if (!eligible(foe)) return null;
     const distance = distXZ(g.pos, foe.pos);
-    if (distance > range or !g.vision.canSee(g.pos, foe.pos, area)) return null;
+    if (distance > range or !shows(g, foe, area)) return null;
     return distance;
 }
 
@@ -72,6 +72,10 @@ pub fn flickTarget(g: *Game, current: usize, direction: V, area: *arena.Arena) v
     }
 }
 
+fn shows(g: *const Game, foe: *const game.Foe, area: *arena.Arena) bool {
+    return g.vision.canSee(g.pos, g.nearestPart(foe), area) or g.beacon(foe, area) > 0;
+}
+
 pub fn setTarget(g: *Game, next: ?usize) void {
     if (g.target != next) g.target_hidden_since = null;
     g.target = next;
@@ -86,7 +90,7 @@ pub fn refreshTarget(g: *Game, area: *arena.Arena) void {
             setTarget(g, nearestTarget(g, area));
         } else if (distXZ(g.pos, foe.pos) > release_range) {
             setTarget(g, null);
-        } else if (g.vision.canSee(g.pos, foe.pos, area)) {
+        } else if (shows(g, foe, area)) {
             g.target_hidden_since = null;
         } else {
             const hidden_since = g.target_hidden_since orelse g.time;
@@ -101,13 +105,13 @@ pub fn lockedFacing(g: *const Game, fallback: V) ?V {
     if (foe.tune().sac and foe.pos.y > g.pos.y + hero_motion.eye_y and distXZ(g.pos, foe.pos) < arena.actor_radius) {
         return fallback;
     }
-    return faceToward(g.pos, foe.pos, fallback);
+    return faceToward(g.pos, foe.aimPoint(g.target_tail), fallback);
 }
 
 pub fn lockElevation(g: *const Game) f32 {
     const foe = &g.foes[g.target orelse return 0];
-    if (!foe.tune().sac or g.resting != null or g.climb != null) return 0;
-    const mark = foe.marks().lockPoint(foe.pos);
+    if ((!foe.tune().sac and foe.lantern_motion == null) or g.resting != null or g.climb != null) return 0;
+    const mark = foe.aimPoint(g.target_tail);
     const height = mark.y - (g.pos.y + hero_motion.eye_y);
     return std.math.atan2(@max(0, height), @max(arena.touch_eps, distXZ(g.pos, mark)));
 }

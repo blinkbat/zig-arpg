@@ -1,0 +1,209 @@
+const std = @import("std");
+const rl = @import("raylib");
+const Kind = @import("world.zig").Kind;
+const wardrobe = @import("wardrobe.zig");
+const Part = wardrobe.Part;
+const tint = @import("paper.zig").tint;
+const stand = @import("scenery.zig").stand;
+const between = @import("calc.zig").between;
+const V = rl.Vector3;
+const v = V.init;
+const tau = std.math.tau;
+pub const cluster_spread: f32 = 0.49;
+pub const puffball_spread: f32 = 0.42;
+
+const Cap = struct {
+    stalk: f32,
+    radius: f32,
+    dome: f32,
+    stem: f32,
+    sweep: f32,
+    shoulder: f32,
+    color: u24,
+};
+
+fn landmark(kind: Kind) ?Cap {
+    return switch (kind) {
+        .broadcap => .{ .stalk = 1.47, .radius = 0.93, .dome = 0.40, .stem = 0.18, .sweep = 0.15, .shoulder = 0.62, .color = 0xa46046 },
+        .bellcap => .{ .stalk = 2.44, .radius = 0.65, .dome = 0.69, .stem = 0.15, .sweep = 0.34, .shoulder = 0.51, .color = 0x83748d },
+        .tablecap => .{ .stalk = 1.29, .radius = 1.29, .dome = 0.22, .stem = 0.25, .sweep = 0.10, .shoulder = 0.72, .color = 0xad854e },
+        else => null,
+    };
+}
+
+pub fn foot(kind: Kind) ?struct { half: f32, height: f32 } {
+    const spec = landmark(kind) orelse return null;
+    return .{ .half = spec.stem * 1.1, .height = spec.stalk - spec.dome * 0.32 };
+}
+
+pub const Extents = struct { height: f32, reach: f32 };
+
+pub fn extents(kind: Kind) Extents {
+    if (landmark(kind)) |spec| return .{
+        .height = spec.stalk * 1.10 + spec.dome * 1.18,
+        .reach = @max(1.10 * (spec.sweep + spec.radius * 1.11), spec.radius * 1.24),
+    };
+    return switch (kind) {
+        .mushroom_cluster => .{ .height = 0.97, .reach = 0.88 },
+        .puffballs => .{ .height = 0.34, .reach = 0.62 },
+        .shelf_fungus => .{ .height = 0.83, .reach = 0.63 },
+        else => unreachable,
+    };
+}
+
+pub fn build(kind: Kind, r: std.Random, sink: anytype) void {
+    const yaw = r.float(f32) * tau;
+    if (landmark(kind)) |spec| {
+        stalked(sink, r, v(0, 0, 0), yaw, spec, between(r, 0.91, 1.09));
+        const angle = yaw + between(r, 1.8, 2.7);
+        stalked(sink, r, around(angle, spec.radius * 0.75), angle, spec, between(r, 0.26, 0.40));
+        return;
+    }
+    switch (kind) {
+        .mushroom_cluster => {
+            const spec = Cap{ .stalk = 0.63, .radius = 0.28, .dome = 0.19, .stem = 0.047, .sweep = 0.09, .shoulder = 0.57, .color = 0xb39463 };
+            for ([_]f32{ 1.0, 0.75, 0.60, 0.37, 0.47 }, 0..) |size, i| {
+                const angle = yaw + @as(f32, @floatFromInt(i)) * 2.4 + between(r, -0.3, 0.3);
+                const d = if (i == 0) 0 else between(r, 0.24, cluster_spread);
+                var shape = spec;
+                shape.color = if (i % 3 == 0) 0x9e7749 else spec.color;
+                stalked(sink, r, around(angle, d), angle, shape, size * between(r, 0.84, 1.12));
+            }
+        },
+        .puffballs => {
+            for ([_]f32{ 0.19, 0.15, 0.10, 0.13, 0.075, 0.086 }, 0..) |size, i| {
+                const angle = yaw + @as(f32, @floatFromInt(i)) * 2.4 + between(r, -0.3, 0.3);
+                const root = around(angle, if (i == 0) 0 else between(r, 0.22, puffball_spread));
+                const radius = size * between(r, 0.88, 1.12);
+                stand(sink, root);
+                crown(sink, r, root.add(v(0, radius * 0.64, 0)), angle, radius, radius * 0.89, 0.72, 1, if (i == 0) 0xb8a17f else 0xd1bd96, false);
+            }
+        },
+        .shelf_fungus => {
+            stand(sink, v(0, 0, 0));
+            stem(sink, r, v(0, 0, 0), v(0.04, 0.78, 0.02), yaw, 0.18, 0x634638);
+            for ([_]f32{ 0.22, 0.35, 0.51, 0.65 }, 0..) |height, i| {
+                const angle = yaw + @as(f32, @floatFromInt(i)) * 1.9 + between(r, -0.24, 0.24);
+                const radius = between(r, 0.27, 0.34) - height * 0.10;
+                const center = around(angle, radius * 0.72).add(v(0, height, 0));
+                crown(sink, r, center, angle, radius, radius * 0.32, 0.63, 1.26, if (i % 2 == 0) 0xa67548 else 0x8c573a, true);
+            }
+        },
+        else => unreachable,
+    }
+}
+
+fn around(angle: f32, distance: f32) V {
+    return v(@cos(angle) * distance, 0, @sin(angle) * distance);
+}
+
+fn stalked(sink: anytype, r: std.Random, root: V, yaw: f32, spec: Cap, scale: f32) void {
+    stand(sink, root);
+    const head = root.add(around(yaw, spec.sweep * scale)).add(v(0, spec.stalk * scale, 0));
+    const dome = spec.dome * scale * between(r, 0.88, 1.08);
+    stem(sink, r, root, head, yaw, spec.stem * scale, Part.fungus_stalk.pigment());
+    crown(sink, r, head, yaw, spec.radius * scale * between(r, 0.94, 1.05), dome, spec.shoulder, 1, spec.color, true);
+}
+
+const sides = 12;
+const Ring = [sides]V;
+const Sectors = [sides]V;
+
+fn sectors(r: std.Random, yaw: f32, stretch: f32) Sectors {
+    var result: Sectors = undefined;
+    const forward = around(yaw, 1);
+    const across = around(yaw + std.math.pi / 2.0, 1);
+    for (&result, 0..) |*point, i| {
+        const angle = tau * (@as(f32, @floatFromInt(i)) + between(r, -0.15, 0.15)) / sides;
+        const bulge = between(r, 0.92, 1.05);
+        point.* = forward.scale(@cos(angle) * bulge).add(across.scale(@sin(angle) * bulge * stretch));
+        point.y = between(r, -0.12, 0.12);
+    }
+    return result;
+}
+
+fn ring(points: Sectors, center: V, radius: f32, ripple: f32) Ring {
+    var result: Ring = undefined;
+    for (&result, points) |*point, edge| point.* = center.add(v(edge.x * radius, edge.y * ripple, edge.z * radius));
+    return result;
+}
+
+fn stem(sink: anytype, r: std.Random, root: V, head: V, yaw: f32, radius: f32, color: u24) void {
+    const points = sectors(r, yaw, 0.96);
+    const rise = head.subtract(root);
+    const heel = ring(points, root.add(v(0, -0.055, 0)), radius * 1.38, 0);
+    const ankle = ring(points, root.add(v(0, rise.y * 0.18, 0)), radius, radius * 0.3);
+    const waist = ring(points, root.add(v(rise.x * 0.38, rise.y * 0.65, rise.z * 0.38)), radius * 0.73, radius);
+    const neck = ring(points, head, radius * 0.97, 0);
+    const skin = wardrobe.hexColor(color, 255);
+    band(sink, r, .fungus_stalk, tint(skin, 0.68), heel, ankle, false);
+    band(sink, r, .fungus_stalk, skin, ankle, waist, false);
+    band(sink, r, .fungus_stalk, tint(skin, 1.07), waist, neck, false);
+    fan(sink, r, .fungus_stalk, skin, neck, head, true);
+    fan(sink, r, .fungus_stalk, skin, heel, root.add(v(0, -0.055, 0)), false);
+}
+
+fn crown(sink: anytype, r: std.Random, center: V, yaw: f32, radius: f32, dome: f32, shoulder: f32, stretch: f32, color: u24, gilled: bool) void {
+    const points = sectors(r, yaw + 0.2, stretch);
+    const skirt: f32 = if (gilled) 0.36 else 0.92;
+    const underside = center.add(v(0, -dome * skirt, 0));
+    const inner = ring(points, underside.add(v(0, dome * 0.1, 0)), radius * (if (gilled) @as(f32, 0.24) else 0.68), dome * 0.55);
+    const rim = ring(points, center, radius, dome);
+    const lip = ring(points, center.add(v(0, dome * 0.23, 0)), radius * 0.98, dome);
+    const slope = ring(points, center.add(around(yaw, radius * 0.08)).add(v(0, dome * 0.82, 0)), radius * shoulder, dome * 0.45);
+    const peak = center.add(around(yaw, radius * 0.18)).add(v(0, dome, 0));
+    const skin = wardrobe.hexColor(color, 255);
+    const lining: Part = if (gilled) .fungus_gills else .fungus_cap;
+    const pale = if (gilled) lining.color() else skin;
+    fan(sink, r, lining, tint(pale, 0.71), inner, underside, false);
+    band(sink, r, lining, tint(pale, 0.83), inner, rim, gilled);
+    band(sink, r, lining, pale, rim, lip, false);
+    band(sink, r, .fungus_cap, tint(skin, 0.89), lip, slope, false);
+    fan(sink, r, .fungus_cap, tint(skin, 1.07), slope, peak, true);
+}
+
+fn band(sink: anytype, r: std.Random, part: Part, color: rl.Color, low: Ring, high: Ring, gills: bool) void {
+    for (0..sides) |i| {
+        const j = (i + 1) % sides;
+        const shade = tint(color, between(r, 0.88, 1.10));
+        sink.face(part, low[i], low[j], high[j], shade);
+        sink.face(part, low[i], high[j], high[i], if (gills) tint(shade, 0.72) else shade);
+    }
+}
+
+fn fan(sink: anytype, r: std.Random, part: Part, color: rl.Color, edge: Ring, pivot: V, top: bool) void {
+    for (0..sides) |i| {
+        const a = edge[i];
+        const b = edge[(i + 1) % sides];
+        sink.face(part, pivot, if (top) a else b, if (top) b else a, tint(color, between(r, 0.92, 1.10)));
+    }
+}
+
+test "mushroom silhouettes stay within placement bounds across seeds" {
+    const Measure = struct {
+        height: f32 = 0,
+        reach: f32 = 0,
+        min_area: f32 = 1,
+
+        pub fn face(m: *@This(), _: Part, a: V, b: V, c: V, _: rl.Color) void {
+            for ([_]V{ a, b, c }) |p| {
+                m.height = @max(m.height, p.y);
+                m.reach = @max(m.reach, @sqrt(p.x * p.x + p.z * p.z));
+            }
+            const cross = rl.math.vector3CrossProduct(b.subtract(a), c.subtract(a));
+            m.min_area = @min(m.min_area, rl.math.vector3Length(cross));
+        }
+    };
+    for ([_]Kind{ .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap }) |kind| {
+        const limit = extents(kind);
+        for (0..128) |seed| {
+            var prng = std.Random.DefaultPrng.init(seed);
+            var m = Measure{};
+            build(kind, prng.random(), &m);
+            errdefer std.debug.print("{s} seed {d}, height {d:.4}/{d:.4}, reach {d:.4}/{d:.4}, smallest facet {d:.8}\n", .{ @tagName(kind), seed, m.height, limit.height, m.reach, limit.reach, m.min_area });
+            try std.testing.expect(m.height > limit.height * 0.55 and m.height <= limit.height);
+            try std.testing.expect(m.reach <= limit.reach);
+            try std.testing.expect(m.min_area > 0.000005);
+        }
+    }
+}
