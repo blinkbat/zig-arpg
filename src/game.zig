@@ -129,7 +129,7 @@ const quake_reach: f32 = 12;
 const shake_decay: f32 = 4.2;
 const quake_during = combat.quake_during;
 const hurt_flash: f32 = 0.45;
-const dazzle_time: f32 = 0.9;
+const dazzle_time: f32 = 2.4;
 const beacon_range = [2]f32{ 12, 14 };
 const mote_rate: f32 = 34;
 const covered_dazzle: f32 = 0.4;
@@ -150,7 +150,6 @@ const arrow_sparks = Sparks{ .count = 5, .power = 0.42 };
 const bolt_sparks = Sparks{ .count = 8, .power = 0.5 };
 const spine_launch_sparks = Sparks{ .count = 6, .power = 0.39 };
 const spine_cover_sparks = Sparks{ .count = 7, .power = 0.52 };
-const clink_sparks = Sparks{ .count = 12, .power = 0.9 };
 const spine_hit_sparks = Sparks{ .count = 5, .power = 0.47 };
 
 const BowShot = projectiles.BowShot;
@@ -259,7 +258,7 @@ const BodyContacts = struct {
             it.bodies = null;
         }) {
             const foe = &it.foes[it.foe];
-            if (foe.hp == 0 or foe.tune().anchored) continue;
+            if (foe.hp == 0 or foe.tune().anchored or foe.diving()) continue;
             if (it.bodies == null) it.bodies = foe.contacts();
             while (it.bodies.?.next()) |body| {
                 if (@abs(it.at.y - body.pos.y) < body_height) return .{ .pos = body.pos, .reach = it.radius + body.radius - arena.touch_eps };
@@ -535,7 +534,6 @@ pub const CurrentAction = struct {
     parry_spent: bool = false,
     struck: std.StaticBitSet(foe_slots) = .initEmpty(),
     struck_vines: std.StaticBitSet(cave_capacity) = .initEmpty(),
-    clinked: bool = false,
     bridge_chop: ?usize = null,
 };
 
@@ -576,6 +574,8 @@ pub const Game = struct {
     crystals: std.BoundedArray(rest_model.Crystal, crystal_capacity) = .{},
     caves: std.BoundedArray(Cave, cave_capacity) = .{},
     cave_request: ?usize = null,
+    crossing: ?struct { gate: usize, from: V, to: V, age: f32 = 0 } = null,
+    fog_grace: f32 = 0,
     script: @import("script.zig").Runtime = .{},
     resting: ?rest_model.Rest = null,
     respawn: ?Respawn = null,
@@ -661,8 +661,8 @@ pub const Game = struct {
 
     fn attackGear(g: *const Game) AttackGear {
         const right = g.traveler.loadout.wielded(.right);
-        if (right) |item| if (item != .buckler) return .{ .item = item };
-        if (g.traveler.loadout.wielded(.left)) |item| return .{ .item = item, .left = !item.twoHanded() and item != .buckler };
+        if (right) |item| if (item.attack() != null) return .{ .item = item };
+        if (g.traveler.loadout.wielded(.left)) |item| return .{ .item = item, .left = !item.twoHanded() and item.attack() != null };
         return .{ .item = right orelse .empty };
     }
 
@@ -685,7 +685,7 @@ pub const Game = struct {
     }
 
     fn canSwapEquipment(g: *const Game) bool {
-        return g.current.action == .idle and g.climb == null;
+        return g.current.action == .idle and g.climb == null and g.crossing == null;
     }
 
     pub fn configuredLoadout(g: *const Game) progression.Loadout {
@@ -970,6 +970,8 @@ pub const Game = struct {
     pub fn reset(g: *Game, area: *arena.Arena) void {
         area.restoreBridgeFalls(&.{});
         area.resetGates();
+        area.resetFogDoors();
+        area.resetLadders();
         area.resetBoulders();
         g.enterLoadedMap(area);
     }
@@ -1045,12 +1047,15 @@ pub const Game = struct {
         if (g.state != .playing) return;
         const hour = @import("vision.zig").hourOf(phase);
         var pending = g.pending_foes.iterator(.{});
+        var placed = false;
         while (pending.next()) |i| {
             const spawn = area.spawns()[i];
             if (spawn.time.weight(hour) == 0 or !g.spawnOutsideView(spawn.pos.x, spawn.pos.z)) continue;
             g.placeLiveFoe(i, spawn, area);
             g.pending_foes.unset(i);
+            placed = true;
         }
+        if (placed) g.seatBud(area);
         inline for (comptime std.enums.values(Wildlife)) |kind| {
             const name = @tagName(kind);
             const waiting = &@field(g, "pending_" ++ name);
@@ -1245,6 +1250,7 @@ pub const Game = struct {
         r.renewed = true;
         g.replenish();
         g.traveler.ailments = .{};
+        area.resetFogDoors();
         g.mendBoulders(area);
         g.returnFoes(area);
     }
@@ -1258,6 +1264,7 @@ pub const Game = struct {
             if (g.items.constSlice()[i].dropped) _ = g.items.swapRemove(i);
         }
         g.placeLiveFoes(area);
+        g.seatBud(area);
     }
 
     fn advanceRest(g: *Game, input: Input, area: *arena.Arena) void {
@@ -1282,6 +1289,7 @@ pub const Game = struct {
     }
 
     pub fn rise(g: *Game, area: *arena.Arena) void {
+        area.resetFogDoors();
         g.mendBoulders(area);
         const initial = Respawn.start(area);
         const spot = (if (g.respawn) |saved| saved.clear(area) else null) orelse
@@ -1304,12 +1312,16 @@ pub const Game = struct {
 
     pub fn localBud(g: *const Game) ?soul_bud.Bud {
         const bud = g.traveler.bud orelse return null;
-        return if (bud.isOn(g.map_name)) bud else null;
+        return if (!bud.waiting and bud.isOn(g.map_name)) bud else null;
     }
 
     pub fn seatBud(g: *Game, area: *const arena.Arena) void {
-        const bud = g.localBud() orelse return;
-        if (soul_bud.seat(area, bud.pos)) |pos| g.traveler.bud.?.pos = pos;
+        const bud = if (g.traveler.bud) |*b| b else return;
+        if (!bud.isOn(g.map_name)) return;
+        const spot = soul_bud.seat(area, &g.foes, bud.pos);
+        if (bud.waiting or spot == null) bud.born = g.time;
+        bud.waiting = spot == null;
+        if (spot) |pos| bud.pos = pos;
     }
 
     const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .fading_bud, .drop_luck, .birds, .rats, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .fx, .script };
@@ -1383,6 +1395,13 @@ pub const Game = struct {
             .cave => |i| g.cave_request = i,
             .inspect_vines => g.think(&@import("script.zig").vines_thought),
             .gate => |i| area.openGate(i),
+            .fog_door => |pass| {
+                g.crossing = .{ .gate = pass.gate, .from = g.pos, .to = pass.to };
+                g.face = calc.dirXZ(g.pos, pass.to);
+                g.velocity = zero;
+                g.guard = false;
+                g.queue.clear();
+            },
             .ladder => |climb| {
                 g.climb = climb;
                 g.velocity = zero;
@@ -1392,8 +1411,14 @@ pub const Game = struct {
                 g.face = v(ladder.dx, 0, ladder.dz);
             },
             .inspect_gate => g.think(&@import("script.zig").gate_thought),
+            .drop_ladder => |i| {
+                const ladder = area.groundMap().ladders.constSlice()[i];
+                g.velocity = zero;
+                g.face = v(-ladder.dx, 0, -ladder.dz);
+                area.dropLadder(i);
+            },
             .bridge => |i| {
-                if (g.weapon().scaling() == null) return g.think(&@import("script.zig").bridge_thought);
+                if (g.weapon().attack() == null) return g.think(&@import("script.zig").bridge_thought);
                 g.queue.clear();
                 g.velocity = zero;
                 g.face = faceToward(g.pos, area.bridges()[i].root, g.face);
@@ -1501,8 +1526,25 @@ pub const Game = struct {
         if (g.canSwapEquipment()) if (g.pending_loadout) |loadout| g.editLoadout(loadout);
         g.landImpacts(landings, area);
         g.feel.expireFeedback();
-        drift(&g.pos, &g.velocity, 10, area, g);
+        if (g.crossing == null) drift(&g.pos, &g.velocity, 10, area, g);
         g.settleFoes(area);
+        countDown(&g.fog_grace);
+        if (g.crossing) |*pass| {
+            pass.age += tick;
+            const duration = distXZ(pass.from, pass.to) / 2.65;
+            g.pos = rl.math.vector3Lerp(pass.from, pass.to, calc.ease(pass.age, 0, duration));
+            step.walking = true;
+            g.advanceProjectiles(step.before, area, true);
+            g.advanceFoes(area);
+            if (pass.age >= duration) {
+                const mist = area.gates()[pass.gate].fog.?.mist;
+                if (mist.boss) |boss| area.sealDoors(boss);
+                g.crossing = null;
+                g.fog_grace = 0.35;
+            }
+            return;
+        }
+
         g.kindleCrystals();
         if (!g.advanceUpright(input, &step, area)) return;
         if (!g.sufferAilments(area)) return;
@@ -1528,7 +1570,7 @@ pub const Game = struct {
     }
 
     fn finishMotion(g: *Game, step: *const Step, area: *arena.Arena) void {
-        if (g.climb == null) {
+        if (g.climb == null and g.crossing == null) {
             area.settle(&g.pos, &g.fall, tick);
             g.restoreBody(area);
         }
@@ -1555,16 +1597,20 @@ pub const Game = struct {
 
     fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
         area.advanceGates(tick);
+        _ = area.advanceLadders(tick);
         const bridge_landings = area.advanceBridges(tick);
         var occupied_ladders = arena.OccupiedLadders.initEmpty();
-        if (area.dropBoulders().len != 0 and area.groundMap().ladders.len != 0) {
+        if (area.groundMap().ladders.len != 0 and area.hasPendingBoulders()) {
             if (g.climb) |climb| occupied_ladders.set(climb.ladder);
             for (&g.foes) |*foe| if (foe.climb) |climb| {
                 occupied_ladders.set(climb.ladder);
             };
         }
         const boulder_landings = area.advanceBouldersWithClimbers(if (g.state == .playing) g.pos else null, occupied_ladders, tick);
-        if (boulder_landings.count() != 0 or bridge_landings.count() != 0) g.seatBud(area);
+        if (g.traveler.bud) |*bud| {
+            const retry = bud.waiting and g.time - bud.born >= soul_bud.grow_time;
+            if (retry or boulder_landings.count() != 0 or bridge_landings.count() != 0) g.seatBud(area);
+        }
         var remaining = g.items.len;
         while (remaining > 0) {
             remaining -= 1;
@@ -1657,6 +1703,7 @@ pub const Game = struct {
                 if (f.hp == 0) if (f.lantern_motion) |*m| m.follow(f);
                 continue;
             }
+            if (f.diving()) continue;
             drift(&f.pos, &f.velocity, 8, area, null);
             if (!f.tune().sac and f.climb == null) area.settle(&f.pos, &f.fall, tick);
         }
@@ -1732,7 +1779,7 @@ pub const Game = struct {
     fn advanceInteraction(g: *Game, input: Input, area: *arena.Arena, map: ?*const @import("world.zig").World) bool {
         if (input.interact and g.climb == null) {
             g.interact(area, map);
-            if (g.climb != null) return false;
+            if (g.climb != null or g.crossing != null) return false;
         }
         return g.resting == null and g.cave_request == null and !g.script.active and g.script.wake == null;
     }
@@ -1791,12 +1838,14 @@ pub const Game = struct {
             request = .swing;
             charge_source = .off_hand;
         };
-        if (request == .swing or request == .heavy) request = switch (gear.item) {
-            .sword, .mace, .poleaxe, .spear => request,
-            .bow => if (request == .heavy) .charged_shot else .quick_shot,
-            .wand, .staff => .cast,
-            .buckler, .empty => .idle,
-        };
+        if (request == .swing or request == .heavy) {
+            const attack = gear.item.attack() orelse return .idle;
+            request = switch (attack.kind) {
+                .melee => request,
+                .bow => if (request == .heavy) .charged_shot else .quick_shot,
+                .spell => .cast,
+            };
+        }
         if (request == .idle or (request == .parry and g.climb != null)) return request;
         g.queue.action = request;
         g.queue.charge = if (request == .charged_shot or request == .cast)
@@ -1917,7 +1966,7 @@ pub const Game = struct {
             g.advanceFoe(f, area);
             if (g.state != .playing) return;
             if (f.hp == 0) continue;
-            if (was_burrowing or f.burrowing()) f.splash_distance = 0 else g.wadeSplash(&f.splash_distance, from, f.pos, area);
+            if (was_burrowing or f.burrowing() or f.diving()) f.splash_distance = 0 else g.wadeSplash(&f.splash_distance, from, f.pos, area);
             g.paceFoe(f, from, stride, area);
             g.spaceFoe(i, area, &blockers);
             enemy_close = enemy_close or (!g.traveler.tips.dodge.seen and g.threatens(f, area));
@@ -1935,7 +1984,7 @@ pub const Game = struct {
         if (f.fall != 0) {
             f.mucus_tail = null;
         } else if (striding and f.dripDue(distXZ(from, f.pos))) {
-            const trail = offset(f.pos, f.face, -0.70 * spitter.scale);
+            const trail = offset(f.pos, f.face, -spitter.trail_offset);
             f.mucus_tail = if (sameLevel(f.pos, area.grounded(trail))) g.fx.mucus(f.mucus_tail, trail, f.face, spitter.scale, f.tune().fluid, g.time, area) else null;
             f.drip_distance = spitter.trail_spacing;
         }
@@ -1943,18 +1992,18 @@ pub const Game = struct {
 
     fn spaceFoe(g: *Game, i: usize, area: *arena.Arena, blockers: *Blockers) void {
         const f = &g.foes[i];
-        if (f.hatch > 0 or f.buried()) return;
+        if (f.hatch > 0 or f.buried() or f.diving()) return;
         const rule = f.tune();
-        const max_spacing = foeSpacing(rule.girth, max_foe_girth);
+        const max_spacing = foeSpacing(f.girth(), max_foe_girth);
         const jointed = f.centipede_motion != null or rule.anchored;
         for (g.foes[0..i]) |*other| {
-            if (other.hp == 0 or other.hatch > 0 or other.buried()) continue;
+            if (other.hp == 0 or other.hatch > 0 or other.buried() or other.diving()) continue;
             const other_jointed = other.centipede_motion != null or other.tune().anchored;
             if (jointed and other_jointed) continue;
-            if (!jointed and !other_jointed and
+            if (!jointed and !other_jointed and other.toad_build.size <= 1 and
                 (@abs(f.pos.x - other.pos.x) >= max_spacing or @abs(f.pos.z - other.pos.z) >= max_spacing)) continue;
             const their_rule = other.tune();
-            const spacing = foeSpacing(rule.girth, their_rule.girth);
+            const spacing = foeSpacing(f.girth(), other.girth());
             if (jointed) {
                 if (other.climb == null) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.sac, area, null);
             } else if (other_jointed) {
@@ -1964,11 +2013,14 @@ pub const Game = struct {
                 separate(&f.pos, &other.pos, spacing, share, rule.sac, their_rule.sac, area, null);
             }
         }
-        if (g.slipsThroughFoes()) return;
+        if (g.crossing != null or g.slipsThroughFoes()) return;
         if (jointed) {
             if (g.climb == null) blockers.keepClear(f, &g.pos, g.bodyRadius(), false, area, g);
         } else if (separationShare(f.climb, g.climb, 0.78)) |share| {
-            separate(&f.pos, &g.pos, g.bodyRadius() + rule.girth, share, rule.sac, false, area, g);
+            const spacing = g.bodyRadius() + f.girth();
+            const landing = f.kind == .great_twinned_toad and f.state == .recover and f.toadMove() == .slam;
+            const gap = if (landing) @min(spacing, distXZ(f.pos, g.pos) + 7 * tick) else spacing;
+            separate(&f.pos, &g.pos, gap, if (landing and g.climb == null) 0.25 else share, rule.sac, false, area, g);
         }
     }
 
@@ -2123,7 +2175,6 @@ pub const Game = struct {
                         if (f.hp == 0 or g.current.struck.isSet(i)) continue;
                         var bodies = f.contacts();
                         var landed: ?Contact = null;
-                        var clink: ?V = null;
                         while (bodies.next()) |body| {
                             const hit = if (blade) |edge|
                                 edge.touches(body.pos, body.radius, body.span, area)
@@ -2131,14 +2182,12 @@ pub const Game = struct {
                                 body.withinBodyAt(g.pos.y) and
                                     torsoStrike(g.pos, g.face, body.pos, reach + body.radius - arena.actor_radius, swing_arc, area);
                             if (!hit) continue;
-                            if (f.coveredContact(g.pos, body)) {
-                                clink = clink orelse body.pos;
-                            } else if (landed == null or (body.part == .weak and landed.?.part != .weak)) {
+                            if (landed == null or (body.part == .weak and landed.?.part != .weak)) {
                                 landed = body;
                                 if (body.span == null) break;
                             }
                         }
-                        if (landed) |body| g.strike(i, g.current.action, body, area) else if (clink) |stone| g.clinkOff(stone);
+                        if (landed) |body| g.strike(i, g.current.action, body, area);
                     }
                     if (g.current.weapon == .sword or g.current.weapon == .poleaxe) g.cutVines(heavy, area);
                 }
@@ -2216,6 +2265,12 @@ pub const Game = struct {
         }
         const weakness = if (contact.part == .weak) f.weakness() else 1;
         f.wound(@intFromFloat(@round(@as(f32, @floatFromInt(damage)) * weakness)));
+        if (f.kind == .great_twinned_toad and (f.state == .idle or f.state == .returning)) {
+            f.state = .chase;
+            f.pursuit = .{};
+            f.return_left = 0;
+            f.outside_time = 0;
+        }
         if (f.lantern_motion) |*m| m.flinch(weakness > 1);
         f.velocity = offset(f.velocity, direction, effect.knockback * t.knockback_scale);
         f.climb = null;
@@ -2253,14 +2308,6 @@ pub const Game = struct {
         });
     }
 
-    fn clinkOff(g: *Game, stone: V) void {
-        if (g.current.clinked) return;
-        g.current.clinked = true;
-        const toward = calc.dirXZ(g.pos, stone);
-        g.sparksAt(offset(g.pos, toward, 0.9).add(v(0, torso_y, 0)), toward.negate(), clink_sparks);
-        g.jolt(.{ .shake = 0.08, .low = 0.15, .high = 0.4 });
-    }
-
     fn sparksAt(g: *Game, at: V, dir: V, sparks: Sparks) void {
         g.fx.burstAt(.spark, at, dir, sparks.count, sparks.power);
     }
@@ -2274,7 +2321,7 @@ pub const Game = struct {
     }
 
     fn advanceHazards(g: *Game, area: *arena.Arena, can_hit: bool) void {
-        const hero: ?hazard_model.Target = if (can_hit and g.state == .playing) .{
+        const hero: ?hazard_model.Target = if (can_hit and g.state == .playing and !g.fogProtected()) .{
             .pos = g.pos,
             .radius = g.bodyRadius(),
             .vulnerable = g.vulnerable(),
@@ -2416,6 +2463,14 @@ pub const Game = struct {
             g.fx.burst(if (f.tune().fluid == .blood) .ember else fx.fluidKind(f.tune().fluid), f.pos, zero, 12, 0.85);
         }
         if (f.kind == .mother_lantern) g.forsake(f, true, area);
+        for (area.gates()) |gate| {
+            const door = gate.fog orelse continue;
+            const slot = door.mist.boss orelse continue;
+            if (&g.foes[slot] == f) {
+                area.clearDoors(slot);
+                break;
+            }
+        }
     }
 
     pub fn wadingAt(pos: V, area: *const arena.Arena) ?arena.terrain.Ground.Shallows {
@@ -2505,7 +2560,6 @@ pub const Game = struct {
             if (foe.hp == 0 or newborn.isSet(i) or (hit == .slam and foe == hit.slam.source)) continue;
             var bodies = foe.contacts();
             while (bodies.next()) |body| {
-                if (body.isCover()) continue;
                 const reaches = switch (hit) {
                     .gas => |cloud| cloud.covers(body.pos, area),
                     .slam => |slam| slamReaches(slam.impact, origin, body.pos, body.radius, area),
@@ -2581,9 +2635,8 @@ pub const Game = struct {
         if (g.localBud()) |bud| g.fading_bud = soul_bud.Fade.start(bud, g.time, false);
         g.traveler.bud = null;
         if (g.traveler.souls > 0) {
-            if (soul_bud.seat(area, g.pos)) |pos| {
-                g.traveler.bud = .{ .pos = pos, .souls = g.traveler.souls, .map = g.map_name, .born = g.time };
-            }
+            g.traveler.bud = .{ .pos = g.pos, .souls = g.traveler.souls, .map = g.map_name, .born = g.time };
+            g.seatBud(area);
             g.traveler.souls = 0;
         }
         g.state = .dead;
@@ -2676,12 +2729,20 @@ pub const Game = struct {
                     }
                     return;
                 };
+                if (f.kind == .great_twinned_toad) return @import("toad_ai.zig").pursue(f, goal, area, g.luck.random(), &g.fx);
                 if (t.sac) return foe_ai.flyBloat(f, goal, g.pos, area, g.luck.random(), &g.fx);
                 if (f.centipede_motion != null) return centipede_ai.pursue(f, goal, g.pos, area, g.luck.random());
                 foe_ai.groundChase(f, goal, g.pos, distance, area, g.luck.random(), &g.fx, g.time);
             },
             .windup => {
                 if (f.kind == .twinned_centipede) return g.centipedeStrike(f, area);
+                if (f.kind == .great_twinned_toad) {
+                    const outcome = @import("toad_ai.zig").strike(f, g.prey(), area, &g.fx);
+                    if (outcome.tremor) |tremor| g.groundImpact(tremor.at, tremor.strength, tremor.duration);
+                    if (outcome.hit) |hit| g.receiveFoeHit(f, hit, area);
+                    if (f.state != .windup or f.timer <= 0) f.finishWindup(f.attack());
+                    return;
+                }
                 const before = f.attackProgress();
                 foe_ai.advanceWindup(f, g.pos, before, g.time, area);
                 const b = f.attack();
@@ -2735,7 +2796,7 @@ pub const Game = struct {
         if (outcome.quit) g.forsake(f, false, area);
         if (outcome.spit) |from| g.hazards.spit(from, g.pos, calc.between(g.luck.random(), 0, std.math.tau), f.fitting);
         if (outcome.brood != 0) g.bear(f, outcome.brood, area);
-        if (outcome.threads) g.hazards.hang(g.pos, thread_volley, .{ .pos = f.pos, .radius = mother_lantern.hole_radius + arena.actor_radius }, area, g.luck.random());
+        if (outcome.threads) g.hangThreads(f, area);
         if (outcome.flash) {
             g.sufferFlash(f, area);
             if (f.lantern_motion.?.fury) g.crackRocks(f, area);
@@ -2748,6 +2809,10 @@ pub const Game = struct {
 
     pub const thread_volley = 4;
 
+    pub fn hangThreads(g: *Game, f: *const Foe, area: *arena.Arena) void {
+        g.hazards.hang(g.pos, thread_volley, .{ .pos = f.pos, .radius = mother_lantern.hole_radius + arena.actor_radius, .fitting = f.fitting }, area, g.luck.random());
+    }
+
     // Earth crumbles under its claws, then it lands with a slap and shakes the slime off.
     fn shedHatching(g: *Game, f: *const Foe, before: f32, after: f32) void {
         const rim = offset(f.pos, f.face, -0.45);
@@ -2759,7 +2824,7 @@ pub const Game = struct {
         if (before < larva.shake_at and after >= larva.shake_at) g.fx.burstAt(.hemolymph, f.pos.add(v(0, 0.35, 0)), zero, 14, 0.9);
     }
 
-    // Larvae climb over the rim of her hole on the hero's side, clear of her slabs, the rocks and the hero.
+    // Larvae climb over the rim of her hole on the hero's side, clear of rocks and the hero.
     fn bear(g: *Game, mother: *const Foe, count: u8, area: *arena.Arena) void {
         const berths = 12;
         const girth = tuning(.larva).girth;
@@ -2772,7 +2837,7 @@ pub const Game = struct {
             const angle = middle + std.math.tau / @as(f32, berths) * (if (i % 2 == 0) aside else -aside);
             const out = calc.heading(angle, 0);
             const at = area.walkingPoint(offset(mother.pos, out, mother_lantern.hole_radius + girth + 0.15));
-            if (!area.fitsAt(at, girth) or distXZ(at, g.pos) < girth + arena.actor_radius + 0.3 or mother.lantern_motion.?.slabNear(mother, at, girth)) continue;
+            if (!area.fitsAt(at, girth) or distXZ(at, g.pos) < girth + arena.actor_radius + 0.3) continue;
             const slot = g.vacantSlot(mother) orelse return;
             const foe = &g.foes[slot];
             foe.* = .spawn(.larva, at);
@@ -2805,7 +2870,7 @@ pub const Game = struct {
         }
         var hit = lit.iterator(.{});
         while (hit.next()) |i| {
-            const breakage = area.crackBoulder(i);
+            const breakage = area.crackBoulderFrom(i, mother.fitting);
             const box = area.dropBoulders()[i].prop.box;
             const foot = v(box.x, box.bottom, box.z);
             const middle = v(box.x, std.math.lerp(box.bottom, box.top, 0.6), box.z);
@@ -2823,6 +2888,7 @@ pub const Game = struct {
     }
 
     fn sufferFlash(g: *Game, f: *const Foe, area: *arena.Arena) void {
+        if (g.fogProtected()) return;
         const seen = g.state == .playing and lantern_ai.seesHero(f, g.pos, area);
         g.feel.dazzle = if (seen) 1 else covered_dazzle;
         g.jolt(.{ .shake = 0.3 * g.feel.dazzle, .low = 0.5 * g.feel.dazzle, .high = 0.6 * g.feel.dazzle });
@@ -2854,9 +2920,13 @@ pub const Game = struct {
         if (f.state != .windup or f.timer <= 0) f.finishWindup(f.attack());
     }
 
+    fn fogProtected(g: *const Game) bool {
+        return g.crossing != null or g.fog_grace > 0;
+    }
+
     fn vulnerable(g: *const Game) bool {
         const intangible = g.current.action == .roll and g.actionProgress() < hero_action.roll_recovery_start * g.traveler.stats.factor(.dodge_window);
-        return !intangible and g.feel.flash == 0 and g.traveler.last_stand_grace == 0;
+        return !intangible and !g.fogProtected() and g.feel.flash == 0 and g.traveler.last_stand_grace == 0;
     }
 
     fn slamReaches(slam: *const golem_model.SlamImpact, origin: V, target: V, radius: f32, area: *arena.Arena) bool {
@@ -3008,6 +3078,120 @@ pub const Game = struct {
         g.jolt(kick);
     }
 };
+
+test "fog doors block sight and combat both ways, seal on entry and clear only for their boss" {
+    var map = try world_file.parse(
+        \\version: 8
+        \\start: -0.85 0 90
+        \\at: fog_door 0 0 90 w=1.7 top=2.4 boss=8
+        \\at: mother_lantern -12 12 boss=4
+        \\at: mother_lantern 8 0 boss=8
+        \\at: fog_door 0 7 90 w=1.7 top=2.4 boss=8
+    );
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const near = g.pos;
+    const far = v(2, 0, 0);
+    const before = area.sightRevision();
+    try std.testing.expect(!g.vision.canSee(near, far, area));
+    try std.testing.expectEqual(@as(f32, 0), area.sight().sightCoverage(far, near));
+    try std.testing.expect(!lantern_ai.seesHero(&g.foes[1], near, area));
+    try std.testing.expect(!clearTorso(near, far, area) and !clearTorso(far, near, area));
+    try std.testing.expect(area.move(near, far).x < 0 and area.move(far, near).x > 0);
+    try std.testing.expect(g.reachable(area).? == .fog_door);
+    g.update(.{ .interact = true }, area);
+    advance(&g, ticksOf(0.35), .{}, area);
+    try std.testing.expect(g.crossing != null and g.pos.x > near.x and g.pos.x < 1);
+    try std.testing.expect(!g.vulnerable() and g.reachable(area) == null);
+    try std.testing.expect(!area.gates()[0].fog.?.mist.locked);
+    advance(&g, ticksOf(0.55), .{}, area);
+    try std.testing.expect(g.crossing == null and g.pos.x > 1);
+    try std.testing.expect(area.gates()[0].fog.?.mist.locked and area.gates()[1].fog.?.mist.locked);
+    g.pos = v(0.85, 0, 0);
+    try std.testing.expect(g.reachable(area) == null);
+    g.defeat(&g.foes[0], area);
+    try std.testing.expect(!area.gates()[0].fog.?.mist.cleared);
+    g.defeat(&g.foes[1], area);
+    try std.testing.expect(area.gates()[0].fog.?.mist.cleared and area.gates()[1].fog.?.mist.cleared);
+    try std.testing.expect(!before.eql(area.sightRevision()));
+    try std.testing.expect(g.vision.canSee(near, far, area));
+    try std.testing.expect(clearTorso(near, far, area));
+    try std.testing.expectApproxEqAbs(far.x, area.move(near, far).x, 0.001);
+    try std.testing.expect(area.fitsAt(v(0, 0, 1.7), arena.actor_radius));
+    area.advanceGates(0.5);
+    const fading = area.gates()[0].fog.?.mist.opacity;
+    try std.testing.expect(fading > 0 and fading < 1);
+    area.advanceGates(2);
+    try std.testing.expectEqual(@as(f32, 0), area.gates()[0].fog.?.mist.opacity);
+    const progress = area.layoutProgress();
+    _ = try @import("lighting.zig").Renderer.loadPlayableMap(null, &map, .{ .progress = &progress }, area);
+    try std.testing.expect(area.fitsAt(zero, arena.actor_radius));
+    try std.testing.expect(g.vision.canSee(near, far, area));
+    g.rise(area);
+    area.advanceGates(0.5);
+    const returning = area.gates()[0].fog.?.mist;
+    try std.testing.expect(!returning.locked and returning.opacity > 0 and returning.opacity < 1);
+    try std.testing.expect(g.reachable(area).? == .fog_door and !g.vision.canSee(near, far, area));
+}
+
+test "a burning puddle keeps aging without hurting the hero during a fog crossing" {
+    var map = try world_file.parse("version: 8\nat: fog_door 0 0 w=1.7 top=2.4\n");
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.pos = v(0, 0, -0.85);
+    g.traveler.hp = 1;
+    g.hazards.pool(g.pos, 0, .{});
+    g.hazards.burn = hazard_model.burn_interval - tick / 2;
+    g.update(.{ .interact = true }, area);
+    advance(&g, ticksOf(1), .{}, area);
+    try std.testing.expect(g.pos.z > 1 and g.crossing == null and g.state == .playing);
+    try std.testing.expect(g.hazards.puddles.constSlice()[0].age > 0.9 and g.hazards.burn == 0);
+}
+
+test "fog doors without a boss allow either approach but never walk through another obstacle" {
+    var map = try world_file.parse("version: 8\nat: fog_door 0 0 w=1.7 top=2.4\n");
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = Game.fresh(area);
+    defer g.deinit();
+    for ([_]f32{ -1, 1 }) |side| {
+        g.pos = v(0, 0, 0.85 * side);
+        g.update(.{ .interact = true }, area);
+        advance(&g, ticksOf(1), .{}, area);
+        try std.testing.expect(g.pos.z * side < -1 and !area.gates()[0].fog.?.mist.locked);
+    }
+    _ = try map.add(.{ .kind = .crate, .x = 0, .z = 1.24 });
+    try area.load(&map);
+    g.pos = v(0, 0, -0.85);
+    try std.testing.expect(g.reachable(area) == null);
+}
+
+test "a fog door is only its veil, sized by its width and height" {
+    var map = try world_file.parse("version: 8\nat: fog_door 0 0 w=0.8 top=1.5\nat: fog_door 0 10 w=3 top=4\n");
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    for (area.gates(), [_][2]f32{ .{ 0.8, 1.5 }, .{ 3, 4 } }) |gate, size| {
+        try std.testing.expectEqual(@as(usize, 0), gate.frame().len);
+        try std.testing.expectEqual(@as(usize, 1), gate.solids().len);
+        const veil = gate.panel().?;
+        try std.testing.expectEqual(size[0], veil.w);
+        try std.testing.expectApproxEqAbs(size[1], veil.top - veil.bottom, 0.0001);
+    }
+    try std.testing.expect(area.fitsAt(v(1.3, 0, 0), arena.actor_radius));
+    try std.testing.expect(!area.fitsAt(v(1.3, 0, 10), arena.actor_radius));
+}
 
 test "timed unit placements wait for their window and for the hero to leave" {
     const vision = @import("vision.zig");
@@ -3888,6 +4072,68 @@ test "a crystal bud returns souls once on interact without interrupting a swing"
     try std.testing.expect(g.traveler.bud == null and g.fading_bud.?.recovered);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(u16, 40), g.traveler.souls);
+}
+
+test "a crystal bud clears Mother Lantern and nearby foes on death and on rising" {
+    var map = world_file.World{ .start = .{ .x = 0, .z = 8 } };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .mother_lantern, .x = 0, .z = 0 });
+    _ = try map.add(.{ .kind = .golem, .x = 6, .z = 0 });
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    const boss = &g.foes[0];
+    const guard = &g.foes[1];
+    const home = guard.pos;
+    guard.pos = v(-2, 0, -2);
+    g.pos = boss.pos;
+    g.traveler.souls = 31;
+    g.die(area);
+    const nearby = g.localBud().?.pos;
+    try std.testing.expect(area.fitsAt(nearby, arena.actor_radius));
+    try std.testing.expect(distXZ(nearby, boss.pos) < 5);
+    for (g.foes[0..2]) |*foe| {
+        var bodies = foe.contacts();
+        while (bodies.next()) |body| {
+            const gap = if (foe == boss) soul_bud.reach + arena.actor_radius else arena.actor_radius;
+            try std.testing.expect(distXZ(nearby, body.pos) >= body.radius + gap);
+        }
+    }
+    g.rise(area);
+    guard.pos = v(-5, 0, 0);
+    g.pos = home;
+    g.traveler.souls = 19;
+    g.die(area);
+    try std.testing.expectEqual(home, g.localBud().?.pos);
+    g.rise(area);
+    const bud = g.localBud().?;
+    try std.testing.expectEqual(home, guard.pos);
+    try std.testing.expect(distXZ(home, bud.pos) >= guard.tune().girth + arena.actor_radius);
+    try std.testing.expect(distXZ(home, bud.pos) < 2.3);
+    g.pos = bud.pos;
+    g.update(.{ .interact = true }, area);
+    try std.testing.expectEqual(@as(u16, 19), g.traveler.souls);
+}
+
+test "a fully occupied floor holds the souls until the bud can grow" {
+    var map = world_file.World{ .floor_w = 8, .floor_d = 8, .start = .{ .x = 0, .z = 0 } };
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    for (0..16) |i| {
+        const x = @as(f32, @floatFromInt(i % 4)) * 2 - 3;
+        const z = @as(f32, @floatFromInt(i / 4)) * 2 - 3;
+        g.foes[i] = .spawn(.golem, v(x, 0, z));
+    }
+    g.traveler.souls = 14;
+    g.die(area);
+    try std.testing.expect(g.localBud() == null);
+    g.rise(area);
+    try std.testing.expectEqual(@as(u16, 14), g.localBud().?.souls);
+    try std.testing.expectEqual(zero, g.localBud().?.pos);
 }
 
 test "a later death replaces the bud on clear ground or clears it with no souls" {

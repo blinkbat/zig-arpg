@@ -13,6 +13,7 @@ const slime_model = @import("slime.zig");
 const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
 const lantern = @import("mother_lantern.zig");
+const toad = @import("great_twinned_toad.zig");
 const larva_model = @import("larva.zig");
 const rl = @import("raylib");
 
@@ -182,6 +183,7 @@ pub const Tuning = struct {
     knockback_scale: f32 = 1,
     drop_odds: ?u8 = null,
     anchored: bool = false,
+    boss: bool = false,
 };
 
 fn blowIndex(comptime E: type, blow: E) u8 {
@@ -247,9 +249,13 @@ fn tuningOf(kind: FoeKind) Tuning {
         .spine_spitter => .{ .hp = 11, .speed = 0.72, .cadence = 5.4, .souls = 20, .girth = 0.67 * spitter.scale, .fluid = .goo, .blows = &.{spine_blow} },
         .twinned_centipede => .{ .hp = 40, .speed = 5.3, .cadence = 6.7, .souls = 28, .girth = centipede.girth, .fluid = .hemolymph, .knockback_scale = 0, .blows = &Centipede.blows.values },
         .mother_lantern => .{
-            .hp = 340, .speed = 0, .cadence = 1, .souls = 0, .girth = lantern.hole_radius, .fluid = .luminous, .wound_scale = 5,
+            .hp = 240, .speed = 0, .cadence = 1, .souls = 0, .girth = lantern.hole_radius, .fluid = .luminous, .wound_scale = 5,
             .poise = 4, .resistance_per_stun = 0.125, .stun_drain = 0.08,
-            .knockback_scale = 0, .anchored = true, .blows = &Lantern.blows.values,
+            .knockback_scale = 0, .anchored = true, .boss = true, .blows = &Lantern.blows.values,
+        },
+        .great_twinned_toad => .{
+            .hp = 100, .speed = 3.55, .cadence = 1.94, .souls = 0, .girth = 1.94 * toad.scale,
+            .poise = 3, .knockback_scale = 0.12, .boss = true, .blows = &toad_blows.values,
         },
         .larva => .{ .hp = 4, .speed = 2.9, .cadence = 17, .souls = 4, .girth = 0.34 * larva_model.scale, .fluid = .hemolymph, .poise = 0.8, .blows = &.{
             .{ .trigger = 1.05, .reach = 1.25, .zone = .{ .arc = 0.35 }, .tell = 0.6, .recover = 0.7, .lunge = 2.6, .damage = 11 },
@@ -264,6 +270,11 @@ fn slimy(t: Tuning) Tuning {
     slime.fluid = .goo;
     return slime;
 }
+
+pub const toad_blows = std.EnumArray(toad.Move, Blow).init(.{
+    .lash = .{ .trigger = 4.95, .reach = toad.reach, .tell = 0.78, .recover = 0.86, .lunge = 0, .damage = 19, .cooldown = 1.55 },
+    .slam = .{ .trigger = 8.2, .reach = toad.slam_radius, .zone = .pillar, .tell = 1.28, .recover = 1.36, .lunge = 0, .damage = 34, .crushing = true, .cooldown = 3.25 },
+});
 
 const golem_speed: f32 = 1.6;
 
@@ -368,18 +379,6 @@ pub const Lantern = struct {
         return lantern.sideIndex(m.claw);
     }
 
-    pub fn slab(m: *const Lantern, f: *const Foe, i: usize) struct { pos: V, radius: f32 } {
-        const foot = lantern.slabFoot(i);
-        return .{ .pos = melee.worldPoint(f.pos, m.rooted, 0, foot.pos), .radius = foot.radius };
-    }
-
-    pub fn slabNear(m: *const Lantern, f: *const Foe, at: V, margin: f32) bool {
-        return for (0..lantern.slab_count) |i| {
-            const stone = m.slab(f, i);
-            if (distXZ(at, stone.pos) < stone.radius + margin) break true;
-        } else false;
-    }
-
     fn beat(f: *const Foe) lantern.Beat {
         if (f.slain) |age| return .{ .slain = age };
         return switch (f.state) {
@@ -420,7 +419,6 @@ pub const Lantern = struct {
         r.flare += 0.5 * kick;
         r.head = r.head.add(v(0, 0.12 * kick, -0.22 * kick));
         r.tail[2].y += 0.2 * kick;
-        lantern.keepOffSlabs(&r, lantern.turnOf(f.face, m.rooted));
         return r;
     }
 
@@ -471,19 +469,18 @@ pub const Lantern = struct {
     }
 
     const claw_samples = [_]f32{ 0.2, 0.55, 0.9 };
-    const max_contacts = 1 + lantern.slab_count + 1 + 2 * claw_samples.len + lantern.max_node_contacts;
+    const max_contacts = 1 + 1 + 2 * claw_samples.len + lantern.max_node_contacts;
 
     fn bodies(m: *const Lantern, f: *const Foe, out: *Contacts, mode: Contacts.Mode) void {
         const r = &m.rig;
         out.put(.{ .pos = f.pos, .radius = lantern.hole_radius, .span = .{ 0, lantern.column_height }, .mark = lantern.marks.lockPoint(f.pos) });
-        for (0..lantern.slab_count) |i| {
-            const stone = m.slab(f, i);
-            out.put(.{ .pos = stone.pos, .radius = stone.radius, .span = .{ 0, lantern.slab_height }, .mark = stone.pos.add(v(0, 0.5 * lantern.slab_height, 0)), .part = .slab });
-        }
         if (mode == .hard) return;
         if (mode == .all) {
             out.put(partAt(f, m.world(f, r.headFrame().point(v(0, 0.45, 0.25))), 0.85, .limb, false));
-            for (0..2) |side| for (claw_samples) |t| out.put(partAt(f, m.world(f, r.claw(side, t)), 0.28, .limb, false));
+            for (0..2) |side| {
+                const arm = r.armCurve(side);
+                for (claw_samples) |t| out.put(partAt(f, m.world(f, arm.claw(t)), 0.28, .limb, false));
+            }
         }
         const nodes = r.nodes();
         for (nodes.constSlice(), 0..) |node, i| {
@@ -501,7 +498,7 @@ pub const Lantern = struct {
 };
 
 pub const Contact = struct {
-    pub const Part = enum { body, limb, weak, slab };
+    pub const Part = enum { body, limb, weak };
     pos: V,
     radius: f32,
     // Heights above `pos`; null keeps each weapon's own range.
@@ -509,13 +506,6 @@ pub const Contact = struct {
     mark: ?V = null,
     part: Part = .body,
     solid: bool = true,
-
-    pub fn isCover(c: Contact) bool {
-        return switch (c.part) {
-            .slab => true,
-            .body, .limb, .weak => false,
-        };
-    }
 
     pub fn loose(c: Contact) bool {
         return c.part == .limb or c.part == .weak;
@@ -757,6 +747,9 @@ pub const Foe = struct {
     spine_pitch: f32 = 0,
     centipede_motion: ?Centipede = null,
     lantern_motion: ?Lantern = null,
+    toad_build: toad.Build = .{},
+    lash_aim: ?toad.Aim = null,
+    toad_recipe: @import("generation.zig").GreatTwinnedToad = .{},
     flight_choice: f32 = 0,
     flight_lift: f32 = 0,
     fall: f32 = 0,
@@ -783,6 +776,7 @@ pub const Foe = struct {
         var foe = spawn(s.kind, s.pos);
         foe.face = arena.facingOf(s.yaw);
         foe.fitting = s.fitting;
+        foe.toad_build = s.toad;
         return foe;
     }
 
@@ -790,6 +784,7 @@ pub const Foe = struct {
     pub fn initMotion(f: *Foe, area: *const arena.Arena) void {
         switch (f.kind) {
             .twinned_centipede => f.centipede_motion = .init(f, area),
+            .great_twinned_toad => f.toad_recipe = area.trunkRecipes().with(f.toad_build.style).great_twinned_toad,
             .mother_lantern => f.lantern_motion = .init(f),
             .pib, .slime, .slime_half, .slime_quarter, .regal_slime, .bloat, .golem, .spine_spitter, .larva => {},
         }
@@ -811,6 +806,7 @@ pub const Foe = struct {
             .twinned_centipede => centipede.corpse_hold,
             .mother_lantern => lantern.corpse_hold,
             .larva => larva_model.corpse_hold,
+            .great_twinned_toad => 0.65,
             .slime => slime_model.shudder_time,
             .bloat => 0,
         };
@@ -821,7 +817,7 @@ pub const Foe = struct {
             .slime => slime_model.sink_time,
             .twinned_centipede => centipede.fade_time,
             .mother_lantern => lantern.fade_time,
-            .pib, .golem, .spine_spitter, .larva, .bloat => corpse_fade,
+            .pib, .golem, .spine_spitter, .larva, .bloat, .great_twinned_toad => corpse_fade,
         };
     }
 
@@ -889,6 +885,11 @@ pub const Foe = struct {
             .twinned_centipede => centipede.marks,
             .mother_lantern => lantern.marks,
             .larva => larva_model.marks,
+            .great_twinned_toad => blk: {
+                const a = f.toadAction();
+                const size = f.toad_build.size;
+                break :blk .{ .bar = size * (2.96 * a.squat + a.bounce), .lock = size * (1.48 * a.squat + a.bounce) };
+            },
         };
     }
 
@@ -897,17 +898,29 @@ pub const Foe = struct {
     }
 
     pub fn contactsFor(f: *const Foe, mode: Contacts.Mode) Contacts {
+        return f.collectContacts(mode, f.buried());
+    }
+
+    pub fn placementContacts(f: *const Foe) Contacts {
+        return f.collectContacts(.all, false);
+    }
+
+    fn collectContacts(f: *const Foe, mode: Contacts.Mode, hidden: bool) Contacts {
         var out: Contacts = undefined;
         out.parts.len = 0;
         out.at = 0;
-        out.radius = f.tune().girth;
-        out.plain = if (f.buried() or f.lantern_motion != null) &.{} else if (f.centipede_motion) |*c| &c.body else (&f.pos)[0..1];
+        out.radius = f.girth();
+        out.plain = if (hidden or f.lantern_motion != null) &.{} else if (f.centipede_motion) |*c| &c.body else (&f.pos)[0..1];
         if (f.lantern_motion) |*m| m.bodies(f, &out, mode);
         return out;
     }
 
+    pub fn girth(f: *const Foe) f32 {
+        return f.tune().girth * (if (f.kind == .great_twinned_toad) f.toad_build.size else 1);
+    }
+
     pub fn ownBody(f: *const Foe) Contact {
-        return .{ .pos = f.pos, .radius = f.tune().girth };
+        return .{ .pos = f.pos, .radius = f.girth() };
     }
 
     pub fn weakness(f: *const Foe) f32 {
@@ -919,19 +932,6 @@ pub const Foe = struct {
         const open = lantern.timings.get(f.lanternMove()).opening orelse return 1;
         if (t < open.from or t >= open.until) return 1;
         return if (open.stuck) Lantern.stuck_damage else Lantern.soft_damage;
-    }
-
-    pub fn coveredContact(f: *const Foe, from: V, body: Contact) bool {
-        return body.isCover() or f.screens(from, body.pos);
-    }
-
-    pub fn screens(f: *const Foe, from: V, to: V) bool {
-        const m = if (f.lantern_motion) |*motion| motion else return false;
-        for (0..lantern.slab_count) |i| {
-            const stone = m.slab(f, i);
-            if (calc.segmentReachesXZ(from, to, stone.pos, 0.75 * stone.radius)) return true;
-        }
-        return false;
     }
 
     pub fn aimPoint(f: *const Foe, tail: bool) V {
@@ -991,8 +991,33 @@ pub const Foe = struct {
         };
     }
 
+    pub fn toadMove(f: *const Foe) toad.Move {
+        return @enumFromInt(f.blow);
+    }
+
+    pub fn diving(f: *const Foe) bool {
+        return f.hp != 0 and f.kind == .great_twinned_toad and f.state == .windup and f.toadMove() == .slam and f.attackProgress() > toad.launch;
+    }
+
+    fn toadAction(f: *const Foe) toad.Action {
+        if (f.slain) |age| return .{ .squat = 1 - 0.64 * calc.ease(age, 0, 0.42), .sleep = calc.ease(age, 0, 0.28) };
+        return switch (f.state) {
+            .idle => .{ .idle = f.idleBlend() },
+            .windup => .attack(f.toadMove(), f.attackProgress(), 0),
+            .recover => .attack(f.toadMove(), 1, f.recoverProgress()),
+            .stunned, .stagger => .{ .squat = 0.69, .lean = 0.3 },
+            .chase, .returning => .hop(f.stride),
+            else => .{},
+        };
+    }
+
+    pub fn toadPose(f: *const Foe, preview: bool) toad.Pose {
+        return .{ .pos = f.pos, .face = f.face, .recipe = f.toad_recipe, .build = f.toad_build, .aim = f.lash_aim, .fitting = f.fitting, .action = if (preview) null else f.toadAction() };
+    }
+
     pub fn swipe(f: *const Foe) ?FoeSwipe {
         if (f.hp == 0 or (f.kind == .mother_lantern and !f.lanternMove().armed())) return null;
+        if (f.kind == .great_twinned_toad and f.toadMove() != .lash) return null;
         const phase: @FieldType(FoeSwipe, "phase") = switch (f.state) {
             .windup => .windup,
             .recover => if (f.dash_recovery) return null else .recover,
@@ -1083,6 +1108,10 @@ pub const Foe = struct {
         f.pressure = pressure_time;
         f.stun = @min(f.stunThreshold(), f.stun + amount);
         if (f.stun < f.stunThreshold()) return;
+        if (f.kind == .great_twinned_toad) {
+            if (f.state == .windup) f.recharge[f.blow] = 0.5 * f.attack().cooldown;
+            f.stride = 0;
+        }
         f.state = .stunned;
         f.stun_duration_scale = duration_scale;
         f.climb = null;
@@ -1119,6 +1148,10 @@ pub const Foe = struct {
     }
 
     pub fn windUp(f: *Foe, blow: u8) void {
+        if (f.kind == .great_twinned_toad) {
+            f.stride = 0;
+            f.lash_aim = null;
+        }
         f.return_sweep = false;
         f.dash_recovery = false;
         f.landed = false;

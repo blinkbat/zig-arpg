@@ -13,11 +13,11 @@ pub const fire_range = 7.5;
 pub const MapRow = enum(u8) { footprint, span, axis, sight_footprint, sight_axis, trunk, brazier, pickup_light, crystal_light, firefly_light, glow_light, wake };
 pub const map_rows = @typeInfo(MapRow).@"enum".fields.len;
 
-// Below the rows, each tile's run of stones, then its run of fires, then the runs themselves, so a pixel reads only what can reach it.
+// Below the rows, each tile's run of stones, fires and floor sight blockers, then the runs themselves, so a pixel reads only what can reach it.
 pub const bin_tile: f32 = 2;
 pub const bin_tiles: usize = @intFromFloat(2 * terrain.half / bin_tile);
 pub const run_texels = bin_tiles * bin_tiles / 2;
-pub const BinTable = enum { stones, fires };
+pub const BinTable = enum { stones, fires, shadows };
 pub const bin_tables = @typeInfo(BinTable).@"enum".fields.len;
 
 pub fn binTable(binned: []f32, table: BinTable) []f32 {
@@ -45,6 +45,17 @@ fn blockSpan(box: arena.Block) TileSpan {
 
 fn fireSpan(fire: [4]f32) TileSpan {
     return tileSpan(fire[0], fire[2], fire_bin_reach, fire_bin_reach);
+}
+
+// A blocker shades a floor ray only within the sight source radius of it, along its own axes.
+fn sightBlockSpan(box: arena.Block) TileSpan {
+    const reach = arena.visibility.sight_source_radius * (@abs(box.turn.c) + @abs(box.turn.s));
+    return tileSpan(box.x, box.z, box.extentX() + reach, box.extentZ() + reach);
+}
+
+fn trunkSpan(trunk: [4]f32) TileSpan {
+    const reach = trunk[2] + arena.visibility.sight_source_radius;
+    return tileSpan(trunk[0], trunk[1], reach, reach);
 }
 
 const Bins = struct {
@@ -307,7 +318,11 @@ pub const Bounds = struct {
     }
 };
 
-const MapData = struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts, trunk_bounds: Bounds };
+const MapData = struct { texels: [][4]f32, width: usize, height: usize, counts: MapCounts };
+
+fn trunkTexel(tree: arena.Tree) [4]f32 {
+    return .{ tree.x, tree.z, tree.footRadius(), 0 };
+}
 
 pub fn mapTexels(allocator: std.mem.Allocator, area: *arena.Arena, fires: *const FireRow, packing: MapPacking) !MapData {
     return mapTexelsForLights(allocator, area, fires, packing, 0);
@@ -336,8 +351,28 @@ pub fn mapTexelsForLights(allocator: std.mem.Allocator, area: *arena.Arena, fire
     defer stone_bins.deinit(allocator);
     const fire_bins = try Bins.init(allocator, fire_spans.constSlice());
     defer fire_bins.deinit(allocator);
+    const shadow_spans = try allocator.alloc(TileSpan, sight_blocks.len + trees.len);
+    defer allocator.free(shadow_spans);
+    var block_count: usize = 0;
+    for (sight_blocks) |box| {
+        if (!arena.visibility.spansEye(box.bottom, box.top, flat_sight_eye)) continue;
+        shadow_spans[block_count] = sightBlockSpan(box);
+        block_count += 1;
+    }
+    var trunk_count: usize = 0;
+    if (trees.len != 0) {
+        for (trees, area.sight().trunk_tops) |tree, top| {
+            if (!arena.visibility.spansEye(arena.floor_y + tree.lift, top, flat_sight_eye)) continue;
+            shadow_spans[block_count + trunk_count] = trunkSpan(trunkTexel(tree));
+            trunk_count += 1;
+        }
+    }
+    const shadowers = shadow_spans[0 .. block_count + trunk_count];
+    const shadow_bins = try Bins.init(allocator, shadowers);
+    defer shadow_bins.deinit(allocator);
     const stones_listed = stone_bins.listed();
-    const listed = stones_listed + fire_bins.listed();
+    const fires_listed = stones_listed + fire_bins.listed();
+    const listed = fires_listed + shadow_bins.listed();
     const height = map_rows + (bin_tables * run_texels + (listed + 3) / 4 + width - 1) / width;
     const texels = try allocator.alloc([4]f32, width * height);
     @memset(texels, .{ 0, 0, 0, 0 });
@@ -345,6 +380,7 @@ pub fn mapTexelsForLights(allocator: std.mem.Allocator, area: *arena.Arena, fire
     const entries = binEntries(binned)[0..listed];
     stone_bins.write(stone_spans, binTable(binned, .stones), entries, 0);
     fire_bins.write(fire_spans.constSlice(), binTable(binned, .fires), entries, stones_listed);
+    shadow_bins.write(shadowers, binTable(binned, .shadows), entries, fires_listed);
     const at = struct {
         fn cell(t: [][4]f32, w: usize, row: MapRow, i: usize) *[4]f32 {
             return &mapRow(t, w, row)[i];
@@ -370,25 +406,23 @@ pub fn mapTexelsForLights(allocator: std.mem.Allocator, area: *arena.Arena, fire
             stone_index += 1;
         }
     }
-    var block_count: usize = 0;
+    block_count = 0;
     for (sight_blocks) |box| {
         if (!arena.visibility.spansEye(box.bottom, box.top, flat_sight_eye)) continue;
         at(texels, width, .sight_footprint, block_count).* = footprint(box);
         at(texels, width, .sight_axis, block_count).* = .{ box.turn.c, box.turn.s, 0, 0 };
         block_count += 1;
     }
-    var trunk_count: usize = 0;
-    var trunk_bounds = Bounds{};
+    trunk_count = 0;
     if (trees.len != 0) {
         for (trees, area.sight().trunk_tops) |tree, top| {
             if (!arena.visibility.spansEye(arena.floor_y + tree.lift, top, flat_sight_eye)) continue;
-            at(texels, width, .trunk, trunk_count).* = .{ tree.x, tree.z, tree.footRadius(), 0 };
-            trunk_bounds.include(tree.x, tree.z, tree.footRadius());
+            at(texels, width, .trunk, trunk_count).* = trunkTexel(tree);
             trunk_count += 1;
         }
     }
     @memcpy(mapRow(texels, width, .brazier)[0..fires.len], fires.constSlice());
-    return .{ .texels = texels, .width = width, .height = height, .trunk_bounds = trunk_bounds, .counts = .{
+    return .{ .texels = texels, .width = width, .height = height, .counts = .{
         .groundBlockCount = @intCast(block_count),
         .trunkCount = @intCast(trunk_count),
         .brazierCount = @intCast(fires.len),
@@ -415,8 +449,64 @@ test "flat floor sight passes below lifted masonry and trunks" {
     try std.testing.expectEqual(@as(f32, 9), mapRow(data.texels, data.width, .sight_footprint)[0][0]);
     try std.testing.expectEqual(@as(i32, 1), data.counts.trunkCount);
     try std.testing.expectEqual(@as(f32, -3), mapRow(data.texels, data.width, .trunk)[0][0]);
-    const rect = data.trunk_bounds.rect;
-    try std.testing.expect(rect.x < -3 and rect.z > -3 and rect.z < 0 and rect.y < 1 and rect.w > 1);
+
+}
+
+fn segmentMeetsTile(a: V, b: V, tile: usize) bool {
+    const extent = bin_tile * @as(f32, @floatFromInt(bin_tiles)) / 2;
+    const low = [2]f32{ @as(f32, @floatFromInt(tile % bin_tiles)) * bin_tile - extent, @as(f32, @floatFromInt(tile / bin_tiles)) * bin_tile - extent };
+    const from = [2]f32{ a.x, a.z };
+    const delta = [2]f32{ b.x - a.x, b.z - a.z };
+    var enter: f32 = 0;
+    var exit: f32 = 1;
+    for (0..2) |axis| {
+        if (delta[axis] == 0) {
+            if (from[axis] < low[axis] or from[axis] > low[axis] + bin_tile) return false;
+            continue;
+        }
+        const t0 = (low[axis] - from[axis]) / delta[axis];
+        const t1 = (low[axis] + bin_tile - from[axis]) / delta[axis];
+        enter = @max(enter, @min(t0, t1));
+        exit = @min(exit, @max(t0, t1));
+    }
+    return enter <= exit;
+}
+
+test "every blocker and trunk that shades a floor ray is listed in a tile the ray crosses" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var prng = std.Random.DefaultPrng.init(11);
+    const random = prng.random();
+    var shaded: usize = 0;
+    for ([_]world.Kind{ .pier, .tree }) |kind| for (0..6) |turn| {
+        var map = world.World{};
+        defer map.deinit();
+        _ = try map.add(.{ .kind = kind, .x = 0.3, .z = -0.2, .yaw = @as(f32, @floatFromInt(turn)) * 17, .shape = if (kind == .pier) .{ .w = 0.9, .d = 0.35, .top = 2 } else .{} });
+        try area.loadEditor(&map);
+        const data = try mapTexels(std.testing.allocator, area, &.{}, .play);
+        defer std.testing.allocator.free(data.texels);
+        try std.testing.expectEqual(@as(i32, 1), data.counts.groundBlockCount + data.counts.trunkCount);
+        const binned = std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(data.texels[data.width * map_rows ..]));
+        const table = binTable(binned, .shadows);
+        const entries = binEntries(binned);
+        for (0..400) |_| {
+            const a = v(random.float(f32) * 20 - 10, 0, random.float(f32) * 20 - 10);
+            const angle = random.float(f32) * std.math.tau;
+            const length = random.float(f32) * vision.day_radius;
+            const b = a.add(v(@cos(angle) * length, 0, @sin(angle) * length));
+            if (area.sight().sightTransmission(a, b).ground >= 1) continue;
+            shaded += 1;
+            const listed = tiles: for (0..bin_tiles * bin_tiles) |tile| {
+                const start: usize = @intFromFloat(table[2 * tile]);
+                const count: usize = @intFromFloat(table[2 * tile + 1]);
+                for (entries[start..][0..count]) |entry| {
+                    if (entry == 0 and segmentMeetsTile(a, b, tile)) break :tiles true;
+                }
+            } else false;
+            try std.testing.expect(listed);
+        }
+    };
+    try std.testing.expect(shaded > 100);
 }
 
 test "relief elsewhere on the map keeps the trees and loose rocks that shade light" {

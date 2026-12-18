@@ -3,6 +3,7 @@ const arena = @import("arena.zig");
 const arena_bits = @import("arena_bits.zig");
 const calc = @import("calc.zig");
 const foes = @import("foe_kind.zig");
+const foe_ai = @import("foe_ai.zig");
 const masonry = @import("masonry.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
@@ -258,10 +259,6 @@ fn clearWalk(c: *const Layout, a: V, b: V, stance: arena.Stance, radius: f32, ru
     if (@min(a.z, b.z) > c.solids_front + radius) return true;
     // Allow an actor touching a prop to walk away along its tangent.
     const r = radius - touch_eps;
-    for (c.braziers.constSlice()) |*bowl| {
-        const reach = bowl.radius + r;
-        if (segmentNear(a, b, bowl.contact.x, bowl.contact.z, reach, reach) and calc.segmentCrossesXZ(a, b, bowl.contact, reach) and bowl.blocksWalk(stance)) return false;
-    }
     const BlockCheck = struct {
         layout: *const Layout,
         from: V,
@@ -270,6 +267,13 @@ fn clearWalk(c: *const Layout, a: V, b: V, stance: arena.Stance, radius: f32, ru
         radius: f32,
         level_only: bool,
 
+        fn brazier(check: @This(), i: usize) bool {
+            const bowl = &check.layout.braziers.constSlice()[i];
+            const reach = bowl.radius + check.radius;
+            return segmentNear(check.from, check.to, bowl.contact.x, bowl.contact.z, reach, reach) and
+                calc.segmentCrossesXZ(check.from, check.to, bowl.contact, reach) and bowl.blocksWalk(check.stance);
+        }
+
         fn hit(check: @This(), i: usize) bool {
             if (check.level_only and arena_bits.isSet(&check.layout.uneven_ruin_blocks.masks, i)) return false;
             const box = check.layout.blocks.constSlice()[i];
@@ -277,6 +281,7 @@ fn clearWalk(c: *const Layout, a: V, b: V, stance: arena.Stance, radius: f32, ru
         }
     };
     const check = BlockCheck{ .layout = c, .from = a, .to = b, .stance = stance, .radius = r, .level_only = ruins == .level_only };
+    if (c.brazier_cells.anyNear(.spanning(a, b), r, c.braziers.len, check, BlockCheck.brazier)) return false;
     return !c.anyBlockNear(a, b, r, check, BlockCheck.hit);
 }
 
@@ -322,7 +327,7 @@ fn raisedObstruction(c: *const Layout, ground: *const terrain.Ground, a: V, b: V
             return .{ .x = center.x, .z = center.z, .w = reach, .d = span.half_width, .top = center.y + span.run, .turn = span.turn };
     }
     for (c.gates.constSlice()) |gate| {
-        const box = gate.overhead();
+        const box = gate.overhead() orelse continue;
         var samples = ObstacleSamples.init(a, b, box, radius) orelse continue;
         while (samples.next(ground)) |point| {
             if (!arena.Gate.spansBody(box, point.y) or !crossesBox(point, point, box, radius)) continue;
@@ -430,42 +435,32 @@ fn boxCorners(box: arena.Block) [4]@import("raylib").Vector2 {
     };
 }
 
+// Chases and returns stay inside the leash, so a waypoint hop spans it once and a route at most four times.
+const hop_reach = foe_ai.leash_radius;
+const path_reach = 4 * foe_ai.leash_radius;
+const hop_cells: usize = @as(usize, @intFromFloat(@ceil(world.max_floor / hop_reach))) + 2;
+const HopGrid = terrain.CenteredGrid(hop_cells, hop_reach);
+
 pub const Routes = struct {
     points: []V = &.{},
-    // Shortest walk between every pair of waypoints, one row per waypoint.
-    between: []f32 = &.{},
+    // Each waypoint's straight walks to waypoints within a hop, as one run per waypoint.
+    edge_starts: []u32 = &.{},
+    edges: []Edge = &.{},
+    cell_starts: []u32 = &.{},
+    cell_points: []u32 = &.{},
     distances: []f32 = &.{},
-    tails: []f32 = &.{},
+    frontier: []Candidate = &.{},
     candidates: []Candidate = &.{},
     goals: [foes.slots]?Goal = @splat(null),
     queries: u64 = 0,
+
+    const Edge = struct { to: u32, length: f32 };
+    const Pair = struct { a: u32, b: u32, length: f32 };
 
     const Goal = struct {
         x: f32,
         z: f32,
         used: u64,
-
-        const Fill = struct {
-            graph: *const Routes,
-            layout: *const Layout,
-            to: V,
-            dist: []f32,
-
-            fn tails(fill: *const Fill, first: usize, end: usize) void {
-                for (fill.graph.points[first..end], fill.graph.tails[first..end]) |p, *tail| {
-                    tail.* = if (clearWalkIn(fill.layout, p, fill.to)) distXZ(p, fill.to) else std.math.inf(f32);
-                }
-            }
-
-            // `between` is symmetric once mirrored, so each goal distance reads its own row.
-            fn rows(fill: *const Fill, first: usize, end: usize) void {
-                for (first..end) |i| {
-                    var best = std.math.inf(f32);
-                    for (fill.graph.betweenRow(i), fill.graph.tails) |via, tail| best = @min(best, via + tail);
-                    fill.dist[i] = best;
-                }
-            }
-        };
     };
 
     const Candidate = struct {
@@ -478,38 +473,53 @@ pub const Routes = struct {
         }
     };
 
-    fn betweenRow(graph: *const Routes, i: usize) []f32 {
-        const n = graph.points.len;
-        return graph.between[i * n ..][0..n];
-    }
-
     fn goalRow(graph: *const Routes, slot: usize) []f32 {
         const n = graph.points.len;
         return graph.distances[slot * n ..][0..n];
     }
 
-    const Edges = struct {
-        const parallel_min = 128;
+    fn neighbors(graph: *const Routes, i: usize) []const Edge {
+        return graph.edges[graph.edge_starts[i]..graph.edge_starts[i + 1]];
+    }
+
+    // Visits every waypoint in the hop cells around `at`, nearer or not.
+    fn visitNear(graph: *const Routes, at: V, context: anytype, comptime visit: fn (@TypeOf(context), u32) void) void {
+        const cx = HopGrid.clampedCoord(at.x);
+        const cz = HopGrid.clampedCoord(at.z);
+        for (cz -| 1..@min(cz + 2, hop_cells)) |z| for (cx -| 1..@min(cx + 2, hop_cells)) |x| {
+            const cell = HopGrid.index(x, z);
+            for (graph.cell_points[graph.cell_starts[cell]..graph.cell_starts[cell + 1]]) |j| visit(context, j);
+        };
+    }
+
+    const Hops = struct {
+        const band = 32;
 
         graph: *const Routes,
         layout: *const Layout,
+        found: []std.ArrayListUnmanaged(Pair),
+        failed: *std.atomic.Value(bool),
 
-        fn fill(edges: *const Edges, first: usize, end: usize) void {
-            const graph = edges.graph;
+        fn find(hops: *const Hops, first: usize, end: usize) void {
+            const list = &hops.found[first / band];
             for (first..end) |i| {
-                const a = graph.points[i];
-                const row = graph.betweenRow(i);
-                row[i] = 0;
-                for (graph.points[i + 1 ..], row[i + 1 ..]) |b, *d| {
-                    d.* = if (clearWalkIn(edges.layout, a, b)) distXZ(a, b) else std.math.inf(f32);
-                }
-            }
-        }
+                const Scan = struct {
+                    hops: *const Hops,
+                    list: *std.ArrayListUnmanaged(Pair),
+                    i: u32,
 
-        fn mirror(edges: *const Edges, first: usize, end: usize) void {
-            const graph = edges.graph;
-            for (first..end) |i| {
-                for (graph.betweenRow(i)[0..i], 0..) |*d, j| d.* = graph.betweenRow(j)[i];
+                    fn visit(scan: *const @This(), j: u32) void {
+                        if (j <= scan.i) return;
+                        const points = scan.hops.graph.points;
+                        const a = points[scan.i];
+                        const b = points[j];
+                        const length = distXZ(a, b);
+                        if (length > hop_reach or !clearWalkIn(scan.hops.layout, a, b)) return;
+                        scan.list.append(gpa, .{ .a = scan.i, .b = j, .length = length }) catch scan.hops.failed.store(true, .monotonic);
+                    }
+                };
+                const scan = Scan{ .hops = hops, .list = list, .i = @intCast(i) };
+                hops.graph.visitNear(hops.graph.points[i], &scan, Scan.visit);
             }
         }
     };
@@ -519,46 +529,65 @@ pub const Routes = struct {
         errdefer graph.deinit();
         graph.points = try buildWaypoints(c);
         const n = graph.points.len;
-        graph.between = try gpa.alloc(f32, n * n);
+        try graph.indexPoints();
+        const found = try gpa.alloc(std.ArrayListUnmanaged(Pair), (n + Hops.band - 1) / Hops.band);
+        @memset(found, .{});
+        defer {
+            for (found) |*list| list.deinit(gpa);
+            gpa.free(found);
+        }
+        var failed = std.atomic.Value(bool).init(false);
+        const hops = Hops{ .graph = &graph, .layout = c, .found = found, .failed = &failed };
+        if (n != 0) workers.split(n, Hops.band, &hops, Hops.find);
+        if (failed.load(.monotonic)) return error.OutOfMemory;
+        graph.edge_starts = try gpa.alloc(u32, n + 1);
+        @memset(graph.edge_starts, 0);
+        var total: usize = 0;
+        for (found) |list| for (list.items) |pair| {
+            graph.edge_starts[pair.a + 1] += 1;
+            graph.edge_starts[pair.b + 1] += 1;
+            total += 2;
+        };
+        for (1..n + 1) |i| graph.edge_starts[i] += graph.edge_starts[i - 1];
+        graph.edges = try gpa.alloc(Edge, total);
+        const cursor = try gpa.dupe(u32, graph.edge_starts[0..n]);
+        defer gpa.free(cursor);
+        for (found) |list| for (list.items) |pair| {
+            graph.edges[cursor[pair.a]] = .{ .to = pair.b, .length = pair.length };
+            cursor[pair.a] += 1;
+            graph.edges[cursor[pair.b]] = .{ .to = pair.a, .length = pair.length };
+            cursor[pair.b] += 1;
+        };
         graph.distances = try gpa.alloc(f32, n * graph.goals.len);
-        graph.tails = try gpa.alloc(f32, n);
+        graph.frontier = try gpa.alloc(Candidate, total + n);
         graph.candidates = try gpa.alloc(Candidate, n);
-        const edges = Edges{ .graph = &graph, .layout = c };
-        if (n >= Edges.parallel_min) workers.split(n, 16, &edges, Edges.fill) else edges.fill(0, n);
-        graph.shortestPaths();
-        if (n >= Edges.parallel_min) workers.split(n, 32, &edges, Edges.mirror) else edges.mirror(0, n);
         return graph;
     }
 
-    fn shortestPaths(graph: *Routes) void {
-        const n = graph.points.len;
-        const lane_count = 8;
-        const Lane = @Vector(lane_count, f32);
-        for (0..n) |k| {
-            const through = graph.betweenRow(k);
-            for (through[0..k], 0..) |*d, i| d.* = graph.betweenRow(i)[k];
-            for (0..n) |i| {
-                if (i == k) continue;
-                const to_k = through[i];
-                if (std.math.isInf(to_k)) continue;
-                const row = graph.betweenRow(i);
-                const base: Lane = @splat(to_k);
-                var j = i + 1;
-                while (n - j >= lane_count) : (j += lane_count) {
-                    const prior: Lane = row[j..][0..lane_count].*;
-                    const onward: Lane = through[j..][0..lane_count].*;
-                    row[j..][0..lane_count].* = @min(prior, base + onward);
-                }
-                for (row[j..], through[j..]) |*d, from_k| d.* = @min(d.*, to_k + from_k);
-            }
+    fn indexPoints(graph: *Routes) !void {
+        const cells = hop_cells * hop_cells;
+        graph.cell_starts = try gpa.alloc(u32, cells + 1);
+        @memset(graph.cell_starts, 0);
+        graph.cell_points = try gpa.alloc(u32, graph.points.len);
+        for (graph.points) |p| graph.cell_starts[HopGrid.index(HopGrid.clampedCoord(p.x), HopGrid.clampedCoord(p.z)) + 1] += 1;
+        for (1..cells + 1) |i| graph.cell_starts[i] += graph.cell_starts[i - 1];
+        const cursor = try gpa.dupe(u32, graph.cell_starts[0..cells]);
+        defer gpa.free(cursor);
+        for (graph.points, 0..) |p, i| {
+            const cell = HopGrid.index(HopGrid.clampedCoord(p.x), HopGrid.clampedCoord(p.z));
+            graph.cell_points[cursor[cell]] = @intCast(i);
+            cursor[cell] += 1;
         }
     }
 
     pub fn deinit(graph: *Routes) void {
         gpa.free(graph.points);
-        gpa.free(graph.between);
+        gpa.free(graph.edge_starts);
+        gpa.free(graph.edges);
+        gpa.free(graph.cell_starts);
+        gpa.free(graph.cell_points);
         gpa.free(graph.distances);
-        gpa.free(graph.tails);
+        gpa.free(graph.frontier);
         gpa.free(graph.candidates);
     }
 
@@ -579,11 +608,43 @@ pub const Routes = struct {
             }
         }
         graph.goals[slot] = .{ .x = to.x, .z = to.z, .used = graph.queries };
-        const goal = Goal.Fill{ .graph = graph, .layout = c, .to = to, .dist = graph.goalRow(slot) };
-        const n = graph.points.len;
-        if (n >= Edges.parallel_min) workers.split(n, 32, &goal, Goal.Fill.tails) else goal.tails(0, n);
-        if (n >= Edges.parallel_min) workers.split(n, 32, &goal, Goal.Fill.rows) else goal.rows(0, n);
-        return goal.dist;
+        const dist = graph.goalRow(slot);
+        graph.search(c, to, dist);
+        return dist;
+    }
+
+    // Shortest walks to `to` over hops, starting from the waypoints that walk straight to it.
+    fn search(graph: *Routes, c: *const Layout, to: V, dist: []f32) void {
+        @memset(dist, std.math.inf(f32));
+        var no_growth = std.heap.FixedBufferAllocator.init(&.{});
+        var frontier = std.PriorityQueue(Candidate, void, Candidate.order).fromOwnedSlice(no_growth.allocator(), graph.frontier[0..0], {});
+        frontier.cap = graph.frontier.len;
+        const Seed = struct {
+            graph: *const Routes,
+            layout: *const Layout,
+            to: V,
+            dist: []f32,
+            frontier: *@TypeOf(frontier),
+
+            fn visit(seed: *const @This(), j: u32) void {
+                const p = seed.graph.points[j];
+                const length = distXZ(p, seed.to);
+                if (length > hop_reach or !clearWalkIn(seed.layout, p, seed.to)) return;
+                seed.dist[j] = length;
+                seed.frontier.add(.{ .length = length, .point = j }) catch unreachable;
+            }
+        };
+        const seed = Seed{ .graph = graph, .layout = c, .to = to, .dist = dist, .frontier = &frontier };
+        graph.visitNear(to, &seed, Seed.visit);
+        while (frontier.removeOrNull()) |next| {
+            if (next.length > dist[next.point]) continue;
+            for (graph.neighbors(next.point)) |edge| {
+                const length = next.length + edge.length;
+                if (length >= dist[edge.to] or length > path_reach) continue;
+                dist[edge.to] = length;
+                frontier.add(.{ .length = length, .point = edge.to }) catch unreachable;
+            }
+        }
     }
 };
 
@@ -628,27 +689,6 @@ test "pursuit rounds a standing bridge trunk until it lands" {
     try std.testing.expectEqual(to, scene.pursuitTarget(from, to, false, null));
 }
 
-test "undirected waypoint distances match a full search across lanes and disconnected islands" {
-    const n = 23;
-    var points: [n]V = undefined;
-    var distances: [n * n]f32 = undefined;
-    var routes = Routes{ .points = &points, .between = &distances };
-    var expected: [n][n]f32 = undefined;
-    for (0..n) |i| {
-        for (i..n) |j| {
-            const weight: f32 = if (i == j) 0 else if (j == n - 1 or (i + j) % 3 == 0) std.math.inf(f32) else @floatFromInt(1 + (i * 7 + j * 11) % 17);
-            routes.betweenRow(i)[j] = weight;
-            expected[i][j] = weight;
-            expected[j][i] = weight;
-        }
-    }
-    for (0..n) |k| for (0..n) |i| for (0..n) |j| {
-        expected[i][j] = @min(expected[i][j], expected[i][k] + expected[k][j]);
-    };
-    routes.shortestPaths();
-    for (0..n) |i| try std.testing.expectEqualSlices(f32, expected[i][i..], routes.betweenRow(i)[i..]);
-}
-
 test "a detour around blocks takes the shortest clear approach, the lowest waypoint on a tie" {
     const scene = try arena.testArena();
     defer scene.destroy();
@@ -657,7 +697,7 @@ test "a detour around blocks takes the shortest clear approach, the lowest waypo
     try scene.load(&w);
     const layout = scene.loaded_layout;
     const nav = &scene.navigation;
-    const pillar = scene.gates()[0].pillars()[0];
+    const pillar = scene.gates()[0].pillars().get(0);
     var detours: usize = 0;
     for (0..9) |a| for (0..9) |b| {
         const from = v(pillar.x - 4 + @as(f32, @floatFromInt(a)), 0, pillar.z - 3);
@@ -914,7 +954,7 @@ test "pursuit routes around a gap narrower than the walking body" {
     try std.testing.expect(scene.groundMap().route_blocked.isSet(gap));
 }
 
-test "waypoint routes preserve all-pairs costs and reuse alternating exact goals" {
+test "waypoint routes match a full search over leash hops and reuse alternating exact goals" {
     const scene = try arena.testArena();
     defer scene.destroy();
     var w = try world.loadBundled(world.fixture_map);
@@ -928,12 +968,12 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
     try std.testing.expectEqual(@as(usize, 0), scene.navigation.routes.points.len);
     try scene.load(&w);
     const n = scene.navigation.routes.points.len;
-    try std.testing.expect(n >= Routes.Edges.parallel_min);
+    try std.testing.expect(n > 2 * Routes.Hops.band);
     const pairs = try std.testing.allocator.alloc(f32, n * n);
     defer std.testing.allocator.free(pairs);
     for (scene.navigation.routes.points, 0..) |a, i| {
         for (scene.navigation.routes.points, pairs[i * n ..][0..n]) |b, *d| {
-            d.* = if (clearWalkIn(scene.loaded_layout, a, b)) distXZ(a, b) else std.math.inf(f32);
+            d.* = if (distXZ(a, b) <= hop_reach and clearWalkIn(scene.loaded_layout, a, b)) distXZ(a, b) else std.math.inf(f32);
         }
     }
     for (0..n) |k| {
@@ -944,8 +984,8 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
             for (row, through) |*d, from_k| d.* = @min(d.*, to_k + from_k);
         }
     }
-    try std.testing.expectEqualSlices(f32, pairs, scene.navigation.routes.between);
-    const pillar = scene.gates()[0].pillars()[0];
+
+    const pillar = scene.gates()[0].pillars().get(0);
     const face = pillar.z + pillar.d + arena.body_clearance;
     const inside = v(pillar.x, 0, face - 0.001);
     const outside = v(pillar.x, 0, face + 0.001);
@@ -957,9 +997,11 @@ test "waypoint routes preserve all-pairs costs and reuse alternating exact goals
     for (outer, 0..) |actual, i| {
         var expected = std.math.inf(f32);
         for (scene.navigation.routes.points, pairs[i * n ..][0..n]) |p, cost| {
-            if (clearWalkIn(scene.loaded_layout, p, outside)) expected = @min(expected, cost + distXZ(p, outside));
+            if (distXZ(p, outside) <= hop_reach and clearWalkIn(scene.loaded_layout, p, outside)) expected = @min(expected, cost + distXZ(p, outside));
         }
-        try std.testing.expectEqual(expected, actual);
+        if (expected > path_reach) {
+            try std.testing.expect(std.math.isInf(actual));
+        } else try std.testing.expectApproxEqAbs(expected, actual, 1e-3);
     }
     try std.testing.expect(inner.ptr != outer.ptr);
     try std.testing.expect(inner.ptr == scene.navigation.routes.toGoal(scene.loaded_layout, inside).ptr);

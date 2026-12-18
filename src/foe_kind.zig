@@ -1,8 +1,8 @@
 const std = @import("std");
 
-pub const slots = 192;
+pub const slots = 512;
 
-pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva };
+pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad };
 
 comptime {
     var listed = std.EnumSet(Kind).initEmpty();
@@ -36,6 +36,7 @@ pub const Kind = enum {
     twinned_centipede,
     mother_lantern,
     larva,
+    great_twinned_toad,
 
     pub fn canPlace(kind: Kind) bool {
         return kind != .slime_half and kind != .slime_quarter;
@@ -55,7 +56,7 @@ pub const Kind = enum {
     }
 };
 
-pub const SwipeFamily = enum { pib, golem, twinned_centipede, mother_lantern, larva };
+pub const SwipeFamily = enum { pib, golem, twinned_centipede, mother_lantern, larva, great_twinned_toad };
 
 pub const Family = enum {
     pib,
@@ -66,6 +67,7 @@ pub const Family = enum {
     twinned_centipede,
     mother_lantern,
     larva,
+    great_twinned_toad,
 
     pub fn of(kind: Kind) Family {
         return switch (kind) {
@@ -77,6 +79,7 @@ pub const Family = enum {
             .twinned_centipede => .twinned_centipede,
             .mother_lantern => .mother_lantern,
             .larva => .larva,
+            .great_twinned_toad => .great_twinned_toad,
         };
     }
 
@@ -86,6 +89,7 @@ pub const Family = enum {
             .golem => .golem,
             .twinned_centipede => .twinned_centipede,
             .larva => .larva,
+            .great_twinned_toad => .great_twinned_toad,
             .mother_lantern => .mother_lantern,
             .slime, .bloat, .spine_spitter => null,
         };

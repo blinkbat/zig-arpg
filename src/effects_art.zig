@@ -309,6 +309,7 @@ fn foeSwing(foe: *const game.Foe) ?FoeSwing {
         .golem => game.golemCommit(foe.golemBlow().?),
         .twinned_centipede => centipede.snapStart(blow.lunge > 0),
         .larva => larva.snap_start,
+        .great_twinned_toad => @import("great_twinned_toad.zig").snap,
         .mother_lantern => mother_lantern.fastFrom(foe.lanternMove()),
     };
     const trail = game.trail_fraction * blow.tell;
@@ -350,6 +351,14 @@ pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head
     switch (family) {
         .pib => edges.appendAssumeCapacity(figure_pose.pibPose(past, time, area).bladePoints(fractions)),
         .golem => edges.appendAssumeCapacity(golem.swingPoints(golem.of(past, time), past.golemBlow().?, fractions)),
+        .great_twinned_toad => {
+            const pose = past.toadPose(false);
+            for ([_]bool{ true, false }) |paired| {
+                const tongue = pose.tongue(paired);
+                const offset = v(0, tongue.tip_radius * 0.83, 0);
+                edges.appendAssumeCapacity(.{ tongue.tip().subtract(offset), tongue.tip().add(offset) });
+            }
+        },
         .larva => edges.appendAssumeCapacity(past.larvaPose(time).jaws()),
         .mother_lantern => {
             const pose = past.lanternPose();
@@ -379,7 +388,11 @@ pub fn appendFoeSwooshes(g: *const game.Game, visibility: *const [game.foe_slots
             for (at.constSlice(), 0..) |edge, j| edges[j][i] = edge;
         }
         const opacity = calc.ramp(swing.into, 0, swing.trail) * (1 - calc.ramp(swing.after, 0, swing.trail));
-        const color: u24 = if (swing.family == .mother_lantern) mother_lantern.flash_tint else trail_glint;
+        const color: u24 = switch (swing.family) {
+            .mother_lantern => mother_lantern.flash_tint,
+            .great_twinned_toad => 0xff987d,
+            else => trail_glint,
+        };
         for (edges[0..count]) |*edge| appendTrail(edge, color, shown * opacity, forward, layers);
     }
 }
@@ -757,47 +770,55 @@ test "a fire's smoke bounds enclose every puff throughout its cycle" {
 test "a foe's fast blow leaves the hero's swipe trail behind its striking edge, fading in and out" {
     const area = try arena.testArena();
     defer area.destroy();
+    const pos = v(2, 0, 3);
+    var pib = game.Foe.spawn(.pib, pos);
+    pib.windUp(0);
+    try expectSwipeTrail(area, pib, figure_pose.pib_slam_start);
+    var hatchling = game.Foe.spawn(.larva, pos);
+    hatchling.windUp(0);
+    try expectSwipeTrail(area, hatchling, larva.snap_start);
+    for (std.enums.values(game.GolemBlow)) |blow| {
+        var foe = game.Foe.spawn(.golem, pos);
+        foe.windUp(blow.index());
+        try expectSwipeTrail(area, foe, game.golemCommit(blow));
+    }
+    for (std.enums.values(mother_lantern.Move)) |move| {
+        if (!move.armed()) continue;
+        var foe = game.Foe.spawn(.mother_lantern, pos);
+        foe.initMotion(area);
+        foe.windUpLantern(move);
+        try expectSwipeTrail(area, foe, mother_lantern.fastFrom(move));
+    }
+}
+
+fn expectSwipeTrail(area: *arena.Arena, attacker: game.Foe, fast_from: f32) !void {
+    var foe = attacker;
     var g = game.Game{};
     const camera = play_camera.at(g.pos, 10);
     var effects: EffectLayers = undefined;
-    for ([_]struct { kind: game.FoeKind, blow: u8, fast_from: f32 }{
-        .{ .kind = .pib, .blow = 0, .fast_from = figure_pose.pib_slam_start },
-        .{ .kind = .golem, .blow = game.GolemBlow.whack.index(), .fast_from = game.golemCommit(.whack) },
-        .{ .kind = .golem, .blow = game.GolemBlow.sweep.index(), .fast_from = game.golemCommit(.sweep) },
-        .{ .kind = .golem, .blow = game.GolemBlow.slam.index(), .fast_from = game.golemCommit(.slam) },
-        .{ .kind = .golem, .blow = game.GolemBlow.punch.index(), .fast_from = game.golemCommit(.punch) },
-        .{ .kind = .larva, .blow = 0, .fast_from = larva.snap_start },
-        .{ .kind = .mother_lantern, .blow = 0, .fast_from = mother_lantern.snap_start },
-        .{ .kind = .mother_lantern, .blow = 1, .fast_from = mother_lantern.sweep_start },
-        .{ .kind = .mother_lantern, .blow = 2, .fast_from = mother_lantern.stab_start },
-    }) |case| {
-        var foe = game.Foe.spawn(case.kind, v(2, 0, 3));
-        foe.state = .windup;
-        foe.blow = case.blow;
-        const trail = game.trail_fraction * foe.attack().tell;
-        var alphas: [5]u8 = undefined;
-        for ([_]f32{ case.fast_from - 0.01, case.fast_from + 0.25 * trail / foe.attack().tell, 1, 0.5 * trail, 1.01 * trail }, &alphas, 0..) |at, *alpha, i| {
-            if (i < 3) foe.setWindupProgress(at) else {
-                foe.state = .recover;
-                foe.setRecoverProgress(at / foe.attack().recover);
-            }
-            g.foes[0] = foe;
-            effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
-            alpha.* = 0;
-            for (effects.buffer[0..effects.count]) |layer| alpha.* = @max(alpha.*, layer.color.a);
-            if (i == 2) {
-                const edges = foeEdges(foe.swipe().?.family, foe, null, g.time, area);
-                const outer = edges.constSlice()[0][1];
-                var touches = false;
-                for (effects.buffer[0..effects.count]) |layer| touches = touches or rl.math.vector3Distance(layer.shape.quad[1], outer) < 1e-4;
-                try std.testing.expect(touches);
-            }
-            effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{});
-            try std.testing.expectEqual(@as(usize, 0), effects.count);
+    const trail = game.trail_fraction * foe.attack().tell;
+    var alphas: [5]u8 = undefined;
+    for ([_]f32{ fast_from - 0.01, fast_from + 0.25 * trail / foe.attack().tell, 1, 0.5 * trail, 1.01 * trail }, &alphas, 0..) |at, *alpha, i| {
+        if (i < 3) foe.setWindupProgress(at) else {
+            foe.state = .recover;
+            foe.setRecoverProgress(at / foe.attack().recover);
         }
-        try std.testing.expect(alphas[0] == 0 and alphas[4] == 0);
-        try std.testing.expect(alphas[1] > 0 and alphas[1] < alphas[2] and alphas[3] > 0 and alphas[3] < alphas[2]);
+        g.foes[0] = foe;
+        effects.prepare(&g, camera, &.{}, &@splat(1), area, null, null, .{});
+        alpha.* = 0;
+        for (effects.buffer[0..effects.count]) |layer| alpha.* = @max(alpha.*, layer.color.a);
+        if (i == 2) {
+            const edges = foeEdges(foe.swipe().?.family, foe, null, g.time, area);
+            const outer = edges.constSlice()[0][1];
+            var touches = false;
+            for (effects.buffer[0..effects.count]) |layer| touches = touches or rl.math.vector3Distance(layer.shape.quad[1], outer) < 1e-4;
+            try std.testing.expect(touches);
+        }
+        effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{});
+        try std.testing.expectEqual(@as(usize, 0), effects.count);
     }
+    try std.testing.expect(alphas[0] == 0 and alphas[4] == 0);
+    try std.testing.expect(alphas[1] > 0 and alphas[1] < alphas[2] and alphas[3] > 0 and alphas[3] < alphas[2]);
 }
 
 test "a recovering pib charge does not leave a chop trail" {

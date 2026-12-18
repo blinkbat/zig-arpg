@@ -42,8 +42,15 @@ const brazier_taper = (brazier_radius - brazier_base_radius) / (brazier_lip_y - 
 pub fn brazierRadiusAt(y: f32) f32 {
     return brazier_base_radius + (y - floor_y) * brazier_taper;
 }
-pub const BoulderState = struct { id: u32, age: ?f32, cracks: u8 = 0, crack_age: f32 = 0 };
-pub const Spawn = struct { kind: FoeKind, pos: V, yaw: f32 = 0, fitting: wardrobe.Fitting = .{}, time: world.SpawnTime = .always };
+pub const BoulderState = struct { id: u32, age: ?f32, cracks: u8 = 0, crack_age: f32 = 0, crack_fitting: wardrobe.Fitting = .{} };
+pub const Spawn = struct {
+    kind: FoeKind,
+    pos: V,
+    yaw: f32 = 0,
+    fitting: wardrobe.Fitting = .{},
+    time: world.SpawnTime = .always,
+    toad: @import("great_twinned_toad.zig").Build = .{},
+};
 
 pub const FireflyGroup = struct {
     pos: V,
@@ -76,8 +83,32 @@ pub const Gate = struct {
     fitting: wardrobe.Fitting = .{},
     turn: masonry.Turn = .{},
     iron: bool = false,
+    fog: ?Fog = null,
     lift: ?f32 = null,
 
+    pub const Fog = struct {
+        half_width: f32,
+        height: f32,
+        mist: Mist = .{},
+
+        pub const half_depth: f32 = 0.39;
+    };
+
+    pub const Mist = struct {
+        boss: ?usize = null,
+        locked: bool = false,
+        cleared: bool = false,
+        opacity: f32 = 1,
+        warmth: f32 = 0,
+
+        pub fn advance(m: *Mist, dt: f32) void {
+            m.opacity = calc.approach(m.opacity, if (m.cleared) 0 else 1, dt / 1.25, dt / 1.25);
+            m.warmth = calc.approach(m.warmth, if (m.locked) 1 else 0, dt / 0.35, dt / 0.35);
+        }
+    };
+
+    pub const Pillars = std.BoundedArray(Block, pillar_count);
+    pub const Solids = std.BoundedArray(Block, stone_count);
     pub const pillar_count = 2;
     pub const stone_count = pillar_count + 1;
     pub const lift_time: f32 = 0.9;
@@ -88,17 +119,22 @@ pub const Gate = struct {
     pub const iron_height: f32 = 2.12;
     pub const iron_post_height = iron_height * 2 + 0.18;
 
-    pub fn pillars(g: Gate) [pillar_count]Block {
-        var result: [pillar_count]Block = undefined;
+    pub fn pillars(g: Gate) Pillars {
+        var result: Pillars = .{};
+        if (g.fog != null) return result;
         const w = if (g.iron) iron_post_half else pillar_width / 2;
         const d = if (g.iron) iron_post_half else pillar_depth / 2;
         const bottom = floor_y + g.y;
         const top = if (g.iron) bottom + iron_post_height else g.y + pillar_top;
-        for (&result, [_]f32{ -1, 1 }) |*b, side| {
+        for ([_]f32{ -1, 1 }) |side| {
             const at = g.turn.apply(side * (if (g.iron) iron_width + w else pillar_x), 0);
-            b.* = .{ .x = g.x + at.x, .z = g.z + at.y, .w = w, .d = d, .top = top, .bottom = bottom, .turn = g.turn };
+            result.appendAssumeCapacity(.{ .x = g.x + at.x, .z = g.z + at.y, .w = w, .d = d, .top = top, .bottom = bottom, .turn = g.turn });
         }
         return result;
+    }
+
+    pub fn mist(g: *Gate) ?*Mist {
+        return if (g.fog) |*door| &door.mist else null;
     }
 
     pub fn lintelCenter(g: Gate) V {
@@ -106,20 +142,25 @@ pub const Gate = struct {
     }
 
     pub fn lintel(g: Gate) ?Block {
-        return if (g.iron) null else g.overhead();
+        if (g.iron or g.fog != null) return null;
+        const c = g.lintelCenter();
+        return .{ .x = c.x, .z = c.z, .w = lintel_size.x / 2, .d = lintel_size.z / 2, .top = c.y + lintel_size.y / 2, .bottom = c.y - lintel_size.y / 2, .turn = g.turn };
     }
 
     pub fn panel(g: Gate) ?Block {
-        return if (g.iron) g.overhead() else null;
+        if (g.iron) return g.overhead();
+        const door = g.fog orelse return null;
+        if (door.mist.cleared) return null;
+        const bottom = floor_y + g.y;
+        return .{ .x = g.x, .z = g.z, .w = door.half_width, .d = Fog.half_depth, .top = bottom + door.height, .bottom = bottom, .turn = g.turn };
     }
 
-    pub fn overhead(g: Gate) Block {
+    pub fn overhead(g: Gate) ?Block {
         if (g.iron) {
             const bottom = floor_y + g.y + iron_height * ease(g.lift orelse 0, 0, 1);
             return .{ .x = g.x, .z = g.z, .w = iron_width, .d = 0.075, .top = bottom + iron_height, .bottom = bottom, .turn = g.turn };
         }
-        const c = g.lintelCenter();
-        return .{ .x = c.x, .z = c.z, .w = lintel_size.x / 2, .d = lintel_size.z / 2, .top = c.y + lintel_size.y / 2, .bottom = c.y - lintel_size.y / 2, .turn = g.turn };
+        return if (g.fog != null) g.panel() else g.lintel();
     }
 
     pub fn spansBody(box: Block, feet: f32) bool {
@@ -127,15 +168,23 @@ pub const Gate = struct {
         return box.top > bottom and box.bottom <= top;
     }
 
-    pub fn frame(g: Gate) std.BoundedArray(Block, stone_count) {
-        var blocks: std.BoundedArray(Block, stone_count) = .{};
-        blocks.appendSliceAssumeCapacity(&g.pillars());
+    pub fn frame(g: Gate) Solids {
+        var blocks: Solids = .{};
+        blocks.appendSliceAssumeCapacity(g.pillars().constSlice());
         if (g.lintel()) |box| blocks.appendAssumeCapacity(box);
         return blocks;
     }
 
-    pub fn solids(g: Gate) [stone_count]Block {
-        return g.pillars() ++ [1]Block{g.overhead()};
+    pub fn solids(g: Gate) Solids {
+        var blocks: Solids = .{};
+        blocks.appendSliceAssumeCapacity(g.pillars().constSlice());
+        if (g.overhead()) |box| blocks.appendAssumeCapacity(box);
+        return blocks;
+    }
+
+    // An iron grille stops bodies but not sight.
+    pub fn sightBlocks(g: Gate) Solids {
+        return if (g.iron) g.frame() else g.solids();
     }
 };
 
@@ -362,6 +411,7 @@ pub const DropBoulder = struct {
     brittle: u8 = 0,
     cracks: u8 = 0,
     crack_age: f32 = 0,
+    crack_fitting: wardrobe.Fitting = .{},
     presence: f32 = 1,
 
     const Roll = struct { from: V, lift: f32, delay: f32 };
@@ -434,27 +484,30 @@ pub const DropBoulder = struct {
         return b.landed() and !b.broken();
     }
 
-    pub fn crack(b: *DropBoulder) Breakage {
+    pub fn crack(b: *DropBoulder, fitting: wardrobe.Fitting) Breakage {
         if (b.brittle == 0 or !b.stands()) return .none;
         b.cracks += 1;
         b.crack_age = 0;
+        b.crack_fitting = fitting;
         return if (b.broken()) .broke else .cracked;
     }
 
     pub fn mend(b: *DropBoulder) void {
         b.cracks = 0;
         b.crack_age = 0;
+        b.crack_fitting = .{};
     }
 
     pub fn state(b: *const DropBoulder) ?BoulderState {
         if (b.age == null and b.cracks == 0) return null;
-        return .{ .id = b.id, .age = b.age, .cracks = b.cracks, .crack_age = b.crack_age };
+        return .{ .id = b.id, .age = b.age, .cracks = b.cracks, .crack_age = b.crack_age, .crack_fitting = b.crack_fitting };
     }
 
     pub fn restore(b: *DropBoulder, saved: BoulderState) void {
         b.age = saved.age;
         b.cracks = saved.cracks;
         b.crack_age = saved.crack_age;
+        b.crack_fitting = saved.crack_fitting;
         b.presence = if (b.broken()) 0 else 1;
     }
 
@@ -631,7 +684,15 @@ pub fn standing(p: world.Placement) V {
 }
 
 pub fn spawnOf(p: world.Placement) Spawn {
-    return .{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime() };
+    var spawn = Spawn{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime() };
+    if (p.kind == .great_twinned_toad) spawn.toad = .{
+        .size = p.scale,
+        .seed = p.seed,
+        .style = p.style,
+        .lean = p.lean,
+        .direction = p.lean_dir,
+    };
+    return spawn;
 }
 
 pub fn fitted(value: anytype, fitting: wardrobe.Fitting) @TypeOf(value) {
@@ -648,7 +709,8 @@ pub fn gateOf(p: world.Placement) Gate {
         .z = p.z,
         .y = p.lift,
         .seed = p.seed,
-        .turn = if (iron) .of(p.yaw) else .{},
+        .turn = if (p.kind.turns()) .of(p.yaw) else .{},
+        .fog = if (p.kind == .fog_door) .{ .half_width = p.shape.w, .height = p.shape.top } else null,
         .iron = iron,
     };
 }

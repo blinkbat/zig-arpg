@@ -6,9 +6,13 @@ const V = rl.Vector3;
 const file = @This();
 
 pub fn uv(band: wardrobe.Band, point: V) rl.Vector2 {
+    return glowUv(band, point, 1);
+}
+
+pub fn glowUv(band: wardrobe.Band, point: V, emission: f32) rl.Vector2 {
     return .{
         .x = wardrobe.bandOffset(band) + wardrobe.withinBand(point.x * 1.15 + point.z * 0.63),
-        .y = if (band == wardrobe.eye_glow_band) 1 else point.y * 1.15 - point.z * 0.89,
+        .y = if (band == wardrobe.eye_glow_band) emission else point.y * 1.15 - point.z * 0.89,
     };
 }
 
@@ -222,6 +226,10 @@ pub const Frame = struct {
 
     pub fn vector(f: Frame, a: V) V {
         return f.at(V.init(0, 0, 0)).point(a);
+    }
+
+    pub fn nested(outer: Frame, inner: Frame) Frame {
+        return .{ .origin = outer.point(inner.origin), .x = outer.vector(inner.x), .y = outer.vector(inner.y), .z = outer.vector(inner.z) };
     }
 };
 

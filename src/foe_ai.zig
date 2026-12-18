@@ -90,6 +90,7 @@ pub fn climb(f: *Foe, area: *arena.Arena) bool {
 }
 
 pub fn acquireTarget(f: *Foe, hero: V, distance: f32, outside: bool, area: *arena.Arena) bool {
+    if (f.kind == .great_twinned_toad) return false;
     if ((f.state == .idle and !outside) or
         (f.return_left > 0 and (f.state == .returning or f.state == .chase)))
     {
@@ -112,7 +113,9 @@ pub fn pursuitGoal(f: *Foe, hero: V) ?V {
     if (returning) {
         countDown(&f.return_left);
         const arrived = distXZ(f.pos, goal) < 0.6 and (f.tune().sac or sameLevel(f.pos, goal));
+        if (arrived and f.kind == .great_twinned_toad and f.stride > 0 and f.return_left > 0) return goal;
         if (arrived or f.return_left == 0) {
+            if (f.kind == .great_twinned_toad) f.stride = 0;
             if (!arrived) f.home = if (f.tune().sac) v(f.pos.x, f.home.y, f.pos.z) else f.pos;
             f.state = .idle;
             f.pursuit = .{};

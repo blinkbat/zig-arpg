@@ -4,6 +4,10 @@ const map_files = @import("src/map_files.zig");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const macos_sdk = if (target.result.os.tag == .macos)
+        b.lazyDependency("xcode_frameworks", .{}) orelse return
+    else
+        null;
     const raylib = b.dependency("raylib_zig", .{
         .target = target,
         .optimize = optimize,
@@ -14,12 +18,29 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = b.option(bool, "strip", "Remove debug information from playtest builds"),
         .imports = &.{
             .{ .name = "worlds", .module = bundledWorlds(b) },
             .{ .name = "raylib", .module = raylib.module("raylib") },
         },
     });
-    root.linkLibrary(raylib.artifact("raylib"));
+    const library = raylib.artifact("raylib");
+    if (macos_sdk) |sdk| {
+        root.addSystemFrameworkPath(sdk.path("Frameworks"));
+        root.addSystemIncludePath(sdk.path("include"));
+        root.addLibraryPath(sdk.path("lib"));
+    }
+    root.linkLibrary(library);
+    if (target.result.os.tag == .linux) {
+        // Zig 0.14.1 otherwise puts the X11 shared libraries inside the static raylib archive.
+        const links = &library.root_module.link_objects;
+        var i: usize = 0;
+        while (i < links.items.len) {
+            if (links.items[i] == .system_lib) {
+                root.link_objects.append(b.allocator, links.orderedRemove(i)) catch @panic("OOM");
+            } else i += 1;
+        }
+    }
     const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain these strings") orelse &.{};
     const exe = addGame(b, root);
     b.installArtifact(exe);

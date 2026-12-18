@@ -65,6 +65,18 @@ fn elements(items: anytype) u64 {
     if (@typeInfo(@TypeOf(items)).pointer.size == .slice and std.meta.hasUniqueRepresentation(std.meta.Elem(@TypeOf(items)))) {
         return std.hash.Wyhash.hash(items.len, std.mem.sliceAsBytes(items));
     }
+    if (@typeInfo(@TypeOf(items)).pointer.size == .one) {
+        const T = @TypeOf(items.*);
+        if (T == @FieldType(sim.Foe, "recharge")) {
+            if (std.mem.allEqual(u8, std.mem.asBytes(items), 0)) return comptime digestItems(&@as(T, @splat(0)));
+        } else if (T == @FieldType(@FieldType(sim.Foe, "fitting"), "cuts")) {
+            if (std.mem.allEqual(?u8, items, null)) return comptime digestItems(&@as(T, @splat(null)));
+        }
+    }
+    return digestItems(items);
+}
+
+fn digestItems(items: anytype) u64 {
     var hash = std.hash.Wyhash.init(items.len);
     for (items) |*item| hash.update(std.mem.asBytes(&leaves(item)));
     return hash.final();
@@ -74,7 +86,38 @@ pub fn fingerprint(g: *const sim.Game, area: *arena.Arena) u64 {
     const gates: []const arena.Gate = area.gates();
     const bridges = area.bridges();
     const boulders = area.dropBoulders();
-    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders) }));
+    const ladders = area.groundMap().ladders.constSlice();
+    return std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u64{ leaves(g), elements(gates), elements(bridges), elements(boulders), elements(ladders) }));
+}
+
+test "cached empty cooldowns and fittings retain the full replay digest" {
+    var foe = sim.Foe.spawn(.pib, sim.v(0, 0, 0));
+    const empty = elements(&foe.recharge);
+    try std.testing.expectEqual(digestItems(&foe.recharge), empty);
+    try std.testing.expectEqual(digestItems(&foe.fitting.cuts), elements(&foe.fitting.cuts));
+    foe.recharge[0] = -0.0;
+    foe.fitting.cuts[0] = 0;
+    try std.testing.expect(empty != elements(&foe.recharge));
+    try std.testing.expectEqual(digestItems(&foe.recharge), elements(&foe.recharge));
+    try std.testing.expectEqual(digestItems(&foe.fitting.cuts), elements(&foe.fitting.cuts));
+}
+
+test "replay fingerprints track a ladder dropping without moving the player" {
+    var map = world.World{};
+    defer map.deinit();
+    arena.terrain.paint(&map, 0, 6, -4, 4, 1);
+    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90, .raised = true });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    const raised = fingerprint(&g, area);
+    area.dropLadder(0);
+    const falling = fingerprint(&g, area);
+    try std.testing.expect(raised != falling);
+    _ = area.advanceLadders(arena.terrain.Ladder.drop_time);
+    try std.testing.expect(falling != fingerprint(&g, area));
 }
 
 test "replay fingerprints distinguish swapped fields and preserve grouping in traversal order" {

@@ -229,7 +229,7 @@ pub const Workspace = struct {
             }
             const editing = pick.searchable() and s.query.bytes.len != 0;
             pass.nav = .{
-                .menu = frame.menu,
+                .menu = frame.menu.editorList(),
                 .dt = dt,
                 .wheel = wheel,
                 .home = !editing and rl.isKeyPressed(.home),
@@ -665,7 +665,7 @@ pub const Workspace = struct {
         col.field(p, "When", event_names.get(rule.event), .{ .pick = .{ .kind = .event } });
         if (rule.event.usesLocation()) {
             col.field(p, "Location", named(rule.location.items(), "Choose a named location"), .{ .pick = .{ .kind = .location } });
-            if (!rule.hasEventLocation(w)) p.text(
+            if (rule.eventLocationId(w) == null) p.text(
                 if (rule.location.items().len == 0) "Name a location in the map editor, then choose it here." else "Location missing. Choose another location.",
                 col.row(),
                 Size.small,
@@ -757,15 +757,11 @@ pub const Workspace = struct {
             .action_kind => @intFromEnum(rule.actions.items()[pick.index].kind),
             .action_target => rule.actions.items()[pick.index].target,
             .delay => rule.actions.items()[pick.index].seconds,
-            .location => blk: {
-                const name = rule.location.items();
-                if (w.areas.named(name)) |i| break :blk world_map.area_map.id(i);
-                break :blk (w.namedLocation(name) orelse return null).id;
-            },
+            .location => rule.eventLocationId(w),
             .action_location => blk: {
                 const action = &rule.actions.items()[pick.index];
-                if (action.location.items().len == 0) return if (action.use_trigger_location orelse true) world_map.unplaced_id else null;
-                break :blk (w.namedLocation(action.location.items()) orelse return null).id;
+                const spot = w.namedLocation(action.boulderLocation(rule)) orelse return null;
+                break :blk if (action.location.items().len == 0) world_map.unplaced_id else spot.id;
             },
             else => unreachable,
         };
@@ -827,7 +823,7 @@ pub const Workspace = struct {
             },
             .location, .action_location => {
                 const rule = script.Script.find(data.triggers.items, s.selected).?;
-                if (pick.kind == .action_location and rule.event.usesLocation() and w.namedLocation(rule.location.items()) != null) {
+                if (pick.kind == .action_location and w.namedLocation(rule.locationName()) != null) {
                     options.add(world_map.unplaced_id, "Use trigger location");
                 }
                 if (pick.kind == .location) {
@@ -1649,6 +1645,29 @@ test "portrait colors and lighting save per line and reset through undo" {
     try std.testing.expect(e.map.script.line(second).?.portrait_style == null);
     _ = try e.undo();
     try std.testing.expectEqual(styled, e.map.script.line(second).?.style());
+}
+
+test "trigger pickers resolve only locations accepted by the selected event and action" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    try e.editArea(.name_floor, world_map.boundedName("Coast"));
+    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .location_name = world_map.boundedName("Bridge") });
+    var s = Workspace{ .open = true, .page = .triggers };
+    try s.apply(&e, .add);
+    try s.apply(&e, .add_action);
+    const rule = &e.map.script.triggers.items[0];
+    const location = Pick{ .kind = .location };
+    const action = Pick{ .kind = .action_location };
+    const coast = world_map.area_map.id(0);
+    setTrigger(&e.map, rule, .{ .kind = .action_kind }, @intFromEnum(script.ActionKind.collapse_boulders));
+    setTrigger(&e.map, rule, location, coast);
+    try std.testing.expectEqual(coast, s.currentValue(&e.map, location).?);
+    try std.testing.expect(s.currentValue(&e.map, action) == null);
+    setTrigger(&e.map, rule, .{ .kind = .event }, @intFromEnum(script.Event.boulders_landed));
+    try std.testing.expect(s.currentValue(&e.map, location) == null);
+    setTrigger(&e.map, rule, location, id);
+    try std.testing.expectEqual(id, s.currentValue(&e.map, location).?);
+    try std.testing.expectEqual(world_map.unplaced_id, s.currentValue(&e.map, action).?);
 }
 
 test "location links use the current name and the full placement ID" {

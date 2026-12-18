@@ -48,8 +48,9 @@ pub fn framing(model: wardrobe.Model) Framing {
         .cracked_soul => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
         .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
+        .fog_door => .{ .target_y = 1.4, .height = 3.8, .width = 4.5, .pitch = 0.21 },
         .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
-        .soul_bud => .{ .target_y = 0.68, .height = 1.9, .width = 2.1, .pitch = 0.3 },
+        .soul_bud => .{ .target_y = 0.98, .height = 2.65, .width = 2.7, .pitch = 0.3 },
         .cave => .{ .target_y = 1, .height = 2.8, .width = 3.1, .pitch = 0.22 },
         .ladder => .{ .target_y = 1, .height = 2.6, .width = 2.7, .pitch = 0.2 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
@@ -61,6 +62,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
         .twinned_centipede => .{ .target_y = 0.29, .height = 2.9, .width = 4.8, .pitch = 0.70 },
         .mother_lantern => .{ .target_y = 2.9, .height = 8.6, .width = 9, .pitch = 0.3 },
+        .great_twinned_toad => .{ .target_y = 2, .height = 7.2, .width = 13.8, .pitch = 0.46 },
         .larva => .{ .target_y = 0.34, .height = 1.35, .width = 1.9, .pitch = 0.5 },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
         .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
@@ -98,7 +100,7 @@ pub const Orbit = struct {
     }
 };
 
-const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, keyLight, portraitMode, portraitLighting };
+const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, keyLight, portraitMode, portraitLighting, time };
 // The paper is unit 0; the viewer shows the models' own looks, never a map's cuts.
 const ClothSampler = enum(i32) { materialData = 1 };
 const no_cuts = wardrobe.Cuts{};
@@ -112,7 +114,7 @@ const Material = struct {
     fn init() !Material {
         const texture = try hero.loadPaper();
         errdefer rl.unloadTexture(texture);
-        const cloth = try render_target.loadShader(render_target.glsl(paper.anchor_glsl ++ @embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
+        const cloth = try render_target.loadShader(render_target.glsl(paper.anchor_glsl ++ @embedFile("toad_motion.glsl") ++ @embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
         errdefer rl.unloadShader(cloth);
         try render_target.bindSamplers(ClothSampler, cloth);
         return .{ .texture = texture, .cloth = cloth, .finishes = try .require(cloth), .uniforms = try render_target.requireLocations(ClothUniform, cloth) };
@@ -327,7 +329,7 @@ pub const Viewer = struct {
             camera.fovy = @max(frame.height, frame.width);
         }
         const inspecting = shoot_detail and model == .tree;
-        if (model.generator()) |kind| if (gen.plant(kind)) {
+        if (model.generator()) |kind| if (gen.specimen(kind)) {
             if (viewer.plant == null or viewer.plant.?.kind != kind or !viewer.plant.?.recipes.matches(looks.generators, kind)) {
                 var next = try grove.Specimen.init(kind, looks.generators);
                 errdefer next.deinit();
@@ -335,7 +337,7 @@ pub const Viewer = struct {
                 if (viewer.plant) |p| p.deinit();
                 viewer.plant = next;
             }
-            if (inspecting or !looks.generators.matches(.{}, kind)) {
+            if (inspecting or kind == .great_twinned_toad or !looks.generators.matches(.{}, kind)) {
                 const plant = viewer.plant.?;
                 const bounds = if (inspecting) plant.shoot.? else plant.bounds;
                 const offset = rl.math.vector3Subtract(camera.position, camera.target);
@@ -378,6 +380,7 @@ pub const Viewer = struct {
             calc.Rotation.of(orbit.yaw).yaw(V(-0.58, 0.67, 0.46));
         m.uniforms.put(m.cloth, .viewDir, rl.math.vector3Negate(render_target.cameraForward(camera)));
         m.uniforms.put(m.cloth, .keyLight, key);
+        m.uniforms.put(m.cloth, .time, time);
         m.uniforms.put(m.cloth, .portraitMode, close != null);
         m.uniforms.put(m.cloth, .portraitLighting, V(@floatFromInt(style.key), @floatFromInt(style.fill), @floatFromInt(style.rim)).scale(0.01));
         {
@@ -395,13 +398,24 @@ pub const Viewer = struct {
                     try hero.build(&rig, false, &viewer.figure);
                     viewer.drawFigure(m, false);
                 },
-                .cracked_soul, .crystal, .fireflies, .soul_bud => {},
+                .cracked_soul, .crystal, .fireflies => {},
+                .soul_bud => {
+                    viewer.figure_model = null;
+                    preview_bud.append(viewer.figure.start(), .of(&looks));
+                    try viewer.figure.upload();
+                    viewer.drawFigure(m, false);
+                },
                 .ladder => ground_art.previewLadder(),
                 .cave => try viewer.drawStill(m, model, cave_model.Pose{
                     .at = .{ .kind = .vine_cave, .foot = V(0, -arena.floor_y, 0), .into = V(0, 0, -1), .half = cave_model.half_width, .seed = 7 },
                     .opacity = 255,
                 }, cave_model.preview),
                 .iron_gate => try viewer.drawStill(m, model, art.IronGate{ .at = .{ .x = 0, .y = -arena.floor_y, .z = 0, .iron = true }, .opacity = 1 }, art.IronGate.append),
+                .fog_door => {
+                    var at = arena.gateOf(.{ .kind = .fog_door, .x = 0, .z = 0, .shape = @import("jitter.zig").defaultShape(.fog_door) });
+                    at.y = -arena.floor_y;
+                    try viewer.drawStill(m, model, art.FogDoor{ .at = at, .opacity = 1, .time = 0 }, art.FogDoor.append);
+                },
                 .chest => {
                     viewer.figure_model = null;
                     const swing: f32 = @floatCast(0.5 - 0.5 * @cos(clock * 1.6));
@@ -436,7 +450,9 @@ pub const Viewer = struct {
                 .brazier => stone_art.brazier(V(0, arena.brazier_y, 0)),
                 .floor => ground_art.previewFloor(part),
                 inline else => |kind| {
-                    if (comptime kind.foeKind()) |foe| {
+                    if (comptime kind == .great_twinned_toad) {
+                        viewer.plant.?.draw(m.cloth, inspecting);
+                    } else if (comptime kind.foeKind()) |foe| {
                         const family = comptime FoeFamily.of(foe);
                         var pose = if (family == .slime)
                             figure_pose.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = sim.tuning(foe).size } }
@@ -467,11 +483,7 @@ pub const Viewer = struct {
             }
         }
         if (model == .cracked_soul) paper.translucent(effects_art.drawCrackedSoul, .{ effects_art.crackedSoulCenter(preview_origin), time, @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
-        if (model == .soul_bud) {
-            const style_ = soul_bud.Look.of(&looks);
-            soul_bud.drawModel(preview_origin, 1, 1, style_);
-            paper.translucent(soul_bud.drawMotes, .{ preview_origin, time, @as(f32, 1), style_.motes });
-        }
+        if (model == .soul_bud) paper.translucent(soul_bud.Pose.drawGlow, .{ preview_bud, camera, time, soul_bud.Look.of(&looks) });
         if (model == .fireflies) paper.translucent(@import("firefly.zig").preview, .{time});
         if (model == .hero and close == null) paper.translucent(effects_art.previewSwoosh, .{ &viewer.game, camera });
         if (model == .crystal) {
@@ -483,6 +495,7 @@ pub const Viewer = struct {
         }
     }
 
+    const preview_bud = soul_bud.Pose{ .foot = preview_origin, .growth = 1, .opacity = 1 };
     const preview_crystal = crystal_model.Site{ .foot = preview_origin, .turn = .of(-30), .seed = 7 };
     const portrait_pose = mannequin();
 

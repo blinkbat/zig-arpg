@@ -21,6 +21,14 @@ out float clipY;
 
 void main() {
     position = debrisPosition((model * vec4(vertexPosition, 1.0)).xyz, vertexTexCoord2);
+    cornea = vec3(0.0);
+    vec3 offset;
+    if (vertexTangent < 0.0) {
+        offset = mat3(model) * toadOffset(vertexTangent, vertexNormal);
+        cornea = mat3(model) * cornea;
+    } else {
+        offset = foliageOffset(position, vertexTangent, vertexNormal);
+    }
     paperUV = vertexTexCoord;
     float kind = vertexTexCoord2.z;
     anchor = vec3(vertexTexCoord2.xy, hasMaterialAnchor(kind) ? materialAnchorOffset : (kind >= shadowAnchorOffset ? 0.0 : kind));
@@ -28,7 +36,6 @@ void main() {
     pigment = vertexColor;
     shadowClip = sunlightVP * vec4(position, 1.0);
     lightningSample = lightning.w > 0.0 ? (lightningVP * vec4(position, 1.0)).xyz * 0.5 + 0.5 : vec3(0.0);
-    // Shading and shadows read the plant at rest, so light never crawls over a moving leaf.
-    gl_Position = mvp * vec4(position + foliageOffset(position, vertexTangent, vertexNormal), 1.0);
+    gl_Position = mvp * vec4(position + offset, 1.0);
     clipY = gl_Position.y;
 }

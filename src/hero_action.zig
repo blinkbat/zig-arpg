@@ -84,13 +84,14 @@ pub const Stats = struct {
     }
 
     pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) u8 {
-        const stat = switch (weapon.scaling().?) {
+        const attack = weapon.attack().?;
+        const stat = switch (attack.scaling) {
             inline else => |attribute| @field(s, @tagName(attribute)),
         };
-        const bonus: u32 = s.modifiers.get(switch (weapon) {
+        const bonus: u32 = s.modifiers.get(switch (attack.kind) {
             .bow => .bow_damage,
-            .wand, .staff => .spell_damage,
-            .sword, .mace, .poleaxe, .spear, .buckler, .empty => .melee_damage,
+            .spell => .spell_damage,
+            .melee => .melee_damage,
         });
         const scaled = @as(u32, base) * (starting + @as(u32, stat)) * (100 + bonus);
         return @intCast(@min(255, (scaled + 100 * starting) / (200 * starting)));

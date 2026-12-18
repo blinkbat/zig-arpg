@@ -139,7 +139,9 @@ pub const PreviewProbe = struct {
     part: wardrobe.Part = .moss,
 
     pub fn hash(p: PreviewProbe, looks: Looks) !u64 {
-        try p.viewer.drawAt(p.model, p.part, p.orbit, looks, false, 1.5);
+        var draft = looks;
+        if (p.model == .great_twinned_toad) draft.generators.great_twinned_toad.pose = .lash;
+        try p.viewer.drawAt(p.model, p.part, p.orbit, draft, false, 1.5);
         return screenHash();
     }
 };
@@ -168,7 +170,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
         var g = sim.Game.fresh(area);
         defer g.deinit();
         g.pos = switch (model) {
-            .trunk_bridge, .snag_bridge, .fireflies, .iron_gate, .chest, .cracked_soul, .crystal, .cave, .ladder, .soul_bud => continue,
+            .trunk_bridge, .snag_bridge, .fireflies, .iron_gate, .fog_door, .chest, .cracked_soul, .crystal, .cave, .ladder, .soul_bud => continue,
             .tree, .snag => blk: {
                 const t = try shot_scene.firstTree(model == .snag, area);
                 break :blk infront(t.x, t.z);
@@ -183,14 +185,14 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
             .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushrooms => {
+            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushrooms, .great_twinned_toad => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
             },
             inline else => |kind| if (comptime kind.foeKind() != null) area.heroStart() else @compileError("missing material fixture for " ++ @tagName(kind)),
         };
         const solo: ?sim.V = if (model.foeKind()) |kind| switch (kind) {
-            .slime, .pib, .bloat => null,
+            .slime, .pib, .bloat, .great_twinned_toad => null,
             .golem => sim.v(2, 0, -1),
             .twinned_centipede => sim.v(2.3, 0, -1.2),
             .mother_lantern => sim.v(3.2, 0, -2),
@@ -239,6 +241,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
     _ = try map.add(.{ .kind = .cracked_soul, .x = -2, .z = 4 });
     _ = try map.add(.{ .kind = .crystal, .x = 2, .z = 4 });
     _ = try map.add(.{ .kind = .iron_gate, .x = 6, .z = 4 });
+    _ = try map.add(.{ .kind = .fog_door, .x = -6, .z = 8, .shape = @import("jitter.zig").defaultShape(.fog_door) });
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
@@ -250,9 +253,10 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
         .{ .model = .cracked_soul, .target = sim.v(-2, 0.6, 4), .size = 2.3 },
         .{ .model = .crystal, .target = sim.v(2, 1.8, 4), .size = 5 },
         .{ .model = .iron_gate, .target = sim.v(6, 1.2, 4), .size = 4.3 },
+        .{ .model = .fog_door, .target = sim.v(-6, 1.2, 8), .size = 4.3 },
         .{ .model = .cave, .target = sim.v(0, 1, 0.25), .size = 3.5 },
         .{ .model = .ladder, .target = sim.v(2.25, 0.7, 0.25), .size = 2.3 },
-        .{ .model = .soul_bud, .target = sim.v(0, 0.7, 2.5), .size = 2.1 },
+        .{ .model = .soul_bud, .target = sim.v(0, 0.96, 2.5), .size = 2.65 },
     };
     for (samples) |sample| {
         const camera = shot_scene.lookFrom(sample.target.add(sim.v(-1, 1.25, 5)), sample.target, sample.size);
@@ -269,7 +273,7 @@ fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wa
     };
     var fixture = try world.loadBundled(name);
     defer fixture.deinit();
-    var p = for (fixture.placements.items) |p| {
+    var p = if (model == .great_twinned_toad) world.Placement{ .kind = .great_twinned_toad, .x = 0, .z = 0, .style = .{ .great_twinned_toad = .{ .pose = .lash } } } else for (fixture.placements.items) |p| {
         if (p.kind.scenery() and wardrobe.Model.of(p.kind) == model) break p;
     } else return error.FixtureMissingScenery;
     p.x = 0;
@@ -280,6 +284,11 @@ fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wa
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
+    if (model == .great_twinned_toad) {
+        g.placeFoes(area.spawns());
+        g.foes[0].windUp(0);
+        g.foes[0].setWindupProgress(1);
+    }
     const scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
     try scene.checkParts(model);
 }

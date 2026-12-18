@@ -22,6 +22,7 @@ const wind_flutter: f32 = 0.3;
 const calm_breeze: f32 = 1;
 const storm_breeze: f32 = 2;
 const tread_bend: f32 = 1.2;
+const tread_travel: f32 = 0.65;
 const tread_root: f32 = 0.12;
 const tread_floor: f32 = 0.1;
 const tread_core: f32 = 0.35;
@@ -41,6 +42,7 @@ pub const glsl = std.fmt.comptimePrint("const int maxTreads = {d};\n", .{max_tre
     ", windRock = " ++ render_target.glslFloat(wind_rock) ++
     ", windFlutter = " ++ render_target.glslFloat(wind_flutter) ++
     ", treadBend = " ++ render_target.glslFloat(tread_bend) ++
+    ", treadTravel = " ++ render_target.glslFloat(tread_travel) ++
     ", treadRoot = " ++ render_target.glslFloat(tread_root) ++
     ", treadFloor = " ++ render_target.glslFloat(tread_floor) ++
     ", treadCore = " ++ render_target.glslFloat(tread_core) ++
@@ -55,7 +57,8 @@ const bend_travel: f32 = 2 * @sin(tread_bend / 2);
 
 // The farthest a point can move, for culling.
 pub fn travel(vertex: *const grove.Vertex) f32 {
-    return wind_travel * vertex.arm + bend_travel * vec.vector3Length(v(vertex.stem[0], vertex.stem[1], vertex.stem[2]));
+    const radius = vec.vector3Length(v(vertex.stem[0], vertex.stem[1], vertex.stem[2]));
+    return wind_travel * vertex.arm + @min(tread_travel, bend_travel * radius);
 }
 
 // Where `p` stands from the root it lies down around. Leaves on a tree have none, so only the wind moves them.
@@ -320,6 +323,15 @@ test "ground behind a runner stays pressed, then rises smoothly, and a warp leav
     try std.testing.expectEqual(@as(usize, 1), track.marks.len);
 }
 
+test "footstep travel is capped independently of wind in the culling bounds" {
+    for ([_]f32{ 0, 0.25, 1.5, 6 }) |height| {
+        const tip = grove.Vertex{ .p = v(0, height, 0), .c = .white, .uv = .{ .x = 0, .y = 0 }, .arm = height, .stem = .{ 0, @floatCast(height), 0 } };
+        const fold = travel(&tip) - wind_travel * height;
+        const expected = if (height < 1) bend_travel * height else tread_travel;
+        try std.testing.expectApproxEqAbs(expected, fold, 0.000001);
+    }
+}
+
 test "trees sway as far at every scale" {
     var reach: [3]f32 = undefined;
     for (&reach, [_]f32{ 0.6, 1, 2.2 }) |*most, scale| {
@@ -339,14 +351,19 @@ test "plants flex from a still base, hard scenery stays rigid and nothing bends 
             var most: f32 = 0;
             for (batch.items) |part| {
                 for (batch.vertices[part.first..][0..part.count]) |vertex| {
-                    try std.testing.expect(vertex.arm >= 0);
+                    if (kind == .great_twinned_toad) {
+                        try std.testing.expect(vertex.arm <= 0);
+                        if (vertex.p.y <= arena.floor_y + 0.001) try std.testing.expectEqual(@as(f32, 0), vertex.arm);
+                    } else try std.testing.expect(vertex.arm >= 0);
                     if (part.joint == .segment) try std.testing.expectEqual(@as(f32, 0), vertex.arm);
                     most = @max(most, vertex.arm);
                 }
             }
             try std.testing.expectEqual(supple(kind), most > 0);
             if (!supple(kind) or kind.trunked()) {
-                for (batch.vertices) |vertex| try std.testing.expectEqual([3]f16{ 0, 0, 0 }, vertex.stem);
+                for (batch.vertices) |vertex| {
+                    if (vertex.arm >= 0) try std.testing.expectEqual([3]f16{ 0, 0, 0 }, vertex.stem);
+                }
                 continue;
             }
             const root_limit: f32 = switch (kind) {

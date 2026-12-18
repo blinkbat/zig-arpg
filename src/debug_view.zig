@@ -110,7 +110,7 @@ const Scene = struct {
 
     fn labelable(s: Scene, p: world.Placement) bool {
         const landmark = p.kind.ruin() or switch (p.kind) {
-            .tree, .snag, .gate, .iron_gate, .boulder => true,
+            .tree, .snag, .gate, .iron_gate, .fog_door, .boulder => true,
             else => false,
         };
         return landmark and p.x >= s.xmin - 4 and p.x <= s.xmax + 4 and p.z >= s.zmin - 4 and p.z <= s.zmax + 4;

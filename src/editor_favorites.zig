@@ -24,6 +24,7 @@ fn detached(p: Placement) !Placement {
     kept.x = 0;
     kept.z = 0;
     kept.roll_to = null;
+    kept.boss = 0;
     inline for (std.meta.fields(Placement)) |field| if (field.type == world.Name) {
         @field(kept, field.name) = world.no_name;
     };

@@ -25,6 +25,7 @@ pub const Field = enum {
             .d => return "Half width",
             else => {},
         };
+        if (kind != null and kind.? == .fog_door and f == .w) return "Half width";
         if (kind != null and kind.?.fullExtent()) switch (f) {
             .w => return "Length",
             .d => return "Width",
@@ -68,7 +69,7 @@ pub const Field = enum {
 
     fn forSaved(f: world.Field) ?Field {
         return switch (f) {
-            .mirror, .round, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far => null,
+            .mirror, .round, .raised, .boss, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far => null,
             inline else => |tag| @field(Field, @tagName(tag)),
         };
     }
@@ -142,6 +143,7 @@ pub const start_fields = [_]Field{.yaw};
 test "each kind's gauges are exactly the fields it saves, turns and scales" {
     for (std.enums.values(Kind)) |kind| {
         const rows = kindFields(kind);
+        errdefer std.debug.print("{s} turns={} resizable={} fields={any}\n", .{ @tagName(kind), kind.turns(), kind.resizable(), rows });
         try std.testing.expectEqual(kind.turns(), listed(rows, .yaw));
         try std.testing.expectEqual(kind.resizable(), listed(rows, .scale));
         var saved: usize = 0;

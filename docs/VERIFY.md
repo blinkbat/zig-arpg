@@ -10,6 +10,33 @@ The alternate prefix preserves the normal install. CI uses ReleaseSafe and pinne
 
 When `run.cmd` exits with an error, it prints the game's output and retains the launch log in the Windows temp folder.
 
+## Playtest builds
+
+Every push to `main`, including a merge, starts [Check](../.github/workflows/check.yml). After the Windows checks and tests pass, three jobs build and upload versioned archives. For a one-off build, choose **Actions → Check → Run workflow** and select a branch. Pull requests alone do not upload builds.
+
+Open the run summary and download the matching file under **Artifacts** within 14 days. Send that archive to the tester. Extract it outside the source checkout so the game uses its embedded maps and per-user data. The tester needs OpenGL 3.3 and no build tools.
+
+| Archive suffix | How to play |
+| --- | --- |
+| `windows-x86_64.zip` | Open the extracted `.exe` on 64-bit Windows. |
+| `macos-universal.zip` | Open the `.app` on Apple Silicon or Intel, macOS 11 or newer. CI signs the bundle ad hoc. It is not notarized. |
+| `linux-x86_64.tar.gz` | Extract with `tar -xzf` and run `./wanderer` in the extracted folder. Requires glibc 2.31 or newer and X11 or XWayland. |
+
+For example, `Wanderer-v0.1.0-build42.1-3aaa5f871e-windows-x86_64.zip` identifies the version in `build.zig.zon`, workflow run 42, attempt 1 and the first ten characters of the commit. The build name also appears in `Play.txt` for bug reports. Local builds use a UTC timestamp and add `-dirty` for working changes.
+
+### Local packaging
+
+Use Git, Python 3.9+ and Zig 0.14.1. Run `.\playtest.cmd` on Windows or `python3 tools/playtest.py` elsewhere. Append `windows`, `macos` or `linux` for one platform. Archives go in `zig-out/playtest/`. Only a Mac host runs `codesign` and verifies the bundle. Windows packages are unsigned.
+
+For Linux builds on Ubuntu x86-64, install the development packages from the workflow.
+
+```sh
+sudo apt-get install libgl-dev libglx-dev libx11-dev libxcursor-dev libxext-dev \
+  libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
+```
+
+Cross-building Linux uses the x86-64 Linux headers under `../.zigtoolchain/linux-x86_64/include` and shared libraries under its `lib` directory. Supply another location with `--linux-prefix PATH`. The Windows and Mac targets need no Linux files.
+
 ## Simulation refactors
 
 The replay test feeds generated input to fixture maps twice and fails on the first tick with a different state fingerprint. Seed any new source of randomness in `replay.record`.

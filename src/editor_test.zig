@@ -599,6 +599,48 @@ test "undo updates a stationary ghost and rebuilds the ground only for landforms
     try testing.expect(e.ground_stale);
 }
 
+test "copied terrain pastes with its objects in one undo step and the menu narrows a selection to objects" {
+    var e = Editor{};
+    defer e.deinit();
+    const source = terrain.cellAt(-4.25, 0.25).?;
+    const neighbor = terrain.cellAt(-3.75, 0.25).?;
+    e.map.terrain.levels[source] = 1;
+    e.map.terrain.cover[neighbor] = .sand;
+    e.ground_stale = true;
+    const soul = try e.place(.{ .kind = .cracked_soul, .x = -3.8, .z = 0.25 });
+    e.select(soul, false);
+    try e.selectCells(&.{ @intCast(neighbor), @intCast(source), @intCast(source) });
+    try testing.expectEqual(@as(usize, 2), e.selected_cells.items.len);
+    try e.copySelection();
+    try testing.expectEqual(@as(usize, 2), e.clipboard_cells.items.len);
+
+    try e.pasteAt(v(4.1, 0, 4.4));
+    const pasted = terrain.cellAt(4.25, 4.25).?;
+    const pasted_neighbor = terrain.cellAt(4.75, 4.25).?;
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.levels[pasted]);
+    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover[pasted_neighbor]);
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    const copy = e.map.placements.items[1];
+    try testing.expectApproxEqAbs(@as(f32, 4.7), copy.x, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 4.25), copy.z, 0.0001);
+    try testing.expect(e.cellSelected(pasted) and e.cellSelected(pasted_neighbor) and e.selected(copy.id));
+
+    const m = e.menu(.{ .x = 0, .y = 0 }, null, v(4.25, 0, 4.25)).?;
+    try testing.expectEqual(Action.objects_only, m.actions.get(0));
+    try m.choose(&e, .objects_only);
+    try testing.expectEqual(@as(usize, 0), e.selected_cells.items.len);
+    try testing.expect(e.selected(copy.id));
+    try testing.expect(e.menu(.{ .x = 0, .y = 0 }, null, v(4.25, 0, 4.25)).?.actions.get(0) != .objects_only);
+
+    _ = try e.undo();
+    try testing.expectEqual(@as(i8, 0), e.map.terrain.levels[pasted]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[pasted_neighbor]);
+    try testing.expectEqual(@as(usize, 1), e.map.placements.items.len);
+    _ = try e.redo();
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.levels[pasted]);
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+}
+
 test "group paste preserves recipes and spacing, refuses a partial paste, and rotates about the center" {
     var e = Editor{};
     defer e.deinit();
@@ -1003,6 +1045,23 @@ test "a generator row step sets the lead's choice on each selected tree as one e
     _ = try e.undo();
     try testing.expectEqual(@as(?gen.Style, null), e.map.at(lead).?.style);
     try testing.expectEqual(@as(?gen.Style, .{ .tree = .{ .fullness = .dense } }), e.map.at(other).?.style);
+}
+
+test "the Great Twinned Toad keeps its static pose and shape through undo and map storage" {
+    var e = Editor{};
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .great_twinned_toad, .x = 3, .z = 1, .scale = 0.85, .seed = 13, .style = .{ .great_twinned_toad = .{ .pose = .rest, .eyes = .huge } } });
+    e.select(id, false);
+    const row = std.meta.fieldIndex(gen.Override(gen.GreatTwinnedToad), "pose").?;
+    try e.stepStyle(row, true);
+    const changed = e.map.at(id).?;
+    const text = try world.placementText(testing.allocator, changed);
+    defer testing.allocator.free(text);
+    const loaded = try world.parsePlacementText(text, world.version);
+    try testing.expectEqual(@as(?gen.Style, .{ .great_twinned_toad = .{ .pose = .lash, .eyes = .huge } }), loaded.style);
+    try testing.expectEqual(@as(f32, 0.85), loaded.scale);
+    _ = try e.undo();
+    try testing.expectEqual(@as(?gen.Style, .{ .great_twinned_toad = .{ .pose = .rest, .eyes = .huge } }), e.map.at(id).?.style);
 }
 
 test "naming an unsaved map keeps its placements and a look-only edit leaves the map clean" {

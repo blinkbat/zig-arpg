@@ -190,7 +190,7 @@ fn advanceHero(flight: *Flight, step: Flight.Step, foes: []const Foe, area: *are
     const hit = nearestProjectileHit(foes, flight.tip, step.to);
     if (!flight.advance(step, if (hit) |landed| landed.contact.fraction else null, area)) return .cover;
     const landed = hit orelse return .clear;
-    return if (landed.contact.body.isCover()) .cover else .{ .foe = landed };
+    return .{ .foe = landed };
 }
 
 pub fn nextFlying(list: anytype, index: *usize, fade_time: f32) ?*std.meta.Elem(@TypeOf(list.slice())) {

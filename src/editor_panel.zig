@@ -161,10 +161,37 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
     };
 }
 
+pub fn kindGroup(kind: Kind) Group {
+    if (kind.prop()) return .props;
+    if (kind.decor()) return .decor;
+    return Model.of(kind).group();
+}
+
+fn activeGroup(e: *const editor.Editor, look: *const editor_look.Look) Group {
+    return switch (e.armed) {
+        .kind => |kind| kindGroup(kind),
+        else => look.model.group(),
+    };
+}
+
 pub const Entry = struct {
     armed: editor.Armed,
     model: Model,
     indent: bool = false,
+    // A heading whose model's kinds are split between groups names the group it heads.
+    heads: ?Group = null,
+
+    fn group(entry: Entry) Group {
+        if (entry.heads) |g| return g;
+        return switch (entry.armed) {
+            .kind => |kind| kindGroup(kind),
+            else => entry.model.group(),
+        };
+    }
+
+    fn heading(model: Model, g: Group) Entry {
+        return .{ .armed = .none, .model = model, .heads = g };
+    }
 
     // One paint row stands for every cover.
     fn lit(entry: Entry, armed: editor.Armed) bool {
@@ -245,7 +272,7 @@ const foe_entries = entries: {
     var entries: [foes.placeable.len]Entry = undefined;
     for (foes.placeable, 0..) |kind, i| {
         const entry = Entry.place(@field(Kind, @tagName(kind)));
-        if (entry.model.group() != .units) @compileError("missing Units model for " ++ @tagName(kind));
+        if (entry.group() != .units) @compileError("missing Units model for " ++ @tagName(kind));
         entries[i] = entry;
     }
     break :entries entries;
@@ -255,6 +282,7 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .place(.bird),
     .place(.fish),
     .place(.rat),
+    .place(.fireflies),
     .place(.tree),
     .nested(.bush),
     .nested(.trunk_bridge),
@@ -265,23 +293,24 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .none, .model = .rocks },
     .nested(.boulder),
     .nested(.rock),
+    .heading(.mushrooms, .props),
+    .nested(.broadcap),
+    .nested(.bellcap),
+    .nested(.tablecap),
+    .heading(.debris, .props),
+    .nested(.crate),
+    .nested(.barrel),
     .place(.grass),
     .place(.tall_grass),
     .place(.cattails),
     .place(.flowers),
-    .{ .armed = .none, .model = .mushrooms },
+    .heading(.mushrooms, .decor),
     .nested(.mushroom_cluster),
     .nested(.puffballs),
     .nested(.shelf_fungus),
-    .nested(.broadcap),
-    .nested(.bellcap),
-    .nested(.tablecap),
-    .place(.fireflies),
     .place(.small_rocks),
-    .{ .armed = .none, .model = .debris },
+    .heading(.debris, .decor),
     .nested(.plank),
-    .nested(.crate),
-    .nested(.barrel),
     .nested(.floating_plank),
     .nested(.floating_crate),
     .nested(.floating_barrel),
@@ -307,6 +336,7 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .area_border, .model = .floor, .indent = true },
     .place(.chest),
     .place(.iron_gate),
+    .place(.fog_door),
     .place(.crystal),
     .place(.cracked_soul),
     .{ .armed = .none, .model = .soul_bud },
@@ -320,7 +350,7 @@ test "each rail menu fits above the group controls and file buttons" {
             var below: f32 = palette_top;
             for (palette, 0..) |entry, i| {
                 const box = layout.row(i) orelse {
-                    try std.testing.expect(entry.model.group() != g);
+                    try std.testing.expect(entry.group() != g);
                     continue;
                 };
                 try std.testing.expectEqual(below, box.y);
@@ -328,7 +358,7 @@ test "each rail menu fits above the group controls and file buttons" {
             }
             try std.testing.expect(below <= (if (multi) groupHeadingY(view) else fileButton(view, .new).y));
             try std.testing.expect(layout.pitch >= 20);
-            try std.testing.expectEqual(g, firstOf(g).model.group());
+            try std.testing.expectEqual(g, firstOf(g).group());
         }
     }
     const last_row = groupRow(view, group_edits.len - 1);
@@ -380,7 +410,7 @@ const PaletteLayout = struct {
         const counts = comptime blk: {
             @setEvalBranchQuota(10000);
             var by_group = std.EnumArray(Group, usize).initFill(0);
-            for (palette) |entry| by_group.getPtr(entry.model.group()).* += 1;
+            for (palette) |entry| by_group.getPtr(entry.group()).* += 1;
             break :blk by_group;
         };
         const bottom = if (multi) groupHeadingY(view) else fileButton(view, .new).y;
@@ -389,9 +419,9 @@ const PaletteLayout = struct {
     }
 
     fn row(layout: PaletteLayout, i: usize) ?rl.Rectangle {
-        if (palette[i].model.group() != layout.group) return null;
+        if (palette[i].group() != layout.group) return null;
         var index: usize = 0;
-        for (palette[0..i]) |entry| index += @intFromBool(entry.model.group() == layout.group);
+        for (palette[0..i]) |entry| index += @intFromBool(entry.group() == layout.group);
         const indent: f32 = if (palette[i].indent) 15 else 0;
         var box = ui.stack(ui.railRow(palette_top, layout.pitch - ui.tab_gap), layout.pitch, index);
         box.x += indent;
@@ -417,7 +447,7 @@ fn favoriteRows(view: hud.View) usize {
 }
 
 fn firstOf(group: Group) Entry {
-    for (palette) |entry| if (entry.model.group() == group) return entry;
+    for (palette) |entry| if (entry.group() == group) return entry;
     unreachable;
 }
 
@@ -581,7 +611,22 @@ fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangl
 }
 
 const LinkFields = struct {
-    const Mode = enum { name_crystal, name_door, link_door, name_location, drop_on_location };
+    const Mode = enum { name_crystal, name_door, link_door, name_location, drop_on_location, set_boss };
+
+    fn bossLabel(at: *const world.Placement) world.Name {
+        var name = world.Name{};
+        name.writer().print("{s} #{d} ({d:.1}, {d:.1})", .{ editor.kindLabel(at.kind), at.id, at.x, at.z }) catch unreachable;
+        return name;
+    }
+
+    fn applyBoss(e: *editor.Editor, id: u32, label: []const u8) !void {
+        if (label.len == 0) return e.setBoss(id, null);
+        for (e.map.placements.items) |*at| {
+            if (!at.kind.foe() or !at.kind.has(.boss)) continue;
+            if (std.mem.eql(u8, bossLabel(at).constSlice(), label)) return e.setBoss(id, at.id);
+        }
+        return error.UnknownBoss;
+    }
 
     id: u32,
     mode: Mode,
@@ -596,11 +641,12 @@ const LinkFields = struct {
             .link_door => &.{ "Destination map", "Target door" },
             .name_location => &.{"Location name"},
             .drop_on_location => &.{"Location"},
+            .set_boss => &.{"Boss"},
         };
     }
 
     fn selecting(d: *const LinkFields) bool {
-        return d.mode == .link_door or d.mode == .drop_on_location;
+        return d.mode == .link_door or d.mode == .drop_on_location or d.mode == .set_boss;
     }
 
     fn mapField(d: *const LinkFields, field: usize) bool {
@@ -613,7 +659,7 @@ const LinkFields = struct {
     }
 
     fn emptyLabel(d: *const LinkFields, field: usize) [:0]const u8 {
-        if (d.mode == .drop_on_location) return "None";
+        if (d.mode == .drop_on_location or d.mode == .set_boss) return "None";
         if (field == 0) return "This map";
         return if (d.values[0].len == 0) "No explicit destination" else "Hero start";
     }
@@ -621,7 +667,7 @@ const LinkFields = struct {
     fn optionNames(d: *const LinkFields, e: *const editor.Editor, field: usize) ![][]const u8 {
         if (d.mapField(field)) return e.store.listDestinations(gpa);
         const map = d.values[0].constSlice();
-        const local = d.mode == .drop_on_location or e.localDestination(map);
+        const local = d.mode != .link_door or e.localDestination(map);
         var remote: world.World = undefined;
         if (!local) remote = try e.store.load(map);
         defer if (!local) remote.deinit();
@@ -632,7 +678,12 @@ const LinkFields = struct {
             names.deinit();
         }
         for (w.placements.items) |*at| {
-            const name = if (d.mode == .drop_on_location) location: {
+            var boss: world.Name = undefined;
+            const name = if (d.mode == .set_boss) choice: {
+                if (!at.kind.foe() or !at.kind.has(.boss)) continue;
+                boss = bossLabel(at);
+                break :choice boss.constSlice();
+            } else if (d.mode == .drop_on_location) location: {
                 if (at.kind != .location) continue;
                 break :location at.location_name.constSlice();
             } else door: {
@@ -721,6 +772,7 @@ const LinkFields = struct {
                 .name_door => e.editDoor(d.id, .{ .name = value }),
                 .link_door => e.editDoor(d.id, .{ .link = .{ .map = value, .door = d.values[1].constSlice() } }),
                 .name_location, .drop_on_location => e.editLocationName(d.id, value),
+                .set_boss => applyBoss(e, d.id, value),
             };
             edited catch |err| {
                 d.message = switch (err) {
@@ -1397,6 +1449,7 @@ pub const Panel = struct {
             .name_door => .{ at.door_name, .{} },
             .link_door => .{ at.destination, at.target_door },
             .name_location, .drop_on_location => .{ at.location_name, .{} },
+            .set_boss => .{ if (e.map.bossPlacement(at.boss)) |boss| LinkFields.bossLabel(boss) else .{}, .{} },
         } } });
     }
 
@@ -1406,7 +1459,11 @@ pub const Panel = struct {
         const menu = frame.menu;
         const click = menu.mouse_pressed;
         if (click) try look.settle(e);
-        if (p.prompt != null) return p.updatePrompt(e, view, editor_input.Input.sample(e.orbit.camera(), .{}, frame, size, true, false, dt), area);
+        if (p.prompt != null) {
+            var in = editor_input.Input.sample(e.orbit.camera(), .{}, frame, size, true, dt);
+            in.menu = in.menu.editorList();
+            return p.updatePrompt(e, view, in, area);
+        }
         if (p.gauge) |*g| {
             const water = g.gauge.water();
             if (menu.mouse_down or menu.mouse_released) {
@@ -1445,7 +1502,7 @@ pub const Panel = struct {
             return .none;
         }
         for (std.enums.values(Group)) |g| if (rl.checkCollisionPointRec(mouse, groupTab(g))) {
-            if (g == look.model.group() and !p.favorites) return .none;
+            if (g == activeGroup(e, look) and !p.favorites) return .none;
             p.favorites = false;
             look.selectModel(firstOf(g).model);
             if (g == .ground) {
@@ -1460,7 +1517,7 @@ pub const Panel = struct {
             p.favorites = true;
             return .none;
         }
-        const layout = PaletteLayout.init(view, look.model.group(), !look.isolated and e.selection.items.len > 1);
+        const layout = PaletteLayout.init(view, activeGroup(e, look), !look.isolated and e.selection.items.len > 1);
         if (!p.favorites) for (palette, 0..) |entry, i| {
             if (!rl.checkCollisionPointRec(mouse, layout.row(i) orelse continue)) continue;
             if (entry.armed == .cover) {
@@ -1665,14 +1722,14 @@ pub const Panel = struct {
         for (m.actions.constSlice(), 0..) |action, i| if (rl.checkCollisionPointRec(c.mouse, menuRow(c.view, m, i))) {
             switch (action) {
                 .play_here => return .{ .play_here = m.at.? },
-                inline .name_crystal, .name_door, .link_door, .name_location, .drop_on_location => |link| p.openLink(e, m.placement_id.?, @field(LinkFields.Mode, @tagName(link))),
+                inline .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_boss => |link| p.openLink(e, m.placement_id.?, @field(LinkFields.Mode, @tagName(link))),
                 .set_item, .set_contents => {
                     const id = m.placement_id.?;
                     const at = e.map.at(id) orelse return .none;
                     p.openPrompt(.{ .item = .{ .id = id, .action = action, .loot = at.loot } });
                 },
                 .add_favorite => p.openPrompt(.{ .favorite_name = .{ .target = .{ .add = m.placement_id.? } } }),
-                .delete, .duplicate, .reroll, .new_seed, .mirror, .make_round, .make_angular, .add_door_vines, .remove_door_vines, .focus, .fill, .drain, .paint, .flatten, .start_here, .fell_here, .reverse_gate => try m.choose(e, action),
+                .delete, .duplicate, .reroll, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .add_door_vines, .remove_door_vines, .focus, .fill, .drain, .paint, .flatten, .start_here, .fell_here, .reverse_gate, .objects_only => try m.choose(e, action),
             }
             return .none;
         };
@@ -1709,11 +1766,11 @@ pub const Panel = struct {
         ui.fieldTile(font, map_title_button, title, .edit, Size.body);
         button(font, game_view_button, "Reset to Game View", ui.accent, Size.button);
         for (std.enums.values(Group)) |g| {
-            const on = g == look.model.group() and !p.favorites;
+            const on = g == activeGroup(e, look) and !p.favorites;
             button(font, groupTab(g), ui.tagTitle(g), ui.railColors(on), Size.small);
         }
         button(font, railTab(favorites_tab), "Favorites", ui.railColors(p.favorites), Size.small);
-        const layout = PaletteLayout.init(view, look.model.group(), !look.isolated and e.selection.items.len > 1);
+        const layout = PaletteLayout.init(view, activeGroup(e, look), !look.isolated and e.selection.items.len > 1);
         if (p.favorites) p.drawFavorites(e, font, view) else for (palette, 0..) |entry, i| {
             const box = layout.row(i) orelse continue;
             const armed = if (entry.model == .soul_bud) look.model == .soul_bud else entry.lit(e.armed);
@@ -2214,6 +2271,54 @@ fn chooseLinkOption(panel: *Panel, e: *editor.Editor, view: hud.View, area: *are
     try std.testing.expect(panel.prompt.?.link.picker == null);
 }
 
+test "fog door context picker applies a particular boss, saves, unlinks and undoes" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    e.newMap("test_fog_door", 40, 40);
+    const id = try e.map.add(.{ .kind = .fog_door, .x = 0, .z = 0, .shape = jitter.defaultShape(.fog_door) });
+    _ = try e.map.add(.{ .kind = .mother_lantern, .x = -8, .z = 5 });
+    const boss = try e.map.add(.{ .kind = .mother_lantern, .x = 8, .z = 5 });
+    var panel = Panel{};
+    defer panel.deinit();
+    const view = ui.view(hud.View.reference);
+    const m = e.menu(.init(350, 200), id, null).?;
+    panel.openPrompt(.{ .menu = m });
+    const row = menuRow(view, m, std.mem.indexOfScalar(editor.Action, m.actions.constSlice(), .set_boss).?);
+    _ = try panel.updatePrompt(&e, view, clickAt(view, row), area);
+    const name = LinkFields.bossLabel(e.map.get(boss).?);
+    try chooseLinkOption(&panel, &e, view, area, 0, name.constSlice());
+    try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
+    const apply = clickAt(view, newButton(promptBox(view), .create));
+    _ = try panel.updatePrompt(&e, view, apply, area);
+    const key = e.map.at(id).?.boss;
+    try std.testing.expectEqual(boss, e.map.bossPlacement(key).?.id);
+    const saved = try e.map.text();
+    defer gpa.free(saved);
+    var loaded = try world.parse(saved);
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(f32, 8), loaded.bossPlacement(loaded.placements.items[0].boss).?.x);
+    panel.openLink(&e, id, .set_boss);
+    try std.testing.expectEqualStrings(name.constSlice(), panel.prompt.?.link.values[0].constSlice());
+    try chooseLinkOption(&panel, &e, view, area, 0, "");
+    _ = try panel.updatePrompt(&e, view, apply, area);
+    try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
+    _ = try e.undo();
+    try std.testing.expectEqual(key, e.map.at(id).?.boss);
+    e.select(boss, false);
+    try e.deleteSelection();
+    try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
+    _ = try e.undo();
+    try std.testing.expectEqual(boss, e.map.bossPlacement(e.map.at(id).?.boss).?.id);
+    e.select(id, false);
+    e.select(boss, true);
+    try e.duplicateSelection();
+    const copied = e.map.at(e.selection.items[0]).?;
+    try std.testing.expect(copied.boss != key);
+    try std.testing.expectEqual(e.selection.items[1], e.map.bossPlacement(copied.boss).?.id);
+}
+
 test "location dropdowns link and unlink boulders and map titles have their own undo step" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -2655,6 +2760,8 @@ fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.To
     };
 }
 
+const pan_keys = controls.direction_glyphs ++ "/" ++ Icon.arrows.text();
+
 fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, font: rl.Font, view: hud.View, pad: bool, tuning: bool) void {
     var h = Hints{ .font = font, .right = view.w - inspector - 16 };
     if (look.isolated) {
@@ -2667,9 +2774,9 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
                 h.control(b.panel, pad, "Panel");
                 h.control(b.pattern, pad, "Pattern");
             }
-            h.control(b.tune, pad, if (tuning) "Stop adjusting" else "Adjust");
+            if (pad) h.control(b.tune, pad, if (tuning) "Stop adjusting" else "Adjust");
         }
-        if (tuning) h.add(if (pad) comptime Icon.ls.text() ++ " Choose / change" else comptime Icon.arrows.text() ++ " Choose / change") else if (pad) h.add(comptime Icon.ls.text() ++ " Orbit");
+        if (!pad) h.add(pan_keys ++ " Orbit") else h.add(if (tuning) comptime Icon.ls.text() ++ " Choose / change" else comptime Icon.ls.text() ++ " Orbit");
         return;
     }
     h.add(mapAction(e.armed, std.meta.activeTag(tool.border), if (tool.border_grip) |grip| grip.part else null, e.map.areas.faces.items.len != 0));
@@ -2678,7 +2785,7 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
         return;
     }
     if (tool.painting) return;
-    if (e.lead() != null) h.add(esc ++ " Deselect") else if (e.armed != .none) h.add(esc ++ " Stop");
+    if (e.hasSelection()) h.add(esc ++ " Deselect") else if (e.armed != .none) h.add(esc ++ " Stop");
     if (e.armed == .area_border) {
         if (tool.cursor) |cursor| if (e.map.areas.titleAt(.{ cursor.x, cursor.z })) |title| {
             var buf: [world.name_capacity + 1]u8 = undefined;
@@ -2691,8 +2798,8 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
         h.shortcut(.duplicate);
         h.shortcut(.reroll);
         h.shortcut(.delete);
-    }
-    if (e.clipboard.items.len > 0 and tool.cursor != null) h.shortcut(.paste);
+    } else if (e.selected_cells.items.len != 0) h.shortcut(.copy);
+    if (e.canPaste() and tool.cursor != null) h.shortcut(.paste);
     if (e.canUndo()) h.shortcut(.undo);
     if (e.canRedo()) h.shortcut(.redo);
     h.next();
@@ -2703,7 +2810,7 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
         };
     } else h.add(comptime Icon.wheel.text() ++ " Zoom");
     h.add(comptime Icon.right.text() ++ " Menu / drag to orbit");
-    h.add(if (tuning) controls.direction_glyphs ++ " Pan" else comptime controls.direction_glyphs ++ "/" ++ Icon.arrows.text() ++ " Pan");
+    h.add(pan_keys ++ " Pan");
     h.shortcut(.focus);
     h.shortcut(.isolate);
     h.shortcut(.save);

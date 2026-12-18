@@ -21,6 +21,7 @@ const lip = 0x51443a;
 const eye = 0x25251a;
 pub const scale: f32 = 0.54;
 pub const trail_spacing: f32 = 0.24 * scale;
+pub const trail_offset: f32 = 0.70 * scale;
 pub const marks = paper.Marks{ .bar = 2.48 * scale, .lock = 1.03 * scale };
 pub const crumble_hold: f32 = 1.48;
 pub const settle_time: f32 = crumble_hold - 0.12;

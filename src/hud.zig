@@ -1191,7 +1191,6 @@ const Prompt = struct {
     }
 };
 
-// A boss that stands its ground shows its health across the top instead of over its head.
 const BossMeter = struct {
     reveal: Reveal = .{},
     chip: Chip = .{},
@@ -1203,7 +1202,8 @@ const BossMeter = struct {
 
     fn update(m: *BossMeter, g: *const sim.Game) f32 {
         if (g.state == .playing) for (&g.foes, 0..) |*f, i| {
-            if (f.hp == 0 or f.state == .idle or !f.tune().anchored) continue;
+            if (f.hp == 0 or f.state == .idle or f.state == .returning or !f.tune().boss) continue;
+            if (!f.tune().anchored and calc.distXZ(g.pos, f.pos) > @import("foe_ai.zig").leash_radius) continue;
             if (m.slot != i) m.chip = .{};
             m.slot = i;
             m.health = @as(f32, @floatFromInt(f.hp)) / @as(f32, @floatFromInt(f.max_hp));
@@ -1245,6 +1245,28 @@ fn stunBar(bounds: rl.Rectangle, level: f32, stunned: bool, opacity: f32) void {
     const b = foe_bar.border;
     rect(bounds.x, bounds.y, bounds.width, bounds.height, ink.fade(opacity));
     rect(bounds.x + b, bounds.y + b, (bounds.width - 2 * b) * level, bounds.height - 2 * b, (if (stunned) stun_glow else stun_amber).fade(opacity));
+}
+
+test "Toad meter fades with pursuit and distance without moving the lock" {
+    var g = sim.Game{ .state = .playing };
+    const f = &g.foes[0];
+    f.* = .spawn(.great_twinned_toad, g.pos);
+    g.target = 0;
+    var bar = BossMeter{};
+    try std.testing.expectEqual(@as(f32, 0), bar.update(&g));
+    f.state = .chase;
+    g.time += ui_fade / 2;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), bar.update(&g), 0.001);
+    g.time += ui_fade;
+    try std.testing.expectEqual(@as(f32, 1), bar.update(&g));
+    f.pos.z += 25;
+    g.time += ui_fade / 2;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), bar.update(&g), 0.001);
+    f.pos = g.pos;
+    f.headHome();
+    g.time += ui_fade;
+    try std.testing.expectEqual(@as(f32, 0), bar.update(&g));
+    try std.testing.expect(g.target == 0);
 }
 
 test "an earlier idle or slain boss does not hide the engaged boss meter" {
@@ -1466,10 +1488,12 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         .soul_bud => "Recover souls",
         .bridge => "Fell trunk",
         .gate => "Open gate",
+        .fog_door => "Enter fog",
         .inspect_gate => "Inspect gate",
         .cave => "Traverse",
         .inspect_vines => "Inspect vines",
         .ladder => "Mount ladder",
+        .drop_ladder => "Drop ladder",
     } else if (g.resting == null and g.script.prompt_ready and !g.script.active and g.script.fade == 0) "Interact" else null;
     const prompt_text = if (g.climb != null)
         (if (pad) comptime controls.actionHint(prompts.Icon.ls.text() ++ " Up / Down", "Climb") else comptime controls.actionHint(controls.arrow_glyphs.vertical, "Climb"))
@@ -1489,7 +1513,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     var projector: ?retro.Projector = null;
     for (&g.foes, foe_visibility, &transitions.bar_reveals, &transitions.lock_reveals, 0..) |*f, shown, *bar_reveal, *lock_reveal, i| {
         const locked = g.state == .playing and g.target == i;
-        const wanted = g.state == .playing and !f.tune().anchored and (locked or f.hp != f.max_hp or f.stun != 0 or f.state.disrupted());
+        const wanted = g.state == .playing and !f.tune().boss and (locked or f.hp != f.max_hp or f.stun != 0 or f.state.disrupted());
         const bar = bar_reveal.update(g, wanted);
         const lock = lock_reveal.update(g, locked);
         const marked = shown * f.marksShown();

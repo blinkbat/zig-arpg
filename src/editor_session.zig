@@ -660,8 +660,7 @@ pub const Session = struct {
         const view = editor_ui.view(size);
         const modal = prompt_was_open or s.panel.prompt != null;
         if (!modal) {
-            const arrows_taken = s.panel.tab == .look and s.look.tuning;
-            const in = editor_input.Input.sample(s.editor.orbit.camera(), s.view.filter(filter).*, frame, size, s.panel.overUi(view, frame.pointer), arrows_taken, dt);
+            const in = editor_input.Input.sample(s.editor.orbit.camera(), s.view.filter(filter).*, frame, size, s.panel.overUi(view, frame.pointer), dt);
             if (s.look.isolated) {
                 if (in.escape or menu_input.back or in.has(.isolate)) {
                     s.look.setIsolated(false);
@@ -670,7 +669,7 @@ pub const Session = struct {
                 } else if (in.has(.undo) or in.has(.redo)) {
                     if (try s.editor.stepHistory(in.has(.undo), in.has(.redo))) |looks| s.draft = looks;
                 } else {
-                    s.look.orbitIsolated(menu_input, view.toView(frame.pointer), view, dt);
+                    s.look.orbitIsolated(menu_input, in.pan, view.toView(frame.pointer), view, dt);
                     viewer.animate(s.look.model, s.look.clip, dt);
                 }
             } else switch (try s.tool.update(&s.editor, in)) {

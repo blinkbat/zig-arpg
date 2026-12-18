@@ -36,15 +36,20 @@ pub const Item = enum(u4) {
         };
     }
 
-    pub fn scaling(item: Item) ?Attribute {
+    pub const Attack = struct {
+        kind: enum { melee, bow, spell },
+        scaling: Attribute,
+    };
+
+    pub fn attack(item: Item) ?Attack {
         return switch (item) {
-            .sword, .bow, .spear => .dexterity,
-            .mace, .poleaxe => .strength,
-            .wand, .staff => .intelligence,
+            .sword, .spear => .{ .kind = .melee, .scaling = .dexterity },
+            .mace, .poleaxe => .{ .kind = .melee, .scaling = .strength },
+            .bow => .{ .kind = .bow, .scaling = .dexterity },
+            .wand, .staff => .{ .kind = .spell, .scaling = .intelligence },
             .buckler, .empty => null,
         };
     }
-
 };
 
 pub const Loadout = struct {

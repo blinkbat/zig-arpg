@@ -43,6 +43,41 @@ const message_prose_capacity = 64;
 pub const message_capacity = map_files.dir_name.len + 1 + map_files.max_name + map_files.extension.len + message_prose_capacity;
 
 // Owns `present` even on failure.
+pub const CellCopy = struct {
+    offset: [2]i32,
+    values: std.EnumArray(terrain.Grid.Layer, i8),
+
+    fn anchorOf(cells: []const terrain.CellId) [2]usize {
+        var low = [2]usize{ terrain.side, terrain.side };
+        var high = [2]usize{ 0, 0 };
+        for (cells) |c| {
+            const ij = terrain.coords(c);
+            for (0..2) |k| {
+                low[k] = @min(low[k], ij[k]);
+                high[k] = @max(high[k], ij[k]);
+            }
+        }
+        return .{ (low[0] + high[0]) / 2, (low[1] + high[1]) / 2 };
+    }
+
+    fn of(grid: *const terrain.Grid, c: usize, anchor: [2]usize) CellCopy {
+        const ij = terrain.coords(c);
+        var values = std.EnumArray(terrain.Grid.Layer, i8).initUndefined();
+        for (std.enums.values(terrain.Grid.Layer)) |layer| values.set(layer, grid.get(layer, c));
+        return .{ .offset = .{ @as(i32, @intCast(ij[0])) - @as(i32, @intCast(anchor[0])), @as(i32, @intCast(ij[1])) - @as(i32, @intCast(anchor[1])) }, .values = values };
+    }
+
+    fn cellAt(copy: CellCopy, target: [2]usize) ?usize {
+        var ij: [2]usize = undefined;
+        for (0..2) |k| {
+            const at = @as(i64, @intCast(target[k])) + copy.offset[k];
+            if (at < 0 or at >= terrain.side) return null;
+            ij[k] = @intCast(at);
+        }
+        return terrain.index(ij[0], ij[1]);
+    }
+};
+
 fn appearing(present: []Record) !Entry {
     const empty = gpa.alloc(Record, present.len) catch |err| {
         gpa.free(present);
@@ -216,7 +251,9 @@ pub const Editor = struct {
     history: editor_history.History = .{},
     pending_looks: ?LookChange = null,
     selection: std.ArrayListUnmanaged(u32) = .{},
+    selected_cells: std.ArrayListUnmanaged(terrain.CellId) = .{},
     clipboard: std.ArrayListUnmanaged(Placement) = .{},
+    clipboard_cells: std.ArrayListUnmanaged(CellCopy) = .{},
     clipboard_map: world.Name = world.no_name,
     armed: Armed = .none,
     ghost: ?Placement = null,
@@ -230,7 +267,7 @@ pub const Editor = struct {
     gesture: ?Gesture = null,
     gesture_serial: u32 = 0,
     // Ids whose geometry or transform changed since the view last looked; the view keeps them live until its next bake.
-    changes: std.AutoArrayHashMapUnmanaged(u32, world.Kind) = .{},
+    changes: std.AutoArrayHashMapUnmanaged(u32, struct { kind: world.Kind, material_only: bool }) = .{},
     placement_serial: u64 = 0,
     actor_serial: u64 = 0,
     cuts_serial: u64 = 0,
@@ -272,7 +309,9 @@ pub const Editor = struct {
         e.map.deinit();
         e.history.deinit();
         e.selection.deinit(gpa);
+        e.selected_cells.deinit(gpa);
         e.clipboard.deinit(gpa);
+        e.clipboard_cells.deinit(gpa);
         e.favorites.deinit();
         e.changes.deinit(gpa);
         e.footing.deinit(gpa);
@@ -478,19 +517,27 @@ pub const Editor = struct {
         const fixed_cliff = before.kind.cliff() and after.kind.cliff() and before.x == after.x and before.z == after.z;
         const stale = e.ground_stale;
         if (before.kind != after.kind or !std.meta.eql(before.tailoring, after.tailoring)) {
-            e.touch(after.id, after.kind);
+            var repainted = before.*;
+            repainted.tailoring = after.tailoring;
+            e.cuts_serial +%= 1;
+            e.recordChange(after.id, after.kind, std.meta.eql(repainted, after.*));
         } else e.touchGeometry(after.id, after.kind);
         if (fixed_cliff) e.ground_stale = stale;
     }
 
     pub fn touchGeometry(e: *Editor, id: u32, kind: world.Kind) void {
+        e.recordChange(id, kind, false);
+    }
+
+    fn recordChange(e: *Editor, id: u32, kind: world.Kind, material_only: bool) void {
         e.placement_serial +%= 1;
         if (arena.PlacementCap.of(kind)) |cap| {
             if (actorOwner(cap) != null) e.actor_serial +%= 1;
         }
-        e.changes.put(gpa, id, kind) catch {
-            e.map_serial +%= 1;
-        };
+        if (e.changes.getOrPut(gpa, id)) |entry| {
+            const only_color = material_only and (!entry.found_existing or entry.value_ptr.material_only);
+            entry.value_ptr.* = .{ .kind = kind, .material_only = only_color };
+        } else |_| e.map_serial +%= 1;
         e.ghost_needs_check = true;
         if (kind.affectsTerrain()) e.ground_stale = true;
     }
@@ -504,7 +551,7 @@ pub const Editor = struct {
     }
 
     pub fn select(e: *Editor, id: u32, add: bool) void {
-        if (!add) e.selection.clearRetainingCapacity();
+        if (!add) e.deselect();
         if (std.mem.indexOfScalar(u32, e.selection.items, id)) |i| {
             if (add) _ = e.selection.orderedRemove(i);
             return;
@@ -516,8 +563,39 @@ pub const Editor = struct {
         try e.selection.append(gpa, id);
     }
 
+    pub fn hasSelection(e: *const Editor) bool {
+        return e.selection.items.len != 0 or e.selected_cells.items.len != 0;
+    }
+
     pub fn deselect(e: *Editor) void {
         e.selection.clearRetainingCapacity();
+        e.selected_cells.clearRetainingCapacity();
+    }
+
+    pub fn cellSelected(e: *const Editor, c: usize) bool {
+        return std.sort.binarySearch(terrain.CellId, e.selected_cells.items, @as(terrain.CellId, @intCast(c)), orderCells) != null;
+    }
+
+    fn orderCells(key: terrain.CellId, item: terrain.CellId) std.math.Order {
+        return std.math.order(key, item);
+    }
+
+    pub fn selectCells(e: *Editor, cells: []const terrain.CellId) !void {
+        try e.selected_cells.appendSlice(gpa, cells);
+        const all = e.selected_cells.items;
+        std.mem.sort(terrain.CellId, all, {}, std.sort.asc(terrain.CellId));
+        var kept: usize = 0;
+        for (all, 0..) |c, i| {
+            if (i != 0 and c == all[kept - 1]) continue;
+            all[kept] = c;
+            kept += 1;
+        }
+        e.selected_cells.shrinkRetainingCapacity(kept);
+    }
+
+    fn selectsObjects(e: *const Editor) bool {
+        for (e.selection.items) |id| if (id == start_id or e.map.at(id) != null) return true;
+        return false;
     }
 
     pub fn arm(e: *Editor, armed: Armed) void {
@@ -934,12 +1012,18 @@ pub const Editor = struct {
         }
 
         fn commit(a: *Appending, e: *Editor) !void {
-            try e.reserveEdit();
+            return a.commitWith(e, &.{});
+        }
+
+        fn commitWith(a: *Appending, e: *Editor, cells: []const CellEdit) !void {
             const added = e.map.placements.items[a.first..];
+            if (added.len == 0 and cells.len == 0) return;
+            try e.reserveEdit();
             const records = try gpa.alloc(Record, added.len);
             for (records, added) |*saved, p| saved.* = .{ .id = p.id, .placement = p };
             var edit = try appearing(records);
             errdefer edit.deinit();
+            if (cells.len != 0) edit.terrain = try gpa.dupe(CellEdit, cells);
             try e.commitReserved(&edit);
             const ground_stale = e.ground_stale;
             for (added) |p| e.touch(p.id, p.kind);
@@ -977,8 +1061,11 @@ pub const Editor = struct {
         }
         const deleting = ids.items.len;
         if (deleting == 0) return;
-        if (locations.items.len != 0 or doors.items.len != 0) for (e.map.placements.items) |*p| {
-            const linked = if (p.isDropBoulder()) link: {
+        for (e.map.placements.items) |*p| {
+            const linked = if (p.kind == .fog_door) link: {
+                const boss = e.map.bossPlacement(p.boss) orelse continue;
+                break :link e.selected(boss.id);
+            } else if (p.isDropBoulder()) link: {
                 for (locations.items) |*name| {
                     if (world.sameLabel(p.location_name.constSlice(), name.constSlice())) break :link true;
                 }
@@ -989,13 +1076,13 @@ pub const Editor = struct {
                 break :link false;
             };
             if (linked and !e.selected(p.id)) try ids.append(gpa, p.id);
-        };
+        }
         var removal = try e.editedRecords(ids.items);
         errdefer removal.deinit();
         for (removal.after[0..deleting]) |*change| change.placement = null;
         for (removal.after[deleting..]) |*change| {
             const p = &change.placement.?;
-            if (p.isDropBoulder()) p.location_name = world.no_name else retargetDoor(p, world.no_name);
+            if (p.kind == .fog_door) p.boss = 0 else if (p.isDropBoulder()) p.location_name = world.no_name else retargetDoor(p, world.no_name);
         }
         for (locations.items) |name| {
             removal.script = try e.scriptBeforeLocationEdit(name.constSlice());
@@ -1023,11 +1110,20 @@ pub const Editor = struct {
     }
 
     pub fn copySelection(e: *Editor) !void {
+        const floor = e.map.floor();
+        var cells = std.ArrayListUnmanaged(terrain.CellId){};
+        defer cells.deinit(gpa);
+        for (e.selected_cells.items) |c| {
+            const m = terrain.center(c);
+            if (floor.contains(m[0], m[1])) try cells.append(gpa, c);
+        }
         for (e.selection.items) |id| {
             if (e.map.at(id) != null) break;
-        } else return;
+        } else if (cells.items.len == 0) return;
         try e.clipboard.ensureTotalCapacity(gpa, e.selection.items.len);
+        try e.clipboard_cells.ensureTotalCapacity(gpa, cells.items.len);
         e.clipboard.clearRetainingCapacity();
+        e.clipboard_cells.clearRetainingCapacity();
         var center = v(0, 0, 0);
         for (e.selection.items) |id| {
             const p = e.map.at(id) orelse continue;
@@ -1035,16 +1131,24 @@ pub const Editor = struct {
             center.x += p.x;
             center.z += p.z;
         }
-        if (e.clipboard.items.len == 0) return;
-        const count: f32 = @floatFromInt(e.clipboard.items.len);
+        if (e.clipboard.items.len != 0) center = center.scale(1 / @as(f32, @floatFromInt(e.clipboard.items.len)));
+        if (cells.items.len != 0) {
+            const anchor = CellCopy.anchorOf(cells.items);
+            center = v(terrain.lattice.center(anchor[0]), 0, terrain.lattice.center(anchor[1]));
+            for (cells.items) |c| e.clipboard_cells.appendAssumeCapacity(.of(&e.map.terrain, c, anchor));
+        }
         for (e.clipboard.items) |*p| {
             p.id = world.unplaced_id;
-            p.x -= center.x / count;
-            p.z -= center.z / count;
-            if (p.roll_to) |*to| to.* = .{ to[0] - center.x / count, to[1] - center.z / count };
+            p.x -= center.x;
+            p.z -= center.z;
+            if (p.roll_to) |*to| to.* = .{ to[0] - center.x, to[1] - center.z };
         }
         e.clipboard_map = e.name;
-        e.say("Copied {d}", .{e.clipboard.items.len});
+        if (e.clipboard.items.len == 0) {
+            e.say("Copied terrain", .{});
+        } else if (cells.items.len == 0) {
+            e.say("Copied {d}", .{e.clipboard.items.len});
+        } else e.say("Copied {d} with terrain", .{e.clipboard.items.len});
     }
 
     fn clearCopiedNames(e: *const Editor, p: *Placement) void {
@@ -1052,11 +1156,68 @@ pub const Editor = struct {
         if (p.kind == .location and e.map.hasLocation(p.location_name.constSlice())) p.location_name = world.no_name;
     }
 
-    pub fn pasteAt(e: *Editor, at: V) !void {
-        if (e.clipboard.items.len == 0) return;
+    fn unusedBossKey(e: *const Editor) u32 {
+        var key = e.map.next_id;
+        while (e.map.bossPlacement(key) != null) key += 1;
+        return key;
+    }
+
+    fn relinkCopies(e: *Editor, first: usize, local: bool) void {
+        const copies = e.map.placements.items[first..];
+        for (copies) |*door| {
+            if (door.kind != .fog_door or door.boss == 0) continue;
+            for (copies) |*target| {
+                if (target.kind.foe() and target.boss == door.boss) break;
+            } else if (!local or e.map.bossPlacement(door.boss) == null) {
+                door.boss = 0;
+            }
+        }
+        for (copies) |*target| {
+            if (!target.kind.foe() or target.boss == 0) continue;
+            const old = target.boss;
+            target.boss = 0;
+            for (copies) |*door| {
+                if (door.kind != .fog_door or door.boss != old) continue;
+                if (target.boss == 0) target.boss = e.unusedBossKey();
+                door.boss = target.boss;
+            }
+        }
+    }
+
+    pub fn canPaste(e: *const Editor) bool {
+        return e.clipboard.items.len != 0 or e.clipboard_cells.items.len != 0;
+    }
+
+    pub fn pasteAt(e: *Editor, cursor: V) !void {
+        if (!e.canPaste()) return;
         try e.selection.ensureTotalCapacity(gpa, e.clipboard.items.len);
+        var at = cursor;
+        var cell_edits = std.ArrayListUnmanaged(CellEdit){};
+        defer cell_edits.deinit(gpa);
+        var pasted_cells = std.ArrayListUnmanaged(terrain.CellId){};
+        defer pasted_cells.deinit(gpa);
         var appending = Appending.begin(e);
         defer appending.end(e);
+        defer if (!appending.committed) e.setTerrain(cell_edits.items, false);
+        if (e.clipboard_cells.items.len != 0) {
+            const target = [2]usize{ terrain.coord(cursor.x) orelse return, terrain.coord(cursor.z) orelse return };
+            at = v(terrain.lattice.center(target[0]), cursor.y, terrain.lattice.center(target[1]));
+            const floor = e.map.floor();
+            for (e.clipboard_cells.items) |copy| {
+                const c = copy.cellAt(target) orelse continue;
+                const m = terrain.center(c);
+                if (!floor.contains(m[0], m[1])) continue;
+                try pasted_cells.append(gpa, @intCast(c));
+                inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
+                    const value = copy.values.get(layer);
+                    const before = e.map.terrain.get(layer, c);
+                    if (before != value) {
+                        try cell_edits.append(gpa, .{ .index = @intCast(c), .layer = layer, .before = before, .after = value });
+                        e.setCell(layer, c, value);
+                    }
+                }
+            }
+        }
         var standing = try jitter.Standing.init(gpa, &e.map, &.{}, e.clipboard.items.len);
         defer standing.deinit(gpa);
         for (e.clipboard.items) |source| {
@@ -1083,9 +1244,11 @@ pub const Editor = struct {
             const refusal = e.wetOr(p, .ok);
             if (refusal != .ok) return e.refuse(refusal, p.kind);
         }
-        if (!e.looksFit(&.{})) return e.refuse(.looks, e.clipboard.items[0].kind);
-        try appending.commit(e);
+        e.relinkCopies(appending.first, map_files.sameName(e.clipboard_map.constSlice(), e.name.constSlice()));
+        if (e.clipboard.items.len != 0 and !e.looksFit(&.{})) return e.refuse(.looks, e.clipboard.items[0].kind);
+        try appending.commitWith(e, cell_edits.items);
         e.selectAppended(appending.first);
+        try e.selectCells(pasted_cells.items);
         e.arm(.none);
     }
 
@@ -1126,7 +1289,7 @@ pub const Editor = struct {
             if (listed(fields, .scale)) p.scale *= scale;
             for (world.fieldsOf(p.kind)) |f| switch (f) {
                 .w, .d, .top => world.floatOf(p, f).?.* *= scale,
-                .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .spawn_time => {},
+                .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .raised, .spawn_time, .boss => {},
             };
             if (!world.accepted(p.*)) {
                 try e.cancelGesture();
@@ -1164,6 +1327,7 @@ pub const Editor = struct {
             census.add(original.kind);
         }
         if (appending.first == e.map.placements.items.len) return;
+        e.relinkCopies(appending.first, true);
         try appending.commit(e);
         e.selectAppended(appending.first);
     }
@@ -1209,6 +1373,30 @@ pub const Editor = struct {
             }
         };
         return changed;
+    }
+
+    pub fn setBoss(e: *Editor, id: u32, target: ?u32) !void {
+        const door = e.map.at(id) orelse return;
+        if (door.kind != .fog_door or !e.selected(id)) return;
+        var ids: std.BoundedArray(u32, 2) = .{};
+        ids.appendAssumeCapacity(id);
+        var key: u32 = 0;
+        if (target) |boss_id| {
+            const boss = e.map.at(boss_id) orelse return error.UnknownBoss;
+            if (!boss.kind.foe() or !boss.kind.has(.boss)) return error.UnknownBoss;
+            key = boss.boss;
+            if (key == 0) {
+                key = e.unusedBossKey();
+                ids.appendAssumeCapacity(boss_id);
+            }
+        }
+        if (key == door.boss) return;
+        const Link = struct {
+            fn change(value: u32, entry: *Entry) !void {
+                for (entry.after) |*record_| record_.placement.?.boss = value;
+            }
+        };
+        try e.editRecords(ids.constSlice(), key, Link.change);
     }
 
     pub fn editCrystalName(e: *Editor, id: u32, text: []const u8) !void {
@@ -1488,6 +1676,7 @@ pub const Editor = struct {
             const id = picked.?;
             if (!e.selected(id)) e.select(id, false);
             var m = Menu{ .screen = screen, .at = ground };
+            if (e.selected_cells.items.len != 0) m.actions.appendAssumeCapacity(.objects_only);
             if (id != start_id) {
                 m.actions.appendSliceAssumeCapacity(&.{ .delete, .duplicate, .reroll });
                 if (e.map.at(id)) |p| {
@@ -1498,6 +1687,7 @@ pub const Editor = struct {
                     if (p.kind.has(.location_name)) m.actions.appendAssumeCapacity(if (p.kind == .location) .name_location else .drop_on_location);
                     if (Action.forLoot(p.kind)) |action| m.actions.appendAssumeCapacity(action);
                     if (p.kind.bridge() and ground != null) m.actions.appendAssumeCapacity(.fell_here);
+                    if (p.kind == .fog_door) m.actions.appendAssumeCapacity(.set_boss);
                     if (p.kind == .iron_gate) m.actions.appendAssumeCapacity(.reverse_gate);
                     if (p.kind != .location) m.actions.appendAssumeCapacity(.add_favorite);
                 }
@@ -1508,6 +1698,7 @@ pub const Editor = struct {
         }
         const at = ground orelse return null;
         var m = Menu{ .screen = screen, .at = at };
+        if (e.selectsObjects()) if (terrain.cellAt(at.x, at.z)) |c| if (e.cellSelected(c)) m.actions.appendAssumeCapacity(.objects_only);
         const surface = e.groundNow();
         if (surface.shallowsAt(at.x, at.z) == null) m.actions.appendAssumeCapacity(if (surface.wet(at.x, at.z)) .drain else .fill);
         m.actions.appendSliceAssumeCapacity(&.{ .paint, .flatten, .start_here, .play_here });
@@ -1519,7 +1710,7 @@ pub const Editor = struct {
             .delete => try e.deleteSelection(),
             .duplicate => try e.duplicateSelection(),
             .reroll => try e.rerollSelection(),
-            .new_seed, .mirror, .make_round, .make_angular => {
+            .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder => {
                 const Extra = struct {
                     action: Action,
                     random: std.Random,
@@ -1529,6 +1720,7 @@ pub const Editor = struct {
                             .new_seed => p.seed = jitter.newSeed(c.random),
                             .mirror => p.shape.mirror = !p.shape.mirror,
                             .make_round, .make_angular => p.round = c.action == .make_round,
+                            .raise_ladder, .lower_ladder => p.raised = c.action == .raise_ladder,
                             else => unreachable,
                         }
                         return true;
@@ -1554,6 +1746,7 @@ pub const Editor = struct {
                 try e.endStroke();
             },
             .start_here => if (at) |p| try e.placeStart(p.x, p.z),
+            .objects_only => e.selected_cells.clearRetainingCapacity(),
             .reverse_gate => {
                 const Reverse = struct {
                     fn change(_: void, p: *Placement) bool {
@@ -1564,7 +1757,7 @@ pub const Editor = struct {
                 };
                 try e.changeSelected(.unchanged, {}, Reverse.change);
             },
-            .play_here, .fell_here, .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_item, .set_contents, .add_favorite => unreachable,
+            .play_here, .fell_here, .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_boss, .set_item, .set_contents, .add_favorite => unreachable,
         }
     }
 
@@ -2117,6 +2310,8 @@ pub const Action = enum {
     mirror,
     make_round,
     make_angular,
+    raise_ladder,
+    lower_ladder,
     add_door_vines,
     remove_door_vines,
     focus,
@@ -2128,6 +2323,7 @@ pub const Action = enum {
     play_here,
     fell_here,
     reverse_gate,
+    set_boss,
     name_crystal,
     name_door,
     link_door,
@@ -2136,6 +2332,7 @@ pub const Action = enum {
     set_item,
     set_contents,
     add_favorite,
+    objects_only,
 
     pub fn forLoot(kind: Kind) ?Action {
         if (!kind.holdsItem()) return null;
@@ -2152,6 +2349,7 @@ pub const Action = enum {
             .start_here => "Hero start here",
             .play_here => "Play from here",
             .fell_here => "Fell from this end",
+            .set_boss => "Set boss",
             .reverse_gate => "Reverse opening side",
             .add_door_vines => "Add door vines",
             .remove_door_vines => "Remove door vines",
@@ -2163,7 +2361,8 @@ pub const Action = enum {
             .set_item => "Set items",
             .set_contents => "Set contents",
             .add_favorite => "Add to Favorites",
-            .delete, .duplicate, .new_seed, .mirror, .make_round, .make_angular, .focus => ui.tagTitle(a),
+            .objects_only => "Objects only",
+            .delete, .duplicate, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .focus => ui.tagTitle(a),
         };
     }
 
@@ -2195,6 +2394,7 @@ pub fn extras(p: *const Placement) []const Action {
         .cave => &.{ .new_seed, .add_door_vines },
         .vine_cave => &.{ .new_seed, .remove_door_vines },
         .boulder, .rock, .small_rocks => if (p.isDropBoulder()) &.{.new_seed} else if (p.round) &.{ .new_seed, .make_angular } else &.{ .new_seed, .make_round },
+        .ladder => if (p.raised) &.{.lower_ladder} else &.{.raise_ladder},
         else => if (kind.mirrors()) &.{ .new_seed, .mirror } else if (kind.seeded()) &.{.new_seed} else &.{},
     };
 }

@@ -97,6 +97,7 @@ pub const Thread = struct {
 
     pos: V,
     seed: f32,
+    fitting: Fitting = .{},
     // Below zero until its turn to glint.
     age: f32,
     gone: ?f32 = null,
@@ -130,7 +131,7 @@ const flash_wait: f32 = 2;
 
 pub const Target = struct { pos: V, radius: f32, vulnerable: bool, dodging: bool };
 pub const Outcome = struct { struck: ?V = null, burn: u8 = 0, snared: bool = false };
-pub const Pit = struct { pos: V, radius: f32 };
+pub const Pit = struct { pos: V, radius: f32, fitting: Fitting = .{} };
 
 pub const Hazards = struct {
     pub const gob_capacity = 4;
@@ -145,6 +146,7 @@ pub const Hazards = struct {
     grace: f32 = 0,
     // How much of the strands around the hero shows, and how hard they were just pulled.
     held: f32 = 0,
+    held_fitting: Fitting = .{},
     tug: f32 = 0,
 
     pub fn rooted(h: *const Hazards) bool {
@@ -182,11 +184,12 @@ pub const Hazards = struct {
             const at = area.walkingPoint(aimed);
             if (left == count) {
                 left -= 1;
-                if (h.clearOfThreads(at, 0.5 * Thread.gap)) h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = 0 });
+                if (h.clearOfThreads(at, 0.5 * Thread.gap)) h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = 0, .fitting = pit.fitting });
                 continue;
             }
             if (distXZ(at, pit.pos) < pit.radius or !combat.sameLevel(at, hero) or !area.fitsAt(at, arena.actor_radius) or !h.clearOfThreads(at, Thread.gap)) continue;
-            h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = -lag });
+            if (combat.acrossMist(pit.pos, at, area)) continue;
+            h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = -lag, .fitting = pit.fitting });
             left -= 1;
         }
     }
@@ -319,6 +322,7 @@ pub const Hazards = struct {
             if (!combat.sameLevel(thread.pos, target.pos) or distXZ(thread.pos, target.pos) > Thread.thickness + target.radius) continue;
             thread.gone = 0;
             h.root = root_time;
+            h.held_fitting = thread.fitting;
             h.tug = 1;
             out.snared = true;
             effects.burst(.goo, target.pos, zero, 8, 0.35);

@@ -421,14 +421,7 @@ fn trail(effects: *fx.Effects, at: V, area: *const arena.Arena) void {
     if (!splash(effects, at, area, 6, 0.86)) effects.burstScaled(.landing_dust, at, zero, 4, 0.4, 1.2);
 }
 
-fn splash(effects: *fx.Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
-    const ground = area.groundMap();
-    const kind = ground.waterKindAt(at.x, at.z) orelse return false;
-    const surface = ground.top(at.x, at.z);
-    if (!arena.terrain.underSurface(at, surface)) return false;
-    effects.splash(v(at.x, arena.floor_y + surface, at.z), kind, count, power);
-    return true;
-}
+const splash = fx.splashAt;
 
 test "a far centipede landing matches a scan of the whole floor" {
     const world = @import("world.zig");

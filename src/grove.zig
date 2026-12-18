@@ -686,7 +686,7 @@ pub const Specimen = struct {
         switch (kind) {
             .tree, .snag => b.tree(specimenTree(kind == .snag)),
             .mother_lantern => unreachable,
-            .flowers => placeScenery(&b, .{ .kind = .flowers, .x = 0, .z = 0, .seed = preview_seed }, .local),
+            inline .flowers, .great_twinned_toad => |k| placeScenery(&b, .{ .kind = @field(world_file.Kind, @tagName(k)), .x = 0, .z = 0, .seed = preview_seed }, .local),
             .grass => {
                 var prng = Random.DefaultPrng.init(preview_seed);
                 const spots = [_]V{ v(-0.32, 0, 0.08), v(0.12, 0, -0.19), v(0.31, 0, 0.12), v(-0.02, 0, 0.23) };
@@ -928,7 +928,8 @@ pub fn itemOver(list: []const Vertex, first: usize, count: usize) Item {
     var hi = run[0].p;
     var sway: f32 = 0;
     for (run) |*vertex| {
-        sway = @max(sway, foliage_motion.travel(vertex));
+        const travel = if (vertex.arm < 0) @import("great_twinned_toad.zig").travel(vertex) else foliage_motion.travel(vertex);
+        sway = @max(sway, travel);
         lo = vec.vector3Min(lo, vertex.p);
         hi = vec.vector3Max(hi, vertex.p);
     }
@@ -1548,6 +1549,22 @@ const ScenerySink = struct {
     fog: ?arena.Block,
     supple: bool,
 
+    pub fn outOfMemory(s: ScenerySink) void {
+        s.b.failed = true;
+    }
+
+    pub fn inheritMotion(s: ScenerySink, tri: []const Vertex) void {
+        if (s.b.failed or tri[0].arm >= 0) return;
+        const items = s.b.list.items;
+        const pl = s.placing;
+        for (items[items.len - 3 ..], tri) |*vertex, source| {
+            vertex.arm = @ceil(source.arm) - pl.scale / 32;
+            const axis = v(source.stem[0], source.stem[1], source.stem[2]);
+            const d = pl.lean.afterTurn(pl.turn, axis.scale(pl.scale));
+            vertex.stem = .{ @floatCast(d.x), @floatCast(d.y), @floatCast(d.z) };
+        }
+    }
+
     pub fn stand(s: ScenerySink, root: V) void {
         s.b.root = root;
     }
@@ -1577,10 +1594,12 @@ const FissureSink = struct {
     rock: ScenerySink,
 
     pub fn seam(s: FissureSink, piece: scenery.Seam) void {
-        const q = piece.quad(1, scenery.fissure_lift);
-        const ink = paper.tint(Part.rock.color(), 0.16);
-        s.rock.face(.rock, q[0], q[1], q[2], ink);
-        s.rock.face(.rock, q[0], q[2], q[3], ink);
+        const groove = piece.groove();
+        for (groove[0 .. groove.len - 1], groove[1..], scenery.fissure_profile[0 .. groove.len - 1]) |near, far, step| {
+            const ink = paper.tint(Part.rock.color(), step.shade);
+            s.rock.face(.rock, near[0], near[1], far[1], ink);
+            s.rock.face(.rock, near[0], far[1], far[0], ink);
+        }
     }
 };
 
@@ -1598,7 +1617,7 @@ fn placeFissure(b: *Builder, p: world_file.Placement, line: usize, space: Space)
 fn placeScenery(b: *Builder, p: world_file.Placement, space: Space) void {
     b.sample = stone_art.variationSample(p.seed);
     const fog = fogOf(p, space);
-    scenery.build(p.kind, p.seed, p.isRound(), b.recipes.with(p.style).flowers, ScenerySink{ .b = b, .placing = .of(p), .fog = fog, .supple = foliage_motion.supple(p.kind) });
+    scenery.build(p.kind, p.seed, p.isRound(), b.recipes.with(p.style), ScenerySink{ .b = b, .placing = .of(p), .fog = fog, .supple = foliage_motion.supple(p.kind) });
     for (0..scenery.fissuresShown(p.brittle, 0)) |line| placeFissure(b, p, line, space);
 }
 
@@ -2061,11 +2080,11 @@ test "an object's own look bakes into its cut's band, and a ruin's into its ston
     for (mesh.ruins.vertices) |vertex| try std.testing.expectEqual(alpha, vertex.c.a);
 }
 
-test "plant specimens tag whole triangles and include every editable part" {
+test "specimens tag whole triangles and include every editable part" {
     for (std.enums.values(wardrobe.Model)) |model| {
         const kind = model.generator() orelse continue;
-        if (!gen.plant(kind)) continue;
-        const plant = try Specimen.init(kind, .{});
+        if (!gen.specimen(kind)) continue;
+        const plant = try Specimen.init(kind, .{ .great_twinned_toad = .{ .pose = .lash } });
         defer plant.deinit();
         try std.testing.expectEqual(@as(usize, plant.bounds.count), plant.vertices.len);
         if (plant.shoot) |shoot| {
@@ -2083,7 +2102,7 @@ test "plant specimens tag whole triangles and include every editable part" {
                     found.insert(p);
                     break;
                 }
-            } else return error.UnexpectedPlantMaterial;
+            } else return error.UnexpectedSpecimenMaterial;
         }
         try std.testing.expectEqual(model.parts().len, found.count());
     }
@@ -2139,11 +2158,12 @@ test "a snag's crown choice leaves its side limbs where they were" {
 
 test "generator rules change model geometry reproducibly" {
     for (std.enums.values(gen.Kind)) |kind| {
-        if (!gen.plant(kind)) continue;
-        const base = try Specimen.init(kind, .{});
+        if (!gen.specimen(kind)) continue;
+        const initial = gen.Recipes{ .great_twinned_toad = .{ .pose = .lash } };
+        const base = try Specimen.init(kind, initial);
         defer base.deinit();
         for (gen.rows(kind), 0..) |_, i| {
-            var recipes = gen.Recipes{};
+            var recipes = initial;
             recipes.step(kind, i, true);
             const edited = try Specimen.init(kind, recipes);
             defer edited.deinit();

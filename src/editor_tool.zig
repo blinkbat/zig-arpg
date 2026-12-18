@@ -236,6 +236,7 @@ const BorderShape = struct {
     index: usize,
     from: world.area_map.Point,
     grab: world.area_map.Point,
+    attempted: ?world.area_map.Point = null,
     press: rl.Vector2,
     changed: bool,
     moving: bool = false,
@@ -550,7 +551,7 @@ pub const Tool = struct {
                 t.box = null;
             } else if (t.painting) {
                 try t.endPaint(e);
-            } else if (e.selection.items.len > 0) {
+            } else if (e.hasSelection()) {
                 e.deselect();
             } else if (e.armed != .none) {
                 e.arm(.none);
@@ -618,8 +619,9 @@ pub const Tool = struct {
     fn dragShape(t: *Tool, e: *Editor, in: Input) !void {
         const shape = &t.border.shape;
         if (dragged(in.mouse.x - shape.press.x, in.mouse.y - shape.press.y)) shape.moving = true;
-        if (shape.moving and (in.down or in.released)) if (t.cursor) |cursor| {
+        if (shape.moving and (in.down or in.released)) if (t.cursor) |cursor| move: {
             const to: world.area_map.Point = .{ shape.from[0] + cursor.x - shape.grab[0], shape.from[1] + cursor.z - shape.grab[1] };
+            if (shape.attempted) |last| if (std.meta.eql(last, to)) break :move;
             if (shape.base.reshape(e.map.floor(), shape.cut, .{ .move = .{ .index = shape.index, .to = to } })) |next| {
                 shape.shown.deinit();
                 shape.shown = next;
@@ -630,6 +632,7 @@ pub const Tool = struct {
                 if (err != error.InvalidAreaBorder) return err;
                 shape.blocked = true;
             }
+            shape.attempted = to;
         };
         if (!in.down) try t.endShape(e);
     }
@@ -735,8 +738,18 @@ pub const Tool = struct {
             if (BoxSelect.contains(bounds, point) and std.mem.indexOfScalar(u32, e.selection.items[0..existing], p.id) == null)
                 try e.appendToSelection(p.id);
         }
-        const start = projector.projectClipped(e.startMarker()) orelse return;
-        if (BoxSelect.contains(bounds, start) and !e.selected(start_id)) try e.appendToSelection(start_id);
+        if (projector.projectClipped(e.startMarker())) |start| {
+            if (BoxSelect.contains(bounds, start) and !e.selected(start_id)) try e.appendToSelection(start_id);
+        }
+        var cells = std.ArrayListUnmanaged(terrain.CellId){};
+        defer cells.deinit(gpa);
+        var floor = terrain.Window.floor(e.map.halfX(), e.map.halfZ()).cells();
+        while (floor.next()) |c| {
+            const m = terrain.center(c);
+            const point = projector.projectClipped(e.overlayPoint(m[0], m[1])) orelse continue;
+            if (BoxSelect.contains(bounds, point)) try cells.append(gpa, @intCast(c));
+        }
+        try e.selectCells(cells.items);
     }
 };
 
@@ -748,6 +761,24 @@ fn frameAt(x: f32, z: f32, mouse: rl.Vector2) Input {
 
 fn downAt(x: f32, z: f32) rl.Ray {
     return .{ .position = v(x, 10, z), .direction = v(0, -1, 0) };
+}
+
+test "pasting identical terrain keeps redo and Escape deselects the new cells" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    _ = try e.place(.{ .kind = .crate, .x = 3, .z = 3 });
+    _ = try e.undo();
+    try e.selectCells(&.{@intCast(terrain.cellAt(1, 1).?)});
+    try e.copySelection();
+    try testing.expect(e.canPaste());
+    try e.pasteAt(v(2, 0, 2));
+    try testing.expect(e.cellSelected(terrain.cellAt(2, 2).?) and e.canRedo());
+    var in = frameAt(2, 2, .{ .x = 50, .y = 50 });
+    in.escape = true;
+    try testing.expect(try t.update(&e, in) == .none);
+    try testing.expect(!e.hasSelection());
 }
 
 test "dragging a location creates one selectable rectangle and one undo entry" {
@@ -832,6 +863,9 @@ test "area points drag, split a line and delete, each as one undo entry" {
             in = frameAt(to[0], to[1], if (std.meta.eql(from, to)) in.mouse else .{ .x = 200, .y = 200 });
             in.down = true;
             _ = try t.update(target, in);
+            const revision = t.border_revision;
+            _ = try t.update(target, in);
+            try testing.expectEqual(revision, t.border_revision);
             in.down = false;
             in.released = true;
             _ = try t.update(target, in);

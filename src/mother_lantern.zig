@@ -1,7 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
-const centipede = @import("twinned_centipede.zig");
 const gen = @import("generation.zig");
 const melee = @import("melee.zig");
 const paper = @import("paper.zig");
@@ -121,7 +120,6 @@ pub const Cue = struct {
     // The heading the soft tail falls along, from straight ahead.
     lay: f32 = 1.3,
     clock: f32 = 0,
-    // How hard she works at the slabs while nothing else holds her attention.
     toil: f32 = 0,
 };
 
@@ -142,6 +140,23 @@ const max_joints = 48;
 const max_nodes = bulbs.len + spike_samples.len + max_joints - 1;
 pub const max_node_contacts = bulbs.len + (max_nodes - bulbs.len + 1) / 2;
 pub const Nodes = std.BoundedArray(Node, max_nodes);
+
+pub const ArmCurve = struct {
+    shoulder: V,
+    bones: paper.TwoBone,
+    away: V,
+    bend: V,
+
+    pub fn claw(a: ArmCurve, t: f32) V {
+        return quadratic(a.bones.middle, a.bend, a.bones.end, t);
+    }
+
+    // Shoulder at -1, elbow at 0, claw tip at 1.
+    pub fn reachAlong(a: ArmCurve, t: f32) V {
+        if (t >= 0) return a.claw(t);
+        return a.bones.middle.lerp(a.shoulder, -t);
+    }
+};
 
 pub const Rig = struct {
     thorax: V = v(0, 2.55, 0.05),
@@ -207,11 +222,6 @@ pub const Rig = struct {
         return .{ along(r.tail[2], r.aimed(), point_base + push), along(r.tail[2], r.aimed(), lantern_length + push) };
     }
 
-    fn curve(r: Rig, t: f32) V {
-        const u = 1 - t;
-        return tail_root.scale(u * u * u).add(r.tail[0].scale(3 * u * u * t)).add(r.tail[1].scale(3 * u * t * t)).add(r.tail[2].scale(t * t * t));
-    }
-
     // Segments keep their length as the tail moves; whatever the curve has no room for stays down the hole.
     fn tailJoints(r: Rig) std.BoundedArray(V, max_joints) {
         const samples = 48;
@@ -219,7 +229,9 @@ pub const Rig = struct {
         var lengths: [samples + 1]f32 = undefined;
         lengths[0] = 0;
         for (&points, 0..) |*at, i| {
-            at.* = r.curve(@as(f32, @floatFromInt(i)) / samples);
+            const t = @as(f32, @floatFromInt(i)) / samples;
+            const u = 1 - t;
+            at.* = tail_root.scale(u * u * u).add(r.tail[0].scale(3 * u * u * t)).add(r.tail[1].scale(3 * u * t * t)).add(r.tail[2].scale(t * t * t));
             if (i > 0) lengths[i] = lengths[i - 1] + rl.math.vector3Distance(points[i - 1], at.*);
         }
         var joints = std.BoundedArray(V, max_joints){};
@@ -237,7 +249,7 @@ pub const Rig = struct {
         var reach = @max(3, calc.lengthXZ(r.head) + 2, calc.lengthXZ(r.tail[2]) + lantern_length + 1);
         for (r.tail[0..2]) |point_at| reach = @max(reach, calc.lengthXZ(point_at) + 1);
         for (0..2) |i| {
-            const bones = r.arm(i);
+            const bones = r.armBones(i, r.shoulderAt(i));
             const span = @max(calc.lengthXZ(bones.middle), calc.lengthXZ(bones.end));
             reach = @max(reach, span + claw_bend + 0.3);
         }
@@ -258,27 +270,25 @@ pub const Rig = struct {
         return calc.Rotation.of(r.twist).yaw(at);
     }
 
-    pub fn arm(r: Rig, i: usize) paper.TwoBone {
-        return paper.twoBone(r.shoulderAt(i), r.claws[i], upper_arm, claw_length, r.elbows[i]);
+    fn armBones(r: Rig, i: usize, shoulder: V) paper.TwoBone {
+        return paper.twoBone(shoulder, r.claws[i], upper_arm, claw_length, r.elbows[i]);
     }
 
     fn shoulderAt(r: Rig, i: usize) V {
         return r.twisted(r.thorax.add(v(@as(f32, if (i == 0) -0.82 else 0.82), 0.2, 0.28)));
     }
 
-    // The curved claw from its elbow, 0, to its tip, 1.
-    pub fn claw(r: Rig, i: usize, t: f32) V {
-        const bones = r.arm(i);
+    pub fn armCurve(r: Rig, i: usize) ArmCurve {
+        const shoulder = r.shoulderAt(i);
+        const bones = r.armBones(i, shoulder);
         const line = bones.end.subtract(bones.middle);
         const out = paper.orthogonal(r.elbows[i], normalize(line));
         const bend = bones.middle.lerp(bones.end, 0.45).add(out.scale(claw_bend));
-        return quadratic(bones.middle, bend, bones.end, t);
+        return .{ .shoulder = shoulder, .bones = bones, .away = out, .bend = bend };
     }
 
-    // The whole arm: shoulder at -1, elbow at 0, claw tip at 1.
-    pub fn reachAlong(r: Rig, i: usize, t: f32) V {
-        if (t >= 0) return r.claw(i, t);
-        return r.arm(i).middle.lerp(r.shoulderAt(i), -t);
+    pub fn claw(r: Rig, i: usize, t: f32) V {
+        return r.armCurve(i).claw(t);
     }
 
     pub fn headFrame(r: Rig) paper.Frame {
@@ -318,43 +328,19 @@ pub fn sideIndex(side: f32) usize {
     return if (side < 0) 0 else 1;
 }
 
-// The slabs let her twist only this far from where she was pinned.
-pub const turn_limit: f32 = std.math.degreesToRadians(50);
-const slab_gap: f32 = 0.5;
-
 pub fn turnOf(face: V, rooted: V) f32 {
     return calc.wrapAngle(calc.yawOf(face) - calc.yawOf(rooted));
-}
-
-// Her arms work in the open ground between the side slabs, and only cross them when raised.
-pub fn keepOffSlabs(r: *Rig, turn: f32) void {
-    const left = slabs[0].angle + slab_gap;
-    const right = slabs[slab_count - 1].angle - slab_gap;
-    for (&r.claws, &r.elbows) |*claw_tip_at, *elbow| {
-        const at = claw_tip_at.*;
-        const angle = calc.yawOf(at);
-        const pinned_angle = turn + angle;
-        const off = (std.math.clamp(pinned_angle, left, right) - pinned_angle) * (1 - calc.ease(at.y, slab_height, slab_height + 0.8));
-        if (off == 0) continue;
-        claw_tip_at.* = heading(angle + off, calc.lengthXZ(at), at.y);
-        elbow.* = rl.math.vector3RotateByAxisAngle(elbow.*, v(0, 1, 0), off);
-    }
 }
 
 pub const toil_period: f32 = 9;
 pub const toil_peak: f32 = 1.5;
 
-// She pulls against the slabs, gives up and sinks with her light low, then props herself up again.
 fn toil(clock: f32) struct { pull: f32, sag: f32 } {
     const t = @mod(clock, toil_period);
     return .{
         .pull = calc.ease(t, 0.2, toil_peak) * (1 - calc.ease(t, 2.1, 2.5)),
         .sag = calc.ease(t, 2.2, 3.1) * (1 - calc.ease(t, 5.0, 7.2)),
     };
-}
-
-pub fn toils(before: f32, after: f32) bool {
-    return @floor((after - toil_peak) / toil_period) > @floor((before - toil_peak) / toil_period);
 }
 
 pub fn rest(cue: Cue) Rig {
@@ -399,7 +385,6 @@ fn poised(cue: Cue) Rig {
         .breath = breath,
         .flare = 0.17 * follow + 0.32 * chin,
     };
-    // She props herself on the rim with the claw on the slab's side.
     const braced = sideIndex(-s);
     const free = sideIndex(s);
     r.claws[braced] = v(-2.75 * s, 0.06, 1.55);
@@ -646,7 +631,6 @@ fn beckoning(cue: Cue, t: f32) Rig {
     return r;
 }
 
-// She heaves at the rocks that hold her, and they hold.
 fn heaving(cue: Cue, t: f32) Rig {
     var r = Rig.mix(scrunched(cue), rest(cue), calc.ease(t, 0.26, 0.44));
     const strain = calc.ease(t, 0.26, 0.44);
@@ -828,7 +812,6 @@ pub const Pose = struct {
     pos: V,
     face: V,
     look: Look = .{},
-    // Which way she faced when the slabs came down; they and the hole never turn.
     rooted: ?V = null,
     rig: ?Rig = null,
     clock: f32 = 0,
@@ -921,9 +904,8 @@ pub const Pose = struct {
     }
 
     pub fn clawEdge(p: Pose, side: f32, fractions: [2]f32) [2]V {
-        const i = sideIndex(side);
-        const r = p.rigged();
-        return .{ p.world(r.claw(i, fractions[0])), p.world(r.claw(i, fractions[1])) };
+        const arm = p.rigged().armCurve(sideIndex(side));
+        return .{ p.world(arm.claw(fractions[0])), p.world(arm.claw(fractions[1])) };
     }
 
     pub fn spike(p: Pose) [2]V {
@@ -946,7 +928,7 @@ pub const Map = struct {
     }
 
     pub fn uv(_: Map, band: wardrobe.Band, at: V) rl.Vector2 {
-        return centipede.glowUv(band, at, wardrobe.own_glow);
+        return paper.glowUv(band, at, wardrobe.own_glow);
     }
 
     pub fn noise(m: Map, i: usize) f32 {
@@ -964,22 +946,28 @@ pub const Map = struct {
 pub const Figure = paper.Figure(Map);
 const Part = wardrobe.Part;
 
-const claw_tip: u24 = 0x161a1b;
+const tip_shade = 0.6;
 const antenna_rest: u24 = 0x2a3a38;
-const pit: u24 = 0x07090a;
-const ichor: u24 = 0x1d2d29;
 
 const blend = wardrobe.blendHex;
 const scatter = calc.scatter;
 
-// A glow's own color at a brightness: dull when spent, its hue in the middle, near white at full.
 pub fn glowColor(color: u24, level: f32) u24 {
-    return if (level < 0.6) blend(paper.tintHex(color, 0.28), color, level / 0.6) else blend(color, blend(color, 0xffffff, 0.8), (level - 0.6) / 0.4);
+    return glowAt(color, level, 0.8);
+}
+
+fn tellColor(color: u24, level: f32) u24 {
+    return glowAt(color, level, 0.3);
+}
+
+fn glowAt(color: u24, level: f32, white: f32) u24 {
+    if (level < 0.6) return blend(paper.tintHex(color, 0.28), color, level / 0.6);
+    return blend(color, blend(color, 0xffffff, white), (level - 0.6) / 0.4);
 }
 
 pub fn framed(p: Figure, frame: paper.Frame) Figure {
     var q = p;
-    q.map.frame = .{ .origin = p.map.frame.point(frame.origin), .x = p.map.frame.vector(frame.x), .y = p.map.frame.vector(frame.y), .z = p.map.frame.vector(frame.z) };
+    q.map.frame = p.map.frame.nested(frame);
     return q;
 }
 
@@ -1045,13 +1033,6 @@ fn crack(p: Figure, points: []const V, width: V, color: u24) void {
     }
 }
 
-fn leak(shell: Figure, glow: Figure, points: []const V, out: V, width: V, deep: u24, light: u24) void {
-    crack(shell, points, width.scale(1.5), deep);
-    var raised: [8]V = undefined;
-    for (points, raised[0..points.len]) |at, *high| high.* = at.add(out.scale(0.012));
-    crack(glow, raised[0..points.len], width.scale(0.3), light);
-}
-
 const crown_sides = 14;
 const HeadRow = struct { y: f32, w: f32, d: f32, z: f32, brow: f32 = 0, shade: f32 };
 const head_rows = [_]HeadRow{
@@ -1104,12 +1085,12 @@ fn appendHead(p: Figure, r: Rig, look: Look, clock: f32) void {
             .z = normalize(v(0.58 * side, 0.02, 0.80)),
         });
         const radii = if (side < 0) v(0.25, 0.45, 0.18) else v(0.31, 0.53, 0.21);
-        blob(socket.painted(.lantern_head), .{ .center = v(0, 0, -0.06), .radii = v(radii.x + 0.07, radii.y + 0.09, radii.z), .salt = 5 + 8 * i, .rough = 0.14 }, paper.tintHex(color, 0.58));
+        blob(socket.painted(.lantern_head), .{ .center = v(0, 0, -0.06), .radii = v(radii.x + 0.07, radii.y + 0.09, radii.z), .salt = 5 + 8 * i, .rough = 0.14 }, paper.tintHex(color, 0.9));
         const level = if (side < 0) 0.45 * r.eyes else 0.6 * r.eyes;
         const open = v(radii.x, radii.y * lerp(1, 0.09, r.lids), radii.z * lerp(1, 1.12, r.lids));
         const squint = 0.5 * side * r.lids;
         const slit = framed(socket, .{ .x = v(@cos(squint), @sin(squint), 0), .y = v(-@sin(squint), @cos(squint), 0), .z = v(0, 0, 1) });
-        blob(slit.banded(wardrobe.eye_glow_band), .{ .center = v(0, 0, 0.03), .radii = open, .salt = 17 + 8 * i, .rough = 0.08, .contrast = 0.42 }, glowColor(look.eyes, level * (1 - 0.35 * r.lids)));
+        blob(slit.banded(wardrobe.eye_glow_band), .{ .center = v(0, 0, 0.03), .radii = open, .salt = 17 + 8 * i, .rough = 0.08, .contrast = 0.42 }, tellColor(look.eyes, level * (1 - 0.35 * r.lids)));
         if (r.lids > 0) {
             const shut = calc.ease(r.lids, 0, 1);
             for ([_]f32{ -1, 1 }) |half| blob(slit.painted(.lantern_head), .{
@@ -1130,7 +1111,7 @@ fn appendHead(p: Figure, r: Rig, look: Look, clock: f32) void {
     if (r.throat > 0) {
         const goo = q.banded(wardrobe.eye_glow_band);
         const full = r.throat;
-        blob(goo, .{ .center = mouth_at.add(v(0, -0.06 * full, 0.05 * full)), .radii = v(0.44, 0.36, 0.34).scale(full), .salt = 47, .rough = 0.3, .contrast = 0.22 }, glowColor(look.glow, 0.55 + 0.35 * full));
+        blob(goo, .{ .center = mouth_at.add(v(0, -0.06 * full, 0.05 * full)), .radii = v(0.44, 0.36, 0.34).scale(full), .salt = 47, .rough = 0.3, .contrast = 0.22 }, tellColor(look.glow, 0.55 + 0.35 * full));
         for ([_]f32{ -0.17, 0.02, 0.19 }, 0..) |x, i| {
             const from = mouth_at.add(v(x * full, -0.14 * full, 0.10 * full));
             const sag = full * (0.22 + 0.14 * @sin(clock * 5 + 2.1 * @as(f32, @floatFromInt(i))));
@@ -1176,7 +1157,6 @@ const splits = [_]Split{
     .{ .width = 0.011, .path = &.{ .{ 3.82, 4.15 }, .{ 3.40, 4.05 }, .{ 3.08, 3.66 } } },
 };
 
-// The slab that fell on her chipped her brow and split the shell below it.
 fn appendFracture(shell: Figure, plate: Plate, color: u24) void {
     for (splits, 0..) |split, k| appendSplit(shell, plate, split, color, 40 * k);
     const sides = 6;
@@ -1233,10 +1213,6 @@ fn strip(p: Figure, a: V, b: V, c: V, d: V, color: u24) void {
     p.tri(a, d, c, color);
 }
 
-fn leakColor(look: Look, r: Rig, clock: f32) u24 {
-    return glowColor(look.glow, (0.09 + 0.025 * @sin(clock * 1.7)) * calc.ramp(r.glow, 0, 0.2));
-}
-
 const Stroke = struct { from: [2]f32, to: [2]f32 };
 
 // The stalks and the hairs that wisp in from them, as drawn: outward, then up, from each horn of the brow.
@@ -1288,7 +1264,7 @@ fn appendAntenna(p: Figure, side: f32, r: Rig, look: Look, clock: f32) void {
     }
     const lit = r.flare > 0;
     const hair_figure = if (lit) p.banded(wardrobe.eye_glow_band) else q;
-    const hair_color = if (lit) blend(antenna_rest, glowColor(look.glow, 1), r.flare) else paper.tintHex(color, 1.35);
+    const hair_color = if (lit) blend(antenna_rest, tellColor(look.glow, 1), r.flare) else paper.tintHex(color, 1.35);
     for (hairs, 0..) |hair, i| {
         if (look.recipe.antennae == .sparse and i % 2 == 1) continue;
         appendHair(hair_figure, antenna, hair, hair_color, 0);
@@ -1316,14 +1292,14 @@ fn appendHair(p: Figure, antenna: Antenna, hair: Stroke, color: u24, along_stalk
     }
 }
 
-fn bladeSlice(r: Rig, i: usize, t: f32, heft: f32) Slice {
+fn bladeSlice(arm: ArmCurve, t: f32, heft: f32) Slice {
     const belly = std.math.pow(f32, calc.arch(@min(1, (t + 0.04) / 0.84)), 1.15);
     const whisker = 0.052 * (1 - calc.ramp(t, 0.72, 1)) + 0.004;
     return .{
-        .at = r.claw(i, t),
+        .at = arm.claw(t),
         .w = @max(whisker, heft * 0.15 * belly),
         .h = @max(whisker, heft * 0.35 * belly) + 0.06 * (1 - calc.ramp(t, 0, 0.12)),
-        .shade = 0.92 + 0.34 * t,
+        .shade = lerp(0.92 + 0.34 * t, tip_shade, calc.ramp(t, 0.72, 1)),
     };
 }
 
@@ -1334,12 +1310,13 @@ fn appendHeat(p: Figure, slices: []Slice, level: f32, up: V, look: Look) void {
         slice.h = 1.12 * slice.h + 0.022;
         slice.shade = 1;
     }
-    loft(p.banded(wardrobe.eye_glow_band), slices, up, 6, glowColor(look.glow, 0.45 + 0.55 * level), 940, 0);
+    loft(p.banded(wardrobe.eye_glow_band), slices, up, 6, tellColor(look.glow, 0.36 + 0.64 * level), 940, 0);
 }
 
 fn appendClaw(p: Figure, r: Rig, i: usize, look: Look) void {
-    const shoulder = r.shoulderAt(i);
-    const bones = r.arm(i);
+    const arm = r.armCurve(i);
+    const shoulder = arm.shoulder;
+    const bones = arm.bones;
     const q = p.painted(.lantern_claws);
     const color = Part.lantern_claws.pigment();
     const salt = 600 + 90 * i;
@@ -1358,7 +1335,7 @@ fn appendClaw(p: Figure, r: Rig, i: usize, look: Look) void {
         .{ .at = bones.middle, .w = 0.19, .h = 0.20, .shade = 1.1 },
     }, up, 6, color, salt + 10, 0.3);
     // Knobs stand off the joint, one of them broken to a spur.
-    const away = paper.orthogonal(r.elbows[i], normalize(bones.end.subtract(bones.middle)));
+    const away = arm.away;
     const across = cross(away, normalize(bones.end.subtract(bones.middle)));
     blob(q, .{ .center = bones.middle, .radii = v(0.24, 0.25, 0.24), .salt = salt + 20, .rough = 0.4 }, paper.tintHex(color, 1.1));
     blob(q, .{ .center = bones.middle.add(away.scale(0.20)).add(across.scale(0.10)), .radii = v(0.14, 0.13, 0.14), .salt = salt + 30, .rough = 0.4 }, paper.tintHex(color, 1.22));
@@ -1367,16 +1344,16 @@ fn appendClaw(p: Figure, r: Rig, i: usize, look: Look) void {
     var slices: [pieces + 1]Slice = undefined;
     for (&slices, 0..) |*slice, k| {
         const t = @as(f32, @floatFromInt(k)) / pieces;
-        slice.* = bladeSlice(r, i, t, heft);
+        slice.* = bladeSlice(arm, t, heft);
         if (q.map.noise(salt + 40 + k) > 0.80) slice.h *= 0.80;
     }
     const tip_from = 8;
     loft(q, slices[0 .. tip_from + 1], away, 6, color, salt + 50, 0.22);
-    loft(q, slices[tip_from..], away, 5, claw_tip, salt + 60, 0);
+    loft(q, slices[tip_from..], away, 5, color, salt + 60, 0);
     const hot = if (i == 0) r.edges.x else r.edges.y;
     if (hot > 0) {
         var heat: [7]Slice = undefined;
-        for (&heat, 0..) |*slice, k| slice.* = bladeSlice(r, i, lerp(1 - 0.85 * hot, 1, @as(f32, @floatFromInt(k)) / (heat.len - 1)), heft);
+        for (&heat, 0..) |*slice, k| slice.* = bladeSlice(arm, lerp(1 - 0.85 * hot, 1, @as(f32, @floatFromInt(k)) / (heat.len - 1)), heft);
         appendHeat(p, &heat, hot, away, look);
     }
 }
@@ -1415,7 +1392,7 @@ fn appendTail(p: Figure, r: Rig, look: Look) void {
         first = last;
     }
     const glow = p.banded(wardrobe.eye_glow_band);
-    const bright = glowColor(look.glow, r.glow);
+    const bright = tellColor(look.glow, r.glow);
     const frame = linkFrame(r.tail[2], r.point()[1], v(0, 0.3, 1));
     const size: f32 = if (look.recipe.bulbs == .swollen) 1.22 else 1;
     const lumps: usize = if (look.recipe.bulbs == .lumpy) 4 else 0;
@@ -1456,9 +1433,6 @@ fn appendTail(p: Figure, r: Rig, look: Look) void {
     }
 }
 
-// The slabs hold her lower body where it was crushed, so only the top of the column follows her turn.
-const crushed = v(0.46, 1.02, -0.10);
-
 const Column = struct {
     top: V,
 
@@ -1467,7 +1441,7 @@ const Column = struct {
     }
 
     fn center(column: Column, t: f32) V {
-        return quadratic(v(-0.06, -0.50, -0.34), crushed, column.top, t);
+        return quadratic(v(0, -0.50, -0.22), v(0, 1.02, 0), column.top, t);
     }
 };
 
@@ -1486,19 +1460,12 @@ fn appendColumn(p: Figure, column: Column) void {
         const reach = b.subtract(a);
         const tilt = v(pale.map.noise(i + 900) - 0.5, 0, pale.map.noise(i + 910) - 0.5).scale(0.10 * pale.map.wear);
         const width = columnRadius(t) * pale.map.worn(i + 920, 0.14);
-        const caved = 1 - 0.10 * calc.window(t, 0.1, 0.3, 0.5, 0.8);
         loft(pale, &.{
-            .{ .at = a.subtract(reach.scale(0.10)).add(tilt), .w = width * 0.84 * caved, .h = width * 0.84 },
-            .{ .at = a.add(reach.scale(0.48)), .w = width * 1.05 * caved, .h = width * 1.03, .shade = 0.70 + 0.06 * t },
-            .{ .at = b.add(reach.scale(0.06)).subtract(tilt), .w = width * 0.84 * caved, .h = width * 0.82, .shade = 1.02 + 0.06 * t },
+            .{ .at = a.subtract(reach.scale(0.10)).add(tilt), .w = width * 0.84, .h = width * 0.84 },
+            .{ .at = a.add(reach.scale(0.48)), .w = width * 1.05, .h = width * 1.03, .shade = 0.70 + 0.06 * t },
+            .{ .at = b.add(reach.scale(0.06)).subtract(tilt), .w = width * 0.84, .h = width * 0.82, .shade = 1.02 + 0.06 * t },
         }, v(0.1, 0, -1), 11, color, 930 + 37 * i, 0.13);
     }
-}
-
-fn stoneFigure(p: Figure) Figure {
-    var rock = p;
-    rock.flash = false;
-    return rock.painted(.lantern_slabs);
 }
 
 fn appendThorax(p: Figure, r: Rig) void {
@@ -1512,10 +1479,6 @@ fn appendThorax(p: Figure, r: Rig) void {
     for ([_][2]V{ .{ v(0.34, 0.76, -0.36), v(0.50, 1.12, -0.62) }, .{ v(0.66, 0.50, -0.46), v(1.04, 0.70, -0.78) }, .{ v(-0.10, 0.74, -0.60), v(-0.16, 0.96, -0.98) } }) |spine| {
         chest.rod(spine[0], spine[1], 0.12, 0.012, paper.tintHex(color, 1.2));
     }
-    const stone = stoneFigure(shell);
-    const rock = Part.lantern_slabs.pigment();
-    blob(stone, .{ .center = v(-0.56, 0.76, -0.18), .radii = v(0.24, 0.17, 0.21), .salt = 211, .rough = 0.5 }, rock);
-    blob(stone, .{ .center = v(-0.24, 0.80, -0.38), .radii = v(0.15, 0.11, 0.14), .salt = 223, .rough = 0.5 }, paper.tintHex(rock, 0.8));
     const tear = [_]V{ v(-0.82, 0.34, 0.56), v(-0.62, 0.16, 0.80), v(-0.68, -0.04, 0.80), v(-0.42, -0.20, 0.94), v(-0.44, -0.46, 0.82) };
     crack(chest, &tear, v(0.018, 0.011, 0.007), paper.tintHex(color, 0.69));
     // Scratches scored across the chest.
@@ -1552,21 +1515,19 @@ fn quadratic(a: V, b: V, c: V, t: f32) V {
 
 const Leg = struct { angle: f32, reach: f32, knee: f32, crook: f32 };
 const legs = [_]Leg{
+    .{ .angle = -2.04, .reach = 2.30, .knee = 1.53, .crook = -0.15 },
     .{ .angle = -1.12, .reach = 2.34, .knee = 1.85, .crook = 0.20 },
     .{ .angle = -0.52, .reach = 2.12, .knee = 1.25, .crook = -0.18 },
     .{ .angle = 0.36, .reach = 2.20, .knee = 1.55, .crook = 0.18 },
     .{ .angle = 0.94, .reach = 2.14, .knee = 1.15, .crook = -0.20 },
-    .{ .angle = 1.46, .reach = 2.36, .knee = 1.95, .crook = -0.16 },
+    .{ .angle = 1.92, .reach = 2.36, .knee = 1.95, .crook = -0.16 },
 };
-const leg_sway: f32 = 0.22;
 const leg_steps = 48.0;
 
-// Her crushed hips cannot follow a turn, so the free feet only shuffle toward it, one at a time.
 fn footing(facing: f32, i: usize) struct { angle: f32, lift: f32 } {
-    const turn = leg_sway * @sin(facing);
     const stride = tau / leg_steps;
     const phase = @mod(0.37 * @as(f32, @floatFromInt(i)), 1);
-    const progress = turn / stride + phase;
+    const progress = facing / stride + phase;
     const whole = @floor(progress);
     const step = progress - whole;
     return .{ .angle = (whole + calc.ease(step, 0.62, 1) - phase) * stride, .lift = calc.arch(calc.ramp(step, 0.62, 1)) };
@@ -1605,259 +1566,68 @@ fn appendShank(p: Figure, joints: [4]V, heft: f32, salt: usize) void {
         .{ .at = joints[1].lerp(joints[2], 0.4), .w = 0.145 * heft, .h = 0.16 * heft, .shade = 1.15 },
         .{ .at = joints[2], .w = 0.095 * heft, .h = 0.10 * heft, .shade = 0.95 },
     }, up, 6, color, salt + 40, 0.26);
-    loft(p.plain(), &.{
+    loft(q, &.{
         .{ .at = joints[2].lerp(joints[1], 0.06), .w = 0.11 * heft, .h = 0.12 * heft },
-        .{ .at = joints[3], .w = 0.006, .h = 0.006 },
-    }, up, 5, claw_tip, salt + 80, 0.1);
+        .{ .at = joints[3], .w = 0.006, .h = 0.006, .shade = tip_shade },
+    }, up, 5, color, salt + 80, 0.1);
 }
 
-// A leg caught under a slab: where it passes beneath, across the slab's width, and which way its end drags.
-const Pinned = struct { slab: usize, across: f32, drag: f32, heft: f32, phase: f32 };
-const pinned_legs = [_]Pinned{
-    .{ .slab = 0, .across = 0.62, .drag = 0.55, .heft = 1.05, .phase = 0.4 },
-    .{ .slab = 0, .across = -0.42, .drag = 0.10, .heft = 0.85, .phase = 2.9 },
-    .{ .slab = 1, .across = 0.30, .drag = 0.34, .heft = 0.8, .phase = 4.6 },
-    .{ .slab = 2, .across = -0.58, .drag = -0.58, .heft = 1, .phase = 1.7 },
-    .{ .slab = 2, .across = 0.45, .drag = 0.22, .heft = 0.75, .phase = 5.5 },
-};
+const burrow_sides = 28;
 
-// A weak spasm every few seconds that never gets the leg anywhere.
-fn twitch(clock: f32, phase: f32) f32 {
-    const beat = @mod(clock + phase, 3.7);
-    return calc.window(beat, 0, 0.10, 0.12, 0.55) + 0.6 * calc.window(beat, 0.62, 0.70, 0.72, 1.3);
-}
+const Rim = struct {
+    apron: V,
+    skirt: V,
+    bank: V,
+    lip: V,
+    wall: V,
+    throat: V,
 
-const PinnedPath = struct {
-    hip: V,
-    knee: V,
-    crushed: [4]V,
-    knuckle: V,
-    shin: V,
-    toe: V,
-
-    fn of(leg: Pinned, r: Rig, clock: f32) PinnedPath {
-        const slab = slabs[leg.slab];
-        const base = heading(slab.angle, slab_reach, 0);
-        const out = heading(slab.angle, 1, 0);
-        const across = v(out.z, 0, -out.x);
-        const jerk = twitch(clock, leg.phase) * calc.ramp(r.eyes, 0, 0.3);
-        const at = struct {
-            base: V,
-            out: V,
-            across: V,
-            fn at(f: @This(), side: f32, reach: f32, height: f32) V {
-                return f.base.add(f.across.scale(side)).add(f.out.scale(reach)).add(v(0, height, 0));
-            }
-        }{ .base = base, .out = out, .across = across };
-        const lane = leg.across * slab.width;
+    fn section(map: Map, i: usize) Rim {
+        const angle = (@as(f32, @floatFromInt(i)) + 0.44 * (map.noise(i) - 0.5)) * tau / burrow_sides;
+        const ridge = 0.5 + 0.27 * @sin(3 * angle + 0.9) + 0.23 * @sin(5 * angle - 0.3);
+        const width = 0.19 + 0.33 * ridge + 0.24 * map.noise(i + 40);
+        const spill = map.noise(i + 240);
+        const radius = hole_radius + 0.063 * @sin(2 * angle + 0.6) + 0.09 * (map.noise(i + 80) - 0.5);
+        const rise = 0.125 + 0.15 * ridge + 0.12 * map.noise(i + 120);
         return .{
-            .hip = heading(slab.angle + 0.12 * leg.across, 0.80, -0.05),
-            .knee = at.at(0.7 * lane, -0.86, 0.66 + 0.10 * (r.brace - r.slack) + 0.05 * jerk),
-            .crushed = .{ at.at(lane, -0.40, 0.09), at.at(lane, -0.14, 0.05), at.at(lane + 0.1 * leg.drag, 0.24, 0.05), at.at(lane + 0.22 * leg.drag, 0.46, 0.085) },
-            .knuckle = at.at(lane + 0.62 * leg.drag, 0.82, 0.25 + 0.10 * jerk),
-            .shin = at.at(lane + (1.25 + 0.10 * jerk) * leg.drag, 1.12, 0.13 + 0.16 * jerk),
-            .toe = at.at(lane + (1.95 + 0.22 * jerk) * leg.drag, 1.16 - 0.06 * jerk, 0.012 + 0.05 * jerk),
+            .apron = heading(angle + 0.025, radius + width + 0.08 + 0.48 * spill * spill, 0.006),
+            .skirt = heading(angle, radius + width, rise * 0.17),
+            .bank = heading(angle + 0.018, radius + 0.48 * width, rise * (0.54 + 0.32 * spill)),
+            .lip = heading(angle, radius, rise),
+            .wall = heading(angle - 0.017, radius - 0.09, rise * 0.57),
+            .throat = heading(angle, radius - 0.19, 0.022),
         };
     }
 };
 
-fn appendPinned(p: Figure, leg: Pinned, r: Rig, clock: f32, heft: f32, salt: usize) void {
-    const path = PinnedPath.of(leg, r, clock);
-    const q = p.painted(.lantern_legs);
-    const color = Part.lantern_legs.pigment();
-    const up = v(0.1, 1, 0.2);
-    const h = heft * leg.heft;
-    const flat = path.crushed;
-    const spill = flat[3].lerp(path.knuckle, 0.2);
-    var pool: [9]V = undefined;
-    for (&pool, 0..) |*at, i| at.* = v(spill.x, 0.018, spill.z).add(heading(@as(f32, @floatFromInt(i)) * tau / pool.len, 0.62 * p.map.worn(salt + i, 0.9), 0));
-    p.plain().fan(v(spill.x, 0.018, spill.z), &pool, ichor);
-    loft(q, &.{
-        .{ .at = path.hip, .w = 0.17 * h, .h = 0.18 * h },
-        .{ .at = path.hip.lerp(path.knee, 0.5), .w = 0.20 * h, .h = 0.21 * h, .shade = 0.9 },
-        .{ .at = path.knee, .w = 0.13 * h, .h = 0.13 * h, .shade = 1.1 },
-    }, up, 6, color, salt, 0.26);
-    loft(q, &.{
-        .{ .at = path.knee, .w = 0.14 * h, .h = 0.14 * h },
-        .{ .at = flat[0], .w = 0.20 * h, .h = @min(0.085, 0.10 * h), .shade = 0.9 },
-        .{ .at = flat[1], .w = 0.34 * h, .h = 0.045, .shade = 0.6 },
-        .{ .at = flat[2], .w = 0.36 * h, .h = 0.045, .shade = 0.66 },
-        .{ .at = flat[3], .w = 0.19 * h, .h = @min(0.08, 0.10 * h), .shade = 0.95 },
-        .{ .at = path.knuckle, .w = 0.105 * h, .h = 0.11 * h, .shade = 1.15 },
-    }, up, 6, color, salt + 40, 0.34);
-    loft(q, &.{
-        .{ .at = path.knuckle, .w = 0.115 * h, .h = 0.12 * h },
-        .{ .at = path.shin, .w = 0.085 * h, .h = 0.085 * h, .shade = 0.9 },
-    }, up, 6, color, salt + 60, 0.26);
-    loft(p.plain(), &.{
-        .{ .at = path.shin.lerp(path.knuckle, 0.08), .w = 0.095 * h, .h = 0.10 * h },
-        .{ .at = path.toe, .w = 0.006, .h = 0.006 },
-    }, up, 5, claw_tip, salt + 80, 0.1);
-    for (0..4) |i| {
-        const angle = p.map.noise(salt + i) * tau;
-        const size = 0.06 + 0.06 * p.map.noise(salt + 5 + i);
-        const at = flat[2].lerp(flat[3], p.map.noise(salt + 9 + i)).add(heading(angle, 0.26 + 0.20 * p.map.noise(salt + 13 + i), 0.02));
-        blob(q, .{ .center = at, .radii = v(size * 1.3, size * 0.4, size * 0.8), .salt = salt + 90 + i, .rough = 0.7 }, paper.tintHex(color, 0.7 + 0.5 * p.map.grain(salt + 17 + i)));
-    }
-}
-
 fn appendHole(p: Figure) void {
-    const sides = 22;
-    var lip: [sides]V = undefined;
-    var edge: [sides]V = undefined;
-    var dark: [sides]V = undefined;
-    for (&lip, &edge, &dark, 0..) |*outer, *middle, *inner, i| {
-        const angle = (@as(f32, @floatFromInt(i)) + 0.8 * (p.map.noise(i) - 0.5)) * tau / sides;
-        const ragged = 1 + 0.06 * @sin(2 * angle + 0.7) + 0.045 * @sin(3 * angle + 2.1) + 0.16 * (p.map.noise(i + 40) - 0.5);
-        outer.* = heading(angle, (hole_radius + 0.10 + 0.28 * p.map.noise(i + 50)) * ragged, 0.012);
-        middle.* = heading(angle, (hole_radius - 0.06) * ragged, 0.05 + 0.13 * p.map.noise(i + 55));
-        inner.* = heading(angle, (hole_radius - 0.20) * ragged, 0.03);
-    }
-    const q = p.painted(.lantern_hole);
+    const soil = p.painted(.lantern_hole);
     const earth = Part.lantern_hole.pigment();
-    for (0..sides) |i| {
-        const k = (i + 1) % sides;
-        q.quad(lip[i], lip[k], edge[k], edge[i], paper.tintHex(earth, 0.8 + 0.45 * p.map.grain(i + 65)));
-        q.quad(edge[i], edge[k], dark[k], dark[i], paper.tintHex(earth, 0.42));
-    }
-    p.plain().fan(v(0, 0.025, 0), &dark, pit);
-    for (0..9) |i| {
-        var angle = (@as(f32, @floatFromInt(i)) + 0.9 * p.map.noise(i + 100)) * tau / 9.0;
-        var reach: f32 = hole_radius + 0.05;
-        var width: f32 = 0.019 + 0.015 * p.map.noise(i + 104);
-        for (0..4) |j| {
-            const next = angle + 0.36 * (p.map.noise(3 * i + j + 110) - 0.5);
-            const far = reach + 0.14 + 0.34 * p.map.noise(5 * i + j + 120);
-            const narrow = if (j == 3) 0.004 else width * 0.66;
-            const across = heading(angle + 0.5 * std.math.pi, 1, 0);
-            const a = heading(angle, reach, 0.016);
-            const b = heading(next, far, 0.016);
-            q.quad(a.subtract(across.scale(width)), a.add(across.scale(width)), b.add(across.scale(narrow)), b.subtract(across.scale(narrow)), paper.tintHex(earth, 0.72));
-            angle = next;
-            reach = far;
-            width = narrow;
+    var rim: [burrow_sides]Rim = undefined;
+    for (&rim, 0..) |*at, i| at.* = .section(p.map, i);
+    for (rim, 0..) |a, i| {
+        const b = rim[(i + 1) % rim.len];
+        const grain = 0.85 + 0.3 * p.map.noise(i + 160);
+        const slope = paper.tintHex(earth, grain * 1.02);
+        const crest = paper.tintHex(earth, grain * 1.37);
+        soil.quad(a.apron, b.apron, b.skirt, a.skirt, paper.tintHex(earth, grain * 0.78));
+        if (p.map.noise(i + 200) < 0.32) {
+            const l = a.bank.lerp(b.bank, 0.21);
+            const r = a.bank.lerp(b.bank, 0.36);
+            const cut = paper.tintHex(earth, 0.5);
+            soil.tri(a.skirt, l, a.bank, slope);
+            soil.tri(a.skirt, r, l, cut);
+            soil.quad(a.skirt, b.skirt, b.bank, r, slope);
+            soil.tri(a.bank, l, a.lip, crest);
+            soil.tri(l, r, a.lip, cut);
+            soil.quad(r, b.bank, b.lip, a.lip, crest);
+        } else {
+            soil.quad(a.skirt, b.skirt, b.bank, a.bank, slope);
+            soil.quad(a.bank, b.bank, b.lip, a.lip, crest);
         }
-    }
-    const stone = stoneFigure(p);
-    for (0..15) |i| {
-        const angle = (@as(f32, @floatFromInt(i)) + 0.9 * p.map.noise(i + 60)) * tau / 15.0;
-        const size = 0.06 + 0.17 * p.map.noise(i + 80) * p.map.noise(i + 85);
-        blob(stone, .{ .center = heading(angle, hole_radius + 0.10 + 0.75 * p.map.noise(i + 90), size * 0.35), .radii = v(size * 1.4, size * 0.8, size), .salt = 130 + i, .rough = 0.6 }, paper.tintHex(Part.lantern_slabs.pigment(), 0.62 + 0.4 * p.map.grain(i + 70)));
-    }
-}
-
-const Slab = struct { angle: f32, lean: f32, width: f32, length: f32, spin: f32 };
-const slabs = [_]Slab{
-    .{ .angle = -1.96, .lean = 0.62, .width = 1.12, .length = 2.75, .spin = 0.30 },
-    .{ .angle = -2.66, .lean = 0.82, .width = 0.74, .length = 1.75, .spin = -0.42 },
-    .{ .angle = 2.26, .lean = 1.12, .width = 0.92, .length = 1.70, .spin = 0.36 },
-};
-pub const slab_count = slabs.len;
-const slab_reach: f32 = 2.42;
-pub const slab_height: f32 = 2.2;
-
-// The ground each slab covers, in her rooted frame.
-pub fn slabFoot(i: usize) struct { pos: V, radius: f32 } {
-    return .{ .pos = heading(slabs[i].angle, 1.95, 0), .radius = 0.78 };
-}
-
-// How far a slab tips away from her, in radians, as she heaves at it or twists against it.
-fn slabFlex(slab: Slab, r: Rig, turn: f32, clock: f32) f32 {
-    const heave = calc.ramp(r.brace, 0, 1);
-    const press = @max(0, @sin(turn) * @sin(slab.angle));
-    return 0.075 * heave * (1 + 0.25 * @sin(clock * 31 + 5 * slab.angle)) + 0.07 * press;
-}
-
-fn appendSlabs(p: Figure, look: Look, r: Rig, turn: f32, clock: f32) void {
-    const stone = stoneFigure(p);
-    const length_scale: f32, const fall: f32 = switch (look.recipe.slabs) {
-        .broken => .{ 1, 0 },
-        .crushing => .{ 1.28, -0.08 },
-        .sunken => .{ 0.72, 0.16 },
-    };
-    for (slabs, 0..) |slab, k| {
-        const out = heading(slab.angle, 1, 0);
-        const across = v(out.z, 0, -out.x);
-        const lean = slab.lean + fall - slabFlex(slab, r, turn, clock);
-        const up = normalize(v(0, @cos(lean), 0).subtract(out.scale(@sin(lean))));
-        const leaning = across.scale(@cos(slab.spin)).add(up.scale(@sin(slab.spin)));
-        const rise = up.scale(@cos(slab.spin)).subtract(across.scale(@sin(slab.spin)));
-        const q = framed(stone, .{ .origin = heading(slab.angle, slab_reach, -0.15), .x = leaning, .y = rise, .z = cross(leaning, rise) });
-        const length = slab.length * length_scale;
-        const tone = paper.tintHex(Part.lantern_slabs.pigment(), 0.92 + 0.14 * q.map.grain(k + 3));
-        for (strata, 0..) |bed, j| appendBed(q, bed, slab.width, length, tone, 1100 + 211 * k + 67 * j);
-        const face = strata[strata.len - 1].front + 0.012;
-        const start = 0.5 * (q.map.noise(k + 1190) - 0.5) * slab.width;
-        var split: [5]V = undefined;
-        for (&split, 0..) |*at, i| {
-            const climb = @as(f32, @floatFromInt(i)) / (split.len - 1);
-            at.* = v(start + 0.42 * slab.width * (climb * slab.spin + q.map.noise(k * 5 + i + 1200) - 0.5), length * lerp(0.06, 0.60, climb), face);
-        }
-        crack(q, &split, v(0.018, 0.005, 0), paper.tintHex(tone, 0.72));
-        const fork = split[2].add(v(0.34 * slab.width * (if (slab.spin > 0) @as(f32, -1) else 1), 0.16 * length, 0));
-        crack(q, &.{ split[2], split[2].lerp(fork, 0.5).add(v(0, -0.05, 0)), fork }, v(0.011, 0.005, 0), paper.tintHex(tone, 0.78));
-        for (0..4) |i| {
-            const size = 0.13 + 0.20 * p.map.noise(7 * k + i + 1300);
-            const at = heading(slab.angle + 0.62 * (p.map.noise(5 * k + i + 1310) - 0.5) + (if (i % 2 == 0) @as(f32, 0.36) else -0.36), slab_reach + 0.05 + 0.4 * p.map.noise(3 * k + i + 1320), 0.45 * size);
-            blob(stone, .{ .center = at, .radii = v(1.35 * size, 0.8 * size, size), .salt = 160 + 9 * k + i, .rough = 0.6, .contrast = 0.2 }, paper.tintHex(tone, 0.78 + 0.2 * p.map.grain(k + i + 1330)));
-        }
-    }
-}
-
-// The slabs split along their beds, so each layer breaks off at its own line and leaves a ledge.
-const Bed = struct { back: f32, front: f32, top: f32, side: f32 };
-const strata = [_]Bed{
-    .{ .back = -0.30, .front = 0.08, .top = 1, .side = 1 },
-    .{ .back = 0.08, .front = 0.32, .top = 0.80, .side = 0.95 },
-};
-const bed_outline = [_][2]f32{ .{ -0.96, 0 }, .{ 0.92, 0 }, .{ 1.02, 0.32 }, .{ 0.95, 0.58 }, .{ 0.66, 0.80 }, .{ 0.30, 0.90 }, .{ -0.08, 1 }, .{ -0.45, 0.88 }, .{ -0.80, 0.76 }, .{ -1.02, 0.40 } };
-
-fn appendBed(q: Figure, bed: Bed, width: f32, length: f32, tone: u24, salt: usize) void {
-    const n = bed_outline.len;
-    const middle = v(0, 0.44 * length * bed.top, 0);
-    var back: [n]V = undefined;
-    var edge: [n]V = undefined;
-    var face: [n]V = undefined;
-    var inner: [n]V = undefined;
-    for (bed_outline, 0..) |corner, i| {
-        const x = corner[0] * width * bed.side * q.map.worn(salt + i, 0.26);
-        const y = corner[1] * length * bed.top * q.map.worn(salt + i + 11, 0.22);
-        const out = v(x, y, 0);
-        const chip = 0.05 + 0.10 * q.map.noise(salt + i + 23);
-        edge[i] = out.add(v(0, 0, bed.front - 0.6 * chip));
-        back[i] = out.lerp(middle, 0.05 * q.map.noise(salt + i + 31)).add(v(0, 0, bed.back));
-        face[i] = out.lerp(middle, chip / @max(0.3, out.distance(middle))).add(v(0, 0, bed.front));
-        inner[i] = out.lerp(middle, 0.46 + 0.2 * q.map.noise(salt + i + 37)).add(v(0, 0, bed.front + 0.07 * (q.map.noise(salt + i + 41) - 0.35)));
-    }
-    const heart = middle.add(v(0.2 * width * (q.map.noise(salt + 50) - 0.5), 0, bed.front + 0.02));
-    const rear = middle.add(v(0, 0, bed.back - 0.02));
-    for (0..n) |i| {
-        const j = (i + 1) % n;
-        // Earth still stains the buried end.
-        const damp = lerp(0.72, 1, calc.ease(0.5 * (edge[i].y + edge[j].y), 0, 0.34 * length));
-        const grain = 0.86 + 0.24 * q.map.grain(salt + i + 53);
-        q.quad(back[i], back[j], edge[j], edge[i], paper.tintHex(tone, (0.80 + 0.16 * q.map.grain(salt + i + 61)) * damp));
-        q.quad(edge[i], edge[j], face[j], face[i], paper.tintHex(tone, 1.1 * grain * damp));
-        q.tri(face[i], face[j], inner[j], paper.tintHex(tone, grain * damp));
-        q.tri(face[i], inner[j], inner[i], paper.tintHex(tone, (0.88 + 0.2 * q.map.grain(salt + i + 71)) * damp));
-        q.tri(inner[i], inner[j], heart, paper.tintHex(tone, 0.92 + 0.2 * q.map.grain(salt + i + 79)));
-        q.tri(back[j], back[i], rear, paper.tintHex(tone, (0.68 + 0.2 * q.map.grain(salt + i + 83)) * damp));
-    }
-}
-
-// Light leaks through the shell where the slabs cracked it.
-fn appendCracks(p: Figure, column: Column, r: Rig, look: Look, clock: f32) void {
-    const glow = p.banded(wardrobe.eye_glow_band);
-    for ([_]f32{ -2.3, -1.45, -0.85, 1.75 }, [_]usize{ 5, 6, 4, 3 }, 0..) |start, pieces, k| {
-        var points: [6]V = undefined;
-        var angle = start;
-        var t: f32 = 0.24 + 0.14 * scatter(k + 20);
-        for (points[0..pieces], 0..) |*at, i| {
-            at.* = column.center(t).add(heading(angle, columnRadius(t) * 1.07, 0));
-            angle += (if (i % 2 == 0) @as(f32, 0.17) else -0.13) * (1 + 1.2 * (scatter(9 * k + i) - 0.5));
-            t = @min(0.96, t + 0.09 + 0.05 * scatter(5 * k + i));
-        }
-        leak(p.painted(.lantern_body), glow, points[0..pieces], heading(start, 1, 0), heading(start + 0.5 * std.math.pi, 0.021, 0.004), paper.tintHex(Part.lantern_body.pigment(), 0.66), leakColor(look, r, clock));
+        soil.quad(a.lip, b.lip, b.wall, a.wall, paper.tintHex(earth, grain * 0.69));
+        soil.quad(a.wall, b.wall, b.throat, a.throat, paper.tintHex(earth, grain * 0.39));
+        p.plain().tri(a.throat, b.throat, v(0, 0.012, 0), 0x201321);
     }
 }
 
@@ -1877,22 +1647,19 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     appendHole(ground);
     const r = pose.rigged();
     const turn = turnOf(pose.face, pose.ground());
-    appendSlabs(ground, look, r, turn, pose.clock);
     var body = ground;
     body.flash = flash;
     const column = Column.of(r, turn);
     appendColumn(body, column);
-    appendCracks(body, column, r, look, pose.clock);
     const heft = legHeft(look);
     for (legs, 0..) |leg, i| {
         const foot = footing(turn, i);
         appendLeg(body, leg, leg.angle + foot.angle, foot.lift, r, heft, 1200 + 100 * i);
     }
-    for (pinned_legs, 0..) |leg, i| appendPinned(body, leg, r, pose.clock, heft, 1700 + 120 * i);
     body.map.frame = pose.frame();
     appendThorax(body, r);
-    for (0..2) |i| appendClaw(body, r, i, look);
     appendHead(body, r, look, pose.clock);
+    for (0..2) |i| appendClaw(body, r, i, look);
     appendTail(body, r, look);
 }
 
@@ -1901,37 +1668,58 @@ fn testPose(beat: Beat) Pose {
 }
 
 const test_beats = [_]Beat{
-    .rest,                                         .reeling,                                        .stunned,
-    .{ .windup = .{ .move = .snap, .t = 0.4 } },   .{ .windup = .{ .move = .snap, .t = 1 } },       .{ .windup = .{ .move = .sweep, .t = 0.5 } },
-    .{ .windup = .{ .move = .sweep, .t = 0.8 } },  .{ .windup = .{ .move = .sweep, .t = 1 } },      .{ .windup = .{ .move = .stab, .t = 0.7 } },
-    .{ .windup = .{ .move = .stab, .t = 1 } },     .{ .windup = .{ .move = .flash, .t = 1 } },      .{ .recover = .{ .move = .flash, .t = 0.5 } },
+    .rest,                                         .reeling,                                   .stunned,
+    .{ .windup = .{ .move = .snap, .t = 0.4 } },   .{ .windup = .{ .move = .snap, .t = 1 } },  .{ .windup = .{ .move = .sweep, .t = 0.5 } },
+    .{ .windup = .{ .move = .sweep, .t = 0.8 } },  .{ .windup = .{ .move = .sweep, .t = 1 } }, .{ .windup = .{ .move = .stab, .t = 0.7 } },
+    .{ .windup = .{ .move = .stab, .t = 1 } },     .{ .windup = .{ .move = .flash, .t = 1 } }, .{ .recover = .{ .move = .flash, .t = 0.5 } },
     .{ .recover = .{ .move = .stab, .t = 0.85 } }, .{ .slain = corpse_hold },
 };
 
-test "a hit flashes Mother Lantern's shell but leaves all stone unchanged" {
+test "Mother Lantern's burrow stays fixed and unlit by hit flashes" {
     var normal = paper.Mesh{};
     defer normal.deinit();
     var hit = paper.Mesh{};
     defer hit.deinit();
-    for ([_]Beat{ .rest, .{ .windup = .{ .move = .flash, .t = 1 } } }) |beat| {
-        const pose = testPose(beat);
-        dress(pose, false, &normal);
-        dress(pose, true, &hit);
-        try std.testing.expectEqual(normal.vertices.items.len, hit.vertices.items.len);
-        const center = pose.world(pose.rigged().thorax);
-        var chest = false;
-        var embedded = false;
-        for (normal.vertices.items, hit.vertices.items) |a, b| {
-            const band = wardrobe.bandAt(a.uv.x);
-            if (band == Part.lantern_slabs.band()) {
-                try std.testing.expectEqualDeep(a, b);
-                if (a.p.distance(center) < 1.2) embedded = true;
-            } else if (band == Part.lantern_thorax.band()) {
-                chest = true;
-                try std.testing.expectEqual(flash_tint, wardrobe.hexOf(b.c));
+    const pose = testPose(.rest);
+    dress(pose, false, &normal);
+    var turned = testPose(.{ .windup = .{ .move = .flash, .t = 1 } });
+    turned.face = v(-1, 0, 0);
+    dress(turned, true, &hit);
+    var soil: usize = 0;
+    for (normal.vertices.items, 0..) |vertex, i| {
+        if (wardrobe.bandAt(vertex.uv.x) != Part.lantern_hole.band()) continue;
+        try std.testing.expectEqualDeep(vertex, hit.vertices.items[i]);
+        soil += 1;
+    }
+    try std.testing.expect(soil >= burrow_sides * 5 * 6);
+}
+
+test "Mother Lantern's claw and foot tips darken their own materials" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    const pose = testPose(.rest);
+    dress(pose, false, &mesh);
+    const r = pose.rigged();
+    const foot = footing(turnOf(pose.face, pose.ground()), 0);
+    const toe = heading(legs[0].angle + foot.angle, legs[0].reach + 0.10 * r.slack, 0.005 + 0.2 * foot.lift);
+    const tips = [_]V{
+        pose.world(r.claw(0, 1)),
+        pose.fixed(toe),
+    };
+    for (tips, [_]Part{ .lantern_claws, .lantern_legs }) |tip, part| {
+        const base = wardrobe.hexColor(part.pigment(), 255);
+        var found = false;
+        for (mesh.vertices.items) |vertex| {
+            if (vertex.p.distance(tip) > 0.01) continue;
+            try std.testing.expectEqual(part.band(), wardrobe.bandAt(vertex.uv.x));
+            inline for (.{ "r", "g", "b" }) |channel| {
+                const value = @field(vertex.c, channel);
+                const full = @field(base, channel);
+                try std.testing.expect(value >= full / 2 and value < full);
             }
+            found = true;
         }
-        try std.testing.expect(chest and embedded);
+        try std.testing.expect(found);
     }
 }
 
@@ -1988,56 +1776,19 @@ test "the soft lantern rests on the floor and the swollen one hangs over her" {
     try std.testing.expect(calc.lengthXZ(full.lantern()) < 0.5);
 }
 
-test "each crushed leg lies flat under its slab and only its end gets out" {
-    for (0..40) |tick| for (pinned_legs) |leg| {
-        const path = PinnedPath.of(leg, rest(.{}), @as(f32, @floatFromInt(tick)) * 0.1);
-        const slab = slabs[leg.slab];
-        const out = heading(slab.angle, 1, 0);
-        for (path.crushed[1..3]) |at| try std.testing.expect(at.y < 0.06);
-        try std.testing.expect(calc.dotXZ(path.crushed[1], out) < slab_reach and calc.dotXZ(path.crushed[2], out) > slab_reach);
-        try std.testing.expect(@abs(leg.across) < 0.9);
-        try std.testing.expect(calc.dotXZ(path.toe, out) > slab_reach + 0.8 and path.toe.y < 0.1);
-        try std.testing.expect(path.knuckle.y < 0.4);
-    };
-}
-
-test "the slabs keep their place and tip only a little as she turns and strains" {
-    const calm = rest(.{});
-    for (slabs) |slab| {
-        try std.testing.expectEqual(@as(f32, 0), slabFlex(slab, calm, 0, 0));
-        for (0..33) |i| {
-            const turn = lerp(-turn_limit, turn_limit, @as(f32, @floatFromInt(i)) / 32);
-            for ([_]f32{ 0, 1 }) |brace| {
-                var r = calm;
-                r.brace = brace;
-                const flex = slabFlex(slab, r, turn, @as(f32, @floatFromInt(i)) * 0.31);
-                try std.testing.expect(flex >= 0 and flex < 0.16);
-            }
+test "the burrow slopes inward from a low lip at the solid edge" {
+    for (0..32) |seed| {
+        const map = Map{ .frame = frameOf(v(0, 0, 0), v(0, 0, 1)), .seed = seed };
+        for (0..burrow_sides) |i| {
+            const rim = Rim.section(map, i);
+            try std.testing.expect(@abs(calc.lengthXZ(rim.lip) - hole_radius) < 0.12);
+            try std.testing.expect(rim.lip.y > 0.12 and rim.lip.y < 0.4);
+            try std.testing.expect(rim.apron.y < rim.skirt.y and calc.lengthXZ(rim.apron) > calc.lengthXZ(rim.skirt));
+            try std.testing.expect(rim.skirt.y < rim.bank.y and rim.bank.y < rim.lip.y);
+            try std.testing.expect(rim.lip.y > rim.wall.y and rim.wall.y > rim.throat.y);
+            try std.testing.expect(calc.lengthXZ(rim.throat) < hole_radius);
         }
     }
-}
-
-test "her lowered claws stay between the side slabs however she turns and strikes" {
-    for (std.enums.values(Move)) |move| for (0..9) |i| for (0..41) |j| {
-        const turn = lerp(-turn_limit, turn_limit, @as(f32, @floatFromInt(i)) / 8);
-        var r = posed(.{ .beat = .{ .windup = .{ .move = move, .t = @as(f32, @floatFromInt(j)) / 40 } } }, rest(.{}));
-        keepOffSlabs(&r, turn);
-        for (r.claws) |tip| {
-            if (tip.y > slab_height) continue;
-            const spot = heading(turn + calc.yawOf(tip), calc.lengthXZ(tip), 0);
-            for (0..slab_count) |k| try std.testing.expect(calc.distXZ(spot, slabFoot(k).pos) > slabFoot(k).radius);
-        }
-    };
-}
-
-test "her free legs stay out from under the slabs whichever way she faces" {
-    for (0..64) |step| for (legs, 0..) |leg, i| {
-        const angle = leg.angle + footing(@as(f32, @floatFromInt(step)) * tau / 64, i).angle;
-        for (0..slab_count) |k| {
-            const foot = slabFoot(k);
-            for ([_]f32{ angle, angle + leg.crook }) |bearing| try std.testing.expect(calc.distXZ(heading(bearing, foot.pos.length(), 0), foot.pos) > 0.6 * foot.radius);
-        }
-    };
 }
 
 test "she scrunches up with her eyes shut before the flash and opens them after it" {
@@ -2053,6 +1804,15 @@ test "she scrunches up with her eyes shut before the flash and opens them after 
     }
     const spent = posed(.{ .beat = .{ .recover = .{ .move = .flash, .t = 1 } } }, calm);
     try std.testing.expectEqual(@as(f32, 0), spent.lids);
+}
+
+test "Mother Lantern's tells brighten while keeping most of the glow tint" {
+    const glow = Part.lantern_bulbs.pigment();
+    const base = wardrobe.hexColor(glow, 255);
+    const peak = wardrobe.hexColor(tellColor(glow, 1), 255);
+    try std.testing.expectEqual(glowColor(glow, 0.45), tellColor(glow, 0.45));
+    try std.testing.expect(peak.r > base.r and peak.b > base.b);
+    try std.testing.expect(peak.g - peak.r > (base.g - base.r) / 2);
 }
 
 test "every weapon smolders, then flares before its fast part, and only that weapon burns" {

@@ -16,7 +16,7 @@ pub const fire_reach: f32 = 4.5;
 pub const falloff_fraction: f32 = 0.5;
 pub const murk_reach: f32 = 1.22;
 pub const lantern_radius: f32 = 5.5;
-pub const blind_radius: f32 = 1.9;
+pub const blind_radius: f32 = 0.8;
 
 const allocator = if (@import("builtin").is_test) std.testing.allocator else std.heap.page_allocator;
 
@@ -336,18 +336,33 @@ const FireIndex = std.math.IntFittingRange(0, arena.max_braziers - 1);
 const FireSet = std.StaticBitSet(arena.max_braziers);
 
 const fire_cells = 2 * @as(usize, @intFromFloat(@ceil(fire_reach / cell_size))) + 2;
+// Only fires within reach of the observer hold masks.
 const FireAxisCache = struct {
     const Valid = std.StaticBitSet(fire_cells);
-    masks: [arena.max_braziers][fire_cells]arena.SightBlocks = undefined,
+    const Masks = [fire_cells]arena.SightBlocks;
+    masks: [arena.max_braziers]?*Masks = @splat(null),
     valid: [arena.max_braziers]Valid = @splat(.initEmpty()),
 
     fn fill(cache: *FireAxisCache, comptime axis: terrain.Axis, geometry: arena.visibility.EyeSection, i: usize, origin: f32, base: usize, range: CellRange) void {
+        const masks = cache.masks[i] orelse held: {
+            const created = std.heap.page_allocator.create(Masks) catch @panic("Out of memory for fire sight");
+            cache.masks[i] = created;
+            cache.valid[i] = .initEmpty();
+            break :held created;
+        };
         for (range.start..range.end) |at| {
             const cell = at - base;
             if (cache.valid[i].isSet(cell)) continue;
-            cache.masks[i][cell] = geometry.sightBlocks(axis, origin, cellCenter(at));
+            masks[cell] = geometry.sightBlocks(axis, origin, cellCenter(at));
             cache.valid[i].set(cell);
         }
+    }
+
+    fn release(cache: *FireAxisCache, i: usize) void {
+        const masks = cache.masks[i] orelse return;
+        std.heap.page_allocator.destroy(masks);
+        cache.masks[i] = null;
+        cache.valid[i] = .initEmpty();
     }
 };
 
@@ -401,12 +416,20 @@ const FireLines = struct {
             fire_cache.columns.fill(.x, section, i, fire.x, near_columns.start, visible_columns);
             fire_cache.rows.fill(.z, section, i, fire.z, near_rows.start, visible_rows);
         }
+        var held = FireSet.initEmpty();
+        for (lines.active.constSlice()) |i| held.set(i);
+        held.toggleAll();
+        var idle = held.iterator(.{});
+        while (idle.next()) |i| {
+            fire_cache.columns.release(i);
+            fire_cache.rows.release(i);
+        }
     }
 
     fn coverage(lines: *const FireLines, fire_row: *const FireRow, i: usize, fire: V, at: V, x: usize) arena.Coverage {
         const line = &lines.by_fire[i];
         const row = fire_row.row[i];
-        return line.geometry.gridSightCoverage(fire, at, &fire_cache.columns.masks[i][x - line.base_column], row);
+        return line.geometry.gridSightCoverage(fire, at, &fire_cache.columns.masks[i].?[x - line.base_column], row);
     }
 };
 
@@ -421,7 +444,7 @@ const FireRow = struct {
         for (lines.active.constSlice()) |i| {
             if (@abs(world_z - braziers[i].pos.z) >= fire_reach) continue;
             r.near.set(i);
-            r.row[i] = &fire_cache.rows.masks[i][z - lines.by_fire[i].base_row];
+            r.row[i] = &fire_cache.rows.masks[i].?[z - lines.by_fire[i].base_row];
         }
     }
 };

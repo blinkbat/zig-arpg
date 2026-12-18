@@ -171,15 +171,9 @@ pub const Head = struct {
     }
 
     pub fn uv(head: Head, band: wardrobe.Band, local: V) rl.Vector2 {
-        return glowUv(band, local, head.emission);
+        return paper.glowUv(band, local, head.emission);
     }
 };
-
-pub fn glowUv(band: wardrobe.Band, at: V, glow: f32) rl.Vector2 {
-    var coords = paper.uv(band, at);
-    if (band == wardrobe.eye_glow_band) coords.y = glow;
-    return coords;
-}
 
 pub const Jaw = [3]V;
 

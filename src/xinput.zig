@@ -27,7 +27,6 @@ var resolved = false;
 var api: ?Api = null;
 
 fn resolve() ?Api {
-    if (builtin.os.tag != .windows) return null;
     if (resolved) return api;
     resolved = true;
     const windows = std.os.windows;
@@ -56,6 +55,7 @@ fn read(get: GetState, user: u32) ?Sample {
 }
 
 pub fn poll(preferred: ?u32) ?Sample {
+    if (builtin.os.tag != .windows) return null;
     const driver = resolve() orelse return null;
     if (preferred) |user| if (read(driver.get, user)) |sample| return sample;
     for (0..max_users) |slot| {
@@ -67,6 +67,7 @@ pub fn poll(preferred: ?u32) ?Sample {
 }
 
 pub fn vibrate(user: u32, value: Vibration) bool {
+    if (builtin.os.tag != .windows) return false;
     const driver = resolve() orelse return false;
     var vibration = value;
     return driver.set(user, &vibration) == 0;

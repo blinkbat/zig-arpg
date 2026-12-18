@@ -11,6 +11,7 @@ const hud = @import("hud.zig");
 const calc = @import("calc.zig");
 const hero_action = @import("hero_action.zig");
 const Routes = @import("arena_navigation.zig").Routes;
+const Slots = @import("saved_slots.zig").Slots;
 pub const allocator = world.gpa;
 
 const fade_seconds: f32 = 0.32;
@@ -103,11 +104,11 @@ pub const Returns = struct {
     const Route = struct { arrival: u32, source: BackLink, anchor: ?DoorAnchor = null };
     const Passage = union(enum) { door: Route, map_start: BackLink };
 
-    doors: [sim.cave_capacity]?Route = @splat(null),
+    doors: Slots(?Route, sim.cave_capacity, null) = .{},
     map_start: ?BackLink = null,
 
     fn routeAt(links: *const Returns, id: u32) ?Route {
-        for (&links.doors) |entry| {
+        for (&links.doors.items) |entry| {
             const route = entry orelse break;
             if (route.arrival == id) return route;
         }
@@ -135,7 +136,7 @@ pub const Returns = struct {
             links.map_start = back;
             return;
         };
-        for (&links.doors) |*entry| {
+        for (&links.doors.items) |*entry| {
             if (entry.*) |route| {
                 if (route.arrival != door) continue;
             }
@@ -147,7 +148,7 @@ pub const Returns = struct {
     pub fn renameMap(links: *Returns, before: []const u8, after: []const u8) bool {
         var changed = false;
         if (links.map_start) |*back| changed = map_files.follow(&back.map, before, after);
-        for (&links.doors) |*entry| {
+        for (&links.doors.items) |*entry| {
             const route = if (entry.*) |*route| route else break;
             if (map_files.follow(&route.source.map, before, after)) changed = true;
         }
@@ -157,7 +158,7 @@ pub const Returns = struct {
     pub fn valid(links: *const Returns) bool {
         if (links.map_start) |back| if (!validBack(back)) return false;
         var ended = false;
-        for (&links.doors) |entry| {
+        for (&links.doors.items) |entry| {
             if (entry) |route| {
                 if (ended or route.arrival == world.unplaced_id or !validBack(route.source)) return false;
             } else {
@@ -190,7 +191,7 @@ pub const Returns = struct {
 
     fn rebase(links: *const Returns, map_: *const world.World) Returns {
         var rebased = Returns{ .map_start = links.map_start };
-        for (&links.doors) |entry| {
+        for (&links.doors.items) |entry| {
             const route = entry orelse break;
             const id = if (route.anchor) |anchor| anchor.resolve(map_) orelse continue else route.arrival;
             rebased.remember(id, route.anchor, route.source);
@@ -270,7 +271,7 @@ pub const Travel = struct {
 
     fn addReturnSources(t: *const Travel, root_name: []const u8, links: *const Returns, maps: *std.ArrayList(ReturnMap)) !void {
         if (links.map_start) |back| try t.addReturnMap(root_name, back.map, maps);
-        for (&links.doors) |entry| {
+        for (&links.doors.items) |entry| {
             const route = entry orelse break;
             try t.addReturnMap(root_name, route.source.map, maps);
         }
@@ -286,7 +287,7 @@ pub const Travel = struct {
             const parked = visit.parked orelse return;
             break :visited try visit.returns.forCheckpoint(parked.game.caves.constSlice());
         } else (ReturnMap.find(t.pending_returns, key) orelse return).*;
-        if (links.map_start == null and links.doors[0] == null) return;
+        if (links.map_start == null and links.doors.items[0] == null) return;
         try maps.append(.{ .map = name_, .links = links });
     }
 
@@ -715,7 +716,7 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     try std.testing.expect(travel.current.?.parked == null);
 
     const parked_root = travel.root_game.?;
-    const route = &travel.current.?.returns.doors[0].?;
+    const route = &travel.current.?.returns.doors.items[0].?;
     try std.testing.expectEqual(leave.id, route.arrival);
     const back = &route.source;
     const source_anchor = back.anchor;

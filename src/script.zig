@@ -290,7 +290,7 @@ pub const Action = struct {
 
     pub fn boulderLocation(action: *const Action, rule: *const Trigger) []const u8 {
         if (action.location.items().len != 0) return action.location.items();
-        return if ((action.use_trigger_location orelse true) and rule.event.usesLocation()) rule.location.items() else "";
+        return if (action.use_trigger_location orelse true) rule.locationName() else "";
     }
 };
 pub const Trigger = struct {
@@ -309,6 +309,10 @@ pub const Trigger = struct {
     conditions: List(Condition, 6) = .{},
     actions: List(Action, action_limit) = .{},
 
+    pub fn locationName(rule: *const Trigger) []const u8 {
+        return if (rule.event.usesLocation()) rule.location.items() else "";
+    }
+
     fn eventLocation(rule: *const Trigger, w: *const World) ?Schedule.Location {
         const name = rule.location.items();
         switch (rule.event.locationKind()) {
@@ -320,8 +324,11 @@ pub const Trigger = struct {
         return .{ .rectangle = .{ .id = placement.id, .region = placement.region() } };
     }
 
-    pub fn hasEventLocation(rule: *const Trigger, w: *const World) bool {
-        return rule.eventLocation(w) != null;
+    pub fn eventLocationId(rule: *const Trigger, w: *const World) ?u32 {
+        return switch (rule.eventLocation(w) orelse return null) {
+            .area => |index| areas.id(index),
+            .rectangle => |rect| rect.id,
+        };
     }
 
     fn canSchedule(rule: *const Trigger, has_location: bool) bool {

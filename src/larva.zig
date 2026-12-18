@@ -77,7 +77,7 @@ pub const Pose = struct {
 
     fn head(p: Pose) Frame {
         const m = p.motion();
-        return nested(nested(p.ground(), m.body()), m.head());
+        return p.ground().nested(m.body()).nested(m.head());
     }
 
     pub fn mouth(p: Pose) V {
@@ -98,7 +98,7 @@ pub const Pose = struct {
         const frame = p.head();
         const s = p.size();
         const ridge = shell_rows[2];
-        const back = nested(p.ground(), m.body()).point(ridge.corner(-1, 0, m.flare).lerp(ridge.corner(1, 0, m.flare), 0.5));
+        const back = p.ground().nested(m.body()).point(ridge.corner(-1, 0, m.flare).lerp(ridge.corner(1, 0, m.flare), 0.5));
         return .{
             .{ .at = frame.point(eyeCenter(-1, m.tilt)), .color = p.eyes, .power = 6 * m.eyes, .reach = 0, .halo = 0.24 * s },
             .{ .at = frame.point(eyeCenter(1, m.tilt)), .color = p.eyes, .power = 6 * m.eyes, .reach = 0, .halo = 0.24 * s },
@@ -229,20 +229,14 @@ const Motion = struct {
         const pitch = Frame{ .x = v(1, 0, 0), .y = v(0, @cos(m.pitch), -@sin(m.pitch)), .z = v(0, @sin(m.pitch), @cos(m.pitch)) };
         // The shell rolls on its rim, so its center rises while it stands on edge.
         const height = std.math.hypot(half_width * @sin(m.roll), body_center.y * @cos(m.roll)) + m.hop;
-        return nested(
-            roll.at(v(0, height, m.shift).subtract(roll.vector(body_center))),
-            pitch.at(haunch.subtract(pitch.vector(haunch))),
-        );
+        const shell = roll.at(v(0, height, m.shift).subtract(roll.vector(body_center)));
+        return shell.nested(pitch.at(haunch.subtract(pitch.vector(haunch))));
     }
 
     fn head(m: Motion) Frame {
         return .{ .origin = neck, .x = v(@cos(m.turn), 0, -@sin(m.turn)), .y = v(0, 1, 0), .z = v(@sin(m.turn), 0, @cos(m.turn)) };
     }
 };
-
-fn nested(outer: Frame, inner: Frame) Frame {
-    return .{ .origin = outer.point(inner.origin), .x = outer.vector(inner.x), .y = outer.vector(inner.y), .z = outer.vector(inner.z) };
-}
 
 // The barrel of the head bends up from the neck to the mouth.
 fn bend(s: f32, tilt: f32) f32 {

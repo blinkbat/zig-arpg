@@ -82,7 +82,7 @@ const tiles = std.EnumArray(Pattern, [tile_side]*const [tile_side]u8).init(.{
 
 pub const Model = enum {
     hero, pib, slime, bloat, golem, tree, snag, grass, ruins, brazier, floor, bird, rat, cracked_soul, chest, rocks, small_rocks, stump, tall_grass, cattails, flowers, fish, crystal, spine_spitter, shipwreck, debris, regal_slime, trunk_bridge, snag_bridge, iron_gate, twinned_centipede, fireflies, cave, ladder, soul_bud, mother_lantern, larva,
-    mushrooms,
+    mushrooms, fog_door, great_twinned_toad,
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -98,6 +98,7 @@ pub const Model = enum {
             .spine_spitter => "Spine Spitter",
             .twinned_centipede => "Twinned Centipede",
             .mother_lantern => "Mother Lantern",
+            .great_twinned_toad => "Great Twinned Toad",
             .larva => "Larva",
             .regal_slime => "Regal Slime",
             .hero => "Hero", .pib => "Pib", .slime => "Mold Slime", .tree => "Tree", .snag => "Snag",
@@ -109,6 +110,7 @@ pub const Model = enum {
             .trunk_bridge => "Trunk bridge",
             .snag_bridge => "Snag bridge",
             .iron_gate => "Iron gate",
+            .fog_door => "Fog door",
             .cave => "Cave door",
             .ladder => "Ladder",
             .soul_bud => "Crystal bud",
@@ -119,6 +121,7 @@ pub const Model = enum {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
             .iron_gate => .iron_gate,
+            .fog_door => .fog_door,
             .cave, .vine_cave, .cave_exit => .cave,
             .ladder => .ladder,
             .location => .floor,
@@ -138,11 +141,11 @@ pub const Model = enum {
 
     pub fn group(m: Model) Group {
         return switch (m) {
-            .hero, .bird, .fish, .rat => .units,
+            .hero, .bird, .fish, .rat, .fireflies, .great_twinned_toad => .units,
             .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .fireflies, .mushrooms => .decor,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushrooms => .decor,
             .floor, .cave, .ladder => .ground,
-            .chest, .cracked_soul, .crystal, .iron_gate, .soul_bud => .interactables,
+            .chest, .cracked_soul, .crystal, .iron_gate, .fog_door, .soul_bud => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
         };
     }
@@ -169,7 +172,7 @@ pub const Model = enum {
 
     pub fn parts(m: Model) []const Part {
         return switch (m) {
-            .fish, .fireflies => &.{},
+            .fish, .fireflies, .fog_door => &.{},
             .cracked_soul => &.{.pickup_glow},
             .chest => &.{ .chest_wood, .chest_trim },
             .crystal => &.{ .rest_crystal, .rest_glow },
@@ -183,8 +186,9 @@ pub const Model = enum {
             .golem => &.{ .mud, .drips },
             .spine_spitter => &.{ .snail_flesh, .snail_shell, .snail_spines },
             .twinned_centipede => &.{ .centipede_shell, .centipede_legs, .centipede_pincers },
-            .mother_lantern => &.{ .lantern_head, .lantern_eyes, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_bulbs, .lantern_slabs, .lantern_hole },
+            .mother_lantern => &.{ .lantern_head, .lantern_eyes, .lantern_antennae, .lantern_thorax, .lantern_body, .lantern_legs, .lantern_claws, .lantern_tail, .lantern_bulbs, .lantern_hole },
             .larva => &.{ .larva_shell, .larva_head, .larva_lip, .larva_teeth, .larva_legs, .larva_eyes },
+            .great_twinned_toad => &.{ .toad_skin, .toad_heads, .toad_belly, .toad_lips, .toad_eyes, .toad_pupils, .toad_warts, .toad_mouth, .toad_tongue, .toad_web, .toad_pads },
             .hero => &.{ .hat, .coat, .cape },
             .pib => &.{ .hide, .trousers },
             .slime => &.{ .gel, .veins },
@@ -239,18 +243,20 @@ pub const Part = enum {
     centipede_shell, centipede_legs, centipede_pincers,
     chest_wood, chest_trim, gate_iron, cave_stone, door_vines, ladder_wood,
     pickup_glow, rest_crystal, rest_glow, bud_crystal, bud_stem, bud_motes,
-    lantern_head, lantern_eyes, lantern_antennae, lantern_thorax, lantern_body, lantern_legs, lantern_claws, lantern_tail, lantern_bulbs, lantern_slabs, lantern_hole,
+    lantern_head, lantern_eyes, lantern_antennae, lantern_thorax, lantern_body, lantern_legs, lantern_claws, lantern_tail, lantern_bulbs, lantern_hole,
     larva_shell, larva_head, larva_lip, larva_teeth, larva_legs, larva_eyes,
     fungus_cap, fungus_gills, fungus_stalk,
+    toad_skin, toad_heads, toad_belly, toad_lips, toad_eyes, toad_pupils, toad_warts, toad_mouth, toad_tongue, toad_web, toad_pads,
 
     pub fn name(p: Part) [:0]const u8 {
         return switch (p) {
             .plumage => "Plumage",
+            .toad_skin => "Skin", .toad_heads => "Heads", .toad_belly => "Belly", .toad_lips => "Lips", .toad_eyes => "Irises", .toad_pupils => "Pupils", .toad_warts => "Warts and ridges", .toad_mouth => "Mouths", .toad_tongue => "Tongues", .toad_web => "Webbing", .toad_pads => "Toe pads",
             .fur => "Fur",
             .snail_flesh => "Flesh", .snail_shell => "Shell", .snail_spines => "Spines",
             .centipede_shell => "Shell", .centipede_legs => "Legs", .centipede_pincers => "Pincers",
             .lantern_head => "Head", .lantern_eyes => "Eyes", .lantern_antennae => "Antennae", .lantern_thorax => "Thorax", .lantern_body => "Body",
-            .lantern_legs => "Legs", .lantern_claws => "Claws", .lantern_tail => "Tail", .lantern_bulbs => "Bulbs", .lantern_slabs => "Slabs", .lantern_hole => "Hole",
+            .lantern_legs => "Legs", .lantern_claws => "Claws", .lantern_tail => "Tail", .lantern_bulbs => "Bulbs", .lantern_hole => "Hole",
             .larva_shell => "Shell", .larva_head => "Head", .larva_lip => "Lip", .larva_teeth => "Teeth", .larva_legs => "Legs", .larva_eyes => "Eyes",
             .regal_gel => "Gel", .regal_veins => "Veins", .crown_gold => "Crown", .crown_crystal => "Crown crystal",
             .mud => "Mud", .drips => "Drips",
@@ -288,7 +294,7 @@ pub const Part = enum {
     }
 
     pub fn varied(p: Part) bool {
-        return p.procedural() or p == .stone or p == .bowl or part_models.get(p).scenery();
+        return p.procedural() or p == .stone or p == .bowl or part_models.get(p) == .great_twinned_toad or part_models.get(p).scenery();
     }
 
     pub fn layered(p: Part) bool {
@@ -321,8 +327,9 @@ pub const Part = enum {
             .snail_flesh => 0x777e61, .snail_shell => 0x907357, .snail_spines => 0xd5c3a1,
             .centipede_shell => 0x824940, .centipede_legs => 0xad7352, .centipede_pincers => 0x634237,
             .lantern_head => 0x6d7b80, .lantern_eyes => 0x8dffe0, .lantern_antennae => 0x97a093, .lantern_thorax => 0x8d8d80, .lantern_body => 0xc4bfa8,
-            .lantern_legs => 0x80796a, .lantern_claws => 0x6a777c, .lantern_tail => 0x5c6a71, .lantern_bulbs => 0x9dffd2, .lantern_slabs => Part.rock.pigment(), .lantern_hole => 0x4b3c30,
+            .lantern_legs => 0x80796a, .lantern_claws => 0x6a777c, .lantern_tail => 0x5c6a71, .lantern_bulbs => 0x9dffd2, .lantern_hole => 0x4b3c30,
             .larva_shell => 0x71838a, .larva_head => 0xb8b29a, .larva_lip => 0xd2c4ab, .larva_teeth => 0xf2ecd6, .larva_legs => 0x59625f, .larva_eyes => Part.lantern_eyes.pigment(),
+            .toad_skin => 0x20716e, .toad_heads => 0x227673, .toad_belly => 0xeee1b9, .toad_lips => 0x64a593, .toad_eyes => 0xd8824a, .toad_pupils => 0x552542, .toad_warts => 0x458f7d, .toad_mouth => 0x582242, .toad_tongue => 0xd65776, .toad_web => 0x81ac8c, .toad_pads => 0x93bfa1,
             .mud => 0x7a6450, .drips => 0x4f3e2f,
             .bloat_eye => 0xc9ffc2,
             .sac => 0xa97098, .tendrils => 0x382037, .gel => 0x84d0b6, .veins => 0xc28cae,
@@ -384,6 +391,17 @@ pub const Part = enum {
         var m = Material.fromPigment(p.pigment());
         m.shininess = switch (p) {
             .sac, .snail_shell, .snail_spines => neutral,
+            .toad_skin => 154,
+            .toad_heads => 164,
+            .toad_belly => 109,
+            .toad_lips => 183,
+            .toad_eyes => 220,
+            .toad_pupils => 220,
+            .toad_warts => 149,
+            .toad_mouth => 132,
+            .toad_tongue => 194,
+            .toad_web => 121,
+            .toad_pads => 167,
             else => 0,
         };
         if (p.cover()) |c| {
@@ -398,6 +416,10 @@ pub const Part = enum {
             .hat => m.pattern = .ash,
             .coat => m.pattern = .peat,
             .cape => m.pattern = .moss,
+            .toad_skin, .toad_heads, .toad_warts => {
+                m.pattern = .mottled;
+                m.variance = 43;
+            },
             .stone => {
                 m.pattern = .brick;
                 m.variance = 34;
@@ -410,7 +432,7 @@ pub const Part = enum {
                 m.pattern = .ash;
                 m.variance = 32;
             },
-            .rock, .pebble, .lantern_slabs => {
+            .rock, .pebble => {
                 m.pattern = .pebbles;
                 m.variance = 30;
             },
@@ -454,7 +476,7 @@ const part_models = blk: {
             if (assigned.contains(part)) {
                 if (model != .trunk_bridge and model != .snag_bridge) @compileError("editable part belongs to multiple models");
                 if (std.mem.indexOfScalar(Part, owners.get(part).parts(), part).? != slot)
-                    @compileError("shared bridge part must use its original fitting slot");
+                    @compileError("shared part must use its original fitting slot");
                 continue;
             }
             owners.set(part, model);
@@ -473,6 +495,13 @@ pub const Band = u16;
 
 pub fn bandAt(u: f32) i32 {
     return @intFromFloat(@floor(u / band_stride + 0.5));
+}
+
+pub fn partAt(u: f32) ?Part {
+    const b = bandAt(u);
+    if (b >= first_cloth_band and b < first_cloth_band + hero_parts) return @enumFromInt(b - first_cloth_band);
+    if (b >= prop_band_start and b < prop_band_start + part_count - hero_parts) return @enumFromInt(b - prop_band_start + hero_parts);
+    return null;
 }
 
 pub fn bandOffset(band: Band) f32 {
@@ -581,12 +610,12 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec3({d},{d},{d})", .{ c.red, c.green, c.blue });
         density.* = render_target.glslFloat(part.density());
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
-            .fish, .fireflies => unreachable,
+            .fish, .fireflies, .fog_door => unreachable,
             .cracked_soul, .crystal, .soul_bud, .chest, .iron_gate, .cave => .local,
             .ladder => .world,
             .hero, .pib, .golem => .paper,
             .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
-            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushrooms => .world,
+            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushrooms, .great_twinned_toad => .world,
             .trunk_bridge, .snag_bridge => unreachable,
         };
         const cover_index: i32 = if (part.cover()) |painted| @intFromEnum(painted) else -1;
@@ -642,6 +671,7 @@ pub const shader_material_data = blk: {
         array("int", "solidParts", "solidPartCount", &solid_part_list) ++
         fmt("const int sacPart = {d}, bloatEyePart = {d};\n", .{ @intFromEnum(Part.sac), @intFromEnum(Part.bloat_eye) }) ++
         fmt("const int snailShellPart = {d}, snailSpinesPart = {d}, golemToothBand = {d};\n", .{ @intFromEnum(Part.snail_shell), @intFromEnum(Part.snail_spines), golem_tooth_band }) ++
+        fmt("const int toadIrisPart = {d}, toadPupilPart = {d};\n", .{ @intFromEnum(Part.toad_eyes), @intFromEnum(Part.toad_pupils) }) ++
         fmt("const int coverCount = {d}, baseCover = {d};\n", .{ covers.len, @intFromEnum(terrain.Cover.base) }) ++
         array("int", "coverParts", "coverCount", &cover_part_list) ++
         array("vec2", "coverEdgeScale", "coverCount", &edge_scale_list) ++
@@ -909,6 +939,12 @@ pub const WaterLook = struct {
     refraction: f32 = 100,
     ripples: f32 = 100,
     fade_height: f32 = 4,
+
+    comptime {
+        for (std.meta.fields(WaterLook)) |field| {
+            if (!@hasField(Control, field.name)) @compileError("Missing water control for " ++ field.name);
+        }
+    }
 
     pub const Control = enum {
         reflection, transparency, refraction, ripples, fade_height,
@@ -1402,18 +1438,10 @@ test "each model lists distinct parts and shared materials keep their fitting sl
 }
 
 test "shader band decoding maps tagged UVs back to each part" {
-    const decode = struct {
-        fn part(u: f32) ?Part {
-            const b = bandAt(u);
-            if (b >= first_cloth_band and b < first_cloth_band + hero_parts) return @enumFromInt(b - first_cloth_band);
-            if (b >= prop_band_start and b < prop_band_start + part_count - hero_parts) return @enumFromInt(b - prop_band_start + hero_parts);
-            return null;
-        }
-    }.part;
     for (std.enums.values(Part)) |p| {
-        try std.testing.expectEqual(@as(?Part, p), decode(p.texCoord()));
+        try std.testing.expectEqual(@as(?Part, p), partAt(p.texCoord()));
     }
-    try std.testing.expect(decode(0) == null and decode(steel_band * band_stride) == null);
+    try std.testing.expect(partAt(0) == null and partAt(steel_band * band_stride) == null);
 }
 
 test "color adjustments preserve neutral defaults and have independent ranges" {

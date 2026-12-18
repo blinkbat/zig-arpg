@@ -47,7 +47,7 @@ pub const Outlines = struct {
     selection_builds: usize = 0,
     draft: DraftOutline = .{},
 
-    const Selection = struct { revision: editor_history.PlacementRevision, ids: u64, areas_revision: ?u64 };
+    const Selection = struct { revision: editor_history.PlacementRevision, ids: u64, cells: u64, areas_revision: ?u64 };
     const Of = struct { selection: Selection, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
 
     pub fn deinit(o: *Outlines) void {
@@ -60,6 +60,7 @@ pub const Outlines = struct {
             .selection = .{
                 .revision = e.sceneRevision().geometry,
                 .ids = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selection.items)),
+                .cells = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selected_cells.items)),
                 .areas_revision = if (e.armed == .area_border) e.history.map_revision else null,
             },
             .hover = hover,
@@ -84,6 +85,7 @@ pub const Outlines = struct {
                 const p = e.map.at(id) orelse continue;
                 try o.outline(e, p, bridgeSpan(e, p, bridges), ui.chosen);
             }
+            try cellEdges(e, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = ui.chosen } });
             o.area_from = o.segments.items.len;
             if (of.selection.areas_revision != null) {
                 try eachBorder(&e.map.areas, e.map.floor(), GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = ui.water_blue } });
@@ -168,6 +170,29 @@ pub const Outlines = struct {
         for (segments) |s| rl.drawLine3D(s.a, s.b, s.color);
     }
 };
+
+fn cellEdges(e: *const editor.Editor, out: anytype) !void {
+    const terrain = arena.terrain;
+    const half = terrain.cell / 2;
+    const cells = e.selected_cells.items;
+    if (cells.len == 0) return;
+    var selected = terrain.CellSet.empty;
+    for (cells) |c| selected.set(c);
+    for (cells) |c| {
+        const ij = terrain.coords(c);
+        const m = terrain.center(c);
+        for ([_][2]i32{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } }) |step| {
+            const i = @as(i64, @intCast(ij[0])) + step[0];
+            const j = @as(i64, @intCast(ij[1])) + step[1];
+            const inside = i >= 0 and j >= 0 and i < terrain.side and j < terrain.side;
+            if (inside and selected.isSet(terrain.index(@intCast(i), @intCast(j)))) continue;
+            const dx: f32 = @floatFromInt(step[0]);
+            const dz: f32 = @floatFromInt(step[1]);
+            const mid = [2]f32{ m[0] + dx * half, m[1] + dz * half };
+            try out.side(.{ mid[0] - dz * half, mid[1] - dx * half }, .{ mid[0] + dz * half, mid[1] + dx * half });
+        }
+    }
+}
 
 fn edgeSteps(e: *const editor.Editor, a: [2]f32, b: [2]f32) usize {
     return if (e.ground_stale or e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
@@ -402,6 +427,24 @@ test "a large sculpted floor draws four rim segments until an edge changes heigh
     try std.testing.expect(rim.len > 5);
     for (rim.constSlice()) |at| if (at.y >= arena.terrain.step) return;
     return error.MissingRaisedEdge;
+}
+
+test "terrain outlines follow the grid edge and the hole inside a selection" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var outlines = Outlines{};
+    defer outlines.deinit();
+
+    const row = arena.terrain.side;
+    try e.selectCells(&.{ 0, 1, 2, row, row + 2, 2 * row, 2 * row + 1, 2 * row + 2 });
+    try outlines.track(&e, null, &.{});
+    try std.testing.expectEqual(@as(usize, 16), outlines.segments.items.len);
+    try e.selectCells(&.{row + 1});
+    try outlines.track(&e, null, &.{});
+    try std.testing.expectEqual(@as(usize, 12), outlines.segments.items.len);
+    e.deselect();
+    try outlines.track(&e, null, &.{});
+    try std.testing.expectEqual(@as(usize, 0), outlines.segments.items.len);
 }
 
 test "outlines rebuild for placement changes but not for the hero start marker" {

@@ -60,7 +60,6 @@ const Pit = struct {
         return calc.offsetXZ(p.boss().pos, calc.heading(angle, 0), distance);
     }
 
-    // She meets the hero head on, as if she had been pinned facing them.
     fn face(p: *Pit, hero: V) void {
         p.glance(hero);
         p.boss().lantern_motion.?.rooted = p.boss().face;
@@ -86,7 +85,12 @@ const Pit = struct {
 
     fn attack(p: *Pit, move: Move) void {
         p.begin(move);
-        for (0..ticksOf(Lantern.blows.get(move).tell) + 1) |_| p.g.advanceFoe(p.boss(), p.area);
+        const f = p.boss();
+        for (0..ticksOf(f.attack().tell) + 1) |_| {
+            if (f.state != .windup) break;
+            p.g.advanceFoe(f, p.area);
+        }
+        if (f.state == .recover) p.g.advanceFoe(f, p.area);
     }
 
     fn open_lantern(p: *Pit, move: Move) void {
@@ -99,6 +103,24 @@ const Pit = struct {
 
 fn angleOf(i: usize) f32 {
     return std.math.tau * @as(f32, @floatFromInt(i)) / directions;
+}
+
+test "an awake Lantern cannot attack through a fog door" {
+    var p: Pit = undefined;
+    try p.open(pit ++ "\nat: fog_door 0 3 w=1.7 top=2.4\n");
+    defer p.close();
+    p.face(v(0, 0, 4.24));
+    const hp = p.g.traveler.hp;
+    p.g.advanceFoe(p.boss(), p.area);
+    try std.testing.expect(p.boss().state == .chase);
+    p.attack(.stab);
+    try std.testing.expectEqual(hp, p.g.traveler.hp);
+    p.attack(.threads);
+    try std.testing.expectEqual(@as(usize, 0), p.g.hazards.threads.len);
+    p.face(v(0, 0, 2.5));
+    p.attack(.threads);
+    try std.testing.expect(p.g.hazards.threads.len > 0);
+    for (p.g.hazards.threads.constSlice()) |thread| try std.testing.expect(!combat.acrossMist(p.boss().pos, thread.pos, p.area));
 }
 
 test "movement contacts preserve the order and shape of every solid part" {
@@ -120,12 +142,16 @@ test "movement contacts preserve the order and shape of every solid part" {
     }
 }
 
-test "nothing walks, rolls or slips into her hole or slabs" {
+test "only the hole stays solid when she lifts her tail" {
     var p: Pit = undefined;
     try p.open(pit);
     defer p.close();
     const f = p.boss();
-    const m = &f.lantern_motion.?;
+    var hard = f.contactsFor(.hard);
+    const hole = hard.next().?;
+    try std.testing.expectEqual(f.pos, hole.pos);
+    try std.testing.expectEqual(lantern.hole_radius, hole.radius);
+    try std.testing.expect(hard.next() == null);
     for ([_]bool{ false, true }) |slipping| for ([_]bool{ false, true }) |rolling| for (0..directions) |i| {
         p.g.traveler.passives = .{};
         if (slipping) p.g.traveler.passives.owned = std.math.maxInt(u128);
@@ -142,10 +168,6 @@ test "nothing walks, rolls or slips into her hole or slabs" {
             if (calc.distXZ(p.g.pos, f.pos) <= lantern.hole_radius + girth - slack) {
                 std.debug.print("{d:.3} from her center, slipping {} rolling {} direction {d} tick {d}\n", .{ calc.distXZ(p.g.pos, f.pos), slipping, rolling, i, k });
                 return error.InsideHole;
-            }
-            for (0..lantern.slab_count) |s| {
-                const slab = m.slab(f, s);
-                try std.testing.expect(calc.distXZ(p.g.pos, slab.pos) > slab.radius + girth - slack);
             }
         }
         try std.testing.expect(f.pos.x == 0 and f.pos.z == 0);
@@ -330,7 +352,7 @@ test "the flash wounds only a hero it lights" {
     }
 }
 
-test "a blinded hero at her rim still sees her" {
+test "a blinded hero at her rim loses sight of her" {
     var p: Pit = undefined;
     try p.open(pit);
     defer p.close();
@@ -343,7 +365,7 @@ test "a blinded hero at her rim still sees her" {
         @import("driver.zig").prime(&p.g, vision.noon, p.area);
         try std.testing.expect(!p.g.vision.canSee(p.g.pos, f.pos, p.area));
         const near = p.g.nearestPart(f);
-        try std.testing.expect(p.g.vision.canSee(p.g.pos, near, p.area));
+        try std.testing.expect(!p.g.vision.canSee(p.g.pos, near, p.area));
         const step = @import("terrain.zig").step;
         f.pos.y += step;
         p.g.pos.y += step;
@@ -357,7 +379,8 @@ test "a blinded hero at her rim still sees her" {
 }
 
 test "every tell leaves time to react after its weapon flares" {
-    for ([_]Move{ .snap, .jab, .sweep, .stab }) |move| {
+    for (std.enums.values(Move)) |move| {
+        if (!move.armed()) continue;
         const tell = Lantern.blows.get(move).tell;
         try std.testing.expect(lantern.fastFrom(move) * tell >= 0.35);
         const flare = flare: {
@@ -369,10 +392,20 @@ test "every tell leaves time to react after its weapon flares" {
             unreachable;
         };
         try std.testing.expect((1 - flare) * tell >= 0.2);
+        if (move == .jab) {
+            var f = Foe.spawn(.mother_lantern, v(0, 0, 0));
+            f.lantern_motion = .init(&f);
+            f.windUpLantern(.jab);
+            try std.testing.expect(lantern_ai.follows(&f, v(0, 0, 2)));
+            const second = f.attack().tell;
+            try std.testing.expect(lantern.fastFrom(move) * second >= 0.35);
+            try std.testing.expect((1 - lantern.timings.get(move).commit.?) * second >= 0.2);
+            try std.testing.expect(flare < lantern.fastFrom(move));
+        }
     }
 }
 
-test "bulb bonuses stack with stun damage and slabs stop every weapon" {
+test "bulb bonuses stack with stun damage" {
     var p: Pit = undefined;
     try p.open(pit);
     defer p.close();
@@ -396,13 +429,10 @@ test "bulb bonuses stack with stun damage and slabs stop every weapon" {
         try std.testing.expectEqual(@as(u16, @intFromFloat(4 * case.scale)) * bonus, before - f.hp);
     }
 
-    for (0..lantern.slab_count) |i| {
-        const slab = f.lantern_motion.?.slab(f, i);
-        const out = calc.dirXZ(f.pos, slab.pos);
-        const from = calc.offsetXZ(slab.pos, out, slab.radius + 0.5).add(v(0, combat.torso_y, 0));
-        const contact = @import("projectile.zig").foeContact(from, f.pos.add(v(0, combat.torso_y, 0)), f).?;
-        try std.testing.expectEqual(foe_model.Contact.Part.slab, contact.body.part);
-        try std.testing.expect(f.screens(from, f.pos));
+    for (0..directions) |i| {
+        const from = p.at(angleOf(i), 4).add(v(0, combat.torso_y, 0));
+        const contact = @import("projectile.zig").foeContact(from, f.pos.add(v(0, combat.torso_y, 0)), f);
+        try std.testing.expect(contact != null);
     }
 }
 
@@ -450,7 +480,7 @@ test "a sword reaches the soft bulbs, the stuck bulbs and the stunned ones" {
         var bodies = f.contacts();
         while (bodies.next()) |body| {
             if (body.part != .weak) continue;
-            if (body.withinBodyAt(p.g.pos.y) and !f.screens(p.at(0, 6), body.pos)) reachable = true;
+            if (body.withinBodyAt(p.g.pos.y)) reachable = true;
         }
         try std.testing.expect(reachable);
         try std.testing.expect(calc.distXZ(f.aimPoint(true), f.pos) > lantern.hole_radius);
@@ -537,41 +567,36 @@ test "Blinded cuts sight to arm's length even beside a fire, then lifts" {
     try std.testing.expectEqual(@as(f32, 0), sight.visibility(game.zero, v(5, 0, -0.5), area));
 }
 
-test "the soft lantern never lands on a slab, a rock or the hero" {
+test "the soft lantern avoids arena rocks and the hero" {
     var p: Pit = undefined;
     try p.open(pit ++ "\nat: boulder 3 1 30 1.1");
     defer p.close();
     const f = p.boss();
     for (0..4 * directions) |i| {
-        p.glance(p.at((angleOf(i) / (2 * std.math.pi) - 2) / 2 * lantern.turn_limit, 2.6));
+        p.glance(p.at(angleOf(i) / 4, 2.6));
         p.attack(.flash);
         const m = &f.lantern_motion.?;
         try std.testing.expect(lantern_ai.clearLanding(f, m, m.lay, p.g.pos, p.area) or i % 4 != 0);
     }
 }
 
-test "she turns only as far as the slabs let her, and they never move" {
+test "Mother Lantern turns to face the far side of her hole without moving it" {
     var p: Pit = undefined;
     try p.open(pit);
     defer p.close();
     const f = p.boss();
     const m = &f.lantern_motion.?;
     const rooted = m.rooted;
-    const spots = [_]V{ m.slab(f, 0).pos, m.slab(f, 1).pos, m.slab(f, 2).pos };
-    p.glance(p.at(0, 5));
-    var furthest: f32 = 0;
-    for (0..16 * directions) |i| {
-        p.g.traveler.hp = 100;
-        p.g.pos = p.at(angleOf(i) / 8, 5);
-        for (0..ticksOf(0.15)) |_| p.g.advanceFoe(f, p.area);
-        furthest = @max(furthest, @abs(lantern.turnOf(f.face, rooted)));
-        try std.testing.expect(furthest <= lantern.turn_limit + 1e-3);
-        for (spots, 0..) |spot, k| try std.testing.expectEqual(spot, m.slab(f, k).pos);
-    }
-    try std.testing.expect(furthest > 0.9 * lantern.turn_limit);
+    const start = f.pos;
+    p.glance(calc.offsetXZ(start, rooted, 5));
+    m.pause = 10;
+    p.g.pos = calc.offsetXZ(start, rooted, -5);
+    for (0..ticksOf(3)) |_| p.g.advanceFoe(f, p.area);
+    try std.testing.expect(calc.dotXZ(rooted, f.face) < -0.99);
+    try std.testing.expectEqual(start, f.pos);
     m.rest(f);
     p.g.pos = p.at(0, lantern_ai.wake_range + 1);
-    for (0..ticksOf(4)) |_| p.g.advanceFoe(f, p.area);
+    for (0..ticksOf(10)) |_| p.g.advanceFoe(f, p.area);
     try std.testing.expectApproxEqAbs(@as(f32, 0), lantern.turnOf(f.face, rooted), 1e-3);
 }
 
@@ -800,7 +825,6 @@ test "a wave climbs out harmless, never passes its cap, and grows once she is fu
             try std.testing.expect(larva.hatch > 0 and larva.buried());
             try std.testing.expect(larva.attack().damage > larva.tune().blows[0].damage);
             try std.testing.expect(calc.distXZ(larva.pos, f.pos) > lantern.hole_radius);
-            try std.testing.expect(!m.slabNear(f, larva.pos, larva.tune().girth));
             const start = larva.pos;
             for (0..ticksOf(0.5)) |_| p.g.advanceFoe(larva, p.area);
             try std.testing.expectEqual(start, larva.pos);
@@ -976,16 +1000,6 @@ test "a larva killed on its way out of the hole stops climbing, and one still be
         p.g.update(.{}, p.area);
         for (&p.g.foes) |*f| if (f.brood and f.slain != null) try std.testing.expect(f.hatch > 0 and f.bodyShown() == 0 and f.marksShown() == 0);
     }
-}
-
-test "each swing can spark off a slab again" {
-    var p: Pit = undefined;
-    try p.open(pit);
-    defer p.close();
-    p.g.start(.swing);
-    p.g.current.clinked = true;
-    p.g.start(.swing);
-    try std.testing.expect(!p.g.current.clinked);
 }
 
 test "at half health she heaves once, then flashes sooner and swaps her tail's side" {

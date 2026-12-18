@@ -385,9 +385,11 @@ pub const View = struct {
         var layout_changed = false;
         while (it.next()) |entry| {
             const id = entry.key_ptr.*;
-            const kind = entry.value_ptr.*;
+            const change = entry.value_ptr.*;
+            const kind = change.kind;
             switch (kind.group()) {
-                .trunk, .ruin, .fixture, .landform, .cliff, .container, .shrine, .prop, .bridge => layout_changed = true,
+                .trunk, .ruin, .prop => layout_changed = layout_changed or !change.material_only,
+                .fixture, .landform, .cliff, .container, .shrine, .bridge => layout_changed = true,
                 .tuft, .foe, .wildlife, .item, .decor, .location => {},
             }
             if (!grove.baked(kind)) switch (kind.group()) {
@@ -891,6 +893,36 @@ test "a fixture-only bake reuses the current surface and refreshes arena cache i
     try std.testing.expectEqual(@as(usize, 3), view.bakes);
     try std.testing.expectEqual(staged_version + 1, area.version());
     try std.testing.expectEqual(e.builtGround().cover_version, area.groundMap().cover_version);
+}
+
+test "a tree's color refreshes cuts without rebuilding collision or hiding a pending move" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    var renderer: lighting.Renderer = undefined;
+    renderer.map_data = null;
+    renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    defer renderer.grove.deinit();
+    var view = View{};
+    defer view.deinit();
+    try view.adopt(&e, &renderer, area);
+    const version = area.version();
+    e.select(id, false);
+    const base = (wardrobe.Looks{}).leaves;
+    try std.testing.expect(try e.tailor(.leaves, base, .{ .slider = .{ .which = .red, .value = 9 } }));
+    try view.sync(&e, &renderer, area);
+    try view.syncCuts(&e, area);
+    try std.testing.expect(area.cuts().worn(e.map.placements.items));
+    try std.testing.expectEqual(version, area.version());
+    try e.endGesture();
+    e.map.get(id).?.x = 3;
+    e.touchGeometry(id, .tree);
+    try std.testing.expect(try e.tailor(.leaves, base, .{ .slider = .{ .which = .red, .value = 11 } }));
+    try view.sync(&e, &renderer, area);
+    try std.testing.expectEqual(@as(f32, 3), area.trees()[0].x);
+    try e.endGesture();
 }
 
 test "live yaw and lean refresh sight and shadows while an older bake finishes" {

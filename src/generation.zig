@@ -42,15 +42,31 @@ pub const MotherLantern = struct {
     claws: enum { slender, leaf, heavy } = .leaf,
     tail: enum { gaunt, jointed, ringed } = .jointed,
     bulbs: enum { smooth, lumpy, swollen } = .lumpy,
-    slabs: enum { sunken, broken, crushing } = .broken,
     wear: enum { worn, battered, ruined } = .battered,
+    seed_variation: u16 = 0,
+};
+
+pub const GreatTwinnedToad = struct {
+    pose: enum { rest, lash, crouch, jump, land } = .rest,
+    build: enum { lean, round, swollen } = .round,
+    heads: enum { narrow, broad, heavy } = .broad,
+    eyes: enum { small, bulging, huge } = .bulging,
+    warts: enum { sparse, clustered, knobbly } = .clustered,
+    ridges: enum { low, raised, high } = .raised,
+    arms: enum { short, long, lanky } = .long,
+    mini_arm: enum { tiny, small, long } = .small,
+    feet: enum { narrow, wide, splayed } = .wide,
+    tongues: enum { short, long, extended } = .long,
     seed_variation: u16 = 0,
 };
 
 pub const Kind = std.meta.FieldEnum(Recipes);
 
-pub fn plant(kind: Kind) bool {
-    return kind != .mother_lantern;
+pub fn specimen(kind: Kind) bool {
+    return switch (kind) {
+        .tree, .snag, .grass, .flowers, .great_twinned_toad => true,
+        .mother_lantern => false,
+    };
 }
 
 const calc = @import("calc.zig");
@@ -78,6 +94,7 @@ pub const Style = union(enum) {
     tree: Override(Tree),
     snag: Override(Snag),
     flowers: Override(Flowers),
+    great_twinned_toad: Override(GreatTwinnedToad),
 
     pub const Model = std.meta.Tag(Style);
 
@@ -158,6 +175,7 @@ pub const Recipes = struct {
     grass: Grass = .{},
     flowers: Flowers = .{},
     mother_lantern: MotherLantern = .{},
+    great_twinned_toad: GreatTwinnedToad = .{},
 
     pub fn with(recipes: Recipes, style: ?Style) Recipes {
         var out = recipes;
@@ -234,6 +252,19 @@ pub const Recipes = struct {
                 .petal_shape => "Choose the outline of each petal.",
                 .bloom_size => "Scale the bloom at the stem tip.",
             },
+            .great_twinned_toad => switch (rowField(GreatTwinnedToad, row)) {
+                .pose => "Choose a still pose for\nthe toad.",
+                .build => "Change the girth of the\nshared belly.",
+                .heads => "Shape both heads and jaws.",
+                .eyes => "Size the eyes and brow folds.",
+                .warts => "Change the clusters of warts.",
+                .ridges => "Raise or lower the ridges\nacross the back.",
+                .arms => "Change how far the hands\nreach to each side.",
+                .mini_arm => "Size the little arm above\nthe left elbow.",
+                .feet => "Spread the webbed toes.",
+                .tongues => "Set tongue length in\nthe lash pose.",
+                .seed_variation => "Vary the skin and warts.",
+            },
             .mother_lantern => switch (rowField(MotherLantern, row)) {
                 .neck => "Set how far the head\nstrains from the body.",
                 .head => "Change the width and\nweight of the head.",
@@ -242,7 +273,6 @@ pub const Recipes = struct {
                 .claws => "Change the breadth of\neach claw.",
                 .tail => "Change the girth and length\nof the tail segments.",
                 .bulbs => "Shape the two glowing bulbs.",
-                .slabs => "Set the height of the slabs\nthat pin the body.",
                 .wear => "Change how bent and\nchipped every part is.",
                 .seed_variation => "Vary the chips and dents.",
             },

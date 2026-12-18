@@ -35,7 +35,7 @@ fn leanLimit(kind: Kind) f32 {
         .grass => 12,
         .arch, .pier, .wall => 2,
         .brazier => 3,
-        .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap => 3,
+        .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap, .great_twinned_toad => 3,
         .shipwreck => 2,
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
         .small_rocks => 6,
@@ -61,13 +61,13 @@ fn scaleRange(kind: Kind) Range {
         .fireflies => .{ .lo = 0.8, .hi = 1.2 },
         .shipwreck => .{ .lo = 0.9, .hi = 1.1 },
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => .{ .lo = 0.75, .hi = 1.25 },
-        .standing_torch, .wall_torch => unscaled,
+        .standing_torch, .wall_torch, .great_twinned_toad => unscaled,
         inline else => |k| if (comptime k.resizable()) @compileError("Missing jitter scale range for " ++ @tagName(k)) else unscaled,
     };
 }
 
 fn rollsYaw(kind: Kind) bool {
-    return kind.turns() and !kind.affectsTerrain() and !kind.bridge() and kind != .iron_gate;
+    return kind.turns() and !kind.affectsTerrain() and !kind.bridge() and kind.base() != .gate;
 }
 
 pub fn bounds(kind: Kind) Bounds {
@@ -88,6 +88,7 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .location => .{ .w = 2, .d = 2 },
         .trunk_bridge => .{ .w = 6, .d = 1.25 },
         .snag_bridge => .{ .w = 4, .d = 1 },
+        .fog_door => .{ .w = 1.7, .top = 2.4 },
         inline else => |k| if (comptime k.has(.w) or k.has(.d) or k.has(.top)) @compileError("Missing default shape for " ++ @tagName(k)) else .{},
     };
 }
@@ -197,6 +198,7 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
                 f.add(.{ .circle = .{ .x = joint.x, .z = joint.z, .r = centipede.girth } });
         },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
+        .great_twinned_toad => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 1.94 * @import("great_twinned_toad.zig").scale * p.scale } }),
         .boulder, .rock, .stump, .crate, .barrel, .broadcap, .bellcap, .tablecap => if (scenery.block(p)) |box| f.add(.{ .box = box }),
         .shipwreck => {
             const prop = arena.propOf(p);
@@ -222,9 +224,9 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
                 for (boxes.constSlice()) |box| f.add(.{ .box = box });
             } else f.add(.{ .box = site.bounds() });
         },
-        .gate, .iron_gate => {
+        .gate, .iron_gate, .fog_door => {
             const gate = arena.gateOf(p);
-            for (gate.pillars()) |pillar| f.add(.{ .box = pillar });
+            for (gate.pillars().constSlice()) |pillar| f.add(.{ .box = pillar });
             if (gate.panel()) |panel| f.add(.{ .box = panel });
         },
         // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
@@ -487,7 +489,7 @@ pub const Standing = struct {
     }
 };
 
-test "a ghost's jitter stays inside its kind's bounds and the map's load limits, and foes only turn" {
+test "a ghost's jitter stays inside its kind's bounds and the map's load limits, and unscaled foes only turn" {
     var prng = std.Random.DefaultPrng.init(5);
     for (std.enums.values(Kind)) |kind| {
         const b = bounds(kind);
@@ -497,7 +499,7 @@ test "a ghost's jitter stays inside its kind's bounds and the map's load limits,
             try std.testing.expect(p.lean >= b.lean.lo and p.lean <= b.lean.hi);
             try std.testing.expect(p.scale >= b.scale.lo and p.scale <= b.scale.hi);
             try std.testing.expect(p.lean_dir >= 0 and p.lean_dir <= 360);
-            if (kind.foe()) try std.testing.expect(p.lean == 0 and p.scale == 1 and p.seed == 0);
+            if (kind.foe() and !kind.scaled()) try std.testing.expect(p.lean == 0 and p.scale == 1 and p.seed == 0);
             try std.testing.expect(world.accepted(p));
         }
         for ([_]f32{ b.scale.lo, b.scale.hi }) |scale| {

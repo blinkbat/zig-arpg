@@ -16,7 +16,7 @@ Ask what has changed on the second visit. The player may have exactly the same e
 
 The artists discussing the [undead dragon in Dark Souls Design Works](https://www.barnardtranslations.com/post/dark-souls-design-works) describe looking for the sadness in a once great creature. Start with what the creature is living through. Let the player come to their own conclusion about it.
 
-Watch Mother Lantern before she wakes. One claw bears her weight. She breathes, strains against the stone, slips back and dims. The larvae gather close. Give that behavior time to register. Someone might pity her, fear her, or see an opportunity in the way she is pinned. All three readings can survive the same animation. A line explaining her suffering would settle the question for them.
+Watch Mother Lantern before she wakes. One claw bears her weight. She draws a breath, lifts herself above the rim, sags and dims. The larvae gather close. Give that behavior time to register. Someone might pity her, fear her, or see an opening as she sags. All three readings can survive the same animation. A line explaining her suffering would settle the question for them.
 
 Her light can be beautiful, dangerous and useful. It draws the eye to the bulbs, casts the shadows that can save you and dies down when she is spent. When the flash takes your sight, the loss of color and the small patch of dim ground should make you feel exposed. Let the return of light bring relief.
 

@@ -121,6 +121,38 @@ test "a turned iron gate opens only from its approach side and lets walkers thro
     try std.testing.expectApproxEqAbs(approach.x, area.move(far, approach).x, 0.001);
 }
 
+test "interact at the top of a raised ladder drops it within reach of the foot" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    arena.terrain.paint(&map, 0, 6, -4, 4, 1);
+    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90, .raised = true });
+    const ladder = blk: {
+        const area = try arena.Arena.create();
+        defer area.destroy();
+        try area.load(&map);
+        break :blk area.groundMap().ladders.get(0);
+    };
+    const foot = ladder.endpoint(.foot);
+    const top = ladder.endpoint(.top);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, foot);
+    var g = Game.with(.{ .pos = foot }, area);
+    try std.testing.expect(g.reachable(area) == null);
+
+    g.pos = top;
+    try std.testing.expectEqual(Reach{ .drop_ladder = 0 }, g.reachable(area).?);
+    g.update(.{ .interact = true }, area);
+    try std.testing.expect(area.groundMap().ladders.get(0).drop != null);
+    try std.testing.expectEqual(v(-ladder.dx, 0, -ladder.dz), g.face);
+    try std.testing.expect(g.reachable(area) == null);
+    advance(&g, ticksOf(arena.terrain.Ladder.drop_time), .{}, area);
+    try std.testing.expectEqual(@as(?f32, 1), area.groundMap().ladders.get(0).drop);
+    try std.testing.expect(g.reachable(area).? == .ladder);
+    g.pos = foot;
+    try std.testing.expect(g.reachable(area).? == .ladder);
+}
+
 test "a bridge opens from its felling bank after it lands and supports crossing in both directions" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);

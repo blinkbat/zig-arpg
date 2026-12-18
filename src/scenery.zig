@@ -74,6 +74,7 @@ pub fn extents(kind: Kind) Extents {
         .tall_grass => .{ .height = 1.0, .reach = 0.3 },
         .cattails => .{ .height = 1.45, .reach = 0.3 },
         .flowers => .{ .height = 0.45, .reach = 0.24 },
+        .great_twinned_toad => .{ .height = 7.6 * @import("great_twinned_toad.zig").scale, .reach = 5 * @import("great_twinned_toad.zig").scale },
         .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => blk: {
             const size = mushroom.extents(kind);
             break :blk .{ .height = size.height, .reach = size.reach };
@@ -83,7 +84,7 @@ pub fn extents(kind: Kind) Extents {
 }
 
 // `sink.face(part, a, b, c, color)` takes triangles relative to the foot, with y measured from the floor.
-pub fn build(kind: Kind, seed: u64, round: bool, recipe: Flowers, sink: anytype) void {
+pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zig").Recipes, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
@@ -94,7 +95,8 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipe: Flowers, sink: anytype)
         .stump => stump(sink, r),
         .tall_grass => tallGrass(sink, r),
         .cattails => cattails(sink, r),
-        .flowers => flowers(sink, r, petalTone(seed), recipe),
+        .flowers => flowers(sink, r, petalTone(seed), recipes.flowers),
+        .great_twinned_toad => @import("great_twinned_toad.zig").place(recipes.great_twinned_toad, seed, sink),
         .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => mushroom.build(kind, r, sink),
         inline else => |k| if (comptime builtHere(k)) @compileError("Missing scenery build for " ++ @tagName(k)) else unreachable,
     }
@@ -190,8 +192,18 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
 
 pub const max_fissures = world.max_brittle + 1;
 const fissure_width: f32 = 0.085;
-pub const fissure_lift: f32 = 0.014;
+const fissure_lift: f32 = 0.004;
+const fissure_slope: f32 = 0.55;
 const fissure_wander: f32 = 0.2;
+
+// Across a crack from rim to rim: walls slope down to a narrow floor. A strip takes the shade of the step it starts from.
+const FissureStep = struct { across: f32, rise: f32, shade: f32 = 0 };
+pub const fissure_profile = [_]FissureStep{
+    .{ .across = -1, .rise = 1, .shade = 0.7 },
+    .{ .across = -0.28, .rise = 0, .shade = 0.4 },
+    .{ .across = 0.28, .rise = 0, .shade = 0.7 },
+    .{ .across = 1, .rise = 1 },
+};
 
 // Every hit a rock has left is one fissure it does not show yet.
 pub fn fissuresShown(brittle: u8, cracks: u8) usize {
@@ -204,14 +216,30 @@ pub const Seam = struct {
     normal: V,
     width: [2]f32,
 
-    pub fn quad(s: Seam, spread: f32, raise: f32) [4]V {
+    fn rim(s: Seam, end: usize) f32 {
+        return fissure_lift + fissure_slope * 0.5 * s.width[end];
+    }
+
+    // Overlapping ends close the gaps where the line bends.
+    fn across(s: Seam, end: usize, spread: f32, offset: f32, rise: f32) V {
         const along = vec.vector3Normalize(s.b.subtract(s.a));
         const side = vec.vector3CrossProduct(s.normal, along);
-        const up = s.normal.scale(raise);
-        // Overlapping ends close the gaps where the line bends.
-        const a = s.a.add(up).subtract(along.scale(0.4 * spread * s.width[0]));
-        const b = s.b.add(up).add(along.scale(0.4 * spread * s.width[1]));
-        return .{ a.subtract(side.scale(0.5 * spread * s.width[0])), b.subtract(side.scale(0.5 * spread * s.width[1])), b.add(side.scale(0.5 * spread * s.width[1])), a.add(side.scale(0.5 * spread * s.width[0])) };
+        const half = 0.5 * spread * s.width[end];
+        const reach = if (end == 0) -0.8 * half else 0.8 * half;
+        return (if (end == 0) s.a else s.b).add(along.scale(reach)).add(side.scale(offset * half)).add(s.normal.scale(rise));
+    }
+
+    pub fn groove(s: Seam) [fissure_profile.len][2]V {
+        var out: [fissure_profile.len][2]V = undefined;
+        for (fissure_profile, &out) |step, *column| for (column, 0..) |*p, end| {
+            p.* = s.across(end, 1, step.across, fissure_lift + step.rise * (s.rim(end) - fissure_lift));
+        };
+        return out;
+    }
+
+    // A flat cover over the crack, raised clear of its rims.
+    pub fn cover(s: Seam, spread: f32, above: f32) [4]V {
+        return .{ s.across(0, spread, -1, s.rim(0) + above), s.across(1, spread, -1, s.rim(1) + above), s.across(1, spread, 1, s.rim(1) + above), s.across(0, spread, 1, s.rim(0) + above) };
     }
 };
 
@@ -584,6 +612,33 @@ test "each fissure crosses its boulder in one joined line on the facets" {
         try std.testing.expect(seams.len >= 8 and top > 0.8 * boulders[0].height);
         try std.testing.expectEqual(@as(usize, 2), loose);
     };
+}
+
+test "a fissure's floor sits below both rims, and its glow covers the rims" {
+    const Depth = struct {
+        least: f32 = std.math.inf(f32),
+        bare: f32 = std.math.inf(f32),
+
+        fn height(piece: Seam, p: V) f32 {
+            return vec.vector3DotProduct(p.subtract(piece.a), piece.normal);
+        }
+
+        pub fn seam(s: *@This(), piece: Seam) void {
+            const groove = piece.groove();
+            const glow = piece.cover(1, 0);
+            for (0..2) |end| {
+                const floor = height(piece, groove[fissure_profile.len / 2][end]);
+                for ([_]usize{ 0, groove.len - 1 }) |rim| {
+                    s.least = @min(s.least, (height(piece, groove[rim][end]) - floor) / piece.width[end]);
+                    s.bare = @min(s.bare, height(piece, glow[if (end == 0) 0 else 1]) - height(piece, groove[rim][end]));
+                }
+            }
+        }
+    };
+    var depth = Depth{};
+    for ([_]bool{ true, false }) |round| for (0..8) |seed| fissure(seed, round, 0, &depth);
+    try std.testing.expect(depth.least > 0.2);
+    try std.testing.expect(depth.bare > -1e-5);
 }
 
 test "a solid prop's box stands inside its mesh and no taller" {

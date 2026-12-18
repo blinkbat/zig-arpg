@@ -545,7 +545,8 @@ pub const State = struct {
             if (input.mouse_released) s.drag = null;
             return;
         }
-        const vertical = s.vertical.vertical(input, dt);
+        if (clicked) s.vertical = .{};
+        const vertical = if (clicked) 0 else s.vertical.vertical(input, dt);
         if (vertical != 0) {
             s.filter_row = calc.wrapStep(s.filter_row, filter_rows, vertical > 0);
             s.resetDial();
@@ -989,6 +990,16 @@ test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
     _ = s.update(.{ .back = true }, false, left, size, 0);
     const q = Layout.withRows(view, title_rows.len).rowAt(std.mem.indexOfScalar(Row, title_rows, .quit).?);
     try std.testing.expect(s.update(.{ .mouse_pressed = true }, false, v2((q.x + 8) * view.scale, (q.y + 8) * view.scale), size, @import("driver.zig").frame_dt));
+}
+
+test "clicking Close during navigation leaves the filter unchanged" {
+    const view = hud.View.fromPixels(min_window);
+    const close = FilterPanel.init(view).row(back_row);
+    var s = State{ .screen = .filters };
+    const before = s.filter;
+    s.updateFilters(.{ .mouse_pressed = true, .up = true }, false, v2(close.x + 4, close.y + 4), view, 0.01);
+    try std.testing.expectEqual(Screen.debug, s.screen);
+    try std.testing.expectEqualDeep(before, s.filter);
 }
 
 test "all effects are navigable and a held controller direction repeats after a delay" {

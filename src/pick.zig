@@ -23,12 +23,19 @@ const upright_share = 0.6;
 // `p` is already seated on the ground.
 pub fn placementBound(p: Placement) Bound {
     const s = p.scale;
-    if (p.kind.foe()) {
+    if (p.kind.foe() and p.kind != .great_twinned_toad) {
         const foe = Foe.fromSpawn(arena.spawnOf(p));
         const marks = foe.marks();
         return .{ .center = marks.lockPoint(foe.pos), .radius = marks.radius() };
     }
     switch (p.kind) {
+        .great_twinned_toad => if (p.style) |style| {
+            if (style.great_twinned_toad.pose) |action| {
+                const pose = @import("great_twinned_toad.zig").Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .recipe = .{ .pose = action } };
+                const bounds = pose.bounds();
+                return .{ .center = @import("grove.zig").Placing.of(p).apply(bounds.center), .radius = bounds.radius * s };
+            }
+        },
         .standing_torch, .wall_torch => {
             const torch = arena.brazierOf(p);
             const head = torch.torchHead();
@@ -53,6 +60,7 @@ pub fn placementBound(p: Placement) Bound {
         .arch, .pier, .wall => .{ p.shape.top, @max(p.shape.w, p.shape.top / 2) },
         .brazier => .{ 0.75 * s, 0.5 * s },
         .gate => .{ arena.lintel_y + arena.lintel_size.y / 2, arena.pillar_x + arena.pillar_width / 2 },
+        .fog_door => .{ p.shape.top, p.shape.w },
         .iron_gate => .{ arena.Gate.iron_post_height, arena.Gate.iron_half_span },
         .ramp => .{ 0.6, @max(p.shape.w, p.shape.d) },
         .location => .{ 0, 0.3 },

@@ -11,7 +11,6 @@ uniform vec3 directColor;
 uniform vec4 lightning;
 uniform int itemCount;
 uniform vec4 itemBounds;
-uniform vec4 trunkBounds;
 uniform int crystalCount;
 uniform int glowCount;
 uniform vec4 glowBounds;
@@ -51,52 +50,73 @@ float fogOcclusion(float depth, float feather, float radius, float midOffset, fl
 }
 
 // Evaluate the same segment/box overlap as arena_sight.SightLine at the floor pixel.
+float blockOcclusion(int i, vec2 mid, vec2 halfRay, vec2 axis, float radius) {
+    vec4 footprint = sightFootprint(i);
+    mat2 frame = sightFrame(i);
+    vec2 offset = frame * (mid - footprint.xy);
+    vec2 ray = frame * halfRay;
+    vec2 dir = frame * axis;
+    vec2 extent = footprint.zw;
+    vec2 gap = abs(offset) - abs(ray) - extent;
+    if (max(gap.x, gap.y) >= sightSourceRadius) return 0.0;
+    float crossGap = (abs(ray.y * offset.x - ray.x * offset.y)
+                    - dot(extent, abs(ray.yx))) / radius;
+    float depth = -max(max(gap.x, gap.y), crossGap);
+    return fogOcclusion(depth, min(featherCap, featherRatio * min(extent.x, extent.y)),
+                        radius, dot(offset, dir), dot(extent, abs(dir)));
+}
+
+// Basal flares are octagons. Match the support distances in SightLine.considerTree.
+float trunkOcclusion(int i, vec2 mid, vec2 halfRay, vec2 axis, float radius) {
+    vec2 h = abs(halfRay);
+    vec3 trunk = trunkAt(i);
+    vec2 offset = mid - trunk.xy;
+    float r = trunk.z;
+    vec2 gap = abs(offset) - h - r;
+    if (max(gap.x, gap.y) >= sightSourceRadius) return 0.0;
+    vec2 diagonalHalf = abs(vec2(halfRay.x + halfRay.y, halfRay.x - halfRay.y)) * diagonalScale;
+    vec2 diagonals = abs(vec2(offset.x + offset.y, offset.x - offset.y)) * diagonalScale - diagonalHalf - r;
+    float support = r * (max(h.x, h.y) + trunkCorner * min(h.x, h.y));
+    float normalGap = (abs(halfRay.y * offset.x - halfRay.x * offset.y) - support) / radius;
+    float depth = -max(max(gap.x, gap.y), max(normalGap, max(diagonals.x, diagonals.y)));
+    return fogOcclusion(depth, min(featherCap, featherRatio * r), radius, dot(offset, axis), support / radius);
+}
+
+// Walks the bin tiles the ray crosses; each lists every blocker and trunk that can shade a ray through it.
 float groundTransmission(vec2 origin, vec2 at) {
     vec2 halfRay = 0.5 * (at - origin);
     float radius = length(halfRay);
-    if (radius < 0.0001) return 1.0;
+    if (radius < 0.0001 || groundBlockCount + trunkCount == 0) return 1.0;
     vec2 mid = origin + halfRay;
     vec2 axis = halfRay / radius;
+    vec2 q = origin / binTile + float(binTiles / 2);
+    vec2 d = (at - origin) / binTile;
+    ivec2 cell = ivec2(floor(q));
+    ivec2 last = ivec2(floor(q + d));
+    ivec2 stride = ivec2(sign(d));
+    vec2 inv = 1.0 / max(abs(d), vec2(1e-6));
+    vec2 next = vec2(stride.x == 0 ? 1e30 : (stride.x > 0 ? float(cell.x + 1) - q.x : q.x - float(cell.x)) * inv.x,
+                     stride.y == 0 ? 1e30 : (stride.y > 0 ? float(cell.y + 1) - q.y : q.y - float(cell.y)) * inv.y);
+    int steps = abs(last.x - cell.x) + abs(last.y - cell.y);
     float blocked = 0.0;
-    for (int i = 0; i < groundBlockCount; ++i) {
-        vec4 footprint = sightFootprint(i);
-        mat2 frame = sightFrame(i);
-        vec2 offset = frame * (mid - footprint.xy);
-        vec2 ray = frame * halfRay;
-        vec2 dir = frame * axis;
-        vec2 extent = footprint.zw;
-        vec2 gap = abs(offset) - abs(ray) - extent;
-        if (max(gap.x, gap.y) >= sightSourceRadius) continue;
-        float crossGap = (abs(ray.y * offset.x - ray.x * offset.y)
-                        - dot(extent, abs(ray.yx))) / radius;
-        float depth = -max(max(gap.x, gap.y), crossGap);
-        blocked = max(blocked, fogOcclusion(depth, min(featherCap, featherRatio * min(extent.x, extent.y)),
-                                            radius, dot(offset, dir), dot(extent, abs(dir))));
-        if (blocked >= 1.0) return 0.0;
-    }
-    // Basal flares are octagons. Match the support distances in SightLine.considerTree.
-    vec2 h = abs(halfRay);
-    if (trunkCount > 0 && all(greaterThanEqual(mid + h + sightSourceRadius, trunkBounds.xy)) &&
-        all(lessThanEqual(mid - h - sightSourceRadius, trunkBounds.zw))) {
-        vec2 diagonalHalf = abs(vec2(halfRay.x + halfRay.y, halfRay.x - halfRay.y)) * diagonalScale;
-        for (int i = 0; i < trunkCount; ++i) {
-            vec3 trunk = trunkAt(i);
-            vec2 offset = mid - trunk.xy;
-            float r = trunk.z;
-            vec2 gap = abs(offset) - h - r;
-            if (max(gap.x, gap.y) >= sightSourceRadius) continue;
-            vec2 diagonals = abs(vec2(offset.x + offset.y, offset.x - offset.y)) * diagonalScale - diagonalHalf - r;
-            float support = r * (max(h.x, h.y) + trunkCorner * min(h.x, h.y));
-            float normalGap = (abs(halfRay.y * offset.x - halfRay.x * offset.y) - support) / radius;
-            float depth = -max(max(gap.x, gap.y), max(normalGap, max(diagonals.x, diagonals.y)));
-            blocked = max(blocked, fogOcclusion(depth, min(featherCap, featherRatio * r),
-                                                radius, dot(offset, axis), support / radius));
+    for (int s = 0; s <= steps; ++s) {
+        ivec2 run = tileShadows(clamp(cell, ivec2(0), ivec2(binTiles - 1)));
+        for (int k = run.x; k < run.x + run.y; ++k) {
+            int i = binnedEntry(k);
+            blocked = max(blocked, i < groundBlockCount ? blockOcclusion(i, mid, halfRay, axis, radius)
+                                                        : trunkOcclusion(i - groundBlockCount, mid, halfRay, axis, radius));
             if (blocked >= 1.0) return 0.0;
+        }
+        if (cell.y == last.y || (cell.x != last.x && next.x < next.y)) {
+            cell.x += stride.x;
+            next.x += inv.x;
+        } else {
+            cell.y += stride.y;
+            next.y += inv.y;
         }
     }
     return 1.0 - smoothstep(0.0, 1.0, blocked);
 }
-
 float sightPower(float d, float reach) {
     return smoothstep(0.0, falloffFraction * reach, reach - d);
 }

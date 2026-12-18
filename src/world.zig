@@ -15,7 +15,7 @@ const foe_kinds = @import("foe_kind.zig");
 
 const spawn_kinds = foe_kinds.placementTable(Kind);
 
-pub const Kind = enum {
+pub const Kind = enum(u8) {
     tree,
     snag,
     grass,
@@ -73,6 +73,8 @@ pub const Kind = enum {
     broadcap,
     bellcap,
     tablecap,
+    fog_door,
+    great_twinned_toad,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -85,7 +87,7 @@ pub const Kind = enum {
             .chest => .container,
             .crystal => .shrine,
             .arch, .pier, .wall => .ruin,
-            .brazier, .standing_torch, .wall_torch, .gate, .iron_gate => .fixture,
+            .brazier, .standing_torch, .wall_torch, .gate, .iron_gate, .fog_door => .fixture,
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
@@ -173,6 +175,7 @@ pub const Kind = enum {
     }
 
     pub fn scaled(k: Kind) bool {
+        if (k == .great_twinned_toad) return true;
         return !k.foe() and !k.affectsTerrain() and !k.bridge() and k != .location and k.group() != .item and k.group() != .container and k.group() != .shrine;
     }
 
@@ -182,7 +185,7 @@ pub const Kind = enum {
 
     // Ruins and gates write a scale column but are sized by their shape, never by scale.
     pub fn resizable(k: Kind) bool {
-        return k.plant() or k.scenery() or k.base() == .brazier or k.group() == .wildlife;
+        return k == .great_twinned_toad or k.plant() or k.scenery() or k.base() == .brazier or k.group() == .wildlife;
     }
 
     pub fn scenery(k: Kind) bool {
@@ -191,7 +194,7 @@ pub const Kind = enum {
 
     pub fn base(k: Kind) Kind {
         return switch (k) {
-            .iron_gate => .gate,
+            .iron_gate, .fog_door => .gate,
             .bush => .tree,
             .standing_torch, .wall_torch => .brazier,
             .floating_plank => .plank,
@@ -370,6 +373,8 @@ pub const Placement = struct {
     fell_from_far: bool = false,
     brittle: u8 = 0,
     round: bool = false,
+    raised: bool = false,
+    boss: u32 = 0,
     spawn_time: ?SpawnTime = null,
 
     pub fn spawnTime(p: Placement) SpawnTime {
@@ -445,7 +450,7 @@ pub const SpawnTime = enum {
     }
 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, brittle, round, spawn_time };
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, brittle, round, raised, spawn_time, boss };
 
 const field_names = names: {
     var names = std.EnumArray(Field, []const u8).initUndefined();
@@ -457,11 +462,14 @@ pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
         .standing_torch, .wall_torch => &.{ .lift, .seed },
         .tree, .bush, .snag, .grass, .brazier, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => &.{ .lean, .lean_dir, .lift, .seed },
+        .great_twinned_toad => &.{ .lean, .lean_dir, .lift, .seed, .spawn_time },
         .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to, .brittle, .round },
         .rock, .small_rocks => &.{ .lean, .lean_dir, .lift, .seed, .round },
         .arch => &.{ .w, .d, .top, .missing, .mirror, .lean, .lean_dir, .lift, .seed },
         .pier, .wall => &.{ .w, .d, .top, .mirror, .lean, .lean_dir, .lift, .seed },
         .gate, .iron_gate => &.{.seed},
+        .fog_door => &.{ .w, .top, .seed, .boss },
+        .mother_lantern => &.{ .spawn_time, .boss },
         .cracked_soul, .chest => &.{.item},
         .bird, .fireflies => &.{ .lift, .seed, .spawn_time },
         .rat, .fish => &.{ .seed, .spawn_time },
@@ -469,7 +477,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .crystal => &.{ .seed, .crystal_name },
         .cliff_vines => &.{.seed},
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
-        .ladder => &.{},
+        .ladder => &.{.raised},
         .ramp => &.{ .w, .d },
         .location => &.{ .w, .d, .location_name },
         .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
@@ -481,7 +489,7 @@ pub fn floatOf(p: *Placement, field: Field) ?*f32 {
     return switch (field) {
         inline .lean, .lean_dir, .lift => |f| &@field(p, @tagName(f)),
         inline .w, .d, .top => |f| &@field(p.shape, @tagName(f)),
-        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .spawn_time => null,
+        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .raised, .spawn_time, .boss => null,
     };
 }
 
@@ -489,7 +497,7 @@ fn countOf(p: *Placement, field: Field) ?*u8 {
     return switch (field) {
         .missing => &p.shape.missing,
         .brittle => &p.brittle,
-        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .spawn_time => null,
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .spawn_time, .boss => null,
     };
 }
 
@@ -507,11 +515,13 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         return;
     }
     switch (field) {
+        .boss => if (p.boss != 0) try out.print(" {s}={d}", .{ name, p.boss }),
         .seed => if (p.seed != default.seed) try out.print(" {s}={d}", .{ name, p.seed }),
         .missing, .brittle => if (countOf(&copy, field).?.* != 0) try out.print(" {s}={d}", .{ name, countOf(&copy, field).?.* }),
         .mirror => if (p.shape.mirror) try out.print(" {s}=1", .{name}),
         .fell_from_far => if (p.fell_from_far) try out.print(" {s}=1", .{name}),
         .round => if (p.round) try out.print(" {s}=1", .{name}),
+        .raised => if (p.raised) try out.print(" {s}=1", .{name}),
         .spawn_time => if (p.spawn_time) |time| try out.print(" {s}={s}", .{ name, @tagName(time) }),
         .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
         .crystal_name => if (p.crystal_name.len != 0) {
@@ -542,6 +552,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         return;
     }
     switch (field) {
+        .boss => p.boss = try std.fmt.parseInt(u32, text, 10),
         .seed => p.seed = try std.fmt.parseInt(u64, text, 10),
         .missing, .brittle => {
             const parsed = try std.fmt.parseInt(u8, text, 10);
@@ -551,6 +562,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         .mirror => p.shape.mirror = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .fell_from_far => p.fell_from_far = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .round => p.round = (try std.fmt.parseInt(u1, text, 10)) == 1,
+        .raised => p.raised = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .spawn_time => p.spawn_time = try parseName(SpawnTime)(text),
         .roll_to => {
             const comma = std.mem.indexOfScalar(u8, text, ',') orelse return error.ValueOutOfRange;
@@ -620,9 +632,10 @@ fn partKey(part: wardrobe.Part) []const u8 {
 
 fn readTailoring(p: *Placement, key: []const u8, text: []const u8) !void {
     const dot = std.mem.indexOfScalar(u8, key, '.').?;
-    var old_bridge_leaves: wardrobe.Tailor = .{};
-    const t = if (p.kind == .trunk_bridge and std.mem.eql(u8, key[0..dot], "leaves"))
-        &old_bridge_leaves
+    var retired: wardrobe.Tailor = .{};
+    const t = if ((p.kind == .trunk_bridge and std.mem.eql(u8, key[0..dot], "leaves")) or
+        (p.kind == .mother_lantern and std.mem.eql(u8, key[0..dot], "lanternSlabs")))
+        &retired
     else for (wardrobe.tailoredParts(p.kind)) |part| {
         if (std.mem.eql(u8, partKey(part), key[0..dot])) break p.tailoring.at(part);
     } else return error.UnknownField;
@@ -841,6 +854,21 @@ pub const World = struct {
         return n;
     }
 
+    pub fn bossTarget(w: *const World, key: u32) ?struct { placement: *const Placement, slot: usize } {
+        if (key == 0) return null;
+        var slot: usize = 0;
+        for (w.placements.items) |*p| {
+            if (!p.kind.foe()) continue;
+            if (p.boss == key) return .{ .placement = p, .slot = slot };
+            slot += 1;
+        }
+        return null;
+    }
+
+    pub fn bossPlacement(w: *const World, key: u32) ?*const Placement {
+        return (w.bossTarget(key) orelse return null).placement;
+    }
+
     pub fn namedDoor(w: *const World, name: []const u8) ?u32 {
         if (name.len == 0) return null;
         for (w.placements.items) |*p| {
@@ -915,6 +943,8 @@ pub fn parsePlacementText(record: []const u8, file_version: u32) ParseError!Plac
 }
 
 pub const ParseError = error{
+    DuplicateBoss,
+    UnknownBoss,
     DuplicateDoorName,
     DuplicateLocationName,
     MissingVersion,
@@ -997,6 +1027,7 @@ pub fn parse(source: []const u8) ParseError!World {
             .at => {
                 const p = try parsePlacement(&tokens, file_version);
                 if (w.namedDoor(p.door_name.constSlice()) != null) return error.DuplicateDoorName;
+                if (p.kind.foe() and w.bossPlacement(p.boss) != null) return error.DuplicateBoss;
                 if (p.kind == .location and w.namedLocation(p.location_name.constSlice()) != null) return error.DuplicateLocationName;
                 _ = try w.add(p);
             },
@@ -1028,8 +1059,17 @@ pub fn parse(source: []const u8) ParseError!World {
     for (w.areas.faces.items) |*face| {
         if (w.namedLocation(face.title.constSlice()) != null) return error.DuplicateLocationName;
     }
+    for (w.placements.items) |*p| {
+        if (p.kind == .fog_door and p.boss != 0 and w.bossPlacement(p.boss) == null) return error.UnknownBoss;
+    }
     try w.script.validate();
     return w;
+}
+
+test "fog door links require one eligible boss for each key" {
+    try std.testing.expectError(error.UnknownBoss, parse("version: 8\nat: fog_door 0 0 w=1.7 top=2.4 boss=8\n"));
+    try std.testing.expectError(error.DuplicateBoss, parse("version: 8\nat: mother_lantern 2 3 boss=8\nat: mother_lantern 5 8 boss=8\n"));
+    try std.testing.expectError(error.UnknownField, parse("version: 8\nat: pib 2 3 boss=8\n"));
 }
 
 test "area borders round trip and reject duplicate and incomplete locations" {
@@ -1271,7 +1311,7 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .top => .{ 0.8, 16 },
         .missing => .{ 0, max_missing },
         .brittle => .{ 0, max_brittle },
-        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .spawn_time => null,
+        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .spawn_time, .boss => null,
     };
 }
 
@@ -1289,6 +1329,7 @@ pub fn accepted(p: Placement) bool {
     if (!largest_floor.contains(p.x, p.z) or !within(scale_limits, p.scale)) return false;
     if (p.kind.holdsItem() and p.loot.total() == 0) return false;
     if (p.spawn_time != null and !p.kind.has(.spawn_time)) return false;
+    if (p.boss != 0 and !p.kind.has(.boss)) return false;
     if (p.brittle > (if (p.kind.has(.brittle)) max_brittle else 0)) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
@@ -1980,6 +2021,15 @@ test "bridge span dimensions and felling end round-trip through a map" {
     try std.testing.expectError(error.ValueOutOfRange, parse("version: 5\nat: trunk_bridge 0 0 w=0 d=1\n"));
 }
 
+test "old Mother Lantern placements retain their burrow color without the rubble" {
+    var map = try parse("version: 5\nat: mother_lantern 0 0 lanternSlabs.red=152 lanternHole.red=98\n");
+    defer map.deinit();
+    const saved = try map.text();
+    defer gpa.free(saved);
+    try std.testing.expect(std.mem.indexOf(u8, saved, "lanternSlabs") == null);
+    try std.testing.expect(std.mem.indexOf(u8, saved, "lanternHole.red=98") != null);
+}
+
 test "bridge wood and rings round-trip while old trunk leaves stay compatible" {
     var map = try parse(
         \\version: 5
@@ -2009,6 +2059,18 @@ test "rocks save a round shape, and one that drops is round without it" {
     defer back.deinit();
     for (back.placements.items, [_]bool{ true, false, true, true }) |*p, round| try std.testing.expectEqual(round, p.isRound());
     try std.testing.expectError(error.UnknownField, parse("version: 5\nat: stump 1 0 round=1\n"));
+}
+
+test "a raised ladder saves its flag and only ladders accept it" {
+    var map = try parse("version: 8\nat: ladder 1.25 0.25 90 raised=1\nat: ladder 4.25 0.25 90\n");
+    defer map.deinit();
+    const saved = try map.text();
+    defer gpa.free(saved);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, saved, "raised="));
+    var back = try parse(saved);
+    defer back.deinit();
+    for (back.placements.items, [_]bool{ true, false }) |p, raised| try std.testing.expectEqual(raised, p.raised);
+    try std.testing.expectError(error.UnknownField, parse("version: 8\nat: ramp 1 0 w=2 d=1 raised=1\n"));
 }
 
 test "brittle saves on boulders only, within its limit" {

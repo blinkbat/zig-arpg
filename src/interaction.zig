@@ -18,7 +18,7 @@ const sameLevel = combat.sameLevel;
 const clearTorso = combat.clearTorso;
 const torso_y = combat.torso_y;
 
-pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, crystal: usize, soul_bud, cave: usize, inspect_vines, bridge: usize, gate: usize, inspect_gate, ladder: arena.Climb };
+pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, crystal: usize, soul_bud, cave: usize, inspect_vines, bridge: usize, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, ladder: arena.Climb, drop_ladder: usize };
 
 pub fn nearbyItem(g: *const Game, area: *arena.Arena) ?usize {
     var nearest: ?usize = null;
@@ -113,6 +113,18 @@ pub fn nearbyBridge(g: *const Game, area: *arena.Arena, strike_arc: ?f32) ?usize
     return nearest;
 }
 
+fn passageOccupied(g: *const Game, to: V) bool {
+    for (&g.foes) |*foe| {
+        if (foe.hp == 0) continue;
+        var contacts = foe.contactsFor(.hard);
+        while (contacts.next()) |body| {
+            if (!sameLevel(to, body.pos) or !body.withinBodyAt(to.y)) continue;
+            if (calc.segmentCrossesXZ(g.pos, to, body.pos, body.radius + arena.actor_radius)) return true;
+        }
+    }
+    return false;
+}
+
 fn nearbyGate(g: *const Game, area: *arena.Arena) ?Reach {
     var nearest: ?Reach = null;
     var best: f32 = arena.actor_radius + 0.65;
@@ -126,14 +138,23 @@ fn nearbyGate(g: *const Game, area: *arena.Arena) ?Reach {
         const can_open = local.y * arena.Gate.opening_side > 0;
         const at = panel.world(local.x, std.math.sign(local.y) * face);
         if (!clearTorso(g.pos, v(at.x, gate.y, at.y), area)) continue;
-        nearest = if (can_open) .{ .gate = i } else .inspect_gate;
+        if (gate.fog) |door| {
+            const mist = door.mist;
+            if (mist.locked) continue;
+            if (mist.boss) |slot| {
+                if (g.pending_foes.isSet(slot) or g.foes[slot].hp == 0) continue;
+            }
+            const to = area.fogLanding(i, g.pos) orelse continue;
+            if (passageOccupied(g, to)) continue;
+            nearest = .{ .fog_door = .{ .gate = i, .to = to } };
+        } else nearest = if (can_open) .{ .gate = i } else .inspect_gate;
         best = depth;
     }
     return nearest;
 }
 
 pub fn reachable(g: *const Game, area: *arena.Arena) ?Reach {
-    if (g.resting != null or g.cave_request != null or g.climb != null or g.state == .dead or g.hazards.rooted()) return null;
+    if (g.crossing != null or g.resting != null or g.cave_request != null or g.climb != null or g.state == .dead or g.hazards.rooted()) return null;
     if (g.localBud()) |bud| {
         if (levelWith(g, bud.pos.y) and distXZ(g.pos, bud.pos) <= soul_bud.reach and clearTorso(g.pos, bud.pos, area)) return .soul_bud;
     }
@@ -149,6 +170,7 @@ pub fn reachable(g: *const Game, area: *arena.Arena) ?Reach {
         if (nearbyGate(g, area)) |gate| return gate;
         if (nearbyBridge(g, area, null)) |i| return .{ .bridge = i };
         if (area.ladderReach(g.pos)) |climb| return .{ .ladder = climb };
+        if (area.ladderToDrop(g.pos)) |i| return .{ .drop_ladder = i };
     }
     if (nearbyItem(g, area)) |i| return .{ .item = i };
     return null;

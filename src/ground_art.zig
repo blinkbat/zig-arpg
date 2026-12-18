@@ -270,12 +270,14 @@ fn emitWalls(g: *const terrain.Ground, tile: Window, openings: []const cave.Open
             const bend = g.bend(a, corner) orelse continue;
             const other = g.cells[bend.outside];
             if (ka.y == other.y) continue;
-            texCoord(0, faceTag(ka, other, @abs(ka.y - other.y)));
+            const top = wallTop(ka, other, ka.y);
+            const bottom = wallTop(other, ka, other.y);
+            texCoord(0, faceTag(ka, other, @abs(top - bottom)));
             const points = bend.points(corner);
             const sign: f32 = if (ka.y > other.y) 1 else -1;
             const toward = v(sign * bend.sign[0], 0, sign * bend.sign[1]);
             for (points[0..2], points[1..3]) |p, q| {
-                facing(planePoint(p, fy + ka.y), planePoint(q, fy + ka.y), planePoint(q, fy + other.y), planePoint(p, fy + other.y), toward, cliff);
+                facing(planePoint(p, fy + top), planePoint(q, fy + top), planePoint(q, fy + bottom), planePoint(p, fy + bottom), toward, cliff);
             }
         };
         for ([_]bool{ true, false }) |east| {
@@ -310,15 +312,20 @@ fn emitWalls(g: *const terrain.Ground, tile: Window, openings: []const cave.Open
     };
 }
 
+// Shallows stand flush to their own lip, so a wall dropping away from one rises to its surface rather than its bed.
+fn wallTop(k: terrain.Cell, other: terrain.Cell, y: f32) f32 {
+    return if (k.shallow and k.wet and @max(other.upperBound(), other.water) < k.water) k.water else y;
+}
+
 fn cellWall(g: *const terrain.Ground, a: usize, b: usize, ends: [2]terrain.Point, out: V, cliff: Color, openings: []const cave.OpeningCut) void {
     const ka = g.cells[a];
     const kb = g.cells[b];
     const p, const q = ends;
     const fy = arena.floor_y;
-    const a0 = planePoint(p, fy + ka.at(a, p[0], p[1]));
-    const a1 = planePoint(q, fy + ka.at(a, q[0], q[1]));
-    const b0 = planePoint(p, fy + kb.at(b, p[0], p[1]));
-    const b1 = planePoint(q, fy + kb.at(b, q[0], q[1]));
+    const a0 = planePoint(p, fy + wallTop(ka, kb, ka.at(a, p[0], p[1])));
+    const a1 = planePoint(q, fy + wallTop(ka, kb, ka.at(a, q[0], q[1])));
+    const b0 = planePoint(p, fy + wallTop(kb, ka, kb.at(b, p[0], p[1])));
+    const b1 = planePoint(q, fy + wallTop(kb, ka, kb.at(b, q[0], q[1])));
     wallStrip(a0, a1, b0, b1, out, cliff, faceTag(ka, kb, @max(@abs(a0.y - b0.y), @abs(a1.y - b1.y))), openings);
 }
 
@@ -332,6 +339,17 @@ test "a shallow bed's lip is ground and a taller drop stays cliff" {
     try std.testing.expectEqual(ground_tag, faceTag(shallow, .{}, terrain.shallow_depth));
     try std.testing.expectEqual(cliff_tag, faceTag(shallow, .{ .y = -terrain.step }, terrain.step - terrain.shallow_depth));
     try std.testing.expectEqual(cliff_tag, faceTag(.{}, .{ .y = -0.2 }, 0.2));
+}
+
+test "a shallow's wall rises to its surface over lower ground or water and keeps its bed lip beside dry ground" {
+    const shallow = terrain.Cell{ .y = -terrain.shallow_depth, .water = 0, .wet = true, .shallow = true };
+    const below = terrain.Cell{ .y = -terrain.step };
+    const lower_water = terrain.Cell{ .y = -terrain.step - terrain.shallow_depth, .water = -terrain.step, .wet = true, .shallow = true };
+    try std.testing.expectEqual(0, wallTop(shallow, below, shallow.y));
+    try std.testing.expectEqual(0, wallTop(shallow, lower_water, shallow.y));
+    try std.testing.expectEqual(shallow.y, wallTop(shallow, .{}, shallow.y));
+    try std.testing.expectEqual(shallow.y, wallTop(shallow, .{ .y = terrain.step }, shallow.y));
+    try std.testing.expectEqual(below.y, wallTop(below, shallow, below.y));
 }
 
 const WallPolygon = std.BoundedArray(V, 4 + cave.OpeningCut.vertex_count);
@@ -476,7 +494,7 @@ pub fn previewLadder() void {
 const top_tile = 64;
 const ground_tile = 8;
 
-const Sheet = enum { tops, walls, water };
+const Sheet = enum { tops, walls, water, hanging };
 const Openings = std.BoundedArray(cave.OpeningCut, arena.PlacementCap.caves.limit());
 const water_plane_count = 2 * terrain.level_count;
 pub const WaterLevels = std.StaticBitSet(water_plane_count);
@@ -557,10 +575,19 @@ fn emitSheet(g: *const terrain.Ground, sheet: Sheet, list: *std.ArrayListUnmanag
         .walls => {
             if (g.shape_window) |shape| try emitTiles(g, list, items, shape.grow(1), ground_tile, emitWalls, .{openings});
             for (g.ladders.constSlice()) |l| {
+                if (l.raised) continue;
                 const first = list.items.len;
                 emitLadder(l, cuts.bandFor(.ladder_wood, l.look));
                 if (grove_mesh.itemFrom(list.items, first)) |item| try items.append(gpa, item);
             }
+        },
+        .hanging => for (g.ladders.constSlice(), 0..) |l, i| {
+            if (!l.raised) continue;
+            const first = list.items.len;
+            emitLadder(l, cuts.bandFor(.ladder_wood, l.look));
+            var item = grove_mesh.itemFrom(list.items, first) orelse continue;
+            item.id = @intCast(i);
+            try items.append(gpa, item);
         },
     }
 }
@@ -630,6 +657,37 @@ pub fn ground(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader
     }
 }
 
+pub const Hanging = struct {
+    serial: u64 = 0,
+    lifts: [terrain.max_ladders]f32 = @splat(0),
+
+    pub fn of(g: *const terrain.Ground) Hanging {
+        var hanging = Hanging{ .serial = g.serial };
+        for (g.ladders.constSlice(), hanging.lifts[0..g.ladders.len]) |l, *lift| lift.* = l.hang();
+        return hanging;
+    }
+};
+
+// Raised ladders bake at their foot and slide down through the model transform.
+pub fn hangingLadders(hanging: *const Hanging, view: grove_mesh.View, shader: rl.Shader, model: ?i32) void {
+    if (ground_mesh.serial != hanging.serial) return;
+    const batch = ground_mesh.sheet(.hanging);
+    const array = batch.array orelse return;
+    const projection = paper.beginVertexArrays(shader, rl.gl.rlGetTextureIdDefault());
+    defer paper.endVertexArrays();
+    const transform = paper.ModelUniform.init(shader, projection, model);
+    defer transform.reset();
+    for (batch.items) |*item| {
+        const lift = hanging.lifts[item.id];
+        var lifted = item.*;
+        lifted.center.y += lift;
+        if (!view.sees(lifted)) continue;
+        transform.put(rl.math.matrixTranslate(0, lift, 0));
+        var once = paper.Run.Once{ .run = .{ .first = item.first, .count = item.count } };
+        array.drawRuns(&once);
+    }
+}
+
 fn waterSheet(g: *const terrain.Ground) ?*const grove_mesh.Batch {
     if (g.flat) return null;
     const sheet = (groundMesh(g) orelse return null).sheet(.water);
@@ -690,6 +748,23 @@ pub fn waterHeight(index: usize) f32 {
     const level = terrain.levelOfIndex(index % terrain.level_count);
     return arena.floor_y + if (index < terrain.level_count) terrain.waterRise(level) else terrain.levelRise(level);
 }
+
+pub const LightView = struct {
+    const Projection = @import("render_target.zig").OrthoProjection;
+    screen: ?*const Projection = null,
+    reflections: ?*const VisibleWater = null,
+
+    pub fn seesSphere(view: LightView, at: V, reach: f32) bool {
+        if (Projection.seesSphere(view.screen, at, reach)) return true;
+        const reflected_water = view.reflections orelse return false;
+        var planes = reflected_water.levels.iterator(.{});
+        while (planes.next()) |index| {
+            const reflected = v(at.x, 2 * waterHeight(index) - at.y, at.z);
+            if (Projection.seesSphere(view.screen, reflected, reach)) return true;
+        }
+        return false;
+    }
+};
 
 const WaterPlane = struct {
     tiles: []const WaterTile,
@@ -818,6 +893,41 @@ test "bounded wall tiles emit the same vertices and draw items as a full floor" 
         try std.testing.expectEqualDeep(full.items, bounded.items);
         try std.testing.expectEqualDeep(full_items.items, bounded_items.items);
     }
+}
+
+test "a raised ladder bakes into the hanging sheet at its foot and lifts by its hang" {
+    const gpa = std.heap.page_allocator;
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    terrain.paint(&map, 0, 6, -4, 4, 1);
+    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90 });
+    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 2.25, .yaw = 90, .raised = true });
+    const g = try gpa.create(terrain.Ground);
+    defer gpa.destroy(g);
+    g.buildEditorSurface(&map);
+    const cuts = wardrobe.Cuts{};
+    var sheets: std.EnumArray(Sheet, std.ArrayListUnmanaged(StoneVertex)) = .initFill(.{});
+    var items: std.EnumArray(Sheet, std.ArrayListUnmanaged(grove_mesh.Item)) = .initFill(.{});
+    defer for (&sheets.values, &items.values) |*list, *item_list| {
+        list.deinit(gpa);
+        item_list.deinit(gpa);
+    };
+    for ([_]Sheet{ .walls, .hanging }) |sheet| try canvas.record(sheets.getPtr(sheet), emitSheet, .{ g, sheet, sheets.getPtr(sheet), items.getPtr(sheet), &.{}, &cuts });
+    var alone = std.ArrayListUnmanaged(StoneVertex){};
+    defer alone.deinit(gpa);
+    const raised = g.ladders.get(1);
+    try canvas.record(&alone, emitLadder, .{ raised, cuts.bandFor(.ladder_wood, raised.look) });
+    try std.testing.expectEqual(@as(usize, 1), items.get(.hanging).items.len);
+    try std.testing.expectEqual(@as(u32, 1), items.get(.hanging).items[0].id);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(alone.items), std.mem.sliceAsBytes(sheets.get(.hanging).items));
+    try std.testing.expect(std.mem.indexOf(u8, std.mem.sliceAsBytes(sheets.get(.walls).items), std.mem.sliceAsBytes(alone.items)) == null);
+
+    var hanging = Hanging.of(g);
+    try std.testing.expectEqual(@as(f32, 0), hanging.lifts[0]);
+    try std.testing.expectEqual(terrain.Ladder.hang_rise, hanging.lifts[1]);
+    g.ladders.slice()[1].drop = 1;
+    hanging = .of(g);
+    try std.testing.expectEqual(@as(f32, 0), hanging.lifts[1]);
 }
 
 test "skipping flat cells outside the terrain window preserves top runs" {

@@ -268,7 +268,10 @@ pub fn releaseGateway() void {
 
 fn bakedGateway(scene: Props) ?*const grove_mesh.Batch {
     var gateways: std.BoundedArray(arena.Gate, arena.max_drawn_gates) = .{};
-    for (scene.gates) |at| if (!at.iron) gateways.appendAssumeCapacity(at);
+    for (scene.gates) |at| {
+        if (at.iron or at.fog != null) continue;
+        gateways.appendAssumeCapacity(at);
+    }
     var stone_scene = scene;
     stone_scene.gates = gateways.constSlice();
     if (!gateway_mesh.holds(stone_scene)) {

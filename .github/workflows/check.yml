@@ -41,5 +41,52 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
       - name: Put Zig on PATH
         run: Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION" >> $env:GITHUB_PATH
+      - name: Test playtest filenames and archive layouts
+        run: python -B tools/test_playtest.py
       - name: Check, test and build in one parallel build graph
         run: ./build.cmd check test install -Doptimize=ReleaseSafe --summary failures
+
+  playtest:
+    needs: windows
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted)
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows, linux, macos]
+    runs-on: ${{ matrix.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Zig
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            host=aarch64-macos
+            sha=39f3dc5e79c22088ce878edc821dedb4ca5a1cd9f5ef915e9b3cc3053e8faefa
+          else
+            host=x86_64-linux
+            sha=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+          fi
+          cd "$RUNNER_TEMP"
+          name="zig-$host-$ZIG_VERSION"
+          curl -fsSL --retry 3 "https://ziglang.org/download/$ZIG_VERSION/$name.tar.xz" -o zig.tar.xz
+          echo "$sha  zig.tar.xz" | shasum -a 256 -c -
+          tar -xf zig.tar.xz
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Install X11 and OpenGL development files
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl-dev libglx-dev libx11-dev libxcursor-dev libxext-dev \
+            libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
+      - name: Build playtest archive
+        id: package
+        run: python3 tools/playtest.py ${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.package.outputs[matrix.platform] }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14

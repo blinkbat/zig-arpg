@@ -76,18 +76,21 @@ test "every slider has a row on some panel" {
 }
 
 fn variationHeading(model: Model) ?[:0]const u8 {
+    @setEvalBranchQuota(2000);
     return switch (model) {
         inline else => |m| if (comptime !hasVariedPart(m)) null else switch (m) {
             .grass => "Across tufts",
             .mushrooms => "Across mushrooms",
             .snag => "Across snags",
             .ruins => "Across ruins",
+            .fog_door => "Across fog doors",
             .brazier => "Across braziers",
             .tree => "Across trees",
             .trunk_bridge, .snag_bridge => "Across bridges",
             .rocks => "Across rocks",
             .small_rocks => "Across small rocks",
             .stump => "Across stumps",
+            .great_twinned_toad => "Across toads",
             .tall_grass => "Across tall grass",
             .cattails => "Across cattails",
             .flowers => "Across flowers",
@@ -366,12 +369,14 @@ pub const Look = struct {
     const key_tilt_speed: f32 = 1.5;
     const drag_turn_per_pixel: f32 = 0.009;
 
-    pub fn orbitIsolated(l: *Look, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) void {
+    pub fn orbitIsolated(l: *Look, input: MenuInput, keys: rl.Vector2, mouse: rl.Vector2, view: hud.View, dt: f32) void {
+        var dx = keys.x;
+        var dy = keys.y;
         if (!l.tuning) {
-            const dx = controls.axisStep(input.right_held or input.right, input.left_held or input.left);
-            const dy = controls.axisStep(input.up_held or input.up, input.down_held or input.down);
-            l.orbit.turn(@as(f32, @floatFromInt(dx)) * dt * key_turn_speed, @as(f32, @floatFromInt(dy)) * dt * key_tilt_speed);
+            dx += @floatFromInt(controls.axisStep(input.right_held or input.right, input.left_held or input.left));
+            dy += @floatFromInt(controls.axisStep(input.up_held or input.up, input.down_held or input.down));
         }
+        l.orbit.turn(std.math.clamp(dx, -1, 1) * dt * key_turn_speed, std.math.clamp(dy, -1, 1) * dt * key_tilt_speed);
         if (input.mouse_pressed and ui.inViewport(view, mouse.x)) l.orbit_pointer = mouse;
         if (l.orbit_pointer) |prev| {
             if (input.mouse_down or input.mouse_released) l.orbit.turn((prev.x - mouse.x) * drag_turn_per_pixel, (mouse.y - prev.y) * drag_turn_per_pixel);

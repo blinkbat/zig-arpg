@@ -237,6 +237,7 @@ struct PartLight {
     bool litEye;
 };
 
+in vec3 cornea;
 const vec3 lampSheen = vec3(1.0, 0.80, 0.58);
 
 vec3 gloss(vec3 n, PartLight light, float strength, float focus) {
@@ -262,6 +263,11 @@ vec3 litMaterial(vec3 lit, vec3 base, int part, int band, vec3 tint, vec2 uv, ve
     lit *= 1.0 - 0.44 * metal;
     float authored = shine / authoredShininess;
     float focusScale = 0.55 + 0.45 * authored;
+    if (part == toadIrisPart || part == toadPupilPart) {
+        vec3 lens = dot(cornea, cornea) > 0.000001 ? normalize(cornea) : n;
+        vec3 wet = gloss(lens, light, 1.72 * shine + 0.64 * metal, 33.0 * focusScale);
+        return lit + reflectionColor * wet;
+    }
     if (part == snailShellPart || part == snailSpinesPart) {
         vec2 sheen = part == snailShellPart ? vec2(0.62, 16.0) : vec2(1.30, 23.0);
         return lit + reflectionColor * gloss(n, light, sheen.x * authored + 0.64 * metal, sheen.y * focusScale);

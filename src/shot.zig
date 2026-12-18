@@ -54,9 +54,12 @@ const menu_margin = 8;
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(captureFogDoor, .{ renderer, looks, area });
+    try step(captureDropLadder, .{ renderer, looks, area });
     try step(captureIronGate, .{ renderer, looks, area });
     try step(captureLarvae, .{ renderer, looks, area });
     try step(captureMotherLantern, .{ renderer, looks, area });
+    try step(captureTwinnedToad, .{ renderer, looks, area });
     try step(captureRockShapes, .{ renderer, looks, area });
     try step(captureLanternFight, .{ renderer, font, looks, area });
     try step(captureMushrooms, .{ renderer, looks, area });
@@ -127,6 +130,165 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     return step(Viewer.captureMotion, .{ viewer, font, looks });
 }
 
+fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const v = sim.v;
+    const Pose = @FieldType(@import("generation.zig").GreatTwinnedToad, "pose");
+    const Shot = struct { pose: Pose, hero: sim.V, target: sim.V, view: sim.V, height: f32, phase: f32 };
+    const shots = [_]Shot{
+        .{ .pose = .rest, .hero = v(-4.7, 0, 3.35), .target = v(-1.02, 1.05, 0.64), .view = v(1, 7, 15), .height = 5.2, .phase = vision.noon },
+        .{ .pose = .lash, .hero = v(-0.1, 0, 4.87), .target = v(0, 1.16, 1.62), .view = v(7, 7.2, 14), .height = 5.4, .phase = vision.morning },
+        .{ .pose = .crouch, .hero = v(-2.86, 0, 2.79), .target = v(-0.42, 0.96, 0.61), .view = v(4, 5.5, 14), .height = 4.8, .phase = vision.early_afternoon },
+        .{ .pose = .jump, .hero = v(1.64, 0, 2.41), .target = v(0, 2.94, 0.65), .view = v(4.5, 6.9, 14), .height = 8, .phase = vision.early_afternoon },
+        .{ .pose = .land, .hero = v(-2.68, 0, 2.65), .target = v(0, 0.82, 0.47), .view = v(5.25, 6, 14), .height = 4.86, .phase = vision.noon },
+    };
+    defer reloadFixture(renderer, area);
+    try capture_image.prepareFolder("great-twinned-toad");
+    var sheet = capture_image.Sheet.thumbnails(4);
+    defer sheet.deinit();
+    for (shots, 0..) |shot, i| {
+        var map = world.World{ .start = .{ .x = shot.hero.x, .z = shot.hero.z } };
+        defer map.deinit();
+        if (shot.pose == .jump) {
+            map.floor_d = 80;
+            map.floor_w = 80;
+        }
+        _ = try map.add(.{ .kind = .great_twinned_toad, .x = 0, .z = 0, .seed = 42, .style = .{ .great_twinned_toad = .{ .pose = shot.pose } } });
+        for (0..185) |k| {
+            const x = 28 * calc.scatter(k + 23) - 14;
+            const z = 22 * calc.scatter(k + 245) - 13;
+            if (@abs(x) < 5.1 and z > -3.25 and z < 7.6) continue;
+            if (shot.pose == .jump and (z < -3.25 and @abs(x - 0.32 * z) < 4.6 or (x < 9 and z < 7.8))) continue;
+            const kind: world.Kind = if (z < -6 and k % 5 == 0) .tree else if (k % 9 == 0) .bush else if (k % 12 == 0) .rock else if (k % 4 == 0) .flowers else .grass;
+            _ = try map.add(.{ .kind = kind, .x = x, .z = z, .seed = k + 16, .scale = 0.76 + 0.42 * calc.scatter(k + 872) });
+        }
+        var g = try sceneOn(renderer, &map, area, true);
+        defer g.deinit();
+        g.time = 0.6;
+        g.placeFoes(area.spawns());
+        const toad = &g.foes[0];
+        toad.initMotion(area);
+        if (shot.pose != .rest) {
+            toad.windUp(if (shot.pose == .lash) 0 else 1);
+            if (shot.pose == .lash) toad.lash_aim = .roll(g.luck.random(), g.pos.z);
+            toad.setWindupProgress(switch (shot.pose) {
+                .crouch => 0.295,
+                .jump => 0.76,
+                else => 1,
+            });
+            if (shot.pose == .jump) toad.pos.y += @import("great_twinned_toad.zig").leapHeight(toad.attackProgress());
+            if (shot.pose == .land) toad.finishWindup(toad.attack());
+        }
+        g.face = calc.dirXZ(g.pos, sim.zero);
+        switch (shot.pose) {
+            .rest => {},
+            .lash, .jump => g.motion.guard = 1,
+            .crouch => g.current = .{ .action = .heavy, .duration = 1, .timer = 0.65 },
+            .land => {
+                g.face = v(-0.8, 0, 0.6);
+                g.current = .{ .action = .roll, .duration = 1, .timer = 0.59, .roll_heading = g.face };
+                @import("toad_ai.zig").impact(toad.pos, toad.attack().reach, &g.fx, area);
+                g.fx.update(0.117, area);
+            },
+        }
+        const view = lookFrom(shot.target.add(shot.view), shot.target, shot.height);
+        const prefix = "great-twinned-toad/";
+        if (shot.pose == .rest or shot.pose == .lash or shot.pose == .jump) {
+            var play = cameraFor(&g);
+            if (shot.pose == .lash) play = play_camera.at(v(0, 1.05, 2.25), play.fovy);
+            if (shot.pose == .jump) play = play_camera.at(v(0, 3.7, 0.9), play.fovy);
+            try saveScene(renderer, &g, play, looks, area, switch (shot.pose) {
+                .rest => prefix ++ "play.png",
+                .lash => prefix ++ "lash-play.png",
+                else => prefix ++ "jump-play.png",
+            });
+        }
+        const frame = try shot_scene.captureSceneAt(renderer, &g, view, shot.phase, looks, area);
+        defer rl.unloadImage(frame);
+        var path: [100]u8 = undefined;
+        try capture_image.saveImage(frame, try std.fmt.bufPrint(&path, prefix ++ "{s}.png", .{@tagName(shot.pose)}));
+        if (i > 0) sheet.addImage(frame, null, i - 1);
+        if (shot.pose == .rest) {
+            var hops = capture_image.Sheet.thumbnails(6);
+            defer hops.deinit();
+            toad.state = .chase;
+            toad.face = v(-0.8, 0, 0.6);
+            for ([_]f32{ 0.12, 0.29, 0.39, 0.58, 0.75, 0.85 }, 0..) |t, j| {
+                toad.stride = t;
+                toad.pos = toad.face.scale(1.8 * calc.ease(t, @import("great_twinned_toad.zig").hop_start, @import("great_twinned_toad.zig").hop_end));
+                const play = try shot_scene.captureScene(renderer, &g, play_camera.at(v(-1.5, 1, 1), cameraFor(&g).fovy), looks, area);
+                defer rl.unloadImage(play);
+                hops.addImage(play, null, j);
+            }
+            try hops.save(prefix ++ "hop-motion.png");
+        }
+        if (shot.pose == .lash or shot.pose == .jump) {
+            const lash = shot.pose == .lash;
+            var phases = capture_image.Sheet.thumbnails(6);
+            defer phases.deinit();
+            var profile = capture_image.Sheet.thumbnails(6);
+            defer profile.deinit();
+            const beats: [6]f32 = if (lash) .{ 0.62, 0.83, 0.91, 1, 1.22, 1.51 } else .{ 0.29, 0.41, 0.55, 0.82, 1, 1.11 };
+            const aim = toad.lash_aim;
+            for (beats, 0..) |beat, j| {
+                toad.windUp(if (lash) 0 else 1);
+                toad.lash_aim = aim;
+                toad.setWindupProgress(@min(1, beat));
+                if (!lash) {
+                    toad.pos.y = @import("great_twinned_toad.zig").leapHeight(toad.attackProgress());
+                    toad.pos.z = g.pos.z - 6 * (1 - calc.ease(beat, 0.36, 0.855));
+                    toad.pos.x = g.pos.x;
+                }
+                if (beat > 1) {
+                    toad.finishWindup(toad.attack());
+                    toad.setRecoverProgress(beat - 1);
+                }
+                const camera = if (lash) cameraFor(&g) else play_camera.at(toad.pos.add(v(0, 1.12, -0.3)), cameraFor(&g).fovy);
+                const play = try shot_scene.captureScene(renderer, &g, camera, looks, area);
+                defer rl.unloadImage(play);
+                phases.addImage(play, null, j);
+                if (!lash) {
+                    const hero_pos = g.pos;
+                    g.pos = g.pos.add(v(0, 0, 12));
+                    defer g.pos = hero_pos;
+                    const center = toad.pos.add(v(0, 1, -0.98));
+                    const side = try shot_scene.captureScene(renderer, &g, lookFrom(center.add(v(-15, 4.5, 2.6)), center, 6.35), looks, area);
+                    defer rl.unloadImage(side);
+                    profile.addImage(side, null, j);
+                }
+            }
+            if (!lash) try profile.save(prefix ++ "slam-profile.png");
+            try phases.save(if (lash) prefix ++ "lash-motion.png" else prefix ++ "slam-motion.png");
+        }
+    }
+    try sheet.save("great-twinned-toad/actions.png");
+}
+
+fn captureFogDoor(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = world.World{ .start = .{ .x = -0.6, .z = 1.6 } };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .fog_door, .x = 0, .z = 0, .yaw = -20, .boss = 1, .shape = @import("jitter.zig").defaultShape(.fog_door) });
+    _ = try map.add(.{ .kind = .mother_lantern, .x = 3, .z = -8, .boss = 1 });
+    var g = try sceneOn(renderer, &map, area, false);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.face = calc.dirXZ(g.pos, sim.zero);
+    g.vision.reveal(g.pos, area);
+    const camera = cameraFor(&g);
+    try saveScene(renderer, &g, camera, looks, area, "fog-door.png");
+    const target = sim.v(0, 1.35, 0);
+    const close = lookFrom(target.add(sim.v(-1, 1.9, 8)), target, 4);
+    try saveScene(renderer, &g, close, looks, area, "fog-door-detail.png");
+    area.sealDoors(0);
+    area.advanceGates(0.5);
+    g.time += 0.5;
+    try saveScene(renderer, &g, camera, looks, area, "fog-door-sealed.png");
+    area.clearDoors(0);
+    area.advanceGates(0.6);
+    g.time += 0.6;
+    g.vision.reveal(g.pos, area);
+    try saveScene(renderer, &g, camera, looks, area, "fog-door-clearing.png");
+}
+
 fn captureIronGate(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var map = world.World{ .start = .{ .x = -1.4, .z = 1.5 } };
     defer map.deinit();
@@ -147,6 +309,33 @@ fn captureIronGate(renderer: *lighting.Renderer, looks: Looks, area: *arena.Aren
     try saveScene(renderer, &g, camera, looks, area, "iron-gate-lifting.png");
     area.advanceGates(arena.Gate.lift_time / 2);
     try saveScene(renderer, &g, camera, looks, area, "iron-gate-open.png");
+}
+
+fn captureDropLadder(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = world.World{ .start = .{ .x = 0.25, .z = 2.5, .yaw = 180 } };
+    defer map.deinit();
+    arena.terrain.paint(&map, -5, 5, -8, 0, 2);
+    _ = try map.add(.{ .kind = .ladder, .x = 0.25, .z = 0.25, .yaw = 180, .raised = true });
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    const ladder = area.groundMap().ladders.get(0);
+    const below = g.pos;
+    const target = sim.v(ladder.x, 3.4, ladder.z);
+    const side = lookFrom(target.add(sim.v(7, 1.5, 6)), target, 7.5);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-raised-below.png");
+    try saveScene(renderer, &g, side, looks, area, "ladder-raised-side.png");
+    g.pos = ladder.endpoint(.top);
+    g.face = sim.v(-ladder.dx, 0, -ladder.dz);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-raised-top.png");
+    area.dropLadder(0);
+    _ = area.advanceLadders(arena.terrain.Ladder.drop_time / 2);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-dropping.png");
+    _ = area.advanceLadders(arena.terrain.Ladder.drop_time / 2);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-dropped-top.png");
+    g.pos = below;
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "ladder-dropped-below.png");
+    try saveScene(renderer, &g, side, looks, area, "ladder-dropped-side.png");
 }
 
 fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -291,7 +480,7 @@ fn stageLantern(g: *sim.Game, scene: LanternScene, area: *arena.Arena) !void {
             for (h.puddles.slice()) |*puddle| puddle.age = if (scene.stage == .fading) hazards.Puddle.life - 0.45 * hazards.Puddle.fade else 1;
         },
         .glinting, .falling, .hanging => {
-            h.hang(g.pos, sim.Game.thread_volley, .{ .pos = foe.pos, .radius = 2 }, area, g.luck.random());
+            g.hangThreads(foe, area);
             for (h.threads.slice()) |*thread| thread.age = switch (scene.stage) {
                 .glinting => 0.7,
                 .falling => hazards.Thread.glint + 0.75 * hazards.Thread.fall,
@@ -299,7 +488,7 @@ fn stageLantern(g: *sim.Game, scene: LanternScene, area: *arena.Arena) !void {
             };
         },
         .catching, .rooted, .releasing => {
-            h.hang(g.pos, sim.Game.thread_volley, .{ .pos = foe.pos, .radius = 2 }, area, g.luck.random());
+            g.hangThreads(foe, area);
             for (h.threads.slice()) |*thread| thread.age = 3;
             const frames = if (scene.stage == .catching) sim.ticksOf(0.06) else 30;
             for (0..frames) |i| g.update(.{ .attack = i == 26 }, area);
@@ -607,6 +796,7 @@ fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Aren
             .twinned_centipede => .{ 0.60, 5.4 },
             .mother_lantern => .{ 3.0, 9.6 },
             .larva => .{ 0.34, 2.1 },
+            .great_twinned_toad => .{ 1.5, 6.6 },
             .slime_half, .slime_quarter => unreachable,
         };
         g.pos = distant;
@@ -972,6 +1162,14 @@ fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font
     }
     session.panel.tab = .object;
     try session.shootFixture(renderer, viewer, font, area, "editor-group.png");
+
+    e.select(arch.id, false);
+    var cells = std.ArrayListUnmanaged(arena.terrain.CellId){};
+    defer cells.deinit(world.gpa);
+    var box = arena.terrain.Window.around(arch.x, arch.z, 3, 2).cells();
+    while (box.next()) |c| try cells.append(world.gpa, @intCast(c));
+    try e.selectCells(cells.items);
+    try session.shootFixture(renderer, viewer, font, area, "editor-terrain-selection.png");
 
     e.deselect();
     session.panel.favorites = true;
@@ -1809,7 +2007,7 @@ fn captureSpitter(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena
 
 fn captureGroundStains(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     const fx = @import("fx.zig");
-    const scale = @import("spine_spitter.zig").scale;
+    const spitter = @import("spine_spitter.zig");
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
     defer reloadFixture(renderer, area);
@@ -1821,11 +2019,11 @@ fn captureGroundStains(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         const angle = std.math.lerp(@as(f32, -1.1), 0.58, @as(f32, @floatFromInt(i)) / length);
         const pos = sim.v(2.5 * @sin(angle), 0, 1.1 - 2.5 * @cos(angle));
         const direction = sim.v(@cos(angle), 0, @sin(angle));
-        tail = g.fx.mucus(tail, pos, direction, scale, sim.tuning(.spine_spitter).fluid, g.time, area);
+        tail = g.fx.mucus(tail, pos, direction, spitter.scale, sim.tuning(.spine_spitter).fluid, g.time, area);
         g.fx.update(0.06, area);
         g.time += 0.06;
         if (i == length) {
-            g.foes[0] = .spawn(.spine_spitter, sim.offset(pos, direction, 0.70 * scale));
+            g.foes[0] = .spawn(.spine_spitter, sim.offset(pos, direction, spitter.trail_offset));
             g.foes[0].face = direction;
         }
     }
@@ -1971,6 +2169,7 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .regal_slime = "regal-slime-editor.png",
     .mother_lantern = "mother-lantern-editor.png",
     .larva = "larva-editor.png",
+    .great_twinned_toad = "great-twinned-toad-editor.png",
     .bird = "bird-editor.png",
     .rat = "rat-editor.png",
     .soul_bud = "crystal-bud-editor.png",
@@ -2067,8 +2266,8 @@ fn captureGenerators(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
         .{ .model = .flowers, .recipes = .{ .flowers = .{ .petal_shape = .rounded, .bloom_size = .large } } },
         .{ .model = .flowers, .recipes = .{ .flowers = .{ .petal_shape = .notched, .bloom_size = .large } } },
         .{ .model = .mother_lantern, .recipes = .{} },
-        .{ .model = .mother_lantern, .recipes = .{ .mother_lantern = .{ .neck = .craning, .head = .heavy, .antennae = .lush, .legs = .massive, .claws = .heavy, .tail = .ringed, .bulbs = .swollen, .slabs = .crushing, .wear = .ruined, .seed_variation = 7 } } },
-        .{ .model = .mother_lantern, .recipes = .{ .mother_lantern = .{ .neck = .short, .head = .narrow, .antennae = .sparse, .legs = .spindly, .claws = .slender, .tail = .gaunt, .bulbs = .smooth, .slabs = .sunken, .wear = .worn, .seed_variation = 3 } } },
+        .{ .model = .mother_lantern, .recipes = .{ .mother_lantern = .{ .neck = .craning, .head = .heavy, .antennae = .lush, .legs = .massive, .claws = .heavy, .tail = .ringed, .bulbs = .swollen, .wear = .ruined, .seed_variation = 7 } } },
+        .{ .model = .mother_lantern, .recipes = .{ .mother_lantern = .{ .neck = .short, .head = .narrow, .antennae = .sparse, .legs = .spindly, .claws = .slender, .tail = .gaunt, .bulbs = .smooth, .wear = .worn, .seed_variation = 3 } } },
     };
     var sheet = capture_image.Sheet.thumbnails(samples.len);
     defer sheet.deinit();

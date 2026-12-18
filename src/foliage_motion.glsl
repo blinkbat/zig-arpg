@@ -25,7 +25,8 @@ vec4 treadBendAt(vec3 stem, vec3 root) {
     }
     if (press <= 0.0) return vec4(0.0);
     vec2 toward = push / max(length(push), 0.001);
-    float turn = treadBend * press * stem.y / (stem.y + treadRoot);
+    float bend = treadBend * stem.y / (stem.y + treadRoot);
+    float turn = press * min(bend, treadTravel / length(stem));
     float ahead = dot(stem.xz, toward);
     float over = ahead * cos(turn) + stem.y * sin(turn) - ahead;
     float up = max(stem.y * cos(turn) - ahead * sin(turn), treadFloor * stem.y);

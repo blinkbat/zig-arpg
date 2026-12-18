@@ -101,7 +101,6 @@ pub const Discharge = struct {
             if (!targeting.eligible(foe) or d.struck(i)) continue;
             var bodies = foe.contacts();
             while (bodies.next()) |body| {
-                if (body.isCover()) continue;
                 const pos = body.pos;
                 const foot = pool.footing(pos, area) orelse continue;
                 const beside = calc.offsetXZ(foot, calc.dirXZ(pos, source), body.radius + 0.3);
@@ -222,7 +221,6 @@ fn contactWithin(foe: *const game.Foe, from: V, range: f32, aim: Aim, area: *are
     var bodies = foe.contacts();
     while (bodies.next()) |body| {
         if (aim == .locked and foe.lantern_motion != null and body.part != (if (aim.locked) game.Contact.Part.weak else .body)) continue;
-        if (foe.coveredContact(from, body)) continue;
         if (aim == .ahead and calc.dotXZ(aim.ahead.face, calc.dirXZ(aim.ahead.pos, body.pos)) < aim_cosine) continue;
         var contact = Contact.of(foe, body);
         contact.distance = distance3(from, contact.mark) - body.radius;

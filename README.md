@@ -8,6 +8,8 @@ Proprietary. All rights reserved. See LICENSE.
 
 Build and play with `.\run.cmd`, or launch the installed `zig-out/bin/wanderer.exe`. The build wrapper finds Zig in the sibling `.zigtoolchain` directory or on PATH.
 
+For playtesters, download the matching archive from **Actions → Check → Artifacts** after a merge to `main`. To build all three locally, run `.\playtest.cmd`. [Playtest builds and requirements](docs/VERIFY.md#playtest-builds)
+
 Choose **New Game** and a slot, then press a button to wake beside the shipwreck with a lantern and life and mana flasks. Look for your first sword in the nearby cave. Rest at a crystal to save and choose **Continue** to return there. Replacing an occupied slot overwrites it at your first crystal rest. [Character systems and saves](docs/SYSTEMS.md)
 
 | Action | Keyboard and mouse | Controller |
@@ -44,7 +46,7 @@ Movement sets your facing unless you aim or lock on. Lock-on holds briefly after
 
 Hold the heavy action to charge a bow shot or spell, then release to fire. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 
-Use ramps and ladders to change height, or walk off a ledge to drop. **Interact** mounts a ladder, then hold up or down to climb. Ponds block walking. Remembered terrain stays dim and unexplored ground fades to black.
+Use ramps and ladders to change height, or walk off a ledge to drop. **Interact** mounts a ladder, then hold up or down to climb. A raised ladder hangs out of reach until you drop it from the top with **Interact**. Ponds block walking. Remembered terrain stays dim and unexplored ground fades to black.
 
 **Interact** opens a chest, then collects its contents. It also collects ground loot, uses a cave entrance and rests at a crystal. From its marked bank, fell a bridge trunk with a melee strike or use **Interact** with a weapon equipped. Inspect a vine-covered door before cutting its vines with one sword hit.
 
@@ -59,8 +61,9 @@ Use **Interact** at the crystal bud where you died to recover your souls. A seco
 | Mud Golem | Give its sweep room and watch for a dash followed by a punch. Dodge the leaping slam, which breaks guard and parry. |
 | Spine Spitter | Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
+| [Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. Both mouths open before the tongues snap out. A deep crouch leads into a high leap and a diving slam. |
 | Larva | Flares its glowing shell and gapes before lunging to bite. |
-| Mother Lantern | Stays in her hole. The weapon that lights up strikes next. She cannot turn far from the stones that pin her. When she curls up and shuts her eyes, get behind a rock before the flash hurts and blinds you, then attack the fallen lantern as her brood crawls out. You can lock onto her body or tail tip at any time. Watch for spit if her web catches you. At half health she heaves, calls more larvae and drops sticky threads, and her flashes break cracked rocks. |
+| Mother Lantern | Turns to follow you from her burrow. The weapon that lights up strikes next. When she curls up and shuts her eyes, get behind a rock before the flash hurts and blinds you, then attack the fallen lantern as her brood crawls out. You can lock onto her body or tail tip at any time. Watch for spit if her web catches you. At half health she heaves, calls more larvae and drops sticky threads, and her flashes break cracked rocks. |
 
 ### Debug tools
 
@@ -72,7 +75,7 @@ For bug reports, point at a landmark with **Coordinates** enabled to read its ma
 
 ## Editor
 
-Open **Editor** from the title or game menu. Choose from **Units**, **Props**, **Decor**, **Ground** or **Interactables**, then click the floor to place the preview. Edit selected geometry, seeds or loot in **Object**.
+Open **Editor** from the title or game menu. Choose from **Units**, **Props**, **Decor**, **Ground** or **Interactables**, then click the floor to place the preview. **Props** holds everything that blocks movement and **Decor** everything underfoot. Edit selected geometry, seeds or loot in **Object**.
 
 | Task | Control |
 | --- | --- |
@@ -97,7 +100,9 @@ Open **Editor** from the title or game menu. Choose from **Units**, **Props**, *
 - **Favorites.** Right-click an object, choose **Add to Favorites** and name it. Pick it from the **Favorites** tab to place copies on any map. Right-click its row to rename or remove it. Confirming **Remove** keeps the copies already on the map. [Favorites](docs/MAP_EDITOR.md#favorites)
 - **Terrain.** In **Ground**, use **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. Set edges with **Stroke border**, open the shared material with **Preview & edit tile**, or resize with **Floor dimensions**. [Pond tools and drainage](docs/WATER.md#editing)
 - **Props and wildlife.** Place **Fish** in ponds, mount a **Wall torch** on a wall or pier and use **Fell from this end** to set a bridge's starting bank. [Placement rules and bridges](docs/MAP_EDITOR.md#placement)
-- **Fireflies and timed units.** Place **Fireflies** under **Decor**. Set **Spawn time** in **Object** for fireflies, foes, birds, rats and fish. [Spawn times](docs/MAP_EDITOR.md#spawn-times)
+- **Fireflies and timed units.** Place **Fireflies** under **Units**. Set **Spawn time** in **Object** for fireflies, foes, birds, rats and fish. [Spawn times](docs/MAP_EDITOR.md#spawn-times)
+- **Raised ladders.** Select a ladder and choose **Raise ladder** to hang it out of reach until a player drops it from the top. **Lower ladder** restores an ordinary one. [Placement rules](docs/MAP_EDITOR.md#placement)
+- **Fog doors.** Place a **Fog door** under **Interactables**. Right-click it and choose **Set boss** to link it to a boss on the map. [Fog doors](docs/MAP_EDITOR.md#fog-doors)
 - **Gates and loot.** Place an **Iron gate**, **Pickup** or **Chest** from **Interactables**, then right-click it to set its opening side or contents. [Placement rules](docs/MAP_EDITOR.md#placement)
 - **Materials.** **Look** edits selected instances. **Edit &lt;Model&gt; defaults** or I opens shared materials and any **Generator**. Trees, snags and flowers support per-object recipes. [Materials, recipes and undo](docs/MAP_EDITOR.md#materials-and-undo)
 - **Areas, caves and scripts.** Draw shared boundaries with **Ground → Area borders** to name areas and use them in triggers. Drag a border's points to reshape it, click a line to add a point and right-click a point to delete it. Place cave doors, vines and rectangular locations through **Ground**. Use **Script** for conversations and triggers. [Area borders](docs/MAP_EDITOR.md#area-borders) · [Cave travel](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers)

@@ -8,7 +8,7 @@ Read first: [Feeling and discovery](DISCOVERY.md), [AGENTS.md](../AGENTS.md), [F
 
 ## The fight (Agreed)
 
-She is anchored in one big hole and never leaves it. The slabs that pin her never move, so she twists between them and cannot turn far. The arena lies mostly in front of her. You can hurt her anywhere. Her tail ends in two glowing bulbs, the **lantern**, which are a weak point and take extra damage.
+She stays in one burrow and turns to follow you all the way around it. You can hurt her anywhere. Her tail ends in two glowing bulbs, the **lantern**, which are a weak point and take extra damage.
 
 The main loop: she swells the lantern, you get behind a rock, it bursts, and the tail drops soft to the floor. She lies spent for a few seconds, and her brood starts over the rim shortly after the lantern hits the ground. You can rush the bulbs or keep your distance and deal with the larvae.
 
@@ -22,7 +22,7 @@ The main loop: she swells the lantern, you get behind a rock, it bursts, and the
 | Tail stab | 1, 2 | The point rises high, crashes down for heavy damage and sticks in the ground, giving a small opening on the bulbs. |
 | Sticky threads | 2 | A few thick, wet strands drop from the ceiling and root you. |
 
-**Blinded.** The flash inflicts **Blinded**, a status ailment alongside poison and bleeding. It works through the same buildup bar, and one flash deals enough buildup to fill it. While it lasts, sight range is severely cut and black motes surround the hero. The visible world dims and loses much of its color. Brightness and color return with sight. A foe right beside you still shows, however large it is. Up close the flash also stuns briefly. After every flash, hit or miss, the tail goes soft and the room goes dark apart from the tail.
+**Blinded.** The flash inflicts **Blinded**, a status ailment alongside poison and bleeding. It works through the same buildup bar, and one flash deals enough buildup to fill it. While it lasts, sight range is severely cut and black motes surround the hero. The visible world dims and loses much of its color. Brightness and color return with sight. Even at her rim she is lost from sight. Up close the flash also stuns briefly. After every flash, hit or miss, the tail goes soft and the room goes dark apart from the tail.
 
 **Threads.** Any action is a struggle and shortens the root. The root also ends by itself. Goo dissolves threads. She never starts a flash while the hero is rooted.
 
@@ -40,18 +40,17 @@ Everything is glowworm or firefly themed: cold blue-green to green-white light. 
 
 - **Head:** about three times hero height. Upright insect head, concave brow, tapering chin, two large oval glowing eyes at the sides, two tall antennae with side barbs.
 - **Body:** roundish thorax over a pale, ringed, segmented body that rises from the hole. Head, pincers and tail have darker armor.
-- **Arms:** two jointed arms, each ending in a long scythe-like claw with a fine point.
+- **Arms:** two jointed arms, each ending in a long scythe-like claw with a fine point. The claws and feet darken toward their tips, keeping their own colors from the Look editor.
 - **Tail:** thick and segmented. It leaves the back of the hole, arches up like a scorpion's and comes down on one side. It narrows to two bulbs, one above the other, then a long thin point.
-- **Hole:** one hole with a ragged rim holds body, legs and tail. It is solid, and narrow enough that a sword reaches her from the edge.
-- **Legs:** four to six thin jointed legs hooked over the rim. They shift as she turns, brace before the sweep and go slack while the tail is soft. Hitting one counts as hitting the body.
-- **Slabs:** large collapsed rocks pin her back where she leaves the hole. One leg is trapped and the shell there is cracked, leaking faint light. This is why she is anchored, and it should look sad. Slabs are part of her model and block hits. They stay put when she turns and only tip a little as she strains.
+- **Burrow.** The body and tail rise from a single dark opening. A low lip of cracked earth slopes out into uneven fans of loose soil. You can walk up to the rim and reach her with a sword.
+- **Legs.** Six thin jointed legs step around the rim as she turns, brace before the sweep and go slack while the tail is soft. Hitting one counts as hitting the body.
 
-Fine cracks and low-contrast texture keep the eyes and lantern prominent. The **Shade variance** control gives fine adjustments at the low end and still reaches full strength. When a hit lights her shell, the slabs, loose rocks and stones embedded in her thorax keep their usual colors.
+Fine cracks and low-contrast texture keep the eyes and lantern prominent. The **Shade variance** control gives fine adjustments at the low end and still reaches full strength. The earth keeps its color when a hit lights her shell.
 
 **Behavior that sells it:**
 
-- Her thorax expands as she inhales. The head and tail follow a beat later. Shivers run from chest to chin and tail. At rest she sometimes strains, sags and dims. She trembles as the lantern swells and shudders again when it lands. Larvae huddle around the slabs before the fight.
-- In phase 2 she heaves and drops dust but never gets free.
+- Her thorax expands as she inhales. The head and tail follow a beat later. Shivers run from chest to chin and tail. At rest she sometimes strains, sags and dims. She trembles as the lantern swells and shudders again when it lands. Larvae huddle around the rim before the fight.
+- Her heave at half health kicks up dust along the rim.
 - Antennae sway at rest, then flare and brighten before a flash. Eyes always glow, and dim while the tail is soft.
 - On death her head lowers to the floor and the lantern pulses slower and slower until it goes out.
 
@@ -81,17 +80,15 @@ The owner judges difficulty by playing. Damage, reach and timing are in `Lantern
 | Brood | She heaves over the rim. | Larvae crawl out on your side one after another. Each hooks the rim, gapes, slips, hauls itself over and flops down. They cannot bite until they have shaken themselves off. |
 | Threads | She looks up. A glint runs down to a wet patch that stays visible as the threads fall. | The longest line reaches the patch and catches on touch. Each action press tugs the web and shortens the root. Rolling passes through. |
 
-- **Turning:** `turn_limit` caps her twist to each side of where she was placed, so the placement's rotation decides which way she guards. Lowered claws stay in the open ground between the side slabs.
+- **Turning.** Placement sets her starting direction. The burrow stays fixed as she turns to face the hero.
 - **Openings.** Heavy blows build stun gradually. The bar drains slowly while you back off, and each stun adds a little resistance. A stun drops the tail within reach and doubles damage to the body. The bonus for exposed bulbs stacks with stun damage.
 - **Lock-on.** Press V or click the left stick to switch between body and tail tip while locked on, even while webbed. The boss bar gives no instructions. The player discovers which parts can be targeted by trying the control. The marker, facing, arrows and spells follow your choice through attacks and recovery. You can aim at the raised lantern, but a melee swing still needs to reach it.
 - **Blood.** She bleeds a pale, luminous green that pools beside her wounds.
 - **Brood and spit.** Summoned larvae bite harder than roaming ones. Both kinds count toward the nearby limit. Her separate brood attack leaves room for more larvae on collapse. Her acid loses some color as it pools, with a bright rim around the burning area.
 - **Silk.** Strands share their opacity across neighboring pixels as the camera moves. Drops travel with the falling tip and slowly merge into it. The web shivers with each tug, independent of how long the fight has lasted.
-- **Slabs:** they stop weapons, arrows and spells. A blade sparks off once per swing and can still reach her on the way through.
 - **Attack choice.** She favors a ready flash. Each flash leaves room for her brood call or threads before the next one, and when both are ready she alternates them. Falling threads and a trapped hero delay the flash. If silk catches you, she favors a ready spit even at close range, provided she can see you. For regular attacks she usually avoids repeating her last choice. Stay within snapping distance and she favors quick snaps and one-twos, even back to back. Backing away resets that preference.
 - **Phase 2:** a heave at half health, then faster flashes, bigger waves, threads, and a tail that changes sides.
 - **Rocks.** Each phase 2 flash cracks the brittle rocks it lights. A rock still shelters you from the flash that breaks it. On the coast, two boulders break on the first flash and two on the second. The farthest one stays intact. Rocks mend when she gives up or the hero rests. [Setting it on a boulder](MAP_EDITOR.md#rocks)
-- **Crushed legs:** five legs lie flat under the slabs with only their ends out, twitching. The free legs shuffle but stay clear of the slabs.
 - **Sight:** her lantern shows her past night sight wherever a clear line reaches. Her charging lantern still lights the visible ground and casts rock shadows when you hide behind cover. Build her arena with rocks only, because the flash also treats ruins and trees as cover.
 
 ## Permanent kill (Deferred)

@@ -109,9 +109,8 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
             } else if (move == .stab and !aimed) effects.burst(.dust, m.mark, zero, 8, 0.7);
             if (move == .flash and f.timer == 0) m.lay = landing(f, m, prey.pos, area);
             if (move == .rouse and f.attackProgress() > 0.3 and @mod(f.timer, rouse_dust_interval) < tick) {
-                const stone = m.slab(f, random.uintLessThan(usize, lantern.slab_count));
-                effects.burst(.landing_dust, stone.pos, zero, 4, 0.8);
-                effects.burst(.stone_chip, stone.pos, zero, 2, 0.9);
+                const rim = calc.offsetXZ(f.pos, calc.heading(random.float(f32) * std.math.tau, 0), lantern.hole_radius);
+                effects.burst(.landing_dust, rim, zero, 4, 0.8);
             }
         },
         .stunned => m.pause = pause_range[1],
@@ -134,7 +133,6 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
         },
     }
     m.follow(f);
-    if (m.toil > 0 and m.key.beat == .rest and lantern.toils(m.clock - tick, m.clock)) shedDust(f, effects);
     out.quit = awake and f.state == .idle;
     if (f.state != .windup) return out;
     const move = f.lanternMove();
@@ -149,7 +147,8 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
             out.tremor = .{ .at = m.mark, .strength = 0.9 };
             effects.burstScaled(.landing_dust, m.mark, zero, 16, 1.2, 1.2);
             effects.burst(.stone_chip, m.mark, zero, 12, 1.4);
-            if (prey.vulnerable and distXZ(m.mark, prey.pos) <= stab_radius and combat.sameLevel(m.mark, prey.pos)) out.hit = hitFrom(f, prey);
+            if (prey.vulnerable and distXZ(m.mark, prey.pos) <= stab_radius and combat.sameLevel(m.mark, prey.pos) and
+                !combat.acrossMist(f.pos, prey.pos, area)) out.hit = hitFrom(f, prey);
         },
         .flash => {
             out.flash = f.timer == 0;
@@ -164,17 +163,13 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
             out.brood = broodRoom(f, peers, m.wave().call);
             effects.burstScaled(.landing_dust, f.pos, zero, 12, 1.2, 1.1);
         },
-        .threads => out.threads = f.timer == 0,
+        .threads => out.threads = f.timer == 0 and !combat.acrossMist(f.pos, prey.pos, area),
         .rouse => if (f.timer == 0) {
             out.tremor = .{ .at = f.pos, .strength = 1.3, .duration = 0.5 };
             effects.burstScaled(.landing_dust, f.pos, zero, 20, 1.5, 1.3);
         },
     }
     return out;
-}
-
-fn shedDust(f: *const Foe, effects: *fx.Effects) void {
-    for (0..lantern.slab_count) |i| effects.burst(.dust, f.lantern_motion.?.slab(f, i).pos, zero, 5, 0.6);
 }
 
 fn hitFrom(f: *const Foe, prey: Prey) foe_ai.Hit {
@@ -194,9 +189,7 @@ fn wake(f: *Foe, hero: V, area: *arena.Arena) void {
 }
 
 fn turn(f: *Foe, hero: V) void {
-    const rooted = f.lantern_motion.?.rooted;
-    const wanted = std.math.clamp(lantern.turnOf(calc.faceToward(f.pos, hero, f.face), rooted), -lantern.turn_limit, lantern.turn_limit);
-    f.face = calc.turnToward(f.face, rl.math.vector3RotateByAxisAngle(rooted, v(0, 1, 0), wanted), turn_rate * tick);
+    f.face = calc.turnToward(f.face, calc.faceToward(f.pos, hero, f.face), turn_rate * tick);
 }
 
 fn pursue(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random: std.Random) void {
@@ -206,7 +199,7 @@ fn pursue(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random: s
     if (foe_ai.tallyOutside(f, distance > foe_ai.leash_radius)) return m.rest(f);
     turn(f, hero);
     countDown(&m.pause);
-    if (m.pause > 0) return;
+    if (m.pause > 0 or combat.acrossMist(f.pos, hero, area)) return;
     const move: Move = if (!m.fury and 2 * @as(u16, f.hp) <= f.max_hp) .rouse else choose(f, prey, distance, peers, area, random) orelse return;
     if (move == .rouse) enrage(f, m);
     m.last = move;
@@ -278,7 +271,8 @@ fn finishesBeforeFlash(f: *const Foe, move: Move) bool {
 
 fn markAhead(f: *const Foe, move: Move, hero: V) V {
     const blow = Lantern.blows.get(move);
-    const at = calc.offsetXZ(f.pos, calc.faceToward(f.pos, hero, f.face), std.math.clamp(distXZ(f.pos, hero), blow.near, blow.reach));
+    const aim = calc.faceToward(f.pos, hero, f.face);
+    const at = calc.offsetXZ(f.pos, aim, std.math.clamp(distXZ(f.pos, hero), blow.near, blow.reach));
     return v(at.x, f.pos.y, at.z);
 }
 
@@ -287,12 +281,14 @@ fn clawCrosses(f: *const Foe, before: *const lantern.Rig, prey: Prey) bool {
     const m = &f.lantern_motion.?;
     if (distXZ(f.pos, prey.pos) > f.attack().reach + prey.radius) return false;
     const side = m.clawIndex();
+    const previous = before.armCurve(side);
+    const current = m.rig.armCurve(side);
     const samples = 12;
     var last: ?V = null;
     for (0..samples) |i| {
         const t = std.math.lerp(-1.0, 1.0, @as(f32, @floatFromInt(i)) / (samples - 1));
-        const from = m.world(f, before.reachAlong(side, t));
-        const to = m.world(f, m.rig.reachAlong(side, t));
+        const from = m.world(f, previous.reachAlong(t));
+        const to = m.world(f, current.reachAlong(t));
         if (clawTouches(from, to, prey)) return true;
         if (last) |near| if (clawTouches(near, to, prey)) return true;
         last = to;
@@ -323,7 +319,6 @@ pub fn clearLanding(f: *const Foe, m: *const Lantern, lay: f32, hero: V, area: *
         const at = v(world.x, f.pos.y, world.z);
         if (!area.fitsAt(at, bulb.radius)) return false;
         if (distXZ(at, hero) < bulb.radius + arena.actor_radius) return false;
-        if (m.slabNear(f, at, bulb.radius)) return false;
     }
     return true;
 }

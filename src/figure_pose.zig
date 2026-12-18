@@ -429,6 +429,7 @@ pub const FoePose = union(game.FoeFamily) {
     twinned_centipede: centipede.Pose,
     mother_lantern: mother_lantern.Pose,
     larva: larva.Pose,
+    great_twinned_toad: @import("great_twinned_toad.zig").Pose,
 
     pub fn bounds(p: FoePose) paper.Bounds {
         return switch (p) {
@@ -439,7 +440,7 @@ pub const FoePose = union(game.FoeFamily) {
     pub fn meshLook(p: FoePose, look: FoeLook) FoeLook {
         return switch (p) {
             .bloat => .{},
-            .spine_spitter, .mother_lantern, .larva => .{ .flash = look.flash },
+            .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
@@ -455,6 +456,7 @@ pub const FoePose = union(game.FoeFamily) {
             .twinned_centipede => |pose| centipede.dress(pose, flash, tell, body),
             .mother_lantern => |pose| mother_lantern.dress(pose, flash, body),
             .larva => |pose| larva.dress(pose, flash, body),
+            .great_twinned_toad => |pose| @import("great_twinned_toad.zig").dress(pose, flash, body),
             .slime => |pose| slime.dress(pose, flash, tell, body, membrane),
         }
     }

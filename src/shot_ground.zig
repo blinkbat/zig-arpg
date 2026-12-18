@@ -338,13 +338,13 @@ fn saveWake(renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area
 
 fn captureShallowEdges(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
     const terrain = arena.terrain;
-    inline for (.{ terrain.WaterKind.clear, terrain.WaterKind.murkwater }, .{ "/shallows-edges.png", "/murkwater-edges.png" }) |kind, name| {
+    inline for (.{ terrain.WaterKind.clear, terrain.WaterKind.murkwater }, .{ "/shallows-edges", "/murkwater-edges" }) |kind, name| {
         var map = world.World{ .start = .{ .x = -4.25, .z = 2.75 } };
         defer map.deinit();
         for (&map.terrain.levels, &map.terrain.water, 0..) |*level, *water, c| {
             const x, const z = terrain.center(c);
             if (x > 3.5 and @abs(z) < 3) level.* = 1;
-            if (@abs(z) > 1.5 or x < -3 or x > 3.5) continue;
+            if (@abs(z) > 1.5 or x < -3 or x > 5) continue;
             if (x > -0.5 and x < 2) {
                 level.* = -1;
                 water.* = kind.store(0);
@@ -353,7 +353,8 @@ fn captureShallowEdges(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
         g.time = 7.3;
-        try saveScene(renderer, &g, lookFrom(sim.v(-1.5, 10, 10), sim.v(0.5, -0.5, 0), 7), looks, area, folder ++ name);
+        try saveScene(renderer, &g, lookFrom(sim.v(-1.5, 10, 10), sim.v(0.5, -0.5, 0), 7), looks, area, folder ++ name ++ ".png");
+        try saveScene(renderer, &g, lookFrom(sim.v(-3, 9, 7), sim.v(3.5, 1.2, 0), 4), looks, area, folder ++ name ++ "-ledge.png");
     }
 }
 

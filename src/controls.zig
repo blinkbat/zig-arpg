@@ -325,6 +325,20 @@ pub const MenuInput = struct {
     pub fn backRequested(input: MenuInput) bool {
         return input.back or input.pause;
     }
+
+    pub fn editorList(input: MenuInput) MenuInput {
+        return input.withArrows(anyPressed, anyDown);
+    }
+
+    fn withArrows(input: MenuInput, pressed: anytype, held: anytype) MenuInput {
+        var menu = input;
+        inline for (.{ "up", "down" }) |d| {
+            const arrows = direction_keys.arrow(@field(direction_keys, d));
+            @field(menu, d) = @field(input, d) or pressed(arrows);
+            @field(menu, d ++ "_held") = @field(input, d ++ "_held") or held(arrows);
+        }
+        return menu;
+    }
 };
 
 pub const Frame = struct {
@@ -541,7 +555,7 @@ pub const directions = .{ "up", "down", "left", "right" };
 fn desktopDirections(m: *MenuInput, editing: bool, pressed: anytype, down: anytype) void {
     inline for (directions) |d| {
         const bound = @field(direction_keys, d);
-        const keys = if (editing) direction_keys.arrow(bound) else bound;
+        const keys: Keys = if (editing) &.{} else bound;
         @field(m, d) = pressed(keys);
         @field(m, d ++ "_held") = down(keys);
     }
@@ -933,20 +947,22 @@ test "menu stick navigation requires a fresh tilt and controller buttons use pre
     try std.testing.expectEqual(rl.GamepadButton.middle_right, Button.Start.raylibButton());
 }
 
-test "editor pan letters cannot add or suppress menu edges" {
+test "editor directions stay with the camera until a list takes the arrows" {
     const Keyboard = struct {
         fn pressed(keys: Keys) bool {
-            return std.mem.indexOfScalar(rl.KeyboardKey, keys, .w) != null;
+            return std.mem.indexOfScalar(rl.KeyboardKey, keys, .w) != null or std.mem.indexOfScalar(rl.KeyboardKey, keys, .up) != null;
         }
         fn down(keys: Keys) bool {
-            return pressed(keys) or std.mem.indexOfScalar(rl.KeyboardKey, keys, .up) != null;
+            return pressed(keys);
         }
     };
     var desktop = Frame{};
     desktopDirections(&desktop.menu, false, Keyboard.pressed, Keyboard.down);
     try std.testing.expect(desktop.menu.up and desktop.menu.up_held);
     desktopDirections(&desktop.menu, true, Keyboard.pressed, Keyboard.down);
-    try std.testing.expect(!desktop.menu.up and desktop.menu.up_held);
+    try std.testing.expect(!desktop.menu.up and !desktop.menu.up_held);
+    const list = desktop.menu.withArrows(Keyboard.pressed, Keyboard.down);
+    try std.testing.expect(list.up and list.up_held and !list.down);
     var c = Controls{};
     const combined = c.combine(desktop, .{ .menu = .{ .up = true } });
     try std.testing.expect(combined.menu.up);

@@ -72,6 +72,10 @@ pub const Visibility = struct {
     pixel: f32 = 0,
     gobs: [hazards.Hazards.gob_capacity]Lit = undefined,
     puddles: [hazards.Hazards.puddle_capacity]Lit = undefined,
+    threads: [hazards.Hazards.thread_capacity]u24 = undefined,
+    bonds: u24 = 0,
+    breaches: std.StaticBitSet(arena.max_props) = .initEmpty(),
+    cracks: [arena.max_props]u24 = undefined,
 
     pub fn prepare(g: *const game.Game, fade: ?*const vision.TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) Visibility {
         var result = Visibility{};
@@ -83,6 +87,13 @@ pub const Visibility = struct {
             .shown = shownAt(g, puddle.pos, puddle.shown(), fade, area),
             .color = puddleTone(area.cuts().dyed(puddle.fitting, .lantern_bulbs, looks)),
         };
+        for (g.hazards.threads.constSlice(), 0..) |thread, i| result.threads[i] = area.cuts().dyed(thread.fitting, .lantern_bulbs, looks);
+        if (g.hazards.held > 0) result.bonds = area.cuts().dyed(g.hazards.held_fitting, .lantern_bulbs, looks);
+        for (area.dropBoulders(), 0..) |*rock, i| {
+            if (breach(rock) == 0) continue;
+            result.breaches.set(i);
+            result.cracks[i] = area.cuts().dyed(rock.crack_fitting, .lantern_bulbs, looks);
+        }
         return result;
     }
 };
@@ -131,21 +142,22 @@ const Ink = struct {
 
 pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const Visibility, area: *arena.Arena, forward: V, region: ?*const Region) void {
     const h = &g.hazards;
-    const breaching = for (area.dropBoulders()) |*boulder| {
-        if (breach(boulder) > 0) break true;
-    } else false;
-    if (!breaching and h.gobs.len + h.puddles.len + h.threads.len == 0 and h.held == 0) return;
+    if (visibility.breaches.count() == 0 and h.gobs.len + h.puddles.len + h.threads.len == 0 and h.held == 0) return;
     canvas.texCoord(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow);
     defer canvas.texCoord(0, 0);
-    const ink = Ink{ .color = actors.goo, .pixel = visibility.pixel, .forward = forward, .across = effects_art.facing(forward).x };
-    if (breaching) for (area.dropBoulders(), actors.boulderPoses()) |*boulder, pose| {
+    var ink = Ink{ .color = 0, .pixel = visibility.pixel, .forward = forward, .across = effects_art.facing(forward).x };
+    var breaches = visibility.breaches.iterator(.{});
+    while (breaches.next()) |i| {
+        const boulder = &area.dropBoulders()[i];
+        const pose = actors.boulderPoses()[i];
         const heat = breach(boulder) * pose.opacity;
         const box = boulder.prop.box;
         if (heat == 0 or !effects_art.reachesRegion(region, .{ .center = v(box.x, 0.5 * (box.bottom + box.top), box.z), .radius = 1.6 * (box.top - box.bottom) })) continue;
+        ink.color = visibility.cracks[i];
         for (0..scenery.fissuresShown(boulder.brittle, boulder.cracks)) |line| {
             scenery.fissure(boulder.seed, boulder.round, line, BreachSink{ .placing = boulder.placing, .model = pose.transform.?, .heat = heat, .ink = ink });
         }
-    };
+    }
     var pool = ink;
     pool.acid = puddleTone(ink.acid);
     inline for (.{ .surface, .steam }) |pass| {
@@ -160,16 +172,17 @@ pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const V
         const at = gob.pos();
         const lit = visibility.gobs[i];
         if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = at, .radius = 1.6 })) continue;
-        var spit = ink;
-        spit.color = lit.color;
-        drawGob(gob, lit.shown, spit);
+        ink.color = lit.color;
+        drawGob(gob, lit.shown, ink);
     }
-    for (h.threads.constSlice()) |thread| {
+    for (h.threads.constSlice(), 0..) |thread, i| {
         const tall = 0.5 * strand_top;
         if (!effects_art.reachesRegion(region, .{ .center = thread.pos.add(v(0, tall, 0)), .radius = tall + 0.6 })) continue;
         const shown = effects_art.visibleOpacity(g, thread.pos, thread.shown(), actors.fade, area);
+        ink.color = visibility.threads[i];
         if (shown > 0) drawThread(thread, g.time, shown, ink, area);
     }
+    ink.color = visibility.bonds;
     if (h.held > 0) drawBonds(h, g.pos, g.time, ink);
 }
 
@@ -186,7 +199,7 @@ const BreachSink = struct {
 
     pub fn seam(s: BreachSink, piece: scenery.Seam) void {
         for ([_]struct { spread: f32, level: f32, alpha: f32 }{ .{ .spread = 2.6, .level = 0.6, .alpha = 0.4 }, .{ .spread = 1.2, .level = 1, .alpha = 1 } }, 1..) |glow, layer| {
-            var q = piece.quad(glow.spread, (1 + 0.6 * f(layer)) * scenery.fissure_lift);
+            var q = piece.cover(glow.spread, 0.008 * f(layer));
             for (&q) |*p| p.* = rl.math.vector3Transform(s.placing.apply(p.*), s.model);
             const color = s.ink.at(glow.level, glow.alpha * s.heat);
             canvas.quad(q[0], q[1], q[2], q[3], color);
@@ -703,15 +716,19 @@ test "a tug moves the holding lines smoothly even late in the fight" {
     }
 }
 
-test "each lantern's spit and fading puddle keep her own bulb color" {
-    var map = @import("world.zig").World{};
-    defer map.deinit();
+fn pairedLanterns(map: *@import("world.zig").World) !void {
     for ([_]u8{ 24, 180 }, 0..) |red, i| {
         _ = try map.add(.{ .kind = .mother_lantern, .x = if (i == 0) -5 else 5, .z = -7 });
         const bulbs = map.placements.items[i].tailoring.at(.lantern_bulbs);
         bulbs.set.insert(.red);
         bulbs.values.red = red;
     }
+}
+
+test "each lantern's spit and fading puddle keep her own bulb color" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    try pairedLanterns(&map);
     const area = try @import("game_fixture.zig").loadedArena(&map);
     defer area.destroy();
     var g = game.Game.fresh(area);
@@ -740,6 +757,50 @@ test "each lantern's spit and fading puddle keep her own bulb color" {
             if (light.color == puddleTone(color)) break;
         } else return error.MissingPuddleColor;
     }
+}
+
+test "silk, fading bonds and parked rock cracks keep the casting lantern's bulb color" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    try pairedLanterns(&map);
+    _ = try map.add(.{ .kind = .boulder, .x = -5, .z = -2, .brittle = 2 });
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    const looks = wardrobe.Looks{};
+    var colors: [2]u24 = undefined;
+    for (g.foes[0..2], &colors) |*mother, *color| {
+        color.* = lantern.Look.of(&looks, area.cuts(), mother.fitting).glow;
+        g.pos = v(mother.pos.x, 0, 2);
+        mother.windUpLantern(.threads);
+        mother.timer = 0;
+        g.advanceFoe(mother, area);
+    }
+    try std.testing.expect(colors[0] != colors[1]);
+    g.crackRocks(&g.foes[0], area);
+    g.clearFoes();
+    const h = &g.hazards;
+    try std.testing.expectEqual(2 * game.Game.thread_volley, h.threads.len);
+    const target = hazards.Target{ .pos = h.threads.constSlice()[0].pos, .radius = arena.actor_radius, .dodging = false, .vulnerable = true };
+    for (0..game.ticksOf(1.8)) |_| _ = h.step(target, area, &g.fx);
+    try std.testing.expect(h.rooted());
+    h.tear();
+    _ = h.step(null, area, &g.fx);
+    try std.testing.expect(h.held > 0 and h.held < 1);
+    const shown = Visibility.prepare(&g, null, area, &looks);
+    for (0..h.threads.len) |i| try std.testing.expectEqual(colors[i / game.Game.thread_volley], shown.threads[i]);
+    try std.testing.expectEqual(colors[0], shown.bonds);
+    try std.testing.expect(shown.breaches.isSet(0));
+    try std.testing.expectEqual(colors[0], shown.cracks[0]);
+
+    const progress = area.layoutProgress();
+    _ = try @import("lighting.zig").Renderer.loadPlayableMap(null, &map, .{ .progress = &progress }, area);
+    const restored = Visibility.prepare(&g, null, area, &looks);
+    try std.testing.expect(restored.breaches.isSet(0));
+    try std.testing.expectEqual(colors[0], restored.cracks[0]);
+    area.resetBoulders();
+    try std.testing.expectEqualDeep(wardrobe.Fitting{}, area.dropBoulders()[0].crack_fitting);
 }
 
 test "puddles and gobs shed light only while they show, and within the light budget" {

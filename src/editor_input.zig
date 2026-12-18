@@ -63,15 +63,10 @@ pub const Input = struct {
         return typed;
     }
 
-    pub fn sample(camera: rl.Camera3D, filter: @import("retro.zig").Settings, frame: controls.Frame, size: rl.Vector2, over_ui: bool, arrows_taken: bool, dt: f32) Input {
+    pub fn sample(camera: rl.Camera3D, filter: @import("retro.zig").Settings, frame: controls.Frame, size: rl.Vector2, over_ui: bool, dt: f32) Input {
         const ctrl = controls.ctrlDown();
         const shift = controls.shiftDown();
         const dirs = controls.direction_keys;
-        const pan = struct {
-            fn keys(all: []const rl.KeyboardKey, letters_only: bool) []const rl.KeyboardKey {
-                return if (letters_only) dirs.letter(all) else all;
-            }
-        }.keys;
         return .{
             .camera = camera,
             .filter = filter,
@@ -91,8 +86,8 @@ pub const Input = struct {
             .ctrl = ctrl,
             .alt = controls.altDown(),
             .pan = if (ctrl) .{ .x = 0, .y = 0 } else .{
-                .x = controls.keyAxis(pan(dirs.right, arrows_taken), pan(dirs.left, arrows_taken)),
-                .y = controls.keyAxis(pan(dirs.up, arrows_taken), pan(dirs.down, arrows_taken)),
+                .x = controls.keyAxis(dirs.right, dirs.left),
+                .y = controls.keyAxis(dirs.up, dirs.down),
             },
             .keys = sampleKeys(ctrl, shift),
             .escape = rl.isKeyPressed(controls.bindings.pause.key),

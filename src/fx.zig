@@ -9,6 +9,15 @@ const zero = v(0, 0, 0);
 
 pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, shock, blind_mote };
 
+pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
+    const ground = area.groundMap();
+    const kind = ground.waterKindAt(at.x, at.z) orelse return false;
+    const surface = ground.top(at.x, at.z);
+    if (!arena.terrain.underSurface(at, surface)) return false;
+    effects.splash(v(at.x, arena.floor_y + surface, at.z), kind, count, power);
+    return true;
+}
+
 pub fn particleColor(base: rl.Color, remaining: f32) rl.Color {
     const life = std.math.clamp(remaining, 0, 1);
     var color = base;

@@ -6,6 +6,8 @@ A `.world` file stores terrain, placements, areas and scripts. [Editor controls]
 
 The palette shows what the next click will place. **Object** describes the selection, which can stay selected while another tool is armed. Choosing a brush, water, area borders or floor dimensions clears the selection and opens **Object**. The hints over the map follow the active tool. Move over the selection to see which transforms the wheel can change.
 
+A drag box also selects the terrain cells it covers, outlined on the ground. Copy and paste carry their height, water, cover and border, even when the box contains no objects. A paste snaps to the cell grid and undoes in one step. Pasting unchanged terrain alone keeps your redo history. Right-click the selection and choose **Objects only** to drop the terrain from it.
+
 Click anywhere in a pencil field to edit text or in a chevron field to choose a value. A thick border and caret show where typing goes. Paired arrows step through options. In **Script**, switches apply immediately and can be undone.
 
 In **Open map**, choosing a row opens the file. In **Set destination**, **Drop on location** and **Script**, the list opens at the current value. The green row follows navigation and a side mark identifies the current value. Canceling a list keeps that value. Destination and location choices update a draft until you select **Apply**. Canceling **Rename map file** returns to the unfinished map title.
@@ -50,15 +52,30 @@ Successful placement rolls a new ghost through `jitter.bounds`. A refused click 
 
 `Ground.seat` includes draft for floating props. Fish and floating debris require water at the cursor, including on flooded ramps. Draining a pond preserves fish records and seats floating debris on the bed. The cover brush paints the bed. Grounded crates and barrels block movement. Low planks and floating debris allow passage. Ruin movement and sight use posed height sections, while strikes test posed stones. Tilt updates solid collision bounds, and sight samples boulders at eye height.
 
-Under **Decor → Mushrooms**, place clusters, puffballs, shelf fungus, broadcaps, bellcaps or tablecaps. The three larger kinds block movement at the main stem. **Scale** changes the size, **Seed** changes the shape, and **Look** adjusts the caps, gills and stalks. Open the [Mushroom grove fixture](../worlds/test_mushrooms.world) to see the set together.
+Under **Decor → Mushrooms**, place clusters, puffballs or shelf fungus. Broadcaps, bellcaps and tablecaps block movement at the main stem, so they sit under **Props → Mushrooms**. Debris splits the same way: crates and barrels under **Props**, planks and floating debris under **Decor**. **Scale** changes the size, **Seed** changes the shape, and **Look** adjusts the caps, gills and stalks. Open the [Mushroom grove fixture](../worlds/test_mushrooms.world) to see the set together.
 
 Place `trunk_bridge` or `snag_bridge` in its landed position. Its `w` and `d` are span length and width. `fellFromFar=1` puts the upright trunk at the yaw-facing end. **Fell from this end** changes the starting bank. Players can fell the trunk from that bank with a melee strike or **Interact**. The editor and game share bank and deck checks. The deck supports walking on landing, including during the visual rebound. [Bridge geometry](../src/bridge.zig)
+
+A ladder with `raised=1` hangs `Ladder.hang_rise` above its foot, out of reach from below. **Interact** at the top drops it, and it slides down over `Ladder.drop_time`. Until it lands, neither the hero nor foes can climb or route over it. **Raise ladder** and **Lower ladder** in **Object** or the right-click menu toggle the field. A dropped ladder stays down on return visits and in checkpoints. Raised ladders bake into their own ground sheet at the foot and draw lifted through the model transform. [Ladder state](../src/terrain.zig) · [Ladder art](../src/ground_art.zig)
 
 An `iron_gate` opens from opposite its yaw direction. The editor arrow and the latch show the opening side. **Reverse opening side** turns it 180 degrees. The pointed grille slides up between the fixed posts. A raised gate allows travel both ways and stays raised on return visits and in checkpoints. Legacy square stone gateways still load.
 
 Other editor arrows show bridge fall direction, boulder destinations and the hero's starting facing.
 
 Right-click a placed pickup for **Set items** or a chest for **Set contents**, or use the **Object** panel. One prop can mix Cracked Souls, equipment and Arrows.
+
+### Fog doors
+
+Place **Interactables → Fog door** across a level opening. A fog door is only its mist, with no frame. Leave room to step through on both sides. Turn it with **Yaw**, and size it with **Half width** (`w`) and **Height** (`top`). Right-click it, choose **Set boss**, then pick a Mother Lantern by her position and select **Apply**. Choose **None** to unlink it. Deleting a boss clears her links. Copying a door and its boss together links the new pair.
+
+The mist blocks sight, movement and attacks in both directions. **Interact** walks through from either side. The hero is protected during the crossing and briefly afterward, even from lingering burns. Crossing seals all doors linked to that boss until she dies. The mist then fades and leaves the opening clear. When foes return after resting or rising, the mist returns too. An unlinked door never seals. For a timed boss, the door waits for her to spawn before offering passage.
+
+The door and the boss share a map-local `boss` number. Each number identifies one boss and can appear on several doors. For example,
+
+```text
+at: fog_door 0 0 90 w=1.7 top=2.4 boss=1
+at: mother_lantern 8 0 boss=1
+```
 
 ### Favorites
 
@@ -88,6 +105,8 @@ A changed placement hides its baked range and draws a cached specimen. `grove.li
 
 Boughs and snag prongs start with a closed ring centered on the posed trunk. Each ring shares its joint’s wind motion, so twig bases follow their parent bough and leaves follow their attachment points along the stem.
 
+Footsteps fold ground plants around their roots. Each point can travel only a fixed distance under pressure, so tall stems bend through a smaller angle than short blades. Wind still moves them independently. [Foliage motion](../src/foliage.zig)
+
 Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse the material cuts while the loaded arena and the map's material overrides match. Editor bakes skip pursuit routing. Terrain caches use the ground build serial. `Arena.sightRevision` tracks layout and trunk recipes. Ground cover IDs map to `wardrobe.Part` names in the ground texture. [Arena loads and sight](../src/arena.zig) · [Lighting](../src/lighting.zig)
 
 Editor transforms and terrain sculpting reuse the shader's map upload while the ordered opaque blocks, landed boulders and gate lintels match. The renderer still checks fire data and updates the ground textures. Play packs the trunks and eye-height sections that stand on the base floor. [Editor layout refresh](../src/editor_view.zig) · [Shader map packing](../src/lighting_map.zig)
@@ -96,7 +115,9 @@ F5 and both **Play from here** actions flush edits, validate the start against a
 
 ## Materials and undo
 
-**Look** edits selected objects of the lead model. Isolation edits shared defaults. Placements store explicit overrides such as `leaves.red=120` or `crown=weeping`. **Use the default** clears a part's overrides. Step past the last generator option to restore the shared recipe for that row. Mother Lantern has a Generator for her shared shape, and each placement can still override her part colors. A model with more parts than fit in tabs steps through them in one row. In isolation, M cycles models, Tab cycles parts and the Generator, C or right stick click switches material panels, and G or LB enables slider editing. [Generator recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
+**Look** edits selected objects of the lead model. Isolation edits shared defaults. Placements store explicit overrides such as `leaves.red=120` or `crown=weeping`. **Use the default** clears a part's overrides. Step past the last generator option to restore the shared recipe for that row. Mother Lantern has a Generator for her shared shape, and each placement can still override her part colors. A model with more parts than fit in tabs steps through them in one row. In isolation, M cycles models, Tab cycles parts and the Generator, C or right stick click switches material panels, and LB enables slider editing with the left stick. WASD and the arrows always pan the map or orbit the isolated model; panels never take them. [Generator recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
+
+Under **Units**, [Great Twinned Toad](GREAT_TWINNED_TOAD.md#static-model-in-the-editor) places a field boss. In **Look → Generator**, pick a preview pose and adjust the shape. Select **Lash** to see both tongues. During play he stays calm until struck.
 
 Select a chest, pickup, crystal, iron gate, cave door, ladder or bridge to edit its Look. Under **Interactables**, **Crystal bud** opens shared defaults for buds that grow on death. Adjust the crystal, stalk and petals, or motes in the preview.
 

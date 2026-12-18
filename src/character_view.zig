@@ -254,6 +254,7 @@ const Purchase = struct {
         buying.opacity = calc.approach(buying.opacity, if (buying.closing) 0 else 1, fade, fade);
         if (buying.closing) return false;
         var chosen = input.confirm;
+        if (input.left or input.right or input.up or input.down) buying.choice = calc.cycle(Choice, buying.choice, true);
         for (choices) |choice| if (pressed(input, mouse, Purchase.button(p, choice))) {
             buying.choice = choice;
             chosen = true;
@@ -261,8 +262,6 @@ const Purchase = struct {
         if (input.backRequested()) {
             buying.choice = .cancel;
             chosen = true;
-        } else if (input.left or input.right or input.up or input.down) {
-            buying.choice = calc.cycle(Choice, buying.choice, true);
         }
         buying.closing = chosen;
         return chosen and buying.choice == .allocate and g.allocatePassive(buying.id);
@@ -653,8 +652,8 @@ pub const State = struct {
                 const item = loadout.item(hand, slot);
                 hud.label(font, item.name(), p.right(), p.y + 138, 32, 0, ivory);
                 if (item != .empty) hud.label(font, if (item.twoHanded()) "Two-handed" else "One-handed", p.right(), p.y + 187, 21, 0, dim);
-                if (item.scaling()) |attr| {
-                    const scaling = std.fmt.bufPrintZ(&buf, "Scales with {s}", .{attributeName(attr)}) catch unreachable;
+                if (item.attack()) |attack| {
+                    const scaling = std.fmt.bufPrintZ(&buf, "Scales with {s}", .{attributeName(attack.scaling)}) catch unreachable;
                     hud.label(font, scaling, p.right(), p.y + 225, 21, 0, dim);
                 } else if (item == .buckler) hud.label(font, "Guard and parry", p.right(), p.y + 225, 21, 0, dim);
                 const current = loadout.slot(hand) == slot;
@@ -1053,6 +1052,10 @@ test "inspecting a gem is free and confirming spends souls only at a crystal" {
     _ = s.update(&g, .{ .menu = .{ .mouse_pressed = true }, .pointer = p.node(s.lens, .strength) }, size, &.{}, hud.ui_fade);
     try std.testing.expectEqual(rules.NodeId.strength, s.focus);
     const confirm: controls.Frame = .{ .menu = .{ .confirm = true } };
+    var purchase = Purchase.open(.strength, &g);
+    const cancel = Purchase.button(p, .cancel);
+    try std.testing.expect(!purchase.step(&g, .{ .mouse_pressed = true, .right = true }, v(cancel.x + 1, cancel.y + 1), p, 1));
+    try std.testing.expect(purchase.closing and !g.traveler.passives.has(.strength) and g.traveler.souls == 2 * price);
     for ([_]controls.MenuInput{ .{ .back = true }, .{ .right = true } }) |refusal| {
         _ = s.update(&g, confirm, size, &.{}, hud.ui_fade);
         _ = s.update(&g, .{ .menu = refusal }, size, &.{}, hud.ui_fade / 2);

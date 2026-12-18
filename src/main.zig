@@ -671,6 +671,7 @@ test {
     _ = @import("passive_nodes.zig");
     _ = @import("passive_board.zig");
     _ = @import("save_slots.zig");
+    _ = @import("saved_slots.zig");
     _ = @import("save_preview.zig");
     _ = @import("character_view.zig");
     _ = @import("ground_art.zig");
@@ -702,6 +703,8 @@ test {
     _ = @import("golem.zig");
     _ = @import("spine_spitter.zig");
     _ = @import("twinned_centipede.zig");
+    _ = @import("great_twinned_toad.zig");
+    _ = @import("toad_test.zig");
     _ = @import("mother_lantern.zig");
     _ = @import("larva.zig");
     _ = @import("mother_lantern_ai.zig");

@@ -1,6 +1,8 @@
 const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
+const Foe = @import("foe.zig").Foe;
+const foliage = @import("foliage.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const world = @import("world.zig");
@@ -9,14 +11,16 @@ const wardrobe = @import("wardrobe.zig");
 
 const V = rl.Vector3;
 const v = V.init;
-const gl = rl.gl;
 pub const reach: f32 = 1.25;
 pub const grow_time: f32 = 0.45;
 const fade_time: f32 = 0.32;
 pub const recovery_time: f32 = 0.53;
 const glow = wardrobe.Part.bud_motes.color();
-const stalk: u24 = 0x42694c;
-const gem_center = v(0.09, 0.99, 0);
+const clearance: f32 = 0.78;
+const height: f32 = 1.92;
+const calyx = v(0.04, 1.06, -0.03);
+const tip = v(0.18, height, -0.09);
+const zero = v(0, 0, 0);
 
 pub const Look = struct {
     crystal: wardrobe.ColorLook,
@@ -37,6 +41,7 @@ pub const Bud = struct {
     souls: u16,
     map: ?world.Name = null,
     born: f32 = 0,
+    waiting: bool = false,
 
     pub fn isOn(b: Bud, map: ?world.Name) bool {
         const name = b.map orelse return map == null;
@@ -63,123 +68,177 @@ pub const Fade = struct {
     }
 };
 
-pub fn seat(area: *const arena.Arena, target: V) ?V {
-    const surface = area.walkingPoint(target);
-    if (area.fitsAt(surface, arena.actor_radius)) return surface;
-    return area.playtestStartNear(surface);
+fn clearOfFoes(foes: []const Foe, pos: V) bool {
+    for (foes) |*foe| {
+        if (foe.hp == 0) continue;
+        const margin = if (foe.tune().anchored) clearance + reach else clearance;
+        var bodies = foe.placementContacts();
+        while (bodies.next()) |body| {
+            const span = body.span orelse [2]f32{ 0, @import("masonry.zig").body_height };
+            if (body.pos.y >= pos.y + height or body.pos.y + span[1] <= pos.y) continue;
+            const distance = margin + body.radius;
+            if (calc.distSquaredXZ(pos, body.pos) < distance * distance) return false;
+        }
+    }
+    return true;
 }
 
-const Model = struct {
+pub fn seat(area: *const arena.Arena, foes: []const Foe, target: V) ?V {
+    const surface = area.walkingPoint(target);
+    const spot = if (area.fitsAt(surface, arena.actor_radius)) surface else area.playtestStart(surface);
+    if (spot) |p| if (clearOfFoes(foes, p)) return p;
+    return area.nearestGroundWhere(surface, foes, clearOfFoes);
+}
+
+pub const Pose = struct {
     foot: V,
-    scale: f32,
+    growth: f32,
     opacity: f32,
-    look: wardrobe.ColorLook,
 
-    fn point(m: Model, p: V) V {
-        return m.foot.add(p.scale(m.scale));
+    fn scale(p: Pose) f32 {
+        return 0.45 + 0.55 * p.growth;
     }
 
-    pub fn tri(m: Model, a: V, b: V, c: V, color: u24) void {
-        const normal = paper.triNormal(a, b, c).normalize();
-        const light = 0.76 + 0.24 * @abs(normal.dotProduct(v(-0.48, 0.79, 0.38)));
-        const tint = m.look.apply(paper.tint(wardrobe.hexColor(color, 255), light)).fade(m.opacity);
-        for ([_]V{ a, b, c }) |p| paper.colorVertex(m.point(p), tint);
+    pub fn center(p: Pose) V {
+        return p.foot.add(calyx.lerp(tip, 0.5).scale(p.scale()));
     }
 
-    pub fn quad(m: Model, a: V, b: V, c: V, d: V, color: u24) void {
-        m.tri(a, b, c, color);
-        m.tri(a, c, d, color);
+    pub fn append(p: Pose, mesh: *paper.Mesh, look: Look) void {
+        if (p.opacity <= 0) return;
+        var model = Model{ .pose = p, .mesh = mesh, .look = look.stem };
+        drawPlant(model);
+        model.look = look.crystal;
+        drawGem(model);
+    }
+
+    pub fn drawGlow(p: Pose, camera: rl.Camera3D, time: f32, look: Look) void {
+        const effects = @import("effects_art.zig");
+        const forward = @import("render_target.zig").cameraForward(camera);
+        const frame = effects.facing(forward);
+        const at = p.center();
+        const radius = p.scale() * pulse(time);
+        const aura = look.crystal.apply(wardrobe.hexColor(0x35baff, 255));
+        const haze = p.foot.add(v(0, 0.61 * p.scale(), 0));
+        effects.paintHalo(haze, frame.x.scale(0.64 * radius), frame.y.scale(0.83 * radius), aura.fade(0.18 * p.opacity), forward, null);
+        effects.paintHalo(at, frame.x.scale(0.75 * radius), frame.y.scale(0.85 * radius), aura.fade(0.32 * p.opacity), forward, null);
+        effects.paintHalo(at, frame.x.scale(0.44 * radius), frame.y.scale(0.56 * radius), look.motes.fade(0.36 * p.opacity), forward, null);
+        const motes = paper.Motes{
+            .count = 10,
+            .base_radius = 0.25 * p.scale(),
+            .spread = 0.24,
+            .rise = 1.24 * p.scale(),
+            .drop = 0.105,
+            .curl = 1.9,
+            .width = 0.021,
+            .shrink = 0.48,
+            .tip = 0.002,
+            .fade_in = 0.20,
+            .color = look.motes,
+        };
+        motes.draw(at, at.y - 0.57 * p.scale(), time * 0.48, 0, p.opacity);
     }
 };
 
-fn drawPlant(m: Model) void {
-    const stem = [_]V{
-        v(-0.27, 0.015, 0.20), v(-0.33, 0.07, 0.02), v(-0.17, 0.13, -0.14),
-        v(0.08, 0.14, -0.14),  v(0.24, 0.19, 0.03),  v(0.15, 0.27, 0.16),
-        v(-0.05, 0.34, 0.12),  v(-0.21, 0.51, 0),    v(-0.14, 0.73, -0.025),
-    };
-    var rings: [stem.len][5]V = undefined;
-    for (&rings, stem, 0..) |*ring, node, i| {
-        const before = stem[i -| 1];
-        const after = stem[@min(i + 1, stem.len - 1)];
-        const frame = paper.basis(after.subtract(before).normalize(), v(0, 0, 1), null);
-        const radius = 0.065 - 0.003 * @as(f32, @floatFromInt(i));
-        ring.* = paper.section(5, node, frame.x, frame.y, radius, radius);
+pub fn pulse(time: f32) f32 {
+    return 1 + 0.09 * @sin(2.3 * time);
+}
+
+const Model = struct {
+    pose: Pose,
+    mesh: *paper.Mesh,
+    look: wardrobe.ColorLook,
+    flexible: bool = false,
+
+    pub fn tri(m: Model, a: V, b: V, c: V, color: u24) void {
+        const normal = paper.triNormal(a, b, c).normalize();
+        const light = 0.84 + 0.16 * @abs(normal.dotProduct(v(-0.48, 0.79, 0.38)));
+        const tint = m.look.apply(paper.tint(wardrobe.hexColor(color, 255), light)).fade(m.pose.opacity);
+        var vertices: [3]paper.Vertex = undefined;
+        for (&vertices, [_]V{ a, b, c }) |*vertex, local| {
+            const offset = local.scale(m.pose.scale());
+            vertex.* = .{
+                .p = m.pose.foot.add(offset),
+                .c = tint,
+                .uv = .init(wardrobe.bandOffset(wardrobe.eye_glow_band), wardrobe.own_glow),
+                .arm = if (m.flexible) foliage.standingArm(offset, 0.52) else 0,
+                .stem = if (m.flexible) foliage.stemFrom(zero, offset) else @splat(0),
+            };
+        }
+        m.mesh.appendVertices(&vertices);
     }
-    for (rings[0 .. rings.len - 1], rings[1..]) |*a, *b| paper.join(m, a, b, stalk);
-    paper.fan(m, stem[0], &rings[0], stalk);
-    paper.fan(m, stem[stem.len - 1], &rings[rings.len - 1], stalk);
-    const leaves = [_]struct { from: V, to: V, width: f32 }{
-        .{ .from = stem[1], .to = v(-0.68, 0.16, -0.01), .width = 0.095 },
-        .{ .from = stem[4], .to = v(0.48, 0.51, 0.09), .width = 0.085 },
-        .{ .from = stem[6], .to = v(0.10, 0.46, 0.40), .width = 0.095 },
-        .{ .from = stem[8], .to = v(-0.62, 0.94, 0.10), .width = 0.15 },
-        .{ .from = stem[8], .to = v(-0.32, 1.02, -0.34), .width = 0.13 },
-        .{ .from = stem[8], .to = v(0.30, 0.70, 0.30), .width = 0.14 },
-    };
-    for (leaves) |leaf| {
-        const side = calc.leftXZ(calc.dirXZ(leaf.from, leaf.to)).scale(leaf.width);
-        const middle = leaf.from.lerp(leaf.to, 0.53);
-        const ridge = middle.add(v(0, 0.048, 0));
-        m.quad(leaf.from, middle.add(side), leaf.to, ridge, wardrobe.Part.bud_stem.pigment());
-        m.quad(leaf.from, ridge, leaf.to, middle.subtract(side), 0x497952);
+};
+
+fn blade(m: Model, root: V, bend: V, end: V, width: f32, base: u24, edge: u24) void {
+    const side = calc.leftXZ(calc.dirXZ(root, end)).scale(width);
+    const middle = bend.lerp(root.lerp(end, 0.5), 0.24);
+    const fold = middle.add(v(0, width * 0.57, 0));
+    const neck = bend.lerp(end, 0.54);
+    const ridge = neck.add(v(0, width * 0.32, 0));
+    for ([_]f32{ -1, 1 }) |sign| {
+        const rim = middle.add(side.scale(sign));
+        const corner = neck.add(side.scale(0.72 * sign));
+        const tone: f32 = if (sign < 0) 0.79 else 1;
+        const midtone = wardrobe.blendHex(base, edge, 0.46);
+        const vein = fold.lerp(rim, 0.12);
+        m.tri(root, rim, vein, paper.tintHex(base, tone));
+        m.tri(root, vein, fold, midtone);
+        m.tri(rim, corner, vein, paper.tintHex(midtone, tone));
+        m.tri(vein, corner, ridge, paper.tintHex(wardrobe.blendHex(base, edge, 0.81), tone));
+        m.tri(fold, vein, ridge, edge);
+        m.tri(ridge, corner, end, paper.tintHex(edge, tone));
+    }
+}
+
+fn drawPlant(m: Model) void {
+    const stem = [_]V{ zero, v(-0.12, 0.27, 0.03), v(-0.16, 0.54, 0.05), v(-0.09, 0.8, 0.04), calyx };
+    const widths = [_]f32{ 0.11, 0.075, 0.062, 0.07, 0.115 };
+    var last = paper.ring(6, stem[0], widths[0], widths[0]);
+    for (stem[1..], widths[1..], 0..) |node, r, i| {
+        const ring = paper.ring(6, node, r, r);
+        paper.join(m, &last, &ring, if (i < 2) 0x369fff else 0x6de6ff);
+        last = ring;
+    }
+
+    var leaves = m;
+    leaves.flexible = true;
+    for (0..7) |i| {
+        const t: f32 = @floatFromInt(i);
+        const ray = paper.circlePoint(zero, 1, t * std.math.tau / 7 + 0.13);
+        const lift = 0.15 + 0.13 * @sin(t * 2.8);
+        const bend = ray.scale(0.37).add(v(0, 0.23 + lift, 0));
+        const end = ray.scale(0.72 + 0.06 * @cos(t * 2)).add(v(0, 0.1 + lift, 0));
+        blade(leaves, stem[0], bend, end, 0.15, 0x176af6, 0x7effff);
+    }
+    blade(m, stem[1], v(0.37, 0.51, 0.10), v(0.72, 0.96, 0.02), 0.22, 0x1b82ff, 0x8bffff);
+    blade(m, stem[2], v(-0.48, 0.68, 0.14), v(-0.74, 1.17, 0.03), 0.21, 0x288bff, 0x96ffff);
+    blade(m, stem[2], v(-0.09, 0.63, -0.36), v(-0.26, 0.91, -0.65), 0.15, 0x206ded, 0x65eaff);
+    for (0..6) |i| {
+        const t: f32 = @floatFromInt(i);
+        const ray = paper.circlePoint(zero, 1, t * std.math.tau / 6 + 0.24);
+        const bend = calyx.add(ray.scale(0.25)).add(v(0, 0.09, 0));
+        const span = (0.42 + 0.06 * @sin(t * 3.6)) * m.pose.growth;
+        const end = calyx.add(ray.scale(span)).add(v(0, 0.31 + 0.11 * @cos(t * 3.1), 0));
+        blade(m, stem[3], bend, end, 0.14, 0x136ff4, 0x90fcff);
     }
 }
 
 fn drawGem(m: Model) void {
-    const foot = v(-0.14, 0.71, -0.025);
-    const tip = v(0.29, 1.28, -0.09);
-    const along = tip.subtract(foot).normalize();
-    const side = v(along.y, -along.x, 0).normalize();
-    const across = along.crossProduct(side);
-    const lower = paper.section(5, foot.lerp(tip, 0.25), side, across, 0.128, 0.104);
-    const upper = paper.section(5, foot.lerp(tip, 0.80), side, across, 0.147, 0.117);
-    const sides = [_]u24{ 0xafe6ff, 0x4289d8, 0x244985, wardrobe.Part.bud_crystal.pigment(), 0xd5f5ff };
-    for (sides, 0..) |color, i| {
-        const j = (i + 1) % sides.len;
-        m.tri(foot, lower[j], lower[i], color);
-        m.quad(lower[i], lower[j], upper[j], upper[i], color);
-        m.tri(upper[i], upper[j], tip, paper.tintHex(color, 1.2));
+    const lower = paper.ringFrom(6, calyx.lerp(tip, 0.31), 0.235, 0.21, 0.05);
+    const upper = paper.ringFrom(6, calyx.lerp(tip, 0.65), 0.195, 0.18, 0.28);
+    const colors = [_]u24{ 0x60cfff, 0xebffff, 0x359bff, 0x8ceaff, 0xd6ffff, 0x478fff };
+    for (colors, 0..) |color, i| {
+        const j = (i + 1) % colors.len;
+        m.tri(calyx, lower[j], lower[i], wardrobe.blendHex(0x1855df, color, 0.35));
+        m.tri(lower[i], lower[j], upper[i], color);
+        m.tri(upper[i], lower[j], upper[j], wardrobe.blendHex(color, 0xefffff, 0.48));
+        m.tri(upper[i], upper[j], tip, if (i % 2 == 0) 0xc1fbff else 0xffffff);
     }
-}
-
-fn modelScale(growth: f32) f32 {
-    return 0.45 + 0.55 * growth;
-}
-
-pub fn drawModel(pos: V, growth: f32, opacity: f32, look: Look) void {
-    var model = Model{ .foot = pos, .scale = modelScale(growth), .opacity = opacity, .look = look.stem };
-    gl.rlBegin(gl.rl_triangles);
-    defer gl.rlEnd();
-    drawPlant(model);
-    model.look = look.crystal;
-    drawGem(model);
-}
-
-const motes = paper.Motes{
-    .count = 8,
-    .base_radius = 0.23,
-    .spread = 0.19,
-    .rise = 0.85,
-    .drop = 0.11,
-    .curl = 1.6,
-    .width = 0.014,
-    .shrink = 0.48,
-    .tip = 0.002,
-    .fade_in = 0.20,
-    .color = glow,
-};
-
-pub fn drawMotes(pos: V, time: f32, opacity: f32, color: rl.Color) void {
-    var shown = motes;
-    shown.color = color;
-    shown.draw(pos.add(gem_center), pos.y + 0.63, time * 0.65, 0, opacity * 0.82);
 }
 
 pub fn drawRecovery(fade: Fade, time: f32, hero: V, opacity: f32, color: rl.Color) void {
     const age = (time - fade.removed) / recovery_time;
     if (!fade.recovered or age <= 0 or age >= 1 or opacity <= 0) return;
-    const start = fade.pos.add(gem_center.scale(modelScale(fade.growth)));
+    const start = (Pose{ .foot = fade.pos, .growth = fade.growth, .opacity = opacity }).center();
     const end = hero.add(v(0, 1.03, 0));
     for (0..9) |i| {
         const index: f32 = @floatFromInt(i);
@@ -192,6 +251,45 @@ pub fn drawRecovery(fade: Fade, time: f32, hero: V, opacity: f32, color: rl.Colo
         const thread = v(@cos(curl) * spread, 0.55 * calc.arch(t) + @sin(curl) * spread, @sin(curl) * spread);
         paper.glowShells(start.lerp(end, t).add(thread), &.{ 0.032, 0.075 }, &.{ 0.96, 0.21 }, 1, color, opacity * life);
     }
+}
+
+test "a bud clears the far end of a buried centipede and hatching larvae" {
+    var map = try world.parse(@import("game_fixture.zig").burrow_yard);
+    defer map.deinit();
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    var worm = Foe.fromSpawn(area.spawns()[0]);
+    worm.initMotion(area);
+    const end = worm.centipede_motion.?.body[0];
+    try std.testing.expect(worm.buried());
+    const pos = seat(area, &.{worm}, end).?;
+    for (worm.centipede_motion.?.body) |part| try std.testing.expect(calc.distXZ(pos, part) >= clearance + worm.tune().girth);
+    var larva = Foe.spawn(.larva, end);
+    larva.hatch = 1;
+    try std.testing.expect(!clearOfFoes(&.{larva}, end));
+    larva.hp = 0;
+    try std.testing.expectEqual(end, seat(area, &.{larva}, end).?);
+}
+
+test "a crystal bud is rooted, hero sized and within its placement clearance" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    const pose = Pose{ .foot = v(1, 2, -1), .growth = 1, .opacity = 1 };
+    pose.append(&mesh, .of(&.{}));
+    var high: f32 = 0;
+    var low: f32 = 10;
+    var leaves = false;
+    for (mesh.vertices.items) |vertex| {
+        high = @max(high, vertex.p.y - pose.foot.y);
+        low = @min(low, vertex.p.y - pose.foot.y);
+        try std.testing.expect(calc.distXZ(pose.foot, vertex.p) <= clearance + 0.001);
+        if (vertex.arm > 0) {
+            leaves = true;
+            try std.testing.expect(vertex.stem[1] > 0);
+        }
+    }
+    try std.testing.expect(leaves and low == 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.83), high, 0.12);
 }
 
 test "a soul bud fades in and its last visible size fades out" {
