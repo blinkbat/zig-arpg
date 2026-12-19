@@ -155,9 +155,7 @@ pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const V
         const box = boulder.prop.box;
         if (heat == 0 or !effects_art.reachesRegion(region, .{ .center = v(box.x, 0.5 * (box.bottom + box.top), box.z), .radius = 1.6 * (box.top - box.bottom) })) continue;
         ink.color = visibility.cracks[i];
-        for (0..scenery.fissuresShown(boulder.brittle, boulder.cracks)) |line| {
-            scenery.fissure(boulder.seed, boulder.round, line, BreachSink{ .placing = boulder.placing, .model = pose.transform.?, .heat = heat, .ink = ink });
-        }
+        scenery.crackedBoulder(boulder.seed, boulder.round, scenery.fissuresShown(boulder.brittle, boulder.cracks), BreachSink{ .placing = boulder.placing, .model = pose.transform.?, .heat = heat, .ink = ink });
     }
     var pool = ink;
     pool.acid = puddleTone(ink.acid);
@@ -198,13 +196,12 @@ const BreachSink = struct {
     heat: f32,
     ink: Ink,
 
-    pub fn seam(s: BreachSink, piece: scenery.Seam) void {
-        for ([_]struct { spread: f32, level: f32, alpha: f32 }{ .{ .spread = 2.6, .level = 0.6, .alpha = 0.4 }, .{ .spread = 1.2, .level = 1, .alpha = 1 } }, 1..) |glow, layer| {
-            var q = piece.cover(glow.spread, 0.008 * f(layer));
-            for (&q) |*p| p.* = rl.math.vector3Transform(s.placing.apply(p.*), s.model);
-            const color = s.ink.at(glow.level, glow.alpha * s.heat);
-            canvas.quad(q[0], q[1], q[2], q[3], color);
-        }
+    pub fn face(_: BreachSink, _: wardrobe.Part, _: V, _: V, _: V, _: Color) void {}
+
+    pub fn seam(s: BreachSink, a: V, b: V, c: V, d: V) void {
+        var q = [_]V{ a, b, c, d };
+        for (&q) |*p| p.* = rl.math.vector3Transform(s.placing.apply(p.*), s.model);
+        canvas.quad(q[0], q[1], q[2], q[3], s.ink.at(1, s.heat));
     }
 };
 

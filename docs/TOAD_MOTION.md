@@ -23,13 +23,15 @@ Read each row left to right. The camera follows the body to keep the limbs in vi
 
 ## What changes between moves
 
+**Turning.** Before a bound or on the way home, he turns in place with short alternating steps. One webbed foot and the opposite hand lift together while the other pair holds the ground. The steps settle as he lines up or crouches to jump.
+
 **Chase.** A short push carries him through a low bound. His feet sweep back close together and tuck in early. The knees come forward as the hands reach down. Watch the hand plant just before the webbed feet come down.
 
 ![A pursuit bound at play zoom. The webbed feet point forward at the start, trail the hips in the middle and fold forward at the catch.](../concept-art/great-twinned-toad-bound.png)
 
-**Dive.** The longer push and high arc give the player time to see the legs unfold. He keeps following the hero as he gathers his feet. His landing point stops moving as he tips into the dive. The hang, steering and heavy impact exaggerate the animal's movement for combat. The catch and the rebound belong to one hit.
+**Dive.** The longer push and high arc give the player time to see the legs unfold. On the first leap he picks his landing point before the peak. He keeps traveling toward that spot as his feet gather. On the faster second leap he aims afresh and commits during the hang. Each landing can hit once. The rebound is harmless.
 
-**Twin lash.** The wide rear feet anchor him. His chest draws back as the mouths open, then surges forward. Both tongues stretch out, ripple on the return and briefly bunch at the lips. One head gets a tighter aim on each attack. Each keeps its own error as it follows the hero. The tips commit when the tongues snap out.
+**Twin lash.** The wide rear feet anchor him. His chest draws back as the mouths open, then surges forward. One head gets a tighter aim on each attack. Each keeps its own error as it follows the hero up to the snap. From half health the extended tongues wriggle and can steer a little again. The snap and wriggle share one hit. The tongues ripple on the harmless return and briefly bunch at the lips.
 
 ## References to keep beside the rig
 

@@ -410,7 +410,9 @@ test "bulb bonuses stack with stun damage" {
     defer p.close();
     const f = p.boss();
     const Case = struct { move: ?Move = null, scale: f32, stunned: bool = false };
-    for ([_]Case{ .{ .scale = 1 }, .{ .move = .stab, .scale = 1.75 }, .{ .move = .flash, .scale = 2.5 }, .{ .stunned = true, .scale = 1.75 } }) |case| {
+    const stuck = foe_model.Lantern.stuck_damage;
+    const soft = foe_model.Lantern.soft_damage;
+    for ([_]Case{ .{ .scale = 1 }, .{ .move = .stab, .scale = stuck }, .{ .move = .flash, .scale = soft }, .{ .stunned = true, .scale = stuck } }) |case| {
         f.hp = f.max_hp;
         p.face(p.at(0, 3.4));
         f.state = .idle;
@@ -643,7 +645,7 @@ test "Mother Lantern keeps most of a half-filled stun bar through a short retrea
     for (0..ticksOf(foe_model.pressure_time) - 1) |_| boss.settleStun();
     try std.testing.expectEqual(0.5, boss.stunLevel());
     for (0..ticksOf(2)) |_| boss.settleStun();
-    try std.testing.expectApproxEqAbs(@as(f32, 0.34), boss.stunLevel(), 0.003);
+    try std.testing.expectApproxEqAbs(0.5 - 2 * boss.tune().stun_drain, boss.stunLevel(), 0.003);
 }
 
 test "a stun that stops the flash makes her wait before charging it again" {
@@ -745,6 +747,41 @@ test "after her flash lands there is an opening before the brood, which a stun d
     try std.testing.expectEqual(@as(usize, 0), brood(&p.g));
     p.g.advanceFoe(f, p.area);
     try std.testing.expectEqual(@as(usize, f.lantern_motion.?.wave().flash), brood(&p.g));
+}
+
+test "Mother Lantern can chain flashes at range until the hero closes in" {
+    for ([_]bool{ false, true }) |fury| {
+        var p: Pit = undefined;
+        try p.open(pit);
+        defer p.close();
+        const f = p.boss();
+        const m = &f.lantern_motion.?;
+        m.fury = fury;
+        p.face(p.at(0, lantern_ai.wake_range + 0.1));
+        p.attack(.flash);
+        for ([_]bool{ false, true }) |close| {
+            while (f.state == .recover) p.g.advanceFoe(f, p.area);
+            try std.testing.expectApproxEqAbs(m.blow(.flash).cooldown - m.blow(.flash).recover, f.lanternRecharge(.flash), 2 * tick);
+            if (close) p.g.pos = p.at(0, lantern_ai.wake_range);
+            for (0..ticksOf(m.pause) + 1) |_| {
+                p.g.advanceFoe(f, p.area);
+                if (f.state == .windup) break;
+            }
+            try std.testing.expectEqual(foe_model.FoeState.windup, f.state);
+            try std.testing.expectEqual(!close, f.lanternMove() == .flash);
+            if (close) {
+                p.g.pos = p.at(0, lantern_ai.wake_range + 0.1);
+                while (f.lanternRecharge(.flash) > tick) {
+                    p.g.advanceFoe(f, p.area);
+                    try std.testing.expect(f.state != .windup or f.lanternMove() != .flash);
+                }
+                break;
+            }
+            try std.testing.expectEqual(m.blow(.flash).tell, f.timer);
+            while (f.state == .windup) p.g.advanceFoe(f, p.area);
+            try std.testing.expectEqual(lantern.flash_recover, f.timer);
+        }
+    }
 }
 
 test "between flashes she has time to call her brood, and threads never crowd it out" {

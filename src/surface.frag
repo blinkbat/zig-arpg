@@ -17,6 +17,7 @@ uniform vec4 glowBounds;
 uniform int fireflyCount;
 uniform vec4 fireflyBounds;
 uniform int wakeCount;
+uniform int locationCount;
 uniform vec3 ambientColor;
 uniform float daylight;
 uniform vec3 fogColor;
@@ -121,11 +122,14 @@ float sightPower(float d, float reach) {
     return smoothstep(0.0, falloffFraction * reach, reach - d);
 }
 
+vec4 locationLight(vec2 point, bool sightOnly);
+
 float sightRange(vec2 at, bool testFireObstacles) {
     float d = distance(at, sightCircle.xy);
     float power = sightPower(d, sightCircle.z);
     if (power < 1.0 && sightCircle.z < dayReach) {
         float limit = sightPower(d, dayReach) * clamp((sightCircle.z - blindReach) / (lanternReach - blindReach), 0.0, 1.0);
+        if (locationCount > 0 && limit > power) power = max(power, limit * locationLight(at, true).a);
         ivec2 run = tileFires(at);
         for (int k = run.x; k < run.x + run.y; ++k) {
             vec2 fire = brazierAt(binnedEntry(k)).xz;
@@ -550,7 +554,7 @@ const int shoreRidges = 3;
 const float ridgeSpacing = 0.3, ridgeSpeed = 0.05, ridgeWidth = 0.045, ridgeFoam = 0.3;
 const float waterAbsorption = 0.55;
 // Tuned per kind as (clear, murkwater); thinner water clears toward the waterline, so all water meets ground flush.
-const vec2 thinning = vec2(0.8, 0.62), shoreOpacity = vec2(0.78, 0.995);
+const vec2 thinning = vec2(0.8, 0.7), shoreOpacity = vec2(0.78, 0.995);
 const vec2 waveScale = vec2(1.0, 0.0), reflectionGain = vec2(0.85, 0.50), mirror = vec2(0.28, 0.32);
 const float murkOpacity = 0.985, murkPatchOpacity = 0.995;
 
@@ -563,7 +567,7 @@ vec3 keepMurkGreen(vec3 color, float opacity) {
     float luma = dot(color, gradeLuma);
     vec2 redBlue = min(color.rb, luma * vec2(0.93, 0.74));
     float green = color.g + dot(color.rb - redBlue, gradeLuma.rb / gradeLuma.g);
-    float tint = smoothstep(0.0, 0.43, opacity) * (1.0 - smoothstep(0.55, 0.92, luma));
+    float tint = smoothstep(0.1, 0.75, opacity) * (1.0 - smoothstep(0.55, 0.92, luma));
     return mix(color, vec3(redBlue.x, green, redBlue.y), tint);
 }
 
@@ -992,6 +996,48 @@ bool insideLightBounds(vec4 bounds) {
     return all(greaterThanEqual(position.xz, bounds.xy)) && all(lessThanEqual(position.xz, bounds.zw));
 }
 
+vec4 locationLight(vec2 point, bool sightOnly) {
+    float sight = 0.0;
+    vec3 sum = vec3(0.0);
+    int nextBase = 0;
+    for (int i = 0; i < locationCount; ++i) {
+        int base = nextBase;
+        vec3 shape = texelFetch(mapData, ivec2(base + 2, locationRow), 0).xyz;
+        int count = int(shape.y);
+        nextBase = base + locationStride + (count + 1) / 2;
+        if (sightOnly && shape.z == 0.0) continue;
+        vec4 box = texelFetch(mapData, ivec2(base, locationRow), 0);
+        vec2 d = abs(point - box.xy) * box.zw;
+        float edge = max(d.x, d.y);
+        if (edge >= 1.0) continue;
+        vec4 tint = texelFetch(mapData, ivec2(base + 1, locationRow), 0);
+        if (count > 0) {
+            vec2 p = (point - box.xy) * box.zw;
+            vec4 pair = texelFetch(mapData, ivec2(nextBase - 1, locationRow), 0);
+            vec2 a = (count % 2 == 0) ? pair.zw : pair.xy;
+            bool inside = false;
+            float nearest = 1.0;
+            for (int j = 0; j < count; ++j) {
+                if (j % 2 == 0) pair = texelFetch(mapData, ivec2(base + locationStride + j / 2, locationRow), 0);
+                vec2 b = (j % 2 == 0) ? pair.xy : pair.zw;
+                vec2 ab = b - a;
+                vec2 ap = p - a;
+                vec2 delta = ap - ab * clamp(dot(ap, ab) / dot(ab, ab), 0.0, 1.0);
+                nearest = min(nearest, dot(delta, delta));
+                if ((a.y > p.y) != (b.y > p.y) && (ab.x * ap.y > ab.y * ap.x) == (ab.y > 0.0)) inside = !inside;
+                a = b;
+            }
+            if (!inside) continue;
+            edge = 1.0 - sqrt(nearest);
+        }
+        float radius = mix(edge, max(edge, length(d)), shape.x);
+        float coverage = 1.0 - smoothstep(1.0 - max(0.01, tint.a), 1.0, radius);
+        sight = max(sight, shape.z * coverage);
+        sum += tint.rgb * coverage;
+    }
+    return vec4(sum / (1.0 + 0.5 * max(sum.r, max(sum.g, sum.b))), sight);
+}
+
 float diffusePower(vec4 light, vec3 n, float reach, out float d2) {
     vec3 delta = light.xyz - position;
     d2 = dot(delta, delta);
@@ -1071,7 +1117,7 @@ void shade() {
         shore = rimDistance(position.xz, depth);
         shoreWidth = fwidth(shore);
     }
-    bool plant = terrainPass && !wallFog && !stone && !landform && part >= 0 && partTraits[part].plant;
+    bool plant = terrainPass && !wallFog && !stone && !landform && part >= 0 && partPlant(part);
     bool portrait = portraitCrystal.w > 0.0;
     if (portrait && !mirrorPass && !water) {
         vec3 seat = vec3(sightCircle.x, portraitCrystal.y, sightCircle.y);
@@ -1264,6 +1310,7 @@ void shade() {
     float fill = 1.0 - 0.40 * shadowed * smoothstep(0.0, 0.34, directColor.r);
     float focus = submerged > 0.0 ?causticFocus(fogAt, submerged) : 1.0;
     vec3 lighting = ambientColor * mix(0.48, 1.0, overhead) * fill + directColor * incidence * visibility * focus;
+    if (locationCount > 0) lighting += locationLight(position.xz, false).rgb * mix(0.48, 1.0, overhead);
     vec3 flash = lightning.w * vec3(1.03, 1.16, 1.42);
     float strike = max(dot(n, lightning.xyz), 0.0);
     float strikeVisibility = 0.0;

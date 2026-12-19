@@ -563,7 +563,7 @@ test "twinned centipede splashes in clear and murky shallows while tunneling and
             if (phase == .under) {
                 try std.testing.expect(distXZ(initial, f.centipedeHead().pos) > arena.touch_eps);
                 travel_drops = drops;
-                try std.testing.expectEqual(@as(usize, 6), travel_drops);
+                try std.testing.expectEqual(@as(usize, centipede_ai.burrow_drops), travel_drops);
             } else {
                 try std.testing.expectEqual(centipede.Burrow.rising, c.burrow);
                 try std.testing.expect(drops > travel_drops);

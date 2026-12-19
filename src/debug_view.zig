@@ -25,7 +25,7 @@ const Geometry = struct {
 
     fn bound(g: Geometry, p: world.Placement) pick.Bound {
         if (g.editor) |e| return e.bound(p);
-        return pick.placementBound(g.ground.seat(p));
+        return pick.groundedBound(p, g.ground);
     }
 };
 
@@ -157,7 +157,7 @@ fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []con
     const size = @import("render_target.zig").windowPixels();
     const editor_view = editor_ui.view(size);
     const in_view = rl.checkCollisionPointRec(pointer, rl.Rectangle.init(0, 0, size.x, size.y)) and
-        (mode != .editor or editor_ui.inViewport(editor_view, editor_view.toView(pointer).x));
+        (mode != .editor or editor_ui.inViewport(editor_view, editor_view.toView(pointer)));
     const ray = if (in_view) settings.rayAt(camera, pointer, size) else null;
     var target_buf: [160]u8 = undefined;
     const target: [:0]const u8 = if (ray) |r|

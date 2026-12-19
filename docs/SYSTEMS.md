@@ -28,7 +28,7 @@ With a wand in the left hand, tap to cast Arc or hold until it is ready to charg
 
 Running, attacks, dodges and blocks spend stamina. Recovery pauses after exertion and slows during guard. If you try an action you cannot afford, try to sprint while exhausted, or run out of stamina trying to block a hit, recovery starts right away. A successful parry restores stamina. Flasks restore life or mana when you finish drinking. A stagger or any action you can afford interrupts the drink and preserves the charge. Arrows carry through rests and death.
 
-Mold Slime hits and centipede bites give a large dose of poison or bleed buildup. Each bloat gas pulse deals damage and adds poison buildup. Standing in murkwater shallows gradually builds up poison. Filling a meter starts the corresponding health drain. Partial buildup fades after exposure ends. Mother Lantern's flash wounds you and fills the **Blinded** meter in one burst unless a rock stands between you. Blinded cuts your sight to arm's length for several seconds, even beside a fire. Anything whose body reaches that close still shows. Her threads root you until they give way, and each action press shortens the hold. [Ailments](../src/ailments.zig)
+Mold Slime hits and centipede bites give a large dose of poison or bleed buildup. Each bloat gas pulse deals damage and adds poison buildup. Standing in murkwater shallows gradually builds up poison. Filling a meter starts the corresponding health drain. Partial buildup fades after exposure ends. When Mother Lantern can see at least half of you, her flash wounds you and fills the **Blinded** meter in one burst. Blinded cuts your sight to arm's length for several seconds, even beside a fire. You can lose sight of her at the rim of the burrow. Her threads root you until they give way. [Struggling](MOTHER_LANTERN.md#the-fight-agreed) shortens the hold. [Ailments](../src/ailments.zig)
 
 ## Progression
 
@@ -75,11 +75,13 @@ A crystal rest, waiting, and seated changes to gear, passives, spell memory or f
 
 ## Foe pursuit and rewards
 
-Foe territory starts at spawn. Split slimes inherit their parent's home. When the hero escapes, foes can finish committed moves before returning with their current health. They resume pursuit if they rediscover the hero nearby. Ground foes route around obstacles over straight hops of at most a leash length and detours of at most four, so a large map costs no more per chase than a small one. Fliers fly home and a return timeout makes a foe settle where it stops.
+Foe territory starts at spawn. Split slimes inherit their parent's home. Ordinary foes can finish committed moves before returning with their current health. They resume pursuit if they rediscover the hero nearby. The [Great Twinned Toad](GREAT_TWINNED_TOAD.md) keeps his wounds but needs a hit to engage, even on the way home. [Mother Lantern](MOTHER_LANTERN.md) stays at her burrow and heals when she gives up.
+
+Ground foes use [waypoint routes](../src/arena_navigation.zig) with straight hops of at most one leash length and a total path limit of four leash lengths. Fliers fly home. A return timeout lets a stranded foe settle where it stops.
 
 Ground foes detour around a bridge trunk until it lands. When a Caustic Bloat bursts over a fallen bridge or within one step below the deck, its gas settles on the deck. Farther below, the gas settles on the ground or water underneath.
 
-Defeats award souls immediately and roll eligible item drops separately, using Luck. Collect successful drops from the ground. [Drops](../src/loot.zig) · [Combat simulation](../src/game.zig) · [Foe development](FOES.md)
+Defeating a foe grants its soul reward immediately. Luck affects a separate roll for eligible drops. Mother Lantern, her summoned brood and the Great Twinned Toad currently give neither souls nor drops. Collect successful drops from the ground. [Drops](../src/loot.zig) · [Combat simulation](../src/game.zig) · [Foe development](FOES.md)
 
 The first pickup of each item shows a popup. Later pickups show a toast above the souls counter. Both stack, and repeat toasts show a count. **Enter** or **A** dismisses the oldest popup, then the oldest toast. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
 

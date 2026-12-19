@@ -2,10 +2,11 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub const area_map = @import("areas.zig");
-pub const version = 8;
+pub const version = 9;
 const wide_grid_version = 4;
 const ruin_missing_version = 4;
 const area_border_version = 8;
+const location_style_version = 9;
 pub const gpa = std.heap.page_allocator;
 const terrain = @import("terrain.zig");
 const gen = @import("generation.zig");
@@ -349,6 +350,38 @@ pub const Shape = struct {
 
 pub const unplaced_id: u32 = 0;
 
+pub const LocalWeather = enum {
+    map,
+    clear,
+    showers,
+    light,
+    moderate,
+    storm,
+    fog,
+    clearing,
+    fair,
+    birds,
+    moonbeams,
+
+    pub fn label(w: LocalWeather) [:0]const u8 {
+        return switch (w) {
+            .map => "Map default",
+            .clear => "Clear",
+            .showers => "Showers",
+            .light => "Light rain",
+            .moderate => "Rain",
+            .storm => "Storm",
+            .fog => "Fog",
+            .clearing => "Clearing",
+            .fair => "Fair",
+            .birds => "Birds",
+            .moonbeams => "Moonbeams",
+        };
+    }
+};
+
+const empty_path = area_map.Path{ .buffer = @splat(.{ 0, 0 }) };
+
 pub const Placement = struct {
     id: u32 = unplaced_id,
     kind: Kind,
@@ -368,6 +401,15 @@ pub const Placement = struct {
     door_name: Name = no_name,
     target_door: Name = no_name,
     location_name: Name = no_name,
+    path: area_map.Path = empty_path,
+    weather: LocalWeather = .map,
+    night_weather: LocalWeather = .map,
+    light: u8 = 0,
+    light_tint: u8 = 0,
+    light_fade: u8 = 45,
+    light_round: u8 = 65,
+    light_night: u8 = 0,
+    light_sight: u8 = 0,
     crystal_name: Name = no_name,
     roll_to: ?[2]f32 = null,
     fell_from_far: bool = false,
@@ -405,7 +447,33 @@ pub const Placement = struct {
     }
 
     pub fn region(p: *const Placement) Region {
-        return Region.around(p.x, p.z, p.shape.w / 2, p.shape.d / 2);
+        const w = p.shape.w / 2;
+        const d = p.shape.d / 2;
+        var r = Region{ .x0 = p.x - w, .z0 = p.z - d, .x1 = p.x + w, .z1 = p.z + d, .path = p.path };
+        for (r.path.slice()) |*at| at.* = .{ p.x + at[0] * w, p.z + at[1] * d };
+        return r;
+    }
+
+    pub fn setOutline(p: *Placement, points: []const area_map.Point) bool {
+        if (!area_map.simple(points, true)) return false;
+        var lo = points[0];
+        var hi = lo;
+        for (points) |at| for (0..2) |i| {
+            lo[i] = @min(lo[i], at[i]);
+            hi[i] = @max(hi[i], at[i]);
+        };
+        const w = hi[0] - lo[0];
+        const d = hi[1] - lo[1];
+        if (!within(limits(.location, .w).?, w) or !within(limits(.location, .d).?, d)) return false;
+        var next = p.*;
+        next.x = (hi[0] + lo[0]) / 2;
+        next.z = (hi[1] + lo[1]) / 2;
+        next.shape = .{ .w = w, .d = d };
+        next.path = empty_path;
+        for (points) |at| next.path.append(.{ 2 * (at[0] - lo[0]) / w - 1, 2 * (at[1] - lo[1]) / d - 1 }) catch return false;
+        if (!accepted(next)) return false;
+        p.* = next;
+        return true;
     }
 
     pub fn yawRadians(p: Placement) f32 {
@@ -413,7 +481,31 @@ pub const Placement = struct {
     }
 };
 
-pub const Region = terrain.Rect;
+pub const Region = struct {
+    x0: f32,
+    z0: f32,
+    x1: f32,
+    z1: f32,
+    path: area_map.Path = empty_path,
+
+    pub fn contains(r: *const Region, x: f32, z: f32) bool {
+        if (x < r.x0 or x > r.x1 or z < r.z0 or z > r.z1) return false;
+        return r.path.len == 0 or area_map.Polygon.containsPoints(r.path.constSlice(), .{ x, z });
+    }
+
+    pub fn outline(r: *const Region) area_map.Polygon {
+        if (r.path.len == 0) return .rectangle(r.x0, r.z0, r.x1, r.z1);
+        var polygon = area_map.Polygon{};
+        polygon.vertices.appendSliceAssumeCapacity(r.path.constSlice());
+        return polygon;
+    }
+
+    pub fn crossedEdge(r: *const Region, outside: area_map.Point, inside: area_map.Point) area_map.Direction {
+        var polygon = r.outline();
+        if (polygon.area() < 0) std.mem.reverse(area_map.Point, polygon.vertices.slice());
+        return polygon.crossedEdge(outside, inside);
+    }
+};
 
 pub const Start = struct { x: f32 = 0, z: f32 = 0, yaw: f32 = 0 };
 
@@ -450,7 +542,18 @@ pub const SpawnTime = enum {
     }
 };
 
-pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, brittle, round, raised, spawn_time, boss };
+pub const light_tints = [_]struct { name: [:0]const u8, rgb: u24 }{
+    .{ .name = "Pearl", .rgb = 0xfff6e6 },
+    .{ .name = "Honey", .rgb = 0xffce7d },
+    .{ .name = "Ember", .rgb = 0xff8051 },
+    .{ .name = "Rose", .rgb = 0xff91b6 },
+    .{ .name = "Iris", .rgb = 0xc5a1ff },
+    .{ .name = "Moonlight", .rgb = 0x97c4ff },
+    .{ .name = "Lagoon", .rgb = 0x62e3ee },
+    .{ .name = "Mint", .rgb = 0x90ffc4 },
+};
+
+pub const Field = enum { lean, lean_dir, lift, seed, w, d, top, missing, mirror, item, destination, door_name, target_door, location_name, crystal_name, roll_to, fell_from_far, brittle, round, raised, spawn_time, boss, light, light_tint, light_fade, light_round, light_night, light_sight, weather, night_weather, path };
 
 const field_names = names: {
     var names = std.EnumArray(Field, []const u8).initUndefined();
@@ -479,7 +582,7 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .cave, .vine_cave, .cave_exit => &.{ .seed, .destination, .door_name, .target_door },
         .ladder => &.{.raised},
         .ramp => &.{ .w, .d },
-        .location => &.{ .w, .d, .location_name },
+        .location => &.{ .w, .d, .location_name, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path },
         .trunk_bridge, .snag_bridge => &.{ .w, .d, .seed, .fell_from_far },
         inline else => |k| if (comptime k.foe()) &.{.spawn_time} else @compileError("missing map fields for " ++ @tagName(k)),
     };
@@ -489,23 +592,32 @@ pub fn floatOf(p: *Placement, field: Field) ?*f32 {
     return switch (field) {
         inline .lean, .lean_dir, .lift => |f| &@field(p, @tagName(f)),
         inline .w, .d, .top => |f| &@field(p.shape, @tagName(f)),
-        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .raised, .spawn_time, .boss => null,
+        .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => null,
+        .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .raised, .spawn_time, .boss, .weather, .night_weather, .path => null,
+    };
+}
+
+fn sinceVersion(field: Field) u32 {
+    return switch (field) {
+        .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => location_style_version,
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .raised, .spawn_time, .boss => 1,
     };
 }
 
 fn countOf(p: *Placement, field: Field) ?*u8 {
     return switch (field) {
         .missing => &p.shape.missing,
-        .brittle => &p.brittle,
-        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .spawn_time, .boss => null,
+        inline .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => |f| &@field(p, @tagName(f)),
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .spawn_time, .boss, .weather, .night_weather, .path => null,
     };
 }
 
 fn flagOf(p: *Placement, field: Field) ?*bool {
     return switch (field) {
         .mirror => &p.shape.mirror,
+        .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => null,
         inline .fell_from_far, .round, .raised => |f| &@field(p, @tagName(f)),
-        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .brittle, .spawn_time, .boss => null,
+        .lean, .lean_dir, .lift, .seed, .w, .d, .top, .missing, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .brittle, .spawn_time, .boss, .weather, .night_weather, .path => null,
     };
 }
 
@@ -523,9 +635,24 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         return;
     }
     switch (field) {
+        inline .weather, .night_weather => |f| {
+            const value = @field(p, @tagName(f));
+            if (value != .map) try out.print(" {s}={s}", .{ name, @tagName(value) });
+        },
+        .path => if (p.path.len != 0) {
+            try out.print(" {s}=", .{name});
+            for (p.path.constSlice(), 0..) |at, i| {
+                if (i != 0) try out.writeByte(':');
+                try out.print("{d},{d}", .{ at[0], at[1] });
+            }
+        },
         .boss => if (p.boss != 0) try out.print(" {s}={d}", .{ name, p.boss }),
         .seed => if (p.seed != default.seed) try out.print(" {s}={d}", .{ name, p.seed }),
-        .missing, .brittle => if (countOf(&copy, field).?.* != 0) try out.print(" {s}={d}", .{ name, countOf(&copy, field).?.* }),
+        .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => {
+            var base = default;
+            const value = countOf(&copy, field).?.*;
+            if (value != countOf(&base, field).?.*) try out.print(" {s}={d}", .{ name, value });
+        },
         .mirror, .fell_from_far, .round, .raised => if (flagOf(&copy, field).?.*) try out.print(" {s}=1", .{name}),
         .spawn_time => if (p.spawn_time) |time| try out.print(" {s}={s}", .{ name, @tagName(time) }),
         .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
@@ -557,9 +684,25 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         return;
     }
     switch (field) {
+        inline .weather, .night_weather => |f| {
+            const value = try parseName(LocalWeather)(text);
+            if (f == .weather and value == .moonbeams) return error.UnknownOption;
+            @field(p, @tagName(f)) = value;
+        },
+        .path => {
+            if (p.path.len != 0) return error.ValueOutOfRange;
+            var pairs = std.mem.splitScalar(u8, text, ':');
+            while (pairs.next()) |pair| {
+                const comma = std.mem.indexOfScalar(u8, pair, ',') orelse return error.ValueOutOfRange;
+                const x = try std.fmt.parseFloat(f32, pair[0..comma]);
+                const z = try std.fmt.parseFloat(f32, pair[comma + 1..]);
+                if (!within(.{ -1, 1 }, x) or !within(.{ -1, 1 }, z)) return error.ValueOutOfRange;
+                p.path.append(.{ x, z }) catch return error.ValueOutOfRange;
+            }
+        },
         .boss => p.boss = try std.fmt.parseInt(u32, text, 10),
         .seed => p.seed = try std.fmt.parseInt(u64, text, 10),
-        .missing, .brittle => {
+        .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => {
             const parsed = try std.fmt.parseInt(u8, text, 10);
             if (!within(limits(p.kind, field).?, @floatFromInt(parsed))) return error.ValueOutOfRange;
             countOf(p, field).?.* = parsed;
@@ -627,7 +770,7 @@ fn writeTailoring(p: Placement, out: anytype) !void {
 }
 
 fn partKey(part: wardrobe.Part) []const u8 {
-    return switch (part) {
+    return switch (part.savedPart()) {
         inline else => |tag| comptime styleKey(@tagName(tag)),
     };
 }
@@ -636,6 +779,7 @@ fn readTailoring(p: *Placement, key: []const u8, text: []const u8) !void {
     const dot = std.mem.indexOfScalar(u8, key, '.').?;
     var retired: wardrobe.Tailor = .{};
     const t = if ((p.kind == .trunk_bridge and std.mem.eql(u8, key[0..dot], "leaves")) or
+        (p.kind == .puffballs and (std.mem.eql(u8, key[0..dot], "fungusGills") or std.mem.eql(u8, key[0..dot], "fungusStalk"))) or
         (p.kind == .mother_lantern and std.mem.eql(u8, key[0..dot], "lanternSlabs")))
         &retired
     else for (wardrobe.tailoredParts(p.kind)) |part| {
@@ -1074,6 +1218,47 @@ test "fog door links require one eligible boss for each key" {
     try std.testing.expectError(error.UnknownField, parse("version: 8\nat: pib 2 3 boss=8\n"));
 }
 
+test "location polygons and weather survive saving, translation and scaling" {
+    var map = try parse("version: 9\nat: location 0 0 w=8 d=8 weather=fog nightWeather=moonbeams path=-1,-1:-1,1:0,1:0,0:1,0:1,-1\n");
+    defer map.deinit();
+    const data = try map.text();
+    defer gpa.free(data);
+    var back = try parse(data);
+    defer back.deinit();
+    var p = back.placements.items[0];
+    try std.testing.expect(p.same(map.placements.items[0]));
+    try std.testing.expectEqual(LocalWeather.fog, p.weather);
+    try std.testing.expectEqual(LocalWeather.moonbeams, p.night_weather);
+    p.x = 6;
+    p.shape.w = 4;
+    const r = p.region();
+    try std.testing.expect(r.contains(5, 1) and r.contains(6, 1) and !r.contains(7, 1));
+    try std.testing.expectEqual(area_map.Direction.east, r.crossedEdge(.{ 7, 1 }, .{ 5, 1 }));
+    for ([_][]const u8{ "0,0:1,1", "-1,-1:1,1:1,-1:-1,1", "-1,0:0,0:1,0", "1,1:1,1:0,-1", "0,0:2,0:1,1" }) |bad| {
+        var buf: [100]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buf, "location 0 0 w=2 d=2 path={s}", .{bad});
+        try std.testing.expectError(error.ValueOutOfRange, parsePlacementText(text, version));
+    }
+    try std.testing.expectError(error.UnknownOption, parsePlacementText("location 0 0 w=2 d=2 weather=snow", version));
+}
+
+test "location lights round trip without changing the script rectangle or old maps" {
+    const record = "location 1 2 0 w=8 d=4 locationName=Ring";
+    const unlit = try parsePlacementText(record, version);
+    const original = try placementText(std.testing.allocator, unlit);
+    defer std.testing.allocator.free(original);
+    try std.testing.expectEqualStrings(record, original);
+    const lit = try parsePlacementText(record ++ " light=73 lightTint=5 lightFade=0 lightRound=100 lightNight=1 lightSight=1", version);
+    const encoded = try placementText(std.testing.allocator, lit);
+    defer std.testing.allocator.free(encoded);
+    try std.testing.expectEqualDeep(lit, try parsePlacementText(encoded, version));
+    try std.testing.expectEqual(unlit.region(), lit.region());
+    for ([_][]const u8{ record ++ " light=101", record ++ " lightTint=8", record ++ " lightNight=2", record ++ " lightSight=2", record ++ " lightRound=101" }) |bad| {
+        try std.testing.expectError(error.ValueOutOfRange, parsePlacementText(bad, version));
+    }
+    try std.testing.expectError(error.UnknownField, parsePlacementText("tree 0 0 light=50", version));
+}
+
 test "area borders round trip and reject duplicate and incomplete locations" {
     const source =
         \\version: 8
@@ -1188,6 +1373,7 @@ fn parsePlacement(tokens: *std.mem.TokenIterator(u8, .any), file_version: u32) P
                 if (std.mem.eql(u8, field_names.get(f), key)) break f;
             } else null;
             if (field) |f| {
+                if (file_version < sinceVersion(f)) return error.UnknownField;
                 try readField(&p, f, token[eq + 1 ..]);
             } else if (file_version < ruin_missing_version and (kind == .wall or kind == .pier) and std.mem.eql(u8, key, field_names.get(.missing))) {
                 if (try std.fmt.parseInt(u8, token[eq + 1 ..], 10) > max_missing) return error.ValueOutOfRange;
@@ -1313,7 +1499,10 @@ pub fn limits(kind: Kind, field: Field) ?[2]f32 {
         .top => .{ 0.8, 16 },
         .missing => .{ 0, max_missing },
         .brittle => .{ 0, max_brittle },
-        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .spawn_time, .boss => null,
+        .light, .light_fade, .light_round => .{ 0, 100 },
+        .light_tint => .{ 0, light_tints.len - 1 },
+        .light_night, .light_sight => .{ 0, 1 },
+        .lean_dir, .seed, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .round, .raised, .spawn_time, .boss, .weather, .night_weather, .path => null,
     };
 }
 
@@ -1332,6 +1521,12 @@ pub fn accepted(p: Placement) bool {
     if (p.kind.holdsItem() and p.loot.total() == 0) return false;
     if (p.spawn_time != null and !p.kind.has(.spawn_time)) return false;
     if (p.boss != 0 and !p.kind.has(.boss)) return false;
+    if (p.weather == .moonbeams) return false;
+    if (p.path.len != 0 and !area_map.simple(p.path.constSlice(), true)) return false;
+    if (p.path.len != 0 and !p.kind.has(.path)) return false;
+    if ((p.weather != .map and !p.kind.has(.weather)) or (p.night_weather != .map and !p.kind.has(.night_weather))) return false;
+    const default = Placement{ .kind = p.kind, .x = 0, .z = 0 };
+    for ([_]Field{ .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight }) |f| if (!p.kind.has(f) and numberOf(p, f) != numberOf(default, f)) return false;
     if (p.brittle > (if (p.kind.has(.brittle)) max_brittle else 0)) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;

@@ -18,6 +18,14 @@ pub const Field = enum {
     missing,
     brittle,
     spawn_time,
+    light,
+    light_tint,
+    light_fade,
+    light_round,
+    light_night,
+    light_sight,
+    weather,
+    night_weather,
 
     pub fn label(f: Field, kind: ?Kind) [:0]const u8 {
         if (kind != null and kind.? == .ramp) switch (f) {
@@ -40,6 +48,14 @@ pub const Field = enum {
             .missing => "Missing stones",
             .brittle => "Flashes to break",
             .spawn_time => "Spawn time",
+            .light => "Light",
+            .light_tint => "Tint",
+            .light_fade => "Edge fade",
+            .light_round => "Roundness",
+            .light_night => "Light hours",
+            .light_sight => "Night sight",
+            .weather => "Day weather",
+            .night_weather => "Night weather",
         };
     }
 
@@ -49,10 +65,37 @@ pub const Field = enum {
             .scale => .{ .lo = world.min_scale, .hi = world.max_scale, .step = 0.01 },
             .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
             .lean => bounded(kind, f, 0.5),
-            .missing, .brittle => bounded(kind, f, 1),
+            .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => bounded(kind, f, 1),
+            .weather => .{ .lo = 0, .hi = @intFromEnum(world.LocalWeather.moonbeams) - 1, .step = 1 },
+            .night_weather => .{ .lo = 0, .hi = @intFromEnum(world.LocalWeather.moonbeams), .step = 1 },
             .spawn_time => .{ .lo = 0, .hi = @floatFromInt(std.enums.values(world.SpawnTime).len - 1), .step = 1 },
             .lift, .w, .d, .top => bounded(kind, f, 0.01),
         };
+    }
+
+    pub fn direct(f: Field) bool {
+        return switch (f) {
+            .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather => true,
+            .yaw, .lean, .lean_dir, .scale, .lift, .seed, .w, .d, .top, .missing, .brittle, .spawn_time => false,
+        };
+    }
+
+    pub fn valueText(f: Field, buf: []u8, step: f32, value: f32) [:0]const u8 {
+        return switch (f) {
+            .spawn_time => std.enums.values(world.SpawnTime)[@intFromFloat(value)].label(),
+            .brittle => if (value == 0) "Never" else ui.valueText(buf, step, value),
+            .weather, .night_weather => std.enums.values(world.LocalWeather)[@intFromFloat(value)].label(),
+            .light_tint => world.light_tints[@intFromFloat(value)].name,
+            .light_night => if (value == 0) "Always" else "Night only",
+            .light_sight => if (value == 0) "Normal" else "Extended",
+            .light => if (value == 0) "Off" else percent(buf, value),
+            .light_fade, .light_round => percent(buf, value),
+            .yaw, .lean, .lean_dir, .scale, .lift, .seed, .w, .d, .top, .missing => ui.valueText(buf, step, value),
+        };
+    }
+
+    fn percent(buf: []u8, value: f32) [:0]const u8 {
+        return std.fmt.bufPrintZ(buf, "{d:.0}%", .{value}) catch unreachable;
     }
 
     fn bounded(kind: ?Kind, f: Field, step: f32) ui.Range {
@@ -69,7 +112,7 @@ pub const Field = enum {
 
     fn forSaved(f: world.Field) ?Field {
         return switch (f) {
-            .mirror, .round, .raised, .boss, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far => null,
+            .mirror, .round, .raised, .boss, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .path => null,
             inline else => |tag| @field(Field, @tagName(tag)),
         };
     }
@@ -88,6 +131,7 @@ pub const Field = enum {
             .lean_dir => @mod(p.lean_dir, 360),
             .scale => p.scale,
             .seed => @floatFromInt(p.seed % seed_span),
+            inline .weather, .night_weather => |tag| @floatFromInt(@intFromEnum(@field(p, @tagName(tag)))),
             .spawn_time => @floatFromInt(@intFromEnum(p.spawnTime())),
             else => world.numberOf(p, f.saved().?),
         };
@@ -98,9 +142,11 @@ pub const Field = enum {
         switch (f) {
             .yaw, .lean_dir => f.float(p).?.* = @mod(f.get(p.*) + delta, 360),
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
-            .missing, .brittle => world.setNumber(p, f.saved().?, f.range(p.kind).clamp(f.get(p.*) + delta)),
+            inline .weather, .night_weather => |tag| @field(p, @tagName(tag)) = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
             .spawn_time => p.spawn_time = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
-            else => f.float(p).?.* += delta,
+            else => if (f.float(p)) |value| {
+                value.* += delta;
+            } else world.setNumber(p, f.saved().?, f.range(p.kind).clamp(f.get(p.*) + delta)),
         }
     }
 };
@@ -122,7 +168,7 @@ pub const FieldShift = struct {
 pub fn kindFields(kind: Kind) []const Field {
     return switch (kind) {
         inline else => |k| comptime ordered: {
-            @setEvalBranchQuota(10_000);
+            @setEvalBranchQuota(20_000);
             var shown = std.EnumSet(Field).initEmpty();
             if (k.turns()) shown.insert(.yaw);
             if (k.resizable()) shown.insert(.scale);

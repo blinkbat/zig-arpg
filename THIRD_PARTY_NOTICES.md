@@ -2,7 +2,7 @@
 
 The [game license](LICENSE) covers Wanderer's proprietary content. The components below retain their own terms. This inventory follows [build.zig.zon](build.zig.zon), [build.zig](build.zig) and the Windows build with Zig 0.14.1. Source links point to the pinned copies where available.
 
-When distributing the game, include this file and both font notices in a form users can read. Keep upstream notices with any redistributed source. The Zig install target installs the executable only.
+When distributing the game, include this file and both font notices in a form users can read. Keep upstream notices with any redistributed source. The Zig install target installs the executable only. The [playtest packager](tools/playtest.py) includes the game license, this file and both font notices. Relative links to source files refer to the checkout.
 
 ## Fonts
 
@@ -38,7 +38,7 @@ No reviewed license expressly prohibits commercial distribution with the game. T
 | Item | Source record | What remains unknown |
 | --- | --- | --- |
 | `src/assets/hero-paper.png` | [Initial artwork](https://github.com/blinkbat/zig-arpg/blob/63ae9ae107fb2a20dd901e2d4443dca7c0f82848/src/assets/hero-paper.png) | Embedded texture. Original creator, copyright and reuse terms unverified. |
-| `src/assets/hud-items.png` | [HUD artwork](https://github.com/blinkbat/zig-arpg/blob/fc61fef042da7dfff0912e55b205b35cc3e00d83/src/assets/hud-items.png) | Unreferenced image. Original creator, copyright and reuse terms unverified. |
+| `src/assets/hud-items.png` | [HUD artwork](https://github.com/blinkbat/zig-arpg/blob/fc61fef042da7dfff0912e55b205b35cc3e00d83/src/assets/hud-items.png) | Historical artwork, absent from the current source tree. Original creator, copyright and reuse terms unverified. |
 | `concept-art/the-traveler.png` and `concept-art/tree.png` | [Concept art](https://github.com/blinkbat/zig-arpg/tree/63ae9ae107fb2a20dd901e2d4443dca7c0f82848/concept-art) | Reference images outside the game build. Original creators, copyright and reuse terms unverified. |
 | DB16 | [Author's permission](https://pixeljoint.com/forum/printer_friendly_posts.asp?TID=12795) | The author allows game use without specifying terms for separate redistribution of the palette. |
 | Code adapted from sibling projects | [Development notes](README.md#development) and [zig-soulslike](https://github.com/blinkbat/zig-soulslike) | The build, loop, camera and XInput loader come from `zig-lttp` (local source, no remote recorded). Hero motion comes from `zig-soulslike`. The histories credit David Bennett and blinkbat respectively. No separate license or copyright statement was found for these portions. Confirm ownership or permission for any outside contributions. |
@@ -96,7 +96,9 @@ The [MinGW-w64 sources](https://github.com/ziglang/zig/tree/0.14.1/lib/libc/ming
 
 ### Build services and system libraries
 
-The [CI workflow](.github/workflows/check.yml) uses [actions/checkout](https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/LICENSE) and [actions/cache](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/LICENSE). Both use the MIT license, Copyright (c) 2018 GitHub, Inc. and contributors. They run on the build host only.
+For macOS builds, [build.zig](build.zig) also requests the pinned [xcode-frameworks](https://github.com/Corendos/xcode-frameworks/tree/9a45f3ac977fd25dff77e58c6de1870b6808c4a7) dependency for framework, include and library search paths. The Windows build skips it.
+
+The [CI workflow](.github/workflows/check.yml) uses [actions/checkout](https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/LICENSE) and [actions/cache](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/LICENSE). Both use the MIT license, Copyright (c) 2018 GitHub, Inc. and contributors. They run on the build host only. The workflow also uses [actions/upload-artifact](https://github.com/actions/upload-artifact/tree/cf430e030ddbb5b0abf93d22962f4752f3646cd9) to publish playtest archives.
 
 Windows supplies the system libraries, including [XInput](https://learn.microsoft.com/en-us/windows/win32/xinput/xinput-versions), under Microsoft's platform terms. No system DLLs are bundled. Raylib's optional Apple and Emscripten toolchains, alternative window backends, audio libraries and example assets are outside this build.
 

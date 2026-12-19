@@ -16,10 +16,10 @@ pub const grow_time: f32 = 0.45;
 const fade_time: f32 = 0.32;
 pub const recovery_time: f32 = 0.53;
 const glow = wardrobe.Part.bud_motes.color();
-const clearance: f32 = 0.78;
-const height: f32 = 1.92;
+const mature_scale = 0.72;
+const clearance: f32 = 0.78 * mature_scale;
 const calyx = v(0.04, 1.06, -0.03);
-const tip = v(0.18, height, -0.09);
+const tip = v(0.18, 1.92, -0.09);
 const zero = v(0, 0, 0);
 
 pub const Look = struct {
@@ -75,7 +75,7 @@ fn clearOfFoes(foes: []const Foe, pos: V) bool {
         var bodies = foe.placementContacts();
         while (bodies.next()) |body| {
             const span = body.span orelse [2]f32{ 0, @import("masonry.zig").body_height };
-            if (body.pos.y >= pos.y + height or body.pos.y + span[1] <= pos.y) continue;
+            if (body.pos.y >= pos.y + tip.y * mature_scale or body.pos.y + span[1] <= pos.y) continue;
             const distance = margin + body.radius;
             if (calc.distSquaredXZ(pos, body.pos) < distance * distance) return false;
         }
@@ -96,7 +96,7 @@ pub const Pose = struct {
     opacity: f32,
 
     fn scale(p: Pose) f32 {
-        return 0.45 + 0.55 * p.growth;
+        return mature_scale * (0.45 + 0.55 * p.growth);
     }
 
     pub fn center(p: Pose) V {
@@ -125,7 +125,7 @@ pub const Pose = struct {
         const motes = paper.Motes{
             .count = 10,
             .base_radius = 0.25 * p.scale(),
-            .spread = 0.24,
+            .spread = 0.24 * mature_scale,
             .rise = 1.24 * p.scale(),
             .drop = 0.105,
             .curl = 1.9,
@@ -271,7 +271,7 @@ test "a bud clears the far end of a buried centipede and hatching larvae" {
     try std.testing.expectEqual(end, seat(area, &.{larva}, end).?);
 }
 
-test "a crystal bud is rooted, hero sized and within its placement clearance" {
+test "a crystal bud is rooted, below head height and within its placement clearance" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     const pose = Pose{ .foot = v(1, 2, -1), .growth = 1, .opacity = 1 };
@@ -289,7 +289,7 @@ test "a crystal bud is rooted, hero sized and within its placement clearance" {
         }
     }
     try std.testing.expect(leaves and low == 0);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.83), high, 0.12);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.38), high, 0.01);
 }
 
 test "a soul bud fades in and its last visible size fades out" {

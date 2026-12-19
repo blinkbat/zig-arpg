@@ -90,9 +90,9 @@ pub const ActorOwner = enum { view, game };
 
 pub fn actorOwner(cap: arena.PlacementCap) ?ActorOwner {
     return switch (cap) {
-        .gates, .braziers, .spawns, .bridges, .fireflies => .view,
+        .gates, .braziers, .spawns, .bridges, .fireflies, .locations => .view,
         .items, .chests, .crystals, .birds, .rats, .schools, .caves => .game,
-        .ramps, .ladders, .trees, .ruins, .props, .locations => null,
+        .ramps, .ladders, .trees, .ruins, .props => null,
     };
 }
 
@@ -117,7 +117,7 @@ pub const Armed = union(enum) {
     }
 
     pub fn drivesPanel(a: Armed) bool {
-        return a == .floor or a == .area_border or a.paints();
+        return a == .floor or a == .area_border or a.paints() or (a == .kind and a.kind == .location);
     }
 };
 
@@ -248,6 +248,7 @@ pub const Editor = struct {
     store: world.Store = .{ .root = null },
     favorites: editor_favorites.Library = .{},
     dirty: bool = false,
+    preview_night: bool = false,
     history: editor_history.History = .{},
     pending_looks: ?LookChange = null,
     selection: std.ArrayListUnmanaged(u32) = .{},
@@ -366,18 +367,8 @@ pub const Editor = struct {
         return v(p.x, e.fishHeight(p) orelse arena.floor_y + e.seated(p).lift, p.z);
     }
 
-    const cave_pick_out: f32 = 0.16;
-    const cave_pick_radius: f32 = 0.78;
-
     pub fn bound(e: *const Editor, p: Placement) pick.Bound {
-        if (p.kind.bridge()) {
-            const span = e.bridgeLayout(p);
-            const mid = span.deck(0, 0.5);
-            return .{ .center = v(mid.x, mid.y + arena.floor_y, mid.z), .radius = span.run / 2 };
-        }
-        if (p.kind.cliff() and !e.ground_stale) if (@import("cave.zig").site(p, &e.ground)) |at| {
-            return .{ .center = at.point(0, arena.floor_y + @import("cave.zig").height / 2, cave_pick_out), .radius = @max(at.half, cave_pick_radius) };
-        };
+        if (p.kind.bridge() or !e.ground_stale) if (pick.sitedBound(p, e.builtGround())) |sited| return sited;
         var result = pick.placementBound(e.seated(p));
         result.center.y = e.fishHeight(p) orelse result.center.y;
         result.center.y += arena.DropBoulder.editorLift(&p);
@@ -1299,6 +1290,7 @@ pub const Editor = struct {
             if (listed(fields, .lean_dir)) Field.lean_dir.shift(p, angle);
             if (listed(fields, .scale)) p.scale *= scale;
             for (world.fieldsOf(p.kind)) |f| switch (f) {
+                .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => {},
                 .w, .d, .top => world.floatOf(p, f).?.* *= scale,
                 .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .raised, .spawn_time, .boss => {},
             };
@@ -1557,6 +1549,14 @@ pub const Editor = struct {
         if (e.gesture != null) try e.endGesture();
         e.gesture = .{ .before = try e.snapshot(e.selection.items), .header_before = e.header() };
         e.gesture_serial +%= 1;
+    }
+
+    pub fn reshapeLocation(e: *Editor, path: *const world.area_map.Path) bool {
+        const id = e.lead() orelse return false;
+        const p = e.map.get(id) orelse return false;
+        if (p.kind != .location or !p.setOutline(path.constSlice())) return false;
+        e.touchGeometry(id, .location);
+        return true;
     }
 
     pub fn beginPlacementDrag(e: *Editor) !bool {

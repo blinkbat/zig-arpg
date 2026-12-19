@@ -34,6 +34,22 @@ pub const Flowers = struct {
     bloom_size: enum { small, medium, large } = .medium,
 };
 
+pub const Mushroom = struct {
+    cap_shape: enum { flat, natural, domed, pointed } = .natural,
+    cap_width: enum { narrow, medium, wide } = .medium,
+    stem_shape: enum { slender, natural, stout } = .natural,
+    stem_bend: enum { straight, natural, bowed } = .natural,
+    gill_depth: enum { shallow, medium, deep } = .medium,
+    seed_variation: u16 = 0,
+};
+
+pub const Puffballs = struct {
+    shape: enum { squat, round, tall } = .round,
+    size: enum { small, medium, large } = .medium,
+    spacing: enum { tight, natural, loose } = .natural,
+    seed_variation: u16 = 0,
+};
+
 pub const MotherLantern = struct {
     neck: enum { short, long, craning } = .long,
     head: enum { narrow, broad, heavy } = .broad,
@@ -64,7 +80,7 @@ pub const Kind = std.meta.FieldEnum(Recipes);
 
 pub fn specimen(kind: Kind) bool {
     return switch (kind) {
-        .tree, .snag, .grass, .flowers, .great_twinned_toad => true,
+        .tree, .snag, .grass, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad => true,
         .mother_lantern => false,
     };
 }
@@ -94,6 +110,12 @@ pub const Style = union(enum) {
     tree: Override(Tree),
     snag: Override(Snag),
     flowers: Override(Flowers),
+    mushroom_cluster: Override(Mushroom),
+    puffballs: Override(Puffballs),
+    shelf_fungus: Override(Mushroom),
+    broadcap: Override(Mushroom),
+    bellcap: Override(Mushroom),
+    tablecap: Override(Mushroom),
     great_twinned_toad: Override(GreatTwinnedToad),
 
     pub const Model = std.meta.Tag(Style);
@@ -174,6 +196,12 @@ pub const Recipes = struct {
     snag: Snag = .{},
     grass: Grass = .{},
     flowers: Flowers = .{},
+    mushroom_cluster: Mushroom = .{},
+    puffballs: Puffballs = .{},
+    shelf_fungus: Mushroom = .{},
+    broadcap: Mushroom = .{},
+    bellcap: Mushroom = .{},
+    tablecap: Mushroom = .{},
     mother_lantern: MotherLantern = .{},
     great_twinned_toad: GreatTwinnedToad = .{},
 
@@ -251,6 +279,20 @@ pub const Recipes = struct {
             .flowers => switch (rowField(Flowers, row)) {
                 .petal_shape => "Choose the outline of each petal.",
                 .bloom_size => "Scale the bloom at the stem tip.",
+            },
+            .mushroom_cluster, .shelf_fungus, .broadcap, .bellcap, .tablecap => switch (rowField(Mushroom, row)) {
+                .cap_shape => "Shape the top of each cap.",
+                .cap_width => "Spread or narrow the caps.",
+                .stem_shape => "Change the thickness of the\nstem above its base.",
+                .stem_bend => "Curve the stem between the\nbase and the cap.",
+                .gill_depth => "Raise or lower the gills\nunder the cap.",
+                .seed_variation => seed,
+            },
+            .puffballs => switch (rowField(Puffballs, row)) {
+                .shape => "Flatten or stretch each puffball.",
+                .size => "Scale the puffballs in the clump.",
+                .spacing => "Move the puffballs closer\ntogether or farther apart.",
+                .seed_variation => seed,
             },
             .great_twinned_toad => switch (rowField(GreatTwinnedToad, row)) {
                 .pose => "Choose a still pose for\nthe toad.",

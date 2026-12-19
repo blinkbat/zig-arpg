@@ -80,7 +80,12 @@ fn variationHeading(model: Model) ?[:0]const u8 {
     return switch (model) {
         inline else => |m| if (comptime !hasVariedPart(m)) null else switch (m) {
             .grass => "Across tufts",
-            .mushrooms => "Across mushrooms",
+            .mushroom_cluster => "Across clusters",
+            .puffballs => "Across puffballs",
+            .shelf_fungus => "Across shelves",
+            .broadcap => "Across broadcaps",
+            .bellcap => "Across bellcaps",
+            .tablecap => "Across tablecaps",
             .snag => "Across snags",
             .ruins => "Across ruins",
             .fog_door => "Across fog doors",
@@ -377,7 +382,7 @@ pub const Look = struct {
             dy += @floatFromInt(controls.axisStep(input.up_held or input.up, input.down_held or input.down));
         }
         l.orbit.turn(std.math.clamp(dx, -1, 1) * dt * key_turn_speed, std.math.clamp(dy, -1, 1) * dt * key_tilt_speed);
-        if (input.mouse_pressed and ui.inViewport(view, mouse.x)) l.orbit_pointer = mouse;
+        if (input.mouse_pressed and ui.inViewport(view, mouse)) l.orbit_pointer = mouse;
         if (l.orbit_pointer) |prev| {
             if (input.mouse_down or input.mouse_released) l.orbit.turn((prev.x - mouse.x) * drag_turn_per_pixel, (mouse.y - prev.y) * drag_turn_per_pixel);
             l.orbit_pointer = if (input.mouse_down) mouse else null;

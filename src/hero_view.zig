@@ -77,7 +77,12 @@ pub fn framing(model: wardrobe.Model) Framing {
         .tall_grass => .{ .target_y = 0.55, .height = 1.5, .width = 1.7, .pitch = 0.2 },
         .cattails => .{ .target_y = 0.75, .height = 1.9, .width = 1.6, .pitch = 0.2 },
         .flowers => .{ .target_y = 0.25, .height = 0.8, .width = 1.1, .pitch = 0.32 },
-        .mushrooms => .{ .target_y = 1.5, .height = 4.85, .width = 9.8, .pitch = 0.40 },
+        .mushroom_cluster => .{ .target_y = 0.37, .height = 1.32, .width = 1.8, .pitch = 0.28 },
+        .puffballs => .{ .target_y = 0.13, .height = 0.8, .width = 1.32, .pitch = 0.40 },
+        .shelf_fungus => .{ .target_y = 0.38, .height = 1.15, .width = 1.4, .pitch = 0.25 },
+        .broadcap => .{ .target_y = 0.9, .height = 2.65, .width = 2.8, .pitch = 0.24 },
+        .bellcap => .{ .target_y = 1.5, .height = 4.1, .width = 2.7, .pitch = 0.23 },
+        .tablecap => .{ .target_y = 0.76, .height = 2.45, .width = 3.65, .pitch = 0.24 },
         .shipwreck => .{ .target_y = 1.1, .height = 4.6, .width = 7.2, .pitch = 0.29 },
         .debris => .{ .target_y = 0.32, .height = 2.2, .width = 5.8, .pitch = 0.44 },
     };

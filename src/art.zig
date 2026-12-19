@@ -116,12 +116,20 @@ pub const FogDoor = struct {
     time: f32,
 
     const Figure = paper.Figure(paper.Fixture);
-    const columns = 14;
-    const rows = 18;
+    const columns = 20;
+    const rows = 16;
+    const layers = 3;
+    const rise_speed = 0.45;
 
     fn figure(door: FogDoor, mesh: *paper.Mesh) Figure {
         const at = door.at;
         return .{ .map = gateFixture(at), .mesh = mesh, .fitting = at.fitting };
+    }
+
+    fn edge(u: f32, t: f32, a: f32, b: f32) f32 {
+        const sides = 1 - calc.ease(@abs(u), 0.3 + 0.1 * b, 1);
+        const top = 1 - calc.ease(t, 0.5 + 0.12 * a, 1);
+        return sides * top;
     }
 
     pub fn append(door: FogDoor, mesh: *paper.Mesh) void {
@@ -129,30 +137,39 @@ pub const FogDoor = struct {
         const mist = veil.mist;
         const shown = door.opacity * mist.opacity;
         if (shown <= 0) return;
-        const sheet = door.figure(mesh);
+        const sheet = door.figure(mesh).painted(.fog_mist);
         const width = veil.half_width;
-        const height_ = veil.height;
+        const tall = veil.height;
+        const depth = arena.Gate.Fog.half_depth;
         const clock = door.time + calc.scatter(@truncate(door.at.seed)) * tau;
-        var last: [columns + 1]paper.Vertex = undefined;
-        for (0..rows + 1) |j| {
-            const t = f(j) / rows;
-            var row: [columns + 1]paper.Vertex = undefined;
-            for (&row, 0..) |*point, i| {
-                const u = 2 * f(i) / columns - 1;
-                const curl = @sin(5 * u + 7 * t - 1.5 * clock);
-                const fold = @sin(10 * u - 4 * t + clock + curl);
-                const swell = (1 - u * u) * (0.3 + 0.7 * t);
-                const at = v(width * u + 0.06 * swell * curl, t * height_, swell * (0.13 * curl + 0.07 * fold));
-                const drift = @sin(13 * t - clock * 2 + 3 * u + 1.8 * fold);
-                const light = 0.78 + 0.11 * curl + 0.09 * fold + 0.16 * drift;
-                const heat = mist.warmth;
-                const color = paper.tintChannels(0xdaf5ff, .{ light * (1 + heat * 0.16), light * (1 - heat * 0.46), light * (1 - heat * 0.72) });
-                const density = shown * (0.93 + 0.07 * drift) * (1 - calc.ease(t - drift * 0.09, 0.44, 1.09));
-                point.* = .{ .p = sheet.map.point(at), .c = wardrobe.hexColor(color, calc.toByte(density)), .uv = .init(0, 0), .anchor = paper.shadowAnchor(density) };
-                if (i == 0 or j == 0) continue;
-                mesh.appendVertices(&.{ last[i - 1], last[i], point.*, last[i - 1], point.*, row[i - 1] });
+        const heat = mist.warmth;
+        for (0..layers) |k| {
+            const layer = 2 * f(k) / (layers - 1) - 1;
+            const lag = 2.1 * f(k);
+            var last: [columns + 1]paper.Vertex = undefined;
+            for (0..rows + 1) |j| {
+                const t = f(j) / rows;
+                const y = t * tall;
+                var row: [columns + 1]paper.Vertex = undefined;
+                for (&row, 0..) |*point, i| {
+                    const u = 2 * f(i) / columns - 1;
+                    const x = width * u;
+                    const lifted = y - rise_speed * clock;
+                    const a = @sin(2.4 * x + 0.8 * lifted + lag);
+                    const b = @sin(-1.7 * x + 1.3 * lifted - 0.4 * clock + 1.6 * a);
+                    const c = @sin(4.1 * x + 0.5 * lifted + 0.3 * clock + 1.9 * b + lag);
+                    const swirl = 0.5 + 0.5 * (0.45 * a + 0.35 * b + 0.2 * c);
+                    const wisp = swirl * swirl;
+                    const at = v(x + 0.05 * c, y, layer * depth * 0.7 + 0.08 * (1 - u * u) * b);
+                    const density = shown * edge(u, t, a, b) * (0.22 + 0.5 * wisp);
+                    const light = 0.42 + 0.62 * wisp;
+                    const color = paper.tintChannels(wardrobe.Part.fog_mist.pigment(), .{ light * (1 + heat * 0.16), light * (1 - heat * 0.46), light * (1 - heat * 0.72) });
+                    point.* = .{ .p = sheet.map.point(at), .c = wardrobe.hexColor(color, calc.toByte(density)), .uv = sheet.map.uv(sheet.band, at), .anchor = paper.shadowAnchor(density) };
+                    if (i == 0 or j == 0) continue;
+                    mesh.appendVertices(&.{ last[i - 1], last[i], point.*, last[i - 1], point.*, row[i - 1] });
+                }
+                last = row;
             }
-            last = row;
         }
     }
 };
@@ -293,6 +310,7 @@ test "fog door shows a moving veil on its own sight blocker and fades its shadow
         }
         try std.testing.expect(!std.meta.eql(first, mesh.vertices.items[index].p));
         for (mesh.vertices.items) |vertex| {
+            try std.testing.expectEqual(wardrobe.Part.fog_mist.band(), wardrobe.bandAt(vertex.uv.x));
             const density = vertex.anchor[2] - paper.shadow_anchor_offset;
             try std.testing.expect(density <= opacity + 0.00001);
             try std.testing.expectApproxEqAbs(density, calc.fromByte(vertex.c.a), 0.002);
@@ -301,6 +319,49 @@ test "fog door shows a moving veil on its own sight blocker and fades its shadow
     g.pos = v(0, 0, 25);
     actors.prepare(&g, null, null, area);
     try std.testing.expect(actors.fog_doors[0] == null);
+}
+
+test "fog door mist fades out toward both sides and the top" {
+    for ([_]f32{ -1, 0, 1 }) |a| for ([_]f32{ -1, 0, 1 }) |b| {
+        try std.testing.expectEqual(@as(f32, 1), FogDoor.edge(0, 0.2, a, b));
+        for ([_]f32{ -1, 1 }) |side| {
+            try std.testing.expectEqual(@as(f32, 0), FogDoor.edge(side, 0.2, a, b));
+            var last: f32 = 1;
+            for (1..11) |i| {
+                const now = FogDoor.edge(side * f(i) / 10, 0.2, a, b);
+                try std.testing.expect(now <= last);
+                last = now;
+            }
+            try std.testing.expect(FogDoor.edge(side * 0.7, 0.2, a, b) < 0.6);
+        }
+        try std.testing.expectEqual(@as(f32, 0), FogDoor.edge(0, 1, a, b));
+    };
+}
+
+test "the crystal close-up hides fog doors and the bosses they guard, but not other bosses" {
+    var map = @import("world.zig").World{ .start = .{ .x = 0, .z = 2 } };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .crystal, .x = 1.5, .z = 2 });
+    _ = try map.add(.{ .kind = .fog_door, .x = 0, .z = -3, .boss = 1, .shape = @import("jitter.zig").defaultShape(.fog_door) });
+    _ = try map.add(.{ .kind = .mother_lantern, .x = -7, .z = 2, .boss = 1 });
+    _ = try map.add(.{ .kind = .great_twinned_toad, .x = 7, .z = 2 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.placeFoes(area.spawns(), area);
+    g.vision.revealAll();
+    for ([_]bool{ false, true }) |resting| {
+        g.resting = if (resting) .{ .crystal = 0, .from = g.pos, .seat = g.pos, .face_from = g.face, .face_to = g.face, .age = 8 } else null;
+        try std.testing.expectEqual(resting, g.crystalCloseUp());
+        const actors = Actors.init(&g, area);
+        try std.testing.expectEqual(resting, actors.fog_doors[0] == null);
+        for (&g.foes, actors.visibility) |*foe, shown| {
+            if (foe.kind == .mother_lantern) try std.testing.expectEqual(resting, shown == 0);
+            if (foe.kind == .great_twinned_toad) try std.testing.expect(shown > 0);
+        }
+    }
 }
 
 test "the iron gate raises its panel inside the fixed frame and fades the whole mesh" {
@@ -395,10 +456,11 @@ pub const Actors = struct {
 
     pub fn prepare(result: *Actors, g: *const game.Game, fade: ?*const @import("vision.zig").TerrainFade, preview: ?Preview, area: *arena.Arena) void {
         const hero = figure_pose.prepareHero(g, area);
+        const ground = if (preview) |edit| edit.ground orelse area.groundMap() else area.groundMap();
         result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
-        for (&result.foes, &result.visibility, &g.foes) |*actor, *opacity, *foe| {
+        for (&result.foes, &result.visibility, &g.foes, 0..) |*actor, *opacity, *foe, slot| {
             actor.* = null;
-            const shown = foe.bodyShown();
+            const shown = if (preview == null and g.veiledInCloseUp(slot, area)) 0 else foe.bodyShown();
             opacity.* = if (shown == 0) 0 else @max(effects_art.visibleOpacity(g, g.nearestPart(foe), shown, fade, area), shown * g.beacon(foe, area));
             if (opacity.* == 0) continue;
             const pose: FoePose = switch (foe.family()) {
@@ -410,7 +472,7 @@ pub const Actors = struct {
                 .twinned_centipede => .{ .twinned_centipede = foe.centipedePose() },
                 .mother_lantern => .{ .mother_lantern = foe.lanternPose() },
                 .larva => .{ .larva = foe.larvaPose(g.time) },
-                .great_twinned_toad => .{ .great_twinned_toad = foe.toadPose(preview != null) },
+                .great_twinned_toad => .{ .great_twinned_toad = foe.toadPose(preview != null).onGround(ground) },
             };
             actor.* = .at(pose);
         }
@@ -443,6 +505,7 @@ pub const Actors = struct {
         }
         for (if (preview) |edit| edit.gates else area.gates(), 0..) |at, i| {
             if (!at.iron and at.fog == null) continue;
+            if (at.fog != null and preview == null and g.crystalCloseUp()) continue;
             const opacity = if (preview != null) 1 else g.vision.renderOpacity(g.pos, v(at.x, at.y, at.z), fade, area);
             if (opacity <= 0) continue;
             if (at.fog) |door| {
@@ -462,7 +525,7 @@ pub const Actors = struct {
             }
             if (visible) result.bridges[i] = pose;
         }
-        result.ladders = .of(if (preview) |edit| edit.ground orelse area.groundMap() else area.groundMap());
+        result.ladders = .of(ground);
         const boulders = area.dropBoulders();
         result.boulder_count = boulders.len;
         for (boulders, result.boulders[0..boulders.len]) |*b, *pose| {
@@ -481,7 +544,7 @@ pub const Actors = struct {
                 .transform = motion.transform,
                 .radius_scale = motion.radius_scale,
                 .rolling = b.roll != null or b.presence < 1,
-                .cracks = b.cracks,
+                .cracks = @min(b.cracks, b.brittle -| 1),
                 .opacity = b.presence * if (preview == null) g.vision.renderOpacity(g.pos, sight.subtract(v(0, arena.floor_y, 0)), fade, area) else 1,
             };
         }
@@ -611,7 +674,7 @@ fn Fixtures(comptime Figure: type, comptime slots: usize, comptime emit: fn (Fig
 
 pub const Figures = struct {
     birds: Crowd(BirdPose, game.flock_capacity) = .{},
-    flyers: Crowd(BirdPose, weather.flyover_slots) = .{},
+    flyers: Crowd(BirdPose, weather.mixed_flyers) = .{},
     rats: Crowd(RatPose, game.pack_capacity) = .{},
     fish: paper.Mesh = .{},
     chests: Fixtures(ChestPose, game.chest_capacity, ChestPose.append) = .{},
@@ -681,7 +744,7 @@ pub const Figures = struct {
     pub fn build(figures: *Figures, a: *const Actors, g: *const game.Game) !void {
         try figures.birds.build(&a.birds);
         try figures.rats.build(&a.rats);
-        try figures.flyers.build(&weather.flyover(g.weather));
+        try figures.flyers.build(&g.local_weather.mix(g.weather).flyers());
         try figures.chests.build(&a.chests);
         try figures.bridges.build(&a.bridges);
         try figures.iron_gates.build(&a.iron_gates);

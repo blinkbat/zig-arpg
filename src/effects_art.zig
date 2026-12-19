@@ -308,6 +308,24 @@ fn foeSwing(foe: *const game.Foe) ?FoeSwing {
     const swipe = foe.swipe() orelse return null;
     const family = swipe.family;
     const blow = foe.attack();
+    const trail = game.trail_fraction * blow.tell;
+    if (foe.long_lash) {
+        if (swipe.phase == .recover) return null;
+        const elapsed = foe.attackProgress() * blow.tell;
+        const into = elapsed - toad.snap * toad.lash_time;
+        const after = @max(0, elapsed - toad.lash_time);
+        const snap_trail = game.trail_fraction * toad.lash_time;
+        if (into <= 0 or after >= snap_trail) return null;
+        return .{ .family = family, .into = into, .after = after, .trail = snap_trail };
+    }
+    if (family == .great_twinned_toad and foe.toadMove() == .slaps) {
+        const t = foe.attackProgress();
+        const beat = toad.Slap.at(t);
+        const elapsed = blow.tell * (t - beat.end) + if (swipe.phase == .recover) blow.recover * foe.recoverProgress() else 0;
+        const into = elapsed + blow.tell * toad.Slap.duration;
+        if (into <= 0 or elapsed >= trail) return null;
+        return .{ .family = family, .into = into, .after = @max(0, elapsed), .trail = trail };
+    }
     const fast_from: f32 = switch (family) {
         .pib => figure_pose.pib_slam_start,
         .golem => game.golemCommit(foe.golemBlow().?),
@@ -316,7 +334,6 @@ fn foeSwing(foe: *const game.Foe) ?FoeSwing {
         .great_twinned_toad => toad.snap,
         .mother_lantern => mother_lantern.fastFrom(foe.lanternMove()),
     };
-    const trail = game.trail_fraction * blow.tell;
     const swing = blow.tell * (1 - fast_from);
     return switch (swipe.phase) {
         .windup => if (foe.attackProgress() <= fast_from) null else .{ .family = family, .into = blow.tell * (foe.attackProgress() - fast_from), .after = 0, .trail = trail },
@@ -356,11 +373,16 @@ pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head
         .pib => edges.appendAssumeCapacity(figure_pose.pibPose(past, time, area).bladePoints(fractions)),
         .golem => edges.appendAssumeCapacity(golem.swingPoints(golem.of(past, time), past.golemBlow().?, fractions)),
         .great_twinned_toad => {
-            const pose = past.toadPose(false);
+            const pose = past.toadPose(false).onGround(area.groundMap());
+            if (past.toadMove() == .slaps) {
+                const edge = pose.slapEdge(toad.Slap.at(past.attackProgress()).side);
+                edges.appendAssumeCapacity(.{ pose.fitPoint(edge[0], 0), pose.fitPoint(edge[1], 0) });
+                return edges;
+            }
             for ([_]bool{ true, false }) |paired| {
                 const tongue = pose.tongue(paired);
                 const offset = v(0, tongue.tip_radius * 0.83, 0);
-                edges.appendAssumeCapacity(.{ tongue.tip().subtract(offset), tongue.tip().add(offset) });
+                edges.appendAssumeCapacity(.{ pose.fitPoint(tongue.tip().subtract(offset), 0), pose.fitPoint(tongue.tip().add(offset), 0) });
             }
         },
         .larva => edges.appendAssumeCapacity(past.larvaPose(time).jaws()),
@@ -685,6 +707,7 @@ pub const EffectLayers = struct {
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
         drawParticles(g, effects.particles.constSlice(), effects.forward, region);
         drawRegalHealing(g, actors, area, effects.forward, region);
+        drawFlies(g, actors, area, effects.forward, region);
         drawCentipedeEyes(actors, effects.forward, region);
         drawLanternGlows(actors, effects.forward, region);
         for (effects.fire_motes.constSlice()) |*motes| motes.draw(region);
@@ -781,6 +804,9 @@ test "a foe's fast blow leaves the hero's swipe trail behind its striking edge, 
     var hatchling = game.Foe.spawn(.larva, pos);
     hatchling.windUp(0);
     try expectSwipeTrail(area, hatchling, larva.snap_start);
+    var frog = game.Foe.spawn(.great_twinned_toad, pos);
+    frog.windUp(@import("foe.zig").toadIndex(.slaps));
+    try expectSwipeTrail(area, frog, toad.Slap.beats[2].start());
     for (std.enums.values(game.GolemBlow)) |blow| {
         var foe = game.Foe.spawn(.golem, pos);
         foe.windUp(blow.index());
@@ -1339,6 +1365,204 @@ fn drawLanternGlows(actors: *const Actors, forward: V, region: ?*const Region) v
                 paintHalo(glow.at, frame.x.scale(glow.halo), frame.y.scale(glow.halo), rgb(glow.color).fade(0.5 * strength), forward, region);
             },
         }
+    }
+}
+
+const Fly = struct {
+    at: V,
+    phase: f32,
+    size: f32,
+    opacity: f32,
+    tail: V,
+    light: f32,
+    depth: f32,
+
+    const waiting = 10;
+    const flying = 90;
+    const hovering = 3;
+
+    fn hover(pose: *const toad.Pose, index: usize, time: f32) V {
+        const t = time + 4.3 * f(index) + calc.scatter(pose.build.seed % 97) * tau;
+        const angle = tau * f(index) / hovering + 0.58 * time + 0.18 * @sin(t * 1.7);
+        const radius = 1.69 + 0.25 * @sin(t * 1.34);
+        const bounce = if (pose.action) |a| a.bounce else 0;
+        const y = 2.32 + bounce + 0.28 * @sin(1.81 * t) + 0.07 * @sin(4.2 * t);
+        return pose.pos.add(v(radius * @cos(angle), y, radius * @sin(angle)).scale(pose.build.size));
+    }
+
+    fn backFirst(_: void, a: Fly, b: Fly) bool {
+        return a.depth > b.depth;
+    }
+
+    fn wingColor(light: f32, opacity: f32) Color {
+        return rgb(wardrobe.blendHex(0x555674, 0xd5f7e2, light)).fade(0.78 * opacity);
+    }
+
+    fn spread(index: usize, time: f32) f32 {
+        const side: f32 = if (index % 2 == 0) -1 else 1;
+        const phase = tau * calc.scatter(index + 222);
+        return side * (0.49 + 0.46 * @cos(phase + 7.35 * time));
+    }
+
+    fn bodySize(index: usize) f32 {
+        const base: f32 = switch (index % 5) {
+            0, 3 => 0.075,
+            1, 4 => 0.13,
+            else => 0.205,
+        };
+        return base * (0.9 + 0.2 * calc.scatter(index + 613));
+    }
+
+    fn height(index: usize, time: f32, u: f32, lateral: f32) f32 {
+        const open = calc.ease(u, 0, 0.7);
+        const radius = 0.4 + 0.95 * open;
+        const wave = @sin(tau * calc.scatter(index + 411) + 5.5 * time);
+        return 0.87 + 0.71 * open + radius * wave * @sqrt(1 - lateral * lateral);
+    }
+
+    fn draw(fly: Fly, frame: paper.Basis) void {
+        const at = fly.at;
+        const size = fly.size;
+        const opacity = fly.opacity;
+        const phase = fly.phase;
+        const roll = 0.31 * @sin(phase);
+        const up = frame.y.add(frame.x.scale(roll)).scale(size);
+        const across = frame.x.subtract(frame.y.scale(roll)).scale(size);
+        const flap = @sin(phase * 3);
+        const body = rgb(wardrobe.blendHex(0x1c142b, 0x39253c, fly.light)).fade(opacity);
+        const wing = wingColor(fly.light, opacity);
+        const eyes = rgb(wardrobe.blendHex(0x812939, 0xee603d, fly.light)).fade(opacity);
+        const flank = across.scale(0.54);
+        const neck = at.subtract(up.scale(0.43));
+        const rear = at.add(up.scale(0.68));
+        if (fly.tail.lengthSqr() > 0) tri(at.add(flank), at.subtract(flank), at.add(fly.tail), rgb(0x46213f).fade(0.35 * opacity));
+        quad(rear.subtract(across.scale(0.31)), rear.add(across.scale(0.31)), neck.add(flank), neck.subtract(flank), body);
+        quad(rear.add(flank), rear.add(up.scale(0.46)).add(across.scale(0.26)), rear.add(up.scale(0.46)).subtract(across.scale(0.26)), rear.subtract(flank), rgb(0x443141).fade(opacity));
+        for ([_]f32{ -1, 1 }) |s| {
+            const out = across.scale(s);
+            const hinge = at.add(out.scale(0.26));
+            const tip = hinge.add(out.scale(1.27 + 0.24 * flap)).add(up.scale(0.61 - 0.48 * flap));
+            const edge = tip.subtract(out.scale(0.5)).add(up.scale(0.44));
+            const vein = tip.subtract(up.scale(0.28));
+            if (s > 0) quad(hinge, edge, tip, vein, wing) else quad(hinge, vein, tip, edge, wing);
+            const eye = neck.add(out.scale(0.29));
+            quad(eye.add(up.scale(0.22)), eye.add(across.scale(0.28)), eye.subtract(up.scale(0.3)), eye.subtract(across.scale(0.28)), eyes);
+        }
+    }
+};
+
+test "Toad idle flies drift slowly relative to the body and follow its movement" {
+    const pose = toad.Pose{ .pos = game.zero, .face = v(0, 0, 1), .action = .{} };
+    var moved = pose;
+    moved.pos = v(5, 1, -2);
+    for (0..Fly.hovering) |i| {
+        for (0..120) |step| {
+            const t = f(step) * 0.1;
+            const at = Fly.hover(&pose, i, t);
+            try std.testing.expect(at.distance(Fly.hover(&pose, i, t + 0.1)) < 0.24);
+            try std.testing.expect(at.add(moved.pos).distance(Fly.hover(&moved, i, t)) < 0.001);
+        }
+    }
+}
+
+test "Toad flies darken near the ground without changing the damage fade" {
+    const low = Fly.wingColor(0, 0.7);
+    const high = Fly.wingColor(1, 0.7);
+    try std.testing.expect(low.r < high.r and low.g < high.g and low.b < high.b);
+    try std.testing.expect(low.a == high.a and Fly.wingColor(1, 0).a == 0);
+}
+
+test "Toad mixes small, medium and large flies from both mouths along the stream" {
+    for (0..Fly.flying / 10) |group| {
+        for (0..2) |mouth| {
+            var sizes = [_]usize{ 0, 0, 0 };
+            for (0..5) |j| {
+                const size = Fly.bodySize(Fly.waiting + group * 10 + 2 * j + mouth);
+                const band: usize = if (size < 0.1) 0 else if (size < 0.17) 1 else 2;
+                sizes[band] += 1;
+            }
+            try std.testing.expectEqual([_]usize{ 2, 2, 1 }, sizes);
+        }
+    }
+}
+
+test "Toad flies fill the height, both edges and the middle of the stream" {
+    for (0..120) |step| {
+        var left: f32 = 0;
+        var right: f32 = 0;
+        var middle: usize = 0;
+        var low: f32 = 3;
+        var high: f32 = 0;
+        const time = f(step) * 0.02;
+        for (Fly.waiting..Fly.waiting + Fly.flying) |i| {
+            const x = Fly.spread(i, time);
+            const y = Fly.height(i, time, 0.7, x);
+            try std.testing.expect(y > 0.2 and y < 3);
+            low = @min(low, y);
+            high = @max(high, y);
+            try std.testing.expect(@abs(x) < 1);
+            if (@abs(x) < 0.25) middle += 1;
+            left = @min(left, x);
+            right = @max(right, x);
+        }
+        try std.testing.expect(left < -0.84 and right > 0.84 and middle > 3);
+        try std.testing.expect(low < 0.48 and high > 2.65);
+    }
+}
+
+fn drawFlies(g: *const game.Game, actors: *const Actors, area: *arena.Arena, forward: V, region: ?*const Region) void {
+    for (&g.foes, &actors.visibility, &actors.foes) |*foe, shown, *optional| {
+        if (shown == 0 or foe.kind != .great_twinned_toad) continue;
+        const pose = (optional.* orelse continue).pose.great_twinned_toad;
+        for (0..Fly.hovering) |i| {
+            const at = Fly.hover(&pose, i, g.time);
+            if (!reachesRegion(region, .{ .center = at, .radius = 0.25 })) continue;
+            const opacity = 0.66 * @min(shown, g.vision.renderOpacity(g.pos, at, actors.fade, area));
+            if (opacity <= 0) continue;
+            const fly = Fly{ .at = at, .phase = 11 * g.time + 2.3 * f(i), .size = 0.064 + 0.009 * f(i), .opacity = opacity, .tail = game.zero, .light = 0.46, .depth = 0 };
+            fly.draw(facing(forward));
+        }
+        if (foe.state != .windup or foe.toadMove() != .flies) continue;
+        const frame = paper.basis(forward, foe.face.negate(), 0.99);
+        const t = foe.attackProgress();
+        const mouths = [2]V{ pose.fitPoint(pose.mouthPoint(true), 0), pose.fitPoint(pose.mouthPoint(false), 0) };
+        const side = calc.rightXZ(foe.face);
+        const cloud = toad.Swarm;
+        const warning = calc.window(t, 0.05, 0.135, cloud.release, cloud.release + 0.03);
+        const breath = foe.pos.add(v(0, 1, 0));
+        var visible = std.BoundedArray(Fly, Fly.waiting + Fly.flying){};
+        for (0..Fly.waiting + Fly.flying) |i| {
+            const gathering = i < Fly.waiting;
+            if (gathering and warning == 0) continue;
+            const seed = calc.scatter(i + 31);
+            const u = @mod(t / cloud.flight_fraction + (f(i) + seed) / Fly.flying, 1);
+            const mouth = mouths[i % 2];
+            const distance = std.math.lerp(calc.dotXZ(mouth.subtract(foe.pos), foe.face), cloud.range, u);
+            const alpha = if (gathering) warning else cloud.density(t, distance) * calc.ease(u, 0, 0.04);
+            if (alpha == 0) continue;
+            const phase = tau * calc.scatter(i + 716) + 19 * g.time;
+            const lateral = Fly.spread(i, g.time);
+            const x = lateral * cloud.width(distance);
+            const y = Fly.height(i, g.time, u, lateral);
+            const target = pose.pos.add(foe.face.scale(distance)).add(side.scale(x)).add(v(0, y, 0));
+            const at = if (gathering)
+                mouth.add(side.scale(0.42 * @cos(phase))).add(v(0, 0.31 * @sin(phase), 0))
+            else
+                mouth.lerp(target, calc.ease(u, 0, 0.13));
+            if (!reachesRegion(region, .{ .center = at, .radius = 0.62 }) or !area.clearStrike(breath, at)) continue;
+            const opacity = alpha * @min(shown, g.vision.renderOpacity(g.pos, at, actors.fade, area));
+            if (opacity <= 0) continue;
+            const light = calc.ease(at.y - pose.pos.y, 0.2, 2.1);
+            const size = if (gathering) 0.095 + 0.04 * seed else Fly.bodySize(i);
+            const tail = foe.face.scale(if (gathering) 0 else -(0.17 + 1.95 * size));
+            if (!gathering and i % 4 < 2) {
+                const w = 0.38 + 0.22 * seed;
+                paintHalo(at, side.scale(-w), foe.face.scale(0.62), rgb(0x62264a).fade(0.27 * opacity), forward, region);
+            }
+            visible.appendAssumeCapacity(.{ .at = at, .phase = phase, .size = size, .opacity = opacity, .tail = tail, .light = light, .depth = at.dotProduct(forward) });
+        }
+        std.sort.block(Fly, visible.slice(), {}, Fly.backFirst);
+        for (visible.constSlice()) |fly| fly.draw(frame);
     }
 }
 

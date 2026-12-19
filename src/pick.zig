@@ -12,6 +12,7 @@ const chest_model = @import("chest.zig");
 const crystal_model = @import("crystal.zig");
 const fish = @import("fish.zig");
 const firefly = @import("firefly.zig");
+const cave = @import("cave.zig");
 const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
@@ -19,6 +20,24 @@ const v = V.init;
 pub const Bound = struct { center: V, radius: f32 };
 
 const upright_share = 0.6;
+const cave_pick_out: f32 = 0.16;
+const cave_pick_radius: f32 = 0.78;
+
+pub fn groundedBound(p: Placement, ground: *const terrain.Ground) Bound {
+    return sitedBound(p, ground) orelse placementBound(ground.seat(p));
+}
+
+pub fn sitedBound(p: Placement, ground: *const terrain.Ground) ?Bound {
+    if (p.kind.bridge()) {
+        const span = arena.bridge.Span.layout(p, ground, .{});
+        const mid = span.deck(0, 0.5);
+        return .{ .center = v(mid.x, mid.y + arena.floor_y, mid.z), .radius = span.run / 2 };
+    }
+    if (p.kind.cliff()) if (cave.site(p, ground)) |at| {
+        return .{ .center = at.point(0, arena.floor_y + cave.height / 2, cave_pick_out), .radius = @max(at.half, cave_pick_radius) };
+    };
+    return null;
+}
 
 // `p` is already seated on the ground.
 pub fn placementBound(p: Placement) Bound {
@@ -66,7 +85,7 @@ pub fn placementBound(p: Placement) Bound {
         .trunk_bridge, .snag_bridge => .{ 0, p.shape.w / 2 },
         .standing_torch, .wall_torch => unreachable,
         inline else => |k| if (comptime k.foe()) unreachable else if (comptime k.cliff())
-            .{ @import("cave.zig").height, @import("cave.zig").half_width }
+            .{ cave.height, cave.half_width }
         else if (comptime k.scenery()) extent: {
             const size = scenery.extents(k);
             break :extent .{ size.height * s, size.reach * s };

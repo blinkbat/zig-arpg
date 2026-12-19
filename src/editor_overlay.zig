@@ -45,13 +45,18 @@ pub const Outlines = struct {
     of: ?Of = null,
     builds: usize = 0,
     selection_builds: usize = 0,
+    cell_segments: std.ArrayListUnmanaged(Segment) = .{},
+    cells_of: ?Cells = null,
+    cell_builds: usize = 0,
     draft: DraftOutline = .{},
 
     const Selection = struct { revision: editor_history.PlacementRevision, ids: u64, cells: u64, areas_revision: ?u64 };
     const Of = struct { selection: Selection, hover: ?u32, ghost: ?Placement, ghost_ok: bool };
+    const Cells = struct { cells: u64, ground: ?u64 };
 
     pub fn deinit(o: *Outlines) void {
         o.segments.deinit(gpa);
+        o.cell_segments.deinit(gpa);
         o.draft.segments.deinit(gpa);
     }
 
@@ -85,7 +90,15 @@ pub const Outlines = struct {
                 const p = e.map.at(id) orelse continue;
                 try o.outline(e, p, bridgeSpan(e, p, bridges), ui.chosen);
             }
-            try cellEdges(e, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = ui.chosen } });
+            const cells = Cells{ .cells = of.selection.cells, .ground = if (e.ground_stale) null else e.ground.serial };
+            if (o.cells_of == null or !std.meta.eql(o.cells_of.?, cells)) {
+                o.cells_of = null;
+                o.cell_segments.clearRetainingCapacity();
+                o.cell_builds += 1;
+                try cellEdges(e, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.cell_segments, .color = ui.chosen } });
+                o.cells_of = cells;
+            }
+            try o.segments.appendSlice(gpa, o.cell_segments.items);
             o.area_from = o.segments.items.len;
             if (of.selection.areas_revision != null) {
                 try eachBorder(&e.map.areas, e.map.floor(), GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = ui.water_blue } });
@@ -140,8 +153,8 @@ pub const Outlines = struct {
 
     fn outline(o: *Outlines, e: *const editor.Editor, p: Placement, bridge: ?Span, color: rl.Color) !void {
         if (p.kind == .location) {
-            const r = p.region();
-            return eachSide(&rectCorners(r.x0, r.z0, r.x1, r.z1), Unplaced{}, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = color } });
+            const outline_path = p.region().outline();
+            return eachSide(outline_path.points(), Unplaced{}, GroundLine(Listed){ .e = e, .out = .{ .segments = &o.segments, .color = color } });
         }
         if (bridge) |span| {
             const shade = if (span.usable) color else ui.refused;
@@ -305,6 +318,29 @@ const DraftOutline = struct {
         }
     }
 
+    fn drawLocation(e: *const editor.Editor, tool: *const editor_tool.Tool) void {
+        const radius = editor_tool.Tool.zoomedReach(e, handle_reach);
+        const handles = Handles{ .e = e, .half = radius * 0.5, .color = ui.chosen };
+        const points = tool.location_path.constSlice();
+        if (points.len != 0) {
+            const line = GroundLine(Drawn){ .e = e, .out = .{ .color = ui.chosen } };
+            try line.path(points);
+            try handles.path(points);
+            if (tool.cursor) |cursor| {
+                var at = world.area_map.Point{ cursor.x, cursor.z };
+                e.map.floor().clamp(&at[0], &at[1]);
+                if (tool.closesLocation(e, at)) at = points[0];
+                try line.side(points[points.len - 1], at);
+                drawHandle(e, at, radius * 0.8, ui.chosen);
+            }
+        } else if (editor_tool.Tool.editableLocation(e)) |outline| {
+            try handles.path(outline.points());
+            if (tool.location_drag) |d| {
+                drawHandle(e, outline.points()[d.grip.index], radius * 0.8, if (d.blocked) ui.refused else ui.chosen);
+            } else if (tool.location_grip) |grip| drawHandle(e, grip.at, radius * 0.8, ui.chosen);
+        }
+    }
+
     const handle_reach = 0.008;
 
     const Handles = struct {
@@ -368,11 +404,13 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     Outlines.draw(segments[outlines.ghost_from..]);
     const rim = view.rim.constSlice();
     if (rim.len > 1) for (rim[0 .. rim.len - 1], rim[1..]) |a, b| rl.drawLine3D(a, b, ui.floor_edge);
-    if (e.armed == .area_border) {
+    if (e.armed == .area_border or tool.location_path.len != 0 or (e.armed == .none and e.leadKind() == .location)) {
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlDisableDepthTest();
-        if (tool.border != .shape) Outlines.draw(segments[outlines.area_from..outlines.selection_end]);
-        outlines.draft.draw(e, tool);
+        if (e.armed == .area_border) {
+            if (tool.border != .shape) Outlines.draw(segments[outlines.area_from..outlines.selection_end]);
+            outlines.draft.draw(e, tool);
+        } else DraftOutline.drawLocation(e, tool);
         rl.gl.rlDrawRenderBatchActive();
         rl.gl.rlEnableDepthTest();
     }
@@ -451,8 +489,9 @@ test "outlines rebuild for placement changes but not for the hero start marker" 
     const b = try e.place(.{ .kind = .tree, .x = 6, .z = 0 });
     _ = e.groundNow();
     var o = Outlines{};
-    defer o.segments.deinit(gpa);
+    defer o.deinit();
     e.select(a, false);
+    try e.selectCells(&.{ 0, 1 });
     try o.track(&e, null, &.{});
     const arch_only = o.segments.items.len;
     try std.testing.expect(arch_only > 0 and o.ghost_from == arch_only);
@@ -481,6 +520,7 @@ test "outlines rebuild for placement changes but not for the hero start marker" 
     try o.track(&e, b, &.{});
     try std.testing.expectEqual(@as(usize, 5), o.builds);
     try std.testing.expectEqual(@as(usize, 2), o.selection_builds);
+    try std.testing.expectEqual(@as(usize, 1), o.cell_builds);
 }
 
 test "bridge ghost outlines use the preview span and fall back to the ground if absent" {

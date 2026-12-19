@@ -325,6 +325,10 @@ pub const Effects = struct {
     pub const spurt_drops = 7;
 
     pub fn spurt(e: *Effects, wound: V, direction: V, strength: f32) void {
+        e.spurtScaled(wound, direction, strength, 1);
+    }
+
+    pub fn spurtScaled(e: *Effects, wound: V, direction: V, strength: f32, size_scale: f32) void {
         const style = styles.getPtrConst(.bleed);
         const side = calc.leftXZ(direction);
         for (0..spurt_drops) |i| {
@@ -336,7 +340,7 @@ pub const Effects = struct {
                 .kind = .bleed,
                 .pos = wound,
                 .velocity = direction.scale(speed).add(side.scale(sway)).add(v(0, strength * (1.0 + 0.18 * along), 0)),
-                .size = e.pick(style.size) * (1.25 - 0.1 * along),
+                .size = e.pick(style.size) * (1.25 - 0.1 * along) * size_scale,
                 .life = life,
                 .max_life = life,
             });

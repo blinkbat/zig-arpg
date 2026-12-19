@@ -10,7 +10,7 @@ const V = rl.Vector3;
 const v = V.init;
 pub const fire_range = 7.5;
 
-pub const MapRow = enum(u8) { footprint, span, axis, sight_footprint, sight_axis, trunk, brazier, pickup_light, crystal_light, firefly_light, glow_light, wake };
+pub const MapRow = enum(u8) { footprint, span, axis, sight_footprint, sight_axis, trunk, brazier, pickup_light, crystal_light, firefly_light, glow_light, wake, location_light };
 pub const map_rows = @typeInfo(MapRow).@"enum".fields.len;
 
 // Below the rows, each tile's run of stones, fires and floor sight blockers, then the runs themselves, so a pixel reads only what can reach it.

@@ -43,9 +43,16 @@ pub fn viewport(v: hud.View, panel_scale: f32) rl.Rectangle {
     return rl.Rectangle.init(left, 0, v.w - inspector * panel_scale - left, v.h);
 }
 
-pub fn inViewport(v: hud.View, x: f32) bool {
+pub const status_height: f32 = 26;
+
+pub fn statusBar(v: hud.View) rl.Rectangle {
     const bounds = viewport(v, 1);
-    return x > bounds.x and x < bounds.x + bounds.width;
+    return rl.Rectangle.init(bounds.x, v.h - status_height, bounds.width, status_height);
+}
+
+pub fn inViewport(v: hud.View, p: rl.Vector2) bool {
+    const bounds = viewport(v, 1);
+    return p.x > bounds.x and p.x < bounds.x + bounds.width and p.y < statusBar(v).y;
 }
 
 pub const tab_gap: f32 = 2;
@@ -485,7 +492,7 @@ pub const ListFocus = struct {
 
     pub fn clickBar(f: *ListFocus, mouse: rl.Vector2, first: rl.Rectangle, last: rl.Rectangle, count: usize, rows: usize) bool {
         if (count <= rows) return false;
-        const track = rl.Rectangle.init(first.x + first.width - 10, first.y, 10, last.y + last.height - first.y);
+        const track = list_bar.rail(first.x + first.width, first.y, last.y + last.height - first.y);
         if (!rl.checkCollisionPointRec(mouse, track)) return false;
         const t = (mouse.y - first.y) / track.height;
         const index: usize = @intFromFloat(t * @as(f32, @floatFromInt(count)));

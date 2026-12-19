@@ -232,6 +232,8 @@ pub const View = struct {
     spawns: std.BoundedArray(arena.Spawn, arena.PlacementCap.spawns.drawn()) = .{},
     bridges: std.BoundedArray(arena.bridge.Span, arena.PlacementCap.bridges.drawn()) = .{},
     fireflies: std.BoundedArray(arena.FireflyGroup, arena.PlacementCap.fireflies.drawn()) = .{},
+    locations: std.BoundedArray(arena.LocationLight, arena.PlacementCap.locations.drawn()) = .{},
+    phase: f32 = day_phase,
     base: ?Base = null,
     outlines: editor_overlay.Outlines = .{},
     fixture_ghost: ?Placement = null,
@@ -542,10 +544,12 @@ pub const View = struct {
             view.startBake(e, &renderer.grove, looks.generators, area) catch |err| view.bakeFailed(e, err);
         }
         try view.collect(e, looks.generators, area);
+        view.phase = if (e.leadKind() == .location and e.preview_night) vision.midnight else day_phase;
         renderer.scene = .{
             .props = .{ .gates = view.gates.constSlice(), .braziers = view.braziers.constSlice(), .ground = e.builtGround() },
             .bridges = view.bridges.constSlice(),
             .fireflies = view.fireflies.constSlice(),
+            .location_lights = view.locations.constSlice(),
             .live = .{ .ctx = view, .draw = drawLive },
             .moved = view.live_moved,
         };
@@ -713,7 +717,8 @@ pub const View = struct {
             .gates => actorList(view, .gates).append(arena.fitted(arena.gateOf(seated), fitting)) catch {},
             .braziers => actorList(view, .braziers).append(arena.fitted(arena.brazierOf(seated), fitting)) catch {},
             .spawns => actorList(view, .spawns).append(arena.fitted(arena.spawnOf(seated), fitting)) catch {},
-            .ramps, .ladders, .trees, .ruins, .props, .caves, .bridges, .locations => unreachable,
+            .locations => if (arena.LocationLight.of(seated)) |light| actorList(view, .locations).append(light) catch {},
+            .ramps, .ladders, .trees, .ruins, .props, .caves, .bridges => unreachable,
         }
     }
 
@@ -732,7 +737,7 @@ pub const View = struct {
 
     pub fn draw(view: *View, renderer: *lighting.Renderer, camera: rl.Camera3D, looks: wardrobe.Looks, settings: *const retro.Settings, time: f32, area: *arena.Arena) !void {
         view.game.time = time;
-        try renderer.draw(&view.game, camera, day_phase, view.filter(settings), time, looks, area);
+        try renderer.draw(&view.game, camera, view.phase, view.filter(settings), time, looks, area);
         view.live_moved = false;
     }
 };
@@ -1167,10 +1172,29 @@ test "placing a location updates outlines without reloading the arena or baking"
     try view.adopt(&e, &renderer, area);
     const arena_serial = area.groundMap().serial;
 
-    _ = try e.place(.{ .kind = .location, .x = 3, .z = 4, .shape = .{ .w = 4, .d = 2 } });
+    const id = try e.place(.{ .kind = .location, .x = 3, .z = 4, .shape = .{ .w = 4, .d = 2 } });
     try view.frame(&e, &renderer, .{}, bake_delay, area);
     try view.outlines.track(&e, null, &.{});
     try std.testing.expectEqual(@as(usize, 4), view.outlines.segments.items.len);
+    try std.testing.expect(renderer.scene.?.location_lights.len == 0);
+    e.select(id, false);
+    const shift = @import("editor_fields.zig").FieldShift;
+    try e.beginGesture();
+    e.editFields(shift{ .field = .light, .delta = 60 }, shift.apply);
+    e.editFields(shift{ .field = .light_tint, .delta = 5 }, shift.apply);
+    e.editFields(shift{ .field = .light_night, .delta = 1 }, shift.apply);
+    e.preview_night = true;
+    try view.frame(&e, &renderer, .{}, 0, area);
+    const light = renderer.scene.?.location_lights[0];
+    try std.testing.expect(light.strength == 0.6 and light.tint == world.light_tints[5].rgb and light.night);
+    try std.testing.expect(view.phase == vision.midnight);
+    try e.endGesture();
+    _ = try e.undo();
+    try view.frame(&e, &renderer, .{}, 0, area);
+    try std.testing.expect(renderer.scene.?.location_lights.len == 0);
+    _ = try e.redo();
+    try view.frame(&e, &renderer, .{}, 0, area);
+    try std.testing.expectEqual(light, renderer.scene.?.location_lights[0]);
     try std.testing.expect(view.bake == null and !view.stale and view.live.count() == 0);
     try view.flush(&e, &renderer, .{}, area);
     try std.testing.expectEqual(@as(usize, 0), view.bakes);

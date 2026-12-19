@@ -3,7 +3,8 @@ const world = @import("world.zig");
 const gpa = world.gpa;
 
 pub const Point = [2]f32;
-pub const Path = std.BoundedArray(Point, 32);
+pub const max_path_points = 32;
+pub const Path = std.BoundedArray(Point, max_path_points);
 pub const max_areas = 32;
 pub const Record = enum { area_title, area_border };
 const base_id: u32 = 0x8000_0000;
@@ -20,7 +21,7 @@ fn cross(a: Point, b: Point, p: Point) f64 {
     return dx * (@as(f64, p[1]) - a[1]) - dz * (@as(f64, p[0]) - a[0]);
 }
 
-fn distanceSq(a: Point, b: Point) f64 {
+pub fn distanceSq(a: Point, b: Point) f64 {
     const x = @as(f64, a[0]) - b[0];
     const z = @as(f64, a[1]) - b[1];
     return x * x + z * z;
@@ -100,6 +101,40 @@ fn carried(hit: EdgeHit, from: *const Path, to: *const Path) Point {
     };
 }
 
+pub fn simple(points: []const Point, closed: bool) bool {
+    if (points.len < (if (closed) @as(usize, 3) else 2)) return false;
+    const edges = points.len - @intFromBool(!closed);
+    for (points[0..edges], 0..) |a, i| {
+        const b = points[(i + 1) % points.len];
+        if (distanceSq(a, b) <= epsilon_sq) return false;
+        for (i + 1..edges) |j| {
+            const c = points[j];
+            const d = points[(j + 1) % points.len];
+            if (j == i + 1) {
+                if (onSegment(a, b, d) or onSegment(c, d, a)) return false;
+            } else if (closed and i == 0 and j + 1 == edges) {
+                if (onSegment(c, d, b) or onSegment(a, b, c)) return false;
+            } else if (intersects(a, b, c, d)) return false;
+        }
+    }
+    return true;
+}
+
+pub fn closedGrip(line: []const Point, point: Point, reach: f32) ?Grip {
+    var limit = @as(f64, reach) * reach;
+    var best: ?Grip = null;
+    for (line, 0..) |at, index| {
+        const distance = distanceSq(at, point);
+        if (distance > limit) continue;
+        limit = distance;
+        best = .{ .cut = 0, .index = index, .part = .point, .at = at };
+    }
+    if (best) |hit| return hit;
+    const hit = nearestOn(line, .closed, point);
+    if (hit.distance > limit) return null;
+    return .{ .cut = 0, .index = hit.index, .part = .line, .at = hit.point };
+}
+
 pub const Polygon = struct {
     const Vertices = std.BoundedArray(Point, max_vertices);
     vertices: Vertices = .{},
@@ -117,7 +152,10 @@ pub const Polygon = struct {
     }
 
     pub fn contains(p: *const Polygon, point: Point) bool {
-        const all = p.points();
+        return containsPoints(p.points(), point);
+    }
+
+    pub fn containsPoints(all: []const Point, point: Point) bool {
         var inside = false;
         for (all, 0..) |a, i| {
             const b = all[(i + 1) % all.len];
@@ -126,6 +164,11 @@ pub const Polygon = struct {
             if ((cross(a, b, point) > 0) == (b[1] > a[1])) inside = !inside;
         }
         return inside;
+    }
+
+    pub fn interiorDepth(all: []const Point, point: Point) f32 {
+        if (!containsPoints(all, point)) return 0;
+        return @floatCast(@sqrt(nearestOn(all, .closed, point).distance));
     }
 
     fn nearest(p: *const Polygon, point: Point) EdgeHit {
@@ -159,7 +202,7 @@ pub const Polygon = struct {
         return if (z > 0) .south else .north;
     }
 
-    fn area(p: *const Polygon) f64 {
+    pub fn area(p: *const Polygon) f64 {
         const all = p.points();
         var sum: f64 = 0;
         for (all, 0..) |a, i| {

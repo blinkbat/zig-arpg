@@ -28,4 +28,4 @@ Name the result (`Point refunded`) or next step (`Rest at a crystal to refund`).
 
 When a basic control needs a first-time tip, give the input in action order. Leave room to experiment with what it can do. State the consequence in warnings. Name controls and screens as they appear. Keep dialogue and thoughts in the speaker’s voice. [Tutorials](../src/hud.zig) · [World dialogue](../src/script.zig)
 
-Player docs follow the same names. Keep the full binding list in the [README](../README.md#play) and name an input elsewhere only when a step depends on it.
+Player docs follow the same names. Keep the full binding list in the [README controls table](../README.md#controls) and name an input elsewhere only when a step depends on it.

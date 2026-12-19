@@ -113,12 +113,12 @@ pub const Event = enum {
     chest_opened,
     exit_location,
 
-    pub const LocationKind = enum { none, rectangle, named };
+    pub const LocationKind = enum { none, placement, named };
 
     pub fn locationKind(event: Event) LocationKind {
         return switch (event) {
             .enter_location, .exit_location, .interact, .chest_opened => .named,
-            .boulders_landed => .rectangle,
+            .boulders_landed => .placement,
             .new_game, .first_movement, .map_start, .conditions_match => .none,
         };
     }
@@ -143,6 +143,21 @@ const areas = @import("areas.zig");
 const LocationPoint = areas.Point;
 const Region = @import("world.zig").Region;
 pub const LocationEdge = areas.Direction;
+
+test "a concave location uses the crossed edge inside its bounding box" {
+    var map = try @import("world.zig").parse(
+        \\version: 9
+        \\at: location 0 0 w=8 d=8 locationName=gate path=-1,-1:-1,1:0,1:0,0:1,0:1,-1
+        \\trigger: {"id":1,"event":"enter_location","location":"gate","edge":"east","actions":[{"kind":"set_flag","target":1}]}
+        \\script_flag: {"id":1,"name":"Entered"}
+    );
+    defer map.deinit();
+    var rt = Runtime{};
+    rt.tick(&map, 2, 2, false, 0, null);
+    try std.testing.expect(!rt.flags.isSet(0));
+    rt.tick(&map, -2, 2, false, 0, null);
+    try std.testing.expect(rt.flags.isSet(0));
+}
 
 test "directional location triggers debounce both sides of a crossing" {
     var map = try @import("world.zig").parse(
@@ -317,17 +332,17 @@ pub const Trigger = struct {
         const name = rule.location.items();
         switch (rule.event.locationKind()) {
             .none => return null,
-            .rectangle => {},
+            .placement => {},
             .named => if (w.areas.named(name)) |index| return .{ .area = index },
         }
         const placement = w.namedLocation(name) orelse return null;
-        return .{ .rectangle = .{ .id = placement.id, .region = placement.region() } };
+        return .{ .placement = .{ .id = placement.id, .region = placement.region() } };
     }
 
     pub fn eventLocationId(rule: *const Trigger, w: *const World) ?u32 {
         return switch (rule.eventLocation(w) orelse return null) {
             .area => |index| areas.id(index),
-            .rectangle => |rect| rect.id,
+            .placement => |rect| rect.id,
         };
     }
 
@@ -764,29 +779,29 @@ const Schedule = struct {
             return location.contains(pos, area);
         }
 
-        fn rectangle(entry: *const Entry) ?Location.Rectangle {
+        fn placement(entry: *const Entry) ?Location.Placed {
             return switch (entry.location orelse return null) {
-                .rectangle => |rect| rect,
+                .placement => |rect| rect,
                 .area => null,
             };
         }
     };
 
     const Location = union(enum) {
-        rectangle: Rectangle,
+        placement: Placed,
         area: usize,
-        const Rectangle = struct { id: u32, region: Region };
+        const Placed = struct { id: u32, region: Region };
 
         fn contains(l: Location, point: LocationPoint, area: ?usize) bool {
             return switch (l) {
-                .rectangle => |rect| rect.region.contains(point[0], point[1]),
+                .placement => |rect| rect.region.contains(point[0], point[1]),
                 .area => |index| area == index,
             };
         }
 
         fn crossing(l: Location, w: *const World, outside: LocationPoint, inside: LocationPoint) LocationEdge {
             return switch (l) {
-                .rectangle => |rect| areas.Polygon.rectangle(rect.region.x0, rect.region.z0, rect.region.x1, rect.region.z1).crossedEdge(outside, inside),
+                .placement => |rect| rect.region.crossedEdge(outside, inside),
                 .area => |index| w.areas.faces.items[index].outline.crossedEdge(outside, inside),
             };
         }
@@ -1079,7 +1094,7 @@ pub const Runtime = struct {
                 break :running .hold;
             } else waiting: {
                 if (rule.event != .boulders_landed or !rt.startable(rule, entry, run)) continue;
-                const location = entry.rectangle() orelse continue;
+                const location = entry.placement() orelse continue;
                 if (!location.region.contains(hero.x, hero.z)) continue;
                 break :waiting area.boulderHold(location.id, hero, climb);
             };
@@ -1156,7 +1171,7 @@ pub const Runtime = struct {
                 } else entry.contains(pos, area),
                 .interact => entry.contains(pos, area),
                 .conditions_match => rule.conditions.items().len > 0 and rt.holds(entry),
-                .boulders_landed => if (scene) |sweep| if (entry.rectangle()) |loc| sweep.area.boulderState(loc.id) == .landed else false else false,
+                .boulders_landed => if (scene) |sweep| if (entry.placement()) |loc| sweep.area.boulderState(loc.id) == .landed else false else false,
             };
             const start = event and (if (rule.event == .interact) pressed else boundary or !run.was_ready);
             run.was_ready = event and !boundary;

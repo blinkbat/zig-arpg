@@ -36,6 +36,8 @@ pub const stun_damage: u8 = 2;
 pub const pressure_time: f32 = 2.5;
 pub const stun_decay: f32 = 0.3;
 pub const corpse_fade: f32 = 0.35;
+pub const boss_hold: f32 = 30;
+pub const boss_fade: f32 = 2.5;
 pub const cruise_height: f32 = 1.35;
 
 pub const FoeState = enum {
@@ -254,13 +256,13 @@ fn tuningOf(kind: FoeKind) Tuning {
         .spine_spitter => .{ .hp = 11, .speed = 0.72, .cadence = 5.4, .souls = 20, .girth = 0.67 * spitter.scale, .fluid = .goo, .blows = &.{spine_blow} },
         .twinned_centipede => .{ .hp = 40, .speed = 5.3, .cadence = 6.7, .souls = 28, .girth = centipede.girth, .fluid = .hemolymph, .knockback_scale = 0, .blows = &Centipede.blows.values },
         .mother_lantern => .{
-            .hp = 240, .speed = 0, .cadence = 1, .souls = 0, .girth = lantern.hole_radius, .fluid = .luminous, .wound_scale = 5,
+            .hp = 180, .speed = 0, .cadence = 1, .souls = 0, .girth = lantern.hole_radius, .fluid = .luminous, .wound_scale = 5,
             .poise = 4, .resistance_per_stun = 0.125, .stun_drain = 0.08,
             .knockback_scale = 0, .anchored = true, .boss = true, .blows = &Lantern.blows.values,
         },
         .great_twinned_toad => .{
-            .hp = 100, .speed = 3.55, .cadence = 1.94, .souls = 0, .girth = 1.94 * toad.scale,
-            .poise = 3, .knockback_scale = 0.12, .boss = true, .blows = &toad_blows.values,
+            .hp = 140, .speed = 3.55, .cadence = 1.94, .souls = 0, .girth = 1.94 * toad.scale,
+            .poise = 3, .knockback_scale = 0, .stun_drain = 0.08, .wound_scale = 3, .boss = true, .blows = &toad_blows.values,
         },
         .larva => .{ .hp = 4, .speed = 2.9, .cadence = 17, .souls = 4, .girth = 0.34 * larva_model.scale, .fluid = .hemolymph, .poise = 0.8, .blows = &.{
             .{ .trigger = 1.05, .reach = 1.25, .zone = .{ .arc = 0.35 }, .tell = 0.6, .recover = 0.7, .lunge = 2.6, .damage = 11 },
@@ -281,8 +283,12 @@ pub fn toadIndex(move: toad.Move) u8 {
 }
 
 pub const toad_blows = std.EnumArray(toad.Move, Blow).init(.{
-    .lash = .{ .trigger = 4.95, .reach = toad.reach, .tell = 0.78, .recover = 0.86, .lunge = 0, .damage = 19, .cooldown = 1.55 },
+    .lash = .{ .trigger = 4.95, .reach = toad.reach, .tell = toad.lash_time, .recover = 0.86, .lunge = 0, .damage = 24, .cooldown = 1.55 },
     .slam = .{ .trigger = 8.2, .reach = toad.slam_radius, .zone = .pillar, .tell = 1.28, .recover = 1.36, .lunge = 0, .damage = 34, .crushing = true, .cooldown = 3.25 },
+    .second_slam = .{ .trigger = 0, .reach = toad.slam_radius, .zone = .pillar, .tell = 0.88, .recover = 1.36, .lunge = 0, .damage = 26, .crushing = true },
+    .slaps = .{ .trigger = 2.45, .reach = 2.55, .zone = .{ .arc = 0.76 }, .tell = 1.1, .recover = 0.76, .lunge = 0, .damage = 12, .cooldown = 2.5 },
+    .topple = .{ .trigger = 2.72, .reach = 1.37, .zone = .{ .arc = 0.68 }, .tell = 0.84, .recover = 2.35, .lunge = 0, .damage = 29, .crushing = true, .cooldown = 4.8 },
+    .flies = .{ .trigger = toad.Swarm.full_range, .reach = toad.Swarm.range, .zone = .{ .arc = 0.84 }, .tell = toad.Swarm.duration, .recover = 2, .lunge = 0, .damage = 10, .crushing = true, .cooldown = 7 },
 });
 
 const golem_speed: f32 = 1.6;
@@ -292,7 +298,7 @@ pub const Lantern = struct {
     const Rig = lantern.Rig;
     const Move = lantern.Move;
     const leash = foe_ai.leash_radius;
-    const flash_gap: f32 = 5.6;
+    const flash_gap: f32 = 10;
     const flash_recover = lantern.flash_recover;
     const stab_reach = lantern.stab_reach;
     fn clawBlow(damage: u8, recover: f32) Blow {
@@ -310,7 +316,7 @@ pub const Lantern = struct {
         .threads = .{ .trigger = leash, .reach = leash, .tell = 1.4, .recover = 0.5, .lunge = 0, .damage = 0, .cooldown = 9 },
         .rouse = .{ .trigger = leash, .reach = leash, .tell = 1.7, .recover = 0.6, .lunge = 0, .damage = 0 },
     });
-    const fury_flash_gap: f32 = 3.6;
+    const fury_flash_gap: f32 = 7;
     const fury_flash_tell: f32 = 1.9;
     // Just past the hero's hurt window, so both jabs can land.
     const second_jab_tell: f32 = 0.5;
@@ -326,8 +332,8 @@ pub const Lantern = struct {
     const calm_wave = Wave{ .flash = 2, .call = 4 };
     const fury_wave = Wave{ .flash = 3, .call = 5 };
     pub const brood_cap = @max(calm_wave.cap(), fury_wave.cap());
-    const soft_damage = 2.5;
-    const stuck_damage = 1.75;
+    pub const soft_damage = 2.5;
+    pub const stuck_damage = 1.75;
     pub const span: f32 = 6;
     const low_part: f32 = 1;
     const jolt_time: f32 = 0.35;
@@ -350,6 +356,7 @@ pub const Lantern = struct {
     jolt: f32 = 0,
     // Half dead: flashes come faster, waves grow and threads fall.
     fury: bool = false,
+    can_chain_flash: bool = false,
     toil: f32 = 0,
     close_time: f32 = 0,
     // The other claw's half of a one-two.
@@ -412,6 +419,7 @@ pub const Lantern = struct {
     }
 
     fn posed(m: *const Lantern, f: *const Foe) Rig {
+        if (f.slain != null and m.key.beat != .slain) return m.rig;
         const target = lantern.posed(.{
             .beat = beat(f),
             .tail = m.tail,
@@ -449,7 +457,7 @@ pub const Lantern = struct {
     pub fn follow(m: *Lantern, f: *const Foe) void {
         time.countDownBy(&m.jolt, 1 / jolt_time);
         const key = m.keyOf(beat(f));
-        m.clock += tick;
+        if (f.slain == null) m.clock += tick;
         m.toil = calc.approach(m.toil, if (f.state == .idle) 1 else if (m.fury) 0.4 else 0, tick / 0.6, tick / 1.5);
         if (std.meta.eql(key, m.key)) {
             m.since += tick;
@@ -474,6 +482,7 @@ pub const Lantern = struct {
         m.close_time = 0;
         m.pause = 0;
         m.fury = false;
+        m.can_chain_flash = false;
         m.brood_due = null;
     }
 
@@ -757,7 +766,12 @@ pub const Foe = struct {
     centipede_motion: ?Centipede = null,
     lantern_motion: ?Lantern = null,
     toad_build: toad.Build = .{},
+    toad_scuttle: toad.Scuttle = .{},
     lash_aim: ?toad.Aim = null,
+    slam_target: ?V = null,
+    front_time: f32 = 0,
+    double_slam: bool = false,
+    long_lash: bool = false,
     toad_recipe: @import("generation.zig").GreatTwinnedToad = .{},
     flight_choice: f32 = 0,
     flight_lift: f32 = 0,
@@ -813,9 +827,8 @@ pub const Foe = struct {
             .golem => golem_model.crumble_hold,
             .spine_spitter => spitter.crumble_hold,
             .twinned_centipede => centipede.corpse_hold,
-            .mother_lantern => lantern.corpse_hold,
+            .mother_lantern, .great_twinned_toad => boss_hold,
             .larva => larva_model.corpse_hold,
-            .great_twinned_toad => 0.65,
             .slime => slime_model.shudder_time,
             .bloat => 0,
         };
@@ -825,8 +838,8 @@ pub const Foe = struct {
         return switch (f.family()) {
             .slime => slime_model.sink_time,
             .twinned_centipede => centipede.fade_time,
-            .mother_lantern => lantern.fade_time,
-            .pib, .golem, .spine_spitter, .larva, .bloat, .great_twinned_toad => corpse_fade,
+            .mother_lantern, .great_twinned_toad => boss_fade,
+            .pib, .golem, .spine_spitter, .larva, .bloat => corpse_fade,
         };
     }
 
@@ -902,13 +915,20 @@ pub const Foe = struct {
             .great_twinned_toad => blk: {
                 const a = f.toadAction();
                 const size = f.toad_build.size;
-                break :blk .{ .bar = size * (2.96 * a.squat + a.bounce), .lock = size * (1.48 * a.squat + a.bounce) };
+                const center = 2.31 * toad.scale * a.squat;
+                break :blk .{ .bar = size * (2 * center + a.bounce), .lock = size * (center + a.bounce) };
             },
         };
     }
 
     pub fn contacts(f: *const Foe) Contacts {
         return f.contactsFor(.all);
+    }
+
+    pub fn meleeContacts(f: *const Foe) Contacts {
+        var bodies = f.contacts();
+        if (f.kind == .great_twinned_toad) bodies.radius += 0.45 * f.toad_build.size;
+        return bodies;
     }
 
     pub fn contactsFor(f: *const Foe, mode: Contacts.Mode) Contacts {
@@ -983,7 +1003,16 @@ pub const Foe = struct {
 
     pub fn lanternPose(f: *const Foe) lantern.Pose {
         const m = f.lantern_motion orelse Lantern.init(f);
-        return .{ .pos = f.pos, .face = f.face, .rooted = m.rooted, .rig = m.posed(f), .clock = m.clock, .fate = f.fate, .fitting = f.fitting };
+        return .{
+            .pos = f.pos,
+            .face = f.face,
+            .rooted = m.rooted,
+            .rig = m.posed(f),
+            .clock = m.clock,
+            .slain = if (f.slain) |age| @min(age, lantern.settle_time) else null,
+            .fate = f.fate,
+            .fitting = f.fitting,
+        };
     }
 
     pub fn larvaPose(f: *const Foe, clock: f32) larva_model.Pose {
@@ -1009,29 +1038,58 @@ pub const Foe = struct {
         return blowOf(toad.Move, f.blow);
     }
 
+    pub fn toadEnraged(f: *const Foe) bool {
+        return @as(u32, f.hp) * 2 <= f.max_hp;
+    }
+
     pub fn diving(f: *const Foe) bool {
-        return f.hp != 0 and f.kind == .great_twinned_toad and f.state == .windup and f.toadMove() == .slam and f.attackProgress() > toad.launch;
+        if (f.hp == 0 or f.kind != .great_twinned_toad or f.state != .windup) return false;
+        return switch (f.toadMove()) {
+            .slam, .second_slam => f.attackProgress() > toad.launch,
+            .topple => f.attackProgress() > toad.tip_back,
+            else => false,
+        };
+    }
+
+    pub fn landing(f: *const Foe) bool {
+        if (f.kind != .great_twinned_toad or f.state != .recover) return false;
+        return switch (f.toadMove()) {
+            .slam, .second_slam, .topple => true,
+            else => false,
+        };
+    }
+
+    pub fn toadProgress(f: *const Foe, t: f32) f32 {
+        return if (f.long_lash) t * ((toad.lash_time + toad.lash_hold) / toad.lash_time) else t;
     }
 
     fn toadAction(f: *const Foe) toad.Action {
-        if (f.slain) |age| return .{ .squat = 1 - 0.64 * calc.ease(age, 0, 0.42), .sleep = calc.ease(age, 0, 0.28) };
-        return switch (f.state) {
+        var held: toad.Action = switch (f.state) {
             .idle => .{ .idle = f.idleBlend() },
-            .windup => .attack(f.toadMove(), f.attackProgress(), 0),
+            .windup => .attack(f.toadMove(), f.toadProgress(f.attackProgress()), 0),
             .recover => .attack(f.toadMove(), 1, f.recoverProgress()),
             .stunned, .stagger => .{ .squat = 0.69, .lean = 0.3 },
             .chase, .returning => .hop(f.stride),
             .crouch, .dash, .fallen => .{},
         };
+        f.toad_scuttle.apply(&held);
+        return if (f.slain) |age| held.slain(age, f.fate) else held;
     }
 
     pub fn toadPose(f: *const Foe, preview: bool) toad.Pose {
-        return .{ .pos = f.pos, .face = f.face, .recipe = f.toad_recipe, .build = f.toad_build, .aim = f.lash_aim, .fitting = f.fitting, .action = if (preview) null else f.toadAction() };
+        var action = f.toadAction();
+        if (f.flash > 0 and f.slain == null and !(f.state == .windup and f.toadMove() == .lash)) {
+            const t = 1 - f.flashLevel();
+            const recoil = calc.window(t, 0, 0.15, 0.2, 0.56) - 0.42 * calc.window(t, 0.5, 0.72, 0.75, 1);
+            action.squat *= 1 - 0.14 * recoil;
+            action.nod += 0.18 * recoil;
+        }
+        return .{ .pos = f.pos, .face = f.face, .recipe = f.toad_recipe, .build = f.toad_build, .aim = f.lash_aim, .fitting = f.fitting, .action = if (preview) null else action };
     }
 
     pub fn swipe(f: *const Foe) ?FoeSwipe {
         if (f.hp == 0 or (f.kind == .mother_lantern and !f.lanternMove().armed())) return null;
-        if (f.kind == .great_twinned_toad and f.toadMove() != .lash) return null;
+        if (f.kind == .great_twinned_toad and f.toadMove() != .lash and f.toadMove() != .slaps) return null;
         const phase: @FieldType(FoeSwipe, "phase") = switch (f.state) {
             .windup => .windup,
             .recover => if (f.dash_recovery) return null else .recover,
@@ -1063,6 +1121,8 @@ pub const Foe = struct {
     pub fn attack(f: Foe) Blow {
         if (f.lantern_motion) |*m| return m.blow(f.lanternMove());
         var blow = f.tune().blows[f.blow];
+        if (f.double_slam) blow.recover = 0.26;
+        if (f.long_lash) blow.tell += toad.lash_hold;
         if (f.brood) blow.damage = Lantern.brood_bite;
         return blow;
     }
@@ -1165,6 +1225,10 @@ pub const Foe = struct {
         if (f.kind == .great_twinned_toad) {
             f.stride = 0;
             f.lash_aim = null;
+            f.slam_target = null;
+            f.front_time = 0;
+            f.double_slam = blow == toadIndex(.slam) and f.toadEnraged();
+            f.long_lash = blow == toadIndex(.lash) and f.toadEnraged();
         }
         f.return_sweep = false;
         f.dash_recovery = false;

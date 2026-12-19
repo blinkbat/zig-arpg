@@ -1047,6 +1047,29 @@ test "a generator row step sets the lead's choice on each selected tree as one e
     try testing.expectEqual(@as(?gen.Style, .{ .tree = .{ .fullness = .dense } }), e.map.at(other).?.style);
 }
 
+test "mushroom shape and dye stay with the selected species through undo and storage" {
+    var e = Editor{};
+    defer e.deinit();
+    const a = try e.place(.{ .kind = .bellcap, .x = -2, .z = 1 });
+    const b = try e.place(.{ .kind = .tablecap, .x = 3, .z = 1 });
+    e.select(a, false);
+    e.select(b, true);
+    const cap = (wardrobe.Looks{}).bellcap_cap;
+    try testing.expect(try e.tailor(.bellcap_cap, cap, .{ .slider = .{ .which = .red, .value = 13 } }));
+    try e.endGesture();
+    try e.stepStyle(std.meta.fieldIndex(gen.Mushroom, "stem_shape").?, true);
+    const text = try world.placementText(testing.allocator, e.map.at(a).?);
+    defer testing.allocator.free(text);
+    const loaded = try world.parsePlacementText(text, world.version);
+    try testing.expect(loaded.style.?.bellcap.stem_shape != null);
+    try testing.expectEqual(@as(u8, 13), loaded.tailoring.of(.bellcap_cap).over(cap).red);
+    try testing.expect(e.map.at(b).?.style == null and e.map.at(b).?.tailoring.empty());
+    _ = try e.undo();
+    try testing.expect(e.map.at(a).?.style == null);
+    _ = try e.undo();
+    try testing.expect(e.map.at(a).?.tailoring.empty());
+}
+
 test "the Great Twinned Toad keeps its static pose and shape through undo and map storage" {
     var e = Editor{};
     defer e.deinit();

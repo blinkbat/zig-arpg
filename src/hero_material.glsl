@@ -47,7 +47,7 @@ const float paperScale = 0.75;
 vec2 grainUV(vec2 uv, int band) {
     if (band < propBandStart) return uv * paperScale;
     int part = bandPart(band);
-    if (part < 0 || !partTraits[part].paper) return vec2(0.0);
+    if (part < 0 || !partPaper(part)) return vec2(0.0);
     return bandLocal(uv, band) * paperScale;
 }
 
@@ -86,14 +86,14 @@ vec3 tileInk(ivec2 cell, int pattern) {
 }
 
 vec2 materialCoords(int part, int band, vec2 uv, vec3 position, vec3 n) {
-    if (partTraits[part].localUV) return bandLocal(uv, band);
+    if (partLocalUV(part)) return bandLocal(uv, band);
     vec3 face = abs(n);
     return face.y > 0.9 ? position.xz : (face.x > face.z ? position.zy : position.xy);
 }
 
 vec4 patternFootprint(int part, int band, vec2 uv, vec3 position, vec3 n, vec3 restPattern) {
     vec2 coords = position.xz;
-    if (part >= 0 && partTraits[part].cover < 0)
+    if (part >= 0 && partCover(part) < 0)
         coords = restPattern.z > 0.5 ? restPattern.xy : materialCoords(part, band, uv, position, n);
     return vec4(coords, fwidth(coords));
 }
@@ -164,12 +164,12 @@ vec3 filteredInk(vec4 cell, int pattern, float smoothing) {
 vec3 dyedMaterial(vec3 base, vec4 patternUV, int part, int material, vec2 sampleUV) {
     vec4 settings = materialTexel(material, settingsRow);
     int pattern = int(settings[material_pattern] + 0.5);
-    float scale = patternDensity[part] * exp2(-2.0 * settings[material_size]);
+    float scale = partDye[part].a * exp2(-2.0 * settings[material_size]);
     vec3 stain = filteredInk(patternUV * scale, pattern, settings[material_smoothness]);
     vec3 ink = mix(vec3(inkNeutral), stain, inkVariance * settings[material_variance]);
     if (part >= heroParts) ink /= inkNeutral;
-    vec3 dye = partTraits[part].varied ? plantDye(material, sampleUV) : materialTexel(material, dyeRow).xyz;
-    vec4 dyed = vec4(base * (255.0 / baseDye[part]) * dye * ink, 1.0);
+    vec3 dye = partVaried(part) ? plantDye(material, sampleUV) : materialTexel(material, dyeRow).xyz;
+    vec4 dyed = vec4(base * (255.0 / partDye[part].rgb) * dye * ink, 1.0);
     return max(vec3(0), vec3(dot(materialTexel(material, gradeRow), dyed), dot(materialTexel(material, gradeRow + 1), dyed),
                              dot(materialTexel(material, gradeRow + 2), dyed)));
 }
@@ -221,7 +221,7 @@ vec3 groundCover(int cover, vec4 patternUV) {
     vec2 world = patternUV.xy;
     int part = coverParts[cover];
     float shade = 0.72 * smoothNoise(world * 0.56) + 0.28 * smoothNoise(world * 1.7);
-    vec3 tone = baseDye[part] / 255.0 * mix(0.87, 1.13, shade) * tuftShade(world, coverTufts[cover]);
+    vec3 tone = partDye[part].rgb / 255.0 * mix(0.87, 1.13, shade) * tuftShade(world, coverTufts[cover]);
     return dyedMaterial(tone, patternUV, part, part, vec2(0));
 }
 
@@ -257,6 +257,7 @@ vec3 litMaterial(vec3 lit, vec3 base, int part, int band, vec3 tint, vec2 uv, ve
     if (band == steelBand) return polishedSteel(tint, uv, n, light.view, light.key, light.keyColor, light.sky, light.toLamp, light.lampReach > 0.0);
     if (band == golemToothBand) return lit + gloss(n, light, 0.92, 20.0);
     if (part == bloatEyePart) lit = light.litEye ? max(lit, base) : base;
+    if (part == fogMistPart) return max(lit, base);
     float metal = finish.x, shine = finish.y;
     if (metal == 0.0 && shine == 0.0) return lit;
     vec3 reflectionColor = mix(vec3(1.0), clamp(base, 0.0, 1.0), 0.85 * metal);

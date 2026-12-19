@@ -326,6 +326,7 @@ const Grid = struct {
     column: usize,
     fires: *const FireLines,
     fire_row: *const FireRow,
+    pools: []const *const arena.LocationLight,
 
     fn coverage(g: Grid, origin: V, at: V) arena.Coverage {
         return g.geometry.gridSightCoverage(origin, at, g.column_blocks, g.row_blocks);
@@ -599,7 +600,18 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Visio
         fires.setRangeValue(.{ .start = 0, .end = braziers.len }, true);
         break :all fires;
     };
-    const beyond_reach = d2 >= reach * reach;
+    const inner = reach * (1 - falloff_fraction);
+    var local = if (d2 <= inner * inner) 1 else falloff(@sqrt(d2), reach);
+    const limit = if (local < 1 and reach < day_radius) falloff(@sqrt(d2), day_radius) * calc.ramp(reach, blind_radius, lantern_radius) else 0;
+    if (limit > local) {
+        const night = if (observer) |fog| fog.night_weight else 0;
+        if (grid) |g| {
+            for (g.pools) |light| local = @max(local, limit * light.sightAt(at, night));
+        } else {
+            for (area.locationLights()) |*light| local = @max(local, limit * light.sightAt(at, night));
+        }
+    }
+    const beyond_reach = local == 0;
     if (beyond_reach and near_fires.count() == 0) return .{};
     const observer_eye = if (grid != null) 0 else if (observer) |fog| fog.eyeHeight(origin, area) else area.walkingEye(origin);
     const eye = if (grid) |g| g.terrain_eye else area.groundMap().occludableEye(observer_eye);
@@ -616,12 +628,9 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Visio
         break :exposure @floatFromInt(@intFromBool(coverage >= 0.5 and area.groundMap().rise(at.x, at.z) <= height));
     } else 1;
     if (exposure <= 0) return .{};
-    const inner = reach * (1 - falloff_fraction);
-    const local = if (d2 <= inner * inner) 1 else falloff(@sqrt(d2), reach);
     var ground_light = local;
     var object_light = local;
-    if (local < 1 and reach < day_radius) {
-        const limit = falloff(@sqrt(d2), day_radius) * calc.ramp(reach, blind_radius, lantern_radius);
+    if (limit > local) {
         var candidates = near_fires.iterator(.{});
         while (candidates.next()) |i| {
             const fire = braziers[i].pos;
@@ -657,6 +666,7 @@ const RevealRows = struct {
     candidates: *const arena.SightBlocks,
     terrain_eye: ?f32,
     night: bool,
+    pools: []const *const arena.LocationLight,
     fires: *const FireLines,
     version: u64,
     area: *arena.Arena,
@@ -676,7 +686,7 @@ const RevealRows = struct {
             for (row, span_x.start..) |*pixel, x| {
                 const previous: u32 = @bitCast(pixel.*);
                 const point = V.init(cellCenter(x), 0, world_z);
-                sight(r.pos, point, r.vision.reach, .{ .geometry = r.geometry, .column_blocks = &scratch_columns[x], .row_blocks = &row_blocks, .terrain_eye = r.terrain_eye, .column = x, .fires = r.fires, .fire_row = &fire_row }, r.area).record(pixel);
+                sightAtEye(r.pos, point, r.vision.reach, .{ .geometry = r.geometry, .column_blocks = &scratch_columns[x], .row_blocks = &row_blocks, .terrain_eye = r.terrain_eye, .column = x, .fires = r.fires, .fire_row = &fire_row, .pools = r.pools }, r.vision, r.area).record(pixel);
                 changed = (@as(u32, @bitCast(pixel.*)) != previous) or changed;
             }
             if (changed) r.vision.noteRowChange(z, r.version, span_x.start, span_x.end);
@@ -694,13 +704,15 @@ pub const Vision = struct {
     climbing: bool = false,
     reach: f32 = day_radius,
     blindness: f32 = 0,
+    night_weight: f32 = 0,
+    revealed_night: f32 = 0,
     revealed_reach: f32 = day_radius,
     revealed_radius: f32 = 0,
     revealed_revision: arena.Arena.SightRevision = .{},
     everything: bool = false,
 
-    pub const sight_fields = [_][]const u8{ "pixels", "everything", "reach", "blindness", "climbing" };
-    pub const cache_fields = [_][]const u8{ "bounds", "row_versions", "row_changes", "observer", "observer_eye", "revealed_reach", "revealed_radius", "revealed_revision" };
+    pub const sight_fields = [_][]const u8{ "pixels", "everything", "reach", "night_weight", "blindness", "climbing" };
+    pub const cache_fields = [_][]const u8{ "bounds", "row_versions", "row_changes", "observer", "observer_eye", "revealed_reach", "revealed_night", "revealed_radius", "revealed_revision" };
 
     comptime {
         if (sight_fields.len + cache_fields.len != std.meta.fields(Vision).len) @compileError("Vision fields must each be listed once in sight_fields or cache_fields");
@@ -757,6 +769,7 @@ pub const Vision = struct {
     }
 
     pub fn setPhase(self: *Vision, phase: f32, dt: ?f32) void {
+        self.night_weight = @import("world.zig").SpawnTime.night.weight(hourOf(phase));
         const reach = std.math.lerp(sightReach(phase), blind_radius, self.blindness);
         const next = if (dt) |elapsed| std.math.lerp(self.reach, reach, 1 - @exp(-5 * elapsed)) else reach;
         self.reach = if (@abs(next - reach) < 0.0001) reach else next;
@@ -780,7 +793,7 @@ pub const Vision = struct {
     }
 
     fn revealedCurrent(self: *const Vision, revision: anytype) bool {
-        return self.revealed_revision.eql(revision) and @abs(self.revealed_reach - self.reach) < reach_tolerance;
+        return self.revealed_revision.eql(revision) and self.night_weight == self.revealed_night and @abs(self.revealed_reach - self.reach) < reach_tolerance;
     }
 
     pub fn reveal(self: *Vision, pos: V, area: *arena.Arena) void {
@@ -792,10 +805,18 @@ pub const Vision = struct {
         self.observer = pos;
         self.observer_eye = eye;
         self.revealed_reach = self.reach;
+        self.revealed_night = self.night_weight;
+        var pools = std.BoundedArray(*const arena.LocationLight, arena.PlacementCap.locations.drawn()){};
         self.revealed_revision = revision;
         var radius = self.reach;
         var night = false;
         if (radius < day_radius and calc.toByte(calc.ramp(radius, blind_radius, lantern_radius)) != 0) {
+            for (area.locationLights()) |*light| {
+                if (!light.extends_sight or (light.night and self.night_weight == 0)) continue;
+                if (@abs(light.pos.x - pos.x) > day_radius + light.half_w or @abs(light.pos.z - pos.z) > day_radius + light.half_d) continue;
+                pools.appendAssumeCapacity(light);
+                radius = day_radius;
+            }
             for (area.braziers()) |b| {
                 if (!fireCanReachObserver(pos, b.pos)) continue;
                 night = true;
@@ -827,7 +848,7 @@ pub const Vision = struct {
         var fires = FireLines{};
         if (night) fires.prepare(pos, columns, rows, scene);
         // Every shared cache is filled above, so rows only read it and each writes its own pixels.
-        const sweep = RevealRows{ .rows = rows, .vision = self, .last = last, .pos = pos, .swept_radius = swept_radius, .columns = columns, .geometry = &geometry, .candidates = &candidates, .terrain_eye = terrain_eye, .night = night, .fires = &fires, .version = version, .area = area };
+        const sweep = RevealRows{ .rows = rows, .vision = self, .last = last, .pos = pos, .swept_radius = swept_radius, .columns = columns, .geometry = &geometry, .candidates = &candidates, .terrain_eye = terrain_eye, .night = night, .pools = pools.constSlice(), .fires = &fires, .version = version, .area = area };
         workers.split(rows.end - rows.start, 16, &sweep, RevealRows.run);
     }
 
@@ -1476,6 +1497,48 @@ test "cliffs beyond lantern light need no ray sweep until daylight or a nearby f
     try std.testing.expectEqual(area.groundMap().serial, overlooked_map);
     try std.testing.expect(windows_ready);
     try std.testing.expectEqual(@as(f32, 0), fog.groundVisibility(behind));
+}
+
+test "night sight follows the lit outline, hours, obstacles and blindness" {
+    const world = @import("world.zig");
+    var map = world.World{};
+    defer map.deinit();
+    var location = world.Placement{ .kind = .location, .x = 8, .z = 0, .light = 20, .light_round = 0, .light_fade = 30, .light_night = 1 };
+    try std.testing.expect(location.setOutline(&.{ .{ 4, 0 }, .{ 8, -4 }, .{ 15, 0 }, .{ 8, 4 } }));
+    const id = try map.add(location);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var fog = Vision{};
+    defer fog.deinit();
+    const origin = V.init(0, 0, 0);
+    const inside = V.init(8, 0, 0);
+    const outside = V.init(10, 0, 3.6);
+    fog.setPhase(midnight, null);
+    fog.reveal(origin, area);
+    try std.testing.expect(!fog.canSee(origin, inside, area) and fog.groundVisibility(inside) == 0);
+    map.get(id).?.light_sight = 1;
+    try area.load(&map);
+    fog.reveal(origin, area);
+    const full = fog.groundVisibility(inside);
+    try std.testing.expect(full > 0.8 and fog.visibility(origin, inside, area) > 0.8);
+    try std.testing.expect(!fog.canSee(origin, outside, area) and fog.groundVisibility(outside) == 0);
+    try std.testing.expect(!fog.canSee(origin, V.init(14, 0, 0), area));
+    for ([_]f32{ 19.175, 4.825 }) |hour| {
+        fog.setPhase(phaseAtHour(hour), null);
+        fog.reveal(origin, area);
+        try std.testing.expectApproxEqAbs(0.5 * full, fog.groundVisibility(inside), 0.01);
+    }
+    fog.blindness = 1;
+    fog.setPhase(midnight, null);
+    fog.reveal(origin, area);
+    try std.testing.expect(!fog.canSee(origin, inside, area) and fog.groundVisibility(inside) == 0);
+    fog.blindness = 0;
+    fog.setPhase(midnight, null);
+    _ = try map.add(.{ .kind = .boulder, .x = 3, .z = 0, .scale = 1.5 });
+    try area.load(&map);
+    fog.reveal(origin, area);
+    try std.testing.expect(!fog.canSee(origin, inside, area) and fog.groundVisibility(inside) == 0);
 }
 
 test "a dark point between night lights needs no cliff rays" {

@@ -129,10 +129,7 @@ fn drawField(camera: rl.Camera3D, time: f32, view: View) void {
         const radius = bank.width * bank_margin;
         if (@abs(bank.center.x) > view.ground.hx + radius or @abs(bank.center.z) > view.ground.hz + radius) continue;
         bank.center.y += surfaceY(view.ground, bank.center);
-        if (ortho) |projection| {
-            const bounds = projection.sphere(bank.center, radius);
-            if (!bounds.reaches(render_target.OrthoProjection.clip_low, render_target.OrthoProjection.clip_high)) continue;
-        }
+        if (!render_target.OrthoProjection.seesSphere(if (ortho) |*projection| projection else null, bank.center, radius)) continue;
         var layer = view;
         layer.strength *= bank.opacity;
         drawBank(bank, layer);

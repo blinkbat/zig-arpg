@@ -1,19 +1,22 @@
-# Mother Lantern and HUD checkpoint
+# Mother Lantern and HUD review
 
-Read [Feeling and discovery](DISCOVERY.md) first. Keep the boss bar free of hints. Let the player discover what the tail does. Preserve the other agents' working changes, including untracked boss files.
+Read [Feeling and discovery](DISCOVERY.md) first. Keep the boss bar free of hints. Let the player discover what the tail does.
 
-## In source
+## Encounter checks
 
-- [Mother Lantern](MOTHER_LANTERN.md) lies spent longer after her flash. Two larvae follow after a short opening, on a timer that a stun does not cancel. Her brood call brings four. Each flash leaves room for a brood call or threads, and she alternates when both are ready. The sweep is wider, longer and slower to tell. Her wounds spray and pool a luminous blood.
-- Larvae are smaller, glossier and die to two light blows.
-- V or left stick click toggles the lock point independently of enemy cycling. No cue on the boss bar.
-- The lower-left equipment cross follows the sibling's staggered frame layout with Wanderer's simple icons: spell above, hands either side, flask below. Frames stay when empty. Bows keep their arrow count in their own slot, with no separate ammunition box and no permanent button labels. Status meters shift right to clear the flask.
-- The scene loses much of its color while blinded. The dial shades through muted time-of-day colors.
+- Check the [fight](MOTHER_LANTERN.md) at the swell, burst, landing and first larva. A stun during the opening should leave the delayed brood intact. Check both phases with roaming larvae already present.
+- Inspect the larvae at play zoom beside their mother. Check their mouths and legs against her luminous blood and the dark burrow.
+- Use [Switch lock point](../README.md#controls) while the lantern falls and again while webbed. Check that the marker and aim follow the selected part. Cycle enemies separately. The boss bar should give no hint about either action.
 
-## Verified
+## HUD checks
 
-- `build.cmd check test install -Doptimize=ReleaseFast --prefix zig-out-dev` passes. The earlier test compiler exit code 5 did not recur.
-- CPU captures cover the equipment states, controller prompts, blindness, lock markers, blood, encounter beats and larvae.
+- In the lower-left [equipment cross](../src/hud.zig), check the spell above the hands and the flask below. Leave slots empty and confirm their frames remain. Equip a bow in turn on each side and check that the count stays with it. Keep button labels off the frames and status meters clear of the flask.
+- Compare the world just before the flash, at full blindness and halfway through recovery. The scene should lose much of its color and recover with sight. Check the dial’s muted colors at different times of day.
+
+## Verification
+
+Follow [Build and verify](VERIFY.md) and the [desktop capture rules](VERIFY.md#game-captures-and-timing).
+Repeat with keyboard and mouse and with a controller. Check readability at compact and large UI scales.
 
 ## Left to the owner
 

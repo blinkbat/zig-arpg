@@ -6,6 +6,7 @@ pub const Filter = enum {
     original,
     default,
     pixel,
+    hard_pixel,
     crt,
     ps1,
     vhs,
@@ -16,6 +17,7 @@ pub const Filter = enum {
             .original => "Original",
             .default => "Default",
             .pixel => "Pixel",
+            .hard_pixel => "Hard Pixel",
             .crt => "CRT",
             .ps1 => "PS1",
             .vhs => "VHS",
@@ -129,6 +131,7 @@ const film_fragment = render_target.luma_glsl ++ render_target.linear_depth_glsl
 pub const Settings = struct {
     preset: Filter = .original,
     values: Values = .initFill(0),
+    multisample: bool = true,
 
     pub fn fromPreset(preset: Filter) Settings {
         var s = Settings{ .preset = preset };
@@ -153,6 +156,11 @@ pub const Settings = struct {
                 s.set(.edges, 0.15);
             },
             .pixel => s.set(.pixelate, pixel_stop.strength),
+            .hard_pixel => {
+                s.set(.pixelate, pixel_stop.strength);
+                s.set(.posterize, 0.25);
+                s.multisample = false;
+            },
             .crt => {
                 s.set(.scanlines, 0.60);
                 s.set(.chroma, 0.45);

@@ -36,6 +36,80 @@ pub fn glslArray(comptime T: []const u8, comptime name: []const u8, comptime siz
     return "uniform " ++ T ++ " " ++ name ++ "[" ++ size ++ "] = " ++ T ++ "[" ++ size ++ "](" ++ list ++ ");\n";
 }
 
+pub fn uniformRegisters(source: []const u8) usize {
+    var total: usize = 0;
+    var lines = std.mem.tokenizeAny(u8, source, "\r\n");
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t");
+        if (!std.mem.startsWith(u8, line, "uniform ")) continue;
+        var words = std.mem.tokenizeAny(u8, line["uniform ".len..], " \t;=[");
+        const kind = words.next() orelse continue;
+        const slots = registerSlots(kind);
+        if (slots == 0) continue;
+        const open = std.mem.indexOfScalar(u8, line, '[') orelse {
+            total += slots;
+            continue;
+        };
+        const close = std.mem.indexOfScalarPos(u8, line, open, ']') orelse continue;
+        const size = std.mem.trim(u8, line[open + 1 .. close], " ");
+        const count = std.fmt.parseInt(usize, size, 10) catch if (size.len == 0) initializerCount(line) else namedConstant(source, size) orelse initializerCount(line);
+        total += slots * count;
+    }
+    return total;
+}
+
+fn registerSlots(kind: []const u8) usize {
+    if (std.mem.startsWith(u8, kind, "sampler")) return 0;
+    if (std.mem.eql(u8, kind, "mat2")) return 2;
+    if (std.mem.eql(u8, kind, "mat3")) return 3;
+    if (std.mem.eql(u8, kind, "mat4")) return 4;
+    return 1;
+}
+
+fn initializerCount(line: []const u8) usize {
+    const start = std.mem.indexOfPos(u8, line, std.mem.indexOfScalar(u8, line, '=') orelse return 1, "(") orelse return 1;
+    var depth: usize = 0;
+    var count: usize = 1;
+    for (line[start + 1 ..]) |c| switch (c) {
+        '(' => depth += 1,
+        ')' => if (depth == 0) break else {
+            depth -= 1;
+        },
+        ',' => if (depth == 0) {
+            count += 1;
+        },
+        else => {},
+    };
+    return count;
+}
+
+fn namedConstant(source: []const u8, name: []const u8) ?usize {
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, source, at, name)) |i| : (at = i + name.len) {
+        if (i > 0 and (std.ascii.isAlphanumeric(source[i - 1]) or source[i - 1] == '_')) continue;
+        var rest = std.mem.trimLeft(u8, source[i + name.len ..], " ");
+        if (rest.len == 0 or rest[0] != '=') continue;
+        rest = std.mem.trimLeft(u8, rest[1..], " ");
+        var end: usize = 0;
+        while (end < rest.len and std.ascii.isDigit(rest[end])) end += 1;
+        if (end > 0) return std.fmt.parseInt(usize, rest[0..end], 10) catch null;
+    }
+    return null;
+}
+
+test "uniform registers count arrays by element, matrices by column and skip samplers" {
+    const source =
+        \\const int partCount = 3, other = 9;
+        \\uniform sampler2D map;
+        \\uniform vec3 eye;
+        \\uniform mat4 view;
+        \\uniform vec4 dyes[partCount] = vec4[partCount](vec4(1,2,3,4),vec4(1,2,3,4),vec4(1,2,3,4));
+        \\uniform ivec2 turns[] = ivec2[](ivec2(0,1),ivec2(2,3));
+        \\uniform float rain[4];
+    ;
+    try std.testing.expectEqual(@as(usize, 1 + 4 + 3 + 2 + 4), uniformRegisters(source));
+}
+
 pub fn glsl(comptime body: []const u8) [:0]const u8 {
     return comptime blk: {
         const joined = glsl_version ++ body;
@@ -347,17 +421,19 @@ pub const SceneSamples = struct {
     color: u32 = 0,
     width: i32 = 0,
     height: i32 = 0,
+    resolve: bool = false,
 
-    pub fn begin(s: *SceneSamples, target: rl.RenderTexture2D, background: rl.Color) void {
+    pub fn begin(s: *SceneSamples, target: rl.RenderTexture2D, background: rl.Color, multisample: bool) void {
         rl.beginTextureMode(target);
-        if (!matchesExtent(target, s.width, s.height)) {
+        if (multisample and !matchesExtent(target, s.width, s.height)) {
             s.deinit();
             s.* = .{ .width = target.texture.width, .height = target.texture.height };
             s.allocate(target.id) catch |err| {
                 std.log.warn("Scene multisampling unavailable at {d}x{d} ({s})", .{ s.width, s.height, @errorName(err) });
             };
         }
-        gl.rlEnableFramebuffer(if (s.id != 0) s.id else target.id);
+        s.resolve = multisample and s.id != 0;
+        gl.rlEnableFramebuffer(if (s.resolve) s.id else target.id);
         rl.clearBackground(background);
     }
 
@@ -389,7 +465,7 @@ pub const SceneSamples = struct {
 
     pub fn end(s: SceneSamples, target: rl.RenderTexture2D) void {
         rl.endTextureMode();
-        if (s.id != 0) blit(s.id, target.id, s.width, s.height, color_buffer_bit | depth_buffer_bit);
+        if (s.resolve) blit(s.id, target.id, s.width, s.height, color_buffer_bit | depth_buffer_bit);
     }
 
     pub fn deinit(s: SceneSamples) void {

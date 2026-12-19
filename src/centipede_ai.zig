@@ -214,7 +214,7 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
             }
             const mending = !c.escaping and !c.resting_dive;
             if (mending) crawl(f, prey.pos, area, random);
-            if (puff and !splash(effects, head, area, 6, 0.86)) effects.burst(.landing_dust, head, zero, 3, 0.45);
+            if (puff and !splash(effects, head, area, burrow_drops, 0.86)) effects.burst(.landing_dust, head, zero, 3, 0.45);
             if (c.burrow_ticks < ticksOf(centipede.dive_time)) return .{};
             c.enter(.under);
             if (mending) f.hp = @min(f.max_hp, f.hp +| Centipede.burrow_heal);
@@ -416,10 +416,11 @@ pub fn writhe(f: *Foe, age: f32, area: *arena.Arena, effects: *fx.Effects) void 
 }
 
 fn trail(effects: *fx.Effects, at: V, area: *const arena.Arena) void {
-    if (!splash(effects, at, area, 6, 0.86)) effects.burstScaled(.landing_dust, at, zero, 4, 0.4, 1.2);
+    if (!splash(effects, at, area, burrow_drops, 0.86)) effects.burstScaled(.landing_dust, at, zero, 4, 0.4, 1.2);
 }
 
 const splash = fx.splashAt;
+pub const burrow_drops = 6;
 
 test "a far centipede landing matches a scan of the whole floor" {
     const world = @import("world.zig");

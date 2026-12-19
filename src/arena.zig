@@ -312,6 +312,48 @@ test "only an enabled collapse rule overrides a boulder's location trigger" {
     try std.testing.expect(area.advanceBoulders(v(4, 0, 0), DropBoulder.fall_time).isSet(0));
 }
 
+pub const LocationLight = struct {
+    pos: V,
+    half_w: f32,
+    half_d: f32,
+    path: world.area_map.Path,
+    tint: u24,
+    strength: f32,
+    fade: f32,
+    roundness: f32,
+    night: bool,
+    extends_sight: bool,
+
+    pub fn sightAt(light: *const LocationLight, at: V, night_weight: f32) f32 {
+        if (!light.extends_sight) return 0;
+        const weight = if (light.night) night_weight else 1;
+        if (weight == 0) return 0;
+        const x = (at.x - light.pos.x) / light.half_w;
+        const z = (at.z - light.pos.z) / light.half_d;
+        const box = @max(@abs(x), @abs(z));
+        if (box >= 1) return 0;
+        const edge = if (light.path.len == 0) box else 1 - world.area_map.Polygon.interiorDepth(light.path.constSlice(), .{ x, z });
+        const radius = std.math.lerp(edge, @max(edge, @sqrt(x * x + z * z)), light.roundness);
+        return weight * (1 - calc.ease(radius, 1 - @max(0.01, light.fade), 1));
+    }
+
+    pub fn of(p: world.Placement) ?LocationLight {
+        if (p.light == 0) return null;
+        return .{
+            .pos = v(p.x, p.lift, p.z),
+            .half_w = p.shape.w / 2,
+            .half_d = p.shape.d / 2,
+            .path = p.path,
+            .tint = world.light_tints[p.light_tint].rgb,
+            .strength = @as(f32, @floatFromInt(p.light)) / 100,
+            .fade = @as(f32, @floatFromInt(p.light_fade)) / 100,
+            .roundness = @as(f32, @floatFromInt(p.light_round)) / 100,
+            .night = p.light_night != 0,
+            .extends_sight = p.light_sight != 0,
+        };
+    }
+};
+
 pub const Layout = struct {
     showers: bool = false,
     underground: bool = false,
@@ -327,6 +369,8 @@ pub const Layout = struct {
     rats: std.BoundedArray(world.Placement, PlacementCap.limit(.rats)) = .{},
     schools: std.BoundedArray(world.Placement, PlacementCap.limit(.schools)) = .{},
     fireflies: std.BoundedArray(FireflyGroup, PlacementCap.limit(.fireflies)) = .{},
+    location_lights: std.BoundedArray(LocationLight, max_locations) = .{},
+    weather_zones: std.BoundedArray(struct { region: world.Region, day: world.LocalWeather, night: world.LocalWeather }, max_locations) = .{},
     braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
     ruins: std.BoundedArray(Ruin, PlacementCap.limit(.ruins)) = .{},
     uneven_ruins: std.StaticBitSet(max_ruins) = .initEmpty(),
@@ -784,6 +828,14 @@ pub const Arena = struct {
         if (changed) self.obstaclesChanged();
     }
 
+    pub fn guardsBoss(self: *const Arena, boss: usize) bool {
+        for (self.gates()) |gate| {
+            const door = gate.fog orelse continue;
+            if (door.mist.boss == boss) return true;
+        }
+        return false;
+    }
+
     pub fn resetFogDoors(self: *Arena) void {
         var changed = false;
         for (self.loaded_layout.gates.slice()) |*gate| {
@@ -1056,6 +1108,23 @@ pub const Arena = struct {
 
     pub fn fireflies(self: *const Arena) []const FireflyGroup {
         return self.loaded_layout.fireflies.constSlice();
+    }
+
+    pub fn weatherAt(self: *const Arena, pos: V, night: bool) world.LocalWeather {
+        if (self.underground()) return .map;
+        const zones = self.loaded_layout.weather_zones.constSlice();
+        var i = zones.len;
+        while (i > 0) {
+            i -= 1;
+            const zone = &zones[i];
+            const choice = if (night) zone.night else zone.day;
+            if (choice != .map and zone.region.contains(pos.x, pos.z)) return choice;
+        }
+        return .map;
+    }
+
+    pub fn locationLights(self: *const Arena) []const LocationLight {
+        return self.loaded_layout.location_lights.constSlice();
     }
 
     pub fn rats(self: *const Arena) []const world.Placement {
@@ -1393,7 +1462,11 @@ pub const Arena = struct {
                     if (cave_count > PlacementCap.limit(.caves)) return error.TooManyCaves;
                     if (cave.site(raw, ground)) |at| next.caves.appendAssumeCapacity(fitted(at, fitting));
                 },
-                .ramps, .ladders, .locations => {},
+                .locations => {
+                    if (LocationLight.of(p)) |light| next.location_lights.appendAssumeCapacity(light);
+                    if (p.weather != .map or p.night_weather != .map) next.weather_zones.appendAssumeCapacity(.{ .region = p.region(), .day = p.weather, .night = p.night_weather });
+                },
+                .ramps, .ladders => {},
             }
         }
         if (spawnSlotsNeeded(next.spawns.constSlice()) > foes.slots) return error.TooManySpawns;

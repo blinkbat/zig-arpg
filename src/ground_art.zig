@@ -47,7 +47,7 @@ comptime {
 const ground_color = 0xa5a99c;
 const cliff_color = Part.cliff.pigment();
 pub const deep_water: u24 = 0x36576a;
-pub const shallow_water = [3]f32{ 0.37, 0.55, 0.52 };
+pub const shallow_water = [3]f32{ 0.34, 0.55, 0.61 };
 pub const water_foam = [3]f32{ 0.49, 0.59, 0.55 };
 const ladder_color = Part.ladder_wood.pigment();
 const base_y: f32 = -1.26;

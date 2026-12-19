@@ -105,8 +105,8 @@ const cycle = calc.cycle;
 
 const effects = std.enums.values(retro.Effect);
 const presets = [_]Filter{ .ps1, .crt, .vhs, .game_boy, .default };
-// `.original` is the panel's All Off row; `.pixel` is reached only from the Debug filter row's arrows.
-const unlisted_presets = [_]Filter{ .original, .pixel };
+// `.original` is the panel's All Off row; the pixel presets are reached only from the Debug filter row's arrows.
+const unlisted_presets = [_]Filter{ .original, .pixel, .hard_pixel };
 
 test "every filter is a panel preset or deliberately unlisted" {
     for (std.enums.values(Filter)) |f| {

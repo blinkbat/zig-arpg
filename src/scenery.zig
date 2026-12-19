@@ -78,7 +78,7 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
-    if (mushroom.grows(kind)) return mushroom.build(kind, r, sink);
+    if (mushroom.grows(kind)) return mushroom.build(kind, seed, recipes, sink);
     switch (kind.base()) {
         .boulder => if (round) lump(sink, r, 8, &boulder_profile, boulders[0]) else lump(sink, r, 7, &crag_profile, boulders[1]),
         .rock => if (round) lump(sink, r, 6, &rock_profile, rocks[0]) else lump(sink, r, 6, &shard_profile, rocks[1]),
@@ -119,6 +119,14 @@ const Lump = struct {
     tilt: f32 = 0,
     narrow: f32 = 0,
     widest: f32 = 1,
+    fractures: usize = 0,
+    seed: u64 = 0,
+
+    fn fractured(l: Lump, sides: usize, i: usize) bool {
+        if (l.fractures == 0) return false;
+        const sector = (i + l.seed % sides) % sides;
+        return sector == 0 or sector == sides / 2 or (l.fractures > 1 and sector == sides - 2);
+    }
 
     fn extents(l: Lump) Extents {
         return .{ .height = l.height * (1 + 0.5 * l.jag + l.tilt), .reach = l.radius * l.widest * (1 + l.jag) };
@@ -163,7 +171,21 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
         const b = rings[k][j];
         const c = rings[k + 1][j];
         const d = rings[k + 1][i];
-        if (r.boolean()) {
+        const forward = r.boolean();
+        if (k > 0 and l.fractured(sides, i)) {
+            const low = if (k == 1) Cut.tip(if (forward) a else b) else Cut.edge(a, b, l.seed, i, 2 * k);
+            const high = Cut.edge(d, c, l.seed, i, 2 * k + 2);
+            const lower = shade(l.part.color(), between(r, 0.9, 1.06));
+            const upper = shade(l.part.color(), between(r, 0.9, 1.06));
+            if (k == 1) {
+                sink.face(l.part, a, b, if (forward) c else d, lower);
+                split(sink, low, high, upper, false);
+            } else {
+                const mid = Cut.edge(if (forward) a else d, if (forward) c else b, l.seed, i, 2 * k + 1);
+                split(sink, low, mid, lower, false);
+                split(sink, mid, high, upper, true);
+            }
+        } else if (forward) {
             facet(sink, r, l.part, a, b, c);
             facet(sink, r, l.part, a, c, d);
         } else {
@@ -172,7 +194,13 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
         }
     };
     const crown = rings[profile.len - 1];
-    for (0..sides) |i| facet(sink, r, l.part, top, crown[i], crown[(i + 1) % sides]);
+    for (0..sides) |i| {
+        const a = crown[i];
+        const b = crown[(i + 1) % sides];
+        if (l.fractured(sides, i)) {
+            split(sink, Cut.edge(a, b, l.seed, i, 2 * (profile.len - 1)), Cut.tip(top), shade(l.part.color(), between(r, 0.9, 1.06)), false);
+        } else facet(sink, r, l.part, top, a, b);
+    }
     if (l.part == .rock) {
         const base = rings[0];
         const center = v(l.center.x, base[0].y, l.center.z);
@@ -181,95 +209,84 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
 }
 
 pub const max_fissures = world.max_brittle + 1;
-const fissure_width: f32 = 0.085;
-const fissure_lift: f32 = 0.004;
-const fissure_slope: f32 = 0.55;
-const fissure_wander: f32 = 0.2;
 
-// Across a crack from rim to rim: walls slope down to a narrow floor. A strip takes the shade of the step it starts from.
-const FissureStep = struct { across: f32, rise: f32, shade: f32 = 0 };
-pub const fissure_profile = [_]FissureStep{
-    .{ .across = -1, .rise = 1, .shade = 0.7 },
-    .{ .across = -0.28, .rise = 0, .shade = 0.4 },
-    .{ .across = 0.28, .rise = 0, .shade = 0.7 },
-    .{ .across = 1, .rise = 1 },
-};
-
-// Every hit a rock has left is one fissure it does not show yet.
 pub fn fissuresShown(brittle: u8, cracks: u8) usize {
-    return if (brittle == 0) 0 else max_fissures - @min(max_fissures, brittle -| cracks);
+    return if (brittle == 0) 0 else max_fissures - @max(1, brittle -| cracks);
 }
 
-pub const Seam = struct {
+pub fn crackedBoulder(seed: u64, round: bool, fractures: usize, sink: anytype) void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    var l = boulders[@intFromBool(!round)];
+    l.fractures = fractures;
+    l.seed = seed;
+    if (round) lump(sink, prng.random(), 8, &boulder_profile, l) else lump(sink, prng.random(), 7, &crag_profile, l);
+}
+
+const Cut = struct {
+    left: V,
+    right: V,
     a: V,
     b: V,
-    normal: V,
-    width: [2]f32,
+    root: V,
 
-    fn rim(s: Seam, end: usize) f32 {
-        return fissure_lift + fissure_slope * 0.5 * s.width[end];
+    fn tip(p: V) Cut {
+        return .{ .left = p, .right = p, .a = p, .b = p, .root = p };
     }
 
-    // Overlapping ends close the gaps where the line bends.
-    fn across(s: Seam, end: usize, spread: f32, offset: f32, rise: f32) V {
-        const along = vec.vector3Normalize(s.b.subtract(s.a));
-        const side = vec.vector3CrossProduct(s.normal, along);
-        const half = 0.5 * spread * s.width[end];
-        const reach = if (end == 0) -0.8 * half else 0.8 * half;
-        return (if (end == 0) s.a else s.b).add(along.scale(reach)).add(side.scale(offset * half)).add(s.normal.scale(rise));
+    fn reverse(c: Cut) Cut {
+        return .{ .left = c.right, .right = c.left, .a = c.b, .b = c.a, .root = c.root };
     }
 
-    pub fn groove(s: Seam) [fissure_profile.len][2]V {
-        var out: [fissure_profile.len][2]V = undefined;
-        for (fissure_profile, &out) |step, *column| for (column, 0..) |*p, end| {
-            p.* = s.across(end, 1, step.across, fissure_lift + step.rise * (s.rim(end) - fissure_lift));
+    fn edge(left: V, right: V, seed: u64, sector: usize, step: usize) Cut {
+        var prng = std.Random.DefaultPrng.init(seed ^ (calc.seed_mix *% (sector * 8 + step)));
+        const r = prng.random();
+        const at = between(r, 0.29, 0.71);
+        const width = between(r, 0.036, 0.075) * (if (step == 6) @as(f32, 1.18) else 1);
+        const half = @min(0.17, 0.5 * width / vec.vector3Distance(left, right));
+        const center = vec.vector3Lerp(left, right, at);
+        const inward = vec.vector3Normalize(v(0, 0.76, 0).subtract(center));
+        return .{
+            .left = left,
+            .right = right,
+            .a = vec.vector3Lerp(left, right, at - half),
+            .b = vec.vector3Lerp(left, right, at + half),
+            .root = center.add(inward.scale(width * 1.15)),
         };
-        return out;
-    }
-
-    // A flat cover over the crack, raised clear of its rims.
-    pub fn cover(s: Seam, spread: f32, above: f32) [4]V {
-        return .{ s.across(0, spread, -1, s.rim(0) + above), s.across(1, spread, -1, s.rim(1) + above), s.across(1, spread, 1, s.rim(1) + above), s.across(0, spread, 1, s.rim(0) + above) };
     }
 };
 
-// Follows one crack over a boulder's facets. Each corner bends it by its own amount, so it zigzags and stays joined.
-fn Fissure(comptime Sink: type) type {
-    return struct {
-        sink: Sink,
-        across: V,
-        wander: f32,
-
-        fn off(s: @This(), p: V) f32 {
-            return vec.vector3DotProduct(p, s.across) + fissure_wander * @sin(s.wander + 37 * p.x + 53 * p.y + 71 * p.z);
-        }
-
-        pub fn face(s: @This(), _: Part, a: V, b: V, c: V, _: Color) void {
-            const height = boulders[0].height;
-            const middle = a.add(b).add(c).scale(1.0 / 3.0);
-            const cross = vec.vector3Normalize(vec.vector3CrossProduct(b.subtract(a), c.subtract(a)));
-            const normal = if (vec.vector3DotProduct(cross, middle.subtract(v(0, 0.45 * height, 0))) < 0) cross.scale(-1) else cross;
-            if (normal.y < -0.95) return;
-            var ends: std.BoundedArray(V, 3) = .{};
-            for ([_][2]V{ .{ a, b }, .{ b, c }, .{ c, a } }) |edge| {
-                const from = s.off(edge[0]);
-                const to = s.off(edge[1]);
-                if ((from < 0) == (to < 0)) continue;
-                ends.appendAssumeCapacity(vec.vector3Lerp(edge[0], edge[1], from / (from - to)));
+fn flank(sink: anytype, from: Cut, to: Cut, color: Color, fork: bool) void {
+    const a = from.a;
+    const b = to.a;
+    const c = to.left;
+    const d = from.left;
+    const dark = shade(color, 0.43);
+    if (fork and !std.meta.eql(b, c) and !std.meta.eql(a, d)) {
+        const Stone = struct {
+            target: @TypeOf(sink),
+            pub fn triangle(s: @This(), u: V, w: V, z: V, tone: Color) void {
+                s.target.face(.rock, u, w, z, tone);
             }
-            if (ends.len != 2) return;
-            const points = ends.constSlice();
-            var width: [2]f32 = undefined;
-            for (points, &width) |p, *w| w.* = fissure_width * std.math.lerp(0.3, 1.15, calc.ramp(p.y, 0, height)) * (1 + 0.35 * @sin(s.wander + 29 * p.x + 41 * p.y));
-            s.sink.seam(.{ .a = points[0], .b = points[1], .normal = normal, .width = width });
-        }
-    };
+        };
+        const mouth = @import("stone_art.zig").fissure(Stone{ .target = sink }, c, a, b, color);
+        sink.face(.rock, a, from.root, mouth[0], dark);
+        sink.face(.rock, mouth[0], from.root, mouth[1], dark);
+        sink.face(.rock, mouth[1], from.root, b, dark);
+    } else {
+        if (!std.meta.eql(b, c)) sink.face(.rock, a, b, c, color);
+        if (!std.meta.eql(a, from.root)) sink.face(.rock, a, from.root, b, dark);
+    }
+    if (!std.meta.eql(c, d) and !std.meta.eql(a, d)) sink.face(.rock, a, c, d, color);
+    if (!std.meta.eql(b, to.root)) sink.face(.rock, from.root, to.root, b, shade(color, 0.32));
 }
 
-pub fn fissure(seed: u64, round: bool, line: usize, sink: anytype) void {
-    var prng = std.Random.DefaultPrng.init(seed ^ calc.seed_mix);
-    const turn = prng.random().float(f32) * tau + std.math.pi * @as(f32, @floatFromInt(line)) / max_fissures;
-    build(.boulder, seed, round, .{}, Fissure(@TypeOf(sink)){ .sink = sink, .across = v(@cos(turn), 0, @sin(turn)), .wander = turn * 5 });
+fn split(sink: anytype, low: Cut, high: Cut, color: Color, fork: bool) void {
+    if (comptime std.meta.hasMethod(@TypeOf(sink), "seam")) {
+        sink.seam(low.a, low.b, high.b, high.a);
+        return;
+    }
+    flank(sink, low, high, color, fork);
+    flank(sink, high.reverse(), low.reverse(), color, false);
 }
 
 fn pebbles(sink: anytype, r: std.Random, comptime profile: []const Ring, narrow: f32) void {
@@ -552,9 +569,9 @@ test "solid rock meshes have two opposing faces at every edge" {
     };
     var shell = Shell{};
     defer shell.faces.deinit();
-    for ([_]Kind{ .boulder, .rock }) |kind| for ([_]bool{ true, false }) |round| for (0..4) |seed| {
+    for ([_]Kind{ .boulder, .rock }) |kind| for ([_]bool{ true, false }) |round| for (0..4) |seed| for (0..if (kind == .boulder) @as(usize, 3) else 1) |cuts| {
         shell.faces.clearRetainingCapacity();
-        build(kind, seed, round, .{}, &shell);
+        if (cuts == 0) build(kind, seed, round, .{}, &shell) else crackedBoulder(seed, round, cuts, &shell);
         try std.testing.expect(shell.faces.items.len > 0);
         for (shell.faces.items) |triangle| for (triangle, 0..) |a, i| {
             const b = triangle[(i + 1) % triangle.len];
@@ -576,59 +593,12 @@ test "a rock shows one more fissure for every hit it has taken and all but one b
     }
 }
 
-test "each fissure crosses its boulder in one joined line on the facets" {
-    const Line = struct {
-        seams: std.BoundedArray(Seam, 64) = .{},
-
-        pub fn seam(s: *@This(), piece: Seam) void {
-            s.seams.appendAssumeCapacity(piece);
-        }
-    };
-    for ([_]bool{ true, false }) |round| for (0..24) |seed| for (0..max_fissures) |line| {
-        var found = Line{};
-        fissure(seed, round, line, &found);
-        const seams = found.seams.constSlice();
-        var top: f32 = 0;
-        var loose: usize = 0;
-        for (seams, 0..) |piece, i| {
-            top = @max(top, piece.a.y, piece.b.y);
-            for ([_]V{ piece.a, piece.b }) |end| {
-                const joined = for (seams, 0..) |other, j| {
-                    if (i != j and @min(vec.vector3Distance(end, other.a), vec.vector3Distance(end, other.b)) < 1e-4) break true;
-                } else false;
-                loose += @intFromBool(!joined);
-            }
-        }
-        try std.testing.expect(seams.len >= 8 and top > 0.8 * boulders[0].height);
-        try std.testing.expectEqual(@as(usize, 2), loose);
-    };
-}
-
-test "a fissure's floor sits below both rims, and its glow covers the rims" {
-    const Depth = struct {
-        least: f32 = std.math.inf(f32),
-        bare: f32 = std.math.inf(f32),
-
-        fn height(piece: Seam, p: V) f32 {
-            return vec.vector3DotProduct(p.subtract(piece.a), piece.normal);
-        }
-
-        pub fn seam(s: *@This(), piece: Seam) void {
-            const groove = piece.groove();
-            const glow = piece.cover(1, 0);
-            for (0..2) |end| {
-                const floor = height(piece, groove[fissure_profile.len / 2][end]);
-                for ([_]usize{ 0, groove.len - 1 }) |rim| {
-                    s.least = @min(s.least, (height(piece, groove[rim][end]) - floor) / piece.width[end]);
-                    s.bare = @min(s.bare, height(piece, glow[if (end == 0) 0 else 1]) - height(piece, groove[rim][end]));
-                }
-            }
-        }
-    };
-    var depth = Depth{};
-    for ([_]bool{ true, false }) |round| for (0..8) |seed| fissure(seed, round, 0, &depth);
-    try std.testing.expect(depth.least > 0.2);
-    try std.testing.expect(depth.bare > -1e-5);
+test "boulder cuts recess the root below both lips of the original edge" {
+    const inside = v(0, 0.76, 0);
+    for (0..32) |seed| {
+        const cut = Cut.edge(v(0, 1.5, 0.6), v(0.4, 1.6, 0.3), seed, 2, 6);
+        try std.testing.expect(vec.vector3Distance(cut.root, inside) < @min(vec.vector3Distance(cut.a, inside), vec.vector3Distance(cut.b, inside)));
+    }
 }
 
 test "a solid prop's box stands inside its mesh and no taller" {

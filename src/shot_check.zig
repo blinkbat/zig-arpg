@@ -187,7 +187,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
             .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushrooms, .great_twinned_toad => {
+            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
             },
@@ -270,7 +270,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
 fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wardrobe.Model) !void {
     const name = switch (model) {
         .shipwreck, .debris => world.wreck_fixture,
-        .mushrooms => world.mushroom_fixture,
+        .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => world.mushroom_fixture,
         else => world.fixture_map,
     };
     var fixture = try world.loadBundled(name);
@@ -703,17 +703,21 @@ pub fn checkLensEffects() !void {
     screen.setFocus(camera, sim.zero);
     var samples = render_target.SceneSamples{};
     defer samples.deinit();
-    samples.begin(screen.target.?, rl.Color.init(48, 48, 48, 255));
-    rl.drawRectangleRec(.init(12.5, 16, 24, 12), .white);
-    rl.beginMode3D(camera);
-    const near = sim.v(-1, 0, 0);
-    const far = sim.v(2.2, 0, -8);
-    const far_center = sim.v(0, 0, -8);
-    for ([_]sim.V{ near, far, far_center }) |p| rl.drawCube(p, 0.04, 0.55, 0.02, .white);
-    rl.endMode3D();
-    samples.end(screen.target.?);
-    const left: i32 = @intFromFloat(rl.getWorldToScreen(near, camera).x);
-    const right: i32 = @intFromFloat(rl.getWorldToScreen(far, camera).x);
+    const scene = struct {
+        const near = sim.v(-1, 0, 0);
+        const far = sim.v(2.2, 0, -8);
+        fn draw(target: rl.RenderTexture2D, buffer: *render_target.SceneSamples, view: rl.Camera3D, multisample: bool) void {
+            buffer.begin(target, lens_background, multisample);
+            rl.drawRectangleRec(.init(12.5, 16, 24, 12), .white);
+            rl.beginMode3D(view);
+            for ([_]sim.V{ near, far, sim.v(0, 0, -8) }) |p| rl.drawCube(p, 0.04, 0.55, 0.02, .white);
+            rl.endMode3D();
+            buffer.end(target);
+        }
+    };
+    scene.draw(screen.target.?, &samples, camera, true);
+    const left: i32 = @intFromFloat(rl.getWorldToScreen(scene.near, camera).x);
+    const right: i32 = @intFromFloat(rl.getWorldToScreen(scene.far, camera).x);
     const y = @divTrunc(rl.getScreenHeight(), 2);
     var reference: [4]u8 = undefined;
     for ([_]?retro.Effect{ null, .depth_blur, .bloom, .vignette }) |effect| {
@@ -738,7 +742,17 @@ pub fn checkLensEffects() !void {
         } else {
             reference = pixels;
             const edge = rl.getImageColor(frame, 12, 20).r;
-            if (edge <= 48 or edge == 255) return error.SceneCoverageNotResolved;
+            if (edge <= lens_background.r or edge == 255) return error.SceneCoverageNotResolved;
         }
     }
+    scene.draw(screen.target.?, &samples, camera, retro.Settings.fromPreset(.hard_pixel).multisample);
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    screen.present(&.{}, 0);
+    const frame = try capture_image.readScreen();
+    defer rl.unloadImage(frame);
+    const edge = rl.getImageColor(frame, 12, 20).r;
+    if (edge != lens_background.r and edge != 255) return error.HardPixelEdgeBlended;
 }
+
+const lens_background = rl.Color.init(48, 48, 48, 255);

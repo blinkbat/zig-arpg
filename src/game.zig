@@ -215,9 +215,13 @@ fn separate(a: *V, b: *V, spacing: f32, share: f32, a_flies: bool, b_flies: bool
     }
 }
 
-fn separationShare(a: ?arena.Climb, b: ?arena.Climb, share: f32) ?f32 {
-    if (a == null) return if (b == null) share else 1;
-    return if (b == null) 0 else null;
+fn canDisplace(f: *const Foe) bool {
+    return f.climb == null and f.tune().knockback_scale != 0;
+}
+
+fn separationShare(move_a: bool, move_b: bool, share: f32) ?f32 {
+    if (move_a) return if (move_b) share else 1;
+    return if (move_b) 0 else null;
 }
 
 const limb_push: f32 = 4;
@@ -628,6 +632,7 @@ pub const Game = struct {
     fx: fx.Effects = .{},
     motion: hero_motion.Motion = .{},
     weather: @import("weather.zig").Weather = .{},
+    local_weather: @import("weather.zig").Locations = .{},
     fall: f32 = 0,
     climb: ?arena.Climb = null,
     queue: Queue = .{},
@@ -819,6 +824,10 @@ pub const Game = struct {
 
     pub fn portrait(g: *const Game) ?play_camera.Portrait {
         return if (g.crystalCloseUp()) g.resting.?.view() else null;
+    }
+
+    pub fn veiledInCloseUp(g: *const Game, slot: usize, area: *const arena.Arena) bool {
+        return g.crystalCloseUp() and area.guardsBoss(slot);
     }
 
     pub fn allotFlasks(g: *Game, life: u8) bool {
@@ -1328,7 +1337,7 @@ pub const Game = struct {
         if (spot) |pos| bud.pos = pos;
     }
 
-    const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .fading_bud, .drop_luck, .birds, .rats, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .fx, .script };
+    const persists_death = [_]FieldOf(Game){ .traveler, .items, .chests, .crystals, .caves, .respawn, .map_name, .fading_bud, .drop_luck, .birds, .rats, .schools, .pending_birds, .pending_rats, .pending_schools, .luck, .vision, .time, .weather, .local_weather, .fx, .script };
     const traveler_persists_death = [_]FieldOf(Traveler){ .bud, .loot_notices, .tips, .arrows, .loadout, .gear_access, .lantern, .selected_flask, .passives, .memorized, .stats, .flask_life, .last_stand_spent };
 
     fn FieldOf(comptime T: type) type {
@@ -1458,7 +1467,9 @@ pub const Game = struct {
         var next = g.moveAmongFoes(from, target, area);
         var blockers = Blockers{ .mode = .hard };
         for (&g.foes) |*f| {
-            if (f.tune().anchored and (f.hp != 0 or f.slain != null)) blockers.keepClear(f, &next, g.bodyRadius(), false, area, g);
+            if (!f.tune().anchored) continue;
+            if (f.hp == 0 and (f.slain orelse continue) >= mother_lantern.settle_time) continue;
+            blockers.keepClear(f, &next, g.bodyRadius(), false, area, g);
         }
         return next;
     }
@@ -1623,6 +1634,7 @@ pub const Game = struct {
             if (pickup.dropped and pickup.collected != null and pickup.opacity(g.time) == 0) _ = g.items.swapRemove(remaining);
         }
         g.weather.advance(tick, g.pos);
+        g.local_weather.advance(tick, g.pos, g.weather, area.weatherAt(g.pos, g.local_weather.night));
         for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
         for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
         for (g.schools.slice()) |*school| school.update(area.groundMap());
@@ -2010,22 +2022,21 @@ pub const Game = struct {
             if (other.hatch > 0 or other.buried() or other.diving()) continue;
             const spacing = foeSpacing(f.girth(), other.girth());
             if (jointed) {
-                if (other.climb == null) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.sac, area, null);
+                if (canDisplace(other)) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.sac, area, null);
             } else if (other_jointed) {
-                if (f.climb == null) blockers.keepClear(other, &f.pos, spacing - their_rule.girth, rule.sac, area, null);
+                if (canDisplace(f)) blockers.keepClear(other, &f.pos, spacing - their_rule.girth, rule.sac, area, null);
             } else {
-                const share = separationShare(f.climb, other.climb, 0.5) orelse continue;
+                const share = separationShare(canDisplace(f), canDisplace(other), 0.5) orelse continue;
                 separate(&f.pos, &other.pos, spacing, share, rule.sac, their_rule.sac, area, null);
             }
         }
         if (g.crossing != null or g.slipsThroughFoes()) return;
         if (jointed) {
             if (g.climb == null) blockers.keepClear(f, &g.pos, g.bodyRadius(), false, area, g);
-        } else if (separationShare(f.climb, g.climb, 0.78)) |share| {
+        } else if (separationShare(canDisplace(f), g.climb == null, 0.78)) |share| {
             const spacing = g.bodyRadius() + f.girth();
-            const landing = f.kind == .great_twinned_toad and f.state == .recover and f.toadMove() == .slam;
-            const gap = if (landing) @min(spacing, distXZ(f.pos, g.pos) + 7 * tick) else spacing;
-            separate(&f.pos, &g.pos, gap, if (landing and g.climb == null) 0.25 else share, rule.sac, false, area, g);
+            const gap = if (f.landing()) @min(spacing, distXZ(f.pos, g.pos) + 7 * tick) else spacing;
+            separate(&f.pos, &g.pos, gap, share, rule.sac, false, area, g);
         }
     }
 
@@ -2178,7 +2189,7 @@ pub const Game = struct {
                     const reach = hero_action.strikeReach(g.current.weapon);
                     for (&g.foes, 0..) |*f, i| {
                         if (f.hp == 0 or g.current.struck.isSet(i)) continue;
-                        var bodies = f.contacts();
+                        var bodies = f.meleeContacts();
                         var landed: ?Contact = null;
                         while (bodies.next()) |body| {
                             const hit = if (blade) |edge|
@@ -2282,14 +2293,26 @@ pub const Game = struct {
         if (f.hp != 0) g.dazeFoe(f, effect.stun);
         _ = g.resolveWound(index, direction, area);
         const spray: usize = @intFromFloat(@round(@as(f32, @floatFromInt(effect.spray)) * t.wound_scale));
-        if (contact.mark) |mark| {
+        if (f.kind == .great_twinned_toad) {
+            const out = calc.faceToward(f.pos, g.pos, direction.negate());
+            const skin = offset(f.pos, out, f.girth() * 1.12);
+            const wound = skin.add(v(0, 1.1 * f.marks().lock, 0));
+            const hard = landed == .heavy_hit or f.state == .stunned or f.hp == 0;
+            g.fx.burstScaled(.blood, wound.subtract(v(0, 0.68, 0)), out, spray, effect.spray_power * 1.9, 3.3);
+            g.fx.spurtScaled(wound, out.add(v(0, 0.34, 0)), if (hard) 1.7 else 1.35, 2.6);
+            if (hard) {
+                const side = calc.leftXZ(out);
+                for ([_]f32{ -1.3, 1.3 }) |s| g.fx.spurtScaled(wound, out.add(side.scale(s)), 1.32, 2.1);
+            }
+            g.jolt(if (hard) .{ .shake = 0.78, .low = 0.89 } else .{ .shake = 0.4, .low = 0.49 });
+        } else if (contact.mark) |mark| {
             g.fx.burstAt(fx.fluidKind(t.fluid), mark, direction.negate(), @intFromFloat(@round(@as(f32, @floatFromInt(spray)) * weakness)), effect.spray_power);
         } else g.fx.burst(fx.fluidKind(t.fluid), f.pos, direction, spray, effect.spray_power);
         if (f.centipede_motion != null or f.lantern_motion != null) {
             for (0..4) |_| g.fx.drip(contact.pos, 0.3, t.fluid);
         }
         if (t.spores) g.fx.burst(.spore, f.pos, zero, 5, 0.4);
-        const spill = if (contact.mark == null) f.pos else offset(contact.pos, calc.dirXZ(contact.pos, g.pos), contact.radius);
+        const spill = if (contact.mark == null and f.kind != .great_twinned_toad) f.pos else offset(contact.pos, calc.dirXZ(contact.pos, g.pos), contact.radius);
         g.fx.stain(spill, direction, effect.stain * t.wound_scale, t.fluid, area);
         g.impact(if (weakness > 1) .heavy_hit else landed);
     }
@@ -2671,7 +2694,9 @@ pub const Game = struct {
 
     fn openSlot(g: *const Game, splitting: *const Foe, faded: bool) ?usize {
         for (&g.foes, 0..) |*other, i| {
-            if (other.hp == 0 and other != splitting and g.target != i and !g.pending_foes.isSet(i) and (!faded or other.slain == null)) return i;
+            if (other.hp != 0 or other == splitting or g.target == i or g.pending_foes.isSet(i)) continue;
+            if (other.slain != null and (faded or other.tune().boss)) continue;
+            return i;
         }
         return null;
     }
@@ -2720,6 +2745,9 @@ pub const Game = struct {
         if (f.hatch > 0) return;
         if (f.kind == .mother_lantern) return g.advanceLantern(f, area);
         const outside = foe_ai.trackLeash(f, g.pos);
+        const previous_face = f.face;
+        defer if (f.kind == .great_twinned_toad) toad_ai.updateScuttle(f, previous_face);
+        if (f.kind == .great_twinned_toad) toad_ai.watchFront(f, g.pos, area);
         if (foe_ai.climb(f, area)) return;
         if (f.centipede_motion) |*c| {
             centipede_ai.considerMending(f);
@@ -2789,7 +2817,15 @@ pub const Game = struct {
             .dash => g.advanceDash(f, t.dash.?, area),
             .recover, .stagger, .fallen => {
                 f.timer -= tick;
-                if (f.timer <= 0) f.state = .chase;
+                if (f.state == .recover and f.kind == .great_twinned_toad and f.toadMove() == .topple) {
+                    if (toad_ai.thrash(f, g.prey(), area, &g.fx)) |hit| g.receiveHit(null, hit.damage, hit.away, hit.crushing, .{}, area);
+                }
+                if (f.timer > 0) return;
+                if (f.kind == .great_twinned_toad and f.state == .recover) {
+                    if (f.double_slam) return f.windUp(foe_model.toadIndex(.second_slam));
+                    if (f.toadMove() == .topple) f.face = f.face.negate();
+                }
+                f.state = .chase;
             },
             .stunned => {},
         }
@@ -2917,6 +2953,14 @@ pub const Game = struct {
     }
 
     fn receiveFoeHit(g: *Game, f: *Foe, hit: foe_ai.Hit, area: *arena.Arena) void {
+        if (f.kind == .great_twinned_toad and f.toadMove() == .flies) {
+            const dose = @as(u32, g.traveler.stats.maxHp()) * hit.damage;
+            g.loseHealthFromHit(@intCast((dose + max_hp - 1) / max_hp));
+            g.fx.burst(.blood, g.pos, hit.away, 2, 0.45);
+            g.jolt(.{ .shake = 0.23, .high = 0.51 });
+            if (g.traveler.hp == 0) g.die(area);
+            return;
+        }
         g.receiveHit(f, hit.damage, hit.away, hit.crushing, hit.afflictions, area);
     }
 
@@ -2983,7 +3027,7 @@ pub const Game = struct {
             if (attacker) |f| {
                 f.state = .stagger;
                 f.timer = hero_action.parry_reel;
-                f.velocity = offset(zero, away, -4.25);
+                if (f.tune().knockback_scale != 0) f.velocity = offset(zero, away, -4.25);
                 g.dazeFoe(f, hero_action.parry_stun);
             }
             g.fx.burst(.spark, offset(g.pos, g.face, 0.45), g.face, 30, 1.45);
@@ -4890,6 +4934,37 @@ test "stamina recovers under a quiet held guard even after blocking a hit" {
     advance(&g, 400, .{ .guard = true }, area);
     try std.testing.expectEqual(@as(f32, hero_action.max_stamina), g.traveler.stamina);
     try std.testing.expect(g.guard and !g.parryActive());
+}
+
+test "dying bosses lose their marks, settle, keep their slot and fade after a long hold" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    for ([_]FoeKind{ .great_twinned_toad, .mother_lantern }) |kind| {
+        const f = &g.foes[0];
+        f.* = .spawn(kind, v(3, 0, 3));
+        f.initMotion(area);
+        g.defeat(f, area);
+        try std.testing.expectEqual(@as(?usize, 1), g.openSlot(&g.foes[2], false));
+        for (0..ticksOf(7)) |_| g.settleFoes(area);
+        try std.testing.expect(f.bodyShown() == 1 and f.marksShown() == 0 and f.swipe() == null);
+        const before = f.*;
+        f.slain = f.corpseHold() - tick;
+        g.settleFoes(area);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), f.bodyShown(), 0.001);
+        if (kind == .mother_lantern) {
+            try std.testing.expectEqual(before.lanternPose(), f.lanternPose());
+            try std.testing.expectEqual(f.pos, g.moveHero(f.pos, f.pos, area));
+        } else try std.testing.expectEqual(before.toadPose(false), f.toadPose(false));
+        f.slain = f.corpseHold() + 0.5 * f.corpseFade();
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), f.bodyShown(), 0.001);
+        f.slain = f.corpseLife() - 0.5 * tick;
+        g.settleFoes(area);
+        try std.testing.expect(f.slain == null and f.bodyShown() == 0);
+        try std.testing.expectEqual(@as(?usize, 0), g.openSlot(&g.foes[2], true));
+    }
 }
 
 test "a slain foe fades out, and a split takes a faded slot before its body" {

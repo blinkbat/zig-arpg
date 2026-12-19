@@ -230,7 +230,7 @@ test "editor critters can reach the mirror, sunlight or lantern outside the main
     }
 }
 
-const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, itemBounds, crystalCount, glowCount, glowBounds, fireflyCount, fireflyBounds, wakeCount, sightCircle, solidFoe, wallFog, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, portraitCrystal, groundFlat, groundLowest, groundExtent, visionScale, groundBlockCount, trunkCount, brazierCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, sceneryTime, breeze, treadCount, treadArea, @"treads[0]", liveDebrisAnchor, mirrorPass, waterPlane, waterLook, reflectionFadeHeight, sceneSize };
+const Uniform = enum { sunlightVP, lightningVP, lightning, lightDirection, directColor, ambientColor, daylight, fogColor, lantern, lanternEnabled, itemCount, itemBounds, crystalCount, glowCount, glowBounds, fireflyCount, fireflyBounds, wakeCount, locationCount, sightCircle, solidFoe, wallFog, premultiply, eye, viewSource, worldFromClip, terrainPass, figureMask, figureBounds, playView, portraitCrystal, groundFlat, groundLowest, groundExtent, visionScale, groundBlockCount, trunkCount, brazierCount, model, time, flamePass, rain, overcast, actorDither, boulderOpacity, submergedFish, sceneryTime, breeze, treadCount, treadArea, @"treads[0]", liveDebrisAnchor, mirrorPass, waterPlane, waterLook, reflectionFadeHeight, sceneSize };
 const SkyUniform = enum { forward, right, up, resolution, lightDirection, daylight, twilight, overcast, time };
 const Uniforms = render_target.Locations(Uniform);
 const LayerUniform = enum { @"opacity[0]", @"bounds[0]", layerCount, rank };
@@ -350,6 +350,7 @@ const surface_fragment = blk: {
     });
     const lighting_constants = std.fmt.comptimePrint(
         \\const int pickupLightRow = {d}, crystalLightRow = {d}, fireflyLightRow = {d}, glowLightRow = {d}, wakeRow = {d};
+        \\const int locationRow = {d}, locationStride = {d};
         \\const float itemReach = {d};
         \\const vec3 itemColor = {s};
         \\const float crystalReach = {d}, crystalIdle = {d}, crystalPower = {d};
@@ -365,6 +366,7 @@ const surface_fragment = blk: {
         \\
     , .{
         @intFromEnum(MapRow.pickup_light), @intFromEnum(MapRow.crystal_light), @intFromEnum(MapRow.firefly_light), @intFromEnum(MapRow.glow_light), @intFromEnum(MapRow.wake),
+        @intFromEnum(MapRow.location_light), LocationLights.stride,
         pickup_light_reach, render_target.glslVec(pickup_light_color),
         crystal_model.light_reach, crystal_model.idle_light, crystal_model.light_power, render_target.glslVec(crystal_model.light_color),
         firefly.light_radius, firefly.light_power, render_target.glslVec(firefly.light_color),
@@ -554,6 +556,7 @@ pub const Renderer = struct {
         props: stone_art.Props,
         bridges: []const arena.bridge.Span = &.{},
         fireflies: []const arena.FireflyGroup = &.{},
+        location_lights: []const arena.LocationLight = &.{},
         live: ?Live = null,
         overlay: ?struct { ctx: *const anyopaque, draw: *const fn (*const anyopaque) void } = null,
         moved: bool = false,
@@ -1310,7 +1313,8 @@ pub const Renderer = struct {
         const filtered = settings.active();
         try r.screen.prepare(settings);
         const outdoors = r.scene == null and !area.underground();
-        const overcast = if (outdoors) g.weather.cloudCover() else 0;
+        const sky = g.local_weather.mix(g.weather);
+        const overcast = if (outdoors) sky.cloudCover() else 0;
         const air = environment(phase).underClouds(overcast);
         const portrait = r.scene == null and camera.projection == .perspective and g.resting != null and g.resting.?.portrait != null;
         const fade = if (portrait) &vision.TerrainFade.unrestricted else try r.updateVisibility(g, area);
@@ -1322,7 +1326,8 @@ pub const Renderer = struct {
         const buds = r.buds.start();
         for (lights.buds.constSlice()) |pose| pose.append(buds, soul_bud.Look.of(&looks));
         try buds.upload();
-        try r.uploadMap(area, @max(light_row_width, lights.glows.len * GlowLight.stride));
+        const locations = if (r.scene) |scene| scene.location_lights else area.locationLights();
+        try r.uploadMap(area, @max(light_row_width, lights.glows.len * GlowLight.stride, LocationLights.width(locations)));
         const w = if (filtered) r.screen.target.?.texture.width else rl.getRenderWidth();
         const h = if (filtered) r.screen.target.?.texture.height else rl.getRenderHeight();
         if (camera.projection == .orthographic) lights.hazard_visibility.pixel = camera.fovy / @as(f32, @floatFromInt(h));
@@ -1344,7 +1349,7 @@ pub const Renderer = struct {
             view.trim(actors);
         }
         try r.figures.build(actors, g);
-        const flash: weather.Lightning = if (outdoors) g.weather.lightning() else .{};
+        const flash: weather.Lightning = if (outdoors) sky.lightning() else .{};
         {
             var texture_started = false;
             defer if (texture_started) r.samples.end(r.screen.target.?);
@@ -1358,12 +1363,12 @@ pub const Renderer = struct {
                 frame_watch.lap(.shadows);
                 if (filtered) {
                     r.screen.setFocus(camera, g.focusPoint());
-                    r.samples.begin(r.screen.target.?, .black);
+                    r.samples.begin(r.screen.target.?, .black, settings.multisample);
                     texture_started = true;
                 }
                 if (portrait and outdoors) r.drawSky(camera, w, h, air, overcast, phase, g.time);
                 r.set(.sunlightVP, light_matrix);
-                r.setAtmosphere(air, flash, if (outdoors) g.weather.landing() else .{}, overcast);
+                r.setAtmosphere(air, flash, if (outdoors) sky.landing() else .{}, overcast);
                 r.set(.lantern, held);
                 r.set(.lanternEnabled, @as(i32, @intFromBool(g.traveler.lantern)));
                 r.set(.eye, camera.position);
@@ -1415,6 +1420,9 @@ pub const Renderer = struct {
                     lights.cullCrystals(light_view);
                 }
                 r.setPlacedLights(&lights, wakeRings(&g.fx, &g.vision, fade));
+                const pools = LocationLights.gather(locations, vision.hourOf(clock), light_view, f.props.ground);
+                r.set(.locationCount, @as(i32, @intCast(pools.count)));
+                r.uploadMapRow(.location_light, pools.data.constSlice());
                 const fireflies = r.gatherFireflies(&f, vision.hourOf(clock), light_view);
                 try r.figures.buildFish(g, fade, f.screen);
                 try r.prepareTargets(w, h, faded.layers, water.shown, water.shown and water.reflections != null);
@@ -1430,11 +1438,11 @@ pub const Renderer = struct {
                 }
                 drawGlows(&f, &lights);
                 if (outdoors) {
-                    const fog = g.weather.fogCover(phase);
+                    const fog = sky.fogCover(phase);
                     if (fog > 0) @import("weather_fog.zig").draw(g.pos, camera, g.time, fog, air.mist, &g.vision, fade, area);
                 }
                 if (fireflies.len > 0) paper.translucentColor(firefly.draw, .{fireflies.constSlice()});
-                if (outdoors) weather.draw(g.weather, g.pos, camera, flash.power, &g.vision, fade, air.direction, vision.sunElevation(phase), area);
+                if (outdoors) weather.draw(&sky, g.pos, camera, flash.power, &g.vision, fade, air.direction, vision.sunElevation(phase), area);
                 if (r.scene) |scene| if (scene.overlay) |overlay| overlay.draw(overlay.ctx);
             }
             frame_watch.lap(.sky);
@@ -1939,6 +1947,11 @@ fn lightBounds(lights: anytype, comptime fixed_radius: ?f32) ?rl.Vector4 {
     return bounds.rect;
 }
 
+test "the surface shader's uniforms leave room under NVIDIA's constant register limit" {
+    const nvidia_constant_registers = 1024;
+    try std.testing.expect(render_target.uniformRegisters(surface_fragment) <= nvidia_constant_registers * 3 / 4);
+}
+
 test "surface light bounds enclose fixed, shadowed and unshadowed radii in world XZ" {
     const pickups = [_]rl.Vector4{.init(2, 4, -1, 0.5)};
     try std.testing.expect(lightBounds(pickups[0..0], pickup_light_reach) == null);
@@ -1952,6 +1965,97 @@ test "surface light bounds enclose fixed, shadowed and unshadowed radii in world
     const union_box = lightBounds(&glows, null).?;
     try std.testing.expect(union_box.x <= -9 and union_box.y <= -5 and union_box.z >= 6 and union_box.w >= 6);
     try std.testing.expect(union_box.z - union_box.x < 16 and union_box.w - union_box.y < 12);
+}
+
+const LocationLights = struct {
+    const stride = 3;
+    const max_pairs = (world.area_map.max_path_points + 1) / 2;
+    data: std.BoundedArray(rl.Vector4, arena.PlacementCap.locations.drawn() * (stride + max_pairs)) = .{},
+    count: usize = 0,
+
+    fn width(locations: []const arena.LocationLight) usize {
+        var size = locations.len * stride;
+        for (locations) |*light| size += (light.path.len + 1) / 2;
+        return size;
+    }
+
+    fn gather(locations: []const arena.LocationLight, hour: f32, view: ground_art.LightView, ground: *const terrain.Ground) LocationLights {
+        var result = LocationLights{};
+        for (locations) |*light| {
+            const weight = if (light.night) world.SpawnTime.night.weight(hour) else 1;
+            const strength = light.strength * weight;
+            if (strength <= 0 or light.half_w <= 0 or light.half_d <= 0) continue;
+            const height = @max(ground.highest - light.pos.y, light.pos.y - ground.lowest) + 8;
+            const radius = v(light.half_w, height, light.half_d).length();
+            if (!view.seesSphere(light.pos, radius)) continue;
+            const color = wardrobe.hexColor(light.tint, 255);
+            const rgb = v(calc.fromByte(color.r), calc.fromByte(color.g), calc.fromByte(color.b));
+            const tint = rgb.multiply(rgb).scale(strength);
+            result.data.appendAssumeCapacity(.init(light.pos.x, light.pos.z, 1 / light.half_w, 1 / light.half_d));
+            result.data.appendAssumeCapacity(.init(tint.x, tint.y, tint.z, light.fade));
+            const path = light.path.constSlice();
+            result.data.appendAssumeCapacity(.init(light.roundness, @floatFromInt(path.len), if (light.extends_sight) weight else 0, 0));
+            var i: usize = 0;
+            while (i < path.len) : (i += 2) {
+                const a = path[i];
+                const b = path[if (i + 1 < path.len) i + 1 else 0];
+                result.data.appendAssumeCapacity(.init(a[0], a[1], b[0], b[1]));
+            }
+            result.count += 1;
+        }
+        return result;
+    }
+};
+
+test "the Coast toad arena has light rain by day and blue polygon lighting with moonbeams by night" {
+    var map = try world.loadBundled(world.intro_map);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const pos = for (map.placements.items) |*p| {
+        if (p.kind == .great_twinned_toad) break v(p.x, 0, p.z);
+    } else return error.NoToad;
+    try std.testing.expectEqual(world.LocalWeather.light, area.weatherAt(pos, false));
+    try std.testing.expectEqual(world.LocalWeather.moonbeams, area.weatherAt(pos, true));
+    const light = for (area.locationLights()) |*l| {
+        if (l.night and l.path.len > 0 and world.area_map.Polygon.containsPoints(l.path.constSlice(), .{ (pos.x - l.pos.x) / l.half_w, (pos.z - l.pos.z) / l.half_d })) break l;
+    } else return error.MissingArenaLight;
+    const pools = [_]arena.LocationLight{light.*};
+    const day = LocationLights.gather(&pools, 12, .{}, area.groundMap());
+    const night = LocationLights.gather(&pools, 0, .{}, area.groundMap());
+    try std.testing.expect(day.count == 0 and night.count == 1);
+    try std.testing.expectEqual(LocationLights.width(&pools), night.data.len);
+    const data = night.data.constSlice();
+    try std.testing.expect(data[1].z > data[1].y and data[1].y > data[1].x);
+    try std.testing.expectEqual(@as(f32, @floatFromInt(light.path.len)), data[2].y);
+    try std.testing.expect(light.extends_sight and data[2].z == 1);
+    for (light.path.constSlice(), 0..) |point, i| {
+        const pair = data[LocationLights.stride + i / 2];
+        try std.testing.expectEqual(point, if (i % 2 == 0) world.area_map.Point{ pair.x, pair.y } else .{ pair.z, pair.w });
+    }
+}
+
+test "location lighting respects the night fade and keeps always-on pools at noon" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 10, .d = 8 } });
+    _ = try map.add(.{ .kind = .location, .x = 1, .z = 2, .shape = .{ .w = 10, .d = 8 }, .light = 70, .light_tint = 1 });
+    _ = try map.add(.{ .kind = .location, .x = 3, .z = 4, .shape = .{ .w = 10, .d = 8 }, .light = 100, .light_tint = 5, .light_night = 1 });
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const pools = area.locationLights();
+    try std.testing.expect(pools.len == 2 and area.braziers().len == 0);
+    const day = LocationLights.gather(pools, 12, .{}, area.groundMap());
+    const dusk = LocationLights.gather(pools, 19.175, .{}, area.groundMap());
+    const night = LocationLights.gather(pools, 0, .{}, area.groundMap());
+    try std.testing.expect(day.data.len == 3 and night.data.len == 6);
+    try std.testing.expectEqual(rl.Vector4.init(1, 2, 0.2, 0.25), day.data.constSlice()[0]);
+    try std.testing.expectEqualSlices(rl.Vector4, day.data.constSlice(), night.data.constSlice()[0..3]);
+    const moon = night.data.constSlice()[4];
+    try std.testing.expect(moon.z > moon.x and day.data.constSlice()[1].x > day.data.constSlice()[1].z);
+    try std.testing.expectApproxEqAbs(moon.z * 0.5, dusk.data.constSlice()[4].z, 0.001);
 }
 
 const GlowLight = extern struct {

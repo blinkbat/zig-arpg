@@ -59,6 +59,7 @@ pub const Pose = struct {
     fate: u32 = 0,
     // How far it has climbed out of the hole behind it, 0 to 1.
     hatch: f32 = 1,
+    orphan: ?struct { nudge: f32, nest: f32 } = null,
 
     pub fn bounds(p: Pose) paper.Bounds {
         const m = p.motion();
@@ -66,7 +67,7 @@ pub const Pose = struct {
     }
 
     fn size(p: Pose) f32 {
-        return scale * (1 + size_spread * (calc.scatter(p.seed) - 0.5));
+        return if (p.orphan != null) 0.63 else scale * (1 + size_spread * (calc.scatter(p.seed) - 0.5));
     }
 
     fn ground(p: Pose) Frame {
@@ -139,6 +140,15 @@ pub const Pose = struct {
         m.flare = @max(m.flare, 0.6 * p.reel);
         m.gape = lerp(m.gape, 1.35, p.reel);
         if (p.hatch < 1) m.climb(p.hatch);
+        if (p.orphan) |child| {
+            m.gape = 0.24 + 0.13 * child.nudge;
+            m.pitch += 0.29 * child.nudge - 0.085 * child.nest;
+            m.tilt -= 0.55 * child.nest;
+            m.curl = 0.54 * child.nest;
+            m.eyes = 0.6 - 0.37 * child.nest;
+            m.charge = 0;
+            m.flare = 0;
+        }
         if (p.slain) |age| m.die(@min(age, settle_time), if (p.fate & 1 == 0) 1 else -1);
         return m;
     }
@@ -442,9 +452,13 @@ fn appendLegs(p: Figure, m: Motion, stride: f32) void {
 }
 
 pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
+    append(pose, flash, mesh.start());
+}
+
+pub fn append(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     const base = Figure{
         .map = .{ .frame = pose.ground(), .seed = pose.seed },
-        .mesh = mesh.start(),
+        .mesh = mesh,
         .fitting = pose.fitting,
         .flash = flash,
         .flash_tint = mother.flash_tint,

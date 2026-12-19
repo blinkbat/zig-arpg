@@ -320,6 +320,24 @@ pub fn solidVertex(p: V, c: Color, box: arena.Block, sample: [2]u8, fitting: war
     return .{ .p = p, .c = .{ .r = c.r, .g = c.g, .b = c.b, .a = fitting.solidAlpha(part) }, .uv = stoneUV(p.x, p.z, box, sample) };
 }
 
+// Split a face around a hairline fracture so it stays flush with the stone at any distance.
+pub fn fissure(s: anytype, tip: V, left: V, right: V, pigment: Color) [2]V {
+    const mix = rl.math.vector3Lerp;
+    const mouth = mix(left, right, 0.37);
+    const shoulder = mix(left, right, 0.405);
+    const bend = mix(tip, mix(left, right, 0.62), 0.48);
+    const lip = mix(bend, right, 0.022);
+    const dark = tint(pigment, 0.60);
+    s.triangle(tip, left, bend, pigment);
+    s.triangle(left, mouth, bend, pigment);
+    s.triangle(tip, bend, lip, dark);
+    s.triangle(bend, mouth, shoulder, dark);
+    s.triangle(bend, shoulder, lip, dark);
+    s.triangle(tip, lip, right, pigment);
+    s.triangle(lip, shoulder, right, pigment);
+    return .{ mouth, shoulder };
+}
+
 const Ashlar = struct {
     buffer: *std.ArrayListUnmanaged(StoneVertex),
     foot: ?arena.Block,
@@ -330,27 +348,10 @@ const Ashlar = struct {
         s.buffer.appendAssumeCapacity(if (s.foot) |foot| solidVertex(a, c, foot, s.sample, s.fitting, .stone) else .{ .p = a, .c = c, .uv = s.fitting.sampledUV(.stone, s.sample) });
     }
 
-    fn triangle(s: Ashlar, a: V, b: V, c: V, pigment: Color) void {
+    pub fn triangle(s: Ashlar, a: V, b: V, c: V, pigment: Color) void {
         s.vertex(a, pigment);
         s.vertex(b, pigment);
         s.vertex(c, pigment);
-    }
-
-    // Split a face around a hairline fracture so it stays flush with the stone at any distance.
-    fn fissure(s: Ashlar, tip: V, left: V, right: V, pigment: Color) void {
-        const mix = rl.math.vector3Lerp;
-        const mouth = mix(left, right, 0.37);
-        const shoulder = mix(left, right, 0.405);
-        const bend = mix(tip, mix(left, right, 0.62), 0.48);
-        const lip = mix(bend, right, 0.022);
-        const dark = tint(pigment, 0.60);
-        s.triangle(tip, left, bend, pigment);
-        s.triangle(left, mouth, bend, pigment);
-        s.triangle(tip, bend, lip, dark);
-        s.triangle(bend, mouth, shoulder, dark);
-        s.triangle(bend, shoulder, lip, dark);
-        s.triangle(tip, lip, right, pigment);
-        s.triangle(lip, shoulder, right, pigment);
     }
 
     fn face(s: Ashlar, corners: [4]V, pigment: Color, seed: usize) void {
@@ -373,7 +374,7 @@ const Ashlar = struct {
             s.triangle(a, right, left, lip);
             s.triangle(next, after, right, tint(pigment, 0.79));
             if (i == seed % 4 and seed % 3 == 1)
-                s.fissure(center, left, right, pigment)
+                _ = fissure(s, center, left, right, pigment)
             else
                 s.triangle(center, left, right, pigment);
             s.triangle(center, right, after, pigment);

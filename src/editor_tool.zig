@@ -271,6 +271,17 @@ pub const Tool = struct {
     drag: ?Drag = null,
     box: ?BoxSelect = null,
     location_from: ?V = null,
+    location_press: rl.Vector2 = .init(0, 0),
+    location_path: world.area_map.Path = .{},
+    location_grip: ?world.area_map.Grip = null,
+    location_drag: ?struct {
+        path: world.area_map.Path,
+        grip: world.area_map.Grip,
+        grab: world.area_map.Point,
+        press: rl.Vector2,
+        serial: u32,
+        blocked: bool = false,
+    } = null,
     border: BorderDraft = .begin,
     border_revision: u64 = 0,
     border_grip: ?world.area_map.Grip = null,
@@ -341,6 +352,9 @@ pub const Tool = struct {
     fn cancelLocation(t: *Tool, e: *Editor) void {
         if (t.location_from != null) e.ghost = null;
         t.location_from = null;
+        t.location_path.len = 0;
+        t.location_drag = null;
+        t.location_grip = null;
     }
 
     pub fn finishGesture(t: *Tool, e: *Editor) !void {
@@ -400,41 +414,38 @@ pub const Tool = struct {
         const hit = t.hitGround(in.ray, e.groundNow(), pick_layer);
         const last_cursor = t.cursor;
         t.cursor = if (in.over_ui) null else hit;
+        t.location_grip = null;
+        if (t.location_drag != null) {
+            try t.dragLocation(e, in);
+            return .none;
+        }
         if (e.armed == .area_border) {
-            if (t.wheel_mode != null or t.drag != null or t.box != null or t.painting or t.location_from != null) try t.finishGesture(e);
+            if (t.location_path.len != 0 or t.wheel_mode != null or t.drag != null or t.box != null or t.painting or t.location_from != null) try t.finishGesture(e);
             t.hover = null;
             return t.updateBorder(e, in, right_clicked);
         }
         t.clearBorder();
         t.hover = if (in.over_ui) null else t.pickAt(e, in.ray, hit);
+        if (e.armed == .kind and e.armed.kind == .location) {
+            if (t.drag == null and t.box == null and !t.painting) {
+                try t.endWheel(e);
+                return t.drawLocation(e, in, right_clicked);
+            }
+        } else t.cancelLocation(e);
         if (hit) |h| e.rollGhost(h.x, h.z) else e.ghost = null;
-        if (!std.meta.eql(e.armed, editor.Armed{ .kind = .location })) t.location_from = null;
-        if (t.location_from) |from| {
-            if (in.escape) {
-                t.cancelLocation(e);
-                return .none;
-            }
-            if (t.cursor) |hit_point| if (e.ghost) |*g| {
-                var to = hit_point;
-                e.map.floor().clamp(&to.x, &to.z);
-                g.x = (from.x + to.x) / 2;
-                g.z = (from.z + to.z) / 2;
-                g.shape.w = @max(world.limits(.location, .w).?[0], @abs(from.x - to.x));
-                g.shape.d = @max(world.limits(.location, .d).?[0], @abs(from.z - to.z));
-            };
-            if (!in.down) {
-                if (t.cursor == null or e.ghost == null) {
-                    t.cancelLocation(e);
-                    return .none;
+        if (!in.shift and t.drag == null and t.box == null) if (t.cursor) |cursor| {
+            if (editableLocation(e)) |outline| {
+                const point = world.area_map.Point{ cursor.x, cursor.z };
+                t.location_grip = world.area_map.closedGrip(outline.points(), point, borderReach(e));
+                if (t.location_grip) |grip| {
+                    if (in.pressed or (right_clicked and grip.part == .point)) {
+                        try t.endWheel(e);
+                        try t.editLocation(e, in, outline.points(), grip, point, right_clicked);
+                        return .none;
+                    }
                 }
-                t.location_from = null;
-                if (try e.placeGhost()) |id| {
-                    e.arm(.none);
-                    e.select(id, false);
-                } else e.refuse(e.ghost_state, .location);
             }
-            return .none;
-        }
+        };
 
         if (t.wheel_mode != null) {
             t.wheel_idle += in.dt;
@@ -490,13 +501,7 @@ pub const Tool = struct {
         } else if (in.pressed and !in.over_ui) {
             try t.endWheel(e);
             switch (e.armed) {
-                .kind => |kind| if (kind == .location) {
-                    if (hit) |point| {
-                        var from = point;
-                        e.map.floor().clamp(&from.x, &from.z);
-                        t.location_from = from;
-                    }
-                } else if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
+                .kind => |kind| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
                 .favorite => |i| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.favorites.items()[i].placement.kind),
                 .ground, .cover, .shallows => if (hit) |h| {
                     try e.beginStroke();
@@ -556,6 +561,130 @@ pub const Tool = struct {
             } else if (e.armed != .none) {
                 e.arm(.none);
             } else return .{ .session = .{ .transition = .leave } };
+        }
+        return .none;
+    }
+
+    pub fn editableLocation(e: *const Editor) ?world.area_map.Polygon {
+        if (e.armed != .none or e.selection.items.len != 1) return null;
+        const p = e.firstPlacement() orelse return null;
+        return if (p.kind == .location) p.region().outline() else null;
+    }
+
+    fn editLocation(t: *Tool, e: *Editor, in: Input, points: []const world.area_map.Point, grip: world.area_map.Grip, point: world.area_map.Point, remove: bool) !void {
+        var path = try world.area_map.Path.fromSlice(points);
+        var held = grip;
+        if (remove) {
+            if (path.len == 3) return e.say("A location needs at least three points", .{});
+            _ = path.orderedRemove(held.index);
+        } else if (held.part == .line) {
+            held.index += 1;
+            held.part = .point;
+            path.insert(held.index, held.at) catch return e.say("This location has too many points", .{});
+        }
+        try e.beginGesture();
+        if ((remove or grip.part == .line) and !e.reshapeLocation(&path)) {
+            try e.cancelGesture();
+            return e.say("Keep the location edges from crossing", .{});
+        }
+        if (remove) return e.endGesture();
+        t.location_drag = .{ .path = path, .grip = held, .grab = point, .press = in.mouse, .serial = e.openGesture().? };
+    }
+
+    fn dragLocation(t: *Tool, e: *Editor, in: Input) !void {
+        const d = &t.location_drag.?;
+        if (!e.continuesGesture(d.serial) or in.escape) {
+            if (e.continuesGesture(d.serial)) try e.cancelGesture();
+            t.location_drag = null;
+            return;
+        }
+        if (dragged(in.mouse.x - d.press.x, in.mouse.y - d.press.y)) if (t.cursor) |cursor| {
+            var at = world.area_map.Point{ d.grip.at[0] + cursor.x - d.grab[0], d.grip.at[1] + cursor.z - d.grab[1] };
+            e.map.floor().clamp(&at[0], &at[1]);
+            const old = &d.path.buffer[d.grip.index];
+            if (!std.meta.eql(old.*, at)) {
+                old.* = at;
+                d.blocked = !e.reshapeLocation(&d.path);
+            }
+        };
+        if (!in.down) {
+            try e.endGesture();
+            t.location_drag = null;
+        }
+    }
+
+    pub fn closesLocation(t: *const Tool, e: *const Editor, point: world.area_map.Point) bool {
+        const reach = borderReach(e);
+        return t.location_path.len >= 3 and world.area_map.distanceSq(point, t.location_path.buffer[0]) <= reach * reach;
+    }
+
+    fn drawLocation(t: *Tool, e: *Editor, in: Input, right_clicked: bool) !Request {
+        if (in.escape or in.has(.undo) or in.has(.redo)) {
+            if (in.escape and t.location_from == null and t.location_path.len == 0) e.arm(.none);
+            t.cancelLocation(e);
+            if (try e.stepHistory(in.has(.undo), in.has(.redo))) |looks| return .{ .looks = looks };
+            return .none;
+        }
+        if (keyRequest(in)) |request| return request;
+        if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel);
+        if (right_clicked and !in.over_ui) {
+            _ = t.location_path.pop();
+            return .none;
+        }
+        var cursor = t.cursor orelse {
+            if (!in.down) t.location_from = null;
+            e.ghost = null;
+            return .none;
+        };
+        e.map.floor().clamp(&cursor.x, &cursor.z);
+        const point = world.area_map.Point{ cursor.x, cursor.z };
+        if (t.location_from) |from| {
+            if (!dragged(in.mouse.x - t.location_press.x, in.mouse.y - t.location_press.y)) {
+                e.ghost = null;
+                if (!in.down) {
+                    t.location_from = null;
+                    t.location_path.appendAssumeCapacity(.{ from.x, from.z });
+                }
+                return .none;
+            }
+            e.ghost = .{ .kind = .location, .x = (from.x + cursor.x) / 2, .z = (from.z + cursor.z) / 2, .shape = .{
+                .w = @max(world.limits(.location, .w).?[0], @abs(from.x - cursor.x)),
+                .d = @max(world.limits(.location, .d).?[0], @abs(from.z - cursor.z)),
+            } };
+            e.ghost_state = e.check(e.ghost.?, &.{});
+            if (in.down) return .none;
+            t.location_from = null;
+        } else if (!in.pressed) {
+            return .none;
+        } else if (t.location_path.len == 0) {
+            t.location_from = cursor;
+            t.location_press = in.mouse;
+            return .none;
+        } else if (t.closesLocation(e, point)) {
+            var location = Placement{ .kind = .location, .x = 0, .z = 0, .light_round = 0 };
+            if (!location.setOutline(t.location_path.constSlice())) {
+                e.say("Close the location without crossing its edges", .{});
+                return .none;
+            }
+            e.ghost = location;
+        } else {
+            t.location_path.append(point) catch {
+                e.say("Click the first point to close the location", .{});
+                return .none;
+            };
+            if (!world.area_map.simple(t.location_path.constSlice(), false)) {
+                _ = t.location_path.pop();
+                e.say("Keep the location edges from crossing", .{});
+            }
+            return .none;
+        }
+        if (try e.placeGhost()) |id| {
+            t.cancelLocation(e);
+            e.arm(.none);
+            e.select(id, false);
+        } else {
+            e.ghost = null;
+            e.refuse(e.ghost_state, .location);
         }
         return .none;
     }
@@ -779,6 +908,62 @@ test "pasting identical terrain keeps redo and Escape deselects the new cells" {
     in.escape = true;
     try testing.expect(try t.update(&e, in) == .none);
     try testing.expect(!e.hasSelection());
+}
+
+test "location corners close, reshape, cancel, delete and undo on the closing side" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    const Pointer = struct {
+        fn click(tool: *Tool, target: *Editor, point: [2]f32, right: bool) !void {
+            var in = frameAt(point[0], point[1], .init(100, 100));
+            in.pressed = !right;
+            in.down = !right;
+            in.look_pressed = right;
+            _ = try tool.update(target, in);
+            in.pressed = false;
+            in.down = false;
+            in.released = !right;
+            in.look_pressed = false;
+            in.look_released = right;
+            _ = try tool.update(target, in);
+        }
+    };
+    e.arm(.{ .kind = .location });
+    try Pointer.click(&t, &e, .{ 1, 1 }, false);
+    try Pointer.click(&t, &e, .{ 4, 6 }, false);
+    try Pointer.click(&t, &e, .{ 4, 6 }, true);
+    try testing.expectEqual(@as(usize, 1), t.location_path.len);
+    for ([_][2]f32{ .{ 9, 1 }, .{ 9, 9 }, .{ 5, 5 }, .{ 1, 9 }, .{ 1, 1 } }) |point| try Pointer.click(&t, &e, point, false);
+    const id = e.lead().?;
+    try testing.expectEqual(@as(usize, 5), e.map.at(id).?.path.len);
+    try testing.expectEqual(@as(usize, 1), e.history.cursor);
+    try testing.expect(t.pickAt(&e, downAt(5, 8), v(5, 0, 8)) == null);
+    try testing.expectEqual(id, t.pickAt(&e, downAt(5, 3), v(5, 0, 3)).?);
+    try Pointer.click(&t, &e, .{ 1, 5 }, false);
+    try testing.expectEqual(@as(usize, 6), e.map.at(id).?.path.len);
+    for ([_]bool{ true, false }) |cancel| {
+        var in = frameAt(1, 5, .init(100, 100));
+        in.pressed = true;
+        in.down = true;
+        _ = try t.update(&e, in);
+        in = frameAt(-2, 5, .init(50, 100));
+        in.down = true;
+        _ = try t.update(&e, in);
+        try testing.expect(e.map.at(id).?.region().contains(-1, 5));
+        in.escape = cancel;
+        in.released = true;
+        in.down = false;
+        _ = try t.update(&e, in);
+        try testing.expect(e.map.at(id).?.region().contains(-1, 5) != cancel);
+    }
+    try Pointer.click(&t, &e, .{ -2, 5 }, true);
+    try testing.expectEqual(@as(usize, 5), e.map.at(id).?.path.len);
+    _ = try e.undo();
+    try testing.expect(e.map.at(id).?.region().contains(-1, 5));
+    _ = try e.undo();
+    try testing.expect(!e.map.at(id).?.region().contains(-1, 5));
 }
 
 test "dragging a location creates one selectable rectangle and one undo entry" {

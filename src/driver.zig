@@ -387,6 +387,7 @@ test "a ladder across an area border shows the destination title after each cros
 fn syncPhase(g: *sim.Game, phase: f32, elapsed: ?f32, area: *arena.Arena) void {
     g.vision.blindness = g.traveler.ailments.sightLoss();
     g.vision.setPhase(lightPhase(phase, area), elapsed);
+    g.local_weather.night = world.SpawnTime.night.weight(vision.hourOf(phase)) > 0;
     g.advanceTimedUnits(phase, area);
 }
 

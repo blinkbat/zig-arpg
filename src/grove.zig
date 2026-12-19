@@ -218,11 +218,11 @@ pub const Mesh = struct {
             const first = b.list.items.len;
             b.fitting = cuts.fitting(raw);
             try items.append(gpa, try emit(&b, raw, ground, first) orelse continue);
-            if (comptime kind == .falling) for (scenery.fissuresShown(raw.brittle, 0)..scenery.fissuresShown(raw.brittle, raw.brittle -| 1)) |line| {
-                const opened = b.list.items.len;
-                placeFissure(&b, ground.seat(raw), line, .world);
-                var item = b.item(opened, raw.id);
-                item.cracks = @intCast(line + 1 - scenery.fissuresShown(raw.brittle, 0));
+            if (comptime kind == .falling) for (1..@max(1, raw.brittle)) |hit| {
+                var cracked = raw;
+                cracked.brittle -= @intCast(hit);
+                var item = (try emit(&b, cracked, ground, b.list.items.len)).?;
+                item.cracks = @intCast(hit);
                 try items.append(gpa, item);
             };
         }
@@ -527,7 +527,7 @@ pub const Mesh = struct {
         for (batch.items) |*item| {
             while (next < poses.len and poses[next].id < item.id) next += 1;
             const pose = if (next < poses.len and poses[next].id == item.id) poses[next] else BoulderPose{};
-            if (item.hidden or item.cracks > pose.cracks or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
+            if (item.hidden or item.cracks != pose.cracks or ((pass == .shadow or pose.rolling) and pose.opacity == 0)) continue;
             const model = pose.transform orelse rl.math.matrixTranslate(0, arena.DropBoulder.height, 0);
             if (!view.sees(pose.bounds(item.*, model))) continue;
             switch (pass) {
@@ -698,7 +698,7 @@ pub const Specimen = struct {
         switch (kind) {
             .tree, .snag => b.tree(specimenTree(kind == .snag)),
             .mother_lantern => unreachable,
-            inline .flowers, .great_twinned_toad => |k| placeScenery(&b, .{ .kind = @field(world_file.Kind, @tagName(k)), .x = 0, .z = 0, .seed = preview_seed }, .local),
+            inline .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad => |k| placeScenery(&b, .{ .kind = @field(world_file.Kind, @tagName(k)), .x = 0, .z = 0, .seed = preview_seed }, .local),
             .grass => {
                 var prng = Random.DefaultPrng.init(preview_seed);
                 const spots = [_]V{ v(-0.32, 0, 0.08), v(0.12, 0, -0.19), v(0.31, 0, 0.12), v(-0.02, 0, 0.23) };
@@ -1680,35 +1680,17 @@ const ScenerySink = struct {
     }
 };
 
-const FissureSink = struct {
-    rock: ScenerySink,
-
-    pub fn seam(s: FissureSink, piece: scenery.Seam) void {
-        const groove = piece.groove();
-        for (groove[0 .. groove.len - 1], groove[1..], scenery.fissure_profile[0 .. groove.len - 1]) |near, far, step| {
-            const ink = paper.tint(Part.rock.color(), step.shade);
-            s.rock.face(.rock, near[0], near[1], far[1], ink);
-            s.rock.face(.rock, near[0], far[1], far[0], ink);
-        }
-    }
-};
-
 const Space = enum { world, local };
 
 fn fogOf(p: world_file.Placement, space: Space) @FieldType(ScenerySink, "fog") {
     return if (space == .world and scenery.hidesSight(p.kind)) scenery.block(p) else null;
 }
 
-fn placeFissure(b: *Builder, p: world_file.Placement, line: usize, space: Space) void {
-    scenery.fissure(p.seed, p.isRound(), line, FissureSink{ .rock = .{ .b = b, .placing = .of(p), .fog = fogOf(p, space), .supple = false } });
-}
-
-// With the cracks a brittle rock starts with.
 fn placeScenery(b: *Builder, p: world_file.Placement, space: Space) void {
     b.sample = stone_art.variationSample(p.seed);
-    const fog = fogOf(p, space);
-    scenery.build(p.kind, p.seed, p.isRound(), b.recipes.with(p.style), ScenerySink{ .b = b, .placing = .of(p), .fog = fog, .supple = foliage_motion.supple(p.kind) });
-    for (0..scenery.fissuresShown(p.brittle, 0)) |line| placeFissure(b, p, line, space);
+    const sink = ScenerySink{ .b = b, .placing = .of(p), .fog = fogOf(p, space), .supple = foliage_motion.supple(p.kind) };
+    if (p.brittle != 0) return scenery.crackedBoulder(p.seed, p.isRound(), scenery.fissuresShown(p.brittle, 0), sink);
+    scenery.build(p.kind, p.seed, p.isRound(), b.recipes.with(p.style), sink);
 }
 
 pub fn treeArm(p: world_file.Placement) !f32 {
@@ -1724,16 +1706,7 @@ pub fn treeArm(p: world_file.Placement) !f32 {
 pub fn sceneryPreview(model: wardrobe.Model) !paper.VertexArray {
     var b = Builder{};
     defer b.list.deinit(gpa);
-    if (model == .mushrooms) {
-        for ([_]world_file.Placement{
-            .{ .kind = .tablecap, .x = -2.1, .z = -0.6, .yaw = 120, .seed = preview_seed },
-            .{ .kind = .bellcap, .x = 0.1, .z = -1.0, .yaw = 80, .seed = preview_seed },
-            .{ .kind = .broadcap, .x = 2.15, .z = -0.55, .yaw = 240, .seed = preview_seed },
-            .{ .kind = .shelf_fungus, .x = -1.45, .z = 1.0, .scale = 1.2, .seed = preview_seed },
-            .{ .kind = .puffballs, .x = -0.1, .z = 1.4, .scale = 1.4, .seed = preview_seed },
-            .{ .kind = .mushroom_cluster, .x = 1.02, .z = 0.95, .seed = preview_seed },
-        }) |p| placeScenery(&b, p, .local);
-    } else placeSceneryPreview(&b, model);
+    placeSceneryPreview(&b, model);
     const vertices = try b.toOwned();
     defer gpa.free(vertices);
     return paper.loadVertexArray(vertices.ptr, vertices.len, false);

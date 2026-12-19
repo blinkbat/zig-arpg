@@ -200,6 +200,7 @@ pub const Entry = struct {
     }
 
     fn text(entry: Entry) [:0]const u8 {
+        if (entry.heads != null and (entry.model == .broadcap or entry.model == .mushroom_cluster)) return "Mushrooms";
         return armedLabel(entry.armed) orelse entry.model.name();
     }
 
@@ -293,7 +294,7 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .none, .model = .rocks },
     .nested(.boulder),
     .nested(.rock),
-    .heading(.mushrooms, .props),
+    .heading(.broadcap, .props),
     .nested(.broadcap),
     .nested(.bellcap),
     .nested(.tablecap),
@@ -304,7 +305,7 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .place(.tall_grass),
     .place(.cattails),
     .place(.flowers),
-    .heading(.mushrooms, .decor),
+    .heading(.mushroom_cluster, .decor),
     .nested(.mushroom_cluster),
     .nested(.puffballs),
     .nested(.shelf_fungus),
@@ -532,7 +533,7 @@ fn unselected(armed: editor.Armed) Unselected {
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
         .area_border => .{ .heading = armedLabel(armed).?, .hint = .{ "Draw a border between areas.", "Drag its points to reshape it." } },
         .kind => |kind| .{ .heading = armedLabel(armed).?, .hint = if (kind == .location)
-            .{ "Drag to mark a rectangle.", "Name it from its menu." }
+            .{ "Click to add corners.", "Click the first to close." }
         else
             .{ "Click to place a copy.", esc ++ " Stop placing" } },
         .favorite => .{ .heading = "Favorite", .hint = .{ "Each copy keeps the", "saved settings." } },
@@ -580,6 +581,21 @@ const GaugeAt = struct {
 
 fn extraButton(view: hud.View, i: usize, count: usize) rl.Rectangle {
     return ui.stack(ui.inspectorRow(view, gaugeRow(view, count).y + 6, ui.button_height), 40, i);
+}
+
+fn lightPreviewButton(view: hud.View, count: usize, night: bool) rl.Rectangle {
+    return ui.cell(extraButton(view, 0, count), 5, 2, @intFromBool(night));
+}
+
+fn lightTintTrack(track: rl.Rectangle, t: f32) void {
+    const span = track.width / (world.light_tints.len - 1);
+    for (world.light_tints, 0..) |tint, i| {
+        const x = track.x + span * @as(f32, @floatFromInt(i));
+        const x0 = @max(track.x, x - span * 0.5);
+        const x1 = @min(track.x + track.width, x + span * 0.5);
+        hud.rect(x0, track.y - 2, x1 - x0 - 1, track.height + 4, wardrobe.hexColor(tint.rgb, 255));
+    }
+    ui.knob(track, t);
 }
 
 const DetailRows = union(enum) {
@@ -1131,7 +1147,8 @@ const ItemPick = struct {
             ui.stepButtons(c.font, row, lootStep, colors);
             var count_buf: [4]u8 = undefined;
             const label = std.fmt.bufPrintZ(&count_buf, "{d}", .{count}) catch unreachable;
-            const bounds = rl.Rectangle.init(row.x + row.width - 46, row.y, 22, row.height);
+            const minus = lootStep(row, false);
+            const bounds = rl.Rectangle.init(minus.x + minus.width, row.y, lootStep(row, true).x - (minus.x + minus.width), row.height);
             text(c.font, label, ui.centeredX(c.font, bounds, label, Size.small), ui.middleY(bounds, Size.small), Size.small, colors.ink);
         }
         drawAnswers(c.font, c.box, "Apply", pick.ready());
@@ -1448,7 +1465,7 @@ pub const Panel = struct {
     }
 
     pub fn overUi(p: *const Panel, view: hud.View, mouse: rl.Vector2) bool {
-        return p.prompt != null or p.gauge != null or !ui.inViewport(view, view.toView(mouse).x);
+        return p.prompt != null or p.gauge != null or !ui.inViewport(view, view.toView(mouse));
     }
 
     pub fn chooseMap(p: *Panel, e: *editor.Editor, destination: Destination) void {
@@ -1612,8 +1629,12 @@ pub const Panel = struct {
             if (rl.checkCollisionPointRec(mouse, gaugeRow(view, i))) {
                 if (!gauge.water()) try e.beginGesture();
                 const track = gaugeTrack(view, i);
-                const jump = gauge == .setting and (gauge.setting == .brush or gauge.water()) and rl.checkCollisionPointRec(mouse, track);
-                if (jump) setGauge(e, draft, gauge, ui.valueAt(gauge.range(null), track, mouse.x));
+                const direct = switch (gauge) {
+                    .setting => |s| s == .brush or gauge.water(),
+                    .field => |f| f.direct(),
+                };
+                const jump = direct and rl.checkCollisionPointRec(mouse, track);
+                if (jump) setGauge(e, draft, gauge, ui.valueAt(gauge.range(e.leadKind()), track, mouse.x));
                 p.gauge = .{ .gauge = gauge, .press_x = mouse.x, .started = jump };
                 return .none;
             }
@@ -1624,6 +1645,12 @@ pub const Panel = struct {
             return .none;
         };
         const kind = e.leadKind() orelse return .none;
+        if (kind == .location) {
+            for ([_]bool{ false, true }) |night| if (rl.checkCollisionPointRec(mouse, lightPreviewButton(view, fields.len, night))) {
+                e.preview_night = night;
+                return .none;
+            };
+        }
         const first = detailRow(view, 0, fields.len, extras.len);
         switch (DetailRows.of(kind)) {
             .none => {},
@@ -1812,6 +1839,7 @@ pub const Panel = struct {
         for (std.enums.values(FileAction)) |action| button(font, fileButton(view, action), if (action == .save_as) "Save As" else ui.tagTitle(action), if (action == .save) ui.approve else ui.railColors(false), Size.tab);
         button(font, backButton(view), "Back", ui.railColors(false), Size.body);
         button(font, playButton(view), editor.Action.play_here.label(), ui.accent, Size.body);
+        drawStatus(e, tool, look.isolated, font, view);
         if (!script_open or p.prompt != null) drawMessage(e, font, view);
         if (p.prompt == null and !script_open) drawHints(e, tool, look, font, view, pad, p.tab == .look and look.tuning);
         if (tool.box) |b| {
@@ -1860,10 +1888,8 @@ pub const Panel = struct {
             const row = gaugeRow(view, i);
             const value = gaugeValue(e, &draft.water, gauge);
             const r = gauge.range(e.leadKind());
-            const shown = if (gauge == .field and gauge.field == .spawn_time)
-                std.enums.values(world.SpawnTime)[@intFromFloat(value)].label()
-            else if (gauge == .field and gauge.field == .brittle and value == 0)
-                "Never"
+            const shown = if (gauge == .field)
+                gauge.field.valueText(&buf, r.step, value)
             else if (gauge.water())
                 switch (gauge.setting.water) {
                     inline else => |control| std.fmt.bufPrintZ(&buf, comptime control.valueFormat(), .{value}) catch unreachable,
@@ -1872,7 +1898,10 @@ pub const Panel = struct {
                 ui.valueText(&buf, r.step, value);
             ui.rowText(font, row, gauge.label(e.leadKind()), shown, gauge_text);
             ui.stepButtons(font, GaugeAt{ .view = view, .i = i }, GaugeAt.step, ui.rowColors(false));
-            ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
+            if (gauge == .field and gauge.field == .light_tint)
+                lightTintTrack(gaugeTrack(view, i), r.fraction(value))
+            else
+                ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
         }
         if (e.lead() == null and e.armed == .water and e.armed.water == .clear) ui.lines(font, empty.hint, x, gaugeRow(view, fields.len).y + 6, Size.small, moss_ink);
         const extras = extrasFor(e);
@@ -1901,6 +1930,10 @@ pub const Panel = struct {
         }
         for (extras, 0..) |extra, i| button(font, extraButton(view, i, fields.len), extra.label(), ui.rowColors(false), Size.body);
         const at = e.firstPlacement() orelse return;
+        if (at.kind == .location) {
+            ui.toggleButton(font, lightPreviewButton(view, fields.len, false), "View day", !e.preview_night, Size.small);
+            ui.toggleButton(font, lightPreviewButton(view, fields.len, true), "View night", e.preview_night, Size.small);
+        }
         const first = detailRow(view, 0, fields.len, extras.len);
         const heading_y = first.y - ui.label_rise;
         switch (DetailRows.of(at.kind)) {
@@ -1948,8 +1981,57 @@ fn drawMessage(e: *const editor.Editor, font: rl.Font, view: hud.View) void {
     var buf: [editor.message_capacity + 1]u8 = undefined;
     const width = ui.viewport(view, 1).width - 44;
     const message = hud.fitText(font, hud.copyText(&buf, e.message.constSlice()), width, Size.body);
-    hud.rect(viewport_text_x - 7, view.h - 43, hud.width(font, message, Size.body, 0) + 16, 34, forest.fade(opacity));
-    text(font, message, viewport_text_x + 1, view.h - 36, Size.body, pen.fade(opacity));
+    const top = ui.statusBar(view).y - 40;
+    hud.rect(viewport_text_x - 7, top, hud.width(font, message, Size.body, 0) + 16, 34, forest.fade(opacity));
+    text(font, message, viewport_text_x + 1, top + 7, Size.body, pen.fade(opacity));
+}
+
+const Status = struct {
+    font: rl.Font,
+    x: f32,
+    y: f32,
+    right: f32,
+    buf: [96]u8 = undefined,
+
+    const gap = 22;
+
+    fn add(s: *Status, comptime format: []const u8, args: anytype) void {
+        const label = std.fmt.bufPrintZ(&s.buf, format, args) catch return;
+        const w = hud.width(s.font, label, Size.caption, 0);
+        if (s.x + w > s.right) {
+            s.right = s.x;
+            return;
+        }
+        text(s.font, label, s.x, s.y, Size.caption, ui.muted);
+        s.x += w + gap;
+    }
+};
+
+fn drawStatus(e: *const editor.Editor, tool: *const editor_tool.Tool, isolated: bool, font: rl.Font, view: hud.View) void {
+    const bar = ui.statusBar(view);
+    rl.drawRectangleRec(bar, forest);
+    rl.drawRectangleRec(rl.Rectangle.init(bar.x, bar.y, bar.width, 1), ui.rule);
+    var fps_buf: [24]u8 = undefined;
+    const fps = std.fmt.bufPrintZ(&fps_buf, "{d} FPS", .{rl.getFPS()}) catch unreachable;
+    const fps_x = bar.x + bar.width - hud.width(font, fps, Size.caption, 0) - 12;
+    const y = ui.middleY(bar, Size.caption);
+    text(font, fps, fps_x, y, Size.caption, ui.muted);
+    var s = Status{ .font = font, .x = bar.x + 12, .y = y, .right = fps_x - Status.gap };
+    const mouse = rl.getMousePosition();
+    s.add("Pointer {d:.0}, {d:.0}", .{ mouse.x, mouse.y });
+    if (isolated) return;
+    if (tool.cursor) |c| {
+        s.add("Ground {d:.2}, {d:.2}, {d:.2}", .{ c.x, c.y, c.z });
+        if (terrain.lattice.coord(c.x)) |i| if (terrain.lattice.coord(c.z)) |j| s.add("Cell {d}, {d}", .{ i, j });
+    }
+    if (tool.hover) |id| if (e.map.indexOf(id)) |i| {
+        const p = e.map.placements.items[i];
+        s.add("{s} #{d}  Seed {d}", .{ ui.tagTitle(p.kind), i + 1, p.seed });
+    };
+    if (e.selection.items.len > 0) s.add("{d} selected", .{e.selection.items.len});
+    const o = e.orbit;
+    s.add("Focus {d:.2}, {d:.2}, {d:.2}", .{ o.target.x, o.target.y, o.target.z });
+    s.add("Yaw {d:.0}  Pitch {d:.0}  Distance {d:.1}", .{ @mod(std.math.radiansToDegrees(o.yaw), 360), std.math.radiansToDegrees(o.pitch), o.dist });
 }
 
 const FileAction = enum { new, open, save, save_as };
@@ -2376,6 +2458,16 @@ test "location dropdowns link and unlink boulders and map titles have their own 
     try std.testing.expectEqualStrings("bridge", e.map.at(boulder).?.location_name.constSlice());
 }
 
+test "a list scrolls only from clicks on its drawn bar" {
+    const first = rl.Rectangle.init(0, 0, 100, 10);
+    const last = rl.Rectangle.init(0, 90, 100, 10);
+    const bar = ui.list_bar.rail(first.x + first.width, first.y, last.y + last.height - first.y);
+    var focus = ListFocus{};
+    try std.testing.expect(!focus.clickBar(.{ .x = bar.x - 1, .y = 50 }, first, last, 40, 10));
+    try std.testing.expect(focus.clickBar(.{ .x = bar.x + 1, .y = 50 }, first, last, 40, 10));
+    try std.testing.expect(focus.first > 0);
+}
+
 test "list focus follows arrows, endpoints, typing and wheel without hiding the active row" {
     const names = [_][]const u8{ "arch", "beach", "bridge", "brook", "cliff", "gate", "grove", "pond", "vale" };
     var focus = ListFocus{};
@@ -2763,7 +2855,7 @@ const shifted = controls.Mouse.shift_left_click.glyph();
 fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.Tool, "border")), grip: ?world.area_map.Grip.Part, named: bool) [:0]const u8 {
     return switch (armed) {
         .none, .floor => left ++ " Select or drag    " ++ shifted ++ " Toggle selection",
-        .kind => |kind| if (kind == .location) left ++ " Drag to draw a location" else left ++ " Place",
+        .kind => |kind| if (kind == .location) left ++ " Start a location or drag a rectangle" else left ++ " Place",
         .favorite => left ++ " Place favorite",
         .start => left ++ " Move hero start",
         .cover => comptime left ++ " Paint    " ++ shifted ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(),
@@ -2805,8 +2897,14 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
         if (!pad) h.add(pan_keys ++ " Orbit") else h.add(if (tuning) comptime Icon.ls.text() ++ " Choose / change" else comptime Icon.ls.text() ++ " Orbit");
         return;
     }
-    h.add(mapAction(e.armed, std.meta.activeTag(tool.border), if (tool.border_grip) |grip| grip.part else null, e.map.areas.faces.items.len != 0));
-    if (tool.drag != null or tool.box != null or tool.location_from != null or tool.border != .begin) {
+    if (tool.location_path.len != 0) {
+        h.add(comptime left ++ " Add a point or close at the first    " ++ Icon.right.text() ++ " Remove last point");
+    } else if (tool.location_drag != null) {
+        h.add(left ++ " Release to place the point");
+    } else if (tool.location_grip) |grip| {
+        h.add(if (grip.part == .line) left ++ " Add point" else comptime left ++ " Drag point    " ++ Icon.right.text() ++ " Delete point");
+    } else h.add(mapAction(e.armed, std.meta.activeTag(tool.border), if (tool.border_grip) |grip| grip.part else null, e.map.areas.faces.items.len != 0));
+    if (tool.drag != null or tool.box != null or tool.location_from != null or tool.location_path.len != 0 or tool.location_drag != null or tool.border != .begin) {
         h.add(esc ++ " Cancel");
         return;
     }
@@ -2880,6 +2978,16 @@ test "Reset to Game View restores gameplay framing at the edited spot from eithe
         try std.testing.expectEqual(rl.Vector3.init(3, @import("terrain.zig").step + play_camera.focus_y, 4), e.orbit.target);
         try std.testing.expectApproxEqAbs(play_camera.viewHeight(size.x / size.y), e.orbit.camera().fovy, 0.0001);
     }
+}
+
+test "the status bar along the viewport bottom is panel space" {
+    const size = @import("menu.zig").min_window;
+    const view = ui.view(size);
+    const panel = Panel{};
+    const bar = ui.statusBar(view);
+    try std.testing.expect(panel.overUi(view, inside(view, bar)));
+    const above = rl.Rectangle.init(bar.x, bar.y - bar.height, bar.width, bar.height);
+    try std.testing.expect(!panel.overUi(view, inside(view, above)));
 }
 
 test "Play from here requests the F5 playtest from either map editor tab" {
@@ -2958,6 +3066,50 @@ test "terrain palette selects materials and paints each brush footprint" {
         _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = clickAt(view, row).mouse }, size, 0, area);
         try std.testing.expect(panel.tab == .object and !look.isolated);
     }
+}
+
+test "location tint swatches respond to a click and night preview stays out of undo" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var panel = Panel{ .tab = .object };
+    defer panel.deinit();
+    var look = editor_look.Look{};
+    var draft = wardrobe.Looks{};
+    const id = try e.place(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 9, .d = 8 }, .light = 70 });
+    e.select(id, false);
+    const size = hud.View.reference;
+    const view = ui.view(size);
+    const gauges = gaugesFor(&e);
+    const i = (Gauge{ .field = .light_tint }).index(gauges.constSlice()).?;
+    const track = gaugeTrack(view, i);
+    const moon = pixels(view, track.x + track.width * 5 / 7, track.y + 6);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = moon }, size, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = moon }, size, 0, area);
+    try std.testing.expect(e.map.get(id).?.light_tint == 5);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, lightPreviewButton(view, gauges.len, true)) }, size, 0, area);
+    try std.testing.expect(e.preview_night and e.map.get(id).?.light_night == 0);
+    _ = try e.undo();
+    try std.testing.expect(e.map.get(id).?.light_tint == 0 and e.map.get(id).?.light == 70);
+    const sight_row = (Gauge{ .field = .light_sight }).index(gauges.constSlice()).?;
+    const sight_track = gaugeTrack(view, sight_row);
+    const extend = pixels(view, sight_track.x + sight_track.width - 1, sight_track.y + 6);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = extend }, size, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = extend }, size, 0, area);
+    try std.testing.expect(e.map.get(id).?.light_sight == 1);
+    _ = try e.undo();
+    try std.testing.expect(e.map.get(id).?.light_sight == 0);
+    const night_row = (Gauge{ .field = .night_weather }).index(gauges.constSlice()).?;
+    const night_track = gaugeTrack(view, night_row);
+    const last = pixels(view, night_track.x + night_track.width - 1, night_track.y + 6);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = last }, size, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = last }, size, 0, area);
+    try std.testing.expect(e.map.get(id).?.night_weather == .moonbeams and e.map.get(id).?.weather == .map);
+    _ = try e.undo();
+    try std.testing.expectEqual(world.LocalWeather.map, e.map.get(id).?.night_weather);
+    const preview_button = lightPreviewButton(view, gauges.len, true);
+    try std.testing.expect(preview_button.y + preview_button.height <= view.h);
 }
 
 test "the water tool opens shared appearance sliders without editing terrain" {
@@ -3332,7 +3484,7 @@ test "the map's Look tab edits the selection's own look, and its defaults button
     look.isolated = true;
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, b) }, size, 0, area);
     try std.testing.expect(!look.isolated);
-    for ([_]wardrobe.Model{ .cracked_soul, .chest, .crystal, .iron_gate, .cave, .ladder, .soul_bud }) |model| {
+    for ([_]wardrobe.Model{ .cracked_soul, .chest, .crystal, .iron_gate, .fog_door, .cave, .ladder, .soul_bud }) |model| {
         look.selectModel(model);
         const pointer = inside(view, b);
         try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));

@@ -84,6 +84,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
     const m = &f.lantern_motion.?;
     var out = Outcome{};
     if (m.interrupted(f)) |move| {
+        if (move == .flash) m.can_chain_flash = false;
         const wait = f.lanternWait(move);
         wait.* = @max(wait.*, interrupted_wait * m.blow(move).cooldown);
     }
@@ -158,6 +159,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
         },
         .flash => {
             out.flash = f.timer == 0;
+            if (out.flash) m.can_chain_flash = true;
             if (out.flash or (f.attackProgress() > 0.6 and @mod(f.timer, 0.085) < tick)) {
                 effects.burstAt(.spark, m.world(f, m.rig.lantern()), zero, if (out.flash) 40 else 3, 1.6);
             }
@@ -203,6 +205,7 @@ fn pursue(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random: s
     const hero = prey.pos;
     const distance = distXZ(f.pos, hero);
     if (foe_ai.tallyOutside(f, distance > foe_ai.leash_radius)) return m.rest(f);
+    if (distance <= wake_range) m.can_chain_flash = false;
     turn(f, hero);
     countDown(&m.pause);
     if (m.pause > 0 or combat.acrossMist(f.pos, hero, area)) return;
@@ -229,6 +232,7 @@ pub fn follows(f: *Foe, hero: V) bool {
 // Set as the heave begins, so a stun that stops it does not bring it back.
 fn enrage(f: *Foe, m: *Lantern) void {
     m.fury = true;
+    m.can_chain_flash = false;
     const flash = f.lanternWait(Move.flash);
     flash.* = std.math.clamp(flash.*, rouse_flash_delay, m.blow(.flash).cooldown);
     f.lanternWait(Move.threads).* = first_threads;
@@ -236,8 +240,9 @@ fn enrage(f: *Foe, m: *Lantern) void {
 
 fn choose(f: *const Foe, prey: Prey, distance: f32, peers: []const Foe, area: *arena.Arena, random: std.Random) ?Move {
     const hero = prey.pos;
-    if (f.lanternReady(.flash) and prey.silk == .clear) return .flash;
     const m = &f.lantern_motion.?;
+    const chain = m.can_chain_flash and distance > wake_range and distance <= foe_ai.leash_radius;
+    if (prey.silk == .clear and (f.lanternReady(.flash) or chain)) return .flash;
     const facing = calc.dotXZ(f.face, calc.faceToward(f.pos, hero, f.face));
     const spit = Lantern.blows.get(.spit);
     if (prey.silk == .held and f.lanternReady(.spit) and distance <= spit.trigger and

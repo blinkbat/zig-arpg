@@ -40,7 +40,7 @@ void main() {
     vec4 patternUV = patternFootprint(part, band, paperUV, surface, normal, restPattern);
     discardSacBack(part);
     if (part == bloatEyePart) color = pigment;
-    int cover = part >= 0 ? partTraits[part].cover : -1;
+    int cover = part >= 0 ? partCover(part) : -1;
     if (cover >= 0) color = groundCover(cover, patternUV) * shade;
     else color = partMaterial(color, material, part, patternUV, surface, normal, bandLocal(paperUV, band));
     color = litMaterial(color, color, part, band, pigment, paperUV, normal, materialFinish(material),

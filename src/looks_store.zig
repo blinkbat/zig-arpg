@@ -37,6 +37,11 @@ fn parseLooks(data: []const u8) !Looks {
     defer parsed.deinit();
     var looks = try bundledLooks();
     try applySavedFields(&looks, parsed.value);
+    for (std.enums.values(wardrobe.Part)) |part| {
+        const old = part.savedPart();
+        if (old == part or parsed.value.object.contains(@tagName(part))) continue;
+        if (parsed.value.object.contains(@tagName(old))) material(&looks, part).* = material(&looks, old).*;
+    }
     normalizeRanges(&looks);
     return looks;
 }
@@ -190,6 +195,17 @@ test "a checkout loads and edits the model asset from a nested launch directory"
     const written = try tmp.dir.readFileAlloc(std.testing.allocator, asset_file, max_looks_bytes);
     defer std.testing.allocator.free(written);
     try std.testing.expectEqual(looks, try parseLooks(written));
+}
+
+test "old mushroom materials carry over until a species has its own saved look" {
+    const looks = try parseLooks(
+        \\{"fungus_cap":{"red":91,"green":120,"blue":44},"bellcap_cap":{"red":21,"green":61,"blue":183},"generators":{"bellcap":{"cap_shape":"pointed"}}}
+    );
+    try std.testing.expectEqual(looks.fungus_cap, looks.tablecap_cap);
+    try std.testing.expectEqual(looks.fungus_cap, looks.puffball_cap);
+    try std.testing.expectEqual(@as(u8, 21), looks.bellcap_cap.red);
+    try std.testing.expect(looks.generators.bellcap.cap_shape == .pointed);
+    try std.testing.expect(looks.generators.tablecap.cap_shape == .natural);
 }
 
 test "an unreadable looks file loads the bundled models and is never overwritten" {
