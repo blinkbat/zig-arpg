@@ -302,6 +302,10 @@ fn falloff(distance: f32, reach: f32) f32 {
     return calc.ease(reach - distance, 0, reach * falloff_fraction);
 }
 
+fn poolSight(reach: f32) f32 {
+    return calc.ramp(reach, blind_radius, lantern_radius);
+}
+
 pub const Channels = struct { explored: []const u8, live: []const u8 };
 pub const ground_channels = Channels{ .explored = "r", .live = "g" };
 pub const object_channels = Channels{ .explored = "b", .live = "a" };
@@ -602,7 +606,7 @@ fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Visio
     };
     const inner = reach * (1 - falloff_fraction);
     var local = if (d2 <= inner * inner) 1 else falloff(@sqrt(d2), reach);
-    const limit = if (local < 1 and reach < day_radius) falloff(@sqrt(d2), day_radius) * calc.ramp(reach, blind_radius, lantern_radius) else 0;
+    const limit = if (local < 1 and reach < day_radius) falloff(@sqrt(d2), day_radius) * poolSight(reach) else 0;
     if (limit > local) {
         const night = if (observer) |fog| fog.night_weight else 0;
         if (grid) |g| {
@@ -810,7 +814,7 @@ pub const Vision = struct {
         self.revealed_revision = revision;
         var radius = self.reach;
         var night = false;
-        if (radius < day_radius and calc.toByte(calc.ramp(radius, blind_radius, lantern_radius)) != 0) {
+        if (radius < day_radius and calc.toByte(poolSight(radius)) != 0) {
             for (area.locationLights()) |*light| {
                 if (!light.extends_sight or (light.night and self.night_weight == 0)) continue;
                 if (@abs(light.pos.x - pos.x) > day_radius + light.half_w or @abs(light.pos.z - pos.z) > day_radius + light.half_d) continue;

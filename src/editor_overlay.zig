@@ -12,7 +12,7 @@ const editor_history = @import("editor_history.zig");
 const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
-const gpa = std.heap.page_allocator;
+const gpa = world.gpa;
 const View = editor_view.View;
 
 // Draws the floor's outline a hair inside its edge, where the ground still has a height.
@@ -79,6 +79,9 @@ pub const Outlines = struct {
         const selection_changed = previous == null or !std.meta.eql(previous.?.selection, of.selection);
         if (selection_changed) {
             o.segments.clearRetainingCapacity();
+            o.area_from = 0;
+            o.selection_end = 0;
+            o.ghost_from = 0;
             o.selection_builds += 1;
             for (e.map.placements.items) |*p| {
                 if (p.kind == .location and !e.selected(p.id)) try o.outline(e, p.*, null, ui.water_blue);
@@ -107,6 +110,7 @@ pub const Outlines = struct {
         }
         if (selection_changed or previous.?.hover != hover) {
             o.segments.shrinkRetainingCapacity(o.selection_end);
+            o.ghost_from = o.selection_end;
             if (hover) |id| if (!e.selected(id)) if (e.map.at(id)) |p| try o.outline(e, p, bridgeSpan(e, p, bridges), ui.hover_ring);
             o.ghost_from = o.segments.items.len;
         }
@@ -208,6 +212,11 @@ fn edgeSteps(e: *const editor.Editor, a: [2]f32, b: [2]f32) usize {
     return if (e.ground_stale or e.builtGround().flat) 1 else @max(1, arena.terrain.halfCellSteps(b[0] - a[0], b[1] - a[1]));
 }
 
+fn edgePoint(a: [2]f32, b: [2]f32, i: usize, steps: usize) [2]f32 {
+    const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+    return .{ std.math.lerp(a[0], b[0], t), std.math.lerp(a[1], b[1], t) };
+}
+
 fn rectCorners(x0: f32, z0: f32, x1: f32, z1: f32) [4][2]f32 {
     return .{ .{ x0, z0 }, .{ x1, z0 }, .{ x1, z1 }, .{ x0, z1 } };
 }
@@ -230,8 +239,8 @@ fn GroundLine(comptime Output: type) type {
             var from = o.e.overlayPoint(a[0], a[1]);
             var last = from;
             for (1..steps + 1) |i| {
-                const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
-                const next = o.e.overlayPoint(std.math.lerp(a[0], b[0], t), std.math.lerp(a[1], b[1], t));
+                const at = edgePoint(a, b, i, steps);
+                const next = o.e.overlayPoint(at[0], at[1]);
                 if (from.y != last.y or last.y != next.y) {
                     if (i > 1) try o.out.side(from, last);
                     from = last;
@@ -305,13 +314,13 @@ const DraftOutline = struct {
     fn draw(draft: *const DraftOutline, e: *const editor.Editor, tool: *const editor_tool.Tool) void {
         Outlines.draw(draft.segments.items);
         const radius = editor_tool.Tool.zoomedReach(e, handle_reach);
-        try eachBorder(tool.shownAreas(e), e.map.floor(), Handles{ .e = e, .half = radius * 0.5, .color = ui.water_blue });
-        for (tool.border.points()) |at| drawHandle(e, at, radius * 0.5, ui.chosen);
+        try eachBorder(tool.shownAreas(e), e.map.floor(), Handles{ .e = e, .half = radius * point_half, .color = ui.water_blue });
+        for (tool.border.points()) |at| drawHandle(e, at, radius * point_half, ui.chosen);
         if (tool.border == .shape) {
             const shape = &tool.border.shape;
-            drawHandle(e, shape.at(e.map.floor()), radius * 0.8, if (shape.blocked) ui.refused else ui.chosen);
+            drawHandle(e, shape.at(e.map.floor()), radius * grip_half, if (shape.blocked) ui.refused else ui.chosen);
         } else if (tool.border_grip) |grip| {
-            drawHandle(e, grip.at, radius * 0.8, ui.chosen);
+            drawHandle(e, grip.at, radius * grip_half, ui.chosen);
         } else if (draft.snap) |at| {
             const marker = Flat{ .center = e.overlayPoint(at[0], at[1]), .radius = radius };
             try eachSide(&unit_circle, marker, Drawn{ .color = ui.chosen });
@@ -320,7 +329,7 @@ const DraftOutline = struct {
 
     fn drawLocation(e: *const editor.Editor, tool: *const editor_tool.Tool) void {
         const radius = editor_tool.Tool.zoomedReach(e, handle_reach);
-        const handles = Handles{ .e = e, .half = radius * 0.5, .color = ui.chosen };
+        const handles = Handles{ .e = e, .half = radius * point_half, .color = ui.chosen };
         const points = tool.location_path.constSlice();
         if (points.len != 0) {
             const line = GroundLine(Drawn){ .e = e, .out = .{ .color = ui.chosen } };
@@ -331,17 +340,19 @@ const DraftOutline = struct {
                 e.map.floor().clamp(&at[0], &at[1]);
                 if (tool.closesLocation(e, at)) at = points[0];
                 try line.side(points[points.len - 1], at);
-                drawHandle(e, at, radius * 0.8, ui.chosen);
+                drawHandle(e, at, radius * grip_half, ui.chosen);
             }
         } else if (editor_tool.Tool.editableLocation(e)) |outline| {
             try handles.path(outline.points());
             if (tool.location_drag) |d| {
-                drawHandle(e, outline.points()[d.grip.index], radius * 0.8, if (d.blocked) ui.refused else ui.chosen);
-            } else if (tool.location_grip) |grip| drawHandle(e, grip.at, radius * 0.8, ui.chosen);
+                drawHandle(e, outline.points()[d.grip.index], radius * grip_half, if (d.blocked) ui.refused else ui.chosen);
+            } else if (tool.location_grip) |grip| drawHandle(e, grip.at, radius * grip_half, ui.chosen);
         }
     }
 
     const handle_reach = 0.008;
+    const point_half = 0.5;
+    const grip_half = 0.8;
 
     const Handles = struct {
         e: *const editor.Editor,
@@ -433,8 +444,8 @@ const RimPoints = struct {
         const steps = edgeSteps(r.e, a, b);
         if (r.points.len == 0) r.points.appendAssumeCapacity(r.e.overlayPoint(a[0] * rim_inset, a[1] * rim_inset));
         for (1..steps + 1) |k| {
-            const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
-            const next = r.e.overlayPoint(std.math.lerp(a[0], b[0], t) * rim_inset, std.math.lerp(a[1], b[1], t) * rim_inset);
+            const at = edgePoint(a, b, k, steps);
+            const next = r.e.overlayPoint(at[0] * rim_inset, at[1] * rim_inset);
             const drawn = r.points.constSlice();
             if (k > 1 and drawn[drawn.len - 1].y == next.y and drawn[drawn.len - 2].y == next.y) {
                 r.points.buffer[r.points.len - 1] = next;

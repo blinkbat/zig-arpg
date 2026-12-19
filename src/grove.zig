@@ -1012,6 +1012,10 @@ pub fn itemFrom(list: []const Vertex, first: usize) ?Item {
     return itemOver(list, first, list.len - first);
 }
 
+pub fn appendItem(items: *std.ArrayListUnmanaged(Item), list: []const Vertex, first: usize) !void {
+    if (itemFrom(list, first)) |item| try items.append(gpa, item);
+}
+
 pub fn itemOver(list: []const Vertex, first: usize, count: usize) Item {
     const run = list[first..][0..count];
     var lo = run[0].p;
@@ -1276,7 +1280,7 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
     const per_node: usize = switch (style.arrangement) {
         .opposite => 2,
         .whorled => 3,
-        else => 1,
+        .tip_cluster, .alternate => 1,
     };
     var stem = Limb{};
     if (!clustered) {
@@ -1665,7 +1669,7 @@ const ScenerySink = struct {
             const first = s.b.list.items.len;
             s.b.part = part;
             s.b.tri(corners[0], corners[1], corners[2], color);
-            if (s.supple) {
+            if (s.supple and !s.b.failed) {
                 const root = s.placing.apply(s.b.root);
                 for (s.b.list.items[first..], [_]V{ a, b, c }) |*vertex, local| {
                     vertex.arm = foliage_motion.standingArm(local, s.placing.scale);
@@ -2250,11 +2254,7 @@ test "generator rules change model geometry reproducibly" {
             defer edited.deinit();
             const repeat = try Specimen.init(kind, recipes);
             defer repeat.deinit();
-            const changed = base.vertices.len != edited.vertices.len or changed: {
-                for (base.vertices, edited.vertices) |a, b| if (!std.meta.eql(a, b)) break :changed true;
-                break :changed false;
-            };
-            try std.testing.expect(changed);
+            try std.testing.expect(!calc.sameItems(Vertex, base.vertices, edited.vertices));
             try std.testing.expectEqualSlices(Vertex, edited.vertices, repeat.vertices);
         }
     }

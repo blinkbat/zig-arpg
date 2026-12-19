@@ -8,6 +8,7 @@ const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const frame_watch = @import("frame_watch.zig");
 const hero_action = @import("hero_action.zig");
+const game_fixture = @import("game_fixture.zig");
 
 const cycle_seconds: f32 = 8 * 60 + 30;
 pub const frames_per_second = 60;
@@ -118,7 +119,7 @@ pub const Driver = struct {
                 if (g.state == .playing and g.resting == null) {
                     const interact = d.pending.interact and scriptCanInteract(g, w, area);
                     g.script.tick(w, g.pos.x, g.pos.z, interact, sim.tick, .{ .hero = g, .area = area });
-                    if (g.script.active or g.script.wake != null) {
+                    if (g.script.engaged()) {
                         d.* = .{};
                         break;
                     }
@@ -140,7 +141,7 @@ pub const Driver = struct {
             }
             d.pending = held;
             d.lag -= sim.tick;
-            if (g.cave_request != null or g.script.active or g.script.wake != null or g.tutorialPauses()) {
+            if (g.cave_request != null or g.script.engaged() or g.tutorialPauses()) {
                 ticks += 1;
                 d.* = .{};
                 break;
@@ -157,7 +158,7 @@ pub const Driver = struct {
 };
 
 fn scriptCanInteract(g: *sim.Game, w: *const world.World, area: *arena.Arena) bool {
-    return g.state == .playing and g.resting == null and !g.script.active and g.script.wake == null and g.script.fade == 0 and
+    return g.state == .playing and g.resting == null and !g.script.engaged() and g.script.fade == 0 and
         !g.hazards.rooted() and g.script.canInteract(w, g.pos.x, g.pos.z) and g.reachable(area) == null;
 }
 
@@ -400,9 +401,8 @@ test "a slow frame's catch-up ticks share one pursuit search budget" {
     var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
     defer w.deinit();
     terrain.paint(&w, -2, 2, -40, 40, 1);
-    const area = try arena.Arena.create();
+    const area = try game_fixture.loadedArena(&w);
     defer area.destroy();
-    try area.load(&w);
     var g = sim.Game.with(.{ .pos = sim.v(60, 0, 0.25) }, area);
     defer g.deinit();
     g.clearFoes();
@@ -496,12 +496,12 @@ test "a held cave-in allows just enough movement to clear a blocked landing" {
 test "a held cave-in lets a climber release a reserved ladder foot" {
     var map = world.World{};
     defer map.deinit();
-    terrain.paint(&map, 0, 6, -4, 4, 1);
-    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90 });
+    const ladder_z = game_fixture.cliff_ladder.z;
+    _ = try game_fixture.ladderCliff(&map, false);
     const name = world.boundedName("collapse");
     const foot = -terrain.Ladder.foot_standoff;
-    const id = try map.add(.{ .kind = .location, .x = foot, .z = 0.25, .shape = .{ .w = 1, .d = 1 }, .location_name = name });
-    _ = try map.add(.{ .kind = .boulder, .x = foot, .z = 0.25, .scale = 0.5, .location_name = name });
+    const id = try map.add(.{ .kind = .location, .x = foot, .z = ladder_z, .shape = .{ .w = 1, .d = 1 }, .location_name = name });
+    _ = try map.add(.{ .kind = .boulder, .x = foot, .z = ladder_z, .scale = 0.5, .location_name = name });
     _ = try map.script.addTrigger();
     const collapse = &map.script.triggers.items[0];
     collapse.event = .boulders_landed;
@@ -515,7 +515,7 @@ test "a held cave-in lets a climber release a reserved ladder foot" {
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
-    g.pos = sim.v(foot, 0, 0.25);
+    g.pos = sim.v(foot, 0, ladder_z);
     g.face = sim.v(1, 0, 0);
     g.update(.{ .interact = true }, area);
     try std.testing.expect(g.climb != null);
@@ -631,7 +631,7 @@ fn canWalkBetween(area: *const arena.Arena, start: sim.V, finish: sim.V, radius:
         const cell = queue.items[next];
         if (cell == last) return true;
         const point = caveRoutePoint(area, cell);
-        for (terrain.grid_steps ++ [_][2]isize{ .{ 1, 1 }, .{ 1, -1 }, .{ -1, 1 }, .{ -1, -1 } }) |step| {
+        for (terrain.grid_steps ++ terrain.turns) |step| {
             const neighbor = terrain.neighbor(cell, step[0], step[1]) orelse continue;
             if (visited.isSet(neighbor)) continue;
             const dest = caveRoutePoint(area, neighbor);

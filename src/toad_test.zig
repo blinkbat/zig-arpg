@@ -17,7 +17,7 @@ const Yard = struct {
     g: game.Game,
 
     fn open(y: *Yard) !void {
-        y.map = try world.loadBundled(world.fixtureName("great_twinned_toad"));
+        y.map = try world.loadBundled(world.toad_fixture);
         y.area = try fixture.loadedArena(&y.map);
         y.g = game.Game.fresh(y.area);
         y.g.traveler.tips.dodge.seen = true;
@@ -727,7 +727,7 @@ test "Toad chases in short springing bounds and starts the attack from planted f
 
 test "Toad sits above both shallows without lifting his collision or shortening his leap" {
     const terrain = arena.terrain;
-    var map = try world.loadBundled(world.fixtureName("great_twinned_toad"));
+    var map = try world.loadBundled(world.toad_fixture);
     defer map.deinit();
     var cells = terrain.Window.around(0, 0, 3, 3).cells();
     while (cells.next()) |c| {

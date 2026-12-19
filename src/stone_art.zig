@@ -255,7 +255,7 @@ fn emitFixtures(gates: []const arena.Gate, braziers: []const arena.Brazier, list
     for (braziers) |b| {
         const first = list.items.len;
         brazierIn(null, b, variationSample(b.seed));
-        if (grove_mesh.itemFrom(list.items, first)) |item| try items.append(gpa, item);
+        try grove_mesh.appendItem(items, list.items, first);
     }
 }
 

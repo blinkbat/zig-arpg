@@ -24,7 +24,7 @@ const Input = editor_input.Input;
 const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
-const gpa = std.heap.page_allocator;
+const gpa = world.gpa;
 
 const pick_math = @import("pick.zig");
 const heightHit = pick_math.heightHit;
@@ -53,7 +53,8 @@ const entry_keys = [_]editor_input.Key{ .delete, .copy, .paste, .duplicate, .rer
 const one_entry_keys = std.EnumSet(editor_input.Key).initMany(&(entry_keys ++ [_]editor_input.Key{ .undo, .redo }));
 
 const drag_threshold = controls.drag_threshold;
-pub const dragged = controls.dragged;
+const dragged = controls.dragged;
+const draggedFrom = controls.draggedFrom;
 
 pub const Drag = struct {
     from: V,
@@ -329,6 +330,10 @@ pub const Tool = struct {
         return id;
     }
 
+    fn holding(t: *const Tool) bool {
+        return t.drag != null or t.box != null or t.painting;
+    }
+
     fn endPaint(t: *Tool, e: *Editor) !void {
         if (!t.painting) return;
         t.painting = false;
@@ -398,7 +403,7 @@ pub const Tool = struct {
             t.orbiting = false;
         }
         if (t.right_press) |press| {
-            if (dragged(in.mouse.x - press.x, in.mouse.y - press.y)) {
+            if (draggedFrom(press, in.mouse)) {
                 t.right_press = null;
                 t.orbiting = true;
             }
@@ -420,14 +425,14 @@ pub const Tool = struct {
             return .none;
         }
         if (e.armed == .area_border) {
-            if (t.location_path.len != 0 or t.wheel_mode != null or t.drag != null or t.box != null or t.painting or t.location_from != null) try t.finishGesture(e);
+            if (t.holding() or t.location_path.len != 0 or t.wheel_mode != null or t.location_from != null) try t.finishGesture(e);
             t.hover = null;
             return t.updateBorder(e, in, right_clicked);
         }
         t.clearBorder();
         t.hover = if (in.over_ui) null else t.pickAt(e, in.ray, hit);
         if (e.armed == .kind and e.armed.kind == .location) {
-            if (t.drag == null and t.box == null and !t.painting) {
+            if (!t.holding()) {
                 try t.endWheel(e);
                 return t.drawLocation(e, in, right_clicked);
             }
@@ -440,7 +445,7 @@ pub const Tool = struct {
                 if (t.location_grip) |grip| {
                     if (in.pressed or (right_clicked and grip.part == .point)) {
                         try t.endWheel(e);
-                        try t.editLocation(e, in, outline.points(), grip, point, right_clicked);
+                        try t.editLocation(e, in, outline.points(), grip, point, !in.pressed);
                         return .none;
                     }
                 }
@@ -468,7 +473,7 @@ pub const Tool = struct {
 
         if (t.drag) |*d| {
             if (in.down or (in.released and !in.over_ui)) {
-                if (d.gesture == null and dragged(in.mouse.x - d.press.x, in.mouse.y - d.press.y)) try t.beginDrag(e);
+                if (d.gesture == null and draggedFrom(d.press, in.mouse)) try t.beginDrag(e);
                 const point = if (d.level) |y| heightHit(in.ray, y) else hit;
                 if (d.ownsGesture(e)) if (point) |h| t.moveDrag(e, h.x - d.from.x, h.z - d.from.z);
             }
@@ -503,7 +508,7 @@ pub const Tool = struct {
             switch (e.armed) {
                 .kind => |kind| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
                 .favorite => |i| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.favorites.items()[i].placement.kind),
-                .ground, .cover, .shallows => if (hit) |h| {
+                .ground, .cover, .shallows, .eraser => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
                     t.stamp(e, h, in.shift);
@@ -534,8 +539,7 @@ pub const Tool = struct {
         };
         if (in.has(.focus)) try e.perform(comptime world.sameTag(editor.Action, editor_input.Key.focus).?, null);
         if (right_clicked) {
-            const idle = t.drag == null and t.box == null and !t.painting;
-            if (idle and !in.over_ui) {
+            if (!t.holding() and !in.over_ui) {
                 try t.endWheel(e);
                 if (e.gesture == null) {
                     const surface = t.hitGround(in.ray, e.groundNow(), .surface);
@@ -598,7 +602,7 @@ pub const Tool = struct {
             t.location_drag = null;
             return;
         }
-        if (dragged(in.mouse.x - d.press.x, in.mouse.y - d.press.y)) if (t.cursor) |cursor| {
+        if (draggedFrom(d.press, in.mouse)) if (t.cursor) |cursor| {
             var at = world.area_map.Point{ d.grip.at[0] + cursor.x - d.grab[0], d.grip.at[1] + cursor.z - d.grab[1] };
             e.map.floor().clamp(&at[0], &at[1]);
             const old = &d.path.buffer[d.grip.index];
@@ -639,7 +643,7 @@ pub const Tool = struct {
         e.map.floor().clamp(&cursor.x, &cursor.z);
         const point = world.area_map.Point{ cursor.x, cursor.z };
         if (t.location_from) |from| {
-            if (!dragged(in.mouse.x - t.location_press.x, in.mouse.y - t.location_press.y)) {
+            if (!draggedFrom(t.location_press, in.mouse)) {
                 e.ghost = null;
                 if (!in.down) {
                     t.location_from = null;
@@ -747,7 +751,7 @@ pub const Tool = struct {
 
     fn dragShape(t: *Tool, e: *Editor, in: Input) !void {
         const shape = &t.border.shape;
-        if (dragged(in.mouse.x - shape.press.x, in.mouse.y - shape.press.y)) shape.moving = true;
+        if (draggedFrom(shape.press, in.mouse)) shape.moving = true;
         if (shape.moving and (in.down or in.released)) if (t.cursor) |cursor| move: {
             const to: world.area_map.Point = .{ shape.from[0] + cursor.x - shape.grab[0], shape.from[1] + cursor.z - shape.grab[1] };
             if (shape.attempted) |last| if (std.meta.eql(last, to)) break :move;
@@ -1669,6 +1673,54 @@ test "a held brush at a fixed point responds to changes in the brush and Shift" 
     try std.testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
     _ = try e.undo();
     try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
+}
+
+test "one eraser drag clears paint, shallows and scenery live and restores them together" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    const c = terrain.cellAt(0.25, 0.25).?;
+    const end = terrain.cellAt(2.25, 0.25).?;
+    e.map.terrain.cover[c] = .red_clay;
+    e.map.terrain.border[c] = .jagged;
+    e.map.terrain.water[c] = terrain.WaterKind.clear.storeShallow();
+    e.map.terrain.water[end] = terrain.WaterKind.murkwater.storeShallow();
+    const tree = try e.map.add(.{ .kind = .tree, .x = 1.25, .z = 0.25, .seed = 245 });
+    const cap = try e.map.add(.{ .kind = .broadcap, .x = 0.25, .z = 0.25 });
+    const outside = try e.map.add(.{ .kind = .flowers, .x = 0.25, .z = 0.75 });
+    e.select(cap, false);
+    e.arm(.eraser);
+    e.brush.radius = 0.25;
+    try testing.expect(e.selection.items.len == 0);
+    var in = frameAt(0.25, 0.25, .{ .x = 100, .y = 100 });
+    in.pressed = true;
+    in.down = true;
+    _ = try t.update(&e, in);
+    try testing.expect(e.map.at(cap) == null and e.changes.contains(cap));
+    try testing.expect(e.groundNow().shallowsAt(0.25, 0.25) == null);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[c]);
+    try testing.expectEqual(terrain.Border.inherit, e.map.terrain.border[c]);
+    in = frameAt(2.25, 0.25, .{ .x = 180, .y = 100 });
+    in.released = true;
+    _ = try t.update(&e, in);
+    try testing.expect(e.map.at(tree) == null and e.map.at(outside) != null);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water[end]);
+    try testing.expectEqual(1, e.history.cursor);
+    _ = try e.undo();
+    try testing.expectEqual(245, e.map.at(tree).?.seed);
+    try testing.expectEqual(cap, e.map.placements.items[1].id);
+    try testing.expectEqual(terrain.Cover.red_clay, e.map.terrain.cover[c]);
+    try testing.expectEqual(terrain.Border.jagged, e.map.terrain.border[c]);
+    try testing.expectEqual(terrain.WaterKind.clear.storeShallow(), e.map.terrain.water[c]);
+    try testing.expectEqual(terrain.WaterKind.murkwater.storeShallow(), e.map.terrain.water[end]);
+    try e.beginStroke();
+    e.paint(5, 5, false);
+    try e.endStroke();
+    try testing.expect(e.canRedo());
+    _ = try e.redo();
+    try testing.expect(e.map.at(tree) == null and e.map.at(cap) == null and e.map.at(outside) != null);
+    try testing.expectEqual(terrain.dry, e.map.terrain.water[c]);
 }
 
 test "the shallows brushes paint level ground, recolor it and erase with undo" {

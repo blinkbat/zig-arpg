@@ -441,7 +441,7 @@ test "bridge textures keep their material and surface coordinates through fellin
                 if (band == ring_band) cut_faces += 1;
             }
             try std.testing.expect(changed);
-            try std.testing.expectEqual(@as(usize, 24) + if (snag) @as(usize, 6 * sections) else 0, cut_faces);
+            try std.testing.expectEqual(@as(usize, 2 * (profile.len - 2) * 3) + if (snag) @as(usize, 6 * sections) else 0, cut_faces);
             try std.testing.expect(standing.vertices.items[0].anchor[0] != standing.vertices.items[2].anchor[0]);
             try std.testing.expect(standing.vertices.items[0].anchor[1] != standing.vertices.items[1].anchor[1]);
         }

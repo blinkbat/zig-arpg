@@ -249,7 +249,7 @@ test "mushroom silhouettes stay within placement bounds across seeds" {
         pub fn face(m: *@This(), _: Part, a: V, b: V, c: V, _: rl.Color) void {
             for ([_]V{ a, b, c }) |p| {
                 m.height = @max(m.height, p.y);
-                m.reach = @max(m.reach, @sqrt(p.x * p.x + p.z * p.z));
+                m.reach = @max(m.reach, @import("calc.zig").lengthXZ(p));
             }
             const cross = rl.math.vector3CrossProduct(b.subtract(a), c.subtract(a));
             m.min_area = @min(m.min_area, rl.math.vector3Length(cross));

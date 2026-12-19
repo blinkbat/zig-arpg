@@ -97,15 +97,17 @@ pub const Spine = struct {
     }
 
     fn contact(s: Spine, next: V, before: V, hero: V) ?f32 {
-        const a = s.flight.tip.subtract(before);
-        const b = next.subtract(hero);
-        var t = arena.Interval{};
-        const width = arena.actor_radius + contact_radius;
-        if (!t.slab(a.y, b.y, combat.hero_torso_span[0] - contact_radius, combat.hero_torso_span[1] + contact_radius) or
-            !t.octagon(a.x, a.z, b.x, b.z, width, width)) return null;
-        return t.low;
+        const torso = [2]f32{ combat.hero_torso_span[0] - contact_radius, combat.hero_torso_span[1] + contact_radius };
+        return bodyContact(s.flight.tip.subtract(before), next.subtract(hero), torso, arena.actor_radius + contact_radius);
     }
 };
+
+fn bodyContact(from: V, to: V, span: [2]f32, girth: f32) ?f32 {
+    var interval = arena.Interval{};
+    if (!interval.slab(from.y, to.y, span[0], span[1]) or
+        !interval.octagon(from.x, from.z, to.x, to.z, girth, girth)) return null;
+    return interval.low;
+}
 
 pub const Firebolt = struct {
     flight: Flight,
@@ -164,12 +166,8 @@ pub fn foeContact(tip: V, next: V, foe: *const Foe) ?FoeContact {
             const marks = foe.marks();
             break :height .{ @max(0, marks.bottom()), marks.bar };
         };
-        const from = tip.subtract(pos);
-        const to = next.subtract(pos);
-        var interval = arena.Interval{};
-        if (interval.slab(from.y, to.y, span[0], span[1]) and
-            interval.octagon(from.x, from.z, to.x, to.z, girth, girth) and
-            (first == null or interval.low < first.?.fraction)) first = .{ .fraction = interval.low, .body = body };
+        const fraction = bodyContact(tip.subtract(pos), next.subtract(pos), span, girth) orelse continue;
+        if (first == null or fraction < first.?.fraction) first = .{ .fraction = fraction, .body = body };
     }
     return first;
 }

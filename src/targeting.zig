@@ -100,9 +100,13 @@ pub fn refreshTarget(g: *Game, area: *arena.Arena) void {
     }
 }
 
+fn aloft(foe: *const Foe) bool {
+    return foe.tune().sac or foe.diving();
+}
+
 pub fn lockedFacing(g: *const Game, fallback: V) ?V {
     const foe = &g.foes[g.target orelse return null];
-    if ((foe.tune().sac or foe.diving()) and foe.pos.y > g.pos.y + hero_motion.eye_y and distXZ(g.pos, foe.pos) < arena.actor_radius) {
+    if (aloft(foe) and foe.pos.y > g.pos.y + hero_motion.eye_y and distXZ(g.pos, foe.pos) < arena.actor_radius) {
         return fallback;
     }
     return faceToward(g.pos, foe.aimPoint(g.target_tail), fallback);
@@ -110,7 +114,7 @@ pub fn lockedFacing(g: *const Game, fallback: V) ?V {
 
 pub fn lockElevation(g: *const Game) f32 {
     const foe = &g.foes[g.target orelse return 0];
-    if ((!foe.tune().sac and !foe.diving() and foe.lantern_motion == null) or g.resting != null or g.climb != null) return 0;
+    if ((!aloft(foe) and foe.lantern_motion == null) or g.resting != null or g.climb != null) return 0;
     const mark = foe.aimPoint(g.target_tail);
     const height = mark.y - (g.pos.y + hero_motion.eye_y);
     return std.math.atan2(@max(0, height), @max(arena.touch_eps, distXZ(g.pos, mark)));

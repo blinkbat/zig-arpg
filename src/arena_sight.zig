@@ -140,6 +140,14 @@ const SightLine = struct {
     fn coverage(line: SightLine) Coverage {
         return .{ .ground = transmission(line.ground), .object = transmission(line.object) };
     }
+
+    fn sealed(line: SightLine) bool {
+        return line.object >= 1 and line.ground >= 1;
+    }
+
+    fn degenerate(line: SightLine) bool {
+        return line.half_length < 0.001;
+    }
 };
 
 test "tree sight rejects wide gaps without changing coverage at the penumbra" {
@@ -185,7 +193,12 @@ test "tree sight rejects wide gaps without changing coverage at the penumbra" {
     try std.testing.expect(faded and clear);
 }
 
-pub const Coverage = struct { ground: f32 = 1, object: f32 = 1 };
+pub const Coverage = struct {
+    ground: f32 = 1,
+    object: f32 = 1,
+
+    const blocked = Coverage{ .ground = 0, .object = 0 };
+};
 
 pub const SightSource = union(enum) {
     observer,
@@ -251,10 +264,14 @@ pub const EyeSection = struct {
         }
         const first_tree = self.blocks.len;
         for (self.trees, 0..) |tree, i| {
-            if (axis == .x and !spansEye(floor_y + tree.lift, self.trunk_tops[i], self.eye)) continue;
+            if (axis == .x and !self.trunkAtEye(i)) continue;
             if (treeOnAxis(tree, axis, midpoint, half)) candidates.set(first_tree + i);
         }
         return candidates;
+    }
+
+    fn trunkAtEye(self: EyeSection, i: usize) bool {
+        return spansEye(floor_y + self.trees[i].lift, self.trunk_tops[i], self.eye);
     }
 
     pub fn revealCandidates(self: EyeSection, from: V, low: V, high: V) SightBlocks {
@@ -295,13 +312,13 @@ pub const EyeSection = struct {
         var it = Bits.intersections(columns.masks[shared.first..shared.end], rows.masks[shared.first..shared.end]);
         var bit = it.next() orelse return .{};
         var line = SightLine.init(a, b);
-        if (line.half_length < 0.001) return .{};
+        if (line.degenerate()) return .{};
         const first_tree = self.blocks.len;
         const base = @as(usize, shared.first) * SightBlocks.word_bits;
         while (true) {
             const i = base + bit;
             if (i < first_tree) line.consider(self.blocks[i]) else line.considerTree(self.trees[i - first_tree]);
-            if (line.object >= 1 and line.ground >= 1) return .{ .ground = 0, .object = 0 };
+            if (line.sealed()) return .blocked;
             bit = it.next() orelse break;
         }
         return line.coverage();
@@ -310,25 +327,23 @@ pub const EyeSection = struct {
     pub fn transmission(self: EyeSection, a: V, b: V) Coverage {
         if (self.blocks.len == 0 and self.trees.len == 0) return .{};
         var line = SightLine.init(a, b);
-        if (line.half_length < 0.001) return .{};
+        if (line.degenerate()) return .{};
         for (self.blocks) |box| {
             if (!spansEye(box.bottom, box.top, self.eye) or
                 !boxOnAxis(box, .x, line.mid_x, line.hx) or !boxOnAxis(box, .z, line.mid_z, line.hz)) continue;
             line.consider(box);
-            if (line.object >= 1 and line.ground >= 1) return .{ .ground = 0, .object = 0 };
+            if (line.sealed()) return .blocked;
         }
         var near = if (self.layout) |layout| layout.treesNear(a, b, sight_source_radius) else Near{ .all = self.trees.len };
         while (near.next()) |i| {
             const tree = self.trees[i];
-            const top = self.trunk_tops[i];
-            if (!spansEye(floor_y + tree.lift, top, self.eye) or
+            if (!self.trunkAtEye(i) or
                 !treeOnAxis(tree, .x, line.mid_x, line.hx) or !treeOnAxis(tree, .z, line.mid_z, line.hz)) continue;
             line.considerTree(tree);
-            if (line.object >= 1 and line.ground >= 1) return .{ .ground = 0, .object = 0 };
+            if (line.sealed()) return .blocked;
         }
         return line.coverage();
     }
-
 };
 
 test "indexed sight keeps the same tree coverage as a full scan" {

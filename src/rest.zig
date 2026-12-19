@@ -181,7 +181,7 @@ test "the crystal close-up stays above the ground and clear of a cliff beside th
 }
 
 test "leaving while the arrival curtain still lifts never jumps the curtain" {
-    const step = 1.0 / 60.0;
+    const step = @import("driver.zig").frame_dt;
     for ([_]f32{ 0.1, 0.5, 0.9 }) |share| {
         const lifted = sit_time + curtain_down + share * curtain_up;
         var rest = Rest{ .crystal = 0, .age = lifted, .from = .zero(), .seat = .zero(), .face_from = .zero(), .face_to = .zero() };

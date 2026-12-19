@@ -634,6 +634,15 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         if (value.* != floatValue(default, field)) try out.print(" {s}={d}", .{ name, value.* });
         return;
     }
+    if (countOf(&copy, field)) |value| {
+        var base = default;
+        if (value.* != countOf(&base, field).?.*) try out.print(" {s}={d}", .{ name, value.* });
+        return;
+    }
+    if (flagOf(&copy, field)) |value| {
+        if (value.*) try out.print(" {s}=1", .{name});
+        return;
+    }
     switch (field) {
         inline .weather, .night_weather => |f| {
             const value = @field(p, @tagName(f));
@@ -648,12 +657,6 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
         },
         .boss => if (p.boss != 0) try out.print(" {s}={d}", .{ name, p.boss }),
         .seed => if (p.seed != default.seed) try out.print(" {s}={d}", .{ name, p.seed }),
-        .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => {
-            var base = default;
-            const value = countOf(&copy, field).?.*;
-            if (value != countOf(&base, field).?.*) try out.print(" {s}={d}", .{ name, value });
-        },
-        .mirror, .fell_from_far, .round, .raised => if (flagOf(&copy, field).?.*) try out.print(" {s}=1", .{name}),
         .spawn_time => if (p.spawn_time) |time| try out.print(" {s}={s}", .{ name, @tagName(time) }),
         .roll_to => if (p.roll_to) |at| try out.print(" {s}={d},{d}", .{ name, at[0], at[1] }),
         .crystal_name => if (p.crystal_name.len != 0) {
@@ -667,7 +670,7 @@ fn writeField(p: Placement, field: Field, out: anytype) !void {
             const value = &@field(p, @tagName(f));
             if (value.len != 0) try out.print(" {s}={s}", .{ name, value.constSlice() });
         },
-        .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
+        .lean, .lean_dir, .lift, .w, .d, .top, .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .mirror, .fell_from_far, .round, .raised => unreachable,
     }
 }
 
@@ -681,6 +684,16 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         if (!std.math.isFinite(parsed)) return error.ValueOutOfRange;
         if (limits(p.kind, field)) |range| if (!within(range, parsed)) return error.ValueOutOfRange;
         value.* = parsed;
+        return;
+    }
+    if (countOf(p, field)) |value| {
+        const parsed = try std.fmt.parseInt(u8, text, 10);
+        if (!within(limits(p.kind, field).?, @floatFromInt(parsed))) return error.ValueOutOfRange;
+        value.* = parsed;
+        return;
+    }
+    if (flagOf(p, field)) |value| {
+        value.* = (try std.fmt.parseInt(u1, text, 10)) == 1;
         return;
     }
     switch (field) {
@@ -702,12 +715,6 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
         },
         .boss => p.boss = try std.fmt.parseInt(u32, text, 10),
         .seed => p.seed = try std.fmt.parseInt(u64, text, 10),
-        .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => {
-            const parsed = try std.fmt.parseInt(u8, text, 10);
-            if (!within(limits(p.kind, field).?, @floatFromInt(parsed))) return error.ValueOutOfRange;
-            countOf(p, field).?.* = parsed;
-        },
-        .mirror, .fell_from_far, .round, .raised => flagOf(p, field).?.* = (try std.fmt.parseInt(u1, text, 10)) == 1,
         .spawn_time => p.spawn_time = try parseName(SpawnTime)(text),
         .roll_to => {
             const comma = std.mem.indexOfScalar(u8, text, ',') orelse return error.ValueOutOfRange;
@@ -727,7 +734,7 @@ fn readField(p: *Placement, field: Field, text: []const u8) !void {
             if (!validPlacementName(field, text)) return error.ValueOutOfRange;
             @field(p, @tagName(f)) = boundedName(text);
         },
-        .lean, .lean_dir, .lift, .w, .d, .top => unreachable,
+        .lean, .lean_dir, .lift, .w, .d, .top, .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .mirror, .fell_from_far, .round, .raised => unreachable,
     }
 }
 
@@ -950,11 +957,11 @@ pub const World = struct {
     }
 
     pub fn halfX(w: *const World) f32 {
-        return w.floor_w / 2;
+        return w.floor().hx;
     }
 
     pub fn halfZ(w: *const World) f32 {
-        return w.floor_d / 2;
+        return w.floor().hz;
     }
 
     pub fn floor(w: *const World) Floor {
@@ -1562,6 +1569,7 @@ pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");
 pub const bridge_fixture = fixtureName("bridges");
 pub const lantern_fixture = fixtureName("mother_lantern");
+pub const toad_fixture = fixtureName("great_twinned_toad");
 pub const centipede_fixture = fixtureName("twinned_centipede");
 pub const dialogue_fixture = fixtureName("dialogue");
 pub const cave_fixture = fixtureName("caves");

@@ -426,7 +426,7 @@ pub const Travel = struct {
         var created: ?*Visit = null;
         errdefer if (created) |visit| visit.destroy();
         const next = take: {
-            const destination = if (back) |link| link.map.constSlice() else direct: {
+            const destination = if (back) |*link| link.map.constSlice() else direct: {
                 if (!at.travels(false)) return error.NoDestination;
                 if (at.destination.len == 0 and at.target_door.len != 0) break :take here;
                 break :direct if (at.destination.len != 0) at.destination.constSlice() else world.default_cave;

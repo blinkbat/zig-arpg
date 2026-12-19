@@ -188,7 +188,7 @@ pub const WaterKind = enum {
         return decode(value) == .shallow;
     }
 };
-pub const water_drop: f32 = 0.35;
+pub const water_drop: f32 = 0.75;
 pub const shallow_depth: f32 = 0.15;
 pub const max_ramps = 1024;
 pub const LadderId = i8;
@@ -1446,24 +1446,9 @@ pub const Ground = struct {
                     g.cells[b].wet = false;
                     g.cells[b].water = -std.math.inf(f32);
                 }
-                continue;
             }
-            const brim = g.shallowBrim(s.body(), k.water) orelse continue;
-            var raised = Spread{};
-            raised.run(g, c, brim, false);
-            if (raised.leaked or raised.len != s.len) continue;
-            for (s.body()) |b| g.cells[b].water = brim;
         }
         return stranded;
-    }
-
-    fn shallowBrim(g: *const Ground, body: []const CellId, surface: f32) ?f32 {
-        for (body) |c| for (grid_steps) |d| {
-            const m = neighbor(c, d[0], d[1]) orelse continue;
-            const n = &g.cells[m];
-            if (n.shallow and n.wet and @abs(n.water - surface - water_drop) < water_drop / 2) return n.water;
-        };
-        return null;
     }
 
     pub fn fill(g: *const Ground, grid: *Grid, at: usize) bool {
@@ -2403,7 +2388,7 @@ test "a submerged path cannot cross a step between wet cells" {
     try std.testing.expect(g.submergedSegment(high, .{ 0.75, 0.25 }));
 }
 
-test "a pond meeting shallows fills to their surface and a pond without them keeps its drop" {
+test "ponds keep their drop beside shallows and fish cannot swim up the spill" {
     inline for (.{ WaterKind.clear, WaterKind.murkwater }) |kind| {
         var w = world.World{};
         defer w.deinit();
@@ -2417,14 +2402,15 @@ test "a pond meeting shallows fills to their surface and a pond without them kee
         defer std.testing.allocator.destroy(g);
         const shallow = (&g.cells)[cellAt(0, 0).?];
         try std.testing.expect(shallow.shallow and shallow.wet);
-        try std.testing.expectEqual(levelRise(0), (&g.cells)[cellAt(-3, 0).?].water);
-        try std.testing.expectEqual(levelRise(0), g.top(-3, 0));
-        try std.testing.expect(g.submergedSegment(.{ -3, 0 }, .{ 0, 0 }));
+        try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(-3, 0).?].water);
+        try std.testing.expectEqual(levelRise(0), shallow.water);
+        try std.testing.expectEqual(waterRise(0), g.top(-3, 0));
+        try std.testing.expect(!g.submergedSegment(.{ -3, 0 }, .{ 0, 0 }));
         try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(4, 0).?].water);
         w.terrain.water[cellAt(4, 0).?] = dry;
         g.build(&w);
         try std.testing.expect(g.stranded_water and !g.wet(3, 0));
-        try std.testing.expectEqual(levelRise(0), (&g.cells)[cellAt(-3, 0).?].water);
+        try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(-3, 0).?].water);
     }
 }
 
@@ -2621,11 +2607,14 @@ test "a ramp holds a pond below its dry crest at the floor rim" {
     try std.testing.expect(g.fill(&w.terrain, cellAt(-0.75, -0.25).?));
     try std.testing.expectEqual(@as(i8, 2), w.terrain.water[cellAt(2.75, -0.25).?]);
     g.build(&w);
-    try std.testing.expect(g.wet(2.75, -0.25) and !g.wet(3, -0.25));
+    const shore = waterlineX(g, -0.25, 1.5, 3, 2);
+    const wet_x = shore - cell / 8;
+    try std.testing.expect(g.wet(wet_x, -0.25) and !g.wet(shore + cell / 8, -0.25));
+    try std.testing.expect(!g.wet(3, -0.25));
 
-    w.floor_w = 2 * (waterlineX(g, -0.25, 1.5, 3, 2) - cell / 8);
+    w.floor_w = 2 * wet_x;
     g.build(&w);
-    try std.testing.expect(g.stranded_water and !g.wet(2.75, -0.25));
+    try std.testing.expect(g.stranded_water and !g.wet(-0.75, -0.25));
 }
 
 test "a higher pond drains into a lower pond that has already been checked" {

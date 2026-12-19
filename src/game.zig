@@ -180,6 +180,10 @@ const inArc = combat.inArc;
 const torsoStrike = combat.torsoStrike;
 const clearTorso = combat.clearTorso;
 
+fn bodiesOverlap(a: V, b: V) bool {
+    return @abs(a.y - b.y) < body_height;
+}
+
 fn drift(pos: *V, velocity: *V, drag: f32, area: *arena.Arena, hero: ?*const Game) void {
     if (velocity.x == 0 and velocity.z == 0) return;
     const next = offset(pos.*, velocity.*, tick);
@@ -202,7 +206,7 @@ fn displace(p: V, dir: V, amount: f32, flying: bool, area: *arena.Arena) V {
 }
 
 fn separate(a: *V, b: *V, spacing: f32, share: f32, a_flies: bool, b_flies: bool, area: *arena.Arena, hero: ?*const Game) void {
-    if (@abs(a.y - b.y) >= body_height) return;
+    if (!bodiesOverlap(a.*, b.*)) return;
     const squared = calc.distSquaredXZ(a.*, b.*);
     if (squared >= spacing * spacing or spacing <= 0) return;
     const distance = @sqrt(squared);
@@ -242,7 +246,7 @@ const Blockers = struct {
             const joint = body.pos;
             const spacing = body.radius + margin;
             const distance_sq = calc.distSquaredXZ(pos.*, joint);
-            if (@abs(pos.y - joint.y) >= body_height or distance_sq >= spacing * spacing) continue;
+            if (!bodiesOverlap(pos.*, joint) or distance_sq >= spacing * spacing) continue;
             const away = faceToward(joint, pos.*, calc.leftXZ(foe.face));
             const overlap = spacing - @sqrt(distance_sq);
             const gap = if (body.loose()) @min(overlap, limb_push * tick) else overlap;
@@ -269,7 +273,7 @@ const BodyContacts = struct {
             if (foe.hp == 0 or foe.tune().anchored or foe.diving()) continue;
             if (it.bodies == null) it.bodies = foe.contacts();
             while (it.bodies.?.next()) |body| {
-                if (@abs(it.at.y - body.pos.y) < body_height) return .{ .pos = body.pos, .reach = it.radius + body.radius - arena.touch_eps };
+                if (bodiesOverlap(it.at, body.pos)) return .{ .pos = body.pos, .reach = it.radius + body.radius - arena.touch_eps };
             }
         }
         return null;
@@ -753,7 +757,7 @@ pub const Game = struct {
     fn updateHeldItems(g: *Game) void {
         const items = hero_action.posedItems(g.traveler.loadout);
         const swap_step = tick / 0.16;
-        const chopping = g.current.bridge_chop != null and g.actionProgress() < melee.heavy_end;
+        const chopping = g.current.bridge_chop != null and g.current.weapon != g.weapon() and g.actionProgress() < melee.heavy_end;
         g.chop_equip = calc.approach(g.chop_equip, if (chopping) 1 else 0, 2 * swap_step, 2 * swap_step);
         const ready_at: f32 = switch (g.current.action) {
             .swing => melee.light_start,
@@ -1431,11 +1435,12 @@ pub const Game = struct {
                 area.dropLadder(i);
             },
             .bridge => |i| {
-                if (g.weapon().attack() == null) return g.think(&script.bridge_thought);
+                const gear = g.attackGear();
+                const kind = (gear.item.attack() orelse return g.think(&script.bridge_thought)).kind;
                 g.queue.clear();
                 g.velocity = zero;
                 g.face = faceToward(g.pos, area.bridges()[i].root, g.face);
-                g.beginAction(.heavy, .sword, false, null);
+                if (kind == .melee) g.beginAction(.heavy, gear.item, gear.left, null) else g.beginAction(.heavy, .sword, false, null);
                 g.current.bridge_chop = i;
             },
         }
@@ -1796,7 +1801,7 @@ pub const Game = struct {
             g.interact(area, map);
             if (g.climb != null or g.crossing != null) return false;
         }
-        return g.resting == null and g.cave_request == null and !g.script.active and g.script.wake == null;
+        return g.resting == null and g.cave_request == null and !g.script.engaged();
     }
 
     const Intent = struct { request: Action, aim: V, locked_aim: ?V };
@@ -2205,7 +2210,7 @@ pub const Game = struct {
                         }
                         if (landed) |body| g.strike(i, g.current.action, body, area);
                     }
-                    if (g.current.weapon == .sword or g.current.weapon == .poleaxe) g.cutVines(heavy, area);
+                    g.cutVines(heavy, area);
                 }
             },
             .quick_shot, .charged_shot, .cast => projectile: {
@@ -2705,12 +2710,16 @@ pub const Game = struct {
         return g.openSlot(splitting, true) orelse g.openSlot(splitting, false);
     }
 
+    fn fillSlot(g: *Game, index: usize, foe: Foe) void {
+        g.foes[index] = foe;
+        g.foe_trails[index].len = 0;
+    }
+
     fn split(g: *Game, parent: usize, direction: V, area: *arena.Arena) ?usize {
         const f = &g.foes[parent];
         const next = f.kind.split() orelse return null;
         if (@as(u16, f.hp) * 2 >= f.max_hp) return null;
         const index = g.vacantSlot(f) orelse return null;
-        const slot = &g.foes[index];
         f.kind = next;
         const remaining = f.hp;
         f.hp = @max(1, f.hp / 2);
@@ -2727,7 +2736,7 @@ pub const Game = struct {
         f.velocity = offset(offset(f.velocity, across, 2.6), direction, 1.2);
         half.velocity = offset(offset(half.velocity, across, -2.6), direction, 1.2);
         half.stride = f.stride + std.math.pi;
-        slot.* = half;
+        g.fillSlot(index, half);
         g.current.struck.setValue(index, g.current.struck.isSet(parent));
         g.fx.burst(fx.fluidKind(f.tune().fluid), f.pos, zero, 14, 1.0);
         g.fx.burst(.spore, f.pos, zero, 8, 0.5);
@@ -2881,13 +2890,12 @@ pub const Game = struct {
             const at = area.walkingPoint(offset(mother.pos, out, mother_lantern.hole_radius + girth + 0.15));
             if (!area.fitsAt(at, girth) or distXZ(at, g.pos) < girth + arena.actor_radius + 0.3) continue;
             const slot = g.vacantSlot(mother) orelse return;
-            const foe = &g.foes[slot];
-            foe.* = .spawn(.larva, at);
+            var foe: Foe = .spawn(.larva, at);
             foe.face = out;
             foe.state = .chase;
             foe.hatch = larva.hatch_time + larva.hatch_lag * @as(f32, @floatFromInt(count - left));
             foe.brood = true;
-            g.foe_trails[slot].len = 0;
+            g.fillSlot(slot, foe);
             g.current.struck.unset(slot);
             left -= 1;
         }
@@ -3140,9 +3148,8 @@ test "fog doors block sight and combat both ways, seal on entry and clear only f
         \\at: fog_door 0 7 90 w=1.7 top=2.4 boss=8
     );
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = Game.fresh(area);
     defer g.deinit();
     const near = g.pos;
@@ -3253,9 +3260,8 @@ test "fog doors without a boss allow either approach but never walk through anot
 test "a fog door is only its veil, sized by its width and height" {
     var map = try world_file.parse("version: 8\nat: fog_door 0 0 w=0.8 top=1.5\nat: fog_door 0 10 w=3 top=4\n");
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     for (area.gates(), [_][2]f32{ .{ 0.8, 1.5 }, .{ 3, 4 } }) |gate, size| {
         try std.testing.expectEqual(@as(usize, 0), gate.frame().len);
         try std.testing.expectEqual(@as(usize, 1), gate.solids().len);
@@ -3276,9 +3282,8 @@ test "timed unit placements wait for their window and for the hero to leave" {
         \\at: rat 3 -2 spawnTime=dawn
     );
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = Game.fresh(area);
     defer g.deinit();
     try std.testing.expect(g.foes[0].hp == 0 and g.foes[1].hp > 0);
@@ -4846,9 +4851,8 @@ test "dying before the first damage popup leaves it available after respawn" {
 test "bloat gas settles on the bridge when the burst is above the deck" {
     var map = try world_file.loadBundled(world_file.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = Game.fresh(area);
     defer g.deinit();
     area.fellBridge(1);
@@ -5200,9 +5204,8 @@ test "large bubbles rise now and then on murkwater only, clear of its shore" {
         const x, _ = terrain.center(c);
         water.* = (if (x < 0) terrain.WaterKind.murkwater else terrain.WaterKind.clear).store(0);
     }
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = Game.fresh(area);
     defer g.deinit();
     const ground = area.groundMap();
@@ -5230,9 +5233,8 @@ test "walking into shallows splashes and only murkwater builds poison" {
         if (@abs(z) > 1 or @abs(x) >= 1.5) continue;
         water.* = (if (x < 0) terrain.WaterKind.clear else terrain.WaterKind.murkwater).storeShallow();
     }
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = Game.fresh(area);
     defer g.deinit();
     const east = Input{ .move = v(1, 0, 0) };

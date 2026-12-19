@@ -66,21 +66,25 @@ pub const Stats = struct {
         return max_hp + 5 * @as(u16, s.vitality) - 5 * starting;
     }
 
+    fn gained(stat: u8) f32 {
+        return @as(f32, @floatFromInt(stat)) - starting;
+    }
+
     pub fn maxStamina(s: Stats) f32 {
-        return max_stamina + 5 * (@as(f32, @floatFromInt(s.endurance)) - starting);
+        return max_stamina + 5 * gained(s.endurance);
     }
 
     pub fn staminaRegen(s: Stats, guarding: bool) f32 {
         const base = if (guarding) guard_regen else stamina_regen;
-        return base * (1 + (@as(f32, @floatFromInt(s.endurance)) - starting) * 0.02);
+        return base * (1 + gained(s.endurance) * 0.02);
     }
 
     pub fn maxMana(s: Stats) f32 {
-        return base_mana + 3 * (@as(f32, @floatFromInt(s.intelligence)) - starting);
+        return base_mana + 3 * gained(s.intelligence);
     }
 
     pub fn manaRegen(s: Stats) f32 {
-        return (1.8 + 0.20 * (@as(f32, @floatFromInt(s.intelligence)) - starting)) * s.factor(.mana_regen);
+        return (1.8 + 0.20 * gained(s.intelligence)) * s.factor(.mana_regen);
     }
 
     pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) u8 {

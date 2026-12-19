@@ -244,12 +244,12 @@ pub const Warp = struct {
         w.center[0] += move.x * stick_pan * span * dt;
         w.center[1] += move.z * stick_pan * span * dt;
 
-        if (input.mouse_pressed and rl.checkCollisionPointRec(mouse, l.area)) {
+        if (input.clicked(mouse, l.area)) {
             w.drag = mouse;
             w.dragged = false;
         }
         if (w.drag) |start| {
-            if (controls.dragged(mouse.x - start.x, mouse.y - start.y)) w.dragged = true;
+            if (controls.draggedFrom(start, mouse)) w.dragged = true;
             if (w.dragged) {
                 w.center[0] -= frame.mouse_delta.x / view.scale / l.scale;
                 w.center[1] -= frame.mouse_delta.y / view.scale / l.scale;

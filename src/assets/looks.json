@@ -2052,10 +2052,10 @@
     "shininess": 167
   },
   "fog_mist": {
-    "pattern": "ash",
+    "pattern": "veined",
     "smoothness": 0,
-    "variance": 0,
-    "size": 128,
+    "variance": 41,
+    "size": 0,
     "red": 218,
     "green": 245,
     "blue": 255,

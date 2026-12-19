@@ -138,6 +138,15 @@ pub fn loneGolem(distance: f32, area: *arena.Arena) Game {
     return g;
 }
 
+pub const cliff_ladder = world.Placement{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90 };
+
+pub fn ladderCliff(map: *world.World, raised: bool) !u32 {
+    arena.terrain.paint(map, 0, 6, -4, 4, 1);
+    var ladder = cliff_ladder;
+    ladder.raised = raised;
+    return map.add(ladder);
+}
+
 pub fn onTerrainMap(area: *arena.Arena) !void {
     var w = try world.loadBundled(world.terrain_fixture);
     defer w.deinit();

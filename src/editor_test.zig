@@ -68,6 +68,25 @@ test "a group rotation keeps cliff entrances facing their cliff" {
     try testing.expectEqual(@as(f32, 180), e.map.get(right).?.yaw);
 }
 
+test "holding a gauge past the lead's limit offsets the rest of the selection once" {
+    var e = Editor{};
+    defer e.deinit();
+    var wide = jitter.defaultShape(.arch);
+    wide.w *= 1.5;
+    wide.top = @import("masonry.zig").archMinTop(wide.w);
+    var narrow = jitter.defaultShape(.arch);
+    narrow.top = @import("masonry.zig").archMinTop(narrow.w) + 1;
+    const lead = try e.place(.{ .kind = .arch, .x = 8, .z = 8, .shape = wide });
+    const other = try e.place(.{ .kind = .arch, .x = -8, .z = -8, .shape = narrow });
+    e.select(lead, false);
+    e.select(other, true);
+    try e.beginGesture();
+    for (0..3) |_| e.setField(.top, wide.top - 0.3);
+    try e.endGesture();
+    try testing.expectEqual(wide.top, e.map.get(lead).?.shape.top);
+    try testing.expectApproxEqAbs(narrow.top - 0.3, e.map.get(other).?.shape.top, 1e-4);
+}
+
 test "resizing the floor updates the ground bounds through undo and redo" {
     var e = Editor{};
     defer e.deinit();

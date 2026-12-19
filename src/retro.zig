@@ -516,16 +516,11 @@ pub const Screen = struct {
 
     pub fn presentScene(s: *Screen, settings: *const Settings, seconds: f32, tone: SceneTone) !void {
         try s.prepareFilm(settings, tone.desaturation);
-        const direct = !settings.active();
-        if (direct) {
-            try s.retainDirect();
-            rl.gl.rlDisableColorBlend();
-        }
+        if (!settings.active()) try s.retainDirect();
+        rl.gl.rlDisableColorBlend();
         s.presentLayer(settings, seconds, Size.window().rect(), 0, 0, 1, tone.desaturation, tone.tint);
-        if (direct) {
-            rl.gl.rlDrawRenderBatchActive();
-            rl.gl.rlEnableColorBlend();
-        }
+        rl.gl.rlDrawRenderBatchActive();
+        rl.gl.rlEnableColorBlend();
     }
 
     pub fn presentAt(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle) void {
@@ -543,7 +538,7 @@ pub const Screen = struct {
 
     fn presentLayer(s: *Screen, settings: *const Settings, seconds: f32, dest: rl.Rectangle, phase: f32, seed: f32, opacity: f32, desaturation: f32, tint: rl.Color) void {
         const texture = s.target.?.texture;
-        const source = rl.Rectangle.init(0, 0, @floatFromInt(texture.width), -@as(f32, @floatFromInt(texture.height)));
+        const source = render_target.flippedSource(texture);
         const filtered = s.needsFilm(settings, desaturation);
         if (filtered) {
             const film = &s.film.?;

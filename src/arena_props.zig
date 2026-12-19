@@ -173,16 +173,17 @@ pub const Gate = struct {
     }
 
     pub fn frame(g: Gate) Solids {
-        var blocks: Solids = .{};
-        blocks.appendSliceAssumeCapacity(g.pillars().constSlice());
-        if (g.lintel()) |box| blocks.appendAssumeCapacity(box);
-        return blocks;
+        return g.withPillars(g.lintel());
     }
 
     pub fn solids(g: Gate) Solids {
+        return g.withPillars(g.overhead());
+    }
+
+    fn withPillars(g: Gate, top: ?Block) Solids {
         var blocks: Solids = .{};
         blocks.appendSliceAssumeCapacity(g.pillars().constSlice());
-        if (g.overhead()) |box| blocks.appendAssumeCapacity(box);
+        if (top) |box| blocks.appendAssumeCapacity(box);
         return blocks;
     }
 
@@ -358,7 +359,7 @@ pub const Chest = struct {
 
     pub fn block(c: Chest) Block {
         const size = @import("chest.zig");
-        return .{ .x = c.x, .z = c.z, .w = size.half_width, .d = size.half_depth, .top = floor_y + c.y + size.height, .bottom = floor_y + c.y, .turn = c.turn };
+        return standingBlock(c.x, c.z, c.y, size.half_width, size.half_depth, size.height, c.turn);
     }
 };
 
@@ -378,9 +379,13 @@ pub const Crystal = struct {
 
     pub fn block(c: Crystal) Block {
         const size = @import("crystal.zig");
-        return .{ .x = c.x, .z = c.z, .w = size.cluster_half, .d = size.cluster_half, .top = floor_y + c.y + size.cluster_height, .bottom = floor_y + c.y, .turn = c.turn };
+        return standingBlock(c.x, c.z, c.y, size.cluster_half, size.cluster_half, size.cluster_height, c.turn);
     }
 };
+
+fn standingBlock(x: f32, z: f32, ground: f32, half_width: f32, half_depth: f32, height: f32, turn: masonry.Turn) Block {
+    return .{ .x = x, .z = z, .w = half_width, .d = half_depth, .top = floor_y + ground + height, .bottom = floor_y + ground, .turn = turn };
+}
 
 pub fn crystalOf(p: world.Placement) Crystal {
     return .{ .name = p.crystal_name, .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .seed = p.seed };

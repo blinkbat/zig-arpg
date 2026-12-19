@@ -268,6 +268,12 @@ const pib_shiver_roll: f32 = 0.02;
 const pib_shiver_pitch: f32 = 0.01;
 const pib_shiver_rate: f32 = 30;
 
+fn pibLunge(pose: *pib.Pose, weight: f32) void {
+    pose.lunge = pib_lunge.lunge * weight;
+    pose.tilt = pib_lunge.tilt * weight;
+    pose.drop = pib_lunge.drop * weight;
+}
+
 fn pibShiver(pose: *pib.Pose, timer: f32, weight: f32) void {
     pose.shiver = weight * pib_shiver_roll * @sin(timer * pib_shiver_rate);
     pose.tilt += weight * pib_shiver_pitch * @cos(timer * pib_shiver_rate * 1.3);
@@ -287,10 +293,7 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
             pose.drop = 0.03 * heave * (1 - slam) + 0.08 * slam;
         },
         .recover => if (foe.dash_recovery) {
-            const held = calc.ease(foe.timer, 0, pib_lunge_settle);
-            pose.lunge = pib_lunge.lunge * held;
-            pose.tilt = pib_lunge.tilt * held;
-            pose.drop = pib_lunge.drop * held;
+            pibLunge(&pose, calc.ease(foe.timer, 0, pib_lunge_settle));
         } else {
             const lift = calc.ease(foe.recoverProgress(), 0.35, 1);
             pose.chop = 1 - lift;
@@ -305,9 +308,7 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
             pibShiver(&pose, foe.timer, set);
         },
         .dash => {
-            pose.lunge = pib_lunge.lunge;
-            pose.tilt = pib_lunge.tilt;
-            pose.drop = pib_lunge.drop;
+            pibLunge(&pose, 1);
             pibShiver(&pose, foe.timer, 1);
         },
         .fallen => {

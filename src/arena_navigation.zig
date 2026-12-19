@@ -1049,7 +1049,7 @@ test "a settled terrain route is no longer than any legal step to a settled neig
         for ([_]isize{ -1, 0, 1 }) |di| for ([_]isize{ -1, 0, 1 }) |dj| {
             const b = terrain_paths.Paths.move(g, a, di, dj) orelse continue;
             if (b == a) continue;
-            const cost: f32 = if (di != 0 and dj != 0) std.math.sqrt2 else 1;
+            const cost = terrain_paths.Paths.stepCost(di, dj);
             try std.testing.expect(paths.dist[a] <= paths.dist[b] + cost);
             if (paths.via[a] < 0 and paths.next[a] == b and paths.dist[a] != 0) {
                 try std.testing.expectEqual(paths.dist[b] + cost, paths.dist[a]);

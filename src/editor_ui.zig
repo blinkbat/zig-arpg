@@ -165,6 +165,15 @@ pub fn fieldTile(font: rl.Font, box: rl.Rectangle, value: [:0]const u8, kind: Fi
     text(font, value, box.x + field_inset, middleY(box, size), size, pen);
 }
 
+pub fn surfacePanel(box: rl.Rectangle) void {
+    rl.drawRectangleRec(box, surface);
+    hud.panelBorder(box, pen.a);
+}
+
+pub fn dim(v: hud.View) void {
+    hud.rect(0, 0, v.w, v.h, hud.scrim);
+}
+
 pub fn caret(x: f32, y: f32, height: f32) void {
     hud.rect(x + 1, y, 2, height, chosen);
 }
@@ -492,7 +501,7 @@ pub const ListFocus = struct {
 
     pub fn clickBar(f: *ListFocus, mouse: rl.Vector2, first: rl.Rectangle, last: rl.Rectangle, count: usize, rows: usize) bool {
         if (count <= rows) return false;
-        const track = list_bar.rail(first.x + first.width, first.y, last.y + last.height - first.y);
+        const track = barTrack(first, last);
         if (!rl.checkCollisionPointRec(mouse, track)) return false;
         const t = (mouse.y - first.y) / track.height;
         const index: usize = @intFromFloat(t * @as(f32, @floatFromInt(count)));
@@ -504,8 +513,12 @@ pub const ListFocus = struct {
 
     pub fn drawBar(f: ListFocus, first: rl.Rectangle, last: rl.Rectangle, count: usize, rows: usize) void {
         if (count <= rows) return;
-        const height = last.y + last.height - first.y;
-        const thumb = list_bar.thumb(height, @floatFromInt(rows), @floatFromInt(count));
-        list_bar.draw(list_bar.rail(first.x + first.width, first.y, height), thumb, @floatFromInt(f.first), @floatFromInt(count - rows));
+        const track = barTrack(first, last);
+        const thumb = list_bar.thumb(track.height, @floatFromInt(rows), @floatFromInt(count));
+        list_bar.draw(track, thumb, @floatFromInt(f.first), @floatFromInt(count - rows));
+    }
+
+    fn barTrack(first: rl.Rectangle, last: rl.Rectangle) rl.Rectangle {
+        return list_bar.rail(first.x + first.width, first.y, last.y + last.height - first.y);
     }
 };

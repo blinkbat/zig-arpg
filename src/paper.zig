@@ -430,13 +430,17 @@ pub fn Figure(comptime Map: type) type {
             p.mesh.appendVertices(&.{p.posedVertex(a)});
         }
 
-        pub fn tri(p: Self, a: V, b: V, c: V, color: u24) void {
+        fn ink(p: Self, color: u24) void {
             p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
+        }
+
+        pub fn tri(p: Self, a: V, b: V, c: V, color: u24) void {
+            p.ink(color);
             p.mesh.appendVertices(&.{ p.posedVertex(a), p.posedVertex(b), p.posedVertex(c) });
         }
 
         fn emitQuad(p: Self, a: V, b: V, c: V, d: V, color: u24) void {
-            p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
+            p.ink(color);
             const first = p.posedVertex(a);
             const second = p.posedVertex(b);
             const third = p.posedVertex(c);
@@ -447,7 +451,7 @@ pub fn Figure(comptime Map: type) type {
         // Poses each ring point once rather than once per face it touches.
         fn emitBand(p: Self, comptime winding: Band, a: []const V, b: []const V, cap: ?V, color: u24) void {
             if (a.len == 0) return;
-            p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
+            p.ink(color);
             const top = if (cap) |at| p.posedVertex(at) else null;
             const a0 = p.posedVertex(a[0]);
             const b0 = p.posedVertex(b[0]);
@@ -470,7 +474,7 @@ pub fn Figure(comptime Map: type) type {
 
         fn emitFan(p: Self, comptime turn: Turn, center: V, edge: []const V, color: u24) void {
             if (edge.len == 0) return;
-            p.mesh.tint(if (p.flash) p.flash_tint else color, p.alpha);
+            p.ink(color);
             const hub = p.posedVertex(center);
             const first = p.posedVertex(edge[0]);
             var near = first;
@@ -712,17 +716,32 @@ pub fn translucent(comptime draw: anytype, args: anytype) void {
     gl.rlEnableDepthMask();
 }
 
-pub fn colorOnly(comptime draw: anytype, args: anytype) void {
-    gl.rlColorMask(true, true, true, false);
-    @call(.auto, draw, args);
+const gl_color_writemask = 0x0C23;
+extern var glad_glGetBooleanv: *const fn (u32, [*]u8) callconv(@import("render_target.zig").gl_callconv) void;
+
+fn maskAlpha() [4]u8 {
     gl.rlDrawRenderBatchActive();
-    gl.rlColorMask(true, true, true, true);
+    var mask: [4]u8 = undefined;
+    glad_glGetBooleanv(gl_color_writemask, &mask);
+    gl.rlColorMask(mask[0] != 0, mask[1] != 0, mask[2] != 0, false);
+    return mask;
+}
+
+fn restoreMask(mask: [4]u8) void {
+    gl.rlDrawRenderBatchActive();
+    gl.rlColorMask(mask[0] != 0, mask[1] != 0, mask[2] != 0, mask[3] != 0);
+}
+
+pub fn colorOnly(comptime draw: anytype, args: anytype) void {
+    const mask = maskAlpha();
+    @call(.auto, draw, args);
+    restoreMask(mask);
 }
 
 pub fn translucentColor(comptime draw: anytype, args: anytype) void {
-    gl.rlColorMask(true, true, true, false);
+    const mask = maskAlpha();
     translucent(draw, args);
-    gl.rlColorMask(true, true, true, true);
+    restoreMask(mask);
 }
 
 threadlocal var rest_build: Mesh = .{};

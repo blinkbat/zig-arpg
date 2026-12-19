@@ -892,6 +892,10 @@ pub const Foe = struct {
         return clock + f.home.x * 0.79 + f.home.z * 1.23;
     }
 
+    fn settledSlain(f: *const Foe, settle_time: f32) ?f32 {
+        return if (f.slain) |age| @min(age, settle_time) else null;
+    }
+
     pub fn slimeStretch(f: Foe) f32 {
         return std.math.lerp(1.0, slime_model.rest_stretch, f.idleBlend());
     }
@@ -1009,7 +1013,7 @@ pub const Foe = struct {
             .rooted = m.rooted,
             .rig = m.posed(f),
             .clock = m.clock,
-            .slain = if (f.slain) |age| @min(age, lantern.settle_time) else null,
+            .slain = f.settledSlain(lantern.settle_time),
             .fate = f.fate,
             .fitting = f.fitting,
         };
@@ -1279,7 +1283,7 @@ pub const Foe = struct {
             .retract = f.idleBlend(),
             .pitch = f.spine_pitch,
             .shot = f.strike(),
-            .slain = if (f.slain) |age| @min(age, spitter.settle_time) else null,
+            .slain = f.settledSlain(spitter.settle_time),
             .fate = f.fate,
         };
     }

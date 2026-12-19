@@ -22,7 +22,7 @@ const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
 const gl = rl.gl;
-const gpa = std.heap.page_allocator;
+const gpa = world.gpa;
 
 pub const bake_delay: f32 = 0.25;
 pub const day_phase = vision.early_afternoon;
@@ -183,6 +183,7 @@ fn actorList(view: *View, comptime cap: arena.PlacementCap) *ActorList(cap) {
     };
 }
 const max_specimens = 512;
+const sweep_period = 60;
 
 const Bake = struct {
     mesh: grove.Mesh,
@@ -670,7 +671,7 @@ pub const View = struct {
     fn trimSpecimens(view: *View, active: usize) void {
         const count = view.specimens.count();
         if (count < max_specimens or count == active) return;
-        if (count < view.sweep_at and view.collected % 60 != 0) return;
+        if (count < view.sweep_at and view.collected % sweep_period != 0) return;
         view.dropStaleSpecimens();
         view.sweep_at = @max(max_specimens, view.specimens.count() + max_specimens / 4);
     }
@@ -1415,7 +1416,7 @@ test "an idle specimen cache retains active entries and eventually frees entries
     view.trimSpecimens(0);
     try std.testing.expectEqual(@as(usize, max_specimens), view.specimens.count());
     try std.testing.expect(view.sweep_at > max_specimens);
-    view.collected = 60;
+    view.collected = sweep_period;
     view.trimSpecimens(0);
     try std.testing.expectEqual(@as(usize, 0), view.specimens.count());
 }

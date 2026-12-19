@@ -189,6 +189,10 @@ pub fn saveScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Ca
     try capture_image.saveImage(frame, name);
 }
 
+pub fn expectSameSize(a: rl.Image, b: rl.Image) error{CaptureSizeChanged}!void {
+    if (a.width != b.width or a.height != b.height) return error.CaptureSizeChanged;
+}
+
 pub fn countPixels(first: rl.Image, second: rl.Image, comptime counts: fn (rl.Color, rl.Color) bool) usize {
     const a = rgbaPixels(first);
     const b = rgbaPixels(second);

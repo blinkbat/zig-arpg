@@ -5,6 +5,7 @@ const gen = @import("generation.zig");
 const melee = @import("melee.zig");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
+const larva = @import("larva.zig");
 
 const V = rl.Vector3;
 const v = V.init;
@@ -899,7 +900,7 @@ pub const Pose = struct {
         return .{ .center = p.pos.add(center), .radius = radius };
     }
 
-    fn orphan(p: Pose, r: Rig) ?@import("larva.zig").Pose {
+    fn orphan(p: Pose, r: Rig) ?larva.Pose {
         const age = (p.slain orelse return null) - glow_out;
         if (age <= 0) return null;
         const side: f32 = if (r.tail[2].x > 0) -1 else 1;
@@ -1633,7 +1634,7 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     appendHead(body, r, look, pose.clock);
     for (0..r.claws.len) |i| appendClaw(body, r, i, look);
     appendTail(body, r, look);
-    if (pose.orphan(r)) |child| @import("larva.zig").append(child, false, mesh);
+    if (pose.orphan(r)) |child| larva.append(child, false, mesh);
 }
 
 fn testPose(beat: Beat) Pose {

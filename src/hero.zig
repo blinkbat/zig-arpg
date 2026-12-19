@@ -31,7 +31,21 @@ const bow = @import("bow.zig");
 const motion = @import("hero_motion.zig");
 const Folds = motion.Folds;
 const hem_row = motion.fold_rows - 1;
-const Joint = struct { hip: V, knee: V, ankle: V, pitch: f32, turn: f32 = 0, foot: ?Frame = null };
+const Joint = struct {
+    hip: V,
+    knee: V,
+    ankle: V,
+    pitch: f32,
+    turn: f32 = 0,
+    foot: ?Frame = null,
+
+    fn reach(leg: *Joint, ankle: V, pole: V) void {
+        const solved = paper.twoBone(leg.hip, ankle, motion.Motion.thigh_length, motion.Motion.shin_length, pole);
+        leg.knee = solved.middle;
+        leg.ankle = solved.end;
+    }
+};
+const leg_sides = [_]f32{ -1, 1 };
 const toe_length: f32 = 0.27;
 const heel_length: f32 = 0.144;
 const sole_drop: f32 = 0.135;
@@ -57,6 +71,10 @@ const Rotation = calc.Rotation;
 const Frame = paper.Frame;
 
 const bendPoint = paper.bendPoint;
+
+fn blendDirection(from: V, to: V, u: f32) V {
+    return rl.math.vector3Normalize(rl.math.vector3Lerp(from, to, u));
+}
 
 const RollFlip = struct {
     const tuck_degrees: f32 = 85;
@@ -226,7 +244,7 @@ pub const Rig = struct {
             r.shield_yaw += stroke.twist;
             r.shield_pitch -= 0.22 * lift + 0.16 * slash;
         }
-        for (&r.legs, [_]f32{ -1, 1 }, 0..) |*leg, side, i| {
+        for (&r.legs, leg_sides, 0..) |*leg, side, i| {
             const phase = m.gait + @as(f32, @floatFromInt(i)) * 0.5;
             const ph = if (m.forward >= 0) phase else -phase;
             const angles = motion.stride(ph, run);
@@ -242,8 +260,6 @@ pub const Rig = struct {
             const hip = chain.hip;
             const knee = chain.knee;
             const ankle = chain.ankle;
-            const thigh = motion.Motion.thigh_length;
-            const shin_length = motion.Motion.shin_length;
             const ankle_pitch = foot_angle + std.math.lerp(shin, 0.18 * shin + upright_tilt, gait_blend);
             leg.* = .{
                 .hip = hip,
@@ -263,9 +279,7 @@ pub const Rig = struct {
                 leg.ankle.z -= dy * s;
                 leg.ankle = rl.math.vector3Lerp(leg.ankle, v(side * 0.15, sole_drop + climb.rungOffset(side), 0.12), climb.weight);
                 leg.pitch *= 1 - climb.weight;
-                const solved = paper.twoBone(hip, leg.ankle, thigh, shin_length, v(0, 0, 1));
-                leg.knee = solved.middle;
-                leg.ankle = solved.end;
+                leg.reach(leg.ankle, v(0, 0, 1));
             }
         }
         const seat = g.seated();
@@ -283,7 +297,7 @@ pub const Rig = struct {
                 const reachable = melee.fitGrip(shoulder, shaft, r.axis);
                 const support = r.weapon_opacity * (1 - calc.ease(rl.math.vector3Distance(shaft, reachable), 0.02, 0.17));
                 r.hand = rl.math.vector3Lerp(r.hand, reachable, support);
-                r.off_axis = rl.math.vector3Normalize(rl.math.vector3Lerp(r.off_axis, r.axis, support));
+                r.off_axis = blendDirection(r.off_axis, r.axis, support);
             }
         }
         if (r.left_attack) {
@@ -297,7 +311,7 @@ pub const Rig = struct {
             const sip = calc.window(t, 0.26, 0.43, 0.57, 0.79);
             r.grip = rl.math.vector3Lerp(r.grip, v(0.16, 1.39, 0.30), raise);
             const bottle_axis = rl.math.vector3Normalize(v(-0.35 * sip, 1 - 0.9 * sip, -0.8 * sip));
-            r.axis = rl.math.vector3Normalize(rl.math.vector3Lerp(r.mainHandAxis(), bottle_axis, raise));
+            r.axis = blendDirection(r.mainHandAxis(), bottle_axis, raise);
             r.head = .of(r.head.radians() - 0.16 * sip);
             const opacity = calc.window(t, 0, 0.18, 0.78, 1);
             r.flask = .{ .kind = kind, .opacity = opacity };
@@ -319,7 +333,7 @@ pub const Rig = struct {
 
     fn offHandAxis(r: *const Rig) V {
         if (r.weapon == .bow) {
-            return rl.math.vector3Normalize(rl.math.vector3Lerp(Shield.init(r, .left).handle, r.bow_up, r.weapon_opacity));
+            return blendDirection(Shield.init(r, .left).handle, r.bow_up, r.weapon_opacity);
         }
         return if (r.off_weapon == .buckler) Shield.init(r, .left).handle else r.off_axis;
     }
@@ -357,7 +371,7 @@ pub const Rig = struct {
         r.bend = .of(r.bend.radians() + 0.23 * (curl - sit_up) + 0.16 * load * (1 - push));
         r.twist = .of(r.twist.radians() + 0.29 * toward_hand - 0.12 * load * (1 - push));
 
-        for (&r.legs, [_]f32{ -1, 1 }) |*leg, side| {
+        for (&r.legs, leg_sides) |*leg, side| {
             const first = side < 0;
             const gather = if (first) calc.ease(age, 0.34, 0.99) else calc.ease(age, 0.63, 1.30);
             const resting_ankle = if (first) v(-0.18, 0.16, 0.50) else v(0.29, 0.16, 0.23);
@@ -367,9 +381,7 @@ pub const Rig = struct {
             const target = standing.point(add(ankle, v(0, lift, 0)));
             const knee_dir = rl.math.vector3Lerp(v(side * 0.22, 1, 0.19), v(0, 0, 1), @max(load * 0.84, settle));
             const pole = localDelta(r.frame, standing.vector(knee_dir));
-            const solved = paper.twoBone(leg.hip, localDelta(r.frame, target.subtract(r.frame.origin)), motion.Motion.thigh_length, motion.Motion.shin_length, pole);
-            leg.knee = solved.middle;
-            leg.ankle = solved.end;
+            leg.reach(localDelta(r.frame, target.subtract(r.frame.origin)), pole);
             const foot_yaw = Rotation.of(side * 0.40 * (1 - gather));
             const foot_pitch = Rotation.of(-0.11 * (1 - gather) + 0.20 * calc.arch(gather));
             leg.foot = .{
@@ -437,12 +449,9 @@ pub const Rig = struct {
     };
 
     fn sit(r: *Rig, u: f32) void {
-        for (&r.legs, [_]f32{ -1, 1 }, 0..) |*leg, side, k| {
+        for (&r.legs, leg_sides, 0..) |*leg, side, k| {
             const seated = Seat.leg(leg.hip, side, k);
-            const pole = rl.math.vector3Normalize(rl.math.vector3Lerp(v(0, 0, 1), difference(seated.knee, leg.hip), u));
-            const solved = paper.twoBone(leg.hip, rl.math.vector3Lerp(leg.ankle, seated.ankle, u), motion.Motion.thigh_length, motion.Motion.shin_length, pole);
-            leg.knee = solved.middle;
-            leg.ankle = solved.end;
+            leg.reach(rl.math.vector3Lerp(leg.ankle, seated.ankle, u), blendDirection(v(0, 0, 1), difference(seated.knee, leg.hip), u));
             leg.pitch *= 1 - u;
             leg.turn = -side * Seat.toe_turn * u;
         }
@@ -473,7 +482,7 @@ pub const Rig = struct {
         var rest = r;
         rest.wake_hands = null;
         rest.frame = melee.bodyFrame(v(0, r.floor, 0), v(0, 0, 1), 0, 0);
-        for (&rest.legs, [_]f32{ -1, 1 }) |*leg, side| {
+        for (&rest.legs, leg_sides) |*leg, side| {
             const chain = legChain(side, 0, 0, 0);
             leg.* = .{ .hip = chain.hip, .knee = chain.knee, .ankle = chain.ankle, .pitch = 0 };
         }
@@ -535,7 +544,7 @@ pub const Rig = struct {
         const drawn = if (shot) |profile| profile.pull else bow.rest_pull;
         const pull = if (shot != null) calc.ease(t, contact * 0.15, contact * 0.92) * (1 - calc.ease(t, contact, contact + 0.085)) else 0;
         const pitch_aim = v(rl.math.vector3DotProduct(g.bow_direction, r.frame.x), g.bow_direction.y, rl.math.vector3DotProduct(g.bow_direction, r.frame.z));
-        r.bow_forward = rl.math.vector3Normalize(rl.math.vector3Lerp(v(0, -0.24, 1), pitch_aim, raise));
+        r.bow_forward = blendDirection(v(0, -0.24, 1), pitch_aim, raise);
         const across = paper.basis(r.bow_forward, v(0, 1, 0), 0.96);
         const cant = std.math.lerp(0.41, 1.10, seat) * (1 - raise);
         r.bow_up = across.y.scale(@cos(cant)).add(across.x.scale(@sin(cant)));
@@ -545,7 +554,7 @@ pub const Rig = struct {
         const string_grip = r.hand.add(v(0.075, bow.shelf - 0.032, -0.04)).subtract(r.bow_forward.scale(hand_pull));
         const follow = string_grip.add(v(0.29, 0.02, -0.17).scale(if (shot != null) calc.window(t, contact, contact + 0.08, contact + 0.09, 1) else 0));
         r.grip = rl.math.vector3Lerp(r.grip, follow, raise);
-        r.axis = rl.math.vector3Normalize(rl.math.vector3Lerp(r.axis, r.bow_forward, raise));
+        r.axis = blendDirection(r.axis, r.bow_forward, raise);
         if (shot != null) r.nock_opacity = calc.ease(t, 0, contact * 0.52) * (if (g.holdsCharge()) @as(f32, 1) else 1 - calc.ease(t, contact - 0.03, contact));
     }
 
@@ -765,7 +774,7 @@ fn bootRim(leg: Joint, height: f32) [5]V {
 }
 
 fn boots(p: Paper) void {
-    for ([_]f32{ -1, 1 }, p.map.rig.legs) |s, leg| {
+    for (leg_sides, p.map.rig.legs) |s, leg| {
         const sole = bootRim(leg, -sole_drop);
         const upper = bootRim(leg, -0.080);
         const foot = rl.math.vector3Lerp(sole[1], rl.math.vector3Lerp(sole[3], sole[4], 0.5), 0.5);
@@ -845,7 +854,7 @@ fn armAndGlove(p: Paper, grip: V, axis: V, side: f32) void {
     if (p.map.rig.wake_hands) |hands| {
         open = hands.relax;
         const plant = if (side > 0) hands.plant else 0;
-        fingers = rl.math.vector3Normalize(rl.math.vector3Lerp(lower, hands.forward, plant));
+        fingers = blendDirection(lower, hands.forward, plant);
         const flat = rl.math.vector3CrossProduct(hands.up, hands.forward);
         across = paper.orthogonal(rl.math.vector3Lerp(arm.hinge, flat, plant), fingers);
     }
@@ -1391,7 +1400,7 @@ test "sitting cross-legged keeps bones rigid, crosses the shins and keeps boots,
     std.debug.print("seated lowest vertex {d:.3}\n", .{lowest});
     try std.testing.expect(lowest >= -0.003);
     try std.testing.expect(r.legs[0].ankle.x > r.legs[1].ankle.x);
-    for (r.legs, [_]f32{ -1, 1 }) |leg, side| {
+    for (r.legs, leg_sides) |leg, side| {
         const thigh = rl.math.vector3Normalize(difference(leg.knee, leg.hip));
         const shin = rl.math.vector3Normalize(difference(leg.ankle, leg.knee));
         const flexion = std.math.radiansToDegrees(std.math.atan2(thigh.z, -thigh.y));

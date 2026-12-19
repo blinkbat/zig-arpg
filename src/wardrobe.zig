@@ -893,11 +893,7 @@ pub const Material = struct {
     }
 
     fn adjusted(m: Material, rgb: [3]f32) rl.Color {
-        var color: [3]u8 = undefined;
-        for (m.grade(), &color) |row, *out| {
-            const channel_value = row.x * rgb[0] + row.y * rgb[1] + row.z * rgb[2] + row.w;
-            out.* = @import("calc.zig").toByte(channel_value);
-        }
+        const color = gradeBytes(m.grade(), rgb);
         return rl.Color.init(color[0], color[1], color[2], 255);
     }
 
@@ -1079,14 +1075,16 @@ pub const ColorLook = struct {
     }
 
     pub fn apply(look: ColorLook, color: rl.Color) rl.Color {
-        const r = unit(color.r) * look.gain[0];
-        const g = unit(color.g) * look.gain[1];
-        const b = unit(color.b) * look.gain[2];
-        const x, const y, const z = look.grade;
-        const toByte = @import("calc.zig").toByte;
-        return .init(toByte(x.x * r + x.y * g + x.z * b + x.w), toByte(y.x * r + y.y * g + y.z * b + y.w), toByte(z.x * r + z.y * g + z.z * b + z.w), color.a);
+        const graded = gradeBytes(look.grade, .{ unit(color.r) * look.gain[0], unit(color.g) * look.gain[1], unit(color.b) * look.gain[2] });
+        return .init(graded[0], graded[1], graded[2], color.a);
     }
 };
+
+fn gradeBytes(rows: [grade_rows]rl.Vector4, rgb: [3]f32) [grade_rows]u8 {
+    var bytes: [grade_rows]u8 = undefined;
+    for (rows, &bytes) |row, *out| out.* = @import("calc.zig").toByte(row.x * rgb[0] + row.y * rgb[1] + row.z * rgb[2] + row.w);
+    return bytes;
+}
 
 pub const MaterialEdit = union(enum) {
     pattern: Pattern,

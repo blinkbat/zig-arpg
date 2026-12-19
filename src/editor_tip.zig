@@ -1,0 +1,127 @@
+const std = @import("std");
+const rl = @import("raylib");
+const hud = @import("hud.zig");
+const art = @import("hud_art.zig");
+const ui = @import("editor_ui.zig");
+const dialogue = @import("dialog_view.zig");
+const calc = @import("calc.zig");
+
+const delay = 0.36;
+const margin = 8;
+const pad = 10;
+const pitch = 23;
+const size = ui.Size.body;
+
+pub const Hover = struct {
+    pointer: ?rl.Vector2 = null,
+    box: rl.Rectangle = undefined,
+    message: std.BoundedArray(u8, 256) = .{},
+
+    pub fn over(h: *const Hover, box: rl.Rectangle) bool {
+        return rl.checkCollisionPointRec(h.pointer orelse return false, box);
+    }
+
+    pub fn offer(h: *Hover, box: rl.Rectangle, message: ?[]const u8) void {
+        const value = message orelse return;
+        if (value.len == 0 or !h.over(box)) return;
+        h.message = @TypeOf(h.message).fromSlice(value) catch return;
+        std.mem.replaceScalar(u8, h.message.slice(), '\n', ' ');
+        h.box = box;
+    }
+};
+
+pub const Tooltip = struct {
+    target: Hover = .{},
+    elapsed: f32 = 0,
+    alpha: f32 = 0,
+
+    fn advance(t: *Tooltip, hover: *const Hover, dt: f32) void {
+        const same = hover.message.len != 0 and t.target.message.len != 0 and
+            std.meta.eql(hover.box, t.target.box) and std.mem.eql(u8, hover.message.constSlice(), t.target.message.constSlice());
+        if (!same) t.elapsed = 0;
+        if (hover.message.len != 0 and (same or t.alpha == 0)) {
+            if (!same or t.elapsed == 0) t.target = hover.*;
+            t.elapsed += dt;
+        }
+        const step = dt / hud.ui_fade;
+        t.alpha = calc.approach(t.alpha, if (t.elapsed >= delay) 1 else 0, step, step);
+    }
+
+    pub fn draw(t: *Tooltip, hover: *const Hover, view: hud.View, dt: f32) void {
+        t.advance(hover, dt);
+        if (t.alpha == 0) return;
+        _ = view.enter();
+        defer rl.endMode2D();
+        var rows: [8][]const u8 = undefined;
+        const lines = dialogue.wrap(art.data, t.target.message.constSlice(), size, 342, &rows);
+        var buf: dialogue.TextBuffer = undefined;
+        var width: f32 = 0;
+        for (lines) |line| width = @max(width, hud.width(art.data, hud.copyText(&buf, line), size, 0));
+        const bounds = place(view, t.target.box, t.target.pointer.?, @ceil(width) + 2 * pad, pitch * @as(f32, @floatFromInt(lines.len)) + 2 * pad);
+        rl.drawRectangleRec(bounds, art.faded(ui.forest, t.alpha));
+        rl.drawRectangleLinesEx(bounds, 1, art.faded(ui.moss_ink, t.alpha));
+        for (lines, 0..) |line, i| {
+            ui.text(art.data, hud.copyText(&buf, line), bounds.x + pad, bounds.y + pad + pitch * @as(f32, @floatFromInt(i)), size, art.faded(ui.pen, t.alpha));
+        }
+    }
+};
+
+fn place(view: hud.View, row: rl.Rectangle, pointer: rl.Vector2, w: f32, h: f32) rl.Rectangle {
+    const x = std.math.clamp(pointer.x + 14, margin, view.w - w - margin);
+    const below = row.y + row.height + 12;
+    const y = if (below + h + margin <= view.h) below else row.y - h - 8;
+    return .init(x, std.math.clamp(y, margin, view.h - h - margin), w, h);
+}
+
+test "editor tooltip waits on one control, fades both ways and forgets hidden rows" {
+    var tip = Tooltip{};
+    var h = Hover{ .pointer = .init(20, 16) };
+    const row = rl.Rectangle.init(10, 10, 100, 30);
+    h.offer(row, "First");
+    h.offer(.init(10, 50, 100, 30), "Miss");
+    tip.advance(&h, delay - 0.01);
+    try std.testing.expectEqual(@as(f32, 0), tip.alpha);
+    tip.advance(&h, hud.ui_fade / 2);
+    try std.testing.expect(tip.alpha > 0 and tip.alpha < 1);
+    tip.advance(&h, hud.ui_fade);
+    try std.testing.expectEqual(@as(f32, 1), tip.alpha);
+    h.offer(row, "Replacement");
+    tip.advance(&h, hud.ui_fade / 2);
+    try std.testing.expect(tip.alpha > 0 and tip.alpha < 1);
+    try std.testing.expectEqualStrings("First", tip.target.message.constSlice());
+    tip.advance(&.{}, hud.ui_fade);
+    try std.testing.expectEqual(@as(f32, 0), tip.alpha);
+    tip.advance(&h, 0.01);
+    try std.testing.expectEqualStrings("Replacement", tip.target.message.constSlice());
+    try std.testing.expectEqual(@as(f32, 0), tip.alpha);
+}
+
+test "editor tooltip clears the source row and fits both editor scales at window edges" {
+    for ([_]rl.Vector2{ .init(760, 480), .init(1920, 1080) }) |pixels| {
+        for ([_]hud.View{ ui.view(pixels), hud.View.fromPixels(pixels) }) |view| {
+            for ([_]f32{ 0, view.w - 100 }) |x| for ([_]f32{ 0, view.h - 30 }) |y| {
+                const row = rl.Rectangle.init(x, y, 100, 30);
+                const box = place(view, row, .init(x + 98, y + 15), 365, 90);
+                try std.testing.expect(box.x >= margin and box.x + box.width <= view.w - margin);
+                try std.testing.expect(box.y >= margin and box.y + box.height <= view.h - margin);
+                try std.testing.expect(!rl.checkCollisionRecs(row, box));
+            };
+        }
+    }
+}
+
+test "editor tooltip owns temporary text and resets the delay between adjacent controls" {
+    var tip = Tooltip{};
+    var h = Hover{ .pointer = .init(5, 5) };
+    var temporary = "Map\nname".*;
+    h.offer(.init(0, 0, 50, 20), &temporary);
+    @memset(&temporary, 'x');
+    try std.testing.expectEqualStrings("Map name", h.message.constSlice());
+    tip.advance(&h, delay * 0.8);
+    h.pointer = .init(5, 25);
+    h.offer(.init(0, 20, 50, 20), "Map name");
+    tip.advance(&h, delay * 0.8);
+    try std.testing.expectEqual(@as(f32, 0), tip.alpha);
+    tip.advance(&h, delay * 0.3);
+    try std.testing.expect(tip.alpha > 0);
+}

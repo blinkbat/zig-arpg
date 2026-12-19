@@ -228,7 +228,7 @@ pub const Effects = struct {
         return calc.pick(e.random(), range);
     }
 
-    fn claim(items: anytype, cursor: *usize, comptime remaining: fn (@TypeOf(items[0])) f32) usize {
+    fn claim(items: anytype, cursor: *usize) usize {
         var weakest = cursor.*;
         var weakest_left = remaining(items[weakest]);
         for (1..items.len) |k| {
@@ -244,21 +244,13 @@ pub const Effects = struct {
         return weakest;
     }
 
-    fn particleLeft(p: Particle) f32 {
-        return p.life / p.max_life;
-    }
-
-    fn stainLeft(s: Stain) f32 {
-        return s.life;
-    }
-
-    fn rippleLeft(r: Ripple) f32 {
-        return r.life;
+    fn remaining(item: anytype) f32 {
+        return if (@hasField(@TypeOf(item), "max_life")) item.life / item.max_life else item.life;
     }
 
     pub fn ripple(e: *Effects, surface: V, reach: f32, source: Ripple.Source) void {
         const span = Ripple.lifetime * e.between(0.75, 1.3);
-        e.ripples[claim(&e.ripples, &e.next_ripple, rippleLeft)] = .{
+        e.ripples[claim(&e.ripples, &e.next_ripple)] = .{
             .pos = v(surface.x + e.between(-0.08, 0.08), surface.y, surface.z + e.between(-0.08, 0.08)),
             .reach = reach * e.between(0.65, 1.35),
             .life = span,
@@ -269,13 +261,9 @@ pub const Effects = struct {
         };
     }
 
-    fn belchLeft(b: Belch) f32 {
-        return b.life;
-    }
-
     pub fn belch(e: *Effects, surface: V) void {
         const span = e.pick(Belch.swell_time);
-        e.belches[claim(&e.belches, &e.next_belch, belchLeft)] = .{
+        e.belches[claim(&e.belches, &e.next_belch)] = .{
             .pos = surface,
             .size = e.pick(Belch.sizes),
             .life = span,
@@ -305,7 +293,7 @@ pub const Effects = struct {
     }
 
     fn push(e: *Effects, particle: Particle) void {
-        const slot = claim(&e.particles, &e.next_particle, particleLeft);
+        const slot = claim(&e.particles, &e.next_particle);
         e.particles[slot] = particle;
         e.particles[slot].seed = e.between(0, std.math.tau);
     }
@@ -440,7 +428,7 @@ pub const Effects = struct {
         const ground = area.groundMap();
         if (clearance <= 0 or ground.wet(pos.x, pos.z)) return null;
         const level = ground.rise(pos.x, pos.z);
-        const tip = MucusPoint{ .pos = v(pos.x, arena.floor_y + level + stain_lift, pos.z), .side = zero, .time = time };
+        const tip = MucusPoint{ .pos = stainRest(pos, level), .side = zero, .time = time };
         const from = last orelse return tip;
         const distance = calc.distXZ(from.pos, tip.pos);
         if (distance <= arena.touch_eps) return from;
@@ -454,7 +442,7 @@ pub const Effects = struct {
         const radius = 0.5 * distance + @max(calc.lengthXZ(from.side), width);
         if (area.floorClearance(center) < radius or !ground.supportsStain(center.x, center.z, radius, level) or
             ground.submergedSegment(.{ from.pos.x, from.pos.z }, .{ to.pos.x, to.pos.z })) return tip;
-        e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
+        e.stains[claim(&e.stains, &e.next_stain)] = .{
             .fluid = fluid,
             .mark = .mucus,
             .life = Stain.lifetime,
@@ -463,6 +451,10 @@ pub const Effects = struct {
             .streak = .{ .from = from, .to = to },
         };
         return to;
+    }
+
+    fn stainRest(pos: V, level: f32) V {
+        return v(pos.x, arena.floor_y + level + stain_lift, pos.z);
     }
 
     pub fn slamStain(e: *Effects, pos: V, direction: V, size: f32, fluid: Stain.Fluid, area: *arena.Arena) void {
@@ -477,11 +469,11 @@ pub const Effects = struct {
         const level = area.rise(pos.x, pos.z);
         if (area.floorBelow(pos) > arena.floor_y + level) return;
         if (!area.groundMap().supportsStain(pos.x, pos.z, fitted * stretch, level)) return;
-        e.stains[claim(&e.stains, &e.next_stain, stainLeft)] = .{
+        e.stains[claim(&e.stains, &e.next_stain)] = .{
             .fluid = fluid,
             .mark = mark,
             .life = Stain.lifetime,
-            .pos = v(pos.x, arena.floor_y + level + stain_lift, pos.z),
+            .pos = stainRest(pos, level),
             .size = fitted,
             .angle = calc.yawOf(direction) + e.between(-0.3, 0.3),
             .stretch = stretch,
@@ -787,6 +779,6 @@ test "a full pool replaces the particle and stain nearest to gone" {
     try std.testing.expectEqual(Kind.spark, e.particles[37].kind);
     for (&e.stains) |*s| s.life = Stain.lifetime;
     e.stains[12].life = 1;
-    const slot = Effects.claim(&e.stains, &e.next_stain, Effects.stainLeft);
+    const slot = Effects.claim(&e.stains, &e.next_stain);
     try std.testing.expectEqual(@as(usize, 12), slot);
 }

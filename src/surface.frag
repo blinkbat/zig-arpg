@@ -563,6 +563,25 @@ float ofKind(vec2 tuning, bool murk) {
 }
 const vec3 murkScum = vec3(0.70, 0.75, 0.43);
 
+vec3 spillColor(vec3 bank, vec2 outside, bool muddy) {
+    vec4 lower = groundSurface(outside);
+    float foot = floorY + max(cellLevel(lower), cellWater(lower));
+    float lip = floorY + cellWater(groundSurface(2.0 * position.xz - outside));
+    float fall = max(0.0, lip - position.y);
+    float travel = sqrt(0.035 + 2.0 * fall / standardGravity) - time * (muddy ? 0.57 : 0.84);
+    float lane = smoothNoise(position.xz * 4.5);
+    float phase = smoothNoise(position.xz * 8.0 + 5.0);
+    float run = smoothNoise(vec2(lane * 3.0, travel * 5.0 + phase * 1.6));
+    float churn = 1.0 - smoothstep(0.01, 0.05 + 0.19 * run, position.y - foot);
+    float crest = 1.0 - smoothstep(0.0, 0.06 + 0.10 * phase, fall);
+    float bubbles = smoothstep(0.57, 0.86, run);
+    vec3 body = muddy ? mix(vec3(0.22, 0.29, 0.17), vec3(0.39, 0.48, 0.25), lane)
+                      : mix(deepWater, shallowWater, 0.14 + 0.45 * lane + 0.41 * run);
+    vec3 sheet = mix(bank, body, muddy ? 0.70 : 0.58);
+    vec3 froth = muddy ? murkScum : mix(foamColor, vec3(0.73, 0.84, 0.83), 0.68);
+    return mix(sheet, froth, max(max(0.58 * churn, 0.20 * crest), bubbles * 0.32));
+}
+
 vec3 keepMurkGreen(vec3 color, float opacity) {
     float luma = dot(color, gradeLuma);
     vec2 redBlue = min(color.rb, luma * vec2(0.93, 0.74));
@@ -758,7 +777,8 @@ float submergedBy(bool bed, vec2 at) {
     return bed && !groundFlat ? floorY + cellWater(groundSurface(at)) - position.y : 0.0;
 }
 
-float rimDistance(vec2 p, float depth) {
+float rimDistance(vec2 p, float depth, out float impact) {
+    impact = groundCell;
     ivec2 c = groundCellOf(p);
     float nearest = min(groundCell, depth);
     for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) {
@@ -768,6 +788,7 @@ float rimDistance(vec2 p, float depth) {
         if (boxDist >= nearest) continue;
         vec4 k = groundCellData(m);
         bool wet = wetCell(k);
+        if (wet && floorY + cellWater(k) > position.y + 0.01) impact = min(impact, boxDist);
         float dist = wet ? groundCell : boxDist;
         vec2 slopes = cellSlope(k);
         if (wet && !hasCorners(k) && any(notEqual(slopes, vec2(0.0)))) {
@@ -1002,15 +1023,15 @@ vec4 locationLight(vec2 point, bool sightOnly) {
     int nextBase = 0;
     for (int i = 0; i < locationCount; ++i) {
         int base = nextBase;
-        vec3 shape = texelFetch(mapData, ivec2(base + 2, locationRow), 0).xyz;
+        vec3 shape = texelFetch(mapData, ivec2(base + locationShape, locationRow), 0).xyz;
         int count = int(shape.y);
         nextBase = base + locationStride + (count + 1) / 2;
         if (sightOnly && shape.z == 0.0) continue;
-        vec4 box = texelFetch(mapData, ivec2(base, locationRow), 0);
+        vec4 box = texelFetch(mapData, ivec2(base + locationBounds, locationRow), 0);
         vec2 d = abs(point - box.xy) * box.zw;
         float edge = max(d.x, d.y);
         if (edge >= 1.0) continue;
-        vec4 tint = texelFetch(mapData, ivec2(base + 1, locationRow), 0);
+        vec4 tint = texelFetch(mapData, ivec2(base + locationTint, locationRow), 0);
         if (count > 0) {
             vec2 p = (point - box.xy) * box.zw;
             vec4 pair = texelFetch(mapData, ivec2(nextBase - 1, locationRow), 0);
@@ -1079,6 +1100,7 @@ void shade() {
     }
     bool landform = terrainPass && paperUV.x == 0.0 && paperUV.y < groundTag + landTagTolerance;
     bool cliff = landform && landTagged(cliffTag);
+    bool spill = landform && (landTagged(spillTag) || landTagged(murkSpillTag));
     bool murkwater = landform && landTagged(murkwaterTag);
     bool water = murkwater || (landform && landTagged(waterTag));
     if (landform) uv = vec2(0.0);
@@ -1086,7 +1108,7 @@ void shade() {
     vec2 grain = grainUV(uv, band);
     vec2 grainDx = dFdx(grain), grainDy = dFdy(grain);
     // A stone's alpha carries its cut (wardrobe.Fitting.solidAlpha); stone is always opaque.
-    int material = stone ? stoneMaterial(pigment.a) : (cliff ? cliffPart : (landform ? -1 : bandMaterial(band)));
+    int material = stone ? stoneMaterial(pigment.a) : (cliff || spill ? cliffPart : (landform ? -1 : bandMaterial(band)));
     int part = materialPart(material);
     bool bakedPattern = hasSurfaceMaterialAnchor(anchor.z);
     vec4 patternUV = patternFootprint(part, band, uv, position, facet, vec3(anchor.xy, float(bakedPattern)));
@@ -1111,10 +1133,10 @@ void shade() {
         float y = position.y - floorY;
         if (!wetCell(bed) || y >= cellWater(bed) || y <= cellLevel(bed)) discard;
     }
-    float depth = 0.0, shore = 0.0, shoreWidth = 0.0;
+    float depth = 0.0, shore = 0.0, shoreWidth = 0.0, impact = groundCell;
     if (water) {
         depth = max(position.y - floorY - groundRise(position.xz), 0.0);
-        shore = rimDistance(position.xz, depth);
+        shore = rimDistance(position.xz, depth, impact);
         shoreWidth = fwidth(shore);
     }
     bool plant = terrainPass && !wallFog && !stone && !landform && part >= 0 && partPlant(part);
@@ -1140,7 +1162,7 @@ void shade() {
         overStone = plantFogPoint(position, fogEye, fogAt);
     }
     // A cliff face takes its visibility from just outside the bank.
-    if (cliff) {
+    if (cliff || spill) {
         vec3 outward = dot(n, towardEye) < 0.0 ? -n : n;
         if (dot(outward.xz, outward.xz) > 0.01) fogAt += normalize(outward.xz) * 0.03;
     }
@@ -1245,6 +1267,7 @@ void shade() {
     if (!ground) finish = materialFinish(material);
     discardSacBack(part);
     base = partMaterial(base, material, part, patternUV, position, n, stone ? stoneSample : bandLocal(uv, band));
+    if (spill) base = spillColor(base, fogAt, landTagged(murkSpillTag));
     if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
     if (boulderOpacity > 0.0) ditherCoverage(boulderOpacity);
     if (actorDither) ditherCoverage(pigment.a * (terrainPass ? 1.0 : sight));
@@ -1286,6 +1309,12 @@ void shade() {
         float width = max(shoreWidth, 0.012);
         foam = 0.38 * smoothstep(0.28, 0.84, swell) * (1.0 - smoothstep(0.008, 0.008 + width, abs(shore - lap)));
         foam = max(max(foam, shoreRipples(p, shore, shoreWidth, swell)), wake.z);
+        if (impact < groundCell) {
+            float spray = smoothNoise(p * 5.0 + vec2(0.0, impact * 3.0 - time * 1.3));
+            float reach = 0.06 + 0.23 * spray;
+            float surge = 1.0 - smoothstep(0.0, reach, impact);
+            foam = max(foam, surge * (0.32 + 0.30 * spray));
+        }
         float full = murkwater ? mix(murkOpacity, murkPatchOpacity, murkiness) : waterOpacity();
         full *= mix(ofKind(shoreOpacity, murkwater), 1.0, margin);
         alpha = 1.0 - pow(1.0 - min(full, 0.999), pow(thickness / pondDepth, ofKind(thinning, murkwater)));
@@ -1333,7 +1362,7 @@ void shade() {
         vec3 fire = source.xyz - position;
         glints += waterGlint(normalize(fire), n, reflected, fireColor * fireStrength(fire, power));
     }
-    vec3 albedo = pow(base * (water ? 1.0 : 0.50 + 0.50 * paperGrain(texture0, grain, grainDx, grainDy)), vec3(displayGamma));
+    vec3 albedo = pow(base * (water || spill ? 1.0 : 0.50 + 0.50 * paperGrain(texture0, grain, grainDx, grainDy)), vec3(displayGamma));
     albedo = mix(albedo, vec3(dot(albedo, gradeLuma)), 0.20 * overcast);
     vec3 linear = albedo * max(lighting, 0.0);
     if (lightning.w > 0.0 && !water && (ground || cliff || stone) && submerged <= 0.0) {

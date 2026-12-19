@@ -31,6 +31,7 @@ const MapRow = lighting_map.MapRow;
 const bin_tiles = lighting_map.bin_tiles;
 const BinTable = lighting_map.BinTable;
 const binTile = lighting_map.binTile;
+const binnedAt = lighting_map.binnedAt;
 const mapRow = lighting_map.mapRow;
 const GroundPlane = lighting_map.GroundPlane;
 const GroundRows = lighting_map.GroundRows;
@@ -143,8 +144,12 @@ const Grove = grove_mesh.Mesh;
 // Coarse whole-texel snap in light space, so static shadow edges hold still and cached casters survive short pans.
 const sun_snap_texels = 89;
 const sun_steps = 8192;
+fn sunBasis(direction: V) paper.Basis {
+    return paper.basis(direction, v(0, 1, 0), null);
+}
+
 fn sunTarget(direction: V, focus: V) V {
-    const frame = paper.basis(direction, v(0, 1, 0), null);
+    const frame = sunBasis(direction);
     const right = frame.x;
     const up = frame.y;
     const step: f32 = sun_snap_texels * sun_extent / @as(f32, sun_size);
@@ -300,6 +305,11 @@ fn lampProjection() rl.Matrix {
     return rl.math.matrixPerspective(lamp_fov, 1, lamp_near, lamp_far);
 }
 
+fn hexRgb(hex: u24) [3]f32 {
+    const color = wardrobe.hexColor(hex, 255);
+    return .{ calc.fromByte(color.r), calc.fromByte(color.g), calc.fromByte(color.b) };
+}
+
 fn lampReaches(lamp: V, pos: V, radius: f32) bool {
     const delta = pos.subtract(lamp);
     return @max(@abs(delta.x), @abs(delta.y), @abs(delta.z)) <= lamp_far + radius;
@@ -336,11 +346,10 @@ const surface_fragment = blk: {
         std.fmt.comptimePrint("const float sightSourceRadius = {d}, groundFeather = {d}, featherRatio = {d}, featherCap = {d}, dayReach = {d}, lanternReach = {d}, blindReach = {d}, fireReach = {d}, falloffFraction = {d}, murkReach = {d};\n", .{
             arena.visibility.sight_source_radius, arena.visibility.ground_feather, arena.visibility.feather_ratio, arena.visibility.feather_cap, vision.day_radius, vision.lantern_radius, vision.blind_radius, vision.fire_reach, vision.falloff_fraction, vision.murk_reach,
         });
-    const deep_water = wardrobe.hexColor(ground_art.deep_water, 255);
-    const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, groundTag = {d}, cliffTag = {d}, waterTag = {d}, murkwaterTag = {d}, landTagTolerance = {d};\n", .{
-        atlas_columns, arena.floor_y, ground_art.ground_tag, ground_art.cliff_tag, ground_art.water_tag, ground_art.murkwater_tag, ground_art.land_tag_tolerance,
+    const layout = std.fmt.comptimePrint("#define ATLAS_COLUMNS {d}\nconst float floorY = {d}, groundTag = {d}, cliffTag = {d}, waterTag = {d}, murkwaterTag = {d}, spillTag = {d}, murkSpillTag = {d}, landTagTolerance = {d};\n", .{
+        atlas_columns, arena.floor_y, ground_art.ground_tag, ground_art.cliff_tag, ground_art.water_tag, ground_art.murkwater_tag, ground_art.spill_tag, ground_art.murk_spill_tag, ground_art.land_tag_tolerance,
     }) ++ std.fmt.comptimePrint("const vec3 deepWater = {s}, shallowWater = {s}, foamColor = {s};\n", .{
-        render_target.glslVec([3]f32{ calc.fromByte(deep_water.r), calc.fromByte(deep_water.g), calc.fromByte(deep_water.b) }),
+        render_target.glslVec(hexRgb(ground_art.deep_water)),
         render_target.glslVec(ground_art.shallow_water),
         render_target.glslVec(ground_art.water_foam),
     }) ++ stone_art.stone_uv_glsl ++ cube_glsl;
@@ -350,7 +359,7 @@ const surface_fragment = blk: {
     });
     const lighting_constants = std.fmt.comptimePrint(
         \\const int pickupLightRow = {d}, crystalLightRow = {d}, fireflyLightRow = {d}, glowLightRow = {d}, wakeRow = {d};
-        \\const int locationRow = {d}, locationStride = {d};
+        \\const int locationRow = {d}, locationStride = {d}, locationBounds = {d}, locationTint = {d}, locationShape = {d};
         \\const float itemReach = {d};
         \\const vec3 itemColor = {s};
         \\const float crystalReach = {d}, crystalIdle = {d}, crystalPower = {d};
@@ -366,11 +375,11 @@ const surface_fragment = blk: {
         \\
     , .{
         @intFromEnum(MapRow.pickup_light), @intFromEnum(MapRow.crystal_light), @intFromEnum(MapRow.firefly_light), @intFromEnum(MapRow.glow_light), @intFromEnum(MapRow.wake),
-        @intFromEnum(MapRow.location_light), LocationLights.stride,
+        @intFromEnum(MapRow.location_light), LocationLights.stride, texelOf(LocationLights.Header, "bounds"), texelOf(LocationLights.Header, "tint"), texelOf(LocationLights.Header, "shape"),
         pickup_light_reach, render_target.glslVec(pickup_light_color),
         crystal_model.light_reach, crystal_model.idle_light, crystal_model.light_power, render_target.glslVec(crystal_model.light_color),
         firefly.light_radius, firefly.light_power, render_target.glslVec(firefly.light_color),
-        WakeRing.stride, GlowLight.stride, GlowLight.texel("at"), GlowLight.texel("tint"), wake_sheet, render_target.glslVec(fx.Ripple.lobes),
+        WakeRing.stride, GlowLight.stride, texelOf(GlowLight, "at"), texelOf(GlowLight, "tint"), wake_sheet, render_target.glslVec(fx.Ripple.lobes),
         sun_far - sun_near, sun_extent, fire_range, vision.span, lamp_near, lamp_far,
     }) ++ render_target.glslChannels(WakeRing, "wake");
     const ground_glsl = std.fmt.comptimePrint(
@@ -610,7 +619,7 @@ pub const Renderer = struct {
     }
 
     fn uploadMapRow(r: *const Renderer, row: MapRow, texels: anytype) void {
-        comptime std.debug.assert(@sizeOf(std.meta.Elem(@TypeOf(texels))) == @sizeOf(rl.Vector4));
+        comptime std.debug.assert(texelStride(std.meta.Elem(@TypeOf(texels))) == 1);
         if (texels.len == 0) return;
         const data = r.map_data.?;
         std.debug.assert(texels.len <= data.width);
@@ -1205,8 +1214,7 @@ pub const Renderer = struct {
         gl.rlEnableFramebuffer(scene);
         gl.rlScissor(region.x, region.y, region.width, region.height);
         rl.beginShaderMode(r.composite);
-        const active: i32 = @intCast(count);
-        r.layer_uniforms.put(r.composite, .layerCount, active);
+        r.layer_uniforms.put(r.composite, .layerCount, count);
         r.layer_uniforms.putArray(r.composite, .@"opacity[0]", opacities[0..count]);
         r.layer_uniforms.putArray(r.composite, .@"bounds[0]", limits[0..count]);
         for (r.layers[0..count], 0..) |optional, i| {
@@ -1228,7 +1236,7 @@ pub const Renderer = struct {
                 const clip = foe_layers.overlapBounds(rectangles[0..count]).?;
                 gl.rlScissor(clip.x, clip.y, clip.width, clip.height);
             }
-            r.layer_uniforms.put(r.composite, .rank, @as(i32, @intCast(i)));
+            r.layer_uniforms.put(r.composite, .rank, i);
             drawCompositeTriangle();
         }
         gl.rlEnableDepthMask();
@@ -1343,7 +1351,7 @@ pub const Renderer = struct {
                 .right = render_target.cameraBasis(camera).right,
                 .half_width = 0.5 * camera.fovy * render_target.windowAspect(),
                 .sun = sunTarget(shadow_direction, focus),
-                .sun_right = paper.basis(shadow_direction, v(0, 1, 0), null).x,
+                .sun_right = sunBasis(shadow_direction).x,
                 .lamp = if (actors.rig.lantern) held else null,
             };
             view.trim(actors);
@@ -1370,7 +1378,7 @@ pub const Renderer = struct {
                 r.set(.sunlightVP, light_matrix);
                 r.setAtmosphere(air, flash, if (outdoors) sky.landing() else .{}, overcast);
                 r.set(.lantern, held);
-                r.set(.lanternEnabled, @as(i32, @intFromBool(g.traveler.lantern)));
+                r.set(.lanternEnabled, g.traveler.lantern);
                 r.set(.eye, camera.position);
                 r.set(.time, fx_time);
                 r.set(.sceneryTime, scenery_time);
@@ -1421,7 +1429,7 @@ pub const Renderer = struct {
                 }
                 r.setPlacedLights(&lights, wakeRings(&g.fx, &g.vision, fade));
                 const pools = LocationLights.gather(locations, vision.hourOf(clock), light_view, f.props.ground);
-                r.set(.locationCount, @as(i32, @intCast(pools.count)));
+                r.set(.locationCount, pools.count);
                 r.uploadMapRow(.location_light, pools.data.constSlice());
                 const fireflies = r.gatherFireflies(&f, vision.hourOf(clock), light_view);
                 try r.figures.buildFish(g, fade, f.screen);
@@ -1491,7 +1499,7 @@ pub const Renderer = struct {
     fn setFoliage(r: *Renderer, g: *const Game, actors: *const art.Actors, outdoors: bool, overcast: f32) void {
         const treads = if (r.scene == null) r.tracks.gather(g, actors) else foliage.Treads{};
         r.set(.breeze, foliage.breeze(outdoors, overcast));
-        r.set(.treadCount, @as(i32, @intCast(treads.list.len)));
+        r.set(.treadCount, treads.list.len);
         r.set(.treadArea, treads.area());
         r.uniforms.putArray(r.surface, .@"treads[0]", shaderPairs(treads.list.constSlice()));
     }
@@ -1616,19 +1624,19 @@ pub const Renderer = struct {
     };
 
     fn setPlacedLights(r: *Renderer, lights: *const PlacedLights, wakes: Wakes) void {
-        r.set(.itemCount, @as(i32, @intCast(lights.pickups.len)));
+        r.set(.itemCount, lights.pickups.len);
         if (lightBounds(lights.pickups.constSlice(), pickup_light_reach)) |bounds| {
             r.set(.itemBounds, bounds);
             r.uploadMapRow(.pickup_light, lights.pickups.constSlice());
         }
-        r.set(.crystalCount, @as(i32, @intCast(lights.crystal_lights.len)));
+        r.set(.crystalCount, lights.crystal_lights.len);
         r.uploadMapRow(.crystal_light, lights.crystal_lights.constSlice());
-        r.set(.glowCount, @as(i32, @intCast(lights.glows.len)));
+        r.set(.glowCount, lights.glows.len);
         if (lightBounds(lights.glows.constSlice(), null)) |bounds| {
             r.set(.glowBounds, bounds);
             r.uploadMapRow(.glow_light, shaderPairs(lights.glows.constSlice()));
         }
-        r.set(.wakeCount, @as(i32, @intCast(wakes.len)));
+        r.set(.wakeCount, wakes.len);
         r.uploadMapRow(.wake, shaderPairs(wakes.constSlice()));
     }
 
@@ -1640,7 +1648,7 @@ pub const Renderer = struct {
             .blindness = g.vision.blindness,
         } else null;
         const fireflies = firefly.gather(groups, observer, g.time, hour, f.area, view);
-        r.set(.fireflyCount, @as(i32, @intCast(fireflies.len)));
+        r.set(.fireflyCount, fireflies.len);
         if (lightBounds(fireflies.constSlice(), firefly.light_radius)) |bounds| {
             r.set(.fireflyBounds, bounds);
             r.uploadMapRow(.firefly_light, fireflies.constSlice());
@@ -1929,8 +1937,16 @@ const crystal_light_capacity = game.crystal_capacity + regal_light_capacity;
 // The fading bud and the growing one.
 const bud_light_capacity = 2;
 const regal_light_power: f32 = 0.55;
+fn texelStride(comptime T: type) comptime_int {
+    return @divExact(@sizeOf(T), @sizeOf(rl.Vector4));
+}
+
+fn texelOf(comptime T: type, comptime field: []const u8) comptime_int {
+    return @divExact(@offsetOf(T, field), @sizeOf(rl.Vector4));
+}
+
 fn shaderPairs(records: anytype) []const rl.Vector4 {
-    comptime std.debug.assert(@sizeOf(std.meta.Elem(@TypeOf(records))) == 2 * @sizeOf(rl.Vector4));
+    comptime std.debug.assert(texelStride(std.meta.Elem(@TypeOf(records))) == 2);
     return std.mem.bytesAsSlice(rl.Vector4, std.mem.sliceAsBytes(records));
 }
 
@@ -1968,7 +1984,8 @@ test "surface light bounds enclose fixed, shadowed and unshadowed radii in world
 }
 
 const LocationLights = struct {
-    const stride = 3;
+    const Header = extern struct { bounds: rl.Vector4, tint: rl.Vector4, shape: rl.Vector4 };
+    const stride = texelStride(Header);
     const max_pairs = (world.area_map.max_path_points + 1) / 2;
     data: std.BoundedArray(rl.Vector4, arena.PlacementCap.locations.drawn() * (stride + max_pairs)) = .{},
     count: usize = 0,
@@ -1988,13 +2005,16 @@ const LocationLights = struct {
             const height = @max(ground.highest - light.pos.y, light.pos.y - ground.lowest) + 8;
             const radius = v(light.half_w, height, light.half_d).length();
             if (!view.seesSphere(light.pos, radius)) continue;
-            const color = wardrobe.hexColor(light.tint, 255);
-            const rgb = v(calc.fromByte(color.r), calc.fromByte(color.g), calc.fromByte(color.b));
+            const color = hexRgb(light.tint);
+            const rgb = v(color[0], color[1], color[2]);
             const tint = rgb.multiply(rgb).scale(strength);
-            result.data.appendAssumeCapacity(.init(light.pos.x, light.pos.z, 1 / light.half_w, 1 / light.half_d));
-            result.data.appendAssumeCapacity(.init(tint.x, tint.y, tint.z, light.fade));
             const path = light.path.constSlice();
-            result.data.appendAssumeCapacity(.init(light.roundness, @floatFromInt(path.len), if (light.extends_sight) weight else 0, 0));
+            const header = Header{
+                .bounds = .init(light.pos.x, light.pos.z, 1 / light.half_w, 1 / light.half_d),
+                .tint = .init(tint.x, tint.y, tint.z, light.fade),
+                .shape = .init(light.roundness, @floatFromInt(path.len), if (light.extends_sight) weight else 0, 0),
+            };
+            result.data.appendSliceAssumeCapacity(std.mem.bytesAsSlice(rl.Vector4, std.mem.asBytes(&header)));
             var i: usize = 0;
             while (i < path.len) : (i += 2) {
                 const a = path[i];
@@ -2062,17 +2082,13 @@ const GlowLight = extern struct {
     at: rl.Vector4,
     tint: rl.Vector4,
 
-    const stride = @divExact(@sizeOf(GlowLight), @sizeOf(rl.Vector4));
-
-    fn texel(comptime field: []const u8) comptime_int {
-        return @divExact(@offsetOf(GlowLight, field), @sizeOf(rl.Vector4));
-    }
+    const stride = texelStride(GlowLight);
 
     fn of(glow: mother_lantern.Glow, opacity: f32) GlowLight {
-        const color = wardrobe.hexColor(glow.color, 255);
+        const color = hexRgb(glow.color);
         return .{
             .at = .init(glow.at.x, glow.at.y, glow.at.z, glow.power * opacity),
-            .tint = .init(calc.fromByte(color.r), calc.fromByte(color.g), calc.fromByte(color.b), if (glow.casts) -glow.reach else glow.reach),
+            .tint = .init(color[0], color[1], color[2], if (glow.casts) -glow.reach else glow.reach),
         };
     }
 };
@@ -2091,7 +2107,7 @@ const WakeRing = extern struct {
     footstep: f32,
     pad1: f32 = 0,
 
-    const stride = @divExact(@sizeOf(WakeRing), @sizeOf(rl.Vector4));
+    const stride = texelStride(WakeRing);
 };
 const Wakes = std.BoundedArray(WakeRing, fx.Effects.ripple_capacity);
 
@@ -2432,7 +2448,7 @@ test "editor crystals keep light spill, reflections and nearby crowns independen
     const kept = [_]rl.Vector4{ all[1], all[2], all[3], all[5] };
     const screen = OrthoProjection.init(rl.math.matrixOrtho(-5, 5, -16, 3, -16, 16));
     var water = ground_art.VisibleWater{};
-    water.levels.set(terrain.levelIndex(0) + terrain.level_count);
+    water.levels.set(ground_art.waterPlane(0, true));
     lights.cullCrystals(.{ .screen = &screen, .reflections = &water });
     try std.testing.expectEqualSlices(rl.Vector4, &kept, lights.crystal_lights.constSlice());
     try std.testing.expectEqual(@as(usize, 1), lights.crystals.len);
@@ -2580,14 +2596,6 @@ test "every stone a plant's trace crosses is binned in a tile the trace covers" 
             }
         }
     }
-}
-
-fn binnedAt(texels: [][4]f32, width: usize, table: BinTable, tx: usize, tz: usize) []const f32 {
-    const binned = lighting_map.binnedTexels(texels, width);
-    const run = lighting_map.binTable(binned, table)[2 * (tz * bin_tiles + tx) ..];
-    const start: usize = @intFromFloat(run[0]);
-    const count: usize = @intFromFloat(run[1]);
-    return lighting_map.binEntries(binned)[start..][0..count];
 }
 
 test "every fire that can light or reveal a point is binned in that point's tile" {

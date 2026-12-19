@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const Foe = @import("foe.zig").Foe;
+const fixture = @import("game_fixture.zig");
 const foliage = @import("foliage.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
@@ -254,9 +255,9 @@ pub fn drawRecovery(fade: Fade, time: f32, hero: V, opacity: f32, color: rl.Colo
 }
 
 test "a bud clears the far end of a buried centipede and hatching larvae" {
-    var map = try world.parse(@import("game_fixture.zig").burrow_yard);
+    var map = try world.parse(fixture.burrow_yard);
     defer map.deinit();
-    const area = try @import("game_fixture.zig").loadedArena(&map);
+    const area = try fixture.loadedArena(&map);
     defer area.destroy();
     var worm = Foe.fromSpawn(area.spawns()[0]);
     worm.initMotion(area);

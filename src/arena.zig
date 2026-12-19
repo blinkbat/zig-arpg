@@ -776,6 +776,10 @@ pub const Arena = struct {
         return &self.grounds[self.current_ground];
     }
 
+    fn currentGround(self: *Arena) *terrain.Ground {
+        return &self.grounds[self.current_ground];
+    }
+
     pub fn bridges(self: *const Arena) []const bridge.Span {
         return self.loaded_layout.bridges.constSlice();
     }
@@ -876,13 +880,13 @@ pub const Arena = struct {
     }
 
     pub fn dropLadder(self: *Arena, i: usize) void {
-        const ladder = &self.grounds[self.current_ground].ladders.slice()[i];
+        const ladder = &self.currentGround().ladders.slice()[i];
         if (ladder.droppable()) ladder.drop = 0;
     }
 
     pub fn advanceLadders(self: *Arena, dt: f32) bool {
         var landed = false;
-        for (self.grounds[self.current_ground].ladders.slice()) |*ladder| landed = ladder.advance(dt) or landed;
+        for (self.currentGround().ladders.slice()) |*ladder| landed = ladder.advance(dt) or landed;
         if (landed) self.refreshLadders();
         return landed;
     }
@@ -897,7 +901,7 @@ pub const Arena = struct {
 
     pub fn resetLadders(self: *Arena) void {
         var changed = false;
-        for (self.grounds[self.current_ground].ladders.slice()) |*ladder| {
+        for (self.currentGround().ladders.slice()) |*ladder| {
             changed = changed or ladder.drop != null;
             ladder.drop = null;
         }
@@ -1045,7 +1049,7 @@ pub const Arena = struct {
     }
 
     fn refreshLadders(self: *Arena) void {
-        const changed = self.grounds[self.current_ground].closeLadders(@as(*const Layout, self.loaded_layout), clearOfProps);
+        const changed = closeLadders(self.currentGround(), self.loaded_layout);
         if (changed) self.navigation.invalidateTerrain();
     }
 
@@ -1301,7 +1305,7 @@ pub const Arena = struct {
             }
         }
         if (progress.boulders.len != 0 or progress.bridges.len != 0 or progress.gates.len != 0 or progress.ladders.len != 0) {
-            _ = ground.closeLadders(@as(*const Layout, staged), clearOfProps);
+            _ = closeLadders(ground, staged);
         }
     }
 
@@ -1358,9 +1362,9 @@ pub const Arena = struct {
     }
 
     pub fn refreshEditorLayout(self: *Arena, w: *const world.World, cuts_state: CutState) !bool {
-        const ground = &self.grounds[self.current_ground];
+        const ground = self.currentGround();
         try self.stageLayout(w, ground, &self.loaded_layout.cuts, self.trunk_recipes, cuts_state);
-        _ = ground.closeLadders(@as(*const Layout, self.staging), clearOfProps);
+        _ = closeLadders(ground, self.staging);
         const same_map_geometry = self.staging.sameStoneGeometry(self.loaded_layout);
         self.activateLayout(.{});
         return same_map_geometry;
@@ -1378,7 +1382,7 @@ pub const Arena = struct {
         const ground = self.stagingGround();
         if (built) |surface| ground.copySurface(surface) else ground.buildSurface(w);
         try self.stageLayout(w, ground, retained, recipes, cuts_state);
-        _ = ground.closeLadders(@as(*const Layout, self.staging), clearOfProps);
+        _ = closeLadders(ground, self.staging);
     }
 
     fn stageLayout(self: *Arena, w: *const world.World, ground: *const terrain.Ground, retained: *const wardrobe.Cuts, recipes: Recipes, cuts_state: CutState) !void {
@@ -1995,6 +1999,10 @@ fn avoidProps(c: *const Layout, ground: *const terrain.Ground, point: V, from: V
 
 fn clearOfProps(c: *const Layout, ground: *const terrain.Ground, p: V) bool {
     return clearOfPropsAbove(c, ground, p, null, actor_radius);
+}
+
+fn closeLadders(ground: *terrain.Ground, layout: *const Layout) bool {
+    return ground.closeLadders(layout, clearOfProps);
 }
 
 fn fitsIn(c: *const Layout, ground: *const terrain.Ground, p: V, radius: f32, passage: ?usize) bool {
@@ -2706,16 +2714,17 @@ test "a ladder needs room to step off on the floor before a body can mount or ro
 test "a landed boulder closes a ladder and a climber returns to its clear end" {
     var map = world.World{};
     defer map.deinit();
-    terrain.paint(&map, 0, 6, -4, 4, 1);
-    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90 });
+    const fixture = @import("game_fixture.zig");
+    const z = fixture.cliff_ladder.z;
+    _ = try fixture.ladderCliff(&map, false);
     _ = try map.add(.{ .kind = .location, .x = -3, .z = 0, .shape = .{ .w = 1, .d = 1 }, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = terrain.Ladder.top_standoff, .z = 0.25, .scale = 0.5, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = -terrain.Ladder.foot_standoff, .z = 0.25, .scale = 0.5, .location_name = world.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = terrain.Ladder.top_standoff, .z = z, .scale = 0.5, .location_name = world.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = -terrain.Ladder.foot_standoff, .z = z, .scale = 0.5, .location_name = world.boundedName("collapse") });
     const area = try Arena.create();
     defer area.destroy();
     try area.load(&map);
     const heading = v(1, 0, 0);
-    const from = v(-terrain.Ladder.foot_standoff, 0, 0.25);
+    const from = v(-terrain.Ladder.foot_standoff, 0, z);
     var climb = area.ladderStart(from, heading).?;
     var pos = from;
     var face = heading;
@@ -2740,16 +2749,16 @@ test "a landed boulder closes a ladder and a climber returns to its clear end" {
 test "a raised ladder drops from its top, then carries climbers and routes and stays down on return" {
     var map = world.World{};
     defer map.deinit();
-    terrain.paint(&map, 0, 6, -4, 4, 1);
-    const placed = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90, .raised = true });
+    const fixture = @import("game_fixture.zig");
+    const placed = try fixture.ladderCliff(&map, true);
     const area = try Arena.create();
     defer area.destroy();
     try area.load(&map);
     const ladder = area.groundMap().ladders.constSlice()[0];
     const foot = ladder.endpoint(.foot);
     const top = ladder.endpoint(.top);
-    const below = v(-3, 0, 0.25);
-    const above = v(3, terrain.step, 0.25);
+    const below = v(-3, 0, fixture.cliff_ladder.z);
+    const above = v(3, terrain.step, fixture.cliff_ladder.z);
     try std.testing.expectEqual(placed, ladder.id);
     try std.testing.expectEqual(terrain.Ladder.hang_rise, ladder.hang());
     try std.testing.expect(area.ladderReach(foot) == null and area.ladderReach(top) == null);
@@ -2760,10 +2769,10 @@ test "a raised ladder drops from its top, then carries climbers and routes and s
     area.dropLadder(0);
     try std.testing.expect(area.ladderToDrop(top) == null);
     try std.testing.expect(!area.advanceLadders(terrain.Ladder.drop_time / 2));
-    try std.testing.expectApproxEqAbs(terrain.Ladder.hang_rise * 0.75, area.groundMap().ladders.get(0).hang(), 1e-5);
+    try std.testing.expectApproxEqAbs(terrain.Ladder.hang_rise * 0.75, area.groundMap().ladders.constSlice()[0].hang(), 1e-5);
     try std.testing.expect(area.ladderReach(foot) == null);
     try std.testing.expect(area.advanceLadders(terrain.Ladder.drop_time / 2));
-    try std.testing.expectEqual(@as(f32, 0), area.groundMap().ladders.get(0).hang());
+    try std.testing.expectEqual(@as(f32, 0), area.groundMap().ladders.constSlice()[0].hang());
     try std.testing.expect(area.ladderReach(foot) != null and area.ladderReach(top) != null);
     try std.testing.expect(!std.meta.eql(below, area.pursuitTarget(below, above, true, null)));
 

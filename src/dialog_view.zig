@@ -6,6 +6,7 @@ const controls = @import("controls.zig");
 const script = @import("script.zig");
 const sim = @import("game.zig");
 const world = @import("world.zig");
+const render_target = @import("render_target.zig");
 const Viewer = @import("hero_view.zig").Viewer;
 const Looks = @import("wardrobe.zig").Looks;
 const R = rl.Rectangle.init;
@@ -21,12 +22,13 @@ const visible_rows = 5;
 const line_height = 25;
 const fade_time: f32 = 0.17;
 
+const choice_gap = "  ";
 const choice_prefix = blk: {
     var glyphs: [script.Choices.max][:0]const u8 = undefined;
     var max_len: usize = 0;
     for (controls.DialogueInput.choice_keys, &glyphs) |key, *glyph| {
         glyph.* = controls.keyGlyph(key);
-        max_len = @max(max_len, glyph.len + 2);
+        max_len = @max(max_len, glyph.len + choice_gap.len);
     }
     break :blk .{ .glyphs = glyphs, .max_len = max_len };
 };
@@ -197,7 +199,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
         const box = l.option(i);
         rl.drawRectangleRec(box, (if (hit) C(87, 76, 48, 255) else C(48, 54, 49, 255)).fade(alpha));
         const text = if (options.len == 0) (if (line.next == 0) "End" else "Continue") else if (options[i].text.items().len == 0) "Untitled choice" else options[i].text.items();
-        const shown = if (!pad and options.len > 0) std.fmt.bufPrintZ(&buf, "{s}  {s}", .{ choice_prefix.glyphs[i], text }) catch unreachable else hud.copyText(&buf, text);
+        const shown = if (!pad and options.len > 0) std.fmt.bufPrintZ(&buf, "{s}" ++ choice_gap ++ "{s}", .{ choice_prefix.glyphs[i], text }) catch unreachable else hud.copyText(&buf, text);
         const size = fit(prose_font, shown, 20, box.width - 20);
         hud.label(prose_font, shown, box.x + 10, box.y + (box.height - size) / 2, size, 0, (if (hit) gold else ink).fade(alpha));
     }
@@ -212,7 +214,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
 
 pub fn drawPortrait(image: rl.Texture2D, box: rl.Rectangle, alpha: f32) void {
     rl.drawRectangleRec(hud.outset(box, 2), gold.fade(alpha));
-    rl.drawTexturePro(image, R(0, 0, @floatFromInt(image.width), -@as(f32, @floatFromInt(image.height))), box, V(0, 0), 0, rl.Color.white.fade(alpha));
+    rl.drawTexturePro(image, render_target.flippedSource(image), box, V(0, 0), 0, rl.Color.white.fade(alpha));
 }
 
 test "dialogue wrap matches Raylib prefix width at a line break" {

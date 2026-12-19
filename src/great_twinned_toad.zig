@@ -6,7 +6,8 @@ const paper = @import("paper.zig");
 const terrain = @import("terrain.zig");
 const model = @import("mother_lantern.zig");
 const wardrobe = @import("wardrobe.zig");
-const Recipe = @import("generation.zig").GreatTwinnedToad;
+const generation = @import("generation.zig");
+const Recipe = generation.GreatTwinnedToad;
 const Part = wardrobe.Part;
 const V = @import("raylib").Vector3;
 const v = V.init;
@@ -16,6 +17,7 @@ const forward = v(0, 0, 1);
 const skin = Part.toad_skin.pigment();
 const deep = 0x164f55;
 const fold = 0x103c43;
+const tongue_tip = 0xe36980;
 const lip = Part.toad_lips.pigment();
 const belly = Part.toad_belly.pigment();
 const throat = Part.toad_mouth.pigment();
@@ -76,7 +78,7 @@ fn moving(vertex: *paper.Vertex, kind: Motion, seed: usize, delta: V) void {
 pub const Build = struct {
     size: f32 = 1,
     seed: u64 = 0,
-    style: ?@import("generation.zig").Style = null,
+    style: ?generation.Style = null,
     lean: f32 = 0,
     direction: f32 = 0,
 };
@@ -732,8 +734,8 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
             world.map.frame = model.frameOf(v(0, 0, 0), forward);
             const tongue = pose.tongue(paired);
             const tint = wardrobe.blendHex(Part.toad_tongue.pigment(), 0xff886f, a.flare);
-            model.loft(world, &tongue.path, up, 10, tint, 511, 0.04);
-            model.blob(world, .{ .center = tongue.tip(), .radii = v(1, 0.93, 1.13).scale(tongue.tip_radius), .salt = 814, .rough = 0.03, .contrast = 0.09 }, wardrobe.blendHex(0xe36980, 0xffc080, a.flare));
+            loftTongue(world, &tongue.path, tint);
+            model.blob(world, .{ .center = tongue.tip(), .radii = v(1, 0.93, 1.13).scale(tongue.tip_radius), .salt = 814, .rough = 0.03, .contrast = 0.09 }, wardrobe.blendHex(tongue_tip, 0xffc080, a.flare));
         }
     }
     const sample = @import("stone_art.zig").variationSample(pose.build.seed);
@@ -774,6 +776,10 @@ const Level = struct {
     part: Part = .toad_skin,
 };
 
+fn loftTongue(p: Figure, path: []const model.Slice, color: u24) void {
+    model.loft(p, path, up, 10, color, 511, 0.04);
+}
+
 fn fallenTongue(p: Figure, at: Head, spill: f32, floor: f32, size: f32) void {
     const frame = p.map.frame.nested(at.frame);
     const root = frame.point(v(0, -0.49, 1.07));
@@ -791,8 +797,8 @@ fn fallenTongue(p: Figure, at: Head, spill: f32, floor: f32, size: f32) void {
         point.y = @max(floor + radius * 0.68, point.y - 1.5 * size * drop);
         slice.* = .{ .at = point, .w = radius, .h = radius * 0.7 };
     }
-    model.loft(tongue, &path, up, 10, Part.toad_tongue.pigment(), 511, 0.04);
-    model.blob(tongue, .{ .center = path[path.len - 1].at, .radii = v(1.26, 0.76, 1.42).scale(radius), .salt = 814 }, 0xe36980);
+    loftTongue(tongue, &path, Part.toad_tongue.pigment());
+    model.blob(tongue, .{ .center = path[path.len - 1].at, .radii = v(1.26, 0.76, 1.42).scale(radius), .salt = 814 }, tongue_tip);
 }
 
 const Mouth = struct { gape: f32, paired: bool, pitch: f32, pose: @FieldType(Recipe, "pose"), breath: f32, still: bool };

@@ -17,17 +17,22 @@ pub const CellEdit = struct { index: terrain.CellId, layer: terrain.Grid.Layer, 
 
 pub const Stroke = struct {
     before: *terrain.Grid,
+    erasing: bool = false,
     rows: std.EnumArray(terrain.Grid.Layer, std.StaticBitSet(terrain.side)) = .initFill(.initEmpty()),
 
     pub fn remember(s: *Stroke, grid: *const terrain.Grid, layer: terrain.Grid.Layer, j: usize) void {
         const rows = s.rows.getPtr(layer);
         if (rows.isSet(j)) return;
-        switch (layer) {
-            inline else => |l| @memcpy(terrain.row(&@field(s.before, @tagName(l)), j), terrain.row(&@field(grid, @tagName(l)), j)),
-        }
+        copyRow(s.before, grid, layer, j);
         rows.set(j);
     }
 };
+
+pub fn copyRow(to: *terrain.Grid, from: *const terrain.Grid, layer: terrain.Grid.Layer, j: usize) void {
+    switch (layer) {
+        inline else => |l| @memcpy(terrain.row(&@field(to, @tagName(l)), j), terrain.row(&@field(from, @tagName(l)), j)),
+    }
+}
 
 pub const Entry = struct {
     before: []Record = &.{},

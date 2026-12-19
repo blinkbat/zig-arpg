@@ -137,6 +137,10 @@ pub const Paths = struct {
         return if (di == 0 and dj == 0) null else .{ di, dj };
     }
 
+    pub fn stepCost(di: isize, dj: isize) f32 {
+        return if (di != 0 and dj != 0) std.math.sqrt2 else 1;
+    }
+
     fn rung(g: *const Ground, l: Ladder, c: usize) ?usize {
         if (!l.usable) return null;
         const other = if (c == l.top) l.foot else if (c == l.foot) l.top else return null;
@@ -218,8 +222,7 @@ pub const Paths = struct {
                     const di, const dj = gridMove(k) orelse continue;
                     const a = neighbor(b, di, dj) orelse continue;
                     if (paths.final.isSet(a) or !open(g, a)) continue;
-                    const cost: f32 = if (di != 0 and dj != 0) std.math.sqrt2 else 1;
-                    const d = item.d + cost;
+                    const d = item.d + stepCost(di, dj);
                     if (d >= paths.dist[a] or !canMoveBetween(g, a, b, -di, -dj)) continue;
                     try paths.relax(a, b, d, -1);
                 }

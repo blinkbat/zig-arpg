@@ -27,6 +27,14 @@ pub fn binTable(binned: []f32, table: BinTable) []f32 {
 pub fn binEntries(binned: []f32) []f32 {
     return binned[4 * bin_tables * run_texels ..];
 }
+
+pub fn binnedAt(texels: [][4]f32, width: usize, table: BinTable, tx: usize, tz: usize) []const f32 {
+    const binned = binnedTexels(texels, width);
+    const run = binTable(binned, table)[2 * (tz * bin_tiles + tx) ..];
+    const start: usize = @intFromFloat(run[0]);
+    const count: usize = @intFromFloat(run[1]);
+    return binEntries(binned)[start..][0..count];
+}
 pub const min_map_width = 256;
 pub const fire_bin_reach = @max(fire_range, vision.fire_reach);
 
@@ -487,9 +495,6 @@ test "every blocker and trunk that shades a floor ray is listed in a tile the ra
         const data = try mapTexels(std.testing.allocator, area, &.{}, .play);
         defer std.testing.allocator.free(data.texels);
         try std.testing.expectEqual(@as(i32, 1), data.counts.groundBlockCount + data.counts.trunkCount);
-        const binned = binnedTexels(data.texels, data.width);
-        const table = binTable(binned, .shadows);
-        const entries = binEntries(binned);
         for (0..400) |_| {
             const a = v(random.float(f32) * 20 - 10, 0, random.float(f32) * 20 - 10);
             const angle = random.float(f32) * std.math.tau;
@@ -498,9 +503,7 @@ test "every blocker and trunk that shades a floor ray is listed in a tile the ra
             if (area.sight().sightTransmission(a, b).ground >= 1) continue;
             shaded += 1;
             const listed = tiles: for (0..bin_tiles * bin_tiles) |tile| {
-                const start: usize = @intFromFloat(table[2 * tile]);
-                const count: usize = @intFromFloat(table[2 * tile + 1]);
-                for (entries[start..][0..count]) |entry| {
+                for (binnedAt(data.texels, data.width, .shadows, tile % bin_tiles, tile / bin_tiles)) |entry| {
                     if (entry == 0 and segmentMeetsTile(a, b, tile)) break :tiles true;
                 }
             } else false;

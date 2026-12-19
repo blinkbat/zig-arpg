@@ -314,7 +314,7 @@ fn leaf(p: Pose, mesh: *paper.Mesh, rng: std.Random, base: V, side: f32, width_s
 test "caves need a cliff inside the active floor" {
     var map = world.World{ .floor_w = world.min_floor };
     defer map.deinit();
-    const edge = map.floor_w / 2;
+    const edge = map.halfX();
     terrain.paint(&map, edge, edge + terrain.cell, -1, 1.5, 1);
     const placement = world.Placement{ .kind = .cave, .x = edge - terrain.cell / 2, .z = 0.25, .yaw = 90 };
     const ground = try std.testing.allocator.create(terrain.Ground);
@@ -391,7 +391,7 @@ test "cave geometry replays a seed and carries fade opacity into shadows" {
     }
 }
 
-test "sword swings clear vines and only cave entrances can request travel" {
+test "every melee weapon clears vines and only cave entrances can request travel" {
     const arena = @import("arena.zig");
     const sim = @import("game.zig");
     var map = try world.loadBundled(world.cave_fixture);
@@ -416,6 +416,15 @@ test "sword swings clear vines and only cave entrances can request travel" {
     try std.testing.expectEqual(sim.Reach{ .cave = 1 }, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
     try std.testing.expectEqual(@as(?usize, 1), g.cave_request);
+
+    for (std.enums.values(hero_action.Weapon)) |weapon| {
+        if ((weapon.attack() orelse continue).kind != .melee) continue;
+        g.reset(area);
+        g.traveler.loadout.put(.right, 0, weapon);
+        g.update(.{ .attack = true, .aim = aim }, area);
+        for (0..sim.ticksOf(hero_action.strikeWeight(weapon, .swing).?.time) + 1) |_| g.update(.{}, area);
+        try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[1].hp);
+    }
 
     g.reset(area);
     g.pos = g.caves.constSlice()[2].at.landing();

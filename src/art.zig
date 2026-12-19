@@ -550,13 +550,17 @@ pub const Actors = struct {
         }
         for (g.caves.constSlice(), 0..) |c, i| {
             const sight = g.vision.renderOpacity(g.pos, c.at.target(), fade, area);
-            if (c.at.hasMouth()) result.mouths[i] = .{ .at = c.at, .opacity = 255, .shadow_opacity = @intFromFloat(@ceil(255 * sight)) };
+            if (c.at.hasMouth()) result.mouths[i] = .{ .at = c.at, .opacity = 255, .shadow_opacity = ceilByte(sight) };
             const shown = c.vinesShown(g.time);
-            const vine: u8 = @intFromFloat(@ceil(255 * shown));
+            const vine = ceilByte(shown);
             if (vine == 0) continue;
             const drop = if (c.hp == 0) 0.42 * calc.ease(c.age(g.time), 0, cave.vine_fade) else 0;
-            result.vines[i] = .{ .at = c.at, .opacity = vine, .shadow_opacity = @intFromFloat(@ceil(255 * sight * shown)), .drop = drop, .flash = c.age(g.time) < 0.13 };
+            result.vines[i] = .{ .at = c.at, .opacity = vine, .shadow_opacity = ceilByte(sight * shown), .drop = drop, .flash = c.age(g.time) < 0.13 };
         }
+    }
+
+    fn ceilByte(unit: f32) u8 {
+        return @intFromFloat(@ceil(255 * unit));
     }
 
     pub fn wear(a: *Actors, looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts, phase: f32) void {

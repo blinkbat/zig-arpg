@@ -66,9 +66,9 @@ pub const Field = enum {
             .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
             .lean => bounded(kind, f, 0.5),
             .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => bounded(kind, f, 1),
-            .weather => .{ .lo = 0, .hi = @intFromEnum(world.LocalWeather.moonbeams) - 1, .step = 1 },
-            .night_weather => .{ .lo = 0, .hi = @intFromEnum(world.LocalWeather.moonbeams), .step = 1 },
-            .spawn_time => .{ .lo = 0, .hi = @floatFromInt(std.enums.values(world.SpawnTime).len - 1), .step = 1 },
+            .weather => .{ .lo = 0, .hi = last(world.LocalWeather) - 1, .step = 1 },
+            .night_weather => .{ .lo = 0, .hi = last(world.LocalWeather), .step = 1 },
+            .spawn_time => .{ .lo = 0, .hi = last(world.SpawnTime), .step = 1 },
             .lift, .w, .d, .top => bounded(kind, f, 0.01),
         };
     }
@@ -92,6 +92,14 @@ pub const Field = enum {
             .light_fade, .light_round => percent(buf, value),
             .yaw, .lean, .lean_dir, .scale, .lift, .seed, .w, .d, .top, .missing => ui.valueText(buf, step, value),
         };
+    }
+
+    fn last(comptime E: type) f32 {
+        return @floatFromInt(std.enums.values(E).len - 1);
+    }
+
+    comptime {
+        if (@intFromEnum(world.LocalWeather.moonbeams) != std.enums.values(world.LocalWeather).len - 1) @compileError("Day weather stops before the night-only weather, so moonbeams must stay last");
     }
 
     fn percent(buf: []u8, value: f32) [:0]const u8 {

@@ -103,6 +103,7 @@ pub const Armed = union(enum) {
     start,
     floor,
     ground,
+    eraser,
     water: terrain.WaterKind,
     shallows: terrain.WaterKind,
     cover: terrain.Cover,
@@ -113,7 +114,7 @@ pub const Armed = union(enum) {
     }
 
     pub fn brushes(a: Armed) bool {
-        return a == .ground or a == .cover or a == .shallows;
+        return a == .ground or a == .cover or a == .shallows or a == .eraser;
     }
 
     pub fn drivesPanel(a: Armed) bool {
@@ -280,6 +281,7 @@ pub const Editor = struct {
     ground_stale: bool = true,
     stroke: ?editor_history.Stroke = null,
     stroke_buffer: ?*terrain.Grid = null,
+    erased: std.ArrayListUnmanaged(Record) = .{},
     map_serial: u32 = 0,
     footing: jitter.Standing = .{},
     footing_of: ?FootingEdit = null,
@@ -326,6 +328,8 @@ pub const Editor = struct {
         e.stroke = null;
         if (e.stroke_buffer) |buffer| gpa.destroy(buffer);
         e.stroke_buffer = null;
+        e.erased.deinit(gpa);
+        e.erased = .{};
     }
 
     pub fn riseAt(e: *const Editor, x: f32, z: f32) f32 {
@@ -884,10 +888,15 @@ pub const Editor = struct {
     }
 
     pub fn beginStroke(e: *Editor) !void {
+        try e.beginStrokeAs(e.armed == .eraser);
+    }
+
+    fn beginStrokeAs(e: *Editor, erasing: bool) !void {
         try e.endStroke();
         if (e.armed == .shallows) _ = e.groundNow();
+        if (erasing) try e.erased.ensureTotalCapacity(gpa, e.map.placements.items.len);
         if (e.stroke_buffer == null) e.stroke_buffer = try gpa.create(terrain.Grid);
-        e.stroke = .{ .before = e.stroke_buffer.? };
+        e.stroke = .{ .before = e.stroke_buffer.?, .erasing = erasing };
     }
 
     pub fn pour(e: *Editor, x: f32, z: f32, kind: ?terrain.WaterKind) !void {
@@ -898,7 +907,7 @@ pub const Editor = struct {
             if (kind != null) try e.endStroke();
             return;
         }
-        try e.beginStroke();
+        try e.beginStrokeAs(false);
         e.stroke.?.before.water = e.map.terrain.water;
         e.stroke.?.rows.set(.water, .initFull());
         const g = e.groundNow();
@@ -909,11 +918,42 @@ pub const Editor = struct {
     }
 
     pub fn paint(e: *Editor, x: f32, z: f32, erase: bool) void {
+        if (e.stroke) |*stroke| if (stroke.erasing) return e.eraseAt(x, z);
         switch (e.armed) {
+            .eraser => return,
             .cover => |cover| e.paintLayer(.cover, @intFromEnum(if (erase) terrain.Cover.base else cover), x, z, erase),
             .shallows => |kind| e.paintLayer(.water, if (erase) terrain.dry else kind.storeShallow(), x, z, erase),
             .none, .kind, .favorite, .start, .floor, .ground, .water, .area_border => e.paintHeight(x, z, erase),
         }
+    }
+
+    fn erasable(p: *const Placement) bool {
+        return switch (p.kind.group()) {
+            .trunk, .tuft, .decor => true,
+            .prop => p.kind != .shipwreck and !p.isLooseBoulder(),
+            .cliff => p.kind == .cliff_vines,
+            else => false,
+        };
+    }
+
+    fn eraseAt(e: *Editor, x: f32, z: f32) void {
+        if (!e.map.floor().contains(x, z)) return;
+        e.paintLayer(.cover, @intFromEnum(terrain.Cover.base), x, z, true);
+        e.paintLayer(.water, terrain.dry, x, z, true);
+        const items = e.map.placements.items;
+        var kept: usize = 0;
+        for (items, 0..) |*p, i| {
+            if (e.brush.shape.contains(p.x - x, p.z - z, e.brush.radius) and erasable(p)) {
+                e.erased.appendAssumeCapacity(.{ .id = p.id, .placement = p.* });
+                e.touch(p.id, p.kind);
+            } else {
+                if (kept != i) items[kept] = p.*;
+                kept += 1;
+            }
+        }
+        if (kept == items.len) return;
+        e.map.placements.shrinkRetainingCapacity(kept);
+        e.pruneSelection();
     }
 
     fn paintHeight(e: *Editor, x: f32, z: f32, erase: bool) void {
@@ -947,11 +987,13 @@ pub const Editor = struct {
 
     fn cancelStroke(e: *Editor) void {
         const stroke = e.stroke orelse return;
-        inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
+        for (std.enums.values(terrain.Grid.Layer)) |layer| {
             var rows = stroke.rows.getPtrConst(layer).iterator(.{});
-            while (rows.next()) |j| {
-                @memcpy(terrain.row(&@field(e.map.terrain, @tagName(layer)), j), terrain.row(&@field(stroke.before, @tagName(layer)), j));
-            }
+            while (rows.next()) |j| editor_history.copyRow(&e.map.terrain, stroke.before, layer, j);
+        }
+        if (e.erased.items.len != 0) {
+            e.restoreDeleted(e.erased.items, e.erased.items.len);
+            e.erased.clearRetainingCapacity();
         }
         e.ground_stale = true;
         e.stroke = null;
@@ -975,7 +1017,18 @@ pub const Editor = struct {
                 }
             }
         }
-        if (edits.items.len != 0) try e.commit(.{ .terrain = try edits.toOwnedSlice(gpa) });
+        if (edits.items.len != 0 or e.erased.items.len != 0) {
+            try e.reserveEdit();
+            var entry = Entry{};
+            errdefer entry.deinit();
+            if (e.erased.items.len != 0) {
+                entry = try appearing(try gpa.dupe(Record, e.erased.items));
+                std.mem.swap([]Record, &entry.before, &entry.after);
+            }
+            if (edits.items.len != 0) entry.terrain = try edits.toOwnedSlice(gpa);
+            if (stroke.erasing) e.recordEdit(entry) else try e.commitReserved(&entry);
+            e.erased.clearRetainingCapacity();
+        }
         e.stroke = null;
     }
 
@@ -1752,7 +1805,7 @@ pub const Editor = struct {
             .focus => e.focus(),
             .fill, .drain => if (at) |p| try e.pour(p.x, p.z, if (action == .drain) null else .clear),
             .paint, .flatten => if (at) |p| {
-                try e.beginStroke();
+                try e.beginStrokeAs(false);
                 e.paintHeight(p.x, p.z, action == .flatten);
                 try e.endStroke();
             },
@@ -1934,11 +1987,39 @@ pub const Editor = struct {
 
     // The hero start edited through the placement paths; only its position and yaw are read back.
     pub fn startStandIn(e: *const Editor) Placement {
-        return .{ .kind = .pib, .x = e.map.start.x, .z = e.map.start.z, .yaw = e.map.start.yaw };
+        return standIn(e.map.start);
+    }
+
+    fn standIn(start: world.Start) Placement {
+        return .{ .id = start_id, .kind = .pib, .x = start.x, .z = start.z, .yaw = start.yaw };
     }
 
     pub fn placementOf(e: *const Editor, id: u32) ?Placement {
         return if (id == start_id) e.startStandIn() else e.map.at(id);
+    }
+
+    fn placementBefore(e: *const Editor, id: u32) ?Placement {
+        const g = e.gesture orelse return e.placementOf(id);
+        if (id == start_id) return standIn(g.header_before.start);
+        for (g.before) |r| if (r.id == id) return r.placement;
+        return e.placementOf(id);
+    }
+
+    // Measured from the gesture's start, so a lead that is refused or clamped can't push the rest further every frame.
+    pub fn setField(e: *Editor, field: Field, value: f32) void {
+        const first = e.placementBefore(e.lead() orelse return) orelse return;
+        const Shift = struct {
+            e: *const Editor,
+            field: Field,
+            delta: f32,
+
+            fn apply(s: @This(), p: *Placement, fields: []const Field) void {
+                if (!listed(fields, s.field)) return;
+                const from = s.e.placementBefore(p.id) orelse p.*;
+                s.field.shift(p, (s.field.get(from) + s.delta) - s.field.get(p.*));
+            }
+        };
+        e.editFields(Shift{ .e = e, .field = field, .delta = value - field.get(first) }, Shift.apply);
     }
 
     fn applyStandIn(e: *Editor, marker: Placement) void {
@@ -2448,6 +2529,55 @@ test "editor messages fade in and out before expiring" {
 }
 
 const testing = std.testing;
+
+test "eraser respects the footprint and keeps height, deep water, structures and gameplay objects" {
+    var e = Editor{};
+    defer e.deinit();
+    const pond = terrain.cellAt(0.25, 0.25).?;
+    e.map.terrain.levels[pond] = -1;
+    e.map.terrain.water[pond] = terrain.WaterKind.murkwater.store(0);
+    e.map.terrain.cover[pond] = .dirt;
+    for ([_]Kind{ .shipwreck, .arch, .ladder, .slime, .gate, .cave, .crystal, .chest, .location, .fish, .trunk_bridge, .standing_torch }) |kind| {
+        try testing.expect(!Editor.erasable(&.{ .kind = kind, .x = 0, .z = 0 }));
+    }
+    const brittle = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .brittle = 1 });
+    const linked = try e.map.add(.{ .kind = .boulder, .x = 0.25, .z = 0.25, .location_name = world.boundedName("drop") });
+    const rock = try e.map.add(.{ .kind = .rock, .x = 1, .z = 1 });
+    e.arm(.eraser);
+    e.brush = .{ .shape = .diamond, .radius = 1 };
+    try e.beginStroke();
+    e.paint(0.25, 0.25, false);
+    try testing.expect(e.map.at(rock) != null);
+    e.brush.shape = .square;
+    e.paint(0.25, 0.25, false);
+    try testing.expect(e.map.at(rock) == null);
+    e.cancelStroke();
+    try testing.expect(e.map.at(rock) != null and !e.canUndo());
+    try testing.expectEqual(terrain.Cover.dirt, e.map.terrain.cover[pond]);
+    try e.beginStroke();
+    e.paint(0.25, 0.25, false);
+    try e.endStroke();
+    try testing.expect(e.map.at(rock) == null);
+    try testing.expect(e.map.at(brittle) != null and e.map.at(linked) != null);
+    try testing.expectEqual(-1, e.map.terrain.levels[pond]);
+    try testing.expectEqual(terrain.WaterKind.murkwater.store(0), e.map.terrain.water[pond]);
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[pond]);
+}
+
+test "an eraser stroke drops what it erases from the selection" {
+    var e = Editor{};
+    defer e.deinit();
+    const rock = try e.map.add(.{ .kind = .rock, .x = 0.25, .z = 0.25 });
+    const far = try e.map.add(.{ .kind = .rock, .x = 5, .z = 5 });
+    e.arm(.eraser);
+    e.select(rock, false);
+    e.select(far, true);
+    try e.beginStroke();
+    e.paint(0.25, 0.25, false);
+    try e.endStroke();
+    try testing.expect(e.map.at(rock) == null);
+    try testing.expectEqualSlices(u32, &.{far}, e.selection.items);
+}
 
 test "canceling an unrecorded stroke restores the map and its live surface" {
     var e = Editor{};

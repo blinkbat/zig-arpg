@@ -5,6 +5,7 @@ const world = @import("world.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const wardrobe = @import("wardrobe.zig");
+const tick = @import("sim_time.zig").tick;
 const V = rl.Vector3;
 const v = V.init;
 const fur = wardrobe.Part.fur.pigment();
@@ -218,7 +219,6 @@ pub const Pose = struct {
 };
 
 test "a rat pokes around its spot until the hero comes near, then bolts and settles further off" {
-    const tick = @import("sim_time.zig").tick;
     const area = try arena.testArena();
     defer area.destroy();
     var rat = Rat.spawn(.{ .kind = .rat, .x = 1, .z = 1, .seed = 5 }, .{});
@@ -241,7 +241,6 @@ test "a rat pokes around its spot until the hero comes near, then bolts and sett
 }
 
 test "a rat only notices a hero within reach across terrain levels" {
-    const tick = @import("sim_time.zig").tick;
     const area = try arena.Arena.create();
     defer area.destroy();
     var rat = Rat.spawn(.{ .kind = .rat, .x = 0, .z = 0 }, .{});

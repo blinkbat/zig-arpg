@@ -147,7 +147,7 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
         const target = area.pursuitTarget(f.pos, goal, t.ladders, &f.pursuit);
         const heading = faceToward(f.pos, target, f.face);
         f.face = if (crawling) turnToward(f.face, heading, spitter_turn_rate * tick) else heading;
-        const pace = if (crawling) calc.ease(calc.dotXZ(f.face, heading), 0.50, 0.98) else if (t.hops) f.hopDrive() else 1;
+        const pace = if (crawling) calc.ease(dot(f.face, heading), 0.50, 0.98) else if (t.hops) f.hopDrive() else 1;
         const before = f.pos;
         f.pos = area.moveAlong(f.pos, heading, @min(t.speed * pace * tick, distXZ(f.pos, target)));
         const traveled = distXZ(before, f.pos);

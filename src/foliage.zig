@@ -284,7 +284,7 @@ test "a body fading in never jolts the treads around it" {
 }
 
 test "ground behind a runner stays pressed, then rises smoothly, and a warp leaves no trail" {
-    const dt = 1.0 / 60.0;
+    const dt = @import("driver.zig").frame_dt;
     const speed = @import("hero_motion.zig").sprint_speed;
     var track = Track{};
     var time: f32 = 0;

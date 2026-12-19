@@ -241,10 +241,6 @@ pub const Layer = struct {
         return init(.{ .vapor = .{ center.add(up), center.add(right), center.subtract(up), center.subtract(right) } }, color, forward);
     }
 
-    fn backFirst(_: void, a: Layer, b: Layer) bool {
-        return a.depth > b.depth;
-    }
-
     pub fn bounds(layer: Layer) paper.Bounds {
         return switch (layer.shape) {
             .quad, .vapor => |points| cornerBounds(&points),
@@ -253,8 +249,17 @@ pub const Layer = struct {
     }
 };
 
+pub fn deeperFirst(comptime T: type) fn (void, T, T) bool {
+    return struct {
+        fn order(_: void, a: T, b: T) bool {
+            return a.depth > b.depth;
+        }
+    }.order;
+}
+
 pub const trail_segments = 8;
 const trail_inner: f32 = 0.82;
+const trail_fractions = [2]f32{ trail_inner, 1 };
 const trail_narrow: f32 = 0.98;
 const trail_glint = 0xf5e9ca;
 const trail_alpha: f32 = 145;
@@ -294,7 +299,7 @@ pub fn appendSwoosh(g: *const game.Game, forward: V, layers: *std.ArrayListUnman
         var body = figure_pose.heroBody(g, earlier, stroke);
         if (space == .world and i > 0) body.pos = g.attackRootAt(earlier);
         const blade = stroke.fittedBlade(g.current.left, breath);
-        for (edge, [_]f32{ trail_inner, 1 }) |*out, fraction| {
+        for (edge, trail_fractions) |*out, fraction| {
             out.* = body.pt(blade.point(fraction));
         }
     }
@@ -362,7 +367,6 @@ fn rewound(foe: game.Foe, seconds: f32) game.Foe {
 }
 
 pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head, time: f32, area: *arena.Arena) std.BoundedArray([2]V, pincer_trails) {
-    const fractions = [2]f32{ trail_inner, 1 };
     var edges = std.BoundedArray([2]V, pincer_trails){};
     var past = foe;
     if (anchor) |at| {
@@ -370,8 +374,8 @@ pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head
         past.face = at.face;
     }
     switch (family) {
-        .pib => edges.appendAssumeCapacity(figure_pose.pibPose(past, time, area).bladePoints(fractions)),
-        .golem => edges.appendAssumeCapacity(golem.swingPoints(golem.of(past, time), past.golemBlow().?, fractions)),
+        .pib => edges.appendAssumeCapacity(figure_pose.pibPose(past, time, area).bladePoints(trail_fractions)),
+        .golem => edges.appendAssumeCapacity(golem.swingPoints(golem.of(past, time), past.golemBlow().?, trail_fractions)),
         .great_twinned_toad => {
             const pose = past.toadPose(false).onGround(area.groundMap());
             if (past.toadMove() == .slaps) {
@@ -389,7 +393,7 @@ pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head
         .mother_lantern => {
             const pose = past.lanternPose();
             const stabbing = past.lanternMove() == .stab;
-            edges.appendAssumeCapacity(if (stabbing) pose.spike() else pose.clawEdge(if (past.lantern_motion) |m| m.claw else 1, fractions));
+            edges.appendAssumeCapacity(if (stabbing) pose.spike() else pose.clawEdge(if (past.lantern_motion) |m| m.claw else 1, trail_fractions));
         },
         .twinned_centipede => {
             const pose = foe.centipedePose();
@@ -428,7 +432,7 @@ pub fn previewSwoosh(g: *const game.Game, camera: rl.Camera3D) void {
     var layers = std.ArrayListUnmanaged(Layer).initBuffer(&buffer);
     const forward = render_target.cameraForward(camera);
     appendSwoosh(g, forward, &layers, .preview);
-    std.sort.block(Layer, layers.items, {}, Layer.backFirst);
+    std.sort.block(Layer, layers.items, {}, deeperFirst(Layer));
     paintLayers(layers.items, forward, null);
 }
 
@@ -690,7 +694,7 @@ pub const EffectLayers = struct {
         }
         appendSwoosh(g, forward, &layers, .world);
         appendFoeSwooshes(g, foe_visibility, forward, &layers, area);
-        std.sort.block(Layer, layers.items, {}, Layer.backFirst);
+        std.sort.block(Layer, layers.items, {}, deeperFirst(Layer));
         effects.count = layers.items.len;
         effects.forward = forward;
     }
@@ -1133,6 +1137,7 @@ fn drawBowGlint(alpha: f32, at: V, forward: V, region: ?*const Region) void {
 }
 
 const spine_streak_length: f32 = 1.55;
+const spine_streak_tone: u24 = 0xffcd6b;
 
 fn drawSpines(g: *const game.Game, visible: []const VisibleProjectile, region: ?*const Region, forward: V) void {
     const radius: f32 = 0.13;
@@ -1156,12 +1161,12 @@ fn drawSpines(g: *const game.Game, visible: []const VisibleProjectile, region: ?
         }
         const streak = flight.tip.subtract(flight.dir.scale(@min(spine_streak_length, flight.distance)));
         const wing = rl.math.vector3Normalize(rl.math.vector3CrossProduct(flight.dir, forward)).scale(0.085 * alpha);
-        const faint = wardrobe.hexColor(0xffcd6b, calc.toByte(0.62 * alpha));
+        const faint = wardrobe.hexColor(spine_streak_tone, calc.toByte(0.62 * alpha));
         const gl = rl.gl;
         gl.rlBegin(gl.rl_triangles);
         paper.colorVertex(base.subtract(wing), faint);
         paper.colorVertex(base.add(wing), faint);
-        paper.colorVertex(streak, wardrobe.hexColor(0xffcd6b, 0));
+        paper.colorVertex(streak, wardrobe.hexColor(spine_streak_tone, 0));
         gl.rlEnd();
     }
 }
@@ -1390,10 +1395,6 @@ const Fly = struct {
         return pose.pos.add(v(radius * @cos(angle), y, radius * @sin(angle)).scale(pose.build.size));
     }
 
-    fn backFirst(_: void, a: Fly, b: Fly) bool {
-        return a.depth > b.depth;
-    }
-
     fn wingColor(light: f32, opacity: f32) Color {
         return rgb(wardrobe.blendHex(0x555674, 0xd5f7e2, light)).fade(0.78 * opacity);
     }
@@ -1561,7 +1562,7 @@ fn drawFlies(g: *const game.Game, actors: *const Actors, area: *arena.Arena, for
             }
             visible.appendAssumeCapacity(.{ .at = at, .phase = phase, .size = size, .opacity = opacity, .tail = tail, .light = light, .depth = at.dotProduct(forward) });
         }
-        std.sort.block(Fly, visible.slice(), {}, Fly.backFirst);
+        std.sort.block(Fly, visible.slice(), {}, deeperFirst(Fly));
         for (visible.constSlice()) |fly| fly.draw(frame);
     }
 }

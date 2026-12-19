@@ -101,12 +101,11 @@ const filters_title = "Retro Filters";
 pub const warp_title = "Warp to crystal";
 
 const wardrobe = @import("wardrobe.zig");
-const cycle = calc.cycle;
 
 const effects = std.enums.values(retro.Effect);
-const presets = [_]Filter{ .ps1, .crt, .vhs, .game_boy, .default };
-// `.original` is the panel's All Off row; the pixel presets are reached only from the Debug filter row's arrows.
-const unlisted_presets = [_]Filter{ .original, .pixel, .hard_pixel };
+const presets = [_]Filter{ .ps1, .crt, .vhs, .game_boy, .pixel, .hard_pixel, .default };
+// `.original` is the panel's All Off row.
+const unlisted_presets = [_]Filter{.original};
 
 test "every filter is a panel preset or deliberately unlisted" {
     for (std.enums.values(Filter)) |f| {
@@ -139,27 +138,6 @@ const Repeat = controls.Repeat;
 
 const FilterEntry = union(enum) { effect: retro.Effect, preset: Filter, reset, off, close };
 
-const PresetArrows = struct {
-    previous_inset: f32,
-    next_inset: f32,
-    previous_padding: f32,
-    previous_width: f32,
-    next_padding: f32,
-
-    fn previousStart(a: PresetArrows, right: f32) f32 {
-        return right - a.previous_inset - a.previous_padding;
-    }
-
-    fn previousHit(a: PresetArrows, right: f32, x: f32) bool {
-        const start = a.previousStart(right);
-        return x >= start and x < start + a.previous_width;
-    }
-
-    fn nextHit(a: PresetArrows, right: f32, x: f32) bool {
-        return x >= right - a.next_inset - a.next_padding;
-    }
-};
-
 const title_scrim = rl.Color.init(11, 16, 19, 99);
 const filters_scrim = rl.Color.init(10, 9, 8, 120);
 const row_fill = rl.Color.init(51, 49, 43, 255);
@@ -170,9 +148,7 @@ fn pointing(input: MenuInput, pad: bool) bool {
     return (!pad and input.mouse_moved) or input.mouse_pressed;
 }
 
-const arrow_size = 19;
 const debug_value_inset = 16;
-const preset_name_gap = 15;
 const track_arrow_size = 18;
 
 const FilterPanel = struct {
@@ -222,7 +198,6 @@ const Layout = struct {
     const slot_pitch = thumbnail_height + 16;
     const inset = 29;
     const row_inset = 19;
-    const arrows = PresetArrows{ .previous_inset = 132, .next_inset = 23, .previous_padding = 9, .previous_width = 33, .next_padding = 8 };
     const rows_top = 91;
     const row_pitch = 49;
     fn centered(view: hud.View, count: usize, panel_width: f32, pitch: f32) Layout {
@@ -377,8 +352,7 @@ pub const State = struct {
             return false;
         }
         if (s.screen == .controls) {
-            const click_back = input.mouse_pressed and rl.checkCollisionPointRec(mouse, hud.backButton(view.w, view.h));
-            if (input.backRequested() or input.help or click_back) s.screen = s.return_to;
+            if (input.backRequested() or input.help or input.clicked(mouse, hud.backButton(view.w, view.h))) s.screen = s.return_to;
             return false;
         }
         if (input.help) {
@@ -399,26 +373,19 @@ pub const State = struct {
             const activate = clicked or input.confirm;
             if (input.backRequested() or (activate and s.debug_row == .back)) {
                 s.screen = s.debug_from;
-            } else if (s.debug_row == .filter) {
-                const bounds = layout.rowAt(debugRowIndex(rows, .filter));
-                const right = bounds.x + bounds.width;
-                const previous = (clicked and Layout.arrows.previousHit(right, mouse.x)) or (!clicked and input.left and !input.right);
-                const next = (clicked and Layout.arrows.nextHit(right, mouse.x)) or (!clicked and input.right and !input.left);
-                if (previous or next) {
-                    s.filter.selectPreset(cycle(Filter, s.filter.preset, next));
-                } else if (activate) {
+            } else if (activate) switch (s.debug_row) {
+                .toggle => |option| s.debug_options.toggle(option),
+                .filter => {
                     s.screen = .filters;
                     s.filter_row = 0;
                     s.cancelInteraction();
-                }
-            } else if (activate) switch (s.debug_row) {
-                .toggle => |option| s.debug_options.toggle(option),
+                },
                 .clock => s.advance_clock = true,
                 .warp => {
                     s.screen = .warp;
                     s.cancelInteraction();
                 },
-                .filter, .back => unreachable,
+                .back => unreachable,
             };
             return false;
         }
@@ -621,12 +588,6 @@ pub const State = struct {
                     .filter, .warp, .back => null,
                 };
                 if (value) |status| hud.right(font, status, bounds.x + bounds.width - debug_value_inset, bounds.y + 8, 23, 0, hud.gild);
-                if (r == .filter) {
-                    const right = bounds.x + bounds.width;
-                    hud.label(font, "<", right - Layout.arrows.previous_inset, bounds.y + 11, arrow_size, 0, hud.gild);
-                    hud.right(font, s.filter.preset.displayName(), right - Layout.arrows.next_inset - preset_name_gap, bounds.y + 9, 22, 0, hud.gild);
-                    hud.label(font, ">", right - Layout.arrows.next_inset, bounds.y + 11, arrow_size, 0, hud.gild);
-                }
             }
         } else {
             for (rows, 0..) |r, i| {
@@ -682,7 +643,7 @@ pub const State = struct {
                             rl.drawRectangleLinesEx(dest, 1, hud.bronze);
                             right = dest.x - 16;
                         }
-                        var buf: [@import("world.zig").name_capacity + 4]u8 = undefined;
+                        var buf: hud.FittedName = undefined;
                         var time: saves.Summary.PlayTimeBuffer = undefined;
                         const width = right - row.x - 99;
                         const named = summary.crystal_name.len != 0;
@@ -950,16 +911,15 @@ test "debug menu centers its own rows and accepts clicks at their displayed posi
 }
 
 test "title, pause, controls, and filter retain their context" {
-    const last = Filter.original;
+    const last = Filter.vhs;
     const size = v2(1280, 720);
     const pos = v2(0, 0);
-    var s = State{};
+    var s = State{ .filter = retro.Settings.fromPreset(last) };
     _ = s.update(.{ .up = true }, true, pos, size, @import("driver.zig").frame_dt);
     _ = s.update(.{ .up = true }, true, pos, size, 0);
     _ = s.update(.{ .up = true }, true, pos, size, 0);
     _ = s.update(.{ .confirm = true }, true, pos, size, 0);
     _ = s.update(.{ .down = true }, true, pos, size, 0);
-    _ = s.update(.{ .left = true }, true, pos, size, 0);
     try std.testing.expectEqual(last, s.filter.preset);
     _ = s.update(.{ .help = true }, false, pos, size, @import("driver.zig").frame_dt);
     _ = s.update(.{ .back = true }, true, pos, size, @import("driver.zig").frame_dt);
@@ -976,18 +936,18 @@ test "title, pause, controls, and filter retain their context" {
     try std.testing.expectEqual(.playing, s.screen);
 }
 
-test "pointer uses scaled row bounds, filter arrows, and an explicit quit row" {
+test "pointer uses scaled row bounds, opens the filter panel, and has an explicit quit row" {
     const size = v2(960, 540);
     const view = hud.View.fromPixels(size);
     const r = Layout.withRows(view, title_debug_rows.len).rowAt(debugRowIndex(&title_debug_rows, .filter));
-    const left = v2((Layout.arrows.previousStart(r.x + r.width) + Layout.arrows.previous_width / 2) * view.scale, (r.y + 20) * view.scale);
+    const at = v2((r.x + r.width / 2) * view.scale, (r.y + 20) * view.scale);
     var s = State{ .screen = .debug };
-    _ = s.update(.{ .mouse_pressed = true }, false, left, size, @import("driver.zig").frame_dt);
-    try std.testing.expect(s.debug_row == .filter and s.filter.preset == .original);
-    _ = s.update(.{ .right = true }, false, left, size, @import("driver.zig").frame_dt);
-    try std.testing.expectEqual(.default, s.filter.preset);
+    _ = s.update(.{ .mouse_pressed = true }, false, at, size, @import("driver.zig").frame_dt);
+    try std.testing.expect(s.debug_row == .filter and s.screen == .filters);
     try std.testing.expect(!s.update(.{ .mouse_pressed = true }, false, v2(0, 0), size, @import("driver.zig").frame_dt));
-    _ = s.update(.{ .back = true }, false, left, size, 0);
+    _ = s.update(.{ .back = true }, false, at, size, 0);
+    try std.testing.expectEqual(Screen.debug, s.screen);
+    _ = s.update(.{ .back = true }, false, at, size, 0);
     const q = Layout.withRows(view, title_rows.len).rowAt(std.mem.indexOfScalar(Row, title_rows, .quit).?);
     try std.testing.expect(s.update(.{ .mouse_pressed = true }, false, v2((q.x + 8) * view.scale, (q.y + 8) * view.scale), size, @import("driver.zig").frame_dt));
 }

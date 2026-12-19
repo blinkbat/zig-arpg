@@ -168,6 +168,10 @@ pub const drag_threshold: f32 = 4;
 pub fn dragged(dx: f32, dy: f32) bool {
     return dx * dx + dy * dy >= drag_threshold * drag_threshold;
 }
+
+pub fn draggedFrom(from: rl.Vector2, to: rl.Vector2) bool {
+    return dragged(to.x - from.x, to.y - from.y);
+}
 pub const stick_zoom: f32 = 2.2;
 
 pub const Binding = struct {
@@ -322,6 +326,10 @@ pub const MenuInput = struct {
 
     pub fn backRequested(input: MenuInput) bool {
         return input.back or input.pause;
+    }
+
+    pub fn clicked(input: MenuInput, pointer: rl.Vector2, bounds: rl.Rectangle) bool {
+        return input.mouse_pressed and rl.checkCollisionPointRec(pointer, bounds);
     }
 
     pub fn editorList(input: MenuInput) MenuInput {
@@ -1194,12 +1202,12 @@ test "controller-only menu and combat drive the selected XInput motors through i
     const up = @intFromEnum(Button.@"D-pad up");
     const down = @intFromEnum(Button.@"D-pad down");
     const right = @intFromEnum(Button.@"D-pad right");
-    for ([_]u16{ confirm, up, 0, up, 0, up, confirm, down, right, confirm, down, 0, down, right, back, 0, back, up, 0, up, confirm, back, up, 0, confirm, 0, confirm }) |buttons| {
+    for ([_]u16{ confirm, up, 0, up, 0, up, confirm, down, confirm, down, 0, down, right, back, 0, back, up, 0, up, confirm, back, up, 0, confirm, 0, confirm }) |buttons| {
         const frame = Pad.sample(&c, buttons, 0);
         try std.testing.expect(!ui.update(frame.menu, true, mouse, size, sim.tick));
     }
-    try std.testing.expect(ui.screen == .slots and ui.filter.preset == .pixel);
-    try std.testing.expect(!std.meta.eql(@import("retro.zig").Settings.fromPreset(.pixel), ui.filter));
+    try std.testing.expect(ui.screen == .slots and ui.filter.preset == .default);
+    try std.testing.expect(!std.meta.eql(@import("retro.zig").Settings.fromPreset(.default), ui.filter));
     try std.testing.expect(ui.launch != null and ui.launch.? == .start_empty and ui.launch.?.start_empty == .one);
     ui.launch = null;
     ui.screen = .playing;

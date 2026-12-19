@@ -19,6 +19,7 @@ const toByte = calc.toByte;
 const patterns = std.enums.values(Pattern);
 const v2 = rl.Vector2.init;
 const ui = @import("editor_ui.zig");
+const Hover = @import("editor_tip.zig").Hover;
 const world = @import("world.zig");
 const Size = ui.Size;
 const inspector_w = ui.inspector_w;
@@ -222,6 +223,20 @@ fn sliderRow(view: hud.View, slider: Slider) rl.Rectangle {
         break row;
     } else unreachable;
     return ui.inspectorRow(view, y, 42);
+}
+
+fn sliderTip(slider: Slider) ?[]const u8 {
+    return switch (slider) {
+        .smoothness => "Blend the edges between neighboring pixels in the pattern.",
+        .variance => "Control how strongly the pattern changes the base color. Zero gives a flat dye.",
+        .size => "Larger pixels spread the same pattern over more of the surface.",
+        .metalness => "Tint reflections toward the base color and darken the surface between highlights.",
+        .shininess => "Make highlights stronger and more focused as the light or camera moves.",
+        .hue_low, .hue_high => "Each specimen gets a hue shift within this range. Match both ends for a uniform shift.",
+        .value_low, .value_high => "Each specimen gets a brightness shift within this range. Match both ends to remove variation.",
+        .grit => "Vary the fine grain in the soil bands.",
+        .hue, .saturation, .brightness, .contrast, .red, .green, .blue, .spacing, .waviness, .banding => null,
+    };
 }
 
 pub fn sliderTrack(view: hud.View, slider: Slider) rl.Rectangle {
@@ -522,7 +537,7 @@ pub const Look = struct {
         }
     }
 
-    fn drawParts(l: *const Look, looks: Looks, font: rl.Font, view: hud.View, defaults: bool) void {
+    fn drawParts(l: *const Look, looks: Looks, font: rl.Font, view: hud.View, defaults: bool, hover: *Hover) void {
         if (listed(l.model)) {
             const box = partButton(view, l.model, defaults, 0);
             button(font, box, l.slot.name(), if (l.generating) ui.secondary else ui.accent, Size.button);
@@ -531,10 +546,12 @@ pub const Look = struct {
             const box = partButton(view, l.model, defaults, i);
             const selected = !l.generating and l.slot == slot;
             const labeled = 24 + hud.width(font, slot.name(), Size.tab, 0) <= box.width;
+            if (!labeled) hover.offer(box, slot.name());
             ui.labeledTile(font, box, if (labeled) slot.name() else "", 20, ui.tabColors(selected), Size.tab);
             hud.rect(if (labeled) box.x + 4 else box.x + (box.width - 12) / 2, box.y + 8, 12, 12, wardrobe.materialOf(looks, slot).colorChip());
         }
         if (defaults and l.model.generator() != null) {
+            hover.offer(generatorTab(view, l.model), "Change how this model is built across maps. Individual overrides still take precedence.");
             button(font, generatorTab(view, l.model), "Generator", ui.tabColors(l.generating), Size.tab);
         }
     }
@@ -563,9 +580,10 @@ pub const Look = struct {
         return std.fmt.bufPrintZ(buf, "{s} material", .{l.slot.name()}) catch unreachable;
     }
 
-    pub fn drawObject(l: *const Look, e: *const editor.Editor, defaults: Looks, font: rl.Font, view: hud.View) void {
+    pub fn drawObject(l: *const Look, e: *const editor.Editor, defaults: Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
         const ix = inspectorX(view);
         if (l.drawItem(font, view)) return;
+        hover.offer(defaultsButton(view), "Preview this model alone and edit its shared appearance across all maps.");
         var label_buf: [64]u8 = undefined;
         drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, comptime editor_input.Key.isolate.hint() ++ " also opens the defaults");
         const p = l.wearer(e) orelse {
@@ -578,7 +596,7 @@ pub const Look = struct {
             return;
         };
         const worn = p.tailoring.over(defaults, l.model);
-        l.drawParts(worn, font, view, false);
+        l.drawParts(worn, font, view, false, hover);
         var caption_buf: [64]u8 = undefined;
         const selected = l.selection(e);
         const caption = if (selected.wearers > 1)
@@ -587,24 +605,26 @@ pub const Look = struct {
             std.fmt.bufPrintZ(&caption_buf, "Own look of this {s}", .{editor.kindLabel(p.kind)}) catch unreachable;
         var title_buf: [48]u8 = undefined;
         heading(font, ix, caption, l.materialTitle(&title_buf));
-        l.drawMaterial(worn, font, view, p.tailoring.of(l.slot));
+        l.drawMaterial(worn, font, view, p.tailoring.of(l.slot), hover);
         if (selected.owns_slot) {
+            hover.offer(clearButton(view), "Clear this part’s overrides on matching selected objects. Other parts keep their changes.");
             var clear_buf: [48]u8 = undefined;
             button(font, clearButton(view), std.fmt.bufPrintZ(&clear_buf, "Use the default {s}", .{l.slot.name()}) catch unreachable, ui.secondary, Size.small);
         }
     }
 
-    pub fn draw(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, pad: bool) void {
+    pub fn draw(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, pad: bool, hover: *Hover) void {
         if (l.drawItem(font, view)) return drawBackFooter(font, view, pad);
-        l.drawParts(draft, font, view, true);
+        l.drawParts(draft, font, view, true, hover);
         const ix = inspectorX(view);
         var title_buf: [48]u8 = undefined;
         const title = if (l.generating) "Generator" else l.materialTitle(&title_buf);
         var caption_buf: [48]u8 = undefined;
         heading(font, ix, std.fmt.bufPrintZ(&caption_buf, "{s} defaults", .{l.model.name()}) catch unreachable, title);
-        if (l.generating) l.drawGenerator(draft, font, view) else l.drawMaterial(draft, font, view, .{});
+        if (l.generating) l.drawGenerator(draft, font, view, hover) else l.drawMaterial(draft, font, view, .{}, hover);
         drawBackFooter(font, view, pad);
         if (l.previewActionOf()) |action| {
+            if (action == .clip) hover.offer(previewAction(view), "Cycle through the hero’s animations in this preview.");
             var buf: [64]u8 = undefined;
             const name = switch (action) {
                 .clip => l.clip.name(),
@@ -615,9 +635,10 @@ pub const Look = struct {
         }
     }
 
-    fn drawGenerator(l: *const Look, draft: Looks, font: rl.Font, view: hud.View) void {
+    fn drawGenerator(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
         const kind = l.model.generator().?;
         for (gen.rows(kind), 0..) |field, i| {
+            if (i != l.generator_row and hover.over(generatorRow(view, i))) hover.offer(generatorRow(view, i), draft.generators.description(kind, i));
             var label: [40]u8 = undefined;
             var option: [40]u8 = undefined;
             ui.choiceRow(font, generatorRow(view, i), gen.display(field, &label), draft.generators.value(kind, i, &option), ui.rowColors(l.generator_row == i), .full);
@@ -626,16 +647,26 @@ pub const Look = struct {
         text(font, draft.generators.description(kind, l.generator_row), end.x, end.y + 6, Size.small, moss_ink);
     }
 
-    fn drawMaterial(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, own: wardrobe.Tailor) void {
+    fn drawMaterial(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, own: wardrobe.Tailor, hover: *Hover) void {
         var material = wardrobe.materialOf(draft, l.slot);
         const x = inspectorX(view);
         const panels = Panel.available(l.slot);
-        for (panels) |p| ui.toggleButton(font, panelButton(view, p, l.slot), ui.tagTitle(p), p == l.panel, if (panels.len > 2) Size.caption else Size.value);
+        for (panels) |p| {
+            const box = panelButton(view, p, l.slot);
+            ui.toggleButton(font, box, ui.tagTitle(p), p == l.panel, if (panels.len > 2) Size.caption else Size.value);
+            hover.offer(box, switch (p) {
+                .variation => "Set how much color varies from one specimen to the next.",
+                .strata => "Shape the layers of soil visible on exposed cliffs.",
+                .finish => "Control how the surface reflects light.",
+                .color, .texture => null,
+            });
+        }
         if (l.panel == .color) {
             text(font, "Adjustments", x, heading_y, Size.section, pen);
             text(font, "Base dye", x, dye_heading_y, Size.section, pen);
             hud.rect(x + 200, dye_heading_y + 2, 33, 20, material.dye());
             button(font, resetButton(view), "Reset adjustments", ui.secondary, Size.small);
+            hover.offer(resetButton(view), "Reset hue, saturation, contrast and brightness. Keep the base dye and texture.");
         } else if (l.panel == .strata) {
             text(font, "Soil bands", x, heading_y, Size.section, pen);
         } else if (l.panel == .variation) {
@@ -663,6 +694,7 @@ pub const Look = struct {
         }
         for (l.panel.sliders()) |slider| {
             const box = sliderRow(view, slider);
+            hover.offer(box, sliderTip(slider));
             const track = sliderTrack(view, slider);
             const active = l.tuning and l.active_slider == slider;
             if (active) rl.drawRectangleRec(box, ui.active_row);

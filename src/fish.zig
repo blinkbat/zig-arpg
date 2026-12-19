@@ -5,6 +5,7 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
+const wardrobe = @import("wardrobe.zig");
 const Region = @import("render_target.zig").OrthoProjection;
 const terrain = arena.terrain;
 const sim_time = @import("sim_time.zig");
@@ -189,7 +190,7 @@ fn scaleColor(r: std.Random, hue: f32, silver: bool) u24 {
     const h = @mod(hue + calc.between(r, -18, 18), 360);
     const sat = if (silver) calc.between(r, 0.05, 0.18) else calc.between(r, 0.5, 0.85);
     const value = calc.between(r, 0.8, 1);
-    return @import("wardrobe.zig").hexOf(rl.colorFromHSV(h, sat, value));
+    return wardrobe.hexOf(rl.colorFromHSV(h, sat, value));
 }
 
 fn fishBounds(f: Fish, scale: f32) paper.Bounds {
@@ -459,5 +460,5 @@ test "a fish far from the origin still decodes as the plain band" {
     for ([_][2]f32{ .{ 0, 0 }, .{ 20, 20 }, .{ -40, 35 }, .{ 90, -90 } }) |at| {
         appendFish(.{ .offset = .{ 0, 0 }, .pos = at, .y = -1, .depth = 1, .yaw = 0.7, .follow_share = 0, .size = 1.2, .phase = 0, .color = 0xff8040 }, 1, 0.3, 1, &mesh);
     }
-    for (mesh.vertices.items) |vertex| try std.testing.expectEqual(@as(i32, 0), @import("wardrobe.zig").bandAt(vertex.uv.x));
+    for (mesh.vertices.items) |vertex| try std.testing.expectEqual(@as(i32, 0), wardrobe.bandAt(vertex.uv.x));
 }

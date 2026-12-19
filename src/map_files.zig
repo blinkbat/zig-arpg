@@ -9,7 +9,7 @@ pub const file_format = "{s}" ++ extension;
 pub const path_format = dir_name ++ "/" ++ file_format;
 
 pub fn mapName(file_name: []const u8) ?[]const u8 {
-    if (file_name.len < extension.len) return null;
+    if (file_name.len <= extension.len) return null;
     const stem_end = file_name.len - extension.len;
     if (!sameName(file_name[stem_end..], extension)) return null;
     return file_name[0..stem_end];

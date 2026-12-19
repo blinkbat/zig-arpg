@@ -112,11 +112,10 @@ test "cached empty trails, cooldowns and fittings retain the full replay digest"
 test "replay fingerprints track a ladder dropping without moving the player" {
     var map = world.World{};
     defer map.deinit();
-    arena.terrain.paint(&map, 0, 6, -4, 4, 1);
-    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90, .raised = true });
-    const area = try arena.Arena.create();
+    const fixture = @import("game_fixture.zig");
+    _ = try fixture.ladderCliff(&map, true);
+    const area = try fixture.loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     const raised = fingerprint(&g, area);

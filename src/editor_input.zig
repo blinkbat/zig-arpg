@@ -1,12 +1,13 @@
 const std = @import("std");
 const rl = @import("raylib");
 const controls = @import("controls.zig");
+const retro = @import("retro.zig");
 
 pub const typingKey = controls.pressedOrRepeat;
 
 pub const Input = struct {
     camera: rl.Camera3D,
-    filter: @import("retro.zig").Settings = .{},
+    filter: retro.Settings = .{},
     ray: rl.Ray,
     size: rl.Vector2 = .{ .x = 0, .y = 0 },
     mouse: rl.Vector2 = .{ .x = 0, .y = 0 },
@@ -61,7 +62,7 @@ pub const Input = struct {
         return typed;
     }
 
-    pub fn sample(camera: rl.Camera3D, filter: @import("retro.zig").Settings, frame: controls.Frame, size: rl.Vector2, over_ui: bool, dt: f32) Input {
+    pub fn sample(camera: rl.Camera3D, filter: retro.Settings, frame: controls.Frame, size: rl.Vector2, over_ui: bool, dt: f32) Input {
         const ctrl = controls.ctrlDown();
         const shift = controls.shiftDown();
         const dirs = controls.direction_keys;

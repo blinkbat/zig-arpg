@@ -122,12 +122,10 @@ test "a turned iron gate opens only from its approach side and lets walkers thro
 test "interact at the top of a raised ladder drops it within reach of the foot" {
     var map = @import("world.zig").World{};
     defer map.deinit();
-    arena.terrain.paint(&map, 0, 6, -4, 4, 1);
-    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90, .raised = true });
+    _ = try game_fixture.ladderCliff(&map, true);
     const ladder = blk: {
-        const area = try arena.Arena.create();
+        const area = try loadedArena(&map);
         defer area.destroy();
-        try area.load(&map);
         break :blk area.groundMap().ladders.get(0);
     };
     const foot = ladder.endpoint(.foot);
@@ -149,6 +147,29 @@ test "interact at the top of a raised ladder drops it within reach of the foot" 
     try std.testing.expect(g.reachable(area).? == .ladder);
     g.pos = foot;
     try std.testing.expect(g.reachable(area).? == .ladder);
+}
+
+test "Interact fells a bridge with whichever melee weapon is held" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadPlayable(&map, null);
+    for (std.enums.values(Weapon)) |item| {
+        if ((item.attack() orelse continue).kind != .melee) continue;
+        area.restoreBridgeFalls(&.{});
+        var g = Game.fresh(area);
+        defer g.deinit();
+        g.clearFoes();
+        g.restoreCharacter(.{ .loadout = .{ .right = .{ item, .bow } } });
+        try std.testing.expectEqual(Reach{ .bridge = 0 }, g.reachable(area).?);
+        g.update(.{ .interact = true }, area);
+        try std.testing.expect(g.current.action == .heavy and g.current.weapon == item);
+        for (0..ticksOf(g.current.duration)) |_| g.update(.{}, area);
+        try std.testing.expect(area.bridges()[0].fall != null);
+        try std.testing.expectEqual(@as(f32, 0), g.chop_equip);
+    }
 }
 
 test "a bridge opens from its felling bank after it lands and supports crossing in both directions" {
@@ -247,9 +268,8 @@ test "horizontal and diagonal steps cross the coast snag without snapping to sho
     const world = @import("world.zig");
     var map = try world.loadBundled(world.intro_map);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try loadedArena(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = Game.fresh(area);
     defer g.deinit();
     g.clearFoes();

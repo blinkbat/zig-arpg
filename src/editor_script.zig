@@ -3,6 +3,7 @@ const Icon = prompts.Icon;
 const std = @import("std");
 const rl = @import("raylib");
 const ui = @import("editor_ui.zig");
+const Hover = @import("editor_tip.zig").Hover;
 const hud = @import("hud.zig");
 const control = @import("controls.zig");
 const editor_input = @import("editor_input.zig");
@@ -87,7 +88,68 @@ const Command = union(enum) {
     portrait_settings,
     portrait_light: struct { field: PortraitLight, direction: i16 },
     reset_portrait,
+
+    fn tip(command: Command) ?[]const u8 {
+        return switch (command) {
+            .page => |page| switch (page) {
+                .dialogue => "Write conversations and link responses to different lines.",
+                .triggers => "Choose an event, check conditions and run actions in order.",
+                .flags => "Remember choices or events so later triggers can check them.",
+            },
+            .preview => "Play the conversation from the selected line.",
+            .link_trigger => "Create a trigger that opens this conversation when the hero interacts at a named location.",
+            .add_line => "Copy the speaker and portrait. A line with no responses or destination will continue to the new line.",
+            .new_branch => "Create a line and make it the destination of this link.",
+            .add_choice => "The first response inherits the current destination. Each response can lead to a different line.",
+            .remove_choice => "Remove this response. Its destination line stays in the conversation.",
+            .remove_condition => "Remove this requirement from the trigger.",
+            .remove_action => "Remove this step from the sequence.",
+            .move_action => "Run this action one step earlier.",
+            .repeat => "Allow another run on a fresh event. For an entry trigger, the hero must leave and enter again.",
+            .hold_for_boulders => "Pause player control during this sequence. The hero can still move clear of falling boulders.",
+            .priority => "Higher numbers run first when several triggers fire together. Ties follow list order.",
+            .add_condition => "Every condition must be true for the trigger to start.",
+            .add_action => "Actions run from top to bottom. A wait delays the steps that follow.",
+            .reset_portrait => "Restore this line’s lighting and background colors. Keep the portrait model.",
+            .pick => |pick| switch (pick.kind) {
+                .line => "Switch the line you are editing. Conversation links stay unchanged.",
+                .branch => "Choose the next line after this one, or end the conversation.",
+                .choice_branch => "Choose where this response leads, or end the conversation.",
+                .choice_flag => "Set a flag when the player chooses this response. Triggers can check it later.",
+                .edge => "Only count crossings through this side of the boundary.",
+                .settle_time => "The hero must stay on the new side for this long. Crossing back cancels the event.",
+                .action_location => "Choose the named location linked to the boulders, even if the trigger fires elsewhere.",
+                .delay => "Wait this many seconds before the next action.",
+                else => null,
+            },
+            else => null,
+        };
+    }
 };
+
+fn eventTip(event: script.Event) ?[]const u8 {
+    return switch (event) {
+        .enter_location, .exit_location => "Use a named location or area. Limit crossings by edge or require time on the new side.",
+        .interact => "Offer an interaction while the hero is inside and all conditions are met.",
+        .conditions_match => "Fire when all conditions become true together. Add at least one condition.",
+        .boulders_landed => "Wait for the boulders linked to a placed location to finish falling and rolling.",
+        .chest_opened => "Check the position of the chest, regardless of which side the hero stands on.",
+        .new_game, .first_movement, .map_start => null,
+    };
+}
+
+fn actionTip(action: script.ActionKind) ?[]const u8 {
+    return switch (action) {
+        .open_dialog => "Start at the opening line of the chosen conversation.",
+        .clear_equipment => "Remove gear, arrows and the memorized spell. The player must collect equipment to unlock it again.",
+        .collapse_boulders => "Take over the fall from the usual entry event. Wait for the group to settle before continuing.",
+        .face_boulders => "Turn the hero toward the center of the linked group.",
+        .collect_chest_item => "Give the hero the contents of the chest that fired this trigger.",
+        .show_title => "Show a temporary title. Area boundaries and names stay unchanged.",
+        .wait => "Pause this sequence for the chosen number of seconds.",
+        .set_flag, .clear_flag, .wake_hero => null,
+    };
+}
 
 pub const Request = enum { none, save, playtest };
 
@@ -97,10 +159,12 @@ const row_height = 34;
 const gutter = 8;
 const row_gap = 6;
 const row_step = row_height + row_gap;
+const wheel_scroll = row_step * 2;
 const Size = ui.Size;
 const scroll_bar = ui.Scrollbar{ .width = 5, .min_thumb = 24, .track_color = ui.soft_fill, .thumb_color = ui.moss_ink };
 const remove_width = 38;
 const remove_reserve = remove_width + gutter;
+const modal_inset = 22;
 const move_width = 36;
 const action_buttons_width = 81;
 
@@ -159,12 +223,16 @@ pub const Workspace = struct {
         return if (placement.kind == .location) script.LocationName.fromSlice(placement.location_name.constSlice()) catch unreachable else .{};
     }
 
+    fn selectedTrigger(s: *const Workspace, data: *const script.Script) *const script.Trigger {
+        return script.Script.find(data.triggers.items, s.selected).?;
+    }
+
     fn normalize(s: *Workspace, data: *const script.Script) void {
         switch (s.page) {
             .dialogue => {
                 if (!data.isDialog(s.selected)) {
                     s.selected = 0;
-                    for (data.lines.items) |*line| if (line.dialog == 0) {
+                    for (data.lines.items) |*line| if (line.opens()) {
                         s.selected = line.id;
                         break;
                     };
@@ -238,8 +306,8 @@ pub const Workspace = struct {
             s.paintPicker(w, &pass, l, pick);
         } else {
             if (s.edit == null and s.deletion == null) {
-                if (rl.checkCollisionPointRec(pointer, l.left)) s.list_scroll = @max(0, s.list_scroll - wheel * row_step * 2);
-                if (rl.checkCollisionPointRec(pointer, l.right)) s.detail_scroll = @max(0, s.detail_scroll - wheel * row_step * 2);
+                if (rl.checkCollisionPointRec(pointer, l.left)) s.list_scroll = @max(0, s.list_scroll - wheel * wheel_scroll);
+                if (rl.checkCollisionPointRec(pointer, l.right)) s.detail_scroll = @max(0, s.detail_scroll - wheel * wheel_scroll);
             }
             if (!pass.click) return .none;
             s.paint(w, &pass, null);
@@ -260,7 +328,7 @@ pub const Workspace = struct {
     fn fieldText(s: *const Workspace, data: *const script.Script, field: Field, color: *ColorText) []const u8 {
         return switch (s.page) {
             .dialogue => source(data.line(s.line_id).?, field, color),
-            .triggers => triggerText(script.Script.find(data.triggers.items, s.selected).?, field),
+            .triggers => triggerText(s.selectedTrigger(data), field),
             .flags => script.Script.find(data.flags.items, s.selected).?.name.items(),
         };
     }
@@ -449,13 +517,13 @@ pub const Workspace = struct {
         s.normalize(&e.map.script);
     }
 
-    pub fn draw(s: *Workspace, e: *const Editor, font: rl.Font, viewer: *Viewer, looks: Looks, pad: bool) void {
+    pub fn draw(s: *Workspace, e: *const Editor, font: rl.Font, viewer: *Viewer, looks: Looks, pad: bool, hover: *Hover) void {
         const w = &e.map;
         if (s.preview) |*rt| return dialogue.draw(rt, &w.script, viewer, looks, font, pad, true);
         const current = if (s.page == .dialogue) w.script.line(s.line_id) else null;
         const image = if (current) |line| viewer.portrait(line.portrait, looks, line.style()) catch null else null;
         const view = hud.View.begin();
-        var pass = Pass{ .view = view, .pointer = view.toView(rl.getMousePosition()), .font = font, .pad = pad, .editor = e };
+        var pass = Pass{ .view = view, .pointer = view.toView(rl.getMousePosition()), .font = font, .pad = pad, .editor = e, .tips = hover };
         s.paint(w, &pass, image);
         rl.endMode2D();
     }
@@ -468,9 +536,8 @@ pub const Workspace = struct {
         p.click = click and !modal;
         p.blocked = modal;
         if (p.font != null) {
-            rl.drawRectangleRec(R(0, 0, p.view.w, p.view.h), hud.scrim);
-            rl.drawRectangleRec(l.bounds, ui.surface);
-            hud.panelBorder(l.bounds, 255);
+            ui.dim(p.view);
+            ui.surfacePanel(l.bounds);
             rl.drawRectangleRec(R(l.bounds.x + 8, l.bounds.y + 8, l.bounds.width - 16, 93), ui.forest);
             rl.drawRectangleRec(R(l.left.x + l.left.width + 12, l.left.y, 1, l.left.height), ui.rule);
         }
@@ -488,7 +555,7 @@ pub const Workspace = struct {
         const count = switch (s.page) {
             .dialogue => dialog_count: {
                 var count: usize = 0;
-                for (data.lines.items) |*line| count += @intFromBool(line.dialog == 0);
+                for (data.lines.items) |*line| count += @intFromBool(line.opens());
                 break :dialog_count count;
             },
             .triggers => data.triggers.items.len,
@@ -499,7 +566,7 @@ pub const Workspace = struct {
         var list = Column.init(l.sidebar, s.list_scroll);
         switch (s.page) {
             .dialogue => for (data.lines.items) |*line| {
-                if (line.dialog == 0) p.button(list.row(), dialogLabel(line), .{ .select = line.id }, s.selected == line.id);
+                if (line.opens()) p.button(list.row(), dialogLabel(line), .{ .select = line.id }, s.selected == line.id);
             },
             .triggers => for (data.triggers.items) |*rule| {
                 p.button(list.row(), triggerLabel(rule), .{ .select = rule.id }, s.selected == rule.id);
@@ -549,26 +616,26 @@ pub const Workspace = struct {
         }
         p.click = click and modal;
         p.blocked = false;
-        if (modal and p.font != null) rl.drawRectangleRec(R(0, 0, p.view.w, p.view.h), hud.scrim);
+        if (modal and p.font != null) ui.dim(p.view);
         if (s.picker) |pick| s.paintPicker(w, p, l, pick);
         if (s.edit) |*edit| edit.paint(p, l);
         if (s.deletion != null) {
             const panel = l.modal(510, 210);
             const item = switch (s.page) {
                 .dialogue => if (s.deletion == s.selected) dialogLabel(data.line(s.selected).?) else lineLabel(data.line(s.deletion.?).?),
-                .triggers => triggerLabel(script.Script.find(data.triggers.items, s.selected).?),
-                .flags => flagName(data, s.selected, "Untitled flag"),
+                .triggers => triggerLabel(s.selectedTrigger(data)),
+                .flags => flagName(data, s.selected, untitled_flag),
             };
             p.panel(panel);
             p.text(switch (s.page) {
                 .dialogue => if (s.deletion == s.selected) "Delete conversation?" else "Delete line?",
                 .triggers => "Delete trigger?",
                 .flags => "Delete flag?",
-            }, R(panel.x + 22, panel.y + 20, panel.width - 44, 42), Size.title, ui.pen);
-            p.text(item, R(panel.x + 22, panel.y + 63, panel.width - 44, 30), 22, ui.chosen);
+            }, modalRow(panel, 20, 42), Size.title, ui.pen);
+            p.text(item, modalRow(panel, 63, 30), 22, ui.chosen);
             const warning = if (s.page == .triggers) "You can undo this change." else if (s.page == .dialogue and s.deletion == s.selected) "All lines and links will be removed. You can undo this." else "Links to this item will be cleared. You can undo this.";
-            p.text(warning, R(panel.x + 22, panel.y + 102, panel.width - 44, 28), Size.button, ui.muted);
-            const row = R(panel.x + 22, panel.y + 151, panel.width - 44, row_height);
+            p.text(warning, modalRow(panel, 102, 28), Size.button, ui.muted);
+            const row = modalRow(panel, 151, row_height);
             p.button(cell(row, 2, 0), "Cancel", .cancel_delete, true);
             p.button(cell(row, 2, 1), "Delete", .confirm_delete, false);
         }
@@ -576,7 +643,7 @@ pub const Workspace = struct {
 
     fn paintLine(s: *const Workspace, data: *const script.Script, p: *Pass, col: *Column, portrait: ?rl.Texture2D) void {
         const line = data.line(s.line_id).?;
-        const root = line.dialog == 0;
+        const root = line.opens();
         const header = col.row();
         p.text(if (root) "Opening line" else "Dialogue line", cell(header, 2, 0), Size.title, ui.pen);
         p.button(cell(header, 4, 2), "Preview", .preview, true);
@@ -584,7 +651,7 @@ pub const Workspace = struct {
         const nav = col.row();
         const chooser = cell(nav, 3, 0);
         p.button(R(chooser.x, chooser.y, chooser.width * 2 + gutter, chooser.height), lineLabel(line), .{ .pick = .{ .kind = .line } }, false);
-        p.button(cell(nav, 3, 2), "+ Line", if (data.lines.items.len < script.max_lines) .add_line else null, false);
+        p.button(cell(nav, 3, 2), "+ Line", if (data.full(.dialog_line)) null else .add_line, false);
         col.field(p, if (root) "Conversation" else "Line name", named(line.name.items(), "Untitled"), .{ .text = .{ .kind = .name } });
         const has_portrait = line.portrait != .none;
         const settings = has_portrait and s.portrait_settings;
@@ -637,12 +704,12 @@ pub const Workspace = struct {
         }
         const choices_title = col.row();
         p.text("Responses", cell(choices_title, 2, 0), Size.subheading, ui.pen);
-        p.button(cell(choices_title, 3, 2), "+ Response", if (line.choices.items().len < line.choices.values.capacity()) .add_choice else null, false);
+        p.button(cell(choices_title, 3, 2), "+ Response", if (line.choices.full()) null else .add_choice, false);
         for (line.choices.items(), 0..) |*choice, i| {
             const row = col.row();
             const fields_width = row.width - remove_reserve;
             p.button(R(row.x, row.y, fields_width, row.height), named(choice.text.items(), "Write response"), .{ .text = .{ .kind = .choice, .index = i } }, false);
-            p.button(removeButton(row), "×", .{ .remove_choice = i }, false);
+            removeButton(p, row, .{ .remove_choice = i });
             const links = col.row();
             var target: [96]u8 = undefined;
             var flag: [96]u8 = undefined;
@@ -659,10 +726,11 @@ pub const Workspace = struct {
 
     fn paintTrigger(s: *const Workspace, w: *const World, p: *Pass, col: *Column) void {
         const data = &w.script;
-        const rule = script.Script.find(data.triggers.items, s.selected).?;
+        const rule = s.selectedTrigger(data);
         col.title(p, "Trigger");
         col.field(p, "Name", named(rule.name.items(), "Name this trigger"), .{ .text = .{ .kind = .name } });
-        col.field(p, "When", event_names.get(rule.event), .{ .pick = .{ .kind = .event } });
+        const event_row = col.fieldRow(p, "When", event_names.get(rule.event), .{ .pick = .{ .kind = .event } });
+        p.help(event_row, eventTip(rule.event));
         if (rule.event.usesLocation()) {
             col.field(p, "Location", named(rule.location.items(), "Choose a named location"), .{ .pick = .{ .kind = .location } });
             if (rule.eventLocationId(w) == null) p.text(
@@ -685,27 +753,29 @@ pub const Workspace = struct {
         } else p.toggle(cell(options, 3, 1), "Repeat", .repeat, rule.repeat);
         p.toggle(cell(options, 3, 2), "Hold hero", .hold_for_boulders, rule.hold_for_boulders);
         const priority = col.row();
+        p.help(priority, (Command{ .priority = 1 }).tip());
         const rank = cell(priority, 2, 1);
         var name: [32]u8 = undefined;
         const label = std.fmt.bufPrint(&name, "Priority  {d}", .{rule.priority}) catch unreachable;
         p.text(label, cell(priority, 2, 0), Size.button, ui.pen);
         p.button(cell(rank, 2, 0), "−", .{ .priority = -1 }, false);
         p.button(cell(rank, 2, 1), "+", .{ .priority = 1 }, false);
-        col.section(p, "All conditions", "+ Condition", if (rule.conditions.items().len < rule.conditions.values.capacity()) .add_condition else null);
+        col.section(p, "All conditions", "+ Condition", if (rule.conditions.full()) null else .add_condition);
         for (rule.conditions.items(), 0..) |condition, i| {
             const row = col.row();
             const fields = R(row.x, row.y, row.width - remove_reserve, row.height);
             p.button(cell(fields, 2, 0), condition_names.get(condition.kind), .{ .pick = .{ .kind = .condition_kind, .index = i } }, false);
             const target_name = targetName(data, condition.kind.targetKind(), condition.target);
             p.button(cell(fields, 2, 1), target_name, .{ .pick = .{ .kind = .condition_target, .index = i } }, false);
-            p.button(removeButton(row), "×", .{ .remove_condition = i }, false);
+            removeButton(p, row, .{ .remove_condition = i });
         }
         if (rule.conditions.items().len == 0 and rule.event == .conditions_match) p.text("Add a condition for this event to fire.", col.row(), Size.small, ui.warn);
-        col.section(p, "Then do", "+ Action", if (rule.actions.items().len < rule.actions.values.capacity()) .add_action else null);
+        col.section(p, "Then do", "+ Action", if (rule.actions.full()) null else .add_action);
         for (rule.actions.items(), 0..) |action, i| {
             const row = col.row();
             const fields = R(row.x, row.y, row.width - (action_buttons_width + gutter), row.height);
             p.button(cell(fields, 2, 0), action_names.get(action.kind), .{ .pick = .{ .kind = .action_kind, .index = i } }, false);
+            p.help(cell(fields, 2, 0), actionTip(action.kind));
             var seconds: SecondsLabel = undefined;
             const parameter: ?struct { label: []const u8, command: Command } = switch (action.kind.parameter()) {
                 .delay => .{
@@ -728,7 +798,7 @@ pub const Workspace = struct {
             };
             if (parameter) |field| p.button(cell(fields, 2, 1), field.label, field.command, false);
             p.button(R(row.x + row.width - action_buttons_width, row.y, move_width, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
-            p.button(removeButton(row), "×", .{ .remove_action = i }, false);
+            removeButton(p, row, .{ .remove_action = i });
         }
         if (rule.actions.items().len == 0) p.text("Add an action to make this trigger do something.", col.row(), Size.small, ui.muted);
         p.button(cell(col.row(), 2, 0), "Delete trigger", .delete, false);
@@ -747,7 +817,7 @@ pub const Workspace = struct {
                 else => unreachable,
             };
         }
-        const rule = script.Script.find(data.triggers.items, s.selected).?;
+        const rule = s.selectedTrigger(data);
         return switch (pick.kind) {
             .event => @intFromEnum(rule.event),
             .edge => if (rule.edge) |edge| @intFromEnum(edge) else no_edge,
@@ -787,7 +857,7 @@ pub const Workspace = struct {
             p.text("Filter", R(first.x, search.y, 56, row_height), Size.body, ui.pen);
             s.query.paintInput(p, search, Size.body);
         }
-        if (branch) p.button(ui.stack(first, row_step, rows), "+ New line and link", if (data.lines.items.len < script.max_lines) .new_branch else null, false);
+        if (branch) p.button(ui.stack(first, row_step, rows), "+ New line and link", if (data.full(.dialog_line)) null else .new_branch, false);
         var options = ChoiceList{};
         const delays = [_]Seconds{ 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30 };
         var seconds: [delays.len]SecondsLabel = undefined;
@@ -795,7 +865,7 @@ pub const Workspace = struct {
         var settle_labels: [settle_times.len]SettleLabel = undefined;
         switch (pick.kind) {
             .line, .branch, .choice_branch => {
-                if (pick.kind != .line) options.add(0, "End conversation");
+                if (pick.kind != .line) options.add(0, end_conversation);
                 for (data.lines.items) |*line| {
                     if (line.root() == s.selected) options.add(line.id, lineLabel(line));
                 }
@@ -813,16 +883,10 @@ pub const Workspace = struct {
                 options.add(0, "No flag");
                 options.flags(data);
             },
-            .condition_target => {
-                const rule = script.Script.find(data.triggers.items, s.selected).?;
-                options.addTargets(data, rule.conditions.items()[pick.index].kind.targetKind());
-            },
-            .action_target => {
-                const rule = script.Script.find(data.triggers.items, s.selected).?;
-                options.addTargets(data, rule.actions.items()[pick.index].kind.targetKind());
-            },
+            .condition_target => options.addTargets(data, s.selectedTrigger(data).conditions.items()[pick.index].kind.targetKind()),
+            .action_target => options.addTargets(data, s.selectedTrigger(data).actions.items()[pick.index].kind.targetKind()),
             .location, .action_location => {
-                const rule = script.Script.find(data.triggers.items, s.selected).?;
+                const rule = s.selectedTrigger(data);
                 if (pick.kind == .action_location and w.namedLocation(rule.locationName()) != null) {
                     options.add(trigger_location, "Use trigger location");
                 }
@@ -872,6 +936,11 @@ pub const Workspace = struct {
             const focused = focus.first + i == focus.index;
             if (p.click and p.hit(row)) p.command = .{ .value = item.value };
             if (p.font == null) continue;
+            p.help(row, switch (pick.kind) {
+                .event => eventTip(@enumFromInt(item.value)),
+                .action_kind => actionTip(@enumFromInt(item.value)),
+                else => null,
+            });
             const colors = ui.rowColors(focused);
             rl.drawRectangleRec(row, colors.fill);
             if (p.hit(row)) rl.drawRectangleLinesEx(row, 2, if (focused) ui.forest else ui.chosen);
@@ -950,6 +1019,9 @@ fn pickTitle(kind: PickKind) []const u8 {
     };
 }
 
+const end_conversation = "End conversation";
+const untitled_flag = "Untitled flag";
+
 fn named(value: []const u8, fallback: []const u8) []const u8 {
     return if (value.len == 0) fallback else value;
 }
@@ -967,7 +1039,7 @@ fn dialogLabel(line: *const script.Line) []const u8 {
 }
 
 fn flagLabel(flag: *const script.Flag) []const u8 {
-    return named(flag.name.items(), "Untitled flag");
+    return named(flag.name.items(), untitled_flag);
 }
 
 fn triggerLabel(rule: *const script.Trigger) []const u8 {
@@ -975,7 +1047,7 @@ fn triggerLabel(rule: *const script.Trigger) []const u8 {
 }
 
 fn lineName(data: *const script.Script, id: Id) []const u8 {
-    const line = data.line(id) orelse return "End conversation";
+    const line = data.line(id) orelse return end_conversation;
     return lineLabel(line);
 }
 
@@ -1029,7 +1101,7 @@ const ChoiceList = struct {
     }
 
     fn dialogs(list: *ChoiceList, data: *const script.Script) void {
-        for (data.lines.items) |*line| if (line.dialog == 0) list.add(line.id, dialogLabel(line));
+        for (data.lines.items) |*line| if (line.opens()) list.add(line.id, dialogLabel(line));
     }
 
     fn flags(list: *ChoiceList, data: *const script.Script) void {
@@ -1041,11 +1113,21 @@ fn cell(row: rl.Rectangle, n: usize, i: usize) rl.Rectangle {
     return ui.cell(row, gutter, n, i);
 }
 
-fn removeButton(row: rl.Rectangle) rl.Rectangle {
-    return R(row.x + row.width - remove_width, row.y, remove_width, row.height);
+fn removeButton(p: *Pass, row: rl.Rectangle, command: Command) void {
+    p.button(R(row.x + row.width - remove_width, row.y, remove_width, row.height), "×", command, false);
+}
+
+fn modalRow(panel: rl.Rectangle, y: f32, height: f32) rl.Rectangle {
+    return R(panel.x + modal_inset, panel.y + y, panel.width - 2 * modal_inset, height);
 }
 
 fn portraitLight(p: *Pass, row: rl.Rectangle, field: PortraitLight, value: i16) void {
+    p.help(row, switch (field) {
+        .key_angle => "Move the main light around the portrait.",
+        .key => "Set the brightness of the main light.",
+        .fill => "Lighten the shadows on the side facing away from the main light.",
+        .rim => "Light the silhouette from behind to separate it from the background.",
+    });
     const button_width: f32 = 36;
     const limits = field.limits();
     var buffer: [40]u8 = undefined;
@@ -1092,15 +1174,41 @@ const Column = struct {
     }
 
     fn field(col: *Column, p: *Pass, label: []const u8, value: []const u8, command: Command) void {
+        _ = col.fieldRow(p, label, value, command);
+    }
+
+    fn fieldRow(col: *Column, p: *Pass, label: []const u8, value: []const u8, command: Command) rl.Rectangle {
         const box = col.row();
+        p.help(box, command.tip());
         p.text(label, cell(box, 3, 0), Size.button, ui.pen);
         const selection = cell(box, 3, 1);
         p.button(R(selection.x, selection.y, selection.width * 2 + gutter, selection.height), value, command, false);
+        return box;
     }
 };
 
+test "editor tooltip on a Script control respects clipping, modals and disabled commands" {
+    var h = Hover{ .pointer = .init(24, 18) };
+    var pass = Pass{ .pointer = h.pointer.?, .view = hud.View.fromPixels(hud.View.reference), .tips = &h };
+    const row = R(10, 10, 150, 32);
+    pass.clip(R(10, 24, 300, 100));
+    pass.button(row, "Preview", .preview, true);
+    try std.testing.expect(h.message.len == 0);
+    pass.unclip();
+    pass.blocked = true;
+    pass.toggle(row, "Hold hero", .hold_for_boulders, false);
+    try std.testing.expect(h.message.len == 0);
+    pass.blocked = false;
+    pass.button(row, "Preview", null, false);
+    try std.testing.expect(h.message.len == 0);
+    pass.button(row, "Preview", .preview, true);
+    try std.testing.expectEqualStrings(Command.tip(.preview).?, h.message.constSlice());
+    try std.testing.expect(pass.command == null);
+}
+
 const Pass = struct {
     view: hud.View,
+    tips: ?*Hover = null,
     pointer: rl.Vector2,
     click: bool = false,
     nav: ?ui.Navigation = null,
@@ -1118,6 +1226,11 @@ const Pass = struct {
     fn hit(p: *const Pass, box: rl.Rectangle) bool {
         return !p.blocked and rl.checkCollisionPointRec(p.pointer, box) and
             (p.clip_box == null or rl.checkCollisionPointRec(p.pointer, p.clip_box.?));
+    }
+
+    fn help(p: *const Pass, box: rl.Rectangle, message: ?[]const u8) void {
+        const tips = p.tips orelse return;
+        if (p.hit(box)) tips.offer(box, message);
     }
 
     fn clip(p: *Pass, box: rl.Rectangle) void {
@@ -1139,6 +1252,7 @@ const Pass = struct {
         const font = if (size >= Size.subheading) heading else art.data;
         var buf: dialogue.TextBuffer = undefined;
         const shown = ui.fitName(font, &buf, value, box.width, @min(Size.small, size));
+        if (!std.mem.eql(u8, shown, value)) p.help(box, value);
         const actual = dialogue.fit(font, shown, size, box.width);
         ui.text(font, shown, box.x, ui.middleY(box, actual), actual, color);
     }
@@ -1162,6 +1276,7 @@ const Pass = struct {
     fn button(p: *Pass, box: rl.Rectangle, value: []const u8, command: ?Command, selected: bool) void {
         if (!p.visible(box)) return;
         const hover = p.hit(box) and command != null;
+        if (hover) p.help(box, command.?.tip());
         if (hover and p.click) p.command = command;
         const kind: ?ui.FieldKind = if (command) |op| switch (op) {
             .pick => .pick,
@@ -1183,6 +1298,7 @@ const Pass = struct {
 
     fn toggle(p: *Pass, box: rl.Rectangle, label: []const u8, command: Command, on: bool) void {
         if (!p.visible(box)) return;
+        p.help(box, command.tip());
         const hover = p.hit(box);
         if (hover and p.click) p.command = command;
         if (p.font == null) return;
@@ -1203,10 +1319,7 @@ const Pass = struct {
     }
 
     fn panel(p: *const Pass, box: rl.Rectangle) void {
-        if (p.font != null) {
-            rl.drawRectangleRec(box, ui.surface);
-            hud.panelBorder(box, 255);
-        }
+        if (p.font != null) ui.surfacePanel(box);
     }
 
     fn scrollbar(p: *Pass, bounds: rl.Rectangle, col: Column, current: f32) f32 {
@@ -1268,33 +1381,38 @@ const Edit = struct {
         }
     }
 
-    fn insert(e: *Edit, new: []const u8) void {
+    fn insert(e: *Edit, new: []const u8) bool {
         if (e.all) e.remove(0, 0);
-        if (e.bytes.len + new.len > e.limit()) return;
+        if (e.bytes.len + new.len > e.limit()) return false;
         std.mem.copyBackwards(u8, e.bytes.buffer[e.cursor + new.len .. e.bytes.len + new.len], e.bytes.buffer[e.cursor..e.bytes.len]);
         @memcpy(e.bytes.buffer[e.cursor..][0..new.len], new);
         e.bytes.len += new.len;
         e.cursor += new.len;
+        return true;
     }
 
-    fn accept(e: *Edit, point: u21) void {
-        if (!world_map.printable(point) and !(point == '\n' and e.field.kind == .prose)) return;
+    fn accept(e: *Edit, point: u21) bool {
+        if (!world_map.printable(point) and !(point == '\n' and e.field.kind == .prose)) return true;
         var bytes: [4]u8 = undefined;
-        const length = std.unicode.utf8Encode(point, &bytes) catch return;
-        e.insert(bytes[0..length]);
+        const length = std.unicode.utf8Encode(point, &bytes) catch return true;
+        return e.insert(bytes[0..length]);
+    }
+
+    fn acceptAll(e: *Edit, chars: *std.unicode.Utf8Iterator) void {
+        while (chars.nextCodepoint()) |point| if (!e.accept(point)) break;
     }
 
     fn paste(e: *Edit, text: [*c]const u8) void {
         if (text == null) return;
         const utf8 = std.unicode.Utf8View.init(std.mem.span(text)) catch return;
         var chars = utf8.iterator();
-        while (chars.nextCodepoint()) |cp| e.accept(cp);
+        e.acceptAll(&chars);
     }
 
     fn update(e: *Edit, ctrl: bool) bool {
         if (pressed(.enter)) {
             if (ctrl or e.field.kind != .prose) return true;
-            e.accept('\n');
+            _ = e.accept('\n');
         }
         if (ctrl and rl.isKeyPressed(.a)) e.all = true;
         if (ctrl and (rl.isKeyPressed(.c) or rl.isKeyPressed(.x))) {
@@ -1326,7 +1444,7 @@ const Edit = struct {
         if (pressed(.delete)) e.remove(e.cursor, e.next());
         const typed = editor_input.Input.sampleTyped();
         var chars = std.unicode.Utf8View.initUnchecked(typed.constSlice()).iterator();
-        while (chars.nextCodepoint()) |point| e.accept(point);
+        e.acceptAll(&chars);
         return false;
     }
 
@@ -1380,10 +1498,10 @@ const Edit = struct {
             .title => "Edit title",
             .background_top => "Top gradient color",
             .background_bottom => "Bottom gradient color",
-        }, R(panel.x + 22, panel.y + 15, panel.width - 44, 38), 29, ui.pen);
-        const field = R(panel.x + 22, panel.y + 63, panel.width - 44, if (long) 246 else 42);
+        }, modalRow(panel, 15, 38), 29, ui.pen);
+        const field = modalRow(panel, 63, if (long) 246 else 42);
         e.paintInput(p, field, 24);
-        const footer = R(panel.x + 22, panel.y + panel.height - 54, panel.width - 44, row_height);
+        const footer = modalRow(panel, panel.height - 54, row_height);
         const apply = comptime editor_input.Chord.hint(.{ .key = .enter }) ++ " Apply";
         const long_apply = comptime editor_input.Chord.hint(.{ .key = .enter }) ++ " New line    " ++ editor_input.Chord.hint(.{ .key = .enter, .ctrl = true }) ++ " Apply";
         const valid_text = e.valid();
@@ -1497,6 +1615,12 @@ test "script paste preserves selected text when the clipboard has no usable text
     try std.testing.expectEqualStrings("original", e.bytes.constSlice());
     e.paste("Café\r\nMire");
     try std.testing.expectEqualStrings("Café\nMire", e.bytes.constSlice());
+}
+
+test "script paste stops at the first character past the limit" {
+    var e = Edit.init(.{ .kind = .name }, "a" ** (script.Label.max - 1));
+    e.paste("éx");
+    try std.testing.expectEqualStrings("a" ** (script.Label.max - 1), e.bytes.constSlice());
 }
 
 test "reselecting a script kind preserves its settings" {

@@ -1,5 +1,5 @@
 const std = @import("std");
-const allocator = std.heap.page_allocator;
+const allocator = @import("world.zig").gpa;
 const wire_options: std.json.StringifyOptions = .{ .emit_null_optional_fields = false };
 
 pub const Id = u32;
@@ -17,6 +17,10 @@ pub fn List(comptime T: type, comptime capacity: usize) type {
 
         pub fn items(self: *const Self) Wire {
             return self.values.constSlice();
+        }
+
+        pub fn full(self: *const Self) bool {
+            return self.values.len == capacity;
         }
 
         fn sameScriptList(a: *const Self, b: *const Self) bool {
@@ -81,8 +85,12 @@ pub const Line = struct {
     next: Id = 0,
     choices: Choices = .{},
 
+    pub fn opens(line: *const Line) bool {
+        return line.dialog == 0;
+    }
+
     pub fn root(line: *const Line) Id {
-        return if (line.dialog == 0) line.id else line.dialog;
+        return if (line.opens()) line.id else line.dialog;
     }
 
     pub fn style(line: *const Line) PortraitStyle {
@@ -488,6 +496,11 @@ pub const Script = struct {
         return last;
     }
 
+    pub fn full(s: *const Script, comptime kind: Record) bool {
+        const spec = comptime kind.storage();
+        return @field(s, spec.field).items.len >= spec.limit;
+    }
+
     pub fn addLine(s: *Script, dialog: Id) !Id {
         return s.issue(.dialog_line, Line{ .dialog = dialog, .name = label(if (dialog == 0) "New conversation" else "New line") });
     }
@@ -567,7 +580,7 @@ pub const Script = struct {
 
     pub fn removeLine(s: *Script, id: Id) void {
         const at = index(s.lines.items, id) orelse return;
-        const whole = s.lines.items[at].dialog == 0;
+        const whole = s.lines.items[at].opens();
         var i = s.lines.items.len;
         while (i > 0) {
             i -= 1;
@@ -635,7 +648,7 @@ pub const Script = struct {
     }
 
     pub fn isDialog(s: *const Script, id: Id) bool {
-        return (s.line(id) orelse return false).dialog == 0;
+        return (s.line(id) orelse return false).opens();
     }
 
     fn canGo(s: *const Script, dialog: Id, id: Id) bool {
@@ -1046,6 +1059,10 @@ pub const Runtime = struct {
         if (Script.index(s.flags.items, flag)) |i| rt.flags.setValue(i, value);
     }
 
+    pub fn engaged(rt: *const Runtime) bool {
+        return rt.active or rt.wake != null;
+    }
+
     fn holds(rt: *const Runtime, entry: *const Schedule.Entry) bool {
         const needed = entry.conditions orelse return false;
         return needed.on.subsetOf(rt.flags) and needed.off.intersectWith(rt.flags).count() == 0 and
@@ -1147,7 +1164,7 @@ pub const Runtime = struct {
 
     pub fn tick(rt: *Runtime, w: *const World, x: f32, z: f32, interact: bool, dt: f32, scene: ?Scene) void {
         rt.startMap(w, scene);
-        if (rt.active or rt.wake != null) return;
+        if (rt.engaged()) return;
         const s = &w.script;
         const grounded = if (scene) |play| play.hero.climb == null and play.hero.fall == 0 else true;
         const previous = rt.grounded_position;
@@ -1184,7 +1201,7 @@ pub const Runtime = struct {
     }
 
     fn advance(rt: *Runtime, s: *const Script, run: *Run, rule: *const Trigger, entry: *const Schedule.Entry, dt: f32, scene: ?Scene) void {
-        if (rt.active or rt.wake != null) return;
+        if (rt.engaged()) return;
         var i = run.action orelse return;
         run.delay = @max(0, run.delay - dt);
         if (run.delay > 0) return;

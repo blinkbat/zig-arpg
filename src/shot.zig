@@ -59,9 +59,11 @@ const playing = play_view.playing;
 
 const menu_frames = 96;
 const menu_margin = 8;
+const boss_half_faded = @import("foe.zig").boss_hold + 0.5 * @import("foe.zig").boss_fade;
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(captureWaterfalls, .{ renderer, looks, area });
     try step(captureMushrooms, .{ renderer, viewer, font, looks, area });
     try step(captureBoulderFractures, .{ renderer, looks, area });
     try step(captureToadWeather, .{ renderer, font, looks, area });
@@ -245,15 +247,11 @@ fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
             for (beats, 0..) |beat, j| {
                 toad.windUp(@import("foe.zig").toadIndex(if (lash) .lash else .slam));
                 toad.lash_aim = aim;
-                toad.setWindupProgress(@min(1, beat));
+                holdBeat(toad, beat);
                 if (!lash) {
                     toad.pos.y = great_twinned_toad.leapHeight(toad.attackProgress());
                     toad.pos.z = g.pos.z - 6 * (1 - calc.ease(beat, great_twinned_toad.launch, great_twinned_toad.dive));
                     toad.pos.x = g.pos.x;
-                }
-                if (beat > 1) {
-                    toad.finishWindup(toad.attack());
-                    toad.setRecoverProgress(beat - 1);
                 }
                 const camera = if (lash) cameraFor(&g) else play_camera.at(toad.pos.add(v(0, 1.12, -0.3)), cameraFor(&g).fovy);
                 const play = try shot_scene.captureScene(renderer, &g, camera, looks, area);
@@ -277,8 +275,15 @@ fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     try captureToadAttacks(renderer, looks, area, prefix);
 }
 
+fn holdBeat(foe: *sim.Foe, beat: f32) void {
+    foe.setWindupProgress(@min(1, beat));
+    if (beat <= 1) return;
+    foe.finishWindup(foe.attack());
+    foe.setRecoverProgress(beat - 1);
+}
+
 fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime prefix: []const u8) !void {
-    var map = try world.loadBundled(world.fixtureName("great_twinned_toad"));
+    var map = try world.loadBundled(world.toad_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -304,11 +309,7 @@ fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
             toad.windUp(@import("foe.zig").toadIndex(study.move));
             toad.pos = toad.home;
             if (backward) toad.pos.z -= great_twinned_toad.topple_step * calc.ease(beat, great_twinned_toad.tip_back, 1);
-            toad.setWindupProgress(@min(1, beat));
-            if (beat > 1) {
-                toad.finishWindup(toad.attack());
-                toad.setRecoverProgress(beat - 1);
-            }
+            holdBeat(toad, beat);
             g.time = @min(beat, 1) * toad.attack().tell + @max(beat - 1, 0) * toad.attack().recover;
             var path: [100]u8 = undefined;
             if (i == play_frame) try saveScene(renderer, &g, cameraFor(&g), looks, area, try std.fmt.bufPrint(&path, prefix ++ "{s}-play.png", .{study.name}));
@@ -341,9 +342,8 @@ fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
 
 fn captureBossDeaths(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     defer reloadFixture(renderer, area);
-    const fade = @import("foe.zig").boss_hold + 0.5 * @import("foe.zig").boss_fade;
     for ([_]bool{ false, true }) |mother| {
-        var map = try world.loadBundled(if (mother) world.lantern_fixture else world.fixtureName("great_twinned_toad"));
+        var map = try world.loadBundled(if (mother) world.lantern_fixture else world.toad_fixture);
         defer map.deinit();
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
@@ -355,7 +355,7 @@ fn captureBossDeaths(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
         g.face = calc.dirXZ(g.pos, sim.zero);
         boss.hp = 0;
         boss.slain = 0;
-        const frames = if (mother) [_]f32{ 0, 0.66, 1.21, 1.91, 3.27, 3.8, 4.26, 4.72, 5.25, 5.55, 6.1, fade } else [_]f32{ 0, 0.24, 0.58, 0.93, 1.31, 1.71, 1.98, 2.22, 2.44, 2.63, 3.1, fade };
+        const frames = if (mother) [_]f32{ 0, 0.66, 1.21, 1.91, 3.27, 3.8, 4.26, 4.72, 5.25, 5.55, 6.1, boss_half_faded } else [_]f32{ 0, 0.24, 0.58, 0.93, 1.31, 1.71, 1.98, 2.22, 2.44, 2.63, 3.1, boss_half_faded };
         for ([_]bool{ false, true }) |close| {
             var sheet = capture_image.Sheet.init(frames.len, 4, 520, 520);
             defer sheet.deinit();
@@ -782,10 +782,9 @@ fn captureLanternRocks(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks,
 
 fn captureLanternRest(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
     const hero = sim.v(0.6, 0, 4.6);
-    const fading = @import("foe.zig").boss_hold + 0.5 * @import("foe.zig").boss_fade;
     const scenes = [_]struct { age: f32, slain: bool = false }{
         .{ .age = 0 },                  .{ .age = mother_lantern.toil_peak },  .{ .age = 3.6 },                .{ .age = 8 },
-        .{ .age = 0.3, .slain = true }, .{ .age = 1.2, .slain = true }, .{ .age = 2.6, .slain = true }, .{ .age = fading, .slain = true },
+        .{ .age = 0.3, .slain = true }, .{ .age = 1.2, .slain = true }, .{ .age = 2.6, .slain = true }, .{ .age = boss_half_faded, .slain = true },
     };
     for (LanternSheet.pair("rest")) |look| {
         var sheet = LanternSheet.init(scenes.len);
@@ -890,6 +889,39 @@ fn captureLanternBlood(renderer: *lighting.Renderer, font: rl.Font, g: *sim.Game
 }
 
 // Angular rocks in the two back rows, round ones in front.
+fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const terrain = arena.terrain;
+    var map = world.World{ .start = .{ .x = 0, .z = 1.8 } };
+    defer map.deinit();
+    terrain.paint(&map, -7, 7, -8, -2, 1);
+    terrain.paint(&map, -5, -0.5, -2, 2, -1);
+    terrain.paint(&map, 0.5, 5, -2, 2, -1);
+    for (&map.terrain.levels, &map.terrain.water, 0..) |level, *water, c| {
+        const x, const z = terrain.center(c);
+        const kind: terrain.WaterKind = if (x < 0) .clear else .murkwater;
+        if (level == -1) {
+            water.* = kind.store(0);
+        } else if ((level == 1 and z > -7 and @abs(@abs(x) - 2.5) < 1) or
+            (level == 0 and @abs(@abs(x) - 2.5) < 1.5 and z > 2 and z < 4))
+        {
+            water.* = kind.storeShallow();
+        }
+    }
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.weather = .clearSkies(shot_scene.weather_seed);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "waterfall-play.png");
+    const close = lookFrom(sim.v(2, 4, 9), sim.v(0, 0.65, -1), 5.2);
+    try saveScene(renderer, &g, close, looks, area, "waterfall-close.png");
+    rl.beginDrawing();
+    defer rl.endDrawing();
+    try drawScene(renderer, &g, close, vision.noon, 0.14, looks, area);
+    const frame = try capture_image.readScreen();
+    defer rl.unloadImage(frame);
+    try capture_image.saveImage(frame, "waterfall-later.png");
+}
+
 fn captureBoulderFractures(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var map = world.World{};
     defer map.deinit();
@@ -1363,13 +1395,13 @@ fn captureToadWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
 }
 
 fn captureLocationLight(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.fixtureName("great_twinned_toad"));
+    var map = try world.loadBundled(world.toad_fixture);
     defer map.deinit();
     try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
     var session = EditorSession{ .editor = editor.Editor.init(null) };
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.fixtureName("great_twinned_toad"), renderer, looks, area, false);
+    try session.enter(&map, world.toad_fixture, renderer, looks, area, false);
     const e = &session.editor;
     var location = world.Placement{ .kind = .location, .x = 0, .z = 0, .light = 74, .light_tint = 5, .light_round = 0, .light_night = 1, .light_sight = 1, .weather = .light, .night_weather = .moonbeams };
     if (!location.setOutline(&.{ .{ -6, -1 }, .{ -4, -5 }, .{ 4, -5 }, .{ 6, 1 }, .{ 2, 5 }, .{ -5, 4 } })) return error.InvalidLocation;
@@ -1542,7 +1574,7 @@ fn captureTreePreview(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
         try capture_image.saveImage(frame, name);
         if (i == 1) {
             const before = live.?;
-            if (before.width != frame.width or before.height != frame.height) return error.CaptureSizeChanged;
+            try shot_scene.expectSameSize(before, frame);
             const pixels = shot_scene.rgbaPixels(frame);
             var changed: usize = 0;
             for (shot_scene.rgbaPixels(before), pixels) |a, b| {
@@ -2058,6 +2090,12 @@ fn captureGolem(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) 
     try strip.save("mud-golem-slam.png");
 }
 
+fn advanceTo(g: *sim.Game, elapsed: *usize, seconds: f32, area: *arena.Arena) void {
+    const at = sim.ticksOf(seconds);
+    for (elapsed.*..at) |_| g.update(.{}, area);
+    elapsed.* = at;
+}
+
 fn captureGolemDash(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var g = try sceneOn(renderer, &.{}, area, true);
     defer g.deinit();
@@ -2075,9 +2113,7 @@ fn captureGolemDash(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
     const camera = lookFrom(sim.v(7, 4, 4), sim.v(0, 1.58, -1.65), 5.7);
     var elapsed: usize = 0;
     for (times, 0..) |time, i| {
-        const at = sim.ticksOf(time);
-        for (elapsed..at) |_| g.update(.{}, area);
-        elapsed = at;
+        advanceTo(&g, &elapsed, time, area);
         try sceneTile(&strip, i, renderer, &g, camera, vision.noon, g.time, looks, area);
     }
     try strip.save("mud-golem-dash.png");
@@ -2117,9 +2153,7 @@ fn captureCentipede(renderer: *lighting.Renderer, looks: Looks, area: *arena.Are
     defer sheet.deinit();
     var elapsed: usize = 0;
     for (frames, 0..) |frame, i| {
-        const at = sim.ticksOf(frame.time);
-        for (elapsed..at) |_| g.update(.{}, area);
-        elapsed = at;
+        advanceTo(&g, &elapsed, frame.time, area);
         const body = &foe.centipede_motion.?.body;
         const watched = switch (frame.focus) {
             .foe => foe.pos,
@@ -2176,9 +2210,7 @@ fn captureCentipedeAttacks(renderer: *lighting.Renderer, looks: Looks, area: *ar
         const tell = foe.attack().tell;
         var elapsed: usize = 0;
         for (attack.frames, 0..) |progress, column| {
-            const at = sim.ticksOf(tell * progress);
-            for (elapsed..at) |_| g.update(.{}, area);
-            elapsed = at;
+            advanceTo(&g, &elapsed, tell * progress, area);
             for ([_]rl.Camera3D{ camera, close }, [_]*capture_image.Sheet{ &sheet, &detail }) |view, output| {
                 try sceneTile(output, row * columns + column, renderer, &g, view, vision.noon, g.time, looks, area);
             }

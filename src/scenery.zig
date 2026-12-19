@@ -80,7 +80,7 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
     if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
     if (mushroom.grows(kind)) return mushroom.build(kind, seed, recipes, sink);
     switch (kind.base()) {
-        .boulder => if (round) lump(sink, r, 8, &boulder_profile, boulders[0]) else lump(sink, r, 7, &crag_profile, boulders[1]),
+        .boulder => boulder(sink, r, round, boulders[@intFromBool(!round)]),
         .rock => if (round) lump(sink, r, 6, &rock_profile, rocks[0]) else lump(sink, r, 6, &shard_profile, rocks[1]),
         .small_rocks => if (round) pebbles(sink, r, &pebble_profile, 0) else pebbles(sink, r, &chip_profile, 0.16),
         .stump => stump(sink, r),
@@ -219,7 +219,11 @@ pub fn crackedBoulder(seed: u64, round: bool, fractures: usize, sink: anytype) v
     var l = boulders[@intFromBool(!round)];
     l.fractures = fractures;
     l.seed = seed;
-    if (round) lump(sink, prng.random(), 8, &boulder_profile, l) else lump(sink, prng.random(), 7, &crag_profile, l);
+    boulder(sink, prng.random(), round, l);
+}
+
+fn boulder(sink: anytype, r: std.Random, round: bool, l: Lump) void {
+    if (round) lump(sink, r, 8, &boulder_profile, l) else lump(sink, r, 7, &crag_profile, l);
 }
 
 const Cut = struct {
@@ -294,12 +298,12 @@ fn pebbles(sink: anytype, r: std.Random, comptime profile: []const Ring, narrow:
     for ([_]f32{ 0.19, 0.14, 0.11 }, 0..) |size, i| {
         const a = turn + @as(f32, @floatFromInt(i)) * tau / 3.0 + between(r, -0.4, 0.4);
         const d = if (i == 0) between(r, 0, 0.08) else between(r, 0.2, 0.3);
-        lump(sink, r, 5, profile, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = size, .height = size * between(r, 1.0, 1.35), .jag = 0.16, .peak = 0.3, .narrow = narrow });
+        lump(sink, r, 5, profile, .{ .part = .pebble, .center = paper.circlePoint(v(0, 0, 0), d, a), .radius = size, .height = size * between(r, 1.0, 1.35), .jag = 0.16, .peak = 0.3, .narrow = narrow });
     }
     for (0..3) |i| {
         const a = turn + (@as(f32, @floatFromInt(i)) + 0.5) * tau / 3.0;
         const d = between(r, 0.3, 0.4);
-        lump(sink, r, 4, profile, .{ .part = .pebble, .center = v(@cos(a) * d, 0, @sin(a) * d), .radius = 0.045, .height = 0.06, .jag = 0.2, .peak = 0.2, .narrow = narrow });
+        lump(sink, r, 4, profile, .{ .part = .pebble, .center = paper.circlePoint(v(0, 0, 0), d, a), .radius = 0.045, .height = 0.06, .jag = 0.2, .peak = 0.2, .narrow = narrow });
     }
 }
 
@@ -533,9 +537,7 @@ test "tall grass tips rise more than they bend outward" {
         pub fn face(s: *@This(), _: Part, a: V, b: V, tip: V, _: Color) void {
             if (a.y == 0 or b.y == 0) return;
             const mid = vec.vector3Scale(vec.vector3Add(a, b), 0.5);
-            const dx = tip.x - mid.x;
-            const dz = tip.z - mid.z;
-            s.upright = s.upright and tip.y - mid.y > @sqrt(dx * dx + dz * dz);
+            s.upright = s.upright and tip.y - mid.y > calc.distXZ(tip, mid);
         }
     };
     var tips = Tips{};

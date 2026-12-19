@@ -8,7 +8,8 @@ const motion = @import("hero_motion.zig");
 const foes = @import("foe.zig");
 const tick = @import("sim_time.zig").tick;
 const torso_y = @import("combat.zig").torso_y;
-const Part = @import("wardrobe.zig").Part;
+const wardrobe = @import("wardrobe.zig");
+const Part = wardrobe.Part;
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
@@ -153,7 +154,7 @@ pub const Pose = struct {
     // 0 heaped, 1 sunk into flat puddles as the body fades.
     melt: f32 = 0,
     scatter: std.EnumArray(Shard, Break) = breaks,
-    fitting: @import("wardrobe.zig").Fitting = .{},
+    fitting: wardrobe.Fitting = .{},
 
     fn gape(p: Pose) f32 {
         return std.math.lerp(std.math.lerp(mouth_rest, mouth_bared, p.grit), mouth_agape, p.wince);
@@ -813,7 +814,7 @@ pub const IrisGlow = struct {
         const pen = Ink{ .mesh = mesh, .map = .{ .foot = glow.center, .turn = .{} }, .alpha = calc.toByte(glow.opacity) };
         var rim = glow.rim;
         for (&rim) |*point| point.* = point.subtract(glow.center);
-        pen.banded(@import("wardrobe.zig").eye_glow_band).fan(v(0, 0, 0), &rim, tell_glow);
+        pen.banded(wardrobe.eye_glow_band).fan(v(0, 0, 0), &rim, tell_glow);
     }
 };
 
@@ -846,7 +847,7 @@ fn face(p: Paper, glare: bool) void {
     flat.fan(along(center, normal, -0.008), &white, sclera);
     const iris = eye.iris;
     const ring = eye.rim();
-    flat.banded(@import("wardrobe.zig").eye_glow_band).fan(along(iris, normal, 0.006), &ring, if (glare) tell_glow else pupil);
+    flat.banded(wardrobe.eye_glow_band).fan(along(iris, normal, 0.006), &ring, if (glare) tell_glow else pupil);
     const shine = paper.section(6, along(along(along(iris, normal, 0.01), across, 0.02), up, 0.025), across, up, 0.016, 0.016);
     flat.fan(along(along(along(iris, normal, 0.012), across, 0.02), up, 0.025), &shine, 0xffffff);
     const lid = paper.lid(eye_sides, along(center, normal, 0.016), across, up, eye_width, eye_depth, p.map.pose.wince);
@@ -879,7 +880,7 @@ fn mouthOf(pose: Pose) Mouth {
 
 fn mouth(p: Paper) void {
     const flat = p.plain();
-    const teeth = flat.banded(@import("wardrobe.zig").golem_tooth_band);
+    const teeth = flat.banded(wardrobe.golem_tooth_band);
     const m = mouthOf(p.map.pose.*);
     const bite = fang_share * p.map.pose.gape() * p.map.pose.grit;
     for (0..frown.len - 1) |i| {

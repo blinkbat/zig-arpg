@@ -332,7 +332,7 @@ pub fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
         frame.* = try captureScene(renderer, &g, camera, looks, area);
         count += 1;
     }
-    if (frames[0].width != frames[1].width or frames[0].height != frames[1].height) return error.CaptureSizeChanged;
+    try shot_scene.expectSameSize(frames[0], frames[1]);
     const width: usize = @intCast(frames[0].width);
     const height: usize = @intCast(frames[0].height);
     const before_pixels = rgbaPixels(frames[0]);
@@ -420,7 +420,7 @@ pub fn checkReflection(renderer: *lighting.Renderer, area: *arena.Arena, kind: a
         frame.* = try captureScene(renderer, &g, camera, looks, area);
         captured += 1;
         if (i < 2 and renderer.water_mirror == null) return error.MissingWaterMirror;
-        if (frame.width != frames[0].width or frame.height != frames[0].height) return error.CaptureSizeChanged;
+        try shot_scene.expectSameSize(frame.*, frames[0]);
     }
     var changed: usize = 0;
     for (rgbaPixels(frames[0]), rgbaPixels(frames[1]), rgbaPixels(frames[2]), rgbaPixels(frames[3])) |reflected_a, reflected_b, still_a, still_b| {

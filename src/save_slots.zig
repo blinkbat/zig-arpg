@@ -122,8 +122,17 @@ const Chest = struct {
     turn: ?arena.masonry.Turn = null,
     collected: bool,
 
+    fn of(at: arena.Chest.Anchor, collected: bool) Chest {
+        var saved: Chest = undefined;
+        inline for (std.meta.fields(arena.Chest.Anchor)) |field| @field(saved, field.name) = @field(at, field.name);
+        saved.collected = collected;
+        return saved;
+    }
+
     fn anchor(c: Chest) arena.Chest.Anchor {
-        return .{ .x = c.x, .z = c.z, .item = c.item, .y = c.y, .loot = c.loot, .turn = c.turn };
+        var at: arena.Chest.Anchor = undefined;
+        inline for (std.meta.fields(arena.Chest.Anchor)) |field| @field(at, field.name) = @field(c, field.name);
+        return at;
     }
 
     fn matches(saved: Chest, at: arena.Chest) bool {
@@ -342,8 +351,7 @@ pub const Checkpoint = struct {
         state.seen_items = seen_items;
         for (g.chests.constSlice(), 0..) |*c, i| {
             if (c.opened == null) continue;
-            const anchor = c.checkpointAnchor(g.chests.constSlice());
-            state.chests.items[i] = .{ .x = anchor.x, .z = anchor.z, .item = anchor.item, .y = anchor.y, .loot = anchor.loot, .turn = anchor.turn, .collected = c.collected != null };
+            state.chests.items[i] = .of(c.checkpointAnchor(g.chests.constSlice()), c.collected != null);
         }
         var n: usize = 0;
         var pickup_items: @typeInfo(@FieldType(Checkpoint, "pickup_items")).optional.child = .{};
@@ -531,6 +539,11 @@ fn finiteIn(x: f32, lo: f32, hi: f32) bool {
     return std.math.isFinite(x) and x >= lo and x <= hi;
 }
 
+fn fractionsIn(entries: anytype, comptime field: []const u8) bool {
+    for (entries) |entry| if (entry) |saved| if (!finiteIn(@field(saved, field), 0, 1)) return false;
+    return true;
+}
+
 fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
     const bytes = try dir.readFileAlloc(world.gpa, slot.path(), byte_limit);
     defer world.gpa.free(bytes);
@@ -557,15 +570,9 @@ fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
     for (&state.boulders.items) |entry| if (entry) |boulder| {
         if (!finiteIn(boulder.age, 0, std.math.floatMax(f32)) or !world.nameFits(boulder.group)) return error.InvalidCheckpointBoulder;
     };
-    for (&state.bridges.items) |entry| if (entry) |bridge| {
-        if (!finiteIn(bridge.progress, 0, 1)) return error.InvalidCheckpointBridge;
-    };
-    for (&state.gates.items) |entry| if (entry) |gate| {
-        if (!finiteIn(gate.lift, 0, 1)) return error.InvalidCheckpointGate;
-    };
-    for (&state.ladders.items) |entry| if (entry) |ladder| {
-        if (!finiteIn(ladder.drop, 0, 1)) return error.InvalidCheckpointLadder;
-    };
+    if (!fractionsIn(&state.bridges.items, "progress")) return error.InvalidCheckpointBridge;
+    if (!fractionsIn(&state.gates.items, "lift")) return error.InvalidCheckpointGate;
+    if (!fractionsIn(&state.ladders.items, "drop")) return error.InvalidCheckpointLadder;
     var checkpoint = state.*;
     checkpoint.return_maps = try travel.allocator.dupe(travel.ReturnMap, state.return_maps);
     errdefer travel.allocator.free(checkpoint.return_maps);
@@ -1186,8 +1193,7 @@ test "a checkpoint keeps a dropped ladder down and leaves a moved one raised" {
     defer tmp.cleanup();
     var map = world.World{};
     defer map.deinit();
-    arena.terrain.paint(&map, 0, 6, -4, 4, 1);
-    _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90, .raised = true });
+    _ = try @import("game_fixture.zig").ladderCliff(&map, true);
     _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 2.25, .yaw = 90, .raised = true });
     const area = try arena.Arena.create();
     defer area.destroy();

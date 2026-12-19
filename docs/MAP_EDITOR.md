@@ -4,7 +4,11 @@ A `.world` file stores terrain, placements, areas and scripts. [Editor controls]
 
 ## Editor interaction
 
+Pause the pointer over a tool or field for a short explanation. Tips cover placement rules, the scope of Look edits and the effects of Script choices. Hover over an unlabeled color tab to identify the part. Dragging, typing in a text dialog and playtesting hide the tips.
+
 The palette shows what the next click will place. **Object** describes the selection, which can stay selected while another tool is armed. Choosing a brush, water, area borders or floor dimensions clears the selection and opens **Object**. The hints over the map follow the active tool. Move over the selection to see which transforms the wheel can change.
+
+Choose **Ground → Eraser** and drag to restore the base ground texture and inherited borders, remove both kinds of shallows and clear scenery whose placement point falls inside the brush. The brush removes plants, ordinary rocks, loose debris and standalone cliff vines. It keeps heights, deep water, structures, wildlife, enemies, items and interactive objects, including linked and breakable boulders. Undo restores the whole stroke.
 
 A drag box also selects the terrain cells it covers, outlined on the ground. Copy and paste carry their height, water, cover and border, even when the box contains no objects. A paste snaps to the cell grid and undoes in one step. Pasting unchanged terrain alone keeps your redo history. Right-click the selection and choose **Objects only** to drop the terrain from it.
 

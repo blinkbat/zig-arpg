@@ -166,6 +166,7 @@ pub fn Locations(comptime E: type) type {
             const T = @TypeOf(value);
             if (T == rl.Matrix) return rl.setShaderValueMatrix(shader, l.get(key), value);
             if (T == bool) return l.put(shader, key, @as(i32, @intFromBool(value)));
+            if (T == usize) return l.put(shader, key, @as(i32, @intCast(value)));
             const kind: rl.ShaderUniformDataType = switch (T) {
                 f32 => .float,
                 i32 => .int,
@@ -550,6 +551,10 @@ fn replaceTarget(target: ?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool,
     const next = if (format) |f| try framebuffer(w, h, f.texture(w, h), color_layer) else try depthTarget(w, h, color_layer);
     if (target) |old| rl.unloadRenderTexture(old);
     return next;
+}
+
+pub fn flippedSource(texture: rl.Texture2D) rl.Rectangle {
+    return .init(0, 0, @floatFromInt(texture.width), -@as(f32, @floatFromInt(texture.height)));
 }
 
 pub fn matchesExtent(target: rl.RenderTexture2D, w: i32, h: i32) bool {

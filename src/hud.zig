@@ -62,14 +62,17 @@ pub fn fitText(font: rl.Font, text: [:0]u8, max_width: f32, size: f32) [:0]const
     return text[0..end :0];
 }
 
+const fit_suffix = "...";
+pub const fit_room = fit_suffix.len + 1;
+pub const FittedName = [@import("world.zig").name_capacity + fit_room]u8;
+
 pub fn fitName(font: rl.Font, buf: []u8, name: []const u8, max_width: f32, size: f32) [:0]const u8 {
     const full = copyText(buf, name);
     if (width(font, full, size, 0) <= max_width) return full;
-    const suffix = "...";
-    const short = fitText(font, full, max_width - width(font, suffix, size, 0), size);
-    const end = short.len + suffix.len;
+    const short = fitText(font, full, max_width - width(font, fit_suffix, size, 0), size);
+    const end = short.len + fit_suffix.len;
     if (end >= buf.len) return short;
-    @memcpy(buf[short.len..end], suffix);
+    @memcpy(buf[short.len..end], fit_suffix);
     buf[end] = 0;
     return buf[0..end :0];
 }
@@ -991,9 +994,7 @@ fn stepTip(active: *bool, opacity: *f32, input: controls.MenuInput, pointer: rl.
     const was_active = active.*;
     if (!was_active and opacity.* == 0) return false;
     if (input.confirm or input.backRequested()) active.* = false;
-    if (active.* and input.mouse_pressed) {
-        if (rl.checkCollisionPointRec(pointer, tipButton(tipPanel(size.x, size.y, height)))) active.* = false;
-    }
+    if (active.* and input.clicked(pointer, tipButton(tipPanel(size.x, size.y, height)))) active.* = false;
     const delta = dt / ui_fade;
     opacity.* = calc.approach(opacity.*, if (active.*) 1 else 0, delta, delta);
     return was_active or opacity.* > 0;
@@ -1672,14 +1673,11 @@ const listed = blk: {
     break :blk all[0..all.len].*;
 };
 const title_height: f32 = 60;
-fn moveHint(pad: bool) [:0]const u8 {
-    return bindings.move.hint(pad);
-}
 fn aimHint(pad: bool) [:0]const u8 {
     return if (pad) prompts.Icon.rs.text() else comptime prompts.Icon.pointer.text() ++ " Point during mouse actions";
 }
 const unlisted = [_]HintRow{
-    .{ .name = "Move", .hint = moveHint },
+    .{ .name = "Move", .hint = bindings.move.hint },
     .{ .name = "Aim", .hint = aimHint },
 };
 const list_gap: f32 = 8;

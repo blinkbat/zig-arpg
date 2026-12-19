@@ -50,7 +50,7 @@ Hold the heavy action to charge a bow shot or spell, then release to fire. Use t
 
 Use ramps and ladders to change height, or walk off a ledge to drop. **Interact** mounts a ladder, then hold up or down to climb. A raised ladder hangs out of reach until you drop it from the top with **Interact**. Deep water blocks walking. You can wade through shallows, where murkwater builds up poison. Remembered terrain stays dim and unexplored ground fades to black.
 
-**Interact** opens a chest, then collects its contents. It also collects ground loot, uses a cave entrance and rests at a crystal. From its marked bank, fell a bridge trunk with a melee strike or use **Interact** with a weapon equipped. Cut vines from the front of a door with a sword or poleaxe. You can inspect the door first.
+**Interact** opens a chest, then collects its contents. It also collects ground loot, uses a cave entrance and rests at a crystal. From its marked bank, fell a bridge trunk with a melee strike or use **Interact** with a weapon equipped. Cut vines from the front of a door with any melee weapon. You can inspect the door first.
 
 Use **Interact** at the crystal bud where you died to recover your souls. A second death before recovery destroys the previous bud.
 
@@ -76,7 +76,7 @@ Use **Interact** at the crystal bud where you died to recover your souls. A seco
 
 ### Debug tools
 
-**Debug** in the title and game menus has coordinates, frame timing, the frame watch, the clock and retro filters. Move left or right on **Retro Filters** to change presets, or open the row for sliders. Hold Shift or LB for larger steps.
+**Debug** in the title and game menus has coordinates, frame timing, the frame watch, the clock and retro filters. Open **Retro Filters** for presets and sliders. Hold Shift or LB for larger steps.
 
 During a game, **Warp to crystal** shows the current map with its crystals. Pan with WASD, the arrows, a mouse drag or the left stick. Zoom with the mouse wheel or right stick. Press Tab or RB to show the next map with crystals. Click a crystal, or center it in the reticle and press Enter or A, to arrive facing it.
 
@@ -107,7 +107,7 @@ Open **Editor** from the title or game menu. Choose from **Units**, **Props**, *
 **Reset to Game View** restores gameplay camera framing. Click the map title to edit it or rename the map file. **New**, **Open** and **Back** prompt for unsaved edits. [Map and Look storage](docs/MAP_EDITOR.md#saving-and-loading)
 
 - **Favorites.** Right-click an object, choose **Add to Favorites** and name it. Pick it from the **Favorites** tab to place copies on any map. Right-click its row to rename or remove it. Confirming **Remove** keeps the copies already on the map. [Favorites](docs/MAP_EDITOR.md#favorites)
-- **Terrain.** In **Ground**, use **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. Set edges with **Stroke border**, open the shared material with **Preview & edit tile**, or resize with **Floor dimensions**. [Pond tools and drainage](docs/WATER.md#editing)
+- **Terrain.** In **Ground**, use **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. Drag **Eraser** to clear textures, borders, shallows and scenery together. Set edges with **Stroke border**, open the shared material with **Preview & edit tile**, or resize with **Floor dimensions**. [Pond tools and drainage](docs/WATER.md#editing)
 - **Props and wildlife.** Place **Fish** in ponds, mount a **Wall torch** on a wall or pier and use **Fell from this end** to set a bridge's starting bank. [Placement rules and bridges](docs/MAP_EDITOR.md#placement)
 - **Fireflies and timed units.** Place **Fireflies** under **Units**. Set **Spawn time** in **Object** for fireflies, foes, birds, rats and fish. [Spawn times](docs/MAP_EDITOR.md#spawn-times)
 - **Raised ladders.** Select a ladder and choose **Raise ladder** to hang it out of reach until a player drops it from the top. **Lower ladder** restores an ordinary one. [Placement rules](docs/MAP_EDITOR.md#placement)

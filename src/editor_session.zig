@@ -18,6 +18,7 @@ const editor_view = @import("editor_view.zig");
 const editor_panel = @import("editor_panel.zig");
 const editor_look = @import("editor_look.zig");
 const editor_ui = @import("editor_ui.zig");
+const tips = @import("editor_tip.zig");
 const editor_script = @import("editor_script.zig");
 const dialogue = @import("dialog_view.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -361,6 +362,10 @@ pub const Session = struct {
     editor: editor.Editor,
     tool: editor_tool.Tool = .{},
     panel: editor_panel.Panel = .{},
+    tooltip: tips.Tooltip = .{},
+    tip_layer: TipLayer = .hidden,
+    tip_pointer: ?rl.Vector2 = null,
+    tip_dt: f32 = 0,
     script: editor_script.Workspace = .{},
     view: editor_view.View = .{},
     look: editor_look.Look = .{},
@@ -394,6 +399,7 @@ pub const Session = struct {
     }
 
     pub fn cancelInteraction(s: *Session) !void {
+        s.tip_pointer = null;
         if (s.character) |*panel| panel.cancelInteraction();
         try s.finishGesture();
         try s.look.settle(&s.editor);
@@ -421,6 +427,7 @@ pub const Session = struct {
     }
 
     pub fn enter(s: *Session, map: *const world.World, name: []const u8, renderer: *lighting.Renderer, saved: Looks, area: *arena.Arena, from_cave: bool) !void {
+        s.tip_pointer = null;
         const rebuild = from_cave or s.started;
         if (!s.started) {
             s.editor.reset(try map.clone(), name);
@@ -589,6 +596,8 @@ pub const Session = struct {
     }
 
     pub fn update(s: *Session, renderer: *lighting.Renderer, store: *looks_store.Store, saved: *Looks, viewer: *Viewer, size: rl.Vector2, dt: f32, frame: controls.Frame, filter: *const retro.Settings, area: *arena.Arena) !bool {
+        s.tip_dt = dt;
+        s.tip_pointer = if (frame.menu.mouse_down or frame.menu.mouse_pressed or frame.wheel != 0 or rl.isMouseButtonDown(.right)) null else frame.pointer;
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
             if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area) or
@@ -755,18 +764,60 @@ pub const Session = struct {
         return false;
     }
 
+    const TipLayer = enum { map, menu, script, picker, hidden };
+
+    fn tipLayer(s: *const Session, pad: bool) TipLayer {
+        if (s.playtest != null or pad or s.tip_pointer == null or s.script.preview != null) return .hidden;
+        if (s.panel.prompt) |*pr| return switch (pr.*) {
+            .menu, .favorite_menu => .menu,
+            else => .hidden,
+        };
+        if (!s.script.open) return .map;
+        if (s.script.edit != null or s.script.deletion != null) return .hidden;
+        return if (s.script.picker != null) .picker else .script;
+    }
+
     pub fn draw(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, performance: bool, area: *arena.Arena) !void {
         rl.clearBackground(.black);
+        const layer = s.tipLayer(pad);
+        if (layer != s.tip_layer) s.tooltip = .{};
+        s.tip_layer = layer;
         if (s.playtest != null) return s.drawPlaytest(renderer, viewer, font, settings, pad, performance, area);
+        const view = if (layer == .script or layer == .picker) hud.View.screen() else editor_ui.screen();
+        var hover = tips.Hover{ .pointer = if (layer == .hidden) null else view.toView(s.tip_pointer.?) };
+        var ignored = tips.Hover{};
         // The panels draw even when the scene can't, so the map can still be saved.
         const scene = s.drawScene(renderer, viewer, settings, area);
         if (s.script.preview == null) {
-            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad, s.script.open);
+            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad, s.script.open, if (layer == .map) &hover else &ignored);
         } else {
             s.panel.drawModal(&s.editor, font);
         }
-        if (s.script.open and s.panel.prompt == null) s.script.draw(&s.editor, font, viewer, s.draft, pad);
+        if (layer == .menu) s.panel.menuTip(view, &hover);
+        if (s.script.open and s.panel.prompt == null) s.script.draw(&s.editor, font, viewer, s.draft, pad, &hover);
+        s.tooltip.draw(&hover, view, s.tip_dt);
         return scene;
+    }
+
+    test "editor tooltip follows only the active panel, context menu or Script picker" {
+        var s = Session{ .editor = editor.Editor.init(null) };
+        defer s.deinit();
+        try std.testing.expect(s.tipLayer(false) == .hidden);
+        s.tip_pointer = .init(32, 52);
+        try std.testing.expect(s.tipLayer(false) == .map);
+        try std.testing.expect(s.tipLayer(true) == .hidden);
+        s.panel.openPrompt(.{ .menu = .{ .screen = s.tip_pointer.?, .at = null } });
+        try std.testing.expect(s.tipLayer(false) == .menu);
+        s.panel.openPrompt(.leave);
+        try std.testing.expect(s.tipLayer(false) == .hidden);
+        s.panel.deinit();
+        s.script.open = true;
+        try std.testing.expect(s.tipLayer(false) == .script);
+        s.script.picker = .{ .kind = .event };
+        try std.testing.expect(s.tipLayer(false) == .picker);
+        s.script.picker = null;
+        s.script.deletion = 1;
+        try std.testing.expect(s.tipLayer(false) == .hidden);
     }
 
     fn drawPlaytest(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, performance: bool, area: *arena.Arena) !void {

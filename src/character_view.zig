@@ -264,7 +264,7 @@ const Purchase = struct {
         if (buying.closing) return false;
         var chosen = input.confirm;
         if (input.left or input.right or input.up or input.down) buying.choice = calc.cycle(Choice, buying.choice, true);
-        for (choices) |choice| if (pressed(input, mouse, Purchase.button(p, choice))) {
+        for (choices) |choice| if (input.clicked(mouse, Purchase.button(p, choice))) {
             buying.choice = choice;
             chosen = true;
         };
@@ -393,7 +393,7 @@ pub const State = struct {
             if (buying.closing and buying.opacity == 0) s.purchase = null;
             return false;
         }
-        const back = input.backRequested() or input.tome or pressed(input, mouse, panel.back());
+        const back = input.backRequested() or input.tome or input.clicked(mouse, panel.back());
         if (!s.closing and back and !s.page.isTome() and s.page != .crystal) {
             if (s.page == .spells and s.memory_pick) {
                 s.memory_pick = false;
@@ -414,7 +414,7 @@ pub const State = struct {
         s.advancePage(fade_step);
         if (s.page.isTome()) {
             for (tome_tabs, 0..) |page, i| {
-                if (!pressed(input, mouse, panel.tab(i))) continue;
+                if (!input.clicked(mouse, panel.tab(i))) continue;
                 s.selectPage(page);
                 return false;
             }
@@ -430,7 +430,7 @@ pub const State = struct {
             .equipment => {
                 const clicked = chooseRow(&s.row, input, mouse, panel, gear_slots.len);
                 const hand, const slot = gear_slots[s.row];
-                const activate = input.model or pressed(input, mouse, panel.equip());
+                const activate = input.model or input.clicked(mouse, panel.equip());
                 const bounds = panel.row(s.row);
                 const previous = clicked and rl.checkCollisionPointRec(mouse, Panel.gearArrow(bounds, false));
                 const next = clicked and rl.checkCollisionPointRec(mouse, Panel.gearArrow(bounds, true));
@@ -464,7 +464,7 @@ pub const State = struct {
             .passives, .tome_tree => {
                 if (s.updateBoard(panel, frame, mouse, filter, dt)) return false;
                 if (s.treeDirection(frame, dt)) |move| s.selectNode(stepNode(s.focus, move));
-                if (s.page == .passives and (input.confirm or pressed(input, mouse, panel.nodeAction()))) {
+                if (s.page == .passives and (input.confirm or input.clicked(mouse, panel.nodeAction()))) {
                     if (s.focus == .root or rules.nodes.get(s.focus).planned()) return false;
                     if (g.traveler.passives.has(s.focus)) {
                         s.message = if (g.refundPassive(s.focus)) "Point refunded"
@@ -487,17 +487,17 @@ pub const State = struct {
                         _ = g.memorize(memory_rows[s.memory_row].spell);
                         s.memory_pick = false;
                     }
-                } else if (input.confirm or pressed(input, mouse, panel.row(0))) {
+                } else if (input.confirm or input.clicked(mouse, panel.row(0))) {
                     s.openSpellPicker(g.traveler.memorized);
                 }
             },
             .flasks => {
-                const inc = input.right or pressed(input, mouse, panel.flaskArrow(true));
-                const dec = input.left or pressed(input, mouse, panel.flaskArrow(false));
+                const inc = input.right or input.clicked(mouse, panel.flaskArrow(true));
+                const dec = input.left or input.clicked(mouse, panel.flaskArrow(false));
                 const delta = controls.axisStep(inc, dec);
                 const life = std.math.clamp(@as(i8, @intCast(s.draft_life)) + delta, 0, @as(i8, rules.flask_pool));
                 s.draft_life = @intCast(life);
-                if ((input.confirm or pressed(input, mouse, panel.applyFlasks())) and g.allotFlasks(s.draft_life)) s.selectPage(.crystal);
+                if ((input.confirm or input.clicked(mouse, panel.applyFlasks())) and g.allotFlasks(s.draft_life)) s.selectPage(.crystal);
             },
             .waits => {
                 const clicked = chooseRow(&s.wait_row, input, mouse, panel, wait_rows.len);
@@ -529,7 +529,7 @@ pub const State = struct {
 
     fn updateBoard(s: *State, p: Panel, frame: controls.Frame, mouse: V, filter: *const retro.Settings, dt: f32) bool {
         const input = frame.menu;
-        if (input.panel or pressed(input, mouse, p.fitTree())) {
+        if (input.panel or input.clicked(mouse, p.fitTree())) {
             s.lens = .fit();
             s.drag = null;
             return true;
@@ -542,7 +542,7 @@ pub const State = struct {
             return true;
         }
         if (s.drag) |*drag| {
-            drag.moved = drag.moved or controls.dragged(mouse.x - drag.start.x, mouse.y - drag.start.y);
+            drag.moved = drag.moved or controls.draggedFrom(drag.start, mouse);
             if (drag.moved) s.lens.pan(p.boardPoint(drag.previous, filter).subtract(p.boardPoint(mouse, filter)));
             drag.previous = mouse;
             if (!input.mouse_down) {
@@ -605,7 +605,7 @@ pub const State = struct {
         }
         const bounds = rl.Rectangle.init(p.x, p.y, p.w, p.h);
         hud.borderedPanel(bounds, faded(hud.ink, alpha));
-        var title_buf: [@import("world.zig").name_capacity + 4]u8 = undefined;
+        var title_buf: hud.FittedName = undefined;
         const title = if (shown == .crystal and g.respawn != null and g.respawn.?.crystal_name.len != 0)
             hud.fitName(font, &title_buf, g.respawn.?.crystal_name.constSlice(), p.edge() - p.left(), 42)
         else if (shown.isTome()) "Tome" else pageName(shown);
@@ -789,10 +789,6 @@ fn statLine(font: rl.Font, x: f32, right: f32, y: f32, label: [:0]const u8, comp
     hud.label(font, label, x, y + 9, 24, 0, faded(hud.dim, alpha));
     hud.right(font, value, right, y + 9, 24, 0, faded(hud.ivory, alpha));
     hud.rule(x, y + 47, right, faded(hud.bronze, 0.55 * alpha));
-}
-
-fn pressed(input: controls.MenuInput, mouse: V, bounds: rl.Rectangle) bool {
-    return input.mouse_pressed and rl.checkCollisionPointRec(mouse, bounds);
 }
 
 fn fillFor(active: bool, alpha: f32) rl.Color {

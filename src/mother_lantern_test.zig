@@ -1,5 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
+const arc = @import("arc.zig");
 const arena = @import("arena.zig");
 const ailments = @import("ailments.zig");
 const calc = @import("calc.zig");
@@ -498,11 +499,11 @@ test "locked Arc follows the chosen part even when the tail drops" {
     p.g.target_tail = true;
     p.g.face = calc.dirXZ(p.g.pos, p.boss().aimPoint(true));
     const tip = p.g.castPoint();
-    const cast = @import("arc.zig").discharge(&p.g, tip, false, p.g.fx.random(), p.area);
+    const cast = arc.discharge(&p.g, tip, false, p.g.fx.random(), p.area);
     try std.testing.expectEqual(@as(usize, 1), cast.strikes.len);
     try std.testing.expectEqual(foe_model.Contact.Part.weak, cast.strikes.constSlice()[0].contact.part);
     p.g.target_tail = false;
-    const body = @import("arc.zig").discharge(&p.g, tip, false, p.g.fx.random(), p.area);
+    const body = arc.discharge(&p.g, tip, false, p.g.fx.random(), p.area);
     try std.testing.expectEqual(foe_model.Contact.Part.body, body.strikes.constSlice()[0].contact.part);
 }
 

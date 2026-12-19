@@ -93,10 +93,6 @@ pub const FadedFoes = struct {
         rect: PixelRect,
         region: ?OrthoProjection,
         depth: f32,
-
-        fn farther(_: void, a: Entry, b: Entry) bool {
-            return a.depth > b.depth;
-        }
     };
     entries: std.BoundedArray(Entry, foe_kind.slots) = .{},
     batch_ends: std.BoundedArray(usize, foe_kind.slots) = .{},
@@ -149,7 +145,7 @@ pub const FadedFoes = struct {
                 batch_size = 0;
             }
             if (end - first > max_layers) {
-                std.mem.sort(Entry, entries[first..end], {}, Entry.farther);
+                std.mem.sort(Entry, entries[first..end], {}, effects_art.deeperFirst(Entry));
                 while (end - group_start > max_layers) {
                     group_start += max_layers;
                     faded.finishBatch(group_start);

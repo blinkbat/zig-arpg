@@ -653,6 +653,7 @@ test {
     _ = @import("loot.zig");
     _ = @import("editor_favorites.zig");
     _ = @import("editor_fields.zig");
+    _ = @import("editor_tip.zig");
     _ = @import("play_camera.zig");
     _ = @import("rest.zig");
     _ = @import("stone_art.zig");
