@@ -23,6 +23,57 @@ const Orbit = editor.Orbit;
 const Editor = editor.Editor;
 const Action = editor.Action;
 
+test "foe AI survives editor undo, redo and map reload" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    e.arm(.{ .kind = .pib });
+    e.rollGhost(4, 0);
+    const id = (try e.placeGhost()).?;
+    e.select(id, false);
+    try testing.expect(e.map.at(id).?.ai == null);
+    for ([_]world.FoeAI{ .idle, .idle_neutral }) |ai| {
+        const before = e.map.at(id).?;
+        try e.beginGesture();
+        e.setField(.ai, @floatFromInt(@intFromEnum(ai)));
+        try e.endGesture();
+        try testing.expectEqual(ai, e.map.at(id).?.ai.?);
+        _ = try e.undo();
+        try testing.expectEqual(before, e.map.at(id).?);
+        _ = try e.redo();
+        const data = try e.map.text();
+        defer gpa.free(data);
+        var loaded = try world.parse(data);
+        defer loaded.deinit();
+        try testing.expectEqual(ai, arena.spawnOf(loaded.placements.items[0]).ai.?);
+    }
+}
+
+test "plank bridge props support resizing, ricketiness and undo without a felling action" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    for ([_]Kind{ .rope_bridge, .wood_bridge }, [_]f32{ -4, 4 }) |kind, x| {
+        e.arm(.{ .kind = kind });
+        e.rollGhost(x, 0);
+        const id = (try e.placeGhost()).?;
+        e.select(id, false);
+        const before = e.map.at(id).?;
+        const menu = e.menu(.init(0, 0), id, v(x, 0, 0)).?;
+        try testing.expect(std.mem.indexOfScalar(Action, menu.actions.constSlice(), .fell_here) == null);
+        try e.beginGesture();
+        e.setField(.ricketiness, 75);
+        try e.endGesture();
+        try testing.expectEqual(@as(u8, 75), e.map.at(id).?.ricketiness);
+        _ = try e.undo();
+        try testing.expectEqual(before, e.map.at(id).?);
+        _ = try e.redo();
+        try e.beginGesture();
+        e.setField(.w, 12);
+        try e.endGesture();
+        try testing.expectEqual(@as(f32, 12), e.map.at(id).?.shape.w);
+        try testing.expectEqual(@as(u8, 75), e.map.at(id).?.ricketiness);
+    }
+}
+
 test "cliff entrances snap, save a destination and undo destination changes" {
     var e = Editor{};
     defer e.deinit();
@@ -78,13 +129,49 @@ test "holding a gauge past the lead's limit offsets the rest of the selection on
     narrow.top = @import("masonry.zig").archMinTop(narrow.w) + 1;
     const lead = try e.place(.{ .kind = .arch, .x = 8, .z = 8, .shape = wide });
     const other = try e.place(.{ .kind = .arch, .x = -8, .z = -8, .shape = narrow });
+    const skipped = try e.place(.{ .kind = .pib, .x = -8, .z = 8 });
+    const original = e.map.at(skipped).?;
     e.select(lead, false);
+    e.select(start_id, true);
+    e.select(skipped, true);
     e.select(other, true);
     try e.beginGesture();
     for (0..3) |_| e.setField(.top, wide.top - 0.3);
+    try testing.expectApproxEqAbs(narrow.top - 0.3, e.map.get(other).?.shape.top, 1e-4);
+    try testing.expectEqual(original, e.map.at(skipped).?);
+    try testing.expectEqual(world.Start{}, e.map.start);
+    e.setField(.top, wide.top);
+    try testing.expectEqual(narrow, e.map.at(other).?.shape);
+    e.setField(.top, wide.top - 0.3);
     try e.endGesture();
     try testing.expectEqual(wide.top, e.map.get(lead).?.shape.top);
     try testing.expectApproxEqAbs(narrow.top - 0.3, e.map.get(other).?.shape.top, 1e-4);
+    const entry = e.history.at(e.history.cursor - 1);
+    try testing.expectEqual(@as(usize, 1), entry.before.len);
+    try testing.expectEqual(@as(usize, 1), entry.after.len);
+    try testing.expectEqual(other, entry.before[0].id);
+    _ = try e.undo();
+    try testing.expectEqual(narrow, e.map.at(other).?.shape);
+    _ = try e.redo();
+    try testing.expectApproxEqAbs(narrow.top - 0.3, e.map.get(other).?.shape.top, 1e-4);
+    try testing.expectEqual(original, e.map.at(skipped).?);
+}
+
+test "returning the arch width slider restores the original height and history" {
+    var e = Editor{};
+    defer e.deinit();
+    const shape = world.Shape{ .w = 1.8, .d = 0.5, .top = 3 };
+    const id = try e.place(.{ .kind = .arch, .x = 0, .z = 0, .shape = shape, .yaw = -30 });
+    e.select(id, false);
+    const entries = e.history.entries.items.len;
+    try e.beginGesture();
+    e.setField(.w, 6);
+    try testing.expect(e.map.at(id).?.shape.top > shape.top);
+    e.setField(.w, shape.w);
+    try e.endGesture();
+    try testing.expectEqual(shape, e.map.at(id).?.shape);
+    try testing.expectEqual(@as(f32, -30), e.map.at(id).?.yaw);
+    try testing.expectEqual(entries, e.history.entries.items.len);
 }
 
 test "resizing the floor updates the ground bounds through undo and redo" {
@@ -368,6 +455,34 @@ test "a refused ghost does not place and a cancelled drag leaves no entry" {
     try testing.expect(!e.dirty);
 }
 
+test "full editor history keeps chronological undo, redo and branching across rollover" {
+    const limit = @import("editor_history.zig").History.limit;
+    var e = Editor{};
+    defer e.deinit();
+    for (0..limit + 3) |i| {
+        if (i == limit) e.history.saved_revision = e.history.map_revision;
+        if (i == limit + 1) {
+            try e.history.push(.{ .looks = .{ .before = .{}, .after = .{} } });
+        } else try e.history.push(.{ .title = .{ .before = .{}, .after = .{} } });
+    }
+    try testing.expectEqual(limit, e.history.cursor);
+    _ = try e.undo();
+    try testing.expect((try e.undo()) != null);
+    _ = try e.undo();
+    try testing.expect(!e.dirty);
+    for (3..limit) |_| _ = try e.undo();
+    try testing.expect(!e.canUndo());
+    try testing.expectEqual(@as(u64, 3), e.history.map_revision);
+    for (0..limit - 1) |_| _ = try e.redo();
+    try testing.expectEqual(limit + 1, e.history.map_revision);
+    try e.history.push(.{ .title = .{ .before = .{}, .after = .{} } });
+    try testing.expect(!e.canRedo());
+    try testing.expectEqual(limit + 3, e.history.map_revision);
+    _ = try e.undo();
+    try testing.expect((try e.undo()) != null);
+    try testing.expectEqual(limit + 1, e.history.map_revision);
+}
+
 test "undo and redo track the saved map through look changes and branched history" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -618,6 +733,29 @@ test "undo updates a stationary ghost and rebuilds the ground only for landforms
     try testing.expect(e.ground_stale);
 }
 
+test "terrain clipboard includes partial cells and the exact positive floor boundary" {
+    var e = Editor{};
+    defer e.deinit();
+    e.newMap("edge", 60.25, 60);
+    const source = terrain.cellAt(30.1, 0.25).?;
+    e.map.terrain.cover[source] = .sand;
+    try e.selectCells(&.{@intCast(source)});
+    try e.copySelection();
+    try testing.expectEqual(1, e.clipboard_cells.items.len);
+    const target = terrain.cellAt(-30.1, 29.75).?;
+    try e.pasteAt(v(-30.1, 0, e.map.halfZ()));
+    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover[target]);
+    try testing.expect(e.cellSelected(target));
+    _ = try e.undo();
+    try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[target]);
+    e.deselect();
+    try e.selectCells(&.{ @intCast(source - 1), @intCast(source) });
+    try e.copySelection();
+    try e.pasteAt(v(-30.75, 0, 0.25));
+    try testing.expectEqual(terrain.Cover.sand, e.map.terrain.cover[terrain.cellAt(-30.1, 0.25).?]);
+    try testing.expectEqual(1, e.selected_cells.items.len);
+}
+
 test "copied terrain pastes with its objects in one undo step and the menu narrows a selection to objects" {
     var e = Editor{};
     defer e.deinit();
@@ -626,8 +764,8 @@ test "copied terrain pastes with its objects in one undo step and the menu narro
     e.map.terrain.levels[source] = 1;
     e.map.terrain.cover[neighbor] = .sand;
     e.ground_stale = true;
-    const soul = try e.place(.{ .kind = .cracked_soul, .x = -3.8, .z = 0.25 });
-    e.select(soul, false);
+    const fragment = try e.place(.{ .kind = .cracked_fragment, .x = -3.8, .z = 0.25 });
+    e.select(fragment, false);
     try e.selectCells(&.{ @intCast(neighbor), @intCast(source), @intCast(source) });
     try testing.expectEqual(@as(usize, 2), e.selected_cells.items.len);
     try e.copySelection();
@@ -664,7 +802,7 @@ test "group paste preserves recipes and spacing, refuses a partial paste, and ro
     var e = Editor{};
     defer e.deinit();
     const left = try e.place(.{ .kind = .bush, .x = -2, .z = 0, .seed = 37, .style = .{ .tree = .{ .bough_height = .low } } });
-    const right = try e.place(.{ .kind = .cracked_soul, .x = 2, .z = 0 });
+    const right = try e.place(.{ .kind = .cracked_fragment, .x = 2, .z = 0 });
     e.select(left, false);
     e.select(right, true);
     try e.copySelection();
@@ -1440,7 +1578,7 @@ test "restyling a dirt border without changing its cover supports undo and redo"
     try testing.expectEqual(terrain.Cover.dirt, e.groundNow().cells[c].cover);
 }
 
-test "recoloring a cave keeps the ground while changing ladder wood rebuilds it" {
+test "recoloring a cave keeps the ground while ladder wood updates the cached ladder" {
     var e = Editor{};
     defer e.deinit();
     const cave = try e.place(.{ .kind = .cave, .x = 1, .z = 0 });
@@ -1472,7 +1610,15 @@ test "recoloring a cave keeps the ground while changing ladder wood rebuilds it"
     e.select(ladder, false);
     try std.testing.expect(try e.tailor(.ladder_wood, looks.ladder_wood, .{ .slider = .{ .which = .red, .value = 9 } }));
     try e.endGesture();
+    try testing.expect(!e.ground_stale);
     try std.testing.expect(e.groundNow().serial != serial);
+    const painted = e.map.at(ladder).?.tailoring.of(.ladder_wood);
+    try testing.expectEqualDeep(painted, e.groundNow().ladders.constSlice()[0].look);
+    _ = try e.undo();
+    try testing.expect(!e.ground_stale);
+    try testing.expectEqualDeep(wardrobe.Tailor{}, e.groundNow().ladders.constSlice()[0].look);
+    _ = try e.redo();
+    try testing.expectEqualDeep(painted, e.groundNow().ladders.constSlice()[0].look);
 }
 
 test "an own look reaches the selected objects of the lead's model as one undo step" {

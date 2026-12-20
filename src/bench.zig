@@ -39,10 +39,8 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
         if (world.startingName()) |name| {
             var map = try world.loadBundled(name);
             defer map.deinit();
-            try area.loadWithRecipes(&map, looks.generators);
-            var shipped = try lighting.Renderer.init(looks.generators, &map, area);
-            defer shipped.deinit();
-            over = (try runMap(&shipped, font, looks, area, name, false)) or over;
+            try renderer.loadMapWithRecipes(&map, looks.generators, area);
+            over = (try runMap(renderer, font, looks, area, name, false)) or over;
         }
     }
     if (over) return error.OverFrameBudget;
@@ -150,7 +148,7 @@ fn startCrowd(g: *sim.Game, area: *arena.Arena) bool {
         x += 2;
         if (!area.fitsAt(pos, f.tune().girth)) continue;
         placePursuer(f, pos, area);
-        if (@import("foe_ai.zig").acquireTarget(f, g.pos, @import("calc.zig").distXZ(pos, g.pos), false, area)) chasing = true;
+        if (@import("foe_ai.zig").acquireTarget(f, g.pos, @import("calc.zig").distXZ(pos, g.pos), false, false, area)) chasing = true;
     }
     return chasing;
 }
@@ -270,6 +268,7 @@ const Tally = struct {
 };
 
 fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !bool {
+    defer shot_scene.reloadFixture(renderer, area);
     var session = EditorSession{ .editor = editor.Editor.init(null) };
     defer session.closeFixture(renderer);
     const tree = try session.openFixture(renderer, looks, .tree, area);

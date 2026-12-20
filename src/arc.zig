@@ -3,7 +3,8 @@ const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const combat = @import("combat.zig");
-const game = @import("game.zig");
+const foe_model = @import("foe.zig");
+const foe_slots = @import("foe_kind.zig").slots;
 const projectiles = @import("projectile.zig");
 const targeting = @import("targeting.zig");
 const tick = @import("sim_time.zig").tick;
@@ -11,7 +12,6 @@ const tick = @import("sim_time.zig").tick;
 const terrain = arena.terrain;
 const V = rl.Vector3;
 const v = V.init;
-const Game = game.Game;
 const distance3 = rl.math.vector3Distance;
 
 pub const reach: f32 = 6;
@@ -63,11 +63,10 @@ pub const Bolt = struct {
     }
 };
 
-// The shortest cast outlasts half a bolt, so two discharges can overlap.
-pub const capacity = 2 * discharge_bolts;
+pub const capacity = @import("hero_action.zig").castOverlap(Bolt.life + pool_reach / pool_speed) * discharge_bolts;
 const chain_bolts = 2;
 const hero_bolts = 1;
-const discharge_bolts = chain_bolts + game.foe_slots + hero_bolts + crackle_slots;
+const discharge_bolts = chain_bolts + foe_slots + hero_bolts + crackle_slots;
 
 pub fn advance(bolts: *std.BoundedArray(Bolt, capacity)) void {
     var i = bolts.len;
@@ -79,11 +78,19 @@ pub fn advance(bolts: *std.BoundedArray(Bolt, capacity)) void {
     }
 }
 
-pub const Strike = struct { index: usize, contact: game.Contact, mark: V, direction: V };
+pub const Caster = struct {
+    pos: V,
+    face: V,
+    foes: *const [foe_slots]foe_model.Foe,
+    target: ?usize = null,
+    target_tail: bool = false,
+};
+
+pub const Strike = struct { index: usize, contact: foe_model.Contact, mark: V, direction: V };
 
 pub const Discharge = struct {
     bolts: std.BoundedArray(Bolt, discharge_bolts) = .{},
-    strikes: std.BoundedArray(Strike, game.foe_slots) = .{},
+    strikes: std.BoundedArray(Strike, foe_slots) = .{},
     shocks_hero: bool = false,
 
     fn hit(d: *Discharge, i: usize, contact: Contact, from: V) void {
@@ -95,14 +102,14 @@ pub const Discharge = struct {
         return false;
     }
 
-    fn electrify(d: *Discharge, g: *const Game, source: V, random: std.Random, area: *const arena.Arena) void {
-        const pool = Pool.around(area.groundMap(), source) orelse return;
-        for (&g.foes, 0..) |*foe, i| {
+    fn electrify(d: *Discharge, g: Caster, source: V, random: std.Random, area: *const arena.Arena) void {
+        const pool = Pool.around(area, source) orelse return;
+        for (g.foes, 0..) |*foe, i| {
             if (!targeting.eligible(foe) or d.struck(i)) continue;
             var bodies = foe.contacts();
             while (bodies.next()) |body| {
-                const pos = body.pos;
-                const foot = pool.footing(pos, area) orelse continue;
+                const pos = contactBase(body);
+                const foot = pool.footing(pos) orelse continue;
                 const beside = calc.offsetXZ(foot, calc.dirXZ(pos, source), body.radius + 0.3);
                 const contact = Contact.of(foe, body);
                 d.hit(i, contact, source);
@@ -110,7 +117,7 @@ pub const Discharge = struct {
                 break;
             }
         }
-        if (pool.footing(g.pos, area)) |foot| {
+        if (pool.footing(g.pos)) |foot| {
             d.shocks_hero = true;
             d.bolts.appendAssumeCapacity(.{ .from = foot, .to = combat.torso(g.pos), .seed = random.int(u32), .delay = pool.delay(g.pos) });
         }
@@ -130,7 +137,7 @@ pub const Discharge = struct {
 };
 
 const Pool = struct {
-    ground: *const terrain.Ground,
+    area: *const arena.Arena,
     source: V,
     middle: [2]usize,
     cells: std.BoundedArray(usize, span * span) = .{},
@@ -141,15 +148,17 @@ const Pool = struct {
     // Shallows meet a pond within a terrace; a fall to the next terrace breaks the circuit.
     const max_step = terrain.step / 2;
 
-    fn around(ground: *const terrain.Ground, source: V) ?Pool {
+    fn around(area: *const arena.Arena, source: V) ?Pool {
+        const ground = area.groundMap();
         const first = ground.surfaceCell(source.x, source.z) orelse return null;
         if (!ground.wet(source.x, source.z)) return null;
         const floor = terrain.Window.floor(ground.hx, ground.hz);
-        var pool = Pool{ .ground = ground, .source = source, .middle = terrain.coords(first) };
+        var pool = Pool{ .area = area, .source = source, .middle = terrain.coords(first) };
         pool.add(first);
         var head: usize = 0;
         while (head < pool.cells.len) : (head += 1) {
             const c = pool.cells.constSlice()[head];
+            const from = pool.origin(c);
             for (terrain.grid_steps) |d| {
                 const next = terrain.neighbor(c, d[0], d[1]) orelse continue;
                 if (!floor.containsCell(next)) continue;
@@ -161,7 +170,8 @@ const Pool = struct {
                 const half = terrain.cell / 2;
                 const dx = @max(0, @abs(source.x - x) - half);
                 const dz = @max(0, @abs(source.z - z) - half);
-                if (dx * dx + dz * dz <= pool_reach * pool_reach) pool.add(next);
+                if (dx * dx + dz * dz > pool_reach * pool_reach) continue;
+                if (!area.crossesMist(from, v(x, pool.surface(next), z))) pool.add(next);
             }
         }
         return pool;
@@ -185,16 +195,23 @@ const Pool = struct {
 
     fn cellAt(p: *const Pool, at: V) ?usize {
         if (!p.inRange(at)) return null;
-        const c = p.ground.surfaceCell(at.x, at.z) orelse return null;
-        return if (p.reached.isSet(p.slot(c) orelse return null)) c else null;
+        const c = p.area.groundMap().surfaceCell(at.x, at.z) orelse return null;
+        if (!p.reached.isSet(p.slot(c) orelse return null)) return null;
+        return if (p.area.crossesMist(p.origin(c), v(at.x, p.surface(c), at.z))) null else c;
+    }
+
+    fn origin(p: *const Pool, c: usize) V {
+        const x, const z = terrain.center(c);
+        const y = p.surface(c);
+        return if (c == p.cells.constSlice()[0]) v(p.source.x, y, p.source.z) else v(x, y, z);
     }
 
     fn surface(p: *const Pool, c: usize) f32 {
-        return arena.floor_y + p.ground.cells[c].water + surface_lift;
+        return arena.floor_y + p.area.groundMap().cells[c].water + surface_lift;
     }
 
-    fn footing(p: *const Pool, pos: V, area: *const arena.Arena) ?V {
-        if (Game.wadingAt(pos, area) == null) return null;
+    fn footing(p: *const Pool, pos: V) ?V {
+        if (p.area.wadingAt(pos) == null) return null;
         return v(pos.x, p.surface(p.cellAt(pos) orelse return null), pos.z);
     }
 
@@ -203,24 +220,30 @@ const Pool = struct {
     }
 };
 
+fn contactBase(body: foe_model.Contact) V {
+    var base = body.pos;
+    if (body.span) |span| base.y += span[0];
+    return base;
+}
+
 const Contact = struct {
-    body: game.Contact,
+    body: foe_model.Contact,
     mark: V,
     distance: f32 = 0,
 
-    fn of(foe: *const game.Foe, body: game.Contact) Contact {
+    fn of(foe: *const foe_model.Foe, body: foe_model.Contact) Contact {
         return .{ .body = body, .mark = body.mark orelse foe.marks().lockPoint(body.pos) };
     }
 };
 
-const Aim = union(enum) { locked: bool, ahead: *const Game, jump };
+const Aim = union(enum) { locked: bool, ahead: Caster, jump };
 
-fn contactWithin(foe: *const game.Foe, from: V, range: f32, aim: Aim, area: *arena.Arena) ?Contact {
+fn contactWithin(foe: *const foe_model.Foe, from: V, range: f32, aim: Aim, area: *arena.Arena) ?Contact {
     if (!targeting.eligible(foe)) return null;
     var nearest: ?Contact = null;
     var bodies = foe.contacts();
     while (bodies.next()) |body| {
-        if (aim == .locked and foe.lantern_motion != null and body.part != (if (aim.locked) game.Contact.Part.weak else .body)) continue;
+        if (aim == .locked and foe.lantern_motion != null and body.part != (if (aim.locked) foe_model.Contact.Part.weak else .body)) continue;
         if (aim == .ahead and calc.dotXZ(aim.ahead.face, calc.dirXZ(aim.ahead.pos, body.pos)) < aim_cosine) continue;
         var contact = Contact.of(foe, body);
         contact.distance = distance3(from, contact.mark) - body.radius;
@@ -232,9 +255,9 @@ fn contactWithin(foe: *const game.Foe, from: V, range: f32, aim: Aim, area: *are
 
 const Found = struct { index: usize, contact: Contact };
 
-fn nearestFoe(g: *const Game, from: V, range: f32, filter: union(enum) { ahead, except: usize }, area: *arena.Arena) ?Found {
+fn nearestFoe(g: Caster, from: V, range: f32, filter: union(enum) { ahead, except: usize }, area: *arena.Arena) ?Found {
     var found: ?Found = null;
-    for (&g.foes, 0..) |*foe, i| {
+    for (g.foes, 0..) |*foe, i| {
         if (filter == .except and filter.except == i) continue;
         const aim: Aim = if (filter == .ahead) .{ .ahead = g } else .jump;
         const contact = contactWithin(foe, from, if (found) |best| best.contact.distance else range, aim, area) orelse continue;
@@ -243,7 +266,7 @@ fn nearestFoe(g: *const Game, from: V, range: f32, filter: union(enum) { ahead, 
     return found;
 }
 
-fn firstFoe(g: *const Game, tip: V, area: *arena.Arena) ?Found {
+fn firstFoe(g: Caster, tip: V, area: *arena.Arena) ?Found {
     if (g.target) |i| {
         const foe = &g.foes[i];
         if (contactWithin(foe, tip, reach, .{ .locked = g.target_tail }, area)) |contact| return .{ .index = i, .contact = contact };
@@ -252,7 +275,7 @@ fn firstFoe(g: *const Game, tip: V, area: *arena.Arena) ?Found {
     return nearestFoe(g, tip, reach, .ahead, area);
 }
 
-fn waterAhead(g: *const Game, tip: V, area: *arena.Arena) ?V {
+fn waterAhead(g: Caster, tip: V, area: *arena.Arena) ?V {
     const ground = area.groundMap();
     var along: f32 = 0;
     while (along <= reach) : (along += terrain.cell / 2) {
@@ -265,7 +288,7 @@ fn waterAhead(g: *const Game, tip: V, area: *arena.Arena) ?V {
     return null;
 }
 
-pub fn discharge(g: *const Game, tip: V, charged: bool, random: std.Random, area: *arena.Arena) Discharge {
+pub fn discharge(g: Caster, tip: V, charged: bool, random: std.Random, area: *arena.Arena) Discharge {
     var d = Discharge{};
     if (firstFoe(g, tip, area)) |first| {
         d.hit(first.index, first.contact, g.pos);
@@ -274,7 +297,10 @@ pub fn discharge(g: *const Game, tip: V, charged: bool, random: std.Random, area
             d.hit(second.index, second.contact, first.contact.body.pos);
             d.bolts.appendAssumeCapacity(.{ .from = first.contact.mark, .to = second.contact.mark, .seed = random.int(u32) });
         }
-        if (charged and Game.wadingAt(first.contact.body.pos, area) != null) d.electrify(g, first.contact.body.pos, random, area);
+        if (charged) {
+            const base = contactBase(first.contact.body);
+            if (area.wadingAt(base) != null) d.electrify(g, base, random, area);
+        }
         return d;
     }
     const water = if (charged) waterAhead(g, tip, area) else null;
@@ -290,6 +316,7 @@ pub fn discharge(g: *const Game, tip: V, charged: bool, random: std.Random, area
 const Basin = struct {
     map: @import("world.zig").World = .{},
     area: *arena.Arena = undefined,
+    foes: [foe_slots]foe_model.Foe = @splat(foe_model.empty_slot),
 
     fn build(b: *Basin, comptime wet: fn (x: f32, z: f32) bool) !void {
         errdefer b.map.deinit();
@@ -307,19 +334,17 @@ const Basin = struct {
         b.map.deinit();
     }
 
-    fn caster(b: *Basin, pos: V) Game {
-        var g = Game.with(.{ .pos = b.area.grounded(pos), .face = v(0, 0, 1) }, b.area);
-        g.clearFoes();
-        return g;
+    fn caster(b: *Basin, pos: V) Caster {
+        return .{ .pos = b.area.grounded(pos), .face = v(0, 0, 1), .foes = &b.foes };
     }
 
-    fn cast(b: *Basin, g: *const Game, charged: bool) Discharge {
+    fn cast(b: *Basin, g: Caster, charged: bool) Discharge {
         var prng = std.Random.DefaultPrng.init(7);
-        return discharge(g, g.castPoint(), charged, prng.random(), b.area);
+        return discharge(g, combat.castPoint(g.pos, g.face), charged, prng.random(), b.area);
     }
 
-    fn put(b: *Basin, g: *Game, i: usize, kind: arena.FoeKind, x: f32, z: f32) void {
-        g.foes[i] = .spawn(kind, b.area.grounded(v(x, 0, z)));
+    fn put(b: *Basin, i: usize, kind: arena.FoeKind, x: f32, z: f32) void {
+        b.foes[i] = .spawn(kind, b.area.grounded(v(x, 0, z)));
     }
 };
 
@@ -335,23 +360,22 @@ test "Arc strikes the nearest foe ahead and jumps once" {
     var basin = Basin{};
     try basin.build(nowhere);
     defer basin.deinit();
-    var g = basin.caster(v(0, 0, 0));
-    defer g.deinit();
-    basin.put(&g, 0, .golem, 0, 4);
-    basin.put(&g, 1, .pib, 1.5, 5.5);
-    basin.put(&g, 2, .pib, 3, 7);
-    basin.put(&g, 3, .pib, 0, -2);
+    const g = basin.caster(v(0, 0, 0));
+    basin.put(0, .golem, 0, 4);
+    basin.put(1, .pib, 1.5, 5.5);
+    basin.put(2, .pib, 3, 7);
+    basin.put(3, .pib, 0, -2);
     for ([_]bool{ false, true }) |charged| {
-        const d = basin.cast(&g, charged);
+        const d = basin.cast(g, charged);
         try std.testing.expectEqual(@as(usize, 2), d.strikes.len);
         try std.testing.expectEqual(@as(usize, 0), d.strikes.constSlice()[0].index);
         try std.testing.expectEqual(@as(usize, 1), d.strikes.constSlice()[1].index);
         try std.testing.expect(!d.shocks_hero);
     }
-    g.foes[0].hp = 0;
-    g.foes[1].hp = 0;
-    g.foes[2].hp = 0;
-    const missed = basin.cast(&g, false);
+    basin.foes[0].hp = 0;
+    basin.foes[1].hp = 0;
+    basin.foes[2].hp = 0;
+    const missed = basin.cast(g, false);
     try std.testing.expect(missed.strikes.len == 0 and missed.bolts.len == 1);
 }
 
@@ -359,17 +383,16 @@ test "Arc can strike a joint ahead when the closest joint is off to the side" {
     var basin = Basin{};
     try basin.build(nowhere);
     defer basin.deinit();
-    var g = basin.caster(v(0, 0, 0));
-    defer g.deinit();
-    basin.put(&g, 0, .twinned_centipede, 1, 2);
-    const f = &g.foes[0];
+    const g = basin.caster(v(0, 0, 0));
+    basin.put(0, .twinned_centipede, 1, 2);
+    const f = &basin.foes[0];
     const centipede = @import("twinned_centipede.zig");
     f.centipede_motion = .{ .body = undefined, .burrow = .surface };
     for (&f.centipede_motion.?.body, 0..) |*point, i| {
         const offset = @as(f32, @floatFromInt(i)) - centipede.middle;
         point.* = f.pos.add(g.face.scale(offset * centipede.spacing));
     }
-    const cast = basin.cast(&g, false);
+    const cast = basin.cast(g, false);
     try std.testing.expectEqual(@as(usize, 1), cast.strikes.len);
     const hit = cast.strikes.constSlice()[0].contact;
     try std.testing.expect(calc.dotXZ(g.face, calc.dirXZ(g.pos, hit.pos)) >= aim_cosine);
@@ -380,10 +403,9 @@ test "a wall stops Arc" {
     _ = try basin.map.add(.{ .kind = .wall, .x = 0, .z = 2, .shape = .{ .w = 2, .d = 0.45, .top = 2 } });
     try basin.build(nowhere);
     defer basin.deinit();
-    var g = basin.caster(v(0, 0, 0));
-    defer g.deinit();
-    basin.put(&g, 0, .golem, 0, 4);
-    const d = basin.cast(&g, false);
+    const g = basin.caster(v(0, 0, 0));
+    basin.put(0, .golem, 0, 4);
+    const d = basin.cast(g, false);
     try std.testing.expectEqual(@as(usize, 0), d.strikes.len);
     try std.testing.expect(d.bolts.constSlice()[0].to.z < 2);
 }
@@ -393,26 +415,68 @@ test "charged Arc shocks everyone wading in one pool and no one beyond it" {
     try basin.build(twoPools);
     defer basin.deinit();
     var g = basin.caster(v(0, 0, 0));
-    defer g.deinit();
-    basin.put(&g, 0, .golem, 0, 3);
-    basin.put(&g, 1, .golem, -4.2, 5.2);
-    basin.put(&g, 2, .golem, 4.5, 5.5);
-    basin.put(&g, 3, .golem, -3, 8);
-    try std.testing.expectEqual(@as(usize, 1), basin.cast(&g, false).strikes.len);
-    var d = basin.cast(&g, true);
+    basin.put(0, .golem, 0, 3);
+    basin.put(1, .golem, -4.2, 5.2);
+    basin.put(2, .golem, 4.5, 5.5);
+    basin.put(3, .golem, -3, 8);
+    try std.testing.expectEqual(@as(usize, 1), basin.cast(g, false).strikes.len);
+    var d = basin.cast(g, true);
     try std.testing.expectEqual(@as(usize, 2), d.strikes.len);
     try std.testing.expect(d.struck(0) and d.struck(1) and !d.shocks_hero);
 
-    g.foes[0].hp = 0;
-    d = basin.cast(&g, true);
+    basin.foes[0].hp = 0;
+    d = basin.cast(g, true);
     try std.testing.expect(d.strikes.len == 1 and d.struck(1));
 
     g.pos = basin.area.grounded(v(-1, 0, 3.5));
-    d = basin.cast(&g, true);
+    d = basin.cast(g, true);
     try std.testing.expect(d.strikes.constSlice()[0].index == 3 and !d.shocks_hero);
-    g.foes[3].hp = 0;
-    try std.testing.expect(basin.cast(&g, true).shocks_hero);
-    try std.testing.expect(!basin.cast(&g, false).shocks_hero);
+    basin.foes[3].hp = 0;
+    try std.testing.expect(basin.cast(g, true).shocks_hero);
+    try std.testing.expect(!basin.cast(g, false).shocks_hero);
+}
+
+test "charged Arc cannot conduct either way between a raised bulb and the pool below" {
+    var basin = Basin{};
+    try basin.build(struct {
+        fn wet(x: f32, z: f32) bool {
+            return z > 1 and z < 9 and (@abs(x) < 1 or @abs(x) > 2);
+        }
+    }.wet);
+    defer basin.deinit();
+    var g = basin.caster(v(0, 0, 0));
+    basin.put(0, .mother_lantern, 0, 4);
+    const mother = &basin.foes[0];
+    mother.initMotion(basin.area);
+    g.pos = basin.area.grounded(mother.aimPoint(true));
+    g.target = 0;
+    g.target_tail = true;
+    const direct = basin.cast(g, true);
+    try std.testing.expect(direct.struck(0));
+    const bulb = direct.strikes.constSlice()[0].contact;
+    try std.testing.expect(bulb.part == .weak and basin.area.wadingAt(bulb.pos) != null);
+    try std.testing.expect(!direct.shocks_hero);
+    var random = std.Random.DefaultPrng.init(7);
+    var pool = Discharge{};
+    pool.electrify(g, g.pos, random.random(), basin.area);
+    try std.testing.expect(pool.shocks_hero and !pool.struck(0));
+}
+
+test "charged Arc cannot pass through mist along a strip of shallows" {
+    var basin = Basin{};
+    _ = try basin.map.add(.{ .kind = .mother_lantern, .x = 9, .z = 9, .boss = 1 });
+    _ = try basin.map.add(.{ .kind = .fog_door, .x = 0, .z = 4, .shape = .{ .w = 2, .top = 2.4 }, .boss = 1 });
+    try basin.build(struct {
+        fn wet(x: f32, z: f32) bool {
+            return @abs(x) < 1 and z > 2 and z < 9;
+        }
+    }.wet);
+    defer basin.deinit();
+    const g = basin.caster(v(0, 0, 0));
+    basin.put(0, .golem, 0, 7.5);
+    try std.testing.expect(!basin.cast(g, true).struck(0));
+    basin.area.clearDoors(0);
+    try std.testing.expect(basin.cast(g, true).struck(0));
 }
 
 test "Arc cannot cross a dry ramp crest between a pond and shallows" {
@@ -426,13 +490,15 @@ test "Arc cannot cross a dry ramp crest between a pond and shallows" {
     defer std.testing.allocator.destroy(ground);
     ground.build(&map);
     try std.testing.expect(ground.fill(&map.terrain, terrain.cellAt(-0.75, -0.25).?));
-    ground.build(&map);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.loadEditor(&map);
     const pond = v(-0.75, 0, -0.25);
     const shallows = v(3.25, 0, -0.25);
-    const charged = Pool.around(ground, pond).?;
+    const charged = Pool.around(area, pond).?;
     try std.testing.expect(charged.cellAt(v(2.75, 0, -0.25)) != null);
     try std.testing.expect(charged.cellAt(shallows) == null);
-    try std.testing.expect(Pool.around(ground, shallows).?.cellAt(pond) == null);
+    try std.testing.expect(Pool.around(area, shallows).?.cellAt(pond) == null);
 }
 
 test "Arc cannot travel through painted shallows outside a resized floor" {
@@ -444,7 +510,7 @@ test "Arc cannot travel through painted shallows outside a resized floor" {
     var basin = Basin{ .map = .{ .floor_w = 8, .floor_d = 8 } };
     try basin.build(Bend.wet);
     defer basin.deinit();
-    const pool = Pool.around(basin.area.groundMap(), v(2.75, 0, -1.25)).?;
+    const pool = Pool.around(basin.area, v(2.75, 0, -1.25)).?;
     try std.testing.expect(pool.cellAt(v(3.75, 0, -1.25)) != null);
     try std.testing.expect(pool.cellAt(v(2.75, 0, 1.25)) == null);
 }
@@ -458,19 +524,19 @@ test "a pool carries the charge only within its reach" {
     var basin = Basin{};
     try basin.build(Channel.wet);
     defer basin.deinit();
-    const pool = Pool.around(basin.area.groundMap(), v(0.25, 0, 2.25)).?;
+    const pool = Pool.around(basin.area, v(0.25, 0, 2.25)).?;
     const edge = basin.area.grounded(v(0.25, 0, 2.25 + pool_reach));
     const beyond = edge.add(v(0, 0, 0.2));
-    try std.testing.expect(Game.wadingAt(beyond, basin.area) != null);
-    try std.testing.expect(pool.footing(edge, basin.area) != null);
-    try std.testing.expect(pool.footing(beyond, basin.area) == null);
-    const shifted = Pool.around(basin.area.groundMap(), v(0.25, 0, 2.125)).?;
-    try std.testing.expect(shifted.footing(edge.subtract(v(0, 0, 0.125)), basin.area) != null);
-    try std.testing.expect(shifted.footing(edge, basin.area) == null);
+    try std.testing.expect(basin.area.wadingAt(beyond) != null);
+    try std.testing.expect(pool.footing(edge) != null);
+    try std.testing.expect(pool.footing(beyond) == null);
+    const shifted = Pool.around(basin.area, v(0.25, 0, 2.125)).?;
+    try std.testing.expect(shifted.footing(edge.subtract(v(0, 0, 0.125))) != null);
+    try std.testing.expect(shifted.footing(edge) == null);
     try std.testing.expect(pool.cellAt(v(0.25, 0, 2.25 + pool_reach - 1)) != null);
     try std.testing.expect(pool.cellAt(v(0.25, 0, 2.25 + pool_reach + 1)) == null);
     try std.testing.expect(pool.cellAt(v(0.25, 0, 0.25)) == null);
-    try std.testing.expect(Pool.around(basin.area.groundMap(), v(3, 0, 3)) == null);
+    try std.testing.expect(Pool.around(basin.area, v(3, 0, 3)) == null);
 }
 
 test "bolts fade in and out between fixed ends, and water keeps them flat" {

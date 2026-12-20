@@ -72,11 +72,17 @@ pub const Entry = struct {
 
 pub const History = struct {
     entries: std.ArrayListUnmanaged(Entry) = .{},
+    oldest: usize = 0,
     cursor: usize = 0,
     map_revision: u64 = 0,
     latest_revision: u64 = 0,
     saved_revision: ?u64 = 0,
-    const limit = 512;
+    pub const limit = 512;
+
+    pub fn at(h: *History, index: usize) *Entry {
+        std.debug.assert(index < h.entries.items.len);
+        return &h.entries.items[(h.oldest + index) % limit];
+    }
 
     pub fn deinit(h: *History) void {
         for (h.entries.items) |e| e.deinit();
@@ -94,18 +100,23 @@ pub const History = struct {
     }
 
     pub fn pushAssumeCapacity(h: *History, e: Entry) void {
-        for (h.entries.items[h.cursor..]) |old| old.deinit();
-        h.entries.shrinkRetainingCapacity(h.cursor);
-        if (h.entries.items.len == limit) {
-            h.entries.items[0].deinit();
-            _ = h.entries.orderedRemove(0);
+        if (h.cursor < h.entries.items.len) {
+            if (h.oldest != 0) std.mem.rotate(u8, std.mem.sliceAsBytes(h.entries.items), h.oldest * @sizeOf(Entry));
+            h.oldest = 0;
+            for (h.entries.items[h.cursor..]) |old| old.deinit();
+            h.entries.shrinkRetainingCapacity(h.cursor);
         }
         var entry = e;
         if (e.touchesMap()) {
             entry.before_revision = h.map_revision;
             entry.after_revision = h.latest_revision + 1;
         }
-        h.entries.appendAssumeCapacity(entry);
+        if (h.cursor == limit) {
+            const slot = h.at(0);
+            slot.deinit();
+            slot.* = entry;
+            h.oldest = (h.oldest + 1) % limit;
+        } else h.entries.appendAssumeCapacity(entry);
         if (e.touchesMap()) {
             h.latest_revision = entry.after_revision;
             h.map_revision = entry.after_revision;

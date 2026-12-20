@@ -151,6 +151,15 @@ pub fn loadFont(bytes: []const u8) !rl.Font {
     return font;
 }
 
+pub fn glyphAdvance(font: rl.Font, codepoint: i32) f32 {
+    const index = glyphIndex(font, codepoint);
+    const glyph = font.glyphs[index];
+    return if (glyph.advanceX > 0)
+        @floatFromInt(glyph.advanceX)
+    else
+        font.recs[index].width + @as(f32, @floatFromInt(glyph.offsetX));
+}
+
 pub fn glyphIndex(font: rl.Font, codepoint: i32) usize {
     if (codepoint >= ascii_first and codepoint <= ascii_last) {
         const index = codepoint - ascii_first;
@@ -166,7 +175,7 @@ pub fn deinit() void {
     rl.unloadTexture(small);
 }
 
-pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, firebolt, arc, soul, arrows };
+pub const Icon = enum { shield, sword, bow, mace, poleaxe, wand, staff, spear, firebolt, arc, fragment, arrows };
 
 pub fn withAlpha(c: C, alpha: u8) C {
     return C.init(c.r, c.g, c.b, alpha);
@@ -196,7 +205,7 @@ fn glyphOf(which: Icon) [9]*const [9]u8 {
         .spear => .{ "....#....", "...###...", "...###...", "....#....", "...###...", "....#....", "....#....", "....#....", "....#...." },
         .firebolt => .{ "....#....", "...##....", "...###...", "..####.#.", "..#####..", ".###.###.", ".##...##.", ".###.###.", "..#####.." },
         .arc => .{ "....####.", "...####..", "..####...", ".#######.", "....###..", "...###...", "...##....", "..##.....", "..#......" },
-        .soul => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
+        .fragment => .{ "....#....", "....#....", "...###...", "..#####..", "#########", "..#####..", "...###...", "....#....", "....#...." },
         .arrows => .{ ".....####", "......###", "......#.#", ".....#..#", "....#....", "..##.....", ".##......", ".###.....", "#........" },
     };
 }
@@ -328,10 +337,10 @@ pub fn engravedAt(font: rl.Font, s: [:0]const u8, at: f32, anchor: Align, y: f32
             const left = x + @as(f32, @floatFromInt(glyph.offsetX)) * scale;
             const top = y + @as(f32, @floatFromInt(glyph.offsetY)) * scale;
             const bottom = top + src.height * scale;
-            const rows = [3]f32{top, std.math.clamp(y + highlight_line * size, top, bottom), bottom};
+            const rows = [3]f32{ top, std.math.clamp(y + highlight_line * size, top, bottom), bottom };
             for (rows[0..2], rows[1..]) |a, b| {
                 if (a == b) continue;
-                for ([4]f32{0, 0, 1, 1}, [4]f32{a, b, b, a}) |edge, line| {
+                for ([4]f32{ 0, 0, 1, 1 }, [4]f32{ a, b, b, a }) |edge, line| {
                     const c = ink(color, (line - y) / size);
                     gl.rlColor4ub(c.r, c.g, c.b, c.a);
                     gl.rlTexCoord2f((src.x + edge * src.width) / tw, (src.y + (line - top) / scale) / th);

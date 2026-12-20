@@ -343,7 +343,7 @@ pub const roll_recovery_start: f32 = 0.68;
 pub const starting_life_flasks = progression.default_life_flasks;
 pub const starting_mana_flasks = progression.flask_pool - starting_life_flasks;
 pub const Flask = enum { life, mana };
-pub const drink_time: f32 = 0.46;
+pub const drink_time: f32 = 0.8;
 pub const roll_cost: f32 = 20;
 pub const block_cost: f32 = 20;
 pub const parry_refund: f32 = 12;
@@ -391,6 +391,13 @@ pub fn spellTuning(spell: progression.Spell, charged: bool) *const SpellTuning {
 
 pub const cast_time: f32 = 0.48;
 pub const cast_release: f32 = 0.55;
+
+pub fn castOverlap(comptime lifetime: f32) usize {
+    const fastest = Stats{ .modifiers = progression.maximum_bonuses.modifiers };
+    const release = cast_time * fastest.factor(.cast_time) * cast_release;
+    return @import("sim_time.zig").overlap(lifetime, release);
+}
+
 pub const bow_ready_share: f32 = 0.75;
 pub const action_recovery_delay: f32 = 0.28;
 pub const cast_stamina: f32 = 12;

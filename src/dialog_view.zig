@@ -13,7 +13,7 @@ const R = rl.Rectangle.init;
 const C = rl.Color.init;
 const V = rl.Vector2.init;
 
-const ink = C(241, 232, 210, 255);
+const cream = C(241, 232, 210, 255);
 const gold = C(233, 199, 130, 255);
 const backing = C(29, 33, 30, 247);
 const body_size = 22;
@@ -22,17 +22,12 @@ const visible_rows = 5;
 const line_height = 25;
 const fade_time: f32 = 0.17;
 
-const choice_gap = "  ";
-const choice_prefix = blk: {
+const choice_keys = blk: {
     var glyphs: [script.Choices.max][:0]const u8 = undefined;
-    var max_len: usize = 0;
-    for (controls.DialogueInput.choice_keys, &glyphs) |key, *glyph| {
-        glyph.* = controls.keyGlyph(key);
-        max_len = @max(max_len, glyph.len + choice_gap.len);
-    }
-    break :blk .{ .glyphs = glyphs, .max_len = max_len };
+    for (controls.DialogueInput.choice_keys, &glyphs) |key, *glyph| glyph.* = controls.keyGlyph(key);
+    break :blk glyphs;
 };
-pub const TextBuffer = [@max(script.max_text, script.Caption.max + choice_prefix.max_len) + 1]u8;
+pub const TextBuffer = [@max(script.max_text, script.Caption.max) + 1]u8;
 pub const WrappedRows = [script.Prose.max + 1][]const u8;
 
 pub fn fit(font: rl.Font, s: [:0]const u8, size: f32, width: f32) f32 {
@@ -58,12 +53,7 @@ pub fn wrap(font: rl.Font, value: []const u8, size: f32, width: f32, out: [][]co
             if (next > value.len) break;
             const measured = if (scale) |factor| measured: {
                 const codepoint = std.unicode.utf8Decode(value[end..next]) catch unreachable;
-                const index = art.glyphIndex(font, codepoint);
-                const glyph = font.glyphs[index];
-                advance += if (glyph.advanceX > 0)
-                    @floatFromInt(glyph.advanceX)
-                else
-                    font.recs[index].width + @as(f32, @floatFromInt(glyph.offsetX));
+                advance += art.glyphAdvance(font, codepoint);
                 break :measured @max(0, advance) * factor;
             } else hud.width(font, hud.copyText(&buf, value[pos..next]), size, 0);
             if (measured > width and end > pos) {
@@ -103,7 +93,7 @@ const Layout = struct {
         const prose_lines: f32 = @floatFromInt(@min(prose.len, visible_rows));
         const options: f32 = @floatFromInt(@max(1, line.choices.items().len));
         const choices_y = body + prose_lines * line_height + 10;
-        const footer: f32 = if (preview or prose.len > visible_rows) 37 else 18;
+        const footer: f32 = if (preview or prose.len > visible_rows) 46 else 40;
         const height = @max(choices_y + options * row_height + footer, if (picture) @as(f32, portrait_y + portrait_size + 24) else 0);
         const plate = R((view.w - width) * 0.5, view.h - height - 32 + 18 * (1 - fade), width, height);
         return .{
@@ -124,7 +114,7 @@ const Layout = struct {
 };
 
 pub fn update(rt: *script.Runtime, s: *const script.Script, frame: controls.Frame, size: rl.Vector2, dt: f32, preview: bool) void {
-    rt.fade = std.math.clamp(rt.fade + (if (rt.active) dt else -dt) / fade_time, 0, 1);
+    rt.fade = hud.fadeToward(rt.fade, rt.active, dt / fade_time);
     if (!rt.active) return;
     const line = rt.currentLine(s) orelse return;
     const count = @max(line.choices.items().len, 1);
@@ -147,8 +137,7 @@ pub fn update(rt: *script.Runtime, s: *const script.Script, frame: controls.Fram
         const scroll = if (rl.checkCollisionPointRec(mouse, l.plate)) wheel else 0;
         if (scroll > 0 or page_up) rt.scroll -|= 1;
         if (scroll < 0 or page_down) rt.scroll = @min(rt.scroll + 1, prose.len -| visible_rows);
-        if (pointer_moved) for (0..count) |i| {
-            if (!rl.checkCollisionPointRec(mouse, l.option(i))) continue;
+        if (pointer_moved) if (hud.pointedRow(mouse, count, l, Layout.option)) |i| {
             rt.cursor = i;
             if (input.mouse_pressed) return rt.choose(s, i);
         };
@@ -182,7 +171,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
     var rows: WrappedRows = undefined;
     const l, const lines = Layout.init(view, line, alpha, preview, &rows);
     rl.drawRectangleRec(R(0, 0, view.w, view.h), rl.Color.black.fade(0.4 * alpha));
-    hud.borderedPanel(l.plate, backing.fade(alpha));
+    hud.borderedPanel(l.plate, art.faded(backing, alpha));
     if (portrait) |image| drawPortrait(image, l.picture, alpha);
     var buf: TextBuffer = undefined;
     const speaker = hud.copyText(&buf, line.speaker.items());
@@ -191,7 +180,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
     const max_scroll = lines.len -| visible_rows;
     rt.scroll = @min(rt.scroll, max_scroll);
     for (lines[rt.scroll..][0..@min(lines.len - rt.scroll, visible_rows)], 0..) |row, i| {
-        hud.label(prose_font, hud.copyText(&buf, row), l.copy.x, l.body_y + @as(f32, @floatFromInt(i)) * line_height, body_size, 0, ink.fade(alpha));
+        hud.label(prose_font, hud.copyText(&buf, row), l.copy.x, l.body_y + @as(f32, @floatFromInt(i)) * line_height, body_size, 0, cream.fade(alpha));
     }
     const options = line.choices.items();
     for (0..@max(options.len, 1)) |i| {
@@ -199,17 +188,21 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
         const box = l.option(i);
         rl.drawRectangleRec(box, (if (hit) C(87, 76, 48, 255) else C(48, 54, 49, 255)).fade(alpha));
         const text = if (options.len == 0) (if (line.next == 0) "End" else "Continue") else if (options[i].text.items().len == 0) "Untitled choice" else options[i].text.items();
-        const shown = if (!pad and options.len > 0) std.fmt.bufPrintZ(&buf, "{s}" ++ choice_gap ++ "{s}", .{ choice_prefix.glyphs[i], text }) catch unreachable else hud.copyText(&buf, text);
+        const shown = hud.copyText(&buf, text);
         const size = fit(prose_font, shown, 20, box.width - 20);
-        hud.label(prose_font, shown, box.x + 10, box.y + (box.height - size) / 2, size, 0, (if (hit) gold else ink).fade(alpha));
+        hud.label(prose_font, shown, box.x + 10, box.y + (box.height - size) / 2, size, 0, (if (hit) gold else cream).fade(alpha));
     }
-    const footer = l.plate.y + l.plate.height - 26;
-    if (preview) {
-        hud.label(font, controls.bindings.back.with(pad, "Return to editor"), l.copy.x, footer, 16, 0, gold.fade(alpha));
+    var commands = hud.CommandRow{ .pad = pad };
+    if (options.len > 1) commands.vertical("Move");
+    commands.bind(controls.bindings.confirm, if (options.len > 0) "Choose" else if (line.next == 0) "End" else "Continue");
+    commands.bind(controls.bindings.back, if (preview) "Return to editor" else "Leave");
+    if (max_scroll > 0) commands.add(controls.bindings.read_more.hint(pad));
+    var keys: [48]u8 = undefined;
+    if (!pad and options.len > 1) {
+        const range = std.fmt.bufPrintZ(&keys, "{s} - {s}", .{ choice_keys[0], choice_keys[options.len - 1] }) catch unreachable;
+        commands.action(range, "Choose by number");
     }
-    if (max_scroll > 0) {
-        hud.right(font, controls.bindings.read_more.hint(pad), l.copy.x + l.copy.width, footer, 16, 0, gold.fade(alpha));
-    }
+    commands.draw(R(l.copy.x, l.plate.y + l.plate.height - 38, l.copy.width, 30), gold.fade(alpha));
 }
 
 pub fn drawPortrait(image: rl.Texture2D, box: rl.Rectangle, alpha: f32) void {
@@ -247,6 +240,10 @@ test "dialogue wrap matches Raylib prefix width at a line break" {
     try std.testing.expectEqualStrings("a \xc3\xa9", space_break[0]);
     try std.testing.expectEqualStrings("a", space_break[1]);
     const just_narrower: f32 = @bitCast(@as(u32, @bitCast(width)) - 1);
+    var clipped: TextBuffer = undefined;
+    try std.testing.expectEqualStrings(value, hud.fitText(font, hud.copyText(&clipped, value), width, size));
+    try std.testing.expectEqualStrings("a ", hud.fitText(font, hud.copyText(&clipped, value), just_narrower, size));
+    try std.testing.expectEqualStrings("", hud.fitText(font, hud.copyText(&clipped, value), 0, size));
     const wrapped = wrap(font, value, size, just_narrower, &rows);
     try std.testing.expectEqual(@as(usize, 3), wrapped.len);
     try std.testing.expectEqualStrings("a", wrapped[0]);

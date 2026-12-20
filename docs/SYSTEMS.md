@@ -2,11 +2,15 @@
 
 ## Movement
 
-When aiming or locked on, the hero pushes off the trailing boot and lands on the leading boot to move sideways. Guarding keeps the step low. The hop only changes the pose. It gives no dodge protection and clears no obstacles. [Hero motion](../src/hero_motion.zig)
+Aiming or locking on changes sideways movement to a hop from trailing boot to leading boot. Guarding lowers the step. The hop offers no dodge protection or obstacle clearance. [Hero motion](../src/hero_motion.zig)
 
 ## Equipment and attributes
 
-Each hand has an active slot, and cycling skips empty slots. Bows, poleaxes, spears and staves stow the other hand's item until you switch away. [Tome and progression panels](../src/character_view.zig)
+In **Tome → Equipment**, the top row pairs two slots per hand. The frame marks focus. Head, chest, boots and Ring I through Ring IV are inspection only until armor and rings are available.
+
+Choose a hand slot to preview unlocked gear and damage with your attributes and memorized spell. Confirm to equip or remove, or use Back to cancel. Moving a unique weapon frees its previous slot. Actions in progress finish with the original weapon. [Controls](../README.md#controls) · [Review cases](UI_REVIEW.md)
+
+During play, switch weapons independently in each hand. Switching skips empty slots. Bows, poleaxes, spears and staves require both hands. [Equipment](../src/equipment_view.zig)
 
 | Attribute | Affects |
 | --- | --- |
@@ -15,7 +19,7 @@ Each hand has an active slot, and cycling skips empty slots. Bows, poleaxes, spe
 | Strength | Mace and poleaxe damage |
 | Dexterity | Sword, spear and bow damage |
 | Intelligence | Spell damage, maximum mana and mana recovery |
-| Luck | Eligible item drops, including the Pib's Cracked Soul |
+| Luck | Eligible item drops, including the Pib's Cracked Fragment |
 
 A wand leaves a hand free and a staff boosts spell potency. The weapon sets the scaling attribute for all its moves. Each move sets base damage, stamina cost, stun and knockback. Casting also spends mana. [Attributes and moves](../src/hero_action.zig) · [Gear and grips](../src/progression.zig)
 
@@ -24,19 +28,21 @@ A wand leaves a hand free and a staff boosts spell potency. The weapon sets the 
 | Firebolt | Flies until it meets a foe or solid cover. | Holds the bolt until you release it. |
 | Arc | Strikes the nearest foe ahead, or your locked target, then jumps to one more nearby. Shorter reach than Firebolt. | Hits harder for extra mana. If the first strike hits a wading foe or open water, it shocks everyone wading nearby in that pool, including you. |
 
-With a wand in the left hand, tap to cast Arc or hold until it is ready to charge it. The charge follows connected water around corners but stops at dry ground, waterfalls and the edge of its range. [Arc](../src/arc.zig)
+With a left-hand wand, tap for Arc or hold to charge. Raised limbs cannot conduct through water below them. The charge follows connected water around corners until it reaches dry ground, a waterfall, a closed fog door or maximum range. [Arc](../src/arc.zig)
 
-Running, attacks, dodges and blocks spend stamina. Recovery pauses after exertion and slows during guard. If you try an action you cannot afford, try to sprint while exhausted, or run out of stamina trying to block a hit, recovery starts right away. A successful parry restores stamina. Flasks restore life or mana when you finish drinking. A stagger or any action you can afford interrupts the drink and preserves the charge. Arrows carry through rests and death.
+Running, attacking, dodging and blocking spend stamina. Recovery pauses after exertion and slows during guard. It starts immediately after an unaffordable action, an exhausted sprint attempt or a block that drains stamina. Parries restore stamina. Finish drinking to restore life or mana. Stagger or another affordable action interrupts the drink without spending a charge. Arrows survive rest and death.
 
-Mold Slime hits and centipede bites give a large dose of poison or bleed buildup. Each bloat gas pulse deals damage and adds poison buildup. Standing in murkwater shallows gradually builds up poison. Filling a meter starts the corresponding health drain. Partial buildup fades after exposure ends. When Mother Lantern can see at least half of you, her flash wounds you and fills the **Blinded** meter in one burst. Blinded cuts your sight to arm's length for several seconds, even beside a fire. You can lose sight of her at the rim of the burrow. Her threads root you until they give way. [Struggling](MOTHER_LANTERN.md#the-fight-agreed) shortens the hold. [Ailments](../src/ailments.zig)
+Mold Slime hits deliver a large dose of poison buildup. Bloat gas and murkwater shallows add poison over time. Centipede bites cause heavy bleed buildup. Gas pulses also deal direct damage. Partial buildup fades after exposure. Full meters drain health.
+
+[Mother Lantern](MOTHER_LANTERN.md#the-fight-agreed) can wound and blind you in one flash if she sees at least half your body. Even beside a fire, **Blinded** cuts sight to arm’s length for several seconds. Struggle to escape her threads sooner. [Ailments](../src/ailments.zig)
 
 ## Progression
 
-The screen fades out after you sit and returns with the **Crystal** menu on the left. The camera slowly turns around you and the crystal, and comes in closer where hills crowd the seat. The scene has its own retro filter, so your filter choice applies again when you leave. Objects in the way fade, and distant scenery stays visible beyond your usual sight without marking it explored. Outdoors, clouds and stars follow the time of day. The clock stays still while the menu is open. Leaving fades back to the play view as you stand.
+Sitting fades into the **Crystal** menu. The camera orbits the seat, moving closer near hills. Obstructions fade and distant scenery appears without marking it explored. Clouds and stars reflect the time of day. The clock pauses. Standing restores the play camera and your retro filter.
 
 Use the directional controls to choose a row and confirm with **Enter** or **A**. Back returns from a submenu and leaves the crystal from the main list.
 
-**Level up** opens the passive tree. Choose a connected node and confirm in the prompt to unlock it with souls. Each point costs more souls than the last. Legacy and refunded points are used first, and a refund leaves the next price unchanged. You can refund a node if the remaining owned nodes stay connected. [Passive tree](../src/progression.zig)
+**Level up** opens the [passive tree](../src/progression.zig). Confirm a connected node to unlock it. Legacy and refunded points go first. Fragment prices rise slowly at first, then compound. You can refund a node if the others stay connected. Refunds leave the next price unchanged.
 
 Use WASD, the arrow keys, the left stick, or a click to select a node and center the camera on it. Drag with the mouse or use the right stick to pan. Scroll or hold D-pad up or down to zoom. **Fit view** shows all three branches. You can also inspect the tree in the **Tome**.
 
@@ -48,14 +54,14 @@ Use WASD, the arrow keys, the left stick, or a click to select a node and center
 | Dexterity | Dexterity and Endurance | Bow damage and range, movement speed, dodge invulnerability, cheaper dodges, sprinting and blocks, melee damage, and stamina from parries |
 | Intelligence | Intelligence, Dexterity, Luck, and Vitality | Spell damage, shorter casts, reduced mana costs, and mana regeneration |
 
-The crowned nodes mark capstone positions in every branch. Owned nodes and the links between them glow. The light over the board stays fixed as you pan. Nodes marked **Planned effect** are available to inspect. Some crowned nodes already grant their displayed stat bonus and show a planned capstone effect. [Passive bonuses and layout](../src/passive_nodes.zig)
+Crowns mark capstones. Owned nodes and links glow under a light that stays fixed as you pan. Inspect **Planned effect** nodes to see future bonuses. Some already grant the displayed stat increase. [Passive bonuses and layout](../src/passive_nodes.zig)
 
 | Capstone | Effect |
 | --- | --- |
 | Evergreen | Regain part of the life lost to hits over time. Poison and bleeding damage do not feed this recovery. |
 | Earthshaker | Foes you stun stay open longer. |
 | Bastion | Recover stamina at the normal rate while holding guard. |
-| Last Stand | Survive lethal damage at one life and briefly become immune to damage. Rest at a crystal to restore the charge. |
+| Last Stand | Survive lethal damage at one life and briefly become immune to damage. Your action stops and you keep your target. Rest at a crystal to restore the charge. |
 | Windrunner | Sprint for less stamina. Recovery starts as soon as you stop sprinting. |
 | Slipstream | Dodge through mobile foes. Anchored bodies, terrain and solid obstacles still block the dodge. |
 | Deadeye | Quick and charged arrows travel faster. |
@@ -67,11 +73,17 @@ Use **Interact** at a crystal to sit and set your respawn point. Resting repleni
 
 The rest menu shows the crystal’s name, or **Crystal** if it has none. **Continue** and **New Game** show the area first, the crystal name underneath when available, and playtime beside a picture of the scene. The next rest updates an older save’s picture and crystal name.
 
-On death, a ghostly blue plant with a glowing crystal bud holds your carried souls where you fell. If a foe or obstacle occupies the spot, the bud grows on nearby clear ground. The game checks the spot again when foes return. If no ground is clear, the bud holds the souls and waits for space to grow.
+When a checkpoint saves, a light blue wireframe crystal turns above **SAVING...** in the bottom right. Further saves keep it spinning. If a write fails, a message identifies the affected slot.
 
-You return to the last crystal you rested at, even across maps, or to the map start if you have yet to rest. Use **Interact** near the bud to recover your souls immediately. If you die again before recovering them, the old bud withers and its souls are lost. A death with no carried souls leaves no new bud. Opened chests, collected items and explored terrain persist in the run.
+On death, a Crystalline Bud holds your carried Fragments where you fell or on nearby clear ground. If no spot is free, the bud waits. The game checks again when foes return.
 
-A crystal rest, waiting, and seated changes to gear, passives, spell memory or flask charges write the active slot to Wanderer app data. **Continue** restores the traveler, clock, any outstanding crystal bud on a named map, map progress and return-door links as of that checkpoint. If the saved seat is blocked, the traveler resumes at nearby clear ground. A save that equips gear its character has not unlocked fails to load. Map progress includes chests, pickups, cleared vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. If the current map or a required return map is unnamed, the previous checkpoint stays. Other visited maps persist for the session. Editor playtests use a separate character and skip checkpoint writes. [Checkpoint data](../src/save_slots.zig) · [Run and save flow](../src/main.zig)
+You return to your last crystal, even across maps, or to the map start before your first rest. **Interact** near the bud to recover your Fragments. Dying again destroys the previous bud and its contents. Dying empty-handed leaves no new bud. Opened chests, collected items and explored terrain persist in the run.
+
+**Checkpoint writes.** Resting, waiting and seated changes to gear, passives, spells or flasks save to the active slot in Wanderer app data. An unnamed current or required return map leaves the previous checkpoint intact. Editor playtests use a separate character and skip checkpoint writes.
+
+**Continue** restores the traveler, clock, outstanding bud on a named map, return doors and map progress. A blocked seat moves you to nearby clear ground. Progress covers chests, pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume their wait if the trigger still matches and you remain on the destination side. Other visited maps last for the session.
+
+**Compatibility.** Saves accept earlier names for Fragments, Cracked Fragments and Crystalline Buds. Locked gear and duplicate unique weapons block loading. Full-access characters may equip duplicates. [Checkpoint data](../src/save_slots.zig) · [Save flow](../src/main.zig)
 
 ## Foe pursuit and rewards
 
@@ -79,10 +91,10 @@ Foe territory starts at spawn. Split slimes inherit their parent's home. Ordinar
 
 Ground foes use [waypoint routes](../src/arena_navigation.zig) with straight hops of at most one leash length and a total path limit of four leash lengths. Fliers fly home. A return timeout lets a stranded foe settle where it stops.
 
-Ground foes detour around a bridge trunk until it lands. When a Caustic Bloat bursts over a fallen bridge or within one step below the deck, its gas settles on the deck. Farther below, the gas settles on the ground or water underneath.
+Ground foes detour around a bridge trunk until it lands. They can pursue along a plank bridge between banks at different heights. Rails and low decks block pursuit, while a high deck leaves the path beneath it open. When a Caustic Bloat bursts over a fallen bridge or within one step below the deck, its gas settles on the deck. Farther below, the gas settles on the ground or water underneath.
 
-Defeating a foe grants its soul reward immediately. Luck affects a separate roll for eligible drops. Mother Lantern, her summoned brood and the Great Twinned Toad currently give neither souls nor drops. Collect successful drops from the ground. [Drops](../src/loot.zig) · [Combat simulation](../src/game.zig) · [Foe development](FOES.md)
+Foes award Fragments immediately. Each half of a split Mold Slime carries half its parent’s reward. Summoned larvae pay less than roaming larvae. Larvae that die when Mother Lantern dies or gives up pay nothing. Luck affects a separate roll for ground drops. Neither boss drops items. [Fragment rewards](../src/foe.zig) · [Drops](../src/loot.zig) · [Combat](../src/game.zig) · [Foe development](FOES.md)
 
-The first pickup of each item shows a popup. Later pickups show a toast above the souls counter. Both stack, and repeat toasts show a count. **Enter** or **A** dismisses the oldest popup, then the oldest toast. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
+The first pickup of each item shows a centered popup. **Enter** or **A** dismisses the oldest popup. Later pickups stack above the Fragment counter and fade on their own. Collecting the same item again updates its count and extends the timer. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
 
 Area titles fade during pause. Pickup and save notices can expire while a menu is open. [Notice timing](../src/main.zig)

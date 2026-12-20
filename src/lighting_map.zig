@@ -13,7 +13,7 @@ pub const fire_range = 7.5;
 pub const MapRow = enum(u8) { footprint, span, axis, sight_footprint, sight_axis, trunk, brazier, pickup_light, crystal_light, firefly_light, glow_light, wake, location_light };
 pub const map_rows = @typeInfo(MapRow).@"enum".fields.len;
 
-// Below the rows, each tile's run of stones, fires and floor sight blockers, then the runs themselves, so a pixel reads only what can reach it.
+// Per-tile runs of stones, fires and floor blockers follow the map rows.
 pub const bin_tile: f32 = 2;
 pub const bin_tiles: usize = @intFromFloat(2 * terrain.half / bin_tile);
 pub const run_texels = bin_tiles * bin_tiles / 2;
@@ -30,7 +30,7 @@ pub fn binEntries(binned: []f32) []f32 {
 
 pub fn binnedAt(texels: [][4]f32, width: usize, table: BinTable, tx: usize, tz: usize) []const f32 {
     const binned = binnedTexels(texels, width);
-    const run = binTable(binned, table)[2 * (tz * bin_tiles + tx) ..];
+    const run = binTable(binned, table)[2 * BinGrid.index(tx, tz) ..];
     const start: usize = @intFromFloat(run[0]);
     const count: usize = @intFromFloat(run[1]);
     return binEntries(binned)[start..][0..count];
@@ -41,11 +41,11 @@ pub const fire_bin_reach = @max(fire_range, vision.fire_reach);
 const BinGrid = terrain.CenteredGrid(bin_tiles, bin_tile);
 pub const binTile = BinGrid.clampedCoord;
 
-const TileSpan = struct { x0: usize, x1: usize, z0: usize, z1: usize };
+const TileSpan = BinGrid.Span;
 
 fn tileSpan(x: f32, z: f32, ex: f32, ez: f32) TileSpan {
     const margin = 0.01;
-    return .{ .x0 = binTile(x - ex - margin), .x1 = binTile(x + ex + margin), .z0 = binTile(z - ez - margin), .z1 = binTile(z + ez + margin) };
+    return BinGrid.clampedSpan(terrain.Rect.around(x, z, ex, ez).padded(margin, margin));
 }
 
 fn blockSpan(box: arena.Block) TileSpan {
@@ -68,34 +68,27 @@ fn trunkSpan(trunk: [4]f32) TileSpan {
 }
 
 const Bins = struct {
-    runs: []u32,
+    runs: *BinGrid.Runs,
+    listed: u32,
 
     fn init(allocator: std.mem.Allocator, spans: []const TileSpan) !Bins {
-        const runs = try allocator.alloc(u32, bin_tiles * bin_tiles + 1);
+        const runs = try allocator.create(BinGrid.Runs);
         @memset(runs, 0);
-        for (spans) |span| for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
-            runs[tz * bin_tiles + tx + 1] += 1;
-        };
-        for (1..runs.len) |i| runs[i] += runs[i - 1];
-        return .{ .runs = runs };
+        for (spans) |span| BinGrid.countRun(runs, span);
+        return .{ .runs = runs, .listed = BinGrid.closeRuns(runs) };
     }
 
     fn deinit(b: Bins, allocator: std.mem.Allocator) void {
-        allocator.free(b.runs);
-    }
-
-    fn listed(b: Bins) u32 {
-        return b.runs[b.runs.len - 1];
+        allocator.destroy(b.runs);
     }
 
     fn write(b: Bins, spans: []const TileSpan, table: []f32, entries: []f32, base: u32) void {
-        for (table[0 .. 2 * bin_tiles * bin_tiles], 0..) |*value, i| value.* = @floatFromInt(if (i % 2 == 0) base + b.runs[i / 2] else b.runs[i / 2 + 1] - b.runs[i / 2]);
-        const cursor = b.runs[0 .. b.runs.len - 1];
-        for (spans, 0..) |span, i| for (span.z0..span.z1 + 1) |tz| for (span.x0..span.x1 + 1) |tx| {
-            const tile = tz * bin_tiles + tx;
-            entries[base + cursor[tile]] = @floatFromInt(i);
-            cursor[tile] += 1;
-        };
+        var i = spans.len;
+        while (i > 0) {
+            i -= 1;
+            BinGrid.listRun(b.runs, f32, entries[base..], spans[i], @floatFromInt(i));
+        }
+        for (table[0 .. 2 * bin_tiles * bin_tiles], 0..) |*value, t| value.* = @floatFromInt(if (t % 2 == 0) base + b.runs[t / 2] else b.runs[t / 2 + 1] - b.runs[t / 2]);
     }
 };
 
@@ -106,10 +99,10 @@ pub fn mapRow(texels: [][4]f32, width: usize, row: MapRow) [][4]f32 {
 pub fn binnedTexels(texels: [][4]f32, width: usize) []f32 {
     return std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(texels[width * map_rows ..]));
 }
-// Below every ground level: marks a cell with no pond in the ground texture.
+// Dry sentinel below every ground level.
 pub const dry_water: f32 = -1e6;
 
-// The ground texture stacks one side-square block of texels per plane: the cell's shape, then its cover.
+// Stack square shape and cover planes in that order.
 pub const GroundPlane = enum {
     shape,
     cover,
@@ -141,7 +134,7 @@ pub const ShapeTexel = extern struct {
     water: f32,
 };
 
-// Ramps slope on one axis, so two occupied slope channels mark a flat cell with rounded corners.
+// Ramps slope on one axis. Two occupied channels encode rounded flat corners.
 pub fn groundTexel(k: terrain.Cell, corners: u32) [4]f32 {
     return @bitCast(ShapeTexel{
         .level = k.y,
@@ -213,8 +206,7 @@ pub fn coverUploadRows(g: *const terrain.Ground, version: u64) ?GroundRows {
 }
 
 fn coverRowChanged(g: *const terrain.Ground, mirror: *const [terrain.count][4]f32, row: usize) bool {
-    const first = row * terrain.side;
-    for (g.cells[first..][0..terrain.side], mirror[first..][0..terrain.side]) |*cell, *held| {
+    for (terrain.row(&g.cells, row), terrain.row(mirror, row)) |*cell, *held| {
         const old: CoverTexel = @bitCast(held.*);
         const next = CoverTexel.fromCell(cell);
         if (old.material != next.material or old.border != next.border) return true;
@@ -294,7 +286,7 @@ test "painting cover invalidates the surrounding uniform neighborhoods and undo 
     }
 }
 
-// Named as the surface shader's count uniforms, which are declared from these names.
+// Field names generate surface shader count uniforms.
 pub const MapCounts = struct { groundBlockCount: i32, trunkCount: i32, brazierCount: i32 };
 pub const flat_sight_eye = arena.floor_y + terrain.eye_lift;
 pub const map_count_names = blk: {
@@ -390,9 +382,9 @@ pub fn mapTexelsForLights(allocator: std.mem.Allocator, area: *arena.Arena, fire
     for (floor_trunks, shadowers[block_count..]) |trunk, *span| span.* = trunkSpan(trunk);
     const shadow_bins = try Bins.init(allocator, shadowers);
     defer shadow_bins.deinit(allocator);
-    const stones_listed = stone_bins.listed();
-    const fires_listed = stones_listed + fire_bins.listed();
-    const listed = fires_listed + shadow_bins.listed();
+    const stones_listed = stone_bins.listed;
+    const fires_listed = stones_listed + fire_bins.listed;
+    const listed = fires_listed + shadow_bins.listed;
     const height = map_rows + (bin_tables * run_texels + (listed + 3) / 4 + width - 1) / width;
     const texels = try allocator.alloc([4]f32, width * height);
     @memset(texels, .{ 0, 0, 0, 0 });
@@ -459,11 +451,11 @@ test "flat floor sight passes below lifted masonry and trunks" {
     try std.testing.expectEqual(@as(f32, 9), mapRow(data.texels, data.width, .sight_footprint)[0][0]);
     try std.testing.expectEqual(@as(i32, 1), data.counts.trunkCount);
     try std.testing.expectEqual(@as(f32, -3), mapRow(data.texels, data.width, .trunk)[0][0]);
-
 }
 
 fn segmentMeetsTile(a: V, b: V, tile: usize) bool {
-    const low = [2]f32{ BinGrid.edge(tile % bin_tiles), BinGrid.edge(tile / bin_tiles) };
+    const tx, const tz = BinGrid.coords(tile);
+    const low = [2]f32{ BinGrid.edge(tx), BinGrid.edge(tz) };
     const from = [2]f32{ a.x, a.z };
     const delta = [2]f32{ b.x - a.x, b.z - a.z };
     var enter: f32 = 0;
@@ -503,7 +495,8 @@ test "every blocker and trunk that shades a floor ray is listed in a tile the ra
             if (area.sight().sightTransmission(a, b).ground >= 1) continue;
             shaded += 1;
             const listed = tiles: for (0..bin_tiles * bin_tiles) |tile| {
-                for (binnedAt(data.texels, data.width, .shadows, tile % bin_tiles, tile / bin_tiles)) |entry| {
+                const tx, const tz = BinGrid.coords(tile);
+                for (binnedAt(data.texels, data.width, .shadows, tx, tz)) |entry| {
                     if (entry == 0 and segmentMeetsTile(a, b, tile)) break :tiles true;
                 }
             } else false;

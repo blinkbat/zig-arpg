@@ -16,6 +16,7 @@ const bindings = controls.bindings;
 const art = @import("hud_art.zig");
 const frame_watch = @import("frame_watch.zig");
 const calc = @import("calc.zig");
+pub const CommandRow = @import("command_row.zig");
 pub const init = art.init;
 pub const deinit = art.deinit;
 pub const panel = art.panel;
@@ -54,6 +55,24 @@ pub fn copyText(buffer: []u8, value: []const u8) [:0]u8 {
 }
 
 pub fn fitText(font: rl.Font, text: [:0]u8, max_width: f32, size: f32) [:0]const u8 {
+    if (font.texture.id != 0 and !prompts.has(text) and std.mem.indexOfScalar(u8, text, 0) == null) {
+        if (std.unicode.Utf8View.init(text)) |view| {
+            const scale = size / @as(f32, @floatFromInt(font.baseSize));
+            var it = view.iterator();
+            var advance: f32 = 0;
+            var widest: f32 = 0;
+            var fit: usize = 0;
+            while (it.nextCodepoint()) |ch| {
+                if (ch == '\n') {
+                    widest = @max(widest, advance);
+                    advance = 0;
+                } else advance += art.glyphAdvance(font, ch);
+                if (@max(widest, advance) * scale <= max_width) fit = it.i;
+            }
+            text[fit] = 0;
+            return text[0..fit :0];
+        } else |_| {}
+    }
     var end = text.len;
     while (end > 0 and width(font, text[0..end :0], size, 0) > max_width) {
         end = calc.charStart(text, end - 1);
@@ -98,6 +117,13 @@ pub fn borderedPanel(r: rl.Rectangle, fill: rl.Color) void {
 pub fn trackFraction(track: rl.Rectangle, x: f32) f32 {
     return calc.ramp(x, track.x, track.x + track.width);
 }
+pub fn pointedRow(pointer: rl.Vector2, count: usize, rows: anytype, comptime rowAt: fn (@TypeOf(rows), usize) rl.Rectangle) ?usize {
+    for (0..count) |i| if (rl.checkCollisionPointRec(pointer, rowAt(rows, i))) return i;
+    return null;
+}
+pub fn fadeToward(value: f32, on: bool, step: f32) f32 {
+    return calc.approach(value, if (on) 1 else 0, step, step);
+}
 pub const View = struct {
     w: f32,
     h: f32,
@@ -135,6 +161,110 @@ pub fn drawNotice(font: rl.Font, text: [:0]const u8, row: f32, size: f32, spacin
 }
 
 const hud_margin = v2(30, 26);
+
+pub const SaveNotice = struct {
+    pub const duration: f32 = 2.6;
+    age: f32 = duration,
+    spin: f32 = 0,
+    failed_slot: ?usize = null,
+
+    pub fn saved(n: *SaveNotice) void {
+        if (n.failed_slot != null or n.age >= duration) {
+            n.* = .{ .age = 0 };
+        } else {
+            n.age = @min(n.age, ui_fade, duration - n.age);
+        }
+    }
+
+    pub fn advance(n: *SaveNotice, dt: f32) void {
+        if (n.age >= duration) return;
+        n.age += dt;
+        n.spin += dt;
+    }
+
+    fn opacity(n: SaveNotice) f32 {
+        return calc.window(n.age, 0, ui_fade, duration - ui_fade, duration);
+    }
+
+    fn rim(t: f32) [3]rl.Vector2 {
+        const quarter: f32 = std.math.pi / 2.0;
+        const angle = @mod(t * quarter / 0.9, quarter) - quarter / 2;
+        const side = 14 * @cos(angle);
+        const front = 14 * @sin(angle);
+        return .{ v2(-side, 0), v2(front, (side - @abs(front)) * 0.36), v2(side, 0) };
+    }
+
+    fn wire(n: SaveNotice, at: rl.Vector2, scale: f32, stroke: f32, tint: rl.Color) void {
+        const top = at.add(v2(0, -26 * scale));
+        const bottom = at.add(v2(0, 26 * scale));
+        var prev: ?rl.Vector2 = null;
+        for (rim(n.spin)) |offset| {
+            const point = at.add(offset.scale(scale));
+            rl.drawLineEx(top, point, stroke, tint);
+            rl.drawLineEx(point, bottom, stroke, tint);
+            if (prev) |p| rl.drawLineEx(p, point, stroke, tint);
+            prev = point;
+        }
+    }
+
+    pub fn draw(n: SaveNotice, font: rl.Font, g: *const sim.Game, ui: *const @import("menu.zig").State) void {
+        const alpha = n.opacity();
+        if (alpha == 0) return;
+        if (n.failed_slot) |slot| {
+            var buffer: [32]u8 = undefined;
+            const message = std.fmt.bufPrintZ(&buffer, "Could not save to slot {d}", .{slot}) catch unreachable;
+            return drawNotice(font, message, 0.73, 24, 0, ivory.fade(alpha));
+        }
+        const view = View.begin();
+        defer rl.endMode2D();
+        const purse = purseRect(view.w, view.h, 0);
+        const x = purse.x + purse.width / 2;
+        var base = view.h - hud_margin.y;
+        var compact = false;
+        if (ui.screen == .playing) {
+            const count = g.traveler.loot_notices.toasts.len;
+            const layout = lootLayout(view, purse, 0, count);
+            base = layout.toast_top - 6;
+        } else {
+            const panel_rect = ui.character.panelBounds(view);
+            compact = panel_rect.x + panel_rect.width > purse.x and panel_rect.y + panel_rect.height > base - 84;
+        }
+        const tint = col(163, 225, 255, 255).fade(alpha);
+        const at = if (compact) v2(x - 43, view.h - 13) else v2(x, base - 57);
+        const scale: f32 = if (compact) 0.38 else 1;
+        n.wire(at, scale, 4 * @sqrt(scale), col(11, 35, 59, 184).fade(alpha));
+        n.wire(at, scale, 2 * @sqrt(scale), tint);
+        if (!compact) {
+            for ([_]f32{ -3, -1, 1, 3 }) |i| {
+                rl.drawLineEx(at.add(v2(i * 3, 36)), at.add(v2(i * 4, 32)), 1.5, tint);
+            }
+        }
+        center(font, "SAVING...", x, if (compact) view.h - 22 else base - 18, if (compact) 15 else 18, 1, tint);
+    }
+};
+
+test "saving turns the crystal and renews its fade without restarting the spin" {
+    var notice: SaveNotice = .{};
+    try std.testing.expectEqual(@as(f32, 0), notice.opacity());
+    notice.saved();
+    notice.advance(ui_fade / 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), notice.opacity(), 0.001);
+    const early = SaveNotice.rim(notice.spin);
+    notice.advance(0.45 - notice.spin);
+    const middle = SaveNotice.rim(notice.spin);
+    try std.testing.expect(early[1].x < 0 and middle[2].x > early[2].x);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), middle[1].x, 0.001);
+    try std.testing.expectEqual(@as(f32, 1), notice.opacity());
+    notice.advance(SaveNotice.duration - notice.age - ui_fade / 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), notice.opacity(), 0.001);
+    const spin = notice.spin;
+    notice.saved();
+    try std.testing.expectEqual(spin, notice.spin);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), notice.opacity(), 0.001);
+    notice.advance(SaveNotice.duration);
+    try std.testing.expectEqual(@as(f32, 0), notice.opacity());
+}
+
 const meter_border_pad = 4;
 const health_bar = rl.Rectangle.init(hud_margin.x + 2 * dial_radius + 12 + meter_border_pad, 24, 300, 19);
 const meter_gap = 6;
@@ -565,7 +695,7 @@ fn slotCount(bounds: rl.Rectangle, value: u8, tint: rl.Color, opacity: f32) void
     art.engravedAt(art.data, count, right_edge, .right, top, tally_size, 0, art.faded(tint, opacity));
 }
 
-fn equipmentIcon(item: hero_action.Weapon) ?art.Icon {
+pub fn equipmentIcon(item: hero_action.Weapon) ?art.Icon {
     return switch (item) {
         .buckler => .shield,
         .empty => null,
@@ -579,20 +709,40 @@ fn spellIcon(spell: sim.progression.Spell) art.Icon {
     };
 }
 
+fn gearOf(comptime item: sim.Item) hero_action.Weapon {
+    return @field(hero_action.Weapon, @tagName(item));
+}
+
 fn itemIcon(item: sim.Item) ?art.Icon {
     return switch (item) {
-        .cracked_soul => .soul,
+        .cracked_fragment => .fragment,
         .arrows => .arrows,
-        else => equipmentIcon(item.equipment().?),
+        inline else => |gear| equipmentIcon(comptime gearOf(gear)),
     };
 }
 
 fn itemGain(entry: loot_model.LootNotices.Entry, buf: []u8) [:0]const u8 {
     return switch (entry.item) {
-        .cracked_soul => std.fmt.bufPrintZ(buf, "+{d} souls", .{entry.souls}) catch unreachable,
+        .cracked_fragment => std.fmt.bufPrintZ(buf, "+{d} {s}", .{ entry.fragments, fragmentLabel(entry.fragments) }) catch unreachable,
         .arrows => std.fmt.bufPrintZ(buf, "+{d} {s}", .{ entry.count, if (entry.count == 1) "arrow" else "arrows" }) catch unreachable,
-        else => if (entry.count == 1) "Equipment" else std.fmt.bufPrintZ(buf, "Equipment x{d}", .{entry.count}) catch unreachable,
+        inline else => |gear| blk: {
+            _ = comptime gearOf(gear);
+            break :blk if (entry.count == 1) "Equipment" else std.fmt.bufPrintZ(buf, "Equipment x{d}", .{entry.count}) catch unreachable;
+        },
     };
+}
+
+pub fn fragmentLabel(count: u32) [:0]const u8 {
+    return if (count == 1) "Fragment" else "Fragments";
+}
+
+test "loot shows the actual Fragment credit even with one space left" {
+    var buf: [32]u8 = undefined;
+    var entry = loot_model.LootNotices.Entry.init(.cracked_fragment, 0);
+    entry.fragments = 1;
+    try std.testing.expectEqualStrings("+1 Fragment", itemGain(entry, &buf));
+    entry.fragments = 20;
+    try std.testing.expectEqualStrings("+20 Fragments", itemGain(entry, &buf));
 }
 
 pub fn drawScriptOverlay(font: rl.Font, g: *const sim.Game, layer: *retro.Screen) !void {
@@ -713,23 +863,17 @@ const loot_toast_width = 254;
 const loot_toast_height = 46;
 const loot_toast_gap = 6;
 
-const purse_height: f32 = 30;
-const loot_hint_size: f32 = 16;
-const loot_hint_drop: f32 = 3;
-const loot_hint_height = loot_hint_drop + loot_hint_size;
-const loot_hint_rise: f32 = loot_hint_height + 4;
+const purse_height: f32 = 46;
+const fragments_size: f32 = 32;
+const play_hint_size: f32 = 28;
+const loot_hint_size: f32 = 24;
+const loot_hint_width: f32 = 136;
+const loot_hint_height = loot_hint_size + 8;
+const loot_hint_rise = loot_hint_height + loot_toast_gap;
 
-fn purseRect(w: f32, h: f32, souls_width: f32) rl.Rectangle {
-    const purse_width = @max(62, souls_width + 41);
+fn purseRect(w: f32, h: f32, fragments_width: f32) rl.Rectangle {
+    const purse_width = @max(94, fragments_width + 60);
     return .init(w - hud_margin.x - purse_width, h - hud_margin.y - purse_height, purse_width, purse_height);
-}
-
-fn lootHintY(purse: rl.Rectangle) f32 {
-    return purse.y - loot_hint_rise;
-}
-
-fn firstToastY(purse: rl.Rectangle) f32 {
-    return lootHintY(purse) - loot_toast_gap - loot_toast_height;
 }
 
 fn lootStackExtent(count: usize, size: f32, gap: f32) f32 {
@@ -742,6 +886,7 @@ const LootLayout = struct {
     banner_scale: f32,
     banner_columns: usize,
     toast_bottom: f32,
+    toast_top: f32,
     toast_scale: f32,
 
     fn bannerBounds(layout: LootLayout, index: usize) rl.Rectangle {
@@ -757,7 +902,8 @@ const LootLayout = struct {
 fn lootLayout(view: View, purse: rl.Rectangle, popups: usize, toasts: usize) LootLayout {
     const top = mana_bar.y + mana_bar.height + 8;
     const toast_left = purse.x + purse.width - loot_toast_width;
-    const toast_bottom = firstToastY(purse) + loot_toast_height;
+    const bleed = statusBounds(view.w, view.h, .bleed);
+    const toast_bottom = (if (toast_left < bleed.x + bleed.width) @min(purse.y, bleed.y) else purse.y) - loot_toast_gap;
     const toast_height = lootStackExtent(toasts, loot_toast_height, loot_toast_gap);
     const toast_scale = @min(1, (toast_bottom - top) / @max(1, toast_height));
     const toast_top = toast_bottom - toast_height * toast_scale;
@@ -790,6 +936,7 @@ fn lootLayout(view: View, purse: rl.Rectangle, popups: usize, toasts: usize) Loo
         .banner_scale = scale,
         .banner_columns = columns,
         .toast_bottom = toast_bottom,
+        .toast_top = toast_top,
         .toast_scale = toast_scale,
     };
 }
@@ -812,18 +959,11 @@ fn overlapsEquipment(r: rl.Rectangle, h: f32) bool {
     return false;
 }
 
-fn interactionLayout(view: View, purse: rl.Rectangle, toast_prompt_width: ?f32) struct { x: f32, scale: f32 } {
-    const center_x = view.w / 2;
-    const text_width = toast_prompt_width orelse return .{ .x = center_x, .scale = 1 };
-    const gap: f32 = 8;
-    const toast_left = purse.x + purse.width - loot_toast_width - gap;
-    if (center_x + text_width / 2 <= toast_left) return .{ .x = center_x, .scale = 1 };
-    const equipment_area = equipmentArea(view.h);
-    const left = equipment_area.x + equipment_area.width + gap;
-    const available = toast_left - left;
-    if (available <= 0) return .{ .x = center_x, .scale = 1 };
-    if (text_width > available) return .{ .x = left + available / 2, .scale = available / text_width };
-    return .{ .x = toast_left - text_width / 2, .scale = 1 };
+fn commandBounds(view: View, purse: rl.Rectangle) rl.Rectangle {
+    const flask = equipmentSlot(view.h, .flask);
+    const inset = @max(flask.x + flask.width, view.w - purse.x) + 12;
+    const height = play_hint_size + 8;
+    return .init(inset, view.h - height - 7, view.w - 2 * inset, height);
 }
 
 const dismiss_verb = "Dismiss";
@@ -848,11 +988,9 @@ test "the loot hint gives way to dialogue and tutorial tips" {
     }
 }
 
-fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, purse: rl.Rectangle) void {
-    const dismiss = bindings.confirm.with(pad, dismiss_verb);
+fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, purse: rl.Rectangle, fade: f32) void {
+    if (g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 0) return;
     const edge = purse.x + purse.width;
-    const hint_y = lootHintY(purse);
-    const hint_opacity = lootHintOpacity(g);
     const layout = lootLayout(view, purse, g.traveler.loot_notices.popups.len, g.traveler.loot_notices.toasts.len);
     var banners: usize = 0;
     var banner_alpha: f32 = 0;
@@ -860,20 +998,18 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
     while (i > 0) {
         i -= 1;
         const entry = g.traveler.loot_notices.popups.constSlice()[i];
-        const alpha = entry.opacity(g.traveler.loot_notices.time);
+        const alpha = entry.opacity(g.traveler.loot_notices.time) * fade;
         if (alpha == 0) continue;
         acquiredBanner(font, entry, layout.bannerBounds(banners), alpha);
         banners += 1;
         banner_alpha = @max(banner_alpha, alpha);
     }
-    if (banner_alpha > 0) center(font, dismiss, layout.banner_x, layout.banner_bottom + loot_hint_drop, loot_hint_size, 0, art.faded(parchment, hint_opacity * banner_alpha));
 
     const toast_scale = layout.toast_scale;
     const toast_height = loot_toast_height * toast_scale;
     var toast_y = layout.toast_bottom - toast_height;
-    var toast_alpha: f32 = 0;
     for (g.traveler.loot_notices.toasts.constSlice()) |entry| {
-        const alpha = entry.opacity(g.traveler.loot_notices.time);
+        const alpha = entry.opacity(g.traveler.loot_notices.time) * fade;
         if (alpha == 0) continue;
         const slide = 1 - calc.ease(g.traveler.loot_notices.time - entry.at, 0, loot_model.LootNotices.fade);
         const x = std.math.lerp(edge - loot_toast_width, view.w, slide);
@@ -890,24 +1026,27 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
             art.engravedAt(art.data, count, x + loot_toast_width - 13, .right, toast_y + 15 * toast_scale, 17 * toast_scale, 0, art.faded(parchment, alpha));
         }
         toast_y -= (loot_toast_height + loot_toast_gap) * toast_scale;
-        toast_alpha = @max(toast_alpha, alpha);
     }
-    if (banner_alpha == 0 and toast_alpha > 0) right(font, dismiss, edge, hint_y, loot_hint_size, 0, art.faded(parchment, hint_opacity * toast_alpha));
+    if (g.state != .playing or banner_alpha == 0) return;
+    const bounds = rl.Rectangle.init(layout.banner_x - loot_hint_width / 2, layout.banner_bottom + loot_toast_gap, loot_hint_width, loot_hint_height);
+    var dismiss = CommandRow{ .pad = pad, .size = loot_hint_size, .backing = true };
+    dismiss.reveal(bindings.confirm.with(pad, dismiss_verb), lootHintOpacity(g) * banner_alpha);
+    dismiss.draw(bounds, ivory);
 }
 
 test "loot banners, interaction prompts and status meters fit the lower HUD" {
     const size = @import("menu.zig").min_window;
-    for ([_]View{ .{ .w = size.x, .h = size.y, .scale = 1 }, .{ .w = 1280, .h = 720, .scale = 1 } }) |view| {
+    for ([_]View{
+        .{ .w = size.x, .h = size.y, .scale = 1 },
+        View.fromPixels(size),
+        View.fromPixels(View.reference),
+        .{ .w = 1280, .h = 720, .scale = 1 },
+    }) |view| {
         const purse = purseRect(view.w, view.h, 0);
         const edge = purse.x + purse.width;
-        const poison_area = rl.Rectangle.init(
-            statusCenter(view.w, view.h) - status_width / 2 - meter_border_pad,
-            view.h - poison_rise - status_label_rise,
-            status_width + 2 * meter_border_pad,
-            status_label_rise + status_height + meter_border_pad,
-        );
-        const bleed_area = rl.Rectangle.init(poison_area.x + bleed_offset, view.h - bleed_rise - status_label_rise, poison_area.width, poison_area.height);
-        const blind_area = rl.Rectangle.init(poison_area.x - bleed_offset, bleed_area.y, poison_area.width, poison_area.height);
+        const poison_area = statusBounds(view.w, view.h, .poison);
+        const bleed_area = statusBounds(view.w, view.h, .bleed);
+        const blind_area = statusBounds(view.w, view.h, .blind);
         try std.testing.expect(!rl.checkCollisionRecs(blind_area, poison_area) and !overlapsEquipment(blind_area, view.h));
         const boss = outset(BossMeter.bounds(view), meter_border_pad);
         for ([_]rl.Rectangle{ health_bar, stamina_bar, mana_bar }) |bar| try std.testing.expect(!rl.checkCollisionRecs(outset(bar, meter_border_pad), .init(boss.x, boss.y - boss_name_rise + meter_border_pad, boss.width, boss.height + boss_name_rise)));
@@ -918,14 +1057,12 @@ test "loot banners, interaction prompts and status meters fit the lower HUD" {
             .{ .popups = loot_model.LootNotices.item_count, .toasts = loot_model.LootNotices.item_count },
         }) |count| {
             const layout = lootLayout(view, purse, count.popups, count.toasts);
-            const text_width: f32 = 254;
-            const prompt = interactionLayout(view, purse, if (count.toasts > 0) text_width else null);
-            const prompt_width = text_width * prompt.scale;
-            const interaction = rl.Rectangle.init(prompt.x - prompt_width / 2, view.h - interaction_rise, prompt_width, 25);
+            const interaction = commandBounds(view, purse);
+            try std.testing.expect(interaction.width >= 300 and !rl.checkCollisionRecs(interaction, purse));
             const first = layout.bannerBounds(0);
             const top = layout.bannerBounds(count.popups - 1).y;
             const right_card = layout.bannerBounds(layout.banner_columns - 1);
-            const banner = rl.Rectangle.init(first.x, top, right_card.x + right_card.width - first.x, layout.banner_bottom + loot_hint_height - top);
+            const banner = rl.Rectangle.init(first.x, top, right_card.x + right_card.width - first.x, layout.banner_bottom + loot_hint_rise - top);
             try std.testing.expect(banner.x >= 0 and banner.y > mana_bar.y + mana_bar.height);
             try std.testing.expect(!overlapsEquipment(banner, view.h) and !rl.checkCollisionRecs(banner, interaction));
             try std.testing.expect(loot_banner_title * layout.banner_scale >= legible_title);
@@ -933,17 +1070,19 @@ test "loot banners, interaction prompts and status meters fit the lower HUD" {
                 const toast_height = lootStackExtent(count.toasts, loot_toast_height, loot_toast_gap) * layout.toast_scale;
                 const toasts = rl.Rectangle.init(edge - loot_toast_width, layout.toast_bottom - toast_height, loot_toast_width, toast_height);
                 try std.testing.expect(toasts.y > mana_bar.y + mana_bar.height);
+                try std.testing.expect(layout.toast_bottom <= purse.y - loot_toast_gap);
+                if (view.w >= 1280) try std.testing.expectEqual(purse.y - loot_toast_gap, layout.toast_bottom);
+                try std.testing.expect(!rl.checkCollisionRecs(bleed_area, toasts));
                 try std.testing.expect(!rl.checkCollisionRecs(banner, toasts) and !rl.checkCollisionRecs(interaction, toasts));
             }
             try std.testing.expect(!rl.checkCollisionRecs(interaction, poison_area) and !rl.checkCollisionRecs(interaction, bleed_area));
             try std.testing.expect(!overlapsEquipment(interaction, view.h));
         }
         try std.testing.expect(!rl.checkCollisionRecs(poison_area, bleed_area));
-        try std.testing.expect(firstToastY(purse) + loot_toast_height <= bleed_area.y);
+        try std.testing.expect(!rl.checkCollisionRecs(bleed_area, purseRect(view.w, view.h, 80)));
         try std.testing.expect(!rl.checkCollisionRecs(bleed_area, purse) and !overlapsEquipment(poison_area, view.h));
     }
 }
-
 
 const sword_tip_height = 326;
 const dodge_tip_height = 294;
@@ -963,8 +1102,12 @@ fn tipPanel(w: f32, h: f32, height: f32) rl.Rectangle {
     return .init((w - panel_width) / 2, (h - height) / 2, panel_width, height);
 }
 
-fn damageTipHeight(flask: hero_action.Flask) f32 {
-    return if (flask == .life) 224 else 252;
+fn tipHeight(tip: sim.Game.Tutorial, g: *const sim.Game) f32 {
+    return switch (tip) {
+        .sword => sword_tip_height,
+        .dodge => dodge_tip_height,
+        .damage => if (g.traveler.selected_flask == .life) 224 else 252,
+    };
 }
 
 fn tipButton(panel_bounds: rl.Rectangle) rl.Rectangle {
@@ -975,7 +1118,7 @@ pub fn stepSwordTip(g: *sim.Game, input: controls.MenuInput, pointer: rl.Vector2
     if (g.state != .playing) return false;
     const tip = &g.traveler.tips.sword;
     const was_active = tip.active;
-    const pause = stepTip(&tip.active, &tip.opacity, input, pointer, size, sword_tip_height, dt);
+    const pause = stepTip(tip, input, pointer, size, tipHeight(.sword, g), dt);
     if (was_active and !tip.active and tip.hand == null) tip.waiting_for_equip = true;
     return pause;
 }
@@ -984,26 +1127,24 @@ pub fn stepTutorialTip(g: *sim.Game, input: controls.MenuInput, pointer: rl.Vect
     const tip = g.tutorial(true) orelse return false;
     const paused = switch (tip) {
         .sword => stepSwordTip(g, input, pointer, size, dt),
-        .dodge => stepTip(&g.traveler.tips.dodge.active, &g.traveler.tips.dodge.opacity, input, pointer, size, dodge_tip_height, dt),
-        .damage => stepTip(&g.traveler.tips.damage.active, &g.traveler.tips.damage.opacity, input, pointer, size, damageTipHeight(g.traveler.selected_flask), dt),
+        inline else => |t| stepTip(&@field(g.traveler.tips, @tagName(t)), input, pointer, size, tipHeight(t, g), dt),
     };
     return paused or g.tutorialPauses();
 }
 
-fn stepTip(active: *bool, opacity: *f32, input: controls.MenuInput, pointer: rl.Vector2, size: rl.Vector2, height: f32, dt: f32) bool {
-    const was_active = active.*;
-    if (!was_active and opacity.* == 0) return false;
-    if (input.confirm or input.backRequested()) active.* = false;
-    if (active.* and input.clicked(pointer, tipButton(tipPanel(size.x, size.y, height)))) active.* = false;
-    const delta = dt / ui_fade;
-    opacity.* = calc.approach(opacity.*, if (active.*) 1 else 0, delta, delta);
-    return was_active or opacity.* > 0;
+fn stepTip(tip: anytype, input: controls.MenuInput, pointer: rl.Vector2, size: rl.Vector2, height: f32, dt: f32) bool {
+    const was_active = tip.active;
+    if (!was_active and tip.opacity == 0) return false;
+    if (input.confirm or input.backRequested()) tip.active = false;
+    if (tip.active and input.clicked(pointer, tipButton(tipPanel(size.x, size.y, height)))) tip.active = false;
+    tip.opacity = fadeToward(tip.opacity, tip.active, dt / ui_fade);
+    return was_active or tip.opacity > 0;
 }
 
 test "a sword tip only dismisses clicks inside its drawn button" {
     var g = sim.Game{ .traveler = .{ .tips = .{ .sword = .{ .active = true, .opacity = 1 } } } };
     const size = v2(800, 480);
-    const button = tipButton(tipPanel(size.x, size.y, sword_tip_height));
+    const button = tipButton(tipPanel(size.x, size.y, tipHeight(.sword, &g)));
     const outside = v2(button.x + 1, button.y - 1);
     const inside = v2(button.x + 1, button.y + 1);
     try std.testing.expect(stepSwordTip(&g, .{ .mouse_pressed = true }, outside, size, ui_fade));
@@ -1012,20 +1153,19 @@ test "a sword tip only dismisses clicks inside its drawn button" {
     try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.opacity == 0);
 }
 
-fn swordTip(font: rl.Font, view: View, pad: bool, hand: ?sim.progression.Hand, alpha: f32) void {
+fn tipPrompt(pad: bool, comptime before: []const u8, comptime binding: controls.Binding, comptime after: []const u8) [:0]const u8 {
+    return controls.byPad(pad, struct {
+        fn text(comptime gamepad: bool) [:0]const u8 {
+            return before ++ binding.hint(gamepad) ++ after;
+        }
+    }.text);
+}
+
+fn swordTip(font: rl.Font, view: View, pad: bool, height: f32, hand: ?sim.progression.Hand, alpha: f32) void {
     if (alpha == 0) return;
-    const box = tipFrame(view, sword_tip_height, alpha);
+    const box = tipFrame(view, height, alpha);
     art.icon(.sword, box.x + tip_icon.x, box.y + tip_icon.y, 52, alpha);
     tipHeading(font, box, if (hand == null) "Sword found" else "Sword equipped", art.faded(ivory, alpha));
-    const prompts_for_input = struct {
-        fn tome(comptime gamepad: bool) [:0]const u8 {
-            return "Open the Tome with " ++ bindings.tome.hint(gamepad) ++ ".";
-        }
-
-        fn equipment(comptime gamepad: bool) [:0]const u8 {
-            return "Choose Equipment with " ++ bindings.part.hint(gamepad) ++ ".";
-        }
-    };
     const text_color = art.faded(ivory, alpha);
     const x = box.x + tip_inset;
     const y = box.y + 86;
@@ -1041,10 +1181,10 @@ fn swordTip(font: rl.Font, view: View, pad: bool, hand: ?sim.progression.Hand, a
         const strong_swing = std.fmt.bufPrintZ(&buffer, "or press {s} for a stronger attack.", .{strong.hint(pad)}) catch unreachable;
         label(art.data, strong_swing, x, y + tip_paragraph + tip_leading, tip_body_size, 0, text_color);
     } else {
-        label(art.data, controls.byPad(pad, prompts_for_input.tome), x, y, tip_body_size, 0, text_color);
-        label(art.data, controls.byPad(pad, prompts_for_input.equipment), x, y + tip_leading, tip_body_size, 0, text_color);
-        label(art.data, "Use the slot arrows to equip Sword to either hand.", x, y + tip_paragraph, tip_body_size, 0, text_color);
-        label(art.data, "Activate the slot if needed.", x, y + tip_paragraph + tip_leading, tip_body_size, 0, text_color);
+        label(art.data, tipPrompt(pad, "Open the Tome with ", bindings.tome, "."), x, y, tip_body_size, 0, text_color);
+        label(art.data, tipPrompt(pad, "Choose Equipment with ", bindings.part, "."), x, y + tip_leading, tip_body_size, 0, text_color);
+        label(art.data, "Choose a slot in either hand.", x, y + tip_paragraph, tip_body_size, 0, text_color);
+        label(art.data, "Select Sword and confirm to equip it.", x, y + tip_paragraph + tip_leading, tip_body_size, 0, text_color);
     }
     tipDismiss(box, pad, alpha);
 }
@@ -1064,47 +1204,32 @@ fn tipDismiss(box: rl.Rectangle, pad: bool, alpha: f32) void {
     center(art.data, bindings.confirm.with(pad, dismiss_verb), button.x + button.width / 2, button.y + (button.height - size) / 2, size, 0, art.faded(ivory, alpha));
 }
 
-fn dodgeTip(view: View, pad: bool, alpha: f32) void {
+fn dodgeTip(view: View, pad: bool, height: f32, alpha: f32) void {
     if (alpha == 0) return;
-    const box = tipFrame(view, dodge_tip_height, alpha);
-    const copy = struct {
-        fn roll(comptime gamepad: bool) [:0]const u8 {
-            return "Press " ++ bindings.roll.hint(gamepad) ++ " to roll out of the way of an attack.";
-        }
-
-        fn run(comptime gamepad: bool) [:0]const u8 {
-            return "Hold " ++ bindings.run.hint(gamepad) ++ " to run.";
-        }
-    };
+    const box = tipFrame(view, height, alpha);
     const color = art.faded(ivory, alpha);
     const x = box.x + tip_inset;
     const y = box.y + 39;
-    label(art.data, controls.byPad(pad, copy.roll), x, y, tip_body_size, 0, color);
-    label(art.data, "You have invincibility frames while rolling.", x, y + tip_leading, tip_body_size, 0, color);
-    label(art.data, controls.byPad(pad, copy.run), x, y + 92, tip_body_size, 0, color);
+    label(art.data, tipPrompt(pad, "Press ", bindings.roll, " to roll out of the way of an attack."), x, y, tip_body_size, 0, color);
+    label(art.data, "A roll makes you briefly invulnerable.", x, y + tip_leading, tip_body_size, 0, color);
+    label(art.data, bindings.run.hold(pad, " to run."), x, y + 92, tip_body_size, 0, color);
     label(art.data, "Rolling and running deplete stamina.", x, y + 92 + tip_leading, tip_body_size, 0, color);
     tipDismiss(box, pad, alpha);
 }
 
-fn damageTip(font: rl.Font, view: View, pad: bool, flask: hero_action.Flask, alpha: f32) void {
+fn damageTip(font: rl.Font, view: View, pad: bool, height: f32, flask: hero_action.Flask, alpha: f32) void {
     if (alpha == 0) return;
-    const box = tipFrame(view, damageTipHeight(flask), alpha);
+    const box = tipFrame(view, height, alpha);
     art.flaskIcon(blood_edge, box.x + tip_icon.x, box.y + tip_icon.y, 42, 1, alpha);
     const text_color = art.faded(ivory, alpha);
     tipHeading(font, box, "You've taken damage.", text_color);
-    var buffer: [128]u8 = undefined;
-    const swap = bindings.cycle_flask.hint(pad);
-    const use = bindings.drink_flask.hint(pad);
     const x = box.x + tip_inset;
     const y = box.y + 90;
     if (flask == .mana) {
-        const line = std.fmt.bufPrintZ(&buffer, "Switch to your Life flask by pressing {s},", .{swap}) catch unreachable;
-        label(art.data, line, x, y, tip_body_size, 0, text_color);
-        const follow = std.fmt.bufPrintZ(&buffer, "then use it with {s}.", .{use}) catch unreachable;
-        label(art.data, follow, x, y + tip_leading, tip_body_size, 0, text_color);
+        label(art.data, tipPrompt(pad, "Switch to your Life flask by pressing ", bindings.cycle_flask, ","), x, y, tip_body_size, 0, text_color);
+        label(art.data, tipPrompt(pad, "then use it with ", bindings.drink_flask, "."), x, y + tip_leading, tip_body_size, 0, text_color);
     } else {
-        const line = std.fmt.bufPrintZ(&buffer, "You can use a flask by pressing {s}.", .{use}) catch unreachable;
-        label(art.data, line, x, y, tip_body_size, 0, text_color);
+        label(art.data, tipPrompt(pad, "You can use a flask by pressing ", bindings.drink_flask, "."), x, y, tip_body_size, 0, text_color);
     }
     tipDismiss(box, pad, alpha);
 }
@@ -1122,9 +1247,8 @@ const Reveal = struct {
             r.* = .{ .game = g, .time = g.time, .value = target };
             return target;
         }
-        const step = (g.time - r.time) / ui_fade;
+        r.value = fadeToward(r.value, on, (g.time - r.time) / ui_fade);
         r.time = g.time;
-        r.value = calc.approach(r.value, target, step, step);
         return r.value;
     }
 };
@@ -1148,10 +1272,10 @@ const StatusMeter = struct {
         return opacity;
     }
 
-    fn draw(status: *const StatusMeter, font: rl.Font, x: f32, y: f32, color: rl.Color, opacity: f32) void {
+    fn draw(status: *const StatusMeter, font: rl.Font, bar: rl.Rectangle, color: rl.Color, opacity: f32) void {
         if (opacity == 0) return;
-        meter(rl.Rectangle.init(x - status_width / 2, y, status_width, status_height), status.fraction, color, 0, opacity);
-        art.engraved(font, status.text, x, y - status_label_rise, 19, 0.5, art.faded(parchment, opacity));
+        meter(bar, status.fraction, color, 0, opacity);
+        art.engraved(font, status.text, bar.x + bar.width / 2, bar.y - status_label_rise, 19, 0.5, art.faded(parchment, opacity));
     }
 };
 
@@ -1161,13 +1285,28 @@ const status_label_rise: f32 = 25;
 const poison_rise: f32 = 62;
 const bleed_rise: f32 = 57;
 const root_rise: f32 = 158;
-const bleed_offset = status_width + 16;
-const interaction_rise: f32 = 119;
+const status_gap: f32 = 16;
 const status_clearance: f32 = 12;
 
-fn statusCenter(w: f32, h: f32) f32 {
+const Status = enum { poison, bleed, blind, root };
+
+fn statusAt(w: f32, h: f32, status: Status) rl.Rectangle {
+    if (status == .root) return .init((w - status_width) / 2, h - root_rise, status_width, status_height);
     const flask = equipmentSlot(h, .flask);
-    return @max(w / 2, flask.x + flask.width + status_clearance + meter_border_pad + bleed_offset + status_width / 2);
+    const inset = flask.x + flask.width + status_clearance + meter_border_pad;
+    const span = @min(status_width, @floor((w - 2 * inset - 2 * status_gap) / 3));
+    const offset: f32 = switch (status) {
+        .poison => 0,
+        .bleed => span + status_gap,
+        .blind => -span - status_gap,
+        .root => unreachable,
+    };
+    return .init((w - span) / 2 + offset, h - (if (status == .poison) poison_rise else bleed_rise), span, status_height);
+}
+
+fn statusBounds(w: f32, h: f32, status: Status) rl.Rectangle {
+    const at = statusAt(w, h, status);
+    return .init(at.x - meter_border_pad, at.y - status_label_rise, at.width + 2 * meter_border_pad, status_label_rise + status_height + meter_border_pad);
 }
 
 const DeathReveal = struct {
@@ -1253,7 +1392,7 @@ const BossMeter = struct {
 };
 fn stunBar(bounds: rl.Rectangle, level: f32, stunned: bool, opacity: f32) void {
     const b = foe_bar.border;
-    rect(bounds.x, bounds.y, bounds.width, bounds.height, ink.fade(opacity));
+    rect(bounds.x, bounds.y, bounds.width, bounds.height, art.faded(ink, opacity));
     rect(bounds.x + b, bounds.y + b, (bounds.width - 2 * b) * level, bounds.height - 2 * b, (if (stunned) stun_glow else stun_amber).fade(opacity));
 }
 
@@ -1457,10 +1596,6 @@ test "interaction text fades through zero before the next action appears" {
     try std.testing.expectEqual(@as(f32, 0), prompt.update(&game, ""));
 }
 
-fn playtestHint(comptime pad: bool) [:0]const u8 {
-    return comptime "Playtest" ++ controls.hints_gap ++ bindings.pause.with(pad, "Editor") ++ controls.hints_gap ++ bindings.tome.prompt(pad);
-}
-
 fn frameGraph(end: f32, top: f32) void {
     const tall: f32 = 40;
     const slow = frame_watch.slowMs();
@@ -1477,7 +1612,7 @@ fn frameGraph(end: f32, top: f32) void {
     rule(left, top + tall - frame_watch.budgetMs() * scale, end, stun_amber);
     rule(left, top + tall - slow * scale, end, blood);
     var buf: [48]u8 = undefined;
-    const caption = std.fmt.bufPrintZ(&buf, "{s} marks   {d} caught", .{ controls.keyGlyph(frame_watch.mark_key), frame_watch.captures() }) catch unreachable;
+    const caption = std.fmt.bufPrintZ(&buf, "{d} caught", .{frame_watch.captures()}) catch unreachable;
     right(art.data, caption, end, top + tall + 4, 14, 0, parchment);
 }
 
@@ -1520,32 +1655,27 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     }
     const dying = transitions.death_reveal.update(g);
     equipment(g, h);
-    const souls = std.fmt.bufPrintZ(&buf, "{d}", .{g.traveler.souls}) catch unreachable;
-    const purse = purseRect(w, h, width(art.data, souls, 21, 0));
+    const fragments = std.fmt.bufPrintZ(&buf, "{d}", .{g.traveler.fragments}) catch unreachable;
+    const purse = purseRect(w, h, width(art.data, fragments, fragments_size, 0));
     panel(purse, button_fill);
     smallBorder(purse, .white);
-    art.icon(.soul, purse.x + 16, purse.y + 15, 26, 1);
-    art.engravedAt(art.data, souls, purse.x + purse.width - 10, .right, purse.y + 4, 21, 0, parchment);
+    art.icon(.fragment, purse.x + 24, purse.y + purse.height / 2, 40, 1);
+    art.engravedAt(art.data, fragments, purse.x + purse.width - 14, .right, purse.y + (purse.height - fragments_size) / 2, fragments_size, 0, ivory);
     const poison_alpha = transitions.poison_status.update(g, &g.traveler.ailments.poison, "Poisoned", "Poison buildup");
     const bleed_alpha = transitions.bleed_status.update(g, &g.traveler.ailments.bleed, "Bleeding", "Bleed buildup");
     const root_alpha = transitions.root_status.follow(g, if (g.hazards.rooted()) "Rooted" else null, g.hazards.root / hazard_model.root_time);
-    transitions.root_status.draw(font, w / 2, h - root_rise, root_pale, root_alpha);
+    transitions.root_status.draw(font, statusAt(w, h, .root), root_pale, root_alpha);
     const blind_alpha = transitions.blind_status.update(g, &g.traveler.ailments.blinded, "Blinded", "Blind buildup");
-    const status_x = statusCenter(w, h);
-    transitions.blind_status.draw(font, status_x - bleed_offset, h - bleed_rise, blind_pale, blind_alpha);
+    transitions.blind_status.draw(font, statusAt(w, h, .blind), blind_pale, blind_alpha);
     transitions.boss.draw(font, g, view);
-    transitions.poison_status.draw(font, status_x, h - poison_rise, poison, poison_alpha);
-    transitions.bleed_status.draw(font, status_x + bleed_offset, h - bleed_rise, blood_edge, bleed_alpha);
+    transitions.poison_status.draw(font, statusAt(w, h, .poison), poison, poison_alpha);
+    transitions.bleed_status.draw(font, statusAt(w, h, .bleed), blood_edge, bleed_alpha);
     const hint_alpha = transitions.playtest_hint_reveal.update(g, context == .playtest and g.script.wake == null) * (1 - dying);
-    if (hint_alpha > 0) {
-        art.engraved(font, controls.byPad(pad, playtestHint), w / 2, h - 39, 19, 0.3, art.faded(parchment, hint_alpha));
-    }
-
     const action: ?[]const u8 = if (g.state != .playing) null else if (g.reachable(area)) |reach| switch (reach) {
         .item, .chest_item => "Take loot",
         .chest => "Open chest",
         .crystal => "Rest",
-        .soul_bud => "Recover souls",
+        .crystalline_bud => "Recover Fragments",
         .bridge => "Fell trunk",
         .gate => "Open gate",
         .fog_door => "Enter fog",
@@ -1556,20 +1686,23 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         .drop_ladder => "Drop ladder",
     } else if (g.resting == null and g.script.prompt_ready and !g.script.active and g.script.fade == 0) "Interact" else null;
     const prompt_text = if (g.climb != null)
-        (if (pad) comptime controls.actionHint(prompts.Icon.ls.text() ++ " Up / Down", "Climb") else comptime controls.actionHint(controls.arrow_glyphs.vertical, "Climb"))
+        controls.deviceHint(pad, prompts.Icon.ls.text() ++ " Up / Down", controls.arrow_glyphs.vertical, "Climb")
     else if (action) |a|
         controls.printHint(&buf, bindings.interact.hint(pad), a)
     else
         "";
-    const prompt = transitions.interaction_prompt.update(g, prompt_text) * (1 - g.script.fade);
-    if (prompt > 0) {
-        const shown = copyText(&buf, transitions.interaction_prompt.text.constSlice());
-        const size = 23;
-        const spacing = 0.5;
-        const layout = interactionLayout(view, purse, if (g.traveler.loot_notices.toasts.len != 0) width(font, shown, size, spacing) else null);
-        art.engraved(font, shown, layout.x, h - interaction_rise, size * layout.scale, spacing * layout.scale, art.faded(ivory, prompt));
+    const available = lootHintOpacity(g) * (1 - dying);
+    const prompt = transitions.interaction_prompt.update(g, prompt_text);
+    var commands = CommandRow{ .pad = pad, .size = play_hint_size, .backing = true };
+    if (prompt > 0) commands.reveal(copyText(&buf, transitions.interaction_prompt.text.constSlice()), prompt * available);
+    drawLootNotices(font, g, pad, view, purse, 1 - dying);
+    if (g.state == .dead) commands.reveal(bindings.restart.with(pad, "Rise"), dying);
+    if (hint_alpha > 0) {
+        commands.reveal(bindings.pause.with(pad, "Return to editor"), hint_alpha * lootHintOpacity(g));
+        commands.reveal(bindings.tome.prompt(pad), hint_alpha * lootHintOpacity(g));
     }
-    if (g.state == .playing) drawLootNotices(font, g, pad, view, purse);
+    if (!pad and performance and frame_watch.on) commands.reveal(comptime controls.actionHint(controls.keyGlyph(frame_watch.mark_key), "Mark frame"), available);
+    commands.draw(commandBounds(view, purse), ivory);
     var projector: ?retro.Projector = null;
     for (&g.foes, foe_visibility, &transitions.foes, 0..) |*f, shown, *foe_meter, i| {
         if (!foe_meter.occupied(f, transitions.empty_foe)) continue;
@@ -1591,15 +1724,15 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
             const ring = marked * lock;
             const center_pt = view.toView(projector.?.project(f.aimPoint(g.target_tail)));
             rl.drawCircleGradient(@intFromFloat(@round(center_pt.x)), @intFromFloat(@round(center_pt.y)), 9, rl.Color.white.fade(0.48 * ring), rl.Color.white.fade(0));
-            if (f.lantern_motion != null) rl.drawCircleV(center_pt, 5, ink.fade(0.85 * ring));
+            if (f.lantern_motion != null) rl.drawCircleV(center_pt, 5, art.faded(ink, 0.85 * ring));
             rl.drawCircleV(center_pt, 3.1, rl.Color.white.fade(ring));
         }
         if (bar == 0) continue;
         const b = foe_bar.border;
-        rect(x, y, foe_bar.width, foe_bar.height, ink.fade(visibility));
+        rect(x, y, foe_bar.width, foe_bar.height, art.faded(ink, visibility));
         const inner = foe_bar.width - 2 * b;
         const filled = inner * health;
-        rect(x + b + filled, y + b, inner * lost - filled, foe_bar.height - 2 * b, chip_tint.fade(visibility));
+        rect(x + b + filled, y + b, inner * lost - filled, foe_bar.height - 2 * b, art.faded(chip_tint, visibility));
         rect(x + b, y + b, filled, foe_bar.height - 2 * b, blood.fade(visibility));
         rect(x + b, y + b, filled, 1, blood_edge.fade(visibility));
         const stunned = f.state == .stunned;
@@ -1622,10 +1755,14 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
         try drawDeathTitle(font, w, h, title_layer, dying, transitions.death_reveal.dissolve);
     }
     drawRestCurtain(g, view);
-    if (!g.script.active and g.script.fade == 0) if (g.tutorial(false)) |tip| switch (tip) {
-        .sword => swordTip(font, view, pad, g.traveler.tips.sword.hand, g.traveler.tips.sword.opacity),
-        .dodge => dodgeTip(view, pad, g.traveler.tips.dodge.opacity),
-        .damage => damageTip(font, view, pad, g.traveler.selected_flask, g.traveler.tips.damage.opacity),
+    if (!g.script.active and g.script.fade == 0) if (g.tutorial(false)) |tip| {
+        const tips = &g.traveler.tips;
+        const height = tipHeight(tip, g);
+        switch (tip) {
+            .sword => swordTip(font, view, pad, height, tips.sword.hand, tips.sword.opacity),
+            .dodge => dodgeTip(view, pad, height, tips.dodge.opacity),
+            .damage => damageTip(font, view, pad, height, g.traveler.selected_flask, tips.damage.opacity),
+        }
     };
 }
 
@@ -1645,10 +1782,11 @@ fn hudManaFlash(time: f32) rl.Color {
     return flashAmber(calc.ramp(time, 0, sim.stamina_flash_time));
 }
 
-const HintRow = struct { name: [:0]const u8, hint: *const fn (bool) [:0]const u8 };
+const HintRow = struct { field: ?hero_action.Input.Field = null, name: [:0]const u8, hint: *const fn (bool) [:0]const u8 };
 
-fn hintRow(comptime b: controls.Binding) HintRow {
-    return .{ .name = b.name, .hint = struct {
+fn hintRow(comptime field: hero_action.Input.Field) HintRow {
+    const b = @field(bindings, @tagName(field));
+    return .{ .field = field, .name = b.name, .hint = struct {
         fn hint(pad: bool) [:0]const u8 {
             return b.hint(pad);
         }
@@ -1656,16 +1794,16 @@ fn hintRow(comptime b: controls.Binding) HintRow {
 }
 
 const lock_rows = [_]HintRow{
-    hintRow(bindings.toggle_lock),
+    hintRow(.toggle_lock),
     .{ .name = bindings.target.name, .hint = bindings.target.hint },
-    hintRow(bindings.switch_part),
+    hintRow(.switch_part),
 };
 
 const listed = blk: {
     var list: []const controls.Binding = &.{};
     for (controls.action_bindings) |a| {
         const in_lock = for (lock_rows) |r| {
-            if (std.mem.eql(u8, r.name, a.binding.name)) break true;
+            if (r.field == a.field) break true;
         } else false;
         if (!in_lock) list = list ++ .{a.binding};
     }
@@ -1687,15 +1825,19 @@ const footer_height: f32 = 41;
 const controls_size = v2(526, title_height + rule_gap + (unlisted.len + listed.len) * row_step + list_gap + rule_gap + (lock_rows.len - 1) * lock_step + hour_step + footer_height);
 const panel_right = controls_size.x - panel_inset;
 
+fn controlsBounds(w: f32, h: f32) rl.Rectangle {
+    return .init((w - controls_size.x) / 2, (h - controls_size.y) / 2, controls_size.x, controls_size.y);
+}
 pub fn backButton(w: f32, h: f32) rl.Rectangle {
     const size = v2(170, 34);
-    return .{ .x = (w + controls_size.x) / 2 - panel_inset - 1 - size.x, .y = (h + controls_size.y) / 2 - 16 - size.y, .width = size.x, .height = size.y };
+    const bounds = controlsBounds(w, h);
+    return .{ .x = bounds.x + bounds.width - panel_inset - 1 - size.x, .y = bounds.y + bounds.height - 16 - size.y, .width = size.x, .height = size.y };
 }
 pub fn controlsPanel(font: rl.Font, w: f32, h: f32, pad: bool, phase: f32) void {
     rect(0, 0, w, h, scrim);
-    const x = (w - controls_size.x) / 2;
-    const y = (h - controls_size.y) / 2;
-    const background = rl.Rectangle.init(x, y, controls_size.x, controls_size.y);
+    const background = controlsBounds(w, h);
+    const x = background.x;
+    const y = background.y;
     borderedPanel(background, ink);
     label(font, "Controls", x + panel_inset, y + 15, 34, 0.4, ivory);
     var row: f32 = title_height;
@@ -1721,7 +1863,7 @@ pub fn controlsPanel(font: rl.Font, w: f32, h: f32, pad: bool, phase: f32) void 
     label(font, std.fmt.bufPrintZ(&buf, "Hour   {d:0>2}", .{hour}) catch unreachable, x + panel_inset, y + row, 17, 0, gild);
     const back = backButton(w, h);
     rl.drawRectangleRec(back, button_fill);
-    center(font, bindings.back.prompt(pad), back.x + back.width / 2, back.y + 5, 19, 0, ivory);
+    CommandRow.single(back, bindings.back.prompt(pad), dim);
 }
 
 fn bindingRow(font: rl.Font, x: f32, y: f32, name: [:0]const u8, hint: [:0]const u8) void {

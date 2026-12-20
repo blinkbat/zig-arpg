@@ -32,19 +32,32 @@ pub fn previewFloor(part: Part) void {
     texCoord(0, 0);
 }
 
-// The surface shader reads these V tags as ground cover, exposed soil, ground fixtures and water.
-pub const ground_tag: f32 = -2;
-pub const cliff_tag: f32 = -4;
-pub const plain_tag: f32 = -6;
-pub const water_tag: f32 = -8;
-pub const murkwater_tag: f32 = -10;
-pub const spill_tag: f32 = -12;
-pub const murk_spill_tag: f32 = -14;
-pub const land_tag_tolerance: f32 = (ground_tag - cliff_tag) / 2;
+// The shader reads these V tags by enum name with a Tag suffix.
+pub const Tag = enum {
+    ground,
+    cliff,
+    plain,
+    water,
+    murkwater,
+    spill,
+    murkSpill,
+
+    pub fn value(t: Tag) f32 {
+        return -2 * @as(f32, @floatFromInt(@intFromEnum(t) + 1));
+    }
+};
+pub const land_tag_tolerance: f32 = (Tag.ground.value() - Tag.cliff.value()) / 2;
 comptime {
-    const tags = [_]f32{ ground_tag, cliff_tag, plain_tag, water_tag, murkwater_tag, spill_tag, murk_spill_tag };
-    for (tags[0 .. tags.len - 1], tags[1..]) |above, below| std.debug.assert(above - below == 2 * land_tag_tolerance);
-    std.debug.assert(ground_tag + land_tag_tolerance < 0);
+    std.debug.assert(Tag.ground.value() + land_tag_tolerance < 0);
+}
+pub const tags_glsl = blk: {
+    var source: []const u8 = "";
+    for (std.enums.values(Tag)) |t| source = source ++ std.fmt.comptimePrint("{s}Tag = {d}, ", .{ @tagName(t), t.value() });
+    break :blk source ++ std.fmt.comptimePrint("landTagTolerance = {d}", .{land_tag_tolerance});
+};
+
+fn tagFor(kind: terrain.WaterKind, clear: Tag, murky: Tag) f32 {
+    return (if (kind == .murkwater) murky else clear).value();
 }
 const ground_color = 0xa5a99c;
 const cliff_color = Part.cliff.pigment();
@@ -91,7 +104,7 @@ fn planePoint(p: terrain.Point, y: f32) V {
 }
 
 fn waterTag(k: terrain.Cell) f32 {
-    return if (k.water_kind == .murkwater) murkwater_tag else water_tag;
+    return tagFor(k.water_kind, .water, .murkwater);
 }
 
 fn curvedCell(g: *const terrain.Ground, c: usize, sheet: Sheet) void {
@@ -182,7 +195,7 @@ fn emitTops(g: *const terrain.Ground, win: Window) void {
     const moss = rgb(ground_color);
     const shaped = if (g.geometryWindow()) |shapes| shapes.grow(1).clip(win) else win;
     const left, const right = terrain.cellSpan(win.i0, win.i1 + 1, hx);
-    texCoord(0, ground_tag);
+    texCoord(0, Tag.ground.value());
     if (g.flat or shaped.isEmpty()) {
         const z0, const z1 = terrain.cellSpan(win.j0, win.j1 + 1, hz);
         levelQuad(left, right, z0, z1, fy, moss);
@@ -209,7 +222,7 @@ fn emitTops(g: *const terrain.Ground, win: Window) void {
 fn emitSkirt(g: *const terrain.Ground, win: Window) void {
     const bottom = base_y + g.lowest;
     const cliff = rgb(cliff_color);
-    texCoord(0, cliff_tag);
+    texCoord(0, Tag.cliff.value());
     for ([_]f32{ -1, 1 }) |side| for (std.enums.values(terrain.Axis)) |axis| {
         const along_x = axis == .x;
         const first, const last = if (along_x) .{ win.i0, win.i1 } else .{ win.j0, win.j1 };
@@ -241,7 +254,7 @@ fn emitSkirt(g: *const terrain.Ground, win: Window) void {
     };
 }
 
-// The ponds' surface within `win`, in runs of wet cells at one level; drawn over the basin floor after the opaque ground.
+// Draw level runs of wet cells after opaque ground.
 fn emitWater(g: *const terrain.Ground, win: Window) void {
     if (g.flat) return;
     const fy = arena.floor_y;
@@ -328,11 +341,11 @@ fn spillWall(source: terrain.Cell, lower: terrain.Cell, p: V, q: V, out: V, open
     const a, const b = if (p.y <= q.y) .{ p, q } else .{ q, p };
     const cliff = rgb(cliff_color);
     const pool = arena.floor_y + lower.water;
-    const tag = if (source.water_kind == .murkwater) murk_spill_tag else spill_tag;
+    const tag = tagFor(source.water_kind, .spill, .murkSpill);
     var start = a;
     if (a.y < pool) {
         const end = if (b.y > pool) rl.math.vector3Lerp(a, b, (pool - a.y) / (b.y - a.y)) else b;
-        wallStrip(height(a, pool), height(end, pool), a, end, out, cliff, cliff_tag, openings);
+        wallStrip(height(a, pool), height(end, pool), a, end, out, cliff, Tag.cliff.value(), openings);
         wallStrip(height(a, lip), height(end, lip), height(a, pool), height(end, pool), out, cliff, tag, openings);
         if (b.y <= pool) return true;
         start = height(end, pool);
@@ -347,16 +360,16 @@ fn spillWall(source: terrain.Cell, lower: terrain.Cell, p: V, q: V, out: V, open
     return true;
 }
 
-// A shallow bed's lip is stridden over like ground, so it takes the ground cover instead of cliff earth.
+// Walkable shallow lips use ground cover instead of cliff earth.
 fn faceTag(ka: terrain.Cell, kb: terrain.Cell, drop: f32) f32 {
-    return if ((ka.shallow or kb.shallow) and drop <= terrain.climb) ground_tag else cliff_tag;
+    return if ((ka.shallow or kb.shallow) and drop <= terrain.climb) Tag.ground.value() else Tag.cliff.value();
 }
 
 test "a shallow bed's lip is ground and a taller drop stays cliff" {
     const shallow = terrain.Cell{ .y = -terrain.shallow_depth, .shallow = true };
-    try std.testing.expectEqual(ground_tag, faceTag(shallow, .{}, terrain.shallow_depth));
-    try std.testing.expectEqual(cliff_tag, faceTag(shallow, .{ .y = -terrain.step }, terrain.step - terrain.shallow_depth));
-    try std.testing.expectEqual(cliff_tag, faceTag(.{}, .{ .y = -0.2 }, 0.2));
+    try std.testing.expectEqual(Tag.ground.value(), faceTag(shallow, .{}, terrain.shallow_depth));
+    try std.testing.expectEqual(Tag.cliff.value(), faceTag(shallow, .{ .y = -terrain.step }, terrain.step - terrain.shallow_depth));
+    try std.testing.expectEqual(Tag.cliff.value(), faceTag(.{}, .{ .y = -0.2 }, 0.2));
 }
 
 test "clear and murky spills stop at the receiving waterline and leave submerged cliff below" {
@@ -365,7 +378,7 @@ test "clear and murky spills stop at the receiving waterline and leave submerged
     const q = v(1, p.y, 0);
     const out = v(0, 0, 1);
     const pond = terrain.Cell{ .y = -terrain.step, .water = terrain.waterRise(0), .wet = true };
-    for ([_]terrain.WaterKind{ .clear, .murkwater }, [_]f32{ spill_tag, murk_spill_tag }) |kind, tag| {
+    for ([_]terrain.WaterKind{ .clear, .murkwater }, [_]f32{ Tag.spill.value(), Tag.murkSpill.value() }) |kind, tag| {
         const source = terrain.Cell{ .y = -terrain.shallow_depth, .water = 0, .wet = true, .shallow = true, .water_kind = kind };
         var list = std.ArrayListUnmanaged(StoneVertex){};
         defer list.deinit(std.heap.page_allocator);
@@ -377,7 +390,7 @@ test "clear and murky spills stop at the receiving waterline and leave submerged
         try canvas.record(&list, Draw.bank, .{ source, pond, p, q, out });
         try std.testing.expectEqual(12, list.items.len);
         for (list.items[0..6]) |vert| {
-            try std.testing.expectEqual(cliff_tag, vert.uv.y);
+            try std.testing.expectEqual(Tag.cliff.value(), vert.uv.y);
             try std.testing.expect(vert.p.y <= fy + pond.water);
         }
         for (list.items[6..]) |vert| {
@@ -492,7 +505,7 @@ test "crossing wall heights meet at a shared point with opposite faces" {
     var list = std.ArrayListUnmanaged(StoneVertex){};
     defer list.deinit(std.heap.page_allocator);
     const openings: []const cave.OpeningCut = &.{};
-    try canvas.record(&list, wallStrip, .{ v(0, 0, 0), v(1, 3, 0), v(0, 1, 0), v(1, 1, 0), v(0, 0, 1), rgb(cliff_color), cliff_tag, openings });
+    try canvas.record(&list, wallStrip, .{ v(0, 0, 0), v(1, 3, 0), v(0, 1, 0), v(1, 1, 0), v(0, 0, 1), rgb(cliff_color), Tag.cliff.value(), openings });
     try std.testing.expectEqual(6, list.items.len);
     const faces = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items));
     for (faces, 0..) |face, i| {
@@ -506,7 +519,7 @@ test "crossing wall heights meet at a shared point with opposite faces" {
         }
     }
     list.clearRetainingCapacity();
-    try canvas.record(&list, wallStrip, .{ v(0, 1, 0), v(1, 0, 0), v(0, 0, 0), v(1, 0, 0), v(0, 0, 1), rgb(cliff_color), cliff_tag, openings });
+    try canvas.record(&list, wallStrip, .{ v(0, 1, 0), v(1, 0, 0), v(0, 0, 0), v(1, 0, 0), v(0, 0, 1), rgb(cliff_color), Tag.cliff.value(), openings });
     const tip = std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items));
     var nonzero: usize = 0;
     for (tip) |face| {
@@ -684,7 +697,7 @@ fn groundMesh(g: *const terrain.Ground) ?*const GroundMesh {
     return if (ground_mesh.serial == g.serial) &ground_mesh else null;
 }
 
-// Lamp faces draw only the walls and ladders that cast lantern shadows; the tops would shadow themselves.
+// Only walls and ladders cast lamp shadows. Tops would self-shadow.
 pub fn ground(g: *const terrain.Ground, view: grove_mesh.View, shader: rl.Shader) void {
     const mesh = groundMesh(g) orelse return;
     switch (view) {
@@ -791,17 +804,16 @@ pub fn waterHeight(index: usize) f32 {
 }
 
 pub const LightView = struct {
-    const Projection = @import("render_target.zig").OrthoProjection;
-    screen: ?*const Projection = null,
+    screen: *const grove_mesh.View = &.all,
     reflections: ?*const VisibleWater = null,
 
     pub fn seesSphere(view: LightView, at: V, reach: f32) bool {
-        if (Projection.seesSphere(view.screen, at, reach)) return true;
+        if (view.screen.seesSphere(at, reach)) return true;
         const reflected_water = view.reflections orelse return false;
         var planes = reflected_water.levels.iterator(.{});
         while (planes.next()) |index| {
             const reflected = v(at.x, 2 * waterHeight(index) - at.y, at.z);
-            if (Projection.seesSphere(view.screen, reflected, reach)) return true;
+            if (view.screen.seesSphere(reflected, reach)) return true;
         }
         return false;
     }
@@ -840,7 +852,7 @@ test "mirror crops union only the tiles belonging to each water level" {
 }
 
 test "only visible water tiles report their levels" {
-    const murk = StoneVertex{ .p = v(0, waterHeight(waterPlane(0, false)), 0), .c = .white, .uv = .init(0, murkwater_tag) };
+    const murk = StoneVertex{ .p = v(0, waterHeight(waterPlane(0, false)), 0), .c = .white, .uv = .init(0, Tag.murkwater.value()) };
     var shallow = murk;
     shallow.p.y = waterHeight(waterPlane(0, true));
     const tiles = [_]WaterTile{ .fromVertices(&.{murk}), .fromVertices(&.{shallow}) };
@@ -1062,8 +1074,8 @@ test "the fixture pond and its bed meet all four faceted banks" {
             if (sheet == .water) {
                 try std.testing.expect(g.wet(c.x, c.z));
                 try std.testing.expectApproxEqAbs(g.surfaceY(c.x, c.z), c.y, 0.0001);
-                try std.testing.expectEqual(water_tag, t[0].uv.y);
-            } else if (t[0].uv.y == ground_tag) {
+                try std.testing.expectEqual(Tag.water.value(), t[0].uv.y);
+            } else if (t[0].uv.y == Tag.ground.value()) {
                 try std.testing.expectApproxEqAbs(arena.floor_y + g.rise(c.x, c.z), c.y, 0.0001);
                 if (!g.wet(c.x, c.z)) continue;
             } else continue;
@@ -1114,7 +1126,7 @@ test "rounded terrace tops and walls cover the change between all three levels" 
     try canvas.record(&list, emitTops, .{ g, g.floorWindow() });
     var area: f32 = 0;
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
-        if (t[0].uv.y != ground_tag) continue;
+        if (t[0].uv.y != Tag.ground.value()) continue;
         const a, const b, const c = .{ t[0].p, t[1].p, t[2].p };
         const p = a.add(b).add(c).scale(1.0 / 3.0);
         try std.testing.expectApproxEqAbs(arena.floor_y + g.rise(p.x, p.z), p.y, 0.0001);

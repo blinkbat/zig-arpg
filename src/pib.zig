@@ -65,6 +65,7 @@ pub const Pose = struct {
     pos: V,
     face: V,
     stride: f32 = 0,
+    pace: f32 = 1,
     climb: @import("arena.zig").Climb.Pose = .{},
     tilt: f32 = 0,
     raise: f32 = 0,
@@ -76,6 +77,7 @@ pub const Pose = struct {
     head_turn: f32 = 0,
     knife_check: f32 = 0,
     knife_turn: f32 = 0,
+    sleep: f32 = 0,
     // 0 standing, 1 lying where it fell when slain.
     death: f32 = 0,
     prone: bool = false,
@@ -103,7 +105,7 @@ pub const Pose = struct {
         const topple = calc.ramp(seconds, start, impact);
         const bounce = calc.between(r, 0, max_bounce) * calc.arch(calc.ramp(seconds, impact, impact + bounce_time));
         p.death = topple * topple - bounce;
-        inline for (.{ "tilt", "raise", "chop", "lunge", "drop", "shiver", "head_turn", "knife_check", "knife_turn" }) |name| @field(p, name) *= 1 - p.death;
+        inline for (.{ "tilt", "raise", "chop", "lunge", "drop", "shiver", "head_turn", "knife_check", "knife_turn", "sleep" }) |name| @field(p, name) *= 1 - p.death;
         p.drop += calc.between(r, 0, max_buckle) * calc.arch(calc.ramp(seconds, 0, impact));
         p.face = Rotation.of(calc.between(r, -max_twist, max_twist) * calc.ease(seconds, start, impact + bounce_time)).yaw(p.face);
         for (&p.sprawl, &p.limp, 0..) |*at, *weight, i| {
@@ -159,7 +161,7 @@ pub const Pose = struct {
     };
 
     fn lean(p: Pose) Lean {
-        const stride = @sin(p.stride) * (1 - p.climb.weight) * (1 - p.death);
+        const stride = @sin(p.stride) * p.pace * (1 - p.climb.weight) * (1 - p.death);
         return .{ .tilt = .of(p.tilt), .sway = .of(0.08 * stride + p.shiver), .lift = 0.025 * @abs(stride) - p.drop, .fall = .of(p.lying()) };
     }
 
@@ -192,7 +194,7 @@ pub const Pose = struct {
     }
 
     fn grip(p: Pose) V {
-        const rest = v(0.08, 0.62, 0.36);
+        const rest = v(0.08, 0.62 - 0.15 * p.sleep, 0.36);
         const raised = v(0.06, 1.42, -0.02);
         const chopped = v(0, 0.6, 0.48);
         const thrust = v(0.1, 0.7, 0.5);
@@ -202,7 +204,7 @@ pub const Pose = struct {
     }
 
     fn swordAxis(p: Pose) V {
-        const rest = v(-0.8, 0.1, 0.6);
+        const rest = v(-0.8, 0.1 - 0.08 * p.sleep, 0.6 - 0.36 * p.sleep);
         const raised = v(0.05, 0.55, -0.85);
         const chopped = v(-0.05, -0.47, 0.88);
         const thrust = v(0, 0.05, 1);
@@ -275,12 +277,12 @@ fn legs(p: Paper) void {
     for ([_]f32{ -1, 1 }) |side| {
         const pose = p.map.pose;
         const phase = pose.stride + (if (side > 0) @as(f32, 0) else std.math.pi);
-        const swing = 0.38 * @sin(phase) * (1 - pose.death);
-        const lift = 0.04 * @max(0, @cos(phase)) * (1 - pose.death);
+        const swing = 0.38 * @sin(phase) * pose.pace * (1 - pose.death);
+        const lift = 0.04 * @max(0, @cos(phase)) * pose.pace * (1 - pose.death);
         const hip = v(side * 0.16, hip_y, 0);
         const climb = pose.climb;
         const stand = vm.vector3Lerp(v(side * 0.17, lift, 0.2 * @sin(swing)), v(side * 0.17, climb.rung(side, -1), 0.21), climb.weight);
-        const foot = pose.limb(@intFromBool(side > 0), stand);
+        const foot = pose.limb(@intFromBool(side > 0), stand.lerp(v(side * 0.21, 0, 0.19), pose.sleep));
         const ankle = vm.vector3Add(foot, v(0, 0.08, 0));
         cloth.rod(hip, vm.vector3Add(ankle, v(0, 0.03, 0)), 0.135, 0.125, trousers);
         const hem = ring(leg_sides, vm.vector3Add(ankle, v(0, 0.035, 0)), 0.13, 0.13);
@@ -318,6 +320,7 @@ fn body(p: Paper) void {
 }
 
 fn face(p: Paper) void {
+    const sleep = p.map.pose.sleep;
     const skin = p.painted(.hide);
     const ink = p.plain();
     const across = v(1, 0, 0);
@@ -330,20 +333,20 @@ fn face(p: Paper) void {
         const n = v(side * 0.05, 0.935, 0.373);
         ink.tri(vm.vector3Add(n, v(-0.014, 0.014, 0)), vm.vector3Add(n, v(0.014, 0.014, 0)), vm.vector3Add(n, v(0, -0.02, 0)), nostril);
 
-        const inner = v(side * 0.04, 1.025, 0.33);
-        const outer = v(side * 0.185, 1.105, 0.3);
-        const drop = v(0, -0.032, 0);
+        const inner = v(side * 0.04, 1.025 + 0.045 * sleep, 0.33);
+        const outer = v(side * 0.185, 1.105 - 0.045 * sleep, 0.3);
+        const drop = v(0, -0.032 + 0.017 * sleep, 0);
         const jut = v(0, 0, 0.03);
         ink.quad(inner, outer, vm.vector3Add(outer, drop), vm.vector3Add(inner, drop), brow_ink);
         ink.quad(vm.vector3Subtract(inner, jut), vm.vector3Subtract(outer, jut), outer, inner, brow_ink);
         const lid = vm.vector3Lerp(inner, outer, 0.5);
-        const e = vm.vector3Add(lid, v(0, -0.05, -0.012));
+        const e = vm.vector3Add(lid, v(0, -0.05, -0.012 - 0.09 * sleep));
         ink.quad(vm.vector3Add(e, v(-side * 0.03, 0.006, 0)), vm.vector3Add(e, v(side * 0.03, 0.014, 0)), vm.vector3Add(e, v(side * 0.03, -0.004, 0)), vm.vector3Add(e, v(-side * 0.03, -0.01, 0)), eye);
 
         const a = v(side * 0.09, 1.25, 0.03);
-        const b = v(side * 0.25, 1.17, 0.02);
+        const b = v(side * (0.25 + 0.05 * sleep), 1.17 + 0.04 * sleep, 0.02 + 0.06 * sleep);
         const back = v(side * 0.17, 1.21, -0.07);
-        const top = v(side * 0.27, 1.43, 0.05);
+        const top = v(side * (0.27 + 0.17 * sleep), 1.43 - 0.42 * sleep, 0.05 + 0.13 * sleep);
         skin.tri(a, b, top, hide);
         skin.tri(b, back, top, shade);
         skin.tri(back, a, top, shade);

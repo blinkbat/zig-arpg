@@ -322,6 +322,49 @@ const Sight = struct {
     }
 };
 
+const PoolMask = struct {
+    const width = 2 * @as(usize, @intFromFloat(@ceil(day_radius / cell_size))) + 2;
+    const Row = struct {
+        keys: [width]u32 = @splat(0),
+        values: [width]f32 = undefined,
+
+        fn sample(row: *Row, light: *const arena.LocationLight, at: V, x: usize, z: usize, night: f32) f32 {
+            const key: u32 = @intCast(1 + z * side + x);
+            const slot = x % width;
+            if (row.keys[slot] != key) {
+                row.values[slot] = light.sightAt(at, 1);
+                row.keys[slot] = key;
+            }
+            return if (light.night) night * row.values[slot] else row.values[slot];
+        }
+    };
+
+    light: ?arena.LocationLight = null,
+    rows: [width]Row = @splat(.{}),
+    active: CellRange = .{ .start = 0, .end = 0 },
+
+    fn rowFor(mask: *PoolMask, z: usize) ?*Row {
+        if (z < mask.active.start or z >= mask.active.end) return null;
+        return &mask.rows[z % width];
+    }
+
+    fn prepare(mask: *PoolMask, pools: []const *const arena.LocationLight, range: CellRange) ?*PoolMask {
+        if (pools.len != 1 or pools[0].path.len == 0 or range.end - range.start > width) return null;
+        mask.active = range;
+        const light = pools[0];
+        if (mask.light) |*last| {
+            if (last.pos.x == light.pos.x and last.pos.z == light.pos.z and last.half_w == light.half_w and last.half_d == light.half_d and
+                last.roundness == light.roundness and last.fade == light.fade and
+                std.mem.eql(u8, std.mem.sliceAsBytes(last.path.constSlice()), std.mem.sliceAsBytes(light.path.constSlice()))) return mask;
+        }
+        mask.light = light.*;
+        for (&mask.rows) |*row| @memset(&row.keys, 0);
+        return mask;
+    }
+};
+
+var pool_mask = PoolMask{};
+
 const Grid = struct {
     geometry: *const arena.visibility.EyeSection,
     column_blocks: *const arena.SightBlocks,
@@ -331,9 +374,11 @@ const Grid = struct {
     fires: *const FireLines,
     fire_row: *const FireRow,
     pools: []const *const arena.LocationLight,
+    pool_row: ?*PoolMask.Row,
+    row: usize,
 
     fn coverage(g: Grid, origin: V, at: V) arena.Coverage {
-        return g.geometry.gridSightCoverage(origin, at, g.column_blocks, g.row_blocks);
+        return g.geometry.gridSightCoverage(origin, at, g.column_blocks.view(), g.row_blocks.view());
     }
 };
 
@@ -341,30 +386,46 @@ const FireIndex = std.math.IntFittingRange(0, arena.max_braziers - 1);
 const FireSet = std.StaticBitSet(arena.max_braziers);
 
 const fire_cells = 2 * @as(usize, @intFromFloat(@ceil(fire_reach / cell_size))) + 2;
-// Only fires within reach of the observer hold masks.
 const FireAxisCache = struct {
     const Valid = std.StaticBitSet(fire_cells);
-    const Masks = [fire_cells]arena.SightBlocks;
+    const Masks = struct {
+        storage: []u64,
+        cells: [fire_cells]arena.SightBlocks.View = undefined,
+    };
     masks: [arena.max_braziers]?*Masks = @splat(null),
     valid: [arena.max_braziers]Valid = @splat(.initEmpty()),
 
-    fn fill(cache: *FireAxisCache, comptime axis: terrain.Axis, geometry: arena.visibility.EyeSection, i: usize, origin: f32, base: usize, range: CellRange) void {
+    fn fill(cache: *FireAxisCache, comptime axis: terrain.Axis, geometry: arena.visibility.EyeSection, i: usize, fire: V, base: usize, range: CellRange, candidates: *?arena.SightBlocks) void {
+        const stride = geometry.maskWords();
+        const words = fire_cells * stride;
+        if (cache.masks[i]) |old| if (old.storage.len != words) cache.release(i);
         const masks = cache.masks[i] orelse held: {
             const created = std.heap.page_allocator.create(Masks) catch @panic("Out of memory for fire sight");
+            created.* = .{ .storage = std.heap.page_allocator.alloc(u64, words) catch @panic("Out of memory for fire sight") };
             cache.masks[i] = created;
             cache.valid[i] = .initEmpty();
             break :held created;
         };
-        for (range.start..range.end) |at| {
-            const cell = at - base;
-            if (cache.valid[i].isSet(cell)) continue;
-            masks[cell] = geometry.sightBlocks(axis, origin, cellCenter(at));
-            cache.valid[i].set(cell);
+        var needed = Valid.initEmpty();
+        needed.setRangeValue(.{ .start = range.start - base, .end = range.end - base }, true);
+        const missing = needed.differenceWith(cache.valid[i]);
+        if (missing.count() == 0) return;
+        if (candidates.* == null) {
+            const extent = V.init(fire_reach, 0, fire_reach);
+            candidates.* = geometry.revealCandidates(fire, fire.subtract(extent), fire.add(extent));
         }
+        const origin = if (axis == .x) fire.x else fire.z;
+        var cells = missing.iterator(.{});
+        while (cells.next()) |cell| {
+            const mask = geometry.revealAxis(axis, origin, cellCenter(base + cell), &candidates.*.?);
+            masks.cells[cell] = mask.copyTo(masks.storage[cell * stride ..][0..stride]);
+        }
+        cache.valid[i].setUnion(needed);
     }
 
     fn release(cache: *FireAxisCache, i: usize) void {
         const masks = cache.masks[i] orelse return;
+        std.heap.page_allocator.free(masks.storage);
         std.heap.page_allocator.destroy(masks);
         cache.masks[i] = null;
         cache.valid[i] = .initEmpty();
@@ -372,9 +433,20 @@ const FireAxisCache = struct {
 };
 
 const FireCache = struct {
+    held: FireSet = .initEmpty(),
     columns: FireAxisCache = .{},
     rows: FireAxisCache = .{},
     revision: arena.Arena.SightRevision = .{},
+
+    fn retain(cache: *FireCache, active: FireSet) void {
+        const retired = cache.held.differenceWith(active);
+        var idle = retired.iterator(.{});
+        while (idle.next()) |i| {
+            cache.columns.release(i);
+            cache.rows.release(i);
+        }
+        cache.held = active;
+    }
 
     fn sync(cache: *FireCache, area: *const arena.Arena) void {
         const revision = area.sightRevision();
@@ -418,38 +490,37 @@ const FireLines = struct {
             const section = geometry.forSource(fire, .{ .brazier = i });
             lines.by_fire[i] = .{ .geometry = section, .base_column = near_columns.start, .base_row = near_rows.start };
             for (lines.by_column[visible_columns.start..visible_columns.end]) |*near| near.set(i);
-            fire_cache.columns.fill(.x, section, i, fire.x, near_columns.start, visible_columns);
-            fire_cache.rows.fill(.z, section, i, fire.z, near_rows.start, visible_rows);
+            var candidates: ?arena.SightBlocks = null;
+            fire_cache.columns.fill(.x, section, i, fire, near_columns.start, visible_columns, &candidates);
+            fire_cache.rows.fill(.z, section, i, fire, near_rows.start, visible_rows, &candidates);
         }
         var held = FireSet.initEmpty();
         for (lines.active.constSlice()) |i| held.set(i);
-        held.toggleAll();
-        var idle = held.iterator(.{});
-        while (idle.next()) |i| {
-            fire_cache.columns.release(i);
-            fire_cache.rows.release(i);
-        }
+        fire_cache.retain(held);
     }
 
     fn coverage(lines: *const FireLines, fire_row: *const FireRow, i: usize, fire: V, at: V, x: usize) arena.Coverage {
         const line = &lines.by_fire[i];
         const row = fire_row.row[i];
-        return line.geometry.gridSightCoverage(fire, at, &fire_cache.columns.masks[i].?[x - line.base_column], row);
+        return line.geometry.gridSightCoverage(fire, at, fire_cache.columns.masks[i].?.cells[x - line.base_column], row.*);
     }
 };
 
-// Each band of rows keeps its own; only fires listed in `near` have a `row` entry.
+// Each band owns its rows. Only near fires have row entries.
 const FireRow = struct {
-    row: [arena.max_braziers]*const arena.SightBlocks = undefined,
+    any: bool = false,
+    row: [arena.max_braziers]*const arena.SightBlocks.View = undefined,
     near: FireSet = .initEmpty(),
 
     fn prepare(r: *FireRow, lines: *const FireLines, z: usize, braziers: []const arena.Brazier) void {
         r.near = .initEmpty();
+        r.any = false;
         const world_z = cellCenter(z);
         for (lines.active.constSlice()) |i| {
             if (@abs(world_z - braziers[i].pos.z) >= fire_reach) continue;
             r.near.set(i);
-            r.row[i] = &fire_cache.rows.masks[i].?[z - lines.by_fire[i].base_row];
+            r.any = true;
+            r.row[i] = &fire_cache.rows.masks[i].?.cells[z - lines.by_fire[i].base_row];
         }
     }
 };
@@ -519,11 +590,10 @@ fn overlook(origin: V, height: f32, radius: f32, area: *arena.Arena) void {
     windows_ready = false;
 }
 
-// A point short of every cliff its blend reads is in plain view; one past them all is hidden.
+// Outside the blended cliff range, all samples agree.
 fn overlookAll(origin: V, height: f32, radius: f32, area: *arena.Arena) void {
     overlook(origin, height, radius, area);
     if (!nearby_cliffs or windows_ready) return;
-    // Each ray fills only its own slot.
     const March = struct {
         from: [2]f32,
         eye: f32,
@@ -594,28 +664,38 @@ fn sight(origin: V, at: V, reach: f32, grid: ?Grid, area: *arena.Arena) Sight {
 fn sightAtEye(origin: V, at: V, reach: f32, grid: ?Grid, observer: ?*const Vision, area: *arena.Arena) Sight {
     const d2 = calc.distSquaredXZ(origin, at);
     if (d2 >= day_radius * day_radius) return .{};
-    const braziers = area.braziers();
-    const near_fires = if (grid) |g| masked: {
-        const row = g.fire_row.near;
-        if (row.count() == 0) break :masked row;
-        break :masked row.intersectWith(g.fires.by_column[g.column]);
-    } else all: {
-        var fires = FireSet.initEmpty();
-        fires.setRangeValue(.{ .start = 0, .end = braziers.len }, true);
-        break :all fires;
-    };
     const inner = reach * (1 - falloff_fraction);
     var local = if (d2 <= inner * inner) 1 else falloff(@sqrt(d2), reach);
     const limit = if (local < 1 and reach < day_radius) falloff(@sqrt(d2), day_radius) * poolSight(reach) else 0;
     if (limit > local) {
         const night = if (observer) |fog| fog.night_weight else 0;
         if (grid) |g| {
-            for (g.pools) |light| local = @max(local, limit * light.sightAt(at, night));
+            if (g.pool_row) |row| {
+                local = @max(local, limit * row.sample(g.pools[0], at, g.column, g.row, night));
+            } else for (g.pools) |light| {
+                local = @max(local, limit * light.sightAt(at, night));
+            }
         } else {
             for (area.locationLights()) |*light| local = @max(local, limit * light.sightAt(at, night));
         }
     }
     const beyond_reach = local == 0;
+    const braziers = area.braziers();
+    const near_fires = if (limit <= local) no_light: {
+        if (beyond_reach) return .{};
+        break :no_light FireSet.initEmpty();
+    } else if (grid) |g| masked: {
+        const row = g.fire_row.near;
+        if (!g.fire_row.any) {
+            if (beyond_reach) return .{};
+            break :masked row;
+        }
+        break :masked row.intersectWith(g.fires.by_column[g.column]);
+    } else all: {
+        var fires = FireSet.initEmpty();
+        fires.setRangeValue(.{ .start = 0, .end = braziers.len }, true);
+        break :all fires;
+    };
     if (beyond_reach and near_fires.count() == 0) return .{};
     const observer_eye = if (grid != null) 0 else if (observer) |fog| fog.eyeHeight(origin, area) else area.walkingEye(origin);
     const eye = if (grid) |g| g.terrain_eye else area.groundMap().occludableEye(observer_eye);
@@ -671,6 +751,7 @@ const RevealRows = struct {
     terrain_eye: ?f32,
     night: bool,
     pools: []const *const arena.LocationLight,
+    mask: ?*PoolMask,
     fires: *const FireLines,
     version: u64,
     area: *arena.Arena,
@@ -686,11 +767,12 @@ const RevealRows = struct {
             const row_blocks = r.geometry.revealAxis(.z, r.pos.z, world_z, r.candidates);
             if (r.night) fire_row.prepare(r.fires, z, r.area.braziers());
             const row = pixels[bounds.index(span_x.start, z)..][0 .. span_x.end - span_x.start];
+            const pool_row = if (r.mask) |mask| mask.rowFor(z) else null;
             var changed = false;
             for (row, span_x.start..) |*pixel, x| {
                 const previous: u32 = @bitCast(pixel.*);
                 const point = V.init(cellCenter(x), 0, world_z);
-                sightAtEye(r.pos, point, r.vision.reach, .{ .geometry = r.geometry, .column_blocks = &scratch_columns[x], .row_blocks = &row_blocks, .terrain_eye = r.terrain_eye, .column = x, .fires = r.fires, .fire_row = &fire_row, .pools = r.pools }, r.vision, r.area).record(pixel);
+                sightAtEye(r.pos, point, r.vision.reach, .{ .geometry = r.geometry, .column_blocks = &scratch_columns[x], .row_blocks = &row_blocks, .terrain_eye = r.terrain_eye, .column = x, .fires = r.fires, .fire_row = &fire_row, .pools = r.pools, .pool_row = pool_row, .row = z }, r.vision, r.area).record(pixel);
                 changed = (@as(u32, @bitCast(pixel.*)) != previous) or changed;
             }
             if (changed) r.vision.noteRowChange(z, r.version, span_x.start, span_x.end);
@@ -773,16 +855,20 @@ pub const Vision = struct {
     }
 
     pub fn setPhase(self: *Vision, phase: f32, dt: ?f32) void {
-        self.night_weight = @import("world.zig").SpawnTime.night.weight(hourOf(phase));
-        const reach = std.math.lerp(sightReach(phase), blind_radius, self.blindness);
+        self.setLighting(phase, phase, dt);
+    }
+
+    pub fn setLighting(self: *Vision, ambient_phase: f32, clock: f32, dt: ?f32) void {
+        self.night_weight = @import("world.zig").SpawnTime.night.weight(hourOf(clock));
+        const reach = std.math.lerp(sightReach(ambient_phase), blind_radius, self.blindness);
         const next = if (dt) |elapsed| std.math.lerp(self.reach, reach, 1 - @exp(-5 * elapsed)) else reach;
         self.reach = if (@abs(next - reach) < 0.0001) reach else next;
     }
 
-    // A small reach drift during dawn or dusk does not re-sample the footprint.
+    // Ignore dawn and dusk drift below this threshold when sampling the footprint.
     const reach_tolerance: f32 = 0.01;
 
-    // Record intermediate positions when several simulation ticks precede one draw.
+    // Retain intermediate positions across ticks before a draw.
     pub fn track(self: *Vision, pos: V, area: *arena.Arena) void {
         if (self.observer) |last| {
             const distance = calc.distSquaredXZ(last, pos);
@@ -805,19 +891,20 @@ pub const Vision = struct {
         const last = self.observer orelse pos;
         const eye = self.eyeHeight(pos, area);
         const revision = area.sightRevision();
-        if (self.observer != null and last.x == pos.x and last.z == pos.z and self.observer_eye == eye and self.revealedCurrent(revision)) return;
-        self.observer = pos;
-        self.observer_eye = eye;
-        self.revealed_reach = self.reach;
-        self.revealed_night = self.night_weight;
+        const stationary = self.observer != null and last.x == pos.x and last.z == pos.z and self.observer_eye == eye;
+        if (stationary and self.revealedCurrent(revision)) return;
         var pools = std.BoundedArray(*const arena.LocationLight, arena.PlacementCap.locations.drawn()){};
-        self.revealed_revision = revision;
         var radius = self.reach;
         var night = false;
+        var night_pool = false;
         if (radius < day_radius and calc.toByte(poolSight(radius)) != 0) {
             for (area.locationLights()) |*light| {
-                if (!light.extends_sight or (light.night and self.night_weight == 0)) continue;
+                if (!light.extends_sight) continue;
                 if (@abs(light.pos.x - pos.x) > day_radius + light.half_w or @abs(light.pos.z - pos.z) > day_radius + light.half_d) continue;
+                if (light.night) {
+                    night_pool = true;
+                    if (self.night_weight == 0) continue;
+                }
                 pools.appendAssumeCapacity(light);
                 radius = day_radius;
             }
@@ -829,6 +916,12 @@ pub const Vision = struct {
                 if (radius == day_radius) break;
             }
         }
+        self.revealed_night = self.night_weight;
+        if (stationary and !night_pool and self.revealed_reach == self.reach and self.revealed_revision.eql(revision)) return;
+        self.observer = pos;
+        self.observer_eye = eye;
+        self.revealed_reach = self.reach;
+        self.revealed_revision = revision;
         const swept_radius = @max(radius, self.revealed_radius);
         self.revealed_radius = radius;
         // Only the previous and current sight footprints can change live visibility.
@@ -850,9 +943,10 @@ pub const Vision = struct {
         const candidates = geometry.revealCandidates(pos, bounds_min, bounds_max);
         for (columns.start..columns.end) |x| column_blocks[x] = geometry.revealAxis(.x, pos.x, cellCenter(x), &candidates);
         var fires = FireLines{};
-        if (night) fires.prepare(pos, columns, rows, scene);
-        // Every shared cache is filled above, so rows only read it and each writes its own pixels.
-        const sweep = RevealRows{ .rows = rows, .vision = self, .last = last, .pos = pos, .swept_radius = swept_radius, .columns = columns, .geometry = &geometry, .candidates = &candidates, .terrain_eye = terrain_eye, .night = night, .pools = pools.constSlice(), .fires = &fires, .version = version, .area = area };
+        if (night) fires.prepare(pos, columns, rows, scene) else fire_cache.retain(.initEmpty());
+        // The sweep may wrap. Only rows inside the current disk can write the mask.
+        const mask = pool_mask.prepare(pools.constSlice(), CellRange.cover(pos.z - day_radius, pos.z + day_radius));
+        const sweep = RevealRows{ .rows = rows, .vision = self, .last = last, .pos = pos, .swept_radius = swept_radius, .columns = columns, .geometry = &geometry, .candidates = &candidates, .terrain_eye = terrain_eye, .night = night, .pools = pools.constSlice(), .mask = mask, .fires = &fires, .version = version, .area = area };
         workers.split(rows.end - rows.start, 16, &sweep, RevealRows.run);
     }
 
@@ -1353,6 +1447,10 @@ test "night lantern and brazier pools reveal a smaller area while daylight explo
     try std.testing.expect(fog.canSee(origin, area.braziers()[0].pos, area));
     try std.testing.expectEqual(explored, fog.pixels[i].r);
     try std.testing.expectEqual(@as(u8, 0), fog.pixels[i].g);
+    try std.testing.expect(fire_cache.columns.masks[0] != null and fire_cache.rows.masks[0] != null);
+    fog.setPhase(noon, null);
+    fog.reveal(origin, area);
+    try std.testing.expect(fire_cache.columns.masks[0] == null and fire_cache.rows.masks[0] == null);
 }
 
 test "slow movement changes visibility within a single map cell" {
@@ -1388,6 +1486,24 @@ test "braziers outside the revealed rows, columns or observer reach prepare no s
     }
 }
 
+test "a fire sight slot resizes between empty and multi-word scenery" {
+    var cache = FireAxisCache{};
+    defer cache.release(0);
+    const blocks: [129]arena.Block = @splat(.{ .x = 0, .z = 0, .w = 1, .d = 1, .top = 2 });
+    const fire = V.init(0, 0, 0);
+    for ([_]usize{ 0, blocks.len, 0 }, 0..) |count, i| {
+        const section = arena.visibility.EyeSection{ .eye = 1, .blocks = blocks[0..count], .trees = &.{}, .trunk_tops = &.{} };
+        var candidates: ?arena.SightBlocks = null;
+        const base = side / 2;
+        cache.fill(.x, section, 0, fire, base, .{ .start = base + i, .end = base + i + 1 }, &candidates);
+        try std.testing.expectEqual(@as(usize, 1), cache.valid[0].count());
+        try std.testing.expect(cache.valid[0].isSet(i));
+        const masks = cache.masks[0].?;
+        try std.testing.expectEqual(fire_cells * section.maskWords(), masks.storage.len);
+        try std.testing.expectEqual(section.maskWords(), masks.cells[i].masks.len);
+    }
+}
+
 test "brazier masks persist across reveals and reset on a map or trunk change" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -1399,6 +1515,10 @@ test "brazier masks persist across reveals and reset on a map or trunk change" {
     const next_row = CellRange{ .start = row.end, .end = row.end + 1 };
     lines.prepare(fire, col, row, area.sight());
     lines.prepare(fire, next, next_row, area.sight());
+    const words = lines.by_fire[0].geometry.maskWords();
+    try std.testing.expect(words < arena.SightBlocks.max_words);
+    try std.testing.expectEqual(fire_cells * words, fire_cache.columns.masks[0].?.storage.len);
+    try std.testing.expectEqual(fire_cells * words, fire_cache.rows.masks[0].?.storage.len);
     try std.testing.expectEqual(@as(usize, 2), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 2), fire_cache.rows.valid[0].count());
     var recipes = area.trunkRecipes();
@@ -1503,6 +1623,62 @@ test "cliffs beyond lantern light need no ray sweep until daylight or a nearby f
     try std.testing.expectEqual(@as(f32, 0), fog.groundVisibility(behind));
 }
 
+test "polygon sight samples follow the grid, light edits and night weight" {
+    var location = @import("world.zig").Placement{ .kind = .location, .x = 0, .z = 0, .light = 20, .light_sight = 1, .light_night = 1 };
+    try std.testing.expect(location.setOutline(&.{ .{ -10, 0 }, .{ 0, -10 }, .{ 10, 0 }, .{ 0, 10 } }));
+    var light = arena.LocationLight.of(location).?;
+    const pools = [_]*const arena.LocationLight{&light};
+    const range = CellRange{ .start = 0, .end = PoolMask.width };
+    var mask = PoolMask{};
+    try std.testing.expect(mask.prepare(&pools, .{ .start = 0, .end = range.end + 1 }) == null);
+    const mid = side / 2;
+    for ([_]f32{ 0.2, 0.8 }) |fade| {
+        light.fade = fade;
+        const cache = mask.prepare(&pools, range).?;
+        for ([_]usize{ mid, mid + PoolMask.width, mid }) |z| {
+            for ([_]f32{ 1, 0.43, 0 }) |weight| {
+                for (mid - 90..mid + 90) |x| {
+                    const at = V.init(cellCenter(x), 0, cellCenter(z));
+                    try std.testing.expectEqual(light.sightAt(at, weight), cache.rows[z % PoolMask.width].sample(&light, at, x, z, weight));
+                }
+            }
+        }
+    }
+}
+
+test "polygon sight caches only current rows when a sweep wraps past the mask" {
+    const world = @import("world.zig");
+    var map = world.World{ .floor_w = 32, .floor_d = 32 };
+    defer map.deinit();
+    var light = world.Placement{ .kind = .location, .x = 0, .z = 0, .light = 20, .light_sight = 1, .light_night = 1 };
+    try std.testing.expect(light.setOutline(&.{ .{ -10, 0 }, .{ 0, -10 }, .{ 10, 0 }, .{ 0, 10 } }));
+    _ = try map.add(light);
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    var cached = Vision{ .bounds = .forGround(area.groundMap()) };
+    defer cached.deinit();
+    cached.setPhase(midnight, null);
+    const start = V.init(0, 0, 0);
+    const end = V.init(0, 0, 2 * cell_size);
+    const rows = CellRange.swept(start.z, end.z, day_radius);
+    try std.testing.expect(rows.end - rows.start > PoolMask.width);
+    cached.reveal(start, area);
+    cached.reveal(end, area);
+    try std.testing.expect(pool_mask.rowFor(rows.start) == null);
+    try std.testing.expect(pool_mask.rowFor(rows.start + PoolMask.width) != null);
+
+    // Two identical lights give the same maximum through the uncached multi-light path.
+    _ = try map.add(light);
+    try area.load(&map);
+    var direct = Vision{ .bounds = cached.bounds };
+    defer direct.deinit();
+    direct.setPhase(midnight, null);
+    direct.reveal(start, area);
+    direct.reveal(end, area);
+    try std.testing.expectEqualSlices(rl.Color, direct.pixels, cached.pixels);
+}
+
 test "night sight follows the lit outline, hours, obstacles and blindness" {
     const world = @import("world.zig");
     var map = world.World{};
@@ -1521,9 +1697,15 @@ test "night sight follows the lit outline, hours, obstacles and blindness" {
     fog.setPhase(midnight, null);
     fog.reveal(origin, area);
     try std.testing.expect(!fog.canSee(origin, inside, area) and fog.groundVisibility(inside) == 0);
+    fog.night_weight = 0;
+    fog.track(origin, area);
+    try std.testing.expect(fog.revealedCurrent(area.sightRevision()));
     map.get(id).?.light_sight = 1;
     try area.load(&map);
     fog.reveal(origin, area);
+    try std.testing.expectEqual(@as(f32, 0), fog.groundVisibility(inside));
+    fog.setPhase(midnight, null);
+    fog.track(origin, area);
     const full = fog.groundVisibility(inside);
     try std.testing.expect(full > 0.8 and fog.visibility(origin, inside, area) > 0.8);
     try std.testing.expect(!fog.canSee(origin, outside, area) and fog.groundVisibility(outside) == 0);

@@ -1,6 +1,24 @@
 const std = @import("std");
 
-pub const Attribute = enum { strength, dexterity, intelligence, vitality, endurance, luck };
+pub const Attribute = enum {
+    strength,
+    dexterity,
+    intelligence,
+    vitality,
+    endurance,
+    luck,
+
+    pub fn name(attribute: Attribute) [:0]const u8 {
+        return switch (attribute) {
+            .strength => "Strength",
+            .dexterity => "Dexterity",
+            .intelligence => "Intelligence",
+            .vitality => "Vitality",
+            .endurance => "Endurance",
+            .luck => "Luck",
+        };
+    }
+};
 pub const Branch = enum { root, strength, dexterity, intelligence };
 
 pub const NodeId = enum(u8) {
@@ -112,7 +130,7 @@ pub const NodeId = enum(u8) {
     deep_ward = 105,
     thunder_ward = 106,
     siphon = 107,
-    soul_font = 108,
+    fragment_font = 108,
 };
 
 pub const Modifier = enum {
@@ -164,10 +182,8 @@ pub const Modifier = enum {
 
     pub fn reduces(effect: Modifier) bool {
         return switch (effect) {
-            .stagger_recovery, .status_resist, .poison_resist, .bleed_resist, .guard_cost,
-            .sprint_cost, .dodge_cost, .cast_time, .mana_cost => true,
-            .life_regen, .melee_damage, .stun, .knockback, .bow_damage, .bow_reach,
-            .move_speed, .dodge_window, .parry_refund, .spell_damage, .mana_regen => false,
+            .stagger_recovery, .status_resist, .poison_resist, .bleed_resist, .guard_cost, .sprint_cost, .dodge_cost, .cast_time, .mana_cost => true,
+            .life_regen, .melee_damage, .stun, .knockback, .bow_damage, .bow_reach, .move_speed, .dodge_window, .parry_refund, .spell_damage, .mana_regen => false,
         };
     }
 };
@@ -418,7 +434,7 @@ pub const nodes = std.EnumArray(NodeId, Node).init(.{
     .deep_ward = node("Deep ward", .intelligence, sector(.intelligence, -3, 180), &.{ .winter_ward, .prismatic_ward }, stub(.chaos_resist, 12), true).crown(.planned),
     .thunder_ward = node("Thunder ward", .intelligence, sector(.intelligence, 3, 126), &.{ .storm_ward, .vigil }, stub(.lightning_resist, 12), false),
     .siphon = node("Siphon", .intelligence, sector(.intelligence, 3, 153), &.{.thunder_ward}, stub(.mana_leech, 1), false),
-    .soul_font = node("Soul font", .intelligence, sector(.intelligence, 3, 180), &.{ .siphon, .aegis }, stub(.mana_on_kill, 2), true).crown(.planned),
+    .fragment_font = node("Fragment font", .intelligence, sector(.intelligence, 3, 180), &.{ .siphon, .aegis }, stub(.mana_on_kill, 2), true).crown(.planned),
 });
 
 test "outer columns ring the board evenly and passages join neighboring branches" {

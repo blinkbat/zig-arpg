@@ -4,9 +4,7 @@ const terrain = @import("terrain.zig");
 
 pub const cell: f32 = 4;
 const side: usize = @as(usize, @intFromFloat(@ceil(world.max_floor / cell))) + 2;
-const cells = side * side;
 const lattice = terrain.CenteredGrid(side, cell);
-const column = lattice.clampedCoord;
 
 pub const Rect = terrain.Rect;
 
@@ -54,7 +52,7 @@ pub fn Buckets(comptime capacity: usize) type {
         }
 
         built: bool = false,
-        starts: [cells + 1]u32 = undefined,
+        starts: lattice.Runs = undefined,
         entries: [entry_capacity]u16 = undefined,
         first_cell: [capacity]struct { x: Coordinate, z: Coordinate } = undefined,
 
@@ -65,32 +63,16 @@ pub fn Buckets(comptime capacity: usize) type {
         pub fn build(b: *Self, items: anytype, comptime rectOf: fn (@TypeOf(items[0])) Rect) void {
             b.built = false;
             @memset(&b.starts, 0);
-            var total: usize = 0;
             for (items, 0..) |item, i| {
-                const r = rectOf(item);
-                const cx0, const cx1, const cz0, const cz1 = .{ column(r.x0), column(r.x1), column(r.z0), column(r.z1) };
-                b.first_cell[i] = .{ .x = @intCast(cx0), .z = @intCast(cz0) };
-                for (cz0..cz1 + 1) |cz| for (cx0..cx1 + 1) |cx| {
-                    b.starts[lattice.index(cx, cz)] += 1;
-                };
-                total += (cx1 - cx0 + 1) * (cz1 - cz0 + 1);
+                const s = lattice.clampedSpan(rectOf(item));
+                b.first_cell[i] = .{ .x = @intCast(s.x0), .z = @intCast(s.z0) };
+                lattice.countRun(&b.starts, s);
             }
-            if (total > entry_capacity) return;
-            var running: u32 = 0;
-            for (b.starts[0..cells]) |*s| {
-                running += s.*;
-                s.* = running;
-            }
-            b.starts[cells] = running;
+            if (lattice.closeRuns(&b.starts) > entry_capacity) return;
             var i = items.len;
             while (i > 0) {
                 i -= 1;
-                const r = rectOf(items[i]);
-                for (column(r.z0)..column(r.z1) + 1) |cz| for (column(r.x0)..column(r.x1) + 1) |cx| {
-                    const s = &b.starts[lattice.index(cx, cz)];
-                    s.* -= 1;
-                    b.entries[s.*] = @intCast(i);
-                };
+                lattice.listRun(&b.starts, u16, &b.entries, lattice.clampedSpan(rectOf(items[i])), @intCast(i));
             }
             b.built = true;
         }
@@ -123,13 +105,12 @@ pub fn Buckets(comptime capacity: usize) type {
 
         inline fn visitNear(b: *const Self, bounds: Rect, pad: f32, context: anytype, comptime stopAt: fn (@TypeOf(context), usize) bool) bool {
             const margin = pad + slack;
-            const cx0 = column(bounds.x0 - margin);
-            const cz0 = column(bounds.z0 - margin);
-            for (cz0..column(bounds.z1 + margin) + 1) |cz| for (cx0..column(bounds.x1 + margin) + 1) |cx| {
+            const s = lattice.clampedSpan(bounds.padded(margin, margin));
+            for (s.z0..s.z1 + 1) |cz| for (s.x0..s.x1 + 1) |cx| {
                 const c = lattice.index(cx, cz);
                 for (b.entries[b.starts[c]..b.starts[c + 1]]) |e| {
                     const first = b.first_cell[e];
-                    if (cx != @max(cx0, first.x) or cz != @max(cz0, first.z)) continue;
+                    if (cx != @max(s.x0, first.x) or cz != @max(s.z0, first.z)) continue;
                     if (stopAt(context, e)) return true;
                 }
             };

@@ -94,7 +94,7 @@ const stance: struct { start: f32, span: f32 } = blk: {
     break :blk .{ .start = first.?, .span = span };
 };
 
-// Ground covered per gait cycle: the planted foot's backward sweep over the stance.
+// Stance backswing sets travel per cycle.
 const cycle_length = (reachAhead(stance.start) - reachAhead(stance.start + stance.span)) / stance.span;
 
 fn plantedAhead(phase: f32) f32 {
@@ -137,14 +137,14 @@ pub const Pose = struct {
     tilt: f32 = 0,
     drop: f32 = 0,
     brace: f32 = 0,
-    // The pillar arm from its shoulder: yaw toward the right, rise above level, and length.
+    // Pillar arm yaw right, rise above level and length from shoulder.
     swing: f32 = rest_swing,
     rise: f32 = rest_rise,
     length: f32 = rest_length,
     // The short arm's hand, in torso space.
     hand: V = rest_hand,
     wave: f32 = 0,
-    // 1 with teeth bared through a blow; 1 with the jaw dropped and eye shut when hit.
+    // At 1, bare teeth during a blow or drop the jaw and shut the eye on impact.
     grit: f32 = 0,
     wince: f32 = 0,
     look_yaw: f32 = 0,
@@ -168,7 +168,7 @@ pub const Pose = struct {
         return hobbled(p.cycle());
     }
 
-    // The body lurches ahead of its steady position as the gait hurries, so planted feet hold still.
+    // Offset the torso to keep planted feet still as the gait quickens.
     fn surge(p: Pose) f32 {
         return p.pace * cycle_length * (p.gait() - p.cycle());
     }
@@ -278,7 +278,6 @@ fn mix(a: Pose, b: Pose, u: f32) Pose {
     }
     return out;
 }
-
 
 const Blow = foes.GolemBlow;
 
@@ -552,9 +551,15 @@ const Map = struct {
 
     fn init(p: *const Pose) Map {
         return .{
-            .pose = p, .pivot = .of(p.pivot), .twist = .of(p.twist), .tilt = .of(p.tilt),
-            .roll = .of(p.roll - weak_side * hobble_lean * p.favor()), .surge = p.surge(), .bob = p.bob(),
-            .look_yaw = .of(p.look_yaw), .look_roll = .of(p.look_roll),
+            .pose = p,
+            .pivot = .of(p.pivot),
+            .twist = .of(p.twist),
+            .tilt = .of(p.tilt),
+            .roll = .of(p.roll - weak_side * hobble_lean * p.favor()),
+            .surge = p.surge(),
+            .bob = p.bob(),
+            .look_yaw = .of(p.look_yaw),
+            .look_roll = .of(p.look_roll),
         };
     }
 

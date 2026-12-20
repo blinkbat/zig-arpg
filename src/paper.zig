@@ -54,9 +54,9 @@ pub const Fixture = struct {
         return V.init(m.foot.x + o.x, m.foot.y + a.y, m.foot.z + o.y);
     }
 
-    // Every vertex carries the ground-fixture tag, so the terrain pass shades it by its own colors.
+    // The ground-fixture tag preserves vertex colors in the terrain pass.
     pub fn uv(_: Fixture, band: wardrobe.Band, at: V) rl.Vector2 {
-        return if (band == 0) .{ .x = 0, .y = @import("ground_art.zig").plain_tag } else file.uv(band, at);
+        return if (band == 0) .{ .x = 0, .y = @import("ground_art.zig").Tag.plain.value() } else file.uv(band, at);
     }
 };
 
@@ -157,7 +157,7 @@ pub fn along(from: V, dir: V, d: f32) V {
     return rl.math.vector3Add(from, rl.math.vector3Scale(dir, d));
 }
 
-// Unnormalized: its length is twice the triangle's area.
+// Length is twice the triangle area.
 pub fn triNormal(a: V, b: V, c: V) V {
     return rl.math.vector3CrossProduct(rl.math.vector3Subtract(b, a), rl.math.vector3Subtract(c, a));
 }
@@ -170,7 +170,7 @@ pub fn ring(comptime n: usize, center: V, rx: f32, rz: f32) [n]V {
     return section(n, center, V.init(1, 0, 0), V.init(0, 0, 1), rx, rz);
 }
 
-// The first point sits `start` radians round instead of half a step.
+// First point at start radians, with no half-step.
 pub fn ringFrom(comptime n: usize, center: V, rx: f32, rz: f32, start: f32) [n]V {
     var contour: [n]V = undefined;
     for (&contour, 0..) |*point, i| {
@@ -261,7 +261,6 @@ pub fn twoBone(root: V, target: V, upper: f32, lower: f32, pole: V) TwoBone {
     return .{ .middle = bendPoint(root, aim, span, upper, lower, orthogonal(pole, aim)), .end = along(root, aim, span) };
 }
 
-
 pub const Bounds = struct {
     center: V,
     radius: f32,
@@ -319,7 +318,7 @@ pub fn join(p: anytype, a: []const V, b: []const V, color: Pigment(@TypeOf(p))) 
     }
 }
 
-// The opposite winding to `join`: rings running counterclockwise seen from below face out. `cap` closes the top.
+// Opposite join winding. Counterclockwise rings seen from below face out. cap closes the top.
 pub fn strip(p: anytype, low: []const V, high: []const V, cap: ?V, color: Pigment(@TypeOf(p))) void {
     std.debug.assert(low.len == high.len);
     if (@hasDecl(WriterType(@TypeOf(p)), "emitBand")) return p.emitBand(.strip, low, high, cap, color);
@@ -387,7 +386,7 @@ pub fn rod(p: anytype, comptime sides: usize, a: V, b: V, r0: f32, r1: f32, colo
     fan(p, b, &high, color);
 }
 
-// A model's writer: `Map.point` poses rest points, `Map.uv` optionally overrides `uv`, and `Map.rod_sides` sizes rods.
+// Map.point poses rest points. Optional Map.uv overrides UVs and Map.rod_sides sets rod resolution.
 pub fn Figure(comptime Map: type) type {
     return struct {
         map: Map,
@@ -448,7 +447,6 @@ pub fn Figure(comptime Map: type) type {
             p.mesh.appendVertices(&.{ first, second, third, first, third, fourth });
         }
 
-        // Poses each ring point once rather than once per face it touches.
         fn emitBand(p: Self, comptime winding: Band, a: []const V, b: []const V, cap: ?V, color: u24) void {
             if (a.len == 0) return;
             p.ink(color);
@@ -575,7 +573,7 @@ test "ring emitters pose each point once and match face-by-face emission" {
 // Anchor Z selects debris motion, plant footing, or shadow coverage with optional baked material coordinates.
 pub const Vertex = extern struct { p: V, c: rl.Color, uv: rl.Vector2, anchor: [3]f32 = .{ 0, 0, 0 }, arm: f32 = 0, stem: [3]f16 = .{ 0, 0, 0 }, unused: u16 = 0 };
 comptime {
-    // Vertex runs are compared as raw bytes, so none may go unset.
+    // Bytewise comparisons require fully initialized vertices.
     std.debug.assert(@sizeOf(Vertex) == @offsetOf(Vertex, "unused") + @sizeOf(u16));
 }
 const max_buffer_vertices: usize = std.math.maxInt(i32) / @sizeOf(Vertex);
@@ -792,7 +790,7 @@ fn sameBands(comptime Pose: type, a: []const ?Pose, b: []const ?Pose) bool {
     return nextBand(Pose, &right) == null;
 }
 
-// Small figures sharing one mesh; each emits the same vertex count in every pose, so the rest layout only follows their bands.
+// Fixed vertex counts per pose let the shared rest layout track only material bands.
 pub fn appendCrowd(comptime Pose: type, poses: []const ?Pose, previous: ?[]const ?Pose, mesh: *Mesh) void {
     for (poses) |optional| if (optional) |pose| pose.append(mesh);
     const key = Mesh.LayoutKey{ .shape = Pose.layout };

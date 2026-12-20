@@ -101,7 +101,7 @@ fn coil(body: *Body, end: End, amount: f32, turn: f32) void {
         const base = first orelse heading;
         first = base;
         const off = base + turn * @as(f32, @floatFromInt(step - 1)) - heading;
-        const angle = heading + amount * std.math.atan2(@sin(off), @cos(off));
+        const angle = heading + amount * calc.wrapAngle(off);
         const reach = calc.lengthXZ(link);
         body[i] = body[behind].add(v(@cos(angle) * reach, link.y, @sin(angle) * reach));
     }
@@ -171,7 +171,7 @@ pub const Head = struct {
     }
 
     fn between(behind: V, ahead: V) Head {
-        return .{ .pos = ahead, .face = calc.dirXZ(behind, ahead), .pitch = std.math.atan2(ahead.y - behind.y, calc.distXZ(behind, ahead)) };
+        return .{ .pos = ahead, .face = calc.dirXZ(behind, ahead), .pitch = calc.yawPitch(ahead.subtract(behind)).pitch };
     }
 
     pub fn uv(head: Head, band: wardrobe.Band, local: V) rl.Vector2 {
@@ -180,6 +180,7 @@ pub const Head = struct {
 };
 
 pub const Jaw = [3]V;
+pub const Pincers = [2]Jaw;
 
 fn jaw(side: f32, opening: f32, lift: f32) Jaw {
     const angle = 1.28 * opening;
@@ -191,6 +192,39 @@ fn jaw(side: f32, opening: f32, lift: f32) Jaw {
         v((0.22 - 0.153 * c + 0.50 * s) * side, 0.27 + lift, 0.23 + 0.50 * c + 0.153 * s),
     };
 }
+
+fn plateWidth(n: f32) f32 {
+    return 0.255 + 0.054 * @sin(n * std.math.pi / (joint_count - 1));
+}
+
+pub const Dig = struct {
+    const rate = 8.0;
+    phase: f32,
+    strength: f32,
+
+    pub fn stroke(time: f32, n: f32, side: f32) Dig {
+        return .{
+            .phase = @mod(time * rate - n * 0.21 + side * 0.25, 1),
+            .strength = calc.window(time, 0, 0.06, 0.32, 0.50),
+        };
+    }
+
+    fn rake(d: Dig, side: f32, sink: f32) V {
+        const wave = d.phase * std.math.tau;
+        const sweep = @sin(wave);
+        const lift = @max(0, -@cos(wave));
+        return v(side * 0.115 * sweep, @min(0.18, sink * buried_depth) + 0.10 * lift, -0.135 * sweep).scale(d.strength);
+    }
+
+    pub fn scatter(d: Dig, body: *const Body, i: usize, side: f32, dt: f32) ?struct { at: V, out: V } {
+        if (d.strength < 0.5 or d.phase >= dt * rate) return null;
+        var frame = Head.between(body[i + 1], body[i - 1]);
+        frame.pos = body[i];
+        const toe = v(side * (plateWidth(@floatFromInt(i)) + 0.34), 0, -0.19);
+        const out = calc.rightXZ(frame.face).scale(side * 0.8).subtract(frame.face.scale(0.6));
+        return .{ .at = frame.point(toe), .out = out };
+    }
+};
 
 pub const Pose = struct {
     pos: V,
@@ -205,8 +239,9 @@ pub const Pose = struct {
     fate: u32 = 0,
     fitting: wardrobe.Fitting = .{},
     sink: f32 = 0,
+    dig_time: f32 = 0,
     split: bool = false,
-    // Bursting out, 0 to 1: folded at the buried middle with both heads up, then laid flat.
+    // Emergence (0 to 1) unfolds both raised heads from the buried middle.
     emerge: ?f32 = null,
 
     fn joints(p: Pose) Body {
@@ -341,12 +376,12 @@ pub const Pose = struct {
         return std.math.lerp(raise - 0.07 * p.scrunch(), -0.14, p.collapse());
     }
 
-    pub fn pincers(p: Pose, base: Head, end: End) [2]Jaw {
+    pub fn pincers(p: Pose, base: Head, end: End) Pincers {
         return p.posedPincers(p.attackHead(base, end), end);
     }
 
-    fn posedPincers(p: Pose, head: Head, end: End) [2]Jaw {
-        var jaws: [2]Jaw = undefined;
+    fn posedPincers(p: Pose, head: Head, end: End) Pincers {
+        var jaws: Pincers = undefined;
         for (&jaws, [_]f32{ -1, 1 }) |*points, side| {
             points.* = jaw(side, p.opening(end), p.headLift(end));
             for (points) |*point| point.* = head.point(point.*);
@@ -444,7 +479,7 @@ pub fn dress(pose: Pose, flash: bool, tell: bool, mesh: *paper.Mesh) void {
         const broken_behind = pose.split and i == middle;
         var map = Head.between(body[if (broken_behind) i else i + 1], body[if (broken_ahead) i else i - 1]);
         const n: f32 = @floatFromInt(i);
-        const width = 0.255 + 0.054 * @sin(n * std.math.pi / (joint_count - 1));
+        const width = plateWidth(n);
         map.pos = if (i == pose.lead.index(1)) pos.add(neck_shift) else pos;
         map.roll = if (i <= middle) pose.roll(.front, 1) else pose.roll(.back, -1);
         map.lay = width;
@@ -459,11 +494,14 @@ pub fn dress(pose: Pose, flash: bool, tell: bool, mesh: *paper.Mesh) void {
         const leg = p.painted(.centipede_legs);
         for ([_]f32{ -1, 1 }) |side| {
             const cycle = phase + (if (side < 0) @as(f32, std.math.pi) else 0);
-            const step = @cos(cycle) * 0.20 * pace;
+            const dig = Dig.stroke(pose.dig_time, n, side);
+            const walk = pace * (1 - dig.strength);
+            const step = @cos(cycle) * 0.20 * walk;
+            const rake = if (dig.strength > 0) dig.rake(side, pose.sink) else v(0, 0, 0);
             const hip = v(side * (width - 0.06), 0.20 + lift, 0.035);
-            const knee = v(side * (width + 0.20 - 0.24 * tuck), 0.23 - 0.19 * tuck, -0.06 + step * 0.65);
+            const knee = v(side * (width + 0.20 - 0.24 * tuck), 0.23 - 0.19 * tuck, -0.06 + step * 0.65).add(rake.scale(0.58));
             const foot_drop = 0.65 * pose.scrunchLift(n / (joint_count - 1));
-            const toe = v(side * (width + 0.34 - 0.46 * tuck), 0.015 - foot_drop + @max(0, @sin(cycle)) * 0.13 * pace, -0.19 + step + joints * fall_side * side * 0.14);
+            const toe = v(side * (width + 0.34 - 0.46 * tuck), 0.015 - foot_drop + @max(0, @sin(cycle)) * 0.13 * walk, -0.19 + step + joints * fall_side * side * 0.14).add(rake);
             leg.rod(hip, knee, 0.049, 0.034, legs);
             leg.rod(knee, toe, 0.038, 0.012, paper.tintHex(legs, 0.78));
         }
@@ -627,6 +665,34 @@ test "slain twinned centipede halves curl up on their sides, bellies inward and 
             try std.testing.expect(calc.dotXZ(belly, center.subtract(head.pos)) > 0);
         }
     }
+}
+
+test "digging feet rake outward in alternating waves and lift on the return" {
+    const body = restingBody(v(0, 0, 0), v(0, 0, 1));
+    const dt = @import("sim_time.zig").tick;
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    var rakes: usize = 0;
+    for (1..@import("sim_time.zig").ticksOf(dive_time)) |i| {
+        const age = @as(f32, @floatFromInt(i)) * dt;
+        const sink = Burrow.diving.sink(age);
+        const a = Dig.stroke(age, 3, 1);
+        const b = Dig.stroke(age, 3, -1);
+        if (a.scatter(&body, 3, 1, dt)) |stroke| {
+            const prev = Dig.stroke(age - dt, 3, 1).rake(1, sink);
+            const toe = a.rake(1, sink);
+            try std.testing.expect(toe.x > prev.x and toe.z < prev.z);
+            try std.testing.expect(b.rake(-1, sink).y > toe.y + 0.04);
+            try std.testing.expect(calc.dotXZ(stroke.at.subtract(body[3]), stroke.out) > 0);
+            try std.testing.expect(Dig.stroke(age, 4, 1).scatter(&body, 4, 1, dt) == null);
+            rakes += 1;
+        }
+        const pose = Pose{ .pos = body[middle], .face = v(0, 0, 1), .dig_time = age, .sink = sink };
+        dress(pose, false, false, &mesh);
+        const bounds = pose.bounds();
+        for (mesh.vertices.items) |vertex| try std.testing.expect(bounds.contains(vertex.p));
+    }
+    try std.testing.expect(rakes >= 3);
 }
 
 test "twinned centipede bounds cover both sets of pincers, legs and the settled body" {

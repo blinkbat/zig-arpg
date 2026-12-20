@@ -162,8 +162,8 @@ pub const Mouse = enum {
 };
 
 pub const hint_gap = "   ";
-pub const hints_gap = "     ";
 pub const drag_threshold: f32 = 4;
+pub const drag_glyph = "Drag " ++ Mouse.left_click.glyph();
 
 pub fn dragged(dx: f32, dy: f32) bool {
     return dx * dx + dy * dy >= drag_threshold * drag_threshold;
@@ -192,10 +192,11 @@ pub const Binding = struct {
     };
 
     fn of(comptime s: Spec) Binding {
+        const keys = comptime keyGlyph(s.display_key orelse s.key);
         return .{
             .name = s.name,
             .key = s.key,
-            .keys = comptime keyGlyph(s.display_key orelse s.key) ++ (if (s.mouse) |m| " / " ++ m.glyph() else ""),
+            .keys = if (s.mouse) |m| orMouse(keys, m) else keys,
             .mouse = s.mouse,
             .button = s.button,
             .buttons = comptime buttonGlyph(s.button) ++ (if (s.show_alias) buttonAlias(s.button) else ""),
@@ -204,6 +205,22 @@ pub const Binding = struct {
 
     pub fn hint(b: Binding, pad: bool) [:0]const u8 {
         return if (pad) b.buttons else b.keys;
+    }
+
+    pub fn orClick(comptime b: Binding, comptime m: Mouse) [:0]const u8 {
+        return comptime orMouse(b.keys, m);
+    }
+
+    pub fn held(comptime b: Binding, comptime on_pad: bool) [:0]const u8 {
+        return comptime "Hold " ++ b.hint(on_pad);
+    }
+
+    pub fn hold(comptime b: Binding, pad: bool, comptime then: [:0]const u8) [:0]const u8 {
+        return byPad(pad, struct {
+            fn text(comptime on_pad: bool) [:0]const u8 {
+                return b.held(on_pad) ++ then;
+            }
+        }.text);
     }
 
     fn mousePressed(b: Binding, shift: bool) bool {
@@ -219,11 +236,7 @@ pub const Binding = struct {
     }
 
     pub fn with(comptime b: Binding, pad: bool, comptime verb: [:0]const u8) [:0]const u8 {
-        return byPad(pad, struct {
-            fn text(comptime on_pad: bool) [:0]const u8 {
-                return actionHint(b.hint(on_pad), verb);
-            }
-        }.text);
+        return deviceHint(pad, b.buttons, b.keys, verb);
     }
 
     pub fn prompt(comptime b: Binding, pad: bool) [:0]const u8 {
@@ -243,6 +256,18 @@ pub fn printHint(buf: []u8, glyph: []const u8, verb: []const u8) [:0]const u8 {
 pub fn byPad(pad: bool, comptime text: anytype) [:0]const u8 {
     return if (pad) comptime text(true) else comptime text(false);
 }
+
+pub fn deviceHint(pad: bool, comptime pad_glyph: [:0]const u8, comptime key_glyph: [:0]const u8, comptime verb: [:0]const u8) [:0]const u8 {
+    return byPad(pad, struct {
+        fn text(comptime on_pad: bool) [:0]const u8 {
+            return actionHint(if (on_pad) pad_glyph else key_glyph, verb);
+        }
+    }.text);
+}
+
+fn orMouse(comptime keys: [:0]const u8, comptime m: Mouse) [:0]const u8 {
+    return comptime keys ++ " / " ++ m.glyph();
+}
 pub const bindings = struct {
     pub const switch_part = Binding.of(.{ .name = "Switch lock point", .key = .v, .button = .L3 });
     pub const toggle_lock = Binding.of(.{ .name = "Toggle lock-on", .key = .tab, .mouse = .middle_click, .button = .R3 });
@@ -260,7 +285,7 @@ pub const bindings = struct {
         pub const down_key: rl.KeyboardKey = .page_down;
 
         pub fn hint(pad: bool) [:0]const u8 {
-            return if (pad) comptime actionHint(dpad_glyphs.horizontal, "Read more") else comptime actionHint(Icon.wheel.text(), "Read more");
+            return deviceHint(pad, dpad_glyphs.horizontal, Icon.wheel.text(), "Read more");
         }
     };
     pub const confirm = Binding.of(.{ .key = .enter, .button = .A });
@@ -271,13 +296,17 @@ pub const bindings = struct {
         pub const keys = direction_glyphs ++ " / " ++ Icon.arrows.text();
 
         pub fn hint(pad: bool) [:0]const u8 {
-            return if (pad) comptime Icon.ls.text() ++ " / Hold " ++ run.hint(true) ++ " to run" else comptime keys ++ " / Hold " ++ run.hint(false) ++ " to run";
+            return byPad(pad, struct {
+                fn text(comptime on_pad: bool) [:0]const u8 {
+                    return (if (on_pad) Icon.ls.text() else keys) ++ " / " ++ run.held(on_pad) ++ " to run";
+                }
+            }.text);
         }
     };
     pub const attack = Binding.of(.{ .name = "Light strike / Quick shot / Cast", .key = .j, .mouse = .left_click, .button = .RB, .show_alias = true });
     pub const heavy = Binding.of(.{ .name = "Heavy / Charge bow or spell", .key = .k, .mouse = .shift_left_click, .button = .RT, .show_alias = true });
-    pub const swap_weapon = Binding.of(.{ .name = "Cycle right hand", .key = .two, .button = .@"D-pad right" });
-    pub const swap_left = Binding.of(.{ .name = "Cycle left hand", .key = .one, .button = .@"D-pad left" });
+    pub const swap_weapon = Binding.of(.{ .name = "Switch right-hand weapon", .key = .two, .button = .@"D-pad right" });
+    pub const swap_left = Binding.of(.{ .name = "Switch left-hand weapon", .key = .one, .button = .@"D-pad left" });
     pub const guard = Binding.of(.{ .name = "Guard / Use left-hand weapon", .key = .l, .mouse = .right_mouse, .button = .LB, .show_alias = true });
     pub const parry = Binding.of(.{ .name = "Parry / Heavy left-hand sword strike", .key = .u, .mouse = .shift_right_click, .button = .LT, .show_alias = true });
     pub const roll = Binding.of(.{ .name = "Dodge", .key = .space, .button = .B });
@@ -527,7 +556,22 @@ pub fn keyAxis(pos: Keys, neg: Keys) f32 {
     return std.math.clamp(total, -1, 1);
 }
 
-const menu_presses = .{ "panel", "model", "part", "pattern", "tune", "next_map", "confirm", "back", "pause", "tome" };
+const menu_presses = blk: {
+    const read_elsewhere = .{ "coarse", "help", "mouse_moved", "mouse_pressed", "mouse_down", "mouse_released" };
+    var names: []const [:0]const u8 = &.{};
+    for (std.meta.fields(MenuInput)) |field| {
+        if (listed(read_elsewhere, field.name) or listed(directions, field.name)) continue;
+        if (std.mem.endsWith(u8, field.name, "_held") and listed(directions, field.name[0 .. field.name.len - "_held".len])) continue;
+        if (!@hasDecl(bindings, field.name)) @compileError("Missing menu binding " ++ field.name);
+        names = names ++ .{field.name};
+    }
+    break :blk names[0..names.len].*;
+};
+
+fn listed(comptime names: anytype, comptime name: []const u8) bool {
+    inline for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
 const frame_presses = .{ "advance", "restart" };
 
 pub const action_bindings = blk: {
@@ -579,7 +623,6 @@ fn desktopMenuPresses(menu: *MenuInput, editing: bool, ctrl: bool, pressed: anyt
     }
 }
 
-// The dodge button dodges when pressed and runs while it stays held.
 fn holdToRun(held: *bool, input: *hero_action.Input, down: bool, playing: bool) void {
     input.roll = playing and input.roll;
     held.* = playing and down and (held.* or input.roll);
@@ -605,7 +648,12 @@ pub const Controls = struct {
     nav_x: i8 = 0,
     nav_y: i8 = 0,
 
-    pub fn read(c: *Controls, dt: f32, g: *const sim.Game, camera: rl.Camera3D, settings: *const Settings, size: rl.Vector2, playing: bool, editing: bool) Frame {
+    fn acceptsActions(g: *const sim.Game) bool {
+        return g.acceptsPlayInput() and !g.tutorialPauses();
+    }
+
+    pub fn read(c: *Controls, dt: f32, g: *const sim.Game, camera: rl.Camera3D, settings: *const Settings, size: rl.Vector2, in_game: bool, editing: bool) Frame {
+        const playing = in_game and acceptsActions(g);
         const shift = shiftDown();
         const mouse_light = bindings.attack.mousePressed(shift);
         const mouse_heavy = bindings.heavy.mousePressed(shift);
@@ -634,7 +682,7 @@ pub const Controls = struct {
                 .mouse_released = rl.isMouseButtonReleased(.left),
             },
         };
-        if (playing and g.script.wake != null) {
+        if (in_game and g.script.wake != null) {
             frame.any_button = rl.getKeyPressed() != .null;
             inline for (comptime std.enums.values(rl.MouseButton)) |button| {
                 frame.any_button = frame.any_button or rl.isMouseButtonPressed(button);
@@ -642,17 +690,16 @@ pub const Controls = struct {
         }
         desktopActions(&frame.input, shift);
         holdToRun(&c.key_sprint, &frame.input, rl.isKeyDown(bindings.roll.key), playing);
-        c.parry_mouse = bindings.parry.mouseDown() and (c.parry_mouse or (playing and bindings.parry.mousePressed(shift)));
-        if (c.parry_mouse) frame.input.guard = rl.isKeyDown(bindings.guard.key);
         const releasing_heavy = c.heavy_mouse and bindings.heavy.mouseReleased();
         const releasing_guard = playing and c.guard_mouse and bindings.guard.mouseReleased();
-        c.guard_mouse = mouse_guard and !c.parry_mouse;
+        const aim_right = c.rightMouse(mouse_guard, playing and bindings.parry.mousePressed(shift));
+        if (c.parry_mouse) frame.input.guard = rl.isKeyDown(bindings.guard.key);
         c.heavy_mouse = bindings.heavy.mouseDown() and (c.heavy_mouse or (playing and mouse_heavy));
         frame.input.heavy_held = rl.isKeyDown(bindings.heavy.key) or c.heavy_mouse;
         inline for (frame_presses) |name| @field(frame, name) = rl.isKeyPressed(@field(bindings, name).key);
         desktopDirections(&frame.menu, editing, anyPressed, anyDown);
         desktopMenuPresses(&frame.menu, editing, ctrlDown(), rl.isKeyPressed);
-        const aim_mouse = mouse_light or mouse_heavy or c.guard_mouse or c.heavy_mouse or releasing_heavy;
+        const aim_mouse = mouse_light or mouse_heavy or aim_right or c.heavy_mouse or releasing_heavy;
         if (aim_mouse or releasing_guard) {
             const ray = settings.rayAt(camera, frame.pointer, size);
             if (calc.heightHit(ray.position, ray.direction, g.pos.y)) |p| {
@@ -667,6 +714,12 @@ pub const Controls = struct {
         frame = c.combine(frame, pad);
         if (g.state == .dead) frame.input.cycle_flask = false;
         return frame;
+    }
+
+    fn rightMouse(c: *Controls, down: bool, parry_pressed: bool) bool {
+        c.parry_mouse = down and (c.parry_mouse or parry_pressed);
+        c.guard_mouse = down and !c.parry_mouse;
+        return parry_pressed or c.guard_mouse;
     }
 
     fn runButton(c: *Controls, pad: *Frame, playing: bool) void {
@@ -1026,6 +1079,17 @@ test "the editor copy chord leaves panel switching to a plain key or a controlle
     try std.testing.expect(controls.combine(desktop, .{ .menu = .{ .panel = true } }).menu.panel);
 }
 
+test "shift right click aims the left strike once without starting a guard" {
+    var c = Controls{};
+    try std.testing.expect(c.rightMouse(true, true));
+    try std.testing.expect(!c.guard_mouse);
+    try std.testing.expect(!c.rightMouse(true, false));
+    try std.testing.expect(!c.guard_mouse);
+    try std.testing.expect(!c.rightMouse(false, false));
+    try std.testing.expect(c.rightMouse(true, false) and c.guard_mouse);
+    try std.testing.expect(c.rightMouse(true, false) and c.guard_mouse);
+}
+
 test "overlapping guard bindings require a full release before the next guard edge" {
     var c = Controls{};
     for ([_]struct { keyboard_or_mouse: bool, pad: bool, pressed: bool }{
@@ -1213,7 +1277,7 @@ test "controller-only menu and combat drive the selected XInput motors through i
     ui.screen = .playing;
 
     var g = @import("game_fixture.zig").duel(area);
-    g.traveler.souls = 0;
+    g.traveler.fragments = 0;
     Pad.raw.right_y = 32767;
     g.foes[0].timer = 10 * sim.tick;
     Pad.raw.left_trigger = 255;
@@ -1286,6 +1350,28 @@ test "a stick flick is spent once and only a new flick can switch after locking"
     right.input.flick_target = null;
     c.targetFlick(&right, true);
     try std.testing.expect(right.input.flick_target == null);
+}
+
+test "holding Back through dialogue and tutorial fades cannot start a sprint" {
+    var g = sim.Game{};
+    var c = Controls{};
+    g.script.active = true;
+    var press = Frame{ .dodge_down = true, .input = .{ .roll = true } };
+    c.runButton(&press, Controls.acceptsActions(&g));
+    try std.testing.expect(!c.sprint_held);
+    g.script.active = false;
+    g.script.fade = 0.5;
+    try std.testing.expect(!Controls.acceptsActions(&g));
+    g.script.fade = 0;
+    g.traveler.tips.dodge.active = true;
+    var key = hero_action.Input{ .roll = true };
+    holdToRun(&c.key_sprint, &key, true, Controls.acceptsActions(&g));
+    g.traveler.tips.dodge.active = false;
+    try std.testing.expect(Controls.acceptsActions(&g));
+    var held = Frame{ .dodge_down = true };
+    c.runButton(&held, true);
+    holdToRun(&c.key_sprint, &key, true, true);
+    try std.testing.expect(!held.input.run and !key.run);
 }
 
 test "B launches on the first tick, holds through landing and releases without another dodge" {

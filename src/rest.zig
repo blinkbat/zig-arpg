@@ -13,6 +13,7 @@ pub const sit_time: f32 = 0.9;
 pub const rise_time: f32 = 0.7;
 pub const curtain_down: f32 = 1.3;
 pub const curtain_up: f32 = 1.4;
+pub const renew_time = sit_time + curtain_down;
 pub const rise_delay: f32 = 0.45;
 pub const leave_time = curtain_down + @max(curtain_up, rise_delay + rise_time);
 pub const kindle_time: f32 = 1.6;
@@ -50,7 +51,7 @@ pub const Rest = struct {
     }
 
     pub fn listening(r: Rest) bool {
-        return r.rising == null and r.age >= sit_time + curtain_down;
+        return r.rising == null and r.age >= renew_time;
     }
 
     pub fn closeUp(r: Rest) bool {
@@ -59,7 +60,7 @@ pub const Rest = struct {
 
     pub fn view(r: Rest) ?play_camera.Portrait {
         const portrait = r.portrait orelse return null;
-        const elapsed = @max(0, r.age - sit_time - curtain_down);
+        const elapsed = @max(0, r.age - renew_time);
         return portrait.orbit(elapsed);
     }
 };
@@ -82,7 +83,7 @@ pub fn portraitOf(seat: V, foot: V, area: *arena.Arena) play_camera.Portrait {
     const sight = area.sight();
     directions: for (leans) |lean| for ([_]f32{ -1, 1 }) |flip| {
         const dir = side.scale(flip * @cos(lean)).add(ahead.scale(@sin(lean)));
-        // Scenery in the way fades, but a camera inside a hill shows nothing, so the ground limits how far back it stands.
+        // Hills limit camera distance because only scenery fades.
         var room: f32 = distance;
         if (check_ground) {
             if (!groundBelow(center, dir, nearest, eye_height - target_height, ceiling, area)) continue;
@@ -183,7 +184,7 @@ test "the crystal close-up stays above the ground and clear of a cliff beside th
 test "leaving while the arrival curtain still lifts never jumps the curtain" {
     const step = @import("driver.zig").frame_dt;
     for ([_]f32{ 0.1, 0.5, 0.9 }) |share| {
-        const lifted = sit_time + curtain_down + share * curtain_up;
+        const lifted = renew_time + share * curtain_up;
         var rest = Rest{ .crystal = 0, .age = lifted, .from = .zero(), .seat = .zero(), .face_from = .zero(), .face_to = .zero() };
         var last = rest.curtain();
         try std.testing.expect(last > 0 and last < 1);

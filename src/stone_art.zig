@@ -41,7 +41,7 @@ pub fn variationSample(seed: u64) [2]u8 {
     return .{ @truncate(seed >> 8), @truncate(seed >> 16) };
 }
 
-// Negative U tags stone: the fraction carries the fog point, one cell inside the face, and whole steps the variation sample.
+// Negative U tags stone. Fractions encode fog one cell inside, whole steps encode variation.
 pub const stone_uv_step: f32 = 2;
 
 pub fn stoneFogInset(box: arena.Block) rl.Vector2 {
@@ -320,7 +320,7 @@ pub fn solidVertex(p: V, c: Color, box: arena.Block, sample: [2]u8, fitting: war
     return .{ .p = p, .c = .{ .r = c.r, .g = c.g, .b = c.b, .a = fitting.solidAlpha(part) }, .uv = stoneUV(p.x, p.z, box, sample) };
 }
 
-// Split a face around a hairline fracture so it stays flush with the stone at any distance.
+// Split the face itself to keep the fracture flush.
 pub fn fissure(s: anytype, tip: V, left: V, right: V, pigment: Color) [2]V {
     const mix = rl.math.vector3Lerp;
     const mouth = mix(left, right, 0.37);

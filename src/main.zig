@@ -1,7 +1,6 @@
 const std = @import("std");
 const dialogue = @import("dialog_view.zig");
 const rl = @import("raylib");
-const calc = @import("calc.zig");
 const controls = @import("controls.zig");
 const hud = @import("hud.zig");
 const lighting = @import("lighting.zig");
@@ -33,23 +32,6 @@ const save_slots = @import("save_slots.zig");
 const warp_view = @import("warp_view.zig");
 const sim = @import("game.zig");
 const Travel = @import("cave_travel.zig").Travel;
-
-const SaveNotice = struct {
-    slot: save_slots.Slot,
-    failed: bool = false,
-    age: f32 = 0,
-
-    const duration = 2.6;
-
-    fn draw(n: SaveNotice, font: rl.Font) void {
-        const fade = hud.ui_fade;
-        const alpha = calc.window(n.age, 0, fade, duration - fade, duration);
-        if (alpha == 0) return;
-        var buffer: [32]u8 = undefined;
-        const label = std.fmt.bufPrintZ(&buffer, "{s} slot {d}", .{ if (n.failed) "Could not save to" else "Saved to", n.slot.number() }) catch unreachable;
-        hud.drawNotice(font, label, 0.73, 24, 0, hud.ivory.fade(alpha));
-    }
-};
 
 const Adventure = struct {
     name: world.Name = .{},
@@ -140,7 +122,7 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
 }
 
 const Options = struct {
-    const Mode = enum { play, shot, bench, ground_examples };
+    const Mode = enum { play, shot, shot_ui, check_render, bench, ground_examples };
 
     mode: Mode = .play,
     map_path: ?[]const u8 = null,
@@ -221,6 +203,8 @@ pub fn main() !void {
         .bench => return bench.run(&renderer, &viewer, font, looks, area, map_path),
         .ground_examples => return shot_ground.captureGroundExamples(&renderer, &viewer, font, looks, area),
         .shot => return shot.run(&renderer, &viewer, font, looks, area),
+        .check_render => return shot.checkRender(&renderer, area),
+        .shot_ui => return shot.runUI(&renderer, &viewer, font, looks, area),
     }
     rl.setExitKey(.null);
     rl.setWindowMinSize(@intFromFloat(menu.min_window.x), @intFromFloat(menu.min_window.y));
@@ -259,7 +243,7 @@ const App = struct {
     active_name: world.Name,
     active_slot: ?save_slots.ActiveSlot = null,
     play_time_ns: u64 = 0,
-    save_notice: ?SaveNotice = null,
+    save_notice: hud.SaveNotice = .{},
     pending_save: ?save_slots.Checkpoint = null,
     phase: f32 = step.new_game_phase,
     g: sim.Game,
@@ -325,7 +309,11 @@ const App = struct {
         if (toggle_fullscreen) rl.toggleBorderlessWindowed();
         app.passTime(focused);
         const size = render_target.windowPixels();
-        var frame = app.pad.read(app.dt, app.padGame(), cameraFor(app.padGame()), filmFor(app.padGame(), &app.ui.filter), size, (app.ui.screen == .playing or app.playtesting()) and focused, app.ui.screen == .map and !app.playtesting());
+        const in_game = if (app.playtesting())
+            app.session.character == null and app.session.panel.prompt == null and !app.session.travel.busy()
+        else
+            app.ui.screen == .playing and !app.travel.busy();
+        var frame = app.pad.read(app.dt, app.padGame(), cameraFor(app.padGame()), filmFor(app.padGame(), &app.ui.filter), size, in_game and focused, app.ui.screen == .map and !app.playtesting());
         if (toggle_fullscreen) frame.menu.confirm = false;
         if (app.ui.screen == .map and !toggle_fullscreen and focused) {
             const leave = app.session.update(app.renderer, app.store, &app.ui.looks, app.viewer, size, app.dt, frame, &app.ui.filter, app.area) catch |err| app.session.survive(err);
@@ -394,10 +382,7 @@ const App = struct {
         }
         app.dt = std.math.clamp(elapsed, 0, step.max_frame_dt);
         const notice_dt = @max(0, elapsed);
-        if (app.save_notice) |*notice| {
-            notice.age += notice_dt;
-            if (notice.age >= SaveNotice.duration) app.save_notice = null;
-        }
+        app.save_notice.advance(notice_dt);
         if (app.was_focused and !focused and app.ui.screen == .map and !app.playtesting()) {
             app.session.loseFocus(app.renderer, app.dt, app.area) catch |err| {
                 _ = app.session.survive(err);
@@ -423,16 +408,16 @@ const App = struct {
 
     fn heldByModal(app: *App, frame: controls.Frame, size: rl.Vector2, allow_wake_press: bool) bool {
         return app.travel.step(&app.g, app.dt, app.phase, app.map, app.rootName(), app.maps, app.renderer, app.area) or
-            (app.ui.screen == .playing and !app.g.atCrystal() and play_view.advanceModal(&app.g, app.activeMap(), frame, size, app.dt, allow_wake_press, true, app.area));
+            (app.ui.screen == .playing and play_view.advanceModal(&app.g, app.activeMap(), frame, size, app.dt, allow_wake_press, true, app.area));
     }
 
-    // Returns whether the game keeps running.
     fn updateScreen(app: *App, frame: controls.Frame, size: rl.Vector2) !bool {
         switch (app.ui.screen) {
             .warp => app.updateWarp(frame, size),
             .character => app.updateCharacter(frame, size),
             else => {
                 if (!app.ui.openCrystal(&app.g) and app.ui.update(frame.menu, app.pad.using_pad, frame.pointer, size, app.dt)) return false;
+                if (app.ui.screen == .warp) app.openWarp();
                 if (app.ui.to_title) {
                     app.ui.to_title = false;
                     try app.returnToTitle();
@@ -452,13 +437,16 @@ const App = struct {
         return true;
     }
 
-    fn updateWarp(app: *App, frame: controls.Frame, size: rl.Vector2) void {
-        if (app.warp == null) app.warp = warp_view.Warp.open(app.travel.name(app.rootName()), app.mapName(), app.activeMap(), app.area.groundMap(), .{ app.g.pos.x, app.g.pos.z }, app.maps, app.pad.using_pad) catch |err| none: {
+    fn openWarp(app: *App) void {
+        app.warp = warp_view.Warp.open(app.travel.name(app.rootName()), app.mapName(), app.activeMap(), app.area.groundMap(), .{ app.g.pos.x, app.g.pos.z }, app.maps, app.pad.using_pad) catch |err| {
             std.log.warn("warp map could not open ({s})", .{@errorName(err)});
             app.ui.screen = .debug;
-            break :none null;
+            return;
         };
-        const w = if (app.warp) |*open| open else return;
+    }
+
+    fn updateWarp(app: *App, frame: controls.Frame, size: rl.Vector2) void {
+        const w = &app.warp.?;
         const action = w.update(frame, size, app.dt) orelse return;
         switch (action) {
             .back => app.ui.screen = .debug,
@@ -504,7 +492,7 @@ const App = struct {
         }
         app.active_slot = launch.activeSlot();
         app.play_time_ns = (if (checkpoint) |*saved| saved.play_seconds orelse 0 else 0) *| std.time.ns_per_s;
-        app.save_notice = null;
+        app.save_notice = .{};
         app.ui.screen = .playing;
     }
 
@@ -531,7 +519,7 @@ const App = struct {
         app.ui.selected = .start;
         app.travel.deinit();
         app.active_slot = null;
-        app.save_notice = null;
+        app.save_notice = .{};
         app.phase = step.new_game_phase;
         step.restart(&app.g, app.phase, app.area);
     }
@@ -548,7 +536,7 @@ const App = struct {
 
     fn saveFailed(app: *App, err: anyerror) void {
         std.log.warn("Cannot save checkpoint ({s})", .{@errorName(err)});
-        app.save_notice = .{ .slot = app.active_slot.?.slot, .failed = true };
+        app.save_notice = .{ .failed_slot = app.active_slot.?.slot.number(), .age = 0 };
     }
 
     fn publishCheckpoint(app: *App) void {
@@ -562,15 +550,14 @@ const App = struct {
         const status = &app.ui.slots[@intFromEnum(slot)];
         status.deinit();
         status.* = .{ .ready = state.menuSummary(null) };
-        app.save_notice = .{ .slot = slot };
+        app.save_notice.saved();
     }
 
     fn drawFrame(app: *App) !void {
         rl.beginDrawing();
         defer rl.endDrawing();
         defer frame_watch.lap(.overlay);
-        const fade_step = app.dt / hud.ui_fade;
-        app.coordinate_alpha = calc.approach(app.coordinate_alpha, if (app.ui.debug_options.contains(.coordinates)) 1 else 0, fade_step, fade_step);
+        app.coordinate_alpha = hud.fadeToward(app.coordinate_alpha, app.ui.debug_options.contains(.coordinates), app.dt / hud.ui_fade);
         switch (app.ui.screen) {
             .map => {
                 app.drawEditor();
@@ -578,7 +565,7 @@ const App = struct {
             },
             .warp => {
                 rl.clearBackground(.black);
-                if (app.warp) |*w| w.draw(app.font, app.pad.using_pad);
+                app.warp.?.draw(app.font, app.pad.using_pad);
                 app.frozen = null;
             },
             else => try app.drawGame(),
@@ -624,7 +611,7 @@ const App = struct {
             if (g.script.title) |title| try hud.drawAreaTitle(app.font, title, &app.renderer.menu_title, menu.pause_panel_right);
         }
         if (screen == .playing or screen == .character) {
-            if (app.save_notice) |notice| notice.draw(app.font);
+            app.save_notice.draw(app.font, g, &app.ui);
         }
     }
 };
@@ -645,8 +632,28 @@ fn displayName(root_name: []const u8, map_path: ?[]const u8) []const u8 {
     return if (root_name.len == 0 and map_path != null) std.fs.path.stem(map_path.?) else root_name;
 }
 
+test "fixed storage stays within the memory budgets" {
+    const mib = 1024 * 1024;
+    inline for (.{
+        .{ App, 20 * mib },
+        .{ EditorSession, 16 * mib },
+        .{ sim.Game, 3 * mib },
+        .{ arena.Arena, 48 * mib },
+        .{ lighting.Renderer, 2 * mib },
+        .{ save_slots.Checkpoint, 320 * 1024 },
+    }) |budget| {
+        const T, const limit = budget;
+        if (@sizeOf(T) > limit) {
+            std.debug.print("{s} uses {d} bytes of {d} allowed\n", .{ @typeName(T), @sizeOf(T), limit });
+            return error.StorageBudgetExceeded;
+        }
+    }
+}
+
 test {
     _ = map_files;
+    _ = @import("targeting.zig");
+    _ = @import("interaction.zig");
     _ = @import("hero_action.zig");
     _ = @import("arc.zig");
     _ = @import("ailments.zig");
@@ -660,6 +667,7 @@ test {
     _ = @import("figure_pose.zig");
     _ = @import("effects_art.zig");
     _ = @import("foe_layers.zig");
+    _ = @import("combat.zig");
     _ = @import("foe_ai.zig");
     _ = @import("lighting_map.zig");
     _ = @import("editor_overlay.zig");
@@ -675,6 +683,8 @@ test {
     _ = @import("saved_slots.zig");
     _ = @import("save_preview.zig");
     _ = @import("character_view.zig");
+    _ = @import("command_row.zig");
+    _ = @import("equipment_view.zig");
     _ = @import("ground_art.zig");
     _ = @import("bird.zig");
     _ = @import("firefly.zig");
@@ -689,7 +699,7 @@ test {
     _ = @import("bridge.zig");
     _ = @import("cave.zig");
     _ = @import("cave_travel.zig");
-    _ = @import("soul_bud.zig");
+    _ = @import("crystalline_bud.zig");
     _ = @import("crystal.zig");
     _ = @import("fx.zig");
     _ = @import("generation.zig");
@@ -751,6 +761,8 @@ test {
     _ = @import("workers.zig");
     _ = @import("frame_watch.zig");
     _ = @import("bench.zig");
+    _ = shot;
+    _ = @import("shot_scene.zig");
     _ = @import("canvas.zig");
     _ = @import("arena_buckets.zig");
     _ = dialogue;

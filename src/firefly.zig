@@ -2,7 +2,6 @@ const std = @import("std");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const ground_art = @import("ground_art.zig");
-const OrthoProjection = @import("render_target.zig").OrthoProjection;
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
@@ -19,6 +18,14 @@ pub const light_power = 0.20;
 pub const light_color = [3]f32{ 0.75, 1.0, 0.34 };
 pub const flight_radius = 1.3;
 pub const flight_height = 0.55;
+const altitude_range = [2]f32{ 0.37, 0.68 };
+const bob: f32 = 0.16;
+
+fn flightReach(extent: f32) f32 {
+    const vertical = @max(flight_height - altitude_range[0], altitude_range[1] - flight_height) + bob;
+    return @sqrt(extent * extent + vertical * vertical);
+}
+
 const preview_floor: f32 = 0.22;
 const glow_color = rl.Color{ .r = 234, .g = 255, .b = 147, .a = 255 };
 pub const Flies = std.BoundedArray(rl.Vector4, capacity);
@@ -34,7 +41,7 @@ const Fly = struct {
         return .{
             .phase = v(calc.between(random, 0, std.math.tau), calc.between(random, 0, std.math.tau), calc.between(random, 0, std.math.tau)),
             .speed = v(calc.between(random, 0.28, 0.59), calc.between(random, 0.44, 0.82), calc.between(random, 0.28, 0.59)),
-            .altitude = calc.between(random, 0.37, 0.68),
+            .altitude = calc.between(random, altitude_range[0], altitude_range[1]),
             .period = calc.between(random, 3.6, 6.2),
             .blink = random.float(f32),
         };
@@ -44,7 +51,7 @@ const Fly = struct {
         const a = f.phase.add(f.speed.scale(time));
         return group.pos.add(v(
             group.scale * (0.68 * @sin(a.x) + 0.23 * @sin(a.z + a.y)),
-            f.altitude + 0.16 * @sin(a.y),
+            f.altitude + bob * @sin(a.y),
             group.scale * (0.68 * @sin(a.z) + 0.23 * @cos(a.x - a.y)),
         ));
     }
@@ -73,7 +80,7 @@ pub fn gather(groups: []const arena.FireflyGroup, observer: ?Observer, time: f32
     for (groups) |group| {
         const active = if (observer_eye != null) group.time.weight(hour) else 1;
         const extent = flight_radius * group.scale;
-        if (active == 0 or !view.seesSphere(group.pos.add(v(0, flight_height, 0)), extent + light_radius)) continue;
+        if (active == 0 or !view.seesSphere(group.pos.add(v(0, flight_height, 0)), flightReach(extent) + light_radius)) continue;
         if (observer_eye) |pos| {
             const limit = far + extent;
             if (calc.distSquaredXZ(pos, group.pos) >= limit * limit) continue;
@@ -85,7 +92,7 @@ pub fn gather(groups: []const arena.FireflyGroup, observer: ?Observer, time: f32
             const edge = floor.edgeFade(at.x, at.z);
             if (edge == 0) continue;
             if (observer_eye) |pos| {
-                const distance = 1 - calc.ease(@sqrt(calc.distSquaredXZ(pos, at)), near, far);
+                const distance = 1 - calc.ease(calc.distXZ(pos, at), near, far);
                 if (distance == 0 or !ground.overlooks(.{ pos.x, pos.z }, .{ at.x, at.z }, pos.y)) continue;
                 const clearance = calc.ease(at.y - (arena.floor_y + area.flightFloor(at)), 0.02, 0.23);
                 if (clearance == 0) continue;
@@ -147,12 +154,23 @@ test "firefly pulses fade in and out independently of smooth local flight" {
     try std.testing.expect(moved > 0.7);
 }
 
+test "small firefly groups retain the full vertical flight at the screen edge" {
+    const group = arena.FireflyGroup{ .pos = v(0, 0, 0), .scale = 0.2 };
+    var prng = std.Random.DefaultPrng.init(17);
+    var fly = Fly.init(prng.random());
+    fly.altitude = altitude_range[0];
+    fly.phase.y = -std.math.pi / 2.0;
+    const distance = fly.position(group, 0).distance(v(0, flight_height, 0));
+    try std.testing.expect(distance > flight_radius * group.scale);
+    try std.testing.expect(distance <= flightReach(flight_radius * group.scale));
+}
+
 test "a bank outside the screen keeps its firefly light in visible water" {
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.load(&.{});
     const groups = [_]arena.FireflyGroup{ .{ .pos = v(0, 3.2, 0) }, .{ .pos = v(6, 3.2, 0) } };
-    const screen = OrthoProjection.init(rl.math.matrixOrtho(-2, 2, -5, 0.5, -10, 10));
+    const screen = @import("grove.zig").View{ .ortho = .init(rl.math.matrixOrtho(-2, 2, -5, 0.5, -10, 10)) };
     const direct = gather(&groups, null, 0, 0, area, .{ .screen = &screen });
     try std.testing.expectEqual(@as(usize, 0), direct.len);
     var water = ground_art.VisibleWater{};

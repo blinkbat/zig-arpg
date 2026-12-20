@@ -7,9 +7,7 @@ const hero_view = @import("hero_view.zig");
 const wardrobe = @import("wardrobe.zig");
 const gen = @import("generation.zig");
 const editor = @import("editor.zig");
-const editor_input = @import("editor_input.zig");
 const MenuInput = controls.MenuInput;
-const bindings = controls.bindings;
 const Pattern = wardrobe.Pattern;
 const Part = wardrobe.Part;
 const Slider = wardrobe.Slider;
@@ -41,6 +39,7 @@ pub const Panel = enum {
 
     fn available(part: Part) []const Panel {
         if (part.colorOnly()) return &.{.color};
+        if (part.fogDoor()) return &.{ .color, .texture };
         if (part.varied()) return &.{ .color, .texture, .finish, .variation };
         return if (part.layered()) &.{ .color, .texture, .finish, .strata } else &.{ .color, .texture, .finish };
     }
@@ -89,7 +88,6 @@ fn variationHeading(model: Model) ?[:0]const u8 {
             .tablecap => "Across tablecaps",
             .snag => "Across snags",
             .ruins => "Across ruins",
-            .fog_door => "Across fog doors",
             .brazier => "Across braziers",
             .tree => "Across trees",
             .trunk_bridge, .snag_bridge => "Across bridges",
@@ -146,7 +144,6 @@ const variation_group = SliderGroup{ .sliders = &wardrobe.variation_sliders, .fi
 const chips_heading_y = variation_group.end() + 16;
 const strata_group = SliderGroup{ .sliders = &wardrobe.strata_sliders, .first = variation_group.first, .pitch = variation_group.pitch };
 
-// The Generator tab follows the parts only in the viewer; on the map each object's generator is on the Object tab.
 fn tabCount(model: Model, isolated: bool) usize {
     return model.parts().len + @intFromBool(isolated and model.generator() != null);
 }
@@ -173,7 +170,6 @@ pub fn partButton(view: hud.View, model: Model, isolated: bool, index: usize) rl
 const most_tabs = 6;
 const list_gap = 4;
 
-// A model with more parts than fit in a strip of tabs steps through them in one row.
 fn listed(model: Model) bool {
     return model.parts().len > most_tabs;
 }
@@ -251,7 +247,7 @@ fn resetButton(view: hud.View) rl.Rectangle {
 }
 
 pub fn previewAction(view: hud.View) rl.Rectangle {
-    return rl.Rectangle.init(inspectorX(view) - 260, ui.footerY(view), 240, ui.footer_button_height);
+    return rl.Rectangle.init(inspectorX(view) - 260, ui.commandBar(view).y - ui.footer_button_height - 8, 240, ui.footer_button_height);
 }
 
 fn ownMark(x: f32, y: f32, height: f32) void {
@@ -278,7 +274,7 @@ pub const Look = struct {
     orbit_pointer: ?rl.Vector2 = null,
     clip: Clip = .idle,
     isolated: bool = false,
-    tailor_gesture: ?u32 = null,
+    tailor_gesture: editor.GestureClaim = .{},
 
     pub fn cancelInteraction(l: *Look) void {
         l.orbit_pointer = null;
@@ -331,7 +327,7 @@ pub const Look = struct {
 
     const PreviewAction = enum { clip, leaf_spray };
 
-    fn previewActionOf(l: *const Look) ?PreviewAction {
+    pub fn previewActionOf(l: *const Look) ?PreviewAction {
         if (!l.isolated) return null;
         if (l.model == .hero) return .clip;
         return if (l.generating and l.model == .tree) .leaf_spray else null;
@@ -480,7 +476,7 @@ pub const Look = struct {
         return null;
     }
 
-    fn wearer(l: *const Look, e: *const editor.Editor) ?world.Placement {
+    pub fn wearer(l: *const Look, e: *const editor.Editor) ?world.Placement {
         const p = e.firstPlacement() orelse return null;
         return if (editor.Editor.tailoredAs(p.kind, l.model)) p else null;
     }
@@ -506,9 +502,7 @@ pub const Look = struct {
     }
 
     pub fn settle(l: *Look, e: *editor.Editor) !void {
-        const serial = l.tailor_gesture orelse return;
-        try e.endGestureOf(serial);
-        l.tailor_gesture = null;
+        try l.tailor_gesture.end(e);
     }
 
     fn editObject(l: *Look, e: *editor.Editor, defaults: Looks, input: MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !void {
@@ -524,15 +518,12 @@ pub const Look = struct {
         }
         const worn = p.tailoring.over(defaults, l.model);
         const edit = l.materialEdit(worn, input, mouse, view, dt) orelse return;
-        const own = if (l.tailor_gesture) |serial| e.continuesGesture(serial) else false;
-        if (!own) {
-            if (e.openGesture()) |open| if (l.tailor_gesture != open) return;
-            try e.beginGesture();
+        if (!l.tailor_gesture.holds(e)) {
+            if (l.tailor_gesture.foreign(e)) return;
+            try l.tailor_gesture.begin(e);
         }
-        if (try e.tailor(l.slot, wardrobe.materialOf(defaults, l.slot), edit)) {
-            l.tailor_gesture = e.openGesture();
-        } else {
-            l.tailor_gesture = null;
+        if (!try e.tailor(l.slot, wardrobe.materialOf(defaults, l.slot), edit)) {
+            l.tailor_gesture = .{};
             l.cancelInteraction();
         }
     }
@@ -556,18 +547,12 @@ pub const Look = struct {
         }
     }
 
-    fn drawFooter(font: rl.Font, view: hud.View, label: [:0]const u8, hint: [:0]const u8) void {
+    fn drawFooter(font: rl.Font, view: hud.View, label: [:0]const u8) void {
         const box = defaultsButton(view);
         const size = if (hud.width(font, label, Size.button, 0) + 16 <= box.width) Size.button else Size.small;
         button(font, box, label, ui.accent, size);
         const ix = inspectorX(view);
         hud.rule(ix, footerRuleY(view), ix + inspector_w, rule);
-        text(font, hint, ix, footerRuleY(view) + footer_gap, Size.caption, moss_ink);
-    }
-
-    fn drawBackFooter(font: rl.Font, view: hud.View, pad: bool) void {
-        const hint = if (pad) comptime bindings.back.hint(true) ++ " Back" else comptime editor_input.Key.isolate.hint() ++ " / " ++ bindings.back.hint(false) ++ " Back";
-        drawFooter(font, view, "Back to the map", hint);
     }
 
     fn drawItem(l: *const Look, font: rl.Font, view: hud.View) bool {
@@ -585,7 +570,7 @@ pub const Look = struct {
         if (l.drawItem(font, view)) return;
         hover.offer(defaultsButton(view), "Preview this model alone and edit its shared appearance across all maps.");
         var label_buf: [64]u8 = undefined;
-        drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, comptime editor_input.Key.isolate.hint() ++ " also opens the defaults");
+        drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable);
         const p = l.wearer(e) orelse {
             heading(font, ix, "Own look", l.model.name());
             const hint: [2][:0]const u8 = if (l.model.tailored())
@@ -613,8 +598,8 @@ pub const Look = struct {
         }
     }
 
-    pub fn draw(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, pad: bool, hover: *Hover) void {
-        if (l.drawItem(font, view)) return drawBackFooter(font, view, pad);
+    pub fn draw(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
+        if (l.drawItem(font, view)) return drawFooter(font, view, "Back to the map");
         l.drawParts(draft, font, view, true, hover);
         const ix = inspectorX(view);
         var title_buf: [48]u8 = undefined;
@@ -622,7 +607,7 @@ pub const Look = struct {
         var caption_buf: [48]u8 = undefined;
         heading(font, ix, std.fmt.bufPrintZ(&caption_buf, "{s} defaults", .{l.model.name()}) catch unreachable, title);
         if (l.generating) l.drawGenerator(draft, font, view, hover) else l.drawMaterial(draft, font, view, .{}, hover);
-        drawBackFooter(font, view, pad);
+        drawFooter(font, view, "Back to the map");
         if (l.previewActionOf()) |action| {
             if (action == .clip) hover.offer(previewAction(view), "Cycle through the hero’s animations in this preview.");
             var buf: [64]u8 = undefined;
@@ -630,7 +615,7 @@ pub const Look = struct {
                 .clip => l.clip.name(),
                 .leaf_spray => if (l.shoot_detail) "View whole tree" else "Inspect leaf spray",
             };
-            const label = std.fmt.bufPrintZ(&buf, "{s}   {s}  >", .{ bindings.confirm.hint(pad), name }) catch unreachable;
+            const label = std.fmt.bufPrintZ(&buf, "{s}  >", .{name}) catch unreachable;
             button(font, previewAction(view), label, ui.tileColors(true), Size.button);
         }
     }
@@ -807,9 +792,24 @@ test "the Look tab edits the selected part and generator rows of the draft only"
     try testing.expect(!draft.generators.matches((Looks{}).generators, .tree));
 }
 
+test "fog door tabs cycle between color and texture in both states" {
+    var look = Look{};
+    look.selectModel(.fog_door);
+    var draft = Looks{};
+    const view = ui.view(hud.View.reference);
+    for (Model.fog_door.parts()) |part| {
+        try testing.expectEqual(part, look.slot);
+        for ([_]Panel{ .texture, .color }) |panel| {
+            look.update(&draft, .{ .panel = true }, v2(0, 0), view, 0);
+            try testing.expectEqual(panel, look.panel);
+        }
+        look.update(&draft, .{ .part = true }, v2(0, 0), view, 0);
+    }
+}
+
 test "color-only parts ignore the pattern shortcut" {
     var look = Look{};
-    look.selectModel(.soul_bud);
+    look.selectModel(.crystalline_bud);
     look.selectSlot(.bud_crystal);
     var draft = Looks{};
     look.update(&draft, .{ .pattern = true }, v2(0, 0), ui.view(hud.View.reference), 0);

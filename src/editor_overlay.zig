@@ -65,7 +65,7 @@ pub const Outlines = struct {
             .selection = .{
                 .revision = e.sceneRevision().geometry,
                 .ids = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selection.items)),
-                .cells = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selected_cells.items)),
+                .cells = e.selected_cells_hash,
                 .areas_revision = if (e.armed == .area_border) e.history.map_revision else null,
             },
             .hover = hover,
@@ -85,7 +85,7 @@ pub const Outlines = struct {
             o.selection_builds += 1;
             for (e.map.placements.items) |*p| {
                 if (p.kind == .location and !e.selected(p.id)) try o.outline(e, p.*, null, ui.water_blue);
-                if (p.kind.bridge() or p.kind == .iron_gate or p.roll_to != null) {
+                if (p.kind.has(.fell_from_far) or p.kind == .iron_gate or p.roll_to != null) {
                     try o.direction(e, p.*, bridgeSpan(e, p.*, bridges), if (e.selected(p.id)) ui.chosen else ui.water_blue);
                 }
             }
@@ -132,6 +132,7 @@ pub const Outlines = struct {
 
     fn direction(o: *Outlines, e: *const editor.Editor, p: Placement, bridge: ?Span, color: rl.Color) !void {
         if (bridge) |span| {
+            if (!p.kind.has(.fell_from_far)) return;
             const lift = v(0, arena.floor_y + 0.065, 0);
             const from = span.deck(0, 0.08).add(lift);
             const to = span.deck(0, @min(0.46, 0.08 + 1.6 / span.run)).add(lift);
@@ -163,16 +164,19 @@ pub const Outlines = struct {
         if (bridge) |span| {
             const shade = if (span.usable) color else ui.refused;
             const lift = v(0, arena.floor_y + 0.035, 0);
-            const a = span.deck(-span.widthAt(0), 0).add(lift);
-            const b = span.deck(span.widthAt(0), 0).add(lift);
-            const c = span.deck(span.widthAt(1), 1).add(lift);
-            const d = span.deck(-span.widthAt(1), 1).add(lift);
-            try o.segments.appendSlice(gpa, &.{
-                .{ .a = a, .b = b, .color = shade },
-                .{ .a = b, .b = c, .color = shade },
-                .{ .a = c, .b = d, .color = shade },
-                .{ .a = d, .b = a, .color = shade },
+            for ([_]f32{ 0, 1 }) |t| try o.segments.append(gpa, .{
+                .a = span.deck(-span.widthAt(t), t).add(lift),
+                .b = span.deck(span.widthAt(t), t).add(lift),
+                .color = shade,
             });
+            for (0..span.pieces()) |i| {
+                const a, const b = span.section(i) orelse continue;
+                for ([_]f32{ -1, 1 }) |side| try o.segments.append(gpa, .{
+                    .a = span.deck(side * span.widthAt(a), a).add(lift),
+                    .b = span.deck(side * span.widthAt(b), b).add(lift),
+                    .color = shade,
+                });
+            }
             return;
         }
         const out = Listed{ .segments = &o.segments, .color = color };
@@ -180,7 +184,7 @@ pub const Outlines = struct {
         if (footprint.len == 0) return eachSide(&unit_circle, Flat{ .center = e.overlayPoint(p.x, p.z), .radius = @max(0.35, e.bound(p).radius * 0.45) }, out);
         for (footprint.shapes[0..footprint.len]) |shape| switch (shape) {
             .circle => |c| try eachSide(&unit_circle, Flat{ .center = e.overlayPoint(c.x, c.z), .radius = c.r }, out),
-            .box => |b| try eachSide(&[_]rl.Vector2{ b.world(-b.w, -b.d), b.world(b.w, -b.d), b.world(b.w, b.d), b.world(-b.w, b.d) }, Overlay{ .e = e }, out),
+            .box => |b| try eachSide(&b.corners(), Overlay{ .e = e }, out),
         };
     }
 

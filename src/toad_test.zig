@@ -264,7 +264,7 @@ test "Toad catches a roll at launch but a roll near the peak escapes the dive" {
             g.update(.{}, y.area);
         }
         try expect(f.pos.y > 0 and f.state == .windup and g.target == 0);
-        if (lead <= 0.53) try expect(f.pos.y > 2 and @import("targeting.zig").lockElevation(g) > 0.2);
+        if (lead <= 0.53) try expect(f.pos.y > 2 and g.lockElevation() > 0.2);
         const at = f.pos;
         g.update(.{ .roll = true, .move = v(1, 0, 0) }, y.area);
         try expect(g.current.action == .roll);
@@ -376,13 +376,13 @@ test "Toad needs sustained exposure in front before three distinct, parryable sl
     defer y.close();
     const g = &y.g;
     const f = y.begin(.lash, 1.85);
-    f.finishWindup(f.attack());
+    f.finishWindup();
     for (0..game.ticksOf(0.4)) |_| g.advanceFoe(f, y.area);
     try expect(ai.choose(f, g.pos, 1.85, y.area) != foes.toadIndex(.slaps));
     ai.watchFront(f, v(2, 0, 0), y.area);
     try expect(f.front_time == 0);
     _ = y.begin(.lash, 1.85);
-    f.finishWindup(f.attack());
+    f.finishWindup();
     while (f.state == .recover) g.advanceFoe(f, y.area);
     g.advanceFoe(f, y.area);
     try expect(f.state == .windup and f.toadMove() == .slaps);

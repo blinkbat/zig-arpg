@@ -2,6 +2,20 @@ const std = @import("std");
 
 pub const slots = 512;
 
+pub const AI = enum {
+    idle_junkyard_dog,
+    idle,
+    idle_neutral,
+
+    pub fn label(ai: AI) [:0]const u8 {
+        return switch (ai) {
+            .idle_junkyard_dog => "Idle junkyard dog",
+            .idle => "Idle",
+            .idle_neutral => "Idle neutral",
+        };
+    }
+};
+
 pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad };
 
 comptime {
@@ -40,6 +54,14 @@ pub const Kind = enum {
     mother_lantern,
     larva,
     great_twinned_toad,
+
+    pub fn defaultAI(kind: Kind) AI {
+        return switch (kind) {
+            .twinned_centipede, .mother_lantern => .idle,
+            .great_twinned_toad => .idle_neutral,
+            else => .idle_junkyard_dog,
+        };
+    }
 
     pub fn canPlace(kind: Kind) bool {
         return kind != .slime_half and kind != .slime_quarter;

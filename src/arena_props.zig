@@ -42,13 +42,15 @@ const brazier_taper = (brazier_radius - brazier_base_radius) / (brazier_lip_y - 
 pub fn brazierRadiusAt(y: f32) f32 {
     return brazier_base_radius + (y - floor_y) * brazier_taper;
 }
-pub const BoulderState = struct { id: u32, age: ?f32, cracks: u8 = 0, crack_age: f32 = 0, crack_fitting: wardrobe.Fitting = .{} };
+const CrackSource = @import("lantern_hazards.zig").Source;
+pub const BoulderState = struct { id: u32, age: ?f32, cracks: u8 = 0, crack_age: f32 = 0, crack_source: CrackSource = .{}, mending: bool = false };
 pub const Spawn = struct {
     kind: FoeKind,
     pos: V,
     yaw: f32 = 0,
     fitting: wardrobe.Fitting = .{},
     time: world.SpawnTime = .always,
+    ai: ?foes.AI = null,
     toad: @import("great_twinned_toad.zig").Build = .{},
 };
 
@@ -269,12 +271,12 @@ pub const Brazier = struct {
     }
 };
 
-// What a walking body stands on, and so which solids below its feet it walks past.
+// Support surface for deciding which solids pass below the feet.
 pub const Stance = struct {
     deck: ?f32 = null,
     on: ?struct { ground: *const terrain.Ground, at: V } = null,
 
-    // A solid on the body's own slope still blocks it. One at the foot of a ledge meets only the body down there.
+    // Solids on the same slope still block. A ledge separates bodies from solids below.
     pub fn meets(s: Stance, top: f32, x: f32, z: f32) bool {
         if (s.deck) |height| return top > floor_y + height;
         const on = s.on orelse return true;
@@ -420,7 +422,8 @@ pub const DropBoulder = struct {
     brittle: u8 = 0,
     cracks: u8 = 0,
     crack_age: f32 = 0,
-    crack_fitting: wardrobe.Fitting = .{},
+    crack_source: CrackSource = .{},
+    mending: bool = false,
     presence: f32 = 1,
 
     const Roll = struct { from: V, lift: f32, delay: f32 };
@@ -493,30 +496,32 @@ pub const DropBoulder = struct {
         return b.landed() and !b.broken();
     }
 
-    pub fn crack(b: *DropBoulder, fitting: wardrobe.Fitting) Breakage {
+    pub fn crack(b: *DropBoulder, source: CrackSource) Breakage {
         if (b.brittle == 0 or !b.stands()) return .none;
         b.cracks += 1;
         b.crack_age = 0;
-        b.crack_fitting = fitting;
+        b.crack_source = source;
         return if (b.broken()) .broke else .cracked;
     }
 
     pub fn mend(b: *DropBoulder) void {
         b.cracks = 0;
         b.crack_age = 0;
-        b.crack_fitting = .{};
+        b.crack_source = .{};
+        b.mending = false;
     }
 
     pub fn state(b: *const DropBoulder) ?BoulderState {
         if (b.age == null and b.cracks == 0) return null;
-        return .{ .id = b.id, .age = b.age, .cracks = b.cracks, .crack_age = b.crack_age, .crack_fitting = b.crack_fitting };
+        return .{ .id = b.id, .age = b.age, .cracks = b.cracks, .crack_age = b.crack_age, .crack_source = b.crack_source, .mending = b.mending };
     }
 
     pub fn restore(b: *DropBoulder, saved: BoulderState) void {
         b.age = saved.age;
         b.cracks = saved.cracks;
         b.crack_age = saved.crack_age;
-        b.crack_fitting = saved.crack_fitting;
+        b.crack_source = saved.crack_source;
+        b.mending = saved.mending;
         b.presence = if (b.broken()) 0 else 1;
     }
 
@@ -525,7 +530,6 @@ pub const DropBoulder = struct {
         b.presence = calc.approach(b.presence, if (b.broken()) 0 else 1, dt / crumble_time, dt / mend_time);
     }
 
-    // A cracked rock jolts and stays leaning. A broken one slumps as it goes.
     pub fn pose(b: *const DropBoulder, ground: *const terrain.Ground) Pose {
         var motion = b.fallen(ground);
         if (b.cracks == 0) return motion;
@@ -686,7 +690,7 @@ pub fn treeAtLift(raw: world.Placement, lift: f32) Tree {
 
 pub const foeKind = world.Kind.spawnKind;
 
-// Where a seated placement stands: its lift already includes the ground's rise.
+// Seated lift already includes ground rise.
 pub fn standing(p: world.Placement) V {
     return v(p.x, p.lift, p.z);
 }
@@ -696,7 +700,7 @@ pub fn footOf(p: world.Placement) V {
 }
 
 pub fn spawnOf(p: world.Placement) Spawn {
-    var spawn = Spawn{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime() };
+    var spawn = Spawn{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime(), .ai = p.ai };
     if (p.kind == .great_twinned_toad) spawn.toad = .{
         .size = p.scale,
         .seed = p.seed,

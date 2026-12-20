@@ -20,7 +20,6 @@ const offset = calc.offsetXZ;
 const distXZ = calc.distXZ;
 const dot = calc.dotXZ;
 const sameLevel = combat.sameLevel;
-const clearTorso = combat.clearTorso;
 const inArc = combat.inArc;
 
 const Prey = foe_ai.Prey;
@@ -48,21 +47,21 @@ pub fn chase(f: *Foe, goal: V, hero: V, area: *arena.Arena, random: std.Random) 
     const head = c.lead.frame(&c.body);
     if (f.state == .chase and !c.blocked) {
         const bite = Centipede.blows.get(.bite);
-        if (f.recharge[Centipede.index(.bite)] == 0) {
+        if (f.ready(Centipede.Move, .bite)) {
             for ([_]centipede.End{ c.lead, c.lead.other() }) |end| {
                 const candidate = end.frame(&c.body);
                 if (!inArc(candidate.pos, candidate.face, hero, bite.trigger, bite.zone.arc) or
                     !pincerSight(candidate.pos, hero, area)) continue;
                 if (end != c.lead) c.reverse(f);
-                f.windUp(Centipede.index(.bite));
+                f.windUpMove(Centipede.Move, .bite);
                 return;
             }
         }
         const lunge = Centipede.blows.get(.lunge);
-        if (f.recharge[Centipede.index(.lunge)] == 0 and distXZ(head.pos, hero) >= lunge.near and
+        if (f.ready(Centipede.Move, .lunge) and distXZ(head.pos, hero) >= lunge.near and
             inArc(head.pos, f.face, hero, lunge.trigger, lunge.zone.arc) and pincerSight(head.pos, hero, area))
         {
-            f.windUp(Centipede.index(.lunge));
+            f.windUpMove(Centipede.Move, .lunge);
             return;
         }
     }
@@ -159,7 +158,7 @@ fn findLanding(window: arena.terrain.Window, ring: Ring, preferred: V, origin: V
         const distance = calc.distSquaredXZ(point, preferred);
         if (distance >= nearest or distance < ring.inner * ring.inner or calc.distSquaredXZ(point, origin) < minimum_travel * minimum_travel) continue;
         const at = area.landingSurface(point);
-        if (!area.fitsAt(at, centipede.girth)) continue;
+        if (!area.fitsAt(at, centipede.girth) or combat.acrossMist(origin, at, area)) continue;
         const body = landingAt(at, faceToward(at, goal, v(0, 0, 1)), hero, area) orelse continue;
         nearest = distance;
         landing = body;
@@ -169,27 +168,36 @@ fn findLanding(window: arena.terrain.Window, ring: Ring, preferred: V, origin: V
 
 fn landingAt(at: V, toward: V, hero: V, area: *const arena.Arena) ?centipede.Body {
     for ([_]f32{ 1, 0.55 }) |length| {
-        for (turns) |turn| {
+        attempt: for (turns) |turn| {
             const face = calc.Rotation.of(turn).yaw(toward);
             var body = centipede.restingBody(at, face);
-            for (&body) |*joint| joint.* = area.landingSurface(at.lerp(joint.*, length));
-            if (landingFits(&body, hero, area)) return body;
+            for (&body) |*joint| {
+                joint.* = area.landingSurface(at.lerp(joint.*, length));
+                if (!jointFits(joint.*, hero, area)) continue :attempt;
+            }
+            if (canAdvance(&body, area)) return body;
         }
     }
     return null;
 }
 
-fn bodyFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) bool {
+fn jointFits(joint: V, hero: ?V, area: *const arena.Arena) bool {
     const push = centipede.girth + arena.actor_radius;
-    for (body) |joint| {
-        if (!area.fitsAt(joint, centipede.girth)) return false;
-        if (hero) |pos| if (sameLevel(joint, pos) and calc.distSquaredXZ(joint, pos) < push * push) return false;
-    }
+    if (!area.fitsAt(joint, centipede.girth)) return false;
+    if (hero) |pos| if (sameLevel(joint, pos) and calc.distSquaredXZ(joint, pos) < push * push) return false;
+    return true;
+}
+
+fn bodyFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) bool {
+    for (body) |joint| if (!jointFits(joint, hero, area)) return false;
     return true;
 }
 
 fn landingFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) bool {
-    if (!bodyFits(body, hero, area)) return false;
+    return bodyFits(body, hero, area) and canAdvance(body, area);
+}
+
+fn canAdvance(body: *const centipede.Body, area: *const arena.Arena) bool {
     const head = centipede.End.front.frame(body);
     var probe = Centipede{ .body = body.* };
     return probe.move(offset(head.pos, head.face, centipede.spacing / 2), area);
@@ -197,6 +205,20 @@ fn landingFits(body: *const centipede.Body, hero: ?V, area: *const arena.Arena) 
 
 fn pincerSight(from: V, target: V, area: *arena.Arena) bool {
     return area.clearStrike(from.add(v(0, 0.30, 0)), target.add(v(0, 0.38, 0)));
+}
+
+fn dig(c: *const Centipede, area: *const arena.Arena, effects: *fx.Effects) void {
+    const age = @as(f32, @floatFromInt(c.burrow_ticks)) * tick;
+    for (1..centipede.joint_count - 1) |i| {
+        for ([_]f32{ -1, 1 }) |side| {
+            const leg = centipede.Dig.stroke(age, @floatFromInt(i), side);
+            const stroke = leg.scatter(&c.body, i, side, tick) orelse continue;
+            const at = area.walkingPoint(stroke.at);
+            if (!sameLevel(at, c.body[i]) or splash(effects, at, area, 2, 0.67)) continue;
+            effects.burstScaled(.landing_dust, at, stroke.out, 1, 0.52, 0.8);
+            effects.burstScaled(.stone_chip, at, stroke.out, 1, 0.68, 0.55);
+        }
+    }
 }
 
 pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
@@ -214,6 +236,7 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
             }
             const mending = !c.escaping and !c.resting_dive;
             if (mending) crawl(f, prey.pos, area, random);
+            dig(c, area, effects);
             if (puff and !splash(effects, head, area, burrow_drops, 0.86)) effects.burst(.landing_dust, head, zero, 3, 0.45);
             if (c.burrow_ticks < ticksOf(centipede.dive_time)) return .{};
             c.enter(.under);
@@ -326,8 +349,8 @@ fn erupt(f: *Foe, prey: Prey, area: *arena.Arena, effects: *fx.Effects) Outcome 
             effects.burstScaled(.landing_dust, joint, zero, 3, 0.8, 1.2);
         }
     }
-    const caught = !c.escaping and prey.vulnerable and sameLevel(at, prey.pos) and
-        distXZ(at, prey.pos) <= Centipede.eruption.radius + prey.radius and clearTorso(at, prey.pos, area);
+    const caught = !c.escaping and prey.vulnerable and
+        combat.radialReach(at, prey.pos, Centipede.eruption.radius + prey.radius, area);
     return .{
         .tremor = .{ .at = at, .strength = 1.15 },
         .hit = if (caught) .{ .damage = Centipede.eruption.damage, .away = faceToward(at, prey.pos, f.face), .crushing = true } else null,
@@ -421,6 +444,25 @@ fn trail(effects: *fx.Effects, at: V, area: *const arena.Arena) void {
 
 const splash = fx.splashAt;
 pub const burrow_drops = 6;
+
+test "a centipede escape cannot tunnel through a fog door" {
+    var map = try @import("world.zig").parse(
+        \\version: 8
+        \\at: fog_door 0 0 w=3 top=2.4 boss=1
+        \\at: mother_lantern 10 0 boss=1
+    );
+    defer map.deinit();
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    try area.load(&map);
+    const origin = v(0, 0, -2);
+    const goal = v(0, 0, 8);
+    const window = arena.terrain.Window.around(0, 3.5, 1, 1);
+    const preferred = v(0, 0, 3.5);
+    try std.testing.expect(findLanding(window, .{}, preferred, origin, 2, goal, goal, area) == null);
+    area.clearDoors(0);
+    try std.testing.expect(findLanding(window, .{}, preferred, origin, 2, goal, goal, area) != null);
+}
 
 test "a far centipede landing matches a scan of the whole floor" {
     const world = @import("world.zig");

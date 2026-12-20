@@ -4,15 +4,15 @@ Start with [Creature models and animation](CREATURES.md) for the play view, rig 
 
 ## Adding a foe
 
-1. Register the spawn, family and split descendants in `foe_kind.zig` so the editor and arena reserve the same slots. For placeable foes, add matching `world.Kind` and `wardrobe.Model` tags and list the kind in `foe_kind.placeable` in palette order. The arena, **Units** palette and model viewer derive entries from these tags.
-2. Define tuning and named blows in `foe.zig`, with reach, windup time and a contact zone for each blow. Use `foe_ai.zig` for pursuit and attack decisions. The game tick checks contact and applies damage and effects. A foe with its own movement and contact, like the Twinned Centipede, gets its own module that returns hits and tremors for the game tick to apply. [Centipede behavior](../src/centipede_ai.zig)
-3. Register Look parts in `wardrobe.zig`. Shared poses can use distinct materials, as with the Regal Slime.
-4. Define `Pose`, `bounds` and `dress` in the model file. Register the pose in `figure_pose.FoePose` and select it in `art.Actors.prepare`. Expose health-bar and lock-on heights through `Foe.marks`. [Editor picking](../src/pick.zig) normally uses those marks, but an explicit Toad pose uses its pose bounds. [Projectiles](../src/projectile.zig) use each contact's height span when present and fall back to the marks.
-5. Register death and fast swings, add model tests, [capture new visuals and benchmark significant draw costs](VERIFY.md#game-captures-and-timing) and add a row to the README foe table describing what to watch for. [Spawn registry](../src/foe_kind.zig) · [Foe tuning](../src/foe.zig) · [Foe table](../README.md#foe-guide)
+1. Register spawn, family and split descendants in [`foe_kind.zig`](../src/foe_kind.zig) for shared slot accounting. Placeable foes need matching `world.Kind` and `wardrobe.Model` tags plus a `foe_kind.placeable` entry in palette order for the arena, **Units** and viewer.
+2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Put pursuit and attack choices in `foe_ai.zig`. The game tick checks contact and applies damage and effects. Custom movement modules like the [Centipede’s](../src/centipede_ai.zig) return hits and tremors to the tick.
+3. Register Look parts in `wardrobe.zig`. Shared poses can have distinct materials, as with the Regal Slime.
+4. Define `Pose`, `bounds` and `dress`. Register in `figure_pose.FoePose` and `art.Actors.prepare`. `Foe.marks` supplies health-bar and lock heights. [Picking](../src/pick.zig) uses these marks unless a Toad pose supplies bounds. [Projectiles](../src/projectile.zig) fall back to marks when contacts lack height spans.
+5. Register death and fast swings, test the model, [capture visuals and benchmark significant draw costs](VERIFY.md#game-captures-and-timing), then add tells to the [foe table](../README.md#foe-guide).
 
 ## Shape and combat
 
-Design each foe for the play view. The camera looks down steeply, so upright necks, horns and tails foreshorten and a head can hide the body under it. Spread the silhouette sideways, tilt faces and flat details up toward the camera, and keep thin parts thick enough to read at play zoom. Capture it from the play camera with the hero on all four sides and judge those images before the close-up. [Play camera](../src/play_camera.zig)
+The steep [play camera](../src/play_camera.zig) foreshortens upright parts. Spread the silhouette, tilt faces and flat details up and thicken narrow parts until readable. Judge play zoom with the hero on all four sides before checking close-ups.
 
 Use broad, flat paper facets and derive stable variation from `Fitting` or `Foe.fate`. Keep `dress` local to its meshes for concurrent posing. In [`FoePose.meshLook`](../src/figure_pose.zig), keep the flags from `art.Actors.look` that affect this mesh. The Toad uses the hit flash flag and carries each tell in the pose itself. Test mesh bounds and ground contact.
 
@@ -22,7 +22,13 @@ Use `appendTrail` for every fast swing. Add its tag to `foe_kind.SwipeFamily`, d
 
 ## Idle motion
 
+[Placement AI](MAP_EDITOR.md#foe-ai) sets the wait behavior. **Idle junkyard dog** alternates pauses and short walks near home using separate randomness from combat. Obstacles and elevation changes end a walk. Detection interrupts either phase. Regal Slimes stop to heal. **Idle** holds ambushes in place, as in the first cave. **Idle neutral** requires a hit even on return, as for the Toad. [Wandering and pursuit](../src/foe_ai.zig)
+
 Pibs shift their weight, glance around and try the knife while their feet stay planted. Mold and Regal Slimes flatten and occasionally ripple. The Regal Slime's crystal glows softly at rest. Caustic Bloats shut their eye and drift around their resting spot, then open the eye when they spot the hero. Mud Golems scan side to side with a tilted head. Spine Spitters tuck into their shells and extend as they wake. The animation blends out as foes become active.
+
+At night, idle Pibs and Spine Spitters stop wandering. Pibs sit with ears and knife lowered. Spitters withdraw fully. Approaching within sight at close range wakes them unless **Idle neutral** requires a hit. Dawn restores detection and wandering. Nightfall leaves combat alone.
+
+Hero hits start pursuit beyond detection range, wake sleepers and turn returning foes around. This includes arrows, Firebolt and Arc. Territory limits still apply.
 
 ## Death and visibility
 
@@ -38,10 +44,14 @@ Two glossy wing cases meet along a narrow seam on the larva’s back. Each has a
 
 ### Twinned Centipede
 
-The leading head traces tight S-curves and the joints follow. It can switch ends when blocked or when the other head has a clear bite. A biting head pulls back, raises and spreads its pincers, then thrusts forward as they snap shut. To charge, the centipede draws both ends inward, arches its middle and tucks its legs. It pushes off along its committed heading, accelerates through the snap and slows into recovery. Contact follows the posed jaws.
+The leading head traces S-curves and the joints follow. Blockage or a clear bite at the other end can reverse the lead. For a bite, the head withdraws, raises and spreads its pincers, then thrusts and snaps. For a charge, both ends draw in, the middle arches and the legs tuck. It accelerates along a committed heading and slows into recovery. Contact follows the jaws.
 
-If reversing fails, it can steer off its usual arc. When it stays boxed in, it dives and rises on clear ground near its route. An escape dive deals no eruption damage and uses no healing charge.
+| Dive | Behavior |
+| --- | --- |
+| Spawn and return | Starts buried and erupts on approach. Dives again at home. A hit during the return dive restarts pursuit without healing or spending a charge. |
+| Escape | If reversing fails, it can steer off its arc. If still trapped, it resurfaces on clear ground near its route without eruption damage or a healing charge. |
+| Healing | When hurt during chase, recovery or stagger, it can heal a fixed amount and tunnel after the hero. Charges are limited per spawn. Cooldown begins on surfacing. |
 
-It starts buried and erupts on approach. It burrows again when it finishes returning to its resting area. When hurt, it can dive from chase, recovery or stagger to heal a fixed amount and tunnel after the hero. Healing dives are capped per spawn, and their cooldown starts once it surfaces. Dust traces the burrow and marks the eruption radius on dry ground, and spray and ripples do so in shallows. Guard and parry fail against the eruption, while solid cover stops the hit. Sink controls drawing and `Foe.buried`, which disables contacts, marks and lock-on.
+Alternating [leg strokes](../src/twinned_centipede.zig) throw dust and clods until submerged. Dust traces tunnels and marks eruption range. Shallows use spray and ripples. Solid cover stops eruptions. Guard and parry fail. Sink controls drawing and `Foe.buried`, which disables contacts, marks and lock-on. [Burrow effects](../src/centipede_ai.zig)
 
 If slain mid-burrow, it rises before splitting. Each half crawls behind its own head, then curls, rolls onto its side and sinks as it fades. Place it from **Units** or load [the practice map](../worlds/test_twinned_centipede.world).

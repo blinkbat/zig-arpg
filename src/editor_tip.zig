@@ -14,6 +14,7 @@ const size = ui.Size.body;
 
 pub const Hover = struct {
     pointer: ?rl.Vector2 = null,
+    placement: ?u32 = null,
     box: rl.Rectangle = undefined,
     message: std.BoundedArray(u8, 256) = .{},
 
@@ -27,6 +28,14 @@ pub const Hover = struct {
         h.message = @TypeOf(h.message).fromSlice(value) catch return;
         std.mem.replaceScalar(u8, h.message.slice(), '\n', ' ');
         h.box = box;
+        h.placement = null;
+    }
+
+    pub fn atPointer(h: *Hover, id: u32, message: []const u8) void {
+        const p = h.pointer orelse return;
+        h.message = @TypeOf(h.message).fromSlice(message) catch return;
+        h.box = .init(p.x, p.y, 1, 1);
+        h.placement = id;
     }
 };
 
@@ -37,10 +46,11 @@ pub const Tooltip = struct {
 
     fn advance(t: *Tooltip, hover: *const Hover, dt: f32) void {
         const same = hover.message.len != 0 and t.target.message.len != 0 and
-            std.meta.eql(hover.box, t.target.box) and std.mem.eql(u8, hover.message.constSlice(), t.target.message.constSlice());
+            hover.placement == t.target.placement and (hover.placement != null or std.meta.eql(hover.box, t.target.box)) and
+            std.mem.eql(u8, hover.message.constSlice(), t.target.message.constSlice());
         if (!same) t.elapsed = 0;
         if (hover.message.len != 0 and (same or t.alpha == 0)) {
-            if (!same or t.elapsed == 0) t.target = hover.*;
+            if (!same or t.elapsed == 0 or hover.placement != null) t.target = hover.*;
             t.elapsed += dt;
         }
         const step = dt / hud.ui_fade;
@@ -68,9 +78,23 @@ pub const Tooltip = struct {
 
 fn place(view: hud.View, row: rl.Rectangle, pointer: rl.Vector2, w: f32, h: f32) rl.Rectangle {
     const x = std.math.clamp(pointer.x + 14, margin, view.w - w - margin);
-    const below = row.y + row.height + 12;
-    const y = if (below + h + margin <= view.h) below else row.y - h - 8;
+    const y = ui.popupTop(row, h, 12, 8, view.h - margin);
     return .init(x, std.math.clamp(y, margin, view.h - h - margin), w, h);
+}
+
+test "foe tooltip follows the pointer on one placement and resets between identical neighbors" {
+    var tip = Tooltip{};
+    var h = Hover{ .pointer = .init(400, 120) };
+    h.atPointer(1, "Pib\nIdle");
+    tip.advance(&h, delay * 0.8);
+    h.pointer = .init(405, 126);
+    h.atPointer(1, "Pib\nIdle");
+    tip.advance(&h, delay * 0.3);
+    try std.testing.expect(tip.alpha > 0);
+    try std.testing.expectEqual(h.pointer, tip.target.pointer);
+    h.atPointer(2, "Pib\nIdle");
+    tip.advance(&h, hud.ui_fade);
+    try std.testing.expectEqual(@as(f32, 0), tip.alpha);
 }
 
 test "editor tooltip waits on one control, fades both ways and forgets hidden rows" {

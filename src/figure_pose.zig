@@ -143,20 +143,24 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
 
 pub fn slimePose(foe: game.Foe, time: f32) slime.Pose {
     var pose = slime.Pose{
-        .pos = foe.pos, .face = foe.face, .size = foe.tune().size, .clock = time, .fitting = foe.fitting,
-        .regal = foe.kind == .regal_slime, .crown_glow = foe.heal_glow,
+        .pos = foe.pos,
+        .face = foe.face,
+        .size = foe.tune().size,
+        .clock = time,
+        .fitting = foe.fitting,
+        .regal = foe.kind == .regal_slime,
+        .crown_glow = foe.heal_glow,
         .heal_motes = foe.heal_motes / slime.heal_mote_time,
         .heal_phase = foe.home.x * 1.63 + foe.home.z * 2.29,
     };
     const t = foe.attackProgress();
     switch (foe.state) {
-        .chase, .returning => {
-            const pacing = if (pose.regal) foe.pace else 1;
+        .idle, .chase, .returning => {
+            const pacing = if (pose.regal or foe.state == .idle) foe.pace else 1;
             pose.hop = foe.hop() * pacing;
             pose.stretch = 1 + 0.2 * @sin(foe.stride) * pacing;
             pose.lean = 0.14 * pose.hop;
         },
-        .idle => {},
         .windup => {
             const swell = calc.ease(t, 0, 0.8);
             const throw = calc.ease(t, 0.85, 1);
@@ -327,9 +331,16 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
         },
         .idle, .chase, .returning => {},
     }
-    const idle = foe.idleBlend() * (1 - pose.climb.weight);
-    if (idle > 0) {
+    const resting = foe.idleBlend() * (1 - pose.climb.weight);
+    pose.pace = 1 - resting;
+    if (resting > 0) {
         const clock = foe.idleClock(time - (foe.slain orelse 0));
+        pose.sleep = @min(resting, foe.sleep_weight);
+        const idle = resting - pose.sleep;
+        const breath = @sin(clock * 1.9);
+        pose.drop += pose.sleep * (0.108 - 0.016 * breath);
+        pose.tilt += pose.sleep * (0.31 - 0.042 * breath);
+        pose.shiver += pose.sleep * 0.13;
         const phase = @mod(clock, 8.6);
         pose.knife_check = idle * calc.window(phase, 5.25, 5.95, 6.85, 7.50);
         pose.knife_turn = 0.29 * pose.knife_check * @sin((phase - 5.9) * 6);
@@ -380,6 +391,31 @@ test "a tripped pib has lowered its knife by the time it stands" {
     try std.testing.expect(previous.lunge - pibPose(foe, 0, area).lunge < 0.05);
 }
 
+test "a sleeping pib lowers its knife, breathes and stays grounded" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foe = game.Foe.spawn(.pib, v(0, 0, 0));
+    const awake = pibPose(foe, 0, area);
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    foe.sleep_weight = 1;
+    for (0..32) |i| {
+        const pose = pibPose(foe, @as(f32, @floatFromInt(i)) / 4, area);
+        try std.testing.expect(pose.knife_check == 0 and pose.head_turn == 0);
+        try std.testing.expect(pose.bladePoints(.{ 0, 1 })[1].y < awake.bladePoints(.{ 0, 1 })[1].y - 0.25);
+        pib.dress(pose, false, false, &mesh);
+        var lowest = std.math.inf(f32);
+        var highest: f32 = 0;
+        for (mesh.vertices.items) |vertex| {
+            try std.testing.expect(pose.bounds().contains(vertex.p));
+            lowest = @min(lowest, vertex.p.y);
+            highest = @max(highest, vertex.p.y);
+        }
+        try std.testing.expect(lowest >= 0 and lowest < 0.01 and highest < foe.marks().bar);
+    }
+    try std.testing.expect(pibPose(foe, 0.8, area).drop + 0.02 < pibPose(foe, 2.4, area).drop);
+}
+
 test "a pib shivers through its lunge and keeps its feet planted while handling the knife" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -396,7 +432,9 @@ test "a pib shivers through its lunge and keeps its feet planted while handling 
     }
     try std.testing.expect(high - low > 1.5 * pib_shiver_roll);
     foe.state = .idle;
+    foe.stride = 1.5;
     const rest = pibPose(foe, 0, area);
+    try std.testing.expectEqual(@as(f32, 0), rest.pace);
     const glance = pibPose(foe, 1.5, area);
     const check = pibPose(foe, 6.3, area);
     try std.testing.expect(@abs(glance.head_turn) > 0.35 and @abs(glance.shiver) > 0.025);

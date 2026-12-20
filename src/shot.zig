@@ -39,7 +39,7 @@ const Viewer = @import("hero_view.zig").Viewer;
 const checkFinish = shot_check.checkFinish;
 const SceneProbe = shot_check.SceneProbe;
 const checkReflection = shot_check.checkReflection;
-const harness_wait = shot_scene.harness_wait;
+const waitFor = shot_scene.waitFor;
 const fixtureSpot = shot_scene.fixtureSpot;
 const step = shot_scene.step;
 const restage = shot_scene.restage;
@@ -61,8 +61,29 @@ const menu_frames = 96;
 const menu_margin = 8;
 const boss_half_faded = @import("foe.zig").boss_hold + 0.5 * @import("foe.zig").boss_fade;
 
+pub fn checkRender(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    try step(shot_check.checkGroundUpload, .{ renderer, area });
+    try step(checkReflection, .{ renderer, area, .murkwater, .pond });
+    try step(shot_check.checkExploration, .{ renderer, area });
+    try step(shot_check.checkCoverVeil, .{ renderer, area });
+    try step(shot_check.checkLensEffects, .{});
+    std.debug.print("Render checks passed\n", .{});
+}
+
+pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    try capture_image.prepare();
+    try step(captureProgression, .{ renderer, font, looks, area });
+    try step(captureMenus, .{ renderer, font, looks, area });
+    try step(captureWarp, .{font});
+    try step(captureCombatTips, .{ renderer, font, looks, area });
+    try step(captureDialogue, .{ renderer, viewer, font, looks, area });
+    try step(captureMapEditor, .{ renderer, viewer, font, looks, area });
+}
+
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(captureSleepingFoes, .{ renderer, font, looks, area });
+    try step(capturePlankBridges, .{ renderer, viewer, font, looks, area });
     try step(captureWaterfalls, .{ renderer, looks, area });
     try step(captureMushrooms, .{ renderer, viewer, font, looks, area });
     try step(captureBoulderFractures, .{ renderer, looks, area });
@@ -79,7 +100,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(captureRockShapes, .{ renderer, looks, area });
     try step(captureLanternFight, .{ renderer, font, looks, area });
     try step(captureFoeIdles, .{ renderer, looks, area });
-    try step(captureSoulBud, .{ renderer, font, looks, area });
+    try step(captureCrystallineBud, .{ renderer, font, looks, area });
     try step(shot_check.checkInteractableLooks, .{ renderer, area });
     try step(shot_check.checkGroundUpload, .{ renderer, area });
     try step(captureFinish, .{ renderer, viewer, font, looks, area });
@@ -112,7 +133,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(captureCaves, .{ renderer, viewer, font, looks, area });
     try step(captureCoordinates, .{ renderer, font, play, area });
     try step(captureMenuMotion, .{ renderer, font, looks, area });
-    try step(captureSoulGrove, .{ renderer, font, looks, area });
+    try step(captureFragmentGrove, .{ renderer, font, looks, area });
     try step(captureChests, .{ renderer, viewer, font, looks, area });
     try step(captureHighBloat, .{ renderer, font, play, area });
     try step(captureTreePreview, .{ renderer, looks, area });
@@ -138,6 +159,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(shot_check.checkLensEffects, .{});
     try step(shot_check.checkSlashExposure, .{ renderer, font, area });
     try step(shot_check.smokeMovingShadows, .{ renderer, looks, area });
+    try step(captureMenus, .{ renderer, font, looks, area });
     try step(capturePlayScenes, .{ renderer, font, looks, play, area });
     try step(captureEditors, .{ viewer, font, looks });
     try step(captureGenerators, .{ viewer, font, looks });
@@ -192,7 +214,7 @@ fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
                 else => 1,
             });
             if (shot.pose == .jump) toad.pos.y += great_twinned_toad.leapHeight(toad.attackProgress());
-            if (shot.pose == .land) toad.finishWindup(toad.attack());
+            if (shot.pose == .land) toad.finishWindup();
         }
         g.face = calc.dirXZ(g.pos, sim.zero);
         switch (shot.pose) {
@@ -278,7 +300,7 @@ fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
 fn holdBeat(foe: *sim.Foe, beat: f32) void {
     foe.setWindupProgress(@min(1, beat));
     if (beat <= 1) return;
-    foe.finishWindup(foe.attack());
+    foe.finishWindup();
     foe.setRecoverProgress(beat - 1);
 }
 
@@ -288,7 +310,8 @@ fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     g.placeFoes(area.spawns(), area);
-    const toad = &g.foes[0];
+    const slot = try shot_scene.fixtureSpawn(.great_twinned_toad, area);
+    const toad = &g.foes[slot];
     toad.hp = toad.max_hp / 2;
     const Study = struct { move: great_twinned_toad.Move, name: []const u8, frames: []const f32, hero: sim.V };
     for ([_]Study{
@@ -323,7 +346,7 @@ fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     g.face = calc.dirXZ(g.pos, toad.pos);
     const heavy = hero_action.heavy_strike;
     g.current = .{ .action = .heavy, .duration = heavy.time, .timer = heavy.time * (1 - heavy.contact) };
-    g.landWeaponHit(0, heavy.hit, heavy.damage, toad.ownBody(), g.face, .heavy_hit, area);
+    g.landWeaponHit(slot, heavy.hit, heavy.damage, toad.ownBody(), g.face, .heavy_hit, area);
     var impact = capture_image.Sheet.init(4, 2, 440, 440);
     defer impact.deinit();
     const close = lookFrom(sim.v(3, 8, 13), sim.v(0.85, 1.2, 0), 7);
@@ -428,6 +451,7 @@ fn captureFogRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
     try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
     const foot = sim.v(crystal.x, 0, crystal.z);
+    var rested = false;
     inline for (0..6) |side| {
         var g = sim.Game.fresh(area);
         defer g.deinit();
@@ -438,9 +462,10 @@ fn captureFogRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
         driver.prime(&g, vision.dusk, area);
         g.update(.{ .interact = true }, area);
         if (g.resting != null) {
+            rested = true;
             var ui = playing(looks);
-            while (!ui.openCrystal(&g)) g.update(.{}, area);
-            while (g.restCurtain() > 0) g.update(.{}, area);
+            try openCrystalMenu(&ui, &g, area);
+            try waitFor(&g, area, @as(f32, 0), curtainAtMost, error.CrystalFogCurtainNeverLifted);
             const start = g.resting.?.age;
             inline for (.{ 30, 90 }) |seconds| {
                 g.resting.?.age = start + seconds;
@@ -448,6 +473,43 @@ fn captureFogRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
             }
         }
     }
+    if (!rested) return error.FixtureCrystalUnreachable;
+}
+
+fn openCrystalMenu(ui: *menu.State, g: *sim.Game, area: *arena.Arena) !void {
+    try waitFor(g, area, ui, menu.State.openCrystal, error.CrystalMenuNeverOpened);
+}
+
+fn curtainAtMost(level: f32, g: *const sim.Game) bool {
+    return g.restCurtain() <= level;
+}
+
+fn leftCloseUp(_: void, g: *const sim.Game) bool {
+    return !g.crystalCloseUp();
+}
+
+fn bowInHand(_: void, g: *const sim.Game) bool {
+    return g.held_main.item == .bow and g.held_main.opacity >= 1;
+}
+
+fn quickShotLoosed(_: void, g: *const sim.Game) bool {
+    return g.shots.len != 0 or g.current.action != .quick_shot;
+}
+
+fn idle(_: void, g: *const sim.Game) bool {
+    return g.current.action == .idle;
+}
+
+fn glintingOrLoosed(_: void, g: *const sim.Game) bool {
+    return g.bowGlint() >= 0.9 or g.current.action != .charged_shot;
+}
+
+fn fallenTo(progress: f32, g: *const sim.Game) bool {
+    return g.fallProgress() >= progress;
+}
+
+fn slashLanded(_: void, g: *const sim.Game) bool {
+    return g.current.action != .swing or g.actionProgress() >= hero_action.light_strike.contact;
 }
 
 fn captureIronGate(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -519,7 +581,7 @@ fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena)
     }
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "larva-play.png");
     const stages = [_]struct { state: @FieldType(sim.Foe, "state"), at: f32, slain: ?f32 = null }{
-        .{ .state = .idle, .at = 0 },    .{ .state = .windup, .at = 0.35 }, .{ .state = .windup, .at = 0.75 }, .{ .state = .windup, .at = 0.92 },
+        .{ .state = .idle, .at = 0 },    .{ .state = .windup, .at = 0.35 }, .{ .state = .windup, .at = 0.75 },           .{ .state = .windup, .at = 0.92 },
         .{ .state = .recover, .at = 0 }, .{ .state = .stunned, .at = 0 },   .{ .state = .chase, .at = 0, .slain = 0.2 }, .{ .state = .chase, .at = 0, .slain = 1.2 },
     };
     const views = [_]f32{ 0, 0.9, 2.2 };
@@ -567,6 +629,27 @@ fn captureMotherLantern(renderer: *lighting.Renderer, looks: Looks, area: *arena
         try sceneTile(&around, i, renderer, &g, cameraFor(&g), vision.noon, g.time, looks, area);
     }
     try around.save("mother-lantern-play-around.png");
+    g.pos = stands[1];
+    g.face = calc.dirXZ(g.pos, at);
+    const turner = &g.foes[0];
+    turner.* = .spawn(.mother_lantern, at);
+    turner.lantern_motion = .init(turner);
+    const start = calc.yawOf(turner.face);
+    var spun: usize = 0;
+    const turn_frames = 8;
+    var turning = capture_image.Sheet.init(turn_frames, 4, 640, 640);
+    defer turning.deinit();
+    const legs_view = lookFrom(at.add(sim.v(3, 9, 7)), at.add(sim.v(0, 0.6, 0)), 7);
+    for (0..turn_frames) |i| {
+        const ticks = if (i == 0) sim.ticksOf(0.5) else 4;
+        for (0..ticks) |_| {
+            spun += 1;
+            turner.face = calc.heading(start + @import("mother_lantern_ai.zig").turn_rate * sim.tick * @as(f32, @floatFromInt(spun)), 0);
+            turner.lantern_motion.?.follow(turner);
+        }
+        try sceneTile(&turning, i, renderer, &g, legs_view, vision.noon, g.time, looks, area);
+    }
+    try turning.save("mother-lantern-turn.png");
     g.pos = sim.v(-1.1, 0, 3.4);
     g.face = calc.dirXZ(g.pos, at);
     g.foes[0] = .spawn(.mother_lantern, at);
@@ -605,7 +688,7 @@ fn playLantern(g: *sim.Game, beat: LanternBeat, hero: sim.V, area: *arena.Arena)
         return;
     };
     foe.lantern_motion.?.mark = hero;
-    foe.windUpLantern(move);
+    foe.windUpMove(mother_lantern.Move, move);
     const wanted: sim.FoeState = if (beat.after) .recover else .windup;
     for (0..2000) |_| {
         if (foe.state == wanted and foe.lanternMove() == move and (if (beat.after) foe.recoverProgress() else foe.attackProgress()) >= beat.at) break;
@@ -636,8 +719,9 @@ fn stageLantern(g: *sim.Game, scene: LanternScene, area: *arena.Arena) !void {
             for (0..sim.ticksOf(scene.wait)) |_| g.update(.{}, area);
         },
         .pooled, .fading => {
-            h.pool(g.pos.add(sim.v(1.5, 0, 0.6)), 1.3, foe.fitting);
-            h.pool(g.pos.add(sim.v(-0.4, 0, 0.1)), 4.1, foe.fitting);
+            const source = g.lanternSource(foe);
+            h.pool(g.pos.add(sim.v(1.5, 0, 0.6)), 1.3, source);
+            h.pool(g.pos.add(sim.v(-0.4, 0, 0.1)), 4.1, source);
             for (h.puddles.slice()) |*puddle| puddle.age = if (scene.stage == .fading) hazards.Puddle.life - 0.45 * hazards.Puddle.fade else 1;
         },
         .glinting, .falling, .hanging => {
@@ -682,15 +766,31 @@ const LanternSheet = struct {
         g.vision.bounds = .forGround(area.groundMap());
     }
 
-    fn capture(look: LanternSheet, sheet: *capture_image.Sheet, i: usize, renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
+    fn prepareSight(look: LanternSheet, g: *sim.Game, area: *arena.Arena) void {
         resetSight(g, area);
-        if (look.phase == vision.noon) g.vision.revealAll() else {
-            g.vision.setPhase(look.phase, null);
-            g.vision.reveal(g.pos, area);
-        }
+        if (look.phase == vision.noon) g.vision.revealAll() else driver.prime(g, look.phase, area);
+    }
+
+    fn capture(look: LanternSheet, sheet: *capture_image.Sheet, i: usize, renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
+        look.prepareSight(g, area);
         try sceneTile(sheet, i, renderer, g, cameraFor(g), look.phase, g.time, looks, area);
     }
 };
+
+test "Lantern sheet keeps blindness at night and reveals the noon study" {
+    var map = try world.loadBundled(world.lantern_fixture);
+    defer map.deinit();
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    try playLantern(&g, .{ .move = .flash, .at = 0.3, .after = true }, sim.v(0.4, 0, 2.6), area);
+    const pair = LanternSheet.pair("beats");
+    pair[1].prepareSight(&g, area);
+    try std.testing.expectApproxEqAbs(vision.blind_radius, g.vision.reach, 0.00001);
+    pair[0].prepareSight(&g, area);
+    try std.testing.expect(g.vision.everything);
+}
 
 fn captureLanternHazards(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
     const far = sim.v(0.8, 0, 6.2);
@@ -726,7 +826,6 @@ fn captureLanternHazards(renderer: *lighting.Renderer, g: *sim.Game, looks: Look
     g.hazards = .{};
 }
 
-// A wave crawling out of her hole: close up, then from the play camera.
 fn captureHatching(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
     const larva = @import("larva.zig");
     const shares = [_]f32{ 0.06, 0.17, 0.3, 0.42, 0.54, 0.66, 0.77, 0.9 };
@@ -767,6 +866,7 @@ fn captureLanternRocks(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks,
             area.resetBoulders();
             g.fx = .{};
             try playLantern(g, .{ .move = .flash, .at = 0.5, .after = true }, scene.hero, area);
+            g.traveler.ailments.blinded = .{};
             for (0..scene.flashes) |_| g.crackRocks(&g.foes[0], area);
             for (0..sim.ticksOf(scene.wait)) |_| {
                 _ = area.advanceBoulders(null, sim.tick);
@@ -783,8 +883,8 @@ fn captureLanternRocks(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks,
 fn captureLanternRest(renderer: *lighting.Renderer, g: *sim.Game, looks: Looks, area: *arena.Arena) !void {
     const hero = sim.v(0.6, 0, 4.6);
     const scenes = [_]struct { age: f32, slain: bool = false }{
-        .{ .age = 0 },                  .{ .age = mother_lantern.toil_peak },  .{ .age = 3.6 },                .{ .age = 8 },
-        .{ .age = 0.3, .slain = true }, .{ .age = 1.2, .slain = true }, .{ .age = 2.6, .slain = true }, .{ .age = boss_half_faded, .slain = true },
+        .{ .age = 0 },                  .{ .age = mother_lantern.toil_peak }, .{ .age = 3.6 },                .{ .age = 8 },
+        .{ .age = 0.3, .slain = true }, .{ .age = 1.2, .slain = true },       .{ .age = 2.6, .slain = true }, .{ .age = boss_half_faded, .slain = true },
     };
     for (LanternSheet.pair("rest")) |look| {
         var sheet = LanternSheet.init(scenes.len);
@@ -829,10 +929,10 @@ fn captureLanternFight(renderer: *lighting.Renderer, font: rl.Font, looks: Looks
     g.weather = .{};
     const near = sim.v(0.4, 0, 2.6);
     const beats = [_]LanternBeat{
-        .{ .move = .snap, .at = 0.2 },  .{ .move = .snap, .at = 0.5 },   .{ .move = .snap, .at = 0.8 },   .{ .move = .snap, .at = 0.96 },
-        .{ .move = .sweep, .at = 0.3 }, .{ .move = .sweep, .at = 0.56 }, .{ .move = .sweep, .at = 0.8 },  .{ .move = .sweep, .at = 0.95 },
-        .{ .move = .stab, .at = 0.4 },  .{ .move = .stab, .at = 0.76 },  .{ .move = .stab, .at = 0.95 },  .{ .move = .stab, .at = 0.2, .after = true },
-        .{ .move = .flash, .at = 0.1 }, .{ .move = .flash, .at = 0.36 }, .{ .move = .flash, .at = 0.75 }, .{ .move = .flash, .at = 0.98 },
+        .{ .move = .snap, .at = 0.2 },                  .{ .move = .snap, .at = 0.5 },                 .{ .move = .snap, .at = 0.8 },                 .{ .move = .snap, .at = 0.96 },
+        .{ .move = .sweep, .at = 0.3 },                 .{ .move = .sweep, .at = 0.56 },               .{ .move = .sweep, .at = 0.8 },                .{ .move = .sweep, .at = 0.95 },
+        .{ .move = .stab, .at = 0.4 },                  .{ .move = .stab, .at = 0.76 },                .{ .move = .stab, .at = 0.95 },                .{ .move = .stab, .at = 0.2, .after = true },
+        .{ .move = .flash, .at = 0.1 },                 .{ .move = .flash, .at = 0.36 },               .{ .move = .flash, .at = 0.75 },               .{ .move = .flash, .at = 0.98 },
         .{ .move = .flash, .at = 0.05, .after = true }, .{ .move = .flash, .at = 0.5, .after = true }, .{ .move = .flash, .at = 0.9, .after = true }, .{ .move = null, .at = 0 },
     };
     for (LanternSheet.pair("beats")) |look| {
@@ -868,6 +968,8 @@ fn captureLanternBlood(renderer: *lighting.Renderer, font: rl.Font, g: *sim.Game
     const hero = sim.v(0.4, 0, 2.6);
     try playLantern(g, .{ .move = .flash, .at = 0.3, .after = true }, hero, area);
     g.traveler.ailments = .{};
+    LanternSheet.resetSight(g, area);
+    driver.prime(g, vision.noon, area);
     g.feel = .{};
     g.fx = .{};
     const f = &g.foes[0];
@@ -888,7 +990,6 @@ fn captureLanternBlood(renderer: *lighting.Renderer, font: rl.Font, g: *sim.Game
     }
 }
 
-// Angular rocks in the two back rows, round ones in front.
 fn captureWaterfalls(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     const terrain = arena.terrain;
     var map = world.World{ .start = .{ .x = 0, .z = 1.8 } };
@@ -1002,6 +1103,26 @@ fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font
     session.look.selectModel(.puffballs);
     session.look.selectGenerator();
     try session.shootFixture(renderer, viewer, font, area, "puffball-generator.png");
+}
+
+fn captureSleepingFoes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    var map = world.World{};
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.weather = .clearSkies(shot_scene.weather_seed);
+    g.pos = sim.v(0, 0, 2.4);
+    g.foes[0] = .spawn(.pib, sim.v(-1, 0, 0));
+    g.foes[1] = .spawn(.spine_spitter, sim.v(1, 0, 0));
+    g.foes[1].face = sim.v(-0.8, 0, 0.6);
+    driver.prime(&g, vision.midnight, area);
+    for (0..sim.ticksOf(1)) |_| g.update(.{}, area);
+    try capture(renderer, font, &g, vision.midnight, playing(looks), "sleeping-foes.png", area);
+    g.pos = sim.v(8, 0, 8);
+    const target = sim.v(0, 0.6, 0);
+    const camera = lookFrom(target.add(sim.v(0, 2.3, 5.4)), target, 2.5);
+    try saveScene(renderer, &g, camera, looks, area, "sleeping-foes-close.png");
 }
 
 fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -1209,21 +1330,15 @@ fn captureBow(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, are
     g.clearFoes();
     driver.prime(&g, vision.morning, area);
     g.update(.{ .swap_weapon = true }, area);
-    for (0..sim.ticksOf(harness_wait)) |_| {
-        if (g.held_main.item == .bow and g.held_main.opacity >= 1) break;
-        g.update(.{}, area);
-    } else return error.BowCaptureMissedSwap;
+    try waitFor(&g, area, {}, bowInHand, error.BowCaptureMissedSwap);
     try capture(renderer, font, &g, vision.morning, play, "bow-equipped.png", area);
     g.update(.{ .attack = true }, area);
-    while (g.shots.len == 0 and g.current.action == .quick_shot) g.update(.{}, area);
+    try waitFor(&g, area, {}, quickShotLoosed, error.BowCaptureStuckInQuickShot);
     if (g.shots.len == 0) return error.BowCaptureMissedRelease;
     try capture(renderer, font, &g, vision.morning, play, "bow-quick-shot.png", area);
-    for (0..sim.ticksOf(harness_wait)) |_| {
-        if (g.current.action == .idle) break;
-        g.update(.{}, area);
-    } else return error.BowCaptureMissedRecovery;
+    try waitFor(&g, area, {}, idle, error.BowCaptureMissedRecovery);
     g.update(.{ .heavy = true }, area);
-    while (g.bowGlint() < 0.9 and g.current.action == .charged_shot) g.update(.{}, area);
+    try waitFor(&g, area, {}, glintingOrLoosed, error.BowCaptureStuckInCharge);
     if (g.bowGlint() < 0.9) return error.BowCaptureMissedGlint;
     try capture(renderer, font, &g, vision.morning, play, "bow-charged-twinkle.png", area);
 }
@@ -1232,12 +1347,14 @@ fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     var g = sim.Game.with(.{ .pos = try fixtureSpot(shot_scene.crowd_spot, area), .face = sim.v(1, 0, 0) }, area);
     defer g.deinit();
     g.clearFoes();
-    var character = sim.progression.Character{ .souls = 75, .memorized = .firebolt };
+    var character = sim.progression.Character{ .fragments = 75, .memorized = .firebolt };
     character.loadout.put(.right, 0, .staff);
     const path = [_]sim.progression.NodeId{
-        .strength, .vitality, .fortitude, .hardy, .mending,
-        .dexterity, .sure_footed, .light_step, .open_stride, .tumble, .quickstep, .soft_landing, .slipstream,
-        .intelligence, .living_vessel, .conservation, .font, .deep_well, .channel, .economy, .wellspring,
+        .strength,     .vitality,     .fortitude,  .hardy,        .mending,
+        .dexterity,    .sure_footed,  .light_step, .open_stride,  .tumble,
+        .quickstep,    .soft_landing, .slipstream, .intelligence, .living_vessel,
+        .conservation, .font,         .deep_well,  .channel,      .economy,
+        .wellspring,
     };
     character.tree.unspent = path.len + 1;
     for (path) |id| if (!character.tree.allocate(id)) return error.ProgressionFixture;
@@ -1247,9 +1364,19 @@ fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     ui.screen = .character;
     ui.character.opacity = 1;
     try capture(renderer, font, &g, vision.morning, ui, "tome-stats.png", area);
-    g.resting = .{ .crystal = 0, .from = g.pos, .seat = g.pos, .face_from = g.face, .face_to = g.face, .age = rest_model.sit_time + rest_model.curtain_down + rest_model.curtain_up, .renewed = true };
+    @import("game_fixture.zig").seatedAtCrystal(&g);
     ui.character.page = .crystal;
     try capture(renderer, font, &g, vision.morning, ui, "crystal-menu.png", area);
+    inline for (.{ "crystal-saving-in.png", "crystal-saving.png", "crystal-saving-out.png" }, [_]f32{ hud.ui_fade / 2, 0.45, hud.SaveNotice.duration - hud.ui_fade / 2 }) |name, elapsed| {
+        var notice = hud.SaveNotice{};
+        notice.saved();
+        notice.advance(elapsed);
+        rl.beginDrawing();
+        defer rl.endDrawing();
+        _ = try draw(renderer, font, &g, vision.morning, false, &ui, g.time, .live, area);
+        notice.draw(font, &g, &ui);
+        try capture_image.saveScreen(name);
+    }
     ui.character.page = .spells;
     ui.character.openSpellPicker(.firebolt);
     try capture(renderer, font, &g, vision.morning, ui, "crystal-memory.png", area);
@@ -1287,6 +1414,12 @@ fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     g.resting = null;
     ui.character.page = .equipment;
     try capture(renderer, font, &g, vision.morning, ui, "progression-equipment.png", area);
+    ui.character.gear.pick = @import("equipment_view.zig").itemIndex(g.traveler.gear_access, .wand) orelse return error.ProgressionFixture;
+    try shot_scene.captureDevice(renderer, font, &g, vision.morning, ui, true, "progression-equipment-picker.png", area);
+    ui.character.gear = .{ .slot = sim.progression.Loadout.slots.len };
+    try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-armor.png", area);
+    ui.character.gear = .{ .slot = 1 };
+    try capture(renderer, font, &g, vision.morning, ui, "progression-equipment-bow.png", area);
     ui.screen = .playing;
     g.update(.{ .attack = true }, area);
     for (0..sim.ticksOf(0.37)) |_| g.update(.{}, area);
@@ -1302,7 +1435,7 @@ fn captureProgression(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     }
 }
 
-// Bundled maps only: an empty store hides the owner's saved maps from the overview.
+// An empty store excludes user maps from the overview.
 fn captureWarp(font: rl.Font) !void {
     const folder = ".zig-cache/warp-shot-store";
     var root = try std.fs.cwd().makeOpenPath(folder, .{});
@@ -1499,6 +1632,36 @@ fn captureAreaBorders(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     try session.shootFixture(renderer, viewer, font, area, "editor-area-drag.png");
 }
 
+fn capturePlankBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    const fixture = world.fixtureName("plank_bridges");
+    var map = try world.loadBundled(fixture);
+    defer map.deinit();
+    defer reloadFixture(renderer, area);
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    for (area.bridges()) |span| if (!span.usable) return error.FixtureBridgeUnreachable;
+    g.pos = area.bridges()[0].deck(0, 0.31);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "plank-bridges-play.png");
+    const target = sim.v(0, 0.4, 0);
+    const camera = lookFrom(target.add(sim.v(-4, 8, 12)), target, 9);
+    try saveScene(renderer, &g, camera, looks, area, "plank-bridges.png");
+    const probe = SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = camera };
+    try probe.checkParts(.rope_bridge);
+    try probe.checkParts(.wood_bridge);
+    g.pos = area.bridges()[1].deck(0, 0.6);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "wood-bridge-play.png");
+    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    defer session.closeFixture(renderer);
+    try session.enter(&map, fixture, renderer, looks, area, false);
+    const e = &session.editor;
+    e.select(e.map.placements.items[0].id, false);
+    e.focus();
+    e.orbit.dist = 14;
+    session.panel.tab = .object;
+    session.followSelection();
+    try session.shootFixture(renderer, viewer, font, area, "plank-bridge-editor.png");
+}
+
 fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
@@ -1594,16 +1757,35 @@ fn captureCombatTips(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     defer g.deinit();
     g.clearFoes();
     const play = playing(looks);
+    inline for (.{ "keyboard", "controller" }, 0..) |device, i| {
+        inline for (.{ "found", "left", "right" }, 0..) |state, j| {
+            g.traveler.tips.sword = .{ .active = true, .opacity = 1, .hand = if (j == 0) null else if (j == 1) .left else .right };
+            try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, i == 1, "sword-" ++ state ++ "-" ++ device ++ ".png", area);
+        }
+    }
+    g.traveler.tips.sword = .{};
     g.traveler.tips.dodge = .{ .seen = true, .active = true, .opacity = 1 };
     inline for (.{ "dodge-keyboard.png", "dodge-controller.png" }, 0..) |name, i| try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, i == 1, name, area);
     g.traveler.tips.dodge = .{};
     g.traveler.hp = g.traveler.stats.maxHp() / 2;
     g.traveler.tips.damage = .{ .seen = true, .active = true, .opacity = 1 };
     try capture(renderer, font, &g, vision.noon, play, "damage-life-flask.png", area);
+    try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "damage-life-flask-controller.png", area);
     g.traveler.selected_flask = .mana;
     try capture(renderer, font, &g, vision.noon, play, "damage-switch-flask.png", area);
+    try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "damage-switch-flask-controller.png", area);
     g.traveler.tips.damage = .{};
     g.traveler.selected_flask = .life;
+    g.traveler.fragments = std.math.maxInt(u16);
+    g.script.prompt_ready = true;
+    try g.traveler.loot_notices.toasts.append(.init(.cracked_fragment, 0));
+    try g.traveler.loot_notices.toasts.append(.init(.arrows, 0));
+    g.advanceNotices(1);
+    try capture(renderer, font, &g, vision.noon, play, "hud-loot-keyboard.png", area);
+    try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "hud-loot-controller.png", area);
+    try g.traveler.loot_notices.popups.append(.init(.sword, 0));
+    try capture(renderer, font, &g, vision.noon, play, "hud-loot-banner.png", area);
+    try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, true, "hud-loot-banner-controller.png", area);
     g.update(.{ .drink_flask = true }, area);
     for (0..sim.ticksOf(hero_action.drink_time / 2)) |_| g.update(.{}, area);
     const eye = g.pos.add(sim.v(2.5, 1.9, 4));
@@ -1671,10 +1853,10 @@ fn captureEquipmentHud(renderer: *lighting.Renderer, font: rl.Font, looks: Looks
     var g = sim.Game.with(.{ .loadout = sim.progression.Loadout{ .left = .{ .bow, .empty } }, .memorized = .firebolt }, area);
     defer g.deinit();
     g.clearFoes();
-    g.traveler.souls = 120;
+    g.traveler.fragments = 120;
     g.traveler.arrows = 24;
     g.time = 1;
-    var toast = loot_model.LootNotices.Entry.init(.cracked_soul, 0);
+    var toast = loot_model.LootNotices.Entry.init(.cracked_fragment, 0);
     toast.count = 3;
     try g.traveler.loot_notices.toasts.append(toast);
     try g.traveler.loot_notices.toasts.append(.init(.sword, 0.25));
@@ -1723,9 +1905,7 @@ fn captureCaves(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, lo
     defer reloadFixture(renderer, area);
     var g = driver.freshGame(vision.noon, area);
     defer g.deinit();
-    const vine_index = for (g.caves.constSlice(), 0..) |cave, i| {
-        if (cave.at.kind == .vine_cave) break i;
-    } else return error.FixtureMissingCaves;
+    const vine_index = try @import("game_fixture.zig").vineIndex(&g, &cliffs);
     g.pos = area.grounded(g.caves.constSlice()[vine_index].at.point(0.74, 0, 1.2));
     driver.prime(&g, vision.noon, area);
     const play = playing(looks);
@@ -1792,11 +1972,11 @@ fn captureCurtain(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Gam
     try capture_image.saveScreen(name);
 }
 
-fn captureSoulGrove(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+fn captureFragmentGrove(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var meadow = world.World{};
     defer meadow.deinit();
     meadow.start.z = 1.8;
-    _ = try meadow.add(.{ .kind = .cracked_soul, .x = 2.7, .z = 0.4 });
+    _ = try meadow.add(.{ .kind = .cracked_fragment, .x = 2.7, .z = 0.4 });
     _ = try meadow.add(.{ .kind = .tree, .x = -3, .z = 0.8, .seed = 131, .style = .{ .tree = .{ .trunk_height = .tall, .bough_height = .high } } });
     _ = try meadow.add(.{ .kind = .bush, .x = 3.2, .z = -1.5, .seed = 131, .style = .{ .tree = .{ .bough_height = .low } } });
     var g = try sceneOn(renderer, &meadow, area, false);
@@ -1804,8 +1984,8 @@ fn captureSoulGrove(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, a
     defer reloadFixture(renderer, area);
     g.time = vision.TerrainFade.seconds;
     try capture(renderer, font, &g, vision.noon, playing(looks), "bush-and-tree.png", area);
-    try capture(renderer, font, &g, vision.midnight, playing(looks), "cracked-soul.png", area);
-    try saveScene(renderer, &g, play_camera.at(sim.v(2.7, 0.4, 0.4), 2.2), looks, area, "cracked-soul-close.png");
+    try capture(renderer, font, &g, vision.midnight, playing(looks), "cracked-fragment.png", area);
+    try saveScene(renderer, &g, play_camera.at(sim.v(2.7, 0.4, 0.4), 2.2), looks, area, "cracked-fragment-close.png");
 }
 
 fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -1816,12 +1996,12 @@ fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     var starting_loot = sim.Loot.one(.sword);
     starting_loot.set(.arrows, 12);
     _ = try camp.add(.{ .kind = .chest, .x = 1.3, .z = -0.4, .yaw = -20, .loot = starting_loot });
-    for ([_]sim.Item{ .sword, .cracked_soul, .cracked_soul }, 0..) |item, i| {
+    for ([_]sim.Item{ .sword, .cracked_fragment, .cracked_fragment }, 0..) |item, i| {
         _ = try camp.add(.{ .kind = .chest, .x = 15 + 2 * @as(f32, @floatFromInt(i)), .z = -8, .loot = .one(item) });
     }
     var extra_x: f32 = 11;
     for (std.enums.values(sim.Item)) |item| {
-        if (item == .sword or item == .cracked_soul) continue;
+        if (item == .sword or item == .cracked_fragment) continue;
         for ([_]f32{ -10, -12 }) |z| _ = try camp.add(.{ .kind = .chest, .x = extra_x, .z = z, .loot = .one(item) });
         extra_x += 2;
     }
@@ -1880,7 +2060,7 @@ fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     try session.shootFixture(renderer, viewer, font, area, "editor-chest.png");
 }
 
-fn captureSoulBud(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+fn captureCrystallineBud(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var map = world.World{};
     defer map.deinit();
     map.start.x = -3;
@@ -1889,10 +2069,10 @@ fn captureSoulBud(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
     defer reloadFixture(renderer, area);
     g.weather = .clearSkies(shot_scene.weather_seed);
     g.pos = sim.zero;
-    g.traveler.souls = 40;
+    g.traveler.fragments = 40;
     g.traveler.hp = 0;
     g.update(.{}, area);
-    const bud = g.localBud() orelse return error.MissingSoulBud;
+    const bud = g.localBud() orelse return error.MissingCrystallineBud;
     const beats = 4;
     var sheet = capture_image.Sheet.init(beats, beats, 400, 400);
     defer sheet.deinit();
@@ -1907,7 +2087,7 @@ fn captureSoulBud(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
             1 => g.time = bud.born + 0.65,
             2 => {
                 g.update(.{ .interact = true }, area);
-                if (g.traveler.souls != 40) return error.MissedSoulRecovery;
+                if (g.traveler.fragments != 40) return error.MissedFragmentRecovery;
                 g.time += 0.18;
             },
             else => g.time += 0.5,
@@ -1916,10 +2096,10 @@ fn captureSoulBud(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
         if (i == 1) {
             var play = playing(looks);
             play.debug_options.remove(.performance);
-            inline for (.{ false, true }) |pad| try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, pad, if (pad) "crystal-bud-controller.png" else "crystal-bud-keyboard.png", area);
+            inline for (.{ false, true }) |pad| try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, pad, if (pad) "crystalline-bud-controller.png" else "crystalline-bud-keyboard.png", area);
         }
     }
-    try sheet.save("crystal-bud.png");
+    try sheet.save("crystalline-bud.png");
 }
 
 fn captureCrystal(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -1959,7 +2139,7 @@ fn captureCrystal(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena
 }
 
 fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var slots = menu.State{ .screen = .slots, .slot_mode = .continue_game, .looks = looks };
+    var slots = menu.State{ .looks = looks };
     defer for (&slots.slots) |*status| status.deinit();
     var shrine = world.World{};
     defer shrine.deinit();
@@ -1970,18 +2150,23 @@ fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: 
         const n: f32 = @floatFromInt(i);
         _ = try shrine.add(.{ .kind = .tree, .x = 16 + 4 * @sin(n * 2.6), .z = -16 + 3 * n, .seed = i + 15 });
     }
-    inline for ([_]f32{ vision.noon, vision.midnight }, [_][]const u8{ "noon", "night" }, 0..) |phase, label, i| {
-        shrine.get(crystal).?.crystal_name = world.boundedName(if (i == 0) "Wreckwatch" else "Fisher’s Landing");
+    const visits = .{
+        .{ vision.noon, "noon", "Wreckwatch", "Mirevein Coast", 2310 },
+        .{ vision.midnight, "night", "Fisher’s Landing", "Murkwater Basin", 11460 },
+    };
+    inline for (visits, 0..) |visit, i| {
+        const phase, const label, const name, const region, const seconds = visit;
+        shrine.get(crystal).?.crystal_name = world.boundedName(name);
         var g = try sceneOn(renderer, &shrine, area, false);
         defer g.deinit();
         driver.prime(&g, phase, area);
         var ui = playing(looks);
         g.update(.{ .interact = true }, area);
         if (g.resting == null) return error.FixtureCrystalUnreachable;
-        while (!ui.openCrystal(&g)) g.update(.{}, area);
-        while (g.restCurtain() > 0.5) g.update(.{}, area);
+        try openCrystalMenu(&ui, &g, area);
+        try waitFor(&g, area, @as(f32, 0.5), curtainAtMost, error.CrystalRestCurtainNeverHalfLifted);
         try capture(renderer, font, &g, phase, ui, "crystal-rest-" ++ label ++ "-fading.png", area);
-        while (g.restCurtain() > 0) g.update(.{}, area);
+        try waitFor(&g, area, @as(f32, 0), curtainAtMost, error.CrystalRestCurtainNeverLifted);
         {
             rl.beginDrawing();
             defer rl.endDrawing();
@@ -1990,22 +2175,22 @@ fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: 
             _ = try draw(renderer, font, &g, phase, false, &ui, g.time, .{ .checkpoint = &snapshot }, area);
             try capture_image.saveScreen("crystal-rest-" ++ label ++ ".png");
             slots.slots[i] = .{ .ready = .{
-                .area = world.boundedName(if (i == 0) "Mirevein Coast" else "Murkwater Basin"),
+                .area = world.boundedName(region),
                 .crystal_name = g.respawn.?.crystal_name,
-                .play_seconds = 2310 + i * 9150,
+                .play_seconds = seconds,
                 .thumbnail = @import("save_preview.zig").texture(snapshot) orelse return error.MissingSavePreview,
             } };
         }
-        if (i == 1) {
+        if (i + 1 == visits.len) {
+            slots.showSlots(.continue_game);
             try capture(renderer, font, &g, phase, slots, "crystal-slots.png", area);
-            slots.slot_mode = .new_game;
-            slots.slot_row = 2;
+            slots.showSlots(.new_game);
             try capture(renderer, font, &g, phase, slots, "crystal-new-game.png", area);
         }
         g.leaveCrystal();
-        while (g.crystalCloseUp()) g.update(.{}, area);
+        try waitFor(&g, area, {}, leftCloseUp, error.CrystalCloseUpNeverLeft);
         ui = playing(looks);
-        while (g.restCurtain() > 0.5) g.update(.{}, area);
+        try waitFor(&g, area, @as(f32, 0.5), curtainAtMost, error.CrystalRiseCurtainNeverHalfLifted);
         try capture(renderer, font, &g, phase, ui, "crystal-rise-" ++ label ++ ".png", area);
     }
     _ = try shrine.add(.{ .kind = .wall, .x = -3.6, .z = -0.6, .yaw = 90, .shape = .{ .w = 3.2, .d = 0.32, .top = 3.4 } });
@@ -2014,11 +2199,11 @@ fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: 
     blocked.update(.{ .interact = true }, area);
     if (blocked.resting == null) return error.FixtureCrystalUnreachable;
     var panel = playing(looks);
-    while (!panel.openCrystal(&blocked)) blocked.update(.{}, area);
+    try openCrystalMenu(&panel, &blocked, area);
     const behind = &blocked.resting.?.portrait.?;
     behind.eye = sim.v(behind.target.x - calc.distXZ(behind.eye, behind.target), behind.eye.y, behind.target.z);
     inline for (.{ 10, 30, 90 }) |seconds| {
-        blocked.resting.?.age = rest_model.sit_time + rest_model.curtain_down + seconds;
+        blocked.resting.?.age = rest_model.renew_time + seconds;
         try capture(renderer, font, &blocked, vision.dusk, panel, std.fmt.comptimePrint("crystal-wall-{d}.png", .{seconds}), area);
     }
     reloadFixture(renderer, area);
@@ -2393,10 +2578,7 @@ fn capturePlayerDeath(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
                 1...falls.len => {
                     g.traveler.hp = 0;
                     g.state = .dead;
-                    for (0..sim.ticksOf(harness_wait)) |_| {
-                        if (g.fallProgress() >= falls[col - 1]) break;
-                        g.update(.{}, area);
-                    } else return error.DeathCaptureMissedFall;
+                    try waitFor(&g, area, falls[col - 1], fallenTo, error.DeathCaptureMissedFall);
                 },
                 falls.len + 1 => {
                     g.rise(area);
@@ -2446,7 +2628,7 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .great_twinned_toad = "great-twinned-toad-editor.png",
     .bird = "bird-editor.png",
     .rat = "rat-editor.png",
-    .soul_bud = "crystal-bud-editor.png",
+    .crystalline_bud = "crystalline-bud-editor.png",
 };
 
 fn captureFinish(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -2503,7 +2685,7 @@ fn captureEditors(viewer: *Viewer, font: rl.Font, looks: Looks) !void {
             }
             model_ui.selectPanel(.color);
         }
-        // Authors may choose grayscale or zero contrast, so probe the shader with a known responsive dye.
+        // Use a responsive test dye since authored colors can be gray or have zero contrast.
         const preview = shot_check.PreviewProbe{ .viewer = viewer, .model = model, .orbit = model_ui.orbit };
         if (model == .floor) {
             try shot_check.checkFloorPatterns(preview);
@@ -2601,6 +2783,15 @@ fn captureHighBloat(renderer: *lighting.Renderer, font: rl.Font, play: menu.Stat
     try saveScene(renderer, &scene, detail, play.looks, area, "high-bloat-facing.png");
 }
 
+fn captureMenus(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    try capture(renderer, font, &g, vision.morning, .{ .looks = looks }, "menu.png", area);
+    try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .paused, .selected = .debug, .filter = retro.Settings.fromPreset(.crt) }, "pause.png", area);
+    try capture(renderer, font, &g, vision.morning, .{ .looks = looks, .screen = .filters, .filter = retro.Settings.fromPreset(.default) }, "filters.png", area);
+    try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .controls, .return_to = .paused }, "controls.png", area);
+}
+
 fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, play: menu.State, area: *arena.Arena) !void {
     const slime = try shot_scene.fixtureSpawn(.slime, area);
     var g = sim.Game.fresh(area);
@@ -2616,7 +2807,7 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     try capture(renderer, font, &scene, vision.morning, play, "lock-on.png", area);
     restage(&scene, try g.clone());
     scene.update(.{ .attack = true, .aim = sim.v(1, 0, 0) }, area);
-    while (scene.current.action == .swing and scene.actionProgress() < hero_action.light_strike.contact) scene.update(.{}, area);
+    try waitFor(&scene, area, {}, slashLanded, error.SlashCaptureStuckInSwing);
     try capture(renderer, font, &scene, vision.morning, play, "slash.png", area);
     restage(&scene, try g.clone());
     scene.pos = sim.v(0, 0, 0);
@@ -2699,7 +2890,6 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
     const trunk = try shot_scene.firstTree(false, area);
     scene.pos = sim.v(trunk.x, 0, trunk.z + 2.5);
     try capture(renderer, font, &scene, vision.noon, play, "trunk-blocker.png", area);
-    try capture(renderer, font, &g, vision.morning, .{ .looks = looks }, "menu.png", area);
     inline for (comptime std.enums.values(retro.Filter)) |preset| {
         const suffix = switch (preset) {
             .original => "day",
@@ -2709,9 +2899,6 @@ fn capturePlayScenes(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
         };
         try capture(renderer, font, &g, vision.morning, .{ .looks = looks, .screen = .playing, .filter = retro.Settings.fromPreset(preset) }, "filter-" ++ suffix ++ ".png", area);
     }
-    try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .paused, .selected = .debug, .filter = retro.Settings.fromPreset(.crt) }, "pause.png", area);
-    try capture(renderer, font, &g, vision.morning, .{ .looks = looks, .screen = .filters, .filter = retro.Settings.fromPreset(.default) }, "filters.png", area);
-    try capture(renderer, font, &g, vision.late_night, .{ .looks = looks, .screen = .controls, .return_to = .paused }, "controls.png", area);
     try capture(renderer, font, &g, vision.late_night, play, "night.png", area);
     const duel = struct {
         fn stage(game: *sim.Game, foe: usize) void {

@@ -13,6 +13,7 @@ const editor_favorites = @import("editor_favorites.zig");
 const wardrobe = @import("wardrobe.zig");
 const play_camera = @import("play_camera.zig");
 const pick = @import("pick.zig");
+const Bounds = @import("paper.zig").Bounds;
 const ui = @import("editor_ui.zig");
 
 const Field = editor_fields.Field;
@@ -24,7 +25,6 @@ const LookChange = editor_history.LookChange;
 const CellEdit = editor_history.CellEdit;
 const Entry = editor_history.Entry;
 const terrain = arena.terrain;
-const Key = @import("editor_input.zig").Key;
 const World = world.World;
 const Placement = world.Placement;
 const Kind = world.Kind;
@@ -32,7 +32,7 @@ const V = rl.Vector3;
 const v = V.init;
 const gpa = world.gpa;
 
-// The start marker is selected and dragged like an object; never a placement's id.
+// Reserved for the draggable start marker.
 pub const start_id: u32 = std.math.maxInt(u32);
 pub const start_marker = struct {
     pub const pick_radius: f32 = 0.7;
@@ -117,8 +117,12 @@ pub const Armed = union(enum) {
         return a == .ground or a == .cover or a == .shallows or a == .eraser;
     }
 
+    pub fn drawsLocation(a: Armed) bool {
+        return a == .kind and a.kind == .location;
+    }
+
     pub fn drivesPanel(a: Armed) bool {
-        return a == .floor or a == .area_border or a.paints() or (a == .kind and a.kind == .location);
+        return a == .floor or a == .area_border or a.paints() or a.drawsLocation();
     }
 };
 
@@ -138,7 +142,9 @@ pub const AreaEdit = union(enum) {
 
 pub const Brush = struct {
     pub const Shape = enum {
-        round, square, diamond,
+        round,
+        square,
+        diamond,
 
         pub fn polygonDistance(shape: Shape, dx: f32, dz: f32) ?f32 {
             return switch (shape) {
@@ -170,7 +176,7 @@ pub const Orbit = struct {
     const play_dist = @sqrt(play_camera.offset.x * play_camera.offset.x + play_camera.offset.y * play_camera.offset.y + play_camera.offset.z * play_camera.offset.z);
     pub const min_pitch: f32 = -1.45;
     pub const zoom_step: f32 = 0.12;
-    // Shallower than this, the orthographic near plane cuts the ground off the bottom of the view.
+    // Shallower pitches clip the ground at the bottom of the view.
     pub const max_pitch: f32 = -0.3;
     const min_dist: f32 = 2;
     const max_dist: f32 = 120;
@@ -208,13 +214,46 @@ pub const Gesture = struct {
         return !std.meta.eql(g.header_before, e.header());
     }
 
-    fn differs(g: Gesture, e: *const Editor) bool {
-        return g.headerMoved(e) or !recordsMatch(g.before, e);
+    fn changes(g: Gesture, e: *const Editor) ![]Record {
+        var count: usize = 0;
+        for (g.before) |*r| {
+            if (!std.meta.eql(r.placement, e.map.at(r.id))) count += 1;
+        }
+        if (count == g.before.len) return g.before;
+        const changed = try gpa.alloc(Record, count);
+        if (count == 0) return changed;
+        var i: usize = 0;
+        for (g.before) |*r| {
+            if (std.meta.eql(r.placement, e.map.at(r.id))) continue;
+            changed[i] = r.*;
+            i += 1;
+        }
+        return changed;
+    }
+};
+
+pub const GestureClaim = struct {
+    serial: ?u32 = null,
+
+    pub fn holds(c: GestureClaim, e: *const Editor) bool {
+        const serial = c.serial orelse return false;
+        return e.continuesGesture(serial);
     }
 
-    fn recordsMatch(records: []const Record, e: *const Editor) bool {
-        for (records) |r| if (!std.meta.eql(r.placement, e.map.at(r.id))) return false;
-        return true;
+    pub fn foreign(c: GestureClaim, e: *const Editor) bool {
+        const open = e.openGesture() orelse return false;
+        return c.serial != open;
+    }
+
+    pub fn begin(c: *GestureClaim, e: *Editor) !void {
+        try e.beginGesture();
+        c.serial = e.openGesture();
+    }
+
+    pub fn end(c: *GestureClaim, e: *Editor) !void {
+        const serial = c.serial orelse return;
+        try e.endGestureOf(serial);
+        c.serial = null;
     }
 };
 
@@ -254,6 +293,7 @@ pub const Editor = struct {
     pending_looks: ?LookChange = null,
     selection: std.ArrayListUnmanaged(u32) = .{},
     selected_cells: std.ArrayListUnmanaged(terrain.CellId) = .{},
+    selected_cells_hash: u64 = 0,
     clipboard: std.ArrayListUnmanaged(Placement) = .{},
     clipboard_cells: std.ArrayListUnmanaged(CellCopy) = .{},
     clipboard_map: world.Name = world.no_name,
@@ -268,7 +308,7 @@ pub const Editor = struct {
     orbit: Orbit = .{},
     gesture: ?Gesture = null,
     gesture_serial: u32 = 0,
-    // Ids whose geometry or transform changed since the view last looked; the view keeps them live until its next bake.
+    // Changed geometry or transforms stay live until the next bake.
     changes: std.AutoArrayHashMapUnmanaged(u32, struct { kind: world.Kind, material_only: bool }) = .{},
     placement_serial: u64 = 0,
     actor_serial: u64 = 0,
@@ -371,7 +411,7 @@ pub const Editor = struct {
         return v(p.x, e.fishHeight(p) orelse arena.floor_y + e.seated(p).lift, p.z);
     }
 
-    pub fn bound(e: *const Editor, p: Placement) pick.Bound {
+    pub fn bound(e: *const Editor, p: Placement) Bounds {
         if (p.kind.bridge() or !e.ground_stale) if (pick.sitedBound(p, e.builtGround())) |sited| return sited;
         var result = pick.placementBound(e.seated(p));
         result.center.y = e.fishHeight(p) orelse result.center.y;
@@ -515,7 +555,12 @@ pub const Editor = struct {
             var repainted = before.*;
             repainted.tailoring = after.tailoring;
             e.cuts_serial +%= 1;
-            e.recordChange(after.id, after.kind, std.meta.eql(repainted, after.*));
+            const material_only = std.meta.eql(repainted, after.*);
+            e.recordChange(after.id, after.kind, material_only);
+            if (material_only and after.kind == .ladder and !stale) {
+                e.ground.recolorLadder(after);
+                e.ground_stale = false;
+            }
         } else e.touchGeometry(after.id, after.kind);
         if (fixed_cliff) e.ground_stale = stale;
     }
@@ -564,7 +609,24 @@ pub const Editor = struct {
 
     pub fn deselect(e: *Editor) void {
         e.selection.clearRetainingCapacity();
+        e.clearCells();
+    }
+
+    fn clearCells(e: *Editor) void {
         e.selected_cells.clearRetainingCapacity();
+        e.selected_cells_hash = 0;
+    }
+
+    fn trackCells(e: *Editor) void {
+        const cells = e.selected_cells.items;
+        e.selected_cells_hash = if (cells.len == 0) 0 else std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(cells));
+    }
+
+    pub fn selectOrderedCells(e: *Editor, cells: *std.ArrayListUnmanaged(terrain.CellId)) !void {
+        if (cells.items.len == 0) return;
+        if (e.selected_cells.items.len != 0) return e.selectCells(cells.items);
+        std.mem.swap(std.ArrayListUnmanaged(terrain.CellId), cells, &e.selected_cells);
+        e.trackCells();
     }
 
     pub fn cellSelected(e: *const Editor, c: usize) bool {
@@ -586,6 +648,7 @@ pub const Editor = struct {
             kept += 1;
         }
         e.selected_cells.shrinkRetainingCapacity(kept);
+        e.trackCells();
     }
 
     fn selectsObjects(e: *const Editor) bool {
@@ -653,10 +716,11 @@ pub const Editor = struct {
         e.selection.shrinkRetainingCapacity(kept);
     }
 
-    // Placements stay sorted by id, so removals compact in one pass and returns merge in one pass.
+    // Sorted IDs allow single-pass removal and reinsertion.
     fn applyRecords(e: *Editor, records: []const Record, prune_selection: bool) !void {
         var gone = std.AutoHashMapUnmanaged(u32, void){};
         defer gone.deinit(gpa);
+        var first_removed = e.map.placements.items.len;
         var returning = std.ArrayListUnmanaged(Placement){};
         defer returning.deinit(gpa);
         for (records) |r| {
@@ -664,15 +728,18 @@ pub const Editor = struct {
             const index = e.map.indexOf(r.id);
             if (r.placement) |p| {
                 if (index == null) try returning.append(gpa, p);
-            } else if (index != null) try gone.put(gpa, r.id, {});
+            } else if (index) |i| {
+                try gone.put(gpa, r.id, {});
+                first_removed = @min(first_removed, i);
+            }
         }
         const list = &e.map.placements;
         try list.ensureTotalCapacity(gpa, list.items.len - gone.count() + returning.items.len);
         e.replacePresent(records);
         if (gone.count() > 0) {
             const items = e.map.placements.items;
-            var kept: usize = 0;
-            for (items) |p| {
+            var kept = first_removed;
+            for (items[first_removed..]) |p| {
                 if (gone.contains(p.id)) {
                     e.touch(p.id, p.kind);
                     continue;
@@ -729,7 +796,7 @@ pub const Editor = struct {
         if (entry.touchesMap()) e.dirty = true;
     }
 
-    // Water the ground no longer holds dries in the same undo step as the change that broke its basin.
+    // Drain broken basins in the same undo step as the edit.
     fn drainStranded(e: *Editor, edits: ?[]CellEdit) !?[]CellEdit {
         const g = e.groundNow();
         if (!g.stranded_water) return edits;
@@ -835,7 +902,7 @@ pub const Editor = struct {
     }
 
     pub fn stepHistory(e: *Editor, undo_pressed: bool, redo_pressed: bool) !?wardrobe.Looks {
-        if (undo_pressed) if (try e.undo()) |l| return l.after;
+        if (undo_pressed and !redo_pressed) if (try e.undo()) |l| return l.after;
         if (redo_pressed) if (try e.redo()) |l| return l.after;
         return null;
     }
@@ -852,7 +919,7 @@ pub const Editor = struct {
         try e.bankLooks();
         if (e.gesture != null or e.stroke != null or !(if (forward) e.canRedo() else e.canUndo())) return null;
         const index = if (forward) e.history.cursor else e.history.cursor - 1;
-        const entry = &e.history.entries.items[index];
+        const entry = e.history.at(index);
         try e.applyRecords(if (forward) entry.after else entry.before, true);
         e.history.cursor = if (forward) index + 1 else index;
         if (if (forward) entry.header_after else entry.header_before) |h| try e.setHeader(h);
@@ -871,7 +938,7 @@ pub const Editor = struct {
         return if (forward) looks else .{ .before = looks.after, .after = looks.before };
     }
 
-    // Undo walks the edits backwards, so a cell edited twice in one step ends where it began.
+    // Undo in reverse to restore cells edited twice.
     fn setTerrain(e: *Editor, edits: []const CellEdit, after: bool) void {
         for (0..edits.len) |n| {
             const edit = edits[if (after) n else edits.len - 1 - n];
@@ -918,7 +985,16 @@ pub const Editor = struct {
     }
 
     pub fn paint(e: *Editor, x: f32, z: f32, erase: bool) void {
-        if (e.stroke) |*stroke| if (stroke.erasing) return e.eraseAt(x, z);
+        e.paintStamps(&.{V.init(x, 0, z)}, erase);
+    }
+
+    pub fn paintStamps(e: *Editor, points: []const V, erase: bool) void {
+        if (points.len == 0) return;
+        if (e.stroke) |*stroke| if (stroke.erasing) return e.eraseStamps(points);
+        for (points) |point| e.paintPoint(point.x, point.z, erase);
+    }
+
+    fn paintPoint(e: *Editor, x: f32, z: f32, erase: bool) void {
         switch (e.armed) {
             .eraser => return,
             .cover => |cover| e.paintLayer(.cover, @intFromEnum(if (erase) terrain.Cover.base else cover), x, z, erase),
@@ -936,14 +1012,30 @@ pub const Editor = struct {
         };
     }
 
-    fn eraseAt(e: *Editor, x: f32, z: f32) void {
-        if (!e.map.floor().contains(x, z)) return;
-        e.paintLayer(.cover, @intFromEnum(terrain.Cover.base), x, z, true);
-        e.paintLayer(.water, terrain.dry, x, z, true);
+    fn eraseStamps(e: *Editor, points: []const V) void {
+        const floor = e.map.floor();
+        var bounds: ?terrain.Rect = null;
+        for (points) |point| {
+            if (!floor.contains(point.x, point.z)) continue;
+            e.paintLayer(.cover, @intFromEnum(terrain.Cover.base), point.x, point.z, true);
+            e.paintLayer(.water, terrain.dry, point.x, point.z, true);
+            if (bounds) |*b| {
+                b.x0 = @min(b.x0, point.x);
+                b.z0 = @min(b.z0, point.z);
+                b.x1 = @max(b.x1, point.x);
+                b.z1 = @max(b.z1, point.z);
+            } else bounds = terrain.Rect.around(point.x, point.z, 0, 0);
+        }
+        const centers = bounds orelse return;
+        const radius = e.brush.radius;
         const items = e.map.placements.items;
         var kept: usize = 0;
         for (items, 0..) |*p, i| {
-            if (e.brush.shape.contains(p.x - x, p.z - z, e.brush.radius) and erasable(p)) {
+            const near = p.x - centers.x1 <= radius and centers.x0 - p.x <= radius and p.z - centers.z1 <= radius and centers.z0 - p.z <= radius;
+            const hit = near and erasable(p) and for (points) |point| {
+                if (floor.contains(point.x, point.z) and e.brush.shape.contains(p.x - point.x, p.z - point.z, radius)) break true;
+            } else false;
+            if (hit) {
                 e.erased.appendAssumeCapacity(.{ .id = p.id, .placement = p.* });
                 e.touch(p.id, p.kind);
             } else {
@@ -1165,12 +1257,11 @@ pub const Editor = struct {
     }
 
     pub fn copySelection(e: *Editor) !void {
-        const floor = e.map.floor();
+        const floor = terrain.Window.floor(e.map.halfX(), e.map.halfZ());
         var cells = std.ArrayListUnmanaged(terrain.CellId){};
         defer cells.deinit(gpa);
         for (e.selected_cells.items) |c| {
-            const m = terrain.center(c);
-            if (floor.contains(m[0], m[1])) try cells.append(gpa, c);
+            if (floor.containsCell(c)) try cells.append(gpa, c);
         }
         for (e.selection.items) |id| {
             if (e.map.at(id) != null) break;
@@ -1255,13 +1346,14 @@ pub const Editor = struct {
         defer appending.end(e);
         defer if (!appending.committed) e.setTerrain(cell_edits.items, false);
         if (e.clipboard_cells.items.len != 0) {
-            const target = [2]usize{ terrain.coord(cursor.x) orelse return, terrain.coord(cursor.z) orelse return };
+            const anchor = terrain.floorCell(cursor.x, cursor.z, e.map.halfX(), e.map.halfZ()) orelse
+                terrain.cellAt(cursor.x, cursor.z) orelse return;
+            const target = terrain.coords(anchor);
             at = v(terrain.lattice.center(target[0]), cursor.y, terrain.lattice.center(target[1]));
-            const floor = e.map.floor();
+            const floor = terrain.Window.floor(e.map.halfX(), e.map.halfZ());
             for (e.clipboard_cells.items) |copy| {
                 const c = copy.cellAt(target) orelse continue;
-                const m = terrain.center(c);
-                if (!floor.contains(m[0], m[1])) continue;
+                if (!floor.containsCell(c)) continue;
                 try pasted_cells.append(gpa, @intCast(c));
                 inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
                     const value = copy.values.get(layer);
@@ -1345,7 +1437,7 @@ pub const Editor = struct {
             for (world.fieldsOf(p.kind)) |f| switch (f) {
                 .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather, .path => {},
                 .w, .d, .top => world.floatOf(p, f).?.* *= scale,
-                .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .brittle, .round, .raised, .spawn_time, .boss => {},
+                .lean, .lean_dir, .lift, .seed, .missing, .mirror, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .ricketiness, .brittle, .round, .raised, .spawn_time, .ai, .boss => {},
             };
             if (!world.accepted(p.*)) {
                 try e.cancelGesture();
@@ -1469,7 +1561,7 @@ pub const Editor = struct {
     }
 
     fn editRecords(e: *Editor, ids: []const u32, context: anytype, comptime change: anytype) !void {
-        if (e.gesture != null) try e.endGesture();
+        try e.endGesture();
         var entry = try e.editedRecords(ids);
         {
             errdefer entry.deinit();
@@ -1599,7 +1691,7 @@ pub const Editor = struct {
     }
 
     pub fn beginGesture(e: *Editor) !void {
-        if (e.gesture != null) try e.endGesture();
+        try e.endGesture();
         e.gesture = .{ .before = try e.snapshot(e.selection.items), .header_before = e.header() };
         e.gesture_serial +%= 1;
     }
@@ -1678,7 +1770,7 @@ pub const Editor = struct {
         return if (e.gesture != null) e.gesture_serial else null;
     }
 
-    // A gesture banks the selection it began with, so an edit to any other selection needs a gesture of its own.
+    // A gesture owns its initial selection. Changing selection requires a new gesture.
     pub fn continuesGesture(e: *const Editor, serial: u32) bool {
         const g = e.gesture orelse return false;
         if (e.gesture_serial != serial or g.before.len != e.selection.items.len) return false;
@@ -1707,22 +1799,26 @@ pub const Editor = struct {
 
     pub fn endGesture(e: *Editor) !void {
         const g = e.gesture orelse return;
-        if (!g.differs(e)) {
+        const before = try g.changes(e);
+        const compacted = before.len != g.before.len;
+        errdefer if (compacted) gpa.free(before);
+        const header_moved = g.headerMoved(e);
+        if (before.len == 0 and !header_moved) {
             e.gesture = null;
             gpa.free(g.before);
             return;
         }
-        const after = try e.snapshot(g.before);
+        const after = try e.snapshot(before);
         errdefer gpa.free(after);
         try e.reserveEdit();
-        const header_moved = g.headerMoved(e);
         var edit = Entry{
-            .before = g.before,
+            .before = before,
             .after = after,
             .header_before = if (header_moved) g.header_before else null,
             .header_after = if (header_moved) e.header() else null,
         };
         try e.commitReserved(&edit);
+        if (compacted) gpa.free(g.before);
         e.gesture = null;
     }
 
@@ -1746,11 +1842,9 @@ pub const Editor = struct {
                 if (e.map.at(id)) |p| {
                     m.placement_id = id;
                     m.actions.appendSliceAssumeCapacity(extras(&p));
-                    if (p.kind.has(.destination)) m.actions.appendSliceAssumeCapacity(&.{ .name_door, .link_door });
-                    if (p.kind == .crystal) m.actions.appendAssumeCapacity(.name_crystal);
+                    DetailRows.of(p.kind).appendLinks(&m);
                     if (p.kind.has(.location_name)) m.actions.appendAssumeCapacity(if (p.kind == .location) .name_location else .drop_on_location);
-                    if (Action.forLoot(p.kind)) |action| m.actions.appendAssumeCapacity(action);
-                    if (p.kind.bridge() and ground != null) m.actions.appendAssumeCapacity(.fell_here);
+                    if (p.kind.has(.fell_from_far) and ground != null) m.actions.appendAssumeCapacity(.fell_here);
                     if (p.kind == .fog_door) m.actions.appendAssumeCapacity(.set_boss);
                     if (p.kind == .iron_gate) m.actions.appendAssumeCapacity(.reverse_gate);
                     if (p.kind != .location) m.actions.appendAssumeCapacity(.add_favorite);
@@ -1762,7 +1856,7 @@ pub const Editor = struct {
         }
         const at = ground orelse return null;
         var m = Menu{ .screen = screen, .at = at };
-        if (e.selectsObjects()) if (terrain.cellAt(at.x, at.z)) |c| if (e.cellSelected(c)) m.actions.appendAssumeCapacity(.objects_only);
+        if (e.selectsObjects()) if (terrain.floorCell(at.x, at.z, e.map.halfX(), e.map.halfZ())) |c| if (e.cellSelected(c)) m.actions.appendAssumeCapacity(.objects_only);
         const surface = e.groundNow();
         if (surface.shallowsAt(at.x, at.z) == null) m.actions.appendAssumeCapacity(if (surface.wet(at.x, at.z)) .drain else .fill);
         m.actions.appendSliceAssumeCapacity(&.{ .paint, .flatten, .start_here, .play_here });
@@ -1810,7 +1904,7 @@ pub const Editor = struct {
                 try e.endStroke();
             },
             .start_here => if (at) |p| try e.placeStart(p.x, p.z),
-            .objects_only => e.selected_cells.clearRetainingCapacity(),
+            .objects_only => e.clearCells(),
             .reverse_gate => {
                 const Reverse = struct {
                     fn change(_: void, p: *Placement) bool {
@@ -1821,13 +1915,13 @@ pub const Editor = struct {
                 };
                 try e.changeSelected(.unchanged, {}, Reverse.change);
             },
-            .play_here, .fell_here, .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_boss, .set_item, .set_contents, .add_favorite => unreachable,
+            inline else => |other| Action.routedElsewhere(other, .editor),
         }
     }
 
     fn setFellingEnd(e: *Editor, id: u32, at: V) !void {
         const p = e.map.at(id) orelse return;
-        if (!p.kind.bridge()) return;
+        if (!p.kind.has(.fell_from_far)) return;
         const turn = arena.masonry.Turn.of(p.yaw);
         const far = turn.undo(at.x - p.x, at.z - p.z).y > 0;
         const End = struct {
@@ -1985,7 +2079,7 @@ pub const Editor = struct {
         return v(x, arena.floor_y + 0.02 + e.topAt(x, z), z);
     }
 
-    // The hero start edited through the placement paths; only its position and yaw are read back.
+    // Only position and yaw transfer back to the hero start.
     pub fn startStandIn(e: *const Editor) Placement {
         return standIn(e.map.start);
     }
@@ -1998,33 +2092,41 @@ pub const Editor = struct {
         return if (id == start_id) e.startStandIn() else e.map.at(id);
     }
 
-    fn placementBefore(e: *const Editor, id: u32) ?Placement {
+    fn placementBefore(e: *const Editor, index: usize, id: u32) ?Placement {
         const g = e.gesture orelse return e.placementOf(id);
         if (id == start_id) return standIn(g.header_before.start);
-        for (g.before) |r| if (r.id == id) return r.placement;
+        if (index < g.before.len and g.before[index].id == id) return g.before[index].placement;
+        for (g.before) |*r| if (r.id == id) return r.placement;
         return e.placementOf(id);
     }
 
-    // Measured from the gesture's start, so a lead that is refused or clamped can't push the rest further every frame.
+    // Measure from gesture start so a clamped or refused lead cannot accumulate group drift.
     pub fn setField(e: *Editor, field: Field, value: f32) void {
-        const first = e.placementBefore(e.lead() orelse return) orelse return;
+        const first = e.placementBefore(0, e.lead() orelse return) orelse return;
+        const delta = value - field.get(first);
+        if (delta == 0) {
+            const gesture = e.gesture orelse return;
+            e.replacePresent(gesture.before);
+            e.map.start = gesture.header_before.start;
+            return;
+        }
         const Shift = struct {
             e: *const Editor,
             field: Field,
             delta: f32,
 
-            fn apply(s: @This(), p: *Placement, fields: []const Field) void {
+            fn apply(s: @This(), i: usize, p: *Placement, fields: []const Field) void {
                 if (!listed(fields, s.field)) return;
-                const from = s.e.placementBefore(p.id) orelse p.*;
-                s.field.shift(p, (s.field.get(from) + s.delta) - s.field.get(p.*));
+                p.* = s.e.placementBefore(i, p.id) orelse p.*;
+                s.field.shift(p, s.delta);
             }
         };
-        e.editFields(Shift{ .e = e, .field = field, .delta = value - field.get(first) }, Shift.apply);
+        e.editFieldsIndexed(Shift{ .e = e, .field = field, .delta = delta }, Shift.apply);
     }
 
     fn applyStandIn(e: *Editor, marker: Placement) void {
-        e.moveStart(marker.x, marker.z);
-        e.map.start.yaw = @mod(marker.yaw, 360);
+        if (marker.x != e.map.start.x or marker.z != e.map.start.z) e.moveStart(marker.x, marker.z);
+        if (marker.yaw != e.map.start.yaw) e.map.start.yaw = @mod(marker.yaw, 360);
     }
 
     pub fn moveStart(e: *Editor, x: f32, z: f32) void {
@@ -2043,19 +2145,29 @@ pub const Editor = struct {
     }
 
     pub fn editFields(e: *Editor, context: anytype, comptime edit: fn (@TypeOf(context), *Placement, []const Field) void) void {
+        const Apply = struct {
+            fn run(c: @TypeOf(context), _: usize, p: *Placement, fields: []const Field) void {
+                edit(c, p, fields);
+            }
+        };
+        e.editFieldsIndexed(context, Apply.run);
+    }
+
+    fn editFieldsIndexed(e: *Editor, context: anytype, comptime edit: fn (@TypeOf(context), usize, *Placement, []const Field) void) void {
         var footing = Footing{ .e = e };
         defer footing.finish();
-        for (e.selection.items) |id| {
+        for (e.selection.items, 0..) |id, i| {
             if (id == start_id) {
                 var marker = e.startStandIn();
-                edit(context, &marker, &editor_fields.start_fields);
+                edit(context, i, &marker, &editor_fields.start_fields);
                 e.applyStandIn(marker);
                 continue;
             }
             const p = e.map.get(id) orelse continue;
             const old = p.*;
-            edit(context, p, kindFields(p.kind));
-            e.map.floor().clamp(&p.x, &p.z);
+            edit(context, i, p, kindFields(p.kind));
+            if (std.meta.eql(old, p.*)) continue;
+            if (p.x != old.x or p.z != old.z) e.map.floor().clamp(&p.x, &p.z);
             world.clampFields(p);
             if (std.meta.eql(old, p.*) or !e.keepsFooting(&footing, p, old)) continue;
             e.touchReplacement(&old, p);
@@ -2166,11 +2278,14 @@ pub const Editor = struct {
         return id;
     }
 
+    fn floorHeader(e: *const Editor, w: f32, d: f32) Header {
+        return .{ .floor_w = world.clampFloor(w), .floor_d = world.clampFloor(d), .start = e.map.start };
+    }
+
     fn objectsFitFloor(e: *const Editor, w: f32, d: f32) bool {
-        const width = world.clampFloor(w);
-        const depth = world.clampFloor(d);
-        if (width >= e.map.floor_w and depth >= e.map.floor_d) return true;
-        const floor = world.Floor.of(width, depth);
+        const next = e.floorHeader(w, d);
+        if (next.floor_w >= e.map.floor_w and next.floor_d >= e.map.floor_d) return true;
+        const floor = world.Floor.of(next.floor_w, next.floor_d);
         if (!floor.contains(e.map.start.x, e.map.start.z)) return false;
         for (e.map.placements.items) |p| {
             if (!floor.contains(p.x, p.z)) return false;
@@ -2179,17 +2294,14 @@ pub const Editor = struct {
     }
 
     pub fn fitsFloor(e: *const Editor, w: f32, d: f32) bool {
-        const width = world.clampFloor(w);
-        const depth = world.clampFloor(d);
-        if (width == e.map.floor_w and depth == e.map.floor_d) return true;
-        return e.objectsFitFloor(width, depth) and e.map.areas.fits(world.Floor.of(width, depth));
+        const next = e.floorHeader(w, d);
+        if (next.floor_w == e.map.floor_w and next.floor_d == e.map.floor_d) return true;
+        return e.objectsFitFloor(next.floor_w, next.floor_d) and e.map.areas.fits(world.Floor.of(next.floor_w, next.floor_d));
     }
 
     pub fn setFloor(e: *Editor, w: f32, d: f32) void {
         if (!e.objectsFitFloor(w, d)) return e.say("Move the objects and hero start inside the smaller floor first", .{});
-        const width = world.clampFloor(w);
-        const depth = world.clampFloor(d);
-        e.setHeader(.{ .floor_w = width, .floor_d = depth, .start = e.map.start }) catch e.say("Area borders must fit inside the floor", .{});
+        e.setHeader(e.floorHeader(w, d)) catch e.say("Area borders must fit inside the floor", .{});
     }
 
     pub fn reset(e: *Editor, map: World, name: []const u8) void {
@@ -2259,7 +2371,7 @@ pub const Editor = struct {
     }
 
     pub fn setMapTitle(e: *Editor, title: []const u8) !void {
-        if (e.gesture != null) try e.endGesture();
+        try e.endGesture();
         const before = e.map.name;
         const after = world.titleName(title);
         if (std.mem.eql(u8, before.constSlice(), after.constSlice())) return;
@@ -2311,7 +2423,7 @@ pub const Editor = struct {
         if (!world.validDestination(name)) return error.InvalidMapName;
         const previous = e.name.constSlice();
         if (map_files.sameName(name, previous)) return;
-        if (e.gesture != null) try e.endGesture();
+        try e.endGesture();
         var copy = try e.copyForFilename(world.boundedName(name));
         defer copy.deinit();
         const doors = e.renamedDoors();
@@ -2323,7 +2435,7 @@ pub const Editor = struct {
 
     pub fn save(e: *Editor) !void {
         if (e.name.len == 0) return error.UnnamedMap;
-        if (e.gesture != null) try e.endGesture();
+        try e.endGesture();
         const doors = e.renamedDoors();
         if (e.new_name) {
             try e.store.saveNew(&e.map, e.name.constSlice());
@@ -2340,7 +2452,7 @@ pub const Editor = struct {
             try e.endGesture();
         }
         const before = e.header();
-        const after = Header{ .floor_w = world.clampFloor(width), .floor_d = world.clampFloor(depth), .start = before.start };
+        const after = e.floorHeader(width, depth);
         const resized = !std.meta.eql(before, after);
         var copy = try e.copyForFilename(name);
         defer copy.deinit();
@@ -2394,6 +2506,31 @@ pub const Editor = struct {
     }
 };
 
+pub const DetailRows = union(enum) {
+    none,
+    item: Action,
+    crystal_name,
+    destination,
+    generator: gen.Style.Model,
+
+    pub fn of(kind: Kind) DetailRows {
+        if (kind.styled()) |model| return .{ .generator = model };
+        if (kind.has(.destination)) return .destination;
+        if (kind == .crystal) return .crystal_name;
+        if (kind.holdsItem()) return .{ .item = if (kind == .chest) .set_contents else .set_item };
+        return .none;
+    }
+
+    fn appendLinks(rows: DetailRows, menu: *Menu) void {
+        switch (rows) {
+            .item => |action| menu.actions.appendAssumeCapacity(action),
+            .destination => menu.actions.appendSliceAssumeCapacity(&.{ .name_door, .link_door }),
+            .crystal_name => menu.actions.appendAssumeCapacity(.name_crystal),
+            .none, .generator => {},
+        }
+    }
+};
+
 pub const Action = enum {
     delete,
     duplicate,
@@ -2426,9 +2563,19 @@ pub const Action = enum {
     add_favorite,
     objects_only,
 
-    pub fn forLoot(kind: Kind) ?Action {
-        if (!kind.holdsItem()) return null;
-        return if (kind == .chest) .set_contents else .set_item;
+    pub const Route = enum { panel, menu, editor };
+
+    pub fn route(a: Action) Route {
+        return switch (a) {
+            .play_here, .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_boss, .set_item, .set_contents, .add_favorite => .panel,
+            .fell_here => .menu,
+            .delete, .duplicate, .reroll, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .add_door_vines, .remove_door_vines, .focus, .fill, .drain, .paint, .flatten, .start_here, .reverse_gate, .objects_only => .editor,
+        };
+    }
+
+    pub fn routedElsewhere(comptime a: Action, comptime here: Route) noreturn {
+        if (comptime a.route() == here) @compileError(@tagName(a) ++ " routes to " ++ @tagName(here) ++ " but has no handler there");
+        unreachable;
     }
 
     pub fn label(a: Action) [:0]const u8 {
@@ -2457,12 +2604,6 @@ pub const Action = enum {
             .delete, .duplicate, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .focus => ui.tagTitle(a),
         };
     }
-
-    pub fn hint(a: Action) ?[:0]const u8 {
-        return switch (a) {
-            inline else => |tag| if (comptime world.sameTag(Key, tag)) |key| key.hint() else null,
-        };
-    }
 };
 
 pub fn bossCandidate(kind: Kind) bool {
@@ -2476,7 +2617,7 @@ pub fn firstOfKind(placements: []const Placement, kind: Kind) ?usize {
 
 pub fn kindLabel(kind: Kind) [:0]const u8 {
     return switch (kind) {
-        .cracked_soul => "Pickup",
+        .cracked_fragment => "Pickup",
         .cave, .vine_cave, .cave_exit => "Cave door",
         .cliff_vines => "Cliff vines",
         .location => "Location",
@@ -2502,8 +2643,14 @@ pub const Menu = struct {
     actions: std.BoundedArray(Action, std.enums.values(Action).len) = .{},
 
     pub fn choose(m: Menu, e: *Editor, action: Action) !void {
-        if (action == .fell_here) return e.setFellingEnd(m.placement_id orelse return, m.at orelse return);
-        return e.perform(action, m.at);
+        switch (action.route()) {
+            .menu => switch (action) {
+                .fell_here => return e.setFellingEnd(m.placement_id orelse return, m.at orelse return),
+                inline else => |other| Action.routedElsewhere(other, .menu),
+            },
+            .editor => return e.perform(action, m.at),
+            .panel => unreachable,
+        }
     }
 };
 

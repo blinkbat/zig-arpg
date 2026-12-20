@@ -67,7 +67,12 @@ pub fn crystalTestWorld(w: *world.World) !void {
     _ = try w.add(.{ .kind = .crystal, .x = 0, .z = 0 });
     _ = try w.add(.{ .kind = .pib, .x = 9, .z = 0 });
     _ = try w.add(.{ .kind = .chest, .x = -6, .z = 0 });
-    _ = try w.add(.{ .kind = .cracked_soul, .x = -6, .z = 4 });
+    _ = try w.add(.{ .kind = .cracked_fragment, .x = -6, .z = 4 });
+}
+
+pub fn seatedAtCrystal(g: *Game) void {
+    const rest = @import("rest.zig");
+    g.resting = .{ .crystal = 0, .from = g.pos, .seat = g.pos, .face_from = g.face, .face_to = g.face, .age = rest.renew_time + rest.curtain_up, .renewed = true };
 }
 
 pub fn restUntilRenewed(g: *Game, area: *arena.Arena) !void {
@@ -83,21 +88,23 @@ pub fn loadedArena(map: *world.World) !*arena.Arena {
     return area;
 }
 
-pub fn loneSlime(kind: FoeKind, area: *arena.Arena) Game {
+pub fn loneFoe(kind: FoeKind, distance: f32, area: *arena.Arena) Game {
     var g = Game.with(.{ .pos = zero }, area);
     g.clearFoes();
-    g.foes[0] = .spawn(kind, v(0, 0, -1.2));
+    g.foes[0] = .spawn(kind, v(0, 0, -distance));
     return g;
 }
 
+pub fn loneSlime(kind: FoeKind, area: *arena.Arena) Game {
+    return loneFoe(kind, 1.2, area);
+}
+
 pub fn duel(area: *arena.Arena) Game {
-    var g = Game.with(.{ .pos = zero }, area);
-    g.clearFoes();
-    g.foes[0] = .spawn(.pib, v(0, 0, -1.25));
+    var g = loneFoe(.pib, 1.25, area);
     g.foes[0].state = .windup;
     g.foes[0].timer = tick;
     g.foes[0].face = v(0, 0, 1);
-    g.traveler.souls = 2 * foe_model.tuning(.pib).souls;
+    g.traveler.fragments = 2 * foe_model.tuning(.pib).fragments;
     return g;
 }
 
@@ -131,9 +138,8 @@ pub fn living(g: *const Game) usize {
 }
 
 pub fn loneGolem(distance: f32, area: *arena.Arena) Game {
-    var g = Game.with(.{ .pos = zero, .face = v(0, 0, -1) }, area);
-    g.clearFoes();
-    g.foes[0] = .spawn(.golem, v(0, 0, -distance));
+    var g = loneFoe(.golem, distance, area);
+    g.face = v(0, 0, -1);
     g.foes[0].state = .chase;
     return g;
 }
@@ -187,19 +193,23 @@ pub const CaveChain = struct {
         chain.middle.deinit();
         chain.end.deinit();
     }
-
-    fn doorOf(map: *const world.World, kind: world.Kind) !u32 {
-        var door: ?u32 = null;
-        for (map.placements.items) |*p| {
-            if (p.kind != kind) continue;
-            if (door != null) return error.AmbiguousFixtureDoor;
-            door = p.id;
-        }
-        return door orelse error.MissingFixtureDoor;
-    }
 };
+
+pub fn doorOf(map: *const world.World, kind: world.Kind) !u32 {
+    var door: ?u32 = null;
+    for (map.placements.items) |*p| {
+        if (p.kind != kind) continue;
+        if (door != null) return error.AmbiguousFixtureDoor;
+        door = p.id;
+    }
+    return door orelse error.MissingFixtureDoor;
+}
 
 pub fn caveIndex(g: *const Game, id: u32) !usize {
     for (g.caves.constSlice(), 0..) |*c, i| if (c.at.id == id) return i;
     return error.MissingFixtureDoor;
+}
+
+pub fn vineIndex(g: *const Game, map: *const world.World) !usize {
+    return caveIndex(g, try doorOf(map, .vine_cave));
 }

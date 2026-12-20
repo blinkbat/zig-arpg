@@ -59,7 +59,7 @@ fn puddleTone(color: u24) u24 {
     return wardrobe.blendHex(color, wardrobe.hexOf(Color.init(gray, gray, gray, 255)), 0.28);
 }
 
-// Goo is its own light, so it shows past night sight like the lantern that made it.
+// Self-lit goo remains visible beyond night sight.
 fn shownAt(g: *const game.Game, at: V, opacity: f32, fade: ?*const vision.TerrainFade, area: *arena.Arena) f32 {
     if (opacity == 0) return 0;
     const seen = effects_art.visibleOpacity(g, at, opacity, fade, area);
@@ -82,18 +82,18 @@ pub const Visibility = struct {
         var result = Visibility{};
         for (g.hazards.gobs.constSlice(), 0..) |gob, i| result.gobs[i] = .{
             .shown = shownAt(g, gob.pos(), gob.shown(), fade, area),
-            .color = lantern.Look.glowOf(looks, cuts, gob.fitting),
+            .color = lantern.Look.glowOf(looks, cuts, gob.source.fitting),
         };
         for (g.hazards.puddles.constSlice(), 0..) |puddle, i| result.puddles[i] = .{
             .shown = shownAt(g, puddle.pos, puddle.shown(), fade, area),
-            .color = puddleTone(lantern.Look.glowOf(looks, cuts, puddle.fitting)),
+            .color = puddleTone(lantern.Look.glowOf(looks, cuts, puddle.source.fitting)),
         };
-        for (g.hazards.threads.constSlice(), 0..) |thread, i| result.threads[i] = lantern.Look.glowOf(looks, cuts, thread.fitting);
-        if (g.hazards.held > 0) result.bonds = lantern.Look.glowOf(looks, cuts, g.hazards.held_fitting);
+        for (g.hazards.threads.constSlice(), 0..) |thread, i| result.threads[i] = lantern.Look.glowOf(looks, cuts, thread.source.fitting);
+        if (g.hazards.held > 0) result.bonds = lantern.Look.glowOf(looks, cuts, g.hazards.held_source.fitting);
         for (area.dropBoulders(), 0..) |*rock, i| {
             if (breach(rock) == 0) continue;
             result.breaches.set(i);
-            result.cracks[i] = lantern.Look.glowOf(looks, cuts, rock.crack_fitting);
+            result.cracks[i] = lantern.Look.glowOf(looks, cuts, rock.crack_source.fitting);
         }
         return result;
     }
@@ -126,7 +126,6 @@ const Ink = struct {
         return wardrobe.hexColor(lantern.glowColor(ink.color, level), calc.toByte(alpha));
     }
 
-    // Goo is her light gone sour.
     fn bile(ink: Ink, level: f32, alpha: f32) Color {
         return wardrobe.hexColor(lantern.glowColor(wardrobe.blendHex(ink.color, ink.acid, 0.5), level), calc.toByte(alpha));
     }
@@ -135,7 +134,6 @@ const Ink = struct {
         return wardrobe.hexColor(wardrobe.blendHex(sludge_tone, wardrobe.blendHex(ink.color, ink.acid, 0.7), heat), calc.toByte(alpha));
     }
 
-    // Clear slime lends her light only a little of its color.
     fn silk(ink: Ink, level: f32, alpha: f32) Color {
         return wardrobe.hexColor(paper.tintHex(wardrobe.blendHex(silk_tone, ink.color, 0.22), level), calc.toByte(alpha));
     }
@@ -164,7 +162,8 @@ pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const V
             const lit = visibility.puddles[i];
             if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = puddle.pos.add(v(0, 0.5 * steam_rise, 0)), .radius = Puddle.radius + steam_rise })) continue;
             pool.color = lit.color;
-            if (pass == .surface) drawPuddle(puddle, g.time, lit.shown, pool, area) else drawSteam(puddle, g.time, lit.shown, pool);
+            const surface = Surface.at(area, puddle.pos);
+            if (pass == .surface) drawPuddle(puddle, g.time, lit.shown, pool, &surface) else drawSteam(puddle, g.time, lit.shown, pool, &surface);
         }
     }
     for (h.gobs.constSlice(), 0..) |gob, i| {
@@ -185,7 +184,6 @@ pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const V
     if (h.held > 0) drawBonds(h, g.pos, g.time, ink);
 }
 
-// Her flash stays in a fresh crack for a moment.
 fn breach(boulder: *const arena.DropBoulder) f32 {
     return if (boulder.cracks == 0) 0 else 1 - calc.ease(boulder.crack_age, 0.15, 1.5);
 }
@@ -207,7 +205,41 @@ const BreachSink = struct {
 
 const rim_sides = 24;
 
-fn rim(puddle: Puddle, share: f32, clock: f32, lift: f32, area: *arena.Arena) [rim_sides]V {
+const Surface = struct {
+    area: *const arena.Arena,
+    deck: ?arena.bridge.Pose = null,
+
+    fn at(area: *const arena.Arena, pos: V) Surface {
+        for (area.bridges()) |*span| {
+            const y = span.support(pos.x, pos.z, pos.y) orelse continue;
+            if (span.planks) |planks| {
+                const t = span.local(pos.x, pos.z).y / span.run;
+                const bow = planks.bow(t);
+                const rest = y + planks.flex * bow;
+                if (@abs(rest - pos.y) > arena.bridge.max_flex * bow + arena.touch_eps) continue;
+            } else if (@abs(y - pos.y) > arena.touch_eps) continue;
+            return .{ .area = area, .deck = .of(span.*, 1) };
+        }
+        return .{ .area = area };
+    }
+
+    fn point(s: *const Surface, x: f32, z: f32, lift: f32) V {
+        if (s.deck) |*pose| {
+            const span = &pose.span;
+            const local = span.local(x, z);
+            if (local.y >= 0 and local.y <= span.run) {
+                const t = local.y / span.run;
+                const w = span.widthAt(t);
+                const across = std.math.clamp(local.x, -w, w);
+                if (span.planks != null) return span.deck(across, t).add(v(0, arena.floor_y + lift, 0));
+                return pose.point(across, 0, t).add(v(0, lift, 0));
+            }
+        }
+        return v(x, s.area.floorAt(x, z) + lift, z);
+    }
+};
+
+fn rim(puddle: Puddle, share: f32, clock: f32, lift: f32, surface: *const Surface) [rim_sides]V {
     var points: [rim_sides]V = undefined;
     for (&points, 0..) |*at, i| {
         const angle = tau * f(i) / rim_sides;
@@ -215,7 +247,7 @@ fn rim(puddle: Puddle, share: f32, clock: f32, lift: f32, area: *arena.Arena) [r
         const reach = puddle.size() * share * (0.96 + lobes);
         const x = puddle.pos.x + @sin(angle) * reach;
         const z = puddle.pos.z + @cos(angle) * reach;
-        at.* = v(x, area.floorAt(x, z) + lift, z);
+        at.* = surface.point(x, z, lift);
     }
     return points;
 }
@@ -239,23 +271,22 @@ fn band(inner: []const V, outer: []const V, near: Color, far: Color) void {
     }
 }
 
-fn drawPuddle(puddle: Puddle, clock: f32, shown: f32, ink: Ink, area: *arena.Arena) void {
+fn drawPuddle(puddle: Puddle, clock: f32, shown: f32, ink: Ink, surface: *const Surface) void {
     const pulse = 0.5 + 0.5 * @sin(clock * 3.1 + puddle.seed);
-    const skin = rim(puddle, 1, clock, 0.012, area);
-    const scorch = rim(puddle, 1.2, 0, 0.010, area);
-    const lip = rim(puddle, 0.9, clock, 0.016, area);
-    const core = rim(puddle, 0.6, 1.7 * clock + 2, 0.020, area);
-    const center = v(puddle.pos.x, area.floorAt(puddle.pos.x, puddle.pos.z) + 0.022, puddle.pos.z);
+    const skin = rim(puddle, 1, clock, 0.012, surface);
+    const scorch = rim(puddle, 1.2, 0, 0.010, surface);
+    const lip = rim(puddle, 0.9, clock, 0.016, surface);
+    const core = rim(puddle, 0.6, 1.7 * clock + 2, 0.020, surface);
+    const center = surface.point(puddle.pos.x, puddle.pos.z, 0.022);
     const char = wardrobe.hexColor(scorch_tone, calc.toByte(0.75 * shown));
     band(&skin, &scorch, char, transparent(char));
     band(&lip, &skin, ink.sludge(0.16, 0.97 * shown), ink.sludge(0.6, 0.97 * shown));
     fill(center, &lip, ink.sludge(0.26, 0.97 * shown), ink.sludge(0.16, 0.97 * shown));
     fill(center, &core, ink.sludge(0.31 + 0.14 * pulse, 0.9 * shown), ink.sludge(0.16, 0));
-    for (0..boils) |i| drawBoil(Boil.of(puddle, i, clock), center.y, shown, ink);
+    for (0..boils) |i| drawBoil(Boil.of(puddle, i, clock), surface, shown, ink);
     if (puddle.age < splash_time) drawSplash(puddle, center, shown, ink);
 }
 
-// A bubble swells out of a new spot each time round, bursts and throws its skin into the air.
 const Boil = struct {
     const bursts_at: f32 = 0.66;
 
@@ -280,8 +311,8 @@ const Boil = struct {
     }
 };
 
-fn drawBoil(boil: Boil, surface: f32, shown: f32, ink: Ink) void {
-    const base = v(boil.at.x, surface, boil.at.z);
+fn drawBoil(boil: Boil, surface: *const Surface, shown: f32, ink: Ink) void {
+    const base = surface.point(boil.at.x, boil.at.z, 0.022);
     const burst = calc.ramp(boil.phase, Boil.bursts_at, 1);
     if (burst == 0) {
         const swell = calc.ease(boil.phase, 0, Boil.bursts_at);
@@ -294,7 +325,7 @@ fn drawBoil(boil: Boil, surface: f32, shown: f32, ink: Ink) void {
     const reach = boil.size * (0.9 + 1.1 * burst);
     for (&rings, [_]f32{ 0.6, 0.85, 1.05 }) |*ring, share| for (ring, 0..) |*at, i| {
         const angle = tau * f(i) / ring.len;
-        at.* = base.add(v(@sin(angle) * reach * share, 0.004, @cos(angle) * reach * share));
+        at.* = surface.point(boil.at.x + @sin(angle) * reach * share, boil.at.z + @cos(angle) * reach * share, 0.026);
     };
     const fade = shown * (1 - burst);
     band(&rings[0], &rings[1], ink.bile(0.8, 0), ink.bile(0.8, 0.8 * fade));
@@ -321,9 +352,9 @@ fn drawSplash(puddle: Puddle, center: V, shown: f32, ink: Ink) void {
     }
 }
 
-// Scalding steam rolls off goo, thickest as it lands.
-fn drawSteam(puddle: Puddle, clock: f32, shown: f32, ink: Ink) void {
+fn drawSteam(puddle: Puddle, clock: f32, shown: f32, ink: Ink, surface: *const Surface) void {
     const surge = 1 - calc.ease(puddle.age, 0.2, 1.6);
+    const center = surface.point(puddle.pos.x, puddle.pos.z, -arena.floor_y);
     for (0..plumes) |i| {
         const turns = clock * lerp(0.42, 0.7, calc.scatter(i + 5)) + f(i) / plumes + puddle.seed;
         const t = turns - @floor(turns);
@@ -331,7 +362,8 @@ fn drawSteam(puddle: Puddle, clock: f32, shown: f32, ink: Ink) void {
         const bearing = tau * calc.scatter(grain);
         const reach = 0.75 * puddle.size() * @sqrt(calc.scatter(grain + 3));
         const curl = 0.16 * t * @sin(5 * t + f(i));
-        const at = puddle.pos.add(v(@sin(bearing) * reach * (1 - 0.35 * t) + curl, 0.12 + steam_rise * t * (1 + 0.5 * surge), @cos(bearing) * reach * (1 - 0.35 * t) + 0.6 * curl));
+        const base = surface.point(puddle.pos.x + @sin(bearing) * reach, puddle.pos.z + @cos(bearing) * reach, -arena.floor_y);
+        const at = base.lerp(center, 0.35 * t).add(v(curl, 0.12 + steam_rise * t * (1 + 0.5 * surge), 0.6 * curl));
         const size = lerp(0.14, 0.52, @sqrt(t)) * (1 + 0.35 * surge);
         steam(at, size, shown * calc.window(t, 0, 0.14, 0.3, 1) * lerp(0.5, 0.75, surge), t, ink);
     }
@@ -373,7 +405,7 @@ fn drawGob(gob: Gob, shown: f32, ink: Ink) void {
     }
 }
 
-// One of a clump's fine lines. The first reaches the ground and the rest stop short at their own heights.
+// Only the first line reaches the ground.
 const Line = struct {
     root: V,
     rest: f32,
@@ -529,15 +561,15 @@ fn dropHeight(grain: usize, index: usize, age: f32) f32 {
     return (f(index) + 0.6 + 0.7 * calc.scatter(grain + index)) * drop_gap - creep * (age - Thread.glint);
 }
 
-// The roof they hang from is out of sight, so they come out of the dark.
+// Fade strands in from the unseen roof.
 fn risen(high: f32) f32 {
     return calc.ease(strand_top - high, 0, 1.6);
 }
 
-// Slime soaks the ground under a strand, marking where it catches.
 fn drawDamp(thread: Thread, shown: f32, ink: Ink, area: *arena.Arena) void {
     if (shown == 0) return;
-    const center = v(thread.pos.x, area.floorAt(thread.pos.x, thread.pos.z) + 0.024, thread.pos.z);
+    const surface = Surface.at(area, thread.pos);
+    const center = surface.point(thread.pos.x, thread.pos.z, 0.024);
     const sides = 20;
     var inner: [sides]V = undefined;
     var outer: [sides]V = undefined;
@@ -546,7 +578,7 @@ fn drawDamp(thread: Thread, shown: f32, ink: Ink, area: *arena.Arena) void {
         const reach = damp_reach * (1 + 0.1 * @sin(2 * angle + thread.seed) + 0.08 * @sin(3 * angle + 3 * thread.seed) + 0.05 * @cos(5 * angle - thread.seed));
         const x = thread.pos.x + @sin(angle) * reach;
         const z = thread.pos.z + @cos(angle) * reach;
-        far.* = v(x, area.floorAt(x, z) + 0.02, z);
+        far.* = surface.point(x, z, 0.02);
         near.* = center.lerp(far.*, 0.68);
     }
     const wet = ink.silk(0.8, 0.32 * shown);
@@ -561,7 +593,6 @@ fn drawDamp(thread: Thread, shown: f32, ink: Ink, area: *arena.Arena) void {
     }
 }
 
-// The snare that caught the hero: lines pulled taut from above, wound round the body and webbed together where they touch.
 const Web = struct {
     hero: V,
     shown: f32,
@@ -574,7 +605,6 @@ const Web = struct {
         return .{ .hero = hero, .shown = shown, .jerk = jerk, .clock = clock, .ink = ink };
     }
 
-    // Follows the hero's outline, cloak and all, so the web lies on it.
     fn body(w: Web, angle: f32, high: f32) V {
         const outline = [_][2]f32{ .{ 0.02, 0.24 }, .{ 0.24, 0.35 }, .{ 0.50, 0.49 }, .{ 0.95, 0.46 }, .{ 1.34, 0.38 } };
         var reach: f32 = outline[0][1];
@@ -655,6 +685,52 @@ fn drawBonds(h: *const hazards.Hazards, hero: V, clock: f32, ink: Ink) void {
     }
 }
 
+test "Lantern hazard marks stay on the tapered deck and off the trench floor" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    area.fellBridge(1);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    const span = area.bridges()[1];
+    const deck = span.deck(0, 0.5);
+    const surface = Surface.at(area, deck);
+    const puddle = Puddle{ .pos = deck, .age = 1, .seed = 1 };
+    for (rim(puddle, 1, 0, 0.012, &surface)) |p| {
+        const local = span.local(p.x, p.z);
+        try std.testing.expect(@abs(local.x) <= span.widthAt(local.y / span.run) + arena.touch_eps);
+        try std.testing.expectApproxEqAbs(deck.y + arena.floor_y + 0.012, p.y, arena.touch_eps);
+    }
+    const below = Surface.at(area, area.grounded(deck));
+    try std.testing.expectEqual(area.floorAt(deck.x, deck.z), below.point(deck.x, deck.z, 0).y);
+    try std.testing.expect(span.rebound > 0);
+    _ = area.advanceBridges(span.rebound / 2);
+    const raised = Surface.at(area, deck);
+    const mesh = arena.bridge.Pose.of(area.bridges()[1], 1);
+    try std.testing.expect(mesh.point(0, 0, 0.5).y > deck.y);
+    try std.testing.expectApproxEqAbs(mesh.point(0, 0, 0.5).y, raised.point(deck.x, deck.z, 0).y, arena.touch_eps);
+}
+
+test "Lantern marks stay on a sagging bridge as the planks flex" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.fixtureName("plank_bridges"));
+    defer map.deinit();
+    const area = try @import("game_fixture.zig").loadedArena(&map);
+    defer area.destroy();
+    const span = for (area.bridges()) |*s| {
+        if (s.planks != null and s.planks.?.sag > 0) break s;
+    } else return error.MissingSaggingBridge;
+    const spot = span.deck(0, 0.5);
+    area.bridgeFootfall(spot);
+    _ = area.advanceBridges(0.04);
+    try std.testing.expect(span.planks.?.flex > 0);
+    const mark = Surface.at(area, spot);
+    try std.testing.expect(mark.deck != null);
+    try std.testing.expectApproxEqAbs(arena.floor_y + span.height(0.5), mark.point(spot.x, spot.z, 0).y, arena.touch_eps);
+    try std.testing.expect(Surface.at(area, area.grounded(spot)).deck == null);
+}
+
 test "silk keeps its total opacity across pixels as the camera moves" {
     for ([_]f32{ 240, 480, 720, 1080 }) |height| {
         const pixel = @import("play_camera.zig").height / height;
@@ -727,7 +803,7 @@ test "each lantern's spit and fading puddle keep her own bulb color" {
     var colors: [2]u24 = undefined;
     for (g.foes[0..2], &colors) |*mother, *color| {
         color.* = lantern.Look.of(&looks, area.cuts(), mother.fitting).glow;
-        mother.windUpLantern(.spit);
+        mother.windUpMove(lantern.Move, .spit);
         mother.timer = 0;
         g.advanceFoe(mother, area);
     }
@@ -737,7 +813,7 @@ test "each lantern's spit and fading puddle keep her own bulb color" {
     try std.testing.expectEqual(colors.len, flight.len);
     for (flight.constSlice(), colors) |light, color| try std.testing.expectEqual(color, light.color);
     for (0..game.ticksOf(1)) |_| _ = g.hazards.step(null, area, &g.fx);
-    g.hazards.quench();
+    for (0..colors.len) |i| g.hazards.quench(i);
     for (g.hazards.puddles.slice()) |*pool| pool.age += Puddle.fade / 2;
     const fading = glows(&g, &.prepare(&g, null, area, &looks));
     try std.testing.expectEqual(colors.len, fading.len);
@@ -762,7 +838,7 @@ test "silk, fading bonds and parked rock cracks keep the casting lantern's bulb 
     for (g.foes[0..2], &colors) |*mother, *color| {
         color.* = lantern.Look.of(&looks, area.cuts(), mother.fitting).glow;
         g.pos = v(mother.pos.x, 0, 2);
-        mother.windUpLantern(.threads);
+        mother.windUpMove(lantern.Move, .threads);
         mother.timer = 0;
         g.advanceFoe(mother, area);
     }
@@ -789,7 +865,7 @@ test "silk, fading bonds and parked rock cracks keep the casting lantern's bulb 
     try std.testing.expect(restored.breaches.isSet(0));
     try std.testing.expectEqual(colors[0], restored.cracks[0]);
     area.resetBoulders();
-    try std.testing.expectEqualDeep(wardrobe.Fitting{}, area.dropBoulders()[0].crack_fitting);
+    try std.testing.expectEqualDeep(hazards.Source{}, area.dropBoulders()[0].crack_source);
 }
 
 test "puddles and gobs shed light only while they show, and within the light budget" {
@@ -814,9 +890,16 @@ test "puddles and gobs shed light only while they show, and within the light bud
     try std.testing.expect(rl.colorToHSV(pool).y < rl.colorToHSV(gob).y);
     const luma = @import("render_target.zig").luma;
     try std.testing.expectApproxEqAbs(luma(gob), luma(pool), 0.005);
-    g.hazards.quench();
-    for (g.hazards.puddles.slice()) |*puddle| puddle.age = Puddle.life - 0.3 * Puddle.fade;
+    g.hazards.puddles.slice()[hazards.Hazards.puddle_capacity - 1].age = 0.04;
+    const growing = glows(&g, &.prepare(&g, null, area, &looks));
+    const power = growing.constSlice()[growing.len - 1].power;
+    try std.testing.expect(power > 0 and power < full.constSlice()[full.len - 1].power);
+    g.hazards.quench(0);
+    const quenched = glows(&g, &.prepare(&g, null, area, &looks));
+    try std.testing.expectEqual(power, quenched.constSlice()[quenched.len - 1].power);
+    for (0..game.ticksOf(0.7 * Puddle.fade)) |_| _ = g.hazards.step(null, area, &g.fx);
     const fading = glows(&g, &.prepare(&g, null, area, &looks));
-    const last = fading.len - 1;
-    try std.testing.expect(fading.constSlice()[last].power > 0 and fading.constSlice()[last].power < 0.5 * full.constSlice()[full.len - 1].power);
+    try std.testing.expectEqual(hazards.Hazards.puddle_capacity, fading.len);
+    const dim = fading.constSlice()[fading.len - 1].power;
+    try std.testing.expect(dim > 0 and dim < 0.5 * power);
 }

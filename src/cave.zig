@@ -36,6 +36,27 @@ fn framePoint(foot: V, into: V, x: f32, y: f32, out: f32) V {
     return v(foot.x + right.x * x - into.x * out, foot.y + y, foot.z + right.z * x - into.z * out);
 }
 
+pub const Cave = struct {
+    at: Site,
+    hp: u8,
+    hit: ?f32 = null,
+    returnable: bool = false,
+
+    pub fn init(at: Site) Cave {
+        return .{ .at = at, .hp = vinesHp(at.kind) };
+    }
+
+    pub fn age(c: Cave, time: f32) f32 {
+        return if (c.hit) |hit| @max(0, time - hit) else std.math.inf(f32);
+    }
+
+    pub fn vinesShown(c: Cave, time: f32) f32 {
+        if (!c.at.hasVines()) return 0;
+        if (c.hp != 0) return 1;
+        return 1 - calc.ease(c.age(time), 0, vine_fade);
+    }
+};
+
 pub const Site = struct {
     id: u32 = world.unplaced_id,
     kind: world.Kind,
@@ -408,14 +429,15 @@ test "every melee weapon clears vines and only cave entrances can request travel
     const aim = v(0, 0, -1);
     g.update(.{ .attack = true, .aim = aim }, area);
     for (0..sim.ticksOf(hero_action.attack_time) + 1) |_| g.update(.{}, area);
-    const entrance = g.caves.constSlice()[1];
+    const vine = try @import("game_fixture.zig").vineIndex(&g, &map);
+    const entrance = g.caves.constSlice()[vine];
     try std.testing.expectEqual(@as(u8, 0), entrance.hp);
     const intermediate = entrance.vinesShown(entrance.hit.? + vine_fade / 2);
     try std.testing.expect(intermediate > 0 and intermediate < 1);
     try std.testing.expectEqual(@as(f32, 0), entrance.vinesShown(entrance.hit.? + vine_fade + sim.tick));
-    try std.testing.expectEqual(sim.Reach{ .cave = 1 }, g.reachable(area).?);
+    try std.testing.expectEqual(sim.Reach{ .cave = vine }, g.reachable(area).?);
     g.update(.{ .interact = true }, area);
-    try std.testing.expectEqual(@as(?usize, 1), g.cave_request);
+    try std.testing.expectEqual(@as(?usize, vine), g.cave_request);
 
     for (std.enums.values(hero_action.Weapon)) |weapon| {
         if ((weapon.attack() orelse continue).kind != .melee) continue;
@@ -423,23 +445,26 @@ test "every melee weapon clears vines and only cave entrances can request travel
         g.traveler.loadout.put(.right, 0, weapon);
         g.update(.{ .attack = true, .aim = aim }, area);
         for (0..sim.ticksOf(hero_action.strikeWeight(weapon, .swing).?.time) + 1) |_| g.update(.{}, area);
-        try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[1].hp);
+        try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[vine].hp);
     }
 
     g.reset(area);
-    g.pos = g.caves.constSlice()[2].at.landing();
+    const cliff = for (g.caves.constSlice(), 0..) |*c, i| {
+        if (c.at.kind == .cliff_vines) break i;
+    } else return error.MissingCliffVines;
+    g.pos = g.caves.constSlice()[cliff].at.landing();
     g.update(.{ .heavy = true, .aim = aim }, area);
     for (0..sim.ticksOf(hero_action.heavy_time) + 1) |_| g.update(.{}, area);
-    try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[2].hp);
+    try std.testing.expectEqual(@as(u8, 0), g.caves.constSlice()[cliff].hp);
     try std.testing.expect(g.reachable(area) == null);
 
     for ([_]hero_action.Weapon{ .sword, .poleaxe }, [_]u8{ cliff_vines_hp, cliff_vines_hp - 1 }) |weapon, left| {
         g.reset(area);
         g.traveler.loadout.put(.right, 0, weapon);
-        const growth = g.caves.constSlice()[2].at;
+        const growth = g.caves.constSlice()[cliff].at;
         g.pos = area.grounded(growth.target().subtract(growth.into.scale(hero_action.light_reach + 0.4)));
         g.update(.{ .attack = true, .aim = growth.into }, area);
         for (0..sim.ticksOf(hero_action.strikeWeight(weapon, .swing).?.time) + 1) |_| g.update(.{}, area);
-        try std.testing.expectEqual(left, g.caves.constSlice()[2].hp);
+        try std.testing.expectEqual(left, g.caves.constSlice()[cliff].hp);
     }
 }

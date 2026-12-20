@@ -50,9 +50,16 @@ pub fn statusBar(v: hud.View) rl.Rectangle {
     return rl.Rectangle.init(bounds.x, v.h - status_height, bounds.width, status_height);
 }
 
+pub fn commandBar(v: hud.View) rl.Rectangle {
+    var bar = statusBar(v);
+    bar.height = 34;
+    bar.y -= bar.height;
+    return bar;
+}
+
 pub fn inViewport(v: hud.View, p: rl.Vector2) bool {
     const bounds = viewport(v, 1);
-    return p.x > bounds.x and p.x < bounds.x + bounds.width and p.y < statusBar(v).y;
+    return p.x > bounds.x and p.x < bounds.x + bounds.width and p.y < commandBar(v).y;
 }
 
 pub const tab_gap: f32 = 2;
@@ -179,10 +186,14 @@ pub fn caret(x: f32, y: f32, height: f32) void {
 }
 
 pub const Size = struct {
+    pub const headline: f32 = 31;
     pub const title: f32 = 30;
+    pub const dialog: f32 = 29;
     pub const heading: f32 = 27;
     pub const subheading: f32 = 26;
+    pub const input: f32 = 24;
     pub const section: f32 = 23;
+    pub const subject: f32 = 22;
     pub const value: f32 = 21;
     pub const button: f32 = 20;
     pub const body: f32 = 19;
@@ -397,6 +408,16 @@ pub const Navigation = struct {
     wheel: f32 = 0,
 };
 
+pub fn listCommands(pad: bool, action: ?[:0]const u8) hud.CommandRow {
+    var commands = hud.CommandRow{ .pad = pad };
+    if (action) |verb| {
+        commands.action(browseGlyph(pad), "Browse");
+        commands.bind(controls.bindings.confirm, verb);
+    }
+    commands.bind(controls.bindings.back, "Back");
+    return commands;
+}
+
 pub fn browseGlyph(pad: bool) [:0]const u8 {
     const Icon = @import("prompt_text.zig").Icon;
     return if (pad) Icon.ls.text() else comptime Icon.up.text() ++ Icon.down.text();
@@ -405,6 +426,11 @@ pub fn browseGlyph(pad: bool) [:0]const u8 {
 pub fn backspaceName(value: *world.Name) void {
     if (value.len == 0) return;
     value.len = @intCast(calc.charStart(&value.buffer, value.len - 1));
+}
+
+pub fn popupTop(anchor: rl.Rectangle, height: f32, gap_below: f32, gap_above: f32, bottom: f32) f32 {
+    const below = anchor.y + anchor.height + gap_below;
+    return if (below + height <= bottom) below else anchor.y - height - gap_above;
 }
 
 pub fn currentMark(row: rl.Rectangle, x: f32, y: f32, focused: bool) void {
@@ -450,6 +476,10 @@ pub const ListFocus = struct {
         f.first = std.math.clamp(f.first, (index + 1) -| rows, index);
     }
 
+    pub fn firstShown(f: ListFocus, count: usize, rows: usize) usize {
+        return @min(f.first, count -| rows);
+    }
+
     pub fn navigate(f: *ListFocus, nav: Navigation, count: usize, rows: usize) bool {
         if (count == 0) return false;
         const step = f.repeat.vertical(nav.menu, nav.dt);
@@ -491,7 +521,6 @@ pub const ListFocus = struct {
         return in.pressed or in.enter or in.menu.confirm;
     }
 
-    // The visible row a click lands on, or the focused one on a keyboard confirm.
     pub fn chosen(f: ListFocus, in: editor_input.Input, mouse: rl.Vector2, visible: usize, rows: anytype) ?usize {
         for (0..visible) |i| {
             if (if (in.pressed) rl.checkCollisionPointRec(mouse, rows.row(i)) else f.first + i == f.index) return i;

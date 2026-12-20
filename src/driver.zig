@@ -41,6 +41,26 @@ pub fn passTime(phase: f32, dt: f32, advance: bool) f32 {
     return @mod(start + dt / cycle_seconds, 1);
 }
 
+test "a seated clock just before nightfall keeps night spawns pending" {
+    var map = try world.parse(
+        \\version: 9
+        \\at: pib 20 0 spawnTime=night
+    );
+    defer map.deinit();
+    const area = try game_fixture.loadedArena(&map);
+    defer area.destroy();
+    var phase = vision.phaseAtHour(18.999);
+    var g = freshGame(phase, area);
+    defer g.deinit();
+    var travel = @import("cave_travel.zig").Travel{};
+    defer travel.deinit();
+    var d = Driver{};
+    travel.runSeated(&d, &g, phase, max_frame_dt, &map, area);
+    try std.testing.expect(g.time > 0 and g.pending_foes.isSet(0));
+    travel.run(&d, &g, &phase, max_frame_dt, .{}, false, &map, area);
+    try std.testing.expect(g.foes[0].hp > 0);
+}
+
 test "the play clock advances by elapsed time and wraps a six-hour jump" {
     const elapsed = cycle_seconds / 8;
     const late = passTime(vision.midnight, elapsed, false);
@@ -59,9 +79,13 @@ pub const Driver = struct {
 
     pub fn run(d: *Driver, g: *sim.Game, phase: *f32, elapsed: f32, input: hero_action.Input, advance_clock: bool, map: ?*const world.World, area: *arena.Arena) void {
         if (g.tutorialPauses()) return d.pause(g);
-        frame_watch.lap(.update);
         phase.* = passTime(phase.*, elapsed, advance_clock);
-        syncPhase(g, phase.*, elapsed, area);
+        d.runAtPhase(g, phase.*, elapsed, input, map, area);
+    }
+
+    pub fn runAtPhase(d: *Driver, g: *sim.Game, phase: f32, elapsed: f32, input: hero_action.Input, map: ?*const world.World, area: *arena.Arena) void {
+        frame_watch.lap(.update);
+        syncPhase(g, phase, elapsed, area);
         const scripted = if (map) |w| if (w.script.triggers.items.len != 0 or w.areas.faces.items.len != 0) w else null else null;
         d.advance(g, elapsed, input, scripted, area);
     }
@@ -158,8 +182,8 @@ pub const Driver = struct {
 };
 
 fn scriptCanInteract(g: *sim.Game, w: *const world.World, area: *arena.Arena) bool {
-    return g.state == .playing and g.resting == null and !g.script.engaged() and g.script.fade == 0 and
-        !g.hazards.rooted() and g.script.canInteract(w, g.pos.x, g.pos.z) and g.reachable(area) == null;
+    return g.acceptsPlayInput() and !g.hazards.rooted() and
+        g.script.canInteract(w, g.pos.x, g.pos.z) and g.reachable(area) == null;
 }
 
 test "a flask cycle press is buffered until a tick and handled once" {
@@ -387,14 +411,35 @@ test "a ladder across an area border shows the destination title after each cros
 
 fn syncPhase(g: *sim.Game, phase: f32, elapsed: ?f32, area: *arena.Arena) void {
     g.vision.blindness = g.traveler.ailments.sightLoss();
-    g.vision.setPhase(lightPhase(phase, area), elapsed);
-    g.local_weather.night = world.SpawnTime.night.weight(vision.hourOf(phase)) > 0;
+    g.vision.setLighting(lightPhase(phase, area), phase, elapsed);
+    g.local_weather.night = g.vision.night_weight > 0;
     g.advanceTimedUnits(phase, area);
 }
 
 pub fn prime(g: *sim.Game, phase: f32, area: *arena.Arena) void {
     syncPhase(g, phase, null, area);
     g.vision.reveal(g.pos, area);
+}
+
+test "a cave stays dark while a night light extends sight only during its hours" {
+    var map = world.World{ .climate = .cave };
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 8, .z = 0, .shape = .{ .w = 6, .d = 6 }, .light = 70, .light_night = 1, .light_sight = 1 });
+    const area = try game_fixture.loadedArena(&map);
+    defer area.destroy();
+    var g = sim.Game.with(.{ .pos = sim.v(0, 0, 0) }, area);
+    defer g.deinit();
+    const at = sim.v(8, 0, 0);
+    prime(&g, vision.noon, area);
+    try std.testing.expectEqual(vision.sightReach(vision.midnight), g.vision.reach);
+    try std.testing.expectEqual(@as(f32, 0), g.vision.groundVisibility(at));
+    prime(&g, vision.midnight, area);
+    const full = g.vision.groundVisibility(at);
+    try std.testing.expect(full > 0.8);
+    prime(&g, vision.phaseAtHour(4.825), area);
+    try std.testing.expectApproxEqAbs(0.5 * full, g.vision.groundVisibility(at), 0.01);
+    prime(&g, vision.noon, area);
+    try std.testing.expectEqual(@as(f32, 0), g.vision.groundVisibility(at));
 }
 
 test "a slow frame's catch-up ticks share one pursuit search budget" {

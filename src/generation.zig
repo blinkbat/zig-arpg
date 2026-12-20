@@ -188,6 +188,22 @@ pub const Style = union(enum) {
         }
     }
 
+    pub fn description(style: ?Style, recipes: Recipes, model: Model, row: usize) [:0]const u8 {
+        @setEvalBranchQuota(10_000);
+        switch (model) {
+            inline else => |m| {
+                const kind = @field(Kind, @tagName(m));
+                const Recipe = @FieldType(Recipes, @tagName(m));
+                switch (rowField(Rows(m), row)) {
+                    inline else => |field| {
+                        const index = comptime std.meta.fieldIndex(Recipe, @tagName(field)).?;
+                        return recipes.with(style).description(kind, index);
+                    },
+                }
+            },
+        }
+    }
+
     pub const Shown = struct { label: [:0]const u8, set: bool };
 };
 
@@ -356,6 +372,15 @@ pub fn display(name: []const u8, buf: []u8) [:0]const u8 {
     };
     label[0] = std.ascii.toUpper(label[0]);
     return label;
+}
+
+test "placement help follows the named recipe field and its override" {
+    const style = Style{ .tree = .{ .branching = .whorled } };
+    const row = std.meta.fieldIndex(Override(Tree), "branching").?;
+    const shared = Recipes{};
+    const expected = shared.with(style).description(.tree, std.meta.fieldIndex(Tree, "branching").?);
+    try std.testing.expectEqualStrings(expected, Style.description(style, shared, .tree, row));
+    try std.testing.expect(!std.mem.eql(u8, expected, Style.description(null, shared, .tree, row)));
 }
 
 test "a style row steps through every option and back to following the shared recipe" {

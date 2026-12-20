@@ -30,7 +30,7 @@ const right_half = voussoirs - 1 - keystone;
 const chipped_voussoirs = [_]usize{ 2, 7 };
 pub const tones = [_]u24{ 0x939383, 0x878b7d, 0x969386, 0x808777, 0xa09a89, 0x929489, 0x899182, 0x989688, 0x828779, 0x9c9989, 0x8b887c };
 
-// Yaw in degrees as the cosine and sine of the turn; 0 faces +Z. Quarter turns are exact.
+// Degrees from +Z. Quarter turns are exact.
 pub const Turn = struct {
     c: f32 = 1,
     s: f32 = 0,
@@ -70,7 +70,7 @@ pub const Turn = struct {
     }
 };
 
-// A box standing on the floor: half extents `w` along its own x and `d` along its own z.
+// Floor box with local half-extents w (X) and d (Z).
 pub const Block = struct {
     x: f32,
     z: f32,
@@ -112,10 +112,13 @@ pub const Block = struct {
         return @abs(b.turn.s) * b.w + @abs(b.turn.c) * b.d;
     }
 
+    pub fn corners(b: Block) [4]P {
+        return .{ b.world(-b.w, -b.d), b.world(b.w, -b.d), b.world(b.w, b.d), b.world(-b.w, b.d) };
+    }
+
     pub fn tilted(b: Block, foot: P, height: f32, lean: Lean) Prism {
         var prism = Prism{ .origin = foot, .turn = b.turn, .vertices = undefined };
-        const corners = [_]P{ b.world(-b.w, -b.d), b.world(b.w, -b.d), b.world(b.w, b.d), b.world(-b.w, b.d) };
-        for (corners, 0..) |corner, i| {
+        for (b.corners(), 0..) |corner, i| {
             for ([_]f32{ b.bottom, b.top }, 0..) |y, side| {
                 prism.vertices[side * 4 + i] = tiltPoint(foot, height, lean, V.init(corner.x, y, corner.y));
             }
@@ -182,7 +185,7 @@ pub const Prism = struct {
     }
 };
 
-// A cut stone is a convex elevation extruded between two parallel wall faces, in its ruin's frame.
+// Convex elevation extruded between wall faces in ruin space.
 pub const Stone = struct {
     profile: [4]P,
     across: f32,
@@ -250,7 +253,7 @@ pub const Site = struct {
     yaw: f32 = 0,
     mirror: bool = false,
     missing: usize = 0,
-    // Raises the built stones; `Fabric.build` stays on the floor and callers shift by it.
+    // Fabric.build uses floor level. Callers apply lift.
     lift: f32 = 0,
     lean: Lean = .{},
 

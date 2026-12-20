@@ -5,6 +5,7 @@ const arena = @import("arena.zig");
 const terrain = arena.terrain;
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
+const Bounds = paper.Bounds;
 const scenery = @import("scenery.zig");
 const trunks = @import("trunks.zig");
 const Foe = @import("foe.zig").Foe;
@@ -17,17 +18,15 @@ const Placement = world.Placement;
 const V = rl.Vector3;
 const v = V.init;
 
-pub const Bound = struct { center: V, radius: f32 };
-
 const upright_share = 0.6;
 const cave_pick_out: f32 = 0.16;
 const cave_pick_radius: f32 = 0.78;
 
-pub fn groundedBound(p: Placement, ground: *const terrain.Ground) Bound {
+pub fn groundedBound(p: Placement, ground: *const terrain.Ground) Bounds {
     return sitedBound(p, ground) orelse placementBound(ground.seat(p));
 }
 
-pub fn sitedBound(p: Placement, ground: *const terrain.Ground) ?Bound {
+pub fn sitedBound(p: Placement, ground: *const terrain.Ground) ?Bounds {
     if (p.kind.bridge()) {
         const span = arena.bridge.Span.layout(p, ground, .{});
         const mid = span.deck(0, 0.5);
@@ -40,7 +39,7 @@ pub fn sitedBound(p: Placement, ground: *const terrain.Ground) ?Bound {
 }
 
 // `p` is already seated on the ground.
-pub fn placementBound(p: Placement) Bound {
+pub fn placementBound(p: Placement) Bounds {
     const s = p.scale;
     if (p.kind == .great_twinned_toad) if (p.style) |style| if (style.great_twinned_toad.pose) |action| {
         const pose = @import("great_twinned_toad.zig").Pose{ .pos = v(0, 0, 0), .face = v(0, 0, 1), .recipe = .{ .pose = action } };
@@ -67,7 +66,7 @@ pub fn placementBound(p: Placement) Bound {
         .tree => .{ 4.6 * s, 1.9 * s },
         .snag => .{ 4.0 * s, 1.4 * s },
         .grass => .{ 0.5 * s, 0.35 * s },
-        .cracked_soul => .{ 1.1, 0.36 },
+        .cracked_fragment => .{ 1.1, 0.36 },
         .chest => .{ chest_model.height, chest_model.half_width },
         .crystal => .{ crystal_model.height, crystal_model.cluster_half },
         .bird => .{ 0.64 * s, 0.54 * s },
@@ -82,7 +81,7 @@ pub fn placementBound(p: Placement) Bound {
         .ramp => .{ 0.6, @max(p.shape.w, p.shape.d) },
         .location => .{ 0, 0.3 },
         .ladder => .{ 1.6, 0.45 },
-        .trunk_bridge, .snag_bridge => .{ 0, p.shape.w / 2 },
+        .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .{ 0, p.shape.w / 2 },
         .standing_torch, .wall_torch => unreachable,
         inline else => |k| if (comptime k.foe()) unreachable else if (comptime k.cliff())
             .{ cave.height, cave.half_width }
@@ -141,7 +140,7 @@ pub const Nearest = struct {
     index: ?usize = null,
     score: f32 = std.math.inf(f32),
 
-    pub fn offer(n: *Nearest, ray: rl.Ray, b: Bound, i: usize) void {
+    pub fn offer(n: *Nearest, ray: rl.Ray, b: Bounds, i: usize) void {
         const s = rayHitsSphere(ray, b.center, b.radius) orelse return;
         if (s >= n.score) return;
         n.score = s;

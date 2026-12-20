@@ -42,7 +42,7 @@ fn cellColor(level: i8, water: ?terrain.WaterKind) rl.Color {
 
 pub const Map = struct {
     name: world.Name,
-    // A map opened from outside the store has no name to travel by, so the heading reads this.
+    // Fallback heading for unnamed maps outside the store.
     label: world.Name,
     floor: world.Floor,
     window: terrain.Window,
@@ -266,16 +266,6 @@ pub const Warp = struct {
         return null;
     }
 
-    fn hints(comptime pad: bool, comptime maps: bool) [:0]const u8 {
-        const gap = controls.hints_gap;
-        const pan = if (pad) Icon.ls.text() else bindings.move.keys ++ " / Drag " ++ Icon.left.text();
-        const zoom = if (pad) Icon.rs.text() else Icon.wheel.text();
-        const pick = if (pad) bindings.confirm.hint(true) else bindings.confirm.hint(false) ++ " / " ++ Icon.left.text();
-        const next = if (maps) bindings.next_map.prompt(pad) ++ gap else "";
-        return comptime controls.actionHint(pan, "Pan") ++ gap ++ controls.actionHint(zoom, "Zoom") ++ gap ++ next ++
-            controls.actionHint(pick, "Warp") ++ gap ++ bindings.back.prompt(pad);
-    }
-
     pub fn draw(w: *const Warp, font: rl.Font, pad: bool) void {
         const view = hud.View.begin();
         defer rl.endMode2D();
@@ -329,9 +319,13 @@ pub const Warp = struct {
         }
         rl.endScissorMode();
         hud.rule(side, view.h - bottom + 10, view.w - side, hud.bronze);
-        const more = w.maps.items.len > 1;
-        const text = if (pad) (if (more) comptime hints(true, true) else comptime hints(true, false)) else if (more) comptime hints(false, true) else comptime hints(false, false);
-        hud.center(font, text, view.w / 2, view.h - bottom + 20, 18, 0, hud.gild);
+        var commands = hud.CommandRow{ .pad = pad };
+        commands.action(if (pad) Icon.ls.text() else comptime bindings.move.keys ++ " / " ++ controls.drag_glyph, "Pan");
+        commands.action(if (pad) Icon.rs.text() else Icon.wheel.text(), "Zoom");
+        if (w.maps.items.len > 1) commands.bind(bindings.next_map, bindings.next_map.name);
+        if (pick != null) commands.action(if (pad) bindings.confirm.hint(true) else bindings.confirm.orClick(.left_click), "Warp");
+        commands.bind(bindings.back, bindings.back.name);
+        commands.draw(.init(side, view.h - bottom + 10, view.w - 2 * side, bottom - 10), hud.dim);
     }
 };
 

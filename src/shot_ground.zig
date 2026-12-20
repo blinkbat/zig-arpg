@@ -19,6 +19,7 @@ const frame_dt = @import("driver.zig").frame_dt;
 const Viewer = @import("hero_view.zig").Viewer;
 const reflectionPond = shot_check.reflectionPond;
 const fixtureSpot = shot_scene.fixtureSpot;
+const waitFor = shot_scene.waitFor;
 const step = shot_scene.step;
 const capture = shot_scene.capture;
 const sceneOn = shot_scene.sceneOn;
@@ -313,10 +314,10 @@ fn captureArc(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, co
         defer g.deinit();
         const press = hero_action.Input{ .attack = !charged, .heavy = charged };
         g.update(press, area);
-        while (g.arcs.len == 0 and g.current.action == .cast) g.update(.{}, area);
+        try waitFor(&g, area, {}, castLoosed, error.ArcCaptureStuckInCast);
         if (g.arcs.len == 0) return error.ArcCaptureMissedCast;
         inline for (.{ 1, 16, 32 }, .{ "rising", "full", "fading" }) |ticks, moment| {
-            while (g.arcs.len != 0 and g.arcs.constSlice()[0].age < ticks * sim.tick) g.update(.{}, area);
+            try waitFor(&g, area, @as(f32, ticks * sim.tick), arcAged, error.ArcCaptureStuckBeforeAge);
             if (g.arcs.len == 0) return error.ArcCaptureMissedBolt;
             try saveScene(renderer, &g, camera, looks, area, folder ++ "/arc-" ++ label ++ "-" ++ moment ++ ".png");
         }
@@ -324,12 +325,20 @@ fn captureArc(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, co
         var night = try staged.clone();
         defer night.deinit();
         night.update(press, area);
-        while (night.arcs.len == 0 and night.current.action == .cast) night.update(.{}, area);
+        try waitFor(&night, area, {}, castLoosed, error.ArcNightCaptureStuckInCast);
         for (0..16) |_| night.update(.{}, area);
         const frame = try captureSceneAt(renderer, &night, camera, vision.midnight, looks, area);
         defer rl.unloadImage(frame);
         try capture_image.saveImage(frame, folder ++ "/arc-charged-night.png");
     }
+}
+
+fn castLoosed(_: void, g: *const sim.Game) bool {
+    return g.arcs.len != 0 or g.current.action != .cast;
+}
+
+fn arcAged(age: f32, g: *const sim.Game) bool {
+    return g.arcs.len == 0 or g.arcs.constSlice()[0].age >= age;
 }
 
 fn saveWake(renderer: *lighting.Renderer, g: *const sim.Game, looks: Looks, area: *arena.Arena, name: []const u8) !void {
@@ -438,9 +447,16 @@ fn captureBelch(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, 
     const spot = sim.v(0.5, area.groundMap().surfaceY(0.5, -0.5), -0.5);
     g.fx.belch(spot);
     const camera = lookFrom(spot.add(sim.v(0.8, 2.5, 3.6)), spot.add(sim.v(0, 0.14, 0)), 2.1);
-    while (g.fx.belches[0].progress() < 0.7) g.fx.update(sim.tick, area);
+    var elapsed: usize = 0;
+    while (g.fx.belches[0].progress() < 0.7) : (elapsed += 1) {
+        if (elapsed >= shot_scene.harness_ticks) return error.BelchDidNotRise;
+        g.fx.update(sim.tick, area);
+    }
     try saveScene(renderer, &g, camera, looks, area, folder ++ "/murkwater-belch.png");
-    while (g.fx.belches[0].life > 0) g.fx.update(sim.tick, area);
+    while (g.fx.belches[0].life > 0) : (elapsed += 1) {
+        if (elapsed >= shot_scene.harness_ticks) return error.BelchDidNotFinish;
+        g.fx.update(sim.tick, area);
+    }
     for (0..sim.ticksOf(0.28)) |_| g.fx.update(sim.tick, area);
     try saveScene(renderer, &g, camera, looks, area, folder ++ "/murkwater-belch-gas.png");
     for (0..sim.ticksOf(0.44)) |_| g.fx.update(sim.tick, area);

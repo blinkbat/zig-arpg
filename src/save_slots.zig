@@ -8,7 +8,7 @@ const driver = @import("driver.zig");
 const calc = @import("calc.zig");
 const loot_model = @import("loot.zig");
 const rest_model = @import("rest.zig");
-const soul_bud = @import("soul_bud.zig");
+const crystalline_bud = @import("crystalline_bud.zig");
 const map_files = @import("map_files.zig");
 const preview = @import("save_preview.zig");
 const Slots = @import("saved_slots.zig").Slots;
@@ -88,27 +88,27 @@ fn displayArea(map: ?*const world.World, name: []const u8, pos: sim.V) world.Nam
 const version = 1;
 const byte_limit = 4 * 1024 * 1024 + preview.encoded_size + 32;
 const bridge_capacity = arena.PlacementCap.bridges.limit();
-const legacy_pickup_item: world.Item = .cracked_soul;
+const legacy_pickup_item: world.Item = .cracked_fragment;
 
 const SavedBud = struct {
     map: world.Name,
     pos: sim.V,
-    souls: u16,
+    fragments: u16,
 
-    fn capture(bud: soul_bud.Bud, root: []const u8) ?SavedBud {
+    fn capture(bud: crystalline_bud.Bud, root: []const u8) ?SavedBud {
         const name = if (bud.map) |*map| map.constSlice() else root;
         if (!world.validDestination(name)) return null;
-        return .{ .map = world.boundedName(name), .pos = bud.pos, .souls = bud.souls };
+        return .{ .map = world.boundedName(name), .pos = bud.pos, .fragments = bud.fragments };
     }
 
-    fn restore(saved: SavedBud, name: world.Name, time: f32) ?soul_bud.Bud {
-        if (!world.validName(saved.map) or saved.souls == 0 or
+    fn restore(saved: SavedBud, name: world.Name, time: f32) ?crystalline_bud.Bud {
+        if (!world.validName(saved.map) or saved.fragments == 0 or
             !std.math.isFinite(saved.pos.x) or !std.math.isFinite(saved.pos.y) or !std.math.isFinite(saved.pos.z)) return null;
         return .{
             .map = if (map_files.sameName(saved.map.constSlice(), name.constSlice())) null else saved.map,
             .pos = saved.pos,
-            .souls = saved.souls,
-            .born = time - soul_bud.grow_time,
+            .fragments = saved.fragments,
+            .born = time - crystalline_bud.grow_time,
         };
     }
 };
@@ -153,13 +153,15 @@ fn Claims(comptime Entries: type) type {
     const Saved = @typeInfo(@typeInfo(Entries).array.child).optional.child;
     return struct {
         entries: *const Entries,
+        first: usize = 0,
         taken: std.StaticBitSet(@typeInfo(Entries).array.len) = .initEmpty(),
 
         fn take(c: *@This(), key: anytype) ?Saved {
-            for (c.entries, 0..) |entry, i| {
+            while (c.first < c.entries.len and (c.entries[c.first] == null or c.taken.isSet(c.first))) c.first += 1;
+            for (c.entries[c.first..], c.first..) |entry, i| {
                 const saved = entry orelse continue;
                 if (c.taken.isSet(i) or !saved.matches(key)) continue;
-                c.taken.set(i);
+                if (i == c.first) c.first += 1 else c.taken.set(i);
                 return saved;
             }
             return null;
@@ -169,6 +171,19 @@ fn Claims(comptime Entries: type) type {
 
 fn claims(entries: anytype) Claims(@TypeOf(entries.*)) {
     return .{ .entries = entries };
+}
+
+test "checkpoint claims skip gaps while retaining earlier unmatched sites and duplicate placements" {
+    const p = world.Placement{ .kind = .ladder, .x = 1, .z = 0 };
+    const q = world.Placement{ .kind = .ladder, .x = 2, .z = 0 };
+    const entries = [_]?Ladder{ null, .of(&p, 0.25), null, .of(&q, 0.5), .of(&p, 1), null };
+    var sites = claims(&entries);
+    try std.testing.expectEqual(@as(f32, 0.5), sites.take(&q).?.drop);
+    try std.testing.expect(sites.take(&q) == null);
+    try std.testing.expectEqual(@as(f32, 0.25), sites.take(&p).?.drop);
+    try std.testing.expectEqual(@as(f32, 1), sites.take(&p).?.drop);
+    try std.testing.expect(sites.take(&p) == null);
+    try std.testing.expectEqual(entries.len, sites.first);
 }
 
 const Boulder = struct {
@@ -198,6 +213,10 @@ const Boulder = struct {
             };
         }
     };
+
+    fn of(p: *const world.Placement, age: f32) Boulder {
+        return .{ .x = p.x, .z = p.z, .seed = p.seed, .group = p.location_name, .age = age, .shape = .of(p) };
+    }
 
     fn matches(saved: Boulder, p: *const world.Placement) bool {
         return saved.x == p.x and saved.z == p.z and saved.seed == p.seed and
@@ -287,7 +306,7 @@ pub const Checkpoint = struct {
     const ScriptState = @import("script.zig").Runtime.Checkpoint;
 
     comptime {
-        checkArrayLengths(ScriptState, .{ .flags = 32, .conversations = 96, .triggers = 48, .ready = 48, .steps = 48 });
+        checkArrayLengths(ScriptState, .{ .flags = 32, .conversations = 96, .triggers = 48, .ready = 48, .steps = 48, .crossings = 48 });
     }
 
     fn checkArrayLengths(comptime T: type, comptime lengths: anytype) void {
@@ -306,7 +325,7 @@ pub const Checkpoint = struct {
     spawn: rest_model.Respawn,
     phase: f32,
     character: sim.progression.Character,
-    soul_bud: ?SavedBud = null,
+    crystalline_bud: ?SavedBud = null,
     arrows: u8,
     lantern: bool,
     sword_equip_tip_pending: ?bool = null,
@@ -337,7 +356,7 @@ pub const Checkpoint = struct {
             .spawn = spawn,
             .phase = phase,
             .character = g.character(),
-            .soul_bud = if (g.traveler.bud) |bud| SavedBud.capture(bud, root_name) else null,
+            .crystalline_bud = if (g.traveler.bud) |bud| SavedBud.capture(bud, root_name) else null,
             .arrows = g.traveler.arrows,
             .lantern = g.traveler.lantern,
             .sword_equip_tip_pending = if (g.traveler.tips.sword.waiting_for_equip) true else null,
@@ -371,33 +390,10 @@ pub const Checkpoint = struct {
             const source = map.at(c.at.id) orelse continue;
             state.vine_sites.items[i] = .of(&source);
         }
-        for (area.dropBoulders(), 0..) |*boulder, i| {
-            const age = boulder.age orelse continue;
-            const source = map.at(boulder.id) orelse continue;
-            state.boulders.items[i] = .{
-                .x = source.x,
-                .z = source.z,
-                .seed = source.seed,
-                .group = source.location_name,
-                .age = age,
-                .shape = .of(&source),
-            };
-        }
-        for (area.bridges(), 0..) |*span, i| {
-            const progress = span.fall orelse continue;
-            const placement = map.at(span.id) orelse continue;
-            state.bridges.items[i] = .of(&placement, progress);
-        }
-        for (area.gates(), 0..) |gate, i| {
-            const lift = gate.lift orelse continue;
-            const p = map.at(gate.id) orelse continue;
-            state.gates.items[i] = .of(&p, lift);
-        }
-        for (area.groundMap().ladders.constSlice(), 0..) |ladder, i| {
-            const drop = ladder.drop orelse continue;
-            const p = map.at(ladder.id) orelse continue;
-            state.ladders.items[i] = .of(&p, drop);
-        }
+        captureSites(&state.boulders.items, area.dropBoulders(), "age", map);
+        captureSites(&state.bridges.items, area.bridges(), "fall", map);
+        captureSites(&state.gates.items, area.gates(), "lift", map);
+        captureSites(&state.ladders.items, area.groundMap().ladders.constSlice(), "drop", map);
         state.return_maps = try routes.checkpointReturnMaps(root_name, &state.links);
         return state;
     }
@@ -415,7 +411,7 @@ pub const Checkpoint = struct {
         for (returns) |*entry| if (entry.renameMap(before, after)) {
             changed = true;
         };
-        if (state.soul_bud) |*bud| if (world.validName(bud.map) and map_files.follow(&bud.map, before, after)) {
+        if (state.crystalline_bud) |*bud| if (world.validName(bud.map) and map_files.follow(&bud.map, before, after)) {
             changed = true;
         };
         const untitled = displayArea(null, state.map.constSlice(), state.spawn.pos);
@@ -478,7 +474,7 @@ pub const Checkpoint = struct {
     pub fn restore(state: *Checkpoint, g: *sim.Game, map: *const world.World, routes: *travel.Travel, area: *arena.Arena) void {
         g.enterLoadedMap(area);
         g.restoreCharacter(state.character);
-        g.traveler.bud = if (state.soul_bud) |saved| saved.restore(state.map, g.time) else null;
+        g.traveler.bud = if (state.crystalline_bud) |saved| saved.restore(state.map, g.time) else null;
         g.seatBud(area);
         g.face = state.spawn.face;
         g.respawn = .{ .pos = g.pos, .face = g.face, .crystal_name = state.spawn.crystal_name };
@@ -517,16 +513,15 @@ pub const Checkpoint = struct {
         for (g.items.slice()) |*item| {
             if (unclaimed.take(item) != null) item.collected = past;
         }
+        var vines = claims(&state.vine_sites.items);
         for (g.caves.slice()) |*c| {
             if (!c.at.hasVines() or c.at.id == world.unplaced_id) continue;
-            if (std.mem.indexOfScalar(u32, &state.cleared_vines.items, c.at.id) != null) c.hp = 0;
-            const placement = map.at(c.at.id) orelse continue;
-            for (&state.vine_sites.items) |entry| {
-                const saved = entry orelse continue;
-                if (!saved.matches(&placement)) continue;
+            if (std.mem.indexOfScalar(u32, &state.cleared_vines.items, c.at.id) != null) {
                 c.hp = 0;
-                break;
+                continue;
             }
+            const placement = map.at(c.at.id) orelse continue;
+            if (vines.take(&placement) != null) c.hp = 0;
         }
         state.script.restore(&g.script, &map.script, g.chests.constSlice());
         routes.restoreReturns(g, &state.links, map);
@@ -539,15 +534,62 @@ fn finiteIn(x: f32, lo: f32, hi: f32) bool {
     return std.math.isFinite(x) and x >= lo and x <= hi;
 }
 
+fn captureSites(slots: anytype, sites: anytype, comptime moved: []const u8, map: *const world.World) void {
+    for (sites, 0..) |*site, i| {
+        const value = @field(site, moved) orelse continue;
+        const p = map.at(site.id) orelse continue;
+        slots[i] = .of(&p, value);
+    }
+}
+
 fn fractionsIn(entries: anytype, comptime field: []const u8) bool {
     for (entries) |entry| if (entry) |saved| if (!finiteIn(@field(saved, field), 0, 1)) return false;
     return true;
 }
 
+fn parseCheckpoint(bytes: []const u8) !std.json.Parsed(Checkpoint) {
+    return std.json.parseFromSlice(Checkpoint, world.gpa, bytes, .{}) catch |err| switch (err) {
+        error.UnknownField, error.InvalidEnumTag => {
+            var scanner = std.json.Scanner.initCompleteInput(world.gpa, bytes);
+            defer scanner.deinit();
+            var updated = std.ArrayList(u8).init(world.gpa);
+            defer updated.deinit();
+            var start: usize = 0;
+            var loot_value = false;
+            while (true) switch (try scanner.next()) {
+                .end_of_document => break,
+                .string => |tag| {
+                    const after = std.mem.trimLeft(u8, bytes[scanner.cursor..], " \t\n\r");
+                    const key = after.len > 0 and after[0] == ':';
+                    if (key) {
+                        loot_value = std.mem.eql(u8, tag, "item") or std.mem.eql(u8, tag, "pickup_items");
+                    } else if (!loot_value) continue;
+                    const replacement: []const u8 = if (key and std.mem.eql(u8, tag, "souls"))
+                        "fragments"
+                    else if (key and std.mem.eql(u8, tag, "soul_bud"))
+                        "crystalline_bud"
+                    else
+                        world.migratedLootTag(tag) orelse continue;
+                    const end = scanner.cursor - 1;
+                    if (bytes[end - tag.len - 1] != '"') continue;
+                    try updated.appendSlice(bytes[start .. end - tag.len]);
+                    try updated.appendSlice(replacement);
+                    start = end;
+                },
+                else => {},
+            };
+            if (start == 0) return err;
+            try updated.appendSlice(bytes[start..]);
+            return std.json.parseFromSlice(Checkpoint, world.gpa, updated.items, .{ .allocate = .alloc_always });
+        },
+        else => return err,
+    };
+}
+
 fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
     const bytes = try dir.readFileAlloc(world.gpa, slot.path(), byte_limit);
     defer world.gpa.free(bytes);
-    var parsed = try std.json.parseFromSlice(Checkpoint, world.gpa, bytes, .{});
+    var parsed = try parseCheckpoint(bytes);
     defer parsed.deinit();
     const state = &parsed.value;
     if (state.version != version) return error.UnsupportedSaveVersion;
@@ -596,7 +638,7 @@ pub fn renameMap(before: []const u8, after: []const u8) !void {
     try renameMapIn(dir, before, after);
 }
 
-// A slot that cannot be read keeps its file, and a failed write does not stop the other slots.
+// Preserve unreadable slots and continue after individual write failures.
 fn renameMapIn(dir: std.fs.Dir, before: []const u8, after: []const u8) !void {
     var failure: ?anyerror = null;
     for (std.enums.values(Slot)) |slot| {
@@ -636,6 +678,64 @@ fn blankCheckpoint(map: []const u8) Checkpoint {
     return .{ .map = world.boundedName(map), .spawn = .{ .pos = sim.zero, .face = sim.facingOf(0) }, .phase = 0.4, .character = .{}, .arrows = 0, .lantern = false };
 }
 
+test "legacy checkpoints retain Fragments, Crystalline Buds and collected loot" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const state = blankCheckpoint(world.fixture_map);
+    const old = .{
+        .map = state.map,
+        .spawn = state.spawn,
+        .phase = state.phase,
+        .character = .{ .souls = 73 },
+        .links = .{ .map_start = .{
+            .map = state.map,
+            .door = 4,
+            .anchor = .{ .name = "cracked_soul", .kind = "cave", .x = 1, .z = 2, .seed = 3 },
+        } },
+        .chests = .{.{ .item = "cracked_soul", .x = 0, .z = 0, .collected = true }},
+        .soul_bud = .{ .map = state.map, .pos = sim.zero, .souls = 51 },
+        .arrows = 0,
+        .lantern = true,
+        .seen_items = .{ .cracked_soul = true },
+        .pickup_items = .{"cracked_soul"},
+        .pickup_loot = .{.{ .counts = .{ .cracked_soul = 2 } }},
+    };
+    try world.writeJsonAtomic(tmp.dir, Slot.one.path(), old, byte_limit, .create);
+    const saved = try read(tmp.dir, .one);
+    defer saved.deinit();
+    try std.testing.expectEqual(@as(u16, 73), saved.character.fragments);
+    try std.testing.expectEqualStrings("cracked_soul", saved.links.map_start.?.anchor.?.name.items());
+    try std.testing.expectEqual(world.Item.cracked_fragment, saved.chests.items[0].?.item);
+    try std.testing.expectEqual(@as(u16, 51), saved.crystalline_bud.?.fragments);
+    try std.testing.expect(saved.seen_items.?.cracked_fragment);
+    try std.testing.expectEqual(world.Item.cracked_fragment, saved.pickup_items.?.items[0]);
+    try std.testing.expectEqual(@as(u8, 2), saved.pickupContents(0).count(.cracked_fragment));
+    try write(tmp.dir, .one, &saved, .replace);
+    const current = try tmp.dir.readFileAlloc(world.gpa, Slot.one.path(), byte_limit);
+    defer world.gpa.free(current);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, current, "soul"));
+}
+
+test "checkpoint equipment respects unique weapons and full access" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var state = blankCheckpoint(world.fixture_map);
+    state.character = .new_game;
+    state.character.gear_access = .sword;
+    state.character.loadout.put(.left, 0, .sword);
+    state.character.loadout.put(.right, 1, .sword);
+    try write(tmp.dir, .one, &state, .create);
+    try std.testing.expectError(error.InvalidLoadout, read(tmp.dir, .one));
+    for (world.Loot.items) |item| {
+        if (item.equipment()) |gear| state.character.gear_access = state.character.gear_access.unlock(gear);
+    }
+    try std.testing.expectEqual(.all, state.character.gear_access);
+    try write(tmp.dir, .one, &state, .replace);
+    const restored = try read(tmp.dir, .one);
+    defer restored.deinit();
+    try std.testing.expectEqual(state.character.loadout, restored.character.loadout);
+}
+
 test "a first checkpoint preserves a slot filled after New Game was selected" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -646,17 +746,17 @@ test "a first checkpoint preserves a slot filled after New Game was selected" {
     state.lantern = true;
 
     try first.saveTo(tmp.dir, &state);
-    state.character.souls = 12;
+    state.character.fragments = 12;
     try std.testing.expectError(error.PathAlreadyExists, second.saveTo(tmp.dir, &state));
     try std.testing.expectEqual(world.Publication.create, second.publication);
     const original = try read(tmp.dir, .one);
     defer original.deinit();
-    try std.testing.expectEqual(@as(u16, 0), original.character.souls);
+    try std.testing.expectEqual(@as(u16, 0), original.character.fragments);
 
     try first.saveTo(tmp.dir, &state);
     const updated = try read(tmp.dir, .one);
     defer updated.deinit();
-    try std.testing.expectEqual(@as(u16, 12), updated.character.souls);
+    try std.testing.expectEqual(@as(u16, 12), updated.character.fragments);
 }
 
 pub fn scan(maps: *const world.Store) [count]Status {
@@ -745,7 +845,7 @@ test "crystal checkpoints round trip independently and restore collected chests 
     _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .loot = .one(.sword) });
     _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .yaw = 180, .loot = .one(.sword) });
     const separate = try map.add(.{ .kind = .chest, .x = 4, .z = 4 });
-    _ = try map.add(.{ .kind = .cracked_soul, .x = -3, .z = 3 });
+    _ = try map.add(.{ .kind = .cracked_fragment, .x = -3, .z = 3 });
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
@@ -759,9 +859,9 @@ test "crystal checkpoints round trip independently and restore collected chests 
     g.update(.{ .interact = true }, area);
     for (0..sim.ticksOf(@import("vision.zig").TerrainFade.seconds) + 1) |_| g.update(.{}, area);
     try std.testing.expectEqual(@as(f32, 0), g.items.constSlice()[0].opacity(g.time));
-    g.traveler.souls = 29;
+    g.traveler.fragments = 29;
     g.traveler.flask_life = 3;
-    g.traveler.bud = .{ .pos = sim.v(2, 0, -3), .souls = 40 };
+    g.traveler.bud = .{ .pos = sim.v(2, 0, -3), .fragments = 40 };
     g.traveler.arrows = 4;
     g.traveler.lantern = false;
     g.traveler.tips.dodge.seen = true;
@@ -770,12 +870,12 @@ test "crystal checkpoints round trip independently and restore collected chests 
     var state = try Checkpoint.capture(&g, &map, world.fixture_map, 0.4, &routes, area);
     state.play_seconds = 3925;
     try write(tmp.dir, .one, &state, .replace);
-    state.character.souls = 77;
+    state.character.fragments = 77;
     try write(tmp.dir, .three, &state, .replace);
     try std.testing.expectError(error.FileNotFound, read(tmp.dir, .two));
-    try std.testing.expectEqual(@as(u16, 77), (try read(tmp.dir, .three)).character.souls);
+    try std.testing.expectEqual(@as(u16, 77), (try read(tmp.dir, .three)).character.fragments);
     var saved = try read(tmp.dir, .one);
-    try std.testing.expectEqual(Checkpoint.SeenItems{ .sword = true, .cracked_soul = true }, saved.seen_items.?);
+    try std.testing.expectEqual(Checkpoint.SeenItems{ .sword = true, .cracked_fragment = true }, saved.seen_items.?);
     const summary = saved.summary(&.{ .root = null });
     var duration: Summary.PlayTimeBuffer = undefined;
     try std.testing.expectEqualStrings("Test Fixture", summary.area.constSlice());
@@ -787,16 +887,16 @@ test "crystal checkpoints round trip independently and restore collected chests 
     saved.restore(&g, &map, &routes, area);
     try std.testing.expectEqual(saved.spawn.pos, g.pos);
     try std.testing.expectEqual(saved.spawn.face, g.face);
-    try std.testing.expectEqual(@as(u16, 29), g.traveler.souls);
+    try std.testing.expectEqual(@as(u16, 29), g.traveler.fragments);
     try std.testing.expectEqual(@as(u8, 3), g.flaskCharges(.life));
     try std.testing.expectEqual(@as(u8, 0), g.flaskCharges(.mana));
-    try std.testing.expectEqual(@as(u16, 40), g.localBud().?.souls);
+    try std.testing.expectEqual(@as(u16, 40), g.localBud().?.fragments);
     try std.testing.expectEqual(sim.v(2, 0, -3), g.localBud().?.pos);
     try std.testing.expectEqual(@as(f32, 1), g.localBud().?.growth(g.time));
     try std.testing.expectEqual(@as(u8, 4), g.traveler.arrows);
     try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.waiting_for_equip);
     try std.testing.expect(g.traveler.tips.dodge.seen and !g.traveler.tips.dodge.active);
-    try std.testing.expect(g.traveler.loot_notices.seen.contains(.sword) and g.traveler.loot_notices.seen.contains(.cracked_soul));
+    try std.testing.expect(g.traveler.loot_notices.seen.contains(.sword) and g.traveler.loot_notices.seen.contains(.cracked_fragment));
     try std.testing.expect(g.traveler.loot_notices.popups.len == 0 and g.traveler.loot_notices.toasts.len == 0);
     try std.testing.expect(g.items.constSlice()[0].collected != null);
     g.pos = g.items.constSlice()[0].pos;
@@ -811,7 +911,7 @@ test "crystal checkpoints round trip independently and restore collected chests 
     tutorial.restore(&g, &map, &routes, area);
     try std.testing.expect(g.traveler.lantern and g.weapon() == .empty);
     try std.testing.expect(!g.traveler.tips.dodge.seen);
-    try std.testing.expect(g.traveler.loot_notices.seen.contains(.sword) and g.traveler.loot_notices.seen.contains(.cracked_soul));
+    try std.testing.expect(g.traveler.loot_notices.seen.contains(.sword) and g.traveler.loot_notices.seen.contains(.cracked_fragment));
     state.spawn.face = sim.zero;
     try write(tmp.dir, .two, &state, .replace);
     try std.testing.expectError(error.InvalidCheckpointPosition, read(tmp.dir, .two));
@@ -830,10 +930,10 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     defer map.deinit();
     var ground = world.Loot.one(.buckler);
     ground.set(.arrows, 12);
-    const pickup = try map.add(.{ .kind = .cracked_soul, .x = -3, .z = 3, .loot = ground });
+    const pickup = try map.add(.{ .kind = .cracked_fragment, .x = -3, .z = 3, .loot = ground });
     var chest = world.Loot.one(.spear);
     chest.set(.arrows, 20);
-    chest.set(.cracked_soul, 3);
+    chest.set(.cracked_fragment, 3);
     _ = try map.add(.{ .kind = .chest, .x = 3, .z = 3, .loot = chest });
     try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
@@ -850,7 +950,7 @@ test "custom ground and chest loot grants equipment and survives checkpoints" {
     try std.testing.expect(g.traveler.gear_access.allows(.buckler) and g.traveler.gear_access.allows(.spear));
     try std.testing.expect(!g.traveler.gear_access.allows(.sword));
     try std.testing.expectEqual(@as(u8, 32), g.traveler.arrows);
-    try std.testing.expectEqual(@as(u16, 3 * loot_model.cracked_soul_value), g.traveler.souls);
+    try std.testing.expectEqual(@as(u16, 3 * loot_model.cracked_fragment_value), g.traveler.fragments);
     try std.testing.expect(g.traveler.loot_notices.seen.contains(.buckler) and g.traveler.loot_notices.seen.contains(.spear));
     try std.testing.expectEqual(@as(u16, 20), g.traveler.loot_notices.toasts.constSlice()[0].count);
 
@@ -942,6 +1042,27 @@ test "a checkpoint restores landed boulder collision before seating the hero" {
     try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
     try std.testing.expect(!std.meta.eql(state.spawn.pos, g.pos));
     try std.testing.expect(area.fitsAt(g.pos, arena.actor_radius));
+}
+
+test "a checkpoint clears only one matching vine site per record" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var map = try world.loadBundled(world.cave_fixture);
+    defer map.deinit();
+    const first = try fixture.doorOf(&map, .vine_cave);
+    const second = try map.add(map.at(first).?);
+    try area.loadPlayable(&map, null);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.respawn = .{ .pos = g.pos, .face = g.face };
+    var routes = travel.Travel{};
+    defer routes.deinit();
+    g.caves.slice()[try fixture.caveIndex(&g, first)].hp = 0;
+    var state = try Checkpoint.capture(&g, &map, world.cave_fixture, 0.4, &routes, area);
+    g.reset(area);
+    state.restore(&g, &map, &routes, area);
+    try std.testing.expectEqual(0, g.caves.constSlice()[try fixture.caveIndex(&g, first)].hp);
+    try std.testing.expect(g.caves.constSlice()[try fixture.caveIndex(&g, second)].hp > 0);
 }
 
 test "broken rocks come back whole from a checkpoint" {
@@ -1079,7 +1200,7 @@ test "renaming a map updates every save that names it and leaves the others byte
     var elsewhere = on_map;
     elsewhere.map = world.boundedName(other);
     elsewhere.display_area = world.boundedName("Quarry");
-    elsewhere.soul_bud = .{ .map = world.boundedName(before), .pos = sim.zero, .souls = 9 };
+    elsewhere.crystalline_bud = .{ .map = world.boundedName(before), .pos = sim.zero, .fragments = 9 };
     elsewhere.links = links;
     elsewhere.return_maps = &returns;
     try write(tmp.dir, .one, &on_map, .replace);
@@ -1096,7 +1217,7 @@ test "renaming a map updates every save that names it and leaves the others byte
     defer second.deinit();
     try std.testing.expectEqualStrings(other, second.map.constSlice());
     try std.testing.expectEqualStrings("Quarry", second.display_area.?.constSlice());
-    try std.testing.expectEqualStrings(after, second.soul_bud.?.map.constSlice());
+    try std.testing.expectEqualStrings(after, second.crystalline_bud.?.map.constSlice());
     try std.testing.expectEqualStrings(after, second.return_maps[0].map.constSlice());
     try std.testing.expectEqualStrings(other, second.return_maps[0].links.map_start.?.map.constSlice());
     for ([_]*const travel.Returns{ &second.links, &second.return_maps[1].links }) |saved| {
@@ -1122,7 +1243,8 @@ test "a cave checkpoint requires a named source for its automatic return" {
     try travel.saveAutomaticReturnFixture(&store);
     var root = try world.loadBundled(world.cave_fixture);
     defer root.deinit();
-    root.placements.items[0].destination = world.boundedName(travel.automatic_return_fixture);
+    const entrance = try fixture.doorOf(&root, .cave);
+    root.get(entrance).?.destination = world.boundedName(travel.automatic_return_fixture);
     const area = try arena.Arena.create();
     defer area.destroy();
     var routes = travel.Travel{};
@@ -1131,7 +1253,7 @@ test "a cave checkpoint requires a named source for its automatic return" {
         try area.loadPlayable(&root, null);
         var g = sim.Game.fresh(area);
         defer g.deinit();
-        fixture.crossCave(&routes, &g, 0, 0.4, &root, root_name, store, area);
+        fixture.crossCave(&routes, &g, try fixture.caveIndex(&g, entrance), 0.4, &root, root_name, store, area);
         try std.testing.expectEqual(@as(usize, 1), g.caves.len);
         try std.testing.expect(area.underground() and g.caves.constSlice()[0].returnable);
         g.respawn = .{ .pos = g.pos, .face = g.face };

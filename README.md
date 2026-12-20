@@ -6,11 +6,11 @@ Proprietary. All rights reserved. See the [game license](LICENSE) and [third-par
 
 ## Play
 
-Build and play with `.\run.cmd`. To install a standalone copy, run `.\build.cmd install -Doptimize=ReleaseFast` and launch `zig-out/bin/wanderer.exe`. The build wrapper finds Zig in the sibling `.zigtoolchain` directory or on PATH.
+Run `.\run.cmd` to build and play. For a standalone copy, run `.\build.cmd install -Doptimize=ReleaseFast` and open `zig-out/bin/wanderer.exe`. The wrapper looks for Zig in the sibling `.zigtoolchain` directory, then on PATH.
 
-For playtesters, download the matching archive from **Actions → Check → Artifacts** after a merge to `main`. To build all three locally, run `.\playtest.cmd`. [Playtest builds and requirements](docs/VERIFY.md#playtest-builds)
+Playtesters can download a [matching archive](docs/VERIFY.md#playtest-builds) from **Actions → Check → Artifacts** after a merge to `main`. Build all three with `.\playtest.cmd`.
 
-Choose **New Game** and a slot, then press a button to wake beside the shipwreck with a lantern and life and mana flasks. Look for your first sword in the nearby cave. Rest at a crystal to save and choose **Continue** to return there. Replacing an occupied slot overwrites it at your first crystal rest. [Character systems and saves](docs/SYSTEMS.md)
+Choose **New Game**, pick a slot and press a button to wake beside the shipwreck. You start with a lantern and life and mana flasks. Look for a sword in the nearby cave. Rest at a crystal to save. **Your first rest overwrites the chosen slot.** Use **Continue** to return there. [Character systems and saves](docs/SYSTEMS.md)
 
 ### Controls
 
@@ -20,8 +20,8 @@ Choose **New Game** and a slot, then press a button to wake beside the shipwreck
 | Aim | Point at the ground with a mouse attack or guard | Right stick |
 | Light strike / Quick shot / Cast | J or left click | RB / R1 |
 | Heavy / Charge bow or spell | K or Shift+left click | RT / R2 |
-| Cycle right hand | 2 | D-pad right |
-| Cycle left hand | 1 | D-pad left |
+| Switch right-hand weapon | 2 | D-pad right |
+| Switch left-hand weapon | 1 | D-pad left |
 | Toggle lock-on | Tab or middle click | Right stick click |
 | Switch target | Z / C or mouse wheel | Flick right stick |
 | Switch lock point on Mother Lantern | V | Left stick click |
@@ -33,6 +33,9 @@ Choose **New Game** and a slot, then press a button to wake beside the shipwreck
 | Interact | E | Y |
 | Game menu | Esc | Select |
 | Tome | F2 | Start |
+| Next Tome page | Tab | RB / R1 |
+| Choose slot / Confirm item | Enter / Left click | A |
+| Back / Cancel | Esc / Backspace | B |
 | View controls | F1 | Select, then Controls |
 | Toggle fullscreen | Alt+Enter | |
 | Advance time | T | D-pad up |
@@ -40,19 +43,19 @@ Choose **New Game** and a slot, then press a button to wake beside the shipwreck
 
 The right stick has a wider deadzone than the left to ignore drift while aiming, panning or zooming. Windows XInput controllers support dual-motor rumble. Raylib handles other mapped controllers.
 
-The crystal menu opens beside a close view of the hero when you sit. Use the menu to level up, memorize spells, allot flasks, or wait until morning or evening. [Crystal menu controls](docs/SYSTEMS.md#progression)
+Sit at a crystal to [level up, memorize spells, allot flasks or wait until morning or evening](docs/SYSTEMS.md#progression).
 
 ### Combat and exploration
 
-Movement sets your facing unless you aim or lock on. Lock-on holds briefly after losing sight within range. Guard frontal blows with a buckler or parry just before impact. Hits and parries build stun, opening foes to stronger hits. A dodge evades attacks at its start and fits through tight gaps. Foes block a dodge. Slipstream lets you pass through mobile foes.
+Movement sets your facing unless you aim or lock on. Lock-on holds briefly if you lose sight within range. Guard frontal blows with a buckler or parry just before impact. Hits and parries build stun, leaving foes open to stronger hits. A dodge evades attacks at the start of the roll. You can squeeze through narrow gaps, but passing through mobile foes requires Slipstream.
 
 Hold the heavy action to charge a bow shot or spell, then release to fire. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 
-Use ramps and ladders to change height, or walk off a ledge to drop. **Interact** mounts a ladder, then hold up or down to climb. A raised ladder hangs out of reach until you drop it from the top with **Interact**. Deep water blocks walking. You can wade through shallows, where murkwater builds up poison. Remembered terrain stays dim and unexplored ground fades to black.
+Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop raised ladders from above with **Interact**. Deep water blocks walking. You can wade through shallows, where murkwater builds poison. Remembered terrain stays dim and unexplored ground fades to black.
 
-**Interact** opens a chest, then collects its contents. It also collects ground loot, uses a cave entrance and rests at a crystal. From its marked bank, fell a bridge trunk with a melee strike or use **Interact** with a weapon equipped. Cut vines from the front of a door with any melee weapon. You can inspect the door first.
+Use **Interact** twice at a chest to open it and collect its contents. Use it to pick up ground loot, enter caves and rest at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with a weapon equipped. You can inspect a vine-covered door before cutting the vines from the front with any melee weapon.
 
-Use **Interact** at the crystal bud where you died to recover your souls. A second death before recovery destroys the previous bud.
+Use **Interact** at the Crystalline Bud where you died to recover your Fragments. A second death before recovery destroys the previous bud.
 
 ### Foe guide
 
@@ -61,16 +64,16 @@ Use **Interact** at the crystal bud where you died to recover your souls. A seco
 
 | Foe | What to watch for |
 | --- | --- |
-| Pib | A raised sword signals a slam. A missed charge can cause a trip and posture loss. |
+| Pib | Sleeps at night until you come close or hit it. A raised sword signals a slam. A missed charge can cause a trip and posture loss. |
 | Mold Slime | Swells before lunging. Can poison or split. |
 | Regal Slime | Scrunches beneath its glowing crown before healing itself and nearby slimes. |
 | Caustic Bloat | Rises beyond sword reach. Its lingering gas deals damage and builds up poison. |
 | Mud Golem | Give its sweep room and watch for a dash followed by a punch. Dodge the leaping slam, which breaks guard and parry. |
-| Spine Spitter | Gapes before firing a spine and leaves a mucus trail. |
+| Spine Spitter | Sleeps inside its shell at night. Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
 | [Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |
 | Larva | Flares its glowing shell and gapes before lunging to bite. |
-| [Mother Lantern](docs/MOTHER_LANTERN.md) | Turns to follow you from her burrow. The weapon that lights up strikes next. When she curls up and shuts her eyes, get behind a rock before the flash hurts and blinds you, then attack the fallen lantern as her brood crawls out. You can lock onto her body or tail tip at any time. Watch for spit if her web catches you. At half health she heaves, calls more larvae and drops sticky threads, and her flashes break cracked rocks. |
+| [Mother Lantern](docs/MOTHER_LANTERN.md) | The glowing weapon strikes next. When she curls up and shuts her eyes, hide behind a rock to avoid the blinding flash. The fallen lantern is vulnerable as larvae emerge. Switch lock between body and tail tip at any time. Watch for spit when webbed. At half health she heaves, calls more larvae, drops threads and breaks cracked rocks with flashes. |
 
 </details>
 
@@ -78,13 +81,13 @@ Use **Interact** at the crystal bud where you died to recover your souls. A seco
 
 **Debug** in the title and game menus has coordinates, frame timing, the frame watch, the clock and retro filters. Open **Retro Filters** for presets and sliders. Hold Shift or LB for larger steps.
 
-During a game, **Warp to crystal** shows the current map with its crystals. Pan with WASD, the arrows, a mouse drag or the left stick. Zoom with the mouse wheel or right stick. Press Tab or RB to show the next map with crystals. Click a crystal, or center it in the reticle and press Enter or A, to arrive facing it.
+During play, open **Warp to crystal**. Pan with WASD, arrows, mouse drag or left stick. Zoom with the wheel or right stick. Tab or RB cycles maps with crystals. Click a crystal or center it and press Enter or A to arrive facing it.
 
 For bug reports, point at a landmark with **Coordinates** enabled to read its map, placement kind and record number, X/Z, elevation and seed. [Frame timing and captures](docs/VERIFY.md#game-captures-and-timing)
 
 ## Editor
 
-Open **Editor** from the title or game menu. Choose from **Units**, **Props**, **Decor**, **Ground** or **Interactables**, then click the floor to place the preview. **Props** holds blocking scenery. Find ground details in **Decor** and gates and fog doors in **Interactables**. Edit selected geometry, seeds or loot in **Object**. The bar under the map shows the pointer's window pixels, the ground point and cell under it, the hovered object with its seed, the selection count, the camera and the frame rate.
+Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocking scenery), **Decor** (ground details), **Ground** or **Interactables** and click to place the preview. Edit geometry, seeds and loot in **Object**. The status bar shows pointer pixels, ground coordinates and cell, hovered object and seed, selection count, camera and frame rate.
 
 | Task | Control |
 | --- | --- |
@@ -106,16 +109,18 @@ Open **Editor** from the title or game menu. Choose from **Units**, **Props**, *
 
 **Reset to Game View** restores gameplay camera framing. Click the map title to edit it or rename the map file. **New**, **Open** and **Back** prompt for unsaved edits. [Map and Look storage](docs/MAP_EDITOR.md#saving-and-loading)
 
-- **Favorites.** Right-click an object, choose **Add to Favorites** and name it. Pick it from the **Favorites** tab to place copies on any map. Right-click its row to rename or remove it. Confirming **Remove** keeps the copies already on the map. [Favorites](docs/MAP_EDITOR.md#favorites)
-- **Terrain.** In **Ground**, use **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. Drag **Eraser** to clear textures, borders, shallows and scenery together. Set edges with **Stroke border**, open the shared material with **Preview & edit tile**, or resize with **Floor dimensions**. [Pond tools and drainage](docs/WATER.md#editing)
-- **Props and wildlife.** Place **Fish** in ponds, mount a **Wall torch** on a wall or pier and use **Fell from this end** to set a bridge's starting bank. [Placement rules and bridges](docs/MAP_EDITOR.md#placement)
-- **Fireflies and timed units.** Place **Fireflies** under **Units**. Set **Spawn time** in **Object** for fireflies, foes, birds, rats and fish. [Spawn times](docs/MAP_EDITOR.md#spawn-times)
-- **Raised ladders.** Select a ladder and choose **Raise ladder** to hang it out of reach until a player drops it from the top. **Lower ladder** restores an ordinary one. [Placement rules](docs/MAP_EDITOR.md#placement)
-- **Fog doors.** Place a **Fog door** under **Interactables**. Right-click it and choose **Set boss** to link it to a Mother Lantern on the map. [Fog doors](docs/MAP_EDITOR.md#fog-doors)
-- **Gates and loot.** Place an **Iron gate**, **Pickup** or **Chest** from **Interactables**, then right-click it to set its opening side or contents. [Placement rules](docs/MAP_EDITOR.md#placement)
-- **Materials.** **Look** edits selected instances. **Edit &lt;Model&gt; defaults** or I opens shared materials and any **Generator**. Use **Object → Generator** for individual trees, bushes, snags, flowers and the Great Twinned Toad. [Materials, recipes and undo](docs/MAP_EDITOR.md#materials-and-undo)
-- **Locations.** Under **Ground → Location**, drag a rectangle or click corners to draw a polygon. Use **Object** to set lighting and choose day and night weather. [Drawing and weather](docs/MAP_EDITOR.md#locations-and-weather) · [Location lighting](docs/MAP_EDITOR.md#location-lighting)
-- **Areas, caves and scripts.** Draw shared boundaries with **Ground → Area borders** to name areas and use them in triggers. Drag a border's points to reshape it, click a line to add a point and right-click a point to delete it. Place cave doors and vines through **Ground**. Use **Script** for conversations and triggers. [Area borders](docs/MAP_EDITOR.md#area-borders) · [Cave travel](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers)
+| Editor task | Where to start |
+| --- | --- |
+| [Favorites](docs/MAP_EDITOR.md#favorites) | Right-click an object to **Add to Favorites**. Right-click its row to rename or remove it. Placed copies survive removal. |
+| [Terrain](docs/MAP_EDITOR.md#editor-interaction) and [ponds](docs/WATER.md#editing) | In **Ground**, choose **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. **Eraser** clears textures, borders, shallows and scenery. Use **Stroke border**, **Preview & edit tile** and **Floor dimensions** for edges, materials and size. |
+| [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in ponds and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
+| [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | In **Props**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
+| [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group. **Object → Spawn time** also applies to foes, birds, rats and fish. |
+| [Ladders, gates and loot](docs/MAP_EDITOR.md#other-props-and-fixtures) | **Raise ladder** or **Lower ladder** in **Object**. Right-click an **Iron gate**, **Pickup** or **Chest** to set the opening side or contents. |
+| [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern. |
+| [Materials and recipes](docs/MAP_EDITOR.md#materials-and-undo) | **Look** edits instances. **Object → Generator** changes individual trees, bushes, snags, flowers, mushrooms and the Great Twinned Toad. **Edit &lt;Model&gt; defaults** or I opens shared settings. |
+| [Locations and weather](docs/MAP_EDITOR.md#locations-and-weather) · [Lighting](docs/MAP_EDITOR.md#location-lighting) | In **Ground → Location**, drag a rectangle or click polygon corners. Set light and day/night weather in **Object**. |
+| [Areas](docs/MAP_EDITOR.md#area-borders) · [Caves](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers) | Draw and name regions with **Ground → Area borders**. Place cave doors and vines in **Ground**. Set conversations and triggers in **Script**. |
 
 ## Development
 

@@ -167,8 +167,8 @@ test "a concave location uses the crossed edge inside its bounding box" {
     try std.testing.expect(rt.flags.isSet(0));
 }
 
-test "directional location triggers debounce both sides of a crossing" {
-    var map = try @import("world.zig").parse(
+fn directionalMap() !World {
+    return @import("world.zig").parse(
         \\version: 7
         \\name: Boundary fixture
         \\floor: 16 16
@@ -178,6 +178,10 @@ test "directional location triggers debounce both sides of a crossing" {
         \\script_flag: {"id":1,"name":"Entered"}
         \\script_flag: {"id":2,"name":"Exited"}
     );
+}
+
+test "directional location triggers debounce both sides of a crossing" {
+    var map = try directionalMap();
     defer map.deinit();
     var rt = Runtime{};
 
@@ -206,6 +210,69 @@ test "directional location triggers debounce both sides of a crossing" {
     rt.tick(&map, 0, -3, false, 0.25, null);
     try std.testing.expect(rt.flags.isSet(1));
 }
+
+test "a checkpoint resumes only the matching crossing while the hero stays on the new side" {
+    var map = try directionalMap();
+    defer map.deinit();
+    var rt = Runtime{};
+    rt.tick(&map, 0, -3, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0.25, null);
+    const saved = Runtime.Checkpoint.capture(&rt, &map.script, &.{});
+    const rules = map.script.triggers.items;
+    std.mem.swap(Trigger, &rules[0], &rules[1]);
+
+    saved.restore(&rt, &map.script, &.{});
+    rt.tick(&map, 0, -1, false, 0.125, null);
+    try std.testing.expectEqual(@as(usize, 0), rt.flags.count());
+    rt.tick(&map, 0, -1, false, 0.125, null);
+    try std.testing.expect(rt.flags.isSet(0) and !rt.flags.isSet(1));
+
+    saved.restore(&rt, &map.script, &.{});
+    rt.tick(&map, 0, -3, false, 0.5, null);
+    rt.tick(&map, 0, -3, false, 0.5, null);
+    try std.testing.expectEqual(@as(usize, 0), rt.flags.count());
+    rt.tick(&map, 0, -1, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0.5, null);
+    try std.testing.expect(rt.flags.isSet(0) and !rt.flags.isSet(1));
+
+    rules[1].edge = .south;
+    saved.restore(&rt, &map.script, &.{});
+    rt.tick(&map, 0, -1, false, 0.5, null);
+    try std.testing.expectEqual(@as(usize, 0), rt.flags.count());
+}
+
+test "a pending crossing and a running action restore independently" {
+    var map = try directionalMap();
+    defer map.deinit();
+    try map.script.triggers.items[0].actions.values.insert(0, .{ .kind = .wait, .seconds = 2 });
+    var rt = Runtime{};
+    rt.tick(&map, 0, -3, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0, null);
+    rt.tick(&map, 0, -1, false, 0.5, null);
+    rt.tick(&map, 0, -3, false, 0, null);
+    rt.tick(&map, 0, -3, false, 0.25, null);
+    var saved = Runtime.Checkpoint.capture(&rt, &map.script, &.{});
+    saved.restore(&rt, &map.script, &.{});
+    try std.testing.expect(!rt.runs[0].boundary.?.pending.?.matches);
+    rt.tick(&map, 0, -3, false, 0.25, null);
+    try std.testing.expect(!rt.runs[0].boundary.?.inside);
+    try std.testing.expect(rt.flags.isSet(1) and !rt.flags.isSet(0));
+    rt.tick(&map, 0, -3, false, 1.5, null);
+    try std.testing.expect(rt.flags.isSet(0));
+
+    const pending = &saved.crossings[0].?.boundary.pending.?;
+    for ([_]f32{ 0, -1, 0.51, std.math.nan(f32) }) |bad| {
+        pending.remaining = bad;
+        saved.restore(&rt, &map.script, &.{});
+        try std.testing.expect(rt.runs[0].boundary == null and rt.runs[0].action != null);
+    }
+    pending.remaining = 0.25;
+    pending.matches = true;
+    saved.restore(&rt, &map.script, &.{});
+    try std.testing.expect(rt.runs[0].boundary == null);
+}
+
 test "polygon triggers and titles use the shared border and settle on the destination side" {
     var map = try @import("world.zig").parse(
         \\version: 8
@@ -361,6 +428,10 @@ pub const Trigger = struct {
 
     fn tracksBoundary(rule: *const Trigger) bool {
         return rule.event == .exit_location or (rule.event == .enter_location and (rule.edge != null or (rule.settle_ms orelse 0) > 0));
+    }
+
+    fn settleSeconds(rule: *const Trigger) f32 {
+        return @as(f32, @floatFromInt(rule.settle_ms orelse 0)) / std.time.ms_per_s;
     }
 
     fn locationLinks(rule: *const Trigger, name: []const u8) struct { event: bool = false, actions: std.StaticBitSet(action_limit) = .initEmpty() } {
@@ -750,7 +821,7 @@ const Run = struct {
             };
             state.pending = .{
                 .matches = matches,
-                .remaining = @as(f32, @floatFromInt(rule.settle_ms orelse 0)) / std.time.ms_per_s,
+                .remaining = rule.settleSeconds(),
             };
         }
         const change = state.pending.?;
@@ -934,7 +1005,14 @@ pub const Runtime = struct {
         triggers: [max_triggers]Id = @splat(0),
         ready: [max_triggers]Id = @splat(0),
         steps: [max_triggers]?Step = @splat(null),
+        crossings: [max_triggers]?Crossing = @splat(null),
         first_movement_pending: bool = false,
+
+        const Crossing = struct {
+            trigger: Id,
+            signature: u64,
+            boundary: Run.Boundary,
+        };
 
         const Step = struct {
             trigger: Id,
@@ -978,6 +1056,9 @@ pub const Runtime = struct {
                 const run = &rt.runs[i];
                 if (run.fired) state.triggers[i] = rule.id;
                 if (run.was_ready) state.ready[i] = rule.id;
+                if (run.boundary) |boundary| {
+                    if (boundary.pending != null) state.crossings[i] = .{ .trigger = rule.id, .signature = signature(rule), .boundary = boundary };
+                }
                 if (run.action) |action| {
                     const chest: ?ArenaChest.Anchor = if (run.chest) |index| at: {
                         if (index >= chests.len) break :at null;
@@ -1002,6 +1083,19 @@ pub const Runtime = struct {
                     .fired = std.mem.indexOfScalar(Id, &state.triggers, rule.id) != null,
                     .was_ready = std.mem.indexOfScalar(Id, &state.ready, rule.id) != null,
                 };
+                if (rule.enabled and rule.event.hasLocationBoundary()) {
+                    for (&state.crossings) |crossing| {
+                        const saved = crossing orelse continue;
+                        if (rule.id != saved.trigger or signature(rule) != saved.signature) continue;
+                        const pending = saved.boundary.pending orelse continue;
+                        if (!std.math.isFinite(pending.remaining) or pending.remaining <= 0 or pending.remaining > rule.settleSeconds()) continue;
+                        const direction = saved.boundary.inside == (rule.event == .exit_location);
+                        if (pending.matches and !direction) continue;
+                        if (!pending.matches and direction and rule.edge == null) continue;
+                        run.boundary = saved.boundary;
+                        break;
+                    }
+                }
                 for (&state.steps) |step| {
                     const saved = step orelse continue;
                     if (rule.id != saved.trigger or !rule.enabled or saved.action > rule.actions.items().len) continue;

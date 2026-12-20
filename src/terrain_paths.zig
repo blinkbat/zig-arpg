@@ -26,7 +26,7 @@ pub fn gridDistance(a: usize, b: usize) f32 {
     return @max(di, dj) + (std.math.sqrt2 - 1) * @min(di, dj);
 }
 
-// Expands from the goal toward the last queried cell, only as far as the queries have needed.
+// Expand from the goal only as far as queried cells require.
 pub const Paths = struct {
     dist: [count]f32 = undefined,
     next: [count]CellId = undefined,
@@ -49,7 +49,7 @@ pub const Paths = struct {
         d: f32,
         f: f32,
 
-        // Deeper cells first among equal estimates, so open ground runs straight at the target.
+        // Break ties toward deeper cells to favor straight routes.
         fn order(_: void, a: Item, b: Item) std.math.Order {
             return switch (std.math.order(a.f, b.f)) {
                 .eq => std.math.order(b.d, a.d),
@@ -79,7 +79,7 @@ pub const Paths = struct {
         }
     };
 
-    // Octile distance; a rung costs more than a step, so it never overestimates whatever the target.
+    // Octile distance stays admissible because a rung costs more than a step.
     fn estimate(paths: *const Paths, c: usize) f32 {
         return gridDistance(c, paths.toward orelse return 0);
     }
@@ -101,7 +101,7 @@ pub const Paths = struct {
         return onFloor(c, g.hx, g.hz) and !g.cells[c].flooded() and !g.route_blocked.isSet(c);
     }
 
-    // A body can stand over the dry strip of a closed ramp cell: it routes from the open neighbour level with it.
+    // Route a closed ramp's dry strip via its level open neighbor.
     pub fn cellOf(g: *const Ground, p: [3]f32) ?usize {
         const c = cellAt(p[0], p[2]) orelse return null;
         if (open(g, c)) return c;
@@ -194,7 +194,7 @@ pub const Paths = struct {
         _ = try paths.settle(null, null);
     }
 
-    // False when `spare` runs out first; the search keeps its progress for the next call.
+    // False on budget exhaustion. The next call resumes here.
     pub fn reach(paths: *Paths, c: usize, spare: ?*usize) error{OutOfMemory}!bool {
         if (paths.final.isSet(c)) return true;
         const top = paths.frontier.peek() orelse return true;
@@ -247,7 +247,7 @@ pub const Paths = struct {
     }
 };
 
-// Cells that walk to one another both ways, and the one-way moves between them, so reachability needs no search.
+// Mutually reachable cells grouped by region, with one-way links between regions.
 pub const Regions = struct {
     of: [count]CellId = undefined,
     rank: [count]CellId = undefined,
@@ -255,7 +255,7 @@ pub const Regions = struct {
     held: [count]CellId = undefined,
     calls: [count]Call = undefined,
     ladders: bool = false,
-    // Region pairs as `into << 32 | from`, sorted; `into_first[r]` is where moves into `r` start.
+    // Sorted into << 32 | from pairs. into_first[r] starts incoming edges for r.
     links: std.ArrayListUnmanaged(u64) = .{},
     into_first: std.ArrayListUnmanaged(u32) = .{},
     reaching: std.DynamicBitSetUnmanaged = .{},
@@ -347,7 +347,7 @@ pub const Regions = struct {
         r.walk = .{};
     }
 
-    // Tarjan's strongly connected components, iterative and resumable; `spare` pays per cell's worth of moves tried.
+    // Iterative Tarjan SCC. Each spare unit funds one cell's moves.
     pub fn advance(r: *Regions, g: *const Ground, spare: ?*usize) error{OutOfMemory}!bool {
         const w = if (r.walk) |*w| w else return true;
         if (w.roots == null) w.roots = terrain.Window.floor(g.hx, g.hz).cells();

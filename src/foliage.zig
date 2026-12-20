@@ -61,7 +61,7 @@ pub fn travel(vertex: *const grove.Vertex) f32 {
     return wind_travel * vertex.arm + @min(tread_travel, bend_travel * radius);
 }
 
-// Where `p` stands from the root it lies down around. Leaves on a tree have none, so only the wind moves them.
+// Root-relative offset. Tree leaves omit it and respond only to wind.
 pub fn stemFrom(root: V, p: V) [3]f16 {
     return .{ @floatCast(p.x - root.x), @floatCast(p.y - root.y), @floatCast(p.z - root.z) };
 }
@@ -99,14 +99,12 @@ pub const Flex = struct {
     }
 };
 
-// Grass, reeds and flowers are held at the ground, so a point is as free as it is high.
 pub fn standingArm(local: V, scale: f32) f32 {
     return scale * @max(0, local.y);
 }
 
 const Mark = struct { at: V, time: f32 };
 
-// Where one body has lately walked, so what it trod on stays down a moment and eases back up.
 pub const Track = struct {
     marks: std.BoundedArray(Mark, max_marks) = .{},
     at: V = v(0, 0, 0),
@@ -142,7 +140,7 @@ pub const Track = struct {
     }
 };
 
-// How flat a plant still lies once the body has been gone this long.
+// Residual flattening after age away from the plant.
 fn left(age: f32) f32 {
     return 1 - calc.ease(age, lie_time, lie_time + rise_time);
 }
@@ -173,7 +171,7 @@ pub const Tracks = struct {
     }
 };
 
-// One stretch of ground a body has pressed, laid out as the shader reads it.
+// One pressed stretch in shader order.
 pub const Tread = extern struct {
     from: [2]f32,
     to: [2]f32,
@@ -186,7 +184,6 @@ pub const Tread = extern struct {
 pub const Treads = struct {
     list: std.BoundedArray(Tread, max_treads) = .{},
 
-    // The ground all of them cover, so plants elsewhere skip the search.
     pub fn area(t: *const Treads) rl.Vector4 {
         var lo: [2]f32 = @splat(std.math.inf(f32));
         var hi: [2]f32 = @splat(-std.math.inf(f32));
@@ -220,7 +217,7 @@ const Steps = struct {
         });
     }
 
-    // A body fading in starts at an endless rank, and press fades toward the first rank left out, so no tread pops as the order changes.
+    // Rank fading bodies from infinity and taper pressure toward the first omitted rank to avoid popping.
     fn nearest(steps: *Steps) Treads {
         const ranked = steps.list.slice();
         std.mem.sort(Step, ranked, {}, Step.before);

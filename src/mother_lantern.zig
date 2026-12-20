@@ -39,18 +39,16 @@ pub const Move = enum {
 };
 
 pub const Timing = struct {
-    // Tell progress where the fast part starts.
+    // Tell fractions for strike, aim end, flare.
     fast: f32 = 1,
-    // Tell progress until which she turns and aims at the hero.
     aim: f32 = 0,
-    // Tell progress where the weapon flares.
     commit: ?f32 = null,
     weapon: ?enum { claw, point } = null,
-    // The widest angle in degrees between her facing and the hero for her to choose it.
+    // Maximum target angle from facing, in degrees.
     facing: f32 = 180,
-    // Chosen by range and facing; the others follow rules of their own.
+    // Selected by range and facing.
     regular: bool = false,
-    // Recovery progress during which her soft tail or stuck point takes extra damage.
+    // Recovery interval with bonus damage to the soft or stuck tail.
     opening: ?struct { from: f32, until: f32, stuck: bool } = null,
 };
 
@@ -100,9 +98,8 @@ pub fn fastFrom(move: Move) f32 {
 
 pub const Beat = union(enum) {
     rest,
-    // Progress through the tell, 0 to 1.
+    // Both phases use t from 0 to 1.
     windup: struct { move: Move, t: f32 },
-    // Progress through the recovery, 0 to 1.
     recover: struct { move: Move, t: f32 },
     reeling,
     stunned,
@@ -111,12 +108,12 @@ pub const Beat = union(enum) {
 
 pub const Cue = struct {
     beat: Beat = .rest,
-    // The side the tail rests on and the side the striking claw is on.
+    // Resting tail side and striking claw side.
     tail: f32 = 1,
     claw: f32 = 1,
-    // Where the snap or stab lands, in her own frame.
+    // Snap or stab target in body space.
     mark: V = v(0, 0, 3.2),
-    // The heading the soft tail falls along, from straight ahead.
+    // Tail fall heading relative to forward.
     lay: f32 = 1.3,
     clock: f32 = 0,
     toil: f32 = 0,
@@ -176,9 +173,9 @@ pub const Rig = struct {
     brace: f32 = 0,
     slack: f32 = 0,
     droop: f32 = 0,
-    // How full of goo her mouth is.
+    // Goo filling the mouth.
     throat: f32 = 0,
-    // How brightly each weapon burns: left claw, right claw, tail point.
+    // Brightness in left claw, right claw, tail tip order.
     edges: V = v(0, 0, 0),
 
     pub fn mix(a: Rig, b: Rig, t: f32) Rig {
@@ -226,7 +223,7 @@ pub const Rig = struct {
         return .{ along(r.tail[2], r.aimed(), point_base + push), along(r.tail[2], r.aimed(), lantern_length + push) };
     }
 
-    // Segments keep their length as the tail moves; whatever the curve has no room for stays down the hole.
+    // Fixed-length segments that don't fit the curve stay in the burrow.
     fn tailJoints(r: Rig) std.BoundedArray(V, max_joints) {
         const samples = 48;
         var points: [samples + 1]V = undefined;
@@ -249,7 +246,7 @@ pub const Rig = struct {
     }
 
     pub fn contactReach(r: *const Rig) f32 {
-        // The tail stays inside its control hull. Allow the full spike beyond its tip.
+        // The control hull bounds the tail but excludes the spike.
         var reach = @max(3, calc.lengthXZ(r.head) + 2, calc.lengthXZ(r.tail[2]) + lantern_length + 1);
         for (r.tail[0..2]) |point_at| reach = @max(reach, calc.lengthXZ(point_at) + 1);
         for (0..r.claws.len) |i| {
@@ -310,10 +307,6 @@ pub const Rig = struct {
 
     pub fn eye(r: Rig, side: f32) V {
         return r.headFrame().point(eyeCenter(side));
-    }
-
-    pub fn mouth(r: Rig) V {
-        return r.headFrame().point(mouth_at);
     }
 };
 
@@ -505,7 +498,6 @@ fn stuck(cue: Cue) Rig {
     return r;
 }
 
-// She squeezes herself down around the charge, then the lantern swells over her.
 fn swelling(cue: Cue, t: f32) Rig {
     const swell = calc.ease(t, 0.22, 1);
     const tremble = (0.25 + 0.75 * swell) * 0.105;
@@ -597,7 +589,6 @@ fn spat(cue: Cue) Rig {
 
 const heaves = 3;
 
-// She curls over her hole and pushes, and her light throbs with each push.
 fn birthing(cue: Cue, t: f32) Rig {
     var r = rest(cue);
     const push = calc.arch(@mod(t * heaves, 1));
@@ -616,7 +607,6 @@ fn birthing(cue: Cue, t: f32) Rig {
     return r;
 }
 
-// Head thrown back and both claws raised to what hangs from the ceiling.
 fn beckoning(cue: Cue, t: f32) Rig {
     var r = rest(cue);
     const s = cue.tail;
@@ -733,7 +723,6 @@ fn slain(cue: Cue, age: f32, held: Rig) Rig {
     return r;
 }
 
-// A slow smolder while she readies the weapon, then a flare as she commits to it.
 fn burning(move: Move, t: f32) f32 {
     const commit = timings.get(move).commit orelse return 0;
     return 0.35 * calc.ease(t, 0, commit) + 0.65 * calc.ease(t, commit, commit + 0.08);
@@ -827,16 +816,17 @@ const eye_sides = [_]f32{ -1, 1 };
 const WeaponTips = [3]V;
 pub const glow_count = bulbs.len + eye_sides.len + @typeInfo(WeaponTips).array.len + 1;
 
-// What the Look editor sets beyond each part's material.
 pub const Look = struct {
     recipe: gen.MotherLantern = .{},
     eyes: u24 = wardrobe.Part.lantern_eyes.pigment(),
+    orphan_eyes: u24 = wardrobe.Part.larva_eyes.pigment(),
     glow: u24 = wardrobe.Part.lantern_bulbs.pigment(),
 
     pub fn of(looks: *const wardrobe.Looks, cuts: *const wardrobe.Cuts, fitting: wardrobe.Fitting) Look {
         return .{
             .recipe = looks.generators.mother_lantern,
             .eyes = cuts.dyed(fitting, .lantern_eyes, looks),
+            .orphan_eyes = cuts.dyed(.{}, .larva_eyes, looks),
             .glow = glowOf(looks, cuts, fitting),
         };
     }
@@ -856,6 +846,7 @@ pub const Pose = struct {
     slain: ?f32 = null,
     fate: u32 = 0,
     fitting: wardrobe.Fitting = .{},
+    gait: Gait = .{},
 
     pub fn world(p: Pose, local: V) V {
         return melee.worldPoint(p.pos, p.face, 0, local);
@@ -919,6 +910,7 @@ pub const Pose = struct {
             .pos = p.world(at),
             .face = p.frame().vector(face),
             .seed = p.fate % 1024,
+            .eyes = p.look.orphan_eyes,
             .hatch = hatch,
             .stride = 19 * walk,
             .pace = calc.window(age, 0.47, 0.72, 1.26, 1.49),
@@ -927,7 +919,10 @@ pub const Pose = struct {
         };
     }
 
-    // The lights she sheds: each bulb, each eye, each weapon, then her mouth.
+    pub fn mouth(p: Pose) V {
+        return p.world(fittedHead(p.rigged(), p.look).point(mouth_at));
+    }
+
     pub fn glows(p: Pose) [glow_count]Glow {
         const r = p.rigged();
         var out: [glow_count]Glow = undefined;
@@ -958,7 +953,7 @@ pub const Pose = struct {
             .halo = 0.4 + 0.5 * level,
         };
         out[glow_count - 1] = .{
-            .at = p.world(r.mouth()),
+            .at = p.mouth(),
             .color = p.look.glow,
             .power = 26 * r.throat,
             .reach = 6,
@@ -1035,7 +1030,7 @@ pub fn framed(p: Figure, frame: paper.Frame) Figure {
     return q;
 }
 
-// A frame at `a` whose z runs to `b` and whose y leans toward `up`.
+// Local Z points from a to b, Y toward up.
 fn linkFrame(a: V, b: V, up: V) paper.Frame {
     const z = normalize(b.subtract(a));
     const side = paper.basis(z, up, 0.97);
@@ -1044,7 +1039,6 @@ fn linkFrame(a: V, b: V, up: V) paper.Frame {
 
 pub const Slice = struct { at: V, w: f32, h: f32, shade: f32 = 1 };
 
-// A faceted skin over cross-sections; every corner is a little off.
 pub fn loft(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
     var previous: [sides]V = undefined;
     for (slices, 0..) |slice, j| {
@@ -1179,7 +1173,7 @@ fn appendHead(p: Figure, r: Rig, look: Look, clock: f32) void {
 
 const Stroke = struct { from: [2]f32, to: [2]f32 };
 
-// The stalks and the hairs that wisp in from them, as drawn: outward, then up, from each horn of the brow.
+// Brow coordinates run outward, then up.
 const sweeping_stalk = [_][2]f32{ .{ 0, 0 }, .{ 0.03, 0.50 }, .{ 0.16, 1.08 }, .{ 0.36, 1.53 }, .{ 0.62, 1.80 }, .{ 0.98, 1.94 }, .{ 1.40, 1.88 }, .{ 1.78, 1.80 }, .{ 1.92, 1.92 } };
 const sweeping_hairs = [_]Stroke{
     .{ .from = .{ 0.02, 0.40 }, .to = .{ -0.13, 0.64 } },
@@ -1216,7 +1210,6 @@ const Antenna = struct {
         return if (a.side < 0) &sweeping_stalk else &forked_stalk;
     }
 
-    // Bends the flat drawing: the far ends trail behind and drift more.
     fn point(a: Antenna, at: [2]f32) V {
         const reach = 0.36 * at[1];
         const drift = reach * reach * (0.10 * @sin(a.clock * 1.1 + 1.4 * a.side) + 0.05 * @sin(a.clock * 2.7 + at[0] + a.side));
@@ -1253,7 +1246,6 @@ fn appendAntenna(p: Figure, side: f32, r: Rig, look: Look, clock: f32) void {
     }
 }
 
-// Rises off the stalk, then curls in toward the other antenna.
 fn appendHair(p: Figure, antenna: Antenna, hair: Stroke, color: u24, along_stalk: f32) void {
     const pieces = 5;
     const dx = hair.to[0] - hair.from[0];
@@ -1284,7 +1276,6 @@ fn bladeSlice(arm: ArmCurve, t: f32, heft: f32) Slice {
     };
 }
 
-// Light creeps up a weapon from its tip as she readies it.
 fn appendHeat(p: Figure, slices: []Slice, level: f32, up: V, look: Look) void {
     for (slices) |*slice| {
         slice.w = 1.12 * slice.w + 0.022;
@@ -1315,7 +1306,6 @@ fn appendClaw(p: Figure, r: Rig, i: usize, look: Look) void {
         .{ .at = shoulder.lerp(bones.middle, 0.8).add(bow.scale(0.6)), .w = 0.13, .h = 0.13, .shade = 1.08 },
         .{ .at = bones.middle, .w = 0.19, .h = 0.20, .shade = 1.1 },
     }, up, 6, color, salt + 10, 0.3);
-    // Knobs stand off the joint, one of them broken to a spur.
     const away = arm.away;
     const across = cross(away, normalize(bones.end.subtract(bones.middle)));
     blob(q, .{ .center = bones.middle, .radii = v(0.24, 0.25, 0.24), .salt = salt + 20, .rough = 0.4 }, paper.tintHex(color, 1.1));
@@ -1348,7 +1338,7 @@ fn appendTail(p: Figure, r: Rig, look: Look) void {
     const per: usize = if (look.recipe.tail == .ringed) 2 else 4;
     var first: usize = 0;
     var number: usize = 0;
-    // Counted from the lantern, so each plate stays itself as the tail slides in and out of the hole.
+    // Number from the lantern to keep plate identity as the tail extends.
     while (first + 1 < links.len) : (number += 1) {
         const last = @min(first + per, links.len - 1);
         const count = last - first + 1;
@@ -1360,7 +1350,6 @@ fn appendTail(p: Figure, r: Rig, look: Look) void {
             const barrel = 0.92 + 0.14 * calc.arch(t) + 0.18 * calc.ramp(t, 0.80, 1);
             slice.* = .{ .at = links[index], .w = tailRadius(index) * girth * barrel, .h = tailRadius(index) * girth * barrel * 0.96, .shade = 1.1 - 0.16 * t };
         }
-        // The plate nearer the hole sleeves the one it carries.
         loft(shell, slices[0..count], v(0.2, 1, 0.1), 9, color, 720 + 41 * number, 0.17);
         const rim = links[last];
         const back = normalize(links[last - 1].subtract(rim));
@@ -1495,16 +1484,62 @@ const legs = [_]Leg{
     .{ .angle = 0.94, .reach = 2.14, .knee = 1.15, .crook = -0.20 },
     .{ .angle = 1.92, .reach = 2.36, .knee = 1.95, .crook = -0.16 },
 };
-const leg_steps = 48.0;
+pub const Gait = struct {
+    pub const reach: f32 = 0.2;
+    pub const lead: f32 = 0.12;
+    pub const swing_time: f32 = 0.12;
 
-fn footing(facing: f32, i: usize) struct { angle: f32, lift: f32 } {
-    const stride = tau / leg_steps;
-    const phase = @mod(0.37 * @as(f32, @floatFromInt(i)), 1);
-    const progress = facing / stride + phase;
-    const whole = @floor(progress);
-    const step = progress - whole;
-    return .{ .angle = (whole + calc.ease(step, 0.62, 1) - phase) * stride, .lift = calc.arch(calc.ramp(step, 0.62, 1)) };
-}
+    pub const Foot = struct {
+        offset: f32,
+        from: f32 = 0,
+        to: f32 = 0,
+        swing: ?f32 = null,
+
+        pub fn lift(foot: Foot) f32 {
+            return if (foot.swing) |t| calc.arch(t) else 0;
+        }
+    };
+
+    turn: f32 = 0,
+    feet: [legs.len]Foot = staggered(),
+
+    fn staggered() [legs.len]Foot {
+        var feet: [legs.len]Foot = undefined;
+        for (&feet, 0..) |*foot, i| foot.* = .{ .offset = (2 * @mod(0.37 * @as(f32, @floatFromInt(i)), 1) - 1) * 0.8 * reach };
+        return feet;
+    }
+
+    fn swinging(g: *const Gait, i: usize) bool {
+        if (i >= legs.len) return false;
+        return if (g.feet[i].swing) |t| t < 0.5 else false;
+    }
+
+    pub fn advance(g: *Gait, turn: f32, dt: f32) void {
+        const moved = calc.wrapAngle(turn - g.turn);
+        g.turn = turn;
+        for (&g.feet) |*foot| {
+            if (foot.swing) |t| {
+                const next = t + dt / swing_time;
+                foot.swing = if (next < 1) next else null;
+                foot.offset = std.math.lerp(foot.from, foot.to, calc.ease(next, 0, 1));
+            } else foot.offset -= moved;
+        }
+        while (g.mostStretched()) |i| {
+            const offset = g.feet[i].offset;
+            g.feet[i] = .{ .offset = offset, .from = offset, .to = -std.math.sign(offset) * lead, .swing = 0 };
+        }
+    }
+
+    fn mostStretched(g: *const Gait) ?usize {
+        var best: ?usize = null;
+        for (g.feet, 0..) |foot, i| {
+            if (foot.swing != null or @abs(foot.offset) <= reach) continue;
+            if ((i > 0 and g.swinging(i - 1)) or g.swinging(i + 1)) continue;
+            if (best == null or @abs(foot.offset) > @abs(g.feet[best.?].offset)) best = i;
+        }
+        return best;
+    }
+};
 
 fn legHeft(look: Look) f32 {
     return switch (look.recipe.legs) {
@@ -1514,12 +1549,14 @@ fn legHeft(look: Look) f32 {
     };
 }
 
-fn legJoints(leg: Leg, angle: f32, lift: f32, r: Rig) [4]V {
+fn legJoints(leg: Leg, turn: f32, foot: Gait.Foot, r: Rig) [4]V {
     const tense = r.brace - r.slack;
+    const angle = leg.angle + turn;
+    const lift = foot.lift();
     const hip = heading(angle + 0.5 * leg.crook, 0.86, -0.05 + 0.12 * tense);
-    const knee = heading(angle + leg.crook, 0.72 * leg.reach + 0.12 * r.slack, leg.knee * (1 + 0.14 * tense) + 0.22 * lift);
-    const shin = heading(angle + 0.3 * leg.crook, leg.reach * 0.97, 0.62 + 0.12 * tense + 0.2 * lift);
-    const toe = heading(angle, leg.reach + 0.10 * r.slack, 0.005 + 0.2 * lift);
+    const knee = heading(angle + 0.45 * foot.offset + leg.crook, 0.72 * leg.reach + 0.12 * r.slack, leg.knee * (1 + 0.14 * tense) + 0.22 * lift);
+    const shin = heading(angle + 0.8 * foot.offset + 0.3 * leg.crook, leg.reach * 0.97, 0.62 + 0.12 * tense + 0.2 * lift);
+    const toe = heading(angle + foot.offset, leg.reach + 0.10 * r.slack, 0.005 + 0.2 * lift);
     return .{ hip, knee, shin, toe };
 }
 
@@ -1625,10 +1662,7 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     const column = Column.of(r, turn);
     appendColumn(body, column);
     const heft = legHeft(look);
-    for (legs, 0..) |leg, i| {
-        const foot = footing(turn, i);
-        appendShank(body, legJoints(leg, leg.angle + foot.angle, foot.lift, r), heft, 1200 + 100 * i);
-    }
+    for (legs, pose.gait.feet, 0..) |leg, foot, i| appendShank(body, legJoints(leg, turn, foot, r), heft, 1200 + 100 * i);
     body.map.frame = pose.frame();
     appendThorax(body, r);
     appendHead(body, r, look, pose.clock);
@@ -1674,8 +1708,7 @@ test "Mother Lantern's claw and foot tips darken their own materials" {
     const pose = testPose(.rest);
     dress(pose, false, &mesh);
     const r = pose.rigged();
-    const foot = footing(turnOf(pose.face, pose.ground()), 0);
-    const toe = legJoints(legs[0], legs[0].angle + foot.angle, foot.lift, r)[3];
+    const toe = legJoints(legs[0], turnOf(pose.face, pose.ground()), pose.gait.feet[0], r)[3];
     const tips = [_]V{
         pose.world(r.claw(0, 1)),
         pose.fixed(toe),
@@ -1729,7 +1762,11 @@ test "dying Mother Lantern folds her claws, pulses slower and shelters a single 
         const cheek = pose.world(still.eye(-side));
         try expect(nudge.mouth().distance(cheek) < pause.mouth().distance(cheek));
         pose.slain = settle_time;
+        var looks = wardrobe.Looks{};
+        looks.larva_eyes.red = 92;
+        pose.look = Look.of(&looks, &.{}, .{});
         const child = pose.orphan(still).?;
+        try std.testing.expectEqual(@as(u8, 92), child.eyes >> 16);
         try expect(child.pace == 0 and child.orphan.?.nest == 1);
         for ([_]f32{ 1.28, 1.54, 1.8, 2.25, 4.18, 5.26, settle_time }, 0..) |age, i| {
             pose.slain = age;

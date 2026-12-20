@@ -17,6 +17,7 @@ uniform vec4 glowBounds;
 uniform int fireflyCount;
 uniform vec4 fireflyBounds;
 uniform int wakeCount;
+uniform vec4 wakeBounds;
 uniform int locationCount;
 uniform vec3 ambientColor;
 uniform float daylight;
@@ -50,7 +51,7 @@ float fogOcclusion(float depth, float feather, float radius, float midOffset, fl
     return (depth + spread) / (min(groundFeather, feather) + 2.0 * spread);
 }
 
-// Evaluate the same segment/box overlap as arena_sight.SightLine at the floor pixel.
+// Match arena_sight.SightLine's segment/box test at the floor pixel.
 float blockOcclusion(int i, vec2 mid, vec2 halfRay, vec2 axis, float radius) {
     vec4 footprint = sightFootprint(i);
     mat2 frame = sightFrame(i);
@@ -67,7 +68,7 @@ float blockOcclusion(int i, vec2 mid, vec2 halfRay, vec2 axis, float radius) {
                         radius, dot(offset, dir), dot(extent, abs(dir)));
 }
 
-// Basal flares are octagons. Match the support distances in SightLine.considerTree.
+// Match SightLine.considerTree's octagonal supports.
 float trunkOcclusion(int i, vec2 mid, vec2 halfRay, vec2 axis, float radius) {
     vec2 h = abs(halfRay);
     vec3 trunk = trunkAt(i);
@@ -83,7 +84,6 @@ float trunkOcclusion(int i, vec2 mid, vec2 halfRay, vec2 axis, float radius) {
     return fogOcclusion(depth, min(featherCap, featherRatio * r), radius, dot(offset, axis), support / radius);
 }
 
-// Walks the bin tiles the ray crosses; each lists every blocker and trunk that can shade a ray through it.
 float groundTransmission(vec2 origin, vec2 at) {
     vec2 halfRay = 0.5 * (at - origin);
     float radius = length(halfRay);
@@ -426,7 +426,7 @@ float lightningVisibility(vec3 p, vec3 dx, vec3 dy, float cosine) {
     return 1.0 - 0.97 * coverage;
 }
 
-// Resolve each sample's own cube face so a soft edge can cross an atlas seam.
+// Resolve each tap's cube face across atlas seams.
 float lanternSample(vec3 direction, vec3 normal, float bias, out float separationRatio) {
     separationRatio = 0.0;
     vec3 a = abs(direction);
@@ -542,7 +542,7 @@ float brazierIntensity(vec3 source) {
 const float standardGravity = 9.81;
 const float rippleTimeScale = 0.125;
 const int waveTrains = 5;
-// Direction (xy), wavenumber (z) and steepness (w); trains alternate between two drifting fields of chop.
+// Direction (xy), wavenumber (z), steepness (w). Trains alternate chop fields.
 const vec4 waveTrain[waveTrains] = vec4[](
     vec4(0.94, 0.34, 1.1, 0.12), vec4(0.72, -0.69, 1.7, 0.11), vec4(0.98, 0.17, 2.6, 0.10), vec4(0.50, 0.87, 4.0, 0.08),
     vec4(-0.31, 0.95, 5.8, 0.05));
@@ -553,7 +553,7 @@ const vec3 skyHorizon = vec3(0.74, 0.83, 0.92), skyZenith = vec3(0.22, 0.44, 0.7
 const int shoreRidges = 3;
 const float ridgeSpacing = 0.3, ridgeSpeed = 0.05, ridgeWidth = 0.045, ridgeFoam = 0.3;
 const float waterAbsorption = 0.55;
-// Tuned per kind as (clear, murkwater); thinner water clears toward the waterline, so all water meets ground flush.
+// Pairs are (clear, murkwater). Thin water clears at the shore.
 const vec2 thinning = vec2(0.8, 0.7), shoreOpacity = vec2(0.78, 0.995);
 const vec2 waveScale = vec2(1.0, 0.0), reflectionGain = vec2(0.85, 0.50), mirror = vec2(0.28, 0.32);
 const float murkOpacity = 0.985, murkPatchOpacity = 0.995;
@@ -595,10 +595,10 @@ float waterOpacity() {
     float transparency = waterTransparency();
     return transparency < 0.5 ? mix(1.0, full, 2.0 * transparency) : full * (2.0 - 2.0 * transparency);
 }
-// Below this a focusing surface has already crossed its focal depth; it caps how bright a caustic gets.
+// Limit caustic gain past the focal depth.
 const float causticFloor = 0.3;
 
-// The surface's slope (xy) and its Laplacian (z); `swell` is the longest train's crest, 0 to 1.
+// Slope (xy), Laplacian (z). swell is the longest crest's strength (0 to 1).
 vec3 waterWaves(vec2 p, out float swell) {
     vec3 w = vec3(0.0);
     swell = 0.0;
@@ -628,7 +628,7 @@ float shoreRipples(vec2 p, float shore, float shoreWidth, float swell) {
     return ridgeFoam * line * reach * strength * (0.5 + 0.5 * swell);
 }
 
-const float rippleRing = 0.06, rippleWave = 0.14, rippleSlope = 0.55;
+const float rippleWave = 0.14, rippleSlope = 0.55;
 const float footstepSlope = 1.55, footstepCrest = 0.48, footstepWidth = 0.045;
 
 float ringResolved(float footprint) {
@@ -647,35 +647,32 @@ vec2 ringSlope(vec2 d, float front, float fade) {
     return d / max(r, 0.0001) * (ringProfile(r - front) * fade);
 }
 
-float wakeField(vec4 first, vec4 second, int field) {
-    return (field < 4 ? first : second)[field % 4];
+bool insideLightBounds(vec4 bounds) {
+    return all(greaterThanEqual(position.xz, bounds.xy)) && all(lessThanEqual(position.xz, bounds.zw));
 }
 
 vec3 wakeRipples(vec3 p, float footprint) {
+    if (wakeCount == 0 || !insideLightBounds(wakeBounds)) return vec3(0.0);
     float resolved = ringResolved(footprint);
     vec2 slope = vec2(0.0);
     float crest = 0.0;
     if (resolved <= 0.0) return vec3(0.0);
     for (int i = 0; i < wakeCount; ++i) {
         int first = i * wakeStride;
-        const int heightTexel = wake_y / 4;
-        vec4 sheet = texelFetch(mapData, ivec2(first + heightTexel, wakeRow), 0);
-        if (abs(p.y - sheet[wake_y % 4]) > wakeSheet) continue;
-        vec4 remaining = texelFetch(mapData, ivec2(first + 1 - heightTexel, wakeRow), 0);
-        vec4 a0 = heightTexel == 0 ? sheet : remaining;
-        vec4 a1 = heightTexel == 0 ? remaining : sheet;
-        vec2 d = p.xz - vec2(wakeField(a0, a1, wake_x), wakeField(a0, a1, wake_z));
+        vec4 sheet = texelFetch(mapData, ivec2(first, wakeRow), 0);
+        if (abs(p.y - sheet[wake_y]) > wakeSheet) continue;
+        vec2 d = p.xz - vec2(sheet[wake_x], sheet[wake_z]);
         float distanceSq = dot(d, d);
-        float radius = wakeField(a0, a1, wake_radius);
-        float bound = radius * (1.0 + wakeLobes.x + wakeLobes.y) + 3.0 * rippleRing;
-        if (distanceSq > bound * bound) continue;
+        if (distanceSq > sheet[wake_bound_sq]) continue;
+        vec4 detail = texelFetch(mapData, ivec2(first + 1, wakeRow), 0);
+        float radius = detail[wake_radius % 4];
         float a = atan(d.y, d.x);
-        float seed = wakeField(a0, a1, wake_seed);
+        float seed = detail[wake_seed % 4];
         float front = radius * (1.0 + wakeLobes.x * sin(3.0 * a + seed) + wakeLobes.y * sin(5.0 * a + 2.0 * seed));
         float distance = sqrt(distanceSq);
         float offset = distance - front;
-        float strength = wakeField(a0, a1, wake_strength);
-        float footstep = wakeField(a0, a1, wake_footstep);
+        float strength = detail[wake_strength % 4];
+        float footstep = detail[wake_footstep % 4];
         slope += d / max(distance, 0.0001) * (ringProfile(offset) * strength * mix(1.0, footstepSlope, footstep));
         if (footstep > 0.0) {
             float ridge = 1.0 - smoothstep(0.01, footstepWidth + 0.3 * footprint, abs(offset));
@@ -728,7 +725,6 @@ uniform vec3 rain;
 const float dropMargin = 0.15;
 const float rippleCell = 0.55, rippleRate = 1.3, rippleReach = 0.9;
 const float spatterCell = 0.5, spatterRate = 0.9, spatterSpot = 0.04, spatterShade = 0.35, wetShade = 0.12;
-// Density sweeps with the gusts, so a drop near the threshold fades instead of popping.
 const float dropFeather = 0.08;
 
 float rainDrop(ivec2 cell, float size, float rate, out vec2 at, out float age) {
@@ -742,7 +738,7 @@ float rainDrop(ivec2 cell, float size, float rate, out vec2 at, out float age) {
     return clamp((chance - float(drop >> 16) / 65536.0) / (dropFeather * chance), 0.0, 1.0);
 }
 
-// A ring stays within `rippleReach` cells of its drop, so the neighbouring cells hold every ring that can reach `p`.
+// rippleReach bounds each ring in cells.
 vec2 rainRipples(vec2 p, float footprint) {
     float resolved = ringResolved(footprint);
     if (rain[rain_strength] <= 0.0 || resolved <= 0.0) return vec2(0.0);
@@ -844,7 +840,7 @@ vec3 backdropPoint(vec2 uv, float clipDepth) {
     return point.xyz / point.w;
 }
 
-// `thickness` is at most `depth`; a bent sample landing on anything nearer than the surface takes the straight one.
+// Use straight sampling if refraction would pull foreground objects underwater.
 vec3 seenThrough(vec3 n, vec3 view, float depth, out float thickness) {
     vec4 surface = mvp * vec4(position, 1.0);
     vec2 resolution = vec2(textureSize(belowColor, 0));
@@ -937,14 +933,13 @@ vec4 visionCoverage(vec2 uv) {
     return texture(visionMask, uv);
 }
 
-// The highest stone hit is the surface behind the foliage; sample it at stone_art.stoneUV's inset.
+// Use the highest stone at stone_art.stoneUV's inset. Map order breaks ties.
 bool plantFogPoint(vec3 leaf, vec3 towardEye, out vec2 fogAt) {
     float base = floorY + groundRise(leaf.xz);
     vec2 worldSlope = towardEye.xz / max(towardEye.y, 0.0001);
     vec2 worldFloorAt = leaf.xz - worldSlope * (leaf.y - base);
     fogAt = worldFloorAt;
     float nearest = base;
-    // The highest stone wins; among equals, the first in the map's order.
     int chosen = -1;
     ivec2 first = binTileAt(min(worldFloorAt, leaf.xz));
     ivec2 last = binTileAt(max(worldFloorAt, leaf.xz));
@@ -1013,10 +1008,6 @@ vec4 flameColor(vec2 uv, float phase) {
     return vec4(mix(vec3(1.0, 0.35, 0.06), color, core), alpha);
 }
 
-bool insideLightBounds(vec4 bounds) {
-    return all(greaterThanEqual(position.xz, bounds.xy)) && all(lessThanEqual(position.xz, bounds.zw));
-}
-
 vec4 locationLight(vec2 point, bool sightOnly) {
     float sight = 0.0;
     vec3 sum = vec3(0.0);
@@ -1052,7 +1043,7 @@ vec4 locationLight(vec2 point, bool sightOnly) {
             edge = 1.0 - sqrt(nearest);
         }
         float radius = mix(edge, max(edge, length(d)), shape.x);
-        float coverage = 1.0 - smoothstep(1.0 - max(0.01, tint.a), 1.0, radius);
+        float coverage = 1.0 - smoothstep(1.0 - tint.a, 1.0, radius);
         sight = max(sight, shape.z * coverage);
         sum += tint.rgb * coverage;
     }
@@ -1089,7 +1080,7 @@ void shade() {
     vec3 shadowDx = dFdx(shadow), shadowDy = dFdy(shadow);
     vec3 lightningDx = dFdx(lightningSample), lightningDy = dFdy(lightningSample);
     float footprint = length(fwidth(position.xz));
-    // Stone UVs carry the fog sample point; their integer parts carry the ruin's variation sample (stone_art.stoneUV).
+    // Stone UV fractions encode fog position, whole steps encode variation (stone_art.stoneUV).
     bool stone = terrainPass && stoneTagged(paperUV);
     vec2 uv = paperUV;
     vec2 stoneSample = vec2(0.5);
@@ -1107,7 +1098,7 @@ void shade() {
     int band = materialBand(uv);
     vec2 grain = grainUV(uv, band);
     vec2 grainDx = dFdx(grain), grainDy = dFdy(grain);
-    // A stone's alpha carries its cut (wardrobe.Fitting.solidAlpha); stone is always opaque.
+    // Opaque stone stores its cut in alpha (wardrobe.Fitting.solidAlpha).
     int material = stone ? stoneMaterial(pigment.a) : (cliff || spill ? cliffPart : (landform ? -1 : bandMaterial(band)));
     int part = materialPart(material);
     bool bakedPattern = hasSurfaceMaterialAnchor(anchor.z);
@@ -1155,13 +1146,12 @@ void shade() {
     vec2 fogAt = position.xz;
     bool overStone = false;
     vec3 towardEye = viewSource.xyz - position * viewSource.w;
-    // A perspective view can look level or up, where a leaf has no floor behind it to take its fog from.
+    // A level or upward view may have no floor behind the leaf.
     if (plant && playView && viewSource.w == 0.0) {
         vec3 fogEye = towardEye;
         if (mirrorPass) fogEye.y = -fogEye.y;
         overStone = plantFogPoint(position, fogEye, fogAt);
     }
-    // A cliff face takes its visibility from just outside the bank.
     if (cliff || spill) {
         vec3 outward = dot(n, towardEye) < 0.0 ? -n : n;
         if (dot(outward.xz, outward.xz) > 0.01) fogAt += normalize(outward.xz) * 0.03;
@@ -1174,21 +1164,21 @@ void shade() {
     bool ground = landform && landTagged(groundTag);
     bool floorFog = earth || (plant && !overStone);
     vec2 filtered = solidFoe || boulderOpacity > 0.0 ? vec2(1.0) : (floorFog ? groundSight(coverage) : objectSight(coverage));
-    // floorSight is never negative; -1 marks it not yet evaluated.
+    // -1 means floorSight is unevaluated.
     float live = -1.0;
     if (groundFlat && floorFog && filtered.g > 0.0 && filtered.g < 1.0) {
         live = floorSight(fogAt);
         filtered = vec2(filtered.r == filtered.g ? live : max(live, filtered.r), live);
     }
     if (plant && !overStone && filtered.g < 1.0) {
-        // A branch on the visible side can project into the wedge of floor a wall hides behind it.
+        // Visible branches can project onto floor hidden by a wall.
         float physical = objectSight(visionCoverage(visionUV(position.xz))).y;
         float branchSight = min(physical, sightRange(fogAt, false));
         if (branchSight > filtered.g && (!groundFlat || (live >= 0.0 ? live : floorSight(fogAt)) < branchSight))
             filtered = max(filtered, vec2(branchSight));
     }
     if (footing > 0.0 && !overStone) {
-        // Over floor better known than its plant, a footed part dissolves into that floor instead of darkening against it.
+        // Fade footed parts into better-known ground to avoid dark silhouettes.
         vec2 foot = objectSight(visionCoverage(visionUV(anchor.xy)));
         float held = mix(filtered.x, foot.x, footing);
         float shown = max(held, filtered.x);
@@ -1267,6 +1257,11 @@ void shade() {
     if (!ground) finish = materialFinish(material);
     discardSacBack(part);
     base = partMaterial(base, material, part, patternUV, position, n, stone ? stoneSample : bandLocal(uv, band));
+    if (part == fogMistPart && anchor.y > 0.0) {
+        int sealedMaterial = bandMaterial(int(anchor.x + 0.5));
+        vec3 sealedBase = pigment.rgb * (partDye[fogSealedPart].rgb / partDye[fogMistPart].rgb);
+        base = mix(base, dyedMaterial(sealedBase, patternUV, fogSealedPart, sealedMaterial, vec2(0)), anchor.y);
+    }
     if (spill) base = spillColor(base, fogAt, landTagged(murkSpillTag));
     if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
     if (boulderOpacity > 0.0) ditherCoverage(boulderOpacity);
@@ -1285,8 +1280,13 @@ void shade() {
         float waves = ofKind(waveScale, murkwater);
         if (waves > 0.0) waveSlope = waterWaves(p, swell).xy * (waves * waterRipples());
         float rippleGain = murkwater ? 1.0 : waterRipples();
-        vec3 wake = wakeRipples(position, footprint) * rippleGain;
-        vec2 slope = waveSlope + rainRipples(p, footprint) * rippleGain + wake.xy;
+        vec3 wake = vec3(0.0);
+        vec2 slope = waveSlope;
+        if (rippleGain != 0.0) {
+            wake = wakeRipples(position, footprint) * rippleGain;
+            slope += rainRipples(p, footprint) * rippleGain;
+            slope += wake.xy;
+        }
         float bubbleShore = smoothstep(0.03, 0.19, shore);
         if (murkwater) {
             vec2 rings;
@@ -1349,7 +1349,6 @@ void shade() {
     }
     lighting += itemColor * itemLight + crystalColor * crystalLight + fireflyColor * fireflyLight + glow;
     if (lanternEnabled) lighting += firelight(lantern, n, lanternPower, true, facet);
-    // Glints skip the highlight knee below, so the brightest facets reach full white.
     float reflection = water ? ofKind(reflectionGain, murkwater) * waterReflection() * (murkwater ? 1.0 - 0.8 * murkiness : 1.0) : 0.0;
     vec3 glints = vec3(0.0);
     ivec2 fires = tileFires(position.xz);
@@ -1410,7 +1409,7 @@ void shade() {
         float spec = pow(max(dot(reflect(-view, n), lightning.xyz), 0.0), 32.0);
         lit += flash * (0.16 * pigment.rgb + 1.3 * spec * strikeVisibility);
     }
-    if (band != steelBand) {
+    if (band != steelBand && !fogDoorPart(part)) {
         float hot = smoothstep(0.84, 0.98, pigment.r) * smoothstep(0.18, 0.45, pigment.g-pigment.b);
         lit = mix(lit, max(lit, pigment.rgb), hot);
     }
@@ -1418,7 +1417,7 @@ void shade() {
         vec3 glow = paperUV.y > 0.5 * (1.0 + ownGlow) ? pigment.rgb : vec3(1.0, 0.61, 0.23) * (1.0 - smoothstep(0.15, 0.85, daylight));
         lit = mix(lit, max(lit, glow), clamp(paperUV.y, 0.0, 1.0));
     }
-    // The haze fades the slab's skirt; it starts under the deepest ground, so sunken floors stay clear.
+    // Start the skirt fade below the deepest ground.
     float below = max(floorY + groundLowest - position.y - 0.7, 0.0);
     float density = below*0.22 + (playView ? max(distance(position,eye)-30.0,0.0)*0.04 : 0.0);
     lit = mix(fogColor + 0.17 * flash, lit, exp(-density));

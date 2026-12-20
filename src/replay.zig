@@ -18,6 +18,53 @@ fn leaves(value: anytype) u64 {
     return hashLeaves(value);
 }
 
+fn matchesEmpty(value: anytype, comptime empty: @TypeOf(value.*)) bool {
+    const T = @TypeOf(value.*);
+    switch (@typeInfo(T)) {
+        .float => {
+            const Bits = std.meta.Int(.unsigned, @bitSizeOf(T));
+            return @as(Bits, @bitCast(value.*)) == @as(Bits, @bitCast(empty));
+        },
+        .optional => return if (empty) |payload| value.* != null and matchesEmpty(&value.*.?, payload) else value.* == null,
+        .array => |a| {
+            inline for (0..a.len) |i| if (!matchesEmpty(&value[i], empty[i])) return false;
+        },
+        .@"struct" => |s| {
+            if (@hasDecl(T, "constSlice")) {
+                comptime std.debug.assert(empty.len == 0);
+                return value.len == 0;
+            }
+            inline for (s.fields) |field| if (!field.is_comptime and !matchesEmpty(&@field(value, field.name), @field(empty, field.name))) return false;
+        },
+        .int, .bool, .@"enum" => return value.* == empty,
+        else => @compileError("Unhandled empty replay field " ++ @typeName(T)),
+    }
+    return true;
+}
+
+test "empty foe replay digest retains signed zero, stale state and pending pursuit" {
+    var foe = sim.empty_slot;
+    const empty = hashLeaves(&sim.empty_slot);
+    try std.testing.expect(matchesEmpty(&foe, sim.empty_slot));
+    try std.testing.expectEqual(hashLeaves(&foe), empty);
+    for (0..4) |i| {
+        foe = sim.empty_slot;
+        switch (i) {
+            0 => foe.timer = -0.0,
+            1 => foe.slain = 0,
+            2 => foe.fitting.cuts[0] = 0,
+            3 => foe.pursuit.points.appendAssumeCapacity(.{ 0, 0 }),
+            else => unreachable,
+        }
+        try std.testing.expect(!matchesEmpty(&foe, sim.empty_slot));
+        try std.testing.expect(leaves(&foe) != empty);
+        const pair = [_]sim.Foe{ sim.empty_slot, foe };
+        var full = std.hash.Wyhash.init(pair.len);
+        for (&pair) |*item| full.update(std.mem.asBytes(&hashLeaves(item)));
+        try std.testing.expectEqual(full.final(), elements(&pair));
+    }
+}
+
 fn hashLeaves(value: anytype) u64 {
     var hash = std.hash.Wyhash.init(0);
     appendLeaves(&hash, value);
@@ -72,8 +119,11 @@ fn elements(items: anytype) u64 {
     }
     if (@typeInfo(@TypeOf(items)).pointer.size == .one) {
         const T = @TypeOf(items.*);
-        if (T == @FieldType(sim.Foe, "recharge")) {
-            if (std.mem.allEqual(u8, std.mem.asBytes(items), 0)) return comptime digestItems(&@as(T, @splat(0)));
+        if (T == @FieldType(sim.Foe, "recharge") or T == @FieldType(@FieldType(sim.Traveler, "evergreen"), "ends")) {
+            if (std.mem.allEqual(u8, std.mem.asBytes(items), 0)) return comptime blk: {
+                @setEvalBranchQuota(100000);
+                break :blk digestItems(&@as(T, @splat(0)));
+            };
         } else if (T == @FieldType(@FieldType(sim.Foe, "fitting"), "cuts")) {
             if (std.mem.allEqual(?u8, items, null)) return comptime digestItems(&@as(T, @splat(null)));
         }
@@ -83,7 +133,14 @@ fn elements(items: anytype) u64 {
 
 fn digestItems(items: anytype) u64 {
     var hash = std.hash.Wyhash.init(items.len);
-    for (items) |*item| hash.update(std.mem.asBytes(&leaves(item)));
+    const T = std.meta.Elem(@TypeOf(items));
+    const effects = T == @import("ailments.zig").GasCloud or T == @import("fx.zig").Stain;
+    const empty = if (T == sim.Foe) hashLeaves(&sim.empty_slot) else if (effects) hashLeaves(&T{}) else 0;
+    for (items) |*item| {
+        const unused = if (T == sim.Foe) item.hp == 0 and matchesEmpty(item, sim.empty_slot) else effects and matchesEmpty(item, T{});
+        const digest = if (unused) empty else leaves(item);
+        hash.update(std.mem.asBytes(&digest));
+    }
     return hash.final();
 }
 
@@ -107,6 +164,25 @@ test "cached empty trails, cooldowns and fittings retain the full replay digest"
     try std.testing.expect(empty != elements(&foe.recharge));
     try std.testing.expectEqual(digestItems(&foe.recharge), elements(&foe.recharge));
     try std.testing.expectEqual(digestItems(&foe.fitting.cuts), elements(&foe.fitting.cuts));
+}
+
+test "cached replay effects and recovery preserve stale fields and signed zero" {
+    inline for (.{ @import("ailments.zig").GasCloud, @import("fx.zig").Stain }) |T| {
+        var effects = [_]T{ .{}, .{} };
+        const empty = elements(&effects);
+        for ([_]f32{ 0, -0.0, 2 }, 0..) |x, i| {
+            effects[1].pos.x = x;
+            var full = std.hash.Wyhash.init(effects.len);
+            for (&effects) |*effect| full.update(std.mem.asBytes(&hashLeaves(effect)));
+            try std.testing.expectEqual(full.final(), elements(&effects));
+            if (i != 0) try std.testing.expect(elements(&effects) != empty);
+        }
+    }
+    var traveler = sim.Traveler{};
+    const ends = &traveler.evergreen.ends;
+    try std.testing.expectEqual(digestItems(ends), elements(ends));
+    ends[ends.len - 1] = 1;
+    try std.testing.expectEqual(digestItems(ends), elements(ends));
 }
 
 test "replay fingerprints track a ladder dropping without moving the player" {
@@ -156,8 +232,19 @@ const Player = struct {
     random: std.Random,
     held: Input = .{},
 
+    const presses = [_]Input.Field{.attack} ** 8 ++ [_]Input.Field{.heavy} ** 4 ++ [_]Input.Field{.roll} ** 3 ++
+        [_]Input.Field{ .parry, .cycle_target, .flick_target, .drink_flask, .interact } ++ Input.toggled_presses;
+
+    comptime {
+        var covered = std.EnumSet(Input.Field).initMany(&presses);
+        covered.insert(.guard_pressed);
+        for (Input.latched_presses) |field| std.debug.assert(covered.contains(field));
+        for (Input.combat_presses) |press| std.debug.assert(covered.contains(press.field));
+    }
+
     fn input(p: *Player, tick: usize) Input {
         const r = p.random;
+        const was_guarding = p.held.guard;
         if (tick % intent_ticks == 0) {
             p.held = .{
                 .move = p.direction(0.3),
@@ -168,20 +255,15 @@ const Player = struct {
             };
         }
         var in = p.held;
+        in.guard_pressed = in.guard and !was_guarding;
         if (tick % (intent_ticks / 2) != 0) return in;
-        switch (r.uintLessThan(u8, 24)) {
-            0...7 => in.attack = true,
-            8...11 => in.heavy = true,
-            12...14 => in.roll = true,
-            15 => in.parry = true,
-            16 => in.toggle_lock = true,
-            17 => in.cycle_target = if (r.boolean()) 1 else -1,
-            18 => in.flick_target = p.direction(0),
-            19 => in.swap_weapon = true,
-            20 => in.swap_left = true,
-            21 => in.drink_flask = true,
-            22 => in.cycle_flask = true,
-            else => in.interact = true,
+        switch (presses[r.uintLessThan(u8, presses.len)]) {
+            .cycle_target => in.cycle_target = if (r.boolean()) 1 else -1,
+            .flick_target => in.flick_target = p.direction(0),
+            inline else => |field| {
+                if (comptime @FieldType(Input, @tagName(field)) != bool) unreachable;
+                @field(in, @tagName(field)) = true;
+            },
         }
         return in;
     }
@@ -193,7 +275,23 @@ const Player = struct {
     }
 };
 
-// Generated input reaches states no scripted test sets up. It checks repeatability, never balance.
+test "replay exercises part switching and the rising edge of guard" {
+    var prng = std.Random.DefaultPrng.init(1);
+    var player = Player{ .random = prng.random() };
+    var guarded = false;
+    var switched = false;
+    var previous = false;
+    for (0..visit_ticks * 6) |tick| {
+        const in = player.input(tick);
+        try std.testing.expectEqual(in.guard and !previous, in.guard_pressed);
+        guarded = guarded or in.guard_pressed;
+        switched = switched or in.switch_part;
+        previous = in.guard;
+    }
+    try std.testing.expect(guarded and switched);
+}
+
+// Generated input checks repeatability, never balance.
 pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
     const area = try arena.Arena.create();
     defer area.destroy();

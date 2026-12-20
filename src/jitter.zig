@@ -88,6 +88,8 @@ pub fn defaultShape(kind: Kind) world.Shape {
         .location => .{ .w = 2, .d = 2 },
         .trunk_bridge => .{ .w = 6, .d = 1.25 },
         .snag_bridge => .{ .w = 4, .d = 1 },
+        .rope_bridge => .{ .w = 8, .d = 1.6 },
+        .wood_bridge => .{ .w = 6, .d = 2.2 },
         .fog_door => .{ .w = 1.7, .top = 2.4 },
         inline else => |k| if (comptime k.has(.w) or k.has(.d) or k.has(.top)) @compileError("Missing default shape for " ++ @tagName(k)) else .{},
     };
@@ -105,6 +107,11 @@ pub fn roll(kind: Kind, random: std.Random, x: f32, z: f32) Placement {
         .scale = b.scale.pick(random),
         .seed = if (kind.seeded()) newSeed(random) else 0,
         .shape = defaultShape(kind),
+        .ricketiness = switch (kind) {
+            .rope_bridge => 45,
+            .wood_bridge => 15,
+            else => 0,
+        },
     };
 }
 
@@ -186,7 +193,7 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
     var f = Footprint{};
     switch (p.kind) {
         .tree, .bush, .snag => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = arena.treeOf(p).footRadius() } }),
-        .cracked_soul => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 } }),
+        .cracked_fragment => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.2 } }),
         .chest => f.add(.{ .box = arena.chestOf(p).block() }),
         .crystal => f.add(.{ .box = arena.crystalOf(p).block() }),
         .bird => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = 0.32 * p.scale } }),
@@ -227,8 +234,8 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
             for (gate.pillars().constSlice()) |pillar| f.add(.{ .box = pillar });
             if (gate.panel()) |panel| f.add(.{ .box = panel });
         },
-        // Landforms are ground, so anything may stand on them; a school swims over whatever lies below.
-        .fish, .fireflies, .trunk_bridge, .snag_bridge, .location => {},
+        // Landforms support placements. Fish ignore submerged objects.
+        .fish, .fireflies, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .location => {},
         .plank, .floating_plank, .floating_crate, .floating_barrel => {},
         inline else => |k| if (comptime k.landform()) {} else if (comptime k.cliff()) {
             const edge = terrain.cliffCells(p, floor.hx, floor.hz) orelse return f;
@@ -316,28 +323,7 @@ fn coverage(existing: []const Shape, next: []const Shape) f32 {
 
 pub const Refusal = enum { ok, overlap, full, dry, cliff, looks };
 
-pub const Census = struct {
-    counts: std.EnumArray(arena.PlacementCap, usize) = .initFill(0),
-    bodies: usize = 0,
-
-    pub fn of(map: *const world.World) Census {
-        var c = Census{};
-        for (map.placements.items) |p| c.add(p.kind);
-        return c;
-    }
-
-    pub fn add(c: *Census, kind: Kind) void {
-        const cap = arena.PlacementCap.of(kind) orelse return;
-        c.counts.getPtr(cap).* += 1;
-        if (arena.foeKind(kind)) |foe| c.bodies += foe.slotsNeeded();
-    }
-
-    pub fn full(c: *const Census, kind: Kind) bool {
-        const cap = arena.PlacementCap.of(kind) orelse return false;
-        const bodies = if (arena.foeKind(kind)) |foe| c.bodies + foe.slotsNeeded() else 0;
-        return c.counts.get(cap) + 1 > cap.limit() or bodies > foes.slots;
-    }
-};
+pub const Census = arena.PlacementCensus;
 
 const LiveCount = struct {
     map: *const world.World,

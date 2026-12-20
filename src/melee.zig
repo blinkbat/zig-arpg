@@ -320,16 +320,9 @@ pub const CuttingEdge = struct {
     }
 
     pub fn touches(s: CuttingEdge, target: V, girth: f32, span: ?[2]f32, area: *arena.Arena) bool {
-        const dy = s.to.y - s.from.y;
         const heights = span orelse body_span;
-        const low = target.y + heights[0];
-        const high = target.y + heights[1];
-        const to_y = if (@abs(dy) > 0.00001) s.to.y else s.from.y;
-        var height = arena.Interval{};
-        if (!height.slab(s.from.y, to_y, low, high)) return false;
-        const edge = calc.closestPointXZ(s.from, s.to, target, height.low, height.high);
-        const reach = girth + edge_slop;
-        if (calc.distSquaredXZ(edge, target) > reach * reach) return false;
+        const bounds = [2]f32{ target.y + heights[0], target.y + heights[1] };
+        const edge = @import("combat.zig").sweptContact(s.from, s.to, target, bounds, girth + edge_slop, 0.00001) orelse return false;
         return area.clearStrike(s.shoulder, s.hand) and area.clearStrike(s.hand, edge) and
             area.clearStrike(edge, v(target.x, edge.y, target.z));
     }

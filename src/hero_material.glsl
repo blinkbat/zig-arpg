@@ -163,10 +163,13 @@ vec3 filteredInk(vec4 cell, int pattern, float smoothing) {
 
 vec3 dyedMaterial(vec3 base, vec4 patternUV, int part, int material, vec2 sampleUV) {
     vec4 settings = materialTexel(material, settingsRow);
-    int pattern = int(settings[material_pattern] + 0.5);
-    float scale = partDye[part].a * exp2(-2.0 * settings[material_size]);
-    vec3 stain = filteredInk(patternUV * scale, pattern, settings[material_smoothness]);
-    vec3 ink = mix(vec3(inkNeutral), stain, inkVariance * settings[material_variance]);
+    vec3 ink = vec3(inkNeutral);
+    if (settings[material_variance] > 0.0) {
+        int pattern = int(settings[material_pattern] + 0.5);
+        float scale = partDye[part].a * exp2(-2.0 * settings[material_size]);
+        vec3 stain = filteredInk(patternUV * scale, pattern, settings[material_smoothness]);
+        ink = mix(ink, stain, inkVariance * settings[material_variance]);
+    }
     if (part >= heroParts) ink /= inkNeutral;
     vec3 dye = partVaried(part) ? plantDye(material, sampleUV) : materialTexel(material, dyeRow).xyz;
     vec4 dyed = vec4(base * (255.0 / partDye[part].rgb) * dye * ink, 1.0);
@@ -253,11 +256,15 @@ vec3 gloss(vec3 n, PartLight light, float strength, float focus) {
     return strength * (light.sheen * key + light.sky * sky + lampSheen * lamp);
 }
 
+bool fogDoorPart(int part) {
+    return part == fogMistPart || part == fogSealedPart;
+}
+
 vec3 litMaterial(vec3 lit, vec3 base, int part, int band, vec3 tint, vec2 uv, vec3 n, vec2 finish, PartLight light) {
     if (band == steelBand) return polishedSteel(tint, uv, n, light.view, light.key, light.keyColor, light.sky, light.toLamp, light.lampReach > 0.0);
     if (band == golemToothBand) return lit + gloss(n, light, 0.92, 20.0);
     if (part == bloatEyePart) lit = light.litEye ? max(lit, base) : base;
-    if (part == fogMistPart) return max(lit, base);
+    if (fogDoorPart(part)) return max(lit, base);
     float metal = finish.x, shine = finish.y;
     if (metal == 0.0 && shine == 0.0) return lit;
     vec3 reflectionColor = mix(vec3(1.0), clamp(base, 0.0, 1.0), 0.85 * metal);

@@ -39,7 +39,7 @@ pub const Look = struct {
 
 pub const Bud = struct {
     pos: V,
-    souls: u16,
+    fragments: u16,
     map: ?world.Name = null,
     born: f32 = 0,
     waiting: bool = false,
@@ -69,27 +69,54 @@ pub const Fade = struct {
     }
 };
 
-fn clearOfFoes(foes: []const Foe, pos: V) bool {
-    for (foes) |*foe| {
-        if (foe.hp == 0) continue;
-        const margin = if (foe.tune().anchored) clearance + reach else clearance;
-        var bodies = foe.placementContacts();
-        while (bodies.next()) |body| {
-            const span = body.span orelse [2]f32{ 0, @import("masonry.zig").body_height };
-            if (body.pos.y >= pos.y + tip.y * mature_scale or body.pos.y + span[1] <= pos.y) continue;
-            const distance = margin + body.radius;
-            if (calc.distSquaredXZ(pos, body.pos) < distance * distance) return false;
+const Placement = struct {
+    foes: []const Foe,
+    lantern: ?*const Foe = null,
+    parts: @import("foe.zig").Contacts = undefined,
+
+    fn clear(search: *Placement, pos: V) bool {
+        for (search.foes) |*foe| {
+            if (foe.hp == 0) continue;
+            const margin = if (foe.tune().anchored) clearance + reach else clearance;
+            var plain: @import("foe.zig").Contacts = undefined;
+            const bodies = if (foe.lantern_motion != null) cached: {
+                if (search.lantern != foe) {
+                    search.lantern = foe;
+                    search.parts = foe.placementContacts();
+                }
+                search.parts.at = 0;
+                break :cached &search.parts;
+            } else ordinary: {
+                plain = foe.placementContacts();
+                break :ordinary &plain;
+            };
+            while (bodies.next()) |body| {
+                const span = body.span orelse [2]f32{ 0, @import("masonry.zig").body_height };
+                if (body.pos.y >= pos.y + tip.y * mature_scale or body.pos.y + span[1] <= pos.y) continue;
+                const distance = margin + body.radius;
+                if (calc.distSquaredXZ(pos, body.pos) < distance * distance) return false;
+            }
         }
+        return true;
     }
-    return true;
-}
+};
 
 pub fn seat(area: *const arena.Arena, foes: []const Foe, target: V) ?V {
     const surface = area.walkingPoint(target);
     const spot = if (area.fitsAt(surface, arena.actor_radius)) surface else area.playtestStart(surface);
-    if (spot) |p| if (clearOfFoes(foes, p)) return p;
-    return area.nearestGroundWhere(surface, foes, clearOfFoes);
+    var search = Placement{ .foes = foes };
+    if (spot) |p| if (search.clear(p)) return p;
+    return area.nearestGroundWhere(surface, &search, Placement.clear);
 }
+
+pub const Figure = struct {
+    pose: Pose,
+    look: Look,
+
+    pub fn append(figure: Figure, mesh: *paper.Mesh) void {
+        figure.pose.append(mesh, figure.look);
+    }
+};
 
 pub const Pose = struct {
     foot: V,
@@ -267,12 +294,12 @@ test "a bud clears the far end of a buried centipede and hatching larvae" {
     for (worm.centipede_motion.?.body) |part| try std.testing.expect(calc.distXZ(pos, part) >= clearance + worm.tune().girth);
     var larva = Foe.spawn(.larva, end);
     larva.hatch = 1;
-    try std.testing.expect(!clearOfFoes(&.{larva}, end));
+    try std.testing.expect(!std.meta.eql(end, seat(area, &.{larva}, end).?));
     larva.hp = 0;
     try std.testing.expectEqual(end, seat(area, &.{larva}, end).?);
 }
 
-test "a crystal bud is rooted, below head height and within its placement clearance" {
+test "a Crystalline Bud is rooted, below head height and within its placement clearance" {
     var mesh = paper.Mesh{};
     defer mesh.deinit();
     const pose = Pose{ .foot = v(1, 2, -1), .growth = 1, .opacity = 1 };
@@ -293,8 +320,8 @@ test "a crystal bud is rooted, below head height and within its placement cleara
     try std.testing.expectApproxEqAbs(@as(f32, 1.38), high, 0.01);
 }
 
-test "a soul bud fades in and its last visible size fades out" {
-    const bud = Bud{ .pos = v(1, 0, 2), .souls = 40, .born = 2 };
+test "a Crystalline Bud fades in and its last visible size fades out" {
+    const bud = Bud{ .pos = v(1, 0, 2), .fragments = 40, .born = 2 };
     const between = bud.born + grow_time / 2;
     const fade = Fade.start(bud, between, true);
     try std.testing.expectEqual(@as(f32, 0), bud.growth(bud.born));

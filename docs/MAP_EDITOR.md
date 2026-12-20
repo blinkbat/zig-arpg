@@ -4,23 +4,26 @@ A `.world` file stores terrain, placements, areas and scripts. [Editor controls]
 
 ## Editor interaction
 
-Pause the pointer over a tool or field for a short explanation. Tips cover placement rules, the scope of Look edits and the effects of Script choices. Hover over an unlabeled color tab to identify the part. Dragging, typing in a text dialog and playtesting hide the tips.
+Hover for placement rules, Look scope, Script effects or the name of a color tab. Tips hide while dragging, editing text or playtesting.
 
-The palette shows what the next click will place. **Object** describes the selection, which can stay selected while another tool is armed. Choosing a brush, water, area borders or floor dimensions clears the selection and opens **Object**. The hints over the map follow the active tool. Move over the selection to see which transforms the wheel can change.
+The palette shows the next placement. **Object** shows the selection, which can coexist with a placement tool. Brushes, water, area borders and floor dimensions clear the selection and open **Object**. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts. Hover over a selection for wheel transforms. An open list takes over the row.
 
-Choose **Ground → Eraser** and drag to restore the base ground texture and inherited borders, remove both kinds of shallows and clear scenery whose placement point falls inside the brush. The brush removes plants, ordinary rocks, loose debris and standalone cliff vines. It keeps heights, deep water, structures, wildlife, enemies, items and interactive objects, including linked and breakable boulders. Undo restores the whole stroke.
+Drag **Ground → Eraser** to restore base texture and inherited borders, erase shallows and clear plants, ordinary rocks, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, wildlife, foes, items and interactables survive, including linked and breakable boulders. Undo restores the whole stroke.
 
-A drag box also selects the terrain cells it covers, outlined on the ground. Copy and paste carry their height, water, cover and border, even when the box contains no objects. A paste snaps to the cell grid and undoes in one step. Pasting unchanged terrain alone keeps your redo history. Right-click the selection and choose **Objects only** to drop the terrain from it.
+Box selection includes outlined terrain cells, even without objects. Copy and paste transfer height, water, cover and borders in one grid-snapped undo step. Pasting identical terrain alone preserves redo. Right-click **Objects only** to exclude terrain.
 
-Click anywhere in a pencil field to edit text or in a chevron field to choose a value. A thick border and caret show where typing goes. Paired arrows step through options. In **Script**, switches apply immediately and can be undone.
+| Control | Behavior |
+| --- | --- |
+| Pencil / chevron / paired arrows | Edit text / choose from a list / step through options. A thick border and caret mark typing focus. |
+| **Open map** | Choosing a row opens the map. |
+| **Set destination**, **Drop on location**, **Script** | Lists start at the current value. Green follows focus. A side mark identifies the stored choice. Cancel preserves it. Destination and location drafts need **Apply**. Script choices and switches apply immediately and support undo. |
+| Script **Filter** | Type a partial name. Home and End move the caret, or jump to the first and last rows when empty. |
 
-In **Open map**, choosing a row opens the file. In **Set destination**, **Drop on location** and **Script**, the list opens at the current value. The green row follows navigation and a side mark identifies the current value. Canceling a list keeps that value. Destination and location choices update a draft until you select **Apply**. Canceling **Rename map file** returns to the unfinished map title.
-
-In **Script**, type part of a name in **Filter** and choose a row to apply it. Home and End move to the first and last rows when the filter is empty. With text in the filter they move the caret. The asterisk beside **Map Script** marks unsaved map changes. Save results appear in the footer. [Editor controls](../README.md#editor) · [UI review checklist](VERIFY.md#editor-ui)
+An asterisk beside **Map Script** marks unsaved changes. The footer reports save results. [UI review checklist](VERIFY.md#editor-ui)
 
 ## Map format
 
-Start with the format version. Floor dimensions are in metres, centered at the origin. Each `at:` record gives a kind and X/Z, then optional yaw in degrees. Kinds that pass `Kind.scaled` also take an optional scale after the yaw, and the rest fail to load with one. The default facing is +Z. Lift is relative to the ground seat and lean pivots at the foot.
+Begin with the version. The floor is centered at the origin and measured in metres. Write `at: kind X Z [yaw]` with yaw in degrees from +Z. Only `Kind.scaled` kinds accept a scale after yaw. Lift is relative to the ground seat. Lean pivots at the foot.
 
 ```text
 version: 9
@@ -35,7 +38,15 @@ area_title: Coast
 area_border: {"title":"Quarry","path":[[-27,0],[0,-6],[27,0]],"side":"second"}
 ```
 
-`world.fieldsOf` defines the fields shared by the writer, parser and Object gauges. Unknown keys or invalid values fail loading. Ruins and ramps use half-extents for `w` and `d`, while bridges and locations use full dimensions. Ramps, bridges and locations require both keys, and ruins require them plus `top`. Pickups and chests use `item=sword` for a single item or `item=bow,arrows*12` for a bundle. With no `item` field, the prop holds one Cracked Soul. Ground loot uses the `cracked_soul` placement kind. Runtime placement IDs survive gestures and undo and are reassigned on load.
+`world.fieldsOf` defines fields for the writer, parser and Object gauges. Unknown keys and invalid values fail to load. Runtime IDs survive gestures and undo but reset on load.
+
+| Kind | Required dimensions |
+| --- | --- |
+| Ruin | Half-extents `w`, `d` and height `top` |
+| Ramp | Half-extents `w`, `d` |
+| Bridge, location | Full dimensions `w`, `d` |
+
+Pickups and chests default to one Cracked Fragment. Use `item=sword` or `item=bow,arrows*12` for custom loot. Ground loot uses `cracked_fragment`. Maps and Favorites accept `cracked_soul` for placements and items and update it on save.
 
 `ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the version's grid width. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, and `shallow` and `murk-shallow` are permanently filled at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser and fields](../src/world.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
 
@@ -45,15 +56,16 @@ Versions 2 to 8 added, in order, height and water, cover, the wider centered gri
 
 ### Saving and loading
 
-Maps save under `worlds/<name>.world` in the checkout or Wanderer app data. By-name loads prefer the disk copy and fall back to the bundled map only when the file is missing. The build separates bundled `test_` fixtures from shipping maps. Tests may write only `test_` map paths. Play defaults to `start`, the first bundled shipping map in name order, or an empty floor, in that order. [Map store](../src/world.zig) · [Naming and fixture rules](../src/map_files.zig)
+Maps live in `worlds/<name>.world` in the checkout or Wanderer app data. Only a missing disk file falls back to its bundled copy. Play tries `start`, then the first bundled shipping map alphabetically, then an empty floor. The build separates `test_` fixtures from shipping maps. Tests may write only `test_` paths. [Map store](../src/world.zig) · [Fixture rules](../src/map_files.zig)
 
-For a map saved on disk, open the map title and choose **Rename map file**. **Rename and save** moves the file and updates incoming links in other maps, preserving their comments and formatting. If you rename the map selected for **New Game**, the running game follows its new filename. Saves follow the rename too, including their return doors and crystal buds. An embedded copy under the old filename stays available in the running build. **Save As** creates a separate map and keeps its local links pointing within the copy, including doors on the clipboard. The editor switches to the new filename and floor dimensions after the copy is saved.
+- **Rename map file** under the title works on disk maps. **Rename and save** moves the file and updates incoming links without reformatting other maps or losing comments. **New Game**, saves, return doors and Crystalline Buds follow the rename. Cancel **Rename map file** to resume editing the title. The running build retains any embedded copy under the old name.
+- **Save As** switches to a separate copy and its floor dimensions. Local links, including clipboard doors, point within the copy.
 
 Shared Look settings save to `src/assets/looks.json` in a checkout or `looks.json` in app data. Checkout discovery searches upwards from the working directory, then the executable directory, for `build.zig.zon` and `src/wardrobe.zig`. `applySavedFields` fills missing fields from embedded checkout defaults. A legacy `hero.json` can supply the outfit. An unreadable `looks.json` uses bundled defaults and blocks saving over the file. [Look store](../src/looks_store.zig)
 
 ## Placement
 
-Successful placement rolls a new ghost through `jitter.bounds`. A refused click keeps the ghost, and a refused drag restores the selection. Overlap rejects a candidate when one existing footprint covers most of it. Shrinking the floor requires every placement origin, the hero start and the area borders to fit. Loader and editor share placement limits, including fixture slots and slots for split descendants. [Placement checks](../src/jitter.zig) · [Arena capacities](../src/arena.zig)
+Placement rerolls the ghost via `jitter.bounds`. A refused click keeps it. A refused drag restores selection. An existing footprint covering most of a candidate blocks placement. Shrinking must leave every placement origin, the hero start and area borders inside. Loader and editor share limits for fixtures and split descendants. [Placement checks](../src/jitter.zig) · [Arena capacities](../src/arena.zig)
 
 `Ground.seat` includes draft for floating props. Fish and floating debris require water at the cursor, including on flooded ramps. Draining a pond preserves fish records and seats floating debris on the bed. The cover brush paints the bed. Grounded crates and barrels block movement. Low planks and floating debris allow passage. Ruin movement and sight use posed height sections, while strikes test posed stones. Tilt updates solid collision bounds, and sight samples boulders at eye height.
 
@@ -61,32 +73,42 @@ Successful placement rolls a new ghost through `jitter.bounds`. A refused click 
 
 Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement at the main stem. **Decor → Mushrooms** holds mushroom clusters, puffballs and shelf fungus. Each of the six types has its own Look and Generator. Open the [Mushroom grove fixture](../worlds/test_mushrooms.world) to see them together.
 
-- Select a placement and open **Object → Generator** to change cap shape and width, stem shape and bend, and gill depth. The base stays put. Puffballs have shape, size and spacing controls.
-- Open **Look** to change the color, texture and finish of the caps, gills or stem. Puffballs have one surface. A mixed selection changes only mushrooms of the lead type.
-- Open the model defaults to edit that type in isolation. Its **Generator** also controls seed variation. Shared settings save in `looks.json`. Placement overrides save with the map. A bellcap can have a pointed cap and a stout stem without changing any tablecaps.
+- **Object → Generator** adjusts cap shape and width, stem shape and bend, and gill depth without moving the base. Puffballs use shape, size and spacing.
+- **Look** edits cap, gill and stem surfaces, or the single puffball surface. Mixed selections affect only the lead type.
+- Model defaults isolate one type and add seed variation. Shared settings save in `looks.json`, placement overrides in the map.
 - Older maps keep their `fungusCap`, `fungusGills` and `fungusStalk` overrides. Older shared materials carry over to each type until it has its own saved settings.
+
+### Plank bridges
+
+Place a **Rope bridge** or **Wood bridge** in **Props**. Set **Yaw**, **Length** and **Width** in **Object**. Each end follows its bank, even across terraces. A red outline marks an unusable span, hidden in play. Check for unwalkable landings, terrain through the boards or a grade that needs a longer span.
+
+Both are immediately walkable. Enter at either end. Rails block both sides, gaps support feet and high decks allow passage underneath. Zero **Ricketiness** gives even, steady boards. Increase it for gaps, crooked planks and sway. Rope bridges dip and flex more than timber.
+
+**Seed** changes the board pattern. **Look** edits the planks separately from the rope or timber frame. The map stores `rope_bridge` and `wood_bridge` with full length `w`, full width `d` and optional `ricketiness`. Open [Plank bridges](../worlds/test_plank_bridges.world) to try both crossings and the route underneath.
 
 ### Other props and fixtures
 
 Crates and barrels are under **Props → Debris**. Planks and floating debris are under **Decor → Debris**.
 
-Place `trunk_bridge` or `snag_bridge` in its landed position. Its `w` and `d` are span length and width. `fellFromFar=1` puts the upright trunk at the yaw-facing end. **Fell from this end** changes the starting bank. Players can fell the trunk from that bank with a melee strike or **Interact** while holding a weapon that can attack. The editor and game share bank and deck checks. The deck supports walking on landing, including during the visual rebound. A step toward deep water slides along the tapered edge until the player can step onto the bank. [Bridge geometry](../src/bridge.zig)
+Place `trunk_bridge` or `snag_bridge` where it should land. Set the starting bank with **Fell from this end** (`fellFromFar=1` for the yaw-facing end). From that bank, use a melee strike or **Interact** with an attack-capable weapon. Editor and game share bank and deck checks. Landing supports walking through the rebound. Steps toward deep water slide along the tapered edge to the bank. [Bridge geometry](../src/bridge.zig)
 
-A ladder with `raised=1` hangs `Ladder.hang_rise` above its foot, out of reach from below. **Interact** at the top drops it, and it slides down over `Ladder.drop_time`. Until it lands, neither the hero nor foes can climb or route over it. **Raise ladder** and **Lower ladder** in **Object** or the right-click menu toggle the field. A dropped ladder stays down on return visits and in checkpoints. Raised ladders bake into their own ground sheet at the foot and draw lifted through the model transform. [Ladder state](../src/terrain.zig) · [Ladder art](../src/ground_art.zig)
+**Raise ladder** and **Lower ladder** in **Object** or the context menu toggle `raised=1`. A raised ladder hangs `Ladder.hang_rise` above its foot. **Interact** from above drops it over `Ladder.drop_time`. Climbing and routing wait for landing. Dropped ladders stay down across visits and checkpoints. Bake raised ladders on a separate sheet at the foot and lift via the model transform. [Ladder state](../src/terrain.zig) · [Ladder art](../src/ground_art.zig)
 
 An `iron_gate` opens from opposite its yaw direction. The editor arrow and the latch show the opening side. **Reverse opening side** turns it 180 degrees. The pointed grille slides up between the fixed posts. A raised gate allows travel both ways and stays raised on return visits and in checkpoints. Legacy square stone gateways still load.
 
-Other editor arrows show bridge fall direction, boulder destinations and the hero's starting facing.
+Other editor arrows show trunk fall direction, boulder destinations and the hero's starting facing.
 
-Right-click a placed pickup for **Set items** or a chest for **Set contents**, or use the **Object** panel. One prop can mix Cracked Souls, equipment and Arrows.
+Right-click a placed pickup for **Set items** or a chest for **Set contents**, or use the **Object** panel. One prop can mix Cracked Fragments, equipment and Arrows.
 
 ### Fog doors
 
-Place **Interactables → Fog door** across a level opening. Select the door and open **Look** to edit its **Mist** color and texture. In isolation, edits change the shared default for fog doors. Leave room to step through on both sides. Turn it with **Yaw**, and size it with **Half width** (`w`) and **Height** (`top`). Right-click it, choose **Set boss**, then pick a Mother Lantern by her position and select **Apply**. Choose **None** to unlink it. Deleting a boss clears her links. Copying a door and its boss together links the new pair.
+Place **Interactables → Fog door** on level ground with clearance on both sides. Set **Yaw**, **Half width** (`w`) and **Height** (`top`). Right-click **Set boss**, choose a Mother Lantern by position or **None**, then **Apply**. Deleting a boss clears links. Copying the door with its boss links the copies.
 
-The mist blocks sight, movement and attacks in both directions. **Interact** walks through from either side. The hero is protected during the crossing and briefly afterward, even from lingering burns. Crossing seals all doors linked to that boss until she dies. The mist then fades and leaves the opening clear. When foes return after resting or rising, the mist returns too. The crystal close-up hides every fog door and the bosses linked to them. An unlinked door never seals. For a timed boss, the door waits for her to spawn before offering passage.
+**Look → Unsealed** and **Sealed** preview independent mist colors and textures without changing gameplay or links. Isolation edits shared defaults.
 
-The door and the boss share a map-local `boss` number. Each number identifies one boss and can appear on several doors. For example,
+Mist blocks movement, sight and attacks both ways. **Interact** protects the hero from damage, including burns, through the crossing and briefly afterward. Timed bosses must spawn first. Crossing seals all doors linked to that boss until she dies. Mist fades on death and returns with foes after rest or rising. Unlinked doors never seal. Crystal close-ups hide doors and linked bosses.
+
+Each map-local `boss` number links one boss to any number of doors.
 
 ```text
 at: fog_door 0 0 90 w=1.7 top=2.4 boss=1
@@ -95,15 +117,27 @@ at: mother_lantern 8 0 boss=1
 
 ### Favorites
 
-A favorite keeps an object's seed, transform, shape, recipe, own look, contents and spawn time, and each placed copy matches it. Fish, rats and birds also vary with where they land. Crystal names, door names and destinations, fog door boss links, boulder targets and the position stay with the original. Terrain-facing kinds and wall torches still turn and mount where they land. Locations and the hero start can't be favorites.
+Favorites preserve seed, transform, shape, recipe, Look, contents and spawn time. Copies omit position, crystal and door names, destinations, boss links and boulder targets. Fish, rats and birds vary by position. Terrain-facing objects and wall torches adapt to the new site. Locations and the hero start are ineligible.
 
-**Remove** asks for confirmation. Removing a favorite is permanent and leaves placed copies intact. Adding, renaming and removing save at once to `src/assets/favorites.json` in a checkout or `favorites.json` in app data, separately from the map and its undo stack. Each entry pairs a name with the body of an `at:` record without its prefix. An unreadable file leaves the tab empty and blocks saving over it. [Favorites store](../src/editor_favorites.zig)
+Favorites save immediately outside map undo in `src/assets/favorites.json` (checkout) or `favorites.json` (app data). Each entry pairs a name with an `at:` record body. Unreadable files disable saving and leave the tab empty. Confirming **Remove** permanently deletes the favorite and keeps placed copies. [Favorites store](../src/editor_favorites.zig)
 
 ### Rocks
 
 Boulders, rocks and small rocks come in two shapes. The default is angular, broad at the foot and slanted on top. **Make round** stores `round=1`. **Make angular** removes that field. A boulder linked to a location is always round, because it drops and rolls. [Rock meshes](../src/scenery.zig)
 
-**Flashes to break** sets how many phase 2 flashes from [Mother Lantern](MOTHER_LANTERN.md#the-fight-in-code) a boulder can take before breaking (`brittle=1` or `brittle=2`). Only flashes that reach it count. Zero means never. Brittle boulders start with a split across the crown. A two-flash boulder gains another branch on the first hit. Broken boulders come back when foes do. Keep some boulders at zero so the hero never runs out of cover.
+**Flashes to break** counts phase 2 [Mother Lantern](MOTHER_LANTERN.md#the-fight-in-code) flashes that reach the boulder. `brittle=1` or `brittle=2` starts with a crown split. A two-hit rock gains another branch on first impact. Broken rocks return with foes. Leave some at zero for permanent cover.
+
+### Foe AI
+
+Hover over a placed foe to see its name, health, AI and spawn time. Select an ordinary foe and use **Object → AI** to set how it waits.
+
+| AI | Before combat | Map value |
+| --- | --- | --- |
+| Idle junkyard dog | Alternates between standing still and wandering close to home at the same elevation. This is the default. | `ai=idle_junkyard_dog` |
+| Idle | Stays where placed until it spots the hero. Use this for an ambush behind cover. | `ai=idle` |
+| Idle neutral | Holds its ground and lets the hero pass until struck. | `ai=idle_neutral` |
+
+The Twinned Centipede and Mother Lantern have fixed **Idle** behavior. The editor shows the centipede above ground so you can see both heads while placing it. It starts underground in play. The Great Twinned Toad always uses **Idle neutral**.
 
 ### Spawn times
 
@@ -125,17 +159,19 @@ Footsteps fold ground plants around their roots. Each point can travel only a fi
 
 Transform-only edits refresh collision and sight on built ground before the mesh bake. Geometry edits reuse the material cuts while the loaded arena and the map's material overrides match. Editor bakes skip pursuit routing. Terrain caches use the ground build serial. `Arena.sightRevision` tracks ground serial, layout generation and trunk recipes. Ground cover IDs map to `wardrobe.Part` names in the ground texture. [Arena loads and sight](../src/arena.zig) · [Lighting](../src/lighting.zig)
 
-When the ordered opaque blocks, landed boulders and gate lintels still match, the editor can carry the cached map texture through a transform or terrain stroke. The [renderer](../src/lighting.zig) still repacks it if light rows outgrow its width or fires change spatial bins. A fire that moves within the same bins needs only a brazier row update. Ground textures and visible location lights update separately. For sight in play, the shader map includes trunks and blockers that cross eye height above the base floor, even when their roots or bases sit elsewhere. [Editor layout refresh](../src/editor_view.zig) · [Shader map packing](../src/lighting_map.zig)
+Reuse the map texture while ordered opaque blocks, landed boulders and gate lintels match. The [renderer](../src/lighting.zig) repacks if light rows exceed its width or fires change bins. Within a bin, update only the brazier row. Ground textures and visible location lights update independently. Include every trunk and blocker crossing eye height above the base floor regardless of root elevation. [Layout refresh](../src/editor_view.zig) · [Shader packing](../src/lighting_map.zig)
 
-F5 and both **Play from here** actions flush edits, validate the start against active trunk recipes and prepare terrain routing. Maps with foes build obstacle waypoints on entry. Foe-free maps build them if a route needs a detour. Invalid starts keep the editor open. Playtests use a separate character and draft map. Esc restores selection, camera and undo. **New Game** validates the adventure map's saved start. A blocked start at application startup opens the editor for repair. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
+F5 and both **Play from here** actions flush edits, check the start against active trunk recipes and prepare routing. Maps with foes build waypoints on entry, others on first detour. Playtests use a separate character and draft map. Esc restores selection, camera and undo. An invalid start keeps the editor open. **New Game** checks the saved adventure start. Blocked starts at launch open the editor for repair. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
 
 ## Materials and undo
 
-**Look** edits selected objects of the lead model. Isolation edits shared defaults. Placements store explicit overrides such as `leaves.red=120` or `crown=weeping`. **Use the default** clears a part's overrides. Step past the last generator option to restore the shared recipe for that row. Mother Lantern has a Generator for her shared shape, and each placement can still override her part colors. A model with more parts than fit in tabs steps through them in one row. In isolation, M cycles models, Tab cycles parts and the Generator, C or right stick click switches material panels, and LB enables slider editing with the left stick. During material editing, WASD and the arrows still pan the map or orbit the isolated model. Script and modal prompts have their own controls. [Generator recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
+**Look** edits selected instances of the lead model. Isolation edits shared defaults. Maps store explicit overrides (`leaves.red=120`, `crown=weeping`). **Use the default** clears a part. Step past the last Generator option to inherit that row. Mother Lantern shares shape but allows individual colors. Overflowing parts cycle in one row.
 
-Under **Units**, [Great Twinned Toad](GREAT_TWINNED_TOAD.md#static-model-in-the-editor) places a field boss. In **Object → Generator**, pick a preview pose and adjust the shape. Select **Lash** to see both tongues. During play he stays calm until struck.
+In isolation, M cycles models, Tab cycles parts and Generator, C or right stick click switches panels, and LB lets the left stick adjust sliders. WASD and arrows pan the map or orbit the model during material edits. Script and modal prompts have separate controls. [Recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
 
-Select a chest, pickup, crystal, iron gate, cave door, ladder or bridge to edit its Look. Under **Interactables**, **Crystal bud** opens shared defaults for buds that grow on death. Adjust the crystal, stalk and petals, or motes in the preview.
+For the [Great Twinned Toad](GREAT_TWINNED_TOAD.md#static-model-in-the-editor), choose **Object → Generator → Lash** to expose both tongues.
+
+Select a chest, pickup, crystal, iron gate, cave door, ladder or bridge to edit its Look. Under **Interactables**, **Crystalline Bud** opens shared defaults for buds that grow on death. Adjust the crystal, stalk and petals, or motes in the preview.
 
 In **Texture**, click a swatch or cycle patterns with E or the controller's X button. **Smoothness**, **Shade variance** and **Pixel size** tune the selected pattern.
 
@@ -151,7 +187,9 @@ Select a crystal and choose **Name crystal** in **Object** or the right-click me
 
 Place **Cave door** at a cliff foot to recess it into the rock. Dragging or a group transform turns a moved cliff entrance to face its new cliff. Use **Add door vines** or **Remove door vines** from **Object** or the right-click menu. **Cliff vines** are a separate decoration. The seed varies the entrance or vegetation. Removing the cliff preserves the placement.
 
-Right-click for **Name door**, then use **Set destination** on the source to pick a map and named door or **Hero start**. **This map** links within the current map. Records use `doorName=`, `destination=` (filename stem) and `targetDoor=`. Names accept letters, digits, hyphens and underscores and are unique per map, ignoring case. A door rename updates local incoming links immediately and saves updates to other maps when you save the renamed door. Clearing a name removes its incoming links. Deleting a door removes its local incoming links. A pasted door keeps its **This map** link only if the map has a door with that name.
+Right-click **Name door**. On the source, use **Set destination** to choose a map and named door or **Hero start**. **This map** links locally. Records use `doorName=`, `destination=` (filename stem) and `targetDoor=`. Names are unique per map ignoring case. Use letters, digits, hyphens and underscores.
+
+Renaming updates local links immediately and other maps on save. Clearing a name removes incoming links. Deleting a door removes local incoming links. Pasted **This map** links require a matching door name.
 
 An arrival door without a destination returns to the source entrance. Unlinked, unnamed entrances use the Undercroft. When an arrival goes to **Hero start**, an unlinked `cave_exit` can return to the source entrance. Visited map state lasts for the session. A return to the map just left can reuse its waypoint graph when obstacle geometry still matches. [Travel and return links](../src/cave_travel.zig)
 
@@ -173,17 +211,17 @@ A group normally drops on location entry. A trigger can take over that group wit
 
 ## Location lighting
 
-Draw or select a [location](#locations-and-weather). In **Object**, raise **Light** from **Off**. Click a **Tint** swatch and drag **Edge fade** to soften the transition into the surrounding scene. **Roundness** softens the light toward an oval inside the outline. Triggers and boulders still use the full outline. A light can stand alone without a name, script or visible prop.
+In **Object**, raise a [location’s](#locations-and-weather) **Light** from **Off**. Choose **Tint** and adjust **Edge fade**. **Roundness** brings the light toward an oval without shrinking trigger or boulder boundaries. Lights need no name, script or visible prop.
 
-Choose **Always** or **Night only** under **Light hours**. **View day** and **View night** preview lighting only. They leave the weather, saved schedule and playtest clock alone. Try a warm center with a larger, dimmer Moonlight oval around it. Overlapping lights mix. Under **Night sight**, choose **Normal** for the usual sight range or **Extended** to see farther into the lit part of the location, up to daytime range. The Coast toad arena uses **Extended** with its blue light. The extra sight fades with the light at the edges and still respects walls, terrain and blindness.
+**Light hours** offers **Always** or **Night only**. **View day** and **View night** preview lighting without changing weather, schedule or playtest time. Overlapping lights mix. **Night sight → Extended** increases visibility up to daytime range inside the light, as in the Coast toad arena. Sight fades at the edges and respects walls, terrain and blindness. Choose **Normal** for ordinary range.
 
 Locations store `light`, `lightFade` and `lightRound` as percentages, `lightTint` as a swatch index, `lightNight=1` for night only and `lightSight=1` for extended sight. Unlit locations keep their old behavior.
 
 ## Area borders
 
-Open **Ground → Area borders**. Click a map edge or Shift-click an existing border to start, click inside one area to add corners, then click its boundary to finish. Right-click while drawing to remove the last point. Click the side you want to name and enter its title. The other side keeps its title. Right-click inside an area to rename it or give a blank map its first area title. Renaming updates the map's trigger references.
+In **Ground → Area borders**, start on a map edge or Shift-click an existing border. Click corners inside one area and finish on its boundary. Right-click to undo a point. Name one side. The other retains its title. Right-click inside an area to rename it or name the first area. Trigger references follow renames.
 
-Every point on a border has a square handle. Drag a handle to move the point, click a line to add one, or press on the line and drag to add and place it together. Right-click a point to delete it. A border's two ends slide along the edge they divide and can't be deleted. Borders that meet the one being edited stay attached. A handle turns red and the border holds its last valid shape while the pointer is somewhere the borders would cross. Esc cancels the drag, and each change is one undo step.
+Drag square handles to move points. Click or drag a line to insert one. Right-click to delete. Endpoints slide along the divided edge and cannot be deleted. Attached borders follow. A red handle marks a crossing and holds the last valid shape. Esc cancels. Each edit undoes in one step.
 
 From version 8 onward, the map stores a starting `area_title` for the whole floor and one `area_border` record per split. Each path lists X/Z coordinates. The first side follows the drawn path and returns along the polygon perimeter. The second follows the path in reverse. Every split covers the same space as its parent, with the newer area taking priority on the shared edge. Floor-edge endpoints follow an edge when the floor resizes. An optional `anchors` pair preserves endpoints whose original attachment differs from the current floor, with values `interior`, `x`, `z` or `corner`. Script actions can still show a title, including on maps with area borders.
 
@@ -193,7 +231,14 @@ Area titles follow the hero's grounded position. A new game shows the starting a
 
 Use **Script → Dialogue** for lines, speakers, portraits and response links. Responses can set flags or end dialogue. **Preview** starts at the selected line. **Add trigger** can bind a conversation to interaction at a named location. Events also include map load, location entry, chest opening and conditions becoming true. Conditions can check flags and completed conversations. Actions run in order. On simultaneous events, higher-priority rules start first. Repeating entry rules rearm on exit.
 
-Use **Enter a location** or **Exit a location** with a named area or named location. Choose an edge to limit the direction of travel and a **Settle time** to require the hero to stay on the new side before the trigger fires. Crossing back before that time cancels the transition. Area crossings, location exits and location entries with an edge or settle time use the hero's grounded position, so ladder crossings count when the hero steps off. An entry into a placed location with any edge and zero settle time fires as soon as the hero is inside. Interaction uses the hero's current position and chest opening uses the chest's position. Both can reference areas. **Linked boulders settle** and boulder action targets require placed locations.
+**Enter a location** and **Exit a location** accept named areas and locations. Filter by crossing edge or require **Settle time** on the new side. Crossing back cancels the wait.
+
+| Trigger | Position used |
+| --- | --- |
+| Area crossings, location exits, filtered or delayed entries | Grounded hero position, including after stepping off a ladder |
+| Any-edge, zero-delay entry into a placed location | Immediate hero position |
+| Interaction / chest opening | Hero / chest position. Both accept areas. |
+| **Linked boulders settle** and boulder action targets | Placed locations only |
 
 The coast intro uses **New game starts** with **Wake hero**. **Clear equipment** removes the loadout, arrows and memorized spell and locks Tome equipment changes. Collecting equipment unlocks that item in the Tome. **Open a chest at a location** matches the chest position, and **Collect chest contents** grants the loot from the triggering chest.
 

@@ -73,7 +73,7 @@ pub fn extents(kind: Kind) Extents {
     };
 }
 
-// `sink.face(part, a, b, c, color)` takes triangles relative to the foot, with y measured from the floor.
+// sink.face(part, a, b, c, color) uses foot-relative points with Y from the floor.
 pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zig").Recipes, sink: anytype) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
@@ -103,7 +103,6 @@ fn facet(sink: anytype, r: std.Random, part: Part, a: V, b: V, c: V) void {
 const Ring = struct { h: f32, r: f32 };
 const boulder_profile = [_]Ring{ .{ .h = -0.04, .r = 0.8 }, .{ .h = 0.32, .r = 1.0 }, .{ .h = 0.7, .r = 0.86 }, .{ .h = 0.93, .r = 0.48 } };
 const rock_profile = [_]Ring{ .{ .h = -0.05, .r = 0.92 }, .{ .h = 0.4, .r = 1.0 }, .{ .h = 0.78, .r = 0.58 } };
-// The angular cut sits on its widest ring and breaks to a shoulder high up.
 const crag_profile = [_]Ring{ .{ .h = -0.04, .r = 1.08 }, .{ .h = 0.2, .r = 1.0 }, .{ .h = 0.6, .r = 0.84 }, .{ .h = 0.9, .r = 0.54 } };
 const shard_profile = [_]Ring{ .{ .h = -0.05, .r = 1.1 }, .{ .h = 0.26, .r = 0.98 }, .{ .h = 0.74, .r = 0.62 } };
 const chip_profile = [_]Ring{ .{ .h = -0.1, .r = 1.08 }, .{ .h = 0.4, .r = 0.76 } };
@@ -352,8 +351,7 @@ fn stump(sink: anytype, r: std.Random) void {
 fn blade(sink: anytype, part: Part, root: V, out: V, lean: f32, height: f32, width: f32, droop: f32, color: Color) void {
     const side = vec.vector3Scale(calc.leftXZ(out), width / 2);
     const mid = vec.vector3Add(root, v(out.x * lean * height * 0.35, height * 0.55, out.z * lean * height * 0.35));
-    const reach = lean + droop;
-    const tip = vec.vector3Add(root, v(out.x * reach * height, height * (1 - droop), out.z * reach * height));
+    const tip = bladeTip(root, out, lean, height, droop);
     const narrow = vec.vector3Scale(side, 0.7);
     const b0 = vec.vector3Subtract(root, side);
     const b1 = vec.vector3Add(root, side);
@@ -364,13 +362,17 @@ fn blade(sink: anytype, part: Part, root: V, out: V, lean: f32, height: f32, wid
     sink.face(part, m0, m1, tip, color);
 }
 
+fn bladeTip(root: V, out: V, lean: f32, height: f32, droop: f32) V {
+    const reach = lean + droop;
+    return vec.vector3Add(root, v(out.x * reach * height, height * (1 - droop), out.z * reach * height));
+}
+
 fn around(r: std.Random, reach: f32) struct { root: V, out: V } {
     const a = r.float(f32) * tau;
     const out = v(@cos(a), 0, @sin(a));
     return .{ .root = vec.vector3Scale(out, between(r, 0, reach)), .out = out };
 }
 
-// A sink that bends plants hears where each stem is held.
 pub fn stand(sink: anytype, root: V) void {
     if (comptime std.meta.hasMethod(@TypeOf(sink), "stand")) sink.stand(root);
 }
@@ -409,9 +411,9 @@ fn cattails(sink: anytype, r: std.Random) void {
         const height = between(r, 1.1, 1.5);
         const lean = between(r, 0.02, 0.08);
         blade(sink, .reeds, at.root, at.out, lean, height, 0.025, 0, reed);
-        const top = v(at.root.x + at.out.x * lean * height, 0, at.root.z + at.out.z * lean * height);
+        const top = bladeTip(at.root, at.out, lean, height, 0);
         prism(sink, r, .cattail_heads, top, height - between(r, 0.32, 0.38), height - 0.07, between(r, 0.04, 0.05));
-        blade(sink, .reeds, vec.vector3Add(top, v(0, height - 0.07, 0)), at.out, 0.05, between(r, 0.08, 0.14), 0.012, 0, reed);
+        blade(sink, .reeds, v(top.x, height - 0.07, top.z), at.out, 0.05, between(r, 0.08, 0.14), 0.012, 0, reed);
     }
     const leaves = 4 + r.uintLessThan(usize, 3);
     for (0..leaves) |_| {
@@ -423,7 +425,7 @@ fn cattails(sink: anytype, r: std.Random) void {
 
 const petal_tones = [_]u24{ Part.petals.pigment(), 0xb9a6e0, 0xa9c6ea, 0xf2ecd8, 0xeeb4c4 };
 
-// A stream of its own, so the tone never moves the patch's shape.
+// Separate stream so tone never changes patch shape.
 fn petalTone(seed: u64) Color {
     var prng = std.Random.DefaultPrng.init(seed +% calc.seed_mix);
     return wardrobe.hexColor(petal_tones[prng.random().uintLessThan(usize, petal_tones.len)], 255);
@@ -437,7 +439,7 @@ fn flowers(sink: anytype, r: std.Random, petal: Color, recipe: Flowers) void {
         const height = between(r, 0.28, 0.5);
         const lean = between(r, 0.1, 0.3);
         blade(sink, .stems, at.root, at.out, lean, height, 0.014, 0, Part.stems.color());
-        const head = vec.vector3Add(at.root, v(at.out.x * lean * height, height, at.out.z * lean * height));
+        const head = bladeTip(at.root, at.out, lean, height, 0);
         bloom(sink, r, head, at.out, petal, recipe);
     }
     const leaves = 3 + r.uintLessThan(usize, 2);

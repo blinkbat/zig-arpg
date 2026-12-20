@@ -109,6 +109,14 @@ const Gauge = union(enum) {
         return g == .setting and g.setting == .water;
     }
 
+    fn beginGesture(g: Gauge, e: *editor.Editor) !void {
+        if (!g.water()) try e.beginGesture();
+    }
+
+    fn endGesture(g: Gauge, e: *editor.Editor) !void {
+        if (!g.water()) try e.endGesture();
+    }
+
     fn tip(g: Gauge, kind: ?Kind) ?[]const u8 {
         return switch (g) {
             .setting => |s| switch (s) {
@@ -132,8 +140,10 @@ const Gauge = union(enum) {
                 .seed => "Change the generated variation while keeping the position, angle and scale.",
                 .w, .d => if (kind != null and kind.?.fullExtent()) null else "Measured from the center to one edge. The full span is twice this value.",
                 .top, .missing, .light_tint => null,
+                .ricketiness => "Make the planks more uneven and increase the sway underfoot.",
                 .brittle => "Count flashes from Mother Lantern that reach this boulder in her second phase. Set to Never to keep it intact.",
                 .spawn_time => if (kind == .fireflies) "The group fades in and out at the edges of this time window." else "Timed units appear when the hero is far enough away. They stay after the window closes.",
+                .ai => "Idle junkyard dog wanders nearby. Idle stays put. Idle neutral waits for a hit before fighting.",
                 .light => "Light the inside of this outline. Overlapping lights mix.",
                 .light_fade => "Soften the transition from the lit area to its surroundings.",
                 .light_round => "Round the light toward an oval. Triggers still use the whole outline.",
@@ -231,7 +241,6 @@ pub const Entry = struct {
         return .{ .armed = .none, .model = model, .heads = g, .title = title };
     }
 
-    // One paint row stands for every cover.
     fn lit(entry: Entry, armed: editor.Armed) bool {
         if (entry.armed == .cover) return armed == .cover;
         return entry.armed != .none and std.meta.eql(entry.armed, armed);
@@ -247,7 +256,7 @@ pub const Entry = struct {
 
     fn tip(entry: Entry) ?[]const u8 {
         return switch (entry.armed) {
-            .none => if (entry.model == .soul_bud) "Edit the shared appearance of buds that grow when the hero dies." else null,
+            .none => if (entry.model == .crystalline_bud) "Edit the shared appearance of Crystalline Buds that grow when the hero dies." else null,
             .start => "Move the starting point for this map. The arrow shows which way the hero will face.",
             .floor => "Resize the floor around its center. A smaller floor can drain ponds at the new edge.",
             .ground => "Paint a ground level. Cutting through the rim of a pond drains it.",
@@ -270,6 +279,7 @@ pub const Entry = struct {
                 .great_twinned_toad => "A field boss that stays calm until struck. Preview poses in the Object tab.",
                 .fish => "Place in water. Fish stay on their own water level, even beside a waterfall.",
                 .fireflies => "Place a roaming group. Scale sets its range and Lift sets its height.",
+                .rope_bridge, .wood_bridge => "Rest both ends on land. A red outline means the span is too steep, blocked or missing a landing.",
                 .trunk_bridge, .snag_bridge => "Place the bridge where it will land. Choose Fell from this end to set the starting bank.",
                 .boulder => "Use Drop on location for a cave-in, or set how many flashes can break the boulder.",
                 .broadcap, .bellcap, .tablecap => "The main stem blocks movement. Shape the cap, stem and gills in Generator.",
@@ -281,7 +291,7 @@ pub const Entry = struct {
                 .cliff_vines => "Decorate a cliff. Use Add door vines on a cave door to block an entrance.",
                 .location => "Mark a region for light, weather or triggers. Drag a rectangle or click the corners of a polygon.",
                 .chest => "Set contents after placement. A single chest can hold several kinds of loot.",
-                .cracked_soul => "Place loose loot. Use Set items to replace the Cracked Soul or add more items.",
+                .cracked_fragment => "Place loose loot. Use Set items to replace the Cracked Fragment or add more items.",
                 .crystal => "Place a rest and save point. Its name appears in the save slot.",
                 .iron_gate => "The arrow marks the opening side. Once open, the gate allows travel both ways.",
                 .fog_door => "Leave room on both sides. Use Set boss to seal linked doors during the fight.",
@@ -399,6 +409,8 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .nested(.trunk_bridge),
     .place(.snag),
     .nested(.snag_bridge),
+    .place(.rope_bridge),
+    .place(.wood_bridge),
     .place(.stump),
     .place(.shipwreck),
     .{ .armed = .none, .model = .rocks },
@@ -450,8 +462,8 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .place(.iron_gate),
     .place(.fog_door),
     .place(.crystal),
-    .place(.cracked_soul),
-    .{ .armed = .none, .model = .soul_bud },
+    .place(.cracked_fragment),
+    .{ .armed = .none, .model = .crystalline_bud },
 };
 
 test "each rail menu fits above the group controls and file buttons" {
@@ -496,22 +508,23 @@ test "the palette lists one cave door and each other placeable kind once" {
 }
 
 const Group = Model.Group;
-const game_view_button = ui.railRow(78, ui.large_button_height);
 const map_title_button = ui.railRow(43, 32);
-const group_top = 126;
+const game_view_button = ui.railRow(map_title_button.y + map_title_button.height + 3, 30);
+const group_top = game_view_button.y + game_view_button.height + 4;
 const palette_pitch = 32;
 const group_columns = 2;
 const favorites_tab = std.enums.values(Group).len;
 const group_rows = ui.gridRows(favorites_tab + 1, group_columns);
-const group_pitch = palette_pitch + ui.tab_gap;
-const palette_top = group_top + group_rows * group_pitch + 4;
+const group_height = 24;
+const group_pitch = group_height + ui.tab_gap;
+const palette_top = group_top + group_rows * group_pitch + ui.tab_gap;
 
 fn groupTab(g: Group) rl.Rectangle {
     return railTab(@intFromEnum(g));
 }
 
 fn railTab(i: usize) rl.Rectangle {
-    return ui.gridCell(ui.railRow(group_top, palette_pitch), group_pitch, ui.tab_gap, group_columns, i);
+    return ui.gridCell(ui.railRow(group_top, group_height), group_pitch, ui.tab_gap, group_columns, i);
 }
 
 const PaletteLayout = struct {
@@ -718,21 +731,7 @@ fn lightTintTrack(track: rl.Rectangle, t: f32) void {
     ui.knob(track, t);
 }
 
-const DetailRows = union(enum) {
-    none,
-    item: editor.Action,
-    crystal_name,
-    destination,
-    generator: gen.Style.Model,
-
-    fn of(kind: Kind) DetailRows {
-        if (kind.styled()) |model| return .{ .generator = model };
-        if (editor.Action.forLoot(kind)) |action| return .{ .item = action };
-        if (kind == .crystal) return .crystal_name;
-        if (kind.has(.destination)) return .destination;
-        return .none;
-    }
-};
+const DetailRows = editor.DetailRows;
 
 fn showsRows(e: *const editor.Editor, fields: []const Gauge) bool {
     if (fields.len != 0) return true;
@@ -929,7 +928,8 @@ const LinkFields = struct {
             }
         }
         if (d.message) |message| text(c.font, message, c.box.x + prompt_inset, c.box.y + 228, Size.body, warn);
-        drawAnswers(c.font, c.box, "Apply", true);
+        c.buttons("Apply", true);
+        if (d.picker == null) promptCommands(c.view, "Apply");
         if (d.picker) |pick| {
             const first = pick.row(c.box, c.view, 0);
             const last = pick.row(c.box, c.view, pick.visible() - 1);
@@ -1003,8 +1003,7 @@ const LinkPicker = struct {
     fn row(p: LinkPicker, box: rl.Rectangle, view: hud.View, i: usize) rl.Rectangle {
         const anchor = linkInput(box, p.field);
         const height: f32 = @floatFromInt((p.visible() + 1) * pitch);
-        const below = anchor.y + anchor.height + 2;
-        const top = if (below + height <= view.h) below else anchor.y - height - 2;
+        const top = ui.popupTop(anchor, height, 2, 2, view.h);
         return ui.stack(rl.Rectangle.init(anchor.x, top, anchor.width, pitch), pitch, i);
     }
 
@@ -1091,7 +1090,7 @@ const FavoriteName = struct {
         promptTitle(c.font, c.box, if (edit.target == .rename) "Rename favorite" else "Name favorite");
         drawName(c.font, linkInput(c.box, 0), edit.name.constSlice(), &buf, edit.failure != null);
         if (edit.failure) |err| text(c.font, favoriteFailure(&buf, err), c.box.x + prompt_inset, c.box.y + 148, Size.body, warn);
-        drawAnswers(c.font, c.box, "Apply", edit.ready() and edit.failure != @as(?anyerror, error.FavoriteNameInUse));
+        c.drawAnswers("Apply", edit.ready() and edit.failure != @as(?anyerror, error.FavoriteNameInUse));
     }
 };
 
@@ -1123,12 +1122,21 @@ const PromptPaint = struct {
     box: rl.Rectangle,
     pad: bool,
 
-    fn listHint(c: PromptPaint, focus: ListFocus, action: []const u8, row: rl.Rectangle) void {
-        var buf: [160]u8 = undefined;
-        const move = ui.browseGlyph(c.pad);
-        const prefix = if (c.pad) "" else if (focus.prefix.len != 0) focus.prefix.constSlice() else "Type to jump";
-        const hint = std.fmt.bufPrintZ(&buf, "{s} Browse   {s} {s}   {s}", .{ move, controls.bindings.confirm.hint(c.pad), action, prefix }) catch unreachable;
-        text(c.font, hud.fitText(c.font, hint, row.width - 8, Size.small), row.x, ui.middleY(row, Size.small), Size.small, ui.muted);
+    fn buttons(c: PromptPaint, label: [:0]const u8, ready: bool) void {
+        button(c.font, newButton(c.box, .create), label, if (ready) ui.approve else ui.quiet, Size.button);
+        button(c.font, newButton(c.box, .cancel), "Cancel", ui.quiet, Size.button);
+    }
+
+    fn drawAnswers(c: PromptPaint, label: [:0]const u8, ready: bool) void {
+        c.buttons(label, ready);
+        promptCommands(c.view, if (ready) label else null);
+    }
+
+    fn listHint(c: PromptPaint, focus: ListFocus, action: [:0]const u8, row: rl.Rectangle) void {
+        var commands = ui.listCommands(c.pad, action);
+        var buf: [prompt_text]u8 = undefined;
+        if (!c.pad) commands.add(if (focus.prefix.len == 0) "Type to jump" else hud.copyText(&buf, focus.prefix.constSlice()));
+        commands.draw(row, ui.muted);
     }
 };
 
@@ -1167,7 +1175,7 @@ const AreaName = struct {
         promptTitle(c.font, c.box, if (edit.edit == .rename) "Rename area" else "Name area");
         drawName(c.font, linkInput(c.box, 0), edit.title.constSlice(), &buf, edit.message != null);
         if (edit.message) |message| text(c.font, message, c.box.x + prompt_inset, c.box.y + 188, Size.body, warn);
-        drawAnswers(c.font, c.box, "Apply", edit.ready());
+        c.drawAnswers("Apply", edit.ready());
     }
 };
 
@@ -1210,6 +1218,9 @@ const OpenMap = struct {
         const end = @min(o.names.len, first + open_rows);
         if (o.names.len == 0) {
             text(c.font, "No maps yet. Make one with New.", c.box.x + prompt_inset, c.box.y + 60, Size.body, moss_ink);
+            const cancel = openCancel(c.box);
+            const commands = ui.listCommands(c.pad, null);
+            commands.draw(.init(c.box.x + prompt_inset, cancel.y, cancel.x - c.box.x - prompt_inset, cancel.height), ui.muted);
         } else {
             const count = ui.listCount(&buf, o.focus, o.names.len);
             ui.textRight(c.font, count, c.box, prompt_inset, c.box.y + 23, Size.body, moss_ink);
@@ -1271,7 +1282,7 @@ const ItemPick = struct {
             const bounds = rl.Rectangle.init(minus.x + minus.width, row.y, lootStep(row, true).x - (minus.x + minus.width), row.height);
             text(c.font, label, ui.centeredX(c.font, bounds, label, Size.small), ui.middleY(bounds, Size.small), Size.small, colors.ink);
         }
-        drawAnswers(c.font, c.box, "Apply", pick.ready());
+        c.drawAnswers("Apply", pick.ready());
     }
 };
 
@@ -1317,7 +1328,7 @@ const LeavePrompt = struct {
 
     fn draw(c: PromptPaint) void {
         promptTitle(c.font, c.box, "Leave the editor?");
-        drawAnswers(c.font, c.box, "Return to menu", true);
+        c.drawAnswers("Return to menu", true);
     }
 };
 
@@ -1362,7 +1373,7 @@ pub const Prompt = union(enum) {
             promptTitle(c.font, c.box, "Map title");
             drawName(c.font, linkInput(c.box, 0), value.text.constSlice(), &buf, false);
             if (value.can_rename) button(c.font, renameFileButton(c.box), "Rename map file", ui.quiet, Size.button);
-            drawAnswers(c.font, c.box, "Apply", true);
+            c.drawAnswers("Apply", true);
         }
     };
 
@@ -1457,7 +1468,7 @@ pub const Prompt = union(enum) {
                 ui.gauge(track, r.fraction(value), moss_ink);
             }
             if (!n.floorFits()) text(c.font, "Objects, area borders and the hero start must fit.", c.box.x + prompt_inset, c.box.y + 251, Size.caption, warn);
-            drawAnswers(c.font, c.box, if (n.save_as == null) "Create" else "Save", n.ready() and n.name_error != @as(?anyerror, error.MapNameInUse));
+            c.drawAnswers(if (n.save_as == null) "Create" else "Save", n.ready() and n.name_error != @as(?anyerror, error.MapNameInUse));
         }
     };
 };
@@ -1507,7 +1518,7 @@ const FileRename = struct {
             };
             text(c.font, message, c.box.x + prompt_inset, c.box.y + 205, Size.body, warn);
         }
-        drawAnswers(c.font, c.box, "Rename and save", rename.changed(c.e) and rename.failure != @as(?anyerror, error.MapNameInUse));
+        c.drawAnswers("Rename and save", rename.changed(c.e) and rename.failure != @as(?anyerror, error.MapNameInUse));
     }
 };
 
@@ -1575,6 +1586,15 @@ pub const Panel = struct {
         return if (p.gauge) |g| g.gauge.water() else false;
     }
 
+    pub fn askingToQuit(p: *const Panel) bool {
+        const prompt = if (p.prompt) |*pr| pr else return false;
+        return switch (prompt.*) {
+            .unsaved => |destination| destination == .quit,
+            .new => |*n| if (n.save_as) |save| save.then == .quit else false,
+            else => false,
+        };
+    }
+
     fn closePrompt(p: *Panel) void {
         if (p.prompt) |*pr| switch (pr.*) {
             .open => |o| map_files.freeNames(gpa, o.names),
@@ -1625,11 +1645,10 @@ pub const Panel = struct {
             return p.updatePrompt(e, view, in, area);
         }
         if (p.gauge) |*g| {
-            const water = g.gauge.water();
             if (menu.mouse_down or menu.mouse_released) {
                 const gauges = gaugesFor(e);
                 const i = g.gauge.index(gauges.constSlice()) orelse {
-                    if (!water) try e.endGesture();
+                    try g.gauge.endGesture(e);
                     p.dropGauge();
                     return .none;
                 };
@@ -1638,7 +1657,7 @@ pub const Panel = struct {
                 if (g.started) setGauge(e, draft, g.gauge, ui.valueAt(g.gauge.range(e.leadKind()), track, mouse.x));
             }
             if (!menu.mouse_down) {
-                if (!water) try e.endGesture();
+                try g.gauge.endGesture(e);
                 p.dropGauge();
             }
             return .none;
@@ -1690,7 +1709,7 @@ pub const Panel = struct {
             }
             e.arm(entry.armed);
             look.selectModel(entry.model);
-            if (entry.model == .soul_bud) {
+            if (entry.model == .crystalline_bud) {
                 p.tab = .look;
                 return .isolate;
             }
@@ -1740,14 +1759,14 @@ pub const Panel = struct {
         }
         for (fields, 0..) |gauge, i| {
             if (ui.stepAt(mouse, GaugeAt{ .view = view, .i = i }, GaugeAt.step)) |plus| {
-                if (!gauge.water()) try e.beginGesture();
+                try gauge.beginGesture(e);
                 const r = gauge.range(e.leadKind());
                 setGauge(e, draft, gauge, gaugeValue(e, &draft.water, gauge) + (if (plus) r.step else -r.step));
-                if (!gauge.water()) try e.endGesture();
+                try gauge.endGesture(e);
                 return .none;
             }
             if (rl.checkCollisionPointRec(mouse, gaugeRow(view, i))) {
-                if (!gauge.water()) try e.beginGesture();
+                try gauge.beginGesture(e);
                 const track = gaugeTrack(view, i);
                 const direct = switch (gauge) {
                     .setting => |s| s == .brush or gauge.water(),
@@ -1823,7 +1842,7 @@ pub const Panel = struct {
     fn shownFavorites(p: *const Panel, e: *const editor.Editor, view: hud.View) struct { first: usize, end: usize } {
         const count = e.favorites.items().len;
         const rows = favoriteRows(view);
-        const first = @min(p.favorites_focus.first, count -| rows);
+        const first = p.favorites_focus.firstShown(count, rows);
         return .{ .first = first, .end = @min(count, first + rows) };
     }
 
@@ -1833,7 +1852,7 @@ pub const Panel = struct {
             const hint: [2][:0]const u8 = if (e.favorites.home == .unreadable)
                 .{ "The favorites file", "could not be read." }
             else
-                .{ "No favorites yet.", comptime Icon.right.text() ++ " Add an object." };
+                .{ "No favorites yet.", "Use Add to Favorites." };
             return ui.lines(font, hint, rail_x, palette_top + 6, Size.small, pen);
         }
         const shown = p.shownFavorites(e, view);
@@ -1894,16 +1913,19 @@ pub const Panel = struct {
         const m = menu.*;
         p.closePrompt();
         for (m.actions.constSlice(), 0..) |action, i| if (rl.checkCollisionPointRec(c.mouse, menuRow(c.view, m, i))) {
-            switch (action) {
-                .play_here => return .{ .play_here = m.at.? },
-                inline .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_boss => |link| p.openLink(e, m.placement_id.?, @field(LinkFields.Mode, @tagName(link))),
-                .set_item, .set_contents => {
-                    const id = m.placement_id.?;
-                    const at = e.map.at(id) orelse return .none;
-                    p.openPrompt(.{ .item = .{ .id = id, .action = action, .loot = at.loot } });
+            switch (action.route()) {
+                .panel => switch (action) {
+                    .play_here => return .{ .play_here = m.at.? },
+                    inline .name_crystal, .name_door, .link_door, .name_location, .drop_on_location, .set_boss => |link| p.openLink(e, m.placement_id.?, @field(LinkFields.Mode, @tagName(link))),
+                    .set_item, .set_contents => {
+                        const id = m.placement_id.?;
+                        const at = e.map.at(id) orelse return .none;
+                        p.openPrompt(.{ .item = .{ .id = id, .action = action, .loot = at.loot } });
+                    },
+                    .add_favorite => p.openPrompt(.{ .favorite_name = .{ .target = .{ .add = m.placement_id.? } } }),
+                    inline else => |other| editor.Action.routedElsewhere(other, .panel),
                 },
-                .add_favorite => p.openPrompt(.{ .favorite_name = .{ .target = .{ .add = m.placement_id.? } } }),
-                .delete, .duplicate, .reroll, .new_seed, .mirror, .make_round, .make_angular, .raise_ladder, .lower_ladder, .add_door_vines, .remove_door_vines, .focus, .fill, .drain, .paint, .flatten, .start_here, .fell_here, .reverse_gate, .objects_only => try m.choose(e, action),
+                .menu, .editor => try m.choose(e, action),
             }
             return .none;
         };
@@ -1941,9 +1963,21 @@ pub const Panel = struct {
         }
     }
 
+    fn foeTip(view: hud.View, map: *const world.World, id: ?u32, hover: *Hover) void {
+        if (!ui.inViewport(view, hover.pointer orelse return)) return;
+        const p = map.at(id orelse return) orelse return;
+        const kind = p.kind.spawnKind() orelse return;
+        var buf: [160]u8 = undefined;
+        const info = std.fmt.bufPrint(&buf, "{s}   {d} HP\nAI   {s}\nSpawn time   {s}", .{
+            editor.kindLabel(p.kind), @import("foe.zig").tuning(kind).hp, p.foeAI().label(), p.spawnTime().label(),
+        }) catch unreachable;
+        hover.atPointer(p.id, info);
+    }
+
     pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool, script_open: bool, hover: *Hover) void {
         const view = ui.begin();
         defer rl.endMode2D();
+        if (!look.isolated) foeTip(view, &e.map, tool.hover, hover);
         hud.borderedPanel(rl.Rectangle.init(0, 0, rail, view.h), forest);
         text(font, "Map Editor", rail_x, 14, Size.title, pen);
         var buf: MapTitleText = undefined;
@@ -1969,8 +2003,8 @@ pub const Panel = struct {
         const layout = PaletteLayout.init(view, activeGroup(e, look), groupTransforming(e, look));
         if (p.favorites) p.drawFavorites(e, font, view, hover) else for (palette, 0..) |entry, i| {
             const box = layout.row(i) orelse continue;
-            const armed = if (entry.model == .soul_bud) look.model == .soul_bud else entry.lit(e.armed);
-            const category = entry.armed == .none and entry.model != .soul_bud;
+            const armed = if (entry.model == .crystalline_bud) look.model == .crystalline_bud else entry.lit(e.armed);
+            const category = entry.armed == .none and entry.model != .crystalline_bud;
             const colors = if (category) ui.category_row else ui.railColors(armed);
             ui.labeledTile(font, box, entry.text(), if (category) 4 else 10, colors, Size.small);
             if (hover.over(box)) hover.offer(box, entry.tip());
@@ -1998,7 +2032,7 @@ pub const Panel = struct {
         hover.offer(tabButton(view, .script), "Write dialogue, set flags and choose what happens when a trigger fires.");
         drawStatus(e, tool, look.isolated, font, view);
         if (!script_open or p.prompt != null) drawMessage(e, font, view);
-        if (p.prompt == null and !script_open) drawHints(e, tool, look, font, view, pad, p.tab == .look and look.tuning);
+        if (p.prompt == null and !script_open) drawHints(e, tool, look, view, pad, p.tab == .look);
         if (tool.box) |b| {
             const r = editor_tool.BoxSelect.span(view.toView(b.from), view.toView(b.to));
             rl.drawRectangleRec(r, hud.withAlpha(ui.chosen, 40));
@@ -2006,7 +2040,7 @@ pub const Panel = struct {
         }
 
         drawInspector(font, view, p.tab);
-        if (p.tab == .object) drawObject(e, draft, font, view, hover) else if (look.isolated) look.draw(draft, font, view, pad, hover) else look.drawObject(e, draft, font, view, hover);
+        if (p.tab == .object) drawObject(e, draft, font, view, hover) else if (look.isolated) look.draw(draft, font, view, hover) else look.drawObject(e, draft, font, view, hover);
         if (p.prompt) |pr| drawPrompt(pr, e, font, view, pad);
     }
 
@@ -2107,8 +2141,8 @@ pub const Panel = struct {
                 text(font, title, x, heading_y, Size.body, pen);
                 button(font, first, action.label(), ui.rowColors(false), Size.body);
                 hover.offer(first, actionTip(action));
-                if (at.kind == .cracked_soul and at.loot.eql(.default)) {
-                    const reward = std.fmt.comptimePrint("Grants {d} souls", .{loot_model.cracked_soul_value});
+                if (at.kind == .cracked_fragment and at.loot.eql(.default)) {
+                    const reward = std.fmt.comptimePrint("Grants {d} Fragments", .{loot_model.cracked_fragment_value});
                     text(font, reward, x, first.y + first.height + 8, Size.body, pen);
                 }
             },
@@ -2135,8 +2169,7 @@ pub const Panel = struct {
                     const shown = gen.Style.shown(at.style, draft.generators, model, i, &option);
                     const box = detailRow(view, i, fields.len, extras.len);
                     if (hover.over(box)) {
-                        const kind = Model.of(at.kind).generator().?;
-                        const description = draft.generators.with(at.style).description(kind, i);
+                        const description = gen.Style.description(at.style, draft.generators, model, i);
                         var help: [192]u8 = undefined;
                         hover.offer(box, if (shown.set) std.fmt.bufPrint(&help, "{s} Step past the last option to restore the default.", .{description}) catch description else description);
                     }
@@ -2155,7 +2188,7 @@ fn drawMessage(e: *const editor.Editor, font: rl.Font, view: hud.View) void {
     var buf: [editor.message_capacity + 1]u8 = undefined;
     const width = ui.viewport(view, 1).width - 44;
     const message = hud.fitText(font, hud.copyText(&buf, e.message.constSlice()), width, Size.body);
-    const top = ui.statusBar(view).y - 40;
+    const top = ui.commandBar(view).y - 40;
     hud.rect(viewport_text_x - 7, top, hud.width(font, message, Size.body, 0) + 16, 34, forest.fade(opacity));
     text(font, message, viewport_text_x + 1, top + 7, Size.body, pen.fade(opacity));
 }
@@ -2195,6 +2228,7 @@ fn drawStatus(e: *const editor.Editor, tool: *const editor_tool.Tool, isolated: 
     s.add("Pointer {d:.0}, {d:.0}", .{ mouse.x, mouse.y });
     if (isolated) return;
     if (tool.cursor) |c| {
+        if (e.armed == .area_border) if (e.map.areas.titleAt(.{ c.x, c.z })) |title| s.add("{s}", .{title.constSlice()});
         s.add("Ground {d:.2}, {d:.2}, {d:.2}", .{ c.x, c.y, c.z });
         if (terrain.lattice.coord(c.x)) |i| if (terrain.lattice.coord(c.z)) |j| s.add("Cell {d}, {d}", .{ i, j });
     }
@@ -2258,7 +2292,7 @@ fn clickAt(view: hud.View, box: rl.Rectangle) editor_input.Input {
 test "right-click loot edits a bundle on either kind and applies it as one undo" {
     var e = editor.Editor.init(null);
     defer e.deinit();
-    const pickup = try e.place(.{ .kind = .cracked_soul, .x = -3, .z = 2 });
+    const pickup = try e.place(.{ .kind = .cracked_fragment, .x = -3, .z = 2 });
     const chest = try e.place(.{ .kind = .chest, .x = 3, .z = 2 });
     e.select(pickup, false);
     e.select(chest, true);
@@ -2275,7 +2309,7 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
         _ = try panel.updatePrompt(&e, view, clickAt(view, menuRow(view, m, row)), area);
         try std.testing.expectEqual(@as(?u32, id), panel.prompt.?.item.id);
         const apply = newButton(box, .create);
-        _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(itemButton(box, @intFromEnum(world.Item.cracked_soul)), false)), area);
+        _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(itemButton(box, @intFromEnum(world.Item.cracked_fragment)), false)), area);
         _ = try panel.updatePrompt(&e, view, clickAt(view, apply), area);
         try std.testing.expect(panel.prompt != null);
         for (std.enums.values(world.Item), 0..) |_, i| {
@@ -2419,7 +2453,7 @@ test "targeted loot history keeps the ground of an unchanged selected ramp" {
     e.select(chest, true);
     const serial = e.groundNow().serial;
     var contents = world.Loot.default;
-    contents.set(.cracked_soul, 3);
+    contents.set(.cracked_fragment, 3);
     try e.setLoot(chest, contents);
     _ = try e.undo();
     try std.testing.expect(e.map.at(chest).?.loot.eql(world.Loot.default));
@@ -2988,38 +3022,12 @@ test "save as edits a prefilled UTF-8 name and only clears errors when the name 
     try std.testing.expectEqualStrings("map_b-2", panel.prompt.?.new.name.constSlice());
 }
 
-const Hints = struct {
-    font: rl.Font,
-    right: f32,
-    x: f32 = viewport_text_x,
-    y: f32 = 13,
-
-    const height = 27;
-    const gap = 16;
-
-    fn next(h: *Hints) void {
-        if (h.x == viewport_text_x) return;
-        h.x = viewport_text_x;
-        h.y += height;
-    }
-
-    fn add(h: *Hints, label: [:0]const u8) void {
-        const w = hud.width(h.font, label, Size.small, 0);
-        if (h.x + w > h.right) h.next();
-        hud.rect(h.x - gap / 2, h.y - 4, w + gap, height, hud.withAlpha(forest, 232));
-        text(h.font, label, h.x, h.y, Size.small, pen);
-        h.x += w + gap;
-    }
-
-    fn shortcut(h: *Hints, comptime key: editor_input.Key) void {
-        h.add(comptime ui.keyHint(key, .title));
-    }
-
-    fn control(h: *Hints, binding: controls.Binding, pad: bool, label: []const u8) void {
-        var buf: [80]u8 = undefined;
-        h.add(std.fmt.bufPrintZ(&buf, "{s} {s}", .{ binding.hint(pad), label }) catch unreachable);
-    }
-};
+fn drawCommands(row: *const hud.CommandRow, view: hud.View) void {
+    const bar = ui.commandBar(view);
+    rl.drawRectangleRec(bar, forest);
+    hud.rule(bar.x, bar.y, bar.x + bar.width, ui.rule);
+    row.draw(hud.outset(bar, -6), pen);
+}
 
 const esc = controls.keyGlyph(controls.bindings.pause.key);
 const left = Icon.left.text();
@@ -3054,22 +3062,38 @@ fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.To
 
 const pan_keys = controls.direction_glyphs ++ "/" ++ Icon.arrows.text();
 
-fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, font: rl.Font, view: hud.View, pad: bool, tuning: bool) void {
-    var h = Hints{ .font = font, .right = view.w - inspector - 16 };
+fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, view: hud.View, pad: bool, look_tab: bool) void {
+    var h = hud.CommandRow{ .pad = pad };
+    defer drawCommands(&h, view);
+    const b = controls.bindings;
     if (look.isolated) {
-        const b = controls.bindings;
-        if (!pad) h.add(left ++ " Drag to orbit");
-        h.control(b.model, pad, "Model");
+        if (pad) h.bind(b.back, "Back") else h.add(comptime editor_input.Key.isolate.hint() ++ " / " ++ esc ++ " Back");
+        if (look.previewActionOf()) |action| h.bind(b.confirm, if (action == .clip) "Next animation" else if (look.shoot_detail) "View tree" else "Inspect spray");
+        h.bind(b.model, "Next model");
+    }
+    if (look.isolated or (look_tab and look.wearer(e) != null)) {
         if (look.model.parts().len > 0) {
-            h.control(b.part, pad, "Part");
+            h.bind(b.part, "Next part");
             if (!look.generating and !look.slot.colorOnly()) {
-                h.control(b.panel, pad, "Panel");
-                h.control(b.pattern, pad, "Pattern");
+                h.bind(b.panel, "Switch panel");
+                h.bind(b.pattern, "Next pattern");
             }
-            if (pad) h.control(b.tune, pad, if (tuning) "Stop adjusting" else "Adjust");
+            if (pad) {
+                h.bind(b.tune, if (look.tuning) "Stop adjusting" else "Adjust");
+                if (look.tuning) {
+                    h.vertical("Move");
+                    h.horizontal("Adjust value");
+                }
+            }
         }
-        if (!pad) h.add(pan_keys ++ " Orbit") else h.add(if (tuning) comptime Icon.ls.text() ++ " Choose / change" else comptime Icon.ls.text() ++ " Orbit");
-        return;
+        if (pad) {
+            if (look.isolated and !look.tuning) h.action(Icon.ls.text(), "Orbit");
+            return;
+        }
+        if (look.isolated) {
+            h.add(comptime "Drag " ++ left ++ " Orbit");
+            return;
+        }
     }
     if (tool.location_path.len != 0) {
         h.add(comptime left ++ " Add a point or close at the first    " ++ Icon.right.text() ++ " Remove last point");
@@ -3083,37 +3107,32 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
         return;
     }
     if (tool.painting) return;
-    if (e.hasSelection()) h.add(esc ++ " Deselect") else if (e.armed != .none) h.add(esc ++ " Stop");
-    if (e.armed == .area_border) {
-        if (tool.cursor) |cursor| if (e.map.areas.titleAt(.{ cursor.x, cursor.z })) |title| {
-            var buf: [world.name_capacity + 1]u8 = undefined;
-            h.add(hud.copyText(&buf, title.constSlice()));
-        };
-        return;
-    }
-    if (e.selection.items.len > 1 or e.leadKind() != null) {
-        h.shortcut(.copy);
-        h.shortcut(.duplicate);
-        h.shortcut(.reroll);
-        h.shortcut(.delete);
-    } else if (e.selected_cells.items.len != 0) h.shortcut(.copy);
-    if (e.canPaste() and tool.cursor != null) h.shortcut(.paste);
-    if (e.canUndo()) h.shortcut(.undo);
-    if (e.canRedo()) h.shortcut(.redo);
-    h.next();
-    if (tool.hover != null and e.selected(tool.hover.?)) {
+    const drawing_location = e.armed.drawsLocation();
+    if (!drawing_location and e.hasSelection()) h.add(esc ++ " Deselect") else if (e.armed != .none) h.add(esc ++ " Stop");
+    if (e.armed == .area_border) return;
+    if (!drawing_location and tool.hover != null and e.selected(tool.hover.?)) {
         const fields = e.editable(tool.hover.?);
-        for (editor_tool.wheel_hints) |hint| if (editor_fields.listed(fields, hint.field)) {
-            h.add(hint.text);
-        };
-    } else h.add(comptime Icon.wheel.text() ++ " Zoom");
-    h.add(comptime Icon.right.text() ++ " Menu / drag to orbit");
-    h.add(pan_keys ++ " Pan");
-    h.shortcut(.focus);
-    h.shortcut(.isolate);
-    h.shortcut(.save);
-    h.shortcut(.playtest);
-    h.shortcut(.preview);
+        for (editor_tool.wheel_hints) |hint| if (editor_fields.listed(fields, hint.field)) h.add(hint.text);
+    } else h.action(Icon.wheel.text(), "Zoom");
+    if (!drawing_location and (tool.location_grip == null or tool.location_grip.?.part != .point)) h.action(Icon.right.text(), "Menu");
+    h.add(comptime "Drag " ++ Icon.right.text() ++ " Orbit");
+    if (!drawing_location) {
+        if (e.selection.items.len > 1 or e.leadKind() != null) {
+            h.add(comptime ui.keyHint(.copy, .title));
+            h.add(comptime ui.keyHint(.duplicate, .title));
+            h.add(comptime ui.keyHint(.reroll, .title));
+            h.add(comptime ui.keyHint(.delete, .title));
+        } else if (e.selected_cells.items.len != 0) h.add(comptime ui.keyHint(.copy, .title));
+        if (e.canPaste() and tool.cursor != null) h.add(comptime ui.keyHint(.paste, .title));
+    }
+    if (e.canUndo()) h.add(comptime ui.keyHint(.undo, .title));
+    if (e.canRedo()) h.add(comptime ui.keyHint(.redo, .title));
+    h.action(pan_keys, "Pan");
+    if (!drawing_location) {
+        h.add(comptime ui.keyHint(.focus, .title));
+        h.add(comptime ui.keyHint(.isolate, .title));
+    }
+    inline for (.{ .save, .playtest, .preview }) |key| h.add(comptime ui.keyHint(key, .title));
 }
 
 fn drawInspector(font: rl.Font, view: hud.View, active: Tab) void {
@@ -3126,7 +3145,7 @@ pub fn drawLook(look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.F
     defer rl.endMode2D();
     drawInspector(font, view, .look);
     var ignored = Hover{};
-    look.draw(draft, font, view, false, &ignored);
+    look.draw(draft, font, view, &ignored);
 }
 
 test "Reset to Game View restores gameplay framing at the edited spot from either tab" {
@@ -3159,7 +3178,9 @@ test "the status bar along the viewport bottom is panel space" {
     const panel = Panel{};
     const bar = ui.statusBar(view);
     try std.testing.expect(panel.overUi(view, inside(view, bar)));
-    const above = rl.Rectangle.init(bar.x, bar.y - bar.height, bar.width, bar.height);
+    const commands = ui.commandBar(view);
+    try std.testing.expect(panel.overUi(view, inside(view, commands)));
+    const above = rl.Rectangle.init(bar.x, commands.y - bar.height, bar.width, bar.height);
     try std.testing.expect(!panel.overUi(view, inside(view, above)));
 }
 
@@ -3516,7 +3537,7 @@ fn menuCell(view: hud.View, screen: rl.Vector2, count: usize, i: usize) rl.Recta
     const at = view.toView(screen);
     const rows: f32 = @floatFromInt(count);
     const x = std.math.clamp(at.x, 0, view.w - menu_row_w);
-    const y = std.math.clamp(at.y, 0, view.h - rows * menu_row_h);
+    const y = std.math.clamp(at.y, 0, ui.commandBar(view).y - rows * menu_row_h);
     return ui.stack(rl.Rectangle.init(x, y, menu_row_w, menu_row_h), menu_row_h, i);
 }
 
@@ -3526,12 +3547,27 @@ test "editor tooltip uses the clamped context row and skips self-explanatory act
     var menu = editor.Menu{ .screen = size, .at = null };
     menu.actions.appendSliceAssumeCapacity(&.{ .focus, .objects_only });
     const panel = Panel{ .prompt = .{ .menu = menu } };
+    const last = menuRow(view, menu, menu.actions.len - 1);
+    try std.testing.expect(last.y + last.height <= ui.commandBar(view).y);
     var hover = Hover{ .pointer = view.toView(inside(view, menuRow(view, menu, 0))) };
     panel.menuTip(view, &hover);
     try std.testing.expect(hover.message.len == 0);
     hover.pointer = view.toView(inside(view, menuRow(view, menu, 1)));
     panel.menuTip(view, &hover);
     try std.testing.expectEqualStrings(actionTip(.objects_only).?, hover.message.constSlice());
+}
+
+test "foe tooltip shows placement overrides and species defaults without selecting" {
+    var map = world.World{};
+    defer map.deinit();
+    const view = ui.view(hud.View.reference);
+    var hover = Hover{ .pointer = .init(view.w / 2, view.h / 2) };
+    const pib = try map.add(.{ .kind = .pib, .x = 0, .z = 0, .ai = .idle, .spawn_time = .night });
+    Panel.foeTip(view, &map, pib, &hover);
+    try std.testing.expectEqualStrings("Pib   4 HP\nAI   Idle\nSpawn time   Night", hover.message.constSlice());
+    const toad = try map.add(.{ .kind = .great_twinned_toad, .x = 5, .z = 0 });
+    Panel.foeTip(view, &map, toad, &hover);
+    try std.testing.expectEqualStrings("Great Twinned Toad   140 HP\nAI   Idle neutral\nSpawn time   Any time", hover.message.constSlice());
 }
 
 test "editor tooltip distinguishes placement rules and spawn schedules" {
@@ -3549,21 +3585,25 @@ fn drawMenu(actions: anytype, screen: rl.Vector2, font: rl.Font, view: hud.View)
     for (actions, 0..) |action, i| {
         const row = menuCell(view, screen, actions.len, i);
         ui.labeledTile(font, row, action.label(), 10, ui.menu_row, Size.body);
-        if (@hasDecl(@TypeOf(action), "hint")) {
-            if (action.hint()) |h| ui.textRight(font, h, row, 10, ui.middleY(row, Size.body), Size.body, moss_ink);
-        }
     }
     const first = menuCell(view, screen, actions.len, 0);
     rl.drawRectangleLinesEx(rl.Rectangle.init(first.x, first.y, menu_row_w, menu_row_h * @as(f32, @floatFromInt(actions.len))), 1, pen);
 }
 
 fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View, pad: bool) void {
-    if (pr == .menu) return drawMenu(pr.menu.actions.constSlice(), pr.menu.screen, font, view);
-    if (pr == .favorite_menu) return drawMenu(FavoriteAction.all, pr.favorite_menu.screen, font, view);
+    if (pr == .menu or pr == .favorite_menu) {
+        var row = hud.CommandRow{ .pad = false };
+        row.action(left, "Select");
+        row.add(esc ++ " Close");
+        drawCommands(&row, view);
+        if (pr == .menu) return drawMenu(pr.menu.actions.constSlice(), pr.menu.screen, font, view);
+        return drawMenu(FavoriteAction.all, pr.favorite_menu.screen, font, view);
+    }
     ui.dim(view);
     const box = promptBox(view);
     ui.surfacePanel(box);
     const c = PromptPaint{ .e = e, .font = font, .view = view, .box = box, .pad = pad };
+    if (pr == .unsaved or pr == .remove_favorite) promptCommands(view, null);
     switch (pr) {
         .unsaved => |destination| UnsavedPrompt.draw(destination, c),
         .leave => LeavePrompt.draw(c),
@@ -3572,9 +3612,12 @@ fn drawPrompt(pr: Prompt, e: *const editor.Editor, font: rl.Font, view: hud.View
     }
 }
 
-fn drawAnswers(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, ready: bool) void {
-    button(font, newButton(box, .create), label, if (ready) ui.approve else ui.quiet, Size.button);
-    button(font, newButton(box, .cancel), "Cancel", ui.quiet, Size.button);
+fn promptCommands(view: hud.View, action: ?[:0]const u8) void {
+    var row = hud.CommandRow{ .pad = false };
+    row.action(left, "Choose");
+    if (action) |label| row.bind(controls.bindings.confirm, label);
+    row.action(esc, "Cancel");
+    drawCommands(&row, view);
 }
 
 const identifier_hint = "Use letters, numbers, hyphens or underscores.";
@@ -3674,7 +3717,7 @@ test "the map's Look tab edits the selection's own look, and its defaults button
     look.isolated = true;
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, b) }, size, 0, area);
     try std.testing.expect(!look.isolated);
-    for ([_]wardrobe.Model{ .cracked_soul, .chest, .crystal, .iron_gate, .fog_door, .cave, .ladder, .soul_bud }) |model| {
+    for ([_]wardrobe.Model{ .cracked_fragment, .chest, .crystal, .iron_gate, .fog_door, .cave, .ladder, .crystalline_bud }) |model| {
         look.selectModel(model);
         const pointer = inside(view, b);
         try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = release, .pointer = pointer }, size, 0, area));

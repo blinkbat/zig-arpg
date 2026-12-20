@@ -8,6 +8,25 @@ pub const hero_height: f32 = 1.6;
 pub const hero_torso_span = [2]f32{ 0.38, 1.44 };
 pub const quake_during: f32 = 0.20;
 
+pub fn sweptContact(from: V, to: V, target: V, bounds: [2]f32, reach: f32, comptime level_tolerance: f32) ?V {
+    const end_y = if (@abs(to.y - from.y) <= level_tolerance) from.y else to.y;
+    var height = arena.Interval{};
+    if (!height.slab(from.y, end_y, bounds[0], bounds[1])) return null;
+    const point = calc.closestPointXZ(from, to, target, height.low, height.high);
+    return if (calc.distSquaredXZ(point, target) <= reach * reach) point else null;
+}
+
+test "swept contact clips height before testing reach and respects a blade's level tolerance" {
+    const expect = @import("std").testing.expect;
+    const from = v(-1, 1, 0);
+    const to = v(1, 1.000005, 0);
+    const target = v(0, 0, 0.25);
+    try expect(sweptContact(from, v(1, 1, 0), target, .{ 0, 1 }, 0.25, 0) != null);
+    try expect(sweptContact(from, to, target, .{ 0, 1 }, 0.25, 0) == null);
+    try expect(sweptContact(from, to, target, .{ 0, 1 }, 0.25, 0.00001) != null);
+    try expect(sweptContact(from, v(1, 3, 0), target, .{ 0, 1.5 }, 0.25, 0) == null);
+}
+
 pub const Weight = struct {
     time: f32,
     cost: f32,
@@ -55,6 +74,15 @@ pub fn inArc(from: V, face: V, to: V, reach: f32, cosine: f32) bool {
 
 pub fn torsoStrike(from: V, face: V, to: V, reach: f32, cosine: f32, area: *arena.Arena) bool {
     return inArc(from, face, to, reach, cosine) and clearTorso(from, to, area);
+}
+
+pub fn radialReach(from: V, to: V, reach: f32, area: *arena.Arena) bool {
+    return sameLevel(from, to) and calc.distXZ(from, to) <= reach and clearTorso(from, to, area);
+}
+
+pub fn castPoint(pos: V, face: V) V {
+    const spell_reach: f32 = 0.55;
+    return torso(pos).add(face.scale(spell_reach));
 }
 
 pub fn torso(p: V) V {

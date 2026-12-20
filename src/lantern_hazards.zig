@@ -13,6 +13,10 @@ const countDown = time.countDown;
 const distXZ = calc.distXZ;
 const zero = v(0, 0, 0);
 
+pub const Source = struct {
+    slot: usize = 0,
+    fitting: Fitting = .{},
+};
 
 pub const Gob = struct {
     pub const radius: f32 = 0.27;
@@ -24,7 +28,7 @@ pub const Gob = struct {
     from: V,
     to: V,
     seed: f32,
-    fitting: Fitting = .{},
+    source: Source = .{},
     age: f32 = 0,
     doused: ?f32 = null,
 
@@ -64,24 +68,29 @@ pub const Puddle = struct {
 
     pos: V,
     seed: f32,
-    fitting: Fitting = .{},
+    source: Source = .{},
     age: f32 = 0,
-    quenched: bool = false,
+    quenched_at: ?f32 = null,
+
+    fn expires(p: Puddle) f32 {
+        return @min(life, (p.quenched_at orelse life) + fade);
+    }
 
     pub fn size(p: Puddle) f32 {
-        return radius * (0.35 + 0.65 * calc.ease(p.age, 0, grow));
+        return radius * (0.35 + 0.65 * calc.ease(p.quenched_at orelse p.age, 0, grow));
     }
 
     pub fn shown(p: Puddle) f32 {
-        return calc.window(p.age, 0, 0.08, life - fade, life);
+        const end = p.expires();
+        return calc.ease(p.quenched_at orelse p.age, 0, 0.08) * (1 - calc.ease(p.age, end - fade, end));
     }
 
     pub fn burns(p: Puddle) bool {
-        return !p.quenched and p.age < life - 0.5 * fade;
+        return p.quenched_at == null and p.age < life - 0.5 * fade;
     }
 
-    pub fn covers(p: Puddle, at: V) bool {
-        return p.burns() and combat.sameLevel(p.pos, at) and distXZ(p.pos, at) <= p.size();
+    pub fn covers(p: Puddle, at: V, area: *arena.Arena) bool {
+        return p.burns() and combat.radialReach(p.pos, at, p.size(), area);
     }
 };
 
@@ -98,7 +107,7 @@ pub const Thread = struct {
 
     pos: V,
     seed: f32,
-    fitting: Fitting = .{},
+    source: Source = .{},
     // Below zero until its turn to glint.
     age: f32,
     gone: ?f32 = null,
@@ -132,7 +141,7 @@ const flash_wait: f32 = 2;
 
 pub const Target = struct { pos: V, radius: f32, vulnerable: bool, dodging: bool };
 pub const Outcome = struct { struck: ?V = null, burn: u8 = 0, snared: bool = false };
-pub const Pit = struct { pos: V, radius: f32, fitting: Fitting = .{} };
+pub const Pit = struct { pos: V, radius: f32, source: Source = .{} };
 
 pub const Hazards = struct {
     pub const gob_capacity = 4;
@@ -145,16 +154,15 @@ pub const Hazards = struct {
     burn: f32 = 0,
     root: f32 = 0,
     grace: f32 = 0,
-    // How much of the strands around the hero shows, and how hard they were just pulled.
+    // Web visibility and strength of the last tug.
     held: f32 = 0,
-    held_fitting: Fitting = .{},
+    held_source: Source = .{},
     tug: f32 = 0,
 
     pub fn rooted(h: *const Hazards) bool {
         return h.root > 0;
     }
 
-    // Whether a flash now would catch a hero the threads hold or are about to.
     pub fn holdsFlash(h: *const Hazards) bool {
         if (h.rooted()) return true;
         for (h.threads.constSlice()) |thread| {
@@ -163,14 +171,14 @@ pub const Hazards = struct {
         return false;
     }
 
-    pub fn spit(h: *Hazards, from: V, to: V, seed: f32, fitting: Fitting) void {
+    pub fn spit(h: *Hazards, from: V, to: V, seed: f32, source: Source) void {
         if (h.gobs.len == h.gobs.capacity()) _ = h.gobs.orderedRemove(0);
-        h.gobs.appendAssumeCapacity(.{ .from = from, .to = to, .seed = seed, .fitting = fitting });
+        h.gobs.appendAssumeCapacity(.{ .from = from, .to = to, .seed = seed, .source = source });
     }
 
-    pub fn pool(h: *Hazards, at: V, seed: f32, fitting: Fitting) void {
+    pub fn pool(h: *Hazards, at: V, seed: f32, source: Source) void {
         if (h.puddles.len == h.puddles.capacity()) _ = h.puddles.orderedRemove(0);
-        h.puddles.appendAssumeCapacity(.{ .pos = at, .seed = seed, .fitting = fitting });
+        h.puddles.appendAssumeCapacity(.{ .pos = at, .seed = seed, .source = source });
     }
 
     pub fn hang(h: *Hazards, hero: V, count: usize, pit: Pit, area: *arena.Arena, random: std.Random) void {
@@ -185,12 +193,12 @@ pub const Hazards = struct {
             const at = area.walkingPoint(aimed);
             if (left == count) {
                 left -= 1;
-                if (h.clearOfThreads(at, 0.5 * Thread.gap)) h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = 0, .fitting = pit.fitting });
+                if (h.clearOfThreads(at, 0.5 * Thread.gap)) h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = 0, .source = pit.source });
                 continue;
             }
             if (distXZ(at, pit.pos) < pit.radius or !combat.sameLevel(at, hero) or !area.fitsAt(at, arena.actor_radius) or !h.clearOfThreads(at, Thread.gap)) continue;
             if (combat.acrossMist(pit.pos, at, area)) continue;
-            h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = -lag, .fitting = pit.fitting });
+            h.threads.appendAssumeCapacity(.{ .pos = at, .seed = seed, .age = -lag, .source = pit.source });
             left -= 1;
         }
     }
@@ -215,22 +223,21 @@ pub const Hazards = struct {
         if (h.root == 0) h.grace = root_grace;
     }
 
-    // Everything she left behind goes cold and fades.
-    pub fn quench(h: *Hazards) void {
-        for (h.gobs.slice()) |*gob| if (gob.doused == null) {
+    pub fn quench(h: *Hazards, slot: usize) void {
+        for (h.gobs.slice()) |*gob| if (gob.source.slot == slot and gob.doused == null) {
             gob.doused = 0;
         };
+        var burning = false;
         for (h.puddles.slice()) |*puddle| {
-            puddle.quenched = true;
-            puddle.age = @max(puddle.age, Puddle.life - Puddle.fade);
+            if (puddle.source.slot != slot) {
+                burning = burning or puddle.burns();
+                continue;
+            }
+            if (puddle.quenched_at == null) puddle.quenched_at = puddle.age;
         }
-        h.burn = 0;
-        h.shrivel();
-        h.tear();
-    }
-
-    pub fn shrivel(h: *Hazards) void {
-        for (h.threads.slice()) |*thread| if (thread.gone == null) {
+        if (!burning) h.burn = 0;
+        if (h.held_source.slot == slot) h.tear();
+        for (h.threads.slice()) |*thread| if (thread.source.slot == slot and thread.gone == null) {
             thread.gone = 0;
         };
     }
@@ -238,8 +245,8 @@ pub const Hazards = struct {
     pub fn step(h: *Hazards, hero: ?Target, area: *arena.Arena, effects: *fx.Effects) Outcome {
         var out = Outcome{};
         h.stepGobs(hero, area, effects, &out);
-        h.stepPuddles(hero, &out);
-        h.stepThreads(hero, effects, &out);
+        h.stepPuddles(hero, area, &out);
+        h.stepThreads(hero, area, effects, &out);
         if (h.rooted()) h.slacken(tick) else countDown(&h.grace);
         h.held = calc.approach(h.held, if (h.rooted()) 1 else 0, tick / 0.28, tick / 0.12);
         time.countDownBy(&h.tug, 1 / tug_fade);
@@ -270,25 +277,24 @@ pub const Hazards = struct {
                 const pos = hero.?.pos;
                 if (area.clearStrike(now, combat.torso(pos))) out.struck = calc.dirXZ(gob.from, pos);
             }
-            if (area.floorClearance(foot) > 0) {
-                if (area.groundMap().wet(foot.x, foot.z)) effects.burst(.splash, foot, zero, 16, 0.9) else h.pool(foot, gob.seed, gob.fitting);
-            }
+            if (area.floorClearance(foot) > 0 and !fx.splashAt(effects, foot, area, 16, 0.9))
+                h.pool(foot, gob.seed, gob.source);
             _ = h.gobs.swapRemove(i);
         }
     }
 
-    fn stepPuddles(h: *Hazards, hero: ?Target, out: *Outcome) void {
+    fn stepPuddles(h: *Hazards, hero: ?Target, area: *arena.Arena, out: *Outcome) void {
         var standing = false;
         var i = h.puddles.len;
         while (i > 0) {
             i -= 1;
             const puddle = &h.puddles.slice()[i];
             puddle.age += tick;
-            if (puddle.age >= Puddle.life) {
+            if (puddle.age >= puddle.expires()) {
                 _ = h.puddles.orderedRemove(i);
                 continue;
             }
-            if (hero) |target| if (puddle.covers(target.pos)) {
+            if (hero) |target| if (puddle.covers(target.pos, area)) {
                 standing = standing or !target.dodging;
                 h.tear();
             };
@@ -299,7 +305,7 @@ pub const Hazards = struct {
         out.burn = burn_damage;
     }
 
-    fn stepThreads(h: *Hazards, hero: ?Target, effects: *fx.Effects, out: *Outcome) void {
+    fn stepThreads(h: *Hazards, hero: ?Target, area: *arena.Arena, effects: *fx.Effects, out: *Outcome) void {
         var i = h.threads.len;
         while (i > 0) {
             i -= 1;
@@ -313,7 +319,7 @@ pub const Hazards = struct {
             if (thread.age >= Thread.landed + Thread.hang) thread.gone = 0;
             if (!thread.sticky()) continue;
             for (h.puddles.constSlice()) |puddle| {
-                if (puddle.covers(thread.pos)) {
+                if (puddle.covers(thread.pos, area)) {
                     thread.gone = 0;
                     break;
                 }
@@ -323,7 +329,7 @@ pub const Hazards = struct {
             if (!combat.sameLevel(thread.pos, target.pos) or distXZ(thread.pos, target.pos) > Thread.thickness + target.radius) continue;
             thread.gone = 0;
             h.root = root_time;
-            h.held_fitting = thread.fitting;
+            h.held_source = thread.source;
             h.tug = 1;
             out.snared = true;
             effects.burst(.goo, target.pos, zero, 8, 0.35);
@@ -364,6 +370,29 @@ const Yard = struct {
 
 const mouth = v(0, 3, 0);
 
+test "a gob splashes in a pond but burns on the bridge above it" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    var y = try Yard.open();
+    defer y.close();
+    try y.area.loadPlayable(&map, null);
+    const deck = y.area.bridges()[0].deck(0, 0.5);
+    const from = deck.add(mouth);
+    try std.testing.expect(y.area.groundMap().wet(deck.x, deck.z));
+    y.h.spit(from, deck, 1, .{});
+    _ = y.run(null, 1);
+    try std.testing.expectEqual(0, y.h.puddles.len);
+    y.area.fellBridge(0);
+    _ = y.area.advanceBridges(arena.bridge.fall_time);
+    y.h.spit(from, deck, 1, .{});
+    _ = y.run(null, 1);
+    try std.testing.expectEqual(1, y.h.puddles.len);
+    const pool = y.h.puddles.constSlice()[0];
+    try std.testing.expectEqual(deck, pool.pos);
+    try std.testing.expect(pool.covers(deck, y.area));
+}
+
 test "a gob lands where it was aimed, hits a hero who stays and misses one who walks" {
     var y = try Yard.open();
     defer y.close();
@@ -403,6 +432,29 @@ test "a gate blocks a gob even when its radius reaches through the bars" {
             if (!open) try std.testing.expect(y.h.puddles.constSlice()[0].pos.z < 5.88);
         }
     }
+}
+
+test "acid cannot burn across a fog door until the mist clears" {
+    var y = try Yard.open();
+    defer y.close();
+    var map = try @import("world.zig").parse(
+        \\version: 8
+        \\start: 0 -3 0
+        \\at: fog_door 0 0 w=1.7 top=2.4 boss=1
+        \\at: mother_lantern 8 0 boss=1
+    );
+    defer map.deinit();
+    try y.area.loadPlayable(&map, null);
+    y.h.pool(v(0, 0, -0.395), 1, .{});
+    const hero = bare(v(0, 0, 0.751));
+    try std.testing.expectEqual(@as(u8, 0), y.run(hero, 1).burn);
+    y.h.threads.appendAssumeCapacity(.{ .pos = hero.pos, .seed = 0, .age = Thread.landed });
+    _ = y.run(null, tick);
+    try std.testing.expect(y.h.threads.constSlice()[0].sticky());
+    y.area.clearDoors(0);
+    _ = y.run(null, tick);
+    try std.testing.expect(!y.h.threads.constSlice()[0].sticky());
+    try std.testing.expect(y.run(hero, 1).burn > 0);
 }
 
 test "puddle damage starts late, repeats while standing and stops on leaving" {
@@ -503,6 +555,47 @@ test "a volley puts one thread on the hero and keeps gaps wide enough to walk th
     }
 }
 
+test "quenching a growing puddle stops its burn and fades from its current size and opacity" {
+    var y = try Yard.open();
+    defer y.close();
+    y.h.pool(zero, 1, .{});
+    const hero = bare(zero);
+    _ = y.run(hero, 0.04);
+    const pool = &y.h.puddles.constSlice()[0];
+    const size = pool.size();
+    const shown = pool.shown();
+    try std.testing.expect(size < Puddle.radius and shown > 0 and shown < 1);
+    try std.testing.expect(pool.covers(zero, y.area) and y.h.burn > 0);
+    y.h.quench(0);
+    try std.testing.expect(!pool.covers(zero, y.area) and y.h.burn == 0);
+    try std.testing.expectEqual(size, pool.size());
+    try std.testing.expectEqual(shown, pool.shown());
+    try std.testing.expectEqual(@as(u8, 0), y.run(hero, Puddle.fade / 2).burn);
+    try std.testing.expectEqual(@as(usize, 1), y.h.puddles.len);
+    try std.testing.expectEqual(size, pool.size());
+    try std.testing.expectApproxEqAbs(0.5 * shown, pool.shown(), 0.001);
+    y.h.quench(0);
+    try std.testing.expectEqual(@as(u8, 0), y.run(hero, Puddle.fade / 2 + tick).burn);
+    try std.testing.expectEqual(@as(usize, 0), y.h.puddles.len);
+}
+
+test "quenching a fading puddle preserves its natural fade and expiry" {
+    var y = try Yard.open();
+    defer y.close();
+    y.h.pool(zero, 1, .{});
+    const pool = &y.h.puddles.slice()[0];
+    pool.age = Puddle.life - 0.75 * Puddle.fade;
+    const shown = pool.shown();
+    try std.testing.expect(pool.burns() and shown < 1);
+    y.h.quench(0);
+    try std.testing.expect(!pool.burns());
+    try std.testing.expectEqual(shown, pool.shown());
+    _ = y.run(null, 0.25 * Puddle.fade);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), pool.shown(), 0.001);
+    _ = y.run(null, 0.5 * Puddle.fade + tick);
+    try std.testing.expectEqual(@as(usize, 0), y.h.puddles.len);
+}
+
 test "quenched hazards do no more harm and fade instead of vanishing" {
     var y = try Yard.open();
     defer y.close();
@@ -510,7 +603,7 @@ test "quenched hazards do no more harm and fade instead of vanishing" {
     y.h.pool(zero, 1, .{});
     y.h.threads.appendAssumeCapacity(.{ .pos = v(1, 0, 0), .seed = 0, .age = 3 });
     _ = y.run(null, 0.2);
-    y.h.quench();
+    y.h.quench(0);
     _ = y.run(null, 0.1);
     const fading = [_]f32{ y.h.gobs.get(0).shown(), y.h.puddles.get(0).shown(), y.h.threads.get(0).shown() };
     for (fading) |shown| try std.testing.expect(shown > 0 and shown < 1);

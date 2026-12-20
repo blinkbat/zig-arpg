@@ -6,7 +6,7 @@ const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
 const wardrobe = @import("wardrobe.zig");
-const Region = @import("render_target.zig").OrthoProjection;
+const Region = @import("grove.zig").View;
 const terrain = arena.terrain;
 const sim_time = @import("sim_time.zig");
 const tick = sim_time.tick;
@@ -140,7 +140,6 @@ pub const School = struct {
         }
         return if (ground.submergedSegment(s.center, s.home)) s.home else s.center;
     }
-
 };
 
 fn formation(i: usize, count: usize, scale: f32) [2]f32 {
@@ -233,7 +232,7 @@ pub fn appendAll(schools: []const School, time: f32, sight: *const vision.Vision
     for (schools) |*s| {
         for (s.fish.constSlice()) |f| {
             const bounds = fishBounds(f, s.scale);
-            if (!Region.seesSphere(region, bounds.center, bounds.radius)) continue;
+            if (region) |view| if (!view.seesSphere(bounds.center, bounds.radius)) continue;
             const opacity = sight.groundRenderOpacity(bounds.center, fade);
             if (opacity > 0) appendFish(f, s.scale, time, opacity, mesh);
         }
@@ -261,7 +260,7 @@ test "fish geometry outside the orthographic viewport is skipped" {
             try std.testing.expect(rl.math.vector3Distance(vertex.p, bounds.center) <= bounds.radius);
         }
     }
-    const region = Region.init(rl.math.matrixIdentity());
+    const region = Region{ .ortho = .init(rl.math.matrixIdentity()) };
     _ = mesh.start();
     appendAll(&.{school}, 0, &sight, null, &region, &mesh);
     try std.testing.expectEqual(@as(usize, 2 * vertices_per_fish), mesh.vertices.items.len);
@@ -279,7 +278,15 @@ test "fish on either side of a sight boundary use their own water visibility" {
     sight.reveal(v(0, 0, 0), area);
     var school = School{ .home = .{ dark, 0 }, .scale = 1, .center = .{ dark, 0 }, .target = .{ dark, 0 }, .rest = 0, .random = undefined };
     for ([_]f32{ dark, fading }) |x| school.fish.appendAssumeCapacity(.{
-        .offset = .{ 0, 0 }, .pos = .{ x, 0 }, .y = 0, .depth = 0, .yaw = 0, .follow_share = 1, .size = 1, .phase = 0, .color = 0xffffff,
+        .offset = .{ 0, 0 },
+        .pos = .{ x, 0 },
+        .y = 0,
+        .depth = 0,
+        .yaw = 0,
+        .follow_share = 1,
+        .size = 1,
+        .phase = 0,
+        .color = 0xffffff,
     });
     try std.testing.expectEqual(@as(f32, 0), sight.groundRenderOpacity(v(dark, 0, 0), null));
     const opacity = sight.groundRenderOpacity(v(fading, 0, 0), null);

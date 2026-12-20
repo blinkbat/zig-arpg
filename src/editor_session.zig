@@ -29,6 +29,42 @@ const Driver = driver.Driver;
 const play_view = @import("play_view.zig");
 const cameraFor = play_view.cameraFor;
 
+test "fog door Look previews only the selected state and saves its two dyes independently" {
+    var s = Session{ .editor = editor.Editor.init(null) };
+    defer s.deinit();
+    const e = &s.editor;
+    const shape = @import("jitter.zig").defaultShape(.fog_door);
+    const id = try e.place(.{ .kind = .fog_door, .x = 4, .z = 0, .shape = shape });
+    _ = try e.place(.{ .kind = .fog_door, .x = -4, .z = 0, .shape = shape });
+    for (e.map.placements.items) |p| try s.view.gates.append(arena.gateOf(p));
+    e.select(id, false);
+    s.followSelection();
+    s.panel.tab = .look;
+    try std.testing.expectEqual(wardrobe.Part.fog_mist, s.look.slot);
+    try std.testing.expect(try e.tailor(s.look.slot, s.draft.fog_mist, .{ .slider = .{ .which = .red, .value = 33 } }));
+    try e.endGesture();
+    s.look.selectSlot(.fog_sealed);
+    s.previewFogDoors();
+    const gates = s.view.gates.constSlice();
+    try std.testing.expectEqual(@as(f32, 1), gates[0].fog.?.mist.warmth);
+    try std.testing.expectEqual(@as(f32, 0), gates[1].fog.?.mist.warmth);
+    try std.testing.expect(!gates[0].fog.?.mist.locked);
+    try std.testing.expect(try e.tailor(s.look.slot, s.draft.fog_sealed, .{ .slider = .{ .which = .red, .value = 77 } }));
+    try e.endGesture();
+    const text = try world.placementText(std.testing.allocator, e.map.at(id).?);
+    defer std.testing.allocator.free(text);
+    const loaded = try world.parsePlacementText(text, world.version);
+    const worn = loaded.tailoring.over(s.draft, .fog_door);
+    try std.testing.expectEqual(@as(u8, 33), worn.fog_mist.red);
+    try std.testing.expectEqual(@as(u8, 77), worn.fog_sealed.red);
+    _ = try e.undo();
+    try std.testing.expect(e.map.at(id).?.tailoring.of(.fog_sealed).empty());
+    try std.testing.expect(!e.map.at(id).?.tailoring.of(.fog_mist).empty());
+    s.panel.tab = .object;
+    s.previewFogDoors();
+    try std.testing.expectEqual(@as(f32, 0), gates[0].fog.?.mist.warmth);
+}
+
 test "saving only looks preserves the on-disk map, and discard restores the last map and name" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -190,9 +226,7 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
     defer session.deinit();
     const e = &session.editor;
     e.reset(try world.loadBundled(world.terrain_fixture), world.terrain_fixture);
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try @import("grove.zig").Mesh.generate(&e.map, session.draft.generators, &.{});
+    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, session.draft.generators, &.{}));
     defer renderer.grove.deinit();
     try session.view.adopt(e, &renderer, area);
     const id = e.map.placements.items[0].id;
@@ -253,9 +287,7 @@ test "F5 flushes a pending bake and Esc preserves the selected edit" {
     var session = Session{ .editor = editor.Editor.init(null) };
     defer session.deinit();
     const e = &session.editor;
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try @import("grove.zig").Mesh.generate(&e.map, .{}, &.{});
+    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, .{}, &.{}));
     defer renderer.grove.deinit();
     try session.view.adopt(e, &renderer, area);
     const id = try e.place(.{ .kind = .brazier, .x = 5, .z = 3 });
@@ -284,9 +316,7 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
     session.editor.select(id, false);
     const name = world.fixtureName("editor_cave");
     try session.editor.store.save(&.{ .climate = .cave, .floor_w = 16 }, name);
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try @import("grove.zig").Mesh.generate(source, .{}, &.{});
+    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(source, .{}, &.{}));
     defer renderer.grove.deinit();
     try session.view.adopt(&session.editor, &renderer, area);
     session.startPlaytest(&renderer, area);
@@ -369,7 +399,7 @@ pub const Session = struct {
     script: editor_script.Workspace = .{},
     view: editor_view.View = .{},
     look: editor_look.Look = .{},
-    // Look edits apply to this draft; the caller's saved looks are what looks.json holds.
+    // Draft edits leave saved looks in sync with looks.json.
     draft: Looks = .{},
     look_idle: f32 = 0,
     started: bool = false,
@@ -412,7 +442,6 @@ pub const Session = struct {
         try s.view.frame(&s.editor, renderer, s.draft, dt, area);
     }
 
-    // Keeps unsaved work open after a failed edit or draw, instead of letting the error end the game.
     pub fn survive(s: *Session, err: anyerror) bool {
         s.editor.cancelGesture() catch {};
         s.tool.drag = null;
@@ -447,10 +476,7 @@ pub const Session = struct {
     pub fn requestQuit(s: *Session, saved: Looks) !bool {
         try s.cancelInteraction();
         if (!s.unsaved(saved)) return true;
-        if (s.panel.prompt) |prompt| {
-            if (prompt == .unsaved and prompt.unsaved == .quit) return false;
-            if (prompt == .new and prompt.new.save_as != null and prompt.new.save_as.?.then == .quit) return false;
-        }
+        if (s.panel.askingToQuit()) return false;
         s.panel.openPrompt(.{ .unsaved = .quit });
         return false;
     }
@@ -498,7 +524,7 @@ pub const Session = struct {
     fn save(s: *Session, store: *looks_store.Store, saved: *Looks, request: editor_panel.Save) !bool {
         try s.editor.bankLooks();
         const looks_dirty = (request.then == null or request.then.?.includesLooks()) and !std.meta.eql(s.draft, saved.*);
-        // The map saves even when the looks can't, since each file has its own location.
+        // Save independently because the paths can fail separately.
         var looks_failed: ?anyerror = null;
         if (looks_dirty) {
             if (store.save(s.draft)) |_| saved.* = s.draft else |err| {
@@ -601,7 +627,7 @@ pub const Session = struct {
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
             if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area) or
-                (!g.atCrystal() and play_view.advanceModal(g, s.travel.map(&s.editor.map), frame, size, dt, true, s.character == null, area)))
+                play_view.advanceModal(g, s.travel.map(&s.editor.map), frame, size, dt, true, s.character == null, area))
             {
                 s.driver.pause(g);
                 return false;
@@ -611,14 +637,14 @@ pub const Session = struct {
                 _ = panel.applyWait(g, &s.playtest_phase, area);
                 if (closed) {
                     s.character = null;
-                } else if (!panel.page.isTome() and g.resting != null) {
+                } else if (panel.runsSeated(g)) {
                     s.travel.runSeated(&s.driver, g, s.playtest_phase, dt, &s.editor.map, area);
                 }
                 return false;
             }
             const tome = frame.menu.tome or frame.menu.help;
             if (g.atCrystal() or tome) {
-                s.character = if (g.atCrystal()) .{ .page = .crystal, .opacity = 1 } else .{ .page = .stats };
+                s.character = .open(if (g.atCrystal()) .crystal else .stats);
                 s.driver.pause(g);
                 return false;
             }
@@ -637,7 +663,6 @@ pub const Session = struct {
         }
         s.editor.fadeMessage(dt);
         const menu_input = frame.menu;
-        const before_draft = s.draft;
         const prompt_was_open = s.panel.prompt != null;
         const context = Context{ .renderer = renderer, .store = store, .saved = saved, .viewer = viewer };
         if (s.script.open and !prompt_was_open) {
@@ -658,10 +683,11 @@ pub const Session = struct {
             try s.editor.bankLooks();
         }
         const was_adjusting_water = s.panel.adjustingWater();
+        const before_draft: ?Looks = if (was_adjusting_water or s.look.isolated or menu_input.mouse_pressed) s.draft else null;
         const playtest_save_as = s.playtest != null and s.panel.prompt != null and s.panel.prompt.? == .new;
         const request = try s.panel.update(&s.editor, &s.look, &s.draft, frame, size, dt, area);
-        const look_changed = !std.meta.eql(before_draft, s.draft);
-        if (look_changed) s.editor.changeLooks(before_draft, s.draft);
+        const look_changed = before_draft != null and !std.meta.eql(before_draft.?, s.draft);
+        if (look_changed) s.editor.changeLooks(before_draft.?, s.draft);
         if (was_adjusting_water and !s.panel.adjustingWater()) try s.editor.bankLooks();
         if (try s.handle(request, context, area)) return true;
         if (playtest_save_as and request == .save and !s.editor.dirty and !s.quit) try s.endPlaytest(renderer, dt, area);
@@ -773,8 +799,10 @@ pub const Session = struct {
             else => .hidden,
         };
         if (!s.script.open) return .map;
-        if (s.script.edit != null or s.script.deletion != null) return .hidden;
-        return if (s.script.picker != null) .picker else .script;
+        return switch (s.script.modal() orelse return .script) {
+            .edit, .deletion => .hidden,
+            .picker => .picker,
+        };
     }
 
     pub fn draw(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, settings: *const retro.Settings, pad: bool, performance: bool, area: *arena.Arena) !void {
@@ -786,7 +814,7 @@ pub const Session = struct {
         const view = if (layer == .script or layer == .picker) hud.View.screen() else editor_ui.screen();
         var hover = tips.Hover{ .pointer = if (layer == .hidden) null else view.toView(s.tip_pointer.?) };
         var ignored = tips.Hover{};
-        // The panels draw even when the scene can't, so the map can still be saved.
+        // Keep Save accessible after scene errors.
         const scene = s.drawScene(renderer, viewer, settings, area);
         if (s.script.preview == null) {
             s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad, s.script.open, if (layer == .map) &hover else &ignored);
@@ -825,17 +853,24 @@ pub const Session = struct {
         const camera = cameraFor(g);
         const film = play_view.filmFor(g, settings);
         try renderer.draw(g, camera, s.playtest_phase, film, @floatCast(rl.getTime()), s.draft, area);
-        try hud.draw(font, g, s.playtest_phase, pad, camera, film, renderer.foeVisibility(), .playtest, performance, area, &renderer.menu_title);
-        if (s.character) |*panel| try panel.draw(font, g, pad, &renderer.passive_board, settings, @floatCast(rl.getTime()));
-        const active_map = s.travel.map(&s.editor.map);
-        if (s.character == null and s.panel.prompt == null) {
-            try dialogue.drawPlay(g, active_map, viewer, s.draft, font, pad, &renderer.menu_title);
+        if (s.panel.prompt != null) return;
+        if (s.character) |*panel| return panel.draw(font, g, pad, &renderer.passive_board, settings, @floatCast(rl.getTime()));
+        try hud.draw(font, g, s.playtest_phase, pad, camera, film, renderer.foeVisibility(), .playtest, performance, area, &renderer.death_title);
+        try dialogue.drawPlay(g, s.travel.map(&s.editor.map), viewer, s.draft, font, pad, &renderer.menu_title);
+    }
+
+    fn previewFogDoors(s: *Session) void {
+        const sealed = s.panel.tab == .look and s.look.model == .fog_door and s.look.slot == .fog_sealed;
+        for (s.view.gates.slice()) |*gate| {
+            const mist = gate.mist() orelse continue;
+            mist.warmth = if (sealed and s.editor.selected(gate.id)) 1 else 0;
         }
     }
 
     fn drawScene(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, settings: *const retro.Settings, area: *arena.Arena) !void {
         if (s.look.isolated) return viewer.draw(s.look.model, s.look.slot, s.look.orbit, s.draft, s.look.shoot_detail);
         const scene = if (renderer.scene) |*scene| scene else return;
+        s.previewFogDoors();
         try s.view.outlines.track(&s.editor, s.tool.hover, scene.bridges);
         try s.view.outlines.draft.track(&s.editor, &s.tool);
         scene.overlay = .{ .ctx = s, .draw = drawOverlays };

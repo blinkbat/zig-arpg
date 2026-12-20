@@ -108,7 +108,24 @@ pub const OccupiedLadders = std.StaticBitSet(terrain.max_ladders);
 pub const CutState = enum { sync, current };
 
 pub const PlacementCap = enum {
-    gates, braziers, ruins, trees, spawns, ramps, ladders, birds, schools, rats, items, chests, crystals, props, caves, bridges, locations, fireflies,
+    gates,
+    braziers,
+    ruins,
+    trees,
+    spawns,
+    ramps,
+    ladders,
+    birds,
+    schools,
+    rats,
+    items,
+    chests,
+    crystals,
+    props,
+    caves,
+    bridges,
+    locations,
+    fireflies,
 
     pub fn of(kind: world.Kind) ?PlacementCap {
         return switch (kind) {
@@ -165,6 +182,29 @@ pub const PlacementCap = enum {
     // The editor's placement ghost draws beside a full map.
     pub fn drawn(cap: PlacementCap) usize {
         return cap.limit() + 1;
+    }
+};
+
+pub const PlacementCensus = struct {
+    counts: std.EnumArray(PlacementCap, usize) = .initFill(0),
+    bodies: usize = 0,
+
+    pub fn of(map: *const world.World) PlacementCensus {
+        var c = PlacementCensus{};
+        for (map.placements.items) |*p| c.add(p.kind);
+        return c;
+    }
+
+    pub fn add(c: *PlacementCensus, kind: world.Kind) void {
+        const cap = PlacementCap.of(kind) orelse return;
+        c.counts.getPtr(cap).* += 1;
+        if (foeKind(kind)) |foe| c.bodies += foe.slotsNeeded();
+    }
+
+    pub fn full(c: *const PlacementCensus, kind: world.Kind) bool {
+        const cap = PlacementCap.of(kind) orelse return false;
+        const bodies = if (foeKind(kind)) |foe| c.bodies + foe.slotsNeeded() else 0;
+        return c.counts.get(cap) + 1 > cap.limit() or bodies > foes.slots;
     }
 };
 
@@ -334,7 +374,7 @@ pub const LocationLight = struct {
         if (box >= 1) return 0;
         const edge = if (light.path.len == 0) box else 1 - world.area_map.Polygon.interiorDepth(light.path.constSlice(), .{ x, z });
         const radius = std.math.lerp(edge, @max(edge, @sqrt(x * x + z * z)), light.roundness);
-        return weight * (1 - calc.ease(radius, 1 - @max(0.01, light.fade), 1));
+        return weight * (1 - calc.ease(radius, 1 - light.fade, 1));
     }
 
     pub fn of(p: world.Placement) ?LocationLight {
@@ -346,7 +386,7 @@ pub const LocationLight = struct {
             .path = p.path,
             .tint = world.light_tints[p.light_tint].rgb,
             .strength = @as(f32, @floatFromInt(p.light)) / 100,
-            .fade = @as(f32, @floatFromInt(p.light_fade)) / 100,
+            .fade = @as(f32, @floatFromInt(@max(1, p.light_fade))) / 100,
             .roundness = @as(f32, @floatFromInt(p.light_round)) / 100,
             .night = p.light_night != 0,
             .extends_sight = p.light_sight != 0,
@@ -369,8 +409,8 @@ pub const Layout = struct {
     rats: std.BoundedArray(world.Placement, PlacementCap.limit(.rats)) = .{},
     schools: std.BoundedArray(world.Placement, PlacementCap.limit(.schools)) = .{},
     fireflies: std.BoundedArray(FireflyGroup, PlacementCap.limit(.fireflies)) = .{},
-    location_lights: std.BoundedArray(LocationLight, max_locations) = .{},
-    weather_zones: std.BoundedArray(struct { region: world.Region, day: world.LocalWeather, night: world.LocalWeather }, max_locations) = .{},
+    location_lights: std.BoundedArray(LocationLight, PlacementCap.limit(.locations)) = .{},
+    weather_zones: std.BoundedArray(struct { region: world.Region, day: world.LocalWeather, night: world.LocalWeather }, PlacementCap.limit(.locations)) = .{},
     braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
     ruins: std.BoundedArray(Ruin, PlacementCap.limit(.ruins)) = .{},
     uneven_ruins: std.StaticBitSet(max_ruins) = .initEmpty(),
@@ -387,7 +427,7 @@ pub const Layout = struct {
     cuts: wardrobe.Cuts = .{},
     solids_front: f32 = -std.math.inf(f32),
     lowest_sight_block: f32 = std.math.inf(f32),
-    // Chests, crystals and props too low to hide anything follow these in `blocks`; they still stop bodies and blades.
+    // Later blocks stop bodies and blades but leave sight clear.
     opaque_blocks: usize = 0,
     first_solid_box: usize = 0,
     block_cells: buckets.Buckets(max_blocks) = .{},
@@ -395,7 +435,7 @@ pub const Layout = struct {
     brazier_cells: buckets.Buckets(max_braziers) = .{},
     ruin_cells: buckets.Buckets(max_ruins) = .{},
 
-    // A whole-struct literal copies every list's unused capacity, megabytes per editor refresh.
+    // A struct literal copies megabytes of unused capacity per editor refresh.
     fn reset(c: *Layout) void {
         inline for (std.meta.fields(Layout)) |field| {
             const slot = &@field(c, field.name);
@@ -444,6 +484,11 @@ pub const Layout = struct {
     fn restoreBridgeFalls(c: *Layout, falls: []const ?f32) bool {
         var changed = false;
         for (c.bridges.slice(), 0..) |*span, i| {
+            if (span.planks != null) {
+                span.planks.?.flex = 0;
+                span.planks.?.velocity = 0;
+                continue;
+            }
             const was_landed = span.landed();
             span.fall = if (span.usable and i < falls.len) falls[i] else null;
             span.rebound = 0;
@@ -497,7 +542,13 @@ pub const Layout = struct {
     }
 
     fn brazierRect(b: Brazier) buckets.Rect {
-        return .around(b.contact.x, b.contact.z, b.radius, b.radius);
+        const body = buckets.Rect.around(b.contact.x, b.contact.z, b.radius, b.radius);
+        return .{
+            .x0 = @min(body.x0, b.strike_bounds.x0),
+            .x1 = @max(body.x1, b.strike_bounds.x1),
+            .z0 = @min(body.z0, b.strike_bounds.z0),
+            .z1 = @max(body.z1, b.strike_bounds.z1),
+        };
     }
 
     fn ruinRect(ruin: Ruin) buckets.Rect {
@@ -647,11 +698,11 @@ pub const Arena = struct {
     trunk_reach: [max_trees]f32 = undefined,
     max_trunk_reach: f32 = 0,
     trunks_ready: bool = false,
-    // The recipes the trunk profiles follow; they outlive a load, which only invalidates the profiles.
+    // Loads invalidate profiles but retain their trunk recipes.
     trunk_recipes: Recipes = .{},
     navigation: nav.Navigation = .{},
     sight_sections: [visibility.SightSource.count]SightSection = @splat(.{}),
-    // The hero and the foes watching it look from different heights within one tick.
+    // Hero and foe eye heights differ within a tick.
     observer_spare: SightSection = .{},
     sight_uses: u64 = 0,
 
@@ -662,7 +713,6 @@ pub const Arena = struct {
         blocks: SightList = .{},
     };
 
-    // Only sources that look hold a list, sized to the loaded layout rather than the caps.
     const SightList = struct {
         buffer: []Block = &.{},
         len: usize = 0,
@@ -772,6 +822,11 @@ pub const Arena = struct {
         return self.loaded_layout.start_yaw;
     }
 
+    pub fn wadingAt(area: *const Arena, pos: V) ?terrain.Ground.Shallows {
+        const water = area.groundMap().shallowsAt(pos.x, pos.z) orelse return null;
+        return if (terrain.underSurface(pos, water.surface)) water else null;
+    }
+
     pub fn groundMap(self: *const Arena) *const terrain.Ground {
         return &self.grounds[self.current_ground];
     }
@@ -786,7 +841,11 @@ pub const Arena = struct {
 
     pub fn fellBridge(self: *Arena, i: usize) void {
         const span = &self.loaded_layout.bridges.slice()[i];
-        if (span.usable and span.fall == null) span.fall = 0;
+        if (span.usable and !span.landed() and span.fall == null) span.fall = 0;
+    }
+
+    pub fn bridgeFootfall(self: *Arena, at: V) void {
+        for (self.loaded_layout.bridges.slice()) |*span| span.footfall(at);
     }
 
     pub fn advanceBridges(self: *Arena, dt: f32) std.StaticBitSet(PlacementCap.limit(.bridges)) {
@@ -856,10 +915,7 @@ pub const Arena = struct {
         var moved = false;
         for (self.loaded_layout.gates.slice()) |*gate| {
             if (gate.mist()) |mist| mist.advance(dt);
-            const lift = gate.lift orelse continue;
-            if (lift == 1) continue;
-            gate.lift = @min(1, lift + dt / Gate.lift_time);
-            moved = true;
+            if (terrain.advanceProgress(&gate.lift, dt, Gate.lift_time) != .idle) moved = true;
         }
         if (moved) self.refreshLadders();
     }
@@ -916,7 +972,7 @@ pub const Arena = struct {
     pub const BoulderHold = enum { none, hold, escape };
 
     pub fn hasPendingBoulders(self: *const Arena) bool {
-        for (self.dropBoulders()) |*b| if (!b.landed()) return true;
+        for (self.dropBoulders()) |*b| if (b.mending or !b.landed()) return true;
         return false;
     }
 
@@ -983,20 +1039,37 @@ pub const Arena = struct {
     }
 
     pub fn advanceBoulders(self: *Arena, hero: ?V, dt: f32) std.StaticBitSet(max_props) {
-        return self.advanceBouldersWithClimbers(hero, .initEmpty(), dt);
+        return self.advanceBouldersWithClimbers(.{ .hero = hero }, dt);
     }
 
-    pub fn advanceBouldersWithClimbers(self: *Arena, hero: ?V, occupied: OccupiedLadders, dt: f32) std.StaticBitSet(max_props) {
-        var reserved_feet = std.BoundedArray(V, terrain.max_ladders){};
+    pub const Occupants = struct {
+        hero: ?V,
+        ladders: OccupiedLadders = .initEmpty(),
+        defer_mending: bool = false,
+    };
+
+    const LadderFeet = std.BoundedArray(V, terrain.max_ladders);
+
+    fn reservedFeet(self: *const Arena, occupied: OccupiedLadders) LadderFeet {
+        var reserved_feet = LadderFeet{};
         var climbs = occupied.iterator(.{});
         while (climbs.next()) |i| {
             if (self.climberFoot(i)) |foot| reserved_feet.appendAssumeCapacity(foot);
         }
+        return reserved_feet;
+    }
+
+    pub fn advanceBouldersWithClimbers(self: *Arena, occupied: Occupants, dt: f32) std.StaticBitSet(max_props) {
+        const reserved_feet = self.reservedFeet(occupied.ladders);
         var landings = std.StaticBitSet(max_props).initEmpty();
         var collision_changed = false;
         for (self.loaded_layout.drop_boulders.slice(), 0..) |*b, i| {
             b.weather(dt);
-            if (!b.advance(hero, reserved_feet.constSlice(), dt)) continue;
+            if (b.mending and !occupied.defer_mending and !b.landingBlocked(occupied.hero, reserved_feet.constSlice())) {
+                b.mend();
+                collision_changed = true;
+            }
+            if (!b.advance(occupied.hero, reserved_feet.constSlice(), dt)) continue;
             landings.set(i);
             collision_changed = collision_changed or b.solid;
         }
@@ -1020,16 +1093,25 @@ pub const Arena = struct {
         return self.crackBoulderFrom(i, .{});
     }
 
-    pub fn crackBoulderFrom(self: *Arena, i: usize, fitting: wardrobe.Fitting) arena_props.Breakage {
+    pub fn crackBoulderFrom(self: *Arena, i: usize, source: @import("lantern_hazards.zig").Source) arena_props.Breakage {
         const boulder = &self.loaded_layout.drop_boulders.slice()[i];
-        const breakage = boulder.crack(fitting);
+        const breakage = boulder.crack(source);
         if (breakage == .broke and boulder.solid) self.updateBoulderCollision();
         return breakage;
     }
 
-    pub fn mendBoulders(self: *Arena) bool {
+    pub fn mendBoulders(self: *Arena, encounter: ?struct { slot: usize, occupied: Occupants }) bool {
+        const feet = if (encounter) |current| self.reservedFeet(current.occupied.ladders) else LadderFeet{};
         var changed = false;
         for (self.loaded_layout.drop_boulders.slice()) |*b| {
+            if (b.cracks == 0) continue;
+            if (encounter) |current| {
+                if (b.crack_source.slot != current.slot) continue;
+                if (b.broken() and (current.occupied.defer_mending or b.landingBlocked(current.occupied.hero, feet.constSlice()))) {
+                    b.mending = true;
+                    continue;
+                }
+            }
             changed = changed or (b.solid and b.broken());
             b.mend();
         }
@@ -1176,7 +1258,7 @@ pub const Arena = struct {
         return null;
     }
 
-    // One table for play and the editor: each load and each edit keeps every worn cut in its slot.
+    // Play and editor must preserve slots for cuts still in use.
     pub fn cuts(self: *const Arena) *const wardrobe.Cuts {
         return &self.loaded_layout.cuts;
     }
@@ -1386,18 +1468,13 @@ pub const Arena = struct {
     }
 
     fn stageLayout(self: *Arena, w: *const world.World, ground: *const terrain.Ground, retained: *const wardrobe.Cuts, recipes: Recipes, cuts_state: CutState) !void {
-        var ladders: usize = 0;
-        var ramps: usize = 0;
-        var locations: usize = 0;
-        for (w.placements.items) |*p| switch (PlacementCap.of(p.kind) orelse continue) {
-            .ladders => ladders += 1,
-            .ramps => ramps += 1,
-            .locations => locations += 1,
-            else => {},
-        };
-        if (ladders > PlacementCap.limit(.ladders)) return error.TooManyLadders;
-        if (ramps > PlacementCap.limit(.ramps)) return error.TooManyRamps;
-        if (locations > PlacementCap.limit(.locations)) return error.TooManyLocations;
+        const census = PlacementCensus.of(w);
+        inline for (.{
+            .{ PlacementCap.ladders, error.TooManyLadders },
+            .{ PlacementCap.ramps, error.TooManyRamps },
+            .{ PlacementCap.locations, error.TooManyLocations },
+            .{ PlacementCap.caves, error.TooManyCaves },
+        }) |cap| if (census.counts.get(cap[0]) > cap[0].limit()) return cap[1];
         const next = self.staging;
         next.reset();
         next.floor = ground.floor();
@@ -1406,7 +1483,6 @@ pub const Arena = struct {
         next.cuts = retained.*;
         next.showers = w.climate == .showers;
         next.underground = w.climate == .cave;
-        var cave_count: usize = 0;
         const DropTrigger = struct { name: []const u8, placement: ?*const world.Placement, scripted: bool };
         var drop_triggers: std.BoundedArray(DropTrigger, max_props) = .{};
         if (cuts_state == .sync) try next.cuts.sync(w.placements.items);
@@ -1461,11 +1537,7 @@ pub const Arena = struct {
                     }
                 },
                 .bridges => next.bridges.append(bridge.Span.of(raw, ground, fitting)) catch return error.TooManyBridges,
-                .caves => {
-                    cave_count += 1;
-                    if (cave_count > PlacementCap.limit(.caves)) return error.TooManyCaves;
-                    if (cave.site(raw, ground)) |at| next.caves.appendAssumeCapacity(fitted(at, fitting));
-                },
+                .caves => if (cave.site(raw, ground)) |at| next.caves.appendAssumeCapacity(fitted(at, fitting)),
                 .locations => {
                     if (LocationLight.of(p)) |light| next.location_lights.appendAssumeCapacity(light);
                     if (p.weather != .map or p.night_weather != .map) next.weather_zones.appendAssumeCapacity(.{ .region = p.region(), .day = p.weather, .night = p.night_weather });
@@ -1473,7 +1545,7 @@ pub const Arena = struct {
                 .ramps, .ladders => {},
             }
         }
-        if (spawnSlotsNeeded(next.spawns.constSlice()) > foes.slots) return error.TooManySpawns;
+        if (census.bodies > foes.slots) return error.TooManySpawns;
         for (next.gates.constSlice()) |gate| {
             next.blocks.appendSlice(gate.pillars().constSlice()) catch return error.TooManyBlocks;
             next.lowest_sight_block = @min(next.lowest_sight_block, floor_y + gate.y);
@@ -1537,7 +1609,7 @@ pub const Arena = struct {
                 node.p.y += t.lift;
                 top.* = @max(top.*, node.p.y);
             }
-            // The octagon's faces include both axes, so its half-width bounds it along x and z.
+            // Axis-aligned faces bound the octagon by its half-width on X and Z.
             reach.* = @max(box.w, box.d) + touch_eps;
             self.max_trunk_reach = @max(self.max_trunk_reach, reach.*);
         }
@@ -1768,7 +1840,9 @@ pub const Arena = struct {
             for (ruin.fabric.stones[0..ruin.fabric.count]) |stone| if (hitsStone(la, lb, stone)) return false;
         }
         const strike = terrain.Rect.spanning(a, b);
-        for (self.loaded_layout.braziers.constSlice()) |*brazier| {
+        var fires = Layout.nearIn(&layout.brazier_cells, layout.braziers.len, a, b, 0);
+        while (fires.next()) |i_fire| {
+            const brazier = &layout.braziers.constSlice()[i_fire];
             if (!strike.overlaps(brazier.strike_bounds)) continue;
             const start = brazier.local(a);
             const end = brazier.local(b);
@@ -1899,7 +1973,7 @@ fn treeContact(p: V, tree: Tree, radius: f32) V {
     const r = tree.footRadius();
     if (@abs(p.x - tree.x) >= r + radius or @abs(p.z - tree.z) >= r + radius) return p;
     var foot: [wood.rim.len]terrain.Point = undefined;
-    // `polygonContact` takes clockwise points; the rim runs anticlockwise, and its first edge still comes first.
+    // Reverse the rim for polygonContact's clockwise winding, preserving its first edge.
     for (&foot, 0..) |*q, i| {
         const corner = tree.rimPoint(wood.rim.len - i);
         q.* = .{ corner.x, corner.z };
@@ -1945,6 +2019,8 @@ fn avoidProps(c: *const Layout, ground: *const terrain.Ground, point: V, from: V
     var p = point;
     var corrected = false;
     for (c.bridges.constSlice()) |span| {
+        if (span.blocksHead(v(p.x, from.y, p.z), radius)) return null;
+        span.slideAlongRail(from, &p, radius);
         if (span.landed()) continue;
         const center = span.trunkCenter();
         if (terrain.pushFrom(&p.x, &p.z, center.x, center.z, radius + span.half_width)) corrected = true;
@@ -1964,7 +2040,7 @@ fn avoidProps(c: *const Layout, ground: *const terrain.Ground, point: V, from: V
             braziers.skipBelow(i + 1);
         }
     }
-    // Each push moves the body, so the bodies still ahead are found again around where it now stands.
+    // Requery after each push because the body's neighbors can change.
     var trees = c.treesNear(p, p, radius);
     while (trees.next()) |i| {
         if (arena_bits.isSet(&c.buried_trunks.masks, i)) continue;
@@ -2027,7 +2103,7 @@ fn nearestWhere(c: *const Layout, ground: *const terrain.Ground, target: V, cont
     const bounds = terrain.Window.floor(floor.hx, floor.hz);
     var radius: f32 = 4 * terrain.cell;
     while (true) : (radius *= 2) {
-        const nearby = terrain.Window.around(target.x, target.z, radius, radius).clip(bounds);
+        const nearby = if (std.math.isInf(radius)) bounds else terrain.Window.around(target.x, target.z, radius, radius).clip(bounds);
         const full = std.meta.eql(nearby, bounds);
         const limit = if (full) std.math.inf(f32) else radius * radius;
         if (nearestInWindow(c, ground, target, nearby, limit, context, allow)) |p| return p;
@@ -2044,11 +2120,11 @@ fn nearestInWindow(c: *const Layout, ground: *const terrain.Ground, target: V, w
         const d = distSquaredXZ(v(x, 0, z), target);
         if (d >= distance) continue;
         var pos = v(x, ground.rise(x, z), z);
-        if (allow) |accept| {
+        if (allow != null) {
             if (bridgeSupport(c, pos, target.y)) |deck| pos.y = @max(pos.y, deck);
-            if (!accept(context, pos)) continue;
         }
         if (!fitsIn(c, ground, pos, actor_radius, null)) continue;
+        if (allow) |accept| if (!accept(context, pos)) continue;
         best = pos;
         distance = d;
     }
@@ -2065,6 +2141,7 @@ fn clearExceptPassage(c: *const Layout, ground: *const terrain.Ground, p: V, dec
     const feet = deck orelse p.y;
     if (pushFromOverhead(c, &at, feet, radius - touch_eps, passage)) return false;
     for (c.bridges.constSlice()) |span| {
+        if (span.blocksHead(p, radius - touch_eps)) return false;
         if (span.landed()) continue;
         const limit = radius + span.half_width - touch_eps;
         if (distSquaredXZ(p, span.trunkCenter()) < limit * limit) return false;
@@ -2080,7 +2157,10 @@ fn startIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?V {
     if (c.walkable().contains(target.x, target.z)) {
         if (bridgeSupport(c, target, target.y)) |deck| {
             const p = v(target.x, deck, target.z);
-            if (@abs(deck - target.y) <= touch_eps and
+            const tolerance = for (c.bridges.constSlice()) |span| {
+                if (span.planks != null and span.support(p.x, p.z, target.y) == deck) break bridge.max_flex + touch_eps;
+            } else touch_eps;
+            if (@abs(deck - target.y) <= tolerance and
                 ground.clearsAboveWithRadius(p.x, p.z, p.y, actor_radius) and
                 clearOfPropsAbove(c, ground, p, deck, actor_radius)) return p;
         }
@@ -2100,7 +2180,6 @@ fn displaced(a: V, b: V) bool {
 }
 
 fn moveStep(c: *const Layout, ground: *const terrain.Ground, from: V, next: V, radius: f32) V {
-    // Where the drop below is blocked, the body still slides along the edge.
     if (settledStep(c, ground, from, next, radius)) |settled| return settled;
     const reach = distXZ(from, next) + touch_eps;
     for ([_]V{ v(next.x, next.y, from.z), v(from.x, next.y, next.z) }) |along| {
@@ -2263,6 +2342,26 @@ const blocked_sight: f32 = 0;
 
 fn bridgeContact(a: V, b: V, pose: bridge.Pose, radius: f32) ?Interval {
     var t = Interval{};
+    if (pose.span.planks != null) {
+        const s = pose.span;
+        if (!s.usable) return null;
+        const from = s.local(a.x, a.z);
+        const to = s.local(b.x, b.z);
+        if (!t.slab(from.x, to.x, -s.half_width - radius, s.half_width + radius)) return null;
+        var hit: ?Interval = null;
+        for (0..s.pieces()) |i| {
+            const lo, const hi = s.section(i) orelse continue;
+            var piece = t;
+            if (!piece.slab(from.y, to.y, lo * s.run - radius, hi * s.run + radius)) continue;
+            const line = s.deckLine(lo, hi);
+            const grade = line.grade;
+            const y = line.intercept;
+            const pad = @abs(grade) * radius;
+            if (!piece.slab(a.y - y - grade * from.y, b.y - y - grade * to.y, -bridge.plank_depth - pad, pad)) continue;
+            if (hit == null or piece.high > hit.?.high) hit = piece;
+        }
+        return hit;
+    }
     const la = pose.local(a);
     const lb = pose.local(b);
     const axial_pad = radius * lengthXZ(pose.axis);
@@ -2354,6 +2453,25 @@ fn nearSomething(random: std.Random, scene: *const Arena) V {
     return v(x, scene.rise(x, z), z);
 }
 
+test "a strike across a wall torch shaft finds it outside the flame's bucket" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .wall_torch, .x = 0, .z = buckets.cell - 0.205 });
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const layout = scene.loaded_layout;
+    const torch = layout.braziers.constSlice()[0];
+    try std.testing.expect(torch.contact.z - torch.radius > buckets.cell);
+    layout.brazier_cells.build(layout.braziers.constSlice(), Layout.brazierRect);
+    try std.testing.expect(layout.brazier_cells.built);
+    const a = v(-0.3, 0.84, buckets.cell - 0.03);
+    const b = v(0.3, a.y, a.z);
+    try std.testing.expect(!scene.clearStrike(a, b));
+    layout.brazier_cells.built = false;
+    try std.testing.expect(!scene.clearStrike(a, b));
+}
+
 test "bucketed collision answers match a full scan on flat and rough maps" {
     for ([_][]const u8{ world.fixture_map, world.cliffs_fixture }) |name| {
         var map = try world.loadBundled(name);
@@ -2429,6 +2547,54 @@ test "descending strikes stop at a flat floor as they do on a level patch of rou
         try std.testing.expect(!scene.clearStrike(start, below));
         try std.testing.expect(!scene.clearStrike(below, start));
     }
+}
+
+test "plank bridge rails block side entry while both ends stay open" {
+    var map = try world.parse(
+        \\version: 9
+        \\at: wood_bridge 0 0 0 w=8 d=2
+    );
+    defer map.deinit();
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    for ([_]f32{ -1, 1 }) |side| {
+        const edge = scene.move(v(side * 1.5, 0, 0), v(0, 0, 1));
+        try std.testing.expectApproxEqAbs(side * (1 + actor_radius), edge.x, 0.001);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), edge.z, 0.001);
+        const end = scene.move(v(0, 0, side * 5), v(0, 0, side * 3));
+        try std.testing.expectApproxEqAbs(side * 3, end.z, 0.001);
+        const corner = scene.move(v(1.1, 0, side * 4.01), v(0.99, 0, side * 3.97));
+        try std.testing.expect(corner.x > 1);
+        const open = scene.move(v(1.01, 0, side * 4.1), v(0.9, 0, side * 3.99));
+        try std.testing.expect(open.x < 1 and @abs(open.z) < 4);
+        const through_end = v(0.95, 0, side * 4.01);
+        const through_side = v(1.05, 0, side * 3.95);
+        try std.testing.expect(scene.move(through_end, through_side).x < 1);
+        try std.testing.expect(scene.move(through_side, through_end).x > 1);
+    }
+}
+
+test "plank bridge rails, strikes and returning footsteps respect the upper and lower routes" {
+    var map = try world.loadBundled(world.fixtureName("plank_bridges"));
+    defer map.deinit();
+    const scene = try Arena.create();
+    defer scene.destroy();
+    try scene.load(&map);
+    const s = scene.bridges()[0];
+    const at = s.deck(0, 0.5);
+    const edge = scene.move(at, s.deck(2, 0.5));
+    try std.testing.expectApproxEqAbs(s.half_width - actor_radius, s.local(edge.x, edge.z).x, 0.001);
+    const low = scene.grounded(at);
+    try std.testing.expect(scene.clearStrike(low.add(v(0, 1, -2)), low.add(v(0, 1, 2))));
+    try std.testing.expect(!scene.clearStrike(at.add(v(0, 1, 0)), low.add(v(0, 1, 0))));
+    scene.bridgeFootfall(at);
+    _ = scene.advanceBridges(0.1);
+    const saved = scene.walkingPoint(at);
+    try std.testing.expect(saved.y < at.y);
+    scene.restoreBridgeFalls(&.{});
+    try std.testing.expectEqual(at, scene.playtestStart(saved).?);
+    try std.testing.expectEqual(low, scene.playtestStart(low).?);
 }
 
 test "standing and landed bridges obstruct strikes and flight through the trunk" {
@@ -2731,7 +2897,7 @@ test "a landed boulder closes a ladder and a climber returns to its clear end" {
     try std.testing.expect(!area.climbStep(&climb, &pos, &face, 0.1));
     var occupied = OccupiedLadders.initEmpty();
     occupied.set(climb.ladder);
-    const landings = area.advanceBouldersWithClimbers(v(-3, 0, 0), occupied, DropBoulder.fall_time);
+    const landings = area.advanceBouldersWithClimbers(.{ .hero = v(-3, 0, 0), .ladders = occupied }, DropBoulder.fall_time);
     try std.testing.expect(area.hasPendingBoulders());
     try std.testing.expect(landings.isSet(0) and !landings.isSet(1));
     try std.testing.expect(area.ladderStart(from, heading) == null);

@@ -36,6 +36,7 @@ pub const Pose = struct {
     stride: f32 = 0,
     pace: f32 = 0,
     retract: f32 = 0,
+    sleep: f32 = 0,
     shot: paper.Strike = .idle,
     pitch: f32 = 0,
     clock: f32 = 0,
@@ -98,6 +99,7 @@ pub const Pose = struct {
             .turn = calc.Rotation.of(calc.yawOf(p.face)),
             .sink = std.math.lerp(1, 0.045, calc.ease(p.slain orelse 0, 0.18, settle_time)),
             .retract = p.retract,
+            .sleep = p.sleep,
         };
     }
 };
@@ -146,6 +148,7 @@ const Map = struct {
     turn: calc.Rotation,
     sink: f32,
     retract: f32 = 0,
+    sleep: f32 = 0,
     shell: ?ShellMotion = null,
     shard: ?Shard = null,
     pub const rod_sides = 5;
@@ -155,7 +158,7 @@ const Map = struct {
             const posed = shell_motion.point(a);
             break :blk if (m.shard) |shard| shard.point(posed) else v(posed.x, @max(shell_floor, posed.y), posed.z);
         } else blk: {
-            const tuck = v(0, 0.26, -0.34).add(a.subtract(v(0, 0.2, -0.34)).scale(0.33));
+            const tuck = v(0, 0.26 + 0.32 * m.sleep, -0.34).add(a.subtract(v(0, 0.2, -0.34)).scale(0.33 - 0.16 * m.sleep));
             const body = a.lerp(tuck, m.retract);
             break :blk v(body.x, body.y * m.sink, body.z);
         };

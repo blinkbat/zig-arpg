@@ -1,11 +1,9 @@
-uniform float sceneryTime;
 uniform float breeze;
 uniform int treadCount;
 uniform vec4 treadArea;
 // Each tread is a path and then its height, reach and press at either end.
 uniform vec4 treads[2 * maxTreads];
 
-// Turns a plant about its own root, so it lies over without stretching. A tread drags it along and parts it to the sides.
 vec4 treadBendAt(vec3 stem, vec3 root) {
     vec2 push = vec2(0.0);
     float press = 0.0;
@@ -33,7 +31,7 @@ vec4 treadBendAt(vec3 stem, vec3 root) {
     return vec4(toward.x * over, up - stem.y, toward.y * over, press);
 }
 
-// `arm` is how far the point stands from whatever holds it still, and `stem` where it stands from the root it lies down around, if any. The same point, arm and stem always move alike, so shared edges stay closed.
+// arm measures distance from the support, stem the root offset. Shared edges require identical motion for matching inputs.
 vec3 foliageOffset(vec3 at, float arm, vec3 stem) {
     if (arm <= 0.0) return vec3(0.0);
     vec3 root = at - stem;

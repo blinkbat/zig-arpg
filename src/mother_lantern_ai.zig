@@ -24,7 +24,7 @@ pub const wake_range: f32 = 11;
 pub const first_flash: f32 = 6.5;
 const opening_pause: f32 = 1;
 const pause_range = [2]f32{ 0.3, 0.8 };
-const turn_rate: f32 = 1.6;
+pub const turn_rate: f32 = 1.6;
 const idle_turn_rate: f32 = 0.4;
 const claw_radius: f32 = 0.22;
 pub const stab_radius: f32 = 0.7;
@@ -47,7 +47,6 @@ pub const Outcome = struct {
     spit: ?V = null,
     brood: u8 = 0,
     threads: bool = false,
-    // She gave up the fight and healed.
     quit: bool = false,
 };
 
@@ -85,7 +84,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
     var out = Outcome{};
     if (m.interrupted(f)) |move| {
         if (move == .flash) m.can_chain_flash = false;
-        const wait = f.lanternWait(move);
+        const wait = f.wait(Move, move);
         wait.* = @max(wait.*, interrupted_wait * m.blow(move).cooldown);
     }
     if (m.brood_due) |*due| {
@@ -165,7 +164,9 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
             }
         },
         .spit => if (f.timer == 0 and !combat.acrossMist(f.pos, prey.pos, area)) {
-            out.spit = m.world(f, m.rig.mouth());
+            var pose = f.lanternPose();
+            pose.look.recipe = area.trunkRecipes().mother_lantern;
+            out.spit = pose.mouth();
         },
         .brood => if (f.timer == 0) {
             out.brood = broodRoom(f, peers, m.wave().call);
@@ -192,8 +193,8 @@ fn wake(f: *Foe, hero: V, area: *arena.Arena) void {
     f.state = .chase;
     f.outside_time = 0;
     m.pause = opening_pause;
-    f.lanternWait(Move.flash).* = first_flash;
-    f.lanternWait(Move.brood).* = first_brood;
+    f.wait(Move, .flash).* = first_flash;
+    f.wait(Move, .brood).* = first_brood;
 }
 
 fn turn(f: *Foe, hero: V) void {
@@ -209,54 +210,53 @@ fn pursue(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random: s
     turn(f, hero);
     countDown(&m.pause);
     if (m.pause > 0 or combat.acrossMist(f.pos, hero, area)) return;
-    const move: Move = if (!m.fury and 2 * @as(u16, f.hp) <= f.max_hp) .rouse else choose(f, prey, distance, peers, area, random) orelse return;
+    const move: Move = if (!m.fury and f.atHalfHealth()) .rouse else choose(f, prey, distance, peers, area, random) orelse return;
     if (move == .rouse) enrage(f, m);
     m.last = move;
     m.second = false;
     m.claw = if (m.local(f, hero).x < 0) -1 else 1;
     m.mark = markAhead(f, move, hero);
-    f.windUpLantern(if (move == .snap and random.float(f32) < jab_chance) .jab else move);
+    f.windUpMove(Move, if (move == .snap and random.float(f32) < jab_chance) .jab else move);
 }
 
-// The other claw follows the first jab.
 pub fn follows(f: *Foe, hero: V) bool {
     const m = &f.lantern_motion.?;
     if (f.state != .windup or f.lanternMove() != .jab or m.second) return false;
     m.second = true;
     m.claw = -m.claw;
     m.mark = markAhead(f, .jab, hero);
-    f.windUpLantern(Move.jab);
+    f.windUpMove(Move, .jab);
     return true;
 }
 
-// Set as the heave begins, so a stun that stops it does not bring it back.
+// Set at heave start so interruption cannot retrigger it.
 fn enrage(f: *Foe, m: *Lantern) void {
     m.fury = true;
     m.can_chain_flash = false;
-    const flash = f.lanternWait(Move.flash);
+    const flash = f.wait(Move, .flash);
     flash.* = std.math.clamp(flash.*, rouse_flash_delay, m.blow(.flash).cooldown);
-    f.lanternWait(Move.threads).* = first_threads;
+    f.wait(Move, .threads).* = first_threads;
 }
 
 fn choose(f: *const Foe, prey: Prey, distance: f32, peers: []const Foe, area: *arena.Arena, random: std.Random) ?Move {
     const hero = prey.pos;
     const m = &f.lantern_motion.?;
     const chain = m.can_chain_flash and distance > wake_range and distance <= foe_ai.leash_radius;
-    if (prey.silk == .clear and (f.lanternReady(.flash) or chain)) return .flash;
+    if (prey.silk == .clear and (f.ready(Move, .flash) or chain)) return .flash;
     const facing = calc.dotXZ(f.face, calc.faceToward(f.pos, hero, f.face));
     const spit = Lantern.blows.get(.spit);
-    if (prey.silk == .held and f.lanternReady(.spit) and distance <= spit.trigger and
+    if (prey.silk == .held and f.ready(Move, .spit) and distance <= spit.trigger and
         faces(facing, .spit) and seesHero(f, hero, area)) return .spit;
     var specials = std.BoundedArray(Move, 2){};
-    if (m.fury and f.lanternReady(.threads) and prey.silk == .clear) specials.appendAssumeCapacity(.threads);
-    if (f.lanternReady(.brood) and finishesBeforeFlash(f, .brood) and broodRoom(f, peers, m.wave().call) > 0) specials.appendAssumeCapacity(.brood);
+    if (m.fury and f.ready(Move, .threads) and prey.silk == .clear) specials.appendAssumeCapacity(.threads);
+    if (f.ready(Move, .brood) and finishesBeforeFlash(f, .brood) and broodRoom(f, peers, m.wave().call) > 0) specials.appendAssumeCapacity(.brood);
     if (pick(&specials, m.last, random)) |move| return move;
     var options = std.BoundedArray(Move, std.enums.values(Move).len){};
     for (std.enums.values(Move)) |move| {
         if (!lantern.timings.get(move).regular) continue;
         const blow = Lantern.blows.get(move);
         if (move == .spit and !seesHero(f, hero, area)) continue;
-        if (f.lanternReady(move) and distance >= blow.near and distance <= blow.trigger and faces(facing, move)) options.appendAssumeCapacity(move);
+        if (f.ready(Move, move) and distance >= blow.near and distance <= blow.trigger and faces(facing, move)) options.appendAssumeCapacity(move);
     }
     if (m.close_time >= close_delay and options.len > 1) {
         if (std.mem.indexOfScalar(Move, options.constSlice(), .snap)) |i| {
@@ -280,7 +280,7 @@ fn pick(options: anytype, last: ?Move, random: std.Random) ?Move {
 
 fn finishesBeforeFlash(f: *const Foe, move: Move) bool {
     const blow = f.lantern_motion.?.blow(move);
-    return f.lanternRecharge(.flash) > blow.tell + blow.recover;
+    return f.wait(Move, .flash).* > blow.tell + blow.recover;
 }
 
 fn markAhead(f: *const Foe, move: Move, hero: V) V {
@@ -290,7 +290,7 @@ fn markAhead(f: *const Foe, move: Move, hero: V) V {
     return v(at.x, f.pos.y, at.z);
 }
 
-// Sweeps the claw between two ticks, because in its fast part one tick carries it clean over the hero.
+// Sweep between ticks. A fast claw can cross the hero in one tick.
 fn clawCrosses(f: *const Foe, before: *const lantern.Rig, prey: Prey) bool {
     const m = &f.lantern_motion.?;
     if (distXZ(f.pos, prey.pos) > f.attack().reach + prey.radius) return false;
@@ -303,19 +303,11 @@ fn clawCrosses(f: *const Foe, before: *const lantern.Rig, prey: Prey) bool {
         const t = std.math.lerp(-1.0, 1.0, @as(f32, @floatFromInt(i)) / (samples - 1));
         const from = m.world(f, previous.reachAlong(t));
         const to = m.world(f, current.reachAlong(t));
-        if (clawTouches(from, to, prey)) return true;
-        if (last) |near| if (clawTouches(near, to, prey)) return true;
+        if (prey.touchedBy(from, to, claw_radius)) return true;
+        if (last) |near| if (prey.touchedBy(near, to, claw_radius)) return true;
         last = to;
     }
     return false;
-}
-
-fn clawTouches(from: V, to: V, prey: Prey) bool {
-    var height = arena.Interval{};
-    if (!height.slab(from.y, to.y, prey.pos.y - claw_radius, prey.pos.y + combat.hero_height + claw_radius)) return false;
-    const closest = calc.closestPointXZ(from, to, prey.pos, height.low, height.high);
-    const reach = claw_radius + prey.radius;
-    return calc.distSquaredXZ(closest, prey.pos) <= reach * reach;
 }
 
 fn landing(f: *const Foe, m: *const Lantern, hero: V, area: *arena.Arena) f32 {
@@ -335,4 +327,44 @@ pub fn clearLanding(f: *const Foe, m: *const Lantern, lay: f32, hero: V, area: *
         if (distXZ(at, hero) < bulb.radius + arena.actor_radius) return false;
     }
     return true;
+}
+
+test "Mother Lantern's feet hold the ground as she turns, step one neighbour at a time and land when she stops" {
+    const Gait = lantern.Gait;
+    var gait: Gait = .{};
+    var facing: f32 = 0;
+    var swing_ticks: [gait.feet.len]usize = @splat(0);
+    var shortest_swing: usize = std.math.maxInt(usize);
+    var swings: usize = 0;
+    var widest: f32 = 0;
+    var fastest: f32 = 0;
+    const turning = time.ticksOf(std.math.tau / turn_rate);
+    for (0..turning + time.ticksOf(1)) |n| {
+        const before = gait;
+        const rate: f32 = if (n < turning / 2) turn_rate else if (n < turning) -turn_rate else 0;
+        facing = calc.wrapAngle(facing + rate * tick);
+        gait.advance(facing, tick);
+        const moved = calc.wrapAngle(facing - before.turn);
+        for (before.feet, gait.feet, 0..) |was, foot, i| {
+            const ground_step = @abs(foot.offset + moved - was.offset);
+            fastest = @max(fastest, ground_step / tick);
+            widest = @max(widest, @abs(foot.offset));
+            if (was.swing == null and foot.swing == null) try std.testing.expectApproxEqAbs(was.offset - moved, foot.offset, 1e-5);
+            if (foot.swing != null) {
+                if (was.swing == null) swings += 1;
+                swing_ticks[i] += 1;
+                if (i > 0 and was.swing == null) if (gait.feet[i - 1].swing) |t| try std.testing.expect(t >= 0.5);
+            } else if (was.swing != null) {
+                shortest_swing = @min(shortest_swing, swing_ticks[i] + 1);
+                swing_ticks[i] = 0;
+            }
+        }
+    }
+    for (gait.feet) |foot| {
+        try std.testing.expect(foot.swing == null);
+        try std.testing.expect(@abs(foot.offset) <= Gait.reach + turn_rate * Gait.swing_time);
+    }
+    try std.testing.expect(swings >= 2 * gait.feet.len);
+    try std.testing.expect(@as(f32, @floatFromInt(shortest_swing)) * tick >= Gait.swing_time - tick);
+    std.debug.print("lantern gait: {d} steps, shortest {d:.3} s, widest offset {d:.3} rad, fastest foot {d:.2} rad/s\n", .{ swings, @as(f32, @floatFromInt(shortest_swing)) * tick, widest, fastest });
 }

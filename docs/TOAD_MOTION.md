@@ -1,6 +1,6 @@
 # How the Great Twinned Toad moves
 
-**Both feet leave together. Both hands catch him first.** From across the clearing, the fastest way to tell that he has jumped is to look at his webbed feet. They go from pointing at the hero to trailing behind his rump. His hands make the opposite trip.
+**Both feet leave together. Both hands catch him first.** At play zoom the webbed feet go from pointing at the hero to trailing the hips. The hands make the opposite trip.
 
 [Character and encounter](GREAT_TWINNED_TOAD.md) · [Original sketch](../concept-art/great-twinned-toad.png) · [Practice clearing](../worlds/test_great_twinned_toad.world)
 
@@ -8,7 +8,7 @@
 
 ![Great Twinned Toad in profile, in three rows of two frames. The legs unfold behind him, tuck beside his belly, then settle after his hands.](../concept-art/great-twinned-toad-motion.png)
 
-Read each row left to right. The camera follows the body to keep the limbs in view. For a side-by-side check, open the [real toad sequence](https://www.preprints.org/frontend/picture/ms_xml/manuscript/e6f4e883ec96610fcf129a43f62c8dbe/preprints-167608-g004.png). The two sequences start at different points in the jump. Count the photographs from the left in either row.
+Read left to right across each row. The camera follows the body. Count the [photographs](https://www.preprints.org/frontend/picture/ms_xml/manuscript/e6f4e883ec96610fcf129a43f62c8dbe/preprints-167608-g004.png) from the left in either row.
 
 | Frame | What moves | What to look for |
 | --- | --- | --- |
@@ -19,19 +19,19 @@ Read each row left to right. The camera follows the body to keep the limbs in vi
 | 5 · Catch | His hands take the impact. The elbows give and his chest flattens. | Look for the raised heels beside the belly while the fingers spread on the ground. |
 | 6 · Settle | The rear webbing spreads on the ground and the belly rebounds. | The heads rock separately as he gets his weight back under him. |
 
-**Compare the silhouettes.** Match game frames 1–3 to photographs 4–6 for takeoff. Then match game frames 4–6 to photographs 1–3 for the catch. The real toads stretch out almost straight at toe-off. The Twinned Toad keeps more bend in his knees and heels to carry the weight of his broad belly.
+Compare frames 1–3 with photos 4–6 for takeoff and frames 4–6 with photos 1–3 for the catch. Real toads straighten almost fully at toe-off. Bent knees and heels give the Twinned Toad's belly weight.
 
 ## What changes between moves
 
-**Turning.** Before a bound or on the way home, he turns in place with short alternating steps. One webbed foot and the opposite hand lift together while the other pair holds the ground. The steps settle as he lines up or crouches to jump.
+**Turning.** Before a bound or on the return home, one foot lifts with the opposite hand while the other pair holds. Short alternating steps settle as he lines up or crouches.
 
-**Chase.** A short push carries him through a low bound. His feet sweep back close together and tuck in early. The knees come forward as the hands reach down. Watch the hand plant just before the webbed feet come down.
+**Chase.** A short push starts a low bound. Feet sweep back together and tuck early. Knees come forward as hands reach down and plant just before the feet.
 
 ![A pursuit bound at play zoom. The webbed feet point forward at the start, trail the hips in the middle and fold forward at the catch.](../concept-art/great-twinned-toad-bound.png)
 
-**Dive.** The longer push and high arc give the player time to see the legs unfold. On the first leap he picks his landing point before the peak. He keeps traveling toward that spot as his feet gather. On the faster second leap he aims afresh and commits during the hang. Each landing can hit once. The rebound is harmless.
+**Dive.** The long push and high arc expose the unfolding legs. The first leap commits before the peak, the faster second leap during the hang after aiming again. Each landing hits once. Rebound is harmless.
 
-**Twin lash.** The wide rear feet anchor him. His chest draws back as the mouths open, then surges forward. One head gets a tighter aim on each attack. Each keeps its own error as it follows the hero up to the snap. From half health the extended tongues wriggle and can steer a little again. The snap and wriggle share one hit. The tongues ripple on the harmless return and briefly bunch at the lips.
+**Twin lash.** Wide feet anchor the chest as it draws back and surges forward. The heads track with different offsets until the snap. From half health the extended tongues wriggle and steer again, sharing one hit with the snap. They ripple and bunch at the lips on the harmless return.
 
 ## References to keep beside the rig
 

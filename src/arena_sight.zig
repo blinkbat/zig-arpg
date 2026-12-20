@@ -55,10 +55,25 @@ pub const SightBlocks = struct {
         s.include(@intCast(index / word_bits));
     }
 
-    fn overlap(a: *const SightBlocks, b: *const SightBlocks) ?Range {
-        const first = @max(a.first, b.first);
-        const end = @min(a.end, b.end);
-        return if (first < end) .{ .first = first, .end = end } else null;
+    pub const View = struct {
+        masks: []const u64,
+        first: Word,
+
+        fn overlap(a: View, b: View) ?Range {
+            const first = @max(a.first, b.first);
+            const end = @min(a.masks.len, b.masks.len);
+            return if (first < end) .{ .first = first, .end = @intCast(end) } else null;
+        }
+    };
+
+    pub fn view(s: *const SightBlocks) View {
+        return .{ .masks = s.masks[0..s.end], .first = s.first };
+    }
+
+    pub fn copyTo(s: *const SightBlocks, storage: []u64) View {
+        const used = storage[0..s.end];
+        @memcpy(used, s.masks[0..s.end]);
+        return .{ .masks = used, .first = s.first };
     }
 };
 
@@ -253,6 +268,10 @@ pub const EyeSection = struct {
     trunk_tops: []const f32,
     layout: ?*const arena.Layout = null,
 
+    pub fn maskWords(self: EyeSection) usize {
+        return Bits.wordsFor(self.blocks.len + self.trees.len);
+    }
+
     pub fn sightBlocks(self: EyeSection, comptime axis: arena.terrain.Axis, from: f32, to: f32) SightBlocks {
         const half = (to - from) * 0.5;
         const midpoint = from + half;
@@ -279,7 +298,7 @@ pub const EyeSection = struct {
         const x = self.sightBlocks(.x, @min(from.x, low.x) - pad, @max(from.x, high.x) + pad);
         const z = self.sightBlocks(.z, @min(from.z, low.z) - pad, @max(from.z, high.z) + pad);
         var candidates = SightBlocks.initEmpty(self.blocks.len + self.trees.len);
-        const shared = x.overlap(&z) orelse return candidates;
+        const shared = x.view().overlap(z.view()) orelse return candidates;
         for (shared.first..shared.end) |word| {
             const common = x.masks[word] & z.masks[word];
             if (common == 0) continue;
@@ -307,7 +326,7 @@ pub const EyeSection = struct {
         return result;
     }
 
-    pub fn gridSightCoverage(self: EyeSection, a: V, b: V, columns: *const SightBlocks, rows: *const SightBlocks) Coverage {
+    pub fn gridSightCoverage(self: EyeSection, a: V, b: V, columns: SightBlocks.View, rows: SightBlocks.View) Coverage {
         const shared = columns.overlap(rows) orelse return .{};
         var it = Bits.intersections(columns.masks[shared.first..shared.end], rows.masks[shared.first..shared.end]);
         var bit = it.next() orelse return .{};
@@ -380,7 +399,7 @@ test "sight masks retain only blockers at the eye's height" {
         var line = SightLine.init(a, b);
         if (bits == 1) line.consider(post);
         if (bits == 2) line.considerTree(tree);
-        try std.testing.expectEqual(line.coverage(), section.gridSightCoverage(a, b, &columns, &rows));
+        try std.testing.expectEqual(line.coverage(), section.gridSightCoverage(a, b, columns.view(), rows.view()));
     }
 }
 
@@ -400,12 +419,14 @@ test "narrowed sight masks still index blockers past the first word" {
     const candidates = section.revealCandidates(a, a, b);
     const columns = section.revealAxis(.x, a.x, b.x, &candidates);
     const rows = section.revealAxis(.z, a.z, b.z, &candidates);
-    const overlap = columns.overlap(&rows).?;
+    const overlap = columns.view().overlap(rows.view()).?;
     try std.testing.expectEqual(@as(usize, 2), overlap.first);
     try std.testing.expectEqual(@as(usize, 3), overlap.end);
     const direct = section.transmission(a, b);
     try std.testing.expect(direct.ground < 1);
-    try std.testing.expectEqual(direct, section.gridSightCoverage(a, b, &columns, &rows));
+    var storage: [3]u64 = undefined;
+    try std.testing.expectEqual(storage.len, section.maskWords());
+    try std.testing.expectEqual(direct, section.gridSightCoverage(a, b, columns.copyTo(&storage), rows.view()));
 }
 
 test "a post casts a dense contact shadow and a wider penumbra behind it" {

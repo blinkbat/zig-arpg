@@ -58,17 +58,37 @@ pub fn extents(kind: Kind) scenery.Extents {
     };
 }
 
+const Parts = struct {
+    cap: Part,
+    gills: ?Part,
+    stalk: ?Part,
+
+    fn of(comptime kind: Kind) Parts {
+        var cap: ?Part = null;
+        var gills: ?Part = null;
+        var stalk: ?Part = null;
+        for (wardrobe.Model.of(kind).parts()) |part| switch (part.savedPart()) {
+            .fungus_cap => cap = part,
+            .fungus_gills => gills = part,
+            .fungus_stalk => stalk = part,
+            else => @compileError("Unexpected mushroom part " ++ @tagName(part)),
+        };
+        if ((stalk == null) != (kind == .puffballs) or (gills == null) != (kind == .puffballs))
+            @compileError("Inconsistent mushroom parts for " ++ @tagName(kind));
+        return .{ .cap = cap.?, .gills = gills, .stalk = stalk };
+    }
+};
+
 pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
-    const style: gen.Mushroom = switch (kind) {
-        inline .broadcap, .bellcap, .tablecap, .mushroom_cluster, .shelf_fungus => |k| @field(recipes, @tagName(k)),
-        .puffballs => .{},
+    const style: gen.Mushroom, const parts: Parts = switch (kind) {
+        inline .broadcap, .bellcap, .tablecap, .mushroom_cluster, .shelf_fungus => |k| .{ @field(recipes, @tagName(k)), comptime Parts.of(k) },
+        .puffballs => .{ .{}, comptime Parts.of(.puffballs) },
         else => unreachable,
     };
     const puffs = recipes.puffballs;
     const variation = if (kind == .puffballs) puffs.seed_variation else style.seed_variation;
     var prng = std.Random.DefaultPrng.init(seed ^ variation);
     const r = prng.random();
-    const parts = wardrobe.Model.of(kind).parts();
     const yaw = r.float(f32) * tau;
     if (landmark(kind)) |spec| {
         stalked(sink, r, parts, style, v(0, 0, 0), yaw, spec, between(r, 0.91, 1.09));
@@ -113,7 +133,7 @@ pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
         },
         .shelf_fungus => {
             stand(sink, v(0, 0, 0));
-            stem(sink, r, parts[2], style, v(0, 0, 0), v(0.04, 0.78, 0.02), yaw, 0.18, 0x634638);
+            stem(sink, r, parts.stalk.?, style, v(0, 0, 0), v(0.04, 0.78, 0.02), yaw, 0.18, 0x634638);
             for ([_]f32{ 0.22, 0.35, 0.51, 0.65 }, 0..) |height, i| {
                 const angle = yaw + @as(f32, @floatFromInt(i)) * 1.9 + between(r, -0.24, 0.24);
                 const radius = between(r, 0.27, 0.34) - height * 0.10;
@@ -129,11 +149,12 @@ fn around(angle: f32, distance: f32) V {
     return v(@cos(angle) * distance, 0, @sin(angle) * distance);
 }
 
-fn stalked(sink: anytype, r: std.Random, parts: []const Part, style: gen.Mushroom, root: V, yaw: f32, spec: Cap, scale: f32) void {
+fn stalked(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, root: V, yaw: f32, spec: Cap, scale: f32) void {
     stand(sink, root);
     const head = root.add(around(yaw, spec.sweep * scale)).add(v(0, spec.stalk * scale, 0));
     const dome = spec.dome * scale * between(r, 0.88, 1.08);
-    stem(sink, r, parts[2], style, root, head, yaw, spec.stem * scale, parts[2].pigment());
+    const stalk = parts.stalk.?;
+    stem(sink, r, stalk, style, root, head, yaw, spec.stem * scale, stalk.pigment());
     crown(sink, r, parts, style, head, yaw, spec.radius * scale * between(r, 0.94, 1.05), dome, spec.shoulder, 1, spec.color);
 }
 
@@ -186,7 +207,7 @@ fn stem(sink: anytype, r: std.Random, part: Part, style: gen.Mushroom, root: V, 
     fan(sink, r, part, skin, heel, sole, false);
 }
 
-fn crown(sink: anytype, r: std.Random, parts: []const Part, style: gen.Mushroom, center: V, yaw: f32, base_radius: f32, base_dome: f32, base_shoulder: f32, stretch: f32, color: u24) void {
+fn crown(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, center: V, yaw: f32, base_radius: f32, base_dome: f32, base_shoulder: f32, stretch: f32, color: u24) void {
     const points = sectors(r, yaw + 0.2, stretch);
     const width: f32 = switch (style.cap_width) {
         .narrow => 0.78,
@@ -201,7 +222,7 @@ fn crown(sink: anytype, r: std.Random, parts: []const Part, style: gen.Mushroom,
     };
     const radius = base_radius * width;
     const dome = base_dome * height;
-    const gilled = parts.len > 1;
+    const gilled = parts.gills != null;
     const skirt: f32 = if (gilled) switch (style.gill_depth) {
         .shallow => 0.18,
         .medium => 0.36,
@@ -214,13 +235,13 @@ fn crown(sink: anytype, r: std.Random, parts: []const Part, style: gen.Mushroom,
     const slope = ring(points, center.add(around(yaw, radius * 0.08)).add(v(0, dome * 0.82, 0)), radius * shoulder, dome * 0.45);
     const peak = center.add(around(yaw, radius * 0.18)).add(v(0, dome, 0));
     const skin = wardrobe.hexColor(color, 255);
-    const lining: Part = if (gilled) parts[1] else parts[0];
+    const lining = parts.gills orelse parts.cap;
     const pale = if (gilled) lining.color() else skin;
     fan(sink, r, lining, tint(pale, 0.71), inner, underside, false);
     band(sink, r, lining, tint(pale, 0.83), inner, rim, gilled);
     band(sink, r, lining, pale, rim, lip, false);
-    band(sink, r, parts[0], tint(skin, 0.89), lip, slope, false);
-    fan(sink, r, parts[0], tint(skin, 1.07), slope, peak, true);
+    band(sink, r, parts.cap, tint(skin, 0.89), lip, slope, false);
+    fan(sink, r, parts.cap, tint(skin, 1.07), slope, peak, true);
 }
 
 fn band(sink: anytype, r: std.Random, part: Part, color: rl.Color, low: Ring, high: Ring, gills: bool) void {

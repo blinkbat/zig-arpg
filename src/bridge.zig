@@ -14,7 +14,46 @@ pub const rebound_time: f32 = 0.24;
 const bank_lip: f32 = 0.045;
 pub const max_grade: f32 = 0.35;
 const deck_taper: f32 = 0.84;
-const sections = 8;
+pub const sections = 8;
+pub const plank_depth: f32 = 0.105;
+pub const max_flex: f32 = 0.1;
+const plank_grade: f32 = 0.8;
+
+pub const Planks = struct {
+    rope: bool,
+    wear: f32,
+    start: f32 = 0,
+    end: f32 = 1,
+    sag: f32 = 0,
+    flex: f32 = 0,
+    velocity: f32 = 0,
+
+    pub fn bow(p: Planks, t: f32) f32 {
+        const x = calc.ramp(t, p.start, p.end) * sections;
+        const lo = @floor(x);
+        const a = lo / sections;
+        const b = (lo + 1) / sections;
+        return 4 * std.math.lerp(a * (1 - a), b * (1 - b), x - lo);
+    }
+
+    fn advance(p: *Planks, dt: f32) void {
+        if (p.velocity == 0 and p.flex == 0) return;
+        const rate: f32 = if (p.rope) 11 else 17;
+        const damping: f32 = 0.28;
+        const speed = p.velocity + rate * p.flex * damping;
+        const phase = rate * dt;
+        const decay = @exp(-damping * phase);
+        const next = (p.flex * @cos(phase) + speed / rate * @sin(phase)) * decay;
+        p.velocity = (speed * @cos(phase) - rate * p.flex * @sin(phase)) * decay - damping * rate * next;
+        const travel = if (p.start == 0 and p.end == 1) bank_lip * 0.75 else max_flex;
+        p.flex = std.math.clamp(next, -travel, travel);
+        if (@abs(p.flex) + @abs(p.velocity) < 0.0001) {
+            p.flex = 0;
+            p.velocity = 0;
+        }
+    }
+};
+
 pub const profile = [_]rl.Vector2{
     .init(0.63, -1.27), .init(-0.63, -1.27), .init(-1.13, -0.50),
     .init(-1, 0),       .init(1, 0),         .init(1.13, -0.50),
@@ -46,6 +85,7 @@ pub const Span = struct {
     run: f32,
     half_width: f32,
     snag: bool,
+    planks: ?Planks = null,
     sample: [2]u8,
     fitting: wardrobe.Fitting,
     usable: bool = false,
@@ -67,7 +107,7 @@ pub const Span = struct {
         const bx = p.x + half.x;
         const bz = p.z + half.y;
         var prng = std.Random.DefaultPrng.init(p.seed);
-        return .{
+        var span = Span{
             .id = p.id,
             .root = v(ax, ground.top(ax, az) + bank_lip, az),
             .tip = v(bx, ground.top(bx, bz) + bank_lip, bz),
@@ -78,6 +118,80 @@ pub const Span = struct {
             .sample = .{ prng.random().int(u8), prng.random().int(u8) },
             .fitting = fitting,
         };
+        if (p.kind.has(.ricketiness)) {
+            span.planks = .{ .rope = p.kind == .rope_bridge, .wear = @as(f32, @floatFromInt(p.ricketiness)) / 100 };
+            span.fitBanks(ground);
+        }
+        return span;
+    }
+
+    fn bankLimit(s: Span, ground: *const terrain.Ground, steps: usize, far: bool) f32 {
+        const bank = if (far) s.tip else s.root;
+        for (1..steps) |i| {
+            const t = @as(f32, @floatFromInt(if (far) steps - i else i)) / @as(f32, @floatFromInt(steps));
+            for ([_]f32{ 0, -1, 1 }) |side| {
+                const at = s.deck(s.half_width * side, t);
+                if (ground.top(at.x, at.z) + bank_lip >= bank.y) break;
+            } else return t;
+        }
+        return if (far) 1 else 0;
+    }
+
+    fn fitBanks(s: *Span, ground: *const terrain.Ground) void {
+        if (ground.flat) return;
+        const steps = s.sampleSteps();
+        const start = s.bankLimit(ground, steps, false);
+        const end = s.bankLimit(ground, steps, true);
+        if (end <= start or (start == 0 and end == 1)) return;
+        const p = &s.planks.?;
+        p.start = start;
+        p.end = end;
+        const length = (end - start) * s.run;
+        if (p.rope) p.sag = @min(0.32, length * (0.025 + 0.033 * p.wear), @max(0, (length * plank_grade - @abs(s.root.y - s.tip.y)) / 4));
+    }
+
+    fn sampleSteps(s: Span) usize {
+        return @intFromFloat(@ceil(s.run / (terrain.cell / 4)));
+    }
+
+    pub fn height(s: Span, t: f32) f32 {
+        const p = s.planks orelse return std.math.lerp(s.root.y, s.tip.y, t);
+        if (t <= p.start) return s.root.y;
+        if (t >= p.end) return s.tip.y;
+        return std.math.lerp(s.root.y, s.tip.y, calc.ramp(t, p.start, p.end)) - (p.sag + p.flex) * p.bow(t);
+    }
+
+    fn joint(s: Span, i: usize) f32 {
+        if (i == 0) return 0;
+        if (i == s.pieces()) return 1;
+        const p = s.planks.?;
+        return std.math.lerp(p.start, p.end, @as(f32, @floatFromInt(i - 1)) / sections);
+    }
+
+    pub fn pieces(s: Span) usize {
+        return if (s.planks == null) 1 else sections + 2;
+    }
+
+    pub fn section(s: Span, i: usize) ?struct { f32, f32 } {
+        const a = s.joint(i);
+        const b = s.joint(i + 1);
+        return if (a < b) .{ a, b } else null;
+    }
+
+    pub fn deckLine(s: Span, a: f32, b: f32) struct { grade: f32, intercept: f32 } {
+        const y = s.height(a);
+        const grade = (s.height(b) - y) / ((b - a) * s.run);
+        return .{ .grade = grade, .intercept = masonry.floor_y + y - grade * a * s.run };
+    }
+
+    pub fn footfall(s: *Span, at: V) void {
+        const p = s.planks orelse return;
+        if (p.wear == 0 or !s.usable) return;
+        const q = s.local(at.x, at.z);
+        const t = s.fractionOnDeck(q.x, q.y) orelse return;
+        if (@abs(at.y - s.height(t)) > terrain.touch_eps) return;
+        const impulse: f32 = if (p.rope) 1.05 else 0.66;
+        s.planks.?.velocity = @min(1.35, p.velocity + impulse * p.wear * p.bow(t));
     }
 
     pub fn local(s: Span, x: f32, z: f32) rl.Vector2 {
@@ -85,24 +199,27 @@ pub const Span = struct {
     }
 
     pub fn widthAt(s: Span, t: f32) f32 {
+        if (s.planks != null) return s.half_width;
         return s.half_width * std.math.lerp(1, deck_taper, t);
     }
 
     pub fn deck(s: Span, across: f32, t: f32) V {
         const p = s.turn.apply(across, 0);
         const mid = rl.math.vector3Lerp(s.root, s.tip, t);
-        return v(mid.x + p.x, mid.y, mid.z + p.y);
+        return v(mid.x + p.x, s.height(t), mid.z + p.y);
     }
 
     fn crosses(s: Span, ground: *const terrain.Ground) bool {
-        if (ground.flat or @abs(s.root.y - s.tip.y) > s.run * max_grade) return false;
+        if (s.planks) |p| {
+            if (@abs(s.root.y - s.tip.y) > s.run * (p.end - p.start) * plank_grade) return false;
+        } else if (ground.flat or @abs(s.root.y - s.tip.y) > s.run * max_grade) return false;
         const bounds = terrain.walkableOf(ground.floor());
         for ([_]V{ s.root, s.tip }) |end| {
             if (!bounds.contains(end.x, end.z) or ground.deepWaterAt(end.x, end.z) or
                 !ground.fitsBody(end.x, end.z, end.y - bank_lip)) return false;
         }
-        var gap = false;
-        const steps: usize = @intFromFloat(@ceil(s.run / (terrain.cell / 4)));
+        var gap = s.planks != null;
+        const steps = s.sampleSteps();
         for (0..steps + 1) |i| {
             const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
             for ([_]f32{ -1, 0, 1 }) |side| {
@@ -116,28 +233,79 @@ pub const Span = struct {
     }
 
     pub fn landed(s: Span) bool {
-        return (s.fall orelse return false) >= 1;
+        return s.planks != null or (s.fall orelse return false) >= 1;
     }
 
     pub fn advance(s: *Span, dt: f32) bool {
-        const fall = if (s.fall) |*progress| progress else return false;
-        if (fall.* == 1) {
+        if (s.planks) |*p| p.advance(dt);
+        const fall = s.fall orelse return false;
+        if (fall == 1) {
             s.rebound = @max(0, s.rebound - dt);
             return false;
         }
-        const time_to_land = (1 - fall.*) * fall_time;
-        fall.* = @min(1, fall.* + dt / fall_time);
-        if (fall.* < 1) return false;
-        s.rebound = @max(0, rebound_time - @max(0, dt - time_to_land));
+        if (terrain.advanceProgress(&s.fall, dt, fall_time) != .arrived) return false;
+        s.rebound = @max(0, rebound_time - @max(0, dt - (1 - fall) * fall_time));
         return true;
     }
 
-    pub fn support(s: Span, x: f32, z: f32, height: f32) ?f32 {
-        if (!s.landed()) return null;
+    pub fn support(s: Span, x: f32, z: f32, feet: f32) ?f32 {
+        if (!s.landed() or (s.planks != null and !s.usable)) return null;
         const p = s.local(x, z);
         const t = s.fractionOnDeck(p.x, p.y) orelse return null;
-        const y = std.math.lerp(s.root.y, s.tip.y, t);
-        return if (height + terrain.climb >= y) y else null;
+        const y = s.height(t);
+        return if (feet + terrain.climb >= y) y else null;
+    }
+
+    pub fn blocksHead(s: Span, at: V, radius: f32) bool {
+        if (s.planks == null or !s.usable) return false;
+        const q = s.local(at.x, at.z);
+        if (@abs(q.x) > s.half_width + radius or q.y < -radius or q.y > s.run + radius) return false;
+        const gap = s.height(std.math.clamp(q.y / s.run, 0, 1)) - at.y;
+        return gap > terrain.climb and gap < masonry.body_height + plank_depth;
+    }
+
+    pub fn onPlanks(s: Span, at: V) bool {
+        if (s.planks == null) return false;
+        const deck_y = s.support(at.x, at.z, at.y) orelse return false;
+        return @abs(deck_y - at.y) <= terrain.stride_reach;
+    }
+
+    pub fn railLimit(s: Span, across: f32, radius: f32) f32 {
+        return @max(s.half_width - radius, @abs(across));
+    }
+
+    const PlankLeg = struct { range: @import("arena.zig").Interval = .{}, entry: f32, exit: f32 };
+
+    pub fn plankLeg(s: Span, from: rl.Vector2, to: rl.Vector2) ?PlankLeg {
+        var leg = PlankLeg{ .entry = from.x, .exit = to.x };
+        if (!leg.range.slab(from.y, to.y, 0, s.run) or leg.range.low == leg.range.high) return null;
+        leg.entry = std.math.lerp(from.x, to.x, leg.range.low);
+        leg.exit = std.math.lerp(from.x, to.x, leg.range.high);
+        return leg;
+    }
+
+    pub fn slideAlongRail(s: Span, from: V, target: *V, radius: f32) void {
+        if (s.planks == null or !s.usable) return;
+        const q = s.local(target.x, target.z);
+        const start = s.local(from.x, from.z);
+        if (@min(start.y, q.y) >= s.run or @max(start.y, q.y) <= 0) return;
+        const leg = s.plankLeg(start, q) orelse return;
+        const inside_rail = @abs(leg.entry) <= s.half_width;
+        if ((leg.range.low > 0 or leg.range.high < 1) and inside_rail == (@abs(leg.exit) <= s.half_width)) return;
+        const across = if (inside_rail) inside: {
+            const limit = s.railLimit(leg.entry, radius);
+            if (@abs(q.x) <= limit) return;
+            break :inside std.math.sign(q.x) * limit;
+        } else outside: {
+            const limit = @min(s.half_width + radius, @abs(leg.entry));
+            const side = std.math.sign(leg.entry);
+            if (side * q.x >= limit) return;
+            break :outside side * limit;
+        };
+        if (@abs(s.height(std.math.clamp(start.y / s.run, 0, 1)) - from.y) > terrain.stride_reach) return;
+        const at = s.deck(across, q.y / s.run);
+        target.x = at.x;
+        target.z = at.z;
     }
 
     pub fn slideAlongEdge(s: Span, target: V) V {
@@ -161,28 +329,36 @@ pub const Span = struct {
     }
 
     pub fn collisionReach(s: Span) f32 {
-        const swing = if (s.fall != null) s.run + @abs(s.tip.y - s.root.y) else 0;
+        const swing = if (s.planks != null or s.fall != null) s.run + @abs(s.tip.y - s.root.y) else 0;
         return swing + s.half_width * profile_reach;
     }
 
     pub fn collisionPose(s: Span) Pose {
         var physical = s;
         physical.rebound = 0;
-        return Pose.of(physical, s.fall orelse 0);
+        return Pose.of(physical, if (s.planks != null) 1 else s.fall orelse 0);
     }
 
     pub fn deckHit(s: Span, ray: rl.Ray) ?V {
         const origin = s.local(ray.position.x, ray.position.z);
         const dir = s.turn.undo(ray.direction.x, ray.direction.z);
-        const grade = (s.tip.y - s.root.y) / s.run;
-        const slope = ray.direction.y - grade * dir.y;
-        if (@abs(slope) < terrain.touch_eps) return null;
-        const distance = (masonry.floor_y + s.root.y + grade * origin.y - ray.position.y) / slope;
-        if (distance < 0) return null;
-        const along = origin.y + dir.y * distance;
-        const across = origin.x + dir.x * distance;
-        const t = s.fractionOnDeck(across, along) orelse return null;
-        return s.deck(across, t);
+        var nearest = std.math.inf(f32);
+        var hit: ?V = null;
+        for (0..s.pieces()) |i| {
+            const a, const b = s.section(i) orelse continue;
+            const line = s.deckLine(a, b);
+            const slope = ray.direction.y - line.grade * dir.y;
+            if (@abs(slope) < terrain.touch_eps) continue;
+            const distance = (line.intercept + line.grade * origin.y - ray.position.y) / slope;
+            if (distance < 0 or distance >= nearest) continue;
+            const along = origin.y + dir.y * distance;
+            const across = origin.x + dir.x * distance;
+            const t = s.fractionOnDeck(across, along) orelse continue;
+            if (t < a - terrain.touch_eps or t > b + terrain.touch_eps) continue;
+            nearest = distance;
+            hit = s.deck(across, t);
+        }
+        return hit;
     }
 };
 
@@ -233,6 +409,7 @@ pub const Pose = struct {
 
     pub fn sightPoint(p: Pose, i: usize) V {
         const t = fraction(i);
+        if (p.span.planks != null) return p.span.deck(0, t);
         const at = p.point(0, 0, t);
         return v(at.x, at.y - masonry.floor_y, at.z);
     }
@@ -278,6 +455,7 @@ pub const Pose = struct {
     }
 
     pub fn append(p: Pose, mesh: *paper.Mesh) void {
+        if (p.span.planks != null) return @import("bridge_art.zig").append(p, mesh);
         const part: wardrobe.Part = if (p.span.snag) .wood else .bark;
         const bark = p.span.fitting.sampledUV(part, p.span.sample);
         const endwood = p.span.fitting.sampledUV(.heartwood, p.span.sample);
@@ -324,6 +502,108 @@ pub const Pose = struct {
     }
 };
 
+test "plank bridge picking, sway and headroom follow the deck across both pitches" {
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    var map = try world.loadBundled(world.fixtureName("plank_bridges"));
+    defer map.deinit();
+    ground.buildSurface(&map);
+    for ([_]f32{ 90, 270, 96 }) |yaw| for ([_]world.Kind{ .rope_bridge, .wood_bridge }) |kind| {
+        var placement = map.placements.items[1];
+        placement.kind = kind;
+        placement.yaw = yaw;
+        placement.ricketiness = 100;
+        var s = Span.of(placement, ground, .{});
+        try std.testing.expect(s.usable);
+        try std.testing.expectEqual(s.widthAt(0), s.widthAt(1));
+        const center = s.deck(0, 0.5);
+        const below = center.subtract(v(0, 2.4, 0));
+        try std.testing.expect(!s.blocksHead(below, terrain.actor_radius));
+        try std.testing.expect(s.blocksHead(center.subtract(v(0, 1.5, 0)), terrain.actor_radius));
+        s.footfall(below);
+        try std.testing.expect(!s.advance(0.1));
+        try std.testing.expectEqual(center, s.deck(0, 0.5));
+        s.footfall(center);
+        try std.testing.expect(!s.advance(0.1));
+        try std.testing.expect(s.height(0.5) < center.y - 0.02);
+        try std.testing.expectEqual(s.root.y, s.height(0));
+        try std.testing.expectEqual(s.tip.y, s.height(1));
+        for ([_]f32{ 0.04, 0.3, 0.5, 0.77, 0.98 }) |t| {
+            const at = s.deck(0.18, t);
+            const hit = s.deckHit(.{ .position = at.add(v(0, 12, 0)), .direction = v(0, -1, 0) }) orelse return error.MissedPlanks;
+            try std.testing.expect(hit.subtract(at).length() < 0.0001);
+            try std.testing.expectApproxEqAbs(at.y, s.support(at.x, at.z, at.y).?, 0.0001);
+        }
+        try std.testing.expect(!s.advance(5));
+        try std.testing.expectEqual(center, s.deck(0, 0.5));
+    };
+}
+
+test "plank bridges stay above a full pond and refuse submerged or steep landings" {
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    ground.buildSurface(&map);
+    for ([_]world.Kind{ .rope_bridge, .wood_bridge }) |kind| {
+        var placement = map.placements.items[0];
+        placement.kind = kind;
+        placement.ricketiness = 100;
+        var s = Span.of(placement, ground, .{});
+        try std.testing.expect(s.usable);
+        s.footfall(s.deck(0, 0.5));
+        _ = s.advance(0.1);
+        try std.testing.expect(s.height(0.5) > ground.top(placement.x, placement.z));
+        placement.shape.w = 3;
+        try std.testing.expect(!Span.of(placement, ground, .{}).usable);
+    }
+    terrain.paint(&map, 3, 6, -4, -1, 3);
+    ground.buildSurface(&map);
+    var placement = map.placements.items[0];
+    placement.kind = .wood_bridge;
+    try std.testing.expect(!Span.of(placement, ground, .{}).usable);
+}
+
+test "plank bridge meshes scale by adding boards and carry shadow fades at either size limit" {
+    const ground = try std.testing.allocator.create(terrain.Ground);
+    defer std.testing.allocator.destroy(ground);
+    const map = world.World{};
+    ground.buildSurface(&map);
+    for ([_]world.Kind{ .wood_bridge, .rope_bridge }) |kind| {
+        var count: usize = 0;
+        for ([_]f32{ 2, 48 }, [_]f32{ 0.85, 6 }) |length, width| {
+            const placement = world.Placement{ .kind = kind, .x = 0, .z = 0, .shape = .{ .w = length, .d = width } };
+            var s = Span.of(placement, ground, .{});
+            const at = s.deck(0, 0.5);
+            s.footfall(at);
+            _ = s.advance(0.1);
+            try std.testing.expectEqual(at, s.deck(0, 0.5));
+            var pose = Pose.of(s, 1);
+            pose.opacity = @splat(127);
+            var mesh = paper.Mesh{};
+            defer mesh.deinit();
+            pose.append(&mesh);
+            try std.testing.expect(mesh.vertices.items.len > count * 5);
+            const caps = mesh.vertices.items[24..36];
+            for (caps, 0..) |a, i| {
+                for (caps[i + 1 ..]) |b| {
+                    if (std.meta.eql(a.p, b.p)) try std.testing.expectEqual(a.anchor, b.anchor);
+                }
+            }
+            count = mesh.vertices.items.len;
+            var seen = std.EnumSet(wardrobe.Part).initEmpty();
+            for (mesh.vertices.items) |vertex| {
+                try std.testing.expect(std.math.isFinite(vertex.p.length()));
+                try std.testing.expectEqual(paper.material_anchor_offset + calc.fromByte(127), vertex.anchor[2]);
+                for (wardrobe.Model.of(kind).parts()) |part| {
+                    if (wardrobe.bandAt(vertex.uv.x) == part.band()) seen.insert(part);
+                }
+            }
+            try std.testing.expectEqual(@as(usize, 2), seen.count());
+        }
+    }
+}
+
 test "collision reach encloses the trunk through a fall in either direction" {
     for ([_]f32{ -33, 67, 90 }) |yaw| {
         const turn = masonry.Turn.of(yaw);
@@ -331,8 +611,7 @@ test "collision reach encloses the trunk through a fall in either direction" {
         const run = 4;
         const end = turn.apply(0, run);
         for ([_]f32{ -1, 0, 1 }) |rise| {
-            var span = Span{ .root = root, .tip = v(root.x + end.x, rise, root.z + end.y), .turn = turn, .run = run,
-                .half_width = 0.5, .snag = false, .sample = .{ 0, 0 }, .fitting = .{} };
+            var span = Span{ .root = root, .tip = v(root.x + end.x, rise, root.z + end.y), .turn = turn, .run = run, .half_width = 0.5, .snag = false, .sample = .{ 0, 0 }, .fitting = .{} };
             for (0..11) |i| {
                 const progress = @as(f32, @floatFromInt(i)) / 10;
                 span.fall = if (i == 0) null else progress;

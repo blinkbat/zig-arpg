@@ -127,7 +127,12 @@ pub fn checkFloorPatterns(probe: anytype) !void {
 pub fn expectPartsRespond(probe: anytype, model: wardrobe.Model, baseline: u64, edit: PartEdit, comptime what: []const u8, failure: anyerror) !void {
     for (model.parts()) |part| {
         const looks = edit.apply(part) orelse continue;
-        if (baseline == try probe.hash(looks)) {
+        var selected = probe;
+        const normal = if (part.fogDoor()) door: {
+            selected.showDoor(part);
+            break :door try selected.hash(.{});
+        } else baseline;
+        if (normal == try selected.hash(looks)) {
             std.log.err(what ++ " had no effect on {s}/{s}", .{ @tagName(model), @tagName(part) });
             return failure;
         }
@@ -139,6 +144,10 @@ pub const PreviewProbe = struct {
     model: wardrobe.Model,
     orbit: @import("hero_view.zig").Orbit,
     part: wardrobe.Part = .moss,
+
+    fn showDoor(p: *PreviewProbe, part: wardrobe.Part) void {
+        p.part = part;
+    }
 
     pub fn hash(p: PreviewProbe, looks: Looks) !u64 {
         var draft = looks;
@@ -153,6 +162,13 @@ pub const SceneProbe = struct {
     renderer: *lighting.Renderer,
     g: *const sim.Game,
     camera: ?rl.Camera3D = null,
+
+    fn showDoor(p: *SceneProbe, part: wardrobe.Part) void {
+        for (p.area.loaded_layout.gates.slice()) |*gate| {
+            const mist = gate.mist() orelse continue;
+            mist.warmth = if (part == .fog_sealed) 1 else 0;
+        }
+    }
 
     fn hash(p: SceneProbe, looks: Looks) !u64 {
         const frame = try captureScene(p.renderer, p.g, p.camera orelse cameraFor(p.g), looks, p.area);
@@ -172,7 +188,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
         var g = sim.Game.fresh(area);
         defer g.deinit();
         g.pos = switch (model) {
-            .trunk_bridge, .snag_bridge, .fireflies, .iron_gate, .fog_door, .chest, .cracked_soul, .crystal, .cave, .ladder, .soul_bud => continue,
+            .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .fireflies, .iron_gate, .fog_door, .chest, .cracked_fragment, .crystal, .cave, .ladder, .crystalline_bud => continue,
             .tree, .snag => blk: {
                 const t = try shot_scene.firstTree(model == .snag, area);
                 break :blk infront(t.x, t.z);
@@ -240,7 +256,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
     defer map.deinit();
     _ = try map.add(.{ .kind = .ladder, .x = 2.25, .z = 0.25, .yaw = 180 });
     _ = try map.add(.{ .kind = .chest, .x = -6, .z = 4 });
-    _ = try map.add(.{ .kind = .cracked_soul, .x = -2, .z = 4 });
+    _ = try map.add(.{ .kind = .cracked_fragment, .x = -2, .z = 4 });
     _ = try map.add(.{ .kind = .crystal, .x = 2, .z = 4 });
     _ = try map.add(.{ .kind = .iron_gate, .x = 6, .z = 4 });
     _ = try map.add(.{ .kind = .fog_door, .x = -6, .z = 8, .shape = @import("jitter.zig").defaultShape(.fog_door) });
@@ -248,17 +264,17 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
     defer g.deinit();
     defer reloadFixture(renderer, area);
     g.time = 3;
-    g.traveler.bud = .{ .pos = sim.v(0, 0, 2.5), .souls = 40 };
+    g.traveler.bud = .{ .pos = sim.v(0, 0, 2.5), .fragments = 40 };
     if (area.groundMap().ladders.len == 0) return error.FixtureMissingLadder;
     const samples = [_]struct { model: wardrobe.Model, target: sim.V, size: f32 }{
         .{ .model = .chest, .target = sim.v(-6, 0.4, 4), .size = 2.3 },
-        .{ .model = .cracked_soul, .target = sim.v(-2, 0.6, 4), .size = 2.3 },
+        .{ .model = .cracked_fragment, .target = sim.v(-2, 0.6, 4), .size = 2.3 },
         .{ .model = .crystal, .target = sim.v(2, 1.8, 4), .size = 5 },
         .{ .model = .iron_gate, .target = sim.v(6, 1.2, 4), .size = 4.3 },
         .{ .model = .fog_door, .target = sim.v(-6, 1.2, 8), .size = 4.3 },
         .{ .model = .cave, .target = sim.v(0, 1, 0.25), .size = 3.5 },
         .{ .model = .ladder, .target = sim.v(2.25, 0.7, 0.25), .size = 2.3 },
-        .{ .model = .soul_bud, .target = sim.v(0, 0.96, 2.5), .size = 2.65 },
+        .{ .model = .crystalline_bud, .target = sim.v(0, 0.96, 2.5), .size = 2.65 },
     };
     for (samples) |sample| {
         const camera = lookFrom(sample.target.add(sim.v(-1, 1.25, 5)), sample.target, sample.size);
@@ -649,6 +665,7 @@ pub fn checkSlashExposure(renderer: *lighting.Renderer, font: rl.Font, area: *ar
         var frame_index: usize = 0;
         var swung = false;
         while (frame_index < 2 or g.current.action == .swing) : (frame_index += 1) {
+            if (frame_index >= shot_scene.harness_ticks) return error.SwingDidNotFinish;
             g.update(.{ .attack = frame_index == 1, .aim = sim.v(0, 0, -1) }, area);
             swung = swung or g.current.action == .swing;
             rl.beginDrawing();
@@ -745,7 +762,11 @@ pub fn checkLensEffects() !void {
             if (edge <= lens_background.r or edge == 255) return error.SceneCoverageNotResolved;
         }
     }
+    const sample_id = samples.id;
     scene.draw(screen.target.?, &samples, camera, retro.Settings.fromPreset(.hard_pixel).multisample);
+    if (samples.id != sample_id or samples.resolve) return error.SceneSamplesNotReused;
+    samples.discardMismatched(samples.width, samples.height + 1);
+    if (samples.id != 0 or samples.color != 0) return error.StaleSceneSamples;
     rl.beginDrawing();
     defer rl.endDrawing();
     screen.present(&.{}, 0);

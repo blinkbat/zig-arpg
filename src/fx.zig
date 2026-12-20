@@ -165,9 +165,7 @@ pub const Ripple = struct {
     seed: f32 = 0,
     source: Source = .bubble,
 
-    fn progress(r: Ripple) f32 {
-        return 1 - r.life / r.span;
-    }
+    const progress = spanProgress;
 
     pub fn radius(r: Ripple) f32 {
         const left = 1 - r.progress();
@@ -190,10 +188,12 @@ pub const Belch = struct {
     life: f32 = 0,
     span: f32 = 1,
 
-    pub fn progress(b: Belch) f32 {
-        return 1 - b.life / b.span;
-    }
+    pub const progress = spanProgress;
 };
+
+fn spanProgress(effect: anytype) f32 {
+    return 1 - effect.life / effect.span;
+}
 
 pub const stain_lift: f32 = 0.004;
 const drip_life: f32 = 1.3;
@@ -304,9 +304,12 @@ pub const Effects = struct {
         var grow = shape.swell * swell;
         if (shape.cubed) grow = grow * swell * swell;
         e.push(.{
-            .kind = fluidKind(fluid), .pos = v(pos.x + e.between(-0.16, 0.16), pos.y + height - e.between(0, 0.08), pos.z + e.between(-0.16, 0.16)),
+            .kind = fluidKind(fluid),
+            .pos = v(pos.x + e.between(-0.16, 0.16), pos.y + height - e.between(0, 0.08), pos.z + e.between(-0.16, 0.16)),
             .velocity = v(e.between(-0.12, 0.12), -e.between(0.02, 0.45), e.between(-0.12, 0.12)),
-            .size = shape.base + grow, .life = drip_life, .max_life = drip_life,
+            .size = shape.base + grow,
+            .life = drip_life,
+            .max_life = drip_life,
         });
     }
 
@@ -428,6 +431,7 @@ pub const Effects = struct {
         const ground = area.groundMap();
         if (clearance <= 0 or ground.wet(pos.x, pos.z)) return null;
         const level = ground.rise(pos.x, pos.z);
+        if (area.floorBelow(pos) > arena.floor_y + level) return null;
         const tip = MucusPoint{ .pos = stainRest(pos, level), .side = zero, .time = time };
         const from = last orelse return tip;
         const distance = calc.distXZ(from.pos, tip.pos);
@@ -567,6 +571,9 @@ test "a bridge deck catches spray instead of staining the ground below" {
     const ground = area.floorAt(deck.x, deck.z);
     try std.testing.expect(deck.y > ground + 1);
     var e = Effects{};
+    const bank = area.bridges()[0].deck(0, 0.05);
+    try std.testing.expect(!area.groundMap().wet(bank.x, bank.z));
+    try std.testing.expect(e.mucus(null, bank, v(1, 0, 0), 1, .goo, 0, area) == null);
     e.stain(deck, v(1, 0, 0), 0.06, .blood, area);
     try std.testing.expectEqual(@as(usize, 0), e.next_stain);
     const falling = Particle{ .kind = .blood, .pos = deck.add(v(0, 0.01, 0)), .velocity = v(0, -5, 0), .life = 1, .size = 0.06 };

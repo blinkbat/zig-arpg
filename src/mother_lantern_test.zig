@@ -73,15 +73,16 @@ const Pit = struct {
         p.g.face = calc.dirXZ(hero, f.pos);
         f.face = calc.dirXZ(f.pos, hero);
         f.state = .chase;
-        f.lanternWait(Move.flash).* = 100;
+        f.wait(Move, .flash).* = 100;
     }
 
     fn begin(p: *Pit, move: Move) void {
         const f = p.boss();
         const m = &f.lantern_motion.?;
+        m.second = false;
         m.claw = 1;
         m.mark = p.g.pos;
-        f.windUpLantern(move);
+        f.windUpMove(Move, move);
         m.follow(f);
     }
 
@@ -102,6 +103,24 @@ const Pit = struct {
         while (f.recoverProgress() < middle) p.g.advanceFoe(f, p.area);
     }
 };
+
+test "Lantern spit leaves the fitted mouth at every neck length" {
+    const Recipe = @import("generation.zig").MotherLantern;
+    for (std.enums.values(@FieldType(Recipe, "neck"))) |neck| {
+        var p: Pit = undefined;
+        try p.open(pit);
+        defer p.close();
+        const recipe = Recipe{ .neck = neck, .head = .heavy };
+        try p.area.loadWithRecipes(&p.map, .{ .mother_lantern = recipe });
+        p.face(v(3, 0, 6));
+        p.attack(.spit);
+        try std.testing.expectEqual(@as(usize, 1), p.g.hazards.gobs.len);
+        var pose = p.boss().lanternPose();
+        pose.look.recipe = recipe;
+        const glow = pose.glows()[lantern.glow_count - 1];
+        try std.testing.expect(glow.at.distance(p.g.hazards.gobs.constSlice()[0].from) < 0.001);
+    }
+}
 
 test "an awake Lantern cannot attack through a fog door" {
     var p: Pit = undefined;
@@ -239,7 +258,7 @@ test "staying in snap range favors quick repeats until the hero backs away" {
     const f = p.boss();
     const m = &f.lantern_motion.?;
     p.face(p.at(0, 2.1));
-    f.lanternWait(Move.brood).* = 100;
+    f.wait(Move, .brood).* = 100;
     m.pause = 3;
     for (0..ticksOf(2.2)) |_| p.g.advanceFoe(f, p.area);
     m.pause = 0;
@@ -332,6 +351,8 @@ test "both quick jabs land on a hero who stands still for less than one full sna
     try std.testing.expectEqual(-claw, f.lantern_motion.?.claw);
     p.face(p.at(0, 2.4));
     p.begin(.jab);
+    while (f.state == .windup and !f.lantern_motion.?.second) p.g.advanceFoe(f, p.area);
+    try std.testing.expect(f.state == .windup and f.lantern_motion.?.second);
     p.g.feel.flash = 0;
     while (f.state == .windup) {
         fixture.holdParry(&p.g);
@@ -395,7 +416,7 @@ test "every tell leaves time to react after its weapon flares" {
         if (move == .jab) {
             var f = Foe.spawn(.mother_lantern, v(0, 0, 0));
             f.lantern_motion = .init(&f);
-            f.windUpLantern(.jab);
+            f.windUpMove(Move, .jab);
             try std.testing.expect(lantern_ai.follows(&f, v(0, 0, 2)));
             const second = f.attack().tell;
             try std.testing.expect(lantern.fastFrom(move) * second >= fixture.min_tell);
@@ -463,6 +484,30 @@ test "Mother Lantern keeps the selected lock point as the tail rises and falls" 
     try std.testing.expect(p.g.target == 0 and !p.g.target_tail);
 }
 
+test "ground gas reaches the fallen lantern but passes under the raised tail" {
+    var p: Pit = undefined;
+    try p.open(pit);
+    defer p.close();
+    p.face(p.at(0, 5));
+    p.begin(.stab);
+    const f = p.boss();
+    const hp = f.hp;
+    const GasCloud = ailments.GasCloud;
+    for ([_]bool{ false, true }) |fallen| {
+        for (0..ticksOf(f.attack().tell) + 1) |_| {
+            if (f.state != .windup or (!fallen and f.attackProgress() >= lantern.stab_lock)) break;
+            p.g.update(.{}, p.area);
+        } else return error.StabStalled;
+        try std.testing.expectEqual(if (fallen) foe_model.FoeState.recover else .windup, f.state);
+        const bulb = f.aimPoint(true);
+        p.g.gas[0] = .{ .pos = v(bulb.x - 1, f.pos.y, bulb.z), .remaining = GasCloud.lifetime - GasCloud.interval + 1 };
+        try std.testing.expect(!p.g.gas[0].covers(f.pos, p.area));
+        p.g.update(.{}, p.area);
+        p.g.gas[0] = .{};
+        try std.testing.expectEqual(if (fallen) hp - GasCloud.foe_damage else hp, f.hp);
+    }
+}
+
 test "a sword reaches the soft bulbs, the stuck bulbs and the stunned ones" {
     var p: Pit = undefined;
     try p.open(pit);
@@ -499,11 +544,11 @@ test "locked Arc follows the chosen part even when the tail drops" {
     p.g.target_tail = true;
     p.g.face = calc.dirXZ(p.g.pos, p.boss().aimPoint(true));
     const tip = p.g.castPoint();
-    const cast = arc.discharge(&p.g, tip, false, p.g.fx.random(), p.area);
+    const cast = arc.discharge(p.g.arcCaster(), tip, false, p.g.fx.random(), p.area);
     try std.testing.expectEqual(@as(usize, 1), cast.strikes.len);
     try std.testing.expectEqual(foe_model.Contact.Part.weak, cast.strikes.constSlice()[0].contact.part);
     p.g.target_tail = false;
-    const body = arc.discharge(&p.g, tip, false, p.g.fx.random(), p.area);
+    const body = arc.discharge(p.g.arcCaster(), tip, false, p.g.fx.random(), p.area);
     try std.testing.expectEqual(foe_model.Contact.Part.body, body.strikes.constSlice()[0].contact.part);
 }
 
@@ -613,7 +658,7 @@ test "she wakes by sight or pain, gives up past her leash and is whole again" {
     f.wound(40);
     p.g.advanceFoe(f, p.area);
     try std.testing.expectEqual(foe_model.FoeState.chase, f.state);
-    try std.testing.expectEqual(lantern_ai.first_flash, f.lanternWait(Move.flash).*);
+    try std.testing.expectEqual(lantern_ai.first_flash, f.wait(Move, .flash).*);
     p.g.pos = p.at(0, foe_ai.leash_radius - 1);
     for (0..ticksOf(4)) |_| p.g.advanceFoe(f, p.area);
     try std.testing.expect(f.state != .idle);
@@ -655,13 +700,13 @@ test "a stun that stops the flash makes her wait before charging it again" {
     defer p.close();
     const f = p.boss();
     p.face(p.at(0, 5));
-    f.lanternWait(Move.flash).* = 0;
+    f.wait(Move, .flash).* = 0;
     p.begin(.flash);
     p.g.advanceFoe(f, p.area);
     f.state = .stunned;
     f.stun = f.stunThreshold();
     p.g.advanceFoe(f, p.area);
-    try std.testing.expect(f.lanternWait(Move.flash).* >= lantern_ai.interrupted_wait * f.lantern_motion.?.blow(.flash).cooldown - tick);
+    try std.testing.expect(f.wait(Move, .flash).* >= lantern_ai.interrupted_wait * f.lantern_motion.?.blow(.flash).cooldown - tick);
 }
 
 test "her pose stays continuous and inside projectile bounds through every move" {
@@ -670,7 +715,6 @@ test "her pose stays continuous and inside projectile bounds through every move"
     defer p.close();
     const f = p.boss();
     const m = &f.lantern_motion.?;
-    // Her claw tip crosses the sweep faster than anything else she does.
     const swing = (1 - lantern.sweep_start) * Lantern.blows.get(.sweep).tell;
     const fastest = 1.5 * 2 * lantern.sweep_arc * lantern.sweep_reach * tick / swing;
     for (std.enums.values(Move)) |move| {
@@ -714,7 +758,7 @@ test "she spits only at a hero in view, and a rock takes the gob" {
         defer p.close();
         const f = p.boss();
         p.face(p.at(0, 7));
-        f.lanternWait(Move.brood).* = 100;
+        f.wait(Move, .brood).* = 100;
         var spat = false;
         for (0..ticksOf(3)) |_| {
             p.g.advanceFoe(f, p.area);
@@ -722,7 +766,7 @@ test "she spits only at a hero in view, and a rock takes the gob" {
         }
         try std.testing.expectEqual(!covered, spat);
         p.g.hazards = .{};
-        p.g.hazards.spit(f.lantern_motion.?.world(f, f.lantern_motion.?.rig.mouth()), p.g.pos, 1, .{});
+        p.g.hazards.spit(f.lanternPose().mouth(), p.g.pos, 1, .{});
         p.g.traveler.hp = 100;
         for (0..ticksOf(1.2)) |_| p.g.update(.{}, p.area);
         try std.testing.expectEqual(covered, p.g.traveler.hp == 100);
@@ -762,7 +806,7 @@ test "Mother Lantern can chain flashes at range until the hero closes in" {
         p.attack(.flash);
         for ([_]bool{ false, true }) |close| {
             while (f.state == .recover) p.g.advanceFoe(f, p.area);
-            try std.testing.expectApproxEqAbs(m.blow(.flash).cooldown - m.blow(.flash).recover, f.lanternRecharge(.flash), 2 * tick);
+            try std.testing.expectApproxEqAbs(m.blow(.flash).cooldown - m.blow(.flash).recover, f.wait(Move, .flash).*, 2 * tick);
             if (close) p.g.pos = p.at(0, lantern_ai.wake_range);
             for (0..ticksOf(m.pause) + 1) |_| {
                 p.g.advanceFoe(f, p.area);
@@ -772,7 +816,7 @@ test "Mother Lantern can chain flashes at range until the hero closes in" {
             try std.testing.expectEqual(!close, f.lanternMove() == .flash);
             if (close) {
                 p.g.pos = p.at(0, lantern_ai.wake_range + 0.1);
-                while (f.lanternRecharge(.flash) > tick) {
+                while (f.wait(Move, .flash).* > tick) {
                     p.g.advanceFoe(f, p.area);
                     try std.testing.expect(f.state != .windup or f.lanternMove() != .flash);
                 }
@@ -804,7 +848,7 @@ test "between flashes she has time to call her brood, and threads never crowd it
             f.state = .chase;
             m.pause = 0;
             f.recharge = @splat(0);
-            f.lanternWait(Move.flash).* = flash.cooldown - flash.recover;
+            f.wait(Move, .flash).* = flash.cooldown - flash.recover;
             p.g.advanceFoe(f, p.area);
             try std.testing.expect(f.state == .windup);
             picked.insert(f.lanternMove());
@@ -823,7 +867,7 @@ test "Mother Lantern favors spit over brood even up close when silk holds, respe
         const f = p.boss();
         p.g.hazards.root = 1;
         f.lantern_motion.?.last = .spit;
-        if (cooling) f.lanternWait(Move.spit).* = 1;
+        if (cooling) f.wait(Move, .spit).* = 1;
         p.g.advanceFoe(f, p.area);
         try std.testing.expectEqual(if (covered or cooling) Move.brood else Move.spit, f.lanternMove());
     };
@@ -837,7 +881,7 @@ test "she normally spits beyond her claws in either phase" {
         const f = p.boss();
         p.face(p.at(0, distance));
         f.lantern_motion.?.fury = fury;
-        for ([_]Move{ .flash, .brood, .threads }) |move| f.lanternWait(move).* = 100;
+        for ([_]Move{ .flash, .brood, .threads }) |move| f.wait(Move, move).* = 100;
         var spat = false;
         for (0..ticksOf(6)) |_| {
             p.g.advanceFoe(f, p.area);
@@ -902,7 +946,7 @@ test "Mother Lantern counts larvae arriving during brood windup before releasing
     try std.testing.expectEqual(cap, brood(&p.g));
 }
 
-test "her brood pays no souls and fades in from inside the hole" {
+test "her brood fades in from inside the hole and pays two fragments when slain in combat" {
     var p: Pit = undefined;
     try p.open(pit);
     defer p.close();
@@ -921,10 +965,10 @@ test "her brood pays no souls and fades in from inside the hole" {
         between = between or (shown > 0 and shown < 1);
     }
     try std.testing.expect(between and shown == 1);
-    const souls = p.g.traveler.souls;
+    const fragments = p.g.traveler.fragments;
     p.g.landWeaponHit(index, hero_action.light_strike.hit, 200, larva.ownBody(), v(0, 0, 1), .hit, p.area);
     try std.testing.expect(larva.hp == 0);
-    try std.testing.expectEqual(souls, p.g.traveler.souls);
+    try std.testing.expectEqual(fragments + 2, p.g.traveler.fragments);
 }
 
 test "a rooted hero cannot move or act, each press shortens the root, and it ends by itself" {
@@ -983,7 +1027,7 @@ test "the half health heave leads into threads even with a short flash cooldown"
     }
     try std.testing.expect(p.g.hazards.threads.len > 0);
     try std.testing.expect(p.g.hazards.holdsFlash());
-    try std.testing.expect(f.lanternWait(Move.threads).* > 0);
+    try std.testing.expect(f.wait(Move, .threads).* > 0);
 }
 
 test "no flash starts while threads hold the hero or are about to" {
@@ -1009,22 +1053,32 @@ test "no flash starts while threads hold the hero or are about to" {
     try std.testing.expect(flashes > 0);
 }
 
+test "a roaming larva pays five fragments when slain in combat" {
+    var p: Pit = undefined;
+    try p.open(pit ++ "\nat: larva 3 0");
+    defer p.close();
+    const index = firstLarva(&p.g);
+    const fragments = p.g.traveler.fragments;
+    p.g.landWeaponHit(index, hero_action.light_strike.hit, 200, p.g.foes[index].ownBody(), v(0, 0, 1), .hit, p.area);
+    try std.testing.expectEqual(fragments + 5, p.g.traveler.fragments);
+}
+
 test "a strike aimed at a larva that died with her pays nothing and leaves its collapse alone" {
     var p: Pit = undefined;
     try p.open(pit ++ "\nat: larva 3 0");
     defer p.close();
     const index = firstLarva(&p.g);
     const larva = &p.g.foes[index];
-    const before = p.g.traveler.souls;
+    const before = p.g.traveler.fragments;
     const body = larva.ownBody();
     p.boss().hp = 1;
     p.g.landWeaponHit(0, hero_action.light_strike.hit, 200, p.boss().ownBody(), v(0, 0, 1), .hit, p.area);
     const slain = larva.slain.?;
-    const paid = p.g.traveler.souls;
-    try std.testing.expect(slain < 0 and paid == before + larva.tune().souls);
+    const paid = p.g.traveler.fragments;
+    try std.testing.expect(slain < 0 and paid == before + 350);
     p.g.landWeaponHit(index, hero_action.light_strike.hit, 200, body, v(0, 0, 1), .hit, p.area);
     try std.testing.expectEqual(slain, larva.slain.?);
-    try std.testing.expectEqual(paid, p.g.traveler.souls);
+    try std.testing.expectEqual(paid, p.g.traveler.fragments);
 }
 
 test "a larva killed on its way out of the hole stops climbing, and one still below never shows" {
@@ -1086,6 +1140,7 @@ test "when she gives up only her brood dies, and when she dies every larva does"
         } else unreachable;
         stray.pos = p.at(0, foe_ai.leash_radius + 1);
         p.g.hazards.pool(game.zero, 1, .{});
+        const fragments = p.g.traveler.fragments;
         if (killed) {
             f.hp = 1;
             p.g.landWeaponHit(0, hero_action.light_strike.hit, 200, f.ownBody(), v(0, 0, 1), .hit, p.area);
@@ -1101,6 +1156,8 @@ test "when she gives up only her brood dies, and when she dies every larva does"
             try std.testing.expectEqual(@as(usize, 1), brood(&p.g));
             try std.testing.expect(before > 1 and !f.lantern_motion.?.fury);
         }
+        const reward: u16 = if (killed) 350 else 0;
+        try std.testing.expectEqual(fragments + reward, p.g.traveler.fragments);
         try std.testing.expect(!p.g.hazards.puddles.constSlice()[0].burns());
         var pibs: usize = 0;
         for (&p.g.foes) |*other| pibs += @intFromBool(other.kind == .pib and other.hp != 0);
@@ -1143,7 +1200,7 @@ test "furious flashes crack the rocks they light, a broken rock stops giving cov
     const shown = rocks[0].presence;
     for (0..ticksOf(0.3)) |_| _ = p.area.advanceBoulders(null, tick);
     try std.testing.expect(rocks[0].presence < shown or shown == 0);
-    p.g.traveler.bud = .{ .pos = p.at(0, 5), .souls = 10 };
+    p.g.traveler.bud = .{ .pos = p.at(0, 5), .fragments = 10 };
     f.state = .chase;
     p.g.pos = p.at(0, foe_ai.leash_radius + 0.5);
     while (f.state != .idle) p.g.advanceFoe(f, p.area);
@@ -1155,14 +1212,49 @@ test "furious flashes crack the rocks they light, a broken rock stops giving cov
     try std.testing.expectEqual(@as(f32, 1), rocks[0].presence);
 }
 
-test "rising checks the saved seat and soul bud against mended rocks" {
+test "giving up mends only her rocks and waits for the hero to step clear" {
+    var p: Pit = undefined;
+    try p.open(
+        \\version: 9
+        \\floor: 96 96
+        \\start: 0 8
+        \\at: mother_lantern 0 0
+        \\at: mother_lantern -35 0
+        \\at: boulder 0 18.5 0 1.2 brittle=1
+        \\at: boulder -35 5 0 1.2 brittle=1
+    );
+    defer p.close();
+    const first = &p.g.foes[0];
+    p.g.crackRocks(first, p.area);
+    p.g.crackRocks(&p.g.foes[1], p.area);
+    const rocks = p.area.dropBoulders();
+    try std.testing.expect(rocks[0].broken() and rocks[1].broken());
+    p.g.pos = v(0, 6, 18.5);
+    first.state = .chase;
+    first.outside_time = foe_ai.leash_grace - tick / 2;
+    p.g.advanceFoe(first, p.area);
+    try std.testing.expect(first.state == .idle);
+    try std.testing.expect(rocks[0].mending);
+    p.g.pos.y = 0;
+    _ = p.area.advanceBoulders(p.g.pos, tick);
+    try std.testing.expect(p.area.fitsAt(p.g.pos, arena.actor_radius));
+    try std.testing.expect(rocks[0].mending and rocks[1].broken());
+    p.g.pos.z += 4;
+    _ = p.area.advanceBouldersWithClimbers(.{ .hero = p.g.pos, .defer_mending = true }, tick);
+    try std.testing.expect(rocks[0].mending);
+    try std.testing.expectEqual(@as(usize, 0), p.area.advanceBoulders(p.g.pos, tick).count());
+    try std.testing.expect(rocks[0].stands() and rocks[1].broken());
+    try std.testing.expect(!p.area.fitsAt(v(0, 0, 18.5), arena.actor_radius));
+}
+
+test "rising checks the saved seat and Crystalline Bud against mended rocks" {
     var p: Pit = undefined;
     try p.open(pit ++ "\nat: boulder 0 5 0 1.2 brittle=1");
     defer p.close();
     try std.testing.expectEqual(.broke, p.area.crackBoulder(0));
     const gap = p.at(0, 5);
     try std.testing.expect(p.area.fitsAt(gap, arena.actor_radius));
-    p.g.traveler.bud = .{ .pos = gap, .souls = 10 };
+    p.g.traveler.bud = .{ .pos = gap, .fragments = 10 };
     p.g.respawn = .{ .pos = gap, .face = p.g.face };
     p.g.rise(p.area);
     try std.testing.expect(p.area.fitsAt(p.g.pos, arena.actor_radius));

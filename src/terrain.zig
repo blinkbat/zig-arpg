@@ -17,7 +17,7 @@ pub fn padFor(width: usize) usize {
 
 pub const actor_radius: f32 = 0.36;
 pub const touch_eps: f32 = 0.00001;
-// How far a body reaches when testing where it fits; touching a wall still fits.
+// Body clearance allows touching a wall.
 pub const body_clearance = actor_radius - touch_eps;
 
 pub fn walkableOf(floor: world.Floor) world.Floor {
@@ -45,13 +45,13 @@ fn tileIndex(ti: usize, tj: usize) usize {
     return tj * rise_tiles + ti;
 }
 const TileRise = struct { inner: f32 = -std.math.inf(f32), west: f32 = -std.math.inf(f32), east: f32 = -std.math.inf(f32), north: f32 = -std.math.inf(f32), south: f32 = -std.math.inf(f32) };
-// A cell's index in the grid; its largest value stays free for `Regions.none`.
+// Reserve the largest index for Regions.none.
 pub const CellId = u32;
 comptime {
     std.debug.assert(count <= std.math.maxInt(CellId));
 }
 
-// std's bit sets take `self` by value, so each query on a grid-sized one copied the whole grid.
+// std bit sets pass self by value, copying the grid per query.
 pub const CellSet = struct {
     bits: Bits,
 
@@ -105,6 +105,40 @@ pub fn CenteredGrid(comptime cells: comptime_int, comptime size: f32) type {
             const f = Self.first(x);
             if (!(f > 0)) return 0;
             return @intFromFloat(@min(f, cells - 1));
+        }
+
+        // Clamped and inclusive.
+        pub const Span = struct { x0: usize, x1: usize, z0: usize, z1: usize };
+
+        pub fn clampedSpan(r: Rect) Span {
+            return .{ .x0 = Self.clampedCoord(r.x0), .x1 = Self.clampedCoord(r.x1), .z0 = Self.clampedCoord(r.z0), .z1 = Self.clampedCoord(r.z1) };
+        }
+
+        // Count spanning items per cell, close runs, then fill in reverse.
+        pub const Runs = [cells * cells + 1]u32;
+
+        pub fn countRun(runs: *Runs, s: Span) void {
+            for (s.z0..s.z1 + 1) |z| for (s.x0..s.x1 + 1) |x| {
+                runs[Self.index(x, z)] += 1;
+            };
+        }
+
+        pub fn closeRuns(runs: *Runs) u32 {
+            var running: u32 = 0;
+            for (runs[0 .. cells * cells]) |*r| {
+                running += r.*;
+                r.* = running;
+            }
+            runs[cells * cells] = running;
+            return running;
+        }
+
+        pub fn listRun(runs: *Runs, comptime T: type, entries: []T, s: Span, item: T) void {
+            for (s.z0..s.z1 + 1) |z| for (s.x0..s.x1 + 1) |x| {
+                const r = &runs[Self.index(x, z)];
+                r.* -= 1;
+                entries[r.*] = item;
+            };
         }
 
         pub fn cellAt(x: f32, z: f32) ?usize {
@@ -333,7 +367,7 @@ pub const Axis = enum {
     }
 };
 
-// Covers cells whose centres fall inside the footprint and climbs along the grid axis nearest its run.
+// Include cell centers inside the footprint. Climb along the nearest grid axis.
 pub const Ramp = struct {
     box: masonry.Block,
     axis: Axis,
@@ -672,7 +706,7 @@ pub fn onFloor(c: usize, hx: f32, hz: f32) bool {
     return @abs(m[0]) < hx and @abs(m[1]) < hz;
 }
 
-// Cells 4-connected to the start, and whether water at `surface` there runs off the floor or onto lower ground.
+// Four-connected cells and drainage to lower ground or off the floor at surface.
 const Spread = struct {
     seen: CellSet = .empty,
     cells: [count]CellId = undefined,
@@ -745,7 +779,7 @@ const Spread = struct {
 };
 
 pub const Ladder = struct {
-    // The midpoint of the cell edge it leans on, and the unit direction into the wall.
+    // Wall edge midpoint and inward unit normal.
     x: f32,
     z: f32,
     dx: f32,
@@ -790,7 +824,6 @@ pub const Ladder = struct {
         return l.raised and l.drop == null and l.terrain_usable;
     }
 
-    // How far the ladder still hangs above its foot; the slide gathers speed as it falls.
     pub fn hang(l: Ladder) f32 {
         if (!l.raised) return 0;
         const p = l.drop orelse return hang_rise;
@@ -798,12 +831,17 @@ pub const Ladder = struct {
     }
 
     pub fn advance(l: *Ladder, dt: f32) bool {
-        const p = l.drop orelse return false;
-        if (p == 1) return false;
-        l.drop = @min(1, p + dt / drop_time);
-        return l.drop == 1;
+        return advanceProgress(&l.drop, dt, drop_time) == .arrived;
     }
 };
+
+pub fn advanceProgress(progress: *?f32, dt: f32, duration: f32) enum { idle, moving, arrived } {
+    const p = progress.* orelse return .idle;
+    if (p == 1) return .idle;
+    const next = @min(1, p + dt / duration);
+    progress.* = next;
+    return if (next == 1) .arrived else .moving;
+}
 
 pub const Rect = struct {
     x0: f32,
@@ -941,7 +979,7 @@ pub const Ground = struct {
     highest: f32,
     hx: f32,
     hz: f32,
-    // Unique to each build, so a cache of anything drawn from a ground can tell when it is stale.
+    // Unique build ID for cache invalidation.
     serial: u64,
     cover_version: u64,
     cover_rows: [side]u64,
@@ -981,9 +1019,28 @@ pub const Ground = struct {
         g.buildSurfaceWith(w, true);
     }
 
+    pub fn recolorLadder(g: *Ground, p: *const world.Placement) void {
+        for (g.ladders.slice()) |*ladder| {
+            if (ladder.id != p.id) continue;
+            ladder.look = p.tailoring.of(.ladder_wood);
+            break;
+        }
+        g.serial = builds.fetchAdd(1, .monotonic) + 1;
+    }
+
     pub fn buildEditorSurface(g: *Ground, w: *const world.World) void {
         g.buildSurfaceWith(w, false);
     }
+
+    const ShapeRow = struct {
+        first: usize = side,
+        end: usize = 0,
+
+        fn include(span: *ShapeRow, i: usize) void {
+            span.first = @min(span.first, i);
+            span.end = @max(span.end, i + 1);
+        }
+    };
 
     fn buildSurfaceWith(g: *Ground, w: *const world.World, comptime sight_bounds: bool) void {
         const grid = &w.terrain;
@@ -996,6 +1053,7 @@ pub const Ground = struct {
         g.hz = w.halfZ();
         var water_window = Window.empty;
         var shape_window = water_window;
+        var shaped: [side]ShapeRow = @splat(.{});
         var pond_seeds = CellSet.empty;
         var has_ponds = false;
         const base_levels: [side]i8 = @splat(0);
@@ -1032,6 +1090,7 @@ pub const Ground = struct {
                 k.* = .{ .y = bed, .water = surface, .wet = surface > bed, .shallow = shallow, .water_kind = kind, .cover = cover, .border = border };
                 if (water != .dry) water_window.include(i, j);
                 if (bed != 0) shape_window.include(i, j);
+                if (bed != 0 or water != .dry) shaped[j].include(i);
             }
         }
         for (w.placements.items) |p| {
@@ -1050,6 +1109,7 @@ pub const Ground = struct {
                 k.wet = k.water > k.low();
                 const i, const j = coords(c);
                 shape_window.include(i, j);
+                shaped[j].include(i);
             }
         }
         g.water_window = if (water_window.isEmpty()) null else water_window;
@@ -1058,19 +1118,16 @@ pub const Ground = struct {
         g.flat = true;
         g.lowest = 0;
         g.highest = 0;
-        // Paint left past a shrunk floor stays in the grid; the floor and the ring its banks read decide the extremes.
+        // Shrinking preserves off-floor paint. Only the floor and its bank ring affect extremes.
         const on_floor = g.floorWindow();
         const counted = on_floor.grow(1);
         if (sight_bounds) {
             g.buildSurfaceBounds(counted);
         } else {
-            if (g.geometryWindow()) |geometry| {
-                const measured = geometry.clip(counted);
-                if (!measured.isEmpty()) {
-                    for (measured.j0..measured.j1 + 1) |j| {
-                        for (row(&g.cells, j)[measured.i0 .. measured.i1 + 1]) |*k| g.measureCell(k);
-                    }
-                }
+            for (counted.j0..counted.j1 + 1) |j| {
+                const first = @max(counted.i0, shaped[j].first);
+                const end = @min(counted.i1 + 1, shaped[j].end);
+                if (first < end) for (row(&g.cells, j)[first..end]) |*k| g.measureCell(k);
             }
             @memset(&g.rise_bounds, std.math.inf(f32));
         }
@@ -1092,7 +1149,7 @@ pub const Ground = struct {
                 .look = p.tailoring.of(.ladder_wood),
             }) catch break;
         }
-        g.buildCorners(w.placements.items);
+        g.buildCorners(w.placements.items, &shaped);
         g.route_blocked = .empty;
         g.route_adjusted = .empty;
         g.ladder_cells = .empty;
@@ -1155,7 +1212,7 @@ pub const Ground = struct {
         return shape;
     }
 
-    // Like `mayRiseAbove`, each bound includes the surrounding cells for faceted corners and the floor's level past its edge.
+    // Include neighboring faceted corners and the floor level beyond the edge, as in mayRiseAbove.
     fn buildRiseBounds(g: *Ground, tiles: *const [rise_tiles * rise_tiles]TileRise) void {
         const on_floor = g.floorWindow();
         const last = rise_tiles - 1;
@@ -1335,7 +1392,7 @@ pub const Ground = struct {
         return edit;
     }
 
-    fn buildCorners(g: *Ground, placements: []const world.Placement) void {
+    fn buildCorners(g: *Ground, placements: []const world.Placement, shaped_rows: *const [side]ShapeRow) void {
         @memset(&g.corners, 0);
         if (g.flat) return;
         const shaped = g.geometryWindow() orelse return;
@@ -1348,14 +1405,19 @@ pub const Ground = struct {
             var corners_ = (Window{ .i0 = i, .i1 = i + 1, .j0 = j, .j1 = j + 1 }).clip(candidates).cells();
             while (corners_.next()) |corner| ladder_corners.set(corner);
         };
-        for (candidates.j0..candidates.j1 + 1) |j| for (candidates.i0..candidates.i1 + 1) |i| {
-            const corner = index(i, j);
-            if (ladder_corners.isSet(corner)) continue;
-            const around = junctionCells(i, j);
-            const first = g.cells[around[0]];
-            if (sameSurface(first, g.cells[around[1]]) and sameSurface(first, g.cells[around[2]]) and sameSurface(first, g.cells[around[3]])) continue;
-            g.bendJunction(around, junctionVariation(i, j), !protected.isSet(corner));
-        };
+        for (candidates.j0..candidates.j1 + 1) |j| {
+            const start = @max(candidates.i0, @min(shaped_rows[j - 1].first, shaped_rows[j].first));
+            const end = @min(candidates.i1, @max(shaped_rows[j - 1].end, shaped_rows[j].end));
+            if (start > end) continue;
+            for (start..end + 1) |i| {
+                const corner = index(i, j);
+                if (ladder_corners.isSet(corner)) continue;
+                const around = junctionCells(i, j);
+                const first = g.cells[around[0]];
+                if (sameSurface(first, g.cells[around[1]]) and sameSurface(first, g.cells[around[2]]) and sameSurface(first, g.cells[around[3]])) continue;
+                g.bendJunction(around, junctionVariation(i, j), !protected.isSet(corner));
+            }
+        }
     }
 
     fn setBend(g: *Ground, c: usize, n: usize, profile: usize) void {
@@ -1427,7 +1489,6 @@ pub const Ground = struct {
         return c;
     }
 
-    // Water stands only where ground holds it on every side; a body that runs off dries whole.
     fn settlePonds(g: *Ground, seeds: *const CellSet) bool {
         var s = Spread{};
         var cells = seeds.bits.iterator(.{});
@@ -1665,10 +1726,13 @@ pub const Ground = struct {
 
     pub fn seat(g: *const Ground, p: world.Placement) world.Placement {
         var out = p;
-        if (g.sample(p.x, p.z)) |s| {
-            out.lift += if (p.kind == .fireflies) s.top() else if (p.kind.floating()) @max(s.y, s.top() - @import("wreck.zig").draft(p.kind) * p.scale) else s.y;
-        }
+        out.lift += g.seatRise(&p);
         return out;
+    }
+
+    pub fn seatRise(g: *const Ground, p: *const world.Placement) f32 {
+        const s = g.sample(p.x, p.z) orelse return 0;
+        return if (p.kind == .fireflies) s.top() else if (p.kind.floating()) @max(s.y, s.top() - @import("wreck.zig").draft(p.kind) * p.scale) else s.y;
     }
 
     fn clippedCell(k: Cell, c: usize, height: f32, comptime below: bool) ?Rect {
@@ -1881,7 +1945,7 @@ pub const March = struct {
     }
 };
 
-// Pushes a circle out of a polygon whose points run clockwise in the x/z plane, like `turns`.
+// Requires clockwise X/Z winding, like turns.
 pub fn polygonContact(x: *f32, z: *f32, radius: f32, points: []const Point) bool {
     const p = Point{ x.*, z.* };
     var nearest: f32 = std.math.inf(f32);
@@ -2000,6 +2064,9 @@ test "editor surface skips sight bounds and keeps ramp, cliff and water data" {
     try std.testing.expect(full.stranded_water and preview.stranded_water);
     try std.testing.expectEqual(full.water_window, preview.water_window);
     try std.testing.expectEqualDeep(full.ladders.constSlice(), preview.ladders.constSlice());
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&full.corners), std.mem.asBytes(&preview.corners));
+    const full_rows: [side]Ground.ShapeRow = @splat(.{ .first = 0, .end = side });
+    full.buildCorners(map.placements.items, &full_rows);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&full.corners), std.mem.asBytes(&preview.corners));
     try std.testing.expect(preview.staysBelowUntil(.{ 0, 0 }, 1, 0, 0, preview.highest) == null);
 }

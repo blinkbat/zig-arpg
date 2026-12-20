@@ -21,7 +21,7 @@ const judder_frames = 3;
 const before_slow = 2 * fps;
 const before_mark = 5 * fps;
 const after = fps / 2;
-// Timer queries are read this many frames late, so reading them never stalls the frame.
+// Delay timer reads to avoid waiting on the GPU.
 const gpu_lag = 3;
 const ring = 10 * fps;
 // The oldest frame of a capture must still be in the ring when its last frame is examined.
@@ -185,8 +185,7 @@ pub const Watch = struct {
         }
         const frames = try allocator.alloc(Frame, last + 1 - first);
         for (frames, first..) |*out, k| out.* = w.get(k).*;
-        return .{ .first = first, .first_trigger = p.first_trigger, .frames = frames, .triggers = p.triggers, .unlisted = p.unlisted,
-            .marks_before = if (w.pending) |pending| pending.first_trigger else end };
+        return .{ .first = first, .first_trigger = p.first_trigger, .frames = frames, .triggers = p.triggers, .unlisted = p.unlisted, .marks_before = if (w.pending) |pending| pending.first_trigger else end };
     }
 
     fn trigger(w: *Watch, e: u64, reason: Reason) void {

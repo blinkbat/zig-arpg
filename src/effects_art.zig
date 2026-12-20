@@ -50,7 +50,6 @@ fn fireClock(time: f32, bowl: arena.Brazier) f32 {
 const coal_count = 10;
 const coal_bed_drop: f32 = 0.09;
 const coal_spread: f32 = 0.09;
-// Reaches every coal's rim and peak from the middle of the bed.
 const coal_reach: f32 = coal_spread * @sqrt(@as(f32, coal_count - 1)) + 0.1;
 
 fn coalBounds(bowl: arena.Brazier) paper.Bounds {
@@ -210,10 +209,11 @@ fn cubeBounds(center: V, size: V) paper.Bounds {
     return .{ .center = center, .radius = 0.5 * rl.math.vector3Length(size) };
 }
 
-pub const Region = render_target.OrthoProjection;
+pub const Region = @import("grove.zig").View;
 
 pub fn reachesRegion(region: ?*const Region, b: paper.Bounds) bool {
-    return Region.seesSphere(region, b.center, b.radius);
+    const view = region orelse return true;
+    return view.seesSphere(b.center, b.radius);
 }
 
 const Puff = struct { center: V, radii: V, turn: f32 };
@@ -264,9 +264,9 @@ const trail_narrow: f32 = 0.98;
 const trail_glint = 0xf5e9ca;
 const trail_alpha: f32 = 145;
 
-// A swing's edge at each trail sample, newest first: inner then outer world point.
+// Newest first, inner then outer world point.
 const TrailEdges = [trail_segments + 1][2]V;
-const pincer_trails = @typeInfo(@typeInfo(@TypeOf(centipede.Pose.pincers)).@"fn".return_type.?).array.len;
+const max_foe_trails: usize = @max(toad.head_order.len, @typeInfo(centipede.Pincers).array.len);
 
 fn appendTrail(edges: *const TrailEdges, color: u24, opacity: f32, forward: V, layers: *std.ArrayListUnmanaged(Layer)) void {
     if (opacity <= 0) return;
@@ -306,7 +306,7 @@ pub fn appendSwoosh(g: *const game.Game, forward: V, layers: *std.ArrayListUnman
     appendTrail(&edges, trail_glint, calc.window(t, start, start + 0.025, end - 0.038, end), forward, layers);
 }
 
-// How long a foe's fast swing has been under way, and since it landed, in seconds.
+// Seconds into the fast swing and since impact.
 const FoeSwing = struct { family: game.SwipeFamily, into: f32, after: f32, trail: f32 };
 
 fn foeSwing(foe: *const game.Foe) ?FoeSwing {
@@ -366,8 +366,8 @@ fn rewound(foe: game.Foe, seconds: f32) game.Foe {
     return past;
 }
 
-pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head, time: f32, area: *arena.Arena) std.BoundedArray([2]V, pincer_trails) {
-    var edges = std.BoundedArray([2]V, pincer_trails){};
+pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head, time: f32, area: *arena.Arena) std.BoundedArray([2]V, max_foe_trails) {
+    var edges = std.BoundedArray([2]V, max_foe_trails){};
     var past = foe;
     if (anchor) |at| {
         past.pos = at.pos;
@@ -383,7 +383,7 @@ pub fn foeEdges(family: game.SwipeFamily, foe: game.Foe, anchor: ?centipede.Head
                 edges.appendAssumeCapacity(.{ pose.fitPoint(edge[0], 0), pose.fitPoint(edge[1], 0) });
                 return edges;
             }
-            for ([_]bool{ true, false }) |paired| {
+            for (toad.head_order) |paired| {
                 const tongue = pose.tongue(paired);
                 const offset = v(0, tongue.tip_radius * 0.83, 0);
                 edges.appendAssumeCapacity(.{ pose.fitPoint(tongue.tip().subtract(offset), 0), pose.fitPoint(tongue.tip().add(offset), 0) });
@@ -409,8 +409,8 @@ pub fn appendFoeSwooshes(g: *const game.Game, visibility: *const [game.foe_slots
     for (&g.foes, visibility, &g.foe_trails) |*foe, shown, *motion| {
         if (shown == 0) continue;
         const swing = foeSwing(foe) orelse continue;
-        var edges: [pincer_trails]TrailEdges = undefined;
-        var count: usize = pincer_trails;
+        var edges: [max_foe_trails]TrailEdges = undefined;
+        var count: usize = max_foe_trails;
         for (0..trail_segments + 1) |i| {
             const back = @min(swing.into, f(i) / trail_segments * swing.trail);
             const at = foeEdges(swing.family, rewound(foe.*, back), motion.previous(foe, back), g.time - back, area);
@@ -531,7 +531,8 @@ const VisibleProjectile = struct {
     opacity: f32,
 
     fn List(comptime field: []const u8) type {
-        return std.BoundedArray(VisibleProjectile, @typeInfo(@FieldType(@FieldType(game.Game, field), "buffer")).array.len);
+        const empty: @FieldType(game.Game, field) = .{};
+        return std.BoundedArray(VisibleProjectile, empty.capacity());
     }
 
     fn prepare(out: anytype, shots: anytype, comptime shape: enum { spine, arrow, firebolt }, g: *const game.Game, area: *arena.Arena, region: ?*const Region, fade: ?*const TerrainFade) void {
@@ -580,10 +581,12 @@ pub const EffectLayers = struct {
     const wisp_height_pulse: f32 = 0.17;
     const wisp_width: f32 = 1.18;
     const wisp_width_pulse: f32 = 0.12;
-    buffer: [arena.max_drawn_braziers * puffs_per_fire + (1 + pincer_trails * game.foe_slots) * trail_segments + game.gas_slots * wisps + Effects.particle_capacity + Effects.belch_capacity]Layer = undefined,
+    const trail_capacity = (1 + game.foe_slots * max_foe_trails) * trail_segments;
+    buffer: [arena.max_drawn_braziers * puffs_per_fire + trail_capacity + game.gas_slots * wisps + Effects.particle_capacity + Effects.belch_capacity]Layer = undefined,
     fire_motes: std.BoundedArray(FireMotes, arena.max_drawn_braziers),
+    visible_foes: std.BoundedArray(usize, game.foe_slots),
     particles: std.BoundedArray(VisibleParticle, Effects.particle_capacity),
-    stains: std.BoundedArray(usize, @typeInfo(@FieldType(Effects, "stains")).array.len),
+    stains: std.BoundedArray(usize, Effects.stain_capacity),
     spines: VisibleProjectile.List("spines"),
     arrows: VisibleProjectile.List("shots"),
     firebolts: VisibleProjectile.List("firebolts"),
@@ -604,6 +607,10 @@ pub const EffectLayers = struct {
         effects.hazard_visibility = hazard_visibility;
         var layers = std.ArrayListUnmanaged(Layer).initBuffer(&effects.buffer);
         effects.fire_motes.len = 0;
+        effects.visible_foes.len = 0;
+        for (foe_visibility, 0..) |opacity, i| {
+            if (opacity > 0) effects.visible_foes.appendAssumeCapacity(i);
+        }
         effects.particles.len = 0;
         effects.stains.len = 0;
         VisibleProjectile.prepare(&effects.spines, g.spines.constSlice(), .spine, g, area, region, fade);
@@ -710,10 +717,11 @@ pub const EffectLayers = struct {
         const glint = g.bowGlint();
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
         drawParticles(g, effects.particles.constSlice(), effects.forward, region);
-        drawRegalHealing(g, actors, area, effects.forward, region);
-        drawFlies(g, actors, area, effects.forward, region);
-        drawCentipedeEyes(actors, effects.forward, region);
-        drawLanternGlows(actors, effects.forward, region);
+        const visible = effects.visible_foes.constSlice();
+        drawRegalHealing(g, actors, visible, area, effects.forward, region);
+        drawFlies(g, actors, visible, area, effects.forward, region);
+        drawCentipedeEyes(actors, visible, effects.forward, region);
+        drawLanternGlows(actors, visible, effects.forward, region);
         for (effects.fire_motes.constSlice()) |*motes| motes.draw(region);
         paintLayers(effects.buffer[0..effects.count], effects.forward, region);
     }
@@ -820,7 +828,7 @@ test "a foe's fast blow leaves the hero's swipe trail behind its striking edge, 
         if (!move.armed()) continue;
         var foe = game.Foe.spawn(.mother_lantern, pos);
         foe.initMotion(area);
-        foe.windUpLantern(move);
+        foe.windUpMove(mother_lantern.Move, move);
         try expectSwipeTrail(area, foe, mother_lantern.fastFrom(move));
     }
 }
@@ -864,6 +872,22 @@ test "a recovering pib charge does not leave a chop trail" {
     try std.testing.expect(foeSwing(&foe) == null);
 }
 
+test "foe effects retain partially visible slots in draw order and clear them next frame" {
+    var g = game.Game{};
+    defer g.deinit();
+    const area = try arena.testArena();
+    defer area.destroy();
+    const camera = play_camera.at(g.pos, 10);
+    var effects: EffectLayers = undefined;
+    var visibility: [game.foe_slots]f32 = @splat(0);
+    visibility[game.foe_slots - 1] = 0.3;
+    visibility[2] = 1;
+    effects.prepare(&g, camera, &.{}, &visibility, area, null, null, .{});
+    try std.testing.expectEqualSlices(usize, &.{ 2, game.foe_slots - 1 }, effects.visible_foes.constSlice());
+    effects.prepare(&g, camera, &.{}, &@splat(0), area, null, null, .{});
+    try std.testing.expectEqual(0, effects.visible_foes.len);
+}
+
 test "fading gas submits only wisps with visible opacity" {
     var g = game.Game{};
     defer g.deinit();
@@ -885,7 +909,7 @@ test "offscreen gas skips preparation and the cull bounds contain every wisp" {
     const area = try arena.testArena();
     defer area.destroy();
     const camera = play_camera.at(v(0, 0, 0), 10);
-    const region = Region.init(rl.math.matrixIdentity());
+    const region = Region{ .ortho = .init(rl.math.matrixIdentity()) };
     var g = game.Game{};
     defer g.deinit();
     g.vision.revealAll();
@@ -1204,28 +1228,28 @@ pub fn drawCrystalMotes(shown: []const ShownCrystal, time: f32) void {
     for (shown) |*c| crystal_model.drawMotes(&c.pose, time, c.glow, c.opacity, c.light);
 }
 
-pub fn crackedSoulCenter(foot: V) V {
+pub fn crackedFragmentCenter(foot: V) V {
     return v(foot.x, foot.y + 0.32, foot.z);
 }
 
 pub fn drawPickupGlows(lights: []const rl.Vector4, colors: []const wardrobe.ColorLook, time: f32) void {
-    for (lights, colors) |light, look| drawCrackedSoul(v(light.x, light.y, light.z), time, light.w, look);
+    for (lights, colors) |light, look| drawCrackedFragment(v(light.x, light.y, light.z), time, light.w, look);
 }
 
 pub fn visibleOpacity(g: *const game.Game, at: V, opacity: f32, fade: ?*const TerrainFade, area: *arena.Arena) f32 {
     return if (opacity == 0) 0 else opacity * g.vision.renderOpacity(g.pos, at, fade, area);
 }
 
-pub fn drawCrackedSoul(center: V, time: f32, opacity: f32, look: wardrobe.ColorLook) void {
+pub fn drawCrackedFragment(center: V, time: f32, opacity: f32, look: wardrobe.ColorLook) void {
     const phase = time + center.x * 0.37 + center.z * 0.61;
     const core = v(center.x, center.y + 0.035 * @sin(phase * 3), center.z);
     paper.glowShells(core, &.{ 0.105, 0.16, 0.22 }, &.{ 1, 0.20, 0.07 }, 1, look.apply(.white), opacity);
-    var motes = soul_motes;
+    var motes = fragment_motes;
     motes.color = look.apply(motes.color);
     motes.draw(core, core.y, phase * 0.62, phase * 1.2, opacity);
 }
 
-const soul_motes = paper.Motes{ .count = 7, .base_radius = 0.05, .spread = 0.14, .rise = 1.1, .drop = 0.3, .curl = 3.2, .floored = true, .width = 0.026, .shrink = 0.5, .tip = 0.004, .fade_in = 0.15, .color = rl.Color.init(0xe8, 0xf1, 0xff, 0xff) };
+const fragment_motes = paper.Motes{ .count = 7, .base_radius = 0.05, .spread = 0.14, .rise = 1.1, .drop = 0.3, .curl = 3.2, .floored = true, .width = 0.026, .shrink = 0.5, .tip = 0.004, .fade_in = 0.15, .color = rl.Color.init(0xe8, 0xf1, 0xff, 0xff) };
 
 const flame_uvs = [_][2]f32{ .{ -0.12, -0.18 }, .{ 1.12, -0.18 }, .{ 1.12, 1.18 }, .{ -0.12, 1.18 } };
 
@@ -1344,11 +1368,12 @@ test "a droplet is a round, lumpy bead inside its reach, unlike its neighbors an
     try std.testing.expect(spans[1] > 1.3 * spans[0]);
 }
 
-fn drawCentipedeEyes(actors: *const Actors, forward: V, region: ?*const Region) void {
+fn drawCentipedeEyes(actors: *const Actors, visible: []const usize, forward: V, region: ?*const Region) void {
     const frame = facing(forward);
     const spread = 0.15;
-    for (&actors.foes, &actors.visibility) |*maybe, shown| {
-        const foe = if (maybe.*) |*actor| actor.pose else continue;
+    for (visible) |slot| {
+        const shown = actors.visibility[slot];
+        const foe = (actors.foes[slot] orelse continue).pose;
         if (foe != .twinned_centipede) continue;
         const glow = shown * foe.twinned_centipede.eyeGlow();
         if (glow == 0) continue;
@@ -1359,10 +1384,11 @@ fn drawCentipedeEyes(actors: *const Actors, forward: V, region: ?*const Region) 
     }
 }
 
-fn drawLanternGlows(actors: *const Actors, forward: V, region: ?*const Region) void {
+fn drawLanternGlows(actors: *const Actors, visible: []const usize, forward: V, region: ?*const Region) void {
     const frame = facing(forward);
-    for (&actors.foes, &actors.visibility) |*maybe, shown| {
-        const foe = if (maybe.*) |*actor| actor.pose else continue;
+    for (visible) |slot| {
+        const shown = actors.visibility[slot];
+        const foe = (actors.foes[slot] orelse continue).pose;
         switch (foe) {
             inline else => |pose| if (@hasDecl(@TypeOf(pose), "glows")) for (pose.glows()) |glow| {
                 const strength = shown * std.math.clamp(glow.power / mother_lantern.resting_bulb_power, 0, 1);
@@ -1511,10 +1537,12 @@ test "Toad flies fill the height, both edges and the middle of the stream" {
     }
 }
 
-fn drawFlies(g: *const game.Game, actors: *const Actors, area: *arena.Arena, forward: V, region: ?*const Region) void {
-    for (&g.foes, &actors.visibility, &actors.foes) |*foe, shown, *optional| {
-        if (shown == 0 or foe.kind != .great_twinned_toad) continue;
-        const pose = (optional.* orelse continue).pose.great_twinned_toad;
+fn drawFlies(g: *const game.Game, actors: *const Actors, slots: []const usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
+    for (slots) |slot| {
+        const foe = &g.foes[slot];
+        if (foe.kind != .great_twinned_toad) continue;
+        const shown = actors.visibility[slot];
+        const pose = (actors.foes[slot] orelse continue).pose.great_twinned_toad;
         for (0..Fly.hovering) |i| {
             const at = Fly.hover(&pose, i, g.time);
             if (!reachesRegion(region, .{ .center = at, .radius = 0.25 })) continue;
@@ -1567,10 +1595,11 @@ fn drawFlies(g: *const game.Game, actors: *const Actors, area: *arena.Arena, for
     }
 }
 
-fn drawRegalHealing(g: *const game.Game, actors: *const Actors, area: *arena.Arena, forward: V, region: ?*const Region) void {
+fn drawRegalHealing(g: *const game.Game, actors: *const Actors, visible: []const usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
     const frame = facing(forward);
-    for (&actors.foes, &actors.visibility) |*maybe, shown| {
-        const foe = if (maybe.*) |*actor| actor.pose else continue;
+    for (visible) |slot| {
+        const shown = actors.visibility[slot];
+        const foe = (actors.foes[slot] orelse continue).pose;
         if (foe != .slime) continue;
         const pose = foe.slime;
         if (pose.regal and pose.crown_glow > 0) {

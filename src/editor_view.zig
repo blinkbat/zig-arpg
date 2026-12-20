@@ -71,7 +71,7 @@ const KeyContext = struct {
                 std.hash.autoHash(&h, @field(k, key.name));
             } else inline for (std.meta.fields(world.Shape)) |f| {
                 const value = @field(k.shape, f.name);
-                // `autoHash` refuses floats; adding zero folds -0 into 0 so equal shapes hash alike.
+                // autoHash rejects floats. Adding zero canonicalizes -0.
                 if (@typeInfo(f.type) == .float) std.hash.autoHash(&h, @as(std.meta.Int(.unsigned, @bitSizeOf(f.type)), @bitCast(value + 0))) else std.hash.autoHash(&h, value);
             }
         }
@@ -85,10 +85,10 @@ const KeyContext = struct {
 fn seatHash(e: *const editor.Editor) u64 {
     var h = std.hash.Wyhash.init(1);
     const ground = e.builtGround();
-    for (e.map.placements.items) |p| {
+    for (e.map.placements.items) |*p| {
         if (!grove.baked(p.kind) and !p.kind.fixture()) continue;
         std.hash.autoHash(&h, p.id);
-        std.hash.autoHash(&h, @as(u32, @bitCast(ground.seat(p).lift - p.lift)));
+        std.hash.autoHash(&h, @as(u32, @bitCast(ground.seatRise(p))));
     }
     return h.final();
 }
@@ -148,7 +148,7 @@ const CutsRevision = struct {
     }
 };
 
-// How long each collected list was before the ghost joined it, so a moving ghost re-collects alone.
+// Pre-ghost lengths let a moving ghost refresh independently.
 const Base = struct {
     draws: usize,
     actors: std.EnumArray(arena.PlacementCap, usize),
@@ -390,6 +390,7 @@ pub const View = struct {
             const id = entry.key_ptr.*;
             const change = entry.value_ptr.*;
             const kind = change.kind;
+            if (change.material_only and (movingGate(kind) or kind.bridge())) continue;
             switch (kind.group()) {
                 .trunk, .ruin, .prop => layout_changed = layout_changed or !change.material_only,
                 .fixture, .landform, .cliff, .container, .shrine, .bridge => layout_changed = true,
@@ -410,7 +411,7 @@ pub const View = struct {
             view.markStale();
         }
         if (went_live) renderer.grove.hide(&view.live);
-        // New ground under baked objects re-seats them on the next bake; a stroke that moves none of them needs none.
+        // Rebake for new ground only if baked objects need reseating.
         if (view.groundChanged(e, &renderer.grove, area)) shadows_moved = true;
         if (view.fixtureGhostMoved(e.ghost)) shadows_moved = true;
         if (shadows_moved) renderer.dropCachedShadows();
@@ -435,7 +436,7 @@ pub const View = struct {
         view.ground_serial = ground.serial;
         editor_overlay.buildRim(&view.rim, e);
         const seats = seatHash(e);
-        // While a bake runs, the drawn grove predates it; its swap checks the footings against the ground then.
+        // Check footings again at swap since ground can change mid-bake.
         const needs_bake = seats != view.seats or footing: {
             if (view.stale or view.bake != null) break :footing false;
             break :footing baked.footingMoved(ground, if (have_previous) previous else null);
@@ -454,8 +455,12 @@ pub const View = struct {
         return moved;
     }
 
+    fn movingGate(kind: world.Kind) bool {
+        return kind == .iron_gate or kind == .fog_door;
+    }
+
     fn staticFixture(kind: world.Kind) bool {
-        return kind.fixture() and kind != .iron_gate;
+        return kind.fixture() and !movingGate(kind);
     }
 
     fn startBake(view: *View, e: *const editor.Editor, previous: *const grove.Mesh, recipes: gen.Recipes, area: *arena.Arena) !void {
@@ -591,7 +596,7 @@ pub const View = struct {
                 return;
             };
             sync_cuts = !inputs.sameCuts(previous);
-            if (!sync_cuts and inputs.revision.actors == previous.revision.actors and
+            if (inputs.arena_serial == previous.arena_serial and inputs.revision.actors == previous.revision.actors and
                 inputs.revision.geometry.ground == previous.revision.geometry.ground) kept_actors = view.base;
             previous_ghost = previous.ghost;
         }
@@ -622,7 +627,10 @@ pub const View = struct {
         try view.collectPreview(e, &c, area);
         view.trimSpecimens(c.specimens_used);
         view.poseHero(e);
-        if (kept_actors == null) view.game.placeFoes(view.spawns.constSlice(), area) else view.updatePreviewFoe(base, previous_ghost, e.ghost, area);
+        if (kept_actors == null) {
+            view.game.clearFoes();
+            for (view.spawns.constSlice(), 0..) |spawn, i| view.game.placePreviewFoe(i, spawn, area);
+        } else view.updatePreviewFoe(base, previous_ghost, e.ghost, area);
         try view.trackCasters();
         view.base = base;
         view.last_collection = inputs;
@@ -853,6 +861,15 @@ test "moving and posing a live tree reuses its specimen for every surface and sh
     }
 }
 
+pub fn testRenderer(mesh: grove.Mesh) lighting.Renderer {
+    var renderer: lighting.Renderer = undefined;
+    renderer.grove = mesh;
+    renderer.scene = null;
+    renderer.map_data = null;
+    renderer.resetMapEffects();
+    return renderer;
+}
+
 test "a fixture-only bake reuses the current surface and refreshes arena cache identity" {
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -860,9 +877,7 @@ test "a fixture-only bake reuses the current surface and refreshes arena cache i
     defer e.deinit();
     const gate = try e.place(.{ .kind = .gate, .x = 1, .z = 2 });
     const editor_serial = e.groundNow().serial;
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
     defer renderer.grove.deinit();
     e.map.get(gate).?.x += 1;
     e.touchGeometry(gate, .gate);
@@ -901,15 +916,77 @@ test "a fixture-only bake reuses the current surface and refreshes arena cache i
     try std.testing.expectEqual(e.builtGround().cover_version, area.groundMap().cover_version);
 }
 
+test "bridge colors refresh live spans and only geometry edits restage collision" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const fixture = world.fixtureName("plank_bridges");
+    e.reset(try world.loadBundled(fixture), fixture);
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
+    defer renderer.grove.deinit();
+    var view = View{};
+    defer view.deinit();
+    try view.adopt(&e, &renderer, area);
+    const looks = wardrobe.Looks{};
+    try view.frame(&e, &renderer, looks, 0, area);
+    const version = area.version();
+    const span = view.bridges.constSlice()[0];
+    try std.testing.expect(span.usable);
+    e.select(span.id, false);
+    try std.testing.expect(try e.tailor(.bridge_rope, looks.bridge_rope, .{ .slider = .{ .which = .red, .value = 9 } }));
+    try e.endGesture();
+    try view.frame(&e, &renderer, looks, bake_delay, area);
+    const fitting = view.bridges.constSlice()[0].fitting;
+    try std.testing.expect(fitting.band(.bridge_rope) != wardrobe.Part.bridge_rope.band());
+    try std.testing.expectEqual(area.cuts().fitting(e.map.at(span.id).?), fitting);
+    try std.testing.expectEqual(version, area.version());
+    try std.testing.expect(try e.tailor(.bridge_rope, looks.bridge_rope, .{ .slider = .{ .which = .red, .value = 17 } }));
+    e.editSelection(@as(f32, 0.25), struct {
+        fn move(dz: f32, p: *Placement) void {
+            p.z += dz;
+        }
+    }.move);
+    try e.endGesture();
+    try view.frame(&e, &renderer, looks, 0, area);
+    try std.testing.expect(area.version() != version);
+    try std.testing.expectEqual(view.bridges.constSlice()[0].root, area.bridges()[0].root);
+}
+
+test "fog door colors update the live gate without restaging collision or scenery" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .fog_door, .x = 1, .z = 2, .shape = jitter.defaultShape(.fog_door) });
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
+    defer renderer.grove.deinit();
+    var view = View{};
+    defer view.deinit();
+    try view.adopt(&e, &renderer, area);
+    try view.frame(&e, &renderer, .{}, 0, area);
+    const version = area.version();
+    e.select(id, false);
+    const looks = wardrobe.Looks{};
+    for (wardrobe.Model.fog_door.parts()) |part| {
+        try std.testing.expect(try e.tailor(part, wardrobe.materialOf(looks, part), .{ .slider = .{ .which = .red, .value = 9 } }));
+        try e.endGesture();
+        try view.frame(&e, &renderer, looks, bake_delay, area);
+        const fitting = view.gates.constSlice()[0].fitting;
+        try std.testing.expect(fitting.band(part) != part.band());
+        try std.testing.expectEqual(area.cuts().fitting(e.map.at(id).?), fitting);
+        try std.testing.expectEqual(version, area.version());
+        try std.testing.expect(!view.stale and view.live.count() == 0 and view.bake == null);
+    }
+}
+
 test "a tree's color refreshes cuts without rebuilding collision or hiding a pending move" {
     const area = try arena.Arena.create();
     defer area.destroy();
     var e = editor.Editor{};
     defer e.deinit();
     const id = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
     defer renderer.grove.deinit();
     var view = View{};
     defer view.deinit();
@@ -937,9 +1014,7 @@ test "live yaw and lean refresh sight and shadows while an older bake finishes" 
     var e = editor.Editor{};
     defer e.deinit();
     const id = try e.place(.{ .kind = .wall, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 0.25, .top = 3 } });
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try grove.Mesh.generate(&e.map, .{}, area.cuts());
+    var renderer = testRenderer(try grove.Mesh.generate(&e.map, .{}, area.cuts()));
     defer renderer.grove.deinit();
     var view = View{};
     defer view.deinit();
@@ -1073,8 +1148,8 @@ test "moving the hero start and placing a foe updates the posed actors without a
     pib.tailoring.at(.hide).set.insert(.red);
     pib.tailoring.at(.hide).values.red = 120;
     const id = try e.place(pib);
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
+    var renderer = testRenderer(.{ .world = .{}, .cuts = .{} });
+    defer renderer.grove.deinit();
     try view.sync(&e, &renderer, area);
     try view.collect(&e, .{}, area);
     try std.testing.expect(!view.stale and view.live.count() == 0);
@@ -1132,13 +1207,11 @@ test "bird and pickup edits reach the editor and playtest without rebaking the g
     defer e.deinit();
     var view = View{};
     defer view.deinit();
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
     defer renderer.grove.deinit();
     try view.adopt(&e, &renderer, area);
     const bird = try e.place(.{ .kind = .bird, .x = 1, .z = 2, .lift = 0.5 });
-    _ = try e.place(.{ .kind = .cracked_soul, .x = 3, .z = 4 });
+    _ = try e.place(.{ .kind = .cracked_fragment, .x = 3, .z = 4 });
     e.select(bird, false);
     try e.beginGesture();
     e.editSelection(@as(f32, 5), struct {
@@ -1166,9 +1239,7 @@ test "placing a location updates outlines without reloading the arena or baking"
     defer e.deinit();
     var view = View{};
     defer view.deinit();
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try grove.Mesh.snapshot(&e.map, .{}, area.cuts());
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
     defer renderer.grove.deinit();
     try view.adopt(&e, &renderer, area);
     const arena_serial = area.groundMap().serial;
@@ -1228,12 +1299,34 @@ test "a placed bridge keeps its valid outline when a bank is painted shallow" {
     try std.testing.expectEqual(ui.water_blue, view.outlines.segments.items[0].color);
 }
 
+test "placed and moving preview centipedes stay above ground while live ambushes start buried" {
+    var e = editor.Editor{};
+    defer e.deinit();
+    _ = try e.place(.{ .kind = .twinned_centipede, .x = 4, .z = 4 });
+    _ = e.groundNow();
+    const area = try @import("game_fixture.zig").loadedArena(&e.map);
+    defer area.destroy();
+    var view = View{};
+    defer view.deinit();
+    try view.collect(&e, .{}, area);
+    const placed = &view.game.foes[0];
+    try std.testing.expect(placed.bodyShown() == 1 and placed.centipedePose().sink == 0);
+    for ([_]f32{ -4, -3 }) |x| {
+        e.ghost = .{ .kind = .twinned_centipede, .x = x, .z = -3 };
+        try view.collect(&e, .{}, area);
+        const ghost = &view.game.foes[1];
+        try std.testing.expect(ghost.pos.x == x and ghost.bodyShown() == 1 and ghost.centipedePose().sink == 0);
+    }
+    view.game.placeFoes(area.spawns(), area);
+    try std.testing.expect(placed.ai == .idle and placed.buried() and placed.bodyShown() == 0);
+}
+
 test "a moving ghost re-collected alone matches a full collection" {
     const area = try arena.testArena();
     defer area.destroy();
     var e = editor.Editor{};
     defer e.deinit();
-    for ([_]world.Kind{ .pib, .chest, .bird, .gate, .brazier, .crystal, .rat, .cracked_soul, .fireflies }, 0..) |kind, i| {
+    for ([_]world.Kind{ .pib, .chest, .bird, .gate, .brazier, .crystal, .rat, .cracked_fragment, .fireflies }, 0..) |kind, i| {
         _ = try e.place(.{ .kind = kind, .x = @as(f32, @floatFromInt(i)) * 3 - 9, .z = 5 });
     }
     _ = e.groundNow();
@@ -1241,7 +1334,7 @@ test "a moving ghost re-collected alone matches a full collection" {
     defer moving.deinit();
     try moving.collect(&e, .{}, area);
     const full_collects = moving.collected;
-    for ([_]world.Kind{ .pib, .pib, .twinned_centipede, .chest, .gate, .brazier, .bird, .rat, .crystal, .cracked_soul, .fireflies }, 0..) |kind, i| {
+    for ([_]world.Kind{ .pib, .pib, .twinned_centipede, .chest, .gate, .brazier, .bird, .rat, .crystal, .cracked_fragment, .fireflies }, 0..) |kind, i| {
         e.ghost = .{ .kind = kind, .x = @as(f32, @floatFromInt(i)) - 4, .z = -3 };
         try moving.collect(&e, .{}, area);
         var fresh = View{};
@@ -1295,6 +1388,16 @@ test "a baked placement move keeps unrelated actors until their inputs change" {
     try view.collect(&e, .{}, area);
     try std.testing.expectEqualDeep(sparse, view.draws.items);
     view.game.birds.slice()[0].flight = 0.5;
+    e.select(tree, false);
+    try std.testing.expect(try e.tailor(.leaves, (wardrobe.Looks{}).leaves, .{ .slider = .{ .which = .red, .value = 11 } }));
+    try e.endGesture();
+    try view.syncCuts(&e, area);
+    const painted = e.map.at(tree).?;
+    const batch = try grove.localBatch(painted, collection.recipes, area.cuts().fitting(painted));
+    try view.specimens.put(gpa, Key.of(painted, &collection, area), .{ .batch = batch, .used = 0 });
+    try view.collect(&e, .{}, area);
+    try std.testing.expect(area.cuts().fitting(painted).band(.leaves) != wardrobe.Part.leaves.band());
+    try std.testing.expectEqual(@as(?f32, 0.5), view.game.birds.constSlice()[0].flight);
     e.map.get(bird).?.x += 1;
     e.touchGeometry(bird, .bird);
     try view.collect(&e, .{}, area);
@@ -1332,8 +1435,10 @@ test "fixture ghosts invalidate cached shadows when placed, moved or removed" {
         try std.testing.expect(!view.fixtureGhostMoved(null));
     }
     try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = .tree, .x = 1, .z = 2 }));
-    try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = .iron_gate, .x = 1, .z = 2 }));
-    try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = .iron_gate, .x = 2, .z = 2 }));
+    for ([_]world.Kind{ .iron_gate, .fog_door }) |kind| {
+        try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = kind, .x = 1, .z = 2 }));
+        try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = kind, .x = 2, .z = 2 }));
+    }
     try std.testing.expect(!view.fixtureGhostMoved(null));
 }
 
@@ -1428,9 +1533,7 @@ test "a failed bake keeps its cause until the input changes or a flush retries i
     defer e.deinit();
     var view = View{};
     defer view.deinit();
-    var renderer: lighting.Renderer = undefined;
-    renderer.map_data = null;
-    renderer.grove = try grove.Mesh.generate(&e.map, .{}, &.{});
+    var renderer = testRenderer(try grove.Mesh.generate(&e.map, .{}, &.{}));
     defer renderer.grove.deinit();
     try view.adopt(&e, &renderer, area);
     var looks = wardrobe.Looks{};

@@ -31,20 +31,18 @@ pub fn choose(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) ?u8 {
     if (!combat.sameLevel(f.pos, hero) or !combat.clearTorso(f.pos, hero, area)) return null;
     const front = calc.dotXZ(f.face, calc.dirXZ(f.pos, hero));
     const rear = foes.toad_blows.get(.topple);
-    if (front <= -rear.zone.arc and distance <= rear.trigger * f.toad_build.size and f.recharge[foes.toadIndex(.topple)] == 0) return foes.toadIndex(.topple);
+    if (front <= -rear.zone.arc and distance <= rear.trigger * f.toad_build.size and f.ready(toad.Move, .topple)) return foes.toadIndex(.topple);
     if (front < 0.42) return null;
     const slaps = foes.toad_blows.get(.slaps);
     const close = distance <= slaps.trigger * f.toad_build.size;
-    if (close and f.recharge[foes.toadIndex(.slaps)] == 0) {
+    if (close and f.ready(toad.Move, .slaps)) {
         if (front >= slaps.zone.arc and f.front_time >= linger) return foes.toadIndex(.slaps);
         return null;
     }
     const flies = foes.toad_blows.get(.flies);
-    if (f.toadEnraged() and front >= flies.zone.arc and distance <= flies.trigger and f.recharge[foes.toadIndex(.flies)] == 0) return foes.toadIndex(.flies);
-    const lash = foes.toadIndex(.lash);
-    const slam = foes.toadIndex(.slam);
-    if (!close and f.recharge[lash] == 0 and distance <= foes.toad_blows.get(.lash).trigger * f.toad_build.size * toad.tongueLength(f.toad_recipe)) return lash;
-    if (f.recharge[slam] == 0 and distance <= foes.toad_blows.get(.slam).trigger) return slam;
+    if (f.atHalfHealth() and front >= flies.zone.arc and distance <= flies.trigger and f.ready(toad.Move, .flies)) return foes.toadIndex(.flies);
+    if (!close and f.ready(toad.Move, .lash) and distance <= foes.toad_blows.get(.lash).trigger * f.toad_build.size * toad.tongueLength(f.toad_recipe)) return foes.toadIndex(.lash);
+    if (f.ready(toad.Move, .slam) and distance <= foes.toad_blows.get(.slam).trigger) return foes.toadIndex(.slam);
     return null;
 }
 
@@ -61,7 +59,7 @@ pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects:
     const heading = calc.faceToward(f.pos, target, f.face);
     f.face = calc.turnToward(f.face, heading, toad.Scuttle.turn_rate * tick);
     if (f.stride == 0 and calc.dotXZ(f.face, heading) < 0.65) return;
-    if (f.stride == 0 and f.state == .chase and f.front_time > 0 and f.recharge[foes.toadIndex(.slaps)] == 0) return;
+    if (f.stride == 0 and f.state == .chase and f.front_time > 0 and f.ready(toad.Move, .slaps)) return;
     const gap = if (f.state == .returning) @as(f32, 0) else f.girth() + arena.actor_radius;
     if (f.stride == 0 and distance <= gap + 0.07) return;
     const t = f.tune();
@@ -79,20 +77,14 @@ pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects:
     f.stride = if (next == 1) 0 else next;
 }
 
-fn crosses(a: V, b: V, radius: f32, prey: ai.Prey) bool {
-    const near = calc.closestPointXZ(a, b, prey.pos, 0, 1);
-    const dy = near.y - prey.pos.y;
-    return dy >= -radius and dy <= combat.hero_height + radius and calc.distXZ(near, prey.pos) <= radius + prey.radius;
-}
-
 fn lashes(previous: toad.Pose, current: toad.Pose, prey: ai.Prey, area: *arena.Arena) bool {
     if (!combat.sameLevel(current.pos, prey.pos) or !combat.clearTorso(current.pos, prey.pos, area)) return false;
-    for ([_]bool{ true, false }) |paired| {
+    for (toad.head_order) |paired| {
         const past = previous.tongue(paired);
         const now = current.tongue(paired);
-        if (crosses(past.tip(), now.tip(), now.tip_radius, prey)) return true;
+        if (prey.touchedBy(past.tip(), now.tip(), now.tip_radius)) return true;
         for (now.path[1..], now.path[0 .. now.path.len - 1], past.path[1..]) |slice, prior, old| {
-            if (crosses(prior.at, slice.at, slice.w, prey) or crosses(old.at, slice.at, slice.w, prey)) return true;
+            if (prey.touchedBy(prior.at, slice.at, slice.w) or prey.touchedBy(old.at, slice.at, slice.w)) return true;
         }
     }
     return false;
@@ -206,7 +198,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             const a = past.slapEdge(beat.side);
             const b = pose.slapEdge(beat.side);
             const radius = 0.235 * f.toad_build.size;
-            if (!crosses(a[0], b[0], radius, prey) and !crosses(b[0], b[1], radius, prey) and !crosses(a[1], b[1], radius, prey)) return .{};
+            if (!prey.touchedBy(a[0], b[0], radius) and !prey.touchedBy(b[0], b[1], radius) and !prey.touchedBy(a[1], b[1], radius)) return .{};
             if (!combat.clearTorso(f.pos, prey.pos, area)) return .{};
             f.landed = true;
             return .{ .hit = f.hitOf(blow, calc.faceToward(f.pos, prey.pos, f.face)) };
@@ -225,6 +217,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             if (along <= 0 or along > blow.reach) return .{};
             if (@abs(calc.dotXZ(delta, calc.leftXZ(f.face))) > toad.Swarm.width(along) + prey.radius) return .{};
             var hit = f.hitOf(blow, f.face);
+            hit.delivery = .swarm;
             hit.damage = toad.Swarm.damage(t, along, blow.damage);
             if (hit.damage == 0) return .{};
             if (!combat.sameLevel(f.pos, prey.pos) or !combat.clearTorso(f.pos, prey.pos, area)) return .{};
@@ -242,8 +235,7 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             if (f.timer > 0) return .{};
             const reach = blow.reach * f.toad_build.size;
             impact(f.pos, reach, effects, area);
-            const caught = prey.vulnerable and calc.distXZ(f.pos, prey.pos) <= reach + prey.radius and
-                combat.sameLevel(f.pos, prey.pos) and combat.clearTorso(f.pos, prey.pos, area);
+            const caught = prey.vulnerable and combat.radialReach(f.pos, prey.pos, reach + prey.radius, area);
             if (backward) f.landed = caught;
             return .{
                 .tremor = .{ .at = f.pos, .strength = if (backward) 0.85 else 1.15 },

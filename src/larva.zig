@@ -17,10 +17,9 @@ pub const marks = paper.Marks{ .bar = 0.98 * scale, .lock = 0.36 * scale };
 pub const snap_start: f32 = 0.8;
 pub const settle_time: f32 = 1.1;
 pub const hatch_time: f32 = 2.1;
-// Each of a wave starts up a moment after the last.
 pub const hatch_lag: f32 = 0.28;
 pub const flop_at: f32 = 0.76;
-// As shares of the hatch: each claw scuffs the rim, and slime flies at the height of the shake.
+// Claw scuffs and slime release as fractions of hatch time.
 pub const scuffs_at = [_]f32{ 0.10, 0.19, 0.44, 0.54 };
 pub const shake_at: f32 = 0.86;
 const rim_at: f32 = -0.44;
@@ -57,7 +56,7 @@ pub const Pose = struct {
     sway: f32 = 0,
     slain: ?f32 = null,
     fate: u32 = 0,
-    // How far it has climbed out of the hole behind it, 0 to 1.
+    // Climb progress, 0 to 1.
     hatch: f32 = 1,
     orphan: ?struct { nudge: f32, nest: f32 } = null,
 
@@ -85,7 +84,7 @@ pub const Pose = struct {
         return p.head().point(throatPoint(head_length, p.motion().tilt));
     }
 
-    // The corners of the jaws, which carry the bite's trail.
+    // Jaw corners anchor the bite trail.
     pub fn jaws(p: Pose) [2]V {
         const m = p.motion();
         const at = throatPoint(head_length, m.tilt);
@@ -169,7 +168,7 @@ const Motion = struct {
     eyes: f32 = 1,
     pace: f32 = 0,
     curl: f32 = 0,
-    // While it hatches: how firmly each front claw holds the rim, and how far the other legs have found the ground.
+    // Claw grip on the rim and leg contact with the ground during hatching.
     hook: [2]f32 = .{ 0, 0 },
     footed: f32 = 1,
 
@@ -187,7 +186,6 @@ const Motion = struct {
         .{ .t = 1, .shift = 0, .hop = 0, .pitch = 0 },
     };
 
-    // It hooks the rim claw by claw, gapes up out of the dark, slips, hauls itself over and flops down.
     fn climb(m: *Motion, t: f32) void {
         const next = for (hauls[1..], 1..) |haul, i| {
             if (t <= haul.t) break i;
@@ -214,7 +212,6 @@ const Motion = struct {
         m.footed = free;
     }
 
-    // Onto its back with its legs folded, from whatever pose it held.
     fn die(m: *Motion, age: f32, side: f32) void {
         const slump = calc.ease(age, 0, 0.3);
         const live = 1 - slump;
@@ -237,7 +234,7 @@ const Motion = struct {
     fn body(m: Motion) Frame {
         const roll = Frame{ .x = v(@cos(m.roll), @sin(m.roll), 0), .y = v(-@sin(m.roll), @cos(m.roll), 0), .z = v(0, 0, 1) };
         const pitch = Frame{ .x = v(1, 0, 0), .y = v(0, @cos(m.pitch), -@sin(m.pitch)), .z = v(0, @sin(m.pitch), @cos(m.pitch)) };
-        // The shell rolls on its rim, so its center rises while it stands on edge.
+        // Rolling on the shell rim lifts its center.
         const height = std.math.hypot(half_width * @sin(m.roll), body_center.y * @cos(m.roll)) + m.hop;
         const shell = roll.at(v(0, height, m.shift).subtract(roll.vector(body_center)));
         return shell.nested(pitch.at(haunch.subtract(pitch.vector(haunch))));
@@ -248,7 +245,6 @@ const Motion = struct {
     }
 };
 
-// The barrel of the head bends up from the neck to the mouth.
 fn bend(s: f32, tilt: f32) f32 {
     return tilt * calc.ramp(s, 0, 0.8 * head_length);
 }
@@ -380,7 +376,6 @@ fn appendHead(p: Figure, m: Motion, eyes: u24) void {
 
 const tooth_length: f32 = 0.165;
 
-// As the mouth shuts, teeth too long for the gap swing outward and interlock over the lip.
 fn appendTeeth(p: Figure, m: Motion, jaw: f32, comptime count: usize) void {
     const inner = maw.height * m.gape;
     const up = upAt(head_length, m.tilt);

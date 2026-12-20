@@ -72,9 +72,9 @@ pub const Spine = struct {
     pub const vanish: f32 = 0.10;
 
     pub const slots_per_spitter = count: {
-        const lifetime = spine_blow.reach / speed + vanish + 2 * tick;
+        const lifetime = spine_blow.reach / speed + vanish;
         const spacing = @max(spine_blow.tell, tick);
-        break :count @as(usize, @intFromFloat(@ceil(lifetime / spacing)));
+        break :count @import("sim_time.zig").overlap(lifetime, spacing);
     };
 
     flight: Flight,
@@ -116,6 +116,7 @@ pub const Firebolt = struct {
     const speed: f32 = 15;
     const reach: f32 = 13;
     pub const fade_time: f32 = 0.18;
+    pub const capacity = @import("hero_action.zig").castOverlap(reach / speed + fade_time) + 1;
 
     pub fn opacity(b: Firebolt) f32 {
         return b.flight.opacity(0, 0.35, fade_time);

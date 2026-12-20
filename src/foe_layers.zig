@@ -91,25 +91,26 @@ pub const FadedFoes = struct {
     pub const Entry = struct {
         foe: usize,
         rect: PixelRect,
-        region: ?OrthoProjection,
+        region: effects_art.Region,
         depth: f32,
     };
     entries: std.BoundedArray(Entry, foe_kind.slots) = .{},
     batch_ends: std.BoundedArray(usize, foe_kind.slots) = .{},
     layers: usize = 0,
 
-    pub fn project(actors: *const art.Actors, camera: rl.Camera3D, matrix: rl.Matrix, w: i32, h: i32) FadedFoes {
+    pub fn project(actors: *const art.Actors, camera: rl.Camera3D, screen: *const effects_art.Region, w: i32, h: i32) FadedFoes {
         var faded = FadedFoes{};
         const forward = render_target.cameraForward(camera);
-        const projection = if (camera.projection == .orthographic) OrthoProjection.init(matrix) else null;
         for (actors.visibility, 0..) |opacity, i| {
             if (opacity <= 0 or opacity >= 1) continue;
             const bounds = actors.foes[i].?.bounds;
-            const rect = if (projection) |ortho|
-                PixelRect.forSphere(ortho, bounds.center, bounds.radius, w, h) orelse continue
+            const rect = if (screen.* == .ortho)
+                PixelRect.forSphere(screen.ortho, bounds.center, bounds.radius, w, h) orelse continue
+            else if (effects_art.reachesRegion(screen, bounds))
+                PixelRect.init(0, 0, w, h)
             else
-                PixelRect{ .x = 0, .y = 0, .width = w, .height = h };
-            const region: ?OrthoProjection = if (projection) |ortho| rect.region(ortho, w, h) else null;
+                continue;
+            const region: effects_art.Region = if (screen.* == .ortho) .{ .ortho = rect.region(screen.ortho, w, h) } else screen.*;
             faded.entries.appendAssumeCapacity(.{ .foe = i, .rect = rect, .region = region, .depth = rl.math.vector3DotProduct(bounds.center, forward) });
         }
         faded.arrangeBatches();
@@ -237,7 +238,8 @@ test "offscreen fades do not split visible foes across batches" {
     var camera = rl.Camera3D{ .position = v(0, 0, 15), .target = v(0, 0, 0), .up = v(0, 1, 0), .fovy = 10, .projection = .orthographic };
     const view = rl.math.matrixLookAt(camera.position, camera.target, camera.up);
     const matrix = rl.math.matrixMultiply(view, rl.math.matrixOrtho(-5, 5, -5, 5, 0.1, 50));
-    const faded = FadedFoes.project(&actors, camera, matrix, 256, 256);
+    const screen = effects_art.Region{ .ortho = .init(matrix) };
+    const faded = FadedFoes.project(&actors, camera, &screen, 256, 256);
     try std.testing.expectEqual(@as(usize, 2), faded.entries.len);
     try std.testing.expectEqual(@as(usize, 2), faded.layers);
     try std.testing.expectEqual(@as(usize, 0), faded.entries.constSlice()[0].foe);
@@ -245,9 +247,14 @@ test "offscreen fades do not split visible foes across batches" {
     try std.testing.expectEqual(faded.entries.constSlice()[0].rect, faded.entries.constSlice()[1].rect);
     actors.visibility[0] = 0;
     actors.visibility[max_layers] = 0;
-    try std.testing.expectEqual(@as(usize, 0), FadedFoes.project(&actors, camera, matrix, 256, 256).layers);
+    try std.testing.expectEqual(@as(usize, 0), FadedFoes.project(&actors, camera, &screen, 256, 256).layers);
     camera.projection = .perspective;
-    try std.testing.expectEqual(max_layers - 1, FadedFoes.project(&actors, camera, matrix, 256, 256).layers);
+    const portrait = effects_art.Region{ .perspective = .init(rl.math.matrixMultiply(view, rl.math.matrixPerspective(std.math.pi / 2.0, 1, 0.1, 50))) };
+    try std.testing.expectEqual(@as(usize, 0), FadedFoes.project(&actors, camera, &portrait, 256, 256).layers);
+    actors.visibility[0] = 0.5;
+    const visible = FadedFoes.project(&actors, camera, &portrait, 256, 256);
+    try std.testing.expectEqual(@as(usize, 1), visible.layers);
+    try std.testing.expectEqual(PixelRect.init(0, 0, 256, 256), visible.entries.constSlice()[0].rect);
 }
 
 test "visible foes that can overlap stay in the same compositing batch" {
@@ -257,7 +264,7 @@ test "visible foes that can overlap stay in the same compositing batch" {
         faded.entries.appendAssumeCapacity(.{
             .foe = i,
             .rect = .{ .x = x, .y = 0, .width = 4, .height = 4 },
-            .region = null,
+            .region = .all,
             .depth = @floatFromInt(max_layers - i),
         });
     }
@@ -293,7 +300,7 @@ test "a fade layer's region keeps exactly the effects whose pixels can reach its
     const w = 800;
     const h = 400;
     const rect = PixelRect.forSphere(m, v(3, 1, 0), 0.5, w, h).?;
-    const region = rect.region(m, w, h);
+    const region = effects_art.Region{ .ortho = rect.region(m, w, h) };
     var kept: usize = 0;
     var culled: usize = 0;
     for (0..41) |i| for (0..21) |j| {

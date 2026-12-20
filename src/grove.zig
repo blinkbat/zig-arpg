@@ -143,7 +143,7 @@ pub const Batch = struct {
         gpa.free(batch.items);
     }
 
-    // Draws the whole batch once; the caller has bound the shader and its matrices.
+    // Caller binds the shader and matrices.
     pub fn drawAll(batch: Batch) void {
         const array = batch.array orelse return;
         if (batch.items.len == 0) return;
@@ -304,7 +304,11 @@ pub const Mesh = struct {
     }
 
     pub fn generateSelectedOn(mesh: *Mesh, ground: *const terrain.Ground, selection: BatchSet) !void {
-        try mesh.replaceSelected(ground, mesh.recipes, selection, false);
+        try mesh.generateSelected(ground, selection, false);
+    }
+
+    fn generateSelected(mesh: *Mesh, ground: *const terrain.Ground, selection: BatchSet, comptime upload_now: bool) !void {
+        try mesh.replaceSelected(ground, mesh.recipes, selection, upload_now);
         mesh.ground_serial = ground.serial;
         mesh.ground_matches_world = false;
     }
@@ -394,8 +398,7 @@ pub const Mesh = struct {
     }
 
     fn buildUploaded(mesh: *Mesh, ground: *const terrain.Ground) !void {
-        try mesh.generateOn(ground);
-        try mesh.upload();
+        try mesh.generateSelected(ground, .initFull(), true);
     }
 
     pub fn batches(m: *Mesh) [batch_kinds.len]*Batch {
@@ -423,7 +426,7 @@ pub const Mesh = struct {
         return false;
     }
 
-    // `ids` is any set with `contains(u32)`; one sweep hides every item it holds.
+    // ids must implement contains(u32).
     pub fn hide(m: *Mesh, ids: anytype) void {
         for (m.batches()) |batch| for (batch.items) |*item| {
             item.hidden = ids.contains(item.id);
@@ -545,7 +548,11 @@ pub const Mesh = struct {
 };
 
 const BatchKind = enum {
-    ruins, trees, grass, floating, falling,
+    ruins,
+    trees,
+    grass,
+    floating,
+    falling,
 
     fn sameRecipes(kind: BatchKind, a: gen.Recipes, b: gen.Recipes) bool {
         var recipes = batch_recipes.get(kind).iterator();
@@ -738,7 +745,6 @@ const Builder = struct {
     sample: [2]u8 = wardrobe.neutral_sample,
     leaf_sample: [2]u8 = wardrobe.neutral_sample,
     detail: ?Item = null,
-    // Where the stem being built is held.
     root: V = v(0, 0, 0),
     list: std.ArrayListUnmanaged(Vertex) = .{},
     anchor_rim: std.ArrayListUnmanaged([2]f32) = .{},
@@ -843,7 +849,7 @@ fn fogSamples(p: V, base: f32) [2][2]f32 {
     return .{ .{ p.x, p.z }, .{ p.x - eye.x / eye.y * drop, p.z - eye.z / eye.y * drop } };
 }
 
-// Follows the floor under and behind the part, easing to the foot's fog near other levels so no cliff line crosses the plant.
+// Blend toward foot fog near level changes to keep cliff lines off plants.
 fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32, rim: *std.ArrayListUnmanaged([2]f32)) !Footing {
     rim.clearRetainingCapacity();
     const level = ground.rise(x, z);
@@ -878,7 +884,7 @@ fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32, rim: *st
     if (rim.items.len == 0) return footing;
     row_starts.appendAssumeCapacity(rim.items.len);
     const rows = row_starts.constSlice();
-    // Unindexed triangles repeat each corner, so recently anchored points are reused.
+    // Cache repeated corners of unindexed triangles.
     var known: [anchor_memo]struct { p: [3]u32, hold: f32 } = undefined;
     var filled = std.StaticBitSet(anchor_memo).initEmpty();
     for (run) |*vertex| {
@@ -903,7 +909,7 @@ fn anchor(run: []Vertex, ground: *const terrain.Ground, x: f32, z: f32, rim: *st
 
 const anchor_memo = 512;
 
-// Rim rows run in increasing z and each row in increasing x, so only the points beside `q` in each row can be nearest.
+// Sorted Z rows and increasing X limit nearest candidates to q's neighbors per row.
 fn touchesRim(rim: []const [2]f32, rows: []const usize, q: [2]f32, squared: *f32) bool {
     const starts = rows[0 .. rows.len - 1];
     const Below = struct {
@@ -1061,7 +1067,7 @@ fn drawTrunk(b: *Builder, limb: *const Limb, color: Color, parts: *TreeParts) vo
     }
 }
 
-// Rings are carried along the limb so consecutive bands never twist.
+// Propagate rings to prevent twist between bands.
 fn tube(b: *Builder, limb: *const Limb, comptime sides: usize, color: Color, pointed: bool, flex: ?Flex) void {
     var previous: [sides]V = undefined;
     var prior_arm: f32 = 0;
@@ -1098,7 +1104,6 @@ fn tube(b: *Builder, limb: *const Limb, comptime sides: usize, color: Color, poi
     for (previous, 0..) |p, k| b.limbTri(limb.tip(), p, previous[(k + 1) % sides], color, .{ tip_arm, prior_arm, prior_arm });
 }
 
-// A tube that bends toward its tip, for whatever hangs from it.
 fn drawLimb(b: *Builder, l: *const Limb, comptime sides: usize, color: Color, pointed: bool, hold: f32) Flex {
     const flex = Flex.limb(l, hold);
     tube(b, l, sides, color, pointed, flex);
@@ -1123,7 +1128,7 @@ fn grow(r: Random, from: V, start: V, length: f32, segments: usize, r0: f32, r1:
     return limb;
 }
 
-// `r` is the stream later limbs follow, so its draws stay fixed; `look` varies only this lump's shape.
+// Keep r's draw count fixed for later limbs. Only look varies the lump.
 fn lump(comptime build_mesh: bool, b: *Builder, r: Random, look: Random, at: V, center: V, radius: f32, base_height: f32, color: Color, flex: Flex) void {
     const corners = 6;
     const sides = 2 * corners;
@@ -1265,7 +1270,7 @@ fn foliage(b: *Builder, r: Random, at: V, direction: V, base_size: f32, leaves: 
     };
     if (style.leaf_shape == .pads and style.arrangement == .tip_cluster and style.fullness == .natural)
         return pad(true, b, r, flex, size, leaves);
-    // Advance the original pad's random stream so leaf edits cannot move later limbs.
+    // Preserve later limb seeds across leaf edits.
     pad(false, b, r, flex, size, leaves);
     var prng = b.nextShoot();
     const rng = prng.random();
@@ -1409,7 +1414,7 @@ fn snag(b: *Builder, trunk: Limb, radius: f32, r: Random, parts: *TreeParts) voi
     const tip_first = b.list.items.len;
     const tip = v(0, 0, 0);
     const tip_radius = trunk.nodes[segments].r;
-    // The bundled split crown's draws always run, so another crown cannot move the limbs below it.
+    // Consume split-crown draws for every style to preserve lower limbs.
     if (style.crown == .split) prongs(true, b, r, .split, tip, tip_radius, &spin) else {
         const crown_spin = spin;
         prongs(false, b, r, .split, tip, tip_radius, &spin);
@@ -1455,7 +1460,7 @@ fn prongs(comptime build_mesh: bool, b: *Builder, r: Random, crown: @FieldType(g
     }
 }
 
-// A placement's transform about its foot on the floor: scale, yaw, then lean, then lift.
+// About the foot, apply scale, yaw, lean, then lift.
 pub const Placing = struct {
     x: f32,
     z: f32,
@@ -1639,7 +1644,7 @@ fn affine(t: V, ex: V, ey: V, ez: V) rl.Matrix {
 const ScenerySink = struct {
     b: *Builder,
     placing: Placing,
-    // A sight-blocking prop shades like masonry: its UVs carry the fog point inside its box.
+    // Like masonry, blocking props encode an interior fog point in UVs.
     fog: ?arena.Block,
     supple: bool,
 
@@ -1748,7 +1753,7 @@ fn tuft(comptime shared_stream: bool, b: *Builder, layout_rng: *Random.DefaultPr
     const style = b.recipes.grass;
     if (std.meta.eql(style, gen.Grass{})) return grassBlades(true, b, layout_rng.random(), at, color, style);
     var variant = layout_rng.*;
-    // The next preview tuft starts where the default recipe left its shared stream.
+    // Keep later preview tufts on the default random stream.
     if (shared_stream) grassBlades(false, b, layout_rng.random(), at, color, .{});
     if (style.seed_variation != 0) variant = Random.DefaultPrng.init(variant.random().int(u64) ^ style.seed_variation);
     grassBlades(true, b, variant.random(), at, color, style);

@@ -59,7 +59,6 @@ vec3 depthBlur(vec2 uv, vec3 center) {
   float total = 2.0;
   for (int i=0; i<disk.length(); ++i) {
     vec2 sampleUV = sourceUV(uv + disk[i]*radius);
-    // Keep sharply focused foreground silhouettes out of background samples.
     float weight = 1.0-smoothstep(0.45,1.75,z-viewDepth(sampleUV));
     sum += weight*texture(texture0, sampleUV).rgb;
     total += weight;

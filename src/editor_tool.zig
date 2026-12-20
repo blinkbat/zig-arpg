@@ -7,6 +7,7 @@ const rl = @import("raylib");
 const world = @import("world.zig");
 const jitter = @import("jitter.zig");
 const arena = @import("arena.zig");
+const centipede = @import("twinned_centipede.zig");
 const terrain = arena.terrain;
 const wardrobe = @import("wardrobe.zig");
 const editor = @import("editor.zig");
@@ -27,6 +28,7 @@ const v = V.init;
 const gpa = world.gpa;
 
 const pick_math = @import("pick.zig");
+const Bounds = @import("paper.zig").Bounds;
 const heightHit = pick_math.heightHit;
 const groundHit = pick_math.groundHit;
 
@@ -47,8 +49,9 @@ fn keyRequest(in: Input) ?Request {
 }
 
 const grip_reach = 0.015;
+const crossing_location = "Keep the location edges from crossing";
 
-// Each is its own undo entry, so none may land inside an open drag or slider gesture.
+// Separate undo entries must stay outside active gestures.
 const entry_keys = [_]editor_input.Key{ .delete, .copy, .paste, .duplicate, .reroll };
 const one_entry_keys = std.EnumSet(editor_input.Key).initMany(&(entry_keys ++ [_]editor_input.Key{ .undo, .redo }));
 
@@ -60,7 +63,7 @@ pub const Drag = struct {
     from: V,
     press: rl.Vector2,
     gesture: ?u32 = null,
-    // A dragged ramp or ladder rebuilds the ground under the cursor, so the drag follows the grab height instead.
+    // A ramp or ladder drag changes the ground, so retain the grab height.
     level: ?f32 = null,
 
     fn ownsGesture(d: Drag, e: *const Editor) bool {
@@ -77,12 +80,28 @@ pub const BoxSelect = struct {
         return .init(@min(from.x, to.x), @min(from.y, to.y), @abs(to.x - from.x), @abs(to.y - from.y));
     }
 
+    fn rowWindow(bounds: rl.Rectangle, projector: *const @import("retro.zig").Projector, floor: terrain.Window, j: usize) terrain.Window {
+        var row = terrain.Window{ .i0 = floor.i0, .i1 = floor.i1, .j0 = j, .j1 = j };
+        if (projector.projection.m15 != 1 or projector.view.m4 != 0 or projector.settings.value(.curve) != 0) return row;
+        const left = terrain.center(terrain.index(row.i0, j));
+        const right = terrain.center(terrain.index(row.i1, j));
+        const start = projector.project(v(left[0], 0, left[1])).x;
+        const end = projector.project(v(right[0], 0, right[1])).x;
+        if (@abs(end - start) < 1) return row;
+        const count: f32 = @floatFromInt(row.i1 - row.i0);
+        const a = (bounds.x - 1 - start) / (end - start);
+        const b = (bounds.x + bounds.width + 1 - start) / (end - start);
+        row.i1 = floor.i0 + @as(usize, @intFromFloat(@ceil(count * std.math.clamp(@max(a, b), 0, 1))));
+        row.i0 = floor.i0 + @as(usize, @intFromFloat(count * std.math.clamp(@min(a, b), 0, 1)));
+        return row;
+    }
+
     fn contains(r: rl.Rectangle, p: rl.Vector2) bool {
         return p.x >= r.x and p.x <= r.x + r.width and p.y >= r.y and p.y <= r.y + r.height;
     }
 };
 
-fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []pick_math.Bound, rebuild: bool) ?u32 {
+fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []Bounds, rebuild: bool) ?u32 {
     var near = pick_math.Nearest{};
     var location: ?u32 = null;
     for (e.map.placements.items, 0..) |*p, i| {
@@ -92,7 +111,13 @@ fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []pick_math.Bound, r
             }
             continue;
         }
-        if (p.kind.bridge()) {
+        if (p.kind == .twinned_centipede) {
+            const body = centipede.restingBody(arena.standing(p.*), arena.facingOf(p.yaw));
+            for (body) |joint| {
+                const at = v(joint.x, e.riseAt(joint.x, joint.z), joint.z);
+                near.offer(ray, .{ .center = centipede.marks.lockPoint(at), .radius = centipede.marks.radius() }, i);
+            }
+        } else if (p.kind.bridge()) {
             const span = e.bridgeLayout(p.*);
             const at = span.deckHit(ray) orelse continue;
             const q = span.local(at.x, at.z);
@@ -107,6 +132,18 @@ fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []pick_math.Bound, r
     if (pick_math.rayHitsSphere(ray, e.startPickCenter(), editor.start_marker.pick_radius)) |s| if (s < near.score) return start_id;
     if (near.index) |i| return e.map.placements.items[i].id;
     return location;
+}
+
+test "hovering either head or the middle picks the same centipede" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    var tool = Tool{};
+    defer tool.deinit();
+    const id = try e.place(.{ .kind = .twinned_centipede, .x = 4, .z = 3, .yaw = 125 });
+    _ = e.groundNow();
+    const body = centipede.restingBody(v(4, 0, 3), arena.facingOf(125));
+    for (body) |joint| try std.testing.expectEqual(id, tool.pickAt(&e, downAt(joint.x, joint.z), joint).?);
+    try std.testing.expect(tool.pickAt(&e, downAt(7, 3), null) == null);
 }
 
 test "right-clicking a bridge tip sets only that bridge's felling bank and undoes in one step" {
@@ -131,7 +168,7 @@ test "right-clicking a bridge tip sets only that bridge's felling bank and undoe
     try std.testing.expect(!e.map.at(b).?.fell_from_far);
     _ = try e.stepHistory(true, false);
     try std.testing.expect(!e.map.at(a).?.fell_from_far);
-    _ = try e.stepHistory(false, true);
+    _ = try e.stepHistory(true, true);
     try std.testing.expect(e.map.at(a).?.fell_from_far);
 }
 
@@ -281,6 +318,8 @@ pub const Tool = struct {
         grab: world.area_map.Point,
         press: rl.Vector2,
         serial: u32,
+        inserted: bool,
+        moving: bool = false,
         blocked: bool = false,
     } = null,
     border: BorderDraft = .begin,
@@ -289,7 +328,7 @@ pub const Tool = struct {
     hover: ?u32 = null,
     wheel_idle: f32 = 0,
     wheel_mode: ?Field = null,
-    wheel_serial: u32 = 0,
+    wheel_gesture: editor.GestureClaim = .{},
     painting: bool = false,
     last_stamp: ?Stamp = null,
     cursor: ?V = null,
@@ -297,7 +336,7 @@ pub const Tool = struct {
     orbiting: bool = false,
     ground_hit: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
     pick_hit: ?struct { ray: rl.Ray, revision: SceneRevision, surface: ?V, id: ?u32 } = null,
-    pick_bounds: std.ArrayListUnmanaged(pick_math.Bound) = .{},
+    pick_bounds: std.ArrayListUnmanaged(Bounds) = .{},
     pick_bounds_revision: ?editor_history.PlacementRevision = null,
 
     fn hitGround(t: *Tool, ray: rl.Ray, ground: *const terrain.Ground, target: pick_math.TerrainTarget) ?V {
@@ -341,16 +380,29 @@ pub const Tool = struct {
         try e.endStroke();
     }
 
-    fn stamp(t: *Tool, e: *Editor, point: V, erase: bool) void {
+    fn stamp(t: *Tool, e: *Editor, from: ?V, point: V, erase: bool) void {
         const next = Stamp{ .x = point.x, .z = point.z, .brush = e.brush, .armed = e.armed, .erase = erase, .floor = e.map.floor() };
-        if (t.last_stamp) |last| if (std.meta.eql(last, next)) return;
-        e.paint(point.x, point.z, erase);
+        var stamps = std.BoundedArray(V, 64){};
+        if (from) |last| {
+            const dx = point.x - last.x;
+            const dz = point.z - last.z;
+            const steps = terrain.halfCellSteps(dx, dz);
+            for (1..@max(1, steps)) |i| {
+                const fraction = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+                stamps.appendAssumeCapacity(V.init(last.x + dx * fraction, 0, last.z + dz * fraction));
+                if (stamps.len == stamps.buffer.len) {
+                    e.paintStamps(stamps.constSlice(), erase);
+                    stamps.len = 0;
+                }
+            }
+        }
+        if (t.last_stamp == null or !std.meta.eql(t.last_stamp.?, next)) stamps.appendAssumeCapacity(point);
+        e.paintStamps(stamps.constSlice(), erase);
         t.last_stamp = next;
     }
 
     pub fn endWheel(t: *Tool, e: *Editor) !void {
-        if (t.wheel_mode == null) return;
-        try e.endGestureOf(t.wheel_serial);
+        try t.wheel_gesture.end(e);
         t.wheel_mode = null;
     }
 
@@ -392,7 +444,7 @@ pub const Tool = struct {
         if (refresh_bounds and !e.ground_stale) t.pick_bounds_revision = e.sceneRevision().geometry;
     }
 
-    fn refreshDragBound(bounds: ?[]pick_math.Bound, e: *const Editor, index: usize, p: *const Placement) void {
+    fn refreshDragBound(bounds: ?[]Bounds, e: *const Editor, index: usize, p: *const Placement) void {
         const cache = bounds orelse return;
         if (!e.ground_stale and p.kind != .location and !p.kind.bridge()) cache[index] = e.bound(p.*);
     }
@@ -431,12 +483,19 @@ pub const Tool = struct {
         }
         t.clearBorder();
         t.hover = if (in.over_ui) null else t.pickAt(e, in.ray, hit);
-        if (e.armed == .kind and e.armed.kind == .location) {
+        if (in.escape and (t.drag != null or t.box != null)) {
+            if (t.drag) |d| if (d.ownsGesture(e)) try e.cancelGesture();
+            t.drag = null;
+            t.box = null;
+            return .none;
+        }
+        if (e.armed.drawsLocation()) {
             if (!t.holding()) {
                 try t.endWheel(e);
                 return t.drawLocation(e, in, right_clicked);
             }
         } else t.cancelLocation(e);
+        if (in.escape and (in.pressed or right_clicked) and !in.over_ui and !t.painting) return .none;
         if (hit) |h| e.rollGhost(h.x, h.z) else e.ghost = null;
         if (!in.shift and t.drag == null and t.box == null) if (t.cursor) |cursor| {
             if (editableLocation(e)) |outline| {
@@ -458,17 +517,18 @@ pub const Tool = struct {
         }
         if (in.wheel != 0 and !in.over_ui) {
             const grabbed = if (t.hover) |id| e.selected(id) else false;
-            if (grabbed and t.drag == null) {
+            if (!grabbed or t.drag != null) {
+                e.orbit.zoom(in.wheel);
+            } else if (!t.wheel_gesture.foreign(e)) {
                 const w = wheelEdit(in.wheel, in.shift, in.alt, in.ctrl);
-                if (t.wheel_mode != w.field or !e.continuesGesture(t.wheel_serial)) {
+                if (t.wheel_mode != w.field or !t.wheel_gesture.holds(e)) {
                     try t.endWheel(e);
-                    try e.beginGesture();
+                    try t.wheel_gesture.begin(e);
                     t.wheel_mode = w.field;
-                    t.wheel_serial = e.openGesture().?;
                 }
                 t.wheel_idle = 0;
                 e.editFields(w, Wheel.edit);
-            } else e.orbit.zoom(in.wheel);
+            }
         }
 
         if (t.drag) |*d| {
@@ -483,18 +543,7 @@ pub const Tool = struct {
             }
         } else if (t.painting) {
             if (in.down or in.released) {
-                if (t.cursor) |h| {
-                    if (last_cursor) |last| {
-                        const dx = h.x - last.x;
-                        const dz = h.z - last.z;
-                        const steps = terrain.halfCellSteps(dx, dz);
-                        for (1..@max(1, steps)) |i| {
-                            const fraction = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
-                            e.paint(last.x + dx * fraction, last.z + dz * fraction, in.shift);
-                        }
-                    }
-                    t.stamp(e, h, in.shift);
-                }
+                if (t.cursor) |h| t.stamp(e, last_cursor, h, in.shift);
             }
             if (!in.down) try t.endPaint(e);
         } else if (t.box) |*b| {
@@ -511,7 +560,7 @@ pub const Tool = struct {
                 .ground, .cover, .shallows, .eraser => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
-                    t.stamp(e, h, in.shift);
+                    t.stamp(e, null, h, in.shift);
                 },
                 .water => |kind| if (hit) |h| try e.pour(h.x, h.z, if (in.shift) null else kind),
                 .start => if (hit) |h| try e.placeStart(h.x, h.z),
@@ -553,12 +602,7 @@ pub const Tool = struct {
         if (keyRequest(in)) |request| return request;
         if (in.has(.isolate)) return .{ .session = .isolate };
         if (in.escape) {
-            if (t.drag) |d| {
-                if (d.ownsGesture(e)) try e.cancelGesture();
-                t.drag = null;
-            } else if (t.box != null) {
-                t.box = null;
-            } else if (t.painting) {
+            if (t.painting) {
                 try t.endPaint(e);
             } else if (e.hasSelection()) {
                 e.deselect();
@@ -589,10 +633,10 @@ pub const Tool = struct {
         try e.beginGesture();
         if ((remove or grip.part == .line) and !e.reshapeLocation(&path)) {
             try e.cancelGesture();
-            return e.say("Keep the location edges from crossing", .{});
+            return e.say(crossing_location, .{});
         }
         if (remove) return e.endGesture();
-        t.location_drag = .{ .path = path, .grip = held, .grab = point, .press = in.mouse, .serial = e.openGesture().? };
+        t.location_drag = .{ .path = path, .grip = held, .grab = point, .press = in.mouse, .serial = e.openGesture().?, .inserted = grip.part == .line };
     }
 
     fn dragLocation(t: *Tool, e: *Editor, in: Input) !void {
@@ -602,9 +646,10 @@ pub const Tool = struct {
             t.location_drag = null;
             return;
         }
-        if (draggedFrom(d.press, in.mouse)) if (t.cursor) |cursor| {
-            var at = world.area_map.Point{ d.grip.at[0] + cursor.x - d.grab[0], d.grip.at[1] + cursor.z - d.grab[1] };
-            e.map.floor().clamp(&at[0], &at[1]);
+        if (draggedFrom(d.press, in.mouse)) d.moving = true;
+        if (d.moving) if (t.cursor) |cursor| {
+            var at = world.area_map.Point{ d.grip.at[0] + (cursor.x - d.grab[0]), d.grip.at[1] + (cursor.z - d.grab[1]) };
+            if (!std.meta.eql(at, d.grip.at)) e.map.floor().clamp(&at[0], &at[1]);
             const old = &d.path.buffer[d.grip.index];
             if (!std.meta.eql(old.*, at)) {
                 old.* = at;
@@ -612,7 +657,10 @@ pub const Tool = struct {
             }
         };
         if (!in.down) {
-            try e.endGesture();
+            if (d.moving and !d.inserted and std.meta.eql(d.path.buffer[d.grip.index], d.grip.at))
+                try e.cancelGesture()
+            else
+                try e.endGesture();
             t.location_drag = null;
         }
     }
@@ -622,15 +670,27 @@ pub const Tool = struct {
         return t.location_path.len >= 3 and world.area_map.distanceSq(point, t.location_path.buffer[0]) <= reach * reach;
     }
 
-    fn drawLocation(t: *Tool, e: *Editor, in: Input, right_clicked: bool) !Request {
+    fn draftKeys(t: *Tool, e: *Editor, in: Input, comptime draft: enum { location, border }) !?Request {
         if (in.escape or in.has(.undo) or in.has(.redo)) {
-            if (in.escape and t.location_from == null and t.location_path.len == 0) e.arm(.none);
-            t.cancelLocation(e);
+            const idle = switch (draft) {
+                .location => t.location_from == null and t.location_path.len == 0,
+                .border => t.border == .begin,
+            };
+            if (in.escape and idle) e.arm(.none);
+            switch (draft) {
+                .location => t.cancelLocation(e),
+                .border => t.clearBorder(),
+            }
             if (try e.stepHistory(in.has(.undo), in.has(.redo))) |looks| return .{ .looks = looks };
             return .none;
         }
         if (keyRequest(in)) |request| return request;
         if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel);
+        return null;
+    }
+
+    fn drawLocation(t: *Tool, e: *Editor, in: Input, right_clicked: bool) !Request {
+        if (try t.draftKeys(e, in, .location)) |request| return request;
         if (right_clicked and !in.over_ui) {
             _ = t.location_path.pop();
             return .none;
@@ -678,7 +738,7 @@ pub const Tool = struct {
             };
             if (!world.area_map.simple(t.location_path.constSlice(), false)) {
                 _ = t.location_path.pop();
-                e.say("Keep the location edges from crossing", .{});
+                e.say(crossing_location, .{});
             }
             return .none;
         }
@@ -795,17 +855,7 @@ pub const Tool = struct {
     }
 
     fn updateBorder(t: *Tool, e: *Editor, in: Input, right_clicked: bool) !Request {
-        if (in.escape) {
-            if (t.border == .begin) e.arm(.none);
-            t.clearBorder();
-            return .none;
-        }
-        if (in.has(.undo) or in.has(.redo)) {
-            t.clearBorder();
-            if (try e.stepHistory(in.has(.undo), in.has(.redo))) |looks| return .{ .looks = looks };
-        }
-        if (keyRequest(in)) |request| return request;
-        if (!in.over_ui and in.wheel != 0) e.orbit.zoom(in.wheel);
+        if (try t.draftKeys(e, in, .border)) |request| return request;
         t.border_grip = null;
         if (t.border == .shape) {
             try t.dragShape(e, in);
@@ -876,13 +926,16 @@ pub const Tool = struct {
         }
         var cells = std.ArrayListUnmanaged(terrain.CellId){};
         defer cells.deinit(gpa);
-        var floor = terrain.Window.floor(e.map.halfX(), e.map.halfZ()).cells();
-        while (floor.next()) |c| {
-            const m = terrain.center(c);
-            const point = projector.projectClipped(e.overlayPoint(m[0], m[1])) orelse continue;
-            if (BoxSelect.contains(bounds, point)) try cells.append(gpa, @intCast(c));
+        const floor = terrain.Window.floor(e.map.halfX(), e.map.halfZ());
+        for (floor.j0..floor.j1 + 1) |j| {
+            var row = BoxSelect.rowWindow(bounds, &projector, floor, j).cells();
+            while (row.next()) |c| {
+                const m = terrain.center(c);
+                const point = projector.projectClipped(e.overlayPoint(m[0], m[1])) orelse continue;
+                if (BoxSelect.contains(bounds, point)) try cells.append(gpa, @intCast(c));
+            }
         }
-        try e.selectCells(cells.items);
+        try e.selectOrderedCells(&cells);
     }
 };
 
@@ -945,9 +998,18 @@ test "location corners close, reshape, cancel, delete and undo on the closing si
     try testing.expectEqual(@as(usize, 1), e.history.cursor);
     try testing.expect(t.pickAt(&e, downAt(5, 8), v(5, 0, 8)) == null);
     try testing.expectEqual(id, t.pickAt(&e, downAt(5, 3), v(5, 0, 3)).?);
+    var cancel_press = frameAt(1, 5, .init(100, 100));
+    cancel_press.pressed = true;
+    cancel_press.down = true;
+    cancel_press.escape = true;
+    _ = try t.update(&e, cancel_press);
+    try testing.expect(t.location_drag == null and e.openGesture() == null);
+    try testing.expectEqual(@as(usize, 5), e.map.at(id).?.path.len);
     try Pointer.click(&t, &e, .{ 1, 5 }, false);
     try testing.expectEqual(@as(usize, 6), e.map.at(id).?.path.len);
-    for ([_]bool{ true, false }) |cancel| {
+    const before = e.history.cursor;
+    const Release = enum { cancel, origin, moved };
+    for (std.enums.values(Release)) |release| {
         var in = frameAt(1, 5, .init(100, 100));
         in.pressed = true;
         in.down = true;
@@ -956,12 +1018,22 @@ test "location corners close, reshape, cancel, delete and undo on the closing si
         in.down = true;
         _ = try t.update(&e, in);
         try testing.expect(e.map.at(id).?.region().contains(-1, 5));
-        in.escape = cancel;
+        if (release == .origin) in = frameAt(1, 5, .init(100, 100));
+        in.escape = release == .cancel;
         in.released = true;
         in.down = false;
         _ = try t.update(&e, in);
-        try testing.expect(e.map.at(id).?.region().contains(-1, 5) != cancel);
+        try testing.expectEqual(release == .moved, e.map.at(id).?.region().contains(-1, 5));
+        if (release != .moved) try testing.expectEqual(before, e.history.cursor);
     }
+    var cancel_remove = frameAt(-2, 5, .init(100, 100));
+    cancel_remove.look_pressed = true;
+    _ = try t.update(&e, cancel_remove);
+    cancel_remove.look_pressed = false;
+    cancel_remove.look_released = true;
+    cancel_remove.escape = true;
+    _ = try t.update(&e, cancel_remove);
+    try testing.expectEqual(@as(usize, 6), e.map.at(id).?.path.len);
     try Pointer.click(&t, &e, .{ -2, 5 }, true);
     try testing.expectEqual(@as(usize, 5), e.map.at(id).?.path.len);
     _ = try e.undo();
@@ -1175,6 +1247,36 @@ test "a moving pointer reuses bounds and picks moved geometry after an edit" {
     try testing.expect(!std.meta.eql(revision, tool.pick_bounds_revision.?));
 }
 
+test "box selection keeps the exact projected cells across camera rotations and curved views" {
+    var e = Editor{};
+    defer e.deinit();
+    var in = frameAt(0, 0, .init(0, 0));
+    const size = rl.Vector2.init(800, 600);
+    const box = BoxSelect{ .from = .init(314, 265), .to = .init(451, 354), .add = false };
+    const bounds = BoxSelect.span(box.from, box.to);
+    for ([_]f32{ 0, 1.57, 2.8, -0.6 }) |yaw| {
+        in.camera = (Orbit{ .yaw = yaw }).camera();
+        if (yaw < 0) in.filter.set(.curve, 0.7);
+        const projector = @import("retro.zig").Projector.init(in.camera, size, &in.filter);
+        try Tool.selectBox(&e, box, in, size);
+        var cells = terrain.Window.floor(e.map.halfX(), e.map.halfZ()).cells();
+        var found: usize = 0;
+        while (cells.next()) |c| {
+            const m = terrain.center(c);
+            const point = projector.projectClipped(e.overlayPoint(m[0], m[1])) orelse continue;
+            if (!BoxSelect.contains(bounds, point)) continue;
+            try testing.expect(found < e.selected_cells.items.len);
+            try testing.expectEqual(c, e.selected_cells.items[found]);
+            found += 1;
+        }
+        try testing.expectEqual(found, e.selected_cells.items.len);
+        try testing.expect(found > 0);
+        try testing.expectEqual(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(e.selected_cells.items)), e.selected_cells_hash);
+        e.deselect();
+        try testing.expectEqual(0, e.selected_cells_hash);
+    }
+}
+
 test "a selection box includes the hero start once across additive selections" {
     var e = Editor{};
     defer e.deinit();
@@ -1221,6 +1323,26 @@ test "the wheel only edits what a kind saves and bakes" {
     try testing.expectEqual(@as(f32, 0), e.map.get(gate).?.lean);
     try testing.expectEqual(@as(f32, 0), e.map.get(pib).?.lean);
     try testing.expect(e.map.get(arch).?.lean > 0 and e.map.get(pib).?.yaw > 0);
+}
+
+test "wheel edits preserve legacy positions outside the current floor" {
+    var e = Editor{};
+    defer e.deinit();
+    const x = e.map.floor().hx + 1;
+    e.map.start = .{ .x = x, .z = 0, .yaw = -30 };
+    const pib = try e.place(.{ .kind = .pib, .x = -x, .z = 0, .yaw = -30 });
+    e.select(pib, false);
+    e.select(start_id, true);
+    const before = e.map.start;
+    const foe = e.map.at(pib).?;
+    e.editFields(wheelEdit(1, true, false, false), Wheel.edit);
+    try testing.expectEqual(before, e.map.start);
+    try testing.expectEqual(foe, e.map.at(pib).?);
+    e.editFields(wheelEdit(1, false, false, false), Wheel.edit);
+    try testing.expectEqual(x, e.map.start.x);
+    try testing.expectEqual(-x, e.map.at(pib).?.x);
+    try testing.expectEqual(@as(f32, 337.5), e.map.start.yaw);
+    try testing.expectEqual(e.map.start.yaw, e.map.at(pib).?.yaw);
 }
 
 test "a held ramp drag invalidates ground only when the ramp moves" {
@@ -1531,6 +1653,40 @@ test "placement and paint gestures apply the release position before banking" {
     try testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[finish]);
 }
 
+test "Escape on release cancels a drag or box without changing selection or history" {
+    var e = Editor{};
+    defer e.deinit();
+    var tool = Tool{};
+    defer tool.deinit();
+    var cancel_press = frameAt(6, 0, .init(100, 100));
+    cancel_press.pressed = true;
+    cancel_press.down = true;
+    cancel_press.escape = true;
+    try testing.expect(try tool.update(&e, cancel_press) == .none);
+    try testing.expect(tool.box == null);
+    const id = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    e.select(id, false);
+    const entries = e.history.entries.items.len;
+    for ([_]f32{ 0, 6 }) |x| {
+        var in = frameAt(x, 0, .init(100, 100));
+        in.pressed = true;
+        in.down = true;
+        _ = try tool.update(&e, in);
+        in = frameAt(x + 2, 0, .init(140, 100));
+        in.down = true;
+        _ = try tool.update(&e, in);
+        try testing.expect(if (x == 0) e.map.at(id).?.x == 2 else tool.box != null);
+        in.down = false;
+        in.released = true;
+        in.escape = true;
+        _ = try tool.update(&e, in);
+        try testing.expect(tool.drag == null and tool.box == null and e.openGesture() == null);
+        try testing.expectEqual(@as(f32, 0), e.map.at(id).?.x);
+        try testing.expect(e.selected(id));
+        try testing.expectEqual(entries, e.history.entries.items.len);
+    }
+}
+
 test "a held drag cannot move or cancel a replacement gesture" {
     var e = Editor{};
     defer e.deinit();
@@ -1559,6 +1715,27 @@ test "a held drag cannot move or cancel a replacement gesture" {
     _ = try tool.update(&e, in);
     try testing.expectEqual(replacement, e.openGesture());
     try testing.expect(tool.drag == null);
+}
+
+test "scrolling over the selection preserves a held Look edit" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    const id = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
+    e.select(id, false);
+    var look = editor.GestureClaim{};
+    try look.begin(&e);
+    const leaves = (wardrobe.Looks{}).leaves;
+    try testing.expect(try e.tailor(.leaves, leaves, .{ .slider = .{ .which = .red, .value = 11 } }));
+    var in = frameAt(0, 0, .init(100, 100));
+    in.wheel = 1;
+    _ = try t.update(&e, in);
+    try testing.expect(look.holds(&e));
+    try testing.expectEqual(@as(f32, 0), e.map.at(id).?.yaw);
+    try look.end(&e);
+    _ = try e.undo();
+    try testing.expect(e.map.at(id).?.tailoring.empty());
 }
 
 test "a wheel run that outlives a selection change undoes each selection's turn" {
@@ -1673,6 +1850,35 @@ test "a held brush at a fixed point responds to changes in the brush and Shift" 
     try std.testing.expectEqual(@as(usize, 1), e.history.entries.items.len);
     _ = try e.undo();
     try std.testing.expectEqual(terrain.Cover.base, e.map.terrain.cover[at]);
+}
+
+test "batched eraser matches individual stamps across chunk boundaries for every shape" {
+    for (std.enums.values(editor.Brush.Shape)) |shape| {
+        var batch = Editor{};
+        defer batch.deinit();
+        var single = Editor{};
+        defer single.deinit();
+        for ([_]*Editor{ &batch, &single }) |e| {
+            for (0..161) |i| {
+                const x = @as(f32, @floatFromInt(i)) * 0.125 - 10;
+                _ = try e.map.add(.{ .kind = .tree, .x = x, .z = if (i % 3 == 0) 0.25 else 0.2 });
+            }
+            e.arm(.eraser);
+            e.brush = .{ .shape = shape, .radius = 0.25 };
+            try e.beginStroke();
+        }
+        var tool = Tool{};
+        defer tool.deinit();
+        tool.stamp(&batch, v(-10, 0, 0), v(10, 0, 0), false);
+        for (1..81) |i| single.paint(-10 + 20 * (@as(f32, @floatFromInt(i)) / 80), 0, false);
+        try batch.endStroke();
+        try single.endStroke();
+        try testing.expectEqualDeep(single.map.placements.items, batch.map.placements.items);
+        _ = try batch.undo();
+        try testing.expectEqual(@as(usize, 161), batch.map.placements.items.len);
+        _ = try batch.redo();
+        try testing.expectEqualDeep(single.map.placements.items, batch.map.placements.items);
+    }
 }
 
 test "one eraser drag clears paint, shallows and scenery live and restores them together" {

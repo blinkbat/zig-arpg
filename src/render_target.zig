@@ -32,7 +32,7 @@ pub fn glslVec(comptime v: anytype) []const u8 {
 pub fn glslArray(comptime T: []const u8, comptime name: []const u8, comptime size: []const u8, comptime elements: []const []const u8) []const u8 {
     var list: []const u8 = "";
     for (elements, 0..) |element, i| list = list ++ (if (i == 0) "" else ",") ++ element;
-    // NVIDIA copies a dynamically indexed const array into local memory for every fragment; an initialized uniform stays in the constant bank.
+    // NVIDIA copies dynamically indexed const arrays per fragment. Initialized uniforms stay in constant memory.
     return "uniform " ++ T ++ " " ++ name ++ "[" ++ size ++ "] = " ++ T ++ "[" ++ size ++ "](" ++ list ++ ");\n";
 }
 
@@ -46,8 +46,9 @@ pub fn uniformRegisters(source: []const u8) usize {
         const kind = words.next() orelse continue;
         const slots = registerSlots(kind);
         if (slots == 0) continue;
-        const open = std.mem.indexOfScalar(u8, line, '[') orelse {
-            total += slots;
+        const declaration = line[0 .. std.mem.indexOfAny(u8, line, "=;") orelse line.len];
+        const open = std.mem.indexOfScalar(u8, declaration, '[') orelse {
+            total += slots * (1 + std.mem.count(u8, declaration, ","));
             continue;
         };
         const close = std.mem.indexOfScalarPos(u8, line, open, ']') orelse continue;
@@ -101,13 +102,14 @@ test "uniform registers count arrays by element, matrices by column and skip sam
     const source =
         \\const int partCount = 3, other = 9;
         \\uniform sampler2D map;
-        \\uniform vec3 eye;
+        \\uniform vec3 eye = vec3(0,1,2);
+        \\uniform int groundBlockCount, trunkCount, brazierCount;
         \\uniform mat4 view;
         \\uniform vec4 dyes[partCount] = vec4[partCount](vec4(1,2,3,4),vec4(1,2,3,4),vec4(1,2,3,4));
         \\uniform ivec2 turns[] = ivec2[](ivec2(0,1),ivec2(2,3));
         \\uniform float rain[4];
     ;
-    try std.testing.expectEqual(@as(usize, 1 + 4 + 3 + 2 + 4), uniformRegisters(source));
+    try std.testing.expectEqual(@as(usize, 1 + 3 + 4 + 3 + 2 + 4), uniformRegisters(source));
 }
 
 pub fn glsl(comptime body: []const u8) [:0]const u8 {
@@ -191,7 +193,7 @@ pub fn Locations(comptime E: type) type {
     };
 }
 
-// A name the shader lacks or optimized away is -1, which raylib ignores when set.
+// raylib ignores -1 locations for absent or optimized-out names.
 pub fn locations(comptime E: type, shader: rl.Shader) Locations(E) {
     var found = std.EnumArray(E, i32).initUndefined();
     inline for (comptime std.enums.values(E)) |key| found.set(key, rl.getShaderLocation(shader, @tagName(key)));
@@ -369,7 +371,7 @@ pub const DepthFormat = struct {
     layout: u32,
     kind: u32,
 
-    // A depth blit only succeeds between buffers of one format, so a copy names the sized format of its source.
+    // Depth blits require matching sized formats.
     pub fn sized(bits: i32, stencil: i32, float: bool) !DepthFormat {
         if (stencil != 0) {
             if (stencil != 8) return error.DepthFormatUnsupported;
@@ -424,10 +426,16 @@ pub const SceneSamples = struct {
     height: i32 = 0,
     resolve: bool = false,
 
+    pub fn discardMismatched(s: *SceneSamples, w: i32, h: i32) void {
+        if (s.id == 0 or (s.width == w and s.height == h)) return;
+        s.deinit();
+        s.* = .{};
+    }
+
     pub fn begin(s: *SceneSamples, target: rl.RenderTexture2D, background: rl.Color, multisample: bool) void {
+        s.discardMismatched(target.texture.width, target.texture.height);
         rl.beginTextureMode(target);
         if (multisample and !matchesExtent(target, s.width, s.height)) {
-            s.deinit();
             s.* = .{ .width = target.texture.width, .height = target.texture.height };
             s.allocate(target.id) catch |err| {
                 std.log.warn("Scene multisampling unavailable at {d}x{d} ({s})", .{ s.width, s.height, @errorName(err) });

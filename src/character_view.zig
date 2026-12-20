@@ -84,7 +84,8 @@ const memory_rows = rows: {
     for (rows[1..], spells) |*row, spell| row.* = .{ .spell = spell };
     break :rows rows;
 };
-const gear_slots = rules.Loadout.slots;
+const Gear = @import("equipment_view.zig");
+const bindings = controls.bindings;
 const node_ids = rules.node_ids;
 const tree_stick = struct {
     const release: f32 = 0.42;
@@ -104,7 +105,7 @@ const crystal_margin: f32 = 48;
 const button_width: f32 = 135;
 const button_height: f32 = 39;
 const tab_gap: f32 = 8;
-const side_width: f32 = 278;
+const side_width = Gear.details_width;
 const action_height: f32 = 44;
 
 fn pageName(page: Page) [:0]const u8 {
@@ -132,7 +133,7 @@ const Panel = struct {
         const height: f32 = switch (page) {
             .waits => 350,
             .flasks, .spells => 420,
-            .stats, .equipment, .tome_tree, .crystal, .passives => if (small or compact_tome) 570 else 644,
+            .stats, .equipment, .tome_tree, .crystal, .passives => if (small or compact_tome) 570 else 668,
         };
         const centered = (view.w - width) / 2;
         return .{ .x = if (page.isTome()) centered else @min(crystal_margin, centered), .y = (view.h - height) / 2, .w = width, .h = height };
@@ -173,7 +174,7 @@ const Panel = struct {
     }
 
     fn right(p: Panel) f32 {
-        return p.x + p.w - 324;
+        return p.edge() - side_width;
     }
 
     fn edge(p: Panel) f32 {
@@ -188,25 +189,21 @@ const Panel = struct {
         return .init(p.left(), p.y + 112 + 65 * @as(f32, @floatFromInt(i)), 405, 52);
     }
 
-    fn gearArrow(bounds: rl.Rectangle, forward: bool) rl.Rectangle {
-        const width: f32 = if (forward) 65 else 47;
-        return .init(bounds.x + (if (forward) bounds.width - width else 198), bounds.y, width, bounds.height);
-    }
-
     fn nodeAction(p: Panel) rl.Rectangle {
         return .init(p.right(), p.y + 398, side_width, action_height);
     }
 
-    fn equip(p: Panel) rl.Rectangle {
-        return .init(p.right(), p.y + 289, side_width, action_height);
+    fn gearOrigin(p: Panel) V {
+        return v(p.left(), p.y + 106);
     }
 
     fn back(p: Panel) rl.Rectangle {
         return .init(p.left(), p.y + p.h - 65, button_width, button_height);
     }
 
-    fn footer(p: Panel) f32 {
-        return p.back().y + 10;
+    fn footer(p: Panel) rl.Rectangle {
+        const b = p.back();
+        return .init(p.left(), b.y, p.edge() - p.left(), b.height);
     }
 
     fn fitTree(p: Panel) rl.Rectangle {
@@ -219,14 +216,14 @@ const Panel = struct {
     }
 
     fn applyFlasks(p: Panel) rl.Rectangle {
-        return .init(p.edge() - button_width, p.back().y, button_width, p.back().height);
+        return .init(p.edge() - button_width, p.y + 264, button_width, p.back().height);
     }
 };
 
 const Purchase = struct {
     id: rules.NodeId,
-    // Set as the prompt opens, because buying changes both numbers while it fades. Null spends an unspent point.
-    cost: ?struct { price: u16, souls: u16 },
+    // Freeze both amounts while the prompt fades. Null uses an unspent point.
+    cost: ?struct { price: u16, fragments: u16 },
     choice: Choice = .allocate,
     opacity: f32 = 0,
     closing: bool = false,
@@ -246,25 +243,25 @@ const Purchase = struct {
 
     pub fn open(id: rules.NodeId, g: *const game.Game) Purchase {
         const tree = &g.traveler.passives;
-        return .{ .id = id, .cost = if (tree.unspent > 0) null else .{ .price = tree.price(), .souls = g.traveler.souls } };
+        return .{ .id = id, .cost = if (tree.unspent > 0) null else .{ .price = tree.price(), .fragments = g.traveler.fragments } };
     }
 
     fn frame(p: Panel) rl.Rectangle {
-        return .init(p.x + (p.w - 460) / 2, p.y + (p.h - 190) / 2, 460, 190);
+        return .init(p.x + (p.w - 460) / 2, p.y + (p.h - 228) / 2, 460, 228);
     }
 
-    fn button(p: Panel, choice: Choice) rl.Rectangle {
+    fn choiceBounds(p: Panel, choice: Choice) rl.Rectangle {
         const b = frame(p);
         const width = (b.width - 3 * 28) / 2;
-        return .init(b.x + 28 + (width + 28) * @as(f32, @floatFromInt(@intFromEnum(choice))), b.y + b.height - 68, width, action_height);
+        return .init(b.x + 28 + (width + 28) * @as(f32, @floatFromInt(@intFromEnum(choice))), b.y + b.height - 110, width, action_height);
     }
 
     fn step(buying: *Purchase, g: *game.Game, input: controls.MenuInput, mouse: V, p: Panel, fade: f32) bool {
-        buying.opacity = calc.approach(buying.opacity, if (buying.closing) 0 else 1, fade, fade);
+        buying.opacity = hud.fadeToward(buying.opacity, !buying.closing, fade);
         if (buying.closing) return false;
         var chosen = input.confirm;
         if (input.left or input.right or input.up or input.down) buying.choice = calc.cycle(Choice, buying.choice, true);
-        for (choices) |choice| if (input.clicked(mouse, Purchase.button(p, choice))) {
+        for (choices) |choice| if (input.clicked(mouse, Purchase.choiceBounds(p, choice))) {
             buying.choice = choice;
             chosen = true;
         };
@@ -286,23 +283,44 @@ const Purchase = struct {
         const title = std.fmt.bufPrintZ(&buf, "Allocate {s}?", .{rules.nodes.get(buying.id).label}) catch unreachable;
         hud.center(font, title, b.x + b.width / 2, b.y + 26, 28, 0, faded(hud.ivory, shown));
         const cost = if (buying.cost) |cost|
-            std.fmt.bufPrintZ(&buf, "{d} of {d} souls", .{ cost.price, cost.souls }) catch unreachable
+            std.fmt.bufPrintZ(&buf, "{d} of {d} Fragments", .{ cost.price, cost.fragments }) catch unreachable
         else
             "Uses an unspent point";
         hud.center(font, cost, b.x + b.width / 2, b.y + 72, 22, 0, faded(hud.gild, shown));
-        for (choices) |choice| hintedButton(font, Purchase.button(p, choice), choice.label(), controls.bindings.confirm.hint(pad), choice == buying.choice, shown);
+        for (choices) |choice| button(font, Purchase.choiceBounds(p, choice), choice.label(), choice == buying.choice, shown);
+        var row = hud.CommandRow{ .pad = pad };
+        row.horizontal("Move");
+        row.bind(bindings.confirm, buying.choice.label());
+        row.bind(bindings.back, "Cancel");
+        row.draw(.init(b.x, b.y + b.height - 52, b.width, 36), faded(hud.dim, shown));
     }
 };
 
-// The scene grays out toward the crystal menu so the panel reads over a quiet ground.
 const crystal_haze = rl.Color.init(74, 74, 72, 255);
 const crystal_haze_depth: f32 = 0.72;
 const crystal_haze_reach: f32 = 0.62;
 
+const NodeAction = struct {
+    refund: bool,
+    blocked: ?[:0]const u8,
+
+    fn forNode(page: Page, id: rules.NodeId, g: *const game.Game) ?NodeAction {
+        if (page != .passives or id == .root or rules.nodes.get(id).planned()) return null;
+        if (g.traveler.passives.has(id)) return .{
+            .refund = true,
+            .blocked = if (g.canRefundPassive(id)) null else if (!g.atCrystal()) "Rest at a crystal to refund" else "Other nodes depend on this one",
+        };
+        return .{
+            .refund = false,
+            .blocked = if (g.canAllocatePassive(id)) null else if (!g.atCrystal()) "Rest at a crystal to allocate" else if (!g.traveler.passives.reachable(id)) unreachable_node else "You need more Fragments",
+        };
+    }
+};
+
 pub const State = struct {
     purchase: ?Purchase = null,
     page: Page = .stats,
-    row: usize = 0,
+    gear: Gear = .{},
     focus: rules.NodeId = .root,
     message: ?[:0]const u8 = null,
     opacity: f32 = 0,
@@ -323,6 +341,14 @@ pub const State = struct {
     rest_horizontal: controls.Repeat = .{},
 
     const Drag = struct { start: V, previous: V, moved: bool = false };
+
+    pub fn open(page: Page) State {
+        return .{ .page = page, .opacity = if (page == .crystal) 1 else 0 };
+    }
+
+    pub fn runsSeated(s: *const State, g: *const game.Game) bool {
+        return !s.page.isTome() and g.resting != null;
+    }
 
     pub fn openSpellPicker(s: *State, spell: ?rules.Spell) void {
         s.memory_pick = true;
@@ -365,10 +391,16 @@ pub const State = struct {
         return s.outgoing orelse s.page;
     }
 
+    pub fn panelBounds(s: *const State, view: hud.View) rl.Rectangle {
+        const p = Panel.init(view, s.shownPage());
+        return .init(p.x, p.y, p.w, p.h);
+    }
+
     fn selectPage(s: *State, page: Page) void {
         if (page == s.page) return;
         s.outgoing = s.outgoing orelse s.page;
         s.page = page;
+        s.gear.pick = null;
         s.message = null;
         s.cancelInteraction();
     }
@@ -376,7 +408,7 @@ pub const State = struct {
     pub fn update(s: *State, g: *game.Game, given: controls.Frame, size: V, filter: *const retro.Settings, dt: f32) bool {
         const frame: controls.Frame = if (!s.page.isTome() and g.restCurtain() > 0.5) .{ .pointer = given.pointer } else given;
         var input = frame.menu;
-        if (!s.page.isTome() and s.page != .passives) {
+        if (s.page == .equipment or (!s.page.isTome() and s.page != .passives)) {
             const vertical = s.rest_vertical.vertical(input, dt);
             const horizontal = s.rest_horizontal.horizontal(input, dt);
             input.up = vertical < 0;
@@ -394,6 +426,11 @@ pub const State = struct {
             return false;
         }
         const back = input.backRequested() or input.tome or input.clicked(mouse, panel.back());
+        if (back and !s.closing and s.page == .equipment and s.gear.pick != null) {
+            s.gear.pick = null;
+            s.cancelInteraction();
+            return false;
+        }
         if (!s.closing and back and !s.page.isTome() and s.page != .crystal) {
             if (s.page == .spells and s.memory_pick) {
                 s.memory_pick = false;
@@ -405,7 +442,7 @@ pub const State = struct {
             g.leaveCrystal();
             return !g.crystalCloseUp();
         }
-        s.opacity = calc.approach(s.opacity, if (s.closing) 0 else 1, fade_step, fade_step);
+        s.opacity = hud.fadeToward(s.opacity, !s.closing, fade_step);
         if (s.closing) {
             if (s.opacity > 0) return false;
             g.finishTome();
@@ -413,11 +450,10 @@ pub const State = struct {
         }
         s.advancePage(fade_step);
         if (s.page.isTome()) {
-            for (tome_tabs, 0..) |page, i| {
-                if (!input.clicked(mouse, panel.tab(i))) continue;
-                s.selectPage(page);
+            if (input.mouse_pressed) if (hud.pointedRow(mouse, tome_tabs.len, panel, Panel.tab)) |i| {
+                s.selectPage(tome_tabs[i]);
                 return false;
-            }
+            };
             if (input.part) {
                 s.selectPage(calc.stepIn(Page, &tome_tabs, s.page, true));
                 return false;
@@ -427,24 +463,7 @@ pub const State = struct {
         panel = Panel.init(view, s.page);
         switch (s.page) {
             .stats => {},
-            .equipment => {
-                const clicked = chooseRow(&s.row, input, mouse, panel, gear_slots.len);
-                const hand, const slot = gear_slots[s.row];
-                const activate = input.model or input.clicked(mouse, panel.equip());
-                const bounds = panel.row(s.row);
-                const previous = clicked and rl.checkCollisionPointRec(mouse, Panel.gearArrow(bounds, false));
-                const next = clicked and rl.checkCollisionPointRec(mouse, Panel.gearArrow(bounds, true));
-                const rotate = input.left != input.right or input.confirm or previous or next;
-                if (activate or rotate) {
-                    var loadout = g.configuredLoadout();
-                    if (activate and loadout.slot(hand) != slot) loadout.select(hand, slot);
-                    if (rotate) {
-                        const forward = if (clicked) next else !input.left;
-                        loadout.cycleItem(hand, slot, g.traveler.gear_access, forward);
-                    }
-                    g.editLoadout(loadout);
-                }
-            },
+            .equipment => s.gear.update(g, input, mouse, panel.gearOrigin()),
             .crystal => {
                 const clicked = chooseRow(&s.crystal_row, input, mouse, panel, crystal_rows.len);
                 if (input.confirm or clicked) switch (crystal_rows[s.crystal_row]) {
@@ -465,18 +484,12 @@ pub const State = struct {
                 if (s.updateBoard(panel, frame, mouse, filter, dt)) return false;
                 if (s.treeDirection(frame, dt)) |move| s.selectNode(stepNode(s.focus, move));
                 if (s.page == .passives and (input.confirm or input.clicked(mouse, panel.nodeAction()))) {
-                    if (s.focus == .root or rules.nodes.get(s.focus).planned()) return false;
-                    if (g.traveler.passives.has(s.focus)) {
-                        s.message = if (g.refundPassive(s.focus)) "Point refunded"
-                            else if (!g.atCrystal()) "Rest at a crystal to refund"
-                            else "Other nodes depend on this one";
-                    } else if (g.canAllocatePassive(s.focus)) {
-                        s.message = null;
-                        s.purchase = .open(s.focus, g);
-                    } else {
-                        s.message = if (!g.atCrystal()) "Rest at a crystal to allocate"
-                            else if (!g.traveler.passives.reachable(s.focus)) unreachable_node
-                            else "You need more souls";
+                    const action = NodeAction.forNode(s.page, s.focus, g) orelse return false;
+                    s.message = action.blocked;
+                    if (action.blocked == null) {
+                        if (action.refund) {
+                            if (g.refundPassive(s.focus)) s.message = "Point refunded";
+                        } else s.purchase = .open(s.focus, g);
                     }
                 }
             },
@@ -574,8 +587,7 @@ pub const State = struct {
     }
 
     fn chooseRow(row: *usize, input: controls.MenuInput, mouse: V, panel: Panel, rows: usize) bool {
-        if (input.mouse_pressed) for (0..rows) |i| {
-            if (!rl.checkCollisionPointRec(mouse, panel.row(i))) continue;
+        if (input.mouse_pressed) if (hud.pointedRow(mouse, rows, panel, Panel.row)) |i| {
             row.* = i;
             return true;
         };
@@ -611,68 +623,62 @@ pub const State = struct {
         else if (shown.isTome()) "Tome" else pageName(shown);
         hud.label(font, title, p.left(), p.y + 23, 42, 0, faded(hud.ivory, alpha));
         hud.rule(p.left(), p.y + 84, p.edge(), faded(hud.bronze, alpha));
-        const back: [:0]const u8 = if (shown == .crystal) "Leave" else if (shown == .spells and s.memory_pick) "Cancel" else "Back";
-        hintedButton(font, p.back(), back, controls.bindings.back.hint(pad), true, alpha);
         if (shown.isTome()) {
             for (tome_tabs, 0..) |page, i| button(font, p.tab(i), pageName(page), page == shown, alpha);
-            hud.right(font, controls.bindings.part.with(pad, "Switch page"), p.edge(), p.footer(), 19, 0, faded(hud.dim, alpha));
-        } else if (shown == .crystal or shown == .waits or (shown == .spells and s.memory_pick)) {
-            var hint: [36]u8 = undefined;
-            const action = if (shown == .spells) (if (memory_rows[s.memory_row].spell == null) "Clear slot" else "Memorize") else "Select";
-            const confirm = controls.printHint(&hint, controls.bindings.confirm.hint(pad), action);
-            hud.right(font, confirm, p.edge(), p.footer(), 19, 0, faded(hud.dim, alpha));
         }
+        const node_action = NodeAction.forNode(shown, s.focus, g);
+        const footer_alpha = if (s.purchase) |buying| page_alpha * (1 - buying.opacity) else page_alpha;
+        if (footer_alpha > 0) s.drawCommands(shown, g, p, pad, footer_alpha, node_action);
         if (shown.isTree() and page_alpha > 0) {
             board.screen.presentGraphic(&film, seconds, p.board(), page_alpha);
-            s.drawTree(font, g, p, pad, shown == .tome_tree, page_alpha);
+            s.drawTree(font, g, p, shown == .tome_tree, page_alpha, node_action);
             if (s.purchase) |buying| buying.draw(font, p, pad, page_alpha);
-        } else s.drawPage(shown, font, g, p, pad, page_alpha);
+        } else s.drawPage(shown, font, g, p, page_alpha);
     }
 
-    fn drawPage(s: *const State, page: Page, font: rl.Font, g: *const game.Game, p: Panel, pad: bool, alpha: f32) void {
+    fn drawCommands(s: *const State, page: Page, g: *const game.Game, p: Panel, pad: bool, alpha: f32, node_action: ?NodeAction) void {
+        const footer = p.footer();
+        hud.rule(footer.x, footer.y - 6, p.edge(), faded(hud.bronze, alpha));
+        const cancel = (page == .spells and s.memory_pick) or (page == .equipment and s.gear.pick != null);
+        const back = if (page == .crystal) bindings.back.with(pad, "Leave") else if (cancel) bindings.back.with(pad, "Cancel") else bindings.back.prompt(pad);
+        hud.CommandRow.single(p.back(), back, faded(hud.dim, alpha));
+        var row = hud.CommandRow{ .pad = pad };
+        switch (page) {
+            .equipment => s.gear.commands(&row, g),
+            .stats => {},
+            .crystal, .waits => {
+                row.vertical("Move");
+                row.bind(bindings.confirm, "Select");
+            },
+            .flasks => {
+                row.horizontal("Adjust");
+                if (g.atCrystal()) row.bind(bindings.confirm, "Apply");
+            },
+            .spells => {
+                if (s.memory_pick) row.vertical("Move");
+                row.bind(bindings.confirm, if (!s.memory_pick) "Change spell" else if (memory_rows[s.memory_row].spell == null) "Clear slot" else "Memorize");
+            },
+            .passives, .tome_tree => {
+                row.action(if (pad) Icon.ls.text() else Icon.arrows.text(), "Select node");
+                if (node_action) |action| {
+                    if (action.blocked == null) row.bind(bindings.confirm, if (action.refund) "Refund" else "Allocate");
+                }
+                row.action(if (pad) Icon.rs.text() else controls.drag_glyph, "Pan");
+                row.action(if (pad) controls.dpad_glyphs.vertical else Icon.wheel.text(), "Zoom");
+                row.bind(bindings.panel, "Fit view");
+            },
+        }
+        if (page.isTome()) row.bind(bindings.part, "Next page");
+        row.draw(.init(footer.x + button_width, footer.y, footer.width - button_width, footer.height), faded(hud.dim, alpha));
+    }
+
+    fn drawPage(s: *const State, page: Page, font: rl.Font, g: *const game.Game, p: Panel, alpha: f32) void {
         if (alpha == 0) return;
         const ivory = faded(hud.ivory, alpha);
         const dim = faded(hud.dim, alpha);
-        const gild = faded(hud.gild, alpha);
         switch (page) {
             .stats => drawStats(font, g, p, alpha),
-            .equipment => {
-                const loadout = g.configuredLoadout();
-                for (gear_slots, 0..) |entry, i| {
-                    const hand, const slot = entry;
-                    const b = p.row(i);
-                    const selected = loadout.slot(hand) == slot;
-                    const equipped = selected and loadout.wielded(hand) != null;
-                    const item = loadout.item(hand, slot);
-                    const fill = fillFor(i == s.row, alpha);
-                    rl.drawRectangleRec(b, fill);
-                    var label: [32]u8 = undefined;
-                    const key = std.fmt.bufPrintZ(&label, "{s}   {d}", .{ if (hand == .left) "Left" else "Right", @as(u8, slot) + 1 }) catch unreachable;
-                    hud.label(font, key, b.x + 14, b.y + 13, 22, 0, if (selected) gild else dim);
-                    hud.center(font, item.name(), b.x + 281, b.y + 13, 23, 0, ivory);
-                    if (g.traveler.gear_access != .unarmed) {
-                        hud.label(font, "<", Panel.gearArrow(b, false).x + 10, b.y + 13, 22, 0, gild);
-                        hud.label(font, ">", Panel.gearArrow(b, true).x + 10, b.y + 13, 22, 0, gild);
-                    }
-                    if (selected and item != .empty) hud.right(font, if (equipped) "Active" else "Stowed", b.x + 184, b.y + 15, 19, 0, if (equipped) gild else dim);
-                }
-                var buf: [64]u8 = undefined;
-                const hand, const slot = gear_slots[s.row];
-                const item = loadout.item(hand, slot);
-                hud.label(font, item.name(), p.right(), p.y + 138, 32, 0, ivory);
-                if (item != .empty) hud.label(font, if (item.twoHanded()) "Two-handed" else "One-handed", p.right(), p.y + 187, 21, 0, dim);
-                if (item.attack()) |attack| {
-                    const scaling = std.fmt.bufPrintZ(&buf, "Scales with {s}", .{attributeName(attack.scaling)}) catch unreachable;
-                    hud.label(font, scaling, p.right(), p.y + 225, 21, 0, dim);
-                } else if (item == .buckler) hud.label(font, "Guard and parry", p.right(), p.y + 225, 21, 0, dim);
-                const current = loadout.slot(hand) == slot;
-                const hint = std.fmt.bufPrintZ(&buf, "Activate slot ({s})", .{controls.bindings.model.hint(pad)}) catch unreachable;
-                button(font, p.equip(), if (current) "Slot selected" else hint, !current, alpha);
-                const gear_hint = if (g.traveler.gear_access == .unarmed)
-                    (if (pad) comptime controls.actionHint(Icon.dpad.text(), "Select slot") else comptime controls.actionHint(controls.arrow_glyphs.vertical, "Select slot"))
-                else if (pad) comptime controls.actionHint(Icon.dpad.text(), "Select slot / Change item") else comptime controls.actionHint(controls.arrow_glyphs.vertical, "Select slot") ++ controls.hints_gap ++ controls.actionHint(controls.arrow_glyphs.horizontal, "Change item");
-                hud.label(font, gear_hint, p.left(), p.y + 400, 18, 0, dim);
-            },
+            .equipment => s.gear.draw(font, g, p.gearOrigin(), p.right(), alpha),
             .passives, .tome_tree => {},
             .crystal => drawRestRows(font, p, crystal_rows, s.crystal_row, alpha),
             .waits => drawRestRows(font, p, wait_rows, s.wait_row, alpha),
@@ -681,7 +687,7 @@ pub const State = struct {
                 if (s.memory_pick) {
                     drawRestRows(font, p, &memory_rows, s.memory_row, alpha);
                 } else {
-                    hintedButton(font, p.row(0), memorized.label(), controls.bindings.confirm.hint(pad), true, alpha);
+                    button(font, p.row(0), memorized.label(), true, alpha);
                     hud.label(font, "Spell slot", p.left(), p.y + 181, 21, 0, dim);
                 }
                 if ((if (s.memory_pick) memory_rows[s.memory_row] else memorized).spell) |spell| {
@@ -700,23 +706,19 @@ pub const State = struct {
                 button(font, p.row(1), mana, false, alpha);
                 button(font, p.flaskArrow(false), "<", s.draft_life > 0, alpha);
                 button(font, p.flaskArrow(true), ">", s.draft_life < rules.flask_pool, alpha);
-                const adjust = if (pad) comptime controls.actionHint(controls.dpad_glyphs.horizontal, "Adjust charges") else comptime controls.actionHint(controls.arrow_glyphs.horizontal, "Adjust charges");
-                hud.label(font, adjust, p.left(), p.y + 252, 19, 0, dim);
-                hintedButton(font, p.applyFlasks(), "Apply", controls.bindings.confirm.hint(pad), g.atCrystal(), alpha);
+                button(font, p.applyFlasks(), "Apply", g.atCrystal(), alpha);
             },
         }
     }
 
-    fn drawTree(s: *const State, font: rl.Font, g: *const game.Game, p: Panel, pad: bool, preview: bool, alpha: f32) void {
+    fn drawTree(s: *const State, font: rl.Font, g: *const game.Game, p: Panel, preview: bool, alpha: f32, node_action: ?NodeAction) void {
         const bounds = p.board();
         for (std.enums.values(rules.Branch)) |branch| {
             const t = branch_titles.get(branch) orelse continue;
-            hud.center(font, attributeName(t.attribute), bounds.x + t.x, p.footer(), 17, 0, faded(@import("wardrobe.zig").hexColor(t.ink, 255), alpha));
+            hud.center(font, t.attribute.name(), bounds.x + t.x, bounds.y + bounds.height + 2, 17, 0, faded(@import("wardrobe.zig").hexColor(t.ink, 255), alpha));
         }
-        const inspect = if (pad) comptime controls.actionHint(Icon.ls.text(), "Select node") else comptime controls.actionHint(controls.direction_glyphs, "Select node");
-        hud.label(font, inspect, p.right(), p.y + 365, 18, 0, faded(hud.dim, alpha));
         var summary: [64]u8 = undefined;
-        const text = std.fmt.bufPrintZ(&summary, "Level {d}   /   {d} souls", .{ g.traveler.passives.level(), g.traveler.souls }) catch unreachable;
+        const text = std.fmt.bufPrintZ(&summary, "Level {d}   /   {d} {s}", .{ g.traveler.passives.level(), g.traveler.fragments, hud.fragmentLabel(g.traveler.fragments) }) catch unreachable;
         hud.label(font, text, p.right(), p.y + 120, 24, 0, faded(hud.gild, alpha));
         if (g.traveler.passives.unspent > 0) {
             var points: [36]u8 = undefined;
@@ -728,7 +730,7 @@ pub const State = struct {
         var bonus: [64]u8 = undefined;
         if (node.bonus) |b| {
             const detail = switch (b.effect) {
-                .attribute => |attr| std.fmt.bufPrintZ(&bonus, "+{d} {s}", .{ b.gain, attributeName(attr) }),
+                .attribute => |attr| std.fmt.bufPrintZ(&bonus, "+{d} {s}", .{ b.gain, attr.name() }),
                 .modifier => |effect| std.fmt.bufPrintZ(&bonus, "{s}{d}{s} {s}", .{
                     if (effect.reduces()) "-" else "+", b.gain, if (effect == .life_regen) "" else "%", effect.label(),
                 }),
@@ -749,21 +751,16 @@ pub const State = struct {
         const status_y: f32 = if (node.capstone == null) 270 else 328;
         hud.label(font, status, p.right(), p.y + status_y, 22, 0, faded(hud.dim, alpha));
         const at_crystal = g.atCrystal();
-        if (!preview and s.focus != .root and !node.planned()) {
-            const active = if (owned) g.canRefundPassive(s.focus) else g.canAllocatePassive(s.focus);
+        if (node_action) |choice| {
+            const active = choice.blocked == null;
             var cost: [36]u8 = undefined;
-            const action = if (owned) "Refund point" else if (g.traveler.passives.unspent > 0) "Allocate point" else
-                std.fmt.bufPrintZ(&cost, "Spend {d} souls", .{g.traveler.passives.price()}) catch unreachable;
-            hintedButton(font, p.nodeAction(), action, controls.bindings.confirm.hint(pad), active, alpha);
+            const action = if (owned) "Refund point" else if (g.traveler.passives.unspent > 0) "Allocate point" else std.fmt.bufPrintZ(&cost, "Spend {d} Fragments", .{g.traveler.passives.price()}) catch unreachable;
+            button(font, p.nodeAction(), action, active, alpha);
         }
         if (s.message) |msg| {
             hud.label(font, msg, p.right(), p.y + 462, 19, 0, faded(hud.gild, alpha));
         } else if (preview or !at_crystal) hud.label(font, "Rest at a crystal to make changes", p.right(), p.y + 462, 19, 0, faded(hud.dim, alpha));
-        button(font, p.fitTree(), controls.bindings.panel.with(pad, "Fit view"), true, alpha);
-        const view_hint = if (pad)
-            comptime controls.actionHint(Icon.rs.text(), "Pan") ++ controls.hints_gap ++ controls.actionHint(controls.dpad_glyphs.vertical, "Zoom")
-        else comptime controls.actionHint("Drag " ++ Icon.left.text(), "Pan") ++ controls.hints_gap ++ controls.actionHint(Icon.wheel.text(), "Zoom");
-        hud.label(font, view_hint, p.right(), p.y + 552, 18, 0, faded(hud.dim, alpha));
+        button(font, p.fitTree(), "Fit view", true, alpha);
     }
 };
 
@@ -774,13 +771,13 @@ fn drawStats(font: rl.Font, g: *const game.Game, p: Panel, alpha: f32) void {
     hud.label(font, "Resources", right, p.y + 111, 24, 0, faded(hud.gild, alpha));
     const attrs = comptime std.enums.values(rules.Attribute);
     inline for (attrs, 0..) |attr, i| {
-        statLine(font, left, right - 86, p.y + 151 + 49 * @as(f32, @floatFromInt(i)), attributeName(attr), "{d}", .{@field(g.traveler.stats, @tagName(attr))}, alpha);
+        statLine(font, left, right - 86, p.y + 151 + 49 * @as(f32, @floatFromInt(i)), attr.name(), "{d}", .{@field(g.traveler.stats, @tagName(attr))}, alpha);
     }
     const edge = p.edge();
     statLine(font, right, edge, p.y + 151, "Health", "{d} / {d}", .{ g.traveler.hp, g.traveler.stats.maxHp() }, alpha);
     statLine(font, right, edge, p.y + 200, "Stamina", "{d:.0} / {d:.0}", .{ g.traveler.stamina, g.traveler.stats.maxStamina() }, alpha);
     statLine(font, right, edge, p.y + 249, "Mana", "{d:.0} / {d:.0}", .{ g.traveler.mana, g.traveler.stats.maxMana() }, alpha);
-    statLine(font, right, edge, p.y + 298, "Souls", "{d}", .{g.traveler.souls}, alpha);
+    statLine(font, right, edge, p.y + 298, "Fragments", "{d}", .{g.traveler.fragments}, alpha);
 }
 
 fn statLine(font: rl.Font, x: f32, right: f32, y: f32, label: [:0]const u8, comptime format: []const u8, args: anytype, alpha: f32) void {
@@ -798,12 +795,6 @@ fn fillFor(active: bool, alpha: f32) rl.Color {
 fn button(font: rl.Font, bounds: rl.Rectangle, text: [:0]const u8, active: bool, alpha: f32) void {
     rl.drawRectangleRec(bounds, fillFor(active, alpha));
     hud.center(font, text, bounds.x + bounds.width / 2, bounds.y + (bounds.height - 23) / 2, 21, 0, faded(if (active) hud.ivory else hud.dim, alpha));
-}
-
-fn hintedButton(font: rl.Font, bounds: rl.Rectangle, label: [:0]const u8, glyph: [:0]const u8, active: bool, alpha: f32) void {
-    var buf: [72]u8 = undefined;
-    const text = if (active) controls.printHint(&buf, glyph, label) else label;
-    button(font, bounds, text, active, alpha);
 }
 
 fn spellNotes(spell: rules.Spell) []const [:0]const u8 {
@@ -843,15 +834,11 @@ fn stepNode(from: rules.NodeId, move: V) rules.NodeId {
     return best;
 }
 
-fn attributeName(attribute: rules.Attribute) [:0]const u8 {
-    return switch (attribute) {
-        .strength => "Strength",
-        .dexterity => "Dexterity",
-        .intelligence => "Intelligence",
-        .vitality => "Vitality",
-        .endurance => "Endurance",
-        .luck => "Luck",
-    };
+test "passive branch labels clear the command row" {
+    for ([_]Page{ .passives, .tome_tree }) |page| {
+        const p = Panel.init(hud.View.fromPixels(hud.View.reference), page);
+        try std.testing.expect(p.board().y + p.board().height + 2 + 17 < p.footer().y - 6);
+    }
 }
 
 test "directional navigation from the root follows all three drawn branches" {
@@ -999,20 +986,20 @@ test "Tome buttons answer where the outgoing page still draws them" {
     try std.testing.expect(s.closing);
 }
 
-test "equipment navigation and arrow clicks reach the selected hand slot" {
-    const size = hud.View.reference;
-    const panel = Panel.init(hud.View.fromPixels(size), .equipment);
+test "a pointer opens the slot under it and cancel leaves both hands untouched" {
+    const size = v(1920, 1080);
+    const view = hud.View.fromPixels(size);
+    const p = Panel.init(view, .equipment);
     var g = game.Game{};
     var state = State{ .page = .equipment };
-    _ = state.update(&g, .{ .menu = .{ .up = true }, .pointer = v(0, 0) }, size, &.{}, hud.ui_fade);
-    try std.testing.expectEqual(gear_slots.len - 1, state.row);
-    const bounds = panel.row(state.row);
-    const next = Panel.gearArrow(bounds, true);
-    _ = state.update(&g, .{ .menu = .{ .mouse_pressed = true }, .pointer = v(next.x + 10, next.y + next.height / 2) }, size, &.{}, hud.ui_fade);
-    try std.testing.expectEqual(rules.Item.staff, g.traveler.loadout.item(.left, 1));
-    const previous = Panel.gearArrow(bounds, false);
-    _ = state.update(&g, .{ .menu = .{ .mouse_pressed = true }, .pointer = v(previous.x + 10, previous.y + previous.height / 2) }, size, &.{}, hud.ui_fade);
-    try std.testing.expectEqual(rules.Loadout{}, g.traveler.loadout);
+    const at = v(p.left() + 150, p.y + 170).scale(view.scale);
+    _ = state.update(&g, .{ .menu = .{ .mouse_pressed = true }, .pointer = at }, size, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(@as(usize, 1), state.gear.slot);
+    _ = state.update(&g, .{ .menu = .{ .right = true } }, size, &.{}, hud.ui_fade);
+    try std.testing.expectEqual(@as(?usize, 2), state.gear.pick);
+    _ = state.update(&g, .{ .menu = .{ .back = true } }, size, &.{}, hud.ui_fade);
+    try std.testing.expect(!state.closing and state.gear.pick == null);
+    try std.testing.expectEqual(rules.Loadout{}, g.configuredLoadout());
 }
 
 test "an equipment edit keeps a drawn bow equipped through release" {
@@ -1024,8 +1011,10 @@ test "an equipment edit keeps a drawn bow equipped through release" {
     try std.testing.expectEqual(hero_action.Action.charged_shot, g.current.action);
     const arrows = g.traveler.arrows;
 
-    var state = State{ .page = .equipment, .row = 1 };
+    var state = State{ .page = .equipment, .gear = .{ .slot = 1 } };
+    _ = state.update(&g, .{ .menu = .{ .confirm = true } }, hud.View.reference, &.{}, hud.ui_fade);
     _ = state.update(&g, .{ .menu = .{ .right = true }, .pointer = v(0, 0) }, hud.View.reference, &.{}, hud.ui_fade);
+    _ = state.update(&g, .{ .menu = .{ .confirm = true } }, hud.View.reference, &.{}, hud.ui_fade);
     const next = calc.cycle(rules.Item, .bow, true);
     try std.testing.expectEqual(next, g.character().loadout.item(.right, 1));
     for (0..@as(usize, @intFromFloat(1 / game.tick))) |_| {
@@ -1040,17 +1029,17 @@ test "an equipment edit keeps a drawn bow equipped through release" {
     try std.testing.expectEqual(next, g.weapon());
 }
 
-test "inspecting a gem is free and confirming spends souls only at a crystal" {
+test "inspecting a gem is free and confirming spends fragments only at a crystal" {
     const size = hud.View.reference;
     const p = Panel.init(hud.View.fromPixels(size), .passives);
     const price = (rules.Tree{}).price();
-    var g = game.Game{ .traveler = .{ .souls = 2 * price } };
+    var g = game.Game{ .traveler = .{ .fragments = 2 * price } };
     var s = State{ .page = .passives };
     _ = s.update(&g, .{ .tree_keys = v(1, 0) }, size, &.{}, hud.ui_fade);
     try std.testing.expectEqual(rules.NodeId.dexterity, s.focus);
     _ = s.update(&g, .{ .menu = .{ .confirm = true } }, size, &.{}, hud.ui_fade);
     try std.testing.expect(!g.traveler.passives.has(.dexterity));
-    g.resting = .{ .crystal = 0, .from = game.zero, .seat = game.zero, .face_from = game.zero, .face_to = game.zero, .age = 8, .renewed = true };
+    @import("game_fixture.zig").seatedAtCrystal(&g);
     var preview = State{ .page = .tome_tree, .focus = .strength };
     _ = preview.update(&g, .{ .menu = .{ .confirm = true } }, size, &.{}, hud.ui_fade);
     try std.testing.expect(!g.traveler.passives.has(.strength));
@@ -1058,9 +1047,9 @@ test "inspecting a gem is free and confirming spends souls only at a crystal" {
     try std.testing.expectEqual(rules.NodeId.strength, s.focus);
     const confirm: controls.Frame = .{ .menu = .{ .confirm = true } };
     var purchase = Purchase.open(.strength, &g);
-    const cancel = Purchase.button(p, .cancel);
+    const cancel = Purchase.choiceBounds(p, .cancel);
     try std.testing.expect(!purchase.step(&g, .{ .mouse_pressed = true, .right = true }, v(cancel.x + 1, cancel.y + 1), p, 1));
-    try std.testing.expect(purchase.closing and !g.traveler.passives.has(.strength) and g.traveler.souls == 2 * price);
+    try std.testing.expect(purchase.closing and !g.traveler.passives.has(.strength) and g.traveler.fragments == 2 * price);
     for ([_]controls.MenuInput{ .{ .back = true }, .{ .right = true } }) |refusal| {
         _ = s.update(&g, confirm, size, &.{}, hud.ui_fade);
         _ = s.update(&g, .{ .menu = refusal }, size, &.{}, hud.ui_fade / 2);
@@ -1068,7 +1057,7 @@ test "inspecting a gem is free and confirming spends souls only at a crystal" {
         try std.testing.expect(s.purchase.?.closing and !s.closing);
         _ = s.update(&g, .{}, size, &.{}, hud.ui_fade);
         try std.testing.expect(s.purchase == null and s.page == .passives);
-        try std.testing.expect(!g.traveler.passives.has(.strength) and g.traveler.souls == 2 * price);
+        try std.testing.expect(!g.traveler.passives.has(.strength) and g.traveler.fragments == 2 * price);
     }
     _ = s.update(&g, confirm, size, &.{}, hud.ui_fade);
     try std.testing.expect(!g.traveler.passives.has(.strength));
@@ -1083,14 +1072,14 @@ test "inspecting a gem is free and confirming spends souls only at a crystal" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), s.purchase.?.opacity, 0.001);
     _ = s.update(&g, .{}, size, &.{}, hud.ui_fade);
     try std.testing.expect(s.purchase == null and g.traveler.passives.has(.strength));
-    try std.testing.expectEqual(price, g.traveler.souls);
+    try std.testing.expectEqual(price, g.traveler.fragments);
     _ = s.update(&g, .{ .menu = .{ .mouse_pressed = true }, .pointer = v(p.nodeAction().x + 1, p.nodeAction().y + 1) }, size, &.{}, hud.ui_fade);
     try std.testing.expect(!g.traveler.passives.has(.strength) and g.traveler.passives.unspent == 1);
     _ = s.update(&g, confirm, size, &.{}, hud.ui_fade);
-    const allocate = Purchase.button(p, .allocate);
+    const allocate = Purchase.choiceBounds(p, .allocate);
     _ = s.update(&g, .{ .menu = .{ .mouse_pressed = true }, .pointer = v(allocate.x + 1, allocate.y + 1) }, size, &.{}, hud.ui_fade);
     try std.testing.expect(g.traveler.passives.has(.strength) and g.traveler.passives.unspent == 0);
-    try std.testing.expectEqual(price, g.traveler.souls);
+    try std.testing.expectEqual(price, g.traveler.fragments);
 }
 
 test "crystal submenus stage flasks, confirm spell memory, and wait once" {
@@ -1101,7 +1090,7 @@ test "crystal submenus stage flasks, confirm spell memory, and wait once" {
     defer area.destroy();
     var g = game.Game.fresh(area);
     defer g.deinit();
-    g.resting = .{ .crystal = 0, .from = game.zero, .seat = game.zero, .face_from = game.zero, .face_to = game.zero, .age = 8, .renewed = true };
+    @import("game_fixture.zig").seatedAtCrystal(&g);
 
     var flasks = State{ .page = .flasks };
     _ = flasks.update(&g, .{ .menu = .{ .left = true } }, size, &.{}, hud.ui_fade);

@@ -16,7 +16,7 @@ fn saveTo(looks: Looks, dir: std.fs.Dir) !void {
 
 fn readFrom(dir: std.fs.Dir) !Looks {
     const data = dir.readFileAlloc(allocator, file_name, max_looks_bytes) catch |err| switch (err) {
-        // Only looks.json is guarded against overwrites; a bad legacy outfit is as good as none.
+        // Only an unreadable looks.json blocks saving. Ignore bad legacy outfits.
         error.FileNotFound => return readOutfit(dir) catch error.FileNotFound,
         else => return err,
     };
@@ -61,7 +61,6 @@ fn applySavedFields(target: anytype, value: std.json.Value) !void {
     }
 }
 
-// The earlier editor saved only the hero's garments to this file.
 const legacy_outfit = "hero.json";
 
 fn readOutfit(dir: std.fs.Dir) !Looks {

@@ -94,10 +94,8 @@ pub const Loadout = struct {
         if (i == l.slot(hand)) l.last_swapped = hand;
     }
 
-    pub fn cycleItem(l: *Loadout, hand: Hand, i: Slot, access: GearAccess, forward: bool) void {
-        if (access == .unarmed) return;
-        var gear = calc.cycle(Item, l.item(hand, i), forward);
-        while (!access.allows(gear)) gear = calc.cycle(Item, gear, forward);
+    pub fn equip(l: *Loadout, hand: Hand, i: Slot, access: GearAccess, gear: Item) void {
+        if (!access.allows(gear) or gear == l.item(hand, i)) return;
         if (access != .all and gear != .empty) {
             for (slots) |entry| {
                 const other_hand, const other_slot = entry;
@@ -108,7 +106,14 @@ pub const Loadout = struct {
     }
 
     pub fn allowedBy(l: Loadout, access: GearAccess) bool {
-        for (slots) |entry| if (!access.allows(l.item(entry[0], entry[1]))) return false;
+        if (access == .all) return true;
+        var equipped = std.EnumSet(Item).initEmpty();
+        for (slots) |entry| {
+            const gear = l.item(entry[0], entry[1]);
+            if (gear == .empty) continue;
+            if (!access.allows(gear) or equipped.contains(gear)) return false;
+            equipped.insert(gear);
+        }
         return true;
     }
 
@@ -123,6 +128,23 @@ pub const Loadout = struct {
             .left => l.left_slot = i,
         }
         l.last_swapped = hand;
+    }
+
+    pub fn hasBuckler(l: Loadout) bool {
+        return l.wielded(.right) == .buckler or l.wielded(.left) == .buckler;
+    }
+
+    pub fn rightAttack(l: Loadout) ?Item {
+        const gear = l.wielded(.right) orelse return null;
+        return if (gear.attack() != null) gear else null;
+    }
+
+    pub fn leftHeavy(l: Loadout) ?Item {
+        return if (l.wielded(.left) == .sword) .sword else null;
+    }
+
+    pub fn canGuard(l: Loadout) bool {
+        return l.hasBuckler() and l.leftHeavy() == null;
     }
 
     pub fn wielded(l: Loadout, hand: Hand) ?Item {
@@ -209,11 +231,24 @@ pub const maximum_bonuses = totals: {
     break :totals (Tree{ .owned = available }).bonuses();
 };
 
-pub const first_point_price: u16 = @import("loot.zig").cracked_soul_value;
-pub const point_price_step: u16 = 5;
+pub const first_point_price: u16 = 40;
+const opening_steps = [_]u16{ 25, 25, 30, 40, 55, 70 };
+const step_growth = 1.03;
 
 pub const Tree = struct {
     pub const point_capacity = @popCount(available);
+    const prices = table: {
+        var result: [point_capacity + 1]u16 = undefined;
+        result[0] = first_point_price;
+        var step: f64 = opening_steps[opening_steps.len - 1];
+        for (0..point_capacity) |i| {
+            if (i >= opening_steps.len) step *= step_growth;
+            const increase: u16 = if (i < opening_steps.len) opening_steps[i] else @intFromFloat(5 * @round(step / 5));
+            result[i + 1] = result[i] + increase;
+        }
+        break :table result;
+    };
+
     owned: NodeMask = 0,
     unspent: u8 = 0,
 
@@ -230,11 +265,11 @@ pub const Tree = struct {
     }
 
     pub fn price(t: Tree) u16 {
-        return first_point_price + point_price_step * @as(u16, @intCast(t.pointCount()));
+        return prices[@min(t.pointCount(), point_capacity)];
     }
 
-    pub fn canBuy(t: Tree, souls: u16) bool {
-        return souls >= t.price() and t.pointCount() < point_capacity;
+    pub fn canBuy(t: Tree, fragments: u16) bool {
+        return fragments >= t.price() and t.pointCount() < point_capacity;
     }
 
     pub fn level(t: Tree) usize {
@@ -245,9 +280,9 @@ pub const Tree = struct {
         return @as(usize, t.unspent) + @popCount(t.owned);
     }
 
-    pub fn buy(t: *Tree, souls: *u16) bool {
-        if (!t.canBuy(souls.*)) return false;
-        souls.* -= t.price();
+    pub fn buy(t: *Tree, fragments: *u16) bool {
+        if (!t.canBuy(fragments.*)) return false;
+        fragments.* -= t.price();
         t.unspent += 1;
         return true;
     }
@@ -299,13 +334,13 @@ pub const Tree = struct {
         return available & bit(id) != 0 and !t.has(id) and t.reachable(id);
     }
 
-    pub fn canTake(t: Tree, id: NodeId, souls: u16) bool {
-        return t.open(id) and (t.unspent > 0 or t.canBuy(souls));
+    pub fn canTake(t: Tree, id: NodeId, fragments: u16) bool {
+        return t.open(id) and (t.unspent > 0 or t.canBuy(fragments));
     }
 
-    pub fn take(t: *Tree, id: NodeId, souls: *u16) bool {
-        if (!t.canTake(id, souls.*)) return false;
-        if (t.unspent == 0 and !t.buy(souls)) unreachable;
+    pub fn take(t: *Tree, id: NodeId, fragments: *u16) bool {
+        if (!t.canTake(id, fragments.*)) return false;
+        if (t.unspent == 0 and !t.buy(fragments)) unreachable;
         return t.allocate(id);
     }
 
@@ -341,7 +376,7 @@ pub const flask_pool: u8 = 3;
 pub const Character = struct {
     pub const new_game: Character = .{ .loadout = .unarmed, .gear_access = .unarmed };
 
-    souls: u16 = 0,
+    fragments: u16 = 0,
     loadout: Loadout = .{},
     tree: Tree = .{},
     memorized: ?Spell = null,
@@ -393,21 +428,42 @@ test "hand slots cycle separately and two-handed gear puts the other item away" 
     try std.testing.expectEqual(Item.buckler, l.wielded(.left).?);
 }
 
+test "level prices ease in and grow through the last available point" {
+    const opening = [_]u16{ 40, 65, 90, 120, 160, 215, 285 };
+    var tree = Tree{};
+    var previous: u16 = 0;
+    var previous_step: u16 = 0;
+    for (0..Tree.point_capacity) |i| {
+        const cost = tree.price();
+        if (i < opening.len) try std.testing.expectEqual(opening[i], cost);
+        if (i > 0) {
+            try std.testing.expect(cost - previous >= previous_step);
+            previous_step = cost - previous;
+        }
+        previous = cost;
+        var fragments = cost;
+        try std.testing.expect(!tree.canBuy(cost - 1));
+        try std.testing.expect(tree.buy(&fragments) and fragments == 0);
+    }
+    try std.testing.expect(previous_step > opening_steps[opening_steps.len - 1]);
+    try std.testing.expect(!tree.canBuy(std.math.maxInt(u16)));
+}
+
 test "tree purchases and refunds preserve the pool and root connectivity" {
     var t = Tree{};
-    var souls: u16 = first_point_price - 1;
-    try std.testing.expect(!t.buy(&souls));
-    try std.testing.expectEqual(first_point_price - 1, souls);
+    var fragments: u16 = first_point_price - 1;
+    try std.testing.expect(!t.buy(&fragments));
+    try std.testing.expectEqual(first_point_price - 1, fragments);
     try std.testing.expectEqual(@as(u8, 0), t.unspent);
     for (0..5) |_| {
         const price = t.price();
-        souls = price;
-        try std.testing.expect(t.buy(&souls) and souls == 0);
+        fragments = price;
+        try std.testing.expect(t.buy(&fragments) and fragments == 0);
         try std.testing.expect(t.price() > price);
-        souls = price;
-        try std.testing.expect(!t.buy(&souls));
+        fragments = price;
+        try std.testing.expect(!t.buy(&fragments));
     }
-    souls = 0;
+    fragments = 0;
     const owed = t.price();
     try std.testing.expect(!t.allocate(.vitality));
     try std.testing.expect(t.allocate(.strength));
@@ -419,7 +475,7 @@ test "tree purchases and refunds preserve the pool and root connectivity" {
     try std.testing.expect(t.refund(.strength));
     try std.testing.expectEqual(@as(u8, 1), t.unspent);
     try std.testing.expectEqual(owed, t.price());
-    try std.testing.expectEqual(@as(u16, 0), souls);
+    try std.testing.expectEqual(@as(u16, 0), fragments);
     try std.testing.expectEqual(@as(u8, 4), t.bonuses().attributes.get(.vitality));
     try std.testing.expect(t.valid());
 }

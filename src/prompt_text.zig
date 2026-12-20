@@ -11,8 +11,29 @@ pub fn cap(comptime name: [:0]const u8) [:0]const u8 {
 }
 
 pub const Icon = enum {
-    a, b, x, y, back, menu, ls, rs, dpad, du, dd, dl, dr, arrows,
-    left, right, middle, wheel, pointer, up, down, west, east,
+    a,
+    b,
+    x,
+    y,
+    back,
+    menu,
+    ls,
+    rs,
+    dpad,
+    du,
+    dd,
+    dl,
+    dr,
+    arrows,
+    left,
+    right,
+    middle,
+    wheel,
+    pointer,
+    up,
+    down,
+    west,
+    east,
 
     pub fn text(comptime value: Icon) [:0]const u8 {
         return open ++ ":" ++ @tagName(value) ++ close;

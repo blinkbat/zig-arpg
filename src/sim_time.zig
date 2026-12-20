@@ -12,3 +12,7 @@ pub fn countDownBy(timer: *f32, rate: f32) void {
 pub fn ticksOf(seconds: f32) usize {
     return @intFromFloat(@ceil(seconds / tick));
 }
+
+pub fn overlap(comptime lifetime: f32, comptime spacing: f32) usize {
+    return @intFromFloat(@ceil((lifetime + 2 * tick) / spacing));
+}

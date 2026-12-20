@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const Occupied = std.BoundedArray(rl.Rectangle, 128);
 const hud = @import("hud.zig");
+const art = @import("hud_art.zig");
 const editor_ui = @import("editor_ui.zig");
 const terrain = @import("terrain.zig");
 const retro = @import("retro.zig");
@@ -15,6 +16,7 @@ fn coords(buf: []u8, label: []const u8, p: rl.Vector3) [:0]const u8 {
 
 const world = @import("world.zig");
 const pick = @import("pick.zig");
+const Bounds = @import("paper.zig").Bounds;
 const V = rl.Vector3;
 const v2 = rl.Vector2.init;
 const Editor = @import("editor.zig").Editor;
@@ -23,7 +25,7 @@ const Geometry = struct {
     ground: *const terrain.Ground,
     editor: ?*const Editor = null,
 
-    fn bound(g: Geometry, p: world.Placement) pick.Bound {
+    fn bound(g: Geometry, p: world.Placement) Bounds {
         if (g.editor) |e| return e.bound(p);
         return pick.groundedBound(p, g.ground);
     }
@@ -138,7 +140,7 @@ const Scene = struct {
         const ink = if (highlight) hud.gild else hud.ivory;
         rl.drawLineEx(at, v2(box.x, box.y + box.height), 1.5, ink.fade(alpha));
         rl.drawCircleV(at, 2, ink.fade(alpha));
-        hud.panel(box, hud.ink.fade(alpha));
+        hud.panel(box, art.faded(hud.ink, alpha));
         if (highlight) rl.drawRectangleLinesEx(box, 1, ink.fade(alpha));
         hud.label(font, text, box.x + 5, box.y + 1, 16, 0, ink.fade(alpha));
     }
@@ -198,7 +200,7 @@ fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []con
     const width = 20 + widest;
     const x = if (mode == .editor) (view.w - width) / 2 else view.w - width - 28;
     const y: f32 = if (mode == .editor) 10 else 42;
-    hud.borderedPanel(rl.Rectangle.init(x, y, width, @floatFromInt(lines.len * line_pitch + 6)), hud.ink.fade(alpha));
+    hud.borderedPanel(rl.Rectangle.init(x, y, width, @floatFromInt(lines.len * line_pitch + 6)), art.faded(hud.ink, alpha));
     for (lines, 0..) |l, i| hud.label(font, l.text, x + 10, y + 4 + @as(f32, @floatFromInt(i * line_pitch)), text_size, 0, l.ink.fade(alpha));
     if (in_view) {
         const p = view.toView(pointer);

@@ -4,19 +4,17 @@ A field miniboss with two toads grown into one body. Place him from **Units** or
 
 Sections marked **Agreed** record the owner's decisions, so ask before changing them.
 
-Read first: [Feeling and discovery](DISCOVERY.md), [Bosses](BOSSES.md), [Foes](FOES.md) and [Verification](VERIFY.md).
+[Feeling and discovery](DISCOVERY.md) · [Bosses](BOSSES.md) · [Foes](FOES.md) · [Verification](VERIFY.md)
 
 ## Concept (Agreed)
 
-There are mutations in the world, and twinning is one of them. The toad belongs to the same family of doubled creatures as the [Twinned Centipede](FOES.md#twinned-centipede). The source of the mutation is the owner's to reveal. Do not explain it on screen.
+Twinning links him to the [Twinned Centipede](FOES.md#twinned-centipede). Leave the mutation’s origin to the owner. Keep it off screen.
 
 ## Behavior (Agreed)
 
-- **Field boss.** He lives out in the world and moves freely. He turns slowly and holds his ground against pushes, weapon blows and parries.
-- **Calm until attacked.** He ignores a hero who walks past. Only a hit from the hero makes him hostile.
-- **Sleeps at night.** He sleeps through the game's night hours and wakes in the morning. A hero can walk past him or start the fight with the first hit.
-- **Leash like a foe.** He pursues the way an ordinary foe does: he has a home, the [leash](../src/foe_ai.zig) and its grace period, and he heads home when the hero stays outside it. Once home he is calm again.
-- **Boss bar.** He uses the wide boss bar while he pursues. It fades out when he stops pursuing or when the hero gets far away from him, and it returns if the fight resumes.
+- **Field boss.** He roams freely, turns slowly and resists displacement by pushes, blows and parries.
+- **Temperament.** He sleeps at night and wakes in the morning. Awake or asleep, he lets the hero pass. Only a hit from the hero starts the fight.
+- **Pursuit.** After the ordinary [leash](../src/foe_ai.zig) grace period he returns home and calms down. The wide boss bar fades when pursuit stops or the hero gets too far away and returns when combat resumes.
 
 ## Attacks (Agreed)
 
@@ -31,31 +29,29 @@ There are mutations in the world, and twinning is one of them. The toad belongs 
 
 ## Combat
 
-See [What the Toad teaches](BOSSES.md#what-the-toad-teaches) for the fight design and [How the Great Twinned Toad moves](TOAD_MOTION.md) for the six poses of a leap, the real toad photographs and the studies behind the animation.
+[Fight design](BOSSES.md#what-the-toad-teaches) · [Six-frame leap and photographic references](TOAD_MOTION.md)
 
-He pursues in short bounds. He dips, kicks off, draws his feet under him and catches his weight on landing. The heads move out of step with each other. When the hero stays out of reach he bounds home.
+He pursues and returns home in short bounds. His heads move out of step as he dips, kicks off, tucks his feet and lands.
 
 His feet and belly sit at the waterline in both kinds of shallows. The model bends uphill on ramps and draws in at steep banks. His movement and combat still follow the walkable bed.
 
-**Twin lash.** He starts a lash at mid-range, beyond the reach of his hands. All three eyes blink twice together as both jaws drop and the tongues swell. One head aims more closely than the other. Which one changes at random with each attack. Both follow the hero until the snap, keeping their separate offsets. Stepping inside the swat range during the windup can still put the hero in the path of a tongue.
+**Twin lash.** At mid-range, all three eyes blink twice together. Jaws drop and tongues swell. One randomly chosen head aims closer. Both track with separate offsets until the snap. Stepping inside swat range during windup can still put you in the path.
 
-From half health the tongues stay out after the snap. They wriggle and turn slightly toward a hero who stays in front. Brushing a tongue then hurts less than taking the snap. The pair can hit only once across both parts of the attack. The hero can guard or parry either part. The tongues bunch up, ripple and spring back harmlessly.
+From half health the tongues linger, wriggle and turn slightly toward a hero in front. This deals less damage than the snap. Both tongues and both phases share one blockable, parryable hit. Retraction is harmless.
 
-**Dive slam.** He sinks low, launches and follows the hero for part of the rise. His aim locks before the peak. Only the landing hits. Guard and parry fail against the slam. In the second phase he can spring straight back up, aim again and commit closer to impact. The second landing needs a later roll. After the last landing he flattens and rebounds.
+**Dive slam.** He crouches, launches and tracks until before the peak. Only landing hits, through guard and parry. In phase two he can leap again immediately, aim afresh and commit later, demanding a later roll. He flattens and rebounds after the last landing.
 
 **Close quarters.** He plants his feet, draws one shoulder back and lifts an open hand. Then he twists into three alternating swats. Each sweep can hit once. A parry stops the flurry.
 
-**Backward fall.** He leans back and crashes down belly up, arms and webbed feet splayed wide. While he lies on his back, his hands and feet sweep outward three times, alternating sides. Both ends stay open. A hero who escaped the landing can take one light, blockable hit from the struggle. A hero caught under him is safe from the follow-up. He then tucks his limbs in and rolls onto his side to get up facing the other way.
+**Backward fall.** He leans back and crashes down belly up. Three alternating sweeps threaten his flanks while both ends stay open. Only a hero who escaped the landing can take one light, blockable follow-up. He tucks and rolls upright facing the other way.
 
-**Stream of flies.** Flies gather in both mouths as he draws breath. He spreads his feet and drops his knees and belly to brace himself. Both mouths spray a mix of small, medium and large flies. The swarm spreads sideways and rises above his heads as it travels. Flies skimming the ground have darker wings than those above them.
+**Stream of flies.** Flies gather as he inhales. He braces wide and low. Both mouths spray three sizes of flies in a widening stream that rises above his heads. Low flies have darker wings.
 
-He swings after a hero in front of him, nearly keeping pace with one walking across the far end of the stream. He stops tracking when the hero slips around his flank or the stream starts to fade. Each wave takes a share of maximum health, so staying in the dense stream can kill a healthy hero through a raised shield. Bites weaken as the swarm thins with distance and as his breath runs out. The faintest flies are harmless.
+He nearly tracks a walking hero across the far end until they pass his flank or the stream fades. Each wave takes a share of maximum health. Dense swarms can kill through a shield. Bites weaken with distance and time, leave you free to move and stop before the last flies vanish.
 
-The bites leave the hero free to move. Circling behind him early leaves time to attack. Once the flies clear he slumps onto his hands, takes two short breaths and pushes upright before he can attack again.
+Circle behind early for time to attack. He slumps onto his hands, takes two breaths and pushes upright before attacking again. Three ambient flies drift without trails and never bite.
 
-Three small flies drift around him throughout the fight. They have no trails and never bite.
-
-**Taking hits.** Melee swings can catch his outer body beyond the narrower footprint he uses to move. His body compresses and springs back except during lash windup, when the tongue tell stays steady. Blood sprays from the struck side and spatters the ground. Heavy blows throw a wider fan. Partial stun buildup drains slowly once the hero stops attacking. Filling the bar still gives the usual stun window.
+**Taking hits.** Melee reaches beyond his walking footprint. His body compresses and rebounds except during lash windup. Blood sprays from the struck side, wider for heavy hits, and spatters the ground. Partial stun drains slowly. A full bar gives the usual stun window.
 
 Solid cover stops his attacks. The [attack logic](../src/toad_ai.zig), [model](../src/great_twinned_toad.zig) and trails share the tongue curves and hand positions. [Combat fixtures](../src/toad_test.zig) check aim, dodge windows, reach, defense, stage changes and foot clearance. [Tuning](../src/foe.zig) keeps timing and damage together.
 
@@ -83,15 +79,15 @@ The camera looks down steeply, so the side-by-side heads, splayed arms and wide 
 
 ## Static model in the editor
 
-Place **Great Twinned Toad** from **Units**. Use **Object** for scale, orientation, lift and seed. **Object → Generator** changes the build, heads, eyes, warts, back ridges, arms, feet and tongues. Pick **Rest**, **Lash**, **Crouch**, **Jump** or **Land** to hold a pose. Jump includes the height above the ground. Lash exposes both tongues for material edits.
+Set scale, orientation, lift and seed in **Object**. **Generator** adjusts build, heads, eyes, warts, back ridges, arms, feet and tongues. Hold **Rest**, **Lash**, **Crouch**, **Jump** or **Land**. Jump includes altitude. Lash exposes both tongues.
 
-Edit the colors, textures and finish of eleven parts independently. Isolation changes the shared defaults. A selected placement keeps its own overrides on the map. The pose holds in the editor. In play, the same placement uses the live combat rig and keeps its shape and materials.
+Edit color, texture and finish independently on eleven parts. Isolation changes shared defaults. The map keeps placement overrides. Play replaces the held pose with the combat rig, preserving shape and materials.
 
-In **Rest**, his belly breathes, the heads bob, blink and gulp at different times, and the little arm twitches. Drool sways in all five poses. The [motion shader](../src/toad_motion.glsl) runs on the placed model and in the isolated preview. The action study in [shot.zig](../src/shot.zig) stages the hero for scale. It also captures the hop, lash and slam at play zoom.
+The [motion shader](../src/toad_motion.glsl) runs in both previews. Drool sways in every pose. At rest the belly breathes, the heads bob, blink and gulp independently, and the small arm twitches. [Capture studies](../src/shot.zig) show hero scale, hop, lash and slam at play zoom.
 
 ## Not decided
 
-He is on the [coast](../worlds/start.world), uses normal foe respawn rules, keeps wounds on return and currently awards no souls or drops. The owner still decides final placement, rewards, stagger, healing and persistence.
+He is on the [coast](../worlds/start.world), uses normal foe respawn rules, keeps wounds on return and awards Fragments without item drops. The owner still decides final placement, stagger, healing and persistence.
 
 ## Code
 

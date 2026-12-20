@@ -23,7 +23,7 @@ const capture_image = @import("capture.zig");
 const render_target = @import("render_target.zig");
 const V = rl.Vector3.init;
 const crystal_model = @import("crystal.zig");
-const soul_bud = @import("soul_bud.zig");
+const crystalline_bud = @import("crystalline_bud.zig");
 const cave_model = @import("cave.zig");
 
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
@@ -45,12 +45,12 @@ pub fn framing(model: wardrobe.Model) Framing {
         .slime => .{ .target_y = 0.32, .height = 1.3, .width = 1.9 },
         .regal_slime => .{ .target_y = 0.90, .height = 2.35, .width = 2.65 },
         .pib => .{ .target_y = 0.78, .height = 1.95, .width = 2.7 },
-        .cracked_soul => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
+        .cracked_fragment => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
         .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
         .fog_door => .{ .target_y = 1.4, .height = 3.8, .width = 4.5, .pitch = 0.21 },
         .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
-        .soul_bud => .{ .target_y = 0.98, .height = 2.65, .width = 2.7, .pitch = 0.3 },
+        .crystalline_bud => .{ .target_y = 0.98, .height = 2.65, .width = 2.7, .pitch = 0.3 },
         .cave => .{ .target_y = 1, .height = 2.8, .width = 3.1, .pitch = 0.22 },
         .ladder => .{ .target_y = 1, .height = 2.6, .width = 2.7, .pitch = 0.2 },
         .bird => .{ .target_y = 0.34, .height = 1.22, .width = 1.65 },
@@ -66,6 +66,7 @@ pub fn framing(model: wardrobe.Model) Framing {
         .larva => .{ .target_y = 0.34, .height = 1.35, .width = 1.9, .pitch = 0.5 },
         .tree => .{ .target_y = 1.8, .height = 5.3, .width = 7.3 },
         .snag => .{ .target_y = 1.8, .height = 4.8, .width = 5.8 },
+        .rope_bridge, .wood_bridge => .{ .target_y = 0.24, .height = 3.2, .width = 5.4, .pitch = 0.6 },
         .trunk_bridge, .snag_bridge => .{ .target_y = -0.14, .height = 1.9, .width = 4.6, .pitch = 0.56 },
         .grass => .{ .target_y = 0.23, .height = 1.0, .width = 1.9, .pitch = 0.32 },
         .ruins => .{ .target_y = stone_art.preview_ruins[0].top / 2, .height = 4.8, .width = 8.8, .pitch = 0.27 },
@@ -185,6 +186,8 @@ pub const Viewer = struct {
     figure: paper.Mesh = .{},
     shell: paper.Mesh = .{},
     figure_model: ?wardrobe.Model = null,
+    fog_sealed: bool = false,
+    bud_look: ?crystalline_bud.Look = null,
     game: sim.Game = mannequin(),
     clip: Clip = .idle,
     ticks: usize = 0,
@@ -369,7 +372,7 @@ pub const Viewer = struct {
             const middle = rl.colorLerp(top, bottom, 0.55);
             rl.clearBackground(bottom);
             rl.drawRectangleGradientEx(canvas, top, bottom, bottom, middle);
-            rl.drawCircleGradient(portrait_size * 13 / 32, portrait_size * 9 / 32, portrait_size * 9 / 16,rl.colorLerp(top, rl.Color.white, 0.24).fade(0.5), top.fade(0));
+            rl.drawCircleGradient(portrait_size * 13 / 32, portrait_size * 9 / 32, portrait_size * 9 / 16, rl.colorLerp(top, rl.Color.white, 0.24).fade(0.5), top.fade(0));
         } else {
             rl.clearBackground(rl.Color.init(225, 215, 193, 255));
             rl.drawTexturePro(m.texture, canvas, canvas, rl.Vector2.init(0, 0), 0, rl.Color.init(200, 187, 164, 100));
@@ -403,12 +406,12 @@ pub const Viewer = struct {
                     try hero.build(&rig, false, &viewer.figure);
                     viewer.drawFigure(m, false);
                 },
-                .cracked_soul, .crystal, .fireflies => {},
-                .soul_bud => {
-                    viewer.figure_model = null;
-                    preview_bud.append(viewer.figure.start(), .of(&looks));
-                    try viewer.figure.upload();
-                    viewer.drawFigure(m, false);
+                .cracked_fragment, .crystal, .fireflies => {},
+                .crystalline_bud => {
+                    const look = crystalline_bud.Look.of(&looks);
+                    if (viewer.bud_look == null or !std.meta.eql(viewer.bud_look.?, look)) viewer.figure_model = null;
+                    viewer.bud_look = look;
+                    try viewer.drawStill(m, model, crystalline_bud.Figure{ .pose = preview_bud, .look = look }, crystalline_bud.Figure.append);
                 },
                 .ladder => ground_art.previewLadder(),
                 .cave => try viewer.drawStill(m, model, cave_model.Pose{
@@ -419,6 +422,10 @@ pub const Viewer = struct {
                 .fog_door => {
                     var at = arena.gateOf(.{ .kind = .fog_door, .x = 0, .z = 0, .shape = @import("jitter.zig").defaultShape(.fog_door) });
                     at.y = -arena.floor_y;
+                    const sealed = part == .fog_sealed;
+                    if (viewer.fog_sealed != sealed) viewer.figure_model = null;
+                    viewer.fog_sealed = sealed;
+                    at.fog.?.mist.warmth = if (sealed) 1 else 0;
                     try viewer.drawStill(m, model, art.FogDoor{ .at = at, .opacity = 1, .time = 0 }, art.FogDoor.append);
                 },
                 .chest => {
@@ -434,8 +441,9 @@ pub const Viewer = struct {
                     try viewer.drawStill(m, model, Pose{ .pos = preview_origin, .yaw = 0.8 }, Pose.append);
                 },
                 .fish => try viewer.drawStill(m, model, preview_origin, @import("fish.zig").appendPreview),
-                .trunk_bridge, .snag_bridge => {
-                    const run: f32 = 3.6;
+                .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => {
+                    const built = model == .rope_bridge or model == .wood_bridge;
+                    const run: f32 = if (built) 4.2 else 3.6;
                     const turn = arena.masonry.Turn.of(67);
                     const half = turn.apply(0, run / 2);
                     const span = arena.bridge.Span{
@@ -443,7 +451,8 @@ pub const Viewer = struct {
                         .tip = V(half.x, -arena.floor_y, half.y),
                         .turn = turn,
                         .run = run,
-                        .half_width = 0.4,
+                        .half_width = if (built) 0.78 else 0.4,
+                        .planks = if (built) .{ .rope = model == .rope_bridge, .wear = 0.45, .sag = if (model == .rope_bridge) 0.15 else 0 } else null,
                         .snag = model == .snag_bridge,
                         .sample = wardrobe.neutral_sample,
                         .fitting = .{},
@@ -487,8 +496,8 @@ pub const Viewer = struct {
                 },
             }
         }
-        if (model == .cracked_soul) paper.translucent(effects_art.drawCrackedSoul, .{ effects_art.crackedSoulCenter(preview_origin), time, @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
-        if (model == .soul_bud) paper.translucent(soul_bud.Pose.drawGlow, .{ preview_bud, camera, time, soul_bud.Look.of(&looks) });
+        if (model == .cracked_fragment) paper.translucent(effects_art.drawCrackedFragment, .{ effects_art.crackedFragmentCenter(preview_origin), time, @as(f32, 1), wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow) });
+        if (model == .crystalline_bud) paper.translucent(crystalline_bud.Pose.drawGlow, .{ preview_bud, camera, time, viewer.bud_look.? });
         if (model == .fireflies) paper.translucent(@import("firefly.zig").preview, .{time});
         if (model == .hero and close == null) paper.translucent(effects_art.previewSwoosh, .{ &viewer.game, camera });
         if (model == .crystal) {
@@ -500,7 +509,7 @@ pub const Viewer = struct {
         }
     }
 
-    const preview_bud = soul_bud.Pose{ .foot = preview_origin, .growth = 1, .opacity = 1 };
+    const preview_bud = crystalline_bud.Pose{ .foot = preview_origin, .growth = 1, .opacity = 1 };
     const preview_crystal = crystal_model.Site{ .foot = preview_origin, .turn = .of(-30), .seed = 7 };
     const portrait_pose = mannequin();
 
@@ -512,6 +521,7 @@ pub const Viewer = struct {
             try mesh.upload();
             viewer.figure_model = model;
         }
+        if (model == .fog_door) return paper.translucent(paper.Mesh.draw, .{ &viewer.figure, m.cloth, m.texture.id });
         viewer.drawFigure(m, false);
     }
 

@@ -40,8 +40,21 @@ comptime {
     }
 }
 
-pub const motion_glsl = @import("render_target.zig").glslEnum(Motion, "toad") ++
+const breath_rate = 2.32;
+const breath_lift = 0.042;
+const nod_lift = 0.032;
+const gulp_lift = 0.044;
+const drop_dip = 0.12;
+const head_dip = breath_lift + nod_lift;
+const head_travel = head_dip + gulp_lift + 0.002;
+const render_target = @import("render_target.zig");
+pub const motion_glsl = render_target.glslEnum(Motion, "toad") ++
     std.fmt.comptimePrint("const int toadKinds = {d};\nconst float toadSizeSteps = {d}.0;\n", .{ motion_kinds, size_steps }) ++
+    "const float toadBreathRate = " ++ render_target.glslFloat(breath_rate) ++
+    ", toadBreathLift = " ++ render_target.glslFloat(breath_lift) ++
+    ", toadNodLift = " ++ render_target.glslFloat(nod_lift) ++
+    ", toadGulpLift = " ++ render_target.glslFloat(gulp_lift) ++
+    ", toadDropDip = " ++ render_target.glslFloat(drop_dip) ++ ";\n" ++
     @embedFile("toad_motion.glsl");
 
 pub fn scaledArm(motion: f32, size: f32) f32 {
@@ -50,7 +63,7 @@ pub fn scaledArm(motion: f32, size: f32) f32 {
 
 pub fn travel(vertex: *const paper.Vertex) f32 {
     const size = (@ceil(vertex.arm) - vertex.arm) * size_steps;
-    return 0.12 * size + v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
+    return head_travel * size + v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
 }
 
 fn downward(vertex: *const paper.Vertex) f32 {
@@ -63,10 +76,10 @@ fn downward(vertex: *const paper.Vertex) f32 {
         .held_eye => 0,
         .breathe, .twitch => dy,
         .pair_drop, .single_drop, .held_pair_drop, .held_single_drop => blk: {
-            const bob = if (kind == .pair_drop or kind == .single_drop) 0.074 * size else 0;
-            break :blk bob + dy + 0.12 * v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
+            const bob = if (kind == .pair_drop or kind == .single_drop) head_dip * size else 0;
+            break :blk bob + dy + drop_dip * v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
         },
-        else => 0.074 * size + dy,
+        else => head_dip * size + dy,
     };
 }
 
@@ -522,6 +535,8 @@ pub const Tongue = struct {
     }
 };
 
+pub const head_order = [_]bool{ true, false };
+
 pub const Pose = struct {
     pos: V,
     face: V,
@@ -725,7 +740,7 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
         leg(limbs, side, r, a);
         arm(limbs, side, r, a);
     }
-    for ([_]bool{ true, false }) |paired| {
+    for (head_order) |paired| {
         const at = headAt(a, paired, r);
         head(p, at, paired, r, a);
         if (paired and a.loss.spill > 0) fallenTongue(p, at, a.loss.spill, pose.floorHeight(), pose.build.size);
@@ -1019,20 +1034,20 @@ fn eye(base: Figure, center: V, radius: f32, yaw: f32, idle: bool, sleep: f32) v
     const iris = p.painted(.toad_eyes);
     const dark = p.painted(.toad_pupils);
     var outer = paper.section(n, v(0, 0, 0.04), v(1, 0, 0), up, 1.13, 0.99);
-    const layers = [_]struct { z: f32, w: f32, h: f32, color: u24 }{
+    const layers = [_]struct { z: f32, w: f32, h: f32, color: u24, is_pupil: bool = false }{
         .{ .z = 0.51, .w = 1.02, .h = 0.88, .color = fold },
         .{ .z = 0.66, .w = 0.88, .h = 0.77, .color = 0x482b25 },
         .{ .z = 0.79, .w = 0.719, .h = 0.652, .color = 0xb66239 },
-        .{ .z = 0.88, .w = 0.60, .h = 0.52, .color = 0xd8824a },
+        .{ .z = 0.88, .w = 0.60, .h = 0.52, .color = Part.toad_eyes.pigment() },
         .{ .z = 0.918, .w = 0.536, .h = 0.178, .color = 0xf49c54 },
-        .{ .z = 0.97, .w = 0.295, .h = 0.117, .color = pupil },
+        .{ .z = 0.97, .w = 0.295, .h = 0.117, .color = pupil, .is_pupil = true },
     };
     for (layers) |layer| {
         const inner = paper.section(n, v(0, 0, layer.z), v(1, 0, 0), up, layer.w, layer.h);
         for (0..n) |i| {
             const j = (i + 1) % n;
-            const shade = if (layer.color == pupil) 1 else p.map.worn(i, 0.28);
-            (if (layer.color == pupil) dark else iris).quad(outer[i], outer[j], inner[j], inner[i], paper.tintHex(layer.color, shade));
+            const shade = if (layer.is_pupil) 1 else p.map.worn(i, 0.28);
+            (if (layer.is_pupil) dark else iris).quad(outer[i], outer[j], inner[j], inner[i], paper.tintHex(layer.color, shade));
         }
         outer = inner;
     }
@@ -1396,7 +1411,7 @@ fn foot(base: Figure, s: f32, spread: f32) void {
             for ([_]V{ a, b }) |edge| {
                 const peak = ankle.lerp(edge, 0.52);
                 p.tri(ankle, peak, crease, 0x528f7c);
-                p.quad(peak, edge, valley, crease, 0x81ac8c);
+                p.quad(peak, edge, valley, crease, Part.toad_web.pigment());
             }
         }
         previous = tip;

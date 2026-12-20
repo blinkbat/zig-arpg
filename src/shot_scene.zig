@@ -25,7 +25,37 @@ pub const storm: @import("weather.zig").Weather = .{ .phase = .storm, .age = 30,
 pub fn rainCloseUp(target: sim.V) rl.Camera3D {
     return lookFrom(target.add(sim.v(2.8, 3.2, 4.8)), target, 4.5);
 }
-pub const harness_wait: f32 = 5;
+pub const harness_ticks = sim.ticksOf(5);
+
+pub fn waitFor(g: *sim.Game, area: *arena.Arena, context: anytype, comptime done: anytype, comptime timeout: anytype) @TypeOf(timeout)!void {
+    if (done(context, g)) return;
+    for (0..harness_ticks) |_| {
+        g.update(.{}, area);
+        if (done(context, g)) return;
+    }
+    return timeout;
+}
+
+test "capture wait accepts the final tick but never advances beyond the deadline" {
+    const Deadline = struct {
+        remaining: usize,
+
+        fn reached(d: *@This(), _: *const sim.Game) bool {
+            if (d.remaining == 0) return true;
+            d.remaining -= 1;
+            return false;
+        }
+    };
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    g.clearFoes();
+    var last = Deadline{ .remaining = harness_ticks };
+    try waitFor(&g, area, &last, Deadline.reached, error.Timeout);
+    var late = Deadline{ .remaining = harness_ticks + 1 };
+    try std.testing.expectError(error.Timeout, waitFor(&g, area, &late, Deadline.reached, error.Timeout));
+}
 
 pub fn fixtureSpot(at: sim.V, area: *arena.Arena) !sim.V {
     const open = area.playtestStart(at) orelse return error.FixtureSpotBlocked;

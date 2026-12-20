@@ -17,7 +17,9 @@ pub const Field = enum {
     top,
     missing,
     brittle,
+    ricketiness,
     spawn_time,
+    ai,
     light,
     light_tint,
     light_fade,
@@ -40,7 +42,7 @@ pub const Field = enum {
             else => {},
         };
         return switch (f) {
-            .yaw, .lean, .scale, .lift, .seed => ui.tagTitle(f),
+            .yaw, .lean, .scale, .lift, .seed, .ricketiness => ui.tagTitle(f),
             .lean_dir => "Lean direction",
             .w => "Half length",
             .d => "Half thickness",
@@ -48,6 +50,7 @@ pub const Field = enum {
             .missing => "Missing stones",
             .brittle => "Flashes to break",
             .spawn_time => "Spawn time",
+            .ai => "AI",
             .light => "Light",
             .light_tint => "Tint",
             .light_fade => "Edge fade",
@@ -65,10 +68,11 @@ pub const Field = enum {
             .scale => .{ .lo = world.min_scale, .hi = world.max_scale, .step = 0.01 },
             .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
             .lean => bounded(kind, f, 0.5),
-            .missing, .brittle, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => bounded(kind, f, 1),
+            .missing, .brittle, .ricketiness, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => bounded(kind, f, 1),
             .weather => .{ .lo = 0, .hi = last(world.LocalWeather) - 1, .step = 1 },
             .night_weather => .{ .lo = 0, .hi = last(world.LocalWeather), .step = 1 },
             .spawn_time => .{ .lo = 0, .hi = last(world.SpawnTime), .step = 1 },
+            .ai => .{ .lo = 0, .hi = last(world.FoeAI), .step = 1 },
             .lift, .w, .d, .top => bounded(kind, f, 0.01),
         };
     }
@@ -76,20 +80,21 @@ pub const Field = enum {
     pub fn direct(f: Field) bool {
         return switch (f) {
             .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight, .weather, .night_weather => true,
-            .yaw, .lean, .lean_dir, .scale, .lift, .seed, .w, .d, .top, .missing, .brittle, .spawn_time => false,
+            .yaw, .lean, .lean_dir, .scale, .lift, .seed, .w, .d, .top, .missing, .brittle, .ricketiness, .spawn_time, .ai => false,
         };
     }
 
     pub fn valueText(f: Field, buf: []u8, step: f32, value: f32) [:0]const u8 {
         return switch (f) {
             .spawn_time => std.enums.values(world.SpawnTime)[@intFromFloat(value)].label(),
+            .ai => std.enums.values(world.FoeAI)[@intFromFloat(value)].label(),
             .brittle => if (value == 0) "Never" else ui.valueText(buf, step, value),
             .weather, .night_weather => std.enums.values(world.LocalWeather)[@intFromFloat(value)].label(),
             .light_tint => world.light_tints[@intFromFloat(value)].name,
             .light_night => if (value == 0) "Always" else "Night only",
             .light_sight => if (value == 0) "Normal" else "Extended",
             .light => if (value == 0) "Off" else percent(buf, value),
-            .light_fade, .light_round => percent(buf, value),
+            .ricketiness, .light_fade, .light_round => percent(buf, value),
             .yaw, .lean, .lean_dir, .scale, .lift, .seed, .w, .d, .top, .missing => ui.valueText(buf, step, value),
         };
     }
@@ -141,6 +146,7 @@ pub const Field = enum {
             .seed => @floatFromInt(p.seed % seed_span),
             inline .weather, .night_weather => |tag| @floatFromInt(@intFromEnum(@field(p, @tagName(tag)))),
             .spawn_time => @floatFromInt(@intFromEnum(p.spawnTime())),
+            .ai => @floatFromInt(@intFromEnum(p.foeAI())),
             else => world.numberOf(p, f.saved().?),
         };
     }
@@ -152,6 +158,10 @@ pub const Field = enum {
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
             inline .weather, .night_weather => |tag| @field(p, @tagName(tag)) = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
             .spawn_time => p.spawn_time = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
+            .ai => {
+                const ai: world.FoeAI = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta))));
+                p.ai = if (ai == p.kind.spawnKind().?.defaultAI()) null else ai;
+            },
             else => if (f.float(p)) |value| {
                 value.* += delta;
             } else world.setNumber(p, f.saved().?, f.range(p.kind).clamp(f.get(p.*) + delta)),
@@ -172,7 +182,7 @@ pub const FieldShift = struct {
     }
 };
 
-// Row order is the panel's; the set must match what the kind saves (`world.fieldsOf`) and bakes.
+// Panel order. Match the fields in world.fieldsOf and the bake.
 pub fn kindFields(kind: Kind) []const Field {
     return switch (kind) {
         inline else => |k| comptime ordered: {

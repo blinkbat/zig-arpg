@@ -12,9 +12,6 @@ const ticks_per_second = sim_time.ticks_per_second;
 const tick = sim_time.tick;
 const countDown = sim_time.countDown;
 const ticksOf = sim_time.ticksOf;
-const distXZ = calc.distXZ;
-const sameLevel = combat.sameLevel;
-const clearTorso = combat.clearTorso;
 const Poison = foe_model.Poison;
 const Bleed = foe_model.Bleed;
 
@@ -123,7 +120,7 @@ pub const GasCloud = struct {
     }
 
     pub fn covers(c: GasCloud, pos: V, area: *arena.Arena) bool {
-        return sameLevel(c.pos, pos) and distXZ(c.pos, pos) <= c.radius() and clearTorso(c.pos, pos, area);
+        return combat.radialReach(c.pos, pos, c.radius(), area);
     }
 };
 

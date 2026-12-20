@@ -12,7 +12,7 @@ const between = @import("calc.zig").between;
 
 pub const bush_scale: f32 = 0.42;
 
-// A tilt of `angle` radians toward the compass bearing `toward`, about a foot on the floor.
+// Tilt in radians toward a compass bearing, pivoting at the foot.
 pub const Lean = struct {
     angle: f32 = 0,
     toward: f32 = 0,
@@ -52,9 +52,9 @@ pub const Tree = struct {
     bush: bool = false,
     turn: masonry.Turn = .{},
     lean: Lean = .{},
-    // Raises the grown tree; `grow` stays on the floor and callers shift by it.
+    // Callers apply lift after grow at floor level.
     lift: f32 = 0,
-    // How far the foot sits below the ground it stands on; the walking band reaches that much higher up the trunk.
+    // Burial depth extends the walking band up the trunk.
     sink: f32 = 0,
     style: ?gen.Style = null,
 
@@ -169,7 +169,7 @@ pub fn grow(t: Tree, shared: gen.Recipes) Growth {
     return .{ .trunk = limb, .prng = prng, .seed = seed, .sample = sample, .leaf_sample = leaves, .bearing = bearing };
 }
 
-// The flare contains the whole bole at walking height, so its octagon is the exact standing-body projection.
+// Keep the bole inside the flare at walking height for exact octagonal collision.
 fn pin(t: Tree, limb: *Limb) void {
     limb.nodes[0].p = v(t.x, masonry.floor_y, t.z);
     limb.nodes[0].r = t.footRadius();
@@ -273,13 +273,21 @@ fn leafy(t: Tree, r: Random, style: gen.Tree, bearing: *f32) Limb {
     bearing.* = lean;
     const base = stemBase(t);
     var trunk = Limb{};
-    const height: f32 = switch (style.trunk_height) { .short => 0.68, .medium => 1, .tall => 1.4 };
+    const height: f32 = switch (style.trunk_height) {
+        .short => 0.68,
+        .medium => 1,
+        .tall => 1.4,
+    };
     const length = between(r, 3.0, 3.8) * t.scale * height * (if (t.bush) @as(f32, 0.58) else 1);
     const tilt = between(r, 0.1, 0.3);
     _ = leafy_stem.climb(&trunk, t, r, base, length, lean, tilt);
     const flare = trunk.nodes[1].p.y;
     const span = trunk.tip().y - flare;
-    const shift: f32 = switch (style.bough_height) { .low => -0.75, .middle => 0, .high => 0.75 };
+    const shift: f32 = switch (style.bough_height) {
+        .low => -0.75,
+        .middle => 0,
+        .high => 0.75,
+    };
     for (trunk.nodes[0..trunk.len]) |*node| {
         const fraction = @import("calc.zig").ramp(node.p.y - flare, 0, span);
         node.p.y += shift * span * fraction * (1 - fraction);
