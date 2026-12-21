@@ -154,14 +154,16 @@ pub const Paths = struct {
 
     fn canMoveBetween(g: *const Ground, a: usize, b: usize, di: isize, dj: isize) bool {
         if (!stride(g, a, b)) return false;
-        if (di != 0 and dj != 0) {
-            if (move(g, a, di, 0) == null or move(g, a, 0, dj) == null) return false;
-            if ((g.corners[a] != 0 and g.bend(a, turnOf(di, dj)) != null) or
-                (g.corners[b] != 0 and g.bend(b, turnOf(-di, -dj)) != null))
-            {
-                const from = g.routePoint(a);
-                if (!g.direct(.{ from[0], g.rise(from[0], from[1]), from[1] }, g.routePoint(b))) return false;
-            }
+        if (di == 0 or dj == 0) return true;
+        return move(g, a, di, 0) != null and move(g, a, 0, dj) != null and clearCorner(g, a, b, di, dj);
+    }
+
+    fn clearCorner(g: *const Ground, a: usize, b: usize, di: isize, dj: isize) bool {
+        if ((g.corners[a] != 0 and g.bend(a, turnOf(di, dj)) != null) or
+            (g.corners[b] != 0 and g.bend(b, turnOf(-di, -dj)) != null))
+        {
+            const from = g.routePoint(a);
+            return g.direct(.{ from[0], g.rise(from[0], from[1]), from[1] }, g.routePoint(b));
         }
         return true;
     }
@@ -271,7 +273,27 @@ pub const Regions = struct {
         paid: usize = 0,
     };
     const Target = union(enum) { region: CellId, closed: usize };
-    const Call = struct { c: CellId, edge: u8 };
+    const Call = struct { c: CellId, edge: u8, exits: Exits = undefined };
+    const Exits = packed struct {
+        left: bool,
+        right: bool,
+        up: bool,
+        down: bool,
+
+        fn from(g: *const Ground, a: usize) Exits {
+            return .{
+                .left = Paths.move(g, a, -1, 0) != null,
+                .right = Paths.move(g, a, 1, 0) != null,
+                .up = Paths.move(g, a, 0, -1) != null,
+                .down = Paths.move(g, a, 0, 1) != null,
+            };
+        }
+
+        fn allows(e: Exits, di: isize, dj: isize) bool {
+            return (di == 0 or (if (di < 0) e.left else e.right)) and
+                (dj == 0 or (if (dj < 0) e.up else e.down));
+        }
+    };
     comptime {
         std.debug.assert(Paths.grid_moves + max_ladders <= std.math.maxInt(u8));
     }
@@ -325,10 +347,15 @@ pub const Regions = struct {
         stack.* += 1;
     }
 
-    fn edge(g: *const Ground, a: usize, k: usize) ?usize {
+    fn edge(g: *const Ground, call: *Call, k: usize) ?usize {
+        const a: usize = call.c;
         if (k < grid_moves) {
+            if (k == 0) call.exits = .from(g, a);
             const di, const dj = Paths.gridMove(k) orelse return null;
-            return Paths.move(g, a, di, dj);
+            if (!call.exits.allows(di, dj)) return null;
+            const b = neighbor(a, di, dj).?;
+            if (di == 0 or dj == 0) return b;
+            return if (Paths.open(g, b) and Paths.stride(g, a, b) and Paths.clearCorner(g, a, b, di, dj)) b else null;
         }
         return Paths.rung(g, g.ladders.constSlice()[k - grid_moves], a);
     }
@@ -376,7 +403,7 @@ pub const Regions = struct {
                     w.paid -= 1;
                     const k = call.edge;
                     call.edge += 1;
-                    const b = edge(g, a, k) orelse continue;
+                    const b = edge(g, call, k) orelse continue;
                     if (r.rank[b] == 0) {
                         r.enter(b, w);
                     } else if (r.of[b] == none) {

@@ -4,8 +4,6 @@ const calc = @import("calc.zig");
 const combat = @import("combat.zig");
 const fx = @import("fx.zig");
 const foes = @import("foe.zig");
-const bloat_model = @import("bloat.zig");
-const sporeling = @import("sporeling.zig");
 const imp = @import("fire_imp.zig");
 const warrior = @import("skeleton_warrior.zig");
 const golem_model = @import("golem.zig");
@@ -16,7 +14,6 @@ const V = @import("raylib").Vector3;
 const v = V.init;
 const Foe = foes.Foe;
 const max_blows = foes.max_blows;
-const cruise_height = foes.cruise_height;
 const spine_blow = foes.spine_blow;
 const spitter_turn_rate = foes.spitter_turn_rate;
 const golemFlight = foes.golemFlight;
@@ -118,7 +115,7 @@ pub fn updateSleep(f: *Foe, night: bool) bool {
 }
 
 pub fn wanderStep(f: *Foe, area: *arena.Arena) ?V {
-    if (f.ai != .idle_junkyard_dog or f.fall != 0 or f.heal_charge > 0) return null;
+    if (f.ai != .idle_junkyard_dog or f.fall != 0) return null;
     const w = &f.wander;
     if (w.goal == null) w.plan(f.home, f.pos);
     countDown(&w.wait);
@@ -148,27 +145,11 @@ pub fn wanderStep(f: *Foe, area: *arena.Arena) ?V {
     return next;
 }
 
-pub const Regal = struct {
-    const spacing = 3.5;
-    const heal_radius = 4.5;
-    pub const heal_amount: u8 = 6;
-    pub const windup: f32 = 0.85;
-    const cooldown: f32 = 5;
-    pub const afterglow: f32 = 0.66;
-};
-
 pub fn tickCooldowns(f: *Foe) void {
     countDown(&f.dash_cooldown);
     for (&f.recharge) |*wait| countDown(wait);
     f.settleStun();
     if (f.kind == .regal_slime) countDown(&f.heal_wait);
-}
-
-pub fn updateHealingGlow(f: *Foe) void {
-    if (f.state != .idle and f.state != .chase) f.heal_charge = 0;
-    const charge = calc.ramp(f.heal_charge, 0, Regal.windup);
-    const pulse = calc.ramp(f.heal_wait, Regal.cooldown - Regal.afterglow, Regal.cooldown);
-    f.heal_glow = calc.approach(f.heal_glow, @max(charge, pulse), 6 * tick, 5 * tick);
 }
 
 // Whether the hero has stayed beyond the leash past its grace.
@@ -236,70 +217,6 @@ pub fn pursuitGoal(f: *Foe, hero: V) ?V {
         }
     }
     return goal;
-}
-
-pub fn sporelingStep(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
-    if (f.stride == 0) {
-        const distance = distXZ(f.pos, goal);
-        const chasing = f.state == .chase;
-        f.face = faceToward(f.pos, goal, f.face);
-        if (chasing and distance <= f.blowFor(sporeling.Move, .leap).trigger and sameLevel(f.pos, goal) and clearTorso(f.pos, goal, area)) {
-            const close = distance <= f.blowFor(sporeling.Move, .bonk).trigger;
-            if (close and f.ready(sporeling.Move, .bonk)) return f.windUpMove(sporeling.Move, .bonk);
-            if (f.ready(sporeling.Move, .leap)) {
-                f.leap_distance = @max(0.8, distance);
-                return f.windUpMove(sporeling.Move, .leap);
-            }
-            if (close) return;
-        }
-        const target = if (f.state == .idle) goal else area.pursuitTarget(f.pos, goal, false, &f.pursuit);
-        f.face = faceToward(f.pos, target, f.face);
-        f.leap_distance = @min(sporeling.hop_reach, distXZ(f.pos, target));
-    }
-    const before = calc.ramp(f.stride - sporeling.coil, 0, sporeling.hop_flight);
-    f.stride += tick;
-    const t = calc.ramp(f.stride - sporeling.coil, 0, sporeling.hop_flight);
-    f.hop_height = @max(0, sporeling.hop_apex * calc.arch(t));
-    if (t > before) {
-        const next = area.moveAlong(f.pos, f.face, f.leap_distance * (t - before));
-        if (f.state != .idle or (@abs(area.walkingHeight(next) - f.home.y) <= arena.touch_eps and distXZ(next, f.home) <= Wander.radius)) f.pos = next;
-        if (t == 1) effects.burst(.dust, f.pos, f.face, 4, 0.32);
-    }
-    if (f.stride >= sporeling.hop_time) {
-        f.stride = 0;
-        f.wander.goal = null;
-    }
-}
-
-pub fn fling(f: *Foe, area: *arena.Arena, random: std.Random, effects: *fx.Effects) bool {
-    const before = f.timer;
-    countDown(&f.timer);
-    if (f.timer >= sporeling.flight) {
-        if (f.timer < sporeling.flight + 0.3 * sporeling.gather and effects.random().float(f32) < 9 * tick)
-            effects.burst(.violet_spore, f.pos, f.face, 1, 0.24);
-        return false;
-    }
-    const b = f.attack();
-    if (before >= sporeling.flight and random.float(f32) < 0.28) {
-        f.state = .fallen;
-        f.timer = sporeling.trip_time;
-        f.wait(sporeling.Move, .leap).* = sporeling.trip_time + b.cooldown * 0.55 * calc.between(random, 0.9, 1.2);
-        return false;
-    }
-    const step = (@min(before, sporeling.flight) - f.timer) / sporeling.flight;
-    f.pos = area.moveAlong(f.pos, f.face, f.leap_distance * step);
-    f.hop_height = sporeling.leapHeight(f.timer);
-    if (f.timer > 0) {
-        if (effects.random().float(f32) < 26 * tick) effects.burst(.violet_spore, f.pos.add(v(0, f.hop_height, 0)), f.face, 1, 0.24);
-        return false;
-    }
-    f.pos = area.walkingPoint(f.pos);
-    f.fall = 0;
-    f.finishWindup();
-    f.wait(sporeling.Move, .leap).* = b.cooldown * calc.pick(random, sporeling.cooldown_scale) - b.tell;
-    effects.burst(.violet_spore, f.pos, v(0, 0, 0), 24, 1.6);
-    if (!fx.splashAt(effects, f.pos, area, 14, 1)) effects.burst(.dust, f.pos, f.face, 14, 0.66);
-    return true;
 }
 
 pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena, random: std.Random, effects: *fx.Effects, clock: f32) void {
@@ -395,6 +312,11 @@ pub fn advanceWindup(f: *Foe, hero: V, before: f32, clock: f32, area: *arena.Are
     }
 }
 
+pub fn finishLunge(f: *Foe, blow: foes.Blow) void {
+    f.velocity = offset(f.velocity, f.face, blow.lunge);
+    f.finishWindup();
+}
+
 fn aimSpine(f: *Foe, hero: V, clock: f32) void {
     f.turnTo(hero, spitter_turn_rate);
     const muzzle = f.spitterPose(clock).releaseMuzzle();
@@ -410,7 +332,7 @@ fn blowAvailable(f: *const Foe, index: u8, distance: f32, area: *arena.Arena) bo
     };
 }
 
-fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) ?u8 {
+pub fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) ?u8 {
     const t = f.tune();
     const follow_up: ?usize = if (t.dash) |dash| switch (dash.finish) {
         .charge => null,
@@ -428,39 +350,18 @@ fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random:
     return if (count == 1) ready[0] else ready[random.uintLessThan(usize, count)];
 }
 
-pub fn flyBloat(f: *Foe, goal: V, hero: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) void {
-    const distance = distXZ(f.pos, goal);
-    const t = f.tune();
-    f.face = faceToward(f.pos, goal, f.face);
-    countDown(&f.flight_choice);
-    if (f.state == .chase and distance < 3 and f.flight_choice == 0) {
-        f.flight_lift = if (f.flight_lift == 0 and random.float(f32) < 0.35) calc.between(random, 2.2, 3.7) else 0;
-        f.flight_choice = if (f.flight_lift > 0) 1.8 else 3;
-    }
-    const approach = calc.ease(distance, 1.5, 3.5);
-    const cruise = @max(f.home.y, goal.y) + cruise_height;
-    const desired = if (f.state == .returning) cruise else std.math.lerp(goal.y, cruise, approach) + f.flight_lift;
-    const next = offset(f.pos, f.face, @min(distance, t.speed * tick));
-    const ahead = area.flightFloor(next);
-    const nose = offset(f.pos, f.face, @min(distance, arena.actor_radius));
-    const altitude = @max(desired, ahead, area.rise(nose.x, nose.z));
-    f.pos.y = calc.approach(f.pos.y, altitude, 1.5 * tick, 2.4 * tick);
-    const before = f.pos;
-    if (f.pos.y >= ahead and area.floorClearance(next) >= arena.actor_radius) {
-        f.pos.x = next.x;
-        f.pos.z = next.z;
-    }
-    f.stride += tick * t.cadence;
-    if (f.state == .chase and f.flight_lift == 0 and sameLevel(f.pos, goal)) if (chooseBlow(f, hero, distance, area, random)) |i| f.windUp(i);
-    if (f.dripDue(distXZ(before, f.pos))) {
-        effects.drip(offset(f.pos, f.face, -bloat_model.drip_back), bloat_model.drip_height, t.fluid);
-        const gap = effects.random().float(f32);
-        f.drip_distance = 0.25 + 1.5 * gap * gap;
-    }
+pub const foe_spacing: f32 = 0.82;
+
+pub fn foeSpacing(girth: f32, other_girth: f32) f32 {
+    return foe_spacing + girth + other_girth - 2 * arena.actor_radius;
 }
 
-fn woundedSlime(target: *const Foe) bool {
-    return target.hp > 0 and target.hp < target.max_hp and target.family() == .slime;
+pub fn bodiesOverlap(a: V, b: V) bool {
+    return @abs(a.y - b.y) < @import("masonry.zig").body_height;
+}
+
+pub fn skipsSpacing(f: *const Foe) bool {
+    return f.hatch > 0 or f.buried() or f.diving();
 }
 
 pub const Peers = struct {
@@ -481,10 +382,22 @@ pub const Peers = struct {
         return p.slots[0..p.live_end.?];
     }
 
-    fn candidates(p: *Peers) []Foe {
+    pub fn wanderClear(p: *Peers, f: *Foe, next: V) bool {
+        const girth = f.girth();
+        for (p.occupied()) |*other| {
+            if (other.hp == 0 or other == f or !bodiesOverlap(next, other.pos)) continue;
+            const gap = foeSpacing(girth, other.girth());
+            if (calc.distSquaredXZ(next, other.pos) >= gap * gap or skipsSpacing(other)) continue;
+            f.wander.goal = null;
+            return false;
+        }
+        return true;
+    }
+
+    pub fn healingCandidates(p: *Peers) []Foe {
         if (p.wounded_end == null) {
             var n = p.occupied().len;
-            while (n > 0 and !woundedSlime(&p.slots[n - 1])) n -= 1;
+            while (n > 0 and !slime_model.Regal.wounded(&p.slots[n - 1])) n -= 1;
             p.wounded_end = n;
         }
         return p.slots[0..p.wounded_end.?];
@@ -497,59 +410,9 @@ test "healing stops at the last wound without hiding later peers from wandering"
     slots[1].hp = 0;
     slots[3].hp = 0;
     var peers = Peers{ .slots = &slots };
-    try std.testing.expectEqual(@as(usize, 1), peers.candidates().len);
+    try std.testing.expectEqual(@as(usize, 1), peers.healingCandidates().len);
     try std.testing.expectEqual(@as(usize, 3), peers.occupied().len);
     slots[3] = slots[0];
     peers.invalidate();
-    try std.testing.expectEqual(slots.len, peers.candidates().len);
-}
-
-fn healableSlime(source: *const Foe, target: *const Foe, area: *arena.Arena) bool {
-    if (!woundedSlime(target)) return false;
-    return source == target or combat.radialReach(source.pos, target.pos, Regal.heal_radius, area);
-}
-
-fn regalHeal(f: *Foe, peers: *Peers, area: *arena.Arena) void {
-    if (f.heal_wait > 0 or f.flash > 0 or f.fall > 0) {
-        f.heal_charge = 0;
-        return;
-    }
-    if (f.heal_charge == 0 and f.hp == f.max_hp) {
-        for (peers.candidates()) |*target| {
-            if (healableSlime(f, target, area)) break;
-        } else return;
-    }
-    f.heal_charge += tick;
-    if (f.heal_charge < Regal.windup) return;
-    f.heal_charge = 0;
-    f.heal_wait = Regal.cooldown;
-    for (peers.candidates()) |*target| {
-        if (!healableSlime(f, target, area)) continue;
-        target.hp = @min(target.max_hp, target.hp +| Regal.heal_amount);
-        target.heal_motes = slime_model.heal_mote_time;
-    }
-}
-
-pub fn regalStep(f: *Foe, hero: V, distance: f32, peers: *Peers, area: *arena.Arena, random: std.Random) void {
-    if (f.state == .chase and distance < Regal.spacing and sameLevel(f.pos, hero) and clearTorso(f.pos, hero, area)) {
-        f.face = faceToward(f.pos, hero, f.face);
-        const away = f.face.negate();
-        const t = f.tune();
-        const step = t.speed * f.hopDrive() * tick;
-        for ([_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0 }) |turn| {
-            const dir = calc.Rotation.of(turn).yaw(away);
-            const next = area.move(f.pos, offset(f.pos, dir, step));
-            if (distXZ(next, hero) < distance + step * 0.25 or distXZ(next, f.home) > leash_radius) continue;
-            f.heal_charge = 0;
-            f.pos = next;
-            f.stride += t.cadence * tick;
-            return;
-        }
-        if (distance <= f.attack().trigger) {
-            f.heal_charge = 0;
-            if (chooseBlow(f, hero, distance, area, random)) |i| f.windUp(i);
-            return;
-        }
-    }
-    regalHeal(f, peers, area);
+    try std.testing.expectEqual(slots.len, peers.healingCandidates().len);
 }

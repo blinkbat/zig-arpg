@@ -784,7 +784,7 @@ fn moonbeams(w: Weather, weight: f32, pos: V, sun: V, camera: rl.Camera3D, fog: 
         const opacity = weight * (1 - calc.ease(calc.distSquaredXZ(anchor, pos), 16, 100));
         if (opacity <= 0) continue;
         const seed = nthSeed(w.seed, @bitCast(x + z * 257));
-        paper.translucentColor(beams, .{ SunbeamSpell{ .anchor = anchor, .age = w.age, .opacity = opacity, .moon = true }, seed, sun, camera, fog, fade, area });
+        beams(.{ .anchor = anchor, .age = w.age, .opacity = opacity, .moon = true }, seed, sun, camera, fog, fade, area);
     };
 }
 
@@ -792,7 +792,7 @@ pub fn draw(sky: *const Mix, pos: V, camera: rl.Camera3D, flash: f32, fog: *cons
     for (sky.layers.constSlice()) |layer| {
         const w = layer.sky;
         if (w.moonbeams) {
-            moonbeams(w, layer.weight, pos, sun, camera, fog, fade, area);
+            paper.translucentColor(moonbeams, .{ w, layer.weight, pos, sun, camera, fog, fade, area });
         } else if (w.rainTransition()) |rain| {
             if (rain.previous) |old| {
                 paper.translucentColor(shower, .{ old.weather, old.shower, old.strength * layer.weight, pos, camera, flash, fog, fade, area });

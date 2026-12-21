@@ -755,6 +755,7 @@ pub const Part = enum {
             .sac, .snail_shell, .snail_spines => neutral,
             .sporeling_cap => 86,
             .imp_horns => 56,
+            .warrior_iron => 212,
             .toad_skin => 154,
             .toad_heads => 164,
             .toad_belly => 109,
@@ -768,6 +769,7 @@ pub const Part = enum {
             .toad_pads => 167,
             else => 0,
         };
+        if (p == .warrior_iron) m.metalness = 52;
         if (p.cover()) |c| {
             const look = cover_looks.get(c);
             m.pattern = look.pattern;

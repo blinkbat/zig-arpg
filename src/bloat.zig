@@ -3,6 +3,13 @@ const rl = @import("raylib");
 const paper = @import("paper.zig");
 const melee = @import("melee.zig");
 const calc = @import("calc.zig");
+const Foe = @import("foe.zig").Foe;
+const ai = @import("foe_ai.zig");
+const arena = @import("arena.zig");
+const combat = @import("combat.zig");
+const fx = @import("fx.zig");
+const time = @import("sim_time.zig");
+const tick = time.tick;
 const wardrobe = @import("wardrobe.zig");
 const Part = wardrobe.Part;
 const V = rl.Vector3;
@@ -16,13 +23,87 @@ pub const lift: f32 = 0.45;
 const sac_center_y: f32 = 1.33;
 pub const burst_height = lift + sac_center_y * scale;
 const sac_radii = v(0.63, 0.64, 0.58);
-pub const burst_radius = (sac_radii.x + sac_radii.z) / 2 * scale;
+const burst_radius = (sac_radii.x + sac_radii.z) / 2 * scale;
 const eye_y: f32 = 0.89;
 pub const drip_height: f32 = lift + (sac_center_y - sac_radii.y) * scale;
-pub const drip_back: f32 = 0.19 * scale;
+const drip_back: f32 = 0.19 * scale;
 const tendril_count = 5;
 const tendril_sides = 5;
 const tendril_rings = 7;
+
+pub const cruise_height: f32 = 1.35;
+pub const Outcome = enum { use_shared_ai, handled, burst };
+
+pub fn advance(f: *Foe, hero: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
+    switch (f.state) {
+        .chase, .returning => {
+            if (ai.pursuitGoal(f, hero)) |goal| fly(f, goal, area, random, effects);
+        },
+        .windup => {
+            f.timer -= tick;
+            if (f.timer <= 0) return .burst;
+        },
+        else => return .use_shared_ai,
+    }
+    return .handled;
+}
+
+fn fly(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) void {
+    const distance = calc.distXZ(f.pos, goal);
+    const t = f.tune();
+    f.face = calc.faceToward(f.pos, goal, f.face);
+    time.countDown(&f.flight_choice);
+    if (f.state == .chase and distance < 3 and f.flight_choice == 0) {
+        f.flight_lift = if (f.flight_lift == 0 and random.float(f32) < 0.35) calc.between(random, 2.2, 3.7) else 0;
+        f.flight_choice = if (f.flight_lift > 0) 1.8 else 3;
+    }
+    const approach = calc.ease(distance, 1.5, 3.5);
+    const cruise = @max(f.home.y, goal.y) + cruise_height;
+    const desired = if (f.state == .returning) cruise else std.math.lerp(goal.y, cruise, approach) + f.flight_lift;
+    const next = calc.offsetXZ(f.pos, f.face, @min(distance, t.speed * tick));
+    const ahead = area.flightFloor(next);
+    const nose = calc.offsetXZ(f.pos, f.face, @min(distance, arena.actor_radius));
+    const altitude = @max(desired, ahead, area.rise(nose.x, nose.z));
+    f.pos.y = calc.approach(f.pos.y, altitude, 1.5 * tick, 2.4 * tick);
+    const before = f.pos;
+    if (f.pos.y >= ahead and area.floorClearance(next) >= arena.actor_radius) {
+        f.pos.x = next.x;
+        f.pos.z = next.z;
+    }
+    f.stride += tick * t.cadence;
+    if (f.state == .chase and f.flight_lift == 0 and combat.sameLevel(f.pos, goal)) {
+        if (ai.chooseBlow(f, goal, distance, area, random)) |i| f.windUp(i);
+    }
+    if (f.dripDue(calc.distXZ(before, f.pos))) {
+        effects.drip(calc.offsetXZ(f.pos, f.face, -drip_back), drip_height, t.fluid);
+        const gap = effects.random().float(f32);
+        f.drip_distance = 0.25 + 1.5 * gap * gap;
+    }
+}
+
+pub fn rupture(f: *Foe, effects: *fx.Effects) void {
+    f.velocity = v(0, 0, 0);
+    effects.rupture(f.pos, burst_height, burst_radius, f.tune().fluid);
+}
+
+test "a bloat finishes its windup in place even after the hero escapes" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var effects = fx.Effects{};
+    var prng = std.Random.DefaultPrng.init(1);
+    var f = Foe.spawn(.bloat, v(0, 0, -1));
+    f.pos.y = 0;
+    f.state = .chase;
+    try std.testing.expectEqual(Outcome.handled, advance(&f, v(0, 0, 0), area, prng.random(), &effects));
+    try std.testing.expectEqual(.windup, f.state);
+    const at = f.pos;
+    const away = v(0, 0, 8);
+    f.timer = 2 * tick;
+    try std.testing.expectEqual(Outcome.handled, advance(&f, away, area, prng.random(), &effects));
+    try std.testing.expectEqual(Outcome.burst, advance(&f, away, area, prng.random(), &effects));
+    try std.testing.expectEqual(at, f.pos);
+    try std.testing.expect(f.hp > 0);
+}
 
 pub const Pose = struct {
     pos: V,

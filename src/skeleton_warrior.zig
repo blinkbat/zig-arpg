@@ -758,9 +758,8 @@ fn shield(p: Figure, t: f32) void {
         const j = (i + 1) % inset.len;
         const piece = if (t > 0) shard(p, pt.lerp(inset[j], 0.5), i, t) else p;
         piece.tri(v(0, 0, -2), back[j], back[i], 0x50372c);
-        const band = piece.painted(.warrior_iron);
-        band.quad(back[i], back[j], rim[j], rim[i], iron);
-        band.quad(rim[i], rim[j], inset[j], pt, if (i == 7 or i == 4) rust else paper.tintHex(worn_iron, p.map.worn(86 + i, 0.42)));
+        piece.quad(back[i], back[j], rim[j], rim[i], iron);
+        piece.quad(rim[i], rim[j], inset[j], pt, if (i == 7 or i == 4) rust else paper.tintHex(worn_iron, p.map.worn(86 + i, 0.42)));
         piece.tri(v(0, 0, 1.6), pt, inset[j], paper.tintHex(0x5b3029, p.map.worn(25 + i, 0.54)));
     }
     if (t < 0.4) shieldFace(if (t > 0) shard(p, v(0, 2, 0), 11, t * 2.5) else p);
@@ -863,6 +862,24 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     axe(model.framed(p.painted(.warrior_iron), rig.haft));
     const world = model.frameOf(pose.pos.add(v(0, pose.lift, 0)), pose.face);
     for (mesh.vertices.items) |*vertex| vertex.p = world.point(vertex.p);
+}
+
+test "skeleton warrior keeps the axe finish off the haft and shield" {
+    var mesh = paper.Mesh{};
+    defer mesh.deinit();
+    const p = Figure{ .map = .{ .frame = frame(v(0, 0, 0), 0, 0, 0) }, .mesh = mesh.start() };
+    axe(p.painted(.warrior_iron));
+    var shiny: usize = 0;
+    for (mesh.vertices.items) |vertex| {
+        if (wardrobe.partAt(vertex.uv.x) == .warrior_iron) {
+            try expect(vertex.p.y >= axe_head.y - broad_reach);
+            shiny += 1;
+        }
+    }
+    try expect(shiny > 0 and shiny < mesh.vertices.items.len);
+    const start = mesh.vertices.items.len;
+    shield(p.painted(.warrior_shield), 0);
+    for (mesh.vertices.items[start..]) |vertex| try expect(wardrobe.partAt(vertex.uv.x) != .warrior_iron);
 }
 
 test "skeleton warrior stands on both feet and keeps both weapons within bounds and triangle budget" {
@@ -994,7 +1011,7 @@ test "skeleton warrior can connect both axe cuts in one combo and shoves harder 
         }
         if (move == .cut) {
             try expect(Move.of(f) == .backhand);
-            try std.testing.expectEqual(f.tune().blows[0].damage + f.tune().blows[1].damage, hp - g.traveler.hp);
+            try std.testing.expectEqual(f.blowFor(Move, .cut).damage + f.blowFor(Move, .backhand).damage, hp - g.traveler.hp);
             try expect(speed < shove);
         } else {
             try std.testing.expectEqual(f.attack().damage, hp - g.traveler.hp);

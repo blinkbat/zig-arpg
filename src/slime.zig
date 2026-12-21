@@ -4,6 +4,11 @@ const wardrobe = @import("wardrobe.zig");
 const paper = @import("paper.zig");
 const melee = @import("melee.zig");
 const calc = @import("calc.zig");
+const Foe = @import("foe.zig").Foe;
+const ai = @import("foe_ai.zig");
+const arena = @import("arena.zig");
+const combat = @import("combat.zig");
+const tick = @import("sim_time.zig").tick;
 const V = rl.Vector3;
 const v = V.init;
 const vm = rl.math;
@@ -37,6 +42,113 @@ pub const rest_stretch: f32 = 0.75;
 pub const heal_mote_count = 12;
 const crystal_glow_center = v(0.14, 0.30, 0.14);
 const crown_roll = calc.Rotation.of(-0.19);
+
+pub const Regal = struct {
+    const spacing = 3.5;
+    const heal_radius = 4.5;
+    pub const heal_amount: u8 = 6;
+    pub const windup: f32 = 0.85;
+    const cooldown: f32 = 5;
+    pub const afterglow: f32 = 0.66;
+
+    pub fn updateHealingGlow(f: *Foe) void {
+        if (f.state != .idle and f.state != .chase) f.heal_charge = 0;
+        const charge = calc.ramp(f.heal_charge, 0, windup);
+        const pulse = calc.ramp(f.heal_wait, cooldown - afterglow, cooldown);
+        f.heal_glow = calc.approach(f.heal_glow, @max(charge, pulse), 6 * tick, 5 * tick);
+    }
+
+    pub fn wounded(target: *const Foe) bool {
+        return target.hp > 0 and target.hp < target.max_hp and target.family() == .slime;
+    }
+
+    fn inReach(source: *const Foe, target: *const Foe, area: *arena.Arena) bool {
+        if (!wounded(target)) return false;
+        return source == target or combat.radialReach(source.pos, target.pos, heal_radius, area);
+    }
+
+    fn heal(f: *Foe, peers: *ai.Peers, area: *arena.Arena) void {
+        if (f.heal_wait > 0 or f.flash > 0 or f.fall > 0) {
+            f.heal_charge = 0;
+            return;
+        }
+        if (f.heal_charge == 0 and f.hp == f.max_hp) {
+            for (peers.healingCandidates()) |*target| {
+                if (inReach(f, target, area)) break;
+            } else return;
+        }
+        f.heal_charge += tick;
+        if (f.heal_charge < windup) return;
+        f.heal_charge = 0;
+        f.heal_wait = cooldown;
+        for (peers.healingCandidates()) |*target| {
+            if (!inReach(f, target, area)) continue;
+            target.hp = @min(target.max_hp, target.hp +| heal_amount);
+            target.heal_motes = heal_mote_time;
+        }
+    }
+
+    pub fn advance(f: *Foe, hero: V, distance: f32, peers: *ai.Peers, area: *arena.Arena, random: std.Random) bool {
+        switch (f.state) {
+            .idle => {
+                heal(f, peers, area);
+                if (f.heal_charge == 0) return false;
+                f.wander.goal = null;
+            },
+            .chase => if (!retreatOrLunge(f, hero, distance, area, random)) heal(f, peers, area),
+            else => return false,
+        }
+        return true;
+    }
+
+    fn retreatOrLunge(f: *Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) bool {
+        if (distance >= spacing or !combat.sameLevel(f.pos, hero) or !combat.clearTorso(f.pos, hero, area)) return false;
+        f.face = calc.faceToward(f.pos, hero, f.face);
+        const away = f.face.negate();
+        const t = f.tune();
+        const step = t.speed * f.hopDrive() * tick;
+        for ([_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0 }) |turn| {
+            const dir = calc.Rotation.of(turn).yaw(away);
+            const next = area.move(f.pos, calc.offsetXZ(f.pos, dir, step));
+            if (calc.distXZ(next, hero) < distance + step * 0.25 or calc.distXZ(next, f.home) > ai.leash_radius) continue;
+            f.heal_charge = 0;
+            f.pos = next;
+            f.stride += t.cadence * tick;
+            return true;
+        }
+        if (distance > f.attack().trigger) return false;
+        f.heal_charge = 0;
+        if (ai.chooseBlow(f, hero, distance, area, random)) |i| f.windUp(i);
+        return true;
+    }
+};
+
+test "an idle regal slime stops wandering and checks reach again when the pulse lands" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var slots = [_]Foe{
+        .spawn(.regal_slime, v(0, 0, 0)),
+        .spawn(.slime, v(1.6, 0, 0)),
+        .spawn(.slime, v(6, 0, 0)),
+    };
+    var peers = ai.Peers{ .slots = &slots };
+    var prng = std.Random.DefaultPrng.init(1);
+    const hero = v(0, 0, 8);
+    const caster = &slots[0];
+    caster.ai = .idle_junkyard_dog;
+    caster.wander.goal = v(0, 0, 1);
+    for (slots[1..]) |*ally| ally.hp -= 1;
+    try std.testing.expect(Regal.advance(caster, hero, 8, &peers, area, prng.random()));
+    try std.testing.expect(caster.wander.goal == null);
+    try std.testing.expectEqual(tick, caster.heal_charge);
+
+    std.mem.swap(V, &slots[1].pos, &slots[2].pos);
+    caster.heal_charge = Regal.windup - tick / 2;
+    try std.testing.expect(!Regal.advance(caster, hero, 8, &peers, area, prng.random()));
+    try std.testing.expectEqual(slots[1].max_hp - 1, slots[1].hp);
+    try std.testing.expectEqual(slots[2].max_hp, slots[2].hp);
+    try std.testing.expectEqual(heal_mote_time, slots[2].heal_motes);
+}
 
 pub const Pose = struct {
     pos: V,

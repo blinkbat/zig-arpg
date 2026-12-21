@@ -477,6 +477,7 @@ pub const Actors = struct {
     vine_shadows: bool = false,
     foes: [game.foe_slots]?Foe,
     visibility: [game.foe_slots]f32,
+    fireballs: std.BoundedArray(effects_art.ShownFire, game.fireball_slots) = .{},
     fade: ?*const @import("vision.zig").TerrainFade = null,
 
     pub const Foe = struct {
@@ -500,6 +501,10 @@ pub const Actors = struct {
         const hero = figure_pose.prepareHero(g, area);
         const ground = if (preview) |edit| edit.ground orelse area.groundMap() else area.groundMap();
         result.* = .{ .hero = hero.pose, .rig = hero.rig, .foes = undefined, .visibility = undefined, .fade = fade };
+        for (g.fireballs.constSlice(), 0..) |ball, i| {
+            const shown = effects_art.visibleOpacity(g, ball.flight.tip, ball.opacity(), fade, area);
+            if (shown > 0) result.fireballs.appendAssumeCapacity(.{ .index = i, .shown = shown });
+        }
         for (&result.foes, &result.visibility, &g.foes, 0..) |*actor, *opacity, *foe, slot| {
             actor.* = null;
             opacity.* = 0;
@@ -647,7 +652,7 @@ pub const Actors = struct {
 
     pub fn sameCasters(a: *const Actors, b: *const Actors) bool {
         inline for (std.meta.fields(Actors)) |field| {
-            if (comptime std.mem.eql(u8, field.name, "boulders")) continue;
+            if (comptime std.mem.eql(u8, field.name, "boulders") or std.mem.eql(u8, field.name, "fireballs")) continue;
             if (!std.meta.eql(@field(a, field.name), @field(b, field.name))) return false;
         }
         return calc.sameItems(grove_mesh.Mesh.BoulderPose, a.boulderPoses(), b.boulderPoses());

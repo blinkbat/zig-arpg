@@ -28,7 +28,12 @@ pub fn watchFront(f: *Foe, hero: V, area: *arena.Arena) void {
 }
 
 pub fn choose(f: *const Foe, hero: V, distance: f32, area: *arena.Arena) ?u8 {
-    if (!combat.sameLevel(f.pos, hero) or !combat.clearTorso(f.pos, hero, area)) return null;
+    if (!combat.sameLevel(f.pos, hero)) return null;
+    const blow = candidate(f, hero, distance) orelse return null;
+    return if (combat.clearTorso(f.pos, hero, area)) blow else null;
+}
+
+fn candidate(f: *const Foe, hero: V, distance: f32) ?u8 {
     const front = calc.dotXZ(f.face, calc.dirXZ(f.pos, hero));
     const rear = foes.toad_blows.get(.topple);
     if (front <= -rear.zone.arc and distance <= rear.trigger * f.toad_build.size and f.ready(toad.Move, .topple)) return foes.toadIndex(.topple);

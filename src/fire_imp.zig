@@ -15,6 +15,8 @@ const up = v(0, 1, 0);
 const sides = [_]f32{ -1, 1 };
 pub const scale: f32 = 1.2;
 const Foe = @import("foe.zig").Foe;
+const ai = @import("foe_ai.zig");
+const Effects = @import("fx.zig").Effects;
 const arena = @import("arena.zig");
 const combat = @import("combat.zig");
 const sim_time = @import("sim_time.zig");
@@ -69,9 +71,7 @@ fn glide(u: f32) f32 {
     return 1.85 * u + 0.61 * calc.ease(u, 0.12, 0.44) + 0.49 * calc.ease(u, 0.49, 0.82);
 }
 
-pub fn advance(f: *Foe, hero: V, area: *arena.Arena) void {
-    const move = f.currentMove(Move);
-    const elapsed = f.attackElapsed();
+fn advanceMotion(f: *Foe, move: Move, elapsed: f32, hero: V, area: *arena.Arena) void {
     countDown(&f.timer);
     const lock: f32 = switch (move) {
         .throw => cast_time - 0.33,
@@ -89,6 +89,58 @@ pub fn advance(f: *Foe, hero: V, area: *arena.Arena) void {
             const drive = calc.ease(elapsed + tick, beat - 0.15, beat) - calc.ease(elapsed, beat - 0.15, beat);
             if (drive > 0) f.pos = area.moveAlong(f.pos, f.face, @min(0.36 * drive, @max(0, calc.distXZ(f.pos, hero) - 1.2)));
         }
+    }
+}
+
+pub const Outcome = union(enum) {
+    none,
+    hit: ai.Hit,
+    breath: u8,
+    fireball: V,
+};
+
+pub fn advance(f: *Foe, prey: ai.Prey, time: f32, area: *arena.Arena, effects: *Effects) Outcome {
+    const move = f.currentMove(Move);
+    const before = f.attackElapsed();
+    advanceMotion(f, move, before, prey.pos, area);
+    switch (move) {
+        .retreat => return .none,
+        .throw => {
+            const pose = Pose.of(f, time, area);
+            if (f.timer > 0) {
+                if (effects.random().float(f32) < 23 * tick * pose.charge()) effects.cinders(pose.flameCenter(), v(0, 0, 0), 1, 0.57);
+                return .none;
+            }
+            const at = pose.flameCenter();
+            if (!area.clearStrike(combat.torso(f.pos), at)) return .none;
+            return .{ .fireball = at };
+        },
+        .breath => {
+            const jet = Pose.of(f, time, area).jet orelse return .none;
+            const rng = effects.random();
+            if (rng.float(f32) < 51 * tick * jet.length / reach) {
+                const d = jet.length * calc.between(rng, 0.06, 0.94);
+                const width = Jet.radius(d);
+                const point = jet.at(d).add(calc.rightXZ(f.face).scale(width * calc.between(rng, -0.88, 0.88)));
+                effects.cinders(point, f.face.scale(calc.between(rng, 1.1, 3.9)), 1, 1.18);
+            }
+            if (!prey.vulnerable or !combat.sameLevel(f.pos, prey.pos) or !jet.touches(prey.pos, area)) return .none;
+            return .{ .breath = f.flame_debt.drain(@floatFromInt(f.attack().damage)) };
+        },
+        .claw => {
+            const elapsed = f.attackElapsed();
+            for (cuts) |cut| {
+                if (before < cut.open and elapsed >= cut.open) f.landed = false;
+                if (elapsed < cut.open or elapsed > cut.close or f.landed or !prey.vulnerable) continue;
+                const edge = Pose.of(f, time, area).edge();
+                const at = edge[0].lerp(edge[1], 0.5);
+                const blow = f.attack();
+                if (!combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, 0.25, area) or calc.distXZ(at, prey.pos) > arena.actor_radius + 0.32) continue;
+                f.landed = true;
+                return .{ .hit = f.hitOf(blow, calc.dirXZ(f.pos, prey.pos)) };
+            }
+            return .none;
+        },
     }
 }
 
@@ -677,6 +729,23 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     tail(body, p);
     face(body, p);
     arms(body, p);
+}
+
+test "fire imp breath reports contact between damage ticks and pauses damage while the hero evades" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var f = Foe.spawn(.fire_imp, v(0, 0, -3));
+    f.windUpMove(Move, .breath);
+    f.timer = 1;
+    var effects = Effects{};
+    var prey = ai.Prey{ .pos = v(0, 0, 0), .radius = arena.actor_radius, .vulnerable = true };
+    const contact = advance(&f, prey, 0, area, &effects);
+    try std.testing.expect(contact == .breath and contact.breath == 0);
+    const owed = f.flame_debt.owed;
+    try std.testing.expect(owed > 0);
+    prey.vulnerable = false;
+    try std.testing.expect(advance(&f, prey, tick, area, &effects) == .none);
+    try std.testing.expectEqual(owed, f.flame_debt.owed);
 }
 
 test "fire imp keeps its feet planted and cradles the light throughout its idle" {

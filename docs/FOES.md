@@ -5,7 +5,7 @@ Start with [Creature models and animation](CREATURES.md) for the play view, rig 
 ## Adding a foe
 
 1. Register spawn, family and split descendants in [`foe_kind.zig`](../src/foe_kind.zig) for shared slot accounting. Placeable foes need matching `world.Kind` and `wardrobe.Model` tags plus a `foe_kind.placeable` entry in palette order for the arena, **Units** and viewer.
-2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Put pursuit and attack choices in `foe_ai.zig`. The game tick checks contact and applies damage and effects. Custom movement modules like the [Centipede’s](../src/centipede_ai.zig) return hits and tremors to the tick.
+2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Keep shared pursuit and attack choices in [`foe_ai.zig`](../src/foe_ai.zig). Put creature-specific movement and contact checks in the creature module. Return hits, tremors and other outcomes to the game tick to apply.
 3. Register Look parts in `wardrobe.zig`. Shared poses can have distinct materials, as with the Regal Slime.
 4. Define `Pose`, `bounds` and `dress`. Register in `figure_pose.FoePose` and `art.Actors.prepare`. `Foe.marks` supplies health-bar and lock heights. [Picking](../src/pick.zig) uses these marks unless a Toad pose supplies bounds. [Projectiles](../src/projectile.zig) fall back to marks when contacts lack height spans.
 5. Register death and fast swings, test the model, [capture visuals and benchmark significant draw costs](VERIFY.md#game-captures-and-timing), then add tells to the [foe table](../README.md#foe-guide).
@@ -48,6 +48,8 @@ The imp approaches in broad steps, turning its shoulders against its stride. Its
 
 At medium range the imp draws the flame to its mouth, sweeps both arms back and breathes fire in a fixed direction. Standing in the stream costs health and builds burning. When the imp stops blowing, the last flames drift away harmlessly. At long range it draws the orb outside its shoulder, drives the elbow forward and rolls the claw over the orb on release. The fireball scatters sparks on each bounce and sputters out on impact or at the end of its flight. An unblocked hit deals damage and builds burning.
 
+[`fire_imp.advance`](../src/fire_imp.zig) moves the imp and checks contact against the posed claw, flame and breath stream. Breath contact builds burning even on ticks with zero whole damage. [`Game.impAttack`](../src/game.zig) applies hits, burning and fireball launches before ending the windup so a parry can interrupt the combo. Release sparks require a free projectile slot.
+
 ### Skeleton Warrior
 
 The [Skeleton Warrior](../src/skeleton_warrior.zig) braces, checks both sides and lowers his guard for a moment. His shield stops frontal hits while raised. Each block wears it down. A break interrupts his shove and leaves him exposed. Patrol and pursuit use the [hero’s stride](../src/hero_motion.zig) at different speeds. He walks upright with the axe low and brings the shield up in pursuit.
@@ -56,17 +58,33 @@ Each block rocks his shield back and scatters sparks from its face. When it brea
 
 At axe range he can open with a cut or a shield shove. When crowded, he shoves whenever the shield is ready. After a cut he rolls the haft in his grip and swings back with the broad blade leading again.
 
+The axe head catches the light as it turns. The **Axe** Look controls both blades and the socket. The haft and grip stay matte. The **Shield** Look includes the rim.
+
 Once the shield breaks, he can jump with both hands on the axe. He raises one knee and draws the axe back as he rises, adjusting his direction and landing distance to follow the hero. He commits when he starts the downswing and sinks into the landing after the axe hits. The broad blade drives contact and the swipe trail on both cuts and the overhead swing.
 
 On dry ground the overhead chop kicks dust to both sides and sends chips bouncing from the blade tip. In water it throws up a splash. The impact gives the camera a short jolt that falls off with distance. A direct hit shakes the screen more than a miss. The axe sticks in the ground even on a miss. He braces and pulls it free with both hands during recovery.
 
 On death he plants the axe, leans on the haft and comes apart. The axe stays embedded while the bones settle, then fades with them.
 
+### Regal Slime
+
+The [Regal Slime](../src/slime.zig) stops wandering to charge a healing pulse when it or a nearby slime is wounded. The pulse checks reach again on release. It heals every wounded living slime in reach, including the caster. Solid cover blocks the pulse.
+
+`Regal.advance` gives retreat priority over healing when the hero closes in. The slime faces the hero and tries to hop back, then diagonally away. If it has no escape and the hero is in striking range, it abandons the cast and tries to lunge. The shared foe simulation handles the lunge and recovery.
+
+### Caustic Bloat
+
+The [Caustic Bloat](../src/bloat.zig) flies over pits and climbs to clear ledges. Near the hero it can rise out of sword reach before descending. Once it starts to swell, it stops pursuing the hero and bursts even if the hero moves away. A hit can burst it early.
+
+`bloat.advance` handles flight, trailing drips and the countdown. When the countdown expires, the game uses the same defeat path as a lethal hit. It awards fragments, calls `bloat.rupture` and places the poison cloud on the surface below the burst. The cloud can set off other Bloats.
+
 ### Sporeling
 
 The [Sporeling](../src/sporeling.zig) squashes before each hop. Up close it prefers a headbutt, drawing its cap back and thrusting forward with its feet planted. It commits to the direction at the start of the windup. The headbutt can land while the leap recharges and leaves no cloud.
 
 For a leap, the Sporeling crouches deeply and commits to the hero’s position. It can tip forward and kick its feet instead of launching. A completed leap strikes on landing and releases a broad blue cloud. Overlapping clouds build confusion at the same rate as one. Confusion can outlast the cloud. It reverses movement and directional dodges while keeping explicit aim and lock-on intact.
+
+[`sporeling.advance`](../src/sporeling.zig) handles idle hops, pursuit, attacks and recovery. A blocked idle hop finishes in place using the same spacing rules as walking foes. A trip raises dust once and leaves no cloud. On landing, the game releases spores before applying any hit. Dodging the impact still leaves the cloud behind.
 
 The hero’s active ailments and timed foe indicators share the same marks. Poison bubbles rise and pop in muted green. Burning sends up short, pale flames. Bleeding sheds dark red drops. These marks vary in size, brightness and timing from one head to the next. Dark motes spiral around the head for blindness and question marks orbit for confusion. Use `foe.indicators.show` for a visual cue. Gas hits refresh the poison cue without adding ongoing damage to foes.
 

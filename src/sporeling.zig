@@ -6,6 +6,12 @@ const paper = @import("paper.zig");
 const model = @import("creature_figure.zig");
 const wardrobe = @import("wardrobe.zig");
 const Foe = @import("foe.zig").Foe;
+const ai = @import("foe_ai.zig");
+const arena = @import("arena.zig");
+const combat = @import("combat.zig");
+const fx = @import("fx.zig");
+const sim_time = @import("sim_time.zig");
+const tick = sim_time.tick;
 const lerp = std.math.lerp;
 const Frame = paper.Frame;
 const Part = wardrobe.Part;
@@ -23,6 +29,8 @@ pub const apex: f32 = 1.7;
 pub const hop_apex: f32 = 0.42;
 pub const land: f32 = 0.16;
 pub const recovery = land + 0.95;
+pub const bonk_tell: f32 = 0.42;
+pub const bonk_recovery: f32 = 0.55;
 pub const trip_fall: f32 = 0.24;
 const stand: f32 = 0.5;
 pub const trip_time = trip_fall + 1.15 + stand;
@@ -40,6 +48,117 @@ pub fn leaping(f: *const Foe) bool {
 pub fn leapHeight(remaining: f32) f32 {
     if (remaining <= 0 or remaining >= flight) return 0;
     return apex * calc.arch(remaining / flight);
+}
+
+pub const Outcome = struct {
+    spores: bool = false,
+    hit: ?ai.Hit = null,
+};
+
+pub fn advance(f: *Foe, prey: ai.Prey, peers: *ai.Peers, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
+    switch (f.state) {
+        .idle => {
+            if (f.stride == 0 and ai.wanderStep(f, area) == null) return .{};
+            const before = f.pos;
+            hop(f, f.wander.goal orelse f.pos, area, effects);
+            if (!std.meta.eql(before, f.pos) and !peers.wanderClear(f, f.pos)) {
+                f.pos = before;
+                f.leap_distance = 0;
+            }
+        },
+        .chase, .returning => {
+            const goal = ai.pursuitGoal(f, prey.pos) orelse return .{};
+            hop(f, goal, area, effects);
+        },
+        .windup => switch (f.currentMove(Move)) {
+            .leap => return advanceLeap(f, prey, area, random, effects),
+            .bonk => {
+                f.timer -= tick;
+                if (f.timer > 0) return .{};
+                const blow = f.attack();
+                ai.finishLunge(f, blow);
+                if (prey.vulnerable and combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, blow.zone.arc, area))
+                    return .{ .hit = f.hitOf(blow, calc.dirXZ(f.pos, prey.pos)) };
+            },
+        },
+        .recover, .stagger, .fallen => {
+            f.timer -= tick;
+            const catch_at = trip_time - trip_fall;
+            if (f.state == .fallen and f.timer <= catch_at and f.timer + tick > catch_at) effects.burst(.dust, f.pos, f.face, 7, 0.4);
+            if (f.timer <= 0) f.state = .chase;
+        },
+        .stunned => {},
+        .crouch, .dash => unreachable,
+    }
+    return .{};
+}
+
+fn hop(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
+    if (f.stride == 0) {
+        const distance = calc.distXZ(f.pos, goal);
+        const chasing = f.state == .chase;
+        f.face = calc.faceToward(f.pos, goal, f.face);
+        if (chasing and distance <= f.blowFor(Move, .leap).trigger and combat.sameLevel(f.pos, goal) and combat.clearTorso(f.pos, goal, area)) {
+            const close = distance <= f.blowFor(Move, .bonk).trigger;
+            if (close and f.ready(Move, .bonk)) return f.windUpMove(Move, .bonk);
+            if (f.ready(Move, .leap)) {
+                f.leap_distance = @max(0.8, distance);
+                return f.windUpMove(Move, .leap);
+            }
+            if (close) return;
+        }
+        const target = if (f.state == .idle) goal else area.pursuitTarget(f.pos, goal, false, &f.pursuit);
+        f.face = calc.faceToward(f.pos, target, f.face);
+        f.leap_distance = @min(hop_reach, calc.distXZ(f.pos, target));
+    }
+    const before = calc.ramp(f.stride - coil, 0, hop_flight);
+    f.stride += tick;
+    const t = calc.ramp(f.stride - coil, 0, hop_flight);
+    f.hop_height = @max(0, hop_apex * calc.arch(t));
+    if (t > before) {
+        const next = area.moveAlong(f.pos, f.face, f.leap_distance * (t - before));
+        if (f.state != .idle or (@abs(area.walkingHeight(next) - f.home.y) <= arena.touch_eps and calc.distXZ(next, f.home) <= ai.Wander.radius)) f.pos = next;
+        if (t == 1) effects.burst(.dust, f.pos, f.face, 4, 0.32);
+    }
+    if (f.stride >= hop_time) {
+        f.stride = 0;
+        f.wander.goal = null;
+    }
+}
+
+fn advanceLeap(f: *Foe, prey: ai.Prey, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
+    const before = f.timer;
+    sim_time.countDown(&f.timer);
+    if (f.timer >= flight) {
+        if (f.timer < flight + 0.3 * gather and effects.random().float(f32) < 9 * tick)
+            effects.burst(.violet_spore, f.pos, f.face, 1, 0.24);
+        return .{};
+    }
+    const b = f.attack();
+    if (before >= flight and random.float(f32) < 0.28) {
+        f.state = .fallen;
+        f.timer = trip_time;
+        f.wait(Move, .leap).* = trip_time + b.cooldown * 0.55 * calc.between(random, 0.9, 1.2);
+        return .{};
+    }
+    const step = (@min(before, flight) - f.timer) / flight;
+    f.pos = area.moveAlong(f.pos, f.face, f.leap_distance * step);
+    f.hop_height = leapHeight(f.timer);
+    if (f.timer > 0) {
+        if (effects.random().float(f32) < 26 * tick) effects.burst(.violet_spore, f.pos.add(v(0, f.hop_height, 0)), f.face, 1, 0.24);
+        return .{};
+    }
+    f.pos = area.walkingPoint(f.pos);
+    f.fall = 0;
+    f.finishWindup();
+    f.wait(Move, .leap).* = b.cooldown * calc.pick(random, cooldown_scale) - b.tell;
+    effects.burst(.violet_spore, f.pos, v(0, 0, 0), 24, 1.6);
+    if (!fx.splashAt(effects, f.pos, area, 14, 1)) effects.burst(.dust, f.pos, f.face, 14, 0.66);
+    const hit = prey.vulnerable and combat.radialReach(f.pos, prey.pos, b.reach, area);
+    return .{
+        .spores = true,
+        .hit = if (hit) f.hitOf(b, calc.faceToward(f.pos, prey.pos, f.face)) else null,
+    };
 }
 
 pub const Pose = struct {
@@ -123,15 +242,15 @@ pub const Pose = struct {
     }
 
     fn bonk(p: *Pose, t: f32) void {
-        const pull = calc.window(t, -0.42, -0.19, -0.14, -0.04);
+        const pull = calc.window(t, -bonk_tell, -0.19, -0.14, -0.04);
         const drive = calc.window(t, -0.14, 0, 0.035, 0.32);
-        const recoil = calc.window(t, 0.17, 0.34, 0.35, 0.55);
+        const recoil = calc.window(t, 0.17, 0.34, 0.35, bonk_recovery);
         p.squash = 1 - 0.28 * pull + 0.12 * drive - 0.12 * recoil;
         p.pitch = -0.44 * pull + 0.53 * drive - 0.17 * recoil;
         p.thrust = 0.26 * drive;
         p.lag = -0.17 * pull + 0.38 * calc.window(t, -0.09, 0.025, 0.07, 0.3) - 0.23 * recoil;
         p.arms = 0.47 * pull + 0.91 * drive + 0.16 * recoil;
-        p.calm = 1 - calc.window(t, -0.42, -0.23, 0.32, 0.55);
+        p.calm = 1 - calc.window(t, -bonk_tell, -0.23, 0.32, bonk_recovery);
     }
 
     fn air(p: *Pose, t: f32, big: bool) void {
@@ -228,6 +347,52 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     var low: f32 = std.math.inf(f32);
     for (mesh.vertices.items) |vertex| low = @min(low, vertex.p.y);
     for (mesh.vertices.items) |*vertex| vertex.p.y += p.pos.y + p.lift - low;
+}
+
+test "a sporeling landing releases spores once even when the hero evades the hit" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var peers = ai.Peers{ .slots = &.{} };
+    var luck = std.Random.DefaultPrng.init(1);
+    for ([_]bool{ false, true }) |vulnerable| {
+        var f = Foe.spawn(.sporeling, v(0, 0, 0));
+        f.windUpMove(Move, .leap);
+        f.timer = tick;
+        var effects = fx.Effects{};
+        const prey = ai.Prey{ .pos = f.pos, .radius = arena.actor_radius, .vulnerable = vulnerable };
+        const landing = advance(&f, prey, &peers, area, luck.random(), &effects);
+        try std.testing.expect(landing.spores and f.state == .recover);
+        try std.testing.expectEqual(vulnerable, landing.hit != null);
+        if (landing.hit) |hit| try std.testing.expectEqual(f.face, hit.away);
+        const next = advance(&f, prey, &peers, area, luck.random(), &effects);
+        try std.testing.expect(!next.spores and next.hit == null);
+    }
+}
+
+test "a tripped sporeling raises dust once and resumes pursuit without a landing strike" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var peers = ai.Peers{ .slots = &.{} };
+    var luck = std.Random.DefaultPrng.init(1);
+    var effects = fx.Effects{};
+    var f = Foe.spawn(.sporeling, v(0, 0, 0));
+    f.state = .fallen;
+    f.timer = trip_time;
+    const prey = ai.Prey{ .pos = f.pos, .radius = arena.actor_radius, .vulnerable = true };
+    var bursts: usize = 0;
+    for (0..sim_time.ticksOf(trip_time) + 1) |_| {
+        const before = effects.next_particle;
+        const result = advance(&f, prey, &peers, area, luck.random(), &effects);
+        try std.testing.expect(!result.spores and result.hit == null);
+        if (effects.next_particle != before) {
+            bursts += 1;
+            try std.testing.expectApproxEqAbs(trip_fall, trip_time - f.timer, tick);
+            try std.testing.expectEqual(.dust, effects.particles[before].kind);
+        }
+        if (f.state == .chase) break;
+    }
+    try std.testing.expectEqual(@as(usize, 1), bursts);
+    try std.testing.expect(f.state == .chase and f.timer <= 0);
 }
 
 test "sporeling plants its feet and drives the cap forward through the bonk" {

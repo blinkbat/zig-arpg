@@ -61,8 +61,7 @@ const Spine = projectiles.Spine;
 const tuning = foe_model.tuning;
 const Centipede = foe_model.Centipede;
 const Foe = foe_model.Foe;
-const cruise_height = foe_model.cruise_height;
-const Regal = foe_ai.Regal;
+const Regal = @import("slime.zig").Regal;
 const Feedback = combat.Feedback;
 const Item = @import("world.zig").Item;
 const Reach = interaction.Reach;
@@ -2732,7 +2731,7 @@ test "a bloat holds altitude over the flooded pit and flies straight up a cliff"
         g.update(.{}, area);
         if (area.groundMap().wet(f.pos.x, f.pos.z)) {
             over_water = true;
-            try std.testing.expect(f.pos.y >= cruise_height);
+            try std.testing.expect(f.pos.y >= bloat_model.cruise_height);
         }
         if (f.pos.z > 2.5) {
             on_plateau = true;

@@ -42,7 +42,6 @@ pub const stun_decay: f32 = 0.3;
 pub const corpse_fade: f32 = 0.35;
 pub const boss_hold: f32 = 30;
 pub const boss_fade: f32 = 2.5;
-pub const cruise_height: f32 = 1.35;
 
 pub const FoeState = enum {
     idle,
@@ -329,7 +328,7 @@ pub const warrior_blows = std.EnumArray(warrior.Move, Blow).init(.{
 
 pub const sporeling_blows = std.EnumArray(sporeling.Move, Blow).init(.{
     .leap = .{ .trigger = 5.4, .reach = 0.83, .tell = sporeling.gather + sporeling.flight, .recover = sporeling.recovery, .lunge = 0, .damage = 12, .cooldown = 4.6 },
-    .bonk = .{ .trigger = 1.32, .reach = 1.42, .zone = .{ .arc = 0.72 }, .tell = 0.42, .recover = 0.55, .lunge = 0, .damage = 8, .cooldown = 1.35 },
+    .bonk = .{ .trigger = 1.32, .reach = 1.42, .zone = .{ .arc = 0.72 }, .tell = sporeling.bonk_tell, .recover = sporeling.bonk_recovery, .lunge = 0, .damage = 8, .cooldown = 1.35 },
 });
 
 pub const imp_blows = std.EnumArray(imp.Move, Blow).init(.{
@@ -877,7 +876,7 @@ pub const Foe = struct {
 
     pub fn spawn(kind: FoeKind, pos: V) Foe {
         const hp = tuning(kind).hp;
-        return .{ .pos = if (tuning(kind).sac) v(pos.x, pos.y + cruise_height, pos.z) else pos, .home = pos, .shield_hp = if (kind == .skeleton_warrior) warrior.shield_hp else 0, .kind = kind, .ai = kind.defaultAI(), .hp = hp, .max_hp = hp };
+        return .{ .pos = if (tuning(kind).sac) v(pos.x, pos.y + bloat_model.cruise_height, pos.z) else pos, .home = pos, .shield_hp = if (kind == .skeleton_warrior) warrior.shield_hp else 0, .kind = kind, .ai = kind.defaultAI(), .hp = hp, .max_hp = hp };
     }
 
     pub fn fromSpawn(s: arena.Spawn) Foe {

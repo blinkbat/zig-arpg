@@ -2,6 +2,7 @@ const std = @import("std");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const driver = @import("driver.zig");
+const fx = @import("fx.zig");
 const hero_action = @import("hero_action.zig");
 const sim = @import("game.zig");
 const sim_time = @import("sim_time.zig");
@@ -131,10 +132,14 @@ fn elements(items: anytype) u64 {
     return digestItems(items);
 }
 
+const cached_effects = .{ @import("ailments.zig").GasCloud, fx.Stain, fx.Particle, fx.Ripple, fx.Belch };
+
 fn digestItems(items: anytype) u64 {
     var hash = std.hash.Wyhash.init(items.len);
     const T = std.meta.Elem(@TypeOf(items));
-    const effects = T == @import("ailments.zig").GasCloud or T == @import("fx.zig").Stain;
+    const effects = comptime for (cached_effects) |Effect| {
+        if (T == Effect) break true;
+    } else false;
     const empty = if (T == sim.Foe) hashLeaves(&sim.empty_slot) else if (effects) hashLeaves(&T{}) else 0;
     for (items) |*item| {
         const unused = if (T == sim.Foe) item.hp == 0 and matchesEmpty(item, sim.empty_slot) else effects and matchesEmpty(item, T{});
@@ -167,7 +172,7 @@ test "cached empty trails, cooldowns and fittings retain the full replay digest"
 }
 
 test "cached replay effects and recovery preserve stale fields and signed zero" {
-    inline for (.{ @import("ailments.zig").GasCloud, @import("fx.zig").Stain }) |T| {
+    inline for (cached_effects) |T| {
         var effects = [_]T{ .{}, .{} };
         const empty = elements(&effects);
         for ([_]f32{ 0, -0.0, 2 }, 0..) |x, i| {
@@ -291,6 +296,11 @@ test "replay exercises part switching and the rising edge of guard" {
     try std.testing.expect(guarded and switched);
 }
 
+fn seedGame(g: *sim.Game, area: *const arena.Arena, seed: u64) void {
+    if (!area.underground()) g.weather = .forArea(area, @truncate(seed));
+    g.drop_luck = std.Random.DefaultPrng.init(seed);
+}
+
 // Generated input checks repeatability, never balance.
 pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
     const area = try arena.Arena.playable(map, null);
@@ -298,8 +308,7 @@ pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
     var phase = driver.new_game_phase;
     var g = driver.freshGame(phase, area);
     defer g.deinit();
-    if (!area.underground()) g.weather = .forArea(area, @truncate(seed));
-    g.drop_luck = std.Random.DefaultPrng.init(seed);
+    seedGame(&g, area, seed);
     var prng = std.Random.DefaultPrng.init(seed);
     var player = Player{ .random = prng.random() };
     var d = driver.Driver{};
@@ -339,16 +348,145 @@ fn visitFoe(g: *sim.Game, after: usize, area: *arena.Arena) usize {
     return after;
 }
 
+fn expectSameReplay(name: []const u8, first: []const u64, second: []const u64) !void {
+    for (first, second, 0..) |a, b, tick| if (a != b) {
+        std.debug.print("{s} diverged on tick {d}\n", .{ name, tick });
+        return error.ReplayDiverged;
+    };
+    try std.testing.expect(first[0] != first[first.len - 1]);
+}
+
 test "the same inputs replay to the same state on every tick" {
     inline for (.{ world.fixture_map, world.centipede_fixture, world.lantern_fixture }) |name| {
         var map = try world.loadBundled(name);
         defer map.deinit();
         var traces: [2][6 * visit_ticks]u64 = undefined;
         for (&traces) |*trace| try record(&map, 1, trace);
-        for (traces[0], traces[1], 0..) |first, second, tick| if (first != second) {
-            std.debug.print("{s} diverged on tick {d}\n", .{ name, tick });
-            return error.ReplayDiverged;
-        };
-        try std.testing.expect(traces[0][0] != traces[0][traces[0].len - 1]);
+        try expectSameReplay(name, &traces[0], &traces[1]);
+    }
+}
+
+fn foeEncounter(kind: sim.FoeKind, distance: f32, combat_seed: ?u64, area: *arena.Arena) sim.Game {
+    var g = @import("game_fixture.zig").loneFoe(kind, distance, area);
+    seedGame(&g, area, 1);
+    if (combat_seed) |seed| g.luck = std.Random.DefaultPrng.init(seed);
+    g.traveler.tips.skipPausing();
+    return g;
+}
+
+test "foe attacks replay to the same state on every tick" {
+    const imp = @import("fire_imp.zig");
+    const SporelingResult = enum { bonk, trip, landing };
+    const Duel = struct {
+        name: []const u8,
+        kind: sim.FoeKind,
+        distance: f32,
+        seed: ?u64 = null,
+        expected: ?SporelingResult = null,
+    };
+    var moves = std.EnumSet(imp.Move){};
+    for ([_]Duel{
+        .{ .name = "imp_claw", .kind = .fire_imp, .distance = 1.25 },
+        .{ .name = "imp_breath", .kind = .fire_imp, .distance = 3.4 },
+        .{ .name = "imp_throw", .kind = .fire_imp, .distance = 7.1 },
+        .{ .name = "sporeling_bonk", .kind = .sporeling, .distance = 1.1, .expected = .bonk },
+        .{ .name = "sporeling_trip", .kind = .sporeling, .distance = 3, .expected = .trip },
+        .{ .name = "sporeling_leap", .kind = .sporeling, .distance = 3, .seed = 1, .expected = .landing },
+        .{ .name = "skeleton_warrior", .kind = .skeleton_warrior, .distance = 1.25 },
+    }) |duel| {
+        var traces: [2][visit_ticks]u64 = undefined;
+        for (&traces) |*trace| {
+            const area = try arena.testArena();
+            defer area.destroy();
+            var g = foeEncounter(duel.kind, duel.distance, duel.seed, area);
+            defer g.deinit();
+            var attacked = false;
+            var first: ?SporelingResult = null;
+            for (trace) |*mark| {
+                g.update(.{}, area);
+                const foe = &g.foes[0];
+                if (foe.state == .windup) {
+                    attacked = true;
+                    if (foe.kind == .fire_imp) moves.insert(foe.currentMove(imp.Move));
+                }
+                if (foe.kind == .sporeling and first == null) first = switch (foe.state) {
+                    .fallen => .trip,
+                    .recover => if (@import("sporeling.zig").leaping(foe)) .landing else .bonk,
+                    else => null,
+                };
+                mark.* = fingerprint(&g, area);
+            }
+            try std.testing.expect(attacked);
+            try std.testing.expectEqual(duel.expected, first);
+        }
+        try expectSameReplay(duel.name, &traces[0], &traces[1]);
+    }
+    try std.testing.expectEqual(std.enums.values(imp.Move).len, moves.count());
+}
+
+test "regal slime retreat and healing replay to the same state on every tick" {
+    var traces: [2][visit_ticks]u64 = undefined;
+    for (&traces) |*trace| {
+        const area = try arena.testArena();
+        defer area.destroy();
+        var g = foeEncounter(.regal_slime, 4.2, null, area);
+        defer g.deinit();
+        const caster = &g.foes[0];
+        const ally = &g.foes[1];
+        ally.* = .spawn(.slime, caster.pos.add(sim.v(1.6, 0, 0)));
+        ally.ai = .idle_neutral;
+        ally.hp -= 1;
+        const approach = sim_time.ticksOf(0.4);
+        for (trace, 0..) |*mark, i| {
+            if (i == approach) {
+                try std.testing.expect(caster.heal_charge > 0);
+                g.pos.z = caster.pos.z + 1.45;
+            }
+            if (i == 2 * approach) {
+                try std.testing.expect(caster.pos.z < caster.home.z);
+                try std.testing.expectEqual(@as(f32, 0), caster.heal_charge);
+                try std.testing.expect(ally.hp < ally.max_hp);
+                g.pos.z = 0;
+            }
+            g.update(.{}, area);
+            mark.* = fingerprint(&g, area);
+        }
+        try std.testing.expectEqual(ally.max_hp, ally.hp);
+        try std.testing.expect(caster.heal_wait > 0);
+    }
+    try expectSameReplay("regal_slime", &traces[0], &traces[1]);
+}
+
+test "bloat flight and detonation replay to the same state on every tick" {
+    const Route = struct { name: []const u8, seed: u64, climbs: bool };
+    for ([_]Route{
+        .{ .name = "bloat_climb", .seed = 0, .climbs = true },
+        .{ .name = "bloat_direct", .seed = 1, .climbs = false },
+    }) |route| {
+        var traces: [2][visit_ticks]u64 = undefined;
+        for (&traces) |*trace| {
+            const area = try arena.testArena();
+            defer area.destroy();
+            var g = foeEncounter(.bloat, 2.3, route.seed, area);
+            defer g.deinit();
+            const foe = &g.foes[0];
+            const start_height = foe.pos.y;
+            const reward = foe.tune().fragments;
+            var climbed = false;
+            var armed = false;
+            for (trace) |*mark| {
+                g.update(.{}, area);
+                if (foe.hp > 0) {
+                    if (foe.pos.y > start_height) climbed = true;
+                    if (foe.state == .windup) armed = true;
+                }
+                mark.* = fingerprint(&g, area);
+            }
+            try std.testing.expectEqual(route.climbs, climbed);
+            try std.testing.expect(armed and foe.hp == 0);
+            try std.testing.expectEqual(reward, g.traveler.fragments);
+            try std.testing.expect(g.gas[0].kind == .poison and g.gas[0].remaining > 0);
+        }
+        try expectSameReplay(route.name, &traces[0], &traces[1]);
     }
 }

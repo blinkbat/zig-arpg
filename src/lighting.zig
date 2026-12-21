@@ -1139,14 +1139,18 @@ pub const Renderer = struct {
         }
     }
 
-    fn drawGelAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const effects_art.EffectLayers, area: *arena.Arena, region: ?*const grove_mesh.View) void {
-        paper.translucent(drawOpaqueFoeMeshes, .{ r, actors, &r.figures.membranes, region });
+    fn drawTranslucentFoes(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const effects_art.EffectLayers, area: *arena.Arena, region: ?*const grove_mesh.View) void {
+        r.drawOpaqueFoeMeshes(actors, effects.visible_foes.constSlice(), &r.figures.membranes, region);
         gl.rlColorMask(true, true, true, false);
-        paper.translucent(effects_art.EffectLayers.draw, .{ effects, g, area, region, actors });
+        effects.draw(g, area, region, actors);
+    }
+
+    fn drawGelAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, effects: *const effects_art.EffectLayers, area: *arena.Arena, region: ?*const grove_mesh.View) void {
+        paper.translucent(drawTranslucentFoes, .{ r, g, actors, effects, area, region });
         const imps = for (effects.visible_foes.constSlice()) |i| {
             if (impPose(actors, i) != null) break true;
         } else false;
-        if (effects.cinders.len > 0 or effects.fireballs.len > 0 or imps) r.flamePass(g.time, drawFoeFire, .{ effects, actors, g, region });
+        if (effects.cinders.len > 0 or actors.fireballs.len > 0 or imps) r.flamePass(g.time, drawFoeFire, .{ effects, actors, g, region });
         r.set(.solidFoe, false);
     }
 
@@ -1169,15 +1173,16 @@ pub const Renderer = struct {
             if (!effects_art.reachesRegion(region, pose.fireBounds())) continue;
             effects_art.drawImpFire(effects.camera, pose, actors.visibility[i]);
         }
-        effects_art.drawFlyingFire(effects, g, region);
+        effects_art.drawFlyingFire(effects, actors.fireballs.constSlice(), g, region);
     }
 
-    fn drawOpaqueFoeMeshes(r: *Renderer, actors: *const art.Actors, meshes: *const [game.foe_slots]paper.Mesh, region: ?*const grove_mesh.View) void {
+    fn drawOpaqueFoeMeshes(r: *Renderer, actors: *const art.Actors, visible: []const usize, meshes: *const [game.foe_slots]paper.Mesh, region: ?*const grove_mesh.View) void {
         var bound = false;
         defer if (bound) paper.endVertexArrays();
-        for (&actors.visibility, meshes, &actors.foes) |opacity, *mesh, *actor| {
-            if (opacity < 1 or mesh.uploaded == 0) continue;
-            if (region) |clip| if (!effects_art.reachesRegion(clip, actor.*.?.bounds)) continue;
+        for (visible) |i| {
+            const mesh = &meshes[i];
+            if (actors.visibility[i] < 1 or mesh.uploaded == 0) continue;
+            if (region) |clip| if (!effects_art.reachesRegion(clip, actors.foes[i].?.bounds)) continue;
             if (!bound) {
                 _ = paper.beginVertexArrays(r.surface, r.paper.id);
                 bound = true;
@@ -1191,10 +1196,10 @@ pub const Renderer = struct {
     }
 
     fn drawFoesAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, camera: rl.Camera3D, faded: *const FadedFoes, hazard_visibility: hazard_art.Visibility, area: *arena.Arena, screen: *const grove_mesh.View) void {
-        r.set(.solidFoe, true);
-        r.drawOpaqueFoeMeshes(actors, &r.figures.foes, screen);
-        r.drawDithered(&r.figures.golem_eyes);
         r.effects.prepare(g, camera, r.props(area).braziers, &actors.visibility, area, screen, actors.fade, hazard_visibility);
+        r.set(.solidFoe, true);
+        r.drawOpaqueFoeMeshes(actors, r.effects.visible_foes.constSlice(), &r.figures.foes, screen);
+        r.drawDithered(&r.figures.golem_eyes);
         if (faded.layers != 0) r.effects.prepareSwarms(g, actors, area, screen);
         r.drawGelAndEffects(g, actors, r.effects, area, screen);
         if (faded.layers == 0) return;
@@ -1229,11 +1234,13 @@ pub const Renderer = struct {
             r.set(.solidFoe, true);
             actors.drawFoe(foe, &r.figures, r.surface, r.paper.id);
             gl.rlDrawRenderBatchActive();
-            // Preserve shell depth and coverage with premultiplied RGB and true alpha.
-            gl.rlSetBlendFactorsSeparate(gl.rl_src_alpha, gl.rl_one_minus_src_alpha, gl.rl_one, gl.rl_one_minus_src_alpha, gl.rl_func_add, gl.rl_func_add);
-            rl.beginBlendMode(.custom_separate);
-            actors.drawMembrane(foe, &r.figures, r.surface, r.paper.id);
-            rl.endBlendMode();
+            if (r.figures.membranes[foe].uploaded != 0) {
+                // Preserve shell depth and coverage with premultiplied RGB and true alpha.
+                gl.rlSetBlendFactorsSeparate(gl.rl_src_alpha, gl.rl_one_minus_src_alpha, gl.rl_one, gl.rl_one_minus_src_alpha, gl.rl_func_add, gl.rl_func_add);
+                rl.beginBlendMode(.custom_separate);
+                actors.drawMembrane(foe, &r.figures, r.surface, r.paper.id);
+                rl.endBlendMode();
+            }
             // Both images need foreground effects. Foe depth rejects occluded effects before blending.
             r.set(.premultiply, true);
             gl.rlSetBlendFactorsSeparate(gl.rl_dst_alpha, gl.rl_one_minus_src_alpha, gl.rl_zero, gl.rl_one, gl.rl_func_add, gl.rl_func_add);
@@ -1677,7 +1684,7 @@ pub const Renderer = struct {
                     if (power * opacity > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = p.flameCenter(), .power = power, .reach = 2.28 + 0.74 * p.charge(), .color = orb_light, .halo = 0 }, opacity));
                     if (p.jet) |jet| {
                         const strength = 2.5 * calc.ease(jet.length, 0, 1.3) * (1 - jet.spent);
-                        for ([_]f32{ 0.29, 0.78 }) |t| lights.glows.appendAssumeCapacity(.of(.{ .at = jet.at(std.math.lerp(t, 1, jet.spent) * jet.length), .power = strength, .reach = 2.38, .color = 0xff7421, .halo = 0, .casts = true }, opacity));
+                        for (jet_samples) |t| lights.glows.appendAssumeCapacity(.of(.{ .at = jet.at(std.math.lerp(t, 1, jet.spent) * jet.length), .power = strength, .reach = 2.38, .color = 0xff7421, .halo = 0, .casts = true }, opacity));
                     }
                 }
                 if (foe == .great_twinned_toad) lights.actor_sway = @max(lights.actor_sway, maybe.*.?.bounds.radius);
@@ -1686,9 +1693,9 @@ pub const Renderer = struct {
                 lights.crystal_lights.appendAssumeCapacity(rl.Vector4.init(at.x, at.y, at.z, regal_light_power * opacity * foe.slime.crown_glow));
             }
             lights.hazard_visibility = .prepare(g, fade, area, looks);
-            for (g.fireballs.constSlice()) |ball| {
-                const shown = effects_art.visibleOpacity(g, ball.flight.tip, ball.opacity(), fade, area);
-                if (shown > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = ball.flight.tip, .power = 3.85 * ball.flare(), .reach = 3.25, .color = orb_light, .halo = 0, .casts = true }, shown));
+            for (actors.fireballs.constSlice()) |fire| {
+                const ball = g.fireballs.constSlice()[fire.index];
+                lights.glows.appendAssumeCapacity(.of(.{ .at = ball.flight.tip, .power = 3.85 * ball.flare(), .reach = 3.25, .color = orb_light, .halo = 0, .casts = true }, fire.shown));
             }
             const goo = hazard_art.glows(g, &lights.hazard_visibility);
             for (goo.constSlice()) |glow| lights.glows.appendAssumeCapacity(.of(glow, 1));
@@ -2216,7 +2223,9 @@ const GlowLight = extern struct {
         };
     }
 };
-const glow_light_capacity = game.foe_slots * (mother_lantern.glow_count + 1) + hazard_art.max_glows + bud_light_capacity;
+const jet_samples = [_]f32{ 0.29, 0.78 };
+const foe_glow_capacity = game.foe_slots * @as(usize, @max(mother_lantern.glow_count, 1 + jet_samples.len));
+const glow_light_capacity = foe_glow_capacity + game.fireball_slots + hazard_art.max_glows + bud_light_capacity;
 const pickup_light_reach: f32 = 1.85;
 const pickup_light_color = [3]f32{ 0.67, 0.75, 0.84 };
 
@@ -2444,7 +2453,7 @@ test "the opaque membrane pass skips hidden, faded, empty and clipped meshes wit
     actors.foes = @splat(null);
     actors.visibility = @splat(0);
 
-    r.drawOpaqueFoeMeshes(&actors, &r.figures.membranes, null);
+    r.drawOpaqueFoeMeshes(&actors, &.{}, &r.figures.membranes, null);
 
     r.figures.membranes[0].uploaded = 3;
     r.figures.membranes[1].uploaded = 3;
@@ -2459,10 +2468,11 @@ test "the opaque membrane pass skips hidden, faded, empty and clipped meshes wit
     const region = grove_mesh.View{ .ortho = projection };
     try std.testing.expect(effects_art.reachesRegion(&region, actors.foes[1].?.bounds));
     try std.testing.expect(!effects_art.reachesRegion(&region, actors.foes[3].?.bounds));
-    r.drawOpaqueFoeMeshes(&actors, &r.figures.membranes, &region);
+    const visible = &[_]usize{ 1, 2, 3 };
+    r.drawOpaqueFoeMeshes(&actors, visible, &r.figures.membranes, &region);
     const portrait = grove_mesh.View{ .perspective = .init(rl.math.matrixPerspective(std.math.pi / 2.0, 1, 0.1, 100)) };
     try std.testing.expect(!effects_art.reachesRegion(&portrait, actors.foes[3].?.bounds));
-    r.drawOpaqueFoeMeshes(&actors, &r.figures.membranes, &portrait);
+    r.drawOpaqueFoeMeshes(&actors, visible, &r.figures.membranes, &portrait);
 }
 
 test "shadow maps follow weapon poses and light direction independently of cosmetic effects" {
@@ -2704,6 +2714,38 @@ test "Mother Lantern casts flash shadows from behind cover without revealing her
     try std.testing.expect(peak > 180 and fading);
     try std.testing.expectEqual(@as(f32, 0), previous);
     try std.testing.expect(!g.traveler.ailments.blinded.active());
+}
+
+test "fireballs and their lights share visibility from launch to full capacity" {
+    var map = world.World{};
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.vision.revealAll();
+    const at = g.pos.add(v(0, 1, 0));
+    const dir = v(0, 0, 1);
+    try g.fireballs.append(.{ .flight = .{ .tip = at, .dir = dir } });
+    try g.fireballs.append(.{ .flight = .{ .tip = at, .dir = dir, .distance = 0.15 } });
+    const actors = art.Actors.init(&g, area);
+    var lights: Renderer.PlacedLights = undefined;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    try std.testing.expectEqual(1, actors.fireballs.len);
+    try std.testing.expectEqual(1, lights.glows.len);
+    const fire = actors.fireballs.constSlice()[0];
+    try std.testing.expectEqual(1, fire.index);
+    try std.testing.expect(fire.shown > 0 and fire.shown < 1);
+    const dim = lights.glows.constSlice()[0].at.w;
+
+    g.fireballs.len = 0;
+    while (g.fireballs.len < game.fireball_slots) try g.fireballs.append(.{ .flight = .{ .tip = at, .dir = dir, .distance = 1 } });
+    const full = art.Actors.init(&g, area);
+    try std.testing.expect(actors.sameCasters(&full));
+    lights.gather(&g, &full, null, &.{}, area, false);
+    try std.testing.expectEqual(game.fireball_slots, full.fireballs.len);
+    try std.testing.expectEqual(game.fireball_slots, lights.glows.len);
+    try std.testing.expect(dim > 0 and dim < lights.glows.constSlice()[0].at.w);
 }
 
 test "crowded scenes keep every crown and lantern light in the map texture" {

@@ -49,7 +49,11 @@ Cross-building Linux uses the x86-64 Linux headers under `../.zigtoolchain/linux
 
 `Game` owns state changes. [Targeting](../src/targeting.zig) reads a view and returns a selection or lock. [Interaction](../src/interaction.zig) reads nearby objects and returns an action. [Arc](../src/arc.zig) reads the caster and returns strikes and bolts. Pass borrowed data into these queries and apply results in the game tick.
 
-The [replay test](../src/replay.zig) runs identical generated inputs twice on standard, Centipede and Mother Lantern fixtures and stops at the first differing tick fingerprint. Seed new randomness in `replay.record`. Use [Toad tests](../src/toad_test.zig) for his encounter.
+The [replay tests](../src/replay.zig) run identical generated inputs twice on standard, Centipede and Mother Lantern fixtures and stop at the first differing tick fingerprint. Seed new simulation randomness in `replay.seedGame` so all replays use it.
+
+Seven fixed duels cover the Skeleton Warrior, Fire Imp and Sporeling. The three imp duels together must exercise every imp move. The three Sporeling duels check that the first attack ends in a headbutt, trip or successful landing as expected.
+
+The Regal Slime replay checks that it interrupts its cast to retreat and heals its ally once the hero backs away. Two Caustic Bloat replays cover a direct approach and a climb followed by descent. Both must reach windup, award fragments and leave a poison cloud. Use [Toad tests](../src/toad_test.zig) for his encounter.
 
 Compare old and new traces tick by tick. Grouping fields preserves fingerprints if field order holds. Discard traces after comparison because tuning changes them.
 

@@ -104,8 +104,10 @@ pub const Discharge = struct {
 
     fn electrify(d: *Discharge, g: Caster, source: V, random: std.Random, area: *const arena.Arena) void {
         const pool = Pool.around(area, source) orelse return;
-        for (g.foes, 0..) |*foe, i| {
-            if (!targeting.eligible(foe) or d.struck(i)) continue;
+        const direct = d.strikes.constSlice();
+        wet: for (g.foes, 0..) |*foe, i| {
+            if (!targeting.eligible(foe)) continue;
+            for (direct) |*strike| if (strike.index == i) continue :wet;
             var bodies = foe.contacts();
             while (bodies.next()) |body| {
                 const pos = contactBase(body);
@@ -434,6 +436,20 @@ test "charged Arc shocks everyone wading in one pool and no one beyond it" {
     basin.foes[3].hp = 0;
     try std.testing.expect(basin.cast(g, true).shocks_hero);
     try std.testing.expect(!basin.cast(g, false).shocks_hero);
+}
+
+test "charged Arc keeps both direct hits ahead of pool hits in slot order" {
+    var basin = Basin{};
+    try basin.build(twoPools);
+    defer basin.deinit();
+    basin.put(7, .golem, 0, 3);
+    basin.put(9, .golem, 0, 4.5);
+    basin.put(1, .golem, -4.2, 5.2);
+    basin.put(8, .golem, -4, 3);
+    const d = basin.cast(basin.caster(v(0, 0, 0)), true);
+    const expected = [_]usize{ 7, 9, 1, 8 };
+    try std.testing.expectEqual(expected.len, d.strikes.len);
+    for (expected, d.strikes.constSlice()) |index, *strike| try std.testing.expectEqual(index, strike.index);
 }
 
 test "charged Arc cannot conduct either way between a raised bulb and the pool below" {

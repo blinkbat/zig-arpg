@@ -615,6 +615,8 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .stone_chip = .{ .drop = .{ .pigment = 0x776958, .radius = 1, .fade = .brief } },
 });
 
+pub const ShownFire = struct { index: usize, shown: f32 };
+
 pub const EffectLayers = struct {
     const Effects = fx.Effects;
     const puffs_per_fire = 6;
@@ -644,10 +646,8 @@ pub const EffectLayers = struct {
     forward: V = v(0, 0, 1),
     camera: rl.Camera3D = undefined,
     cinders: std.BoundedArray(ShownFire, Effects.particle_capacity) = .{},
-    fireballs: std.BoundedArray(ShownFire, game.foe_slots) = .{},
     swarms: std.BoundedArray(Swarm, cached_swarms) = .{},
 
-    const ShownFire = struct { index: usize, shown: f32 };
     const cached_swarms = 2;
 
     pub fn prepareSwarms(effects: *EffectLayers, g: *const game.Game, actors: *const Actors, area: *arena.Arena, region: ?*const Region) void {
@@ -685,12 +685,7 @@ pub const EffectLayers = struct {
         effects.hazard_visibility = hazard_visibility;
         effects.camera = camera;
         effects.cinders.len = 0;
-        effects.fireballs.len = 0;
         effects.swarms.len = 0;
-        for (g.fireballs.constSlice(), 0..) |ball, i| {
-            const shown = visibleOpacity(g, ball.flight.tip, ball.opacity(), fade, area);
-            if (shown > 0) effects.fireballs.appendAssumeCapacity(.{ .index = i, .shown = shown });
-        }
         var layers = std.ArrayListUnmanaged(Layer).initBuffer(&effects.buffer);
         effects.fire_motes.len = 0;
         effects.visible_foes.len = 0;
@@ -1507,7 +1502,7 @@ fn fireballBounds(ball: Fireball) paper.Bounds {
     return .{ .center = ball.flight.tip, .radius = @max(Fireball.radius * ball.flare(), ember_gap * ember_count + (ember_width + ember_drop) * emberSize(ember_count - 1)) };
 }
 
-pub fn drawFlyingFire(effects: *const EffectLayers, g: *const game.Game, region: ?*const Region) void {
+pub fn drawFlyingFire(effects: *const EffectLayers, fireballs: []const ShownFire, g: *const game.Game, region: ?*const Region) void {
     const view = render_target.cameraBasis(effects.camera);
     rl.gl.rlBegin(rl.gl.rl_quads);
     for (effects.cinders.constSlice()) |cinder| {
@@ -1518,7 +1513,7 @@ pub fn drawFlyingFire(effects: *const EffectLayers, g: *const game.Game, region:
         const center = p.pos.add(view.right.scale(cinder_sway * @sin(age * 9 + p.seed)));
         fireSprite(center, view.right.scale(size), view.up.scale(cinder_height * size), null, cinder.shown);
     }
-    for (effects.fireballs.constSlice()) |fire| {
+    for (fireballs) |fire| {
         const ball = g.fireballs.constSlice()[fire.index];
         if (!reachesRegion(region, fireballBounds(ball))) continue;
         const at = ball.flight.tip;
