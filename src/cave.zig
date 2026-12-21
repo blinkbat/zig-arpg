@@ -417,9 +417,8 @@ test "every melee weapon clears vines and only cave entrances can request travel
     const sim = @import("game.zig");
     var map = try world.loadBundled(world.cave_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     try std.testing.expectEqual(@as(usize, 4), g.caves.len);
     try std.testing.expectEqual(sim.Reach.inspect_vines, g.reachable(area).?);

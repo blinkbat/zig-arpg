@@ -166,9 +166,8 @@ test "small firefly groups retain the full vertical flight at the screen edge" {
 }
 
 test "a bank outside the screen keeps its firefly light in visible water" {
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&.{});
     defer area.destroy();
-    try area.load(&.{});
     const groups = [_]arena.FireflyGroup{ .{ .pos = v(0, 3.2, 0) }, .{ .pos = v(6, 3.2, 0) } };
     const screen = @import("grove.zig").View{ .ortho = .init(rl.math.matrixOrtho(-2, 2, -5, 0.5, -10, 10)) };
     const direct = gather(&groups, null, 0, 0, area, .{ .screen = &screen });
@@ -184,9 +183,8 @@ test "a bank outside the screen keeps its firefly light in visible water" {
 test "placed fireflies fade at dusk and stay visible beyond ordinary night sight" {
     var map = try world.parse("version: 7\nat: fireflies 7 0 seed=17\nat: pier 0 10 w=0.5 d=0.5 top=2\n");
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const at = v(0, area.walkingEye(v(0, 0, 0)), 0);
     const time = 3.2;
     try std.testing.expectEqual(@as(usize, 1), area.fireflies().len);
@@ -221,9 +219,8 @@ test "fireflies above a cliff come into view at the climbing hero's eye height" 
     var map = try world.parse("version: 7\nat: fireflies 3 0 seed=17\n");
     defer map.deinit();
     terrain.paint(&map, 0, 10, -10, 10, 1);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const foot = v(-0.8, terrain.step - 0.05, 0);
     var fog = vision.Vision{};
     const walking = v(foot.x, fog.eyeHeight(foot, area), foot.z);

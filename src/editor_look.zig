@@ -151,8 +151,9 @@ fn tabCount(model: Model, isolated: bool) usize {
 const caption_y = top + 22;
 
 fn heading(font: rl.Font, x: f32, caption: [:0]const u8, title: [:0]const u8) void {
-    text(font, caption, x, caption_y, Size.caption, moss_ink);
-    text(font, title, x, caption_y + 16, Size.heading, pen);
+    const fit = @import("dialog_view.zig").fit;
+    text(font, caption, x, caption_y, fit(font, caption, Size.caption, inspector_w), moss_ink);
+    text(font, title, x, caption_y + 19, fit(font, title, Size.heading, inspector_w), pen);
 }
 
 pub fn partButton(view: hud.View, model: Model, isolated: bool, index: usize) rl.Rectangle {
@@ -189,6 +190,25 @@ fn footerRuleY(view: hud.View) f32 {
 
 pub fn defaultsButton(view: hud.View) rl.Rectangle {
     return ui.inspectorRow(view, footerRuleY(view) - footer_gap - defaults_height, defaults_height);
+}
+
+pub const object_heading_top: f32 = 60;
+const fight_width: f32 = 78;
+const fight_gap: f32 = 8;
+
+pub fn fightButton(view: hud.View, object: bool) rl.Rectangle {
+    const row = if (object) ui.inspectorRow(view, object_heading_top, ui.button_height) else defaultsButton(view);
+    return .init(row.x + row.width - fight_width, row.y, fight_width, row.height);
+}
+
+pub fn widthBeforeFight(view: hud.View, object: bool, left: f32) f32 {
+    return fightButton(view, object).x - left - fight_gap;
+}
+
+pub fn drawFight(font: rl.Font, view: hud.View, object: bool, hover: *Hover) void {
+    const box = fightButton(view, object);
+    button(font, box, "Fight", ui.approve, Size.button);
+    hover.offer(box, "Fight this enemy in a separate arena. Your map stays as it is.");
 }
 
 fn clearButton(view: hud.View) rl.Rectangle {
@@ -323,6 +343,10 @@ pub const Look = struct {
 
     pub fn dragging(l: *const Look) bool {
         return l.slider_drag != null;
+    }
+
+    pub fn opponent(l: *const Look) ?@import("foe_kind.zig").Kind {
+        return l.model.foeKind();
     }
 
     const PreviewAction = enum { clip, leaf_spray };
@@ -531,7 +555,8 @@ pub const Look = struct {
     fn drawParts(l: *const Look, looks: Looks, font: rl.Font, view: hud.View, defaults: bool, hover: *Hover) void {
         if (listed(l.model)) {
             const box = partButton(view, l.model, defaults, 0);
-            button(font, box, l.slot.name(), if (l.generating) ui.secondary else ui.accent, Size.button);
+            const size = @import("dialog_view.zig").fit(font, l.slot.name(), Size.button, box.width - 44);
+            button(font, box, l.slot.name(), if (l.generating) ui.secondary else ui.accent, size);
             ui.stepArrows(font, box, ui.middleY(box, Size.button), Size.button, if (l.generating) pen else forest);
         } else for (l.model.parts(), 0..) |slot, i| {
             const box = partButton(view, l.model, defaults, i);
@@ -547,8 +572,15 @@ pub const Look = struct {
         }
     }
 
-    fn drawFooter(font: rl.Font, view: hud.View, label: [:0]const u8) void {
-        const box = defaultsButton(view);
+    pub fn footerButton(l: *const Look, view: hud.View) rl.Rectangle {
+        var box = defaultsButton(view);
+        if (l.opponent() != null) box.width = widthBeforeFight(view, false, box.x);
+        return box;
+    }
+
+    fn drawFooter(l: *const Look, font: rl.Font, view: hud.View, label: [:0]const u8, hover: *Hover) void {
+        const box = l.footerButton(view);
+        if (l.opponent() != null) drawFight(font, view, false, hover);
         const size = if (hud.width(font, label, Size.button, 0) + 16 <= box.width) Size.button else Size.small;
         button(font, box, label, ui.accent, size);
         const ix = inspectorX(view);
@@ -568,9 +600,9 @@ pub const Look = struct {
     pub fn drawObject(l: *const Look, e: *const editor.Editor, defaults: Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
         const ix = inspectorX(view);
         if (l.drawItem(font, view)) return;
-        hover.offer(defaultsButton(view), "Preview this model alone and edit its shared appearance across all maps.");
+        hover.offer(l.footerButton(view), "Preview this model alone and edit its shared appearance across all maps.");
         var label_buf: [64]u8 = undefined;
-        drawFooter(font, view, std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable);
+        l.drawFooter(font, view, if (l.opponent() != null) "Edit defaults" else std.fmt.bufPrintZ(&label_buf, "Edit {s} defaults", .{l.model.name()}) catch unreachable, hover);
         const p = l.wearer(e) orelse {
             heading(font, ix, "Own look", l.model.name());
             const hint: [2][:0]const u8 = if (l.model.tailored())
@@ -599,7 +631,7 @@ pub const Look = struct {
     }
 
     pub fn draw(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
-        if (l.drawItem(font, view)) return drawFooter(font, view, "Back to the map");
+        if (l.drawItem(font, view)) return l.drawFooter(font, view, "Back to the map", hover);
         l.drawParts(draft, font, view, true, hover);
         const ix = inspectorX(view);
         var title_buf: [48]u8 = undefined;
@@ -607,7 +639,7 @@ pub const Look = struct {
         var caption_buf: [48]u8 = undefined;
         heading(font, ix, std.fmt.bufPrintZ(&caption_buf, "{s} defaults", .{l.model.name()}) catch unreachable, title);
         if (l.generating) l.drawGenerator(draft, font, view, hover) else l.drawMaterial(draft, font, view, .{}, hover);
-        drawFooter(font, view, "Back to the map");
+        l.drawFooter(font, view, if (l.opponent() != null) "Back to map" else "Back to the map", hover);
         if (l.previewActionOf()) |action| {
             if (action == .clip) hover.offer(previewAction(view), "Cycle through the hero’s animations in this preview.");
             var buf: [64]u8 = undefined;
@@ -629,7 +661,8 @@ pub const Look = struct {
             ui.choiceRow(font, generatorRow(view, i), gen.display(field, &label), draft.generators.value(kind, i, &option), ui.rowColors(l.generator_row == i), .full);
         }
         const end = generatorRow(view, gen.rows(kind).len);
-        text(font, draft.generators.description(kind, l.generator_row), end.x, end.y + 6, Size.small, moss_ink);
+        const description = draft.generators.description(kind, l.generator_row);
+        text(font, description, end.x, end.y + 6, @import("dialog_view.zig").fit(font, description, Size.small, end.width), moss_ink);
     }
 
     fn drawMaterial(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, own: wardrobe.Tailor, hover: *Hover) void {
@@ -815,6 +848,23 @@ test "color-only parts ignore the pattern shortcut" {
     look.update(&draft, .{ .pattern = true }, v2(0, 0), ui.view(hud.View.reference), 0);
     try testing.expectEqual(Panel.color, look.panel);
     try testing.expectEqualDeep(Looks{}, draft);
+}
+
+test "all Look panels and generators clear the footer at the minimum window size" {
+    const view = ui.view(@import("menu.zig").min_window);
+    const limit = clearButton(view).y;
+    for (std.enums.values(Panel)) |panel| {
+        for (panel.sliders()) |slider| {
+            const row = sliderRow(view, slider);
+            try testing.expect(row.y + row.height <= limit);
+        }
+    }
+    try testing.expect(resetButton(view).y + clear_height < limit);
+    try testing.expect(chips_heading_y + 86 < limit);
+    for (std.enums.values(gen.Kind)) |kind| {
+        const end = generatorRow(view, gen.rows(kind).len);
+        try testing.expect(end.y + 6 + 2 * 22 <= defaultsButton(view).y);
+    }
 }
 
 test "every texture swatch is selectable and leaves room for the surface controls" {

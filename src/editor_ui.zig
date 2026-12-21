@@ -235,13 +235,15 @@ pub fn middleY(box: rl.Rectangle, size: f32) f32 {
 pub fn button(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, colors: RowColors, size: f32) void {
     rl.drawRectangleRec(box, colors.fill);
     hoverOutline(box);
-    text(font, label, centeredX(font, box, label, size), middleY(box, size), size, colors.ink);
+    const actual = @import("dialog_view.zig").fit(font, label, size, box.width - 6);
+    text(font, label, centeredX(font, box, label, actual), middleY(box, actual), actual, colors.ink);
 }
 
 pub fn labeledTile(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, inset: f32, colors: RowColors, size: f32) void {
     rl.drawRectangleRec(box, colors.fill);
     hoverOutline(box);
-    text(font, label, box.x + inset, middleY(box, size), size, colors.ink);
+    const actual = @import("dialog_view.zig").fit(font, label, size, box.width - inset - 4);
+    text(font, label, box.x + inset, middleY(box, actual), actual, colors.ink);
 }
 
 pub fn toggleButton(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, on: bool, size: f32) void {
@@ -358,8 +360,10 @@ pub fn choiceForward(box: rl.Rectangle, mouse: rl.Vector2) bool {
 pub const RowText = struct { label_x: f32, label_size: f32, value_inset: f32, value_y: f32 };
 
 pub fn rowText(font: rl.Font, row: rl.Rectangle, label: [:0]const u8, value: [:0]const u8, style: RowText) void {
-    text(font, label, row.x + style.label_x, row.y + 1, style.label_size, pen);
-    textRight(font, value, row, style.value_inset, row.y + style.value_y, Size.body, pen);
+    const room = row.width - style.label_x - style.value_inset - 6;
+    const scale = @min(1, room / @max(1, hud.width(font, label, style.label_size, 0) + hud.width(font, value, Size.body, 0)));
+    text(font, label, row.x + style.label_x, row.y + 1, style.label_size * scale, pen);
+    textRight(font, value, row, style.value_inset, row.y + style.value_y, Size.body * scale, pen);
 }
 
 pub const Range = struct {
@@ -455,18 +459,37 @@ pub const Scrollbar = struct {
         return @max(s.min_thumb, height * shown / total);
     }
 
+    pub const Drag = struct {
+        grab: ?f32 = null,
+
+        pub fn update(d: *Drag, mouse: rl.Vector2, menu: controls.MenuInput, track: rl.Rectangle, bar: f32, position: f32) ?f32 {
+            const travel = track.height - bar;
+            if (menu.mouse_pressed or (!menu.mouse_down and !menu.mouse_released)) d.grab = null;
+            if (travel <= 0) return null;
+            const y = mouse.y - track.y;
+            if (menu.clicked(mouse, track)) {
+                const offset = y - travel * position;
+                d.grab = if (offset >= 0 and offset <= bar) offset else bar / 2;
+            }
+            const grab = d.grab orelse return null;
+            if (!menu.mouse_down or menu.mouse_released) d.grab = null;
+            return std.math.clamp((y - grab) / travel, 0, 1);
+        }
+    };
+
     pub fn draw(s: Scrollbar, track: rl.Rectangle, thumb_height: f32, scrolled: f32, range: f32) void {
         rl.drawRectangleRec(track, s.track_color);
         hud.rect(track.x, track.y + (track.height - thumb_height) * scrolled / range, track.width, thumb_height, s.thumb_color);
     }
 };
 
-pub const list_bar = Scrollbar{ .width = 6, .min_thumb = 14, .track_color = forest, .thumb_color = chosen };
+pub const list_bar = Scrollbar{ .width = 10, .min_thumb = 20, .track_color = forest, .thumb_color = chosen };
 const prefix_seconds = 0.85;
 
 pub const ListFocus = struct {
     first: usize = 0,
     index: usize = 0,
+    drag: Scrollbar.Drag = .{},
     repeat: controls.Repeat = .{},
     prefix: world.Name = .{},
     timeout: f32 = 0,
@@ -492,7 +515,8 @@ pub const ListFocus = struct {
         } else if (step != 0) {
             f.reveal(if (step < 0) f.index -| 1 else @min(count - 1, f.index + 1), rows);
         } else {
-            f.first = if (nav.wheel > 0) f.first -| 1 else @min(count -| rows, f.first + 1);
+            const amount: usize = @intFromFloat(@max(1, @round(@abs(nav.wheel))));
+            f.first = if (nav.wheel > 0) f.first -| amount else @min(count -| rows, f.first + amount);
             f.index = std.math.clamp(f.index, f.first, @min(count, f.first + rows) - 1);
         }
         return true;
@@ -528,14 +552,23 @@ pub const ListFocus = struct {
         return null;
     }
 
-    pub fn clickBar(f: *ListFocus, mouse: rl.Vector2, first: rl.Rectangle, last: rl.Rectangle, count: usize, rows: usize) bool {
-        if (count <= rows) return false;
+    pub fn updateBar(f: *ListFocus, mouse: rl.Vector2, menu: controls.MenuInput, first: rl.Rectangle, last: rl.Rectangle, count: usize, rows: usize) bool {
+        if (count <= rows) {
+            f.drag = .{};
+            return false;
+        }
         const track = barTrack(first, last);
-        if (!rl.checkCollisionPointRec(mouse, track)) return false;
-        const t = (mouse.y - first.y) / track.height;
-        const index: usize = @intFromFloat(t * @as(f32, @floatFromInt(count)));
-        f.index = @min(count - 1, index);
-        f.first = @min(count - rows, f.index -| (rows / 2));
+        const thumb = list_bar.thumb(track.height, @floatFromInt(rows), @floatFromInt(count));
+        const range: f32 = @floatFromInt(count - rows);
+        const position = @as(f32, @floatFromInt(f.first)) / range;
+        const t = f.drag.update(mouse, menu, track, thumb, position) orelse return false;
+        if (menu.mouse_pressed) {
+            const y = mouse.y - track.y;
+            const top = position * (track.height - thumb);
+            if (y < top or y > top + thumb) f.index = @intFromFloat(y / track.height * @as(f32, @floatFromInt(count)));
+        }
+        f.first = @intFromFloat(@round(t * range));
+        f.index = std.math.clamp(f.index, f.first, f.first + rows - 1);
         f.prefix = .{};
         return true;
     }

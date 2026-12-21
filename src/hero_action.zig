@@ -132,7 +132,7 @@ pub const charged_shot = BowShot{
 pub const Input = struct {
     move: V = zero,
     aim: V = zero,
-    combat_press: ?struct { direction: V, moving_roll: bool } = null,
+    combat_press: ?Direction = null,
     toggle_lock: bool = false,
     switch_part: bool = false,
     cycle_target: i8 = 0,
@@ -148,6 +148,7 @@ pub const Input = struct {
     guard: bool = false,
     parry: bool = false,
     guard_pressed: bool = false,
+    guard_aim_from_move: bool = false,
     guard_release_aim: ?V = null,
     drink_flask: bool = false,
     cycle_flask: bool = false,
@@ -174,12 +175,33 @@ pub const Input = struct {
         return input.roll and lengthXZ(input.move) > 0.1;
     }
 
+    pub fn reverseMovement(input: *Input) void {
+        input.move = input.move.negate();
+        if (input.guard_aim_from_move) input.aim = input.aim.negate();
+        if (input.combat_press) |*press| {
+            if (press.from_move) press.direction = press.direction.negate();
+        }
+    }
+
+    const Direction = struct { direction: V, moving_roll: bool, from_move: bool };
+
+    pub fn bufferedPress(input: Input, facing: V, roll: bool) Direction {
+        const move = roll or !input.hasAim();
+        const direction = calc.directionOrFacing(if (move) input.move else input.aim, zero);
+        const fallback = direction.x == 0 and direction.z == 0;
+        return .{ .direction = if (fallback) facing else direction, .moving_roll = roll, .from_move = move and !fallback };
+    }
+
+    fn hasAim(input: Input) bool {
+        return lengthXZ(input.aim) > 0.12;
+    }
+
     pub fn combatDirection(input: Input) V {
         return if (input.movingRoll()) input.move else input.facingDirection();
     }
 
     pub fn facingDirection(input: Input) V {
-        return if (lengthXZ(input.aim) > 0.12) input.aim else input.move;
+        return if (input.hasAim()) input.aim else input.move;
     }
 
     pub const Field = std.meta.FieldEnum(Input);
@@ -212,6 +234,18 @@ pub const Action = enum {
     roll,
     drink,
     stagger,
+
+    pub fn forAttack(attack: Weapon.Attack, heavy: bool) Action {
+        return switch (attack.kind) {
+            .melee => if (heavy) .heavy else .swing,
+            .bow => if (heavy) .charged_shot else .quick_shot,
+            .spell => .cast,
+        };
+    }
+
+    pub fn weight(a: Action, item: Weapon) ?Weight {
+        return strikeWeight(item, a) orelse if (a.shot()) |profile| profile.weight else null;
+    }
 
     pub fn strike(a: Action) ?Weight {
         return switch (a) {

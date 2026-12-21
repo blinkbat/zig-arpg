@@ -122,11 +122,14 @@ pub const Batch = struct {
     vertices: []Vertex = &.{},
     items: []Item = &.{},
     array: ?paper.VertexArray = null,
+    max_sway: f32 = 0,
 
     pub fn take(vertices: *std.ArrayListUnmanaged(Vertex), items: *std.ArrayListUnmanaged(Item)) !Batch {
         const owned = try vertices.toOwnedSlice(gpa);
         errdefer gpa.free(owned);
-        return .{ .vertices = owned, .items = try items.toOwnedSlice(gpa) };
+        var max_sway: f32 = 0;
+        for (items.items) |*item| max_sway = @max(max_sway, item.sway);
+        return .{ .vertices = owned, .items = try items.toOwnedSlice(gpa), .max_sway = max_sway };
     }
 
     // Items are built back to back from the start of the buffer.
@@ -361,6 +364,10 @@ pub const Mesh = struct {
                 if (old.x != new.x or old.z != new.z) return false;
                 continue;
             }
+            if (kind == null and old.kind == .ladder) {
+                if (!old.sameExceptTailoring(new)) return false;
+                continue;
+            }
             if (!std.meta.eql(old.*, new.*)) return false;
             if (kind != null) {
                 const old_coords: [2]f32 = .{ old.x, old.z };
@@ -570,6 +577,7 @@ const BatchKind = enum {
 };
 const batch_kinds = std.enums.values(BatchKind);
 const batch_recipes = blk: {
+    @setEvalBranchQuota(2_000);
     var batches = std.EnumArray(BatchKind, std.EnumSet(gen.Kind)).initFill(.initEmpty());
     for (std.enums.values(world_file.Kind)) |kind| {
         const batch = batchOf(kind) orelse continue;
@@ -637,6 +645,23 @@ test "a playable map rebuild keeps the equivalent world bake" {
     try std.testing.expect(mesh.canReuseWorldBake(&next));
     mesh.adoptTerrain(&w);
     try std.testing.expect(!mesh.canReuseWorldBake(&next));
+}
+
+test "repainting a ladder before moving grass only replaces the grass batch" {
+    var w = World{};
+    defer w.deinit();
+    const ladder = try w.add(.{ .kind = .ladder, .x = 3, .z = 0 });
+    const grass = try w.add(.{ .kind = .grass, .x = 1, .z = 0 });
+    var before = try Mesh.snapshot(&w, .{}, &.{});
+    defer before.deinit();
+    var after = try Mesh.snapshot(&w, .{}, &.{});
+    defer after.deinit();
+    const p = after.world.get(ladder).?;
+    p.tailoring.at(.ladder_wood).set.insert(.red);
+    after.world.get(grass).?.x += 1;
+    try std.testing.expectEqual(BatchSet.initOne(.grass), before.changedBatches(&after));
+    p.x += 1;
+    try std.testing.expectEqual(BatchSet.initFull(), before.changedBatches(&after));
 }
 
 test "moving a cliff attachment can invalidate every scenery footing" {

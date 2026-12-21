@@ -28,8 +28,12 @@ pub fn rainCloseUp(target: sim.V) rl.Camera3D {
 pub const harness_ticks = sim.ticksOf(5);
 
 pub fn waitFor(g: *sim.Game, area: *arena.Arena, context: anytype, comptime done: anytype, comptime timeout: anytype) @TypeOf(timeout)!void {
+    return waitForTicks(g, area, harness_ticks, context, done, timeout);
+}
+
+pub fn waitForTicks(g: *sim.Game, area: *arena.Arena, ticks: usize, context: anytype, comptime done: anytype, comptime timeout: anytype) @TypeOf(timeout)!void {
     if (done(context, g)) return;
-    for (0..harness_ticks) |_| {
+    for (0..ticks) |_| {
         g.update(.{}, area);
         if (done(context, g)) return;
     }

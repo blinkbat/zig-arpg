@@ -214,10 +214,8 @@ const well_top = C.init(13, 11, 9, 255);
 const well_bottom = C.init(6, 5, 4, 255);
 const well_alpha = [2]f32{ 68, 148 };
 const outline_alpha = [2]f32{ 80, 150 };
-const rim_empty = C.init(124, 115, 98, 122);
-const rim_held = C.init(180, 168, 140, 240);
+const rim_alpha = [2]f32{ 122, 240 };
 const candle = C.init(255, 176, 90, 16);
-const jewel_radius: f32 = 2.4;
 
 fn between(range: [2]f32, k: f32) u8 {
     return @intFromFloat(std.math.lerp(range[0], range[1], std.math.clamp(k, 0, 1)));
@@ -228,17 +226,13 @@ pub fn slot(bounds: R, held: f32) void {
     const y = @round(bounds.y);
     const w = @round(bounds.width);
     const h = @round(bounds.height);
-    rl.drawRectangleRec(R.init(x - 1, y - 1, w + 2, h + 2), C.init(0, 0, 0, between(outline_alpha, held)));
+    rl.drawRectangleRec(bounds, withAlpha(well_top, between(outline_alpha, held)));
     const well = between(well_alpha, held);
     rl.drawRectangleGradientV(@intFromFloat(x), @intFromFloat(y), @intFromFloat(w), @intFromFloat(h), withAlpha(well_top, well), withAlpha(well_bottom, well));
     const lip = @min(@floor(h / 5), 9);
     rl.drawRectangleGradientV(@intFromFloat(x + 1), @intFromFloat(y + 1), @intFromFloat(w - 2), @intFromFloat(lip), C.init(0, 0, 0, 130), C.init(0, 0, 0, 0));
-    rl.drawRectangleRec(R.init(x + 2, y + h - 2, w - 4, 1), withAlpha(bronze, 56));
     if (held > 0) rl.drawCircleGradient(@intFromFloat(x + w / 2), @intFromFloat(y + h / 2), @min(w, h) * 0.55, faded(candle, held), faded(candle, 0));
-    rl.drawRectangleLinesEx(R.init(x, y, w, h), 1, rl.colorLerp(rim_empty, rim_held, std.math.clamp(held, 0, 1)));
-    if (held > 0) for ([_]V{ V.init(x, y), V.init(x + w, y), V.init(x, y + h), V.init(x + w, y + h) }) |corner| {
-        rl.drawPoly(corner, 4, jewel_radius, 0, faded(bronze, held * 220.0 / 255.0));
-    };
+    panelBorder(bounds, between(rim_alpha, held));
 }
 
 pub fn tallyShelf(bounds: R, opacity: f32) void {

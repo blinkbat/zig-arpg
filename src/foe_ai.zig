@@ -5,6 +5,9 @@ const combat = @import("combat.zig");
 const fx = @import("fx.zig");
 const foes = @import("foe.zig");
 const bloat_model = @import("bloat.zig");
+const sporeling = @import("sporeling.zig");
+const imp = @import("fire_imp.zig");
+const warrior = @import("skeleton_warrior.zig");
 const golem_model = @import("golem.zig");
 const slime_model = @import("slime.zig");
 const time = @import("sim_time.zig");
@@ -65,7 +68,6 @@ pub const pib_trip_stun: f32 = 0.25;
 
 pub const aggro_range: f32 = 4.85;
 const asleep_range_scale: f32 = 0.32;
-const spitter_aggro_margin: f32 = 0.5;
 pub const leash_radius: f32 = 18;
 pub const leash_grace: f32 = 2;
 pub const return_timeout: f32 = 20;
@@ -200,7 +202,7 @@ pub fn acquireTarget(f: *Foe, hero: V, distance: f32, outside: bool, asleep: boo
     if ((f.state == .idle and !outside) or
         (f.return_left > 0 and (f.state == .returning or f.state == .chase)))
     {
-        const range = if (f.kind == .spine_spitter) spine_blow.trigger + spitter_aggro_margin else aggro_range;
+        const range = f.tune().aggro;
         const spotted = distance < if (asleep) range * asleep_range_scale else range;
         const sees_hero = spotted and
             (if (f.tune().sac) clearTorso(f.pos, hero, area) else area.sight().sightCoverage(f.pos, hero) > 0);
@@ -221,9 +223,13 @@ pub fn pursuitGoal(f: *Foe, hero: V) ?V {
     if (returning) {
         countDown(&f.return_left);
         const arrived = distXZ(f.pos, goal) < 0.6 and (f.tune().sac or sameLevel(f.pos, goal));
-        if (arrived and f.kind == .great_twinned_toad and f.stride > 0 and f.return_left > 0) return goal;
+        const hopper = f.tune().hop_strides;
+        if (arrived and hopper and f.stride > 0 and f.return_left > 0) return goal;
         if (arrived or f.return_left == 0) {
-            if (f.kind == .great_twinned_toad) f.stride = 0;
+            if (hopper) {
+                f.stride = 0;
+                f.hop_height = 0;
+            }
             if (!arrived) f.home = if (f.tune().sac) v(f.pos.x, f.home.y, f.pos.z) else f.pos;
             f.restartPursuit(.idle);
             return null;
@@ -232,10 +238,74 @@ pub fn pursuitGoal(f: *Foe, hero: V) ?V {
     return goal;
 }
 
+pub fn sporelingStep(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
+    if (f.stride == 0) {
+        const distance = distXZ(f.pos, goal);
+        const chasing = f.state == .chase;
+        f.face = faceToward(f.pos, goal, f.face);
+        if (chasing and distance <= f.blowFor(sporeling.Move, .leap).trigger and sameLevel(f.pos, goal) and clearTorso(f.pos, goal, area)) {
+            const close = distance <= f.blowFor(sporeling.Move, .bonk).trigger;
+            if (close and f.ready(sporeling.Move, .bonk)) return f.windUpMove(sporeling.Move, .bonk);
+            if (f.ready(sporeling.Move, .leap)) {
+                f.leap_distance = @max(0.8, distance);
+                return f.windUpMove(sporeling.Move, .leap);
+            }
+            if (close) return;
+        }
+        const target = if (f.state == .idle) goal else area.pursuitTarget(f.pos, goal, false, &f.pursuit);
+        f.face = faceToward(f.pos, target, f.face);
+        f.leap_distance = @min(sporeling.hop_reach, distXZ(f.pos, target));
+    }
+    const before = calc.ramp(f.stride - sporeling.coil, 0, sporeling.hop_flight);
+    f.stride += tick;
+    const t = calc.ramp(f.stride - sporeling.coil, 0, sporeling.hop_flight);
+    f.hop_height = @max(0, sporeling.hop_apex * calc.arch(t));
+    if (t > before) {
+        const next = area.moveAlong(f.pos, f.face, f.leap_distance * (t - before));
+        if (f.state != .idle or (@abs(area.walkingHeight(next) - f.home.y) <= arena.touch_eps and distXZ(next, f.home) <= Wander.radius)) f.pos = next;
+        if (t == 1) effects.burst(.dust, f.pos, f.face, 4, 0.32);
+    }
+    if (f.stride >= sporeling.hop_time) {
+        f.stride = 0;
+        f.wander.goal = null;
+    }
+}
+
+pub fn fling(f: *Foe, area: *arena.Arena, random: std.Random, effects: *fx.Effects) bool {
+    const before = f.timer;
+    countDown(&f.timer);
+    if (f.timer >= sporeling.flight) {
+        if (f.timer < sporeling.flight + 0.3 * sporeling.gather and effects.random().float(f32) < 9 * tick)
+            effects.burst(.violet_spore, f.pos, f.face, 1, 0.24);
+        return false;
+    }
+    const b = f.attack();
+    if (before >= sporeling.flight and random.float(f32) < 0.28) {
+        f.state = .fallen;
+        f.timer = sporeling.trip_time;
+        f.wait(sporeling.Move, .leap).* = sporeling.trip_time + b.cooldown * 0.55 * calc.between(random, 0.9, 1.2);
+        return false;
+    }
+    const step = (@min(before, sporeling.flight) - f.timer) / sporeling.flight;
+    f.pos = area.moveAlong(f.pos, f.face, f.leap_distance * step);
+    f.hop_height = sporeling.leapHeight(f.timer);
+    if (f.timer > 0) {
+        if (effects.random().float(f32) < 26 * tick) effects.burst(.violet_spore, f.pos.add(v(0, f.hop_height, 0)), f.face, 1, 0.24);
+        return false;
+    }
+    f.pos = area.walkingPoint(f.pos);
+    f.fall = 0;
+    f.finishWindup();
+    f.wait(sporeling.Move, .leap).* = b.cooldown * calc.pick(random, sporeling.cooldown_scale) - b.tell;
+    effects.burst(.violet_spore, f.pos, v(0, 0, 0), 24, 1.6);
+    if (!fx.splashAt(effects, f.pos, area, 14, 1)) effects.burst(.dust, f.pos, f.face, 14, 0.66);
+    return true;
+}
+
 pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena, random: std.Random, effects: *fx.Effects, clock: f32) void {
     const t = f.tune();
-    const crawling = f.kind == .spine_spitter;
-    if (!crawling) f.face = faceToward(f.pos, goal, f.face);
+    const facing = faceToward(f.pos, goal, f.face);
+    if (t.turn_rate == null) f.face = facing;
     const level = f.state != .returning and sameLevel(f.pos, hero);
     const lunge = if (t.dash) |dash| level and f.dash_cooldown == 0 and distance >= dash.min_range and distance <= dash.max_range else false;
     if (lunge and clearTorso(f.pos, hero, area)) {
@@ -244,14 +314,15 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
         f.timer = dash.tell;
         f.dash_cooldown = dash.cooldown;
         if (dash.finish == .follow_up) f.blow = dash.finish.follow_up;
-    } else if (if (level and !lunge) chooseBlow(f, hero, distance, area, random) else null) |i| {
+    } else if (if (level and !lunge and (!t.squares_up or dot(f.face, facing) > 0.96)) chooseBlow(f, hero, distance, area, random) else null) |i| {
+        if (t.squares_up) f.face = turnToward(f.face, facing, t.turn_rate.? * tick);
         f.windUp(i);
         if (f.attack().zone == .spine) aimSpine(f, hero, clock);
     } else {
         const target = area.pursuitTarget(f.pos, goal, t.ladders, &f.pursuit);
         const heading = faceToward(f.pos, target, f.face);
-        f.face = if (crawling) turnToward(f.face, heading, spitter_turn_rate * tick) else heading;
-        const pace = if (crawling) calc.ease(dot(f.face, heading), 0.50, 0.98) else if (t.hops) f.hopDrive() else 1;
+        f.face = if (t.turn_rate) |rate| turnToward(f.face, heading, rate * tick) else heading;
+        const pace = if (t.turn_rate != null) calc.ease(dot(f.face, heading), 0.50, 0.98) else if (t.hops) f.hopDrive() else 1;
         const before = f.pos;
         f.pos = area.moveAlong(f.pos, heading, @min(t.speed * pace * tick, distXZ(f.pos, target)));
         const traveled = distXZ(before, f.pos);
@@ -261,7 +332,7 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
             f.drip_distance = calc.between(effects.random(), 0.78, 1.43);
         }
         if (t.ladders and f.fall == 0) f.climb = area.ladderStart(f.pos, f.face);
-        f.stride += t.cadence * (if (crawling) traveled / t.speed else tick);
+        f.stride += t.cadence * (if (t.stride_by_travel) traveled / t.speed else tick);
     }
 }
 
@@ -315,7 +386,7 @@ pub fn advanceWindup(f: *Foe, hero: V, before: f32, clock: f32, area: *arena.Are
     const golem = f.golemBlow();
     if (f.attack().zone == .spine and before < foes.spine_aim_lock) aimSpine(f, hero, clock);
     if (golem) |blow| {
-        if (golemFlight(blow, before) == 0) f.face = turnToward(f.face, faceToward(f.pos, hero, f.face), 2.8 * tick);
+        if (golemFlight(blow, before) == 0) f.turnTo(hero, 2.8);
     }
     f.timer -= tick;
     if (golem) |blow| {
@@ -325,10 +396,18 @@ pub fn advanceWindup(f: *Foe, hero: V, before: f32, clock: f32, area: *arena.Are
 }
 
 fn aimSpine(f: *Foe, hero: V, clock: f32) void {
-    f.face = turnToward(f.face, faceToward(f.pos, hero, f.face), spitter_turn_rate * tick);
+    f.turnTo(hero, spitter_turn_rate);
     const muzzle = f.spitterPose(clock).releaseMuzzle();
     const distance = dot(f.face, hero.subtract(muzzle));
     f.spine_pitch = std.math.atan2(hero.y + combat.torso_y - muzzle.y, @max(0.3, distance));
+}
+
+fn blowAvailable(f: *const Foe, index: u8, distance: f32, area: *arena.Arena) bool {
+    return switch (f.family()) {
+        .skeleton_warrior => warrior.available(f, foes.blowOf(warrior.Move, index), distance),
+        .fire_imp => imp.available(f, foes.blowOf(imp.Move, index), distance, area),
+        else => true,
+    };
 }
 
 fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random: std.Random) ?u8 {
@@ -341,6 +420,7 @@ fn chooseBlow(f: *const Foe, hero: V, distance: f32, area: *arena.Arena, random:
     var count: usize = 0;
     for (t.blows, f.recharge[0..t.blows.len], 0..) |b, wait, i| {
         if (i == follow_up or distance > b.trigger or distance < b.near or wait > 0) continue;
+        if (!blowAvailable(f, @intCast(i), distance, area)) continue;
         ready[count] = @intCast(i);
         count += 1;
     }

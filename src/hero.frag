@@ -8,11 +8,18 @@ uniform sampler2D texture0;
 uniform vec3 keyLight;
 uniform vec3 lanternPos;
 uniform bool lanternEnabled;
+uniform float heldFireScale;
 uniform bool portraitMode;
 uniform vec3 portraitLighting;
 out vec4 finalColor;
-const float previewLampReach = 0.48, previewLampPower = 0.24;
 void main() {
+    if (flamePass) {
+        finalColor = flameColor(paperUV, pigment);
+        finalColor.a *= opacity;
+        return;
+    }
+    float previewLampReach = heldFireScale > 0.0 ? 1.12 * heldFireScale : 0.48;
+    float previewLampPower = heldFireScale > 0.0 ? 1.53 * fireFlicker(lanternPos) : 0.24;
     vec3 normal = normalize(cross(dFdx(surface), dFdy(surface)));
     float diffuse = dot(normal, keyLight);
     float shade = 0.88 + 0.16 * diffuse;

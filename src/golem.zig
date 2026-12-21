@@ -411,7 +411,7 @@ pub fn of(foe: foes.Foe, time: f32) Pose {
             const strike = calc.plunge(t, hold);
             var impact = mix(set, end, strike);
             const flight = foes.golemFlight(blow, t);
-            impact.hop = blow.move().hop * 4 * flight * (1 - flight);
+            impact.hop = blow.move().hop * calc.parabola(flight);
             if (blow == .sweep and cock == 1) impact.aim(sweepTarget(impact, sweepAngle(foe.return_sweep, strike)));
             impact.grit = cock;
             break :blk impact;
@@ -1010,11 +1010,15 @@ fn pillarShape(pose: Pose) Pillar {
 
 const slam_margin: f32 = 0.12;
 
+fn segmentRadius(arm: *const Pillar, i: usize) f32 {
+    return scale * @max(arm.radii[i - 1], arm.radii[i]) * 1.1;
+}
+
 fn armTouches(pose: Pose, arm: Pillar, target: V, target_radius: f32, margin: f32) bool {
     var previous = pose.world(arm.points[0]);
     for (arm.points[1..], 1..) |point, i| {
         const at = pose.world(point);
-        const radius = target_radius + margin + scale * @max(arm.radii[i - 1], arm.radii[i]) * 1.1;
+        const radius = target_radius + margin + segmentRadius(&arm, i);
         if (calc.segmentReachesXZ(previous, at, target, radius)) return true;
         previous = at;
     }
@@ -1024,6 +1028,17 @@ fn armTouches(pose: Pose, arm: Pillar, target: V, target_radius: f32, margin: f3
 pub const SlamImpact = struct {
     pose: Pose,
     arm: Pillar,
+
+    pub fn reachFrom(impact: *const SlamImpact, origin: V) f32 {
+        var reach = calc.distXZ(origin, impact.pose.worldFist()) + fist_radius;
+        var previous = calc.distXZ(origin, impact.pose.world(impact.arm.points[0]));
+        for (impact.arm.points[1..], 1..) |point, i| {
+            const distance = calc.distXZ(origin, impact.pose.world(point));
+            reach = @max(reach, @max(previous, distance) + segmentRadius(&impact.arm, i));
+            previous = distance;
+        }
+        return reach + slam_margin;
+    }
 
     pub fn touches(impact: *const SlamImpact, target: V, radius: f32) bool {
         return armTouches(impact.pose, impact.arm, target, radius, slam_margin);
@@ -1058,8 +1073,8 @@ pub fn sweepContact(foe: foes.Foe, from: f32, time: f32, target: V) bool {
     var first: V = undefined;
     var last: V = undefined;
     var k: f32 = 0;
+    var at = foe;
     while (k <= steps) : (k += 1) {
-        var at = foe;
         at.setWindupProgress(std.math.lerp(lo, to, k / steps));
         const pose = of(at, time);
         if (armTouches(pose, pillarShape(pose), target, arena.actor_radius, 0)) return true;
@@ -1359,9 +1374,8 @@ test "a slam on a landed bridge raises its dust from the deck" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     area.fellBridge(0);
     _ = area.advanceBridges(arena.bridge.fall_time);
     const span = &area.loaded_layout.bridges.slice()[0];

@@ -118,8 +118,13 @@ pub const Loadout = struct {
     }
 
     pub fn cycle(l: *Loadout, hand: Hand) void {
-        const next = l.slot(hand) +% 1;
-        if (l.item(hand, next) != .empty) l.select(hand, next);
+        const current = l.slot(hand);
+        const next = current +% 1;
+        if (l.item(hand, next) != .empty) {
+            l.select(hand, next);
+        } else if (l.item(hand, current).twoHanded() and l.wielded(hand) == null) {
+            l.select(hand, current);
+        }
     }
 
     pub fn select(l: *Loadout, hand: Hand, i: Slot) void {
@@ -426,6 +431,16 @@ test "hand slots cycle separately and two-handed gear puts the other item away" 
     l.cycle(.left);
     try std.testing.expectEqual(Item.sword, l.wielded(.right).?);
     try std.testing.expectEqual(Item.buckler, l.wielded(.left).?);
+}
+
+test "switching hands can draw a stowed two-handed weapon with no spare" {
+    var l = Loadout{ .right = .{ .bow, .empty }, .left = .{ .empty, .staff }, .left_slot = 1 };
+    l.cycle(.left);
+    try std.testing.expectEqual(@as(?Item, .staff), l.wielded(.left));
+    try std.testing.expect(l.wielded(.right) == null);
+    l.cycle(.right);
+    try std.testing.expectEqual(@as(?Item, .bow), l.wielded(.right));
+    try std.testing.expect(l.wielded(.left) == null);
 }
 
 test "level prices ease in and grow through the last available point" {

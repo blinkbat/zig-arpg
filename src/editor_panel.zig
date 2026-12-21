@@ -6,6 +6,7 @@ const arena = @import("arena.zig");
 const std = @import("std");
 const foes = @import("foe_kind.zig");
 const rl = @import("raylib");
+const render_target = @import("render_target.zig");
 const hud = @import("hud.zig");
 const world = @import("world.zig");
 const map_files = @import("map_files.zig");
@@ -56,6 +57,7 @@ const Dimension = enum {
 
 const Setting = union(enum) {
     floor: Dimension,
+    sky: world.Skybox.Channel,
     level,
     brush,
     water: WaterControl,
@@ -63,6 +65,15 @@ const Setting = union(enum) {
     fn label(s: Setting) [:0]const u8 {
         return switch (s) {
             .floor => |d| d.label(),
+            .sky => |c| switch (c) {
+                .red => "Red",
+                .green => "Green",
+                .blue => "Blue",
+                .height => "Ceiling height",
+                .stalactites => "Stalactites",
+                .clouds => "Cloud cover",
+                .stars => "Star brightness",
+            },
             .level => "Ground level",
             .brush => "Brush radius",
             .water => |c| c.label(),
@@ -72,6 +83,7 @@ const Setting = union(enum) {
     fn range(s: Setting) ui.Range {
         return switch (s) {
             .floor => |d| d.range(),
+            .sky => |c| .{ .lo = c.limits()[0], .hi = c.limits()[1], .step = if (c == .height) 0.25 else 1 },
             .level => .{ .lo = terrain.min_level, .hi = terrain.max_level, .step = 1 },
             .brush => .{ .lo = terrain.cell / 2, .hi = 24, .step = terrain.cell / 2 },
             .water => |c| range: {
@@ -121,6 +133,13 @@ const Gauge = union(enum) {
         return switch (g) {
             .setting => |s| switch (s) {
                 .floor => "Resize around the map center. Keep all objects, area borders and the hero start inside.",
+                .sky => |c| switch (c) {
+                    .red, .green, .blue => "Tint this map’s skybox and its reflection. Set each color to 100% for the original colors.",
+                    .height => "Height above the highest terrace.",
+                    .stalactites => "How often clusters hang from the ceiling. Set to zero for bare rock.",
+                    .clouds => "Adjust the clouds without changing the weather.",
+                    .stars => "Adjust the stars at night.",
+                },
                 .level => "Paint this height across the stroke. Cutting a pond rim can drain the pond.",
                 .brush => null,
                 .water => |control| switch (control) {
@@ -193,6 +212,7 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
         .cover => "Paint terrain",
         .start => "Hero start",
         .floor => "Floor dimensions",
+        .skybox => "Skybox",
         .ground => "Sculpt height",
         .eraser => "Eraser",
         .water => |kind| switch (kind) {
@@ -246,6 +266,10 @@ pub const Entry = struct {
         return entry.armed != .none and std.meta.eql(entry.armed, armed);
     }
 
+    fn preview(entry: Entry) bool {
+        return entry.model == .crystalline_bud;
+    }
+
     fn text(entry: Entry) [:0]const u8 {
         return entry.title orelse armedLabel(entry.armed) orelse entry.model.name();
     }
@@ -256,9 +280,13 @@ pub const Entry = struct {
 
     fn tip(entry: Entry) ?[]const u8 {
         return switch (entry.armed) {
-            .none => if (entry.model == .crystalline_bud) "Edit the shared appearance of Crystalline Buds that grow when the hero dies." else null,
+            .none => switch (entry.model) {
+                .crystalline_bud => "Edit the shared appearance of Crystalline Buds that grow when the hero dies.",
+                else => null,
+            },
             .start => "Move the starting point for this map. The arrow shows which way the hero will face.",
             .floor => "Resize the floor around its center. A smaller floor can drain ponds at the new edge.",
+            .skybox => "Choose the sky or cavern ceiling for this map. Preview it as it appears at a crystal.",
             .ground => "Paint a ground level. Cutting through the rim of a pond drains it.",
             .cover => "Paint a material and its edge style. Underwater strokes change the pond bed.",
             .eraser => "Clear paint, borders, shallows and loose scenery. Keep ground height, deep water, structures, units and interactive objects.",
@@ -271,6 +299,9 @@ pub const Entry = struct {
                 .slime => "Lunges, spreads poison and can split into smaller slimes.",
                 .regal_slime => "Heals itself and nearby slimes.",
                 .bloat => "Floats above the ground and leaves clouds of poisonous gas.",
+                .sporeling => "Hops and lands in a cloud of confusing spores.",
+                .skeleton_warrior => "Carries a double axe and a battered shield.",
+                .fire_imp => "Slashes with its claws, breathes fire and throws bouncing fireballs.",
                 .golem => "A heavy melee fighter with wide sweeps and a rushing punch.",
                 .spine_spitter => "Fires spines at range and leaves a trail of mucus.",
                 .twinned_centipede => "Burrows and erupts from the ground. Its bites can cause bleeding.",
@@ -353,7 +384,10 @@ fn paintButton(view: hud.View, top: f32, i: usize) rl.Rectangle {
 }
 
 fn coverButton(view: hud.View, cover: Cover) rl.Rectangle {
-    return paintButton(view, cover_grid_y, @intCast(@intFromEnum(cover)));
+    const index: usize = @intCast(@intFromEnum(cover));
+    var box = paintButton(view, cover_grid_y, index);
+    if (index % paint_columns == 0 and index + 1 == std.enums.values(Cover).len) box.width = ui.inspector_w;
+    return box;
 }
 
 fn previewTileButton(view: hud.View) rl.Rectangle {
@@ -445,6 +479,7 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .nested(.standing_torch),
     .nested(.wall_torch),
     .{ .armed = .floor, .model = .floor },
+    .{ .armed = .skybox, .model = .floor },
     .{ .armed = .{ .cover = .base }, .model = .floor },
     .{ .armed = .eraser, .model = .floor, .indent = true },
     .{ .armed = .ground, .model = .floor, .indent = true },
@@ -470,18 +505,22 @@ test "each rail menu fits above the group controls and file buttons" {
     const view = ui.view(hud.View.reference);
     for ([_]bool{ false, true }) |multi| {
         for (std.enums.values(Group)) |g| {
-            const layout = PaletteLayout.init(view, g, multi);
-            var below: f32 = palette_top;
-            for (palette, 0..) |entry, i| {
-                const box = layout.row(i) orelse {
-                    try std.testing.expect(entry.group() != g);
-                    continue;
-                };
-                try std.testing.expectEqual(below, box.y);
-                below = box.y + box.height + ui.tab_gap;
+            var layout = PaletteLayout.init(view, g, multi);
+            var reached = std.StaticBitSet(palette.len).initEmpty();
+            for (0..(layout.count -| layout.rows) + 1) |first| {
+                layout.first = first;
+                var below: f32 = palette_top;
+                for (palette, 0..) |entry, i| {
+                    const box = layout.row(i) orelse continue;
+                    try std.testing.expectEqual(g, entry.group());
+                    try std.testing.expectEqual(below, box.y);
+                    try std.testing.expect(box.height >= Size.small + 8);
+                    below = box.y + box.height + ui.tab_gap;
+                    reached.set(i);
+                }
+                try std.testing.expect(below <= layout.bottom);
             }
-            try std.testing.expect(below <= (if (multi) groupHeadingY(view) else fileButton(view, .new).y));
-            try std.testing.expect(layout.pitch >= 20);
+            for (palette, 0..) |entry, i| try std.testing.expectEqual(entry.group() == g, reached.isSet(i));
             try std.testing.expectEqual(g, firstOf(g).group());
         }
     }
@@ -492,6 +531,42 @@ test "each rail menu fits above the group controls and file buttons" {
         const button_rect = fileButton(view, action);
         try std.testing.expect(button_rect.x >= edge and button_rect.width > 0);
         edge = button_rect.x + button_rect.width;
+    }
+}
+
+test "crowded palettes scroll over the list and dispatch the last visible tool" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    var draft = wardrobe.Looks{};
+    for ([_]rl.Vector2{ @import("menu.zig").min_window, hud.View.reference, v2(1920, 1080) }) |size| {
+        var panel = Panel{};
+        defer panel.deinit();
+        var look = editor_look.Look{};
+        look.selectModel(.tree);
+        e.arm(.{ .kind = .tree });
+        const view = ui.view(size);
+        const top = panel.railLayout(&e, &look, view);
+        try std.testing.expect(top.count > top.rows);
+        const index = for (palette, 0..) |entry, i| {
+            if (std.meta.eql(entry.armed, editor.Armed{ .kind = .wall_torch })) break i;
+        } else unreachable;
+        try std.testing.expect(top.row(index) == null);
+        const over = inside(view, railItem(0));
+        try std.testing.expect(panel.overUi(view, over));
+        _ = try panel.update(&e, &look, &draft, .{ .pointer = inside(view, fileButton(view, .save)), .wheel = -40 }, size, 0, area);
+        try std.testing.expectEqual(0, panel.palette_focus.first);
+        _ = try panel.update(&e, &look, &draft, .{ .pointer = over, .wheel = -40 }, size, 0, area);
+        const bottom = panel.railLayout(&e, &look, view);
+        try std.testing.expectEqual(top.count - top.rows, bottom.first);
+        try std.testing.expectEqual(Kind.tree, e.armed.kind);
+        const box = bottom.row(index).?;
+        try std.testing.expect(box.y + box.height < fileButton(view, .new).y);
+        _ = try panel.update(&e, &look, &draft, .{ .pointer = inside(view, box), .menu = .{ .mouse_pressed = true } }, size, 0, area);
+        try std.testing.expectEqual(Kind.wall_torch, e.armed.kind);
+        _ = try panel.update(&e, &look, &draft, .{ .pointer = over, .wheel = 40 }, size, 0, area);
+        try std.testing.expectEqual(0, panel.palette_focus.first);
     }
 }
 
@@ -529,7 +604,10 @@ fn railTab(i: usize) rl.Rectangle {
 
 const PaletteLayout = struct {
     group: Group,
-    pitch: f32,
+    bottom: f32,
+    rows: usize,
+    count: usize,
+    first: usize = 0,
 
     fn init(view: hud.View, group: Group, multi: bool) PaletteLayout {
         const counts = comptime blk: {
@@ -539,34 +617,53 @@ const PaletteLayout = struct {
             break :blk by_group;
         };
         const bottom = if (multi) groupHeadingY(view) else fileButton(view, .new).y;
-        const count: f32 = @floatFromInt(counts.get(group));
-        return .{ .group = group, .pitch = @min(palette_pitch, @floor((bottom - palette_top - 6) / count)) };
+        return .{
+            .group = group,
+            .bottom = bottom,
+            .rows = @intFromFloat((bottom - palette_top - 6) / palette_pitch),
+            .count = counts.get(group),
+        };
+    }
+
+    fn scroll(layout: *PaletteLayout, focus: *ListFocus, mouse: rl.Vector2, frame: controls.Frame) bool {
+        focus.first = focus.firstShown(layout.count, layout.rows);
+        if (layout.scrollableAt(mouse)) _ = focus.navigate(.{ .wheel = frame.wheel }, layout.count, layout.rows);
+        const grabbed = focus.updateBar(mouse, frame.menu, railTrack(), railItem(layout.rows - 1), layout.count, layout.rows);
+        layout.first = focus.first;
+        return grabbed;
+    }
+
+    fn scrollableAt(layout: PaletteLayout, mouse: rl.Vector2) bool {
+        return layout.count > layout.rows and mouse.x >= 0 and mouse.x < rail and mouse.y >= palette_top and mouse.y < layout.bottom;
+    }
+
+    fn drawBar(layout: PaletteLayout) void {
+        const focus = ListFocus{ .first = layout.first };
+        focus.drawBar(railTrack(), railItem(layout.rows - 1), layout.count, layout.rows);
     }
 
     fn row(layout: PaletteLayout, i: usize) ?rl.Rectangle {
         if (palette[i].group() != layout.group) return null;
         var index: usize = 0;
         for (palette[0..i]) |entry| index += @intFromBool(entry.group() == layout.group);
+        if (index < layout.first or index >= layout.first + layout.rows) return null;
         const indent: f32 = if (palette[i].indent) 15 else 0;
-        var box = ui.stack(ui.railRow(palette_top, layout.pitch - ui.tab_gap), layout.pitch, index);
+        var box = railItem(index - layout.first);
+        if (layout.count <= layout.rows) box.width = rail_w;
         box.x += indent;
         box.width -= indent;
         return box;
     }
 };
 
-fn favoriteRow(i: usize) rl.Rectangle {
-    var row = ui.stack(favoriteTrack(), palette_pitch, i);
+fn railItem(i: usize) rl.Rectangle {
+    var row = ui.stack(railTrack(), palette_pitch, i);
     row.width -= ui.list_bar.width + ui.tab_gap;
     return row;
 }
 
-fn favoriteTrack() rl.Rectangle {
+fn railTrack() rl.Rectangle {
     return ui.railRow(palette_top, palette_pitch - ui.tab_gap);
-}
-
-fn favoriteRows(view: hud.View) usize {
-    return @intFromFloat((groupHeadingY(view) - palette_top) / palette_pitch);
 }
 
 fn firstOf(group: Group) Entry {
@@ -652,6 +749,7 @@ const Unselected = struct {
 fn unselected(armed: editor.Armed) Unselected {
     return switch (armed) {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
+        .skybox => .{ .heading = "Skybox" },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
         .water => |kind| .{ .heading = armedLabel(armed).?, .hint = if (kind == .clear)
             .{ "Water settings apply", "to every map." }
@@ -677,6 +775,10 @@ fn tunesWater(armed: editor.Armed) bool {
 
 pub fn gaugesFor(e: *const editor.Editor) Gauges {
     const lead = e.lead() orelse {
+        if (e.armed == .skybox) {
+            const covered = e.map.skybox.covered(e.map.climate == .cave);
+            return settings(&.{ .{ .sky = .red }, .{ .sky = .green }, .{ .sky = .blue }, .{ .sky = if (covered) .height else .clouds }, .{ .sky = if (covered) .stalactites else .stars } });
+        }
         if (!tunesWater(e.armed)) return settings(unselected(e.armed).settings);
         var out = Gauges{};
         for (water_controls) |control| out.appendAssumeCapacity(.{ .setting = .{ .water = control } });
@@ -720,6 +822,31 @@ fn lightPreviewButton(view: hud.View, count: usize, night: bool) rl.Rectangle {
     return ui.cell(extraButton(view, 0, count), 5, 2, @intFromBool(night));
 }
 
+const SkyButton = enum {
+    auto,
+    open_sky,
+    cavern,
+    reset,
+
+    fn box(choice: SkyButton, view: hud.View, count: usize) rl.Rectangle {
+        return extraButton(view, @intFromEnum(choice), count);
+    }
+
+    fn mode(choice: SkyButton) ?world.Skybox.Mode {
+        return switch (choice) {
+            .reset => null,
+            inline else => |tag| @field(world.Skybox.Mode, @tagName(tag)),
+        };
+    }
+};
+
+fn skyPreviewButton(view: hud.View, count: usize, night: bool) rl.Rectangle {
+    const buttons = std.enums.values(SkyButton);
+    var row = buttons[buttons.len - 1].box(view, count);
+    row.y += row.height + 8;
+    return ui.cell(row, 5, 2, @intFromBool(night));
+}
+
 fn lightTintTrack(track: rl.Rectangle, t: f32) void {
     const span = track.width / (world.light_tints.len - 1);
     for (world.light_tints, 0..) |tint, i| {
@@ -741,6 +868,12 @@ fn showsRows(e: *const editor.Editor, fields: []const Gauge) bool {
 
 fn detailRow(view: hud.View, i: usize, fields: usize, extras: usize) rl.Rectangle {
     return ui.stack(ui.inspectorRow(view, extraButton(view, extras, fields).y + 30, 36), 39, i);
+}
+
+fn generatorChoice(view: hud.View, first: rl.Rectangle, count: usize, i: usize) rl.Rectangle {
+    const room = view.h - first.y - 60;
+    const pitch = @min(first.height + 3, @floor(room / @as(f32, @floatFromInt(count))));
+    return ui.stack(ui.inspectorRow(view, first.y, pitch - 3), pitch, i);
 }
 
 const LinkFields = struct {
@@ -836,7 +969,7 @@ const LinkFields = struct {
     fn update(d: *LinkFields, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
         if (d.picker) |*pick| {
             pick.focus.update(c.in, pick.names, 1, pick.visible());
-            if (c.in.pressed and pick.focus.clickBar(c.mouse, pick.row(c.box, c.view, 0), pick.row(c.box, c.view, pick.visible() - 1), pick.names.len + 1, pick.visible())) return .none;
+            if (pick.focus.updateBar(c.mouse, c.pointerButtons(), pick.row(c.box, c.view, 0), pick.row(c.box, c.view, pick.visible() - 1), pick.names.len + 1, pick.visible())) return .none;
             if (!ui.ListFocus.confirmed(c.in)) return .none;
             defer d.dropPicker();
             const rows = struct {
@@ -1079,7 +1212,7 @@ const FavoriteName = struct {
                 edit.failure = err;
                 return .none;
             };
-            if (edit.target == .add) p.favorites_focus.first = e.favorites.items().len -| favoriteRows(c.view);
+            if (edit.target == .add) p.favorites_focus.first = e.favorites.items().len;
             p.closePrompt();
         } else if (c.answer == .cancel) p.closePrompt();
         return .none;
@@ -1113,6 +1246,10 @@ const PromptInput = struct {
     mouse: rl.Vector2,
     answer: ?NewChoice,
     area: *arena.Arena,
+
+    fn pointerButtons(c: *const PromptInput) controls.MenuInput {
+        return .{ .mouse_pressed = c.in.pressed, .mouse_down = c.in.down, .mouse_released = c.in.released };
+    }
 };
 
 const PromptPaint = struct {
@@ -1185,7 +1322,7 @@ const OpenMap = struct {
 
     fn update(o: *OpenMap, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
         o.focus.update(c.in, o.names, 0, open_rows);
-        if (c.in.pressed and o.focus.clickBar(c.mouse, listRow(c.box, 0), listRow(c.box, open_rows - 1), o.names.len, open_rows)) return .none;
+        if (o.focus.updateBar(c.mouse, c.pointerButtons(), listRow(c.box, 0), listRow(c.box, open_rows - 1), o.names.len, open_rows)) return .none;
         if (c.in.pressed and rl.checkCollisionPointRec(c.mouse, openCancel(c.box))) {
             p.closePrompt();
             return .none;
@@ -1274,13 +1411,15 @@ const ItemPick = struct {
             const row = itemButton(c.box, i);
             const count = pick.loot.count(item);
             const colors = ui.rowColors(count != 0);
-            ui.labeledTile(c.font, row, item.name(), 8, colors, Size.body);
+            const minus = lootStep(row, false);
+            const size = @import("dialog_view.zig").fit(c.font, item.name(), Size.body, minus.x - row.x - 12);
+            ui.labeledTile(c.font, row, item.name(), 8, colors, size);
             ui.stepButtons(c.font, row, lootStep, colors);
             var count_buf: [4]u8 = undefined;
             const label = std.fmt.bufPrintZ(&count_buf, "{d}", .{count}) catch unreachable;
-            const minus = lootStep(row, false);
             const bounds = rl.Rectangle.init(minus.x + minus.width, row.y, lootStep(row, true).x - (minus.x + minus.width), row.height);
-            text(c.font, label, ui.centeredX(c.font, bounds, label, Size.small), ui.middleY(bounds, Size.small), Size.small, colors.ink);
+            const count_size = @import("dialog_view.zig").fit(c.font, label, Size.small, bounds.width - 2);
+            text(c.font, label, ui.centeredX(c.font, bounds, label, count_size), ui.middleY(bounds, count_size), count_size, colors.ink);
         }
         c.drawAnswers("Apply", pick.ready());
     }
@@ -1513,7 +1652,9 @@ const FileRename = struct {
             const message = switch (err) {
                 error.MapNameInUse => "That filename is already used.",
                 error.MapFileMissing => "Save a map file before renaming it.",
-                error.LinkRollbackFailed => "Some linked maps could not be restored.",
+                error.SaveReadFailed => "Could not read a save. Try again.",
+                error.LinkedFileChanged => "A linked file changed. Try again.",
+                error.LinkRollbackFailed => "Some files could not be restored.",
                 else => std.fmt.bufPrintZ(&buf, "Rename failed ({s})", .{@errorName(err)}) catch "Rename failed",
             };
             text(c.font, message, c.box.x + prompt_inset, c.box.y + 205, Size.body, warn);
@@ -1559,13 +1700,21 @@ pub const Save = struct {
     pub const Copy = struct { name: world.Name, w: f32, d: f32 };
 };
 pub const MapRename = struct { before: world.Name, after: world.Name };
-pub const Request = union(enum) { none, opened, renamed: MapRename, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, isolate, script };
+pub const Request = union(enum) { none, opened, renamed: MapRename, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, fight: foes.Kind, isolate, script };
+
+fn objectOpponent(e: *const editor.Editor) ?foes.Kind {
+    if (e.selection.items.len > 1) return null;
+    if (e.lead() != null) return (e.leadKind() orelse return null).spawnKind();
+    return if (e.armed == .kind) e.armed.kind.spawnKind() else null;
+}
 
 pub const Panel = struct {
     paint_cover: Cover = .dirt,
     tab: Tab = .object,
     favorites: bool = false,
     favorites_focus: ListFocus = .{},
+    palette_focus: ListFocus = .{},
+    palette_group: ?Group = null,
     gauge: ?struct { gauge: Gauge, press_x: f32, started: bool } = null,
     prompt: ?Prompt = null,
 
@@ -1605,7 +1754,7 @@ pub const Panel = struct {
     }
 
     pub fn overUi(p: *const Panel, view: hud.View, mouse: rl.Vector2) bool {
-        return p.prompt != null or p.gauge != null or !ui.inViewport(view, view.toView(mouse));
+        return p.prompt != null or p.gauge != null or p.palette_focus.drag.grab != null or p.favorites_focus.drag.grab != null or !ui.inViewport(view, view.toView(mouse));
     }
 
     pub fn chooseMap(p: *Panel, e: *editor.Editor, destination: Destination) void {
@@ -1668,6 +1817,12 @@ pub const Panel = struct {
                 return .none;
             };
         }
+        var layout = p.railLayout(e, look, view);
+        if (p.palette_group != layout.group) {
+            p.palette_group = layout.group;
+            p.palette_focus = .{};
+        }
+        if (layout.scroll(if (p.favorites) &p.favorites_focus else &p.palette_focus, mouse, frame)) return .none;
         if (p.favorites and p.updateFavorites(e, look, view, frame, rl.isMouseButtonPressed(.right))) return .none;
         if (p.tab == .look and (!click or look.dragging())) return updateLook(e, look, draft, menu, mouse, view, dt);
         if (!click) return .none;
@@ -1696,7 +1851,6 @@ pub const Panel = struct {
             p.favorites = true;
             return .none;
         }
-        const layout = PaletteLayout.init(view, activeGroup(e, look), groupTransforming(e, look));
         if (!p.favorites) for (palette, 0..) |entry, i| {
             if (!rl.checkCollisionPointRec(mouse, layout.row(i) orelse continue)) continue;
             if (entry.armed == .cover) {
@@ -1709,7 +1863,7 @@ pub const Panel = struct {
             }
             e.arm(entry.armed);
             look.selectModel(entry.model);
-            if (entry.model == .crystalline_bud) {
+            if (entry.preview()) {
                 p.tab = .look;
                 return .isolate;
             }
@@ -1730,9 +1884,29 @@ pub const Panel = struct {
             return .none;
         };
         if (p.tab == .look) return updateLook(e, look, draft, menu, mouse, view, dt);
+        if (objectOpponent(e)) |kind| {
+            if (rl.checkCollisionPointRec(mouse, editor_look.fightButton(view, true))) return .{ .fight = kind };
+        }
         const gauges = gaugesFor(e);
         const fields = gauges.constSlice();
         if (!showsRows(e, fields)) return .none;
+        if (e.lead() == null and e.armed == .skybox) {
+            for (std.enums.values(SkyButton)) |choice| {
+                if (!rl.checkCollisionPointRec(mouse, choice.box(view, fields.len))) continue;
+                var sky = e.map.skybox;
+                if (choice.mode()) |mode| sky.mode = mode else sky = .{};
+                try e.beginGesture();
+                e.setSkybox(sky);
+                try e.endGesture();
+                return .none;
+            }
+            if (!e.map.skybox.covered(e.map.climate == .cave)) {
+                for ([_]bool{ false, true }) |night| if (rl.checkCollisionPointRec(mouse, skyPreviewButton(view, fields.len, night))) {
+                    e.sky_preview_night = night;
+                    return .none;
+                };
+            }
+        }
         if (e.lead() == null and e.armed.brushes()) {
             for (std.enums.values(editor.Brush.Shape)) |shape| if (rl.checkCollisionPointRec(mouse, shapeButton(view, shape, fields.len))) {
                 e.brush.shape = shape;
@@ -1769,7 +1943,7 @@ pub const Panel = struct {
                 try gauge.beginGesture(e);
                 const track = gaugeTrack(view, i);
                 const direct = switch (gauge) {
-                    .setting => |s| s == .brush or gauge.water(),
+                    .setting => |s| s == .brush or s == .sky or gauge.water(),
                     .field => |f| f.direct(),
                 };
                 const jump = direct and rl.checkCollisionPointRec(mouse, track);
@@ -1804,7 +1978,7 @@ pub const Panel = struct {
                 if (rl.checkCollisionPointRec(mouse, link)) p.openLink(e, e.lead().?, .link_door);
             },
             .generator => |model| for (0..gen.Style.rows(model).len) |i| {
-                const box = detailRow(view, i, fields.len, extras.len);
+                const box = generatorChoice(view, first, gen.Style.rows(model).len, i);
                 if (!rl.checkCollisionPointRec(mouse, box)) continue;
                 try e.stepStyle(i, ui.choiceForward(box, mouse));
                 break;
@@ -1813,20 +1987,21 @@ pub const Panel = struct {
         return .none;
     }
 
+    fn railLayout(p: *const Panel, e: *const editor.Editor, look: *const editor_look.Look, view: hud.View) PaletteLayout {
+        var layout = PaletteLayout.init(view, activeGroup(e, look), groupTransforming(e, look));
+        if (p.favorites) {
+            layout.count = e.favorites.items().len;
+            layout.first = p.favorites_focus.firstShown(layout.count, layout.rows);
+        } else if (p.palette_group == layout.group) layout.first = p.palette_focus.firstShown(layout.count, layout.rows);
+        return layout;
+    }
+
     fn updateFavorites(p: *Panel, e: *editor.Editor, look: *editor_look.Look, view: hud.View, frame: controls.Frame, right_pressed: bool) bool {
-        const mouse = view.toView(frame.pointer);
-        const shown = p.shownFavorites(e, view);
-        const count = e.favorites.items().len;
-        const rows = favoriteRows(view);
-        const focus = &p.favorites_focus;
-        focus.first = shown.first;
-        if (mouse.x < rail and mouse.y >= palette_top and mouse.y < groupHeadingY(view)) {
-            _ = focus.navigate(.{ .wheel = frame.wheel }, count, rows);
-        }
         if (!frame.menu.mouse_pressed and !right_pressed) return false;
-        if (frame.menu.mouse_pressed and focus.clickBar(mouse, favoriteTrack(), favoriteRow(rows - 1), count, rows)) return true;
-        for (shown.first..shown.end, 0..) |index, i| {
-            if (!rl.checkCollisionPointRec(mouse, favoriteRow(i))) continue;
+        const layout = p.railLayout(e, look, view);
+        const mouse = view.toView(frame.pointer);
+        for (layout.first..@min(layout.count, layout.first + layout.rows), 0..) |index, i| {
+            if (!rl.checkCollisionPointRec(mouse, railItem(i))) continue;
             if (right_pressed) {
                 p.openPrompt(.{ .favorite_menu = .{ .screen = frame.pointer, .index = index } });
             } else {
@@ -1839,14 +2014,7 @@ pub const Panel = struct {
         return false;
     }
 
-    fn shownFavorites(p: *const Panel, e: *const editor.Editor, view: hud.View) struct { first: usize, end: usize } {
-        const count = e.favorites.items().len;
-        const rows = favoriteRows(view);
-        const first = p.favorites_focus.firstShown(count, rows);
-        return .{ .first = first, .end = @min(count, first + rows) };
-    }
-
-    fn drawFavorites(p: *const Panel, e: *const editor.Editor, font: rl.Font, view: hud.View, hover: *Hover) void {
+    fn drawFavorites(e: *const editor.Editor, font: rl.Font, layout: PaletteLayout, hover: *Hover) void {
         const all = e.favorites.items();
         if (all.len == 0) {
             const hint: [2][:0]const u8 = if (e.favorites.home == .unreadable)
@@ -1855,9 +2023,8 @@ pub const Panel = struct {
                 .{ "No favorites yet.", "Use Add to Favorites." };
             return ui.lines(font, hint, rail_x, palette_top + 6, Size.small, pen);
         }
-        const shown = p.shownFavorites(e, view);
-        for (all[shown.first..shown.end], shown.first.., 0..) |*favorite, index, i| {
-            const box = favoriteRow(i);
+        for (all[layout.first..@min(layout.count, layout.first + layout.rows)], layout.first.., 0..) |*favorite, index, i| {
+            const box = railItem(i);
             var buf: [prompt_text]u8 = undefined;
             const name = fitName(font, &buf, favorite.name.constSlice(), box.width - 20, Size.small);
             if (hover.over(box)) {
@@ -1866,14 +2033,13 @@ pub const Panel = struct {
             }
             ui.labeledTile(font, box, name, 10, ui.railColors(std.meta.eql(e.armed, editor.Armed{ .favorite = index })), Size.small);
         }
-        if (shown.end - shown.first == all.len) return;
-        var focus = p.favorites_focus;
-        focus.first = shown.first;
-        focus.drawBar(favoriteTrack(), favoriteRow(shown.end - shown.first - 1), all.len, shown.end - shown.first);
     }
 
     fn updateLook(e: *editor.Editor, look: *editor_look.Look, draft: *wardrobe.Looks, menu: controls.MenuInput, mouse: rl.Vector2, view: hud.View, dt: f32) !Request {
-        if (menu.mouse_pressed and !look.dragging() and rl.checkCollisionPointRec(mouse, editor_look.defaultsButton(view))) {
+        if (!look.dragging()) if (look.opponent()) |kind| {
+            if ((look.isolated and menu.confirm) or (menu.mouse_pressed and rl.checkCollisionPointRec(mouse, editor_look.fightButton(view, false)))) return .{ .fight = kind };
+        };
+        if (menu.mouse_pressed and !look.dragging() and rl.checkCollisionPointRec(mouse, look.footerButton(view))) {
             if (!look.isolated) return if (look.model.parts().len > 0) .isolate else .none;
             look.setIsolated(false);
             return .none;
@@ -1963,21 +2129,31 @@ pub const Panel = struct {
         }
     }
 
-    fn foeTip(view: hud.View, map: *const world.World, id: ?u32, hover: *Hover) void {
+    fn placementTip(view: hud.View, map: *const world.World, id: ?u32, hover: *Hover) void {
         if (!ui.inViewport(view, hover.pointer orelse return)) return;
         const p = map.at(id orelse return) orelse return;
+        var buf: [256]u8 = undefined;
+        if (p.kind == .chest or p.kind == .cracked_fragment) {
+            var text_stream = std.io.fixedBufferStream(&buf);
+            const out = text_stream.writer();
+            out.writeAll(if (p.kind == .chest) "Chest" else "Pickup") catch unreachable;
+            for (world.Loot.items) |item| {
+                const count = p.loot.count(item);
+                if (count > 0) out.print("\n{s}   {d}", .{ item.name(), count }) catch unreachable;
+            }
+            return hover.atPointer(p.id, text_stream.getWritten());
+        }
         const kind = p.kind.spawnKind() orelse return;
-        var buf: [160]u8 = undefined;
         const info = std.fmt.bufPrint(&buf, "{s}   {d} HP\nAI   {s}\nSpawn time   {s}", .{
-            editor.kindLabel(p.kind), @import("foe.zig").tuning(kind).hp, p.foeAI().label(), p.spawnTime().label(),
+            Model.of(p.kind).fullName(), @import("foe.zig").tuning(kind).hp, p.foeAI().label(), p.spawnTime().label(),
         }) catch unreachable;
         hover.atPointer(p.id, info);
     }
 
-    pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool, script_open: bool, hover: *Hover) void {
+    pub fn draw(p: *const Panel, e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.Font, pad: bool, script_open: bool, hover: *Hover, sky_preview: ?rl.Texture2D) void {
         const view = ui.begin();
         defer rl.endMode2D();
-        if (!look.isolated) foeTip(view, &e.map, tool.hover, hover);
+        if (!look.isolated) placementTip(view, &e.map, tool.hover, hover);
         hud.borderedPanel(rl.Rectangle.init(0, 0, rail, view.h), forest);
         text(font, "Map Editor", rail_x, 14, Size.title, pen);
         var buf: MapTitleText = undefined;
@@ -2000,11 +2176,12 @@ pub const Panel = struct {
         }
         button(font, railTab(favorites_tab), "Favorites", ui.railColors(p.favorites), Size.small);
         hover.offer(railTab(favorites_tab), "Reuse objects across maps. Each copy keeps the saved seed and appearance.");
-        const layout = PaletteLayout.init(view, activeGroup(e, look), groupTransforming(e, look));
-        if (p.favorites) p.drawFavorites(e, font, view, hover) else for (palette, 0..) |entry, i| {
+        const layout = p.railLayout(e, look, view);
+        layout.drawBar();
+        if (p.favorites) drawFavorites(e, font, layout, hover) else for (palette, 0..) |entry, i| {
             const box = layout.row(i) orelse continue;
-            const armed = if (entry.model == .crystalline_bud) look.model == .crystalline_bud else entry.lit(e.armed);
-            const category = entry.armed == .none and entry.model != .crystalline_bud;
+            const armed = if (entry.preview()) look.model == entry.model else entry.lit(e.armed);
+            const category = entry.armed == .none and !entry.preview();
             const colors = if (category) ui.category_row else ui.railColors(armed);
             ui.labeledTile(font, box, entry.text(), if (category) 4 else 10, colors, Size.small);
             if (hover.over(box)) hover.offer(box, entry.tip());
@@ -2032,7 +2209,7 @@ pub const Panel = struct {
         hover.offer(tabButton(view, .script), "Write dialogue, set flags and choose what happens when a trigger fires.");
         drawStatus(e, tool, look.isolated, font, view);
         if (!script_open or p.prompt != null) drawMessage(e, font, view);
-        if (p.prompt == null and !script_open) drawHints(e, tool, look, view, pad, p.tab == .look);
+        if (p.prompt == null and !script_open) drawHints(e, tool, look, view, pad, p.tab == .look, layout);
         if (tool.box) |b| {
             const r = editor_tool.BoxSelect.span(view.toView(b.from), view.toView(b.to));
             rl.drawRectangleRec(r, hud.withAlpha(ui.chosen, 40));
@@ -2040,7 +2217,7 @@ pub const Panel = struct {
         }
 
         drawInspector(font, view, p.tab);
-        if (p.tab == .object) drawObject(e, draft, font, view, hover) else if (look.isolated) look.draw(draft, font, view, hover) else look.drawObject(e, draft, font, view, hover);
+        if (p.tab == .object) drawObject(e, draft, font, view, hover, sky_preview) else if (look.isolated) look.draw(draft, font, view, hover) else look.drawObject(e, draft, font, view, hover);
         if (p.prompt) |pr| drawPrompt(pr, e, font, view, pad);
     }
 
@@ -2052,7 +2229,7 @@ pub const Panel = struct {
         p.tab = .object;
     }
 
-    fn drawObject(e: *const editor.Editor, draft: wardrobe.Looks, font: rl.Font, view: hud.View, hover: *Hover) void {
+    fn drawObject(e: *const editor.Editor, draft: wardrobe.Looks, font: rl.Font, view: hud.View, hover: *Hover, sky_preview: ?rl.Texture2D) void {
         const x = inspectorX(view);
         var buf: [world.name_capacity + 1]u8 = undefined;
         const empty = unselected(e.armed);
@@ -2066,8 +2243,11 @@ pub const Panel = struct {
             editor.kindLabel(first.kind)
         else
             "";
-        const heading_size = if (hud.width(font, heading, Size.heading, 0) <= ui.inspector_w) Size.heading else Size.section;
-        text(font, heading, x, 62, heading_size, pen);
+        const can_fight = objectOpponent(e) != null;
+        if (can_fight) editor_look.drawFight(font, view, true, hover);
+        const heading_width = if (can_fight) editor_look.widthBeforeFight(view, true, x) else ui.inspector_w;
+        const heading_size = @import("dialog_view.zig").fit(font, heading, Size.heading, heading_width);
+        text(font, heading, x, editor_look.object_heading_top + 2, heading_size, pen);
         const gauges = gaugesFor(e);
         const fields = gauges.constSlice();
         if (!showsRows(e, fields)) {
@@ -2082,6 +2262,8 @@ pub const Panel = struct {
             const r = gauge.range(e.leadKind());
             const shown = if (gauge == .field)
                 gauge.field.valueText(&buf, r.step, value)
+            else if (gauge.setting == .sky and gauge.setting.sky != .height)
+                std.fmt.bufPrintZ(&buf, "{d:.0}%", .{value}) catch unreachable
             else if (gauge.water())
                 switch (gauge.setting.water) {
                     inline else => |control| std.fmt.bufPrintZ(&buf, comptime control.valueFormat(), .{value}) catch unreachable,
@@ -2096,6 +2278,32 @@ pub const Panel = struct {
                 ui.gauge(gaugeTrack(view, i), r.fraction(value), moss_ink);
         }
         if (e.lead() == null and tunesWater(e.armed)) ui.lines(font, empty.hint, x, gaugeRow(view, fields.len).y + 6, Size.small, moss_ink);
+        if (e.lead() == null and e.armed == .skybox) {
+            const sky = e.map.skybox;
+            for (std.enums.values(SkyButton)) |choice| {
+                const label: [:0]const u8 = switch (choice) {
+                    .auto => if (e.map.climate == .cave) "Auto (cavern)" else "Auto (open sky)",
+                    .open_sky => "Open sky",
+                    .cavern => "Cavern",
+                    .reset => "Reset skybox",
+                };
+                const box = choice.box(view, fields.len);
+                ui.toggleButton(font, box, label, choice.mode() == sky.mode, Size.body);
+                if (choice == .auto) hover.offer(box, "Follow the map climate. Caves have a stone ceiling.");
+                if (choice == .reset) hover.offer(box, "Restore Auto and all default colors and settings for this skybox.");
+            }
+            if (!sky.covered(e.map.climate == .cave)) {
+                for ([_]bool{ false, true }) |night| ui.toggleButton(font, skyPreviewButton(view, fields.len, night), if (night) "View night" else "View day", e.sky_preview_night == night, Size.small);
+            }
+            if (sky_preview) |tex| {
+                const toggle = skyPreviewButton(view, fields.len, false);
+                const src = render_target.flippedSource(tex);
+                const dest = ui.inspectorRow(view, toggle.y + toggle.height + 14, ui.inspector_w * -src.height / src.width);
+                rl.drawTexturePro(tex, src, dest, .zero(), 0, .white);
+                rl.drawRectangleLinesEx(dest, 1, moss_ink);
+            }
+            return;
+        }
         const extras = extrasFor(e);
         if (e.lead() == null and e.armed.brushes()) {
             for (std.enums.values(editor.Brush.Shape)) |shape| {
@@ -2167,7 +2375,7 @@ pub const Panel = struct {
                     var label: [40]u8 = undefined;
                     var option: [40]u8 = undefined;
                     const shown = gen.Style.shown(at.style, draft.generators, model, i, &option);
-                    const box = detailRow(view, i, fields.len, extras.len);
+                    const box = generatorChoice(view, first, rows.len, i);
                     if (hover.over(box)) {
                         const description = gen.Style.description(at.style, draft.generators, model, i);
                         var help: [192]u8 = undefined;
@@ -2175,7 +2383,7 @@ pub const Panel = struct {
                     }
                     ui.choiceRow(font, box, gen.display(row, &label), shown.label, ui.rowColors(shown.set), .compact);
                 }
-                const below = detailRow(view, rows.len, fields.len, extras.len).y;
+                const below = generatorChoice(view, first, rows.len, rows.len).y;
                 ui.lines(font, .{ "Highlighted rows override", "the shared defaults." }, x, below, Size.small, moss_ink);
             },
         }
@@ -2373,7 +2581,7 @@ test "a right-clicked object joins the Favorites tab by name and places identica
     };
     _ = try panel.update(&e, &look, &draft, Press.at(view, railTab(favorites_tab)), size, 0, area);
     try std.testing.expect(panel.favorites);
-    _ = try panel.update(&e, &look, &draft, Press.at(view, favoriteRow(0)), size, 0, area);
+    _ = try panel.update(&e, &look, &draft, Press.at(view, railItem(0)), size, 0, area);
     try std.testing.expectEqual(editor.Armed{ .favorite = 0 }, e.armed);
     try std.testing.expectEqual(Model.tree, look.model);
     for ([_]f32{ 0, 8 }) |x| {
@@ -2384,7 +2592,7 @@ test "a right-clicked object joins the Favorites tab by name and places identica
         try std.testing.expect(e.map.at((try e.placeGhost()).?).?.same(want));
     }
 
-    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = inside(view, favoriteRow(0)) }, true));
+    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = inside(view, railItem(0)) }, true));
     const screen = panel.prompt.?.favorite_menu.screen;
     const remove = clickAt(view, menuCell(view, screen, FavoriteAction.all.len, @intFromEnum(FavoriteAction.remove)));
     _ = try panel.updatePrompt(&e, view, remove, area);
@@ -2408,9 +2616,13 @@ test "the Favorites list scrolls to its last row and stops above the group contr
     defer area.destroy();
     var e = editor.Editor.init(null);
     defer e.deinit();
-    const view = ui.view(hud.View.reference);
-    const rows = favoriteRows(view);
-    try std.testing.expect(favoriteRow(rows - 1).y + favoriteRow(rows - 1).height <= groupHeadingY(view));
+    const size = hud.View.reference;
+    const view = ui.view(size);
+    var draft = wardrobe.Looks{};
+    e.select(try e.map.add(.{ .kind = .rock, .x = 0, .z = 0 }), false);
+    e.select(try e.map.add(.{ .kind = .rock, .x = 2, .z = 0 }), true);
+    const rows = PaletteLayout.init(view, .props, true).rows;
+    try std.testing.expect(railItem(rows - 1).y + railItem(rows - 1).height <= groupHeadingY(view));
     for (0..rows + 3) |i| {
         var buf: [16]u8 = undefined;
         try e.favorites.add(try std.fmt.bufPrint(&buf, "Rock {d}", .{i}), .{ .kind = .rock, .x = 0, .z = 0 });
@@ -2418,19 +2630,19 @@ test "the Favorites list scrolls to its last row and stops above the group contr
     var panel = Panel{ .favorites = true };
     defer panel.deinit();
     var look = editor_look.Look{};
-    const over = inside(view, favoriteRow(0));
-    for (0..rows) |_| _ = panel.updateFavorites(&e, &look, view, .{ .pointer = over, .wheel = -1 }, false);
-    try std.testing.expectEqual(rows + 3, panel.shownFavorites(&e, view).end);
-    _ = panel.updateFavorites(&e, &look, view, .{ .pointer = over, .menu = .{ .mouse_pressed = true } }, false);
+    const over = inside(view, railItem(0));
+    for (0..rows) |_| _ = try panel.update(&e, &look, &draft, .{ .pointer = over, .wheel = -1 }, size, 0, area);
+    try std.testing.expectEqual(3, panel.railLayout(&e, &look, view).first);
+    _ = try panel.update(&e, &look, &draft, .{ .pointer = over, .menu = .{ .mouse_pressed = true } }, size, 0, area);
     try std.testing.expectEqual(@as(usize, 3), e.armed.favorite);
     try e.removeFavorite(0);
     try std.testing.expectEqual(@as(usize, 2), e.armed.favorite);
     try std.testing.expectEqualStrings("Rock 3", e.favorites.items()[e.armed.favorite].name.constSlice());
-    try std.testing.expectEqual(rows + 2, panel.shownFavorites(&e, view).end);
-    const track = favoriteTrack();
+    try std.testing.expectEqual(2, panel.railLayout(&e, &look, view).first);
+    const track = railTrack();
     const top = pixels(view, track.x + track.width - 1, track.y + 1);
-    try std.testing.expect(panel.updateFavorites(&e, &look, view, .{ .pointer = top, .menu = .{ .mouse_pressed = true } }, false));
-    try std.testing.expectEqual(@as(usize, 0), panel.shownFavorites(&e, view).first);
+    _ = try panel.update(&e, &look, &draft, .{ .pointer = top, .menu = .{ .mouse_pressed = true } }, size, 0, area);
+    try std.testing.expectEqual(0, panel.railLayout(&e, &look, view).first);
     try std.testing.expectEqual(@as(usize, 2), e.armed.favorite);
 }
 
@@ -2671,9 +2883,16 @@ test "a list scrolls only from clicks on its drawn bar" {
     const last = rl.Rectangle.init(0, 90, 100, 10);
     const bar = ui.list_bar.rail(first.x + first.width, first.y, last.y + last.height - first.y);
     var focus = ListFocus{};
-    try std.testing.expect(!focus.clickBar(.{ .x = bar.x - 1, .y = 50 }, first, last, 40, 10));
-    try std.testing.expect(focus.clickBar(.{ .x = bar.x + 1, .y = 50 }, first, last, 40, 10));
+    const press = controls.MenuInput{ .mouse_pressed = true, .mouse_down = true };
+    try std.testing.expect(!focus.updateBar(.{ .x = bar.x - 1, .y = 50 }, press, first, last, 40, 10));
+    try std.testing.expect(focus.updateBar(.{ .x = bar.x + 1, .y = 50 }, press, first, last, 40, 10));
     try std.testing.expect(focus.first > 0);
+    try std.testing.expect(focus.updateBar(v2(-20, 150), .{ .mouse_down = true }, first, last, 40, 10));
+    try std.testing.expectEqual(30, focus.first);
+    try std.testing.expect(focus.index >= focus.first);
+    try std.testing.expect(focus.updateBar(v2(120, -1), .{ .mouse_released = true }, first, last, 40, 10));
+    try std.testing.expectEqual(0, focus.first);
+    try std.testing.expect(!focus.updateBar(v2(99, 90), .{ .mouse_down = true }, first, last, 40, 10));
 }
 
 test "list focus follows arrows, endpoints, typing and wheel without hiding the active row" {
@@ -3035,7 +3254,7 @@ const shifted = controls.Mouse.shift_left_click.glyph();
 
 fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.Tool, "border")), grip: ?world.area_map.Grip.Part, named: bool) [:0]const u8 {
     return switch (armed) {
-        .none, .floor => left ++ " Select or drag    " ++ shifted ++ " Toggle selection",
+        .none, .floor, .skybox => left ++ " Select or drag    " ++ shifted ++ " Toggle selection",
         .kind => |kind| if (kind == .location) left ++ " Start a location or drag a rectangle" else left ++ " Place",
         .favorite => left ++ " Place favorite",
         .start => left ++ " Move hero start",
@@ -3062,13 +3281,18 @@ fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.To
 
 const pan_keys = controls.direction_glyphs ++ "/" ++ Icon.arrows.text();
 
-fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, view: hud.View, pad: bool, look_tab: bool) void {
+fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *const editor_look.Look, view: hud.View, pad: bool, look_tab: bool, layout: PaletteLayout) void {
     var h = hud.CommandRow{ .pad = pad };
     defer drawCommands(&h, view);
     const b = controls.bindings;
+    if (!pad and layout.scrollableAt(view.toView(rl.getMousePosition()))) {
+        h.action(Icon.wheel.text(), "Scroll");
+        return;
+    }
     if (look.isolated) {
         if (pad) h.bind(b.back, "Back") else h.add(comptime editor_input.Key.isolate.hint() ++ " / " ++ esc ++ " Back");
         if (look.previewActionOf()) |action| h.bind(b.confirm, if (action == .clip) "Next animation" else if (look.shoot_detail) "View tree" else "Inspect spray");
+        if (look.opponent() != null) h.bind(b.confirm, "Fight");
         h.bind(b.model, "Next model");
     }
     if (look.isolated or (look_tab and look.wearer(e) != null)) {
@@ -3146,6 +3370,40 @@ pub fn drawLook(look: *const editor_look.Look, draft: wardrobe.Looks, font: rl.F
     drawInspector(font, view, .look);
     var ignored = Hover{};
     look.draw(draft, font, view, &ignored);
+}
+
+test "editor fight targets the selected foe or the isolated model" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .sporeling, .x = 3, .z = 0 });
+    e.select(id, false);
+    var look = editor_look.Look{};
+    var draft = wardrobe.Looks{};
+    var panel = Panel{ .tab = .object };
+    defer panel.deinit();
+    const size = v2(1280, 720);
+    const view = ui.view(size);
+    const click = controls.MenuInput{ .mouse_pressed = true };
+    const object = inside(view, editor_look.fightButton(view, true));
+    const selected = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = object }, size, 0, area);
+    try std.testing.expect(selected == .fight and selected.fight == .sporeling);
+    panel.tab = .look;
+    look.selectModel(.fire_imp);
+    look.setIsolated(true);
+    const fight = editor_look.fightButton(view, false);
+    const gap = pixels(view, fight.x - 4, fight.y + 5);
+    try std.testing.expectEqual(Request.none, try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = gap }, size, 0, area));
+    try std.testing.expect(look.isolated);
+    const at = inside(view, fight);
+    const preview = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = at }, size, 0, area);
+    try std.testing.expect(preview == .fight and preview.fight == .fire_imp);
+    const confirm = try panel.update(&e, &look, &draft, .{ .menu = .{ .confirm = true } }, size, 0, area);
+    try std.testing.expect(confirm == .fight and confirm.fight == .fire_imp);
+    try std.testing.expect(e.selected(id) and look.isolated);
+    look.selectModel(.hero);
+    try std.testing.expect(look.opponent() == null);
 }
 
 test "Reset to Game View restores gameplay framing at the edited spot from either tab" {
@@ -3241,6 +3499,13 @@ test "terrain palette selects materials and paints each brush footprint" {
     try std.testing.expectEqual(Cover.red_clay, e.armed.cover);
     try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, previewTileButton(view)) }, size, 0, area));
     try std.testing.expectEqual(wardrobe.Part.red_clay, look.slot);
+    for ([_]Cover{ .fungal_dirt, .dark_fungal_dirt }) |cover| {
+        _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, coverButton(view, cover)) }, size, 0, area);
+        try std.testing.expectEqual(cover, e.armed.cover);
+        try std.testing.expectEqual(Request.isolate, try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, previewTileButton(view)) }, size, 0, area));
+        try std.testing.expectEqual(wardrobe.Part.ofCover(cover), look.slot);
+    }
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, coverButton(view, .red_clay)) }, size, 0, area);
     const border = borderButton(view, std.mem.indexOfScalar(terrain.Border, borders, .jagged).?);
     _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, border) }, size, 0, area);
     e.brush.radius = 1.5;
@@ -3283,7 +3548,7 @@ test "location tint swatches respond to a click and night preview stays out of u
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = moon }, size, 0, area);
     try std.testing.expect(e.map.get(id).?.light_tint == 5);
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, lightPreviewButton(view, gauges.len, true)) }, size, 0, area);
-    try std.testing.expect(e.preview_night and e.map.get(id).?.light_night == 0);
+    try std.testing.expect(e.preview_night and !e.sky_preview_night and e.map.get(id).?.light_night == 0);
     _ = try e.undo();
     try std.testing.expect(e.map.get(id).?.light_tint == 0 and e.map.get(id).?.light == 70);
     const sight_row = (Gauge{ .field = .light_sight }).index(gauges.constSlice()).?;
@@ -3304,6 +3569,50 @@ test "location tint swatches respond to a click and night preview stays out of u
     try std.testing.expectEqual(world.LocalWeather.map, e.map.get(id).?.night_weather);
     const preview_button = lightPreviewButton(view, gauges.len, true);
     try std.testing.expect(preview_button.y + preview_button.height <= view.h);
+}
+
+test "the skybox tool isolates map settings and groups a color drag for undo" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    var panel = Panel{ .tab = .look };
+    var look = editor_look.Look{};
+    look.selectModel(.floor);
+    var draft = wardrobe.Looks{};
+    const size = hud.View.reference;
+    const view = ui.view(size);
+    const click = controls.MenuInput{ .mouse_pressed = true };
+    for (palette, 0..) |entry, i| {
+        if (entry.armed != .skybox) continue;
+        _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, PaletteLayout.init(view, .ground, false).row(i).?) }, size, 0, area);
+        break;
+    }
+    try std.testing.expect(panel.tab == .object and e.armed == .skybox and !e.dirty);
+    const open = gaugesFor(&e);
+    try std.testing.expectEqual(world.Skybox.Channel.stars, open.constSlice()[4].setting.sky);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, skyPreviewButton(view, open.len, true)) }, size, 0, area);
+    try std.testing.expect(e.sky_preview_night and !e.preview_night and !e.dirty);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, SkyButton.cavern.box(view, open.len)) }, size, 0, area);
+    try std.testing.expect(e.map.skybox.mode == .cavern and e.dirty and e.map.climate == .clear);
+    const cave = gaugesFor(&e);
+    try std.testing.expectEqual(world.Skybox.Channel.stalactites, cave.constSlice()[4].setting.sky);
+    const track = gaugeTrack(view, 0);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = inside(view, track) }, size, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = pixels(view, track.x + track.width, track.y + 6) }, size, 0, area);
+    const edited = e.map.skybox;
+    try std.testing.expectEqual(@as(f32, 200), edited.red);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, SkyButton.reset.box(view, cave.len)) }, size, 0, area);
+    try std.testing.expectEqual(world.Skybox{}, e.map.skybox);
+    _ = try e.undo();
+    try std.testing.expectEqual(edited, e.map.skybox);
+    _ = try e.undo();
+    try std.testing.expectEqual(world.Skybox{ .mode = .cavern }, e.map.skybox);
+    _ = try e.undo();
+    try std.testing.expectEqual(world.Skybox{}, e.map.skybox);
+    _ = try e.redo();
+    try std.testing.expectEqual(world.Skybox.Mode.cavern, e.map.skybox.mode);
+    try std.testing.expectEqual(wardrobe.Looks{}, draft);
 }
 
 test "the water tool opens shared appearance sliders without editing terrain" {
@@ -3381,6 +3690,39 @@ test "New seed on a tree-led selection leaves a ramp in it unseeded" {
     try std.testing.expectEqual(@as(u64, 0), e.map.at(ramp).?.seed);
 }
 
+test "Object actions, generator help, terrain and loot fit the minimum window" {
+    const view = ui.view(@import("menu.zig").min_window);
+    const limit = view.h - 16;
+    for (std.enums.values(Kind)) |kind| {
+        const fields = editor_fields.kindFields(kind).len;
+        const extras = editor.extras(&.{ .kind = kind, .x = 0, .z = 0 }).len;
+        if (fields > 0) {
+            const row = gaugeRow(view, fields - 1);
+            try std.testing.expect(row.y + row.height < limit);
+        }
+        if (extras > 0 or kind == .location) {
+            const row = extraButton(view, extras -| 1, fields);
+            try std.testing.expect(row.y + row.height < limit);
+        }
+        const first = detailRow(view, 0, fields, extras);
+        switch (DetailRows.of(kind)) {
+            .generator => |model| {
+                const count = gen.Style.rows(model).len;
+                const end = generatorChoice(view, first, count, count);
+                try std.testing.expect(end.height >= Size.value + 6);
+                try std.testing.expect(end.y + 40 <= limit);
+            },
+            .destination, .crystal_name, .item => try std.testing.expect(first.y + 2 * first.height + 3 <= limit),
+            .none => {},
+        }
+    }
+    const border = borderButton(view, borders.len - 1);
+    try std.testing.expect(border.y + border.height < limit);
+    const box = promptBox(view);
+    const loot = itemButton(box, world.Loot.items.len - 1);
+    try std.testing.expect(loot.y + loot.height <= newButton(box, .create).y);
+}
+
 test "clicking a tree's generator row steps it forward from the right half and back from the left" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -3394,10 +3736,11 @@ test "clicking a tree's generator row steps it forward from the right half and b
     const size = hud.View.reference;
     const view = ui.view(size);
     const rows = gen.Style.rows(.tree);
-    const last = detailRow(view, rows.len, gaugesFor(&e).len, extrasFor(&e).len);
+    const first = detailRow(view, 0, gaugesFor(&e).len, extrasFor(&e).len);
+    const last = generatorChoice(view, first, rows.len, rows.len);
     try std.testing.expect(last.y + 40 <= view.h);
     const crown = std.meta.fieldIndex(gen.Override(gen.Tree), "crown").?;
-    const box = detailRow(view, crown, gaugesFor(&e).len, extrasFor(&e).len);
+    const box = generatorChoice(view, first, rows.len, crown);
     for ([_]f32{ box.x + box.width - 4, box.x + 4, box.x + 4 }, [_]?gen.Style{ .{ .tree = .{ .crown = .natural } }, null, .{ .tree = .{ .crown = .weeping } } }) |x, want| {
         _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = pixels(view, x, box.y + 10) }, size, 0, area);
         try std.testing.expectEqual(want, e.map.at(tree).?.style);
@@ -3420,6 +3763,7 @@ fn gaugeValue(e: *const editor.Editor, water: *const wardrobe.WaterLook, gauge: 
     return switch (gauge) {
         .setting => |s| switch (s) {
             .floor => |d| d.in(&Dimension.Floor.of(e)).*,
+            .sky => |c| c.value(&e.map.skybox).*,
             .level => @floatFromInt(e.brush.level),
             .brush => e.brush.radius,
             .water => |c| c.channel(water).*,
@@ -3439,6 +3783,11 @@ fn setGauge(e: *editor.Editor, draft: *wardrobe.Looks, gauge: Gauge, value: f32)
                     e.setFloor(size.w, size.d);
                 },
                 .level => e.brush.level = @intFromFloat(clamped),
+                .sky => |c| {
+                    var sky = e.map.skybox;
+                    c.value(&sky).* = clamped;
+                    e.setSkybox(sky);
+                },
                 .brush => e.brush.radius = clamped,
                 .water => |c| c.channel(&draft.water).* = clamped,
             }
@@ -3557,17 +3906,34 @@ test "editor tooltip uses the clamped context row and skips self-explanatory act
     try std.testing.expectEqualStrings(actionTip(.objects_only).?, hover.message.constSlice());
 }
 
+test "hover lists the current contents of a pickup or chest without selecting it" {
+    var map = world.World{};
+    defer map.deinit();
+    const view = ui.view(hud.View.reference);
+    var hover = Hover{ .pointer = .init(view.w / 2, view.h / 2) };
+    const pickup = try map.add(.{ .kind = .cracked_fragment, .x = 0, .z = 0 });
+    Panel.placementTip(view, &map, pickup, &hover);
+    try std.testing.expectEqualStrings("Pickup\nCracked Fragment   1", hover.message.constSlice());
+    const chest = try map.add(.{ .kind = .chest, .x = 2, .z = 0, .loot = .{ .counts = .{ .arrows = 12, .cracked_fragment = 3 } } });
+    Panel.placementTip(view, &map, chest, &hover);
+    try std.testing.expectEqualStrings("Chest\nCracked Fragment   3\nArrows   12", hover.message.constSlice());
+    for (world.Loot.items) |item| map.get(chest).?.loot.set(item, 255);
+    Panel.placementTip(view, &map, chest, &hover);
+    try std.testing.expectEqual(world.Loot.items.len, std.mem.count(u8, hover.message.constSlice(), "   255"));
+}
+
 test "foe tooltip shows placement overrides and species defaults without selecting" {
+    const tuning = @import("foe.zig").tuning;
     var map = world.World{};
     defer map.deinit();
     const view = ui.view(hud.View.reference);
     var hover = Hover{ .pointer = .init(view.w / 2, view.h / 2) };
     const pib = try map.add(.{ .kind = .pib, .x = 0, .z = 0, .ai = .idle, .spawn_time = .night });
-    Panel.foeTip(view, &map, pib, &hover);
-    try std.testing.expectEqualStrings("Pib   4 HP\nAI   Idle\nSpawn time   Night", hover.message.constSlice());
+    Panel.placementTip(view, &map, pib, &hover);
+    try std.testing.expectEqualStrings(comptime std.fmt.comptimePrint("Pib   {d} HP\nAI   Idle\nSpawn time   Night", .{tuning(.pib).hp}), hover.message.constSlice());
     const toad = try map.add(.{ .kind = .great_twinned_toad, .x = 5, .z = 0 });
-    Panel.foeTip(view, &map, toad, &hover);
-    try std.testing.expectEqualStrings("Great Twinned Toad   140 HP\nAI   Idle neutral\nSpawn time   Any time", hover.message.constSlice());
+    Panel.placementTip(view, &map, toad, &hover);
+    try std.testing.expectEqualStrings(comptime std.fmt.comptimePrint("Amphis, Great Twinned Toad   {d} HP\nAI   Idle neutral\nSpawn time   Any time", .{tuning(.great_twinned_toad).hp}), hover.message.constSlice());
 }
 
 test "editor tooltip distinguishes placement rules and spawn schedules" {

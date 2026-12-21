@@ -314,6 +314,7 @@ test "a Crystalline Bud is rooted, below head height and within its placement cl
         if (vertex.arm > 0) {
             leaves = true;
             try std.testing.expect(vertex.stem[1] > 0);
+            try std.testing.expect(foliage.travel(&vertex) <= reach);
         }
     }
     try std.testing.expect(leaves and low == 0);

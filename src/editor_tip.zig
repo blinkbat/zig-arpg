@@ -62,7 +62,7 @@ pub const Tooltip = struct {
         if (t.alpha == 0) return;
         _ = view.enter();
         defer rl.endMode2D();
-        var rows: [8][]const u8 = undefined;
+        var rows: [1 + @import("world.zig").Loot.items.len][]const u8 = undefined;
         const lines = dialogue.wrap(art.data, t.target.message.constSlice(), size, 342, &rows);
         var buf: dialogue.TextBuffer = undefined;
         var width: f32 = 0;

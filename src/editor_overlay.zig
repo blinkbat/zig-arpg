@@ -589,9 +589,8 @@ test "a rolling boulder arrow points to its impact inside the playable floor" {
     var outlines = Outlines{};
     defer outlines.segments.deinit(gpa);
     try outlines.direction(&e, e.map.at(id).?, null, .white);
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&e.map);
     defer scene.destroy();
-    try scene.load(&e.map);
     const impact = scene.dropBoulders()[0].impactPoint();
     const arrow = outlines.segments.items[0];
     try std.testing.expect(impact.x < 48);

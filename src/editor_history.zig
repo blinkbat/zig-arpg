@@ -9,7 +9,7 @@ const Placement = world.Placement;
 const gpa = world.gpa;
 
 pub const Record = struct { id: u32, placement: ?Placement };
-pub const Header = struct { floor_w: f32, floor_d: f32, start: world.Start };
+pub const Header = struct { floor_w: f32, floor_d: f32, start: world.Start, skybox: world.Skybox };
 pub const PlacementRevision = struct { placements: u64, ground: u64 };
 pub const SceneRevision = struct { geometry: PlacementRevision, actors: u64, start: world.Start };
 pub const LookChange = struct { before: wardrobe.Looks, after: wardrobe.Looks };
@@ -48,11 +48,14 @@ pub const Entry = struct {
     after_revision: u64 = 0,
 
     pub fn touchesMap(e: Entry) bool {
-        return e.touchesGeometry() or e.title != null or e.script != null or e.areas != null;
+        return e.header_before != null or e.touchesGeometry() or e.title != null or e.script != null or e.areas != null;
     }
 
     pub fn touchesGeometry(e: Entry) bool {
-        return e.before.len > 0 or e.after.len > 0 or e.header_before != null or e.header_after != null or e.terrain != null;
+        if (e.before.len > 0 or e.after.len > 0 or e.terrain != null) return true;
+        const before = e.header_before orelse return false;
+        const after = e.header_after.?;
+        return before.floor_w != after.floor_w or before.floor_d != after.floor_d or !std.meta.eql(before.start, after.start);
     }
 
     pub fn deinit(e: Entry) void {

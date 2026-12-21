@@ -786,9 +786,8 @@ test "pursuit stays on a raised deck to pass a chest over deep water" {
     terrain.paint(&map, -6, 6, -7, 7, 1);
     terrain.paint(&map, -4, 4, -3, 3, 0);
     _ = try map.add(.{ .kind = .chest, .x = 0, .z = 0, .lift = terrain.step });
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
     try std.testing.expect(scene.groundMap().fillAt(&map.terrain, 0, 0, .clear));
     try scene.load(&map);
     const span = scene.bridges()[0];
@@ -807,9 +806,8 @@ test "pursuit avoids a low plank deck but passes under its high section" {
     terrain.paint(&map, -6, 6, 2, 6, 1);
     terrain.paint(&map, -6, 6, -8, -7, 1);
     terrain.paint(&map, -6, 6, 7, 8, 2);
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
     const span = scene.bridges()[0];
     try std.testing.expect(span.usable);
     const low = v(0, 0, -5.5);
@@ -850,9 +848,8 @@ test "pursuit leaves a plank bridge through an open end to reach a goal across t
         \\at: wood_bridge 0 0 0 w=8 d=2
     );
     defer map.deinit();
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
     const span = scene.bridges()[0];
     const goal = v(4, 0, 0);
     var at = span.deck(0, 0.5);
@@ -872,9 +869,8 @@ test "pursuit leaves a plank bridge through an open end to reach a goal across t
 test "pursuit rounds a standing bridge trunk until it lands" {
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
     const center = scene.bridges()[0].trunkCenter();
     const from = center.add(v(0, 0, -2));
     const to = center.add(v(0, 0, 2));
@@ -929,9 +925,8 @@ test "pursuit sees the uphill edge of an arch before its center" {
     terrain.paint(&map, -0.5, 0.5, 0, 5, 1);
     _ = try map.add(.{ .kind = .ramp, .x = 0, .z = 0, .yaw = 90, .shape = .{ .w = 2, .d = 0.5 } });
     _ = try map.add(.{ .kind = .arch, .x = -0.55, .z = 0, .shape = .{ .w = 3, .d = 0.44, .top = 4.2 } });
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
 
     const from = v(0, scene.rise(0, 1.5), 1.5);
     const to = v(0, scene.rise(0, -1.5), -1.5);
@@ -945,9 +940,8 @@ test "pursuit rejects a shorter waypoint behind a cliff" {
     defer map.deinit();
     terrain.paint(&map, 1, 2.5, -1.5, 1.5, 1);
     _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0 });
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
 
     const from = v(0.49, 0, -3);
     const goal = v(0.49, 0, 3);
@@ -962,9 +956,8 @@ test "pursuit walks around a closed iron gate and through an open one" {
     var map = world.World{ .floor_w = 12, .floor_d = 12 };
     defer map.deinit();
     _ = try map.add(.{ .kind = .iron_gate, .x = 0, .z = 0 });
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
 
     const from = v(0, 0, -2);
     const goal = v(0, 0, 2);
@@ -991,9 +984,8 @@ test "pursuit routes around successive walls on uneven terrain" {
     const shape = world.Shape{ .w = 5, .d = 0.45, .top = 2 };
     _ = try map.add(.{ .kind = .wall, .x = 1, .z = -2, .shape = shape });
     _ = try map.add(.{ .kind = .wall, .x = -1, .z = 2, .shape = shape });
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
     try std.testing.expectEqual(@as(usize, 2), scene.loaded_layout.uneven_ruins.count());
 
     var pos = v(0, 0, -4);
@@ -1013,9 +1005,8 @@ test "chasers on a small shared budget finish a long search and classify a stran
     defer w.deinit();
     terrain.paint(&w, -2, 2, -40, 40, 1);
     terrain.paint(&w, 20, 22, 20, 22, -1);
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&w);
     defer scene.destroy();
-    try scene.load(&w);
     const nav = &scene.navigation;
     const ground = scene.groundMap();
     const from = v(-60, 0, 0.25);
@@ -1052,9 +1043,8 @@ test "reachable detours skip region classification and a stranded start needs on
     var w = world.World{ .floor_w = 8, .floor_d = 8 };
     const pit = terrain.cellAt(0.25, 0.25).?;
     w.terrain.levels[pit] = -1;
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&w);
     defer scene.destroy();
-    try scene.load(&w);
     const nav = &scene.navigation;
     const ground = scene.groundMap();
     const from = v(-1.25, 0, 0.25);
@@ -1074,9 +1064,8 @@ test "a pursuit across the open floor expands a corridor, not the floor around i
     var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
     defer w.deinit();
     terrain.paint(&w, -2, 2, -40, 40, 1);
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&w);
     defer scene.destroy();
-    try scene.load(&w);
     const ground = scene.groundMap();
     const from = v(-60, 0, 0.25);
     const to = v(60, 0, 0.25);
@@ -1093,9 +1082,8 @@ test "pursuit rejects a ramp too steep for the body and keeps the downhill cliff
     defer w.deinit();
     terrain.paint(&w, 2.5, 12, -4, 4, 2);
     _ = try w.add(.{ .kind = .ramp, .x = 0, .z = 0, .shape = .{ .w = 2.5, .d = 2 } });
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&w);
     defer scene.destroy();
-    try scene.load(&w);
     const ground = scene.groundMap();
     const low = v(-3.5, 0, 0.25);
     const high = v(3.5, 2 * terrain.step, 0.25);
@@ -1122,9 +1110,8 @@ test "pursuit routes around a gap narrower than the walking body" {
         const m = terrain.center(c);
         if (@abs(m[1]) < 2 and (m[0] < 0 or m[0] > terrain.cell)) w.terrain.levels[c] = 1;
     }
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&w);
     defer scene.destroy();
-    try scene.load(&w);
     const from = v(0.25, 0, -4);
     const to = v(0.25, 0, 4);
     const ground = scene.groundMap();
@@ -1233,9 +1220,8 @@ test "waypoint routes match a full search over leash hops and reuse alternating 
 test "a settled terrain route is no longer than any legal step to a settled neighbour" {
     var map = try world.loadBundled(world.terrain_fixture);
     defer map.deinit();
-    const scene = try arena.Arena.create();
+    const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
-    try scene.load(&map);
     const g = scene.groundMap();
     const paths = try std.testing.allocator.create(terrain_paths.Paths);
     defer std.testing.allocator.destroy(paths);

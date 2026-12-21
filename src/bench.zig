@@ -156,9 +156,8 @@ fn startCrowd(g: *sim.Game, area: *arena.Arena) bool {
 test "a benchmark crowd requires a pib in pursuit" {
     var map = world.World{};
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = benchmarkGame(sim.zero, area);
     defer g.deinit();
     try std.testing.expect(!startCrowd(&g, area));
@@ -178,9 +177,8 @@ test "relocating a centipede for the benchmark moves its settled body" {
     var map = world.World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .twinned_centipede, .x = -5, .z = 0 });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = benchmarkGame(sim.zero, area);
     defer g.deinit();
     const foe = &g.foes[0];

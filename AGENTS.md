@@ -25,8 +25,11 @@ Reuse existing helpers and prefer code without comments. Ask before making produ
 
 ## Rendering
 
+- Use Wanderer’s existing HUD borders for decorative frames. Call `hud.borderedPanel`, `hud.panelBorder` or `hud.smallBorder`. Keep the skill tree’s own border. [HUD frames](docs/UI_COPY.md#hud-frames)
 - Never use black in the artwork. Choose a deep hue for the darkest details, including pupils, mouths and folds. Let light and view direction produce shine. Never paint highlights or stick bright geometry on a model to imitate reflections.
 - Build every model for the in-game view. Judge it in a capture from the play camera at play zoom first, where its silhouette, parts and colors must read and look great, then check the close-up. Use the Great Twinned Toad as the benchmark for [creature models, rigging and animation](docs/CREATURES.md) and [boss fights](docs/BOSSES.md#what-the-toad-teaches).
+- Follow [humanoid locomotion and weapon use](docs/HUMANOIDS.md) for bipedal fighters. Check foot plants, weight transfer, opposing arm swing and grip reach during patrol, pursuit and attacks.
+- Keep [triangle counts comparable for foes of similar size](docs/CREATURES.md#triangle-counts-by-size). Compare at play zoom and count the complete model, including equipment and membranes.
 - Fade elements into and out of view, including spawns, removals and UI effects. Pass sight opacity to models, effects, lights and shadows. Cull at zero and verify one intermediate frame in each direction.
 - Use broad, flat-shaded facets with stable variation in shape, proportions, color and texture scale. Use brown earth for cliffs and stone for ruins. Register each fast swing with the shared swipe trail. [Foe poses and strikes](docs/FOES.md#shape-and-combat)
 - Call `Renderer.dropCachedShadows` when static geometry changes. Preserve `grove.Batch` item order for contiguous visibility draws.

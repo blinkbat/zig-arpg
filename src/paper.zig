@@ -1,6 +1,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const wardrobe = @import("wardrobe.zig");
+const calc = @import("calc.zig");
 const gl = rl.gl;
 const V = rl.Vector3;
 const file = @This();
@@ -30,7 +31,7 @@ pub fn tint(color: rl.Color, factor: f32) rl.Color {
 pub const Critter = struct {
     pos: V,
     scale: f32,
-    turn: @import("calc.zig").Rotation,
+    turn: calc.Rotation,
     lean: f32 = 0,
     pub const rod_sides = 4;
 
@@ -71,7 +72,7 @@ pub const Motes = struct {
     rise: f32,
     drop: f32,
     curl: f32 = 0,
-    angle_step: f32 = @import("calc.zig").golden_angle,
+    angle_step: f32 = calc.golden_angle,
     floored: bool = false,
     width: f32,
     shrink: f32,
@@ -89,7 +90,6 @@ pub const Motes = struct {
     }
 
     pub fn draw(m: Motes, center: V, base_y: f32, clock: f32, spin: f32, opacity: f32) void {
-        const calc = @import("calc.zig");
         const n: f32 = @floatFromInt(m.count);
         const span = m.drop / m.rise;
         for (0..m.count) |i| {
@@ -140,6 +140,17 @@ pub fn tintChannels(color: u24, factors: [3]f32) u24 {
         out |= @as(u24, tintChannel(@truncate(color >> shift), factor)) << shift;
     }
     return out;
+}
+
+test "enclosing bounds hold both spheres' far points and keep a sphere already inside" {
+    const a = Bounds{ .center = V.init(0, 1, 0), .radius = 1 };
+    const b = Bounds{ .center = V.init(5, 1, 0), .radius = 2 };
+    const both = a.enclosing(b);
+    try std.testing.expectApproxEqAbs(@as(f32, 4), both.radius, 0.0001);
+    for ([_]V{ V.init(-1, 1, 0), V.init(7, 1, 0), V.init(5, 3, 0) }) |far| try std.testing.expect(rl.math.vector3Distance(far, both.center) <= both.radius + 0.0001);
+    const inner = Bounds{ .center = V.init(0.2, 1, 0), .radius = 0.5 };
+    try std.testing.expectEqual(a, a.enclosing(inner));
+    try std.testing.expectEqual(a, inner.enclosing(a));
 }
 
 test "tinting a color and tinting its hex agree channel for channel" {
@@ -218,6 +229,12 @@ pub const Frame = struct {
     y: V,
     z: V,
 
+    pub fn turned(origin: V, yaw: f32, pitch: f32, roll: f32) Frame {
+        const axes = calc.frame(yaw, pitch);
+        const x = axes.right.scale(@cos(roll)).add(axes.up.scale(@sin(roll)));
+        return .{ .origin = origin, .x = x, .y = axes.forward.crossProduct(x), .z = axes.forward };
+    }
+
     pub fn at(f: Frame, origin: V) Frame {
         var out = f;
         out.origin = origin;
@@ -268,6 +285,14 @@ pub const Bounds = struct {
     pub fn contains(b: Bounds, point: V) bool {
         return rl.math.vector3Distance(point, b.center) < b.radius;
     }
+
+    pub fn enclosing(a: Bounds, b: Bounds) Bounds {
+        const apart = rl.math.vector3Distance(a.center, b.center);
+        if (apart + b.radius <= a.radius) return a;
+        if (apart + a.radius <= b.radius) return b;
+        const radius = (apart + a.radius + b.radius) / 2;
+        return .{ .center = along(a.center, rl.math.vector3Normalize(b.center.subtract(a.center)), radius - a.radius), .radius = radius };
+    }
 };
 
 pub const Strike = union(enum) { idle, windup: f32, recover: f32 };
@@ -278,6 +303,10 @@ pub const Marks = struct {
 
     pub fn lockPoint(m: Marks, origin: V) V {
         return V.init(origin.x, origin.y + m.lock, origin.z);
+    }
+
+    pub fn raised(m: Marks, lift: f32) Marks {
+        return .{ .bar = m.bar + lift, .lock = m.lock + lift };
     }
 
     pub fn radius(m: Marks) f32 {
@@ -858,11 +887,11 @@ pub const Mesh = struct {
     }
 
     pub fn patternedVertex(m: *Mesh, t: rl.Vector2, p: V, pattern: rl.Vector2, shadow_opacity: u8) void {
-        m.anchoredVertex(t, p, .{ pattern.x, pattern.y, material_anchor_offset + @import("calc.zig").fromByte(shadow_opacity) });
+        m.anchoredVertex(t, p, .{ pattern.x, pattern.y, material_anchor_offset + calc.fromByte(shadow_opacity) });
     }
 
     pub fn foggedVertex(m: *Mesh, t: rl.Vector2, p: V, fog: rl.Vector2, shadow_opacity: u8) void {
-        m.anchoredVertex(t, p, .{ fog.x, fog.y, shadow_anchor_offset + @import("calc.zig").fromByte(shadow_opacity) });
+        m.anchoredVertex(t, p, .{ fog.x, fog.y, shadow_anchor_offset + calc.fromByte(shadow_opacity) });
     }
 
     fn anchoredVertex(m: *Mesh, t: rl.Vector2, p: V, anchor: [3]f32) void {

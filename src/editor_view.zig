@@ -382,6 +382,7 @@ pub const View = struct {
 
     fn sync(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         if (e.map_serial != view.map_serial) try view.rebuildMap(e, renderer, area);
+        area.loaded_layout.skybox = e.map.skybox;
         var it = e.changes.iterator();
         var shadows_moved = e.floor_changed;
         var went_live = false;
@@ -390,7 +391,7 @@ pub const View = struct {
             const id = entry.key_ptr.*;
             const change = entry.value_ptr.*;
             const kind = change.kind;
-            if (change.material_only and (movingGate(kind) or kind.bridge())) continue;
+            if (change.material_only and (movingGate(kind) or kind.bridge() or kind == .ladder)) continue;
             switch (kind.group()) {
                 .trunk, .ruin, .prop => layout_changed = layout_changed or !change.material_only,
                 .fixture, .landform, .cliff, .container, .shrine, .bridge => layout_changed = true,
@@ -506,7 +507,7 @@ pub const View = struct {
         if (copy_surface or !same_layout) {
             _ = try view.stageLayout(e, ground, area, copy_surface);
         }
-        area.applyTrunks(b.mesh.recipes);
+        if (!std.meta.eql(b.mesh.recipes, area.trunkRecipes())) area.applyTrunks(b.mesh.recipes);
         if (ground.serial == b.ground_serial) b.mesh.ground_serial = area.groundMap().serial;
         renderer.dropCachedShadows();
         b.mesh.retainBatches(&renderer.grove, b.replacements);
@@ -556,7 +557,7 @@ pub const View = struct {
             .bridges = view.bridges.constSlice(),
             .fireflies = view.fireflies.constSlice(),
             .location_lights = view.locations.constSlice(),
-            .live = .{ .ctx = view, .draw = drawLive },
+            .live = if (view.draws.items.len == 0) null else .{ .ctx = view, .draw = drawLive },
             .moved = view.live_moved,
         };
     }
@@ -951,6 +952,35 @@ test "bridge colors refresh live spans and only geometry edits restage collision
     try view.frame(&e, &renderer, looks, 0, area);
     try std.testing.expect(area.version() != version);
     try std.testing.expectEqual(view.bridges.constSlice()[0].root, area.bridges()[0].root);
+}
+
+test "ladder colors update the preview without restaging terrain or scenery" {
+    const area = try arena.Arena.create();
+    defer area.destroy();
+    var e = editor.Editor{};
+    defer e.deinit();
+    const id = try e.place(.{ .kind = .ladder, .x = 5, .z = 0 });
+    var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
+    defer renderer.grove.deinit();
+    var view = View{};
+    defer view.deinit();
+    try view.adopt(&e, &renderer, area);
+    try view.frame(&e, &renderer, .{}, 0, area);
+    const version = area.version();
+    const serial = area.groundMap().serial;
+    e.select(id, false);
+    const looks = wardrobe.Looks{};
+    for ([_]u8{ 9, 17 }) |red| {
+        try std.testing.expect(try e.tailor(.ladder_wood, looks.ladder_wood, .{ .slider = .{ .which = .red, .value = red } }));
+        try view.frame(&e, &renderer, looks, bake_delay, area);
+        const ladder = renderer.scene.?.props.ground.ladders.constSlice()[0];
+        try std.testing.expectEqual(red, ladder.look.values.red);
+        try std.testing.expect(area.cuts().bandFor(.ladder_wood, ladder.look) != wardrobe.Part.ladder_wood.band());
+        try std.testing.expectEqual(version, area.version());
+        try std.testing.expectEqual(serial, area.groundMap().serial);
+        try std.testing.expect(!view.stale and view.live.count() == 0 and view.bake == null);
+    }
+    try e.endGesture();
 }
 
 test "fog door colors update the live gate without restaging collision or scenery" {

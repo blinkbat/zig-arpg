@@ -297,7 +297,7 @@ pub fn posePoint(local: V, tilt: f32) V {
 }
 
 pub const body_span = [2]f32{ 0.04, 1.70 };
-const edge_slop: f32 = 0.13;
+pub const edge_slop: f32 = 0.13;
 
 pub const CuttingEdge = struct {
     from: V,

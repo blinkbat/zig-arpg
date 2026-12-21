@@ -726,7 +726,13 @@ test "her pose stays continuous and inside projectile bounds through every move"
             p.g.advanceFoe(f, p.area);
             const reach = m.rig.contactReach();
             var contacts = f.contacts();
-            while (contacts.next()) |body| try std.testing.expect(calc.distXZ(f.pos, body.pos) + body.radius <= reach);
+            while (contacts.next()) |body| {
+                try std.testing.expect(calc.distXZ(f.pos, body.pos) + body.radius <= reach);
+                const edge = calc.offsetXZ(body.pos, calc.dirXZ(f.pos, body.pos), body.radius + 1);
+                try std.testing.expect(f.contactsNear(edge, edge, 1));
+            }
+            const distant = f.pos.add(v(30, 0, 30));
+            try std.testing.expect(!f.contactsNear(distant, distant, 4));
             for (before.claws ++ [_]V{ before.head, before.thorax, before.tail[2] }, m.rig.claws ++ [_]V{ m.rig.head, m.rig.thorax, m.rig.tail[2] }) |a, b| {
                 const step = rl.math.vector3Distance(a, b);
                 if (step > fastest) {

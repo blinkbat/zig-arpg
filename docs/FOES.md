@@ -12,6 +12,8 @@ Start with [Creature models and animation](CREATURES.md) for the play view, rig 
 
 ## Shape and combat
 
+Use [Humanoid locomotion and weapon use](HUMANOIDS.md) when rigging a fighter. It covers distance-driven steps, stance, weapon carry, grips and collision.
+
 The steep [play camera](../src/play_camera.zig) foreshortens upright parts. Spread the silhouette, tilt faces and flat details up and thicken narrow parts until readable. Judge play zoom with the hero on all four sides before checking close-ups.
 
 Use broad, flat paper facets and derive stable variation from `Fitting` or `Foe.fate`. Keep `dress` local to its meshes for concurrent posing. In [`FoePose.meshLook`](../src/figure_pose.zig), keep the flags from `art.Actors.look` that affect this mesh. The Toad uses the hit flash flag and carries each tell in the pose itself. Test mesh bounds and ground contact.
@@ -37,6 +39,36 @@ Hero hits start pursuit beyond detection range, wake sleepers and turn returning
 Mother Lantern and the Great Twinned Toad share [`boss_hold` and `boss_fade`](../src/foe.zig). Measure the hold from the killing blow. The final pose can settle and collision can end while the body is still visible. Check each event separately, then check the body and shadow halfway through the fade.
 
 Combine `bodyShown` with sight opacity for bodies, swipes and shadows. Use `marksShown` for the additional fade on health bars and lock-on marks. Cull at zero and use faded-foe layers for partial visibility. Independent particles sample fog at their own positions. A living Mud Golem's eye can glow beyond body sight range until solid cover hides it. Check intermediate opacity in both directions, including effects such as the Regal Slime's healing pulse. [Faded-foe layers](../src/foe_layers.zig) · [Verification](VERIFY.md)
+
+### Fire Imp
+
+Choose **Units → Fire Imp** to place an imp on the map. The [model](../src/fire_imp.zig) tosses the flame between its claws, catches it and looks around. Its tail moves continuously and its wings twitch independently. Skin, horns and wings have separate materials. Choose **Fight** to face it in the editor arena.
+
+The imp approaches in broad steps, turning its shoulders against its stride. Its elbows follow the moving hands as it cups and releases the flame. At close range the free claw cuts three times. Each cut can miss, be blocked or be parried. A parry ends the combo. When pressed after a combo, the imp can jump backward and beat its wings twice to gain distance.
+
+At medium range the imp draws the flame to its mouth, sweeps both arms back and breathes fire in a fixed direction. Standing in the stream costs health and builds burning. When the imp stops blowing, the last flames drift away harmlessly. At long range it draws the orb outside its shoulder, drives the elbow forward and rolls the claw over the orb on release. The fireball scatters sparks on each bounce and sputters out on impact or at the end of its flight. An unblocked hit deals damage and builds burning.
+
+### Skeleton Warrior
+
+The [Skeleton Warrior](../src/skeleton_warrior.zig) braces, checks both sides and lowers his guard for a moment. His shield stops frontal hits while raised. Each block wears it down. A break interrupts his shove and leaves him exposed. Patrol and pursuit use the [hero’s stride](../src/hero_motion.zig) at different speeds. He walks upright with the axe low and brings the shield up in pursuit.
+
+Each block rocks his shield back and scatters sparks from its face. When it breaks, the rim and boards tumble apart and **GUARD BROKEN!** appears above him. The controller gives a short pulse for a block and a heavier thump for the break.
+
+At axe range he can open with a cut or a shield shove. When crowded, he shoves whenever the shield is ready. After a cut he rolls the haft in his grip and swings back with the broad blade leading again.
+
+Once the shield breaks, he can jump with both hands on the axe. He raises one knee and draws the axe back as he rises, adjusting his direction and landing distance to follow the hero. He commits when he starts the downswing and sinks into the landing after the axe hits. The broad blade drives contact and the swipe trail on both cuts and the overhead swing.
+
+On dry ground the overhead chop kicks dust to both sides and sends chips bouncing from the blade tip. In water it throws up a splash. The impact gives the camera a short jolt that falls off with distance. A direct hit shakes the screen more than a miss. The axe sticks in the ground even on a miss. He braces and pulls it free with both hands during recovery.
+
+On death he plants the axe, leans on the haft and comes apart. The axe stays embedded while the bones settle, then fades with them.
+
+### Sporeling
+
+The [Sporeling](../src/sporeling.zig) squashes before each hop. Up close it prefers a headbutt, drawing its cap back and thrusting forward with its feet planted. It commits to the direction at the start of the windup. The headbutt can land while the leap recharges and leaves no cloud.
+
+For a leap, the Sporeling crouches deeply and commits to the hero’s position. It can tip forward and kick its feet instead of launching. A completed leap strikes on landing and releases a broad blue cloud. Overlapping clouds build confusion at the same rate as one. Confusion can outlast the cloud. It reverses movement and directional dodges while keeping explicit aim and lock-on intact.
+
+The hero’s active ailments and timed foe indicators share the same marks. Poison bubbles rise and pop in muted green. Burning sends up short, pale flames. Bleeding sheds dark red drops. These marks vary in size, brightness and timing from one head to the next. Dark motes spiral around the head for blindness and question marks orbit for confusion. Use `foe.indicators.show` for a visual cue. Gas hits refresh the poison cue without adding ongoing damage to foes.
 
 ### Larva
 

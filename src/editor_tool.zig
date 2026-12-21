@@ -565,7 +565,7 @@ pub const Tool = struct {
                 .water => |kind| if (hit) |h| try e.pour(h.x, h.z, if (in.shift) null else kind),
                 .start => if (hit) |h| try e.placeStart(h.x, h.z),
                 .area_border => unreachable,
-                .none, .floor => if (t.hover) |id| {
+                .none, .floor, .skybox => if (t.hover) |id| {
                     if (in.shift) e.select(id, true) else if (!e.selected(id)) e.select(id, false);
                     if (e.selected(id)) if (hit) |h| {
                         t.drag = .{ .from = h, .press = in.mouse };

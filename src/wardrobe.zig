@@ -128,6 +128,17 @@ pub const Model = enum {
     great_twinned_toad,
     rope_bridge,
     wood_bridge,
+    sporeling,
+    fire_imp,
+    skeleton_warrior,
+
+    pub fn fullName(m: Model) [:0]const u8 {
+        return switch (m) {
+            .mother_lantern => comptime "Ljósa, " ++ Model.mother_lantern.name(),
+            .great_twinned_toad => comptime "Amphis, " ++ Model.great_twinned_toad.name(),
+            else => m.name(),
+        };
+    }
 
     pub fn name(m: Model) [:0]const u8 {
         return switch (m) {
@@ -139,6 +150,9 @@ pub const Model = enum {
             .chest => "Chest",
             .crystal => "Crystal",
             .bloat => "Caustic Bloat",
+            .sporeling => "Sporeling",
+            .skeleton_warrior => "Skeleton Warrior",
+            .fire_imp => "Fire Imp",
             .golem => "Mud Golem",
             .spine_spitter => "Spine Spitter",
             .twinned_centipede => "Twinned Centipede",
@@ -247,6 +261,9 @@ pub const Model = enum {
             .bird => &.{.plumage},
             .rat => &.{.fur},
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
+            .sporeling => &.{ .sporeling_cap, .sporeling_spots, .sporeling_gills, .sporeling_stem },
+            .skeleton_warrior => &.{ .warrior_bone, .warrior_iron, .warrior_shield },
+            .fire_imp => &.{ .imp_skin, .imp_horns, .imp_wings },
             .golem => &.{ .mud, .drips },
             .spine_spitter => &.{ .snail_flesh, .snail_shell, .snail_spines },
             .twinned_centipede => &.{ .centipede_shell, .centipede_legs, .centipede_pincers },
@@ -419,6 +436,18 @@ pub const Part = enum {
     bridge_rope,
     wood_planks,
     bridge_frame,
+    sporeling_cap,
+    sporeling_spots,
+    sporeling_gills,
+    sporeling_stem,
+    fungal_dirt,
+    dark_fungal_dirt,
+    imp_skin,
+    imp_horns,
+    imp_wings,
+    warrior_bone,
+    warrior_iron,
+    warrior_shield,
 
     pub fn savedPart(p: Part) Part {
         return switch (p) {
@@ -434,6 +463,16 @@ pub const Part = enum {
             .rope_planks, .wood_planks => "Planks",
             .bridge_rope => "Rope",
             .bridge_frame => "Frame",
+            .sporeling_cap => "Cap",
+            .warrior_bone => "Bone",
+            .warrior_iron => "Axe",
+            .warrior_shield => "Shield",
+            .sporeling_spots => "Spots",
+            .sporeling_gills => "Gills",
+            .sporeling_stem => "Stem",
+            .imp_skin => "Skin",
+            .imp_horns => "Horns",
+            .imp_wings => "Wings",
             .plumage => "Plumage",
             .toad_skin => "Skin",
             .toad_heads => "Heads",
@@ -503,6 +542,8 @@ pub const Part = enum {
             .pine_duff => "Pine duff",
             .dry_grass => "Dry grass",
             .lichen => "Lichen",
+            .fungal_dirt => "Fungal dirt",
+            .dark_fungal_dirt => "Dark fungal dirt",
             .rock => "Rock",
             .pebble => "Pebbles",
             .stump_bark => "Bark",
@@ -574,6 +615,16 @@ pub const Part = enum {
             .bridge_rope => 0xd5ab67,
             .wood_planks => 0xad8054,
             .bridge_frame => 0x674532,
+            .sporeling_cap => 0x6950c9,
+            .warrior_bone => 0xb2a789,
+            .warrior_iron => 0x3e3e45,
+            .warrior_shield => 0x5b3029,
+            .sporeling_spots => 0xb6d6ff,
+            .sporeling_gills => 0x9975ce,
+            .sporeling_stem => 0xd4c8f1,
+            .imp_skin => 0x50343d,
+            .imp_horns => 0xad7857,
+            .imp_wings => 0xa04731,
             .plumage => 0xf6f3e9,
             .fur => 0x7b6d62,
             .snail_flesh => 0x777e61,
@@ -643,6 +694,8 @@ pub const Part = enum {
             .pine_duff => 0x71583f,
             .dry_grass => 0xa29761,
             .lichen => 0x889176,
+            .fungal_dirt => 0x985961,
+            .dark_fungal_dirt => 0x512e41,
             .rock, .pebble => 0x8a867c,
             .stump_bark => 0x5b4434,
             .heartwood => 0xb49470,
@@ -700,6 +753,8 @@ pub const Part = enum {
         var m = Material.fromPigment(p.pigment());
         m.shininess = switch (p) {
             .sac, .snail_shell, .snail_spines => neutral,
+            .sporeling_cap => 86,
+            .imp_horns => 56,
             .toad_skin => 154,
             .toad_heads => 164,
             .toad_belly => 109,
@@ -745,7 +800,12 @@ pub const Part = enum {
                 m.pattern = .pebbles;
                 m.variance = 30;
             },
-            .fungus_cap, .fungus_gills, .fungus_stalk => {
+            .imp_skin, .imp_horns, .imp_wings => {
+                m.pattern = if (p == .imp_skin) .mottled else .flaked;
+                m.variance = 78;
+                m.size = 63;
+            },
+            .fungus_cap, .fungus_gills, .fungus_stalk, .sporeling_cap, .sporeling_spots, .sporeling_gills, .sporeling_stem => {
                 m.pattern = .ash;
                 m.variance = 15;
             },
@@ -778,10 +838,12 @@ const cover_looks = std.EnumArray(terrain.Cover, CoverLook).init(.{
     .pine_duff = .{ .edge_scale = .{ 4, 13 }, .pattern = .wood_grain, .variance = 62, .smoothness = 145, .size = 65 },
     .dry_grass = .{ .tufts = 1.7, .edge_scale = .{ 12, 3 }, .pattern = .rough_grass, .variance = 55, .smoothness = 160, .size = 83 },
     .lichen = .{ .edge_scale = .{ 5, 5 }, .pattern = .moss, .variance = 49, .smoothness = 202, .size = 145 },
+    .fungal_dirt = .{ .edge_scale = .{ 7, 6 }, .pattern = .pitted, .variance = 78, .smoothness = 136, .size = 91 },
+    .dark_fungal_dirt = .{ .edge_scale = .{ 6, 8 }, .pattern = .mottled, .variance = 94, .smoothness = 153, .size = 111 },
 });
 
 const part_models = blk: {
-    @setEvalBranchQuota(2_000);
+    @setEvalBranchQuota(3_000);
     var owners = std.EnumArray(Part, Model).initUndefined();
     var assigned = std.EnumSet(Part).initEmpty();
     for (std.enums.values(Model)) |model| {
@@ -935,7 +997,7 @@ pub const shader_material_data = blk: {
             .rope_bridge, .wood_bridge => .local,
             .ladder => .world,
             .hero, .pib, .golem => .paper,
-            .bird, .rat, .bloat, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
+            .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
             .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad => .world,
             .trunk_bridge, .snag_bridge => unreachable,
         };
@@ -980,7 +1042,7 @@ pub const shader_material_data = blk: {
     const solid_part_list = solid_ids;
     const row_list = rows;
     const array = render_target.glslArray;
-    break :blk source ++ render_target.glslEnum(terrain.Border, "border") ++
+    break :blk source ++ render_target.glslEnum(terrain.Border, "border") ++ render_target.glslEnum(terrain.Cover, "cover") ++
         array("vec3", "stains", fmt("{d}", .{stains.len}), &ink_list) ++
         array("vec3", "meanInk", fmt("{d}", .{patterns.len}), &mean_list) ++
         array("vec4", "partDye", "partCount", &dye_list) ++
@@ -1008,7 +1070,10 @@ pub const shader_material_data = blk: {
 pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
     std.fmt.comptimePrint("const vec3 gradeLuma = vec3({d}, {d}, {d});\n", .{ grade_luma[0], grade_luma[1], grade_luma[2] }) ++
     render_target.glslChannels(Strata.Factors, "strata") ++ render_target.glslChannels(MaterialSettings, "material") ++
-    render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl");
+    render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl") ++
+    render_target.glslEnum(FlameMode, "flame") ++ @embedFile("flame.glsl");
+
+pub const FlameMode = enum(u8) { coal, stream, orb, tongue, brazier };
 // Saturation pivots on Rec. 709 luminance.
 const grade_luma = [3]f32{ 0.2126, 0.7152, 0.0722 };
 

@@ -292,9 +292,8 @@ test "fog door shows a moving veil on its own sight blocker and fades its shadow
     var map = @import("world.zig").World{ .start = .{ .x = -0.6, .z = 1.6 } };
     defer map.deinit();
     _ = try map.add(.{ .kind = .fog_door, .x = 0, .z = 0, .yaw = -20, .shape = @import("jitter.zig").defaultShape(.fog_door) });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = game.Game.fresh(area);
     defer g.deinit();
     g.vision.reveal(g.pos, area);
@@ -388,9 +387,8 @@ test "the crystal close-up hides fog doors and the bosses they guard, but not ot
     _ = try map.add(.{ .kind = .fog_door, .x = 0, .z = -3, .boss = 1, .shape = @import("jitter.zig").defaultShape(.fog_door) });
     _ = try map.add(.{ .kind = .mother_lantern, .x = -7, .z = 2, .boss = 1 });
     _ = try map.add(.{ .kind = .great_twinned_toad, .x = 7, .z = 2 });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = game.Game.fresh(area);
     defer g.deinit();
     g.placeFoes(area.spawns(), area);
@@ -514,6 +512,9 @@ pub const Actors = struct {
                 .slime => .{ .slime = figure_pose.slimePose(foe.*, g.time) },
                 .pib => .{ .pib = figure_pose.pibPose(foe.*, g.time, area) },
                 .bloat => .{ .bloat = figure_pose.bloatPose(foe.*, g.time) },
+                .sporeling => .{ .sporeling = @import("sporeling.zig").Pose.of(foe, g.time) },
+                .fire_imp => .{ .fire_imp = @import("fire_imp.zig").Pose.of(foe, g.time, area) },
+                .skeleton_warrior => .{ .skeleton_warrior = @import("skeleton_warrior.zig").Pose.of(foe, g.time, area) },
                 .golem => .{ .golem = golem.of(foe.*, g.time) },
                 .spine_spitter => .{ .spine_spitter = foe.spitterPose(g.time) },
                 .twinned_centipede => .{ .twinned_centipede = foe.centipedePose() },
@@ -886,9 +887,8 @@ pub const Figures = struct {
 test "a golem eye glows beyond the lantern when the observer can see its face" {
     var map = @import("world.zig").World{};
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = game.Game.fresh(area);
     g.vision.setPhase(@import("vision.zig").midnight, null);
     const foe = game.Foe.spawn(.golem, v(0, 0, -8));
@@ -919,9 +919,8 @@ test "chest vertices fade their shadow with sight and keep their surface color" 
     const map_file = @import("world.zig");
     var map = try map_file.parse("version: 6\nfloor: 32 32\nstart: 0 2\nat: chest 0 0\n");
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = game.Game.fresh(area);
     defer g.deinit();
     const vision = @import("vision.zig");
@@ -966,9 +965,8 @@ test "a cave door and its vines stay whole out of sight and take their fog from 
     const map_file = @import("world.zig");
     var map = try map_file.loadBundled(map_file.cave_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     var g = game.Game.fresh(area);
     defer g.deinit();
     const index = try @import("game_fixture.zig").vineIndex(&g, &map);
@@ -1025,9 +1023,8 @@ test "a felled bridge keeps its terrain coverage beyond the lantern" {
     const map_file = @import("world.zig");
     var map = try map_file.loadBundled(map_file.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const span = area.bridges()[0];
     const center = span.deck(0, 0.5);
     var g = game.Game.with(.{ .pos = center }, area);
@@ -1203,7 +1200,7 @@ test "twinned centipede pincer trails follow both tips and fade with the foe" {
     try std.testing.expectEqual(2 * trail_segments, layers.items.len);
     const alpha = layers.items[0].color.a;
     try std.testing.expect(alpha > 0);
-    const tips = effects_art.foeEdges(.twinned_centipede, foe.*, null, g.time, area);
+    const tips = effects_art.foeEdges(.twinned_centipede, foe, null, g.time, area);
     for (tips.constSlice(), 0..) |edge, side| {
         try std.testing.expectEqual(edge[1], layers.items[side * trail_segments].shape.quad[1]);
     }

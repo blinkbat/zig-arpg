@@ -1,5 +1,6 @@
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
+const sim_time = @import("sim_time.zig");
 const V = @import("raylib").Vector3;
 const v = V.init;
 
@@ -7,6 +8,57 @@ pub const torso_y: f32 = 0.95;
 pub const hero_height: f32 = 1.6;
 pub const hero_torso_span = [2]f32{ 0.38, 1.44 };
 pub const quake_during: f32 = 0.20;
+
+pub fn DamageWindow(comptime seconds: f32, comptime Amount: type) type {
+    return struct {
+        pub const duration = sim_time.ticksOf(seconds);
+
+        ends: [duration]Amount = @splat(0),
+        active_damage: u32 = 0,
+        next: usize = 0,
+
+        pub fn add(window: *@This(), damage: Amount) void {
+            window.active_damage += damage;
+            window.ends[(window.next + duration - 1) % duration] += damage;
+        }
+
+        pub fn advance(window: *@This()) void {
+            if (window.active_damage == 0) return;
+            window.active_damage -= window.ends[window.next];
+            window.ends[window.next] = 0;
+            window.next = (window.next + 1) % duration;
+        }
+    };
+}
+
+pub const stagger_time: f32 = 0.12;
+pub const Poise = DamageWindow(0.5, u16);
+const stagger_percent = 15;
+
+pub fn breaksPoise(poise: *Poise, damage: u16, max_hp: u16) bool {
+    if (damage == 0) return false;
+    if ((poise.active_damage + damage) * 100 < @as(u32, max_hp) * stagger_percent) {
+        poise.add(damage);
+        return false;
+    }
+    poise.* = .{};
+    return true;
+}
+
+test "light stagger counts only the last half second and consumes the whole burst" {
+    const expect = @import("std").testing.expect;
+    var poise = Poise{};
+    try expect(!breaksPoise(&poise, 8, 100));
+    poise.advance();
+    try expect(!breaksPoise(&poise, 6, 100));
+    for (1..Poise.duration) |_| poise.advance();
+    try expect(!breaksPoise(&poise, 8, 100));
+    try expect(breaksPoise(&poise, 1, 100));
+    try expect(!breaksPoise(&poise, 15, 101));
+    try expect(breaksPoise(&poise, 1, 101));
+    try expect(breaksPoise(&poise, 6, 40));
+    try expect(poise.active_damage == 0);
+}
 
 pub fn sweptContact(from: V, to: V, target: V, bounds: [2]f32, reach: f32, comptime level_tolerance: f32) ?V {
     const end_y = if (@abs(to.y - from.y) <= level_tolerance) from.y else to.y;
@@ -56,8 +108,9 @@ pub const Feedback = enum {
 
     pub fn banner(f: Feedback) ?[:0]const u8 {
         return switch (f) {
-            .break_guard => "GUARD BROKEN",
-            .none, .hit, .heavy_hit, .block, .parry, .hurt => null,
+            .break_guard => "GUARD BROKEN!",
+            .parry => "PARRY!",
+            .none, .hit, .heavy_hit, .block, .hurt => null,
         };
     }
 };

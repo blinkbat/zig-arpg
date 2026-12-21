@@ -98,9 +98,8 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
     _ = try map.add(.{ .kind = .boulder, .x = edge - 0.35, .z = seat.z, .location_name = group });
     try maps.save(&map, world.fixture_map);
 
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = freshGame(step.new_game_phase, area);
     defer g.deinit();
     g.respawn = .{ .pos = seat, .face = g.face };
@@ -252,6 +251,7 @@ const App = struct {
     pad: controls.Controls = .{},
     ui: menu.State,
     frozen: ?FrozenFrame = null,
+    menu_fade: play_view.MenuFade = .{},
     warp: ?warp_view.Warp = null,
     coordinate_alpha: f32 = 0,
     session: EditorSession,
@@ -260,6 +260,7 @@ const App = struct {
 
     fn deinit(app: *App) void {
         frame_watch.stop();
+        app.menu_fade.deinit();
         if (app.pending_save) |*state| state.deinit();
         for (&app.ui.slots) |*status| status.deinit();
         app.session.deinit();
@@ -320,10 +321,6 @@ const App = struct {
             if (app.session.renamed_map) |rename| {
                 app.session.renamed_map = null;
                 app.adventure.rename(rename.before, rename.after);
-                save_slots.renameMap(rename.before.constSlice(), rename.after.constSlice()) catch |err| {
-                    std.log.warn("Cannot update saves after a map rename ({s})", .{@errorName(err)});
-                    app.session.editor.say("Map renamed, but a save still uses the old filename", .{});
-                };
                 for (&app.ui.slots) |*status| status.deinit();
                 app.ui.slots = save_slots.scan(&app.maps);
                 if (map_files.follow(&app.active_name, rename.before.constSlice(), rename.after.constSlice())) try app.session.refreshSaved(app.map, app.rootName());
@@ -462,8 +459,7 @@ const App = struct {
     fn updateCharacter(app: *App, frame: controls.Frame, size: rl.Vector2) void {
         const before = tomeCheckpoint(&app.g);
         app.ui.updateCharacter(&app.g, frame, size, app.dt);
-        const waited = app.ui.character.applyWait(&app.g, &app.phase, app.area);
-        if (waited or (app.g.atCrystal() and !std.meta.eql(before, tomeCheckpoint(&app.g)))) app.saveCheckpoint();
+        if (app.g.atCrystal() and !std.meta.eql(before, tomeCheckpoint(&app.g))) app.saveCheckpoint();
     }
 
     fn startRun(app: *App, launch: menu.Launch) void {
@@ -553,11 +549,29 @@ const App = struct {
         app.save_notice.saved();
     }
 
+    fn menuView(app: *const App) play_view.MenuView {
+        var view = play_view.MenuView.from(&app.ui);
+        if (view.screen == .map) {
+            const s = &app.session;
+            if (s.panel.prompt) |*prompt| {
+                view.prompt = std.meta.activeTag(prompt.*);
+                view.picker = prompt.* == .link and prompt.link.picker != null;
+            }
+            view.favorites = s.panel.favorites;
+            view.script = s.script.open;
+            if (s.script.open) view.modal = s.script.modal();
+            view.playtest = s.playtest != null;
+            if (s.character) |*state| view.picker = play_view.MenuView.picking(state);
+        }
+        return view;
+    }
+
     fn drawFrame(app: *App) !void {
         rl.beginDrawing();
         defer rl.endDrawing();
         defer frame_watch.lap(.overlay);
         app.coordinate_alpha = hud.fadeToward(app.coordinate_alpha, app.ui.debug_options.contains(.coordinates), app.dt / hud.ui_fade);
+        const opening = app.menu_fade.begin(app.menuView());
         switch (app.ui.screen) {
             .map => {
                 app.drawEditor();
@@ -568,8 +582,9 @@ const App = struct {
                 app.warp.?.draw(app.font, app.pad.using_pad);
                 app.frozen = null;
             },
-            else => try app.drawGame(),
+            else => try app.drawGame(opening),
         }
+        app.menu_fade.finish(app.dt);
     }
 
     fn drawEditor(app: *App) void {
@@ -580,7 +595,7 @@ const App = struct {
         if (app.coordinate_alpha > 0) {
             if (s.playtest) |*play_game| {
                 if (s.character == null) {
-                    _ = debug_view.draw(app.font, .playtest, s.travel.name(s.editor.name.constSlice()), s.travel.map(&s.editor.map).placements.items, play_game.pos, cameraFor(play_game), filmFor(play_game, &app.ui.filter), app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
+                    _ = debug_view.draw(app.font, .playtest, s.travel.name(if (s.fight != null) "Fight" else s.editor.name.constSlice()), s.travel.map(s.playtestRoot()).placements.items, play_game.pos, cameraFor(play_game), filmFor(play_game, &app.ui.filter), app.area.groundMap(), rl.getMousePosition(), app.coordinate_alpha);
                 }
             } else if (!s.look.isolated and !s.script.open) {
                 debug_view.drawEditor(app.font, &s.editor, s.view.filter(&app.ui.filter), rl.getMousePosition(), app.coordinate_alpha);
@@ -592,11 +607,17 @@ const App = struct {
         }
     }
 
-    fn drawGame(app: *App) !void {
+    fn drawGame(app: *App, opening: bool) !void {
         const g = &app.g;
         const screen = app.ui.screen;
         const next = FrozenFrame.forMenu(&app.ui, filmFor(g, &app.ui.filter), render_target.windowPixels(), .{ rl.getRenderWidth(), rl.getRenderHeight() }, app.pad.using_pad, app.phase);
-        const mode: SceneDraw = if (app.pending_save) |*state| .{ .checkpoint = &state.snapshot } else if (next == null) .live else if (std.meta.eql(next, app.frozen)) .reuse else .freeze;
+        const mode: SceneDraw = if (app.pending_save) |*state|
+            .{ .checkpoint = &state.snapshot }
+        else if (opening)
+            .{ .opening = &app.menu_fade }
+        else if (next == null)
+            .live
+        else if (std.meta.eql(next, app.frozen)) .reuse else .freeze;
         errdefer app.publishCheckpoint();
         const retained = try draw(app.renderer, app.font, g, app.phase, app.pad.using_pad, &app.ui, @floatCast(rl.getTime()), mode, app.area);
         app.publishCheckpoint();
@@ -695,9 +716,13 @@ test {
     _ = @import("scenery.zig");
     _ = @import("mushroom.zig");
     _ = @import("bloat.zig");
+    _ = @import("sporeling.zig");
+    _ = @import("skeleton_warrior.zig");
+    _ = @import("fire_imp.zig");
     _ = @import("chest.zig");
     _ = @import("bridge.zig");
     _ = @import("cave.zig");
+    _ = @import("cavern.zig");
     _ = @import("cave_travel.zig");
     _ = @import("crystalline_bud.zig");
     _ = @import("crystal.zig");
@@ -762,6 +787,7 @@ test {
     _ = @import("frame_watch.zig");
     _ = @import("bench.zig");
     _ = shot;
+    _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
     _ = @import("canvas.zig");
     _ = @import("arena_buckets.zig");

@@ -51,6 +51,9 @@ const LootNotices = loot_model.LootNotices;
 const hit_buildup = ailment_model.hit_buildup;
 const environmental_poison = ailment_model.environmental_poison;
 const GasCloud = ailment_model.GasCloud;
+const sporeling = @import("sporeling.zig");
+const imp = @import("fire_imp.zig");
+const warrior = @import("skeleton_warrior.zig");
 const roll_radius = hero_action.roll_radius;
 const max_hp = hero_action.max_hp;
 const Stats = hero_action.Stats;
@@ -79,7 +82,7 @@ const trail_ticks = blk: {
     }
     break :blk ticksOf(longest * trail_fraction);
 };
-pub const stagger_time: f32 = 0.46;
+pub const stagger_time = combat.stagger_time;
 const fall_time: f32 = 3.6;
 const death_hold: f32 = 0.85;
 pub const stamina_flash_time: f32 = 0.24;
@@ -92,27 +95,7 @@ const earthshaker_stun_scale = 1 + @as(f32, Capstone.earthshaker_bonus_percent) 
 const windrunner_cost_scale = 1 - @as(f32, Capstone.windrunner_discount_percent) / 100;
 const deadeye_speed_scale = 1 + @as(f32, Capstone.deadeye_bonus_percent) / 100;
 
-const EvergreenRecovery = struct {
-    const duration = ticksOf(Capstone.evergreen_seconds);
-
-    ends: [duration]u32 = @splat(0),
-    active_damage: u32 = 0,
-    next: usize = 0,
-
-    fn add(recovery: *EvergreenRecovery, damage: u16) void {
-        recovery.active_damage += damage;
-        recovery.ends[(recovery.next + duration - 1) % duration] += damage;
-    }
-
-    fn advance(recovery: *EvergreenRecovery) f32 {
-        if (recovery.active_damage == 0) return 0;
-        const restored = evergreen_share * @as(f32, @floatFromInt(recovery.active_damage)) / duration;
-        recovery.active_damage -= recovery.ends[recovery.next];
-        recovery.ends[recovery.next] = 0;
-        recovery.next = (recovery.next + 1) % duration;
-        return restored;
-    }
-};
+const EvergreenRecovery = combat.DamageWindow(Capstone.evergreen_seconds, u32);
 const feedback_hold: f32 = 0.38;
 const bolt_pitch: f32 = -0.055;
 const refused_kick = Jolt{ .high = 0.08 };
@@ -134,14 +117,12 @@ const hurt_flash: f32 = 0.45;
 const hurt_shove: f32 = 5.6;
 const guard_break_shove: f32 = 7.8;
 const dazzle_time: f32 = 2.4;
-const mote_rate: f32 = 34;
 const covered_dazzle: f32 = 0.4;
 pub const flash_stun_range: f32 = 4.2;
 const dodge_tip_range: f32 = 2.5;
 const damage_tip_delay = ticksOf(0.5);
 pub const corpse_fade = foe_model.corpse_fade;
 const hero_flash_visible: f32 = 0.19;
-const pace_rate: f32 = 4;
 const stun_time = foe_model.stun_time;
 const stun_damage = foe_model.stun_damage;
 
@@ -302,6 +283,7 @@ pub const Firebolt = projectiles.Firebolt;
 pub const Arrow = projectiles.Arrow;
 
 const Jolt = struct { shake: f32 = 0, low: f32 = 0, high: f32 = 0 };
+const guard_break_jolt = Jolt{ .shake = 0.8, .low = 0.92, .high = 0.55 };
 const GroundJolt = struct { began: f32, strength: f32, duration: f32 };
 
 pub const Feedback = combat.Feedback;
@@ -310,8 +292,12 @@ pub const foe_slots = foe_kind.slots;
 pub const empty_slot = foe_model.empty_slot;
 
 pub const facingOf = arena.facingOf;
-// Tests can put a single-use sac in any slot.
 pub const gas_slots = foe_slots;
+comptime {
+    const spacing = foe_model.sporeling_blows.get(.leap).cooldown * sporeling.cooldown_scale[0];
+    const lifetime = @as(f32, @floatFromInt(GasCloud.Kind.spores.duration())) * tick;
+    if (sim_time.overlap(lifetime, spacing) > 1) @compileError("gas_slots allows one active cloud per foe");
+}
 
 pub const Bird = @import("bird.zig").Bird;
 pub const flock_capacity = arena.PlacementCap.birds.drawn();
@@ -344,6 +330,7 @@ const advance = game_fixture.advance;
 const crystalTestWorld = game_fixture.crystalTestWorld;
 const restUntilRenewed = game_fixture.restUntilRenewed;
 const loadedArena = game_fixture.loadedArena;
+const loneFoe = game_fixture.loneFoe;
 const loneSlime = game_fixture.loneSlime;
 const living = game_fixture.living;
 const duel = game_fixture.duel;
@@ -357,9 +344,8 @@ test "a bridge touchdown raises dust on its far bank and sends one jolt" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = Game.fresh(area);
     const span = area.bridges()[0];
     area.fellBridge(0);
@@ -463,6 +449,7 @@ pub const Feel = struct {
     mana_flash: f32 = 0,
     dry_bow: f32 = 0,
     flash: f32 = 0,
+    flash_duration: f32 = hurt_flash,
     dazzle: f32 = 0,
     feedback: Feedback = .none,
     feedback_time: f32 = 0,
@@ -487,12 +474,16 @@ pub const Feel = struct {
 };
 
 const Tips = struct {
+    const Pickup = struct { active: bool = false, opacity: f32 = 0 };
+
     sword: struct {
         active: bool = false,
         waiting_for_equip: bool = false,
         hand: ?progression.Hand = null,
         opacity: f32 = 0,
     } = .{},
+    bow: Pickup = .{},
+    buckler: Pickup = .{},
     dodge: struct { seen: bool = false, active: bool = false, opacity: f32 = 0 } = .{},
     damage: struct { seen: bool = false, delay_ticks: ?u8 = null, active: bool = false, opacity: f32 = 0 } = .{},
 
@@ -526,6 +517,7 @@ pub const Traveler = struct {
     ailments: ailment_model.AilmentState = .{},
     stats: Stats = starting_stats,
     hp: u16 = starting_stats.maxHp(),
+    poise: combat.Poise = .{},
     life_recovery: f32 = 0,
     evergreen: EvergreenRecovery = .{},
     last_stand_spent: bool = false,
@@ -580,6 +572,7 @@ pub const Game = struct {
     gas: [gas_slots]GasCloud = @splat(.{}),
     hazards: hazard_model.Hazards = .{},
     spines: std.BoundedArray(Spine, foe_slots * Spine.slots_per_spitter) = .{},
+    fireballs: std.BoundedArray(projectiles.Fireball, foe_slots) = .{},
     shots: std.BoundedArray(Arrow, arrow_capacity) = .{},
     luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x7069622d74726970),
     murk_stir: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0x6d75726b),
@@ -864,6 +857,7 @@ pub const Game = struct {
 
     fn refillResources(g: *Game) void {
         g.traveler.hp = g.traveler.stats.maxHp();
+        g.traveler.poise = .{};
         g.clearLifeRecovery();
         g.traveler.last_stand_grace = 0;
         g.traveler.stamina = g.traveler.stats.maxStamina();
@@ -939,6 +933,8 @@ pub const Game = struct {
         g.pending_loadout = null;
         g.traveler.gear_access = .unarmed;
         g.traveler.tips.sword = .{};
+        g.traveler.tips.bow = .{};
+        g.traveler.tips.buckler = .{};
         g.traveler.memorized = null;
         g.traveler.arrows = 0;
         g.snapHeldItems();
@@ -1169,7 +1165,7 @@ pub const Game = struct {
     }
 
     pub fn flashing(g: *const Game) bool {
-        return g.feel.flash > hurt_flash - hero_flash_visible;
+        return g.feel.flash > @max(0, g.feel.flash_duration - hero_flash_visible);
     }
 
     pub fn poisoned(g: *const Game) bool {
@@ -1178,6 +1174,7 @@ pub const Game = struct {
 
     pub fn clearFoes(g: *Game) void {
         g.spines.len = 0;
+        g.fireballs.len = 0;
         g.pending_foes = .initEmpty();
         for (&g.foes, &g.foe_trails) |*f, *trail| {
             f.hp = 0;
@@ -1380,11 +1377,13 @@ pub const Game = struct {
                     g.traveler.arrows +|= count;
                     break :arrows g.traveler.arrows - before;
                 },
-                else => gear: {
-                    const equipment = item.equipment().?;
+                inline else => |gear| gain: {
+                    const equipment = comptime gear.equipment().?;
                     g.traveler.gear_access = g.traveler.gear_access.unlock(equipment);
-                    if (equipment == .sword and !g.traveler.loot_notices.seen.contains(.sword)) g.traveler.tips.sword = .{ .active = true };
-                    break :gear count;
+                    if (@hasField(Tips, @tagName(gear)) and !g.traveler.loot_notices.seen.contains(gear)) {
+                        @field(g.traveler.tips, @tagName(gear)) = .{ .active = true };
+                    }
+                    break :gain count;
                 },
             };
             if (gained != 0) g.traveler.loot_notices.gain(item, gained, g.traveler.fragments - fragments_before);
@@ -1573,7 +1572,8 @@ pub const Game = struct {
         g.kindleCrystals();
         if (!g.advanceUpright(input, &step, area)) return;
         if (!g.sufferAilments(area)) return;
-        const free_input = g.struggle(input);
+        var free_input = g.struggle(input);
+        if (g.traveler.ailments.confused.active()) free_input.reverseMovement();
         if (!g.advanceInteraction(free_input, area, map)) return;
         const intent = g.readIntent(free_input, &step, area);
         g.braceForSprint(free_input);
@@ -1667,6 +1667,7 @@ pub const Game = struct {
 
     fn fadeReactions(g: *Game, held: bool) void {
         g.feel.fade();
+        g.traveler.poise.advance();
         countDown(&g.traveler.last_stand_grace);
         if (!held) sim_time.countDownBy(&g.startled, 3);
         if (g.cave_frame) |*frame| {
@@ -1720,6 +1721,12 @@ pub const Game = struct {
                 f.stride += tick * f.tune().cadence;
             }
             countDown(&f.flash);
+            f.poise.advance();
+            countDown(&f.shield_impact);
+            if (f.tune().leaps and (f.hp == 0 or f.state.disrupted())) {
+                f.hop_height = @max(0, f.hop_height - 6 * tick);
+                if (f.hp > 0) f.stride = 0;
+            }
             countDown(&f.heal_motes);
             if (f.hp == 0) {
                 const age = if (f.slain) |*seconds| seconds else continue;
@@ -1775,11 +1782,9 @@ pub const Game = struct {
     fn advanceAilments(g: *Game) void {
         g.traveler.ailments.decayBuildup();
         _ = g.traveler.ailments.blinded.advance();
-        const blur = g.traveler.ailments.sightLoss();
-        if (blur > 0 and g.fx.random().float(f32) < mote_rate * tick * blur) {
-            const bearing = calc.between(g.fx.random(), 0, std.math.tau);
-            g.fx.burst(.blind_mote, offset(g.pos, calc.heading(bearing, 0), calc.between(g.fx.random(), 0.45, 1.3)), zero, 1, 0.3);
-        }
+        _ = g.traveler.ailments.confused.advance();
+        const fire = &g.traveler.ailments.burning;
+        if (fire.active()) g.loseHealth(fire.advance());
         g.sufferPoison();
         g.sufferBleeding();
     }
@@ -1884,11 +1889,7 @@ pub const Game = struct {
         };
         if (request == .swing or request == .heavy) {
             const attack = gear.item.attack() orelse return .idle;
-            request = switch (attack.kind) {
-                .melee => request,
-                .bow => if (request == .heavy) .charged_shot else .quick_shot,
-                .spell => .cast,
-            };
+            request = Action.forAttack(attack, request == .heavy);
         }
         if (request == .idle or (request == .parry and g.climb != null)) return request;
         g.queue.action = request;
@@ -2002,7 +2003,9 @@ pub const Game = struct {
         var enemy_close = false;
         var peers = foe_ai.Peers{ .slots = &g.foes };
         var blockers = Blockers{ .mode = .solid };
-        for (&g.foes, 0..) |*f, i| {
+        var i: usize = 0;
+        while (i < (peers.live_end orelse g.foes.len)) : (i += 1) {
+            const f = &g.foes[i];
             if (f.hp == 0) continue;
             const from = f.pos;
             const stride = f.stride;
@@ -2020,16 +2023,24 @@ pub const Game = struct {
 
     fn wander(f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void {
         const next = foe_ai.wanderStep(f, area) orelse return;
+        if (!wanderClear(f, next, peers)) return;
+        if (f.kind == .skeleton_warrior) {
+            const speed = f.tune().speed * foe_ai.Wander.speed_scale;
+            f.stride += std.math.tau * distXZ(f.pos, next) / hero_motion.forwardCycle(speed);
+        } else f.stride += f.tune().cadence * foe_ai.Wander.speed_scale * tick;
+        f.pos = next;
+    }
+
+    fn wanderClear(f: *Foe, next: V, peers: *foe_ai.Peers) bool {
         const girth = f.girth();
         for (peers.occupied()) |*other| {
             if (other.hp == 0 or other == f or !bodiesOverlap(next, other.pos)) continue;
             const gap = foeSpacing(girth, other.girth());
             if (calc.distSquaredXZ(next, other.pos) >= gap * gap or skipsSpacing(other)) continue;
             f.wander.goal = null;
-            return;
+            return false;
         }
-        f.pos = next;
-        f.stride += f.tune().cadence * foe_ai.Wander.speed_scale * tick;
+        return true;
     }
 
     fn paceFoe(g: *Game, f: *Foe, from: V, stride: f32, area: *arena.Arena) void {
@@ -2037,7 +2048,8 @@ pub const Game = struct {
             f.stride != stride
         else
             (f.state == .idle or f.state == .chase or f.state == .returning or (f.state == .dash and f.kind == .golem)) and distXZ(from, f.pos) > 0;
-        f.pace = calc.approach(f.pace, if (striding) 1 else 0, pace_rate * tick, pace_rate * tick);
+        const rate = f.tune().pace_rate;
+        f.pace = calc.approach(f.pace, if (striding) 1 else 0, rate * tick, rate * tick);
         if (f.kind != .spine_spitter) return;
         if (f.fall != 0) {
             f.mucus_tail = null;
@@ -2095,12 +2107,8 @@ pub const Game = struct {
             combat.radialReach(f.pos, g.pos, dodge_tip_range, area);
     }
 
-    fn actionWeight(action: Action, item: Weapon) ?Weight {
-        return strikeWeight(item, action) orelse if (action.shot()) |shot| shot.weight else null;
-    }
-
     fn cost(g: *const Game, action: Action, item: Weapon) f32 {
-        if (actionWeight(action, item)) |w| return w.cost;
+        if (action.weight(item)) |w| return w.cost;
         return switch (action) {
             .roll => hero_action.roll_cost * g.traveler.stats.factor(.dodge_cost),
             .cast => hero_action.cast_stamina,
@@ -2134,7 +2142,8 @@ pub const Game = struct {
         const max = g.traveler.stats.maxHp();
         if (g.traveler.hp >= max) return g.clearLifeRecovery();
         g.traveler.life_recovery += g.traveler.stats.modifier(.life_regen) * tick;
-        g.traveler.life_recovery += g.traveler.evergreen.advance();
+        g.traveler.life_recovery += evergreen_share * @as(f32, @floatFromInt(g.traveler.evergreen.active_damage)) / EvergreenRecovery.duration;
+        g.traveler.evergreen.advance();
         const healed: u16 = @intFromFloat(@min(g.traveler.life_recovery, @as(f32, @floatFromInt(max - g.traveler.hp))));
         g.traveler.hp += healed;
         if (g.traveler.hp == max) return g.clearLifeRecovery();
@@ -2164,7 +2173,7 @@ pub const Game = struct {
     }
 
     fn beginAction(g: *Game, action: Action, item: Weapon, left: bool, charge: ?Charge) void {
-        const duration: f32 = if (actionWeight(action, item)) |w| w.time else switch (action) {
+        const duration: f32 = if (action.weight(item)) |w| w.time else switch (action) {
             .roll => roll_time,
             .parry => hero_action.parry_duration,
             .stagger => stagger_time * g.traveler.stats.factor(.stagger_recovery),
@@ -2239,6 +2248,9 @@ pub const Game = struct {
                     const reach = hero_action.strikeReach(g.current.weapon);
                     for (&g.foes, 0..) |*f, i| {
                         if (f.hp == 0 or g.current.struck.isSet(i)) continue;
+                        if (blade) |edge| {
+                            if (!f.contactsNear(edge.from, edge.to, melee.edge_slop)) continue;
+                        } else if (!f.contactsNear(g.pos, g.pos, reach)) continue;
                         var bodies = f.meleeContacts();
                         var landed: ?Contact = null;
                         while (bodies.next()) |body| {
@@ -2329,7 +2341,17 @@ pub const Game = struct {
             g.impact(landed);
             return;
         }
+        if (f.kind == .skeleton_warrior and warrior.block(f, direction, damage, g.time, area, &g.fx)) {
+            if (f.shield_hp == 0) {
+                g.jolt(guard_break_jolt);
+            } else {
+                g.impact(.block);
+                g.jolt(.{ .low = 0.48, .high = 0.83 });
+            }
+            return;
+        }
         const weakness = if (contact.part == .weak) f.weakness() else 1;
+        const before = f.hp;
         f.wound(@intFromFloat(@round(@as(f32, @floatFromInt(damage)) * weakness)));
         if (f.hp > 0 and f.lantern_motion == null) {
             if (f.state == .idle or f.state == .returning) {
@@ -2341,25 +2363,32 @@ pub const Game = struct {
         }
         if (f.lantern_motion) |*m| m.flinch(weakness > 1);
         f.velocity = offset(f.velocity, direction, effect.knockback * t.knockback_scale);
-        f.climb = null;
-        if (f.hp != 0) g.dazeFoe(f, effect.stun);
+        if (f.hp != 0) {
+            g.dazeFoe(f, effect.stun);
+            f.staggerFromHit(before - f.hp);
+        }
         _ = g.resolveWound(index, direction, area);
+        if (f.kind == .skeleton_warrior) {
+            g.fx.burst(.stone_chip, f.pos, direction, 6, 0.7);
+            g.impact(landed);
+            return;
+        }
         const spray: usize = @intFromFloat(@round(@as(f32, @floatFromInt(effect.spray)) * t.wound_scale));
         if (f.kind == .great_twinned_toad) {
             const out = calc.faceToward(f.pos, g.pos, direction.negate());
             const skin = offset(f.pos, out, f.girth() * 1.12);
             const wound = skin.add(v(0, 1.1 * f.marks().lock, 0));
             const hard = landed == .heavy_hit or f.state == .stunned or f.hp == 0;
-            g.fx.burstScaled(.blood, wound.subtract(v(0, 0.68, 0)), out, spray, effect.spray_power * 1.9, 3.3);
-            g.fx.spurtScaled(wound, out.add(v(0, 0.34, 0)), if (hard) 1.7 else 1.35, 2.6);
+            g.fx.burstScaled(fx.fluidKind(t.fluid), wound.subtract(v(0, 0.68, 0)), out, spray, effect.spray_power * 1.6, 2.8);
+            g.fx.spurtScaled(.toad_bleed, wound, out.add(v(0, 0.34, 0)), if (hard) 1.45 else 1.15, 2.15);
             if (hard) {
                 const side = calc.leftXZ(out);
-                for ([_]f32{ -1.3, 1.3 }) |s| g.fx.spurtScaled(wound, out.add(side.scale(s)), 1.32, 2.1);
+                for ([_]f32{ -1.3, 1.3 }) |s| g.fx.spurtScaled(.toad_bleed, wound, out.add(side.scale(s)), 1.12, 1.75);
             }
             g.jolt(if (hard) .{ .shake = 0.78, .low = 0.89 } else .{ .shake = 0.4, .low = 0.49 });
         } else if (contact.mark) |mark| {
             g.fx.burstAt(fx.fluidKind(t.fluid), mark, direction.negate(), @intFromFloat(@round(@as(f32, @floatFromInt(spray)) * weakness)), effect.spray_power);
-        } else g.fx.burst(fx.fluidKind(t.fluid), f.pos, direction, spray, effect.spray_power);
+        } else g.fx.burst(fx.fluidKind(t.fluid), f.pos.add(v(0, f.hop_height, 0)), direction, spray, effect.spray_power);
         if (f.centipede_motion != null or f.lantern_motion != null) {
             for (0..4) |_| g.fx.drip(contact.pos, 0.3, t.fluid);
         }
@@ -2397,6 +2426,7 @@ pub const Game = struct {
         g.advanceFirebolts(area, can_hit);
         arc.advance(&g.arcs);
         g.advanceSpines(before, area, can_hit);
+        g.advanceFireballs(before, area, can_hit);
         g.advanceHazards(area, can_hit);
     }
 
@@ -2458,7 +2488,7 @@ pub const Game = struct {
 
     fn fireBolt(g: *Game, area: *arena.Arena) void {
         const tip = g.spellTip(area) orelse return;
-        const damage = g.traveler.stats.weaponDamage(g.current.weapon, hero_action.firebolt.damage.of(g.current.weapon));
+        const damage = g.traveler.stats.weaponDamage(g.current.weapon, hero_action.spellTuning(.firebolt, false).damage.of(g.current.weapon));
         g.firebolts.appendAssumeCapacity(.{ .flight = .{ .tip = tip, .dir = g.aimProjectile(tip, bolt_pitch) }, .damage = damage });
     }
 
@@ -2507,6 +2537,35 @@ pub const Game = struct {
         g.sparksAt(tip, dir, spine_launch_sparks);
     }
 
+    fn advanceFireballs(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
+        var i = g.fireballs.len;
+        while (projectiles.nextFlying(&g.fireballs, &i, projectiles.Fireball.vanish)) |ball| {
+            const target: ?Spine.Target = if (can_hit and g.state == .playing and g.vulnerable()) .{ .before = before, .now = g.pos } else null;
+            const event = ball.advance(target, area);
+            const at = ball.flight.tip;
+            const dir = ball.flight.dir;
+            switch (event) {
+                .clear => if (g.fx.random().float(f32) < 27 * tick) {
+                    g.fx.cinders(at, dir.scale(0.72), 1, 0.82);
+                },
+                .bounce => {
+                    const foot = at.subtract(v(0, projectiles.Fireball.radius - 0.055, 0));
+                    g.fx.burstAt(.spark, foot, dir.scale(0.15), 16, 1.13);
+                    g.fx.cinders(foot, dir.scale(0.48), 12, 1.74);
+                },
+                .cover, .hero, .expired => {
+                    const recoil = if (event == .expired) dir.scale(0.55) else dir.negate();
+                    g.fx.cinders(at, recoil, 25, 2.1);
+                    g.fx.burstAt(.spark, at, recoil.scale(0.45), 14, 1.21);
+                    if (event == .hero) {
+                        const blow = foe_model.imp_blows.get(.throw);
+                        g.receiveHit(null, blow.damage, dir, false, .{ .burning = blow.burning }, area);
+                    }
+                },
+            }
+        }
+    }
+
     fn advanceSpines(g: *Game, before: V, area: *arena.Arena, can_hit: bool) void {
         var i = g.spines.len;
         while (projectiles.nextFlying(&g.spines, &i, Spine.vanish)) |spine| {
@@ -2533,25 +2592,20 @@ pub const Game = struct {
     }
 
     fn killFoe(g: *Game, f: *Foe, area: *arena.Arena) void {
+        if (f.kind == .skeleton_warrior) f.velocity = zero;
         f.hp = 0;
         f.climb = null;
         if (f.tune().sac) {
             f.velocity = zero;
             g.fx.rupture(f.pos, bloat_model.burst_height, bloat_model.burst_radius, f.tune().fluid);
-            // Gas outlives a reused enemy slot.
-            for (&g.gas) |*cloud| {
-                if (cloud.remaining != 0) continue;
-                cloud.* = .{
-                    .pos = v(f.pos.x, @max(area.walkingHeight(f.pos), area.groundMap().top(f.pos.x, f.pos.z)), f.pos.z),
-                    .remaining = GasCloud.lifetime,
-                    .seed = g.fx.random().int(u32),
-                };
-                break;
-            } else unreachable;
+            g.releaseGas(.poison, f.pos, area);
         } else {
             f.slain = 0;
             f.fate = g.fx.random().int(u32);
-            g.fx.burst(if (f.tune().fluid == .blood) .ember else fx.fluidKind(f.tune().fluid), f.pos, zero, 12, 0.85);
+            g.fx.burst(switch (f.tune().fluid) {
+                .blood, .toad_blood => .ember,
+                else => fx.fluidKind(f.tune().fluid),
+            }, f.pos.add(v(0, f.hop_height, 0)), zero, 12, 0.85);
         }
         if (f.kind == .mother_lantern) g.forsake(f, true, area);
         for (area.gates()) |gate| {
@@ -2620,16 +2674,40 @@ pub const Game = struct {
         g.fx.belch(v(x, arena.floor_y + surface, z));
     }
 
+    fn releaseGas(g: *Game, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {
+        for (&g.gas) |*cloud| {
+            if (cloud.remaining != 0) continue;
+            cloud.* = .{
+                .kind = kind,
+                .pos = v(at.x, @max(area.walkingHeight(at), area.groundMap().top(at.x, at.z)), at.z),
+                .remaining = kind.duration(),
+                .seed = g.fx.random().int(u32),
+            };
+            return;
+        }
+        unreachable;
+    }
+
     fn advanceGas(g: *Game, area: *arena.Arena) void {
+        const can_confuse = !g.traveler.ailments.confused.active() and !g.fogProtected();
+        var in_spores = false;
         for (&g.gas) |*cloud| {
             if (cloud.remaining == 0) continue;
             cloud.remaining -= 1;
+            if (cloud.kind == .spores) {
+                if (can_confuse and !in_spores) in_spores = cloud.covers(g.pos, area);
+                continue;
+            }
             if (cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
             if (g.traveler.hp != 0 and !g.fogProtected() and cloud.covers(g.pos, area)) {
                 g.hurt(GasCloud.damage, area);
                 g.traveler.ailments.poison.add(environmental_poison, g.traveler.stats.ailmentBuildup(.poison_resist, GasCloud.poison_dose));
             }
             g.hurtFoesIn(.{ .gas = cloud }, GasCloud.foe_damage, area);
+        }
+        if (in_spores and g.traveler.hp > 0) {
+            const dose = g.traveler.stats.ailmentBuildup(null, ailment_model.spore_buildup_per_second * tick);
+            g.traveler.ailments.confused.add(ailment_model.confusion, dose);
         }
     }
 
@@ -2644,25 +2722,33 @@ pub const Game = struct {
             .gas => |cloud| cloud.pos,
             .slam => |slam| slam.source.pos,
         };
+        const reach = switch (hit) {
+            .gas => |cloud| if (cloud.remaining == 0) return else cloud.radius(),
+            .slam => |slam| slam.impact.reachFrom(origin),
+        };
         for (&g.foes, 0..) |*foe, i| {
             if (foe.hp == 0 or newborn.isSet(i) or (hit == .slam and foe == hit.slam.source)) continue;
+            if (!foe.contactsNear(origin, origin, reach)) continue;
             var bodies = foe.contacts();
             while (bodies.next()) |body| {
                 if (!body.withinBodyAt(origin.y)) continue;
                 const reaches = switch (hit) {
-                    .gas => |cloud| cloud.covers(body.pos, area),
+                    .gas => combat.radialReach(origin, body.pos, reach, area),
                     .slam => |slam| slamReaches(slam.impact, origin, body.pos, body.radius, area),
                 };
                 if (!reaches) continue;
-                if (g.hurtFoeFrom(i, damage, origin, area)) |child| newborn.set(child);
+                if (hit == .gas) foe.indicators.show(.poison, GasCloud.pulse_time + ailment_model.Indicators.fade_time);
+                if (g.hurtFoeFrom(i, damage, origin, hit == .slam, area)) |child| newborn.set(child);
                 break;
             }
         }
     }
 
-    fn hurtFoeFrom(g: *Game, i: usize, damage: u8, source: V, area: *arena.Arena) ?usize {
+    fn hurtFoeFrom(g: *Game, i: usize, damage: u8, source: V, direct: bool, area: *arena.Arena) ?usize {
         const foe = &g.foes[i];
+        const before = foe.hp;
         foe.wound(damage);
+        if (direct) foe.staggerFromHit(before - foe.hp);
         return g.resolveWound(i, faceToward(source, foe.pos, foe.face), area);
     }
 
@@ -2678,7 +2764,6 @@ pub const Game = struct {
     fn sufferPoison(g: *Game) void {
         if (!g.poisoned()) return;
         g.loseHealth(g.traveler.ailments.poison.advance());
-        if (@mod(g.time, 0.16) < tick) g.fx.burst(.bubble, g.pos, zero, 1, 0.25);
     }
 
     const heartbeat: f32 = 0.38;
@@ -2777,6 +2862,7 @@ pub const Game = struct {
         const remaining = f.hp;
         f.hp = @max(1, f.hp / 2);
         f.max_hp = f.hp;
+        f.poise = .{};
         f.reel(split_reel);
         if (!f.state.disrupted()) f.state = .stagger;
         const across = calc.leftXZ(direction);
@@ -2801,12 +2887,64 @@ pub const Game = struct {
         g.stepFoe(f, area, &peers);
     }
 
+    fn ignite(g: *Game, dose: f32) void {
+        g.traveler.ailments.burning.add(ailment_model.burning, g.traveler.stats.ailmentBuildup(null, dose));
+    }
+
+    fn impAttack(g: *Game, f: *Foe, area: *arena.Arena) void {
+        const blow = f.attack();
+        const before = f.attackElapsed();
+        imp.advance(f, g.pos, area);
+        defer f.finishWindupIfDone();
+        switch (f.currentMove(imp.Move)) {
+            .retreat => {},
+            .throw => {
+                const pose = imp.Pose.of(f, g.time, area);
+                if (f.timer > 0) {
+                    if (g.fx.random().float(f32) < 23 * tick * pose.charge()) g.fx.cinders(pose.flameCenter(), zero, 1, 0.57);
+                    return;
+                }
+                const at = pose.flameCenter();
+                if (!area.clearStrike(combat.torso(f.pos), at)) return;
+                g.fireballs.append(.{ .flight = .{ .tip = at, .dir = f.face } }) catch return;
+                g.fx.cinders(at, f.face.scale(1.65), 9, 1.26);
+            },
+            .breath => {
+                const jet = imp.Pose.of(f, g.time, area).jet orelse return;
+                const rng = g.fx.random();
+                if (rng.float(f32) < 51 * tick * jet.length / imp.reach) {
+                    const d = jet.length * calc.between(rng, 0.06, 0.94);
+                    const width = imp.Jet.radius(d);
+                    const point = jet.at(d).add(calc.rightXZ(f.face).scale(width * calc.between(rng, -0.88, 0.88)));
+                    g.fx.cinders(point, f.face.scale(calc.between(rng, 1.1, 3.9)), 1, 1.18);
+                }
+                if (!g.vulnerable() or !sameLevel(f.pos, g.pos) or !jet.touches(g.pos, area)) return;
+                g.ignite(ailment_model.flame_buildup_per_second * tick);
+                g.loseHealth(f.flame_debt.drain(@floatFromInt(blow.damage)));
+                if (g.traveler.hp == 0) g.die(area);
+            },
+            .claw => {
+                const elapsed = f.attackElapsed();
+                for (imp.cuts) |cut| {
+                    if (before < cut.open and elapsed >= cut.open) f.landed = false;
+                    if (elapsed < cut.open or elapsed > cut.close or f.landed or !g.vulnerable()) continue;
+                    const edge = imp.Pose.of(f, g.time, area).edge();
+                    const at = edge[0].lerp(edge[1], 0.5);
+                    if (!torsoStrike(f.pos, f.face, g.pos, blow.reach, 0.25, area) or distXZ(at, g.pos) > arena.actor_radius + 0.32) continue;
+                    f.landed = true;
+                    g.receive(f, blow.damage, area);
+                }
+            },
+        }
+    }
+
     fn stepFoe(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void {
         const distance = distXZ(f.pos, g.pos);
         const t = f.tune();
         const idle_weight = f.idleBlend();
         defer f.idle_weight = calc.approach(idle_weight, if (f.state == .idle and !f.wander.active()) 1 else 0, 5 * tick, 2.5 * tick);
         foe_ai.tickCooldowns(f);
+        f.indicators.advance();
         const regal = f.kind == .regal_slime;
         defer if (regal) foe_ai.updateHealingGlow(f);
         if (f.hatch > 0) return;
@@ -2828,7 +2966,16 @@ pub const Game = struct {
             if (f.heal_charge > 0) f.wander.goal = null;
         }
         switch (f.state) {
-            .idle => wander(f, area, peers),
+            .idle => {
+                if (f.kind != .sporeling) return wander(f, area, peers);
+                if (f.stride == 0 and foe_ai.wanderStep(f, area) == null) return;
+                const before = f.pos;
+                foe_ai.sporelingStep(f, f.wander.goal orelse f.pos, area, &g.fx);
+                if (!std.meta.eql(before, f.pos) and !wanderClear(f, f.pos, peers)) {
+                    f.pos = before;
+                    f.leap_distance = 0;
+                }
+            },
             .chase, .returning => {
                 const goal = foe_ai.pursuitGoal(f, g.pos) orelse {
                     if (f.centipede_motion) |*c| {
@@ -2838,12 +2985,25 @@ pub const Game = struct {
                     return;
                 };
                 if (f.kind == .great_twinned_toad) return toad_ai.pursue(f, goal, area, g.luck.random(), &g.fx);
+                if (f.kind == .sporeling) return foe_ai.sporelingStep(f, goal, area, &g.fx);
                 if (t.sac) return foe_ai.flyBloat(f, goal, g.pos, area, g.luck.random(), &g.fx);
                 if (f.centipede_motion != null) return centipede_ai.pursue(f, goal, g.pos, area, g.luck.random());
                 foe_ai.groundChase(f, goal, g.pos, distance, area, g.luck.random(), &g.fx, g.time);
             },
             .windup => {
                 if (f.kind == .twinned_centipede) return g.centipedeStrike(f, area);
+                if (f.kind == .fire_imp) return g.impAttack(f, area);
+                if (f.kind == .skeleton_warrior) return g.feelOutcome(f, warrior.advance(f, g.prey(), area, &g.fx), area);
+                if (f.kind == .sporeling and sporeling.leaping(f)) {
+                    if (foe_ai.fling(f, area, g.luck.random(), &g.fx)) {
+                        g.releaseGas(.spores, f.pos, area);
+                        const blow = f.attack();
+                        if (g.vulnerable() and combat.radialReach(f.pos, g.pos, blow.reach, area)) {
+                            g.receiveFoeHit(f, f.hitOf(blow, calc.faceToward(f.pos, g.pos, f.face)), area);
+                        }
+                    }
+                    return;
+                }
                 if (f.kind == .great_twinned_toad) {
                     g.feelOutcome(f, toad_ai.strike(f, g.prey(), area, &g.fx), area);
                     f.finishWindupIfDone();
@@ -2889,6 +3049,13 @@ pub const Game = struct {
             .dash => g.advanceDash(f, t.dash.?, area),
             .recover, .stagger, .fallen => {
                 f.timer -= tick;
+                if (f.kind == .sporeling and f.state == .fallen) {
+                    const catch_at = sporeling.trip_time - sporeling.trip_fall;
+                    if (f.timer <= catch_at and f.timer + tick > catch_at) g.fx.burst(.dust, f.pos, f.face, 7, 0.4);
+                }
+                if (f.state == .recover and f.kind == .skeleton_warrior and f.timer <= 0 and warrior.Move.of(f) == .cut) {
+                    return f.windUpMove(warrior.Move, .backhand);
+                }
                 if (f.state == .recover and f.kind == .great_twinned_toad and f.toadMove() == .topple) {
                     if (toad_ai.thrash(f, g.prey(), area, &g.fx)) |hit| g.receiveHit(null, hit.damage, hit.away, hit.crushing, .{}, area);
                 }
@@ -3016,20 +3183,22 @@ pub const Game = struct {
         g.jolt(.{ .shake = 0.3 * g.feel.dazzle, .low = 0.5 * g.feel.dazzle, .high = 0.6 * g.feel.dazzle });
         if (!seen) return;
         g.hazards.tear();
-        g.fx.burst(.blind_mote, g.pos, zero, 18, 0.65);
+        const before = g.traveler.hp;
         g.hurt(f.attack().damage, area);
         if (g.traveler.hp == 0) return;
+        g.feel.flash_duration = hurt_flash;
         g.feel.flash = hurt_flash;
         g.traveler.ailments.blinded.add(ailment_model.blindness, g.traveler.stats.ailmentBuildup(null, ailment_model.flash_dose));
         if (distXZ(f.pos, g.pos) > flash_stun_range or g.traveler.last_stand_grace > 0) return;
-        g.stagger(calc.dirXZ(f.pos, g.pos), hurt_shove);
+        g.reactToHit(before - g.traveler.hp, calc.dirXZ(f.pos, g.pos), hurt_shove);
     }
 
-    fn stagger(g: *Game, away: V, shove: f32) void {
+    fn reactToHit(g: *Game, damage: u16, away: V, shove: f32) void {
+        g.velocity = offset(g.velocity, away, shove);
+        if (!combat.breaksPoise(&g.traveler.poise, damage, g.traveler.stats.maxHp())) return;
         g.climb = null;
         g.queue.clear();
         g.start(.stagger);
-        g.velocity = offset(g.velocity, away, shove);
     }
 
     fn prey(g: *const Game) foe_ai.Prey {
@@ -3127,16 +3296,23 @@ pub const Game = struct {
                 if (front and !crushing) g.traveler.rest = 0;
             }
             if (front) {
+                g.guard = false;
                 g.traveler.stamina = 0;
                 g.warnStamina();
             }
+            const before = g.traveler.hp;
             g.loseHealthFromHit(damage);
             if (g.traveler.last_stand_grace > 0) return;
             g.hazards.tear();
             if (afflictions.poison) |poison| g.traveler.ailments.poison.add(poison, g.traveler.stats.ailmentBuildup(.poison_resist, hit_buildup));
+            if (afflictions.burning) g.ignite(hit_buildup);
             if (afflictions.bleed) |bleed| g.traveler.ailments.bleed.add(bleed, g.traveler.stats.ailmentBuildup(.bleed_resist, hit_buildup));
-            g.feel.flash = hurt_flash;
-            g.stagger(away, if (front) guard_break_shove else hurt_shove);
+            const struck: ?foe_model.Blow = if (attacker) |f| f.attack() else null;
+            g.feel.flash_duration = if (struck) |b| b.hurt_flash orelse hurt_flash else hurt_flash;
+            g.feel.flash = g.feel.flash_duration;
+            const shove = if (struck) |b| b.shove else null;
+            const force = if (shove != null and (shove.?.through_guard or !front)) shove.?.force else if (front) guard_break_shove else hurt_shove;
+            g.reactToHit(before - g.traveler.hp, away, force);
             g.fx.burst(.blood, g.pos, away, 3, 0.65);
             g.fx.stain(g.pos, away, 0.065, .blood, area);
             g.impact(if (front) .break_guard else .hurt);
@@ -3199,7 +3375,7 @@ pub const Game = struct {
             .block => .{ .shake = 0.33, .low = 0.37, .high = 0.65 },
             .parry => .{ .shake = 0.67, .low = 0.70, .high = 1.0 },
             .hurt => .{ .shake = 0.60, .low = 0.76, .high = 0.40 },
-            .break_guard => .{ .shake = 0.8, .low = 0.92, .high = 0.55 },
+            .break_guard => guard_break_jolt,
             .none => return,
         };
         if (priority(feedback) >= priority(g.feel.feedback) or g.feel.feedback_time == 0) {
@@ -3651,6 +3827,24 @@ test "Mother Lantern extends a cached peer range when her brood fills a later sl
     try std.testing.expectEqual(@as(usize, foe_slots), peers.occupied().len);
 }
 
+test "a brood born beyond a healer's cached peers takes its turn in the same tick" {
+    var map = world_file.World{};
+    defer map.deinit();
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    var g = Game{ .pos = v(0, 0, 4) };
+    g.foes[0] = .spawn(.regal_slime, v(-8, 0, 0));
+    g.foes[0].ai = .idle_neutral;
+    const mother = &g.foes[1];
+    mother.* = .spawn(.mother_lantern, zero);
+    mother.initMotion(area);
+    mother.lantern_motion.?.brood_due = tick / 2;
+    for (2..foe_slots - 1) |i| g.pending_foes.set(i);
+    g.advanceFoes(area);
+    const child = &g.foes[foe_slots - 1];
+    try std.testing.expect(child.brood and child.idle_weight != null);
+}
+
 test "the first cave Pib stays hidden until aggro and a neutral Pib waits for a hit" {
     var map = try world_file.loadBundled("first_cave");
     defer map.deinit();
@@ -3674,6 +3868,8 @@ test "the first cave Pib stays hidden until aggro and a neutral Pib waits for a 
     for (0..ticksOf(10)) |_| g.advanceFoe(f, area);
     try std.testing.expect(f.state == .idle and std.meta.eql(home, f.pos));
     g.landWeaponHit(index, light_strike.hit, 1, f.ownBody(), g.face, .hit, area);
+    try std.testing.expect(f.state == .stagger);
+    for (0..ticksOf(stagger_time)) |_| g.advanceFoe(f, area);
     try std.testing.expect(f.state == .chase);
 }
 
@@ -4150,6 +4346,57 @@ test "a missed parry opens for one short interval and commits through recovery" 
     try std.testing.expectEqual(Feedback.block, g.feel.feedback);
 }
 
+test "light stagger uses max health on both sides and clears only the broken meter" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.golem, 4, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    f.windUp(0);
+    f.hp = 20;
+    g.traveler.hp = 30;
+    g.start(.heavy);
+    g.queue.action = .roll;
+    g.queue.time = hero_action.queue_window;
+    g.receiveHit(null, 14, zero, false, .{}, area);
+    g.landWeaponHit(0, light_strike.hit, 5, f.ownBody(), g.face, .hit, area);
+    try std.testing.expect(g.current.action == .heavy and g.queue.action == .roll);
+    try std.testing.expect(f.state == .windup and f.hp == 15);
+    g.landWeaponHit(0, light_strike.hit, 1, f.ownBody(), g.face, .hit, area);
+    try std.testing.expectEqual(FoeState.stagger, f.state);
+    try std.testing.expectEqual(stagger_time, f.timer);
+    try std.testing.expectEqual(2 * light_strike.hit.stun, f.stun);
+    try std.testing.expectEqual(0, f.poise.active_damage);
+    try std.testing.expectEqual(14, g.traveler.poise.active_damage);
+    advance(&g, ticksOf(hurt_flash) + 1, .{}, area);
+    try std.testing.expect(g.vulnerable() and f.state != .stagger);
+    g.receiveHit(null, 1, zero, false, .{}, area);
+    try std.testing.expect(g.current.action == .stagger and g.queue.action == .idle);
+    try std.testing.expectEqual(stagger_time, g.current.duration);
+    advance(&g, ticksOf(stagger_time), .{}, area);
+    try std.testing.expect(g.current.action == .idle and !g.vulnerable());
+}
+
+test "expired hits cannot interrupt a later action and a full stun wins on the same hit" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.golem, 4, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    g.traveler.tips.damage.seen = true;
+    g.receiveHit(null, 14, zero, false, .{}, area);
+    g.landWeaponHit(0, light_strike.hit, 5, f.ownBody(), g.face, .hit, area);
+    advance(&g, combat.Poise.duration, .{}, area);
+    f.windUp(0);
+    g.start(.swing);
+    g.receiveHit(null, 1, zero, false, .{}, area);
+    g.landWeaponHit(0, light_strike.hit, 1, f.ownBody(), g.face, .hit, area);
+    try std.testing.expect(g.current.action == .swing and f.state == .windup);
+    f.stun = f.stunThreshold() - heavy_strike.hit.stun;
+    g.landWeaponHit(0, heavy_strike.hit, 5, f.ownBody(), g.face, .heavy_hit, area);
+    try std.testing.expect(f.state == .stunned and f.poise.active_damage == 0);
+}
+
 test "a stunned foe cannot act, takes extra damage, and stands once its bar drains" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -4212,6 +4459,30 @@ test "the sword tip waits for the Tome to close and follows a left-hand equip" {
     try std.testing.expect(g.current.action == .heavy and g.current.left and g.current.weapon == .sword);
     try std.testing.expect(tome.update(&g, .{ .menu = .{}, .pointer = pointer }, size, &.{}, 0.2));
     try std.testing.expect(!g.traveler.tips.sword.active);
+}
+
+test "bow and buckler tips pause once per pickup and dismiss separately" {
+    const hud = @import("hud.zig");
+    var g = Game{};
+    g.restoreCharacter(.new_game);
+    g.acquire(.one(.arrows));
+    try std.testing.expect(!g.tutorialPauses());
+    var loot = Loot.one(.bow);
+    loot.set(.buckler, 1);
+    g.acquire(loot);
+    inline for (.{ Game.Tutorial.bow, Game.Tutorial.buckler }) |tip| {
+        try std.testing.expectEqual(tip, g.tutorial(true).?);
+        try std.testing.expect(hud.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade / 2));
+        try std.testing.expectEqual(tip, g.tutorial(false).?);
+        try std.testing.expect(g.tipOpacity() > 0 and g.tipOpacity() < 1);
+        try std.testing.expect(hud.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade));
+        try std.testing.expect(hud.stepTutorialTip(&g, .{ .confirm = true }, .zero(), hud.View.reference, hud.ui_fade / 2));
+        try std.testing.expect(g.tipOpacity() > 0 and g.tipOpacity() < 1);
+        _ = hud.stepTutorialTip(&g, .{}, .zero(), hud.View.reference, hud.ui_fade);
+    }
+    try std.testing.expect(!g.tutorialPauses());
+    g.acquire(loot);
+    try std.testing.expect(!g.tutorialPauses());
 }
 
 test "first pickups stack, repeat toasts stack by item and both expire independently" {
@@ -4317,6 +4588,8 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
     g.aimBow();
     g.fireArrow(&quick_shot, area);
     for (0..ticksOf(0.5)) |_| g.advanceArrows(area, true);
+    try std.testing.expect(f.state == .stagger);
+    for (0..ticksOf(stagger_time)) |_| g.advanceFoe(f, area);
     try std.testing.expect(f.hp < f.max_hp and f.state == .chase);
     g.advanceFoe(f, area);
     try std.testing.expect(f.pos.z < 8);
@@ -4326,6 +4599,8 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
     for (0..ticksOf(1)) |_| g.advanceFoe(f, area);
     try std.testing.expectEqual(@as(f32, 1), f.sleep_weight);
     g.dischargeArc(false, area);
+    try std.testing.expect(f.state == .stagger);
+    for (0..ticksOf(stagger_time)) |_| g.advanceFoe(f, area);
     try std.testing.expect(f.hp < f.max_hp and f.state == .chase);
 
     f.* = .spawn(.golem, v(0, 0, 8));
@@ -4360,7 +4635,7 @@ test "bow arrows keep bow scaling after a weapon swap and stop at the closest ta
         try std.testing.expect(stopped and g.shots.len == 0);
         try std.testing.expectEqual(g.foes[0].max_hp, g.foes[0].hp);
         try std.testing.expectEqual(FoeState.idle, g.foes[0].state);
-        try std.testing.expectEqual(if (blocked) FoeState.idle else FoeState.chase, g.foes[1].state);
+        try std.testing.expectEqual(if (blocked) FoeState.idle else FoeState.stagger, g.foes[1].state);
         try std.testing.expectEqual(g.foes[1].max_hp - if (blocked) @as(u8, 0) else 2 * charged_shot.weight.damage, g.foes[1].hp);
     }
 }
@@ -4924,9 +5199,8 @@ test "a drop from a foe on a bridge can be collected from its deck" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = Game.with(.{ .stats = Stats{ .luck = std.math.maxInt(u8) } }, area);
     area.fellBridge(0);
     _ = area.advanceBridges(arena.bridge.fall_time);
@@ -4939,7 +5213,7 @@ test "a drop from a foe on a bridge can be collected from its deck" {
     try std.testing.expect(g.items.constSlice()[0].collected != null);
 }
 
-test "rolling and taking a hit interrupt a flask drink without spending the charge" {
+test "a flask survives a small hit but rolling or breaking poise interrupts it without spending a charge" {
     const area = try arena.testArena();
     defer area.destroy();
     var g = Game.fresh(area);
@@ -4961,10 +5235,15 @@ test "rolling and taking a hit interrupt a flask drink without spending the char
 
     g.update(.{ .drink_flask = true }, area);
     g.receiveHit(null, 2, zero, false, .{}, area);
+    try std.testing.expect(g.current.action == .drink and g.drinking == .life);
+    try std.testing.expectEqual(@as(u8, @intCast(damage_tip_delay)), g.traveler.tips.damage.delay_ticks.?);
+    advance(&g, ticksOf(hurt_flash) + 1, .{}, area);
+    try std.testing.expect(g.vulnerable() and g.current.action == .drink);
+    g.receiveHit(null, 13, zero, false, .{}, area);
     try std.testing.expectEqual(Action.stagger, g.current.action);
-    try std.testing.expect(g.drinking == null and g.traveler.tips.damage.delay_ticks == @as(u8, @intCast(damage_tip_delay)));
+    try std.testing.expect(g.drinking == null);
     advance(&g, ticksOf(drink_time), .{}, area);
-    try std.testing.expectEqual(@as(u8, 28), g.traveler.hp);
+    try std.testing.expectEqual(@as(u8, 15), g.traveler.hp);
     try std.testing.expectEqual(starting_life_flasks, g.traveler.life_flasks);
 }
 
@@ -5218,10 +5497,11 @@ test "the first damage popup waits for a second stagger to finish" {
     defer area.destroy();
     var g = Game.fresh(area);
     g.clearFoes();
-    g.receiveHit(null, 1, zero, false, .{}, area);
+    g.receiveHit(null, 15, zero, false, .{}, area);
+    try std.testing.expectEqual(Action.stagger, g.current.action);
     advance(&g, ticksOf(hurt_flash) + 1, .{}, area);
     try std.testing.expect(g.vulnerable() and !g.tutorialPauses());
-    g.receiveHit(null, 1, zero, false, .{}, area);
+    g.receiveHit(null, 15, zero, false, .{}, area);
     advance(&g, damage_tip_delay - ticksOf(hurt_flash), .{}, area);
     try std.testing.expect(g.current.action == .stagger and !g.tutorialPauses());
     advance(&g, damage_tip_delay, .{}, area);
@@ -5592,6 +5872,387 @@ test "arrows and Firebolts preserve sword hit state when splitting a slime" {
     }
 }
 
+test "fire imp takes three light cuts then jumps back with two wingbeats" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.fire_imp, 1.25, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    g.advanceFoe(f, area);
+    g.advanceFoe(f, area);
+    try std.testing.expect(f.state == .windup and f.blow == @intFromEnum(imp.Move.claw));
+    const cut = f.attack().damage;
+    var hits: usize = 0;
+    for (0..ticksOf(imp.combo + 0.03)) |_| {
+        const hp = g.traveler.hp;
+        g.feel.flash = @max(0, g.feel.flash - tick);
+        g.advanceFoe(f, area);
+        if (hp != g.traveler.hp) {
+            try std.testing.expectEqual(cut, hp - g.traveler.hp);
+            try std.testing.expect(g.flashing());
+            hits += 1;
+        }
+    }
+    try std.testing.expectEqual(imp.strikes.len, hits);
+    for (0..ticksOf(0.53)) |_| g.advanceFoe(f, area);
+    try std.testing.expect(f.state == .windup and f.blow == @intFromEnum(imp.Move.retreat));
+    const from = f.pos;
+    var height: f32 = 0;
+    for (0..ticksOf(imp.leap)) |_| {
+        g.advanceFoe(f, area);
+        height = @max(height, f.hop_height);
+    }
+    try std.testing.expect(f.hop_height == 0 and height > 0.8 and f.pos.z < from.z - 2.8 and f.face.z > 0.99);
+}
+
+test "fire imp misses a roll and a parry stops the next claw" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.fire_imp, 1.2, area);
+    defer g.deinit();
+    g.face = v(0, 0, -1);
+    const f = &g.foes[0];
+    f.windUpMove(imp.Move, .claw);
+    g.current = .{ .action = .roll, .duration = 1, .timer = 0.9 };
+    for (0..ticksOf(0.43)) |_| g.advanceFoe(f, area);
+    try std.testing.expect(g.traveler.hp == max_hp and !f.landed);
+    game_fixture.holdParry(&g);
+    for (0..ticksOf(0.26)) |_| g.advanceFoe(f, area);
+    try std.testing.expect(g.current.parry_spent and f.state.disrupted() and g.traveler.hp == max_hp);
+}
+
+test "fire imp breath commits, builds burning on contact and stops on interruption" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.fire_imp, 3.4, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    g.advanceFoe(f, area);
+    g.advanceFoe(f, area);
+    try std.testing.expect(f.state == .windup and f.blow == @intFromEnum(imp.Move.breath));
+    const status = &g.traveler.ailments.burning;
+    for (0..ticksOf(imp.inhale)) |_| g.advanceFoe(f, area);
+    try std.testing.expect(status.fraction() == 0 and g.traveler.hp == max_hp);
+    for (0..ticksOf(0.59)) |_| g.advanceFoe(f, area);
+    const dose = status.fraction();
+    try std.testing.expect(dose > 0.3 and dose < 0.6 and g.traveler.hp < max_hp);
+    g.pos.x = 2;
+    for (0..ticksOf(0.2)) |_| g.advanceFoe(f, area);
+    try std.testing.expectEqual(dose, status.fraction());
+    g.pos.x = 0;
+    for (0..ticksOf(0.8)) |_| g.advanceFoe(f, area);
+    try std.testing.expect(status.active());
+    f.state = .stagger;
+    try std.testing.expect(imp.Pose.of(f, 0, area).jet == null);
+    const hp = g.traveler.hp;
+    for (0..ticksOf(ailment_model.burning.duration) + 2) |_| g.advanceAilments();
+    try std.testing.expect(!status.active());
+    try std.testing.expectEqual(20, hp - g.traveler.hp);
+    try std.testing.expect(ailment_model.burning.per_second > environmental_poison.per_second and ailment_model.burning.duration < environmental_poison.duration);
+}
+
+test "fire imp leaves rising embers and harmless drifting fire after exhaling" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(4, 0, 0) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    const f = &g.foes[0];
+    f.* = .spawn(.fire_imp, zero);
+    f.windUpMove(imp.Move, .breath);
+    f.timer = 0.65;
+    for (0..ticksOf(0.66)) |_| g.advanceFoe(f, area);
+    const last = imp.Pose.of(f, g.time, area).jet.?;
+    try std.testing.expect(f.state == .recover and last.length > 4 and last.spent > 0);
+    try std.testing.expect(!last.touches(v(0, 0, 3), area));
+    f.timer = f.attack().recover - imp.disperse * 0.5;
+    const fading = imp.Pose.of(f, g.time, area).jet.?;
+    try std.testing.expect(fading.spent > last.spent and fading.at(3).y > last.at(3).y);
+    f.timer = f.attack().recover - imp.disperse - tick;
+    try std.testing.expect(imp.Pose.of(f, g.time, area).jet == null);
+    try std.testing.expect(g.fx.next_particle >= 10);
+    const mote = &g.fx.particles[0];
+    const from = mote.pos.y;
+    g.fx.update(0.12, area);
+    try std.testing.expect(mote.kind == .cinder and mote.pos.y > from and mote.life < mote.max_life);
+    g.fx.update(1, area);
+    try std.testing.expect(mote.life == 0);
+}
+
+test "fire imp throws a slow bouncing ball that burns once and fades" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.fire_imp, 7.1, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    g.advanceFoe(f, area);
+    g.advanceFoe(f, area);
+    try std.testing.expect(f.state == .windup and f.blow == @intFromEnum(imp.Move.throw));
+    for (0..ticksOf(0.84)) |_| g.advanceFoe(f, area);
+    const windup = imp.Pose.of(f, g.time, area);
+    try std.testing.expect(windup.charge() > 0.9 and g.fireballs.len == 0);
+    for (0..ticksOf(imp.cast_time) + 1 - ticksOf(0.84)) |_| g.advanceFoe(f, area);
+    try std.testing.expectEqual(1, g.fireballs.len);
+    try std.testing.expect(g.fireballs.constSlice()[0].flight.tip.z > windup.flameCenter().z + 1);
+    try std.testing.expectEqual(0, g.fireballs.constSlice()[0].opacity());
+    var bounced = false;
+    var fading = false;
+    for (0..ticksOf(2.65)) |i| {
+        const previous = if (g.fireballs.len != 0) g.fireballs.constSlice()[0].lift else 0;
+        const cursor = g.fx.next_particle;
+        g.advanceFireballs(g.pos, area, true);
+        if (g.fireballs.len == 0) break;
+        const ball = g.fireballs.constSlice()[0];
+        if (i == 3) try std.testing.expect(ball.opacity() > 0 and ball.opacity() < 1);
+        if (i < ticksOf(0.85)) try std.testing.expectEqual(max_hp, g.traveler.hp);
+        if (!bounced and ball.lift > 0 and previous < 0) {
+            try std.testing.expect(g.fx.next_particle >= cursor + 20);
+            try std.testing.expectApproxEqAbs(projectiles.Fireball.radius, ball.flight.tip.y - area.floorBelow(ball.flight.tip), 0.001);
+            bounced = true;
+        }
+        if (ball.flight.stopped != null and ball.opacity() > 0 and ball.opacity() < 1) fading = true;
+    }
+    try std.testing.expect(bounced and fading and g.fireballs.len == 0);
+    try std.testing.expectEqual(max_hp - f.attack().damage, g.traveler.hp);
+    try std.testing.expectEqual(hit_buildup, g.traveler.ailments.burning.fraction());
+}
+
+test "fire imp orb flares and breaks into embers even when it reaches its range without a hit" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(4, 0, 0) }, area);
+    defer g.deinit();
+    try g.fireballs.append(.{ .flight = .{ .tip = v(0, 1, 0), .dir = v(0, 0, 1), .distance = imp.ball_range - 0.01 } });
+    g.advanceFireballs(g.pos, area, false);
+    try std.testing.expect(g.fx.next_particle >= 25);
+    for (0..ticksOf(0.06)) |_| g.advanceFireballs(g.pos, area, false);
+    const ball = g.fireballs.constSlice()[0];
+    try std.testing.expect(ball.flare() > 1.3 and ball.sputter() > 0);
+    for (0..ticksOf(projectiles.Fireball.vanish)) |_| g.advanceFireballs(g.pos, area, false);
+    try std.testing.expect(g.fireballs.len == 0 and g.traveler.hp == max_hp);
+}
+
+test "fire imp breath and fireball stop at cover" {
+    var yard = try world_file.parse("version: 1\nname: Fire lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=2\n");
+    defer yard.deinit();
+    const area = try arena.Arena.loaded(&yard);
+    defer area.destroy();
+    var f = Foe.spawn(.fire_imp, v(0, 0, -2));
+    f.windUpMove(imp.Move, .breath);
+    f.timer = 1;
+    const jet = imp.Pose.of(&f, 0, area).jet.?;
+    try std.testing.expect(jet.at(jet.length).z < 0 and !jet.touches(v(0, 0, 1), area));
+    var ball = projectiles.Fireball{ .flight = .{ .tip = combat.torso(f.pos), .dir = f.face } };
+    for (0..ticksOf(1)) |_| if (ball.advance(null, area) == .cover) break;
+    try std.testing.expect(ball.flight.stopped != null and ball.flight.tip.z < 0);
+}
+
+test "fire imp cannot hit a hero just behind a closed iron gate" {
+    var map = world_file.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .iron_gate, .x = 0, .z = 5.88 });
+    const area = try arena.Arena.playable(&map, null);
+    defer area.destroy();
+    const hero = v(0, 0, 6.34);
+    for ([_]bool{ false, true }) |open| {
+        if (open) {
+            area.openGate(0);
+            area.advanceGates(arena.Gate.lift_time);
+        }
+        var ball = projectiles.Fireball{ .flight = .{ .tip = v(0, 1, 5.64), .dir = v(0, 0, 1) } };
+        for (0..12) |_| {
+            const result = ball.advance(.{ .before = hero, .now = hero }, area);
+            if (result == .clear) continue;
+            try std.testing.expect(if (open) result == .hero else result == .cover);
+            break;
+        } else return error.MissedContact;
+    }
+}
+
+test "sporeling clouds build once per tick, reverse both movement axes and spare aim and health" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = zero }, area);
+    defer g.deinit();
+    g.clearFoes();
+    const status = &g.traveler.ailments.confused;
+    for (0..2) |_| g.releaseGas(.spores, g.pos, area);
+    advance(&g, ticksOf(1), .{}, area);
+    try std.testing.expect(g.gas[0].covers(v(2.55, 0, 0), area));
+    try std.testing.expect(!g.gas[0].covers(v(2.65, 0, 0), area));
+    try std.testing.expectApproxEqAbs(ailment_model.spore_buildup_per_second, status.fraction(), 0.0001);
+    advance(&g, ticksOf(1.5), .{}, area);
+    try std.testing.expect(status.active());
+    const input = Input{ .move = v(0.4, 0, 0.7), .aim = v(1, 0, 0) };
+    advance(&g, ticksOf(0.2), input, area);
+    try std.testing.expect(g.pos.x < 0 and g.pos.z < 0 and g.face.x > 0.99);
+    advance(&g, ticksOf(5.6), .{}, area);
+    try std.testing.expect(status.active());
+    advance(&g, ticksOf(0.2), .{}, area);
+    try std.testing.expect(!status.active() and status.fraction() == 0);
+    const before = g.pos;
+    advance(&g, ticksOf(0.2), input, area);
+    try std.testing.expect(g.pos.x > before.x and g.pos.z > before.z);
+    try std.testing.expectEqual(max_hp, g.traveler.hp);
+    try std.testing.expectEqual(@as(f32, 0), g.traveler.ailments.poison.fraction());
+}
+
+test "sporeling prefers a grounded headbutt in reach and cannot turn through the strike" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]bool{ false, true }) |evade| {
+        var g = Game.with(.{ .pos = v(0, 0, 1.1) }, area);
+        defer g.deinit();
+        g.clearFoes();
+        const f = &g.foes[0];
+        f.* = .spawn(.sporeling, zero);
+        f.state = .chase;
+        g.advanceFoe(f, area);
+        try std.testing.expect(f.state == .windup and !sporeling.leaping(f) and !f.diving());
+        if (evade) g.pos.z *= -1;
+        for (0..ticksOf(0.45)) |_| g.advanceFoe(f, area);
+        try std.testing.expect(f.state == .recover and !f.landing() and g.gas[0].remaining == 0);
+        try std.testing.expectEqual(if (evade) max_hp else max_hp - f.attack().damage, g.traveler.hp);
+    }
+}
+
+test "sporeling commits before leaping, only strikes on landing, and sometimes falls flat instead" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var landed = false;
+    var tripped = false;
+    for (0..12) |seed| {
+        var g = Game.with(.{ .pos = v(0, 0, 3) }, area);
+        defer g.deinit();
+        g.clearFoes();
+        g.luck = std.Random.DefaultPrng.init(seed);
+        const f = &g.foes[0];
+        f.* = .spawn(.sporeling, zero);
+        g.advanceFoe(f, area);
+        g.advanceFoe(f, area);
+        try std.testing.expectEqual(FoeState.windup, f.state);
+        const evade = seed % 2 == 1;
+        if (evade) g.pos.x = 3;
+        var high: f32 = 0;
+        for (0..ticksOf(1.3)) |_| {
+            try std.testing.expectEqual(max_hp, g.traveler.hp);
+            g.advanceFoe(f, area);
+            high = @max(high, f.hop_height);
+            if (f.state != .windup) break;
+        }
+        if (f.state == .fallen) {
+            tripped = true;
+            try std.testing.expect(high == 0 and g.gas[0].remaining == 0 and g.traveler.hp == max_hp);
+            try std.testing.expectEqual(zero, f.pos);
+        } else {
+            landed = true;
+            try std.testing.expect(f.state == .recover and high > 1.6 and f.hop_height == 0);
+            try std.testing.expectApproxEqAbs(@as(f32, 3), f.pos.z, 0.0001);
+            try std.testing.expectEqual(@as(f32, 0), f.pos.x);
+            try std.testing.expectEqual(GasCloud.Kind.spores, g.gas[0].kind);
+            try std.testing.expectEqual(GasCloud.spore_lifetime, g.gas[0].remaining);
+            try std.testing.expectEqual(@as(u16, if (evade) max_hp else max_hp - f.attack().damage), g.traveler.hp);
+            try std.testing.expect(g.gas[1].remaining == 0);
+        }
+    }
+    try std.testing.expect(landed and tripped);
+}
+
+test "stunning an airborne sporeling cancels the impact and cloud and lowers its lock point" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.sporeling, 1.8, area);
+    defer g.deinit();
+    const f = &g.foes[0];
+    f.windUp(0);
+    f.timer = sporeling.flight / 2;
+    f.leap_distance = 3.6;
+    g.advanceFoe(f, area);
+    const lock = f.aimPoint(false);
+    try std.testing.expect(lock.y > 2 and f.diving());
+    var contacts = f.meleeContacts();
+    try std.testing.expect(contacts.next().?.span.?[0] > 1.6);
+    f.daze(f.stunThreshold());
+    g.update(.{}, area);
+    try std.testing.expect(f.hop_height > 1.5 and f.aimPoint(false).y < lock.y);
+    advance(&g, ticksOf(0.5), .{}, area);
+    try std.testing.expect(f.hop_height == 0 and g.gas[0].remaining == 0 and g.traveler.hp == max_hp);
+}
+
+test "sporeling buildup decays outside the cloud, respects height and leaves foes unharmed" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = loneFoe(.pib, 0, area);
+    defer g.deinit();
+    g.releaseGas(.spores, zero, area);
+    const status = &g.traveler.ailments.confused;
+    for (0..ticksOf(0.5)) |_| g.advanceGas(area);
+    const dose = status.fraction();
+    try std.testing.expect(dose > 0 and dose < 1);
+    g.pos.y = terrain.step;
+    for (0..ticksOf(1)) |_| g.advanceGas(area);
+    try std.testing.expectEqual(dose, status.fraction());
+    for (0..ticksOf(5)) |_| {
+        g.advanceGas(area);
+        g.advanceAilments();
+    }
+    try std.testing.expectEqual(@as(f32, 0), status.fraction());
+    try std.testing.expectEqual(g.foes[0].max_hp, g.foes[0].hp);
+    g.releaseGas(.poison, zero, area);
+    for (0..GasCloud.interval) |_| g.advanceGas(area);
+    try std.testing.expect(g.foes[0].indicators.active());
+}
+
+test "sporeling finishes an idle hop without pushing its neighbor" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game{ .pos = v(0, 0, 30) };
+    const f = &g.foes[0];
+    f.* = .spawn(.sporeling, zero);
+    f.wander.goal = v(0, 0, 1);
+    const other = &g.foes[1];
+    other.* = .spawn(.pib, v(0, 0, 1.2));
+    for (0..ticksOf(0.8)) |_| g.advanceFoe(f, area);
+    try std.testing.expect(f.pos.z > 0 and distXZ(f.pos, other.pos) >= foeSpacing(f.girth(), other.girth()));
+    try std.testing.expect(f.hop_height == 0 and f.stride == 0);
+}
+
+test "sporeling counts down the leash while hopping home and settles at timeout" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(0, 0, 30) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    var f = Foe.spawn(.sporeling, zero);
+    f.pos.z = 3;
+    f.headHome();
+    f.return_left = 2 * tick;
+    f.stride = sporeling.coil;
+    f.leap_distance = 1;
+    g.advanceFoe(&f, area);
+    try std.testing.expect(f.state == .returning and f.hop_height > 0);
+    g.advanceFoe(&f, area);
+    try std.testing.expect(f.state == .idle and f.stride == 0 and f.hop_height == 0);
+    try std.testing.expectEqual(f.pos, f.home);
+}
+
+test "sporeling short hops pause for the coil and cover one stride without leaving a cloud" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.with(.{ .pos = v(0, 0, 7) }, area);
+    defer g.deinit();
+    g.clearFoes();
+    var f = Foe.spawn(.sporeling, zero);
+    f.state = .chase;
+    for (0..ticksOf(0.12)) |_| g.advanceFoe(&f, area);
+    try std.testing.expectEqual(zero, f.pos);
+    for (0..ticksOf(0.21)) |_| g.advanceFoe(&f, area);
+    try std.testing.expect(f.hop_height > 0.4 and f.pos.z > 0.45);
+    for (0..ticksOf(0.31)) |_| g.advanceFoe(&f, area);
+    try std.testing.expectApproxEqAbs(@as(f32, sporeling.hop_reach), f.pos.z, 0.0001);
+    try std.testing.expect(f.hop_height == 0 and g.gas[0].remaining == 0);
+}
+
 test "slime poison does little damage up front and lingers until the full dose expires" {
     var g = Game{};
     for ([_]arena.FoeKind{ .slime, .slime_half, .slime_quarter }) |kind| {
@@ -5739,14 +6400,14 @@ test "a Mold Slime pays the same total for every combination of splits" {
         for (0..splits) |_| {
             for (&g.foes, 0..) |*f, i| {
                 if (f.hp == 0 or f.kind.split() == null) continue;
-                try std.testing.expect(g.hurtFoeFrom(i, @intCast(f.hp / 2 + 1), g.pos, area) != null);
+                try std.testing.expect(g.hurtFoeFrom(i, @intCast(f.hp / 2 + 1), g.pos, true, area) != null);
                 break;
             } else return error.MissingSlime;
         }
         try std.testing.expectEqual(splits + 1, living(&g));
         try std.testing.expectEqual(@as(u16, 0), g.traveler.fragments);
         for (&g.foes, 0..) |*f, i| {
-            if (f.hp > 0) _ = g.hurtFoeFrom(i, @intCast(f.hp), g.pos, area);
+            if (f.hp > 0) _ = g.hurtFoeFrom(i, @intCast(f.hp), g.pos, true, area);
         }
         try std.testing.expectEqual(@as(u16, 20), g.traveler.fragments);
     }

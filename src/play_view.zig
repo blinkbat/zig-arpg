@@ -109,7 +109,135 @@ pub const FrozenFrame = struct {
     }
 };
 
-pub const SceneDraw = union(enum) { live, freeze, reuse, checkpoint: *[]const u8 };
+pub const MenuView = struct {
+    screen: menu.Screen = .playing,
+    replace: bool = false,
+    picker: bool = false,
+    prompt: ?std.meta.Tag(@import("editor_panel.zig").Prompt) = null,
+    script: bool = false,
+    modal: ?@import("editor_script.zig").Workspace.Modal = null,
+    favorites: bool = false,
+    playtest: bool = false,
+
+    pub fn from(ui: *const menu.State) MenuView {
+        return .{
+            .screen = ui.screen,
+            .replace = ui.screen == .slots and ui.replace_slot != null,
+            .picker = ui.screen == .character and picking(&ui.character),
+        };
+    }
+
+    pub fn picking(state: *const @import("character_view.zig").State) bool {
+        return state.gear.pick != null or state.memory_pick;
+    }
+
+    fn changes(a: MenuView, b: MenuView) bool {
+        if ((a.screen == .playing and b.screen == .character) or
+            (a.screen == .character and b.screen == .playing)) return false;
+        return !std.meta.eql(a, b);
+    }
+};
+
+pub const MenuFade = struct {
+    view: MenuView = .{},
+    remaining: f32 = 0,
+    outgoing: retro.Screen = .{ .color_only = true },
+    latest: retro.Screen = .{ .color_only = true },
+    ready: bool = false,
+
+    pub fn deinit(f: *MenuFade) void {
+        f.outgoing.deinit();
+        f.latest.deinit();
+    }
+
+    pub fn begin(f: *MenuFade, view: MenuView) bool {
+        const changed = f.view.changes(view);
+        f.view = view;
+        if (!changed) return false;
+        f.remaining = 0;
+        if (f.ready) {
+            std.mem.swap(retro.Screen, &f.outgoing, &f.latest);
+            f.remaining = hud.ui_fade;
+            f.ready = false;
+            return false;
+        }
+        return view.screen == .title or view.screen == .paused or view.screen == .controls;
+    }
+
+    fn captureBackdrop(f: *MenuFade) void {
+        f.outgoing.retainDirect() catch return;
+        f.remaining = hud.ui_fade;
+    }
+
+    fn advance(f: *MenuFade, dt: f32) f32 {
+        f.remaining = @max(0, f.remaining - dt);
+        return f.remaining / hud.ui_fade;
+    }
+
+    fn blend(f: *MenuFade, dt: f32) void {
+        const first = f.remaining == hud.ui_fade;
+        const opacity = f.advance(dt);
+        if (opacity == 0) return;
+        const target = f.outgoing.target.?;
+        if (!render_target.matchesExtent(target, rl.getRenderWidth(), rl.getRenderHeight())) {
+            f.remaining = 0;
+            return;
+        }
+        if (first) {
+            // The snapshot already includes the scrim. Don't apply its alpha twice.
+            rl.beginTextureMode(target);
+            rl.gl.rlColorMask(false, false, false, true);
+            rl.clearBackground(.white);
+            rl.gl.rlColorMask(true, true, true, true);
+            rl.endTextureMode();
+        }
+        const size = render_target.windowPixels();
+        f.outgoing.presentGraphic(&.{}, 0, rl.Rectangle.init(0, 0, size.x, size.y), opacity);
+    }
+
+    pub fn finish(f: *MenuFade, dt: f32) void {
+        if (f.remaining > 0) f.blend(dt);
+        f.ready = false;
+        if (f.view.screen == .playing and f.remaining == 0) return;
+        f.latest.retainDirect() catch return;
+        f.ready = true;
+    }
+};
+
+test "pause, nested menus and resume crossfade from the last visible frame" {
+    var fade: MenuFade = .{};
+    const paused = MenuView{ .screen = .paused };
+    try std.testing.expect(!fade.begin(.{}));
+    try std.testing.expect(fade.begin(paused));
+    fade.remaining = hud.ui_fade;
+    try std.testing.expectEqual(@as(f32, 0.5), fade.advance(hud.ui_fade / 2));
+    try std.testing.expect(!fade.begin(paused));
+    try std.testing.expectEqual(@as(f32, 0), fade.advance(hud.ui_fade / 2));
+    for ([_]menu.Screen{ .controls, .paused, .debug, .filters, .debug, .warp, .paused, .playing }) |screen| {
+        fade.ready = true;
+        try std.testing.expect(!fade.begin(.{ .screen = screen }));
+        try std.testing.expect(!fade.ready);
+        try std.testing.expectEqual(@as(f32, 1), fade.advance(0));
+        try std.testing.expectEqual(@as(f32, 0.5), fade.advance(hud.ui_fade / 2));
+    }
+    try std.testing.expectEqual(@as(f32, 0), fade.advance(1));
+}
+
+test "menu fades follow confirmations and pickers without doubling the Tome fade" {
+    var ui = menu.State{ .screen = .slots };
+    const slots = MenuView.from(&ui);
+    ui.slot_row += 1;
+    try std.testing.expect(!slots.changes(MenuView.from(&ui)));
+    ui.replace_slot = @enumFromInt(0);
+    try std.testing.expect(slots.changes(MenuView.from(&ui)));
+    ui.screen = .character;
+    const tome = MenuView.from(&ui);
+    try std.testing.expect(!tome.changes(.{}));
+    ui.character.memory_pick = true;
+    try std.testing.expect(tome.changes(MenuView.from(&ui)));
+}
+
+pub const SceneDraw = union(enum) { live, freeze, reuse, checkpoint: *[]const u8, opening: *MenuFade };
 
 pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, ui: *const menu.State, fx_time: f32, mode: SceneDraw, area: *arena.Arena) !bool {
     rl.clearBackground(.black);
@@ -133,8 +261,18 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
             };
         }
     }
+    if (mode == .opening) {
+        const fade = mode.opening;
+        if (ui.screen == .title) {
+            fade.captureBackdrop();
+        } else if (fade.latest.retainDirect()) {
+            try hud.draw(font, g, phase, pad, camera, film, renderer.hudActors(), .play, ui.debug_options.contains(.performance), area, &renderer.death_title);
+            fade.captureBackdrop();
+            fade.latest.presentDirect();
+        } else |_| {}
+    }
     switch (ui.screen) {
-        .playing => try hud.draw(font, g, phase, pad, camera, film, renderer.foeVisibility(), .play, ui.debug_options.contains(.performance), area, &renderer.death_title),
+        .playing => try hud.draw(font, g, phase, pad, camera, film, renderer.hudActors(), .play, ui.debug_options.contains(.performance), area, &renderer.death_title),
         .character => try ui.character.draw(font, g, pad, &renderer.passive_board, &ui.filter, fx_time),
         else => ui.draw(font, pad, phase),
     }

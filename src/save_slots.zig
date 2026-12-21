@@ -589,6 +589,10 @@ fn parseCheckpoint(bytes: []const u8) !std.json.Parsed(Checkpoint) {
 fn read(dir: std.fs.Dir, slot: Slot) !Checkpoint {
     const bytes = try dir.readFileAlloc(world.gpa, slot.path(), byte_limit);
     defer world.gpa.free(bytes);
+    return decode(bytes);
+}
+
+fn decode(bytes: []const u8) !Checkpoint {
     var parsed = try parseCheckpoint(bytes);
     defer parsed.deinit();
     const state = &parsed.value;
@@ -632,31 +636,50 @@ fn write(dir: std.fs.Dir, slot: Slot, state: *const Checkpoint, publication: wor
     try world.writeJsonAtomic(dir, slot.path(), state, byte_limit, publication);
 }
 
-pub fn renameMap(before: []const u8, after: []const u8) !void {
-    var dir = world.storeDir(null, "", false) catch |err| return if (err == error.FileNotFound) {} else err;
-    defer dir.close();
-    try renameMapIn(dir, before, after);
-}
+pub const MapRename = struct {
+    dir: ?std.fs.Dir = null,
+    updates: std.BoundedArray(world.FileUpdate, count) = .{},
+    skipped: std.EnumSet(Slot) = .{},
 
-// Preserve unreadable slots and continue after individual write failures.
-fn renameMapIn(dir: std.fs.Dir, before: []const u8, after: []const u8) !void {
-    var failure: ?anyerror = null;
-    for (std.enums.values(Slot)) |slot| {
-        var state = read(dir, slot) catch |err| {
-            if (err != error.FileNotFound) std.log.warn("Slot {d} skipped in a map rename ({s})", .{ slot.number(), @errorName(err) });
-            continue;
+    pub fn prepare(store: *const world.Store, before: []const u8, after: []const u8) !MapRename {
+        const root = if (@import("builtin").is_test) store.root orelse return error.MissingTestDirectory else null;
+        var rename = MapRename{};
+        errdefer rename.deinit();
+        rename.dir = world.storeDir(root, ".", false) catch |err| switch (err) {
+            error.FileNotFound => return rename,
+            else => return err,
         };
-        defer state.deinit();
-        const changed = state.renameMap(before, after) catch |err| {
-            failure = err;
-            continue;
-        };
-        if (changed) write(dir, slot, &state, .replace) catch |err| {
-            failure = err;
-        };
+        const dir = rename.dir.?;
+        for (std.enums.values(Slot)) |slot| {
+            const bytes = dir.readFileAlloc(world.gpa, slot.path(), byte_limit) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => {
+                    std.log.warn("Cannot read slot {d} for a map rename ({s})", .{ slot.number(), @errorName(err) });
+                    return error.SaveReadFailed;
+                },
+            };
+            defer world.gpa.free(bytes);
+            var state = decode(bytes) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    std.log.warn("Slot {d} skipped in a map rename ({s})", .{ slot.number(), @errorName(err) });
+                    rename.skipped.insert(slot);
+                    continue;
+                },
+            };
+            defer state.deinit();
+            if (try state.renameMap(before, after)) {
+                rename.updates.appendAssumeCapacity(try world.FileUpdate.json(dir, slot.path(), bytes, &state, byte_limit));
+            }
+        }
+        return rename;
     }
-    if (failure) |err| return err;
-}
+
+    pub fn deinit(rename: *MapRename) void {
+        for (rename.updates.slice()) |*update| update.deinit();
+        if (rename.dir) |*dir| dir.close();
+    }
+};
 
 pub const ActiveSlot = struct {
     slot: Slot,
@@ -1145,9 +1168,8 @@ test "a nested cave checkpoint preserves return routes through maps loaded after
     try store.save(root, root_name);
     try store.save(&maps.middle, middle_name);
     try store.save(end, end_name);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(root, null);
     defer area.destroy();
-    try area.loadPlayable(root, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     const root_entry = try fixture.caveIndex(&g, maps.entry_door);
@@ -1206,7 +1228,14 @@ test "renaming a map updates every save that names it and leaves the others byte
     try write(tmp.dir, .one, &on_map, .replace);
     try write(tmp.dir, .two, &elsewhere, .replace);
     try tmp.dir.writeFile(.{ .sub_path = Slot.three.path(), .data = "damaged" });
-    try renameMapIn(tmp.dir, before, after);
+    const store = world.Store{ .root = tmp.dir };
+    const map = world.World{};
+    try store.saveNew(&map, before);
+    var rename = try MapRename.prepare(&store, before, after);
+    defer rename.deinit();
+    try std.testing.expectEqual(@as(usize, 2), rename.updates.len);
+    try std.testing.expect(rename.skipped.contains(.three));
+    try store.saveLinkedWithSlots(&map, before, after, &.{}, rename.updates.slice());
 
     const first = try read(tmp.dir, .one);
     defer first.deinit();
@@ -1228,12 +1257,110 @@ test "renaming a map updates every save that names it and leaves the others byte
 
     const untouched = try tmp.dir.readFileAlloc(std.testing.allocator, Slot.two.path(), byte_limit);
     defer std.testing.allocator.free(untouched);
-    try renameMapIn(tmp.dir, before, "test_slot_unused");
+    var unchanged = try MapRename.prepare(&store, before, "test_slot_unused");
+    defer unchanged.deinit();
+    try std.testing.expectEqual(@as(usize, 0), unchanged.updates.len);
     const kept = try tmp.dir.readFileAlloc(std.testing.allocator, Slot.two.path(), byte_limit);
     defer std.testing.allocator.free(kept);
     try std.testing.expectEqualStrings(untouched, kept);
     var damaged: [16]u8 = undefined;
     try std.testing.expectEqualStrings("damaged", try tmp.dir.readFile(Slot.three.path(), &damaged));
+}
+
+test "a blocked save read stops a map rename and leaves the draft ready to retry" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const before = comptime world.fixtureName("blocked_before");
+    const after = comptime world.fixtureName("blocked_after");
+    var e = @import("editor.zig").Editor.init(tmp.dir);
+    defer e.deinit();
+    e.newMap(before, 40, 40);
+    try e.save();
+    try e.setMapTitle("Draft");
+    try write(tmp.dir, .one, &blankCheckpoint(before), .create);
+    try tmp.dir.makeDir(Slot.two.path());
+    try std.testing.expectError(error.SaveReadFailed, e.renameFile(after));
+    try std.testing.expect(e.dirty);
+    try std.testing.expectEqualStrings(before, e.name.constSlice());
+    try std.testing.expectEqualStrings("Draft", e.map.name.constSlice());
+    try std.testing.expect(!try e.store.containsFile(after));
+    var original = try e.store.load(before);
+    defer original.deinit();
+    try std.testing.expectEqualStrings(before, original.name.constSlice());
+    const saved = try read(tmp.dir, .one);
+    defer saved.deinit();
+    try std.testing.expectEqualStrings(before, saved.map.constSlice());
+
+    try tmp.dir.deleteDir(Slot.two.path());
+    try tmp.dir.writeFile(.{ .sub_path = Slot.two.path(), .data = "damaged" });
+    try e.renameFile(after);
+    try std.testing.expect(!e.dirty);
+    try std.testing.expectEqualStrings(after, e.name.constSlice());
+    try std.testing.expectEqualStrings("Map renamed. Skipped unreadable saves (2).", e.message.constSlice());
+    const moved = try read(tmp.dir, .one);
+    defer moved.deinit();
+    try std.testing.expectEqualStrings(after, moved.map.constSlice());
+    var buffer: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("damaged", try tmp.dir.readFile(Slot.two.path(), &buffer));
+}
+
+test "a failed second save replacement rolls back the first save and linked maps during rename" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const before = comptime world.fixtureName("rollback_before");
+    const after = comptime world.fixtureName("rollback_after");
+    const store = world.Store{ .root = tmp.dir };
+    const map = world.World{};
+    try store.saveNew(&map, before);
+    var path_buf: world.Store.Path = undefined;
+    const path = try world.Store.relative(&path_buf, world.fixtureName("rollback_link"));
+    const link = "version: 5\r\n# Keep this comment\r\nat: cave 0 2 90 destination=" ++ before ++ "\r\n";
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = link });
+    for ([_]Slot{ .one, .two }) |slot| try write(tmp.dir, slot, &blankCheckpoint(before), .create);
+    const original = try tmp.dir.readFileAlloc(std.testing.allocator, Slot.one.path(), byte_limit);
+    defer std.testing.allocator.free(original);
+    var rename = try MapRename.prepare(&store, before, after);
+    defer rename.deinit();
+    try std.testing.expectEqual(@as(usize, 2), rename.updates.len);
+    const interrupted = &rename.updates.slice()[1].after;
+    interrupted.file.close();
+    interrupted.file_open = false;
+    try tmp.dir.deleteFile(&interrupted.tmp_path_buf);
+    try std.testing.expectError(error.FileNotFound, store.saveLinkedWithSlots(&map, before, after, &.{}, rename.updates.slice()));
+    try std.testing.expect(!rename.updates.slice()[0].after.file_exists);
+    try std.testing.expect(!rename.updates.slice()[0].before.?.file_exists);
+    try std.testing.expect(try store.containsFile(before));
+    try std.testing.expect(!try store.containsFile(after));
+    for ([_]Slot{ .one, .two }) |slot| {
+        const restored = try tmp.dir.readFileAlloc(std.testing.allocator, slot.path(), byte_limit);
+        defer std.testing.allocator.free(restored);
+        try std.testing.expectEqualStrings(original, restored);
+    }
+    var buffer: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(link, try tmp.dir.readFile(path, &buffer));
+}
+
+test "a checkpoint replaced while staging a map rename is not overwritten" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const before = comptime world.fixtureName("stale_before");
+    const after = comptime world.fixtureName("stale_after");
+    const store = world.Store{ .root = tmp.dir };
+    const map = world.World{};
+    try store.saveNew(&map, before);
+    var state = blankCheckpoint(before);
+    try write(tmp.dir, .one, &state, .create);
+    var rename = try MapRename.prepare(&store, before, after);
+    defer rename.deinit();
+    state.arrows += 1;
+    try write(tmp.dir, .one, &state, .replace);
+    try std.testing.expectError(error.LinkedFileChanged, store.saveLinkedWithSlots(&map, before, after, &.{}, rename.updates.slice()));
+    try std.testing.expect(try store.containsFile(before));
+    try std.testing.expect(!try store.containsFile(after));
+    const kept = try read(tmp.dir, .one);
+    defer kept.deinit();
+    try std.testing.expectEqual(state.arrows, kept.arrows);
+    try std.testing.expectEqualStrings(before, kept.map.constSlice());
 }
 
 test "a cave checkpoint requires a named source for its automatic return" {
@@ -1274,9 +1401,8 @@ test "an open iron gate is restored before checkpoint spawn validation" {
     defer tmp.cleanup();
     var map = try world.parse("version: 5\nat: gate -6 0\nat: iron_gate 0 0 90 1 seed=41\n");
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, sim.v(-1, 0, 0));
     defer area.destroy();
-    try area.loadPlayable(&map, sim.v(-1, 0, 0));
     var g = sim.Game.fresh(area);
     defer g.deinit();
     area.openGate(1);

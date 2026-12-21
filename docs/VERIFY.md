@@ -136,7 +136,7 @@ Use one mode per run. `--map` works in normal play and with `--bench` only. [Arg
 | --- | --- |
 | `.\shot.cmd` | Game, model and editor captures in `shots/`. |
 | `--check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full capture suite. |
-| `--shot-ui` | Focused equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Use the same software desktop precautions as for `--shot`. |
+| `--shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Check the names in `amphis-hud.png` and `ljosa-hud.png`, then compare `amphis-impact.png` and `ljosa-last-spit.png` at play zoom. Use the same software desktop precautions as for `--shot`. |
 | `.\run.cmd -- --ground-examples` | Terrain and brush scenes. |
 | `.\bench.cmd` | Default performance check on the fixture and bundled start map, plus editor dragging and sculpting. |
 | `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test_terrain.world` | Gameplay on one map. Skips the editor and the default map sequence. |

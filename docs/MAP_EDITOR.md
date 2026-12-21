@@ -6,6 +6,10 @@ A `.world` file stores terrain, placements, areas and scripts. [Editor controls]
 
 Hover for placement rules, Look scope, Script effects or the name of a color tab. Tips hide while dragging, editing text or playtesting.
 
+Use the wheel over a long list or drag its scrollbar. The palette and Favorites leave the file buttons and group controls in place. Scrolling keeps the current placement tool active.
+
+In **Script**, the list and details scroll separately. Adding a response, condition or action brings its fields into view. Scroll inside a long dialogue draft to read other lines without moving the caret. Typing brings the caret back into view.
+
 The palette shows the next placement. **Object** shows the selection, which can coexist with a placement tool. Brushes, water, area borders and floor dimensions clear the selection and open **Object**. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts. Hover over a selection for wheel transforms. An open list takes over the row.
 
 Drag **Ground → Eraser** to restore base texture and inherited borders, erase shallows and clear plants, ordinary rocks, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, wildlife, foes, items and interactables survive, including linked and breakable boulders. Undo restores the whole stroke.
@@ -52,7 +56,11 @@ Pickups and chests default to one Cracked Fragment. Use `item=sword` or `item=bo
 
 Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather). Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
 
-`climate: showers` enables changing weather and `climate: cave` sets lantern-lit visibility. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
+`climate: showers` enables changing weather and `climate: cave` sets lantern-lit visibility. Caverns have a stone ceiling with hanging stalactites visible from crystal rests. Its height follows the highest terrace. The overhead play and editor views look through it. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
+
+Use **Ground → Skybox** to change the backdrop for one map. **Auto** follows the climate. **Open sky** and **Cavern** override the backdrop and water reflections while preserving weather and visibility. The preview shows the selected colors. Set red, green and blue to 100% for the original tint. **View day** and **View night** only change the sky preview.
+
+Adjust ceiling height and stalactite density in caverns, or cloud cover and star brightness under open skies. Switching modes keeps both sets of controls. **Reset skybox** restores Auto and the original values. Default maps omit the optional `skybox` record. For example, `skybox: cavern red=145 height=8.5 stalactites=60` gives the ceiling a warmer tint.
 
 ### Saving and loading
 
@@ -60,6 +68,10 @@ Maps live in `worlds/<name>.world` in the checkout or Wanderer app data. Only a 
 
 - **Rename map file** under the title works on disk maps. **Rename and save** moves the file and updates incoming links without reformatting other maps or losing comments. **New Game**, saves, return doors and Crystalline Buds follow the rename. Cancel **Rename map file** to resume editing the title. The running build retains any embedded copy under the old name.
 - **Save As** switches to a separate copy and its floor dimensions. Local links, including clipboard doors, point within the copy.
+
+If the editor cannot read a save from disk, the rename stops and keeps your draft open for another try. If the editor can read the file but cannot load its contents, it leaves that save untouched and lists the skipped slot numbers after renaming. Those slots may still refer to the old filename.
+
+The editor prepares the new map, incoming links and affected saves before replacing any files. It checks each linked file against its original bytes before replacement and removes the old map last. If a write fails, it restores completed replacements in reverse order. If it cannot restore a backup, it keeps the backup beside the affected file and logs its filename. Rollback requires a running editor. A crash or power loss can leave the rename incomplete. [Linked files](../src/world.zig) · [Save slots](../src/save_slots.zig)
 
 Shared Look settings save to `src/assets/looks.json` in a checkout or `looks.json` in app data. Checkout discovery searches upwards from the working directory, then the executable directory, for `build.zig.zon` and `src/wardrobe.zig`. `applySavedFields` fills missing fields from embedded checkout defaults. A legacy `hero.json` can supply the outfit. An unreadable `looks.json` uses bundled defaults and blocks saving over the file. [Look store](../src/looks_store.zig)
 
@@ -98,7 +110,7 @@ An `iron_gate` opens from opposite its yaw direction. The editor arrow and the l
 
 Other editor arrows show trunk fall direction, boulder destinations and the hero's starting facing.
 
-Right-click a placed pickup for **Set items** or a chest for **Set contents**, or use the **Object** panel. One prop can mix Cracked Fragments, equipment and Arrows.
+Hover over a placed pickup or chest to see each item and its quantity. Right-click a pickup for **Set items** or a chest for **Set contents**, or use the **Object** panel. One prop can mix Cracked Fragments, equipment and Arrows.
 
 ### Fog doors
 
@@ -163,7 +175,11 @@ Reuse the map texture while ordered opaque blocks, landed boulders and gate lint
 
 F5 and both **Play from here** actions flush edits, check the start against active trunk recipes and prepare routing. Maps with foes build waypoints on entry, others on first detour. Playtests use a separate character and draft map. Esc restores selection, camera and undo. An invalid start keeps the editor open. **New Game** checks the saved adventure start. Blocked starts at launch open the editor for repair. [Editor session](../src/editor_session.zig) · [Startup](../src/main.zig)
 
+Choose **Fight** on an enemy’s **Object** or **Look** panel to face it in a temporary, open arena. In the isolated viewer, Enter or the controller’s confirm button also starts the fight. A selected foe keeps its appearance. The isolated viewer uses the draft defaults. The opponent starts alert, even if it normally waits for nightfall or for the hero to attack. Retry after death to start a fresh bout. Esc returns to the same panel with the draft, selection, camera and undo history intact.
+
 ## Materials and undo
+
+Under **Ground → Paint terrain**, choose **Fungal dirt** (`fungal_dirt`) or **Dark fungal dirt** (`dark_fungal_dirt`). Both have pale threads that continue across their shared edges. **Preview & edit tile** adjusts each material independently.
 
 **Look** edits selected instances of the lead model. Isolation edits shared defaults. Maps store explicit overrides (`leaves.red=120`, `crown=weeping`). **Use the default** clears a part. Step past the last Generator option to inherit that row. Mother Lantern shares shape but allows individual colors. Overflowing parts cycle in one row.
 

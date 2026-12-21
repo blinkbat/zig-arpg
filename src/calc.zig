@@ -27,6 +27,10 @@ pub fn toByte(unit: f32) u8 {
     return @intFromFloat(@round(255 * std.math.clamp(unit, 0, 1)));
 }
 
+pub fn opaqueColor(rgb: V) @import("raylib").Color {
+    return .init(toByte(rgb.x), toByte(rgb.y), toByte(rgb.z), 255);
+}
+
 pub fn fadeByte(n: u8, k: f32) u8 {
     return toByte(fromByte(n) * k);
 }
@@ -38,6 +42,10 @@ pub fn fromByte(n: u8) f32 {
 // The golden-ratio increment that decorrelates derived seeds.
 pub const seed_mix: u64 = 0x9e3779b97f4a7c15;
 pub const golden_angle: f32 = 2.39996;
+
+pub fn goldenTurn(phase: f32, i: usize) f32 {
+    return phase + @as(f32, @floatFromInt(i)) * golden_angle;
+}
 
 // A stable pseudo-random fraction in [0, 1) for an index.
 pub fn scatter(i: usize) f32 {
@@ -66,6 +74,10 @@ pub fn frame(yaw: f32, pitch: f32) Frame {
 
 pub fn arch(t: f32) f32 {
     return @sin(t * std.math.pi);
+}
+
+pub fn parabola(t: f32) f32 {
+    return 4 * t * (1 - t);
 }
 
 pub fn window(t: f32, rise_start: f32, rise_end: f32, fall_start: f32, fall_end: f32) f32 {

@@ -130,9 +130,8 @@ test "interact at the top of a raised ladder drops it within reach of the foot" 
     };
     const foot = ladder.endpoint(.foot);
     const top = ladder.endpoint(.top);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, foot);
     defer area.destroy();
-    try area.loadPlayable(&map, foot);
     var g = Game.with(.{ .pos = foot }, area);
     try std.testing.expect(g.reachable(area) == null);
 
@@ -153,9 +152,8 @@ test "Interact fells a bridge with whichever melee weapon is held" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     for (std.enums.values(Weapon)) |item| {
         if ((item.attack() orelse continue).kind != .melee) continue;
         area.restoreBridgeFalls(&.{});
@@ -176,9 +174,8 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = Game.fresh(area);
     g.clearFoes();
     const pond = area.bridges()[0];
@@ -300,9 +297,8 @@ test "plank bridges carry footsteps between banks and leave the lower path open"
     const world = @import("world.zig");
     var map = try world.loadBundled(world.fixtureName("plank_bridges"));
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = Game.fresh(area);
     defer g.deinit();
     g.clearFoes();
@@ -343,9 +339,8 @@ test "a melee hit fells a bridge trunk on its marked bank" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     const span = area.bridges()[0];
     const toward = calc.dirXZ(span.root, span.tip);
     for ([_]struct { pos: V, aim: V, heavy: bool = false, fells: bool = false }{
@@ -807,7 +802,7 @@ test "a directional parry catches a frontal hit and stuns a fresh pib" {
     var g = duel(area);
     game_fixture.parryDuelHit(&g, area);
     try std.testing.expectEqual(Feedback.parry, g.feel.feedback);
-    try std.testing.expectEqual(@as(?[:0]const u8, null), g.feel.feedback.banner());
+    try std.testing.expectEqualStrings("PARRY!", g.feel.feedback.banner().?);
     try std.testing.expectEqual(@as(u8, max_hp), g.traveler.hp);
     try std.testing.expectEqual(FoeState.stunned, g.foes[0].state);
     try std.testing.expectEqual(@as(f32, 1), g.foes[0].stunLevel());
@@ -943,9 +938,8 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
     const driver = @import("driver.zig");
     var map = try world.loadBundled(world.first_cave);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = Game.fresh(area);
     var initial = driver.initialCharacter(world.first_cave);
     initial.fragments = 11;
@@ -1260,7 +1254,7 @@ test "Arc pays for its charge on the heavy button, or once an off-hand wand has 
     try std.testing.expectEqual(Action.cast, g.current.action);
 }
 
-test "charged Arc wounds every wader in its pool and staggers a wading caster" {
+test "charged Arc wounds every wader and a single self shock stays below starting poise" {
     var map = @import("world.zig").World{};
     defer map.deinit();
     for (&map.terrain.water, 0..) |*water, c| {
@@ -1283,7 +1277,8 @@ test "charged Arc wounds every wader in its pool and staggers a wading caster" {
         try std.testing.expectEqual(hp, g.foes[3].hp);
         const wading = z > 2;
         try std.testing.expectEqual(g.traveler.stats.maxHp() - if (wading) @import("arc.zig").self_damage else 0, g.traveler.hp);
-        try std.testing.expectEqual(wading, g.current.action == .stagger);
+        try std.testing.expectEqual(Action.cast, g.current.action);
+        try std.testing.expectEqual(if (wading) @import("arc.zig").self_damage else 0, g.traveler.poise.active_damage);
     }
 }
 
@@ -1553,11 +1548,12 @@ test "holding guard spends stamina, depleted guard breaks and back attacks bypas
     g.traveler.stamina = 4;
     g.update(.{ .guard = true }, area);
     try std.testing.expectEqual(Feedback.break_guard, g.feel.feedback);
-    try std.testing.expectEqual(Action.stagger, g.current.action);
+    try std.testing.expectEqualStrings("GUARD BROKEN!", g.feel.feedback.banner().?);
+    try std.testing.expect(!g.guard and g.current.action == .idle);
     try std.testing.expect(g.traveler.hp == max_hp - tuning(.pib).blows[0].damage and g.traveler.stamina == 0);
     g.update(.{ .guard = true }, area);
-    try std.testing.expectEqual(Action.stagger, g.current.action);
-    try std.testing.expectApproxEqAbs(g.traveler.stats.staminaRegen(false) * tick, g.traveler.stamina, 0.0001);
+    try std.testing.expect(g.guard and g.current.action == .idle);
+    try std.testing.expectApproxEqAbs(g.traveler.stats.staminaRegen(true) * tick, g.traveler.stamina, 0.0001);
 
     var back = duel(area);
     back.update(.{ .guard = true, .aim = v(0, 0, 1) }, area);
@@ -1615,7 +1611,7 @@ test "a heavy on a recovering foe leaves its recovery alone" {
     try std.testing.expectApproxEqAbs(2 - @as(f32, @floatFromInt(ticks)) * tick, g.foes[0].timer, 1e-4);
 }
 
-test "hits never interrupt a tell, a light attack hits once, hits respect facing" {
+test "breaking poise interrupts a tell, a light attack hits once, hits respect facing" {
     const area = try arena.testArena();
     defer area.destroy();
     var heavy = duel(area);
@@ -1627,15 +1623,17 @@ test "hits never interrupt a tell, a light attack hits once, hits respect facing
         if (heavy.foes[0].hp < sturdy_hp) break;
     }
     try std.testing.expectEqual(@as(u8, sturdy_hp - heavy_strike.damage), heavy.foes[0].hp);
-    try std.testing.expectEqual(FoeState.windup, heavy.foes[0].state);
+    try std.testing.expectEqual(FoeState.stagger, heavy.foes[0].state);
     try std.testing.expect(heavy.foes[0].velocity.z < -5);
     var light = duel(area);
     sturdy(&light.foes[0]);
     light.foes[0].timer = tuning(.pib).blows[0].tell;
     light.update(.{ .attack = true }, area);
-    advance(&light, 45, .{}, area);
+    advance(&light, 20, .{}, area);
+    try std.testing.expectEqual(FoeState.stagger, light.foes[0].state);
+    advance(&light, 25, .{}, area);
     try std.testing.expectEqual(@as(u8, sturdy_hp - light_strike.damage), light.foes[0].hp);
-    try std.testing.expectEqual(FoeState.windup, light.foes[0].state);
+    try std.testing.expect(light.foes[0].state != .stagger);
     var miss = duel(area);
     sturdy(&miss.foes[0]);
     miss.foes[0].timer = tuning(.pib).blows[0].tell;

@@ -242,6 +242,8 @@ pub const Cover = enum(i8) {
     pine_duff,
     dry_grass,
     lichen,
+    fungal_dirt,
+    dark_fungal_dirt,
 
     pub const base: Cover = .moss;
 };
@@ -981,6 +983,7 @@ pub const Ground = struct {
     hz: f32,
     // Unique build ID for cache invalidation.
     serial: u64,
+    ladder_version: u64,
     cover_version: u64,
     cover_rows: [side]u64,
     painted_cover_rows: CoverRows,
@@ -1023,9 +1026,9 @@ pub const Ground = struct {
         for (g.ladders.slice()) |*ladder| {
             if (ladder.id != p.id) continue;
             ladder.look = p.tailoring.of(.ladder_wood);
+            g.ladder_version +%= 1;
             break;
         }
-        g.serial = builds.fetchAdd(1, .monotonic) + 1;
     }
 
     pub fn buildEditorSurface(g: *Ground, w: *const world.World) void {
@@ -1045,6 +1048,7 @@ pub const Ground = struct {
     fn buildSurfaceWith(g: *Ground, w: *const world.World, comptime sight_bounds: bool) void {
         const grid = &w.terrain;
         g.serial = builds.fetchAdd(1, .monotonic) + 1;
+        g.ladder_version = 0;
         g.cover_version = 0;
         g.cover_rows = @splat(0);
         g.painted_cover_rows = .initEmpty();

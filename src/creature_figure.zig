@@ -1,0 +1,98 @@
+const std = @import("std");
+const rl = @import("raylib");
+const calc = @import("calc.zig");
+const melee = @import("melee.zig");
+const paper = @import("paper.zig");
+const wardrobe = @import("wardrobe.zig");
+
+const V = rl.Vector3;
+const v = V.init;
+const lerp = std.math.lerp;
+const cross = rl.math.vector3CrossProduct;
+const normalize = rl.math.vector3Normalize;
+const tau = std.math.tau;
+const scatter = calc.scatter;
+
+pub const frameOf = melee.groundFrame;
+
+pub const Map = struct {
+    uv_scale: f32 = 1,
+    frame: paper.Frame,
+    seed: usize = 0,
+    wear: f32 = 1,
+    facet_contrast: f32 = 1,
+    pub const rod_sides = 5;
+
+    pub fn point(m: Map, a: V) V {
+        return m.frame.point(a);
+    }
+
+    pub fn uv(m: Map, band: wardrobe.Band, at: V) rl.Vector2 {
+        return paper.glowUv(band, at.scale(m.uv_scale), wardrobe.own_glow);
+    }
+
+    pub fn noise(m: Map, i: usize) f32 {
+        return scatter(i + 131 * m.seed);
+    }
+
+    pub fn grain(m: Map, i: usize) f32 {
+        return lerp(0.5, m.noise(i), m.facet_contrast);
+    }
+
+    pub fn worn(m: Map, i: usize, amount: f32) f32 {
+        return 1 + amount * m.wear * (m.noise(i) - 0.5);
+    }
+};
+pub const Figure = paper.Figure(Map);
+
+pub fn framed(p: Figure, frame: paper.Frame) Figure {
+    var q = p;
+    q.map.frame = p.map.frame.nested(frame);
+    return q;
+}
+
+pub const Slice = struct { at: V, w: f32, h: f32, shade: f32 = 1 };
+
+pub fn loft(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
+    var previous: [sides]V = undefined;
+    for (slices, 0..) |slice, j| {
+        const ahead = slices[@min(j + 1, slices.len - 1)].at;
+        const behind = slices[j -| 1].at;
+        const z = normalize(ahead.subtract(behind));
+        const y = paper.orthogonal(up, z);
+        const x = cross(y, z);
+        var ring = paper.section(sides, slice.at, x, y, slice.w, slice.h);
+        for (&ring, 0..) |*at, i| at.* = slice.at.lerp(at.*, p.map.worn(salt + 13 * j + i, rough));
+        if (j == 0) p.fan(slice.at, &ring, paper.tintHex(color, 0.5)) else for (0..sides) |i| {
+            const k = (i + 1) % sides;
+            const tint = lerp(1, slice.shade, 0.5 + 0.5 * p.map.facet_contrast);
+            p.quad(previous[i], previous[k], ring[k], ring[i], paper.tintHex(color, tint * p.map.worn(salt + 29 * j + 3 * i, 0.30 * p.map.facet_contrast)));
+        }
+        if (j + 1 == slices.len) p.fan(slice.at, &ring, paper.tintHex(color, 0.5));
+        previous = ring;
+    }
+}
+
+pub const Blob = struct { center: V = v(0, 0, 0), radii: V, salt: usize, rough: f32 = 0.2, contrast: f32 = 0.2 };
+
+pub fn blob(p: Figure, b: Blob, color: u24) void {
+    const sides = 9;
+    const rows = [_]struct { y: f32, r: f32 }{ .{ .y = -0.74, .r = 0.64 }, .{ .y = -0.22, .r = 0.98 }, .{ .y = 0.36, .r = 0.94 }, .{ .y = 0.82, .r = 0.55 } };
+    var points: [rows.len][sides]V = undefined;
+    for (&points, rows, 0..) |*row, shape, j| for (row, 0..) |*at, i| {
+        const angle = (@as(f32, @floatFromInt(i)) + 0.5 * @as(f32, @floatFromInt(j % 2))) * tau / sides;
+        const reach = shape.r * p.map.worn(b.salt + 13 * j + i, b.rough);
+        at.* = b.center.add(v(@cos(angle) * b.radii.x * reach, shape.y * b.radii.y, @sin(angle) * b.radii.z * reach));
+    };
+    const bottom = b.center.subtract(v(0, b.radii.y, 0));
+    const top = b.center.add(v(0, b.radii.y, 0));
+    for (0..sides) |i| {
+        const k = (i + 1) % sides;
+        p.tri(bottom, points[0][i], points[0][k], paper.tintHex(color, 0.86 - b.contrast * (0.3 + p.map.grain(b.salt + i))));
+        p.tri(top, points[rows.len - 1][k], points[rows.len - 1][i], paper.tintHex(color, 1.08 - b.contrast * p.map.grain(b.salt + 3 * i)));
+        for (0..rows.len - 1) |j| {
+            const height = 0.06 * @as(f32, @floatFromInt(rows.len - 2 - j));
+            p.quad(points[j][i], points[j + 1][i], points[j + 1][k], points[j][k], paper.tintHex(color, 1.04 - height - b.contrast * p.map.grain(b.salt + 7 * i + 31 * j)));
+        }
+    }
+}

@@ -81,12 +81,7 @@ pub fn restUntilRenewed(g: *Game, area: *arena.Arena) !void {
     while (!g.resting.?.renewed) g.update(.{}, area);
 }
 
-pub fn loadedArena(map: *world.World) !*arena.Arena {
-    const area = try arena.Arena.create();
-    errdefer area.destroy();
-    try area.load(map);
-    return area;
-}
+pub const loadedArena = arena.Arena.loaded;
 
 pub fn loneFoe(kind: FoeKind, distance: f32, area: *arena.Arena) Game {
     var g = Game.with(.{ .pos = zero }, area);

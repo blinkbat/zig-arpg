@@ -2,6 +2,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const mother = @import("mother_lantern.zig");
+const figure = @import("creature_figure.zig");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
 
@@ -9,7 +10,7 @@ const V = rl.Vector3;
 const v = V.init;
 const lerp = std.math.lerp;
 const pi = std.math.pi;
-const Figure = mother.Figure;
+const Figure = figure.Figure;
 const Frame = paper.Frame;
 
 pub const scale: f32 = 0.85;
@@ -71,7 +72,7 @@ pub const Pose = struct {
 
     fn ground(p: Pose) Frame {
         const s = p.size();
-        const frame = mother.frameOf(p.pos, p.face);
+        const frame = figure.frameOf(p.pos, p.face);
         return .{ .origin = frame.origin, .x = frame.x.scale(s), .y = frame.y.scale(s), .z = frame.z.scale(s) };
     }
 
@@ -232,8 +233,8 @@ const Motion = struct {
     }
 
     fn body(m: Motion) Frame {
-        const roll = Frame{ .x = v(@cos(m.roll), @sin(m.roll), 0), .y = v(-@sin(m.roll), @cos(m.roll), 0), .z = v(0, 0, 1) };
-        const pitch = Frame{ .x = v(1, 0, 0), .y = v(0, @cos(m.pitch), -@sin(m.pitch)), .z = v(0, @sin(m.pitch), @cos(m.pitch)) };
+        const roll = Frame.turned(v(0, 0, 0), 0, 0, m.roll);
+        const pitch = Frame.turned(v(0, 0, 0), 0, m.pitch, 0);
         // Rolling on the shell rim lifts its center.
         const height = std.math.hypot(half_width * @sin(m.roll), body_center.y * @cos(m.roll)) + m.hop;
         const shell = roll.at(v(0, height, m.shift).subtract(roll.vector(body_center)));
@@ -241,7 +242,7 @@ const Motion = struct {
     }
 
     fn head(m: Motion) Frame {
-        return .{ .origin = neck, .x = v(@cos(m.turn), 0, -@sin(m.turn)), .y = v(0, 1, 0), .z = v(@sin(m.turn), 0, @cos(m.turn)) };
+        return .turned(neck, m.turn, 0, 0);
     }
 };
 
@@ -370,7 +371,7 @@ fn appendHead(p: Figure, m: Motion, eyes: u24) void {
     appendTeeth(p.painted(.larva_teeth), m, -1, 3);
     const knobs = p.banded(wardrobe.eye_glow_band);
     for ([_]f32{ -1, 1 }, 0..) |side, i| {
-        mother.blob(knobs, .{ .center = eyeCenter(side, m.tilt), .radii = v(0.085, 0.085, 0.085), .salt = 960 + 40 * i, .rough = 0.1, .contrast = 0.24 }, mother.glowColor(eyes, 0.62 * m.eyes + 0.3 * m.charge));
+        figure.blob(knobs, .{ .center = eyeCenter(side, m.tilt), .radii = v(0.085, 0.085, 0.085), .salt = 960 + 40 * i, .rough = 0.1, .contrast = 0.24 }, mother.glowColor(eyes, 0.62 * m.eyes + 0.3 * m.charge));
     }
 }
 
@@ -437,7 +438,7 @@ fn appendLegs(p: Figure, m: Motion, stride: f32) void {
             const hooked = [_]V{ v(0.52 * side, 0.34 + strain, rim_at - 0.16), v(0.50 * side, 0.30 + strain, rim_at + 0.02), v(0.46 * side, 0.03, rim_at + 0.16) };
             for (joints[1..], standing, hooked) |*at, stand, hook| at.* = body.point(stand.add(step)).lerp(hook, hold).lerp(at.*, m.footed);
         }
-        mother.loft(chitin, &.{
+        figure.loft(chitin, &.{
             .{ .at = joints[0], .w = 0.052, .h = 0.052 },
             .{ .at = joints[1], .w = 0.050, .h = 0.050, .shade = 1.1 },
             .{ .at = joints[2], .w = 0.036, .h = 0.036, .shade = 0.95 },
@@ -460,10 +461,10 @@ pub fn append(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     };
     const m = pose.motion();
     appendLegs(base, m, pose.stride);
-    const body = mother.framed(base, m.body());
-    mother.blob(body.painted(.larva_head), .{ .center = v(0, 0.20, -0.20), .radii = v(0.31, 0.13, 0.38), .salt = 600, .rough = 0.08 }, paper.tintHex(wardrobe.Part.larva_head.pigment(), 0.62));
+    const body = figure.framed(base, m.body());
+    figure.blob(body.painted(.larva_head), .{ .center = v(0, 0.20, -0.20), .radii = v(0.31, 0.13, 0.38), .salt = 600, .rough = 0.08 }, paper.tintHex(wardrobe.Part.larva_head.pigment(), 0.62));
     appendShell(body, m, pose.eyes);
-    appendHead(mother.framed(body, m.head()), m, pose.eyes);
+    appendHead(figure.framed(body, m.head()), m, pose.eyes);
 }
 
 const test_shots = [_]paper.Strike{ .idle, .{ .windup = 0.3 }, .{ .windup = 0.7 }, .{ .windup = 0.9 }, .{ .windup = 1 }, .{ .recover = 0.5 } };

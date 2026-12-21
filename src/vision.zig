@@ -1260,9 +1260,8 @@ test "a cave-in changes live fog while the hero stands still" {
     defer map.deinit();
     _ = try map.add(.{ .kind = .location, .x = 4, .z = 0.25, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("collapse") });
     _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0.25, .scale = 2, .location_name = world.boundedName("collapse") });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const observer = V.init(0, 0, 0.25);
     const target = V.init(4, 0, 0.25);
     const index = pixelIndex(target).?;
@@ -1286,9 +1285,8 @@ test "growing a trunk past eye height updates live fog for a stationary hero" {
     defer map.deinit();
     const z = cellCenter(side / 2);
     _ = try map.add(.{ .kind = .tree, .x = 2, .z = z, .scale = 0.6, .lift = -1.5 });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const observer = V.init(0, 0, z);
     const index = pixelIndex(V.init(4, 0, z)).?;
     const eye = area.walkingEye(observer);
@@ -1653,9 +1651,8 @@ test "polygon sight caches only current rows when a sweep wraps past the mask" {
     var light = world.Placement{ .kind = .location, .x = 0, .z = 0, .light = 20, .light_sight = 1, .light_night = 1 };
     try std.testing.expect(light.setOutline(&.{ .{ -10, 0 }, .{ 0, -10 }, .{ 10, 0 }, .{ 0, 10 } }));
     _ = try map.add(light);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     var cached = Vision{ .bounds = .forGround(area.groundMap()) };
     defer cached.deinit();
     cached.setPhase(midnight, null);
@@ -1686,9 +1683,8 @@ test "night sight follows the lit outline, hours, obstacles and blindness" {
     var location = world.Placement{ .kind = .location, .x = 8, .z = 0, .light = 20, .light_round = 0, .light_fade = 30, .light_night = 1 };
     try std.testing.expect(location.setOutline(&.{ .{ 4, 0 }, .{ 8, -4 }, .{ 15, 0 }, .{ 8, 4 } }));
     const id = try map.add(location);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     var fog = Vision{};
     defer fog.deinit();
     const origin = V.init(0, 0, 0);

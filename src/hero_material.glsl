@@ -220,11 +220,25 @@ float tuftShade(vec2 at, float density) {
     return mix(1.065, 0.90, smoothstep(0.3, 1.0, nearest));
 }
 
+vec3 fungalSoil(vec3 tone, vec4 uv, float shade) {
+    vec2 p = mat2(0.8, 0.6, -0.6, 0.8) * uv.xy;
+    float grain = smoothNoise(p * 6.4);
+    float bed = smoothNoise(p * 1.35 + 0.38 * grain);
+    float bloom = smoothstep(0.36, 0.7, shade + 0.24 * (grain - 0.5));
+    float seam = abs(bed - 0.48 + 0.13 * (grain - 0.5));
+    float width = max(0.025, max(uv.z, uv.w) * 1.4);
+    float threads = (1.0 - smoothstep(0.0, width + 0.035, seam)) * min(1.0, 0.04 / width);
+    vec3 rot = mix(vec3(0.64, 0.55, 0.76), vec3(1.1, 0.94, 0.86), smoothstep(0.15, 0.73, bed));
+    return tone * (rot + bloom * threads * vec3(0.56, 0.94, 0.73));
+}
+
 vec3 groundCover(int cover, vec4 patternUV) {
     vec2 world = patternUV.xy;
     int part = coverParts[cover];
     float shade = 0.72 * smoothNoise(world * 0.56) + 0.28 * smoothNoise(world * 1.7);
     vec3 tone = partDye[part].rgb / 255.0 * mix(0.87, 1.13, shade) * tuftShade(world, coverTufts[cover]);
+    if (cover == cover_fungal_dirt || cover == cover_dark_fungal_dirt)
+        tone = fungalSoil(tone, patternUV, shade);
     return dyedMaterial(tone, patternUV, part, part, vec2(0));
 }
 

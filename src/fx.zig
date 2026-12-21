@@ -7,7 +7,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = v(0, 0, 0);
 
-pub const Kind = enum { blood, spark, dust, ember, heal, goo, spore, bubble, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, shock, blind_mote };
+pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, shock, violet_spore, cinder };
 
 pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
     const ground = area.groundMap();
@@ -49,9 +49,16 @@ const Drip = struct { base: f32, swell: f32, cubed: bool };
 const air_drag: f32 = 3.5;
 const splash_style = Style{ .height = .{ 0.01, 0.025 }, .size = .{ 0.038, 0.069 }, .gravity = 13 };
 
+fn bloodStyle(fluid: Stain.Fluid, streak: bool) Style {
+    if (streak) return .{ .life = .{ 0.55, 0.85 }, .size = .{ 0.05, 0.08 }, .gravity = 12, .fluid = fluid };
+    return .{ .size = .{ 0.03, 0.06 }, .gravity = 14, .fluid = fluid };
+}
+
 const styles = std.EnumArray(Kind, Style).init(.{
-    .blood = .{ .size = .{ 0.03, 0.06 }, .gravity = 14, .fluid = .blood },
-    .bleed = .{ .life = .{ 0.55, 0.85 }, .size = .{ 0.05, 0.08 }, .gravity = 12, .fluid = .blood },
+    .blood = bloodStyle(.blood, false),
+    .bleed = bloodStyle(.blood, true),
+    .toad_blood = bloodStyle(.toad_blood, false),
+    .toad_bleed = bloodStyle(.toad_blood, true),
     .spark = .{ .size = .{ 0.035, 0.085 }, .gravity = 14, .bounce = .{ .up = 0.38, .keep = 0.58 } },
     .shock = .{ .life = .{ 0.16, 0.34 }, .size = .{ 0.03, 0.065 }, .gravity = 6 },
     .dust = .{ .life = .{ 0.14, 0.31 }, .height = .{ 0.04, 0.16 }, .gravity = 7 },
@@ -59,11 +66,11 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drag = air_drag, .rise_cap = 0.9 },
     .stone_chip = .{ .life = .{ 0.48, 0.95 }, .height = .{ 0.06, 0.30 }, .size = .{ 0.06, 0.13 }, .gravity = 15, .bounce = .{ .up = 0.32, .keep = 0.55 } },
     .ember = .{ .gravity = 2 },
+    .cinder = .{ .life = .{ 0.42, 0.92 }, .size = .{ 0.017, 0.039 }, .gravity = -0.55, .drag = 2.4, .rise_cap = 2.45 },
     .heal = .{ .gravity = 2 },
     .goo = .{ .life = .{ 0.5, 0.9 }, .size = .{ 0.1, 0.2 }, .gravity = 11, .fluid = .goo, .share = 0.3 },
     .spore = .{ .life = .{ 1.4, 2.6 }, .height = .{ 0.3, 0.75 }, .size = .{ 0.018, 0.034 }, .gravity = -0.35, .drag = air_drag, .rise_cap = 0.45 },
-    .blind_mote = .{ .life = .{ 0.7, 1.3 }, .height = .{ 0.15, 1.5 }, .size = .{ 0.07, 0.15 }, .gravity = -0.5, .drag = air_drag, .rise_cap = 0.5 },
-    .bubble = .{ .life = .{ 0.6, 1.0 }, .height = .{ 0.3, 1.2 }, .size = .{ 0.03, 0.055 }, .gravity = -1.6, .drag = air_drag },
+    .violet_spore = .{ .life = .{ 0.45, 1.25 }, .height = .{ 0.28, 0.58 }, .size = .{ 0.03, 0.065 }, .gravity = -0.35, .drag = 6, .rise_cap = 0.65 },
     .ichor = .{ .gravity = 11, .fluid = .ichor },
     .hemolymph = .{ .size = .{ 0.04, 0.09 }, .gravity = 11, .fluid = .hemolymph, .drip = .{ .base = 0.04, .swell = 0.05, .cubed = false } },
     .luminous = .{ .life = .{ 0.5, 0.85 }, .size = .{ 0.09, 0.18 }, .gravity = 10, .fluid = .luminous, .share = 1.6, .drip = .{ .base = 0.06, .swell = 0.06, .cubed = false } },
@@ -129,7 +136,7 @@ pub const MucusPoint = struct { pos: V, side: V, time: f32 };
 
 pub const Stain = struct {
     pub const lifetime: f32 = 15;
-    pub const Fluid = enum { blood, goo, ichor, mud, hemolymph, luminous };
+    pub const Fluid = enum { blood, toad_blood, goo, ichor, mud, hemolymph, luminous };
     pub const Mark = enum { splash, mucus, slam };
     fluid: Fluid = .blood,
     life: f32 = 0,
@@ -277,7 +284,7 @@ pub const Effects = struct {
         const phase = e.between(0, std.math.tau);
         const breeze = v(@cos(phase + 0.8), 0, @sin(phase + 0.8)).scale(0.14);
         for (0..Belch.puffs) |i| {
-            const angle = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle;
+            const angle = calc.goldenTurn(phase, i);
             const out = if (i == 0) 0 else b.size * e.between(0.26, 0.56);
             const spread = if (i == 0) 0 else e.between(0.45, 0.75);
             const life = e.pick(style.life);
@@ -287,7 +294,6 @@ pub const Effects = struct {
                 .velocity = breeze.add(v(spread * @cos(angle), e.between(0.28, 0.53), spread * @sin(angle))),
                 .size = if (i == 0) style.size[1] else e.pick(style.size),
                 .life = life,
-                .max_life = life,
             });
         }
     }
@@ -295,6 +301,7 @@ pub const Effects = struct {
     fn push(e: *Effects, particle: Particle) void {
         const slot = claim(&e.particles, &e.next_particle);
         e.particles[slot] = particle;
+        e.particles[slot].max_life = particle.life;
         e.particles[slot].seed = e.between(0, std.math.tau);
     }
 
@@ -309,18 +316,17 @@ pub const Effects = struct {
             .velocity = v(e.between(-0.12, 0.12), -e.between(0.02, 0.45), e.between(-0.12, 0.12)),
             .size = shape.base + grow,
             .life = drip_life,
-            .max_life = drip_life,
         });
     }
 
     pub const spurt_drops = 7;
 
     pub fn spurt(e: *Effects, wound: V, direction: V, strength: f32) void {
-        e.spurtScaled(wound, direction, strength, 1);
+        e.spurtScaled(.bleed, wound, direction, strength, 1);
     }
 
-    pub fn spurtScaled(e: *Effects, wound: V, direction: V, strength: f32, size_scale: f32) void {
-        const style = styles.getPtrConst(.bleed);
+    pub fn spurtScaled(e: *Effects, kind: Kind, wound: V, direction: V, strength: f32, size_scale: f32) void {
+        const style = styles.getPtrConst(kind);
         const side = calc.leftXZ(direction);
         for (0..spurt_drops) |i| {
             const along: f32 = @floatFromInt(i);
@@ -328,12 +334,11 @@ pub const Effects = struct {
             const sway = e.between(-0.18, 0.18);
             const life = e.pick(style.life);
             e.push(.{
-                .kind = .bleed,
+                .kind = kind,
                 .pos = wound,
                 .velocity = direction.scale(speed).add(side.scale(sway)).add(v(0, strength * (1.0 + 0.18 * along), 0)),
                 .size = e.pick(style.size) * (1.25 - 0.1 * along) * size_scale,
                 .life = life,
-                .max_life = life,
             });
         }
     }
@@ -343,7 +348,7 @@ pub const Effects = struct {
         const center_y = origin.y + height;
         for (0..30) |i| {
             const skin = i % 3 == 0;
-            const a = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle + e.between(-0.14, 0.14);
+            const a = calc.goldenTurn(phase, i) + e.between(-0.14, 0.14);
             const speed = e.between(1.6, if (skin) 3.6 else 5.2);
             const y = radius * e.between(-0.68, 0.8);
             const rim = @sqrt(radius * radius - y * y);
@@ -354,7 +359,6 @@ pub const Effects = struct {
                 .velocity = v(speed * @cos(a), 4 * y + e.between(0.2, 2.1), speed * @sin(a)),
                 .size = if (skin) e.between(0.11, 0.20) else e.between(0.025, 0.07),
                 .life = life,
-                .max_life = life,
             });
         }
     }
@@ -377,7 +381,7 @@ pub const Effects = struct {
         const kind = splashKind(water);
         const phase = e.between(0, std.math.tau);
         for (0..count) |i| {
-            const angle = phase + @as(f32, @floatFromInt(i)) * calc.golden_angle;
+            const angle = calc.goldenTurn(phase, i);
             const direction = v(@cos(angle), 0, @sin(angle));
             const height = e.pick(splash_style.height);
             const rise = e.between(0.9, 1.4) * power;
@@ -388,7 +392,6 @@ pub const Effects = struct {
                 .velocity = direction.scale(e.between(0.8, 1.6) * power).add(v(0, rise, 0)),
                 .size = e.pick(splash_style.size) * power,
                 .life = life,
-                .max_life = life,
             });
         }
         e.ripple(surface, 0.86 * power, .footstep);
@@ -400,6 +403,23 @@ pub const Effects = struct {
 
     pub fn burstAt(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32) void {
         e.scatter(kind, origin, direction, count, power, 0.7, .{ -0.045, 0.045 });
+    }
+
+    pub fn cinders(e: *Effects, origin: V, drift: V, count: usize, spread: f32) void {
+        const style = styles.getPtrConst(.cinder);
+        const phase = e.between(0, std.math.tau);
+        for (0..count) |i| {
+            const a = calc.goldenTurn(phase, i);
+            const side = v(@cos(a), 0, @sin(a));
+            const life = e.pick(style.life);
+            e.push(.{
+                .kind = .cinder,
+                .pos = origin.add(side.scale(e.between(0, 0.12))),
+                .velocity = drift.add(side.scale(spread * e.between(0.32, 1.45))).add(v(0, e.between(0.48, 1.96), 0)),
+                .size = e.pick(style.size),
+                .life = life,
+            });
+        }
     }
 
     fn scatter(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32, lift: Range) void {
@@ -416,7 +436,6 @@ pub const Effects = struct {
                 .velocity = v(@sin(angle) * spread + direction.x * forward, e.between(0.8, 3.5) * power, @cos(angle) * spread + direction.z * forward),
                 .size = size_scale * e.pick(style.size),
                 .life = duration,
-                .max_life = duration,
                 .kind = kind,
             });
         }
@@ -562,9 +581,8 @@ test "a bridge deck catches spray instead of staining the ground below" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     area.fellBridge(0);
     _ = area.advanceBridges(arena.bridge.fall_time);
     const deck = area.bridges()[0].deck(0, 0.5);
@@ -594,9 +612,8 @@ test "a sloped deck catches uphill spray and fades what lands on it" {
     const world = @import("world.zig");
     var map = try world.loadBundled(world.bridge_fixture);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     area.fellBridge(0);
     _ = area.advanceBridges(arena.bridge.fall_time);
     const span = &area.loaded_layout.bridges.slice()[0];
@@ -782,7 +799,7 @@ test "a full pool replaces the particle and stain nearest to gone" {
     var e = Effects{};
     for (&e.particles) |*p| p.* = .{ .life = 1, .max_life = 1 };
     e.particles[37].life = 0.1;
-    e.push(.{ .life = 2, .max_life = 2, .kind = .spark });
+    e.push(.{ .life = 2, .kind = .spark });
     try std.testing.expectEqual(Kind.spark, e.particles[37].kind);
     for (&e.stains) |*s| s.life = Stain.lifetime;
     e.stains[12].life = 1;

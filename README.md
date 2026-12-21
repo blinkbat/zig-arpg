@@ -43,13 +43,13 @@ Choose **New Game**, pick a slot and press a button to wake beside the shipwreck
 
 The right stick has a wider deadzone than the left to ignore drift while aiming, panning or zooming. Windows XInput controllers support dual-motor rumble. Raylib handles other mapped controllers.
 
-Sit at a crystal to [level up, memorize spells, allot flasks or wait until morning or evening](docs/SYSTEMS.md#progression).
+Sit at a crystal to [level up, memorize spells or allot flasks](docs/SYSTEMS.md#progression).
 
 ### Combat and exploration
 
 Movement sets your facing unless you aim or lock on. Lock-on holds briefly if you lose sight within range. Guard frontal blows with a buckler or parry just before impact. Hits and parries build stun, leaving foes open to stronger hits. A dodge evades attacks at the start of the roll. You can squeeze through narrow gaps, but passing through mobile foes requires Slipstream.
 
-Hold the heavy action to charge a bow shot or spell, then release to fire. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
+The first time you find a bow or buckler, a tip shows how to use it and where to equip it. Quick and charged shots each use one arrow. Hold the heavy action to charge a bow shot or spell, then release to fire. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 
 Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop raised ladders from above with **Interact**. Deep water blocks walking. You can wade through shallows, where murkwater builds poison. Remembered terrain stays dim and unexplored ground fades to black.
 
@@ -68,12 +68,15 @@ Use **Interact** at the Crystalline Bud where you died to recover your Fragments
 | Mold Slime | Swells before lunging. Can poison or split. |
 | Regal Slime | Scrunches beneath its glowing crown before healing itself and nearby slimes. |
 | Caustic Bloat | Rises beyond sword reach. Its lingering gas deals damage and builds up poison. |
+| Sporeling | Headbutts up close and crouches before a long leap. Sometimes it trips. Its blue spores build confusion, reversing movement in both directions. |
+| Fire Imp | Slashes three times and can leap back. Lifts its orb to breathe fire or draws it back to throw a bouncing fireball. Both build burning. |
+| Skeleton Warrior | Swings twice in quick succession. His shield can block or shove. Once it breaks, watch for a two-handed leaping chop. |
 | Mud Golem | Give its sweep room and watch for a dash followed by a punch. Dodge the leaping slam, which breaks guard and parry. |
 | Spine Spitter | Sleeps inside its shell at night. Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
-| [Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |
+| [Amphis, Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |
 | Larva | Flares its glowing shell and gapes before lunging to bite. |
-| [Mother Lantern](docs/MOTHER_LANTERN.md) | The glowing weapon strikes next. When she curls up and shuts her eyes, hide behind a rock to avoid the blinding flash. The fallen lantern is vulnerable as larvae emerge. Switch lock between body and tail tip at any time. Watch for spit when webbed. At half health she heaves, calls more larvae, drops threads and breaks cracked rocks with flashes. |
+| [Ljósa, Mother Lantern](docs/MOTHER_LANTERN.md) | The glowing weapon strikes next. When she curls up and shuts her eyes, hide behind a rock to avoid the blinding flash. The fallen lantern is vulnerable as larvae emerge. Switch lock between body and tail tip at any time. Watch for spit when webbed. At half health she heaves, calls more larvae, drops threads and breaks cracked rocks with flashes. |
 
 </details>
 
@@ -96,6 +99,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | Move the selection | Drag it. **Group transform** offsets, rotates or scales around the group. |
 | Turn, scale or lean | Wheel over the selection. Hold Shift to scale, Alt to lean or Ctrl to turn the lean direction. Add Ctrl to Shift or Alt for finer steps. |
 | Pan, orbit, zoom or focus | WASD or arrows, right-drag, wheel away from the selection, or F |
+| Scroll palettes, lists and Script panels | Use the wheel over the panel or drag its scrollbar. |
 | Placement and ground actions | Right-click without dragging |
 | Copy, paste or duplicate | Ctrl+C, Ctrl+V or Ctrl+D. Paste centers at the pointer. Duplicate rolls fresh jitter. |
 | Re-roll or delete | R or Delete |
@@ -133,5 +137,5 @@ Start with the [contributor instructions](AGENTS.md) and [build and verification
 | Player experience | [Feeling and discovery](docs/DISCOVERY.md) · [Character systems](docs/SYSTEMS.md) · [UI wording](docs/UI_COPY.md) |
 | World building | [Map editor and file format](docs/MAP_EDITOR.md) · [Water](docs/WATER.md) |
 | Creatures | [Model, rig and animation review](docs/CREATURES.md) · [Adding a foe](docs/FOES.md) · [Boss design](docs/BOSSES.md) |
-| Great Twinned Toad | [Encounter and model](docs/GREAT_TWINNED_TOAD.md) · [Leap study](docs/TOAD_MOTION.md) · [What makes the fight work](docs/BOSSES.md#what-the-toad-teaches) |
-| Mother Lantern | [Encounter and model](docs/MOTHER_LANTERN.md) · [HUD checks](docs/LANTERN_HUD_PLAN.md) |
+| Amphis, Great Twinned Toad | [Encounter and model](docs/GREAT_TWINNED_TOAD.md) · [Leap study](docs/TOAD_MOTION.md) · [What makes the fight work](docs/BOSSES.md#what-the-toad-teaches) |
+| Ljósa, Mother Lantern | [Encounter and model](docs/MOTHER_LANTERN.md) · [HUD checks](docs/LANTERN_HUD_PLAN.md) |

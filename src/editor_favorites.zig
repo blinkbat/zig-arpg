@@ -16,21 +16,6 @@ const Saved = struct {
     const Record = struct { name: []const u8, record: []const u8 };
 };
 
-fn detached(p: Placement) !Placement {
-    if (p.kind == .location) return error.InvalidFavorite;
-    var kept = p;
-    kept.round = p.isRound();
-    kept.id = world.unplaced_id;
-    kept.x = 0;
-    kept.z = 0;
-    kept.roll_to = null;
-    kept.boss = 0;
-    inline for (std.meta.fields(Placement)) |field| if (field.type == world.Name) {
-        @field(kept, field.name) = world.no_name;
-    };
-    return kept;
-}
-
 pub const Library = struct {
     list: std.ArrayListUnmanaged(Favorite) = .{},
     home: Home = .memory,
@@ -56,7 +41,7 @@ pub const Library = struct {
 
     pub fn add(l: *Library, name: []const u8, p: Placement) !void {
         const title = try l.freeName(name, null);
-        try l.list.append(gpa, .{ .name = title, .placement = try detached(p) });
+        try l.list.append(gpa, .{ .name = title, .placement = try p.detached() });
         errdefer _ = l.list.pop();
         try l.save();
     }
@@ -114,7 +99,7 @@ pub const Library = struct {
         for (parsed.value.favorites) |saved| {
             const name = try l.freeName(saved.name, null);
             const placement = try world.parsePlacementText(saved.record, parsed.value.version);
-            try l.list.append(gpa, .{ .name = name, .placement = try detached(placement) });
+            try l.list.append(gpa, .{ .name = name, .placement = try placement.detached() });
         }
     }
 };

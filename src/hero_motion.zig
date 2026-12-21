@@ -117,6 +117,10 @@ fn sample(keys: [8]f32, phase: f32) f32 {
     return std.math.degreesToRadians(angle);
 }
 
+pub fn forwardCycle(speed: f32) f32 {
+    return 1.56 * std.math.clamp(0.55 + 0.45 * speed / guard_speed, 0.8, 2.0);
+}
+
 pub const Stride = struct { hip: f32, knee: f32, foot: f32 };
 
 // One leg's sagittal angles at `phase` cycles into the gait, from a walk (`run` 0) to a sprint (1).
@@ -235,7 +239,7 @@ pub const Motion = struct {
             m.lateral = approach(m.lateral, if (stepping) dx / distance else 0, 22 * dt, 22 * dt);
         }
         if (stepping) {
-            const sagittal = 1.56 * std.math.clamp(0.55 + 0.45 * distance / (dt * guard_speed), 0.8, 2.0) * (1 - 0.15 * @max(0, -m.forward));
+            const sagittal = forwardCycle(speed) * (1 - 0.15 * @max(0, -m.forward));
             m.gait = @mod(m.gait + distance / std.math.lerp(sagittal, Sidestep.init(speed).cycle, @abs(m.lateral)), 1);
         }
         const step_sway = m.stepSway();

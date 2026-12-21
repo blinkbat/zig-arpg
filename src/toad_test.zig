@@ -132,7 +132,7 @@ test "Toad tracks a crossing hero with both tongues then commits and recoils wit
     const ready = f.toadPose(false);
     f.setWindupProgress(0.92);
     const extended = f.toadPose(false);
-    const trails = @import("effects_art.zig").foeEdges(.great_twinned_toad, f.*, null, 0, y.area);
+    const trails = @import("effects_art.zig").foeEdges(.great_twinned_toad, f, null, 0, y.area);
     try expect(trails.len == 2);
     for ([_]bool{ true, false }, trails.constSlice()) |paired, edge| {
         const long = extended.tongue(paired);
@@ -346,11 +346,18 @@ test "Toad reach follows the posed tongue and landing from all sides, including 
                 try expect((y.g.traveler.hp < 100) == (margin < 0));
             }
         }
-        const f = y.begin(.lash, 2);
+        const f = y.begin(.lash, 4);
         f.face = dir;
+        f.lash_aim = .{ .distance = 4, .offsets = .{ v(0, 0, -0.5), v(0, 0, -1.2) } };
         y.g.pos = dir.scale(f.girth() + arena.actor_radius);
         y.finish();
         try expect(y.g.traveler.hp < 100);
+        const pose = f.toadPose(false);
+        for (toad.head_order) |paired| {
+            const tip = pose.tongue(paired).tip();
+            const extension = calc.dotXZ(dir, tip.subtract(pose.mouthPoint(paired)));
+            try std.testing.expectApproxEqAbs(toad.min_lash_extension * f.toad_build.size, extension, 0.001);
+        }
     }
 }
 
@@ -647,11 +654,14 @@ test "Toad keeps partial stun buildup and bleeds outward without being moved" {
     try expect(g.feel.shake > 0.56 and f.velocity.z == 0);
     var drops: usize = 0;
     for (g.fx.particles) |p| {
-        if (p.kind != .bleed or p.life == 0) continue;
+        if (p.life == 0) continue;
+        try expect(p.kind != .blood and p.kind != .bleed);
+        if (p.kind != .toad_bleed) continue;
         try expect(p.pos.z >= f.girth() and p.velocity.z > 0);
         drops += 1;
     }
     try std.testing.expectEqual(3 * @import("fx.zig").Effects.spurt_drops, drops);
+    try expect(g.fx.stains[0].fluid == .toad_blood);
     f.flash *= 0.8;
     try expect(f.toadPose(false).action.?.squat < 0.9);
 }
@@ -678,7 +688,8 @@ test "Toad randomly assigns tighter aim to one head and holds both offsets throu
     var tight = [_]usize{ 0, 0 };
     var hits: usize = 0;
     for (0..96) |_| {
-        const f = y.begin(.lash, 4);
+        const f = y.begin(.lash, 4.8);
+        f.toad_recipe.tongues = .extended;
         f.state = .chase;
         ai.pursue(f, y.g.pos, y.area, random.random(), &y.g.fx);
         const aim = f.lash_aim.?;

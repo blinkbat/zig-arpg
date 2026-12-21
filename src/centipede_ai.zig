@@ -71,8 +71,10 @@ pub fn chase(f: *Foe, goal: V, hero: V, area: *arena.Arena, random: std.Random) 
 pub fn crawl(f: *Foe, goal: V, area: *arena.Arena, random: std.Random) void {
     const c = &f.centipede_motion.?;
     const head = c.lead.frame(&c.body);
+    var pursued: ?V = null;
     if (c.arc == null or c.arc.?.angle >= c.arc.?.end) {
         const target = area.pursuitTarget(head.pos, goal, false, &f.pursuit);
+        pursued = target;
         const side: f32 = if (dot(calc.leftXZ(f.face), calc.dirXZ(head.pos, target)) < 0) -1 else 1;
         const turn = if (c.arc) |old| -old.turn else if (random.float(f32) < 0.9) side else -side;
         const sweep: f32 = if (turn == side) 1.85 else 0.8;
@@ -88,7 +90,7 @@ pub fn crawl(f: *Foe, goal: V, area: *arena.Arena, random: std.Random) void {
     const step = f.tune().speed * c.speed * tick;
     const next = c.arc.?.advance(step);
     if (!c.move(next, area)) {
-        if (c.burrow == .surface and c.blocked and steer(f, head, goal, step, area)) {
+        if (c.burrow == .surface and c.blocked and steer(f, head, pursued orelse area.pursuitTarget(head.pos, goal, false, &f.pursuit), step, area)) {
             finishStep(f, head.pos, goal);
             return;
         }
@@ -103,9 +105,8 @@ pub fn crawl(f: *Foe, goal: V, area: *arena.Arena, random: std.Random) void {
 
 const turns = [_]f32{ 0, std.math.pi / 4.0, -std.math.pi / 4.0, std.math.pi / 2.0, -std.math.pi / 2.0, 3.0 * std.math.pi / 4.0, -3.0 * std.math.pi / 4.0, std.math.pi };
 
-fn steer(f: *Foe, head: centipede.Head, goal: V, distance: f32, area: *arena.Arena) bool {
+fn steer(f: *Foe, head: centipede.Head, target: V, distance: f32, area: *arena.Arena) bool {
     const c = &f.centipede_motion.?;
-    const target = area.pursuitTarget(head.pos, goal, false, &f.pursuit);
     const toward = faceToward(head.pos, target, head.face);
     for (turns) |turn| {
         const face = calc.Rotation.of(turn).yaw(toward);
@@ -452,9 +453,8 @@ test "a centipede escape cannot tunnel through a fog door" {
         \\at: mother_lantern 10 0 boss=1
     );
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const origin = v(0, 0, -2);
     const goal = v(0, 0, 8);
     const window = arena.terrain.Window.around(0, 3.5, 1, 1);

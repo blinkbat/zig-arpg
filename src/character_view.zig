@@ -24,7 +24,6 @@ pub const Page = enum {
     passives,
     spells,
     flasks,
-    waits,
 
     pub fn isTome(page: Page) bool {
         return std.mem.indexOfScalar(Page, &tome_tabs, page) != null;
@@ -39,7 +38,6 @@ const CrystalRow = enum {
     passives,
     spells,
     flasks,
-    waits,
     leave,
 
     fn label(row: CrystalRow) [:0]const u8 {
@@ -47,19 +45,7 @@ const CrystalRow = enum {
             .passives => "Level up",
             .spells => "Memorize spells",
             .flasks => "Allot flasks",
-            .waits => "Wait",
             .leave => "Leave crystal",
-        };
-    }
-};
-const Wait = enum {
-    morning,
-    evening,
-
-    fn label(wait: Wait) [:0]const u8 {
-        return switch (wait) {
-            .morning => "Wait until morning",
-            .evening => "Wait until evening",
         };
     }
 };
@@ -76,7 +62,6 @@ const MemoryRow = struct {
     }
 };
 const crystal_rows = std.enums.values(CrystalRow);
-const wait_rows = std.enums.values(Wait);
 const memory_rows = rows: {
     const spells = std.enums.values(rules.Spell);
     var rows: [spells.len + 1]MemoryRow = undefined;
@@ -116,7 +101,6 @@ fn pageName(page: Page) [:0]const u8 {
         .passives, .tome_tree => "Passives",
         .spells => "Spells",
         .flasks => "Flasks",
-        .waits => "Wait",
     };
 }
 
@@ -127,13 +111,14 @@ const Panel = struct {
     h: f32,
 
     fn init(view: hud.View, page: Page) Panel {
-        const small = page == .crystal or page == .waits or page == .flasks;
+        const small = page == .crystal or page == .flasks;
         const compact_tome = page.isTome() and !page.isTree();
         const width: f32 = if (small) 500 else if (compact_tome) 860 else 950;
         const height: f32 = switch (page) {
-            .waits => 350,
+            .crystal => 505,
             .flasks, .spells => 420,
-            .stats, .equipment, .tome_tree, .crystal, .passives => if (small or compact_tome) 570 else 668,
+            .stats, .equipment => 570,
+            .tome_tree, .passives => 668,
         };
         const centered = (view.w - width) / 2;
         return .{ .x = if (page.isTome()) centered else @min(crystal_margin, centered), .y = (view.h - height) / 2, .w = width, .h = height };
@@ -296,7 +281,7 @@ const Purchase = struct {
     }
 };
 
-const crystal_haze = rl.Color.init(74, 74, 72, 255);
+const crystal_haze = hud.ink;
 const crystal_haze_depth: f32 = 0.72;
 const crystal_haze_reach: f32 = 0.62;
 
@@ -330,8 +315,6 @@ pub const State = struct {
     lens: Viewport = .{},
     drag: ?Drag = null,
     crystal_row: usize = 0,
-    wait_row: usize = 0,
-    wait_request: ?Wait = null,
     draft_life: u8 = rules.default_life_flasks,
     memory_pick: bool = false,
     memory_row: usize = 0,
@@ -360,19 +343,6 @@ pub const State = struct {
         s.stick_direction = null;
         s.rest_vertical = .{};
         s.rest_horizontal = .{};
-    }
-
-    pub fn applyWait(s: *State, g: *game.Game, phase: *f32, area: *@import("arena.zig").Arena) bool {
-        if (g.crystalCloseUp()) return false;
-        const wait = s.wait_request orelse return false;
-        s.wait_request = null;
-        const vision = @import("vision.zig");
-        phase.* = switch (wait) {
-            .morning => vision.morning,
-            .evening => vision.evening,
-        };
-        @import("driver.zig").prime(g, phase.*, area);
-        return true;
     }
 
     fn advancePage(s: *State, amount: f32) void {
@@ -473,10 +443,6 @@ pub const State = struct {
                         s.draft_life = g.traveler.flask_life;
                         s.selectPage(.flasks);
                     },
-                    .waits => {
-                        s.wait_row = 0;
-                        s.selectPage(.waits);
-                    },
                     .leave => s.closing = true,
                 };
             },
@@ -511,13 +477,6 @@ pub const State = struct {
                 const life = std.math.clamp(@as(i8, @intCast(s.draft_life)) + delta, 0, @as(i8, rules.flask_pool));
                 s.draft_life = @intCast(life);
                 if ((input.confirm or input.clicked(mouse, panel.applyFlasks())) and g.allotFlasks(s.draft_life)) s.selectPage(.crystal);
-            },
-            .waits => {
-                const clicked = chooseRow(&s.wait_row, input, mouse, panel, wait_rows.len);
-                if (g.atCrystal() and (input.confirm or clicked)) {
-                    s.wait_request = wait_rows[s.wait_row];
-                    s.closing = true;
-                }
             },
         }
         return false;
@@ -646,7 +605,7 @@ pub const State = struct {
         switch (page) {
             .equipment => s.gear.commands(&row, g),
             .stats => {},
-            .crystal, .waits => {
+            .crystal => {
                 row.vertical("Move");
                 row.bind(bindings.confirm, "Select");
             },
@@ -681,7 +640,6 @@ pub const State = struct {
             .equipment => s.gear.draw(font, g, p.gearOrigin(), p.right(), alpha),
             .passives, .tome_tree => {},
             .crystal => drawRestRows(font, p, crystal_rows, s.crystal_row, alpha),
-            .waits => drawRestRows(font, p, wait_rows, s.wait_row, alpha),
             .spells => {
                 const memorized = MemoryRow{ .spell = g.traveler.memorized };
                 if (s.memory_pick) {
@@ -1082,7 +1040,7 @@ test "inspecting a gem is free and confirming spends fragments only at a crystal
     try std.testing.expectEqual(price, g.traveler.fragments);
 }
 
-test "crystal submenus stage flasks, confirm spell memory, and wait once" {
+test "crystal submenus stage flasks and confirm spell memory" {
     const size = hud.View.reference;
     const confirm: controls.Frame = .{ .menu = .{ .confirm = true } };
     const back: controls.Frame = .{ .menu = .{ .back = true } };
@@ -1117,15 +1075,34 @@ test "crystal submenus stage flasks, confirm spell memory, and wait once" {
     _ = spells.update(&g, confirm, size, &.{}, hud.ui_fade);
     try std.testing.expect(g.traveler.memorized == null);
 
-    var waits = State{ .page = .waits, .wait_row = 1 };
-    _ = waits.update(&g, confirm, size, &.{}, hud.ui_fade);
-    var phase: f32 = 0;
-    while (!waits.update(&g, .{}, size, &.{}, game.tick)) {
-        try std.testing.expect(!waits.applyWait(&g, &phase, area));
-        g.update(.{}, area);
+    try std.testing.expect(g.atCrystal());
+}
+
+test "leaving follows flask allotment on the crystal menu for navigation and clicks" {
+    try std.testing.expectEqualSlices(CrystalRow, &.{ .passives, .spells, .flasks, .leave }, crystal_rows);
+    const area = try @import("arena.zig").testArena();
+    defer area.destroy();
+    const size = hud.View.reference;
+    const panel = Panel.init(hud.View.fromPixels(size), .crystal);
+    const leave = panel.row(@intFromEnum(CrystalRow.leave));
+    try std.testing.expect(leave.y + leave.height < panel.footer().y);
+    for ([_]bool{ false, true }) |click| {
+        var g = game.Game.fresh(area);
+        defer g.deinit();
+        @import("game_fixture.zig").seatedAtCrystal(&g);
+        var menu = State{ .page = .crystal };
+        if (click) {
+            _ = menu.update(&g, .{ .menu = .{ .mouse_pressed = true }, .pointer = v(leave.x + 4, leave.y + 4) }, size, &.{}, hud.ui_fade);
+        } else {
+            menu.crystal_row = @intFromEnum(CrystalRow.flasks);
+            _ = menu.update(&g, .{ .menu = .{ .down = true } }, size, &.{}, hud.ui_fade);
+            _ = menu.update(&g, .{ .menu = .{ .confirm = true } }, size, &.{}, hud.ui_fade);
+        }
+        try std.testing.expect(menu.closing and crystal_rows[menu.crystal_row] == .leave);
+        for (0..game.ticksOf(2)) |_| {
+            if (menu.update(&g, .{}, size, &.{}, game.tick)) break;
+            g.update(.{}, area);
+        } else return error.CrystalDidNotClose;
+        try std.testing.expect(g.resting.?.rising != null and g.restCurtain() > 0.99);
     }
-    try std.testing.expect(g.resting.?.rising != null and g.restCurtain() > 0.99);
-    try std.testing.expect(waits.applyWait(&g, &phase, area));
-    try std.testing.expectEqual(@import("vision.zig").evening, phase);
-    try std.testing.expect(!waits.applyWait(&g, &phase, area));
 }

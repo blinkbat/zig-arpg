@@ -527,16 +527,13 @@ vec3 firelight(vec3 source, vec3 n, float power, bool shadowed, vec3 receiverNor
     return fireColor * incidence * fireStrength(delta, power) * visibility;
 }
 
-uniform float time;
-
 bool fireReaches(vec3 source) {
     vec3 delta = source - position;
     return dot(delta, delta) < fireRange*fireRange;
 }
 
 float brazierIntensity(vec3 source) {
-    float phase = dot(source.xz, vec2(1.73, 2.41));
-    return brazierPower * (0.81 + 0.052 * sin(5.1*time + phase) + 0.032 * sin(8.7*time - phase));
+    return brazierPower * fireFlicker(source);
 }
 
 const float standardGravity = 9.81;
@@ -828,6 +825,7 @@ uniform sampler2D mirrorColor;
 uniform sampler2D mirrorDepth;
 uniform bool mirrorPass;
 uniform float waterPlane;
+uniform vec4 skyboxLook;
 uniform float reflectionFadeHeight;
 const float mirrorAlphaSpan = 0.49, floatingMirrorAlpha = 0.51;
 
@@ -973,39 +971,6 @@ bool plantFogPoint(vec3 leaf, vec3 towardEye, out vec2 fogAt) {
         }
     }
     return nearest > base;
-}
-
-uniform bool flamePass;
-
-float flameLobe(vec2 p, float root, float height, float width, float phase, float drift) {
-    float h = clamp((p.y - 0.14) / height, 0.0, 1.0);
-    float curl = h * (0.12 * sin(phase - 7.0*h) + drift * h);
-    float above = max(0.0, p.y - (0.14 + height));
-    float below = min(0.0, p.y - 0.14) / 0.115;
-    float breadth = width * (1.0 - h) * (0.86 + 0.18 * sin(5.8*h - phase));
-    return breadth - length(vec2(p.x - root - curl, above * 2.0 + below * width));
-}
-
-vec4 flameColor(vec2 uv, float phase) {
-    vec2 p = vec2(uv.x * 2.0 - 1.0, uv.y);
-    vec2 flow = vec2(p.x * 3.0 + phase * 0.12, p.y * 4.0 - time * 3.2);
-    float eddy = smoothNoise(flow) - 0.5;
-    p.x += (0.05 + 0.30 * p.y) * eddy;
-    p.y += 0.065 * (smoothNoise(flow + vec2(7, 3)) - 0.5);
-    float t = time * 4.5 + phase;
-    float left = flameLobe(p, -0.32, 0.43 + 0.10*sin(t), 0.30, t + 2.1, 0.12);
-    float main = flameLobe(p, -0.03, 0.67 + 0.13*sin(t*0.76), 0.44, t, 0.13);
-    float right = flameLobe(p, 0.34, 0.36 + 0.12*cos(t*1.17), 0.27, t + 4.7, -0.16);
-    float base = 0.50 - length(vec2(p.x, (p.y - 0.20) * 2.65));
-    float tongues = max(main, max(left, right));
-    float body = max(base, min(tongues, base + 2.65 * max(p.y - 0.20, 0.0)));
-    float heat = body + 0.12 * (1.0 - p.y) + 0.06 * eddy;
-    vec3 color = mix(vec3(0.93, 0.22, 0.045), vec3(1.0, 0.62, 0.12), smoothstep(0.04, 0.23, heat));
-    color = mix(color, vec3(1.0, 0.94, 0.66), smoothstep(0.23, 0.42, heat));
-    float core = smoothstep(-0.045, 0.20, body);
-    float halo = smoothstep(-0.32, 0.0, body);
-    float alpha = 0.60 * core + 0.20 * halo;
-    return vec4(mix(vec3(1.0, 0.35, 0.06), color, core), alpha);
 }
 
 vec4 locationLight(vec2 point, bool sightOnly) {
@@ -1188,8 +1153,8 @@ void shade() {
     }
     if (!earth && (filtered.r <= 0.001 || (!terrainPass && filtered.g <= 0.001))) discard;
     if (flamePass) {
-        finalColor = flameColor(paperUV, pigment.r * 37.0);
-        finalColor.a *= filtered.g;
+        finalColor = flameColor(paperUV, pigment.rgb);
+        finalColor.a *= filtered.g * pigment.a;
         if (finalColor.a < 0.002) discard;
         return;
     }
@@ -1380,9 +1345,17 @@ void shade() {
             coverage = clamp((scene.a - (floating ? floatingMirrorAlpha : 0.0)) / mirrorAlphaSpan, 0.0, 1.0);
             if (coverage > 0.0) coverage *= mirrorHeightFade(mirrorUV);
         }
-        vec3 sky = ambientColor * mix(skyHorizon, skyZenith, clamp(reflected.y, 0.0, 1.0)) * smoothstep(-0.06, 0.06, reflected.y);
-        float cloud = pow(max(dot(reflected, lightning.xyz), 0.0), 6.0);
-        sky += flash * (0.045 + 0.62 * cloud) * smoothstep(-0.06, 0.15, reflected.y);
+        vec3 sky;
+        float caveRoof = skyboxLook.w;
+        if (caveRoof > 0.0) {
+            vec2 at = position.xz + reflected.xz * ((caveRoof - position.y) / max(reflected.y, 0.1));
+            sky = mix(vec3(0.009, 0.008, 0.022), vec3(0.026, 0.045, 0.078), smoothNoise(at * 0.32));
+        } else {
+            sky = ambientColor * mix(skyHorizon, skyZenith, clamp(reflected.y, 0.0, 1.0)) * smoothstep(-0.06, 0.06, reflected.y);
+            float cloud = pow(max(dot(reflected, lightning.xyz), 0.0), 6.0);
+            sky += flash * (0.045 + 0.62 * cloud) * smoothstep(-0.06, 0.15, reflected.y);
+        }
+        sky *= skyboxLook.rgb;
         float reflectance = waterReflectance(clamp(dot(n, view), 0.0, 1.0));
         float scenery = min(1.0, reflection * max(reflectance, floating ? 0.73 : ofKind(mirror, murkwater))) * coverage;
         float openSky = min(1.0, reflection * reflectance) * (1.0 - coverage);
@@ -1390,7 +1363,7 @@ void shade() {
         alpha = body + scenery + openSky;
         linear = (linear * body + pow(scene.rgb, vec3(displayGamma)) * scenery + sky * openSky) / max(alpha, 0.0001);
         if (reflection > 0.0) {
-            glints += waterGlint(lightDirection, n, reflected, directColor * visibility);
+            if (caveRoof <= 0.0) glints += waterGlint(lightDirection, n, reflected, directColor * visibility);
             if (lightning.w > 0.0) glints += waterGlint(lightning.xyz, n, reflected, flash * (0.66 * strikeVisibility));
             if (lanternEnabled) glints += waterGlint(normalize(lamp), n, reflected, fireColor * fireStrength(lamp, lanternPower));
             glints *= reflection * (1.0 - foam);

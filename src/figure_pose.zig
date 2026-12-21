@@ -1,5 +1,8 @@
 const std = @import("std");
 const bloat = @import("bloat.zig");
+const sporeling = @import("sporeling.zig");
+const imp = @import("fire_imp.zig");
+const warrior = @import("skeleton_warrior.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const arena = @import("arena.zig");
@@ -470,6 +473,9 @@ pub const FoePose = union(game.FoeFamily) {
     mother_lantern: mother_lantern.Pose,
     larva: larva.Pose,
     great_twinned_toad: toad.Pose,
+    sporeling: sporeling.Pose,
+    skeleton_warrior: warrior.Pose,
+    fire_imp: imp.Pose,
 
     pub fn bounds(p: FoePose) paper.Bounds {
         return switch (p) {
@@ -480,7 +486,7 @@ pub const FoePose = union(game.FoeFamily) {
     pub fn meshLook(p: FoePose, look: FoeLook) FoeLook {
         return switch (p) {
             .bloat => .{},
-            .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
+            .fire_imp, .skeleton_warrior, .sporeling, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
@@ -490,6 +496,9 @@ pub const FoePose = union(game.FoeFamily) {
         _ = membrane.start();
         switch (p) {
             .bloat => |pose| bloat.dress(pose, body, membrane),
+            .sporeling => |pose| sporeling.dress(pose, flash, body),
+            .fire_imp => |pose| imp.dress(pose, flash, body),
+            .skeleton_warrior => |pose| warrior.dress(pose, flash, body),
             .pib => |pose| pib.dress(pose, flash, tell, body),
             .golem => |pose| golem.dress(pose, flash, tell, body),
             .spine_spitter => |pose| spitter.dress(pose, flash, body),

@@ -140,7 +140,7 @@ pub fn draw(pos: V, camera: rl.Camera3D, time: f32, strength: f32, tint: V, sigh
     const opacity = 0.22 * std.math.clamp(strength, 0, 1);
     if (opacity < min_alpha) return;
     const pale = rl.math.vector3Lerp(tint, v(0.52, 0.59, 0.68), 0.44);
-    const color = rl.Color.init(calc.toByte(pale.x), calc.toByte(pale.y), calc.toByte(pale.z), 255);
+    const color = calc.opaqueColor(pale);
     const view = View{ .hero = pos, .strength = opacity, .color = color, .sight = sight, .fade = fade, .ground = area.groundMap() };
     paper.translucentColor(drawField, .{ camera, time, view });
 }

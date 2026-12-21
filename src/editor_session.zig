@@ -219,6 +219,84 @@ test "losing editor focus banks the stroke and clears held interactions" {
     try std.testing.expectEqual(@as(f32, 0), e.groundNow().rise(x, z));
 }
 
+test "fire imp placed from Units survives a map round trip and spawns in play" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    e.arm(.{ .kind = .fire_imp });
+    const id = try e.place(.{ .kind = e.armed.kind, .x = 4, .z = 2, .yaw = 90, .ai = .idle });
+    const written = try e.map.text();
+    defer world.gpa.free(written);
+    var loaded = try world.parse(written);
+    defer loaded.deinit();
+    try std.testing.expect(e.map.get(id).?.same(loaded.placements.items[0]));
+    try area.loadPlayable(&loaded, null);
+    var g = sim.Game.fresh(area);
+    defer g.deinit();
+    const foe = &g.foes[0];
+    try std.testing.expect(foe.kind == .fire_imp and foe.hp > 0 and foe.ai == .idle);
+    try std.testing.expectEqual(sim.v(4, 0, 2), foe.pos);
+}
+
+test "editor fight can start with every placeable enemy including bosses" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for (@import("foe_kind.zig").placeable) |kind| {
+        const fight = try Fight.create(kind, null);
+        defer fight.destroy();
+        try area.loadPlayable(&fight.map, null);
+        var g = sim.Game{};
+        defer g.deinit();
+        fight.reset(&g, area);
+        try std.testing.expectEqual(kind, g.foes[0].kind);
+        try std.testing.expect(g.foes[0].state == .chase and g.foes[0].hp > 0);
+    }
+}
+
+test "editor fight retries a lone foe and returns to the same preview, selection and undo" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var s = Session{ .editor = editor.Editor.init(null) };
+    defer s.deinit();
+    const e = &s.editor;
+    const id = try e.place(.{ .kind = .pib, .x = 4, .z = 0, .ai = .idle_neutral, .spawn_time = .night, .seed = 73 });
+    e.select(id, false);
+    var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, s.draft.generators, &.{}));
+    defer renderer.grove.deinit();
+    try s.view.adopt(e, &renderer, area);
+    const size = rl.Vector2.init(1280, 720);
+    const orbit = e.orbit;
+    const editor_scenery = renderer.grove.world.placements.items.ptr;
+    const editor_cuts = area.cuts().*;
+    for ([_]sim.FoeKind{ .fire_imp, .pib }) |kind| {
+        const isolated = kind == .fire_imp;
+        s.panel.tab = if (isolated) .look else .object;
+        s.look.selectModel(if (isolated) .fire_imp else .pib);
+        s.look.setIsolated(isolated);
+        try s.startFight(kind, &renderer, area);
+        const g = &s.playtest.?;
+        try std.testing.expect(s.playtestRoot() != &e.map and s.playtestRoot().floor_w == Fight.width);
+        try std.testing.expect(g.foes[0].kind == kind and g.foes[0].state == .chase and g.foes[1].hp == 0);
+        try std.testing.expectApproxEqAbs(@as(f32, 2 * Fight.distance), g.pos.z - g.foes[0].pos.z, 0.001);
+        try std.testing.expect(g.face.z < -0.99 and g.foes[0].face.z > 0.99);
+        if (!isolated) try std.testing.expectEqual(e.map.get(id).?.seed, s.playtestRoot().placements.items[0].seed);
+        g.foes[0].hp = 0;
+        g.state = .dead;
+        _ = try s.update(&renderer, undefined, undefined, undefined, size, 0, .{ .restart = true }, undefined, area);
+        try std.testing.expect(g.foes[0].kind == kind and g.foes[0].hp > 0 and g.state != .dead);
+        _ = try s.update(&renderer, undefined, undefined, undefined, size, 0, .{ .menu = .{ .pause = true } }, undefined, area);
+        try std.testing.expect(s.fight == null and s.playtest == null and s.look.isolated == isolated);
+        try std.testing.expectEqual(editor_scenery, renderer.grove.world.placements.items.ptr);
+        try std.testing.expectEqual(e.map.placements.items.len, renderer.grove.world.placements.items.len);
+        try std.testing.expect(std.meta.eql(editor_cuts, area.cuts().*));
+        try std.testing.expect(e.selected(id) and e.map.get(id).?.spawn_time == .night);
+        try std.testing.expectEqual(orbit, e.orbit);
+    }
+    _ = try e.undo();
+    try std.testing.expect(e.map.get(id) == null);
+}
+
 test "F5 refuses water, starts on edited ground, and Esc restores the editor and its undo" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -388,12 +466,64 @@ test "open and new protect pending map edits while keeping look edits in the dra
     try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water[pond]);
 }
 
+const Fight = struct {
+    const width = 24;
+    const distance = 3.25;
+    map: world.World = .{ .floor_w = width, .floor_d = width, .start = .{ .z = distance, .yaw = 180 } },
+    parked: ?Parked = null,
+
+    const Parked = struct { grove: @import("grove.zig").Mesh, cuts: wardrobe.Cuts };
+
+    fn park(fight: *Fight, renderer: *lighting.Renderer, area: *const arena.Arena) void {
+        fight.parked = .{ .grove = renderer.grove, .cuts = area.cuts().* };
+        renderer.grove = .{ .recipes = renderer.grove.recipes, .cuts = .{}, .world = .{} };
+    }
+
+    fn unpark(fight: *Fight, renderer: *lighting.Renderer, area: *arena.Arena) void {
+        const parked = fight.parked orelse return;
+        renderer.grove.deinit();
+        renderer.grove = parked.grove;
+        area.restoreCuts(&parked.cuts);
+        fight.parked = null;
+    }
+
+    fn create(kind: sim.FoeKind, selected: ?world.Placement) !*Fight {
+        const fight = try world.gpa.create(Fight);
+        fight.* = .{};
+        errdefer fight.destroy();
+        const unit = world.sameTag(world.Kind, kind) orelse return error.InvalidOpponent;
+        const bare = world.Placement{ .kind = unit, .x = 0, .z = 0 };
+        var p = if (selected) |source| (if (source.kind == unit) try source.detached() else bare) else bare;
+        p.z = -distance;
+        p.yaw = 0;
+        p.lift = 0;
+        p.ai = .idle;
+        p.spawn_time = null;
+        _ = try fight.map.add(p);
+        return fight;
+    }
+
+    fn destroy(fight: *Fight) void {
+        if (fight.parked) |*parked| parked.grove.deinit();
+        fight.map.deinit();
+        world.gpa.destroy(fight);
+    }
+
+    fn reset(_: *const Fight, g: *sim.Game, area: *arena.Arena) void {
+        driver.restart(g, editor_view.day_phase, area);
+        driver.restoreStartingCharacter(g, .{});
+        g.traveler.tips.skipPausing();
+        g.foes[0].restartPursuit(.chase);
+    }
+};
+
 pub const Session = struct {
     editor: editor.Editor,
     tool: editor_tool.Tool = .{},
     panel: editor_panel.Panel = .{},
     tooltip: tips.Tooltip = .{},
     tip_layer: TipLayer = .hidden,
+    sky_preview_error: ?anyerror = null,
     tip_pointer: ?rl.Vector2 = null,
     tip_dt: f32 = 0,
     script: editor_script.Workspace = .{},
@@ -408,6 +538,7 @@ pub const Session = struct {
     saved_name: world.Name = world.no_name,
     renamed_map: ?editor_panel.MapRename = null,
     playtest: ?sim.Game = null,
+    fight: ?*Fight = null,
     character: ?@import("character_view.zig").State = null,
     playtest_phase: f32 = 0,
     travel: @import("cave_travel.zig").Travel = .{},
@@ -415,6 +546,7 @@ pub const Session = struct {
 
     pub fn deinit(s: *Session) void {
         if (s.playtest) |*playtest| playtest.deinit();
+        if (s.fight) |fight| fight.destroy();
         s.travel.deinit();
         s.saved_map.deinit();
         s.editor.deinit();
@@ -570,22 +702,52 @@ pub const Session = struct {
         renderer.resetMapEffects();
         renderer.adoptTerrain(&s.editor.map);
         area.applyTrunks(s.draft.generators);
-        renderer.scene = null;
         s.look.setIsolated(false);
-        s.playtest_phase = editor_view.day_phase;
+        s.beginRun(renderer);
         s.playtest = driver.freshGame(s.playtest_phase, area);
         driver.restoreStartingCharacter(&s.playtest.?, driver.initialCharacter(s.editor.name.constSlice()));
         driver.startScript(&s.playtest.?, &s.editor.map, area);
+    }
+
+    fn beginRun(s: *Session, renderer: *lighting.Renderer) void {
+        renderer.scene = null;
+        s.playtest_phase = editor_view.day_phase;
         s.driver = .{};
     }
 
+    pub fn playtestRoot(s: *const Session) *const world.World {
+        return if (s.fight) |fight| &fight.map else &s.editor.map;
+    }
+
+    fn startFight(s: *Session, kind: sim.FoeKind, renderer: *lighting.Renderer, area: *arena.Arena) !void {
+        try s.cancelInteraction();
+        if (!s.flushEditor(renderer, area)) return;
+        const fight = try Fight.create(kind, if (s.look.isolated) null else s.editor.firstPlacement());
+        errdefer fight.destroy();
+        fight.park(renderer, area);
+        errdefer fight.unpark(renderer, area);
+        _ = try lighting.Renderer.loadPlayableMap(renderer, &fight.map, .{ .recipes = s.draft.generators }, area);
+        s.fight = fight;
+        s.playtest = .{};
+        s.resetFight(renderer, area);
+    }
+
+    fn resetFight(s: *Session, renderer: *lighting.Renderer, area: *arena.Arena) void {
+        s.beginRun(renderer);
+        s.fight.?.reset(&s.playtest.?, area);
+        renderer.tracks = .{};
+    }
+
     fn endPlaytest(s: *Session, renderer: *lighting.Renderer, dt: f32, area: *arena.Arena) !void {
+        if (s.fight) |fight| fight.unpark(renderer, area);
         if (s.travel.visits.items.len > 0) {
             try s.view.rebuildMap(&s.editor, renderer, area);
         } else _ = try s.view.loadLayout(&s.editor.map, s.editor.groundNow(), area, .sync);
         renderer.dropCachedShadows();
         s.playtest.?.deinit();
         s.playtest = null;
+        if (s.fight) |fight| fight.destroy();
+        s.fight = null;
         s.character = null;
         s.travel.deinit();
         try s.view.frame(&s.editor, renderer, s.draft, dt, area);
@@ -605,6 +767,7 @@ pub const Session = struct {
     pub fn drawFixture(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, area: *arena.Arena) !void {
         try s.view.frame(&s.editor, renderer, s.draft, driver.frame_dt, area);
         try s.draw(renderer, viewer, font, &.{}, false, true, area);
+        if (s.sky_preview_error) |err| return err;
     }
 
     pub fn shootFixture(s: *Session, renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, area: *arena.Arena, comptime name: []const u8) !void {
@@ -626,19 +789,18 @@ pub const Session = struct {
         s.tip_pointer = if (frame.menu.mouse_down or frame.menu.mouse_pressed or frame.wheel != 0 or rl.isMouseButtonDown(.right)) null else frame.pointer;
         if (s.playtest != null and s.panel.prompt == null) {
             const g = &s.playtest.?;
-            if (s.travel.step(g, dt, s.playtest_phase, &s.editor.map, s.editor.name.constSlice(), s.editor.store, renderer, area) or
-                play_view.advanceModal(g, s.travel.map(&s.editor.map), frame, size, dt, true, s.character == null, area))
+            const root = s.playtestRoot();
+            if (s.travel.step(g, dt, s.playtest_phase, root, s.editor.name.constSlice(), s.editor.store, renderer, area) or
+                play_view.advanceModal(g, s.travel.map(root), frame, size, dt, true, s.character == null, area))
             {
                 s.driver.pause(g);
                 return false;
             }
             if (s.character) |*panel| {
-                const closed = panel.update(g, frame, size, filter, dt);
-                _ = panel.applyWait(g, &s.playtest_phase, area);
-                if (closed) {
+                if (panel.update(g, frame, size, filter, dt)) {
                     s.character = null;
                 } else if (panel.runsSeated(g)) {
-                    s.travel.runSeated(&s.driver, g, s.playtest_phase, dt, &s.editor.map, area);
+                    s.travel.runSeated(&s.driver, g, s.playtest_phase, dt, root, area);
                 }
                 return false;
             }
@@ -653,11 +815,15 @@ pub const Session = struct {
                 return false;
             }
             if (frame.restart and g.state == .dead) {
-                s.travel.rise(g, s.playtest_phase, &s.editor.map, renderer, area);
+                if (s.fight != null) {
+                    s.resetFight(renderer, area);
+                    return false;
+                }
+                s.travel.rise(g, s.playtest_phase, root, renderer, area);
                 s.driver = .{};
                 return false;
             }
-            s.travel.run(&s.driver, g, &s.playtest_phase, dt, frame.input, frame.advance, &s.editor.map, area);
+            s.travel.run(&s.driver, g, &s.playtest_phase, dt, frame.input, frame.advance, root, area);
             if (g.atCrystal()) renderer.tracks = .{};
             return false;
         }
@@ -737,7 +903,7 @@ pub const Session = struct {
 
     fn handle(s: *Session, request: editor_panel.Request, c: Context, area: *arena.Arena) !bool {
         switch (request) {
-            .none, .opened, .renamed => {},
+            .none, .opened, .renamed, .fight => {},
             .script => try s.cancelInteraction(),
             .save, .save_as, .leave, .transition, .discard, .playtest, .play_here, .isolate => try s.finishGesture(),
         }
@@ -758,6 +924,7 @@ pub const Session = struct {
                 }
             },
             .playtest => s.startPlaytest(c.renderer, area),
+            .fight => |kind| try s.startFight(kind, c.renderer, area),
             .play_here => |target| s.playFrom(c.renderer, area, target),
             .script => s.script.show(&s.editor),
             .isolate => try s.isolate(c.viewer),
@@ -810,6 +977,8 @@ pub const Session = struct {
         const layer = s.tipLayer(pad);
         if (layer != s.tip_layer) s.tooltip = .{};
         s.tip_layer = layer;
+        const preview_failed = s.sky_preview_error != null;
+        s.sky_preview_error = null;
         if (s.playtest != null) return s.drawPlaytest(renderer, viewer, font, settings, pad, performance, area);
         const view = if (layer == .script or layer == .picker) hud.View.screen() else editor_ui.screen();
         var hover = tips.Hover{ .pointer = if (layer == .hidden) null else view.toView(s.tip_pointer.?) };
@@ -817,7 +986,15 @@ pub const Session = struct {
         // Keep Save accessible after scene errors.
         const scene = s.drawScene(renderer, viewer, settings, area);
         if (s.script.preview == null) {
-            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad, s.script.open, if (layer == .map) &hover else &ignored);
+            const sky = if (s.panel.tab == .object and s.editor.armed == .skybox and s.editor.lead() == null)
+                renderer.previewSky(area, s.editor.sky_preview_night) catch |err| missing: {
+                    if (!preview_failed) std.log.warn("Skybox preview unavailable ({s})", .{@errorName(err)});
+                    s.sky_preview_error = err;
+                    break :missing null;
+                }
+            else
+                null;
+            s.panel.draw(&s.editor, &s.tool, &s.look, s.draft, font, pad, s.script.open, if (layer == .map) &hover else &ignored, sky);
         } else {
             s.panel.drawModal(&s.editor, font);
         }
@@ -855,8 +1032,8 @@ pub const Session = struct {
         try renderer.draw(g, camera, s.playtest_phase, film, @floatCast(rl.getTime()), s.draft, area);
         if (s.panel.prompt != null) return;
         if (s.character) |*panel| return panel.draw(font, g, pad, &renderer.passive_board, settings, @floatCast(rl.getTime()));
-        try hud.draw(font, g, s.playtest_phase, pad, camera, film, renderer.foeVisibility(), .playtest, performance, area, &renderer.death_title);
-        try dialogue.drawPlay(g, s.travel.map(&s.editor.map), viewer, s.draft, font, pad, &renderer.menu_title);
+        try hud.draw(font, g, s.playtest_phase, pad, camera, film, renderer.hudActors(), .playtest, performance, area, &renderer.death_title);
+        try dialogue.drawPlay(g, s.travel.map(s.playtestRoot()), viewer, s.draft, font, pad, &renderer.menu_title);
     }
 
     fn previewFogDoors(s: *Session) void {

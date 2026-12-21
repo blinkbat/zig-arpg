@@ -9,6 +9,17 @@ pub fn countDownBy(timer: *f32, rate: f32) void {
     timer.* = @max(0, timer.* - rate * tick);
 }
 
+pub const Debt = struct {
+    owed: f32 = 0,
+
+    pub fn drain(d: *Debt, per_second: f32) u8 {
+        d.owed += per_second;
+        const whole = @floor(d.owed / ticks_per_second);
+        d.owed -= whole * ticks_per_second;
+        return @intFromFloat(@min(whole, 255));
+    }
+};
+
 pub fn ticksOf(seconds: f32) usize {
     return @intFromFloat(@ceil(seconds / tick));
 }

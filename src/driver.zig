@@ -109,10 +109,12 @@ pub const Driver = struct {
                 },
                 .combat_press => if (input.requestedAction() != .idle) {
                     inline for (hero_action.Input.combat_presses) |press| @field(d.pending, @tagName(press.field)) = @field(input, @tagName(press.field));
-                    d.pending.combat_press = .{
-                        .direction = calc.directionOrFacing(input.combatDirection(), g.face),
-                        .moving_roll = input.movingRoll(),
-                    };
+                    d.pending.combat_press = input.bufferedPress(g.face, input.movingRoll());
+                },
+                .guard_aim_from_move => if (input.guard_pressed) {
+                    const press = input.bufferedPress(g.face, false);
+                    d.pending.aim = press.direction;
+                    d.pending.guard_aim_from_move = press.from_move;
                 },
                 else => @compileError("The driver must buffer Input." ++ @tagName(field)),
             }
@@ -121,15 +123,11 @@ pub const Driver = struct {
         inline for (continuous_controls) |field| {
             const name = @tagName(field);
             @field(held, name) = @field(input, name);
-            if (field != .aim or !d.pending.guard_pressed) @field(d.pending, name) = @field(held, name);
+            if (field != .aim or !(input.guard_pressed or d.pending.guard_pressed)) @field(d.pending, name) = @field(held, name);
         }
         inline for (hero_action.Input.toggled_presses) |press| {
             const name = @tagName(press);
             if (@field(input, name)) @field(d.pending, name) = !@field(d.pending, name);
-        }
-        if (input.guard_pressed) {
-            const aim = input.facingDirection();
-            d.pending.aim = calc.directionOrFacing(aim, g.face);
         }
         inline for (hero_action.Input.latched_presses) |press| {
             const name = @tagName(press);
@@ -471,9 +469,8 @@ test "a catch-up frame detects a location crossed between its endpoints" {
     const rule = &map.script.triggers.items[0];
     rule.location = try scripting.LocationName.fromSlice("gate");
     rule.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     var d = Driver{};
@@ -505,9 +502,8 @@ test "a held cave-in allows just enough movement to clear a blocked landing" {
     reacted.hold_for_boulders = true;
     reacted.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
 
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     var d = Driver{};
@@ -555,9 +551,8 @@ test "a held cave-in lets a climber release a reserved ladder foot" {
     const flag = try map.script.addFlag();
     collapse.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
 
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     g.pos = sim.v(foot, 0, ladder_z);
@@ -577,9 +572,8 @@ test "a held cave-in lets a climber release a reserved ladder foot" {
 test "the first cave seals the approach before the Wanderer reacts" {
     var map = try world.loadBundled(world.first_cave);
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     var g = sim.Game.fresh(area);
     defer g.deinit();
     const trigger = map.namedLocation(first_cave_in.approach).?;
@@ -825,6 +819,52 @@ test "a stationary roll uses the target acquired in the same tick" {
     g.foes[0].pos = sim.v(2, 0, 0);
     d.advance(&g, sim.tick, .{ .toggle_lock = true, .roll = true }, null, area);
     try std.testing.expect(g.target == 0 and g.current.action == .roll and g.current.roll_heading.x > 0.99);
+}
+
+test "confusion preserves explicit attack aim and idle facing" {
+    const facing = sim.v(0, 0, 1);
+    for ([_]hero_action.Input{
+        .{ .aim = facing, .move = sim.v(1, 0, 0) },
+        .{ .move = sim.v(0.01, 0, 0) },
+    }) |initial| {
+        var input = initial;
+        input.combat_press = input.bufferedPress(facing, false);
+        input.reverseMovement();
+        try std.testing.expectEqual(facing, input.combat_press.?.direction);
+    }
+}
+
+test "a confused off-hand attack remembers that guard aim came from movement" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var loadout = sim.progression.Loadout{};
+    loadout.put(.left, 0, .mace);
+    var g = sim.Game.with(.{ .loadout = loadout }, area);
+    defer g.deinit();
+    g.traveler.ailments.confused.remaining = 1;
+    var d = Driver{};
+    d.advance(&g, sim.tick * 0.4, .{ .guard_pressed = true, .move = sim.v(1, 0, 0) }, null, area);
+    d.advance(&g, sim.tick * 0.7, .{}, null, area);
+    try std.testing.expectEqual(.swing, g.current.action);
+    try std.testing.expect(g.face.x < -0.99);
+}
+
+test "confusion reverses a moving dodge equally for direct and buffered presses" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    for ([_]bool{ true, false }) |buffered| {
+        var g = sim.Game.with(.{ .target = 0 }, area);
+        defer g.deinit();
+        g.traveler.ailments.confused.remaining = 1;
+        const input = hero_action.Input{ .roll = true, .move = sim.v(1, 0, 0) };
+        if (buffered) {
+            var d = Driver{};
+            d.advance(&g, sim.tick * 0.4, input, null, area);
+            d.advance(&g, sim.tick * 0.7, .{}, null, area);
+        } else g.update(input, area);
+        try std.testing.expectEqual(.roll, g.current.action);
+        try std.testing.expect(g.face.x < -0.99);
+    }
 }
 
 test "a sub-tick sideways dodge keeps its direction under lock" {

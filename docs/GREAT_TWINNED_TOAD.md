@@ -1,4 +1,4 @@
-# Great Twinned Toad
+# Amphis, Great Twinned Toad
 
 A field miniboss with two toads grown into one body. Place him from **Units** or load [the practice clearing](../worlds/test_great_twinned_toad.world). Strike him to start the fight.
 
@@ -35,7 +35,7 @@ He pursues and returns home in short bounds. His heads move out of step as he di
 
 His feet and belly sit at the waterline in both kinds of shallows. The model bends uphill on ramps and draws in at steep banks. His movement and combat still follow the walkable bed.
 
-**Twin lash.** At mid-range, all three eyes blink twice together. Jaws drop and tongues swell. One randomly chosen head aims closer. Both track with separate offsets until the snap. Stepping inside swat range during windup can still put you in the path.
+**Twin lash.** At mid-range, all three eyes blink twice together. Jaws drop and tongues swell. One randomly chosen head aims closer. Both track with separate offsets until the snap. If you step inside swat range during windup, both tongues still shoot past their lips and can catch you on the way out.
 
 From half health the tongues linger, wriggle and turn slightly toward a hero in front. This deals less damage than the snap. Both tongues and both phases share one blockable, parryable hit. Retraction is harmless.
 
@@ -51,7 +51,7 @@ He nearly tracks a walking hero across the far end until they pass his flank or 
 
 Circle behind early for time to attack. He slumps onto his hands, takes two breaths and pushes upright before attacking again. Three ambient flies drift without trails and never bite.
 
-**Taking hits.** Melee reaches beyond his walking footprint. His body compresses and rebounds except during lash windup. Blood sprays from the struck side, wider for heavy hits, and spatters the ground. Partial stun drains slowly. A full bar gives the usual stun window.
+**Taking hits.** Melee reaches beyond his walking footprint. His body compresses and rebounds except during lash windup. Dark blue-green blood sprays from the struck side, wider for heavy hits, and spatters the ground. Partial stun drains slowly. A full bar gives the usual stun window.
 
 Solid cover stops his attacks. The [attack logic](../src/toad_ai.zig), [model](../src/great_twinned_toad.zig) and trails share the tongue curves and hand positions. [Combat fixtures](../src/toad_test.zig) check aim, dodge windows, reach, defense, stage changes and foot clearance. [Tuning](../src/foe.zig) keeps timing and damage together.
 

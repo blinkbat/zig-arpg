@@ -187,7 +187,7 @@ const row_gap = 6;
 const row_step = row_height + row_gap;
 const wheel_scroll = row_step * 2;
 const Size = ui.Size;
-const scroll_bar = ui.Scrollbar{ .width = 5, .min_thumb = 24, .track_color = ui.soft_fill, .thumb_color = ui.moss_ink };
+const scroll_bar = ui.Scrollbar{ .width = 10, .min_thumb = 24, .track_color = ui.soft_fill, .thumb_color = ui.moss_ink };
 const remove_width = 38;
 const remove_reserve = remove_width + gutter;
 const modal_inset = 22;
@@ -225,6 +225,9 @@ pub const Workspace = struct {
     from_location: ?u32 = null,
     list_scroll: f32 = 0,
     detail_scroll: f32 = 0,
+    list_drag: ui.Scrollbar.Drag = .{},
+    detail_drag: ui.Scrollbar.Drag = .{},
+    reveal_added: ?enum { choice, action, condition } = null,
     pick_focus: ?ui.ListFocus = null,
     query: Edit = .{ .field = .{ .kind = .name }, .cursor = 0 },
     picker: ?Pick = null,
@@ -323,7 +326,7 @@ pub const Workspace = struct {
         const l = Layout.init(view);
         const pointer = view.toView(frame.pointer);
         const wheel = frame.wheel;
-        var pass = Pass{ .view = view, .pointer = pointer, .click = frame.menu.mouse_pressed };
+        var pass = Pass{ .view = view, .pointer = pointer, .click = frame.menu.mouse_pressed, .menu = frame.menu, .wheel = wheel };
         s.normalize(&w.script);
         if (s.picker) |pick| {
             if (pick.searchable()) {
@@ -340,7 +343,7 @@ pub const Workspace = struct {
                 .end = !editing and rl.isKeyPressed(.end),
             };
             const nav = pass.nav.?;
-            if (!pass.click and !nav.menu.confirm and !nav.home and !nav.end and wheel == 0 and
+            if (!pass.click and !(s.pick_focus != null and s.pick_focus.?.drag.grab != null) and !nav.menu.confirm and !nav.home and !nav.end and wheel == 0 and
                 !nav.menu.up and !nav.menu.down and !nav.menu.up_held and !nav.menu.down_held)
             {
                 if (s.pick_focus) |*focus| focus.repeat = .{};
@@ -352,7 +355,8 @@ pub const Workspace = struct {
                 if (rl.checkCollisionPointRec(pointer, l.left)) s.list_scroll = @max(0, s.list_scroll - wheel * wheel_scroll);
                 if (rl.checkCollisionPointRec(pointer, l.right)) s.detail_scroll = @max(0, s.detail_scroll - wheel * wheel_scroll);
             }
-            if (!pass.click) return .none;
+            if (!pass.click and wheel == 0 and s.list_drag.grab == null and s.detail_drag.grab == null and
+                !(s.edit != null and s.edit.?.scroll.drag.grab != null)) return .none;
             s.paint(w, &pass, null);
         }
         if (pass.command) |command| s.applyNoticed(e, command);
@@ -558,6 +562,12 @@ pub const Workspace = struct {
         s.deletion = null;
         if (command == .add or command == .add_line or command == .new_branch or command == .link_trigger) s.detail_scroll = 0;
         if (command == .add or command == .link_trigger) s.list_scroll = std.math.floatMax(f32);
+        s.reveal_added = switch (command) {
+            .add_choice => .choice,
+            .add_condition => .condition,
+            .add_action => .action,
+            else => null,
+        };
         s.normalize(&e.map.script);
     }
 
@@ -605,7 +615,7 @@ pub const Workspace = struct {
             .triggers => data.triggers.items.len,
             .flags => data.flags.items.len,
         };
-        s.list_scroll = @min(s.list_scroll, @max(0, @as(f32, @floatFromInt(count)) * row_step - l.sidebar.height));
+        s.list_scroll = p.scrollbar(l.sidebar, @as(f32, @floatFromInt(count)) * row_step, s.list_scroll, &s.list_drag);
         p.clip(l.sidebar);
         var list = Column.init(l.sidebar, s.list_scroll);
         switch (s.page) {
@@ -620,33 +630,18 @@ pub const Workspace = struct {
             },
         }
         p.unclip();
-        s.list_scroll = p.scrollbar(l.sidebar, list, s.list_scroll);
+        var measure = Pass{ .view = p.view, .pointer = .zero(), .blocked = true };
+        var content = Column.init(l.right, 0);
+        s.paintDetails(w, &measure, &content, null);
+        if (s.reveal_added != null) {
+            s.detail_scroll = @max(s.detail_scroll, content.reveal_bottom - l.right.y - l.right.height);
+            s.reveal_added = null;
+        }
+        s.detail_scroll = p.scrollbar(l.right, content.y - l.right.y, s.detail_scroll, &s.detail_drag);
         p.clip(l.right);
         var details = Column.init(l.right, s.detail_scroll);
-        if (s.selected == 0) {
-            p.text(switch (s.page) {
-                .dialogue => "Write a conversation",
-                .triggers => "Connect an event to an action",
-                .flags => "Remember what the player did",
-            }, details.take(36), Size.headline, ui.pen);
-            p.text(switch (s.page) {
-                .dialogue => "Add a conversation to write its first line and choose a portrait.",
-                .triggers => "Add a trigger to make something happen in play.",
-                .flags => "Add a flag to record a response and check it in a trigger.",
-            }, details.row(), Size.value, ui.muted);
-        } else switch (s.page) {
-            .dialogue => s.paintLine(data, p, &details, portrait),
-            .triggers => s.paintTrigger(w, p, &details),
-            .flags => {
-                const flag = script.Script.find(data.flags.items, s.selected).?;
-                details.title(p, "Flag");
-                details.field(p, "Name", named(flag.name.items(), "Name this flag"), .{ .text = .{ .kind = .name } });
-                p.text("Use this flag in a response or a trigger action.", details.row(), Size.body, ui.muted);
-                p.button(details.take(34), "Delete flag", .delete, false);
-            },
-        }
+        s.paintDetails(w, p, &details, portrait);
         p.unclip();
-        s.detail_scroll = p.scrollbar(l.right, details, s.detail_scroll);
         const bottom = R(header, l.bounds.y + l.bounds.height - 43, l.bounds.width - inset * 2, 28);
         if (p.font != null) rl.drawRectangleRec(R(bottom.x, bottom.y - 5, bottom.width, 1), ui.rule);
         if (!covered) {
@@ -694,6 +689,32 @@ pub const Workspace = struct {
             p.button(cell(row, 2, 0), "Cancel", .cancel_delete, true);
             p.button(cell(row, 2, 1), "Delete", .confirm_delete, false);
             if (p.font != null) hud.CommandRow.single(modalRow(panel, 194, row_height), control.bindings.back.with(p.pad, "Cancel"), ui.muted);
+        }
+    }
+
+    fn paintDetails(s: *const Workspace, w: *const World, p: *Pass, details: *Column, portrait: ?rl.Texture2D) void {
+        const data = &w.script;
+        if (s.selected == 0) {
+            p.text(switch (s.page) {
+                .dialogue => "Write a conversation",
+                .triggers => "Connect an event to an action",
+                .flags => "Remember what the player did",
+            }, details.take(36), Size.headline, ui.pen);
+            p.text(switch (s.page) {
+                .dialogue => "Add a conversation to write its first line and choose a portrait.",
+                .triggers => "Add a trigger to make something happen in play.",
+                .flags => "Add a flag to record a response and check it in a trigger.",
+            }, details.row(), Size.value, ui.muted);
+        } else switch (s.page) {
+            .dialogue => s.paintLine(data, p, details, portrait),
+            .triggers => s.paintTrigger(w, p, details),
+            .flags => {
+                const flag = script.Script.find(data.flags.items, s.selected).?;
+                details.title(p, "Flag");
+                details.field(p, "Name", named(flag.name.items(), "Name this flag"), .{ .text = .{ .kind = .name } });
+                p.text("Use this flag in a response or a trigger action.", details.row(), Size.body, ui.muted);
+                p.button(details.take(34), "Delete flag", .delete, false);
+            },
         }
     }
 
@@ -775,6 +796,7 @@ pub const Workspace = struct {
             p.button(cell(links, 2, 1), flag_label, .{ .pick = .{ .kind = .choice_flag, .index = i } }, false);
             col.gap(7);
         }
+        if (s.reveal_added == .choice) col.reveal_bottom = col.y;
         if (line.choices.items().len == 0) p.text("Add responses to let the player choose a path.", col.row(), Size.small, ui.muted);
         const footer = col.row();
         p.button(cell(footer, 2, 0), if (root) "Delete conversation" else "Delete line", if (root) .delete else .delete_line, false);
@@ -825,6 +847,7 @@ pub const Workspace = struct {
             p.button(cell(fields, 2, 1), target_name, .{ .pick = .{ .kind = .condition_target, .index = i } }, false);
             removeButton(p, row, .{ .remove_condition = i });
         }
+        if (s.reveal_added == .condition) col.reveal_bottom = col.y;
         if (rule.conditions.items().len == 0 and rule.event == .conditions_match) p.text("Add a condition for this event to fire.", col.row(), Size.small, ui.warn);
         col.section(p, "Then do", "+ Action", if (rule.actions.full()) null else .add_action);
         for (rule.actions.items(), 0..) |action, i| {
@@ -856,6 +879,7 @@ pub const Workspace = struct {
             p.button(R(row.x + row.width - action_buttons_width, row.y, move_width, row.height), "↑", if (i == 0) null else .{ .move_action = i }, false);
             removeButton(p, row, .{ .remove_action = i });
         }
+        if (s.reveal_added == .action) col.reveal_bottom = col.y;
         if (rule.actions.items().len == 0) p.text("Add an action to make this trigger do something.", col.row(), Size.small, ui.muted);
         p.button(cell(col.row(), 2, 0), "Delete trigger", .delete, false);
     }
@@ -989,7 +1013,7 @@ pub const Workspace = struct {
         focus.first = focus.firstShown(matches.len, rows);
         if (p.nav) |nav| {
             _ = focus.navigate(nav, matches.len, rows);
-            if (p.click and focus.clickBar(p.pointer, first, last, matches.len, rows)) return;
+            if (focus.updateBar(p.pointer, nav.menu, first, last, matches.len, rows)) return;
             if (!p.click and nav.menu.confirm) p.command = .{ .value = matches[focus.index].value };
         }
         const count = @min(matches.len - focus.first, rows);
@@ -1214,15 +1238,14 @@ fn portraitLight(p: *Pass, row: rl.Rectangle, field: PortraitLight, value: i16) 
 const Column = struct {
     bounds: rl.Rectangle,
     y: f32,
-    start: f32,
+    reveal_bottom: f32 = 0,
 
     fn init(bounds: rl.Rectangle, offset: f32) Column {
-        const start = bounds.y - offset;
-        return .{ .bounds = bounds, .y = start, .start = start };
+        return .{ .bounds = bounds, .y = bounds.y - offset };
     }
 
     fn take(col: *Column, height: f32) rl.Rectangle {
-        const box = R(col.bounds.x, col.y, col.bounds.width - 8, height);
+        const box = R(col.bounds.x, col.y, col.bounds.width - scroll_bar.width - 4, height);
         col.y += height + row_gap;
         return box;
     }
@@ -1281,6 +1304,8 @@ test "editor tooltip on a Script control respects clipping, modals and disabled 
 
 const Pass = struct {
     view: hud.View,
+    menu: ?control.MenuInput = null,
+    wheel: f32 = 0,
     tips: ?*Hover = null,
     pointer: rl.Vector2,
     click: bool = false,
@@ -1395,17 +1420,19 @@ const Pass = struct {
         if (p.font != null) ui.surfacePanel(box);
     }
 
-    fn scrollbar(p: *Pass, bounds: rl.Rectangle, col: Column, current: f32) f32 {
-        const height = col.y - col.start;
+    fn scrollbar(p: *Pass, bounds: rl.Rectangle, height: f32, current: f32, drag: *ui.Scrollbar.Drag) f32 {
         const max = @max(0, height - bounds.height);
-        const offset = @min(current, max);
-        if (max == 0) return 0;
+        if (max == 0) {
+            drag.* = .{};
+            return 0;
+        }
+        const offset = std.math.clamp(current, 0, max);
         const rail = scroll_bar.rail(bounds.x + bounds.width, bounds.y, bounds.height);
         const bar = scroll_bar.thumb(bounds.height, bounds.height, height);
         if (p.font != null) scroll_bar.draw(rail, bar, offset, max);
-        if (p.click and p.hit(hud.outset(rail, 2))) {
-            return max * std.math.clamp((p.pointer.y - rail.y - bar / 2) / (rail.height - bar), 0, 1);
-        }
+        if (!p.blocked) if (p.menu) |menu| {
+            if (drag.update(p.pointer, menu, rail, bar, offset / max)) |t| return max * t;
+        };
         return offset;
     }
 };
@@ -1415,6 +1442,11 @@ const Edit = struct {
     bytes: std.BoundedArray(u8, script.max_text) = .{},
     cursor: usize,
     all: bool = false,
+    scroll: ui.ListFocus = .{},
+    line_count: usize = 1,
+    follow: bool = true,
+
+    const visible_lines = 8;
 
     fn init(field: Field, value: []const u8) Edit {
         return .{ .field = field, .bytes = std.BoundedArray(u8, script.max_text).fromSlice(value) catch unreachable, .cursor = value.len };
@@ -1483,6 +1515,11 @@ const Edit = struct {
     }
 
     fn update(e: *Edit, ctrl: bool) bool {
+        const cursor = e.cursor;
+        const len = e.bytes.len;
+        defer if (cursor != e.cursor or len != e.bytes.len or pressed(.home) or pressed(.end)) {
+            e.follow = true;
+        };
         if (pressed(.enter)) {
             if (ctrl or e.field.kind != .prose) return true;
             _ = e.accept('\n');
@@ -1521,14 +1558,30 @@ const Edit = struct {
         return false;
     }
 
-    fn paintInput(e: *const Edit, p: *Pass, field: rl.Rectangle, size: f32) void {
+    fn scrollInput(e: *Edit, p: *Pass, field: rl.Rectangle) void {
+        const menu = p.menu orelse return;
+        if (rl.checkCollisionPointRec(p.pointer, field)) _ = e.scroll.navigate(.{ .wheel = p.wheel }, e.line_count, visible_lines);
+        const bounds = hud.outset(field, -5);
+        _ = e.scroll.updateBar(p.pointer, menu, bounds, bounds, e.line_count, visible_lines);
+    }
+
+    fn firstLine(e: *Edit, count: usize, active: usize) usize {
+        e.line_count = count;
+        if (e.follow) e.scroll.reveal(active, visible_lines);
+        e.follow = false;
+        e.scroll.first = e.scroll.firstShown(count, visible_lines);
+        return e.scroll.first;
+    }
+
+    fn paintInput(e: *Edit, p: *Pass, field: rl.Rectangle, size: f32) void {
+        const long = e.field.kind == .prose;
+        if (long) e.scrollInput(p, field);
         if (p.font != null) {
             const font = art.data;
             ui.fieldFrame(field, if (e.valid()) .typing else .invalid, false);
-            const long = e.field.kind == .prose;
             const value = e.bytes.constSlice();
             var rows: dialogue.WrappedRows = undefined;
-            var lines = if (long) dialogue.wrap(font, value, size, field.width - 24, &rows) else rows[0..1];
+            var lines = if (long) dialogue.wrap(font, value, size, field.width - 24 - ui.list_bar.width, &rows) else rows[0..1];
             if (!long or lines.len == 0) {
                 rows[0] = value;
                 lines = rows[0..1];
@@ -1543,8 +1596,8 @@ const Edit = struct {
             }
             p.clip(hud.outset(field, -4));
             var buf: dialogue.TextBuffer = undefined;
-            const first = active -| 7;
-            for (lines[first..][0..@min(8, lines.len - first)], first..) |line, i| {
+            const first = e.firstLine(lines.len, active);
+            for (lines[first..][0..@min(visible_lines, lines.len - first)], first..) |line, i| {
                 const at = @intFromPtr(line.ptr) - @intFromPtr(value.ptr);
                 const y = if (!long) ui.middleY(field, size) else field.y + 8 + @as(f32, @floatFromInt(i - first)) * 28;
                 const base = field.x + 10;
@@ -1556,10 +1609,12 @@ const Edit = struct {
                 if (i == active and !e.all) ui.caret(x + cursor_x, y, size + 2);
             }
             p.unclip();
+            const bounds = hud.outset(field, -5);
+            e.scroll.drawBar(bounds, bounds, lines.len, visible_lines);
         }
     }
 
-    fn paint(e: *const Edit, p: *Pass, l: Layout) void {
+    fn paint(e: *Edit, p: *Pass, l: Layout) void {
         const long = e.field.kind == .prose;
         const panel = l.modal(@min(700, l.bounds.width - 60), if (long) 398 else 196);
         p.panel(panel);
@@ -1833,6 +1888,70 @@ test "trigger picker handles a non-searchable list and only commits on confirmat
     try s.apply(&e, pass.command.?);
     const kinds = std.enums.values(script.ActionKind);
     try std.testing.expectEqual(@intFromEnum(kinds[kinds.len - 1]), s.currentValue(&e.map, pick).?);
+}
+
+test "Script scrolls each column independently and hits the visible row at both ends" {
+    var e = Editor.init(null);
+    defer e.deinit();
+    const data = &e.map.script;
+    const id = try data.addTrigger();
+    var last = id;
+    for (0..20) |_| last = try data.addTrigger();
+    var s = Workspace{ .open = true, .page = .triggers, .selected = id };
+    for (0..6) |_| try s.apply(&e, .add_condition);
+    for (0..8) |_| try s.apply(&e, .add_action);
+    const view = hud.View.fromPixels(@import("menu.zig").min_window);
+    const l = Layout.init(view);
+    const bottom = l.right.y + l.right.height;
+    var pass = Pass{ .view = view, .pointer = .init(l.right.x + 10, bottom - 20), .click = true };
+    s.paint(&e.map, &pass, null);
+    try std.testing.expect(s.detail_scroll > 0);
+    try std.testing.expectEqual(7, pass.command.?.pick.index);
+    try std.testing.expectEqual(PickKind.action_kind, pass.command.?.pick.kind);
+    s.detail_scroll = 5000;
+    pass = .{ .view = view, .pointer = .init(l.right.x + 10, bottom - 20), .click = true };
+    s.paint(&e.map, &pass, null);
+    try std.testing.expect(pass.command != null);
+    try std.testing.expect(pass.command.? == .delete);
+    try std.testing.expectEqual(0, s.list_scroll);
+    const end = s.detail_scroll;
+    const x = l.right.x + l.right.width - 2;
+    pass = .{ .view = view, .pointer = .init(x, bottom - 5), .click = true, .menu = .{ .mouse_down = true, .mouse_pressed = true } };
+    s.paint(&e.map, &pass, null);
+    try std.testing.expect(pass.command == null);
+    try std.testing.expectApproxEqAbs(end, s.detail_scroll, 0.01);
+    pass = .{ .view = view, .pointer = .init(l.left.x, 0), .menu = .{ .mouse_released = true } };
+    s.paint(&e.map, &pass, null);
+    try std.testing.expectEqual(0, s.detail_scroll);
+    try std.testing.expect(s.detail_drag.grab == null);
+    s.list_scroll = 5000;
+    pass = .{ .view = view, .pointer = .init(l.left.x + 8, bottom - 20), .click = true };
+    s.paint(&e.map, &pass, null);
+    try std.testing.expectEqual(last, pass.command.?.select);
+    try std.testing.expectEqual(id, s.selected);
+    try s.apply(&e, pass.command.?);
+    try std.testing.expectEqual(last, s.selected);
+    try std.testing.expectEqual(0, s.detail_scroll);
+}
+
+test "long Script drafts scroll without moving the caret and follow edits again" {
+    var edit = Edit.init(.{ .kind = .prose }, "line\n" ** 20);
+    const field = R(10, 50, 640, 246);
+    var pass = Pass{ .view = hud.View.fromPixels(hud.View.reference), .pointer = .init(120, 80), .menu = .{}, .wheel = 50 };
+    try std.testing.expectEqual(13, edit.firstLine(21, 20));
+    const cursor = edit.cursor;
+    edit.scrollInput(&pass, field);
+    try std.testing.expectEqual(0, edit.firstLine(21, 20));
+    try std.testing.expectEqual(cursor, edit.cursor);
+    pass.wheel = -2;
+    edit.scrollInput(&pass, field);
+    try std.testing.expectEqual(2, edit.firstLine(21, 20));
+    pass.pointer.y = 20;
+    edit.scrollInput(&pass, field);
+    try std.testing.expectEqual(2, edit.firstLine(21, 20));
+    edit.follow = true;
+    try std.testing.expectEqual(13, edit.firstLine(21, 20));
+    try std.testing.expectEqual(0, edit.firstLine(1, 0));
 }
 
 test "the script workspace fits its controls at the minimum window size" {

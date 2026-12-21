@@ -42,7 +42,7 @@ pub const Gob = struct {
 
     fn at(g: Gob, t: f32) V {
         const apex = 0.5 + 0.05 * distXZ(g.from, g.to);
-        return g.from.lerp(g.to, t).add(v(0, 4 * apex * t * (1 - t), 0));
+        return g.from.lerp(g.to, t).add(v(0, apex * calc.parabola(t), 0));
     }
 
     pub fn pos(g: Gob) V {
@@ -260,7 +260,7 @@ pub const Hazards = struct {
             const gob = &h.gobs.slice()[i];
             if (gob.doused) |*age| {
                 age.* += tick;
-                if (gob.shown() == 0) _ = h.gobs.swapRemove(i);
+                if (gob.shown() == 0) _ = h.gobs.orderedRemove(i);
                 continue;
             }
             const before = gob.pos();
@@ -279,7 +279,7 @@ pub const Hazards = struct {
             }
             if (area.floorClearance(foot) > 0 and !fx.splashAt(effects, foot, area, 16, 0.9))
                 h.pool(foot, gob.seed, gob.source);
-            _ = h.gobs.swapRemove(i);
+            _ = h.gobs.orderedRemove(i);
         }
     }
 
@@ -369,6 +369,25 @@ const Yard = struct {
 };
 
 const mouth = v(0, 3, 0);
+
+test "gobs evict the oldest survivor after a landing or quench" {
+    var y = try Yard.open();
+    defer y.close();
+    for ([_]bool{ false, true }) |quench| {
+        y.h = .{};
+        for (0..Hazards.gob_capacity) |i| y.h.spit(mouth, zero, 0, .{ .slot = i });
+        const first = &y.h.gobs.slice()[0];
+        if (quench) {
+            first.age = 0.1;
+            y.h.quench(first.source.slot);
+            first.doused = Gob.cool_time - tick;
+        } else first.age = first.span() - tick;
+        _ = y.h.step(null, y.area, &y.effects);
+        try std.testing.expectEqual(Hazards.gob_capacity - 1, y.h.gobs.len);
+        for (Hazards.gob_capacity..Hazards.gob_capacity + 2) |i| y.h.spit(mouth, zero, 0, .{ .slot = i });
+        for (y.h.gobs.constSlice(), 2..) |gob, i| try std.testing.expectEqual(i, gob.source.slot);
+    }
+}
 
 test "a gob splashes in a pond but burns on the bridge above it" {
     const world = @import("world.zig");

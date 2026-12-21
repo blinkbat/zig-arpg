@@ -26,6 +26,8 @@ The [sketch](../concept-art/great-twinned-toad.png) sets the higher head farther
 
 ## Rig the effort
 
+For bipedal fighters, follow [Humanoid locomotion and weapon use](HUMANOIDS.md). Check foot plants and weapon reach through a full cycle before adding secondary movement.
+
 Follow one movement through [`Foe.toadPose`](../src/foe.zig), [`Action` and `Pose`](../src/great_twinned_toad.zig), then `dress`. Decide which parts inherit each movement.
 
 1. **Place the body.** `Pose.rootFrame` sets position, facing and scale. Pivot the backward fall around the belly to stay over collision. `Action.spine` squashes, widens, pitches and twists. Heads inherit that frame and add tilt and opposing nods.
@@ -40,17 +42,40 @@ Layer reactions selectively. A blow usually compresses the Toad and he springs b
 | Need | Start here | Keep specific to the creature |
 | --- | --- | --- |
 | A local frame for a head, hand or attachment | [`paper.Frame.nested`](../src/paper.zig) composes the origin and axes. Use `point` for a position and `vector` for a displacement. | Decide where the pivot belongs. The [hero's lamp](../src/hero.zig) swings from its hook independently of the sword hand. |
-| Tapered, faceted flesh or shell | [Mother Lantern's `Figure`, `framed`, `Slice`, `loft` and `blob`](../src/mother_lantern.zig) already serve the Toad and Larva. | Choose the section path, widths, shade and wear. Keep lip sag, web pleats and the Larva's wing opening with their models. |
+| Tapered, faceted flesh or shell | [`Figure`, `framed`, `Slice`, `loft` and `blob`](../src/creature_figure.zig) already serve the Lantern, Toad, Larva, Fire Imp, Sporeling and Skeleton Warrior. | Choose the section path, widths, shade and wear. Keep lip sag, web pleats and the Larva's wing opening with their models. |
 | A planted limb | Use [`paper.twoBone`](../src/paper.zig) for fixed lengths with a reachable target and a bend direction away from the limb axis. See the [Golem](../src/golem.zig) and hero. | Author the Toad's knee, heel and web arcs separately. Even a [Rat](../src/rat.zig) can show weight by shifting the high point of its back over the planted foot. |
 | A strike, trail or effect | Read `Pose.tongue`, `slapEdge`, `thrashingSide` or `mouthPoint` from the pose. Compare [contact](../src/toad_ai.zig) with [trails and flies](../src/effects_art.zig). | Sweep the fast edge between ticks. A trail follows the tongue tip, contact includes the shaft, and the fly stream shares width and density with damage. Decide how many hits the whole movement earns. |
 
 Check walking footprint, hit zones and drawing separately. The Toad’s melee target extends beyond his footprint. Combat follows the bed in shallows. `Pose.onGround` seats the drawing at the surface and `fitPoint` adapts it to banks. Check fitted effects and trails against the mesh. Use `Action.still` for editor poses and live actions for hand, thrashing side and mouth queries.
 
+## Triangle counts by size
+
+Keep foes of similar size at comparable triangle counts. Before building or revising a foe, compare its body at play zoom with existing foes from several directions. Pick the closest matches by how much of the screen they occupy. A long weapon or a wide stance can stretch the bounds of a small body. Count the weapon in the total.
+
+| Reference at rest | Mesh height in world units | Triangles |
+| --- | ---: | ---: |
+| Spine Spitter | 1.14 | 608 |
+| Sporeling | 1.03 | 780 |
+| Pib | 1.40 | 782 |
+| Mold Slime | 0.60 | 792 |
+| Larva | 0.57 | 876 |
+| Mud Golem | 3.24 | 1,002 |
+| [Skeleton Warrior](../src/skeleton_warrior.zig) | 2.22 | 1,023 |
+| Caustic Bloat | 1.49 | 1,710 |
+| Mother Lantern | 7.80 | 6,546 |
+| Great Twinned Toad | 2.65 | 10,562 |
+
+Use several peers to set a target. Height alone misses the breadth of the Toad and the low, wide Slime. If a model costs substantially more than its peers, simplify hidden ends, repeated small parts and subdivisions inside flat faces first. Check the silhouette, face and pose again at play zoom. Keep extra triangles only where the difference shows and record the comparison when reviewing the model.
+
+The Skeleton Warrior’s skull stands about 20% above the idle hero’s hat. The axe rises slightly higher. Its open rib cage, separate jaw, axe and shield bring the total close to the Mud Golem’s. Its mesh test checks the complete figure against a budget of 1,024 triangles.
+
+Cut scars and cracks into the surrounding facets. On the warrior’s skull, the dark triangles share the brow and crown edges with the bone. Layering nearly coplanar faces over the skull caused the crack to flicker as the head turned.
+
+To reproduce the table on the CPU, call `Foe.spawn` at the origin with code defaults. At time zero call [`FoePose.dress`](../src/figure_pose.zig) with both flags off. Divide combined body and membrane vertices by three and measure the highest vertex minus the lowest across both meshes. For a standalone model use its equivalent resting pose. Check the most detailed pose too if the mesh changes during a move. [Measure frame cost separately](VERIFY.md#game-captures-and-timing).
+
 ## Spend detail where it moves
 
-The default resting Toad’s heads cost **6,356 of 10,562 triangles**, nearly a whole Mother Lantern (6,556). A Spine Spitter used 608. For a small foe try uneven lids, face direction or a rhythm change first. Judge at play size before adding facets.
-
-For a CPU count, call `Foe.spawn` at the origin with code defaults. At time zero call [`FoePose.dress`](../src/figure_pose.zig) with both flags off. Divide combined body and membrane vertices by three. Count triangles around each `head` call. [Measure frame cost separately](VERIFY.md#game-captures-and-timing).
+The resting Toad’s heads account for **6,356 of 10,562 triangles**. Count vertices around each `head` call to isolate their cost. For a small foe try uneven lids, face direction or a rhythm change first.
 
 Keep gameplay motion in the rig. The [idle shader](../src/toad_motion.glsl) can breathe, blink and swing a drop while [`Figures.Built.update`](../src/art.zig) reuses a mesh whose pose and flags are unchanged. Putting a clock in that pose would force a rebuild and upload each time it ticks. The [figure upload test](../src/art.zig) checks reuse and retries on the CPU.
 

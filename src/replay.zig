@@ -293,9 +293,8 @@ test "replay exercises part switching and the rising edge of guard" {
 
 // Generated input checks repeatability, never balance.
 pub fn record(map: *const world.World, seed: u64, trace: []u64) !void {
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(map, null);
     defer area.destroy();
-    try area.loadPlayable(map, null);
     var phase = driver.new_game_phase;
     var g = driver.freshGame(phase, area);
     defer g.deinit();

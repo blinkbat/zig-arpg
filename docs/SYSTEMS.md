@@ -10,7 +10,7 @@ In **Tome → Equipment**, the top row pairs two slots per hand. The frame marks
 
 Choose a hand slot to preview unlocked gear and damage with your attributes and memorized spell. Confirm to equip or remove, or use Back to cancel. Moving a unique weapon frees its previous slot. Actions in progress finish with the original weapon. [Controls](../README.md#controls) · [Review cases](UI_REVIEW.md)
 
-During play, switch weapons independently in each hand. Switching skips empty slots. Bows, poleaxes, spears and staves require both hands. [Equipment](../src/equipment_view.zig)
+During play, switch weapons independently in each hand. Switching skips empty slots. Bows, poleaxes, spears and staves require both hands. If each hand has a single two-handed weapon, switch to the hand whose weapon you want to draw. [Equipment](../src/equipment_view.zig)
 
 | Attribute | Affects |
 | --- | --- |
@@ -32,7 +32,15 @@ With a left-hand wand, tap for Arc or hold to charge. Raised limbs cannot conduc
 
 Running, attacking, dodging and blocking spend stamina. Recovery pauses after exertion and slows during guard. It starts immediately after an unaffordable action, an exhausted sprint attempt or a block that drains stamina. Parries restore stamina. Finish drinking to restore life or mana. Stagger or another affordable action interrupts the drink without spending a charge. Arrows survive rest and death.
 
-Mold Slime hits deliver a large dose of poison buildup. Bloat gas and murkwater shallows add poison over time. Centipede bites cause heavy bleed buildup. Gas pulses also deal direct damage. Partial buildup fades after exposure. Full meters drain health.
+The traveler and each foe have hidden poise. A heavy hit or several quick hits can briefly interrupt an action when their combined damage reaches a share of the target’s maximum life. Each direct hit expires separately. Breaking poise clears the buildup. Blocks, parries and damage over time add nothing. Smaller hits can still knock you back. A foe’s visible stun bar builds separately, and a full stun takes priority. [Poise and timing](../src/combat.zig)
+
+Overhead combat labels share one size. **PARRY!** appears in blue over the traveler on a successful parry. **GUARD BROKEN!** appears in amber over the traveler or Skeleton Warrior who lost their guard. When a foe’s visible stun bar fills, **STAGGERED!** fades in and out in gold. The stars then fade in at the same spot. A brief poise break has no label.
+
+When an ailment takes hold, its name appears above the traveler in a lighter shade of its meter color. The name fades away before the symbol appears. Each ailment has its own timing. The lower meters continue to show buildup and time remaining. **ROOTED!** appears when threads catch the traveler.
+
+Mold Slime hits deliver a large dose of poison buildup. Bloat gas and murkwater shallows add poison over time. Bloat gas pulses also deal direct damage. Centipede bites cause heavy bleed buildup. Poison and bleeding drain health once their meters fill. Sporeling clouds build confusion, which briefly reverses movement and directional dodges. Partial buildup fades after exposure.
+
+Fire Imp breath and fireballs fill the burn meter. Once full, **Burning** drains health faster than poison and wears off sooner. Short, pale flames rise while the hero burns.
 
 [Mother Lantern](MOTHER_LANTERN.md#the-fight-agreed) can wound and blind you in one flash if she sees at least half your body. Even beside a fire, **Blinded** cuts sight to arm’s length for several seconds. Struggle to escape her threads sooner. [Ailments](../src/ailments.zig)
 
@@ -46,7 +54,7 @@ Use the directional controls to choose a row and confirm with **Enter** or **A**
 
 Use WASD, the arrow keys, the left stick, or a click to select a node and center the camera on it. Drag with the mouse or use the right stick to pan. Scroll or hold D-pad up or down to zoom. **Fit view** shows all three branches. You can also inspect the tree in the **Tome**.
 
-**Memorize spells** puts Firebolt or Arc in your spell slot, or clears it. **Allot flasks** moves charges between life and mana from the same pool. **Wait** leaves the crystal and sets the clock to morning or evening while the screen is dark.
+**Memorize spells** puts Firebolt or Arc in your spell slot, or clears it. **Allot flasks** moves charges between life and mana from the same pool. **Leave crystal** resumes play at the same time of day.
 
 | Branch | Attributes | Available bonuses |
 | --- | --- | --- |
@@ -69,7 +77,7 @@ Crowns mark capstones. Owned nodes and links glow under a light that stays fixed
 
 ## Rest, death and saves
 
-Use **Interact** at a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears poison, bleeding and Blinded, and returns foes to their posts. [Resting](../src/rest.zig)
+Use **Interact** at a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears all ailments, and returns foes to their posts. [Resting](../src/rest.zig)
 
 The rest menu shows the crystal’s name, or **Crystal** if it has none. **Continue** and **New Game** show the area first, the crystal name underneath when available, and playtime beside a picture of the scene. The next rest updates an older save’s picture and crystal name.
 
@@ -79,7 +87,7 @@ On death, a Crystalline Bud holds your carried Fragments where you fell or on ne
 
 You return to your last crystal, even across maps, or to the map start before your first rest. **Interact** near the bud to recover your Fragments. Dying again destroys the previous bud and its contents. Dying empty-handed leaves no new bud. Opened chests, collected items and explored terrain persist in the run.
 
-**Checkpoint writes.** Resting, waiting and seated changes to gear, passives, spells or flasks save to the active slot in Wanderer app data. An unnamed current or required return map leaves the previous checkpoint intact. Editor playtests use a separate character and skip checkpoint writes.
+**Checkpoint writes.** Resting and seated changes to gear, passives, spells or flasks save to the active slot in Wanderer app data. An unnamed current or required return map leaves the previous checkpoint intact. Editor playtests use a separate character and skip checkpoint writes.
 
 **Continue** restores the traveler, clock, outstanding bud on a named map, return doors and map progress. A blocked seat moves you to nearby clear ground. Progress covers chests, pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume their wait if the trigger still matches and you remain on the destination side. Other visited maps last for the session.
 
@@ -97,4 +105,4 @@ Foes award Fragments immediately. Each half of a split Mold Slime carries half i
 
 The first pickup of each item shows a centered popup. **Enter** or **A** dismisses the oldest popup. Later pickups stack above the Fragment counter and fade on their own. Collecting the same item again updates its count and extends the timer. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
 
-Area titles fade during pause. Pickup and save notices can expire while a menu is open. [Notice timing](../src/main.zig)
+Menus fade in and out, including when you pause, resume or open a submenu. Area titles fade during pause. The saving crystal and its label fade together. Pickup and save notices can expire while a menu is open. [Notice timing](../src/main.zig)

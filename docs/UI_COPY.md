@@ -4,6 +4,12 @@ Follow [Feeling and discovery](DISCOVERY.md). Keep prompts off boss bars and tac
 
 Add text only when the scene, icons, counts and placement leave an item, state or action unclear. Match UI terms and casing. Use short labels and ordinary sentence punctuation.
 
+## HUD frames
+
+Use [Wanderer’s border renderer](../src/hud_art.zig) for decorative HUD and menu frames. Use `hud.borderedPanel` for a backed panel, `hud.panelBorder` over existing content and `hud.smallBorder` for compact details. These helpers use `hud-border.png` and `hud-border-small.png`. Preserve their pixel cuts and corners. Use fill or opacity for emphasis and avoid extra outlines, hand-drawn corners and replacement frames. Keep the skill tree’s existing border.
+
+Keep the crystal menu fade dark gray. Balance the saving crystal over the visible lettering and check the space to both screen edges at play size. [Panel checks](VERIFY.md#panel-previews)
+
 ## Items and equipment
 
 | Context | Wording |

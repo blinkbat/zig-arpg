@@ -6,6 +6,14 @@ const melee = @import("melee.zig");
 const paper = @import("paper.zig");
 const wardrobe = @import("wardrobe.zig");
 const larva = @import("larva.zig");
+const creature_figure = @import("creature_figure.zig");
+const Map = creature_figure.Map;
+const Figure = creature_figure.Figure;
+const frameOf = creature_figure.frameOf;
+const framed = creature_figure.framed;
+const Slice = creature_figure.Slice;
+const loft = creature_figure.loft;
+const blob = creature_figure.blob;
 
 const V = rl.Vector3;
 const v = V.init;
@@ -168,6 +176,8 @@ pub const Rig = struct {
     glow: f32 = 0.45,
     eyes: f32 = 1,
     lids: f32 = 0,
+    lid_bias: f32 = 0,
+    flex: f32 = 0,
     flare: f32 = 0,
     breath: f32 = 0,
     brace: f32 = 0,
@@ -175,6 +185,8 @@ pub const Rig = struct {
     droop: f32 = 0,
     // Goo filling the mouth.
     throat: f32 = 0,
+    gulp: f32 = 0,
+    drip: f32 = 0,
     // Brightness in left claw, right claw, tail tip order.
     edges: V = v(0, 0, 0),
 
@@ -308,9 +320,14 @@ pub const Rig = struct {
     pub fn eye(r: Rig, side: f32) V {
         return r.headFrame().point(eyeCenter(side));
     }
+
+    fn lid(r: Rig, side: f32) f32 {
+        return std.math.clamp(r.lids - side * r.lid_bias, 0, 1);
+    }
 };
 
 const mouth_at = v(0.02, -0.26, 0.74);
+pub const acid_tone: u24 = 0xb5aa1c;
 
 fn tailRadius(i: usize) f32 {
     return 0.25 + 0.35 * calc.ease(@floatFromInt(i), 0, 24);
@@ -340,8 +357,34 @@ fn toil(clock: f32) struct { pull: f32, sag: f32 } {
     };
 }
 
+fn idleTail(r: *Rig, cue: Cue, quiet: f32) void {
+    const s = cue.tail;
+    const t = @mod(cue.clock, toil_period);
+    const gather = calc.window(t, 5.1, 6.12, 6.35, 7.74);
+    const lift = calc.window(t, 5.44, 6.54, 6.83, 8.03);
+    const curl = calc.window(t, 5.83, 6.96, 7.07, 8.23);
+    const settle = calc.window(t, 7.72, 8.18, 8.24, 8.92);
+    const phase = 1.41 * cue.clock + 0.44 * @sin(0.63 * cue.clock);
+    const drift = @sin(phase - 0.63);
+    r.tail[0] = r.tail[0].add(v(-0.24 * s * gather, 0.42 * gather, -0.2 * @sin(phase)).scale(quiet));
+    r.tail[1] = r.tail[1].add(v(s * (0.34 * @sin(phase) + 0.33 * gather), 0.7 * gather, 0.36 * drift).scale(quiet));
+    r.tail[2] = r.tail[2].add(v(s * (0.31 + 0.3 * drift + 0.29 * lift), 0.85 * lift, 0.32 * @sin(phase - 1.17) + 0.35 * curl).scale(quiet));
+    r.aim = r.aim.add(v(s * (0.16 * @sin(phase - 1.58) - 0.47 * curl + 0.2 * settle), 0.16 * curl, 0.1 * drift + 0.23 * curl).scale(quiet));
+}
+
 pub fn rest(cue: Cue) Rig {
     var r = poised(cue);
+    const quiet: f32 = switch (cue.beat) {
+        .rest => 1,
+        .recover => |w| calc.ease(w.t, 0.56, 1),
+        else => 0,
+    };
+    if (quiet > 0) idleTail(&r, cue, quiet);
+    const t = @mod(cue.clock, toil_period);
+    const left = calc.window(t, 5.38, 5.57, 5.69, 6.12);
+    const right = calc.window(t, 5.49, 5.64, 5.71, 5.98);
+    r.lids = quiet * 0.5 * (left + right);
+    r.lid_bias = quiet * 0.5 * (left - right);
     if (cue.toil == 0) return r;
     const effort = toil(cue.clock);
     const pull = cue.toil * effort.pull;
@@ -351,7 +394,18 @@ pub fn rest(cue: Cue) Rig {
     r.head = r.head.add(v(1.6 * shake, 0.62 * pull - 0.95 * sag, 0.16 * pull + 0.22 * sag));
     r.pitch += 0.55 * sag - 0.28 * pull;
     r.roll *= 1 - 0.5 * pull;
-    for (r.tail[1..], [_]f32{ 0.8, 1.15 }) |*at, share| at.* = at.add(v(shake, share * (0.35 * pull - 0.85 * sag), 0));
+    const buckle = cue.toil * calc.window(t, 1.95, 2.31, 2.4, 3.22);
+    r.elbows[sideIndex(-cue.tail)].y -= 0.74 * buckle;
+    r.thorax.x -= 0.22 * cue.tail * buckle;
+    r.roll += 0.15 * cue.tail * buckle;
+    r.flex = cue.toil * (0.48 * calc.window(t, 2.32, 2.75, 2.91, 3.5) - 0.18 * calc.window(t, 3.12, 3.51, 3.56, 4.15));
+    for (r.tail[1..], [_]f32{ 0.8, 1.15 }, [_]f32{ 0.12, 0.29 }) |*at, share, lag| {
+        const trailing = toil(cue.clock - lag);
+        at.* = at.add(v(shake, share * cue.toil * (0.35 * trailing.pull - 0.85 * trailing.sag), 0));
+    }
+    r.aim.z += 0.35 * cue.toil * toil(cue.clock - 0.29).sag;
+    r.lids += quiet * 0.38 * sag * (1 - r.lids);
+    r.lid_bias += quiet * 0.12 * sag * (1 - left);
     r.brace = @max(r.brace, 0.7 * pull);
     r.eyes *= 1 + 0.25 * pull - 0.6 * sag;
     r.glow *= 1 + 0.5 * pull - 0.72 * sag;
@@ -443,7 +497,7 @@ fn sweeping(cue: Cue, turn: f32) Rig {
 fn cocked(cue: Cue) Rig {
     var r = sweeping(cue, 1);
     const i = sideIndex(cue.claw);
-    r.claws[i] = heading(0.80 * sweep_arc * cue.claw, 4.0, 3.1);
+    r.claws[i] = heading(0.59 * sweep_arc * cue.claw, 4.85, 3.55);
     r.elbows[i] = v(0.5 * cue.claw, 1, -0.4);
     r.twist *= 0.42;
     r.head = v(-0.55 * cue.claw, 2.7, 0.95);
@@ -534,6 +588,7 @@ fn scrunched(cue: Cue) Rig {
     r.claws = .{ v(0.30, 0.95, 2.35), v(-0.30, 0.80, 2.25) };
     r.elbows = .{ v(-1, 0.35, -0.1), v(1, 0.35, -0.1) };
     r.lids = 1;
+    r.lid_bias = 0;
     r.flare = -0.7;
     r.brace = -0.8;
     return r;
@@ -550,7 +605,8 @@ fn softened(cue: Cue) Rig {
     r.claws = .{ v(-1.15, 1.45, 1.75), v(1.15, 1.45, 1.75) };
     r.glow = 0.2 + 0.04 * @sin(cue.clock * 3.1);
     r.eyes = 0.35;
-    r.lids = 0.45;
+    r.lids = 0.56;
+    r.lid_bias = 0.14;
     r.slack = 1;
     r.flare = -0.5;
     return r;
@@ -569,7 +625,8 @@ fn gulping(cue: Cue, t: f32) Rig {
     r.elbows = .{ v(-1, 0.8, -0.4), v(1, 0.8, -0.4) };
     r.flare = 0.5;
     r.brace = 0.6;
-    r.throat = calc.ease(t, 0.05, 0.8);
+    r.gulp = calc.window(t, 0.08, 0.28, 0.55, 0.79);
+    r.throat = calc.ease(t, 0.20, 0.8);
     r.eyes = 1 + 0.3 * r.throat;
     return r;
 }
@@ -584,6 +641,19 @@ fn spat(cue: Cue) Rig {
     r.claws = .{ v(-2.2, 0.9, 0.9), v(2.2, 0.9, 0.9) };
     r.elbows = .{ v(-1, 0.9, -0.5), v(1, 0.9, -0.5) };
     r.brace = 0.6;
+    r.throat = 0.68;
+    return r;
+}
+
+fn recoil(cue: Cue, t: f32) Rig {
+    var r = Rig.mix(spat(cue), rest(cue), calc.ease(t, 0.24, 1));
+    const kick = calc.window(t, 0.03, 0.16, 0.18, 0.52);
+    r.head = r.head.add(v(0, 0.24 * kick, -0.49 * kick));
+    r.pitch -= 0.32 * kick;
+    r.thorax.z -= 0.23 * calc.window(t, 0.05, 0.23, 0.26, 0.56);
+    r.flex = 0.32 * calc.window(t, 0.08, 0.25, 0.27, 0.61);
+    r.throat *= 1 - calc.ease(t, 0, 0.095);
+    r.drip = calc.window(t, 0, 0.23, 0.36, 0.78);
     return r;
 }
 
@@ -680,6 +750,8 @@ fn heartbeat(age: f32) f32 {
         0.19 * calc.window(age, 2.99, 3.27, 3.29, glow_out);
 }
 
+pub const last_spit_time: f32 = 0.45;
+
 fn slain(cue: Cue, age: f32, held: Rig) Rig {
     const side = cue.tail;
     const fall = calc.ease(age, 0.32, 1.56);
@@ -700,6 +772,9 @@ fn slain(cue: Cue, age: f32, held: Rig) Rig {
         .lids = 1,
     }, fall);
     r.head = held.head.lerp(v(-0.15 * side, 0.84, 2.19), drop);
+    const heave = calc.window(age, 0.14, last_spit_time, last_spit_time + 0.03, 0.77);
+    r.pitch -= 0.32 * heave;
+    r.head = r.head.add(v(0, 0.17 * heave, -0.15 * heave));
     r.head.y += 0.13 * calc.window(age, 1.61, 1.72, 1.73, 1.97);
     r.droop = calc.ease(age, 1.2, 2.25);
     for ([_]f32{ -1, 1 }, 0..) |s, i| {
@@ -719,7 +794,8 @@ fn slain(cue: Cue, age: f32, held: Rig) Rig {
     r.glow = held.glow * (1 - dark) + 0.085 * dark * (1 - calc.ease(age, 0.4, glow_out)) + beat;
     r.eyes = held.eyes * (1 - calc.ease(age, 0.2, 1.54));
     r.edges = held.edges.scale(1 - dark);
-    r.throat = held.throat * (1 - dark);
+    r.throat = @max(held.throat * (1 - dark), 0.42 * calc.window(age, 0.1, 0.36, last_spit_time, 0.56));
+    r.drip = @max(held.drip * (1 - dark), 0.45 * heave);
     return r;
 }
 
@@ -781,7 +857,7 @@ fn beatPose(cue: Cue, held: Rig) Rig {
                 r.head.x += tug;
                 break :tugging Rig.mix(r, rest(cue), calc.ease(w.t, stab_free, 1));
             },
-            .spit => Rig.mix(spat(cue), rest(cue), calc.ease(w.t, 0.25, 1)),
+            .spit => recoil(cue, w.t),
             .brood => Rig.mix(birthing(cue, 1), rest(cue), calc.ease(w.t, 0, 1)),
             .threads => Rig.mix(beckoning(cue, 1), rest(cue), calc.ease(w.t, 0, 1)),
             .rouse => Rig.mix(heaving(cue, 1), rest(cue), calc.ease(w.t, 0, 1)),
@@ -919,8 +995,22 @@ pub const Pose = struct {
         };
     }
 
+    pub fn lastSpitOrigin(p: Pose, held: Rig, side: f32) V {
+        var launch = p;
+        launch.rig = posed(.{ .beat = .{ .slain = last_spit_time }, .tail = side }, held);
+        return launch.mouth();
+    }
+
     pub fn mouth(p: Pose) V {
         return p.world(fittedHead(p.rigged(), p.look).point(mouth_at));
+    }
+
+    fn pulse(p: Pose, r: Rig, i: usize) f32 {
+        const lag: f32 = if (i == 0) 0 else 0.22;
+        const beat = calc.window(@mod(p.clock - lag, 2.7), 0.14, 0.43, 0.47, 1.04);
+        const charge = calc.window(r.swell - lag, 0, 0.18, 0.23, 0.68);
+        const live = if (p.slain) |age| 1 - calc.ease(age, 0, 0.32) else 1;
+        return live * lerp(beat * 0.7, charge, calc.ease(r.swell, 0, 0.15));
     }
 
     pub fn glows(p: Pose) [glow_count]Glow {
@@ -929,7 +1019,7 @@ pub const Pose = struct {
         for (0..bulbs.len) |i| out[i] = .{
             .at = p.world(r.bulb(i)),
             .color = p.look.glow,
-            .power = resting_bulb_power * r.glow + 90 * r.swell * r.swell,
+            .power = resting_bulb_power * r.glow * (1 + 0.3 * p.pulse(r, i)) + 90 * r.swell * r.swell,
             .reach = 5.5 + 2.5 * r.glow + 9 * r.swell,
             .halo = r.bulbRadius(i) * 2.6,
             .casts = true,
@@ -939,7 +1029,7 @@ pub const Pose = struct {
             out[bulbs.len + i] = .{
                 .at = p.world(along(r.eye(side), face.z.add(face.x.scale(0.5 * side)), 0.45)),
                 .color = p.look.eyes,
-                .power = 1.5 * r.eyes * (1 - 0.85 * r.lids),
+                .power = 1.5 * r.eyes * (1 - 0.85 * r.lid(side)),
                 .reach = 3,
                 .halo = 0.62,
             };
@@ -973,36 +1063,6 @@ pub const Pose = struct {
     }
 };
 
-pub const frameOf = melee.groundFrame;
-
-pub const Map = struct {
-    frame: paper.Frame,
-    seed: usize = 0,
-    wear: f32 = 1,
-    facet_contrast: f32 = 1,
-    pub const rod_sides = 5;
-
-    pub fn point(m: Map, a: V) V {
-        return m.frame.point(a);
-    }
-
-    pub fn uv(_: Map, band: wardrobe.Band, at: V) rl.Vector2 {
-        return paper.glowUv(band, at, wardrobe.own_glow);
-    }
-
-    pub fn noise(m: Map, i: usize) f32 {
-        return scatter(i + 131 * m.seed);
-    }
-
-    fn grain(m: Map, i: usize) f32 {
-        return lerp(0.5, m.noise(i), m.facet_contrast);
-    }
-
-    pub fn worn(m: Map, i: usize, amount: f32) f32 {
-        return 1 + amount * m.wear * (m.noise(i) - 0.5);
-    }
-};
-pub const Figure = paper.Figure(Map);
 const Part = wardrobe.Part;
 
 const tip_shade = 0.6;
@@ -1024,63 +1084,11 @@ fn glowAt(color: u24, level: f32, white: f32) u24 {
     return blend(color, blend(color, 0xffffff, white), (level - 0.6) / 0.4);
 }
 
-pub fn framed(p: Figure, frame: paper.Frame) Figure {
-    var q = p;
-    q.map.frame = p.map.frame.nested(frame);
-    return q;
-}
-
 // Local Z points from a to b, Y toward up.
 fn linkFrame(a: V, b: V, up: V) paper.Frame {
     const z = normalize(b.subtract(a));
     const side = paper.basis(z, up, 0.97);
     return .{ .origin = a, .x = side.x, .y = side.y, .z = z };
-}
-
-pub const Slice = struct { at: V, w: f32, h: f32, shade: f32 = 1 };
-
-pub fn loft(p: Figure, slices: []const Slice, up: V, comptime sides: usize, color: u24, salt: usize, rough: f32) void {
-    var previous: [sides]V = undefined;
-    for (slices, 0..) |slice, j| {
-        const ahead = slices[@min(j + 1, slices.len - 1)].at;
-        const behind = slices[j -| 1].at;
-        const z = normalize(ahead.subtract(behind));
-        const y = paper.orthogonal(up, z);
-        const x = cross(y, z);
-        var ring = paper.section(sides, slice.at, x, y, slice.w, slice.h);
-        for (&ring, 0..) |*at, i| at.* = slice.at.lerp(at.*, p.map.worn(salt + 13 * j + i, rough));
-        if (j == 0) p.fan(slice.at, &ring, paper.tintHex(color, 0.5)) else for (0..sides) |i| {
-            const k = (i + 1) % sides;
-            const tint = lerp(1, slice.shade, 0.5 + 0.5 * p.map.facet_contrast);
-            p.quad(previous[i], previous[k], ring[k], ring[i], paper.tintHex(color, tint * p.map.worn(salt + 29 * j + 3 * i, 0.30 * p.map.facet_contrast)));
-        }
-        if (j + 1 == slices.len) p.fan(slice.at, &ring, paper.tintHex(color, 0.5));
-        previous = ring;
-    }
-}
-
-pub const Blob = struct { center: V = v(0, 0, 0), radii: V, salt: usize, rough: f32 = 0.2, contrast: f32 = 0.2 };
-
-pub fn blob(p: Figure, b: Blob, color: u24) void {
-    const sides = 9;
-    const rows = [_]struct { y: f32, r: f32 }{ .{ .y = -0.74, .r = 0.64 }, .{ .y = -0.22, .r = 0.98 }, .{ .y = 0.36, .r = 0.94 }, .{ .y = 0.82, .r = 0.55 } };
-    var points: [rows.len][sides]V = undefined;
-    for (&points, rows, 0..) |*row, shape, j| for (row, 0..) |*at, i| {
-        const angle = (@as(f32, @floatFromInt(i)) + 0.5 * @as(f32, @floatFromInt(j % 2))) * tau / sides;
-        const reach = shape.r * p.map.worn(b.salt + 13 * j + i, b.rough);
-        at.* = b.center.add(v(@cos(angle) * b.radii.x * reach, shape.y * b.radii.y, @sin(angle) * b.radii.z * reach));
-    };
-    const bottom = b.center.subtract(v(0, b.radii.y, 0));
-    const top = b.center.add(v(0, b.radii.y, 0));
-    for (0..sides) |i| {
-        const k = (i + 1) % sides;
-        p.tri(bottom, points[0][i], points[0][k], paper.tintHex(color, 0.86 - b.contrast * (0.3 + p.map.grain(b.salt + i))));
-        p.tri(top, points[rows.len - 1][k], points[rows.len - 1][i], paper.tintHex(color, 1.08 - b.contrast * p.map.grain(b.salt + 3 * i)));
-        for (0..rows.len - 1) |j| {
-            const height = 0.06 * @as(f32, @floatFromInt(rows.len - 2 - j));
-            p.quad(points[j][i], points[j + 1][i], points[j + 1][k], points[j][k], paper.tintHex(color, 1.04 - height - b.contrast * p.map.grain(b.salt + 7 * i + 31 * j)));
-        }
-    }
 }
 
 const crown_sides = 14;
@@ -1143,13 +1151,14 @@ fn appendHead(p: Figure, r: Rig, look: Look, clock: f32) void {
         const radii = if (side < 0) v(0.25, 0.45, 0.18) else v(0.31, 0.53, 0.21);
         blob(socket.painted(.lantern_head), .{ .center = v(0, 0, -0.06), .radii = v(radii.x + 0.07, radii.y + 0.09, radii.z), .salt = 5 + 8 * i, .rough = 0.14 }, paper.tintHex(color, 0.9));
         const level = if (side < 0) 0.45 * r.eyes else 0.6 * r.eyes;
-        const open = v(radii.x, radii.y * lerp(1, 0.09, r.lids), radii.z * lerp(1, 1.12, r.lids));
-        const squint = 0.5 * side * r.lids;
-        const slit = framed(socket, .{ .x = v(@cos(squint), @sin(squint), 0), .y = v(-@sin(squint), @cos(squint), 0), .z = v(0, 0, 1) });
+        const lid = r.lid(side);
+        const open = v(radii.x, radii.y * lerp(1, 0.09, lid), radii.z * lerp(1, 1.12, lid));
+        const squint = 0.5 * side * lid;
+        const slit = framed(socket, .turned(v(0, 0, 0), 0, 0, squint));
         const iris = if (level > 0) slit.banded(wardrobe.eye_glow_band) else slit.plain();
-        blob(iris, .{ .center = v(0, 0, 0.03), .radii = open, .salt = 17 + 8 * i, .rough = 0.08, .contrast = 0.42 }, tellColor(look.eyes, level * (1 - 0.35 * r.lids)));
-        if (r.lids > 0) {
-            const shut = calc.ease(r.lids, 0, 1);
+        blob(iris, .{ .center = v(0, 0, 0.03), .radii = open, .salt = 17 + 8 * i, .rough = 0.08, .contrast = 0.42 }, tellColor(look.eyes, level * (1 - 0.35 * lid)));
+        if (lid > 0) {
+            const shut = calc.ease(lid, 0, 1);
             for ([_]f32{ -1, 1 }) |half| blob(slit.painted(.lantern_head), .{
                 .center = v(0, half * radii.y * lerp(0.98, 0.50, shut), 0.02),
                 .radii = v(radii.x * 1.06, radii.y * 0.50 * shut, radii.z * lerp(0.6, 1.08, shut)),
@@ -1159,16 +1168,33 @@ fn appendHead(p: Figure, r: Rig, look: Look, clock: f32) void {
         }
         appendAntenna(q, side, r, look, clock);
     }
-    if (r.throat > 0) {
-        const goo = q.banded(wardrobe.eye_glow_band);
-        const full = r.throat;
-        blob(goo, .{ .center = mouth_at.add(v(0, -0.06 * full, 0.05 * full)), .radii = v(0.44, 0.36, 0.34).scale(full), .salt = 47, .rough = 0.3, .contrast = 0.22 }, tellColor(look.glow, 0.55 + 0.35 * full));
-        for ([_]f32{ -0.17, 0.02, 0.19 }, 0..) |x, i| {
-            const from = mouth_at.add(v(x * full, -0.14 * full, 0.10 * full));
-            const sag = full * (0.22 + 0.14 * @sin(clock * 5 + 2.1 * @as(f32, @floatFromInt(i))));
-            goo.rod(from, from.add(v(0, -sag, 0.02)), 0.05 * full, 0.018 * full, glowColor(look.glow, 0.5));
-        }
+    if (r.throat > 0 or r.drip > 0) appendSpit(p, r, look, clock);
+}
+
+fn appendSpit(p: Figure, r: Rig, look: Look, clock: f32) void {
+    const head = fittedHead(r, look);
+    const mouth = head.point(mouth_at);
+    const goo = p.banded(wardrobe.eye_glow_band);
+    const acid = blend(look.glow, acid_tone, 0.5);
+    const full = r.throat;
+    if (full > 0) {
+        const q = framed(goo, head.at(mouth));
+        const lip = v(0, -0.04, -0.18);
+        loft(q, &.{
+            .{ .at = lip, .w = 0.28 * full, .h = 0.16 * full },
+            .{ .at = v(0, -0.09 * full, 0), .w = 0.4 * full, .h = 0.29 * full, .shade = 0.68 },
+            .{ .at = v(0, -0.07 * full, 0.2 * full), .w = 0.31 * full, .h = 0.23 * full },
+            .{ .at = v(0, -0.04 * full, 0.32 * full), .w = 0.09 * full, .h = 0.08 * full, .shade = 0.85 },
+        }, v(0, 1, 0), 8, tellColor(acid, 0.4 + 0.4 * full), 47, 0.1);
     }
+    const strand = 0.48 * full + r.drip;
+    const root = head.point(v(-0.07, -0.32, 0.63));
+    const tip = root.add(v(0.06 * @sin(clock * 8), -0.76, 0.11 + r.drip * 0.12).scale(strand));
+    const waist = root.lerp(tip, 0.57).add(v(0, 0, 0.09 * strand));
+    const tint = glowColor(acid, 0.52);
+    goo.rod(root, waist, 0.063 * strand, 0.023 * strand, tint);
+    goo.rod(waist, tip, 0.023 * strand, 0.037 * strand, tint);
+    blob(goo, .{ .center = tip, .radii = v(0.077, 0.115, 0.077).scale(strand), .salt = 55 }, tint);
 }
 
 const Stroke = struct { from: [2]f32, to: [2]f32 };
@@ -1199,11 +1225,12 @@ const Antenna = struct {
     flare: f32,
     clock: f32,
     droop: f32,
+    flex: f32,
     head: paper.Frame,
     const scale: f32 = 0.76;
 
     fn of(side: f32, r: Rig, look: Look, clock: f32) Antenna {
-        return .{ .root = v(0.66 * side, if (side < 0) 1.24 else 1.28, 0.10), .side = side, .flare = r.flare, .clock = clock, .droop = r.droop, .head = fittedHead(r, look) };
+        return .{ .root = v(0.66 * side, if (side < 0) 1.24 else 1.28, 0.10), .side = side, .flare = r.flare, .clock = clock, .droop = r.droop, .flex = r.flex, .head = fittedHead(r, look) };
     }
 
     fn stalk(a: Antenna) []const [2]f32 {
@@ -1215,7 +1242,7 @@ const Antenna = struct {
         const drift = reach * reach * (0.10 * @sin(a.clock * 1.1 + 1.4 * a.side) + 0.05 * @sin(a.clock * 2.7 + at[0] + a.side));
         const sag = a.droop * reach;
         const x = at[0] * (1 + 0.28 * a.flare) + drift + 0.68 * sag;
-        const z = -0.16 * reach * reach + 0.5 * drift - 0.10 * @abs(at[0]);
+        const z = (a.flex - 0.16) * reach * reach + 0.5 * drift - 0.10 * @abs(at[0]);
         var point_at = a.root.add(v(x * a.side, at[1] * (1 + 0.06 * a.flare - 0.27 * sag), z).scale(scale));
         if (a.droop > 0) {
             const lower = a.droop * calc.ease(reach, 0, 0.88);
@@ -1232,9 +1259,9 @@ fn appendAntenna(p: Figure, side: f32, r: Rig, look: Look, clock: f32) void {
     const q = p.painted(.lantern_antennae);
     const color = Part.lantern_antennae.pigment();
     for (stalk[0 .. stalk.len - 1], stalk[1..], 0..) |a, b, i| {
-        const from = 1 - @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(stalk.len));
-        const to = 1 - @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(stalk.len));
-        q.rod(antenna.point(a), antenna.point(b), 0.022 + 0.078 * from, 0.022 + 0.078 * to, paper.tintHex(color, q.map.worn(500 + i, 0.08)));
+        const from = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(stalk.len - 1));
+        const to = @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(stalk.len - 1));
+        q.rod(antenna.point(a), antenna.point(b), lerp(0.081, 0.019, from), lerp(0.081, 0.019, to), paper.tintHex(color, q.map.worn(500 + i, 0.08)));
     }
     const lit = r.flare > 0;
     const hair_figure = if (lit) p.banded(wardrobe.eye_glow_band) else q;
@@ -1260,7 +1287,7 @@ fn appendHair(p: Figure, antenna: Antenna, hair: Stroke, color: u24, along_stalk
             origin[0] + shrink * dx * (2 * u * t * 0.12 + t * t),
             origin[1] + shrink * dy * (2 * u * t * 0.74 + t * t),
         };
-        p.rod(antenna.point(last), antenna.point(next), lerp(0.052, 0.012, t - 0.2), lerp(0.052, 0.012, t), color);
+        p.rod(antenna.point(last), antenna.point(next), lerp(0.035, 0.009, t - 0.2), lerp(0.035, 0.009, t), color);
         last = next;
     }
 }
@@ -1329,7 +1356,23 @@ fn appendClaw(p: Figure, r: Rig, i: usize, look: Look) void {
     }
 }
 
-fn appendTail(p: Figure, r: Rig, look: Look) void {
+fn appendSac(q: Figure, radius: f32, from: f32, to: f32, pulse: f32, k: usize, color: u24) void {
+    const full = radius * (1 + 0.09 * pulse);
+    const lean = full * @as(f32, if (k == 0) 0.08 else -0.1);
+    const pinch = radius * (0.32 - 0.08 * pulse);
+    loft(q, &.{
+        .{ .at = v(0, 0, -from), .w = pinch, .h = pinch },
+        .{ .at = v(lean * 0.4, 0, -0.64 * from), .w = 0.65 * full, .h = 0.56 * full, .shade = 0.52 },
+        .{ .at = v(lean, 0, -0.2 * from), .w = 0.94 * full, .h = 0.84 * full, .shade = 0.83 },
+        .{ .at = v(lean, 0, 0.21 * to), .w = full, .h = 0.93 * full, .shade = 1 },
+        .{ .at = v(lean * 0.6, 0, 0.66 * to), .w = 0.82 * full, .h = 0.74 * full, .shade = 0.92 },
+        .{ .at = v(0, 0, 0.91 * to), .w = 0.52 * full, .h = 0.47 * full, .shade = 0.68 },
+        .{ .at = v(0, 0, to), .w = pinch, .h = pinch, .shade = 0.45 },
+    }, v(0, 1, 0), 10, color, 71 + 131 * k, 0.068);
+}
+
+fn appendTail(p: Figure, r: Rig, pose: Pose) void {
+    const look = pose.look;
     const joints = r.tailJoints();
     const links = joints.constSlice();
     const shell = p.painted(.lantern_tail);
@@ -1362,28 +1405,31 @@ fn appendTail(p: Figure, r: Rig, look: Look) void {
         first = last;
     }
     const glow = if (r.glow > 0) p.banded(wardrobe.eye_glow_band) else p.plain();
-    const bright = tellColor(look.glow, r.glow);
     const frame = linkFrame(r.tail[2], r.point()[1], v(0, 0.3, 1));
     const size: f32 = if (look.recipe.bulbs == .swollen) 1.22 else 1;
     const lumps: usize = if (look.recipe.bulbs == .lumpy) 4 else 0;
+    const neck = r.tail[2];
+    const aim = r.aimed();
+    const waist = r.bulb(0).lerp(r.bulb(1), 0.55);
+    const spike = r.point();
     for (0..bulbs.len) |k| {
         const at = r.bulb(k);
         const radius = r.bulbRadius(k) * size;
         const q = framed(glow, frame.at(at));
-        const dim = paper.tintHex(bright, if (k == 0) 1 else 0.84);
-        blob(q, .{ .center = v(0.04, 0.03, 0), .radii = v(radius * 1.04, radius * 0.90, radius * 0.90), .salt = 71 + 29 * k, .rough = 0.12, .contrast = 0.24 }, dim);
+        const pulse = pose.pulse(r, k);
+        const bright = tellColor(look.glow, r.glow * (1 + 0.3 * pulse));
+        const dim = paper.tintHex(bright, if (k == 0) 1 else 0.88);
+        const from = if (k == 0) at.distance(neck) - 0.07 else at.distance(waist) - 0.03;
+        const to = if (k == 0) at.distance(waist) - 0.03 else at.distance(spike[0]);
+        appendSac(q, radius, from, to, pulse, k, dim);
         for (0..lumps) |n| {
             const angle = (@as(f32, @floatFromInt(n)) + 0.9 * q.map.noise(n + 7 * k)) * tau / @as(f32, @floatFromInt(lumps));
             const out = v(@cos(angle), @sin(angle), 0.9 * (q.map.noise(n + 11 * k) - 0.5));
             blob(q, .{ .center = out.scale(radius * 0.74), .radii = v(1, 0.9, 1.05).scale(radius * (0.22 + 0.30 * q.map.noise(n + 5 * k))), .salt = 97 + 13 * n, .rough = 0.3, .contrast = 0.40 }, paper.tintHex(dim, 0.80 + 0.26 * q.map.grain(n + 3 + k)));
         }
     }
-    const neck = r.tail[2];
-    const aim = r.aimed();
-    const waist = r.bulb(0).lerp(r.bulb(1), 0.52);
     loft(shell, &.{ .{ .at = neck, .w = 0.23, .h = 0.22 }, .{ .at = along(neck, aim, 0.14), .w = 0.19, .h = 0.20 } }, v(0, 0.3, 1), 7, color, 890, 0.2);
     loft(shell, &.{ .{ .at = waist.subtract(aim.scale(0.12)), .w = 0.16, .h = 0.17 }, .{ .at = waist.add(aim.scale(0.12)), .w = 0.17, .h = 0.15 } }, v(0, 0.3, 1), 7, color, 895, 0.2);
-    const spike = r.point();
     const bent = spike[0].lerp(spike[1], 0.55).add(frame.x.scale(0.07));
     loft(shell, &.{
         .{ .at = along(spike[0], aim, -0.14), .w = 0.17, .h = 0.17 },
@@ -1438,6 +1484,10 @@ fn appendColumn(p: Figure, column: Column) void {
     }
 }
 
+fn throatBulge(r: Rig, t: f32) f32 {
+    return 0.29 * r.gulp * (1 - calc.ease(@abs(t - r.throat), 0, 0.45));
+}
+
 fn appendThorax(p: Figure, r: Rig) void {
     const expansion = 1 + 0.065 * r.breath;
     const shell = framed(p, .{ .origin = r.thorax, .x = r.twisted(v(expansion, 0.16, 0)), .y = v(-0.16, 1, 0), .z = r.twisted(v(0, 0, expansion)) });
@@ -1460,7 +1510,7 @@ fn appendThorax(p: Figure, r: Rig) void {
         const next = @as(f32, @floatFromInt(i + 1)) / rings;
         const a = quadratic(base, middle, socket, t);
         const b = quadratic(base, middle, socket, next);
-        const width = lerp(0.50, 0.33, t) * pale.map.worn(1010 + i, 0.2);
+        const width = (lerp(0.50, 0.33, t) + throatBulge(r, t)) * pale.map.worn(1010 + i, 0.2);
         const reach = b.subtract(a);
         loft(pale, &.{
             .{ .at = a.subtract(reach.scale(0.12)), .w = width * 0.86, .h = width * 0.86 },
@@ -1667,7 +1717,7 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
     appendThorax(body, r);
     appendHead(body, r, look, pose.clock);
     for (0..r.claws.len) |i| appendClaw(body, r, i, look);
-    appendTail(body, r, look);
+    appendTail(body, r, pose);
     if (pose.orphan(r)) |child| larva.append(child, false, mesh);
 }
 
@@ -1676,12 +1726,77 @@ fn testPose(beat: Beat) Pose {
 }
 
 const test_beats = [_]Beat{
-    .rest,                                         .reeling,                                   .stunned,
-    .{ .windup = .{ .move = .snap, .t = 0.4 } },   .{ .windup = .{ .move = .snap, .t = 1 } },  .{ .windup = .{ .move = .sweep, .t = 0.5 } },
-    .{ .windup = .{ .move = .sweep, .t = 0.8 } },  .{ .windup = .{ .move = .sweep, .t = 1 } }, .{ .windup = .{ .move = .stab, .t = 0.7 } },
-    .{ .windup = .{ .move = .stab, .t = 1 } },     .{ .windup = .{ .move = .flash, .t = 1 } }, .{ .recover = .{ .move = .flash, .t = 0.5 } },
-    .{ .recover = .{ .move = .stab, .t = 0.85 } }, .{ .slain = settle_time },
+    .rest,                                         .reeling,                                     .stunned,
+    .{ .windup = .{ .move = .snap, .t = 0.4 } },   .{ .windup = .{ .move = .snap, .t = 1 } },    .{ .windup = .{ .move = .sweep, .t = 0.5 } },
+    .{ .windup = .{ .move = .sweep, .t = 0.8 } },  .{ .windup = .{ .move = .sweep, .t = 1 } },   .{ .windup = .{ .move = .stab, .t = 0.7 } },
+    .{ .windup = .{ .move = .stab, .t = 1 } },     .{ .windup = .{ .move = .flash, .t = 1 } },   .{ .recover = .{ .move = .flash, .t = 0.5 } },
+    .{ .recover = .{ .move = .stab, .t = 0.85 } }, .{ .windup = .{ .move = .spit, .t = 0.55 } }, .{ .windup = .{ .move = .spit, .t = 1 } },
+    .{ .recover = .{ .move = .spit, .t = 0.3 } },  .{ .slain = settle_time },
 };
+
+test "Lantern blinks unevenly, bears down on a planted claw and lets the tail follow" {
+    const expect = std.testing.expect;
+    const blink = rest(.{ .clock = 5.5 });
+    try expect(blink.lid(-1) > 0.6 and blink.lid(1) < 0.1);
+    const spent = softened(.{});
+    try expect(spent.lid(-1) > spent.lid(1) and spent.lid(1) > 0.3);
+    const time = @import("sim_time.zig");
+    for ([_]f32{ -1, 1 }) |side| {
+        const hand = sideIndex(-side);
+        const high = rest(.{ .tail = side, .toil = 1, .clock = toil_peak });
+        const low = rest(.{ .tail = side, .toil = 1, .clock = 2.35 });
+        try expect(low.armCurve(hand).bones.middle.y < high.armCurve(hand).bones.middle.y - 0.2);
+        const caught = rest(.{ .tail = side, .toil = 1, .clock = 2.8 });
+        try expect(caught.flex > low.flex and caught.tail[2].y < low.tail[2].y);
+        var last = rest(.{ .tail = side, .toil = 1 });
+        for (1..time.ticksOf(3 * toil_period)) |i| {
+            const r = rest(.{ .tail = side, .toil = 1, .clock = @as(f32, @floatFromInt(i)) * time.tick });
+            try expect(r.claw(hand, 1).distance(high.claws[hand]) < 0.001);
+            try expect(r.point()[1].y > 0 and r.point()[1].distance(last.point()[1]) < 0.1);
+            try expect(r.tailJoints().len < max_joints);
+            last = r;
+        }
+    }
+}
+
+test "Lantern lifts the arch before the sacs and curls the point last" {
+    const gather = rest(.{ .clock = 6.1 });
+    const raised = rest(.{ .clock = 6.6 });
+    const curl = rest(.{ .clock = 7 });
+    const swing = rest(.{ .clock = 8.18 });
+    try std.testing.expect(gather.tail[1].y > 5 and raised.lantern().y > gather.lantern().y);
+    try std.testing.expect(curl.aim.x < raised.aim.x and swing.aim.x > 0);
+    const pose = testPose(.rest);
+    var r = pose.rigged();
+    r.swell = 0.2;
+    try std.testing.expect(pose.pulse(r, 0) > pose.pulse(r, 1));
+    r.swell = 0.5;
+    try std.testing.expect(pose.pulse(r, 1) > pose.pulse(r, 0));
+}
+
+test "Lantern's sweep tip clears both bulbs at commitment in the front play view" {
+    const view = @import("play_camera.zig").offset.normalize();
+    for ([_]f32{ -1, 1 }) |side| {
+        const r = cocked(.{ .claw = side, .tail = side });
+        for (0..bulbs.len) |k| {
+            const delta = r.claw(sideIndex(side), 1).subtract(r.bulb(k));
+            const gap = delta.subtract(view.scale(view.dotProduct(delta))).length();
+            try std.testing.expect(gap > r.bulbRadius(k) + 0.5);
+        }
+    }
+}
+
+test "Lantern's gulp climbs the neck and recoil trails the release" {
+    const early = gulping(.{}, 0.3);
+    const late = gulping(.{}, 0.6);
+    try std.testing.expect(throatBulge(early, 0) > throatBulge(early, 0.67));
+    try std.testing.expect(throatBulge(late, 0.67) > throatBulge(late, 0));
+    const release = spat(.{});
+    try std.testing.expectEqual(release, recoil(.{}, 0));
+    const kick = recoil(.{}, 0.17);
+    try std.testing.expect(kick.head.z < release.head.z - 0.4 and kick.throat == 0 and kick.drip > 0.5);
+    try std.testing.expectEqual(rest(.{}), recoil(.{}, 1));
+}
 
 test "Mother Lantern's burrow stays fixed and unlit by hit flashes" {
     var normal = paper.Mesh{};

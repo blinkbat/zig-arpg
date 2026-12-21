@@ -590,7 +590,7 @@ pub const action_bindings = blk: {
         if (field.type != bool) continue;
         const action = @field(hero_action.Input.Field, field.name);
         switch (action) {
-            .run, .heavy_held, .guard_pressed => {},
+            .run, .heavy_held, .guard_pressed, .guard_aim_from_move => {},
             else => if (!seen.contains(action)) @compileError("Missing action binding " ++ field.name),
         }
     }

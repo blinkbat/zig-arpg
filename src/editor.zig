@@ -3,6 +3,7 @@ const scripting = @import("script.zig");
 const rl = @import("raylib");
 const world = @import("world.zig");
 const map_files = @import("map_files.zig");
+const save_slots = @import("save_slots.zig");
 const jitter = @import("jitter.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -65,16 +66,6 @@ pub const CellCopy = struct {
         for (std.enums.values(terrain.Grid.Layer)) |layer| values.set(layer, grid.get(layer, c));
         return .{ .offset = .{ @as(i32, @intCast(ij[0])) - @as(i32, @intCast(anchor[0])), @as(i32, @intCast(ij[1])) - @as(i32, @intCast(anchor[1])) }, .values = values };
     }
-
-    fn cellAt(copy: CellCopy, target: [2]usize) ?usize {
-        var ij: [2]usize = undefined;
-        for (0..2) |k| {
-            const at = @as(i64, @intCast(target[k])) + copy.offset[k];
-            if (at < 0 or at >= terrain.side) return null;
-            ij[k] = @intCast(at);
-        }
-        return terrain.index(ij[0], ij[1]);
-    }
 };
 
 // Owns `present` even on failure.
@@ -102,6 +93,7 @@ pub const Armed = union(enum) {
     favorite: usize,
     start,
     floor,
+    skybox,
     ground,
     eraser,
     water: terrain.WaterKind,
@@ -122,7 +114,7 @@ pub const Armed = union(enum) {
     }
 
     pub fn drivesPanel(a: Armed) bool {
-        return a == .floor or a == .area_border or a.paints() or a.drawsLocation();
+        return a == .floor or a == .skybox or a == .area_border or a.paints() or a.drawsLocation();
     }
 };
 
@@ -289,6 +281,7 @@ pub const Editor = struct {
     favorites: editor_favorites.Library = .{},
     dirty: bool = false,
     preview_night: bool = false,
+    sky_preview_night: bool = false,
     history: editor_history.History = .{},
     pending_looks: ?LookChange = null,
     selection: std.ArrayListUnmanaged(u32) = .{},
@@ -522,7 +515,7 @@ pub const Editor = struct {
     }
 
     pub fn header(e: *const Editor) Header {
-        return .{ .floor_w = e.map.floor_w, .floor_d = e.map.floor_d, .start = e.map.start };
+        return .{ .floor_w = e.map.floor_w, .floor_d = e.map.floor_d, .start = e.map.start, .skybox = e.map.skybox };
     }
 
     fn setHeader(e: *Editor, h: Header) !void {
@@ -541,6 +534,7 @@ pub const Editor = struct {
         e.map.floor_w = h.floor_w;
         e.map.floor_d = h.floor_d;
         e.map.start = h.start;
+        e.map.skybox = h.skybox;
     }
 
     fn touch(e: *Editor, id: u32, kind: world.Kind) void {
@@ -552,10 +546,8 @@ pub const Editor = struct {
         const fixed_cliff = before.kind.cliff() and after.kind.cliff() and before.x == after.x and before.z == after.z;
         const stale = e.ground_stale;
         if (before.kind != after.kind or !std.meta.eql(before.tailoring, after.tailoring)) {
-            var repainted = before.*;
-            repainted.tailoring = after.tailoring;
             e.cuts_serial +%= 1;
-            const material_only = std.meta.eql(repainted, after.*);
+            const material_only = before.sameExceptTailoring(after);
             e.recordChange(after.id, after.kind, material_only);
             if (material_only and after.kind == .ladder and !stale) {
                 e.ground.recolorLadder(after);
@@ -999,7 +991,7 @@ pub const Editor = struct {
             .eraser => return,
             .cover => |cover| e.paintLayer(.cover, @intFromEnum(if (erase) terrain.Cover.base else cover), x, z, erase),
             .shallows => |kind| e.paintLayer(.water, if (erase) terrain.dry else kind.storeShallow(), x, z, erase),
-            .none, .kind, .favorite, .start, .floor, .ground, .water, .area_border => e.paintHeight(x, z, erase),
+            .none, .kind, .favorite, .start, .floor, .skybox, .ground, .water, .area_border => e.paintHeight(x, z, erase),
         }
     }
 
@@ -1352,7 +1344,7 @@ pub const Editor = struct {
             at = v(terrain.lattice.center(target[0]), cursor.y, terrain.lattice.center(target[1]));
             const floor = terrain.Window.floor(e.map.halfX(), e.map.halfZ());
             for (e.clipboard_cells.items) |copy| {
-                const c = copy.cellAt(target) orelse continue;
+                const c = terrain.neighbor(anchor, copy.offset[0], copy.offset[1]) orelse continue;
                 if (!floor.containsCell(c)) continue;
                 try pasted_cells.append(gpa, @intCast(c));
                 inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
@@ -2279,7 +2271,14 @@ pub const Editor = struct {
     }
 
     fn floorHeader(e: *const Editor, w: f32, d: f32) Header {
-        return .{ .floor_w = world.clampFloor(w), .floor_d = world.clampFloor(d), .start = e.map.start };
+        var h = e.header();
+        h.floor_w = world.clampFloor(w);
+        h.floor_d = world.clampFloor(d);
+        return h;
+    }
+
+    pub fn setSkybox(e: *Editor, skybox: world.Skybox) void {
+        e.map.skybox = skybox;
     }
 
     fn objectsFitFloor(e: *const Editor, w: f32, d: f32) bool {
@@ -2427,10 +2426,19 @@ pub const Editor = struct {
         var copy = try e.copyForFilename(world.boundedName(name));
         defer copy.deinit();
         const doors = e.renamedDoors();
-        try e.store.saveLinked(&copy, previous, name, doors.constSlice());
+        var slots = try save_slots.MapRename.prepare(&e.store, previous, name);
+        defer slots.deinit();
+        try e.store.saveLinkedWithSlots(&copy, previous, name, doors.constSlice(), slots.updates.slice());
         e.rebaseName(name, true);
         e.markSaved();
-        e.say("Renamed map file to {s}", .{name});
+        if (slots.skipped.count() == 0) return e.say("Renamed map file to {s}", .{name});
+        var numbers: std.BoundedArray(u8, save_slots.count * 3) = .{};
+        var skipped = slots.skipped.iterator();
+        while (skipped.next()) |slot| {
+            if (numbers.len != 0) numbers.appendSliceAssumeCapacity(", ");
+            numbers.writer().print("{d}", .{slot.number()}) catch unreachable;
+        }
+        e.say("Map renamed. Skipped unreadable saves ({s}).", .{numbers.constSlice()});
     }
 
     pub fn save(e: *Editor) !void {

@@ -1439,13 +1439,18 @@ test "a map edit drains leaked and buried water together and undo restores both"
     try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
 }
 
-test "map title and script edits leave authored water alone" {
+test "skybox, title and script edits leave authored water alone" {
     var e = Editor{};
     defer e.deinit();
     const leaked = terrain.cellAt(2.25, 0.25).?;
     e.map.terrain.water[leaked] = 1;
     try testing.expect(e.groundNow().stranded_water);
 
+    try e.beginGesture();
+    e.setSkybox(.{ .red = 145 });
+    try e.endGesture();
+    try testing.expect(e.dirty);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
     try e.setMapTitle("New title");
     var script = scripting.Script{};
     defer script.deinit();
@@ -1458,6 +1463,13 @@ test "map title and script edits leave authored water alone" {
     try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
     try testing.expectEqual(@as(usize, 0), e.map.script.flags.items.len);
     try testing.expectEqual(@as(usize, 0), e.map.name.len);
+    _ = try e.undo();
+    try testing.expect(!e.dirty);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+    _ = try e.redo();
+    try testing.expect(e.dirty);
+    try testing.expectEqual(@as(f32, 145), e.map.skybox.red);
+    try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
 }
 
 test "a wall torch snaps outward on a rotated wall and both torch lights survive a map round trip" {
@@ -1611,13 +1623,16 @@ test "recoloring a cave keeps the ground while ladder wood updates the cached la
     try std.testing.expect(try e.tailor(.ladder_wood, looks.ladder_wood, .{ .slider = .{ .which = .red, .value = 9 } }));
     try e.endGesture();
     try testing.expect(!e.ground_stale);
-    try std.testing.expect(e.groundNow().serial != serial);
+    try testing.expectEqual(serial, e.groundNow().serial);
+    const revision = e.groundNow().ladder_version;
     const painted = e.map.at(ladder).?.tailoring.of(.ladder_wood);
     try testing.expectEqualDeep(painted, e.groundNow().ladders.constSlice()[0].look);
     _ = try e.undo();
     try testing.expect(!e.ground_stale);
     try testing.expectEqualDeep(wardrobe.Tailor{}, e.groundNow().ladders.constSlice()[0].look);
+    try testing.expect(e.groundNow().ladder_version != revision);
     _ = try e.redo();
+    try testing.expectEqual(serial, e.groundNow().serial);
     try testing.expectEqualDeep(painted, e.groundNow().ladders.constSlice()[0].look);
 }
 

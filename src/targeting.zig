@@ -22,6 +22,7 @@ pub fn eligible(foe: *const Foe) bool {
 }
 
 pub fn nearestPart(pos: V, foe: *const Foe) V {
+    if (foe.lantern_motion == null and foe.centipede_motion == null and foe.girth() <= arena.actor_radius) return foe.pos;
     var best = foe.pos;
     var least = distXZ(pos, foe.pos);
     var bodies = foe.contacts();

@@ -511,6 +511,10 @@ pub const Rig = struct {
         return r.head.pitchAbout(r.look.yaw(a), head_pivot_y);
     }
 
+    pub fn crown(r: *const Rig) V {
+        return r.point(r.torso(r.headLocal(v(0, 1.865 - hat_drop, 0))));
+    }
+
     fn chest(r: *const Rig, a: V) V {
         return melee.chestPoint(a, r.bend, r.twist, r.breath);
     }

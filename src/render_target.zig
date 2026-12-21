@@ -548,8 +548,18 @@ pub fn uploadFloat(texture: *?rl.Texture2D, texels: *anyopaque, w: i32, h: i32) 
 
 // Keeps the caller's framebuffer bound.
 pub fn ensure(target: *?rl.RenderTexture2D, w: i32, h: i32, color_layer: bool) !bool {
-    if (target.*) |t| if (matchesExtent(t, w, h)) return false;
+    if (target.*) |t| if (t.depth.id != 0 and matchesExtent(t, w, h)) return false;
     target.* = try replaceTarget(target.*, w, h, color_layer, null);
+    return true;
+}
+
+pub fn ensureColor(target: *?rl.RenderTexture2D, w: i32, h: i32) !bool {
+    if (target.*) |t| if (matchesExtent(t, w, h) and t.texture.id != 0 and t.depth.id == 0) return false;
+    const scene = gl.rlGetActiveFramebuffer();
+    defer gl.rlEnableFramebuffer(scene);
+    const next = try framebuffer(w, h, null, true);
+    if (target.*) |old| rl.unloadRenderTexture(old);
+    target.* = next;
     return true;
 }
 
@@ -566,23 +576,24 @@ pub fn flippedSource(texture: rl.Texture2D) rl.Rectangle {
 }
 
 pub fn matchesExtent(target: rl.RenderTexture2D, w: i32, h: i32) bool {
-    return target.depth.width == w and target.depth.height == h;
+    const layer = if (target.depth.id != 0) target.depth else target.texture;
+    return layer.width == w and layer.height == h;
 }
 
 pub fn depthTarget(w: i32, h: i32, color_layer: bool) !rl.RenderTexture2D {
     return framebuffer(w, h, gl.rlLoadTextureDepth(w, h, false), color_layer);
 }
 
-fn framebuffer(w: i32, h: i32, depth: u32, color_layer: bool) !rl.RenderTexture2D {
-    if (depth == 0) return error.TextureFailed;
+fn framebuffer(w: i32, h: i32, depth: ?u32, color_layer: bool) !rl.RenderTexture2D {
+    if (depth == 0 or (depth == null and !color_layer)) return error.TextureFailed;
     const fbo = gl.rlLoadFramebuffer();
     if (fbo == 0) {
-        gl.rlUnloadTexture(depth);
+        if (depth) |id| gl.rlUnloadTexture(id);
         return error.FramebufferFailed;
     }
     errdefer gl.rlUnloadFramebuffer(fbo);
     const tex = @intFromEnum(gl.rlFramebufferAttachTextureType.rl_attachment_texture2d);
-    gl.rlFramebufferAttach(fbo, depth, @intFromEnum(gl.rlFramebufferAttachType.rl_attachment_depth), tex, 0);
+    if (depth) |id| gl.rlFramebufferAttach(fbo, id, @intFromEnum(gl.rlFramebufferAttachType.rl_attachment_depth), tex, 0);
     const format: rl.PixelFormat = if (color_layer) .uncompressed_r8g8b8a8 else .uncompressed_grayscale;
     var color: u32 = 0;
     errdefer if (color != 0) gl.rlUnloadTexture(color);
@@ -596,6 +607,6 @@ fn framebuffer(w: i32, h: i32, depth: u32, color_layer: bool) !rl.RenderTexture2
     return .{
         .id = fbo,
         .texture = .{ .id = color, .width = w, .height = h, .mipmaps = 1, .format = format },
-        .depth = .{ .id = depth, .width = w, .height = h, .mipmaps = 1, .format = format },
+        .depth = if (depth) |id| .{ .id = id, .width = w, .height = h, .mipmaps = 1, .format = format } else std.mem.zeroes(rl.Texture2D),
     };
 }

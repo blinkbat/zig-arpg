@@ -573,8 +573,26 @@ const WaterTile = struct {
     }
 };
 
+const LadderBands = struct {
+    version: ?u64 = null,
+    bands: [terrain.max_ladders]wardrobe.Band = @splat(Part.ladder_wood.band()),
+
+    fn update(cache: *LadderBands, g: *const terrain.Ground, cuts: *const wardrobe.Cuts) std.EnumSet(Sheet) {
+        var changed = std.EnumSet(Sheet).initEmpty();
+        cache.version = g.ladder_version;
+        for (g.ladders.constSlice(), 0..) |*ladder, i| {
+            const band = cuts.bandFor(.ladder_wood, ladder.look);
+            if (!ladder.look.empty() and band == Part.ladder_wood.band()) cache.version = null;
+            if (cache.bands[i] != band) changed.insert(if (ladder.raised) .hanging else .walls);
+            cache.bands[i] = band;
+        }
+        return changed;
+    }
+};
+
 const GroundMesh = struct {
     serial: u64 = 0,
+    ladders: LadderBands = .{},
     openings: Openings = .{},
     sheets: std.EnumArray(Sheet, grove_mesh.Batch) = .initFill(.{ .vertices = &.{}, .items = &.{} }),
     water_tiles: []WaterTile = &.{},
@@ -678,14 +696,26 @@ pub fn bakeGround(g: *const terrain.Ground, sites: []const cave.Site, cuts: *con
         openings.appendAssumeCapacity(site.openingCut());
     };
     if (ground_mesh.serial == g.serial) {
-        if (calc.sameItems(cave.OpeningCut, ground_mesh.openings.constSlice(), openings.constSlice())) return false;
-        const walls = try bakeBatch(g, .walls, &ground_mesh.water_tiles, openings.constSlice(), cuts);
-        ground_mesh.sheets.getPtr(.walls).deinit();
-        ground_mesh.sheets.set(.walls, walls);
+        const moved = !calc.sameItems(cave.OpeningCut, ground_mesh.openings.constSlice(), openings.constSlice());
+        if (!moved and ground_mesh.ladders.version == g.ladder_version) return false;
+        var ladders = ground_mesh.ladders;
+        var changed = ladders.update(g, cuts);
+        if (moved) changed.insert(.walls);
+        var pending = GroundMesh{};
+        errdefer pending.release();
+        var it = changed.iterator();
+        while (it.next()) |sheet| pending.sheets.set(sheet, try bakeBatch(g, sheet, &pending.water_tiles, openings.constSlice(), cuts));
+        it = changed.iterator();
+        while (it.next()) |sheet| {
+            ground_mesh.sheets.getPtr(sheet).deinit();
+            ground_mesh.sheets.set(sheet, pending.sheets.get(sheet));
+        }
+        ground_mesh.ladders = ladders;
         ground_mesh.openings = openings;
-        return true;
+        return changed.count() != 0;
     }
     var next = GroundMesh{ .serial = g.serial, .openings = openings };
+    _ = next.ladders.update(g, cuts);
     errdefer next.release();
     for (std.enums.values(Sheet)) |sheet| next.sheets.set(sheet, try bakeBatch(g, sheet, &next.water_tiles, openings.constSlice(), cuts));
     ground_mesh.release();
@@ -806,8 +836,10 @@ pub fn waterHeight(index: usize) f32 {
 pub const LightView = struct {
     screen: *const grove_mesh.View = &.all,
     reflections: ?*const VisibleWater = null,
+    sway: ?f32 = 0,
 
-    pub fn seesSphere(view: LightView, at: V, reach: f32) bool {
+    pub fn seesSphere(view: LightView, at: V, radius: f32) bool {
+        const reach = radius + (view.sway orelse return true);
         if (view.screen.seesSphere(at, reach)) return true;
         const reflected_water = view.reflections orelse return false;
         var planes = reflected_water.levels.iterator(.{});
@@ -945,6 +977,36 @@ test "bounded wall tiles emit the same vertices and draw items as a full floor" 
         try std.testing.expect(full.items.len != 0);
         try std.testing.expectEqualDeep(full.items, bounded.items);
         try std.testing.expectEqualDeep(full_items.items, bounded_items.items);
+    }
+}
+
+test "ladder wood only rebakes the affected sheet when its texture band changes" {
+    var map = @import("world.zig").World{};
+    defer map.deinit();
+    const foot = try @import("game_fixture.zig").ladderCliff(&map, false);
+    const raised = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 2.25, .yaw = 90, .raised = true });
+    const g = try std.heap.page_allocator.create(terrain.Ground);
+    defer std.heap.page_allocator.destroy(g);
+    g.buildEditorSurface(&map);
+    var bands = LadderBands{};
+    var cuts = wardrobe.Cuts{};
+    try std.testing.expectEqual(@as(usize, 0), bands.update(g, &cuts).count());
+    for ([_]u32{ foot, raised }, [_]Sheet{ .walls, .hanging }, 0..) |id, sheet, i| {
+        const p = map.get(id).?;
+        const wood = p.tailoring.at(.ladder_wood);
+        wood.set.insert(.red);
+        wood.values.red = @intCast(50 + i);
+        g.recolorLadder(p);
+        _ = bands.update(g, &cuts);
+        try std.testing.expect(bands.version == null);
+        try cuts.sync(map.placements.items);
+        const changed = bands.update(g, &cuts);
+        try std.testing.expect(bands.version == g.ladder_version);
+        try std.testing.expect(changed.count() == 1 and changed.contains(sheet));
+        wood.values.red += 10;
+        g.recolorLadder(p);
+        try cuts.sync(map.placements.items);
+        try std.testing.expectEqual(@as(usize, 0), bands.update(g, &cuts).count());
     }
 }
 

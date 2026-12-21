@@ -397,6 +397,7 @@ pub const LocationLight = struct {
 pub const Layout = struct {
     showers: bool = false,
     underground: bool = false,
+    skybox: world.Skybox = .{},
     caves: std.BoundedArray(cave.Site, PlacementCap.limit(.caves)) = .{},
     floor: world.Floor = .of(world.default_floor, world.default_floor),
     start: V = v(0, 0, 0),
@@ -761,6 +762,20 @@ pub const Arena = struct {
         return self;
     }
 
+    pub fn loaded(w: *const world.World) !*Arena {
+        const self = try create();
+        errdefer self.destroy();
+        try self.load(w);
+        return self;
+    }
+
+    pub fn playable(w: *const world.World, target: ?V) !*Arena {
+        const self = try create();
+        errdefer self.destroy();
+        try self.loadPlayable(w, target);
+        return self;
+    }
+
     pub fn init(self: *Arena) void {
         self.* = .{};
         self.loaded_layout = &self.layouts[0];
@@ -800,6 +815,10 @@ pub const Arena = struct {
 
     pub fn underground(self: *const Arena) bool {
         return self.loaded_layout.underground;
+    }
+
+    pub fn skybox(self: *const Arena) world.Skybox {
+        return self.loaded_layout.skybox;
     }
 
     pub fn caves(self: *const Arena) []const cave.Site {
@@ -1263,6 +1282,10 @@ pub const Arena = struct {
         return &self.loaded_layout.cuts;
     }
 
+    pub fn restoreCuts(self: *Arena, saved: *const wardrobe.Cuts) void {
+        self.loaded_layout.cuts = saved.*;
+    }
+
     pub fn syncCuts(self: *Arena, placements: []const world.Placement) !void {
         try self.loaded_layout.cuts.sync(placements);
     }
@@ -1483,6 +1506,7 @@ pub const Arena = struct {
         next.cuts = retained.*;
         next.showers = w.climate == .showers;
         next.underground = w.climate == .cave;
+        next.skybox = w.skybox;
         const DropTrigger = struct { name: []const u8, placement: ?*const world.Placement, scripted: bool };
         var drop_triggers: std.BoundedArray(DropTrigger, max_props) = .{};
         if (cuts_state == .sync) try next.cuts.sync(w.placements.items);

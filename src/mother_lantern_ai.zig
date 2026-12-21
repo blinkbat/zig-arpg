@@ -198,7 +198,7 @@ fn wake(f: *Foe, hero: V, area: *arena.Arena) void {
 }
 
 fn turn(f: *Foe, hero: V) void {
-    f.face = calc.turnToward(f.face, calc.faceToward(f.pos, hero, f.face), turn_rate * tick);
+    f.turnTo(hero, turn_rate);
 }
 
 fn pursue(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random: std.Random) void {
@@ -255,8 +255,9 @@ fn choose(f: *const Foe, prey: Prey, distance: f32, peers: []const Foe, area: *a
     for (std.enums.values(Move)) |move| {
         if (!lantern.timings.get(move).regular) continue;
         const blow = Lantern.blows.get(move);
-        if (move == .spit and !seesHero(f, hero, area)) continue;
-        if (f.ready(Move, move) and distance >= blow.near and distance <= blow.trigger and faces(facing, move)) options.appendAssumeCapacity(move);
+        if (!f.ready(Move, move) or distance < blow.near or distance > blow.trigger or !faces(facing, move)) continue;
+        if (move == .spit and (prey.silk == .held or !seesHero(f, hero, area))) continue;
+        options.appendAssumeCapacity(move);
     }
     if (m.close_time >= close_delay and options.len > 1) {
         if (std.mem.indexOfScalar(Move, options.constSlice(), .snap)) |i| {

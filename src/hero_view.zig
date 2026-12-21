@@ -8,6 +8,7 @@ const hero_action = @import("hero_action.zig");
 const Wake = @import("hero_motion.zig").Wake;
 const driver = @import("driver.zig");
 const golem_model = @import("golem.zig");
+const imp = @import("fire_imp.zig");
 const spitter_scale = @import("spine_spitter.zig").scale;
 const sim = @import("game.zig");
 const FoeFamily = @import("foe_kind.zig").Family;
@@ -58,6 +59,9 @@ pub fn framing(model: wardrobe.Model) Framing {
         .fish => .{ .target_y = 0, .height = 0.7, .width = 0.9, .pitch = 0.7 },
         .fireflies => .{ .target_y = 0.55, .height = 1.65, .width = 2.5 },
         .bloat => .{ .target_y = 1.26, .height = 2.1, .width = 2.3 },
+        .sporeling => .{ .target_y = 0.54, .height = 1.52, .width = 1.7 },
+        .skeleton_warrior => .{ .target_y = 1.05, .height = 2.65, .width = 2.8 },
+        .fire_imp => .{ .target_y = 0.76 * imp.scale, .height = framing(.hero).height, .width = 3.32 * imp.scale, .pitch = 0.23 },
         .golem => .{ .target_y = 1.2 * golem_model.scale, .height = 2.8 * golem_model.scale, .width = 3.3 * golem_model.scale },
         .spine_spitter => .{ .target_y = 0.98 * spitter_scale, .height = 2.65 * spitter_scale, .width = 3.55 * spitter_scale },
         .twinned_centipede => .{ .target_y = 0.29, .height = 2.9, .width = 4.8, .pitch = 0.70 },
@@ -106,7 +110,7 @@ pub const Orbit = struct {
     }
 };
 
-const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, keyLight, portraitMode, portraitLighting, time };
+const ClothUniform = enum { viewDir, lanternPos, lanternEnabled, heldFireScale, flamePass, keyLight, portraitMode, portraitLighting, time };
 // The paper is unit 0; the viewer shows the models' own looks, never a map's cuts.
 const ClothSampler = enum(i32) { materialData = 1 };
 const no_cuts = wardrobe.Cuts{};
@@ -396,6 +400,7 @@ pub const Viewer = struct {
             defer rl.endShaderMode();
             render_target.bindUnit(@intFromEnum(ClothSampler.materialData), m.finishes.texture.?.id);
             if (model != .hero) m.uniforms.put(m.cloth, .lanternEnabled, false);
+            m.uniforms.put(m.cloth, .heldFireScale, if (model == .fire_imp) imp.scale else 0);
             const facing = V(0, 0, 1);
             switch (model) {
                 .hero => {
@@ -407,6 +412,19 @@ pub const Viewer = struct {
                     viewer.drawFigure(m, false);
                 },
                 .cracked_fragment, .crystal, .fireflies => {},
+                .fire_imp => {
+                    const pose = imp.Pose{ .pos = preview_origin, .face = facing, .clock = time };
+                    viewer.figure_model = null;
+                    const fire = pose.flameCenter();
+                    m.uniforms.put(m.cloth, .lanternPos, fire);
+                    m.uniforms.put(m.cloth, .lanternEnabled, true);
+                    imp.dress(pose, false, &viewer.figure);
+                    try viewer.figure.upload();
+                    viewer.drawFigure(m, false);
+                    m.uniforms.put(m.cloth, .flamePass, true);
+                    paper.translucent(effects_art.drawImpFire, .{ camera, pose, 1 });
+                    m.uniforms.put(m.cloth, .flamePass, false);
+                },
                 .crystalline_bud => {
                     const look = crystalline_bud.Look.of(&looks);
                     if (viewer.bud_look == null or !std.meta.eql(viewer.bud_look.?, look)) viewer.figure_model = null;
@@ -472,16 +490,22 @@ pub const Viewer = struct {
                             figure_pose.FoePose{ .slime = .{ .pos = preview_origin, .face = facing, .regal = foe == .regal_slime, .size = sim.tuning(foe).size } }
                         else
                             @unionInit(figure_pose.FoePose, @tagName(family), .{ .pos = preview_origin, .face = facing });
-                        if (family == .golem) pose.golem.wave = viewer.golem_time * golem_model.wave_rate;
-                        if (family == .mother_lantern) {
-                            pose.mother_lantern.look = .of(&looks, &.{}, .{});
-                            pose.mother_lantern.clock = time;
+                        var animated = true;
+                        switch (family) {
+                            .golem => pose.golem.wave = viewer.golem_time * golem_model.wave_rate,
+                            .mother_lantern => {
+                                pose.mother_lantern.look = .of(&looks, &.{}, .{});
+                                pose.mother_lantern.clock = time;
+                            },
+                            .larva => {
+                                pose.larva.eyes = wardrobe.Cuts.dyed(&.{}, .{}, .larva_eyes, &looks);
+                                pose.larva.clock = time;
+                            },
+                            .sporeling => pose.sporeling.clock = time,
+                            .skeleton_warrior => pose.skeleton_warrior.idle(time),
+                            else => animated = false,
                         }
-                        if (family == .larva) {
-                            pose.larva.eyes = wardrobe.Cuts.dyed(&.{}, .{}, .larva_eyes, &looks);
-                            pose.larva.clock = time;
-                        }
-                        if (viewer.figure_model != model or family == .golem or family == .mother_lantern or family == .larva) {
+                        if (viewer.figure_model != model or animated) {
                             viewer.figure_model = null;
                             try pose.build(false, false, &viewer.figure, &viewer.shell);
                             viewer.figure_model = model;

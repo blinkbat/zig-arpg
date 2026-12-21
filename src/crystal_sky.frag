@@ -1,5 +1,7 @@
 uniform vec3 forward, right, up, lightDirection;
 uniform vec2 resolution;
+uniform vec3 skyTint;
+uniform vec2 cloudAndStar;
 uniform float daylight, twilight, overcast, time;
 out vec4 finalColor;
 const float nightShade = 0.85;
@@ -55,19 +57,19 @@ void main() {
     vec3 sky = mix(low, mid, smoothstep(0.0, 0.16, e));
     sky = mix(sky, high, smoothstep(0.12, 0.48, e));
     if (night > 0.0 && e > 0.0)
-        sky += stars(ray) * night * night * smoothstep(0.005, 0.095, e) * (1.0 - 0.82 * bank);
+        sky += stars(ray) * cloudAndStar.y * night * night * smoothstep(0.005, 0.095, e) * (1.0 - 0.82 * bank);
     vec3 disc = mix(vec3(0.68, 0.82, 1.0), vec3(1.0, 0.82, 0.54), daylight);
     sky += disc * (0.16 * bank * exp(-7.0 * e) + 0.36 * pow(light, 28.0));
     sky += disc * smoothstep(0.9993 - night * 0.0007, 0.9998 - night * 0.00045, light);
     if (e > 0.0) {
         float noise = clouds(ray.xz / (e + 0.24) * vec2(1.7, 2.8) + vec2(3.1, -6.7));
-        float cover = smoothstep(0.46, 0.66, noise + 0.20 * overcast) * smoothstep(0.0, 0.055, e);
+        float cover = smoothstep(0.46, 0.66, noise + 0.20 * overcast + 0.42 * (cloudAndStar.x - 1.0)) * smoothstep(0.0, 0.055, e) * min(cloudAndStar.x, 1.0);
         vec3 shade = mix(vec3(0.095, 0.13, 0.22), vec3(0.69, 0.76, 0.86), daylight);
         vec3 rim = mix(vec3(0.17, 0.23, 0.36), vec3(1.0, 0.98, 0.94), daylight);
         vec3 cloud = mix(rim + disc * bank * 0.23, shade, smoothstep(0.50, 0.72, noise));
         sky = mix(sky, cloud, cover);
     }
     sky = mix(sky, mid * 0.8 + low * 0.14, overcast * 0.76);
-    sky *= mix(nightShade, dayShade, daylight);
+    sky *= skyTint * mix(nightShade, dayShade, daylight);
     finalColor = vec4(sky + (hash(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);
 }

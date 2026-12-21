@@ -644,7 +644,7 @@ pub const State = struct {
                             const dest = rl.Rectangle.init(right - Layout.thumbnail_width, middle - Layout.thumbnail_height / 2, Layout.thumbnail_width, Layout.thumbnail_height);
                             const source = rl.Rectangle.init(0, 0, @floatFromInt(image.width), @floatFromInt(image.height));
                             rl.drawTexturePro(image, source, dest, v2(0, 0), 0, .white);
-                            rl.drawRectangleLinesEx(dest, 1, hud.bronze);
+                            hud.panelBorder(dest, 255);
                             right = dest.x - 16;
                         }
                         var buf: hud.FittedName = undefined;

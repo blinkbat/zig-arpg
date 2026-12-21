@@ -165,11 +165,11 @@ fn damage(s: State, g: *const game.Game, l: rules.Loadout, heavy: bool) ?u8 {
     if (heavy and attack.kind == .melee and hand == .left) {
         if (selected.rightAttack() != null and selected.leftHeavy() != item) return null;
     }
-    const base = switch (attack.kind) {
-        .melee => combat.strikeWeight(item, if (heavy) .heavy else .swing).?.damage,
-        .bow => (if (heavy) combat.charged_shot else combat.quick_shot).weight.damage,
-        .spell => combat.spellTuning(g.traveler.memorized orelse return null, heavy).damage.of(item),
-    };
+    const action = combat.Action.forAttack(attack, heavy);
+    const base = if (action.weight(item)) |weight|
+        weight.damage
+    else
+        combat.spellTuning(g.traveler.memorized orelse return null, heavy).damage.of(item);
     return g.traveler.stats.weaponDamage(item, base);
 }
 
@@ -261,10 +261,7 @@ pub fn draw(s: State, font: rl.Font, g: *const game.Game, origin: V, right: f32,
         const center = b.x + b.width / 2;
         const fill = if (focus) rl.Color.init(83, 64, 39, 225) else rl.Color.init(13, 17, 22, 175);
         rl.drawRectangleRec(b, art.faded(fill, alpha));
-        if (focus) {
-            hud.smallBorder(b, art.faded(.white, alpha));
-            rl.drawRectangleLinesEx(hud.outset(b, 2), 1, gold);
-        } else rl.drawRectangleLinesEx(b, 1, art.faded(hud.bronze, alpha * 0.64));
+        hud.panelBorder(b, art.faded(.white, if (focus) alpha else alpha * 0.45).a);
         if (item != .empty) {
             Emblem.draw(item, center, b.y + 28, focus, alpha);
         } else if (picking) {
@@ -274,6 +271,26 @@ pub fn draw(s: State, font: rl.Font, g: *const game.Game, origin: V, right: f32,
         hud.center(art.data, label, center, b.y + 53, 18, 0, if (focus) art.faded(hud.ivory, alpha) else dim);
         const equipped = picking and l.item(hands[s.slot][0], hands[s.slot][1]) == item;
         if (equipped) rl.drawPoly(.init(b.x + 12, b.y + 12), 4, 4, 0, gold);
+    }
+}
+
+test "equipment previews use the same damage as each attack" {
+    var g = game.Game{};
+    var l = rules.Loadout{};
+    const s = State{ .slot = 0 };
+    for ([_]bool{ false, true }) |heavy| {
+        l.put(.right, 0, .mace);
+        const strike = combat.strikeWeight(.mace, if (heavy) .heavy else .swing).?;
+        try std.testing.expectEqual(g.traveler.stats.weaponDamage(.mace, strike.damage), s.damage(&g, l, heavy).?);
+        l.put(.right, 0, .bow);
+        const shot = if (heavy) combat.charged_shot else combat.quick_shot;
+        try std.testing.expectEqual(g.traveler.stats.weaponDamage(.bow, shot.weight.damage), s.damage(&g, l, heavy).?);
+        l.put(.right, 0, .staff);
+        for (std.enums.values(rules.Spell)) |spell| {
+            g.traveler.memorized = spell;
+            const base = combat.spellTuning(spell, heavy).damage.of(.staff);
+            try std.testing.expectEqual(g.traveler.stats.weaponDamage(.staff, base), s.damage(&g, l, heavy).?);
+        }
     }
 }
 

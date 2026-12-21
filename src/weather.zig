@@ -562,7 +562,7 @@ fn splashOpacity(progress: f32) f32 {
 }
 
 fn splashPoint(landing: V, direction: V, progress: f32, reach: f32, peak: f32) V {
-    const height = 4 * peak * progress * (1 - progress);
+    const height = peak * calc.parabola(progress);
     return paper.along(landing, direction, progress * reach).add(v(0, height, 0));
 }
 
@@ -831,9 +831,8 @@ test "location weather fades inside the polygon and releases back to the moving 
         \\at: location -2 -2 w=2 d=2 light=15
     );
     defer map.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const pos = v(-1, 0, -1);
     try std.testing.expectEqual(LocalWeather.storm, area.weatherAt(pos, false));
     try std.testing.expectEqual(LocalWeather.clear, area.weatherAt(v(-2, 0, -2), false));

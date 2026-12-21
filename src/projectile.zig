@@ -91,16 +91,20 @@ pub const Spine = struct {
 
     pub fn advance(s: *Spine, target: ?Target, area: *arena.Arena) enum { clear, cover, hero } {
         const next = s.flight.step(speed * tick, spine_blow.reach);
-        const at = if (target) |hero| s.contact(next.to, hero.before, hero.now) else null;
+        const at = if (target) |hero| heroContact(s.flight.tip, next.to, hero, contact_radius, area) else null;
         if (!s.flight.advance(next, at, area)) return .cover;
         return if (at == null) .clear else .hero;
     }
-
-    fn contact(s: Spine, next: V, before: V, hero: V) ?f32 {
-        const torso = [2]f32{ combat.hero_torso_span[0] - contact_radius, combat.hero_torso_span[1] + contact_radius };
-        return bodyContact(s.flight.tip.subtract(before), next.subtract(hero), torso, arena.actor_radius + contact_radius);
-    }
 };
+
+fn heroContact(from: V, to: V, hero: Spine.Target, radius: f32, area: *arena.Arena) ?f32 {
+    const span = [2]f32{ combat.hero_torso_span[0] - radius, combat.hero_torso_span[1] + radius };
+    const fraction = bodyContact(from.subtract(hero.before), to.subtract(hero.now), span, arena.actor_radius + radius) orelse return null;
+    const hit = from.lerp(to, fraction);
+    const pos = hero.before.lerp(hero.now, fraction);
+    const height = std.math.clamp(hit.y - pos.y, combat.hero_torso_span[0], combat.hero_torso_span[1]);
+    return if (area.clearStrike(hit, rl.Vector3.init(pos.x, pos.y + height, pos.z))) fraction else null;
+}
 
 fn bodyContact(from: V, to: V, span: [2]f32, girth: f32) ?f32 {
     var interval = arena.Interval{};
@@ -108,6 +112,46 @@ fn bodyContact(from: V, to: V, span: [2]f32, girth: f32) ?f32 {
         !interval.octagon(from.x, from.z, to.x, to.z, girth, girth)) return null;
     return interval.low;
 }
+
+pub const Fireball = struct {
+    const imp = @import("fire_imp.zig");
+    pub const speed: f32 = 4.1;
+    pub const radius: f32 = 0.32;
+    pub const vanish: f32 = 0.43;
+    flight: Flight,
+    lift: f32 = 1.4,
+
+    pub fn opacity(b: Fireball) f32 {
+        return b.flight.opacity(0, 0.31, vanish);
+    }
+
+    pub fn sputter(b: Fireball) f32 {
+        const age = b.flight.stopped orelse return 0;
+        return calc.ramp(age, 0, vanish);
+    }
+
+    pub fn flare(b: Fireball) f32 {
+        const t = b.sputter();
+        return 1 + 0.57 * calc.arch(calc.ramp(t, 0, 0.31)) + 0.24 * @sin(t * 29) * calc.arch(t);
+    }
+
+    pub fn advance(b: *Fireball, target: ?Spine.Target, area: *arena.Arena) enum { clear, bounce, cover, hero, expired } {
+        var next = b.flight.step(speed * tick, imp.ball_range);
+        b.lift -= 13.5 * tick;
+        next.to.y += b.lift * tick;
+        const floor = area.floorBelow(next.to) + radius;
+        const bounce = next.to.y <= floor and floor <= b.flight.tip.y + 0.08 and b.lift < 0;
+        if (bounce) {
+            next.to.y = floor;
+            b.lift = std.math.clamp(-b.lift * 0.92, 3.4, 4.65);
+        }
+        const contact = if (target) |hero| heroContact(b.flight.tip, next.to, hero, radius, area) else null;
+        if (!b.flight.advance(next, contact, area)) return .cover;
+        if (contact != null) return .hero;
+        if (b.flight.stopped != null) return .expired;
+        return if (bounce) .bounce else .clear;
+    }
+};
 
 pub const Firebolt = struct {
     flight: Flight,
@@ -149,10 +193,7 @@ pub const Arrow = struct {
 const FoeContact = struct { fraction: f32, body: foe_model.Contact };
 
 pub fn foeContact(tip: V, next: V, foe: *const Foe) ?FoeContact {
-    if (foe.lantern_motion) |*m| if (!arena.segmentNear(tip, next, foe.pos.x, foe.pos.z, foe_model.Lantern.span, foe_model.Lantern.span)) {
-        const reach = m.rig.contactReach();
-        if (!arena.segmentNear(tip, next, foe.pos.x, foe.pos.z, reach, reach)) return null;
-    };
+    if (!foe.contactsNear(tip, next, 0)) return null;
     const shell: ?f32 = if (foe.family() == .slime)
         slime_model.shellRadius(foe.tune().size) / @sqrt(foe.slimeStretch())
     else
@@ -211,9 +252,8 @@ test "cover on the first step leaves a visible length of projectile flight" {
     var map = @import("world.zig").World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .wall, .x = 0, .z = 1, .shape = .{ .w = 2, .d = 0.2, .top = 2 } });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.loaded(&map);
     defer area.destroy();
-    try area.load(&map);
     const start_at = V.init(0, combat.torso_y, 0);
     var flight = Flight{ .tip = start_at, .dir = .init(0, 0, 1) };
     const step = flight.step(2, 3);

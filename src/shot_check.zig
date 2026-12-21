@@ -56,10 +56,14 @@ pub fn checkBridgeMemory(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.
     }
 }
 
+fn capturePoint(pos: sim.V, camera: rl.Camera3D) rl.Vector2 {
+    return rl.getWorldToScreenEx(pos, camera, rl.getRenderWidth(), rl.getRenderHeight());
+}
+
 pub fn checkCrystalLight(renderer: *lighting.Renderer, g: *sim.Game, area: *arena.Arena) !void {
     const camera = play_camera.at(sim.zero, 10);
     const ground = sim.v(2.25, arena.floor_y, 0.5);
-    const pixel = rl.getWorldToScreen(ground, camera);
+    const pixel = capturePoint(ground, camera);
     const count = g.crystals.len;
     const crystal = &g.crystals.slice()[0];
     g.pos.z = 18;
@@ -215,7 +219,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             .twinned_centipede => sim.v(2.3, 0, -1.2),
             .mother_lantern => sim.v(3.2, 0, -2),
             .larva => sim.v(1.4, 0, -0.8),
-            .regal_slime, .spine_spitter => sim.v(1.75, 0, -1),
+            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp => sim.v(1.75, 0, -1),
             .slime_half, .slime_quarter => unreachable,
         } else null;
         if (solo) |offset| {
@@ -241,7 +245,11 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
             b.state = .chase;
         }
         g.vision.reveal(g.pos, area);
-        const scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
+        var scene = SceneProbe{ .area = area, .renderer = renderer, .g = &g };
+        if (model == .sporeling) {
+            const focus = g.foes[0].pos.add(sim.v(0, 0.54, 0));
+            scene.camera = lookFrom(focus.add(sim.v(0, -0.3, 6)), focus, 1.9);
+        }
         if (model == .floor) {
             try checkFloorPatterns(scene);
             try checkGroundParts(renderer, area);
@@ -337,7 +345,8 @@ pub fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
         const level: u8 = if (z < edge_z) 255 else 0;
         g.vision.fillRows(row, row + 1, rl.Color.init(level, level, 0, 0));
     }
-    const edge = rl.getWorldToScreen(sim.v(tree.x, arena.floor_y, edge_z), camera).y;
+    const edge = capturePoint(sim.v(tree.x, arena.floor_y, edge_z), camera).y;
+    const feather = 8 * @as(f32, @floatFromInt(rl.getRenderHeight())) / render_target.windowPixels().y;
     var frames: [2]rl.Image = undefined;
     var count: usize = 0;
     defer for (frames[0..count]) |frame| rl.unloadImage(frame);
@@ -363,7 +372,7 @@ pub fn checkCanopyFog(renderer: *lighting.Renderer, area: *arena.Arena) !void {
             const after = after_pixels[row + x];
             if (!dyeChanged(before, after)) continue;
             // Bilinear filtering feathers one fog texel on either side.
-            if (@as(f32, @floatFromInt(y)) > edge + 8) {
+            if (@as(f32, @floatFromInt(y)) > edge + feather) {
                 std.log.err("canopy fog changed pixel ({d}, {d}) below edge {d:.2}: RGB ({d}, {d}, {d}) to ({d}, {d}, {d})", .{ x, y, edge, before.r, before.g, before.b, after.r, after.g, after.b });
                 return error.CanopyOutsideFloorFog;
             }
@@ -557,8 +566,8 @@ pub fn checkCanopyOverRuin(renderer: *lighting.Renderer, area: *arena.Arena) !vo
     defer g.deinit();
     const camera = cameraFor(&g);
     const ruin = try shot_scene.firstRuin(.pier, false, area);
-    const top = rl.getWorldToScreen(sim.v(ruin.x - ruin.w, ruin.top, ruin.z - ruin.d), camera);
-    const bottom = rl.getWorldToScreen(sim.v(ruin.x + ruin.w, arena.floor_y, ruin.z + ruin.d), camera);
+    const top = capturePoint(sim.v(ruin.x - ruin.w, ruin.top, ruin.z - ruin.d), camera);
+    const bottom = capturePoint(sim.v(ruin.x + ruin.w, arena.floor_y, ruin.z + ruin.d), camera);
     const x0: i32 = @intFromFloat(@ceil(top.x) + 2);
     const y0: i32 = @intFromFloat(@ceil(top.y) + 2);
     const x1: i32 = @intFromFloat(@floor(bottom.x) - 2);
@@ -593,7 +602,7 @@ pub fn checkExploration(renderer: *lighting.Renderer, area: *arena.Arena) !void 
     defer g.deinit();
     g.clearFoes();
     const camera = cameraFor(&g);
-    const pixel = rl.getWorldToScreen(sim.v(0, arena.floor_y, 0), camera);
+    const pixel = capturePoint(sim.v(0, arena.floor_y, 0), camera);
     var levels: [3]f32 = undefined;
     const away = g.vision.reach * vision.murk_reach + vision.cell_size;
     for ([_]f32{ away, 2, away }, &levels) |z, *level| {
@@ -611,7 +620,7 @@ pub fn checkCoverVeil(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     defer g.deinit();
     g.clearFoes();
     const camera = cameraFor(&g);
-    const chest = rl.getWorldToScreen(g.focusPoint(), camera);
+    const chest = capturePoint(g.focusPoint(), camera);
     const x: i32 = @intFromFloat(chest.x);
     const y: i32 = @intFromFloat(chest.y);
     g.vision.reveal(g.pos, area);
@@ -733,6 +742,9 @@ pub fn checkLensEffects() !void {
         }
     };
     scene.draw(screen.target.?, &samples, camera, true);
+    const window = render_target.windowPixels();
+    const pixels_size = rl.Vector2.init(@floatFromInt(rl.getRenderWidth()), @floatFromInt(rl.getRenderHeight()));
+    const one_to_one = capture_image.scaleRect(.init(0, 0, window.x, window.y), pixels_size, window);
     const left: i32 = @intFromFloat(rl.getWorldToScreen(scene.near, camera).x);
     const right: i32 = @intFromFloat(rl.getWorldToScreen(scene.far, camera).x);
     const y = @divTrunc(rl.getScreenHeight(), 2);
@@ -743,7 +755,7 @@ pub fn checkLensEffects() !void {
         rl.beginDrawing();
         defer rl.endDrawing();
         rl.clearBackground(.black);
-        screen.present(&settings, 0);
+        screen.presentAt(&settings, 0, one_to_one);
         const frame = try capture_image.readScreen();
         defer rl.unloadImage(frame);
         const pixels = [4]u8{ rl.getImageColor(frame, left, y).r, rl.getImageColor(frame, right, y).r, rl.getImageColor(frame, right + 6, y).r, rl.getImageColor(frame, 5, 5).r };
@@ -769,7 +781,7 @@ pub fn checkLensEffects() !void {
     if (samples.id != 0 or samples.color != 0) return error.StaleSceneSamples;
     rl.beginDrawing();
     defer rl.endDrawing();
-    screen.present(&.{}, 0);
+    screen.presentAt(&.{}, 0, one_to_one);
     const frame = try capture_image.readScreen();
     defer rl.unloadImage(frame);
     const edge = rl.getImageColor(frame, 12, 20).r;

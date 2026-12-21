@@ -40,7 +40,7 @@ const brim = struct {
 };
 const silk_tone: u24 = 0xe1dfcf;
 const puddle_height: f32 = 0.45;
-const acid_tone: u24 = 0x86a01c;
+const acid_tone = lantern.acid_tone;
 const scorch_tone: u24 = 0x0c0b08;
 const steam_tone: u24 = 0xa9b196;
 const sludge_tone: u24 = 0x10140a;
@@ -156,7 +156,7 @@ pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const V
         scenery.crackedBoulder(boulder.seed, boulder.round, scenery.fissuresShown(boulder.brittle, boulder.cracks), BreachSink{ .placing = boulder.placing, .model = pose.transform.?, .heat = heat, .ink = ink });
     }
     var pool = ink;
-    pool.acid = puddleTone(ink.acid);
+    pool.acid = puddleTone(acid_tone);
     inline for (.{ .surface, .steam }) |pass| {
         for (h.puddles.constSlice(), 0..) |puddle, i| {
             const lit = visibility.puddles[i];
@@ -169,7 +169,7 @@ pub fn draw(g: *const game.Game, actors: *const art.Actors, visibility: *const V
     for (h.gobs.constSlice(), 0..) |gob, i| {
         const at = gob.pos();
         const lit = visibility.gobs[i];
-        if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = at, .radius = 1.6 })) continue;
+        if (lit.shown == 0 or !effects_art.reachesRegion(region, .{ .center = at, .radius = 2 })) continue;
         ink.color = lit.color;
         drawGob(gob, lit.shown, ink);
     }
@@ -271,6 +271,22 @@ fn band(inner: []const V, outer: []const V, near: Color, far: Color) void {
     }
 }
 
+const PoolColors = struct {
+    edge: Color,
+    lip: Color,
+    base: Color,
+    core: Color,
+
+    fn of(ink: Ink, shown: f32, pulse: f32) PoolColors {
+        return .{
+            .edge = ink.sludge(0.6, 0.91 * shown),
+            .lip = ink.sludge(0.16, 0.80 * shown),
+            .base = ink.sludge(0.26, 0.76 * shown),
+            .core = ink.sludge(0.36 + 0.14 * pulse, 0.45 * shown),
+        };
+    }
+};
+
 fn drawPuddle(puddle: Puddle, clock: f32, shown: f32, ink: Ink, surface: *const Surface) void {
     const pulse = 0.5 + 0.5 * @sin(clock * 3.1 + puddle.seed);
     const skin = rim(puddle, 1, clock, 0.012, surface);
@@ -280,9 +296,10 @@ fn drawPuddle(puddle: Puddle, clock: f32, shown: f32, ink: Ink, surface: *const 
     const center = surface.point(puddle.pos.x, puddle.pos.z, 0.022);
     const char = wardrobe.hexColor(scorch_tone, calc.toByte(0.75 * shown));
     band(&skin, &scorch, char, transparent(char));
-    band(&lip, &skin, ink.sludge(0.16, 0.97 * shown), ink.sludge(0.6, 0.97 * shown));
-    fill(center, &lip, ink.sludge(0.26, 0.97 * shown), ink.sludge(0.16, 0.97 * shown));
-    fill(center, &core, ink.sludge(0.31 + 0.14 * pulse, 0.9 * shown), ink.sludge(0.16, 0));
+    const colors = PoolColors.of(ink, shown, pulse);
+    band(&lip, &skin, colors.lip, colors.edge);
+    fill(center, &lip, colors.base, colors.lip);
+    fill(center, &core, colors.core, transparent(colors.lip));
     for (0..boils) |i| drawBoil(Boil.of(puddle, i, clock), surface, shown, ink);
     if (puddle.age < splash_time) drawSplash(puddle, center, shown, ink);
 }
@@ -334,7 +351,7 @@ fn drawBoil(boil: Boil, surface: *const Surface, shown: f32, ink: Ink) void {
     for (0..spatter) |i| {
         const angle = tau * (f(i) + calc.scatter(boil.grain + i)) / spatter;
         const out = boil.size * (0.5 + 1.5 * burst);
-        const up = 4 * toss * (0.6 + 0.4 * calc.scatter(boil.grain + i + 40)) * burst * (1 - burst);
+        const up = toss * (0.6 + 0.4 * calc.scatter(boil.grain + i + 40)) * calc.parabola(burst);
         glob(base.add(v(@sin(angle) * out, up, @cos(angle) * out)), (0.02 + 0.13 * boil.size) * (1 - 0.6 * burst), v(@sin(angle), 2 - 4 * burst, @cos(angle)), f(i), ink.bile(0.7, shown), ink.forward);
     }
 }
@@ -346,7 +363,7 @@ fn drawSplash(puddle: Puddle, center: V, shown: f32, ink: Ink) void {
         const angle = tau * (f(i) + 0.8 * calc.scatter(grain)) / splash_drops;
         const speed = lerp(0.5, 1.5, calc.scatter(grain + 20));
         const high = lerp(0.5, 1.3, calc.scatter(grain + 50));
-        const at = center.add(v(@sin(angle) * speed * t, 4 * high * t * (1 - t), @cos(angle) * speed * t));
+        const at = center.add(v(@sin(angle) * speed * t, high * calc.parabola(t), @cos(angle) * speed * t));
         const size = lerp(0.05, 0.12, calc.scatter(grain + 70)) * (1 - 0.5 * t);
         glob(at, size, v(@sin(angle) * speed, 4 * high * (1 - 2 * t), @cos(angle) * speed), f(i), ink.bile(0.66, shown * (1 - calc.ease(t, 0.8, 1))), ink.forward);
     }
@@ -383,26 +400,62 @@ fn halo_(at: V, size: f32, color: Color, ink: Ink) void {
     effects_art.paintHalo(at, ink.across.scale(size), up, color, ink.forward, null);
 }
 
+const Spit = struct {
+    const Ring = [9]V;
+    const profile = [_]struct { along: f32, width: f32 }{
+        .{ .along = 1, .width = 0 },
+        .{ .along = 0.66, .width = 0.76 },
+        .{ .along = 0, .width = 1 },
+        .{ .along = -0.31, .width = 0.85 },
+        .{ .along = -0.62, .width = 0.38 },
+        .{ .along = -0.84, .width = 0.14 },
+        .{ .along = -1, .width = 0 },
+    };
+
+    rings: [profile.len]Ring,
+    seconds: f32,
+    side: V,
+
+    fn of(gob: Gob) Spit {
+        const velocity = gob.velocity();
+        const speed = velocity.length();
+        const axis = if (speed < 0.001) v(0, -1, 0) else velocity.scale(1 / speed);
+        const side = calc.leftXZ(calc.directionOrFacing(velocity, v(0, 0, 1)));
+        const up = axis.crossProduct(side);
+        const pulse = @sin(17 * gob.age + gob.seed);
+        const stretch = 0.8 + 0.08 * pulse;
+        const seconds = @min(0.105, stretch / @max(speed, 1));
+        var shape = Spit{ .rings = undefined, .seconds = seconds, .side = side };
+        for (profile, &shape.rings) |section, *ring| {
+            const offset = section.along;
+            var past = gob;
+            past.age += @min(gob.age, seconds) * @min(0, offset);
+            const at = past.pos().add(axis.scale(Gob.radius * @max(0, offset)));
+            const width = Gob.radius * section.width;
+            ring.* = paper.section(9, at, side, up, width, width * (0.94 - 0.05 * pulse));
+        }
+        return shape;
+    }
+};
+
 fn drawGob(gob: Gob, shown: f32, ink: Ink) void {
-    const tail = 7;
-    for (0..tail) |i| {
-        const back = tail - i;
+    const spit = Spit.of(gob);
+    for ([_]f32{ 1.52, 1.19 }, [_]f32{ -1, 1 }) |lag, side| {
         var past = gob;
-        past.age -= 0.032 * f(back);
-        if (past.age <= 0) continue;
-        const cold = f(back) / (tail + 1);
-        const size = Gob.radius * lerp(0.8, 0.12, cold);
-        const drop = v(0.09 * @sin(gob.seed + 3 * f(back)), -0.03 * f(back), 0.09 * @cos(gob.seed + 5 * f(back)));
-        steam(past.pos().add(v(0, 0.5 * cold, 0)), Gob.radius * lerp(0.9, 1.7, cold), shown * 0.4 * (1 - cold), cold, ink);
-        glob(past.pos().add(drop), size, past.velocity(), gob.seed + f(back), ink.sludge(lerp(0.75, 0.2, cold), shown), ink.forward);
+        past.age -= lag * spit.seconds;
+        const fade = shown * calc.ease(past.age, 0, 0.06);
+        if (fade == 0) continue;
+        const at = past.pos().add(spit.side.scale(side * 0.11)).add(v(0, -0.09 * lag, 0));
+        steam(at.add(v(0, 0.19, 0)), 0.23 * lag, 0.21 * fade, lag - 1, ink);
+        glob(at, 0.09 / lag, past.velocity().scale(0.55), gob.seed + side, ink.bile(0.51, 0.8 * fade), ink.forward);
     }
-    halo_(gob.pos(), 2.2 * Gob.radius, ink.bile(0.6, 0.35 * shown), ink);
-    const writhe = 1 + 0.12 * @sin(34 * gob.age + gob.seed);
-    glob(gob.pos(), Gob.radius * writhe, gob.velocity(), gob.seed, ink.bile(0.62, shown), ink.forward);
-    for (0..3) |i| {
-        const turn = 19 * gob.age + tau * f(i) / 3;
-        glob(gob.pos().add(v(@sin(turn), @cos(1.3 * turn), @cos(turn)).scale(0.7 * Gob.radius)), 0.4 * Gob.radius * writhe, gob.velocity(), f(i), ink.sludge(0.85, shown), ink.forward);
-    }
+    const colors = [_]Color{
+        ink.bile(0.52, shown),         ink.bile(0.64, shown),
+        ink.bile(0.56, 0.97 * shown),  ink.sludge(0.89, 0.94 * shown),
+        ink.sludge(0.7, 0.86 * shown), ink.bile(0.48, 0.68 * shown),
+        ink.bile(0.42, 0),
+    };
+    for (1..spit.rings.len) |i| band(&spit.rings[i - 1], &spit.rings[i], colors[i - 1], colors[i]);
 }
 
 // Only the first line reaches the ground.
@@ -526,12 +579,14 @@ fn drawThread(thread: Thread, clock: f32, shown: f32, ink: Ink, area: *arena.Are
         const width: f32 = if (k == 0) 0.058 else 0.036;
         const alpha = shown * @as(f32, if (k == 0) 0.86 else 0.44);
         const spans = 10;
+        var from = strand_top;
+        var a = if (k == 0) spine.at(from, clock) else line.branch(spine, from, low, clock);
         for (0..spans) |i| {
-            const from = strand_top - length * f(i) / spans;
             const to = strand_top - length * f(i + 1) / spans;
-            const a = if (k == 0) spine.at(from, clock) else line.branch(spine, from, low, clock);
             const b = if (k == 0) spine.at(to, clock) else line.branch(spine, to, low, clock);
             strand(a, b, width, ink.silk(0.9, alpha * risen(from)), ink.silk(0.9, alpha * risen(to)), ink);
+            a = b;
+            from = to;
         }
         if (k != 0) {
             const t = 0.42 + 0.11 * @sin(line.phase);
@@ -787,6 +842,49 @@ fn pairedLanterns(map: *@import("world.zig").World) !void {
         const bulbs = map.placements.items[i].tailoring.at(.lantern_bulbs);
         bulbs.set.insert(.red);
         bulbs.values.red = red;
+    }
+}
+
+test "Lantern spit tapers along its actual arc and keeps its widest ring at the hit center" {
+    for ([_]f32{ 2, 8, 17 }) |distance| {
+        var gob = Gob{ .from = v(0, 2.4, 0), .to = v(distance, 0, 1), .seed = 2 };
+        for ([_]f32{ 0.01, 0.25, 0.5, 0.95 }) |progress| {
+            gob.age = progress * gob.span();
+            const spit = Spit.of(gob);
+            var past = gob;
+            past.age -= spit.seconds;
+            try std.testing.expect(spit.rings[spit.rings.len - 1][0].distance(past.pos()) < 0.001);
+            var center = v(0, 0, 0);
+            for (spit.rings[2]) |at| {
+                center = center.add(at);
+                try std.testing.expect(at.distance(gob.pos()) <= Gob.radius + 0.001);
+            }
+            try std.testing.expect(center.scale(1 / f(spit.rings[2].len)).distance(gob.pos()) < 0.001);
+            try std.testing.expect(spit.rings[2][0].distance(spit.rings[2][4]) > 1.9 * Gob.radius);
+            try std.testing.expect(spit.rings[5][0].distance(spit.rings[5][4]) < 0.3 * Gob.radius);
+        }
+    }
+}
+
+test "acid pool shows the ground through its pulsing center and keeps a stronger yellow-green rim" {
+    const ink = Ink{
+        .color = puddleTone(wardrobe.Part.lantern_bulbs.pigment()),
+        .acid = puddleTone(acid_tone),
+        .pixel = 0,
+        .forward = v(0, 0, 1),
+        .across = v(1, 0, 0),
+    };
+    for ([_]f32{ 0, 1 }) |pulse| {
+        const pool = PoolColors.of(ink, 1, pulse);
+        const through = (1 - calc.fromByte(pool.base.a)) * (1 - calc.fromByte(pool.core.a));
+        try std.testing.expect(through > 0.10 and through > 1 - calc.fromByte(pool.edge.a));
+        try std.testing.expect(pool.edge.g >= pool.edge.r and pool.edge.r > pool.edge.b);
+        try std.testing.expect(pool.edge.r > calc.fadeByte(pool.edge.g, 0.9));
+        const fading = PoolColors.of(ink, 0.5, pulse);
+        inline for (std.meta.fields(PoolColors)) |field| {
+            const alpha = @field(fading, field.name).a;
+            try std.testing.expect(alpha > 0 and alpha < @field(pool, field.name).a);
+        }
     }
 }
 

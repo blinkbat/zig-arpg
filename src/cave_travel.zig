@@ -647,9 +647,8 @@ test "returning preserves the source entrance and revisiting preserves the cave"
     defer root.deinit();
     _ = try root.add(.{ .kind = .pib, .x = 6, .z = 4 });
     _ = try root.add(.{ .kind = .pier, .x = 5, .z = 4, .shape = .{ .w = 0.6, .d = 0.6, .top = 2 } });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
     defer g.deinit();
     var travel = Travel{};
@@ -761,9 +760,8 @@ test "the death fade returns to a clear crystal even when a cave-in blocks the o
     const location = world.boundedName("collapse");
     _ = try root.add(.{ .kind = .location, .x = trigger.x, .z = trigger.z, .shape = .{ .w = 2, .d = 2 }, .location_name = location });
     _ = try root.add(.{ .kind = .boulder, .x = root.start.x - 0.35, .z = root.start.z, .location_name = location });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var phase: f32 = 0;
     var g = driver.freshGame(phase, area);
     defer g.deinit();
@@ -826,9 +824,8 @@ test "rocks cracked and broken in a fight stay that way on a parked map" {
     var map = world.World{};
     defer map.deinit();
     for ([_]f32{ -4, 4 }, [_]u8{ 1, 2 }) |x, brittle| _ = try map.add(.{ .kind = .boulder, .x = x, .z = 0, .brittle = brittle });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
-    try area.loadPlayable(&map, null);
     try std.testing.expectEqual(.broke, area.crackBoulder(0));
     try std.testing.expectEqual(.cracked, area.crackBoulder(1));
     _ = area.advanceBoulders(null, 2);
@@ -876,9 +873,8 @@ test "a debug warp lands facing a crystal on another map and back on the root ma
     const far = sim.v(3, 0, -2);
     _ = try away.add(.{ .kind = .crystal, .x = far.x, .z = far.z });
     try store.save(&away, away_name);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
     defer g.deinit();
     var travel = Travel{};
@@ -917,9 +913,8 @@ test "cross-map respawn finds clear ground when the start and crystal seat are b
     for ([_]f32{ root.start.z, seat.z }) |z| {
         _ = try root.add(.{ .kind = .boulder, .x = edge - 0.35, .z = z, .location_name = group });
     }
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
     defer g.deinit();
     g.respawn = .{ .pos = seat, .face = g.face };
@@ -948,9 +943,8 @@ test "the coast entrance reaches the first sword cave and returns without a new 
     const phase = @import("vision.zig").noon;
     var root = try world.loadBundled(world.intro_map);
     defer root.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var g = driver.freshGame(phase, area);
     defer g.deinit();
     var saved = sim.progression.Character{ .fragments = 41, .memorized = .firebolt };
@@ -1003,9 +997,8 @@ test "target doors support local travel and return without resetting map state" 
     }
     var travel = Travel{};
     defer travel.deinit();
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
     defer g.deinit();
     const west = g.caves.constSlice()[try caveIndex(&g, west_door.id)].at;
@@ -1034,9 +1027,8 @@ test "same-map cave travel clears a default landing covered by a cave-in" {
     const location = world.boundedName("collapse");
     _ = try root.add(.{ .kind = .location, .x = trigger.x, .z = trigger.z, .shape = .{ .w = 2, .d = 2 }, .location_name = location });
     _ = try root.add(.{ .kind = .boulder, .x = root.start.x, .z = root.start.z, .location_name = location });
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
     defer g.deinit();
     var travel = Travel{};
@@ -1068,9 +1060,8 @@ test "cave travel to Hero start uses the authored position after spawning elsewh
     defer tmp.cleanup();
     const store = world.Store{ .root = tmp.dir };
     try store.save(&target, target_name);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, sim.v(3, 0, 3));
     defer area.destroy();
-    try area.loadPlayable(&root, sim.v(3, 0, 3));
     var g = driver.freshGame(0, area);
     defer g.deinit();
     var travel = Travel{};
@@ -1103,9 +1094,8 @@ test "nested cave travel preserves the most recent return from each arrival door
     const store = world.Store{ .root = tmp.dir };
     try store.save(&maps.middle, middle_name);
     try store.save(&maps.end, end_name);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(root, null);
     defer area.destroy();
-    try area.loadPlayable(root, null);
     var g = driver.freshGame(0, area);
     defer g.deinit();
     var travel = Travel{};
@@ -1154,9 +1144,8 @@ test "named cross-map links land at each door and keep the fallen boulders on th
     defer tmp.cleanup();
     const store = world.Store{ .root = tmp.dir };
     try store.save(&target, target_name);
-    const area = try arena.Arena.create();
+    const area = try arena.Arena.playable(&root, null);
     defer area.destroy();
-    try area.loadPlayable(&root, null);
     var g = driver.freshGame(0, area);
     defer g.deinit();
     var travel = Travel{};

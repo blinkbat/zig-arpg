@@ -4,7 +4,7 @@ const lerp = std.math.lerp;
 const ease = calc.ease;
 const paper = @import("paper.zig");
 const terrain = @import("terrain.zig");
-const model = @import("mother_lantern.zig");
+const model = @import("creature_figure.zig");
 const wardrobe = @import("wardrobe.zig");
 const generation = @import("generation.zig");
 const Recipe = generation.GreatTwinnedToad;
@@ -105,6 +105,7 @@ pub const launch = 0.36;
 pub const commit = 0.64;
 pub const dive = 0.855;
 pub const reach = 5.6;
+pub const min_lash_extension = 1.8;
 pub const slam_radius = 1.78;
 pub const tip_back = 0.39;
 pub const topple_step = 1.55;
@@ -238,6 +239,7 @@ pub const Scuttle = struct {
 };
 
 pub const settle_time: f32 = 2.98;
+pub const swipe_tint: u24 = 0xff987d;
 
 const Loss = struct {
     buckle: f32 = 0,
@@ -362,7 +364,7 @@ pub const Action = struct {
 
     pub fn hop(t: f32) Action {
         const u = calc.ramp(t, hop_start, hop_end);
-        const arc = 4 * u * (1 - u);
+        const arc = calc.parabola(u);
         const load = calc.window(t, 0, 0.12, 0.13, 0.26);
         const air = calc.window(t, 0.16, 0.33, 0.69, 0.88);
         const push = calc.window(t, 0.14, 0.29, 0.29, 0.47);
@@ -501,6 +503,10 @@ pub const Action = struct {
 const Head = struct {
     frame: paper.Frame,
     pitch: f32,
+
+    fn lips(h: Head) V {
+        return h.frame.point(v(0, -0.76, 1.6));
+    }
 };
 
 fn headAt(a: Action, paired: bool, recipe: Recipe) Head {
@@ -631,7 +637,7 @@ pub const Pose = struct {
 
     pub fn mouthPoint(p: Pose, paired: bool) V {
         const a = p.action.?;
-        return p.body(a).point(headAt(a, paired, p.recipe).frame.point(v(0, -0.76, 1.6)));
+        return p.body(a).point(headAt(a, paired, p.recipe).lips());
     }
 
     pub fn slapEdge(p: Pose, side: f32) [2]V {
@@ -652,10 +658,10 @@ pub const Pose = struct {
     pub fn tongue(p: Pose, paired: bool) Tongue {
         const a = p.action orelse Action.still(p.recipe);
         const frame = p.body(a);
-        const mouth = headAt(a, paired, p.recipe).frame;
+        const mouth = headAt(a, paired, p.recipe);
         const side: f32 = if (paired) -1 else 1;
-        const root = mouth.point(v(0, -0.76, 0.95));
-        const ready = mouth.point(v(-side * 0.31, -0.79, 1.86));
+        const root = mouth.frame.point(v(0, -0.76, 0.95));
+        const ready = mouth.frame.point(v(-side * 0.31, -0.79, 1.86));
         const length = reach * tongueLength(p.recipe);
         const stretch = a.stretch;
         const slack = 1 - stretch;
@@ -663,8 +669,10 @@ pub const Pose = struct {
         var end = v(side * 0.41, if (paired) 1.16 else 0.76, length / scale);
         if (p.aim) |aim| {
             const error_at = aim.offsets[@intFromBool(paired)];
-            const x = std.math.clamp(error_at.x / size, -0.75 * length, 0.75 * length);
-            const z = std.math.clamp((aim.distance + error_at.z) / size, 1.8, @sqrt(length * length - x * x));
+            const min_z = (mouth.lips().z + a.surge) * scale + min_lash_extension;
+            const max_x = @min(0.75 * length, @sqrt(length * length - min_z * min_z));
+            const x = std.math.clamp(error_at.x / size, -max_x, max_x);
+            const z = @max(min_z, @min((aim.distance + error_at.z) / size, @sqrt(length * length - x * x)));
             end.x = x / scale;
             end.z = z / scale;
         }
@@ -1583,6 +1591,22 @@ test "Great Twinned Toad plants its feet and holds both drool roots while the ti
         }
         const drops: [2]Motion = if (recipe.pose == .rest) .{ .pair_drop, .single_drop } else .{ .held_pair_drop, .held_single_drop };
         for (drops) |kind| try std.testing.expect(fixed.contains(kind) and free.contains(kind));
+    }
+}
+
+test "Great Twinned Toad keeps short tongues past the lips within reach even with wide aim" {
+    const pose = Pose{
+        .pos = v(0, 0, 0),
+        .face = forward,
+        .build = .{ .size = 0.4 },
+        .recipe = .{ .tongues = .short },
+        .action = .attack(.lash, 1, 0),
+        .aim = .{ .distance = 0.8, .offsets = .{ v(1.5, 0, 0), v(-1.5, 0, 0) } },
+    };
+    for (head_order) |paired| {
+        const tip = pose.tongue(paired).tip();
+        try std.testing.expectApproxEqAbs(min_lash_extension * pose.build.size, tip.z - pose.mouthPoint(paired).z, 0.001);
+        try std.testing.expect(calc.distXZ(pose.pos, tip) <= reach * tongueLength(pose.recipe) * pose.build.size);
     }
 }
 

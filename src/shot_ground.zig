@@ -49,6 +49,8 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
     const camera = play_camera.at(sim.zero, 6);
     try capture_image.prepareFolder(folder);
     try step(shot_check.checkGroundUpload, .{ renderer, area });
+    try step(captureCavern, .{ renderer, viewer, font, looks, area, folder });
+    try step(captureFungalDirt, .{ renderer, viewer, font, looks, area, folder });
     try step(captureCentipedeShallows, .{ renderer, looks, area, folder });
     try step(captureShallows, .{ renderer, font, looks, area, folder });
     try step(captureArc, .{ renderer, looks, area, folder });
@@ -98,6 +100,103 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
             }
         }
     }
+}
+
+fn seated(_: void, g: *const sim.Game) bool {
+    return g.portrait() != null and g.restCurtain() == 0;
+}
+
+fn captureCavern(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
+    var map = world.World{ .climate = .cave, .floor_w = 28, .floor_d = 24 };
+    defer map.deinit();
+    map.start.z = 1.9;
+    _ = try map.add(.{ .kind = .crystal, .x = 0, .z = 0, .seed = 5 });
+    var cells = arena.terrain.Window.around(4, 0, 6, 6).cells();
+    while (cells.next()) |cell| {
+        const x, const z = arena.terrain.center(cell);
+        if (x < 2.5 or z > 4 + @sin(x)) continue;
+        map.terrain.water[cell] = arena.terrain.WaterKind.clear.storeShallow();
+    }
+    const chest = try map.add(.{ .kind = .chest, .x = -4, .z = 1, .loot = .{ .counts = .{ .bow = 1, .arrows = 12, .cracked_fragment = 3 } } });
+    const pickup = try map.add(.{ .kind = .cracked_fragment, .x = -2, .z = 1, .loot = .one(.sword) });
+    defer reloadFixture(renderer, area);
+    var g = try sceneOn(renderer, &map, area, false);
+    defer g.deinit();
+    @import("driver.zig").prime(&g, vision.noon, area);
+    try saveScene(renderer, &g, play_view.cameraFor(&g), looks, area, folder ++ "/cavern-play.png");
+    g.update(.{ .interact = true }, area);
+    try waitFor(&g, area, {}, seated, error.CavernRestUnavailable);
+    var camera = play_view.cameraFor(&g);
+    try saveScene(renderer, &g, camera, looks, area, folder ++ "/cavern-rest.png");
+    camera.target.y += 5;
+    const roof = try shot_scene.captureScene(renderer, &g, camera, looks, area);
+    defer rl.unloadImage(roof);
+    try capture_image.saveImage(roof, folder ++ "/cavern-ceiling.png");
+    camera.position.z += 1;
+    camera.target.z += 1;
+    const shifted = try shot_scene.captureScene(renderer, &g, camera, looks, area);
+    defer rl.unloadImage(shifted);
+    if (shot_scene.countPixels(roof, shifted, shot_scene.dyeChanged) < shot_scene.rgbaPixels(roof).len / 4) return error.MissingCeilingParallax;
+    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    defer session.closeFixture(renderer);
+    try session.enter(&map, world.default_cave, renderer, looks, area, false);
+    inline for (.{ .{ chest, "chest" }, .{ pickup, "pickup" } }) |pair| {
+        const p = map.at(pair[0]).?;
+        session.editor.orbit = .{ .target = sim.v(p.x, 0.25, p.z), .dist = 10 };
+        const cam = session.editor.orbit.camera();
+        const pointer = rl.getWorldToScreen(cam.target, cam);
+        _ = try session.tool.update(&session.editor, .{ .camera = cam, .ray = rl.getScreenToWorldRay(pointer, cam), .mouse = pointer });
+        session.tooltip = .{};
+        session.tip_pointer = pointer;
+        session.tip_dt = 0.6;
+        try session.shootFixture(renderer, viewer, font, area, folder ++ "/" ++ pair[1] ++ "-hover.png");
+        if (session.tooltip.target.placement != p.id or session.tooltip.alpha != 1) return error.MissingLootTip;
+    }
+    session.tip_pointer = null;
+    session.editor.arm(.skybox);
+    session.look.selectModel(.floor);
+    session.panel.tab = .object;
+    session.editor.orbit = .{ .dist = 18 };
+    inline for (.{
+        .{ world.Skybox{ .mode = .cavern, .red = 170, .green = 85, .blue = 145, .stalactites = 72 }, "cavern" },
+        .{ world.Skybox{ .mode = .open_sky, .red = 115, .green = 76, .blue = 133, .stars = 184, .clouds = 42 }, "night" },
+    }) |pair| {
+        try session.editor.beginGesture();
+        session.editor.setSkybox(pair[0]);
+        try session.editor.endGesture();
+        session.editor.sky_preview_night = pair[0].mode == .open_sky;
+        try session.shootFixture(renderer, viewer, font, area, folder ++ "/skybox-" ++ pair[1] ++ ".png");
+        if (!std.meta.eql(area.skybox(), pair[0]) or !area.underground()) return error.SkyboxPreviewChangedClimate;
+    }
+}
+
+fn captureFungalDirt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
+    var map = try world.loadBundled(world.mushroom_fixture);
+    defer map.deinit();
+    var cells = arena.terrain.Window.around(0, 0, 10, 10).cells();
+    while (cells.next()) |c| {
+        const x, const z = arena.terrain.center(c);
+        const edge = x + 0.9 * @sin(z * 1.2) + 0.4 * @sin(x + z * 2);
+        if (edge * edge + z * z > 51) continue;
+        map.terrain.cover[c] = if (edge < 0) .fungal_dirt else .dark_fungal_dirt;
+        map.terrain.border[c] = .natural;
+    }
+    defer reloadFixture(renderer, area);
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    g.weather = .clearSkies(shot_scene.weather_seed);
+    g.foes[0] = .spawn(.sporeling, sim.v(-2.2, 0, 0));
+    g.foes[1] = .spawn(.sporeling, sim.v(2, 0, 0));
+    try saveScene(renderer, &g, play_view.cameraFor(&g), looks, area, folder ++ "/fungal-dirt-play.png");
+    try saveScene(renderer, &g, play_camera.at(sim.zero, 4), looks, area, folder ++ "/fungal-dirt.png");
+    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    defer session.closeFixture(renderer);
+    try session.enter(&map, world.mushroom_fixture, renderer, looks, area, false);
+    session.editor.arm(.{ .cover = .dark_fungal_dirt });
+    session.look.selectModel(.floor);
+    session.panel.tab = .object;
+    session.editor.orbit.dist = 12;
+    try session.shootFixture(renderer, viewer, font, area, folder ++ "/fungal-dirt-brush.png");
 }
 
 fn captureTerraceCorners(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, name: []const u8) !void {

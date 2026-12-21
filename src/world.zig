@@ -79,6 +79,9 @@ pub const Kind = enum(u8) {
     great_twinned_toad,
     rope_bridge,
     wood_bridge,
+    sporeling,
+    skeleton_warrior,
+    fire_imp,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -245,6 +248,18 @@ pub fn migratedLootTag(text: []const u8) ?[]const u8 {
     return if (std.mem.eql(u8, text, "cracked_soul")) @tagName(Item.cracked_fragment) else null;
 }
 
+const retired_parts = [_]struct { kind: Kind, part: []const u8 }{
+    .{ .kind = .trunk_bridge, .part = "leaves" },
+    .{ .kind = .puffballs, .part = "fungusGills" },
+    .{ .kind = .puffballs, .part = "fungusStalk" },
+    .{ .kind = .mother_lantern, .part = "lanternSlabs" },
+};
+
+fn retiredPart(kind: Kind, part: []const u8) bool {
+    for (retired_parts) |r| if (r.kind == kind and std.mem.eql(u8, r.part, part)) return true;
+    return false;
+}
+
 fn lootTag(comptime T: type, text: []const u8) ?T {
     return std.meta.stringToEnum(T, migratedLootTag(text) orelse text);
 }
@@ -265,7 +280,7 @@ pub const Item = enum {
         return switch (i) {
             .cracked_fragment => "Cracked Fragment",
             .arrows => "Arrows",
-            else => i.equipment().?.name(),
+            inline else => |gear| (comptime gear.equipment().?).name(),
         };
     }
 
@@ -436,6 +451,21 @@ pub const Placement = struct {
         return p.ai orelse p.kind.spawnKind().?.defaultAI();
     }
 
+    pub fn detached(p: Placement) !Placement {
+        if (p.kind == .location) return error.InvalidFavorite;
+        var kept = p;
+        kept.round = p.isRound();
+        kept.id = unplaced_id;
+        kept.x = 0;
+        kept.z = 0;
+        kept.roll_to = null;
+        kept.boss = 0;
+        inline for (std.meta.fields(Placement)) |field| if (field.type == Name) {
+            @field(kept, field.name) = no_name;
+        };
+        return kept;
+    }
+
     pub fn spawnTime(p: Placement) SpawnTime {
         return p.spawn_time orelse if (p.kind == .fireflies) .dusk_night else .always;
     }
@@ -444,6 +474,12 @@ pub const Placement = struct {
         var x = a;
         x.id = b.id;
         return std.meta.eql(x, b);
+    }
+
+    pub fn sameExceptTailoring(a: *const Placement, b: *const Placement) bool {
+        var repainted = a.*;
+        repainted.tailoring = b.tailoring;
+        return std.meta.eql(repainted, b.*);
     }
 
     pub fn prng(p: Placement) std.Random.DefaultPrng {
@@ -809,9 +845,7 @@ fn partKey(part: wardrobe.Part) []const u8 {
 fn readTailoring(p: *Placement, key: []const u8, text: []const u8) !void {
     const dot = std.mem.indexOfScalar(u8, key, '.').?;
     var retired: wardrobe.Tailor = .{};
-    const t = if ((p.kind == .trunk_bridge and std.mem.eql(u8, key[0..dot], "leaves")) or
-        (p.kind == .puffballs and (std.mem.eql(u8, key[0..dot], "fungusGills") or std.mem.eql(u8, key[0..dot], "fungusStalk"))) or
-        (p.kind == .mother_lantern and std.mem.eql(u8, key[0..dot], "lanternSlabs")))
+    const t = if (retiredPart(p.kind, key[0..dot]))
         &retired
     else for (wardrobe.tailoredParts(p.kind)) |part| {
         if (std.mem.eql(u8, partKey(part), key[0..dot])) break p.tailoring.at(part);
@@ -945,8 +979,81 @@ test "a long name is cut at a character boundary" {
     try std.testing.expectEqualStrings(long[0 .. name_capacity - 1], boundedName(long[0 .. name_capacity - 1]).constSlice());
 }
 
+pub const Skybox = struct {
+    pub const Mode = enum { auto, open_sky, cavern };
+    pub const Channel = enum {
+        red,
+        green,
+        blue,
+        height,
+        stalactites,
+        clouds,
+        stars,
+
+        pub fn limits(c: Channel) [2]f32 {
+            return switch (c) {
+                .height => .{ 5.75, 16 },
+                .stalactites => .{ 0, 100 },
+                .red, .green, .blue => .{ 10, 200 },
+                .clouds, .stars => .{ 0, 200 },
+            };
+        }
+
+        pub fn value(c: Channel, sky: anytype) @TypeOf(&sky.red) {
+            return switch (c) {
+                inline else => |tag| &@field(sky, @tagName(tag)),
+            };
+        }
+    };
+
+    mode: Mode = .auto,
+    red: f32 = 100,
+    green: f32 = 100,
+    blue: f32 = 100,
+    height: f32 = 7.5,
+    stalactites: f32 = 46,
+    clouds: f32 = 100,
+    stars: f32 = 100,
+
+    pub fn roof(s: Skybox, highest: f32) f32 {
+        return highest + s.height;
+    }
+
+    pub fn covered(s: Skybox, underground: bool) bool {
+        return switch (s.mode) {
+            .auto => underground,
+            .open_sky => false,
+            .cavern => true,
+        };
+    }
+
+    fn write(s: Skybox, out: anytype) !void {
+        const defaults = Skybox{};
+        if (std.meta.eql(s, defaults)) return;
+        try out.print(keyed(.skybox, "{s}"), .{@tagName(s.mode)});
+        for (std.enums.values(Channel)) |c| {
+            const val = c.value(&s).*;
+            if (val != c.value(&defaults).*) try out.print(" {s}={d}", .{ @tagName(c), val });
+        }
+        try out.writeByte('\n');
+    }
+
+    fn read(tokens: *std.mem.TokenIterator(u8, .any)) ParseError!Skybox {
+        var s = Skybox{ .mode = std.meta.stringToEnum(Mode, try nextNumber(tokens)) orelse return error.UnknownOption };
+        while (tokens.next()) |pair| {
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.MissingValue;
+            const c = std.meta.stringToEnum(Channel, pair[0..eq]) orelse return error.UnknownField;
+            const val = try std.fmt.parseFloat(f32, pair[eq + 1 ..]);
+            if (!within(c.limits(), val)) return error.ValueOutOfRange;
+            c.value(&s).* = val;
+        }
+        return s;
+    }
+};
+
 pub const World = struct {
     climate: enum { clear, showers, cave } = .clear,
+    skybox: Skybox = .{},
     name: Name = no_name,
     floor_w: f32 = default_floor,
     floor_d: f32 = default_floor,
@@ -1071,6 +1178,7 @@ pub const World = struct {
         if (w.name.len > 0) try out.print(keyed(.name, "{s}\n"), .{w.name.constSlice()});
         try out.print(keyed(.floor, "{d} {d}\n"), .{ w.floor_w, w.floor_d });
         if (w.climate != .clear) try out.print(keyed(.climate, "{s}\n"), .{@tagName(w.climate)});
+        try w.skybox.write(out);
         try out.print(keyed(.start, "{d} {d} {d}\n"), .{ w.start.x, w.start.z, w.start.yaw });
         inline for (comptime std.enums.values(terrain.Grid.Layer)) |layer| {
             const name = @tagName(layer);
@@ -1142,7 +1250,7 @@ pub const ParseError = error{
     Overflow,
 };
 
-const Header = enum { version, name, floor, climate, start, at };
+const Header = enum { version, name, floor, climate, skybox, start, at };
 const spacing = " \t";
 const murk_prefix = "murk/";
 const shallow_token = "shallow";
@@ -1188,6 +1296,7 @@ pub fn parse(source: []const u8) ParseError!World {
             .version => return error.UnknownKey,
             .name => w.setName(rest),
             .climate => w.climate = std.meta.stringToEnum(@TypeOf(w.climate), rest) orelse return error.UnknownOption,
+            .skybox => w.skybox = try Skybox.read(&tokens),
             .floor => {
                 w.floor_w = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
                 w.floor_d = try std.fmt.parseFloat(f32, try nextNumber(&tokens));
@@ -1567,7 +1676,11 @@ pub fn accepted(p: Placement) bool {
     }
     if ((p.weather != .map and !p.kind.has(.weather)) or (p.night_weather != .map and !p.kind.has(.night_weather))) return false;
     const default = Placement{ .kind = p.kind, .x = 0, .z = 0 };
-    for ([_]Field{ .ricketiness, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight }) |f| if (!p.kind.has(f) and numberOf(p, f) != numberOf(default, f)) return false;
+    for (std.enums.values(Field)) |f| {
+        var probe = default;
+        if (f == .brittle or f == .missing or countOf(&probe, f) == null) continue;
+        if (!p.kind.has(f) and numberOf(p, f) != numberOf(default, f)) return false;
+    }
     if (p.brittle > (if (p.kind.has(.brittle)) max_brittle else 0)) return false;
     if (p.roll_to) |at| if (!p.kind.has(.roll_to) or !largest_floor.contains(at[0], at[1])) return false;
     for (fieldsOf(p.kind)) |f| if (limits(p.kind, f)) |r| if (!within(r, numberOf(p, f))) return false;
@@ -1735,6 +1848,84 @@ fn appDataDir(create: bool) !std.fs.Dir {
     return std.fs.openDirAbsolute(path, .{});
 }
 
+pub const FileUpdate = struct {
+    path: []const u8,
+    before: ?std.fs.AtomicFile,
+    after: std.fs.AtomicFile,
+
+    pub fn json(dir: std.fs.Dir, path: []const u8, original: []const u8, value: anytype, limit: u64) !FileUpdate {
+        return stage(dir, path, original, value, writeJson, limit);
+    }
+
+    fn stage(dir: std.fs.Dir, path: []const u8, original: ?[]const u8, value: anytype, comptime fill: anytype, limit: u64) !FileUpdate {
+        const owned = try gpa.dupe(u8, path);
+        errdefer gpa.free(owned);
+        var after = try dir.atomicFile(owned, .{});
+        errdefer after.deinit();
+        try fillAtomic(&after, value, fill, limit);
+        var before: ?std.fs.AtomicFile = null;
+        errdefer if (before) |*backup| backup.deinit();
+        if (original) |bytes| {
+            before = try dir.atomicFile(owned, .{});
+            try before.?.file.writeAll(bytes);
+        }
+        return .{ .path = owned, .before = before, .after = after };
+    }
+
+    pub fn deinit(update: *FileUpdate) void {
+        if (update.before) |*backup| backup.deinit();
+        update.after.deinit();
+        gpa.free(update.path);
+    }
+
+    fn publish(update: *FileUpdate) !void {
+        const backup = if (update.before) |*file| file else return finishFile(&update.after, .create);
+        {
+            const original = try backup.dir.openFile(&backup.tmp_path_buf, .{});
+            defer original.close();
+            const current = try backup.dir.openFile(update.path, .{});
+            defer current.close();
+            var a: [16384]u8 = undefined;
+            var b: [a.len]u8 = undefined;
+            while (true) {
+                const n = try original.readAll(&a);
+                if (n != try current.readAll(&b) or !std.mem.eql(u8, a[0..n], b[0..n])) return error.LinkedFileChanged;
+                if (n < a.len) break;
+            }
+        }
+        try update.after.finish();
+    }
+
+    fn restore(update: *FileUpdate) !void {
+        if (update.before) |*backup| {
+            backup.finish() catch |err| {
+                std.log.warn("Cannot restore {s} ({s}). Original kept beside it as {s}", .{ update.path, @errorName(err), &backup.tmp_path_buf });
+                backup.file_exists = false;
+                return err;
+            };
+        } else try update.after.dir.deleteFile(update.path);
+    }
+};
+
+test "a failed rename rollback retains the original beside the blocked destination" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = "test_rollback.json";
+    const original = "original";
+    try tmp.dir.writeFile(.{ .sub_path = path, .data = original });
+    var update = try FileUpdate.json(tmp.dir, path, original, .{ .new = true }, 256);
+    const backup = update.before.?.tmp_path_buf;
+    {
+        defer update.deinit();
+        try update.publish();
+        try tmp.dir.deleteFile(path);
+        try tmp.dir.makeDir(path);
+        if (update.restore()) return error.ExpectedRestoreFailure else |_| {}
+    }
+    var bytes: [32]u8 = undefined;
+    try std.testing.expectEqualStrings(original, try tmp.dir.readFile(&backup, &bytes));
+}
+
 pub const Store = struct {
     root: ?std.fs.Dir,
 
@@ -1850,6 +2041,10 @@ pub const Store = struct {
     pub const DoorRename = struct { before: Name, after: Name };
 
     pub fn saveLinked(s: *const Store, w: *const World, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) !void {
+        return s.saveLinkedWithSlots(w, source, renamed, doors, &.{});
+    }
+
+    pub fn saveLinkedWithSlots(s: *const Store, w: *const World, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename, slots: []FileUpdate) !void {
         const dest = renamed orelse source;
         const names = try s.list(gpa);
         defer map_files.freeNames(gpa, names);
@@ -1871,7 +2066,7 @@ pub const Store = struct {
             };
         }
 
-        var updates: std.ArrayListUnmanaged(LinkUpdate) = .{};
+        var updates: std.ArrayListUnmanaged(FileUpdate) = .{};
         defer {
             for (updates.items) |*update| update.deinit();
             updates.deinit(gpa);
@@ -1891,19 +2086,22 @@ pub const Store = struct {
             error.PathAlreadyExists => return error.MapNameInUse,
             else => return err,
         };
-        var published: usize = 0;
+        const batches = [_][]FileUpdate{ updates.items, slots };
+        var published = [_]usize{0} ** batches.len;
         const result = blk: {
-            for (updates.items) |*update| {
-                update.after.finish() catch |err| break :blk err;
-                published += 1;
-            }
+            for (batches, &published) |batch, *done| for (batch) |*update| {
+                update.publish() catch |err| break :blk err;
+                done.* += 1;
+            };
             break :blk if (renamed != null) dir.deleteFile(source_path) else saved.finish();
         };
         result catch |err| {
             var rollback_failed = false;
-            while (published > 0) {
-                published -= 1;
-                updates.items[published].restore(dir) catch {
+            var i: usize = batches.len;
+            while (i > 0) {
+                i -= 1;
+                var undo = std.mem.reverseIterator(batches[i][0..published[i]]);
+                while (undo.nextPtr()) |update| update.restore() catch {
                     rollback_failed = true;
                 };
             }
@@ -1915,10 +2113,6 @@ pub const Store = struct {
     }
 
     const LinkUpdate = struct {
-        path: []const u8,
-        before: ?std.fs.AtomicFile,
-        after: std.fs.AtomicFile,
-
         const destination_field = field_names.get(.destination) ++ "=";
         const target_field = field_names.get(.target_door) ++ "=";
 
@@ -2009,7 +2203,7 @@ pub const Store = struct {
             }
         };
 
-        fn stage(dir: std.fs.Dir, path: []const u8, name: []const u8, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) !?LinkUpdate {
+        fn stage(dir: std.fs.Dir, path: []const u8, name: []const u8, source: []const u8, renamed: ?[]const u8, doors: []const DoorRename) !?FileUpdate {
             const disk = dir.readFileAlloc(gpa, path, max_bytes) catch |err| switch (err) {
                 error.FileNotFound => null,
                 else => return err,
@@ -2025,28 +2219,8 @@ pub const Store = struct {
             } else false;
             if (!changed) return null;
             if (builtin.is_test and !isTestMap(path)) return error.TestsWriteOnlyTestMaps;
-            const owned_path = try gpa.dupe(u8, path);
-            errdefer gpa.free(owned_path);
-            var after = try dir.atomicFile(owned_path, .{});
-            errdefer after.deinit();
-            try fillAtomic(&after, Rewrite{ .data = data, .placements = map.placements.items, .source = source, .renamed = renamed, .doors = doors }, Rewrite.write, max_bytes);
-            var before: ?std.fs.AtomicFile = null;
-            errdefer if (before) |*backup| backup.deinit();
-            if (disk != null) {
-                before = try dir.atomicFile(owned_path, .{});
-                try before.?.file.writeAll(data);
-            }
-            return .{ .path = owned_path, .before = before, .after = after };
-        }
-
-        fn deinit(update: *LinkUpdate) void {
-            if (update.before) |*backup| backup.deinit();
-            update.after.deinit();
-            gpa.free(update.path);
-        }
-
-        fn restore(update: *LinkUpdate, dir: std.fs.Dir) !void {
-            if (update.before) |*backup| try backup.finish() else try dir.deleteFile(update.path);
+            const rewrite = Rewrite{ .data = data, .placements = map.placements.items, .source = source, .renamed = renamed, .doors = doors };
+            return try FileUpdate.stage(dir, path, disk, rewrite, Rewrite.write, max_bytes);
         }
     };
 
@@ -2102,6 +2276,7 @@ test "a world round-trips every field through its text form" {
     _ = try w.add(.{ .kind = .snag, .x = -3, .z = 4, .seed = 9, .style = .{ .snag = .{ .roots = .buttressed } } });
     _ = try w.add(.{ .kind = .flowers, .x = 2, .z = 1, .style = .{ .flowers = .{ .petal_shape = .notched, .bloom_size = .large } } });
     w.climate = .showers;
+    w.skybox = .{ .mode = .cavern, .height = 9.25, .red = 125, .green = 67, .blue = 42, .stalactites = 0, .stars = 190, .clouds = 12 };
     const written = try w.text();
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, "seed=9 crown=weeping leafShape=lance\n") != null);
@@ -2109,6 +2284,7 @@ test "a world round-trips every field through its text form" {
     defer back.deinit();
     try std.testing.expectEqualStrings(w.name.constSlice(), back.name.constSlice());
     try std.testing.expectEqual(w.climate, back.climate);
+    try std.testing.expectEqual(w.skybox, back.skybox);
     try std.testing.expectEqual(w.floor_w, back.floor_w);
     try std.testing.expectEqual(w.floor_d, back.floor_d);
     try std.testing.expectEqual(w.start, back.start);
@@ -2405,6 +2581,16 @@ test "a clamped placement is one a load accepts" {
         clampFields(&p);
         try std.testing.expect(accepted(p));
     };
+}
+
+test "automatic sky follows climate and invalid ceiling data is refused" {
+    const auto = Skybox{};
+    try std.testing.expect(auto.covered(true) and !auto.covered(false));
+    try std.testing.expect(!(Skybox{ .mode = .open_sky }).covered(true));
+    try std.testing.expect((Skybox{ .mode = .cavern }).covered(false));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 9\nskybox: cavern height=1"));
+    try std.testing.expectError(error.ValueOutOfRange, parse("version: 9\nskybox: auto stars=nan"));
+    try std.testing.expectError(error.UnknownField, parse("version: 9\nskybox: auto sun=10"));
 }
 
 test "every bundled map parses" {

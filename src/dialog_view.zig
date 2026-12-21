@@ -36,11 +36,7 @@ pub fn fit(font: rl.Font, s: [:0]const u8, size: f32, width: f32) f32 {
 
 pub fn wrap(font: rl.Font, value: []const u8, size: f32, width: f32, out: [][]const u8) [][]const u8 {
     if (value.len == 0) return out[0..0];
-    const scale = if (font.texture.id != 0 and value.len <= script.max_text and
-        std.mem.indexOfScalar(u8, value, 0) == null and std.unicode.utf8ValidateSlice(value))
-        size / @as(f32, @floatFromInt(font.baseSize))
-    else
-        null;
+    const scale = if (value.len <= script.max_text) hud.glyphScale(font, value, size) else null;
     var pos: usize = 0;
     var count: usize = 0;
     var buf: TextBuffer = undefined;

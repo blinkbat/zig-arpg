@@ -421,6 +421,7 @@ test "blindness dims the scene and leaves some color until death" {
 
 pub const Screen = struct {
     title: bool = false,
+    color_only: bool = false,
     target: ?rl.RenderTexture2D = null,
     film: ?Film = null,
     linear: bool = false,
@@ -466,7 +467,10 @@ pub const Screen = struct {
     }
 
     fn prepareTarget(s: *Screen, size: Size, linear: bool) !void {
-        const fresh = try render_target.ensure(&s.target, size.width, size.height, true);
+        const fresh = if (s.color_only)
+            try render_target.ensureColor(&s.target, size.width, size.height)
+        else
+            try render_target.ensure(&s.target, size.width, size.height, true);
         const texture = s.target.?.texture;
         if (fresh) {
             s.title_font = null;
