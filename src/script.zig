@@ -1,6 +1,6 @@
 const std = @import("std");
-const allocator = @import("world.zig").gpa;
-const wire_options: std.json.StringifyOptions = .{ .emit_null_optional_fields = false };
+const world = @import("world.zig");
+const allocator = world.gpa;
 
 pub const Id = u32;
 pub const max_lines = 96;
@@ -51,7 +51,7 @@ pub fn List(comptime T: type, comptime capacity: usize) type {
 }
 
 pub const Label = List(u8, 64);
-pub const LocationName = List(u8, @import("world.zig").name_capacity);
+pub const LocationName = List(u8, world.name_capacity);
 comptime {
     if (LocationName.max > Label.max) @compileError("Area titles must fit the title banner");
 }
@@ -85,7 +85,6 @@ test "dialogue choices stop at the list limit before decoding extra records" {
 }
 
 test "script text rejects embedded nulls and invalid UTF-8 in byte arrays" {
-    const world = @import("world.zig");
     try std.testing.expectError(error.InvalidScript, world.parse(
         \\version: 9
         \\dialog_line: {"id":1,"choices":[{"text":"\u0000Accept"}]}
@@ -171,11 +170,11 @@ pub const Event = enum {
 
 const areas = @import("areas.zig");
 const LocationPoint = areas.Point;
-const Region = @import("world.zig").Region;
+const Region = world.Region;
 pub const LocationEdge = areas.Direction;
 
 test "a concave location uses the crossed edge inside its bounding box" {
-    var map = try @import("world.zig").parse(
+    var map = try world.parse(
         \\version: 9
         \\at: location 0 0 w=8 d=8 locationName=gate path=-1,-1:-1,1:0,1:0,0:1,0:1,-1
         \\trigger: {"id":1,"event":"enter_location","location":"gate","edge":"east","actions":[{"kind":"set_flag","target":1}]}
@@ -190,7 +189,7 @@ test "a concave location uses the crossed edge inside its bounding box" {
 }
 
 fn directionalMap() !World {
-    return @import("world.zig").parse(
+    return world.parse(
         \\version: 7
         \\name: Boundary fixture
         \\floor: 16 16
@@ -296,7 +295,7 @@ test "a pending crossing and a running action restore independently" {
 }
 
 test "polygon triggers and titles use the shared border and settle on the destination side" {
-    var map = try @import("world.zig").parse(
+    var map = try world.parse(
         \\version: 8
         \\floor: 16 16
         \\area_title: Coast
@@ -664,11 +663,7 @@ pub const Script = struct {
     }
 
     fn writeRecords(comptime record: Record, rows: anytype, out: anytype) !void {
-        for (rows) |*row| {
-            try out.writeAll(@tagName(record) ++ ": ");
-            try std.json.stringify(row.*, wire_options, out);
-            try out.writeByte('\n');
-        }
+        for (rows) |*row| try world.writeRecord(record, row.*, out);
     }
 
     pub fn removeLine(s: *Script, id: Id) void {
@@ -754,8 +749,8 @@ pub fn label(value: []const u8) Label {
     return Label.fromSlice(value) catch unreachable;
 }
 
-const World = @import("world.zig").World;
-const sameLabel = @import("world.zig").sameLabel;
+const World = world.World;
+const sameLabel = world.sameLabel;
 const Arena = @import("arena.zig").Arena;
 const Game = @import("game.zig").Game;
 const calc = @import("calc.zig");
@@ -1062,7 +1057,7 @@ pub const Runtime = struct {
                 .actions = rule.actions,
                 .edge = rule.edge,
                 .settle_ms = rule.settle_ms,
-            }, wire_options, Writer{ .context = &hash }) catch unreachable;
+            }, world.record_options, Writer{ .context = &hash }) catch unreachable;
             return hash.final();
         }
 
@@ -1391,7 +1386,6 @@ pub const Runtime = struct {
 };
 
 test "script records survive a map round trip with UTF-8, paragraph breaks and links" {
-    const world = @import("world.zig");
     var source = try world.loadBundled(world.dialogue_fixture);
     defer source.deinit();
     const encoded = try source.text();
@@ -1408,7 +1402,6 @@ test "script records survive a map round trip with UTF-8, paragraph breaks and l
 }
 
 test "script IDs above the old limit survive save and reload without reusing deleted IDs" {
-    const world = @import("world.zig");
     var map = try world.parse("version: 5\ndialog_line: {\"id\":65535}\ndialog_line: {\"id\":1}\n");
     defer map.deinit();
     map.script.removeLine(1);
@@ -1423,7 +1416,6 @@ test "script IDs above the old limit survive save and reload without reusing del
 }
 
 test "deleted script IDs remain reserved after a map round trip" {
-    const world = @import("world.zig");
     var map = try world.parse(
         \\version: 5
         \\dialog_line: {"id":4}
@@ -1473,7 +1465,7 @@ test "clearing an explicit boulder location does not fall back to the trigger lo
 test "a boulder settle rule leaves its prerequisite group free to fall" {
     var map = World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .location_name = @import("world.zig").boundedName("approach") });
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .location_name = world.boundedName("approach") });
     _ = try map.script.addTrigger();
     const rule = &map.script.triggers.items[0];
     rule.event = .boulders_landed;
@@ -1492,7 +1484,6 @@ test "a boulder settle rule leaves its prerequisite group free to fall" {
 }
 
 test "interact requires an action that can run for the trigger" {
-    const world = @import("world.zig");
     var map = World{};
     defer map.deinit();
     const name = "approach";
@@ -1518,7 +1509,6 @@ test "interact requires an action that can run for the trigger" {
 }
 
 test "interaction opens a branch and ordered actions resume after dialogue and wait" {
-    const world = @import("world.zig");
     var map = try world.loadBundled(world.dialogue_fixture);
     defer map.deinit();
     const data = &map.script;
@@ -1546,7 +1536,6 @@ test "interaction opens a branch and ordered actions resume after dialogue and w
 }
 
 test "chest rules resume in priority order after a wake action" {
-    const world = @import("world.zig");
     var map = World{};
     defer map.deinit();
     const name = world.boundedName("chest");
@@ -1625,7 +1614,6 @@ test "a checkpoint resumes the next action of a one-shot script after its remain
 }
 
 test "equal priority triggers run in file order and observe earlier actions" {
-    const world = @import("world.zig");
     var map = World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("gate") });
@@ -1687,7 +1675,7 @@ test "scheduled conditions use current flags and dialogue progress" {
 test "higher-priority entry runs first and a repeat needs a fresh entry" {
     var map = World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = @import("world.zig").boundedName("gate") });
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("gate") });
     const first = try map.script.addLine(0);
     const second = try map.script.addLine(0);
     _ = try map.script.addTrigger();

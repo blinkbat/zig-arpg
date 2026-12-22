@@ -33,6 +33,7 @@ const first_brood: f32 = 10;
 const first_threads: f32 = 1.5;
 const rouse_flash_delay: f32 = 4;
 const rouse_dust_interval: f32 = 0.16;
+const flash_spark_interval: f32 = 0.085;
 const fury_pause: f32 = 0.7;
 const jab_chance: f32 = 0.4;
 const close_delay: f32 = 2;
@@ -87,6 +88,10 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
         const wait = f.wait(Move, move);
         wait.* = @max(wait.*, interrupted_wait * m.blow(move).cooldown);
     }
+    if (m.roused) {
+        m.roused = false;
+        open(f, m);
+    }
     if (m.brood_due) |*due| {
         countDown(due);
         if (due.* == 0) {
@@ -115,7 +120,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
             } else if (move == .stab and !aimed) effects.burst(.dust, m.mark, zero, 8, 0.7);
             if (move == .flash and f.timer == 0) m.lay = landing(f, m, prey.pos, area);
             if (move == .rouse and f.attackProgress() > 0.3 and @mod(f.timer, rouse_dust_interval) < tick) {
-                const rim = calc.offsetXZ(f.pos, calc.heading(random.float(f32) * std.math.tau, 0), lantern.hole_radius);
+                const rim = calc.offsetXZ(f.pos, calc.randomHeading(random), lantern.hole_radius);
                 effects.burst(.landing_dust, rim, zero, 4, 0.8);
             }
         },
@@ -159,7 +164,7 @@ pub fn step(f: *Foe, prey: Prey, peers: []const Foe, area: *arena.Arena, random:
         .flash => {
             out.flash = f.timer == 0;
             if (out.flash) m.can_chain_flash = true;
-            if (out.flash or (f.attackProgress() > 0.6 and @mod(f.timer, 0.085) < tick)) {
+            if (out.flash or (f.attackProgress() > 0.6 and @mod(f.timer, flash_spark_interval) < tick)) {
                 effects.burstAt(.spark, m.world(f, m.rig.lantern()), zero, if (out.flash) 40 else 3, 1.6);
             }
         },
@@ -188,9 +193,12 @@ fn hitFrom(f: *const Foe, prey: Prey) foe_ai.Hit {
 fn wake(f: *Foe, hero: V, area: *arena.Arena) void {
     const m = &f.lantern_motion.?;
     const distance = distXZ(f.pos, hero);
-    if (distance > foe_ai.leash_radius) return m.rest(f);
     if (f.hp == f.max_hp and (distance > wake_range or !seesHero(f, hero, area))) return;
     f.state = .chase;
+    open(f, m);
+}
+
+fn open(f: *Foe, m: *Lantern) void {
     f.outside_time = 0;
     m.pause = opening_pause;
     f.wait(Move, .flash).* = first_flash;

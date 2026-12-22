@@ -92,10 +92,6 @@ When extending [motion tags](GREAT_TWINNED_TOAD.md#code), check shader ranges as
 
 Mother Lantern's spit and mouth light use the same fitted mouth point as the model. [The release test](../src/mother_lantern_test.zig) checks all three neck lengths with a heavy head.
 
-## Where to apply this next
-
-The [Slime](../src/slime.zig) has a fixed glint quad and the [Golem](../src/golem.zig) a white iris fan. Try the Toad's continuous cornea across iris and pupil in [`litMaterial`](../src/hero_material.glsl). Turn light and camera independently. Preserve the Slime's tell and lid and the Golem's glow, wince and visibility in darkness.
-
 ## Review a change
 
 1. **Can you read the action from the worst angle?** Put the hero on all four sides at play zoom. Compare rest, load, commitment, contact and recovery in daylight and at night. Inspect the profile and close-up afterward. If the weapon disappears, move the pose out from behind the body before adding light.

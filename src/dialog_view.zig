@@ -13,7 +13,6 @@ const R = rl.Rectangle.init;
 const C = rl.Color.init;
 const V = rl.Vector2.init;
 
-const cream = C(241, 232, 210, 255);
 const gold = C(233, 199, 130, 255);
 const backing = C(29, 33, 30, 247);
 const body_size = 22;
@@ -45,7 +44,7 @@ pub fn wrap(font: rl.Font, value: []const u8, size: f32, width: f32, out: [][]co
         var space = pos;
         var advance: f32 = 0;
         while (end < value.len and value[end] != '\n') {
-            const next = end + (std.unicode.utf8ByteSequenceLength(value[end]) catch 1);
+            const next = end + @import("calc.zig").charLen(value[end]);
             if (next > value.len) break;
             const measured = if (scale) |factor| measured: {
                 const codepoint = std.unicode.utf8Decode(value[end..next]) catch unreachable;
@@ -176,7 +175,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
     const max_scroll = lines.len -| visible_rows;
     rt.scroll = @min(rt.scroll, max_scroll);
     for (lines[rt.scroll..][0..@min(lines.len - rt.scroll, visible_rows)], 0..) |row, i| {
-        hud.label(prose_font, hud.copyText(&buf, row), l.copy.x, l.body_y + @as(f32, @floatFromInt(i)) * line_height, body_size, 0, cream.fade(alpha));
+        hud.label(prose_font, hud.copyText(&buf, row), l.copy.x, l.body_y + @as(f32, @floatFromInt(i)) * line_height, body_size, 0, hud.ivory.fade(alpha));
     }
     const options = line.choices.items();
     for (0..@max(options.len, 1)) |i| {
@@ -186,7 +185,7 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
         const text = if (options.len == 0) (if (line.next == 0) "End" else "Continue") else if (options[i].text.items().len == 0) "Untitled choice" else options[i].text.items();
         const shown = hud.copyText(&buf, text);
         const size = fit(prose_font, shown, 20, box.width - 20);
-        hud.label(prose_font, shown, box.x + 10, box.y + (box.height - size) / 2, size, 0, (if (hit) gold else cream).fade(alpha));
+        hud.label(prose_font, shown, box.x + 10, box.y + (box.height - size) / 2, size, 0, (if (hit) gold else hud.ivory).fade(alpha));
     }
     var commands = hud.CommandRow{ .pad = pad };
     if (options.len > 1) commands.vertical("Move");
@@ -202,8 +201,8 @@ pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks
 }
 
 pub fn drawPortrait(image: rl.Texture2D, box: rl.Rectangle, alpha: f32) void {
-    rl.drawRectangleRec(hud.outset(box, 2), gold.fade(alpha));
     rl.drawTexturePro(image, render_target.flippedSource(image), box, V(0, 0), 0, rl.Color.white.fade(alpha));
+    hud.smallBorder(hud.outset(box, 2), rl.Color.white.fade(alpha));
 }
 
 test "dialogue wrap matches Raylib prefix width at a line break" {

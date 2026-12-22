@@ -86,14 +86,14 @@ fn guardOf(f: *const Foe, clock: f32) f32 {
         .windup => switch (Move.of(f)) {
             .push => 1,
             .cut => 1 - ease(f.attackProgress(), 0, 0.32),
-            else => 0,
+            .backhand, .smash => 0,
         },
         .recover => switch (Move.of(f)) {
             .push => 1,
             .backhand => ease(f.recoverProgress(), 0.61, 1),
-            else => 0,
+            .cut, .smash => 0,
         },
-        else => 0,
+        .returning, .stagger, .stunned, .crouch, .dash, .fallen => 0,
     };
 }
 
@@ -263,8 +263,7 @@ pub const Pose = struct {
     }
 
     fn local(p: Pose, at: V) V {
-        const delta = at.subtract(p.pos).scale(1.0 / scale);
-        return v(calc.dotXZ(delta, calc.rightXZ(p.face)), delta.y, calc.dotXZ(delta, p.face));
+        return @import("melee.zig").localPoint(p.pos, p.face, at).scale(1.0 / scale);
     }
 
     pub fn blade(p: Pose) [2]V {

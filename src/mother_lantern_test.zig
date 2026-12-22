@@ -671,6 +671,50 @@ test "she wakes by sight or pain, gives up past her leash and is whole again" {
     try std.testing.expectEqual(foe_model.FoeState.chase, f.state);
 }
 
+test "a stagger or stun out of rest still holds back her first flash and brood" {
+    var p: Pit = undefined;
+    try p.open(pit);
+    defer p.close();
+    const f = p.boss();
+    p.g.pos = p.at(0, lantern_ai.wake_range + 0.5);
+    f.staggerFromHit(f.max_hp / 2);
+    try std.testing.expectEqual(foe_model.FoeState.stagger, f.state);
+    for (0..ticksOf(4)) |_| {
+        if (f.state == .chase) break;
+        p.g.advanceFoe(f, p.area);
+    }
+    try std.testing.expectEqual(foe_model.FoeState.chase, f.state);
+    try std.testing.expect(f.wait(Move, .flash).* > lantern_ai.first_flash - 4);
+    try std.testing.expect(f.wait(Move, .brood).* > 0);
+
+    f.lantern_motion.?.rest(f);
+    f.daze(f.stunThreshold());
+    try std.testing.expectEqual(foe_model.FoeState.stunned, f.state);
+    for (0..ticksOf(20)) |_| {
+        if (f.state == .chase) break;
+        p.g.advanceFoe(f, p.area);
+    }
+    try std.testing.expectEqual(foe_model.FoeState.chase, f.state);
+    try std.testing.expect(f.wait(Move, .flash).* > 0);
+}
+
+test "a wound from beyond her leash wakes her and lasts until the grace runs out" {
+    var p: Pit = undefined;
+    try p.open(pit);
+    defer p.close();
+    const f = p.boss();
+    p.g.pos = p.at(0, foe_ai.leash_radius + 4);
+    p.g.advanceFoe(f, p.area);
+    f.wound(40);
+    const wounded = f.hp;
+    p.g.advanceFoe(f, p.area);
+    try std.testing.expectEqual(foe_model.FoeState.chase, f.state);
+    try std.testing.expectEqual(wounded, f.hp);
+    for (0..ticksOf(foe_ai.leash_grace) + 1) |_| p.g.advanceFoe(f, p.area);
+    try std.testing.expectEqual(foe_model.FoeState.idle, f.state);
+    try std.testing.expectEqual(f.max_hp, f.hp);
+}
+
 test "Mother Lantern takes eight heavy blows to stun and one more after each recovery" {
     var boss = Foe.spawn(.mother_lantern, game.zero);
     const heavy = hero_action.heavy_strike;

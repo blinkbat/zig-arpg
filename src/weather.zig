@@ -636,13 +636,13 @@ fn shower(w: Weather, s: Shower, strength: f32, eye: V, camera: rl.Camera3D, fla
     };
 }
 
-fn dodgeChannel(light: f32) u8 {
-    return calc.toByte(light / (1 - light));
+fn dodge(light: f32) f32 {
+    return light / (1 - light);
 }
 
 fn beamTint(light: f32, moon: bool) rl.Color {
-    if (moon) return .{ .r = calc.toByte(light * 0.44), .g = calc.toByte(light * 0.72), .b = calc.toByte(light), .a = 255 };
-    return .{ .r = dodgeChannel(light), .g = dodgeChannel(light * 0.82), .b = dodgeChannel(light * 0.58), .a = 255 };
+    if (moon) return calc.opaqueColor(v(light * 0.44, light * 0.72, light));
+    return calc.opaqueColor(v(dodge(light), dodge(light * 0.82), dodge(light * 0.58)));
 }
 
 const SunbeamSpell = struct { age: f32, opacity: f32, anchor: V, moon: bool = false };

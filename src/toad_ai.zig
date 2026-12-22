@@ -62,7 +62,7 @@ pub fn pursue(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects:
     }
     const target = area.pursuitTarget(f.pos, goal, false, &f.pursuit);
     const heading = calc.faceToward(f.pos, target, f.face);
-    f.face = calc.turnToward(f.face, heading, toad.Scuttle.turn_rate * tick);
+    f.turnTo(target, toad.Scuttle.turn_rate);
     if (f.stride == 0 and calc.dotXZ(f.face, heading) < 0.65) return;
     if (f.stride == 0 and f.state == .chase and f.front_time > 0 and f.ready(toad.Move, .slaps)) return;
     const gap = if (f.state == .returning) @as(f32, 0) else f.girth() + arena.actor_radius;
@@ -103,7 +103,7 @@ fn leap(f: *Foe, hero: V, before: f32, t: f32, area: *arena.Arena) void {
     ground.y -= toad.leapHeight(before) * size;
     if (before < toad.dive) {
         const second = f.toadMove() == .second_slam;
-        const commit: f32 = if (second) 0.78 else toad.commit;
+        const commit: f32 = if (second) toad.second_commit else toad.commit;
         if (before < commit and t >= commit) f.slam_target = hero;
         const target = f.slam_target orelse hero;
         const delta = calc.distXZ(ground, target);
@@ -111,7 +111,7 @@ fn leap(f: *Foe, hero: V, before: f32, t: f32, area: *arena.Arena) void {
         if (delta > 0.75) f.face = calc.turnToward(f.face, heading, turn_rate * tick);
         if (t > toad.launch) {
             const left = (toad.dive - @max(before, toad.launch)) * f.attack().tell;
-            const speed: f32 = if (second) 25 else 19;
+            const speed: f32 = if (second) toad.second_leap_speed else toad.leap_speed;
             const step = @min(speed * tick, delta * @min(1, 1.45 * tick / left));
             ground = area.moveWithRadius(ground, calc.offsetXZ(ground, heading, step), f.girth());
         }
@@ -169,10 +169,10 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
             var past = f.toadPose(false);
             const heading = calc.faceToward(f.pos, prey.pos, f.face);
             if (start < toad.snap) {
-                f.face = calc.turnToward(f.face, heading, turn_rate * tick);
+                f.turnTo(prey.pos, turn_rate);
                 if (f.lash_aim) |*aim| aim.distance = calc.distXZ(f.pos, prey.pos);
             } else if (wriggling and calc.dotXZ(f.face, heading) > 0.5) {
-                f.face = calc.turnToward(f.face, heading, 0.72 * tick);
+                f.turnTo(prey.pos, 0.72);
                 if (f.lash_aim) |*aim| {
                     const delta = calc.distXZ(f.pos, prey.pos) - aim.distance;
                     aim.distance += std.math.clamp(delta, -1.2 * tick, 1.2 * tick);
@@ -211,11 +211,11 @@ pub fn strike(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
         .flies => {
             const heading = calc.faceToward(f.pos, prey.pos, f.face);
             if (t < toad.Swarm.release) {
-                f.face = calc.turnToward(f.face, heading, turn_rate * tick);
+                f.turnTo(prey.pos, turn_rate);
                 return .{};
             }
             if (t < toad.Swarm.fade_start and calc.dotXZ(f.face, heading) > 0.3)
-                f.face = calc.turnToward(f.face, heading, toad.Swarm.turn_rate * tick);
+                f.turnTo(prey.pos, toad.Swarm.turn_rate);
             if (!prey.vulnerable or @floor(t * toad.Swarm.pulses) == @floor(before * toad.Swarm.pulses)) return .{};
             const delta = prey.pos.subtract(f.pos);
             const along = calc.dotXZ(delta, f.face);

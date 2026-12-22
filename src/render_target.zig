@@ -8,6 +8,7 @@ pub const color_buffer_bit: i32 = 0x4000;
 pub const glsl_version = "#version 330\n";
 pub const gl_callconv: std.builtin.CallingConvention = if (@import("builtin").os.tag == .windows) .winapi else .c;
 pub const luma_weights = [3]f32{ 0.299, 0.587, 0.114 };
+pub const rec709_weights = [3]f32{ 0.2126, 0.7152, 0.0722 };
 pub const luma_glsl = std.fmt.comptimePrint("float luma(vec3 c) {{ return dot(c, {s}); }}\n", .{glslVec(luma_weights)});
 
 pub const linear_depth_glsl = "float linearDepth(float d, float n, float f) { return n * f / (f - d * (f - n)); }\n";

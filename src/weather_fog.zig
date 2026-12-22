@@ -4,6 +4,7 @@ const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const render_target = @import("render_target.zig");
+const grove = @import("grove.zig");
 const vision = @import("vision.zig");
 
 const V = rl.Vector3;
@@ -116,7 +117,7 @@ fn drawBank(bank: Bank, view: View) void {
 fn drawField(camera: rl.Camera3D, time: f32, view: View) void {
     const center_x: i32 = @intFromFloat(@round(view.hero.x / spacing));
     const center_z: i32 = @intFromFloat(@round(view.hero.z / spacing));
-    const ortho = if (camera.projection == .orthographic) render_target.OrthoProjection.init(render_target.activeViewProjection()) else null;
+    const screen = grove.View.of(camera.projection == .orthographic, render_target.activeViewProjection());
     const span = 2 * tile_reach + 1;
     gl.rlBegin(gl.rl_triangles);
     defer gl.rlEnd();
@@ -129,7 +130,7 @@ fn drawField(camera: rl.Camera3D, time: f32, view: View) void {
         const radius = bank.width * bank_margin;
         if (@abs(bank.center.x) > view.ground.hx + radius or @abs(bank.center.z) > view.ground.hz + radius) continue;
         bank.center.y += surfaceY(view.ground, bank.center);
-        if (!render_target.OrthoProjection.seesSphere(if (ortho) |*projection| projection else null, bank.center, radius)) continue;
+        if (!screen.seesSphere(bank.center, radius)) continue;
         var layer = view;
         layer.strength *= bank.opacity;
         drawBank(bank, layer);

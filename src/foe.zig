@@ -236,8 +236,8 @@ const mold_fragments = 20;
 fn tuningOf(kind: FoeKind) Tuning {
     return switch (kind) {
         .skeleton_warrior => .{ .hp = 90, .speed = warrior.chase_speed, .cadence = warrior.cadence(warrior.chase_speed), .girth = arena.actor_radius * warrior.size, .fragments = 42, .ladders = true, .poise = 1.45, .wound_scale = 0, .leaps = true, .stride_by_travel = true, .pace_rate = 10, .blows = &warrior_blows.values },
-        .sporeling => .{ .hp = 30, .speed = sporeling.hop_reach / sporeling.hop_flight, .cadence = 1, .fragments = 15, .fluid = .ichor, .aggro = sporeling.aggro, .leaps = true, .hop_strides = true, .blows = &sporeling_blows.values },
-        .mimic => .{ .hp = 50, .speed = mimic.hop.reach / mimic.hop.flight, .cadence = 1, .girth = 0.43, .fragments = 30, .fluid = .ichor, .leaps = true, .hop_strides = true, .blows = &mimic_blows.values },
+        .sporeling => .{ .hp = 30, .speed = sporeling.stride.speed(), .cadence = 1, .fragments = 15, .fluid = .ichor, .aggro = sporeling.aggro, .leaps = true, .hop_strides = true, .blows = &sporeling_blows.values },
+        .mimic => .{ .hp = 50, .speed = mimic.hop.speed(), .cadence = 1, .girth = 0.43, .fragments = 30, .fluid = .ichor, .leaps = true, .hop_strides = true, .blows = &mimic_blows.values },
         .fire_imp => .{ .hp = 45, .speed = imp.speed, .cadence = imp.cadence, .fragments = 24, .aggro = imp.aggro, .leaps = true, .turn_rate = imp.turn_rate, .squares_up = true, .stride_by_travel = true, .blows = &imp_blows.values },
         .bloat => .{ .hp = 5, .speed = 1.55, .cadence = 5, .fragments = 25, .sac = true, .fluid = .ichor, .blows = &.{
             .{ .trigger = 1.2, .reach = 0, .tell = 0.65, .recover = 0, .lunge = 0, .damage = 0 },
@@ -453,6 +453,7 @@ pub const Lantern = struct {
     pause: f32 = 0,
     jolt: f32 = 0,
     fury: bool = false,
+    roused: bool = false,
     can_chain_flash: bool = false,
     toil: f32 = 0,
     close_time: f32 = 0,
@@ -653,6 +654,10 @@ pub const Contacts = struct {
         if (c.at < c.parts.len) return c.parts.constSlice()[c.at];
         return if (c.at < c.plain.len) .{ .pos = c.plain[c.at], .radius = c.radius } else null;
     }
+
+    pub fn rewind(c: *Contacts) void {
+        c.at = 0;
+    }
 };
 
 pub const Centipede = struct {
@@ -737,8 +742,12 @@ pub const Centipede = struct {
         f.face = c.lead.frame(&c.body).face;
     }
 
+    pub fn burrowAge(c: *const Centipede) f32 {
+        return @as(f32, @floatFromInt(c.burrow_ticks)) * tick;
+    }
+
     pub fn sink(c: *const Centipede) f32 {
-        return c.burrow.sink(@as(f32, @floatFromInt(c.burrow_ticks)) * tick);
+        return c.burrow.sink(c.burrowAge());
     }
 
     pub fn wantsToMend(c: *const Centipede, f: *const Foe) bool {
@@ -877,6 +886,7 @@ pub const Foe = struct {
     latch_yaw: f32 = 0,
     toad_scuttle: toad.Scuttle = .{},
     lash_aim: ?toad.Aim = null,
+    swarm_cut: ?toad.Swarm.Cut = null,
     slam_target: ?V = null,
     front_time: f32 = 0,
     double_slam: bool = false,
@@ -1020,6 +1030,10 @@ pub const Foe = struct {
         return clock + f.home.x * 0.79 + f.home.z * 1.23;
     }
 
+    pub fn lifeClock(f: Foe, clock: f32) f32 {
+        return f.idleClock(clock - (f.slain orelse 0));
+    }
+
     fn settledSlain(f: *const Foe, settle_time: f32) ?f32 {
         return if (f.slain) |age| @min(age, settle_time) else null;
     }
@@ -1063,10 +1077,16 @@ pub const Foe = struct {
 
     pub fn contactsNear(f: *const Foe, from: V, to: V, padding: f32) bool {
         const m = if (f.lantern_motion) |*motion| motion else {
-            if (f.centipede_motion != null) return true;
             const roundoff = 0.001;
             const radius = f.girth() + f.meleePadding() + padding + roundoff;
-            return arena.segmentNear(from, to, f.pos.x, f.pos.z, radius, radius);
+            const c = if (f.centipede_motion) |*c| c else return arena.segmentNear(from, to, f.pos.x, f.pos.z, radius, radius);
+            var lo = c.body[0];
+            var hi = lo;
+            for (c.body[1..]) |joint| {
+                lo = lo.min(joint);
+                hi = hi.max(joint);
+            }
+            return arena.segmentNear(from, to, (lo.x + hi.x) / 2, (lo.z + hi.z) / 2, (hi.x - lo.x) / 2 + radius, (hi.z - lo.z) / 2 + radius);
         };
         const span = Lantern.span + padding;
         if (arena.segmentNear(from, to, f.pos.x, f.pos.z, span, span)) return true;
@@ -1161,7 +1181,7 @@ pub const Foe = struct {
             .fate = f.fate,
             .fitting = f.fitting,
             .sink = if (emerge != null) corpse_sink else @max(f.sink(), corpse_sink),
-            .dig_time = if (motion != null and motion.?.burrow == .diving and f.slain == null) @as(f32, @floatFromInt(motion.?.burrow_ticks)) * tick else 0,
+            .dig_time = if (motion != null and motion.?.burrow == .diving and f.slain == null) motion.?.burrowAge() else 0,
             .split = f.slain != null,
             .emerge = emerge,
         };
@@ -1205,6 +1225,13 @@ pub const Foe = struct {
         return f.currentMove(toad.Move);
     }
 
+    pub fn ageSwarmCut(f: *Foe, dt: f32) void {
+        if (f.swarm_cut) |*cut| {
+            cut.age += dt;
+            if (cut.age >= toad.Swarm.vanish) f.swarm_cut = null;
+        }
+    }
+
     pub fn atHalfHealth(f: *const Foe) bool {
         return @as(u32, f.hp) * 2 <= f.max_hp;
     }
@@ -1216,7 +1243,7 @@ pub const Foe = struct {
         return switch (f.toadMove()) {
             .slam, .second_slam => f.attackProgress() > toad.launch,
             .topple => f.attackProgress() > toad.tip_back,
-            else => false,
+            .lash, .slaps, .flies => false,
         };
     }
 
@@ -1226,7 +1253,7 @@ pub const Foe = struct {
         if (f.kind != .great_twinned_toad or f.state != .recover) return false;
         return switch (f.toadMove()) {
             .slam, .second_slam, .topple => true,
-            else => false,
+            .lash, .slaps, .flies => false,
         };
     }
 
@@ -1376,9 +1403,15 @@ pub const Foe = struct {
 
     fn interrupt(f: *Foe, state: FoeState) void {
         if (f.kind == .great_twinned_toad) {
-            if (f.state == .windup) f.recharge[f.blow] = 0.5 * f.attack().cooldown;
+            if (f.state == .windup) {
+                f.recharge[f.blow] = 0.5 * f.attack().cooldown;
+                if (f.toadMove() == .flies) f.swarm_cut = .{ .t = f.attackProgress() };
+            }
             f.stride = 0;
         }
+        if (f.state == .idle) if (f.lantern_motion) |*m| {
+            m.roused = true;
+        };
         f.state = state;
         f.climb = null;
     }

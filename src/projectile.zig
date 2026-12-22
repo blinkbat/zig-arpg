@@ -22,6 +22,10 @@ pub const Flight = struct {
 
     const Step = struct { to: V, distance: f32, reach: f32 };
 
+    pub fn headingXZ(f: Flight) V {
+        return calc.dirXZ(V.init(0, 0, 0), f.dir);
+    }
+
     pub fn step(f: Flight, stride: f32, reach: f32) Step {
         const distance = @min(stride, reach - f.distance);
         return .{ .to = f.tip.add(f.dir.scale(distance)), .distance = distance, .reach = reach };
@@ -178,6 +182,15 @@ pub const Arrow = struct {
     shot: *const BowShot,
 
     pub const fade_time: f32 = 0.15;
+    pub const capacity = capacity: {
+        const hero_action = @import("hero_action.zig");
+        const quick = hero_action.quick_shot;
+        const charged = hero_action.charged_shot;
+        const reach_scale = (hero_action.Stats{ .modifiers = @import("progression.zig").maximum_bonuses.modifiers }).factor(.bow_reach);
+        const flight = @max(quick.reach / quick.speed, charged.reach / charged.speed) * reach_scale + fade_time;
+        const release = @min(quick.weight.time * quick.weight.contact, charged.weight.time * charged.weight.contact);
+        break :capacity @import("sim_time.zig").overlap(flight, release) + 1;
+    };
 
     pub fn opacity(a: Arrow) f32 {
         return a.flight.opacity(bow.arrow_length * 0.4, bow.arrow_length * 1.75, fade_time);

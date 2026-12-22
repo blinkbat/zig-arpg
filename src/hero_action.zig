@@ -27,6 +27,11 @@ pub const run_cost: f32 = 14;
 const stamina_regen: f32 = 42;
 const guard_regen: f32 = 10;
 
+pub fn percentFactor(percent: f32, reduces: bool) f32 {
+    const fraction = percent / 100;
+    return if (reduces) 1 - fraction else 1 + fraction;
+}
+
 pub const Stats = struct {
     const starting = 10;
 
@@ -53,8 +58,7 @@ pub const Stats = struct {
     }
 
     pub fn factor(s: Stats, effect: progression.Modifier) f32 {
-        const fraction = s.modifier(effect) / 100;
-        return if (effect.reduces()) 1 - fraction else 1 + fraction;
+        return percentFactor(s.modifier(effect), effect.reduces());
     }
 
     pub fn ailmentBuildup(s: Stats, effect: ?progression.Modifier, dose: f32) f32 {

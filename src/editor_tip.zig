@@ -11,12 +11,13 @@ const margin = 8;
 const pad = 10;
 const pitch = 23;
 const size = ui.Size.body;
+const message_capacity = 256;
 
 pub const Hover = struct {
     pointer: ?rl.Vector2 = null,
     placement: ?u32 = null,
     box: rl.Rectangle = undefined,
-    message: std.BoundedArray(u8, 256) = .{},
+    message: std.BoundedArray(u8, message_capacity) = .{},
 
     pub fn over(h: *const Hover, box: rl.Rectangle) bool {
         return rl.checkCollisionPointRec(h.pointer orelse return false, box);
@@ -54,7 +55,7 @@ pub const Tooltip = struct {
             t.elapsed += dt;
         }
         const step = dt / hud.ui_fade;
-        t.alpha = calc.approach(t.alpha, if (t.elapsed >= delay) 1 else 0, step, step);
+        t.alpha = calc.fadeToward(t.alpha, t.elapsed >= delay, step);
     }
 
     pub fn draw(t: *Tooltip, hover: *const Hover, view: hud.View, dt: f32) void {
@@ -62,7 +63,7 @@ pub const Tooltip = struct {
         if (t.alpha == 0) return;
         _ = view.enter();
         defer rl.endMode2D();
-        var rows: [1 + @import("world.zig").Loot.items.len][]const u8 = undefined;
+        var rows: [message_capacity][]const u8 = undefined;
         const lines = dialogue.wrap(art.data, t.target.message.constSlice(), size, 342, &rows);
         var buf: dialogue.TextBuffer = undefined;
         var width: f32 = 0;
@@ -121,7 +122,7 @@ test "editor tooltip waits on one control, fades both ways and forgets hidden ro
 }
 
 test "editor tooltip clears the source row and fits both editor scales at window edges" {
-    for ([_]rl.Vector2{ .init(760, 480), .init(1920, 1080) }) |pixels| {
+    for ([_]rl.Vector2{ @import("menu.zig").min_window, .init(1920, 1080) }) |pixels| {
         for ([_]hud.View{ ui.view(pixels), hud.View.fromPixels(pixels) }) |view| {
             for ([_]f32{ 0, view.w - 100 }) |x| for ([_]f32{ 0, view.h - 30 }) |y| {
                 const row = rl.Rectangle.init(x, y, 100, 30);

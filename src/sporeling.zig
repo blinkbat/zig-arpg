@@ -27,6 +27,7 @@ pub const gather: f32 = 0.62;
 pub const flight: f32 = 0.55;
 pub const apex: f32 = 1.7;
 pub const hop_apex: f32 = 0.42;
+pub const stride = ai.Hop{ .reach = hop_reach, .coil = coil, .flight = hop_flight, .apex = hop_apex, .duration = hop_time };
 pub const land: f32 = 0.16;
 pub const recovery = land + 0.95;
 pub const bonk_tell: f32 = 0.42;
@@ -108,7 +109,6 @@ fn hop(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
             if (close) return;
         }
     }
-    const stride = ai.Hop{ .reach = hop_reach, .coil = coil, .flight = hop_flight, .apex = hop_apex, .duration = hop_time };
     if (stride.advance(f, goal, area)) effects.burst(.dust, f.pos, f.face, 4, 0.32);
 }
 
@@ -163,7 +163,7 @@ pub const Pose = struct {
 
     pub fn of(f: *const Foe, time: f32) Pose {
         const age = f.slain orelse 0;
-        const clock = f.idleClock(time - age);
+        const clock = f.lifeClock(time);
         var p = Pose{ .pos = f.pos, .face = f.face, .clock = clock, .fitting = f.fitting, .lift = f.hop_height, .calm = 0 };
         switch (f.state) {
             .windup => if (!leaping(f)) {
@@ -300,8 +300,7 @@ pub fn dress(p: Pose, flash: bool, mesh: *paper.Mesh) void {
     const breath = @sin(p.clock * 1.9);
     const sy = p.squash + p.calm * 0.03 * breath;
     const angle = p.pitch + p.calm * 0.035 * @sin(p.clock * 0.7);
-    const root = model.frameOf(p.pos, p.face);
-    const base = model.Figure{ .map = .{ .frame = .{ .origin = root.origin, .x = root.x.scale(scale), .y = root.y.scale(scale), .z = root.z.scale(scale) }, .facet_contrast = 0.42 }, .mesh = mesh.start(), .flash = flash, .fitting = p.fitting };
+    const base = model.Figure{ .map = .{ .frame = model.frameOf(p.pos, p.face).scaled(scale), .facet_contrast = 0.42 }, .mesh = mesh.start(), .flash = flash, .fitting = p.fitting };
     var spine = pitchFrame(v(0, 0, 0), angle);
     const width = 0.94 / @sqrt(sy);
     spine.x = spine.x.scale(width);

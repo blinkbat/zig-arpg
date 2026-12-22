@@ -398,10 +398,10 @@ pub const SceneTone = struct {
     tint: rl.Color,
 
     pub fn init(fall: f32, blindness: f32) SceneTone {
-        const light = @import("calc.zig").toByte(1 - 0.30 * blindness);
+        const light = 1 - 0.30 * blindness;
         return .{
             .desaturation = @max(fall, 0.65 * blindness),
-            .tint = .{ .r = light, .g = light, .b = light, .a = 255 },
+            .tint = @import("calc.zig").opaqueColor(.init(light, light, light)),
         };
     }
 };

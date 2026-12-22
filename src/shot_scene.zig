@@ -171,6 +171,7 @@ pub fn infront(x: f32, z: f32) sim.V {
 pub fn sceneOn(renderer: *lighting.Renderer, map: *const world.World, area: *arena.Arena, reveal: bool) !sim.Game {
     try renderer.loadMap(map, area);
     var g = sim.Game.fresh(area);
+    g.weather = .forArea(area, weather_seed);
     g.clearFoes();
     if (reveal) g.vision.revealAll();
     return g;
@@ -207,20 +208,32 @@ pub fn drawSceneFrame(renderer: *lighting.Renderer, g: *const sim.Game, camera: 
 }
 
 pub fn captureScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena) !rl.Image {
-    return captureSceneAt(renderer, g, camera, vision.noon, looks, area);
+    return captureSceneAt(renderer, g, camera, vision.noon, 0, looks, area);
 }
 
-pub fn captureSceneAt(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, looks: Looks, area: *arena.Arena) !rl.Image {
+pub fn captureSceneAt(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, fx_time: f32, looks: Looks, area: *arena.Arena) !rl.Image {
     rl.beginDrawing();
     defer rl.endDrawing();
-    try drawScene(renderer, g, camera, phase, 0, looks, area);
+    try drawScene(renderer, g, camera, phase, fx_time, looks, area);
     return capture_image.readScreen();
 }
 
 pub fn saveScene(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, looks: Looks, area: *arena.Arena, name: []const u8) !void {
-    const frame = try captureScene(renderer, g, camera, looks, area);
+    try saveSceneAt(renderer, g, camera, vision.noon, 0, looks, area, name);
+}
+
+pub fn saveSceneAt(renderer: *lighting.Renderer, g: *const sim.Game, camera: rl.Camera3D, phase: f32, fx_time: f32, looks: Looks, area: *arena.Arena, name: []const u8) !void {
+    const frame = try captureSceneAt(renderer, g, camera, phase, fx_time, looks, area);
     defer rl.unloadImage(frame);
     try capture_image.saveImage(frame, name);
+}
+
+pub fn capturePoint(pos: sim.V, camera: rl.Camera3D) rl.Vector2 {
+    return rl.getWorldToScreenEx(pos, camera, rl.getRenderWidth(), rl.getRenderHeight());
+}
+
+pub fn colorAt(image: rl.Image, pixel: rl.Vector2) rl.Color {
+    return rl.getImageColor(image, @intFromFloat(pixel.x), @intFromFloat(pixel.y));
 }
 
 pub fn expectSameSize(a: rl.Image, b: rl.Image) error{CaptureSizeChanged}!void {

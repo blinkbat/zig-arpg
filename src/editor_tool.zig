@@ -255,10 +255,10 @@ const wheel_modes = std.EnumArray(Modifier, WheelMode).init(.{
 
 pub const wheel_hints = hints: {
     var rows: [1 + std.enums.values(Modifier).len]struct { field: Field, text: [:0]const u8 } = undefined;
-    rows[0] = .{ .field = wheel_turn.field, .text = Icon.wheel.text() ++ " " ++ wheel_turn.name };
+    rows[0] = .{ .field = wheel_turn.field, .text = controls.actionHint(Icon.wheel.text(), wheel_turn.name) };
     for (std.enums.values(Modifier), 1..) |m, i| {
         const mode = wheel_modes.get(m);
-        rows[i] = .{ .field = mode.field, .text = prompts.cap(@tagName(m)) ++ "+" ++ Icon.wheel.text() ++ " " ++ mode.name };
+        rows[i] = .{ .field = mode.field, .text = controls.actionHint(prompts.cap(@tagName(m)) ++ "+" ++ Icon.wheel.text(), mode.name) };
     }
     break :hints rows;
 };
@@ -274,17 +274,28 @@ pub fn wheelEdit(wheel: f32, shift: bool, alt: bool, ctrl: bool) Wheel {
 
 const Stamp = struct { x: f32, z: f32, brush: editor.Brush, armed: editor.Armed, erase: bool, floor: world.Floor };
 
+const GripDrag = struct {
+    from: world.area_map.Point,
+    grab: world.area_map.Point,
+    press: rl.Vector2,
+    moving: bool = false,
+
+    fn target(d: *GripDrag, mouse: rl.Vector2, cursor: ?V) ?world.area_map.Point {
+        if (draggedFrom(d.press, mouse)) d.moving = true;
+        if (!d.moving) return null;
+        const c = cursor orelse return null;
+        return .{ d.from[0] + (c.x - d.grab[0]), d.from[1] + (c.z - d.grab[1]) };
+    }
+};
+
 const BorderShape = struct {
     base: world.area_map.Set,
     shown: world.area_map.Set,
     cut: usize,
     index: usize,
-    from: world.area_map.Point,
-    grab: world.area_map.Point,
+    drag: GripDrag,
     attempted: ?world.area_map.Point = null,
-    press: rl.Vector2,
     changed: bool,
-    moving: bool = false,
     blocked: bool = false,
 
     pub fn at(s: *const BorderShape, floor: world.Floor) world.area_map.Point {
@@ -322,11 +333,9 @@ pub const Tool = struct {
     location_drag: ?struct {
         path: world.area_map.Path,
         grip: world.area_map.Grip,
-        grab: world.area_map.Point,
-        press: rl.Vector2,
+        drag: GripDrag,
         serial: u32,
         inserted: bool,
-        moving: bool = false,
         blocked: bool = false,
     } = null,
     border: BorderDraft = .begin,
@@ -562,8 +571,7 @@ pub const Tool = struct {
         } else if (in.pressed and !in.over_ui) {
             try t.endWheel(e);
             switch (e.armed) {
-                .kind => |kind| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, kind),
-                .favorite => |i| if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.favorites.items()[i].placement.kind),
+                .kind, .favorite => if (e.ghost != null and (try e.placeGhost()) == null) e.refuse(e.ghost_state, e.armedKind().?),
                 .ground, .cover, .shallows, .eraser => if (hit) |h| {
                     try e.beginStroke();
                     t.painting = true;
@@ -643,7 +651,7 @@ pub const Tool = struct {
             return e.say(crossing_location, .{});
         }
         if (remove) return e.endGesture();
-        t.location_drag = .{ .path = path, .grip = held, .grab = point, .press = in.mouse, .serial = e.openGesture().?, .inserted = grip.part == .line };
+        t.location_drag = .{ .path = path, .grip = held, .drag = .{ .from = held.at, .grab = point, .press = in.mouse }, .serial = e.openGesture().?, .inserted = grip.part == .line };
     }
 
     fn dragLocation(t: *Tool, e: *Editor, in: Input) !void {
@@ -653,18 +661,17 @@ pub const Tool = struct {
             t.location_drag = null;
             return;
         }
-        if (draggedFrom(d.press, in.mouse)) d.moving = true;
-        if (d.moving) if (t.cursor) |cursor| {
-            var at = world.area_map.Point{ d.grip.at[0] + (cursor.x - d.grab[0]), d.grip.at[1] + (cursor.z - d.grab[1]) };
+        if (d.drag.target(in.mouse, t.cursor)) |target| {
+            var at = target;
             if (!std.meta.eql(at, d.grip.at)) e.map.floor().clamp(&at[0], &at[1]);
             const old = &d.path.buffer[d.grip.index];
             if (!std.meta.eql(old.*, at)) {
                 old.* = at;
                 d.blocked = !e.reshapeLocation(&d.path);
             }
-        };
+        }
         if (!in.down) {
-            if (d.moving and !d.inserted and std.meta.eql(d.path.buffer[d.grip.index], d.grip.at))
+            if (d.drag.moving and !d.inserted and std.meta.eql(d.path.buffer[d.grip.index], d.grip.at))
                 try e.cancelGesture()
             else
                 try e.endGesture();
@@ -810,9 +817,7 @@ pub const Tool = struct {
             .shown = try base.clone(),
             .cut = grip.cut,
             .index = index,
-            .from = grip.at,
-            .grab = point,
-            .press = in.mouse,
+            .drag = .{ .from = grip.at, .grab = point, .press = in.mouse },
             .changed = added,
         } });
         t.border_grip = null;
@@ -820,9 +825,8 @@ pub const Tool = struct {
 
     fn dragShape(t: *Tool, e: *Editor, in: Input) !void {
         const shape = &t.border.shape;
-        if (draggedFrom(shape.press, in.mouse)) shape.moving = true;
-        if (shape.moving and (in.down or in.released)) if (t.cursor) |cursor| move: {
-            const to: world.area_map.Point = .{ shape.from[0] + cursor.x - shape.grab[0], shape.from[1] + cursor.z - shape.grab[1] };
+        const target = shape.drag.target(in.mouse, t.cursor);
+        if (in.down or in.released) if (target) |to| move: {
             if (shape.attempted) |last| if (std.meta.eql(last, to)) break :move;
             if (shape.base.reshape(e.map.floor(), shape.cut, .{ .move = .{ .index = shape.index, .to = to } })) |next| {
                 shape.shown.deinit();

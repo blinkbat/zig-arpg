@@ -294,7 +294,7 @@ test "horizontal and diagonal steps cross the coast snag without snapping to sho
 
 test "plank bridges carry footsteps between banks and leave the lower path open" {
     const world = @import("world.zig");
-    var map = try world.loadBundled(world.fixtureName("plank_bridges"));
+    var map = try world.loadBundled(world.plank_bridges_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -374,6 +374,24 @@ test "contact bounds reject distant foes and keep grazing melee hits at the full
         try std.testing.expect(foe.contactsNear(v(-2, 0, reach), v(2, 0, reach), melee.edge_slop));
         try std.testing.expect(!foe.contactsNear(v(reach + 1, 0, -2), v(reach + 1, 0, 2), melee.edge_slop));
     }
+}
+
+test "a centipede's contact bounds hold every joint and reject points past its body" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foe = Foe.spawn(.twinned_centipede, zero);
+    foe.initMotion(area);
+    foe.centipede_motion.?.enter(.surface);
+    var bodies = foe.contacts();
+    var far: f32 = 0;
+    while (bodies.next()) |body| {
+        const edge = body.pos.add(v(body.radius + melee.edge_slop, 0, 0));
+        try std.testing.expect(foe.contactsNear(edge, edge, melee.edge_slop));
+        far = @max(far, body.pos.x + body.radius);
+    }
+    try std.testing.expect(far > 0);
+    const distant = v(far + melee.edge_slop + 0.1, 0, 0);
+    try std.testing.expect(!foe.contactsNear(distant, distant, melee.edge_slop));
 }
 
 test "twinned centipede follows alternating bends and switches its leading head against a wall" {

@@ -453,7 +453,7 @@ pub fn appendFoeSwooshes(g: *const game.Game, visibility: *const [game.foe_slots
             .mother_lantern => mother_lantern.flash_tint,
             .great_twinned_toad => toad.swipe_tint,
             .fire_imp => imp.swipe_tint,
-            .mimic => 0xe96daf,
+            .mimic => mimic.swipe_tint,
             .skeleton_warrior, .pib, .golem, .twinned_centipede, .larva => trail_glint,
         };
         for (edges[0..count]) |*edge| appendTrail(edge, color, shown * opacity, forward, layers);
@@ -616,8 +616,8 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .toad_bleed = .{ .drop = .{ .pigment = 0x146255, .radius = 0.6, .streak = 0.03 } },
     .spark = .{ .drop = .{ .pigment = 0xffc563, .streak = 0.025 } },
     .shock = .{ .drop = .{ .pigment = 0xa9d4ff, .streak = 0.025 } },
-    .dust = .{ .drop = .{ .pigment = 0xb3a18c } },
-    .landing_dust = .{ .drop = .{ .pigment = 0xb3a18c, .fade = .brief } },
+    .dust = .{ .drop = .{ .pigment = dust_pigment } },
+    .landing_dust = .{ .drop = .{ .pigment = dust_pigment, .fade = .brief } },
     .ember = .{ .drop = .{ .pigment = 0xff8f3b } },
     .cinder = .cinder,
     .heal = .{ .drop = .{ .pigment = 0xb7e2a8 } },
@@ -1697,7 +1697,7 @@ const LastSpit = struct {
         for (0..count) |i| {
             const d = drop(origin, pose.face, pose.pos.y, t, i);
             if (d.opacity <= 0 or !reachesRegion(region, .{ .center = d.at, .radius = dropletReach(d.radius, d.velocity) })) continue;
-            const opacity = @min(shown, g.vision.renderOpacity(g.pos, d.at, actors.fade, area)) * d.opacity;
+            const opacity = actors.shownAt(shown, g, d.at, area) * d.opacity;
             if (opacity > 0) paintDroplet(d.at, d.radius, d.velocity, f(i), color.fade(opacity), forward);
         }
     }
@@ -1852,6 +1852,40 @@ test "Toad flies fade on death during both the inhale and the stream while the b
     }
 }
 
+test "Toad flies fade out when a stun cuts the stream" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.toad_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.revealAll();
+    const foe = &g.foes[0];
+    foe.* = .fromSpawn(area.spawns()[0]);
+    foe.windUpMove(toad.Move, .flies);
+    foe.setWindupProgress(0.5);
+    foe.daze(std.math.inf(f32));
+    try std.testing.expect(foe.state == .stunned);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), foe.swarm_cut.?.t, 0.001);
+    for ([_]f32{ 0, 0.5 * swarm_death_fade, swarm_death_fade }) |age| {
+        foe.swarm_cut = .{ .t = 0.5 };
+        foe.ageSwarmCut(age);
+        const actors = Actors.init(&g, area);
+        var effects: EffectLayers = undefined;
+        effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &actors.visibility, area, null, null, .{});
+        effects.prepareSwarms(&g, &actors, area, null);
+        if (age == swarm_death_fade) {
+            try std.testing.expect(foe.swarm_cut == null and effects.swarmOf(0) == null);
+            continue;
+        }
+        const swarm = effects.swarmOf(0).?;
+        var strongest: f32 = 0;
+        for (swarm.flies.constSlice()) |member| strongest = @max(strongest, member.fly.opacity);
+        try std.testing.expectApproxEqAbs(@as(f32, if (age == 0) 1 else 0.5), strongest, 0.001);
+    }
+}
+
 test "Toad idle flies drift slowly relative to the body and follow its movement" {
     const pose = toad.Pose{ .pos = game.zero, .face = v(0, 0, 1), .action = .{} };
     var moved = pose;
@@ -1920,7 +1954,7 @@ fn drawFlies(effects: *const EffectLayers, g: *const game.Game, actors: *const A
         for (0..Fly.hovering) |i| {
             const at = Fly.hover(&pose, i, g.time);
             if (!reachesRegion(region, .{ .center = at, .radius = 0.25 })) continue;
-            const opacity = 0.66 * @min(shown, g.vision.renderOpacity(g.pos, at, actors.fade, area));
+            const opacity = 0.66 * actors.shownAt(shown, g, at, area);
             if (opacity <= 0) continue;
             const fly = Fly{ .at = at, .phase = 11 * g.time + 2.3 * f(i), .size = 0.064 + 0.009 * f(i), .opacity = opacity, .tail = game.zero, .light = 0.46, .depth = 0 };
             fly.draw(facing(forward));
@@ -1944,25 +1978,31 @@ fn drawFlies(effects: *const EffectLayers, g: *const game.Game, actors: *const A
 }
 
 const swarm_reach = 0.62;
-const swarm_death_fade: f32 = 0.32;
+const swarm_death_fade: f32 = toad.Swarm.vanish;
 const SwarmFly = struct { fly: Fly, halo: ?f32 };
 const Swarm = struct { slot: usize, flies: std.BoundedArray(SwarmFly, Fly.waiting + Fly.flying) = .{} };
 
 fn swarming(g: *const game.Game, actors: *const Actors, slot: usize) bool {
     const foe = &g.foes[slot];
     if (foe.kind != .great_twinned_toad or actors.foes[slot] == null) return false;
-    return foe.state == .windup and foe.toadMove() == .flies and (foe.slain orelse 0) < swarm_death_fade;
+    if (foe.state == .windup and foe.toadMove() == .flies) return (foe.slain orelse 0) < swarm_death_fade;
+    return foe.swarm_cut != null;
+}
+
+fn swarmCut(foe: *const game.Foe) ?toad.Swarm.Cut {
+    return if (foe.state == .windup) null else foe.swarm_cut;
 }
 
 fn buildSwarm(g: *const game.Game, actors: *const Actors, slot: usize, area: *arena.Arena, forward: V, region: ?*const Region, out: *Swarm) void {
     const foe = &g.foes[slot];
     const shown = actors.visibility[slot];
     const pose = actors.foes[slot].?.pose.great_twinned_toad;
-    const t = foe.attackProgress();
+    const cut = swarmCut(foe);
+    const t = if (cut) |c| c.t else foe.attackProgress();
     const mouths = [2]V{ pose.fitPoint(pose.mouthPoint(true), 0), pose.fitPoint(pose.mouthPoint(false), 0) };
     const side = calc.rightXZ(foe.face);
     const cloud = toad.Swarm;
-    const age = foe.slain orelse 0;
+    const age = if (cut) |c| c.age else foe.slain orelse 0;
     const fade = 1 - calc.ease(age, 0, swarm_death_fade);
     const drift = age / cloud.duration;
     const warning = calc.window(t, 0.05, 0.135, cloud.release, cloud.release + 0.03);
@@ -1987,7 +2027,7 @@ fn buildSwarm(g: *const game.Game, actors: *const Actors, slot: usize, area: *ar
         else
             mouth.lerp(target, calc.ease(u, 0, 0.13));
         if (!reachesRegion(region, .{ .center = at, .radius = swarm_reach }) or !area.clearStrike(breath, at)) continue;
-        const opacity = alpha * fade * @min(shown, g.vision.renderOpacity(g.pos, at, actors.fade, area));
+        const opacity = alpha * fade * actors.shownAt(shown, g, at, area);
         if (opacity <= 0) continue;
         const light = calc.ease(at.y - pose.pos.y, 0.2, 2.1);
         const size = if (gathering) 0.095 + 0.04 * seed else Fly.bodySize(i);
@@ -2020,8 +2060,7 @@ fn drawCorruptors(g: *const game.Game, actors: *const Actors, visible: []const u
         for (0..@import("corruptor.zig").Ring.count) |i| {
             const puff = ring.puff(pose.pos, i);
             if (!reachesRegion(region, .{ .center = puff.at, .radius = 1.1 })) continue;
-            const sight = g.vision.renderOpacity(g.pos, puff.at, actors.fade, area);
-            const alpha = opacity * @min(shown, sight);
+            const alpha = opacity * actors.shownAt(shown, g, puff.at, area);
             if (alpha == 0) continue;
             const shades = [_]u24{ 0xaaba56, 0x8f9a49, 0xdce88a };
             const tint_gas = rgb(shades[i % shades.len]).fade(0.54 * alpha);
@@ -2049,7 +2088,7 @@ fn drawRegalHealing(g: *const game.Game, actors: *const Actors, visible: []const
             const mote = pose.healMote(i);
             const fringe = mote.opacity * pose.healMoteFringe(mote, frame.x);
             if (fringe == 0 or !reachesRegion(region, .{ .center = mote.pos, .radius = 2.2 * mote.span })) continue;
-            const sight = @min(shown, g.vision.renderOpacity(g.pos, mote.pos, actors.fade, area));
+            const sight = actors.shownAt(shown, g, mote.pos, area);
             const opacity = fringe * sight;
             if (opacity == 0) continue;
             const up = frame.y.scale(mote.span);
@@ -2061,6 +2100,7 @@ fn drawRegalHealing(g: *const game.Game, actors: *const Actors, visible: []const
 }
 
 pub const blood_color: u24 = 0xab3533;
+const dust_pigment: u24 = 0xb3a18c;
 
 const VisibleParticle = struct {
     index: usize,

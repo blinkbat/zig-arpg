@@ -561,7 +561,7 @@ const App = struct {
             view.script = s.script.open;
             if (s.script.open) view.modal = s.script.modal();
             view.playtest = s.playtest != null;
-            if (s.character) |*state| view.picker = play_view.MenuView.picking(state);
+            if (s.character) |*state| view.picker = state.picking();
         }
         return view;
     }

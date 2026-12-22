@@ -654,11 +654,11 @@ pub const Workspace = struct {
                 var row = hud.CommandRow{ .pad = p.pad };
                 row.bind(control.bindings.back, "Back");
                 if (!p.pad) {
-                    row.add(comptime ui.keyHint(.save, .title));
-                    row.add(comptime ui.keyHint(.playtest, .title));
+                    row.add(comptime ui.keyHint(.save));
+                    row.add(comptime ui.keyHint(.playtest));
                     if (p.editor) |e| {
-                        if (e.canUndo()) row.add(comptime ui.keyHint(.undo, .title));
-                        if (e.canRedo()) row.add(comptime ui.keyHint(.redo, .title));
+                        if (e.canUndo()) row.add(comptime ui.keyHint(.undo));
+                        if (e.canRedo()) row.add(comptime ui.keyHint(.redo));
                     }
                 }
                 row.draw(bottom, ui.muted);
@@ -1333,10 +1333,7 @@ const Pass = struct {
 
     fn clip(p: *Pass, box: rl.Rectangle) void {
         p.clip_box = box;
-        if (p.font != null) {
-            const k = p.view.scale;
-            rl.beginScissorMode(@intFromFloat(box.x * k), @intFromFloat(box.y * k), @intFromFloat(box.width * k), @intFromFloat(box.height * k));
-        }
+        if (p.font != null) p.view.beginScissor(box);
     }
 
     fn unclip(p: *Pass) void {
@@ -1471,7 +1468,7 @@ const Edit = struct {
 
     fn next(e: *const Edit) usize {
         if (e.cursor == e.bytes.len) return e.cursor;
-        return @min(e.bytes.len, e.cursor + (std.unicode.utf8ByteSequenceLength(e.bytes.buffer[e.cursor]) catch 1));
+        return @min(e.bytes.len, e.cursor + @import("calc.zig").charLen(e.bytes.buffer[e.cursor]));
     }
 
     fn remove(e: *Edit, from: usize, to: usize) void {
@@ -1630,8 +1627,8 @@ const Edit = struct {
         const field = modalRow(panel, 63, if (long) 246 else 42);
         e.paintInput(p, field, Size.input);
         const footer = modalRow(panel, panel.height - 54, row_height);
-        const apply = comptime editor_input.Chord.hint(.{ .key = .enter }) ++ " Apply";
-        const long_apply = comptime editor_input.Chord.hint(.{ .key = .enter }) ++ " New line    " ++ editor_input.Chord.hint(.{ .key = .enter, .ctrl = true }) ++ " Apply";
+        const enter = comptime editor_input.Chord.hint(.{ .key = .enter });
+        const ctrl_enter = comptime editor_input.Chord.hint(.{ .key = .enter, .ctrl = true });
         const valid_text = e.valid();
         if (e.bytes.len == e.limit() and !isBackground(e.field)) {
             p.text("Text limit reached", R(field.x, field.y + field.height + 5, field.width, 20), Size.caption, ui.warn);
@@ -1640,7 +1637,10 @@ const Edit = struct {
         if (p.font != null) {
             var row = hud.CommandRow{ .pad = p.pad };
             row.bind(control.bindings.back, "Cancel");
-            if (valid_text and !p.pad) row.add(if (long) long_apply else apply);
+            if (valid_text and !p.pad) {
+                if (long) row.action(enter, "New line");
+                row.action(if (long) ctrl_enter else enter, "Apply");
+            }
             row.draw(cell(footer, 2, 0), ui.muted);
         }
         p.button(cell(footer, 4, 2), "Cancel", .dismiss, false);

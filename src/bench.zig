@@ -253,15 +253,17 @@ const label = "{s:<28}";
 const Tally = struct {
     total: u64 = 0,
     worst: u64 = 0,
+    samples: usize = 0,
 
     fn add(t: *Tally, frame: usize, ns: u64) void {
         if (frame < bench_warmup) return;
         t.total += ns;
         t.worst = @max(t.worst, ns);
+        t.samples += 1;
     }
 
     fn mean(t: Tally) f64 {
-        return frame_watch.nanosToMs(t.total) / bench_frames;
+        return frame_watch.nanosToMs(t.total) / @as(f64, @floatFromInt(@max(1, t.samples)));
     }
 };
 

@@ -517,7 +517,7 @@ fn boxCorners(box: arena.Block) [4]@import("raylib").Vector2 {
 // The leash bounds each hop to one radius and the full route to four.
 const hop_reach = foe_ai.leash_radius;
 const path_reach = 4 * foe_ai.leash_radius;
-const hop_cells: usize = @as(usize, @intFromFloat(@ceil(world.max_floor / hop_reach))) + 2;
+const hop_cells = terrain.cellsAcrossFloor(hop_reach);
 const HopGrid = terrain.CenteredGrid(hop_cells, hop_reach);
 
 pub const Routes = struct {

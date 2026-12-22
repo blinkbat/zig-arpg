@@ -274,7 +274,6 @@ pub fn drawGem(pose: *const Pose, glow: f32, opacity: f32, eye: V, body: wardrob
     rl.gl.rlSetCullFace(@intFromEnum(rl.gl.rlCullMode.rl_cull_face_back));
     rl.gl.rlEnableBackfaceCulling();
     paper.translucent(drawFacets, .{ &gem, &growth, lit, opacity, eye, .near, body });
-    rl.gl.rlDisableBackfaceCulling();
 }
 
 pub fn drawMotes(pose: *const Pose, time: f32, glow: f32, opacity: f32, look: wardrobe.ColorLook) void {

@@ -559,6 +559,7 @@ float ofKind(vec2 tuning, bool murk) {
     return murk ? tuning.y : tuning.x;
 }
 const vec3 murkScum = vec3(0.70, 0.75, 0.43);
+const vec3 murkMud = vec3(0.22, 0.29, 0.17);
 
 vec3 lavaColor(vec2 p, float bank, float thickness, float footprint) {
     vec2 drift = vec2(0.017, -0.012) * time;
@@ -602,7 +603,7 @@ vec3 spillColor(vec3 bank, vec2 outside, bool muddy) {
     float churn = 1.0 - smoothstep(0.01, 0.05 + 0.19 * run, position.y - foot);
     float crest = 1.0 - smoothstep(0.0, 0.06 + 0.10 * phase, fall);
     float bubbles = smoothstep(0.57, 0.86, run);
-    vec3 body = muddy ? mix(vec3(0.22, 0.29, 0.17), vec3(0.39, 0.48, 0.25), lane)
+    vec3 body = muddy ? mix(murkMud, vec3(0.39, 0.48, 0.25), lane)
                       : mix(deepWater, shallowWater, 0.14 + 0.45 * lane + 0.41 * run);
     vec3 sheet = mix(bank, body, muddy ? 0.70 : 0.58);
     vec3 froth = muddy ? murkScum : mix(foamColor, vec3(0.73, 0.84, 0.83), 0.68);
@@ -700,7 +701,7 @@ vec3 wakeRipples(vec3 p, float footprint) {
         float offset = distance - front;
         float strength = detail[wake_strength % 4];
         float footstep = detail[wake_footstep % 4];
-        slope += d / max(distance, 0.0001) * (ringProfile(offset) * strength * mix(1.0, footstepSlope, footstep));
+        slope += ringSlope(d, front, strength * mix(1.0, footstepSlope, footstep));
         if (footstep > 0.0) {
             float ridge = 1.0 - smoothstep(0.01, footstepWidth + 0.3 * footprint, abs(offset));
             crest = max(crest, strength * ridge);
@@ -1303,7 +1304,7 @@ void shade() {
         if (murkwater) {
             float sediment = 0.74 * smoothNoise(p * 1.3) + 0.26 * smoothNoise(p * 4.8);
             float bank = 1.0 - smoothstep(0.025, 0.34, shore);
-            base = mix(vec3(0.22, 0.29, 0.17), vec3(0.37, 0.45, 0.24), 0.68 * sediment + 0.32 * bank) * mix(1.0, 0.74, murkiness);
+            base = mix(murkMud, vec3(0.37, 0.45, 0.24), 0.68 * sediment + 0.32 * bank) * mix(1.0, 0.74, murkiness);
         } else {
             float body = 1.0 - exp(-thickness * waterAbsorption);
             base = mix(shallowWater, deepWater, body * mix(0.62, 1.0, margin));

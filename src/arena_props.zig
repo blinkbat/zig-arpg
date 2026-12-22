@@ -108,8 +108,8 @@ pub const Gate = struct {
         const warm_time: f32 = 0.35;
 
         pub fn advance(m: *Mist, dt: f32) void {
-            m.opacity = calc.approach(m.opacity, if (m.cleared) 0 else 1, dt / clear_time, dt / clear_time);
-            m.warmth = calc.approach(m.warmth, if (m.locked) 1 else 0, dt / warm_time, dt / warm_time);
+            m.opacity = calc.fadeToward(m.opacity, !m.cleared, dt / clear_time);
+            m.warmth = calc.fadeToward(m.warmth, m.locked, dt / warm_time);
         }
     };
 

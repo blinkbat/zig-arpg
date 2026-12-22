@@ -853,8 +853,6 @@ fn face(p: Paper, glare: bool) void {
     const iris = eye.iris;
     const ring = eye.rim();
     flat.banded(wardrobe.eye_glow_band).fan(along(iris, normal, 0.006), &ring, if (glare) tell_glow else pupil);
-    const shine = paper.section(6, along(along(along(iris, normal, 0.01), across, 0.02), up, 0.025), across, up, 0.016, 0.016);
-    flat.fan(along(along(along(iris, normal, 0.012), across, 0.02), up, 0.025), &shine, 0xffffff);
     const lid = paper.lid(eye_sides, along(center, normal, 0.016), across, up, eye_width, eye_depth, p.map.pose.wince);
     flat.fan(lid.center, &lid.edge, mud_light);
 }

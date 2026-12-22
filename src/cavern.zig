@@ -116,8 +116,7 @@ const Node = struct {
         const rng = prng.random();
         const width = n.drop * between(rng, 0.18, 0.36);
         vault.tooth(n.at, n.drop, width, rng);
-        const angle = between(rng, 0, std.math.tau);
-        const axis = v(@cos(angle), 0, @sin(angle)).scale(width * 0.77);
+        const axis = calc.randomHeading(rng).scale(width * 0.77);
         for ([_]f32{ -1, 1 }) |side| {
             if (rng.boolean()) vault.tooth(n.at.add(axis.scale(side)), n.drop * between(rng, 0.4, 0.84), width * 0.56, rng);
         }

@@ -12,6 +12,27 @@ pub fn charStart(bytes: []const u8, i: usize) usize {
     return at;
 }
 
+pub fn fadeToward(value: f32, on: bool, step: f32) f32 {
+    return approach(value, if (on) 1 else 0, step, step);
+}
+
+pub fn charLen(first: u8) usize {
+    return std.unicode.utf8ByteSequenceLength(first) catch 1;
+}
+
+pub fn wholeCharsLen(bytes: []const u8) usize {
+    if (bytes.len == 0) return 0;
+    const last = charStart(bytes, bytes.len - 1);
+    return if (last + charLen(bytes[last]) > bytes.len) last else bytes.len;
+}
+
+test "a cut buffer keeps only whole characters" {
+    try std.testing.expectEqual(@as(usize, 2), wholeCharsLen("ab\xc3"));
+    try std.testing.expectEqual(@as(usize, 1), wholeCharsLen("a\xe2\x82"));
+    try std.testing.expectEqual(@as(usize, 3), wholeCharsLen("a\xc3\xa9"));
+    try std.testing.expectEqual(@as(usize, 0), wholeCharsLen(""));
+}
+
 pub fn sameItems(comptime T: type, a: []const T, b: []const T) bool {
     if (a.len != b.len) return false;
     for (a, b) |*x, *y| if (!std.meta.eql(x.*, y.*)) return false;
@@ -139,6 +160,10 @@ pub fn rightXZ(d: V) V {
 
 pub fn heading(yaw: f32, pitch: f32) V {
     return frame(yaw, pitch).forward;
+}
+
+pub fn randomHeading(r: std.Random) V {
+    return heading(r.float(f32) * std.math.tau, 0);
 }
 
 pub fn yawOf(d: V) f32 {

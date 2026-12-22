@@ -387,7 +387,7 @@ pub const View = struct {
 
     fn sync(view: *View, e: *editor.Editor, renderer: *lighting.Renderer, area: *arena.Arena) !void {
         if (e.map_serial != view.map_serial) try view.rebuildMap(e, renderer, area);
-        area.loaded_layout.skybox = e.map.skybox;
+        area.setSkybox(e.map.skybox);
         var it = e.changes.iterator();
         var shadows_moved = e.floor_changed;
         var went_live = false;
@@ -927,7 +927,7 @@ test "bridge colors refresh live spans and only geometry edits restage collision
     defer area.destroy();
     var e = editor.Editor{};
     defer e.deinit();
-    const fixture = world.fixtureName("plank_bridges");
+    const fixture = world.plank_bridges_fixture;
     e.reset(try world.loadBundled(fixture), fixture);
     var renderer = testRenderer(try grove.Mesh.snapshot(&e.map, .{}, area.cuts()));
     defer renderer.grove.deinit();

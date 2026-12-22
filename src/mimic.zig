@@ -38,6 +38,7 @@ pub const Move = enum {
 pub const hop = ai.Hop{ .reach = 1.65, .coil = 0.125, .flight = 0.215, .apex = 0.24, .duration = 0.41 };
 pub const commit = 0.68;
 pub const corpse_hold = 0.95;
+pub const swipe_tint: u24 = 0xe96daf;
 pub const lash_length = 3.25;
 pub const grab_length = 1.52;
 pub const bite_length = 0.91;
@@ -72,7 +73,7 @@ pub const Squeeze = struct {
 
 pub fn close(f: *Foe) void {
     f.stride = 0;
-    f.hop_height = @max(0, f.hop_height - 4 * tick);
+    @import("sim_time.zig").countDownBy(&f.hop_height, 4);
     f.velocity = v(0, 0, 0);
     f.return_left = @min(close_time, f.return_left) - tick;
     if (f.return_left > 0) return;
@@ -223,12 +224,12 @@ pub const Pose = struct {
             .fitting = f.fitting,
             .seed = f.mimic_seed,
             .scale = size(f),
-            .clock = f.idleClock(time - age),
+            .clock = f.lifeClock(time),
             .air = f.hop_height / hop.apex,
         };
         if (f.disguised()) {
-            const cycle = @mod(p.clock + @as(f32, @floatFromInt(p.seed % 137)) * 0.1, 13.7);
-            p.peek = calc.window(cycle, 7.9, 8.18, 8.79, 8.91);
+            const cycle = @mod(p.clock + @as(f32, @floatFromInt(p.seed % 137)) * 0.1, 5);
+            p.peek = calc.window(cycle, 2.9, 3.18, 3.79, 3.91);
             p.clock = 0;
             p.unfurl = 0;
             p.reveal = 0;
@@ -302,10 +303,7 @@ pub const Pose = struct {
     }
 
     fn frame(p: Pose) paper.Frame {
-        var f = model.frameOf(p.pos, p.face);
-        f.x = f.x.scale(p.scale);
-        f.y = f.y.scale(p.scale);
-        f.z = f.z.scale(p.scale);
+        var f = model.frameOf(p.pos, p.face).scaled(p.scale);
         if (p.pitch != 0) {
             const pivot = v(0, 0, std.math.sign(p.pitch) * d);
             var tilt = paper.Frame.turned(v(0, 0, 0), 0, -p.pitch, 0);
@@ -758,7 +756,8 @@ test "a peeking mimic keeps its disguise and only exposes the eyes" {
     }
     try std.testing.expect(eyes > 0 and f.disguised() and f.marksShown() == 0);
     try std.testing.expectEqual(Pose.of(&f, 0), Pose.of(&f, 9));
-    f.mimic_seed = 45;
+    try std.testing.expectEqual(Pose.of(&f, 3.4), Pose.of(&f, 8.4));
+    f.mimic_seed = 20;
     try std.testing.expectEqual(0, Pose.of(&f, 8.4).peek);
 }
 

@@ -124,6 +124,14 @@ pub const Feedback = enum {
             .none, .hit, .heavy_hit, .block, .hurt => null,
         };
     }
+
+    pub fn priority(f: Feedback) u8 {
+        return switch (f) {
+            .break_guard => 2,
+            .parry => 1,
+            .none, .hit, .heavy_hit, .block, .hurt => 0,
+        };
+    }
 };
 
 pub const level_reach: f32 = 0.9;

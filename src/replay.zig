@@ -280,8 +280,7 @@ const Player = struct {
 
     fn direction(p: *Player, idle: f32) sim.V {
         if (p.random.float(f32) < idle) return sim.zero;
-        const angle = p.random.float(f32) * std.math.tau;
-        return sim.v(@cos(angle), 0, @sin(angle));
+        return calc.randomHeading(p.random);
     }
 };
 

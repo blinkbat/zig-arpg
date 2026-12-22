@@ -505,7 +505,7 @@ pub const Pose = struct {
 test "plank bridge picking, sway and headroom follow the deck across both pitches" {
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
-    var map = try world.loadBundled(world.fixtureName("plank_bridges"));
+    var map = try world.loadBundled(world.plank_bridges_fixture);
     defer map.deinit();
     ground.buildSurface(&map);
     for ([_]f32{ 90, 270, 96 }) |yaw| for ([_]world.Kind{ .rope_bridge, .wood_bridge }) |kind| {

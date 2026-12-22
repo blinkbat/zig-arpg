@@ -732,7 +732,7 @@ pub const State = struct {
         const compact = s.screen == .filters;
         const size = if (compact) @min(21, row.height) else @as(f32, 28);
         const center = row.x + (if (compact) @as(f32, 11) else 3);
-        const dest = rl.Rectangle.init((center - size / 2) * view.scale, (row.y + (row.height - size) / 2) * view.scale, size * view.scale, size * view.scale);
+        const dest = view.toPixels(.init(center - size / 2, row.y + (row.height - size) / 2, size, size));
         try @import("menu_ring.zig").draw(icon, &s.filter, dest, seconds);
     }
 
@@ -745,7 +745,7 @@ pub const State = struct {
         const size = 64;
         const height = size + 2 * pad;
         const width = hud.width(font, name, size, 0) + 2 * pad;
-        const dest = rl.Rectangle.init((box.x + Layout.inset - pad) * view.scale, (box.y + 7 - pad) * view.scale, width * view.scale, height * view.scale);
+        const dest = view.toPixels(.init(box.x + Layout.inset - pad, box.y + 7 - pad, width, height));
         try layer.prepareGraphic(&s.filter, dest);
         if (layer.title_font != font.texture.id) {
             layer.begin(.blank);

@@ -547,6 +547,10 @@ fn fractionsIn(entries: anytype, comptime field: []const u8) bool {
     return true;
 }
 
+fn fieldName(comptime T: type, comptime field: std.meta.FieldEnum(T)) []const u8 {
+    return @tagName(field);
+}
+
 fn parseCheckpoint(bytes: []const u8) !std.json.Parsed(Checkpoint) {
     return std.json.parseFromSlice(Checkpoint, world.gpa, bytes, .{}) catch |err| switch (err) {
         error.UnknownField, error.InvalidEnumTag => {
@@ -562,12 +566,12 @@ fn parseCheckpoint(bytes: []const u8) !std.json.Parsed(Checkpoint) {
                     const after = std.mem.trimLeft(u8, bytes[scanner.cursor..], " \t\n\r");
                     const key = after.len > 0 and after[0] == ':';
                     if (key) {
-                        loot_value = std.mem.eql(u8, tag, "item") or std.mem.eql(u8, tag, "pickup_items");
+                        loot_value = std.mem.eql(u8, tag, fieldName(Chest, .item)) or std.mem.eql(u8, tag, fieldName(Checkpoint, .pickup_items));
                     } else if (!loot_value) continue;
                     const replacement: []const u8 = if (key and std.mem.eql(u8, tag, "souls"))
-                        "fragments"
+                        fieldName(SavedBud, .fragments)
                     else if (key and std.mem.eql(u8, tag, "soul_bud"))
-                        "crystalline_bud"
+                        fieldName(Checkpoint, .crystalline_bud)
                     else
                         world.migratedLootTag(tag) orelse continue;
                     const end = scanner.cursor - 1;
@@ -627,7 +631,7 @@ fn decode(bytes: []const u8) !Checkpoint {
 }
 
 pub fn load(slot: Slot) !Checkpoint {
-    var dir = try world.storeDir(null, "", false);
+    var dir = try world.storeRoot(null, false);
     defer dir.close();
     return read(dir, slot);
 }
@@ -645,7 +649,7 @@ pub const MapRename = struct {
         const root = if (@import("builtin").is_test) store.root orelse return error.MissingTestDirectory else null;
         var rename = MapRename{};
         errdefer rename.deinit();
-        rename.dir = world.storeDir(root, ".", false) catch |err| switch (err) {
+        rename.dir = world.storeRoot(root, false) catch |err| switch (err) {
             error.FileNotFound => return rename,
             else => return err,
         };
@@ -686,7 +690,7 @@ pub const ActiveSlot = struct {
     publication: world.Publication,
 
     pub fn save(active: *ActiveSlot, state: *const Checkpoint) !void {
-        var dir = try world.storeDir(null, "", true);
+        var dir = try world.storeRoot(null, true);
         defer dir.close();
         try active.saveTo(dir, state);
     }

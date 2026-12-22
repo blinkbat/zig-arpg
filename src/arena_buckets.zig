@@ -3,7 +3,7 @@ const world = @import("world.zig");
 const terrain = @import("terrain.zig");
 
 pub const cell: f32 = 4;
-const side: usize = @as(usize, @intFromFloat(@ceil(world.max_floor / cell))) + 2;
+const side = terrain.cellsAcrossFloor(cell);
 const lattice = terrain.CenteredGrid(side, cell);
 
 pub const Rect = terrain.Rect;

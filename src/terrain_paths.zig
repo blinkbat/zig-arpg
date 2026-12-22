@@ -377,7 +377,7 @@ pub const Regions = struct {
     // Iterative Tarjan SCC. Each spare unit funds one cell's moves.
     pub fn advance(r: *Regions, g: *const Ground, spare: ?*usize) error{OutOfMemory}!bool {
         const w = if (r.walk) |*w| w else return true;
-        if (w.roots == null) w.roots = terrain.Window.floor(g.hx, g.hz).cells();
+        if (w.roots == null) w.roots = g.floorWindow().cells();
         const roots = &w.roots.?;
         const span = grid_moves + if (r.ladders) g.ladders.len else 0;
         while (true) {

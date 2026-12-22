@@ -844,8 +844,24 @@ fn extraButton(view: hud.View, i: usize, count: usize) rl.Rectangle {
     return ui.stack(ui.inspectorRow(view, gaugeRow(view, count).y + 6, ui.button_height), 40, i);
 }
 
-fn lightPreviewButton(view: hud.View, count: usize, night: bool) rl.Rectangle {
-    return ui.cell(extraButton(view, 0, count), 5, 2, @intFromBool(night));
+fn lightPreviewRow(view: hud.View, count: usize) rl.Rectangle {
+    return extraButton(view, 0, count);
+}
+
+fn dayNightButton(row: rl.Rectangle, night: bool) rl.Rectangle {
+    return ui.cell(row, 5, 2, @intFromBool(night));
+}
+
+fn pickDayNight(row: rl.Rectangle, mouse: rl.Vector2, night: *bool) bool {
+    for ([_]bool{ false, true }) |choice| if (rl.checkCollisionPointRec(mouse, dayNightButton(row, choice))) {
+        night.* = choice;
+        return true;
+    };
+    return false;
+}
+
+fn drawDayNight(font: rl.Font, row: rl.Rectangle, night: bool) void {
+    for ([_]bool{ false, true }) |choice| ui.toggleButton(font, dayNightButton(row, choice), if (choice) "View night" else "View day", night == choice, Size.small);
 }
 
 const SkyButton = enum {
@@ -866,11 +882,11 @@ const SkyButton = enum {
     }
 };
 
-fn skyPreviewButton(view: hud.View, count: usize, night: bool) rl.Rectangle {
+fn skyPreviewRow(view: hud.View, count: usize) rl.Rectangle {
     const buttons = std.enums.values(SkyButton);
     var row = buttons[buttons.len - 1].box(view, count);
     row.y += row.height + 8;
-    return ui.cell(row, 5, 2, @intFromBool(night));
+    return row;
 }
 
 fn lightTintTrack(track: rl.Rectangle, t: f32) void {
@@ -1933,10 +1949,7 @@ pub const Panel = struct {
                 return .none;
             }
             if (!e.map.skybox.covered(e.map.climate == .cave)) {
-                for ([_]bool{ false, true }) |night| if (rl.checkCollisionPointRec(mouse, skyPreviewButton(view, fields.len, night))) {
-                    e.sky_preview_night = night;
-                    return .none;
-                };
+                if (pickDayNight(skyPreviewRow(view, fields.len), mouse, &e.sky_preview_night)) return .none;
             }
         }
         if (e.lead() == null and e.armed.brushes()) {
@@ -1991,10 +2004,7 @@ pub const Panel = struct {
         };
         const kind = e.leadKind() orelse return .none;
         if (kind == .location) {
-            for ([_]bool{ false, true }) |night| if (rl.checkCollisionPointRec(mouse, lightPreviewButton(view, fields.len, night))) {
-                e.preview_night = night;
-                return .none;
-            };
+            if (pickDayNight(lightPreviewRow(view, fields.len), mouse, &e.preview_night)) return .none;
         }
         const first = detailRow(view, 0, fields.len, extras.len);
         switch (DetailRows.of(kind)) {
@@ -2329,10 +2339,10 @@ pub const Panel = struct {
                 if (choice == .reset) hover.offer(box, "Restore Auto and all default colors and settings for this skybox.");
             }
             if (!sky.covered(e.map.climate == .cave)) {
-                for ([_]bool{ false, true }) |night| ui.toggleButton(font, skyPreviewButton(view, fields.len, night), if (night) "View night" else "View day", e.sky_preview_night == night, Size.small);
+                drawDayNight(font, skyPreviewRow(view, fields.len), e.sky_preview_night);
             }
             if (sky_preview) |tex| {
-                const toggle = skyPreviewButton(view, fields.len, false);
+                const toggle = skyPreviewRow(view, fields.len);
                 const src = render_target.flippedSource(tex);
                 const dest = ui.inspectorRow(view, toggle.y + toggle.height + 14, ui.inspector_w * -src.height / src.width);
                 rl.drawTexturePro(tex, src, dest, .zero(), 0, .white);
@@ -2372,9 +2382,9 @@ pub const Panel = struct {
         }
         const at = e.firstPlacement() orelse return;
         if (at.kind == .location) {
-            for ([_]bool{ false, true }) |night| hover.offer(lightPreviewButton(view, fields.len, night), "Preview lighting only. Weather and the playtest clock stay unchanged.");
-            ui.toggleButton(font, lightPreviewButton(view, fields.len, false), "View day", !e.preview_night, Size.small);
-            ui.toggleButton(font, lightPreviewButton(view, fields.len, true), "View night", e.preview_night, Size.small);
+            const preview_row = lightPreviewRow(view, fields.len);
+            for ([_]bool{ false, true }) |night| hover.offer(dayNightButton(preview_row, night), "Preview lighting only. Weather and the playtest clock stay unchanged.");
+            drawDayNight(font, preview_row, e.preview_night);
         }
         const first = detailRow(view, 0, fields.len, extras.len);
         const heading_y = first.y - ui.label_rise;
@@ -2408,8 +2418,8 @@ pub const Panel = struct {
                 const rows = gen.Style.rows(model);
                 text(font, "Generator", x, heading_y, Size.body, pen);
                 for (rows, 0..) |row, i| {
-                    var label: [40]u8 = undefined;
-                    var option: [40]u8 = undefined;
+                    var label: gen.Label = undefined;
+                    var option: gen.Label = undefined;
                     const shown = gen.Style.shown(at.style, draft.generators, model, i, &option);
                     const box = generatorChoice(view, first, rows.len, i);
                     if (hover.over(box)) {
@@ -3071,7 +3081,8 @@ test "dark editor text and button states keep small text contrast" {
         }
 
         fn luminance(c: rl.Color) f32 {
-            return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+            const w = render_target.rec709_weights;
+            return w[0] * linear(c.r) + w[1] * linear(c.g) + w[2] * linear(c.b);
         }
 
         fn ratio(x: rl.Color, y: rl.Color) f32 {
@@ -3301,29 +3312,32 @@ const esc = controls.keyGlyph(controls.bindings.pause.key);
 const left = Icon.left.text();
 const shifted = controls.Mouse.shift_left_click.glyph();
 
-fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.Tool, "border")), grip: ?world.area_map.Grip.Part, named: bool) [:0]const u8 {
+const right_click = Icon.right.text();
+const Hint = struct { [:0]const u8, [:0]const u8 };
+
+fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.Tool, "border")), grip: ?world.area_map.Grip.Part, named: bool) []const Hint {
     return switch (armed) {
-        .none, .floor, .skybox => left ++ " Select or drag    " ++ shifted ++ " Toggle selection",
-        .kind => |kind| if (kind == .location) left ++ " Start a location or drag a rectangle" else left ++ " Place",
-        .favorite => left ++ " Place favorite",
-        .start => left ++ " Move hero start",
-        .cover => comptime left ++ " Paint    " ++ shifted ++ " Restore " ++ wardrobe.Part.ofCover(Cover.base).name(),
-        .eraser => left ++ " Erase ground paint, shallows and scenery",
-        .ground => left ++ " Sculpt height    " ++ shifted ++ " Flatten",
-        .water => comptime left ++ " " ++ editor.Action.fill.label() ++ "    " ++ shifted ++ " " ++ editor.Action.drain.label(),
-        .shallows => left ++ " Paint shallows    " ++ shifted ++ " Erase",
+        .none, .floor, .skybox => &.{ .{ left, "Select or drag" }, .{ shifted, "Toggle selection" } },
+        .kind => |kind| if (kind == .location) &.{.{ left, "Start a location or drag a rectangle" }} else &.{.{ left, "Place" }},
+        .favorite => &.{.{ left, "Place favorite" }},
+        .start => &.{.{ left, "Move hero start" }},
+        .cover => comptime &.{ .{ left, "Paint" }, .{ shifted, "Restore " ++ wardrobe.Part.ofCover(Cover.base).name() } },
+        .eraser => &.{.{ left, "Erase ground paint, shallows and scenery" }},
+        .ground => &.{ .{ left, "Sculpt height" }, .{ shifted, "Flatten" } },
+        .water => comptime &.{ .{ left, editor.Action.fill.label() }, .{ shifted, editor.Action.drain.label() } },
+        .shallows => &.{ .{ left, "Paint shallows" }, .{ shifted, "Erase" } },
         .area_border => switch (border) {
-            .choose => comptime left ++ " Choose the new area    " ++ Icon.right.text() ++ " Remove last point",
-            .draw => comptime left ++ " Add points and end on a border    " ++ Icon.right.text() ++ " Remove last point",
-            .shape => left ++ " Release to place the point",
+            .choose => &.{ .{ left, "Choose the new area" }, .{ right_click, "Remove last point" } },
+            .draw => &.{ .{ left, "Add points and end on a border" }, .{ right_click, "Remove last point" } },
+            .shape => &.{.{ left, "Release to place the point" }},
             .begin => if (grip) |part| switch (part) {
-                .point => comptime left ++ " Drag point    " ++ Icon.right.text() ++ " Delete point    " ++ shifted ++ " Start a border",
-                .end => comptime left ++ " Drag end along the edge    " ++ shifted ++ " Start a border",
-                .line => comptime left ++ " Add point    " ++ shifted ++ " Start a border    " ++ Icon.right.text() ++ " Rename area",
+                .point => &.{ .{ left, "Drag point" }, .{ right_click, "Delete point" }, .{ shifted, "Start a border" } },
+                .end => &.{ .{ left, "Drag end along the edge" }, .{ shifted, "Start a border" } },
+                .line => &.{ .{ left, "Add point" }, .{ shifted, "Start a border" }, .{ right_click, "Rename area" } },
             } else if (named)
-                comptime left ++ " Start on a map edge    " ++ shifted ++ " Start on a border    " ++ Icon.right.text() ++ " Rename area"
+                &.{ .{ left, "Start on a map edge" }, .{ shifted, "Start on a border" }, .{ right_click, "Rename area" } }
             else
-                comptime left ++ " Start on a map edge    " ++ Icon.right.text() ++ " Name floor",
+                &.{ .{ left, "Start on a map edge" }, .{ right_click, "Name floor" } },
         },
     };
 }
@@ -3368,20 +3382,22 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
             return;
         }
     }
-    if (tool.location_path.len != 0) {
-        h.add(comptime left ++ " Add a point or close at the first    " ++ Icon.right.text() ++ " Remove last point");
-    } else if (tool.location_drag != null) {
-        h.add(left ++ " Release to place the point");
-    } else if (tool.location_grip) |grip| {
-        h.add(if (grip.part == .line) left ++ " Add point" else comptime left ++ " Drag point    " ++ Icon.right.text() ++ " Delete point");
-    } else h.add(mapAction(e.armed, std.meta.activeTag(tool.border), if (tool.border_grip) |grip| grip.part else null, e.map.areas.faces.items.len != 0));
+    const hints: []const Hint = if (tool.location_path.len != 0)
+        &.{ .{ left, "Add a point or close at the first" }, .{ right_click, "Remove last point" } }
+    else if (tool.location_drag != null)
+        &.{.{ left, "Release to place the point" }}
+    else if (tool.location_grip) |grip|
+        (if (grip.part == .line) &.{.{ left, "Add point" }} else &.{ .{ left, "Drag point" }, .{ right_click, "Delete point" } })
+    else
+        mapAction(e.armed, std.meta.activeTag(tool.border), if (tool.border_grip) |grip| grip.part else null, e.map.areas.faces.items.len != 0);
+    for (hints) |hint| h.action(hint[0], hint[1]);
     if (tool.drag != null or tool.box != null or tool.location_from != null or tool.location_path.len != 0 or tool.location_drag != null or tool.border != .begin) {
-        h.add(esc ++ " Cancel");
+        h.action(esc, "Cancel");
         return;
     }
     if (tool.painting) return;
     const drawing_location = e.armed.drawsLocation();
-    if (!drawing_location and e.hasSelection()) h.add(esc ++ " Deselect") else if (e.armed != .none) h.add(esc ++ " Stop");
+    if (!drawing_location and e.hasSelection()) h.action(esc, "Deselect") else if (e.armed != .none) h.action(esc, "Stop");
     if (e.armed == .area_border) return;
     if (!drawing_location and tool.hover != null and e.selected(tool.hover.?)) {
         const fields = e.editable(tool.hover.?);
@@ -3391,21 +3407,21 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
     h.add(comptime "Drag " ++ Icon.right.text() ++ " Orbit");
     if (!drawing_location) {
         if (e.selection.items.len > 1 or e.leadKind() != null) {
-            h.add(comptime ui.keyHint(.copy, .title));
-            h.add(comptime ui.keyHint(.duplicate, .title));
-            h.add(comptime ui.keyHint(.reroll, .title));
-            h.add(comptime ui.keyHint(.delete, .title));
-        } else if (e.selected_cells.items.len != 0) h.add(comptime ui.keyHint(.copy, .title));
-        if (e.canPaste() and tool.cursor != null) h.add(comptime ui.keyHint(.paste, .title));
+            h.add(comptime ui.keyHint(.copy));
+            h.add(comptime ui.keyHint(.duplicate));
+            h.add(comptime ui.keyHint(.reroll));
+            h.add(comptime ui.keyHint(.delete));
+        } else if (e.selected_cells.items.len != 0) h.add(comptime ui.keyHint(.copy));
+        if (e.canPaste() and tool.cursor != null) h.add(comptime ui.keyHint(.paste));
     }
-    if (e.canUndo()) h.add(comptime ui.keyHint(.undo, .title));
-    if (e.canRedo()) h.add(comptime ui.keyHint(.redo, .title));
+    if (e.canUndo()) h.add(comptime ui.keyHint(.undo));
+    if (e.canRedo()) h.add(comptime ui.keyHint(.redo));
     h.action(pan_keys, "Pan");
     if (!drawing_location) {
-        h.add(comptime ui.keyHint(.focus, .title));
-        h.add(comptime ui.keyHint(.isolate, .title));
+        h.add(comptime ui.keyHint(.focus));
+        h.add(comptime ui.keyHint(.isolate));
     }
-    inline for (.{ .save, .playtest, .preview }) |key| h.add(comptime ui.keyHint(key, .title));
+    inline for (.{ .save, .playtest, .preview }) |key| h.add(comptime ui.keyHint(key));
 }
 
 fn drawInspector(font: rl.Font, view: hud.View, active: Tab) void {
@@ -3596,7 +3612,7 @@ test "location tint swatches respond to a click and night preview stays out of u
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = moon }, size, 0, area);
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = moon }, size, 0, area);
     try std.testing.expect(e.map.get(id).?.light_tint == 5);
-    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, lightPreviewButton(view, gauges.len, true)) }, size, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true }, .pointer = inside(view, dayNightButton(lightPreviewRow(view, gauges.len), true)) }, size, 0, area);
     try std.testing.expect(e.preview_night and !e.sky_preview_night and e.map.get(id).?.light_night == 0);
     _ = try e.undo();
     try std.testing.expect(e.map.get(id).?.light_tint == 0 and e.map.get(id).?.light == 70);
@@ -3616,7 +3632,7 @@ test "location tint swatches respond to a click and night preview stays out of u
     try std.testing.expect(e.map.get(id).?.night_weather == .moonbeams and e.map.get(id).?.weather == .map);
     _ = try e.undo();
     try std.testing.expectEqual(world.LocalWeather.map, e.map.get(id).?.night_weather);
-    const preview_button = lightPreviewButton(view, gauges.len, true);
+    const preview_button = dayNightButton(lightPreviewRow(view, gauges.len), true);
     try std.testing.expect(preview_button.y + preview_button.height <= view.h);
 }
 
@@ -3640,7 +3656,7 @@ test "the skybox tool isolates map settings and groups a color drag for undo" {
     try std.testing.expect(panel.tab == .object and e.armed == .skybox and !e.dirty);
     const open = gaugesFor(&e);
     try std.testing.expectEqual(world.Skybox.Channel.stars, open.constSlice()[4].setting.sky);
-    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, skyPreviewButton(view, open.len, true)) }, size, 0, area);
+    _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, dayNightButton(skyPreviewRow(view, open.len), true)) }, size, 0, area);
     try std.testing.expect(e.sky_preview_night and !e.preview_night and !e.dirty);
     _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, SkyButton.cavern.box(view, open.len)) }, size, 0, area);
     try std.testing.expect(e.map.skybox.mode == .cavern and e.dirty and e.map.climate == .clear);
@@ -3940,7 +3956,7 @@ fn menuCell(view: hud.View, screen: rl.Vector2, count: usize, i: usize) rl.Recta
 }
 
 test "editor tooltip uses the clamped context row and skips self-explanatory actions" {
-    const size = v2(760, 480);
+    const size = @import("menu.zig").min_window;
     const view = ui.view(size);
     var menu = editor.Menu{ .screen = size, .at = null };
     menu.actions.appendSliceAssumeCapacity(&.{ .focus, .objects_only });
@@ -4041,7 +4057,7 @@ fn drawName(font: rl.Font, row: rl.Rectangle, name: []const u8, buf: []u8, inval
     ui.fieldFrame(row, if (invalid) .invalid else .typing, false);
     var shown = hud.copyText(buf, name);
     while (hud.width(font, shown, Size.value, 0) > row.width - 2 * ui.field_inset - 4 and shown.len > 0) {
-        shown = shown[(std.unicode.utf8ByteSequenceLength(shown[0]) catch 1)..];
+        shown = shown[@import("calc.zig").charLen(shown[0])..];
     }
     const x = row.x + ui.field_inset;
     const y = ui.middleY(row, Size.value);

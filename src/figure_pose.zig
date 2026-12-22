@@ -208,7 +208,7 @@ pub fn slimePose(foe: game.Foe, time: f32) slime.Pose {
     }
     const idle = foe.idleBlend();
     if (idle > 0) {
-        const clock = foe.idleClock(time - (foe.slain orelse 0));
+        const clock = foe.lifeClock(time);
         const phase = @mod(clock, 5.4);
         const blubber = calc.window(phase, 3.2, 3.38, 3.57, 4.05);
         pose.stretch *= std.math.lerp(1.0, slime.rest_stretch + 0.065 * blubber * @sin(phase * 19), idle);
@@ -344,7 +344,7 @@ pub fn pibPose(foe: game.Foe, time: f32, area: *arena.Arena) pib.Pose {
     const resting = foe.idleBlend() * (1 - pose.climb.weight);
     pose.pace = 1 - resting;
     if (resting > 0) {
-        const clock = foe.idleClock(time - (foe.slain orelse 0));
+        const clock = foe.lifeClock(time);
         pose.sleep = @min(resting, foe.sleep_weight);
         const idle = resting - pose.sleep;
         const breath = @sin(clock * 1.9);

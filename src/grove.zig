@@ -73,6 +73,10 @@ pub const View = union(enum) {
     perspective: Perspective,
     lamp: LampFace,
 
+    pub fn of(orthographic: bool, view_projection: rl.Matrix) View {
+        return if (orthographic) .{ .ortho = .init(view_projection) } else .{ .perspective = .init(view_projection) };
+    }
+
     pub fn sees(view: View, item: Item) bool {
         const radius = if (view == .ortho or view == .perspective) item.radius + item.sway else item.radius;
         return view.seesSphere(item.center, radius);
@@ -1058,7 +1062,8 @@ pub fn itemOver(list: []const Vertex, first: usize, count: usize) Item {
         lo = vec.vector3Min(lo, vertex.p);
         hi = vec.vector3Max(hi, vertex.p);
     }
-    return .{ .center = vec.vector3Lerp(lo, hi, 0.5), .radius = 0.5 * vec.vector3Distance(lo, hi), .sway = sway, .first = @intCast(first), .count = @intCast(count) };
+    const bounds = paper.Bounds.ofBox(lo, hi);
+    return .{ .center = bounds.center, .radius = bounds.radius, .sway = sway, .first = @intCast(first), .count = @intCast(count) };
 }
 
 const shade = paper.tint;
@@ -1683,9 +1688,8 @@ const ScenerySink = struct {
         const pl = s.placing;
         for (items[items.len - 3 ..], tri) |*vertex, source| {
             vertex.arm = @import("great_twinned_toad.zig").scaledArm(source.arm, pl.scale);
-            const axis = v(source.stem[0], source.stem[1], source.stem[2]);
-            const d = pl.lean.afterTurn(pl.turn, axis.scale(pl.scale));
-            vertex.stem = .{ @floatCast(d.x), @floatCast(d.y), @floatCast(d.z) };
+            const axis = foliage_motion.unpackStem(source.stem);
+            vertex.stem = foliage_motion.packStem(pl.lean.afterTurn(pl.turn, axis.scale(pl.scale)));
         }
     }
 

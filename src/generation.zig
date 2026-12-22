@@ -365,6 +365,8 @@ pub fn rows(kind: Kind) []const [:0]const u8 {
     };
 }
 
+pub const Label = [40]u8;
+
 pub fn display(name: []const u8, buf: []u8) [:0]const u8 {
     const label = std.fmt.bufPrintZ(buf, "{s}", .{name}) catch unreachable;
     for (label) |*c| if (c.* == '_') {
@@ -386,7 +388,7 @@ test "placement help follows the named recipe field and its override" {
 test "a style row steps through every option and back to following the shared recipe" {
     const crown = std.meta.fieldIndex(Override(Tree), "crown").?;
     var style: ?Style = null;
-    var buf: [40]u8 = undefined;
+    var buf: Label = undefined;
     const shared = Recipes{ .tree = .{ .crown = .upright } };
     try std.testing.expectEqualStrings("Upright", Style.shown(style, shared, .tree, crown, &buf).label);
     for (std.enums.values(@FieldType(Tree, "crown"))) |option| {

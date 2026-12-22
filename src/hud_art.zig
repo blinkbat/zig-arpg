@@ -263,10 +263,10 @@ pub fn flaskIcon(fill: C, cx: f32, cy: f32, span: f32, filled: f32, opacity: f32
     }
 }
 
-pub fn frame(cx: f32, cy: f32, opacity: f32) void {
-    const w: f32 = @floatFromInt(large.width);
-    const h: f32 = @floatFromInt(large.height);
-    rl.drawTextureV(large, V.init(@round(cx - w / 2), @round(cy - h / 2)), faded(.white, opacity));
+pub fn frame(cx: f32, cy: f32, scale: f32, opacity: f32) void {
+    const w = @as(f32, @floatFromInt(large.width)) * scale;
+    const h = @as(f32, @floatFromInt(large.height)) * scale;
+    panelBorder(R.init(cx - w / 2, cy - h / 2, w, h), calc.toByte(opacity));
 }
 
 fn shadow(font: rl.Font, s: [:0]const u8, x: f32, y: f32, size: f32, spacing: f32, color: C) void {

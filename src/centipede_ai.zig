@@ -140,7 +140,7 @@ const Ring = struct { inner: f32 = 0, outer: f32 = std.math.inf(f32) };
 
 fn findFarLanding(preferred: V, origin: V, goal: V, hero: V, area: *const arena.Arena) ?centipede.Body {
     const floor = area.groundMap().floor();
-    const whole = arena.terrain.Window.floor(floor.hx, floor.hz);
+    const whole = area.groundMap().floorWindow();
     var ring = Ring{ .outer = 8 };
     while (ring.outer < 2 * (floor.hx + floor.hz)) : (ring = .{ .inner = ring.outer, .outer = 2 * ring.outer }) {
         const window = arena.terrain.Window.around(preferred.x, preferred.z, ring.outer, ring.outer).clip(whole);
@@ -209,7 +209,7 @@ fn pincerSight(from: V, target: V, area: *arena.Arena) bool {
 }
 
 fn dig(c: *const Centipede, area: *const arena.Arena, effects: *fx.Effects) void {
-    const age = @as(f32, @floatFromInt(c.burrow_ticks)) * tick;
+    const age = c.burrowAge();
     for (1..centipede.joint_count - 1) |i| {
         for ([_]f32{ -1, 1 }) |side| {
             const leg = centipede.Dig.stroke(age, @floatFromInt(i), side);
@@ -256,7 +256,7 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
                 }
                 const landing = if (c.escape_landing) |*body| body else return .{};
                 if (puff and c.burrow_ticks > 1) {
-                    const age = @as(f32, @floatFromInt(c.burrow_ticks)) * tick;
+                    const age = c.burrowAge();
                     const at = fold.lerp(landing[centipede.middle], calc.ramp(age, 0, Centipede.escape_underground));
                     trail(effects, area.walkingPoint(at), area);
                 }
@@ -478,8 +478,7 @@ test "a far centipede landing matches a scan of the whole floor" {
         }
         try area.loadEditor(&map);
         for ([_]V{ origin, .init(4.2, 0, -3.1), .init(half - 2, 0, 1) }) |preferred| {
-            const floor = area.groundMap().floor();
-            const whole = arena.terrain.Window.floor(floor.hx, floor.hz);
+            const whole = area.groundMap().floorWindow();
             const expected = findLanding(whole, .{}, preferred, origin, 1, origin, origin, area);
             const found = findFarLanding(preferred, origin, origin, origin, area);
             try std.testing.expect(expected != null);

@@ -308,15 +308,10 @@ const key_verbs = std.EnumArray(Key, [:0]const u8).init(.{
     .isolate = "isolate",
 });
 
-pub const VerbCase = enum { lower, title };
-
-pub fn keyHint(comptime k: Key, comptime case: VerbCase) [:0]const u8 {
+pub fn keyHint(comptime k: Key) [:0]const u8 {
     comptime {
         const verb = key_verbs.get(k);
-        return switch (case) {
-            .lower => std.fmt.comptimePrint("{s} {s}", .{ k.hint(), verb }),
-            .title => std.fmt.comptimePrint("{s} {c}{s}", .{ k.hint(), std.ascii.toUpper(verb[0]), verb[1..] }),
-        };
+        return controls.actionHint(k.hint(), std.fmt.comptimePrint("{c}{s}", .{ std.ascii.toUpper(verb[0]), verb[1..] }));
     }
 }
 
@@ -336,7 +331,7 @@ pub fn choiceRow(font: rl.Font, box: rl.Rectangle, label: [:0]const u8, option: 
         stepArrows(font, box, middleY(box, Size.value), Size.value, colors.ink);
         const inset = 24;
         const room = box.width - 2 * inset - 6;
-        const scale = @min(1, room / @max(1, hud.width(font, label, Size.caption, 0) + hud.width(font, option, Size.value, 0)));
+        const scale = pairFit(font, label, Size.caption, option, Size.value, room);
         text(font, label, box.x + inset, middleY(box, Size.caption * scale), Size.caption * scale, colors.ink);
         textRight(font, option, box, inset, middleY(box, Size.value * scale), Size.value * scale, colors.ink);
         return;
@@ -361,9 +356,13 @@ pub const RowText = struct { label_x: f32, label_size: f32, value_inset: f32, va
 
 pub fn rowText(font: rl.Font, row: rl.Rectangle, label: [:0]const u8, value: [:0]const u8, style: RowText) void {
     const room = row.width - style.label_x - style.value_inset - 6;
-    const scale = @min(1, room / @max(1, hud.width(font, label, style.label_size, 0) + hud.width(font, value, Size.body, 0)));
+    const scale = pairFit(font, label, style.label_size, value, Size.body, room);
     text(font, label, row.x + style.label_x, row.y + 1, style.label_size * scale, pen);
     textRight(font, value, row, style.value_inset, row.y + style.value_y, Size.body * scale, pen);
+}
+
+fn pairFit(font: rl.Font, label: [:0]const u8, label_size: f32, value: [:0]const u8, value_size: f32, room: f32) f32 {
+    return @min(1, room / @max(1, hud.width(font, label, label_size, 0) + hud.width(font, value, value_size, 0)));
 }
 
 pub const Range = struct {

@@ -208,7 +208,7 @@ pub const Board = struct {
             var changed = false;
             for (rules.node_ids) |id| {
                 const level = lights.levels.getPtr(id);
-                const next = calc.approach(level.*, if (tree.has(id)) 1 else 0, step, step);
+                const next = calc.fadeToward(level.*, tree.has(id), step);
                 changed = changed or next != level.*;
                 level.* = next;
             }

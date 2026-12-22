@@ -245,8 +245,8 @@ pub const Binding = struct {
     }
 };
 
-pub fn actionHint(comptime glyph: [:0]const u8, comptime verb: [:0]const u8) [:0]const u8 {
-    return comptime glyph ++ hint_gap ++ verb;
+pub fn actionHint(comptime glyph: []const u8, comptime verb: []const u8) [:0]const u8 {
+    return comptime std.fmt.comptimePrint("{s}" ++ hint_gap ++ "{s}", .{ glyph, verb });
 }
 
 pub fn printHint(buf: []u8, glyph: []const u8, verb: []const u8) [:0]const u8 {

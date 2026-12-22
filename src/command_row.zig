@@ -95,7 +95,7 @@ pub fn draw(row: *const Row, bounds: rl.Rectangle, color: rl.Color) void {
     const scale = @min(1, bounds.width / @max(1, used));
     var x = @round(bounds.x + (bounds.width - used * scale) / 2);
     const y = @round(bounds.y + (bounds.height - size * scale) / 2);
-    if (row.backing) hud.rect(x - 8, y - 4, used * scale + 16, size + 8, art.faded(hud.ink, opacity * 0.83));
+    if (row.backing) hud.rect(x - 8, y - 4, used * scale + 16, size * scale + 8, art.faded(hud.ink, opacity * 0.83));
     for (entries[0..count], 0..) |entry, i| {
         const ink = art.faded(color, entry.opacity);
         if (glyphs[i] > 0) hud.label(art.data, entry.glyph, x, y, size * scale, 0, ink);

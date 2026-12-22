@@ -1097,7 +1097,7 @@ test "skipping flat cells outside the terrain window preserves top runs" {
     const shaped = g.geometryWindow().?.grow(1).clip(floor);
     const skip_rows = floor.j1 - floor.j0 - (shaped.j1 - shaped.j0);
     try std.testing.expect(skip_rows > 0);
-    std.debug.print("Terrain top cells skipped: {d}\n", .{skip_rows * (floor.i1 - floor.i0 + 1)});
+    std.debug.print("Terrain top cells skipped: {d}\n", .{skip_rows * floor.columns()});
     var bounded = std.ArrayListUnmanaged(StoneVertex){};
     defer bounded.deinit(gpa);
     var full = std.ArrayListUnmanaged(StoneVertex){};

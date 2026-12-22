@@ -239,7 +239,6 @@ fn core(p: Paper) void {
     const open = 1 - closed;
     const eye = p.painted(.bloat_eye);
     lobe(eye, v(0, eye_y, 0.43 - 0.035 * closed), v(0.13, 0.12 * open + 0.005, 0.095 * open), Part.bloat_eye.pigment());
-    lobe(eye, v(-0.025, eye_y + 0.03 * open, 0.50 - 0.11 * closed), v(0.045 * open, 0.043 * open, 0.027 * open), 0xeaffdf);
     const lid = paper.lid(10, v(0, eye_y, 0.52), v(1, 0, 0), v(0, 1, 0), 0.14, 0.124, closed);
     tendrils.fan(lid.center, &lid.edge, 0x673653);
 }

@@ -129,8 +129,7 @@ pub const Discharge = struct {
             const y = pool.surface(c);
             const from = v(x, y, z);
             if (!pool.inRange(from)) continue;
-            const angle = random.float(f32) * std.math.tau;
-            const to = calc.offsetXZ(from, v(@cos(angle), 0, @sin(angle)), calc.between(random, 0.5, 1.2));
+            const to = calc.offsetXZ(from, calc.randomHeading(random), calc.between(random, 0.5, 1.2));
             const end = pool.cellAt(to) orelse continue;
             if (pool.surface(end) != y) continue;
             d.bolts.appendAssumeCapacity(.{ .from = from, .to = to, .seed = random.int(u32), .delay = pool.delay(from), .skims = true });
@@ -154,7 +153,7 @@ const Pool = struct {
         const ground = area.groundMap();
         const first = ground.surfaceCell(source.x, source.z) orelse return null;
         if (!ground.swimmable(source.x, source.z)) return null;
-        const floor = terrain.Window.floor(ground.hx, ground.hz);
+        const floor = ground.floorWindow();
         var pool = Pool{ .area = area, .source = source, .middle = terrain.coords(first) };
         pool.add(first);
         var head: usize = 0;

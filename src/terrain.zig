@@ -82,6 +82,10 @@ pub fn halfCellSteps(dx: f32, dz: f32) usize {
 }
 pub const lattice = CenteredGrid(side, cell);
 
+pub fn cellsAcrossFloor(comptime size: f32) usize {
+    return @as(usize, @intFromFloat(@ceil(world.max_floor / size))) + 2;
+}
+
 pub fn CenteredGrid(comptime cells: comptime_int, comptime size: f32) type {
     return struct {
         const Self = @This();
@@ -460,6 +464,11 @@ pub const Window = struct {
 
     const empty = Window{ .i0 = side, .i1 = 0, .j0 = side, .j1 = 0 };
 
+    fn merge(w: *Window, other: Window) void {
+        w.include(other.i0, other.j0);
+        w.include(other.i1, other.j1);
+    }
+
     fn include(w: *Window, i: usize, j: usize) void {
         w.i0 = @min(w.i0, i);
         w.i1 = @max(w.i1, i);
@@ -487,8 +496,16 @@ pub const Window = struct {
         return w.i0 > w.i1 or w.j0 > w.j1;
     }
 
+    pub fn columns(w: Window) usize {
+        return w.i1 - w.i0 + 1;
+    }
+
+    pub fn rows(w: Window) usize {
+        return w.j1 - w.j0 + 1;
+    }
+
     pub fn cellCount(w: Window) usize {
-        return if (w.isEmpty()) 0 else (w.i1 - w.i0 + 1) * (w.j1 - w.j0 + 1);
+        return if (w.isEmpty()) 0 else w.columns() * w.rows();
     }
 
     pub fn containsCell(w: Window, c: usize) bool {
@@ -1221,10 +1238,7 @@ pub const Ground = struct {
 
     pub fn geometryWindow(g: *const Ground) ?Window {
         var shape = g.shape_window orelse return g.water_window;
-        if (g.water_window) |water| {
-            shape.include(water.i0, water.j0);
-            shape.include(water.i1, water.j1);
-        }
+        if (g.water_window) |water| shape.merge(water);
         return shape;
     }
 
@@ -1882,10 +1896,7 @@ pub const Ground = struct {
         if (g.lowest != previous.lowest or g.highest != previous.highest) return null;
         var changed = Window.empty;
         var shape = g.shape_window orelse previous.shape_window orelse return changed;
-        if (previous.shape_window) |before| {
-            shape.include(before.i0, before.j0);
-            shape.include(before.i1, before.j1);
-        }
+        if (previous.shape_window) |before| shape.merge(before);
         if (shape.cellCount() > max_cells) return null;
         for (shape.j0..shape.j1 + 1) |j| {
             const current = row(&g.cells, j)[shape.i0 .. shape.i1 + 1];

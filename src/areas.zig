@@ -526,18 +526,16 @@ pub const Set = struct {
 
     pub fn write(s: *const Set, floor: world.Floor, out: anytype) !void {
         if (s.base.len == 0) return;
-        try out.print(@tagName(Record.area_title) ++ ": {s}\n", .{s.base.constSlice()});
+        try out.print(world.keyed(Record.area_title, "{s}\n"), .{s.base.constSlice()});
         for (s.cuts.items) |*cut| {
             const path = cut.atFloor(floor);
-            try out.writeAll(@tagName(Record.area_border) ++ ": ");
             const inferred = Cut.inferAnchors(path, floor);
-            try std.json.stringify(BorderRecord{
+            try world.writeRecord(Record.area_border, BorderRecord{
                 .title = cut.title.constSlice(),
                 .path = path.constSlice(),
                 .side = cut.side,
                 .anchors = if (std.meta.eql(inferred, cut.anchors)) null else cut.anchors,
-            }, .{ .emit_null_optional_fields = false }, out);
-            try out.writeByte('\n');
+            }, out);
         }
     }
 };

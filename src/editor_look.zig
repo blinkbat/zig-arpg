@@ -148,6 +148,13 @@ const texture_group = SliderGroup{ .sliders = &wardrobe.texture_sliders, .first 
 const finish_group = SliderGroup{ .sliders = &wardrobe.finish_sliders, .first = heading_y + 30, .pitch = 51 };
 const variation_group = SliderGroup{ .sliders = &wardrobe.variation_sliders, .first = heading_y + 34, .pitch = 54 };
 const chips_heading_y = variation_group.end() + 16;
+const chips_top = chips_heading_y + 36;
+const chip_rows = 5;
+const chip_columns = 13;
+const chip_width = 18;
+const chip_height = 10;
+const chips_bottom = chips_top + chip_height * chip_rows;
+const description_gap = 6;
 const strata_group = SliderGroup{ .sliders = &wardrobe.strata_sliders, .first = variation_group.first, .pitch = variation_group.pitch };
 
 fn tabCount(model: Model, isolated: bool) usize {
@@ -662,13 +669,13 @@ pub const Look = struct {
         const kind = l.model.generator().?;
         for (gen.rows(kind), 0..) |field, i| {
             if (i != l.generator_row and hover.over(generatorRow(view, i))) hover.offer(generatorRow(view, i), draft.generators.description(kind, i));
-            var label: [40]u8 = undefined;
-            var option: [40]u8 = undefined;
+            var label: gen.Label = undefined;
+            var option: gen.Label = undefined;
             ui.choiceRow(font, generatorRow(view, i), gen.display(field, &label), draft.generators.value(kind, i, &option), ui.rowColors(l.generator_row == i), .full);
         }
         const end = generatorRow(view, gen.rows(kind).len);
         const description = draft.generators.description(kind, l.generator_row);
-        text(font, description, end.x, end.y + 6, @import("dialog_view.zig").fit(font, description, Size.small, end.width), moss_ink);
+        text(font, description, end.x, end.y + description_gap, @import("dialog_view.zig").fit(font, description, Size.small, end.width), moss_ink);
     }
 
     fn drawMaterial(l: *const Look, draft: Looks, font: rl.Font, view: hud.View, own: wardrobe.Tailor, hover: *Hover) void {
@@ -696,12 +703,10 @@ pub const Look = struct {
         } else if (l.panel == .variation) {
             text(font, variationHeading(l.model).?, x, heading_y, Size.section, pen);
             text(font, "Generated colors", x, chips_heading_y, Size.section, pen);
-            const chip_rows = 5;
-            const chip_columns = 13;
             for (0..chip_rows) |row| for (0..chip_columns) |col| {
                 const h = @as(f32, @floatFromInt(col));
                 const v = @as(f32, @floatFromInt(row));
-                hud.rect(x + 18 * h, chips_heading_y + 36 + 10 * v, 18, 10, material.variantChip(h / (chip_columns - 1), 1 - v / (chip_rows - 1)));
+                hud.rect(x + chip_width * h, chips_top + chip_height * v, chip_width, chip_height, material.variantChip(h / (chip_columns - 1), 1 - v / (chip_rows - 1)));
             };
         } else if (l.panel == .texture) {
             text(font, "Pattern", x, heading_y, Size.section, pen);
@@ -866,10 +871,10 @@ test "all Look panels and generators clear the footer at the minimum window size
         }
     }
     try testing.expect(resetButton(view).y + clear_height < limit);
-    try testing.expect(chips_heading_y + 86 < limit);
+    try testing.expect(chips_bottom < limit);
     for (std.enums.values(gen.Kind)) |kind| {
         const end = generatorRow(view, gen.rows(kind).len);
-        try testing.expect(end.y + 6 + 2 * 22 <= defaultsButton(view).y);
+        try testing.expect(end.y + description_gap + 2 * 22 <= defaultsButton(view).y);
     }
 }
 

@@ -241,6 +241,10 @@ pub const Frame = struct {
         return out;
     }
 
+    pub fn scaled(f: Frame, s: f32) Frame {
+        return .{ .origin = f.origin, .x = f.x.scale(s), .y = f.y.scale(s), .z = f.z.scale(s) };
+    }
+
     pub fn point(f: Frame, a: V) V {
         return along(along(along(f.origin, f.x, a.x), f.y, a.y), f.z, a.z);
     }
@@ -284,6 +288,11 @@ pub const Bounds = struct {
 
     pub fn contains(b: Bounds, point: V) bool {
         return rl.math.vector3Distance(point, b.center) < b.radius;
+    }
+
+    // Padded so `contains` holds for the box corners.
+    pub fn ofBox(lo: V, hi: V) Bounds {
+        return .{ .center = rl.math.vector3Lerp(lo, hi, 0.5), .radius = 0.5 * rl.math.vector3Distance(lo, hi) + 0.001 };
     }
 
     pub fn enclosing(a: Bounds, b: Bounds) Bounds {
@@ -907,9 +916,9 @@ pub const Mesh = struct {
     }
 
     pub fn upload(m: *Mesh) !void {
+        m.uploaded = 0;
         if (m.out_of_memory) return error.OutOfMemory;
         const count = m.vertices.items.len;
-        m.uploaded = 0;
         if (count == 0) return;
         if (count > max_buffer_vertices) return error.VertexBufferTooLarge;
         if (m.array == null or count > m.array.?.count) {

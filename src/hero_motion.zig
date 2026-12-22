@@ -233,7 +233,7 @@ pub const Motion = struct {
             m.lateral = dx / distance;
         }
         m.speed = approach(m.speed, speed, 80 * dt, 80 * dt);
-        m.moving = approach(m.moving, if (stepping) 1 else 0, 10 * dt, 10 * dt);
+        m.moving = calc.fadeToward(m.moving, stepping, 10 * dt);
         if (stepping or m.moving == 0) {
             m.forward = approach(m.forward, if (stepping) dz / distance else 1, 22 * dt, 22 * dt);
             m.lateral = approach(m.lateral, if (stepping) dx / distance else 0, 22 * dt, 22 * dt);

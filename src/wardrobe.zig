@@ -1060,7 +1060,7 @@ pub const shader_material_data = blk: {
     var cover_parts: [covers.len][]const u8 = undefined;
     var cover_tufts: [covers.len][]const u8 = undefined;
     var edge_scales: [covers.len][]const u8 = undefined;
-    for (covers, &edge_scales) |c, *scale| scale.* = fmt("vec2({d}, {d})", .{ cover_looks.get(c).edge_scale[0], cover_looks.get(c).edge_scale[1] });
+    for (covers, &edge_scales) |c, *scale| scale.* = render_target.glslVec(cover_looks.get(c).edge_scale);
     const edge_scale_list = edge_scales;
     for (covers, &cover_parts, &cover_tufts) |c, *part, *tuft| {
         part.* = fmt("{d}", .{@intFromEnum(Part.ofCover(c))});
@@ -1119,7 +1119,7 @@ pub const shader_material_data = blk: {
 
 const Jet = @import("fire_imp.zig").Jet;
 pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
-    std.fmt.comptimePrint("const vec3 gradeLuma = vec3({d}, {d}, {d});\n", .{ grade_luma[0], grade_luma[1], grade_luma[2] }) ++
+    "const vec3 gradeLuma = " ++ render_target.glslVec(grade_luma) ++ ";\n" ++
     render_target.glslChannels(Strata.Factors, "strata") ++ render_target.glslChannels(MaterialSettings, "material") ++
     render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl") ++
     render_target.glslEnum(FlameMode, "flame") ++
@@ -1129,7 +1129,7 @@ pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
 
 pub const FlameMode = enum(u8) { coal, stream, orb, tongue, brazier };
 // Saturation pivots on Rec. 709 luminance.
-const grade_luma = [3]f32{ 0.2126, 0.7152, 0.0722 };
+const grade_luma = render_target.rec709_weights;
 
 pub const Slider = enum {
     hue,

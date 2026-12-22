@@ -86,10 +86,10 @@ pub const Field = enum {
 
     pub fn valueText(f: Field, buf: []u8, step: f32, value: f32) [:0]const u8 {
         return switch (f) {
-            .spawn_time => std.enums.values(world.SpawnTime)[@intFromFloat(value)].label(),
-            .ai => std.enums.values(world.FoeAI)[@intFromFloat(value)].label(),
+            .spawn_time => optionLabel(world.SpawnTime, value),
+            .ai => optionLabel(world.FoeAI, value),
             .brittle => if (value == 0) "Never" else ui.valueText(buf, step, value),
-            .weather, .night_weather => std.enums.values(world.LocalWeather)[@intFromFloat(value)].label(),
+            .weather, .night_weather => optionLabel(world.LocalWeather, value),
             .light_tint => world.light_tints[@intFromFloat(value)].name,
             .light_night => if (value == 0) "Always" else "Night only",
             .light_sight => if (value == 0) "Normal" else "Extended",
@@ -156,16 +156,24 @@ pub const Field = enum {
         switch (f) {
             .yaw, .lean_dir => f.float(p).?.* = @mod(f.get(p.*) + delta, 360),
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
-            inline .weather, .night_weather => |tag| @field(p, @tagName(tag)) = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
-            .spawn_time => p.spawn_time = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta)))),
+            inline .weather, .night_weather => |tag| @field(p, @tagName(tag)) = f.stepped(@TypeOf(@field(p.*, @tagName(tag))), p.*, delta),
+            .spawn_time => p.spawn_time = f.stepped(world.SpawnTime, p.*, delta),
             .ai => {
-                const ai: world.FoeAI = @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p.*) + delta))));
+                const ai = f.stepped(world.FoeAI, p.*, delta);
                 p.ai = if (ai == p.kind.spawnKind().?.defaultAI()) null else ai;
             },
             else => if (f.float(p)) |value| {
                 value.* += delta;
             } else world.setNumber(p, f.saved().?, f.range(p.kind).clamp(f.get(p.*) + delta)),
         }
+    }
+
+    fn stepped(f: Field, comptime E: type, p: Placement, delta: f32) E {
+        return @enumFromInt(@as(usize, @intFromFloat(f.range(p.kind).clamp(f.get(p) + delta))));
+    }
+
+    fn optionLabel(comptime E: type, value: f32) [:0]const u8 {
+        return std.enums.values(E)[@intFromFloat(value)].label();
     }
 };
 

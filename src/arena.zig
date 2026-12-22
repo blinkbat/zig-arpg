@@ -589,9 +589,8 @@ fn ruinWalkingBand(ruin: *const Ruin, ground: *const terrain.Ground) [2]f32 {
     const seat = ruin.seat;
     var low = seat;
     if (!ground.flat) {
-        const floor = ground.floor();
         const window = terrain.Window.around(box.x, box.z, box.extentX(), box.extentZ());
-        var cells = window.clip(terrain.Window.floor(floor.hx, floor.hz)).cells();
+        var cells = window.clip(ground.floorWindow()).cells();
         while (cells.next()) |c| low = @min(low, ground.cells[c].low());
     }
     return .{ bodyBand(low, 0)[0], bodyBand(seat, 0)[1] };
@@ -601,7 +600,7 @@ fn groundVariesBeside(ruin: *const Ruin, ground: *const terrain.Ground) bool {
     if (ground.flat) return false;
     const box = ruin.bounds;
     const window = terrain.Window.around(box.x, box.z, box.extentX() + actor_radius, box.extentZ() + actor_radius);
-    var cells = window.clip(terrain.Window.floor(ground.hx, ground.hz)).cells();
+    var cells = window.clip(ground.floorWindow()).cells();
     while (cells.next()) |c| {
         if (ground.cells[c].low() < ruin.seat or ground.cells[c].upperBound() > ruin.seat) return true;
     }
@@ -815,6 +814,10 @@ pub const Arena = struct {
 
     pub fn underground(self: *const Arena) bool {
         return self.loaded_layout.underground;
+    }
+
+    pub fn setSkybox(self: *Arena, sky: world.Skybox) void {
+        self.loaded_layout.skybox = sky;
     }
 
     pub fn skybox(self: *const Arena) world.Skybox {
@@ -2123,8 +2126,7 @@ fn nearestGroundIn(c: *const Layout, ground: *const terrain.Ground, target: V) ?
 }
 
 fn nearestWhere(c: *const Layout, ground: *const terrain.Ground, target: V, context: anytype, comptime allow: ?fn (@TypeOf(context), V) bool) ?V {
-    const floor = ground.floor();
-    const bounds = terrain.Window.floor(floor.hx, floor.hz);
+    const bounds = ground.floorWindow();
     var radius: f32 = 4 * terrain.cell;
     while (true) : (radius *= 2) {
         const nearby = if (std.math.isInf(radius)) bounds else terrain.Window.around(target.x, target.z, radius, radius).clip(bounds);
@@ -2600,7 +2602,7 @@ test "plank bridge rails block side entry while both ends stay open" {
 }
 
 test "plank bridge rails, strikes and returning footsteps respect the upper and lower routes" {
-    var map = try world.loadBundled(world.fixtureName("plank_bridges"));
+    var map = try world.loadBundled(world.plank_bridges_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -3091,8 +3093,7 @@ test "on rough ground a walking body always ends its step standing where it fits
             if (!ground.fitsBody(pos.x, pos.z, pos.y)) continue;
             var fall: f32 = 0;
             for (0..120) |frame| {
-                const angle = rand.float(f32) * std.math.tau;
-                pos = scene.move(pos, v(pos.x + 0.07 * @cos(angle), pos.y, pos.z + 0.07 * @sin(angle)));
+                pos = scene.move(pos, calc.offsetXZ(pos, calc.randomHeading(rand), 0.07));
                 scene.settle(&pos, &fall, dt);
                 if (fall != 0) continue;
                 if (!ground.fitsBody(pos.x, pos.z, pos.y)) {

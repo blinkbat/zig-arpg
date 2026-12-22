@@ -23,7 +23,6 @@ const vein_deep = 0xa86e95;
 const sclera = 0xd9dcae;
 const iris = 0x17352a;
 const iris_tell = 0xc8562f;
-const glint = 0xf4f6ee;
 const membrane_alpha: u8 = 100;
 const rows = 7;
 const segments = 14;
@@ -446,9 +445,6 @@ fn eye(p: Paper, tell: bool) void {
     const iris_center = along(center, out, iris_lift * size);
     const pupil_rim = paper.section(10, iris_center, across, up, 0.55 * big, 0.6 * big);
     ink.fan(along(iris_center, out, 0.006), &pupil_rim, if (tell) iris_tell else iris);
-    const shine = vm.vector3Add(along(iris_center, out, 0.012), vm.vector3Add(vm.vector3Scale(across, 0.2 * big), vm.vector3Scale(up, 0.25 * big)));
-    const s = 0.16 * big;
-    ink.quad(along(shine, across, -s), along(shine, up, -s), along(shine, across, s), along(shine, up, s), glint);
     const lid = paper.lid(rim_sides, along(center, out, iris_lift * size + 0.018), across, tipped, big, rim_depth, p.map.pose.shut);
     ink.fan(lid.center, &lid.edge, gel_shade);
 }

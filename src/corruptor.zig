@@ -124,7 +124,7 @@ pub const Pose = struct {
         const age = f.slain orelse 0;
         p.life = 1 - calc.ease(age, 0, deflation);
         p.recoil = f.flashLevel();
-        const time = f.idleClock(clock - age);
+        const time = f.lifeClock(clock);
         if (editing) {
             p.preview(time);
         } else {
@@ -370,7 +370,7 @@ test "corruptor ring hits once at its moving edge, respects cover and stops when
     const sim = @import("game.zig");
     const run = @import("game_fixture.zig").advance;
     const expect = std.testing.expect;
-    var map = try world.loadBundled(world.fixtureName("corruptor"));
+    var map = try world.loadBundled(world.corruptor_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();

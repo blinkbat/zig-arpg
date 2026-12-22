@@ -43,8 +43,7 @@ pub const Pass = enum { view, sun };
 
 pub fn passView(scene: Props) grove_mesh.View {
     if (!scene.cull) return .all;
-    const matrix = render_target.activeViewProjection();
-    return if (rl.gl.rlGetMatrixProjection().m15 == 1) .{ .ortho = .init(matrix) } else .{ .perspective = .init(matrix) };
+    return .of(rl.gl.rlGetMatrixProjection().m15 == 1, render_target.activeViewProjection());
 }
 
 pub fn world(grove: *const grove_mesh.Mesh, view: grove_mesh.View, pass: Pass, shader: rl.Shader, scene: Props) void {
@@ -489,6 +488,10 @@ pub const Actors = struct {
         }
     };
 
+    pub fn shownAt(a: *const Actors, shown: f32, g: *const game.Game, at: V, area: *arena.Arena) f32 {
+        return @min(shown, g.vision.renderOpacity(g.pos, at, a.fade, area));
+    }
+
     pub fn init(g: *const game.Game, area: *arena.Arena) Actors {
         var result: Actors = undefined;
         result.prepare(g, null, null, area);
@@ -737,7 +740,7 @@ fn meshBox(mesh: *const paper.Mesh) ?rl.BoundingBox {
 
 fn shadowBounds(mesh: *const paper.Mesh) ?paper.Bounds {
     const box = meshBox(mesh) orelse return null;
-    return .{ .center = box.min.add(box.max).scale(0.5), .radius = rl.math.vector3Distance(box.min, box.max) * 0.5 + 0.001 };
+    return paper.Bounds.ofBox(box.min, box.max);
 }
 
 fn Cached(comptime Figure: type, comptime slots: usize, comptime append: fn (*const [slots]?Figure, ?*const [slots]?Figure, *paper.Mesh) void) type {
@@ -751,7 +754,7 @@ fn Cached(comptime Figure: type, comptime slots: usize, comptime append: fn (*co
         }
 
         fn rebuild(crowd: *@This(), poses: *const [slots]?Figure, comptime shadow_bounds: bool) !void {
-            if (crowd.poses) |prior| if (std.meta.eql(prior, poses.*)) return;
+            if (crowd.poses) |*prior| if (std.meta.eql(prior.*, poses.*)) return;
             errdefer crowd.poses = null;
             const mesh = crowd.mesh.start();
             append(poses, if (crowd.poses) |*prior| prior else null, mesh);

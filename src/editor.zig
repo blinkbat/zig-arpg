@@ -438,7 +438,7 @@ pub const Editor = struct {
 
     pub fn say(e: *Editor, comptime fmt: []const u8, args: anytype) void {
         e.message = .{};
-        const len = (std.fmt.bufPrint(&e.message.buffer, fmt, args) catch e.message.buffer[0..]).len;
+        const len = (std.fmt.bufPrint(&e.message.buffer, fmt, args) catch e.message.buffer[0..calc.wholeCharsLen(&e.message.buffer)]).len;
         e.message.len = @intCast(len);
         e.message_time = message_seconds;
     }
@@ -2171,14 +2171,18 @@ pub const Editor = struct {
         }
     }
 
-    pub fn rollGhost(e: *Editor, x: f32, z: f32) void {
-        const kind = switch (e.armed) {
+    pub fn armedKind(e: *const Editor) ?Kind {
+        return switch (e.armed) {
             .kind => |k| k,
             .favorite => |i| e.favorites.items()[i].placement.kind,
-            else => {
-                e.ghost = null;
-                return;
-            },
+            else => null,
+        };
+    }
+
+    pub fn rollGhost(e: *Editor, x: f32, z: f32) void {
+        const kind = e.armedKind() orelse {
+            e.ghost = null;
+            return;
         };
         var px = x;
         var pz = z;

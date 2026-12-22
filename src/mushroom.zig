@@ -24,37 +24,43 @@ const Cap = struct {
     color: u24,
 };
 
-fn landmark(kind: Kind) ?Cap {
+pub const Species = enum { broadcap, bellcap, tablecap, mushroom_cluster, puffballs, shelf_fungus };
+
+pub fn species(kind: Kind) ?Species {
     return switch (kind) {
+        inline else => |k| if (@hasField(Species, @tagName(k))) @field(Species, @tagName(k)) else null,
+    };
+}
+
+fn landmark(s: Species) ?Cap {
+    return switch (s) {
         .broadcap => .{ .stalk = 1.47, .radius = 0.93, .dome = 0.40, .stem = 0.18, .sweep = 0.15, .shoulder = 0.62, .color = 0xa46046 },
         .bellcap => .{ .stalk = 2.44, .radius = 0.65, .dome = 0.69, .stem = 0.15, .sweep = 0.34, .shoulder = 0.51, .color = 0x83748d },
         .tablecap => .{ .stalk = 1.29, .radius = 1.29, .dome = 0.22, .stem = 0.25, .sweep = 0.10, .shoulder = 0.72, .color = 0xad854e },
-        else => null,
+        .mushroom_cluster, .puffballs, .shelf_fungus => null,
     };
 }
 
 pub fn grows(kind: Kind) bool {
-    return landmark(kind) != null or switch (kind) {
-        .mushroom_cluster, .puffballs, .shelf_fungus => true,
-        else => false,
-    };
+    return species(kind) != null;
 }
 
 pub fn foot(kind: Kind) ?scenery.Solid {
-    const spec = landmark(kind) orelse return null;
+    const spec = landmark(species(kind) orelse return null) orelse return null;
     return .{ .half = spec.stem * 1.1, .height = spec.stalk - spec.dome * 0.32 };
 }
 
 pub fn extents(kind: Kind) scenery.Extents {
-    if (landmark(kind)) |spec| return .{
+    const s = species(kind).?;
+    if (landmark(s)) |spec| return .{
         .height = spec.stalk * 1.10 + spec.dome * 1.58,
         .reach = @max(1.10 * (spec.sweep + spec.radius * 1.36), spec.radius * 1.40),
     };
-    return switch (kind) {
+    return switch (s) {
         .mushroom_cluster => .{ .height = 1.07, .reach = 0.98 },
         .puffballs => .{ .height = 0.52, .reach = 0.82 },
         .shelf_fungus => .{ .height = 0.86, .reach = 0.79 },
-        else => unreachable,
+        .broadcap, .bellcap, .tablecap => unreachable,
     };
 }
 
@@ -80,23 +86,23 @@ const Parts = struct {
 };
 
 pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
-    const style: gen.Mushroom, const parts: Parts = switch (kind) {
-        inline .broadcap, .bellcap, .tablecap, .mushroom_cluster, .shelf_fungus => |k| .{ @field(recipes, @tagName(k)), comptime Parts.of(k) },
+    const s = species(kind).?;
+    const style: gen.Mushroom, const parts: Parts = switch (s) {
+        inline .broadcap, .bellcap, .tablecap, .mushroom_cluster, .shelf_fungus => |k| .{ @field(recipes, @tagName(k)), comptime Parts.of(@field(Kind, @tagName(k))) },
         .puffballs => .{ .{}, comptime Parts.of(.puffballs) },
-        else => unreachable,
     };
     const puffs = recipes.puffballs;
     const variation = if (kind == .puffballs) puffs.seed_variation else style.seed_variation;
     var prng = std.Random.DefaultPrng.init(seed ^ variation);
     const r = prng.random();
     const yaw = r.float(f32) * tau;
-    if (landmark(kind)) |spec| {
+    if (landmark(s)) |spec| {
         stalked(sink, r, parts, style, v(0, 0, 0), yaw, spec, between(r, 0.91, 1.09));
         const angle = yaw + between(r, 1.8, 2.7);
         stalked(sink, r, parts, style, around(angle, spec.radius * 0.75), angle, spec, between(r, 0.26, 0.40));
         return;
     }
-    switch (kind) {
+    switch (s) {
         .mushroom_cluster => {
             const spec = Cap{ .stalk = 0.63, .radius = 0.28, .dome = 0.19, .stem = 0.047, .sweep = 0.09, .shoulder = 0.57, .color = 0xb39463 };
             for ([_]f32{ 1.0, 0.75, 0.60, 0.37, 0.47 }, 0..) |size, i| {
@@ -141,7 +147,7 @@ pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
                 crown(sink, r, parts, style, center, angle, radius, radius * 0.32, 0.63, 1.26, if (i % 2 == 0) 0xa67548 else 0x8c573a);
             }
         },
-        else => unreachable,
+        .broadcap, .bellcap, .tablecap => unreachable,
     }
 }
 

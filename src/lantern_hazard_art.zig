@@ -41,7 +41,7 @@ const brim = struct {
 const silk_tone: u24 = 0xe1dfcf;
 const puddle_height: f32 = 0.45;
 const acid_tone = lantern.acid_tone;
-const scorch_tone: u24 = 0x0c0b08;
+const scorch_tone: u24 = 0x21150c;
 const steam_tone: u24 = 0xa9b196;
 const sludge_tone: u24 = 0x10140a;
 const boils = 17;
@@ -295,11 +295,11 @@ fn drawPuddle(puddle: Puddle, clock: f32, shown: f32, ink: Ink, surface: *const 
     const core = rim(puddle, 0.6, 1.7 * clock + 2, 0.020, surface);
     const center = surface.point(puddle.pos.x, puddle.pos.z, 0.022);
     const char = wardrobe.hexColor(scorch_tone, calc.toByte(0.75 * shown));
-    band(&skin, &scorch, char, transparent(char));
+    band(&skin, &scorch, char, char.fade(0));
     const colors = PoolColors.of(ink, shown, pulse);
     band(&lip, &skin, colors.lip, colors.edge);
     fill(center, &lip, colors.base, colors.lip);
-    fill(center, &core, colors.core, transparent(colors.lip));
+    fill(center, &core, colors.core, colors.lip.fade(0));
     for (0..boils) |i| drawBoil(Boil.of(puddle, i, clock), surface, shown, ink);
     if (puddle.age < splash_time) drawSplash(puddle, center, shown, ink);
 }
@@ -511,12 +511,6 @@ const Stroke = struct {
     }
 };
 
-fn transparent(color: Color) Color {
-    var result = color;
-    result.a = 0;
-    return result;
-}
-
 fn ribbon(a: V, b: V, left: V, right: V, a0: Color, b0: Color, a1: Color, b1: Color) void {
     paper.colorVertex(a.add(left), a0);
     paper.colorVertex(b.add(left), b0);
@@ -538,8 +532,8 @@ fn strand(a: V, b: V, width: f32, from: Color, to: Color, ink: Ink) void {
     defer rl.gl.rlEnd();
     if (stroke.inner > 0) ribbon(a, b, inner.scale(-1), inner, ca, cb, ca, cb);
     if (ink.pixel > 0) {
-        ribbon(a, b, outer.scale(-1), inner.scale(-1), transparent(from), transparent(to), ca, cb);
-        ribbon(a, b, inner, outer, ca, cb, transparent(from), transparent(to));
+        ribbon(a, b, outer.scale(-1), inner.scale(-1), from.fade(0), to.fade(0), ca, cb);
+        ribbon(a, b, inner, outer, ca, cb, from.fade(0), to.fade(0));
     }
 }
 
@@ -638,7 +632,7 @@ fn drawDamp(thread: Thread, shown: f32, ink: Ink, area: *arena.Arena) void {
     }
     const wet = ink.silk(0.8, 0.32 * shown);
     fill(center, &inner, ink.silk(0.52, 0.68 * shown), wet);
-    band(&inner, &outer, wet, transparent(wet));
+    band(&inner, &outer, wet, wet.fade(0));
     for (&inner, 0..) |a, i| {
         const b = inner[(i + 1) % sides];
         const phase = thread.seed + 2 * tau * f(i) / sides;
@@ -769,7 +763,7 @@ test "Lantern hazard marks stay on the tapered deck and off the trench floor" {
 
 test "Lantern marks stay on a sagging bridge as the planks flex" {
     const world = @import("world.zig");
-    var map = try world.loadBundled(world.fixtureName("plank_bridges"));
+    var map = try world.loadBundled(world.plank_bridges_fixture);
     defer map.deinit();
     const area = try @import("game_fixture.zig").loadedArena(&map);
     defer area.destroy();

@@ -1278,8 +1278,16 @@ fn recordFields(raw: []const u8) ParseError!?struct { key: []const u8, value: []
     return .{ .key = line[0..colon], .value = std.mem.trim(u8, line[colon + 1 ..], spacing) };
 }
 
-fn keyed(comptime key: Header, comptime format: []const u8) []const u8 {
+pub fn keyed(comptime key: anytype, comptime format: []const u8) []const u8 {
     return @tagName(key) ++ ": " ++ format;
+}
+
+pub const record_options: std.json.StringifyOptions = .{ .emit_null_optional_fields = false };
+
+pub fn writeRecord(comptime key: anytype, value: anytype, out: anytype) !void {
+    try out.writeAll(keyed(key, ""));
+    try std.json.stringify(value, record_options, out);
+    try out.writeByte('\n');
 }
 
 fn nextNumber(tokens: *std.mem.TokenIterator(u8, .any)) ![]const u8 {
@@ -1751,6 +1759,8 @@ pub const terrain_fixture = fixtureName("terrain");
 pub const shore_fixture = fixtureName("shore");
 pub const cliffs_fixture = fixtureName("cliffs");
 pub const bridge_fixture = fixtureName("bridges");
+pub const plank_bridges_fixture = fixtureName("plank_bridges");
+pub const corruptor_fixture = fixtureName("corruptor");
 pub const lantern_fixture = fixtureName("mother_lantern");
 pub const toad_fixture = fixtureName("great_twinned_toad");
 pub const centipede_fixture = fixtureName("twinned_centipede");
@@ -1890,6 +1900,10 @@ pub fn storeDir(root: ?std.fs.Dir, sub: []const u8, create: bool) !std.fs.Dir {
     return r.openDir(sub, .{});
 }
 
+pub fn storeRoot(root: ?std.fs.Dir, create: bool) !std.fs.Dir {
+    return storeDir(root, ".", create);
+}
+
 fn appDataDir(create: bool) !std.fs.Dir {
     const path = try std.fs.getAppDataDir(gpa, app_name);
     defer gpa.free(path);
@@ -1979,7 +1993,7 @@ pub const Store = struct {
     root: ?std.fs.Dir,
 
     fn base(s: *const Store, create: bool) !std.fs.Dir {
-        return storeDir(s.root, ".", create);
+        return storeRoot(s.root, create);
     }
 
     pub const Path = [std.fmt.count(map_files.path_format, .{ map_files.fixture_dir, "" }) + name_capacity]u8;

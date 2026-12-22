@@ -377,7 +377,7 @@ pub fn rest(cue: Cue) Rig {
     const quiet: f32 = switch (cue.beat) {
         .rest => 1,
         .recover => |w| calc.ease(w.t, 0.56, 1),
-        else => 0,
+        .windup, .reeling, .stunned, .slain => 0,
     };
     if (quiet > 0) idleTail(&r, cue, quiet);
     const t = @mod(cue.clock, toil_period);

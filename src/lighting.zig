@@ -270,8 +270,8 @@ const cube_glsl = blk: {
         const axis: usize = if (d.x != 0) 0 else if (d.y != 0) 1 else 2;
         const sign = d.x + d.y + d.z;
         faces[@intFromBool(sign > 0)][axis] = i;
-        rights[i] = fmt("vec3({d}, {d}, {d})", .{ d.y * u.z - d.z * u.y, d.z * u.x - d.x * u.z, d.x * u.y - d.y * u.x });
-        ups[i] = fmt("vec3({d}, {d}, {d})", .{ u.x, u.y, u.z });
+        rights[i] = render_target.glslVec([_]f32{ d.y * u.z - d.z * u.y, d.z * u.x - d.x * u.z, d.x * u.y - d.y * u.x });
+        ups[i] = render_target.glslVec([_]f32{ u.x, u.y, u.z });
     }
     const size = fmt("{d}", .{cube_faces.len});
     const right_list = rights;
@@ -376,16 +376,16 @@ const surface_fragment = blk: {
         \\const float wakeSheet = {d}, rippleRing = {d};
         \\const vec2 wakeLobes = {s};
         \\const float sunDepthSpan = {d}, sunExtent = {d}, fireRange = {d}, visionSpan = {d};
-        \\const vec2 lanternClip = vec2({d}, {d});
+        \\const vec2 lanternClip = {s};
         \\
     , .{
-        @intFromEnum(MapRow.pickup_light),                @intFromEnum(MapRow.crystal_light),        @intFromEnum(MapRow.firefly_light),       @intFromEnum(MapRow.glow_light),            @intFromEnum(MapRow.wake),
-        @intFromEnum(MapRow.location_light),              LocationLights.stride,                     texelOf(LocationLights.Header, "bounds"), texelOf(LocationLights.Header, "tint"),     texelOf(LocationLights.Header, "shape"),
-        pickup_light_reach,                               render_target.glslVec(pickup_light_color), crystal_model.light_reach,                crystal_model.idle_light,                   crystal_model.light_power,
-        render_target.glslVec(crystal_model.light_color), firefly.light_radius,                      firefly.light_power,                      render_target.glslVec(firefly.light_color), WakeRing.stride,
-        GlowLight.stride,                                 texelOf(GlowLight, "at"),                  texelOf(GlowLight, "tint"),               wake_sheet,                                 ripple_ring,
-        render_target.glslVec(fx.Ripple.lobes),           sun_far - sun_near,                        sun_extent,                               fire_range,                                 vision.span,
-        lamp_near,                                        lamp_far,
+        @intFromEnum(MapRow.pickup_light),                    @intFromEnum(MapRow.crystal_light),        @intFromEnum(MapRow.firefly_light),       @intFromEnum(MapRow.glow_light),            @intFromEnum(MapRow.wake),
+        @intFromEnum(MapRow.location_light),                  LocationLights.stride,                     texelOf(LocationLights.Header, "bounds"), texelOf(LocationLights.Header, "tint"),     texelOf(LocationLights.Header, "shape"),
+        pickup_light_reach,                                   render_target.glslVec(pickup_light_color), crystal_model.light_reach,                crystal_model.idle_light,                   crystal_model.light_power,
+        render_target.glslVec(crystal_model.light_color),     firefly.light_radius,                      firefly.light_power,                      render_target.glslVec(firefly.light_color), WakeRing.stride,
+        GlowLight.stride,                                     texelOf(GlowLight, "at"),                  texelOf(GlowLight, "tint"),               wake_sheet,                                 ripple_ring,
+        render_target.glslVec(fx.Ripple.lobes),               sun_far - sun_near,                        sun_extent,                               fire_range,                                 vision.span,
+        render_target.glslVec([_]f32{ lamp_near, lamp_far }),
     }) ++ render_target.glslChannels(WakeRing, "wake");
     const ground_glsl = std.fmt.comptimePrint(
         \\uniform sampler2D groundData;
@@ -400,7 +400,7 @@ const surface_fragment = blk: {
         var turns: [terrain.turns.len][]const u8 = undefined;
         for (terrain.turns, &turns) |d, *turn| turn.* = std.fmt.comptimePrint("ivec2({d},{d})", .{ d[0], d[1] });
         var profiles: [terrain.profiles.len][]const u8 = undefined;
-        for (terrain.profiles, &profiles) |p, *profile| profile.* = std.fmt.comptimePrint("vec4({d},{d},{d},{d})", .{ p.cut[0], p.cut[1], p.knee[0], p.knee[1] });
+        for (terrain.profiles, &profiles) |p, *profile| profile.* = render_target.glslVec([_]f32{ p.cut[0], p.cut[1], p.knee[0], p.knee[1] });
         const turn_list = turns;
         const profile_list = profiles;
         break :bank_table render_target.glslArray("ivec2", "turns", "", &turn_list) ++ render_target.glslArray("vec4", "bankProfiles", "", &profile_list);
@@ -1203,7 +1203,7 @@ pub const Renderer = struct {
     }
 
     fn screenRegion(camera: rl.Camera3D, view_projection: rl.Matrix) grove_mesh.View {
-        return if (camera.projection == .orthographic) .{ .ortho = .init(view_projection) } else .{ .perspective = .init(view_projection) };
+        return .of(camera.projection == .orthographic, view_projection);
     }
 
     fn drawFoesAndEffects(r: *Renderer, g: *const Game, actors: *const art.Actors, camera: rl.Camera3D, faded: *const FadedFoes, hazard_visibility: hazard_art.Visibility, area: *arena.Arena, screen: *const grove_mesh.View) void {
@@ -1727,7 +1727,7 @@ pub const Renderer = struct {
         }
 
         fn glowSeen(view: ground_art.LightView, light: *const GlowLight) bool {
-            return view.seesSphere(v(light.at.x, light.at.y, light.at.z), @abs(light.tint.w));
+            return view.seesSphere(v(light.at.x, light.at.y, light.at.z), light.reach());
         }
 
         fn pickupSeen(view: ground_art.LightView, light: *const rl.Vector4) bool {
@@ -2100,7 +2100,7 @@ fn lightBounds(lights: anytype, comptime fixed_radius: ?f32) ?rl.Vector4 {
         if (fixed_radius) |r| {
             bounds.include(light.x, light.z, r);
         } else {
-            bounds.include(light.at.x, light.at.z, @abs(light.tint.w));
+            bounds.include(light.at.x, light.at.z, light.reach());
         }
     }
     return bounds.rect;
@@ -2256,6 +2256,10 @@ const GlowLight = extern struct {
             .at = .init(glow.at.x, glow.at.y, glow.at.z, glow.power * opacity),
             .tint = .init(color[0], color[1], color[2], if (glow.casts) -glow.reach else glow.reach),
         };
+    }
+
+    fn reach(light: GlowLight) f32 {
+        return @abs(light.tint.w);
     }
 };
 const jet_samples = [_]f32{ 0.29, 0.78 };
@@ -3078,7 +3082,7 @@ test "map light texels follow a moved editor fixture and the extra ghost, then r
     const data = try mapTexels(std.testing.allocator, area, &editor_fires, .editor);
     defer std.testing.allocator.free(data.texels);
     const row = mapRow(data.texels, data.width, .brazier);
-    try std.testing.expectEqual(play.get(0)[0] + 2, row[0][0]);
+    try std.testing.expectEqual(play.constSlice()[0][0] + 2, row[0][0]);
     const ghost = live[live.len - 1].pos;
     try std.testing.expectEqual([4]f32{ ghost.x, ghost.y, ghost.z, live[live.len - 1].fire().light }, row[live.len - 1]);
     const ghost_tile = binnedAt(data.texels, data.width, .fires, binTile(ghost.x), binTile(ghost.z));

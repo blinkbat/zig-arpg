@@ -184,7 +184,6 @@ fn captureFungalDirt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
-    g.weather = .clearSkies(shot_scene.weather_seed);
     g.foes[0] = .spawn(.sporeling, sim.v(-2.2, 0, 0));
     g.foes[1] = .spawn(.sporeling, sim.v(2, 0, 0));
     try saveScene(renderer, &g, play_view.cameraFor(&g), looks, area, folder ++ "/fungal-dirt-play.png");
@@ -426,9 +425,7 @@ fn captureArc(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, co
         night.update(press, area);
         try waitFor(&night, area, {}, castLoosed, error.ArcNightCaptureStuckInCast);
         for (0..16) |_| night.update(.{}, area);
-        const frame = try captureSceneAt(renderer, &night, camera, vision.midnight, looks, area);
-        defer rl.unloadImage(frame);
-        try capture_image.saveImage(frame, folder ++ "/arc-charged-night.png");
+        try shot_scene.saveSceneAt(renderer, &night, camera, vision.midnight, 0, looks, area, folder ++ "/arc-charged-night.png");
     }
 }
 
@@ -516,7 +513,7 @@ fn captureMurkLighting(renderer: *lighting.Renderer, looks: Looks, area: *arena.
         .{ .clock = vision.midnight, .lantern = true, .name = folder ++ "/murkwater-shallows-lantern.png" },
     }) |study| {
         g.traveler.lantern = study.lantern;
-        const frame = try captureSceneAt(renderer, &g, camera, study.clock, looks, area);
+        const frame = try captureSceneAt(renderer, &g, camera, study.clock, 0, looks, area);
         defer rl.unloadImage(frame);
         checkGreenShallows(frame, camera, target) catch |err| {
             std.debug.print("Murkwater hue check failed in {s}\n", .{study.name});
@@ -530,7 +527,7 @@ fn checkGreenShallows(frame: rl.Image, camera: rl.Camera3D, center: sim.V) !void
     var green: usize = 0;
     for ([_]sim.V{ sim.zero, sim.v(-0.45, 0, 0), sim.v(0.45, 0, 0), sim.v(0, 0, -0.45), sim.v(0, 0, 0.45) }) |offset| {
         const pixel = rl.getWorldToScreenEx(center.add(offset), camera, frame.width, frame.height);
-        const color = rl.getImageColor(frame, @intFromFloat(pixel.x), @intFromFloat(pixel.y));
+        const color = shot_scene.colorAt(frame, pixel);
         if (color.g > color.r and color.g > color.b) green += 1;
     }
     if (green < 4) return error.MurkwaterShallowsLostGreen;
@@ -566,15 +563,15 @@ pub fn captureGroundFog(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.C
     const phase = vision.phaseAtHour(5);
     g.time = 20;
     g.weather = .{ .phase = .fog, .duration = 45, .seed = 42 };
-    const clear = try captureSceneAt(renderer, g, camera, phase, looks, area);
+    const clear = try captureSceneAt(renderer, g, camera, phase, 0, looks, area);
     defer rl.unloadImage(clear);
     g.weather.age = 20;
-    const fog = try captureSceneAt(renderer, g, camera, phase, looks, area);
+    const fog = try captureSceneAt(renderer, g, camera, phase, 0, looks, area);
     defer rl.unloadImage(fog);
     const changed = shot_scene.countPixels(clear, fog, shot_scene.pixelChanged);
     if (changed < 1000) return error.GroundFogNotVisible;
     g.weather.age = g.weather.duration;
-    const after = try captureSceneAt(renderer, g, camera, phase, looks, area);
+    const after = try captureSceneAt(renderer, g, camera, phase, 0, looks, area);
     defer rl.unloadImage(after);
     if (shot_scene.imageHash(clear) != shot_scene.imageHash(after)) return error.GroundFogDidNotClear;
     try capture_image.saveImage(clear, "weather-fog-clear.png");
@@ -638,7 +635,6 @@ pub fn captureFoliage(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
     g.traveler.lantern = false;
-    g.weather = .clearSkies(shot_scene.weather_seed);
     const camera = lookFrom(sim.v(0, 9, 10), sim.v(0, 0.9, 0.2), 6.6);
     const away = g.pos;
     const Walk = struct { from: sim.V, speed: sim.V };

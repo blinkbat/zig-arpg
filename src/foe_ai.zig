@@ -88,8 +88,7 @@ pub const Wander = struct {
         w.cycle +%= 1;
         const random = prng.random();
         w.wait = calc.pick(random, pause);
-        const angle = calc.between(random, 0, std.math.tau);
-        const dir = v(@cos(angle), 0, @sin(angle));
+        const dir = calc.randomHeading(random);
         const reach = calc.between(random, 0.48, radius);
         const target = offset(home, dir, reach);
         w.goal = if (distXZ(pos, target) < 0.45) offset(home, dir, -reach) else target;
@@ -225,6 +224,10 @@ pub const Hop = struct {
     flight: f32,
     apex: f32,
     duration: f32,
+
+    pub fn speed(h: Hop) f32 {
+        return h.reach / h.flight;
+    }
 
     pub fn advance(h: Hop, f: *Foe, goal: V, area: *arena.Arena) bool {
         if (f.stride == 0) {

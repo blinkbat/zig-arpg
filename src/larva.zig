@@ -40,7 +40,7 @@ const maw = struct {
     const height: f32 = 0.155;
     const lip: f32 = 0.10;
 };
-const throat: u24 = 0x0b0d0e;
+const throat: u24 = 0x1c1020;
 
 pub const Pose = struct {
     pos: V,
@@ -71,9 +71,7 @@ pub const Pose = struct {
     }
 
     fn ground(p: Pose) Frame {
-        const s = p.size();
-        const frame = figure.frameOf(p.pos, p.face);
-        return .{ .origin = frame.origin, .x = frame.x.scale(s), .y = frame.y.scale(s), .z = frame.z.scale(s) };
+        return figure.frameOf(p.pos, p.face).scaled(p.size());
     }
 
     fn head(p: Pose) Frame {
@@ -436,7 +434,7 @@ fn appendLegs(p: Figure, m: Motion, stride: f32) void {
             const hold = if (i == 0) m.hook[j] else 0;
             const strain = 0.03 * @sin(stride + 2 * @as(f32, @floatFromInt(j)));
             const hooked = [_]V{ v(0.52 * side, 0.34 + strain, rim_at - 0.16), v(0.50 * side, 0.30 + strain, rim_at + 0.02), v(0.46 * side, 0.03, rim_at + 0.16) };
-            for (joints[1..], standing, hooked) |*at, stand, hook| at.* = body.point(stand.add(step)).lerp(hook, hold).lerp(at.*, m.footed);
+            for (joints[1..], standing, hooked) |*at, stand, hook| at.* = body.point(stand).lerp(hook, hold).lerp(at.*, m.footed);
         }
         figure.loft(chitin, &.{
             .{ .at = joints[0], .w = 0.052, .h = 0.052 },

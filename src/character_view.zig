@@ -325,6 +325,10 @@ pub const State = struct {
 
     const Drag = struct { start: V, previous: V, moved: bool = false };
 
+    pub fn picking(s: *const State) bool {
+        return s.gear.pick != null or s.memory_pick;
+    }
+
     pub fn open(page: Page) State {
         return .{ .page = page, .opacity = if (page == .crystal) 1 else 0 };
     }
@@ -564,8 +568,7 @@ pub const State = struct {
         const film = board_art.filmSettings(filter);
         if (shown.isTree() and page_alpha > 0) {
             const b = p.board();
-            const pixels = rl.Rectangle.init(b.x * view.scale, b.y * view.scale, b.width * view.scale, b.height * view.scale);
-            try board.prepare(g.traveler.passives, s.focus, s.lens, &film, pixels);
+            try board.prepare(g.traveler.passives, s.focus, s.lens, &film, view.toPixels(b));
         }
         _ = view.enter();
         defer rl.endMode2D();
@@ -903,7 +906,7 @@ test "passive board zoom keeps the selected gem centered and a drag does not sel
 }
 
 test "Tome tabs switch by key and pointer while the pages and panel fade" {
-    const size = v(760, 480);
+    const size = @import("menu.zig").min_window;
     const view = hud.View.fromPixels(size);
     const p = Panel.init(view, .stats);
     const stats = p.tab(0);

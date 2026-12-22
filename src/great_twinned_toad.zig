@@ -57,13 +57,15 @@ pub const motion_glsl = render_target.glslEnum(Motion, "toad") ++
     ", toadDropDip = " ++ render_target.glslFloat(drop_dip) ++ ";\n" ++
     @embedFile("toad_motion.glsl");
 
+const foliage = @import("foliage.zig");
+
 pub fn scaledArm(motion: f32, size: f32) f32 {
     return @ceil(motion) - size / size_steps;
 }
 
 pub fn travel(vertex: *const paper.Vertex) f32 {
     const size = (@ceil(vertex.arm) - vertex.arm) * size_steps;
-    return head_travel * size + v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
+    return head_travel * size + foliage.unpackStem(vertex.stem).length();
 }
 
 fn downward(vertex: *const paper.Vertex) f32 {
@@ -77,7 +79,7 @@ fn downward(vertex: *const paper.Vertex) f32 {
         .breathe, .twitch => dy,
         .pair_drop, .single_drop, .held_pair_drop, .held_single_drop => blk: {
             const bob = if (kind == .pair_drop or kind == .single_drop) head_dip * size else 0;
-            break :blk bob + dy + drop_dip * v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
+            break :blk bob + dy + drop_dip * foliage.unpackStem(vertex.stem).length();
         },
         else => head_dip * size + dy,
     };
@@ -85,7 +87,7 @@ fn downward(vertex: *const paper.Vertex) f32 {
 
 fn moving(vertex: *paper.Vertex, kind: Motion, seed: usize, delta: V) void {
     vertex.arm = -@as(f32, @floatFromInt(motion_kinds * (seed % motion_phases) + @intFromEnum(kind))) - 1.0 / @as(f32, size_steps);
-    vertex.stem = .{ @floatCast(delta.x), @floatCast(delta.y), @floatCast(delta.z) };
+    vertex.stem = foliage.packStem(delta);
 }
 
 pub const Build = struct {
@@ -103,6 +105,9 @@ pub const lash_hold = 0.48;
 pub const wriggle_damage = 45;
 pub const launch = 0.36;
 pub const commit = 0.64;
+pub const second_commit = 0.78;
+pub const leap_speed = 19;
+pub const second_leap_speed = 25;
 pub const dive = 0.855;
 pub const reach = 5.6;
 pub const min_lash_extension = 1.8;
@@ -170,7 +175,10 @@ pub const Swarm = struct {
     pub const range = 11.4;
     pub const fade_start = 0.68;
     pub const turn_rate = 0.45;
+    pub const vanish = 0.32;
     const fade_end = 1 - flight_fraction;
+
+    pub const Cut = struct { t: f32, age: f32 = 0 };
 
     pub fn density(t: f32, distance: f32) f32 {
         const emitted = t - flight_fraction * calc.ramp(distance, 0, range);
@@ -207,7 +215,7 @@ pub const Aim = struct {
         var aim = Aim{ .distance = distance, .offsets = undefined };
         for (&aim.offsets, 0..) |*offset, i| {
             const radius = if (i == accurate) calc.between(random, 0.08, 0.83) else calc.between(random, 0.92, 1.66);
-            offset.* = calc.heading(calc.between(random, 0, std.math.tau), 0).scale(radius);
+            offset.* = calc.randomHeading(random).scale(radius);
         }
         return aim;
     }
@@ -1586,7 +1594,7 @@ test "Great Twinned Toad plants its feet and holds both drool roots while the ti
             const kind: Motion = @enumFromInt(code % motion_kinds);
             try std.testing.expect(vertex.p.y > @import("arena.zig").floor_y + 0.001);
             try std.testing.expect(travel(vertex) <= subject.bounds.sway);
-            const movement = v(vertex.stem[0], vertex.stem[1], vertex.stem[2]).length();
+            const movement = foliage.unpackStem(vertex.stem).length();
             if (movement == 0) fixed.insert(kind);
             if (movement > 0.045) free.insert(kind);
         }

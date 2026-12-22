@@ -3,62 +3,62 @@ name: start
 floor: 256 256
 climate: showers
 start: 50.27588 32.61194 0
-ground: 0 0*124 3*11 4*41 3*2 4*25 3*5 4*57 3 4*7 3 4*56 1*23 0*159
-ground: 1 0*124 3*11 4*41 3*2 4*25 3*6 4*56 3 4*6 3*2 4*55 1*24 0*159
-ground: 2 0*124 3*12 4*39 3*4 4*23 3*7 4*55 3*3 4*3 3*4 4*55 1*23 0*160
-ground: 3 0*124 3*12 4*38 3*5 2 4*21 3*9 4*12 3*4 4*38 3*11 4*53 1*23 0*161
-ground: 4 0*125 3*17 4*31 3*4 2*5 4*16 3*12 4*12 3*12 4*5 3*10 4*13 3*14 4*51 1*20 0*165
-ground: 5 0*128 3*4 0*4 3*19 4 3*5 0*6 3*9 2*17 3*18 4*11 3*31 4*4 0*2 4 3*10 -1*2 3*4 4*50 1*19 0*167
-ground: 6 0*140 3*20 0*6 3*9 2*18 3*18 4*11 3*32 4*3 0*9 3*3 -1*4 3*4 4*49 1*18 0*168
-ground: 7 0*144 3*15 0*6 3*6 0*4 2*18 3*3 0*3 3*14 2*5 0*8 3*28 4*3 0*12 -1*8 4*46 1*19 0*170
-ground: 8 0*149 3*7 0*8 3*4 0*7 2*17 0*8 3*13 2*2 0*13 3*28 4 0*13 -1*3 0*3 -1*2 4*18 0*2 4*18 0*2 4*3 1*21 0*170
-ground: 9 0*164 3*3 0*8 2*16 0*4 2*2 0*4 3*10 2*3 0*14 3*28 0*15 -1*3 0*2 -1*5 0 4*12 0*5 4*15 0*6 1*21 0*171
-ground: 10 0*163 3*4 0*8 2*14 1*2 0*4 2*3 0*4 3*6 0 2*5 0*3 2*3 0*8 3*4 0*2 3*21 0*17 -1*9 0*2 4*10 0*7 4*11 0*8 1*21 0*172
-ground: 11 0*162 3*4 0*7 2*15 1*4 0*3 2*4 0*5 2 3*4 2*4 0*3 2*4 0*9 3*3 0*5 3*14 0*21 -1*8 0*5 4*7 0*10 4*7 0*10 1*20 0*173
-ground: 12 0*162 3*3 0*7 2*9 1*3 2*4 1*6 0 2*7 0*2 2*2 3*3 2*3 0*4 2*3 0*11 3*2 0 2*2 0*6 3*7 0*26 -1*4 0*41 1*18 0*175
-ground: 13 0*162 3*3 0*5 2*7 1*9 2 1*9 2*7 0 2*8 0*22 2 0*84 1*17 0*176
-ground: 14 0*161 3*3 0*5 2*7 1*19 2*17 0*107 1*14 0*179
-ground: 15 0*161 3*3 0*2 2*8 1*11 0 1*8 2*19 0*106 1*13 0*180
-ground: 16 0*160 2*4 0*2 2*7 1*11 0*3 1*7 2*20 0*106 1*10 0*182
-ground: 17 0*159 2*13 1*7 0*2 1 0*8 1*11 2*14 0*84 -1*6 0*17 1*6 0*184
-ground: 18 0*158 2*13 1*7 0*14 1*10 2*13 0*83 -1*8 0 -1*3 0*202
-ground: 19 0*158 2*9 0 1 2 1*7 0*16 1*4 0 1*4 2*13 0*83 -1*16 0*198
-ground: 20 0*158 2*10 1*8 0*25 1 2*13 0*6 3*2 2*3 0*19 1*10 0*43 -1*17 0*197
-ground: 21 0*158 2*10 1*7 0*27 1*2 2*10 0*7 3*4 2 0*15 1*17 0*40 -1*18 0*196
-ground: 22 0*158 2*10 1*7 0*28 1*2 2*9 0*8 3*2 2 0*13 1*22 0*38 -1*18 0*196
-ground: 23 0*159 2*9 1*7 0*29 1*3 2*6 0*22 1*26 0*38 -1*17 0*196
-ground: 24 0*159 2*10 1*6 0*29 1*4 2*5 0*20 1*30 0*36 -1*18 0*195
-ground: 25 0*160 2*10 1*5 0*30 1*3 2*4 0*19 2*4 1*29 0*35 -1*18 0*195
-ground: 26 0*160 2*10 1*4 0*31 1*3 2*4 0*17 2*10 1*26 0*35 -1*21 0*191
-ground: 27 0*159 3*3 2*7 1*5 0*32 1*2 2*5 0*3 1*8 0*5 2*12 1*25 0*35 -1*22 0*189
-ground: 28 0*159 3*3 2*6 1*5 0*33 1*2 2*5 1*12 0*3 2*13 1*26 0*34 -1*24 0*187
-ground: 29 0*159 3*3 2*5 1*5 0*35 1 2*5 1*15 2*14 1*26 0*33 -1*25 0*186
-ground: 30 0*158 3*4 2*4 1*5 0*36 1 2*5 1 2*4 1*10 2*11 1*29 0*28 -1*30 0*186
-ground: 31 0*158 3*3 2*4 1*6 0*36 1 2*11 1*10 2*9 1*29 0*28 -1*31 0*186
-ground: 32 0*158 3*3 0 2*3 1*5 0*37 1 2*12 1*8 2*9 1*29 0*28 -1*32 0*186
-ground: 33 0*158 3*3 0 2*3 1*5 0*38 1*3 2*9 1*7 2*10 1*23 0*33 -1*32 0*187
-ground: 34 0*157 3*3 0 2*4 1*5 0*38 1*3 2*9 1*7 2*9 1*23 0*29 -1*35 0*189
-ground: 35 0*157 3*3 2*5 1*5 0*38 1*3 2*9 1*6 2*10 1*22 0*12 1*2 0*13 -1*33 0*194
-ground: 36 0*158 3 0 2*5 1*5 0*38 1*2 2*10 1*6 2*10 1*11 0 1*9 0*13 1*2 0*3 1*5 0*2 -1*35 0*195
-ground: 37 0*160 2*5 1*4 0*39 1 2*11 1*5 2*11 1*11 0*2 1*7 0*13 1*11 0 -1*22 0*5 -1*7 0*197
-ground: 38 0*155 3*2 0 2*7 1*4 0*38 1*2 2*10 1*5 2*12 1*11 0*7 1*2 0*10 1*14 0 -1*21 0*8 -1 0*201
-ground: 39 0*155 3*2 2*8 1*4 0*38 1*2 2*9 1*4 2*14 1*10 0*16 1 0 1*17 -1*21 0*210
-ground: 40 0*155 3*2 2*9 1*3 0*38 1*2 2*10 1*2 2*14 1*10 0*15 1*21 -1*21 0*210
-ground: 41 0*155 3 2*10 1*3 0*38 1*2 2*26 1*5 0*19 1*23 -1*20 0*210
-ground: 42 0*155 3 2*10 1*3 0*37 1*3 2*26 1*4 0*20 1*24 -1*19 0*210
-ground: 43 0*155 3 2*10 1*3 0*36 1*3 2*26 1*5 0*19 1*26 0*3 -1*14 0*211
-ground: 44 0*155 3*2 2*9 1*3 0*36 1*2 2*26 1*5 0*19 1*28 0*3 -1*13 0*211
-ground: 45 0*155 3*2 2*9 1*3 0*36 1*2 2*26 1*4 0*20 1*28 0*4 -1*5 0*3 -1*2 0*213
-ground: 46 0*155 3*2 2*10 1*2 0*34 1*3 2*25 1*6 0*20 1*29 0*4 -1*3 0*219
-ground: 47 0*155 3*2 2*10 1*3 0*30 1*6 2*24 1*7 0*21 1*28 0*226
-ground: 48 0*155 3*2 2*10 1*3 0*30 1*3 2*21 1*12 0*22 1*28 0*26 1*3 0*197
-ground: 49 0*155 3*3 2 3 2*7 1*4 0*28 1*3 2*21 1*12 0*24 1*27 0*25 1*6 0*195
-ground: 50 0*155 4 3*5 2*6 0 1*3 0*28 1*3 2*19 1*14 0*25 1*26 0*24 1*8 0*194
-ground: 51 0*155 4*2 3*3 4 2 0 2*4 0*2 1*3 0*28 1*2 2*19 1*13 0*27 1*25 0*24 1*10 0*192
-ground: 52 0*156 3*4 0*4 2 0*4 1*4 0*28 1*3 2*17 1*14 0*27 1*25 0*23 1*11 0*191
-ground: 53 0*156 3*3 0*11 2 1*4 0*27 1*4 2*3 1 2*11 1*15 0*27 1*24 0*23 1 2*2 1*9 0*190
-ground: 54 0*156 3*4 0*6 3*2 0 2*3 1*6 0 1*2 0*21 1*8 2*11 1*15 0*29 1*12 0*6 1*5 0*21 1*2 2*2 1*11 0*188
-ground: 55 0*156 4 3*3 0*5 3*3 2*4 1*10 0*27 1 2*10 1*17 0*33 1*3 0*11 1*4 0*19 2*6 1*4 2 1*8 0*186
+ground: 0 0*124 3*11 4*41 3*2 4*87 3 4*7 3 4*56 1*23 0*159
+ground: 1 0*124 3*11 4*41 3*2 4*87 3 4*6 3*2 4*55 1*24 0*159
+ground: 2 0*124 3*12 4*39 3*4 4*85 3*3 4*3 3*4 4*55 1*23 0*160
+ground: 3 0*124 3*12 4*38 3*5 2 4*42 3*4 4*38 3*11 4*53 1*23 0*161
+ground: 4 0*125 3*17 4*31 3*4 2*5 4*16 3*4 4*3 3*5 4*12 3*12 4*5 3*10 4*13 3*14 4*51 1*20 0*165
+ground: 5 0*128 3*4 0*4 3*19 4 3*5 0*6 3*9 2*17 3*8 4*3 3*7 4*11 3*31 4*4 0*2 4 3*10 -1*2 3*4 4*50 1*19 0*167
+ground: 6 0*140 3*20 0*6 3*9 2*18 3*8 4*3 3*7 4*4 3*2 4*5 3*32 4*3 0*9 3*3 -1*4 3*4 4*49 1*18 0*168
+ground: 7 0*144 3*15 0*6 3*6 0*4 2*18 3*3 0 3*4 4*2 3*16 4*2 0*5 3*28 4*3 0*12 -1*8 4*46 1*19 0*170
+ground: 8 0*149 3*7 0*8 3*4 0*7 2*17 0*5 3*4 4*2 3*18 0*7 3*28 4 0*13 -1*3 0*3 -1*2 4*18 0*2 4*18 0*2 4*3 1*21 0*170
+ground: 9 0*164 3*3 0*8 2*16 0*4 2*2 3*2 4*4 3*8 2 3*8 0*8 3*28 0*15 -1*3 0*2 -1*5 0 4*12 0*5 4*15 0*6 1*21 0*171
+ground: 10 0*163 3*4 0*8 2*14 1*2 0*4 2*2 3 4*4 3*6 0 2*3 3*8 0*8 3*4 0*2 3*21 0*17 -1*9 0*2 4*10 0*7 4*11 0*8 1*21 0*172
+ground: 11 0*162 3*4 0*7 2*15 1*4 0*3 2*3 4*4 0*2 2 3*4 2*4 0*3 3*3 2 0*9 3*3 0*5 3*14 0*21 -1*8 0*5 4*7 0*10 4*7 0*10 1*20 0*173
+ground: 12 0*162 3*3 0*7 2*9 1*3 2*4 1*6 0 2*3 3 4*3 0*2 2*2 3*3 2*3 0*4 2 3*3 0*10 3*2 0 2*2 0*6 3*7 0*26 -1*4 0*41 1*18 0*175
+ground: 13 0*162 3*3 0*5 2*7 1*9 2 1*9 2*3 4*2 2*2 0 2*8 0*5 3*3 0*14 2 0*84 1*17 0*176
+ground: 14 0*161 3*3 0*5 2*7 1*19 2*5 4*2 2*10 0*5 3*3 0*99 1*14 0*179
+ground: 15 0*161 3*3 0*2 2*8 1*11 0 1*8 2*6 4*3 2*10 0*106 1*13 0*180
+ground: 16 0*160 2*4 0*2 2*7 1*11 0*3 1*7 2*7 4*4 2*9 0*106 1*10 0*182
+ground: 17 0*159 2*13 1*7 0*2 1 0*8 1*11 2 4*3 2*10 0*84 -1*6 0*17 1*6 0*184
+ground: 18 0*158 2*13 1*7 0*14 1*10 2 3*2 2*10 0*83 -1*8 0 -1*3 0*202
+ground: 19 0*158 2*9 0 1 2 1*7 0*16 1*4 0 1*4 2*2 3*2 2*9 0*83 -1*16 0*198
+ground: 20 0*158 2*10 1*8 0*25 1 2*2 3*3 2*8 0*6 3*2 2*3 0*19 1*10 0*43 -1*17 0*197
+ground: 21 0*158 2*10 1*7 0*27 1*2 2 3*3 2*6 0*7 3*4 2 0*15 1*17 0*40 -1*18 0*196
+ground: 22 0*158 2*10 1*7 0*28 1*2 2*2 3*3 2*4 0*8 3*2 2 0*13 1*22 0*38 -1*18 0*196
+ground: 23 0*159 2*9 1*7 0*29 1*3 2 3*2 2*4 0*21 1*26 0*38 -1*17 0*196
+ground: 24 0*159 2*10 1*6 0*29 1*4 3*3 2*4 0*18 1*30 0*36 -1*18 0*195
+ground: 25 0*160 2*10 1*5 0*30 1*3 3*3 2*7 0*13 2*4 1*29 0*35 -1*18 0*195
+ground: 26 0*160 2*10 1*4 0*31 1*3 3*3 2*7 0*11 2*10 1*26 0*35 -1*21 0*191
+ground: 27 0*159 3*3 2*7 1*5 0*32 1*2 3*4 2*6 1*6 0*5 2*12 1*25 0*35 -1*22 0*189
+ground: 28 0*159 3*3 2*6 1*5 0*33 1*2 3*5 2*5 1*7 0*3 2*13 1*26 0*34 -1*24 0*187
+ground: 29 0*159 3*3 2*5 1*5 0*35 1 3*6 2*5 1*9 2*14 1*26 0*33 -1*25 0*186
+ground: 30 0*158 3*4 2*4 1*5 0*36 1 3*2 2*2 3*2 2*6 1*8 2*11 1*29 0*28 -1*30 0*186
+ground: 31 0*158 3*3 2*4 1*6 0*36 1 3*2 2*10 1*9 2*9 1*29 0*28 -1*31 0*186
+ground: 32 0*158 3*3 0 2*3 1*5 0*37 1 3*3 2*9 1*8 2*9 1*29 0*28 -1*32 0*186
+ground: 33 0*158 3*3 0 2*3 1*5 0*38 1*2 3 2*9 1*7 2*10 1*23 0*33 -1*32 0*187
+ground: 34 0*157 3*3 0 2*4 1*5 0*38 1*2 3*2 2*8 1*7 2*9 1*23 0*29 -1*35 0*189
+ground: 35 0*157 3*3 2*5 1*5 0*38 1*2 3*2 2*8 1*6 2*6 4 2*3 1*22 0*12 1*2 0*13 -1*33 0*194
+ground: 36 0*158 3 0 2*5 1*5 0*38 1*2 3*2 2*8 1*6 2*5 4*2 2*3 1*11 0 1*9 0*13 1*2 0*3 1*5 0*2 -1*35 0*195
+ground: 37 0*160 2*5 1*4 0*39 3 2 3*2 2*8 1*5 2*6 4*2 2*3 1*11 0*2 1*7 0*13 1*11 0 -1*22 0*5 -1*7 0*197
+ground: 38 0*155 3*2 0 2*7 1*4 0*38 1 3*4 2*7 1*5 2*6 4*2 2*4 1*11 0*7 1*2 0*10 1*14 0 -1*21 0*8 -1 0*201
+ground: 39 0*155 3*2 2*8 1*4 0*38 1 3*3 2*7 1*4 2*14 1*10 0*16 1 0 1*17 -1*21 0*210
+ground: 40 0*155 3*2 2*9 1*3 0*38 1 3*3 2*8 1*2 2*14 1*10 0*15 1*21 -1*21 0*210
+ground: 41 0*155 3 2*10 1*3 0*38 1 3*4 2*23 1*5 0*19 1*23 -1*20 0*210
+ground: 42 0*155 3 2*10 1*3 0*37 1*2 3*4 2*23 1*4 0*20 1*24 -1*19 0*210
+ground: 43 0*155 3 2*10 1*3 0*36 1*3 3*5 2*21 1*5 0*19 1*26 0*3 -1*14 0*211
+ground: 44 0*155 3*2 2*9 1*3 0*36 1*2 3*6 2*20 1*5 0*19 1*28 0*3 -1*13 0*211
+ground: 45 0*155 3*2 2*9 1*3 0*36 1*2 2 4*2 3*6 2*17 1*4 0*20 1*28 0*4 -1*5 0*3 -1*2 0*213
+ground: 46 0*155 3*2 2*10 1*2 0*34 1*3 2*2 4*4 3*5 2*14 1*6 0*20 1*29 0*4 -1*3 0*219
+ground: 47 0*155 3*2 2*10 1*3 0*30 1*6 2*2 4*4 3*4 2*14 1*7 0*21 1*28 0*226
+ground: 48 0*155 3*2 2*10 1*3 0*30 1*3 2*5 4*3 3*2 4*2 2*9 1*12 0*22 1*28 0*26 1*3 0*197
+ground: 49 0*155 3*3 2 3 2*7 1*4 0*28 1*3 2*4 4*4 2*4 4 2*8 1*12 0*24 1*27 0*25 1*6 0*195
+ground: 50 0*155 4 3*5 2*6 0 1*3 0*28 1*3 2*3 4*3 2*13 1*14 0*25 1*26 0*24 1*8 0*194
+ground: 51 0*155 4*2 3*3 4 2 0 2*4 0*2 1*3 0*28 1*2 2*3 4*3 2*13 1*13 0*27 1*25 0*24 1*10 0*192
+ground: 52 0*156 3*4 0*4 2 0*4 1*4 0*28 1*3 2 4*4 2*12 1*14 0*27 1*25 0*23 1*11 0*191
+ground: 53 0*156 3*3 0*11 2 1*4 0*27 1*3 4*4 1 2*11 1*15 0*27 1*24 0*23 1 2*2 1*9 0*190
+ground: 54 0*156 3*4 0*6 3*2 0 2*3 1*6 0 1*2 0*21 1*2 4*3 1*3 2*11 1*15 0*29 1*12 0*6 1*5 0*21 1*2 2*2 1*11 0*188
+ground: 55 0*156 4 3*3 0*5 3*3 2*4 1*10 0*21 4*2 0*4 1 2*10 1*17 0*33 1*3 0*11 1*4 0*19 2*6 1*4 2 1*8 0*186
 ground: 56 0*156 4*2 3*2 0*5 3*3 2*4 0 1*13 0*23 1 3 2*10 1*16 0*48 1*4 0*18 2*4 1*6 2*2 1*10 0*183
 ground: 57 0*158 3*3 0*4 4 3*2 2*9 1*11 0*22 3*2 2*10 1*15 0*48 1*5 0*18 2*3 1*19 0*182
 ground: 58 0*158 3*4 0*3 4*2 3 2*11 1*9 0 1 0*20 3*2 1 2*9 1*15 0*50 1*4 0*11 1 0*3 2*5 1*11 2*3 1*7 0*180
@@ -911,25 +911,25 @@ water: 474 _*184 -3*13 _*315
 water: 475 _*185 -3*12 _*315
 water: 476 _*187 -3*9 _*316
 water: 477 _*189 -3*6 _*317
-cover: 0 moss*169 dirt*16 moss*8 dirt*17 moss*58 light_grass*3 moss*2 light_grass moss*5 light_grass*3 moss*3 light_grass*6 moss*2 light_grass*7 moss*6 light_grass*6 moss*200
-cover: 1 moss*169 dirt*11 moss*2 dirt moss*9 dirt*18 moss*24 dirt*7 moss*7 light_grass*11 moss*3 light_grass moss*2 light_grass moss*6 light_grass*2 moss*7 light_grass*3 moss*2 light_grass*5 moss*2 light_grass*17 moss light_grass*5 moss*4 light_grass*3 moss*3 light_grass*2 moss*184
-cover: 2 moss*167 dirt*43 moss*21 dirt*12 moss*4 light_grass*4 moss*3 light_grass*3 moss light_grass*5 moss*2 light_grass*2 moss*2 light_grass*5 moss*7 light_grass moss*2 light_grass*3 moss*2 light_grass*2 moss*6 light_grass*5 moss*2 light_grass*7 moss*5 light_grass*2 moss light_grass*2 moss*2 light_grass*2 moss light_grass moss*185
-cover: 3 moss*165 dirt*45 moss*12 light_grass*4 moss*3 dirt*16 moss*5 light_grass*4 moss light_grass*5 moss*4 light_grass*6 moss light_grass*3 moss*3 light_grass*23 moss*5 light_grass*3 moss light_grass*2 moss*5 light_grass*5 moss*3 light_grass*3 moss*185
-cover: 4 moss*164 dirt*46 moss*12 light_grass*10 dirt*13 light_grass*4 moss*4 light_grass*6 moss*2 light_grass*14 moss*2 light_grass*4 moss*2 light_grass*7 moss*3 light_grass*8 moss*5 light_grass*6 moss*3 light_grass*2 moss light_grass*4 moss light_grass*3 moss*186
-cover: 5 moss*162 dirt*48 moss*12 light_grass*11 dirt light_grass dirt*12 light_grass*4 moss*3 light_grass moss*7 light_grass*2 moss light_grass*4 moss*4 light_grass*3 moss light_grass*6 moss*2 light_grass*6 moss light_grass moss light_grass*2 moss light_grass*2 moss*2 light_grass*3 moss*3 light_grass*3 moss light_grass moss light_grass*2 moss*5 light_grass*4 moss*188
-cover: 6 moss*160 dirt*50 moss*12 light_grass*12 dirt*6 light_grass*3 dirt light_grass*5 moss light_grass*5 moss*11 light_grass*2 moss*10 light_grass*6 moss*2 light_grass*14 moss*3 light_grass*4 moss*5 light_grass moss*7 light_grass*2 moss*190
-cover: 7 moss*159 dirt*51 moss*15 dirt*5 light_grass*3 dirt light_grass*2 dirt*4 light_grass dirt*2 light_grass*11 moss*24 light_grass*3 moss light_grass*4 moss light_grass*5 moss light_grass*2 moss*5 light_grass*2 moss*18 light_grass moss*191
-cover: 8 moss*158 dirt*52 moss*14 dirt*6 light_grass*2 dirt light_grass dirt*11 light_grass dirt light_grass*9 dirt*2 moss*25 light_grass*9 moss*9 light_grass moss*2 light_grass*3 moss*205
-cover: 9 moss*157 dirt*53 moss*13 dirt*26 light_grass moss light_grass*5 dirt*2 moss*27 light_grass*7 moss*10 light_grass*3 moss*207
-cover: 10 moss*156 dirt*54 moss*13 dirt*22 light_grass*10 dirt*2 moss*6 dirt*7 moss*15 light_grass*7 moss*220
-cover: 11 moss*155 dirt*55 moss*11 dirt*25 light_grass*5 dirt*5 moss*7 dirt*4 moss*2 dirt*2 moss*241
-cover: 12 moss*155 dirt*55 moss*9 dirt*37 moss*7 dirt*2 moss*6 dirt*4 moss*237
-cover: 13 moss*154 dirt*56 moss*8 dirt*35 moss*2 dirt moss*7 dirt*2 moss*9 dirt*3 moss*235
-cover: 14 moss*154 dirt*56 moss*6 dirt*38 moss*2 dirt moss*6 dirt moss*7 dirt moss*2 dirt moss*2 dirt moss*234
-cover: 15 moss*153 dirt*34 dark_dirt*2 dirt*21 moss*4 dirt*44 moss*4 dirt*2 moss*7 dirt*2 moss dirt*2 moss dirt*2 moss*233
-cover: 16 moss*153 dirt*35 dark_dirt dirt*21 moss*3 dirt*52 moss*6 dirt*2 moss dirt*2 moss*3 dirt moss*232
-cover: 17 moss*153 dirt*57 moss*2 dirt*49 moss*2 dirt*3 moss*4 dirt*2 moss*2 dirt*3 moss*3 dirt moss*231
-cover: 18 moss*152 dirt*24 dark_dirt*3 dirt*31 moss dirt*55 moss*3 dirt*2 moss*5 dirt moss*2 dirt*2 moss*231
+cover: 0 moss*169 dirt*16 moss*8 dirt*17 light_grass*8 moss*4 light_grass moss*2 light_grass*5 moss*38 light_grass*3 moss*2 light_grass moss*5 light_grass*3 moss*3 light_grass*6 moss*2 light_grass*7 moss*6 light_grass*6 moss*200
+cover: 1 moss*169 dirt*11 moss*2 dirt moss*9 dirt*18 moss light_grass moss light_grass*4 moss*3 light_grass*8 moss*6 dirt*7 moss*7 light_grass*11 moss*3 light_grass moss*2 light_grass moss*6 light_grass*2 moss*7 light_grass*3 moss*2 light_grass*5 moss*2 light_grass*17 moss light_grass*5 moss*4 light_grass*3 moss*3 light_grass*2 moss*184
+cover: 2 moss*167 dirt*45 light_grass*2 dirt light_grass*8 moss*8 dirt*12 moss*4 light_grass*4 moss*3 light_grass*3 moss light_grass*5 moss*2 light_grass*2 moss*2 light_grass*5 moss*7 light_grass moss*2 light_grass*3 moss*2 light_grass*2 moss*6 light_grass*5 moss*2 light_grass*7 moss*5 light_grass*2 moss light_grass*2 moss*2 light_grass*2 moss light_grass moss*185
+cover: 3 moss*165 dirt*45 moss*2 dirt*2 moss light_grass*3 dirt*2 light_grass*6 moss*3 dirt*16 moss*5 light_grass*4 moss light_grass*5 moss*4 light_grass*6 moss light_grass*3 moss*3 light_grass*23 moss*5 light_grass*3 moss light_grass*2 moss*5 light_grass*5 moss*3 light_grass*3 moss*185
+cover: 4 moss*164 dirt*50 light_grass*2 moss dirt*3 light_grass*12 dirt*13 light_grass*4 moss*4 light_grass*6 moss*2 light_grass*14 moss*2 light_grass*4 moss*2 light_grass*7 moss*3 light_grass*8 moss*5 light_grass*6 moss*3 light_grass*2 moss light_grass*4 moss light_grass*3 moss*186
+cover: 5 moss*162 dirt*51 light_grass dirt*3 moss dirt*2 light_grass*13 dirt light_grass dirt*12 light_grass*4 moss*3 light_grass moss*7 light_grass*2 moss light_grass*4 moss*4 light_grass*3 moss light_grass*6 moss*2 light_grass*6 moss light_grass moss light_grass*2 moss light_grass*2 moss*2 light_grass*3 moss*3 light_grass*3 moss light_grass moss light_grass*2 moss*5 light_grass*4 moss*188
+cover: 6 moss*160 dirt*50 light_grass moss light_grass*3 moss dirt*5 moss light_grass*12 dirt*6 light_grass*3 dirt light_grass*5 moss light_grass*5 moss*11 light_grass*2 moss*10 light_grass*6 moss*2 light_grass*14 moss*3 light_grass*4 moss*5 light_grass moss*7 light_grass*2 moss*190
+cover: 7 moss*159 dirt*45 light_grass*3 dirt*5 light_grass*2 moss light_grass*4 dirt*2 moss*4 dirt*5 light_grass*3 dirt light_grass*2 dirt*4 light_grass dirt*2 light_grass*11 moss*24 light_grass*3 moss light_grass*4 moss light_grass*5 moss light_grass*2 moss*5 light_grass*2 moss*18 light_grass moss*191
+cover: 8 moss*158 dirt*46 light_grass*3 dirt*6 light_grass dirt light_grass*6 moss*3 dirt*6 light_grass*2 dirt light_grass dirt*11 light_grass dirt light_grass*9 dirt*2 moss*25 light_grass*9 moss*9 light_grass moss*2 light_grass*3 moss*205
+cover: 9 moss*157 dirt*46 light_grass*5 dirt*2 light_grass*2 dirt light_grass*8 moss*2 dirt*26 light_grass moss light_grass*5 dirt*2 moss*27 light_grass*7 moss*10 light_grass*3 moss*207
+cover: 10 moss*156 dirt*49 light_grass*2 dirt*4 light_grass*2 dirt*2 light_grass*2 dirt light_grass*2 moss*3 dirt*22 light_grass*10 dirt*2 moss*6 dirt*7 moss*15 light_grass*7 moss*220
+cover: 11 moss*155 dirt*50 light_grass*2 dirt*4 moss light_grass*3 moss light_grass*4 moss dirt*25 light_grass*5 dirt*5 moss*7 dirt*4 moss*2 dirt*2 moss*241
+cover: 12 moss*155 dirt*52 light_grass dirt*2 light_grass*2 moss light_grass*6 dirt*37 moss*7 dirt*2 moss*6 dirt*4 moss*237
+cover: 13 moss*154 dirt*52 light_grass dirt*3 light_grass*2 moss light_grass*3 moss light_grass dirt*35 moss*2 dirt moss*7 dirt*2 moss*9 dirt*3 moss*235
+cover: 14 moss*154 dirt*53 light_grass dirt*4 moss*2 light_grass*2 dirt light_grass dirt*36 moss*2 dirt moss*6 dirt moss*7 dirt moss*2 dirt moss*2 dirt moss*234
+cover: 15 moss*153 dirt*34 dark_dirt*2 dirt*21 moss light_grass*2 moss dirt*44 moss*4 dirt*2 moss*7 dirt*2 moss dirt*2 moss dirt*2 moss*233
+cover: 16 moss*153 dirt*35 dark_dirt dirt*23 light_grass dirt*52 moss*6 dirt*2 moss dirt*2 moss*3 dirt moss*232
+cover: 17 moss*153 dirt*108 moss*2 dirt*3 moss*4 dirt*2 moss*2 dirt*3 moss*3 dirt moss*231
+cover: 18 moss*152 dirt*24 dark_dirt*3 dirt*87 moss*3 dirt*2 moss*5 dirt moss*2 dirt*2 moss*231
 cover: 19 moss*152 dirt*23 dark_dirt*3 dirt*88 moss*3 dirt*2 moss*6 dirt moss*2 dirt moss*231
 cover: 20 moss*152 dirt*33 dark_dirt*7 dirt*74 moss*3 dirt*2 moss*7 dirt*2 moss*232
 cover: 21 moss*151 dirt*22 dark_dirt dirt*9 dark_dirt*15 dirt*68 moss*3 dirt*2 moss*7 dirt*2 moss*232
@@ -940,13 +940,13 @@ cover: 25 moss*150 dirt*21 dark_dirt*2 dirt*3 dark_dirt*10 dirt*2 dark_dirt*3 di
 cover: 26 moss*150 dirt*21 dark_dirt*3 dirt*2 dark_dirt*9 dirt*3 dark_dirt*3 dirt*2 dark_dirt*3 dirt*49 dark_dirt*8 dirt*21 moss*2 dirt moss*11 dirt moss*5 dirt moss*217
 cover: 27 moss*150 dirt*21 dark_dirt*9 dirt*3 dark_dirt*2 dirt*3 dark_dirt*3 dirt*2 dark_dirt*5 dirt*38 dark_dirt*7 dirt*2 dark_dirt*7 dirt*18 moss*3 dirt*6 moss*8 dirt moss*6 dirt moss*217
 cover: 28 moss*150 dirt*21 dark_dirt*9 dirt dark_dirt dirt*6 dark_dirt*3 dirt*5 dark_dirt*2 dirt*4 dark_dirt dirt*32 dark_dirt*16 dirt*19 moss dirt moss*4 dirt*4 moss*6 dirt moss*7 dirt*2 moss*216
-cover: 29 moss*150 dirt*21 dark_dirt*9 dirt*8 dark_dirt*2 dirt*4 dark_dirt dirt dark_dirt*2 dirt*2 dark_dirt dirt dark_dirt*2 dirt*30 dark_dirt*17 dirt*21 moss*6 dirt*3 moss*3 dirt moss*9 dirt moss*217
+cover: 29 moss*150 dirt*21 dark_dirt*9 dirt*8 dark_dirt*2 dirt*4 dark_dirt dirt dark_dirt*2 dirt*2 dark_dirt dirt dark_dirt*2 dirt*12 light_grass dirt*17 dark_dirt*17 dirt*21 moss*6 dirt*3 moss*3 dirt moss*9 dirt moss*217
 cover: 30 moss*150 dirt*21 dark_dirt*11 dirt*3 dark_dirt dirt*2 dark_dirt*2 dirt*2 dark_dirt dirt dark_dirt*7 dirt*32 dark_dirt*14 dirt*21 moss dirt*4 moss*2 dirt*10 moss*9 dirt*2 moss*216
-cover: 31 moss*150 dirt*21 dark_dirt*11 dirt dark_dirt*6 dirt*3 dark_dirt*9 dirt*32 dark_dirt*13 dirt*21 moss*2 dirt*13 moss*4 dirt moss*7 dirt*17 moss*201
-cover: 32 moss*150 dirt*21 dark_dirt*10 dirt dark_dirt*18 dirt*32 dark_dirt*14 dirt*21 moss dirt*16 moss*2 dirt*2 moss*6 dirt*21 moss*197
-cover: 33 moss*150 dirt*20 dark_dirt*3 dirt*5 dark_dirt*3 dirt*3 dark_dirt*16 dirt*34 dark_dirt*11 dirt*44 moss dirt*28 moss*194
-cover: 34 moss*150 dirt*19 dark_dirt*3 dirt*6 dark_dirt*4 dirt dark_dirt dirt dark_dirt*16 dirt*34 dark_dirt*10 dirt*75 moss*192
-cover: 35 moss*150 dirt*19 dark_dirt*2 dirt*8 dark_dirt dirt*6 dark_dirt*5 dirt*3 dark_dirt*8 dirt*34 dark_dirt*10 dirt*77 moss*189
+cover: 31 moss*150 dirt*21 dark_dirt*11 dirt dark_dirt*6 dirt*3 dark_dirt*9 dirt*15 light_grass dirt*16 dark_dirt*13 dirt*21 moss*2 dirt*13 moss*4 dirt moss*7 dirt*17 moss*201
+cover: 32 moss*150 dirt*21 dark_dirt*10 dirt dark_dirt*18 dirt*16 light_grass dirt*15 dark_dirt*14 dirt*21 moss dirt*16 moss*2 dirt*2 moss*6 dirt*21 moss*197
+cover: 33 moss*150 dirt*20 dark_dirt*3 dirt*5 dark_dirt*3 dirt*3 dark_dirt*16 dirt*15 light_grass dirt*18 dark_dirt*11 dirt*44 moss dirt*28 moss*194
+cover: 34 moss*150 dirt*19 dark_dirt*3 dirt*6 dark_dirt*4 dirt dark_dirt dirt dark_dirt*16 dirt*13 light_grass*2 dirt*19 dark_dirt*10 dirt*75 moss*192
+cover: 35 moss*150 dirt*19 dark_dirt*2 dirt*8 dark_dirt dirt*6 dark_dirt*5 dirt*3 dark_dirt*8 dirt*12 light_grass dirt*21 dark_dirt*10 dirt*77 moss*189
 cover: 36 moss*150 dirt*19 dark_dirt*2 dirt*15 dark_dirt*5 dirt*4 dark_dirt*8 dirt*33 dark_dirt*8 dirt*81 moss*187
 cover: 37 moss*150 dirt*19 dark_dirt*2 dirt*6 dark_dirt*3 dirt*5 dark_dirt*7 dirt*4 dark_dirt*6 dirt*34 dark_dirt*5 dirt*86 moss*185
 cover: 38 moss*150 dirt*19 dark_dirt*2 dirt*6 dark_dirt*5 dirt*3 dark_dirt*7 dirt*4 dark_dirt*4 dirt*36 dark_dirt*4 dirt*89 moss*183
@@ -1415,25 +1415,25 @@ cover: 508 moss*75 fungal_dirt*101 moss fungal_dirt*3 moss*2 fungal_dirt*36 moss
 cover: 509 moss*75 fungal_dirt*143 moss*294
 cover: 510 moss*75 fungal_dirt*144 moss*293
 cover: 511 moss*76 fungal_dirt*87 moss fungal_dirt*55 moss*293
-border: 0 inherit*169 natural*16 inherit*8 natural*17 inherit*58 natural*3 inherit*2 natural inherit*5 natural*3 inherit*3 natural*6 inherit*2 natural*7 inherit*6 natural*6 inherit*200
-border: 1 inherit*169 natural*11 inherit*2 natural inherit*9 natural*18 inherit*24 natural*7 inherit*7 natural*11 inherit*3 natural inherit*2 natural inherit*6 natural*2 inherit*7 natural*3 inherit*2 natural*5 inherit*2 natural*17 inherit natural*5 inherit*4 natural*3 inherit*3 natural*2 inherit*184
-border: 2 inherit*167 natural*43 inherit*21 natural*12 inherit*4 natural*4 inherit*3 natural*3 inherit natural*5 inherit*2 natural*2 inherit*2 natural*5 inherit*7 natural inherit*2 natural*3 inherit*2 natural*2 inherit*6 natural*5 inherit*2 natural*7 inherit*5 natural*2 inherit natural*2 inherit*2 natural*2 inherit natural inherit*185
-border: 3 inherit*165 natural*45 inherit*12 natural*4 inherit*3 natural*16 inherit*5 natural*4 inherit natural*5 inherit*4 natural*6 inherit natural*3 inherit*3 natural*23 inherit*5 natural*3 inherit natural*2 inherit*5 natural*5 inherit*3 natural*3 inherit*185
-border: 4 inherit*164 natural*46 inherit*12 natural*27 inherit*4 natural*6 inherit*2 natural*14 inherit*2 natural*4 inherit*2 natural*7 inherit*3 natural*8 inherit*5 natural*6 inherit*3 natural*2 inherit natural*4 inherit natural*3 inherit*186
-border: 5 inherit*162 natural*48 inherit*12 natural*29 inherit*3 natural inherit*7 natural*2 inherit natural*4 inherit*4 natural*3 inherit natural*6 inherit*2 natural*6 inherit natural inherit natural*2 inherit natural*2 inherit*2 natural*3 inherit*3 natural*3 inherit natural inherit natural*2 inherit*5 natural*4 inherit*188
-border: 6 inherit*160 natural*50 inherit*12 natural*33 inherit*11 natural*2 inherit*10 natural*6 inherit*2 natural*14 inherit*3 natural*4 inherit*5 natural inherit*7 natural*2 inherit*190
-border: 7 inherit*159 natural*51 inherit*15 natural*29 inherit*24 natural*3 inherit natural*4 inherit natural*5 inherit natural*2 inherit*5 natural*2 inherit*18 natural inherit*191
-border: 8 inherit*158 natural*52 inherit*14 natural*34 inherit*25 natural*9 inherit*9 natural inherit*2 natural*3 inherit*205
-border: 9 inherit*157 natural*53 inherit*13 natural*38 inherit*24 natural*7 inherit*10 natural*3 inherit*207
-border: 10 inherit*156 natural*54 inherit*13 natural*47 inherit*15 natural*7 inherit*220
-border: 11 inherit*155 natural*55 inherit*11 natural*50 inherit*241
-border: 12 inherit*155 natural*55 inherit*9 natural*56 inherit*237
-border: 13 inherit*154 natural*56 inherit*8 natural*60 inherit*234
-border: 14 inherit*154 natural*56 inherit*6 natural*62 inherit*234
-border: 15 inherit*153 natural*57 inherit*4 natural*65 inherit*233
-border: 16 inherit*153 natural*57 inherit*3 natural*67 inherit*232
-border: 17 inherit*153 natural*57 inherit*2 natural*69 inherit*2 natural*3 inherit*226
-border: 18 inherit*152 natural*58 inherit natural*70 inherit natural*6 inherit*224
+border: 0 inherit*169 natural*16 inherit*8 natural*25 inherit*4 natural inherit*2 natural*5 inherit*38 natural*3 inherit*2 natural inherit*5 natural*3 inherit*3 natural*6 inherit*2 natural*7 inherit*6 natural*6 inherit*200
+border: 1 inherit*169 natural*11 inherit*2 natural inherit*9 natural*18 inherit natural inherit natural*4 inherit*3 natural*8 inherit*6 natural*7 inherit*7 natural*11 inherit*3 natural inherit*2 natural inherit*6 natural*2 inherit*7 natural*3 inherit*2 natural*5 inherit*2 natural*17 inherit natural*5 inherit*4 natural*3 inherit*3 natural*2 inherit*184
+border: 2 inherit*167 natural*56 inherit*8 natural*12 inherit*4 natural*4 inherit*3 natural*3 inherit natural*5 inherit*2 natural*2 inherit*2 natural*5 inherit*7 natural inherit*2 natural*3 inherit*2 natural*2 inherit*6 natural*5 inherit*2 natural*7 inherit*5 natural*2 inherit natural*2 inherit*2 natural*2 inherit natural inherit*185
+border: 3 inherit*165 natural*45 inherit*2 natural*2 inherit natural*11 inherit*3 natural*16 inherit*5 natural*4 inherit natural*5 inherit*4 natural*6 inherit natural*3 inherit*3 natural*23 inherit*5 natural*3 inherit natural*2 inherit*5 natural*5 inherit*3 natural*3 inherit*185
+border: 4 inherit*164 natural*52 inherit natural*32 inherit*4 natural*6 inherit*2 natural*14 inherit*2 natural*4 inherit*2 natural*7 inherit*3 natural*8 inherit*5 natural*6 inherit*3 natural*2 inherit natural*4 inherit natural*3 inherit*186
+border: 5 inherit*162 natural*55 inherit natural*33 inherit*3 natural inherit*7 natural*2 inherit natural*4 inherit*4 natural*3 inherit natural*6 inherit*2 natural*6 inherit natural inherit natural*2 inherit natural*2 inherit*2 natural*3 inherit*3 natural*3 inherit natural inherit natural*2 inherit*5 natural*4 inherit*188
+border: 6 inherit*160 natural*51 inherit natural*3 inherit natural*5 inherit natural*33 inherit*11 natural*2 inherit*10 natural*6 inherit*2 natural*14 inherit*3 natural*4 inherit*5 natural inherit*7 natural*2 inherit*190
+border: 7 inherit*159 natural*55 inherit natural*6 inherit*4 natural*29 inherit*24 natural*3 inherit natural*4 inherit natural*5 inherit natural*2 inherit*5 natural*2 inherit*18 natural inherit*191
+border: 8 inherit*158 natural*63 inherit*3 natural*34 inherit*25 natural*9 inherit*9 natural inherit*2 natural*3 inherit*205
+border: 9 inherit*157 natural*64 inherit*2 natural*38 inherit*24 natural*7 inherit*10 natural*3 inherit*207
+border: 10 inherit*156 natural*64 inherit*3 natural*47 inherit*15 natural*7 inherit*220
+border: 11 inherit*155 natural*56 inherit natural*3 inherit natural*4 inherit natural*50 inherit*241
+border: 12 inherit*155 natural*57 inherit natural*62 inherit*237
+border: 13 inherit*154 natural*58 inherit natural*3 inherit natural*61 inherit*234
+border: 14 inherit*154 natural*58 inherit*2 natural*64 inherit*234
+border: 15 inherit*153 natural*57 inherit natural*2 inherit natural*65 inherit*233
+border: 16 inherit*153 natural*127 inherit*232
+border: 17 inherit*153 natural*128 inherit*2 natural*3 inherit*226
+border: 18 inherit*152 natural*129 inherit natural*6 inherit*224
 border: 19 inherit*152 natural*136 inherit*224
 border: 20 inherit*152 natural*136 inherit*224
 border: 21 inherit*151 natural*137 inherit*224
@@ -2968,7 +2968,7 @@ at: slime -12.594505 17.05032 191 ai=idle
 at: slime -20.919243 18.605656 152 gel.smoothness=0 gel.variance=74 gel.size=0
 at: slime -26.873499 28.499382 19
 at: slime -16.25207 3.6054688 311
-at: cracked_fragment -11.180228 -1.5246372 0
+at: cracked_fragment -11.180228 -1.5246372 0 item=cracked_fragment,arrows*10
 at: cracked_fragment -1.5672653 14.345442 0
 at: cracked_fragment -31.335014 39.09089 0
 at: cracked_fragment -46.367325 25.31854 0
@@ -3468,7 +3468,7 @@ at: snag 23.198559 -95.38795 338 1.1502986 lean=0.37551108 leanDir=305 seed=2135
 at: snag 34.791935 -74.71119 243 0.86095554 lean=2.0346763 leanDir=102 seed=3407033264
 at: snag -6.071935 -77.6759 198 0.72999996 lean=6.487556 leanDir=65 seed=3117822446
 at: rock -6.8097816 -78.22525 312 0.89412713 lean=1.4653625 leanDir=295 seed=1870258655
-at: rock 7.73807 -77.5645 278 1.0777333 lean=2.1882608 leanDir=138 seed=670500645
+at: rock 7.73807 -77.5645 278 1.0777333 lean=2.1882608 leanDir=138 seed=670500645 rock.brightness=125
 at: rock 7.1196837 -78.05394 66 0.70399845 lean=2.0533378 leanDir=337 seed=1746776271
 at: rock 17.783485 -87.82433 97 0.8299742 lean=0.4777577 leanDir=116 seed=1912361156
 at: rock 18.583752 -87.579605 42 1.2686746 lean=0.87696815 leanDir=274 seed=2135998927
@@ -3821,8 +3821,8 @@ at: rock 10.348039 -100.41995 85 0.9668746 lean=2.0663364 leanDir=206 seed=87608
 at: rock 10.975446 -100.895805 338 1.2147975 lean=0.14081666 leanDir=305 seed=213500465
 at: rock -4.9264126 -87.29609 243 0.7187809 lean=0.7630036 leanDir=102 seed=3407033264
 at: rock -4.527154 -87.87936 198 0.7600508 lean=2.4328334 leanDir=65 seed=3117822446
-at: rock -11.319441 -94.37494 159 0.9947307 lean=1.472837 leanDir=280 seed=3235412687
-at: rock -10.771885 -95.08099 312 0.89412713 lean=1.4653625 leanDir=295 seed=1870258655
+at: rock -11.319441 -94.37494 159 0.9947307 lean=1.472837 leanDir=280 seed=3235412687 rock.brightness=108
+at: rock -10.771885 -95.08099 312 0.89412713 lean=1.4653625 leanDir=295 seed=1870258655 rock.brightness=108
 at: vine_cave -14.7515745 -103.88907 180 seed=29027582 doorVines.hue=65 doorVines.saturation=93
 at: bush -13.705996 -103.86288 270.5 1.22 lean=2.917681 leanDir=138 lift=-0.19 seed=670500645 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=246 leaves.saturation=48
 at: bush -12.769103 -103.79988 338 1.8199999 lean=2.917681 leanDir=138 lift=-0.19 seed=670500645 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=63 leaves.saturation=48
@@ -3929,7 +3929,7 @@ at: tree -47.011616 72.75346 92 1.2568939 lean=1.8818114 leanDir=279 seed=416318
 at: tree -74.826355 68.08124 343 1.0849937 lean=2.402644 leanDir=68 seed=912233138
 at: snag -73.15187 40.349705 158 0.98440886 lean=3.4375815 leanDir=318 seed=3727597113
 at: cracked_fragment -72.44462 38.200783 0
-at: cracked_fragment -25.77048 55.277767 0
+at: cracked_fragment -25.77048 55.277767 0 item=cracked_fragment*2
 at: grass -43.165977 20.627293 281.5 1.1974792 lean=1.853863 leanDir=329 seed=1739755914
 at: tall_grass -42.896374 21.072786 48.5 0.89546144 lean=8.038832 leanDir=143 seed=419879330
 at: tall_grass -42.619125 21.909937 281.5 1.1268045 lean=5.1034164 leanDir=254 seed=591118612
@@ -4074,8 +4074,8 @@ at: standing_torch 33.889122 -5.345827 12 1 seed=358669
 at: standing_torch 40.970562 -19.814154 343 1 seed=3387376373
 at: standing_torch 36.044834 -29.125885 195 1 seed=914461533
 at: standing_torch 25.031813 -23.733692 128 1 seed=1278524353
-at: pier 36.37085 -18.535519 36 1 w=0.75 d=0.7 top=2.4 lean=7.5 leanDir=345 lift=-0.13 seed=12705331
-at: pier 31.190742 -14.077344 36 1 w=0.75 d=0.7 top=7.1099997 lean=18.5 leanDir=72 lift=-0.37 seed=12705331
+at: pier 36.49099 -18.632519 36 1 w=0.75 d=0.7 top=2.4 lean=7.5 leanDir=345 lift=-0.13 seed=12705331
+at: pier 31.142689 -13.657052 208.5 1 w=0.75 d=0.7 top=7.1099997 lean=18.5 leanDir=72 lift=-0.37 seed=12705331
 at: boulder 34.93812 -40.992744 230 1.296032 lean=1.6261489 leanDir=284 seed=1668745387 rock.brightness=114
 at: rock 30.477823 -38.843857 79 1.15904 lean=0.4779089 leanDir=84 seed=3065914859 rock.brightness=106
 at: rock 34.721382 -38.59825 265 0.97741485 lean=0.0694977 leanDir=170 seed=3853727884 rock.brightness=106
@@ -4297,7 +4297,7 @@ at: grass -4.861858 -121.04102 108.5 1.0074153 lean=3.5711052 leanDir=357 seed=2
 at: chest -1.8359715 -124.92636 319
 at: brazier -0.84946233 -123.16035 250 0.9557882 lean=0.46990323 leanDir=288 seed=2102225213
 at: cracked_fragment -16.068295 -125.44388 0
-at: snag -12.975196 -125.39698 125 1.0033971 lean=3.0655973 leanDir=92 seed=2146397737 wood.saturation=48 wood.brightness=142
+at: snag -11.842727 -125.439285 125 1.0033971 lean=3.0655973 leanDir=92 seed=2146397737 wood.saturation=48 wood.brightness=142
 at: snag -3.0955496 -123.14318 55 1.1682835 lean=3.0484354 leanDir=261 seed=3558787285 wood.saturation=48 wood.brightness=142
 at: snag -9.630982 -123.37862 332 1.006849 lean=1.307292 leanDir=212 seed=475897704 wood.saturation=78 wood.brightness=146
 at: snag -9.840009 -123.21779 142 1.110404 lean=0.57533824 leanDir=62 seed=44828095 wood.brightness=141
@@ -4313,15 +4313,15 @@ at: tall_grass -1.1352017 -124.28864 41 0.9486183 lean=2.0896115 leanDir=226 see
 at: tall_grass -2.3755562 -125.25978 140 0.974072 lean=9.097687 leanDir=259 seed=3737079435
 at: tall_grass -2.7327507 -122.463715 96 1.004311 lean=6.7412 leanDir=41 seed=146970468
 at: tall_grass -2.579131 -122.58144 265 0.81712747 lean=6.0631843 leanDir=89 seed=1945370754
-at: tall_grass -15.307696 -124.739395 331 1.1886524 lean=6.5028167 leanDir=243 seed=1084148882
+at: tall_grass -15.3197155 -126.20752 331 1.1886524 lean=6.5028167 leanDir=243 seed=1084148882
 at: tall_grass -14.462859 -125.63697 211 1.02196 lean=0.49188173 leanDir=183 seed=2727431192
-at: grass -15.658927 -124.754166 195 1.0560925 lean=11.656515 leanDir=230 seed=482409420
+at: grass -15.601383 -126.13112 195 1.0560925 lean=11.656515 leanDir=230 seed=482409420
 at: grass -14.254341 -125.72521 94 1.0011687 lean=7.533122 leanDir=7 seed=318012615
 at: grass -14.243402 -125.8282 216 1.1820625 lean=9.172615 leanDir=280 seed=1817562045
 at: grass -16.702343 -125.5204 9 0.98936105 lean=7.4987135 leanDir=292 seed=2211184692
 at: grass -16.73558 -125.75621 229 1.1167531 lean=5.7296185 leanDir=241 seed=4196998016
 at: flowers -16.515419 -125.24037 233 1.0934417 lean=6.633653 leanDir=137 seed=977922538
-at: flowers -15.033404 -125.12203 218 0.82601184 lean=2.766101 leanDir=338 seed=1330838146
+at: flowers -16.528109 -126.02851 218 0.82601184 lean=2.766101 leanDir=338 seed=1330838146
 at: flowers -15.638157 -126.31482 181 0.9040674 lean=7.877349 leanDir=230 seed=969992376
 at: flowers -14.0897 -125.73987 76 1.1911973 lean=8.926817 leanDir=233 seed=714609782
 at: cliff_vines 2.9982095 -124.88307 180 seed=1823148224
@@ -4337,8 +4337,8 @@ at: rock -13.437229 -121.67334 117 1.1814783 lean=1.8739676 leanDir=134 seed=670
 at: rock -11.089319 -114.88742 195 1.1764112 lean=2.3806078 leanDir=239 seed=2935856623
 at: rock -10.48108 -114.75155 347 1.2905066 lean=0.26563197 leanDir=268 seed=3744172443
 at: rock -8.67863 -114.13215 40 1.1075222 lean=0.4079309 leanDir=45 seed=3976753187
-at: rock -19.092312 -111.93124 167 1.1716187 lean=0.24609393 leanDir=319 seed=1799375421
-at: rock -19.803856 -111.493645 126 0.87263936 lean=0.5231832 leanDir=298 seed=2534735848
+at: rock -18.464174 -111.61442 167 1.1716187 lean=0.24609393 leanDir=319 seed=1799375421
+at: rock -18.889744 -110.667984 126 0.87263936 lean=0.5231832 leanDir=298 seed=2534735848
 at: small_rocks -19.151606 -117.79418 33 1.0955675 lean=0.15313701 leanDir=235 seed=2917938857
 at: small_rocks -19.607967 -121.21433 9 1.1719722 lean=0.43980154 leanDir=235 seed=4193546868
 at: small_rocks -14.146391 -122.328354 176 1.0795918 lean=5.8463163 leanDir=320 seed=617276270
@@ -4367,13 +4367,13 @@ at: bird 50.610256 13.56513 177 0.61268437 seed=2757593118
 at: ladder -16.25858 -78.888916 180
 at: cracked_fragment -9.367563 -84.09451 0
 at: snag -12.372812 -81.003784 245 0.9854826 lean=7.030193 leanDir=44 seed=2769662706
-at: snag -5.6752753 -87.19434 154 0.8848438 lean=3.029775 leanDir=256 seed=850691524
+at: snag -5.5931807 -87.3995 154 0.8848438 lean=3.029775 leanDir=256 seed=850691524
 at: snag -15.054714 -82.480896 345 1.1411419 lean=3.029187 leanDir=265 seed=1329320331
 at: stump -16.26939 -82.043076 85 0.9779165 lean=2.0663364 leanDir=206 seed=876083651
-at: rock -11.26446 -86.21553 243 0.7187809 lean=0.7630036 leanDir=102 seed=3407033264
-at: rock -11.934421 -86.00951 198 0.7600508 lean=2.4328334 leanDir=65 seed=3117822446
-at: rock -6.6704493 -88.99728 159 0.9947307 lean=1.472837 leanDir=280 seed=3235412687
-at: rock -7.0724254 -88.456406 312 0.89412713 lean=1.4653625 leanDir=295 seed=1870258655
+at: rock -11.26446 -86.21553 243 0.7187809 lean=0.7630036 leanDir=102 seed=3407033264 rock.brightness=108
+at: rock -11.934421 -86.00951 198 0.7600508 lean=2.4328334 leanDir=65 seed=3117822446 rock.brightness=108
+at: rock -6.6704493 -88.99728 159 0.9947307 lean=1.472837 leanDir=280 seed=3235412687 rock.brightness=109
+at: rock -7.0724254 -88.456406 312 0.89412713 lean=1.4653625 leanDir=295 seed=1870258655 rock.brightness=115
 at: small_rocks -7.742386 -87.86399 66 0.70399845 lean=4.1066756 leanDir=337 seed=1746776271
 at: small_rocks -10.575359 -86.42166 97 0.8299742 lean=0.9555154 leanDir=116 seed=1912361156
 at: small_rocks -10.671067 -85.854965 42 1.2686746 lean=1.7539363 leanDir=274 seed=2135998927
@@ -4555,8 +4555,8 @@ at: cracked_fragment -80.85963 100.65651 0
 at: chest -88.645134 100.27227 35
 at: mimic 3.393527 31.577106 12.5 seed=1969289047
 at: tree 2.6131487 30.104694 162.5 0.9735465 lean=3.5150964 leanDir=44 seed=2769662706
-at: corruptor 28.532557 -95.23301 245
-at: corruptor -20.094095 -96.12627 316
+at: corruptor 28.532557 -95.23301 290
+at: corruptor -20.01589 -96.357765 203.5
 at: corruptor -8.909675 -71.537605 44
 at: mimic -30.97639 81.00275 337.5 seed=534486692
 at: sporeling -20.361067 83.35982 36
@@ -4566,6 +4566,88 @@ at: sporeling -26.654068 95.53583 136
 at: sporeling -27.690777 96.02527 265
 at: sporeling -33.63019 103.153336 299
 at: sporeling -27.882828 107.24033 33
+at: rock -6.2189693 -86.256645 245 0.9322558 lean=2.6363223 leanDir=44 seed=2769662706 rock.saturation=83 rock.brightness=107
+at: small_rocks -6.6493487 -86.41538 345 1.1991003 lean=2.2718902 leanDir=265 seed=1329320331 pebble.brightness=107
+at: tall_grass 20.915556 -91.23194 354 0.93270195 lean=0.37051857 leanDir=157 seed=176610327 tallBlades.hue=93 tallBlades.saturation=75 tallBlades.contrast=171 tallBlades.brightness=105
+at: tall_grass 20.530613 -91.35718 354 1.09 lean=0.37051857 leanDir=157 seed=176579491 tallBlades.hue=93 tallBlades.saturation=75 tallBlades.contrast=171 tallBlades.brightness=105
+at: tall_grass 20.194122 -91.19617 339 0.90999997 lean=0.37051857 leanDir=157 seed=176571073 tallBlades.hue=93 tallBlades.saturation=75 tallBlades.contrast=171 tallBlades.brightness=105
+at: bush 18.297039 -95.66165 75.5 1.52 lean=2.917681 leanDir=138 seed=670526357 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=246 leaves.saturation=48
+at: bush -11.016561 -94.81171 8 1.52 lean=2.917681 leanDir=138 seed=670526357 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=246 leaves.saturation=48
+at: bush -32.233578 -91.103775 195.5 1.52 lean=2.917681 leanDir=138 seed=670526357 branching=opposite_pairs crown=weeping leafShape=lance leafSize=small trunkHeight=medium leaves.hue=246 leaves.saturation=48
+at: ladder -25.605608 85.34351 180
+at: golem -9.254814 -61.0494 69
+at: snag_bridge -15.968135 -123.90485 292.5 w=4.7799997 d=1 seed=1413497597
+at: tall_grass -19.741358 -121.60995 11 1.1649251 lean=5.7500744 leanDir=198 seed=4256747251
+at: tall_grass -18.669062 -121.76703 36 1.0209255 lean=4.183497 leanDir=159 seed=1825010589
+at: tall_grass -18.110098 -123.839195 177 1.0198044 lean=1.0570298 leanDir=312 seed=156342514
+at: flowers -18.486542 -123.71231 2 0.8716637 lean=1.5399479 leanDir=97 seed=3701817571
+at: flowers -20.026543 -124.81748 78 0.93154526 lean=9.856073 leanDir=42 seed=2252537733
+at: tall_grass -22.760563 -124.92494 303 0.9205297 lean=7.507018 leanDir=131 seed=779985299
+at: grass -22.646488 -124.694695 142 0.99627995 lean=5.5168777 leanDir=93 seed=1548093860
+at: grass -23.4336 -125.75379 265 0.89006644 lean=4.1237774 leanDir=201 seed=2738592474
+at: grass -23.239674 -125.554276 302 1.1077589 lean=9.380157 leanDir=349 seed=2800342727
+at: grass -18.72234 -124.126755 322 0.84116125 lean=4.5749865 leanDir=292 seed=1930500532
+at: grass -20.148266 -124.771454 244 0.9470689 lean=4.6549892 leanDir=280 seed=4153575443
+at: grass -20.057007 -124.617966 149 0.84906286 lean=5.047645 leanDir=23 seed=4051164161
+at: grass -23.171228 -125.61565 83 1.224521 lean=8.820175 leanDir=258 seed=437310972
+at: grass -23.764414 -122.146706 272 0.9196829 lean=1.0872362 leanDir=125 seed=821309229
+at: grass -24.015377 -121.85507 196 0.9261119 lean=6.0270443 leanDir=14 seed=1481635124
+at: grass -21.722488 -122.71462 263 1.1617475 lean=7.241891 leanDir=311 seed=810268209
+at: grass -21.494339 -122.683945 76 0.9209573 lean=6.3210998 leanDir=305 seed=3728069911
+at: grass -18.8136 -120.650696 336 1.0296538 lean=9.462332 leanDir=184 seed=1395944662
+at: grass -18.55123 -120.75816 261 1.2266428 lean=8.800979 leanDir=201 seed=1001373656
+at: grass -21.790934 -122.28953 201 1.0290165 lean=3.1660662 leanDir=20 seed=1660528060
+at: grass -22.019081 -122.07463 295 0.8407708 lean=0.12279991 leanDir=300 seed=939625647
+at: grass -24.152266 -121.60239 242 1.0990698 lean=3.8716443 leanDir=231 seed=3732343574
+at: grass -23.627525 -121.9861 350 1.0458199 lean=3.0867004 leanDir=120 seed=1578719683
+at: grass -26.59345 -122.75356 343 0.92873406 lean=1.1949856 leanDir=138 seed=263283897
+at: grass -26.376709 -123.152664 129 1.2306201 lean=11.557175 leanDir=7 seed=3142088509
+at: standing_torch -20.449274 -124.463165 47 1 seed=2516615895
+at: standing_torch -21.775032 -111.86049 11 1 seed=4138275668
+at: standing_torch -21.961697 -103.23249 104 1 seed=2285855450
+at: standing_torch -11.696941 -108.65799 329 1 seed=3497254779
+at: standing_torch -8.20479 -112.75088 341 1 seed=1672049947
+at: larva -24.790474 -124.618324 118
+at: larva -23.663815 -124.06841 82
+at: larva -21.378477 -111.441444 259
+at: larva -21.499979 -110.37135 61
+at: larva -21.345339 -102.51196 31
+at: larva -22.195856 -102.09583 73
+at: larva -19.75088 -124.40196 204
+at: larva -13.958587 -108.93213 271
+at: larva -13.649308 -107.89173 149
+at: skeleton_warrior -14.127604 -100.45545 127
+at: slime -14.99382 -98.94556 315
+at: bloat 1.8711451 -98.3906 163
+at: bloat -7.0309806 -103.58876 195
+at: bloat -1.9951375 -113.83916 336
+at: rock_shelf -5.525451 -44.05049 40 0.9833916 lean=0.8435599 leanDir=233 seed=3587610455
+at: rock_shelf -3.4333222 -92.058655 138 0.9435997 lean=1.2725015 leanDir=306 seed=470940061
+at: rock_shelf 15.379143 -98.790344 211 1.0127962 lean=2.9406404 leanDir=320 seed=1777100664
+at: rock_shelf 36.234535 -87.72833 345 0.8779122 lean=0.97359055 leanDir=3 seed=2260718125
+at: rock_shelf 40.02903 -87.71317 196 1.0559382 lean=1.3263364 leanDir=84 seed=3046337092
+at: stump 34.54215 -88.39551 349 0.9337791 lean=1.3456115 leanDir=278 seed=3189133780
+at: rock 40.894806 -87.17319 105 1.0816936 lean=2.4203424 leanDir=164 seed=336432161
+at: rock 41.44175 -88.43665 241 0.832103 lean=2.5365458 leanDir=196 seed=412920327
+at: small_rocks 41.773273 -87.66233 90 0.7710759 lean=0.43556678 leanDir=23 seed=1657230613
+at: small_rocks 36.29768 -86.77973 269 1.1797236 lean=3.9603224 leanDir=43 seed=1588418598
+at: small_rocks 33.93767 -88.54534 15 0.8372538 lean=4.4118557 leanDir=311 seed=461379876
+at: small_rocks 42.032333 -89.048584 211 0.8764138 lean=0.47428313 leanDir=209 seed=1940659262
+at: small_rocks 25.431307 -97.12334 156 0.77276105 lean=2.838078 leanDir=286 seed=3962654581
+at: small_rocks 31.054884 -98.97713 105 1.099589 lean=3.2268813 leanDir=173 seed=4050083790
+at: small_rocks 37.04579 -92.67376 260 0.7563906 lean=2.2930927 leanDir=256 seed=2245546411
+at: small_rocks 34.287003 -91.99592 36 0.8896561 lean=5.193189 leanDir=129 seed=4221760945
+at: small_rocks 31.649996 -89.61878 48 0.8302604 lean=3.6023216 leanDir=34 seed=4122317998
+at: small_rocks 28.131323 -91.91261 280 1.047108 lean=3.3947275 leanDir=284 seed=603344985
+at: small_rocks 26.516596 -97.34119 152 1.2676754 lean=2.571746 leanDir=197 seed=1068537184
+at: small_rocks 4.0069814 -82.874115 317 0.75185084 lean=0.7594037 leanDir=320 seed=3320473298
+at: small_rocks 1.6246042 -78.9868 11 1.1643568 lean=2.5481396 leanDir=235 seed=2040530562
+at: small_rocks 13.202104 -77.77254 325 0.8650131 lean=2.3478928 leanDir=316 seed=2794316105
+at: small_rocks 13.3147955 -83.87437 234 1.1016246 lean=0.7333441 leanDir=316 seed=1357788810
+at: small_rocks 22.109688 -78.862236 226 0.7373418 lean=0.28620732 leanDir=207 seed=1883721099
+at: small_rocks 22.089231 -82.16514 82 1.0341845 lean=5.687616 leanDir=348 seed=2298503840
+at: small_rocks 21.870943 -82.72497 253 0.7707601 lean=4.881882 leanDir=129 seed=3289435726
+at: small_rocks 22.237743 -84.878395 234 1.2292134 lean=5.2033935 leanDir=51 seed=4067060812
 area_title: Mirevein Coast
 area_border: {"title":"Murkwater Basin","path":[[-8.395708084106445e0,-1.28e2],[-4.863117980957031e1,-1.2793347930908203e2],[-4.902228546142578e1,-9.164683532714844e1],[-3.773033905029297e1,-7.090643310546875e1],[-1.1537137985229492e1,-5.032478332519531e1],[-1.3724675178527832e0,-6.055876159667969e1],[7.950395584106445e0,-6.0014739990234375e1],[8.753458023071289e0,-6.414041900634766e1],[1.2583982467651367e1,-6.430726623535156e1],[1.2241515159606934e1,-6.3362152099609375e1],[1.518193531036377e1,-6.330617904663086e1],[1.5099145889282227e1,-6.386043930053711e1],[1.741773223876953e1,-6.2401031494140625e1],[1.946835708618164e1,-6.185240173339844e1],[2.2579370498657227e1,-5.969563293457031e1],[2.2984956741333008e1,-5.664863967895508e1],[2.2427209854125977e1,-5.5304561614990234e1],[2.2165668487548828e1,-5.248842239379883e1],[2.070452117919922e1,-5.104344940185547e1],[2.044126319885254e1,-4.7017669677734375e1],[1.985291290283203e1,-4.6560943603515625e1],[1.983759307861328e1,-4.201978302001953e1],[2.4338777542114258e1,-4.060530471801758e1],[2.802654457092285e1,-3.811099624633789e1],[2.9177040100097656e1,-3.4568817138671875e1],[4.998278045654297e1,-3.243690490722656e1],[5.740727233886719e1,-4.883759307861328e1],[5.875930404663086e1,-6.768354034423828e1],[5.8e1,-9.5e1],[5.3e1,-1.14e2],[5.2e1,-1.28e2]],"side":"second"}
 trigger: {"id":1,"name":"Wake by the wreck","event":"new_game","location":"","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"wake_hero","target":0,"seconds":1,"text":"","location":""}]}

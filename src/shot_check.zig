@@ -56,9 +56,8 @@ pub fn checkBridgeMemory(renderer: *lighting.Renderer, g: *sim.Game, camera: rl.
     }
 }
 
-fn capturePoint(pos: sim.V, camera: rl.Camera3D) rl.Vector2 {
-    return rl.getWorldToScreenEx(pos, camera, rl.getRenderWidth(), rl.getRenderHeight());
-}
+const capturePoint = shot_scene.capturePoint;
+const colorAt = shot_scene.colorAt;
 
 pub fn checkCrystalLight(renderer: *lighting.Renderer, g: *sim.Game, area: *arena.Arena) !void {
     const camera = play_camera.at(sim.zero, 10);
@@ -71,9 +70,9 @@ pub fn checkCrystalLight(renderer: *lighting.Renderer, g: *sim.Game, area: *aren
     for (&colors, 0..) |*color, i| {
         g.crystals.len = if (i == 0) 0 else count;
         crystal.glow = if (i == 2) 1 else 0;
-        const image = try shot_scene.captureSceneAt(renderer, g, camera, vision.midnight, .{}, area);
+        const image = try shot_scene.captureSceneAt(renderer, g, camera, vision.midnight, 0, .{}, area);
         defer rl.unloadImage(image);
-        color.* = rl.getImageColor(image, @intFromFloat(pixel.x), @intFromFloat(pixel.y));
+        color.* = colorAt(image, pixel);
     }
     const dark, const idle, const kindled = colors;
     const red = @as(i16, idle.r) - dark.r;
@@ -509,12 +508,12 @@ fn checkReflectionWarp(renderer: *lighting.Renderer, g: *const sim.Game, camera:
     const width = rl.getRenderWidth();
     const height = rl.getRenderHeight();
     const stride: usize = @intCast(width);
-    const far = rl.getWorldToScreenEx(sim.v(-3.5, water_y, -2.5), camera, width, height);
-    const near = rl.getWorldToScreenEx(sim.v(3.5, water_y, 2.5), camera, width, height);
+    const far = capturePoint(sim.v(-3.5, water_y, -2.5), camera);
+    const near = capturePoint(sim.v(3.5, water_y, 2.5), camera);
     const left: usize = @intFromFloat(@max(0, @ceil(far.x)));
-    const right: usize = @intFromFloat(@min(@as(f32, @floatFromInt(width)), @floor(near.x)));
+    const right: usize = @intFromFloat(@max(0, @min(@as(f32, @floatFromInt(width)), @floor(near.x))));
     const top: usize = @intFromFloat(@max(0, @ceil(far.y)));
-    const bottom: usize = @intFromFloat(@min(@as(f32, @floatFromInt(height)), @floor(near.y)));
+    const bottom: usize = @intFromFloat(@max(0, @min(@as(f32, @floatFromInt(height)), @floor(near.y))));
     if (left >= right or top >= bottom) return error.ReflectionWarpProbeOutsideWater;
     var still = try std.DynamicBitSet.initEmpty(std.heap.page_allocator, (right - left) * (bottom - top));
     defer still.deinit();
@@ -631,7 +630,7 @@ pub fn checkExploration(renderer: *lighting.Renderer, area: *arena.Arena) !void 
         g.vision.reveal(g.pos, area);
         const frame = try captureScene(renderer, &g, camera, .{}, area);
         defer rl.unloadImage(frame);
-        level.* = render_target.luma(rl.getImageColor(frame, @intFromFloat(pixel.x), @intFromFloat(pixel.y)));
+        level.* = render_target.luma(colorAt(frame, pixel));
     }
     if (levels[0] != 0 or levels[2] <= levels[0] or levels[1] <= levels[2]) return error.ExploredFloorExposure;
 }
@@ -642,8 +641,6 @@ pub fn checkCoverVeil(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     g.clearFoes();
     const camera = cameraFor(&g);
     const chest = capturePoint(g.focusPoint(), camera);
-    const x: i32 = @intFromFloat(chest.x);
-    const y: i32 = @intFromFloat(chest.y);
     g.vision.reveal(g.pos, area);
     const hidden = try captureScene(renderer, &g, camera, .{}, area);
     defer rl.unloadImage(hidden);
@@ -651,8 +648,8 @@ pub fn checkCoverVeil(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     g.vision.reveal(g.pos, area);
     const bare = try captureScene(renderer, &g, camera, .{}, area);
     defer rl.unloadImage(bare);
-    const veiled = render_target.luma(rl.getImageColor(hidden, x, y));
-    const open = render_target.luma(rl.getImageColor(bare, x, y));
+    const veiled = render_target.luma(colorAt(hidden, chest));
+    const open = render_target.luma(colorAt(bare, chest));
     if (veiled > 0.7 * open) return error.CoverMissingFigureVeil;
 }
 

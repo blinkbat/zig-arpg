@@ -535,9 +535,7 @@ pub const Travel = struct {
             const opacity = calc.ease(t.message_left, 0, 0.25) * calc.ease(message_seconds - t.message_left, 0, 0.25);
             hud.drawNotice(font, "The passage is unavailable", 0.72, 26, 1, rl.Color.ray_white.fade(opacity));
         }
-        if (t.curtain.progress > 0) {
-            rl.drawRectangle(0, 0, rl.getScreenWidth(), rl.getScreenHeight(), rl.Color.black.fade(calc.ease(t.curtain.progress, 0, 1)));
-        }
+        hud.windowCurtain(calc.ease(t.curtain.progress, 0, 1));
     }
 };
 

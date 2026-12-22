@@ -62,11 +62,11 @@ pub const Map = struct {
     }
 
     fn columns(m: *const Map) usize {
-        return m.window.i1 - m.window.i0 + 1;
+        return m.window.columns();
     }
 
     fn rows(m: *const Map) usize {
-        return m.window.j1 - m.window.j0 + 1;
+        return m.window.rows();
     }
 
     fn bake(m: *Map, w: *const world.World, ground: *const terrain.Ground) !void {
@@ -282,7 +282,7 @@ pub const Warp = struct {
         hud.right(font, heading, view.w - side, 26, 26, 0, hud.gild);
         hud.rule(side, top - 10, view.w - side, hud.bronze);
 
-        rl.beginScissorMode(@intFromFloat(l.area.x * view.scale), @intFromFloat(l.area.y * view.scale), @intFromFloat(l.area.width * view.scale), @intFromFloat(l.area.height * view.scale));
+        view.beginScissor(l.area);
         const bounds = m.cellBounds();
         const corner = l.screen(bounds[0]);
         const far = l.screen(bounds[1]);

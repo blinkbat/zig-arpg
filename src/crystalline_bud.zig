@@ -84,7 +84,7 @@ const Placement = struct {
                     search.lantern = foe;
                     search.parts = foe.placementContacts();
                 }
-                search.parts.at = 0;
+                search.parts.rewind();
                 break :cached &search.parts;
             } else ordinary: {
                 plain = foe.placementContacts();

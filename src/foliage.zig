@@ -57,13 +57,21 @@ const bend_travel: f32 = 2 * @sin(tread_bend / 2);
 
 // The farthest a point can move, for culling.
 pub fn travel(vertex: *const grove.Vertex) f32 {
-    const radius = vec.vector3Length(v(vertex.stem[0], vertex.stem[1], vertex.stem[2]));
+    const radius = vec.vector3Length(unpackStem(vertex.stem));
     return wind_travel * vertex.arm + @min(tread_travel, bend_travel * radius);
 }
 
 // Root-relative offset. Tree leaves omit it and respond only to wind.
 pub fn stemFrom(root: V, p: V) [3]f16 {
-    return .{ @floatCast(p.x - root.x), @floatCast(p.y - root.y), @floatCast(p.z - root.z) };
+    return packStem(v(p.x - root.x, p.y - root.y, p.z - root.z));
+}
+
+pub fn packStem(d: V) [3]f16 {
+    return .{ @floatCast(d.x), @floatCast(d.y), @floatCast(d.z) };
+}
+
+pub fn unpackStem(stem: [3]f16) V {
+    return v(stem[0], stem[1], stem[2]);
 }
 
 pub fn breeze(outdoors: bool, overcast: f32) f32 {

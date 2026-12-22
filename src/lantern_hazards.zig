@@ -185,11 +185,11 @@ pub const Hazards = struct {
         var left = count;
         var tries: usize = 40;
         while (left > 0 and tries > 0 and h.threads.len < h.threads.capacity()) : (tries -= 1) {
-            const bearing = calc.between(random, 0, std.math.tau);
+            const bearing = calc.randomHeading(random);
             const reach: f32 = if (left == count) 0 else calc.between(random, Thread.spread[0], Thread.spread[1]);
             const seed = calc.between(random, 0, std.math.tau);
             const lag = if (left == count) 0 else calc.between(random, 0, Thread.lag);
-            const aimed = calc.offsetXZ(hero, calc.heading(bearing, 0), reach);
+            const aimed = calc.offsetXZ(hero, bearing, reach);
             const at = area.walkingPoint(aimed);
             if (left == count) {
                 left -= 1;

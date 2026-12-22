@@ -123,12 +123,8 @@ pub const MenuView = struct {
         return .{
             .screen = ui.screen,
             .replace = ui.screen == .slots and ui.replace_slot != null,
-            .picker = ui.screen == .character and picking(&ui.character),
+            .picker = ui.screen == .character and ui.character.picking(),
         };
-    }
-
-    pub fn picking(state: *const @import("character_view.zig").State) bool {
-        return state.gear.pick != null or state.memory_pick;
     }
 
     fn changes(a: MenuView, b: MenuView) bool {
@@ -239,6 +235,10 @@ test "menu fades follow confirmations and pickers without doubling the Tome fade
 
 pub const SceneDraw = union(enum) { live, freeze, reuse, checkpoint: *[]const u8, opening: *MenuFade };
 
+fn drawPlayHud(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, ui: *const menu.State, camera: rl.Camera3D, film: *const retro.Settings, area: *arena.Arena) !void {
+    try hud.draw(font, g, phase, pad, camera, film, renderer.hudActors(), .play, ui.debug_options.contains(.performance), area, &renderer.death_title);
+}
+
 pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, ui: *const menu.State, fx_time: f32, mode: SceneDraw, area: *arena.Arena) !bool {
     rl.clearBackground(.black);
     // A checkpoint pictures the crystal scene even when it is saved before the close-up shows.
@@ -266,13 +266,13 @@ pub fn draw(renderer: *lighting.Renderer, font: rl.Font, g: *const sim.Game, pha
         if (ui.screen == .title) {
             fade.captureBackdrop();
         } else if (fade.latest.retainDirect()) {
-            try hud.draw(font, g, phase, pad, camera, film, renderer.hudActors(), .play, ui.debug_options.contains(.performance), area, &renderer.death_title);
+            try drawPlayHud(renderer, font, g, phase, pad, ui, camera, film, area);
             fade.captureBackdrop();
             fade.latest.presentDirect();
         } else |_| {}
     }
     switch (ui.screen) {
-        .playing => try hud.draw(font, g, phase, pad, camera, film, renderer.hudActors(), .play, ui.debug_options.contains(.performance), area, &renderer.death_title),
+        .playing => try drawPlayHud(renderer, font, g, phase, pad, ui, camera, film, area),
         .character => try ui.character.draw(font, g, pad, &renderer.passive_board, &ui.filter, fx_time),
         else => ui.draw(font, pad, phase),
     }
