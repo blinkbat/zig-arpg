@@ -52,16 +52,21 @@ Check walking footprint, hit zones and drawing separately. The Toad’s melee ta
 
 Keep foes of similar size at comparable triangle counts. Before building or revising a foe, compare its body at play zoom with existing foes from several directions. Pick the closest matches by how much of the screen they occupy. A long weapon or a wide stance can stretch the bounds of a small body. Count the weapon in the total.
 
-| Reference at rest | Mesh height in world units | Triangles |
+| Reference pose | Mesh height in world units | Triangles |
 | --- | ---: | ---: |
 | Spine Spitter | 1.14 | 608 |
 | Sporeling | 1.03 | 780 |
 | Pib | 1.40 | 782 |
 | Mold Slime | 0.60 | 792 |
+| Fire Imp | 1.84 | 854 |
 | Larva | 0.57 | 876 |
+| Regal Slime | 1.43 | 894 |
 | Mud Golem | 3.24 | 1,002 |
 | [Skeleton Warrior](../src/skeleton_warrior.zig) | 2.22 | 1,023 |
+| Mimic, awake | 1.97 | 1,008 |
+| Twinned Centipede, surfaced | 0.54 | 1,328 |
 | Caustic Bloat | 1.49 | 1,710 |
+| Murkwater Corruptor | 3.47 | 2,142 |
 | Mother Lantern | 7.80 | 6,546 |
 | Great Twinned Toad | 2.65 | 10,562 |
 
@@ -71,7 +76,9 @@ The Skeleton Warrior’s skull stands about 20% above the idle hero’s hat. The
 
 Cut scars and cracks into the surrounding facets. On the warrior’s skull, the dark triangles share the brow and crown edges with the bone. Layering nearly coplanar faces over the skull caused the crack to flicker as the head turned.
 
-To reproduce the table on the CPU, call `Foe.spawn` at the origin with code defaults. At time zero call [`FoePose.dress`](../src/figure_pose.zig) with both flags off. Divide combined body and membrane vertices by three and measure the highest vertex minus the lowest across both meshes. For a standalone model use its equivalent resting pose. Check the most detailed pose too if the mesh changes during a move. [Measure frame cost separately](VERIFY.md#game-captures-and-timing).
+To reproduce these CPU measurements, start with the [mesh cache test](../src/art.zig). Spawn each placeable foe at the origin with code defaults, call `initMotion` and put the Centipede on the surface. Set the Mimic to `chase` so the count includes its tentacles. The disguised chest alone measures 0.68 units and 56 triangles.
+
+At time zero, take each pose from `Actors.init` and call [`FoePose.dress`](../src/figure_pose.zig) with both flags off. Divide the combined body and membrane vertex count by three. Measure height from the lowest to the highest vertex across both meshes. Check the most detailed pose too if the mesh changes during a move. [Measure frame cost separately](VERIFY.md#game-captures-and-timing).
 
 ## Spend detail where it moves
 
@@ -79,7 +86,7 @@ The resting Toad’s heads account for **6,356 of 10,562 triangles**. Count vert
 
 Keep gameplay motion in the rig. The [idle shader](../src/toad_motion.glsl) can breathe, blink and swing a drop while [`Figures.Built.update`](../src/art.zig) reuses a mesh whose pose and flags are unchanged. Putting a clock in that pose would force a rebuild and upload each time it ticks. The [figure upload test](../src/art.zig) checks reuse and retries on the CPU.
 
-In [Frame watch](VERIFY.md#frame-watch), compare a settled idle with a lash in the [one-foe clearing](../worlds/test_great_twinned_toad.world). Use midday because the [sleep pose](../src/art.zig) changes around dawn and dusk. `foe_meshes` counts rebuilt foe slots across the frame. A logged frame omits the field at zero.
+In [Frame watch](VERIFY.md#frame-watch), compare a settled idle with a lash in the [one-foe clearing](../worlds/test/test_great_twinned_toad.world). Use midday because the [sleep pose](../src/art.zig) changes around dawn and dusk. `foe_meshes` counts rebuilt foe slots across the frame. A logged frame omits the field at zero.
 
 When extending [motion tags](GREAT_TWINNED_TOAD.md#code), check shader ranges as well as parity, preview scale and rotation, `travel` for bounds and `downward` for clearance. The shadow uses the shape before these small offsets.
 

@@ -52,6 +52,7 @@ pub const Spawn = struct {
     time: world.SpawnTime = .always,
     ai: ?foes.AI = null,
     toad: @import("great_twinned_toad.zig").Build = .{},
+    mimic_seed: u64 = 0,
 };
 
 pub const FireflyGroup = struct {
@@ -701,6 +702,7 @@ pub fn footOf(p: world.Placement) V {
 
 pub fn spawnOf(p: world.Placement) Spawn {
     var spawn = Spawn{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime(), .ai = p.ai };
+    if (p.kind == .mimic) spawn.mimic_seed = p.seed;
     if (p.kind == .great_twinned_toad) spawn.toad = .{
         .size = p.scale,
         .seed = p.seed,

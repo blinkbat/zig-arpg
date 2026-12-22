@@ -560,6 +560,36 @@ float ofKind(vec2 tuning, bool murk) {
 }
 const vec3 murkScum = vec3(0.70, 0.75, 0.43);
 
+vec3 lavaColor(vec2 p, float bank, float thickness, float footprint) {
+    vec2 drift = vec2(0.017, -0.012) * time;
+    vec2 flow = p + drift;
+    float heat = smoothNoise(flow * 1.37 - drift * 1.6);
+    vec2 warp = vec2(heat, smoothNoise(flow * 1.85 + 19.0)) - 0.5;
+    vec2 folds = vec2(smoothNoise(flow * 4.2 + 7.0), smoothNoise(flow * 3.8 - 31.0)) - 0.5;
+    vec2 cells = (flow + warp * 0.36 + folds * 0.09) * 1.68;
+    ivec2 tile = ivec2(floor(cells));
+    vec2 near = vec2(8.0);
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        ivec2 offset = ivec2(x,y);
+        uint seed = patchHash(tile + offset);
+        vec2 center = vec2(seed & 255u, (seed >> 8) & 255u) / 255.0;
+        vec2 delta = vec2(offset) + 0.16 + center * 0.68 - fract(cells);
+        float d = dot(delta, delta);
+        near = vec2(min(near.x, d), min(near.y, max(near.x, d)));
+    }
+    float edge = near.y - near.x;
+    float grain = smoothNoise(flow * 6.0);
+    float split = smoothstep(0.24, 0.78, heat * 0.69 + grain * 0.31);
+    float spread = 0.026 + 0.19 * split + min(0.12, footprint);
+    float vein = 1.0 - smoothstep(0.0, spread, edge);
+    float ember = 1.0 - smoothstep(0.0, 0.52, edge);
+    float cooling = mix(0.52, 1.0, bank);
+    vec3 crust = mix(vec3(0.16, 0.12, 0.15), vec3(0.43, 0.165, 0.105), 0.55 * heat + 0.45 * grain);
+    vec3 melt = mix(vec3(0.64, 0.20, 0.09), vec3(0.90, 0.43, 0.16), heat);
+    float cracks = 0.27 * ember + (0.27 + 0.58 * split) * vein + 0.22 * (1.0 - thickness);
+    return mix(crust, melt, cooling * min(1.0, cracks) * (0.67 + 0.33 * heat));
+}
+
 vec3 spillColor(vec3 bank, vec2 outside, bool muddy) {
     vec4 lower = groundSurface(outside);
     float foot = floorY + max(cellLevel(lower), cellWater(lower));
@@ -1056,9 +1086,12 @@ void shade() {
     }
     bool landform = terrainPass && paperUV.x == 0.0 && paperUV.y < groundTag + landTagTolerance;
     bool cliff = landform && landTagged(cliffTag);
-    bool spill = landform && (landTagged(spillTag) || landTagged(murkSpillTag));
+    bool lava = landform && landTagged(lavaTag);
+    bool lavaSpill = landform && landTagged(lavaSpillTag);
+    bool spill = lavaSpill || (landform && (landTagged(spillTag) || landTagged(murkSpillTag)));
     bool murkwater = landform && landTagged(murkwaterTag);
     bool water = murkwater || (landform && landTagged(waterTag));
+    bool sheet = water || lava;
     if (landform) uv = vec2(0.0);
     int band = materialBand(uv);
     vec2 grain = grainUV(uv, band);
@@ -1071,7 +1104,7 @@ void shade() {
     if (mirrorPass) {
         if (position.y < waterPlane) discard;
         n = -n;
-    } else if (water && waterReflection() > 0.0 && abs(position.y - waterPlane) > 0.002) discard;
+    } else if (sheet && waterReflection() > 0.0 && abs(position.y - waterPlane) > 0.002) discard;
     float hullOpacity = 1.0;
     if (!mirrorPass && terrainPass && anchor.z < 0.0) {
         vec4 pond = groundSurface(anchor.xy);
@@ -1080,7 +1113,7 @@ void shade() {
             hullOpacity = mix(1.0, 0.46, smoothstep(0.025, 0.16, submerged));
         }
     }
-    if (landform && !cliff && !water && abs(n.y) > 0.5) {
+    if (landform && !cliff && !sheet && abs(n.y) > 0.5) {
         vec3 eased = easedGroundNormal(position.xz);
         if (eased.y > 0.0) n = eased * sign(n.y);
     }
@@ -1090,14 +1123,14 @@ void shade() {
         if (!wetCell(bed) || y >= cellWater(bed) || y <= cellLevel(bed)) discard;
     }
     float depth = 0.0, shore = 0.0, shoreWidth = 0.0, impact = groundCell;
-    if (water) {
+    if (sheet) {
         depth = max(position.y - floorY - groundRise(position.xz), 0.0);
         shore = rimDistance(position.xz, depth, impact);
         shoreWidth = fwidth(shore);
     }
     bool plant = terrainPass && !wallFog && !stone && !landform && part >= 0 && partPlant(part);
     bool portrait = portraitCrystal.w > 0.0;
-    if (portrait && !mirrorPass && !water) {
+    if (portrait && !mirrorPass && !sheet) {
         vec3 seat = vec3(sightCircle.x, portraitCrystal.y, sightCircle.y);
         float blocker = max(portraitBlocker(seat, 0.94, 1.8), portraitBlocker(portraitCrystal.xyz, 1.08, 3.35));
         blocker = max(blocker, 1.0 - smoothstep(3.4, 4.6, distance(position.xz, eye.xz)));
@@ -1227,7 +1260,7 @@ void shade() {
         vec3 sealedBase = pigment.rgb * (partDye[fogSealedPart].rgb / partDye[fogMistPart].rgb);
         base = mix(base, dyedMaterial(sealedBase, patternUV, fogSealedPart, sealedMaterial, vec2(0)), anchor.y);
     }
-    if (spill) base = spillColor(base, fogAt, landTagged(murkSpillTag));
+    if (spill && !lavaSpill) base = spillColor(base, fogAt, landTagged(murkSpillTag));
     if (ground && rain[rain_strength] > 0.0 && submerged <= 0.0) base *=1.0 - rain[rain_strength] * (wetShade + spatterShade * rainSpatter(position.xz, footprint));
     if (boulderOpacity > 0.0) ditherCoverage(boulderOpacity);
     if (actorDither) ditherCoverage(pigment.a * (terrainPass ? 1.0 : sight));
@@ -1240,7 +1273,12 @@ void shade() {
     float bubble = 0.0;
     float swell = 0.0;
     float margin = smoothstep(0.0, 0.42, shore);
-    if (water) {
+    if (lava) {
+        base = lavaColor(position.xz, margin, smoothstep(0.18, 0.55, depth), footprint);
+    } else if (lavaSpill) {
+        vec2 flow = vec2(1.55 * (position.x + position.z), position.y * 0.31 + time * 0.13);
+        base = lavaColor(flow, 0.85, 0.0, footprint);
+    } else if (water) {
         vec2 p = position.xz;
         float waves = ofKind(waveScale, murkwater);
         if (waves > 0.0) waveSlope = waterWaves(p, swell).xy * (waves * waterRipples());
@@ -1326,7 +1364,7 @@ void shade() {
         vec3 fire = source.xyz - position;
         glints += waterGlint(normalize(fire), n, reflected, fireColor * fireStrength(fire, power));
     }
-    vec3 albedo = pow(base * (water || spill ? 1.0 : 0.50 + 0.50 * paperGrain(texture0, grain, grainDx, grainDy)), vec3(displayGamma));
+    vec3 albedo = pow(base * (sheet || spill ? 1.0 : 0.50 + 0.50 * paperGrain(texture0, grain, grainDx, grainDy)), vec3(displayGamma));
     albedo = mix(albedo, vec3(dot(albedo, gradeLuma)), 0.20 * overcast);
     vec3 linear = albedo * max(lighting, 0.0);
     if (lightning.w > 0.0 && !water && (ground || cliff || stone) && submerged <= 0.0) {
@@ -1378,6 +1416,7 @@ void shade() {
     const float lampSheenReach = 4.6;
     vec3 lit = litMaterial(pow(linear, vec3(1.0 / displayGamma)), base, part, band, pigment.rgb, paperUV, n, finish,
                            PartLight(view, lightDirection, directColor, sqrt(ambientColor), lamp, directColor * visibility, lanternEnabled ? lampSheenReach : 0.0, true));
+    if (lava || lavaSpill) lit = mix(base, min(lit, base * 1.12), 0.20);
     if (lightning.w > 0.0 && band == steelBand) {
         float spec = pow(max(dot(reflect(-view, n), lightning.xyz), 0.0), 32.0);
         lit += flash * (0.16 * pigment.rgb + 1.3 * spec * strikeVisibility);

@@ -1,14 +1,19 @@
 # Build and verify
 
-Keep `.\watch.cmd` running while editing. It checks game and tests on save. Zig 0.14.1’s experimental incremental mode cannot emit an executable. Confirm with `.\check.cmd`, then verify all three targets together.
+Run the Windows commands from the checkout root. Keep `.\watch.cmd` running in a separate terminal while editing. It type-checks the game and tests on save. Restart it after adding, moving or removing maps because the build collects filenames at startup. Keep [test maps](MAP_EDITOR.md#saving-and-loading) in `worlds/test/` with a `test_` filename prefix.
+
+Use a second terminal to confirm the check, run the tests and install a development build. These steps run without opening the game.
 
 ```powershell
+.\check.cmd
 .\build.cmd check test install -Doptimize=ReleaseFast --prefix zig-out-dev --summary all
 ```
 
 This preserves the normal install. [Windows CI](../.github/workflows/check.yml) uses pinned Zig and ReleaseSafe. The full Debug test binary can exceed the Windows executable size limit. [Build targets](../build.zig)
 
-Check formatting with `zig fmt --check build.zig build.zig.zon src` using the pinned compiler. CI runs the same check. Keep each commit focused on one independently testable change. Separate broad formatting passes from behavior changes so reviewers can see what changed and revert either one independently.
+CI runs `zig fmt --check build.zig build.zig.zon src` with Zig 0.14.1. If you use the sibling toolchain, invoke `..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe fmt --check build.zig build.zig.zon src` from PowerShell.
+
+Keep each commit focused on one independently testable change. Separate broad formatting passes from behavior changes so reviewers can see what changed and revert either one independently.
 
 For focused Debug tests, quote the entire filter. This [Toad test](../src/toad_test.zig) checks tracking, commitment and recoil.
 
@@ -53,13 +58,13 @@ The [replay tests](../src/replay.zig) run identical generated inputs twice on st
 
 Seven fixed duels cover the Skeleton Warrior, Fire Imp and Sporeling. The three imp duels together must exercise every imp move. The three Sporeling duels check that the first attack ends in a headbutt, trip or successful landing as expected.
 
-The Regal Slime replay checks that it interrupts its cast to retreat and heals its ally once the hero backs away. Two Caustic Bloat replays cover a direct approach and a climb followed by descent. Both must reach windup, award fragments and leave a poison cloud. Use [Toad tests](../src/toad_test.zig) for his encounter.
+The Regal Slime replay checks that it interrupts its cast to retreat and heals its ally once the hero backs away. Two Caustic Bloat replays cover a direct approach and a climb followed by descent. Both must reach windup, award Fragments and leave a poison cloud. Use [Toad tests](../src/toad_test.zig) for his encounter.
 
 Compare old and new traces tick by tick. Grouping fields preserves fingerprints if field order holds. Discard traces after comparison because tuning changes them.
 
 ## Memory and stack
 
-The [fixed storage test](../src/main.zig) checks inline sizes for the app, editor session, simulation, arena, renderer and checkpoint. Run it with `./test.cmd "-Dtest-filter=fixed storage" -Doptimize=ReleaseFast`. The app contains the session and game, so their sizes overlap. Heap allocations and graphics resources are separate. If a type outgrows its budget, check for duplicate buffers and copies before raising the limit.
+The [fixed storage test](../src/main.zig) checks inline sizes for the app, editor session, simulation, arena, renderer and checkpoint. Run it with `.\test.cmd "-Dtest-filter=fixed storage" -Doptimize=ReleaseFast`. The app contains the session and game, so their sizes overlap. Heap allocations and graphics resources are separate. If a type outgrows its budget, check for duplicate buffers and copies before raising the limit.
 
 The stack setting in [build.zig](../build.zig) reserves address space. The Linux render check caps the process stack at 128 MiB. Keep large capture fixtures in separate calls through [step](../src/shot_scene.zig) and measure the affected path before increasing the cap.
 
@@ -134,16 +139,22 @@ On David’s active desktop, run [CPU-only checks](../AGENTS.md#build-and-verify
 
 For [Mesa](https://github.com/pal1000/mesa-dist-win/) software captures, put `opengl32.dll` and `libgallium_wgl.dll` beside a temporary executable. Set `GALLIUM_DRIVER=llvmpipe` and `LIBGL_ALWAYS_SOFTWARE=true` for that process. Use a separate Windows desktop without switching to it. Verify `llvmpipe` in the renderer log. Wait for `--shot` to exit, since it also checks fixture setup beyond unit coverage. Software timings measure rasterization. Benchmark on the GPU.
 
-Use one mode per run. `--map` works in normal play and with `--bench` only. [Argument handling](../src/main.zig)
+Use one mode per run. Pass game arguments after `--` with `run.cmd` or `build.cmd run`. The `shot.cmd` and `bench.cmd` wrappers supply their own mode. `--map` works in normal play and with `--bench` only. [Argument handling](../src/main.zig)
 
 | Command | Coverage |
 | --- | --- |
 | `.\shot.cmd` | Game, model and editor captures in `shots/`. |
-| `--check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full capture suite. |
-| `--shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Check the names in `amphis-hud.png` and `ljosa-hud.png`, then compare `amphis-impact.png` and `ljosa-last-spit.png` at play zoom. Use the same software desktop precautions as for `--shot`. |
+| `.\build.cmd run -Doptimize=ReleaseFast -- --check-render` | [Rendered pixel checks](#render-checks-in-ci) without the full capture suite. |
+| `.\run.cmd -- --shot-ui` | Boss bars, combat effects, equipment, menus, crystal, warp, tip, dialogue and map editor fixtures. Check the names in `amphis-hud.png` and `ljosa-hud.png`, then compare `amphis-impact.png` and `ljosa-last-spit.png` at play zoom. Use the same software desktop precautions as for `--shot`. |
 | `.\run.cmd -- --ground-examples` | Terrain and brush scenes. |
 | `.\bench.cmd` | Default performance check on the fixture and bundled start map, plus editor dragging and sculpting. |
-| `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test_terrain.world` | Gameplay on one map. Skips the editor and the default map sequence. |
+| `.\build.cmd run -Doptimize=ReleaseFast -- --bench --map worlds/test/test_terrain.world` | Gameplay on one map. Skips the editor and the default map sequence. |
+
+For new visuals, the [full capture suite](../src/shot.zig) includes these comparisons.
+
+- In `mimic-play.png`, compare the disguise, reveal, slap and bite from left to right. Use `mimic-close.png` to inspect where the tentacles meet the chest.
+- Compare `corruptor-play.png`, `corruptor-pulse.png`, `corruptor-ring.png` and `corruptor-spent.png` for the tell, moving hazard and defeated pose. Check the glow in `corruptor-night.png`.
+- In `lava-cave.png` and `lava-cave-close.png`, check the crust, shallows and spill against the nearby [cave formations](MAP_EDITOR.md#cave-formations).
 
 ### Reading the benchmark
 

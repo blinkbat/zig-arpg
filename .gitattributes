@@ -3,4 +3,4 @@
 *.zig text eol=lf
 *.zig.zon text eol=lf
 src/assets/looks.json text eol=lf
-worlds/*.world text eol=lf
+worlds/**/*.world text eol=lf

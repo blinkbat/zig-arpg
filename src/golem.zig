@@ -1371,13 +1371,8 @@ test "the slam hits along the posed arm and kicks up dust even on a miss" {
 }
 
 test "a slam on a landed bridge raises its dust from the deck" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
-    defer map.deinit();
-    const area = try arena.Arena.playable(&map, null);
+    const area = try @import("game_fixture.zig").landedBridge();
     defer area.destroy();
-    area.fellBridge(0);
-    _ = area.advanceBridges(arena.bridge.fall_time);
     const span = &area.loaded_layout.bridges.slice()[0];
     span.half_width = 3;
     var foe = golemAt(.recover, .slam, 0);

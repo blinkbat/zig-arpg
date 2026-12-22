@@ -18,7 +18,7 @@ const dot = calc.dotXZ;
 const sameLevel = combat.sameLevel;
 const clearTorso = combat.clearTorso;
 
-pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, ladder: arena.Climb, drop_ladder: usize };
+pub const Reach = union(enum) { item: usize, chest: usize, chest_item: usize, mimic: usize, crystal: usize, crystalline_bud, cave: usize, inspect_vines, bridge: usize, gate: usize, fog_door: struct { gate: usize, to: V }, inspect_gate, ladder: arena.Climb, drop_ladder: usize };
 
 pub const View = struct {
     pos: V,
@@ -53,16 +53,25 @@ fn levelWith(pos: V, y: f32) bool {
     return @abs(pos.y - y) <= arena.terrain.climb;
 }
 
-fn nearbyChest(g: *const View, area: *arena.Arena) ?usize {
+fn atLatch(pos: V, chest: arena.Chest, area: *arena.Arena) bool {
+    if (!levelWith(pos, chest.y)) return false;
+    const box = chest.block();
+    const l = box.local(pos.x, pos.z);
+    if (@abs(l.x) > box.w + loot.chest_side_reach or l.y < box.d or l.y > box.d + loot.chest_reach) return false;
+    const front = box.world(std.math.clamp(l.x, -box.w, box.w), box.d + arena.touch_eps);
+    const hand = v(pos.x, pos.y + chest_model.body_height, pos.z);
+    return area.clearStrike(hand, v(front.x, box.bottom + chest_model.body_height, front.y));
+}
+
+fn nearbyChest(g: *const View, area: *arena.Arena) ?Reach {
     for (g.chests, 0..) |c, i| {
-        if (c.collected != null or !levelWith(g.pos, c.at.y)) continue;
+        if (c.collected != null) continue;
         if (c.opened != null and c.lid(g.time) < 1) continue;
-        const box = c.at.block();
-        const l = box.local(g.pos.x, g.pos.z);
-        if (@abs(l.x) > box.w + loot.chest_side_reach or l.y < box.d or l.y > box.d + loot.chest_reach) continue;
-        const front = box.world(std.math.clamp(l.x, -box.w, box.w), box.d + arena.touch_eps);
-        const hand = v(g.pos.x, g.pos.y + chest_model.body_height, g.pos.z);
-        if (area.clearStrike(hand, v(front.x, box.bottom + chest_model.body_height, front.y))) return i;
+        if (atLatch(g.pos, c.at, area)) return if (c.opened == null) .{ .chest = i } else .{ .chest_item = i };
+    }
+    for (g.foes, 0..) |*f, i| {
+        if (!f.disguised()) continue;
+        if (atLatch(g.pos, .{ .x = f.pos.x, .y = f.pos.y, .z = f.pos.z, .turn = .{ .c = f.face.z, .s = f.face.x } }, area)) return .{ .mimic = i };
     }
     return null;
 }
@@ -172,9 +181,7 @@ pub fn reachable(g: *const View, area: *arena.Arena) ?Reach {
         if (levelWith(g.pos, bud.pos.y) and distXZ(g.pos, bud.pos) <= crystalline_bud.reach and clearTorso(g.pos, bud.pos, area)) return .crystalline_bud;
     }
     if (g.action == .drink) return null;
-    if (nearbyChest(g, area)) |i| {
-        return if (g.chests[i].opened == null) .{ .chest = i } else .{ .chest_item = i };
-    }
+    if (nearbyChest(g, area)) |chest| return chest;
     if (g.action == .idle and g.fall == 0 and
         @abs(g.pos.y - area.walkingHeight(g.pos)) <= arena.terrain.stride_reach)
     {

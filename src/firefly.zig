@@ -173,7 +173,7 @@ test "a bank outside the screen keeps its firefly light in visible water" {
     const direct = gather(&groups, null, 0, 0, area, .{ .screen = &screen });
     try std.testing.expectEqual(@as(usize, 0), direct.len);
     var water = ground_art.VisibleWater{};
-    water.levels.set(arena.terrain.levelIndex(0) + arena.terrain.level_count);
+    water.reflective.set(ground_art.waterPlane(0, true));
     const reflected = gather(&groups, null, 0, 0, area, .{ .screen = &screen, .reflections = &water });
     const expected = gather(groups[0..1], null, 0, 0, area, .{});
     try std.testing.expect(expected.len > 0);

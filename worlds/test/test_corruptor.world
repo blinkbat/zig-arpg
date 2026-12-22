@@ -1,0 +1,24 @@
+version: 9
+name: Murkwater Corruptor
+floor: 26 26
+start: 0 5.3 180
+at: corruptor 0 0 0
+at: pier -3 0.8 12 w=0.48 d=0.52 top=2.1
+at: rock 4.7 -2.6 44 1.2 seed=6423
+at: snag -5.1 -2.3 52 1.1 seed=362
+at: mushroom_cluster 3.4 2.5 58 1.3 seed=641
+at: mushroom_cluster -4.1 -2.9 12 1.1 seed=420
+at: cattails -2.56 -1.1 34 1.05 seed=3621
+at: cattails 2.4 -1.56 320 1.2 seed=5391
+water: 250 _*253 murk-shallow*5 _*254
+water: 251 _*251 murk-shallow*9 _*252
+water: 252 _*250 murk-shallow*12 _*250
+water: 253 _*250 murk-shallow*12 _*250
+water: 254 _*250 murk-shallow*13 _*249
+water: 255 _*249 murk-shallow*14 _*249
+water: 256 _*249 murk-shallow*13 _*250
+water: 257 _*250 murk-shallow*12 _*250
+water: 258 _*250 murk-shallow*11 _*251
+water: 259 _*251 murk-shallow*10 _*251
+water: 260 _*252 murk-shallow*8 _*252
+water: 261 _*254 murk-shallow*5 _*253

@@ -157,7 +157,7 @@ fn withWeapon(s: State, l: rules.Loadout) rules.Loadout {
     return selected;
 }
 
-fn damage(s: State, g: *const game.Game, l: rules.Loadout, heavy: bool) ?u8 {
+fn damage(s: State, g: *const game.Game, l: rules.Loadout, heavy: bool) ?f64 {
     const hand = hands[s.slot][0];
     const selected = s.withWeapon(l);
     const item = selected.wielded(hand) orelse return null;
@@ -177,6 +177,10 @@ fn detail(x: f32, y: f32, label: [:0]const u8, value: [:0]const u8, alpha: f32) 
     hud.label(art.data, label, x, y, 20, 0, art.faded(hud.dim, alpha));
     hud.right(art.data, value, x + details_width, y, 20, 0, art.faded(hud.ivory, alpha));
     hud.rule(x, y + 29, x + details_width, art.faded(hud.bronze, 0.45 * alpha));
+}
+
+fn displayDamage(value: f64) f64 {
+    return @round(value * 10) / 10;
 }
 
 fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f32, y: f32, alpha: f32) void {
@@ -203,8 +207,8 @@ fn inspect(s: State, font: rl.Font, g: *const game.Game, item: rules.Item, x: f3
             if (attack.kind == .spell) detail(x, y + 157, "Spell", if (g.traveler.memorized) |spell| spell.name() else "None", alpha);
             if (attack.kind == .bow) detail(x, y + 157, "Arrows", std.fmt.bufPrintZ(&buf, "{d}", .{g.traveler.arrows}) catch unreachable, alpha);
             for ([_]bool{ false, true }, 0..) |heavy, i| {
-                const hit = s.damage(g, preview, heavy) orelse break;
-                const old = s.damage(g, l, heavy);
+                const hit = displayDamage(s.damage(g, preview, heavy) orelse break);
+                const old = if (s.damage(g, l, heavy)) |prior| displayDamage(prior) else null;
                 const value = if (old != null and old.? != hit)
                     std.fmt.bufPrintZ(&buf, "{d} to {d}", .{ old.?, hit }) catch unreachable
                 else

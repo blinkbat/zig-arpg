@@ -148,7 +148,7 @@ pub fn thrash(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects) 
         if (f.landed or !prey.vulnerable or !combat.sameLevel(f.pos, prey.pos)) return null;
         if (calc.dotXZ(outward, prey.pos.subtract(f.pos)) < 0.85 * f.girth()) return null;
         for (side[0 .. side.len - 1], side[1..]) |a, b| {
-            if (!calc.segmentReachesXZ(a, b, prey.pos, prey.radius + 0.46 * f.toad_build.size)) continue;
+            if (!calc.segmentReachesXZ(a, b, prey.pos, prey.radius + toad.Thrash.radius * f.toad_build.size)) continue;
             if (!combat.clearTorso(f.pos, prey.pos, area)) return null;
             f.landed = true;
             return .{ .damage = toad.Thrash.damage, .crushing = false, .away = calc.faceToward(f.pos, prey.pos, outward) };

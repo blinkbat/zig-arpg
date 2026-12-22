@@ -101,10 +101,21 @@ pub const BoxSelect = struct {
     }
 };
 
-fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []Bounds, rebuild: bool) ?u32 {
+fn pickBound(e: *const Editor, p: *const Placement) ?Bounds {
+    if (p.kind == .location or p.kind == .twinned_centipede or p.kind.bridge()) return null;
+    return e.bound(p.*);
+}
+
+fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []?Bounds, rebuild: bool) ?u32 {
     var near = pick_math.Nearest{};
     var location: ?u32 = null;
     for (e.map.placements.items, 0..) |*p, i| {
+        const bound = if (rebuild or bounds.len == 0) pickBound(e, p) else bounds[i];
+        if (rebuild and bounds.len != 0) bounds[i] = bound;
+        if (bound) |sphere| {
+            near.offer(ray, sphere, i);
+            continue;
+        }
         if (p.kind == .location) {
             if (surface) |at| {
                 if (p.region().contains(at.x, at.z)) location = p.id;
@@ -123,10 +134,6 @@ fn pick(e: *const Editor, ray: rl.Ray, surface: ?V, bounds: []Bounds, rebuild: b
             const q = span.local(at.x, at.z);
             const score = 0.05 + 0.75 * @abs(q.x) / span.widthAt(q.y / span.run);
             if (score < near.score) near = .{ .index = i, .score = score };
-        } else {
-            const bound = if (rebuild or bounds.len == 0) e.bound(p.*) else bounds[i];
-            if (rebuild and bounds.len != 0) bounds[i] = bound;
-            near.offer(ray, bound, i);
         }
     }
     if (pick_math.rayHitsSphere(ray, e.startPickCenter(), editor.start_marker.pick_radius)) |s| if (s < near.score) return start_id;
@@ -336,7 +343,7 @@ pub const Tool = struct {
     orbiting: bool = false,
     ground_hit: ?struct { ray: rl.Ray, serial: u64, target: pick_math.TerrainTarget, point: ?V } = null,
     pick_hit: ?struct { ray: rl.Ray, revision: SceneRevision, surface: ?V, id: ?u32 } = null,
-    pick_bounds: std.ArrayListUnmanaged(Bounds) = .{},
+    pick_bounds: std.ArrayListUnmanaged(?Bounds) = .{},
     pick_bounds_revision: ?editor_history.PlacementRevision = null,
 
     fn hitGround(t: *Tool, ray: rl.Ray, ground: *const terrain.Ground, target: pick_math.TerrainTarget) ?V {
@@ -444,9 +451,9 @@ pub const Tool = struct {
         if (refresh_bounds and !e.ground_stale) t.pick_bounds_revision = e.sceneRevision().geometry;
     }
 
-    fn refreshDragBound(bounds: ?[]Bounds, e: *const Editor, index: usize, p: *const Placement) void {
+    fn refreshDragBound(bounds: ?[]?Bounds, e: *const Editor, index: usize, p: *const Placement) void {
         const cache = bounds orelse return;
-        if (!e.ground_stale and p.kind != .location and !p.kind.bridge()) cache[index] = e.bound(p.*);
+        if (!e.ground_stale) cache[index] = pickBound(e, p);
     }
 
     pub fn update(t: *Tool, e: *Editor, in: Input) !Request {
@@ -715,8 +722,10 @@ pub const Tool = struct {
                 .w = @max(world.limits(.location, .w).?[0], @abs(from.x - cursor.x)),
                 .d = @max(world.limits(.location, .d).?[0], @abs(from.z - cursor.z)),
             } };
-            e.ghost_state = e.check(e.ghost.?, &.{});
-            if (in.down) return .none;
+            if (in.down) {
+                e.ghost_state = e.checkGhost(e.ghost.?);
+                return .none;
+            }
             t.location_from = null;
         } else if (!in.pressed) {
             return .none;
@@ -1040,6 +1049,33 @@ test "location corners close, reshape, cancel, delete and undo on the closing si
     try testing.expect(e.map.at(id).?.region().contains(-1, 5));
     _ = try e.undo();
     try testing.expect(!e.map.at(id).?.region().contains(-1, 5));
+}
+
+test "a held location rectangle uses the placement cache and respects the limit" {
+    var e = Editor{};
+    defer e.deinit();
+    var t = Tool{};
+    defer t.deinit();
+    const limit = arena.PlacementCap.limit(.locations);
+    for (0..limit - 1) |_| _ = try e.map.add(.{ .kind = .location, .x = 0, .z = 0 });
+    e.arm(.{ .kind = .location });
+    var in = frameAt(2, 3, .{ .x = 50, .y = 50 });
+    in.pressed = true;
+    in.down = true;
+    _ = try t.update(&e, in);
+    in = frameAt(6, 8, .{ .x = 90, .y = 100 });
+    in.down = true;
+    _ = try t.update(&e, in);
+    try testing.expect(e.ghost_footing_of != null);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+    _ = try e.map.add(.{ .kind = .location, .x = 0, .z = 0 });
+    _ = try t.update(&e, in);
+    try testing.expectEqual(jitter.Refusal.full, e.ghost_state);
+    in.down = false;
+    in.released = true;
+    _ = try t.update(&e, in);
+    try testing.expect(e.ghost == null);
+    try testing.expectEqual(limit, e.map.placements.items.len);
 }
 
 test "dragging a location creates one selectable rectangle and one undo entry" {

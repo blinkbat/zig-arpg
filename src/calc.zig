@@ -2,6 +2,10 @@ const std = @import("std");
 const V = @import("raylib").Vector3;
 const v = V.init;
 
+pub fn validText(text: []const u8) bool {
+    return std.mem.indexOfScalar(u8, text, 0) == null and std.unicode.utf8ValidateSlice(text);
+}
+
 pub fn charStart(bytes: []const u8, i: usize) usize {
     var at = i;
     while (at > 0 and at < bytes.len and bytes[at] & 0xc0 == 0x80) at -= 1;

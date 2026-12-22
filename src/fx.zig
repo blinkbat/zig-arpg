@@ -7,7 +7,7 @@ const V = rl.Vector3;
 const v = V.init;
 const zero = v(0, 0, 0);
 
-pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, shock, violet_spore, cinder };
+pub const Kind = enum { blood, toad_blood, toad_bleed, spark, dust, ember, heal, goo, spore, ichor, membrane, mud, landing_dust, cave_smoke, stone_chip, bleed, hemolymph, luminous, splash, murk_splash, murk_gas, shock, violet_spore, cinder, splinter, lava_splash };
 
 pub fn splashAt(effects: *Effects, at: V, area: *const arena.Arena, count: usize, power: f32) bool {
     const ground = area.groundMap();
@@ -65,6 +65,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .landing_dust = .{ .life = .{ 0.24, 0.48 }, .height = .{ 0.04, 0.12 }, .size = .{ 0.09, 0.19 }, .gravity = 4, .drag = air_drag },
     .cave_smoke = .{ .life = .{ 1.25, 2.35 }, .height = .{ 0.08, 0.28 }, .size = .{ 0.36, 0.68 }, .gravity = -0.40, .drag = air_drag, .rise_cap = 0.9 },
     .stone_chip = .{ .life = .{ 0.48, 0.95 }, .height = .{ 0.06, 0.30 }, .size = .{ 0.06, 0.13 }, .gravity = 15, .bounce = .{ .up = 0.32, .keep = 0.55 } },
+    .splinter = .{ .life = .{ 0.35, 0.81 }, .size = .{ 0.026, 0.054 }, .gravity = 13, .bounce = .{ .up = 0.28, .keep = 0.57 } },
     .ember = .{ .gravity = 2 },
     .cinder = .{ .life = .{ 0.42, 0.92 }, .size = .{ 0.017, 0.039 }, .gravity = -0.55, .drag = 2.4, .rise_cap = 2.45 },
     .heal = .{ .gravity = 2 },
@@ -78,6 +79,7 @@ const styles = std.EnumArray(Kind, Style).init(.{
     .mud = .{ .size = .{ 0.045, 0.1 }, .gravity = 15, .fluid = .mud, .drip = .{ .base = 0.055, .swell = 0.035, .cubed = false } },
     .splash = splash_style,
     .murk_splash = splash_style,
+    .lava_splash = splash_style,
     .murk_gas = .{ .life = .{ 1.35, 1.75 }, .height = .{ 0.05, 0.14 }, .size = .{ 0.14, 0.29 }, .gravity = -0.12, .drag = 1.35, .rise_cap = 0.55 },
 });
 
@@ -374,7 +376,11 @@ pub const Effects = struct {
     }
 
     fn splashKind(water: arena.terrain.WaterKind) Kind {
-        return if (water == .clear) .splash else .murk_splash;
+        return switch (water) {
+            .clear => .splash,
+            .murkwater => .murk_splash,
+            .lava => .lava_splash,
+        };
     }
 
     pub fn splash(e: *Effects, surface: V, water: arena.terrain.WaterKind, count: usize, power: f32) void {
@@ -394,7 +400,7 @@ pub const Effects = struct {
                 .life = life,
             });
         }
-        e.ripple(surface, 0.86 * power, .footstep);
+        if (water != .lava) e.ripple(surface, 0.86 * power, .footstep);
     }
 
     pub fn burstScaled(e: *Effects, kind: Kind, origin: V, direction: V, count: usize, power: f32, size_scale: f32) void {
@@ -578,13 +584,8 @@ fn floorContact(from: V, to: V, start_floor: f32, end_floor: f32, deck_limit: f3
 }
 
 test "a bridge deck catches spray instead of staining the ground below" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
-    defer map.deinit();
-    const area = try arena.Arena.playable(&map, null);
+    const area = try @import("game_fixture.zig").landedBridge();
     defer area.destroy();
-    area.fellBridge(0);
-    _ = area.advanceBridges(arena.bridge.fall_time);
     const deck = area.bridges()[0].deck(0, 0.5);
     const ground = area.floorAt(deck.x, deck.z);
     try std.testing.expect(deck.y > ground + 1);
@@ -609,13 +610,8 @@ test "a bridge deck catches spray instead of staining the ground below" {
 }
 
 test "a sloped deck catches uphill spray and fades what lands on it" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
-    defer map.deinit();
-    const area = try arena.Arena.playable(&map, null);
+    const area = try @import("game_fixture.zig").landedBridge();
     defer area.destroy();
-    area.fellBridge(0);
-    _ = area.advanceBridges(arena.bridge.fall_time);
     const span = &area.loaded_layout.bridges.slice()[0];
     span.tip.y = span.root.y + span.run * arena.bridge.max_grade * 0.9;
     const deck = span.deck(0, 0.5);
@@ -711,7 +707,7 @@ test "a wading ripple fades in, widens and fades out" {
     try std.testing.expectEqual(@as(f32, 0), r.opacity());
 }
 
-test "clear and murky shallows throw visible low droplets and a footstep ring" {
+test "shallows throw low droplets and only water makes footstep rings" {
     for (std.enums.values(arena.terrain.WaterKind)) |water| {
         var effects = Effects{};
         effects.wade(zero, water);
@@ -727,6 +723,10 @@ test "clear and murky shallows throw visible low droplets and a footstep ring" {
         try std.testing.expectEqual(@as(usize, Effects.wade_drops), drops);
         try std.testing.expect(peak > 0.06 and peak < 0.11);
         const ring = effects.ripples[0];
+        if (water == .lava) {
+            try std.testing.expectEqual(0, ring.life);
+            continue;
+        }
         try std.testing.expect(ring.source == .footstep and ring.strength >= 0.72);
         try std.testing.expect(ring.life > 0 and ring.pos.y == 0);
         try std.testing.expect(@abs(ring.pos.x) <= 0.08 and @abs(ring.pos.z) <= 0.08);

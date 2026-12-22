@@ -135,7 +135,7 @@ pub fn advance(f: *Foe, prey: ai.Prey, time: f32, area: *arena.Arena, effects: *
                 const edge = Pose.of(f, time, area).edge();
                 const at = edge[0].lerp(edge[1], 0.5);
                 const blow = f.attack();
-                if (!combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, 0.25, area) or calc.distXZ(at, prey.pos) > arena.actor_radius + 0.32) continue;
+                if (!combat.torsoStrike(f.pos, f.face, prey.pos, blow.reach, blow.zone.arc, area) or calc.distXZ(at, prey.pos) > arena.actor_radius + 0.32) continue;
                 f.landed = true;
                 return .{ .hit = f.hitOf(blow, calc.dirXZ(f.pos, prey.pos)) };
             }

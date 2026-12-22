@@ -40,7 +40,7 @@ vec4 fireOrb(vec2 p, float spent) {
 
 vec4 flameStream(vec2 uv, float endWidth, float spent) {
     float u = uv.y;
-    float width = mix(0.105, endWidth, u);
+    float width = mix(jetStartRadius, endWidth, u);
     float phase = 17.0 * u - 11.0 * time;
     float x = uv.x / width - 0.14 * sin(phase) - 0.09 * sin(phase * 1.71 + time);
     vec2 flow = vec2(uv.x * 2.1 + x * 0.4, u * 5.5 - time * 7.4);
@@ -54,7 +54,7 @@ vec4 flameStream(vec2 uv, float endWidth, float spent) {
     heat += spent * (1.25 * folds + 1.1 * cinders - 0.66);
     float core = smoothstep(-0.09, 0.16, heat);
     float halo = smoothstep(-0.78, 0.47, heat);
-    float fade = (1.0 - smoothstep(0.82, 1.0, u)) * (1.0 - smoothstep(1.48, 2.1, abs(uv.x / width)));
+    float fade = (1.0 - smoothstep(0.82, 1.0, u)) * (1.0 - smoothstep(1.48, jetSpread, abs(uv.x / width)));
     fade *= smoothstep(-0.19, 0.0, u - spent * (1.18 + 0.27 * roll.x + 0.29 * folds));
     vec3 color = fireRamp(heat, vec3(0.83, 0.34, 0.15), vec3(1.0, 0.65, 0.29), vec3(1.0, 0.94, 0.73), vec4(-0.1, 0.47, 0.36, 0.98));
     return vec4(color, (0.57 * core + 0.22 * halo + 0.16 * smoothstep(0.23, 0.8, heat)) * fade);

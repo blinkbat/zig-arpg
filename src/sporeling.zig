@@ -107,23 +107,9 @@ fn hop(f: *Foe, goal: V, area: *arena.Arena, effects: *fx.Effects) void {
             }
             if (close) return;
         }
-        const target = if (f.state == .idle) goal else area.pursuitTarget(f.pos, goal, false, &f.pursuit);
-        f.face = calc.faceToward(f.pos, target, f.face);
-        f.leap_distance = @min(hop_reach, calc.distXZ(f.pos, target));
     }
-    const before = calc.ramp(f.stride - coil, 0, hop_flight);
-    f.stride += tick;
-    const t = calc.ramp(f.stride - coil, 0, hop_flight);
-    f.hop_height = @max(0, hop_apex * calc.arch(t));
-    if (t > before) {
-        const next = area.moveAlong(f.pos, f.face, f.leap_distance * (t - before));
-        if (f.state != .idle or (@abs(area.walkingHeight(next) - f.home.y) <= arena.touch_eps and calc.distXZ(next, f.home) <= ai.Wander.radius)) f.pos = next;
-        if (t == 1) effects.burst(.dust, f.pos, f.face, 4, 0.32);
-    }
-    if (f.stride >= hop_time) {
-        f.stride = 0;
-        f.wander.goal = null;
-    }
+    const stride = ai.Hop{ .reach = hop_reach, .coil = coil, .flight = hop_flight, .apex = hop_apex, .duration = hop_time };
+    if (stride.advance(f, goal, area)) effects.burst(.dust, f.pos, f.face, 4, 0.32);
 }
 
 fn advanceLeap(f: *Foe, prey: ai.Prey, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {

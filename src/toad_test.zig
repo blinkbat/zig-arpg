@@ -38,7 +38,7 @@ const Yard = struct {
         y.g.feel.flash = 0;
         y.g.current = .{};
         y.g.guard = false;
-        y.g.traveler.hp = 100;
+        y.g.traveler.hp = hero.max_hp;
         y.g.traveler.stamina = 100;
         f.windUp(foes.toadIndex(move));
         return f;
@@ -143,7 +143,7 @@ test "Toad tracks a crossing hero with both tongues then commits and recoils wit
     }
     g.pos = calc.offsetXZ(f.pos, direction, 5.55);
     y.finish();
-    try expect(g.traveler.hp == 100 - f.attack().damage);
+    try expect(g.traveler.hp == hero.max_hp - f.attack().damage);
     try expect(f.face.distance(direction) < 0.001);
     const full = f.toadPose(false).tongue(true);
     f.setRecoverProgress(0.43);
@@ -155,7 +155,7 @@ test "Toad tracks a crossing hero with both tongues then commits and recoils wit
     f.setWindupProgress(toad.snap);
     g.pos.x = 1.7;
     y.finish();
-    try expect(g.traveler.hp == 100);
+    try expect(g.traveler.hp == hero.max_hp);
 }
 
 test "Toad double blinks on the same beat in both phases, then keeps the second phase tongues live" {
@@ -178,7 +178,7 @@ test "Toad double blinks on the same beat in both phases, then keeps the second 
     f.setWindupProgress(toad.lash_time / f.attack().tell);
     g.pos = v(3, 0, 3.5);
     for (0..game.ticksOf(0.17)) |_| g.advanceFoe(f, y.area);
-    try expect(g.traveler.hp == 100 and f.state == .windup);
+    try expect(g.traveler.hp == hero.max_hp and f.state == .windup);
     try expect(f.face.x > 0.08 and f.face.x < 0.16);
     try expect(f.lash_aim.?.distance > 4.1 and f.lash_aim.?.distance < 4.3);
     const moving = f.toadPose(false);
@@ -190,14 +190,14 @@ test "Toad double blinks on the same beat in both phases, then keeps the second 
     g.pos = moving.tongue(true).tip();
     g.pos.y = 0;
     g.advanceFoe(f, y.area);
-    try expect(g.traveler.hp == 100 - toad.wriggle_damage);
+    try expect(g.traveler.hp == hero.max_hp - toad.wriggle_damage);
     while (f.state == .windup) {
         g.feel.flash = 0;
         g.pos = f.toadPose(false).tongue(false).tip();
         g.pos.y = 0;
         g.advanceFoe(f, y.area);
     }
-    try expect(g.traveler.hp == 100 - toad.wriggle_damage);
+    try expect(g.traveler.hp == hero.max_hp - toad.wriggle_damage);
 }
 
 test "Toad second phase snap still hits hard and prevents a second hit from the wriggle" {
@@ -210,12 +210,12 @@ test "Toad second phase snap still hits hard and prevents a second hit from the 
     f.windUp(foes.toadIndex(.lash));
     f.lash_aim = .{ .distance = 4, .offsets = .{ game.zero, game.zero } };
     while (f.timer > toad.lash_hold) g.advanceFoe(f, y.area);
-    try expect(g.traveler.hp == 100 - foes.toad_blows.get(.lash).damage);
+    try expect(g.traveler.hp == hero.max_hp - foes.toad_blows.get(.lash).damage);
     while (f.state == .windup) {
         g.feel.flash = 0;
         g.advanceFoe(f, y.area);
     }
-    try expect(g.traveler.hp == 100 - foes.toad_blows.get(.lash).damage);
+    try expect(g.traveler.hp == hero.max_hp - foes.toad_blows.get(.lash).damage);
 }
 
 test "Toad wriggle can catch a stationary hero between the tips but cannot turn back on a flanker" {
@@ -229,10 +229,10 @@ test "Toad wriggle can catch a stationary hero between the tips but cannot turn 
         f.lash_aim = .{ .distance = 4, .offsets = .{ v(0.8, 0, 0), v(-0.8, 0, 0) } };
         f.setWindupProgress(toad.snap * toad.lash_time / f.attack().tell);
         while (f.timer > toad.lash_hold) y.g.advanceFoe(f, y.area);
-        try expect(y.g.traveler.hp == 100);
+        try expect(y.g.traveler.hp == hero.max_hp);
         if (behind) y.g.pos = v(1, 0, -3);
         y.finish();
-        try expect(f.face.z > 0.999 and y.g.traveler.hp == @as(u16, if (behind) 100 else 100 - toad.wriggle_damage));
+        try expect(f.face.z > 0.999 and y.g.traveler.hp == @as(u16, if (behind) hero.max_hp else hero.max_hp - toad.wriggle_damage));
     }
 }
 
@@ -271,11 +271,11 @@ test "Toad catches a roll at launch but a roll near the peak escapes the dive" {
         for (0..game.ticksOf(lead) + 1) |_| g.update(.{}, y.area);
         try expect(f.state == .recover and f.pos.y == 0 and g.feel.ground_jolt != null);
         if (lead > 0.6) {
-            try expect(f.pos.x > 2 and g.traveler.hp < 100);
+            try expect(f.pos.x > 2 and g.traveler.hp < hero.max_hp);
         } else if (lead > 0.4) {
-            try expect(f.pos.x < 1.2 and g.traveler.hp == 100);
+            try expect(f.pos.x < 1.2 and g.traveler.hp == hero.max_hp);
         } else {
-            try expect(calc.distXZ(at, f.pos) < 0.5 and g.traveler.hp == 100);
+            try expect(calc.distXZ(at, f.pos) < 0.5 and g.traveler.hp == hero.max_hp);
         }
     }
 }
@@ -290,10 +290,10 @@ test "Toad commits to a landing point before the peak and picks a fresh one next
     const target = g.pos;
     g.pos.x += 3;
     y.finish();
-    try expect(calc.distXZ(f.pos, target) < 0.05 and g.traveler.hp == 100);
+    try expect(calc.distXZ(f.pos, target) < 0.05 and g.traveler.hp == hero.max_hp);
     f.windUp(@import("foe.zig").toadIndex(.slam));
     y.finish();
-    try expect(calc.distXZ(f.pos, g.pos) < 0.05 and g.traveler.hp < 100);
+    try expect(calc.distXZ(f.pos, g.pos) < 0.05 and g.traveler.hp < hero.max_hp);
 }
 
 test "Toad guard, parry and damage apply once per attack" {
@@ -305,7 +305,7 @@ test "Toad guard, parry and damage apply once per attack" {
         const f = y.begin(move, 3);
         g.guard = true;
         y.finish();
-        try expect((g.traveler.hp == 100) == (move == .lash));
+        try expect((g.traveler.hp == hero.max_hp) == (move == .lash));
         _ = y.begin(move, 3);
         fixture.holdParry(g);
         y.finish();
@@ -317,7 +317,7 @@ test "Toad guard, parry and damage apply once per attack" {
             g.feel.flash = 0;
             g.advanceFoe(f, y.area);
         }
-        try expect(g.traveler.hp == 100 - f.attack().damage);
+        try expect(g.traveler.hp == hero.max_hp - f.attack().damage);
     }
 }
 
@@ -327,23 +327,28 @@ test "Toad reach follows the posed tongue and landing from all sides, including 
     defer y.close();
     for (0..fixture.compass_points) |i| {
         const dir = calc.heading(fixture.compassAngle(i), 0);
-        for ([_]toad.Move{ .lash, .slam }) |move| {
+        for ([_]toad.Move{ .lash, .slam, .second_slam, .topple }) |move| {
             for ([_]f32{ -0.1, 0.1 }) |margin| {
                 const f = y.begin(move, 4);
                 f.face = dir;
-                f.setWindupProgress(if (move == .lash) toad.snap else toad.dive);
-                if (move == .slam) f.pos.y = toad.leapHeight(toad.dive);
                 var point = dir.scale(f.attack().reach);
                 if (move == .lash) {
+                    f.setWindupProgress(toad.snap);
                     var pose = f.toadPose(false);
                     pose.action = .attack(.lash, 1, 0);
                     const tongue = pose.tongue(true);
                     point = calc.offsetXZ(tongue.tip(), dir, tongue.tip_radius);
+                } else if (move == .topple) {
+                    f.face = dir.negate();
+                    point = calc.offsetXZ(point, dir, toad.topple_step);
+                } else {
+                    f.setWindupProgress(toad.dive);
+                    f.pos.y = toad.leapHeight(toad.dive);
                 }
                 y.g.pos = calc.offsetXZ(point, dir, arena.actor_radius + margin);
                 y.g.pos.y = 0;
                 y.finish();
-                try expect((y.g.traveler.hp < 100) == (margin < 0));
+                try expect((y.g.traveler.hp < hero.max_hp) == (margin < 0));
             }
         }
         const f = y.begin(.lash, 4);
@@ -351,7 +356,7 @@ test "Toad reach follows the posed tongue and landing from all sides, including 
         f.lash_aim = .{ .distance = 4, .offsets = .{ v(0, 0, -0.5), v(0, 0, -1.2) } };
         y.g.pos = dir.scale(f.girth() + arena.actor_radius);
         y.finish();
-        try expect(y.g.traveler.hp < 100);
+        try expect(y.g.traveler.hp < hero.max_hp);
         const pose = f.toadPose(false);
         for (toad.head_order) |paired| {
             const tip = pose.tongue(paired).tip();
@@ -399,15 +404,15 @@ test "Toad needs sustained exposure in front before three distinct, parryable sl
             g.feel.flash = 0;
             g.advanceFoe(f, y.area);
         }
-        try std.testing.expectEqual(100 - 3 * f.attack().damage, g.traveler.hp);
+        try std.testing.expectEqual(hero.max_hp - 3 * f.attack().damage, g.traveler.hp);
     }
     _ = y.begin(.slaps, -1.85);
     y.finish();
-    try expect(g.traveler.hp == 100);
+    try expect(g.traveler.hp == hero.max_hp);
     _ = y.begin(.slaps, 1.85);
     fixture.holdParry(g);
     y.finish();
-    try expect(f.state.disrupted() and g.traveler.hp == 100);
+    try expect(f.state.disrupted() and g.traveler.hp == hero.max_hp);
 }
 
 test "Toad takes quick alternating steps while turning in place and settles when aligned" {
@@ -446,20 +451,21 @@ test "Toad turns gradually at range and falls backward on a close pursuer before
     f.state = .chase;
     g.advanceFoe(f, y.area);
     try expect(f.state == .chase and @abs(f.face.x) > 0 and @abs(f.face.x) < 0.03);
-    _ = y.begin(.lash, -2);
+    _ = y.begin(.lash, -3);
     f.state = .chase;
     g.advanceFoe(f, y.area);
     try expect(f.state == .windup and f.toadMove() == .topple);
+    try expect(f.timer <= 0.65 and f.attack().reach >= 1.8);
     y.finish();
     try std.testing.expectApproxEqAbs(-toad.topple_step, f.pos.z, 0.01);
-    try expect(g.traveler.hp == 100 - f.attack().damage and f.landing());
+    try expect(g.traveler.hp == hero.max_hp - f.attack().damage and f.landing());
     for (0..game.ticksOf(1.2)) |_| g.advanceFoe(f, y.area);
     try expect(f.state == .recover and f.toadPose(false).action.?.tipping > std.math.pi / 2.0);
     while (f.state == .recover) g.advanceFoe(f, y.area);
     try expect(f.face.z < -0.99);
     _ = y.begin(.topple, 1.7);
     y.finish();
-    try expect(g.traveler.hp == 100);
+    try expect(g.traveler.hp == hero.max_hp);
 }
 
 test "Toad kicks once per fall on either flank, leaving both ends safe and sparing the landing victim" {
@@ -474,10 +480,10 @@ test "Toad kicks once per fall on either flank, leaving both ends safe and spari
         while (f.state == .recover) {
             g.feel.flash = 0;
             g.advanceFoe(f, y.area);
-            if (f.recoverProgress() < toad.Thrash.beats[0].peak) try expect(g.traveler.hp == 100);
+            if (f.recoverProgress() < toad.Thrash.beats[0].peak) try expect(g.traveler.hp == hero.max_hp);
             if (f.landed) g.pos.x = -1.8;
         }
-        try expect(g.traveler.hp == @as(u16, if (offset.x == 0) 100 else 100 - toad.Thrash.damage));
+        try expect(g.traveler.hp == @as(u16, if (offset.x == 0) hero.max_hp else hero.max_hp - toad.Thrash.damage));
     }
     for ([_]bool{ false, true }) |crushed| {
         const f = y.begin(.topple, if (crushed) -2 else 4);
@@ -487,7 +493,7 @@ test "Toad kicks once per fall on either flank, leaving both ends safe and spari
         g.guard = !crushed;
         g.feel.flash = 0;
         while (f.state == .recover) g.advanceFoe(f, y.area);
-        try expect(g.traveler.hp == @as(u16, if (crushed) 100 - foes.toad_blows.get(.topple).damage else 100));
+        try expect(g.traveler.hp == @as(u16, if (crushed) hero.max_hp - foes.toad_blows.get(.topple).damage else hero.max_hp));
         if (!crushed) try expect(g.traveler.stamina < 100);
     }
 }
@@ -499,14 +505,16 @@ test "Toad hands and feet sweep the outer flanks only while the toad is belly up
     const g = &y.g;
     for (toad.Thrash.beats) |beat| {
         for ([_]f32{ -0.95, 1.3 }) |z| {
-            const f = y.begin(.topple, 4);
-            y.finish();
-            g.pos = f.pos.add(v(beat.side * 3.1, 0, z));
-            f.setRecoverProgress(beat.peak);
-            try expect(f.toadPose(false).action.?.splay == 1);
-            try expect(g.traveler.hp == 100);
-            while (f.recoverProgress() < beat.end()) g.advanceFoe(f, y.area);
-            try expect(g.traveler.hp == 100 - toad.Thrash.damage);
+            for ([_]f32{ 3.85, 4.4 }) |distance| {
+                const f = y.begin(.topple, 4);
+                y.finish();
+                g.pos = f.pos.add(v(beat.side * distance, 0, z));
+                f.setRecoverProgress(beat.peak);
+                try expect(f.toadPose(false).action.?.splay == 1);
+                try expect(g.traveler.hp == hero.max_hp);
+                while (f.recoverProgress() < beat.end()) g.advanceFoe(f, y.area);
+                try std.testing.expectEqual(@as(u16, if (distance < 4) hero.max_hp - toad.Thrash.damage else hero.max_hp), g.traveler.hp);
+            }
         }
     }
     const f = y.begin(.topple, 4);
@@ -514,7 +522,7 @@ test "Toad hands and feet sweep the outer flanks only while the toad is belly up
     g.pos = f.pos.add(v(1.82, 0, 0));
     f.setRecoverProgress(0.59);
     while (f.state == .recover) g.advanceFoe(f, y.area);
-    try expect(g.traveler.hp == 100);
+    try expect(g.traveler.hp == hero.max_hp);
 }
 
 test "Toad flies at half health track the hero, leave a flanking opening and kill through a held guard" {
@@ -529,7 +537,7 @@ test "Toad flies at half health track the hero, leave a flanking opening and kil
     try expect(ai.choose(f, g.pos, 5.8, y.area) == foes.toadIndex(.flies));
     while (f.attackProgress() < 0.43) g.advanceFoe(f, y.area);
     const wounded = g.traveler.hp;
-    try expect(wounded < 100 and wounded > 0 and g.feel.flash == 0);
+    try expect(wounded < hero.max_hp and wounded > 0 and g.feel.flash == 0);
     g.pos = v(3, 0, 2);
     const aimed = f.face;
     var ticks: f32 = 0;
@@ -558,12 +566,12 @@ test "Toad fly cone catches both wider edges and stops turning as the stream thi
         f.setWindupProgress(0.5 - game.tick * 0.5 / f.attack().tell);
         g.pos.x = side * 2.12;
         g.advanceFoe(f, y.area);
-        try expect(g.traveler.hp == 100 - foes.toad_blows.get(.flies).damage);
+        try expect(g.traveler.hp == hero.max_hp - foes.toad_blows.get(.flies).damage);
         g.pos.x = side * 3.2;
         f.setWindupProgress(toad.Swarm.fade_start);
         const facing = f.face;
         y.finish();
-        try expect(g.traveler.hp == 90 and f.face.distance(facing) < 0.001);
+        try expect(g.traveler.hp == hero.max_hp - foes.toad_blows.get(.flies).damage and f.face.distance(facing) < 0.001);
     }
 }
 
@@ -574,10 +582,10 @@ test "Toad fly damage falls with the visible swarm at distance and at the end of
     const g = &y.g;
     const Sample = struct { distance: f32, pulse: f32, damage: u16 };
     for ([_]Sample{
-        .{ .distance = 8, .pulse = 14, .damage = 10 },
-        .{ .distance = 9.8, .pulse = 14, .damage = 5 },
+        .{ .distance = 8, .pulse = 14, .damage = 50 },
+        .{ .distance = 9.8, .pulse = 14, .damage = 25 },
         .{ .distance = 10.8, .pulse = 14, .damage = 0 },
-        .{ .distance = 5.7, .pulse = 24, .damage = 4 },
+        .{ .distance = 5.7, .pulse = 24, .damage = 18 },
         .{ .distance = 5.7, .pulse = 25, .damage = 0 },
     }) |sample| {
         const f = y.begin(.flies, sample.distance);
@@ -585,7 +593,7 @@ test "Toad fly damage falls with the visible swarm at distance and at the end of
         g.advanceFoe(f, y.area);
         const density = toad.Swarm.density(f.attackProgress(), sample.distance);
         try expect(density > 0 and (density <= 0.2) == (sample.damage == 0));
-        try std.testing.expectEqual(sample.damage, 100 - g.traveler.hp);
+        try std.testing.expectEqual(sample.damage, hero.max_hp - g.traveler.hp);
     }
     try expect(toad.Swarm.density(1, 8) == 0);
     try expect(toad.Swarm.density(0.5, toad.Swarm.range) == 0);
@@ -600,14 +608,14 @@ test "Toad catches his breath after the last flies and stays open to attack" {
     f.hp = 50;
     try expect(f.attack().tell > 4 and f.attack().tell * toad.Swarm.release < 0.8);
     y.finish();
-    try expect(g.traveler.hp == 100 and f.state == .recover);
+    try expect(g.traveler.hp == hero.max_hp and f.state == .recover);
     const tired = f.toadPose(false).action.?;
     try expect(tired.squat < 0.7 and tired.sleep > 0.6);
     g.pos = v(0, 0, -1.75);
     g.landWeaponHit(0, hero.light_strike.hit, 2, f.ownBody(), v(0, 0, 1), .hit, y.area);
     try expect(f.hp == 48);
     for (0..game.ticksOf(1.8)) |_| g.advanceFoe(f, y.area);
-    try expect(f.state == .recover and f.face.z > 0.99 and g.traveler.hp == 100);
+    try expect(f.state == .recover and f.face.z > 0.99 and g.traveler.hp == hero.max_hp);
     while (f.state == .recover) g.advanceFoe(f, y.area);
     try expect(f.state == .chase and f.toadPose(false).action.?.squat == 1);
 }
@@ -624,19 +632,20 @@ test "Toad second leap resets aim, strikes faster and lighter, and catches an ea
         f.windUp(foes.toadIndex(.slam));
         const first = f.attack();
         y.finish();
-        try expect(g.traveler.hp == 100 - first.damage and f.timer < 0.3);
+        try expect(g.traveler.hp == hero.max_hp - first.damage and f.timer <= 0.2);
         g.pos = v(0, 0, 2);
         g.feel.flash = 0;
         g.current = .{};
         while (f.state == .recover) g.advanceFoe(f, y.area);
         try expect(f.state == .windup and f.toadMove() == .second_slam and f.slam_target == null);
-        try expect(f.attack().tell < first.tell and f.attack().damage < first.damage);
+        try expect(first.recover + f.attack().tell < 1 and f.attack().damage < first.damage);
+        try expect(f.attack().reach > first.reach);
         while (f.timer > lead) g.update(.{}, y.area);
         g.update(.{ .roll = true, .move = v(1, 0, 0) }, y.area);
         try expect(g.current.action == .roll);
         for (0..game.ticksOf(lead) + 1) |_| g.update(.{}, y.area);
         try expect(f.state == .recover and !f.double_slam and f.pos.z < 3);
-        try expect((g.traveler.hp < 100 - first.damage) == (lead > 0.4));
+        try expect((g.traveler.hp < hero.max_hp - first.damage) == (lead > 0.4));
     }
 }
 
@@ -676,7 +685,7 @@ test "Toad cannot strike through cover" {
         const f = y.begin(move, 4);
         try expect(ai.choose(f, y.g.pos, 4, y.area) == null);
         y.finish();
-        try expect(y.g.traveler.hp == 100 and f.pos.z < 2);
+        try expect(y.g.traveler.hp == hero.max_hp and f.pos.z < 2);
     }
 }
 
@@ -709,7 +718,7 @@ test "Toad randomly assigns tighter aim to one head and holds both offsets throu
             }
         }
         try expect(near == 1);
-        if (y.g.traveler.hp < 100) hits += 1;
+        if (y.g.traveler.hp < hero.max_hp) hits += 1;
     }
     try expect(tight[0] > 24 and tight[1] > 24 and hits > 48 and hits < 96);
 }

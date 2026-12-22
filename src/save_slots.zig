@@ -59,7 +59,7 @@ pub const Status = union(enum) {
 };
 
 fn validArea(area: world.Name) bool {
-    return world.nameFits(area) and std.unicode.utf8ValidateSlice(area.constSlice());
+    return world.nameFits(area) and calc.validText(area.constSlice());
 }
 
 fn displayArea(map: ?*const world.World, name: []const u8, pos: sim.V) world.Name {

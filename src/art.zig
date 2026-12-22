@@ -518,6 +518,11 @@ pub const Actors = struct {
                 .pib => .{ .pib = figure_pose.pibPose(foe.*, g.time, area) },
                 .bloat => .{ .bloat = figure_pose.bloatPose(foe.*, g.time) },
                 .sporeling => .{ .sporeling = @import("sporeling.zig").Pose.of(foe, g.time) },
+                .corruptor => .{ .corruptor = @import("corruptor.zig").Pose.of(foe, g.time, preview != null).onGround(ground) },
+                .mimic => blk: {
+                    const pose = @import("mimic.zig").Pose.of(foe, g.time);
+                    break :blk .{ .mimic = if (g.grabber() == foe) pose.around(g.pos) else pose };
+                },
                 .fire_imp => .{ .fire_imp = @import("fire_imp.zig").Pose.of(foe, g.time, area) },
                 .skeleton_warrior => .{ .skeleton_warrior = @import("skeleton_warrior.zig").Pose.of(foe, g.time, area) },
                 .golem => .{ .golem = golem.of(foe.*, g.time) },
@@ -637,6 +642,7 @@ pub const Actors = struct {
                 } else pose.recipe = looks.generators.with(pose.build.style).great_twinned_toad;
                 actor.bounds = pose.bounds();
             },
+            .corruptor => |*pose| pose.bulbs = cuts.dyed(pose.fitting, .corruptor_bulbs, looks),
             .larva => |*pose| pose.eyes = cuts.dyed(pose.fitting, .larva_eyes, looks),
             else => {},
         };
@@ -1099,6 +1105,39 @@ test "shadow casters compare only active boulder poses" {
     try std.testing.expect(a.sameCasters(&b));
     b.boulders.slice()[0].opacity = 0.5;
     try std.testing.expect(!a.sameCasters(&b));
+}
+
+test "foe mesh cache keys preserve body and membrane vertices for every kind" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = game.Game.with(.{}, area);
+    defer g.deinit();
+    g.clearFoes();
+    g.vision.revealAll();
+    const kinds = std.enums.values(game.FoeKind);
+    for (kinds, g.foes[0..kinds.len]) |kind, *foe| {
+        foe.* = .spawn(kind, v(0, 0, 2));
+        foe.initMotion(area);
+        if (foe.centipede_motion) |*motion| motion.enter(.surface);
+    }
+    const actors = Actors.init(&g, area);
+    const looks = [_]figure_pose.FoeLook{ .{ .flash = true }, .{ .tell = true }, .{ .flash = true, .tell = true } };
+    for (actors.foes[0..kinds.len]) |actor| {
+        const pose = (actor orelse return error.MissingActor).pose;
+        for (looks) |look| {
+            const key = pose.meshLook(look);
+            if (std.meta.eql(key, look)) continue;
+            var raw = [2]paper.Mesh{ .{}, .{} };
+            defer for (&raw) |*mesh| mesh.deinit();
+            var cached = [2]paper.Mesh{ .{}, .{} };
+            defer for (&cached) |*mesh| mesh.deinit();
+            pose.dress(look.flash, look.tell, &raw[0], &raw[1]);
+            pose.dress(key.flash, key.tell, &cached[0], &cached[1]);
+            for (&raw, &cached) |*a, *b| {
+                try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(a.vertices.items), std.mem.sliceAsBytes(b.vertices.items));
+            }
+        }
+    }
 }
 
 test "figure uploads follow individual poses and retry only unfinished meshes" {

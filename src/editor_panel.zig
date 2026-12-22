@@ -218,10 +218,12 @@ fn armedLabel(armed: editor.Armed) ?[:0]const u8 {
         .water => |kind| switch (kind) {
             .clear => "Water",
             .murkwater => "Murkwater",
+            .lava => "Lava",
         },
         .shallows => |kind| switch (kind) {
             .clear => "Water shallows",
             .murkwater => "Murkwater shallows",
+            .lava => "Lava shallows",
         },
         .area_border => "Area borders",
         .none, .favorite => null,
@@ -290,8 +292,16 @@ pub const Entry = struct {
             .ground => "Paint a ground level. Cutting through the rim of a pond drains it.",
             .cover => "Paint a material and its edge style. Underwater strokes change the pond bed.",
             .eraser => "Clear paint, borders, shallows and loose scenery. Keep ground height, deep water, structures, units and interactive objects.",
-            .water => |water| if (water == .clear) "Fill an enclosed basin, or change an existing pond to clear water at its current level." else "Fill a basin or convert a pond. Wading in murkwater builds up poison.",
-            .shallows => |water| if (water == .clear) "Paint walkable water without a rim. Paint up to a drop to form a waterfall." else "Paint walkable water that builds up poison. It stays filled without a rim.",
+            .water => |water| switch (water) {
+                .clear => "Fill an enclosed basin, or change an existing pond to clear water at its current level.",
+                .murkwater => "Fill a basin or convert a pond. Wading in murkwater builds up poison.",
+                .lava => "Fill an enclosed basin or convert a pond. Deep lava blocks movement.",
+            },
+            .shallows => |water| switch (water) {
+                .clear => "Paint walkable water without a rim. Paint up to a drop to form a waterfall.",
+                .murkwater => "Paint walkable water that builds up poison. It stays filled without a rim.",
+                .lava => "Paint shallow lava. Wading in it drains health and builds up Burning.",
+            },
             .area_border => "Split an area from boundary to boundary. Name either side for titles and triggers.",
             .favorite => null,
             .kind => |kind| switch (kind) {
@@ -302,6 +312,8 @@ pub const Entry = struct {
                 .sporeling => "Hops and lands in a cloud of confusing spores.",
                 .skeleton_warrior => "Carries a double axe and a battered shield.",
                 .fire_imp => "Slashes with its claws, breathes fire and throws bouncing fireballs.",
+                .corruptor => "Stays rooted and releases rings of poisonous gas.",
+                .mimic => "Hides in a chest. Hops, slaps, bites and grabs when opened.",
                 .golem => "A heavy melee fighter with wide sweeps and a rushing punch.",
                 .spine_spitter => "Fires spines at range and leaves a trail of mucus.",
                 .twinned_centipede => "Burrows and erupts from the ground. Its bites can cause bleeding.",
@@ -316,6 +328,11 @@ pub const Entry = struct {
                 .broadcap, .bellcap, .tablecap => "The main stem blocks movement. Shape the cap, stem and gills in Generator.",
                 .crate, .barrel => "Blocks movement on land. Find the floating version in Decor.",
                 .floating_plank, .floating_crate, .floating_barrel => "Place on water. The hero can pass through floating debris.",
+                .stalagmite => "Place a tapering stone spire. Its base blocks movement.",
+                .rock_shelf, .basalt_columns => "Place solid rock. Change the seed to vary the formation.",
+                .crystal_growth => "Place a decorative crystal cluster. It allows passage.",
+                .floor_crystals => "Set a shallow vein of crystals into the floor.",
+                .wall_crystals => "Place at a cliff foot, wall or pier. Adjust Lift to move the crystals up or down.",
                 .wall_torch => "Mount on a wall or pier. The torch turns to face away from the surface.",
                 .ladder => "Use Raise ladder to make it reachable only from the top until dropped.",
                 .cave => "Place at a cliff foot. Name the door so other entrances can lead here.",
@@ -450,6 +467,9 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .none, .model = .rocks },
     .nested(.boulder),
     .nested(.rock),
+    .place(.stalagmite),
+    .place(.rock_shelf),
+    .place(.basalt_columns),
     .heading(.broadcap, .props, mushrooms_heading),
     .nested(.broadcap),
     .nested(.bellcap),
@@ -466,6 +486,9 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .nested(.puffballs),
     .nested(.shelf_fungus),
     .place(.small_rocks),
+    .place(.crystal_growth),
+    .place(.floor_crystals),
+    .place(.wall_crystals),
     .heading(.debris, .decor, null),
     .nested(.plank),
     .nested(.floating_plank),
@@ -485,8 +508,10 @@ pub const palette = [_]Entry{.{ .armed = .start, .model = .hero }} ++ foe_entrie
     .{ .armed = .ground, .model = .floor, .indent = true },
     .{ .armed = .{ .water = .clear }, .model = .floor, .indent = true },
     .{ .armed = .{ .water = .murkwater }, .model = .floor, .indent = true },
+    .{ .armed = .{ .water = .lava }, .model = .floor, .indent = true },
     .{ .armed = .{ .shallows = .clear }, .model = .floor, .indent = true },
     .{ .armed = .{ .shallows = .murkwater }, .model = .floor, .indent = true },
+    .{ .armed = .{ .shallows = .lava }, .model = .floor, .indent = true },
     .nested(.ramp),
     .nested(.ladder),
     .nested(.cave),
@@ -751,10 +776,11 @@ fn unselected(armed: editor.Armed) Unselected {
         .floor => .{ .heading = "Floor", .settings = &floor_settings },
         .skybox => .{ .heading = "Skybox" },
         .ground => .{ .heading = "Ground", .settings = &ground_settings },
-        .water => |kind| .{ .heading = armedLabel(armed).?, .hint = if (kind == .clear)
-            .{ "Water settings apply", "to every map." }
-        else
-            .{ "Fill an enclosed basin", "with murkwater." } },
+        .water => |kind| .{ .heading = armedLabel(armed).?, .hint = switch (kind) {
+            .clear => .{ "Water settings apply", "to every map." },
+            .murkwater => .{ "Fill an enclosed basin", "with murkwater." },
+            .lava => .{ "Fill an enclosed basin", "with lava." },
+        } },
         .shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ "Shallows follow the", "ground height." } },
         .eraser => .{ .heading = "Eraser", .settings = &cover_settings, .hint = .{ "Erase textures, borders,", "shallows and scenery." } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
@@ -876,12 +902,18 @@ fn generatorChoice(view: hud.View, first: rl.Rectangle, count: usize, i: usize) 
     return ui.stack(ui.inspectorRow(view, first.y, pitch - 3), pitch, i);
 }
 
+fn placementLabel(at: *const world.Placement, index: usize) world.Name {
+    var name = world.Name{};
+    name.writer().print("{s} #{d}", .{ editor.kindLabel(at.kind), index + 1 }) catch unreachable;
+    return name;
+}
+
 const LinkFields = struct {
     const Mode = enum { name_crystal, name_door, link_door, name_location, drop_on_location, set_boss };
 
-    fn bossLabel(at: *const world.Placement) world.Name {
-        var name = world.Name{};
-        name.writer().print("{s} #{d} ({d:.1}, {d:.1})", .{ editor.kindLabel(at.kind), at.id, at.x, at.z }) catch unreachable;
+    fn bossLabel(at: *const world.Placement, index: usize) world.Name {
+        var name = placementLabel(at, index);
+        name.writer().print(" ({d:.1}, {d:.1})", .{ at.x, at.z }) catch unreachable;
         return name;
     }
 
@@ -923,7 +955,7 @@ const LinkFields = struct {
     }
 
     fn optionNames(d: *const LinkFields, e: *const editor.Editor, field: usize) ![][]const u8 {
-        if (d.mapField(field)) return e.store.listDestinations(gpa);
+        if (d.mapField(field)) return e.store.listDestinations(gpa, map_files.isFixture(e.name.constSlice()));
         const map = d.values[0].constSlice();
         const local = d.mode != .link_door or e.localDestination(map);
         var remote: world.World = undefined;
@@ -1106,8 +1138,8 @@ const LinkPicker = struct {
         if (d.mode != .set_boss) return .{ .field = field, .names = try d.optionNames(e, field) };
         var options = std.ArrayList(Boss).init(gpa);
         defer options.deinit();
-        for (e.map.placements.items) |*at| {
-            if (editor.bossCandidate(at.kind)) try options.append(.{ .id = at.id, .label = LinkFields.bossLabel(at) });
+        for (e.map.placements.items, 0..) |*at, i| {
+            if (editor.bossCandidate(at.kind)) try options.append(.{ .id = at.id, .label = LinkFields.bossLabel(at, i) });
         }
         std.mem.sort(Boss, options.items, {}, Boss.less);
         const names = try gpa.alloc([]const u8, options.items.len);
@@ -1318,11 +1350,12 @@ const AreaName = struct {
 
 const OpenMap = struct {
     names: [][]const u8,
+    tests: bool,
     focus: ListFocus = .{},
 
     fn update(o: *OpenMap, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
-        o.focus.update(c.in, o.names, 0, open_rows);
-        if (o.focus.updateBar(c.mouse, c.pointerButtons(), listRow(c.box, 0), listRow(c.box, open_rows - 1), o.names.len, open_rows)) return .none;
+        o.focus.update(c.in, o.names, 1, open_rows);
+        if (o.focus.updateBar(c.mouse, c.pointerButtons(), listRow(c.box, 0), listRow(c.box, open_rows - 1), o.names.len + 1, open_rows)) return .none;
         if (c.in.pressed and rl.checkCollisionPointRec(c.mouse, openCancel(c.box))) {
             p.closePrompt();
             return .none;
@@ -1335,8 +1368,12 @@ const OpenMap = struct {
                 return listRow(r.box, i);
             }
         }{ .box = c.box };
-        if (o.focus.chosen(c.in, c.mouse, @min(o.names.len, first + open_rows) - first, rows)) |i| {
-            const name = o.names[first + i];
+        if (o.focus.chosen(c.in, c.mouse, @min(o.names.len + 1, first + open_rows) - first, rows)) |i| {
+            if (first + i == 0) {
+                p.openMapPicker(e, !o.tests);
+                return .none;
+            }
+            const name = o.names[first + i - 1];
             e.open(name, c.area) catch |err| {
                 e.say(open_failed, .{ name, @errorName(err) });
                 p.closePrompt();
@@ -1350,26 +1387,21 @@ const OpenMap = struct {
 
     fn draw(o: *const OpenMap, c: PromptPaint) void {
         var buf: [prompt_text]u8 = undefined;
-        promptTitle(c.font, c.box, "Open map");
+        promptTitle(c.font, c.box, if (o.tests) "Test maps" else "Open map");
+        const total = o.names.len + 1;
+        const count = ui.listCount(&buf, o.focus, total);
+        ui.textRight(c.font, count, c.box, prompt_inset, c.box.y + 23, Size.body, moss_ink);
         const first = o.focus.first;
-        const end = @min(o.names.len, first + open_rows);
-        if (o.names.len == 0) {
-            text(c.font, "No maps yet. Make one with New.", c.box.x + prompt_inset, c.box.y + 60, Size.body, moss_ink);
-            const cancel = openCancel(c.box);
-            const commands = ui.listCommands(c.pad, null);
-            commands.draw(.init(c.box.x + prompt_inset, cancel.y, cancel.x - c.box.x - prompt_inset, cancel.height), ui.muted);
-        } else {
-            const count = ui.listCount(&buf, o.focus, o.names.len);
-            ui.textRight(c.font, count, c.box, prompt_inset, c.box.y + 23, Size.body, moss_ink);
-            for (o.names[first..end], 0..) |name, i| {
-                const row = listRow(c.box, i);
-                const shown = fitName(c.font, &buf, name, row.width - 24, Size.body);
-                ui.labeledTile(c.font, row, shown, 8, ui.rowColors(first + i == o.focus.index), Size.body);
-            }
-            o.focus.drawBar(listRow(c.box, 0), listRow(c.box, open_rows - 1), o.names.len, open_rows);
-            const cancel = openCancel(c.box);
-            c.listHint(o.focus, "Open", rl.Rectangle.init(c.box.x + prompt_inset, cancel.y, cancel.x - c.box.x - prompt_inset, cancel.height));
+        for (first..@min(total, first + open_rows)) |index| {
+            const row = listRow(c.box, index - first);
+            const folder = if (o.tests) "Back to maps" else "test/";
+            const name = if (index == 0) folder else o.names[index - 1];
+            const shown = fitName(c.font, &buf, name, row.width - 24, Size.body);
+            ui.labeledTile(c.font, row, shown, 8, ui.rowColors(index == o.focus.index), Size.body);
         }
+        o.focus.drawBar(listRow(c.box, 0), listRow(c.box, open_rows - 1), total, open_rows);
+        const cancel = openCancel(c.box);
+        c.listHint(o.focus, "Open", rl.Rectangle.init(c.box.x + prompt_inset, cancel.y, cancel.x - c.box.x - prompt_inset, cancel.height));
         button(c.font, openCancel(c.box), "Cancel", ui.secondary, Size.button);
     }
 };
@@ -1760,14 +1792,14 @@ pub const Panel = struct {
     pub fn chooseMap(p: *Panel, e: *editor.Editor, destination: Destination) void {
         switch (destination) {
             .new => p.openPrompt(.{ .new = .{} }),
-            .open => p.openMapPicker(e),
+            .open => p.openMapPicker(e, false),
             .leave, .quit => unreachable,
         }
     }
 
-    fn openMapPicker(p: *Panel, e: *editor.Editor) void {
-        const names = e.store.list(gpa) catch |err| return e.say("Could not list maps: {s}", .{@errorName(err)});
-        p.openPrompt(.{ .open = .{ .names = names } });
+    fn openMapPicker(p: *Panel, e: *editor.Editor, tests: bool) void {
+        const names = e.store.listFolder(gpa, tests) catch |err| return e.say("Could not list maps: {s}", .{@errorName(err)});
+        p.openPrompt(.{ .open = .{ .names = names, .tests = tests, .focus = .{ .index = @intFromBool(names.len != 0) } } });
     }
 
     fn openLink(p: *Panel, e: *const editor.Editor, id: u32, mode: LinkFields.Mode) void {
@@ -1778,7 +1810,7 @@ pub const Panel = struct {
             .name_door => .{ at.door_name, .{} },
             .link_door => .{ at.destination, at.target_door },
             .name_location, .drop_on_location => .{ at.location_name, .{} },
-            .set_boss => .{ if (boss) |b| LinkFields.bossLabel(b) else .{}, .{} },
+            .set_boss => .{ if (boss) |b| LinkFields.bossLabel(b, e.map.indexOf(b.id).?) else .{}, .{} },
         } } });
     }
 
@@ -2051,6 +2083,10 @@ pub const Panel = struct {
     fn updatePrompt(p: *Panel, e: *editor.Editor, view: hud.View, in: editor_input.Input, area: *arena.Arena) !Request {
         const browsing = p.prompt.? == .open or (p.prompt.? == .link and p.prompt.?.link.picker != null);
         if (in.escape or (browsing and in.menu.backRequested() and !in.backspace) or (p.prompt.?.dismissible() and in.look_pressed)) {
+            if (p.prompt.? == .open and p.prompt.?.open.tests) {
+                p.openMapPicker(e, false);
+                return .none;
+            }
             if (p.prompt.? == .rename_file) {
                 p.openPrompt(.{ .title = p.prompt.?.rename_file.title_draft });
                 return .none;
@@ -2145,7 +2181,7 @@ pub const Panel = struct {
         }
         const kind = p.kind.spawnKind() orelse return;
         const info = std.fmt.bufPrint(&buf, "{s}   {d} HP\nAI   {s}\nSpawn time   {s}", .{
-            Model.of(p.kind).fullName(), @import("foe.zig").tuning(kind).hp, p.foeAI().label(), p.spawnTime().label(),
+            Model.of(p.kind).fullName(), @import("foe.zig").tuning(kind).hp, if (kind == .mimic) "Waits for opening" else p.foeAI().label(), p.spawnTime().label(),
         }) catch unreachable;
         hover.atPointer(p.id, info);
     }
@@ -2441,8 +2477,9 @@ fn drawStatus(e: *const editor.Editor, tool: *const editor_tool.Tool, isolated: 
         if (terrain.lattice.coord(c.x)) |i| if (terrain.lattice.coord(c.z)) |j| s.add("Cell {d}, {d}", .{ i, j });
     }
     if (tool.hover) |id| if (e.map.indexOf(id)) |i| {
-        const p = e.map.placements.items[i];
-        s.add("{s} #{d}  Seed {d}", .{ ui.tagTitle(p.kind), i + 1, p.seed });
+        const p = &e.map.placements.items[i];
+        const label = placementLabel(p, i);
+        s.add("{s}  Seed {d}", .{ label.constSlice(), p.seed });
     };
     if (e.selection.items.len > 0) s.add("{d} selected", .{e.selection.items.len});
     const o = e.orbit;
@@ -2802,9 +2839,13 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
     var e = editor.Editor{};
     defer e.deinit();
     e.newMap("test_fog_door", 40, 40);
+    const tree = try e.map.add(.{ .kind = .tree, .x = 10, .z = 10 });
     const id = try e.map.add(.{ .kind = .fog_door, .x = 0, .z = 0, .shape = jitter.defaultShape(.fog_door) });
     _ = try e.map.add(.{ .kind = .mother_lantern, .x = -8, .z = 5 });
     const boss = try e.map.add(.{ .kind = .mother_lantern, .x = 8, .z = 5 });
+    e.select(tree, false);
+    try e.deleteSelection();
+    try std.testing.expect(boss != 3);
     var panel = Panel{};
     defer panel.deinit();
     const view = ui.view(hud.View.reference);
@@ -2812,8 +2853,8 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
     panel.openPrompt(.{ .menu = m });
     const row = menuRow(view, m, std.mem.indexOfScalar(editor.Action, m.actions.constSlice(), .set_boss).?);
     _ = try panel.updatePrompt(&e, view, clickAt(view, row), area);
-    const name = LinkFields.bossLabel(e.map.get(boss).?);
-    try chooseLinkOption(&panel, &e, view, area, 0, name.constSlice());
+    const name = "Mother Lantern #3 (8.0, 5.0)";
+    try chooseLinkOption(&panel, &e, view, area, 0, name);
     try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
     try std.testing.expectEqual(boss, panel.prompt.?.link.boss_id.?);
     panel.prompt.?.link.values[0] = world.boundedName("Updated caption");
@@ -2827,7 +2868,7 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
     defer loaded.deinit();
     try std.testing.expectEqual(@as(f32, 8), loaded.bossPlacement(loaded.placements.items[0].boss).?.x);
     panel.openLink(&e, id, .set_boss);
-    try std.testing.expectEqualStrings(name.constSlice(), panel.prompt.?.link.values[0].constSlice());
+    try std.testing.expectEqualStrings(name, panel.prompt.?.link.values[0].constSlice());
     try std.testing.expectEqual(boss, panel.prompt.?.link.boss_id.?);
     try chooseLinkOption(&panel, &e, view, area, 0, "");
     _ = try panel.updatePrompt(&e, view, apply, area);
@@ -3114,8 +3155,8 @@ test "cancel and a failed replacement leave the current map intact" {
     defer area.destroy();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath(map_files.dir_name);
-    try tmp.dir.writeFile(.{ .sub_path = std.fmt.comptimePrint(map_files.path_format, .{comptime world.fixtureName("bad_open")}), .data = "invalid" });
+    try tmp.dir.makePath(map_files.fixture_dir);
+    try tmp.dir.writeFile(.{ .sub_path = std.fmt.comptimePrint(map_files.path_format, .{ map_files.fixture_dir, comptime world.fixtureName("bad_open") }), .data = "invalid" });
     var e = editor.Editor.init(tmp.dir);
     defer e.deinit();
     e.newMap(world.fixtureName("keep_me"), 42, 44);
@@ -3129,8 +3170,16 @@ test "cancel and a failed replacement leave the current map intact" {
     try std.testing.expect(p.prompt == null and e.dirty);
 
     p.chooseMap(&e, .open);
+    const folder = clickAt(view, listRow(box, 0));
+    for (p.prompt.?.open.names) |name| try std.testing.expect(!map_files.isFixture(name));
+    try std.testing.expectEqual(.none, try p.updatePrompt(&e, view, folder, area));
+    try std.testing.expect(p.prompt.?.open.tests);
+    for (p.prompt.?.open.names) |name| try std.testing.expect(map_files.isFixture(name));
+    try std.testing.expectEqual(.none, try p.updatePrompt(&e, view, .{ .camera = folder.camera, .ray = folder.ray, .escape = true }, area));
+    try std.testing.expect(!p.prompt.?.open.tests);
+    try std.testing.expectEqual(.none, try p.updatePrompt(&e, view, folder, area));
     var open = &p.prompt.?.open;
-    const index = for (open.names, 0..) |name, i| {
+    const index = for (open.names, 1..) |name, i| {
         if (std.mem.eql(u8, name, world.fixtureName("bad_open"))) break i;
     } else return error.MissingTestMap;
     open.focus.reveal(index, open_rows);
@@ -3151,10 +3200,10 @@ test "new map and save as refuse an existing map name even if the file is malfor
     defer area.destroy();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath(map_files.dir_name);
+    try tmp.dir.makePath(map_files.fixture_dir);
     const taken = comptime world.fixtureName("name_in_use");
     const filename = comptime if (@import("builtin").os.tag == .windows) world.fixtureName("Name_In_Use") else taken;
-    const path = std.fmt.comptimePrint(map_files.path_format, .{filename});
+    const path = std.fmt.comptimePrint(map_files.path_format, .{ map_files.fixture_dir, filename });
     try tmp.dir.writeFile(.{ .sub_path = path, .data = "malformed" });
     var e = editor.Editor.init(tmp.dir);
     defer e.deinit();

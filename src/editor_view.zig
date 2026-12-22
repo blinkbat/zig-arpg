@@ -88,7 +88,12 @@ fn seatHash(e: *const editor.Editor) u64 {
     for (e.map.placements.items) |*p| {
         if (!grove.baked(p.kind) and !p.kind.fixture()) continue;
         std.hash.autoHash(&h, p.id);
-        std.hash.autoHash(&h, @as(u32, @bitCast(ground.seatRise(p))));
+        if (p.kind.floating()) {
+            const seated = ground.seat(p.*);
+            const anchor = grove.floatingAnchor(p.*, seated, ground);
+            std.hash.autoHash(&h, @as(u32, @bitCast(seated.lift)));
+            std.hash.autoHash(&h, @as(u32, @bitCast(anchor.z)));
+        } else std.hash.autoHash(&h, @as(u32, @bitCast(ground.seatRise(p))));
     }
     return h.final();
 }
@@ -1470,6 +1475,26 @@ test "fixture ghosts invalidate cached shadows when placed, moved or removed" {
         try std.testing.expect(!view.fixtureGhostMoved(.{ .kind = kind, .x = 2, .z = 2 }));
     }
     try std.testing.expect(!view.fixtureGhostMoved(null));
+}
+
+test "deepening a pond can change floating motion without changing the seat" {
+    var e = editor.Editor{};
+    defer e.deinit();
+    e.brush.level = -1;
+    e.brush.radius = 2;
+    e.paint(0.25, 0.25, false);
+    try e.pour(0.25, 0.25, .clear);
+    const id = try e.place(.{ .kind = .floating_barrel, .x = 0.25, .z = 0.25, .scale = 4 });
+    const p = e.map.at(id).?;
+    const before = e.groundNow().seat(p);
+    const anchor = grove.floatingAnchor(p, before, e.builtGround());
+    const seats = seatHash(&e);
+    e.brush.level = -2;
+    e.paint(p.x, p.z, false);
+    const after = e.groundNow().seat(p);
+    try std.testing.expectEqual(before.lift, after.lift);
+    try std.testing.expect(grove.floatingAnchor(p, after, e.builtGround()).z < anchor.z);
+    try std.testing.expect(seatHash(&e) != seats);
 }
 
 test "terrain edits compare object heights and plant footings to the latest bake" {

@@ -1,6 +1,7 @@
 const std = @import("std");
 const bloat = @import("bloat.zig");
 const sporeling = @import("sporeling.zig");
+const mimic = @import("mimic.zig");
 const imp = @import("fire_imp.zig");
 const warrior = @import("skeleton_warrior.zig");
 const rl = @import("raylib");
@@ -12,6 +13,7 @@ const paper = @import("paper.zig");
 const pib = @import("pib.zig");
 const slime = @import("slime.zig");
 const golem = @import("golem.zig");
+const corruptor = @import("corruptor.zig");
 const spitter = @import("spine_spitter.zig");
 const centipede = @import("twinned_centipede.zig");
 const mother_lantern = @import("mother_lantern.zig");
@@ -52,9 +54,10 @@ pub fn heroBody(g: *const game.Game, t: f32, stroke: Stroke) Body {
         b.tilt = hero_model.rollPitch(t) + landing * g.motion.runLean();
         b.bob = 0.28 * calc.arch(t) * (1 - landing) + 0.034 * shoulder_contact + landing * g.motion.bob();
     } else if (g.current.action == .stagger) {
+        const grip = g.squeezed();
         const recoil = g.staggerArc();
-        b.tilt = -0.21 * recoil;
-        b.bob = -0.09 * recoil;
+        b.tilt = -0.21 * recoil - 0.13 * grip.hold + 0.24 * grip.pressure;
+        b.bob = -0.09 * recoil + grip.lift;
     } else if (g.current.action == .idle) {
         b.tilt = g.motion.runLean() + 0.10 * g.motion.guard - 0.19 * g.startled;
         b.bob = g.motion.bob() - 0.055 * g.startled;
@@ -110,7 +113,11 @@ pub fn heroStroke(g: *const game.Game, t: f32) Stroke {
     carry.hand = rl.math.vector3Add(carry.grip(), v(0, 0.055 * run, (0.048 + 0.085 * run) * swing));
     carry.pitch += (0.085 + 0.16 * run) * swing + (0.36 + 0.45 * run) * g.motion.moving;
     if (g.state == .dead) return melee.blend(carry, melee.heroPose(v(0.45, 0.82, 0.16), 1.65, -0.08, 0.28), g.slump());
-    if (g.current.action == .stagger) return melee.blend(carry, melee.heroPose(v(0.57, 0.91, 0.24), 1.07, 0.32, 0.19), g.staggerArc());
+    if (g.current.action == .stagger) {
+        const grip = g.squeezed();
+        if (grip.hold > 0) return melee.blend(carry, melee.heroPose(v(0.49, 1.24 + 0.11 * grip.struggle, 0.28), 1.27, 0.49, 0.25), grip.hold);
+        return melee.blend(carry, melee.heroPose(v(0.57, 0.91, 0.24), 1.07, 0.32, 0.19), g.staggerArc());
+    }
     if (g.current.action == .roll) {
         const sweep = calc.ease(t, 0, 0.11) * (1 - rollLanding(t));
         return melee.blend(carry, melee.heroPose(v(0.46, 0.96, 0.16), 1.92, -0.13, 0.30), sweep);
@@ -476,6 +483,8 @@ pub const FoePose = union(game.FoeFamily) {
     sporeling: sporeling.Pose,
     skeleton_warrior: warrior.Pose,
     fire_imp: imp.Pose,
+    mimic: mimic.Pose,
+    corruptor: corruptor.Pose,
 
     pub fn bounds(p: FoePose) paper.Bounds {
         return switch (p) {
@@ -486,7 +495,7 @@ pub const FoePose = union(game.FoeFamily) {
     pub fn meshLook(p: FoePose, look: FoeLook) FoeLook {
         return switch (p) {
             .bloat => .{},
-            .fire_imp, .skeleton_warrior, .sporeling, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
+            .fire_imp, .skeleton_warrior, .sporeling, .mimic, .corruptor, .spine_spitter, .mother_lantern, .larva, .great_twinned_toad => .{ .flash = look.flash },
             .pib, .golem, .slime, .twinned_centipede => look,
         };
     }
@@ -497,6 +506,8 @@ pub const FoePose = union(game.FoeFamily) {
         switch (p) {
             .bloat => |pose| bloat.dress(pose, body, membrane),
             .sporeling => |pose| sporeling.dress(pose, flash, body),
+            .corruptor => |pose| corruptor.dress(pose, flash, body),
+            .mimic => |pose| mimic.dress(pose, flash, body),
             .fire_imp => |pose| imp.dress(pose, flash, body),
             .skeleton_warrior => |pose| warrior.dress(pose, flash, body),
             .pib => |pose| pib.dress(pose, flash, tell, body),

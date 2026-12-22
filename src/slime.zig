@@ -46,7 +46,7 @@ const crown_roll = calc.Rotation.of(-0.19);
 pub const Regal = struct {
     const spacing = 3.5;
     const heal_radius = 4.5;
-    pub const heal_amount: u8 = 6;
+    pub const heal_amount: u8 = 30;
     pub const windup: f32 = 0.85;
     const cooldown: f32 = 5;
     pub const afterglow: f32 = 0.66;
@@ -83,7 +83,7 @@ pub const Regal = struct {
         f.heal_wait = cooldown;
         for (peers.healingCandidates()) |*target| {
             if (!inReach(f, target, area)) continue;
-            target.hp = @min(target.max_hp, target.hp +| heal_amount);
+            target.heal(heal_amount);
             target.heal_motes = heal_mote_time;
         }
     }
@@ -191,6 +191,12 @@ pub const Pose = struct {
 
     pub fn crownGlowCenter(p: Pose) V {
         return p.crownPoint(p.crownSeat(), crystal_glow_center);
+    }
+
+    pub fn crownHalo(p: Pose) ?struct { center: V, width: f32, height: f32 } {
+        if (!p.regal or p.crown_glow <= 0) return null;
+        const spread = (0.33 + 0.16 * p.crown_glow) * p.size;
+        return .{ .center = p.crownGlowCenter(), .width = spread, .height = spread * 1.12 };
     }
 
     pub const HealMote = struct { pos: V, span: f32, opacity: f32 };

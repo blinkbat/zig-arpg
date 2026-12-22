@@ -19,7 +19,7 @@ const zero = V.init(0, 0, 0);
 pub const attack_time: f32 = 0.36;
 pub const heavy_time: f32 = 0.66;
 pub const roll_radius: f32 = arena.actor_radius * 0.5;
-pub const max_hp = 100;
+pub const max_hp = 500;
 pub const max_stamina = 125;
 const base_mana = 40;
 // Stamina per second.
@@ -63,7 +63,7 @@ pub const Stats = struct {
     }
 
     pub fn maxHp(s: Stats) u16 {
-        return max_hp + 5 * @as(u16, s.vitality) - 5 * starting;
+        return max_hp + 25 * @as(u16, s.vitality) - 25 * starting;
     }
 
     fn gained(stat: u8) f32 {
@@ -87,7 +87,7 @@ pub const Stats = struct {
         return (1.8 + 0.20 * gained(s.intelligence)) * s.factor(.mana_regen);
     }
 
-    pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) u8 {
+    pub fn weaponDamage(s: Stats, weapon: Weapon, base: u8) f64 {
         const attack = weapon.attack().?;
         const stat = switch (attack.scaling) {
             inline else => |attribute| @field(s, @tagName(attribute)),
@@ -98,15 +98,15 @@ pub const Stats = struct {
             .melee => .melee_damage,
         });
         const scaled = @as(u32, base) * (starting + @as(u32, stat)) * (100 + bonus);
-        return @intCast(@min(255, (scaled + 100 * starting) / (200 * starting)));
+        return @as(f64, @floatFromInt(scaled)) / (200 * starting);
     }
 
     pub fn rollsDrop(s: Stats, odds: u8, random: std.Random) bool {
         return random.uintLessThan(u16, @as(u16, odds) * (2 * starting)) < starting + @as(u16, s.luck);
     }
 };
-pub const light_strike = Weight{ .time = attack_time, .cost = 16, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 2, .hit = .{ .stun = 0.2, .knockback = 3.2, .spray = 2, .spray_power = 0.55, .stain = 0.055 } };
-pub const heavy_strike = Weight{ .time = heavy_time, .cost = 29, .contact = 0.58, .advance = 0.74, .rumble = 0.30, .damage = 3, .hit = .{ .stun = 0.5, .knockback = 8.8, .spray = 4, .spray_power = 0.8, .stain = 0.09 } };
+pub const light_strike = Weight{ .time = attack_time, .cost = 16, .contact = 0.43, .advance = 0.29, .rumble = 0.18, .damage = 10, .hit = .{ .stun = 0.2, .knockback = 3.2, .spray = 2, .spray_power = 0.55, .stain = 0.055 } };
+pub const heavy_strike = Weight{ .time = heavy_time, .cost = 29, .contact = 0.58, .advance = 0.74, .rumble = 0.30, .damage = 15, .hit = .{ .stun = 0.5, .knockback = 8.8, .spray = 4, .spray_power = 0.8, .stain = 0.09 } };
 pub const light_reach: f32 = 1.85;
 const poleaxe_extra_reach: f32 = 0.55;
 
@@ -115,14 +115,14 @@ pub fn strikeReach(weapon: Weapon) f32 {
 }
 pub const light_projectile_hit = HitEffect{ .stun = 0.10, .knockback = 1.1, .spray = 2, .spray_power = 0.4, .stain = 0.035 };
 pub const quick_shot = BowShot{
-    .weight = .{ .time = 0.43, .cost = 12, .contact = 0.52, .advance = 0, .rumble = 0.16, .damage = 1, .hit = light_projectile_hit },
+    .weight = .{ .time = 0.43, .cost = 12, .contact = 0.52, .advance = 0, .rumble = 0.16, .damage = 8, .hit = light_projectile_hit },
     .pull = 0.26,
     .speed = 23,
     .reach = 12,
     .feedback = .hit,
 };
 pub const charged_shot = BowShot{
-    .weight = .{ .time = 0.91, .cost = 23, .contact = 0.76, .advance = 0, .rumble = 0.26, .damage = 3, .hit = .{ .stun = 0.28, .knockback = 2.8, .spray = 3, .spray_power = 0.55, .stain = 0.055 } },
+    .weight = .{ .time = 0.91, .cost = 23, .contact = 0.76, .advance = 0, .rumble = 0.26, .damage = 24, .hit = .{ .stun = 0.28, .knockback = 2.8, .spray = 3, .spray_power = 0.55, .stain = 0.055 } },
     .pull = 0.39,
     .speed = 30,
     .reach = 18,
@@ -302,20 +302,20 @@ pub fn strikeWeight(item: Weapon, action: Action) ?Weight {
     switch (item) {
         .mace => {
             weight.time = if (action == .heavy) 0.72 else 0.43;
-            weight.damage += 2;
+            weight.damage += 10;
             weight.cost += 4;
             weight.advance *= 0.82;
             weight.hit.stun *= 1.5;
         },
         .poleaxe => {
             weight.time = if (action == .heavy) 0.80 else 0.52;
-            weight.damage += 3;
+            weight.damage += 15;
             weight.cost += 7;
             weight.advance *= 1.12;
             weight.hit.knockback *= 1.3;
         },
         .spear => {
-            weight.damage += if (action == .heavy) @as(u8, 2) else 1;
+            weight.damage += if (action == .heavy) @as(u8, 10) else 5;
             weight.advance *= 1.2;
         },
         .sword, .bow, .wand, .staff, .buckler, .empty => {},
@@ -382,7 +382,7 @@ pub const roll_cost: f32 = 20;
 pub const block_cost: f32 = 20;
 pub const parry_refund: f32 = 12;
 pub const sprint_recovery: f32 = 16;
-pub const flask_heal: u8 = 55;
+pub const flask_heal: u16 = 275;
 pub const flask_mana_fraction: f32 = 0.5;
 pub const queue_window: f32 = 0.15;
 pub const chain_window: f32 = 0.25;
@@ -408,11 +408,11 @@ pub const SpellTuning = struct {
     damage: Potency,
     hit: HitEffect = light_projectile_hit,
 };
-pub const firebolt = SpellTuning{ .mana = 9, .damage = .{ .wand = 5, .staff = 8 } };
-pub const arc = SpellTuning{ .mana = 7, .damage = .{ .wand = 3, .staff = 5 } };
+pub const firebolt = SpellTuning{ .mana = 9, .damage = .{ .wand = 25, .staff = 40 } };
+pub const arc = SpellTuning{ .mana = 7, .damage = .{ .wand = 15, .staff = 25 } };
 pub const charged_arc = SpellTuning{
     .mana = arc.mana + 8,
-    .damage = .{ .wand = 5, .staff = 8 },
+    .damage = .{ .wand = 25, .staff = 40 },
     .hit = .{ .stun = 0.35, .knockback = 1.6, .spray = 3, .spray_power = 0.5, .stain = 0.04 },
 };
 

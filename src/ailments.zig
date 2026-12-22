@@ -17,9 +17,11 @@ const Bleed = foe_model.Bleed;
 const zero = V.init(0, 0, 0);
 
 pub const hit_buildup: f32 = 0.6;
-pub const environmental_poison = Poison{ .per_second = 1.25, .duration = 12 };
-pub const burning = foe_model.Ailment{ .per_second = 4, .duration = 5 };
+pub const environmental_poison = Poison{ .per_second = 6.25, .duration = 12 };
+pub const burning = foe_model.Ailment{ .per_second = 20, .duration = 5 };
 pub const flame_buildup_per_second: f32 = 1;
+pub const lava_damage_per_second: f32 = 10;
+pub const lava_buildup_per_second: f32 = 0.5;
 pub const murkwater_buildup_per_second: f32 = 0.25;
 pub const blindness = foe_model.Ailment{ .per_second = 0, .duration = 9.5 };
 pub const confusion = foe_model.Ailment{ .per_second = 0, .duration = 6 };
@@ -189,8 +191,8 @@ pub const GasCloud = struct {
     pub const lifetime: u16 = ticksOf(8);
     pub const spore_lifetime: u16 = ticksOf(3.4);
     pub const interval: u16 = ticksOf(pulse_time);
-    pub const damage: u8 = 3;
-    pub const foe_damage: u8 = 1;
+    pub const damage: u16 = 15;
+    pub const foe_damage: u8 = 5;
     pub const poison_dose: f32 = 0.2;
     seed: u32 = 0,
     pos: V = zero,

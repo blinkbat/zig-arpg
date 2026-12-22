@@ -1,6 +1,6 @@
 # Amphis, Great Twinned Toad
 
-A field miniboss with two toads grown into one body. Place him from **Units** or load [the practice clearing](../worlds/test_great_twinned_toad.world). Strike him to start the fight.
+A field miniboss with two toads grown into one body. Place him from **Units** or load [the practice clearing](../worlds/test/test_great_twinned_toad.world). Strike him to start the fight.
 
 Sections marked **Agreed** record the owner's decisions, so ask before changing them.
 
@@ -33,23 +33,23 @@ Twinning links him to the [Twinned Centipede](FOES.md#twinned-centipede). Leave 
 
 He pursues and returns home in short bounds. His heads move out of step as he dips, kicks off, tucks his feet and lands.
 
-His feet and belly sit at the waterline in both kinds of shallows. The model bends uphill on ramps and draws in at steep banks. His movement and combat still follow the walkable bed.
+His feet and belly sit at the surface in shallows. The model bends uphill on ramps and draws in at steep banks. His movement and combat still follow the walkable bed.
 
 **Twin lash.** At mid-range, all three eyes blink twice together. Jaws drop and tongues swell. One randomly chosen head aims closer. Both track with separate offsets until the snap. If you step inside swat range during windup, both tongues still shoot past their lips and can catch you on the way out.
 
 From half health the tongues linger, wriggle and turn slightly toward a hero in front. This deals less damage than the snap. Both tongues and both phases share one blockable, parryable hit. Retraction is harmless.
 
-**Dive slam.** He crouches, launches and tracks until before the peak. Only landing hits, through guard and parry. In phase two he can leap again immediately, aim afresh and commit later, demanding a later roll. He flattens and rebounds after the last landing.
+**Dive slam.** He crouches, launches and tracks until before the peak. Only landing hits, through guard and parry. In phase two he can spring back up after a short recoil. He aims afresh, commits later and lands faster with a slightly wider impact. He flattens and rebounds after the last landing.
 
 **Close quarters.** He plants his feet, draws one shoulder back and lifts an open hand. Then he twists into three alternating swats. Each sweep can hit once. A parry stops the flurry.
 
-**Backward fall.** He leans back and crashes down belly up. Three alternating sweeps threaten his flanks while both ends stay open. Only a hero who escaped the landing can take one light, blockable follow-up. He tucks and rolls upright facing the other way.
+**Backward fall.** A short lean warns of a sudden, wide crash onto his back. His hands and webbed feet sweep well beyond the landing area in three alternating strokes. Both ends stay open during the thrashing. Only a hero who escaped the landing can take one light, blockable follow-up. He tucks and rolls upright facing the other way.
 
 **Stream of flies.** Flies gather as he inhales. He braces wide and low. Both mouths spray three sizes of flies in a widening stream that rises above his heads. Low flies have darker wings.
 
 He nearly tracks a walking hero across the far end until they pass his flank or the stream fades. Each wave takes a share of maximum health. Dense swarms can kill through a shield. Bites weaken with distance and time, leave you free to move and stop before the last flies vanish.
 
-Circle behind early for time to attack. He slumps onto his hands, takes two breaths and pushes upright before attacking again. Three ambient flies drift without trails and never bite.
+Circle behind early for time to attack. He slumps onto his hands, takes two breaths and pushes upright before attacking again. If he dies mid-breath, bites stop immediately. Flies around his mouths fade and those already in flight drift away as they fade. Three ambient flies drift without trails and never bite.
 
 **Taking hits.** Melee reaches beyond his walking footprint. His body compresses and rebounds except during lash windup. Dark blue-green blood sprays from the struck side, wider for heavy hits, and spatters the ground. Partial stun drains slowly. A full bar gives the usual stun window.
 

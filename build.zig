@@ -20,7 +20,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .strip = b.option(bool, "strip", "Remove debug information from playtest builds"),
         .imports = &.{
-            .{ .name = "worlds", .module = bundledWorlds(b) },
+            .{ .name = "worlds", .module = bundledWorlds(b, target.result.os.tag) },
             .{ .name = "raylib", .module = raylib.module("raylib") },
         },
     });
@@ -63,23 +63,23 @@ fn addGame(b: *std.Build, root: *std.Build.Module) *std.Build.Step.Compile {
     return exe;
 }
 
-fn bundledWorlds(b: *std.Build) *std.Build.Module {
+fn bundledWorlds(b: *std.Build, os: std.Target.Os.Tag) *std.Build.Module {
     const files = b.addWriteFiles();
     var names = std.ArrayList([]const u8).init(b.allocator);
-    map_files.appendNames(b.build_root.handle, b.allocator, &names, std.math.maxInt(usize)) catch |err| std.debug.panic("Reading {s}: {s}", .{ map_files.dir_name, @errorName(err) });
+    map_files.appendNames(b.build_root.handle, b.allocator, &names, std.math.maxInt(usize), os) catch |err| std.debug.panic("Reading {s}: {s}", .{ map_files.dir_name, @errorName(err) });
     for (names.items) |name| if (name.len > map_files.max_name) std.debug.panic("{s}: map names are at most {d} bytes", .{ name, map_files.max_name });
-    std.mem.sort([]const u8, names.items, {}, map_files.storedNameLess);
+    std.mem.sort([]const u8, names.items, os, map_files.storedNameLess);
     var source = std.ArrayList(u8).init(b.allocator);
     source.appendSlice("const Map = struct { name: []const u8, text: []const u8 };\n") catch @panic("OOM");
     for ([_]bool{ false, true }) |fixtures| {
         source.appendSlice(if (fixtures) "pub const fixtures = &[_]Map{\n" else "pub const maps = &[_]Map{\n") catch @panic("OOM");
         for (names.items) |name| {
-            if (map_files.isFixture(name) != fixtures) continue;
+            if (map_files.isFixtureFor(os, name) != fixtures) continue;
             const escaped = std.zig.fmtEscapes(name);
             source.writer().print("    .{{ .name = \"{}\", .text = @embedFile(\"{}" ++ map_files.extension ++ "\") }},\n", .{ escaped, escaped }) catch @panic("OOM");
         }
         source.appendSlice("};\n") catch @panic("OOM");
     }
-    for (names.items) |name| _ = files.addCopyFile(b.path(b.fmt(map_files.path_format, .{name})), b.fmt(map_files.file_format, .{name}));
+    for (names.items) |name| _ = files.addCopyFile(b.path(b.fmt(map_files.path_format, .{ map_files.directoryFor(os, name), name })), b.fmt(map_files.file_format, .{name}));
     return b.createModule(.{ .root_source_file = files.add("worlds.zig", source.items) });
 }

@@ -32,7 +32,7 @@ pub const size = 1.08;
 const scale = 0.0122 * size;
 pub const corpse_hold = 2.6;
 pub const marks = paper.Marks{ .bar = 2.16 * size, .lock = 1.22 * size };
-pub const shield_hp = 6;
+pub const shield_hp = 30;
 pub const shove = 12.5;
 const block_time = 0.19;
 pub const break_time = 0.62;
@@ -97,12 +97,12 @@ fn guardOf(f: *const Foe, clock: f32) f32 {
     };
 }
 
-pub fn block(f: *Foe, direction: V, damage: u8, clock: f32, area: *arena.Arena, effects: *fx.Effects) bool {
+pub fn block(f: *Foe, direction: V, damage: f64, clock: f32, area: *arena.Arena, effects: *fx.Effects) bool {
     if (guardOf(f, clock) < 0.8 or calc.dotXZ(f.face, direction) > -0.48) return false;
     const center = Pose.of(f, clock, area).shieldCenter();
     const at = center.add(f.face.scale(0.06));
     if (f.state == .idle) f.restartPursuit(.chase);
-    f.shield_hp -|= damage;
+    f.shield_hp -|= f.shield_damage.take(damage);
     const broken = f.shield_hp == 0;
     f.shield_impact = if (broken) break_time else block_time;
     effects.burstAt(.spark, at, f.face, if (broken) 28 else 15, if (broken) 1.5 else 1.05);
@@ -152,7 +152,7 @@ pub fn advance(f: *Foe, prey: ai.Prey, area: *arena.Arena, effects: *fx.Effects)
     } else @min(@max(0, calc.distXZ(f.pos, prey.pos) - 0.85), (ease(t, 0.1, 0.82) - ease(before, 0.1, 0.82)) * (if (move == .backhand) @as(f32, 0.78) else 0.26));
     if (step > 0) f.pos = area.moveAlong(f.pos, f.face, step);
     var outcome = ai.Strike{};
-    if (!f.landed and prey.vulnerable and t >= move.commit() and combat.sameLevel(f.pos, prey.pos) and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, if (move == .smash) 0.79 else 0.16, area)) {
+    if (!f.landed and prey.vulnerable and t >= move.commit() and combat.torsoStrike(f.pos, f.face, prey.pos, b.reach, b.zone.arc, area)) {
         const now = Pose.of(f, 0, area);
         const contact = switch (move) {
             .push => prey.touchedBy(old.shieldCenter(), now.shieldCenter(), 0.35),
@@ -1049,7 +1049,7 @@ test "skeleton warrior tracks a crossing hero in flight and commits on the downs
         for (0..ticksOf(0.3)) |_| g.advanceFoe(f, area);
         try std.testing.expectEqual(committed, f.face);
         try expect(f.hop_height == 0 and f.state == .recover);
-        try std.testing.expectEqual(if (sidestep) @as(u8, 0) else 40, hp - g.traveler.hp);
+        try std.testing.expectEqual(if (sidestep) @as(u8, 0) else 200, hp - g.traveler.hp);
         g.time += 0.03;
         const kick = g.cameraKick().?.length();
         try expect(kick > 0);
@@ -1318,13 +1318,8 @@ test "skeleton warrior holds the embedded axe through a weight shift and pulls i
 }
 
 test "skeleton warrior slam lands on a fallen bridge deck" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
-    defer map.deinit();
-    const area = try arena.Arena.playable(&map, null);
+    const area = try @import("game_fixture.zig").landedBridge();
     defer area.destroy();
-    area.fellBridge(0);
-    _ = area.advanceBridges(arena.bridge.fall_time);
     const span = &area.loaded_layout.bridges.slice()[0];
     span.half_width = 3;
     var f = Foe.spawn(.skeleton_warrior, span.deck(0, 0.3));

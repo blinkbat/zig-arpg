@@ -17,6 +17,7 @@ Reuse existing helpers and prefer code without comments. Ask before making produ
 
 ## Maps and editor
 
+- Keep test maps in `worlds/test/test_<name>.world`. Use the bare `test_<name>` in map links. Restart `watch.cmd` when adding, moving or removing bundled maps.
 - Mutate maps through `Editor` and invalidate live state with `changes`. Bank selection with `beginGesture`, commit with `endGesture` and restore refused edits with `cancelGesture`. Group shared Look edits with `changeLooks` and `bankLooks`.
 - Use `Ground.seat` for placement, including lift and floating draft. Use the exact quarter turns of `masonry.Turn` for ruin collision, sight and strikes on axis-aligned maps.
 - After posing, keep trunk nodes below body height inside the octagonal foot for collision, pursuit and sight. Use `Tree.pose` for live and baked crowns. Preserve seeded tuft blade sequences across blade counts.

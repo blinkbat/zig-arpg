@@ -41,6 +41,8 @@ pub const Tag = enum {
     murkwater,
     spill,
     murkSpill,
+    lava,
+    lavaSpill,
 
     pub fn value(t: Tag) f32 {
         return -2 * @as(f32, @floatFromInt(@intFromEnum(t) + 1));
@@ -56,8 +58,13 @@ pub const tags_glsl = blk: {
     break :blk source ++ std.fmt.comptimePrint("landTagTolerance = {d}", .{land_tag_tolerance});
 };
 
-fn tagFor(kind: terrain.WaterKind, clear: Tag, murky: Tag) f32 {
-    return (if (kind == .murkwater) murky else clear).value();
+fn tagFor(kind: terrain.WaterKind, spill: bool) f32 {
+    const tag: Tag = switch (kind) {
+        .clear => if (spill) .spill else .water,
+        .murkwater => if (spill) .murkSpill else .murkwater,
+        .lava => if (spill) .lavaSpill else .lava,
+    };
+    return tag.value();
 }
 const ground_color = 0xa5a99c;
 const cliff_color = Part.cliff.pigment();
@@ -104,7 +111,7 @@ fn planePoint(p: terrain.Point, y: f32) V {
 }
 
 fn waterTag(k: terrain.Cell) f32 {
-    return tagFor(k.water_kind, .water, .murkwater);
+    return tagFor(k.water_kind, false);
 }
 
 fn curvedCell(g: *const terrain.Ground, c: usize, sheet: Sheet) void {
@@ -341,7 +348,7 @@ fn spillWall(source: terrain.Cell, lower: terrain.Cell, p: V, q: V, out: V, open
     const a, const b = if (p.y <= q.y) .{ p, q } else .{ q, p };
     const cliff = rgb(cliff_color);
     const pool = arena.floor_y + lower.water;
-    const tag = tagFor(source.water_kind, .spill, .murkSpill);
+    const tag = tagFor(source.water_kind, true);
     var start = a;
     if (a.y < pool) {
         const end = if (b.y > pool) rl.math.vector3Lerp(a, b, (pool - a.y) / (b.y - a.y)) else b;
@@ -372,13 +379,13 @@ test "a shallow bed's lip is ground and a taller drop stays cliff" {
     try std.testing.expectEqual(Tag.cliff.value(), faceTag(.{}, .{ .y = -0.2 }, 0.2));
 }
 
-test "clear and murky spills stop at the receiving waterline and leave submerged cliff below" {
+test "water and lava spills stop at the receiving waterline and leave submerged cliff below" {
     const fy = arena.floor_y;
     const p = v(0, fy - terrain.step, 0);
     const q = v(1, p.y, 0);
     const out = v(0, 0, 1);
     const pond = terrain.Cell{ .y = -terrain.step, .water = terrain.waterRise(0), .wet = true };
-    for ([_]terrain.WaterKind{ .clear, .murkwater }, [_]f32{ Tag.spill.value(), Tag.murkSpill.value() }) |kind, tag| {
+    for (std.enums.values(terrain.WaterKind), [_]f32{ Tag.spill.value(), Tag.murkSpill.value(), Tag.lavaSpill.value() }) |kind, tag| {
         const source = terrain.Cell{ .y = -terrain.shallow_depth, .water = 0, .wet = true, .shallow = true, .water_kind = kind };
         var list = std.ArrayListUnmanaged(StoneVertex){};
         defer list.deinit(std.heap.page_allocator);
@@ -561,13 +568,16 @@ pub const WaterLevels = std.StaticBitSet(water_plane_count);
 
 const WaterTile = struct {
     levels: WaterLevels = .initEmpty(),
+    reflective: WaterLevels = .initEmpty(),
 
     fn fromVertices(vertices: []const StoneVertex) WaterTile {
         var tile = WaterTile{};
         for (vertices) |*vertex| {
             const rise = vertex.p.y - arena.floor_y;
             const level: i8 = @intFromFloat(@round(rise / terrain.step));
-            tile.levels.set(waterPlane(level, @abs(rise - terrain.levelRise(level)) < terrain.water_drop / 2));
+            const plane = waterPlane(level, @abs(rise - terrain.levelRise(level)) < terrain.water_drop / 2);
+            tile.levels.set(plane);
+            if (vertex.uv.y != Tag.lava.value()) tile.reflective.set(plane);
         }
         return tile;
     }
@@ -778,6 +788,7 @@ pub const VisibleWater = struct {
     const ClipBounds = struct { low: rl.Vector2, high: rl.Vector2 };
 
     levels: WaterLevels = .initEmpty(),
+    reflective: WaterLevels = .initEmpty(),
     bounds: [water_plane_count]?ClipBounds = @splat(null),
 
     fn include(seen: *VisibleWater, levels: WaterLevels, clip: ClipBounds) void {
@@ -796,16 +807,21 @@ pub fn waterInView(g: *const terrain.Ground, view: grove_mesh.View) VisibleWater
     return visibleTiles(sheet.items, ground_mesh.water_tiles, view);
 }
 
-pub fn anyWaterInView(g: *const terrain.Ground, view: grove_mesh.View) bool {
-    const sheet = waterSheet(g) orelse return false;
-    return anyVisibleTile(sheet.items, ground_mesh.water_tiles, view);
+pub const LiquidView = enum { none, lava_only, water };
+
+pub fn liquidsInView(g: *const terrain.Ground, view: grove_mesh.View) LiquidView {
+    const sheet = waterSheet(g) orelse return .none;
+    return visibleLiquids(sheet.items, ground_mesh.water_tiles, view);
 }
 
-fn anyVisibleTile(items: []const grove_mesh.Item, tiles: []const WaterTile, view: grove_mesh.View) bool {
+fn visibleLiquids(items: []const grove_mesh.Item, tiles: []const WaterTile, view: grove_mesh.View) LiquidView {
+    var result: LiquidView = .none;
     for (items, tiles) |item, tile| {
-        if (tile.levels.count() != 0 and view.sees(item)) return true;
+        if (tile.levels.count() == 0 or !view.sees(item)) continue;
+        if (tile.reflective.count() != 0) return .water;
+        result = .lava_only;
     }
-    return false;
+    return result;
 }
 
 fn visibleTiles(items: []const grove_mesh.Item, tiles: []const WaterTile, view: grove_mesh.View) VisibleWater {
@@ -814,12 +830,13 @@ fn visibleTiles(items: []const grove_mesh.Item, tiles: []const WaterTile, view: 
         if (view == .ortho) {
             const bounds = view.ortho.sphere(item.center, item.radius);
             if (!bounds.reaches(view.ortho.low, view.ortho.high)) continue;
-            seen.include(tile.levels, .{
+            seen.include(tile.reflective, .{
                 .low = .init(bounds.x - bounds.rx, bounds.y - bounds.ry),
                 .high = .init(bounds.x + bounds.rx, bounds.y + bounds.ry),
             });
         } else if (!view.sees(item)) continue;
         seen.levels.setUnion(tile.levels);
+        seen.reflective.setUnion(tile.reflective);
     }
     return seen;
 }
@@ -836,13 +853,13 @@ pub fn waterHeight(index: usize) f32 {
 pub const LightView = struct {
     screen: *const grove_mesh.View = &.all,
     reflections: ?*const VisibleWater = null,
-    sway: ?f32 = 0,
+    sway: f32 = 0,
 
     pub fn seesSphere(view: LightView, at: V, radius: f32) bool {
-        const reach = radius + (view.sway orelse return true);
+        const reach = radius + view.sway;
         if (view.screen.seesSphere(at, reach)) return true;
         const reflected_water = view.reflections orelse return false;
-        var planes = reflected_water.levels.iterator(.{});
+        var planes = reflected_water.reflective.iterator(.{});
         while (planes.next()) |index| {
             const reflected = v(at.x, 2 * waterHeight(index) - at.y, at.z);
             if (view.screen.seesSphere(reflected, reach)) return true;
@@ -896,9 +913,31 @@ test "only visible water tiles report their levels" {
     const near = visibleTiles(&items, &tiles, .{ .ortho = .init(projection) });
     try std.testing.expectEqual(@as(usize, 1), near.levels.count());
     try std.testing.expect(near.levels.isSet(waterPlane(0, false)));
-    try std.testing.expect(anyVisibleTile(&items, &tiles, .{ .ortho = .init(projection) }));
-    try std.testing.expect(!anyVisibleTile(items[1..], tiles[1..], .{ .ortho = .init(projection) }));
+    try std.testing.expectEqual(LiquidView.water, visibleLiquids(&items, &tiles, .{ .ortho = .init(projection) }));
+    try std.testing.expectEqual(LiquidView.none, visibleLiquids(items[1..], tiles[1..], .{ .ortho = .init(projection) }));
     try std.testing.expectEqual(@as(usize, 2), visibleTiles(&items, &tiles, .all).levels.count());
+}
+
+test "lava sheets stay visible but only water at the same height needs a mirror" {
+    const deep = waterPlane(0, false);
+    const shallow = waterPlane(0, true);
+    const lava = StoneVertex{ .p = v(0, waterHeight(deep), 0), .c = .white, .uv = .init(0, Tag.lava.value()) };
+    var lip = lava;
+    lip.p.y = waterHeight(shallow);
+    const items = [_]grove_mesh.Item{.{ .center = v(0, 0, -1), .radius = 1, .first = 0, .count = 3 }};
+    const view = grove_mesh.View{ .ortho = .init(rl.math.matrixOrtho(-8, 8, -8, 8, 0.1, 100)) };
+    const molten = visibleTiles(&items, &.{.fromVertices(&.{ lava, lip })}, view);
+    try std.testing.expectEqual(LiquidView.lava_only, visibleLiquids(&items, &.{.fromVertices(&.{ lava, lip })}, view));
+    try std.testing.expectEqual(@as(usize, 2), molten.levels.count());
+    try std.testing.expectEqual(@as(usize, 0), molten.reflective.count());
+    for ([_]Tag{ .water, .murkwater }) |kind| {
+        var pond = lava;
+        pond.uv.y = kind.value();
+        const mixed = visibleTiles(&items, &.{.fromVertices(&.{ pond, lava, lip })}, view);
+        try std.testing.expectEqual(molten.levels, mixed.levels);
+        try std.testing.expect(mixed.reflective.isSet(deep) and mixed.bounds[deep] != null);
+        try std.testing.expect(!mixed.reflective.isSet(shallow) and mixed.bounds[shallow] == null);
+    }
 }
 
 test "reflection runs submit only matching water tiles and keep mixed tiles" {
@@ -1047,8 +1086,10 @@ test "a raised ladder bakes into the hanging sheet at its foot and lifts by its 
 test "skipping flat cells outside the terrain window preserves top runs" {
     const maps = @import("world.zig");
     const gpa = std.heap.page_allocator;
-    var map = try maps.loadBundled(maps.startingName().?);
+    var map = maps.World{};
     defer map.deinit();
+    terrain.paint(&map, -8, 4, -6, 5, 2);
+    terrain.paint(&map, 2, 10, -3, 8, -1);
     const g = try gpa.create(terrain.Ground);
     defer gpa.destroy(g);
     g.buildEditorSurface(&map);

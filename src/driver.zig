@@ -180,7 +180,7 @@ pub const Driver = struct {
 };
 
 fn scriptCanInteract(g: *sim.Game, w: *const world.World, area: *arena.Arena) bool {
-    return g.acceptsPlayInput() and !g.hazards.rooted() and
+    return g.acceptsPlayInput() and g.canInteract() and
         g.script.canInteract(w, g.pos.x, g.pos.z) and g.reachable(area) == null;
 }
 
@@ -478,6 +478,37 @@ test "a catch-up frame detects a location crossed between its endpoints" {
     try std.testing.expect(!region.contains(g.pos.x, g.pos.z));
     d.advance(&g, max_frame_dt, .{ .move = sim.v(1, 0, 0), .run = true }, &map, area);
     try std.testing.expect(g.pos.x > 0.125);
+    try std.testing.expect(g.script.flags.isSet(0));
+}
+
+test "a Mimic grab blocks the location prompt and interaction until release" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 6, .d = 6 }, .location_name = world.boundedName("hall") });
+    const flag = try map.script.addFlag();
+    _ = try map.script.addTrigger();
+    const rule = &map.script.triggers.items[0];
+    rule.event = .interact;
+    rule.location = try @import("script.zig").LocationName.fromSlice("hall");
+    try rule.actions.values.append(.{ .kind = .set_flag, .target = flag });
+
+    const area = try game_fixture.loadedArena(&map);
+    defer area.destroy();
+    var g = game_fixture.loneFoe(.mimic, 1, area);
+    defer g.deinit();
+    g.traveler.tips.skipPausing();
+    const f = &g.foes[0];
+    f.windUpMove(@import("mimic.zig").Move, .grab);
+    f.timer = sim.tick;
+    var d = Driver{};
+    d.advance(&g, sim.tick, .{}, &map, area);
+    try std.testing.expect(g.grabber() == f and !g.script.prompt_ready);
+    d.advance(&g, sim.tick, .{ .interact = true }, &map, area);
+    try std.testing.expect(!g.script.flags.isSet(0));
+    f.hp = 0;
+    d.advance(&g, sim.tick, .{}, &map, area);
+    try std.testing.expect(g.script.prompt_ready);
+    d.advance(&g, sim.tick, .{ .interact = true }, &map, area);
     try std.testing.expect(g.script.flags.isSet(0));
 }
 

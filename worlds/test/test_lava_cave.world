@@ -1,0 +1,144 @@
+version: 9
+name: Cinder Hollow
+floor: 24 20
+climate: cave
+start: -0.4 2.25 180
+ground: 236 0*232 1*48 0*232
+ground: 237 0*232 1*48 0*232
+ground: 238 0*232 1*48 0*232
+ground: 239 0*232 1*48 0*232
+ground: 240 0*232 1*48 0*232
+ground: 241 0*232 1*48 0*232
+ground: 242 0*232 1*48 0*232
+ground: 243 0*232 1*48 0*232
+ground: 244 0*232 1*48 0*232
+ground: 245 0*232 1*48 0*232
+ground: 246 0*232 1*48 0*232
+ground: 247 0*232 1*48 0*232
+ground: 248 0*232 1*48 0*232
+ground: 249 0*232 1*12 0*2 -1*6 0*16 1*12 0*232
+ground: 250 0*232 1*12 0 -1*7 0*16 1*12 0*232
+ground: 251 0*232 1*12 -1*8 0*16 1*12 0*232
+ground: 252 0*232 1*7 0*6 -1*8 0*20 1*7 0*232
+ground: 253 0*232 1*7 0*6 -1*9 0*19 1*7 0*232
+ground: 254 0*232 1*7 0*7 -1*8 0*19 1*7 0*232
+ground: 255 0*232 1*7 0*7 -1*7 0*20 1*7 0*232
+ground: 256 0*232 1*7 0*7 -1*6 0*21 1*7 0*232
+ground: 257 0*232 1*7 0*8 -1*3 0*23 1*7 0*232
+ground: 258 0*232 1*7 0*34 1*7 0*232
+ground: 259 0*232 1*7 0*34 1*7 0*232
+ground: 260 0*232 1*7 0*34 1*7 0*232
+ground: 261 0*232 1*12 0*29 1*7 0*232
+ground: 262 0*232 1*12 0*29 1*7 0*232
+ground: 263 0*232 1*12 0*29 1*7 0*232
+ground: 264 0*232 1*12 0*26 1*10 0*232
+ground: 265 0*232 1*12 0*26 1*10 0*232
+ground: 266 0*232 1*12 0*26 1*10 0*232
+ground: 267 0*232 1*12 0*26 1*10 0*232
+ground: 268 0*232 1*12 0*26 1*10 0*232
+ground: 269 0*232 1*12 0*26 1*10 0*232
+ground: 270 0*232 1*12 0*26 1*10 0*232
+ground: 271 0*232 1*12 0*26 1*10 0*232
+ground: 272 0*232 1*12 0*26 1*10 0*232
+ground: 273 0*232 1*12 0*26 1*10 0*232
+ground: 274 0*232 1*12 0*26 1*10 0*232
+ground: 275 0*232 1*12 0*26 1*10 0*232
+water: 236 _*247 lava-shallow*3 _*262
+water: 237 _*248 lava-shallow*2 _*262
+water: 238 _*248 lava-shallow*3 _*261
+water: 239 _*248 lava-shallow*3 _*261
+water: 240 _*249 lava-shallow*2 _*261
+water: 241 _*248 lava-shallow*3 _*261
+water: 242 _*248 lava-shallow*3 _*261
+water: 243 _*248 lava-shallow*2 _*262
+water: 244 _*247 lava-shallow*3 _*262
+water: 245 _*247 lava-shallow*2 _*263
+water: 246 _*247 lava-shallow*2 _*263
+water: 247 _*247 lava-shallow*2 _*263
+water: 248 _*247 lava-shallow*3 _*262
+water: 249 _*246 lava/0*6 _*260
+water: 250 _*245 lava/0*7 _*260
+water: 251 _*244 lava/0*8 _*260
+water: 252 _*245 lava/0*8 _*259
+water: 253 _*245 lava/0*9 _*13 lava-shallow*2 _*243
+water: 254 _*246 lava/0*8 _*12 lava-shallow*4 _*242
+water: 255 _*246 lava/0*7 _*5 lava-shallow _*6 lava-shallow*6 _*241
+water: 256 _*246 lava/0*6 _*6 lava-shallow*2 _*4 lava-shallow*2 _*3 lava-shallow*4 _*239
+water: 257 _*247 lava/0*3 _*8 lava-shallow*3 _*2 lava-shallow*3 _*3 lava-shallow*4 _*239
+water: 258 _*258 lava-shallow*7 _*247
+water: 259 _*261 lava-shallow*4 _*247
+water: 260 _*261 lava-shallow*3 _*248
+cover: 236 moss*232 dirt*48 moss*232
+cover: 237 moss*232 dirt*48 moss*232
+cover: 238 moss*232 dirt*48 moss*232
+cover: 239 moss*232 dirt*48 moss*232
+cover: 240 moss*232 dirt*48 moss*232
+cover: 241 moss*232 dirt*48 moss*232
+cover: 242 moss*232 dirt*48 moss*232
+cover: 243 moss*232 dirt*48 moss*232
+cover: 244 moss*232 dirt*48 moss*232
+cover: 245 moss*232 dirt*48 moss*232
+cover: 246 moss*232 dirt*48 moss*232
+cover: 247 moss*232 dirt*48 moss*232
+cover: 248 moss*232 dirt*48 moss*232
+cover: 249 moss*232 dirt*14 dark_dirt*11 dirt*2 dark_dirt*3 river_gravel*3 dark_dirt*3 dirt*12 moss*232
+cover: 250 moss*232 dirt*12 dark_dirt*17 river_gravel*4 dark_dirt*3 dirt*12 moss*232
+cover: 251 moss*232 dirt*12 dark_dirt*17 river_gravel*5 dark_dirt*2 dirt*12 moss*232
+cover: 252 moss*232 dirt*7 dark_dirt*22 river_gravel*4 dark_dirt*8 dirt*7 moss*232
+cover: 253 moss*232 dirt*7 dark_dirt*7 dirt*3 dark_dirt*10 dirt*3 dark_dirt river_gravel dark_dirt*7 dirt*9 moss*232
+cover: 254 moss*232 dirt*7 dark_dirt*6 dirt*3 dark_dirt*9 dirt*4 dark_dirt*9 dirt*10 moss*232
+cover: 255 moss*232 dirt*7 dark_dirt*5 dirt*3 dark_dirt*10 dirt*2 dark_dirt*10 dirt*3 dark_dirt dirt*7 moss*232
+cover: 256 moss*232 dirt*7 dark_dirt*34 dirt*7 moss*232
+cover: 257 moss*232 dirt*7 dark_dirt*5 river_gravel*2 dark_dirt*5 river_gravel dark_dirt*21 dirt*7 moss*232
+cover: 258 moss*232 dirt*7 dark_dirt*5 river_gravel*3 dark_dirt*3 river_gravel*3 dark_dirt*20 dirt*7 moss*232
+cover: 259 moss*232 dirt*7 dark_dirt*7 river_gravel*2 dirt river_gravel dark_dirt*2 river_gravel*2 dark_dirt*5 dirt*3 dark_dirt*10 dirt*8 moss*232
+cover: 260 moss*232 dirt*7 dark_dirt*6 dirt*2 river_gravel*3 dark_dirt*3 river_gravel*2 dark_dirt*3 dirt*3 dark_dirt*9 dirt*10 moss*232
+cover: 261 moss*232 dirt*15 dark_dirt*10 dirt*3 dark_dirt*9 dirt*3 dark_dirt dirt*7 moss*232
+cover: 262 moss*232 dirt*12 dark_dirt*29 dirt*7 moss*232
+cover: 263 moss*232 dirt*12 dark_dirt*29 dirt*7 moss*232
+cover: 264 moss*232 dirt*12 dark_dirt*26 dirt*10 moss*232
+cover: 265 moss*232 dirt*12 dark_dirt*3 dirt*2 dark_dirt*11 dirt*2 dark_dirt*8 dirt*10 moss*232
+cover: 266 moss*232 dirt*12 dark_dirt dirt*4 dark_dirt*9 dirt*3 dark_dirt*9 dirt*10 moss*232
+cover: 267 moss*232 dirt*16 dark_dirt*9 dirt*3 dark_dirt*10 dirt*10 moss*232
+cover: 268 moss*232 dirt*14 dark_dirt*11 dirt*2 dark_dirt*10 dirt*11 moss*232
+cover: 269 moss*232 dirt*12 dark_dirt*26 dirt*10 moss*232
+cover: 270 moss*232 dirt*12 dark_dirt*26 dirt*10 moss*232
+cover: 271 moss*232 dirt*12 dark_dirt*26 dirt*10 moss*232
+cover: 272 moss*232 dirt*12 dark_dirt*2 dirt*3 dark_dirt*9 dirt*3 dark_dirt*9 dirt*10 moss*232
+cover: 273 moss*232 dirt*12 dark_dirt dirt*3 dark_dirt*9 dirt*4 dark_dirt*9 dirt*10 moss*232
+cover: 274 moss*232 dirt*15 dark_dirt*10 dirt*2 dark_dirt*10 dirt*11 moss*232
+cover: 275 moss*232 dirt*12 dark_dirt*26 dirt*10 moss*232
+at: stalagmite -0.78 -2.22 40 1 seed=91
+at: stalagmite -1.11 -1.45 147 0.48 seed=599
+at: rock_shelf 1.22 -2.25 28 0.94 seed=106
+at: basalt_columns 3.7 -2.29 153 1.04 seed=522
+at: crystal_growth 0.34 -0.78 40 1.1 seed=5
+at: floor_crystals -0.56 0.02 39 0.99 seed=75
+at: wall_crystals 0.25 -3.48 0 1.06 seed=245
+at: wall_crystals 2.3 -3.48 0 0.82 lift=0.79 seed=41
+at: wall_crystals -1.7 -3.48 0 0.59 lift=0.75 seed=22
+at: basalt_columns -5.88 -1.75 41 1.32 seed=529
+at: basalt_columns -5.63 -0.08 0 0.78 seed=411
+at: rock_shelf -3.76 1.64 108 0.9 seed=490
+at: crystal_growth -2.64 1.39 125 0.85 seed=923
+at: floor_crystals -1.68 1.54 156 0.71 seed=335
+at: stalagmite 5.63 1.26 13 1.3 seed=103
+at: stalagmite 4.92 1.57 24 0.69 seed=53
+at: rock_shelf 2.96 3.73 71 1.12 seed=899
+at: crystal_growth 2.22 2.99 0 0.72 seed=22
+at: basalt_columns -5 4.8 29 1.11 seed=61
+at: floor_crystals -3 4.1 42 1.1 seed=432
+at: wall 5.29 4.15 180 1 w=1.25 d=0.41 top=2.2
+at: wall_crystals 5.29 3.74 180 1 seed=56
+at: basalt_columns -5.67 -4.12 135 0.83 seed=778
+at: stalagmite 4.14 -4.13 22 0.81 seed=39
+at: stalagmite 4.94 -4.39 7 0.59 seed=312
+at: crystal_growth 1.59 -3.97 0 0.84 seed=34
+at: rock_shelf -1.44 -4.38 48 0.93 seed=727
+at: small_rocks -1.12 0.67 32 1.18 seed=198
+at: small_rocks -2.78 0.92 76 1.05 seed=512
+at: small_rocks 3.15 -1.16 0 1.08 seed=73
+at: small_rocks 2.44 -1.48 4 0.93 seed=182
+at: small_rocks 0.08 -2.21 23 1.19 seed=96
+at: location -3.5 -1.4 0 w=7 d=7 light=23 lightTint=1 lightFade=80 lightRound=100
+at: location 2 0 0 w=16 d=12 light=13 lightTint=5 lightFade=62 lightRound=85

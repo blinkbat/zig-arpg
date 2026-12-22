@@ -415,92 +415,106 @@ ground: 408 0*91 1*6 0*36 -1*5 0*4 -1*32 0*338
 ground: 409 0*91 1*5 0*38 -1*5 0 -1*32 0*340
 ground: 410 0*91 1*5 0*39 -1*2 0 -1*34 0*340
 ground: 411 0*91 1*5 0*43 -1*33 0*340
-ground: 412 0*92 1*3 0*45 -1*31 0*341
-ground: 413 0*142 -1*7 1*3 -1*17 0*343
-ground: 414 0*147 1*6 -1*16 0*343
-ground: 415 0*146 1*7 0*3 -1*7 0 -1*3 0*345
-ground: 416 0*146 1*8 0*358
-ground: 417 0*146 1*8 0*358
-ground: 418 0*102 1*4 0*40 1*8 0*358
-ground: 419 0*98 1*2 0 1*7 0*38 1*8 0*358
-ground: 420 0*97 1*12 0*38 1*9 0*356
+ground: 412 0*92 1*3 0*45 -1*31 0*4 2*2 0*335
+ground: 413 0*142 -1*7 1*3 -1*17 0*4 2*4 0*335
+ground: 414 0*147 1*6 -1*16 0*3 1 2*4 0*335
+ground: 415 0*146 1*7 0*3 -1*7 0 -1*3 0*3 1*2 2*5 0*335
+ground: 416 0*146 1*8 0*15 1*2 2*5 0*336
+ground: 417 0*146 1*8 0*5 1*5 2*3 1*4 0*341
+ground: 418 0*102 1*4 0*40 1*8 0 1*8 2*5 1 0*4 2*2 0*337
+ground: 419 0*98 1*2 0 1*7 0*38 1*8 0 1*9 0*2 1*2 0*6 2 0*337
+ground: 420 0*97 1*12 0*38 1*9 0 1*3 0*6 1*3 0*343
 ground: 421 0*96 1*13 0*38 1*9 0*356
-ground: 422 0*97 1*11 0*39 1*10 0*2 -1*4 0*349
-ground: 423 0*97 1*11 0*39 1*10 0 -1*6 0*348
-ground: 424 0*99 1*9 0*33 1*2 0*4 1*10 -1*7 0*348
-ground: 425 0*100 1*9 0*31 1*4 0*2 1*11 -1*8 0*347
-ground: 426 0*100 1*9 0*31 1*4 0 1*12 -1*7 0*348
-ground: 427 0*101 1*8 0*30 1*13 0 1*3 0 -1*7 0*348
-ground: 428 0*103 1*6 0*29 1*13 0*6 -1*7 0*348
-ground: 429 0*103 1*6 0*29 1*14 0*5 -1*8 0*347
-ground: 430 0*101 -1*4 1*3 0 -1*4 0*26 1*13 0*5 -1*8 0*347
-ground: 431 0*100 -1*15 0*23 1*14 0*5 -1*7 0*348
-ground: 432 0*98 -1*18 0*22 1*14 0*4 -1*8 0*348
-ground: 433 0*98 -1*19 0 1*4 0*15 1*14 0*5 -1*8 0*348
-ground: 434 0*97 -1*20 0 1*5 0*14 1*6 0 1*7 0*5 -1*8 0*348
-ground: 435 0*97 -1*21 1*9 0*10 1*5 0*2 1*5 0*7 -1*8 0*348
-ground: 436 0*98 -1*20 1*10 0*10 1*2 0*16 -1*7 0*349
-ground: 437 0*98 -1*20 0 1*9 0*27 -1*8 0*349
-ground: 438 0*99 -1*19 0*2 1*8 0*26 -1*7 0*351
-ground: 439 0*100 -1*18 0*4 1*5 0*25 -1*9 0*351
-ground: 440 0*101 -1*17 0*6 1*2 0*25 -1*10 0*351
-ground: 441 0*104 -1*15 0*17 -1*2 0*9 -1*14 0*351
-ground: 442 0*104 -1*16 0*15 -1*3 0*6 -1*16 0*352
-ground: 443 0*104 -1*16 0*14 -1*25 0*353
-ground: 444 0*101 -1*20 0*13 -1*22 0*356
-ground: 445 0*100 -1*24 0*10 -1*21 0*357
-ground: 446 0*100 -1*26 0*8 -1*20 0*358
-ground: 447 0*99 -1*27 0*9 -1*18 0*359
-ground: 448 0*100 -1*27 0*9 -1*16 0*360
-ground: 449 0*100 -1*11 0 -1*15 0*10 -1*13 0*362
-ground: 450 0*101 -1*8 0*3 -1*16 0*10 -1*12 0*362
-ground: 451 0*101 -1*8 0*4 -1*16 0*11 -1*2 0 -1*7 0*362
-ground: 452 0*101 -1*7 0*8 -1*14 0*14 -1*5 0*363
-ground: 453 0*101 -1*7 0*9 -1*14 0*14 -1*3 0*364
-ground: 454 0*101 -1*7 0*10 -1*14 0*380
-ground: 455 0*101 -1*7 0*11 -1*13 0*380
-ground: 456 0*101 -1*7 0*11 -1*14 0*379
-ground: 457 0*101 -1*7 0*11 -1*16 0*377
-ground: 458 0*101 -1*9 0*9 -1*17 0*376
-ground: 459 0*102 -1*36 0*374
-ground: 460 0*102 -1*37 0*373
-ground: 461 0*103 -1*36 0*373
-ground: 462 0*103 -1*40 0*369
-ground: 463 0*105 -1*38 0*369
-ground: 464 0*106 -1*38 0*368
-ground: 465 0*108 -1*13 0 -1 0*4 -1*17 0*368
-ground: 466 0*128 -1*15 0*369
-ground: 467 0*128 -1*17 0*367
-ground: 468 0*129 -1*16 0*367
-ground: 469 0*129 -1*17 0*366
-ground: 470 0*130 -1*16 0*366
-ground: 471 0*130 -1*16 0*366
-ground: 472 0*131 -1*16 0*365
-ground: 473 0*132 -1*17 0*363
-ground: 474 0*132 -1*17 0*363
-ground: 475 0*133 -1*17 0*362
-ground: 476 0*135 -1*15 0*362
-ground: 477 0*136 -1*14 0*362
-ground: 478 0*138 -1*12 0*362
-ground: 479 0*140 -1*9 0*363
-ground: 480 0*142 -1*6 0*364
-ground: 495 0*60 1*2 0*450
-ground: 496 0*59 1*6 0*447
-ground: 497 0*58 1*10 0*155 1*4 0*285
-ground: 498 0*58 1*12 0*150 1*8 0*284
-ground: 499 0*57 1*15 0*11 1*7 0*116 1 0*12 1*10 0*283
-ground: 500 0*57 1*17 0*8 1*9 0*33 1*7 0*73 1*5 0*9 1*12 0*282
-ground: 501 0*57 1*18 0*6 1*11 0*31 1*9 0*71 1*7 0*8 1*14 0*280
-ground: 502 0*39 1*7 0*11 1*18 0*5 1*13 0*29 1*11 0*70 1*7 0*7 1*16 0*279
-ground: 503 0*24 1*5 0*9 1*11 0*7 1*20 0*3 1*14 0*28 1*13 0*36 1*4 0*28 1*11 0*4 1*17 0*278
-ground: 504 0*23 1*7 0*7 1*14 0*5 1*21 0*2 1*40 0 1*16 0*27 1*16 0*3 1 0*19 1*13 0 1*18 0*278
-ground: 505 0*21 1*10 0*5 1*16 0*4 1*21 0 1*71 0*4 1*32 0*16 1*33 0*278
-ground: 506 0*20 1*12 0*3 1*18 0*2 1*31 2*3 1*97 0*12 1*38 0*276
-ground: 507 0*18 1*14 0*2 1*50 2*6 1*112 2*6 1*5 3*4 1*20 0*275
-ground: 508 0*17 1*67 2*6 1*3 2 1*24 3 1*10 2 1*42 2*7 1*22 2*9 1*2 3*6 1*11 3*5 1*4 0*274
-ground: 509 0*14 1*18 3*5 1*16 3*5 1 3*5 1*16 3*5 2*17 1*7 2*5 1 3*8 2*10 1*19 3*8 2*23 1*15 2*14 3*7 1*7 3*9 1*3 0*274
-ground: 510 0*13 1*19 3*6 1*14 3*13 1*14 3*7 2*17 1*6 2*6 3*9 2*10 1*18 3*9 2*23 1*14 2*14 3*7 1*6 3*10 1*3 0*274
-ground: 511 0*13 1*18 3*7 1*14 3*13 1*14 3*7 2*17 1*5 2*6 3*10 2*10 1*17 3*10 2*23 1*13 2*15 3*7 1*6 3*10 1*2 0*275
+ground: 422 0*92 1*16 0*39 1*10 0*2 -1*4 0*349
+ground: 423 0*89 1*19 0*39 1*10 0 -1*6 0*348
+ground: 424 0*89 1*8 0*2 1*9 0*33 1*2 0*4 1*10 -1*7 0*348
+ground: 425 0*89 1*4 0*7 1*9 0*31 1*4 0*2 1*11 -1*8 0*30 -1*8 0*309
+ground: 426 0*87 1*5 0*8 1*9 0*31 1*4 0 1*12 -1*7 0*25 -1*18 0*305
+ground: 427 0*87 1*5 0*9 1*8 0*30 1*13 0 1*3 0 -1*7 0*21 -1*26 0*301
+ground: 428 0*87 1*5 0*11 1*6 0*29 1*13 0*6 -1*7 0*19 -1*31 0*298
+ground: 429 0*86 1*5 0*12 1*6 0*29 1*14 0*5 -1*8 0*16 -1*37 0*294
+ground: 430 0*86 1*4 0*11 -1*4 1*3 0 -1*4 0*26 1*13 0*5 -1*8 0*15 -1*40 0*292
+ground: 431 0*84 1*5 0*11 -1*15 0*23 1*14 0*5 -1*7 0*15 -1*42 0*291
+ground: 432 0*83 1*5 0*10 -1*18 0*22 1*14 0*4 -1*8 0*13 -1*46 0*289
+ground: 433 0*83 1*4 0*11 -1*19 0 1*4 0*15 1*14 0*5 -1*8 0*12 -1*48 0*288
+ground: 434 0*83 1*5 0*9 -1*20 0 1*5 0*14 1*6 0 1*7 0*5 -1*8 0*12 -1*49 0*287
+ground: 435 0*83 1*5 0*9 -1*21 1*9 0*10 1*5 0*2 1*5 0*7 -1*8 0*11 -1*51 0*286
+ground: 436 0*83 1*6 0*9 -1*20 1*10 0*10 1*2 0*16 -1*11 0*7 -1*53 0*285
+ground: 437 0*83 1*6 0*9 -1*20 0 1*9 0*27 -1*8 2*2 -1*3 0*6 -1*54 0*284
+ground: 438 0*83 1*4 0*12 -1*19 0*2 1*8 0*26 -1*15 0*5 -1*55 0*283
+ground: 439 0*83 1*4 0*13 -1*18 0*4 1*5 0*25 -1*18 0*3 -1*57 0*282
+ground: 440 0*83 1*4 0*14 -1*17 0*6 1*2 0*25 -1*20 0*2 -1*58 0*281
+ground: 441 0*80 1*7 0*17 -1*15 0*17 -1*2 0*9 -1*23 0 -1 0 -1*16 -2*19 -1*23 0*281
+ground: 442 0*79 1*8 0*17 -1*16 0*15 -1*3 0*6 -1*26 0*2 -1*14 -2*26 -1*20 0*280
+ground: 443 0*78 1*10 0*16 -1*16 0*14 -1*25 0 -1*24 -2*30 -1*18 0*280
+ground: 444 0*78 1*12 0*11 -1*20 0*13 -1*22 0*4 -1*22 -2*34 -1*17 0*279
+ground: 445 0*78 1*12 0*10 -1*24 0*10 -1*17 1*2 -1*2 0*7 -1*19 -2*36 -1*12 1 -1*3 0*279
+ground: 446 0*75 1*15 0*10 -1*26 0*8 -1*17 1*2 -1 0*10 -1*16 -2*38 -1*11 1*2 -1*3 0*278
+ground: 447 0*75 1*15 0*9 -1*27 0*9 -1*16 1 -1 0*11 -1*15 -2*40 -1*11 1 -1*3 0*278
+ground: 448 0*75 1*15 0*10 -1*27 0*9 -1*16 0*11 -1*16 -2*41 -1*14 0*278
+ground: 449 0*73 2*4 1*13 0*10 -1*11 0 -1*15 0*10 -1*13 0*12 -1*16 -2*3 0 -2*24 -3*7 -2*8 -1*14 0*277
+ground: 450 0*73 2*8 1*10 0*10 -1*8 0*3 -1*16 0*10 -1*12 0*12 -1*15 -2*3 0*2 -2*21 -3*13 -2*6 -1*13 0*277
+ground: 451 0*71 2*11 1*9 0*10 -1*8 0*4 -1*16 0*11 -1*2 0 -1*7 0*11 -1*16 -2*21 -3*19 -2*6 -1*12 0*277
+ground: 452 0*70 2*12 1*9 0*10 -1*7 0*8 -1*14 0*14 -1*5 0*11 -1*16 -2*9 -3*34 -2*5 -1*11 0*10 1 0*266
+ground: 453 0*70 2*11 0 1*7 0*12 -1*7 0*9 -1*14 0*14 -1*3 0*12 -1*16 -2*7 -3*37 -2*5 -1*11 0*8 1*4 0*264
+ground: 454 0*70 2*7 0*5 1*5 0*14 -1*7 0*10 -1*14 0*27 -1*16 -2*7 -3*38 -2*5 -1*11 0*7 1*6 0*263
+ground: 455 0*70 2*7 0*7 1*2 0*7 1*3 0*5 -1*7 0*11 -1*13 0*27 -1*15 -2*6 -3*41 -2*5 -1*10 0*6 1*7 0*263
+ground: 456 0*70 2*5 0*17 1*6 0*3 -1*7 0*11 -1*14 0*25 -1*16 -2*5 -3*43 -2*4 -1*10 0*6 1*9 0*261
+ground: 457 0*70 2*5 0*17 1*6 0*3 -1*7 0*11 -1*16 0*23 -1*12 1 -1*2 -2*6 -3*43 -2*4 -1*10 0*6 1*9 0*261
+ground: 458 0*71 2*6 0*15 1*9 -1*9 0*9 -1*17 0*22 -1*12 1 -1*2 -2*5 -3*44 -2*5 -1*9 0*5 1*10 0*261
+ground: 459 0*71 2*6 0*16 1*9 -1*36 0*19 -1*12 1*2 -1*2 -2*5 -3*45 -2*4 -1*9 0*5 1*10 0*261
+ground: 460 0*70 2*7 0*17 1*8 -1*37 0*18 -1*15 -2*5 -3*46 -2*4 -1*9 0*5 1*10 0*261
+ground: 461 0*70 2*6 0*20 1*6 0 -1*36 0*17 -1*16 -2*5 -3*46 -2*4 -1*9 0*4 1*11 0*261
+ground: 462 0*69 2*6 0*21 1*6 0 -1*40 0*13 -1*16 -2*5 -3 0*2 -3*43 -2*4 -1*9 0*4 1*11 0*261
+ground: 463 0*69 2*6 0*20 1*7 0*3 -1*38 0*13 -1*16 -2*4 -3*3 0 -3*7 -4 -3*35 -2*4 -1*9 0*4 1*11 0*261
+ground: 464 0*68 2*7 0*20 1*7 0*4 -1*38 0*12 -1*16 -2*4 -3*9 -4*6 -3*32 -2*4 -1*9 0*4 1*11 0*261
+ground: 465 0*68 2*6 0*22 1*6 0*6 -1*13 0 -1 0*4 -1*17 0*13 -1*15 -2*4 -3*8 -4*9 -3*30 -2*4 -1*9 0*4 1*11 0*261
+ground: 466 0*69 2*5 0*17 1*3 0*3 1*5 0*26 -1*15 0*15 -1*14 -2*4 -3*7 -4*11 -3*28 -2*5 -1*9 0*4 1*11 0*261
+ground: 467 0*70 2*4 0*17 1*3 0*2 1*8 0*15 1*5 0*4 -1*17 0*13 -1*14 -2*5 -3*6 -4*12 -3*27 -2*6 -1*7 0*5 1*11 0*261
+ground: 468 0*70 2*5 0*16 1*3 0*2 1*9 0*14 1*6 0*4 -1*16 0*13 -1*14 -2*5 -3*5 -4*14 -3*26 -2*6 -1*7 0*5 1*11 0*261
+ground: 469 0*70 2*7 0*14 1*15 0*12 1*7 0*4 -1*17 0*12 -1*15 -2*4 -3*5 -4*14 -3*25 -2*7 -1*7 0*4 1*11 0*262
+ground: 470 0*71 2*6 0*12 1*17 0*13 1*6 0*5 -1*16 0*13 -1*14 -2*4 -3*5 -4*15 -3*24 -2*7 -1*7 0*4 1*11 0*262
+ground: 471 0*71 2*7 0*11 1*17 0*14 1*5 0*5 -1*16 0*13 -1*15 -2*3 -3*5 -4*15 -3*24 -2*7 -1*7 0*2 1*13 0*262
+ground: 472 0*72 2*8 0*9 1*18 0*14 1*4 0*6 -1*16 0*12 -1*15 -2*3 -3*6 -4*14 -3*24 -2*7 -1*6 0*2 1*14 0*262
+ground: 473 0*73 2*8 0*5 1 0 1*6 0*7 1*7 0*24 -1*17 0*11 -1*15 -2*3 -3*5 -4*14 -3*24 -2*7 -1*6 0 1*15 0*262
+ground: 474 0*74 2*9 0*3 1*7 0*8 1*8 0*23 -1*17 0*12 -1*15 -2*2 -3*6 -4*13 -3*24 -2*7 -1*5 0 1*16 0*262
+ground: 475 0*76 2*9 0 1*6 0*10 1*7 0*24 -1*17 0*12 -1*14 -2*2 -3*7 -4*12 -3*24 -2*6 -1*5 0 1*17 0*262
+ground: 476 0*77 2*2 0 2*6 1*5 0*13 1*9 0*22 -1*15 0*12 -1*15 -2*2 -3*8 -4*9 -3*25 -2*6 -1*5 1*18 0*262
+ground: 477 0*82 2*4 1*5 0*14 1*8 0*23 -1*14 0*12 -1*16 -2 -3*10 -4*6 -3*26 -2*6 -1*3 0 1*19 0*262
+ground: 478 0*82 2*5 1*3 0*18 1*5 0*3 1*3 0*19 -1*12 0*13 -1*17 -3*41 -2*5 -1*3 0*2 1*18 0*263
+ground: 479 0*81 2*6 1*2 0*18 1*7 0*2 1*7 0*17 -1*9 0*15 -1*16 -3*41 -2*4 -1*3 0*2 1*19 0*263
+ground: 480 0*81 2*6 1*2 0*18 1*7 0 1*10 0*17 -1*6 0*16 -1*17 -3*39 -2*4 -1*2 0*2 1*21 0*263
+ground: 481 0*81 2*6 1*2 0*18 1*7 0 1*10 0*40 -1*17 -3*38 -2*3 0*2 1*24 0*263
+ground: 482 0*82 2*5 1*2 0*18 1*7 0 1*11 0*41 -1*17 -3*35 -2*3 0 1*26 0*263
+ground: 483 0*82 2*6 1*3 0*15 1*20 0*42 -1*17 -3*34 -2 0*2 1*26 0*264
+ground: 484 0*82 2*6 1*3 0*14 1*21 0*44 -1*17 -3*31 0*2 1*28 0*264
+ground: 485 0*82 2*7 1*2 0*14 1*21 0*54 -1*8 -3*29 0*2 1*28 0*265
+ground: 486 0*82 2*8 1 0*14 1*24 0*6 1*5 0*44 -1*5 -3*27 0 1*29 0*266
+ground: 487 0*82 2*8 1 0*16 1*5 0*2 1*15 0*4 1*8 0*49 -3*24 0*2 1*29 0*267
+ground: 488 0*82 2*7 1*3 0*23 1*15 0*3 1*8 0*51 -3*19 0*3 1*30 0*268
+ground: 489 0*83 2*7 1*2 0*24 1*24 0*55 -3*13 0*5 1*30 0*269
+ground: 490 0*83 2*8 1 2*2 0*23 1*23 0*70 1*32 0*270
+ground: 491 0*82 2*12 0*24 1*6 0 1*12 0*71 1*34 0*4 1 0*265
+ground: 492 0*82 2*12 0*25 1*4 0*3 1*11 0*68 1*36 0*2 1*6 0*263
+ground: 493 0*82 2*11 0*33 1*11 0*64 1*48 0*263
+ground: 494 0*82 2*12 0*35 1*7 0*15 1*4 0*45 1*49 0*263
+ground: 495 0*60 1*2 0*20 2*13 0*9 1*7 0*19 1*7 0*11 1 0 1*5 0*44 1*50 0*263
+ground: 496 0*59 1*6 0*17 2*13 0*8 1*9 0*18 1*7 0*9 1*10 0*42 1*49 0*265
+ground: 497 0*58 1*10 0*14 2*13 0*7 1*13 0*15 1*3 2*4 1 0*6 1*13 0*41 1*46 0*268
+ground: 498 0*58 1*12 0*12 2*12 0*8 1*15 0*13 1*2 2*6 0*2 1*18 0*41 1*44 0*269
+ground: 499 0*57 1*15 0*10 2*11 0*9 1*17 0*11 2*9 1*21 0*21 1*5 0*14 1*41 0*271
+ground: 500 0*57 1*17 0*8 2*10 0*9 1*20 0*3 1*5 2*11 1*21 0*19 1*7 0*13 1*39 0*273
+ground: 501 0*57 1*18 0*6 1*2 2*9 0*9 1*28 2*11 1*22 0*7 1*3 0*7 1*9 0*11 1*37 0*276
+ground: 502 0*39 1*7 0*11 1*18 0*5 1*3 2*8 1*2 0*8 1*28 2*11 1*23 0*2 1 0*2 1*5 0*2 1*14 0*9 1*38 0*276
+ground: 503 0*24 1*5 0*9 1*11 0*7 1*20 0*3 1*6 2*6 1*2 0*8 1*28 2*11 1*27 0 1*22 0*2 1*21 0*2 1*21 0*276
+ground: 504 0*23 1*7 0*7 1*14 0*5 1*21 0*2 1*6 2*3 1*40 2*12 1*75 0 1*20 0*276
+ground: 505 0*21 1*10 0*5 1*16 0*4 1*21 0 1*8 2 1*41 2*12 1*96 0*276
+ground: 506 0*20 1*12 0*3 1*18 0*2 1*31 2*3 1*39 2*13 1*95 0*276
+ground: 507 0*18 1*14 0*2 1*50 2*6 1*38 2*15 1*59 2*6 1*5 3*4 1*20 0*275
+ground: 508 0*17 1*67 2*6 1*3 2 1*24 3 1*9 2*16 1*28 2*7 1*22 2*9 1*2 3*6 1*20 0*274
+ground: 509 0*14 1*18 3*5 1*16 3*5 1 3*5 1*16 3*5 2*17 1*7 2*5 1 3*8 2*21 1*8 3*8 2*23 1*15 2*14 3*7 1*19 0*274
+ground: 510 0*13 1*19 3*6 1*14 3*13 1*14 3*7 2*17 1*6 2*6 3*9 2*22 1*6 3*9 2*23 1*14 2*14 3*7 1*19 0*274
+ground: 511 0*13 1*18 3*7 1*14 3*13 1*14 3*7 2*17 1*5 2*6 3*10 2*24 1*3 3*10 2*23 1*13 2*15 3*7 1*18 0*275
 water: 5 _*270 0*2 _*240
 water: 6 _*263 shallow*3 _*3 0*4 _*239
 water: 7 _*261 shallow*7 _ 0*8 _*235
@@ -552,21 +566,25 @@ water: 52 _*173 murk-shallow*13 _*2 murk-shallow*2 _*8 murk-shallow*3 _*311
 water: 53 _*175 murk-shallow*11 _ murk-shallow*3 _*10 murk-shallow*2 _*310
 water: 54 _*178 murk-shallow _*2 murk-shallow*12 _*319
 water: 55 _*182 murk-shallow*14 _*316
-water: 56 _*186 murk-shallow*3 _*3 murk-shallow*4 _*316
-water: 61 _*209 murk-shallow _*302
-water: 62 _*209 murk-shallow _*302
-water: 63 _*206 murk-shallow*2 _ murk-shallow _*302
-water: 64 _*205 murk-shallow*6 _*83 murk-shallow _*217
-water: 65 _*205 murk-shallow*6 _*83 murk/0 _*3 murk/0 _*213
-water: 66 _*190 murk-shallow*3 _*11 murk-shallow*9 _*80 murk/0*2 _*2 murk/0*5 _ murk/0*2 _*207
-water: 67 _*189 murk-shallow _*2 murk-shallow*4 _*7 murk-shallow*2 _*3 murk-shallow*5 _*3 murk-shallow _*19 murk-shallow*2 _*55 murk/0*14 _*205
-water: 68 _*192 murk-shallow*2 _*9 murk-shallow*2 _*3 murk-shallow*9 _*19 murk-shallow*2 _*36 murk/0*2 _*17 murk/0*15 _*204
-water: 69 _*191 murk-shallow*3 _*9 murk-shallow*3 _*6 murk-shallow*6 _*18 murk-shallow*2 _*24 murk/0*13 _*18 murk/0*16 _*203
-water: 70 _*190 murk-shallow*5 _*9 murk-shallow*2 _*10 murk-shallow*2 _*18 murk-shallow _*25 murk/0*13 _*19 murk/0*15 _*203
-water: 71 _*190 murk-shallow*5 _*40 murk-shallow*2 _*26 murk/0*11 _*22 murk/0*13 _*203
-water: 72 _*192 murk-shallow*3 _*39 murk-shallow*2 _*27 murk/0*12 _*23 murk/0*3 _*4 murk/0*2 _*205
-water: 73 _*192 murk-shallow*2 _*40 murk-shallow*2 _*27 murk/0*13 _*236
-water: 74 _*193 murk-shallow*4 _*15 murk-shallow*3 _ murk-shallow*3 _*15 murk-shallow*3 _*24 murk/0*15 _*39 murk-shallow _*196
+water: 56 _*186 murk-shallow*3 _*3 murk-shallow*4 _*19 murk-shallow*2 _*295
+water: 57 _*214 murk-shallow*5 _*93 murk-shallow*4 _*196
+water: 58 _*214 murk-shallow*5 _*93 murk-shallow*5 _*195
+water: 59 _*214 murk-shallow*6 _*92 murk-shallow*6 _*194
+water: 60 _*213 murk-shallow*8 _*94 murk-shallow*3 _*194
+water: 61 _*209 murk-shallow _*2 murk-shallow*4 _*2 murk-shallow*3 _*87 murk-shallow*2 _ murk-shallow*2 _*2 murk-shallow*3 _*194
+water: 62 _*209 murk-shallow _*2 murk-shallow*9 _*86 murk-shallow*11 _*194
+water: 63 _*206 murk-shallow*2 _ murk-shallow _*3 murk-shallow*3 _ murk-shallow*3 _*87 murk-shallow*10 _*195
+water: 64 _*205 murk-shallow*6 _*2 murk-shallow*7 _*74 murk-shallow _*13 murk-shallow*9 _*195
+water: 65 _*205 murk-shallow*6 _ murk-shallow*7 _*75 murk/0 _*3 murk/0 _*10 murk-shallow*8 _*195
+water: 66 _*190 murk-shallow*3 _*11 murk-shallow*14 _*75 murk/0*2 _*2 murk/0*5 _ murk/0*2 _*3 murk-shallow*9 _*195
+water: 67 _*189 murk-shallow _*2 murk-shallow*4 _*7 murk-shallow*2 _*3 murk-shallow*5 _*3 murk-shallow _*19 murk-shallow*2 _*55 murk/0*14 _ murk-shallow*9 _*195
+water: 68 _*192 murk-shallow*2 _*9 murk-shallow*2 _*3 murk-shallow*9 _*19 murk-shallow*2 _*36 murk/0*2 _*17 murk/0*15 murk-shallow*9 _*195
+water: 69 _*191 murk-shallow*3 _*9 murk-shallow*3 _*6 murk-shallow*6 _*18 murk-shallow*2 _*24 murk/0*13 _*18 murk/0*16 _ murk-shallow*5 _*197
+water: 70 _*190 murk-shallow*5 _*9 murk-shallow*2 _*10 murk-shallow*2 _*18 murk-shallow _*25 murk/0*13 _*19 murk/0*15 _*3 murk-shallow*4 _*196
+water: 71 _*190 murk-shallow*5 _*40 murk-shallow*2 _*26 murk/0*11 _*22 murk/0*13 _*4 murk-shallow*3 _*196
+water: 72 _*192 murk-shallow*3 _*39 murk-shallow*2 _*27 murk/0*12 _*23 murk/0*3 _*4 murk/0*2 _*6 murk-shallow*3 _*196
+water: 73 _*192 murk-shallow*2 _*40 murk-shallow*2 _*27 murk/0*13 _*37 murk-shallow*3 _*196
+water: 74 _*193 murk-shallow*4 _*15 murk-shallow*3 _ murk-shallow*3 _*15 murk-shallow*3 _*24 murk/0*15 _*38 murk-shallow*2 _*196
 water: 75 _*193 murk-shallow*2 _ murk-shallow*5 _*10 murk-shallow*9 _*14 murk-shallow*3 _*16 murk/0*3 _*2 murk/0*18 _*35 murk/0*2 _ murk-shallow*4 _*194
 water: 76 _*193 murk-shallow*2 _*3 murk-shallow*3 _*9 murk-shallow*10 _*15 murk-shallow*2 _*15 murk/0*24 _*34 murk/0*4 murk-shallow*4 _*194
 water: 77 _*193 murk-shallow*2 _*3 murk-shallow*3 _*8 murk-shallow*11 _*14 murk-shallow*2 _*16 murk/0*25 _*32 murk/0*6 _ murk-shallow*3 _*193
@@ -601,15 +619,15 @@ water: 105 _*275 murk/0*7 _ murk-shallow*2 _*10 murk/0*18 _*199
 water: 106 _*273 murk/0*9 _*12 murk/0*19 _*199
 water: 107 _*273 murk/0*9 _*11 murk/0*20 _*199
 water: 108 _*272 murk/0*10 _*11 murk/0*20 _*199
-water: 109 _*231 murk-shallow*2 _*39 murk/0*9 _*11 murk/0*22 _*198
-water: 110 _*230 murk-shallow*4 _*8 murk-shallow*3 _*26 murk/0*10 _*11 murk/0*23 _*197
-water: 111 _*230 murk-shallow*5 _*3 murk-shallow*3 _ murk-shallow _ murk-shallow _*25 murk/0*10 _*12 murk/0*24 _*196
-water: 112 _*234 murk-shallow*3 _ murk-shallow*2 _ murk-shallow*5 _*24 murk/0*10 _*12 murk/0*25 _*195
-water: 113 _*234 murk-shallow*4 _ murk-shallow*6 _*24 murk/0*12 _*11 murk/0*27 _*193
-water: 114 _*232 murk-shallow*6 _*2 murk-shallow*6 _*24 murk/0*11 _*12 murk/0*21 _*2 murk/0*4 _*192
-water: 115 _*232 murk-shallow*6 _*4 murk-shallow*4 _*24 murk/0*11 _*12 murk/0*19 _*4 murk/0*4 _*192
-water: 116 _*235 murk-shallow*2 _*7 murk-shallow*3 _*3 murk-shallow*3 _*17 murk/0*11 _*13 murk/0 _*2 murk/0 _*2 murk/0*6 _*2 murk/0*3 _*5 murk/0*6 _*190
-water: 117 _*244 murk-shallow*3 _*3 murk-shallow _*2 murk-shallow _*16 murk/0*3 _ murk/0*7 _*27 murk/0*3 _*5 murk/0*7 _*189
+water: 109 _*231 murk-shallow*2 _*7 murk-shallow*2 _*30 murk/0*9 _*11 murk/0*22 _*198
+water: 110 _*230 murk-shallow*6 _*3 murk-shallow*6 _*26 murk/0*10 _*11 murk/0*23 _*197
+water: 111 _*230 murk-shallow*7 _ murk-shallow*5 _ murk-shallow _*25 murk/0*10 _*12 murk/0*24 _*196
+water: 112 _*234 murk-shallow*3 _ murk-shallow*8 _*24 murk/0*10 _*12 murk/0*25 _*195
+water: 113 _*234 murk-shallow*11 _*24 murk/0*12 _*11 murk/0*27 _*193
+water: 114 _*232 murk-shallow*14 _*24 murk/0*11 _*12 murk/0*21 _*2 murk/0*4 _*192
+water: 115 _*232 murk-shallow*8 _*2 murk-shallow*4 _*24 murk/0*11 _*12 murk/0*19 _*4 murk/0*4 _*192
+water: 116 _*235 murk-shallow*5 _*4 murk-shallow*3 _*3 murk-shallow*3 _*17 murk/0*11 _*13 murk/0 _*2 murk/0 _*2 murk/0*6 _*2 murk/0*3 _*5 murk/0*6 _*190
+water: 117 _*237 murk-shallow*3 _*4 murk-shallow*3 _*3 murk-shallow _*2 murk-shallow _*16 murk/0*3 _ murk/0*7 _*27 murk/0*3 _*5 murk/0*7 _*189
 water: 118 _*245 murk-shallow*4 _ murk-shallow _*19 murk/0*2 _*2 murk/0*6 _*28 murk/0*3 _*5 murk/0*7 _*189
 water: 119 _*245 murk-shallow*6 _*65 murk/0*7 _*189
 water: 120 _*245 murk-shallow*3 _*69 murk/0*6 _*189
@@ -878,6 +896,21 @@ water: 412 _*117 shallow*3 _*20 0*31 _*341
 water: 413 _*142 0*7 _*3 0*17 _*343
 water: 414 _*153 0*16 _*343
 water: 415 _*156 0*7 _ 0*3 _*345
+water: 463 _*187 -3 _*324
+water: 464 _*185 -3*6 _*321
+water: 465 _*184 -3*9 _*319
+water: 466 _*183 -3*11 _*318
+water: 467 _*183 -3*12 _*317
+water: 468 _*182 -3*14 _*316
+water: 469 _*182 -3*14 _*316
+water: 470 _*182 -3*15 _*315
+water: 471 _*182 -3*15 _*315
+water: 472 _*183 -3*14 _*315
+water: 473 _*183 -3*14 _*315
+water: 474 _*184 -3*13 _*315
+water: 475 _*185 -3*12 _*315
+water: 476 _*187 -3*9 _*316
+water: 477 _*189 -3*6 _*317
 cover: 0 moss*169 dirt*16 moss*8 dirt*17 moss*58 light_grass*3 moss*2 light_grass moss*5 light_grass*3 moss*3 light_grass*6 moss*2 light_grass*7 moss*6 light_grass*6 moss*200
 cover: 1 moss*169 dirt*11 moss*2 dirt moss*9 dirt*18 moss*24 dirt*7 moss*7 light_grass*11 moss*3 light_grass moss*2 light_grass moss*6 light_grass*2 moss*7 light_grass*3 moss*2 light_grass*5 moss*2 light_grass*17 moss light_grass*5 moss*4 light_grass*3 moss*3 light_grass*2 moss*184
 cover: 2 moss*167 dirt*43 moss*21 dirt*12 moss*4 light_grass*4 moss*3 light_grass*3 moss light_grass*5 moss*2 light_grass*2 moss*2 light_grass*5 moss*7 light_grass moss*2 light_grass*3 moss*2 light_grass*2 moss*6 light_grass*5 moss*2 light_grass*7 moss*5 light_grass*2 moss light_grass*2 moss*2 light_grass*2 moss light_grass moss*185
@@ -1272,84 +1305,116 @@ cover: 390 moss*125 loam moss*13 loam*2 moss loam*5 moss*365
 cover: 391 moss*138 loam*11 moss*363
 cover: 392 moss*138 loam*8 moss loam*2 moss*363
 cover: 393 moss*139 loam*2 moss*3 loam*4 moss*364
-cover: 407 moss*127 fungal_dirt*2 moss fungal_dirt moss*381
-cover: 408 moss*125 fungal_dirt*3 moss fungal_dirt*3 moss*380
-cover: 409 moss*104 fungal_dirt*4 moss*8 fungal_dirt*2 moss*5 fungal_dirt*4 moss fungal_dirt*4 moss*380
-cover: 410 moss*104 fungal_dirt*4 moss*4 fungal_dirt*2 moss fungal_dirt*4 moss*4 fungal_dirt moss*2 fungal_dirt*6 moss*380
-cover: 411 moss*104 fungal_dirt*16 moss*3 fungal_dirt*7 moss*382
-cover: 412 moss*104 fungal_dirt*7 moss*2 fungal_dirt*17 moss*382
-cover: 413 moss*98 fungal_dirt*2 moss*3 dark_fungal_dirt*2 fungal_dirt*5 moss fungal_dirt*14 moss fungal_dirt*3 moss*383
-cover: 414 moss*90 fungal_dirt*4 moss*3 fungal_dirt*4 moss*2 dark_fungal_dirt*2 fungal_dirt*5 moss fungal_dirt*2 moss fungal_dirt*4 moss fungal_dirt*7 moss fungal_dirt*3 moss*6 fungal_dirt*2 moss*11 fungal_dirt*2 moss*361
-cover: 415 moss*89 fungal_dirt*6 moss fungal_dirt*6 moss dark_fungal_dirt*3 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*19 moss*5 fungal_dirt*4 moss*4 fungal_dirt*2 moss*2 fungal_dirt*6 moss*359
-cover: 416 moss*89 fungal_dirt*15 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*16 moss*3 fungal_dirt*8 moss*3 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt moss*359
-cover: 417 moss*90 fungal_dirt*13 moss*2 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt fungal_dirt*22 moss*2 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt moss*358
-cover: 418 moss*89 fungal_dirt*16 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt fungal_dirt*3 moss fungal_dirt dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*5 moss*2 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*2 moss*357
-cover: 419 moss*88 fungal_dirt*18 dark_fungal_dirt*8 fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt fungal_dirt*12 moss fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*2 moss*356
-cover: 420 moss*88 fungal_dirt*5 moss*2 fungal_dirt*8 dark_fungal_dirt*8 fungal_dirt*5 moss fungal_dirt dark_fungal_dirt*2 fungal_dirt*3 moss dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt fungal_dirt*10 moss fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*2 moss*2 fungal_dirt*6 moss*348
-cover: 421 moss*88 fungal_dirt*5 moss*3 fungal_dirt*6 dark_fungal_dirt*9 fungal_dirt*3 moss fungal_dirt*4 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt*5 fungal_dirt*5 moss fungal_dirt*5 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*7 fungal_dirt*4 moss*346
-cover: 422 moss*89 fungal_dirt*3 moss*4 fungal_dirt*6 dark_fungal_dirt*8 fungal_dirt*2 moss dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*7 fungal_dirt*3 moss*2 fungal_dirt*6 dark_fungal_dirt*15 fungal_dirt*4 moss*345
-cover: 423 moss*97 fungal_dirt*4 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*9 fungal_dirt*6 dark_fungal_dirt*8 moss*3 fungal_dirt*7 dark_fungal_dirt*16 fungal_dirt*3 moss*345
-cover: 424 moss*98 fungal_dirt*5 dark_fungal_dirt*6 fungal_dirt*3 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*7 moss*2 fungal_dirt*9 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*11 fungal_dirt*2 moss*345
-cover: 425 moss*97 fungal_dirt*7 dark_fungal_dirt*5 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*7 dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*7 moss fungal_dirt*8 dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*11 fungal_dirt*3 moss*344
-cover: 426 moss*96 fungal_dirt*8 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*10 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*4 dark_fungal_dirt fungal_dirt*6 dark_fungal_dirt*10 fungal_dirt*3 moss*344
-cover: 427 moss*95 fungal_dirt*11 dark_fungal_dirt fungal_dirt*3 moss dark_fungal_dirt fungal_dirt*3 moss dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*16 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt*7 dark_fungal_dirt*9 fungal_dirt*3 moss*344
-cover: 428 moss*95 fungal_dirt*15 moss fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*19 fungal_dirt*10 dark_fungal_dirt*6 fungal_dirt*4 moss*344
-cover: 429 moss*95 fungal_dirt*18 dark_fungal_dirt*22 moss dark_fungal_dirt*9 fungal_dirt*12 dark_fungal_dirt*7 fungal_dirt*4 moss*344
-cover: 430 moss*95 fungal_dirt*9 dark_fungal_dirt*5 fungal_dirt*7 dark_fungal_dirt*28 fungal_dirt*13 dark_fungal_dirt*7 fungal_dirt*4 moss*344
-cover: 431 moss*95 fungal_dirt*4 dark_fungal_dirt*10 fungal_dirt moss dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt fungal_dirt dark_fungal_dirt*6 fungal_dirt*5 dark_fungal_dirt*4 fungal_dirt*3 dark_fungal_dirt*9 fungal_dirt*12 dark_fungal_dirt*7 fungal_dirt*4 moss*344
-cover: 432 moss*95 fungal_dirt*3 dark_fungal_dirt*16 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt fungal_dirt*7 dark_fungal_dirt*8 fungal_dirt*4 moss*344
-cover: 433 moss*94 fungal_dirt*4 dark_fungal_dirt*18 fungal_dirt*3 dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*3 fungal_dirt*9 dark_fungal_dirt*8 fungal_dirt*4 moss*344
-cover: 434 moss*93 fungal_dirt*5 dark_fungal_dirt*20 fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*4 dark_fungal_dirt*4 fungal_dirt*13 dark_fungal_dirt fungal_dirt*9 dark_fungal_dirt*9 fungal_dirt*3 moss*344
-cover: 435 moss*93 fungal_dirt*5 dark_fungal_dirt*21 fungal_dirt dark_fungal_dirt*5 fungal_dirt*7 dark_fungal_dirt*3 fungal_dirt*21 dark_fungal_dirt*9 fungal_dirt*3 moss*344
-cover: 436 moss*93 fungal_dirt*6 dark_fungal_dirt*5 moss dark_fungal_dirt*20 fungal_dirt moss fungal_dirt*7 dark_fungal_dirt fungal_dirt*21 dark_fungal_dirt*8 fungal_dirt*4 moss*344
-cover: 437 moss*94 fungal_dirt*6 dark_fungal_dirt*3 fungal_dirt*2 moss dark_fungal_dirt*14 fungal_dirt dark_fungal_dirt*3 fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt*2 moss dark_fungal_dirt fungal_dirt*19 dark_fungal_dirt*10 fungal_dirt*3 moss*345
-cover: 438 moss*94 fungal_dirt*10 dark_fungal_dirt*16 fungal_dirt*4 dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*6 fungal_dirt*19 dark_fungal_dirt*6 fungal_dirt*2 dark_fungal_dirt fungal_dirt*5 moss*345
-cover: 439 moss*95 fungal_dirt*9 dark_fungal_dirt*15 fungal_dirt*9 dark_fungal_dirt*3 fungal_dirt*21 dark_fungal_dirt*8 fungal_dirt*7 moss*345
-cover: 440 moss*95 fungal_dirt*8 dark_fungal_dirt*16 fungal_dirt*3 moss fungal_dirt*5 dark_fungal_dirt*3 fungal_dirt*16 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*8 fungal_dirt*6 moss*346
-cover: 441 moss*96 fungal_dirt*7 dark_fungal_dirt*14 fungal_dirt*7 moss fungal_dirt*21 dark_fungal_dirt*14 fungal_dirt*6 moss*346
-cover: 442 moss*96 fungal_dirt*8 dark_fungal_dirt*15 fungal_dirt*16 dark_fungal_dirt*5 fungal_dirt*6 dark_fungal_dirt*13 fungal_dirt*6 moss*347
-cover: 443 moss*96 fungal_dirt*9 dark_fungal_dirt*15 fungal_dirt*14 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt*12 fungal_dirt*7 moss*347
-cover: 444 moss*96 fungal_dirt*4 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*13 fungal_dirt*14 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt*11 fungal_dirt*7 moss*348
-cover: 445 moss*95 fungal_dirt*4 dark_fungal_dirt*25 fungal_dirt*10 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*3 fungal_dirt*7 moss*349
-cover: 446 moss*95 fungal_dirt*4 dark_fungal_dirt*26 fungal_dirt*9 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*6 fungal_dirt*10 moss*350
-cover: 447 moss*95 fungal_dirt*4 dark_fungal_dirt*10 fungal_dirt*5 dark_fungal_dirt*12 fungal_dirt*8 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*5 fungal_dirt*10 moss*351
-cover: 448 moss*96 fungal_dirt*3 dark_fungal_dirt*10 fungal_dirt*7 dark_fungal_dirt*10 fungal_dirt*9 dark_fungal_dirt*10 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*10 moss*352
-cover: 449 moss*96 fungal_dirt*3 dark_fungal_dirt*10 fungal_dirt*8 dark_fungal_dirt*9 fungal_dirt*9 dark_fungal_dirt*15 fungal_dirt*9 moss*353
-cover: 450 moss*96 fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*9 dark_fungal_dirt*9 fungal_dirt*10 dark_fungal_dirt*15 fungal_dirt*7 moss*354
-cover: 451 moss*97 fungal_dirt*3 dark_fungal_dirt*7 fungal_dirt*10 dark_fungal_dirt*9 fungal_dirt*14 dark_fungal_dirt*11 fungal_dirt*5 moss*356
-cover: 452 moss*97 fungal_dirt*3 dark_fungal_dirt*6 fungal_dirt*10 dark_fungal_dirt*10 fungal_dirt*18 dark_fungal_dirt*7 fungal_dirt*4 moss*357
-cover: 453 moss*97 fungal_dirt*3 dark_fungal_dirt*11 fungal_dirt*5 dark_fungal_dirt*9 fungal_dirt dark_fungal_dirt*5 fungal_dirt*13 dark_fungal_dirt*7 fungal_dirt*3 moss*358
-cover: 454 moss*97 fungal_dirt*4 dark_fungal_dirt*11 fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt*13 dark_fungal_dirt*5 fungal_dirt*3 moss*359
-cover: 455 moss*97 fungal_dirt*8 dark_fungal_dirt*7 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt*14 dark_fungal_dirt*3 fungal_dirt*2 moss*361
-cover: 456 moss*97 fungal_dirt*8 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*3 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*3 fungal_dirt*14 moss*362
-cover: 457 moss*97 fungal_dirt*7 dark_fungal_dirt*8 fungal_dirt*4 dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*11 fungal_dirt*13 moss*362
-cover: 458 moss*97 fungal_dirt*6 dark_fungal_dirt*9 fungal_dirt*3 dark_fungal_dirt*7 fungal_dirt*4 dark_fungal_dirt*12 fungal_dirt*11 moss*363
-cover: 459 moss*97 fungal_dirt*6 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*9 fungal_dirt*9 moss*363
-cover: 460 moss*97 fungal_dirt*6 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt dark_fungal_dirt*10 fungal_dirt*7 moss*364
-cover: 461 moss*98 fungal_dirt*6 dark_fungal_dirt*17 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt*6 moss*364
-cover: 462 moss*98 fungal_dirt*7 dark_fungal_dirt*16 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt*6 moss*364
-cover: 463 moss*98 fungal_dirt*10 dark_fungal_dirt*6 fungal_dirt dark_fungal_dirt*6 fungal_dirt*3 dark_fungal_dirt*6 fungal_dirt*5 dark_fungal_dirt*6 fungal_dirt*8 moss*363
-cover: 464 moss*99 fungal_dirt*10 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt*4 dark_fungal_dirt*4 fungal_dirt*6 dark_fungal_dirt*6 fungal_dirt*8 moss*363
-cover: 465 moss*99 fungal_dirt*18 dark_fungal_dirt*2 fungal_dirt*16 dark_fungal_dirt*6 fungal_dirt*9 moss*362
-cover: 466 moss*100 fungal_dirt*35 dark_fungal_dirt*7 fungal_dirt*8 moss*362
-cover: 467 moss*102 fungal_dirt*29 dark_fungal_dirt*13 fungal_dirt*7 moss*361
-cover: 468 moss*103 fungal_dirt*27 dark_fungal_dirt*15 fungal_dirt*6 moss*361
-cover: 469 moss*106 fungal_dirt*23 dark_fungal_dirt*17 fungal_dirt*6 moss*360
-cover: 470 moss*110 fungal_dirt*19 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*9 fungal_dirt*6 moss*360
-cover: 471 moss*121 fungal_dirt*8 dark_fungal_dirt*7 fungal_dirt*3 dark_fungal_dirt*7 fungal_dirt*7 moss*359
-cover: 472 moss*122 fungal_dirt*8 dark_fungal_dirt*6 fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt*5 moss*359
-cover: 473 moss*122 fungal_dirt*9 dark_fungal_dirt*4 fungal_dirt*3 dark_fungal_dirt*12 fungal_dirt*4 moss*358
-cover: 474 moss*122 fungal_dirt*16 dark_fungal_dirt*12 fungal_dirt*4 moss*358
-cover: 475 moss*123 fungal_dirt*15 dark_fungal_dirt*13 fungal_dirt*3 moss*358
-cover: 476 moss*123 fungal_dirt*16 dark_fungal_dirt*12 fungal_dirt*3 moss*358
-cover: 477 moss*124 fungal_dirt*17 dark_fungal_dirt*9 fungal_dirt*3 moss*359
-cover: 478 moss*126 fungal_dirt*16 dark_fungal_dirt*7 fungal_dirt*4 moss*359
-cover: 479 moss*127 fungal_dirt*25 moss*360
-cover: 480 moss*129 fungal_dirt*21 moss*362
-cover: 481 moss*132 fungal_dirt*17 moss*363
-cover: 482 moss*133 fungal_dirt*11 moss*368
-cover: 483 moss*135 fungal_dirt*9 moss*368
-cover: 484 moss*138 fungal_dirt*3 moss*371
+cover: 400 moss*146 fungal_dirt moss*365
+cover: 401 moss*146 fungal_dirt moss*365
+cover: 402 moss*146 fungal_dirt moss*365
+cover: 403 moss*146 fungal_dirt moss*365
+cover: 404 moss*146 fungal_dirt moss*365
+cover: 407 moss*127 fungal_dirt*2 moss fungal_dirt moss*62 fungal_dirt*8 moss*9 fungal_dirt*8 moss*294
+cover: 408 moss*125 fungal_dirt*3 moss fungal_dirt*3 moss*58 fungal_dirt*14 moss*3 fungal_dirt*13 moss*292
+cover: 409 moss*104 fungal_dirt*4 moss*8 fungal_dirt*2 moss*5 fungal_dirt*4 moss fungal_dirt*4 moss*57 fungal_dirt*16 moss fungal_dirt*16 moss*290
+cover: 410 moss*104 fungal_dirt*4 moss*4 fungal_dirt*2 moss fungal_dirt*4 moss*4 fungal_dirt moss*2 fungal_dirt*6 moss*42 fungal_dirt*5 moss*9 fungal_dirt*35 moss*289
+cover: 411 moss*104 fungal_dirt*16 moss*3 fungal_dirt*7 moss*44 fungal_dirt moss*2 fungal_dirt*2 moss*8 fungal_dirt*37 moss*288
+cover: 412 moss*104 fungal_dirt*7 moss*2 fungal_dirt*17 moss*45 fungal_dirt*9 moss*2 fungal_dirt*39 moss*287
+cover: 413 moss*98 fungal_dirt*2 moss*3 dark_fungal_dirt*2 fungal_dirt*5 moss fungal_dirt*14 moss fungal_dirt*3 moss*21 fungal_dirt*2 moss*21 fungal_dirt*53 moss*286
+cover: 414 moss*90 fungal_dirt*4 moss*3 fungal_dirt*4 moss*2 dark_fungal_dirt*2 fungal_dirt*5 moss fungal_dirt*2 moss fungal_dirt*4 moss fungal_dirt*7 moss fungal_dirt*3 moss*6 fungal_dirt*2 moss*9 fungal_dirt moss fungal_dirt*3 moss*19 fungal_dirt*55 moss*286
+cover: 415 moss*89 fungal_dirt*6 moss fungal_dirt*6 moss dark_fungal_dirt*3 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*19 moss*5 fungal_dirt*4 moss*4 fungal_dirt*2 moss fungal_dirt*7 moss*16 fungal_dirt*57 moss*286
+cover: 416 moss*89 fungal_dirt*15 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*16 moss*3 fungal_dirt*8 moss*3 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*2 moss*15 fungal_dirt*58 moss*285
+cover: 417 moss*90 fungal_dirt*13 moss*2 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt fungal_dirt*22 moss*2 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*2 moss*4 fungal_dirt moss fungal_dirt*3 moss fungal_dirt moss*2 fungal_dirt*59 moss*285
+cover: 418 moss*89 fungal_dirt*16 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt fungal_dirt*3 moss fungal_dirt dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*5 moss*2 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*76 moss*283
+cover: 419 moss*88 fungal_dirt*18 dark_fungal_dirt*8 fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt fungal_dirt*12 moss fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*78 moss*280
+cover: 420 moss*88 fungal_dirt*5 moss*2 fungal_dirt*8 dark_fungal_dirt*8 fungal_dirt*5 moss fungal_dirt dark_fungal_dirt*2 fungal_dirt*3 moss dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt fungal_dirt*10 moss fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*2 moss fungal_dirt*7 moss fungal_dirt*69 moss*278
+cover: 421 moss*88 fungal_dirt*5 moss*3 fungal_dirt*6 dark_fungal_dirt*9 fungal_dirt*3 moss fungal_dirt*4 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt*5 fungal_dirt*5 moss fungal_dirt*5 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*7 fungal_dirt*73 moss*277
+cover: 422 moss*89 fungal_dirt*13 dark_fungal_dirt*8 fungal_dirt*2 moss dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*7 fungal_dirt*3 moss*2 fungal_dirt*6 dark_fungal_dirt*15 fungal_dirt*73 moss*276
+cover: 423 moss*92 fungal_dirt*9 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*9 fungal_dirt*6 dark_fungal_dirt*8 moss*3 fungal_dirt*7 dark_fungal_dirt*16 fungal_dirt*73 moss*275
+cover: 424 moss*91 fungal_dirt*12 dark_fungal_dirt*6 fungal_dirt*3 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*7 moss*2 fungal_dirt*9 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*10 fungal_dirt*24 dark_fungal_dirt*2 fungal_dirt*48 moss*274
+cover: 425 moss*91 fungal_dirt*13 dark_fungal_dirt*5 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*7 dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*7 moss fungal_dirt*8 dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*10 fungal_dirt*18 dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*9 fungal_dirt*35 moss*274
+cover: 426 moss*89 fungal_dirt*15 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*10 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*4 dark_fungal_dirt fungal_dirt*6 dark_fungal_dirt*9 fungal_dirt*17 dark_fungal_dirt*18 fungal_dirt*40 moss*273
+cover: 427 moss*88 fungal_dirt*18 dark_fungal_dirt fungal_dirt*3 moss dark_fungal_dirt fungal_dirt*3 moss dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*16 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt*7 dark_fungal_dirt*9 fungal_dirt*16 dark_fungal_dirt*5 fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*11 dark_fungal_dirt*3 fungal_dirt*27 moss*273
+cover: 428 moss*86 fungal_dirt*24 moss fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*19 fungal_dirt*10 dark_fungal_dirt*6 fungal_dirt*17 dark_fungal_dirt*4 fungal_dirt*5 dark_fungal_dirt*6 fungal_dirt dark_fungal_dirt fungal_dirt*12 dark_fungal_dirt*5 fungal_dirt*24 moss*273
+cover: 429 moss*85 fungal_dirt*28 dark_fungal_dirt*22 moss dark_fungal_dirt*9 fungal_dirt*12 dark_fungal_dirt*7 fungal_dirt*16 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt*22 moss*272
+cover: 430 moss*85 fungal_dirt*19 dark_fungal_dirt*5 fungal_dirt*7 dark_fungal_dirt*28 fungal_dirt*13 dark_fungal_dirt*7 fungal_dirt*17 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt*10 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*22 moss*272
+cover: 431 moss*84 fungal_dirt*15 dark_fungal_dirt*10 fungal_dirt moss dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt fungal_dirt dark_fungal_dirt*6 fungal_dirt*5 dark_fungal_dirt*4 fungal_dirt*3 dark_fungal_dirt*9 fungal_dirt*12 dark_fungal_dirt*7 fungal_dirt*15 dark_fungal_dirt*8 fungal_dirt*6 dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt fungal_dirt*7 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt fungal_dirt*19 moss*271
+cover: 432 moss*84 fungal_dirt*14 dark_fungal_dirt*16 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt fungal_dirt*7 dark_fungal_dirt*8 fungal_dirt*14 dark_fungal_dirt*4 fungal_dirt*4 dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*4 fungal_dirt*4 dark_fungal_dirt*3 fungal_dirt*6 dark_fungal_dirt*2 fungal_dirt*11 dark_fungal_dirt*3 fungal_dirt*18 moss*270
+cover: 433 moss*84 fungal_dirt*14 dark_fungal_dirt*18 fungal_dirt*3 dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*3 fungal_dirt*9 dark_fungal_dirt*8 fungal_dirt*12 dark_fungal_dirt*6 fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt*4 fungal_dirt*4 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*9 dark_fungal_dirt*5 fungal_dirt*19 moss*269
+cover: 434 moss*84 fungal_dirt*14 dark_fungal_dirt*20 fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*4 dark_fungal_dirt*4 fungal_dirt*13 dark_fungal_dirt fungal_dirt*9 dark_fungal_dirt*9 fungal_dirt*11 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*3 fungal_dirt*5 dark_fungal_dirt*10 fungal_dirt*3 dark_fungal_dirt*10 fungal_dirt*2 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*8 fungal_dirt*18 moss*269
+cover: 435 moss*83 fungal_dirt*15 dark_fungal_dirt*21 fungal_dirt dark_fungal_dirt*5 fungal_dirt*7 dark_fungal_dirt*3 fungal_dirt*21 dark_fungal_dirt*9 fungal_dirt*11 dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*12 fungal_dirt*5 dark_fungal_dirt*6 fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt*23 moss*268
+cover: 436 moss*83 fungal_dirt*16 dark_fungal_dirt*5 moss dark_fungal_dirt*20 fungal_dirt moss fungal_dirt*7 dark_fungal_dirt fungal_dirt*21 dark_fungal_dirt*8 fungal_dirt*11 dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*9 fungal_dirt*6 dark_fungal_dirt*6 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*4 dark_fungal_dirt*10 fungal_dirt*24 moss*267
+cover: 437 moss*84 fungal_dirt*16 dark_fungal_dirt*3 fungal_dirt*2 moss dark_fungal_dirt*14 fungal_dirt dark_fungal_dirt*3 fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt*2 moss dark_fungal_dirt fungal_dirt*19 dark_fungal_dirt*10 fungal_dirt*11 dark_fungal_dirt fungal_dirt*7 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt*14 fungal_dirt*24 moss*267
+cover: 438 moss*84 fungal_dirt*20 dark_fungal_dirt*16 fungal_dirt*4 dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*6 fungal_dirt*19 dark_fungal_dirt*6 fungal_dirt*2 dark_fungal_dirt fungal_dirt*12 dark_fungal_dirt*2 fungal_dirt*8 dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*5 fungal_dirt dark_fungal_dirt*2 fungal_dirt*6 dark_fungal_dirt*14 fungal_dirt*24 moss*266
+cover: 439 moss*84 fungal_dirt*3 moss fungal_dirt*16 dark_fungal_dirt*15 fungal_dirt*9 dark_fungal_dirt*3 fungal_dirt*21 dark_fungal_dirt*8 fungal_dirt*4 dark_fungal_dirt fungal_dirt*9 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*8 fungal_dirt*4 dark_fungal_dirt*5 fungal_dirt*3 dark_fungal_dirt*4 fungal_dirt*6 dark_fungal_dirt*14 fungal_dirt*3 dark_fungal_dirt fungal_dirt*21 moss*265
+cover: 440 moss*84 fungal_dirt*3 moss*2 fungal_dirt*14 dark_fungal_dirt*16 fungal_dirt*3 moss fungal_dirt*5 dark_fungal_dirt*3 fungal_dirt*16 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*8 fungal_dirt*13 dark_fungal_dirt*13 fungal_dirt*2 dark_fungal_dirt*14 fungal_dirt*7 dark_fungal_dirt*14 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*19 moss*265
+cover: 441 moss*83 fungal_dirt*5 moss fungal_dirt*14 dark_fungal_dirt*14 fungal_dirt*7 moss fungal_dirt*21 dark_fungal_dirt*14 fungal_dirt*12 dark_fungal_dirt*19 fungal_dirt*6 dark_fungal_dirt*4 fungal_dirt*7 dark_fungal_dirt*15 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*20 moss*264
+cover: 442 moss*82 fungal_dirt*6 moss fungal_dirt*15 dark_fungal_dirt*15 fungal_dirt*16 dark_fungal_dirt*5 fungal_dirt*6 dark_fungal_dirt*13 fungal_dirt*11 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*12 fungal_dirt dark_fungal_dirt fungal_dirt*6 dark_fungal_dirt*7 fungal_dirt*6 dark_fungal_dirt*17 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt*20 moss*264
+cover: 443 moss*81 fungal_dirt*24 dark_fungal_dirt*15 fungal_dirt*14 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt*12 fungal_dirt*11 dark_fungal_dirt*17 fungal_dirt*2 dark_fungal_dirt*15 fungal_dirt*6 dark_fungal_dirt*15 fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt fungal_dirt*19 moss*264
+cover: 444 moss*80 fungal_dirt*20 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*13 fungal_dirt*14 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt*11 fungal_dirt*11 dark_fungal_dirt*15 fungal_dirt*2 dark_fungal_dirt*18 fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*14 fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt fungal_dirt*20 moss*263
+cover: 445 moss*78 fungal_dirt*21 dark_fungal_dirt*25 fungal_dirt*10 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*3 fungal_dirt*11 dark_fungal_dirt*14 fungal_dirt dark_fungal_dirt*12 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt*6 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt*15 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt fungal_dirt*20 moss*263
+cover: 446 moss*77 fungal_dirt*22 dark_fungal_dirt*26 fungal_dirt*9 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*6 fungal_dirt*13 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt*22 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt*5 dark_fungal_dirt*6 fungal_dirt dark_fungal_dirt*20 fungal_dirt*20 moss*263
+cover: 447 moss*75 fungal_dirt*24 dark_fungal_dirt*10 fungal_dirt*5 dark_fungal_dirt*12 fungal_dirt*8 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*5 fungal_dirt*13 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt*22 fungal_dirt*2 dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*29 fungal_dirt*20 moss*263
+cover: 448 moss*75 fungal_dirt*24 dark_fungal_dirt*10 fungal_dirt*7 dark_fungal_dirt*10 fungal_dirt*9 dark_fungal_dirt*10 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt fungal_dirt*11 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*20 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*19 fungal_dirt*2 dark_fungal_dirt fungal_dirt*20 moss*262
+cover: 449 moss*74 fungal_dirt*25 dark_fungal_dirt*10 fungal_dirt*8 dark_fungal_dirt*9 fungal_dirt*9 dark_fungal_dirt*15 fungal_dirt*14 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*22 fungal_dirt*4 dark_fungal_dirt*13 fungal_dirt*7 dark_fungal_dirt*15 fungal_dirt*2 dark_fungal_dirt fungal_dirt*21 moss*260
+cover: 450 moss*73 fungal_dirt*27 dark_fungal_dirt*8 fungal_dirt*9 dark_fungal_dirt*9 fungal_dirt*10 dark_fungal_dirt*14 fungal_dirt*14 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*22 fungal_dirt*5 dark_fungal_dirt*12 fungal_dirt*9 dark_fungal_dirt*9 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt*22 moss*258
+cover: 451 moss*72 fungal_dirt*28 dark_fungal_dirt*7 fungal_dirt*10 dark_fungal_dirt*9 fungal_dirt*14 dark_fungal_dirt*10 fungal_dirt*10 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*22 fungal_dirt*4 dark_fungal_dirt*13 fungal_dirt dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*11 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*23 moss*257
+cover: 452 moss*71 fungal_dirt*29 dark_fungal_dirt*6 fungal_dirt*10 dark_fungal_dirt*10 fungal_dirt*18 dark_fungal_dirt*5 fungal_dirt*10 dark_fungal_dirt fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*19 fungal_dirt*6 dark_fungal_dirt*13 fungal_dirt dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*12 fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt fungal_dirt*24 moss*256
+cover: 453 moss*71 fungal_dirt*29 dark_fungal_dirt*11 fungal_dirt*5 dark_fungal_dirt*9 fungal_dirt dark_fungal_dirt*5 fungal_dirt*13 dark_fungal_dirt*4 fungal_dirt*12 dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*18 fungal_dirt dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*15 fungal_dirt*4 dark_fungal_dirt*12 fungal_dirt dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt fungal_dirt*25 moss*255
+cover: 454 moss*71 fungal_dirt*30 dark_fungal_dirt*11 fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt*13 dark_fungal_dirt*2 fungal_dirt*12 dark_fungal_dirt*2 fungal_dirt*5 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*19 fungal_dirt dark_fungal_dirt fungal_dirt*4 dark_fungal_dirt*17 fungal_dirt*2 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*17 fungal_dirt*24 moss*255
+cover: 455 moss*70 fungal_dirt*35 dark_fungal_dirt*7 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt*14 dark_fungal_dirt fungal_dirt*12 dark_fungal_dirt*2 fungal_dirt*6 dark_fungal_dirt*22 fungal_dirt*2 dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*17 fungal_dirt*2 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt dark_fungal_dirt*6 fungal_dirt*24 moss*254
+cover: 456 moss*70 fungal_dirt*35 dark_fungal_dirt*7 fungal_dirt*5 dark_fungal_dirt*5 fungal_dirt*3 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*3 fungal_dirt*22 dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*30 fungal_dirt*2 dark_fungal_dirt*16 fungal_dirt*2 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt dark_fungal_dirt*6 fungal_dirt*24 moss*254
+cover: 457 moss*70 fungal_dirt*34 dark_fungal_dirt*8 fungal_dirt*4 dark_fungal_dirt*5 fungal_dirt*5 dark_fungal_dirt*11 fungal_dirt*21 dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*31 fungal_dirt*3 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt*6 dark_fungal_dirt*17 fungal_dirt*25 moss*253
+cover: 458 moss*70 fungal_dirt*33 dark_fungal_dirt*9 fungal_dirt*3 dark_fungal_dirt*7 fungal_dirt*4 dark_fungal_dirt*12 fungal_dirt*20 dark_fungal_dirt*37 fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt*4 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*17 fungal_dirt*25 moss*253
+cover: 459 moss*70 fungal_dirt*33 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*9 fungal_dirt*18 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*9 fungal_dirt dark_fungal_dirt*22 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt fungal_dirt*3 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt*18 fungal_dirt*25 moss*253
+cover: 460 moss*70 fungal_dirt*33 dark_fungal_dirt*11 fungal_dirt dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt dark_fungal_dirt*10 fungal_dirt*16 dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*9 fungal_dirt dark_fungal_dirt*21 fungal_dirt dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*18 fungal_dirt*25 moss*253
+cover: 461 moss*70 fungal_dirt*34 dark_fungal_dirt*17 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt*15 dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*3 dark_fungal_dirt*21 fungal_dirt*2 dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*18 fungal_dirt*25 moss*253
+cover: 462 moss*71 fungal_dirt*34 dark_fungal_dirt*16 fungal_dirt*2 dark_fungal_dirt*7 fungal_dirt*2 dark_fungal_dirt*10 fungal_dirt*15 dark_fungal_dirt fungal_dirt*5 dark_fungal_dirt*6 fungal_dirt*4 dark_fungal_dirt*22 fungal_dirt*2 dark_fungal_dirt fungal_dirt*16 dark_fungal_dirt fungal_dirt dark_fungal_dirt*18 fungal_dirt*25 moss*253
+cover: 463 moss*71 fungal_dirt*37 dark_fungal_dirt*6 fungal_dirt dark_fungal_dirt*6 fungal_dirt*3 dark_fungal_dirt*6 fungal_dirt*5 dark_fungal_dirt*6 fungal_dirt*16 dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*4 dark_fungal_dirt*23 fungal_dirt dark_fungal_dirt*4 fungal_dirt*6 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*20 fungal_dirt*25 moss*253
+cover: 464 moss*71 fungal_dirt*38 dark_fungal_dirt*4 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt*4 dark_fungal_dirt*4 fungal_dirt*6 dark_fungal_dirt*6 fungal_dirt*16 dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*8 fungal_dirt*3 dark_fungal_dirt*36 fungal_dirt*3 dark_fungal_dirt*22 fungal_dirt*24 moss*253
+cover: 465 moss*72 fungal_dirt*45 dark_fungal_dirt*2 fungal_dirt*16 dark_fungal_dirt*6 fungal_dirt*16 dark_fungal_dirt*3 fungal_dirt*4 dark_fungal_dirt*7 fungal_dirt*3 dark_fungal_dirt*61 fungal_dirt*24 moss*253
+cover: 466 moss*72 fungal_dirt*63 dark_fungal_dirt*7 fungal_dirt*15 dark_fungal_dirt*3 fungal_dirt*3 dark_fungal_dirt*9 fungal_dirt*2 dark_fungal_dirt*54 fungal_dirt dark_fungal_dirt*7 fungal_dirt*22 moss*254
+cover: 467 moss*72 fungal_dirt*59 dark_fungal_dirt*12 fungal_dirt*15 dark_fungal_dirt*3 fungal_dirt*2 dark_fungal_dirt*8 fungal_dirt*3 dark_fungal_dirt*54 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt*22 moss*254
+cover: 468 moss*72 fungal_dirt*58 dark_fungal_dirt*13 fungal_dirt*15 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*5 fungal_dirt*3 dark_fungal_dirt*54 fungal_dirt*2 dark_fungal_dirt*6 fungal_dirt*22 moss*254
+cover: 469 moss*72 fungal_dirt*57 dark_fungal_dirt*13 fungal_dirt*15 dark_fungal_dirt*9 fungal_dirt*5 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*62 fungal_dirt*21 moss*255
+cover: 470 moss*72 fungal_dirt*57 dark_fungal_dirt*7 fungal_dirt dark_fungal_dirt*5 fungal_dirt*16 dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt*5 fungal_dirt*6 dark_fungal_dirt fungal_dirt dark_fungal_dirt*61 fungal_dirt*21 moss*256
+cover: 471 moss*72 fungal_dirt*57 dark_fungal_dirt*7 fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt*20 dark_fungal_dirt*3 fungal_dirt*7 dark_fungal_dirt fungal_dirt dark_fungal_dirt*61 fungal_dirt*20 moss*257
+cover: 472 moss*72 fungal_dirt*58 dark_fungal_dirt*6 fungal_dirt*2 dark_fungal_dirt*4 fungal_dirt*21 dark_fungal_dirt*2 fungal_dirt*3 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt fungal_dirt dark_fungal_dirt*59 fungal_dirt*20 moss*258
+cover: 473 moss*72 fungal_dirt*59 dark_fungal_dirt*4 fungal_dirt*3 dark_fungal_dirt*3 fungal_dirt*22 dark_fungal_dirt*4 fungal_dirt dark_fungal_dirt fungal_dirt*2 dark_fungal_dirt fungal_dirt dark_fungal_dirt*61 fungal_dirt*19 moss*259
+cover: 474 moss*74 fungal_dirt*64 dark_fungal_dirt*3 fungal_dirt*23 dark_fungal_dirt*9 fungal_dirt dark_fungal_dirt*59 fungal_dirt*18 moss*261
+cover: 475 moss*74 fungal_dirt*64 dark_fungal_dirt*3 fungal_dirt*23 dark_fungal_dirt*5 fungal_dirt*2 dark_fungal_dirt*62 fungal_dirt*15 moss*264
+cover: 476 moss*74 fungal_dirt*65 dark_fungal_dirt*2 fungal_dirt*24 dark_fungal_dirt*3 fungal_dirt dark_fungal_dirt*63 fungal_dirt*17 moss*263
+cover: 477 moss*74 fungal_dirt*67 dark_fungal_dirt fungal_dirt*23 dark_fungal_dirt*66 fungal_dirt*19 moss*262
+cover: 478 moss*74 fungal_dirt*91 dark_fungal_dirt*64 fungal_dirt*21 moss*262
+cover: 479 moss*74 fungal_dirt*91 dark_fungal_dirt*2 fungal_dirt dark_fungal_dirt*12 fungal_dirt dark_fungal_dirt*45 fungal_dirt*25 moss*261
+cover: 480 moss*74 fungal_dirt*91 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*11 fungal_dirt*2 dark_fungal_dirt*43 fungal_dirt*26 moss*261
+cover: 481 moss*74 fungal_dirt*91 dark_fungal_dirt*2 fungal_dirt*2 dark_fungal_dirt*55 fungal_dirt*28 moss*260
+cover: 482 moss*74 fungal_dirt*91 dark_fungal_dirt*2 fungal_dirt*4 dark_fungal_dirt*51 fungal_dirt*30 moss*260
+cover: 483 moss*75 fungal_dirt*91 dark_fungal_dirt fungal_dirt*6 dark_fungal_dirt*47 fungal_dirt*32 moss*260
+cover: 484 moss*75 fungal_dirt*99 dark_fungal_dirt*43 fungal_dirt*35 moss*260
+cover: 485 moss*75 fungal_dirt*101 dark_fungal_dirt*39 fungal_dirt*37 moss*260
+cover: 486 moss*75 fungal_dirt*16 moss fungal_dirt*87 dark_fungal_dirt*35 fungal_dirt*38 moss*260
+cover: 487 moss*76 fungal_dirt*109 dark_fungal_dirt*27 fungal_dirt*40 moss*260
+cover: 488 moss*76 fungal_dirt*16 moss fungal_dirt*93 dark_fungal_dirt*24 fungal_dirt*41 moss*261
+cover: 489 moss*75 fungal_dirt*18 moss fungal_dirt*93 dark_fungal_dirt*17 fungal_dirt*47 moss*261
+cover: 490 moss*75 fungal_dirt*114 dark_fungal_dirt*14 fungal_dirt*48 moss*261
+cover: 491 moss*75 fungal_dirt*116 dark_fungal_dirt*9 fungal_dirt*50 moss*262
+cover: 492 moss*75 fungal_dirt*174 moss*263
+cover: 493 moss*75 fungal_dirt*174 moss*263
+cover: 494 moss*76 fungal_dirt*172 moss*264
+cover: 495 moss*76 fungal_dirt*171 moss*265
+cover: 496 moss*76 fungal_dirt*169 moss*267
+cover: 497 moss*76 fungal_dirt*156 moss*2 fungal_dirt*9 moss*269
+cover: 498 moss*76 fungal_dirt*155 moss*281
+cover: 499 moss*76 fungal_dirt*153 moss*283
+cover: 500 moss*76 fungal_dirt*151 moss*285
+cover: 501 moss*76 fungal_dirt*149 moss*287
+cover: 502 moss*75 fungal_dirt*79 moss fungal_dirt*68 moss*289
+cover: 503 moss*75 fungal_dirt*80 moss fungal_dirt*63 moss*293
+cover: 504 moss*74 fungal_dirt*143 moss*295
+cover: 505 moss*74 fungal_dirt*144 moss*294
+cover: 506 moss*73 fungal_dirt*145 moss*294
+cover: 507 moss*73 fungal_dirt*145 moss*294
+cover: 508 moss*75 fungal_dirt*101 moss fungal_dirt*3 moss*2 fungal_dirt*36 moss*294
+cover: 509 moss*75 fungal_dirt*143 moss*294
+cover: 510 moss*75 fungal_dirt*144 moss*293
+cover: 511 moss*76 fungal_dirt*87 moss fungal_dirt*55 moss*293
 border: 0 inherit*169 natural*16 inherit*8 natural*17 inherit*58 natural*3 inherit*2 natural inherit*5 natural*3 inherit*3 natural*6 inherit*2 natural*7 inherit*6 natural*6 inherit*200
 border: 1 inherit*169 natural*11 inherit*2 natural inherit*9 natural*18 inherit*24 natural*7 inherit*7 natural*11 inherit*3 natural inherit*2 natural inherit*6 natural*2 inherit*7 natural*3 inherit*2 natural*5 inherit*2 natural*17 inherit natural*5 inherit*4 natural*3 inherit*3 natural*2 inherit*184
 border: 2 inherit*167 natural*43 inherit*21 natural*12 inherit*4 natural*4 inherit*3 natural*3 inherit natural*5 inherit*2 natural*2 inherit*2 natural*5 inherit*7 natural inherit*2 natural*3 inherit*2 natural*2 inherit*6 natural*5 inherit*2 natural*7 inherit*5 natural*2 inherit natural*2 inherit*2 natural*2 inherit natural inherit*185
@@ -1744,84 +1809,116 @@ border: 390 inherit*125 natural inherit*13 natural*2 inherit natural*5 inherit*3
 border: 391 inherit*138 natural*11 inherit*363
 border: 392 inherit*138 natural*8 inherit natural*2 inherit*363
 border: 393 inherit*139 natural*2 inherit*3 natural*4 inherit*364
-border: 407 inherit*127 natural*2 inherit natural inherit*381
-border: 408 inherit*125 natural*3 inherit natural*3 inherit*380
-border: 409 inherit*104 natural*4 inherit*8 natural*2 inherit*5 natural*4 inherit natural*4 inherit*380
-border: 410 inherit*104 natural*4 inherit*4 natural*2 inherit natural*4 inherit*4 natural inherit*2 natural*6 inherit*380
-border: 411 inherit*104 natural*16 inherit*3 natural*7 inherit*382
-border: 412 inherit*104 natural*7 inherit*2 natural*17 inherit*382
-border: 413 inherit*98 natural*2 inherit*3 natural*7 inherit natural*14 inherit natural*3 inherit*383
-border: 414 inherit*90 natural*4 inherit*3 natural*4 inherit*2 natural*7 inherit natural*2 inherit natural*4 inherit natural*7 inherit natural*3 inherit*6 natural*2 inherit*11 natural*2 inherit*361
-border: 415 inherit*89 natural*6 inherit natural*6 inherit natural*27 inherit*5 natural*4 inherit*4 natural*2 inherit*2 natural*6 inherit*359
-border: 416 inherit*89 natural*39 inherit*3 natural*8 inherit*3 natural*11 inherit*359
-border: 417 inherit*90 natural*13 inherit*2 natural*35 inherit*2 natural*12 inherit*358
-border: 418 inherit*89 natural*33 inherit natural*17 inherit*2 natural*13 inherit*357
-border: 419 inherit*88 natural*53 inherit natural*14 inherit*356
-border: 420 inherit*88 natural*5 inherit*2 natural*21 inherit natural*6 inherit natural*17 inherit natural*14 inherit*2 natural*6 inherit*348
-border: 421 inherit*88 natural*5 inherit*3 natural*18 inherit natural*26 inherit natural*24 inherit*346
-border: 422 inherit*89 natural*3 inherit*4 natural*16 inherit natural*27 inherit*2 natural*25 inherit*345
-border: 423 inherit*97 natural*41 inherit*3 natural*26 inherit*345
-border: 424 inherit*98 natural*40 inherit*2 natural*27 inherit*345
-border: 425 inherit*97 natural*42 inherit natural*28 inherit*344
-border: 426 inherit*96 natural*72 inherit*344
-border: 427 inherit*95 natural*15 inherit natural*4 inherit natural*52 inherit*344
-border: 428 inherit*95 natural*15 inherit natural*57 inherit*344
-border: 429 inherit*95 natural*40 inherit natural*32 inherit*344
-border: 430 inherit*95 natural*73 inherit*344
-border: 431 inherit*95 natural*15 inherit natural*57 inherit*344
-border: 432 inherit*95 natural*73 inherit*344
-border: 433 inherit*94 natural*74 inherit*344
-border: 434 inherit*93 natural*75 inherit*344
-border: 435 inherit*93 natural*75 inherit*344
-border: 436 inherit*93 natural*11 inherit natural*21 inherit natural*41 inherit*344
-border: 437 inherit*94 natural*11 inherit natural*27 inherit natural*33 inherit*345
-border: 438 inherit*94 natural*73 inherit*345
-border: 439 inherit*95 natural*72 inherit*345
-border: 440 inherit*95 natural*27 inherit natural*43 inherit*346
-border: 441 inherit*96 natural*28 inherit natural*41 inherit*346
-border: 442 inherit*96 natural*69 inherit*347
-border: 443 inherit*96 natural*69 inherit*347
-border: 444 inherit*96 natural*68 inherit*348
-border: 445 inherit*95 natural*68 inherit*349
-border: 446 inherit*95 natural*67 inherit*350
-border: 447 inherit*95 natural*66 inherit*351
-border: 448 inherit*96 natural*64 inherit*352
-border: 449 inherit*96 natural*63 inherit*353
-border: 450 inherit*96 natural*62 inherit*354
-border: 451 inherit*97 natural*59 inherit*356
-border: 452 inherit*97 natural*58 inherit*357
-border: 453 inherit*97 natural*57 inherit*358
-border: 454 inherit*97 natural*56 inherit*359
-border: 455 inherit*97 natural*54 inherit*361
-border: 456 inherit*97 natural*53 inherit*362
-border: 457 inherit*97 natural*53 inherit*362
-border: 458 inherit*97 natural*52 inherit*363
-border: 459 inherit*97 natural*52 inherit*363
-border: 460 inherit*97 natural*51 inherit*364
-border: 461 inherit*98 natural*50 inherit*364
-border: 462 inherit*98 natural*50 inherit*364
-border: 463 inherit*98 natural*51 inherit*363
-border: 464 inherit*99 natural*50 inherit*363
-border: 465 inherit*99 natural*51 inherit*362
-border: 466 inherit*100 natural*50 inherit*362
-border: 467 inherit*102 natural*49 inherit*361
-border: 468 inherit*103 natural*48 inherit*361
-border: 469 inherit*106 natural*46 inherit*360
-border: 470 inherit*110 natural*42 inherit*360
-border: 471 inherit*121 natural*32 inherit*359
-border: 472 inherit*122 natural*31 inherit*359
-border: 473 inherit*122 natural*32 inherit*358
-border: 474 inherit*122 natural*32 inherit*358
-border: 475 inherit*123 natural*31 inherit*358
-border: 476 inherit*123 natural*31 inherit*358
-border: 477 inherit*124 natural*29 inherit*359
-border: 478 inherit*126 natural*27 inherit*359
-border: 479 inherit*127 natural*25 inherit*360
-border: 480 inherit*129 natural*21 inherit*362
-border: 481 inherit*132 natural*17 inherit*363
-border: 482 inherit*133 natural*11 inherit*368
-border: 483 inherit*135 natural*9 inherit*368
-border: 484 inherit*138 natural*3 inherit*371
+border: 400 inherit*146 natural inherit*365
+border: 401 inherit*146 natural inherit*365
+border: 402 inherit*146 natural inherit*365
+border: 403 inherit*146 natural inherit*365
+border: 404 inherit*146 natural inherit*365
+border: 407 inherit*127 natural*2 inherit natural inherit*62 natural*8 inherit*9 natural*8 inherit*294
+border: 408 inherit*125 natural*3 inherit natural*3 inherit*58 natural*14 inherit*3 natural*13 inherit*292
+border: 409 inherit*104 natural*4 inherit*8 natural*2 inherit*5 natural*4 inherit natural*4 inherit*57 natural*16 inherit natural*16 inherit*290
+border: 410 inherit*104 natural*4 inherit*4 natural*2 inherit natural*4 inherit*4 natural inherit*2 natural*6 inherit*42 natural*5 inherit*9 natural*35 inherit*289
+border: 411 inherit*104 natural*16 inherit*3 natural*7 inherit*44 natural inherit*2 natural*2 inherit*8 natural*37 inherit*288
+border: 412 inherit*104 natural*7 inherit*2 natural*17 inherit*45 natural*9 inherit*2 natural*39 inherit*287
+border: 413 inherit*98 natural*2 inherit*3 natural*7 inherit natural*14 inherit natural*3 inherit*21 natural*2 inherit*21 natural*53 inherit*286
+border: 414 inherit*90 natural*4 inherit*3 natural*4 inherit*2 natural*7 inherit natural*2 inherit natural*4 inherit natural*7 inherit natural*3 inherit*6 natural*2 inherit*9 natural inherit natural*3 inherit*19 natural*55 inherit*286
+border: 415 inherit*89 natural*6 inherit natural*6 inherit natural*27 inherit*5 natural*4 inherit*4 natural*2 inherit natural*7 inherit*16 natural*57 inherit*286
+border: 416 inherit*89 natural*39 inherit*3 natural*8 inherit*3 natural*12 inherit*15 natural*58 inherit*285
+border: 417 inherit*90 natural*13 inherit*2 natural*35 inherit*2 natural*13 inherit*4 natural inherit natural*3 inherit natural inherit*2 natural*59 inherit*285
+border: 418 inherit*89 natural*33 inherit natural*17 inherit*2 natural*87 inherit*283
+border: 419 inherit*88 natural*53 inherit natural*90 inherit*280
+border: 420 inherit*88 natural*5 inherit*2 natural*21 inherit natural*6 inherit natural*17 inherit natural*14 inherit natural*7 inherit natural*69 inherit*278
+border: 421 inherit*88 natural*5 inherit*3 natural*18 inherit natural*26 inherit natural*93 inherit*277
+border: 422 inherit*89 natural*23 inherit natural*27 inherit*2 natural*94 inherit*276
+border: 423 inherit*92 natural*46 inherit*3 natural*96 inherit*275
+border: 424 inherit*91 natural*47 inherit*2 natural*98 inherit*274
+border: 425 inherit*91 natural*48 inherit natural*98 inherit*274
+border: 426 inherit*89 natural*150 inherit*273
+border: 427 inherit*88 natural*22 inherit natural*4 inherit natural*123 inherit*273
+border: 428 inherit*86 natural*24 inherit natural*128 inherit*273
+border: 429 inherit*85 natural*50 inherit natural*104 inherit*272
+border: 430 inherit*85 natural*155 inherit*272
+border: 431 inherit*84 natural*26 inherit natural*130 inherit*271
+border: 432 inherit*84 natural*158 inherit*270
+border: 433 inherit*84 natural*159 inherit*269
+border: 434 inherit*84 natural*159 inherit*269
+border: 435 inherit*83 natural*161 inherit*268
+border: 436 inherit*83 natural*21 inherit natural*21 inherit natural*118 inherit*267
+border: 437 inherit*84 natural*21 inherit natural*27 inherit natural*111 inherit*267
+border: 438 inherit*84 natural*162 inherit*266
+border: 439 inherit*84 natural*3 inherit natural*159 inherit*265
+border: 440 inherit*84 natural*3 inherit*2 natural*33 inherit natural*124 inherit*265
+border: 441 inherit*83 natural*5 inherit natural*35 inherit natural*123 inherit*264
+border: 442 inherit*82 natural*6 inherit natural*159 inherit*264
+border: 443 inherit*81 natural*167 inherit*264
+border: 444 inherit*80 natural*169 inherit*263
+border: 445 inherit*78 natural*171 inherit*263
+border: 446 inherit*77 natural*172 inherit*263
+border: 447 inherit*75 natural*174 inherit*263
+border: 448 inherit*75 natural*175 inherit*262
+border: 449 inherit*74 natural*178 inherit*260
+border: 450 inherit*73 natural*181 inherit*258
+border: 451 inherit*72 natural*183 inherit*257
+border: 452 inherit*71 natural*185 inherit*256
+border: 453 inherit*71 natural*186 inherit*255
+border: 454 inherit*71 natural*186 inherit*255
+border: 455 inherit*70 natural*188 inherit*254
+border: 456 inherit*70 natural*188 inherit*254
+border: 457 inherit*70 natural*189 inherit*253
+border: 458 inherit*70 natural*189 inherit*253
+border: 459 inherit*70 natural*189 inherit*253
+border: 460 inherit*70 natural*189 inherit*253
+border: 461 inherit*70 natural*189 inherit*253
+border: 462 inherit*71 natural*188 inherit*253
+border: 463 inherit*71 natural*188 inherit*253
+border: 464 inherit*71 natural*188 inherit*253
+border: 465 inherit*72 natural*187 inherit*253
+border: 466 inherit*72 natural*186 inherit*254
+border: 467 inherit*72 natural*186 inherit*254
+border: 468 inherit*72 natural*186 inherit*254
+border: 469 inherit*72 natural*185 inherit*255
+border: 470 inherit*72 natural*184 inherit*256
+border: 471 inherit*72 natural*183 inherit*257
+border: 472 inherit*72 natural*182 inherit*258
+border: 473 inherit*72 natural*181 inherit*259
+border: 474 inherit*74 natural*177 inherit*261
+border: 475 inherit*74 natural*174 inherit*264
+border: 476 inherit*74 natural*175 inherit*263
+border: 477 inherit*74 natural*176 inherit*262
+border: 478 inherit*74 natural*176 inherit*262
+border: 479 inherit*74 natural*177 inherit*261
+border: 480 inherit*74 natural*177 inherit*261
+border: 481 inherit*74 natural*178 inherit*260
+border: 482 inherit*74 natural*178 inherit*260
+border: 483 inherit*75 natural*177 inherit*260
+border: 484 inherit*75 natural*177 inherit*260
+border: 485 inherit*75 natural*177 inherit*260
+border: 486 inherit*75 natural*16 inherit natural*160 inherit*260
+border: 487 inherit*76 natural*176 inherit*260
+border: 488 inherit*76 natural*16 inherit natural*158 inherit*261
+border: 489 inherit*75 natural*18 inherit natural*157 inherit*261
+border: 490 inherit*75 natural*176 inherit*261
+border: 491 inherit*75 natural*175 inherit*262
+border: 492 inherit*75 natural*174 inherit*263
+border: 493 inherit*75 natural*174 inherit*263
+border: 494 inherit*76 natural*172 inherit*264
+border: 495 inherit*76 natural*171 inherit*265
+border: 496 inherit*76 natural*169 inherit*267
+border: 497 inherit*76 natural*156 inherit*2 natural*9 inherit*269
+border: 498 inherit*76 natural*155 inherit*281
+border: 499 inherit*76 natural*153 inherit*283
+border: 500 inherit*76 natural*151 inherit*285
+border: 501 inherit*76 natural*149 inherit*287
+border: 502 inherit*75 natural*79 inherit natural*68 inherit*289
+border: 503 inherit*75 natural*80 inherit natural*63 inherit*293
+border: 504 inherit*74 natural*143 inherit*295
+border: 505 inherit*74 natural*144 inherit*294
+border: 506 inherit*73 natural*145 inherit*294
+border: 507 inherit*73 natural*145 inherit*294
+border: 508 inherit*75 natural*101 inherit natural*3 inherit*2 natural*36 inherit*294
+border: 509 inherit*75 natural*143 inherit*294
+border: 510 inherit*75 natural*144 inherit*293
+border: 511 inherit*76 natural*87 inherit natural*55 inherit*293
 at: ramp 18.691135 11.642551 0 w=1.5 d=1
 at: ramp 17.390368 10.950972 0 w=1.5 d=1
 at: ramp 17.26702 11.999939 90 w=1.5 d=1
@@ -4131,7 +4228,7 @@ at: grass -59.053154 77.41883 359 0.9562546 lean=1.4141989 leanDir=270 seed=3285
 at: cattails -73.06198 76.61065 22 0.83204174 lean=0.30004376 leanDir=89 seed=2772331025
 at: cattails -72.734924 76.39886 238 1.0172689 lean=0.44786158 leanDir=78 seed=2813282546
 at: grass -72.41641 75.90315 359 0.9562546 lean=1.4141989 leanDir=270 seed=328501246
-at: pier -55.963646 77.169914 20.5 1 w=0.75 d=0.42999998 top=5.7799997 lean=29 leanDir=135 lift=-0.29999998 seed=40788656
+at: pier -55.816452 75.64557 305.5 1 w=0.75 d=0.42999998 top=5.7799997 lean=29 leanDir=135 lift=-0.74 seed=40788656
 at: small_rocks 37.49807 -18.157335 118 0.79018867 lean=1.4450624 leanDir=143 seed=838129883
 at: small_rocks 37.95717 -18.357199 354 0.73644125 lean=0.51689994 leanDir=147 seed=237525864
 at: small_rocks 36.13428 -17.539616 129 1.0616643 lean=1.0523934 leanDir=72 seed=1771562085
@@ -4304,16 +4401,16 @@ at: standing_torch -58.55016 76.15075 181 1 seed=1889515672
 at: standing_torch -73.75356 87.26956 101 1 seed=1481635124
 at: standing_torch -79.17648 76.01221 263 1 seed=890928737
 at: standing_torch -68.86397 73.71958 311 1 seed=4031630154
-at: mushroom_cluster -55.960938 90.31166 13.5 1.0957658 lean=3.8445678 leanDir=103 seed=1740054914
+at: mushroom_cluster -56.65584 89.980804 81 1.0957658 lean=3.8445678 leanDir=103 seed=1740054914
 at: mushroom_cluster -50.95625 86.67112 347 1.1498417 lean=0.20590961 leanDir=344 seed=1706538933
 at: mushroom_cluster -64.11194 92.04895 159 0.94234157 lean=9.844133 leanDir=13 seed=261553214
 at: mushroom_cluster -55.50996 81.2351 47 1.0762707 lean=2.5099823 leanDir=11 seed=1427408426
 at: mushroom_cluster -77.859085 80.03755 269 1.2476058 lean=9.138987 leanDir=343 seed=1672049947
 at: mushroom_cluster -79.61339 76.74556 74 0.8684423 lean=5.628698 leanDir=310 seed=3030914649
 at: mushroom_cluster -77.882774 76.433395 204 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=43 fungusCap.brightness=124
-at: mushroom_cluster -58.191425 90.8288 286.5 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
+at: mushroom_cluster -53.599552 100.88188 147 1.65 lean=13.5 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
 at: mushroom_cluster -66.64727 92.69759 286.5 0.94469476 lean=7.5329914 leanDir=149 seed=1605689498 fungusCap.hue=107 fungusCap.saturation=28 fungusCap.contrast=90 fungusCap.brightness=109
-at: mushroom_cluster -57.43505 90.52886 286.5 0.94469476 lean=7.5329914 leanDir=149 seed=1605689498 fungusCap.hue=107 fungusCap.saturation=28 fungusCap.contrast=90 fungusCap.brightness=109
+at: mushroom_cluster -57.7237 90.4138 249 0.94469476 lean=7.5329914 leanDir=149 seed=1605689498 fungusCap.hue=107 fungusCap.saturation=28 fungusCap.contrast=90 fungusCap.brightness=109
 at: mushroom_cluster -50.5968 90.04439 196.5 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
 at: puffballs -50.979015 90.78205 112 0.78999996 lean=1.5925257 leanDir=116 seed=1912382823 fungusCap.hue=102 fungusCap.saturation=59 fungusCap.brightness=103
 at: chest -50.33856 87.32564 336
@@ -4370,10 +4467,105 @@ at: mushroom_cluster -78.61823 88.87883 10 0.91205776 lean=0.5874266 leanDir=348
 at: mushroom_cluster -73.00402 87.644 242.5 0.91205776 lean=0.5874266 leanDir=348 seed=2405486134 fungusCap.saturation=48 fungusCap.brightness=97
 at: mushroom_cluster -66.52339 95.055374 10 0.91205776 lean=0.5874266 leanDir=348 seed=2405486134 fungusCap.saturation=48 fungusCap.brightness=97
 at: bellcap -69.38223 102.00476 276.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
-at: broadcap -71.79683 93.00977 299 1.78 lean=1.2619113 leanDir=23 seed=4051164161 fungusCap.hue=91 fungusCap.saturation=41
+at: broadcap -71.79683 93.00977 299 1.78 lean=1.2619113 leanDir=23 seed=4051164161 fungusCap.hue=91 fungusCap.saturation=41 fungusCap.brightness=119
 at: skeleton_warrior -76.583435 89.07442 248
-at: skeleton_warrior -46.812664 85.60928 317
+at: skeleton_warrior -47.507954 86.30896 317
 at: skeleton_warrior -67.61801 100.49432 46
+at: mushroom_cluster -72.850914 93.09307 188 1.0056567 lean=9.531418 leanDir=325 seed=914461533 fungusCap.brightness=123
+at: puffballs -55.432507 99.71779 154 0.73973227 lean=3.7872186 leanDir=256 seed=850691524
+at: puffballs -54.877098 90.44367 345 1.1791003 lean=3.7864838 leanDir=265 seed=1329320331
+at: puffballs -71.18661 93.69138 21 0.7970165 lean=0.13927498 leanDir=200 seed=3062422754 fungusCap.saturation=57 fungusCap.brightness=87
+at: puffballs -76.822975 94.49408 85 0.9468746 lean=6.8877883 leanDir=206 seed=876083651 fungusCap.saturation=57 fungusCap.brightness=87
+at: puffballs -69.900894 102.48213 338 1.1947975 lean=0.46938884 leanDir=305 seed=213500465 fungusCap.saturation=57 fungusCap.brightness=87
+at: puffballs -62.63945 99.38211 243 0.6987809 lean=2.5433455 leanDir=102 seed=3407033264
+at: puffballs -62.63945 99.79727 198 0.7400508 lean=8.109445 leanDir=65 seed=3117822446
+at: puffballs -63.811977 98.55173 159 0.97473073 lean=4.9094567 leanDir=280 seed=3235412687 fungusCap.saturation=57 fungusCap.brightness=87
+at: mushroom_cluster -63.359303 92.27772 211.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -65.09682 85.958534 211.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -58.19654 85.57507 211.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -56.034546 85.695206 159 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -79.516075 77.35632 211.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -70.72696 94.01566 211.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -77.302765 95.06672 166.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: ladder -32.00451 98.34228 180
+at: ladder -25.03886 92.745636 180
+at: ladder -34.388885 85.66278 180
+at: snag -45.253227 96.240585 233.5 1.4499999 lean=1.4753094 leanDir=191 seed=3103779500 wood.brightness=146
+at: snag -16.24931 99.37528 16 1.4499999 lean=1.4753094 leanDir=191 seed=3103779500 wood.brightness=146
+at: snag -22.561396 86.80071 151 1.4499999 lean=1.4753094 leanDir=191 seed=3103779500 wood.brightness=146
+at: bellcap -46.37307 97.31685 186.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
+at: bellcap -29.752573 85.22426 141.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
+at: bellcap -34.512955 94.004 36.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
+at: bellcap -42.518852 105.49445 36.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
+at: bellcap -15.010718 103.90774 36.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
+at: mushroom_cluster -44.791885 97.4705 8 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
+at: mushroom_cluster -42.886375 106.20092 323 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
+at: mushroom_cluster -33.368576 93.61622 53 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
+at: mushroom_cluster -16.079834 100.517944 8 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
+at: mushroom_cluster -37.95617 94.48204 196.5 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
+at: puffballs -37.288673 93.69002 112 0.78999996 lean=1.5925257 leanDir=116 seed=1912382823 fungusCap.hue=102 fungusCap.saturation=59 fungusCap.brightness=103
+at: mushroom_cluster -38.664577 95.050514 264 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -20.556828 87.322136 196.5 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
+at: puffballs -20.939041 88.0598 112 0.78999996 lean=1.5925257 leanDir=116 seed=1912382823 fungusCap.hue=102 fungusCap.saturation=59 fungusCap.brightness=103
+at: mushroom_cluster -21.233551 86.758354 264 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -17.307716 95.79072 189 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
+at: puffballs -16.563965 95.475914 164.5 0.78999996 lean=1.5925257 leanDir=116 seed=1912382823 fungusCap.hue=102 fungusCap.saturation=59 fungusCap.brightness=103
+at: mushroom_cluster -18.185232 95.14777 316.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: broadcap -30.123245 93.19188 321.5 1.78 lean=1.2619113 leanDir=23 seed=4051164161 fungusCap.hue=91 fungusCap.saturation=41 fungusCap.brightness=116
+at: broadcap -39.173115 89.440056 314 2.56 lean=1.2619113 leanDir=23 seed=4051164161 capShape=domed fungusCap.brightness=117
+at: broadcap -40.329193 91.872025 201.5 1.26 lean=1.2619113 leanDir=23 seed=4051164161 fungusCap.hue=91 fungusCap.saturation=41 fungusCap.brightness=121
+at: arch -42.119354 60.905922 298.5 1 w=1.7 d=0.46 top=5.0099998 missing=8 lean=13.5 leanDir=260 lift=-0.41 seed=4275467873
+at: cave -22.924324 96.798294 180 seed=1053150464
+at: snag -36.704147 99.864685 28 0.9088268 lean=4.6522155 leanDir=106 seed=1365136270
+at: mushroom_cluster -40.710285 100.85054 53 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
+at: broadcap -15.381314 90.85658 261.5 1.78 lean=1.2619113 leanDir=23 seed=4051164161 fungusCap.hue=91 fungusCap.saturation=41 fungusCap.brightness=115
+at: bellcap -17.405832 88.89171 102.5 1.6999999 lean=0.8063823 leanDir=256 seed=1196023026 fungusCap.brightness=116
+at: bellcap -47.9788 107.54473 132.5 1.6999999 lean=0.8063823 leanDir=256 seed=1196023026
+at: bellcap -21.211514 94.40705 245 1.6999999 lean=0.8063823 leanDir=256 seed=1196023026 fungusCap.hue=0 fungusCap.saturation=255 fungusCap.contrast=209 fungusCap.brightness=108
+at: bellcap -28.881083 109.36094 207.5 1.6999999 lean=0.8063823 leanDir=256 seed=1196023026 fungusCap.hue=0 fungusCap.saturation=255 fungusCap.contrast=209 fungusCap.brightness=115
+at: mushroom_cluster -27.708748 108.847244 135.5 1.1000489 lean=4.7343326 leanDir=166 seed=3225716812
+at: mushroom_cluster -36.22244 104.6692 264 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -35.936096 103.801575 196.5 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
+at: puffballs -35.045925 103.4124 112 0.78999996 lean=1.5925257 leanDir=116 seed=1912382823 fungusCap.hue=102 fungusCap.saturation=59 fungusCap.brightness=103
+at: mushroom_cluster -20.592815 95.02684 151.5 0.4982853 lean=0.7370598 leanDir=224 seed=511217682 fungusCap.saturation=51 fungusCap.brightness=111
+at: mushroom_cluster -18.637262 96.384384 84 1.2246945 lean=7.5329914 leanDir=149 seed=1605689476 fungusCap.hue=160 fungusCap.saturation=16 fungusCap.brightness=108
+at: puffballs -19.33958 95.47237 359.5 0.78999996 lean=1.5925257 leanDir=116 seed=1912382823 fungusCap.hue=102 fungusCap.saturation=59 fungusCap.brightness=103
+at: rope_bridge -45.230255 93.05639 315 w=6.5599804 d=1.6 seed=4030970454 ricketiness=45
+at: skeleton_warrior -29.9732 88.03172 347
+at: skeleton_warrior -28.663935 89.23842 66
+at: bloat -52.56702 104.245575 2
+at: bloat -76.08781 83.68346 55
+at: bloat -71.484764 99.732544 97
+at: bloat -42.487797 83.84629 57
+at: bloat -54.960587 89.272575 116
+at: bloat -27.650816 96.072205 78
+at: bloat -38.03079 105.96002 355
+at: cave -71.59445 101.758286 180 seed=2252537733
+at: cave -79.64603 108.59877 180 seed=2135998927
+at: puffballs -81.1257 109.23394 188 1.1947975 lean=0.46938884 leanDir=305 seed=213500465 fungusCap.saturation=57 fungusCap.brightness=87
+at: bellcap -80.62788 109.07611 261.5 0.73000026 lean=0.9390117 leanDir=268 seed=1454736180 capShape=pointed capWidth=wide stemShape=stout stemBend=bowed gillDepth=shallow fungusCap.hue=206
+at: mushroom_cluster -78.4345 109.23036 280 1.130421 lean=2.422283 leanDir=303 seed=2914678419
+at: mushroom_cluster -64.59973 90.97522 96 1.2368842 lean=2.4768667 leanDir=355 seed=110589521
+at: mushroom_cluster -58.097008 102.401886 235 0.95584387 lean=6.991905 leanDir=142 seed=2281936948
+at: mushroom_cluster -72.7314 101.747345 157 0.88618886 lean=1.9339615 leanDir=265 seed=3977197587
+at: mushroom_cluster -74.13932 100.95174 72 1.1490078 lean=3.6641579 leanDir=302 seed=3908588658 fungusCap.brightness=106
+at: ladder -73.22317 116.19473 180
+at: cracked_fragment -58.553993 116.03391 0
+at: cracked_fragment -80.85963 100.65651 0
+at: chest -88.645134 100.27227 35
+at: mimic 3.393527 31.577106 12.5 seed=1969289047
+at: tree 2.6131487 30.104694 162.5 0.9735465 lean=3.5150964 leanDir=44 seed=2769662706
+at: corruptor 28.532557 -95.23301 245
+at: corruptor -20.094095 -96.12627 316
+at: corruptor -8.909675 -71.537605 44
+at: mimic -30.97639 81.00275 337.5 seed=534486692
+at: sporeling -20.361067 83.35982 36
+at: sporeling -19.160667 82.18513 254
+at: sporeling -18.669596 83.261955 345
+at: sporeling -26.654068 95.53583 136
+at: sporeling -27.690777 96.02527 265
+at: sporeling -33.63019 103.153336 299
+at: sporeling -27.882828 107.24033 33
 area_title: Mirevein Coast
 area_border: {"title":"Murkwater Basin","path":[[-8.395708084106445e0,-1.28e2],[-4.863117980957031e1,-1.2793347930908203e2],[-4.902228546142578e1,-9.164683532714844e1],[-3.773033905029297e1,-7.090643310546875e1],[-1.1537137985229492e1,-5.032478332519531e1],[-1.3724675178527832e0,-6.055876159667969e1],[7.950395584106445e0,-6.0014739990234375e1],[8.753458023071289e0,-6.414041900634766e1],[1.2583982467651367e1,-6.430726623535156e1],[1.2241515159606934e1,-6.3362152099609375e1],[1.518193531036377e1,-6.330617904663086e1],[1.5099145889282227e1,-6.386043930053711e1],[1.741773223876953e1,-6.2401031494140625e1],[1.946835708618164e1,-6.185240173339844e1],[2.2579370498657227e1,-5.969563293457031e1],[2.2984956741333008e1,-5.664863967895508e1],[2.2427209854125977e1,-5.5304561614990234e1],[2.2165668487548828e1,-5.248842239379883e1],[2.070452117919922e1,-5.104344940185547e1],[2.044126319885254e1,-4.7017669677734375e1],[1.985291290283203e1,-4.6560943603515625e1],[1.983759307861328e1,-4.201978302001953e1],[2.4338777542114258e1,-4.060530471801758e1],[2.802654457092285e1,-3.811099624633789e1],[2.9177040100097656e1,-3.4568817138671875e1],[4.998278045654297e1,-3.243690490722656e1],[5.740727233886719e1,-4.883759307861328e1],[5.875930404663086e1,-6.768354034423828e1],[5.8e1,-9.5e1],[5.3e1,-1.14e2],[5.2e1,-1.28e2]],"side":"second"}
 trigger: {"id":1,"name":"Wake by the wreck","event":"new_game","location":"","enabled":true,"repeat":false,"priority":0,"hold_for_boulders":false,"conditions":[],"actions":[{"kind":"wake_hero","target":0,"seconds":1,"text":"","location":""}]}

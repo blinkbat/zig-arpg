@@ -48,6 +48,8 @@ pub fn framing(model: wardrobe.Model) Framing {
         .pib => .{ .target_y = 0.78, .height = 1.95, .width = 2.7 },
         .cracked_fragment => .{ .target_y = 0.55, .height = 1.8, .width = 2.1 },
         .chest => .{ .target_y = 0.42, .height = 1.5, .width = 1.9, .pitch = 0.32 },
+        .corruptor => .{ .target_y = 1.62, .height = 4.3, .width = 4.5, .pitch = 0.38 },
+        .mimic => .{ .target_y = 0.75, .height = 2.1, .width = 3.0, .pitch = 0.32 },
         .iron_gate => .{ .target_y = arena.Gate.iron_post_height / 2, .height = 5, .width = 3.6, .pitch = 0.19 },
         .fog_door => .{ .target_y = 1.4, .height = 3.8, .width = 4.5, .pitch = 0.21 },
         .crystal => .{ .target_y = 0.85 * crystal_model.size, .height = 2.1 * crystal_model.size, .width = 2.0 * crystal_model.size, .pitch = 0.27 },
@@ -76,6 +78,12 @@ pub fn framing(model: wardrobe.Model) Framing {
         .ruins => .{ .target_y = stone_art.preview_ruins[0].top / 2, .height = 4.8, .width = 8.8, .pitch = 0.27 },
         .brazier => .{ .target_y = 0.32, .height = 1.28, .width = 1.8, .pitch = 0.32 },
         .floor => .{ .target_y = 0, .height = 4.9, .width = 7.4, .pitch = 0.84 },
+        .stalagmite => .{ .target_y = 1.07, .height = 2.95, .width = 2, .pitch = 0.28 },
+        .rock_shelf => .{ .target_y = 0.47, .height = 1.85, .width = 2.7, .pitch = 0.38 },
+        .basalt_columns => .{ .target_y = 0.93, .height = 2.8, .width = 2.6, .pitch = 0.39 },
+        .crystal_growth => .{ .target_y = 0.46, .height = 1.45, .width = 1.75, .pitch = 0.33 },
+        .floor_crystals => .{ .target_y = 0.07, .height = 0.95, .width = 1.85, .pitch = 0.79 },
+        .wall_crystals => .{ .target_y = 0.95, .height = 1.3, .width = 1.85, .pitch = 0.18 },
         .rocks => .{ .target_y = 0.8, .height = 2.5, .width = 4.4, .pitch = 0.27 },
         .small_rocks => .{ .target_y = 0.1, .height = 0.8, .width = 1.4, .pitch = 0.42 },
         .stump => .{ .target_y = 0.38, .height = 1.3, .width = 1.7, .pitch = 0.32 },
@@ -502,6 +510,11 @@ pub const Viewer = struct {
                                 pose.larva.clock = time;
                             },
                             .sporeling => pose.sporeling.clock = time,
+                            .mimic => pose.mimic.clock = time,
+                            .corruptor => {
+                                pose.corruptor.preview(time);
+                                pose.corruptor.bulbs = wardrobe.Cuts.dyed(&.{}, .{}, .corruptor_bulbs, &looks);
+                            },
                             .skeleton_warrior => pose.skeleton_warrior.idle(time),
                             else => animated = false,
                         }

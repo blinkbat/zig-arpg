@@ -34,10 +34,10 @@ const tendril_rings = 7;
 pub const cruise_height: f32 = 1.35;
 pub const Outcome = enum { use_shared_ai, handled, burst };
 
-pub fn advance(f: *Foe, hero: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
+pub fn advance(f: *Foe, hero: V, hero_face: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) Outcome {
     switch (f.state) {
         .chase, .returning => {
-            if (ai.pursuitGoal(f, hero)) |goal| fly(f, goal, area, random, effects);
+            if (ai.pursuitGoal(f, hero)) |goal| fly(f, goal, hero_face, area, random, effects);
         },
         .windup => {
             f.timer -= tick;
@@ -48,30 +48,70 @@ pub fn advance(f: *Foe, hero: V, area: *arena.Arena, random: std.Random, effects
     return .handled;
 }
 
-fn fly(f: *Foe, goal: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) void {
+pub const Flyover = struct {
+    rear: V,
+    descending: bool = false,
+
+    const height = 2.4;
+    const step = 8 * tick;
+
+    fn plan(from: V, hero: V, face: V, area: *arena.Arena) ?Flyover {
+        if (calc.dotXZ(from.subtract(hero), face) < 0 or @abs(from.y - hero.y) > cruise_height) return null;
+        const rear = calc.offsetXZ(hero, face, -1);
+        if (area.floorClearance(rear) < arena.actor_radius or area.flightFloor(rear) > rear.y) return null;
+        if (!combat.clearTorso(hero, rear, area)) return null;
+        const high = hero.y + height;
+        if (!area.clearStrike(v(from.x, high, from.z), v(rear.x, high, rear.z))) return null;
+        return .{ .rear = rear };
+    }
+
+    fn advance(pass: *Flyover, f: *Foe, area: *arena.Arena) bool {
+        if (pass.descending) {
+            const floor = area.flightFloor(f.pos);
+            if (floor > pass.rear.y + combat.level_reach) return true;
+            f.pos.y = calc.approach(f.pos.y, @max(floor, pass.rear.y), step, step);
+            return combat.sameLevel(f.pos, pass.rear);
+        }
+        f.pos.y = calc.approach(f.pos.y, pass.rear.y + height, step, step);
+        if (ai.bodiesOverlap(f.pos, pass.rear)) return false;
+        const distance = calc.distXZ(f.pos, pass.rear);
+        f.face = calc.faceToward(f.pos, pass.rear, f.face);
+        const next = ai.displace(f.pos, f.face, @min(distance, step), true, area);
+        if (calc.distSquaredXZ(next, f.pos) == 0) return true;
+        f.pos = next;
+        pass.descending = distance <= step;
+        return false;
+    }
+};
+
+fn fly(f: *Foe, goal: V, hero_face: V, area: *arena.Arena, random: std.Random, effects: *fx.Effects) void {
     const distance = calc.distXZ(f.pos, goal);
     const t = f.tune();
     f.face = calc.faceToward(f.pos, goal, f.face);
     time.countDown(&f.flight_choice);
     if (f.state == .chase and distance < 3 and f.flight_choice == 0) {
-        f.flight_lift = if (f.flight_lift == 0 and random.float(f32) < 0.35) calc.between(random, 2.2, 3.7) else 0;
-        f.flight_choice = if (f.flight_lift > 0) 1.8 else 3;
+        if (random.float(f32) < 0.35) f.flyover = Flyover.plan(f.pos, goal, hero_face, area);
+        f.flight_choice = 3;
     }
-    const approach = calc.ease(distance, 1.5, 3.5);
-    const cruise = @max(f.home.y, goal.y) + cruise_height;
-    const desired = if (f.state == .returning) cruise else std.math.lerp(goal.y, cruise, approach) + f.flight_lift;
-    const next = calc.offsetXZ(f.pos, f.face, @min(distance, t.speed * tick));
-    const ahead = area.flightFloor(next);
-    const nose = calc.offsetXZ(f.pos, f.face, @min(distance, arena.actor_radius));
-    const altitude = @max(desired, ahead, area.rise(nose.x, nose.z));
-    f.pos.y = calc.approach(f.pos.y, altitude, 1.5 * tick, 2.4 * tick);
     const before = f.pos;
-    if (f.pos.y >= ahead and area.floorClearance(next) >= arena.actor_radius) {
-        f.pos.x = next.x;
-        f.pos.z = next.z;
+    if (f.flyover) |*pass| {
+        if (pass.advance(f, area)) f.flyover = null;
+    } else {
+        const approach = calc.ease(distance, 1.5, 3.5);
+        const cruise = @max(f.home.y, goal.y) + cruise_height;
+        const desired = if (f.state == .returning) cruise else std.math.lerp(goal.y, cruise, approach);
+        const next = calc.offsetXZ(f.pos, f.face, @min(distance, t.speed * tick));
+        const ahead = area.flightFloor(next);
+        const nose = calc.offsetXZ(f.pos, f.face, @min(distance, arena.actor_radius));
+        const altitude = @max(desired, ahead, area.rise(nose.x, nose.z));
+        f.pos.y = calc.approach(f.pos.y, altitude, 1.5 * tick, 2.4 * tick);
+        if (f.pos.y >= ahead and area.floorClearance(next) >= arena.actor_radius) {
+            f.pos.x = next.x;
+            f.pos.z = next.z;
+        }
     }
     f.stride += tick * t.cadence;
-    if (f.state == .chase and f.flight_lift == 0 and combat.sameLevel(f.pos, goal)) {
+    if (f.state == .chase and f.flyover == null and combat.sameLevel(f.pos, goal)) {
         if (ai.chooseBlow(f, goal, distance, area, random)) |i| f.windUp(i);
     }
     if (f.dripDue(calc.distXZ(before, f.pos))) {
@@ -86,6 +126,24 @@ pub fn rupture(f: *Foe, effects: *fx.Effects) void {
     effects.rupture(f.pos, burst_height, burst_radius, f.tune().fluid);
 }
 
+test "a bloat skips the flyover when already behind or when a gate blocks the landing" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    const face = v(0, 0, -1);
+    const gate = area.gates()[0];
+    for ([_]V{ v(0, 0, 0), v(gate.x + arena.pillar_x, 0, gate.z - 1) }, [_]f32{ -1, 1 }) |hero, side| {
+        var f = Foe.spawn(.bloat, calc.offsetXZ(hero, face, side));
+        f.state = .chase;
+        var effects = fx.Effects{};
+        var prng = std.Random.DefaultPrng.init(0);
+        for (0..time.ticksOf(1)) |_| {
+            _ = advance(&f, hero, face, area, prng.random(), &effects);
+            try std.testing.expect(f.flyover == null and f.pos.y <= cruise_height);
+            if (f.state == .windup) break;
+        } else return error.MissingWindup;
+    }
+}
+
 test "a bloat finishes its windup in place even after the hero escapes" {
     const area = try arena.testArena();
     defer area.destroy();
@@ -94,13 +152,14 @@ test "a bloat finishes its windup in place even after the hero escapes" {
     var f = Foe.spawn(.bloat, v(0, 0, -1));
     f.pos.y = 0;
     f.state = .chase;
-    try std.testing.expectEqual(Outcome.handled, advance(&f, v(0, 0, 0), area, prng.random(), &effects));
+    const face = v(0, 0, -1);
+    try std.testing.expectEqual(Outcome.handled, advance(&f, v(0, 0, 0), face, area, prng.random(), &effects));
     try std.testing.expectEqual(.windup, f.state);
     const at = f.pos;
     const away = v(0, 0, 8);
     f.timer = 2 * tick;
-    try std.testing.expectEqual(Outcome.handled, advance(&f, away, area, prng.random(), &effects));
-    try std.testing.expectEqual(Outcome.burst, advance(&f, away, area, prng.random(), &effects));
+    try std.testing.expectEqual(Outcome.handled, advance(&f, away, face, area, prng.random(), &effects));
+    try std.testing.expectEqual(Outcome.burst, advance(&f, away, face, area, prng.random(), &effects));
     try std.testing.expectEqual(at, f.pos);
     try std.testing.expect(f.hp > 0);
 }

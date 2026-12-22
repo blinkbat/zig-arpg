@@ -131,6 +131,14 @@ pub const Model = enum {
     sporeling,
     fire_imp,
     skeleton_warrior,
+    mimic,
+    stalagmite,
+    rock_shelf,
+    basalt_columns,
+    crystal_growth,
+    floor_crystals,
+    wall_crystals,
+    corruptor,
 
     pub fn fullName(m: Model) [:0]const u8 {
         return switch (m) {
@@ -153,6 +161,8 @@ pub const Model = enum {
             .sporeling => "Sporeling",
             .skeleton_warrior => "Skeleton Warrior",
             .fire_imp => "Fire Imp",
+            .mimic => "Mimic",
+            .corruptor => "Murkwater Corruptor",
             .golem => "Mud Golem",
             .spine_spitter => "Spine Spitter",
             .twinned_centipede => "Twinned Centipede",
@@ -169,6 +179,12 @@ pub const Model = enum {
             .ruins => "Ruins",
             .brazier => "Brazier",
             .floor => "Ground",
+            .stalagmite => "Stalagmite",
+            .rock_shelf => "Rock shelf",
+            .basalt_columns => "Basalt columns",
+            .crystal_growth => "Crystal growth",
+            .floor_crystals => "Floor crystals",
+            .wall_crystals => "Wall crystals",
             .rocks => "Rocks",
             .small_rocks => "Small rocks",
             .stump => "Stump",
@@ -219,8 +235,8 @@ pub const Model = enum {
     pub fn group(m: Model) Group {
         return switch (m) {
             .hero, .bird, .fish, .rat, .fireflies, .great_twinned_toad => .units,
-            .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .broadcap, .bellcap, .tablecap => .props,
-            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus => .decor,
+            .tree, .snag, .stump, .ruins, .brazier, .rocks, .shipwreck, .debris, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns => .props,
+            .grass, .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals => .decor,
             .floor, .cave, .ladder => .ground,
             .chest, .cracked_fragment, .crystal, .iron_gate, .fog_door, .crystalline_bud => .interactables,
             inline else => |model| if (comptime model.foeKind() != null) .units else @compileError("missing model group for " ++ @tagName(model)),
@@ -252,7 +268,7 @@ pub const Model = enum {
             .fish, .fireflies => &.{},
             .fog_door => &.{ .fog_mist, .fog_sealed },
             .cracked_fragment => &.{.pickup_glow},
-            .chest => &.{ .chest_wood, .chest_trim },
+            .chest, .mimic => &.{ .chest_wood, .chest_trim },
             .crystal => &.{ .rest_crystal, .rest_glow },
             .iron_gate => &.{.gate_iron},
             .cave => &.{ .cave_stone, .door_vines },
@@ -260,6 +276,7 @@ pub const Model = enum {
             .crystalline_bud => &.{ .bud_crystal, .bud_stem, .bud_motes },
             .bird => &.{.plumage},
             .rat => &.{.fur},
+            .corruptor => &.{ .corruptor_skin, .corruptor_bulbs },
             .bloat => &.{ .sac, .tendrils, .bloat_eye },
             .sporeling => &.{ .sporeling_cap, .sporeling_spots, .sporeling_gills, .sporeling_stem },
             .skeleton_warrior => &.{ .warrior_bone, .warrior_iron, .warrior_shield },
@@ -284,6 +301,12 @@ pub const Model = enum {
             .ruins => &.{.stone},
             .brazier => &.{.bowl},
             .floor => &floor_parts,
+            .stalagmite => &.{.calcite},
+            .rock_shelf => &.{.ledge_stone},
+            .basalt_columns => &.{.basalt},
+            .crystal_growth => &.{.prism},
+            .floor_crystals => &.{.floor_shard},
+            .wall_crystals => &.{.wall_shard},
             .rocks => &.{.rock},
             .small_rocks => &.{.pebble},
             .stump => &.{ .stump_bark, .heartwood },
@@ -448,6 +471,14 @@ pub const Part = enum {
     warrior_bone,
     warrior_iron,
     warrior_shield,
+    calcite,
+    ledge_stone,
+    basalt,
+    prism,
+    floor_shard,
+    wall_shard,
+    corruptor_skin,
+    corruptor_bulbs,
 
     pub fn savedPart(p: Part) Part {
         return switch (p) {
@@ -500,7 +531,8 @@ pub const Part = enum {
             .lantern_legs => "Legs",
             .lantern_claws => "Claws",
             .lantern_tail => "Tail",
-            .lantern_bulbs => "Bulbs",
+            .corruptor_skin => "Skin",
+            .corruptor_bulbs, .lantern_bulbs => "Bulbs",
             .lantern_hole => "Hole",
             .larva_shell => "Shell",
             .larva_head => "Head",
@@ -544,6 +576,10 @@ pub const Part = enum {
             .lichen => "Lichen",
             .fungal_dirt => "Fungal dirt",
             .dark_fungal_dirt => "Dark fungal dirt",
+            .calcite => "Calcite",
+            .ledge_stone => "Layers",
+            .basalt => "Basalt",
+            .prism, .floor_shard, .wall_shard => "Crystals",
             .rock => "Rock",
             .pebble => "Pebbles",
             .stump_bark => "Bark",
@@ -592,7 +628,7 @@ pub const Part = enum {
 
     pub fn colorOnly(p: Part) bool {
         return switch (p) {
-            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes => true,
+            .pickup_glow, .rest_crystal, .rest_glow, .bud_crystal, .bud_stem, .bud_motes, .lantern_eyes, .lantern_bulbs, .larva_eyes, .corruptor_bulbs => true,
             else => false,
         };
     }
@@ -642,6 +678,8 @@ pub const Part = enum {
             .lantern_claws => 0x6a777c,
             .lantern_tail => 0x5c6a71,
             .lantern_bulbs => 0x9dffd2,
+            .corruptor_skin => 0x554862,
+            .corruptor_bulbs => 0xe9f58c,
             .lantern_hole => 0x4b3c30,
             .larva_shell => 0x71838a,
             .larva_head => 0xb8b29a,
@@ -696,6 +734,10 @@ pub const Part = enum {
             .lichen => 0x889176,
             .fungal_dirt => 0x985961,
             .dark_fungal_dirt => 0x512e41,
+            .calcite => 0xb59d80,
+            .ledge_stone => 0x947966,
+            .basalt => 0x696479,
+            .prism, .floor_shard, .wall_shard => 0x69b7b0,
             .rock, .pebble => 0x8a867c,
             .stump_bark => 0x5b4434,
             .heartwood => 0xb49470,
@@ -754,7 +796,9 @@ pub const Part = enum {
         m.shininess = switch (p) {
             .sac, .snail_shell, .snail_spines => neutral,
             .sporeling_cap => 86,
+            .corruptor_skin => 148,
             .imp_horns => 56,
+            .prism, .floor_shard, .wall_shard => 123,
             .warrior_iron => 212,
             .toad_skin => 154,
             .toad_heads => 164,
@@ -782,7 +826,7 @@ pub const Part = enum {
             .hat => m.pattern = .ash,
             .coat => m.pattern = .peat,
             .cape => m.pattern = .moss,
-            .toad_skin, .toad_heads, .toad_warts => {
+            .corruptor_skin, .toad_skin, .toad_heads, .toad_warts => {
                 m.pattern = .mottled;
                 m.variance = 43;
             },
@@ -798,7 +842,11 @@ pub const Part = enum {
                 m.pattern = .ash;
                 m.variance = 32;
             },
-            .rock, .pebble => {
+            .prism, .floor_shard, .wall_shard => {
+                m.variance = 6;
+                m.smoothness = 87;
+            },
+            .calcite, .ledge_stone, .basalt, .rock, .pebble => {
                 m.pattern = .pebbles;
                 m.variance = 30;
             },
@@ -851,7 +899,7 @@ const part_models = blk: {
     for (std.enums.values(Model)) |model| {
         for (model.parts(), 0..) |part, slot| {
             if (assigned.contains(part)) {
-                if (model != .trunk_bridge and model != .snag_bridge) @compileError("editable part belongs to multiple models");
+                if (model != .trunk_bridge and model != .snag_bridge and model != .mimic) @compileError("editable part belongs to multiple models");
                 if (std.mem.indexOfScalar(Part, owners.get(part).parts(), part).? != slot)
                     @compileError("shared part must use its original fitting slot");
                 continue;
@@ -995,12 +1043,12 @@ pub const shader_material_data = blk: {
         dye.* = fmt("vec4({d},{d},{d},{s})", .{ c.red, c.green, c.blue, render_target.glslFloat(part.density()) });
         const uv: enum { paper, local, world } = switch (part_models.get(part)) {
             .fish, .fireflies => unreachable,
-            .cracked_fragment, .crystal, .crystalline_bud, .chest, .iron_gate, .fog_door, .cave => .local,
+            .cracked_fragment, .crystal, .crystalline_bud, .chest, .mimic, .iron_gate, .fog_door, .cave => .local,
             .rope_bridge, .wood_bridge => .local,
             .ladder => .world,
             .hero, .pib, .golem => .paper,
-            .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
-            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad => .world,
+            .corruptor, .skeleton_warrior, .bird, .rat, .bloat, .sporeling, .fire_imp, .slime, .regal_slime, .spine_spitter, .twinned_centipede, .mother_lantern, .larva => .local,
+            .tree, .snag, .grass, .ruins, .brazier, .floor, .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => .world,
             .trunk_bridge, .snag_bridge => unreachable,
         };
         const cover_slot: u32 = if (part.cover()) |painted| @as(u32, @intFromEnum(painted)) + 1 else 0;
@@ -1069,11 +1117,15 @@ pub const shader_material_data = blk: {
         array("int", "clothRows", fmt("{d}", .{rows.len}), &row_list);
 };
 
+const Jet = @import("fire_imp.zig").Jet;
 pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
     std.fmt.comptimePrint("const vec3 gradeLuma = vec3({d}, {d}, {d});\n", .{ grade_luma[0], grade_luma[1], grade_luma[2] }) ++
     render_target.glslChannels(Strata.Factors, "strata") ++ render_target.glslChannels(MaterialSettings, "material") ++
     render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl") ++
-    render_target.glslEnum(FlameMode, "flame") ++ @embedFile("flame.glsl");
+    render_target.glslEnum(FlameMode, "flame") ++
+    "const float jetStartRadius = " ++ render_target.glslFloat(Jet.radius(0)) ++
+    ", jetSpread = " ++ render_target.glslFloat(Jet.spread) ++ ";\n" ++
+    @embedFile("flame.glsl");
 
 pub const FlameMode = enum(u8) { coal, stream, orb, tongue, brazier };
 // Saturation pivots on Rec. 709 luminance.
@@ -1622,7 +1674,7 @@ pub const Fitting = struct {
 pub const Cut = struct { part: Part, tailor: Tailor };
 
 pub const uncut_alpha: u8 = std.math.maxInt(u8);
-pub const solid_parts = [_]Part{ .stone, .rock };
+pub const solid_parts = [_]Part{ .stone, .rock, .calcite, .ledge_stone, .basalt };
 
 fn uncutAlphaOf(part: Part) u8 {
     return uncut_alpha - @as(u8, @intCast(std.mem.indexOfScalar(Part, &solid_parts, part).?));

@@ -150,6 +150,7 @@ pub const Rig = struct {
         const block = if (m.reaction == .block) recoil else 0;
         const sweep = if (parrying) (2 * calc.ease(t, hero_action.parry_open, hero_action.parry_close) - calc.ease(t, 0, hero_action.parry_open)) * parry else 0;
         const hurt = g.staggerArc();
+        const trapped = g.squeezed();
         const fall = g.slump();
         const lateral = @abs(m.lateral) * m.moving;
         const sidestep = motion.Sidestep.init(m.speed);
@@ -187,10 +188,10 @@ pub const Rig = struct {
             .shield_pitch = std.math.lerp(ready_shield_pitch, 0.18, guard) + 0.27 * block - 0.62 * fall,
             .lamp = .{ .origin = undefined, .x = v(cx, sx, 0), .y = v(-sx * cz, cx * cz, -sz), .z = v(-sx * sz, cx * sz, cz) },
             .lantern = g.traveler.lantern,
-            .bend = .of(bend),
-            .lean = .of(-lean),
-            .twist = .of(twist),
-            .head = .of(head_pitch),
+            .bend = .of(bend + 0.36 * trapped.pressure),
+            .lean = .of(-lean + 0.085 * trapped.struggle),
+            .twist = .of(twist + 0.19 * trapped.struggle),
+            .head = .of(head_pitch - 0.26 * trapped.hold + 0.49 * trapped.pressure),
             .look = .of(look),
             .breath = m.breathLift(),
             .grip = undefined,
@@ -210,6 +211,10 @@ pub const Rig = struct {
             .nock_opacity = 0,
         };
         r.hold(stroke);
+        if (trapped.hold > 0) {
+            r.hand = r.hand.lerp(v(-0.43, 1.22 - 0.12 * trapped.struggle, 0.26), trapped.hold);
+            for (&r.folds[0]) |*fold| fold.* = fold.lerp(v(0, 0, 0.04), trapped.hold);
+        }
         if (right_shield and !r.left_attack) r.grip = rl.math.vector3Lerp(r.grip, melee.inHand(add(off_block, hand_offset), true), guard);
         if (climb.weight > 0) {
             const carry = melee.blend(stroke, melee.heroPose(v(0.38, 0.89 + 0.18 * climb.rungOffset(-1), 0.19), 1.52, 0.92, 0), climb.weight);
@@ -273,11 +278,16 @@ pub const Rig = struct {
                 const sole = sole_drop * @cos(pitch) + @max(heel_length * @sin(pitch), -toe_length * @sin(pitch));
                 const walk_height = @max(sole, r.point(ankle).y - g.pos.y);
                 const goal = g.pos.y + std.math.lerp(sole, walk_height, sagittal) + strafe.lift * lateral;
-                const plant = if (landing_roll) gait_blend else 1;
+                const plant = if (landing_roll) gait_blend else 1 - trapped.hold;
                 const dy = (goal - r.point(ankle).y) * plant;
                 leg.ankle.y += dy * c;
                 leg.ankle.z -= dy * s;
                 leg.ankle = rl.math.vector3Lerp(leg.ankle, v(side * 0.15, sole_drop + climb.rungOffset(side), 0.12), climb.weight);
+                if (trapped.hold > 0) {
+                    const kick = side * trapped.struggle;
+                    leg.ankle = leg.ankle.lerp(v(0.17 * side, 0.24 + 0.085 * kick, -0.13 + 0.22 * kick), trapped.hold);
+                    leg.pitch -= 0.36 * trapped.hold;
+                }
                 leg.pitch *= 1 - climb.weight;
                 leg.reach(leg.ankle, v(0, 0, 1));
             }

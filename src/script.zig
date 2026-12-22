@@ -38,8 +38,14 @@ pub fn List(comptime T: type, comptime capacity: usize) type {
         }
 
         pub fn jsonParse(gpa: std.mem.Allocator, scanner: anytype, options: std.json.ParseOptions) !Self {
-            const data = try std.json.innerParse(Wire, gpa, scanner, options);
-            return fromSlice(data);
+            var list = Self{};
+            if (T == u8 and try scanner.peekNextTokenType() == .string) {
+                list = try fromSlice(try std.json.innerParse(Wire, gpa, scanner, options));
+            } else {
+                list.values.len = @intCast(try @import("saved_slots.zig").readArray(T, &list.values.buffer, gpa, scanner, options));
+            }
+            if (T == u8 and !@import("calc.zig").validText(list.items())) return error.UnexpectedToken;
+            return list;
         }
     };
 }
@@ -73,6 +79,22 @@ pub const Choice = struct {
     set_flag: Id = 0,
 };
 pub const Choices = List(Choice, 4);
+
+test "dialogue choices stop at the list limit before decoding extra records" {
+    try std.testing.expectError(error.LengthMismatch, std.json.parseFromSlice(Choices, std.testing.allocator, "[{},{},{},{},false]", .{}));
+}
+
+test "script text rejects embedded nulls and invalid UTF-8 in byte arrays" {
+    const world = @import("world.zig");
+    try std.testing.expectError(error.InvalidScript, world.parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"choices":[{"text":"\u0000Accept"}]}
+    ));
+    try std.testing.expectError(error.InvalidScript, world.parse(
+        \\version: 9
+        \\dialog_line: {"id":1,"text":[255]}
+    ));
+}
 
 pub const Line = struct {
     id: Id = 0,

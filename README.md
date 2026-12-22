@@ -6,11 +6,11 @@ Proprietary. All rights reserved. See the [game license](LICENSE) and [third-par
 
 ## Play
 
-Run `.\run.cmd` to build and play. For a standalone copy, run `.\build.cmd install -Doptimize=ReleaseFast` and open `zig-out/bin/wanderer.exe`. The wrapper looks for Zig in the sibling `.zigtoolchain` directory, then on PATH.
+On Windows, use Zig 0.14.1. The scripts look for `..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe` first, then `zig.exe` on PATH. Run `.\run.cmd` to build and play. For a standalone copy, run `.\build.cmd install -Doptimize=ReleaseFast` and open `zig-out/bin/wanderer.exe`.
 
-Playtesters can download a [matching archive](docs/VERIFY.md#playtest-builds) from **Actions → Check → Artifacts** after a merge to `main`. Build all three with `.\playtest.cmd`.
+Playtesters can download a [matching archive](docs/VERIFY.md#playtest-builds) from **Actions → Check → Artifacts** after a merge to `main`. Use `.\playtest.cmd windows` for a Windows archive. See [local packaging](docs/VERIFY.md#local-packaging) for all three platforms and the Linux dependencies.
 
-Choose **New Game**, pick a slot and press a button to wake beside the shipwreck. You start with a lantern and life and mana flasks. Look for a sword in the nearby cave. Rest at a crystal to save. **Your first rest overwrites the chosen slot.** Use **Continue** to return there. [Character systems and saves](docs/SYSTEMS.md)
+Choose **New Game**, pick a slot and press a button to wake beside the shipwreck. You start with a lantern and life and mana flasks. Look for a sword in the nearby cave and equip it in **Tome → Equipment**. Rest at a crystal to save. **If you choose an occupied slot, your first successful save replaces it.** Use **Continue** to return there. [Character systems and saves](docs/SYSTEMS.md)
 
 ### Controls
 
@@ -35,6 +35,8 @@ Choose **New Game**, pick a slot and press a button to wake beside the shipwreck
 | Tome | F2 | Start |
 | Next Tome page | Tab | RB / R1 |
 | Choose slot / Confirm item | Enter / Left click | A |
+| Choose a dialogue response | Up / Down then Enter or E, click a response, or press 1–4 | Left stick or D-pad up / down, then A or Y |
+| Scroll dialogue | Wheel over the dialogue, Page Up / Page Down or Left / Right | Left stick or D-pad left / right |
 | Back / Cancel | Esc / Backspace | B |
 | View controls | F1 | Select, then Controls |
 | Toggle fullscreen | Alt+Enter | |
@@ -51,9 +53,9 @@ Movement sets your facing unless you aim or lock on. Lock-on holds briefly if yo
 
 The first time you find a bow or buckler, a tip shows how to use it and where to equip it. Quick and charged shots each use one arrow. Hold the heavy action to charge a bow shot or spell, then release to fire. Use the left-hand action for an off-hand wand. [Weapons, attributes and spells](docs/SYSTEMS.md)
 
-Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop raised ladders from above with **Interact**. Deep water blocks walking. You can wade through shallows, where murkwater builds poison. Remembered terrain stays dim and unexplored ground fades to black.
+Walk up ramps, drop from ledges or **Interact** with a ladder and hold up or down to climb. Drop raised ladders from above with **Interact**. Deep water and deep lava block walking. You can wade through shallows, where murkwater builds poison and lava drains health while filling the burn meter. Remembered terrain stays dim and unexplored ground fades to black.
 
-Use **Interact** twice at a chest to open it and collect its contents. Use it to pick up ground loot, enter caves and rest at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with a weapon equipped. You can inspect a vine-covered door before cutting the vines from the front with any melee weapon.
+Stand at the latch and use **Interact** to open a chest. Once the lid is up, use **Interact** again to take the contents. The same action picks up ground loot, enters caves and lets you rest at crystals. At the marked bank, strike a bridge trunk in melee or **Interact** with a melee weapon, bow, wand or staff equipped. You can inspect a vine-covered door before cutting the vines from the front with any melee weapon.
 
 Use **Interact** at the Crystalline Bud where you died to recover your Fragments. A second death before recovery destroys the previous bud.
 
@@ -64,14 +66,16 @@ Use **Interact** at the Crystalline Bud where you died to recover your Fragments
 
 | Foe | What to watch for |
 | --- | --- |
-| Pib | Sleeps at night until you come close or hit it. A raised sword signals a slam. A missed charge can cause a trip and posture loss. |
+| Pib | Sleeps at night until you come close or hit it. It raises its knife before a chop. Tripping after a missed charge builds stun. |
 | Mold Slime | Swells before lunging. Can poison or split. |
 | Regal Slime | Scrunches beneath its glowing crown before healing itself and nearby slimes. |
-| Caustic Bloat | Rises beyond sword reach. Its lingering gas deals damage and builds up poison. |
+| Caustic Bloat | Rises beyond sword reach to dart behind you. Its lingering gas deals damage and builds up poison. |
 | Sporeling | Headbutts up close and crouches before a long leap. Sometimes it trips. Its blue spores build confusion, reversing movement in both directions. |
+| Mimic | Sometimes peeks from under the lid. Open the chest and it hops after you, slaps with alternating tentacles, bites and grabs. When it loses interest, it folds back into a chest where it stopped. |
 | Fire Imp | Slashes three times and can leap back. Lifts its orb to breathe fire or draws it back to throw a bouncing fireball. Both build burning. |
 | Skeleton Warrior | Swings twice in quick succession. His shield can block or shove. Once it breaks, watch for a two-handed leaping chop. |
 | Mud Golem | Give its sweep room and watch for a dash followed by a punch. Dodge the leaping slam, which breaks guard and parry. |
+| Murkwater Corruptor | Its bulbs swell and brighten before a ring of gas rolls out. The ring hurts and builds up poison. |
 | Spine Spitter | Sleeps inside its shell at night. Gapes before firing a spine and leaves a mucus trail. |
 | Twinned Centipede | Watch for raised, open pincers before a bite and a crouch before a charge. Bites can cause bleeding. A dust ring signals where it will erupt. |
 | [Amphis, Great Twinned Toad](docs/GREAT_TWINNED_TOAD.md) | Stays calm until struck. He lashes with both tongues, slaps and throws his weight around. At half health he can leap twice and spit a stream of flies. |
@@ -84,7 +88,7 @@ Use **Interact** at the Crystalline Bud where you died to recover your Fragments
 
 **Debug** in the title and game menus has coordinates, frame timing, the frame watch, the clock and retro filters. Open **Retro Filters** for presets and sliders. Hold Shift or LB for larger steps.
 
-During play, open **Warp to crystal**. Pan with WASD, arrows, mouse drag or left stick. Zoom with the wheel or right stick. Tab or RB cycles maps with crystals. Click a crystal or center it and press Enter or A to arrive facing it.
+During play, open **Game menu → Debug → Warp to crystal**. Pan with WASD, arrows, mouse drag or left stick. Zoom with the wheel or right stick. Tab or RB cycles between the current map and other non-test maps with crystals. Click a crystal or center it and press Enter or A to arrive facing it.
 
 For bug reports, point at a landmark with **Coordinates** enabled to read its map, placement kind and record number, X/Z, elevation and seed. [Frame timing and captures](docs/VERIFY.md#game-captures-and-timing)
 
@@ -105,7 +109,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | Re-roll or delete | R or Delete |
 | Undo or redo | Ctrl+Z or Ctrl+Y. Ctrl+Shift+Z also redoes. |
 | Save | Ctrl+S. Use **Save As** for a new file. |
-| Browse **Open map** or a destination list | Type the start of a name, use the wheel, press Up / Down or jump with Home / End. Enter chooses the row and Esc backs out. On a controller, use the left stick, A and B. |
+| Browse **Open map** or a destination list | In **Open map**, choose `test/` for test maps. Type the start of a name, use the wheel, press Up / Down or jump with Home / End. Enter chooses the row and Esc backs out. On a controller, use the left stick, A and B. |
 | Choose a **Script** value | Click a chevron field. Type part of a name where **Filter** appears. Use Up / Down and Enter or the left stick and A. Esc or B cancels. |
 | Edit **Script** text | Click a pencil field. Enter applies a single line. In dialogue text, Enter adds a line and Ctrl+Enter applies. |
 | Playtest | F5 or sidebar **Play from here** starts at the camera target. The ground menu starts at the clicked point. Esc returns to the editor. |
@@ -117,8 +121,10 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | --- | --- |
 | [Favorites](docs/MAP_EDITOR.md#favorites) | Right-click an object to **Add to Favorites**. Right-click its row to rename or remove it. Placed copies survive removal. |
 | [Terrain](docs/MAP_EDITOR.md#editor-interaction) and [ponds](docs/WATER.md#editing) | In **Ground**, choose **Sculpt height** or **Paint terrain**. Shift restores level ground or moss. **Eraser** clears textures, borders, shallows and scenery. Use **Stroke border**, **Preview & edit tile** and **Floor dimensions** for edges, materials and size. |
-| [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in ponds and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
+| [Placement](docs/MAP_EDITOR.md#placement) | Place **Fish** in clear water or murkwater and mount a **Wall torch** on a wall or pier. Use **Fell from this end** for trunk bridges. |
+| [Cave formations](docs/MAP_EDITOR.md#cave-formations) | Find stalagmites, rock shelves and basalt columns in **Props** and crystals in **Decor**. Use **Ground** for lava pools and shallows. |
 | [Plank bridges](docs/MAP_EDITOR.md#plank-bridges) | In **Props**, choose **Rope bridge** or **Wood bridge**. Set **Yaw**, **Length** and **Width** in **Object**. **Ricketiness** controls plank spacing and sway. |
+| [Foe behavior](docs/MAP_EDITOR.md#foe-ai) | Place a foe from **Units**. Where available, use **Object → AI** to set how it waits. Choose **Fight** to face it in a practice arena. |
 | [Spawn times](docs/MAP_EDITOR.md#spawn-times) | **Units → Fireflies** places a group. **Object → Spawn time** also applies to foes, birds, rats and fish. |
 | [Ladders, gates and loot](docs/MAP_EDITOR.md#other-props-and-fixtures) | **Raise ladder** or **Lower ladder** in **Object**. Right-click an **Iron gate**, **Pickup** or **Chest** to set the opening side or contents. |
 | [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern. |
@@ -135,6 +141,7 @@ Start with the [contributor instructions](AGENTS.md) and [build and verification
 | Working on | Guides |
 | --- | --- |
 | Player experience | [Feeling and discovery](docs/DISCOVERY.md) · [Character systems](docs/SYSTEMS.md) · [UI wording](docs/UI_COPY.md) |
+| Equipment and controls | [Interaction and regression checks](docs/UI_REVIEW.md) · [Panel previews](docs/VERIFY.md#panel-previews) |
 | World building | [Map editor and file format](docs/MAP_EDITOR.md) · [Water](docs/WATER.md) |
 | Creatures | [Model, rig and animation review](docs/CREATURES.md) · [Adding a foe](docs/FOES.md) · [Boss design](docs/BOSSES.md) |
 | Amphis, Great Twinned Toad | [Encounter and model](docs/GREAT_TWINNED_TOAD.md) · [Leap study](docs/TOAD_MOTION.md) · [What makes the fight work](docs/BOSSES.md#what-the-toad-teaches) |

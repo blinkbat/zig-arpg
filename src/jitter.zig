@@ -35,7 +35,7 @@ fn leanLimit(kind: Kind) f32 {
         .grass => 12,
         .arch, .pier, .wall => 2,
         .brazier => 3,
-        .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap, .great_twinned_toad => 3,
+        .boulder, .rock, .stump, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth => 3,
         .shipwreck => 2,
         .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => 3,
         .small_rocks => 6,
@@ -50,6 +50,7 @@ fn scaleRange(kind: Kind) Range {
         .snag => .{ .lo = 0.85, .hi = 1.20 },
         .grass => .{ .lo = 0.80, .hi = 1.25 },
         .brazier => .{ .lo = 0.95, .hi = 1.05 },
+        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => .{ .lo = 0.8, .hi = 1.16 },
         .boulder, .rock, .small_rocks => .{ .lo = 0.7, .hi = 1.3 },
         .stump => .{ .lo = 0.8, .hi = 1.2 },
         .tall_grass, .cattails, .flowers => .{ .lo = 0.8, .hi = 1.25 },
@@ -204,13 +205,6 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
         },
         .grass => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = tuft_radius * p.scale } }),
         .great_twinned_toad => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = foe_model.tuning(.great_twinned_toad).girth * p.scale } }),
-        .boulder, .rock, .stump, .crate, .barrel, .broadcap, .bellcap, .tablecap => if (scenery.block(p)) |box| f.add(.{ .box = box }),
-        .shipwreck => {
-            const prop = arena.propOf(p);
-            f.add(.{ .box = prop.box });
-            for (prop.bow.?) |box| f.add(.{ .box = box });
-        },
-        .small_rocks, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.extents(p.kind).reach * p.scale } }),
         .brazier, .standing_torch, .wall_torch => {
             const bowl = arena.brazierOf(p);
             f.add(.{ .circle = .{ .x = bowl.contact.x, .z = bowl.contact.z, .r = bowl.radius } });
@@ -235,9 +229,14 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
             if (gate.panel()) |panel| f.add(.{ .box = panel });
         },
         // Landforms support placements. Fish ignore submerged objects.
-        .fish, .fireflies, .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge, .location => {},
-        .plank, .floating_plank, .floating_crate, .floating_barrel => {},
-        inline else => |k| if (comptime k.landform()) {} else if (comptime k.cliff()) {
+        .fish, .fireflies, .location => {},
+        inline else => |k| if (comptime k.prop()) {
+            const prop = arena.propOf(p);
+            f.add(.{ .box = prop.box });
+            if (prop.bow) |bow| for (bow) |box| f.add(.{ .box = box });
+        } else if (comptime k.decor()) {
+            if (!k.debris()) f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = scenery.extents(k).reach * p.scale } });
+        } else if (comptime k.landform() or k.bridge()) {} else if (comptime k.cliff()) {
             const edge = terrain.cliffCells(p, floor.hx, floor.hz) orelse return f;
             const x, const z = edge.pointAt(p.x, p.z);
             f.add(.{ .box = .{
@@ -254,6 +253,27 @@ pub fn footprint(p: Placement, floor: world.Floor) Footprint {
             @compileError("no placement footprint for " ++ @tagName(k)),
     }
     return f;
+}
+
+test "scenery footprints retain solid boxes, bow sections and decorative reach" {
+    for (std.enums.values(Kind)) |kind| {
+        if (!kind.scenery() and !kind.bridge()) continue;
+        const p = Placement{ .kind = kind, .x = 2, .z = -1, .yaw = 30, .scale = 1.1 };
+        const foot = footprint(p, world.largest_floor);
+        if (scenery.block(p)) |box| {
+            try std.testing.expectEqual(box, foot.shapes[0].box);
+            if (kind == .shipwreck) {
+                const bow = @import("wreck.zig").bowBlocks(p);
+                try std.testing.expectEqual(1 + bow.len, foot.len);
+                for (bow, foot.slice()[1..]) |part, shape| try std.testing.expectEqual(part, shape.box);
+            } else try std.testing.expectEqual(1, foot.len);
+        } else if (kind == .plank or kind.floating() or kind.bridge()) {
+            try std.testing.expectEqual(0, foot.len);
+        } else {
+            try std.testing.expectEqual(1, foot.len);
+            try std.testing.expectEqual(scenery.extents(kind).reach * p.scale, foot.shapes[0].circle.r);
+        }
+    }
 }
 
 test "cave yaw snaps its overlap check to the same cliff edge as its site" {
@@ -473,7 +493,7 @@ pub const Standing = struct {
     }
 };
 
-test "a ghost's jitter stays inside its kind's bounds and the map's load limits, and unscaled foes only turn" {
+test "a ghost's jitter stays inside its kind's bounds and the map's load limits" {
     var prng = std.Random.DefaultPrng.init(5);
     for (std.enums.values(Kind)) |kind| {
         const b = bounds(kind);
@@ -483,7 +503,8 @@ test "a ghost's jitter stays inside its kind's bounds and the map's load limits,
             try std.testing.expect(p.lean >= b.lean.lo and p.lean <= b.lean.hi);
             try std.testing.expect(p.scale >= b.scale.lo and p.scale <= b.scale.hi);
             try std.testing.expect(p.lean_dir >= 0 and p.lean_dir <= 360);
-            if (kind.foe() and !kind.scaled()) try std.testing.expect(p.lean == 0 and p.scale == 1 and p.seed == 0);
+            if (kind.foe() and !kind.scaled()) try std.testing.expect(p.lean == 0 and p.scale == 1);
+            if (!kind.seeded()) try std.testing.expect(p.seed == 0);
             try std.testing.expect(world.accepted(p));
         }
         for ([_]f32{ b.scale.lo, b.scale.hi }) |scale| {

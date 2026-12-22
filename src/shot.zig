@@ -65,6 +65,7 @@ const boss_half_faded = @import("foe.zig").boss_hold + 0.5 * @import("foe.zig").
 pub fn checkRender(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     try step(shot_check.checkGroundUpload, .{ renderer, area });
     try step(checkReflection, .{ renderer, area, .murkwater, .pond });
+    try step(shot_check.checkLavaTargets, .{ renderer, area });
     try step(shot_check.checkExploration, .{ renderer, area });
     try step(shot_check.checkCoverVeil, .{ renderer, area });
     try step(shot_check.checkLensEffects, .{});
@@ -84,6 +85,8 @@ pub fn runUI(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     try capture_image.prepare();
+    try step(captureLavaCave, .{ renderer, looks, area });
+    try step(captureCorruptor, .{ renderer, looks, area });
     try step(captureSporelings, .{ renderer, font, looks, area });
     try step(captureFireImp, .{ renderer, font, looks, area });
     try step(captureSleepingFoes, .{ renderer, font, looks, area });
@@ -139,6 +142,7 @@ pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: 
     try step(captureMenuMotion, .{ renderer, font, looks, area });
     try step(captureFragmentGrove, .{ renderer, font, looks, area });
     try step(captureChests, .{ renderer, viewer, font, looks, area });
+    try step(captureMimics, .{ renderer, looks, area });
     try step(captureHighBloat, .{ renderer, font, play, area });
     try step(captureTreePreview, .{ renderer, looks, area });
     try step(captureBrazier, .{ renderer, looks, area });
@@ -350,7 +354,7 @@ fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     g.face = calc.dirXZ(g.pos, toad.pos);
     const heavy = hero_action.heavy_strike;
     g.current = .{ .action = .heavy, .duration = heavy.time, .timer = heavy.time * (1 - heavy.contact) };
-    g.landWeaponHit(slot, heavy.hit, heavy.damage, toad.ownBody(), g.face, .heavy_hit, area);
+    g.landWeaponHit(slot, heavy.hit, @floatFromInt(heavy.damage), toad.ownBody(), g.face, .heavy_hit, area);
     var impact = capture_image.Sheet.init(4, 2, 440, 440);
     defer impact.deinit();
     const close = lookFrom(sim.v(3, 8, 13), sim.v(0.85, 1.2, 0), 7);
@@ -392,7 +396,7 @@ fn captureBosses(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area
         } else {
             try capture(renderer, font, &g, vision.noon, play, "amphis-hud.png", area);
             const heavy = hero_action.heavy_strike;
-            g.landWeaponHit(0, heavy.hit, heavy.damage, boss.ownBody(), g.face, .heavy_hit, area);
+            g.landWeaponHit(0, heavy.hit, @floatFromInt(heavy.damage), boss.ownBody(), g.face, .heavy_hit, area);
             for (0..sim.ticksOf(0.19)) |_| g.fx.update(sim.tick, area);
             boss.flash = 0;
             try capture(renderer, font, &g, vision.noon, play, "amphis-impact.png", area);
@@ -987,7 +991,7 @@ fn captureLanternFight(renderer: *lighting.Renderer, font: rl.Font, looks: Looks
     inline for (lantern_shots) |shot| {
         try playLantern(&g, shot.beat, shot.at, area);
         LanternSheet.resetSight(&g, area);
-        g.foes[0].hp -= 60;
+        g.foes[0].hp -= 300;
         g.foes[0].stun = 0.4 * g.foes[0].stunThreshold();
         try capture(renderer, font, &g, vision.midnight, play, shot.name, area);
     }
@@ -1076,6 +1080,18 @@ fn captureBoulderFractures(renderer: *lighting.Renderer, looks: Looks, area: *ar
     try saveScene(renderer, &g, close, looks, area, "boulder-fractures-hit.png");
 }
 
+fn captureLavaCave(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = try world.loadBundled(world.lava_fixture);
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "lava-cave.png");
+    g.pos = sim.v(-0.45, 0, 4.5);
+    const target = sim.v(0, 0.55, -1.6);
+    try saveScene(renderer, &g, lookFrom(target.add(sim.v(-1.1, 5.2, 7.8)), target, 5.3), looks, area, "lava-cave-close.png");
+}
+
 fn captureRockShapes(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
     var map = world.World{};
     defer map.deinit();
@@ -1156,6 +1172,32 @@ fn captureFireImp(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, are
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "fire-imp-breath.png");
     afflict(&g.traveler.ailments.burning, ailments.burning, 0.85);
     try capture(renderer, font, &g, vision.noon, playing(looks), "fire-imp-burning.png", area);
+}
+
+fn captureCorruptor(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    var map = try world.loadBundled(world.fixtureName("corruptor"));
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.placeFoes(area.spawns(), area);
+    g.weather = .clearSkies(shot_scene.weather_seed);
+    const foe = &g.foes[0];
+    const focus = sim.v(0, 1.54, 0);
+    const close = lookFrom(focus.add(sim.v(-1.1, 2.4, 7.8)), focus, 4.65);
+    g.pos = sim.v(1.4, 0, 2.92);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-play.png");
+    try saveScene(renderer, &g, close, looks, area, "corruptor-close.png");
+    for (0..sim.ticksOf(@import("corruptor.zig").pulse.tell)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-pulse.png");
+    const night = try shot_scene.captureSceneAt(renderer, &g, cameraFor(&g), vision.midnight, looks, area);
+    defer rl.unloadImage(night);
+    try capture_image.saveImage(night, "corruptor-night.png");
+    for (0..sim.ticksOf(0.54)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-ring.png");
+    g.landWeaponHit(0, hero_action.light_strike.hit, @floatFromInt(foe.hp), foe.ownBody(), g.face, .hit, area);
+    for (0..sim.ticksOf(1.2)) |_| g.update(.{}, area);
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "corruptor-spent.png");
 }
 
 fn captureSporelings(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
@@ -1275,6 +1317,8 @@ fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Aren
             .regal_slime => .{ 0.75, 3.3 },
             .bloat => .{ 2.20, 3.9 },
             .sporeling => .{ 0.54, 2.1 },
+            .mimic => .{ 0.75, 3.1 },
+            .corruptor => .{ 1.65, 4.8 },
             .fire_imp => .{ 0.9, 3.3 },
             .skeleton_warrior => .{ 1.05, 3.4 },
             .golem => .{ 1.30, 4.2 },
@@ -1303,6 +1347,11 @@ fn captureFoeIdles(renderer: *lighting.Renderer, looks: Looks, area: *arena.Aren
                 g.pos = sim.v(0, 0, 2.9);
                 for (0..sim.ticksOf(duration)) |_| g.update(.{}, area);
                 g.pos = distant;
+            } else if (kind == .corruptor) {
+                for (0..sim.ticksOf(if (column == 0) 0.1 else 0.56)) |_| g.update(.{}, area);
+            } else if (kind == .mimic and column > 0) {
+                foe.windUpMove(@import("mimic.zig").Move, .reveal);
+                foe.setWindupProgress(if (column == 1) 0.5 else 1);
             } else if ((kind == .spine_spitter or kind == .bloat) and column >= 2) {
                 foe.state = .chase;
                 foe.idle_weight = if (column == 2) 0.5 else 0;
@@ -2127,6 +2176,29 @@ fn captureFragmentGrove(renderer: *lighting.Renderer, font: rl.Font, looks: Look
     try saveScene(renderer, &g, play_camera.at(sim.v(2.7, 0.4, 0.4), 2.2), looks, area, "cracked-fragment-close.png");
 }
 
+fn captureMimics(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
+    const mimic = @import("mimic.zig");
+    var g = try sceneOn(renderer, &.{}, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    g.weather = .clearSkies(shot_scene.weather_seed);
+    g.pos = sim.v(0, 0, 2.6);
+    g.face = sim.v(0, 0, -1);
+    for ([_]?mimic.Move{ null, .reveal, .lash, .bite }, 0..) |move, i| {
+        const foe = &g.foes[i];
+        foe.* = .spawn(.mimic, sim.v(2.5 * @as(f32, @floatFromInt(i)) - 3.75, 0, -0.6));
+        foe.mimic_seed = i;
+        foe.face = sim.facingOf(15);
+        if (move) |attack| {
+            foe.windUpMove(mimic.Move, attack);
+            foe.setWindupProgress(if (attack == .bite) mimic.commit else 1);
+        }
+    }
+    try saveScene(renderer, &g, cameraFor(&g), looks, area, "mimic-play.png");
+    const target = g.foes[1].pos.add(sim.v(0, 0.75, 0.3));
+    try saveScene(renderer, &g, lookFrom(target.add(sim.v(0.5, 1.6, 6)), target, 2.35), looks, area, "mimic-close.png");
+}
+
 fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
     var camp = world.World{};
     defer camp.deinit();
@@ -2660,10 +2732,10 @@ fn captureRegalSlime(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
     g.pos = sim.v(0, 0, 5.2);
     const regal = &g.foes[0];
     regal.* = .spawn(.regal_slime, sim.v(-0.8, 0, 0));
-    regal.hp -= 4;
+    regal.hp -= 20;
     const ally = &g.foes[1];
     ally.* = .spawn(.slime, sim.v(0.85, 0, 0.2));
-    ally.hp -= 4;
+    ally.hp -= 20;
     const camera = lookFrom(sim.v(2.7, 2.7, 5.4), sim.v(0, 0.69, 0), 3.3);
     try saveScene(renderer, &g, camera, looks, area, "regal-slime.png");
     for (0..120) |_| {
@@ -2765,6 +2837,8 @@ const editor_shots = std.enums.EnumFieldStruct(wardrobe.Model, ?[]const u8, @as(
     .floor = "ground-tile-editor.png",
     .bloat = "caustic-bloat-editor.png",
     .fire_imp = "fire-imp-editor.png",
+    .mimic = "mimic-editor.png",
+    .corruptor = "corruptor-editor.png",
     .spine_spitter = "spine-spitter-editor.png",
     .twinned_centipede = "twinned-centipede-editor.png",
     .regal_slime = "regal-slime-editor.png",

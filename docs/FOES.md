@@ -20,7 +20,11 @@ Use broad, flat paper facets and derive stable variation from `Fitting` or `Foe.
 
 Match tells, poses and collision. Share posed contact geometry with simulation, as `Foe.spitterPose` does for the muzzle. Assert that strike points reach their hit zones, as in the golem slam and sweep tests. Use the configured `fluid` for impact particles and stains.
 
+[Arrows and Firebolts](../src/projectile.zig) check for solid cover between the impact point and the center of each body part at the same height. A closed gate shields a foe even when its hitbox extends through the gate.
+
 Use `appendTrail` for every fast swing. Add its tag to `foe_kind.SwipeFamily`, define the fast phase in `foeSwing` and sample the striking edge in `foeEdges`. Verify the trail follows the edge and fades at both ends. [Trails](../src/effects_art.zig) · [Actor poses](../src/figure_pose.zig)
+
+Keep [poise and stun](SYSTEMS.md#poise-and-stun) separate. `Foe.poise` tracks recent damage for a brief interruption. [`Tuning.poise`](../src/foe.zig) sets the base threshold for the visible stun bar. Test both outcomes during windup and recovery.
 
 ## Idle motion
 
@@ -39,6 +43,30 @@ Hero hits start pursuit beyond detection range, wake sleepers and turn returning
 Mother Lantern and the Great Twinned Toad share [`boss_hold` and `boss_fade`](../src/foe.zig). Measure the hold from the killing blow. The final pose can settle and collision can end while the body is still visible. Check each event separately, then check the body and shadow halfway through the fade.
 
 Combine `bodyShown` with sight opacity for bodies, swipes and shadows. Use `marksShown` for the additional fade on health bars and lock-on marks. Cull at zero and use faded-foe layers for partial visibility. Independent particles sample fog at their own positions. A living Mud Golem's eye can glow beyond body sight range until solid cover hides it. Check intermediate opacity in both directions, including effects such as the Regal Slime's healing pulse. [Faded-foe layers](../src/foe_layers.zig) · [Verification](VERIFY.md)
+
+## Individual foes
+
+For the bosses, see [Amphis, Great Twinned Toad](GREAT_TWINNED_TOAD.md) and [Ljósa, Mother Lantern](MOTHER_LANTERN.md).
+
+### Murkwater Corruptor
+
+Place **Units → Murkwater Corruptor** in [murkwater shallows](WATER.md) or open [the test pool](../worlds/test/test_corruptor.world). **Skin** and **Bulbs** have separate Look controls. The [corruptor](../src/corruptor.zig) stays rooted and pumps even when the hero is far away.
+
+As the bulbs swell, they light the surrounding water. Roots in murkwater splash as a ring of gas and flecks travels outward. Only the moving band deals damage and builds poison. Each pulse can hit once. Solid cover shields the hero.
+
+Defeating it leaves a dim, slack body in place until foes reset. The map determines the extent of the murkwater, which stays poisonous.
+
+### Mimic
+
+Place **Units → Mimic** with its latch facing the approach. The closed [Mimic](../src/mimic.zig) uses the [chest](../src/chest.zig) mesh, Wood and Trim, and the same front interaction as a chest. It stays still and cannot be hit or locked onto until the hero uses **Open chest**. The isolated viewer and **Fight** show the awakened creature.
+
+The lid sometimes cracks open just enough for the eyes to peek out. Opening the chest makes it pulse and swell. Tentacles slide out at the sides and back before the lid snaps up. The boards warp, crack and take on a violet tint as splinters fly. The placement seed controls the timing of the peek and the number and movement of the rear tentacles.
+
+The Mimic rocks onto its back edge and pitches forward into a low hop. Dust kicks out to either side on landing, or water splashes in the shallows. The rear tentacles curl in waves from base to tip and stream back in flight. At range it whips one arm across the hero, then the other. Each arm thins as it shoots out and bunches in a ripple as it recoils. Each swing can hit once.
+
+Up close the Mimic lifts its lid for a heavy bite. It can follow the bite with a grab or reach for the hero just outside biting distance. If both attacks are recharging at biting distance, it waits. Both arms draw back together for a grab and the Mimic turns to follow the hero until it commits. A successful grab lifts and squeezes the hero. Nearby foes give the pair room and the hero takes only the squeeze damage until released. Breaking the Mimic’s poise, stunning it or killing it ends the hold.
+
+When it loses interest it folds back into a chest where it stopped and faces its original direction. Defeating it awards Fragments. Resetting foes restores the original placement and disguise.
 
 ### Fire Imp
 
@@ -74,9 +102,9 @@ The [Regal Slime](../src/slime.zig) stops wandering to charge a healing pulse wh
 
 ### Caustic Bloat
 
-The [Caustic Bloat](../src/bloat.zig) flies over pits and climbs to clear ledges. Near the hero it can rise out of sword reach before descending. Once it starts to swell, it stops pursuing the hero and bursts even if the hero moves away. A hit can burst it early.
+The [Caustic Bloat](../src/bloat.zig) flies over pits and climbs to clear ledges. In combat it rises out of sword reach only to dart behind the hero. It picks a clear spot at takeoff, so turning or moving can foil the pass. If it's already behind the hero or the route is blocked, it approaches directly. Once it starts to swell, it stops pursuing the hero and bursts even if the hero moves away. A hit can burst it early.
 
-`bloat.advance` handles flight, trailing drips and the countdown. When the countdown expires, the game uses the same defeat path as a lethal hit. It awards fragments, calls `bloat.rupture` and places the poison cloud on the surface below the burst. The cloud can set off other Bloats.
+`bloat.advance` handles flight, trailing drips and the countdown. When the countdown expires, the game uses the same defeat path as a lethal hit. It awards Fragments, calls `bloat.rupture` and places the poison cloud on the surface below the burst. The cloud can set off other Bloats.
 
 ### Sporeling
 
@@ -104,4 +132,4 @@ The leading head traces S-curves and the joints follow. Blockage or a clear bite
 
 Alternating [leg strokes](../src/twinned_centipede.zig) throw dust and clods until submerged. Dust traces tunnels and marks eruption range. Shallows use spray and ripples. Solid cover stops eruptions. Guard and parry fail. Sink controls drawing and `Foe.buried`, which disables contacts, marks and lock-on. [Burrow effects](../src/centipede_ai.zig)
 
-If slain mid-burrow, it rises before splitting. Each half crawls behind its own head, then curls, rolls onto its side and sinks as it fades. Place it from **Units** or load [the practice map](../worlds/test_twinned_centipede.world).
+If slain mid-burrow, it rises before splitting. Each half crawls behind its own head, then curls, rolls onto its side and sinks as it fades. Place it from **Units** or load [the practice map](../worlds/test/test_twinned_centipede.world).

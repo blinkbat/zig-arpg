@@ -23,6 +23,7 @@ const crystal_model = @import("crystal.zig");
 const art = @import("art.zig");
 const ailment_model = @import("ailments.zig");
 const imp = @import("fire_imp.zig");
+const mimic = @import("mimic.zig");
 const warrior = @import("skeleton_warrior.zig");
 const arc = @import("arc.zig");
 
@@ -304,6 +305,10 @@ pub fn appendSwoosh(g: *const game.Game, forward: V, layers: *std.ArrayListUnman
         for (edge, trail_fractions) |*out, fraction| {
             out.* = body.pt(blade.point(fraction));
         }
+        if (earlier == start) {
+            @memset(edges[i + 1 ..], edge.*);
+            break;
+        }
     }
     appendTrail(&edges, trail_glint, calc.window(t, start, start + 0.025, end - 0.038, end), forward, layers);
 }
@@ -345,6 +350,7 @@ fn foeSwing(foe: *const game.Foe) ?FoeSwing {
     const fast_from: f32 = switch (family) {
         .fire_imp => unreachable,
         .pib => figure_pose.pib_slam_start,
+        .mimic => mimic.commit,
         .skeleton_warrior => warrior.Move.of(foe).commit(),
         .golem => game.golemCommit(foe.golemBlow().?),
         .twinned_centipede => centipede.snapStart(blow.lunge > 0),
@@ -383,6 +389,14 @@ pub fn foeEdges(family: game.SwipeFamily, past: *const game.Foe, anchor: ?centip
     var edges = std.BoundedArray([2]V, max_foe_trails){};
     switch (family) {
         .fire_imp => edges.appendAssumeCapacity(imp.Pose.of(past, time, area).edge()),
+        .mimic => {
+            const pose = mimic.Pose.of(past, time);
+            switch (past.currentMove(mimic.Move)) {
+                .reveal, .grab => {},
+                .bite => edges.appendAssumeCapacity(pose.jaw()),
+                .lash, .backhand => edges.appendAssumeCapacity(pose.edge(pose.side)),
+            }
+        },
         .pib => edges.appendAssumeCapacity(figure_pose.pibPose(past.*, time, area).bladePoints(trail_fractions)),
         .skeleton_warrior => edges.appendAssumeCapacity(warrior.Pose.of(past, time, area).blade()),
         .golem => edges.appendAssumeCapacity(golem.swingPoints(golem.of(past.*, time), past.golemBlow().?, trail_fractions)),
@@ -429,12 +443,17 @@ pub fn appendFoeSwooshes(g: *const game.Game, visibility: *const [game.foe_slots
             const at = foeEdges(swing.family, &past, anchor, g.time - back, area);
             count = @min(count, at.len);
             for (at.constSlice(), 0..) |edge, j| edges[j][i] = edge;
+            if (back == swing.into) {
+                for (edges[0..count]) |*trail| @memset(trail[i + 1 ..], trail[i]);
+                break;
+            }
         }
         const opacity = calc.ramp(swing.into, 0, swing.trail) * (1 - calc.ramp(swing.after, 0, swing.trail));
         const color: u24 = switch (swing.family) {
             .mother_lantern => mother_lantern.flash_tint,
             .great_twinned_toad => toad.swipe_tint,
             .fire_imp => imp.swipe_tint,
+            .mimic => 0xe96daf,
             .skeleton_warrior, .pib, .golem, .twinned_centipede, .larva => trail_glint,
         };
         for (edges[0..count]) |*edge| appendTrail(edge, color, shown * opacity, forward, layers);
@@ -611,8 +630,10 @@ const particle_art = std.EnumArray(fx.Kind, ParticleArt).init(.{
     .spore = .{ .drop = .{ .pigment = 0xd6a4c6 } },
     .violet_spore = .{ .drop = .{ .pigment = 0x968cff, .fade = .brief } },
     .splash = .{ .drop = .{ .pigment = 0xc8e8eb, .radius = 0.6, .fade = .splash } },
+    .lava_splash = .{ .drop = .{ .pigment = 0xd8733f, .radius = 0.51, .fade = .splash } },
     .murk_splash = .{ .drop = .{ .pigment = 0xa3b972, .radius = 0.6, .fade = .splash } },
     .stone_chip = .{ .drop = .{ .pigment = 0x776958, .radius = 1, .fade = .brief } },
+    .splinter = .{ .drop = .{ .pigment = 0xbc7f49, .radius = 0.67, .streak = 0.041, .fade = .brief } },
 });
 
 pub const ShownFire = struct { index: usize, shown: f32 };
@@ -809,6 +830,7 @@ pub const EffectLayers = struct {
         if (glint > 0) drawBowGlint(glint, actors.rig.bowGlintPoint(), effects.forward, region);
         drawParticles(g, effects.particles.constSlice(), effects.forward, region);
         const visible = effects.visible_foes.constSlice();
+        drawCorruptors(g, actors, visible, area, effects.forward, region);
         drawRegalHealing(g, actors, visible, area, effects.forward, region);
         drawFlies(effects, g, actors, visible, area, effects.forward, region);
         drawCentipedeEyes(actors, visible, effects.forward, region);
@@ -952,6 +974,22 @@ fn expectSwipeTrail(area: *arena.Arena, attacker: game.Foe, fast_from: f32) !voi
     }
     try std.testing.expect(alphas[0] == 0 and alphas[4] == 0);
     try std.testing.expect(alphas[1] > 0 and alphas[1] < alphas[2] and alphas[3] > 0 and alphas[3] < alphas[2]);
+}
+
+test "mimic trails its bite and both lashing arms but leaves the reveal clear" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var foe = game.Foe.spawn(.mimic, v(2, 0, 3));
+    foe.windUpMove(mimic.Move, .reveal);
+    try std.testing.expect(foe.swipe() == null);
+    foe.windUpMove(mimic.Move, .grab);
+    try std.testing.expect(foe.swipe() == null);
+    for ([_]mimic.Move{ .bite, .lash, .backhand }) |move| {
+        foe.windUpMove(mimic.Move, move);
+        try expectSwipeTrail(area, foe, mimic.commit);
+        const edges = foeEdges(.mimic, &foe, null, 0, area);
+        try std.testing.expectEqual(1, edges.len);
+    }
 }
 
 test "skeleton warrior trails the blade on all three axe swings and keeps the shield push clear" {
@@ -1780,6 +1818,40 @@ const Fly = struct {
     }
 };
 
+test "Toad flies fade on death during both the inhale and the stream while the body stays visible" {
+    const world = @import("world.zig");
+    var map = try world.loadBundled(world.toad_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = game.Game.fresh(area);
+    defer g.deinit();
+    g.vision.revealAll();
+    const foe = &g.foes[0];
+    for ([_]f32{ 0.15, 0.5 }) |progress| {
+        foe.* = .fromSpawn(area.spawns()[0]);
+        foe.windUpMove(toad.Move, .flies);
+        foe.setWindupProgress(progress);
+        for ([_]?f32{ null, 0, 0.5 * swarm_death_fade, swarm_death_fade }) |age| {
+            if (age != null) foe.hp = 0;
+            foe.slain = age;
+            const actors = Actors.init(&g, area);
+            try std.testing.expectEqual(@as(f32, 1), actors.visibility[0]);
+            var effects: EffectLayers = undefined;
+            effects.prepare(&g, play_camera.at(g.pos, 13), &.{}, &actors.visibility, area, null, null, .{});
+            effects.prepareSwarms(&g, &actors, area, null);
+            if (age == swarm_death_fade) {
+                try std.testing.expect(effects.swarmOf(0) == null);
+                continue;
+            }
+            const swarm = effects.swarmOf(0).?;
+            var strongest: f32 = 0;
+            for (swarm.flies.constSlice()) |member| strongest = @max(strongest, member.fly.opacity);
+            try std.testing.expectApproxEqAbs(@as(f32, if ((age orelse 0) == 0) 1 else 0.5), strongest, 0.001);
+        }
+    }
+}
+
 test "Toad idle flies drift slowly relative to the body and follow its movement" {
     const pose = toad.Pose{ .pos = game.zero, .face = v(0, 0, 1), .action = .{} };
     var moved = pose;
@@ -1872,13 +1944,14 @@ fn drawFlies(effects: *const EffectLayers, g: *const game.Game, actors: *const A
 }
 
 const swarm_reach = 0.62;
+const swarm_death_fade: f32 = 0.32;
 const SwarmFly = struct { fly: Fly, halo: ?f32 };
 const Swarm = struct { slot: usize, flies: std.BoundedArray(SwarmFly, Fly.waiting + Fly.flying) = .{} };
 
 fn swarming(g: *const game.Game, actors: *const Actors, slot: usize) bool {
     const foe = &g.foes[slot];
     if (foe.kind != .great_twinned_toad or actors.foes[slot] == null) return false;
-    return foe.state == .windup and foe.toadMove() == .flies;
+    return foe.state == .windup and foe.toadMove() == .flies and (foe.slain orelse 0) < swarm_death_fade;
 }
 
 fn buildSwarm(g: *const game.Game, actors: *const Actors, slot: usize, area: *arena.Arena, forward: V, region: ?*const Region, out: *Swarm) void {
@@ -1889,16 +1962,20 @@ fn buildSwarm(g: *const game.Game, actors: *const Actors, slot: usize, area: *ar
     const mouths = [2]V{ pose.fitPoint(pose.mouthPoint(true), 0), pose.fitPoint(pose.mouthPoint(false), 0) };
     const side = calc.rightXZ(foe.face);
     const cloud = toad.Swarm;
+    const age = foe.slain orelse 0;
+    const fade = 1 - calc.ease(age, 0, swarm_death_fade);
+    const drift = age / cloud.duration;
     const warning = calc.window(t, 0.05, 0.135, cloud.release, cloud.release + 0.03);
     const breath = foe.pos.add(v(0, 1, 0));
     for (0..Fly.waiting + Fly.flying) |i| {
         const gathering = i < Fly.waiting;
         if (gathering and warning == 0) continue;
         const seed = calc.scatter(i + 31);
-        const u = @mod(t / cloud.flight_fraction + (f(i) + seed) / Fly.flying, 1);
+        const u = @mod(t / cloud.flight_fraction + (f(i) + seed) / Fly.flying, 1) + drift / cloud.flight_fraction;
+        if (!gathering and u >= 1) continue;
         const mouth = mouths[i % 2];
         const distance = std.math.lerp(calc.dotXZ(mouth.subtract(foe.pos), foe.face), cloud.range, u);
-        const alpha = if (gathering) warning else cloud.density(t, distance) * calc.ease(u, 0, 0.04);
+        const alpha = if (gathering) warning else cloud.density(t + drift, distance) * calc.ease(u, 0, 0.04);
         if (alpha == 0) continue;
         const phase = tau * calc.scatter(i + 716) + 19 * g.time;
         const lateral = Fly.spread(i, g.time);
@@ -1910,7 +1987,7 @@ fn buildSwarm(g: *const game.Game, actors: *const Actors, slot: usize, area: *ar
         else
             mouth.lerp(target, calc.ease(u, 0, 0.13));
         if (!reachesRegion(region, .{ .center = at, .radius = swarm_reach }) or !area.clearStrike(breath, at)) continue;
-        const opacity = alpha * @min(shown, g.vision.renderOpacity(g.pos, at, actors.fade, area));
+        const opacity = alpha * fade * @min(shown, g.vision.renderOpacity(g.pos, at, actors.fade, area));
         if (opacity <= 0) continue;
         const light = calc.ease(at.y - pose.pos.y, 0.2, 2.1);
         const size = if (gathering) 0.095 + 0.04 * seed else Fly.bodySize(i);
@@ -1925,6 +2002,38 @@ fn buildSwarm(g: *const game.Game, actors: *const Actors, slot: usize, area: *ar
     }.deeper);
 }
 
+fn drawCorruptors(g: *const game.Game, actors: *const Actors, visible: []const usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
+    const frame = facing(forward);
+    for (visible) |slot| {
+        const actor = if (actors.foes[slot]) |*a| a else continue;
+        if (actor.pose != .corruptor) continue;
+        const pose = actor.pose.corruptor;
+        const shown = actors.visibility[slot];
+        const glow = 0.085 * shown * pose.power();
+        if (glow > 0) {
+            const radius = 1.72 + 0.51 * pose.pressure;
+            paintHalo(pose.center(), frame.x.scale(radius), frame.y.scale(radius), rgb(pose.bulbs).fade(glow), forward, region);
+        }
+        const ring = pose.ring orelse continue;
+        const opacity = ring.opacity() * pose.life;
+        if (opacity == 0) continue;
+        for (0..@import("corruptor.zig").Ring.count) |i| {
+            const puff = ring.puff(pose.pos, i);
+            if (!reachesRegion(region, .{ .center = puff.at, .radius = 1.1 })) continue;
+            const sight = g.vision.renderOpacity(g.pos, puff.at, actors.fade, area);
+            const alpha = opacity * @min(shown, sight);
+            if (alpha == 0) continue;
+            const shades = [_]u24{ 0xaaba56, 0x8f9a49, 0xdce88a };
+            const tint_gas = rgb(shades[i % shades.len]).fade(0.54 * alpha);
+            paintHalo(puff.at, frame.x.scale(puff.width), frame.y.scale(puff.width * 0.76), tint_gas, forward, region);
+            const side = frame.x.scale(puff.size);
+            const rise = frame.y.scale(1.46 * puff.size);
+            const mote = puff.mote;
+            quad(mote.add(rise), mote.add(side), mote.subtract(rise), mote.subtract(side), rgb(pose.bulbs).fade(alpha));
+        }
+    }
+}
+
 fn drawRegalHealing(g: *const game.Game, actors: *const Actors, visible: []const usize, area: *arena.Arena, forward: V, region: ?*const Region) void {
     const frame = facing(forward);
     for (visible) |slot| {
@@ -1932,11 +2041,8 @@ fn drawRegalHealing(g: *const game.Game, actors: *const Actors, visible: []const
         const foe = (actors.foes[slot] orelse continue).pose;
         if (foe != .slime) continue;
         const pose = foe.slime;
-        if (pose.regal and pose.crown_glow > 0) {
-            const glow = pose.crown_glow;
-            const center = pose.crownGlowCenter();
-            const spread = (0.33 + 0.16 * glow) * pose.size;
-            paintHalo(center, frame.x.scale(spread), frame.y.scale(spread * 1.12), rgb(0x61d2ff).fade(0.42 * glow * shown), forward, region);
+        if (pose.crownHalo()) |halo| {
+            paintHalo(halo.center, frame.x.scale(halo.width), frame.y.scale(halo.height), rgb(0x61d2ff).fade(0.42 * pose.crown_glow * shown), forward, region);
         }
         if (pose.heal_motes == 0) continue;
         for (0..slime.heal_mote_count) |i| {

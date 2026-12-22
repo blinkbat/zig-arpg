@@ -41,7 +41,7 @@ pub const start_marker = struct {
     pub const facing_length: f32 = 0.9;
 };
 const message_prose_capacity = 64;
-pub const message_capacity = map_files.dir_name.len + 1 + map_files.max_name + map_files.extension.len + message_prose_capacity;
+pub const message_capacity = @sizeOf(world.Store.Path) + message_prose_capacity;
 
 pub const CellCopy = struct {
     offset: [2]i32,
@@ -470,7 +470,7 @@ pub const Editor = struct {
         return e.wetOr(p, standing.check(p));
     }
 
-    fn checkGhost(e: *Editor, p: Placement) jitter.Refusal {
+    pub fn checkGhost(e: *Editor, p: Placement) jitter.Refusal {
         const of = FootingOf.of(e);
         if (e.ghost_footing_of == null or !std.meta.eql(e.ghost_footing_of.?, of)) {
             e.ghost_footing_of = null;
@@ -509,7 +509,7 @@ pub const Editor = struct {
 
     fn wetOr(e: *Editor, p: Placement, refusal: jitter.Refusal) jitter.Refusal {
         if (refusal != .ok) return refusal;
-        if (p.kind.aquatic() and !e.groundNow().wet(p.x, p.z)) return .dry;
+        if (p.kind.aquatic() and !e.groundNow().swimmable(p.x, p.z)) return .dry;
         if (p.kind.cliff() and e.prospectiveCliff(p) == null) return .cliff;
         return refusal;
     }
@@ -542,8 +542,11 @@ pub const Editor = struct {
         e.touchGeometry(id, kind);
     }
 
+    fn sameCliffCorners(before: *const Placement, after: *const Placement) bool {
+        return before.kind.cliff() and after.kind.cliff() and before.x == after.x and before.z == after.z;
+    }
+
     fn touchReplacement(e: *Editor, before: *const Placement, after: *const Placement) void {
-        const fixed_cliff = before.kind.cliff() and after.kind.cliff() and before.x == after.x and before.z == after.z;
         const stale = e.ground_stale;
         if (before.kind != after.kind or !std.meta.eql(before.tailoring, after.tailoring)) {
             e.cuts_serial +%= 1;
@@ -554,7 +557,7 @@ pub const Editor = struct {
                 e.ground_stale = false;
             }
         } else e.touchGeometry(after.id, after.kind);
-        if (fixed_cliff) e.ground_stale = stale;
+        if (sameCliffCorners(before, after)) e.ground_stale = stale;
     }
 
     pub fn touchGeometry(e: *Editor, id: u32, kind: world.Kind) void {
@@ -1357,7 +1360,7 @@ pub const Editor = struct {
                 }
             }
         }
-        var standing = try jitter.Standing.init(gpa, &e.map, &.{}, e.clipboard.items.len);
+        var standing = if (e.clipboard.items.len == 0) jitter.Standing{} else try jitter.Standing.init(gpa, &e.map, &.{}, e.clipboard.items.len);
         defer standing.deinit(gpa);
         for (e.clipboard.items) |source| {
             var p = source;
@@ -1463,7 +1466,9 @@ pub const Editor = struct {
                 e.refuse(refusal, placement.kind);
                 continue;
             }
+            const stale = e.ground_stale;
             _ = try e.appendPlacement(placement);
+            if (sameCliffCorners(&original, &placement)) e.ground_stale = stale;
             census.add(original.kind);
         }
         if (appending.first == e.map.placements.items.len) return;
@@ -2197,9 +2202,9 @@ pub const Editor = struct {
         g.z = pz;
         g.yaw = e.ghost_rolled_yaw;
         if (kind.affectsTerrain()) e.orient(g);
-        if (kind == .wall_torch) {
+        if (kind == .wall_torch or kind == .wall_crystals) {
             g.lift = 0;
-            e.snapWallTorch(g);
+            e.snapWall(g);
         }
         if (fresh or ground_changed or old_x != g.x or old_z != g.z or old_yaw != g.yaw or e.ghost_needs_check) {
             e.ghost_state = e.checkGhost(g.*);
@@ -2207,20 +2212,32 @@ pub const Editor = struct {
         }
     }
 
-    const torch_snap_reach: f32 = 0.65;
+    const wall_snap_reach: f32 = 0.65;
     const torch_mount_drop: f32 = 1.15;
 
-    fn snapWallTorch(e: *Editor, g: *Placement) void {
-        var nearest: f32 = torch_snap_reach * torch_snap_reach;
+    fn snapWall(e: *Editor, g: *Placement) void {
+        var nearest: f32 = wall_snap_reach * wall_snap_reach;
         const x = g.x;
         const z = g.z;
         const ground = e.groundNow();
-        const plate_rise = (arena.Brazier.wall_plate_height - arena.floor_y) * g.scale;
+        const crystals = g.kind == .wall_crystals;
+        const plate_rise = (if (crystals) @import("formations.zig").wall_height else arena.Brazier.wall_plate_height - arena.floor_y) * g.scale;
+        const clearance = if (crystals) plate_rise + 0.25 * g.scale else torch_mount_drop;
+        if (crystals) if (terrain.facingUp(&e.map, ground, x, z)) |yaw| {
+            g.yaw = yaw;
+            if (terrain.cliffCells(g.*, ground.hx, ground.hz)) |edge| {
+                const ex, const ez = edge.pointAt(x, z);
+                g.x = ex - 0.02 * edge.dx;
+                g.z = ez - 0.02 * edge.dz;
+                g.yaw = arena.masonry.Turn.yawFacing(-edge.dx, -edge.dz);
+                nearest = calc.distSquaredXZ(v(g.x, 0, g.z), v(x, 0, z));
+            }
+        };
         for (e.map.placements.items) |wall| {
             if (wall.kind != .wall and wall.kind != .pier) continue;
             const site = arena.siteOf(ground.seat(wall));
             const box = site.bounds();
-            const plate_y = arena.floor_y + plate_rise + @min(0, wall.shape.top - torch_mount_drop);
+            const plate_y = arena.floor_y + plate_rise + @min(0, wall.shape.top - clearance);
             const center = site.pose(v(wall.x, plate_y, wall.z));
             const axis_x, _, const axis_z = site.lean.axes(box.turn, 1);
             const determinant = axis_x.x * axis_z.z - axis_x.z * axis_z.x;
@@ -2236,7 +2253,7 @@ pub const Editor = struct {
             const distance = calc.distSquaredXZ(mount, v(x, 0, z));
             if (distance > nearest) continue;
             const mount_lift = if (site.lean.angle == 0)
-                site.lift - ground.rise(mount.x, mount.z) + @min(0, wall.shape.top - torch_mount_drop)
+                site.lift - ground.rise(mount.x, mount.z) + @min(0, wall.shape.top - clearance)
             else
                 mount.y - arena.floor_y - plate_rise - ground.rise(mount.x, mount.z);
             if (@abs(mount_lift) > world.max_lift) continue;

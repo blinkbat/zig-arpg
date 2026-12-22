@@ -53,7 +53,7 @@ pub const School = struct {
     fish: std.BoundedArray(Fish, max_fish) = .{},
 
     pub fn spawn(p: world.Placement, ground: *const terrain.Ground) ?School {
-        if (!ground.wet(p.x, p.z)) return null;
+        if (!ground.swimmable(p.x, p.z)) return null;
         var random = p.prng();
         const r = random.random();
         var s = School{ .home = .{ p.x, p.z }, .scale = p.scale, .center = .{ p.x, p.z }, .target = .{ p.x, p.z }, .rest = calc.between(r, 0, 1), .random = undefined };
@@ -135,7 +135,7 @@ pub const School = struct {
             const at = [2]f32{ s.home[0] + @sin(angle) * reach, s.home[1] + @cos(angle) * reach };
             if (!ground.submergedSegment(s.center, at)) continue;
             for ([_][2]f32{ .{ margin, 0 }, .{ -margin, 0 }, .{ 0, margin }, .{ 0, -margin } }) |o| {
-                if (!ground.wet(at[0] + o[0], at[1] + o[1])) break;
+                if (!ground.swimmable(at[0] + o[0], at[1] + o[1])) break;
             } else return at;
         }
         return if (ground.submergedSegment(s.center, s.home)) s.home else s.center;

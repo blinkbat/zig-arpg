@@ -12,14 +12,14 @@ In **Script**, the list and details scroll separately. Adding a response, condit
 
 The palette shows the next placement. **Object** shows the selection, which can coexist with a placement tool. Brushes, water, area borders and floor dimensions clear the selection and open **Object**. The command row prioritizes the current gesture and cancellation, then wheel adjustments and shortcuts. Hover over a selection for wheel transforms. An open list takes over the row.
 
-Drag **Ground → Eraser** to restore base texture and inherited borders, erase shallows and clear plants, ordinary rocks, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, wildlife, foes, items and interactables survive, including linked and breakable boulders. Undo restores the whole stroke.
+Drag **Ground → Eraser** to restore base texture and inherited borders, erase shallows and clear plants, ordinary rocks, cave formations, loose debris and standalone cliff vines by placement point. Heights, deep water, structures, wildlife, foes, items and interactables survive, including linked and breakable boulders. Undo restores the whole stroke.
 
 Box selection includes outlined terrain cells, even without objects. Copy and paste transfer height, water, cover and borders in one grid-snapped undo step. Pasting identical terrain alone preserves redo. Right-click **Objects only** to exclude terrain.
 
 | Control | Behavior |
 | --- | --- |
 | Pencil / chevron / paired arrows | Edit text / choose from a list / step through options. A thick border and caret mark typing focus. |
-| **Open map** | Choosing a row opens the map. |
+| **Open map** | Choose a map or open `test/` to browse test maps. Choose **Back to maps**, press Esc or use the controller back action to return. |
 | **Set destination**, **Drop on location**, **Script** | Lists start at the current value. Green follows focus. A side mark identifies the stored choice. Cancel preserves it. Destination and location drafts need **Apply**. Script choices and switches apply immediately and support undo. |
 | Script **Filter** | Type a partial name. Home and End move the caret, or jump to the first and last rows when empty. |
 
@@ -27,7 +27,7 @@ An asterisk beside **Map Script** marks unsaved changes. The footer reports save
 
 ## Map format
 
-Begin with the version. The floor is centered at the origin and measured in metres. Write `at: kind X Z [yaw]` with yaw in degrees from +Z. Only `Kind.scaled` kinds accept a scale after yaw. Lift is relative to the ground seat. Lean pivots at the foot.
+Begin with the version. The floor is centered at the origin and measured in metres. Write `at: kind X Z [yaw [scale]]` followed by any `key=value` fields. Yaw is in degrees from +Z. Only `Kind.scaled` kinds accept a scale. Supply a yaw of `0` to set scale without turning the object. Lift is relative to the ground seat. Lean pivots at the foot.
 
 ```text
 version: 9
@@ -42,19 +42,20 @@ area_title: Coast
 area_border: {"title":"Quarry","path":[[-27,0],[0,-6],[27,0]],"side":"second"}
 ```
 
-`world.fieldsOf` defines fields for the writer, parser and Object gauges. Unknown keys and invalid values fail to load. Runtime IDs survive gestures and undo but reset on load.
+`world.fieldsOf` defines fields for the writer, parser and Object gauges. Unknown keys and invalid values fail to load. Map titles, script text and favorite names cannot contain embedded nulls. Script text and favorite names must be valid UTF-8. Runtime IDs survive gestures and undo but reset on load.
 
 | Kind | Required dimensions |
 | --- | --- |
 | Ruin | Half-extents `w`, `d` and height `top` |
-| Ramp | Half-extents `w`, `d` |
+| Ramp | Half the climb run `w` and half the width `d` |
+| Fog door | Half the width `w` and height `top` |
 | Bridge, location | Full dimensions `w`, `d` |
 
 Pickups and chests default to one Cracked Fragment. Use `item=sword` or `item=bow,arrows*12` for custom loot. Ground loot uses `cracked_fragment`. Maps and Favorites accept `cracked_soul` for placements and items and update it on save.
 
-`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the version's grid width. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, and `shallow` and `murk-shallow` are permanently filled at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser and fields](../src/world.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
+`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the entire grid width, even on a small floor. Use 512 cells per row from version 4 onward and 128 in older files. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, and `lava/-1` is lava at the same level. Use `shallow`, `murk-shallow` or `lava-shallow` for a permanent fill at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser and fields](../src/world.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
 
-Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather). Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
+Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [location lighting](#location-lighting). Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
 
 `climate: showers` enables changing weather and `climate: cave` sets lantern-lit visibility. Caverns have a stone ceiling with hanging stalactites visible from crystal rests. Its height follows the highest terrace. The overhead play and editor views look through it. [Weather](../src/weather.zig) · [Ground fog](../src/weather_fog.zig)
 
@@ -64,7 +65,11 @@ Adjust ceiling height and stalactite density in caverns, or cloud cover and star
 
 ### Saving and loading
 
-Maps live in `worlds/<name>.world` in the checkout or Wanderer app data. Only a missing disk file falls back to its bundled copy. Play tries `start`, then the first bundled shipping map alphabetically, then an empty floor. The build separates `test_` fixtures from shipping maps. Tests may write only `test_` paths. [Map store](../src/world.zig) · [Fixture rules](../src/map_files.zig)
+Maps live in `worlds/<name>.world` in the checkout or the [Wanderer data folder](SYSTEMS.md#save-files). The editor saves names starting with `test_` under [`worlds/test/`](../worlds/test/). For example, enter `test_lava_cave` as the filename to save `worlds/test/test_lava_cave.world`. Map links use the filename without the folder or extension. The destination list includes test maps only when editing a test map.
+
+If an older test map is missing or opens the bundled version without your edits, check for `worlds/test_*.world`. Move it into `worlds/test/` with the same filename. If a copy already exists there, compare the two before replacing either one.
+
+Only a missing disk file falls back to its bundled copy. Without `--map`, the game chooses `start` if it is bundled, otherwise the first bundled shipping map alphabetically. An empty shipping list gives an empty floor. The build and warp menu identify `test_` fixtures using the same case rules as map names. Tests may write only paths with the lowercase `test_` prefix. [Map store](../src/world.zig) · [Fixture rules](../src/map_files.zig)
 
 - **Rename map file** under the title works on disk maps. **Rename and save** moves the file and updates incoming links without reformatting other maps or losing comments. **New Game**, saves, return doors and Crystalline Buds follow the rename. Cancel **Rename map file** to resume editing the title. The running build retains any embedded copy under the old name.
 - **Save As** switches to a separate copy and its floor dimensions. Local links, including clipboard doors, point within the copy.
@@ -79,11 +84,11 @@ Shared Look settings save to `src/assets/looks.json` in a checkout or `looks.jso
 
 Placement rerolls the ghost via `jitter.bounds`. A refused click keeps it. A refused drag restores selection. An existing footprint covering most of a candidate blocks placement. Shrinking must leave every placement origin, the hero start and area borders inside. Loader and editor share limits for fixtures and split descendants. [Placement checks](../src/jitter.zig) · [Arena capacities](../src/arena.zig)
 
-`Ground.seat` includes draft for floating props. Fish and floating debris require water at the cursor, including on flooded ramps. Draining a pond preserves fish records and seats floating debris on the bed. The cover brush paints the bed. Grounded crates and barrels block movement. Low planks and floating debris allow passage. Ruin movement and sight use posed height sections, while strikes test posed stones. Tilt updates solid collision bounds, and sight samples boulders at eye height.
+`Ground.seat` includes draft for floating props. Fish and floating debris require clear water or murkwater at the cursor, including on flooded ramps. Draining a pond or converting it to [lava](WATER.md#lava) keeps the placements. Fish lose their swimming area and floating debris rests on the bed. The cover brush paints the bed. Grounded crates and barrels block movement. Low planks and floating debris allow passage. Ruin movement and sight use posed height sections, while strikes test posed stones. Tilt updates solid collision bounds, and sight samples boulders at eye height.
 
 ### Mushrooms
 
-Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement at the main stem. **Decor → Mushrooms** holds mushroom clusters, puffballs and shelf fungus. Each of the six types has its own Look and Generator. Open the [Mushroom grove fixture](../worlds/test_mushrooms.world) to see them together.
+Under **Props → Mushrooms**, broadcaps, bellcaps and tablecaps block movement at the main stem. **Decor → Mushrooms** holds mushroom clusters, puffballs and shelf fungus. Each of the six types has its own Look and Generator. Open the [Mushroom grove fixture](../worlds/test/test_mushrooms.world) to see them together.
 
 - **Object → Generator** adjusts cap shape and width, stem shape and bend, and gill depth without moving the base. Puffballs use shape, size and spacing.
 - **Look** edits cap, gill and stem surfaces, or the single puffball surface. Mixed selections affect only the lead type.
@@ -96,7 +101,7 @@ Place a **Rope bridge** or **Wood bridge** in **Props**. Set **Yaw**, **Length**
 
 Both are immediately walkable. Enter at either end. Rails block both sides, gaps support feet and high decks allow passage underneath. Zero **Ricketiness** gives even, steady boards. Increase it for gaps, crooked planks and sway. Rope bridges dip and flex more than timber.
 
-**Seed** changes the board pattern. **Look** edits the planks separately from the rope or timber frame. The map stores `rope_bridge` and `wood_bridge` with full length `w`, full width `d` and optional `ricketiness`. Open [Plank bridges](../worlds/test_plank_bridges.world) to try both crossings and the route underneath.
+**Seed** changes the board pattern. **Look** edits the planks separately from the rope or timber frame. The map stores `rope_bridge` and `wood_bridge` with full length `w`, full width `d` and optional `ricketiness`. Open [Plank bridges](../worlds/test/test_plank_bridges.world) to try both crossings and the route underneath.
 
 ### Other props and fixtures
 
@@ -114,7 +119,7 @@ Hover over a placed pickup or chest to see each item and its quantity. Right-cli
 
 ### Fog doors
 
-Place **Interactables → Fog door** on level ground with clearance on both sides. Set **Yaw**, **Half width** (`w`) and **Height** (`top`). Right-click **Set boss**, choose a Mother Lantern by position or **None**, then **Apply**. Deleting a boss clears links. Copying the door with its boss links the copies.
+Place **Interactables → Fog door** on level ground with clearance on both sides. Set **Yaw**, **Half width** (`w`) and **Height** (`top`). Right-click **Set boss**, choose a Mother Lantern by its hover number and position or select **None**, then **Apply**. Deleting a boss clears links. Copying the door with its boss links the copies.
 
 **Look → Unsealed** and **Sealed** preview independent mist colors and textures without changing gameplay or links. Isolation edits shared defaults.
 
@@ -139,9 +144,19 @@ Boulders, rocks and small rocks come in two shapes. The default is angular, broa
 
 **Flashes to break** counts phase 2 [Mother Lantern](MOTHER_LANTERN.md#the-fight-in-code) flashes that reach the boulder. `brittle=1` or `brittle=2` starts with a crown split. A two-hit rock gains another branch on first impact. Broken rocks return with foes. Leave some at zero for permanent cover.
 
+### Cave formations
+
+Open [Cinder Hollow](../worlds/test/test_lava_cave.world) to see all six [formations](../src/formations.zig) beside lava pools and shallows.
+
+- **Props** includes **Stalagmite**, **Rock shelf** and **Basalt columns**. They block movement. Use **New seed** to change their shape.
+- **Decor** includes **Crystal growth**, **Floor crystals** and **Wall crystals**. These allow passage and have no rest action. Aim at the foot of a cliff or near a wall or pier to snap wall crystals to the face. Adjust **Lift** to set their height.
+- Each type has its own **Look** and isolated preview. Change the color of a single growth or edit the shared defaults.
+
 ### Foe AI
 
-Hover over a placed foe to see its name, health, AI and spawn time. Select an ordinary foe and use **Object → AI** to set how it waits.
+Hover over a placed foe to see its name, health, AI and spawn time. For foes with a choice of waiting behavior, use **Object → AI**. The [map fields](../src/world.zig) allow `ai=` only on those foes.
+
+[**Units → Mimic**](FOES.md#mimic) waits for **Open chest**. Rotate its latch toward the player’s approach. It shares **Wood** and **Trim** with chests and awards Fragments like other foes. Reroll its seed to vary the tentacles that emerge from the back. Choose **Fight** to start with the Mimic awake.
 
 | AI | Before combat | Map value |
 | --- | --- | --- |
@@ -150,6 +165,8 @@ Hover over a placed foe to see its name, health, AI and spawn time. Select an or
 | Idle neutral | Holds its ground and lets the hero pass until struck. | `ai=idle_neutral` |
 
 The Twinned Centipede and Mother Lantern have fixed **Idle** behavior. The editor shows the centipede above ground so you can see both heads while placing it. It starts underground in play. The Great Twinned Toad always uses **Idle neutral**.
+
+[**Units → Murkwater Corruptor**](FOES.md#murkwater-corruptor) also has a fixed AI. It pulses in place even on dry ground. For splashes around the roots, place it in **Murkwater shallows**.
 
 ### Spawn times
 
@@ -163,7 +180,7 @@ The clock windows are **Dawn** (5–7), **Day** (7–17), **Dusk** (17–19), **
 
 Editor and game derive faceted cliff corners and terrace joins from saved levels. Sampling and collision follow those edges. Ladder landings and cave fixture faces retain their placement shapes. [Terrain shape](../src/terrain.zig) · [Cliff mesh](../src/ground_art.zig)
 
-A changed placement hides its baked range and draws a cached specimen. `grove.liveMatrices` keeps trunk feet pinned and supplies live shadow transforms. After the gesture settles, a worker rebakes affected batches. The main thread swaps the result and keeps newer edits live. Fixture-only edits reuse scenery, as do terrain edits that preserve placement heights and plant fog anchors. [Editor view](../src/editor_view.zig) · [Scenery batches](../src/grove.zig)
+A changed placement hides its baked range and draws a cached specimen. `grove.liveMatrices` keeps trunk feet pinned and supplies live shadow transforms. After the gesture settles, a worker rebakes affected batches. The main thread swaps the result and keeps newer edits live. Fixture-only edits reuse scenery, as do terrain edits that preserve placement heights, floating motion and plant fog anchors. The depth under a floating prop can change how far it bobs even when its seat stays level. [Editor view](../src/editor_view.zig) · [Scenery batches](../src/grove.zig)
 
 Boughs and snag prongs start with a closed ring centered on the posed trunk. Each ring shares its joint’s wind motion, so twig bases follow their parent bough and leaves follow their attachment points along the stem.
 
@@ -183,7 +200,7 @@ Under **Ground → Paint terrain**, choose **Fungal dirt** (`fungal_dirt`) or **
 
 **Look** edits selected instances of the lead model. Isolation edits shared defaults. Maps store explicit overrides (`leaves.red=120`, `crown=weeping`). **Use the default** clears a part. Step past the last Generator option to inherit that row. Mother Lantern shares shape but allows individual colors. Overflowing parts cycle in one row.
 
-In isolation, M cycles models, Tab cycles parts and Generator, C or right stick click switches panels, and LB lets the left stick adjust sliders. WASD and arrows pan the map or orbit the model during material edits. Script and modal prompts have separate controls. [Recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
+In isolation, use M or RT for the next model, Tab or RB for the next part or Generator, and C or right stick click to switch panels. Drag the model or use WASD or the arrows to orbit. On a controller, press LB to switch the left stick from orbiting to adjusting values. Move up or down to select a row and left or right to change it. Press LB again to resume orbiting. [Recipes](../src/generation.zig) · [Look panel](../src/editor_look.zig)
 
 For the [Great Twinned Toad](GREAT_TWINNED_TOAD.md#static-model-in-the-editor), choose **Object → Generator → Lash** to expose both tongues.
 
@@ -253,9 +270,9 @@ Use **Script → Dialogue** for lines, speakers, portraits and response links. R
 | --- | --- |
 | Area crossings, location exits, filtered or delayed entries | Grounded hero position, including after stepping off a ladder |
 | Any-edge, zero-delay entry into a placed location | Immediate hero position |
-| Interaction / chest opening | Hero / chest position. Both accept areas. |
+| Interaction / chest opening | Hero / chest position. Both accept areas. Nearby objects take priority over an Interact trigger. Climbing, crossing a fog door, cave travel, roots and a Mimic’s grip prevent scripted interaction. |
 | **Linked boulders settle** and boulder action targets | Placed locations only |
 
 The coast intro uses **New game starts** with **Wake hero**. **Clear equipment** removes the loadout, arrows and memorized spell and locks Tome equipment changes. Collecting equipment unlocks that item in the Tome. **Open a chest at a location** matches the chest position, and **Collect chest contents** grants the loot from the triggering chest.
 
-Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test_dialogue.world) · [Coast example](../worlds/start.world)
+Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test/test_dialogue.world) · [Coast example](../worlds/start.world)

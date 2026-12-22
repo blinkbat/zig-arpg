@@ -10,7 +10,7 @@ In **Tome → Equipment**, the top row pairs two slots per hand. The frame marks
 
 Choose a hand slot to preview unlocked gear and damage with your attributes and memorized spell. Confirm to equip or remove, or use Back to cancel. Moving a unique weapon frees its previous slot. Actions in progress finish with the original weapon. [Controls](../README.md#controls) · [Review cases](UI_REVIEW.md)
 
-During play, switch weapons independently in each hand. Switching skips empty slots. Bows, poleaxes, spears and staves require both hands. If each hand has a single two-handed weapon, switch to the hand whose weapon you want to draw. [Equipment](../src/equipment_view.zig)
+During play, switch weapons independently in each hand. Switching skips empty slots. A left-hand sword takes priority over a buckler in the other hand. The guard and parry buttons then perform light and heavy sword strikes. Bows, poleaxes, spears and staves require both hands. If each hand has a single two-handed weapon, switch to the hand whose weapon you want to draw. [Equipment](../src/equipment_view.zig)
 
 | Attribute | Affects |
 | --- | --- |
@@ -23,24 +23,36 @@ During play, switch weapons independently in each hand. Switching skips empty sl
 
 A wand leaves a hand free and a staff boosts spell potency. The weapon sets the scaling attribute for all its moves. Each move sets base damage, stamina cost, stun and knockback. Casting also spends mana. [Attributes and moves](../src/hero_action.zig) · [Gear and grips](../src/progression.zig)
 
+Equipment shows damage to the nearest tenth. Each foe keeps fractional damage from weapon hits until it adds up to another point of life lost. A shield tracks its own fractions. Healing to full clears the remainder.
+
 | Spell | Cast | Charged |
 | --- | --- | --- |
 | Firebolt | Flies until it meets a foe or solid cover. | Holds the bolt until you release it. |
 | Arc | Strikes the nearest foe ahead, or your locked target, then jumps to one more nearby. Shorter reach than Firebolt. | Hits harder for extra mana. If the first strike hits a wading foe or open water, it shocks everyone wading nearby in that pool, including you. |
 
-With a left-hand wand, tap for Arc or hold to charge. Raised limbs cannot conduct through water below them. The charge follows connected water around corners until it reaches dry ground, a waterfall, a closed fog door or maximum range. [Arc](../src/arc.zig)
+### Charging and stamina
+
+Drawing a heavy bow shot or charging a spell slows movement to guarding speed. Sprinting or rolling cancels the charge without firing. The traveler keeps the arrow. Stamina and mana already spent stay spent.
+
+With a left-hand wand, tap the left-hand action to cast your memorized spell or hold to charge it. A charged Firebolt costs the same mana and deals the same damage as a quick one.
+
+[Charged Arc](../src/arc.zig) can spread around corners through connected clear water and murkwater. Dry ground, lava, waterfalls, closed fog doors and the spell’s range limit the spread. Hitting a raised limb above the pool does not electrify the water.
 
 Running, attacking, dodging and blocking spend stamina. Recovery pauses after exertion and slows during guard. It starts immediately after an unaffordable action, an exhausted sprint attempt or a block that drains stamina. Parries restore stamina. Finish drinking to restore life or mana. Stagger or another affordable action interrupts the drink without spending a charge. Arrows survive rest and death.
+
+### Poise and stun
 
 The traveler and each foe have hidden poise. A heavy hit or several quick hits can briefly interrupt an action when their combined damage reaches a share of the target’s maximum life. Each direct hit expires separately. Breaking poise clears the buildup. Blocks, parries and damage over time add nothing. Smaller hits can still knock you back. A foe’s visible stun bar builds separately, and a full stun takes priority. [Poise and timing](../src/combat.zig)
 
 Overhead combat labels share one size. **PARRY!** appears in blue over the traveler on a successful parry. **GUARD BROKEN!** appears in amber over the traveler or Skeleton Warrior who lost their guard. When a foe’s visible stun bar fills, **STAGGERED!** fades in and out in gold. The stars then fade in at the same spot. A brief poise break has no label.
 
+### Ailments
+
 When an ailment takes hold, its name appears above the traveler in a lighter shade of its meter color. The name fades away before the symbol appears. Each ailment has its own timing. The lower meters continue to show buildup and time remaining. **ROOTED!** appears when threads catch the traveler.
 
-Mold Slime hits deliver a large dose of poison buildup. Bloat gas and murkwater shallows add poison over time. Bloat gas pulses also deal direct damage. Centipede bites cause heavy bleed buildup. Poison and bleeding drain health once their meters fill. Sporeling clouds build confusion, which briefly reverses movement and directional dodges. Partial buildup fades after exposure.
+Mold Slime hits deliver a large dose of poison buildup. Wading in murkwater adds poison over time. Bloat gas pulses and the [Murkwater Corruptor’s expanding rings](FOES.md#murkwater-corruptor) deal damage and build poison. Centipede bites cause heavy bleed buildup. Poison and bleeding drain health once their meters fill. Sporeling clouds build confusion, which briefly reverses movement and directional dodges. Partial buildup fades after exposure.
 
-Fire Imp breath and fireballs fill the burn meter. Once full, **Burning** drains health faster than poison and wears off sooner. Short, pale flames rise while the hero burns.
+Fire Imp breath, fireballs and lava shallows fill the burn meter. Standing in shallow lava also drains health directly. Once full, **Burning** drains health faster than poison and wears off sooner. Short, pale flames rise while the hero burns.
 
 [Mother Lantern](MOTHER_LANTERN.md#the-fight-agreed) can wound and blind you in one flash if she sees at least half your body. Even beside a fire, **Blinded** cuts sight to arm’s length for several seconds. Struggle to escape her threads sooner. [Ailments](../src/ailments.zig)
 
@@ -58,7 +70,7 @@ Use WASD, the arrow keys, the left stick, or a click to select a node and center
 
 | Branch | Attributes | Available bonuses |
 | --- | --- | --- |
-| Strength | Strength and Vitality | Life regeneration, melee damage, stun and knockback, stagger recovery, cheaper blocks, and less poison and bleed buildup |
+| Strength | Strength and Vitality | Life regeneration, melee damage, stun and knockback, stagger recovery, cheaper blocks, and slower ailment buildup, with extra resistance to poison and bleeding |
 | Dexterity | Dexterity and Endurance | Bow damage and range, movement speed, dodge invulnerability, cheaper dodges, sprinting and blocks, melee damage, and stamina from parries |
 | Intelligence | Intelligence, Dexterity, Luck, and Vitality | Spell damage, shorter casts, reduced mana costs, and mana regeneration |
 
@@ -66,10 +78,10 @@ Crowns mark capstones. Owned nodes and links glow under a light that stays fixed
 
 | Capstone | Effect |
 | --- | --- |
-| Evergreen | Regain part of the life lost to hits over time. Poison and bleeding damage do not feed this recovery. |
+| Evergreen | Regain part of the life lost to hits over time. Damage over time does not feed this recovery. |
 | Earthshaker | Foes you stun stay open longer. |
 | Bastion | Recover stamina at the normal rate while holding guard. |
-| Last Stand | Survive lethal damage at one life and briefly become immune to damage. Your action stops and you keep your target. Rest at a crystal to restore the charge. |
+| Last stand | Survive lethal damage at one life and briefly become immune to damage. Your action stops and you keep your target. Rest at a crystal to restore the charge. |
 | Windrunner | Sprint for less stamina. Recovery starts as soon as you stop sprinting. |
 | Slipstream | Dodge through mobile foes. Anchored bodies, terrain and solid obstacles still block the dodge. |
 | Deadeye | Quick and charged arrows travel faster. |
@@ -77,7 +89,7 @@ Crowns mark capstones. Owned nodes and links glow under a light that stays fixed
 
 ## Rest, death and saves
 
-Use **Interact** at a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears all ailments, and returns foes to their posts. [Resting](../src/rest.zig)
+Use **Interact** at a crystal to sit and set your respawn point. Resting replenishes resources and flasks, clears all ailments, and returns foes to their posts. If you heal fully before the first damage tip appears, it waits until you take damage again. [Resting](../src/rest.zig)
 
 The rest menu shows the crystal’s name, or **Crystal** if it has none. **Continue** and **New Game** show the area first, the crystal name underneath when available, and playtime beside a picture of the scene. The next rest updates an older save’s picture and crystal name.
 
@@ -89,13 +101,23 @@ You return to your last crystal, even across maps, or to the map start before yo
 
 **Checkpoint writes.** Resting and seated changes to gear, passives, spells or flasks save to the active slot in Wanderer app data. An unnamed current or required return map leaves the previous checkpoint intact. Editor playtests use a separate character and skip checkpoint writes.
 
-**Continue** restores the traveler, clock, outstanding bud on a named map, return doors and map progress. A blocked seat moves you to nearby clear ground. Progress covers chests, pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume their wait if the trigger still matches and you remain on the destination side. Other visited maps last for the session.
+**Continue** restores the traveler, clock, any outstanding bud on a named map and the chain of return doors. The checkpoint records progress on the map where you rested, including chests, placed pickups, vines, gates, bridges, dropped ladders, cave-ins, dialogue and triggers. Pending crossings resume their wait if the trigger still matches and you remain on the destination side. Explored terrain and progress on other maps last only for the current session.
+
+### Save files
+
+The three slots use `save-1.json`, `save-2.json` and `save-3.json` in Wanderer’s per-user data folder, even when playing from a checkout. Builds under the same user account share these slots. [Slot storage](../src/save_slots.zig) · [Map and Look storage](MAP_EDITOR.md#saving-and-loading)
+
+| Platform | Wanderer data folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Wanderer` |
+| macOS | `~/Library/Application Support/Wanderer` |
+| Linux | `$XDG_DATA_HOME/Wanderer` if set and nonempty, otherwise `~/.local/share/Wanderer` |
 
 **Compatibility.** Saves accept earlier names for Fragments, Cracked Fragments and Crystalline Buds. Locked gear and duplicate unique weapons block loading. Full-access characters may equip duplicates. [Checkpoint data](../src/save_slots.zig) · [Save flow](../src/main.zig)
 
 ## Foe pursuit and rewards
 
-Foe territory starts at spawn. Split slimes inherit their parent's home. Ordinary foes can finish committed moves before returning with their current health. They resume pursuit if they rediscover the hero nearby. The [Great Twinned Toad](GREAT_TWINNED_TOAD.md) keeps his wounds but needs a hit to engage, even on the way home. [Mother Lantern](MOTHER_LANTERN.md) stays at her burrow and heals when she gives up.
+Foe territory starts at spawn. Split slimes inherit their parent's home. A [Mimic](FOES.md#mimic) adopts the spot where it closes as its new home until foes reset. Ordinary foes can finish committed moves before returning with their current health. They resume pursuit if they rediscover the hero nearby. The [Great Twinned Toad](GREAT_TWINNED_TOAD.md) keeps his wounds but needs a hit to engage, even on the way home. [Mother Lantern](MOTHER_LANTERN.md) stays at her burrow and heals when she gives up.
 
 Ground foes use [waypoint routes](../src/arena_navigation.zig) with straight hops of at most one leash length and a total path limit of four leash lengths. Fliers fly home. A return timeout lets a stranded foe settle where it stops.
 

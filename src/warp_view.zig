@@ -34,6 +34,7 @@ const crystal_color = rl.Color.init(118, 186, 255, 255);
 fn cellColor(level: i8, water: ?terrain.WaterKind) rl.Color {
     if (water) |kind| return switch (kind) {
         .clear => rl.Color.init(52, 98, 124, 255),
+        .lava => rl.Color.init(160, 69, 40, 255),
         .murkwater => rl.Color.init(84, 96, 50, 255),
     };
     const light = std.math.clamp(1 + 0.16 * @as(f32, @floatFromInt(level)), 0.4, 1.8);
@@ -140,12 +141,12 @@ pub const Warp = struct {
         var shown = Map.of(current, here);
         shown.label = world.boundedName(label);
         try w.add(shown, here, ground);
-        const names = try store.listDestinations(allocator);
+        const names = try store.listDestinations(allocator, false);
         defer map_files.freeNames(allocator, names);
         var scratch_ground: ?*terrain.Ground = null;
         defer if (scratch_ground) |scratch| allocator.destroy(scratch);
         for (names) |name| {
-            if (map_files.sameName(name, current) or map_files.isFixture(name)) continue;
+            if (map_files.sameName(name, current)) continue;
             var loaded = store.load(name) catch |err| {
                 std.log.warn("warp map {s} could not load ({s})", .{ name, @errorName(err) });
                 continue;

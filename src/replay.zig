@@ -28,6 +28,7 @@ fn matchesEmpty(value: anytype, comptime empty: @TypeOf(value.*)) bool {
         },
         .optional => return if (empty) |payload| value.* != null and matchesEmpty(&value.*.?, payload) else value.* == null,
         .array => |a| {
+            if (comptime std.meta.hasUniqueRepresentation(T)) return std.mem.eql(a.child, value, &empty);
             inline for (0..a.len) |i| if (!matchesEmpty(&value[i], empty[i])) return false;
         },
         .@"struct" => |s| {
@@ -120,7 +121,10 @@ fn elements(items: anytype) u64 {
     }
     if (@typeInfo(@TypeOf(items)).pointer.size == .one) {
         const T = @TypeOf(items.*);
-        if (T == @FieldType(sim.Foe, "recharge") or T == @FieldType(@FieldType(sim.Traveler, "evergreen"), "ends")) {
+        if (T == @FieldType(sim.Foe, "recharge") or
+            T == @FieldType(@FieldType(sim.Traveler, "evergreen"), "ends") or
+            T == @FieldType(@FieldType(sim.Foe, "poise"), "ends"))
+        {
             if (std.mem.allEqual(u8, std.mem.asBytes(items), 0)) return comptime blk: {
                 @setEvalBranchQuota(100000);
                 break :blk digestItems(&@as(T, @splat(0)));
@@ -184,10 +188,11 @@ test "cached replay effects and recovery preserve stale fields and signed zero" 
         }
     }
     var traveler = sim.Traveler{};
-    const ends = &traveler.evergreen.ends;
-    try std.testing.expectEqual(digestItems(ends), elements(ends));
-    ends[ends.len - 1] = 1;
-    try std.testing.expectEqual(digestItems(ends), elements(ends));
+    inline for (.{ &traveler.evergreen.ends, &traveler.poise.ends }) |ends| {
+        try std.testing.expectEqual(digestItems(ends), elements(ends));
+        ends[ends.len - 1] = 1;
+        try std.testing.expectEqual(digestItems(ends), elements(ends));
+    }
 }
 
 test "replay fingerprints track a ladder dropping without moving the player" {

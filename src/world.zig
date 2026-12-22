@@ -82,6 +82,14 @@ pub const Kind = enum(u8) {
     sporeling,
     skeleton_warrior,
     fire_imp,
+    mimic,
+    stalagmite,
+    rock_shelf,
+    basalt_columns,
+    crystal_growth,
+    floor_crystals,
+    wall_crystals,
+    corruptor,
 
     pub const Group = enum { trunk, tuft, ruin, fixture, foe, landform, cliff, wildlife, item, container, shrine, prop, decor, bridge, location };
 
@@ -98,8 +106,8 @@ pub const Kind = enum(u8) {
             .ramp, .ladder => .landform,
             .cave, .vine_cave, .cliff_vines, .cave_exit => .cliff,
             .location => .location,
-            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap => .prop,
-            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus => .decor,
+            .boulder, .rock, .stump, .shipwreck, .crate, .barrel, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns => .prop,
+            .small_rocks, .tall_grass, .cattails, .flowers, .plank, .floating_plank, .floating_crate, .floating_barrel, .mushroom_cluster, .puffballs, .shelf_fungus, .crystal_growth, .floor_crystals, .wall_crystals => .decor,
             .trunk_bridge, .snag_bridge, .rope_bridge, .wood_bridge => .bridge,
             inline else => |kind| if (comptime kind.spawnKind() != null) .foe else @compileError("missing placement group for " ++ @tagName(kind)),
         };
@@ -157,7 +165,7 @@ pub const Kind = enum(u8) {
     }
 
     pub fn sited(k: Kind) bool {
-        return k.affectsTerrain() or k == .wall_torch;
+        return k.affectsTerrain() or k == .wall_torch or k == .wall_crystals;
     }
 
     pub fn aquatic(k: Kind) bool {
@@ -615,8 +623,8 @@ const field_names = names: {
 
 pub fn fieldsOf(kind: Kind) []const Field {
     return switch (kind) {
-        .standing_torch, .wall_torch => &.{ .lift, .seed },
-        .tree, .bush, .snag, .grass, .brazier, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => &.{ .lean, .lean_dir, .lift, .seed },
+        .standing_torch, .wall_torch, .wall_crystals, .floor_crystals => &.{ .lift, .seed },
+        .tree, .bush, .snag, .grass, .brazier, .stump, .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth => &.{ .lean, .lean_dir, .lift, .seed },
         .great_twinned_toad => &.{ .lean, .lean_dir, .lift, .seed, .spawn_time },
         .boulder => &.{ .lean, .lean_dir, .lift, .seed, .location_name, .roll_to, .brittle, .round },
         .rock, .small_rocks => &.{ .lean, .lean_dir, .lift, .seed, .round },
@@ -625,10 +633,10 @@ pub fn fieldsOf(kind: Kind) []const Field {
         .gate, .iron_gate => &.{.seed},
         .fog_door => &.{ .w, .top, .seed, .boss },
         .mother_lantern => &.{ .spawn_time, .boss },
-        .twinned_centipede => &.{.spawn_time},
+        .twinned_centipede, .corruptor => &.{.spawn_time},
         .cracked_fragment, .chest => &.{.item},
         .bird, .fireflies => &.{ .lift, .seed, .spawn_time },
-        .rat, .fish => &.{ .seed, .spawn_time },
+        .rat, .fish, .mimic => &.{ .seed, .spawn_time },
         .shipwreck, .plank, .crate, .barrel, .floating_plank, .floating_crate, .floating_barrel => &.{ .lean, .lean_dir, .lift, .seed },
         .crystal => &.{ .seed, .crystal_name },
         .cliff_vines => &.{.seed},
@@ -973,6 +981,10 @@ pub fn boundedName(name: []const u8) Name {
     return bounded;
 }
 
+test "map titles reject embedded nulls" {
+    try std.testing.expectError(error.InvalidCharacter, parse("version: 9\nname: Coast\x00old\n"));
+}
+
 test "a long name is cut at a character boundary" {
     const long = "a" ** (name_capacity - 1) ++ "é";
     try std.testing.expectEqualStrings("a" ** (name_capacity - 1), boundedName(long).constSlice());
@@ -1252,10 +1264,12 @@ pub const ParseError = error{
 
 const Header = enum { version, name, floor, climate, skybox, start, at };
 const spacing = " \t";
-const murk_prefix = "murk/";
-const shallow_token = "shallow";
-const murk_shallow_token = "murk-shallow";
 const dry_water_token = "_";
+const water_tokens = std.EnumArray(terrain.WaterKind, struct { prefix: []const u8, shallow: []const u8 }).init(.{
+    .clear = .{ .prefix = "", .shallow = "shallow" },
+    .murkwater = .{ .prefix = "murk/", .shallow = "murk-shallow" },
+    .lava = .{ .prefix = "lava/", .shallow = "lava-shallow" },
+});
 
 fn recordFields(raw: []const u8) ParseError!?struct { key: []const u8, value: []const u8 } {
     const line = std.mem.trim(u8, raw, spacing ++ "\r");
@@ -1294,7 +1308,10 @@ pub fn parse(source: []const u8) ParseError!World {
         var tokens = std.mem.tokenizeAny(u8, rest, spacing);
         if (header) |h| switch (h) {
             .version => return error.UnknownKey,
-            .name => w.setName(rest),
+            .name => {
+                if (std.mem.indexOfScalar(u8, rest, 0) != null) return error.InvalidCharacter;
+                w.setName(rest);
+            },
             .climate => w.climate = std.meta.stringToEnum(@TypeOf(w.climate), rest) orelse return error.UnknownOption,
             .skybox => w.skybox = try Skybox.read(&tokens),
             .floor => {
@@ -1312,6 +1329,10 @@ pub fn parse(source: []const u8) ParseError!World {
             },
             .at => {
                 const p = try parsePlacement(&tokens, file_version);
+                if (w.placements.items.len == 0) {
+                    const records = std.mem.count(u8, source, "\n" ++ @tagName(Header.at) ++ ":");
+                    try w.placements.ensureTotalCapacityPrecise(gpa, @min(records, max_bytes / @sizeOf(Placement)));
+                }
                 if (w.namedDoor(p.door_name.constSlice()) != null) return error.DuplicateDoorName;
                 if (p.kind.foe() and w.bossPlacement(p.boss) != null) return error.DuplicateBoss;
                 if (p.kind == .location and w.namedLocation(p.location_name.constSlice()) != null) return error.DuplicateLocationName;
@@ -1435,8 +1456,8 @@ fn writeRow(out: anytype, comptime layer: terrain.Grid.Layer, row: anytype, j: u
         } else if (layer == .water) {
             switch (terrain.WaterKind.decode(row[i])) {
                 .dry => try out.writeAll(" " ++ dry_water_token),
-                .shallow => |kind| try out.writeAll(if (kind == .murkwater) " " ++ murk_shallow_token else " " ++ shallow_token),
-                .pond => |pond| try out.print(" {s}{d}", .{ if (pond.kind == .murkwater) murk_prefix else "", pond.level }),
+                .shallow => |kind| try out.print(" {s}", .{water_tokens.get(kind).shallow}),
+                .pond => |pond| try out.print(" {s}{d}", .{ water_tokens.get(pond.kind).prefix, pond.level }),
             }
         } else try out.print(" {d}", .{row[i]});
         if (n > 1) try out.print("*{d}", .{n});
@@ -1470,10 +1491,13 @@ fn parseLevel(text: []const u8) ParseError!i8 {
 }
 
 fn parseWater(text: []const u8) ParseError!i8 {
-    if (std.mem.startsWith(u8, text, murk_prefix)) return terrain.WaterKind.murkwater.store(try parseLevel(text[murk_prefix.len..]));
-    if (std.mem.eql(u8, text, shallow_token)) return terrain.WaterKind.clear.storeShallow();
-    if (std.mem.eql(u8, text, murk_shallow_token)) return terrain.WaterKind.murkwater.storeShallow();
-    return if (std.mem.eql(u8, text, dry_water_token)) terrain.dry else parseLevel(text);
+    if (std.mem.eql(u8, text, dry_water_token)) return terrain.dry;
+    inline for (comptime std.enums.values(terrain.WaterKind)) |kind| {
+        const tokens = comptime water_tokens.get(kind);
+        if (std.mem.eql(u8, text, tokens.shallow)) return kind.storeShallow();
+        if (tokens.prefix.len != 0 and std.mem.startsWith(u8, text, tokens.prefix)) return kind.store(try parseLevel(text[tokens.prefix.len..]));
+    }
+    return terrain.WaterKind.clear.store(try parseLevel(text));
 }
 
 fn parseName(comptime E: type) fn ([]const u8) ParseError!E {
@@ -1550,6 +1574,17 @@ test "crystal names reject control characters, invalid UTF-8 and oversized title
         const record = try std.fmt.bufPrint(&buf, "crystal 1 1 crystalName={s}", .{bad});
         try std.testing.expectError(error.ValueOutOfRange, parsePlacementText(record, version));
     }
+}
+
+test "placement reservation fits saved rows and accepts additional indented rows" {
+    const rows = "version: 5\n" ++ "at: tree 0 0\n" ** 8;
+    var saved = try parse(rows);
+    defer saved.deinit();
+    try std.testing.expectEqual(@as(usize, 8), saved.placements.capacity);
+    var edited = try parse(rows ++ "# at: comment\n  at: rock 1 2\n");
+    defer edited.deinit();
+    try std.testing.expectEqual(@as(usize, 9), edited.placements.items.len);
+    try std.testing.expectEqual(Kind.rock, edited.placements.items[8].kind);
 }
 
 test "a repeated placement field cannot hide an invalid value" {
@@ -1710,6 +1745,7 @@ pub fn fixtureName(comptime name: []const u8) []const u8 {
 }
 
 pub const fixture_map = fixtureName("fixture");
+pub const lava_fixture = fixtureName("lava_cave");
 pub const mushroom_fixture = fixtureName("mushrooms");
 pub const terrain_fixture = fixtureName("terrain");
 pub const shore_fixture = fixtureName("shore");
@@ -1748,7 +1784,20 @@ const dir_name = map_files.dir_name;
 const max_bytes = 8 * 1024 * 1024;
 
 pub fn isTestMap(path: []const u8) bool {
-    return map_files.isFixture(std.fs.path.basename(path));
+    return std.mem.startsWith(u8, std.fs.path.basename(path), map_files.fixture_prefix);
+}
+
+test "fixture aliases follow map identity while test writes require the literal prefix" {
+    try std.testing.expect(map_files.isFixture("test_bridge"));
+    try std.testing.expect(!map_files.isFixture("test"));
+    try std.testing.expectEqual(builtin.os.tag == .windows, map_files.isFixture("TEST_bridge"));
+    try std.testing.expect(map_files.isFixtureFor(.windows, "TEST_bridge"));
+    try std.testing.expect(!map_files.isFixtureFor(.linux, "TEST_bridge"));
+    try std.testing.expect(!map_files.isFixtureFor(.macos, "TEST_bridge"));
+    try std.testing.expect(map_files.storedNameLess(.windows, "a", "B"));
+    try std.testing.expect(!map_files.storedNameLess(.linux, "a", "B"));
+    try std.testing.expect(isTestMap("worlds/test/test_bridge.world"));
+    try std.testing.expect(!isTestMap("worlds/test/TEST_bridge.world"));
 }
 
 pub fn readFile(dir: std.fs.Dir, path: []const u8) !World {
@@ -1883,7 +1932,7 @@ pub const FileUpdate = struct {
         {
             const original = try backup.dir.openFile(&backup.tmp_path_buf, .{});
             defer original.close();
-            const current = try backup.dir.openFile(update.path, .{});
+            const current = try backup.dir.openFile(backup.dest_basename, .{});
             defer current.close();
             var a: [16384]u8 = undefined;
             var b: [a.len]u8 = undefined;
@@ -1903,7 +1952,7 @@ pub const FileUpdate = struct {
                 backup.file_exists = false;
                 return err;
             };
-        } else try update.after.dir.deleteFile(update.path);
+        } else try update.after.dir.deleteFile(update.after.dest_basename);
     }
 };
 
@@ -1933,10 +1982,12 @@ pub const Store = struct {
         return storeDir(s.root, ".", create);
     }
 
-    pub const Path = [std.fmt.count(map_files.path_format, .{""}) + name_capacity]u8;
+    pub const Path = [std.fmt.count(map_files.path_format, .{ map_files.fixture_dir, "" }) + name_capacity]u8;
 
     pub fn relative(buffer: *Path, name: []const u8) ![]const u8 {
-        return std.fmt.bufPrint(buffer, map_files.path_format, .{name});
+        if (name.len > name_capacity) return error.NoSpaceLeft;
+        if (std.mem.indexOfAny(u8, name, "/\\") != null) return error.InvalidMapName;
+        return std.fmt.bufPrint(buffer, map_files.path_format, .{ map_files.directoryFor(builtin.os.tag, name), name });
     }
 
     pub fn nameOf(s: *const Store, path: []const u8) ?[]const u8 {
@@ -1977,12 +2028,7 @@ pub const Store = struct {
             else => return err,
         };
         defer dir.close();
-        var maps = dir.openDir(dir_name, .{}) catch |err| switch (err) {
-            error.FileNotFound => return false,
-            else => return err,
-        };
-        defer maps.close();
-        maps.access(std.fs.path.basename(path), .{}) catch |err| switch (err) {
+        dir.access(path, .{}) catch |err| switch (err) {
             error.FileNotFound => return false,
             else => return err,
         };
@@ -1990,14 +2036,18 @@ pub const Store = struct {
     }
 
     pub fn list(s: *const Store, allocator: std.mem.Allocator) ![][]const u8 {
-        return s.listMatching(allocator, null);
+        return s.listMatching(allocator, null, null);
     }
 
-    pub fn listDestinations(s: *const Store, allocator: std.mem.Allocator) ![][]const u8 {
-        return s.listMatching(allocator, validDestination);
+    pub fn listFolder(s: *const Store, allocator: std.mem.Allocator, tests: bool) ![][]const u8 {
+        return s.listMatching(allocator, tests, null);
     }
 
-    fn listMatching(s: *const Store, allocator: std.mem.Allocator, comptime accept: ?fn ([]const u8) bool) ![][]const u8 {
+    pub fn listDestinations(s: *const Store, allocator: std.mem.Allocator, include_tests: bool) ![][]const u8 {
+        return s.listMatching(allocator, if (include_tests) null else false, validDestination);
+    }
+
+    fn listMatching(s: *const Store, allocator: std.mem.Allocator, tests: ?bool, comptime accept: ?fn ([]const u8) bool) ![][]const u8 {
         var names = std.ArrayList([]const u8).init(allocator);
         errdefer {
             for (names.items) |n| allocator.free(n);
@@ -2010,12 +2060,15 @@ pub const Store = struct {
         if (s.base(false)) |opened| {
             var root = opened;
             defer root.close();
-            try map_files.appendNames(root, allocator, &names, name_capacity);
+            try map_files.appendNames(root, allocator, &names, name_capacity, builtin.os.tag);
         } else |err| if (err != error.FileNotFound) return err;
-        std.mem.sort([]const u8, names.items, {}, map_files.storedNameLess);
+        std.mem.sort([]const u8, names.items, builtin.os.tag, map_files.storedNameLess);
         var unique: usize = 0;
         for (names.items) |n| {
-            if ((accept != null and !accept.?(n)) or (unique > 0 and map_files.sameName(names.items[unique - 1], n))) {
+            if ((tests != null and map_files.isFixture(n) != tests.?) or
+                (accept != null and !accept.?(n)) or
+                (unique > 0 and map_files.sameName(names.items[unique - 1], n)))
+            {
                 allocator.free(n);
                 continue;
             }
@@ -2048,15 +2101,12 @@ pub const Store = struct {
         const dest = renamed orelse source;
         const names = try s.list(gpa);
         defer map_files.freeNames(gpa, names);
-        var root = try s.base(true);
-        defer root.close();
-        try root.makePath(dir_name);
-        var dir = try root.openDir(dir_name, .{});
+        var dir = try s.base(true);
         defer dir.close();
         var source_buf: Path = undefined;
-        const source_path = std.fs.path.basename(try relative(&source_buf, source));
+        const source_path = try relative(&source_buf, source);
         var dest_buf: Path = undefined;
-        const dest_path = std.fs.path.basename(try relative(&dest_buf, dest));
+        const dest_path = try relative(&dest_buf, dest);
         if (builtin.is_test and (!isTestMap(source_path) or !isTestMap(dest_path))) return error.TestsWriteOnlyTestMaps;
         if (renamed != null) {
             if (try s.contains(dest)) return error.MapNameInUse;
@@ -2074,12 +2124,12 @@ pub const Store = struct {
         for (names) |name| {
             if (map_files.sameName(name, source) or map_files.sameName(name, dest)) continue;
             var path_buf: Path = undefined;
-            const path = std.fs.path.basename(try relative(&path_buf, name));
+            const path = try relative(&path_buf, name);
             try updates.ensureUnusedCapacity(gpa, 1);
             if (try LinkUpdate.stage(dir, path, name, source, renamed, doors)) |update| updates.appendAssumeCapacity(update);
         }
 
-        var saved = try dir.atomicFile(dest_path, .{});
+        var saved = try dir.atomicFile(dest_path, .{ .make_path = true });
         defer saved.deinit();
         try fillAtomic(&saved, w, World.write, max_bytes);
         if (renamed != null) finishFile(&saved, .create) catch |err| switch (err) {
@@ -2220,6 +2270,7 @@ pub const Store = struct {
             if (!changed) return null;
             if (builtin.is_test and !isTestMap(path)) return error.TestsWriteOnlyTestMaps;
             const rewrite = Rewrite{ .data = data, .placements = map.placements.items, .source = source, .renamed = renamed, .doors = doors };
+            if (disk == null) try dir.makePath(std.fs.path.dirname(path).?);
             return try FileUpdate.stage(dir, path, disk, rewrite, Rewrite.write, max_bytes);
         }
     };
@@ -2406,6 +2457,8 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     w.terrain.levels[terrain.index(0, terrain.side - 1)] = terrain.min_level;
     for (30..40) |i| w.terrain.water[terrain.index(i, 6)] = 0;
     for (40..44) |i| w.terrain.water[terrain.index(i, 6)] = terrain.WaterKind.murkwater.store(-2);
+    w.terrain.water[terrain.index(44, 6)] = terrain.WaterKind.lava.store(-4);
+    w.terrain.water[terrain.index(6, 7)] = terrain.WaterKind.lava.storeShallow();
     w.terrain.water[terrain.index(4, 7)] = terrain.WaterKind.clear.storeShallow();
     w.terrain.water[terrain.index(5, 7)] = terrain.WaterKind.murkwater.storeShallow();
     for (2..6) |i| w.terrain.cover[terrain.index(i, 7)] = .dark_dirt;
@@ -2417,8 +2470,8 @@ test "ground, water and cover rows round-trip as runs and malformed rows are loa
     const written = try w.text();
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, "ground: 5 0*10 1*10 0*492\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "water: 6 _*30 0*10 murk/-2*4 _*468\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "water: 7 _*4 shallow murk-shallow _*506\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "water: 6 _*30 0*10 murk/-2*4 lava/-4 _*467\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "water: 7 _*4 shallow murk-shallow lava-shallow _*505\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "cover: 7 moss*2 dark_dirt*4 light_grass moss*505\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "cover: 8") == null);
     var back = try parse(written);
@@ -2605,8 +2658,8 @@ test "tests refuse to write a shipping map" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var w = World{};
-    try std.testing.expectError(error.TestsWriteOnlyTestMaps, writeFile(&w, tmp.dir, std.fmt.comptimePrint(map_files.path_format, .{"meadow"})));
-    const empty = std.fmt.comptimePrint(map_files.path_format, .{map_files.fixture_prefix ++ "empty"});
+    try std.testing.expectError(error.TestsWriteOnlyTestMaps, writeFile(&w, tmp.dir, std.fmt.comptimePrint(map_files.path_format, .{ dir_name, "meadow" })));
+    const empty = std.fmt.comptimePrint(map_files.path_format, .{ map_files.fixture_dir, map_files.fixture_prefix ++ "empty" });
     try writeFile(&w, tmp.dir, empty);
     var back = try readFile(tmp.dir, empty);
     back.deinit();

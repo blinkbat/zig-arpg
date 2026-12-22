@@ -282,11 +282,24 @@ fn bakedGateway(scene: Props) ?*const grove_mesh.Batch {
 }
 
 pub fn drawGateway(view: grove_mesh.View, shader: rl.Shader, scene: Props) void {
-    if (bakedGateway(scene)) |batch| return grove_mesh.drawBatches(shader, view, &.{batch}, {});
+    if (scene.gateway_batch) |batch| return grove_mesh.drawBatches(shader, view, &.{batch}, {});
     gateway(switch (view) {
         .lamp => |face| face,
         .all, .ortho, .perspective => null,
     }, scene);
+}
+
+test "preparing a frame keeps moving gates separate from the static batch" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    defer releaseGateway();
+    const gates = [_]arena.Gate{.{ .x = 2, .z = -4, .iron = true }};
+    const scene = Props{ .ground = area.groundMap(), .gates = &gates, .braziers = &.{} };
+    const frame = scene.forFrame();
+    try std.testing.expect(scene.gateway_batch == null);
+    try std.testing.expectEqualSlices(arena.Gate, &gates, frame.gates);
+    try std.testing.expectEqual(0, frame.gateway_batch.?.items.len);
+    try std.testing.expectEqual(frame.gateway_batch, scene.forFrame().gateway_batch);
 }
 
 test "a baked gateway holds exactly the vertices each fixture draws, one item per fixture" {
@@ -477,6 +490,13 @@ pub const Props = struct {
     braziers: []const arena.Brazier,
     ground: *const terrain.Ground,
     cull: bool = true,
+    gateway_batch: ?*const grove_mesh.Batch = null,
+
+    pub fn forFrame(scene: Props) Props {
+        var ready = scene;
+        ready.gateway_batch = bakedGateway(scene);
+        return ready;
+    }
 
     pub fn loaded(area: *arena.Arena) Props {
         return .{ .gates = area.gates(), .braziers = area.braziers(), .ground = area.groundMap() };

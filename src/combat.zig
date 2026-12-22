@@ -9,6 +9,17 @@ pub const hero_height: f32 = 1.6;
 pub const hero_torso_span = [2]f32{ 0.38, 1.44 };
 pub const quake_during: f32 = 0.20;
 
+pub const DamageRemainder = struct {
+    const units = 8000;
+    pending: u16 = 0,
+
+    pub fn take(r: *DamageRemainder, damage: f64) u16 {
+        const total = r.pending + @as(u32, @intFromFloat(@round(damage * units)));
+        r.pending = @intCast(total % units);
+        return @intCast(total / units);
+    }
+};
+
 pub fn DamageWindow(comptime seconds: f32, comptime Amount: type) type {
     return struct {
         pub const duration = sim_time.ticksOf(seconds);

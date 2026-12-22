@@ -207,7 +207,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
                 break :blk infront(bowl.pos.x, bowl.pos.z);
             },
             .hero, .grass, .floor, .bird, .fish, .rat => area.heroStart(),
-            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad => {
+            .rocks, .small_rocks, .stump, .tall_grass, .cattails, .flowers, .shipwreck, .debris, .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap, .great_twinned_toad, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => {
                 try checkSceneryParts(renderer, area, model);
                 continue;
             },
@@ -215,11 +215,11 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
         };
         const solo: ?sim.V = if (model.foeKind()) |kind| switch (kind) {
             .slime, .pib, .bloat, .great_twinned_toad => null,
-            .golem => sim.v(2, 0, -1),
+            .corruptor, .golem => sim.v(2, 0, -1),
             .twinned_centipede => sim.v(2.3, 0, -1.2),
             .mother_lantern => sim.v(3.2, 0, -2),
             .larva => sim.v(1.4, 0, -0.8),
-            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp => sim.v(1.75, 0, -1),
+            .skeleton_warrior, .regal_slime, .spine_spitter, .sporeling, .fire_imp, .mimic => sim.v(1.75, 0, -1),
             .slime_half, .slime_quarter => unreachable,
         } else null;
         if (solo) |offset| {
@@ -293,6 +293,7 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
 
 fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wardrobe.Model) !void {
     const name = switch (model) {
+        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => world.lava_fixture,
         .shipwreck, .debris => world.wreck_fixture,
         .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => world.mushroom_fixture,
         else => world.fixture_map,
@@ -425,6 +426,26 @@ pub fn checkGroundUpload(renderer: *lighting.Renderer, area: *arena.Arena) !void
     defer dry.deinit();
     try renderer.loadMap(&dry, area);
     try renderer.checkUploadedWaterDepth(area, center, 0);
+}
+
+pub fn checkLavaTargets(renderer: *lighting.Renderer, area: *arena.Arena) !void {
+    renderer.dropWaterTargets();
+    var map = try world.loadBundled(world.lava_fixture);
+    defer map.deinit();
+    var g = try sceneOn(renderer, &map, area, true);
+    defer g.deinit();
+    defer reloadFixture(renderer, area);
+    const camera = cameraFor(&g);
+    var looks = Looks{};
+    for ([_]f32{ 100, 0 }) |reflection| {
+        looks.water.reflection = reflection;
+        try drawSceneFrame(renderer, &g, camera, looks, area);
+        if (renderer.backdrop != null or renderer.water_mirror != null) return error.UnusedLavaTargets;
+    }
+    rl.beginMode3D(camera);
+    defer rl.endMode3D();
+    const visible = @import("ground_art.zig").waterInView(area.groundMap(), .{ .ortho = .init(render_target.activeViewProjection()) });
+    if (visible.levels.count() < 2 or visible.reflective.count() != 0) return error.MissingLavaPlanes;
 }
 
 pub fn checkReflection(renderer: *lighting.Renderer, area: *arena.Arena, kind: arena.terrain.WaterKind, basin: Basin) !void {

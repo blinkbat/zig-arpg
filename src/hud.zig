@@ -56,7 +56,7 @@ pub fn copyText(buffer: []u8, value: []const u8) [:0]u8 {
 }
 
 pub fn glyphScale(font: rl.Font, text: []const u8, size: f32) ?f32 {
-    if (font.texture.id == 0 or std.mem.indexOfScalar(u8, text, 0) != null or !std.unicode.utf8ValidateSlice(text)) return null;
+    if (font.texture.id == 0 or !calc.validText(text)) return null;
     return size / @as(f32, @floatFromInt(font.baseSize));
 }
 
@@ -1578,7 +1578,7 @@ const burn_orange = wardrobe.hexColor(0xff8938, 255);
 const Status = enum { poison, bleed, blind, confusion, root, burning };
 
 const StatusLook = struct {
-    ailment: ?[]const u8,
+    ailment: ?Indicators.Kind,
     active: [:0]const u8 = "",
     buildup: [:0]const u8 = "",
     color: rl.Color,
@@ -1587,13 +1587,25 @@ const StatusLook = struct {
 };
 
 const status_looks = std.EnumArray(Status, StatusLook).init(.{
-    .poison = .{ .ailment = "poison", .active = "Poisoned", .buildup = "Poison buildup", .color = poison, .rise = poison_rise },
-    .bleed = .{ .ailment = "bleed", .active = "Bleeding", .buildup = "Bleed buildup", .color = blood_edge, .column = 1, .rise = bleed_rise },
-    .blind = .{ .ailment = "blinded", .active = "Blinded", .buildup = "Blind buildup", .color = blind_pale, .column = -1, .rise = bleed_rise },
-    .confusion = .{ .ailment = "confused", .active = "Confused", .buildup = "Confusion buildup", .color = confusion_violet, .rise = upper_rise },
+    .poison = .{ .ailment = .poison, .active = "Poisoned", .buildup = "Poison buildup", .color = poison, .rise = poison_rise },
+    .bleed = .{ .ailment = .bleed, .active = "Bleeding", .buildup = "Bleed buildup", .color = blood_edge, .column = 1, .rise = bleed_rise },
+    .blind = .{ .ailment = .blinded, .active = "Blinded", .buildup = "Blind buildup", .color = blind_pale, .column = -1, .rise = bleed_rise },
+    .confusion = .{ .ailment = .confused, .active = "Confused", .buildup = "Confusion buildup", .color = confusion_violet, .rise = upper_rise },
     .root = .{ .ailment = null, .active = "Rooted", .color = root_pale, .rise = root_rise },
-    .burning = .{ .ailment = "burning", .active = "Burning", .buildup = "Burn buildup", .color = burn_orange, .column = 1, .rise = upper_rise },
+    .burning = .{ .ailment = .burning, .active = "Burning", .buildup = "Burn buildup", .color = burn_orange, .column = 1, .rise = upper_rise },
 });
+
+test "each timed ailment has one HUD status" {
+    var seen = std.EnumSet(Indicators.Kind).initEmpty();
+    for (status_looks.values) |look| {
+        const kind = look.ailment orelse continue;
+        try std.testing.expect(!seen.contains(kind));
+        seen.insert(kind);
+    }
+    inline for (std.meta.fields(ailment_model.AilmentState)) |field| {
+        if (field.type == ailment_model.TimedAilment) try std.testing.expect(seen.contains(@field(Indicators.Kind, field.name)));
+    }
+}
 
 const StatusSign = struct {
     label: f32 = 0,
@@ -1625,8 +1637,8 @@ const HeroSigns = struct {
         var signs = HeroSigns{ .marks = Indicators.hero(ailments) };
         inline for (comptime std.enums.values(Status)) |status| {
             const look = comptime status_looks.get(status);
-            if (look.ailment) |field| {
-                const timer = signs.marks.timers.getPtr(@field(Indicators.Kind, field));
+            if (look.ailment) |kind| {
+                const timer = signs.marks.timers.getPtr(kind);
                 const sign = StatusSign.from(timer.*);
                 signs.labels.set(status, sign.label);
                 timer.* = sign.effect;
@@ -1701,7 +1713,7 @@ test "overhead combat labels distinguish parries, guard breaks and each status t
 
 test "STAGGERED! fades out before stars appear at the same height on a full stun" {
     var f = sim.Foe.spawn(.pib, sim.zero);
-    f.staggerFromHit(1);
+    f.staggerFromHit(5);
     try std.testing.expectEqual(sim.FoeState.stagger, f.state);
     try std.testing.expectEqual(StatusSign{}, StatusSign.stun(&f));
     f.daze(0.5 * f.stunThreshold());
@@ -1738,9 +1750,8 @@ test "player status names fade out before their independent symbols appear" {
     try std.testing.expectEqual(0, HeroSigns.of(&a, 0).labels.get(.poison));
     inline for (comptime std.enums.values(Status)) |status| {
         const look = comptime status_looks.get(status);
-        if (look.ailment) |field| {
-            const kind = @field(Indicators.Kind, field);
-            const effect = &@field(a, field);
+        if (look.ailment) |kind| {
+            const effect = &@field(a, @tagName(kind));
             effect.start(.{ .duration = 5, .per_second = 0 });
             effect.remaining = 4.5;
             var signs = HeroSigns.of(&a, 0);
@@ -2133,8 +2144,8 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     inline for (comptime std.enums.values(Status)) |status| {
         const look = comptime status_looks.get(status);
         const meter_state = transitions.statuses.getPtr(status);
-        const alpha = if (look.ailment) |field|
-            meter_state.update(g, &@field(g.traveler.ailments, field), look.active, look.buildup)
+        const alpha = if (look.ailment) |kind|
+            meter_state.update(g, &@field(g.traveler.ailments, @tagName(kind)), look.active, look.buildup)
         else
             meter_state.follow(g, if (g.hazards.rooted()) look.active else null, g.hazards.root / hazard_model.root_time);
         meter_state.draw(font, statusAt(w, h, status), look.color, alpha);
@@ -2142,7 +2153,7 @@ pub fn draw(font: rl.Font, g: *const sim.Game, phase: f32, pad: bool, camera: rl
     const hint_alpha = transitions.playtest_hint_reveal.update(g, context == .playtest and g.script.wake == null) * (1 - dying);
     const action: ?[]const u8 = if (g.state != .playing) null else if (g.reachable(area)) |reach| switch (reach) {
         .item, .chest_item => "Take loot",
-        .chest => "Open chest",
+        .chest, .mimic => "Open chest",
         .crystal => "Rest",
         .crystalline_bud => "Recover Fragments",
         .bridge => "Fell trunk",

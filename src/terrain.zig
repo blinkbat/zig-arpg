@@ -187,13 +187,14 @@ pub fn levelOfIndex(slot: usize) i8 {
 pub const WaterKind = enum {
     clear,
     murkwater,
-
-    const offset = level_count;
-    const clear_shallows = dry + 1;
-    const murk_shallows = dry + 2;
+    lava,
 
     pub fn store(kind: WaterKind, level: i8) i8 {
-        return if (kind == .murkwater) level + offset else level;
+        return level + @as(i8, @intFromEnum(kind)) * level_count;
+    }
+
+    pub fn storeShallow(kind: WaterKind) i8 {
+        return dry + 1 + @as(i8, @intFromEnum(kind));
     }
 
     pub const Stored = union(enum) {
@@ -203,25 +204,36 @@ pub const WaterKind = enum {
     };
 
     pub fn decode(value: i8) Stored {
-        return switch (value) {
-            dry => .dry,
-            clear_shallows => .{ .shallow = .clear },
-            murk_shallows => .{ .shallow = .murkwater },
-            else => if (value > max_level)
-                .{ .pond = .{ .kind = .murkwater, .level = value - offset } }
-            else
-                .{ .pond = .{ .kind = .clear, .level = value } },
-        };
-    }
-
-    pub fn storeShallow(kind: WaterKind) i8 {
-        return if (kind == .clear) clear_shallows else murk_shallows;
+        if (value == dry) return .dry;
+        inline for (comptime std.enums.values(WaterKind)) |kind| {
+            if (value == kind.storeShallow()) return .{ .shallow = kind };
+            if (value >= kind.store(min_level) and value <= kind.store(max_level))
+                return .{ .pond = .{ .kind = kind, .level = value - kind.store(0) } };
+        }
+        unreachable;
     }
 
     pub fn isShallow(value: i8) bool {
         return decode(value) == .shallow;
     }
 };
+
+test "water storage keeps each pond level and shallow kind distinct" {
+    try std.testing.expect(WaterKind.decode(dry) == .dry);
+    try std.testing.expectEqual(@as(i8, 0), WaterKind.clear.store(0));
+    try std.testing.expectEqual(level_count, WaterKind.murkwater.store(0));
+    try std.testing.expectEqual(2 * level_count, WaterKind.lava.store(0));
+    for (std.enums.values(WaterKind)) |kind| {
+        const shallow = WaterKind.decode(kind.storeShallow());
+        try std.testing.expect(shallow == .shallow and shallow.shallow == kind);
+        for (0..level_count) |i| {
+            const level = levelOfIndex(i);
+            const stored = WaterKind.decode(kind.store(level));
+            try std.testing.expect(stored == .pond and stored.pond.kind == kind and stored.pond.level == level);
+        }
+    }
+}
+
 pub const water_drop: f32 = 0.75;
 pub const shallow_depth: f32 = 0.15;
 pub const max_ramps = 1024;
@@ -1574,8 +1586,12 @@ pub const Ground = struct {
             return s.k.wet and s.y < s.k.water;
         }
 
+        fn swimmable(s: Sample) bool {
+            return s.k.water_kind != .lava and s.submerged();
+        }
+
         fn submergedAt(s: Sample, water: f32) bool {
-            return s.submerged() and s.k.water == water;
+            return s.swimmable() and s.k.water == water;
         }
 
         fn flooded(s: Sample) bool {
@@ -1620,6 +1636,10 @@ pub const Ground = struct {
         return g.waterKindAt(x, z) != null;
     }
 
+    pub fn swimmable(g: *const Ground, x: f32, z: f32) bool {
+        return (g.sample(x, z) orelse return false).swimmable();
+    }
+
     pub fn deepWaterAt(g: *const Ground, x: f32, z: f32) bool {
         const s = g.sample(x, z) orelse return false;
         return s.flooded();
@@ -1641,12 +1661,12 @@ pub const Ground = struct {
     pub fn submergedSegment(g: *const Ground, from: Point, to: Point) bool {
         if (g.flat) return false;
         const first = floorCell(from[0], from[1], g.hx, g.hz) orelse return false;
-        if (@reduce(.And, from == to)) return g.sampleInCell(first, from).submerged();
+        if (@reduce(.And, from == to)) return g.swimmable(from[0], from[1]);
         const last = floorCell(to[0], to[1], g.hx, g.hz) orelse return false;
         if (first == last and g.corners[first] == 0) return g.submergedInCell(first, from, to, g.cells[first].water);
         const start = g.sampleInCell(first, from);
         const water = start.k.water;
-        if (!start.submerged() or !g.sampleInCell(last, to).submergedAt(water)) return false;
+        if (!start.submergedAt(water) or !g.sampleInCell(last, to).submergedAt(water)) return false;
         const delta = to - from;
         var i, var j = coords(first);
         var at = from;
@@ -1674,7 +1694,8 @@ pub const Ground = struct {
     fn submergedInCell(g: *const Ground, c: usize, from: Point, to: Point, water: f32) bool {
         if (g.corners[c] == 0) {
             const k = g.cells[c];
-            return k.wet and k.water == water and (if (k.sloped()) @max(k.at(c, from[0], from[1]), k.at(c, to[0], to[1])) else k.y) < water;
+            const highest = if (k.sloped()) @max(k.at(c, from[0], from[1]), k.at(c, to[0], to[1])) else k.y;
+            return (Sample{ .k = k, .y = highest }).submergedAt(water);
         }
         var splits = std.BoundedArray(f32, 2 * turns.len + 2){};
         splits.appendAssumeCapacity(0);
@@ -1736,7 +1757,7 @@ pub const Ground = struct {
 
     pub fn seatRise(g: *const Ground, p: *const world.Placement) f32 {
         const s = g.sample(p.x, p.z) orelse return 0;
-        return if (p.kind == .fireflies) s.top() else if (p.kind.floating()) @max(s.y, s.top() - @import("wreck.zig").draft(p.kind) * p.scale) else s.y;
+        return if (p.kind == .fireflies) s.top() else if (p.kind.floating() and s.k.water_kind != .lava) @max(s.y, s.top() - @import("wreck.zig").draft(p.kind) * p.scale) else s.y;
     }
 
     fn clippedCell(k: Cell, c: usize, height: f32, comptime below: bool) ?Rect {
@@ -2460,7 +2481,7 @@ test "a submerged path cannot cross a step between wet cells" {
 }
 
 test "ponds keep their drop beside shallows and fish cannot swim up the spill" {
-    inline for (.{ WaterKind.clear, WaterKind.murkwater }) |kind| {
+    for (std.enums.values(WaterKind)) |kind| {
         var w = world.World{};
         defer w.deinit();
         paint(&w, -5, -1, -2, 2, -1);
@@ -2476,6 +2497,9 @@ test "ponds keep their drop beside shallows and fish cannot swim up the spill" {
         try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(-3, 0).?].water);
         try std.testing.expectEqual(levelRise(0), shallow.water);
         try std.testing.expectEqual(waterRise(0), g.top(-3, 0));
+        try std.testing.expectEqual(kind != .lava, g.swimmable(-3, 0));
+        try std.testing.expectEqual(kind != .lava, g.submergedSegment(.{ -3, 0 }, .{ -2.75, 0.25 }));
+        try std.testing.expectEqual(kind != .lava, g.submergedSegment(.{ -3, 0 }, .{ -2, 0 }));
         try std.testing.expect(!g.submergedSegment(.{ -3, 0 }, .{ 0, 0 }));
         try std.testing.expectEqual(waterRise(0), (&g.cells)[cellAt(4, 0).?].water);
         w.terrain.water[cellAt(4, 0).?] = dry;

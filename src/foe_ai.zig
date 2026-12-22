@@ -52,7 +52,7 @@ test "swept attacks reach the hero only where height and radius overlap" {
 }
 
 pub const Hit = struct {
-    damage: u8,
+    damage: u16,
     away: V,
     crushing: bool,
     afflictions: foes.Afflictions = .{},
@@ -219,6 +219,35 @@ pub fn pursuitGoal(f: *Foe, hero: V) ?V {
     return goal;
 }
 
+pub const Hop = struct {
+    reach: f32,
+    coil: f32,
+    flight: f32,
+    apex: f32,
+    duration: f32,
+
+    pub fn advance(h: Hop, f: *Foe, goal: V, area: *arena.Arena) bool {
+        if (f.stride == 0) {
+            const target = if (f.state == .idle) goal else area.pursuitTarget(f.pos, goal, false, &f.pursuit);
+            f.face = faceToward(f.pos, target, f.face);
+            f.leap_distance = @min(h.reach, distXZ(f.pos, target));
+        }
+        const before = calc.ramp(f.stride - h.coil, 0, h.flight);
+        f.stride += tick;
+        const t = calc.ramp(f.stride - h.coil, 0, h.flight);
+        f.hop_height = @max(0, h.apex * calc.arch(t));
+        if (t > before) {
+            const next = area.moveAlong(f.pos, f.face, f.leap_distance * (t - before));
+            if (f.state != .idle or (@abs(area.walkingHeight(next) - f.home.y) <= arena.touch_eps and distXZ(next, f.home) <= Wander.radius)) f.pos = next;
+        }
+        if (f.stride >= h.duration) {
+            f.stride = 0;
+            f.wander.goal = null;
+        }
+        return before < 1 and t == 1;
+    }
+};
+
 pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena, random: std.Random, effects: *fx.Effects, clock: f32) void {
     const t = f.tune();
     const facing = faceToward(f.pos, goal, f.face);
@@ -262,7 +291,7 @@ pub fn advanceCrouch(f: *Foe, hero: V, dash: foes.Dash) void {
     }
 }
 
-pub fn advanceDash(f: *Foe, dash: foes.Dash, hero: V, vulnerable: bool, area: *arena.Arena, random: std.Random, effects: *fx.Effects) ?u8 {
+pub fn advanceDash(f: *Foe, dash: foes.Dash, hero: V, vulnerable: bool, area: *arena.Arena, random: std.Random, effects: *fx.Effects) ?u16 {
     const before = f.pos;
     f.pos = area.moveAlong(f.pos, f.face, dash.speed * tick);
     f.stride += tick * 2.2 * f.tune().cadence;

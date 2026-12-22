@@ -18,7 +18,7 @@ const release_range = 10.0;
 pub const lock_sight_grace: f32 = 2;
 
 pub fn eligible(foe: *const Foe) bool {
-    return foe.hp > 0 and !foe.buried();
+    return foe.hp > 0 and !foe.buried() and !foe.disguised();
 }
 
 pub fn nearestPart(pos: V, foe: *const Foe) V {

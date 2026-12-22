@@ -1,6 +1,6 @@
 # Ljósa, Mother Lantern
 
-Mother Lantern, a giant glowworm, is the first boss. Both phases are playable with `.\run.cmd -- --map worlds/test_mother_lantern.world`. She respawns like other foes until the owner requests [permanent kills](#permanent-kill-deferred).
+Mother Lantern, a giant glowworm, is the first boss. Both phases are playable with `.\run.cmd -- --map worlds/test/test_mother_lantern.world`. She respawns like other foes until the owner requests [permanent kills](#permanent-kill-deferred).
 
 Sections marked **Agreed** record the owner's decisions, so ask before changing them.
 
@@ -49,7 +49,7 @@ Broad, unbroken planes on the head and chest keep the eyes and lantern prominent
 
 **Motion and effects**
 
-- Her thorax expands as she inhales. The head and tail follow a beat later. Shivers run from chest to chin and tail. At rest she strains against a planted claw. Her elbow buckles, her head sinks and the lantern dims. She blinks unevenly. As she recovers, the arch lifts, the bulbs drift after it and the point curls back. On the [practice map](../worlds/test_mother_lantern.world), larvae huddle around the rim before the fight.
+- Her thorax expands as she inhales. The head and tail follow a beat later. Shivers run from chest to chin and tail. At rest she strains against a planted claw. Her elbow buckles, her head sinks and the lantern dims. She blinks unevenly. As she recovers, the arch lifts, the bulbs drift after it and the point curls back. On the [practice map](../worlds/test/test_mother_lantern.world), larvae huddle around the rim before the fight.
 - The two sacs narrow where they meet. A pulse of light and motion travels from the larger sac to the smaller one. She trembles as the lantern swells for a flash and shudders again when it lands.
 - Her heave at half health kicks up dust along the rim.
 - Antennae sway at rest, then flare and brighten before a flash. Eyes always glow, and dim while the tail is soft.
@@ -89,7 +89,7 @@ The owner judges difficulty in play. `Lantern.blows` in [`foe.zig`](../src/foe.z
 - **Silk.** Strands share their opacity across neighboring pixels as the camera moves. Drops travel with the falling tip and slowly merge into it. The web shivers with each tug, independent of how long the fight has lasted.
 - **Flash timing.** A ready flash takes priority. After the full soft opening, staying within waking range leaves a cooldown for other attacks. Outside it she can chain flashes. Close before the next charge to restore the remaining wait. Falling threads or a trapped hero delay the flash.
 - **Attack choice.** When brood and threads both qualify, skip the last one used. A trapped hero in sight draws a ready spit even up close. Regular moves favor variety until the hero stays in snapping range, where snaps and one-twos can repeat. Backing away resets that preference.
-- **Rocks.** A rock shelters you from the flash that breaks it. On the Coast two break on the first damaging flash, two on the second and the farthest stays intact. When she gives up, rocks she last damaged mend once the hero and occupied ladder feet are clear. Rest restores all [brittle boulders](MAP_EDITOR.md#rocks).
+- **Rocks.** A rock shelters you from the flash that breaks it. The [Coast arena](../worlds/start.world) has three boulders that break on the first damaging flash and two that break on the second. Uncracked boulders remain intact. When she gives up, rocks she last damaged mend once the hero and occupied ladder feet are clear. Rest restores all [brittle boulders](MAP_EDITOR.md#rocks).
 - **Sight.** Her beacon extends night sight along a clear line. It fades with range and blindness. Her charging lantern still lights the visible ground and casts rock shadows when you hide behind cover. Build her arena with rocks only, because the flash also treats ruins and trees as cover.
 
 ## Permanent kill (Deferred)

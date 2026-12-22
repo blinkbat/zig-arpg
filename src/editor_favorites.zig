@@ -62,6 +62,7 @@ pub const Library = struct {
     }
 
     fn freeName(l: *const Library, name: []const u8, own: ?usize) !world.Name {
+        if (!@import("calc.zig").validText(name)) return error.InvalidCharacter;
         const title = world.titleName(name);
         if (title.len == 0) return error.UnnamedFavorite;
         for (l.items(), 0..) |*other, i| {
@@ -162,6 +163,7 @@ test "an unreadable favorites file refuses edits and is never overwritten" {
     const path = looks_store.asset_dir ++ "/" ++ file_name;
     for ([_][]const u8{
         "{\"version\":",
+        "{\"version\":8,\"favorites\":[{\"name\":\"\\u0000A\",\"record\":\"rock 0 0\"}]}",
         "{\"version\":8,\"favorites\":[{\"name\":\"A\",\"record\":\"rock 0 0\"},{\"name\":\"B\",\"record\":\"nonsense 0 0\"}]}",
         "{\"version\":999,\"favorites\":[{\"name\":\"A\",\"record\":\"rock 0 0\"}]}",
         "{\"version\":999,\"favorites\":[]}",

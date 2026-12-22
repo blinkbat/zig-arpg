@@ -1,5 +1,16 @@
 const std = @import("std");
 
+pub fn readArray(comptime T: type, dest: []T, allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !usize {
+    if (try source.next() != .array_begin) return error.UnexpectedToken;
+    var n: usize = 0;
+    while (try source.peekNextTokenType() != .array_end) : (n += 1) {
+        if (n == dest.len) return error.LengthMismatch;
+        dest[n] = try std.json.innerParse(T, allocator, source, options);
+    }
+    _ = try source.next();
+    return n;
+}
+
 // Saves only the leading held entries, so a raised capacity still reads every earlier file.
 pub fn Slots(comptime T: type, comptime capacity: usize, comptime empty: T) type {
     return struct {
@@ -18,10 +29,8 @@ pub fn Slots(comptime T: type, comptime capacity: usize, comptime empty: T) type
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Self {
-            const listed = try std.json.innerParse([]const T, allocator, source, options);
-            if (listed.len > capacity) return error.LengthMismatch;
             var s = Self{};
-            @memcpy(s.items[0..listed.len], listed);
+            _ = try readArray(T, &s.items, allocator, source, options);
             return s;
         }
     };
@@ -43,6 +52,7 @@ test "slots write only held entries and read shorter or older full-length lists"
     try std.testing.expectEqual(@as(?u8, 7), old.value.items[1]);
     try std.testing.expectEqual(@as(?u8, null), old.value.items[7]);
     try std.testing.expectError(error.LengthMismatch, std.json.parseFromSlice(Small, allocator, "[1,2,3,4,5]", .{}));
+    try std.testing.expectError(error.LengthMismatch, std.json.parseFromSlice(Small, allocator, "[1,2,3,4,{}]", .{}));
     const Ids = Slots(u32, 3, 0xffff_ffff);
     const ids = try std.json.parseFromSlice(Ids, allocator, "[4]", .{});
     defer ids.deinit();

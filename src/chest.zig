@@ -31,19 +31,38 @@ pub const Pose = struct {
     pos: V,
     turn: masonry.Turn = .{},
     open: f32 = 0,
+    lid_offset: V = v(0, 0, 0),
+    warp: f32 = 0,
     shadow_opacity: f32 = 1,
     fitting: wardrobe.Fitting = .{},
 
     const Pen = paper.Figure(paper.Fixture);
 
-    fn hinged(s: Pose, a: V) V {
-        var p = calc.Rotation.of(-s.open * open_angle).pitchAbout(v(a.x, a.y, a.z + half_depth), body_height);
+    pub fn hinged(s: Pose, a: V) V {
+        const bend = s.warp * (0.073 * @abs(a.x) + 0.034 * a.x);
+        var p = calc.Rotation.of(-s.open * open_angle).pitchAbout(v(a.x, a.y + bend, a.z + half_depth), body_height);
         p.z -= half_depth;
-        return p;
+        return p.add(s.lid_offset);
     }
 
     fn lidQuad(s: Pose, p: Pen, a: V, b: V, c: V, d: V, color: u24) void {
+        if (s.warp != 0 and a.x < 0 and b.x > 0) {
+            const low = s.hinged(a.lerp(b, 0.5));
+            const high = s.hinged(d.lerp(c, 0.5));
+            p.quad(s.hinged(a), low, high, s.hinged(d), color);
+            p.quad(low, s.hinged(b), s.hinged(c), high, color);
+            return;
+        }
         p.quad(s.hinged(a), s.hinged(b), s.hinged(c), s.hinged(d), color);
+    }
+
+    pub fn board(s: Pose, a: V) V {
+        const flare = s.warp * a.y / body_height;
+        return v(a.x * (1 + 0.085 * flare), a.y + 0.042 * flare * a.x, a.z * (1 + 0.074 * flare));
+    }
+
+    fn boardQuad(s: Pose, p: Pen, a: V, b: V, c: V, d: V, color: u24) void {
+        p.quad(s.board(a), s.board(b), s.board(c), s.board(d), color);
     }
 
     fn facetAngle(k: usize) f32 {
@@ -56,25 +75,29 @@ pub const Pose = struct {
     }
 
     pub fn append(s: Pose, mesh: *paper.Mesh) void {
-        const p = (Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn }, .shadow_opacity = s.shadow_opacity, .fitting = s.fitting }).painted(.chest_wood);
+        s.draw(mesh, false);
+    }
+
+    pub fn draw(s: Pose, mesh: *paper.Mesh, flash: bool) void {
+        const p = (Pen{ .mesh = mesh, .map = .{ .foot = s.pos, .turn = s.turn }, .shadow_opacity = s.shadow_opacity, .fitting = s.fitting, .flash = flash }).painted(.chest_wood);
         const trim = p.painted(.chest_trim);
         const w = half_width;
         const d = half_depth;
         const h = body_height;
-        p.quad(v(-w, 0, d), v(w, 0, d), v(w, h, d), v(-w, h, d), wood);
-        p.quad(v(-w, 0, -d), v(-w, h, -d), v(w, h, -d), v(w, 0, -d), wood);
-        for ([_]f32{ -1, 1 }) |side| p.quad(v(side * w, 0, -d), v(side * w, 0, d), v(side * w, h, d), v(side * w, h, -d), wood);
+        s.boardQuad(p, v(-w, 0, d), v(w, 0, d), v(w, h, d), v(-w, h, d), wood);
+        s.boardQuad(p, v(-w, 0, -d), v(-w, h, -d), v(w, h, -d), v(w, 0, -d), wood);
+        for ([_]f32{ -1, 1 }) |side| s.boardQuad(p, v(side * w, 0, -d), v(side * w, 0, d), v(side * w, h, d), v(side * w, h, -d), wood);
         p.banded(0).quad(v(-w, 0.08, -d), v(w, 0.08, -d), v(w, 0.08, d), v(-w, 0.08, d), hollow);
         for ([_]f32{ 0.15, 0.3 }) |y| {
-            p.quad(v(-w, y - seam_half, d + proud), v(w, y - seam_half, d + proud), v(w, y + seam_half, d + proud), v(-w, y + seam_half, d + proud), seam);
+            s.boardQuad(p, v(-w, y - seam_half, d + proud), v(w, y - seam_half, d + proud), v(w, y + seam_half, d + proud), v(-w, y + seam_half, d + proud), seam);
             for ([_]f32{ -1, 1 }) |side| {
                 const x = side * (w + proud);
-                p.quad(v(x, y - seam_half, -d), v(x, y - seam_half, d), v(x, y + seam_half, d), v(x, y + seam_half, -d), seam);
+                s.boardQuad(p, v(x, y - seam_half, -d), v(x, y - seam_half, d), v(x, y + seam_half, d), v(x, y + seam_half, -d), seam);
             }
         }
         const latch = 0.06;
-        trim.quad(v(-latch, h - 0.12, d + 2 * proud), v(latch, h - 0.12, d + 2 * proud), v(latch, h, d + 2 * proud), v(-latch, h, d + 2 * proud), gold);
-        p.quad(v(-0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.045, d + 3 * proud), v(-0.028, h - 0.045, d + 3 * proud), seam);
+        s.boardQuad(trim, v(-latch, h - 0.12, d + 2 * proud), v(latch, h - 0.12, d + 2 * proud), v(latch, h, d + 2 * proud), v(-latch, h, d + 2 * proud), gold);
+        s.boardQuad(p, v(-0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.09, d + 3 * proud), v(0.028, h - 0.045, d + 3 * proud), v(-0.028, h - 0.045, d + 3 * proud), seam);
 
         for (0..dome_facets) |k| {
             const a = profile(k);

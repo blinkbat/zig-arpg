@@ -2,11 +2,16 @@
 const std = @import("std");
 
 pub const dir_name = "worlds";
+pub const fixture_dir = dir_name ++ "/test";
 pub const extension = ".world";
 pub const fixture_prefix = "test_";
 pub const max_name = 64;
 pub const file_format = "{s}" ++ extension;
-pub const path_format = dir_name ++ "/" ++ file_format;
+pub const path_format = "{s}/" ++ file_format;
+
+pub fn directoryFor(os: std.Target.Os.Tag, name: []const u8) []const u8 {
+    return if (isFixtureFor(os, name)) fixture_dir else dir_name;
+}
 
 pub fn mapName(file_name: []const u8) ?[]const u8 {
     if (file_name.len <= extension.len) return null;
@@ -16,11 +21,15 @@ pub fn mapName(file_name: []const u8) ?[]const u8 {
 }
 
 pub fn isFixture(name: []const u8) bool {
-    return std.mem.startsWith(u8, name, fixture_prefix);
+    return isFixtureFor(@import("builtin").os.tag, name);
+}
+
+pub fn isFixtureFor(os: std.Target.Os.Tag, name: []const u8) bool {
+    return name.len >= fixture_prefix.len and nameOrder(os, name[0..fixture_prefix.len], fixture_prefix) == .eq;
 }
 
 pub fn sameName(a: []const u8, b: []const u8) bool {
-    return nameOrder(a, b) == .eq;
+    return nameOrder(@import("builtin").os.tag, a, b) == .eq;
 }
 
 // Returns whether `name` held the old map name.
@@ -45,17 +54,21 @@ test "a renamed map name keeps nothing of the old one past its end" {
     try std.testing.expect(std.mem.allEqual(u8, name.buffer[name.len..], 0));
 }
 
-fn nameOrder(a: []const u8, b: []const u8) std.math.Order {
-    return if (@import("builtin").os.tag == .windows) std.ascii.orderIgnoreCase(a, b) else std.mem.order(u8, a, b);
+fn nameOrder(os: std.Target.Os.Tag, a: []const u8, b: []const u8) std.math.Order {
+    return if (os == .windows) std.ascii.orderIgnoreCase(a, b) else std.mem.order(u8, a, b);
 }
 
-pub fn storedNameLess(_: void, a: []const u8, b: []const u8) bool {
-    const order = nameOrder(a, b);
+pub fn storedNameLess(os: std.Target.Os.Tag, a: []const u8, b: []const u8) bool {
+    const order = nameOrder(os, a, b);
     return if (order == .eq) std.mem.lessThan(u8, a, b) else order == .lt;
 }
 
-pub fn appendNames(root: std.fs.Dir, allocator: std.mem.Allocator, names: *std.ArrayList([]const u8), max_len: usize) !void {
-    var dir = root.openDir(dir_name, .{ .iterate = true }) catch |err| {
+pub fn appendNames(root: std.fs.Dir, allocator: std.mem.Allocator, names: *std.ArrayList([]const u8), max_len: usize, os: std.Target.Os.Tag) !void {
+    for ([_]bool{ false, true }) |fixtures| try appendFolder(root, allocator, names, max_len, os, fixtures);
+}
+
+fn appendFolder(root: std.fs.Dir, allocator: std.mem.Allocator, names: *std.ArrayList([]const u8), max_len: usize, os: std.Target.Os.Tag, fixtures: bool) !void {
+    var dir = root.openDir(if (fixtures) fixture_dir else dir_name, .{ .iterate = true }) catch |err| {
         if (err == error.FileNotFound) return;
         return err;
     };
@@ -64,7 +77,7 @@ pub fn appendNames(root: std.fs.Dir, allocator: std.mem.Allocator, names: *std.A
     while (try it.next()) |entry| {
         if (entry.kind != .file) continue;
         const name = mapName(entry.name) orelse continue;
-        if (name.len > max_len) continue;
+        if (name.len > max_len or isFixtureFor(os, name) != fixtures) continue;
         try names.ensureUnusedCapacity(1);
         names.appendAssumeCapacity(try allocator.dupe(u8, name));
     }

@@ -714,12 +714,14 @@ test {
     _ = @import("fish.zig");
     _ = @import("calc.zig");
     _ = @import("scenery.zig");
+    _ = @import("formations.zig");
     _ = @import("mushroom.zig");
     _ = @import("bloat.zig");
     _ = @import("sporeling.zig");
     _ = @import("skeleton_warrior.zig");
     _ = @import("fire_imp.zig");
     _ = @import("chest.zig");
+    _ = @import("mimic.zig");
     _ = @import("bridge.zig");
     _ = @import("cave.zig");
     _ = @import("cavern.zig");
@@ -738,6 +740,7 @@ test {
     _ = @import("pib.zig");
     _ = @import("golem.zig");
     _ = @import("spine_spitter.zig");
+    _ = @import("corruptor.zig");
     _ = @import("twinned_centipede.zig");
     _ = @import("great_twinned_toad.zig");
     _ = @import("toad_test.zig");

@@ -100,6 +100,23 @@ test "cliff entrances snap, save a destination and undo destination changes" {
     try testing.expectEqualStrings(world.terrain_fixture, e.map.get(id).?.destination.constSlice());
 }
 
+test "duplicating cliff fixtures reuses protected corners and undoes both copies" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -5, 5, -5, 0, 1);
+    const left = try e.place(.{ .kind = .cliff_vines, .x = -0.75, .z = 0.25, .yaw = 180 });
+    const right = try e.place(.{ .kind = .cliff_vines, .x = 0.75, .z = 0.25, .yaw = 180 });
+    e.select(left, false);
+    e.select(right, true);
+    const serial = e.groundNow().serial;
+    try e.duplicateSelection();
+    try testing.expectEqual(@as(usize, 4), e.map.placements.items.len);
+    try testing.expectEqual(serial, e.groundNow().serial);
+    _ = try e.undo();
+    try testing.expectEqual(@as(usize, 2), e.map.placements.items.len);
+    try testing.expect(e.map.at(left) != null and e.map.at(right) != null);
+}
+
 test "a group rotation keeps cliff entrances facing their cliff" {
     var e = Editor{};
     defer e.deinit();
@@ -239,7 +256,7 @@ test "placing in a test map writes, reloads and round-trips every field" {
     e.map.start = .{ .x = 1, .z = 2, .yaw = 45 };
     try e.save();
     try testing.expect(!e.dirty);
-    var back = try world.readFile(tmp.dir, std.fmt.comptimePrint(@import("map_files.zig").path_format, .{comptime world.fixtureName("place")}));
+    var back = try world.readFile(tmp.dir, "worlds/test/test_place.world");
     defer back.deinit();
     try testing.expectEqual(e.map.floor_w, back.floor_w);
     try testing.expectEqual(e.map.floor_d, back.floor_d);
@@ -407,7 +424,7 @@ test "the right-click menu offers what lies under the cursor and each pick is on
 test "painted shallows offer ground actions without pond commands" {
     var e = Editor{};
     defer e.deinit();
-    for ([_]terrain.WaterKind{ .clear, .murkwater }) |kind| {
+    for (std.enums.values(terrain.WaterKind)) |kind| {
         e.armed = .{ .shallows = kind };
         try e.beginStroke();
         e.paint(2, 2, false);
@@ -622,6 +639,27 @@ test "pouring the existing water kind keeps the ground build and history" {
     try e.pour(0.25, 0.25, .murkwater);
     try testing.expectEqual(@as(?terrain.WaterKind, .murkwater), e.groundNow().waterKindAt(0.25, 0.25));
     try testing.expectEqual(edits + 1, e.history.entries.items.len);
+}
+
+test "converting a pond to lava blocks walking and rejects fish and floating props until undo" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 3, -1);
+    try e.pour(0.25, 0.25, .clear);
+    const height = e.groundNow().top(1, 1);
+    try e.pour(0.25, 0.25, .lava);
+    const ground = e.groundNow();
+    try testing.expectEqual(height, ground.top(1, 1));
+    try testing.expect(ground.deepWaterAt(1, 1) and ground.waterKindAt(1, 1) == .lava);
+    try testing.expect(!ground.submergedSegment(.{ 0, 0 }, .{ 1, 1 }));
+    for ([_]Kind{ .fish, .floating_barrel }) |kind| {
+        try testing.expectEqual(jitter.Refusal.dry, e.check(.{ .kind = kind, .x = 1, .z = 1 }, &.{}));
+    }
+    _ = try e.undo();
+    try testing.expect(e.groundNow().swimmable(1, 1));
+    _ = try e.redo();
+    try e.pour(0.25, 0.25, null);
+    try testing.expect(!e.groundNow().wet(1, 1));
 }
 
 test "undoing a pond refuses a stationary water placement ghost" {
@@ -1470,6 +1508,29 @@ test "skybox, title and script edits leave authored water alone" {
     try testing.expect(e.dirty);
     try testing.expectEqual(@as(f32, 145), e.map.skybox.red);
     try testing.expectEqual(@as(i8, 1), e.map.terrain.water[leaked]);
+}
+
+test "wall crystals face out from terrain and masonry and survive undo and redo" {
+    var e = Editor{};
+    defer e.deinit();
+    terrain.paint(&e.map, -3, 3, -3, 0, 1);
+    e.arm(.{ .kind = .wall_crystals });
+    e.rollGhost(0.25, 0.35);
+    const cliff = e.ghost.?;
+    try testing.expectApproxEqAbs(0.02, cliff.z, 0.001);
+    try testing.expectEqual(1, arena.masonry.Turn.of(cliff.yaw).forward().y);
+    const id = (try e.placeGhost()).?;
+    _ = try e.undo();
+    try testing.expect(e.map.at(id) == null);
+    _ = try e.redo();
+    try testing.expectEqual(cliff.yaw, e.map.at(id).?.yaw);
+    _ = try e.place(.{ .kind = .wall, .x = 2, .z = 3, .yaw = 90, .shape = .{ .w = 1.6, .d = 0.4, .top = 2 } });
+    e.arm(.{ .kind = .wall_crystals });
+    e.rollGhost(2.51, 3);
+    try testing.expectEqual(jitter.Refusal.ok, e.ghost_state);
+    const mounted = e.ghost.?;
+    try testing.expectApproxEqAbs(2.4, mounted.x, 0.001);
+    try testing.expectEqual(1, arena.masonry.Turn.of(mounted.yaw).forward().x);
 }
 
 test "a wall torch snaps outward on a rotated wall and both torch lights survive a map round trip" {

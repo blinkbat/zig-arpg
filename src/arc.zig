@@ -17,7 +17,7 @@ const distance3 = rl.math.vector3Distance;
 pub const reach: f32 = 6;
 pub const jump_reach: f32 = 3.5;
 pub const pool_reach: f32 = 9;
-pub const self_damage: u8 = 12;
+pub const self_damage: u8 = 60;
 const aim_cosine: f32 = 0.86;
 const pool_speed: f32 = 45;
 const crackle_slots = 24;
@@ -153,7 +153,7 @@ const Pool = struct {
     fn around(area: *const arena.Arena, source: V) ?Pool {
         const ground = area.groundMap();
         const first = ground.surfaceCell(source.x, source.z) orelse return null;
-        if (!ground.wet(source.x, source.z)) return null;
+        if (!ground.swimmable(source.x, source.z)) return null;
         const floor = terrain.Window.floor(ground.hx, ground.hz);
         var pool = Pool{ .area = area, .source = source, .middle = terrain.coords(first) };
         pool.add(first);
@@ -167,7 +167,7 @@ const Pool = struct {
                 const slot_index = pool.slot(next) orelse continue;
                 if (pool.reached.isSet(slot_index)) continue;
                 const cell = &ground.cells[next];
-                if (!ground.cells[c].waterTouches(cell.*, d) or @abs(cell.water - ground.cells[c].water) >= max_step) continue;
+                if (cell.water_kind == .lava or !ground.cells[c].waterTouches(cell.*, d) or @abs(cell.water - ground.cells[c].water) >= max_step) continue;
                 const x, const z = terrain.center(next);
                 const half = terrain.cell / 2;
                 const dx = @max(0, @abs(source.x - x) - half);
@@ -282,7 +282,7 @@ fn waterAhead(g: Caster, tip: V, area: *arena.Arena) ?V {
     var along: f32 = 0;
     while (along <= reach) : (along += terrain.cell / 2) {
         const at = calc.offsetXZ(tip, g.face, along);
-        if (!ground.wet(at.x, at.z)) continue;
+        if (!ground.swimmable(at.x, at.z)) continue;
         const surface = v(at.x, ground.surfaceY(at.x, at.z) + surface_lift, at.z);
         if (@abs(surface.y - g.pos.y) > combat.level_reach or area.floorBelow(v(at.x, g.pos.y, at.z)) > surface.y) continue;
         if (area.clearStrike(tip, surface)) return surface;

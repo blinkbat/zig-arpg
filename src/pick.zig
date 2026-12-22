@@ -104,7 +104,9 @@ pub fn rayHitsSphere(ray: rl.Ray, center: V, radius: f32) ?f32 {
     const x = ox + direction.x * along;
     const y = oy + direction.y * along;
     const z = oz + direction.z * along;
-    const miss = @sqrt(x * x + y * y + z * z);
+    const squared = x * x + y * y + z * z;
+    if (squared > 2 * radius * radius) return null;
+    const miss = @sqrt(squared);
     if (miss > radius) return null;
     return miss / radius;
 }
@@ -115,6 +117,7 @@ test "sphere picking preserves the forward ray and includes tangent hits" {
     try std.testing.expectEqual(@as(?f32, 0.5), rayHitsSphere(.{ .position = v(0, 0.5, 0), .direction = direction }, center, 1));
     try std.testing.expectEqual(@as(?f32, null), rayHitsSphere(.{ .position = v(0, 1.5, 0), .direction = direction }, center, 1));
     try std.testing.expectEqual(@as(?f32, 1), rayHitsSphere(.{ .position = v(1, -2, 0), .direction = direction }, center, 1));
+    try std.testing.expectEqual(@as(?f32, 1), rayHitsSphere(.{ .position = v(1, -2, 0.0003), .direction = direction }, center, 1));
     try std.testing.expectEqual(@as(?f32, 0), rayHitsSphere(.{ .position = v(0, -2, 0), .direction = direction }, center, 1));
 }
 

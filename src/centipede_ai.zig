@@ -241,7 +241,7 @@ pub fn burrow(f: *Foe, prey: Prey, area: *arena.Arena, random: std.Random, effec
             if (puff and !splash(effects, head, area, burrow_drops, 0.86)) effects.burst(.landing_dust, head, zero, 3, 0.45);
             if (c.burrow_ticks < ticksOf(centipede.dive_time)) return .{};
             c.enter(.under);
-            if (mending) f.hp = @min(f.max_hp, f.hp +| Centipede.burrow_heal);
+            if (mending) f.heal(Centipede.burrow_heal);
         },
         .under => {
             if (c.escaping) {

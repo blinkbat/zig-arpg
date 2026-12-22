@@ -2,7 +2,7 @@
 
 **Both feet leave together. Both hands catch him first.** At play zoom the webbed feet go from pointing at the hero to trailing the hips. The hands make the opposite trip.
 
-[Character and encounter](GREAT_TWINNED_TOAD.md) · [Original sketch](../concept-art/great-twinned-toad.png) · [Practice clearing](../worlds/test_great_twinned_toad.world)
+[Character and encounter](GREAT_TWINNED_TOAD.md) · [Original sketch](../concept-art/great-twinned-toad.png) · [Practice clearing](../worlds/test/test_great_twinned_toad.world)
 
 ## One leap in six frames
 

@@ -28,10 +28,19 @@ pub const burrow_yard =
 ;
 
 // A pib that survives one heavy, so partial damage stays observable.
-pub const sturdy_hp = 5;
+pub const sturdy_hp = 25;
 pub fn sturdy(f: *Foe) void {
     f.hp = sturdy_hp;
     f.max_hp = sturdy_hp;
+}
+
+pub fn landedBridge() !*arena.Arena {
+    var map = try world.loadBundled(world.bridge_fixture);
+    defer map.deinit();
+    const area = try arena.Arena.playable(&map, null);
+    area.fellBridge(0);
+    _ = area.advanceBridges(arena.bridge.fall_time);
+    return area;
 }
 
 pub fn gateZ(area: *arena.Arena) f32 {

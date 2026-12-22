@@ -200,11 +200,11 @@ test "each attack hits a hero standing in its reach and misses one just past it"
     for ([_]Move{ .snap, .sweep }) |move| for (0..directions) |i| {
         const reach = Lantern.blows.get(move).reach;
         for ([_]f32{ lantern.hole_radius + arena.actor_radius + 0.1, 0.9 * Lantern.blows.get(move).trigger, reach + arena.actor_radius + 0.3 }, 0..) |distance, k| {
-            p.g.traveler.hp = 100;
+            p.g.traveler.hp = hero_action.max_hp;
             p.g.feel.flash = 0;
             p.face(p.at(angleOf(i), distance));
             p.attack(move);
-            const hit = p.g.traveler.hp < 100;
+            const hit = p.g.traveler.hp < hero_action.max_hp;
             if (hit != (k < 2)) {
                 std.debug.print("{s} from {d} at {d:.2} hit {}\n", .{ @tagName(move), i, distance, hit });
                 return error.WrongReach;
@@ -235,7 +235,7 @@ test "the extended sweep reaches the hero with either claw beyond the old limit"
     const sweep = Lantern.blows.get(.sweep);
     for ([_]f32{ -1, 1 }) |side| {
         p.face(p.at(0, sweep.reach));
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         p.g.feel.flash = 0;
         p.begin(.sweep);
         const m = &f.lantern_motion.?;
@@ -247,7 +247,7 @@ test "the extended sweep reaches the hero with either claw beyond the old limit"
             if (@abs(tip.x) < 0.5) farthest = @max(farthest, tip.z);
         }
         try std.testing.expect(farthest > sweep.reach - 0.1);
-        try std.testing.expectEqual(sweep.damage, 100 - p.g.traveler.hp);
+        try std.testing.expectEqual(sweep.damage, hero_action.max_hp - p.g.traveler.hp);
     }
 }
 
@@ -286,7 +286,7 @@ test "a stab lands on its mark and misses a hero who walks off once the aim lock
     defer p.close();
     const f = p.boss();
     for ([_]bool{ false, true }) |leaving| {
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         p.g.feel.flash = 0;
         p.face(p.at(0, 3.4));
         p.begin(.stab);
@@ -298,7 +298,7 @@ test "a stab lands on its mark and misses a hero who walks off once the aim lock
             try std.testing.expectEqual(locked.?, f.lantern_motion.?.mark);
             if (leaving) p.g.pos.x += @import("hero_motion.zig").walk_speed * tick;
         }
-        try std.testing.expectEqual(leaving, p.g.traveler.hp == 100);
+        try std.testing.expectEqual(leaving, p.g.traveler.hp == hero_action.max_hp);
         try std.testing.expect(f.state == .recover);
     }
 }
@@ -310,16 +310,16 @@ test "her snap can be parried, her sweep blocked and her stab neither" {
     const f = p.boss();
     for ([_]Move{ .snap, .sweep, .stab }) |move| {
         p.face(p.at(0, 2.6));
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         p.g.traveler.stamina = 100;
         p.g.feel.flash = 0;
         p.g.guard = true;
         p.attack(move);
-        try std.testing.expectEqual(move != .stab, p.g.traveler.hp == 100);
+        try std.testing.expectEqual(move != .stab, p.g.traveler.hp == hero_action.max_hp);
         p.g.guard = false;
         p.face(p.g.pos);
         p.begin(move);
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         p.g.feel.flash = 0;
         while (f.state == .windup) {
             fixture.holdParry(&p.g);
@@ -366,10 +366,10 @@ test "the flash wounds only a hero it lights" {
     try p.open(pit ++ "\nat: boulder 0 5 0 1.2");
     defer p.close();
     for ([_]V{ v(5, 0, 0), v(0, 0, 7) }, [_]bool{ true, false }) |hero, lit| {
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         p.face(hero);
         p.attack(.flash);
-        try std.testing.expectEqual(@as(u8, if (lit) Lantern.blows.get(.flash).damage else 0), 100 - p.g.traveler.hp);
+        try std.testing.expectEqual(@as(u16, if (lit) Lantern.blows.get(.flash).damage else 0), hero_action.max_hp - p.g.traveler.hp);
     }
 }
 
@@ -394,7 +394,7 @@ test "a blinded hero at her rim loses sight of her" {
         f.pos.y -= step;
         p.g.pos.y -= step;
         p.g.traveler.ailments = .{};
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         p.g.current = .{};
     }
 }
@@ -454,7 +454,7 @@ test "bulb bonuses stack with stun damage" {
 
     for (0..directions) |i| {
         const from = p.at(angleOf(i), 4).add(v(0, combat.torso_y, 0));
-        const contact = @import("projectile.zig").foeContact(from, f.pos.add(v(0, combat.torso_y, 0)), f);
+        const contact = @import("projectile.zig").foeContact(from, f.pos.add(v(0, combat.torso_y, 0)), f, p.area);
         try std.testing.expect(contact != null);
     }
 }
@@ -773,9 +773,9 @@ test "she spits only at a hero in view, and a rock takes the gob" {
         try std.testing.expectEqual(!covered, spat);
         p.g.hazards = .{};
         p.g.hazards.spit(f.lanternPose().mouth(), p.g.pos, 1, .{});
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         for (0..ticksOf(1.2)) |_| p.g.update(.{}, p.area);
-        try std.testing.expectEqual(covered, p.g.traveler.hp == 100);
+        try std.testing.expectEqual(covered, p.g.traveler.hp == hero_action.max_hp);
         try std.testing.expectEqual(@as(usize, 1), p.g.hazards.puddles.len);
         const landed = calc.distXZ(p.g.hazards.puddles.get(0).pos, f.pos);
         try std.testing.expect(if (covered) landed < 5 else landed > 5.4);
@@ -1050,7 +1050,7 @@ test "no flash starts while threads hold the hero or are about to" {
     for (0..ticksOf(12)) |_| {
         const resting = f.state != .windup;
         p.g.update(.{}, p.area);
-        p.g.traveler.hp = 100;
+        p.g.traveler.hp = hero_action.max_hp;
         if (resting and f.state == .windup and f.lanternMove() == .flash) {
             flashes += 1;
             try std.testing.expect(!p.g.hazards.holdsFlash());

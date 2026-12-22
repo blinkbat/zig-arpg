@@ -136,7 +136,7 @@ pub const struggle_step: f32 = 0.45;
 pub const root_grace: f32 = 1;
 const tug_fade: f32 = 0.22;
 pub const burn_interval: f32 = 0.4;
-pub const burn_damage: u8 = 6;
+pub const burn_damage: u8 = 30;
 const flash_wait: f32 = 2;
 
 pub const Target = struct { pos: V, radius: f32, vulnerable: bool, dodging: bool };

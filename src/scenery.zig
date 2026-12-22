@@ -24,6 +24,9 @@ pub fn solid(kind: Kind) ?Solid {
     return switch (kind) {
         .boulder => .{ .half = 0.66, .height = 1.75 },
         .rock => .{ .half = 0.38, .height = 1.0 },
+        .stalagmite => .{ .half = 0.33, .height = 2.05 },
+        .rock_shelf => .{ .half = 0.58, .height = 0.96 },
+        .basalt_columns => .{ .half = 0.59, .height = 1.83 },
         .stump => .{ .half = 0.27, .height = 0.7 },
         .crate => .{ .half = 0.27, .height = 0.54 },
         .barrel => .{ .half = 0.19, .height = 0.66 },
@@ -32,7 +35,7 @@ pub fn solid(kind: Kind) ?Solid {
 }
 
 pub fn hidesSight(kind: Kind) bool {
-    return kind == .boulder;
+    return kind == .boulder or kind == .basalt_columns or kind == .stalagmite or kind == .rock_shelf;
 }
 
 pub fn block(p: world.Placement) ?masonry.Block {
@@ -61,6 +64,12 @@ pub fn extents(kind: Kind) Extents {
     if (wreck.pieceOf(kind)) |piece| return wreck.size(piece);
     if (mushroom.grows(kind)) return mushroom.extents(kind);
     return switch (kind.base()) {
+        .stalagmite => .{ .height = 2.35, .reach = 0.78 },
+        .rock_shelf => .{ .height = 1.16, .reach = 1.22 },
+        .basalt_columns => .{ .height = 2.1, .reach = 1.06 },
+        .crystal_growth => .{ .height = 1.07, .reach = 0.77 },
+        .floor_crystals => .{ .height = 0.22, .reach = 0.81 },
+        .wall_crystals => .{ .height = 1.38, .reach = 0.84 },
         .boulder => widest(&boulders),
         .rock => widest(&rocks),
         .stump => .{ .height = stump_height + stump_rim, .reach = stump_radius * stump_root * stump_foot_scale },
@@ -80,6 +89,7 @@ pub fn build(kind: Kind, seed: u64, round: bool, recipes: @import("generation.zi
     if (wreck.pieceOf(kind)) |piece| return wreck.build(piece, r, sink);
     if (mushroom.grows(kind)) return mushroom.build(kind, seed, recipes, sink);
     switch (kind.base()) {
+        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => @import("formations.zig").build(kind, r, sink),
         .boulder => boulder(sink, r, round, boulders[@intFromBool(!round)]),
         .rock => if (round) lump(sink, r, 6, &rock_profile, rocks[0]) else lump(sink, r, 6, &shard_profile, rocks[1]),
         .small_rocks => if (round) pebbles(sink, r, &pebble_profile, 0) else pebbles(sink, r, &chip_profile, 0.16),
@@ -573,7 +583,7 @@ test "solid rock meshes have two opposing faces at every edge" {
     };
     var shell = Shell{};
     defer shell.faces.deinit();
-    for ([_]Kind{ .boulder, .rock }) |kind| for ([_]bool{ true, false }) |round| for (0..4) |seed| for (0..if (kind == .boulder) @as(usize, 3) else 1) |cuts| {
+    for ([_]Kind{ .boulder, .rock, .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals }) |kind| for ([_]bool{ true, false }) |round| for (0..4) |seed| for (0..if (kind == .boulder) @as(usize, 3) else 1) |cuts| {
         shell.faces.clearRetainingCapacity();
         if (cuts == 0) build(kind, seed, round, .{}, &shell) else crackedBoulder(seed, round, cuts, &shell);
         try std.testing.expect(shell.faces.items.len > 0);

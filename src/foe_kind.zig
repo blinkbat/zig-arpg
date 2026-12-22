@@ -16,7 +16,7 @@ pub const AI = enum {
     }
 };
 
-pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .sporeling, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .skeleton_warrior, .fire_imp };
+pub const placeable = [_]Kind{ .pib, .slime, .regal_slime, .bloat, .sporeling, .golem, .spine_spitter, .twinned_centipede, .mother_lantern, .larva, .great_twinned_toad, .skeleton_warrior, .fire_imp, .mimic, .corruptor };
 
 comptime {
     var listed = std.EnumSet(Kind).initEmpty();
@@ -57,11 +57,13 @@ pub const Kind = enum {
     sporeling,
     skeleton_warrior,
     fire_imp,
+    mimic,
+    corruptor,
 
     pub fn defaultAI(kind: Kind) AI {
         return switch (kind) {
-            .twinned_centipede, .mother_lantern => .idle,
-            .great_twinned_toad => .idle_neutral,
+            .twinned_centipede, .mother_lantern, .corruptor => .idle,
+            .great_twinned_toad, .mimic => .idle_neutral,
             else => .idle_junkyard_dog,
         };
     }
@@ -84,7 +86,7 @@ pub const Kind = enum {
     }
 };
 
-pub const SwipeFamily = enum { pib, skeleton_warrior, golem, twinned_centipede, mother_lantern, larva, great_twinned_toad, fire_imp };
+pub const SwipeFamily = enum { pib, skeleton_warrior, golem, twinned_centipede, mother_lantern, larva, great_twinned_toad, fire_imp, mimic };
 
 pub const Family = enum {
     pib,
@@ -99,6 +101,8 @@ pub const Family = enum {
     sporeling,
     skeleton_warrior,
     fire_imp,
+    mimic,
+    corruptor,
 
     pub fn of(kind: Kind) Family {
         return switch (kind) {

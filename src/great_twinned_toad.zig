@@ -100,7 +100,7 @@ pub const Move = enum(u8) { lash, slam, slaps, topple, flies, second_slam };
 pub const snap = 0.78;
 pub const lash_time = 0.78;
 pub const lash_hold = 0.48;
-pub const wriggle_damage = 9;
+pub const wriggle_damage = 45;
 pub const launch = 0.36;
 pub const commit = 0.64;
 pub const dive = 0.855;
@@ -116,7 +116,8 @@ pub const Thrash = struct {
     peak: f32,
 
     pub const beats = [_]Thrash{ .{ .side = 1, .peak = 0.18 }, .{ .side = -1, .peak = 0.345 }, .{ .side = 1, .peak = 0.51 } };
-    pub const damage = 7;
+    pub const damage = 35;
+    pub const radius = 0.62;
 
     pub fn end(beat: Thrash) f32 {
         return beat.peak + 0.07;
@@ -177,7 +178,7 @@ pub const Swarm = struct {
         return flow * (1 - ease(distance, full_range, range));
     }
 
-    pub fn damage(t: f32, distance: f32, full: u8) u8 {
+    pub fn damage(t: f32, distance: f32, full: u16) u16 {
         const strength = density(t, distance);
         if (strength <= 0.2) return 0;
         return @intFromFloat(@round(strength * @as(f32, @floatFromInt(full))));
@@ -628,7 +629,10 @@ pub const Pose = struct {
 
     pub fn bounds(p: Pose) paper.Bounds {
         const a = p.action orelse Action.still(p.recipe);
-        if (a.tipping != 0 or a.loss.buckle > 0) return .{ .center = p.pos.add(up.scale(2.5 * scale * p.build.size)), .radius = 8 * scale * p.build.size };
+        if (a.tipping != 0 or a.loss.buckle > 0) return .{
+            .center = p.pos.add(up.scale(2.5 * scale * p.build.size)),
+            .radius = (8 + 0.8 * @abs(a.thrash)) * scale * p.build.size,
+        };
         const center = p.rootFrame(a).point(v(0, 1.7, 0.5 + 3.1 * a.gape - 2 * a.kick));
         const body_radius = (6 + 2 * a.gape + 2.8 * a.kick + 1.3 * a.air) * scale;
         const lash_radius = reach * tongueLength(p.recipe) * a.stretch;
@@ -1184,7 +1188,7 @@ const Arm = struct {
             if (a.splay > 0) {
                 const lift = @max(0, s * a.paddle);
                 const fling = @max(0, s * a.thrash);
-                palm = palm.lerp(a.onBack(s * (4.02 - 0.54 * lift + 0.76 * fling), -1.56 + 1.56 * lift, -1.92 + 0.52 * lift + 0.31 * fling), a.splay);
+                palm = palm.lerp(a.onBack(s * (4.02 - 0.54 * lift + 1.52 * fling), -1.56 + 1.56 * lift, -1.92 + 0.52 * lift + 0.31 * fling), a.splay);
                 turn = lerp(turn, s * (0.78 + 0.48 * fling - 0.47 * lift), a.splay);
                 curl = lerp(curl, -0.41 + 0.37 * lift, a.splay);
             }
@@ -1195,7 +1199,7 @@ const Arm = struct {
             0.25 * s * flex + 0.23 * sweep + 0.43 * load,
             -0.26 - 0.42 * flex - 0.46 * load - 0.29 * sweep,
         )).lerp(swat_elbow, raised);
-        if (a.splay > 0) elbow = elbow.lerp(a.onBack(s * (3.01 + 0.51 * @max(0, s * a.thrash)), -1.16 + 0.64 * @max(0, s * a.paddle), -0.29), a.splay);
+        if (a.splay > 0) elbow = elbow.lerp(a.onBack(s * (3.01 + 1.12 * @max(0, s * a.thrash)), -1.16 + 0.64 * @max(0, s * a.paddle), -0.29), a.splay);
         const slip = if (left) a.loss.buckle else a.loss.fall;
         elbow = elbow.lerp(v(s * 3.29 * span, 0.31, 0.35), slip);
         palm = palm.add(v(0.89 * s, -0.05, 0.36).scale(slip));
@@ -1341,9 +1345,9 @@ const HindLeg = struct {
             if (a.splay > 0) {
                 const lift_foot = @max(0, stroke);
                 const kick_out = @max(0, a.thrash * s);
-                knee = knee.lerp(a.onBack(s * (3.04 - 0.58 * lift_foot + 0.45 * kick_out), -0.98 + 0.7 * lift_foot, 0.83), a.splay);
-                heel = heel.lerp(a.onBack(s * (2.19 + 0.66 * kick_out), -1.45 + 1.1 * lift_foot, 2.36), a.splay);
-                ankle = ankle.lerp(a.onBack(s * (3.85 - 0.79 * lift_foot + 0.88 * kick_out), -1.56 + 1.82 * lift_foot, 2.57 - 0.7 * lift_foot - 0.32 * kick_out), a.splay);
+                knee = knee.lerp(a.onBack(s * (3.04 - 0.58 * lift_foot + 1.08 * kick_out), -0.98 + 0.7 * lift_foot, 0.83), a.splay);
+                heel = heel.lerp(a.onBack(s * (2.19 + 1.29 * kick_out), -1.45 + 1.1 * lift_foot, 2.36), a.splay);
+                ankle = ankle.lerp(a.onBack(s * (3.85 - 0.79 * lift_foot + 1.68 * kick_out), -1.56 + 1.82 * lift_foot, 2.57 - 0.7 * lift_foot - 0.32 * kick_out), a.splay);
             }
         }
         return .{ .hip = hip, .knee = knee, .heel = heel, .web = .{
