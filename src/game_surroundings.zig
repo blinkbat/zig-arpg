@@ -1,0 +1,236 @@
+const std = @import("std");
+const rl = @import("raylib");
+const game = @import("game.zig");
+const game_foes = @import("game_foes.zig");
+const game_harm = @import("game_harm.zig");
+const game_rest = @import("game_rest.zig");
+const foe_model = @import("foe.zig");
+const ailment_model = @import("ailments.zig");
+const arena = @import("arena.zig");
+const calc = @import("calc.zig");
+const combat = @import("combat.zig");
+const crystalline_bud = @import("crystalline_bud.zig");
+const foe_kind = @import("foe_kind.zig");
+const fx = @import("fx.zig");
+const golem_model = @import("golem.zig");
+const sim_time = @import("sim_time.zig");
+
+const Game = game.Game;
+const Foe = foe_model.Foe;
+const GasCloud = ailment_model.GasCloud;
+const V = rl.Vector3;
+// Large bubbles per square metre of murkwater per second.
+const belch_rate: f32 = 1.0 / 400.0;
+const belch_reach: f32 = 9;
+const distXZ = calc.distXZ;
+const environmental_poison = ailment_model.environmental_poison;
+const foe_slots = foe_kind.slots;
+const splash_spacing: f32 = 0.4;
+const terrain = arena.terrain;
+const tick = sim_time.tick;
+const v = V.init;
+const zero = game.zero;
+
+pub const Landings = struct {
+    bridges: std.StaticBitSet(arena.max_bridges),
+    boulders: std.StaticBitSet(arena.max_props),
+};
+
+pub fn boulderOccupants(g: *const Game, area: *const arena.Arena, mending: bool) arena.Arena.Occupants {
+    var occupied_ladders = arena.OccupiedLadders.initEmpty();
+    if (area.groundMap().ladders.len != 0 and (mending or area.hasPendingBoulders())) {
+        if (g.climb) |climb| occupied_ladders.set(climb.ladder);
+        for (&g.foes) |*foe| if (foe.climb) |climb| {
+            occupied_ladders.set(climb.ladder);
+        };
+    }
+    const leaving_ledge = mending and g.pos.y - area.walkingHeight(g.pos) > terrain.stride_reach;
+    return .{
+        .hero = if (g.state == .playing) g.pos else null,
+        .ladders = occupied_ladders,
+        .defer_mending = g.crossing != null or g.fall != 0 or leaving_ledge,
+    };
+}
+
+pub fn advanceSurroundings(g: *Game, area: *arena.Arena) Landings {
+    area.advanceGates(tick);
+    _ = area.advanceLadders(tick);
+    const bridge_landings = area.advanceBridges(tick);
+    const before_boulders = area.version();
+    const boulder_landings = area.advanceBouldersWithClimbers(boulderOccupants(g, area, false), tick);
+    if (g.traveler.bud) |*bud| {
+        const retry = bud.waiting and g.time - bud.born >= crystalline_bud.grow_time;
+        if (retry or area.version() != before_boulders or bridge_landings.count() != 0) game_rest.seatBud(g, area);
+    }
+    var remaining = g.items.len;
+    while (remaining > 0) {
+        remaining -= 1;
+        const pickup = g.items.constSlice()[remaining];
+        if (pickup.dropped and pickup.collected != null and pickup.opacity(g.time) == 0) _ = g.items.swapRemove(remaining);
+    }
+    g.weather.advance(tick, g.pos);
+    g.local_weather.advance(tick, g.pos, g.weather, area.weatherAt(g.pos, g.local_weather.night));
+    for (g.birds.slice()) |*bird| bird.update(g.pos, tick, area);
+    for (g.rats.slice()) |*rat| rat.update(g.pos, tick, area);
+    for (g.schools.slice()) |*school| school.update(area.groundMap());
+    stirMurk(g, area);
+    g.fx.update(tick, area);
+    return .{ .bridges = bridge_landings, .boulders = boulder_landings };
+}
+
+pub fn landImpacts(g: *Game, landings: Landings, area: *arena.Arena) void {
+    var landed = landings.bridges.iterator(.{});
+    while (landed.next()) |i| game_harm.bridgeImpact(g, area.bridges()[i], area);
+    for (area.dropBoulders()) |*boulder| {
+        if (!boulder.shedsDust(tick)) continue;
+        const foot = boulder.pose(area.groundMap()).foot;
+        const ground_y = area.floorAt(foot.x, foot.z);
+        if (foot.y <= ground_y + 0.50) {
+            const ground = v(foot.x, ground_y, foot.z);
+            g.fx.burst(.landing_dust, ground, zero, 7, 0.67);
+            g.fx.burst(.cave_smoke, ground, zero, 3, 0.43);
+        } else {
+            g.fx.burstAt(.stone_chip, foot, zero, 4, 0.75);
+        }
+    }
+    var boulders_landed = landings.boulders.iterator(.{});
+    while (boulders_landed.next()) |i| {
+        const boulder = &area.dropBoulders()[i];
+        const at = boulder.impactPoint();
+        if (boulder.roll != null) {
+            g.fx.burstScaled(.landing_dust, at, zero, 19, 1.4, 1.4);
+            g.fx.burst(.stone_chip, at, zero, 12, 1.55);
+            g.fx.burst(.cave_smoke, at, zero, 12, 0.95);
+            game_harm.groundImpact(g, .{ .at = at, .strength = 2.7, .duration = 0.48 });
+        } else {
+            g.fx.burst(.landing_dust, at, zero, 14, 0.7);
+            game_harm.groundImpact(g, .{ .at = at, .strength = 0.82 });
+        }
+    }
+}
+
+pub fn heroWade(g: *Game, before: V, gait_before: f32, area: *const arena.Arena) void {
+    const water = area.wadingAt(g.pos) orelse return;
+    const direction = calc.dirXZ(before, g.pos);
+    if (direction.x == 0 and direction.z == 0 and before.y - g.pos.y <= arena.touch_eps) return;
+    const entered = area.wadingAt(before) == null;
+    const planted = g.motion.footfall(gait_before);
+    if (!entered and planted == null) return;
+    const side: f32 = planted orelse if (g.motion.gait < 0.5) 1 else -1;
+    const foot = g.pos.add(calc.leftXZ(g.face).scale(side * 0.17)).add(direction.scale(0.18));
+    if (area.wadingAt(foot)) |underfoot| {
+        wadeAt(g, foot, underfoot);
+    } else if (entered) {
+        wadeAt(g, g.pos, water);
+    }
+}
+
+pub fn wadeAt(g: *Game, at: V, water: arena.terrain.Ground.Shallows) void {
+    g.fx.wade(v(at.x, arena.floor_y + water.surface, at.z), water.kind);
+}
+
+pub fn wadeSplash(g: *Game, next_step: *f32, before: V, pos: V, area: *const arena.Arena) void {
+    if (before.x == pos.x and before.y == pos.y and before.z == pos.z) return;
+    const water = area.wadingAt(pos) orelse {
+        next_step.* = 0;
+        return;
+    };
+    const distance = distXZ(before, pos);
+    if (distance <= arena.touch_eps and before.y - pos.y <= arena.touch_eps) return;
+    if (area.wadingAt(before) == null) next_step.* = 0;
+    next_step.* -= distance;
+    if (next_step.* > 0) return;
+    next_step.* = splash_spacing;
+    wadeAt(g, pos, water);
+}
+
+pub fn murkSurface(ground: *const arena.terrain.Ground, x: f32, z: f32) ?f32 {
+    return if (ground.waterKindAt(x, z) == .murkwater) ground.top(x, z) else null;
+}
+
+pub fn stirMurk(g: *Game, area: *const arena.Arena) void {
+    const rng = g.murk_stir.random();
+    if (rng.float(f32) >= belch_rate * std.math.pi * belch_reach * belch_reach * tick) return;
+    const dir = calc.randomHeading(rng);
+    const r = belch_reach * @sqrt(rng.float(f32));
+    const x = g.pos.x + r * dir.x;
+    const z = g.pos.z + r * dir.z;
+    const ground = area.groundMap();
+    const surface = murkSurface(ground, x, z) orelse return;
+    const clear = fx.Belch.sizes[1] * 1.3;
+    for ([_][2]f32{ .{ clear, 0 }, .{ -clear, 0 }, .{ 0, clear }, .{ 0, -clear } }) |o| {
+        const edge = murkSurface(ground, x + o[0], z + o[1]) orelse return;
+        if (edge != surface) return;
+    }
+    g.fx.belch(v(x, arena.floor_y + surface, z));
+}
+
+pub fn releaseGas(g: *Game, kind: GasCloud.Kind, at: V, area: *arena.Arena) void {
+    for (&g.gas) |*cloud| {
+        if (cloud.remaining != 0) continue;
+        cloud.* = .{
+            .kind = kind,
+            .pos = v(at.x, @max(area.walkingHeight(at), area.groundMap().top(at.x, at.z)), at.z),
+            .remaining = kind.duration(),
+            .seed = g.fx.random().int(u32),
+        };
+        return;
+    }
+    unreachable;
+}
+
+pub fn advanceGas(g: *Game, area: *arena.Arena) void {
+    const can_confuse = !g.traveler.ailments.confused.active() and !game_harm.protected(g);
+    var in_spores = false;
+    for (&g.gas) |*cloud| {
+        if (cloud.remaining == 0) continue;
+        cloud.remaining -= 1;
+        if (cloud.kind == .spores) {
+            if (can_confuse and !in_spores) in_spores = cloud.covers(g.pos, area);
+            continue;
+        }
+        if (cloud.remaining == 0 or cloud.remaining % GasCloud.interval != 0) continue;
+        if (g.traveler.hp != 0 and !game_harm.protected(g) and cloud.covers(g.pos, area)) {
+            game_harm.hurt(g, GasCloud.damage, area);
+            game_harm.addPoison(g, environmental_poison, GasCloud.poison_dose);
+        }
+        hurtFoesIn(g, .{ .gas = cloud }, GasCloud.foe_damage, area);
+    }
+    if (in_spores and g.traveler.hp > 0) {
+        const dose = g.traveler.stats.ailmentBuildup(null, ailment_model.spore_buildup_per_second * tick);
+        g.traveler.ailments.confused.add(ailment_model.confusion, dose);
+    }
+}
+
+pub const AreaHit = union(enum) {
+    gas: *const GasCloud,
+    slam: struct { source: *const Foe, impact: *const golem_model.SlamImpact },
+};
+
+pub fn hurtFoesIn(g: *Game, hit: AreaHit, damage: u16, area: *arena.Arena) void {
+    var newborn = std.StaticBitSet(foe_slots).initEmpty();
+    const origin = switch (hit) {
+        .gas => |cloud| cloud.pos,
+        .slam => |slam| slam.source.pos,
+    };
+    const reach = switch (hit) {
+        .gas => |cloud| if (cloud.remaining == 0) return else cloud.radius(),
+        .slam => |slam| slam.impact.reachFrom(origin),
+    };
+    for (&g.foes, 0..) |*foe, i| {
+        if (foe.hp == 0 or newborn.isSet(i) or (hit == .slam and foe == hit.slam.source)) continue;
+        if (!foe.contactsNear(origin, origin, reach)) continue;
+        var bodies = foe.contacts();
+        while (bodies.next()) |body| {
+            if (!body.withinBodyAt(origin.y)) continue;
+            const reaches = switch (hit) {
+                .gas => combat.radialReach(origin, body.pos, reach, area),
+                .slam => |slam| game_foes.slamReaches(slam.impact, origin, body.pos, body.radius, area),
+            };
+            if (!reaches) continue;
+            if (hit == .gas) foe.indicators.show(.poison, GasCloud.pulse_time + ailment_model.Indicators.fade_time);
+            if (game_foes.hurtFoeFrom(g, i, damage, origin, hit == .slam, area)) |child| newborn.set(child);
+            break;
+        }
+    }
+}

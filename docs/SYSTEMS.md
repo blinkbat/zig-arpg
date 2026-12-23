@@ -123,7 +123,7 @@ Ground foes use [waypoint routes](../src/arena_navigation.zig) with straight hop
 
 Ground foes detour around a bridge trunk until it lands. They can pursue along a plank bridge between banks at different heights. Rails and low decks block pursuit, while a high deck leaves the path beneath it open. When a Caustic Bloat bursts over a fallen bridge or within one step below the deck, its gas settles on the deck. Farther below, the gas settles on the ground or water underneath.
 
-Foes award Fragments immediately. Each half of a split Mold Slime carries half its parent’s reward. Summoned larvae pay less than roaming larvae. Larvae that die when Mother Lantern dies or gives up pay nothing. Luck affects a separate roll for ground drops. Neither boss drops items. [Fragment rewards](../src/foe.zig) · [Drops](../src/loot.zig) · [Combat](../src/game.zig) · [Foe development](FOES.md)
+Foes award Fragments immediately. Each half of a split Mold Slime carries half its parent’s reward. Summoned larvae pay less than roaming larvae. Larvae that die when Mother Lantern dies or gives up pay nothing. Luck affects a separate roll for ground drops. Neither boss drops items. [Fragment rewards](../src/foe.zig) · [Drops](../src/loot.zig) · [Combat](../src/game_foes.zig) · [Foe development](FOES.md)
 
 The first pickup of each item shows a centered popup. **Enter** or **A** dismisses the oldest popup. Later pickups stack above the Fragment counter and fade on their own. Collecting the same item again updates its count and extends the timer. Checkpoints remember which items you have collected. [Loot notifications](../src/hud.zig)
 

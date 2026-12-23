@@ -100,4 +100,4 @@ Only implement on owner request. Track kills by map name and position like `crys
 
 - Follow [build and test](VERIFY.md#build-and-verify), [encounter and HUD checks](LANTERN_HUD_PLAN.md) and [desktop capture rules](VERIFY.md#game-captures-and-timing).
 - Assert reach, damage, timers and cover. Leave balance to human play.
-- Inspect [`captureMotherLantern`](../src/shot.zig) for each mid-swing, swell, burst, soft tail, Blinded, both phases, death and a half-faded frame in each direction.
+- Inspect [`captureMotherLantern`](../src/shot_bosses.zig) for each mid-swing, swell, burst, soft tail, Blinded, both phases, death and a half-faded frame in each direction.

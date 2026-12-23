@@ -93,7 +93,7 @@ The shader reads pickup, crystal, firefly, foe and location lights plus wading w
 2. Compile and link the assembled pair. For water, extract null-terminated GLSL beginning at `#version 330` from the installed executable. Adapt the probe copy to GLSL ES 3.10 with precision declarations and desktop uniform defaults.
 3. Draw known color and depth samples above and below water offscreen. Compare a waterline reference to its mirrored world position across pond elevations and camera angles, including overhead and grazing views.
 
-Report the probe as a software check of the adapted shader. Use a game capture for desktop OpenGL output or a benchmark for frame cost. [Shader assembly](../src/lighting.zig) · [Water rendering](WATER.md#rendering)
+Report the probe as a software check of the adapted shader. Use a game capture for desktop OpenGL output or a benchmark for frame cost. [Shader assembly](../src/lighting_shaders.zig) · [Water rendering](WATER.md#rendering)
 
 ### Pixel shimmer
 
@@ -105,11 +105,11 @@ On Windows llvmpipe with Original, resolve the window into a texture as in `Scre
 
 ### Shadow specks
 
-Check caster meshes and sampling separately. In the [raised-caster fixture](../src/shot_ground.zig), inspect exposed undersides and trailing shadows in morning, afternoon and lantern-lit night captures. Each edge of a closed rock mesh has two faces with opposite winding along that edge, including the recessed walls of a fracture. Check both damage stages in `boulder-fractures.png`, then compare `boulder-fractures-close.png` with `boulder-fractures-hit.png` after the strike. [Fracture fixture](../src/shot.zig) · [Rock mesh tests](../src/scenery.zig)
+Check caster meshes and sampling separately. In the [raised-caster fixture](../src/shot_ground.zig), inspect exposed undersides and trailing shadows in morning, afternoon and lantern-lit night captures. Each edge of a closed rock mesh has two faces with opposite winding along that edge, including the recessed walls of a fracture. Check both damage stages in `boulder-fractures.png`, then compare `boulder-fractures-close.png` with `boulder-fractures-hit.png` after the strike. [Fracture fixture](../src/shot_world.zig) · [Rock mesh tests](../src/scenery.zig)
 
 Use the snag fixture to check continuous thin-branch shadows for upright and leaning snags from early morning through noon. [Snag capture](../src/shot_ground.zig) · [Sun shadow filter](../src/surface.frag)
 
-Probe a lit face at grazing angles with and without a lantern blocker. Each tap needs receiver-plane depth at its own texel, since a shared center depth causes self-shadow specks. During fades, verify proportional depth coverage at partial visibility and no depth writes at zero. [Lantern sampling](../src/surface.frag) · [Fade depth check](../src/lighting.zig)
+Probe a lit face at grazing angles with and without a lantern blocker. Each tap needs receiver-plane depth at its own texel, since a shared center depth causes self-shadow specks. During fades, verify proportional depth coverage at partial visibility and no depth writes at zero. [Lantern sampling](../src/surface.frag) · [Fade depth check](../src/lighting_checks.zig)
 
 ## Panel previews
 
@@ -127,7 +127,7 @@ Follow the [review routine](UI_REVIEW.md#review-routine) with [`runUI`](../src/s
 - **Input.** Start a right drag in a sidebar and cross into the map. Try a small movement before a context click. Drag a dimension slider across the other track and release outside. Only the control that accepted the press should act. Cancel nested prompts one level at a time and verify the draft survives.
 - **Lists.** Test empty, one-page and overflowing lists, including an existing choice on the last page. Check arrow repeat, both ends, typing, the wheel and scrollbar clicks. Focus must stay visible. Moving focus must leave the stored value alone. Verify confirmation, cancellation and undo separately. [W3C listbox keyboard guidance](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/#keyboardinteraction)
 
-Use the fixtures in [editor_panel.zig](../src/editor_panel.zig), [editor_tool.zig](../src/editor_tool.zig) and [editor_look.zig](../src/editor_look.zig) for behavior. For visual changes, compare the map, group, water, Favorites, Look and Script captures in [shot.zig](../src/shot.zig).
+Use the fixtures in [editor_panel_test.zig](../src/editor_panel_test.zig), [editor_tool.zig](../src/editor_tool.zig) and [editor_look.zig](../src/editor_look.zig) for behavior. For visual changes, compare the map, group, water, Favorites, Look and Script captures in [shot_ui.zig](../src/shot_ui.zig).
 
 ## Game captures and timing
 

@@ -25,7 +25,7 @@ Keep the crystal menu fade dark gray. Balance the saving crystal over the visibl
 
 Only the layer accepting input shows a bottom [command row](../src/command_row.zig). A picker or confirmation replaces its parent’s row. Prioritize navigation, confirmation and cancellation. Keep glyph and verb together, optionally in a clickable frame. Omit bindings from headings, descriptions and choices. [Review cases](UI_REVIEW.md)
 
-Lead with a verb (`Rest`, `Open gate`). Show only available actions for the active device. In **Controls**, list one action per row. Use `/` for alternatives, `+` for chords and `Hold`, `Flick` or `then` for gestures and order. [HUD](../src/hud.zig) · [Editor prompts](../src/editor_panel.zig)
+Lead with a verb (`Rest`, `Open gate`). Show only available actions for the active device. In **Controls**, list one action per row. Use `/` for alternatives, `+` for chords and `Hold`, `Flick` or `then` for gestures and order. [HUD](../src/hud.zig) · [Editor prompts](../src/editor_prompt.zig)
 
 Take gameplay hints from `controls.bindings` and editor shortcuts from `editor_input.Key.hint()`. Use `prompt_text.zig` and `prompt_icon.zig` for glyphs. Match the current state, such as the bindings for the hand holding the sword. [Gameplay bindings](../src/controls.zig) · [Editor bindings](../src/editor_input.zig)
 

@@ -83,7 +83,7 @@ Set scale, orientation, lift and seed in **Object**. **Generator** adjusts build
 
 Edit color, texture and finish independently on eleven parts. Isolation changes shared defaults. The map keeps placement overrides. Play replaces the held pose with the combat rig, preserving shape and materials.
 
-The [motion shader](../src/toad_motion.glsl) runs in both previews. Drool sways in every pose. At rest the belly breathes, the heads bob, blink and gulp independently, and the small arm twitches. [Capture studies](../src/shot.zig) show hero scale, hop, lash and slam at play zoom.
+The [motion shader](../src/toad_motion.glsl) runs in both previews. Drool sways in every pose. At rest the belly breathes, the heads bob, blink and gulp independently, and the small arm twitches. [Capture studies](../src/shot_bosses.zig) show hero scale, hop, lash and slam at play zoom.
 
 ## Not decided
 

@@ -1,0 +1,668 @@
+const std = @import("std");
+const rl = @import("raylib");
+const lighting = @import("lighting.zig");
+const game = @import("game.zig");
+const lighting_map = @import("lighting_map.zig");
+const arena = @import("arena.zig");
+const art = @import("art.zig");
+const calc = @import("calc.zig");
+const chest_model = @import("chest.zig");
+const crystal_model = @import("crystal.zig");
+const crystalline_bud = @import("crystalline_bud.zig");
+const effects_art = @import("effects_art.zig");
+const firefly = @import("firefly.zig");
+const fx = @import("fx.zig");
+const ground_art = @import("ground_art.zig");
+const grove_mesh = @import("grove.zig");
+const hazard_art = @import("lantern_hazard_art.zig");
+const loot_model = @import("loot.zig");
+const mother_lantern = @import("mother_lantern.zig");
+const vision = @import("vision.zig");
+const wardrobe = @import("wardrobe.zig");
+const world = @import("world.zig");
+
+const Game = game.Game;
+const MapRow = lighting_map.MapRow;
+const V = rl.Vector3;
+const fire_range = lighting_map.fire_range;
+pub fn hexRgb(hex: u24) [3]f32 {
+    const color = wardrobe.hexColor(hex, 255);
+    return .{ calc.fromByte(color.r), calc.fromByte(color.g), calc.fromByte(color.b) };
+}
+const v = V.init;
+
+pub const pickup_light_capacity = game.item_capacity + game.chest_capacity;
+
+pub const regal_light_capacity = game.foe_slots;
+
+pub const crystal_light_capacity = game.crystal_capacity + regal_light_capacity;
+
+// The fading bud and the growing one.
+pub const bud_light_capacity = 2;
+
+pub const regal_light_power: f32 = 0.55;
+
+pub const orb_light = 0xffd079;
+
+pub fn texelStride(comptime T: type) comptime_int {
+    return @divExact(@sizeOf(T), @sizeOf(rl.Vector4));
+}
+
+pub fn texelOf(comptime T: type, comptime field: []const u8) comptime_int {
+    return @divExact(@offsetOf(T, field), @sizeOf(rl.Vector4));
+}
+
+pub fn shaderPairs(records: anytype) []const rl.Vector4 {
+    comptime std.debug.assert(texelStride(std.meta.Elem(@TypeOf(records))) == 2);
+    return std.mem.bytesAsSlice(rl.Vector4, std.mem.sliceAsBytes(records));
+}
+
+pub fn lightBounds(lights: anytype, comptime fixed_radius: ?f32) ?rl.Vector4 {
+    if (lights.len == 0) return null;
+    var bounds = lighting_map.Bounds{};
+    for (lights) |light| {
+        if (fixed_radius) |r| {
+            bounds.include(light.x, light.z, r);
+        } else {
+            bounds.include(light.at.x, light.at.z, light.reach());
+        }
+    }
+    return bounds.rect;
+}
+
+test "surface light bounds enclose fixed, shadowed and unshadowed radii in world XZ" {
+    const pickups = [_]rl.Vector4{.init(2, 4, -1, 0.5)};
+    try std.testing.expect(lightBounds(pickups[0..0], pickup_light_reach) == null);
+    const box = lightBounds(&pickups, pickup_light_reach).?;
+    try std.testing.expect(box.x <= 2 - pickup_light_reach and box.z >= 2 + pickup_light_reach);
+    try std.testing.expect(box.z - box.x < 4);
+    const glows = [_]GlowLight{
+        .of(.{ .at = v(-4, 1, 1), .reach = 5, .casts = true, .color = 0, .power = 1, .halo = 0 }, 1),
+        .of(.{ .at = v(3, 2, -2), .reach = 3, .color = 0, .power = 1, .halo = 0 }, 1),
+    };
+    const union_box = lightBounds(&glows, null).?;
+    try std.testing.expect(union_box.x <= -9 and union_box.y <= -5 and union_box.z >= 6 and union_box.w >= 6);
+    try std.testing.expect(union_box.z - union_box.x < 16 and union_box.w - union_box.y < 12);
+}
+
+pub const LocationLights = struct {
+    pub const Header = extern struct { bounds: rl.Vector4, tint: rl.Vector4, shape: rl.Vector4 };
+    pub const stride = texelStride(Header);
+    const max_pairs = (world.area_map.max_path_points + 1) / 2;
+    data: std.BoundedArray(rl.Vector4, arena.PlacementCap.locations.drawn() * (stride + max_pairs)) = .{},
+    count: usize = 0,
+
+    fn width(locations: []const arena.LocationLight) usize {
+        var size = locations.len * stride;
+        for (locations) |*light| size += (light.path.len + 1) / 2;
+        return size;
+    }
+
+    fn seesColumn(view: ground_art.LightView, light: *const arena.LocationLight) bool {
+        const projection = switch (view.screen.*) {
+            .ortho => |*p| p,
+            else => return true,
+        };
+        const half = v(light.half_w + view.sway, 0, light.half_d + view.sway);
+        var bounds = projection.box(.{ .min = light.pos.subtract(half), .max = light.pos.add(half) });
+        if (projection.matrix.m4 != 0) bounds.rx = std.math.inf(f32);
+        if (projection.matrix.m5 != 0) bounds.ry = std.math.inf(f32);
+        return bounds.reaches(projection.low, projection.high);
+    }
+
+    pub fn gather(locations: []const arena.LocationLight, hour: f32, view: ground_art.LightView) LocationLights {
+        var result = LocationLights{};
+        for (locations) |*light| {
+            const weight = if (light.night) world.SpawnTime.night.weight(hour) else 1;
+            const strength = light.strength * weight;
+            if (strength <= 0 or light.half_w <= 0 or light.half_d <= 0) continue;
+            if (!seesColumn(view, light)) continue;
+            const color = hexRgb(light.tint);
+            const rgb = v(color[0], color[1], color[2]);
+            const tint = rgb.multiply(rgb).scale(strength);
+            const path = light.path.constSlice();
+            const header = Header{
+                .bounds = .init(light.pos.x, light.pos.z, 1 / light.half_w, 1 / light.half_d),
+                .tint = .init(tint.x, tint.y, tint.z, light.fade),
+                .shape = .init(light.roundness, @floatFromInt(path.len), if (light.extends_sight) weight else 0, 0),
+            };
+            result.data.appendSliceAssumeCapacity(std.mem.bytesAsSlice(rl.Vector4, std.mem.asBytes(&header)));
+            var i: usize = 0;
+            while (i < path.len) : (i += 2) {
+                const a = path[i];
+                const b = path[if (i + 1 < path.len) i + 1 else 0];
+                result.data.appendAssumeCapacity(.init(a[0], a[1], b[0], b[1]));
+            }
+            result.count += 1;
+        }
+        return result;
+    }
+};
+
+test "the Coast toad arena has light rain by day and blue polygon lighting with moonbeams by night" {
+    var map = try world.loadBundled(world.intro_map);
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    const pos = for (map.placements.items) |*p| {
+        if (p.kind == .great_twinned_toad) break v(p.x, 0, p.z);
+    } else return error.NoToad;
+    try std.testing.expectEqual(world.LocalWeather.light, area.weatherAt(pos, false));
+    try std.testing.expectEqual(world.LocalWeather.moonbeams, area.weatherAt(pos, true));
+    const light = for (area.locationLights()) |*l| {
+        if (l.night and l.path.len > 0 and world.area_map.Polygon.containsPoints(l.path.constSlice(), .{ (pos.x - l.pos.x) / l.half_w, (pos.z - l.pos.z) / l.half_d })) break l;
+    } else return error.MissingArenaLight;
+    const pools = [_]arena.LocationLight{light.*};
+    const day = LocationLights.gather(&pools, 12, .{});
+    const night = LocationLights.gather(&pools, 0, .{});
+    try std.testing.expect(day.count == 0 and night.count == 1);
+    try std.testing.expectEqual(LocationLights.width(&pools), night.data.len);
+    const data = night.data.constSlice();
+    try std.testing.expect(data[1].z > data[1].y and data[1].y > data[1].x);
+    try std.testing.expectEqual(@as(f32, @floatFromInt(light.path.len)), data[2].y);
+    try std.testing.expect(light.extends_sight and data[2].z == 1);
+    for (light.path.constSlice(), 0..) |point, i| {
+        const pair = data[LocationLights.stride + i / 2];
+        try std.testing.expectEqual(point, if (i % 2 == 0) world.area_map.Point{ pair.x, pair.y } else .{ pair.z, pair.w });
+    }
+}
+
+test "location lights reach tall walls above the viewport floor but skip distant columns" {
+    const camera = rl.math.matrixLookAt(v(0, 0, 50), v(0, 0, 0), v(0, 1, 0));
+    const clip = rl.math.matrixOrtho(-5, 5, 12, 16, 0.1, 100);
+    const screen = grove_mesh.View{ .ortho = .init(rl.math.matrixMultiply(camera, clip)) };
+    const view = ground_art.LightView{ .screen = &screen };
+    const light = arena.LocationLight.of(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 2 }, .light = 100 }).?;
+    var distant = light;
+    distant.pos.x = 10;
+    try std.testing.expect(view.seesSphere(v(0, 15, 0), 0));
+    try std.testing.expect(LocationLights.seesColumn(view, &light));
+    try std.testing.expect(!LocationLights.seesColumn(view, &distant));
+}
+
+test "location lighting respects the night fade and keeps always-on pools at noon" {
+    var map = world.World{};
+    defer map.deinit();
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 10, .d = 8 } });
+    _ = try map.add(.{ .kind = .location, .x = 1, .z = 2, .shape = .{ .w = 10, .d = 8 }, .light = 70, .light_tint = 1, .light_fade = 0, .light_sight = 1 });
+    _ = try map.add(.{ .kind = .location, .x = 3, .z = 4, .shape = .{ .w = 10, .d = 8 }, .light = 100, .light_tint = 5, .light_night = 1 });
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    const pools = area.locationLights();
+    try std.testing.expect(pools.len == 2 and area.braziers().len == 0);
+    const day = LocationLights.gather(pools, 12, .{});
+    const dusk = LocationLights.gather(pools, 19.175, .{});
+    const night = LocationLights.gather(pools, 0, .{});
+    try std.testing.expect(day.data.len == 3 and night.data.len == 6);
+    try std.testing.expectEqual(rl.Vector4.init(1, 2, 0.2, 0.25), day.data.constSlice()[0]);
+    try std.testing.expectEqual(@as(f32, 0.01), day.data.constSlice()[1].w);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), pools[0].sightAt(v(5.975, 0, 2), 1), 0.001);
+    try std.testing.expectEqualSlices(rl.Vector4, day.data.constSlice(), night.data.constSlice()[0..3]);
+    const moon = night.data.constSlice()[4];
+    try std.testing.expect(moon.z > moon.x and day.data.constSlice()[1].x > day.data.constSlice()[1].z);
+    try std.testing.expectApproxEqAbs(moon.z * 0.5, dusk.data.constSlice()[4].z, 0.001);
+}
+
+pub const GlowLight = extern struct {
+    at: rl.Vector4,
+    tint: rl.Vector4,
+
+    pub const stride = texelStride(GlowLight);
+
+    fn of(glow: mother_lantern.Glow, opacity: f32) GlowLight {
+        const color = hexRgb(glow.color);
+        return .{
+            .at = .init(glow.at.x, glow.at.y, glow.at.z, glow.power * opacity),
+            .tint = .init(color[0], color[1], color[2], if (glow.casts) -glow.reach else glow.reach),
+        };
+    }
+
+    fn reach(light: GlowLight) f32 {
+        return @abs(light.tint.w);
+    }
+};
+
+pub const jet_samples = [_]f32{ 0.29, 0.78 };
+
+pub const foe_glow_capacity = game.foe_slots * @as(usize, @max(mother_lantern.glow_count, 1 + jet_samples.len));
+
+pub const glow_light_capacity = foe_glow_capacity + game.fireball_slots + hazard_art.max_glows + bud_light_capacity;
+
+pub const pickup_light_reach: f32 = 1.85;
+
+pub const pickup_light_color = [3]f32{ 0.67, 0.75, 0.84 };
+
+pub const wake_sheet: f32 = 0.01;
+
+pub const ripple_ring: f32 = 0.06;
+
+pub const WakeRing = extern struct {
+    x: f32,
+    y: f32,
+    z: f32,
+    bound_sq: f32,
+    seed: f32,
+    strength: f32,
+    footstep: f32,
+    radius: f32,
+
+    pub const stride = texelStride(WakeRing);
+    comptime {
+        for (.{ "x", "y", "z", "bound_sq" }) |field| {
+            if (@offsetOf(WakeRing, field) >= @sizeOf(rl.Vector4)) @compileError("wake bounds must fit in the first texel");
+        }
+        for (.{ "seed", "strength", "footstep", "radius" }) |field| {
+            if (@offsetOf(WakeRing, field) / @sizeOf(rl.Vector4) != 1) @compileError("wake details must fit in the second texel");
+        }
+    }
+};
+
+pub const Wakes = struct {
+    rings: std.BoundedArray(WakeRing, fx.Effects.ripple_capacity) = .{},
+    bounds: lighting_map.Bounds = .{},
+};
+
+pub fn lightRowsWidth(glows: usize, locations: []const arena.LocationLight) usize {
+    var width: usize = 0;
+    for (std.enums.values(MapRow)) |row| width = @max(width, switch (row) {
+        .footprint, .span, .axis, .sight_footprint, .sight_axis, .trunk, .brazier => 0,
+        .pickup_light => pickup_light_capacity,
+        .crystal_light => crystal_light_capacity,
+        .firefly_light => firefly.capacity,
+        .wake => WakeRing.stride * fx.Effects.ripple_capacity,
+        .glow_light => glows * GlowLight.stride,
+        .location_light => LocationLights.width(locations),
+    });
+    return width;
+}
+
+pub fn wakeRings(effects: *const fx.Effects, sight: *const vision.Vision, fade: ?*const vision.TerrainFade) Wakes {
+    var wakes: Wakes = .{};
+    for (&effects.ripples) |*r| {
+        const opacity = r.opacity();
+        if (opacity == 0) continue;
+        const strength = opacity * sight.groundRenderOpacity(r.pos, fade);
+        if (strength == 0) continue;
+        const radius = r.radius();
+        const bound = radius * (1 + fx.Ripple.lobes[0] + fx.Ripple.lobes[1]) + 3 * ripple_ring;
+        wakes.bounds.include(r.pos.x, r.pos.z, bound);
+        wakes.rings.appendAssumeCapacity(.{
+            .x = r.pos.x,
+            .y = r.pos.y,
+            .z = r.pos.z,
+            .bound_sq = bound * bound,
+            .seed = r.seed,
+            .radius = radius,
+            .strength = strength,
+            .footstep = if (r.source == .footstep) 1 else 0,
+        });
+    }
+    return wakes;
+}
+
+test "only wading rings in sight reach the water shader" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var sight = vision.Vision{};
+    defer sight.deinit();
+    sight.setPhase(vision.midnight, null);
+    sight.reveal(v(0, 0, 0), area);
+    var effects = fx.Effects{};
+    effects.ripple(v(sight.reach * 0.8, 0, 0), 0.6, .footstep);
+    effects.ripple(v(sight.reach + 0.5, 0, 0), 0.6, .bubble);
+    try std.testing.expectEqual(@as(usize, 0), wakeRings(&effects, &sight, null).rings.len);
+    effects.update(effects.ripples[0].span * 0.3, area);
+    const wakes = wakeRings(&effects, &sight, null);
+    const rings = wakes.rings.constSlice();
+    try std.testing.expectEqual(@as(usize, 1), rings.len);
+    const near = effects.ripples[0];
+    const seen = sight.groundRenderOpacity(near.pos, null);
+    try std.testing.expect(seen > 0 and seen < 1);
+    const ring = rings[0];
+    try std.testing.expectEqual(near.pos, v(ring.x, ring.y, ring.z));
+    try std.testing.expectEqual(near.seed, ring.seed);
+    try std.testing.expectEqual(near.radius(), ring.radius);
+    try std.testing.expectEqual(near.opacity() * seen, ring.strength);
+    try std.testing.expectEqual(@as(f32, 1), ring.footstep);
+    try std.testing.expect(wakes.bounds.rect.z < effects.ripples[1].pos.x);
+    effects.update(effects.ripples[0].span, area);
+    try std.testing.expectEqual(@as(usize, 0), wakeRings(&effects, &sight, null).rings.len);
+}
+
+test "wake bounds enclose the full lobe and ring margin on every water sheet" {
+    var effects = fx.Effects{};
+    effects.ripples[0] = .{ .pos = v(-10, 2, 8), .reach = 0.6, .life = 0.6, .source = .footstep };
+    effects.ripples[1] = .{ .pos = v(6, -3, -5), .reach = 2.4, .life = 0.3, .source = .bubble };
+    effects.ripples[2] = .{ .pos = v(50, 0, 50), .reach = 1, .life = 0 };
+    const wakes = wakeRings(&effects, &.{ .everything = true }, null);
+    try std.testing.expectEqual(@as(usize, 2), wakes.rings.len);
+    const box = wakes.bounds.rect;
+    for (wakes.rings.constSlice()) |ring| {
+        const outer = ring.radius + ring.radius * fx.Ripple.lobes[0] + ring.radius * fx.Ripple.lobes[1] + 3 * ripple_ring;
+        try std.testing.expectApproxEqAbs(outer, @sqrt(ring.bound_sq), arena.touch_eps);
+        try std.testing.expect(box.x <= ring.x - outer and box.z >= ring.x + outer);
+        try std.testing.expect(box.y <= ring.z - outer and box.w >= ring.z + outer);
+    }
+    try std.testing.expect(box.z < 10 and box.w < 10);
+}
+
+pub fn pickupLight(g: *const Game, pickup: loot_model.GroundPickup, fade: ?*const vision.TerrainFade, area: *arena.Arena) ?rl.Vector4 {
+    const opacity = effects_art.visibleOpacity(g, pickup.pos, pickup.opacity(g.time), fade, area);
+    if (opacity == 0) return null;
+    const center = effects_art.crackedFragmentCenter(pickup.pos);
+    return rl.Vector4.init(center.x, center.y, center.z, opacity);
+}
+
+pub fn chestPickupLight(g: *const Game, chest: *const loot_model.Chest, fade: ?*const vision.TerrainFade, area: *arena.Arena) ?rl.Vector4 {
+    const foot = v(chest.at.x, chest.at.y, chest.at.z);
+    const opacity = effects_art.visibleOpacity(g, foot, chest.itemOpacity(g.time), fade, area);
+    if (opacity == 0) return null;
+    const inner = chest.at.turn.apply(0, -chest_model.half_depth / 3);
+    const y = arena.floor_y + foot.y + chest_model.body_height - 0.035;
+    return .init(foot.x + inner.x, y, foot.z + inner.y, opacity);
+}
+
+test "sword chests use the standard pickup glow through reveal and collection" {
+    const area = try arena.testArena();
+    defer area.destroy();
+    var g = Game.fresh(area);
+    var chest = loot_model.Chest{ .at = arena.chestOf(.{ .kind = .chest, .x = g.pos.x, .z = g.pos.z, .yaw = 90, .loot = .one(.sword) }) };
+    try std.testing.expect(chestPickupLight(&g, &chest, null, area) == null);
+    chest.opened = g.time;
+    g.time += chest_model.open_time * 0.75;
+    const reveal = chestPickupLight(&g, &chest, null, area).?;
+    try std.testing.expect(reveal.w > 0 and reveal.w < 1);
+    var fragment_chest = chest;
+    fragment_chest.at.loot = .default;
+    try std.testing.expectEqual(reveal, chestPickupLight(&g, &fragment_chest, null, area).?);
+    g.time += chest_model.open_time;
+    chest.collected = g.time;
+    g.time += vision.TerrainFade.seconds / 2;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), chestPickupLight(&g, &chest, null, area).?.w, 0.0001);
+    g.time += vision.TerrainFade.seconds;
+    try std.testing.expect(chestPickupLight(&g, &chest, null, area) == null);
+}
+
+test "bud light follows the growing crystal and fades with sight and recovery" {
+    var map = world.World{};
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    defer g.deinit();
+    g.vision.setPhase(vision.midnight, null);
+    const at = g.pos.add(v(g.vision.reach * 0.75, 0, 0));
+    const sight = g.vision.renderOpacity(g.pos, at, null, area);
+    try std.testing.expect(sight > 0 and sight < 1);
+    const actors = art.Actors.init(&g, area);
+    const bud = crystalline_bud.Bud{ .pos = at, .fragments = 10 };
+    g.traveler.bud = bud;
+    g.time = crystalline_bud.grow_time / 2;
+    var lights: PlacedLights = undefined;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    const pose = lights.buds[0].?.pose;
+    const light = lights.glows.constSlice()[0].at;
+    try std.testing.expectEqual(pose.center(), v(light.x, light.y, light.z));
+    try std.testing.expectApproxEqAbs(sight / 2, pose.opacity, 0.001);
+    g.fading_bud = .start(bud, g.time, true);
+    g.traveler.bud = null;
+    g.time += 0.12;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    const dimmed = lights.glows.constSlice()[0].at;
+    try std.testing.expectEqual(light.y, dimmed.y);
+    try std.testing.expect(dimmed.w > 0 and dimmed.w < light.w);
+    g.time += 1;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    try std.testing.expect(lights.glows.len == 0);
+    for (lights.buds) |slot| try std.testing.expect(slot == null);
+}
+
+test "pickup and its ground light share partial sight and collection opacity" {
+    var map = world.World{};
+    defer map.deinit();
+    const area = try arena.Arena.loaded(&map);
+    defer area.destroy();
+    var g = Game.fresh(area);
+    g.vision.setPhase(vision.midnight, null);
+    var pickup = loot_model.GroundPickup{ .pos = g.pos };
+    pickup.pos.x += g.vision.reach * 0.75;
+    const partial = pickupLight(&g, pickup, null, area).?.w;
+    try std.testing.expect(partial > 0 and partial < 1);
+    pickup.collected = g.time;
+    g.time += vision.TerrainFade.seconds / 2;
+    try std.testing.expectApproxEqAbs(partial / 2, pickupLight(&g, pickup, null, area).?.w, 0.0001);
+    pickup.pos.x += g.vision.reach;
+    try std.testing.expect(pickupLight(&g, pickup, null, area) == null);
+}
+
+test "portrait lights retain edge spill and reflected sources but skip lights behind the camera" {
+    const screen = grove_mesh.View{ .perspective = .init(rl.math.matrixPerspective(std.math.pi / 2.0, 1, 0.1, 100)) };
+    var water = ground_art.VisibleWater{};
+    water.reflective.set(0);
+    const view = ground_art.LightView{ .screen = &screen, .reflections = &water };
+    const reflected = v(0, 2 * ground_art.waterHeight(0), -3);
+    try std.testing.expect(!screen.seesSphere(reflected, pickup_light_reach));
+    try std.testing.expect(view.seesSphere(reflected, pickup_light_reach));
+    try std.testing.expect(view.seesSphere(v(4, 0, -3), pickup_light_reach));
+    try std.testing.expect(!view.seesSphere(v(0, 0, 5), pickup_light_reach));
+}
+
+test "light culling covers displaced receivers and excludes distant lights" {
+    const screen = grove_mesh.View{ .ortho = .init(rl.math.matrixOrtho(-5, 5, -5, 5, -5, 5)) };
+    var view = ground_art.LightView{ .screen = &screen };
+    const point = v(5.2 + pickup_light_reach, 0, 0);
+    try std.testing.expect(!view.seesSphere(point, pickup_light_reach));
+    view.sway = 0.3;
+    try std.testing.expect(view.seesSphere(point, pickup_light_reach));
+    try std.testing.expect(!view.seesSphere(v(55, 0, 0), 1));
+}
+
+test "glow culling keeps signed reaches, swaying edges and reflected light in order" {
+    const screen = grove_mesh.View{ .ortho = .init(rl.math.matrixOrtho(-5, 5, -5, 5, -5, 5)) };
+    var lights = PlacedLights{ .crystals = .{} };
+    const far = GlowLight{ .at = .init(12, 0, 0, 1), .tint = .init(1, 0, 0, 1) };
+    const edge = GlowLight{ .at = .init(6.5, 0, 0, 1), .tint = .init(0, 1, 0, -1) };
+    const mirror = GlowLight{ .at = .init(0, 2 * ground_art.waterHeight(0), 0, 1), .tint = .init(0, 0, 1, 1) };
+    lights.glows.appendSliceAssumeCapacity(&.{ far, edge, far, mirror });
+    var water = ground_art.VisibleWater{};
+    water.reflective.set(0);
+    lights.cullGlows(.{ .screen = &screen, .reflections = &water, .sway = 0.6 });
+    try std.testing.expectEqualSlices(GlowLight, &.{ edge, mirror }, lights.glows.constSlice());
+    lights.cullGlows(.{ .screen = &screen });
+    try std.testing.expectEqual(@as(usize, 0), lights.glows.len);
+}
+
+test "editor pickup culling keeps light spill, mirror coverage and the matching colors" {
+    const screen = grove_mesh.View{ .ortho = .init(rl.math.matrixOrtho(-5, 5, -5, 5, -5, 5)) };
+    var lights = PlacedLights{ .crystals = .{} };
+    var dye = (wardrobe.Looks{}).pickup_glow;
+    const first = wardrobe.ColorLook.of(.pickup_glow, dye);
+    dye.red = 7;
+    const second = wardrobe.ColorLook.of(.pickup_glow, dye);
+    lights.addPickup(.init(12, 0, 0, 1), first);
+    lights.addPickup(.init(6, 0, 0, 1), second);
+    lights.addPickup(.init(0, 2 * ground_art.waterHeight(0), 0, 1), first);
+    var water = ground_art.VisibleWater{};
+    water.reflective.set(0);
+    lights.cullPickups(.{ .screen = &screen, .reflections = &water });
+    try std.testing.expectEqual(@as(usize, 2), lights.pickups.len);
+    try std.testing.expectEqual(second, lights.pickup_colors[0]);
+    try std.testing.expectEqual(first, lights.pickup_colors[1]);
+    lights.cullPickups(.{ .screen = &screen });
+    try std.testing.expectEqual(@as(usize, 1), lights.pickups.len);
+}
+
+test "editor crystals keep light spill, reflections and nearby crowns independently of their gems" {
+    const area = try arena.Arena.loaded(&.{});
+    defer area.destroy();
+    var g = Game{};
+    defer g.deinit();
+    g.vision.everything = true;
+    g.crystals.appendAssumeCapacity(.{ .at = .{ .x = 40, .z = 0 } });
+    g.crystals.appendAssumeCapacity(.{ .at = .{ .x = 14, .z = 0 }, .glow = 1 });
+    g.crystals.appendAssumeCapacity(.{ .at = .{ .x = 0, .z = 0, .y = 12 } });
+    g.crystals.appendAssumeCapacity(.{ .at = .{ .x = 3, .z = 0 } });
+    g.foes[0] = .spawn(.regal_slime, v(-40, 0, 0));
+    g.foes[1] = .spawn(.regal_slime, v(-11, 0, 0));
+    for (g.foes[0..2]) |*foe| foe.heal_glow = 1;
+    const actors = art.Actors.init(&g, area);
+    var lights: PlacedLights = undefined;
+    lights.gather(&g, &actors, null, &.{}, area, false);
+    const all = lights.crystal_lights.constSlice();
+    try std.testing.expectEqual(@as(usize, 6), all.len);
+    for (all) |light| try std.testing.expect(light.w > 0 and light.w <= 1);
+    const kept = [_]rl.Vector4{ all[1], all[2], all[3], all[5] };
+    const screen = grove_mesh.View{ .ortho = .init(rl.math.matrixOrtho(-5, 5, -16, 3, -16, 16)) };
+    var water = ground_art.VisibleWater{};
+    water.reflective.set(ground_art.waterPlane(0, true));
+    lights.cullCrystals(.{ .screen = &screen, .reflections = &water });
+    try std.testing.expectEqualSlices(rl.Vector4, &kept, lights.crystal_lights.constSlice());
+    try std.testing.expectEqual(@as(usize, 1), lights.crystals.len);
+    try std.testing.expectEqual(@as(f32, 3), lights.crystals.constSlice()[0].pose.center.x);
+    lights.cullCrystals(.{ .screen = &screen });
+    try std.testing.expectEqualSlices(rl.Vector4, &.{ kept[0], kept[2], kept[3] }, lights.crystal_lights.constSlice());
+}
+
+pub const PlacedLights = struct {
+    pickups: std.BoundedArray(rl.Vector4, pickup_light_capacity) = .{},
+    pickup_colors: [pickup_light_capacity]wardrobe.ColorLook = undefined,
+    crystals: effects_art.ShownCrystals,
+    hazard_visibility: hazard_art.Visibility = .{},
+    crystal_lights: std.BoundedArray(rl.Vector4, crystal_light_capacity) = .{},
+    glows: std.BoundedArray(GlowLight, glow_light_capacity) = .{},
+    actor_sway: f32 = 0,
+    buds: [bud_light_capacity]?crystalline_bud.Figure = @splat(null),
+
+    fn addBud(lights: *PlacedLights, g: *const Game, pos: V, growth: f32, opacity: f32, fade: ?*const vision.TerrainFade, area: *arena.Arena, looks: *const wardrobe.Looks) void {
+        const shown = effects_art.visibleOpacity(g, pos, opacity, fade, area);
+        if (shown <= 0) return;
+        const pose = crystalline_bud.Pose{ .foot = pos, .growth = growth, .opacity = shown };
+        lights.actor_sway = @max(lights.actor_sway, crystalline_bud.reach);
+        const look = crystalline_bud.Look.of(looks);
+        for (&lights.buds) |*slot| {
+            if (slot.* != null) continue;
+            slot.* = .{ .pose = pose, .look = look };
+            break;
+        } else unreachable;
+        lights.glows.appendAssumeCapacity(.of(.{
+            .at = pose.center(),
+            .color = wardrobe.hexOf(look.crystal.apply(wardrobe.hexColor(0x248aff, 255))),
+            .power = 9 * crystalline_bud.pulse(g.time),
+            .reach = 3.4,
+            .halo = 0,
+        }, shown));
+    }
+
+    pub fn gather(lights: *PlacedLights, g: *const Game, actors: *const art.Actors, fade: ?*const vision.TerrainFade, looks: *const wardrobe.Looks, area: *arena.Arena, portrait: bool) void {
+        lights.* = .{ .crystals = effects_art.shownCrystals(g, fade, area, looks) };
+        if (g.fading_bud) |gone| lights.addBud(g, gone.pos, gone.growth, gone.opacity(g.time), fade, area, looks);
+        if (g.localBud()) |bud| {
+            const growth = bud.growth(g.time);
+            lights.addBud(g, bud.pos, growth, growth, fade, area, looks);
+        }
+        for (g.items.constSlice()) |pickup| if (pickupLight(g, pickup, fade, area)) |light| {
+            lights.addPickup(light, area.cuts().colorLook(pickup.fitting, .pickup_glow, looks));
+        };
+        const chest_glow = wardrobe.ColorLook.of(.pickup_glow, looks.pickup_glow);
+        for (g.chests.constSlice()) |*chest| if (chestPickupLight(g, chest, fade, area)) |light| lights.addPickup(light, chest_glow);
+        for (lights.crystals.slice()) |*c| {
+            if (portrait) {
+                c.glow *= 0.42;
+                for (&c.body.gain) |*gain| gain.* *= 0.84;
+                for (&c.light.gain) |*gain| gain.* *= 0.82;
+            }
+            const at = c.pose.center;
+            lights.crystal_lights.appendAssumeCapacity(rl.Vector4.init(at.x, at.y, at.z, crystal_model.lightPower(c.glow, c.opacity)));
+        }
+        for (&actors.foes, &actors.visibility, &g.foes) |*maybe, opacity, *source| {
+            if (source.kind == .mother_lantern) {
+                const swell = if (source.lantern_motion) |*m| m.rig.swell else 0;
+                const flash = if (swell > 0 and source.hp > 0) calc.ease(swell, 0, 0.25) * (1 - g.traveler.ailments.sightLoss()) else 0;
+                const pose = if (maybe.*) |*actor| actor.pose.mother_lantern else hidden: {
+                    if (flash == 0) continue;
+                    var pose = source.lanternPose();
+                    pose.look = .of(looks, area.cuts(), pose.fitting);
+                    break :hidden pose;
+                };
+                for (pose.glows()) |glow| {
+                    const shown = if (glow.casts) @max(opacity, flash) else opacity;
+                    if (glow.power * shown > 0) lights.glows.appendAssumeCapacity(.of(glow, shown));
+                }
+                continue;
+            }
+            const foe = if (maybe.*) |*actor| actor.pose else continue;
+            if (foe == .corruptor) {
+                const p = foe.corruptor;
+                if (p.power() * opacity > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = p.center(), .power = p.power(), .reach = 4.7, .color = p.bulbs, .halo = 0 }, opacity));
+                continue;
+            }
+            if (foe == .fire_imp) {
+                const p = foe.fire_imp;
+                const power = p.fireScale() * (1.44 + 1.15 * p.charge() + 0.08 * @sin(p.clock * 6.7));
+                if (power * opacity > 0) lights.glows.appendAssumeCapacity(.of(.{ .at = p.flameCenter(), .power = power, .reach = 2.28 + 0.74 * p.charge(), .color = orb_light, .halo = 0 }, opacity));
+                if (p.jet) |jet| {
+                    const strength = 2.5 * calc.ease(jet.length, 0, 1.3) * (1 - jet.spent);
+                    for (jet_samples) |t| lights.glows.appendAssumeCapacity(.of(.{ .at = jet.at(std.math.lerp(t, 1, jet.spent) * jet.length), .power = strength, .reach = 2.38, .color = 0xff7421, .halo = 0, .casts = true }, opacity));
+                }
+            }
+            if (foe == .great_twinned_toad) lights.actor_sway = @max(lights.actor_sway, maybe.*.?.bounds.radius);
+            if (foe != .slime or !foe.slime.regal or foe.slime.crown_glow * opacity == 0) continue;
+            const at = foe.slime.crownGlowCenter();
+            lights.crystal_lights.appendAssumeCapacity(rl.Vector4.init(at.x, at.y, at.z, regal_light_power * opacity * foe.slime.crown_glow));
+        }
+        lights.hazard_visibility = .prepare(g, fade, area, looks);
+        for (actors.fireballs.constSlice()) |fire| {
+            const ball = g.fireballs.constSlice()[fire.index];
+            lights.glows.appendAssumeCapacity(.of(.{ .at = ball.flight.tip, .power = 3.85 * ball.flare(), .reach = 3.25, .color = orb_light, .halo = 0, .casts = true }, fire.shown));
+        }
+        const goo = hazard_art.glows(g, &lights.hazard_visibility);
+        for (goo.constSlice()) |glow| lights.glows.appendAssumeCapacity(.of(glow, 1));
+    }
+
+    fn keepSeen(items: anytype, partner: anytype, view: ground_art.LightView, comptime sees: anytype) usize {
+        var kept: usize = 0;
+        for (items, 0..) |*item, i| {
+            if (!sees(view, item)) continue;
+            if (i != kept) {
+                items[kept] = item.*;
+                if (@TypeOf(partner) != void) partner[kept] = partner[i];
+            }
+            kept += 1;
+        }
+        return kept;
+    }
+
+    fn glowSeen(view: ground_art.LightView, light: *const GlowLight) bool {
+        return view.seesSphere(v(light.at.x, light.at.y, light.at.z), light.reach());
+    }
+
+    fn pickupSeen(view: ground_art.LightView, light: *const rl.Vector4) bool {
+        return view.seesSphere(v(light.x, light.y, light.z), pickup_light_reach);
+    }
+
+    fn crystalLightSeen(view: ground_art.LightView, light: *const rl.Vector4) bool {
+        return view.seesSphere(v(light.x, light.y, light.z), @max(fire_range, crystal_model.light_reach));
+    }
+
+    fn gemSeen(view: ground_art.LightView, gem: *const effects_art.ShownCrystal) bool {
+        return view.screen.seesSphere(gem.pose.center, crystal_model.height);
+    }
+
+    pub fn cullGlows(lights: *PlacedLights, view: ground_art.LightView) void {
+        lights.glows.len = keepSeen(lights.glows.slice(), {}, view, glowSeen);
+    }
+
+    pub fn cullPickups(lights: *PlacedLights, view: ground_art.LightView) void {
+        lights.pickups.len = keepSeen(lights.pickups.slice(), lights.pickup_colors[0..lights.pickups.len], view, pickupSeen);
+    }
+
+    pub fn cullCrystals(lights: *PlacedLights, view: ground_art.LightView) void {
+        lights.crystal_lights.len = keepSeen(lights.crystal_lights.slice(), {}, view, crystalLightSeen);
+        lights.crystals.len = keepSeen(lights.crystals.slice(), {}, view, gemSeen);
+    }
+
+    fn addPickup(lights: *PlacedLights, light: rl.Vector4, color: wardrobe.ColorLook) void {
+        lights.pickup_colors[lights.pickups.len] = color;
+        lights.pickups.appendAssumeCapacity(light);
+    }
+};

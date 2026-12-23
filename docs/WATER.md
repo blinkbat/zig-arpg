@@ -31,6 +31,6 @@ Lava uses the same surface and spill geometry. Slow-moving seams break through a
 
 Clear water and murkwater receive shore ridges, rain rings and wading rings. Rain, wading and popped bubbles share a ring shape. A wading ring keeps to the water sheet it started on. Wave and ring normals drive refraction, glints and grazing reflections, and the waves also drive caustics on submerged beds. Tune each kind in the water block of `surface.frag`. Murkwater gets its surface motion from the rings and bubbles. Keep it mostly opaque when deep and green through changes in light and weather. [Water passes](../src/lighting.zig) · [Surface shader](../src/surface.frag)
 
-The shader scatters small bubbles across murkwater. The game spawns larger ones away from shore, which burst into a ring and a puff of gas. [Bubble spawning](../src/game.zig) · [Bubble effects](../src/fx.zig)
+The shader scatters small bubbles across murkwater. The game spawns larger ones away from shore, which burst into a ring and a puff of gas. [Bubble spawning](../src/game_surroundings.zig) · [Bubble effects](../src/fx.zig)
 
 Vary pond height and camera angle with a floating prop and submerged fish at the edge. Check that the mirrored waterline stays fixed and refraction keeps the fish submerged. [Shader checks](VERIFY.md#shader-checks)

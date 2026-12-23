@@ -759,6 +759,7 @@ test {
     _ = @import("weather.zig");
     _ = @import("weather_fog.zig");
     _ = @import("arena.zig");
+    _ = @import("arena_test.zig");
     _ = @import("arena_navigation.zig");
     _ = @import("arena_sight.zig");
     _ = @import("world.zig");
@@ -771,8 +772,15 @@ test {
     _ = @import("editor_look.zig");
     _ = @import("editor_view.zig");
     _ = @import("editor_panel.zig");
+    _ = @import("editor_panel_test.zig");
+    _ = @import("editor_prompt.zig");
     _ = @import("game.zig");
     _ = @import("game_test.zig");
+    _ = @import("game_world_test.zig");
+    _ = @import("game_foe_test.zig");
+    _ = @import("game_foe_attack_test.zig");
+    _ = @import("game_hero_test.zig");
+    _ = @import("game_rest_test.zig");
     _ = @import("projectile.zig");
     _ = @import("controls.zig");
     _ = @import("driver.zig");
@@ -780,6 +788,7 @@ test {
     _ = @import("play_view.zig");
     _ = @import("editor_session.zig");
     _ = @import("lighting.zig");
+    _ = @import("lighting_lights.zig");
     _ = @import("menu.zig");
     _ = warp_view;
     _ = @import("retro.zig");
@@ -792,6 +801,7 @@ test {
     _ = shot;
     _ = @import("capture.zig");
     _ = @import("shot_scene.zig");
+    _ = @import("shot_bosses.zig");
     _ = @import("canvas.zig");
     _ = @import("arena_buckets.zig");
     _ = dialogue;

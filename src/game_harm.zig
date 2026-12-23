@@ -1,0 +1,309 @@
+const rl = @import("raylib");
+const game = @import("game.zig");
+const game_attack = @import("game_attack.zig");
+const game_foes = @import("game_foes.zig");
+const game_hero = @import("game_hero.zig");
+const game_rest = @import("game_rest.zig");
+const game_surroundings = @import("game_surroundings.zig");
+const progression = @import("progression.zig");
+const combat = @import("combat.zig");
+const foe_model = @import("foe.zig");
+const ailment_model = @import("ailments.zig");
+const arena = @import("arena.zig");
+const hero_action = @import("hero_action.zig");
+const calc = @import("calc.zig");
+const crystalline_bud = @import("crystalline_bud.zig");
+const foe_ai = @import("foe_ai.zig");
+const sim_time = @import("sim_time.zig");
+
+const Game = game.Game;
+const Capstone = progression.Capstone;
+const EvergreenRecovery = game.EvergreenRecovery;
+const Feedback = combat.Feedback;
+const Foe = foe_model.Foe;
+pub const Jolt = struct { shake: f32 = 0, low: f32 = 0, high: f32 = 0 };
+const V = rl.Vector3;
+const block_cost = hero_action.block_cost;
+const block_rest: f32 = 0.6;
+pub const damage_tip_delay = ticksOf(0.5);
+const distXZ = calc.distXZ;
+const dot = calc.dotXZ;
+const environmental_poison = ailment_model.environmental_poison;
+const evergreen_share = @as(f32, Capstone.evergreen_share_percent) / 100;
+const feedback_hold: f32 = 0.38;
+pub const guard_break_jolt = Jolt{ .shake = 0.8, .low = 0.92, .high = 0.55 };
+const guard_break_shove: f32 = 7.8;
+const hit_buildup = ailment_model.hit_buildup;
+const hurt_flash = game.hurt_flash;
+pub const hurt_shove: f32 = 5.6;
+const offset = calc.offsetXZ;
+pub const quake_reach: f32 = 12;
+const shake_decay = game.shake_decay;
+const tick = sim_time.tick;
+const v = V.init;
+const zero = game.zero;
+const ticksOf = sim_time.ticksOf;
+
+pub fn advanceAilments(g: *Game) void {
+    g.traveler.ailments.decayBuildup();
+    _ = g.traveler.ailments.blinded.advance();
+    _ = g.traveler.ailments.confused.advance();
+    const fire = &g.traveler.ailments.burning;
+    if (fire.active()) loseHealth(g, fire.advance());
+    sufferPoison(g);
+    sufferBleeding(g);
+}
+
+pub fn sufferAilments(g: *Game, area: *arena.Arena) bool {
+    advanceAilments(g);
+    if (g.grabber() == null) if (area.wadingAt(g.pos)) |water| {
+        switch (water.kind) {
+            .clear => {},
+            .murkwater => addPoison(g, environmental_poison, ailment_model.murkwater_buildup_per_second * tick),
+            .lava => if (!protected(g)) {
+                ignite(g, ailment_model.lava_buildup_per_second * tick);
+                loseHealth(g, g.lava_damage.drain(ailment_model.lava_damage_per_second));
+            },
+        }
+    };
+    if (g.traveler.hp == 0) {
+        die(g, area);
+        return false;
+    }
+    game_surroundings.advanceGas(g, area);
+    return g.state == .playing;
+}
+
+pub fn regenerateLife(g: *Game) void {
+    const max = g.traveler.stats.maxHp();
+    if (g.traveler.hp >= max) return clearLifeRecovery(g);
+    g.traveler.life_recovery += g.traveler.stats.modifier(.life_regen) * tick;
+    g.traveler.life_recovery += evergreen_share * @as(f32, @floatFromInt(g.traveler.evergreen.active_damage)) / EvergreenRecovery.duration;
+    g.traveler.evergreen.advance();
+    const healed: u16 = @intFromFloat(@min(g.traveler.life_recovery, @as(f32, @floatFromInt(max - g.traveler.hp))));
+    g.traveler.hp += healed;
+    if (g.traveler.hp == max) return clearLifeRecovery(g);
+    g.traveler.life_recovery -= @floatFromInt(healed);
+}
+
+pub fn clearLifeRecovery(g: *Game) void {
+    g.traveler.tips.damage.delay_ticks = null;
+    g.traveler.life_recovery = 0;
+    if (g.traveler.evergreen.active_damage != 0) g.traveler.evergreen = .{};
+}
+
+pub fn sufferPoison(g: *Game) void {
+    if (!g.poisoned()) return;
+    loseHealth(g, g.traveler.ailments.poison.advance());
+}
+
+pub const heartbeat: f32 = 0.38;
+
+pub fn sufferBleeding(g: *Game) void {
+    const ailments = &g.traveler.ailments;
+    const bleed = &ailments.bleed;
+    if (!bleed.active() or g.traveler.hp == 0) return;
+    const strength = calc.ramp(bleed.remaining, 0, bleed.tuning.duration);
+    loseHealth(g, bleed.advance());
+    ailments.spurt -= tick;
+    if (ailments.spurt <= 0) {
+        ailments.spurt += heartbeat;
+        const side = calc.randomHeading(g.fx.random());
+        g.fx.spurt(combat.torso(offset(g.pos, side, 0.16)), side, 0.9 + 0.8 * strength);
+    }
+    if (!bleed.active()) ailments.spurt = 0;
+}
+
+pub fn loseHealth(g: *Game, damage: u16) void {
+    damageHealth(g, damage, .ongoing);
+}
+
+pub fn damageHealth(g: *Game, damage: u16, source: enum { ongoing, hit, squeeze }) void {
+    if (damage == 0 or g.traveler.hp == 0 or g.traveler.last_stand_grace > 0 or (source != .squeeze and protected(g))) return;
+    if (damage >= g.traveler.hp and !g.traveler.last_stand_spent and g.traveler.passives.hasCapstone(.last_stand)) {
+        g.traveler.hp = 1;
+        g.traveler.last_stand_spent = true;
+        g.traveler.last_stand_grace = Capstone.last_stand_seconds;
+        game_hero.interruptAction(g);
+        game_hero.healBurst(g);
+        return;
+    }
+    g.traveler.hp -|= damage;
+    if (source != .ongoing and g.traveler.hp > 0 and g.traveler.passives.hasCapstone(.evergreen)) g.traveler.evergreen.add(damage);
+    if (!g.traveler.tips.damage.seen and g.traveler.tips.damage.delay_ticks == null) g.traveler.tips.damage.delay_ticks = damage_tip_delay;
+}
+
+pub fn hurt(g: *Game, damage: u16, area: *const arena.Arena) void {
+    damageHealth(g, damage, .hit);
+    if (g.traveler.hp == 0) die(g, area);
+}
+
+pub fn die(g: *Game, area: *const arena.Arena) void {
+    if (g.state == .dead) return;
+    if (game_rest.localBud(g)) |bud| g.fading_bud = crystalline_bud.Fade.start(bud, g.time, false);
+    g.traveler.bud = null;
+    if (g.traveler.fragments > 0) {
+        g.traveler.bud = .{ .pos = g.pos, .fragments = g.traveler.fragments, .map = g.map_name, .born = g.time };
+        game_rest.seatBud(g, area);
+        g.traveler.fragments = 0;
+    }
+    g.state = .dead;
+    g.traveler.tips.damage.delay_ticks = null;
+    g.endAction();
+    g.queue.clear();
+    g.climb = null;
+    g.guard = false;
+}
+
+pub fn addPoison(g: *Game, poison: foe_model.Poison, dose: f32) void {
+    g.traveler.ailments.poison.add(poison, g.traveler.stats.ailmentBuildup(.poison_resist, dose));
+}
+
+pub fn ignite(g: *Game, dose: f32) void {
+    g.traveler.ailments.burning.add(ailment_model.burning, g.traveler.stats.ailmentBuildup(null, dose));
+}
+
+pub fn reactToHit(g: *Game, damage: u16, away: V, shove: f32) void {
+    g.velocity = offset(g.velocity, away, shove);
+    if (!combat.breaksPoise(&g.traveler.poise, damage, g.traveler.stats.maxHp())) return;
+    g.climb = null;
+    g.queue.clear();
+    game_attack.start(g, .stagger);
+}
+
+pub fn protected(g: *const Game) bool {
+    return g.crossing != null or g.fog_grace > 0 or g.grabber() != null;
+}
+
+pub fn vulnerable(g: *const Game) bool {
+    const intangible = g.current.action == .roll and g.actionProgress() < hero_action.roll_recovery_start * g.traveler.stats.factor(.dodge_window);
+    return !intangible and !protected(g) and g.feel.flash == 0 and g.traveler.last_stand_grace == 0;
+}
+
+pub fn parryActive(g: *const Game) bool {
+    if (g.current.action != .parry or g.current.parry_spent) return false;
+    const t = g.actionProgress();
+    return t >= hero_action.parry_open and t < hero_action.parry_close;
+}
+
+pub fn receive(g: *Game, f: *Foe, damage: u16, area: *arena.Arena) void {
+    var hit = f.hitOf(f.attack(), calc.dirXZ(f.pos, g.pos));
+    hit.damage = damage;
+    game_foes.receiveFoeHit(g, f, hit, area);
+}
+
+pub fn receiveHit(g: *Game, attacker: ?*Foe, damage: u16, away: V, crushing: bool, afflictions: foe_model.Afflictions, area: *arena.Arena) void {
+    if (g.traveler.last_stand_grace > 0 or g.grabber() != null) return;
+    const facing = dot(g.face, away) <= -0.05;
+    const front = g.guard and facing;
+    const guard_cost = block_cost * g.traveler.stats.factor(.guard_cost);
+    if (facing and !crushing and parryActive(g)) {
+        g.current.parry_spent = true;
+        g.traveler.stamina = @min(g.traveler.stats.maxStamina(), g.traveler.stamina + hero_action.parry_refund * g.traveler.stats.factor(.parry_refund));
+        if (attacker) |f| {
+            f.state = .stagger;
+            f.timer = hero_action.parry_reel;
+            if (f.tune().knockback_scale != 0) f.velocity = offset(zero, away, -4.25);
+            game_foes.dazeFoe(g, f, hero_action.parry_stun);
+        }
+        g.fx.burst(.spark, offset(g.pos, g.face, 0.45), g.face, 30, 1.45);
+        impact(g, .parry);
+    } else if (front and !crushing and g.traveler.stamina >= guard_cost) {
+        g.traveler.stamina -= guard_cost;
+        g.traveler.rest = if (g.traveler.stamina == 0) 0 else block_rest;
+        g.velocity = offset(g.velocity, away, 3.3);
+        g.fx.burst(.spark, offset(g.pos, g.face, 0.4), away, 14, 0.8);
+        g.motion.react(.block);
+        impact(g, .block);
+    } else {
+        defer {
+            if (front and !crushing) g.traveler.rest = 0;
+        }
+        if (front) {
+            g.guard = false;
+            g.traveler.stamina = 0;
+            game_hero.warnStamina(g);
+        }
+        const before = g.traveler.hp;
+        damageHealth(g, damage, .hit);
+        if (g.traveler.last_stand_grace > 0) return;
+        g.hazards.tear();
+        if (afflictions.poison) |poison| addPoison(g, poison, hit_buildup);
+        if (afflictions.burning) ignite(g, hit_buildup);
+        if (afflictions.bleed) |bleed| g.traveler.ailments.bleed.add(bleed, g.traveler.stats.ailmentBuildup(.bleed_resist, hit_buildup));
+        const struck: ?foe_model.Blow = if (attacker) |f| f.attack() else null;
+        g.feel.flashFor(if (struck) |b| b.hurt_flash orelse hurt_flash else hurt_flash);
+        const shove = if (struck) |b| b.shove else null;
+        const force = if (shove != null and (shove.?.through_guard or !front)) shove.?.force else if (front) guard_break_shove else hurt_shove;
+        reactToHit(g, before - g.traveler.hp, away, force);
+        g.fx.burst(.blood, g.pos, away, 3, 0.65);
+        g.fx.stain(g.pos, away, 0.065, .blood, area);
+        impact(g, if (front) .break_guard else .hurt);
+        if (g.traveler.hp == 0) die(g, area);
+    }
+}
+
+pub fn bridgeImpact(g: *Game, span: arena.bridge.Span, area: *arena.Arena) void {
+    const ground = area.groundMap();
+    for ([_]f32{ -1, 1 }) |side| {
+        const at = span.deck(side * span.widthAt(1) * 0.78, 1);
+        if (!ground.floor().contains(at.x, at.z) or ground.wet(at.x, at.z)) continue;
+        const outward = span.turn.apply(side, 0);
+        g.fx.burst(.landing_dust, v(at.x, area.floorAt(at.x, at.z), at.z), v(outward.x, 0, outward.y), 10, 0.55);
+    }
+    const nearest = calc.closestPointXZ(span.root, span.tip, g.pos, 0, 1);
+    groundImpact(g, .{ .at = nearest, .strength = 0.78 });
+}
+
+pub fn caveTremor(g: *Game, at: V) void {
+    groundImpact(g, .{ .at = at, .strength = 1.0, .duration = 0.68 });
+}
+
+pub fn advanceReactionEffects(g: *Game, dt: f32, area: *arena.Arena) void {
+    if (g.startled == 0) return;
+    g.fx.update(dt, area);
+    if (g.feel.ground_jolt) |*kick| {
+        kick.began -= dt;
+        if (g.time - kick.began >= kick.duration) g.feel.ground_jolt = null;
+    }
+    g.feel.shake = @max(0, g.feel.shake - shake_decay * dt);
+}
+
+pub fn groundImpact(g: *Game, tremor: foe_ai.Tremor) void {
+    const near = (1 - calc.ramp(distXZ(tremor.at, g.pos), 0, quake_reach)) * tremor.strength;
+    if (near <= 0) return;
+    const current = if (g.feel.ground_jolt) |kick| kick.strength * (1 - calc.ramp(g.time - kick.began, 0, kick.duration)) else 0;
+    if (near >= current) g.feel.ground_jolt = .{ .began = g.time, .strength = near, .duration = tremor.duration };
+    jolt(g, .{ .shake = 0.26 * near, .low = 0.62 * near, .high = 0.14 * near });
+}
+
+pub fn cameraKick(g: *const Game) ?rl.Vector2 {
+    const kick = g.feel.ground_jolt orelse return null;
+    const age = g.time - kick.began;
+    if (age >= kick.duration) return null;
+    const weight = kick.strength * calc.window(age, 0, 0.026, 0.045, kick.duration);
+    return .init(0.043 * weight * @sin(age * 64), 0.095 * weight * @sin(age * 77));
+}
+
+pub fn jolt(g: *Game, j: Jolt) void {
+    g.feel.shake = @max(g.feel.shake, j.shake);
+    g.feel.motor_low = @max(g.feel.motor_low, j.low);
+    g.feel.motor_high = @max(g.feel.motor_high, j.high);
+}
+
+pub fn impact(g: *Game, feedback: Feedback) void {
+    const kick: Jolt = switch (feedback) {
+        .hit => .{ .shake = 0.28, .low = 0.31, .high = 0.46 },
+        .heavy_hit => .{ .shake = 0.56, .low = 0.70, .high = 0.42 },
+        .block => .{ .shake = 0.33, .low = 0.37, .high = 0.65 },
+        .parry => .{ .shake = 0.67, .low = 0.70, .high = 1.0 },
+        .hurt => .{ .shake = 0.60, .low = 0.76, .high = 0.40 },
+        .break_guard => guard_break_jolt,
+        .none => return,
+    };
+    if (feedback.priority() >= g.feel.feedback.priority() or g.feel.feedback_time == 0) {
+        g.feel.feedback = feedback;
+        g.feel.feedback_time = feedback_hold;
+    }
+    jolt(g, kick);
+}

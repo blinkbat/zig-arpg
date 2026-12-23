@@ -1,0 +1,421 @@
+const std = @import("std");
+const rl = @import("raylib");
+const game = @import("game.zig");
+const progression = @import("progression.zig");
+const game_attack = @import("game_attack.zig");
+const game_bodies = @import("game_bodies.zig");
+const game_foes = @import("game_foes.zig");
+const game_harm = @import("game_harm.zig");
+const game_projectiles = @import("game_projectiles.zig");
+const game_rest = @import("game_rest.zig");
+const hero_action = @import("hero_action.zig");
+const world_file = @import("world.zig");
+const arena = @import("arena.zig");
+const calc = @import("calc.zig");
+const sim_time = @import("sim_time.zig");
+const loot_model = @import("loot.zig");
+const crystalline_bud = @import("crystalline_bud.zig");
+const hero_motion = @import("hero_motion.zig");
+const mimic = @import("mimic.zig");
+const script = @import("script.zig");
+
+const Game = game.Game;
+const Action = hero_action.Action;
+const Charge = hero_action.Charge;
+const Flask = hero_action.Flask;
+const Input = hero_action.Input;
+const Jolt = game_harm.Jolt;
+const Loot = world_file.Loot;
+const Step = Game.Step;
+const Tips = game.Tips;
+const V = rl.Vector3;
+const countDown = sim_time.countDown;
+const cracked_fragment_value = loot_model.cracked_fragment_value;
+const death_hold = game.death_hold;
+const distXZ = calc.distXZ;
+const faceToward = calc.faceToward;
+const fall_time = game.fall_time;
+const offset = calc.offsetXZ;
+pub const refused_kick = Jolt{ .high = 0.08 };
+const sprint_rest: f32 = 0.55;
+const stamina_flash_time = game.stamina_flash_time;
+const tick = sim_time.tick;
+const v = V.init;
+pub const windrunner_cost_scale = hero_action.percentFactor(Capstone.windrunner_discount_percent, true);
+const zero = game.zero;
+const Capstone = progression.Capstone;
+
+pub fn flaskCharges(g: *const Game, kind: Flask) u8 {
+    return switch (kind) {
+        .life => g.traveler.life_flasks,
+        .mana => g.traveler.mana_flasks,
+    };
+}
+
+pub fn beginDrink(g: *Game) bool {
+    const flask = g.traveler.selected_flask;
+    if (flaskCharges(g, flask) == 0) return false;
+    if (switch (flask) {
+        .life => g.traveler.hp >= g.traveler.stats.maxHp(),
+        .mana => g.traveler.mana >= g.traveler.stats.maxMana(),
+    }) return false;
+    game_attack.beginAction(g, .drink, .empty, false, null);
+    g.drinking = flask;
+    return true;
+}
+
+pub fn finishDrink(g: *Game, flask: Flask) void {
+    switch (flask) {
+        .life => {
+            g.traveler.life_flasks -= 1;
+            g.traveler.hp = @min(g.traveler.stats.maxHp(), g.traveler.hp +| hero_action.flask_heal);
+            if (g.traveler.hp == g.traveler.stats.maxHp()) game_harm.clearLifeRecovery(g);
+        },
+        .mana => {
+            const max = g.traveler.stats.maxMana();
+            g.traveler.mana_flasks -= 1;
+            g.traveler.mana = @min(max, g.traveler.mana + max * hero_action.flask_mana_fraction);
+        },
+    }
+    healBurst(g);
+    game_harm.jolt(g, .{ .high = 0.15 });
+}
+
+pub fn healBurst(g: *Game) void {
+    g.fx.burst(.heal, g.pos, zero, 14, 0.65);
+}
+
+pub fn interruptAction(g: *Game) void {
+    g.endAction();
+    g.current.chain = 0;
+    halt(g);
+}
+
+pub fn halt(g: *Game) void {
+    g.velocity = zero;
+    g.guard = false;
+    g.queue.clear();
+}
+
+pub fn think(g: *Game, comptime thought: *const script.Line) void {
+    g.holdForScript();
+    g.script.openStandalone(thought);
+}
+
+pub fn warnStamina(g: *Game) void {
+    refuse(g, &g.feel.stamina_flash, .{ .low = 0.17, .high = 0.19 });
+}
+
+pub fn refuse(g: *Game, flash: *f32, kick: Jolt) void {
+    flash.* = stamina_flash_time;
+    game_harm.jolt(g, kick);
+}
+
+pub fn acquire(g: *Game, loot: Loot) void {
+    for (Loot.items) |item| {
+        const count = loot.count(item);
+        if (count == 0) continue;
+        const fragments_before = g.traveler.fragments;
+        const gained = switch (item) {
+            .cracked_fragment => fragments: {
+                g.traveler.fragments +|= @as(u16, count) * cracked_fragment_value;
+                break :fragments if (g.traveler.fragments > fragments_before) count else 0;
+            },
+            .arrows => arrows: {
+                const before = g.traveler.arrows;
+                g.traveler.arrows +|= count;
+                break :arrows g.traveler.arrows - before;
+            },
+            inline else => |gear| gain: {
+                const equipment = comptime gear.equipment().?;
+                g.traveler.gear_access = g.traveler.gear_access.unlock(equipment);
+                if (@hasField(Tips, @tagName(gear)) and !g.traveler.loot_notices.seen.contains(gear)) {
+                    @field(g.traveler.tips, @tagName(gear)) = .{ .active = true };
+                }
+                break :gain count;
+            },
+        };
+        if (gained != 0) g.traveler.loot_notices.gain(item, gained, g.traveler.fragments - fragments_before);
+    }
+}
+
+pub fn collectChestLoot(g: *Game, i: usize) void {
+    const c = &g.chests.slice()[i];
+    if (c.opened == null or c.collected != null) return;
+    c.collected = g.time;
+    acquire(g, c.at.loot);
+}
+
+pub fn interact(g: *Game, area: *arena.Arena, map: ?*const world_file.World) void {
+    switch (g.reachable(area) orelse return) {
+        .crystalline_bud => {
+            const bud = g.traveler.bud.?;
+            g.traveler.fragments +|= bud.fragments;
+            g.fading_bud = crystalline_bud.Fade.start(bud, g.time, true);
+            g.traveler.bud = null;
+        },
+        .item => |i| {
+            const pickup = &g.items.slice()[i];
+            pickup.collected = g.time;
+            acquire(g, pickup.loot);
+        },
+        .chest => |i| {
+            g.chests.slice()[i].opened = g.time;
+            if (map) |w| g.script.chestOpened(w, i, .{ .hero = g, .area = area });
+        },
+        .chest_item => |i| collectChestLoot(g, i),
+        .mimic => |i| g.foes[i].windUpMove(mimic.Move, .reveal),
+        .crystal => |i| game_rest.sit(g, i, area),
+        .cave => |i| g.cave_request = i,
+        .inspect_vines => think(g, &script.vines_thought),
+        .gate => |i| area.openGate(i),
+        .fog_door => |pass| {
+            g.crossing = .{ .gate = pass.gate, .from = g.pos, .to = pass.to };
+            g.face = calc.dirXZ(g.pos, pass.to);
+            halt(g);
+        },
+        .ladder => |climb| {
+            g.climb = climb;
+            halt(g);
+            const ladder = area.groundMap().ladders.constSlice()[climb.ladder];
+            g.face = v(ladder.dx, 0, ladder.dz);
+        },
+        .inspect_gate => think(g, &script.gate_thought),
+        .drop_ladder => |i| {
+            const ladder = area.groundMap().ladders.constSlice()[i];
+            g.velocity = zero;
+            g.face = v(-ladder.dx, 0, -ladder.dz);
+            area.dropLadder(i);
+        },
+        .bridge => |i| {
+            const gear = g.attackGear();
+            const kind = (gear.item.attack() orelse return think(g, &script.bridge_thought)).kind;
+            g.queue.clear();
+            g.velocity = zero;
+            g.face = faceToward(g.pos, area.bridges()[i].root, g.face);
+            if (kind == .melee) game_attack.beginAction(g, .heavy, gear.item, gear.left, null) else game_attack.beginAction(g, .heavy, .sword, false, null);
+            g.current.bridge_chop = i;
+        },
+    }
+}
+
+// False ends the tick.
+pub fn advanceUpright(g: *Game, input: Input, step: *Step, area: *arena.Arena) bool {
+    if (g.state == .dead) {
+        game_projectiles.advanceProjectiles(g, step.before, area, false);
+        g.death_age = @min(fall_time + death_hold, g.death_age + tick);
+        return false;
+    }
+    if (g.resting != null) {
+        game_projectiles.advanceProjectiles(g, step.before, area, false);
+        game_rest.advanceRest(g, input, area);
+        return false;
+    }
+    if (g.traveler.tips.damage.delay_ticks) |delay| {
+        g.traveler.tips.damage.delay_ticks = delay -| 1;
+        if (delay <= 1 and g.current.action != .stagger) {
+            g.traveler.tips.damage.delay_ticks = null;
+            g.traveler.tips.damage.seen = true;
+            g.traveler.tips.damage.active = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn struggle(g: *Game, input: Input) Input {
+    if (!g.hazards.rooted()) return input;
+    g.velocity = zero;
+    if (input.requestedAction() != .idle or input.guard_pressed or input.interact or input.drink_flask) {
+        g.hazards.struggle();
+        game_harm.jolt(g, .{ .shake = 0.05, .low = 0.2, .high = 0.3 });
+    }
+    return .{
+        .aim = input.facingDirection(),
+        .guard = input.guard,
+        .heavy_held = input.heavy_held,
+        .toggle_lock = input.toggle_lock,
+        .switch_part = input.switch_part,
+        .cycle_target = input.cycle_target,
+        .flick_target = input.flick_target,
+        .cycle_flask = input.cycle_flask,
+    };
+}
+
+pub fn advanceInteraction(g: *Game, input: Input, area: *arena.Arena, map: ?*const world_file.World) bool {
+    if (input.interact and g.climb == null) {
+        interact(g, area, map);
+        if (g.climb != null or g.crossing != null) return false;
+    }
+    return g.resting == null and g.cave_request == null and !g.script.engaged();
+}
+
+pub const Intent = struct { request: Action, aim: V, locked_aim: ?V };
+
+pub fn readIntent(g: *Game, input: Input, step: *Step, area: *arena.Arena) Intent {
+    if (input.cycle_flask) g.traveler.selected_flask = calc.cycle(Flask, g.traveler.selected_flask, true);
+    game_foes.shedSpores(g);
+    countDown(&g.traveler.rest);
+    const released_queue = ageQueue(g, input);
+    countDown(&g.current.chain);
+    g.refreshTarget(area);
+    if (g.target) |i| step.lock = .{ .index = i, .hero = g.pos, .foe = g.foes[i].pos };
+    if (input.toggle_lock) {
+        g.setTarget(if (g.target == null) g.sight().nearestTarget(area) else null);
+    } else if (g.target) |i| {
+        if (input.switch_part and g.foes[i].lantern_motion != null) g.target_tail = !g.target_tail;
+        if (input.cycle_target != 0) {
+            g.setTarget(g.sight().switchTarget(i, input.cycle_target > 0, area));
+        } else if (input.flick_target) |direction| {
+            g.setTarget(g.sight().flickTarget(i, direction, area));
+        }
+    }
+    const locked_aim = g.lockedFacing(g.face);
+    if ((input.swap_weapon or input.swap_left) and g.canSwapEquipment()) {
+        var loadout = g.traveler.loadout;
+        if (input.swap_weapon) loadout.cycle(.right);
+        if (input.swap_left) loadout.cycle(.left);
+        if (!std.meta.eql(loadout, g.traveler.loadout)) g.editLoadout(loadout);
+    }
+    return .{ .request = queueRequest(g, input, locked_aim, released_queue), .aim = locked_aim orelse input.facingDirection(), .locked_aim = locked_aim };
+}
+
+pub fn ageQueue(g: *Game, input: Input) ?Charge.Source {
+    countDown(&g.queue.time);
+    if (g.queue.time == 0 and g.queue.action != .idle) g.queue.clear();
+    if (g.queue.charge) |*charge| if (charge.phase == .drawing and charge.released(input)) {
+        charge.phase = .committed;
+        if (charge.releaseAim(input)) |aim| g.queue.direction = calc.directionOrFacing(aim, g.queue.direction);
+        return charge.source;
+    };
+    return null;
+}
+
+pub fn queueRequest(g: *Game, input: Input, locked_aim: ?V, released_queue: ?Charge.Source) Action {
+    var request = input.requestedAction();
+    var charge_source: ?Charge.Source = if (request == .heavy) .heavy else null;
+    var gear = g.attackGear();
+    if (request == .parry) {
+        if (g.traveler.loadout.leftHeavy()) |weapon_item| {
+            gear = .{ .item = weapon_item, .left = true };
+            request = .heavy;
+        } else if (!g.canGuard()) {
+            request = .idle;
+        }
+    }
+    if (request == .idle) if (g.offHandAttack(input)) |off_hand| {
+        gear = off_hand;
+        request = .swing;
+        charge_source = .off_hand;
+    };
+    if (request == .swing or request == .heavy) {
+        const attack = gear.item.attack() orelse return .idle;
+        request = Action.forAttack(attack, request == .heavy);
+    }
+    if (request == .idle or (request == .parry and g.climb != null)) return request;
+    g.queue.action = request;
+    g.queue.charge = if (request == .charged_shot or request == .cast)
+        (if (charge_source) |source| .{ .source = source } else null)
+    else
+        null;
+    g.queue.weapon = gear.item;
+    g.queue.left = gear.left;
+    g.queue.warned = false;
+    g.queue.time = if (request == .swing and g.current.action == .swing) g.current.timer + hero_action.queue_window else hero_action.queue_window;
+    var free_direction = if (input.combat_press) |press| press.direction else input.combatDirection();
+    if (g.queue.charge) |*charge| {
+        const current_owns_release = if (g.current.charge) |current| current.source == charge.source and current.phase != .committed else false;
+        const release_aim = if (current_owns_release or released_queue == charge.source) null else charge.releaseAim(input);
+        if (!charge.held(input) or (charge.source == .off_hand and release_aim != null)) {
+            charge.phase = .committed;
+            if (release_aim) |aim| free_direction = calc.directionOrFacing(aim, free_direction);
+        }
+    }
+    const directional_roll = if (input.combat_press) |press| press.moving_roll else input.movingRoll();
+    g.queue.direction = if (directional_roll) free_direction else locked_aim orelse free_direction;
+    return request;
+}
+
+pub fn braceForSprint(g: *Game, input: Input) void {
+    g.guard = g.canGuard() and g.climb == null and g.current.action == .idle and input.guardActive();
+    if (g.traveler.stamina <= 0) g.traveler.sprint_exhausted = true;
+    if (g.traveler.stamina >= hero_action.sprint_recovery) g.traveler.sprint_exhausted = false;
+    const denied_run = g.current.action == .idle and input.run and !g.guard and g.traveler.sprint_exhausted and input.moving();
+    if (denied_run and !g.sprint_denied) {
+        g.traveler.rest = 0;
+        warnStamina(g);
+    }
+    g.sprint_denied = denied_run;
+}
+
+pub fn actOn(g: *Game, input: Input, intent: Intent, step: *Step, area: *arena.Arena) Input {
+    var action_input = input;
+    if (g.climb) |*c| {
+        if (input.move.z != 0) {
+            c.up = input.move.z < 0;
+            if (area.climbStep(c, &g.pos, &g.face, tick)) g.climb = null;
+        }
+        return action_input;
+    }
+    if (g.current.action != .idle and g.current.action != .drink) return action_input;
+    g.face = calc.directionOrFacing(intent.aim, g.face);
+    refuseUnpaidQueue(g);
+    if (g.queue.action != .idle and g.traveler.stamina >= game_attack.cost(g, g.queue.action, g.queue.weapon)) {
+        const attack_direction = if (g.queue.action == .roll) g.queue.direction else intent.locked_aim orelse g.queue.direction;
+        g.face = calc.directionOrFacing(attack_direction, g.face);
+        game_attack.startWith(g, g.queue.action, g.queue.weapon, g.queue.left, g.queue.charge);
+        action_input.heavy_release_aim = null;
+        action_input.guard_release_aim = null;
+        g.queue.clear();
+    } else if (g.current.action == .idle and !(input.drink_flask and beginDrink(g))) {
+        walk(g, input, step, area);
+    }
+    return action_input;
+}
+
+pub fn refuseUnpaidQueue(g: *Game) void {
+    if (g.queue.action.shot() != null and g.traveler.arrows == 0) {
+        refuse(g, &g.feel.dry_bow, refused_kick);
+        g.queue.clear();
+    }
+    const bolts_full = g.traveler.memorized == .firebolt and g.firebolts.len == g.firebolts.capacity();
+    if (g.queue.action == .cast and (g.traveler.memorized == null or g.traveler.mana < game_attack.castManaCost(g, game_attack.castsCharged(g.queue.charge)) or bolts_full)) {
+        refuse(g, &g.feel.mana_flash, refused_kick);
+        g.queue.clear();
+    }
+    if (g.queue.action != .idle and g.traveler.stamina < game_attack.cost(g, g.queue.action, g.queue.weapon) and !g.queue.warned) {
+        g.traveler.rest = 0;
+        warnStamina(g);
+        g.queue.warned = true;
+    }
+}
+
+pub fn walk(g: *Game, input: Input, step: *Step, area: *arena.Arena) void {
+    const movement = g.traveler.stats.factor(.move_speed);
+    const velocity = input.moveVelocity(g.guard, !g.traveler.sprint_exhausted).scale(movement);
+    const next = game_bodies.moveHero(g, g.pos, offset(g.pos, velocity, tick), area);
+    if (input.run and !g.guard and !g.traveler.sprint_exhausted) {
+        const distance = distXZ(g.pos, next);
+        if (distance > arena.touch_eps) {
+            const per_distance = (hero_action.run_cost / hero_motion.sprint_speed) * g.traveler.stats.factor(.sprint_cost) / movement;
+            const windrunner = g.traveler.passives.hasCapstone(.windrunner);
+            const cost_scale: f32 = if (windrunner) windrunner_cost_scale else 1;
+            g.traveler.stamina = @max(0, g.traveler.stamina - distance * per_distance * cost_scale);
+            step.sprinted = true;
+            g.traveler.rest = if (windrunner) 0 else sprint_rest;
+        }
+    }
+    g.pos = next;
+    step.walking = input.moving();
+}
+
+pub fn recover(g: *Game, request: Action, sprinted: bool) void {
+    if (g.traveler.rest == 0 and !sprinted) {
+        const slowed = g.guard and !g.traveler.passives.hasCapstone(.bastion);
+        g.traveler.stamina = @min(g.traveler.stats.maxStamina(), g.traveler.stamina + g.traveler.stats.staminaRegen(slowed) * tick);
+    }
+    if ((g.current.action != .cast and request != .cast) or g.traveler.passives.hasCapstone(.wellspring)) {
+        g.traveler.mana = @min(g.traveler.stats.maxMana(), g.traveler.mana + g.traveler.stats.manaRegen() * tick);
+    }
+    game_harm.regenerateLife(g);
+}

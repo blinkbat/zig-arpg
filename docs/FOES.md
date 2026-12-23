@@ -76,7 +76,7 @@ The imp approaches in broad steps, turning its shoulders against its stride. Its
 
 At medium range the imp draws the flame to its mouth, sweeps both arms back and breathes fire in a fixed direction. Standing in the stream costs health and builds burning. When the imp stops blowing, the last flames drift away harmlessly. At long range it draws the orb outside its shoulder, drives the elbow forward and rolls the claw over the orb on release. The fireball scatters sparks on each bounce and sputters out on impact or at the end of its flight. An unblocked hit deals damage and builds burning.
 
-[`fire_imp.advance`](../src/fire_imp.zig) moves the imp and checks contact against the posed claw, flame and breath stream. Breath contact builds burning even on ticks with zero whole damage. [`Game.impAttack`](../src/game.zig) applies hits, burning and fireball launches before ending the windup so a parry can interrupt the combo. Release sparks require a free projectile slot.
+[`fire_imp.advance`](../src/fire_imp.zig) moves the imp and checks contact against the posed claw, flame and breath stream. Breath contact builds burning even on ticks with zero whole damage. [`game_foes.impAttack`](../src/game_foes.zig) applies hits, burning and fireball launches before ending the windup so a parry can interrupt the combo. Release sparks require a free projectile slot.
 
 ### Skeleton Warrior
 
