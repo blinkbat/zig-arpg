@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
 const rl = @import("raylib");
 const arena_props = @import("arena_props.zig");
 const calc = @import("calc.zig");
@@ -6,6 +9,7 @@ const nav = @import("arena_navigation.zig");
 pub const visibility = @import("arena_sight.zig");
 pub const masonry = @import("masonry.zig");
 pub const terrain = @import("terrain.zig");
+const map_settings = @import("map_settings.zig");
 const world = @import("world.zig");
 const script = @import("script.zig");
 const buckets = @import("arena_buckets.zig");
@@ -149,7 +153,7 @@ pub const PlacementCap = enum {
     locations,
     fireflies,
 
-    pub fn of(kind: world.Kind) ?PlacementCap {
+    pub fn of(kind: map_placement.Kind) ?PlacementCap {
         return switch (kind) {
             inline else => |k| comptime switch (k.group()) {
                 .ruin => .ruins,
@@ -217,13 +221,13 @@ pub const PlacementCensus = struct {
         return c;
     }
 
-    pub fn add(c: *PlacementCensus, kind: world.Kind) void {
+    pub fn add(c: *PlacementCensus, kind: map_placement.Kind) void {
         const cap = PlacementCap.of(kind) orelse return;
         c.counts.getPtr(cap).* += 1;
         if (foeKind(kind)) |foe| c.bodies += foe.slotsNeeded();
     }
 
-    pub fn full(c: *const PlacementCensus, kind: world.Kind) bool {
+    pub fn full(c: *const PlacementCensus, kind: map_placement.Kind) bool {
         const cap = PlacementCap.of(kind) orelse return false;
         const bodies = if (foeKind(kind)) |foe| c.bodies + foe.slotsNeeded() else 0;
         return c.counts.get(cap) + 1 > cap.limit() or bodies > foes.slots;
@@ -236,7 +240,7 @@ pub const Tree = wood.Tree;
 pub const FoeKind = foes.Kind;
 
 pub fn testArena() !*Arena {
-    var fixture = try world.loadBundled(world.fixture_map);
+    var fixture = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer fixture.deinit();
     const scene = try Arena.create();
     errdefer scene.destroy();
@@ -374,11 +378,11 @@ pub const Arena = struct {
         return self.loaded_layout.underground;
     }
 
-    pub fn setSkybox(self: *Arena, sky: world.Skybox) void {
+    pub fn setSkybox(self: *Arena, sky: map_settings.Skybox) void {
         self.loaded_layout.skybox = sky;
     }
 
-    pub fn skybox(self: *const Arena) world.Skybox {
+    pub fn skybox(self: *const Arena) map_settings.Skybox {
         return self.loaded_layout.skybox;
     }
 
@@ -768,7 +772,7 @@ pub const Arena = struct {
         return self.loaded_layout.crystals.constSlice();
     }
 
-    pub fn birds(self: *const Arena) []const world.Placement {
+    pub fn birds(self: *const Arena) []const map_placement.Placement {
         return self.loaded_layout.birds.constSlice();
     }
 
@@ -776,7 +780,7 @@ pub const Arena = struct {
         return self.loaded_layout.fireflies.constSlice();
     }
 
-    pub fn weatherAt(self: *const Arena, pos: V, night: bool) world.LocalWeather {
+    pub fn weatherAt(self: *const Arena, pos: V, night: bool) map_placement.LocalWeather {
         if (self.underground()) return .map;
         const zones = self.loaded_layout.weather_zones.constSlice();
         var i = zones.len;
@@ -793,11 +797,11 @@ pub const Arena = struct {
         return self.loaded_layout.location_lights.constSlice();
     }
 
-    pub fn rats(self: *const Arena) []const world.Placement {
+    pub fn rats(self: *const Arena) []const map_placement.Placement {
         return self.loaded_layout.rats.constSlice();
     }
 
-    pub fn schools(self: *const Arena) []const world.Placement {
+    pub fn schools(self: *const Arena) []const map_placement.Placement {
         return self.loaded_layout.schools.constSlice();
     }
 
@@ -847,11 +851,11 @@ pub const Arena = struct {
         self.loaded_layout.cuts = saved.*;
     }
 
-    pub fn syncCuts(self: *Arena, placements: []const world.Placement) !void {
+    pub fn syncCuts(self: *Arena, placements: []const map_placement.Placement) !void {
         try self.loaded_layout.cuts.sync(placements);
     }
 
-    pub fn fitGhost(self: *Arena, placements: []const world.Placement, ghost: world.Placement) void {
+    pub fn fitGhost(self: *Arena, placements: []const map_placement.Placement, ghost: map_placement.Placement) void {
         const current = &self.loaded_layout.cuts;
         if (current.worn(&.{ghost})) return;
         var next = current.*;
@@ -1068,7 +1072,7 @@ pub const Arena = struct {
         next.showers = w.climate == .showers;
         next.underground = w.climate == .cave;
         next.skybox = w.skybox;
-        const DropTrigger = struct { name: []const u8, placement: ?*const world.Placement, scripted: bool };
+        const DropTrigger = struct { name: []const u8, placement: ?*const map_placement.Placement, scripted: bool };
         var drop_triggers: std.BoundedArray(DropTrigger, max_props) = .{};
         if (cuts_state == .sync) try next.cuts.sync(w.placements.items);
         for (w.placements.items) |*record| {
@@ -1109,7 +1113,7 @@ pub const Arena = struct {
                     } else {
                         const name = record.location_name.constSlice();
                         const trigger = for (drop_triggers.constSlice()) |cached| {
-                            if (world.sameLabel(name, cached.name)) break cached;
+                            if (map_names.sameLabel(name, cached.name)) break cached;
                         } else resolve: {
                             const placement = w.namedLocation(name);
                             const resolved = DropTrigger{ .name = name, .placement = placement, .scripted = placement != null and script.controlsBoulders(w, name) };

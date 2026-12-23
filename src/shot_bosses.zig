@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const wardrobe = @import("wardrobe.zig");
 const arena = @import("arena.zig");
@@ -70,7 +72,7 @@ pub fn captureTwinnedToad(renderer: *lighting.Renderer, looks: Looks, area: *are
             const z = 22 * calc.scatter(k + 245) - 13;
             if (@abs(x) < 5.1 and z > -3.25 and z < 7.6) continue;
             if (shot.pose == .jump and (z < -3.25 and @abs(x - 0.32 * z) < 4.6 or (x < 9 and z < 7.8))) continue;
-            const kind: world.Kind = if (z < -6 and k % 5 == 0) .tree else if (k % 9 == 0) .bush else if (k % 12 == 0) .rock else if (k % 4 == 0) .flowers else .grass;
+            const kind: placement.Kind = if (z < -6 and k % 5 == 0) .tree else if (k % 9 == 0) .bush else if (k % 12 == 0) .rock else if (k % 4 == 0) .flowers else .grass;
             _ = try map.add(.{ .kind = kind, .x = x, .z = z, .seed = k + 16, .scale = 0.76 + 0.42 * calc.scatter(k + 872) });
         }
         var g = try sceneOn(renderer, &map, area, true);
@@ -178,7 +180,7 @@ pub fn holdBeat(foe: *sim.Foe, beat: f32) void {
 }
 
 pub fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena, comptime prefix: []const u8) !void {
-    var map = try world.loadBundled(world.toad_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.toad_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -256,7 +258,7 @@ pub fn captureToadAttacks(renderer: *lighting.Renderer, looks: Looks, area: *are
 pub fn captureBosses(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena, sheets: bool) !void {
     defer reloadFixture(renderer, area);
     for ([_]bool{ false, true }) |mother| {
-        var map = try world.loadBundled(if (mother) world.lantern_fixture else world.toad_fixture);
+        var map = try map_bundle.loadBundled(if (mother) map_bundle.lantern_fixture else map_bundle.toad_fixture);
         defer map.deinit();
         var g = try sceneOn(renderer, &map, area, true);
         defer g.deinit();
@@ -309,7 +311,7 @@ pub fn captureBosses(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, 
 }
 
 pub fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.lantern_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.lantern_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -353,7 +355,7 @@ pub fn captureLarvae(renderer: *lighting.Renderer, looks: Looks, area: *arena.Ar
 }
 
 pub fn captureMotherLantern(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.lantern_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.lantern_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -524,7 +526,7 @@ pub const LanternSheet = struct {
 };
 
 test "Lantern sheet keeps blindness at night and reveals the noon study" {
-    var map = try world.loadBundled(world.lantern_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.lantern_fixture);
     defer map.deinit();
     const area = try @import("game_fixture.zig").loadedArena(&map);
     defer area.destroy();
@@ -666,7 +668,7 @@ pub fn captureLanternRest(renderer: *lighting.Renderer, g: *sim.Game, looks: Loo
 }
 
 pub fn captureLanternFight(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.lantern_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.lantern_fixture);
     defer map.deinit();
     map.climate = .clear;
     var g = try sceneOn(renderer, &map, area, false);
@@ -737,7 +739,7 @@ pub fn captureLanternBlood(renderer: *lighting.Renderer, font: rl.Font, g: *sim.
 }
 
 pub fn captureToadWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.intro_map);
+    var map = try map_bundle.loadBundled(map_bundle.intro_map);
     defer map.deinit();
     const toad = map.placements.items[editor.firstOfKind(map.placements.items, .great_twinned_toad) orelse return error.MissingToad];
     try renderer.loadMap(&map, area);

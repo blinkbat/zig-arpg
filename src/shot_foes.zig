@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
 const rl = @import("raylib");
 const wardrobe = @import("wardrobe.zig");
 const ailments = @import("ailments.zig");
@@ -48,7 +49,7 @@ pub fn captureFireImp(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
 }
 
 pub fn captureCorruptor(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.corruptor_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.corruptor_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -311,7 +312,7 @@ pub fn captureGolemDash(renderer: *lighting.Renderer, looks: Looks, area: *arena
 }
 
 pub fn captureCentipede(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    var yard = try world.loadBundled(world.centipede_fixture);
+    var yard = try map_bundle.loadBundled(map_bundle.centipede_fixture);
     defer yard.deinit();
     try renderer.loadMap(&yard, area);
     defer reloadFixture(renderer, area);

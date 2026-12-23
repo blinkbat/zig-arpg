@@ -35,6 +35,7 @@ pub const marks = paper.Marks{ .bar = 2.16 * size, .lock = 1.22 * size };
 pub const shield_hp = 30;
 pub const shove = 12.5;
 const block_time = 0.19;
+const idle_cycle = 6;
 pub const break_time = 0.62;
 const stuck_until = 0.46;
 pub const chase_speed: f32 = 4.15;
@@ -81,7 +82,7 @@ fn brace(t: f32) f32 {
 fn guardOf(f: *const Foe, clock: f32) f32 {
     if (f.shield_hp == 0 or f.climb != null or f.hp == 0) return 0;
     return switch (f.state) {
-        .idle => brace(@mod(f.idleClock(clock), 6)) * f.idleBlend(),
+        .idle => brace(@mod(f.idleClock(clock), idle_cycle)) * f.idleBlend(),
         .chase => 1,
         .windup => switch (Move.of(f)) {
             .push => 1,
@@ -251,7 +252,7 @@ pub const Pose = struct {
     }
 
     pub fn idle(p: *Pose, clock: f32) void {
-        const t = @mod(clock, 6);
+        const t = @mod(clock, idle_cycle);
         p.brace_weight = brace(t);
         p.guard = if (p.shielded) p.brace_weight else 0;
         p.settle = @sin(t * std.math.tau / 3);

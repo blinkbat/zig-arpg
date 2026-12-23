@@ -1,5 +1,5 @@
 const std = @import("std");
-const world = @import("world.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const terrain = @import("terrain.zig");
 
 pub const cell: f32 = 4;
@@ -160,8 +160,8 @@ test "a near query finds every rectangle that overlaps it, built or not" {
     const random = prng.random();
     var rects: [64]Rect = undefined;
     for (&rects) |*r| {
-        const x = (random.float(f32) * 2 - 1) * world.max_floor * 0.6;
-        const z = (random.float(f32) * 2 - 1) * world.max_floor * 0.6;
+        const x = (random.float(f32) * 2 - 1) * terrain_grid.max_floor * 0.6;
+        const z = (random.float(f32) * 2 - 1) * terrain_grid.max_floor * 0.6;
         const h = random.float(f32) * 6;
         r.* = .{ .x0 = x - h, .z0 = z - h, .x1 = x + h, .z1 = z + h };
     }
@@ -175,8 +175,8 @@ test "a near query finds every rectangle that overlaps it, built or not" {
     grid.build(&rects, Same.of);
     try std.testing.expect(grid.built);
     for (0..500) |_| {
-        const x = (random.float(f32) * 2 - 1) * world.max_floor * 0.6;
-        const z = (random.float(f32) * 2 - 1) * world.max_floor * 0.6;
+        const x = (random.float(f32) * 2 - 1) * terrain_grid.max_floor * 0.6;
+        const z = (random.float(f32) * 2 - 1) * terrain_grid.max_floor * 0.6;
         const w = random.float(f32) * 20;
         const pad = random.float(f32);
         const found = grid.near(x, z, x + w, z + w, pad, rects.len);

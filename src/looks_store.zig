@@ -1,6 +1,6 @@
 const std = @import("std");
+const world_store = @import("world_store.zig");
 const wardrobe = @import("wardrobe.zig");
-const world = @import("world.zig");
 const Looks = wardrobe.Looks;
 const Pattern = wardrobe.Pattern;
 const material = wardrobe.material;
@@ -8,10 +8,10 @@ const normalizeRanges = wardrobe.normalizeRanges;
 
 const file_name = "looks.json";
 const max_looks_bytes = 256 * 1024;
-const allocator = world.gpa;
+const allocator = std.heap.page_allocator;
 
 fn saveTo(looks: Looks, dir: std.fs.Dir) !void {
-    try world.writeJsonAtomic(dir, file_name, looks, max_looks_bytes, .replace);
+    try world_store.writeJsonAtomic(dir, file_name, looks, max_looks_bytes, .replace);
 }
 
 fn readFrom(dir: std.fs.Dir) !Looks {
@@ -137,13 +137,13 @@ pub const Store = struct {
 
     pub fn load(s: *Store) !Looks {
         return s.read() catch |err| {
-            s.unreadable = world.unreadableOnDisk(file_name, err);
+            s.unreadable = world_store.unreadableOnDisk(file_name, err);
             return bundledLooks();
         };
     }
 
     fn dir(s: *const Store, create: bool) !std.fs.Dir {
-        return world.storeDir(s.root, asset_dir, create);
+        return world_store.storeDir(s.root, asset_dir, create);
     }
 
     fn read(s: *const Store) !Looks {

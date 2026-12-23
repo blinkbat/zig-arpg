@@ -129,9 +129,9 @@ pub fn wanderStep(f: *Foe, area: *arena.Arena) ?V {
     const dir = faceToward(f.pos, goal, f.face);
     f.face = turnToward(f.face, dir, Wander.turn_rate * tick);
     if (dot(f.face, dir) < 0.98) return null;
-    const drive = if (t.hops) f.hopDrive() else 1;
+    const drive = if (t.gait == .hop) f.hopDrive() else 1;
     const step = @min(left, t.speed * Wander.speed_scale * drive * tick);
-    const next = if (t.sac)
+    const next = if (t.gait == .float)
         glide(f.pos, dir, step, @max(f.pos.y, area.groundMap().top(f.pos.x, f.pos.z)), area)
     else
         area.moveAlong(f.pos, dir, step);
@@ -185,7 +185,7 @@ pub fn acquireTarget(f: *Foe, hero: V, distance: f32, outside: bool, asleep: boo
         const range = f.tune().aggro;
         const spotted = distance < if (asleep) range * asleep_range_scale else range;
         const sees_hero = spotted and
-            (if (f.tune().sac) clearTorso(f.pos, hero, area) else area.sight().sightCoverage(f.pos, hero) > 0);
+            (if (f.tune().gait == .float) clearTorso(f.pos, hero, area) else area.sight().sightCoverage(f.pos, hero) > 0);
         if (sees_hero and f.state != .chase) {
             f.wander.goal = null;
             f.state = .chase;
@@ -202,15 +202,15 @@ pub fn pursuitGoal(f: *Foe, hero: V) ?V {
     const goal = if (returning) f.home else hero;
     if (returning) {
         countDown(&f.return_left);
-        const arrived = distXZ(f.pos, goal) < 0.6 and (f.tune().sac or sameLevel(f.pos, goal));
-        const hopper = f.tune().hop_strides;
+        const arrived = distXZ(f.pos, goal) < 0.6 and (f.tune().gait == .float or sameLevel(f.pos, goal));
+        const hopper = f.tune().gait == .bound;
         if (arrived and hopper and f.stride > 0 and f.return_left > 0) return goal;
         if (arrived or f.return_left == 0) {
             if (hopper) {
                 f.stride = 0;
                 f.hop_height = 0;
             }
-            if (!arrived) f.home = if (f.tune().sac) v(f.pos.x, f.home.y, f.pos.z) else f.pos;
+            if (!arrived) f.home = if (f.tune().gait == .float) v(f.pos.x, f.home.y, f.pos.z) else f.pos;
             f.restartPursuit(.idle);
             return null;
         }
@@ -254,7 +254,7 @@ pub const Hop = struct {
 pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena, random: std.Random, effects: *fx.Effects, clock: f32) void {
     const t = f.tune();
     const facing = faceToward(f.pos, goal, f.face);
-    if (t.turn_rate == null) f.face = facing;
+    if (t.steer == .instant) f.face = facing;
     const level = f.state != .returning and sameLevel(f.pos, hero);
     const lunge = if (t.dash) |dash| level and f.dash_cooldown == 0 and distance >= dash.min_range and distance <= dash.max_range else false;
     if (lunge and clearTorso(f.pos, hero, area)) {
@@ -263,15 +263,15 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
         f.timer = dash.tell;
         f.dash_cooldown = dash.cooldown;
         if (dash.finish == .follow_up) f.blow = dash.finish.follow_up;
-    } else if (if (level and !lunge and (!t.squares_up or dot(f.face, facing) > 0.96)) chooseBlow(f, hero, distance, area, random) else null) |i| {
-        if (t.squares_up) f.face = turnToward(f.face, facing, t.turn_rate.? * tick);
+    } else if (if (level and !lunge and (t.steer != .square_up or dot(f.face, facing) > 0.96)) chooseBlow(f, hero, distance, area, random) else null) |i| {
+        if (t.steer == .square_up) f.face = turnToward(f.face, facing, t.steer.square_up * tick);
         f.windUp(i);
         if (f.attack().zone == .spine) aimSpine(f, hero, clock);
     } else {
         const target = area.pursuitTarget(f.pos, goal, t.ladders, &f.pursuit);
         const heading = faceToward(f.pos, target, f.face);
-        f.face = if (t.turn_rate) |rate| turnToward(f.face, heading, rate * tick) else heading;
-        const pace = if (t.turn_rate != null) calc.ease(dot(f.face, heading), 0.50, 0.98) else if (t.hops) f.hopDrive() else 1;
+        f.face = if (t.steer.rate()) |rate| turnToward(f.face, heading, rate * tick) else heading;
+        const pace = if (t.steer.rate() != null) calc.ease(dot(f.face, heading), 0.50, 0.98) else if (t.gait == .hop) f.hopDrive() else 1;
         const before = f.pos;
         f.pos = area.moveAlong(f.pos, heading, @min(t.speed * pace * tick, distXZ(f.pos, target)));
         const traveled = distXZ(before, f.pos);
@@ -281,7 +281,7 @@ pub fn groundChase(f: *Foe, goal: V, hero: V, distance: f32, area: *arena.Arena,
             f.drip_distance = calc.between(effects.random(), 0.78, 1.43);
         }
         if (t.ladders and f.fall == 0) f.climb = area.ladderStart(f.pos, f.face);
-        f.stride += t.cadence * (if (t.stride_by_travel) traveled / t.speed else tick);
+        f.stride += t.cadence * (if (t.gait == .pace) traveled / t.speed else tick);
     }
 }
 

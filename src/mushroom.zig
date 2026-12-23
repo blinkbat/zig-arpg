@@ -1,13 +1,16 @@
 const std = @import("std");
+const map_placement = @import("placement.zig");
 const rl = @import("raylib");
-const Kind = @import("world.zig").Kind;
+const Kind = map_placement.Kind;
 const gen = @import("generation.zig");
 const wardrobe = @import("wardrobe.zig");
 const Part = wardrobe.Part;
-const tint = @import("paper.zig").tint;
+const paper = @import("paper.zig");
+const tint = paper.tint;
 const scenery = @import("scenery.zig");
 const stand = scenery.stand;
-const between = @import("calc.zig").between;
+const calc = @import("calc.zig");
+const between = calc.between;
 const V = rl.Vector3;
 const v = V.init;
 const tau = std.math.tau;
@@ -106,7 +109,7 @@ pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
         .mushroom_cluster => {
             const spec = Cap{ .stalk = 0.63, .radius = 0.28, .dome = 0.19, .stem = 0.047, .sweep = 0.09, .shoulder = 0.57, .color = 0xb39463 };
             for ([_]f32{ 1.0, 0.75, 0.60, 0.37, 0.47 }, 0..) |size, i| {
-                const angle = yaw + @as(f32, @floatFromInt(i)) * 2.4 + between(r, -0.3, 0.3);
+                const angle = calc.goldenTurn(yaw, i) + between(r, -0.3, 0.3);
                 const d = if (i == 0) 0 else between(r, 0.24, cluster_spread);
                 var shape = spec;
                 shape.color = if (i % 3 == 0) 0x9e7749 else spec.color;
@@ -130,7 +133,7 @@ pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
                 .tall => 1.30,
             };
             for ([_]f32{ 0.19, 0.15, 0.10, 0.13, 0.075, 0.086 }, 0..) |size, i| {
-                const angle = yaw + @as(f32, @floatFromInt(i)) * 2.4 + between(r, -0.3, 0.3);
+                const angle = calc.goldenTurn(yaw, i) + between(r, -0.3, 0.3);
                 const root = around(angle, if (i == 0) 0 else between(r, 0.22, puffball_spread) * spacing);
                 const radius = size * between(r, 0.88, 1.12) * scale;
                 stand(sink, root);
@@ -152,7 +155,7 @@ pub fn build(kind: Kind, seed: u64, recipes: gen.Recipes, sink: anytype) void {
 }
 
 fn around(angle: f32, distance: f32) V {
-    return v(@cos(angle) * distance, 0, @sin(angle) * distance);
+    return paper.circlePoint(v(0, 0, 0), distance, angle);
 }
 
 fn stalked(sink: anytype, r: std.Random, parts: Parts, style: gen.Mushroom, root: V, yaw: f32, spec: Cap, scale: f32) void {

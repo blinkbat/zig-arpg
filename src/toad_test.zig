@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
 const expect = std.testing.expect;
 const calc = @import("calc.zig");
 const arena = @import("arena.zig");
@@ -17,7 +18,7 @@ const Yard = struct {
     g: game.Game,
 
     fn open(y: *Yard) !void {
-        y.map = try world.loadBundled(world.toad_fixture);
+        y.map = try map_bundle.loadBundled(map_bundle.toad_fixture);
         y.area = try fixture.loadedArena(&y.map);
         y.g = game.Game.fresh(y.area);
         y.g.traveler.tips.dodge.seen = true;
@@ -71,7 +72,7 @@ test "Toad ignores passers-by until struck, then lashes, jumps and returns to ca
     const g = &y.g;
     const f = &g.foes[0];
     try expect(f.kind == .great_twinned_toad and f.toad_build.seed == 42);
-    try expect(f.tune().boss and !f.tune().anchored);
+    try expect(f.tune().boss and f.tune().gait != .anchored);
     fixture.advance(g, 100, .{}, y.area);
     try expect(f.state == .idle);
     g.landWeaponHit(0, hero.light_strike.hit, 2, f.ownBody(), g.face, .hit, y.area);
@@ -747,7 +748,7 @@ test "Toad chases in short springing bounds and starts the attack from planted f
 
 test "Toad sits above both shallows without lifting his collision or shortening his leap" {
     const terrain = arena.terrain;
-    var map = try world.loadBundled(world.toad_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.toad_fixture);
     defer map.deinit();
     var cells = terrain.Window.around(0, 0, 3, 3).cells();
     while (cells.next()) |c| {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_format = @import("map_format.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const game_attack = @import("game_attack.zig");
@@ -379,7 +380,7 @@ test "fire imp orb flares and breaks into embers even when it reaches its range 
 }
 
 test "fire imp breath and fireball stop at cover" {
-    var yard = try world_file.parse("version: 1\nname: Fire lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=2\n");
+    var yard = try map_format.parse("version: 1\nname: Fire lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=2\n");
     defer yard.deinit();
     const area = try arena.Arena.loaded(&yard);
     defer area.destroy();
@@ -682,7 +683,7 @@ test "a big slime can become four quarters inside the reserved slots" {
     var hits: usize = 0;
     while (hits < 40) : (hits += 1) {
         for (&g.foes, 0..) |*f, index| {
-            if (f.hp == 0 or !f.tune().hops or f.kind.split() == null) continue;
+            if (f.hp == 0 or f.tune().gait != .hop or f.kind.split() == null) continue;
             if (distXZ(f.pos, area.spawns()[big].pos) > 4) continue;
             f.stun = 0;
             const damage = g.traveler.stats.weaponDamage(.bow, quick_shot.weight.damage);

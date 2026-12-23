@@ -1,4 +1,6 @@
+const World = @import("world.zig").World;
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const art = @import("art.zig");
@@ -735,8 +737,7 @@ fn drawBonds(h: *const hazards.Hazards, hero: V, clock: f32, ink: Ink) void {
 }
 
 test "Lantern hazard marks stay on the tapered deck and off the trench floor" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try @import("game_fixture.zig").loadedArena(&map);
     defer area.destroy();
@@ -762,8 +763,7 @@ test "Lantern hazard marks stay on the tapered deck and off the trench floor" {
 }
 
 test "Lantern marks stay on a sagging bridge as the planks flex" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.plank_bridges_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.plank_bridges_fixture);
     defer map.deinit();
     const area = try @import("game_fixture.zig").loadedArena(&map);
     defer area.destroy();
@@ -830,7 +830,7 @@ test "a tug moves the holding lines smoothly even late in the fight" {
     }
 }
 
-fn pairedLanterns(map: *@import("world.zig").World) !void {
+fn pairedLanterns(map: *World) !void {
     for ([_]u8{ 24, 180 }, 0..) |red, i| {
         _ = try map.add(.{ .kind = .mother_lantern, .x = if (i == 0) -5 else 5, .z = -7 });
         const bulbs = map.placements.items[i].tailoring.at(.lantern_bulbs);
@@ -883,7 +883,7 @@ test "acid pool shows the ground through its pulsing center and keeps a stronger
 }
 
 test "each lantern's spit and fading puddle keep her own bulb color" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     try pairedLanterns(&map);
     const area = try @import("game_fixture.zig").loadedArena(&map);
@@ -917,7 +917,7 @@ test "each lantern's spit and fading puddle keep her own bulb color" {
 }
 
 test "silk, fading bonds and parked rock cracks keep the casting lantern's bulb color" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     try pairedLanterns(&map);
     _ = try map.add(.{ .kind = .boulder, .x = -5, .z = -2, .brittle = 2 });

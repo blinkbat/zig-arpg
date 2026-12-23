@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_items = @import("map_items.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const bow = @import("bow.zig");
 const fx = @import("fx.zig");
@@ -141,8 +144,8 @@ pub const Pack = std.BoundedArray(Rat, pack_capacity);
 pub const School = @import("fish.zig").School;
 pub const school_capacity = arena.PlacementCap.schools.drawn();
 pub const Schools = std.BoundedArray(School, school_capacity);
-pub const Item = world_file.Item;
-pub const Loot = world_file.Loot;
+pub const Item = map_items.Item;
+pub const Loot = map_items.Loot;
 
 pub const crystal_capacity = arena.PlacementCap.crystals.drawn();
 
@@ -156,7 +159,7 @@ pub const FoeTrail = struct {
     const capacity = blk: {
         var longest: f32 = 0;
         for (std.enums.values(FoeKind)) |kind| {
-            if (tuning(kind).anchored) continue;
+            if (tuning(kind).gait == .anchored) continue;
             for (tuning(kind).blows, 0..) |blow, i| {
                 if (foe_model.swipeFamily(kind, @intCast(i)) != null) longest = @max(longest, blow.tell);
             }
@@ -337,7 +340,7 @@ pub const Game = struct {
     script: script.Runtime = .{},
     resting: ?rest_model.Rest = null,
     respawn: ?Respawn = null,
-    map_name: ?world_file.Name = null,
+    map_name: ?map_names.Name = null,
     fading_bud: ?crystalline_bud.Fade = null,
     drop_luck: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     birds: Flock = .{},
@@ -724,7 +727,7 @@ pub const Game = struct {
 
     const Wildlife = enum { birds, rats, schools };
 
-    fn placeWildlife(g: *Game, comptime kind: Wildlife, p: world_file.Placement, area: *const arena.Arena) void {
+    fn placeWildlife(g: *Game, comptime kind: Wildlife, p: placement.Placement, area: *const arena.Arena) void {
         switch (kind) {
             .birds => g.birds.appendAssumeCapacity(Bird.spawn(p, area.cuts().fitting(p))),
             .rats => g.rats.appendAssumeCapacity(Rat.spawn(p, area.cuts().fitting(p))),

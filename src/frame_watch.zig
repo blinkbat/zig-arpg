@@ -1,9 +1,9 @@
 const std = @import("std");
+const world_store = @import("world_store.zig");
 const rl = @import("raylib");
 const render_target = @import("render_target.zig");
 const driver = @import("driver.zig");
 const sim_time = @import("sim_time.zig");
-const world = @import("world.zig");
 
 pub const Stage = enum { update, sim, reveal, prep, shadows, world, water, figures, fires, foes, sky, film, overlay, present };
 pub const Event = enum { route_cells, foes, faded, foe_meshes, sun_cache, lamp, rebake, resized, unfocused, editor };
@@ -403,7 +403,7 @@ var failure_reported = std.atomic.Value(bool).init(false);
 
 pub fn start(root: ?std.fs.Dir, map_name: []const u8) !void {
     const shots = @import("capture.zig").dir;
-    var dir = try world.storeDir(root, shots, true);
+    var dir = try world_store.storeDir(root, shots, true);
     defer dir.close();
     const secs: u64 = @intCast(std.time.timestamp());
     var name_buf: [64]u8 = undefined;

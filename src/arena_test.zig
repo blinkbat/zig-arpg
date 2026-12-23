@@ -1,4 +1,8 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const arena_layout = @import("arena_layout.zig");
@@ -72,8 +76,8 @@ test "a reset layout holds only its defaults" {
 test "location boulders fall once and close movement and strikes at touchdown" {
     var map = world.World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0, .location_name = world.boundedName("Collapse") });
+    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = map_names.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0, .location_name = map_names.boundedName("Collapse") });
     const area = try Arena.create();
     defer area.destroy();
     try area.loadPlayable(&map, null);
@@ -102,7 +106,7 @@ test "location boulders fall once and close movement and strikes at touchdown" {
 test "solid boulder landings rebuild waypoints only when pursuit needs a detour" {
     var map = world.World{};
     defer map.deinit();
-    const name = world.boundedName("collapse");
+    const name = map_names.boundedName("collapse");
     const group = try map.add(.{ .kind = .location, .x = 0, .z = 4, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
     _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .location_name = name });
     _ = try map.add(.{ .kind = .boulder, .x = 3, .z = 0, .lift = -1, .scale = 0.2, .location_name = name });
@@ -135,9 +139,9 @@ test "solid boulder landings rebuild waypoints only when pursuit needs a detour"
 test "restoring boulder falls seats the start against landed collision" {
     var map = world.World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0, .lift = -1, .scale = 0.2, .location_name = world.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = map_names.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .location_name = map_names.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0, .lift = -1, .scale = 0.2, .location_name = map_names.boundedName("collapse") });
     const area = try Arena.create();
     defer area.destroy();
     try area.loadPlayable(&map, null);
@@ -154,10 +158,10 @@ test "restoring boulder falls seats the start against landed collision" {
 }
 
 test "only an enabled collapse rule overrides a boulder's location trigger" {
-    const scripting = @import("script.zig");
+    const scripting = @import("map_script.zig");
     var map = world.World{};
     defer map.deinit();
-    const name = world.boundedName("collapse");
+    const name = map_names.boundedName("collapse");
     _ = try map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = name });
     _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0, .location_name = name });
     _ = try map.script.addTrigger();
@@ -219,8 +223,8 @@ test "a strike across a wall torch shaft finds it outside the flame's bucket" {
 }
 
 test "bucketed collision answers match a full scan on flat and rough maps" {
-    for ([_][]const u8{ world.fixture_map, world.cliffs_fixture }) |name| {
-        var map = try world.loadBundled(name);
+    for ([_][]const u8{ map_bundle.fixture_map, map_bundle.cliffs_fixture }) |name| {
+        var map = try map_bundle.loadBundled(name);
         defer map.deinit();
         const edge = buckets.cell;
         const z = -buckets.cell;
@@ -296,7 +300,7 @@ test "descending strikes stop at a flat floor as they do on a level patch of rou
 }
 
 test "plank bridge rails block side entry while both ends stay open" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 9
         \\at: wood_bridge 0 0 0 w=8 d=2
     );
@@ -322,7 +326,7 @@ test "plank bridge rails block side entry while both ends stay open" {
 }
 
 test "plank bridge rails, strikes and returning footsteps respect the upper and lower routes" {
-    var map = try world.loadBundled(world.plank_bridges_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.plank_bridges_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -344,7 +348,7 @@ test "plank bridge rails, strikes and returning footsteps respect the upper and 
 }
 
 test "standing and landed bridges obstruct strikes and flight through the trunk" {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -431,7 +435,7 @@ test "an overhead wall leaves the low bank open to movement and sight" {
 }
 
 test "a prop beyond a clear dry bank does not steer a step back onto the bridge" {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     _ = try map.add(.{ .kind = .chest, .x = 4.2, .z = -1.75 });
     const scene = try Arena.create();
@@ -448,7 +452,7 @@ test "a prop beyond a clear dry bank does not steer a step back onto the bridge"
 }
 
 test "a bridge allows a shore slide off the end and a drop into a dry trench" {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     for ([_]f32{ 2.75, 3.25, 3.75, 4.25 }) |x| {
         const cell = terrain.cellAt(x, -1.75).?;
@@ -476,7 +480,7 @@ test "a bridge allows a shore slide off the end and a drop into a dry trench" {
 }
 
 test "a landed bridge clears a chest below the deck but still meets one on the deck" {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -500,7 +504,7 @@ test "a landed bridge clears a chest below the deck but still meets one on the d
 }
 
 test "landed bridges ignore fire fixtures below the deck" {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -508,7 +512,7 @@ test "landed bridges ignore fire fixtures below the deck" {
     const span = scene.bridges()[1];
     const middle = span.deck(0, 0.5);
     const id = try map.add(.{ .kind = .brazier, .x = middle.x, .z = middle.z });
-    for ([_]world.Kind{ .brazier, .standing_torch }) |kind| {
+    for ([_]map_placement.Kind{ .brazier, .standing_torch }) |kind| {
         map.get(id).?.kind = kind;
         for ([_]bool{ false, true }) |raised| {
             terrain.paint(&map, middle.x - terrain.cell, middle.x + terrain.cell, middle.z - terrain.cell, middle.z + terrain.cell, if (raised) 0 else -1);
@@ -560,7 +564,7 @@ test "the higher path under an arch meets stone while the lower opening stays cl
 }
 
 test "observers at two eye heights keep both sight sections between calls" {
-    var map = try world.loadBundled(world.cliffs_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.cliffs_fixture);
     defer map.deinit();
     const scene = try Arena.create();
     defer scene.destroy();
@@ -629,9 +633,9 @@ test "a landed boulder closes a ladder and a climber returns to its clear end" {
     const fixture = @import("game_fixture.zig");
     const z = fixture.cliff_ladder.z;
     _ = try fixture.ladderCliff(&map, false);
-    _ = try map.add(.{ .kind = .location, .x = -3, .z = 0, .shape = .{ .w = 1, .d = 1 }, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = terrain.Ladder.top_standoff, .z = z, .scale = 0.5, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = -terrain.Ladder.foot_standoff, .z = z, .scale = 0.5, .location_name = world.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .location, .x = -3, .z = 0, .shape = .{ .w = 1, .d = 1 }, .location_name = map_names.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = terrain.Ladder.top_standoff, .z = z, .scale = 0.5, .location_name = map_names.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = -terrain.Ladder.foot_standoff, .z = z, .scale = 0.5, .location_name = map_names.boundedName("collapse") });
     const area = try Arena.create();
     defer area.destroy();
     try area.load(&map);
@@ -701,7 +705,7 @@ test "a raised ladder drops from its top, then carries climbers and routes and s
 
 test "a prop at a cliff foot blocks the low side and leaves the rim above it open" {
     const low = terrain.levelRise(-1);
-    for ([_]world.Kind{ .crate, .brazier }) |kind| {
+    for ([_]map_placement.Kind{ .crate, .brazier }) |kind| {
         var map = world.World{ .floor_w = 16, .floor_d = 16 };
         defer map.deinit();
         terrain.paint(&map, -8, 8, -8, 0, -1);
@@ -843,7 +847,7 @@ test "landing searches keep the first tied cell and fall back beyond the local w
 test "a playtest can start on a raised step but cannot start in the pond" {
     const scene = try testArena();
     defer scene.destroy();
-    var w = try world.loadBundled(world.terrain_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer w.deinit();
     try scene.load(&w);
     try std.testing.expect(scene.groundMap().wet(0, -7));
@@ -862,7 +866,7 @@ test "a playtest can start on a raised step but cannot start in the pond" {
 test "the title validates and seats the hero before gameplay prepares routes" {
     const scene = try Arena.create();
     defer scene.destroy();
-    var map = try world.loadBundled(world.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     _ = try map.add(.{ .kind = .pib, .x = 4, .z = 4 });
     map.start = .{ .x = 0, .z = -7 };
@@ -928,8 +932,8 @@ test "walking collision includes a lowered arch crown and excludes a buried wall
     defer scene.destroy();
     var w = world.World{};
     defer w.deinit();
-    _ = try w.add(.{ .kind = .arch, .x = 0, .z = 0, .lift = -world.max_lift, .shape = .{ .w = 1.7, .d = 0.46, .top = 3.1 } });
-    _ = try w.add(.{ .kind = .wall, .x = 5, .z = 0, .lift = -world.max_lift, .shape = .{ .w = 1.7, .d = 0.46, .top = 0.8 } });
+    _ = try w.add(.{ .kind = .arch, .x = 0, .z = 0, .lift = -map_placement.max_lift, .shape = .{ .w = 1.7, .d = 0.46, .top = 3.1 } });
+    _ = try w.add(.{ .kind = .wall, .x = 5, .z = 0, .lift = -map_placement.max_lift, .shape = .{ .w = 1.7, .d = 0.46, .top = 0.8 } });
     try scene.load(&w);
     try std.testing.expect(!scene.clearWalk(v(0, 0, -1.5), v(0, 0, 1.5)));
     try std.testing.expect(!scene.clearStrike(v(0, 1.65, -1.5), v(0, 1.65, 1.5)));
@@ -942,7 +946,7 @@ test "a sunk wall still blocks the low bank it extends over" {
     var w = world.World{};
     defer w.deinit();
     terrain.paint(&w, 0, terrain.cell, 0, terrain.cell, 1);
-    _ = try w.add(.{ .kind = .wall, .x = 0.25, .z = 0.25, .lift = -world.max_lift, .shape = .{ .w = 2, .d = 0.45, .top = 0.8 } });
+    _ = try w.add(.{ .kind = .wall, .x = 0.25, .z = 0.25, .lift = -map_placement.max_lift, .shape = .{ .w = 2, .d = 0.45, .top = 0.8 } });
     terrain.paint(&w, -4, -3, -1, 1, 1);
     _ = try w.add(.{ .kind = .arch, .x = -5, .z = 0, .shape = .{ .w = 1.7, .d = 0.46, .top = 3.1 } });
     try scene.loadEditor(&w);
@@ -954,7 +958,7 @@ test "a sunk wall still blocks the low bank it extends over" {
 test "a fully buried trunk leaves the start and pursuit path clear" {
     var map = world.World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .bush, .x = 0, .z = 0, .lift = -world.max_lift, .scale = world.min_scale });
+    _ = try map.add(.{ .kind = .bush, .x = 0, .z = 0, .lift = -map_placement.max_lift, .scale = map_placement.min_scale });
     const area = try Arena.create();
     defer area.destroy();
     try area.loadPlayableWithRecipes(&map, null, .{ .tree = .{ .trunk_height = .tall } });
@@ -1021,7 +1025,7 @@ test "a solid prop buried in raised ground leaves the path open" {
     var map = world.World{};
     defer map.deinit();
     terrain.paint(&map, -4, 4, -4, 4, 1);
-    const id = try map.add(.{ .kind = .rock, .x = 0, .z = 0, .yaw = 30, .scale = 0.8, .lift = -world.max_lift });
+    const id = try map.add(.{ .kind = .rock, .x = 0, .z = 0, .yaw = 30, .scale = 0.8, .lift = -map_placement.max_lift });
     const scene = try Arena.create();
     defer scene.destroy();
     try scene.load(&map);
@@ -1041,7 +1045,7 @@ test "a solid prop buried in raised ground leaves the path open" {
 test "a leaned shipwreck blocks movement through its lower bow and leaves room beneath the stem" {
     var map = world.World{};
     defer map.deinit();
-    const p = world.Placement{ .kind = .shipwreck, .x = 3, .z = 2, .yaw = 300, .scale = 1.42, .lean = 28.5, .lean_dir = 28, .lift = -0.18 };
+    const p = map_placement.Placement{ .kind = .shipwreck, .x = 3, .z = 2, .yaw = 300, .scale = 1.42, .lean = 28.5, .lean_dir = 28, .lift = -0.18 };
     _ = try map.add(p);
     const scene = try Arena.create();
     defer scene.destroy();
@@ -1143,7 +1147,7 @@ test "trunk profiles keep the applied recipes across a reload" {
     scene.applyTrunks(edited);
     defer scene.applyTrunks(.{});
     const before = scene.trunk_profiles[0];
-    var w = try world.loadBundled(world.fixture_map);
+    var w = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer w.deinit();
     try scene.load(&w);
     try std.testing.expect(scene.clearStrike(v(-100, 1, -100), v(-99, 1, -100)));
@@ -1157,7 +1161,7 @@ test "a failed map preparation keeps the live layout and trunk recipes" {
     const before = scene.version();
     const recipes = scene.trunk_recipes;
     const changed = Recipes{ .tree = .{ .trunk = .windswept, .seed_variation = 471 } };
-    var w = try world.loadBundled(world.fixture_map);
+    var w = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer w.deinit();
     const Preparation = struct {
         fn fail(_: void, _: *const wardrobe.Cuts, _: *const terrain.Ground) error{PreparationFailed}!void {
@@ -1175,7 +1179,7 @@ test "a failed map preparation keeps the live layout and trunk recipes" {
 test "a blocker below the eye hides nothing past it, while one rising above the eye still does" {
     const scene = try testArena();
     defer scene.destroy();
-    var w = try world.loadBundled(world.cliffs_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.cliffs_fixture);
     defer w.deinit();
     try scene.load(&w);
     scene.applyTrunks(.{});
@@ -1319,7 +1323,7 @@ test "independent arenas publish only successful loads" {
     defer play.destroy();
     const editor = try Arena.create();
     defer editor.destroy();
-    var wet = try world.loadBundled(world.terrain_fixture);
+    var wet = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer wet.deinit();
     try editor.loadEditor(&wet);
     try std.testing.expectEqual(play.version(), editor.version());

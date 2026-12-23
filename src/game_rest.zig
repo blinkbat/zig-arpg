@@ -216,7 +216,7 @@ pub fn rise(g: *Game, area: *arena.Arena) void {
     resetEncounterObstacles(area);
     const initial = Respawn.start(area);
     const spot = (if (g.respawn) |saved| saved.clear(area) else null) orelse
-        initial.clear(area) orelse Respawn{ .pos = area.nearestGround(initial.pos) orelse return, .face = initial.face };
+        initial.clear(area) orelse Respawn{ .pos = area.nearestGround(initial.pos) orelse initial.pos, .face = initial.face };
     const loadout = g.configuredLoadout();
     resetFields(g, persists_death);
     resetFields(&g.traveler, traveler_persists_death);

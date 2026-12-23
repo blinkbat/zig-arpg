@@ -19,6 +19,7 @@ const roll_axis: f32 = 0.22;
 const head_lay: f32 = 0.46;
 pub const snap_hit_progress: f32 = 0.34;
 pub const charge_launch_progress: f32 = 0.45;
+const rear_peak: f32 = 0.52;
 pub const spacing: f32 = 0.39;
 pub const joint_count = 9;
 pub const middle = joint_count / 2;
@@ -311,7 +312,7 @@ pub const Pose = struct {
                 .windup => |t| if (p.charging)
                     -0.19 * chargeDip(t)
                 else
-                    0.26 * calc.ease(t, 0.05, 0.52) - 0.45 * p.closure(t),
+                    0.26 * calc.ease(t, 0.05, rear_peak) - 0.45 * p.closure(t),
                 .recover => |t| if (p.charging) 0 else -0.19 * (1 - calc.ease(t, 0, 0.66)),
             };
             head.pitch += tilt * p.strikeLeft();
@@ -356,7 +357,7 @@ pub const Pose = struct {
             .idle => rest,
             .windup => |t| windup: {
                 const width: f32 = if (p.charging) 0.72 else 1;
-                const open_at = if (p.charging) charge_launch_progress else 0.52;
+                const open_at = if (p.charging) charge_launch_progress else rear_peak;
                 break :windup std.math.lerp(rest, width, calc.ease(t, 0.03, open_at)) * (1 - p.closure(t));
             },
             .recover => |t| rest * calc.ease(t, 0.16, 1),
@@ -370,7 +371,7 @@ pub const Pose = struct {
             .windup => |t| if (p.charging)
                 -0.08 * chargeDip(t)
             else
-                0.13 * calc.ease(t, 0.03, 0.52) - 0.12 * p.closure(t),
+                0.13 * calc.ease(t, 0.03, rear_peak) - 0.12 * p.closure(t),
             .recover => |t| if (p.charging) 0 else 0.01 * (1 - calc.ease(t, 0, 0.7)),
         };
         return std.math.lerp(raise - 0.07 * p.scrunch(), -0.14, p.collapse());

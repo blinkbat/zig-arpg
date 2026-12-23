@@ -1,11 +1,12 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_placement = @import("placement.zig");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const masonry = @import("masonry.zig");
 const paper = @import("paper.zig");
 const terrain = @import("terrain.zig");
 const wardrobe = @import("wardrobe.zig");
-const world = @import("world.zig");
 const V = rl.Vector3;
 const v = V.init;
 
@@ -78,7 +79,7 @@ const perimeter = perimeter: {
 };
 
 pub const Span = struct {
-    id: u32 = world.unplaced_id,
+    id: u32 = map_placement.unplaced_id,
     root: V,
     tip: V,
     turn: masonry.Turn,
@@ -92,13 +93,13 @@ pub const Span = struct {
     fall: ?f32 = null,
     rebound: f32 = 0,
 
-    pub fn of(p: world.Placement, ground: *const terrain.Ground, fitting: wardrobe.Fitting) Span {
+    pub fn of(p: map_placement.Placement, ground: *const terrain.Ground, fitting: wardrobe.Fitting) Span {
         var span = layout(p, ground, fitting);
         span.usable = span.crosses(ground);
         return span;
     }
 
-    pub fn layout(p: world.Placement, ground: *const terrain.Ground, fitting: wardrobe.Fitting) Span {
+    pub fn layout(p: map_placement.Placement, ground: *const terrain.Ground, fitting: wardrobe.Fitting) Span {
         const yaw = masonry.Turn.of(p.yaw);
         const turn: masonry.Turn = if (p.fell_from_far) .{ .c = -yaw.c, .s = -yaw.s } else yaw;
         const half = turn.apply(0, p.shape.w / 2);
@@ -119,7 +120,7 @@ pub const Span = struct {
             .fitting = fitting,
         };
         if (p.kind.has(.ricketiness)) {
-            span.planks = .{ .rope = p.kind == .rope_bridge, .wear = @as(f32, @floatFromInt(p.ricketiness)) / 100 };
+            span.planks = .{ .rope = p.kind == .rope_bridge, .wear = map_placement.percent(p.ricketiness) };
             span.fitBanks(ground);
         }
         return span;
@@ -505,10 +506,10 @@ pub const Pose = struct {
 test "plank bridge picking, sway and headroom follow the deck across both pitches" {
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
-    var map = try world.loadBundled(world.plank_bridges_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.plank_bridges_fixture);
     defer map.deinit();
     ground.buildSurface(&map);
-    for ([_]f32{ 90, 270, 96 }) |yaw| for ([_]world.Kind{ .rope_bridge, .wood_bridge }) |kind| {
+    for ([_]f32{ 90, 270, 96 }) |yaw| for ([_]map_placement.Kind{ .rope_bridge, .wood_bridge }) |kind| {
         var placement = map.placements.items[1];
         placement.kind = kind;
         placement.yaw = yaw;
@@ -542,10 +543,10 @@ test "plank bridge picking, sway and headroom follow the deck across both pitche
 test "plank bridges stay above a full pond and refuse submerged or steep landings" {
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     ground.buildSurface(&map);
-    for ([_]world.Kind{ .rope_bridge, .wood_bridge }) |kind| {
+    for ([_]map_placement.Kind{ .rope_bridge, .wood_bridge }) |kind| {
         var placement = map.placements.items[0];
         placement.kind = kind;
         placement.ricketiness = 100;
@@ -567,12 +568,11 @@ test "plank bridges stay above a full pond and refuse submerged or steep landing
 test "plank bridge meshes scale by adding boards and carry shadow fades at either size limit" {
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
-    const map = world.World{};
-    ground.buildSurface(&map);
-    for ([_]world.Kind{ .wood_bridge, .rope_bridge }) |kind| {
+    ground.buildSurface(&.{});
+    for ([_]map_placement.Kind{ .wood_bridge, .rope_bridge }) |kind| {
         var count: usize = 0;
         for ([_]f32{ 2, 48 }, [_]f32{ 0.85, 6 }) |length, width| {
-            const placement = world.Placement{ .kind = kind, .x = 0, .z = 0, .shape = .{ .w = length, .d = width } };
+            const placement = map_placement.Placement{ .kind = kind, .x = 0, .z = 0, .shape = .{ .w = length, .d = width } };
             var s = Span.of(placement, ground, .{});
             const at = s.deck(0, 0.5);
             s.footfall(at);
@@ -677,10 +677,10 @@ test "a landed trunk rebounds from its pivot and settles on its original deck" {
 }
 
 test "bridge textures keep their material and surface coordinates through felling" {
-    for ([_]world.Kind{ .trunk_bridge, .snag_bridge }) |kind| {
+    for ([_]map_placement.Kind{ .trunk_bridge, .snag_bridge }) |kind| {
         const snag = kind == .snag_bridge;
         const outer: wardrobe.Part = if (snag) .wood else .bark;
-        var placement = world.Placement{ .kind = kind, .x = 0, .z = 0 };
+        var placement = map_placement.Placement{ .kind = kind, .x = 0, .z = 0 };
         placement.tailoring.at(outer).set.insert(.red);
         placement.tailoring.at(.heartwood).set.insert(.pattern);
         var cuts = wardrobe.Cuts{};
@@ -730,10 +730,9 @@ test "bridge textures keep their material and surface coordinates through fellin
 test "the felling flag reverses both banks even for a large finite yaw" {
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
-    const map = world.World{};
-    ground.buildSurface(&map);
-    var p = world.Placement{ .kind = .trunk_bridge, .x = 1, .z = 2, .yaw = 1e20, .shape = .{ .w = 3, .d = 1 } };
-    try std.testing.expect(world.accepted(p));
+    ground.buildSurface(&.{});
+    var p = map_placement.Placement{ .kind = .trunk_bridge, .x = 1, .z = 2, .yaw = 1e20, .shape = .{ .w = 3, .d = 1 } };
+    try std.testing.expect(map_placement.accepted(p));
     const first = Span.layout(p, ground, .{});
     p.fell_from_far = true;
     const reversed = Span.layout(p, ground, .{});

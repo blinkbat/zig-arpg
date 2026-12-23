@@ -29,7 +29,7 @@ const cave_model = @import("cave.zig");
 
 pub const Framing = struct { target_y: f32, height: f32, width: f32, pitch: f32 = 0.12 };
 
-const script = @import("script.zig");
+const script = @import("map_script.zig");
 const Portrait = script.Portrait;
 const portrait_size = 256;
 
@@ -132,7 +132,7 @@ const Material = struct {
     fn init() !Material {
         const texture = try hero.loadPaper();
         errdefer rl.unloadTexture(texture);
-        const cloth = try render_target.loadShader(render_target.glsl(paper.anchor_glsl ++ @import("great_twinned_toad.zig").motion_glsl ++ @embedFile("hero.vert")), render_target.glsl(wardrobe.material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
+        const cloth = try render_target.loadShader(render_target.glsl(paper.anchor_glsl ++ @import("great_twinned_toad.zig").motion_glsl ++ @embedFile("hero.vert")), render_target.glsl(@import("lighting_shaders.zig").material_glsl ++ @embedFile("hero.frag")), error.ModelShader);
         errdefer rl.unloadShader(cloth);
         try render_target.bindSamplers(ClothSampler, cloth);
         return .{ .texture = texture, .cloth = cloth, .finishes = try .require(cloth), .uniforms = try render_target.requireLocations(ClothUniform, cloth) };
@@ -379,8 +379,8 @@ pub const Viewer = struct {
         };
         const canvas = rl.Rectangle.init(0, 0, width, height);
         if (close != null) {
-            const top = rl.getColor(@as(u32, style.background_top) << 8 | 255);
-            const bottom = rl.getColor(@as(u32, style.background_bottom) << 8 | 255);
+            const top = @import("wardrobe.zig").hexColor(style.background_top, 255);
+            const bottom = @import("wardrobe.zig").hexColor(style.background_bottom, 255);
             const middle = rl.colorLerp(top, bottom, 0.55);
             rl.clearBackground(bottom);
             rl.drawRectangleGradientEx(canvas, top, bottom, bottom, middle);

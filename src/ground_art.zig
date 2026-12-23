@@ -1,4 +1,7 @@
+const World = @import("world.zig").World;
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -957,8 +960,7 @@ test "reflection runs submit only matching water tiles and keep mixed tiles" {
 }
 
 test "the skirt merges flat edges into trapezoids and keeps raised edge runs separate" {
-    const maps = @import("world.zig");
-    var map = maps.World{ .floor_w = maps.max_floor, .floor_d = maps.max_floor };
+    var map = World{ .floor_w = terrain_grid.max_floor, .floor_d = terrain_grid.max_floor };
     defer map.deinit();
     const g = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(g);
@@ -994,12 +996,11 @@ test "the skirt merges flat edges into trapezoids and keeps raised edge runs sep
 }
 
 test "bounded wall tiles emit the same vertices and draw items as a full floor" {
-    const maps = @import("world.zig");
     const gpa = std.heap.page_allocator;
     const g = try gpa.create(terrain.Ground);
     defer gpa.destroy(g);
-    for ([_][]const u8{ maps.terrain_fixture, maps.cliffs_fixture }) |name| {
-        var map = try maps.loadBundled(name);
+    for ([_][]const u8{ map_bundle.terrain_fixture, map_bundle.cliffs_fixture }) |name| {
+        var map = try map_bundle.loadBundled(name);
         defer map.deinit();
         g.buildEditorSurface(&map);
         var full = std.ArrayListUnmanaged(StoneVertex){};
@@ -1020,7 +1021,7 @@ test "bounded wall tiles emit the same vertices and draw items as a full floor" 
 }
 
 test "ladder wood only rebakes the affected sheet when its texture band changes" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     const foot = try @import("game_fixture.zig").ladderCliff(&map, false);
     const raised = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 2.25, .yaw = 90, .raised = true });
@@ -1051,7 +1052,7 @@ test "ladder wood only rebakes the affected sheet when its texture band changes"
 
 test "a raised ladder bakes into the hanging sheet at its foot and lifts by its hang" {
     const gpa = std.heap.page_allocator;
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     _ = try @import("game_fixture.zig").ladderCliff(&map, false);
     _ = try map.add(.{ .kind = .ladder, .x = -0.25, .z = 2.25, .yaw = 90, .raised = true });
@@ -1084,9 +1085,8 @@ test "a raised ladder bakes into the hanging sheet at its foot and lifts by its 
 }
 
 test "skipping flat cells outside the terrain window preserves top runs" {
-    const maps = @import("world.zig");
     const gpa = std.heap.page_allocator;
-    var map = maps.World{};
+    var map = World{};
     defer map.deinit();
     terrain.paint(&map, -8, 4, -6, 5, 2);
     terrain.paint(&map, 2, 10, -3, 8, -1);
@@ -1109,11 +1109,10 @@ test "skipping flat cells outside the terrain window preserves top runs" {
 }
 
 test "the start-map camera submits only nearby top tiles" {
-    const maps = @import("world.zig");
     const play_camera = @import("play_camera.zig");
     const OrthoProjection = @import("render_target.zig").OrthoProjection;
     const gpa = std.heap.page_allocator;
-    var map = try maps.loadBundled(maps.startingName().?);
+    var map = try map_bundle.loadBundled(map_bundle.startingName().?);
     defer map.deinit();
     const g = try gpa.create(terrain.Ground);
     defer gpa.destroy(g);
@@ -1144,8 +1143,7 @@ test "the start-map camera submits only nearby top tiles" {
 }
 
 test "the fixture pond and its bed meet all four faceted banks" {
-    const maps = @import("world.zig");
-    var w = try maps.loadBundled(maps.terrain_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer w.deinit();
     const g = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(g);
@@ -1173,7 +1171,7 @@ test "the fixture pond and its bed meet all four faceted banks" {
         if (sheet == .tops) try canvas.record(&list, emitTops, .{ g, g.floorWindow() }) else try canvas.record(&list, emitWater, .{ g, g.floorWindow() });
         var area: f32 = 0;
         for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
-            const c = rl.math.vector3Scale(rl.math.vector3Add(rl.math.vector3Add(t[0].p, t[1].p), t[2].p), 1.0 / 3.0);
+            const c = paper.triCenter(t[0].p, t[1].p, t[2].p);
             if (sheet == .water) {
                 try std.testing.expect(g.wet(c.x, c.z));
                 try std.testing.expectApproxEqAbs(g.surfaceY(c.x, c.z), c.y, 0.0001);
@@ -1191,8 +1189,7 @@ test "the fixture pond and its bed meet all four faceted banks" {
 }
 
 test "the island, inlet and narrow channel have a wall precisely between wet and dry ground" {
-    const maps = @import("world.zig");
-    var w = try maps.loadBundled(maps.shore_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.shore_fixture);
     defer w.deinit();
     const g = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(g);
@@ -1206,18 +1203,16 @@ test "the island, inlet and narrow channel have a wall precisely between wet and
         const b = t[1].p;
         const c = t[2].p;
         const normal = rl.math.vector3Normalize(paper.triNormal(a, b, c));
-        const x = (a.x + b.x + c.x) / 3;
-        const z = (a.z + b.z + c.z) / 3;
-        try std.testing.expect(g.wet(x + 0.002 * normal.x, z + 0.002 * normal.z));
-        try std.testing.expect(!g.wet(x - 0.002 * normal.x, z - 0.002 * normal.z));
+        const p = paper.triCenter(a, b, c);
+        try std.testing.expect(g.wet(p.x + 0.002 * normal.x, p.z + 0.002 * normal.z));
+        try std.testing.expect(!g.wet(p.x - 0.002 * normal.x, p.z - 0.002 * normal.z));
         if (@abs(normal.x) > 0.2 and @abs(normal.z) > 0.2) diagonal_faces += 1;
     }
     try std.testing.expect(diagonal_faces > 30);
 }
 
 test "rounded terrace tops and walls cover the change between all three levels" {
-    const maps = @import("world.zig");
-    var w = maps.World{ .floor_w = 8, .floor_d = 8 };
+    var w = World{ .floor_w = 8, .floor_d = 8 };
     defer w.deinit();
     w.terrain.levels[terrain.cellAt(0.25, 0.25).?] = 3;
     w.terrain.levels[terrain.cellAt(0.25, -0.25).?] = 2;
@@ -1231,7 +1226,7 @@ test "rounded terrace tops and walls cover the change between all three levels" 
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
         if (t[0].uv.y != Tag.ground.value()) continue;
         const a, const b, const c = .{ t[0].p, t[1].p, t[2].p };
-        const p = a.add(b).add(c).scale(1.0 / 3.0);
+        const p = paper.triCenter(a, b, c);
         try std.testing.expectApproxEqAbs(arena.floor_y + g.rise(p.x, p.z), p.y, 0.0001);
         area += 0.5 * paper.triNormal(a, b, c).y;
     }
@@ -1242,7 +1237,7 @@ test "rounded terrace tops and walls cover the change between all three levels" 
     var seam_area: f32 = 0;
     for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list.items))) |t| {
         const a, const b, const c = .{ t[0].p, t[1].p, t[2].p };
-        const p = a.add(b).add(c).scale(1.0 / 3.0);
+        const p = paper.triCenter(a, b, c);
         const facing_normal = paper.triNormal(a, b, c);
         const normal = rl.math.vector3Normalize(facing_normal);
         const high = g.rise(p.x - 0.002 * normal.x, p.z - 0.002 * normal.z);
@@ -1255,8 +1250,7 @@ test "rounded terrace tops and walls cover the change between all three levels" 
 }
 
 test "ponds baked tile by tile cover exactly the water one pass over the whole floor emits" {
-    const maps = @import("world.zig");
-    var w = try maps.loadBundled(maps.shore_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.shore_fixture);
     defer w.deinit();
     const g = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(g);
@@ -1274,7 +1268,7 @@ test "ponds baked tile by tile cover exactly the water one pass over the whole f
     var areas: [2]f64 = .{ 0, 0 };
     for ([_][]const StoneVertex{ whole.items, tiled.items }, &areas) |list, *area| {
         for (std.mem.bytesAsSlice([3]StoneVertex, std.mem.sliceAsBytes(list))) |tri3| {
-            const c = rl.math.vector3Scale(rl.math.vector3Add(rl.math.vector3Add(tri3[0].p, tri3[1].p), tri3[2].p), 1.0 / 3.0);
+            const c = paper.triCenter(tri3[0].p, tri3[1].p, tri3[2].p);
             try std.testing.expect(g.wet(c.x, c.z));
             const normal = paper.triNormal(tri3[0].p, tri3[1].p, tri3[2].p);
             try std.testing.expect(normal.y > 0);
@@ -1295,8 +1289,7 @@ test "ponds baked tile by tile cover exactly the water one pass over the whole f
 }
 
 test "walls baked tile by tile are the faces one pass over the whole floor emits" {
-    const maps = @import("world.zig");
-    var w = try maps.loadBundled(maps.terrain_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer w.deinit();
     const g = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(g);
@@ -1326,8 +1319,7 @@ test "walls baked tile by tile are the faces one pass over the whole floor emits
 }
 
 test "a cave door cuts its opening across the cliff wall strips" {
-    const maps = @import("world.zig");
-    var map = try maps.loadBundled(maps.cave_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.cave_fixture);
     defer map.deinit();
     const g = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(g);

@@ -1,4 +1,7 @@
 const std = @import("std");
+const area_map = @import("areas.zig");
+const placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const arena_motion = @import("arena_motion.zig");
@@ -11,7 +14,7 @@ const buckets = @import("arena_buckets.zig");
 const calc = @import("calc.zig");
 const cave = @import("cave.zig");
 const wardrobe = @import("wardrobe.zig");
-const world = @import("world.zig");
+const map_settings = @import("map_settings.zig");
 
 const Block = masonry.Block;
 const Brazier = arena_props.Brazier;
@@ -59,7 +62,7 @@ pub const LocationLight = struct {
     pos: V,
     half_w: f32,
     half_d: f32,
-    path: world.area_map.Path,
+    path: area_map.Path,
     tint: u24,
     strength: f32,
     fade: f32,
@@ -75,22 +78,22 @@ pub const LocationLight = struct {
         const z = (at.z - light.pos.z) / light.half_d;
         const box = @max(@abs(x), @abs(z));
         if (box >= 1) return 0;
-        const edge = if (light.path.len == 0) box else 1 - world.area_map.Polygon.interiorDepth(light.path.constSlice(), .{ x, z });
+        const edge = if (light.path.len == 0) box else 1 - area_map.Polygon.interiorDepth(light.path.constSlice(), .{ x, z });
         const radius = std.math.lerp(edge, @max(edge, @sqrt(x * x + z * z)), light.roundness);
         return weight * (1 - calc.ease(radius, 1 - light.fade, 1));
     }
 
-    pub fn of(p: world.Placement) ?LocationLight {
+    pub fn of(p: placement.Placement) ?LocationLight {
         if (p.light == 0) return null;
         return .{
             .pos = v(p.x, p.lift, p.z),
             .half_w = p.shape.w / 2,
             .half_d = p.shape.d / 2,
             .path = p.path,
-            .tint = world.light_tints[p.light_tint].rgb,
-            .strength = @as(f32, @floatFromInt(p.light)) / 100,
-            .fade = @as(f32, @floatFromInt(@max(1, p.light_fade))) / 100,
-            .roundness = @as(f32, @floatFromInt(p.light_round)) / 100,
+            .tint = placement.light_tints[p.light_tint].rgb,
+            .strength = placement.percent(p.light),
+            .fade = placement.percent(@max(1, p.light_fade)),
+            .roundness = placement.percent(p.light_round),
             .night = p.light_night != 0,
             .extends_sight = p.light_sight != 0,
         };
@@ -100,21 +103,21 @@ pub const LocationLight = struct {
 pub const Layout = struct {
     showers: bool = false,
     underground: bool = false,
-    skybox: world.Skybox = .{},
+    skybox: map_settings.Skybox = .{},
     caves: std.BoundedArray(cave.Site, PlacementCap.limit(.caves)) = .{},
-    floor: world.Floor = .of(world.default_floor, world.default_floor),
+    floor: terrain_grid.Floor = .of(terrain_grid.default_floor, terrain_grid.default_floor),
     start: V = v(0, 0, 0),
     start_yaw: f32 = 0,
     gates: std.BoundedArray(Gate, PlacementCap.limit(.gates)) = .{},
     items: std.BoundedArray(Pickup, PlacementCap.limit(.items)) = .{},
     chests: std.BoundedArray(Chest, PlacementCap.limit(.chests)) = .{},
     crystals: std.BoundedArray(Crystal, PlacementCap.limit(.crystals)) = .{},
-    birds: std.BoundedArray(world.Placement, PlacementCap.limit(.birds)) = .{},
-    rats: std.BoundedArray(world.Placement, PlacementCap.limit(.rats)) = .{},
-    schools: std.BoundedArray(world.Placement, PlacementCap.limit(.schools)) = .{},
+    birds: std.BoundedArray(placement.Placement, PlacementCap.limit(.birds)) = .{},
+    rats: std.BoundedArray(placement.Placement, PlacementCap.limit(.rats)) = .{},
+    schools: std.BoundedArray(placement.Placement, PlacementCap.limit(.schools)) = .{},
     fireflies: std.BoundedArray(FireflyGroup, PlacementCap.limit(.fireflies)) = .{},
     location_lights: std.BoundedArray(LocationLight, PlacementCap.limit(.locations)) = .{},
-    weather_zones: std.BoundedArray(struct { region: world.Region, day: world.LocalWeather, night: world.LocalWeather }, PlacementCap.limit(.locations)) = .{},
+    weather_zones: std.BoundedArray(struct { region: placement.Region, day: placement.LocalWeather, night: placement.LocalWeather }, PlacementCap.limit(.locations)) = .{},
     braziers: std.BoundedArray(Brazier, PlacementCap.limit(.braziers)) = .{},
     ruins: std.BoundedArray(Ruin, PlacementCap.limit(.ruins)) = .{},
     uneven_ruins: std.StaticBitSet(max_ruins) = .initEmpty(),
@@ -259,7 +262,7 @@ pub const Layout = struct {
         return blockRect(ruin.bounds);
     }
 
-    pub fn walkable(c: *const Layout) world.Floor {
+    pub fn walkable(c: *const Layout) terrain_grid.Floor {
         return terrain.walkableOf(c.floor);
     }
 };

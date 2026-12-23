@@ -199,9 +199,7 @@ pub fn reachable(g: *const View, area: *arena.Arena) ?Reach {
 test "a reachable bud takes priority over drinking and collecting nearby items" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var map = @import("world.zig").World{};
-    defer map.deinit();
-    try area.load(&map);
+    try area.load(&.{});
     const pos = area.grounded(v(0, 0, 0));
     const foes: [foe_slots]Foe = @splat(@import("foe.zig").empty_slot);
     var view = View{

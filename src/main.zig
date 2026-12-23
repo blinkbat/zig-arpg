@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_names = @import("map_names.zig");
+const world_store = @import("world_store.zig");
 const dialogue = @import("dialog_view.zig");
 const rl = @import("raylib");
 const controls = @import("controls.zig");
@@ -34,17 +37,17 @@ const sim = @import("game.zig");
 const Travel = @import("cave_travel.zig").Travel;
 
 const Adventure = struct {
-    name: world.Name = .{},
+    name: map_names.Name = .{},
     path: ?[]const u8 = null,
     character: sim.progression.Character = .{},
 
-    fn load(a: Adventure, maps: world.Store) !world.World {
-        if (a.path) |file| return world.readFile(std.fs.cwd(), file);
+    fn load(a: Adventure, maps: world_store.Store) !world.World {
+        if (a.path) |file| return world_store.readFile(std.fs.cwd(), file);
         if (a.name.len != 0) return maps.load(a.name.constSlice());
         return .{};
     }
 
-    fn rename(a: *Adventure, before: world.Name, after: world.Name) void {
+    fn rename(a: *Adventure, before: map_names.Name, after: map_names.Name) void {
         if (map_files.follow(&a.name, before.constSlice(), after.constSlice())) a.path = null;
     }
 };
@@ -52,26 +55,26 @@ const Adventure = struct {
 test "an explicit adventure can start again after its editor file is renamed" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const before = world.fixtureName("launch_before");
-    const after = world.fixtureName("launch_after");
+    const before = map_bundle.fixtureName("launch_before");
+    const after = map_bundle.fixtureName("launch_after");
     var e = editor.Editor.init(tmp.dir);
     defer e.deinit();
     e.newMap(before, 40, 40);
     try e.save();
-    var buffer: world.Store.Path = undefined;
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, try world.Store.relative(&buffer, before));
+    var buffer: world_store.Store.Path = undefined;
+    const path = try tmp.dir.realpathAlloc(std.testing.allocator, try world_store.Store.relative(&buffer, before));
     defer std.testing.allocator.free(path);
-    var adventure = Adventure{ .name = world.boundedName(e.store.nameOf(path).?), .path = path, .character = .new_game };
+    var adventure = Adventure{ .name = map_names.boundedName(e.store.nameOf(path).?), .path = path, .character = .new_game };
     try e.renameFile(after);
-    adventure.rename(world.boundedName(before), e.name);
+    adventure.rename(map_names.boundedName(before), e.name);
     var reopened = try adventure.load(e.store);
     defer reopened.deinit();
     try std.testing.expectEqualStrings(after, reopened.name.constSlice());
     try std.testing.expectEqual(sim.progression.Character.new_game, adventure.character);
-    try std.testing.expectError(error.FileNotFound, world.readFile(std.fs.cwd(), path));
+    try std.testing.expectError(error.FileNotFound, world_store.readFile(std.fs.cwd(), path));
 }
 
-fn loadRun(maps: world.Store, adventure: Adventure, checkpoint: ?*const save_slots.Checkpoint, renderer: ?*lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
+fn loadRun(maps: world_store.Store, adventure: Adventure, checkpoint: ?*const save_slots.Checkpoint, renderer: ?*lighting.Renderer, area: *arena.Arena, looks: @import("wardrobe.zig").Looks) !world.World {
     var next = if (checkpoint) |saved| try maps.load(saved.map.constSlice()) else try adventure.load(maps);
     errdefer next.deinit();
     const progress = if (checkpoint) |saved| try saved.layoutProgress(&next) else null;
@@ -88,15 +91,15 @@ fn loadRun(maps: world.Store, adventure: Adventure, checkpoint: ?*const save_slo
 test "continue finds clear ground when restored map progress blocks the checkpoint seat" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const maps = world.Store{ .root = tmp.dir };
+    const maps = world_store.Store{ .root = tmp.dir };
     var map = world.World{};
     defer map.deinit();
     const edge = map.floor().hx - arena.actor_radius - 0.15;
     const seat = sim.v(edge, 0, 9);
-    const group = world.boundedName("collapse");
+    const group = map_names.boundedName("collapse");
     const trigger = try map.add(.{ .kind = .location, .x = 5, .z = 5, .shape = .{ .w = 2, .d = 2 }, .location_name = group });
     _ = try map.add(.{ .kind = .boulder, .x = edge - 0.35, .z = seat.z, .location_name = group });
-    try maps.save(&map, world.fixture_map);
+    try maps.save(&map, map_bundle.fixture_map);
 
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -109,7 +112,7 @@ test "continue finds clear ground when restored map progress blocks the checkpoi
     const clear = area.nearestGround(seat).?;
     var travel = Travel{};
     defer travel.deinit();
-    var checkpoint = try save_slots.Checkpoint.capture(&g, &map, world.fixture_map, step.new_game_phase, &travel, area);
+    var checkpoint = try save_slots.Checkpoint.capture(&g, &map, map_bundle.fixture_map, step.new_game_phase, &travel, area);
     defer checkpoint.deinit();
 
     var loaded = try loadRun(maps, .{}, &checkpoint, null, area, .{});
@@ -162,12 +165,12 @@ pub fn main() !void {
     const hidden = options.mode != .play;
     var store = try looks_store.Store.init();
     defer store.deinit();
-    const maps = world.Store{ .root = store.root };
-    const starting = if (map_path == null and !hidden) world.startingName() else null;
+    const maps = world_store.Store{ .root = store.root };
+    const starting = if (map_path == null and !hidden) map_bundle.startingName() else null;
     const name = if (map_path) |path| maps.nameOf(path) orelse "" else starting orelse "";
-    const adventure = Adventure{ .path = map_path, .name = world.boundedName(name), .character = step.initialCharacter(name) };
+    const adventure = Adventure{ .path = map_path, .name = map_names.boundedName(name), .character = step.initialCharacter(name) };
     var map = if (hidden and map_path == null)
-        try world.loadBundled(world.fixture_map)
+        try map_bundle.loadBundled(map_bundle.fixture_map)
     else
         try adventure.load(maps);
     defer map.deinit();
@@ -186,7 +189,7 @@ pub fn main() !void {
         break :loaded false;
     };
     rl.setConfigFlags(.{ .window_hidden = hidden, .window_unfocused = hidden, .window_resizable = !hidden, .vsync_hint = !hidden, .msaa_4x_hint = true });
-    rl.initWindow(1280, 720, world.app_name);
+    rl.initWindow(1280, 720, map_names.app_name);
     if (!rl.isWindowReady()) return error.WindowInit;
     defer rl.closeWindow();
     try hud.init();
@@ -221,7 +224,7 @@ pub fn main() !void {
         .active_name = adventure.name,
         .g = freshGame(step.new_game_phase, area),
         .ui = .{ .looks = looks, .slots = save_slots.scan(&maps) },
-        .session = .{ .editor = editor.Editor.init(maps.root) },
+        .session = .init(maps.root),
     };
     defer app.deinit();
     app.session.editor.favorites = .open(store.root);
@@ -231,7 +234,7 @@ pub fn main() !void {
 }
 
 const App = struct {
-    maps: world.Store,
+    maps: world_store.Store,
     adventure: Adventure,
     store: *looks_store.Store,
     map: *world.World,
@@ -239,7 +242,7 @@ const App = struct {
     renderer: *lighting.Renderer,
     viewer: *Viewer,
     font: rl.Font,
-    active_name: world.Name,
+    active_name: map_names.Name,
     active_slot: ?save_slots.ActiveSlot = null,
     play_time_ns: u64 = 0,
     save_notice: hud.SaveNotice = .{},
@@ -695,6 +698,7 @@ test {
     _ = @import("arena_props.zig");
     _ = @import("areas.zig");
     _ = @import("script.zig");
+    _ = @import("script_test.zig");
     _ = @import("editor_script.zig");
     _ = @import("art.zig");
     _ = @import("progression.zig");
@@ -767,6 +771,11 @@ test {
     _ = @import("jitter.zig");
     _ = @import("editor.zig");
     _ = @import("editor_test.zig");
+    _ = @import("world_test.zig");
+    _ = @import("terrain_test.zig");
+    _ = @import("hud_test.zig");
+    _ = @import("effects_art_test.zig");
+    _ = @import("grove_test.zig");
     _ = @import("editor_tool.zig");
     _ = @import("pick.zig");
     _ = @import("editor_look.zig");

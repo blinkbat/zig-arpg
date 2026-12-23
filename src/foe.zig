@@ -176,35 +176,52 @@ pub const Poison = Ailment;
 pub const Bleed = Ailment;
 pub const Afflictions = struct { poison: ?Poison = null, bleed: ?Bleed = null, burning: bool = false };
 
+pub const Gait = enum {
+    walk,
+    pace,
+    hop,
+    bound,
+    float,
+    anchored,
+};
+
+pub const Steer = union(enum) {
+    instant,
+    turn: f32,
+    square_up: f32,
+
+    pub fn rate(s: Steer) ?f32 {
+        return switch (s) {
+            .instant => null,
+            .turn, .square_up => |r| r,
+        };
+    }
+};
+
 pub const Tuning = struct {
     hp: u16,
     speed: f32,
     cadence: f32,
     blows: []const Blow,
     fragments: u16,
+    gait: Gait = .walk,
+    steer: Steer = .instant,
     girth: f32 = arena.actor_radius,
     dash: ?Dash = null,
     poison: ?Poison = null,
     size: f32 = 1,
-    hops: bool = false,
     spores: bool = false,
     fluid: fx.Stain.Fluid = .blood,
     wound_scale: f32 = 1,
-    sac: bool = false,
     ladders: bool = false,
     poise: f32 = 1,
     resistance_per_stun: f32 = stun_resistance,
     stun_drain: f32 = stun_decay,
     knockback_scale: f32 = 1,
     drop_odds: ?u8 = null,
-    anchored: bool = false,
     boss: bool = false,
     aggro: f32 = foe_ai.aggro_range,
     leaps: bool = false,
-    hop_strides: bool = false,
-    turn_rate: ?f32 = null,
-    squares_up: bool = false,
-    stride_by_travel: bool = false,
     pace_rate: f32 = 4,
 };
 
@@ -235,11 +252,11 @@ const mold_fragments = 20;
 
 fn tuningOf(kind: FoeKind) Tuning {
     return switch (kind) {
-        .skeleton_warrior => .{ .hp = 90, .speed = warrior.chase_speed, .cadence = warrior.cadence(warrior.chase_speed), .girth = arena.actor_radius * warrior.size, .fragments = 42, .ladders = true, .poise = 1.45, .wound_scale = 0, .leaps = true, .stride_by_travel = true, .pace_rate = 10, .blows = &warrior_blows.values },
-        .sporeling => .{ .hp = 30, .speed = sporeling.stride.speed(), .cadence = 1, .fragments = 15, .fluid = .ichor, .aggro = sporeling.aggro, .leaps = true, .hop_strides = true, .blows = &sporeling_blows.values },
-        .mimic => .{ .hp = 50, .speed = mimic.hop.speed(), .cadence = 1, .girth = 0.43, .fragments = 30, .fluid = .ichor, .leaps = true, .hop_strides = true, .blows = &mimic_blows.values },
-        .fire_imp => .{ .hp = 45, .speed = imp.speed, .cadence = imp.cadence, .fragments = 24, .aggro = imp.aggro, .leaps = true, .turn_rate = imp.turn_rate, .squares_up = true, .stride_by_travel = true, .blows = &imp_blows.values },
-        .bloat => .{ .hp = 5, .speed = 1.55, .cadence = 5, .fragments = 25, .sac = true, .fluid = .ichor, .blows = &.{
+        .skeleton_warrior => .{ .hp = 90, .speed = warrior.chase_speed, .cadence = warrior.cadence(warrior.chase_speed), .girth = arena.actor_radius * warrior.size, .fragments = 42, .ladders = true, .poise = 1.45, .wound_scale = 0, .leaps = true, .gait = .pace, .pace_rate = 10, .blows = &warrior_blows.values },
+        .sporeling => .{ .hp = 30, .speed = sporeling.stride.speed(), .cadence = 1, .fragments = 15, .fluid = .ichor, .aggro = sporeling.aggro, .leaps = true, .gait = .bound, .blows = &sporeling_blows.values },
+        .mimic => .{ .hp = 50, .speed = mimic.hop.speed(), .cadence = 1, .girth = 0.43, .fragments = 30, .fluid = .ichor, .leaps = true, .gait = .bound, .blows = &mimic_blows.values },
+        .fire_imp => .{ .hp = 45, .speed = imp.speed, .cadence = imp.cadence, .fragments = 24, .aggro = imp.aggro, .leaps = true, .steer = .{ .square_up = imp.turn_rate }, .gait = .pace, .blows = &imp_blows.values },
+        .bloat => .{ .hp = 5, .speed = 1.55, .cadence = 5, .fragments = 25, .gait = .float, .fluid = .ichor, .blows = &.{
             .{ .trigger = 1.2, .reach = 0, .tell = 0.65, .recover = 0, .lunge = 0, .damage = 0 },
         } },
         .pib => .{ .hp = 20, .speed = 2.45, .cadence = 11, .fragments = 15, .ladders = true, .drop_odds = 4, .blows = &.{
@@ -289,13 +306,13 @@ fn tuningOf(kind: FoeKind) Tuning {
             .cadence = 1,
             .girth = corruptor.girth,
             .fragments = 45,
-            .anchored = true,
+            .gait = .anchored,
             .poise = 2,
             .knockback_scale = 0,
             .fluid = .ichor,
             .blows = &.{corruptor.pulse},
         },
-        .spine_spitter => .{ .hp = 55, .speed = 0.72, .cadence = 5.4, .fragments = 25, .girth = 0.67 * spitter.scale, .fluid = .goo, .aggro = spine_blow.trigger + spitter_aggro_margin, .turn_rate = spitter_turn_rate, .stride_by_travel = true, .blows = &.{spine_blow} },
+        .spine_spitter => .{ .hp = 55, .speed = 0.72, .cadence = 5.4, .fragments = 25, .girth = 0.67 * spitter.scale, .fluid = .goo, .aggro = spine_blow.trigger + spitter_aggro_margin, .steer = .{ .turn = spitter_turn_rate }, .gait = .pace, .blows = &.{spine_blow} },
         .twinned_centipede => .{ .hp = 200, .speed = 5.3, .cadence = 6.7, .fragments = 40, .girth = centipede.girth, .fluid = .hemolymph, .knockback_scale = 0, .blows = &Centipede.blows.values },
         .mother_lantern => .{
             .hp = 1125,
@@ -309,7 +326,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .resistance_per_stun = 0.125,
             .stun_drain = 0.08,
             .knockback_scale = 0,
-            .anchored = true,
+            .gait = .anchored,
             .boss = true,
             .blows = &Lantern.blows.values,
         },
@@ -324,7 +341,7 @@ fn tuningOf(kind: FoeKind) Tuning {
             .stun_drain = 0.08,
             .fluid = .toad_blood,
             .wound_scale = 2.4,
-            .hop_strides = true,
+            .gait = .bound,
             .boss = true,
             .blows = &toad_blows.values,
         },
@@ -364,7 +381,7 @@ pub const imp_blows = std.EnumArray(imp.Move, Blow).init(.{
 
 fn slimy(t: Tuning) Tuning {
     var slime = t;
-    slime.hops = true;
+    slime.gait = .hop;
     slime.spores = true;
     slime.fluid = .goo;
     return slime;
@@ -419,17 +436,8 @@ pub const Lantern = struct {
     const second_jab_tell: f32 = 0.5;
     const brood_bite: u8 = 80;
     pub const brood_fragments = 2;
-    pub const Wave = struct {
-        flash: u8,
-        call: u8,
-
-        pub fn cap(w: Wave) u8 {
-            return w.flash + w.call;
-        }
-    };
-    const calm_wave = Wave{ .flash = 2, .call = 4 };
-    const fury_wave = Wave{ .flash = 3, .call = 5 };
-    pub const brood_cap = @max(calm_wave.cap(), fury_wave.cap());
+    pub const Wave = foe_kind.Brood;
+    pub const brood_cap = Wave.max_count;
     pub const soft_damage = 2.5;
     pub const stuck_damage = 1.75;
     pub const span: f32 = 6;
@@ -479,7 +487,7 @@ pub const Lantern = struct {
     }
 
     pub fn wave(m: *const Lantern) Wave {
-        return if (m.fury) fury_wave else calm_wave;
+        return if (m.fury) Wave.fury else Wave.calm;
     }
 
     pub fn world(_: *const Lantern, f: *const Foe, at: V) V {
@@ -915,7 +923,7 @@ pub const Foe = struct {
 
     pub fn spawn(kind: FoeKind, pos: V) Foe {
         const hp = tuning(kind).hp;
-        return .{ .pos = if (tuning(kind).sac) v(pos.x, pos.y + bloat_model.cruise_height, pos.z) else pos, .home = pos, .shield_hp = if (kind == .skeleton_warrior) warrior.shield_hp else 0, .kind = kind, .ai = kind.defaultAI(), .hp = hp, .max_hp = hp };
+        return .{ .pos = if (tuning(kind).gait == .float) v(pos.x, pos.y + bloat_model.cruise_height, pos.z) else pos, .home = pos, .shield_hp = if (kind == .skeleton_warrior) warrior.shield_hp else 0, .kind = kind, .ai = kind.defaultAI(), .hp = hp, .max_hp = hp };
     }
 
     pub fn fromSpawn(s: arena.Spawn) Foe {

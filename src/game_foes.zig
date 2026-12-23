@@ -111,14 +111,14 @@ pub fn settleFoes(g: *Game, area: *arena.Arena) void {
             f.centipede_motion.?.settle(f, area);
             continue;
         }
-        if (f.tune().anchored) {
+        if (f.tune().gait == .anchored) {
             f.velocity = zero;
             if (f.hp == 0) if (f.lantern_motion) |*m| m.follow(f);
             continue;
         }
         if (f.diving()) continue;
         drift(&f.pos, &f.velocity, 8, area, null);
-        if (!f.tune().sac and f.climb == null) area.settle(&f.pos, &f.fall, tick);
+        if (f.tune().gait != .float and f.climb == null) area.settle(&f.pos, &f.fall, tick);
     }
 }
 
@@ -172,7 +172,7 @@ pub fn paceFoe(g: *Game, f: *Foe, from: V, stride: f32, area: *arena.Arena) void
 }
 
 pub fn jointedBody(f: *const Foe) bool {
-    return f.centipede_motion != null or f.tune().anchored;
+    return f.centipede_motion != null or f.tune().gait == .anchored;
 }
 
 pub fn spaceFoe(g: *Game, i: usize, area: *arena.Arena, blockers: *Blockers) void {
@@ -193,12 +193,12 @@ pub fn spaceFoe(g: *Game, i: usize, area: *arena.Arena, blockers: *Blockers) voi
         if (foe_ai.skipsSpacing(other)) continue;
         const their_rule = other.tune();
         if (jointed) {
-            if (canDisplace(other)) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.sac, area, null);
+            if (canDisplace(other)) blockers.keepClear(f, &other.pos, spacing - rule.girth, their_rule.gait == .float, area, null);
         } else if (other_jointed) {
-            if (canDisplace(f)) blockers.keepClear(other, &f.pos, spacing - their_rule.girth, rule.sac, area, null);
+            if (canDisplace(f)) blockers.keepClear(other, &f.pos, spacing - their_rule.girth, rule.gait == .float, area, null);
         } else {
             const share = separationShare(canDisplace(f), canDisplace(other), 0.5) orelse continue;
-            separate(&f.pos, &other.pos, spacing, share, rule.sac, their_rule.sac, area, null);
+            separate(&f.pos, &other.pos, spacing, share, rule.gait == .float, their_rule.gait == .float, area, null);
         }
     }
     if (holding != null or g.crossing != null or (game_bodies.slipsThroughFoes(g) and !f.disguised())) return;
@@ -207,7 +207,7 @@ pub fn spaceFoe(g: *Game, i: usize, area: *arena.Arena, blockers: *Blockers) voi
     } else if (separationShare(canDisplace(f), g.climb == null, 0.78)) |share| {
         const spacing = g.bodyRadius() + girth;
         const gap = if (f.landing()) @min(spacing, distXZ(f.pos, g.pos) + 7 * tick) else spacing;
-        separate(&f.pos, &g.pos, gap, share, rule.sac, false, area, g);
+        separate(&f.pos, &g.pos, gap, share, rule.gait == .float, false, area, g);
     }
 }
 
@@ -230,7 +230,7 @@ pub fn killFoe(g: *Game, f: *Foe, area: *arena.Arena) void {
     if (f.kind == .skeleton_warrior) f.velocity = zero;
     f.hp = 0;
     f.climb = null;
-    if (f.tune().sac) {
+    if (f.tune().gait == .float) {
         bloat_model.rupture(f, &g.fx);
         game_surroundings.releaseGas(g, .poison, f.pos, area);
     } else {
@@ -435,7 +435,7 @@ pub fn stepFoe(g: *Game, f: *Foe, area: *arena.Arena, peers: *foe_ai.Peers) void
         return;
     }
     if (regal and slime_model.Regal.advance(f, g.pos, distance, peers, area, g.luck.random())) return;
-    if (t.sac) switch (bloat_model.advance(f, g.pos, g.face, area, g.luck.random(), &g.fx)) {
+    if (t.gait == .float) switch (bloat_model.advance(f, g.pos, g.face, area, g.luck.random(), &g.fx)) {
         .use_shared_ai => {},
         .handled => return,
         .burst => return defeat(g, f, area),

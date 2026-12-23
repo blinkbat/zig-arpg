@@ -222,6 +222,46 @@ pub fn descends(direction: V) bool {
     return direction.y <= -0.0001;
 }
 
+// Degrees from +Z. Quarter turns are exact.
+pub const Turn = struct {
+    c: f32 = 1,
+    s: f32 = 0,
+
+    pub fn of(degrees: f32) Turn {
+        const wrapped = @rem(degrees, 360);
+        const quarters = wrapped / 90;
+        if (quarters == @round(quarters)) {
+            const q: i32 = @mod(@as(i32, @intFromFloat(quarters)), 4);
+            return switch (q) {
+                0 => .{ .c = 1, .s = 0 },
+                1 => .{ .c = 0, .s = 1 },
+                2 => .{ .c = -1, .s = 0 },
+                else => .{ .c = 0, .s = -1 },
+            };
+        }
+        const r = std.math.degreesToRadians(wrapped);
+        return .{ .c = @cos(r), .s = @sin(r) };
+    }
+
+    // Local x runs along (c, -s) and local z along (s, c).
+    pub fn apply(t: Turn, lx: f32, lz: f32) @import("raylib").Vector2 {
+        return .init(t.c * lx + t.s * lz, -t.s * lx + t.c * lz);
+    }
+
+    pub fn undo(t: Turn, dx: f32, dz: f32) @import("raylib").Vector2 {
+        return .init(t.c * dx - t.s * dz, t.s * dx + t.c * dz);
+    }
+
+    pub fn forward(t: Turn) @import("raylib").Vector2 {
+        return t.apply(0, 1);
+    }
+
+    pub fn yawFacing(dx: f32, dz: f32) f32 {
+        const degrees = std.math.radiansToDegrees(std.math.atan2(@as(f64, dx), @as(f64, dz)));
+        return @floatCast(@mod(degrees, 360));
+    }
+};
+
 pub const Rotation = struct {
     s: f32 = 0,
     c: f32 = 1,
@@ -245,7 +285,7 @@ pub const Rotation = struct {
     }
 
     pub fn yaw(r: Rotation, a: V) V {
-        const turned = @import("masonry.zig").Turn.apply(.{ .c = r.c, .s = r.s }, a.x, a.z);
+        const turned = Turn.apply(.{ .c = r.c, .s = r.s }, a.x, a.z);
         return v(turned.x, a.y, turned.y);
     }
 };

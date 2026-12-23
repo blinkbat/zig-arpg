@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const world = @import("world.zig");
 const arena = @import("arena.zig");
@@ -199,7 +200,7 @@ test "leaving while the arrival curtain still lifts never jumps the curtain" {
 }
 
 pub const Respawn = struct {
-    crystal_name: world.Name = world.no_name,
+    crystal_name: map_names.Name = map_names.no_name,
     pos: V,
     face: V,
 

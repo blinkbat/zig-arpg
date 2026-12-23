@@ -105,7 +105,7 @@ pub const BodyContacts = struct {
             while (it.foe < it.foes.len) {
                 const foe = &it.foes[it.foe];
                 it.foe += 1;
-                if (foe.hp == 0 or foe.tune().anchored or foe.diving()) continue;
+                if (foe.hp == 0 or foe.tune().gait == .anchored or foe.diving()) continue;
                 if (!foe.contactsNear(it.at, it.to, it.radius)) continue;
                 it.bodies = foe.contactsFor(.solid);
                 break;
@@ -126,7 +126,7 @@ pub fn moveHero(g: *const Game, from: V, target: V, area: *arena.Arena) V {
     var next = moveAmongFoes(g, from, target, area);
     var blockers = Blockers{ .mode = .hard };
     for (&g.foes) |*f| {
-        if (!f.tune().anchored) continue;
+        if (f.tune().gait != .anchored) continue;
         if (f.hp == 0) {
             const age = f.slain orelse continue;
             if (f.kind == .mother_lantern and age >= mother_lantern.settle_time) continue;

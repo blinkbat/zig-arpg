@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const Occupied = std.BoundedArray(rl.Rectangle, 128);
 const hud = @import("hud.zig");
@@ -14,7 +16,6 @@ fn coords(buf: []u8, label: []const u8, p: rl.Vector3) [:0]const u8 {
     return std.fmt.bufPrintZ(buf, "{s}   X {d:.2}   Y {d:.2}   Z {d:.2}", .{ label, p.x, p.y, p.z }) catch unreachable;
 }
 
-const world = @import("world.zig");
 const pick = @import("pick.zig");
 const Bounds = @import("paper.zig").Bounds;
 const V = rl.Vector3;
@@ -25,7 +26,7 @@ const Geometry = struct {
     ground: *const terrain.Ground,
     editor: ?*const Editor = null,
 
-    fn bound(g: Geometry, p: world.Placement) Bounds {
+    fn bound(g: Geometry, p: placement.Placement) Bounds {
         if (g.editor) |e| return e.bound(p);
         return pick.groundedBound(p, g.ground);
     }
@@ -110,7 +111,7 @@ const Scene = struct {
         }
     }
 
-    fn labelable(s: Scene, p: world.Placement) bool {
+    fn labelable(s: Scene, p: placement.Placement) bool {
         const landmark = p.kind.ruin() or switch (p.kind) {
             .tree, .snag, .gate, .iron_gate, .fog_door, .boulder => true,
             else => false,
@@ -118,19 +119,21 @@ const Scene = struct {
         return landmark and p.x >= s.xmin - 4 and p.x <= s.xmax + 4 and p.z >= s.zmin - 4 and p.z <= s.zmax + 4;
     }
 
-    fn hovered(s: Scene, placements: []const world.Placement, ray: rl.Ray) ?usize {
+    fn hovered(s: Scene, placements: []const placement.Placement, ray: rl.Ray) ?usize {
         var near = pick.Nearest{};
         for (placements, 0..) |p, i| if (s.labelable(p)) near.offer(ray, s.geometry.bound(p), i);
         return near.index;
     }
 
-    fn tag(s: Scene, font: rl.Font, p: world.Placement, i: usize, highlight: bool, occupied: *Occupied, alpha: f32) void {
+    fn tag(s: Scene, font: rl.Font, p: placement.Placement, i: usize, highlight: bool, occupied: *Occupied, alpha: f32) void {
         if (!s.labelable(p)) return;
         const at = s.project(s.geometry.bound(p).center);
         if (!rl.checkCollisionPointRec(at, s.viewport)) return;
         var buf: [96]u8 = undefined;
         const text = std.fmt.bufPrintZ(&buf, "{s} #{d}", .{ @tagName(p.kind), i + 1 }) catch unreachable;
-        const width = hud.width(font, text, 16, 0) + 10;
+        const size = 16;
+        const pad = 5;
+        const width = hud.width(font, text, size, 0) + 2 * pad;
         const x = std.math.clamp(at.x + 10, s.viewport.x, s.viewport.x + s.viewport.width - width);
         const box = rl.Rectangle.init(x, @max(0, at.y - 25), width, 20);
         if (!highlight) {
@@ -142,11 +145,11 @@ const Scene = struct {
         rl.drawCircleV(at, 2, ink.fade(alpha));
         hud.panel(box, art.faded(hud.ink, alpha));
         if (highlight) rl.drawRectangleLinesEx(box, 1, ink.fade(alpha));
-        hud.label(font, text, box.x + 5, box.y + 1, 16, 0, ink.fade(alpha));
+        hud.label(font, text, box.x + pad, box.y + 1, size, 0, ink.fade(alpha));
     }
 };
 
-pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const world.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, pointer: rl.Vector2, alpha: f32) ?usize {
+pub fn draw(font: rl.Font, mode: Mode, map: []const u8, placements: []const placement.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, ground: *const terrain.Ground, pointer: rl.Vector2, alpha: f32) ?usize {
     return drawCoordinates(font, mode, map, placements, anchor, camera, settings, .{ .ground = ground }, pointer, alpha);
 }
 
@@ -154,7 +157,7 @@ pub fn drawEditor(font: rl.Font, e: *const Editor, settings: *const Settings, po
     _ = drawCoordinates(font, .editor, e.name.constSlice(), e.map.placements.items, e.orbit.target, e.orbit.camera(), settings, .{ .ground = e.builtGround(), .editor = e }, pointer, alpha);
 }
 
-fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []const world.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, geometry: Geometry, pointer: rl.Vector2, alpha: f32) ?usize {
+fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []const placement.Placement, anchor: rl.Vector3, camera: rl.Camera3D, settings: *const Settings, geometry: Geometry, pointer: rl.Vector2, alpha: f32) ?usize {
     if (alpha <= 0) return null;
     const size = @import("render_target.zig").windowPixels();
     const editor_view = editor_ui.view(size);
@@ -179,7 +182,7 @@ fn drawCoordinates(font: rl.Font, mode: Mode, map: []const u8, placements: []con
         if (selected) |i| scene.tag(font, placements[i], i, true, &occupied, alpha);
     }
     var header_buf: [160]u8 = undefined;
-    const name = world.boundedName(map);
+    const name = map_names.boundedName(map);
     const header = std.fmt.bufPrintZ(&header_buf, "{s}  /  {s}", .{ @tagName(mode), if (name.len == 0) "Untitled" else name.constSlice() }) catch unreachable;
     var anchor_buf: [160]u8 = undefined;
     const location = coords(&anchor_buf, if (mode == .editor) "Focus" else "Hero", anchor);

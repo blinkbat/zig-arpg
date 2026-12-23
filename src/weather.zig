@@ -1,7 +1,9 @@
 const std = @import("std");
+const map_format = @import("map_format.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
-const LocalWeather = @import("world.zig").LocalWeather;
+const LocalWeather = placement.LocalWeather;
 const calc = @import("calc.zig");
 const vision = @import("vision.zig");
 const bird = @import("bird.zig");
@@ -824,7 +826,7 @@ test "moonbeams replace day rain gradually and keep a cool tint" {
 }
 
 test "location weather fades inside the polygon and releases back to the moving map cycle" {
-    var map = try @import("world.zig").parse(
+    var map = try map_format.parse(
         \\version: 9
         \\at: location 0 0 w=8 d=8 weather=storm path=-1,-1:1,-1:-1,1
         \\at: location -2 -2 w=1 d=1 weather=clear

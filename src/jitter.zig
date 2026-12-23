@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const world = @import("world.zig");
 const scenery = @import("scenery.zig");
 const arena = @import("arena.zig");
@@ -9,9 +11,9 @@ const masonry = @import("masonry.zig");
 const foe_model = @import("foe.zig");
 const foes = @import("foe_kind.zig");
 const centipede = @import("twinned_centipede.zig");
-const Kind = world.Kind;
+const Kind = map_placement.Kind;
 const cave = @import("cave.zig");
-const Placement = world.Placement;
+const Placement = map_placement.Placement;
 
 pub const Range = struct {
     lo: f32,
@@ -79,13 +81,13 @@ pub fn bounds(kind: Kind) Bounds {
     };
 }
 
-pub fn defaultShape(kind: Kind) world.Shape {
+pub fn defaultShape(kind: Kind) map_placement.Shape {
     @setEvalBranchQuota(5000);
     return switch (kind) {
         .arch => .{ .w = 1.7, .d = 0.46, .top = 3.1 },
         .pier => .{ .w = 0.75, .d = 0.7, .top = 2.4 },
         .wall => .{ .w = 1.6, .d = 0.44, .top = 2.0 },
-        .ramp => .{ .w = world.limits(.ramp, .w).?[0], .d = 1 },
+        .ramp => .{ .w = map_placement.limits(.ramp, .w).?[0], .d = 1 },
         .location => .{ .w = 2, .d = 2 },
         .trunk_bridge => .{ .w = 6, .d = 1.25 },
         .snag_bridge => .{ .w = 4, .d = 1 },
@@ -190,7 +192,7 @@ const Rect = terrain.Rect;
 pub const tuft_radius: f32 = 0.15;
 
 // The ground shapes collision uses; canopies never count.
-pub fn footprint(p: Placement, floor: world.Floor) Footprint {
+pub fn footprint(p: Placement, floor: terrain_grid.Floor) Footprint {
     var f = Footprint{};
     switch (p.kind) {
         .tree, .bush, .snag => f.add(.{ .circle = .{ .x = p.x, .z = p.z, .r = arena.treeOf(p).footRadius() } }),
@@ -259,7 +261,7 @@ test "scenery footprints retain solid boxes, bow sections and decorative reach" 
     for (std.enums.values(Kind)) |kind| {
         if (!kind.scenery() and !kind.bridge()) continue;
         const p = Placement{ .kind = kind, .x = 2, .z = -1, .yaw = 30, .scale = 1.1 };
-        const foot = footprint(p, world.largest_floor);
+        const foot = footprint(p, terrain_grid.largest_floor);
         if (scenery.block(p)) |box| {
             try std.testing.expectEqual(box, foot.shapes[0].box);
             if (kind == .shipwreck) {
@@ -292,7 +294,7 @@ test "cave yaw snaps its overlap check to the same cliff edge as its site" {
 }
 
 test "cliff footprints at the positive floor edge use the last cell on the map" {
-    var map = world.World{ .floor_w = world.min_floor };
+    var map = world.World{ .floor_w = terrain_grid.min_floor };
     defer map.deinit();
     const edge = Placement{ .kind = .cave, .x = map.halfX(), .z = 0.25, .yaw = 270 };
     var inside = edge;
@@ -357,8 +359,8 @@ const Candidate = struct {
     foot: Footprint,
     reach: Rect,
 
-    fn of(crowd: anytype, p: Placement, floor: world.Floor) union(enum) { done: Refusal, foot: Candidate } {
-        if (p.id == world.unplaced_id and crowd.full(p.kind)) return .{ .done = .full };
+    fn of(crowd: anytype, p: Placement, floor: terrain_grid.Floor) union(enum) { done: Refusal, foot: Candidate } {
+        if (p.id == map_placement.unplaced_id and crowd.full(p.kind)) return .{ .done = .full };
         const foot = footprint(p, floor);
         if (foot.len == 0) return .{ .done = .ok };
         return .{ .foot = .{ .foot = foot, .reach = foot.extent() } };
@@ -391,7 +393,7 @@ pub const Standing = struct {
     shapes: std.ArrayListUnmanaged(Shape) = .{},
     ignored: []u32 = &.{},
     census: Census = .{},
-    floor: world.Floor = world.largest_floor,
+    floor: terrain_grid.Floor = terrain_grid.largest_floor,
     grid: ?*Grid = null,
 
     const min_indexed = 128;
@@ -505,13 +507,13 @@ test "a ghost's jitter stays inside its kind's bounds and the map's load limits"
             try std.testing.expect(p.lean_dir >= 0 and p.lean_dir <= 360);
             if (kind.foe() and !kind.scaled()) try std.testing.expect(p.lean == 0 and p.scale == 1);
             if (!kind.seeded()) try std.testing.expect(p.seed == 0);
-            try std.testing.expect(world.accepted(p));
+            try std.testing.expect(map_placement.accepted(p));
         }
         for ([_]f32{ b.scale.lo, b.scale.hi }) |scale| {
             var edge = roll(kind, prng.random(), 1, 2);
             edge.lean = b.lean.hi;
             edge.scale = scale;
-            try std.testing.expect(world.accepted(edge));
+            try std.testing.expect(map_placement.accepted(edge));
         }
     }
 }
@@ -580,7 +582,7 @@ test "footprints built once for a moving group refuse exactly what a fresh check
         const fresh = check(&map, p, moving.items);
         try std.testing.expectEqual(fresh, standing.check(p));
         if (fresh == .overlap) refused += 1;
-        p.id = world.unplaced_id;
+        p.id = map_placement.unplaced_id;
         try std.testing.expectEqual(check(&map, p, &.{}), still_standing.check(p));
     }
     try std.testing.expect(refused > 0);

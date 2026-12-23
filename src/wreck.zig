@@ -1,6 +1,6 @@
 const std = @import("std");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
-const world = @import("world.zig");
 const masonry = @import("masonry.zig");
 const wardrobe = @import("wardrobe.zig");
 const calc = @import("calc.zig");
@@ -15,11 +15,11 @@ const lerp = rl.math.vector3Lerp;
 pub const Piece = enum { shipwreck, plank, crate, barrel };
 
 comptime {
-    for (std.enums.values(world.Debris)) |d| if (!@hasField(Piece, @tagName(d))) @compileError("debris without a wreck piece: " ++ @tagName(d));
+    for (std.enums.values(placement.Debris)) |d| if (!@hasField(Piece, @tagName(d))) @compileError("debris without a wreck piece: " ++ @tagName(d));
 }
 
-pub fn pieceOf(kind: world.Kind) ?Piece {
-    return world.sameTag(Piece, kind.base());
+pub fn pieceOf(kind: placement.Kind) ?Piece {
+    return placement.sameTag(Piece, kind.base());
 }
 
 pub fn size(p: Piece) @import("scenery.zig").Extents {
@@ -31,17 +31,9 @@ pub fn size(p: Piece) @import("scenery.zig").Extents {
     };
 }
 
-pub fn draft(kind: world.Kind) f32 {
-    return switch (world.sameTag(world.Debris, kind.base()).?) {
-        .plank => 0.077,
-        .crate => 0.29,
-        .barrel => 0.39,
-    };
-}
-
 const hull_top: f32 = 0.85;
 
-pub fn block(p: world.Placement) masonry.Block {
+pub fn block(p: placement.Placement) masonry.Block {
     const turn = masonry.Turn.of(p.yaw);
     const mid = turn.apply(0, -0.38 * p.scale);
     const bottom = masonry.floor_y + p.lift;
@@ -50,7 +42,7 @@ pub fn block(p: world.Placement) masonry.Block {
 
 pub const bow_blocks = 2;
 
-pub fn bowBlocks(p: world.Placement) [bow_blocks]masonry.Block {
+pub fn bowBlocks(p: placement.Placement) [bow_blocks]masonry.Block {
     const placing = @import("grove.zig").Placing.of(p);
     const foot_y = masonry.floor_y + p.lift;
     const bow = hull_spine[1..4];

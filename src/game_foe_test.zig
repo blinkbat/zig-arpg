@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const game_attack = @import("game_attack.zig");
@@ -356,7 +358,7 @@ test "a brood born beyond a healer's cached peers takes its turn in the same tic
 }
 
 test "the first cave Pib stays hidden until aggro and a neutral Pib waits for a hit" {
-    var map = try world_file.loadBundled(world_file.first_cave);
+    var map = try map_bundle.loadBundled(map_bundle.first_cave);
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -477,7 +479,7 @@ test "resting bloats open their eyes and resting spine spitters unfurl when they
 }
 
 test "a hit interrupts a centipede diving to rest outside ambush range" {
-    var map = try world_file.parse(burrow_yard);
+    var map = try map_format.parse(burrow_yard);
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -538,7 +540,7 @@ test "a returning centipede burrows to rest without healing or using a charge" {
 }
 
 test "twinned centipede waits buried, erupts under a close hero and surfaces into reach" {
-    var yard = try world_file.parse(burrow_yard);
+    var yard = try map_format.parse(burrow_yard);
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -614,7 +616,7 @@ test "an escaping centipede chooses another landing if a blocker reaches its war
 }
 
 test "twinned centipede stays underground before breaching and can mend only twice" {
-    var yard = try world_file.parse(burrow_yard);
+    var yard = try map_format.parse(burrow_yard);
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -696,7 +698,7 @@ test "twinned centipede stays underground before breaching and can mend only twi
 }
 
 test "a slain twinned centipede splits and both halves crawl apart before curling up and sinking" {
-    var yard = try world_file.parse(burrow_yard);
+    var yard = try map_format.parse(burrow_yard);
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -778,7 +780,7 @@ test "spines stop at solid cover and remain spent after contact" {
 }
 
 test "a thrusting spitter cannot launch from the far side of a thin wall" {
-    var yard = try world_file.parse("version: 1\nname: Spine lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=1.5\n");
+    var yard = try map_format.parse("version: 1\nname: Spine lane\nfloor: 12 12\nstart: 0 2 180\nat: wall 0 0 0 1 w=1.8 d=0.2 top=1.5\n");
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -966,7 +968,7 @@ test "defeating one Mother Lantern leaves the other's spit and silk active" {
 }
 
 test "bloat gas settles on the bridge when the burst is above the deck" {
-    var map = try world_file.loadBundled(world_file.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();

@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_format = @import("map_format.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const frame_watch = @import("frame_watch.zig");
 const imp = @import("fire_imp.zig");
@@ -22,6 +25,7 @@ const firefly = @import("firefly.zig");
 const mother_lantern = @import("mother_lantern.zig");
 const foliage = @import("foliage.zig");
 const vision = @import("vision.zig");
+const map_settings = @import("map_settings.zig");
 const world = @import("world.zig");
 const render_target = @import("render_target.zig");
 const cavern = @import("cavern.zig");
@@ -1135,12 +1139,12 @@ pub const Renderer = struct {
         frame_watch.lap(.film);
     }
 
-    fn skyTint(look: world.Skybox) V {
+    fn skyTint(look: map_settings.Skybox) V {
         return v(look.red, look.green, look.blue).scale(0.01);
     }
 
     const SkyPreview = struct {
-        look: world.Skybox,
+        look: map_settings.Skybox,
         covered: bool,
         night: bool,
         ground: u64,
@@ -1180,7 +1184,7 @@ pub const Renderer = struct {
         return target.texture;
     }
 
-    fn drawSky(r: *Renderer, camera: rl.Camera3D, w: i32, h: i32, aspect: f32, air: Air, overcast: f32, phase: f32, time: f32, look: world.Skybox) void {
+    fn drawSky(r: *Renderer, camera: rl.Camera3D, w: i32, h: i32, aspect: f32, air: Air, overcast: f32, phase: f32, time: f32, look: map_settings.Skybox) void {
         const basis = render_target.cameraBasis(camera);
         const half = @tan(std.math.degreesToRadians(camera.fovy) / 2);
         const u = r.sky_uniforms;
@@ -1691,7 +1695,7 @@ test "each lantern atlas view maps receiver distance to the depth used for compa
 }
 
 test "Mother Lantern casts flash shadows from behind cover without revealing her body" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 5
         \\floor: 36 36
         \\start: 0 10
@@ -1896,7 +1900,7 @@ test "every fire that can light or reveal a point is binned in that point's tile
     defer w.deinit();
     var random = std.Random.DefaultPrng.init(9);
     const r = random.random();
-    const kinds = [_]world.Kind{ .brazier, .standing_torch };
+    const kinds = [_]placement.Kind{ .brazier, .standing_torch };
     for (0..24) |i| _ = try w.add(.{ .kind = kinds[i % kinds.len], .x = calc.between(r, -30, 30), .z = calc.between(r, -30, 30), .yaw = calc.between(r, 0, 360) });
     _ = try w.add(.{ .kind = .brazier, .x = terrain.half - 1, .z = 0 });
     const area = try arena.Arena.create();
@@ -2009,8 +2013,8 @@ test "raised ground edits reuse stone texels until the stone geometry moves" {
 test "equal numbers of landed boulders with different footprints invalidate the map texture" {
     var map = world.World{};
     defer map.deinit();
-    const west = world.boundedName("west");
-    const east = world.boundedName("east");
+    const west = map_names.boundedName("west");
+    const east = map_names.boundedName("east");
     const west_id = try map.add(.{ .kind = .location, .x = -4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = west });
     const east_id = try map.add(.{ .kind = .location, .x = 4, .z = 0, .shape = .{ .w = 2, .d = 2 }, .location_name = east });
     _ = try map.add(.{ .kind = .boulder, .x = -2, .z = 0, .location_name = west });
@@ -2040,7 +2044,7 @@ test "equal numbers of landed boulders with different footprints invalidate the 
 test "map light texels follow a moved editor fixture and the extra ghost, then return to play" {
     var w = world.World{};
     defer w.deinit();
-    const original = world.Placement{ .kind = .brazier, .x = 1, .z = 3 };
+    const original = placement.Placement{ .kind = .brazier, .x = 1, .z = 3 };
     _ = try w.add(original);
     const area = try arena.Arena.create();
     defer area.destroy();

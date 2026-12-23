@@ -1,4 +1,8 @@
+const World = @import("world.zig").World;
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const map_items = @import("map_items.zig");
 const rl = @import("raylib");
 const fx = @import("fx.zig");
 const arena = @import("arena.zig");
@@ -63,7 +67,7 @@ const Centipede = foe_model.Centipede;
 const Foe = foe_model.Foe;
 const Regal = @import("slime.zig").Regal;
 const Feedback = combat.Feedback;
-const Item = @import("world.zig").Item;
+const Item = map_items.Item;
 const Reach = interaction.Reach;
 const terrain = arena.terrain;
 const zero = game.zero;
@@ -82,8 +86,7 @@ const loneGolem = game_fixture.loneGolem;
 const onTerrainMap = game_fixture.onTerrainMap;
 
 test "a turned iron gate opens only from its approach side and lets walkers through once raised" {
-    const world = @import("world.zig");
-    var map = try world.parse("version: 5\nat: iron_gate 0 0 90 1\n");
+    var map = try map_format.parse("version: 5\nat: iron_gate 0 0 90 1\n");
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -119,7 +122,7 @@ test "a turned iron gate opens only from its approach side and lets walkers thro
 }
 
 test "interact at the top of a raised ladder drops it within reach of the foot" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     _ = try game_fixture.ladderCliff(&map, true);
     const ladder = blk: {
@@ -148,8 +151,7 @@ test "interact at the top of a raised ladder drops it within reach of the foot" 
 }
 
 test "Interact fells a bridge with whichever melee weapon is held" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -170,8 +172,7 @@ test "Interact fells a bridge with whichever melee weapon is held" {
 }
 
 test "a bridge opens from its felling bank after it lands and supports crossing in both directions" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -261,8 +262,7 @@ test "a bridge opens from its felling bank after it lands and supports crossing 
 }
 
 test "horizontal and diagonal steps cross the coast snag without snapping to shore" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.intro_map);
+    var map = try map_bundle.loadBundled(map_bundle.intro_map);
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -293,8 +293,7 @@ test "horizontal and diagonal steps cross the coast snag without snapping to sho
 }
 
 test "plank bridges carry footsteps between banks and leave the lower path open" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.plank_bridges_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.plank_bridges_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -335,8 +334,7 @@ test "plank bridges carry footsteps between banks and leave the lower path open"
 }
 
 test "a melee hit fells a bridge trunk on its marked bank" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -395,7 +393,7 @@ test "a centipede's contact bounds hold every joint and reject points past its b
 }
 
 test "twinned centipede follows alternating bends and switches its leading head against a wall" {
-    var yard = try @import("world.zig").parse(
+    var yard = try map_format.parse(
         \\version: 5
         \\floor: 28 28
         \\start: 5 4
@@ -437,7 +435,7 @@ test "twinned centipede follows alternating bends and switches its leading head 
 }
 
 test "twinned centipede steers along a wall when its usual crawl arc is blocked" {
-    var yard = try @import("world.zig").parse(
+    var yard = try map_format.parse(
         \\version: 8
         \\floor: 28 28
         \\at: wall 0 2 0 w=1.5 d=0.4 top=2
@@ -478,7 +476,7 @@ test "twinned centipede steers along a wall when its usual crawl arc is blocked"
 }
 
 test "a centipede can reverse onto a head with overlapping joints at the map rim" {
-    var yard = try @import("world.zig").parse(
+    var yard = try map_format.parse(
         \\version: 6
         \\floor: 28 28
         \\at: twinned_centipede 0 -13.6
@@ -502,7 +500,7 @@ test "a centipede can reverse onto a head with overlapping joints at the map rim
 }
 
 test "a wall blocks twinned centipede eruption damage but the centipede still rises" {
-    var yard = try @import("world.zig").parse(game_fixture.burrow_yard);
+    var yard = try map_format.parse(game_fixture.burrow_yard);
     defer yard.deinit();
     _ = try yard.add(.{ .kind = .wall, .x = 0.9, .z = 0, .yaw = 90, .shape = .{ .w = 3, .d = 0.3, .top = 2 } });
     const area = try loadedArena(&yard);
@@ -522,7 +520,7 @@ test "a wall blocks twinned centipede eruption damage but the centipede still ri
 }
 
 test "a stun during a dive brings the twinned centipede back up without healing or erupting" {
-    var yard = try @import("world.zig").parse(
+    var yard = try map_format.parse(
         \\version: 8
         \\floor: 28 28
         \\start: 0 3
@@ -552,7 +550,7 @@ test "a stun during a dive brings the twinned centipede back up without healing 
 }
 
 test "a boxed-in twinned centipede escapes to open ground after using both healing dives" {
-    var yard = try @import("world.zig").parse(
+    var yard = try map_format.parse(
         \\version: 8
         \\floor: 28 28
         \\start: 5 0
@@ -614,7 +612,7 @@ test "a boxed-in twinned centipede escapes to open ground after using both heali
 }
 
 test "twinned centipede splashes in clear and murky shallows while tunneling and surfacing" {
-    var yard = @import("world.zig").World{ .start = .{ .x = 5, .z = 0 } };
+    var yard = World{ .start = .{ .x = 5, .z = 0 } };
     defer yard.deinit();
     _ = try yard.add(.{ .kind = .twinned_centipede, .x = 0, .z = 0 });
     const area = try arena.Arena.create();
@@ -673,8 +671,7 @@ test "twinned centipede splashes in clear and murky shallows while tunneling and
 }
 
 test "an eruption warning on a landed bridge stays on the deck" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     _ = try map.add(.{ .kind = .twinned_centipede, .x = 0, .z = -2.5, .yaw = 90 });
     const area = try loadedArena(&map);
@@ -706,7 +703,7 @@ test "an eruption warning on a landed bridge stays on the deck" {
 }
 
 test "the regal slime heals itself and nearby living slimes once per cast" {
-    var yard = try @import("world.zig").parse(
+    var yard = try map_format.parse(
         \\version: 5
         \\floor: 24 24
         \\start: 0 -7
@@ -758,7 +755,7 @@ test "the regal slime heals itself and nearby living slimes once per cast" {
 }
 
 test "the regal slime abandons a heal to retreat and lunges when backed against the map edge" {
-    var yard = @import("world.zig").World{};
+    var yard = World{};
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -793,7 +790,7 @@ test "the regal slime abandons a heal to retreat and lunges when backed against 
 }
 
 test "a spitter's committed shot hits a standing hero and a walk or roll can evade it" {
-    var yard = @import("world.zig").World{};
+    var yard = World{};
     defer yard.deinit();
     const area = try loadedArena(&yard);
     defer area.destroy();
@@ -906,12 +903,11 @@ test "built stun holds while pressure lasts, then drains away" {
 }
 
 test "a turned mimic stays disguised until opened, then fights and pays normal rewards" {
-    const world = @import("world.zig");
-    var map = try world.parse("version: 8\nstart: 3 0\nat: mimic 0 0 90 seed=763 chestTrim.blue=180\n");
+    var map = try map_format.parse("version: 8\nstart: 3 0\nat: mimic 0 0 90 seed=763 chestTrim.blue=180\n");
     defer map.deinit();
-    const text = try map.text();
-    defer world.gpa.free(text);
-    var loaded = try world.parse(text);
+    const text = try map_format.encode(&map);
+    defer std.heap.page_allocator.free(text);
+    var loaded = try map_format.parse(text);
     defer loaded.deinit();
     try std.testing.expect(map.placements.items[0].same(loaded.placements.items[0]));
     const area = try loadedArena(&loaded);
@@ -1060,7 +1056,7 @@ test "a mimic grab misses a roll and an interrupted hold returns control" {
 }
 
 test "a chest reveals its item before a separate collection from the front" {
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     w.start = .{ .x = 6, .z = 6 };
     _ = try w.add(.{ .kind = .chest, .x = 0, .z = 0 });
@@ -1120,14 +1116,13 @@ test "a chest reveals its item before a separate collection from the front" {
 }
 
 test "a new traveler equips the sword through the Tome and cuts the inspected vines in one swing" {
-    const world = @import("world.zig");
     const driver = @import("driver.zig");
-    var map = try world.loadBundled(world.first_cave);
+    var map = try map_bundle.loadBundled(map_bundle.first_cave);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
     var g = Game.fresh(area);
-    var initial = driver.initialCharacter(world.first_cave);
+    var initial = driver.initialCharacter(map_bundle.first_cave);
     initial.fragments = 11;
     driver.restoreStartingCharacter(&g, initial);
     g.script.startMap(&map, .{ .hero = &g, .area = area });
@@ -1231,7 +1226,7 @@ test "a new traveler equips the sword through the Tome and cuts the inspected vi
 }
 
 test "a pickup beside an opening chest pays immediately and the repeat pickup toasts" {
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     w.start = .{ .x = 0, .z = 1 };
     _ = try w.add(.{ .kind = .chest, .x = 0, .z = 0 });
@@ -1251,7 +1246,7 @@ test "a pickup beside an opening chest pays immediately and the repeat pickup to
 }
 
 test "a wall between the hero and a chest blocks its prompt and interaction" {
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     w.start = .{ .x = 0, .z = 1.14 };
     _ = try w.add(.{ .kind = .chest, .x = 0, .z = 0 });
@@ -1269,7 +1264,7 @@ test "a wall between the hero and a chest blocks its prompt and interaction" {
 }
 
 test "bow quick and charged shots spend ammo at release and an empty quiver refuses both" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -1333,7 +1328,7 @@ test "a left-hand Firebolt request checks both resources before spending" {
 }
 
 test "heavy bow and Firebolt hold their charge, move slowly, and fire once on release" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -1371,7 +1366,7 @@ test "heavy bow and Firebolt hold their charge, move slowly, and fire once on re
 }
 
 test "sprinting and rolling cancel a draw or held charge on the same tick" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -1476,7 +1471,7 @@ test "Arc pays for its charge on the heavy button, or once an off-hand wand has 
 }
 
 test "charged Arc wounds every wader and a single self shock stays below starting poise" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     for (&map.terrain.water, 0..) |*water, c| {
         const x, const z = terrain.center(c);
@@ -1565,7 +1560,7 @@ test "an immediate left-hand swing has its blade by the start of the swipe" {
 }
 
 test "the off-hand attack gets the hero up from a crystal" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const area = try loadedArena(&map);
@@ -1581,7 +1576,7 @@ test "the off-hand attack gets the hero up from a crystal" {
 }
 
 test "death rises at the last crystal with fragments lost and opened chests, gathered items and dropped loot kept in bounds" {
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     try crystalTestWorld(&w);
     const area = try loadedArena(&w);
@@ -1624,7 +1619,7 @@ test "death rises at the last crystal with fragments lost and opened chests, gat
 }
 
 test "a crystal at a cliff edge keeps the resting hero on the supported tier" {
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     arena.terrain.paint(&w, -5, 0, -4, 4, 1);
     w.start = .{ .x = -0.19, .z = 0.25 };
@@ -1640,8 +1635,7 @@ test "a crystal at a cliff edge keeps the resting hero on the supported tier" {
 }
 
 test "resting at a crystal from a fallen bridge keeps the seat and respawn on the deck" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     _ = try map.add(.{ .kind = .crystal, .x = -4.1, .z = -2.5 });
     const area = try loadedArena(&map);
@@ -1719,8 +1713,7 @@ test "collecting a partially revealed pickup fades from its current brightness" 
 }
 
 test "a placed Cracked Fragment waits for a nearby interact press and pays once" {
-    const world = @import("world.zig");
-    var map = world.World{};
+    var map = World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .cracked_fragment, .x = 3, .z = 0 });
     const area = try loadedArena(&map);
@@ -2084,7 +2077,7 @@ test "walk, dodge and impulses stop at arena solids and at the marked platform e
 }
 
 test "a rolling hero can clear a foe's flank or pass through with Slipstream" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -2113,7 +2106,7 @@ test "a rolling hero can clear a foe's flank or pass through with Slipstream" {
 }
 
 test "a hero anywhere around a crystal, even pressed against it, can rest there" {
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     try crystalTestWorld(&w);
     const area = try loadedArena(&w);
@@ -2464,7 +2457,7 @@ test "a golem tracks a sidestep during the windup and a timed dodge escapes its 
 }
 
 test "a roll passes through a committed golem sweep while the arm actually intersects it" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();

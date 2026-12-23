@@ -3,7 +3,7 @@ const rl = @import("raylib");
 const hud = @import("hud.zig");
 const art = @import("hud_art.zig");
 const controls = @import("controls.zig");
-const script = @import("script.zig");
+const script = @import("map_script.zig");
 const sim = @import("game.zig");
 const world = @import("world.zig");
 const render_target = @import("render_target.zig");
@@ -108,7 +108,7 @@ const Layout = struct {
     }
 };
 
-pub fn update(rt: *script.Runtime, s: *const script.Script, frame: controls.Frame, size: rl.Vector2, dt: f32, preview: bool) void {
+pub fn update(rt: *@import("script.zig").Runtime, s: *const script.Script, frame: controls.Frame, size: rl.Vector2, dt: f32, preview: bool) void {
     rt.fade = hud.fadeToward(rt.fade, rt.active, dt / fade_time);
     if (!rt.active) return;
     const line = rt.currentLine(s) orelse return;
@@ -156,7 +156,7 @@ pub fn drawPlay(g: *sim.Game, w: *const world.World, viewer: *Viewer, looks: Loo
     try hud.drawScriptOverlay(font, g, title);
 }
 
-pub fn draw(rt: *script.Runtime, s: *const script.Script, viewer: *Viewer, looks: Looks, font: rl.Font, pad: bool, preview: bool) void {
+pub fn draw(rt: *@import("script.zig").Runtime, s: *const script.Script, viewer: *Viewer, looks: Looks, font: rl.Font, pad: bool, preview: bool) void {
     if (!rt.active and rt.fade == 0) return;
     const line = rt.currentLine(s) orelse return;
     const portrait = viewer.portrait(line.portrait, looks, line.style()) catch null;

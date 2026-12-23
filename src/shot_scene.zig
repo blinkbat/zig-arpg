@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const play_camera = @import("play_camera.zig");
@@ -93,6 +94,12 @@ pub noinline fn captureDevice(renderer: *lighting.Renderer, font: rl.Font, g: *c
     try capture_image.saveScreen(name);
 }
 
+pub fn unmetered(looks: Looks) menu.State {
+    var play = play_view.playing(looks);
+    play.debug_options.remove(.performance);
+    return play;
+}
+
 pub fn terrainGame(area: *arena.Arena) !sim.Game {
     var g = sim.Game.fresh(area);
     g.clearFoes();
@@ -184,7 +191,7 @@ pub fn lookFrom(eye: sim.V, target: sim.V, fovy: f32) rl.Camera3D {
 }
 
 pub fn reloadFixture(renderer: *lighting.Renderer, area: *arena.Arena) void {
-    var fixture = world.loadBundled(world.fixture_map) catch |err| std.debug.panic("Reloading the fixture: {s}", .{@errorName(err)});
+    var fixture = map_bundle.loadBundled(map_bundle.fixture_map) catch |err| std.debug.panic("Reloading the fixture: {s}", .{@errorName(err)});
     defer fixture.deinit();
     renderer.loadMap(&fixture, area) catch |err| std.debug.panic("Reloading the fixture: {s}", .{@errorName(err)});
 }

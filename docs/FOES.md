@@ -4,7 +4,7 @@ Start with [Creature models and animation](CREATURES.md) for the play view, rig 
 
 ## Adding a foe
 
-1. Register spawn, family and split descendants in [`foe_kind.zig`](../src/foe_kind.zig) for shared slot accounting. Placeable foes need matching `world.Kind` and `wardrobe.Model` tags plus a `foe_kind.placeable` entry in palette order for the arena, **Units** and viewer.
+1. Register spawn, family and split descendants in [`foe_kind.zig`](../src/foe_kind.zig) for shared slot accounting. Placeable foes need matching `placement.Kind` and `wardrobe.Model` tags plus a `foe_kind.placeable` entry in palette order for the arena, **Units** and viewer.
 2. Set reach, windup and contact zones in [`foe.zig`](../src/foe.zig). Keep shared pursuit and attack choices in [`foe_ai.zig`](../src/foe_ai.zig). Put creature-specific movement and contact checks in the creature module. Return hits, tremors and other outcomes to the game tick to apply.
 3. Register Look parts in `wardrobe.zig`. Shared poses can have distinct materials, as with the Regal Slime.
 4. Define `Pose`, `bounds` and `dress`. Register in `figure_pose.FoePose` and `art.Actors.prepare`. `Foe.marks` supplies health-bar and lock heights. [Picking](../src/pick.zig) uses these marks unless a Toad pose supplies bounds. [Projectiles](../src/projectile.zig) fall back to marks when contacts lack height spans.

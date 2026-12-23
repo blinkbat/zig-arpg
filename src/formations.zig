@@ -1,9 +1,11 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const tint = @import("paper.zig").tint;
 const Part = @import("wardrobe.zig").Part;
-const Kind = @import("world.zig").Kind;
+const Kind = placement.Kind;
 const V = rl.Vector3;
 const v = V.init;
 const between = calc.between;
@@ -12,9 +14,8 @@ const tau: f32 = std.math.tau;
 pub const wall_height: f32 = 0.95;
 
 test "the lava cave holds a deep pool and a walkable crossing among solid and decorative formations" {
-    const world = @import("world.zig");
     const arena = @import("arena.zig");
-    var map = try world.loadBundled(world.lava_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.lava_fixture);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();

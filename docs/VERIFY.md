@@ -9,7 +9,9 @@ Use a second terminal to confirm the check, run the tests and install a developm
 .\build.cmd check test install -Doptimize=ReleaseFast --prefix zig-out-dev --summary all
 ```
 
-This preserves the normal install. [Windows CI](../.github/workflows/check.yml) uses pinned Zig and ReleaseSafe. The full Debug test binary can exceed the Windows executable size limit. [Build targets](../build.zig)
+This preserves the normal install. [Windows CI](../.github/workflows/check.yml) uses pinned Zig and ReleaseSafe. [Build targets](../build.zig)
+
+Create an `Editor` or editor `Session` through its `init`. Debug builds store a separate copy of a large struct's defaults for every literal, and the Windows loader refuses a test binary over 2 GB.
 
 CI runs `zig fmt --check build.zig build.zig.zon src` with Zig 0.14.1. If you use the sibling toolchain, invoke `..\.zigtoolchain\zig-x86_64-windows-0.14.1\zig.exe fmt --check build.zig build.zig.zon src` from PowerShell.
 

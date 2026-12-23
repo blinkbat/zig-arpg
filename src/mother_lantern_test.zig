@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_format = @import("map_format.zig");
 const rl = @import("raylib");
 const arc = @import("arc.zig");
 const arena = @import("arena.zig");
@@ -41,7 +42,7 @@ const Pit = struct {
     g: Game,
 
     fn open(p: *Pit, text: []const u8) !void {
-        p.map = try world.parse(text);
+        p.map = try map_format.parse(text);
         p.area = try fixture.loadedArena(&p.map);
         p.g = Game.fresh(p.area);
     }
@@ -603,7 +604,7 @@ test "Blinded cuts sight to arm's length even beside a fire, then lifts" {
     for (0..ticksOf(0.8)) |_| _ = state.blinded.advance();
     try std.testing.expectEqual(@as(f32, 0), state.sightLoss());
 
-    var map = try world.parse("version: 5\nfloor: 36 36\nstart: 0 0\nat: brazier 5 1");
+    var map = try map_format.parse("version: 5\nfloor: 36 36\nstart: 0 0\nat: brazier 5 1");
     defer map.deinit();
     const area = try fixture.loadedArena(&map);
     defer area.destroy();

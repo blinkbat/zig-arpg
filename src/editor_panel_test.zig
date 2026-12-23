@@ -1,4 +1,10 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const map_items = @import("map_items.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
 const editor_panel = @import("editor_panel.zig");
 const editor_links = @import("editor_links.zig");
@@ -7,6 +13,7 @@ const terrain = @import("terrain.zig");
 const editor = @import("editor.zig");
 const wardrobe = @import("wardrobe.zig");
 const Hover = @import("editor_tip.zig").Hover;
+const map_settings = @import("map_settings.zig");
 const world = @import("world.zig");
 const ui = @import("editor_ui.zig");
 const arena = @import("arena.zig");
@@ -29,14 +36,14 @@ const FileAction = editor_panel.FileAction;
 const Gauge = editor_panel.Gauge;
 const Model = wardrobe.Model;
 const Group = Model.Group;
-const Kind = world.Kind;
+const Kind = map_placement.Kind;
 const LeaveChoice = editor_prompt.LeaveChoice;
 const LinkFields = editor_links.LinkFields;
 const LinkPicker = editor_links.LinkPicker;
 const ListFocus = editor_links.ListFocus;
 const MapTitleText = editor_panel.MapTitleText;
 const PaletteLayout = editor_panel.PaletteLayout;
-const Placement = world.Placement;
+const Placement = map_placement.Placement;
 const Request = editor_panel.Request;
 const Save = editor_panel.Save;
 const Size = ui.Size;
@@ -63,7 +70,7 @@ const gaugeRow = editor_panel.gaugeRow;
 const gaugeTrack = editor_panel.gaugeTrack;
 const gaugesFor = editor_panel.gaugesFor;
 const generatorChoice = editor_panel.generatorChoice;
-const gpa = world.gpa;
+const gpa = std.heap.page_allocator;
 const groupHeadingY = editor_panel.groupHeadingY;
 const groupRow = editor_panel.groupRow;
 const groupStep = editor_panel.groupStep;
@@ -191,7 +198,7 @@ test "the palette lists one cave door and each other placeable kind once" {
 }
 
 test "a kind uses the Object tab's detail rows for at most one purpose" {
-    for (std.enums.values(world.Kind)) |kind| {
+    for (std.enums.values(map_placement.Kind)) |kind| {
         const count = @as(usize, @intFromBool(kind.holdsItem())) + @intFromBool(kind.styled() != null) + @intFromBool(kind.has(.destination)) + @intFromBool(kind == .crystal);
         try std.testing.expect(count <= 1);
     }
@@ -232,28 +239,28 @@ test "right-click loot edits a bundle on either kind and applies it as one undo"
         _ = try panel.updatePrompt(&e, view, clickAt(view, menuRow(view, m, row)), area);
         try std.testing.expectEqual(@as(?u32, id), panel.prompt.?.item.id);
         const apply = newButton(box, .create);
-        _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(itemButton(box, @intFromEnum(world.Item.cracked_fragment)), false)), area);
+        _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(itemButton(box, @intFromEnum(map_items.Item.cracked_fragment)), false)), area);
         _ = try panel.updatePrompt(&e, view, clickAt(view, apply), area);
         try std.testing.expect(panel.prompt != null);
-        for (std.enums.values(world.Item), 0..) |_, i| {
+        for (std.enums.values(map_items.Item), 0..) |_, i| {
             const option = itemButton(box, i);
             try std.testing.expect(option.y + option.height <= apply.y);
             _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(option, true)), area);
         }
-        _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(itemButton(box, @intFromEnum(world.Item.arrows)), true)), area);
+        _ = try panel.updatePrompt(&e, view, clickAt(view, lootStep(itemButton(box, @intFromEnum(map_items.Item.arrows)), true)), area);
         try std.testing.expect(e.map.at(id).?.loot.eql(.default));
         _ = try panel.updatePrompt(&e, view, clickAt(view, apply), area);
         try std.testing.expect(panel.prompt == null);
         const loot = e.map.at(id).?.loot;
         try std.testing.expectEqual(@as(u8, 2), loot.count(.arrows));
-        try std.testing.expectEqual(@as(u16, world.Loot.items.len + 1), loot.total());
+        try std.testing.expectEqual(@as(u16, map_items.Loot.items.len + 1), loot.total());
     }
     _ = try e.undo();
     try std.testing.expectEqual(@as(u8, 2), e.map.at(pickup).?.loot.count(.arrows));
     try std.testing.expect(e.map.at(chest).?.loot.eql(.default));
-    const written = try e.map.text();
-    defer world.gpa.free(written);
-    var loaded = try world.parse(written);
+    const written = try map_format.encode(&e.map);
+    defer std.heap.page_allocator.free(written);
+    var loaded = try map_format.parse(written);
     defer loaded.deinit();
     try std.testing.expect(loaded.placements.items[0].loot.eql(e.map.at(pickup).?.loot));
     try std.testing.expect(loaded.placements.items[1].loot.eql(.default));
@@ -362,10 +369,10 @@ test "the Favorites list scrolls to its last row and stops above the group contr
 }
 
 test "the link picker matches door and location labels independently of filename casing" {
-    const link = LinkFields{ .id = 1, .mode = .link_door, .values = .{ world.boundedName("Cave"), world.boundedName("Entrance") } };
+    const link = LinkFields{ .id = 1, .mode = .link_door, .values = .{ map_names.boundedName("Cave"), map_names.boundedName("Entrance") } };
     try std.testing.expectEqual(map_files.sameName("cave", "Cave"), link.matches(0, "cave"));
     try std.testing.expect(link.matches(1, "entrance"));
-    const location = LinkFields{ .id = 1, .mode = .drop_on_location, .values = .{ world.boundedName("Collapse"), .{} } };
+    const location = LinkFields{ .id = 1, .mode = .drop_on_location, .values = .{ map_names.boundedName("Collapse"), .{} } };
     try std.testing.expect(location.matches(0, "collapse"));
 }
 
@@ -379,11 +386,11 @@ test "targeted loot history keeps the ground of an unchanged selected ramp" {
     e.select(ramp, false);
     e.select(chest, true);
     const serial = e.groundNow().serial;
-    var contents = world.Loot.default;
+    var contents = map_items.Loot.default;
     contents.set(.cracked_fragment, 3);
     try e.setLoot(chest, contents);
     _ = try e.undo();
-    try std.testing.expect(e.map.at(chest).?.loot.eql(world.Loot.default));
+    try std.testing.expect(e.map.at(chest).?.loot.eql(map_items.Loot.default));
     try std.testing.expectEqual(serial, e.groundNow().serial);
     _ = try e.redo();
     try std.testing.expect(e.map.at(chest).?.loot.eql(contents));
@@ -422,9 +429,9 @@ test "a crystal name belongs to one selected crystal and survives undo and map s
     try e.editCrystalName(id, " ");
     try std.testing.expectEqualStrings("", e.map.at(id).?.crystal_name.constSlice());
     _ = try e.undo();
-    const written = try e.map.text();
-    defer world.gpa.free(written);
-    var loaded = try world.parse(written);
+    const written = try map_format.encode(&e.map);
+    defer std.heap.page_allocator.free(written);
+    var loaded = try map_format.parse(written);
     defer loaded.deinit();
     try std.testing.expectEqualStrings(title, loaded.placements.items[0].crystal_name.constSlice());
     try std.testing.expectEqualStrings("", loaded.placements.items[1].crystal_name.constSlice());
@@ -460,23 +467,23 @@ test "the cave context menu names a door and picks its remote destination" {
     const link_row = menuRow(view, m, std.mem.indexOfScalar(editor.Action, actions, .link_door).?);
     _ = try panel.updatePrompt(&e, view, clickAt(view, link_row), area);
     try std.testing.expectEqual(.link_door, panel.prompt.?.link.mode);
-    try chooseLinkOption(&panel, &e, view, area, 0, world.first_cave);
+    try chooseLinkOption(&panel, &e, view, area, 0, map_bundle.first_cave);
     try chooseLinkOption(&panel, &e, view, area, 1, "entrance");
     _ = try panel.updatePrompt(&e, view, clickAt(view, newButton(promptBox(view), .create)), area);
     try std.testing.expect(panel.prompt == null);
     const door = e.map.at(id).?;
-    try std.testing.expectEqualStrings(world.first_cave, door.destination.constSlice());
+    try std.testing.expectEqualStrings(map_bundle.first_cave, door.destination.constSlice());
     try std.testing.expectEqualStrings("entrance", door.target_door.constSlice());
     panel.openLink(&e, id, .link_door);
     try chooseLinkOption(&panel, &e, view, area, 0, "");
     try std.testing.expectEqual(@as(usize, 0), panel.prompt.?.link.values[1].len);
-    const target = try e.map.add(.{ .kind = .vine_cave, .x = 0, .z = 10, .door_name = world.boundedName("local") });
+    const target = try e.map.add(.{ .kind = .vine_cave, .x = 0, .z = 10, .door_name = map_names.boundedName("local") });
     try chooseLinkOption(&panel, &e, view, area, 1, "local");
     _ = try panel.updatePrompt(&e, view, clickAt(view, newButton(promptBox(view), .create)), area);
     try std.testing.expectEqual(target, e.map.namedDoor(e.map.at(id).?.target_door.constSlice()).?);
     try std.testing.expectEqual(@as(usize, 0), e.map.at(id).?.destination.len);
     _ = try e.undo();
-    try std.testing.expectEqualStrings(world.first_cave, e.map.at(id).?.destination.constSlice());
+    try std.testing.expectEqualStrings(map_bundle.first_cave, e.map.at(id).?.destination.constSlice());
 
     for ([_]editor.Action{ .add_door_vines, .remove_door_vines }, [_]Kind{ .vine_cave, .cave }) |action, kind| {
         const menu = e.menu(v2(40, 40), id, null).?;
@@ -486,7 +493,7 @@ test "the cave context menu names a door and picks its remote destination" {
         const edited = e.map.at(id).?;
         try std.testing.expectEqual(kind, edited.kind);
         try std.testing.expectEqualStrings("outer", edited.door_name.constSlice());
-        try std.testing.expectEqualStrings(world.first_cave, edited.destination.constSlice());
+        try std.testing.expectEqualStrings(map_bundle.first_cave, edited.destination.constSlice());
         try std.testing.expectEqualStrings("entrance", edited.target_door.constSlice());
     }
     _ = try e.undo();
@@ -496,7 +503,7 @@ test "the cave context menu names a door and picks its remote destination" {
 test "fog door context picker applies a particular boss, saves, unlinks and undoes" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     e.newMap("test_fog_door", 40, 40);
     const tree = try e.map.add(.{ .kind = .tree, .x = 10, .z = 10 });
@@ -517,14 +524,14 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
     try chooseLinkOption(&panel, &e, view, area, 0, name);
     try std.testing.expectEqual(@as(u32, 0), e.map.at(id).?.boss);
     try std.testing.expectEqual(boss, panel.prompt.?.link.boss_id.?);
-    panel.prompt.?.link.values[0] = world.boundedName("Updated caption");
+    panel.prompt.?.link.values[0] = map_names.boundedName("Updated caption");
     const apply = clickAt(view, newButton(promptBox(view), .create));
     _ = try panel.updatePrompt(&e, view, apply, area);
     const key = e.map.at(id).?.boss;
     try std.testing.expectEqual(boss, e.map.bossPlacement(key).?.id);
-    const saved = try e.map.text();
+    const saved = try map_format.encode(&e.map);
     defer gpa.free(saved);
-    var loaded = try world.parse(saved);
+    var loaded = try map_format.parse(saved);
     defer loaded.deinit();
     try std.testing.expectEqual(@as(f32, 8), loaded.bossPlacement(loaded.placements.items[0].boss).?.x);
     panel.openLink(&e, id, .set_boss);
@@ -551,10 +558,10 @@ test "fog door context picker applies a particular boss, saves, unlinks and undo
 test "location dropdowns link and unlink boulders and map titles have their own undo step" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     e.newMap("test_title", 30, 30);
-    _ = try e.map.add(.{ .kind = .location, .x = 1, .z = 0, .location_name = world.boundedName("bridge") });
+    _ = try e.map.add(.{ .kind = .location, .x = 1, .z = 0, .location_name = map_names.boundedName("bridge") });
     const boulder = try e.map.add(.{ .kind = .boulder, .x = 3, .z = 4 });
     e.select(boulder, false);
     var panel = Panel{};
@@ -636,14 +643,14 @@ test "list focus follows arrows, endpoints, typing and wheel without hiding the 
 test "a link picker reveals the current location and keeps navigation separate from Apply" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     for (0..10) |i| {
         var buf: [8]u8 = undefined;
         const name = try std.fmt.bufPrint(&buf, "site{d}", .{i});
-        _ = try e.map.add(.{ .kind = .location, .x = 1, .z = 0, .location_name = world.boundedName(name) });
+        _ = try e.map.add(.{ .kind = .location, .x = 1, .z = 0, .location_name = map_names.boundedName(name) });
     }
-    const id = try e.map.add(.{ .kind = .boulder, .x = 3, .z = 4, .location_name = world.boundedName("site9") });
+    const id = try e.map.add(.{ .kind = .boulder, .x = 3, .z = 4, .location_name = map_names.boundedName("site9") });
     var p = Panel{};
     defer p.deinit();
     const view = ui.view(hud.View.reference);
@@ -682,7 +689,7 @@ test "a link picker reveals the current location and keeps navigation separate f
 test "floor sliders capture a single dimension and ignore a release from another control" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var p = Panel{};
     defer p.deinit();
@@ -693,7 +700,7 @@ test "floor sliders capture a single dimension and ignore a release from another
     in.pressed = false;
     in.released = true;
     _ = try p.updatePrompt(&e, view, in, area);
-    try std.testing.expectEqual(world.default_floor, p.prompt.?.new.d);
+    try std.testing.expectEqual(terrain_grid.default_floor, p.prompt.?.new.d);
     in = clickAt(view, promptTrack(box, 0));
     in.down = true;
     _ = try p.updatePrompt(&e, view, in, area);
@@ -702,16 +709,16 @@ test "floor sliders capture a single dimension and ignore a release from another
     in.released = true;
     in.mouse = pixels(view, box.x + box.width, promptTrack(box, 1).y);
     _ = try p.updatePrompt(&e, view, in, area);
-    try std.testing.expectEqual(world.max_floor, p.prompt.?.new.w);
-    try std.testing.expectEqual(world.default_floor, p.prompt.?.new.d);
+    try std.testing.expectEqual(terrain_grid.max_floor, p.prompt.?.new.w);
+    try std.testing.expectEqual(terrain_grid.default_floor, p.prompt.?.new.d);
     try std.testing.expect(p.prompt.?.new.dragging == null);
 }
 
 test "map title entry keeps complete UTF-8 characters at the byte limit" {
     const view = ui.view(hud.View.reference);
     var input = clickAt(view, map_title_button);
-    const prefix = "a" ** (world.name_capacity - 2);
-    var title = world.boundedName(prefix);
+    const prefix = "a" ** (map_names.name_capacity - 2);
+    var title = map_names.boundedName(prefix);
     try input.typed.appendSlice("éx");
     editName(&title, input, .title);
     try std.testing.expectEqualStrings(prefix ++ "é", title.constSlice());
@@ -780,7 +787,7 @@ test "a fitted map title keeps its unsaved marker" {
         .glyphs = &glyphs,
     };
     var buf: MapTitleText = undefined;
-    const name = "é" ** (world.name_capacity / 2);
+    const name = "é" ** (map_names.name_capacity / 2);
     const shown = shownMapTitle(font, &buf, name, true);
     try std.testing.expect(std.mem.endsWith(u8, shown, "..." ++ modified_title_mark));
     try std.testing.expect(std.unicode.utf8ValidateSlice(shown));
@@ -791,7 +798,7 @@ test "a fitted map title keeps its unsaved marker" {
 test "leaving Look during a held adjustment banks one undoable object edit" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
     e.select(tree, false);
@@ -817,10 +824,10 @@ test "cancel and a failed replacement leave the current map intact" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.makePath(map_files.fixture_dir);
-    try tmp.dir.writeFile(.{ .sub_path = std.fmt.comptimePrint(map_files.path_format, .{ map_files.fixture_dir, comptime world.fixtureName("bad_open") }), .data = "invalid" });
+    try tmp.dir.writeFile(.{ .sub_path = std.fmt.comptimePrint(map_files.path_format, .{ map_files.fixture_dir, comptime map_bundle.fixtureName("bad_open") }), .data = "invalid" });
     var e = editor.Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap(world.fixtureName("keep_me"), 42, 44);
+    e.newMap(map_bundle.fixtureName("keep_me"), 42, 44);
     var p = Panel{};
     defer p.deinit();
     const view = ui.view(v2(1280, 720));
@@ -841,19 +848,19 @@ test "cancel and a failed replacement leave the current map intact" {
     try std.testing.expectEqual(.none, try p.updatePrompt(&e, view, folder, area));
     var open = &p.prompt.?.open;
     const index = for (open.names, 1..) |name, i| {
-        if (std.mem.eql(u8, name, world.fixtureName("bad_open"))) break i;
+        if (std.mem.eql(u8, name, map_bundle.fixtureName("bad_open"))) break i;
     } else return error.MissingTestMap;
     open.focus.reveal(index, open_rows);
     try std.testing.expect((try p.updatePrompt(&e, view, clickAt(view, listRow(box, index - open.focus.first)), area)) == .none);
     try std.testing.expect(e.dirty and e.map.floor_w == 42);
-    try std.testing.expectEqualStrings(world.fixtureName("keep_me"), e.name.constSlice());
+    try std.testing.expectEqualStrings(map_bundle.fixtureName("keep_me"), e.name.constSlice());
     var over_cap = world.World{};
     defer over_cap.deinit();
     for (0..arena.max_braziers + 1) |_| _ = try over_cap.add(.{ .kind = .brazier, .x = 0, .z = 0 });
-    try e.store.save(&over_cap, world.fixtureName("over_cap"));
-    try std.testing.expectError(error.TooManyBraziers, e.open(world.fixtureName("over_cap"), area));
+    try e.store.save(&over_cap, map_bundle.fixtureName("over_cap"));
+    try std.testing.expectError(error.TooManyBraziers, e.open(map_bundle.fixtureName("over_cap"), area));
     try std.testing.expect(e.dirty and e.map.floor_w == 42);
-    try std.testing.expectEqualStrings(world.fixtureName("keep_me"), e.name.constSlice());
+    try std.testing.expectEqualStrings(map_bundle.fixtureName("keep_me"), e.name.constSlice());
 }
 
 test "new map and save as refuse an existing map name even if the file is malformed" {
@@ -862,8 +869,8 @@ test "new map and save as refuse an existing map name even if the file is malfor
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.makePath(map_files.fixture_dir);
-    const taken = comptime world.fixtureName("name_in_use");
-    const filename = comptime if (@import("builtin").os.tag == .windows) world.fixtureName("Name_In_Use") else taken;
+    const taken = comptime map_bundle.fixtureName("name_in_use");
+    const filename = comptime if (@import("builtin").os.tag == .windows) map_bundle.fixtureName("Name_In_Use") else taken;
     const path = std.fmt.comptimePrint(map_files.path_format, .{ map_files.fixture_dir, filename });
     try tmp.dir.writeFile(.{ .sub_path = path, .data = "malformed" });
     var e = editor.Editor.init(tmp.dir);
@@ -874,8 +881,8 @@ test "new map and save as refuse an existing map name even if the file is malfor
     const view = ui.view(v2(1280, 720));
     const create = clickAt(view, newButton(promptBox(view), .create));
     for ([_]?Save{ null, .{} }) |save_as| {
-        for ([_][]const u8{ taken, world.fixture_map }) |name| {
-            panel.openPrompt(.{ .new = .{ .name = world.boundedName(name), .w = 40, .d = 40, .save_as = save_as } });
+        for ([_][]const u8{ taken, map_bundle.fixture_map }) |name| {
+            panel.openPrompt(.{ .new = .{ .name = map_names.boundedName(name), .w = 40, .d = 40, .save_as = save_as } });
             try std.testing.expectEqual(.none, try panel.updatePrompt(&e, view, create, area));
             try std.testing.expectEqual(@as(?anyerror, error.MapNameInUse), panel.prompt.?.new.name_error);
             try std.testing.expect(e.dirty and e.name.len == 0 and e.map.floor_w == 42 and e.map.floor_d == 44);
@@ -892,18 +899,18 @@ test "renaming a map file reopens the title prompt only for an unapplied title" 
     defer tmp.cleanup();
     var e = editor.Editor.init(tmp.dir);
     defer e.deinit();
-    e.newMap(comptime world.fixtureName("rename_before"), 40, 40);
+    e.newMap(comptime map_bundle.fixtureName("rename_before"), 40, 40);
     try e.setMapTitle("Coast");
     try e.save();
     var panel = Panel{};
     defer panel.deinit();
     const view = ui.view(hud.View.reference);
     const apply = clickAt(view, newButton(promptBox(view), .create));
-    panel.openPrompt(.{ .rename_file = .{ .name = e.name, .title_draft = .{ .text = world.boundedName("Draft") } } });
+    panel.openPrompt(.{ .rename_file = .{ .name = e.name, .title_draft = .{ .text = map_names.boundedName("Draft") } } });
     _ = try panel.updatePrompt(&e, view, .{ .camera = apply.camera, .ray = apply.ray, .escape = true }, area);
     try std.testing.expectEqualStrings("Draft", panel.prompt.?.title.text.constSlice());
-    for ([_][]const u8{ "Coast", "Quarry" }, [_][]const u8{ comptime world.fixtureName("rename_first"), comptime world.fixtureName("rename_second") }) |title, name| {
-        panel.openPrompt(.{ .rename_file = .{ .name = world.boundedName(name), .title_draft = .{ .text = world.boundedName(title), .can_rename = true } } });
+    for ([_][]const u8{ "Coast", "Quarry" }, [_][]const u8{ comptime map_bundle.fixtureName("rename_first"), comptime map_bundle.fixtureName("rename_second") }) |title, name| {
+        panel.openPrompt(.{ .rename_file = .{ .name = map_names.boundedName(name), .title_draft = .{ .text = map_names.boundedName(title), .can_rename = true } } });
         const request = try panel.updatePrompt(&e, view, apply, area);
         try std.testing.expectEqualStrings(name, request.renamed.after.constSlice());
         try std.testing.expectEqualStrings("Coast", e.map.name.constSlice());
@@ -916,12 +923,12 @@ test "renaming a map file reopens the title prompt only for an unapplied title" 
 test "save as edits a prefilled UTF-8 name and only clears errors when the name changes" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var panel = Panel{};
     defer panel.deinit();
     panel.openPrompt(.{ .new = .{
-        .name = world.boundedName("map_é"),
+        .name = map_names.boundedName("map_é"),
         .save_as = .{},
         .name_error = error.MapNameInUse,
     } });
@@ -988,7 +995,7 @@ test "editor fight targets the selected foe or the isolated model" {
 test "Reset to Game View restores gameplay framing at the edited spot from either tab" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     e.paint(3, 4, false);
     var look = editor_look.Look{};
@@ -1024,7 +1031,7 @@ test "the status bar along the viewport bottom is panel space" {
 test "Play from here requests the F5 playtest from either map editor tab" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var look = editor_look.Look{};
     var draft = wardrobe.Looks{};
@@ -1042,7 +1049,7 @@ test "Play from here requests the F5 playtest from either map editor tab" {
 test "the paint row stays lit for whichever cover it arms" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var panel = Panel{ .tab = .look };
     var look = editor_look.Look{};
@@ -1063,7 +1070,7 @@ test "the paint row stays lit for whichever cover it arms" {
 test "terrain palette selects materials and paints each brush footprint" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var panel = Panel{ .tab = .look };
     var look = editor_look.Look{};
@@ -1109,7 +1116,7 @@ test "terrain palette selects materials and paints each brush footprint" {
 test "location tint swatches respond to a click and night preview stays out of undo" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var panel = Panel{ .tab = .object };
     defer panel.deinit();
@@ -1145,7 +1152,7 @@ test "location tint swatches respond to a click and night preview stays out of u
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = last }, size, 0, area);
     try std.testing.expect(e.map.get(id).?.night_weather == .moonbeams and e.map.get(id).?.weather == .map);
     _ = try e.undo();
-    try std.testing.expectEqual(world.LocalWeather.map, e.map.get(id).?.night_weather);
+    try std.testing.expectEqual(map_placement.LocalWeather.map, e.map.get(id).?.night_weather);
     const preview_button = dayNightButton(lightPreviewRow(view, gauges.len), true);
     try std.testing.expect(preview_button.y + preview_button.height <= view.h);
 }
@@ -1153,7 +1160,7 @@ test "location tint swatches respond to a click and night preview stays out of u
 test "the skybox tool isolates map settings and groups a color drag for undo" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var panel = Panel{ .tab = .look };
     var look = editor_look.Look{};
@@ -1169,35 +1176,35 @@ test "the skybox tool isolates map settings and groups a color drag for undo" {
     }
     try std.testing.expect(panel.tab == .object and e.armed == .skybox and !e.dirty);
     const open = gaugesFor(&e);
-    try std.testing.expectEqual(world.Skybox.Channel.stars, open.constSlice()[4].setting.sky);
+    try std.testing.expectEqual(map_settings.Skybox.Channel.stars, open.constSlice()[4].setting.sky);
     _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, dayNightButton(skyPreviewRow(view, open.len), true)) }, size, 0, area);
     try std.testing.expect(e.sky_preview_night and !e.preview_night and !e.dirty);
     _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, SkyButton.cavern.box(view, open.len)) }, size, 0, area);
     try std.testing.expect(e.map.skybox.mode == .cavern and e.dirty and e.map.climate == .clear);
     const cave = gaugesFor(&e);
-    try std.testing.expectEqual(world.Skybox.Channel.stalactites, cave.constSlice()[4].setting.sky);
+    try std.testing.expectEqual(map_settings.Skybox.Channel.stalactites, cave.constSlice()[4].setting.sky);
     const track = gaugeTrack(view, 0);
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_pressed = true, .mouse_down = true }, .pointer = inside(view, track) }, size, 0, area);
     _ = try panel.update(&e, &look, &draft, .{ .menu = .{ .mouse_released = true }, .pointer = pixels(view, track.x + track.width, track.y + 6) }, size, 0, area);
     const edited = e.map.skybox;
     try std.testing.expectEqual(@as(f32, 200), edited.red);
     _ = try panel.update(&e, &look, &draft, .{ .menu = click, .pointer = inside(view, SkyButton.reset.box(view, cave.len)) }, size, 0, area);
-    try std.testing.expectEqual(world.Skybox{}, e.map.skybox);
+    try std.testing.expectEqual(map_settings.Skybox{}, e.map.skybox);
     _ = try e.undo();
     try std.testing.expectEqual(edited, e.map.skybox);
     _ = try e.undo();
-    try std.testing.expectEqual(world.Skybox{ .mode = .cavern }, e.map.skybox);
+    try std.testing.expectEqual(map_settings.Skybox{ .mode = .cavern }, e.map.skybox);
     _ = try e.undo();
-    try std.testing.expectEqual(world.Skybox{}, e.map.skybox);
+    try std.testing.expectEqual(map_settings.Skybox{}, e.map.skybox);
     _ = try e.redo();
-    try std.testing.expectEqual(world.Skybox.Mode.cavern, e.map.skybox.mode);
+    try std.testing.expectEqual(map_settings.Skybox.Mode.cavern, e.map.skybox.mode);
     try std.testing.expectEqual(wardrobe.Looks{}, draft);
 }
 
 test "the water tool opens shared appearance sliders without editing terrain" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var panel = Panel{ .tab = .look };
     var look = editor_look.Look{};
@@ -1227,7 +1234,7 @@ test "the water tool opens shared appearance sliders without editing terrain" {
 test "the group rotation button orbits both props in one undo step" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     const a = try e.place(.{ .kind = .bush, .x = -1, .z = 0 });
     const imported_yaw: f32 = 360 * (1 << 25);
@@ -1252,7 +1259,7 @@ test "the group rotation button orbits both props in one undo step" {
 test "New seed on a tree-led selection leaves a ramp in it unseeded" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0, .seed = 1 });
     const ramp = try e.place(.{ .kind = .ramp, .x = 6, .z = 0, .shape = jitter.defaultShape(.ramp) });
@@ -1298,14 +1305,14 @@ test "Object actions, generator help, terrain and loot fit the minimum window" {
     const border = borderButton(view, borders.len - 1);
     try std.testing.expect(border.y + border.height < limit);
     const box = promptBox(view);
-    const loot = itemButton(box, world.Loot.items.len - 1);
+    const loot = itemButton(box, map_items.Loot.items.len - 1);
     try std.testing.expect(loot.y + loot.height <= newButton(box, .create).y);
 }
 
 test "clicking a tree's generator row steps it forward from the right half and back from the left" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0, .seed = 1 });
     e.select(tree, false);
@@ -1361,9 +1368,9 @@ test "hover lists the current contents of a pickup or chest without selecting it
     const chest = try map.add(.{ .kind = .chest, .x = 2, .z = 0, .loot = .{ .counts = .{ .arrows = 12, .cracked_fragment = 3 } } });
     Panel.placementTip(view, &map, chest, &hover);
     try std.testing.expectEqualStrings("Chest\nCracked Fragment   3\nArrows   12", hover.message.constSlice());
-    for (world.Loot.items) |item| map.get(chest).?.loot.set(item, 255);
+    for (map_items.Loot.items) |item| map.get(chest).?.loot.set(item, 255);
     Panel.placementTip(view, &map, chest, &hover);
-    try std.testing.expectEqual(world.Loot.items.len, std.mem.count(u8, hover.message.constSlice(), "   255"));
+    try std.testing.expectEqual(map_items.Loot.items.len, std.mem.count(u8, hover.message.constSlice(), "   255"));
 }
 
 test "foe tooltip shows placement overrides and species defaults without selecting" {
@@ -1394,7 +1401,7 @@ test "editor tooltip distinguishes placement rules and spawn schedules" {
 test "a Look key during another control's gesture leaves that gesture open to cancel" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
     e.select(tree, false);
@@ -1417,7 +1424,7 @@ test "a Look key during another control's gesture leaves that gesture open to ca
 test "the map's Look tab edits the selection's own look, and its defaults button opens and leaves the viewer" {
     const area = try arena.testArena();
     defer area.destroy();
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     const tree = try e.place(.{ .kind = .tree, .x = 0, .z = 0 });
     e.select(tree, false);

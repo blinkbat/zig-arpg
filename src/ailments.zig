@@ -86,6 +86,11 @@ pub const TimedAilment = struct {
 pub const Indicators = struct {
     pub const fade_time: f32 = 0.15;
     pub const Kind = enum { poison, bleed, blinded, confused, burning };
+    comptime {
+        var timed = 0;
+        for (std.meta.fields(AilmentState)) |field| timed += @intFromBool(field.type == TimedAilment);
+        if (timed != std.meta.fields(Kind).len) @compileError("each TimedAilment in AilmentState needs an Indicators.Kind");
+    }
     pub const Timer = struct {
         left: f32 = 0,
         age: f32 = 0,

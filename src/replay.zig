@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const driver = @import("driver.zig");
@@ -94,7 +95,7 @@ fn appendLeaves(hash: *std.hash.Wyhash, value: anytype) void {
         .array => hash.update(std.mem.asBytes(&elements(value))),
         .pointer => |p| if (p.size == .slice)
             hash.update(std.mem.asBytes(&elements(value.*)))
-        else if (T == *const @import("projectile.zig").BowShot or T == *const @import("script.zig").Line)
+        else if (T == *const @import("projectile.zig").BowShot or T == *const @import("map_script.zig").Line)
             appendLeaves(hash, value.*)
         else if (T != *const world.World)
             @compileError("No fingerprint for " ++ @typeName(T)),
@@ -361,8 +362,8 @@ fn expectSameReplay(name: []const u8, first: []const u64, second: []const u64) !
 }
 
 test "the same inputs replay to the same state on every tick" {
-    inline for (.{ world.fixture_map, world.centipede_fixture, world.lantern_fixture }) |name| {
-        var map = try world.loadBundled(name);
+    inline for (.{ map_bundle.fixture_map, map_bundle.centipede_fixture, map_bundle.lantern_fixture }) |name| {
+        var map = try map_bundle.loadBundled(name);
         defer map.deinit();
         var traces: [2][6 * visit_ticks]u64 = undefined;
         for (&traces) |*trace| try record(&map, 1, trace);

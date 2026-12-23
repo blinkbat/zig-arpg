@@ -100,15 +100,12 @@ fn fly(f: *Foe, goal: V, hero_face: V, area: *arena.Arena, random: std.Random, e
         const approach = calc.ease(distance, 1.5, 3.5);
         const cruise = @max(f.home.y, goal.y) + cruise_height;
         const desired = if (f.state == .returning) cruise else std.math.lerp(goal.y, cruise, approach);
-        const next = calc.offsetXZ(f.pos, f.face, @min(distance, t.speed * tick));
-        const ahead = area.flightFloor(next);
+        const stride = @min(distance, t.speed * tick);
+        const ahead = area.flightFloor(calc.offsetXZ(f.pos, f.face, stride));
         const nose = calc.offsetXZ(f.pos, f.face, @min(distance, arena.actor_radius));
         const altitude = @max(desired, ahead, area.rise(nose.x, nose.z));
         f.pos.y = calc.approach(f.pos.y, altitude, 1.5 * tick, 2.4 * tick);
-        if (f.pos.y >= ahead and area.floorClearance(next) >= arena.actor_radius) {
-            f.pos.x = next.x;
-            f.pos.z = next.z;
-        }
+        f.pos = ai.displace(f.pos, f.face, stride, true, area);
     }
     f.stride += tick * t.cadence;
     if (f.state == .chase and f.flyover == null and combat.sameLevel(f.pos, goal)) {

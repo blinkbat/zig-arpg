@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -631,8 +632,7 @@ test "a sloped deck catches uphill spray and fades what lands on it" {
 test "an uphill spark bounces where its flight meets the ramp" {
     const area = try arena.testArena();
     defer area.destroy();
-    const maps = @import("world.zig");
-    var w = try maps.loadBundled(maps.terrain_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer w.deinit();
     try area.loadEditor(&w);
     var e = Effects{};

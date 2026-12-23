@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_items = @import("map_items.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const gen = @import("generation.zig");
 const foe_kinds = @import("foe_kind.zig");
@@ -154,7 +156,7 @@ pub const Model = enum {
             .rat => "Rat",
             .fish => "Fish",
             .fireflies => "Fireflies",
-            .cracked_fragment => world.Item.cracked_fragment.name(),
+            .cracked_fragment => map_items.Item.cracked_fragment.name(),
             .chest => "Chest",
             .crystal => "Crystal",
             .bloat => "Caustic Bloat",
@@ -211,7 +213,7 @@ pub const Model = enum {
         };
     }
 
-    pub fn of(kind: world.Kind) Model {
+    pub fn of(kind: placement.Kind) Model {
         return switch (kind) {
             .arch, .pier, .wall, .gate => .ruins,
             .iron_gate => .iron_gate,
@@ -220,7 +222,7 @@ pub const Model = enum {
             .ladder => .ladder,
             .location => .floor,
             .boulder, .rock => .rocks,
-            inline else => |k| comptime if (k.affectsTerrain()) .floor else if (k.debris()) .debris else world.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
+            inline else => |k| comptime if (k.affectsTerrain()) .floor else if (k.debris()) .debris else placement.sameTag(Model, k.base()) orelse @compileError("missing model for " ++ @tagName(k)),
         };
     }
 
@@ -247,7 +249,7 @@ pub const Model = enum {
         return foe_models.get(m);
     }
 
-    pub fn sceneryKinds(m: Model) []const world.Kind {
+    pub fn sceneryKinds(m: Model) []const placement.Kind {
         return scenery_kinds.get(m);
     }
 
@@ -256,7 +258,7 @@ pub const Model = enum {
     }
 
     pub fn generator(m: Model) ?gen.Kind {
-        return world.sameTag(gen.Kind, m);
+        return placement.sameTag(gen.Kind, m);
     }
 
     pub fn tailored(m: Model) bool {
@@ -327,8 +329,8 @@ pub const Model = enum {
 
 const scenery_kinds = blk: {
     @setEvalBranchQuota(10_000);
-    var table = std.EnumArray(Model, []const world.Kind).initFill(&.{});
-    for (std.enums.values(world.Kind)) |kind| {
+    var table = std.EnumArray(Model, []const placement.Kind).initFill(&.{});
+    for (std.enums.values(placement.Kind)) |kind| {
         if (kind.scenery() and !kind.floating()) {
             const kinds = table.getPtr(Model.of(kind));
             kinds.* = kinds.* ++ .{kind};
@@ -634,11 +636,11 @@ pub const Part = enum {
     }
 
     pub fn cover(p: Part) ?terrain.Cover {
-        return world.sameTag(terrain.Cover, p);
+        return placement.sameTag(terrain.Cover, p);
     }
 
     pub fn ofCover(c: terrain.Cover) Part {
-        return world.sameTag(Part, c).?;
+        return placement.sameTag(Part, c).?;
     }
 
     fn tufts(p: Part) f32 {
@@ -1117,15 +1119,10 @@ pub const shader_material_data = blk: {
         array("int", "clothRows", fmt("{d}", .{rows.len}), &row_list);
 };
 
-const Jet = @import("fire_imp.zig").Jet;
 pub const material_glsl = shader_material_data ++ render_target.luma_glsl ++
     "const vec3 gradeLuma = " ++ render_target.glslVec(grade_luma) ++ ";\n" ++
     render_target.glslChannels(Strata.Factors, "strata") ++ render_target.glslChannels(MaterialSettings, "material") ++
-    render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl") ++
-    render_target.glslEnum(FlameMode, "flame") ++
-    "const float jetStartRadius = " ++ render_target.glslFloat(Jet.radius(0)) ++
-    ", jetSpread = " ++ render_target.glslFloat(Jet.spread) ++ ";\n" ++
-    @embedFile("flame.glsl");
+    render_target.glslChannels(VariationRange, "range") ++ @embedFile("hero_material.glsl");
 
 pub const FlameMode = enum(u8) { coal, stream, orb, tongue, brazier };
 // Saturation pivots on Rec. 709 luminance.
@@ -1591,26 +1588,26 @@ pub const Tailor = struct {
 };
 
 pub fn traitOf(slider: Slider) ?Trait {
-    return world.sameTag(Trait, slider);
+    return placement.sameTag(Trait, slider);
 }
 
 test "every generator names a model and every material slider names a trait" {
-    for (std.enums.values(gen.Kind)) |k| try std.testing.expect(world.sameTag(Model, k) != null);
+    for (std.enums.values(gen.Kind)) |k| try std.testing.expect(placement.sameTag(Model, k) != null);
     for (std.enums.values(Slider)) |s| try std.testing.expectEqual(!s.isStrata(), traitOf(s) != null);
 }
 
-pub fn tailorable(kind: world.Kind) bool {
+pub fn tailorable(kind: placement.Kind) bool {
     return Model.of(kind).tailored();
 }
 
-pub fn tailoredParts(kind: world.Kind) []const Part {
+pub fn tailoredParts(kind: placement.Kind) []const Part {
     const model = Model.of(kind);
     return if (model.tailored()) model.parts() else &.{};
 }
 
 pub const max_tailored_parts = blk: {
     var most = 0;
-    for (std.enums.values(world.Kind)) |kind| most = @max(most, tailoredParts(kind).len);
+    for (std.enums.values(placement.Kind)) |kind| most = @max(most, tailoredParts(kind).len);
     break :blk most;
 };
 
@@ -1709,7 +1706,7 @@ pub const Cuts = struct {
     }
 
     // Preserve occupied slots for meshes baked before edits.
-    pub fn sync(c: *Cuts, placements: []const world.Placement) error{TooManyLooks}!void {
+    pub fn sync(c: *Cuts, placements: []const placement.Placement) error{TooManyLooks}!void {
         var kept = std.StaticBitSet(max_cuts).initEmpty();
         var pending = std.BoundedArray(Cut, max_cuts){};
         var it = Worn{ .placements = placements };
@@ -1730,7 +1727,7 @@ pub const Cuts = struct {
         };
     }
 
-    pub fn wear(c: *Cuts, placements: []const world.Placement) error{TooManyLooks}!void {
+    pub fn wear(c: *Cuts, placements: []const placement.Placement) error{TooManyLooks}!void {
         var it = Worn{ .placements = placements };
         while (it.next()) |cut| if (c.find(cut) == null) {
             for (&c.slots) |*slot| {
@@ -1742,13 +1739,13 @@ pub const Cuts = struct {
         };
     }
 
-    pub fn worn(c: *const Cuts, placements: []const world.Placement) bool {
+    pub fn worn(c: *const Cuts, placements: []const placement.Placement) bool {
         var it = Worn{ .placements = placements };
         while (it.next()) |cut| if (c.find(cut) == null) return false;
         return true;
     }
 
-    pub fn fitting(c: *const Cuts, p: world.Placement) Fitting {
+    pub fn fitting(c: *const Cuts, p: placement.Placement) Fitting {
         var f = Fitting{};
         const parts = tailoredParts(p.kind);
         for (parts, p.tailoring.parts[0..parts.len], 0..) |part, tailor, i| {
@@ -1758,7 +1755,7 @@ pub const Cuts = struct {
     }
 
     const Worn = struct {
-        placements: []const world.Placement,
+        placements: []const placement.Placement,
         index: usize = 0,
         part: usize = 0,
 
@@ -1904,8 +1901,7 @@ pub fn normalizeRanges(looks: *Looks) void {
     }
 }
 
-const world = @import("world.zig");
-const terrain = @import("terrain.zig");
+const terrain = @import("terrain_grid.zig");
 
 test "each model lists distinct parts and shared materials keep their fitting slot" {
     var seen = std.EnumSet(Part).initEmpty();
@@ -1998,14 +1994,14 @@ test "strata midpoints are neutral" {
     try std.testing.expectEqual(@as(u8, 7), s.grit);
 }
 
-fn ownRed(p: *world.Placement, part: Part, red: u8) void {
+fn ownRed(p: *placement.Placement, part: Part, red: u8) void {
     const own = p.tailoring.at(part);
     own.set.insert(.red);
     own.values.red = red;
 }
 
 test "worn cuts keep their slots, a freed slot is reused, and the texture holds each cut after the parts" {
-    var placements = [_]world.Placement{
+    var placements = [_]placement.Placement{
         .{ .kind = .tree, .x = 0, .z = 0 },
         .{ .kind = .tree, .x = 1, .z = 0 },
         .{ .kind = .gate, .x = 2, .z = 0 },
@@ -2042,7 +2038,7 @@ test "worn cuts keep their slots, a freed slot is reused, and the texture holds 
 }
 
 test "new cuts reuse holes in first-seen order even when a retained cut appears late" {
-    var p = [_]world.Placement{.{ .kind = .tree, .x = 0, .z = 0 }} ** 4;
+    var p = [_]placement.Placement{.{ .kind = .tree, .x = 0, .z = 0 }} ** 4;
     for (&p, 0..) |*tree, i| ownRed(tree, .leaves, @intCast(i + 1));
     var cuts = Cuts{};
     try cuts.sync(p[0..2]);
@@ -2053,7 +2049,7 @@ test "new cuts reuse holes in first-seen order even when a retained cut appears 
 }
 
 test "a map wearing more distinct looks than the shader holds is refused" {
-    var crowd: [max_cuts + 1]world.Placement = undefined;
+    var crowd: [max_cuts + 1]placement.Placement = undefined;
     for (&crowd, 0..) |*p, i| {
         p.* = .{ .kind = .grass, .x = 0, .z = 0 };
         const own = p.tailoring.at(.blades);

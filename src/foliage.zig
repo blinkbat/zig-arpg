@@ -1,4 +1,5 @@
 const std = @import("std");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const art = @import("art.zig");
 const calc = @import("calc.zig");
@@ -7,7 +8,6 @@ const game = @import("game.zig");
 const grove = @import("grove.zig");
 const render_target = @import("render_target.zig");
 const trunks = @import("trunks.zig");
-const world = @import("world.zig");
 const V = rl.Vector3;
 const v = V.init;
 const vec = rl.math;
@@ -163,7 +163,7 @@ pub const Tracks = struct {
         t.hero.lay(&steps, g.pos, arena.actor_radius, 1, g.time);
         for (&g.foes, &actors.foes, actors.visibility, &t.foes) |*foe, *actor, shown, *track| {
             const weight = shown * (1 - foe.sink());
-            if (actor.* == null or weight <= 0 or foe.tune().sac) {
+            if (actor.* == null or weight <= 0 or foe.tune().gait == .float) {
                 track.marks.len = 0;
                 continue;
             }
@@ -348,7 +348,7 @@ test "trees sway as far at every scale" {
 }
 
 test "plants flex from a still base, hard scenery stays rigid and nothing bends through its floor" {
-    for (std.enums.values(world.Kind)) |kind| {
+    for (std.enums.values(placement.Kind)) |kind| {
         if (!grove.baked(kind) or kind.ruin()) continue;
         for (0..12) |seed| {
             const batch = try grove.localBatch(.{ .kind = kind, .x = 0, .z = 0, .seed = seed }, .{}, .{});
@@ -386,7 +386,7 @@ test "plants flex from a still base, hard scenery stays rigid and nothing bends 
     }
 }
 
-pub fn supple(kind: world.Kind) bool {
+pub fn supple(kind: placement.Kind) bool {
     return kind.trunked() or kind.tuft() or switch (kind) {
         .tall_grass, .cattails, .flowers, .mushroom_cluster, .puffballs => true,
         else => false,

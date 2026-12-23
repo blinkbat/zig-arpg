@@ -79,7 +79,7 @@ Mother Lantern signals readiness, commitment and strike with the weapon itself.
 ## Code
 
 - Use `Foe.contacts` for bodies with parts. Each `Contact` has its own radius, height range and `part`.
-- Set `Tuning.anchored` to resist movement, block every dodge and exclude the boss from shared girth and trail sizes.
+- Set `Tuning.gait` to `.anchored` to resist movement, block every dodge and exclude the boss from shared girth and trail sizes.
 - Blend into each move and start recovery at the final windup pose. [Mother Lantern’s continuity test](../src/mother_lantern_test.zig) follows joints through transitions.
 - Store motion as plain `Foe` fields for exact replay. Draw random numbers only for active effects to preserve other sequences.
 - Check materials at full stretch. Her glowing claw turned half black beyond 3.5 metres when UVs entered the next material. Keep coordinates in band with `paper.uv`.

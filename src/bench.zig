@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const placement = @import("placement.zig");
 const frame_watch = @import("frame_watch.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
@@ -32,12 +34,12 @@ fn benchDrawTime(timer: *std.time.Timer) u64 {
 }
 
 pub fn run(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, chosen: ?[]const u8) !void {
-    var over = try runMap(renderer, font, looks, area, chosen orelse world.fixture_map, chosen == null);
+    var over = try runMap(renderer, font, looks, area, chosen orelse map_bundle.fixture_map, chosen == null);
     if (chosen == null) {
         over = (try benchEditor(renderer, viewer, font, looks, area)) or over;
         over = (try benchSculpt(renderer, viewer, font, looks, area)) or over;
-        if (world.startingName()) |name| {
-            var map = try world.loadBundled(name);
+        if (map_bundle.startingName()) |name| {
+            var map = try map_bundle.loadBundled(name);
             defer map.deinit();
             try renderer.loadMapWithRecipes(&map, looks.generators, area);
             over = (try runMap(renderer, font, looks, area, name, false)) or over;
@@ -96,7 +98,7 @@ fn runMap(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *aren
         if (s.trailed) {
             var k: f32 = 0;
             for (&g.foes) |*f| if (f.hp > 0) {
-                const angle = k * 2.4;
+                const angle = k * @import("calc.zig").golden_angle;
                 const pos = area.grounded(sim.v(start.x + trail_ring * @cos(angle), 0, start.z + trail_ring * @sin(angle)));
                 if (area.fitsAt(pos, f.tune().girth)) placePursuer(f, pos, area);
                 k += 1;
@@ -233,7 +235,7 @@ test "a close benchmark starts beside a present foe, skipping timed spawns" {
 }
 
 test "a benchmark spawn with a flooded east approach uses open ground to the west" {
-    var map = try world.loadBundled(world.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     const spawn = sim.v(-6.5, 0, -7);
     _ = try map.add(.{ .kind = .spine_spitter, .x = spawn.x, .z = spawn.z });
@@ -269,15 +271,15 @@ const Tally = struct {
 
 fn benchEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !bool {
     defer shot_scene.reloadFixture(renderer, area);
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     const tree = try session.openFixture(renderer, looks, .tree, area);
     const e = &session.editor;
     try e.beginGesture();
     const Drag = struct {
         e: *editor.Editor,
-        tree: world.Placement,
-        fn to(at: [2]f32, p: *world.Placement) void {
+        tree: placement.Placement,
+        fn to(at: [2]f32, p: *placement.Placement) void {
             p.x = at[0];
             p.z = at[1];
             p.yaw += 2;
@@ -326,7 +328,7 @@ fn budgetNote(late: bool) []const u8 {
 }
 
 fn benchSculpt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !bool {
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     const tree = try session.openFixture(renderer, looks, .tree, area);
     const e = &session.editor;
@@ -334,7 +336,7 @@ fn benchSculpt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, loo
     try e.beginStroke();
     const Sculpt = struct {
         e: *editor.Editor,
-        tree: world.Placement,
+        tree: placement.Placement,
         fn step(s: @This(), i: usize, t: f32) void {
             s.e.brush.level = if (i % 2 == 0) 1 else 2;
             s.e.paint(s.tree.x + 3 * @sin(t), s.tree.z + 3 * @cos(t), false);

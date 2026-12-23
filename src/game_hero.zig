@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_items = @import("map_items.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const progression = @import("progression.zig");
@@ -17,7 +18,7 @@ const loot_model = @import("loot.zig");
 const crystalline_bud = @import("crystalline_bud.zig");
 const hero_motion = @import("hero_motion.zig");
 const mimic = @import("mimic.zig");
-const script = @import("script.zig");
+const script = @import("map_script.zig");
 
 const Game = game.Game;
 const Action = hero_action.Action;
@@ -25,7 +26,7 @@ const Charge = hero_action.Charge;
 const Flask = hero_action.Flask;
 const Input = hero_action.Input;
 const Jolt = game_harm.Jolt;
-const Loot = world_file.Loot;
+const Loot = map_items.Loot;
 const Step = Game.Step;
 const Tips = game.Tips;
 const V = rl.Vector3;

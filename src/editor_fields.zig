@@ -1,9 +1,9 @@
 const std = @import("std");
-const world = @import("world.zig");
+const placement = @import("placement.zig");
 const ui = @import("editor_ui.zig");
 
-const Placement = world.Placement;
-const Kind = world.Kind;
+const Placement = placement.Placement;
+const Kind = placement.Kind;
 
 pub const Field = enum {
     yaw,
@@ -65,14 +65,14 @@ pub const Field = enum {
     pub fn range(f: Field, kind: ?Kind) ui.Range {
         return switch (f) {
             .yaw, .lean_dir => .{ .lo = 0, .hi = 360, .step = 1 },
-            .scale => .{ .lo = world.min_scale, .hi = world.max_scale, .step = 0.01 },
+            .scale => .{ .lo = placement.min_scale, .hi = placement.max_scale, .step = 0.01 },
             .seed => .{ .lo = 0, .hi = seed_span - 1, .step = 1 },
             .lean => bounded(kind, f, 0.5),
             .missing, .brittle, .ricketiness, .light, .light_tint, .light_fade, .light_round, .light_night, .light_sight => bounded(kind, f, 1),
-            .weather => .{ .lo = 0, .hi = last(world.LocalWeather) - 1, .step = 1 },
-            .night_weather => .{ .lo = 0, .hi = last(world.LocalWeather), .step = 1 },
-            .spawn_time => .{ .lo = 0, .hi = last(world.SpawnTime), .step = 1 },
-            .ai => .{ .lo = 0, .hi = last(world.FoeAI), .step = 1 },
+            .weather => .{ .lo = 0, .hi = last(placement.LocalWeather) - 1, .step = 1 },
+            .night_weather => .{ .lo = 0, .hi = last(placement.LocalWeather), .step = 1 },
+            .spawn_time => .{ .lo = 0, .hi = last(placement.SpawnTime), .step = 1 },
+            .ai => .{ .lo = 0, .hi = last(placement.FoeAI), .step = 1 },
             .lift, .w, .d, .top => bounded(kind, f, 0.01),
         };
     }
@@ -86,11 +86,11 @@ pub const Field = enum {
 
     pub fn valueText(f: Field, buf: []u8, step: f32, value: f32) [:0]const u8 {
         return switch (f) {
-            .spawn_time => optionLabel(world.SpawnTime, value),
-            .ai => optionLabel(world.FoeAI, value),
+            .spawn_time => optionLabel(placement.SpawnTime, value),
+            .ai => optionLabel(placement.FoeAI, value),
             .brittle => if (value == 0) "Never" else ui.valueText(buf, step, value),
-            .weather, .night_weather => optionLabel(world.LocalWeather, value),
-            .light_tint => world.light_tints[@intFromFloat(value)].name,
+            .weather, .night_weather => optionLabel(placement.LocalWeather, value),
+            .light_tint => placement.light_tints[@intFromFloat(value)].name,
             .light_night => if (value == 0) "Always" else "Night only",
             .light_sight => if (value == 0) "Normal" else "Extended",
             .light => if (value == 0) "Off" else percent(buf, value),
@@ -104,7 +104,7 @@ pub const Field = enum {
     }
 
     comptime {
-        if (@intFromEnum(world.LocalWeather.moonbeams) != std.enums.values(world.LocalWeather).len - 1) @compileError("Day weather stops before the night-only weather, so moonbeams must stay last");
+        if (@intFromEnum(placement.LocalWeather.moonbeams) != std.enums.values(placement.LocalWeather).len - 1) @compileError("Day weather stops before the night-only weather, so moonbeams must stay last");
     }
 
     fn percent(buf: []u8, value: f32) [:0]const u8 {
@@ -112,18 +112,18 @@ pub const Field = enum {
     }
 
     fn bounded(kind: ?Kind, f: Field, step: f32) ui.Range {
-        const r = world.limits(kind.?, f.saved().?).?;
+        const r = placement.limits(kind.?, f.saved().?).?;
         return .{ .lo = r[0], .hi = r[1], .step = step };
     }
 
     // The seed gauge edits only the seed's low bits.
     const seed_span = 1 << 16;
 
-    fn saved(f: Field) ?world.Field {
-        return world.sameTag(world.Field, f);
+    fn saved(f: Field) ?placement.Field {
+        return placement.sameTag(placement.Field, f);
     }
 
-    fn forSaved(f: world.Field) ?Field {
+    fn forSaved(f: placement.Field) ?Field {
         return switch (f) {
             .mirror, .round, .raised, .boss, .item, .destination, .door_name, .target_door, .location_name, .crystal_name, .roll_to, .fell_from_far, .path => null,
             inline else => |tag| @field(Field, @tagName(tag)),
@@ -134,7 +134,7 @@ pub const Field = enum {
         return switch (f) {
             .yaw => &p.yaw,
             .scale => &p.scale,
-            else => world.floatOf(p, f.saved() orelse return null),
+            else => placement.floatOf(p, f.saved() orelse return null),
         };
     }
 
@@ -147,7 +147,7 @@ pub const Field = enum {
             inline .weather, .night_weather => |tag| @floatFromInt(@intFromEnum(@field(p, @tagName(tag)))),
             .spawn_time => @floatFromInt(@intFromEnum(p.spawnTime())),
             .ai => @floatFromInt(@intFromEnum(p.foeAI())),
-            else => world.numberOf(p, f.saved().?),
+            else => placement.numberOf(p, f.saved().?),
         };
     }
 
@@ -157,14 +157,14 @@ pub const Field = enum {
             .yaw, .lean_dir => f.float(p).?.* = @mod(f.get(p.*) + delta, 360),
             .seed => p.seed = (p.seed - p.seed % seed_span) + @as(u64, @intFromFloat(@mod(@as(f32, @floatFromInt(p.seed % seed_span)) + delta, seed_span))),
             inline .weather, .night_weather => |tag| @field(p, @tagName(tag)) = f.stepped(@TypeOf(@field(p.*, @tagName(tag))), p.*, delta),
-            .spawn_time => p.spawn_time = f.stepped(world.SpawnTime, p.*, delta),
+            .spawn_time => p.spawn_time = f.stepped(placement.SpawnTime, p.*, delta),
             .ai => {
-                const ai = f.stepped(world.FoeAI, p.*, delta);
+                const ai = f.stepped(placement.FoeAI, p.*, delta);
                 p.ai = if (ai == p.kind.spawnKind().?.defaultAI()) null else ai;
             },
             else => if (f.float(p)) |value| {
                 value.* += delta;
-            } else world.setNumber(p, f.saved().?, f.range(p.kind).clamp(f.get(p.*) + delta)),
+            } else placement.setNumber(p, f.saved().?, f.range(p.kind).clamp(f.get(p.*) + delta)),
         }
     }
 
@@ -190,7 +190,7 @@ pub const FieldShift = struct {
     }
 };
 
-// Panel order. Match the fields in world.fieldsOf and the bake.
+// Panel order. Match the fields in placement.fieldsOf and the bake.
 pub fn kindFields(kind: Kind) []const Field {
     return switch (kind) {
         inline else => |k| comptime ordered: {
@@ -198,7 +198,7 @@ pub fn kindFields(kind: Kind) []const Field {
             var shown = std.EnumSet(Field).initEmpty();
             if (k.turns()) shown.insert(.yaw);
             if (k.resizable()) shown.insert(.scale);
-            for (world.fieldsOf(k)) |saved| {
+            for (placement.fieldsOf(k)) |saved| {
                 if (Field.forSaved(saved)) |field| shown.insert(field);
             }
             var rows: []const Field = &.{};
@@ -219,7 +219,7 @@ test "each kind's gauges are exactly the fields it saves, turns and scales" {
         try std.testing.expectEqual(kind.turns(), listed(rows, .yaw));
         try std.testing.expectEqual(kind.resizable(), listed(rows, .scale));
         var saved: usize = 0;
-        for (world.fieldsOf(kind)) |f| {
+        for (placement.fieldsOf(kind)) |f| {
             const field = Field.forSaved(f) orelse continue;
             saved += 1;
             try std.testing.expect(listed(rows, field));

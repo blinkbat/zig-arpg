@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
 const controls = @import("controls.zig");
@@ -652,11 +653,13 @@ pub const State = struct {
                         const width = right - row.x - 99;
                         const named = summary.crystal_name.len != 0;
                         const offset: f32 = if (named) 10 else 0;
-                        const area = hud.fitName(font, &buf, summary.area.constSlice(), width, 21);
-                        hud.right(font, area, right, middle - 22 - offset, 21, 0, hud.gild);
+                        const area_size = 21;
+                        const area = hud.fitName(font, &buf, summary.area.constSlice(), width, area_size);
+                        hud.right(font, area, right, middle - 22 - offset, area_size, 0, hud.gild);
                         if (named) {
-                            const crystal = hud.fitName(font, &buf, summary.crystal_name.constSlice(), width, 17);
-                            hud.right(font, crystal, right, middle - 8, 17, 0, hud.dim);
+                            const crystal_size = 17;
+                            const crystal = hud.fitName(font, &buf, summary.crystal_name.constSlice(), width, crystal_size);
+                            hud.right(font, crystal, right, middle - 8, crystal_size, 0, hud.dim);
                         }
                         hud.right(font, summary.playTime(&time), right, middle + 2 + offset, 18, 0, hud.dim);
                     },
@@ -740,7 +743,7 @@ pub const State = struct {
         if (s.screen != .title) return;
         const view = hud.View.screen();
         const box = Layout.withRows(view, title_rows.len);
-        const name = @import("world.zig").app_name;
+        const name = map_names.app_name;
         const pad = 8;
         const size = 64;
         const height = size + 2 * pad;
@@ -873,7 +876,7 @@ test "the game menu returns to the title instead of quitting" {
 
 test "new game and continue select separate slots and replacing asks for confirmation" {
     var s = State{};
-    s.slots[0] = .{ .ready = .{ .area = @import("world.zig").boundedName("Mirevein Coast") } };
+    s.slots[0] = .{ .ready = .{ .area = map_names.boundedName("Mirevein Coast") } };
     const pos = v2(0, 0);
     const select = MenuInput{ .confirm = true };
     _ = s.update(select, true, pos, min_window, 0);
@@ -907,7 +910,7 @@ test "the slot image and text share a click target at compact and wide sizes" {
     for ([_]rl.Vector2{ min_window, v2(1920, 1080) }) |size| {
         const view = hud.View.fromPixels(size);
         var s = State{ .screen = .slots, .slot_mode = .continue_game };
-        s.slots[1] = .{ .ready = .{ .area = @import("world.zig").boundedName("Mirevein Coast") } };
+        s.slots[1] = .{ .ready = .{ .area = map_names.boundedName("Mirevein Coast") } };
         const box = s.slotLayout(view);
         const row = box.rowAt(1);
         try std.testing.expect(row.height >= Layout.thumbnail_height and row.x + row.width <= view.w);

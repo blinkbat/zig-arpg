@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_format = @import("map_format.zig");
+const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const Foe = @import("foe.zig").Foe;
@@ -6,7 +8,6 @@ const fixture = @import("game_fixture.zig");
 const foliage = @import("foliage.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
-const world = @import("world.zig");
 const map_files = @import("map_files.zig");
 const wardrobe = @import("wardrobe.zig");
 
@@ -40,11 +41,11 @@ pub const Look = struct {
 pub const Bud = struct {
     pos: V,
     fragments: u16,
-    map: ?world.Name = null,
+    map: ?map_names.Name = null,
     born: f32 = 0,
     waiting: bool = false,
 
-    pub fn isOn(b: Bud, map: ?world.Name) bool {
+    pub fn isOn(b: Bud, map: ?map_names.Name) bool {
         const name = b.map orelse return map == null;
         return if (map) |other| map_files.sameName(name.constSlice(), other.constSlice()) else false;
     }
@@ -77,7 +78,7 @@ const Placement = struct {
     fn clear(search: *Placement, pos: V) bool {
         for (search.foes) |*foe| {
             if (foe.hp == 0) continue;
-            const margin = if (foe.tune().anchored) clearance + reach else clearance;
+            const margin = if (foe.tune().gait == .anchored) clearance + reach else clearance;
             var plain: @import("foe.zig").Contacts = undefined;
             const bodies = if (foe.lantern_motion != null) cached: {
                 if (search.lantern != foe) {
@@ -282,7 +283,7 @@ pub fn drawRecovery(fade: Fade, time: f32, hero: V, opacity: f32, color: rl.Colo
 }
 
 test "a bud clears the far end of a buried centipede and hatching larvae" {
-    var map = try world.parse(fixture.burrow_yard);
+    var map = try map_format.parse(fixture.burrow_yard);
     defer map.deinit();
     const area = try fixture.loadedArena(&map);
     defer area.destroy();

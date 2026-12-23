@@ -1,4 +1,9 @@
+const World = @import("world.zig").World;
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const workers = @import("workers.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
@@ -6,7 +11,7 @@ const calc = @import("calc.zig");
 const terrain = arena.terrain;
 const V = rl.Vector3;
 
-pub const side = 2 * @as(comptime_int, @intFromFloat(@ceil(@import("world.zig").max_floor / 2 / cell_size))) + 4;
+pub const side = 2 * @as(comptime_int, @intFromFloat(@ceil(terrain_grid.max_floor / 2 / cell_size))) + 4;
 pub const cell_size = 0.125;
 pub const span: f32 = side * cell_size;
 pub const uv_origin: f32 = 0.5;
@@ -226,6 +231,10 @@ const CellRange = struct {
         return .{ .start = @intFromFloat(std.math.clamp(lattice.first(lo), 0, side)), .end = @intFromFloat(std.math.clamp(lattice.first(hi) + 1, 0, side)) };
     }
 
+    fn maxCover(comptime reach: f32) usize {
+        return 2 * @as(usize, @intFromFloat(@ceil(reach / cell_size))) + 2;
+    }
+
     fn swept(a: f32, b: f32, radius: f32) CellRange {
         return cover(@min(a, b) - radius, @max(a, b) + radius);
     }
@@ -323,7 +332,7 @@ const Sight = struct {
 };
 
 const PoolMask = struct {
-    const width = 2 * @as(usize, @intFromFloat(@ceil(day_radius / cell_size))) + 2;
+    const width = CellRange.maxCover(day_radius);
     const Row = struct {
         keys: [width]u32 = @splat(0),
         values: [width]f32 = undefined,
@@ -385,7 +394,7 @@ const Grid = struct {
 const FireIndex = std.math.IntFittingRange(0, arena.max_braziers - 1);
 const FireSet = std.StaticBitSet(arena.max_braziers);
 
-const fire_cells = 2 * @as(usize, @intFromFloat(@ceil(fire_reach / cell_size))) + 2;
+const fire_cells = CellRange.maxCover(fire_reach);
 const FireAxisCache = struct {
     const Valid = std.StaticBitSet(fire_cells);
     const Masks = struct {
@@ -859,7 +868,7 @@ pub const Vision = struct {
     }
 
     pub fn setLighting(self: *Vision, ambient_phase: f32, clock: f32, dt: ?f32) void {
-        self.night_weight = @import("world.zig").SpawnTime.night.weight(hourOf(clock));
+        self.night_weight = placement.SpawnTime.night.weight(hourOf(clock));
         const reach = std.math.lerp(sightReach(ambient_phase), blind_radius, self.blindness);
         const next = if (dt) |elapsed| std.math.lerp(self.reach, reach, 1 - @exp(-5 * elapsed)) else reach;
         self.reach = if (@abs(next - reach) < 0.0001) reach else next;
@@ -1074,8 +1083,7 @@ test "terrain fade updates isolated pixels through the last column" {
 test "walking updates a bounded fog rectangle with the map's source row stride" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    const maps = @import("world.zig");
-    var map = try maps.loadBundled(maps.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     try area.load(&map);
     const sim = @import("game.zig");
@@ -1115,8 +1123,7 @@ test "walking updates a bounded fog rectangle with the map's source row stride" 
 test "a local fog reveal scans fewer chunks and matches a full fade rescan" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    const maps = @import("world.zig");
-    var map = try maps.loadBundled(maps.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     try area.load(&map);
     const sim = @import("game.zig");
@@ -1178,8 +1185,7 @@ test "a local fog reveal scans fewer chunks and matches a full fade rescan" {
 test "rectangular maps retain the same fog samples at the floor edge" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    const maps = @import("world.zig");
-    var map = maps.World{ .floor_w = 25, .floor_d = 18 };
+    var map = World{ .floor_w = 25, .floor_d = 18 };
     defer map.deinit();
     try area.load(&map);
     var cropped = Vision{ .bounds = .forGround(area.groundMap()) };
@@ -1255,11 +1261,10 @@ test "sight reveals the first pillar, hides ground behind it, and remembers expl
 }
 
 test "a cave-in changes live fog while the hero stands still" {
-    const world = @import("world.zig");
-    var map = world.World{};
+    var map = World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0.25, .shape = .{ .w = 2, .d = 2 }, .location_name = world.boundedName("collapse") });
-    _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0.25, .scale = 2, .location_name = world.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .location, .x = 4, .z = 0.25, .shape = .{ .w = 2, .d = 2 }, .location_name = map_names.boundedName("collapse") });
+    _ = try map.add(.{ .kind = .boulder, .x = 2, .z = 0.25, .scale = 2, .location_name = map_names.boundedName("collapse") });
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
     const observer = V.init(0, 0, 0.25);
@@ -1280,8 +1285,7 @@ test "a cave-in changes live fog while the hero stands still" {
 }
 
 test "growing a trunk past eye height updates live fog for a stationary hero" {
-    const world = @import("world.zig");
-    var map = world.World{};
+    var map = World{};
     defer map.deinit();
     const z = cellCenter(side / 2);
     _ = try map.add(.{ .kind = .tree, .x = 2, .z = z, .scale = 0.6, .lift = -1.5 });
@@ -1309,8 +1313,7 @@ test "growing a trunk past eye height updates live fog for a stationary hero" {
 test "cliff visibility tapers across the lip while elevated targets stay hidden" {
     const area = try arena.testArena();
     defer area.destroy();
-    const maps = @import("world.zig");
-    var w = maps.World{};
+    var w = World{};
     for (0..terrain.side) |j| @memset(terrain.row(&w.terrain.levels, j)[terrain.side / 2 ..], 1);
     try area.loadEditor(&w);
     const origin = V.init(-1, 0, 0.25);
@@ -1330,7 +1333,7 @@ test "cliff visibility tapers across the lip while elevated targets stay hidden"
 test "climbing reveals each higher terrain tier through the fog fade" {
     const area = try arena.testArena();
     defer area.destroy();
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     for (0..terrain.side) |row| {
         const levels = terrain.row(&map.terrain.levels, row);
@@ -1379,8 +1382,7 @@ test "climbing reveals each higher terrain tier through the fog fade" {
 test "an angled cliff shadow keeps its coverage along the ray beyond the bank" {
     const area = try arena.testArena();
     defer area.destroy();
-    const maps = @import("world.zig");
-    var w = maps.World{};
+    var w = World{};
     for (0..3) |j| for (0..3) |i| {
         w.terrain.levels[terrain.index(terrain.side / 2 + i, terrain.side / 2 + j)] = 1;
     };
@@ -1402,8 +1404,7 @@ test "an angled cliff shadow keeps its coverage along the ray beyond the bank" {
 test "terrain screens targets on the inclusive maximum floor edge" {
     const area = try arena.testArena();
     defer area.destroy();
-    const maps = @import("world.zig");
-    var w = maps.World{ .floor_w = maps.max_floor, .floor_d = maps.max_floor };
+    var w = World{ .floor_w = terrain_grid.max_floor, .floor_d = terrain_grid.max_floor };
     defer w.deinit();
     const h = w.halfX();
     w.terrain.levels[terrain.cellAt(h - terrain.cell / 2, 0.25).?] = 1;
@@ -1525,8 +1526,7 @@ test "brazier masks persist across reveals and reset on a map or trunk change" {
     lines.prepare(fire, next, row, area.sight());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.columns.valid[0].count());
     try std.testing.expectEqual(@as(usize, 1), fire_cache.rows.valid[0].count());
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.fixture_map);
+    var map = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer map.deinit();
     try area.loadEditor(&map);
     lines.prepare(fire, col, row, area.sight());
@@ -1561,7 +1561,7 @@ test "night brazier pools revealed with per-column masks match the unmasked sigh
 test "night sight bounds follow a nearby fire and clear its previous footprint" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var map = @import("world.zig").World{ .floor_w = 48, .floor_d = 36 };
+    var map = World{ .floor_w = 48, .floor_d = 36 };
     defer map.deinit();
     _ = try map.add(.{ .kind = .brazier, .x = 0, .z = 0 });
     try area.load(&map);
@@ -1590,7 +1590,7 @@ test "night sight bounds follow a nearby fire and clear its previous footprint" 
 test "cliffs beyond lantern light need no ray sweep until daylight or a nearby fire" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     var bank = terrain.Window.around(9, 0, 0.5, 2).cells();
     while (bank.next()) |c| w.terrain.levels[c] = 2;
@@ -1622,7 +1622,7 @@ test "cliffs beyond lantern light need no ray sweep until daylight or a nearby f
 }
 
 test "polygon sight samples follow the grid, light edits and night weight" {
-    var location = @import("world.zig").Placement{ .kind = .location, .x = 0, .z = 0, .light = 20, .light_sight = 1, .light_night = 1 };
+    var location = placement.Placement{ .kind = .location, .x = 0, .z = 0, .light = 20, .light_sight = 1, .light_night = 1 };
     try std.testing.expect(location.setOutline(&.{ .{ -10, 0 }, .{ 0, -10 }, .{ 10, 0 }, .{ 0, 10 } }));
     var light = arena.LocationLight.of(location).?;
     const pools = [_]*const arena.LocationLight{&light};
@@ -1645,10 +1645,9 @@ test "polygon sight samples follow the grid, light edits and night weight" {
 }
 
 test "polygon sight caches only current rows when a sweep wraps past the mask" {
-    const world = @import("world.zig");
-    var map = world.World{ .floor_w = 32, .floor_d = 32 };
+    var map = World{ .floor_w = 32, .floor_d = 32 };
     defer map.deinit();
-    var light = world.Placement{ .kind = .location, .x = 0, .z = 0, .light = 20, .light_sight = 1, .light_night = 1 };
+    var light = placement.Placement{ .kind = .location, .x = 0, .z = 0, .light = 20, .light_sight = 1, .light_night = 1 };
     try std.testing.expect(light.setOutline(&.{ .{ -10, 0 }, .{ 0, -10 }, .{ 10, 0 }, .{ 0, 10 } }));
     _ = try map.add(light);
     const area = try arena.Arena.loaded(&map);
@@ -1677,10 +1676,9 @@ test "polygon sight caches only current rows when a sweep wraps past the mask" {
 }
 
 test "night sight follows the lit outline, hours, obstacles and blindness" {
-    const world = @import("world.zig");
-    var map = world.World{};
+    var map = World{};
     defer map.deinit();
-    var location = world.Placement{ .kind = .location, .x = 8, .z = 0, .light = 20, .light_round = 0, .light_fade = 30, .light_night = 1 };
+    var location = placement.Placement{ .kind = .location, .x = 8, .z = 0, .light = 20, .light_round = 0, .light_fade = 30, .light_night = 1 };
     try std.testing.expect(location.setOutline(&.{ .{ 4, 0 }, .{ 8, -4 }, .{ 15, 0 }, .{ 8, 4 } }));
     const id = try map.add(location);
     const area = try arena.Arena.loaded(&map);
@@ -1726,7 +1724,7 @@ test "night sight follows the lit outline, hours, obstacles and blindness" {
 test "a dark point between night lights needs no cliff rays" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     w.terrain.levels[terrain.cellAt(0.25, 3.25).?] = 2;
     _ = try w.add(.{ .kind = .brazier, .x = 10, .z = 0 });
@@ -1769,7 +1767,7 @@ test "bounded fog updates match the whole grid across teleports, map edges and l
 test "elevated sight meets upper wall courses and gate lintels at the source eye" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var w = @import("world.zig").World{};
+    var w = World{};
     defer w.deinit();
     _ = try w.add(.{ .kind = .wall, .x = 0, .z = 0, .shape = .{ .w = 2, .d = 0.45, .top = 5 } });
     _ = try w.add(.{ .kind = .gate, .x = 5, .z = 0 });
@@ -1789,8 +1787,7 @@ test "elevated sight meets upper wall courses and gate lintels at the source eye
 }
 
 test "revealed and direct sight clear a low pier when standing on a bridge above it" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -1821,8 +1818,8 @@ test "revealed and direct sight clear a low pier when standing on a bridge above
 test "clear local terrain agrees with every horizon ray despite a distant cliff" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    const extent = @import("world.zig").max_floor;
-    var w = @import("world.zig").World{ .floor_w = extent, .floor_d = extent };
+    const extent = terrain_grid.max_floor;
+    var w = World{ .floor_w = extent, .floor_d = extent };
     defer w.deinit();
     w.terrain.levels[terrain.cellAt(0, 0).?] = 1;
     try area.loadEditor(&w);
@@ -1842,7 +1839,7 @@ test "clear local terrain agrees with every horizon ray despite a distant cliff"
 test "short cliff rays expand for distant queries and returning daylight at the same eye" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     terrain.paint(&map, -2, -1, -3, 3, 1);
     terrain.paint(&map, 6, 7, -4, 4, 1);
@@ -1859,7 +1856,7 @@ test "short cliff rays expand for distant queries and returning daylight at the 
 test "cliff rays that skip low tiles stop where a march over every step does" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var w = @import("world.zig").World{ .floor_w = 40, .floor_d = 40 };
+    var w = World{ .floor_w = 40, .floor_d = 40 };
     defer w.deinit();
     terrain.paint(&w, -20, 20, -20, 20, -1);
     terrain.paint(&w, -3, 3, -3, 3, 0);
@@ -1922,7 +1919,7 @@ test "alternating arenas at one generation invalidate cliff rays and terrain fad
     defer flat.destroy();
     const raised = try arena.Arena.create();
     defer raised.destroy();
-    var w = @import("world.zig").World{};
+    var w = World{};
     try flat.loadEditor(&w);
     for (0..terrain.side) |j| @memset(terrain.row(&w.terrain.levels, j)[terrain.side / 2 ..], 1);
     try raised.loadEditor(&w);

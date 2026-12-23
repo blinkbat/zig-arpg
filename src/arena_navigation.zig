@@ -1,10 +1,15 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const arena = @import("arena.zig");
 const arena_bits = @import("arena_bits.zig");
 const calc = @import("calc.zig");
 const foes = @import("foe_kind.zig");
 const foe_ai = @import("foe_ai.zig");
 const masonry = @import("masonry.zig");
+const paper = @import("paper.zig");
 const terrain = @import("terrain.zig");
 const world = @import("world.zig");
 const wood = @import("trunks.zig");
@@ -311,10 +316,7 @@ fn crossesBox(a: V, b: V, box: arena.Block, radius: f32) bool {
     var wide = Interval{};
     var deep = Interval{};
     if (wide.footprint(a, b, box, radius, 0) or deep.footprint(a, b, box, 0, radius)) return true;
-    for ([_]f32{ -box.w, box.w }) |lx| for ([_]f32{ -box.d, box.d }) |lz| {
-        const corner = box.world(lx, lz);
-        if (calc.segmentCrossesXZ(a, b, v(corner.x, 0, corner.y), radius)) return true;
-    };
+    for (box.corners()) |corner| if (calc.segmentCrossesXZ(a, b, v(corner.x, 0, corner.y), radius)) return true;
     return false;
 }
 
@@ -479,11 +481,7 @@ fn buildWaypoints(c: *const Layout) ![]V {
         if (!brazier.grounded()) continue;
         const bowl = brazier.contact;
         const radius = (brazier.radius + actor_radius + corner_margin) / calc.apothem(ring_count);
-        var ring: [ring_count]V = undefined;
-        for (&ring, 0..) |*p, i| {
-            const theta = @as(f32, @floatFromInt(i)) * (@as(f32, std.math.tau) / ring_count);
-            p.* = v(bowl.x + radius * @cos(theta), 0, bowl.z + radius * @sin(theta));
-        }
+        const ring = paper.ringFrom(ring_count, v(bowl.x, 0, bowl.z), radius, radius, 0);
         // Retain clipped ends so a body touching bowl and rim can follow the rim out.
         for (ring, 0..) |a, i| {
             const b = ring[(i + 1) % ring.len];
@@ -749,7 +747,7 @@ fn crossesTrunk(a: V, b: V, t: Tree) bool {
 }
 
 test "pursuit across a plank bridge ignores a chest below but routes around one on the deck" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 9
         \\at: wood_bridge 0 0 0 w=10 d=3
         \\at: pier 0 -1.25 0 w=0.35 d=0.25 top=1
@@ -778,7 +776,7 @@ test "pursuit across a plank bridge ignores a chest below but routes around one 
 }
 
 test "pursuit stays on a raised deck to pass a chest over deep water" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 9
         \\at: wood_bridge 0 0 0 w=10 d=4
     );
@@ -798,7 +796,7 @@ test "pursuit stays on a raised deck to pass a chest over deep water" {
 }
 
 test "pursuit avoids a low plank deck but passes under its high section" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 9
         \\at: wood_bridge 0 0 0 w=10 d=2
     );
@@ -843,7 +841,7 @@ test "pursuit avoids a low plank deck but passes under its high section" {
 }
 
 test "pursuit leaves a plank bridge through an open end to reach a goal across the rail" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 9
         \\at: wood_bridge 0 0 0 w=8 d=2
     );
@@ -867,7 +865,7 @@ test "pursuit leaves a plank bridge through an open end to reach a goal across t
 }
 
 test "pursuit rounds a standing bridge trunk until it lands" {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();
@@ -894,7 +892,7 @@ test "pursuit rounds a standing bridge trunk until it lands" {
 test "a detour around blocks takes the shortest clear approach, the lowest waypoint on a tie" {
     const scene = try arena.testArena();
     defer scene.destroy();
-    var w = try world.loadBundled(world.fixture_map);
+    var w = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer w.deinit();
     try scene.load(&w);
     const layout = scene.loaded_layout;
@@ -981,7 +979,7 @@ test "pursuit routes around successive walls on uneven terrain" {
     defer map.deinit();
     terrain.paint(&map, 4, 5, -2.5, -1.5, 1);
     terrain.paint(&map, -5, -4, 1.5, 2.5, 1);
-    const shape = world.Shape{ .w = 5, .d = 0.45, .top = 2 };
+    const shape = placement.Shape{ .w = 5, .d = 0.45, .top = 2 };
     _ = try map.add(.{ .kind = .wall, .x = 1, .z = -2, .shape = shape });
     _ = try map.add(.{ .kind = .wall, .x = -1, .z = 2, .shape = shape });
     const scene = try arena.Arena.loaded(&map);
@@ -1001,7 +999,7 @@ test "pursuit routes around successive walls on uneven terrain" {
 }
 
 test "chasers on a small shared budget finish a long search and classify a stranded start over many ticks" {
-    var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
+    var w = world.World{ .floor_w = terrain_grid.max_floor, .floor_d = terrain_grid.max_floor };
     defer w.deinit();
     terrain.paint(&w, -2, 2, -40, 40, 1);
     terrain.paint(&w, 20, 22, 20, 22, -1);
@@ -1061,7 +1059,7 @@ test "reachable detours skip region classification and a stranded start needs on
 }
 
 test "a pursuit across the open floor expands a corridor, not the floor around its goal" {
-    var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
+    var w = world.World{ .floor_w = terrain_grid.max_floor, .floor_d = terrain_grid.max_floor };
     defer w.deinit();
     terrain.paint(&w, -2, 2, -40, 40, 1);
     const scene = try arena.Arena.loaded(&w);
@@ -1165,7 +1163,7 @@ test "a detour on a layout whose waypoints were never built finds no route inste
 test "waypoint routes match a full search over leash hops and reuse alternating exact goals" {
     const scene = try arena.testArena();
     defer scene.destroy();
-    var w = try world.loadBundled(world.fixture_map);
+    var w = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer w.deinit();
     for (0..16) |i| {
         const x = @as(f32, @floatFromInt(i % 8)) * 6 - 21;
@@ -1218,7 +1216,7 @@ test "waypoint routes match a full search over leash hops and reuse alternating 
 }
 
 test "a settled terrain route is no longer than any legal step to a settled neighbour" {
-    var map = try world.loadBundled(world.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     const scene = try arena.Arena.loaded(&map);
     defer scene.destroy();

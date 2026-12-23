@@ -2,6 +2,19 @@ const std = @import("std");
 
 pub const slots = 512;
 
+pub const Brood = struct {
+    flash: u8,
+    call: u8,
+
+    pub const calm = Brood{ .flash = 2, .call = 4 };
+    pub const fury = Brood{ .flash = 3, .call = 5 };
+    pub const max_count = @max(calm.cap(), fury.cap());
+
+    pub fn cap(w: Brood) u8 {
+        return w.flash + w.call;
+    }
+};
+
 pub const AI = enum {
     idle_junkyard_dog,
     idle,
@@ -81,7 +94,7 @@ pub const Kind = enum {
     }
 
     pub fn slotsNeeded(kind: Kind) usize {
-        if (kind == .mother_lantern) return 1 + @as(usize, @import("foe.zig").Lantern.brood_cap);
+        if (kind == .mother_lantern) return 1 + @as(usize, Brood.max_count);
         return if (kind.split()) |child| 2 * child.slotsNeeded() else 1;
     }
 };

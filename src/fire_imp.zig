@@ -36,6 +36,8 @@ pub const inhale: f32 = 0.76;
 pub const exhale: f32 = 1.85;
 pub const disperse: f32 = 0.43;
 pub const cast_time: f32 = 1.15;
+const release_start = cast_time - 0.33;
+const breath_rate = 2.7;
 pub const combo: f32 = 1.05;
 pub const leap: f32 = 0.81;
 pub const Move = enum(u8) { claw, breath, throw, retreat };
@@ -74,7 +76,7 @@ fn glide(u: f32) f32 {
 fn advanceMotion(f: *Foe, move: Move, elapsed: f32, hero: V, area: *arena.Arena) void {
     countDown(&f.timer);
     const lock: f32 = switch (move) {
-        .throw => cast_time - 0.33,
+        .throw => release_start,
         .breath => inhale - 0.17,
         .claw => 0.21,
         .retreat => 0,
@@ -229,7 +231,7 @@ pub const Pose = struct {
     }
 
     fn release(p: Pose) f32 {
-        return calc.ease(p.elapsed, cast_time - 0.33, cast_time + 0.085);
+        return calc.ease(p.elapsed, release_start, cast_time + 0.085);
     }
 
     fn grip(p: Pose) f32 {
@@ -269,7 +271,7 @@ pub const Pose = struct {
     fn breath(p: Pose) f32 {
         const crouch = if (p.move == .retreat) calc.window(p.elapsed, 0, 0.11, 0.13, 0.26) + calc.window(p.elapsed, 0.71, leap, leap + 0.02, leap + 0.23) else 0;
         const gather = if (p.move == .throw) calc.window(p.elapsed, 0, 0.26, 0.3, 0.73) + 0.66 * calc.window(p.elapsed, 0.94, 1.19, 1.22, 1.66) else 0;
-        return 0.026 * @sin(2.7 * p.clock) - 0.043 * p.pace * @cos(p.stride * 2) - 0.086 * crouch + 0.049 * p.drawIn() - 0.067 * p.blow() + 0.044 * p.arc() * p.rake() - 0.095 * gather;
+        return 0.026 * @sin(breath_rate * p.clock) - 0.043 * p.pace * @cos(p.stride * 2) - 0.086 * crouch + 0.049 * p.drawIn() - 0.067 * p.blow() + 0.044 * p.arc() * p.rake() - 0.095 * gather;
     }
 
     fn spreadArms(p: Pose) f32 {
@@ -282,7 +284,7 @@ pub const Pose = struct {
         const flick = calc.window(t, 0.74, 0.97, 1, 1.32) + calc.window(t, 2.1, 2.32, 2.4, 2.57);
         const t0 = p.clock;
         const step = p.pace * @cos(p.stride - 0.42);
-        var point = v(0.142 - 0.18 * p.tend() + 0.054 * @sin(2.3 * t0), 0.605 + 0.053 * @sin(2.7 * t0 - 1.1) + (0.124 * flick - 0.093 * dip) * p.idle, 0.516 + 0.051 * @sin(3.3 * t0) + 0.104 * step);
+        var point = v(0.142 - 0.18 * p.tend() + 0.054 * @sin(2.3 * t0), 0.605 + 0.053 * @sin(breath_rate * t0 - 1.1) + (0.124 * flick - 0.093 * dip) * p.idle, 0.516 + 0.051 * @sin(3.3 * t0) + 0.104 * step);
         point = point.lerp(v(-0.15, 0.89, 0.56), p.drawIn());
         const spread = p.spreadArms();
         point = point.lerp(v(-0.85 + 0.067 * @sin(t0 * 4.1), 0.68 + 0.089 * @sin(t0 * 5.6), -0.17 + 0.113 * @cos(t0 * 4.3)), spread).add(v(-0.18, 0.12, 0.22).scale(calc.arch(spread)));
@@ -303,7 +305,7 @@ pub const Pose = struct {
         const t = p.cycle();
         const catch_at = calc.window(t, 1.32, 1.53, 1.62, 1.9);
         const lift = calc.window(t, 1.84, 2.02, 2.06, 2.35);
-        const wave = p.clock * 2.7;
+        const wave = p.clock * breath_rate;
         const step = p.pace * @cos(p.stride - 0.51);
         var point = v(0.54 + 0.098 * @sin(wave - 1.6) - 0.095 * p.pace, 0.774 + 0.162 * @sin(wave - 0.81) - 0.147 * p.pace - 0.076 * step, 0.383 + 0.086 * @sin(3.45 * p.clock) - 0.198 * step);
         point = point.lerp(v(0.57 + 0.11 * catch_at - 0.105 * lift, 0.827 - 0.133 * catch_at + 0.112 * lift, 0.463 + 0.082 * @sin(t * 5)), p.tend());
@@ -334,7 +336,7 @@ pub const Pose = struct {
         const t = p.cycle();
         const out = calc.ramp(t, 0.95, 1.42);
         const back = calc.ramp(t, 2, 2.49);
-        const loft = 4 * (0.361 * out * (1 - out) + 0.309 * back * (1 - back));
+        const loft = 0.361 * calc.parabola(out) + 0.309 * calc.parabola(back);
         return p.palm().lerp(p.high().add(v(-0.088, 0.146, 0.045)), p.idle * (out - back)).add(up.scale(loft * p.idle));
     }
 
@@ -351,9 +353,9 @@ pub const Pose = struct {
 
     fn torso(p: Pose) paper.Frame {
         const cast = p.throwWeight() * (2 * p.release() - 1);
-        const sway = 0.093 * @sin(p.stride) * p.pace + 0.032 * @sin(2.7 * p.clock) + 0.061 * cast + 0.063 * p.rake() * p.arc();
+        const sway = 0.093 * @sin(p.stride) * p.pace + 0.032 * @sin(breath_rate * p.clock) + 0.061 * cast + 0.063 * p.rake() * p.arc();
         const shift = v(sway, p.breath(), 0.085 * p.pace + 0.088 * p.rake() + 0.135 * cast - 0.066 * p.drawIn() + 0.053 * p.blow());
-        const yaw = 0.17 * p.pace * @cos(p.stride) + 0.18 * p.tend() + 0.089 * @sin(2.7 * p.clock - 0.37) + 0.32 * p.arc() * p.rake() + 0.31 * cast;
+        const yaw = 0.17 * p.pace * @cos(p.stride) + 0.18 * p.tend() + 0.089 * @sin(breath_rate * p.clock - 0.37) + 0.32 * p.arc() * p.rake() + 0.31 * cast;
         return model.frameOf(shift, calc.frame(yaw, 0).forward);
     }
 
@@ -362,7 +364,7 @@ pub const Pose = struct {
     }
 
     fn wristOffset(p: Pose) V {
-        const carry = v(-0.097 - 0.041 * p.tend(), -0.152, 0.047 + 0.041 * @sin(p.clock * 2.7 - 0.7));
+        const carry = v(-0.097 - 0.041 * p.tend(), -0.152, 0.047 + 0.041 * @sin(p.clock * breath_rate - 0.7));
         const behind = v(-0.065, -0.056, -0.26).lerp(v(0.038, 0.117, -0.245), p.snap());
         const weight = p.grip();
         return carry.lerp(behind, weight).add(v(-0.105, -0.041, 0).scale(calc.arch(weight))).lerp(v(-0.067, -0.15, 0), p.spreadArms());
@@ -381,7 +383,7 @@ pub const Pose = struct {
     fn arm(p: Pose, side: f32) Arm {
         const grip_weight = if (side < 0) p.grip() else 0;
         const target = if (side > 0) p.highTarget() else p.palmTarget().add(p.wristOffset());
-        const roll = 0.041 * @sin(p.clock * 2.7 - side * 0.64) + 0.043 * side * p.pace * @sin(p.stride);
+        const roll = 0.041 * @sin(p.clock * breath_rate - side * 0.64) + 0.043 * side * p.pace * @sin(p.stride);
         const root = v(-0.12 + 0.145 * side, 0.77 + roll, -0.05);
         const lead = calc.ease(p.elapsed, cast_time - 0.43, cast_time - 0.06);
         const drive = v(-0.038, 0.09, -0.055).lerp(v(0.063, -0.025, 0.116), lead).scale(grip_weight);
@@ -436,7 +438,7 @@ pub const Pose = struct {
     fn finger(p: Pose, free: Arm, i: f32) [4]V {
         const wave = @sin(p.clock * 3.4 - 0.51 * i);
         const spread = i * (0.092 + 0.022 * wave + 0.027 * p.tend());
-        const turn = 1.12 * p.tend() + 0.65 * p.blow() + 0.35 * @sin(p.clock * 2.7 - 1.45);
+        const turn = 1.12 * p.tend() + 0.65 * p.blow() + 0.35 * @sin(p.clock * breath_rate - 1.45);
         const forearm = free.hand.subtract(free.elbow).normalize();
         const pull = p.throwWeight() * calc.ease(p.elapsed, cast_time - 0.39, cast_time + 0.15);
         const trail = @max(p.spreadArms(), pull);
@@ -494,7 +496,7 @@ pub const Pose = struct {
         const t = p.cycle();
         const scan = -0.99 * calc.window(t, 2.92, 3.48, 3.97, 4.75) + 0.63 * calc.window(t, 4, 4.88, 5.61, 6.42);
         const yaw = (0.215 + 0.102 * @sin(p.clock * 1.4) + scan + 0.57 * p.tend()) * p.idle;
-        const pitch = (0.185 + 0.067 * @sin(p.clock * 2.7 - 0.6) - 0.4 * p.tend() + 0.74 * (p.fire().y - p.palm().y)) * p.idle;
+        const pitch = (0.185 + 0.067 * @sin(p.clock * breath_rate - 0.6) - 0.4 * p.tend() + 0.74 * (p.fire().y - p.palm().y)) * p.idle;
         return .turned(
             v(-0.135 + 0.125 * p.blow(), 0.983, 0.203 + 0.09 * p.blow()),
             yaw - 0.75 * p.torso().z.x,
@@ -639,7 +641,7 @@ fn wing(body: Figure, s: f32, pose: Pose) void {
 
 fn tail(body: Figure, pose: Pose) void {
     const t = pose.clock;
-    const wag = 0.09 * @sin(2.7 * t - 1.2) + 0.082 * pose.pace * @sin(pose.stride - 1.1) + 0.14 * pose.airborne();
+    const wag = 0.09 * @sin(breath_rate * t - 1.2) + 0.082 * pose.pace * @sin(pose.stride - 1.1) + 0.14 * pose.airborne();
     const curl = 0.143 * @sin(2.22 * t) - 0.118 * pose.rake() * @sin(pose.elapsed * 10 - 1.3) - 0.19 * pose.airborne();
     const tip = v(-0.59 + 0.046 * @sin(3.86 * t), 0.39 + wag, -0.24 + curl);
     model.loft(body, &.{

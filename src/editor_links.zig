@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const editor_panel = @import("editor_panel.zig");
 const editor_prompt = @import("editor_prompt.zig");
@@ -19,7 +21,7 @@ const drawName = editor_prompt.drawName;
 const editName = editor_prompt.editName;
 const fitName = ui.fitName;
 const forest = ui.forest;
-const gpa = world.gpa;
+const gpa = std.heap.page_allocator;
 const identifier_hint = editor_prompt.identifier_hint;
 const moss_ink = ui.moss_ink;
 const open_failed = editor_prompt.open_failed;
@@ -33,8 +35,8 @@ const prompt_text = editor_prompt.prompt_text;
 const text = ui.text;
 const warn = ui.warn;
 
-pub fn placementLabel(at: *const world.Placement, index: usize) world.Name {
-    var name = world.Name{};
+pub fn placementLabel(at: *const placement.Placement, index: usize) map_names.Name {
+    var name = map_names.Name{};
     name.writer().print("{s} #{d}", .{ editor.kindLabel(at.kind), index + 1 }) catch unreachable;
     return name;
 }
@@ -42,7 +44,7 @@ pub fn placementLabel(at: *const world.Placement, index: usize) world.Name {
 pub const LinkFields = struct {
     pub const Mode = enum { name_crystal, name_door, link_door, name_location, drop_on_location, set_boss };
 
-    pub fn bossLabel(at: *const world.Placement, index: usize) world.Name {
+    pub fn bossLabel(at: *const placement.Placement, index: usize) map_names.Name {
         var name = placementLabel(at, index);
         name.writer().print(" ({d:.1}, {d:.1})", .{ at.x, at.z }) catch unreachable;
         return name;
@@ -51,7 +53,7 @@ pub const LinkFields = struct {
     id: u32,
     mode: Mode,
     boss_id: ?u32 = null,
-    values: [2]world.Name = @splat(.{}),
+    values: [2]map_names.Name = @splat(.{}),
     picker: ?LinkPicker = null,
     message: ?[:0]const u8 = null,
 
@@ -76,7 +78,7 @@ pub const LinkFields = struct {
 
     pub fn matches(d: *const LinkFields, field: usize, name: []const u8) bool {
         const current = d.values[field].constSlice();
-        return if (d.mapField(field)) map_files.sameName(name, current) else world.sameLabel(name, current);
+        return if (d.mapField(field)) map_files.sameName(name, current) else map_names.sameLabel(name, current);
     }
 
     fn emptyLabel(d: *const LinkFields, field: usize) [:0]const u8 {
@@ -145,7 +147,7 @@ pub const LinkFields = struct {
             if (pick.focus.chosen(c.in, c.mouse, pick.visible(), rows)) |i| {
                 const name = pick.name(i);
                 if (d.mapField(pick.field) and name.len != 0) {
-                    if (!world.validDestination(name)) {
+                    if (!map_names.validDestination(name)) {
                         d.message = "This filename cannot be used as a destination.";
                         return .none;
                     }
@@ -159,7 +161,7 @@ pub const LinkFields = struct {
                 }
                 if (d.mapField(pick.field) and !d.matches(pick.field, name)) d.values[1] = .{};
                 if (d.mode == .set_boss) d.boss_id = pick.bossId(pick.focus.first + i);
-                d.values[pick.field] = world.boundedName(name);
+                d.values[pick.field] = map_names.boundedName(name);
                 d.message = null;
             }
             return .none;
@@ -258,7 +260,7 @@ pub const LinkPicker = struct {
 
     const Boss = struct {
         id: u32,
-        label: world.Name,
+        label: map_names.Name,
 
         fn less(_: void, a: Boss, b: Boss) bool {
             return std.mem.lessThan(u8, a.label.constSlice(), b.label.constSlice());

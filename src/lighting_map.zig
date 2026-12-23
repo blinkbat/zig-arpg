@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const vision = @import("vision.zig");
@@ -153,8 +155,8 @@ test "every nondefault shape texel lies inside the upload rows for terrain fixtu
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
     const default_texel = groundTexel(.{}, 0);
-    for ([_][]const u8{ world.terrain_fixture, world.cliffs_fixture, world.shore_fixture }) |fixture| {
-        var map = try world.loadBundled(fixture);
+    for ([_][]const u8{ map_bundle.terrain_fixture, map_bundle.cliffs_fixture, map_bundle.shore_fixture }) |fixture| {
+        var map = try map_bundle.loadBundled(fixture);
         defer map.deinit();
         ground.buildSurface(&map);
         const rows = shapeRows(ground).?;
@@ -436,10 +438,10 @@ test "flat floor sight passes below lifted masonry and trunks" {
     defer area.destroy();
     var w = world.World{};
     defer w.deinit();
-    _ = try w.add(.{ .kind = .tree, .x = 3, .z = 1, .scale = world.min_scale, .lift = -world.max_lift });
+    _ = try w.add(.{ .kind = .tree, .x = 3, .z = 1, .scale = placement.min_scale, .lift = -placement.max_lift });
     _ = try w.add(.{ .kind = .tree, .x = -3, .z = 1 });
-    _ = try w.add(.{ .kind = .tree, .x = 0, .z = 1, .lift = world.max_lift });
-    _ = try w.add(.{ .kind = .pier, .x = 6, .z = 1, .lift = world.max_lift, .shape = .{ .w = 0.7, .d = 0.5, .top = 2 } });
+    _ = try w.add(.{ .kind = .tree, .x = 0, .z = 1, .lift = placement.max_lift });
+    _ = try w.add(.{ .kind = .pier, .x = 6, .z = 1, .lift = placement.max_lift, .shape = .{ .w = 0.7, .d = 0.5, .top = 2 } });
     _ = try w.add(.{ .kind = .pier, .x = 9, .z = 1, .shape = .{ .w = 0.7, .d = 0.5, .top = 2 } });
     try area.loadEditor(&w);
     for ([_]f32{ -3, 9, 0, 6 }, [_]f32{ 0, 0, 1, 1 }) |x, expected| {
@@ -479,7 +481,7 @@ test "every blocker and trunk that shades a floor ray is listed in a tile the ra
     var prng = std.Random.DefaultPrng.init(11);
     const random = prng.random();
     var shaded: usize = 0;
-    for ([_]world.Kind{ .pier, .tree }) |kind| for (0..6) |turn| {
+    for ([_]placement.Kind{ .pier, .tree }) |kind| for (0..6) |turn| {
         var map = world.World{};
         defer map.deinit();
         _ = try map.add(.{ .kind = kind, .x = 0.3, .z = -0.2, .yaw = @as(f32, @floatFromInt(turn)) * 17, .shape = if (kind == .pier) .{ .w = 0.9, .d = 0.35, .top = 2 } else .{} });
@@ -534,7 +536,7 @@ test "the flat-floor sight texture uses the eye section of a leaned boulder" {
     const upright = area.sightBlocksAt(flat_sight_eye, .observer)[0];
     const p = map.get(id).?;
     p.yaw = 33;
-    p.lean = world.max_lean;
+    p.lean = placement.max_lean;
     p.lean_dir = 90;
     try std.testing.expect(!try area.refreshEditorLayout(&map, .sync));
     const posed = area.sightBlocksAt(flat_sight_eye, .observer)[0];

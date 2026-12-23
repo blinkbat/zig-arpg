@@ -30,45 +30,7 @@ const right_half = voussoirs - 1 - keystone;
 const chipped_voussoirs = [_]usize{ 2, 7 };
 pub const tones = [_]u24{ 0x939383, 0x878b7d, 0x969386, 0x808777, 0xa09a89, 0x929489, 0x899182, 0x989688, 0x828779, 0x9c9989, 0x8b887c };
 
-// Degrees from +Z. Quarter turns are exact.
-pub const Turn = struct {
-    c: f32 = 1,
-    s: f32 = 0,
-
-    pub fn of(degrees: f32) Turn {
-        const wrapped = @rem(degrees, 360);
-        const quarters = wrapped / 90;
-        if (quarters == @round(quarters)) {
-            const q: i32 = @mod(@as(i32, @intFromFloat(quarters)), 4);
-            return switch (q) {
-                0 => .{ .c = 1, .s = 0 },
-                1 => .{ .c = 0, .s = 1 },
-                2 => .{ .c = -1, .s = 0 },
-                else => .{ .c = 0, .s = -1 },
-            };
-        }
-        const r = std.math.degreesToRadians(wrapped);
-        return .{ .c = @cos(r), .s = @sin(r) };
-    }
-
-    // Local x runs along (c, -s) and local z along (s, c).
-    pub fn apply(t: Turn, lx: f32, lz: f32) P {
-        return p(t.c * lx + t.s * lz, -t.s * lx + t.c * lz);
-    }
-
-    pub fn undo(t: Turn, dx: f32, dz: f32) P {
-        return p(t.c * dx - t.s * dz, t.s * dx + t.c * dz);
-    }
-
-    pub fn forward(t: Turn) P {
-        return t.apply(0, 1);
-    }
-
-    pub fn yawFacing(dx: f32, dz: f32) f32 {
-        const degrees = std.math.radiansToDegrees(std.math.atan2(@as(f64, dx), @as(f64, dz)));
-        return @floatCast(@mod(degrees, 360));
-    }
-};
+pub const Turn = @import("calc.zig").Turn;
 
 // Floor box with local half-extents w (X) and d (Z).
 pub const Block = struct {
@@ -414,10 +376,10 @@ test "large yaw values retain the angle within their last turn" {
 }
 
 test "the largest ruin's stones exactly fill the fabric" {
-    const world = @import("world.zig");
+    const placement = @import("placement.zig");
     var largest: usize = 0;
-    inline for (comptime std.enums.values(Kind)) |kind| for (0..world.max_missing + 1) |missing| {
-        const shape = @import("jitter.zig").defaultShape(@field(world.Kind, @tagName(kind)));
+    inline for (comptime std.enums.values(Kind)) |kind| for (0..placement.max_missing + 1) |missing| {
+        const shape = @import("jitter.zig").defaultShape(@field(placement.Kind, @tagName(kind)));
         const fabric = Fabric.build(.{ .kind = kind, .x = 0, .z = 0, .w = shape.w, .d = shape.d, .top = shape.top, .missing = missing });
         largest = @max(largest, fabric.count);
     };
@@ -425,7 +387,8 @@ test "the largest ruin's stones exactly fill the fabric" {
 }
 
 test "every stone of the shortest wall winds the same way as a long wall's" {
-    const shortest = @import("world.zig").limits(.wall, .w).?[0];
+    const placement = @import("placement.zig");
+    const shortest = placement.limits(.wall, .w).?[0];
     for ([_]f32{ shortest, 0.32, 0.34, 1 }) |width| {
         const fabric = Fabric.build(.{ .kind = .wall, .x = 0, .z = 0, .w = width, .d = 0.25, .top = 2 });
         for (fabric.stones[0..fabric.count]) |stone| try std.testing.expect(stone.profile[1].x > stone.profile[0].x);

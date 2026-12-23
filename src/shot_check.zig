@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const play_camera = @import("play_camera.zig");
@@ -259,7 +261,7 @@ pub fn checkSceneMaterials(renderer: *lighting.Renderer, area: *arena.Arena) !vo
 }
 
 pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.cave_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.cave_fixture);
     defer map.deinit();
     _ = try map.add(.{ .kind = .ladder, .x = 2.25, .z = 0.25, .yaw = 180 });
     _ = try map.add(.{ .kind = .chest, .x = -6, .z = 4 });
@@ -292,14 +294,14 @@ pub fn checkInteractableLooks(renderer: *lighting.Renderer, area: *arena.Arena) 
 
 fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wardrobe.Model) !void {
     const name = switch (model) {
-        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => world.lava_fixture,
-        .shipwreck, .debris => world.wreck_fixture,
-        .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => world.mushroom_fixture,
-        else => world.fixture_map,
+        .stalagmite, .rock_shelf, .basalt_columns, .crystal_growth, .floor_crystals, .wall_crystals => map_bundle.lava_fixture,
+        .shipwreck, .debris => map_bundle.wreck_fixture,
+        .mushroom_cluster, .puffballs, .shelf_fungus, .broadcap, .bellcap, .tablecap => map_bundle.mushroom_fixture,
+        else => map_bundle.fixture_map,
     };
-    var fixture = try world.loadBundled(name);
+    var fixture = try map_bundle.loadBundled(name);
     defer fixture.deinit();
-    var p = if (model == .great_twinned_toad) world.Placement{ .kind = .great_twinned_toad, .x = 0, .z = 0, .style = .{ .great_twinned_toad = .{ .pose = .lash } } } else for (fixture.placements.items) |p| {
+    var p = if (model == .great_twinned_toad) placement.Placement{ .kind = .great_twinned_toad, .x = 0, .z = 0, .style = .{ .great_twinned_toad = .{ .pose = .lash } } } else for (fixture.placements.items) |p| {
         if (p.kind.scenery() and wardrobe.Model.of(p.kind) == model) break p;
     } else return error.FixtureMissingScenery;
     p.x = 0;
@@ -321,7 +323,7 @@ fn checkSceneryParts(renderer: *lighting.Renderer, area: *arena.Arena, model: wa
 
 // Cliff faces need ground that steps, so the ground's parts answer on the terrain fixture, painted with every cover.
 fn checkGroundParts(renderer: *lighting.Renderer, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     shot_ground.paintCoverBlocks(&map);
     try renderer.loadMap(&map, area);
@@ -411,7 +413,7 @@ pub fn checkGroundUpload(renderer: *lighting.Renderer, area: *arena.Arena) !void
     const terrain = arena.terrain;
     const center = terrain.index(terrain.side / 2, terrain.side / 2);
     defer reloadFixture(renderer, area);
-    for ([_]Basin{ .pond, .puddle }) |basin| {
+    for (std.enums.values(Basin)) |basin| {
         var map = try reflectionPond(.murkwater, basin);
         defer map.deinit();
         try renderer.loadMap(&map, area);
@@ -429,7 +431,7 @@ pub fn checkGroundUpload(renderer: *lighting.Renderer, area: *arena.Arena) !void
 
 pub fn checkLavaTargets(renderer: *lighting.Renderer, area: *arena.Arena) !void {
     renderer.dropWaterTargets();
-    var map = try world.loadBundled(world.lava_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.lava_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();

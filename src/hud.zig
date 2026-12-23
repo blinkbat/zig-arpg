@@ -1,3 +1,5 @@
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
 const prompts = @import("prompt_text.zig");
 const std = @import("std");
 const rl = @import("raylib");
@@ -86,7 +88,7 @@ pub fn fitText(font: rl.Font, text: [:0]u8, max_width: f32, size: f32) [:0]const
 
 const fit_suffix = "...";
 pub const fit_room = fit_suffix.len + 1;
-pub const FittedName = [@import("world.zig").name_capacity + fit_room]u8;
+pub const FittedName = [map_names.name_capacity + fit_room]u8;
 
 pub fn fitName(font: rl.Font, buf: []u8, name: []const u8, max_width: f32, size: f32) [:0]const u8 {
     const full = copyText(buf, name);
@@ -171,7 +173,7 @@ pub fn drawNotice(font: rl.Font, text: [:0]const u8, row: f32, size: f32, spacin
     center(font, text, view.w / 2, view.h * row, size, spacing, color);
 }
 
-const hud_margin = v2(30, 26);
+pub const hud_margin = v2(30, 26);
 
 pub const SaveNotice = struct {
     pub const duration: f32 = 2.6;
@@ -193,11 +195,11 @@ pub const SaveNotice = struct {
         n.spin += dt;
     }
 
-    fn opacity(n: SaveNotice) f32 {
+    pub fn opacity(n: SaveNotice) f32 {
         return calc.window(n.age, 0, ui_fade, duration - ui_fade, duration);
     }
 
-    fn rim(t: f32) [3]rl.Vector2 {
+    pub fn rim(t: f32) [3]rl.Vector2 {
         const quarter: f32 = std.math.pi / 2.0;
         const angle = @mod(t * quarter / 0.9, quarter) - quarter / 2;
         const side = 14 * @cos(angle);
@@ -220,11 +222,11 @@ pub const SaveNotice = struct {
 
     const word = "SAVING";
     const caption = word ++ "...";
-    const size: f32 = 13;
+    pub const size: f32 = 13;
     const spacing = 0.5;
     const Layout = struct { crystal: rl.Vector2, text: rl.Vector2, compact: bool };
 
-    fn layout(view: View, panel_rect: ?rl.Rectangle, toasts: usize, full_width: f32, word_width: f32) Layout {
+    pub fn layout(view: View, panel_rect: ?rl.Rectangle, toasts: usize, full_width: f32, word_width: f32) Layout {
         const x = view.w - hud_margin.x - full_width;
         var base = view.h - hud_margin.y;
         if (panel_rect) |box| {
@@ -272,71 +274,14 @@ pub const SaveNotice = struct {
     }
 };
 
-test "saving centers on the lettering and clears the panel, counters and pickups" {
-    const Character = @import("character_view.zig").State;
-    const crystal = Character.open(.crystal);
-    const tree = Character.open(.passives);
-    for ([_]rl.Vector2{ View.reference, v2(1280, 720), v2(1920, 1080), v2(2560, 1080) }) |pixels| {
-        const view = View.fromPixels(pixels);
-        const normal = SaveNotice.layout(view, crystal.panelBounds(view), 0, 42, 33);
-        try std.testing.expect(!normal.compact);
-        try std.testing.expectApproxEqAbs(normal.text.x + 16.5, normal.crystal.x, 1);
-        try std.testing.expectEqual(hud_margin.x, view.w - normal.text.x - 42);
-        try std.testing.expectEqual(hud_margin.y, view.h - normal.text.y - SaveNotice.size);
-        const bounds = tree.panelBounds(view);
-        const under = SaveNotice.layout(view, bounds, 0, 42, 33);
-        try std.testing.expectEqual(pixels.x == View.reference_w, under.compact);
-        if (under.compact) {
-            try std.testing.expect(under.crystal.y - 10 > bounds.y + bounds.height and under.crystal.y + 10 < view.h);
-        }
-        const hud_view = View.unscaled(pixels);
-        for (0..4) |count| {
-            const play = SaveNotice.layout(hud_view, null, count, 42, 33);
-            const purse = purseRect(hud_view.w, hud_view.h, 0);
-            const top = if (count == 0) purse.y else lootLayout(hud_view, purse, 0, count).toast_top;
-            try std.testing.expect(play.text.y + SaveNotice.size <= top - loot_toast_gap);
-        }
-    }
-}
-
-test "saving turns the crystal and renews its fade without restarting the spin" {
-    var notice: SaveNotice = .{};
-    try std.testing.expectEqual(@as(f32, 0), notice.opacity());
-    notice.saved();
-    notice.advance(ui_fade / 2);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), notice.opacity(), 0.001);
-    const early = SaveNotice.rim(notice.spin);
-    notice.advance(0.45 - notice.spin);
-    const middle = SaveNotice.rim(notice.spin);
-    try std.testing.expect(early[1].x < 0 and middle[2].x > early[2].x);
-    try std.testing.expectApproxEqAbs(@as(f32, 0), middle[1].x, 0.001);
-    try std.testing.expectEqual(@as(f32, 1), notice.opacity());
-    notice.advance(SaveNotice.duration - notice.age - ui_fade / 2);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), notice.opacity(), 0.001);
-    const spin = notice.spin;
-    notice.saved();
-    try std.testing.expectEqual(spin, notice.spin);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), notice.opacity(), 0.001);
-    notice.advance(SaveNotice.duration);
-    try std.testing.expectEqual(@as(f32, 0), notice.opacity());
-}
-
 const meter_border_pad = 4;
 const health_bar = rl.Rectangle.init(hud_margin.x + 2 * dial_radius + 12 + meter_border_pad, 24, 300, 19);
 const meter_gap = 6;
-const stamina_bar = barBelow(health_bar, 260, 15);
-const mana_bar = barBelow(stamina_bar, 220, 12);
+pub const stamina_bar = barBelow(health_bar, 260, 15);
+pub const mana_bar = barBelow(stamina_bar, 220, 12);
 
 fn barBelow(above: rl.Rectangle, w: f32, h: f32) rl.Rectangle {
     return .init(above.x, above.y + above.height + 2 * meter_border_pad + meter_gap, w, h);
-}
-
-test "the visible gaps between player meter frames are equal" {
-    const hp = outset(health_bar, meter_border_pad);
-    const stamina = outset(stamina_bar, meter_border_pad);
-    const mana = outset(mana_bar, meter_border_pad);
-    try std.testing.expectEqual(@as(f32, meter_gap), stamina.y - (hp.y + hp.height));
-    try std.testing.expectEqual(@as(f32, meter_gap), mana.y - (stamina.y + stamina.height));
 }
 
 const parchment = col(216, 205, 180, 255);
@@ -358,10 +303,10 @@ const foe_bar = struct {
 };
 const stun_amber = col(214, 162, 64, 255);
 const stun_glow = col(255, 222, 120, 255);
-const dizzy = struct {
+pub const dizzy = struct {
     const count = 3;
     const orbit = v2(22, 6);
-    const rise: f32 = 17;
+    pub const rise: f32 = 17;
     const radius: f32 = 7;
     const spin: f32 = 5.2;
     const twirl: f32 = 1.6;
@@ -391,9 +336,9 @@ fn stars(over: rl.Vector2, time: f32, visibility: f32) void {
 
 const Indicators = ailment_model.Indicators;
 
-fn statusMote(kind: Indicators.Kind, t: f32, i: usize) rl.Vector2 {
+pub fn statusMote(kind: Indicators.Kind, t: f32, i: usize) rl.Vector2 {
     const seed = @as(f32, @floatFromInt(i));
-    const angle = seed * 2.4 + t * 3.9;
+    const angle = calc.goldenTurn(t * 3.9, i);
     return switch (kind) {
         .poison => v2(19 * @sin(seed * 2.13) + 5 * @sin(angle + 2 * t), -4 - (29 + 8 * @cos(seed)) * t),
         .burning => v2(
@@ -406,14 +351,7 @@ fn statusMote(kind: Indicators.Kind, t: f32, i: usize) rl.Vector2 {
     };
 }
 
-test "status indicators lift poison, drop blood and curl blindness around the head" {
-    try std.testing.expect(statusMote(.poison, 0.8, 0).y < statusMote(.poison, 0.2, 0).y);
-    try std.testing.expect(statusMote(.bleed, 0.8, 0).y > statusMote(.bleed, 0.2, 0).y);
-    try std.testing.expect(statusMote(.blinded, 0, 0).x > 0 and statusMote(.blinded, 0.7, 0).x < 0);
-    try std.testing.expect(statusMote(.confused, 0, 0).x > 0 and statusMote(.confused, std.math.pi, 0).x < 0);
-}
-
-fn moteCount(kind: Indicators.Kind) usize {
+pub fn moteCount(kind: Indicators.Kind) usize {
     return switch (kind) {
         .confused => dizzy.count,
         .poison => 6,
@@ -423,7 +361,7 @@ fn moteCount(kind: Indicators.Kind) usize {
     };
 }
 
-fn moteFade(t: f32) f32 {
+pub fn moteFade(t: f32) f32 {
     return calc.window(t, 0, 0.14, 0.76, 1);
 }
 
@@ -434,7 +372,7 @@ const Mote = struct {
     intensity: f32 = 1,
 };
 
-fn moteAt(kind: Indicators.Kind, time: f32, i: usize, actor: usize) Mote {
+pub fn moteAt(kind: Indicators.Kind, time: f32, i: usize, actor: usize) Mote {
     const n: f32 = @floatFromInt(i);
     const offset = n / @as(f32, @floatFromInt(moteCount(kind)));
     if (kind == .confused) return .{ .t = time * 3.4 + std.math.tau * offset, .seed = i };
@@ -455,37 +393,6 @@ fn moteAt(kind: Indicators.Kind, time: f32, i: usize, actor: usize) Mote {
         .size = 0.68 + 0.63 * @as(f32, @floatFromInt((bits >> 12) & 255)) / 255,
         .intensity = 0.61 + 0.39 * @as(f32, @floatFromInt((bits >> 20) & 255)) / 255,
     };
-}
-
-test "status indicators vary drops, bubbles and flames between heads and across cycles without jitter" {
-    for ([_]Indicators.Kind{ .poison, .burning, .bleed }) |kind| {
-        var varied = false;
-        for (0..moteCount(kind)) |i| {
-            const a = statusMote(kind, 0.35, i);
-            const b = statusMote(kind, 0.35, i + 17);
-            try std.testing.expect((a.y < statusMote(kind, 0.8, i).y) == (kind == .bleed));
-            if (@abs(a.x - b.x) > 12) varied = true;
-        }
-        const first = moteAt(kind, 0.3, 0, 0);
-        try std.testing.expect(varied and first.seed == moteAt(kind, 0.31, 0, 0).seed);
-        const next = moteAt(kind, 1.3, 0, 0);
-        try std.testing.expect(first.seed != next.seed and first.size != next.size and first.intensity != next.intensity);
-        try std.testing.expect(first.seed != moteAt(kind, 0.3, 0, 1).seed);
-    }
-}
-
-test "status indicators always keep at least two solid motes in view" {
-    for (std.enums.values(Indicators.Kind)) |kind| {
-        if (kind == .confused) continue;
-        for (0..1000) |frame| {
-            const time = 12.5 + @as(f32, @floatFromInt(frame)) * 0.01;
-            var solid: usize = 0;
-            for (0..moteCount(kind)) |i| {
-                if (moteFade(moteAt(kind, time, i, 0).t) == 1) solid += 1;
-            }
-            try std.testing.expect(solid >= 2);
-        }
-    }
 }
 
 fn drawIndicators(font: rl.Font, status: *const Indicators, over: rl.Vector2, time: f32, visibility: f32, actor: usize) void {
@@ -565,7 +472,7 @@ fn meter(r: rl.Rectangle, fraction: f32, color: rl.Color, chip: f32, opacity: f3
     if (end >= 2 and end < r.width) rect(r.x + end - 2, r.y, 2, r.height, art.faded(withAlpha(parchment, 100), opacity));
 }
 
-const Chip = struct {
+pub const Chip = struct {
     // Bars that refill every tick let the fill rise into the shadow instead of clearing it.
     regenerates: bool = false,
     game: ?*const sim.Game = null,
@@ -575,7 +482,7 @@ const Chip = struct {
     hold_until: f32 = 0,
     full: f32 = 0,
 
-    fn update(c: *Chip, g: *const sim.Game, fraction: f32, full: f32) f32 {
+    pub fn update(c: *Chip, g: *const sim.Game, fraction: f32, full: f32) f32 {
         if (restarted(c.game, c.time, g) or (fraction > c.last and !c.regenerates) or c.full != full) {
             c.* = .{ .regenerates = c.regenerates, .game = g, .time = g.time, .last = fraction, .value = fraction, .full = full };
         }
@@ -590,68 +497,38 @@ fn restarted(seen: ?*const sim.Game, at: f32, g: *const sim.Game) bool {
     return seen != g or g.time < at;
 }
 
-const chip_hold: f32 = 0.42;
-const chip_drain: f32 = 0.55;
+pub const chip_hold: f32 = 0.42;
+pub const chip_drain: f32 = 0.55;
 const chip_tint = col(180, 98, 58, 226);
-
-test "lost health holds, then drains, and resets on healing, restart or a new maximum" {
-    var game = sim.Game{ .time = 1 };
-    var chip = Chip{};
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 1, 100));
-    game.time = 2;
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5, 100));
-    game.time = 2 + chip_hold;
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.5, 100));
-    game.time += 0.2;
-    try std.testing.expectApproxEqAbs(1 - chip_drain * 0.2, chip.update(&game, 0.5, 100), 0.0001);
-    try std.testing.expectEqual(@as(f32, 0.7), chip.update(&game, 0.7, 100));
-    game.time = 0;
-    try std.testing.expectEqual(@as(f32, 0.4), chip.update(&game, 0.4, 100));
-    try std.testing.expectEqual(@as(f32, 0.3), chip.update(&game, 0.3, 105));
-}
-
-test "spent stamina leaves a shadow that regeneration fills into" {
-    var game = sim.Game{ .time = 1 };
-    var chip = Chip{ .regenerates = true };
-    _ = chip.update(&game, 1, 125);
-    game.time += sim.tick;
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.6, 125));
-    game.time += sim.tick;
-    try std.testing.expectEqual(@as(f32, 1), chip.update(&game, 0.62, 125));
-    game.time += chip_hold + 0.2;
-    try std.testing.expectApproxEqAbs(1 - chip_drain * (0.2 + sim.tick), chip.update(&game, 0.7, 125), 0.0001);
-    game.time += 1;
-    try std.testing.expectEqual(@as(f32, 0.8), chip.update(&game, 0.8, 125));
-}
 
 pub fn clockText(buf: *[8]u8, phase: f32) [:0]const u8 {
     const minutes: u32 = @intFromFloat(vision.hourOf(phase) * 60);
     return std.fmt.bufPrintZ(buf, "{d:0>2}:{d:0>2}", .{ minutes / 60, minutes % 60 }) catch unreachable;
 }
 
-const dial_radius: f32 = 28;
-const dial_center = v2(hud_margin.x + dial_radius, (health_bar.y + mana_bar.y + mana_bar.height) / 2);
-const dial_marker_reach = dial_radius * 0.33;
+pub const dial_radius: f32 = 28;
+pub const dial_center = v2(hud_margin.x + dial_radius, (health_bar.y + mana_bar.y + mana_bar.height) / 2);
+pub const dial_marker_reach = dial_radius * 0.33;
 const dial_stroke = dial_radius * 0.061;
-const dial_major = dial_radius - dial_stroke;
+pub const dial_major = dial_radius - dial_stroke;
 const dial_minor = dial_major * 0.40;
 const DialVector = @Vector(2, f32);
 const dial_chord: DialVector = .{ 0.8, -0.6 };
 const dial_outward: DialVector = .{ -0.6, -0.8 };
-const dial_edge_outer = (dial_stroke + 1) / 2;
-const dial_edge_inner = (dial_stroke - 1) / 2;
+pub const dial_edge_outer = (dial_stroke + 1) / 2;
+pub const dial_edge_inner = (dial_stroke - 1) / 2;
 
 fn dialEllipse(progress: f32, major: f32, minor: f32) DialVector {
     const angle = std.math.pi * progress;
     return dial_chord * @as(DialVector, @splat(-major * @cos(angle))) + dial_outward * @as(DialVector, @splat(minor * @sin(angle)));
 }
 
-fn dialTrack(progress: f32) rl.Vector2 {
+pub fn dialTrack(progress: f32) rl.Vector2 {
     const offset = dialEllipse(progress, dial_major, dial_minor);
     return v2(dial_center.x + offset[0], dial_center.y + offset[1]);
 }
 
-const dial_arc = blk: {
+pub const dial_arc = blk: {
     const segments = 48;
     var vertices: [segments + 1][4]rl.Vector2 = undefined;
     for (&vertices, 0..) |*section, i| {
@@ -686,11 +563,11 @@ fn drawDialArc(tint: rl.Color) void {
     gl.rlSetTexture(0);
 }
 
-fn dialPoint(progress: f32) rl.Vector2 {
+pub fn dialPoint(progress: f32) rl.Vector2 {
     return dialTrack(std.math.lerp(@as(f32, 0.28), 0.72, progress));
 }
 
-fn dialProgress(phase: f32) struct { sun: f32, moon: f32 } {
+pub fn dialProgress(phase: f32) struct { sun: f32, moon: f32 } {
     const half_day = vision.midnight - vision.noon;
     const wrapped = @mod(phase, 1);
     return if (wrapped < half_day)
@@ -699,11 +576,11 @@ fn dialProgress(phase: f32) struct { sun: f32, moon: f32 } {
         .{ .sun = if (wrapped < vision.midnight) 1 else 0, .moon = (wrapped - half_day) / half_day };
 }
 
-const DialSky = struct {
+pub const DialSky = struct {
     top: rl.Color,
     bottom: rl.Color,
 
-    fn at(phase: f32) DialSky {
+    pub fn at(phase: f32) DialSky {
         const skies = [_]DialSky{
             .{ .top = col(70, 61, 66, 255), .bottom = col(38, 36, 42, 255) },
             .{ .top = col(79, 67, 45, 255), .bottom = col(42, 37, 30, 255) },
@@ -745,22 +622,6 @@ const DialSky = struct {
     }
 };
 
-test "the dial shades from light to dark and cycles through muted gold, rose and blue" {
-    const noon = DialSky.at(vision.noon).top;
-    const dusk = DialSky.at(vision.dusk).top;
-    const night = DialSky.at(vision.midnight).top;
-    try std.testing.expect(noon.r > noon.g and noon.g > noon.b);
-    try std.testing.expect(dusk.r > dusk.b and dusk.b > dusk.g);
-    try std.testing.expect(night.b > night.g and night.g > night.r);
-    for (0..24) |i| {
-        const sky = DialSky.at(vision.phaseAtHour(@floatFromInt(i)));
-        const top = sky.top;
-        try std.testing.expect(top.r > sky.bottom.r and top.g > sky.bottom.g and top.b > sky.bottom.b);
-        try std.testing.expect(@max(top.r, top.g, top.b) < 90);
-    }
-    try std.testing.expectEqual(DialSky.at(0), DialSky.at(1));
-}
-
 fn dayDial(phase: f32) void {
     const daylight = calc.ease(vision.sunElevation(phase), -0.08, 0.08);
     const progress = dialProgress(phase);
@@ -790,30 +651,6 @@ fn dayDial(phase: f32) void {
     }
 }
 
-test "the day and night markers follow a tilted equator inside the dial rim" {
-    const dawn = dialProgress(vision.phaseAtHour(6));
-    const dusk = dialProgress(vision.phaseAtHour(18));
-    try std.testing.expectEqual(@as(f32, 0), dawn.sun);
-    try std.testing.expectEqual(@as(f32, 1), dawn.moon);
-    try std.testing.expectEqual(@as(f32, 1), dusk.sun);
-    try std.testing.expectEqual(@as(f32, 0), dusk.moon);
-    const morning = dialPoint(dialProgress(vision.phaseAtHour(9)).sun);
-    const midday = dialPoint(dialProgress(vision.noon).sun);
-    const afternoon = dialPoint(dialProgress(vision.phaseAtHour(15)).sun);
-    try std.testing.expect(morning.x < midday.x and midday.x < afternoon.x);
-    try std.testing.expect(dialTrack(0).y > dial_center.y and dialTrack(1).y < dial_center.y);
-    try std.testing.expectApproxEqAbs(0, rl.math.vector2Distance(dial_center, dialTrack(0).add(dialTrack(1)).scale(0.5)), 0.001);
-    for ([_]f32{ 0, 1 }) |end| {
-        try std.testing.expectApproxEqAbs(dial_major, rl.math.vector2Distance(dial_center, dialTrack(end)), 0.001);
-        try std.testing.expect(rl.math.vector2Distance(dial_center, dialPoint(end)) + dial_marker_reach < dial_radius);
-    }
-    for (dial_arc) |section| {
-        try std.testing.expectApproxEqAbs(2 * dial_edge_outer, rl.math.vector2Distance(section[0], section[3]), 0.001);
-        try std.testing.expectApproxEqAbs(2 * dial_edge_inner, rl.math.vector2Distance(section[1], section[2]), 0.001);
-    }
-    try std.testing.expectEqual(midday, dialPoint(dialProgress(vision.midnight).moon));
-}
-
 const equipment_size = v2(66, 90);
 const equipment_gap = 12;
 const equipment_pitch = v2(equipment_size.x + equipment_gap, 72);
@@ -822,9 +659,9 @@ const tally_size = 20;
 const tally_inset = v2(9, 5);
 const tally_pad = v2(5, 1);
 
-const EquipmentSlot = enum { spell, left, right, flask };
+pub const EquipmentSlot = enum { spell, left, right, flask };
 
-fn equipmentSlot(h: f32, which: EquipmentSlot) rl.Rectangle {
+pub fn equipmentSlot(h: f32, which: EquipmentSlot) rl.Rectangle {
     const cell: rl.Vector2 = switch (which) {
         .spell => v2(1, 0),
         .left => v2(0, 1),
@@ -841,23 +678,6 @@ pub fn equipmentArea(h: f32) rl.Rectangle {
     const left = equipmentSlot(h, .left).x;
     const east = equipmentSlot(h, .right);
     return .init(left, spell.y, east.x + east.width - left, flask.y + flask.height - spell.y);
-}
-
-test "the equipment cross staggers four frames that never overlap" {
-    const size = @import("menu.zig").min_window;
-    const slots = std.enums.values(EquipmentSlot);
-    for (slots, 0..) |a, i| for (slots[i + 1 ..]) |b| try std.testing.expect(!rl.checkCollisionRecs(equipmentSlot(size.y, a), equipmentSlot(size.y, b)));
-    const spell = equipmentSlot(size.y, .spell);
-    const left = equipmentSlot(size.y, .left);
-    const east = equipmentSlot(size.y, .right);
-    const flask = equipmentSlot(size.y, .flask);
-    try std.testing.expectEqual(left.x + left.width + equipment_gap, spell.x);
-    try std.testing.expectEqual(spell.x + spell.width + equipment_gap, east.x);
-    try std.testing.expectEqual(spell.x, flask.x);
-    try std.testing.expectEqual(left.y, east.y);
-    try std.testing.expectEqual(left.y - spell.y, flask.y - left.y);
-    try std.testing.expectEqual(size.y - hud_margin.y, flask.y + flask.height);
-    try std.testing.expectEqual(hud_margin.x, equipmentArea(size.y).x);
 }
 
 fn equipment(g: *const sim.Game, h: f32) void {
@@ -940,7 +760,7 @@ fn itemIcon(item: sim.Item) ?art.Icon {
     };
 }
 
-fn itemGain(entry: loot_model.LootNotices.Entry, buf: []u8) [:0]const u8 {
+pub fn itemGain(entry: loot_model.LootNotices.Entry, buf: []u8) [:0]const u8 {
     return switch (entry.item) {
         .cracked_fragment => std.fmt.bufPrintZ(buf, "+{d} {s}", .{ entry.fragments, fragmentLabel(entry.fragments) }) catch unreachable,
         .arrows => std.fmt.bufPrintZ(buf, "+{d} {s}", .{ entry.count, if (entry.count == 1) "arrow" else "arrows" }) catch unreachable,
@@ -955,15 +775,6 @@ pub fn fragmentLabel(count: u32) [:0]const u8 {
     return if (count == 1) "Fragment" else "Fragments";
 }
 
-test "loot shows the actual Fragment credit even with one space left" {
-    var buf: [32]u8 = undefined;
-    var entry = loot_model.LootNotices.Entry.init(.cracked_fragment, 0);
-    entry.fragments = 1;
-    try std.testing.expectEqualStrings("+1 Fragment", itemGain(entry, &buf));
-    entry.fragments = 20;
-    try std.testing.expectEqualStrings("+20 Fragments", itemGain(entry, &buf));
-}
-
 pub fn drawScriptOverlay(font: rl.Font, g: *const sim.Game, layer: *retro.Screen) !void {
     if (g.script.wake) |wake| {
         windowCurtain(wake.darkness());
@@ -974,7 +785,7 @@ pub fn drawScriptOverlay(font: rl.Font, g: *const sim.Game, layer: *retro.Screen
 pub fn drawAreaTitle(font: rl.Font, title: @import("script.zig").Title, layer: *retro.Screen, left: f32) !void {
     const opacity = title.opacity();
     if (opacity == 0) return;
-    var buffer: [@import("script.zig").Label.max + 1]u8 = undefined;
+    var buffer: [@import("map_script.zig").Label.max + 1]u8 = undefined;
     const text = copyText(&buffer, title.text.items());
     const view = View.screen();
     const size: f32 = 58;
@@ -1030,7 +841,7 @@ fn drawDeathTitle(font: rl.Font, w: f32, h: f32, layer: *retro.Screen, opacity: 
     endTitleGraphic(layer, dest, dissolve, opacity);
 }
 
-fn ruleReveal(progress: f32, inward: f32) f32 {
+pub fn ruleReveal(progress: f32, inward: f32) f32 {
     const start = inward * 0.68;
     return calc.ease(inward, 0, 0.58) * calc.ease(progress, start, start + 0.32);
 }
@@ -1048,13 +859,6 @@ fn titleRule(x: f32, y: f32, half_width: f32, progress: f32) void {
         rl.drawRectangleGradientEx(.init(x + offset, y, step, 2), inner, inner, outer, outer);
         outer = inner;
     }
-}
-
-test "the title rule emerges from the sides and is brightest at the middle when fully visible" {
-    try std.testing.expect(ruleReveal(0.4, 0.3) > 0);
-    try std.testing.expectEqual(@as(f32, 0), ruleReveal(0.4, 1));
-    try std.testing.expectEqual(@as(f32, 0), ruleReveal(1, 0));
-    try std.testing.expectApproxEqAbs(@as(f32, 1), ruleReveal(1, 1), 0.0001);
 }
 
 fn acquiredBanner(font: rl.Font, entry: loot_model.LootNotices.Entry, r: rl.Rectangle, k: f32) void {
@@ -1076,7 +880,6 @@ const loot_banner_width = 380;
 const loot_banner_height = 74;
 const loot_banner_gap = 8;
 const loot_banner_title = 28;
-const legible_title: f32 = 10;
 const loot_toast_width = 254;
 const loot_toast_height = 46;
 const loot_toast_gap = 6;
@@ -1087,14 +890,14 @@ const play_hint_size: f32 = 28;
 const loot_hint_size: f32 = 24;
 const loot_hint_width: f32 = 136;
 const loot_hint_height = loot_hint_size + 8;
-const loot_hint_rise = loot_hint_height + loot_toast_gap;
+pub const loot_hint_rise = loot_hint_height + loot_toast_gap;
 
-fn purseRect(w: f32, h: f32, fragments_width: f32) rl.Rectangle {
+pub fn purseRect(w: f32, h: f32, fragments_width: f32) rl.Rectangle {
     const purse_width = @max(94, fragments_width + 60);
     return .init(w - hud_margin.x - purse_width, h - hud_margin.y - purse_height, purse_width, purse_height);
 }
 
-fn lootStackExtent(count: usize, size: f32, gap: f32) f32 {
+pub fn lootStackExtent(count: usize, size: f32, gap: f32) f32 {
     return @max(0, @as(f32, @floatFromInt(count)) * (size + gap) - gap);
 }
 
@@ -1107,7 +910,7 @@ const LootLayout = struct {
     toast_top: f32,
     toast_scale: f32,
 
-    fn bannerBounds(layout: LootLayout, index: usize) rl.Rectangle {
+    pub fn bannerBounds(layout: LootLayout, index: usize) rl.Rectangle {
         const banner_width = loot_banner_width * layout.banner_scale;
         const height = loot_banner_height * layout.banner_scale;
         const left = layout.banner_x - lootStackExtent(layout.banner_columns, banner_width, loot_banner_gap) / 2;
@@ -1117,7 +920,7 @@ const LootLayout = struct {
     }
 };
 
-fn lootLayout(view: View, purse: rl.Rectangle, popups: usize, toasts: usize) LootLayout {
+pub fn lootLayout(view: View, purse: rl.Rectangle, popups: usize, toasts: usize) LootLayout {
     const top = mana_bar.y + mana_bar.height + 8;
     const toast_left = purse.x + purse.width - loot_toast_width;
     var clear_below = purse.y;
@@ -1176,12 +979,7 @@ fn healthFraction(f: *const sim.Foe) f32 {
     return @as(f32, @floatFromInt(f.hp)) / @as(f32, @floatFromInt(f.max_hp));
 }
 
-fn overlapsEquipment(r: rl.Rectangle, h: f32) bool {
-    for (std.enums.values(EquipmentSlot)) |which| if (rl.checkCollisionRecs(r, equipmentSlot(h, which))) return true;
-    return false;
-}
-
-fn commandBounds(view: View, purse: rl.Rectangle) rl.Rectangle {
+pub fn commandBounds(view: View, purse: rl.Rectangle) rl.Rectangle {
     const flask = equipmentSlot(view.h, .flask);
     const inset = @max(flask.x + flask.width, view.w - purse.x) + 12;
     const height = play_hint_size + 8;
@@ -1191,23 +989,8 @@ fn commandBounds(view: View, purse: rl.Rectangle) rl.Rectangle {
 const dismiss_verb = "Dismiss";
 
 // The modal on top takes the confirm press, so the hint gives way to it.
-fn lootHintOpacity(g: *const sim.Game) f32 {
+pub fn lootHintOpacity(g: *const sim.Game) f32 {
     return (1 - g.script.fade) * (1 - g.tipOpacity());
-}
-
-test "the loot hint gives way to dialogue and tutorial tips" {
-    var game = sim.Game{};
-    try std.testing.expectEqual(@as(f32, 1), lootHintOpacity(&game));
-    game.script.fade = 0.25;
-    try std.testing.expectEqual(@as(f32, 0.75), lootHintOpacity(&game));
-    game.script.fade = 1;
-    try std.testing.expectEqual(@as(f32, 0), lootHintOpacity(&game));
-    game.script.fade = 0;
-    inline for (comptime std.enums.values(sim.Game.Tutorial)) |tip| {
-        @field(game.traveler.tips, @tagName(tip)).opacity = 1;
-        try std.testing.expectEqual(@as(f32, 0), lootHintOpacity(&game));
-        @field(game.traveler.tips, @tagName(tip)).opacity = 0;
-    }
 }
 
 fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, purse: rl.Rectangle, fade: f32) void {
@@ -1256,64 +1039,6 @@ fn drawLootNotices(font: rl.Font, g: *const sim.Game, pad: bool, view: View, pur
     dismiss.draw(bounds, ivory);
 }
 
-test "loot banners, interaction prompts and status meters fit the lower HUD" {
-    const size = @import("menu.zig").min_window;
-    for ([_]View{
-        View.unscaled(size),
-        View.fromPixels(size),
-        View.fromPixels(View.reference),
-        View.unscaled(v2(1280, 720)),
-    }) |view| {
-        const purse = purseRect(view.w, view.h, 0);
-        const edge = purse.x + purse.width;
-        const poison_area = statusBounds(view.w, view.h, .poison);
-        const bleed_area = statusBounds(view.w, view.h, .bleed);
-        const blind_area = statusBounds(view.w, view.h, .blind);
-        const confusion_area = statusBounds(view.w, view.h, .confusion);
-        const fire_area = statusBounds(view.w, view.h, .burning);
-        try std.testing.expect(!overlapsEquipment(fire_area, view.h) and !rl.checkCollisionRecs(fire_area, purse));
-        for (std.enums.values(Status)) |status| {
-            if (status != .burning) try std.testing.expect(!rl.checkCollisionRecs(fire_area, statusBounds(view.w, view.h, status)));
-        }
-        try std.testing.expect(!rl.checkCollisionRecs(confusion_area, poison_area));
-        try std.testing.expect(!rl.checkCollisionRecs(confusion_area, statusBounds(view.w, view.h, .root)));
-        try std.testing.expect(!rl.checkCollisionRecs(blind_area, poison_area) and !overlapsEquipment(blind_area, view.h));
-        const boss = outset(BossMeter.bounds(view), meter_border_pad);
-        for ([_]rl.Rectangle{ health_bar, stamina_bar, mana_bar }) |bar| try std.testing.expect(!rl.checkCollisionRecs(outset(bar, meter_border_pad), .init(boss.x, boss.y - boss_name_rise + meter_border_pad, boss.width, boss.height + boss_name_rise)));
-        for ([_]struct { popups: usize, toasts: usize }{
-            .{ .popups = 2, .toasts = 0 },
-            .{ .popups = 2, .toasts = 2 },
-            .{ .popups = 2, .toasts = loot_model.LootNotices.item_count },
-            .{ .popups = loot_model.LootNotices.item_count, .toasts = loot_model.LootNotices.item_count },
-        }) |count| {
-            const layout = lootLayout(view, purse, count.popups, count.toasts);
-            const interaction = commandBounds(view, purse);
-            try std.testing.expect(interaction.width >= 300 and !rl.checkCollisionRecs(interaction, purse));
-            const first = layout.bannerBounds(0);
-            const top = layout.bannerBounds(count.popups - 1).y;
-            const right_card = layout.bannerBounds(layout.banner_columns - 1);
-            const banner = rl.Rectangle.init(first.x, top, right_card.x + right_card.width - first.x, layout.banner_bottom + loot_hint_rise - top);
-            try std.testing.expect(banner.x >= 0 and banner.y > mana_bar.y + mana_bar.height);
-            try std.testing.expect(!overlapsEquipment(banner, view.h) and !rl.checkCollisionRecs(banner, interaction));
-            try std.testing.expect(loot_banner_title * layout.banner_scale >= legible_title);
-            if (count.toasts > 0) {
-                const toast_height = lootStackExtent(count.toasts, loot_toast_height, loot_toast_gap) * layout.toast_scale;
-                const toasts = rl.Rectangle.init(edge - loot_toast_width, layout.toast_bottom - toast_height, loot_toast_width, toast_height);
-                try std.testing.expect(toasts.y > mana_bar.y + mana_bar.height);
-                try std.testing.expect(layout.toast_bottom <= purse.y - loot_toast_gap);
-                if (view.w >= 1280) try std.testing.expectEqual(purse.y - loot_toast_gap, layout.toast_bottom);
-                for (std.enums.values(Status)) |status| try std.testing.expect(!rl.checkCollisionRecs(statusBounds(view.w, view.h, status), toasts));
-                try std.testing.expect(!rl.checkCollisionRecs(banner, toasts) and !rl.checkCollisionRecs(interaction, toasts));
-            }
-            try std.testing.expect(!rl.checkCollisionRecs(interaction, poison_area) and !rl.checkCollisionRecs(interaction, bleed_area));
-            try std.testing.expect(!overlapsEquipment(interaction, view.h));
-        }
-        try std.testing.expect(!rl.checkCollisionRecs(poison_area, bleed_area));
-        try std.testing.expect(!rl.checkCollisionRecs(bleed_area, purseRect(view.w, view.h, 80)));
-        try std.testing.expect(!rl.checkCollisionRecs(bleed_area, purse) and !overlapsEquipment(poison_area, view.h));
-    }
-}
-
 const sword_tip_height = 326;
 const dodge_tip_height = 294;
 const damage_tip_height = 224;
@@ -1331,12 +1056,12 @@ fn tipHeading(font: rl.Font, box: rl.Rectangle, title: [:0]const u8, color: rl.C
     label(font, title, box.x + 90, box.y + 24, tip_title_size, 0, color);
 }
 
-fn tipPanel(w: f32, h: f32, height: f32) rl.Rectangle {
+pub fn tipPanel(w: f32, h: f32, height: f32) rl.Rectangle {
     const panel_width = 620;
     return .init((w - panel_width) / 2, (h - height) / 2, panel_width, height);
 }
 
-fn tipHeight(tip: sim.Game.Tutorial, g: *const sim.Game) f32 {
+pub fn tipHeight(tip: sim.Game.Tutorial, g: *const sim.Game) f32 {
     return switch (tip) {
         .sword => sword_tip_height,
         .bow, .buckler => sword_tip_height + tip_paragraph,
@@ -1345,7 +1070,7 @@ fn tipHeight(tip: sim.Game.Tutorial, g: *const sim.Game) f32 {
     };
 }
 
-fn tipButton(panel_bounds: rl.Rectangle) rl.Rectangle {
+pub fn tipButton(panel_bounds: rl.Rectangle) rl.Rectangle {
     return .init(panel_bounds.x + panel_bounds.width - 216, panel_bounds.y + panel_bounds.height - 66, 184, 42);
 }
 
@@ -1374,18 +1099,6 @@ fn stepTip(tip: anytype, input: controls.MenuInput, pointer: rl.Vector2, size: r
     if (tip.active and input.clicked(pointer, tipButton(tipPanel(size.x, size.y, height)))) tip.active = false;
     tip.opacity = fadeToward(tip.opacity, tip.active, dt / ui_fade);
     return was_active or tip.opacity > 0;
-}
-
-test "a sword tip only dismisses clicks inside its drawn button" {
-    var g = sim.Game{ .traveler = .{ .tips = .{ .sword = .{ .active = true, .opacity = 1 } } } };
-    const size = v2(800, 480);
-    const button = tipButton(tipPanel(size.x, size.y, tipHeight(.sword, &g)));
-    const outside = v2(button.x + 1, button.y - 1);
-    const inside = v2(button.x + 1, button.y + 1);
-    try std.testing.expect(stepSwordTip(&g, .{ .mouse_pressed = true }, outside, size, ui_fade));
-    try std.testing.expect(g.traveler.tips.sword.active);
-    try std.testing.expect(stepSwordTip(&g, .{ .mouse_pressed = true }, inside, size, ui_fade));
-    try std.testing.expect(!g.traveler.tips.sword.active and g.traveler.tips.sword.opacity == 0);
 }
 
 fn tipPrompt(pad: bool, comptime before: []const u8, comptime binding: controls.Binding, comptime after: []const u8) [:0]const u8 {
@@ -1435,7 +1148,7 @@ fn equipmentPrompt(comptime pad: bool) [:0]const u8 {
     return "Equipment screen (" ++ bindings.tome.hint(pad) ++ " then " ++ bindings.part.hint(pad) ++ ").";
 }
 
-fn pickupSteps(comptime item: sim.Item, pad: bool) [6][:0]const u8 {
+pub fn pickupSteps(comptime item: sim.Item, pad: bool) [6][:0]const u8 {
     const steps: [4][:0]const u8 = switch (item) {
         .bow => .{
             "Each shot uses one arrow.",
@@ -1464,30 +1177,6 @@ fn pickupTip(font: rl.Font, view: View, pad: bool, height: f32, comptime item: s
     tipHeading(font, box, comptime item.name() ++ " found", color);
     tipLines(box, tip_headed_top, &pickupSteps(item, pad), color);
     tipDismiss(box, pad, alpha);
-}
-
-test "bow and buckler tips fit the panel with keyboard, mouse and controller prompts" {
-    const glyphs = try rl.loadFontData(@embedFile("assets/SourceSans3-Regular.ttf"), 64, null, .default);
-    defer rl.unloadFontData(glyphs);
-    var font = std.mem.zeroes(rl.Font);
-    font.baseSize = 64;
-    font.glyphs = glyphs.ptr;
-    font.glyphCount = @intCast(glyphs.len);
-    const available = tipPanel(0, 0, 0).width - 2 * tip_inset;
-    inline for (.{ false, true }) |pad| {
-        const bow = pickupSteps(.bow, pad);
-        const buckler = pickupSteps(.buckler, pad);
-        for (bow ++ buckler) |line| {
-            const span = width(font, line, tip_body_size, 0);
-            try std.testing.expect(span > 0 and span <= available);
-        }
-        inline for (.{ bow[1], bow[2], buckler[0], buckler[2] }, .{ bindings.attack, bindings.heavy, bindings.guard, bindings.parry }) |line, binding| {
-            try std.testing.expect(std.mem.indexOf(u8, line, binding.hint(pad)) != null);
-        }
-        const sequence = comptime bindings.tome.hint(pad) ++ " then " ++ bindings.part.hint(pad);
-        try std.testing.expect(std.mem.indexOf(u8, bow[5], sequence) != null);
-        try std.testing.expectEqualStrings(bow[5], buckler[5]);
-    }
 }
 
 fn tipFrame(view: View, height: f32, alpha: f32) rl.Rectangle {
@@ -1534,7 +1223,7 @@ fn damageTip(font: rl.Font, view: View, pad: bool, height: f32, flask: hero_acti
 
 pub const ui_fade: f32 = 0.15;
 
-const Reveal = struct {
+pub const Reveal = struct {
     game: ?*const sim.Game = null,
     time: f32 = 0,
     value: f32 = 0,
@@ -1547,7 +1236,7 @@ const Reveal = struct {
         return restarted(r.game, r.time, g);
     }
 
-    fn update(r: *Reveal, g: *const sim.Game, on: bool) f32 {
+    pub fn update(r: *Reveal, g: *const sim.Game, on: bool) f32 {
         const target: f32 = if (on) 1 else 0;
         if (r.stale(g)) {
             r.* = settled(g, target);
@@ -1598,7 +1287,7 @@ const upper_rise = (root_rise + poison_rise) / 2;
 const confusion_violet = wardrobe.hexColor(0x9987f4, 255);
 const burn_orange = wardrobe.hexColor(0xff8938, 255);
 
-const Status = enum { poison, bleed, blind, confusion, root, burning };
+pub const Status = enum { poison, bleed, blind, confusion, root, burning };
 
 const StatusLook = struct {
     ailment: ?Indicators.Kind,
@@ -1609,7 +1298,7 @@ const StatusLook = struct {
     rise: f32,
 };
 
-const status_looks = std.EnumArray(Status, StatusLook).init(.{
+pub const status_looks = std.EnumArray(Status, StatusLook).init(.{
     .poison = .{ .ailment = .poison, .active = "Poisoned", .buildup = "Poison buildup", .color = poison, .rise = poison_rise },
     .bleed = .{ .ailment = .bleed, .active = "Bleeding", .buildup = "Bleed buildup", .color = blood_edge, .column = 1, .rise = bleed_rise },
     .blind = .{ .ailment = .blinded, .active = "Blinded", .buildup = "Blind buildup", .color = blind_pale, .column = -1, .rise = bleed_rise },
@@ -1618,24 +1307,12 @@ const status_looks = std.EnumArray(Status, StatusLook).init(.{
     .burning = .{ .ailment = .burning, .active = "Burning", .buildup = "Burn buildup", .color = burn_orange, .column = 1, .rise = upper_rise },
 });
 
-test "each timed ailment has one HUD status" {
-    var seen = std.EnumSet(Indicators.Kind).initEmpty();
-    for (status_looks.values) |look| {
-        const kind = look.ailment orelse continue;
-        try std.testing.expect(!seen.contains(kind));
-        seen.insert(kind);
-    }
-    inline for (std.meta.fields(ailment_model.AilmentState)) |field| {
-        if (field.type == ailment_model.TimedAilment) try std.testing.expect(seen.contains(@field(Indicators.Kind, field.name)));
-    }
-}
-
-const StatusSign = struct {
+pub const StatusSign = struct {
     label: f32 = 0,
     effect: Indicators.Timer = .{},
 
-    const hold = 1;
-    const effect_start = hold + Indicators.fade_time;
+    pub const hold = 1;
+    pub const effect_start = hold + Indicators.fade_time;
 
     fn from(timer: Indicators.Timer) StatusSign {
         return .{
@@ -1644,7 +1321,7 @@ const StatusSign = struct {
         };
     }
 
-    fn stun(f: *const sim.Foe) StatusSign {
+    pub fn stun(f: *const sim.Foe) StatusSign {
         if (f.state != .stunned) return .{};
         const duration = @import("foe.zig").stun_time * f.stun_duration_scale;
         const left = f.stunLevel() * duration;
@@ -1652,11 +1329,11 @@ const StatusSign = struct {
     }
 };
 
-const HeroSigns = struct {
+pub const HeroSigns = struct {
     marks: Indicators,
     labels: std.EnumArray(Status, f32) = .initFill(0),
 
-    fn of(ailments: *const ailment_model.AilmentState, root: f32) HeroSigns {
+    pub fn of(ailments: *const ailment_model.AilmentState, root: f32) HeroSigns {
         var signs = HeroSigns{ .marks = Indicators.hero(ailments) };
         inline for (comptime std.enums.values(Status)) |status| {
             const look = comptime status_looks.get(status);
@@ -1670,7 +1347,7 @@ const HeroSigns = struct {
         return signs;
     }
 
-    fn title(comptime status: Status) [:0]const u8 {
+    pub fn title(comptime status: Status) [:0]const u8 {
         const name = comptime status_looks.get(status).active ++ "!";
         const upper = comptime blk: {
             var text: [name.len:0]u8 = undefined;
@@ -1681,26 +1358,26 @@ const HeroSigns = struct {
     }
 };
 
-const CombatLabel = struct {
+pub const CombatLabel = struct {
     text: [:0]const u8,
     color: rl.Color,
 
-    const size = 22;
+    pub const size = 22;
     const step = size + 5;
-    const staggered = CombatLabel{ .text = "STAGGERED!", .color = stun_glow };
+    pub const staggered = CombatLabel{ .text = "STAGGERED!", .color = stun_glow };
 
-    fn statusY(over: rl.Vector2) f32 {
+    pub fn statusY(over: rl.Vector2) f32 {
         return over.y - dizzy.rise - size / 2;
     }
 
-    fn feedback(kind: sim.Feedback) ?CombatLabel {
+    pub fn feedback(kind: sim.Feedback) ?CombatLabel {
         return .{
             .text = kind.banner() orelse return null,
             .color = if (kind == .parry) col(162, 214, 247, 255) else flashAmber(1),
         };
     }
 
-    fn ailment(comptime status: Status) CombatLabel {
+    pub fn ailment(comptime status: Status) CombatLabel {
         const tint = status_looks.get(status).color;
         return .{ .text = HeroSigns.title(status), .color = rl.colorLerp(withAlpha(tint, 255), ivory, 0.45) };
     }
@@ -1710,113 +1387,31 @@ const CombatLabel = struct {
     }
 };
 
-test "overhead combat labels distinguish parries, guard breaks and each status through fades" {
-    const parry = CombatLabel.feedback(.parry).?;
-    const broken = CombatLabel.feedback(.break_guard).?;
-    try std.testing.expect(parry.color.b > parry.color.r and broken.color.r > broken.color.b);
-    try std.testing.expect(CombatLabel.feedback(.block) == null);
-    const statuses = comptime std.enums.values(Status);
-    var colors: [3 + statuses.len]rl.Color = undefined;
-    colors[0] = parry.color;
-    colors[1] = broken.color;
-    colors[2] = CombatLabel.staggered.color;
-    inline for (statuses, 3..) |status, i| {
-        const sign = CombatLabel.ailment(status);
-        try std.testing.expect(std.mem.endsWith(u8, sign.text, "!"));
-        colors[i] = sign.color;
-    }
-    for (colors, 0..) |color, i| {
-        try std.testing.expectEqual(@as(u8, 255), color.a);
-        const half = art.faded(color, 0.5);
-        try std.testing.expect(half.a > 0 and half.a < color.a);
-        try std.testing.expectEqual(color, withAlpha(half, 255));
-        for (colors[0..i]) |other| try std.testing.expect(!std.meta.eql(color, other));
-    }
-}
-
-test "STAGGERED! fades out before stars appear at the same height on a full stun" {
-    var f = sim.Foe.spawn(.pib, sim.zero);
-    f.staggerFromHit(5);
-    try std.testing.expectEqual(sim.FoeState.stagger, f.state);
-    try std.testing.expectEqual(StatusSign{}, StatusSign.stun(&f));
-    f.daze(0.5 * f.stunThreshold());
-    try std.testing.expectEqual(StatusSign{}, StatusSign.stun(&f));
-    f.dazeFor(f.stunThreshold(), 1.5);
-    try std.testing.expectEqualStrings("STAGGERED!", CombatLabel.staggered.text);
-    const top = v2(100, 200);
-    try std.testing.expectEqual(top.y - dizzy.rise, CombatLabel.statusY(top) + CombatLabel.size / 2);
-    var previous = StatusSign.stun(&f);
-    const Phase = enum { text_in, text_out, stars_in, stars_out };
-    var seen = std.EnumSet(Phase).initEmpty();
-    while (f.state == .stunned) {
-        f.settleStun();
-        const sign = StatusSign.stun(&f);
-        const stars_alpha = sign.effect.opacity();
-        try std.testing.expect(sign.label == 0 or stars_alpha == 0);
-        if (sign.label > 0 and sign.label < 1) {
-            try std.testing.expect(!seen.contains(.stars_in));
-            seen.insert(if (sign.label < previous.label) .text_out else .text_in);
-        }
-        if (stars_alpha > 0 and stars_alpha < 1) {
-            try std.testing.expect(seen.contains(.text_in) and seen.contains(.text_out));
-            seen.insert(if (stars_alpha < previous.effect.opacity()) .stars_out else .stars_in);
-        }
-        previous = sign;
-    }
-    try std.testing.expectEqual(std.EnumSet(Phase).initFull(), seen);
-    try std.testing.expectEqual(StatusSign{}, previous);
-}
-
-test "player status names fade out before their independent symbols appear" {
-    var a = ailment_model.AilmentState{};
-    a.poison.add(ailment_model.environmental_poison, 0.5);
-    try std.testing.expectEqual(0, HeroSigns.of(&a, 0).labels.get(.poison));
-    inline for (comptime std.enums.values(Status)) |status| {
-        const look = comptime status_looks.get(status);
-        if (look.ailment) |kind| {
-            const effect = &@field(a, @tagName(kind));
-            effect.start(.{ .duration = 5, .per_second = 0 });
-            effect.remaining = 4.5;
-            var signs = HeroSigns.of(&a, 0);
-            try std.testing.expectEqual(1, signs.labels.get(status));
-            try std.testing.expectEqual(0, signs.marks.opacity(kind));
-            effect.remaining = 5 - StatusSign.hold - Indicators.fade_time / 2;
-            signs = HeroSigns.of(&a, 0);
-            try std.testing.expectApproxEqAbs(@as(f32, 0.5), signs.labels.get(status), 0.001);
-            try std.testing.expectEqual(0, signs.marks.opacity(kind));
-            effect.remaining = 5 - StatusSign.effect_start - Indicators.fade_time / 2;
-            signs = HeroSigns.of(&a, 0);
-            try std.testing.expectEqual(0, signs.labels.get(status));
-            try std.testing.expectApproxEqAbs(@as(f32, 0.5), signs.marks.opacity(kind), 0.001);
-            effect.remaining = 3;
-            signs = HeroSigns.of(&a, 0);
-            try std.testing.expectEqual(0, signs.labels.get(status));
-            try std.testing.expectEqual(1, signs.marks.opacity(kind));
-        }
-    }
-    try std.testing.expectEqualStrings("POISONED!", HeroSigns.title(.poison));
-    try std.testing.expectEqual(1, HeroSigns.of(&a, hazard_model.root_time - 0.5).labels.get(.root));
-}
+const status_columns: f32 = columns: {
+    var widest: f32 = 0;
+    for (status_looks.values) |look| widest = @max(widest, @abs(look.column));
+    break :columns 2 * widest + 1;
+};
 
 fn statusAt(w: f32, h: f32, status: Status) rl.Rectangle {
     const look = status_looks.get(status);
     if (look.ailment == null) return .init((w - status_width) / 2, h - look.rise, status_width, status_height);
     const flask = equipmentSlot(h, .flask);
     const inset = flask.x + flask.width + status_clearance + meter_border_pad;
-    const span = @min(status_width, @floor((w - 2 * inset - 2 * status_gap) / 3));
+    const span = @min(status_width, @floor((w - 2 * inset - (status_columns - 1) * status_gap) / status_columns));
     return .init((w - span) / 2 + look.column * (span + status_gap), h - look.rise, span, status_height);
 }
 
-fn statusBounds(w: f32, h: f32, status: Status) rl.Rectangle {
+pub fn statusBounds(w: f32, h: f32, status: Status) rl.Rectangle {
     const at = statusAt(w, h, status);
     return .init(at.x - meter_border_pad, at.y - status_label_rise, at.width + 2 * meter_border_pad, status_label_rise + status_height + meter_border_pad);
 }
 
-const DeathReveal = struct {
+pub const DeathReveal = struct {
     fade: Reveal = .{},
     dissolve: f32 = 0,
 
-    fn update(r: *DeathReveal, g: *const sim.Game) f32 {
+    pub fn update(r: *DeathReveal, g: *const sim.Game) f32 {
         if (g.state != .dead) return r.fade.update(g, false);
         const fall = g.fallProgress();
         r.dissolve = calc.ramp(fall, 0.2, 1);
@@ -1825,11 +1420,11 @@ const DeathReveal = struct {
     }
 };
 
-const Prompt = struct {
+pub const Prompt = struct {
     reveal: Reveal = .{},
     text: std.BoundedArray(u8, 64) = .{},
 
-    fn update(p: *Prompt, g: *const sim.Game, wanted: []const u8) f32 {
+    pub fn update(p: *Prompt, g: *const sim.Game, wanted: []const u8) f32 {
         if (!g.script.active and g.script.fade > 0) {
             p.reveal.value = 0;
             return 0;
@@ -1841,7 +1436,7 @@ const Prompt = struct {
     }
 };
 
-const BossMeter = struct {
+pub const BossMeter = struct {
     reveal: Reveal = .{},
     chip: Chip = .{},
     health: f32 = 1,
@@ -1851,17 +1446,17 @@ const BossMeter = struct {
     name: [:0]const u8 = "",
     slot: ?usize = null,
 
-    fn update(m: *BossMeter, g: *const sim.Game) f32 {
+    pub fn update(m: *BossMeter, g: *const sim.Game) f32 {
         if (g.state == .playing) for (&g.foes, 0..) |*f, i| {
             if (f.hp == 0 or f.state == .idle or f.state == .returning or !f.tune().boss) continue;
-            if (!f.tune().anchored and calc.distXZ(g.pos, f.pos) > @import("foe_ai.zig").leash_radius) continue;
+            if (f.tune().gait != .anchored and calc.distXZ(g.pos, f.pos) > @import("foe_ai.zig").leash_radius) continue;
             if (m.slot != i) m.chip = .{};
             m.slot = i;
             m.health = healthFraction(f);
             m.full = @floatFromInt(f.max_hp);
             m.stun = f.stunLevel();
             m.stunned = f.state == .stunned;
-            m.name = @import("world.zig").sameTag(wardrobe.Model, f.kind).?.fullName();
+            m.name = placement.sameTag(wardrobe.Model, f.kind).?.fullName();
             return m.reveal.update(g, true);
         };
         if (m.slot) |i| {
@@ -1877,7 +1472,7 @@ const BossMeter = struct {
         return opacity;
     }
 
-    fn bounds(view: View) rl.Rectangle {
+    pub fn bounds(view: View) rl.Rectangle {
         const x = (view.w - boss_width) / 2;
         const beside = x >= health_bar.x + health_bar.width + meter_border_pad + 18;
         return .init(x, if (beside) boss_name_rise + hud_margin.y else mana_bar.y + mana_bar.height + meter_border_pad + 8 + boss_name_rise, boss_width, 13);
@@ -1899,69 +1494,15 @@ fn stunBar(bounds: rl.Rectangle, level: f32, stunned: bool, opacity: f32) void {
     rect(bounds.x + b, bounds.y + b, (bounds.width - 2 * b) * level, bounds.height - 2 * b, (if (stunned) stun_glow else stun_amber).fade(opacity));
 }
 
-test "Toad meter fades with pursuit and distance without moving the lock" {
-    var g = sim.Game{ .state = .playing };
-    const f = &g.foes[0];
-    f.* = .spawn(.great_twinned_toad, g.pos);
-    g.target = 0;
-    var bar = BossMeter{};
-    try std.testing.expectEqual(@as(f32, 0), bar.update(&g));
-    f.state = .chase;
-    g.time += ui_fade / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), bar.update(&g), 0.001);
-    g.time += ui_fade;
-    try std.testing.expectEqual(@as(f32, 1), bar.update(&g));
-    try std.testing.expectEqualStrings("Amphis, Great Twinned Toad", bar.name);
-    f.pos.z += 25;
-    g.time += ui_fade / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), bar.update(&g), 0.001);
-    f.pos = g.pos;
-    f.headHome();
-    g.time += ui_fade;
-    try std.testing.expectEqual(@as(f32, 0), bar.update(&g));
-    try std.testing.expect(g.target == 0);
-}
-
-test "an earlier idle or slain boss does not hide the engaged boss meter" {
-    var g = sim.Game{ .state = .playing };
-    g.foes[0] = .spawn(.mother_lantern, sim.zero);
-    g.foes[1] = .spawn(.mother_lantern, sim.zero);
-    g.foes[1].state = .chase;
-    g.foes[1].hp -= 1;
-    var boss = BossMeter{};
-    try std.testing.expectEqual(@as(f32, 1), boss.update(&g));
-    try std.testing.expectEqualStrings("Ljósa, Mother Lantern", boss.name);
-    try std.testing.expect(boss.health > 0 and boss.health < 1);
-    g.foes[1].hp = 0;
-    g.foes[1].slain = 0;
-    g.time += ui_fade / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), boss.update(&g), 0.0001);
-    try std.testing.expectEqual(@as(f32, 0), boss.health);
-
-    g.foes[0].state = .chase;
-    g.time += ui_fade;
-    _ = boss.update(&g);
-    try std.testing.expectEqual(@as(f32, 1), boss.chip.update(&g, boss.health, boss.full));
-    g.foes[0].hp = 0;
-    g.foes[0].slain = 0;
-    g.foes[1] = .spawn(.mother_lantern, sim.zero);
-    g.foes[1].state = .chase;
-    g.foes[1].hp /= 2;
-    g.time += ui_fade;
-    try std.testing.expectEqual(@as(f32, 1), boss.update(&g));
-    try std.testing.expectEqual(boss.health, boss.chip.update(&g, boss.health, boss.full));
-    try std.testing.expect(boss.health > 0 and boss.health < 1);
-}
-
 const boss_width: f32 = 400;
-const boss_name_rise: f32 = 30;
+pub const boss_name_rise: f32 = 30;
 
-const FoeMeter = struct {
+pub const FoeMeter = struct {
     chip: Chip = .{},
     bar: Reveal = .{},
     lock: Reveal = .{},
 
-    fn occupied(m: *FoeMeter, f: *const sim.Foe, previous: Reveal) bool {
+    pub fn occupied(m: *FoeMeter, f: *const sim.Foe, previous: Reveal) bool {
         if (f.hp == 0 and f.slain == null) {
             if (m.chip.game != null) m.* = .{};
             return false;
@@ -1970,34 +1511,6 @@ const FoeMeter = struct {
         return true;
     }
 };
-
-test "a foe meter fades with the corpse and resets before its slot is reused" {
-    var g = sim.Game{};
-    var foe_meter = FoeMeter{};
-    const f = &g.foes[0];
-    try std.testing.expect(!foe_meter.occupied(f, .{}));
-    f.* = sim.Foe.spawn(.pib, sim.zero);
-    try std.testing.expect(foe_meter.occupied(f, .{}));
-    _ = foe_meter.chip.update(&g, 1, @floatFromInt(f.max_hp));
-    _ = foe_meter.bar.update(&g, true);
-    _ = foe_meter.lock.update(&g, true);
-    f.hp = 0;
-    f.slain = 0;
-    const previous = Reveal{ .game = &g, .time = g.time };
-    try std.testing.expect(foe_meter.occupied(f, previous));
-    try std.testing.expectEqual(@as(f32, 1), foe_meter.bar.value);
-    _ = foe_meter.chip.update(&g, 0, @floatFromInt(f.max_hp));
-    var recycled = foe_meter;
-    f.slain = null;
-    try std.testing.expect(!foe_meter.occupied(f, previous));
-    try std.testing.expectEqual(FoeMeter{}, foe_meter);
-    f.* = sim.Foe.spawn(.golem, sim.zero);
-    g.time += ui_fade / 2;
-    for ([_]*FoeMeter{ &foe_meter, &recycled }) |m| {
-        try std.testing.expect(m.occupied(f, previous));
-        try std.testing.expectEqual(@as(f32, 0.5), m.lock.update(&g, true));
-    }
-}
 
 const Transitions = struct {
     health_chip: Chip = .{},
@@ -2020,82 +1533,10 @@ const Transitions = struct {
     shown_spell: ?sim.progression.Spell = null,
 };
 
-var transitions = Transitions{};
+pub var transitions = Transitions{};
 
 pub fn resetTransitions() void {
     transitions = .{};
-}
-
-test "independent captures at the same time start with the selected flask visible" {
-    defer resetTransitions();
-    var g = sim.Game{};
-    resetTransitions();
-    try std.testing.expectEqual(@as(f32, 0), transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
-    g.traveler.selected_flask = .mana;
-    resetTransitions();
-    try std.testing.expectEqual(@as(f32, 1), transitions.mana_selection_reveal.update(&g, g.traveler.selected_flask == .mana));
-}
-
-test "a revealed element eases in and out over the fade and starts settled in a new game" {
-    var game: sim.Game = undefined;
-    game.time = 3;
-    var r = Reveal{};
-    try std.testing.expectEqual(@as(f32, 0), r.update(&game, false));
-    game.time += ui_fade / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), r.update(&game, true), 0.0001);
-    game.time += ui_fade;
-    try std.testing.expectEqual(@as(f32, 1), r.update(&game, true));
-    game.time += ui_fade / 4;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.75), r.update(&game, false), 0.0001);
-    game.time = 0;
-    try std.testing.expectEqual(@as(f32, 1), r.update(&game, true));
-}
-
-test "the death title fades in before dissolving and keeps its last shape as it fades on rising" {
-    var g: sim.Game = undefined;
-    g.state = .dead;
-    g.time = 10;
-    g.death_age = 0;
-    var title = DeathReveal{};
-    try std.testing.expectEqual(@as(f32, 0), title.update(&g));
-    g.death_age = 0.27;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), title.update(&g), 0.0001);
-    try std.testing.expectEqual(@as(f32, 0), title.dissolve);
-    g.death_age = 0.6;
-    try std.testing.expectEqual(@as(f32, 1), title.update(&g));
-    try std.testing.expectEqual(@as(f32, 0), title.dissolve);
-    g.death_age = 1.8;
-    try std.testing.expectEqual(@as(f32, 1), title.update(&g));
-    try std.testing.expect(title.dissolve > 0 and title.dissolve < 1);
-    g.death_age = 3.6;
-    try std.testing.expectEqual(@as(f32, 1), title.update(&g));
-    try std.testing.expectEqual(@as(f32, 1), title.dissolve);
-    g.state = .playing;
-    g.death_age = 0;
-    g.time += ui_fade / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), title.update(&g), 0.0001);
-    try std.testing.expectEqual(@as(f32, 1), title.dissolve);
-    g.time += ui_fade;
-    try std.testing.expectEqual(@as(f32, 0), title.update(&g));
-}
-
-test "interaction text fades through zero before the next action appears" {
-    var game: sim.Game = .{};
-    game.time = 3;
-    var prompt = Prompt{};
-    try std.testing.expectEqual(@as(f32, 1), prompt.update(&game, "Open chest"));
-    game.time += ui_fade / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), prompt.update(&game, "Interact"), 0.001);
-    try std.testing.expectEqualStrings("Open chest", prompt.text.constSlice());
-    game.time += ui_fade;
-    try std.testing.expectEqual(@as(f32, 0), prompt.update(&game, "Interact"));
-    game.time += ui_fade / 2;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), prompt.update(&game, "Interact"), 0.001);
-    try std.testing.expectEqualStrings("Interact", prompt.text.constSlice());
-    game.script.fade = 0.5;
-    try std.testing.expectEqual(@as(f32, 0), prompt.update(&game, ""));
-    game.script.fade = 0;
-    try std.testing.expectEqual(@as(f32, 0), prompt.update(&game, ""));
 }
 
 fn frameGraph(end: f32, top: f32) void {

@@ -1,6 +1,6 @@
 # Water
 
-A pond connects edge to edge at one height. Diagonal contact keeps ponds separate. A gap below the waterline or an edge at the floor boundary drains the entire pond. `Ground.buildSurface` enforces containment even on legacy loads. [Ground and drainage](../src/terrain.zig)
+A pond connects edge to edge at one height. Diagonal contact keeps ponds separate. A gap below the waterline or an edge at the floor boundary drains the entire pond. `Ground.buildSurface` enforces containment even on legacy loads. [Ground](../src/terrain.zig) · [Pond fill and drainage](../src/terrain_ponds.zig)
 
 ## Editing
 

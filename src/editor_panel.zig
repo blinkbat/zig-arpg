@@ -1,3 +1,7 @@
+const map_items = @import("map_items.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const prompts = @import("prompt_text.zig");
 const loot_model = @import("loot.zig");
 const editor_fields = @import("editor_fields.zig");
@@ -8,6 +12,7 @@ const foes = @import("foe_kind.zig");
 const rl = @import("raylib");
 const render_target = @import("render_target.zig");
 const hud = @import("hud.zig");
+const map_settings = @import("map_settings.zig");
 const world = @import("world.zig");
 const map_files = @import("map_files.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -22,12 +27,12 @@ const ui = @import("editor_ui.zig");
 const Hover = @import("editor_tip.zig").Hover;
 const editor_links = @import("editor_links.zig");
 const editor_prompt = @import("editor_prompt.zig");
-const Kind = world.Kind;
+const Kind = map_placement.Kind;
 const Model = wardrobe.Model;
 const Field = editor_fields.Field;
 const WaterControl = wardrobe.WaterLook.Control;
 const v2 = rl.Vector2.init;
-const gpa = world.gpa;
+const gpa = std.heap.page_allocator;
 const FavoriteAction = editor_prompt.FavoriteAction;
 const FavoriteMenu = editor_prompt.FavoriteMenu;
 const LeavePrompt = editor_prompt.LeavePrompt;
@@ -67,7 +72,7 @@ pub const Dimension = enum {
     }
 
     pub fn range(_: Dimension) ui.Range {
-        return .{ .lo = world.min_floor, .hi = world.max_floor, .step = 1 };
+        return .{ .lo = terrain_grid.min_floor, .hi = terrain_grid.max_floor, .step = 1 };
     }
 
     pub fn in(d: Dimension, size: anytype) @TypeOf(&size.w) {
@@ -88,7 +93,7 @@ pub const Dimension = enum {
 
 const Setting = union(enum) {
     floor: Dimension,
-    sky: world.Skybox.Channel,
+    sky: map_settings.Skybox.Channel,
     level,
     brush,
     water: WaterControl,
@@ -129,14 +134,14 @@ pub const Gauge = union(enum) {
     field: Field,
     setting: Setting,
 
-    pub fn label(g: Gauge, kind: ?world.Kind) [:0]const u8 {
+    pub fn label(g: Gauge, kind: ?map_placement.Kind) [:0]const u8 {
         return switch (g) {
             .field => |f| f.label(kind),
             .setting => |s| s.label(),
         };
     }
 
-    pub fn range(g: Gauge, kind: ?world.Kind) ui.Range {
+    pub fn range(g: Gauge, kind: ?map_placement.Kind) ui.Range {
         return switch (g) {
             .field => |f| f.range(kind),
             .setting => |s| s.range(),
@@ -311,7 +316,7 @@ pub const Entry = struct {
                 .murkwater => "Paint walkable water that builds up poison. It stays filled without a rim.",
                 .lava => "Paint shallow lava. Wading in it drains health and builds up Burning.",
             },
-            .area_border => "Split an area from boundary to boundary. Name either side for titles and triggers.",
+            .area_border => "Click three corners to name an area. Start on a map edge to split the floor instead.",
             .favorite => null,
             .kind => |kind| switch (kind) {
                 .pib => "A sword fighter that charges across open ground.",
@@ -712,7 +717,7 @@ fn unselected(armed: editor.Armed) Unselected {
         .shallows => .{ .heading = armedLabel(armed).?, .settings = &cover_settings, .hint = .{ "Shallows follow the", "ground height." } },
         .eraser => .{ .heading = "Eraser", .settings = &cover_settings, .hint = .{ "Erase textures, borders,", "shallows and scenery." } },
         .cover => .{ .heading = "Terrain brush", .settings = &cover_settings },
-        .area_border => .{ .heading = armedLabel(armed).?, .hint = .{ "Draw a border between areas.", "Drag its points to reshape it." } },
+        .area_border => .{ .heading = armedLabel(armed).?, .hint = .{ "Click three corners", "to name an area." } },
         .kind => |kind| .{ .heading = armedLabel(armed).?, .hint = if (kind == .location)
             .{ "Click to add corners.", "Click the first to close." }
         else
@@ -802,10 +807,10 @@ pub const SkyButton = enum {
         return extraButton(view, @intFromEnum(choice), count);
     }
 
-    fn mode(choice: SkyButton) ?world.Skybox.Mode {
+    fn mode(choice: SkyButton) ?map_settings.Skybox.Mode {
         return switch (choice) {
             .reset => null,
-            inline else => |tag| @field(world.Skybox.Mode, @tagName(tag)),
+            inline else => |tag| @field(map_settings.Skybox.Mode, @tagName(tag)),
         };
     }
 };
@@ -818,8 +823,8 @@ pub fn skyPreviewRow(view: hud.View, count: usize) rl.Rectangle {
 }
 
 fn lightTintTrack(track: rl.Rectangle, t: f32) void {
-    const span = track.width / (world.light_tints.len - 1);
-    for (world.light_tints, 0..) |tint, i| {
+    const span = track.width / (map_placement.light_tints.len - 1);
+    for (map_placement.light_tints, 0..) |tint, i| {
         const x = track.x + span * @as(f32, @floatFromInt(i));
         const x0 = @max(track.x, x - span * 0.5);
         const x1 = @min(track.x + track.width, x + span * 0.5);
@@ -866,9 +871,9 @@ pub const Save = struct {
     then: ?Destination = null,
     copy: ?Copy = null,
 
-    pub const Copy = struct { name: world.Name, w: f32, d: f32 };
+    pub const Copy = struct { name: map_names.Name, w: f32, d: f32 };
 };
-pub const MapRename = struct { before: world.Name, after: world.Name };
+pub const MapRename = struct { before: map_names.Name, after: map_names.Name };
 pub const Request = union(enum) { none, opened, renamed: MapRename, save: Save, save_as, leave, transition: Destination, discard: Destination, playtest, play_here: rl.Vector3, fight: foes.Kind, isolate, script };
 
 fn objectOpponent(e: *const editor.Editor) ?foes.Kind {
@@ -1191,7 +1196,7 @@ pub const Panel = struct {
             var buf: [prompt_text]u8 = undefined;
             const name = fitName(font, &buf, favorite.name.constSlice(), box.width - 20, Size.small);
             if (hover.over(box)) {
-                var info: [world.name_capacity + 96]u8 = undefined;
+                var info: [map_names.name_capacity + 96]u8 = undefined;
                 hover.offer(box, std.fmt.bufPrint(&info, "{s} ({s}). Each copy keeps the saved settings.", .{ favorite.name.constSlice(), editor.kindLabel(favorite.placement.kind) }) catch favorite.name.constSlice());
             }
             ui.labeledTile(font, box, name, 10, ui.railColors(std.meta.eql(e.armed, editor.Armed{ .favorite = index })), Size.small);
@@ -1304,7 +1309,7 @@ pub const Panel = struct {
             var text_stream = std.io.fixedBufferStream(&buf);
             const out = text_stream.writer();
             out.writeAll(if (p.kind == .chest) "Chest" else "Pickup") catch unreachable;
-            for (world.Loot.items) |item| {
+            for (map_items.Loot.items) |item| {
                 const count = p.loot.count(item);
                 if (count > 0) out.print("\n{s}   {d}", .{ item.name(), count }) catch unreachable;
             }
@@ -1398,7 +1403,7 @@ pub const Panel = struct {
 
     fn drawObject(e: *const editor.Editor, draft: wardrobe.Looks, font: rl.Font, view: hud.View, hover: *Hover, sky_preview: ?rl.Texture2D) void {
         const x = inspectorX(view);
-        var buf: [world.name_capacity + 1]u8 = undefined;
+        var buf: [map_names.name_capacity + 1]u8 = undefined;
         const empty = unselected(e.armed);
         const heading: [:0]const u8 = if (e.lead() == null)
             empty.heading
@@ -1647,8 +1652,8 @@ const shifted = controls.Mouse.shift_left_click.glyph();
 const right_click = Icon.right.text();
 const Hint = struct { [:0]const u8, [:0]const u8 };
 
-fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.Tool, "border")), grip: ?world.area_map.Grip.Part, named: bool) []const Hint {
-    return switch (armed) {
+fn mapAction(e: *const editor.Editor, tool: *const editor_tool.Tool) []const Hint {
+    return switch (e.armed) {
         .none, .floor, .skybox => &.{ .{ left, "Select or drag" }, .{ shifted, "Toggle selection" } },
         .kind => |kind| if (kind == .location) &.{.{ left, "Start a location or drag a rectangle" }} else &.{.{ left, "Place" }},
         .favorite => &.{.{ left, "Place favorite" }},
@@ -1658,18 +1663,25 @@ fn mapAction(armed: editor.Armed, border: std.meta.Tag(@FieldType(editor_tool.To
         .ground => &.{ .{ left, "Sculpt height" }, .{ shifted, "Flatten" } },
         .water => comptime &.{ .{ left, editor.Action.fill.label() }, .{ shifted, editor.Action.drain.label() } },
         .shallows => &.{ .{ left, "Paint shallows" }, .{ shifted, "Erase" } },
-        .area_border => switch (border) {
+        .area_border => switch (tool.border) {
             .choose => &.{ .{ left, "Choose the new area" }, .{ right_click, "Remove last point" } },
+            .triangle => |*path| if (path.len == 1)
+                &.{ .{ left, "Place second corner" }, .{ right_click, "Remove last point" } }
+            else
+                &.{ .{ left, "Place last corner and name area" }, .{ right_click, "Remove last point" } },
             .draw => &.{ .{ left, "Add points and end on a border" }, .{ right_click, "Remove last point" } },
             .shape => &.{.{ left, "Release to place the point" }},
-            .begin => if (grip) |part| switch (part) {
-                .point => &.{ .{ left, "Drag point" }, .{ right_click, "Delete point" }, .{ shifted, "Start a border" } },
+            .begin => if (tool.border_grip) |grip| switch (grip.part) {
+                .point => if (e.map.areas.cuts.items[grip.cut].isTriangle())
+                    &.{ .{ left, "Drag point" }, .{ shifted, "Start a border" } }
+                else
+                    &.{ .{ left, "Drag point" }, .{ right_click, "Delete point" }, .{ shifted, "Start a border" } },
                 .end => &.{ .{ left, "Drag end along the edge" }, .{ shifted, "Start a border" } },
                 .line => &.{ .{ left, "Add point" }, .{ shifted, "Start a border" }, .{ right_click, "Rename area" } },
-            } else if (named)
-                &.{ .{ left, "Start on a map edge" }, .{ shifted, "Start on a border" }, .{ right_click, "Rename area" } }
+            } else if (e.map.areas.faces.items.len != 0)
+                &.{ .{ left, "Start area" }, .{ shifted, "Start on a border" }, .{ right_click, "Rename area" } }
             else
-                &.{ .{ left, "Start on a map edge" }, .{ right_click, "Name floor" } },
+                &.{ .{ left, "Start area" }, .{ right_click, "Name floor" } },
         },
     };
 }
@@ -1721,7 +1733,7 @@ fn drawHints(e: *const editor.Editor, tool: *const editor_tool.Tool, look: *cons
     else if (tool.location_grip) |grip|
         (if (grip.part == .line) &.{.{ left, "Add point" }} else &.{ .{ left, "Drag point" }, .{ right_click, "Delete point" } })
     else
-        mapAction(e.armed, std.meta.activeTag(tool.border), if (tool.border_grip) |grip| grip.part else null, e.map.areas.faces.items.len != 0);
+        mapAction(e, tool);
     for (hints) |hint| h.action(hint[0], hint[1]);
     if (tool.drag != null or tool.box != null or tool.location_from != null or tool.location_path.len != 0 or tool.location_drag != null or tool.border != .begin) {
         h.action(esc, "Cancel");
@@ -1811,7 +1823,7 @@ fn setGauge(e: *editor.Editor, draft: *wardrobe.Looks, gauge: Gauge, value: f32)
 }
 
 pub const modified_title_mark = "  *";
-pub const MapTitleText = [world.name_capacity + modified_title_mark.len + hud.fit_room]u8;
+pub const MapTitleText = [map_names.name_capacity + modified_title_mark.len + hud.fit_room]u8;
 
 const fitName = ui.fitName;
 

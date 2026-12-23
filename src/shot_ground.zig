@@ -1,13 +1,15 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const play_camera = @import("play_camera.zig");
 const lighting = @import("lighting.zig");
 const vision = @import("vision.zig");
 const capture_image = @import("capture.zig");
+const map_settings = @import("map_settings.zig");
 const world = @import("world.zig");
 const arena = @import("arena.zig");
-const editor = @import("editor.zig");
 const wardrobe = @import("wardrobe.zig");
 const shot_scene = @import("shot_scene.zig");
 const shot_check = @import("shot_check.zig");
@@ -81,7 +83,7 @@ pub fn captureGroundExamples(renderer: *lighting.Renderer, viewer: *Viewer, font
         try saveScene(renderer, &g, camera, looks, area, try std.fmt.bufPrint(&filename, folder ++ "/{s}.png", .{example.name}));
         if (example.showcase) {
             {
-                var session = EditorSession{ .editor = editor.Editor.init(null) };
+                var session = EditorSession.init(null);
                 defer session.closeFixture(renderer);
                 try session.enter(&map, "Woodland path", renderer, looks, area, false);
                 session.editor.arm(.{ .cover = example.path });
@@ -137,9 +139,9 @@ fn captureCavern(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     const shifted = try shot_scene.captureScene(renderer, &g, camera, looks, area);
     defer rl.unloadImage(shifted);
     if (shot_scene.countPixels(roof, shifted, shot_scene.dyeChanged) < shot_scene.rgbaPixels(roof).len / 4) return error.MissingCeilingParallax;
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.default_cave, renderer, looks, area, false);
+    try session.enter(&map, map_bundle.default_cave, renderer, looks, area, false);
     inline for (.{ .{ chest, "chest" }, .{ pickup, "pickup" } }) |pair| {
         const p = map.at(pair[0]).?;
         session.editor.orbit = .{ .target = sim.v(p.x, 0.25, p.z), .dist = 10 };
@@ -158,8 +160,8 @@ fn captureCavern(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
     session.panel.tab = .object;
     session.editor.orbit = .{ .dist = 18 };
     inline for (.{
-        .{ world.Skybox{ .mode = .cavern, .red = 170, .green = 85, .blue = 145, .stalactites = 72 }, "cavern" },
-        .{ world.Skybox{ .mode = .open_sky, .red = 115, .green = 76, .blue = 133, .stars = 184, .clouds = 42 }, "night" },
+        .{ map_settings.Skybox{ .mode = .cavern, .red = 170, .green = 85, .blue = 145, .stalactites = 72 }, "cavern" },
+        .{ map_settings.Skybox{ .mode = .open_sky, .red = 115, .green = 76, .blue = 133, .stars = 184, .clouds = 42 }, "night" },
     }) |pair| {
         try session.editor.beginGesture();
         session.editor.setSkybox(pair[0]);
@@ -171,7 +173,7 @@ fn captureCavern(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, l
 }
 
 fn captureFungalDirt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena, comptime folder: []const u8) !void {
-    var map = try world.loadBundled(world.mushroom_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.mushroom_fixture);
     defer map.deinit();
     var cells = arena.terrain.Window.around(0, 0, 10, 10).cells();
     while (cells.next()) |c| {
@@ -188,9 +190,9 @@ fn captureFungalDirt(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
     g.foes[1] = .spawn(.sporeling, sim.v(2, 0, 0));
     try saveScene(renderer, &g, play_view.cameraFor(&g), looks, area, folder ++ "/fungal-dirt-play.png");
     try saveScene(renderer, &g, play_camera.at(sim.zero, 4), looks, area, folder ++ "/fungal-dirt.png");
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.mushroom_fixture, renderer, looks, area, false);
+    try session.enter(&map, map_bundle.mushroom_fixture, renderer, looks, area, false);
     session.editor.arm(.{ .cover = .dark_fungal_dirt });
     session.look.selectModel(.floor);
     session.panel.tab = .object;
@@ -217,7 +219,7 @@ fn captureTerraceCorners(renderer: *lighting.Renderer, looks: Looks, area: *aren
 }
 
 pub fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
@@ -232,8 +234,7 @@ pub fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
         try capture(renderer, font, &g, vision.early_afternoon, playing(looks), study[1], area);
     }
     g.weather = .clearSkies(shot_scene.weather_seed);
-    var play = playing(looks);
-    play.debug_options.remove(.performance);
+    const play = shot_scene.unmetered(looks);
     try capture(renderer, font, &g, vision.early_afternoon, play, "weather-clear-day.png", area);
     g.weather = .{ .phase = .moderate, .age = 30, .duration = 60, .seed = 42 };
     try capture(renderer, font, &g, vision.early_afternoon, play, "weather-rain-day.png", area);
@@ -260,7 +261,7 @@ pub fn captureWeather(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
 }
 
 pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.terrain_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer map.deinit();
     try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
@@ -322,7 +323,7 @@ pub fn captureTerrain(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
     shot_scene.restage(&g, try shot_scene.terrainGame(area));
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-cover.png", area);
 
-    var shore = try world.loadBundled(world.shore_fixture);
+    var shore = try map_bundle.loadBundled(map_bundle.shore_fixture);
     defer shore.deinit();
     shot_scene.restage(&g, try sceneOn(renderer, &shore, area, false));
     try capture(renderer, font, &g, vision.early_afternoon, play, "terrain-inlet.png", area);
@@ -625,7 +626,7 @@ pub fn captureFoliage(renderer: *lighting.Renderer, looks: Looks, area: *arena.A
     _ = try map.add(.{ .kind = .snag, .x = -3, .z = -2, .seed = 53 });
     _ = try map.add(.{ .kind = .tree, .x = 3.2, .z = -2.4, .scale = 0.8, .seed = 7 });
     _ = try map.add(.{ .kind = .bush, .x = 1.7, .z = 0.5, .scale = 0.45, .seed = 5 });
-    const kinds = [_]world.Kind{ .grass, .tall_grass, .grass, .flowers, .grass, .cattails };
+    const kinds = [_]placement.Kind{ .grass, .tall_grass, .grass, .flowers, .grass, .cattails };
     for (0..70) |i| {
         const angle = @as(f32, @floatFromInt(i)) * std.math.phi * std.math.tau;
         const reach = 0.28 * @sqrt(@as(f32, @floatFromInt(i)));

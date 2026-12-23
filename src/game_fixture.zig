@@ -1,4 +1,8 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
+const world_store = @import("world_store.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const foe_model = @import("foe.zig");
@@ -35,7 +39,7 @@ pub fn sturdy(f: *Foe) void {
 }
 
 pub fn landedBridge() !*arena.Arena {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     area.fellBridge(0);
@@ -129,7 +133,7 @@ pub fn withNodes(g: *Game, targets: []const progression.NodeId) !void {
     g.restoreCharacter(traveler);
 }
 
-pub fn crossCave(t: *cave_travel.Travel, g: *Game, door: usize, phase: f32, map: *const world.World, name: []const u8, store: world.Store, area: *arena.Arena) void {
+pub fn crossCave(t: *cave_travel.Travel, g: *Game, door: usize, phase: f32, map: *const world.World, name: []const u8, store: world_store.Store, area: *arena.Arena) void {
     g.cave_request = door;
     t.begin(g);
     while (t.curtain.phase != .open) _ = t.step(g, 1, phase, map, name, store, null, area);
@@ -148,7 +152,7 @@ pub fn loneGolem(distance: f32, area: *arena.Arena) Game {
     return g;
 }
 
-pub const cliff_ladder = world.Placement{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90 };
+pub const cliff_ladder = placement.Placement{ .kind = .ladder, .x = -0.25, .z = 0.25, .yaw = 90 };
 
 pub fn ladderCliff(map: *world.World, raised: bool) !u32 {
     arena.terrain.paint(map, 0, 6, -4, 4, 1);
@@ -158,7 +162,7 @@ pub fn ladderCliff(map: *world.World, raised: bool) !u32 {
 }
 
 pub fn onTerrainMap(area: *arena.Arena) !void {
-    var w = try world.loadBundled(world.terrain_fixture);
+    var w = try map_bundle.loadBundled(map_bundle.terrain_fixture);
     defer w.deinit();
     try area.load(&w);
 }
@@ -171,7 +175,7 @@ pub const CaveChain = struct {
     other_door: u32,
 
     pub fn init(middle_name: []const u8, end_name: []const u8) !CaveChain {
-        var root = try world.loadBundled(world.cave_fixture);
+        var root = try map_bundle.loadBundled(map_bundle.cave_fixture);
         errdefer root.deinit();
         const entry = try doorOf(&root, .cave);
         const other = try doorOf(&root, .vine_cave);
@@ -181,13 +185,13 @@ pub const CaveChain = struct {
         errdefer end.deinit();
 
         const entrance = root.get(entry).?;
-        entrance.destination = world.boundedName(middle_name);
-        entrance.target_door = world.boundedName("middle_in");
+        entrance.destination = map_names.boundedName(middle_name);
+        entrance.target_door = map_names.boundedName("middle_in");
         middle.get(entry).?.door_name = entrance.target_door;
         const exit = middle.get(other).?;
         exit.kind = .cave;
-        exit.destination = world.boundedName(end_name);
-        exit.target_door = world.boundedName("end_in");
+        exit.destination = map_names.boundedName(end_name);
+        exit.target_door = map_names.boundedName("end_in");
         end.get(entry).?.door_name = exit.target_door;
         return .{ .root = root, .middle = middle, .end = end, .entry_door = entry, .other_door = other };
     }
@@ -199,7 +203,7 @@ pub const CaveChain = struct {
     }
 };
 
-pub fn doorOf(map: *const world.World, kind: world.Kind) !u32 {
+pub fn doorOf(map: *const world.World, kind: placement.Kind) !u32 {
     var door: ?u32 = null;
     for (map.placements.items) |*p| {
         if (p.kind != kind) continue;

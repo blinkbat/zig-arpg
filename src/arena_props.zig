@@ -1,10 +1,13 @@
 const std = @import("std");
+const map_items = @import("map_items.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
 const visibility = @import("arena_sight.zig");
 const masonry = @import("masonry.zig");
 const terrain = @import("terrain.zig");
-const world = @import("world.zig");
 const wood = @import("trunks.zig");
 const scenery = @import("scenery.zig");
 const foes = @import("foe_kind.zig");
@@ -49,7 +52,7 @@ pub const Spawn = struct {
     pos: V,
     yaw: f32 = 0,
     fitting: wardrobe.Fitting = .{},
-    time: world.SpawnTime = .always,
+    time: placement.SpawnTime = .always,
     ai: ?foes.AI = null,
     toad: @import("great_twinned_toad.zig").Build = .{},
     mimic_seed: u64 = 0,
@@ -59,9 +62,9 @@ pub const FireflyGroup = struct {
     pos: V,
     scale: f32 = 1,
     seed: u64 = 0,
-    time: world.SpawnTime = .dusk_night,
+    time: placement.SpawnTime = .dusk_night,
 
-    pub fn of(p: world.Placement) FireflyGroup {
+    pub fn of(p: placement.Placement) FireflyGroup {
         return .{ .pos = footOf(p), .scale = p.scale, .seed = p.seed, .time = p.spawnTime() };
     }
 };
@@ -77,7 +80,7 @@ pub fn spawnSlotsNeeded(spawns: []const Spawn) usize {
     return total;
 }
 pub const Gate = struct {
-    id: u32 = world.unplaced_id,
+    id: u32 = placement.unplaced_id,
     x: f32,
     z: f32,
     // The ground it stands on, above the floor.
@@ -320,10 +323,10 @@ pub const Ruin = struct {
 
 pub const Pickup = struct {
     pos: V,
-    loot: world.Loot,
+    loot: map_items.Loot,
     fitting: wardrobe.Fitting = .{},
 
-    pub fn of(p: world.Placement) Pickup {
+    pub fn of(p: placement.Placement) Pickup {
         return .{ .pos = standing(p), .loot = p.loot };
     }
 };
@@ -334,18 +337,18 @@ pub const Chest = struct {
     // The ground it stands on, above the floor.
     y: f32 = 0,
     turn: masonry.Turn = .{},
-    loot: world.Loot = .default,
+    loot: map_items.Loot = .default,
     fitting: wardrobe.Fitting = .{},
 
     pub const Anchor = struct {
         x: f32,
         z: f32,
-        item: world.Item,
+        item: map_items.Item,
         y: ?f32 = null,
-        loot: ?world.Loot = null,
+        loot: ?map_items.Loot = null,
         turn: ?masonry.Turn = null,
 
-        pub fn contents(a: Anchor) world.Loot {
+        pub fn contents(a: Anchor) map_items.Loot {
             return a.loot orelse .one(a.item);
         }
 
@@ -367,7 +370,7 @@ pub const Chest = struct {
 };
 
 pub const Crystal = struct {
-    name: world.Name = world.no_name,
+    name: map_names.Name = map_names.no_name,
     x: f32,
     z: f32,
     // The ground it stands on, above the floor.
@@ -390,7 +393,7 @@ fn standingBlock(x: f32, z: f32, ground: f32, half_width: f32, half_depth: f32, 
     return .{ .x = x, .z = z, .w = half_width, .d = half_depth, .top = floor_y + ground + height, .bottom = floor_y + ground, .turn = turn };
 }
 
-pub fn crystalOf(p: world.Placement) Crystal {
+pub fn crystalOf(p: placement.Placement) Crystal {
     return .{ .name = p.crystal_name, .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .seed = p.seed };
 }
 
@@ -411,8 +414,8 @@ pub const Breakage = enum { none, cracked, broke };
 pub const DropBoulder = struct {
     id: u32,
     prop: Prop,
-    trigger: ?world.Region,
-    trigger_id: u32 = world.unplaced_id,
+    trigger: ?placement.Region,
+    trigger_id: u32 = placement.unplaced_id,
     roll: ?Roll = null,
     solid: bool,
     age: ?f32 = null,
@@ -436,18 +439,18 @@ pub const DropBoulder = struct {
     const crumble_time: f32 = 0.7;
     const mend_time: f32 = 1.2;
 
-    pub fn editorLift(p: *const world.Placement) f32 {
+    pub fn editorLift(p: *const placement.Placement) f32 {
         return if (p.isDropBoulder() and p.roll_to == null) height else 0;
     }
 
-    pub fn rollTarget(p: *const world.Placement, floor: world.Floor) ?[2]f32 {
+    pub fn rollTarget(p: *const placement.Placement, floor: terrain_grid.Floor) ?[2]f32 {
         if (!p.isDropBoulder()) return null;
         var at = p.roll_to orelse return null;
         terrain.walkableOf(floor).clamp(&at[0], &at[1]);
         return at;
     }
 
-    pub fn of(raw: world.Placement, ground: *const terrain.Ground, trigger: ?*const world.Placement) DropBoulder {
+    pub fn of(raw: placement.Placement, ground: *const terrain.Ground, trigger: ?*const placement.Placement) DropBoulder {
         var target = raw;
         const seated = ground.seat(raw);
         const from = footOf(seated);
@@ -463,7 +466,7 @@ pub const DropBoulder = struct {
             .id = raw.id,
             .prop = prop,
             .trigger = if (trigger) |loc| loc.region() else null,
-            .trigger_id = if (trigger) |loc| loc.id else world.unplaced_id,
+            .trigger_id = if (trigger) |loc| loc.id else placement.unplaced_id,
             .roll = roll,
             .solid = !belowGround(prop.box, ground),
             .drops = raw.isDropBoulder(),
@@ -638,23 +641,23 @@ pub const DropBoulder = struct {
     }
 };
 
-pub fn propOf(p: world.Placement) Prop {
+pub fn propOf(p: placement.Placement) Prop {
     const shape = scenery.collision(p).?;
     return .{ .box = shape.box, .prism = shape.prism, .hides = scenery.hidesSight(p.kind), .bow = if (p.kind == .shipwreck) wreck.bowBlocks(p) else null };
 }
 
-pub fn chestOf(p: world.Placement) Chest {
+pub fn chestOf(p: placement.Placement) Chest {
     return .{ .x = p.x, .z = p.z, .y = p.lift, .turn = .of(p.yaw), .loot = p.loot };
 }
 
-pub fn siteOf(p: world.Placement) Site {
+pub fn siteOf(p: placement.Placement) Site {
     return .{
         .x = p.x,
         .z = p.z,
         .w = p.shape.w,
         .d = p.shape.d,
         .top = p.shape.top,
-        .kind = world.sameTag(masonry.Kind, p.kind).?,
+        .kind = placement.sameTag(masonry.Kind, p.kind).?,
         .yaw = p.yaw,
         .mirror = p.shape.mirror,
         .missing = p.shape.missing,
@@ -663,7 +666,7 @@ pub fn siteOf(p: world.Placement) Site {
     };
 }
 
-pub fn treeOf(p: world.Placement) Tree {
+pub fn treeOf(p: placement.Placement) Tree {
     return .{
         .x = p.x,
         .z = p.z,
@@ -679,28 +682,28 @@ pub fn treeOf(p: world.Placement) Tree {
     };
 }
 
-pub fn seatedTree(raw: world.Placement, ground: *const terrain.Ground) Tree {
+pub fn seatedTree(raw: placement.Placement, ground: *const terrain.Ground) Tree {
     return treeAtLift(raw, ground.seat(raw).lift);
 }
 
-pub fn treeAtLift(raw: world.Placement, lift: f32) Tree {
+pub fn treeAtLift(raw: placement.Placement, lift: f32) Tree {
     var t = treeOf(raw);
     t.lift = lift;
     return t;
 }
 
-pub const foeKind = world.Kind.spawnKind;
+pub const foeKind = placement.Kind.spawnKind;
 
 // Seated lift already includes ground rise.
-pub fn standing(p: world.Placement) V {
+pub fn standing(p: placement.Placement) V {
     return v(p.x, p.lift, p.z);
 }
 
-pub fn footOf(p: world.Placement) V {
+pub fn footOf(p: placement.Placement) V {
     return v(p.x, floor_y + p.lift, p.z);
 }
 
-pub fn spawnOf(p: world.Placement) Spawn {
+pub fn spawnOf(p: placement.Placement) Spawn {
     var spawn = Spawn{ .kind = foeKind(p.kind).?, .pos = standing(p), .yaw = p.yaw, .time = p.spawnTime(), .ai = p.ai };
     if (p.kind == .mimic) spawn.mimic_seed = p.seed;
     if (p.kind == .great_twinned_toad) spawn.toad = .{
@@ -719,7 +722,7 @@ pub fn fitted(value: anytype, fitting: wardrobe.Fitting) @TypeOf(value) {
     return dressed;
 }
 
-pub fn gateOf(p: world.Placement) Gate {
+pub fn gateOf(p: placement.Placement) Gate {
     const iron = p.kind == .iron_gate;
     return .{
         .id = p.id,
@@ -733,11 +736,11 @@ pub fn gateOf(p: world.Placement) Gate {
     };
 }
 
-pub fn brazierOf(p: world.Placement) Brazier {
+pub fn brazierOf(p: placement.Placement) Brazier {
     const turn = masonry.Turn.of(p.yaw);
     const axes = wood.Lean.degrees(p.lean, p.lean_dir).axes(turn, 1);
     var b = Brazier{
-        .kind = world.sameTag(FireKind, p.kind).?,
+        .kind = placement.sameTag(FireKind, p.kind).?,
         .pos = undefined,
         .foot = footOf(p),
         .scale = p.scale,
@@ -792,8 +795,8 @@ pub fn belowGround(box: Block, ground: *const terrain.Ground) bool {
 }
 
 test "a sunk trunk stays inside its foot through the whole walking band above the ground" {
-    for ([_]world.Kind{ .tree, .bush, .snag }) |kind| for (0..24) |seed| {
-        const t = treeOf(.{ .kind = kind, .x = 1, .z = 2, .seed = seed, .lean = 6, .lean_dir = 30, .lift = -world.max_lift });
+    for ([_]placement.Kind{ .tree, .bush, .snag }) |kind| for (0..24) |seed| {
+        const t = treeOf(.{ .kind = kind, .x = 1, .z = 2, .seed = seed, .lean = 6, .lean_dir = 30, .lift = -placement.max_lift });
         const trunk = wood.grow(t, .{}).trunk;
         for (trunk.nodes[1..trunk.len], trunk.nodes[0 .. trunk.len - 1]) |node, prior| {
             if (prior.p.y + t.lift >= masonry.body_height) break;
@@ -803,8 +806,8 @@ test "a sunk trunk stays inside its foot through the whole walking band above th
 }
 
 test "a leaning torch's strike bounds include the full posed shaft" {
-    for ([_]world.Kind{ .standing_torch, .wall_torch }) |kind| {
-        const torch = brazierOf(.{ .kind = kind, .x = 2, .z = -3, .yaw = 60, .lean = world.max_lean, .lean_dir = 20 });
+    for ([_]placement.Kind{ .standing_torch, .wall_torch }) |kind| {
+        const torch = brazierOf(.{ .kind = kind, .x = 2, .z = -3, .yaw = 60, .lean = placement.max_lean, .lean_dir = 20 });
         const bounds = torch.strike_bounds;
         const head = torch.torchHead();
         const half = Brazier.torch_strike_half;

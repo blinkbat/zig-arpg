@@ -1,4 +1,8 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const wardrobe = @import("wardrobe.zig");
 const rl = @import("raylib");
 const calc = @import("calc.zig");
@@ -10,7 +14,7 @@ const hero_action = @import("hero_action.zig");
 const V = rl.Vector3;
 const v = V.init;
 
-pub const half_width: f32 = 0.84;
+pub const half_width = map_placement.cave_half_width;
 pub const height: f32 = 2.15;
 pub const reach: f32 = 1.3;
 pub const cliff_vines_hp: u8 = 2;
@@ -23,7 +27,7 @@ const rim_inset: f32 = 0.89;
 const throat_shift: f32 = 0.08;
 const throat_shade: f32 = 0.47;
 
-pub fn vinesHp(kind: world.Kind) u8 {
+pub fn vinesHp(kind: map_placement.Kind) u8 {
     return switch (kind) {
         .vine_cave => vine_cave_hp,
         .cliff_vines => cliff_vines_hp,
@@ -58,16 +62,16 @@ pub const Cave = struct {
 };
 
 pub const Site = struct {
-    id: u32 = world.unplaced_id,
-    kind: world.Kind,
+    id: u32 = map_placement.unplaced_id,
+    kind: map_placement.Kind,
     foot: V,
     into: V,
     half: f32,
     seed: u64,
     fitting: wardrobe.Fitting = .{},
-    door_name: world.Name = world.no_name,
-    destination: world.Name = world.no_name,
-    target_door: world.Name = world.no_name,
+    door_name: map_names.Name = map_names.no_name,
+    destination: map_names.Name = map_names.no_name,
+    target_door: map_names.Name = map_names.no_name,
 
     pub fn point(s: Site, x: f32, y: f32, out: f32) V {
         return framePoint(s.foot, s.into, x, y, out);
@@ -111,7 +115,7 @@ pub const Site = struct {
     }
 };
 
-pub fn site(p: world.Placement, g: *const terrain.Ground) ?Site {
+pub fn site(p: map_placement.Placement, g: *const terrain.Ground) ?Site {
     const edge = terrain.cliffCells(p, g.hx, g.hz) orelse return null;
     const x, const z = edge.pointAt(p.x, p.z);
     const low = g.cells[edge.foot].y;
@@ -241,7 +245,7 @@ pub fn mouth(p: Pose, mesh: *paper.Mesh) void {
     const rng = prng.random();
     var outer: [opening.len]V = undefined;
     var lip: [opening.len]V = undefined;
-    const placed = s.id != world.unplaced_id;
+    const placed = s.id != map_placement.unplaced_id;
     const inner = s.openingCut().rim(if (placed) 0 else 0.13);
     const back = if (placed) -recess_depth else edge_gap;
     var throat: [opening.len]V = undefined;
@@ -333,11 +337,11 @@ fn leaf(p: Pose, mesh: *paper.Mesh, rng: std.Random, base: V, side: f32, width_s
 }
 
 test "caves need a cliff inside the active floor" {
-    var map = world.World{ .floor_w = world.min_floor };
+    var map = world.World{ .floor_w = terrain_grid.min_floor };
     defer map.deinit();
     const edge = map.halfX();
     terrain.paint(&map, edge, edge + terrain.cell, -1, 1.5, 1);
-    const placement = world.Placement{ .kind = .cave, .x = edge - terrain.cell / 2, .z = 0.25, .yaw = 90 };
+    const placement = map_placement.Placement{ .kind = .cave, .x = edge - terrain.cell / 2, .z = 0.25, .yaw = 90 };
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
 
@@ -353,7 +357,7 @@ test "a cave landing needs support at the height of its mouth" {
     defer map.deinit();
     terrain.paint(&map, -terrain.cell, 0, -2, 2, 1);
     terrain.paint(&map, 0, 1, -2, 2, 2);
-    const placement = world.Placement{ .kind = .cave, .x = -terrain.cell / 2, .z = 0.25, .yaw = 90 };
+    const placement = map_placement.Placement{ .kind = .cave, .x = -terrain.cell / 2, .z = 0.25, .yaw = 90 };
     const ground = try std.testing.allocator.create(terrain.Ground);
     defer std.testing.allocator.destroy(ground);
     ground.buildSurface(&map);
@@ -375,7 +379,7 @@ test "cave geometry replays a seed and carries fade opacity into shadows" {
         .into = v(0, 0, 1),
         .half = half_width,
         .seed = 8,
-        .destination = world.no_name,
+        .destination = map_names.no_name,
     }, .opacity = 127, .shadow_opacity = 90 };
     vines(pose, &a);
     vines(pose, &b);
@@ -415,7 +419,7 @@ test "cave geometry replays a seed and carries fade opacity into shadows" {
 test "every melee weapon clears vines and only cave entrances can request travel" {
     const arena = @import("arena.zig");
     const sim = @import("game.zig");
-    var map = try world.loadBundled(world.cave_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.cave_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();

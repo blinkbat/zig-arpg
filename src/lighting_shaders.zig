@@ -37,6 +37,13 @@ const sun_extent = lighting.sun_extent;
 const sun_far = lighting.sun_far;
 const sun_near = lighting.sun_near;
 const terrain = arena.terrain;
+const Jet = @import("fire_imp.zig").Jet;
+pub const material_glsl = wardrobe.material_glsl ++
+    render_target.glslEnum(wardrobe.FlameMode, "flame") ++
+    "const float jetStartRadius = " ++ render_target.glslFloat(Jet.radius(0)) ++
+    ", jetSpread = " ++ render_target.glslFloat(Jet.spread) ++ ";\n" ++
+    @embedFile("flame.glsl");
+
 const texelChannel = render_target.floatChannel;
 const v = V.init;
 
@@ -165,7 +172,7 @@ pub const surface_fragment = blk: {
         const profile_list = profiles;
         break :bank_table render_target.glslArray("ivec2", "turns", "", &turn_list) ++ render_target.glslArray("vec4", "bankProfiles", "", &profile_list);
     };
-    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ wardrobe.material_glsl ++ paper.anchor_glsl ++ water_look_glsl ++ rain_glsl ++ source);
+    break :blk render_target.glsl(layout ++ shapes ++ sight_geometry ++ ground_glsl ++ banks ++ lighting_constants ++ fog_glsl ++ dither_glsl ++ material_glsl ++ paper.anchor_glsl ++ water_look_glsl ++ rain_glsl ++ source);
 };
 
 pub const fog_glsl = sightGlsl("groundSight", vision.ground_channels) ++ sightGlsl("objectSight", vision.object_channels);

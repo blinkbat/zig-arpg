@@ -130,7 +130,7 @@ Open **Editor** from the title or game menu. Choose **Units**, **Props** (blocki
 | [Fog doors](docs/MAP_EDITOR.md#fog-doors) | Place a **Fog door** under **Interactables**. Right-click and choose **Set boss** to link Mother Lantern. |
 | [Materials and recipes](docs/MAP_EDITOR.md#materials-and-undo) | **Look** edits instances. **Object → Generator** changes individual trees, bushes, snags, flowers, mushrooms and the Great Twinned Toad. **Edit &lt;Model&gt; defaults** or I opens shared settings. |
 | [Locations and weather](docs/MAP_EDITOR.md#locations-and-weather) · [Lighting](docs/MAP_EDITOR.md#location-lighting) | In **Ground → Location**, drag a rectangle or click polygon corners. Set light and day/night weather in **Object**. |
-| [Areas](docs/MAP_EDITOR.md#area-borders) · [Caves](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers) | Draw and name regions with **Ground → Area borders**. Place cave doors and vines in **Ground**. Set conversations and triggers in **Script**. |
+| [Areas](docs/MAP_EDITOR.md#area-borders) · [Caves](docs/MAP_EDITOR.md#cave-travel) · [Dialogue and triggers](docs/MAP_EDITOR.md#dialogue-and-triggers) | In **Ground → Area borders**, click three corners to name an area. Click a side to add a point. Place cave doors and vines in **Ground**. Set conversations and triggers in **Script**. |
 
 ## Development
 

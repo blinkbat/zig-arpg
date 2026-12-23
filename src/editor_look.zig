@@ -1,3 +1,4 @@
+const placement = @import("placement.zig");
 const calc = @import("calc.zig");
 const std = @import("std");
 const rl = @import("raylib");
@@ -18,7 +19,6 @@ const patterns = std.enums.values(Pattern);
 const v2 = rl.Vector2.init;
 const ui = @import("editor_ui.zig");
 const Hover = @import("editor_tip.zig").Hover;
-const world = @import("world.zig");
 const Size = ui.Size;
 const inspector_w = ui.inspector_w;
 const inspectorX = ui.inspectorX;
@@ -513,7 +513,7 @@ pub const Look = struct {
         return null;
     }
 
-    pub fn wearer(l: *const Look, e: *const editor.Editor) ?world.Placement {
+    pub fn wearer(l: *const Look, e: *const editor.Editor) ?placement.Placement {
         const p = e.firstPlacement() orelse return null;
         return if (editor.Editor.tailoredAs(p.kind, l.model)) p else null;
     }
@@ -756,12 +756,12 @@ pub const Look = struct {
 const testing = std.testing;
 
 test "assigning the lead's existing color or grade still edits the other selected wearers" {
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     var defaults = Looks{};
     defaults.bark.red = 0;
     const lead = try e.map.add(.{ .kind = .tree, .x = 0, .z = 0 });
-    var other = world.Placement{ .kind = .tree, .x = 3, .z = 0 };
+    var other = placement.Placement{ .kind = .tree, .x = 3, .z = 0 };
     const own = other.tailoring.at(.bark);
     own.set = .initMany(&.{ .red, .hue, .brightness });
     own.values.red = 227;

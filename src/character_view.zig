@@ -580,10 +580,11 @@ pub const State = struct {
         const bounds = rl.Rectangle.init(p.x, p.y, p.w, p.h);
         hud.borderedPanel(bounds, faded(hud.ink, alpha));
         var title_buf: hud.FittedName = undefined;
+        const title_size = 42;
         const title = if (shown == .crystal and g.respawn != null and g.respawn.?.crystal_name.len != 0)
-            hud.fitName(font, &title_buf, g.respawn.?.crystal_name.constSlice(), p.edge() - p.left(), 42)
+            hud.fitName(font, &title_buf, g.respawn.?.crystal_name.constSlice(), p.edge() - p.left(), title_size)
         else if (shown.isTome()) "Tome" else pageName(shown);
-        hud.label(font, title, p.left(), p.y + 23, 42, 0, faded(hud.ivory, alpha));
+        hud.label(font, title, p.left(), p.y + 23, title_size, 0, faded(hud.ivory, alpha));
         hud.rule(p.left(), p.y + 84, p.edge(), faded(hud.bronze, alpha));
         if (shown.isTome()) {
             for (tome_tabs, 0..) |page, i| button(font, p.tab(i), pageName(page), page == shown, alpha);

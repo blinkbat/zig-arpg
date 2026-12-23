@@ -899,9 +899,7 @@ test "mimic grabs outside bite range and catches the hero after bite knockback" 
 }
 
 test "mimic hops into slap range and each committed swing hits at most once" {
-    var map = @import("world.zig").World{};
-    defer map.deinit();
-    const area = try arena.Arena.loaded(&map);
+    const area = try arena.Arena.loaded(&.{});
     defer area.destroy();
     var g = @import("game_fixture.zig").loneFoe(.mimic, 3.7, area);
     defer g.deinit();

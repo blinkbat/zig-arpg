@@ -259,7 +259,7 @@ pub fn landWeaponHit(g: *Game, index: usize, effect: HitEffect, damage: f64, con
     // One strike of an Arc can fell a foe the next was aimed at.
     if (f.hp == 0 or f.disguised()) return;
     const t = f.tune();
-    if (t.sac) {
+    if (t.gait == .float) {
         game_foes.defeat(g, f, area);
         game_harm.impact(g, landed);
         return;

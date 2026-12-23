@@ -785,9 +785,7 @@ pub fn dress(pose: Pose, flash: bool, mesh: *paper.Mesh) void {
         lowest = @min(lowest, vertex.p.y - downward(vertex));
         if (!flash and a.flare > 0 and a.gape == 0 and (band == toe or band == web or band == chest)) {
             const glow = a.flare * (if (band == chest) @as(f32, 0.56) else 0.9);
-            vertex.c.r = @intFromFloat(lerp(@as(f32, @floatFromInt(vertex.c.r)), 255, glow));
-            vertex.c.g = @intFromFloat(lerp(@as(f32, @floatFromInt(vertex.c.g)), 143, glow));
-            vertex.c.b = @intFromFloat(lerp(@as(f32, @floatFromInt(vertex.c.b)), 64, glow));
+            vertex.c = @import("raylib").colorLerp(vertex.c, .{ .r = 255, .g = 143, .b = 64, .a = vertex.c.a }, glow);
         }
     }
     const floor = pose.floorHeight();

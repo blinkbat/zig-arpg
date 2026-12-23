@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const hud = @import("hud.zig");
 const calc = @import("calc.zig");
@@ -401,7 +402,6 @@ pub fn gauge(track: rl.Rectangle, t: f32, fill: rl.Color) void {
 
 const controls = @import("controls.zig");
 const editor_input = @import("editor_input.zig");
-const world = @import("world.zig");
 
 pub const Navigation = struct {
     menu: controls.MenuInput = .{},
@@ -426,7 +426,7 @@ pub fn browseGlyph(pad: bool) [:0]const u8 {
     return if (pad) Icon.ls.text() else comptime Icon.up.text() ++ Icon.down.text();
 }
 
-pub fn backspaceName(value: *world.Name) void {
+pub fn backspaceName(value: *map_names.Name) void {
     if (value.len == 0) return;
     value.len = @intCast(calc.charStart(&value.buffer, value.len - 1));
 }
@@ -490,7 +490,7 @@ pub const ListFocus = struct {
     index: usize = 0,
     drag: Scrollbar.Drag = .{},
     repeat: controls.Repeat = .{},
-    prefix: world.Name = .{},
+    prefix: map_names.Name = .{},
     timeout: f32 = 0,
 
     pub fn reveal(f: *ListFocus, index: usize, rows: usize) void {

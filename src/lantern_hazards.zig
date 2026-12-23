@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const combat = @import("combat.zig");
@@ -172,13 +174,16 @@ pub const Hazards = struct {
     }
 
     pub fn spit(h: *Hazards, from: V, to: V, seed: f32, source: Source) void {
-        if (h.gobs.len == h.gobs.capacity()) _ = h.gobs.orderedRemove(0);
-        h.gobs.appendAssumeCapacity(.{ .from = from, .to = to, .seed = seed, .source = source });
+        pushEvicting(&h.gobs, .{ .from = from, .to = to, .seed = seed, .source = source });
     }
 
     pub fn pool(h: *Hazards, at: V, seed: f32, source: Source) void {
-        if (h.puddles.len == h.puddles.capacity()) _ = h.puddles.orderedRemove(0);
-        h.puddles.appendAssumeCapacity(.{ .pos = at, .seed = seed, .source = source });
+        pushEvicting(&h.puddles, .{ .pos = at, .seed = seed, .source = source });
+    }
+
+    fn pushEvicting(list: anytype, item: @TypeOf(list.buffer[0])) void {
+        if (list.len == list.capacity()) _ = list.orderedRemove(0);
+        list.appendAssumeCapacity(item);
     }
 
     pub fn hang(h: *Hazards, hero: V, count: usize, pit: Pit, area: *arena.Arena, random: std.Random) void {
@@ -390,8 +395,7 @@ test "gobs evict the oldest survivor after a landing or quench" {
 }
 
 test "a gob splashes in a pond but burns on the bridge above it" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     var y = try Yard.open();
     defer y.close();
@@ -456,7 +460,7 @@ test "a gate blocks a gob even when its radius reaches through the bars" {
 test "acid cannot burn across a fog door until the mist clears" {
     var y = try Yard.open();
     defer y.close();
-    var map = try @import("world.zig").parse(
+    var map = try map_format.parse(
         \\version: 8
         \\start: 0 -3 0
         \\at: fog_door 0 0 w=1.7 top=2.4 boss=1

@@ -1,12 +1,12 @@
 const std = @import("std");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
-const world = @import("world.zig");
 const masonry = @import("masonry.zig");
 const wardrobe = @import("wardrobe.zig");
 const calc = @import("calc.zig");
 const Flowers = @import("generation.zig").Flowers;
 const Part = wardrobe.Part;
-const Kind = world.Kind;
+const Kind = placement.Kind;
 const V = rl.Vector3;
 const v = V.init;
 const vec = rl.math;
@@ -38,11 +38,11 @@ pub fn hidesSight(kind: Kind) bool {
     return kind == .boulder or kind == .basalt_columns or kind == .stalagmite or kind == .rock_shelf;
 }
 
-pub fn block(p: world.Placement) ?masonry.Block {
+pub fn block(p: placement.Placement) ?masonry.Block {
     return (collision(p) orelse return null).box;
 }
 
-pub fn collision(p: world.Placement) ?struct { box: masonry.Block, prism: ?masonry.Prism = null } {
+pub fn collision(p: placement.Placement) ?struct { box: masonry.Block, prism: ?masonry.Prism = null } {
     const bottom = masonry.floor_y + p.lift;
     const upright = if (p.kind == .shipwreck) wreck.block(p) else box: {
         const s = solid(p.kind) orelse return null;
@@ -217,7 +217,7 @@ fn lump(sink: anytype, r: std.Random, comptime sides: usize, comptime profile: [
     }
 }
 
-pub const max_fissures = world.max_brittle + 1;
+pub const max_fissures = placement.max_brittle + 1;
 
 pub fn fissuresShown(brittle: u8, cracks: u8) usize {
     return if (brittle == 0) 0 else max_fissures - @max(1, brittle -| cracks);
@@ -600,7 +600,7 @@ test "solid rock meshes have two opposing faces at every edge" {
 
 test "a rock shows one more fissure for every hit it has taken and all but one before it breaks" {
     try std.testing.expectEqual(@as(usize, 0), fissuresShown(0, 0));
-    for (1..world.max_brittle + 1) |brittle| {
+    for (1..placement.max_brittle + 1) |brittle| {
         const hits: u8 = @intCast(brittle);
         for (0..hits) |cracks| try std.testing.expectEqual(fissuresShown(hits, 0) + cracks, fissuresShown(hits, @intCast(cracks)));
         try std.testing.expectEqual(@as(usize, max_fissures - 1), fissuresShown(hits, hits - 1));

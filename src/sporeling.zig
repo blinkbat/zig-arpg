@@ -20,6 +20,11 @@ pub const hop_reach = 1.05;
 pub const coil: f32 = 0.16;
 pub const hop_flight: f32 = 0.34;
 const hop_land: f32 = 0.14;
+const crouch_pitch: f32 = -0.245;
+const crouch_depth: f32 = 0.38;
+const crouch_arms: f32 = 0.25;
+const coil_depth: f32 = 0.22;
+const hop_pitch: f32 = 0.31;
 const hop_settle = hop_land + 0.10;
 pub const hop_time = coil + hop_flight + hop_settle;
 pub const cooldown_scale = [2]f32{ 0.85, 1.4 };
@@ -170,9 +175,9 @@ pub const Pose = struct {
                 p.bonk(f.attackElapsed() - f.attack().tell);
             } else if (f.timer >= flight) {
                 const k = calc.ease(f.attackElapsed(), 0, gather * 0.65);
-                p.squash = 1 - 0.38 * k;
-                p.pitch = -0.245 * k;
-                p.arms = 0.25 * k;
+                p.squash = 1 - crouch_depth * k;
+                p.pitch = crouch_pitch * k;
+                p.arms = crouch_arms * k;
                 p.lag = 0.04 * k * @sin(clock * 44);
             } else p.air(1 - f.timer / flight, true),
             .recover => if (!leaping(f)) {
@@ -190,8 +195,8 @@ pub const Pose = struct {
                 const t = trip_time - f.timer;
                 const down = calc.ease(t, 0, trip_fall);
                 const up = calc.ease(f.timer, 0, stand);
-                p.pitch = (-0.245 + 1.61 * down + 0.25 * calc.window(t, 0, 0.17, 0.18, trip_fall)) * up;
-                p.squash = 1 - (0.38 - 0.24 * down) * up;
+                p.pitch = (crouch_pitch + 1.61 * down + 0.25 * calc.window(t, 0, 0.17, 0.18, trip_fall)) * up;
+                p.squash = 1 - (crouch_depth - 0.24 * down) * up;
                 p.arms = down * up;
                 p.kick = @sin(clock * 16) * p.arms;
                 p.lag = -0.36 * calc.arch(down);
@@ -205,13 +210,13 @@ pub const Pose = struct {
             else => if (f.stride == 0) {
                 p.calm = 1;
             } else if (f.stride < coil) {
-                p.squash = 1 - 0.22 * calc.ease(f.stride, 0, coil);
+                p.squash = 1 - coil_depth * calc.ease(f.stride, 0, coil);
             } else if (f.stride < coil + hop_flight) {
                 p.air((f.stride - coil) / hop_flight, false);
             } else {
                 const t = f.stride - coil - hop_flight;
                 p.squash = 0.60 + 0.4 * calc.ease(t, 0, hop_settle);
-                p.pitch = 0.31 * (1 - calc.ease(t, 0, hop_land));
+                p.pitch = hop_pitch * (1 - calc.ease(t, 0, hop_land));
             },
         }
         if (f.slain != null) {
@@ -242,9 +247,9 @@ pub const Pose = struct {
     fn air(p: *Pose, t: f32, big: bool) void {
         const arc = calc.arch(t);
         const push = calc.ease(t, 0, 0.14);
-        p.squash = lerp(if (big) @as(f32, 0.62) else 0.78, 1 + (if (big) @as(f32, 0.18) else 0.1) * arc, push);
-        p.pitch = if (big) lerp(-0.245, 0.73, t) else lerp(-0.1, 0.31, t);
-        p.arms = if (big) 0.25 + 0.75 * push else 0.4 * push;
+        p.squash = lerp(1 - (if (big) crouch_depth else coil_depth), 1 + (if (big) @as(f32, 0.18) else 0.1) * arc, push);
+        p.pitch = if (big) lerp(crouch_pitch, 0.73, t) else lerp(-0.1, hop_pitch, t);
+        p.arms = if (big) lerp(crouch_arms, 1, push) else 0.4 * push;
         p.kick = @sin(p.clock * 22) * 0.7 * arc;
         p.lag = -0.17 * arc;
     }

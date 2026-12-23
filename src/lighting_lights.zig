@@ -1,4 +1,7 @@
 const std = @import("std");
+const area_map = @import("areas.zig");
+const map_bundle = @import("map_bundle.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const lighting = @import("lighting.zig");
 const game = @import("game.zig");
@@ -88,7 +91,7 @@ test "surface light bounds enclose fixed, shadowed and unshadowed radii in world
 pub const LocationLights = struct {
     pub const Header = extern struct { bounds: rl.Vector4, tint: rl.Vector4, shape: rl.Vector4 };
     pub const stride = texelStride(Header);
-    const max_pairs = (world.area_map.max_path_points + 1) / 2;
+    const max_pairs = (area_map.max_path_points + 1) / 2;
     data: std.BoundedArray(rl.Vector4, arena.PlacementCap.locations.drawn() * (stride + max_pairs)) = .{},
     count: usize = 0,
 
@@ -113,7 +116,7 @@ pub const LocationLights = struct {
     pub fn gather(locations: []const arena.LocationLight, hour: f32, view: ground_art.LightView) LocationLights {
         var result = LocationLights{};
         for (locations) |*light| {
-            const weight = if (light.night) world.SpawnTime.night.weight(hour) else 1;
+            const weight = if (light.night) placement.SpawnTime.night.weight(hour) else 1;
             const strength = light.strength * weight;
             if (strength <= 0 or light.half_w <= 0 or light.half_d <= 0) continue;
             if (!seesColumn(view, light)) continue;
@@ -140,17 +143,17 @@ pub const LocationLights = struct {
 };
 
 test "the Coast toad arena has light rain by day and blue polygon lighting with moonbeams by night" {
-    var map = try world.loadBundled(world.intro_map);
+    var map = try map_bundle.loadBundled(map_bundle.intro_map);
     defer map.deinit();
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
     const pos = for (map.placements.items) |*p| {
         if (p.kind == .great_twinned_toad) break v(p.x, 0, p.z);
     } else return error.NoToad;
-    try std.testing.expectEqual(world.LocalWeather.light, area.weatherAt(pos, false));
-    try std.testing.expectEqual(world.LocalWeather.moonbeams, area.weatherAt(pos, true));
+    try std.testing.expectEqual(placement.LocalWeather.light, area.weatherAt(pos, false));
+    try std.testing.expectEqual(placement.LocalWeather.moonbeams, area.weatherAt(pos, true));
     const light = for (area.locationLights()) |*l| {
-        if (l.night and l.path.len > 0 and world.area_map.Polygon.containsPoints(l.path.constSlice(), .{ (pos.x - l.pos.x) / l.half_w, (pos.z - l.pos.z) / l.half_d })) break l;
+        if (l.night and l.path.len > 0 and area_map.Polygon.containsPoints(l.path.constSlice(), .{ (pos.x - l.pos.x) / l.half_w, (pos.z - l.pos.z) / l.half_d })) break l;
     } else return error.MissingArenaLight;
     const pools = [_]arena.LocationLight{light.*};
     const day = LocationLights.gather(&pools, 12, .{});
@@ -158,12 +161,14 @@ test "the Coast toad arena has light rain by day and blue polygon lighting with 
     try std.testing.expect(day.count == 0 and night.count == 1);
     try std.testing.expectEqual(LocationLights.width(&pools), night.data.len);
     const data = night.data.constSlice();
-    try std.testing.expect(data[1].z > data[1].y and data[1].y > data[1].x);
-    try std.testing.expectEqual(@as(f32, @floatFromInt(light.path.len)), data[2].y);
-    try std.testing.expect(light.extends_sight and data[2].z == 1);
+    const tint = data[texelOf(LocationLights.Header, "tint")];
+    const shape = data[texelOf(LocationLights.Header, "shape")];
+    try std.testing.expect(tint.z > tint.y and tint.y > tint.x);
+    try std.testing.expectEqual(@as(f32, @floatFromInt(light.path.len)), shape.y);
+    try std.testing.expect(light.extends_sight and shape.z == 1);
     for (light.path.constSlice(), 0..) |point, i| {
         const pair = data[LocationLights.stride + i / 2];
-        try std.testing.expectEqual(point, if (i % 2 == 0) world.area_map.Point{ pair.x, pair.y } else .{ pair.z, pair.w });
+        try std.testing.expectEqual(point, if (i % 2 == 0) area_map.Point{ pair.x, pair.y } else .{ pair.z, pair.w });
     }
 }
 
@@ -193,14 +198,17 @@ test "location lighting respects the night fade and keeps always-on pools at noo
     const day = LocationLights.gather(pools, 12, .{});
     const dusk = LocationLights.gather(pools, 19.175, .{});
     const night = LocationLights.gather(pools, 0, .{});
-    try std.testing.expect(day.data.len == 3 and night.data.len == 6);
-    try std.testing.expectEqual(rl.Vector4.init(1, 2, 0.2, 0.25), day.data.constSlice()[0]);
-    try std.testing.expectEqual(@as(f32, 0.01), day.data.constSlice()[1].w);
+    const stride = LocationLights.stride;
+    const bounds = texelOf(LocationLights.Header, "bounds");
+    const tint = texelOf(LocationLights.Header, "tint");
+    try std.testing.expect(day.data.len == stride and night.data.len == 2 * stride);
+    try std.testing.expectEqual(rl.Vector4.init(1, 2, 0.2, 0.25), day.data.constSlice()[bounds]);
+    try std.testing.expectEqual(@as(f32, 0.01), day.data.constSlice()[tint].w);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), pools[0].sightAt(v(5.975, 0, 2), 1), 0.001);
-    try std.testing.expectEqualSlices(rl.Vector4, day.data.constSlice(), night.data.constSlice()[0..3]);
-    const moon = night.data.constSlice()[4];
-    try std.testing.expect(moon.z > moon.x and day.data.constSlice()[1].x > day.data.constSlice()[1].z);
-    try std.testing.expectApproxEqAbs(moon.z * 0.5, dusk.data.constSlice()[4].z, 0.001);
+    try std.testing.expectEqualSlices(rl.Vector4, day.data.constSlice(), night.data.constSlice()[0..stride]);
+    const moon = night.data.constSlice()[stride + tint];
+    try std.testing.expect(moon.z > moon.x and day.data.constSlice()[tint].x > day.data.constSlice()[tint].z);
+    try std.testing.expectApproxEqAbs(moon.z * 0.5, dusk.data.constSlice()[stride + tint].z, 0.001);
 }
 
 pub const GlowLight = extern struct {

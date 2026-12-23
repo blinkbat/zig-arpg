@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_items = @import("map_items.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -6,8 +7,8 @@ const chest_model = @import("chest.zig");
 const wardrobe = @import("wardrobe.zig");
 
 const V = rl.Vector3;
-const Item = @import("world.zig").Item;
-const Loot = @import("world.zig").Loot;
+const Item = map_items.Item;
+const Loot = map_items.Loot;
 
 pub const cracked_fragment_value = 20;
 pub const collect_fade = @import("vision.zig").TerrainFade.seconds;

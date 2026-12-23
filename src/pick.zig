@@ -1,4 +1,5 @@
 const std = @import("std");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const world = @import("world.zig");
 const arena = @import("arena.zig");
@@ -14,7 +15,7 @@ const crystal_model = @import("crystal.zig");
 const fish = @import("fish.zig");
 const firefly = @import("firefly.zig");
 const cave = @import("cave.zig");
-const Placement = world.Placement;
+const Placement = placement.Placement;
 const V = rl.Vector3;
 const v = V.init;
 
@@ -261,7 +262,7 @@ test "a hovering bloat's pick sphere holds its body and a torch's holds its flam
     const marks = Foe.spawn(.bloat, v(0, 0, 0)).marks();
     try std.testing.expect(bloat.center.y - bloat.radius > 0);
     try std.testing.expect(bloat.center.y + bloat.radius >= Foe.spawn(.bloat, v(0, 0, 0)).pos.y + marks.bar - 1e-4);
-    for ([_]world.Kind{ .standing_torch, .wall_torch }) |kind| {
+    for ([_]placement.Kind{ .standing_torch, .wall_torch }) |kind| {
         const p = Placement{ .kind = kind, .x = 0, .z = 0 };
         const torch = arena.brazierOf(p);
         const b = placementBound(p);

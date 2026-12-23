@@ -1,6 +1,8 @@
 const std = @import("std");
-const world = @import("world.zig");
-const gpa = world.gpa;
+const map_names = @import("map_names.zig");
+const map_records = @import("map_records.zig");
+const terrain_grid = @import("terrain_grid.zig");
+const gpa = std.heap.page_allocator;
 
 pub const Point = [2]f32;
 pub const max_path_points = 32;
@@ -12,7 +14,7 @@ const epsilon: f64 = 0.0001;
 const epsilon_sq = epsilon * epsilon;
 const max_vertices = 128;
 
-pub const Side = enum { first, second };
+pub const Side = enum { first, second, inside };
 pub const Direction = enum { north, east, south, west };
 
 fn cross(a: Point, b: Point, p: Point) f64 {
@@ -46,7 +48,9 @@ fn intersects(a: Point, b: Point, c: Point, d: Point) bool {
 
 const EdgeHit = struct { index: usize, t: f64, point: Point, distance: f64 };
 
-fn nearestOn(line: []const Point, shape: enum { open, closed }, point: Point) EdgeHit {
+const Shape = enum { open, closed };
+
+fn nearestOn(line: []const Point, shape: Shape, point: Point) EdgeHit {
     var best: EdgeHit = .{ .index = 0, .t = 0, .point = undefined, .distance = std.math.inf(f64) };
     for (line[0 .. line.len - @intFromBool(shape == .open)], 0..) |a, i| {
         const j = (i + 1) % line.len;
@@ -90,11 +94,11 @@ fn samePath(a: *const Path, b: *const Path) bool {
     return std.mem.eql(u8, std.mem.sliceAsBytes(a.constSlice()), std.mem.sliceAsBytes(b.constSlice()));
 }
 
-fn carried(hit: EdgeHit, from: *const Path, to: *const Path) Point {
-    if (from.len != to.len) return nearestOn(to.constSlice(), .open, hit.point).point;
+fn carried(hit: EdgeHit, from: *const Path, to: *const Path, shape: Shape) Point {
+    if (from.len != to.len) return nearestOn(to.constSlice(), shape, hit.point).point;
     const a = to.buffer[hit.index];
     if (hit.t == 0) return a;
-    const b = to.buffer[hit.index + 1];
+    const b = to.buffer[(hit.index + 1) % to.len];
     return .{
         @floatCast(std.math.lerp(@as(f64, a[0]), b[0], hit.t)),
         @floatCast(std.math.lerp(@as(f64, a[1]), b[1], hit.t)),
@@ -139,7 +143,7 @@ pub const Polygon = struct {
     const Vertices = std.BoundedArray(Point, max_vertices);
     vertices: Vertices = .{},
 
-    pub fn floor(f: world.Floor) Polygon {
+    pub fn floor(f: terrain_grid.Floor) Polygon {
         return rectangle(-f.hx, -f.hz, f.hx, f.hz);
     }
 
@@ -214,9 +218,10 @@ pub const Polygon = struct {
 };
 
 pub const Face = struct {
-    title: world.Name,
+    title: map_names.Name,
     outline: Polygon,
     parent: usize = 0,
+    depth: usize = 0,
 };
 
 pub fn id(index: usize) u32 {
@@ -229,7 +234,7 @@ const Anchor = enum(u2) {
     z = 2,
     corner = 3,
 
-    fn of(point: Point, floor: world.Floor) Anchor {
+    fn of(point: Point, floor: terrain_grid.Floor) Anchor {
         const on_x = @abs(@abs(point[0]) - floor.hx) <= epsilon;
         const on_z = @abs(@abs(point[1]) - floor.hz) <= epsilon;
         return @enumFromInt(@as(u2, @intFromBool(on_x)) + 2 * @as(u2, @intFromBool(on_z)));
@@ -239,7 +244,7 @@ const Anchor = enum(u2) {
         return @intFromEnum(a) & @intFromEnum(inferred) == @intFromEnum(a);
     }
 
-    fn apply(a: Anchor, point: Point, floor: world.Floor) Point {
+    fn apply(a: Anchor, point: Point, floor: terrain_grid.Floor) Point {
         return .{
             if (a == .x or a == .corner) std.math.copysign(floor.hx, point[0]) else point[0],
             if (a == .z or a == .corner) std.math.copysign(floor.hz, point[1]) else point[1],
@@ -248,16 +253,25 @@ const Anchor = enum(u2) {
 };
 
 const Cut = struct {
-    title: world.Name,
+    title: map_names.Name,
     path: Path,
     side: Side,
     anchors: [2]Anchor,
 
-    fn inferAnchors(path: Path, floor: world.Floor) [2]Anchor {
+    fn shape(c: *const Cut) Shape {
+        return if (c.side == .inside) .closed else .open;
+    }
+
+    pub fn isTriangle(c: *const Cut) bool {
+        return c.side == .inside and c.path.len == 3;
+    }
+
+    fn inferAnchors(path: Path, floor: terrain_grid.Floor) [2]Anchor {
         return .{ .of(path.buffer[0], floor), .of(path.buffer[path.len - 1], floor) };
     }
 
-    fn atFloor(c: *const Cut, floor: world.Floor) Path {
+    fn atFloor(c: *const Cut, floor: terrain_grid.Floor) Path {
+        if (c.side == .inside) return c.path;
         var path = c.path;
         path.buffer[0] = c.anchors[0].apply(path.buffer[0], floor);
         path.buffer[path.len - 1] = c.anchors[1].apply(path.buffer[path.len - 1], floor);
@@ -336,7 +350,7 @@ fn divide(p: *const Polygon, path: []const Point, parent: usize) !Split {
 }
 
 pub const Set = struct {
-    base: world.Name = .{},
+    base: map_names.Name = .{},
     cuts: std.ArrayListUnmanaged(Cut) = .{},
     faces: std.ArrayListUnmanaged(Face) = .{},
 
@@ -355,7 +369,7 @@ pub const Set = struct {
     }
 
     pub fn named(s: *const Set, title: []const u8) ?usize {
-        for (s.faces.items, 0..) |*face, i| if (world.sameLabel(face.title.constSlice(), title)) return i;
+        for (s.faces.items, 0..) |*face, i| if (map_names.sameLabel(face.title.constSlice(), title)) return i;
         return null;
     }
 
@@ -365,34 +379,57 @@ pub const Set = struct {
     }
 
     pub fn containing(s: *const Set, point: Point) ?usize {
-        var i = s.faces.items.len;
-        while (i > 0) {
-            i -= 1;
-            if (s.faces.items[i].outline.contains(point)) return i;
-        }
-        return null;
+        return faceAt(s.faces.items, point);
     }
 
-    pub fn titleAt(s: *const Set, point: Point) ?world.Name {
+    fn faceAt(faces: []const Face, point: Point) ?usize {
+        var best: ?usize = null;
+        var i = faces.len;
+        while (i > 0) {
+            i -= 1;
+            if (best) |index| if (faces[i].depth <= faces[index].depth) continue;
+            if (faces[i].outline.contains(point)) best = i;
+        }
+        return best;
+    }
+
+    pub fn titleAt(s: *const Set, point: Point) ?map_names.Name {
         return s.faces.items[s.containing(point) orelse return null].title;
     }
 
-    pub fn grip(s: *const Set, floor: world.Floor, point: Point, reach: f32) ?Grip {
+    pub fn crossedEdge(s: *const Set, index: usize, outside: Point, inside: Point) Direction {
+        const face = &s.faces.items[index];
+        if (face.outline.contains(outside)) {
+            if (s.containing(outside)) |other| {
+                const inner = &s.faces.items[other];
+                if (inner.depth > face.depth) return switch (inner.outline.crossedEdge(inside, outside)) {
+                    .north => .south,
+                    .south => .north,
+                    .west => .east,
+                    .east => .west,
+                };
+            }
+        }
+        return face.outline.crossedEdge(outside, inside);
+    }
+
+    pub fn grip(s: *const Set, floor: terrain_grid.Floor, point: Point, reach: f32) ?Grip {
         const limit = @as(f64, reach) * reach;
         var nearest_point: ?Grip = null;
         var nearest_line: ?Grip = null;
         var point_distance = limit;
         var line_distance = limit;
-        for (0..s.cuts.items.len) |i| {
+        for (s.cuts.items, 0..) |*cut, i| {
             const path = s.borderPath(i, floor);
             const line = path.constSlice();
             for (line, 0..) |at, j| {
                 const distance = distanceSq(at, point);
                 if (distance > point_distance or (nearest_point != null and distance == point_distance)) continue;
                 point_distance = distance;
-                nearest_point = .{ .cut = i, .index = j, .part = if (j == 0 or j == line.len - 1) .end else .point, .at = at };
+                const end = cut.side != .inside and (j == 0 or j == line.len - 1);
+                nearest_point = .{ .cut = i, .index = j, .part = if (end) .end else .point, .at = at };
             }
-            const hit = nearestOn(line, .open, point);
+            const hit = nearestOn(line, cut.shape(), point);
             if (hit.distance > line_distance) continue;
             line_distance = hit.distance;
             nearest_line = .{ .cut = i, .index = hit.index, .part = .line, .at = hit.point };
@@ -400,20 +437,21 @@ pub const Set = struct {
         return nearest_point orelse nearest_line;
     }
 
-    pub fn snap(s: *const Set, floor: world.Floor, point: Point, reach: f32) ?Point {
+    pub fn snap(s: *const Set, floor: terrain_grid.Floor, point: Point, reach: f32) ?Point {
         if (s.grip(floor, point, reach)) |held| return held.at;
         const outer = Polygon.floor(floor).nearest(point);
         return if (outer.distance <= @as(f64, reach) * reach) outer.point else null;
     }
 
     // An end slides along the outline it divides, and later borders ending on this one stay attached.
-    pub fn reshape(s: *const Set, floor: world.Floor, index: usize, edit: PathEdit) !Set {
+    pub fn reshape(s: *const Set, floor: terrain_grid.Floor, index: usize, edit: PathEdit) !Set {
         var next = try s.clone();
         errdefer next.deinit();
         var placed = edit;
-        const last = s.cuts.items[index].path.len - 1;
-        if (edit == .remove and (edit.remove == 0 or edit.remove == last)) return error.InvalidAreaBorder;
-        if (edit == .move and (edit.move.index == 0 or edit.move.index == last)) {
+        const selected = &s.cuts.items[index];
+        const last = selected.path.len - 1;
+        if (selected.side != .inside and edit == .remove and (edit.remove == 0 or edit.remove == last)) return error.InvalidAreaBorder;
+        if (selected.side != .inside and edit == .move and (edit.move.index == 0 or edit.move.index == last)) {
             const earlier = try s.build(floor, index);
             placed.move.to = earlier.constSlice()[s.faces.items[index + 1].parent].outline.nearest(edit.move.to).point;
         }
@@ -423,12 +461,17 @@ pub const Set = struct {
             const old = &before.buffer[i];
             var path = old.*;
             if (i == index) try placed.apply(&path);
+            if (cut.side == .inside) {
+                cut.path = path;
+                continue;
+            }
             if (i > index) for ([_]usize{ 0, path.len - 1 }) |end| {
                 for (before.buffer[index..i], index..) |*was, j| {
-                    const hit = nearestOn(was.constSlice(), .open, old.buffer[end]);
+                    const shape = s.cuts.items[j].shape();
+                    const hit = nearestOn(was.constSlice(), shape, old.buffer[end]);
                     const now = next.borderPath(j, floor);
                     if (hit.distance > epsilon_sq or samePath(was, &now)) continue;
-                    path.buffer[end] = carried(hit, was, &now);
+                    path.buffer[end] = carried(hit, was, &now, shape);
                     break;
                 }
             };
@@ -444,30 +487,68 @@ pub const Set = struct {
         return next;
     }
 
+    fn touches(ring: []const Point, line: []const Point, shape: Shape) bool {
+        for (ring, 0..) |a, i| {
+            const b = ring[(i + 1) % ring.len];
+            for (line[0 .. line.len - @intFromBool(shape == .open)], 0..) |c, j| {
+                if (intersects(a, b, c, line[(j + 1) % line.len])) return true;
+            }
+        }
+        return false;
+    }
+
+    fn enclosed(cuts: []const Cut, floor: terrain_grid.Floor, path: []const Point) !Polygon {
+        if (!simple(path, true)) return error.InvalidAreaBorder;
+        for (path) |point| if (!floor.contains(point[0], point[1])) return error.InvalidAreaBorder;
+        var polygon = Polygon{};
+        polygon.vertices.appendSliceAssumeCapacity(path);
+        const area = polygon.area();
+        if (@abs(area) <= epsilon) return error.InvalidAreaBorder;
+        if (area < 0) std.mem.reverse(Point, polygon.vertices.slice());
+        for (cuts) |*cut| {
+            const prior = cut.atFloor(floor);
+            if (polygon.contains(prior.buffer[0]) or touches(path, prior.constSlice(), cut.shape())) return error.InvalidAreaBorder;
+        }
+        return polygon;
+    }
+
+    pub fn canEnclose(s: *const Set, floor: terrain_grid.Floor, path: []const Point) bool {
+        _ = enclosed(s.cuts.items, floor, path) catch return false;
+        return true;
+    }
+
     fn split(faces: []const Face, path: []const Point) !Split {
-        for (faces, 0..) |*face, i| if (divide(&face.outline, path, i)) |match| return match else |_| {};
+        for (faces, 0..) |*face, i| {
+            const result = divide(&face.outline, path, i) catch continue;
+            for (faces) |*other| {
+                if (other.depth > face.depth and touches(other.outline.points(), path, .open)) break;
+            } else {
+                return result;
+            }
+        }
         return error.InvalidAreaBorder;
     }
 
-    pub fn preview(s: *const Set, floor: world.Floor, path: []const Point) !Split {
+    pub fn preview(s: *const Set, floor: terrain_grid.Floor, path: []const Point) !Split {
         if (s.faces.items.len == 0) return divide(&Polygon.floor(floor), path, 0);
         return split(s.faces.items, path);
     }
 
-    pub fn add(s: *Set, floor: world.Floor, title: world.Name, path: Path, side: Side) !void {
+    pub fn add(s: *Set, floor: terrain_grid.Floor, title: map_names.Name, path: Path, side: Side) !void {
         try s.addCut(floor, title, path, side, null);
     }
 
-    fn addCut(s: *Set, floor: world.Floor, title: world.Name, path: Path, side: Side, anchors: ?[2]Anchor) !void {
-        if (s.base.len == 0 or !world.validTitle(title.constSlice()) or path.len < 2) return error.InvalidAreaBorder;
-        for (path.constSlice()) |point| if (!world.largest_floor.contains(point[0], point[1])) return error.InvalidAreaBorder;
+    fn addCut(s: *Set, floor: terrain_grid.Floor, title: map_names.Name, path: Path, side: Side, anchors: ?[2]Anchor) !void {
+        if (s.base.len == 0 or !map_names.validTitle(title.constSlice()) or path.len < 2) return error.InvalidAreaBorder;
+        if (side == .inside and anchors != null) return error.InvalidAreaBorder;
+        for (path.constSlice()) |point| if (!terrain_grid.largest_floor.contains(point[0], point[1])) return error.InvalidAreaBorder;
         const inferred = Cut.inferAnchors(path, floor);
         if (anchors) |stored| for (stored, inferred) |anchor, boundary| {
             if (!anchor.fits(boundary)) return error.InvalidAreaBorder;
         };
         if (s.cuts.items.len == max_areas - 1) return error.TooManyAreas;
-        if (world.sameLabel(s.base.constSlice(), title.constSlice())) return error.DuplicateLocationName;
-        for (s.cuts.items) |*c| if (world.sameLabel(c.title.constSlice(), title.constSlice())) return error.DuplicateLocationName;
+        if (map_names.sameLabel(s.base.constSlice(), title.constSlice())) return error.DuplicateLocationName;
+        for (s.cuts.items) |*c| if (map_names.sameLabel(c.title.constSlice(), title.constSlice())) return error.DuplicateLocationName;
         try s.cuts.append(gpa, .{
             .title = title,
             .path = path,
@@ -478,79 +559,136 @@ pub const Set = struct {
 
     const Faces = std.BoundedArray(Face, max_areas);
 
-    fn build(s: *const Set, floor: world.Floor, count: usize) !Faces {
+    fn build(s: *const Set, floor: terrain_grid.Floor, count: usize) !Faces {
         var faces = Faces{};
         if (s.base.len == 0) {
             if (s.cuts.items.len != 0) return error.InvalidAreaBorder;
             return faces;
         }
         faces.appendAssumeCapacity(.{ .title = s.base, .outline = .floor(floor) });
-        for (s.cuts.items[0..count]) |*cut| {
+        for (s.cuts.items[0..count], 0..) |*cut, i| {
             const path = cut.atFloor(floor);
+            if (cut.side == .inside) {
+                const polygon = try enclosed(s.cuts.items[0..i], floor, path.constSlice());
+                const parent = faceAt(faces.constSlice(), path.buffer[0]) orelse return error.InvalidAreaBorder;
+                faces.appendAssumeCapacity(.{ .title = cut.title, .outline = polygon, .parent = parent, .depth = faces.buffer[parent].depth + 1 });
+                continue;
+            }
             const result = try split(faces.constSlice(), path.constSlice());
-            faces.buffer[result.parent].outline = if (cut.side == .first) result.second else result.first;
-            faces.appendAssumeCapacity(.{ .title = cut.title, .outline = if (cut.side == .first) result.first else result.second, .parent = result.parent });
+            const parent = &faces.buffer[result.parent];
+            parent.outline = if (cut.side == .first) result.second else result.first;
+            faces.appendAssumeCapacity(.{ .title = cut.title, .outline = if (cut.side == .first) result.first else result.second, .parent = result.parent, .depth = parent.depth });
         }
         return faces;
     }
 
-    pub fn fits(s: *const Set, floor: world.Floor) bool {
+    pub fn fits(s: *const Set, floor: terrain_grid.Floor) bool {
         if (s.base.len == 0) return true;
         _ = s.build(floor, s.cuts.items.len) catch return false;
         return true;
     }
 
-    pub fn borderPath(s: *const Set, index: usize, floor: world.Floor) Path {
+    pub fn borderPath(s: *const Set, index: usize, floor: terrain_grid.Floor) Path {
         return s.cuts.items[index].atFloor(floor);
     }
 
-    pub fn rebuild(s: *Set, floor: world.Floor) !void {
+    pub fn rebuild(s: *Set, floor: terrain_grid.Floor) !void {
         const faces = try s.build(floor, s.cuts.items.len);
         try s.faces.resize(gpa, faces.len);
         @memcpy(s.faces.items, faces.constSlice());
     }
 
-    pub fn rename(s: *Set, index: usize, title: world.Name) void {
+    pub fn rename(s: *Set, index: usize, title: map_names.Name) void {
         if (index == 0) s.base = title else s.cuts.items[index - 1].title = title;
         s.faces.items[index].title = title;
     }
 
     const BorderRecord = struct { title: []const u8, path: []const Point, side: Side, anchors: ?[2]Anchor = null };
 
-    pub fn readBorder(s: *Set, raw: []const u8, floor: world.Floor) !void {
+    pub fn readBorder(s: *Set, raw: []const u8, floor: terrain_grid.Floor) !void {
         const parsed = try std.json.parseFromSlice(BorderRecord, gpa, raw, .{});
         defer parsed.deinit();
-        if (!world.validTitle(parsed.value.title)) return error.InvalidAreaBorder;
-        try s.addCut(floor, world.boundedName(parsed.value.title), try Path.fromSlice(parsed.value.path), parsed.value.side, parsed.value.anchors);
+        if (!map_names.validTitle(parsed.value.title)) return error.InvalidAreaBorder;
+        try s.addCut(floor, map_names.boundedName(parsed.value.title), try Path.fromSlice(parsed.value.path), parsed.value.side, parsed.value.anchors);
     }
 
-    pub fn write(s: *const Set, floor: world.Floor, out: anytype) !void {
+    pub fn write(s: *const Set, floor: terrain_grid.Floor, out: anytype) !void {
         if (s.base.len == 0) return;
-        try out.print(world.keyed(Record.area_title, "{s}\n"), .{s.base.constSlice()});
+        try out.print(map_records.keyed(Record.area_title, "{s}\n"), .{s.base.constSlice()});
         for (s.cuts.items) |*cut| {
             const path = cut.atFloor(floor);
             const inferred = Cut.inferAnchors(path, floor);
-            try world.writeRecord(Record.area_border, BorderRecord{
+            try map_records.writeRecord(Record.area_border, BorderRecord{
                 .title = cut.title.constSlice(),
                 .path = path.constSlice(),
                 .side = cut.side,
-                .anchors = if (std.meta.eql(inferred, cut.anchors)) null else cut.anchors,
+                .anchors = if (cut.side == .inside or std.meta.eql(inferred, cut.anchors)) null else cut.anchors,
             }, out);
         }
     }
 };
 
+test "closed areas keep their corners through edits, resizing and a save" {
+    const map_format = @import("map_format.zig");
+    var map = try map_format.parse(
+        \\version: 9
+        \\floor: 20 20
+        \\area_title: Coast
+        \\area_border: {"title":"Grove","path":[[-4,0],[0,4],[4,0]],"side":"inside"}
+    );
+    defer map.deinit();
+    const floor = map.floor();
+    const s = &map.areas;
+    try std.testing.expectEqual(Grip.Part.point, s.grip(floor, .{ -4, 0 }, 0.1).?.part);
+    const closing = s.grip(floor, .{ 0, 0 }, 0.1).?;
+    try std.testing.expectEqual(Grip.Part.line, closing.part);
+    try std.testing.expectEqual(@as(usize, 2), closing.index);
+    var added = try s.reshape(floor, 0, .{ .insert = .{ .index = closing.index + 1, .at = closing.at } });
+    defer added.deinit();
+    var moved = try added.reshape(floor, 0, .{ .move = .{ .index = 3, .to = .{ 0, -4 } } });
+    defer moved.deinit();
+    try std.testing.expectEqualStrings("Grove", moved.titleAt(.{ 0, -2 }).?.constSlice());
+    var removed = try moved.reshape(floor, 0, .{ .remove = 0 });
+    defer removed.deinit();
+    try std.testing.expectEqualStrings("Coast", removed.titleAt(.{ -1, 1 }).?.constSlice());
+    try std.testing.expectError(error.InvalidAreaBorder, removed.reshape(floor, 0, .{ .remove = 1 }));
+    try std.testing.expect(!s.fits(terrain_grid.Floor.of(6, 20)));
+    map.floor_w = 8;
+    try s.rebuild(map.floor());
+    const text = try map_format.encode(&map);
+    defer std.heap.page_allocator.free(text);
+    var saved = try map_format.parse(text);
+    defer saved.deinit();
+    try saved.areas.rebuild(floor);
+    try std.testing.expectEqual(Point{ -4, 0 }, saved.areas.borderPath(0, floor).buffer[0]);
+    try std.testing.expectEqualStrings("Grove", saved.areas.titleAt(.{ 0, 1 }).?.constSlice());
+}
+
+test "a later floor split preserves enclosed titles and refuses a crossing" {
+    const floor = terrain_grid.Floor.of(20, 20);
+    var s = Set{ .base = map_names.boundedName("Coast") };
+    defer s.deinit();
+    try s.add(floor, map_names.boundedName("Grove"), try Path.fromSlice(&.{ .{ -3, -2 }, .{ 3, -2 }, .{ 0, -7 } }), .inside);
+    try s.rebuild(floor);
+    try std.testing.expectError(error.InvalidAreaBorder, s.preview(floor, &.{ .{ -10, -3 }, .{ 10, -3 } }));
+    try s.add(floor, map_names.boundedName("Quarry"), try Path.fromSlice(&.{ .{ -10, 0 }, .{ 10, 0 } }), .second);
+    try s.rebuild(floor);
+    try std.testing.expectEqualStrings("Grove", s.titleAt(.{ 0, -3 }).?.constSlice());
+    try std.testing.expectEqualStrings("Quarry", s.titleAt(.{ 0, -1 }).?.constSlice());
+    try std.testing.expect(!s.canEnclose(floor, &.{ .{ -3, -1 }, .{ 3, -1 }, .{ 0, 3 } }));
+}
+
 test "shared borders divide the entire floor and can end on an earlier border" {
-    const floor = world.Floor.of(20, 20);
-    var s = Set{ .base = world.boundedName("Coast") };
+    const floor = terrain_grid.Floor.of(20, 20);
+    var s = Set{ .base = map_names.boundedName("Coast") };
     defer s.deinit();
     const first = try Path.fromSlice(&.{ .{ -10, 0 }, .{ 0, -2 }, .{ 10, 0 } });
-    try s.add(floor, world.boundedName("Quarry"), first, .second);
+    try s.add(floor, map_names.boundedName("Quarry"), first, .second);
     try s.rebuild(floor);
     try std.testing.expectEqualStrings("Quarry", s.titleAt(.{ 1, -4 }).?.constSlice());
     try std.testing.expectEqualStrings("Coast", s.titleAt(.{ 1, 4 }).?.constSlice());
     const junction = try Path.fromSlice(&.{ .{ 0, -2 }, .{ 0, -10 } });
-    try s.add(floor, world.boundedName("Mine"), junction, .first);
+    try s.add(floor, map_names.boundedName("Mine"), junction, .first);
     try s.rebuild(floor);
     var total: f64 = 0;
     for (s.faces.items) |*face| total += face.outline.area();
@@ -562,20 +700,20 @@ test "shared borders divide the entire floor and can end on an earlier border" {
 }
 
 fn junctionMap() !Set {
-    const floor = world.Floor.of(20, 20);
-    var s = Set{ .base = world.boundedName("Coast") };
+    const floor = terrain_grid.Floor.of(20, 20);
+    var s = Set{ .base = map_names.boundedName("Coast") };
     errdefer s.deinit();
-    try s.add(floor, world.boundedName("Quarry"), try Path.fromSlice(&.{ .{ -10, 0 }, .{ 0, 0 }, .{ 10, 0 } }), .second);
+    try s.add(floor, map_names.boundedName("Quarry"), try Path.fromSlice(&.{ .{ -10, 0 }, .{ 0, 0 }, .{ 10, 0 } }), .second);
     try s.rebuild(floor);
-    try s.add(floor, world.boundedName("Mine"), try Path.fromSlice(&.{ .{ 5, 0 }, .{ 5, -10 } }), .first);
+    try s.add(floor, map_names.boundedName("Mine"), try Path.fromSlice(&.{ .{ 5, 0 }, .{ 5, -10 } }), .first);
     try s.rebuild(floor);
-    try s.add(floor, world.boundedName("Shaft"), try Path.fromSlice(&.{ .{ 5, -5 }, .{ 10, -5 } }), .second);
+    try s.add(floor, map_names.boundedName("Shaft"), try Path.fromSlice(&.{ .{ 5, -5 }, .{ 10, -5 } }), .second);
     try s.rebuild(floor);
     return s;
 }
 
 test "moving a border point carries the junctions on its edges and keeps every area whole" {
-    const floor = world.Floor.of(20, 20);
+    const floor = terrain_grid.Floor.of(20, 20);
     var s = try junctionMap();
     defer s.deinit();
     var moved = try s.reshape(floor, 0, .{ .move = .{ .index = 1, .to = .{ 0, 4 } } });
@@ -593,7 +731,7 @@ test "moving a border point carries the junctions on its edges and keeps every a
 }
 
 test "adding and removing points keeps junctions on the border" {
-    const floor = world.Floor.of(20, 20);
+    const floor = terrain_grid.Floor.of(20, 20);
     var s = try junctionMap();
     defer s.deinit();
     var added = try s.reshape(floor, 0, .{ .insert = .{ .index = 2, .at = .{ 4, 0 } } });
@@ -609,7 +747,7 @@ test "adding and removing points keeps junctions on the border" {
 }
 
 test "a border end slides along its boundary and a crossing is refused" {
-    const floor = world.Floor.of(20, 20);
+    const floor = terrain_grid.Floor.of(20, 20);
     var s = try junctionMap();
     defer s.deinit();
     var slid = try s.reshape(floor, 0, .{ .move = .{ .index = 0, .to = .{ -12, 6 } } });
@@ -622,7 +760,7 @@ test "a border end slides along its boundary and a crossing is refused" {
 }
 
 test "a grip prefers a point over the line it sits on" {
-    const floor = world.Floor.of(20, 20);
+    const floor = terrain_grid.Floor.of(20, 20);
     var s = try junctionMap();
     defer s.deinit();
     try std.testing.expectEqual(Grip{ .cut = 0, .index = 1, .part = .point, .at = .{ 0, 0 } }, s.grip(floor, .{ 0.4, 0.1 }, 0.5).?);
@@ -632,7 +770,8 @@ test "a grip prefers a point over the line it sits on" {
 }
 
 test "an interior junction stays fixed when a resized floor is saved and reopened" {
-    var map = try world.parse(
+    const map_format = @import("map_format.zig");
+    var map = try map_format.parse(
         \\version: 8
         \\floor: 20 20
         \\area_title: Coast
@@ -642,9 +781,9 @@ test "an interior junction stays fixed when a resized floor is saved and reopene
     defer map.deinit();
     map.floor_w = 10;
     try map.areas.rebuild(map.floor());
-    const text = try map.text();
-    defer world.gpa.free(text);
-    var saved = try world.parse(text);
+    const text = try map_format.encode(&map);
+    defer std.heap.page_allocator.free(text);
+    var saved = try map_format.parse(text);
     defer saved.deinit();
     saved.floor_w = 20;
     try saved.areas.rebuild(saved.floor());

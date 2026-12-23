@@ -1,4 +1,8 @@
+const World = @import("world.zig").World;
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const play_camera = @import("play_camera.zig");
@@ -288,7 +292,7 @@ pub const IronGate = struct {
 };
 
 test "fog door shows a moving veil on its own sight blocker and fades its shadows" {
-    var map = @import("world.zig").World{ .start = .{ .x = -0.6, .z = 1.6 } };
+    var map = World{ .start = .{ .x = -0.6, .z = 1.6 } };
     defer map.deinit();
     _ = try map.add(.{ .kind = .fog_door, .x = 0, .z = 0, .yaw = -20, .shape = @import("jitter.zig").defaultShape(.fog_door) });
     const area = try arena.Arena.loaded(&map);
@@ -337,7 +341,7 @@ test "fog door shows a moving veil on its own sight blocker and fades its shadow
 }
 
 test "fog door carries both fitted materials through sealing and reopening" {
-    var door = @import("world.zig").Placement{ .kind = .fog_door, .x = 0, .z = 0, .shape = @import("jitter.zig").defaultShape(.fog_door) };
+    var door = placement.Placement{ .kind = .fog_door, .x = 0, .z = 0, .shape = @import("jitter.zig").defaultShape(.fog_door) };
     door.tailoring.at(.fog_mist).set.insert(.green);
     door.tailoring.at(.fog_sealed).set.insert(.blue);
     var cuts = wardrobe.Cuts{};
@@ -380,7 +384,7 @@ test "fog door mist fades out toward both sides and the top" {
 }
 
 test "the crystal close-up hides fog doors and the bosses they guard, but not other bosses" {
-    var map = @import("world.zig").World{ .start = .{ .x = 0, .z = 2 } };
+    var map = World{ .start = .{ .x = 0, .z = 2 } };
     defer map.deinit();
     _ = try map.add(.{ .kind = .crystal, .x = 1.5, .z = 2 });
     _ = try map.add(.{ .kind = .fog_door, .x = 0, .z = -3, .boss = 1, .shape = @import("jitter.zig").defaultShape(.fog_door) });
@@ -639,7 +643,7 @@ pub const Actors = struct {
             .great_twinned_toad => |*pose| {
                 if (pose.action) |*action| {
                     if (action.idle > 0) {
-                        action.sleep = action.idle * @import("world.zig").SpawnTime.night.weight(@import("vision.zig").hourOf(phase));
+                        action.sleep = action.idle * placement.SpawnTime.night.weight(@import("vision.zig").hourOf(phase));
                         action.squat -= action.sleep * 0.18;
                     }
                 } else pose.recipe = looks.generators.with(pose.build.style).great_twinned_toad;
@@ -899,7 +903,7 @@ pub const Figures = struct {
 };
 
 test "a golem eye glows beyond the lantern when the observer can see its face" {
-    var map = @import("world.zig").World{};
+    var map = World{};
     defer map.deinit();
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
@@ -930,8 +934,7 @@ test "a golem eye glows beyond the lantern when the observer can see its face" {
 }
 
 test "chest vertices fade their shadow with sight and keep their surface color" {
-    const map_file = @import("world.zig");
-    var map = try map_file.parse("version: 6\nfloor: 32 32\nstart: 0 2\nat: chest 0 0\n");
+    var map = try map_format.parse("version: 6\nfloor: 32 32\nstart: 0 2\nat: chest 0 0\n");
     defer map.deinit();
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
@@ -976,8 +979,7 @@ test "chest vertices fade their shadow with sight and keep their surface color" 
 }
 
 test "a cave door and its vines stay whole out of sight and take their fog from the cliff around them" {
-    const map_file = @import("world.zig");
-    var map = try map_file.loadBundled(map_file.cave_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.cave_fixture);
     defer map.deinit();
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
@@ -1034,8 +1036,7 @@ test "a cave door and its vines stay whole out of sight and take their fog from 
 }
 
 test "a felled bridge keeps its terrain coverage beyond the lantern" {
-    const map_file = @import("world.zig");
-    var map = try map_file.loadBundled(map_file.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();

@@ -1,4 +1,6 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const game_foes = @import("game_foes.zig");
@@ -38,8 +40,7 @@ const v = V.init;
 const zero = game.zero;
 
 test "a bridge touchdown raises dust on its far bank and sends one jolt" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -73,7 +74,7 @@ test "a bridge touchdown raises dust on its far bank and sends one jolt" {
 }
 
 test "fog doors block sight and combat both ways, seal on entry and clear only for their boss" {
-    var map = try world_file.parse(
+    var map = try map_format.parse(
         \\version: 8
         \\start: -0.85 0 90
         \\at: fog_door 0 0 90 w=1.7 top=2.4 boss=8
@@ -131,7 +132,7 @@ test "fog doors block sight and combat both ways, seal on entry and clear only f
 }
 
 test "a burning puddle keeps aging without hurting the hero during a fog crossing" {
-    var map = try world_file.parse(game_fixture.fog_door);
+    var map = try map_format.parse(game_fixture.fog_door);
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -148,7 +149,7 @@ test "a burning puddle keeps aging without hurting the hero during a fog crossin
 }
 
 test "fog protection lets gas and ailments age without hurting the hero" {
-    var map = try world_file.parse(game_fixture.fog_door);
+    var map = try map_format.parse(game_fixture.fog_door);
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -176,7 +177,7 @@ test "fog protection lets gas and ailments age without hurting the hero" {
 }
 
 test "fog doors without a boss allow either approach but never walk through another obstacle" {
-    var map = try world_file.parse(game_fixture.fog_door);
+    var map = try map_format.parse(game_fixture.fog_door);
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -195,7 +196,7 @@ test "fog doors without a boss allow either approach but never walk through anot
 }
 
 test "a fog door is only its veil, sized by its width and height" {
-    var map = try world_file.parse("version: 8\nat: fog_door 0 0 w=0.8 top=1.5\nat: fog_door 0 10 w=3 top=4\n");
+    var map = try map_format.parse("version: 8\nat: fog_door 0 0 w=0.8 top=1.5\nat: fog_door 0 10 w=3 top=4\n");
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -211,7 +212,7 @@ test "a fog door is only its veil, sized by its width and height" {
 }
 
 test "timed unit placements wait for their window and for the hero to leave" {
-    var map = try world_file.parse(
+    var map = try map_format.parse(
         \\version: 7
         \\at: pib 3 0 spawnTime=night
         \\at: slime 4 2

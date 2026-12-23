@@ -1,6 +1,9 @@
 const std = @import("std");
+const area_map = @import("areas.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
-const world = @import("world.zig");
 const arena = @import("arena.zig");
 const editor = @import("editor.zig");
 const editor_tool = @import("editor_tool.zig");
@@ -9,10 +12,10 @@ const jitter = @import("jitter.zig");
 const editor_view = @import("editor_view.zig");
 const editor_history = @import("editor_history.zig");
 
-const Placement = world.Placement;
+const Placement = map_placement.Placement;
 const V = rl.Vector3;
 const v = V.init;
-const gpa = world.gpa;
+const gpa = std.heap.page_allocator;
 const View = editor_view.View;
 
 // Draws the floor's outline a hair inside its edge, where the ground still has a height.
@@ -225,10 +228,10 @@ fn rectCorners(x0: f32, z0: f32, x1: f32, z1: f32) [4][2]f32 {
     return .{ .{ x0, z0 }, .{ x1, z0 }, .{ x1, z1 }, .{ x0, z1 } };
 }
 
-fn eachBorder(areas: *const world.area_map.Set, floor: world.Floor, out: anytype) @typeInfo(@TypeOf(@TypeOf(out).path)).@"fn".return_type.? {
-    for (0..areas.cuts.items.len) |i| {
+fn eachBorder(areas: *const area_map.Set, floor: terrain_grid.Floor, out: anytype) @typeInfo(@TypeOf(@TypeOf(out).path)).@"fn".return_type.? {
+    for (areas.cuts.items, 0..) |*cut, i| {
         const path = areas.borderPath(i, floor);
-        try out.path(path.constSlice());
+        try out.path(path.constSlice(), cut.side == .inside);
     }
 }
 
@@ -254,9 +257,10 @@ fn GroundLine(comptime Output: type) type {
             try o.out.side(from, last);
         }
 
-        fn path(o: Line, points: []const [2]f32) @typeInfo(@TypeOf(Output.side)).@"fn".return_type.? {
+        fn path(o: Line, points: []const [2]f32, closed: bool) @typeInfo(@TypeOf(Output.side)).@"fn".return_type.? {
             if (points.len < 2) return;
             for (points[0 .. points.len - 1], points[1..]) |a, b| try o.side(a, b);
+            if (closed) try o.side(points[points.len - 1], points[0]);
         }
     };
 }
@@ -268,7 +272,7 @@ const DraftOutline = struct {
     cursor: ?Cursor = null,
     snap: ?[2]f32 = null,
 
-    const DraftKey = struct { ground: u64, stale: bool, areas_revision: u64, draft: u64, side: ?world.area_map.Side };
+    const DraftKey = struct { ground: u64, stale: bool, areas_revision: u64, draft: u64, side: ?area_map.Side };
     const Cursor = struct { point: [2]f32, distance: f32 };
 
     pub fn track(draft: *DraftOutline, e: *const editor.Editor, tool: *const editor_tool.Tool) !void {
@@ -293,7 +297,7 @@ const DraftOutline = struct {
                 const split = &tool.border.choose.split;
                 const face = if (active == .first) &split.first else &split.second;
                 try eachSide(face.points(), Unplaced{}, line);
-            } else try line.path(points);
+            } else try line.path(points, false);
             if (tool.border == .shape) try eachBorder(tool.shownAreas(e), e.map.floor(), line);
             draft.fixed_end = draft.segments.items.len;
             draft.key = next;
@@ -309,8 +313,9 @@ const DraftOutline = struct {
             draft.snap = null;
         }
         if (cursor) |active| {
-            draft.snap = editor_tool.Tool.borderSnap(e, active.point);
+            if (tool.border != .triangle) draft.snap = editor_tool.Tool.borderSnap(e, active.point);
             if (points.len != 0) try line.side(points[points.len - 1], draft.snap orelse active.point);
+            if (tool.border == .triangle and points.len == 2) try line.side(active.point, points[0]);
         }
         draft.cursor = cursor;
     }
@@ -337,17 +342,17 @@ const DraftOutline = struct {
         const points = tool.location_path.constSlice();
         if (points.len != 0) {
             const line = GroundLine(Drawn){ .e = e, .out = .{ .color = ui.chosen } };
-            try line.path(points);
-            try handles.path(points);
+            try line.path(points, false);
+            try handles.path(points, false);
             if (tool.cursor) |cursor| {
-                var at = world.area_map.Point{ cursor.x, cursor.z };
+                var at = area_map.Point{ cursor.x, cursor.z };
                 e.map.floor().clamp(&at[0], &at[1]);
                 if (tool.closesLocation(e, at)) at = points[0];
                 try line.side(points[points.len - 1], at);
                 drawHandle(e, at, radius * grip_half, ui.chosen);
             }
         } else if (editor_tool.Tool.editableLocation(e)) |outline| {
-            try handles.path(outline.points());
+            try handles.path(outline.points(), true);
             if (tool.location_drag) |d| {
                 drawHandle(e, outline.points()[d.grip.index], radius * grip_half, if (d.blocked) ui.refused else ui.chosen);
             } else if (tool.location_grip) |grip| drawHandle(e, grip.at, radius * grip_half, ui.chosen);
@@ -363,17 +368,35 @@ const DraftOutline = struct {
         half: f32,
         color: rl.Color,
 
-        fn path(h: Handles, points: []const world.area_map.Point) error{}!void {
+        fn path(h: Handles, points: []const area_map.Point, _: bool) error{}!void {
             for (points) |at| drawHandle(h.e, at, h.half, h.color);
         }
     };
 
-    fn drawHandle(e: *const editor.Editor, at: world.area_map.Point, half: f32, color: rl.Color) void {
+    fn drawHandle(e: *const editor.Editor, at: area_map.Point, half: f32, color: rl.Color) void {
         const center = e.overlayPoint(at[0], at[1]);
         rl.drawPlane(center, .init(2.6 * half, 2.6 * half), ui.handle_edge);
         rl.drawPlane(center, .init(2 * half, 2 * half), color);
     }
 };
+
+test "a triangle shows all three sides while aiming and after naming" {
+    var e = editor.Editor.init(null);
+    defer e.deinit();
+    e.arm(.area_border);
+    _ = e.groundNow();
+    const path = try area_map.Path.fromSlice(&.{ .{ -3, -2 }, .{ 3, -2 }, .{ 0, 4 } });
+    var tool = editor_tool.Tool{ .cursor = v(0, 0, 4), .border = .{ .triangle = try area_map.Path.fromSlice(path.constSlice()[0..2]) } };
+    defer tool.deinit();
+    var o = Outlines{};
+    defer o.deinit();
+    try o.draft.track(&e, &tool);
+    try std.testing.expectEqual(@as(usize, 3), o.draft.segments.items.len);
+    try e.editArea(.{ .add = .{ .path = path, .side = .inside } }, map_names.boundedName("Grove"));
+    try o.track(&e, null, &.{});
+    try std.testing.expectEqual(@as(usize, 3), o.selection_end - o.area_from);
+    try std.testing.expectEqual(o.segments.items[o.area_from].a, o.segments.items[o.selection_end - 1].b);
+}
 
 test "a stationary area snap follows a border through undo and redo" {
     var e = editor.Editor.init(null);
@@ -387,8 +410,8 @@ test "a stationary area snap follows a border through undo and redo" {
     try std.testing.expect(draft.snap == null);
 
     const wall = e.map.halfX();
-    const path = try world.area_map.Path.fromSlice(&.{ .{ -wall, 0 }, .{ wall, 0 } });
-    try e.editArea(.{ .add = .{ .path = path, .side = .second } }, world.boundedName("Quarry"));
+    const path = try area_map.Path.fromSlice(&.{ .{ -wall, 0 }, .{ wall, 0 } });
+    try e.editArea(.{ .add = .{ .path = path, .side = .second } }, map_names.boundedName("Quarry"));
     try draft.track(&e, &tool);
     try std.testing.expectEqual([2]f32{ 0, 0 }, draft.snap.?);
 
@@ -431,7 +454,7 @@ pub fn drawOverlays(view: *const View, e: *const editor.Editor, tool: *const edi
     }
 }
 
-pub const Rim = std.BoundedArray(V, 1 + 4 * arena.terrain.halfCellSteps(world.max_floor, 0));
+pub const Rim = std.BoundedArray(V, 1 + 4 * arena.terrain.halfCellSteps(terrain_grid.max_floor, 0));
 
 pub fn buildRim(points: *Rim, e: *const editor.Editor) void {
     points.len = 0;
@@ -459,10 +482,10 @@ const RimPoints = struct {
 };
 
 test "a large sculpted floor draws four rim segments until an edge changes height" {
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
-    e.map.floor_w = world.max_floor;
-    e.map.floor_d = world.max_floor;
+    e.map.floor_w = terrain_grid.max_floor;
+    e.map.floor_d = terrain_grid.max_floor;
     arena.terrain.paint(&e.map, -1, 1, -1, 1, 1);
     var rim = Rim{};
     _ = e.groundNow();
@@ -498,7 +521,7 @@ test "terrain outlines follow the grid edge and the hole inside a selection" {
 }
 
 test "outlines rebuild for placement changes but not for the hero start marker" {
-    var e = editor.Editor{};
+    var e = editor.Editor.init(null);
     defer e.deinit();
     const a = try e.place(.{ .kind = .arch, .x = 0, .z = 0, .shape = jitter.defaultShape(.arch) });
     const b = try e.place(.{ .kind = .tree, .x = 6, .z = 0 });
@@ -582,7 +605,7 @@ test "an unselected iron gate shows its approach arrow and reversing the opening
 test "a rolling boulder arrow points to its impact inside the playable floor" {
     var e = editor.Editor.init(null);
     defer e.deinit();
-    const location = world.boundedName("fall");
+    const location = map_names.boundedName("fall");
     _ = try e.place(.{ .kind = .location, .x = 2, .z = 3, .location_name = location });
     const id = try e.place(.{ .kind = .boulder, .x = 2, .z = 3, .location_name = location, .roll_to = .{ 48, 3 } });
     _ = e.groundNow();

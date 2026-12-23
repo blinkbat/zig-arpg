@@ -1,17 +1,20 @@
 const std = @import("std");
-const scripting = @import("script.zig");
-const world = @import("world.zig");
+const area_map = @import("areas.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const scripting = @import("map_script.zig");
+const map_settings = @import("map_settings.zig");
 const arena = @import("arena.zig");
 const wardrobe = @import("wardrobe.zig");
 
 const terrain = arena.terrain;
-const Placement = world.Placement;
-const gpa = world.gpa;
+const Placement = map_placement.Placement;
+const gpa = std.heap.page_allocator;
 
 pub const Record = struct { id: u32, placement: ?Placement };
-pub const Header = struct { floor_w: f32, floor_d: f32, start: world.Start, skybox: world.Skybox };
+pub const Header = struct { floor_w: f32, floor_d: f32, start: map_settings.Start, skybox: map_settings.Skybox };
 pub const PlacementRevision = struct { placements: u64, ground: u64 };
-pub const SceneRevision = struct { geometry: PlacementRevision, actors: u64, start: world.Start };
+pub const SceneRevision = struct { geometry: PlacementRevision, actors: u64, start: map_settings.Start };
 pub const LookChange = struct { before: wardrobe.Looks, after: wardrobe.Looks };
 pub const CellEdit = struct { index: terrain.CellId, layer: terrain.Grid.Layer, before: i8, after: i8 };
 
@@ -39,11 +42,11 @@ pub const Entry = struct {
     after: []Record = &.{},
     header_before: ?Header = null,
     header_after: ?Header = null,
-    title: ?struct { before: world.Name, after: world.Name } = null,
+    title: ?struct { before: map_names.Name, after: map_names.Name } = null,
     looks: ?LookChange = null,
     terrain: ?[]CellEdit = null,
     script: ?scripting.Script = null,
-    areas: ?world.area_map.Set = null,
+    areas: ?area_map.Set = null,
     before_revision: u64 = 0,
     after_revision: u64 = 0,
 

@@ -1,13 +1,16 @@
 const std = @import("std");
-const world = @import("world.zig");
+const map_format = @import("map_format.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const world_store = @import("world_store.zig");
 const looks_store = @import("looks_store.zig");
-const Placement = world.Placement;
-const gpa = world.gpa;
+const Placement = map_placement.Placement;
+const gpa = std.heap.page_allocator;
 
 const file_name = "favorites.json";
 const max_bytes = 4 * 1024 * 1024;
 
-pub const Favorite = struct { name: world.Name, placement: Placement };
+pub const Favorite = struct { name: map_names.Name, placement: Placement };
 
 const Saved = struct {
     version: u32,
@@ -24,7 +27,7 @@ pub const Library = struct {
 
     pub fn open(root: ?std.fs.Dir) Library {
         var library = Library{ .home = .{ .disk = root } };
-        library.read(root) catch |err| if (world.unreadableOnDisk(file_name, err)) {
+        library.read(root) catch |err| if (world_store.unreadableOnDisk(file_name, err)) {
             library.deinit();
             library = .{ .home = .unreadable };
         };
@@ -61,12 +64,12 @@ pub const Library = struct {
         try l.save();
     }
 
-    fn freeName(l: *const Library, name: []const u8, own: ?usize) !world.Name {
+    fn freeName(l: *const Library, name: []const u8, own: ?usize) !map_names.Name {
         if (!@import("calc.zig").validText(name)) return error.InvalidCharacter;
-        const title = world.titleName(name);
+        const title = map_names.titleName(name);
         if (title.len == 0) return error.UnnamedFavorite;
         for (l.items(), 0..) |*other, i| {
-            if (i != own and world.sameLabel(other.name.constSlice(), title.constSlice())) return error.FavoriteNameInUse;
+            if (i != own and map_names.sameLabel(other.name.constSlice(), title.constSlice())) return error.FavoriteNameInUse;
         }
         return title;
     }
@@ -82,24 +85,24 @@ pub const Library = struct {
         const records = try scratch.allocator().alloc(Saved.Record, l.list.items.len);
         for (l.list.items, records) |*favorite, *saved| saved.* = .{
             .name = favorite.name.constSlice(),
-            .record = try world.placementText(scratch.allocator(), favorite.placement),
+            .record = try map_format.placementText(scratch.allocator(), favorite.placement),
         };
-        var dir = try world.storeDir(root, looks_store.asset_dir, true);
+        var dir = try world_store.storeDir(root, looks_store.asset_dir, true);
         defer dir.close();
-        try world.writeJsonAtomic(dir, file_name, Saved{ .version = world.version, .favorites = records }, max_bytes, .replace);
+        try world_store.writeJsonAtomic(dir, file_name, Saved{ .version = map_format.version, .favorites = records }, max_bytes, .replace);
     }
 
     fn read(l: *Library, root: ?std.fs.Dir) !void {
-        var dir = try world.storeDir(root, looks_store.asset_dir, false);
+        var dir = try world_store.storeDir(root, looks_store.asset_dir, false);
         defer dir.close();
         const data = try dir.readFileAlloc(gpa, file_name, max_bytes);
         defer gpa.free(data);
         const parsed = try std.json.parseFromSlice(Saved, gpa, data, .{});
         defer parsed.deinit();
-        try world.checkVersion(parsed.value.version);
+        try map_format.checkVersion(parsed.value.version);
         for (parsed.value.favorites) |saved| {
             const name = try l.freeName(saved.name, null);
-            const placement = try world.parsePlacementText(saved.record, parsed.value.version);
+            const placement = try map_format.parsePlacementText(saved.record, parsed.value.version);
             try l.list.append(gpa, .{ .name = name, .placement = try placement.detached() });
         }
     }
@@ -113,22 +116,22 @@ test "favorites keep an object's look and shape across a reload and drop its tie
     var tree = Placement{ .id = 7, .kind = .tree, .x = 4, .z = -3, .yaw = 37.5, .lean = 2.25, .lean_dir = 140, .scale = 1.1, .seed = 88213, .style = .{ .tree = .{ .crown = .weeping } } };
     tree.tailoring.at(.leaves).set.insert(.red);
     tree.tailoring.at(.leaves).values.red = 120;
-    const door = Placement{ .kind = .cave, .x = 1, .z = 2, .seed = 5, .door_name = world.boundedName("Entry"), .destination = world.boundedName("other"), .target_door = world.boundedName("Exit") };
-    const boulder = Placement{ .kind = .boulder, .x = 1, .z = 2, .location_name = world.boundedName("Pit"), .roll_to = .{ 3, 4 } };
+    const door = Placement{ .kind = .cave, .x = 1, .z = 2, .seed = 5, .door_name = map_names.boundedName("Entry"), .destination = map_names.boundedName("other"), .target_door = map_names.boundedName("Exit") };
+    const boulder = Placement{ .kind = .boulder, .x = 1, .z = 2, .location_name = map_names.boundedName("Pit"), .roll_to = .{ 3, 4 } };
     {
         var library = Library.open(tmp.dir);
         defer library.deinit();
         try library.add("  Weeping é  ", tree);
         try library.add("Door", door);
         try library.add("Boulder", boulder);
-        try library.add("Crystal", .{ .kind = .crystal, .x = 1, .z = 2, .crystal_name = world.boundedName("High Tide") });
+        try library.add("Crystal", .{ .kind = .crystal, .x = 1, .z = 2, .crystal_name = map_names.boundedName("High Tide") });
     }
     var reopened = Library.open(tmp.dir);
     defer reopened.deinit();
     try testing.expectEqual(@as(usize, 4), reopened.items().len);
     try testing.expectEqualStrings("Weeping é", reopened.items()[0].name.constSlice());
     var want = tree;
-    want.id = world.unplaced_id;
+    want.id = map_placement.unplaced_id;
     want.x = 0;
     want.z = 0;
     try testing.expectEqual(want, reopened.items()[0].placement);

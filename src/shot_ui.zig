@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const wardrobe = @import("wardrobe.zig");
 const arena = @import("arena.zig");
@@ -101,14 +104,14 @@ pub fn saveDialogue(comptime name: []const u8, renderer: *lighting.Renderer, vie
 }
 
 pub fn captureDialogue(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.dialogue_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.dialogue_fixture);
     defer map.deinit();
     var staged = try sceneOn(renderer, &map, area, false);
     staged.deinit();
     defer reloadFixture(renderer, area);
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.dialogue_fixture, renderer, looks, area, false);
+    try session.enter(&map, map_bundle.dialogue_fixture, renderer, looks, area, false);
     session.editor.resetGameView(render_target.windowAspect());
     session.script.show(&session.editor);
     try session.shootFixture(renderer, viewer, font, area, "script-dialogue.png");
@@ -258,11 +261,11 @@ pub fn captureWarp(font: rl.Font) !void {
     const folder = ".zig-cache/warp-shot-store";
     var root = try std.fs.cwd().makeOpenPath(folder, .{});
     defer root.close();
-    const name = world.startingName() orelse return error.NoStartingMap;
-    var map = try world.loadBundled(name);
+    const name = map_bundle.startingName() orelse return error.NoStartingMap;
+    var map = try map_bundle.loadBundled(name);
     defer map.deinit();
-    const ground = try world.gpa.create(arena.terrain.Ground);
-    defer world.gpa.destroy(ground);
+    const ground = try std.heap.page_allocator.create(arena.terrain.Ground);
+    defer std.heap.page_allocator.destroy(ground);
     ground.buildEditorSurface(&map);
     inline for (.{ false, true }, .{ "warp-map.png", "warp-map-pad.png" }) |pad, shot_name| {
         var w = try warp_view.Warp.open(name, name, &map, ground, .{ map.start.x, map.start.z }, .{ .root = root }, pad);
@@ -277,7 +280,7 @@ pub fn captureWarp(font: rl.Font) !void {
 }
 
 pub fn captureCoordinates(renderer: *lighting.Renderer, font: rl.Font, play: menu.State, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.fixture_map);
+    var map = try map_bundle.loadBundled(map_bundle.fixture_map);
     defer map.deinit();
     const index = editor.firstOfKind(map.placements.items, .tree) orelse return error.FixtureMissingTree;
     const tree = map.placements.items[index];
@@ -299,7 +302,7 @@ pub fn captureCoordinates(renderer: *lighting.Renderer, font: rl.Font, play: men
     if (rl.math.vector3Distance(hit, spot) > 0.03) return error.CoordinateMarkerMismatch;
     const crown = pick.placementBound(ground.seat(tree)).center;
     const pointer = play.filter.projectWorld(crown, camera, size);
-    const selected = @import("debug_view.zig").draw(font, .play, world.fixture_map, map.placements.items, g.pos, camera, &play.filter, ground, pointer, 1);
+    const selected = @import("debug_view.zig").draw(font, .play, map_bundle.fixture_map, map.placements.items, g.pos, camera, &play.filter, ground, pointer, 1);
     if (selected != index) return error.WrongTreeLabel;
     try capture_image.saveScreen("debug-coordinates.png");
 }
@@ -326,7 +329,7 @@ pub fn captureMenuMotion(renderer: *lighting.Renderer, font: rl.Font, looks: Loo
 }
 
 pub fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     const arch = try session.openFixture(renderer, looks, .arch, area);
     const e = &session.editor;
@@ -348,16 +351,16 @@ pub fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
 
     e.select(arch.id, false);
     var cells = std.ArrayListUnmanaged(arena.terrain.CellId){};
-    defer cells.deinit(world.gpa);
+    defer cells.deinit(std.heap.page_allocator);
     var box = arena.terrain.Window.around(arch.x, arch.z, 3, 2).cells();
-    while (box.next()) |c| try cells.append(world.gpa, @intCast(c));
+    while (box.next()) |c| try cells.append(std.heap.page_allocator, @intCast(c));
     try e.selectCells(cells.items);
     try session.shootFixture(renderer, viewer, font, area, "editor-terrain-selection.png");
 
     e.deselect();
     session.panel.favorites = true;
     try session.shootFixture(renderer, viewer, font, area, "editor-favorites-empty.png");
-    var willow = world.Placement{ .kind = .tree, .x = 0, .z = 0, .yaw = 40, .scale = 1.1, .seed = 71, .style = .{ .tree = .{ .crown = .weeping } } };
+    var willow = placement.Placement{ .kind = .tree, .x = 0, .z = 0, .yaw = 40, .scale = 1.1, .seed = 71, .style = .{ .tree = .{ .crown = .weeping } } };
     willow.tailoring.at(.leaves).set.insert(.red);
     willow.tailoring.at(.leaves).values.red = 210;
     try e.favorites.add("Autumn willow", willow);
@@ -369,7 +372,7 @@ pub fn captureMapEditor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     e.arm(.{ .favorite = 0 });
     e.rollGhost(arch.x + 3, arch.z + 2);
     try session.shootFixture(renderer, viewer, font, area, "editor-favorites.png");
-    session.panel.prompt = .{ .favorite_name = .{ .target = .{ .add = arch.id }, .name = world.boundedName("Autumn Willow"), .failure = error.FavoriteNameInUse } };
+    session.panel.prompt = .{ .favorite_name = .{ .target = .{ .add = arch.id }, .name = map_names.boundedName("Autumn Willow"), .failure = error.FavoriteNameInUse } };
     try session.shootFixture(renderer, viewer, font, area, "editor-favorite-name.png");
     session.panel.prompt = .{ .favorite_menu = .{ .screen = .init(150, 330), .index = 2 } };
     try session.shootFixture(renderer, viewer, font, area, "editor-favorite-menu.png");
@@ -533,9 +536,8 @@ pub fn capturePlayerDeath(renderer: *lighting.Renderer, font: rl.Font, looks: Lo
     var sheet = capture_image.Sheet.init(presets.len * frames, frames, 480, 270);
     defer sheet.deinit();
     for (presets, 0..) |preset, row| {
-        var play = playing(looks);
+        var play = shot_scene.unmetered(looks);
         play.filter.selectPreset(preset);
-        play.debug_options.remove(.performance);
         var g = sim.Game.fresh(area);
         defer g.deinit();
         g.clearFoes();

@@ -1,4 +1,9 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const calc = @import("calc.zig");
 const sim = @import("game.zig");
 const vision = @import("vision.zig");
@@ -31,7 +36,7 @@ pub const first_cave_in = struct {
     pub const approach = "sword_approach";
     pub const boulders = "cave_in";
 
-    pub fn lookout(entry: world.Placement) sim.V {
+    pub fn lookout(entry: map_placement.Placement) sim.V {
         return sim.v(entry.x + 1.8, 0, entry.z + entry.shape.d * 0.5 - 0.25);
     }
 };
@@ -42,7 +47,7 @@ pub fn passTime(phase: f32, dt: f32, advance: bool) f32 {
 }
 
 test "a seated clock just before nightfall keeps night spawns pending" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 9
         \\at: pib 20 0 spawnTime=night
     );
@@ -206,7 +211,7 @@ pub fn startScript(g: *sim.Game, map: *const world.World, area: *arena.Arena) vo
 }
 
 pub fn initialCharacter(map_name: []const u8) sim.progression.Character {
-    return if (world.isTutorialMap(map_name)) .new_game else .{};
+    return if (map_bundle.isTutorialMap(map_name)) .new_game else .{};
 }
 
 pub fn restoreStartingCharacter(g: *sim.Game, character: sim.progression.Character) void {
@@ -250,9 +255,9 @@ pub fn lightPhase(phase: f32, area: *const arena.Arena) f32 {
 }
 
 test "a new game wakes by the wreck and reveals the coast on the first step" {
-    const name = world.startingName().?;
-    try std.testing.expectEqualStrings(world.intro_map, name);
-    var map = try world.loadBundled(name);
+    const name = map_bundle.startingName().?;
+    try std.testing.expectEqualStrings(map_bundle.intro_map, name);
+    var map = try map_bundle.loadBundled(name);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -323,7 +328,7 @@ test "a new game wakes by the wreck and reveals the coast on the first step" {
 }
 
 test "the driver shows area titles on a map without script triggers" {
-    var map = try world.parse(
+    var map = try map_format.parse(
         \\version: 8
         \\area_title: Coast
         \\area_border: {"title":"Quarry","path":[[-27,0],[27,0]],"side":"second"}
@@ -347,18 +352,18 @@ test "the driver shows area titles on a map without script triggers" {
     try std.testing.expectEqualStrings("Quarry", (g.script.title orelse return error.MissingAreaTitle).text.items());
     g.script.resetLocationTracking();
     try std.testing.expect(g.script.title == null);
-    g.script.title = .{ .text = try @import("script.zig").Label.fromSlice("A scripted title") };
+    g.script.title = .{ .text = try @import("map_script.zig").Label.fromSlice("A scripted title") };
     g.script.resetLocationTracking();
     try std.testing.expectEqualStrings("A scripted title", g.script.title.?.text.items());
 }
 
 test "a ladder across an area border shows the destination title after each crossing settles" {
-    var map = try world.loadBundled(world.startingName().?);
+    var map = try map_bundle.loadBundled(map_bundle.startingName().?);
     defer map.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
     try area.loadPlayableWithRecipes(&map, null, (@import("wardrobe.zig").Looks{}).generators);
-    const Ends = struct { foot: world.Name, top: world.Name };
+    const Ends = struct { foot: map_names.Name, top: map_names.Name };
     const ladder, const titles = for (area.groundMap().ladders.constSlice()) |l| {
         const foot = l.endpoint(.foot);
         const top = l.endpoint(.top);
@@ -366,7 +371,7 @@ test "a ladder across an area border shows the destination title after each cros
             .foot = map.areas.titleAt(.{ foot.x, foot.z }) orelse continue,
             .top = map.areas.titleAt(.{ top.x, top.z }) orelse continue,
         };
-        if (l.usable and !world.sameLabel(ends.foot.constSlice(), ends.top.constSlice())) break .{ l, ends };
+        if (l.usable and !map_names.sameLabel(ends.foot.constSlice(), ends.top.constSlice())) break .{ l, ends };
     } else return error.MissingBorderLadder;
 
     var g = sim.Game.fresh(area);
@@ -441,7 +446,7 @@ test "a cave stays dark while a night light extends sight only during its hours"
 }
 
 test "a slow frame's catch-up ticks share one pursuit search budget" {
-    var w = world.World{ .floor_w = world.max_floor, .floor_d = world.max_floor };
+    var w = world.World{ .floor_w = terrain_grid.max_floor, .floor_d = terrain_grid.max_floor };
     defer w.deinit();
     terrain.paint(&w, -2, 2, -40, 40, 1);
     const area = try game_fixture.loadedArena(&w);
@@ -460,10 +465,10 @@ test "a slow frame's catch-up ticks share one pursuit search budget" {
 }
 
 test "a catch-up frame detects a location crossed between its endpoints" {
-    const scripting = @import("script.zig");
+    const scripting = @import("map_script.zig");
     var map = world.World{ .start = .{ .x = -0.2 } };
     defer map.deinit();
-    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 0.25, .d = 1 }, .location_name = world.boundedName("gate") });
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 0.25, .d = 1 }, .location_name = map_names.boundedName("gate") });
     const flag = try map.script.addFlag();
     _ = try map.script.addTrigger();
     const rule = &map.script.triggers.items[0];
@@ -484,12 +489,12 @@ test "a catch-up frame detects a location crossed between its endpoints" {
 test "a Mimic grab blocks the location prompt and interaction until release" {
     var map = world.World{};
     defer map.deinit();
-    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 6, .d = 6 }, .location_name = world.boundedName("hall") });
+    _ = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 6, .d = 6 }, .location_name = map_names.boundedName("hall") });
     const flag = try map.script.addFlag();
     _ = try map.script.addTrigger();
     const rule = &map.script.triggers.items[0];
     rule.event = .interact;
-    rule.location = try @import("script.zig").LocationName.fromSlice("hall");
+    rule.location = try @import("map_script.zig").LocationName.fromSlice("hall");
     try rule.actions.values.append(.{ .kind = .set_flag, .target = flag });
 
     const area = try game_fixture.loadedArena(&map);
@@ -513,11 +518,11 @@ test "a Mimic grab blocks the location prompt and interaction until release" {
 }
 
 test "a held cave-in allows just enough movement to clear a blocked landing" {
-    const scripting = @import("script.zig");
+    const scripting = @import("map_script.zig");
     var map = world.World{};
     defer map.deinit();
     const location = try scripting.LocationName.fromSlice("collapse");
-    const name = world.boundedName(location.items());
+    const name = map_names.boundedName(location.items());
     const id = try map.add(.{ .kind = .location, .x = 0, .z = 0, .shape = .{ .w = 6, .d = 6 }, .location_name = name });
     _ = try map.add(.{ .kind = .boulder, .x = 0, .z = 0, .location_name = name });
     const flag = try map.script.addFlag();
@@ -570,14 +575,14 @@ test "a held cave-in lets a climber release a reserved ladder foot" {
     defer map.deinit();
     const ladder_z = game_fixture.cliff_ladder.z;
     _ = try game_fixture.ladderCliff(&map, false);
-    const name = world.boundedName("collapse");
+    const name = map_names.boundedName("collapse");
     const foot = -terrain.Ladder.foot_standoff;
     const id = try map.add(.{ .kind = .location, .x = foot, .z = ladder_z, .shape = .{ .w = 1, .d = 1 }, .location_name = name });
     _ = try map.add(.{ .kind = .boulder, .x = foot, .z = ladder_z, .scale = 0.5, .location_name = name });
     _ = try map.script.addTrigger();
     const collapse = &map.script.triggers.items[0];
     collapse.event = .boulders_landed;
-    collapse.location = try @import("script.zig").LocationName.fromSlice(name.constSlice());
+    collapse.location = try @import("map_script.zig").LocationName.fromSlice(name.constSlice());
     collapse.hold_for_boulders = true;
     const flag = try map.script.addFlag();
     collapse.actions.values.appendAssumeCapacity(.{ .kind = .set_flag, .target = flag });
@@ -601,7 +606,7 @@ test "a held cave-in lets a climber release a reserved ladder foot" {
 }
 
 test "the first cave seals the approach before the Wanderer reacts" {
-    var map = try world.loadBundled(world.first_cave);
+    var map = try map_bundle.loadBundled(map_bundle.first_cave);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -680,7 +685,7 @@ test "the first cave seals the approach before the Wanderer reacts" {
     }
     const line = map.script.line(g.script.shown).?;
     try std.testing.expectEqualStrings("...!", line.text.items());
-    try std.testing.expectEqual(@as(@import("script.zig").Portrait, .hero), line.portrait);
+    try std.testing.expectEqual(@as(@import("map_script.zig").Portrait, .hero), line.portrait);
     g.script.choose(&map.script, 0);
     d.advance(&g, sim.tick, .{ .move = sim.v(0, 0, -1) }, &map, area);
     try std.testing.expect(g.pos.z < observation.z);

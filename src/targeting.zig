@@ -129,7 +129,7 @@ pub const Lock = struct {
 };
 
 fn aloft(foe: *const Foe) bool {
-    return foe.tune().sac or foe.diving();
+    return foe.tune().gait == .float or foe.diving();
 }
 
 pub fn lockedFacing(pos: V, foe: *const Foe, tail: bool, fallback: V) V {
@@ -149,9 +149,7 @@ pub fn lockElevation(pos: V, foe: *const Foe, tail: bool) f32 {
 test "a flick without a candidate preserves a hidden lock until its deadline" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var map = @import("world.zig").World{};
-    defer map.deinit();
-    try area.load(&map);
+    try area.load(&.{});
     var foes: [foe_slots]Foe = @splat(@import("foe.zig").empty_slot);
     foes[0] = .spawn(.pib, V.init(0, 0, 4));
     const vision = @import("vision.zig").Vision{ .reach = 1 };

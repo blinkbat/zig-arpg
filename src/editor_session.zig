@@ -1,4 +1,9 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_format = @import("map_format.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
+const world_store = @import("world_store.zig");
 const rl = @import("raylib");
 const sim = @import("game.zig");
 const controls = @import("controls.zig");
@@ -30,7 +35,7 @@ const play_view = @import("play_view.zig");
 const cameraFor = play_view.cameraFor;
 
 test "fog door Look previews only the selected state and saves its two dyes independently" {
-    var s = Session{ .editor = editor.Editor.init(null) };
+    var s = Session.init(null);
     defer s.deinit();
     const e = &s.editor;
     const shape = @import("jitter.zig").defaultShape(.fog_door);
@@ -51,9 +56,9 @@ test "fog door Look previews only the selected state and saves its two dyes inde
     try std.testing.expect(!gates[0].fog.?.mist.locked);
     try std.testing.expect(try e.tailor(s.look.slot, s.draft.fog_sealed, .{ .slider = .{ .which = .red, .value = 77 } }));
     try e.endGesture();
-    const text = try world.placementText(std.testing.allocator, e.map.at(id).?);
+    const text = try map_format.placementText(std.testing.allocator, e.map.at(id).?);
     defer std.testing.allocator.free(text);
-    const loaded = try world.parsePlacementText(text, world.version);
+    const loaded = try map_format.parsePlacementText(text, map_format.version);
     const worn = loaded.tailoring.over(s.draft, .fog_door);
     try std.testing.expectEqual(@as(u8, 33), worn.fog_mist.red);
     try std.testing.expectEqual(@as(u8, 77), worn.fog_sealed.red);
@@ -70,29 +75,29 @@ test "saving only looks preserves the on-disk map, and discard restores the last
     defer tmp.cleanup();
     try tmp.dir.makePath(looks_store.asset_dir);
     var store = looks_store.Store{ .root = tmp.dir };
-    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    var session = Session.init(tmp.dir);
     defer session.deinit();
     var saved = Looks{};
-    session.editor.newMap(world.fixtureName("saved"), 28, 30);
+    session.editor.newMap(map_bundle.fixtureName("saved"), 28, 30);
     try std.testing.expect(try session.save(&store, &saved, .{}));
     var external = world.World{ .floor_w = 48 };
     defer external.deinit();
-    try session.editor.store.save(&external, world.fixtureName("saved"));
+    try session.editor.store.save(&external, map_bundle.fixtureName("saved"));
     session.draft.cape.green ^= 1;
     try std.testing.expect(try session.save(&store, &saved, .{}));
     try std.testing.expectEqual(session.draft, try store.load());
-    var disk = try session.editor.store.load(world.fixtureName("saved"));
+    var disk = try session.editor.store.load(map_bundle.fixtureName("saved"));
     defer disk.deinit();
     try std.testing.expectEqual(external.floor_w, disk.floor_w);
-    session.editor.newMap(world.fixtureName("unsaved"), 40, 40);
+    session.editor.newMap(map_bundle.fixtureName("unsaved"), 40, 40);
     try session.discard(saved);
-    try std.testing.expectEqualStrings(world.fixtureName("saved"), session.editor.name.constSlice());
+    try std.testing.expectEqualStrings(map_bundle.fixtureName("saved"), session.editor.name.constSlice());
     try std.testing.expectEqual(@as(f32, 28), session.editor.map.floor_w);
     var backdrop = world.World{ .floor_w = 48 };
     defer backdrop.deinit();
-    try session.refreshSaved(&backdrop, world.fixtureName("other"));
+    try session.refreshSaved(&backdrop, map_bundle.fixtureName("other"));
     try std.testing.expectEqual(@as(f32, 48), backdrop.floor_w);
-    try session.refreshSaved(&backdrop, world.fixtureName("saved"));
+    try session.refreshSaved(&backdrop, map_bundle.fixtureName("saved"));
     try std.testing.expectEqual(@as(f32, 28), backdrop.floor_w);
 }
 
@@ -100,10 +105,10 @@ test "a map saved by another session before the first save prompts for a new nam
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var store = looks_store.Store{ .root = tmp.dir };
-    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    var session = Session.init(tmp.dir);
     defer session.deinit();
     var saved = Looks{};
-    const name = world.fixtureName("occupied_draft");
+    const name = map_bundle.fixtureName("occupied_draft");
     session.editor.newMap(name, 28, 30);
     var external = world.World{ .floor_w = 48 };
     defer external.deinit();
@@ -123,7 +128,7 @@ test "quitting protects both editor files and does not require a playable map" {
     try tmp.dir.makePath(looks_store.asset_dir);
     var store = looks_store.Store{ .root = tmp.dir };
     var saved = Looks{};
-    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    var session = Session.init(tmp.dir);
     defer session.deinit();
     const area = try arena.Arena.create();
     defer area.destroy();
@@ -137,7 +142,7 @@ test "quitting protects both editor files and does not require a playable map" {
     try std.testing.expect(!session.quit);
     try std.testing.expect(!std.meta.eql(saved, session.draft));
 
-    const name = world.fixtureName("quit");
+    const name = map_bundle.fixtureName("quit");
     session.editor.newMap(name, 28, 30);
     session.playtest = sim.Game{};
     session.playtest.?.time = 17;
@@ -156,16 +161,16 @@ test "a failed edit drops the gesture and keeps the unsaved map open to save" {
     defer tmp.cleanup();
     var store = looks_store.Store{ .root = tmp.dir };
     var saved = Looks{};
-    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    var session = Session.init(tmp.dir);
     defer session.deinit();
     const e = &session.editor;
-    const name = world.fixtureName("survives");
+    const name = map_bundle.fixtureName("survives");
     e.newMap(name, 28, 30);
     const id = try e.map.add(.{ .kind = .rock, .x = 2, .z = 3 });
     e.select(id, false);
     try e.beginGesture();
     e.dragSelection(4, 0, {}, struct {
-        fn skip(_: void, _: *const editor.Editor, _: usize, _: *const world.Placement) void {}
+        fn skip(_: void, _: *const editor.Editor, _: usize, _: *const placement.Placement) void {}
     }.skip);
     try std.testing.expect(e.map.get(id).?.x != 2);
 
@@ -184,10 +189,10 @@ test "leaving the editor asks for confirmation without requiring a playable star
     defer area.destroy();
     var store = looks_store.Store{ .root = null };
     var saved = Looks{};
-    var session = Session{ .editor = editor.Editor.init(null) };
+    var session = Session.init(null);
     defer session.deinit();
     const context = Session.Context{ .store = &store, .saved = &saved, .renderer = undefined, .viewer = undefined };
-    session.editor.reset(try world.loadBundled(world.terrain_fixture), world.terrain_fixture);
+    session.editor.reset(try map_bundle.loadBundled(map_bundle.terrain_fixture), map_bundle.terrain_fixture);
     session.editor.map.start = .{ .x = 0, .z = -7 };
     try std.testing.expectError(error.BlockedStart, area.loadPlayable(&session.editor.map, null));
     try std.testing.expect(!try session.handle(.{ .transition = .leave }, context, area));
@@ -200,7 +205,7 @@ test "leaving the editor asks for confirmation without requiring a playable star
 }
 
 test "losing editor focus banks the stroke and clears held interactions" {
-    var session = Session{ .editor = editor.Editor.init(null) };
+    var session = Session.init(null);
     defer session.deinit();
     const e = &session.editor;
     e.armed = .ground;
@@ -226,9 +231,9 @@ test "fire imp placed from Units survives a map round trip and spawns in play" {
     defer e.deinit();
     e.arm(.{ .kind = .fire_imp });
     const id = try e.place(.{ .kind = e.armed.kind, .x = 4, .z = 2, .yaw = 90, .ai = .idle });
-    const written = try e.map.text();
-    defer world.gpa.free(written);
-    var loaded = try world.parse(written);
+    const written = try map_format.encode(&e.map);
+    defer std.heap.page_allocator.free(written);
+    var loaded = try map_format.parse(written);
     defer loaded.deinit();
     try std.testing.expect(e.map.get(id).?.same(loaded.placements.items[0]));
     try area.loadPlayable(&loaded, null);
@@ -257,7 +262,7 @@ test "editor fight can start with every placeable enemy including bosses" {
 test "editor fight retries a lone foe and returns to the same preview, selection and undo" {
     const area = try arena.testArena();
     defer area.destroy();
-    var s = Session{ .editor = editor.Editor.init(null) };
+    var s = Session.init(null);
     defer s.deinit();
     const e = &s.editor;
     const id = try e.place(.{ .kind = .pib, .x = 4, .z = 0, .ai = .idle_neutral, .spawn_time = .night, .seed = 73 });
@@ -300,10 +305,10 @@ test "editor fight retries a lone foe and returns to the same preview, selection
 test "F5 refuses water, starts on edited ground, and Esc restores the editor and its undo" {
     const area = try arena.testArena();
     defer area.destroy();
-    var session = Session{ .editor = editor.Editor.init(null) };
+    var session = Session.init(null);
     defer session.deinit();
     const e = &session.editor;
-    e.reset(try world.loadBundled(world.terrain_fixture), world.terrain_fixture);
+    e.reset(try map_bundle.loadBundled(map_bundle.terrain_fixture), map_bundle.terrain_fixture);
     var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, session.draft.generators, &.{}));
     defer renderer.grove.deinit();
     try session.view.adopt(e, &renderer, area);
@@ -362,7 +367,7 @@ test "F5 refuses water, starts on edited ground, and Esc restores the editor and
 test "F5 flushes a pending bake and Esc preserves the selected edit" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var session = Session{ .editor = editor.Editor.init(null) };
+    var session = Session.init(null);
     defer session.deinit();
     const e = &session.editor;
     var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(&e.map, .{}, &.{}));
@@ -387,12 +392,12 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
     defer area.destroy();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    var session = Session.init(tmp.dir);
     defer session.deinit();
     const source = &session.editor.map;
     const id = try source.add(.{ .kind = .chest, .x = 4, .z = 0 });
     session.editor.select(id, false);
-    const name = world.fixtureName("editor_cave");
+    const name = map_bundle.fixtureName("editor_cave");
     try session.editor.store.save(&.{ .climate = .cave, .floor_w = 16 }, name);
     var renderer = editor_view.testRenderer(try @import("grove.zig").Mesh.generate(source, .{}, &.{}));
     defer renderer.grove.deinit();
@@ -405,7 +410,7 @@ test "Esc from a playtest cave restores the editor's grove and selection" {
         .into = sim.v(0, 0, 1),
         .half = 1,
         .seed = 0,
-        .destination = world.boundedName(name),
+        .destination = map_names.boundedName(name),
     }));
     g.cave_request = 0;
     session.travel.begin(g);
@@ -425,7 +430,7 @@ test "open and new protect pending map edits while keeping look edits in the dra
     defer tmp.cleanup();
     var store = looks_store.Store{ .root = tmp.dir };
     var saved = Looks{};
-    var session = Session{ .editor = editor.Editor.init(tmp.dir) };
+    var session = Session.init(tmp.dir);
     defer session.deinit();
     const c = Session.Context{ .store = &store, .saved = &saved, .renderer = undefined, .viewer = undefined };
     session.draft.cape.green ^= 1;
@@ -449,15 +454,15 @@ test "open and new protect pending map edits while keeping look edits in the dra
     const save_as = session.panel.prompt.?.new.save_as.?;
     try std.testing.expect(save_as.then == .open);
     session.panel.deinit();
-    _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = world.boundedName("forbidden_in_tests"), .w = 24, .d = 26 } } }, c, area);
+    _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = map_names.boundedName("forbidden_in_tests"), .w = 24, .d = 26 } } }, c, area);
     try std.testing.expect(session.editor.dirty and session.panel.prompt == null);
     try std.testing.expectEqual(@as(usize, 0), session.editor.name.len);
     try std.testing.expectEqual(@as(f32, 30), session.editor.map.floor_w);
     try std.testing.expectEqual(@as(i8, 0), session.editor.map.terrain.water[pond]);
-    _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = world.boundedName(world.fixtureName("before_open")), .w = 24, .d = 26 } } }, c, area);
+    _ = try session.handle(.{ .save = .{ .then = save_as.then, .copy = .{ .name = map_names.boundedName(map_bundle.fixtureName("before_open")), .w = 24, .d = 26 } } }, c, area);
     try std.testing.expect(!session.editor.dirty and session.panel.prompt.? == .open);
     try std.testing.expect(!std.meta.eql(saved, session.draft));
-    var written = try session.editor.store.load(world.fixtureName("before_open"));
+    var written = try session.editor.store.load(map_bundle.fixtureName("before_open"));
     defer written.deinit();
     try std.testing.expectEqual(@as(f32, 24), written.floor_w);
     try std.testing.expectEqual(terrain.dry, written.terrain.water[pond]);
@@ -487,12 +492,12 @@ const Fight = struct {
         fight.parked = null;
     }
 
-    fn create(kind: sim.FoeKind, selected: ?world.Placement) !*Fight {
-        const fight = try world.gpa.create(Fight);
+    fn create(kind: sim.FoeKind, selected: ?placement.Placement) !*Fight {
+        const fight = try std.heap.page_allocator.create(Fight);
         fight.* = .{};
         errdefer fight.destroy();
-        const unit = world.sameTag(world.Kind, kind) orelse return error.InvalidOpponent;
-        const bare = world.Placement{ .kind = unit, .x = 0, .z = 0 };
+        const unit = placement.sameTag(placement.Kind, kind) orelse return error.InvalidOpponent;
+        const bare = placement.Placement{ .kind = unit, .x = 0, .z = 0 };
         var p = if (selected) |source| (if (source.kind == unit) try source.detached() else bare) else bare;
         p.z = -distance;
         p.yaw = 0;
@@ -506,7 +511,7 @@ const Fight = struct {
     fn destroy(fight: *Fight) void {
         if (fight.parked) |*parked| parked.grove.deinit();
         fight.map.deinit();
-        world.gpa.destroy(fight);
+        std.heap.page_allocator.destroy(fight);
     }
 
     fn reset(_: *const Fight, g: *sim.Game, area: *arena.Arena) void {
@@ -535,7 +540,7 @@ pub const Session = struct {
     started: bool = false,
     quit: bool = false,
     saved_map: world.World = .{},
-    saved_name: world.Name = world.no_name,
+    saved_name: map_names.Name = map_names.no_name,
     renamed_map: ?editor_panel.MapRename = null,
     playtest: ?sim.Game = null,
     fight: ?*Fight = null,
@@ -543,6 +548,10 @@ pub const Session = struct {
     playtest_phase: f32 = 0,
     travel: @import("cave_travel.zig").Travel = .{},
     driver: Driver = .{},
+
+    pub fn init(store_root: ?std.fs.Dir) Session {
+        return .{ .editor = .init(store_root) };
+    }
 
     pub fn deinit(s: *Session) void {
         if (s.playtest) |*playtest| playtest.deinit();
@@ -679,8 +688,8 @@ pub const Session = struct {
             return false;
         };
         try s.rememberMap();
-        var path: world.Store.Path = undefined;
-        const saved_path = world.Store.relative(&path, s.editor.name.constSlice()) catch s.editor.name.constSlice();
+        var path: world_store.Store.Path = undefined;
+        const saved_path = world_store.Store.relative(&path, s.editor.name.constSlice()) catch s.editor.name.constSlice();
         if (looks_failed) |err| {
             s.editor.say("Saved {s}; saving looks failed: {s}", .{ saved_path, @errorName(err) });
             return false;
@@ -753,10 +762,10 @@ pub const Session = struct {
         try s.view.frame(&s.editor, renderer, s.draft, dt, area);
     }
 
-    pub fn openFixture(s: *Session, renderer: *lighting.Renderer, looks: Looks, kind: world.Kind, area: *arena.Arena) !world.Placement {
-        var map = try world.loadBundled(world.fixture_map);
+    pub fn openFixture(s: *Session, renderer: *lighting.Renderer, looks: Looks, kind: placement.Kind, area: *arena.Arena) !placement.Placement {
+        var map = try map_bundle.loadBundled(map_bundle.fixture_map);
         defer map.deinit();
-        try s.enter(&map, world.fixture_map, renderer, looks, area, false);
+        try s.enter(&map, map_bundle.fixture_map, renderer, looks, area, false);
         const e = &s.editor;
         const p = e.map.placements.items[editor.firstOfKind(e.map.placements.items, kind) orelse return error.FixtureMissingKind];
         e.select(p.id, false);
@@ -1005,7 +1014,7 @@ pub const Session = struct {
     }
 
     test "editor tooltip follows only the active panel, context menu or Script picker" {
-        var s = Session{ .editor = editor.Editor.init(null) };
+        var s = Session.init(null);
         defer s.deinit();
         try std.testing.expect(s.tipLayer(false) == .hidden);
         s.tip_pointer = .init(32, 52);

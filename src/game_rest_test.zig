@@ -1,4 +1,8 @@
+const World = @import("world.zig").World;
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_items = @import("map_items.zig");
+const map_names = @import("map_names.zig");
 const rl = @import("raylib");
 const game = @import("game.zig");
 const game_attack = @import("game_attack.zig");
@@ -9,7 +13,6 @@ const game_projectiles = @import("game_projectiles.zig");
 const game_rest = @import("game_rest.zig");
 const hero_action = @import("hero_action.zig");
 const foe_model = @import("foe.zig");
-const world_file = @import("world.zig");
 const loot_model = @import("loot.zig");
 const interaction = @import("interaction.zig");
 const rest_model = @import("rest.zig");
@@ -30,8 +33,8 @@ const Action = hero_action.Action;
 const Foe = foe_model.Foe;
 const FoeKind = foe_model.FoeKind;
 const FoeState = foe_model.FoeState;
-const Item = world_file.Item;
-const Loot = world_file.Loot;
+const Item = map_items.Item;
+const Loot = map_items.Loot;
 const LootNotices = loot_model.LootNotices;
 const Reach = interaction.Reach;
 const Respawn = rest_model.Respawn;
@@ -205,7 +208,7 @@ test "pickup popups and timed toasts follow the traveler across maps" {
 }
 
 test "ranged hits wake night sleepers and restart pursuit beyond normal sight range" {
-    var map = world_file.World{};
+    var map = World{};
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -247,7 +250,7 @@ test "ranged hits wake night sleepers and restart pursuit beyond normal sight ra
 }
 
 test "crystal gains, spells and loadout survive death while carried fragments go to the bud" {
-    var map = world_file.World{};
+    var map = World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const area = try loadedArena(&map);
@@ -316,7 +319,7 @@ test "a Crystalline Bud returns fragments once on interact without interrupting 
 }
 
 test "a Crystalline Bud clears Mother Lantern and nearby foes on death and on rising" {
-    var map = world_file.World{ .start = .{ .x = 0, .z = 8 } };
+    var map = World{ .start = .{ .x = 0, .z = 8 } };
     defer map.deinit();
     _ = try map.add(.{ .kind = .mother_lantern, .x = 0, .z = 0 });
     _ = try map.add(.{ .kind = .golem, .x = 6, .z = 0 });
@@ -358,7 +361,7 @@ test "a Crystalline Bud clears Mother Lantern and nearby foes on death and on ri
 }
 
 test "a fully occupied floor holds the fragments until the bud can grow" {
-    var map = world_file.World{ .floor_w = 8, .floor_d = 8, .start = .{ .x = 0, .z = 0 } };
+    var map = World{ .floor_w = 8, .floor_d = 8, .start = .{ .x = 0, .z = 0 } };
     defer map.deinit();
     const area = try loadedArena(&map);
     defer area.destroy();
@@ -378,7 +381,7 @@ test "a fully occupied floor holds the fragments until the bud can grow" {
 }
 
 test "a later death replaces the bud on clear ground or clears it with no Fragments" {
-    var map = world_file.World{};
+    var map = World{};
     defer map.deinit();
     _ = try map.add(.{ .kind = .wall, .x = 3, .z = 4, .shape = .{ .w = 0.8, .d = 0.35, .top = 2 } });
     const area = try loadedArena(&map);
@@ -408,7 +411,7 @@ test "a later death replaces the bud on clear ground or clears it with no Fragme
 }
 
 test "resting moves the crystal seat clear of a returning fog door" {
-    var map = world_file.World{};
+    var map = World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const approach = map.start.z;
@@ -429,7 +432,7 @@ test "resting moves the crystal seat clear of a returning fog door" {
 }
 
 test "renewing a crystal moves the seat clear of a mended rock" {
-    var map = world_file.World{};
+    var map = World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const approach = map.start.z;
@@ -453,7 +456,7 @@ test "renewing a crystal moves the seat clear of a mended rock" {
 }
 
 test "resting at a crystal seats the hero, renews him under the curtain and rises on input once he can listen" {
-    var w = world_file.World{};
+    var w = World{};
     defer w.deinit();
     try crystalTestWorld(&w);
     const area = try loadedArena(&w);
@@ -522,12 +525,11 @@ test "resting at a crystal seats the hero, renews him under the curtain and rise
 }
 
 test "respawn clears a start or crystal seat covered by a landed boulder" {
-    const world = @import("world.zig");
-    var map = world.World{};
+    var map = World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const trigger = v(5, 0, 5);
-    const location = world.boundedName("collapse");
+    const location = map_names.boundedName("collapse");
     _ = try map.add(.{ .kind = .location, .x = trigger.x, .z = trigger.z, .shape = .{ .w = 2, .d = 2 }, .location_name = location });
     _ = try map.add(.{ .kind = .boulder, .x = map.start.x, .z = map.start.z, .location_name = location });
     const area = try loadedArena(&map);
@@ -544,6 +546,25 @@ test "respawn clears a start or crystal seat covered by a landed boulder" {
         try std.testing.expect(g.state == .playing and area.fitsAt(g.pos, g.bodyRadius()));
         try std.testing.expectEqual(@as(usize, 1), area.landedBoulderBlocks().len);
     }
+}
+
+test "rising on a map with no clear ground still ends death at the start" {
+    const terrain = @import("terrain.zig");
+    var map = World{ .floor_w = 8, .floor_d = 8 };
+    defer map.deinit();
+    const basin = map.floor_w / 2 - terrain.cell;
+    terrain.paint(&map, -basin, basin, -basin, basin, -1);
+    const area = try loadedArena(&map);
+    defer area.destroy();
+    try std.testing.expect(area.groundMap().fillAt(&map.terrain, 0, 0, .clear));
+    try area.load(&map);
+    try std.testing.expect(area.nearestGround(area.heroStart()) == null);
+    var g = Game.fresh(area);
+    game_harm.die(&g, area);
+    try std.testing.expect(g.state != .playing);
+    game_rest.rise(&g, area);
+    try std.testing.expect(g.state == .playing);
+    try std.testing.expectEqual(area.heroStart(), g.pos);
 }
 
 test "Pib drops follow the quarter chance and other foes leave no item" {
@@ -565,8 +586,7 @@ test "Pib drops follow the quarter chance and other foes leave no item" {
 }
 
 test "a drop from a foe on a bridge can be collected from its deck" {
-    const world = @import("world.zig");
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
@@ -585,7 +605,7 @@ test "a drop from a foe on a bridge can be collected from its deck" {
 test "the first close enemy shows the dodge tip before dealing damage" {
     const area = try arena.Arena.create();
     defer area.destroy();
-    var map = world_file.World{};
+    var map = World{};
     defer map.deinit();
     try area.loadPlayable(&map, null);
     var g = Game.with(.{ .pos = zero }, area);
@@ -680,7 +700,7 @@ test "the first damage popup waits for a second stagger to finish" {
 }
 
 test "resting before the first damage popup leaves it available for the next injury" {
-    var map = world_file.World{};
+    var map = World{};
     defer map.deinit();
     try crystalTestWorld(&map);
     const area = try loadedArena(&map);

@@ -1,7 +1,7 @@
 const std = @import("std");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const paper = @import("paper.zig");
-const world = @import("world.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -27,7 +27,7 @@ pub const Bird = struct {
     flight: ?f32 = null,
     fitting: wardrobe.Fitting = .{},
 
-    pub fn spawn(p: world.Placement, fitting: wardrobe.Fitting) Bird {
+    pub fn spawn(p: placement.Placement, fitting: wardrobe.Fitting) Bird {
         var random = p.prng();
         const phase = calc.between(random.random(), 0, 24);
         return .{ .pos = arena.footOf(p), .yaw = p.yawRadians(), .scale = p.scale, .phase = phase, .shade = brightness(random.random().float(f32)), .fitting = fitting };

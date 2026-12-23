@@ -1,7 +1,7 @@
 const std = @import("std");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const paper = @import("paper.zig");
-const world = @import("world.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -45,7 +45,7 @@ pub const Rat = struct {
     luck: std.Random.DefaultPrng,
     fitting: wardrobe.Fitting = .{},
 
-    pub fn spawn(p: world.Placement, fitting: wardrobe.Fitting) Rat {
+    pub fn spawn(p: placement.Placement, fitting: wardrobe.Fitting) Rat {
         var luck = p.prng();
         const random = luck.random();
         const yaw = p.yawRadians();
@@ -259,7 +259,7 @@ test "placed rats vary slightly in coat and keep their own look on every load" {
     var warmest: f32 = -1;
     var coolest: f32 = 1;
     for (0..64) |seed| {
-        const p = world.Placement{ .kind = .rat, .x = 2, .z = -3, .seed = seed };
+        const p = placement.Placement{ .kind = .rat, .x = 2, .z = -3, .seed = seed };
         const rat = Rat.spawn(p, .{});
         try std.testing.expectEqual(rat.shade, Rat.spawn(p, .{}).shade);
         try std.testing.expect(rat.shade >= shade_range[0] and rat.shade <= shade_range[1]);

@@ -1,11 +1,15 @@
 const std = @import("std");
+const area_map = @import("areas.zig");
+const map_names = @import("map_names.zig");
+const map_placement = @import("placement.zig");
+const world_store = @import("world_store.zig");
 const rl = @import("raylib");
 const ui = @import("editor_ui.zig");
 const Hover = @import("editor_tip.zig").Hover;
 const hud = @import("hud.zig");
 const control = @import("controls.zig");
 const editor_input = @import("editor_input.zig");
-const script = @import("script.zig");
+const script = @import("map_script.zig");
 const dialogue = @import("dialog_view.zig");
 const art = @import("hud_art.zig");
 const Editor = @import("editor.zig").Editor;
@@ -233,7 +237,7 @@ pub const Workspace = struct {
     picker: ?Pick = null,
     edit: ?Edit = null,
     deletion: ?Id = null,
-    preview: ?script.Runtime = null,
+    preview: ?@import("script.zig").Runtime = null,
     portrait_settings: bool = false,
     notice: ?[:0]const u8 = null,
 
@@ -811,7 +815,7 @@ pub const Workspace = struct {
         p.help(event_row, eventTip(rule.event));
         if (rule.event.usesLocation()) {
             col.field(p, "Location", named(rule.location.items(), "Choose a named location"), .{ .pick = .{ .kind = .location } });
-            if (rule.eventLocationId(w) == null) p.text(
+            if (w.eventLocationId(rule) == null) p.text(
                 if (rule.location.items().len == 0) "Name a location in the map editor, then choose it here." else "Location missing. Choose another location.",
                 col.row(),
                 Size.small,
@@ -909,7 +913,7 @@ pub const Workspace = struct {
                     .action_kind => @intFromEnum(rule.actions.items()[pick.index].kind),
                     .action_target => rule.actions.items()[pick.index].target,
                     .delay => rule.actions.items()[pick.index].seconds,
-                    .location => rule.eventLocationId(w),
+                    .location => w.eventLocationId(rule),
                     .action_location => blk: {
                         const action = &rule.actions.items()[pick.index];
                         const spot = w.namedLocation(action.boulderLocation(rule)) orelse return null;
@@ -978,7 +982,7 @@ pub const Workspace = struct {
                 }
                 if (pick.kind == .location) {
                     if (rule.event.locationKind() == .named) for (w.areas.faces.items, 0..) |*face, i| {
-                        options.add(world_map.area_map.id(i), face.title.constSlice());
+                        options.add(area_map.id(i), face.title.constSlice());
                     };
                 }
                 for (w.placements.items) |*placement| {
@@ -1061,7 +1065,7 @@ const event_names = std.EnumArray(script.Event, []const u8).init(.{
 });
 const no_edge = std.math.maxInt(u32);
 // No placement has this ID, so the picker can offer the trigger's own location beside real ones.
-const trigger_location = world_map.unplaced_id;
+const trigger_location = map_placement.unplaced_id;
 const any_edge = "Any edge";
 const edge_names = std.EnumArray(script.LocationEdge, []const u8).init(.{
     .north = "North",
@@ -1155,7 +1159,7 @@ fn targetName(data: *const script.Script, kind: script.TargetKind, id: Id) []con
 }
 
 const ChoiceList = struct {
-    const capacity = 1 + @max(script.max_lines, script.max_flags, @import("arena.zig").PlacementCap.locations.limit() + world_map.area_map.max_areas);
+    const capacity = 1 + @max(script.max_lines, script.max_flags, @import("arena.zig").PlacementCap.locations.limit() + area_map.max_areas);
     items: std.BoundedArray(Item, capacity) = .{},
 
     fn add(list: *ChoiceList, value: u32, label: []const u8) void {
@@ -1494,7 +1498,7 @@ const Edit = struct {
     }
 
     fn accept(e: *Edit, point: u21) bool {
-        if (!world_map.printable(point) and !(point == '\n' and e.field.kind == .prose)) return true;
+        if (!map_names.printable(point) and !(point == '\n' and e.field.kind == .prose)) return true;
         var bytes: [4]u8 = undefined;
         const length = std.unicode.utf8Encode(point, &bytes) catch return true;
         return e.insert(bytes[0..length]);
@@ -1778,10 +1782,9 @@ test "reselecting a script kind preserves its settings" {
 }
 
 test "authoring a location conversation is undoable with the placement's rename" {
-    const world = @import("world.zig");
     var e = Editor.init(null);
     defer e.deinit();
-    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .shape = .{ .w = 3, .d = 2 }, .location_name = world.boundedName("crossing") });
+    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .shape = .{ .w = 3, .d = 2 }, .location_name = map_names.boundedName("crossing") });
     e.select(id, false);
     var s = Workspace{};
     s.show(&e);
@@ -1990,9 +1993,8 @@ test "portrait colors and lighting save per line and reset through undo" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const world = @import("world.zig");
-    try world.writeFile(&e.map, tmp.dir, "test_portraits.world");
-    var loaded = try world.readFile(tmp.dir, "test_portraits.world");
+    try world_store.writeFile(&e.map, tmp.dir, "test_portraits.world");
+    var loaded = try world_store.readFile(tmp.dir, "test_portraits.world");
     defer loaded.deinit();
     try std.testing.expectEqual(styled, loaded.script.line(second).?.style());
     try std.testing.expectEqual(script.PortraitStyle{}, loaded.script.line(first).?.style());
@@ -2006,15 +2008,15 @@ test "portrait colors and lighting save per line and reset through undo" {
 test "trigger pickers resolve only locations accepted by the selected event and action" {
     var e = Editor.init(null);
     defer e.deinit();
-    try e.editArea(.name_floor, world_map.boundedName("Coast"));
-    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .location_name = world_map.boundedName("Bridge") });
+    try e.editArea(.name_floor, map_names.boundedName("Coast"));
+    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .location_name = map_names.boundedName("Bridge") });
     var s = Workspace{ .open = true, .page = .triggers };
     try s.apply(&e, .add);
     try s.apply(&e, .add_action);
     const rule = &e.map.script.triggers.items[0];
     const location = Pick{ .kind = .location };
     const action = Pick{ .kind = .action_location };
-    const coast = world_map.area_map.id(0);
+    const coast = area_map.id(0);
     setTrigger(&e.map, rule, .{ .kind = .action_kind }, @intFromEnum(script.ActionKind.collapse_boulders));
     setTrigger(&e.map, rule, location, coast);
     try std.testing.expectEqual(coast, s.currentValue(&e.map, location).?);
@@ -2027,11 +2029,10 @@ test "trigger pickers resolve only locations accepted by the selected event and 
 }
 
 test "location links use the current name and the full placement ID" {
-    const world = @import("world.zig");
     var e = Editor.init(null);
     defer e.deinit();
     e.map.next_id = 65_536;
-    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .shape = .{ .w = 3, .d = 2 }, .location_name = world.boundedName("crossing") });
+    const id = try e.map.add(.{ .kind = .location, .x = 3, .z = 0, .shape = .{ .w = 3, .d = 2 }, .location_name = map_names.boundedName("crossing") });
     e.select(id, false);
     try e.editLocationName(id, "bridge");
     var s = Workspace{};

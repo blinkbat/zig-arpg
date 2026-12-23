@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_format = @import("map_format.zig");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
 const combat = @import("combat.zig");
@@ -447,7 +448,7 @@ const splash = fx.splashAt;
 pub const burrow_drops = 6;
 
 test "a centipede escape cannot tunnel through a fog door" {
-    var map = try @import("world.zig").parse(
+    var map = try map_format.parse(
         \\version: 8
         \\at: fog_door 0 0 w=3 top=2.4 boss=1
         \\at: mother_lantern 10 0 boss=1

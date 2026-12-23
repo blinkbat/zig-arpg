@@ -1,4 +1,5 @@
 const std = @import("std");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const world = @import("world.zig");
 const arena = @import("arena.zig");
@@ -52,7 +53,7 @@ pub const School = struct {
     random: std.Random.DefaultPrng,
     fish: std.BoundedArray(Fish, max_fish) = .{},
 
-    pub fn spawn(p: world.Placement, ground: *const terrain.Ground) ?School {
+    pub fn spawn(p: placement.Placement, ground: *const terrain.Ground) ?School {
         if (!ground.swimmable(p.x, p.z)) return null;
         var random = p.prng();
         const r = random.random();
@@ -309,7 +310,7 @@ test "a school only spawns in water and darts about within its tether without le
     ground.build(&w);
     try std.testing.expect(ground.wet(4, 4) and !ground.wet(8, 0));
     try std.testing.expect(School.spawn(.{ .kind = .fish, .x = 8, .z = 0, .seed = 3 }, ground) == null);
-    const placed = world.Placement{ .kind = .fish, .x = 4, .z = 4, .seed = 3 };
+    const placed = placement.Placement{ .kind = .fish, .x = 4, .z = 4, .seed = 3 };
     var s = School.spawn(placed, ground).?;
     try std.testing.expect(s.fish.len >= min_fish and s.fish.len <= max_fish);
     var farthest: f32 = 0;
@@ -346,7 +347,7 @@ test "a school cannot spawn or swim across a bank into a separate pond" {
     try std.testing.expect(ground.wet(other[0], other[1]) and !ground.wet(home[0], 1));
     try std.testing.expect(!ground.submergedSegment(home, other));
 
-    var school = School.spawn(.{ .kind = .fish, .x = home[0], .z = home[1], .scale = world.max_scale, .seed = 0 }, ground).?;
+    var school = School.spawn(.{ .kind = .fish, .x = home[0], .z = home[1], .scale = placement.max_scale, .seed = 0 }, ground).?;
     try std.testing.expectEqual(home, school.fish.constSlice()[0].pos);
     for (0..sim_time.ticksOf(4)) |_| {
         school.update(ground);

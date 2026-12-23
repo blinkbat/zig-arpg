@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_names = @import("map_names.zig");
+const terrain_grid = @import("terrain_grid.zig");
+const world_store = @import("world_store.zig");
 const rl = @import("raylib");
 const world = @import("world.zig");
 const terrain = @import("terrain.zig");
@@ -12,7 +15,7 @@ const paper = @import("paper.zig");
 const Icon = @import("prompt_text.zig").Icon;
 const bindings = controls.bindings;
 
-const allocator = world.gpa;
+const allocator = std.heap.page_allocator;
 const v2 = rl.Vector2.init;
 pub const Site = [2]f32;
 
@@ -42,10 +45,10 @@ fn cellColor(level: i8, water: ?terrain.WaterKind) rl.Color {
 }
 
 pub const Map = struct {
-    name: world.Name,
+    name: map_names.Name,
     // Fallback heading for unnamed maps outside the store.
-    label: world.Name,
-    floor: world.Floor,
+    label: map_names.Name,
+    floor: terrain_grid.Floor,
     window: terrain.Window,
     crystals: std.BoundedArray(Site, arena.PlacementCap.crystals.drawn()) = .{},
     caves: std.BoundedArray(Site, arena.PlacementCap.caves.drawn()) = .{},
@@ -53,7 +56,7 @@ pub const Map = struct {
 
     pub fn of(name: []const u8, w: *const world.World) Map {
         const floor = w.floor();
-        var m = Map{ .name = world.boundedName(name), .label = world.boundedName(name), .floor = floor, .window = terrain.Window.floor(floor.hx, floor.hz) };
+        var m = Map{ .name = map_names.boundedName(name), .label = map_names.boundedName(name), .floor = floor, .window = terrain.Window.floor(floor.hx, floor.hz) };
         for (w.placements.items) |p| {
             const at = Site{ p.x, p.z };
             if (p.kind == .crystal) m.crystals.append(at) catch {} else if (p.kind.has(.door_name)) m.caves.append(at) catch {};
@@ -118,7 +121,7 @@ fn mapArea(view: hud.View) rl.Rectangle {
     return .{ .x = side, .y = top, .width = view.w - 2 * side, .height = view.h - top - bottom };
 }
 
-pub fn fitScale(area: rl.Rectangle, floor: world.Floor) f32 {
+pub fn fitScale(area: rl.Rectangle, floor: terrain_grid.Floor) f32 {
     return @min(area.width / (2 * floor.hx), area.height / (2 * floor.hz));
 }
 
@@ -135,11 +138,11 @@ pub const Warp = struct {
     drag: ?rl.Vector2 = null,
     dragged: bool = false,
 
-    pub fn open(current: []const u8, label: []const u8, here: *const world.World, ground: *const terrain.Ground, hero: Site, store: world.Store, pad: bool) !Warp {
+    pub fn open(current: []const u8, label: []const u8, here: *const world.World, ground: *const terrain.Ground, hero: Site, store: world_store.Store, pad: bool) !Warp {
         var w = Warp{ .hero = hero, .center = hero, .pointing = !pad };
         errdefer w.deinit();
         var shown = Map.of(current, here);
-        shown.label = world.boundedName(label);
+        shown.label = map_names.boundedName(label);
         try w.add(shown, here, ground);
         const names = try store.listDestinations(allocator, false);
         defer map_files.freeNames(allocator, names);
@@ -273,7 +276,7 @@ pub const Warp = struct {
         hud.rect(0, 0, view.w, view.h, backdrop);
         const l = w.lens(view);
         const m = w.map();
-        var buffer: [world.name_capacity + 16]u8 = undefined;
+        var buffer: [map_names.name_capacity + 16]u8 = undefined;
         const heading = if (w.maps.items.len > 1)
             std.fmt.bufPrintZ(&buffer, "{s}   {d}/{d}", .{ m.label.constSlice(), w.shown + 1, w.maps.items.len }) catch unreachable
         else

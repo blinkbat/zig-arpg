@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
+const map_names = @import("map_names.zig");
+const placement = @import("placement.zig");
 const rl = @import("raylib");
 const shot_ui = @import("shot_ui.zig");
 const wardrobe = @import("wardrobe.zig");
@@ -78,7 +81,7 @@ pub fn captureFogDoor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     g.vision.reveal(g.pos, area);
     try saveScene(renderer, &g, camera, looks, area, "fog-door-clearing.png");
 
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     try session.enter(&map, "test_fog_door", renderer, looks, area, false);
     const e = &session.editor;
@@ -93,10 +96,10 @@ pub fn captureFogDoor(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
 }
 
 pub fn captureFogRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.intro_map);
+    var map = try map_bundle.loadBundled(map_bundle.intro_map);
     defer map.deinit();
     const fog = map.placements.items[editor.firstOfKind(map.placements.items, .fog_door) orelse return error.MissingFogDoor];
-    var nearest: ?world.Placement = null;
+    var nearest: ?placement.Placement = null;
     for (map.placements.items) |p| if (p.kind == .crystal) {
         const d = calc.distXZ(sim.v(p.x, 0, p.z), sim.v(fog.x, 0, fog.z));
         if (nearest == null or d < calc.distXZ(sim.v(nearest.?.x, 0, nearest.?.z), sim.v(fog.x, 0, fog.z))) nearest = p;
@@ -226,7 +229,7 @@ pub fn captureBoulderFractures(renderer: *lighting.Renderer, looks: Looks, area:
 }
 
 pub fn captureLavaCave(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.lava_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.lava_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -254,7 +257,7 @@ pub fn captureRockShapes(renderer: *lighting.Renderer, looks: Looks, area: *aren
 }
 
 pub fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.mushroom_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.mushroom_fixture);
     defer map.deinit();
     arena.terrain.paint(&map, -10, -8, -10, -7, 1);
     var g = try sceneOn(renderer, &map, area, false);
@@ -277,9 +280,9 @@ pub fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     try saveScene(renderer, &g, camera, looks, area, "mushroom-fade-in.png");
     if (@abs(renderer.terrain_fade.opacity(back) - 0.5) > 0.01) return error.MushroomFadeIn;
 
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.mushroom_fixture, renderer, looks, area, false);
+    try session.enter(&map, map_bundle.mushroom_fixture, renderer, looks, area, false);
     const e = &session.editor;
     const bell = map.placements.items[editor.firstOfKind(map.placements.items, .bellcap) orelse return error.MissingBellcap];
     e.select(bell.id, false);
@@ -299,8 +302,8 @@ pub fn captureMushrooms(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
 }
 
 pub fn captureOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    const start = world.startingName() orelse return error.MissingStartingMap;
-    var map = try world.loadBundled(start);
+    const start = map_bundle.startingName() orelse return error.MissingStartingMap;
+    var map = try map_bundle.loadBundled(start);
     defer map.deinit();
     _ = try lighting.Renderer.loadPlayableMap(renderer, &map, .{}, area);
     defer reloadFixture(renderer, area);
@@ -332,20 +335,19 @@ pub fn captureOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks,
 pub fn saveOpening(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, g: *const sim.Game, phase: f32, comptime name: []const u8, area: *arena.Arena) !void {
     rl.beginDrawing();
     defer rl.endDrawing();
-    var play = playing(looks);
-    play.debug_options.remove(.performance);
+    var play = shot_scene.unmetered(looks);
     _ = try draw(renderer, font, g, phase, false, &play, g.time, .live, area);
     try hud.drawScriptOverlay(font, g, &renderer.menu_title);
     try capture_image.saveScreen(name);
 }
 
 pub fn captureCaveIn(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.first_cave);
+    var map = try map_bundle.loadBundled(map_bundle.first_cave);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, false);
     defer g.deinit();
     defer reloadFixture(renderer, area);
-    driver.restoreStartingCharacter(&g, driver.initialCharacter(world.first_cave));
+    driver.restoreStartingCharacter(&g, driver.initialCharacter(map_bundle.first_cave));
     driver.startScript(&g, &map, area);
     g.pos = area.grounded(driver.first_cave_in.lookout(map.namedLocation(driver.first_cave_in.approach).?.*));
     var phase = vision.noon;
@@ -379,7 +381,7 @@ pub fn captureCaveIn(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
 }
 
 pub fn captureShipwreck(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, play: menu.State, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.wreck_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.wreck_fixture);
     defer map.deinit();
     var g = try sceneOn(renderer, &map, area, true);
     defer g.deinit();
@@ -390,9 +392,9 @@ pub fn captureShipwreck(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
     try saveScene(renderer, &g, camera, looks, area, "shipwreck-float.png");
     try saveScene(renderer, &g, lookFrom(sim.v(8, 4.2, 8), sim.v(-2.0, 1.0, 0.15), 5.2), looks, area, "shipwreck-bow.png");
     try capture(renderer, font, &g, vision.noon, play, "shipwreck-game-view.png", area);
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.wreck_fixture, renderer, looks, area, false);
+    try session.enter(&map, map_bundle.wreck_fixture, renderer, looks, area, false);
     session.editor.arm(.{ .water = .clear });
     session.look.selectModel(.floor);
     session.editor.resetGameView(render_target.windowAspect());
@@ -400,15 +402,15 @@ pub fn captureShipwreck(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.
 }
 
 pub fn captureLocationLight(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.toad_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.toad_fixture);
     defer map.deinit();
     try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.toad_fixture, renderer, looks, area, false);
+    try session.enter(&map, map_bundle.toad_fixture, renderer, looks, area, false);
     const e = &session.editor;
-    var location = world.Placement{ .kind = .location, .x = 0, .z = 0, .light = 74, .light_tint = 5, .light_round = 0, .light_night = 1, .light_sight = 1, .weather = .light, .night_weather = .moonbeams };
+    var location = placement.Placement{ .kind = .location, .x = 0, .z = 0, .light = 74, .light_tint = 5, .light_round = 0, .light_night = 1, .light_sight = 1, .weather = .light, .night_weather = .moonbeams };
     if (!location.setOutline(&.{ .{ -6, -1 }, .{ -4, -5 }, .{ 4, -5 }, .{ 6, 1 }, .{ 2, 5 }, .{ -5, 4 } })) return error.InvalidLocation;
     const id = try e.place(location);
     e.select(id, false);
@@ -421,12 +423,12 @@ pub fn captureLocationLight(renderer: *lighting.Renderer, viewer: *Viewer, font:
 }
 
 pub fn captureAreaBorders(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    const start = world.startingName() orelse return error.MissingStartingMap;
-    var map = try world.loadBundled(start);
+    const start = map_bundle.startingName() orelse return error.MissingStartingMap;
+    var map = try map_bundle.loadBundled(start);
     defer map.deinit();
     try renderer.loadMap(&map, area);
     defer reloadFixture(renderer, area);
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     try session.enter(&map, start, renderer, looks, area, false);
     const e = &session.editor;
@@ -455,8 +457,8 @@ pub fn captureAreaBorders(renderer: *lighting.Renderer, viewer: *Viewer, font: r
 }
 
 pub fn capturePlankBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    const fixture = world.plank_bridges_fixture;
-    var map = try world.loadBundled(fixture);
+    const fixture = map_bundle.plank_bridges_fixture;
+    var map = try map_bundle.loadBundled(fixture);
     defer map.deinit();
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
@@ -472,7 +474,7 @@ pub fn capturePlankBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: 
     try probe.checkParts(.wood_bridge);
     g.pos = area.bridges()[1].deck(0, 0.6);
     try saveScene(renderer, &g, cameraFor(&g), looks, area, "wood-bridge-play.png");
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
     try session.enter(&map, fixture, renderer, looks, area, false);
     const e = &session.editor;
@@ -485,7 +487,7 @@ pub fn capturePlankBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: 
 }
 
 pub fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var map = try world.loadBundled(world.bridge_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.bridge_fixture);
     defer map.deinit();
     defer reloadFixture(renderer, area);
     var g = try sceneOn(renderer, &map, area, true);
@@ -514,9 +516,9 @@ pub fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     try (SceneProbe{ .area = area, .renderer = renderer, .g = &g, .camera = snag_camera }).checkParts(.snag_bridge);
     try shot_check.checkBridgeMemory(renderer, &g, camera, looks, area);
 
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&map, world.bridge_fixture, renderer, looks, area, false);
+    try session.enter(&map, map_bundle.bridge_fixture, renderer, looks, area, false);
     const e = &session.editor;
     const p = e.map.placements.items[editor.firstOfKind(e.map.placements.items, .trunk_bridge) orelse return error.FixtureBridgeUnreachable];
     e.select(p.id, false);
@@ -525,6 +527,10 @@ pub fn captureBridges(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fo
     session.panel.tab = .object;
     session.followSelection();
     try session.shootFixture(renderer, viewer, font, area, "bridge-editor.png");
+}
+
+fn previewDrift(a: rl.Color, b: rl.Color) bool {
+    return @max(@abs(@as(i16, a.r) - b.r), @abs(@as(i16, a.g) - b.g), @abs(@as(i16, a.b) - b.b)) > 12;
 }
 
 pub fn captureTreePreview(renderer: *lighting.Renderer, looks: Looks, area: *arena.Arena) !void {
@@ -557,13 +563,8 @@ pub fn captureTreePreview(renderer: *lighting.Renderer, looks: Looks, area: *are
         if (i == 1) {
             const before = live.?;
             try shot_scene.expectSameSize(before, frame);
-            const pixels = shot_scene.rgbaPixels(frame);
-            var changed: usize = 0;
-            for (shot_scene.rgbaPixels(before), pixels) |a, b| {
-                const diff = @max(@abs(@as(i16, a.r) - b.r), @abs(@as(i16, a.g) - b.g), @abs(@as(i16, a.b) - b.b));
-                if (diff > 12) changed += 1;
-            }
-            if (changed > pixels.len / 1000) {
+            const changed = shot_scene.countPixels(before, frame, previewDrift);
+            if (changed > shot_scene.rgbaPixels(frame).len / 1000) {
                 std.log.err("tree bake changed {d} preview pixels", .{changed});
                 return error.TreePreviewMismatch;
             }
@@ -572,7 +573,7 @@ pub fn captureTreePreview(renderer: *lighting.Renderer, looks: Looks, area: *are
 }
 
 pub fn captureCaves(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font, looks: Looks, area: *arena.Arena) !void {
-    var cliffs = try world.loadBundled(world.cave_fixture);
+    var cliffs = try map_bundle.loadBundled(map_bundle.cave_fixture);
     defer cliffs.deinit();
     try renderer.loadMap(&cliffs, area);
     defer reloadFixture(renderer, area);
@@ -623,9 +624,9 @@ pub fn captureCaves(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Font
     var travel = Travel{};
     defer travel.deinit();
     travel.begin(&g);
-    for (0..10) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, world.cave_fixture, .{ .root = null }, renderer, area);
+    for (0..10) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, map_bundle.cave_fixture, .{ .root = null }, renderer, area);
     try shot_ui.captureCurtain(renderer, font, &g, play, &travel, "cave-fade-out.png", area);
-    for (0..20) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, world.cave_fixture, .{ .root = null }, renderer, area);
+    for (0..20) |_| _ = travel.step(&g, frame_dt, vision.noon, &cliffs, map_bundle.cave_fixture, .{ .root = null }, renderer, area);
     if (!area.underground()) return error.FixtureCaveTravelFailed;
     try shot_ui.captureCurtain(renderer, font, &g, play, &travel, "cave-fade-in.png", area);
     try capture(renderer, font, &g, vision.noon, play, "cave-interior.png", area);
@@ -708,9 +709,9 @@ pub fn captureChests(renderer: *lighting.Renderer, viewer: *Viewer, font: rl.Fon
         }
         try capture(renderer, font, &g, vision.noon, play, "chest-loot-notices.png", area);
     }
-    var session = EditorSession{ .editor = editor.Editor.init(null) };
+    var session = EditorSession.init(null);
     defer session.closeFixture(renderer);
-    try session.enter(&camp, world.fixtureName("chests"), renderer, looks, area, false);
+    try session.enter(&camp, map_bundle.fixtureName("chests"), renderer, looks, area, false);
     const e = &session.editor;
     e.select(e.map.placements.items[1].id, false);
     e.focus();
@@ -752,8 +753,7 @@ pub fn captureCrystallineBud(renderer: *lighting.Renderer, font: rl.Font, looks:
         }
         try sceneTile(&sheet, i, renderer, &g, camera, vision.noon, g.time, looks, area);
         if (i == 1) {
-            var play = playing(looks);
-            play.debug_options.remove(.performance);
+            const play = shot_scene.unmetered(looks);
             inline for (.{ false, true }) |pad| try shot_scene.captureDevice(renderer, font, &g, vision.noon, play, pad, if (pad) "crystalline-bud-controller.png" else "crystalline-bud-keyboard.png", area);
         }
     }
@@ -814,7 +814,7 @@ pub fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
     };
     inline for (visits, 0..) |visit, i| {
         const phase, const label, const name, const region, const seconds = visit;
-        shrine.get(crystal).?.crystal_name = world.boundedName(name);
+        shrine.get(crystal).?.crystal_name = map_names.boundedName(name);
         var g = try sceneOn(renderer, &shrine, area, false);
         defer g.deinit();
         driver.prime(&g, phase, area);
@@ -829,11 +829,11 @@ pub fn captureRest(renderer: *lighting.Renderer, font: rl.Font, looks: Looks, ar
             rl.beginDrawing();
             defer rl.endDrawing();
             var snapshot: []const u8 = "";
-            defer world.gpa.free(snapshot);
+            defer std.heap.page_allocator.free(snapshot);
             _ = try draw(renderer, font, &g, phase, false, &ui, g.time, .{ .checkpoint = &snapshot }, area);
             try capture_image.saveScreen("crystal-rest-" ++ label ++ ".png");
             slots.slots[i] = .{ .ready = .{
-                .area = world.boundedName(region),
+                .area = map_names.boundedName(region),
                 .crystal_name = g.respawn.?.crystal_name,
                 .play_seconds = seconds,
                 .thumbnail = @import("save_preview.zig").texture(snapshot) orelse return error.MissingSavePreview,

@@ -12,10 +12,10 @@ const relief = 1.05;
 const jitter = 0.85;
 const cell_span = spacing + 2 * jitter;
 const cell_radius = @sqrt(2 * cell_span * cell_span + 4 * relief * relief);
-const Skybox = @import("world.zig").Skybox;
+const Skybox = @import("map_settings.zig").Skybox;
 const haze = v(0.105, 0.145, 0.21);
 const color = calc.opaqueColor;
-const draw_reach = 48;
+const draw_reach = radius * spacing;
 const fog_reach = 42;
 
 pub fn background(tint: V) rl.Color {
@@ -67,7 +67,7 @@ const Vault = struct {
         if (distance < 0 or distance > fog_reach) return;
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
-        var prev: [5]V = undefined;
+        var prev: ?[5]V = null;
         const roof = self.roof;
         var along = -span - 6;
         while (along < span + 9) : (along += between(rng, 1.2, 2.9)) {
@@ -81,13 +81,13 @@ const Vault = struct {
                 ledge.add(v(0, roof - between(rng, 0.8, 2.3), 0)),
                 foot.add(v(0, roof + 1.5, 0)),
             };
-            if (along > -span - 6 and foot.subtract(self.eye).lengthSqr() < draw_reach * draw_reach) {
+            if (prev) |last| if (foot.subtract(self.eye).lengthSqr() < draw_reach * draw_reach) {
                 for (0..points.len - 1) |i| {
                     const tint = if (i == 1) @as(f32, 0.72) else 0.94;
-                    self.face(prev[i], points[i], points[i + 1], tint);
-                    self.face(prev[i], points[i + 1], prev[i + 1], tint * 0.9);
+                    self.face(last[i], points[i], points[i + 1], tint);
+                    self.face(last[i], points[i + 1], last[i + 1], tint * 0.9);
                 }
-            }
+            };
             prev = points;
         }
     }

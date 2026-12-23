@@ -1,11 +1,11 @@
 const std = @import("std");
+const map_format = @import("map_format.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const ground_art = @import("ground_art.zig");
 const calc = @import("calc.zig");
 const paper = @import("paper.zig");
 const vision = @import("vision.zig");
-const world = @import("world.zig");
 const V = rl.Vector3;
 const v = V.init;
 
@@ -181,7 +181,7 @@ test "a bank outside the screen keeps its firefly light in visible water" {
 }
 
 test "placed fireflies fade at dusk and stay visible beyond ordinary night sight" {
-    var map = try world.parse("version: 7\nat: fireflies 7 0 seed=17\nat: pier 0 10 w=0.5 d=0.5 top=2\n");
+    var map = try map_format.parse("version: 7\nat: fireflies 7 0 seed=17\nat: pier 0 10 w=0.5 d=0.5 top=2\n");
     defer map.deinit();
     const area = try arena.Arena.loaded(&map);
     defer area.destroy();
@@ -216,7 +216,7 @@ test "placed fireflies fade at dusk and stay visible beyond ordinary night sight
 
 test "fireflies above a cliff come into view at the climbing hero's eye height" {
     const terrain = arena.terrain;
-    var map = try world.parse("version: 7\nat: fireflies 3 0 seed=17\n");
+    var map = try map_format.parse("version: 7\nat: fireflies 3 0 seed=17\n");
     defer map.deinit();
     terrain.paint(&map, 0, 10, -10, 10, 1);
     const area = try arena.Arena.loaded(&map);

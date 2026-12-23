@@ -382,8 +382,7 @@ pub const Interval = struct {
 };
 
 pub fn segmentNear(a: V, b: V, x: f32, z: f32, rx: f32, rz: f32) bool {
-    return @min(a.x, b.x) <= x + rx and @max(a.x, b.x) >= x - rx and
-        @min(a.z, b.z) <= z + rz and @max(a.z, b.z) >= z - rz;
+    return terrain.Rect.spanning(a, b).overlaps(.around(x, z, rx, rz));
 }
 
 pub fn segmentNearBox(a: V, b: V, box: Block, pad: f32) bool {

@@ -1,4 +1,7 @@
 const std = @import("std");
+const map_items = @import("map_items.zig");
+const map_names = @import("map_names.zig");
+const terrain_grid = @import("terrain_grid.zig");
 const rl = @import("raylib");
 const editor_panel = @import("editor_panel.zig");
 const editor_links = @import("editor_links.zig");
@@ -9,7 +12,6 @@ const editor = @import("editor.zig");
 const editor_input = @import("editor_input.zig");
 const hud = @import("hud.zig");
 const map_files = @import("map_files.zig");
-const world = @import("world.zig");
 
 const Panel = editor_panel.Panel;
 const Destination = editor_panel.Destination;
@@ -73,7 +75,7 @@ pub const RemoveFavorite = struct {
 
 pub const FavoriteName = struct {
     target: union(enum) { add: u32, rename: usize },
-    name: world.Name = .{},
+    name: map_names.Name = .{},
     failure: ?anyerror = null,
 
     fn apply(f: *const FavoriteName, e: *editor.Editor) !void {
@@ -121,7 +123,7 @@ pub fn favoriteFailure(buf: []u8, err: anyerror) [:0]const u8 {
     };
 }
 
-pub const prompt_text = world.name_capacity + 32;
+pub const prompt_text = map_names.name_capacity + 32;
 
 pub const open_failed = "Could not open {s}: {s}";
 
@@ -165,7 +167,7 @@ pub const PromptPaint = struct {
 
 pub const AreaName = struct {
     edit: editor.AreaEdit,
-    title: world.Name = .{},
+    title: map_names.Name = .{},
     message: ?[:0]const u8 = null,
 
     fn ready(edit: *const AreaName) bool {
@@ -178,7 +180,7 @@ pub const AreaName = struct {
             edit.message = null;
         }
         if (c.answer == .create) {
-            e.editArea(edit.edit, world.titleName(edit.title.constSlice())) catch |err| {
+            e.editArea(edit.edit, map_names.titleName(edit.title.constSlice())) catch |err| {
                 edit.message = switch (err) {
                     error.InvalidAreaTitle => "Enter an area name.",
                     error.DuplicateLocationName => "That location name is already used.",
@@ -263,7 +265,7 @@ pub const OpenMap = struct {
 pub const ItemPick = struct {
     id: ?u32,
     action: editor.Action,
-    loot: world.Loot,
+    loot: map_items.Loot,
 
     fn ready(pick: *const ItemPick) bool {
         return pick.loot.total() != 0;
@@ -282,7 +284,7 @@ pub const ItemPick = struct {
             p.closePrompt();
             return .none;
         }
-        for (std.enums.values(world.Item), 0..) |item, i| {
+        for (std.enums.values(map_items.Item), 0..) |item, i| {
             const plus = ui.stepAt(c.mouse, itemButton(c.box, i), lootStep) orelse continue;
             const count = pick.loot.count(item);
             pick.loot.set(item, if (plus) count +| 1 else count -| 1);
@@ -293,7 +295,7 @@ pub const ItemPick = struct {
 
     pub fn draw(pick: *const ItemPick, c: PromptPaint) void {
         promptTitle(c.font, c.box, pick.action.label());
-        for (std.enums.values(world.Item), 0..) |item, i| {
+        for (std.enums.values(map_items.Item), 0..) |item, i| {
             const row = itemButton(c.box, i);
             const count = pick.loot.count(item);
             const colors = ui.rowColors(count != 0);
@@ -377,7 +379,7 @@ pub const Prompt = union(enum) {
     }
 
     const Title = struct {
-        text: world.Name = .{},
+        text: map_names.Name = .{},
         can_rename: bool = false,
 
         pub fn update(value: *Title, p: *Panel, e: *editor.Editor, c: *const PromptInput) !Request {
@@ -403,13 +405,13 @@ pub const Prompt = union(enum) {
     };
 
     pub const NewMap = struct {
-        name: world.Name = world.no_name,
-        w: f32 = world.default_floor,
-        d: f32 = world.default_floor,
+        name: map_names.Name = map_names.no_name,
+        w: f32 = terrain_grid.default_floor,
+        d: f32 = terrain_grid.default_floor,
         save_as: ?Save = null,
         name_error: ?anyerror = null,
         dragging: ?Dimension = null,
-        floor_fit: ?struct { floor: world.Floor, fits: bool } = null,
+        floor_fit: ?struct { floor: terrain_grid.Floor, fits: bool } = null,
 
         fn floor(n: *NewMap, dimension: Dimension) *f32 {
             return dimension.in(n);
@@ -417,7 +419,7 @@ pub const Prompt = union(enum) {
 
         pub fn refreshFit(n: *NewMap, e: *const editor.Editor) void {
             if (n.save_as == null) return;
-            const proposed = world.Floor.of(n.w, n.d);
+            const proposed = terrain_grid.Floor.of(n.w, n.d);
             if (n.floor_fit) |cached| if (std.meta.eql(cached.floor, proposed)) return;
             n.floor_fit = .{ .floor = proposed, .fits = e.fitsFloor(n.w, n.d) };
         }
@@ -499,7 +501,7 @@ pub const Prompt = union(enum) {
 };
 
 pub const FileRename = struct {
-    name: world.Name,
+    name: map_names.Name,
     title_draft: Prompt.Title,
     failure: ?anyerror = null,
 
@@ -578,12 +580,12 @@ pub const NameEntry = enum { filename, identifier, title };
 
 pub const backspaceName = ui.backspaceName;
 
-pub fn editName(value: *world.Name, in: editor_input.Input, entry: NameEntry) void {
+pub fn editName(value: *map_names.Name, in: editor_input.Input, entry: NameEntry) void {
     if (in.backspace and entry != .filename) backspaceName(value);
     const typed = in.typed.constSlice();
     if (entry != .title) {
         for (typed) |c| {
-            if (!world.validMapNameByte(c)) continue;
+            if (!map_names.validMapNameByte(c)) continue;
             value.append(if (entry == .filename) std.ascii.toLower(c) else c) catch break;
         }
         if (in.backspace and entry == .filename) backspaceName(value);
@@ -592,7 +594,7 @@ pub fn editName(value: *world.Name, in: editor_input.Input, entry: NameEntry) vo
     var chars = (std.unicode.Utf8View.init(typed) catch return).iterator();
     while (chars.nextCodepointSlice()) |bytes| {
         const point = std.unicode.utf8Decode(bytes) catch unreachable;
-        if (!world.printable(point)) continue;
+        if (!map_names.printable(point)) continue;
         value.appendSlice(bytes) catch break;
     }
 }

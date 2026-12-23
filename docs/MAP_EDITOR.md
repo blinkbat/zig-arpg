@@ -2,6 +2,12 @@
 
 A `.world` file stores terrain, placements, areas and scripts. [Editor controls](../README.md#editor)
 
+## Code guide
+
+[World](../src/world.zig) owns a loaded map and resolves location references. For a single field or record, use [map settings](../src/map_settings.zig), [names](../src/map_names.zig), [items](../src/map_items.zig), [placements](../src/placement.zig), [grid data](../src/terrain_grid.zig) or [script records](../src/map_script.zig) directly. The [map format](../src/map_format.zig) handles text for both [bundled maps](../src/map_bundle.zig) and [disk files](../src/world_store.zig).
+
+Make edits through [Editor](../src/editor.zig), which owns selection and tracks changes to the live scene. Follow a [menu command](../src/editor_commands.zig) to the relevant [placement](../src/editor_placement.zig) or [area and link](../src/editor_references.zig) operation. [Transactions](../src/editor_transactions.zig) group gestures and apply undo and redo.
+
 ## Editor interaction
 
 Hover for placement rules, Look scope, Script effects or the name of a color tab. Tips hide while dragging, editing text or playtesting.
@@ -40,9 +46,10 @@ at: pib -11.5 2 90
 at: location 0 0 w=8 d=8 weather=fog nightWeather=moonbeams path=-1,-1:-1,1:0,1:0,0:1,0:1,-1
 area_title: Coast
 area_border: {"title":"Quarry","path":[[-27,0],[0,-6],[27,0]],"side":"second"}
+area_border: {"title":"Grove","path":[[-4,4],[4,4],[0,10]],"side":"inside"}
 ```
 
-`world.fieldsOf` defines fields for the writer, parser and Object gauges. Unknown keys and invalid values fail to load. Map titles, script text and favorite names cannot contain embedded nulls. Script text and favorite names must be valid UTF-8. Runtime IDs survive gestures and undo but reset on load.
+`placement.fieldsOf` defines fields for the writer, parser and Object gauges. Unknown keys and invalid values fail to load. Map titles, script text and favorite names cannot contain embedded nulls. Script text and favorite names must be valid UTF-8. Runtime IDs survive gestures and undo but reset on load.
 
 | Kind | Required dimensions |
 | --- | --- |
@@ -53,7 +60,7 @@ area_border: {"title":"Quarry","path":[[-27,0],[0,-6],[27,0]],"side":"second"}
 
 Pickups and chests default to one Cracked Fragment. Use `item=sword` or `item=bow,arrows*12` for custom loot. Ground loot uses `cracked_fragment`. Maps and Favorites accept `cracked_soul` for placements and items and update it on save.
 
-`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the entire grid width, even on a small floor. Use 512 cells per row from version 4 onward and 128 in older files. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, and `lava/-1` is lava at the same level. Use `shallow`, `murk-shallow` or `lava-shallow` for a permanent fill at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser and fields](../src/world.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
+`ground:`, `water:`, `cover:` and `border:` rows start with a zero-based index and fill the entire grid width, even on a small floor. Use 512 cells per row from version 4 onward and 128 in older files. Use `value*count` for runs and `_` for dry water cells. Clear water uses a plain level, `murk/-1` is murkwater at level −1, and `lava/-1` is lava at the same level. Use `shallow`, `murk-shallow` or `lava-shallow` for a permanent fill at the local ground level. Omitted rows default to level, dry moss. Unspecified borders inherit nearby styles and fall back to soft. [Parser](../src/map_format.zig) · [Placement fields](../src/placement.zig) · [Terrain rules](../src/terrain.zig) · [Pond containment](WATER.md)
 
 Versions 2 to 8 added, in order, height and water, cover, the wider centered grid, border styles, murkwater, shallows and area borders. Version 9 adds [location outlines and local weather](#locations-and-weather) and [location lighting](#location-lighting). Older rows keep their world coordinates. The parser accepts legacy trunk-bridge leaf overrides and pre-v4 pier and wall `missing` keys. The writer drops them.
 
@@ -69,14 +76,14 @@ Maps live in `worlds/<name>.world` in the checkout or the [Wanderer data folder]
 
 If an older test map is missing or opens the bundled version without your edits, check for `worlds/test_*.world`. Move it into `worlds/test/` with the same filename. If a copy already exists there, compare the two before replacing either one.
 
-Only a missing disk file falls back to its bundled copy. Without `--map`, the game chooses `start` if it is bundled, otherwise the first bundled shipping map alphabetically. An empty shipping list gives an empty floor. The build and warp menu identify `test_` fixtures using the same case rules as map names. Tests may write only paths with the lowercase `test_` prefix. [Map store](../src/world.zig) · [Fixture rules](../src/map_files.zig)
+Only a missing disk file falls back to its bundled copy. Without `--map`, the game chooses `start` if it is bundled, otherwise the first bundled shipping map alphabetically. An empty shipping list gives an empty floor. The build and warp menu identify `test_` fixtures using the same case rules as map names. Tests may write only paths with the lowercase `test_` prefix. [Map store](../src/world_store.zig) · [Fixture rules](../src/map_files.zig)
 
 - **Rename map file** under the title works on disk maps. **Rename and save** moves the file and updates incoming links without reformatting other maps or losing comments. **New Game**, saves, return doors and Crystalline Buds follow the rename. Cancel **Rename map file** to resume editing the title. The running build retains any embedded copy under the old name.
 - **Save As** switches to a separate copy and its floor dimensions. Local links, including clipboard doors, point within the copy.
 
 If the editor cannot read a save from disk, the rename stops and keeps your draft open for another try. If the editor can read the file but cannot load its contents, it leaves that save untouched and lists the skipped slot numbers after renaming. Those slots may still refer to the old filename.
 
-The editor prepares the new map, incoming links and affected saves before replacing any files. It checks each linked file against its original bytes before replacement and removes the old map last. If a write fails, it restores completed replacements in reverse order. If it cannot restore a backup, it keeps the backup beside the affected file and logs its filename. Rollback requires a running editor. A crash or power loss can leave the rename incomplete. [Linked files](../src/world.zig) · [Save slots](../src/save_slots.zig)
+The editor prepares the new map, incoming links and affected saves before replacing any files. It checks each linked file against its original bytes before replacement and removes the old map last. If a write fails, it restores completed replacements in reverse order. If it cannot restore a backup, it keeps the backup beside the affected file and logs its filename. Rollback requires a running editor. A crash or power loss can leave the rename incomplete. [Linked files](../src/world_store.zig) · [Save slots](../src/save_slots.zig)
 
 Shared Look settings save to `src/assets/looks.json` in a checkout or `looks.json` in app data. Checkout discovery searches upwards from the working directory, then the executable directory, for `build.zig.zon` and `src/wardrobe.zig`. `applySavedFields` fills missing fields from embedded checkout defaults. A legacy `hero.json` can supply the outfit. An unreadable `looks.json` uses bundled defaults and blocks saving over the file. [Look store](../src/looks_store.zig)
 
@@ -109,7 +116,7 @@ Crates and barrels are under **Props → Debris**. Planks and floating debris ar
 
 Place `trunk_bridge` or `snag_bridge` where it should land. Set the starting bank with **Fell from this end** (`fellFromFar=1` for the yaw-facing end). From that bank, use a melee strike or **Interact** with an attack-capable weapon. Editor and game share bank and deck checks. Landing supports walking through the rebound. Steps toward deep water slide along the tapered edge to the bank. [Bridge geometry](../src/bridge.zig)
 
-**Raise ladder** and **Lower ladder** in **Object** or the context menu toggle `raised=1`. A raised ladder hangs `Ladder.hang_rise` above its foot. **Interact** from above drops it over `Ladder.drop_time`. Climbing and routing wait for landing. Dropped ladders stay down across visits and checkpoints. Bake raised ladders on a separate sheet at the foot and lift via the model transform. [Ladder state](../src/terrain.zig) · [Ladder art](../src/ground_art.zig)
+**Raise ladder** and **Lower ladder** in **Object** or the context menu toggle `raised=1`. A raised ladder hangs `Ladder.hang_rise` above its foot. **Interact** from above drops it over `Ladder.drop_time`. Climbing and routing wait for landing. Dropped ladders stay down across visits and checkpoints. Bake raised ladders on a separate sheet at the foot and lift via the model transform. [Ladder state](../src/terrain_features.zig) · [Ladder art](../src/ground_art.zig)
 
 An `iron_gate` opens from opposite its yaw direction. The editor arrow and the latch show the opening side. **Reverse opening side** turns it 180 degrees. The pointed grille slides up between the fixed posts. A raised gate allows travel both ways and stays raised on return visits and in checkpoints. Legacy square stone gateways still load.
 
@@ -154,7 +161,7 @@ Open [Cinder Hollow](../worlds/test/test_lava_cave.world) to see all six [format
 
 ### Foe AI
 
-Hover over a placed foe to see its name, health, AI and spawn time. For foes with a choice of waiting behavior, use **Object → AI**. The [map fields](../src/world.zig) allow `ai=` only on those foes.
+Hover over a placed foe to see its name, health, AI and spawn time. For foes with a choice of waiting behavior, use **Object → AI**. The [map fields](../src/placement.zig) allow `ai=` only on those foes.
 
 [**Units → Mimic**](FOES.md#mimic) waits for **Open chest**. Rotate its latch toward the player’s approach. It shares **Wood** and **Trim** with chests and awards Fragments like other foes. Reroll its seed to vary the tentacles that emerge from the back. Choose **Fight** to start with the Mimic awake.
 
@@ -178,7 +185,7 @@ The clock windows are **Dawn** (5–7), **Day** (7–17), **Dusk** (17–19), **
 
 ## Live edits and baking
 
-Editor and game derive faceted cliff corners and terrace joins from saved levels. Sampling and collision follow those edges. Ladder landings and cave fixture faces retain their placement shapes. [Terrain shape](../src/terrain.zig) · [Cliff mesh](../src/ground_art.zig)
+Editor and game derive faceted cliff corners and terrace joins from saved levels. Sampling and collision follow those edges. Ladder landings and cave fixture faces retain their placement shapes. [Ground](../src/terrain.zig) · [Corners](../src/terrain_corners.zig) · [Ramps and ladders](../src/terrain_features.zig) · [Movement](../src/terrain_movement.zig) · [Cliff mesh](../src/ground_art.zig)
 
 A changed placement hides its baked range and draws a cached specimen. `grove.liveMatrices` keeps trunk feet pinned and supplies live shadow transforms. After the gesture settles, a worker rebakes affected batches. The main thread swaps the result and keeps newer edits live. Fixture-only edits reuse scenery, as do terrain edits that preserve placement heights, floating motion and plant fog anchors. The depth under a floating prop can change how far it bobs even when its seat stays level. [Editor view](../src/editor_view.zig) · [Scenery batches](../src/grove.zig)
 
@@ -252,11 +259,15 @@ Locations store `light`, `lightFade` and `lightRound` as percentages, `lightTint
 
 ## Area borders
 
-In **Ground → Area borders**, start on a map edge or Shift-click an existing border. Click corners inside one area and finish on its boundary. Right-click to undo a point. Name one side. The other retains its title. Right-click inside an area to rename it or name the first area. Trigger references follow renames.
+In **Ground → Area borders**, click three corners inside the map. The third click closes the triangle and opens **Name area**. The surrounding area keeps its title. Click any side to add another point, then drag it to reshape the area. Keep at least three corners. While drawing, right-click to take back a point or press Esc to cancel.
+
+To split an area, start on a map edge or Shift-click an existing border. Click corners inside one area and finish on its boundary. Choose the side to name. Right-click inside an area to rename it or name the first area. Trigger references follow renames.
 
 Drag square handles to move points. Click or drag a line to insert one. Right-click to delete. Endpoints slide along the divided edge and cannot be deleted. Attached borders follow. A red handle marks a crossing and holds the last valid shape. Esc cancels. Each edit undoes in one step.
 
-From version 8 onward, the map stores a starting `area_title` for the whole floor and one `area_border` record per split. Each path lists X/Z coordinates. The first side follows the drawn path and returns along the polygon perimeter. The second follows the path in reverse. Every split covers the same space as its parent, with the newer area taking priority on the shared edge. Floor-edge endpoints follow an edge when the floor resizes. An optional `anchors` pair preserves endpoints whose original attachment differs from the current floor, with values `interior`, `x`, `z` or `corner`. Script actions can still show a title, including on maps with area borders.
+From version 8 onward, the map stores a starting `area_title` for the whole floor and one `area_border` record per additional area. Each path lists X/Z coordinates. With `"side":"inside"`, the last corner connects back to the first. The corners stay fixed when the floor resizes. The innermost area supplies the title, including on its border.
+
+For splits, the first side follows the drawn path and returns along the polygon perimeter. The second follows the path in reverse. Every split covers the same space as its parent, with the newer area taking priority on the shared edge. Floor-edge endpoints follow an edge when the floor resizes. An optional `anchors` pair preserves endpoints whose original attachment differs from the current floor, with values `interior`, `x`, `z` or `corner`. Script actions can still show a title, including on maps with area borders.
 
 Area titles follow the hero's grounded position. A new game shows the starting area's title on first movement. On a crossing, the destination title appears after the hero stays on that side for a moment. New checkpoint labels use the area at the hero's saved respawn position. [Area geometry](../src/areas.zig) · [Coast map](../worlds/start.world)
 
@@ -275,4 +286,4 @@ Use **Script → Dialogue** for lines, speakers, portraits and response links. R
 
 The coast intro uses **New game starts** with **Wake hero**. **Clear equipment** removes the loadout, arrows and memorized spell and locks Tome equipment changes. Collecting equipment unlocks that item in the Tome. **Open a chest at a location** matches the chest position, and **Collect chest contents** grants the loot from the triggering chest.
 
-Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test/test_dialogue.world) · [Coast example](../worlds/start.world)
+Scripts are stored as `dialog_line:`, `trigger:` and `script_flag:` records. `script_ids:` preserves allocation history so checkpoints cannot transfer deleted records' progress to replacements. F5 runs the draft script in a playtest. [Script records](../src/map_script.zig) · [Script runtime](../src/script.zig) · [Dialogue fixture](../worlds/test/test_dialogue.world) · [Coast example](../worlds/start.world)

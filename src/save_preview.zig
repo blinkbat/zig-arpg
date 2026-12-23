@@ -1,6 +1,5 @@
 const std = @import("std");
 const rl = @import("raylib");
-const world = @import("world.zig");
 const Portrait = @import("play_camera.zig").Portrait;
 const Film = @import("retro.zig").Settings;
 const codec = std.base64.standard_no_pad;
@@ -32,7 +31,7 @@ pub fn capture(portrait: ?Portrait, film: *const Film) ![]const u8 {
     rl.imageFormat(&image, .uncompressed_r8g8b8);
     if (image.width != width or image.height != height or image.format != .uncompressed_r8g8b8) return error.ResizeFailed;
     const pixels: *const Pixels = @ptrCast(image.data);
-    return codec.Encoder.encode(try world.gpa.alloc(u8, encoded_size), pixels);
+    return codec.Encoder.encode(try std.heap.page_allocator.alloc(u8, encoded_size), pixels);
 }
 
 fn decode(bytes: []const u8, pixels: *Pixels) bool {

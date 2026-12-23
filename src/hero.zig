@@ -56,6 +56,7 @@ const ankle_out = motion.ankle_out;
 const ankle_fore: f32 = 0.033;
 const head_pivot_y: f32 = 1.25;
 const hat_drop: f32 = 0.035;
+const hat_apex: f32 = 1.865 - hat_drop;
 const blade_half_width: f32 = 0.09;
 const blade_back: f32 = -0.087;
 const ridge_offset: f32 = 0.023;
@@ -522,7 +523,7 @@ pub const Rig = struct {
     }
 
     pub fn crown(r: *const Rig) V {
-        return r.point(r.torso(r.headLocal(v(0, 1.865 - hat_drop, 0))));
+        return r.point(r.torso(r.headLocal(v(0, hat_apex, 0))));
     }
 
     fn chest(r: *const Rig, a: V) V {
@@ -665,7 +666,7 @@ fn hat(p: anytype, color: u24) void {
     const crown = ring(8, v(0.067, 1.835 - hat_drop, -0.016), 0.15, 0.136);
     p.join(&band, &shoulder, color);
     p.join(&shoulder, &crown, color);
-    p.fan(v(0.088, 1.865 - hat_drop, -0.015), &crown, color);
+    p.fan(v(0.088, hat_apex, -0.015), &crown, color);
 }
 
 fn head(p: Paper) void {

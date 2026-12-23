@@ -1,4 +1,5 @@
 const std = @import("std");
+const map_bundle = @import("map_bundle.zig");
 const rl = @import("raylib");
 const arena = @import("arena.zig");
 const calc = @import("calc.zig");
@@ -23,6 +24,8 @@ pub const pulse = foes.Blow{ .trigger = 4.6, .reach = 4.6, .tell = 1.22, .recove
 const flight: f32 = 0.92;
 const tail: f32 = 0.32;
 const deflation = 0.88;
+const breath_rate = 2.45;
+const pressure_release = 0.52;
 const root_count = 6;
 
 fn number(i: usize) f32 {
@@ -128,11 +131,11 @@ pub const Pose = struct {
         if (editing) {
             p.preview(time);
         } else {
-            p.breath = p.life * @sin(2.45 * time);
+            p.breath = p.life * @sin(breath_rate * time);
             if (f.state == .windup) p.pressure = p.life * calc.ease(f.attackProgress(), 0, 1);
             if (f.state == .recover) {
                 const since = pulse.recover - f.timer;
-                p.pressure = p.life * (1 - calc.ease(since, 0, 0.52));
+                p.pressure = p.life * (1 - calc.ease(since, 0, pressure_release));
                 if (since + age < flight + tail) p.ring = .{ .age = since + age };
             }
         }
@@ -141,8 +144,8 @@ pub const Pose = struct {
 
     pub fn preview(p: *Pose, clock: f32) void {
         const t = @mod(clock, pulse.tell + pulse.recover);
-        p.breath = @sin(2.45 * clock);
-        p.pressure = calc.ease(t, 0, pulse.tell) * (1 - calc.ease(t - pulse.tell, 0, 0.52));
+        p.breath = @sin(breath_rate * clock);
+        p.pressure = calc.ease(t, 0, pulse.tell) * (1 - calc.ease(t - pulse.tell, 0, pressure_release));
     }
 
     pub fn power(p: Pose) f32 {
@@ -366,11 +369,10 @@ test "corruptor stays planted through the pulse and remains dim and smaller afte
 }
 
 test "corruptor ring hits once at its moving edge, respects cover and stops when slain" {
-    const world = @import("world.zig");
     const sim = @import("game.zig");
     const run = @import("game_fixture.zig").advance;
     const expect = std.testing.expect;
-    var map = try world.loadBundled(world.corruptor_fixture);
+    var map = try map_bundle.loadBundled(map_bundle.corruptor_fixture);
     defer map.deinit();
     const area = try arena.Arena.playable(&map, null);
     defer area.destroy();
